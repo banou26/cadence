@@ -15,7 +15,8 @@ start its checks during playback while at least a second remains. On a short cli
 worker time to finish.
 
 When entering a pan already on screen, including after a pause, seek or mode change, the overlay waits
-for a whole source picture it can match to the video surface. Playback stays original until that match.
+for a whole source picture it can match to the video surface. This also applies when the pan passed
+its checks early but the first picture arrived late. Playback stays original until that match.
 If the browser cannot identify the drawing this can mean waiting for the next shot.
 
 ## Install the local build
@@ -36,7 +37,8 @@ declare module '*?no-inline&url' {
 ```
 
 Other bundlers can copy `dist/worker.js` from the installed package to a public asset directory and pass
-its URL to `attachCadence`. The worker can start additional workers at that same URL for portable decoding.
+its URL to `attachCadence`. Give the worker a new URL whenever the library changes so the browser loads
+both files from the same build. The worker can start additional workers at that URL for portable decoding.
 
 ## Use the React player
 

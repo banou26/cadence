@@ -6644,3 +6644,44 @@ shots. At the late handoff the video and replacement identified the same 6.340 s
 Phase correlation and a fit in 0.025 px increments on three rows and three columns each gave
 zero displacement. The mean residual was 0.15 codes against 2.47 at the better quarter-pixel
 offset. The browser reported 15 and 29 drops out of 34,094 source frames. System load varied.
+
+**The first transfer after a cut.** At 064b8cf a pan approved well ahead could still start
+with a backwards step. The installed React player checked the 6 px per source frame synthetic
+pan while paused, then resumed at 15.6 seconds. The cut was at 17.017. Three separate tests on
+Mac Chrome held device creation, completion of the first draw and delivery of the first pictures
+until the media clock was at least 297, 315 and 365 ms into the pan. The first transfer moved
+back 3.6, 8.4 and 2.4 px respectively from the uncovered picture. On the same row, phase
+correlation and a fit in 0.025 px steps gave a mean absolute residual below 0.43 levels in each
+case. Both quarter-pixel alternatives exceeded 1.6.
+
+The worker now marks every picture with its shot and every whole source instant with its
+timestamp. The page can cut directly only when the opening drawing was ready in time and the
+video has yet to report that drawing. Both conditions matter. With just the arrival check, in
+five of six starts at speeds from 0.25 to 2 the first transfer was behind the previous refresh's
+video sample by 2.4 or 8.4 px. With both checks, all six starts and the three delays matched the
+current surface at zero displacement. All nine also agreed with the timestamp on the surface.
+
+A separate test used five speeds and five cases discarding the first group of pictures in
+transit. In Chrome 151 and WebKit 26.5 all ten first transfers in each browser matched the
+current video at zero displacement and beat the two quarter-pixel alternatives. The second
+test sampled the video element directly. In WebKit cropping a VideoFrame to a single row gave
+different pixels from the same row of the full frame. The full frame and the video agreed.
+
+**A scheduled refresh on Firefox.** At double speed on Linux, one report at 5,543.38 ms
+identified the drawing at 17.017 s with an expected display time of 5,560.04 ms. When the
+clock reached 17.024 s at 5,560 ms, the callback was already 33 ms old in media time.
+Use the scheduled display time for the freshness check when it is within half a source frame
+of the callback. Keep the preceding report if the next one announces a future refresh. The
+timestamp must still agree and the actual picture must pass the same pixel check. All three
+ordinary double-speed starts that missed the synthetic pan before the change found the right
+picture afterwards. When the test also withheld the early pictures, two of three trials
+had no timely match and stayed original.
+
+The ten-case test with five playback rates and five interruptions of delivery then passed in
+Linux Firefox 161. Its VideoFrame times were still unusable. At all ten entries the first
+picture matched the current video row at zero displacement with a residual below 0.02,
+against at least 1.62 at either quarter-pixel offset. Firefox reported zero drops in 395 frames.
+
+The limit of eight pixel comparisons now applies to each pan between interruptions. The
+sixth selected pan in a 190 s Firefox run of Yani Neko at normal speed had no transfers with
+a shared limit. With the per-shot limit 157 of its 178 unheld pictures reached the canvas.

@@ -947,12 +947,21 @@ At most one shot with insufficient time can be left original on this estimate. I
 another interval of the same length or a change of the playback clock such as a pause or seek.
 It never applies to the final shot.
 
-At any entry inside a checked pan, including after pause, seek or a mode change, join only on an unheld whole source instant. Match
-the timestamp of the video surface to the checked drawing. If the surface time predates even the
-preceding drawing by half a frame, require both a fresh compositor timestamp identifying this drawing
-and agreement between the surface itself and the checked picture. A different adjacent timestamp,
-an unreadable surface or an uncertain match keeps the original visible. No lookahead may override
-a cut or a hold.
+Only an output of the opening drawing that reaches the page by the cut can start a pan directly.
+The compositor may have presented that drawing even before the video clock reaches the cut. If
+it has, require a match. Preparing a device or sending a picture can also run past the cut.
+Every picture therefore carries the shot identity and every whole instant its source timestamp.
+The page records an entry only once it transfers the picture.
+
+At any entry inside a checked pan, including after pause, seek or a mode change, join only on an
+unheld whole source instant. Match the timestamp of the video surface to the checked drawing.
+If the surface time predates even the preceding drawing by half a frame, require both a fresh
+compositor timestamp identifying this drawing and agreement between the surface itself and the
+checked picture. A callback can announce a future refresh up to half a source frame in advance.
+While that refresh is pending, the previous report can still identify the drawing due now.
+A different adjacent surface timestamp, an unreadable surface or an uncertain match keeps the
+original visible. Limit the pixel comparison to eight attempts per shot between interruptions.
+No lookahead may override a cut or a hold.
 
 The last pass can match the video element's displayed colour. On a small grid, flat coloured samples from
 the decoder are compared with the video at the corresponding presentation time. Two agreeing pictures

@@ -38,6 +38,9 @@ export type Cadence = {
   destroy: () => void
 }
 
+type Queued = Picture & { readyAtCut?: number }
+type Presentation = { pts: number, wall: number, expected: number }
+
 const MAX_PENDING = 48 * 1024 * 1024
 const MAX_PICTURES = 24
 const HALF_OUTPUT = 1001 / 120000
@@ -74,7 +77,7 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
   let mode = checkedMode(initial), revision = 0
   let plans = EMPTY
   const doc = video.ownerDocument
-  const queue: Picture[] = []
+  const queue: Queued[] = []
   const totals = { runs: 0, fragments: 0, bytes: 0, shots: 0, approved: 0, held: 0, received: 0, shown: 0, expired: 0, discarded: 0 }
   let init: ArrayBuffer | undefined
   let zero: number | undefined
@@ -87,10 +90,12 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
   let from = 0, to = 0, ticked = -Infinity
   let lastTime = NaN, changedAt = 0, step = 0
   let joined: number | undefined
+  let comparing: number | undefined
   let comparisons = 0
   let request: number | undefined
   let frameRequest: number | undefined
-  let presented: { pts: number, wall: number } | undefined
+  let presented: Presentation | undefined
+  let previous: Presentation | undefined
   const say = (event: CadenceEvent) => {
     try { onEvent?.(event) } catch { /* An observer cannot interrupt an append. */ }
   }
@@ -104,12 +109,14 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
     lastTime = NaN
     step = 0
     joined = undefined
+    comparing = undefined
     comparisons = 0
     if (request !== undefined) cancelAnimationFrame(request)
     request = undefined
     if (frameRequest !== undefined) video.cancelVideoFrameCallback?.(frameRequest)
     frameRequest = undefined
     presented = undefined
+    previous = undefined
     totals.discarded += queue.length
     for (const p of queue) p.image.close()
     queue.length = 0
@@ -144,16 +151,20 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
     if (!canObserve || frameRequest !== undefined || (!queue.length && !match?.waiting()) || !playing()) return
     const id = epoch
     try {
-      frameRequest = video.requestVideoFrameCallback((wall, { mediaTime }) => {
+      frameRequest = video.requestVideoFrameCallback((wall, { mediaTime, expectedDisplayTime }) => {
         if (epoch !== id) return
         frameRequest = undefined
-        presented = Number.isFinite(mediaTime) ? { pts: mediaTime, wall } : undefined
+        previous = presented
+        const ahead = expectedDisplayTime - wall
+        const expected = ahead > 0 && ahead <= 1000 * HALF_FRAME ? expectedDisplayTime : wall
+        presented = Number.isFinite(mediaTime) ? { pts: mediaTime, wall, expected } : undefined
         if (presented) match?.present(mediaTime)
         observe()
       })
     } catch {
       canObserve = false
       presented = undefined
+      previous = undefined
     }
   }
   // The video can already show the drawing after the one suggested by currentTime. Enter a
@@ -168,9 +179,12 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
       // Never overrule the previous or next drawing. A timestamp older than the preceding
       // drawing is unusable. Then require a fresh presentation AND the actual picture.
       if (!(time >= 0 && time < pts - 3 * HALF_FRAME) || !presented || comparisons >= 8) return false
-      const age = wall - presented.wall
-      if (age < -1 || age * video.playbackRate > 1000 * HALF_FRAME ||
-        Math.abs(presented.pts - pts) > 0.0011 || video.currentTime > pts + HALF_FRAME) return false
+      // Firefox can report the next refresh while the previous report is due now.
+      // In either case the surface itself must still contain the proposed drawing.
+      const report = presented.expected > wall + 1 && previous && previous.expected <= wall + 1 &&
+        previous.pts < presented.pts && Math.abs(previous.pts - pts) <= 0.0011 ? previous : presented
+      if (report.wall > wall + 1 || (wall - report.expected) * video.playbackRate > 1000 * HALF_FRAME ||
+        Math.abs(report.pts - pts) > 0.0011 || video.currentTime > pts + HALF_FRAME) return false
       comparisons++
       return sameDrawing(frame, image)
     } catch {
@@ -211,16 +225,27 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
       return age >= -1 && age * video.playbackRate <= 42 &&
         (repeated || Math.abs(raw - boundary) <= HALF_OUTPUT) && Math.abs(time - boundary) <= HALF_OUTPUT
     }
-    const entry = (p: Picture) => p.join && p.join.shot !== joined ? p.join.pts : undefined
+    const entry = (p: Queued) => {
+      if (p.join.shot === joined) return
+      // The compositor can present the new drawing before currentTime reaches the cut.
+      if (p.readyAtCut !== undefined && (!presented || presented.pts < p.readyAtCut - 0.0011)) return
+      return p.join.pts
+    }
     while (queue.length && (entry(queue[0]!) === null ||
       (queue[0]!.to <= time && !matches(queue[0]!, 'last')))) {
       queue.shift()!.image.close()
       totals.expired++
     }
     const next = queue[0]
-    const due = (p: Picture) => {
+    const due = (p: Queued) => {
       const pts = entry(p)
-      if (pts != null) return raw >= pts - HALF_FRAME && onSurface(pts, p.image, wall)
+      if (pts != null) {
+        if (comparing !== p.join.shot) {
+          comparing = p.join.shot
+          comparisons = 0
+        }
+        return raw >= pts - HALF_FRAME && onSurface(pts, p.image, wall)
+      }
       return p.from <= time || matches(p, 'first')
     }
     if (next && raw >= next.notBefore && due(next)) {
@@ -232,7 +257,7 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
         return
       }
       totals.shown++
-      joined = pic.join?.shot
+      joined = pic.join.shot
       // On a high refresh display the next tick may still precede the nominal start of a picture
       // confirmed by the video. Do not switch back to the original between those ticks.
       from = Math.max(pic.notBefore, Math.min(raw, pic.from))
@@ -309,12 +334,21 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
       if (m.type === 'picture') {
         if (worker !== w || m.epoch !== epoch) { m.image.close(); return }
         totals.received++
-        if (queue.length >= MAX_PICTURES || m.to <= video.currentTime) {
+        if (!m.join) {
+          m.image.close()
+          totals.discarded++
+          fallback('Load the Cadence worker from the same build as the library.')
+          return
+        }
+        const time = video.currentTime
+        if (queue.length >= MAX_PICTURES || m.to <= time) {
           m.image.close()
           totals.expired++
           return
         }
-        queue.push(m)
+        // The display device, the first draw or the message itself can be late even
+        // when analysis finished early. Only a picture already here can make the cut.
+        queue.push(m.join.cut !== undefined && time <= m.join.cut ? { ...m, readyAtCut: m.join.cut } : m)
         wake()
         return
       }

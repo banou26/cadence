@@ -10,10 +10,10 @@ const rig = (supported = true) => {
   const receive = vi.fn()
   const events: CadenceEvent[] = []
   let report: VideoFrameRequestCallback | undefined
-  const present = (mediaTime: number, wall: number) => {
+  const present = (mediaTime: number, wall: number, expectedDisplayTime = wall) => {
     const f = report
     report = undefined
-    f?.(wall, { mediaTime } as VideoFrameCallbackMetadata)
+    f?.(wall, { mediaTime, expectedDisplayTime } as VideoFrameCallbackMetadata)
     return !!f
   }
   const canvas = { hidden: false, getContext: () => ({ transferFromImageBitmap: receive }) }
@@ -47,9 +47,11 @@ const rig = (supported = true) => {
     c.onOutput({ type: 'run', from: 0, pts: -10 })
     return init
   }
-  const picture = (from: number, to: number, id = epoch(), worker = workers.at(-1)!, edge?: Picture['edge'], notBefore = 0, pts?: number | null, shot = 0) => {
+  type Options = Partial<Pick<Picture, 'epoch' | 'edge' | 'notBefore' | 'join'>> & { worker?: typeof workers[number] }
+  const picture = (from: number, to: number, {
+    epoch: id = epoch(), worker = workers.at(-1)!, edge, notBefore = 0, join = { shot: 0, pts: null, cut: from },
+  }: Options = {}) => {
     const image = { close: vi.fn() }
-    const join = pts === undefined ? undefined : { shot, pts }
     worker.onmessage({ data: { type: 'picture', epoch: id, from, to, notBefore, edge, join, image: image as unknown as ImageBitmap } })
     return image
   }
@@ -60,7 +62,13 @@ const rig = (supported = true) => {
     f?.(wall)
     return !!f
   }
-  return { c, canvas, video, doc, workers, receive, events, inputs, epoch, start, tick, picture, present }
+  const enter = (time = 0) => {
+    const opening = picture(time, time + 0.02)
+    tick(time, 0)
+    expect(receive).toHaveBeenCalledExactlyOnceWith(opening)
+    receive.mockClear()
+  }
+  return { c, canvas, video, doc, workers, receive, events, inputs, epoch, start, tick, picture, present, enter }
 }
 
 describe('Cadence attached to a host player', () => {
@@ -137,6 +145,71 @@ describe('Cadence attached to a host player', () => {
     r.c.destroy()
   })
 
+  it('allows a direct cut only if its first drawing arrived before the video reached it', () => {
+    const r = rig()
+    r.start()
+    const first = r.picture(1, 1.021, { notBefore: 1, join: { shot: 24, pts: null, cut: 1 } })
+    r.tick(0.999)
+    expect(r.canvas.hidden).toBe(true)
+    r.tick(1.011)
+    expect(r.receive).toHaveBeenLastCalledWith(first)
+    const inner = r.picture(1.045, 1.068, { notBefore: 1, join: { shot: 24, pts: null } })
+    r.tick(1.053)
+    expect(r.receive).toHaveBeenLastCalledWith(inner)
+    r.tick(2.002)
+    const late = r.picture(2, 2.02, { notBefore: 2, join: { shot: 48, pts: null, cut: 2 } })
+    r.tick(2.01)
+    expect(late.close).toHaveBeenCalledOnce()
+    expect(r.canvas.hidden).toBe(true)
+    vi.stubGlobal('VideoFrame', function () { return { timestamp: 2_083_000, close: vi.fn() } })
+    const entry = r.picture(2.091, 2.12, { notBefore: 2, join: { shot: 48, pts: 2.083 } })
+    r.tick(2.09)
+    expect(r.receive).toHaveBeenLastCalledWith(entry)
+    expect(r.c.stats()).toMatchObject({ shown: 3, expired: 1 })
+    r.c.destroy()
+  })
+
+  it('does not count an expired opening picture as an entry into the pan', () => {
+    const r = rig()
+    r.start()
+    const opening = r.picture(1, 1.021, { notBefore: 1, join: { shot: 24, pts: null, cut: 1 } })
+    const middle = r.picture(1.045, 1.068, { notBefore: 1, join: { shot: 24, pts: null } })
+    r.tick(1.05)
+    expect(r.receive).not.toHaveBeenCalled()
+    expect(opening.close).toHaveBeenCalledOnce()
+    expect(middle.close).toHaveBeenCalledOnce()
+    expect(r.canvas.hidden).toBe(true)
+    r.c.destroy()
+  })
+
+  it('keeps a queued cut from moving back after the video has already presented that drawing', () => {
+    const r = rig()
+    vi.stubGlobal('VideoFrame', function () { return { timestamp: 1_000_000, close: vi.fn() } })
+    r.start()
+    const earlier = r.picture(1, 1.021, { notBefore: 1, join: { shot: 24, pts: null, cut: 1 } })
+    const whole = r.picture(1.008, 1.037, { notBefore: 1, join: { shot: 24, pts: 1, cut: 1 } })
+    r.present(1, 50)
+    r.tick(0.992, 50)
+    expect(r.canvas.hidden).toBe(true)
+    r.tick(1.003, 61)
+    expect(earlier.close).toHaveBeenCalledOnce()
+    expect(r.receive).toHaveBeenCalledExactlyOnceWith(whole)
+    r.c.destroy()
+  })
+
+  it('falls back if a cached worker lacks the handoff information', () => {
+    const r = rig()
+    r.start()
+    const image = { close: vi.fn() }
+    const stale = { type: 'picture', epoch: r.epoch(), from: 1, to: 1.02, notBefore: 1, image }
+    r.workers[0]!.onmessage({ data: stale as unknown as Picture })
+    expect(image.close).toHaveBeenCalledOnce()
+    expect(r.workers[0]!.terminate).toHaveBeenCalledOnce()
+    expect(r.c.stats()).toMatchObject({ received: 1, discarded: 1, queued: 0, visible: false })
+    expect(r.events.at(-1)).toMatchObject({ type: 'original', reason: expect.stringMatching(/worker/) })
+    r.c.destroy()
+  })
+
   it('enters a running pan only on the picture actually on the video surface', () => {
     const r = rig()
     const close = vi.fn()
@@ -146,10 +219,10 @@ describe('Cadence attached to a host player', () => {
       return { timestamp: Math.round(pts * 1e6), close }
     })
     r.start()
-    const wrong = r.picture(1.008, 1.037, undefined, undefined, undefined, 0, 1)
-    const between = r.picture(1.025, 1.042, undefined, undefined, undefined, 0, null)
-    const match = r.picture(1.091, 1.120, undefined, undefined, undefined, 0, 1.083)
-    const next = r.picture(1.108, 1.125, undefined, undefined, undefined, 0, null)
+    const wrong = r.picture(1.008, 1.037, { join: { shot: 0, pts: 1 } })
+    const between = r.picture(1.025, 1.042, { join: { shot: 0, pts: null } })
+    const match = r.picture(1.091, 1.120, { join: { shot: 0, pts: 1.083 } })
+    const next = r.picture(1.108, 1.125, { join: { shot: 0, pts: null } })
     r.tick(1.014)
     r.tick(1.032)
     expect(r.receive).not.toHaveBeenCalled()
@@ -168,17 +241,17 @@ describe('Cadence attached to a host player', () => {
     const r = rig()
     vi.stubGlobal('VideoFrame', function () { return { timestamp: 1_000_000, close: vi.fn() } })
     r.start()
-    const first = r.picture(1, 1.025, undefined, undefined, undefined, 1, 1, 12)
+    const first = r.picture(1, 1.025, { notBefore: 1, join: { shot: 12, pts: 1 } })
     r.tick(1.01)
     expect(r.receive).toHaveBeenCalledExactlyOnceWith(first)
-    const other = r.picture(1.125, 1.15, undefined, undefined, undefined, 1.125, null, 24)
+    const other = r.picture(1.125, 1.15, { notBefore: 1.125, join: { shot: 24, pts: null } })
     r.tick(1.126)
     expect(other.close).toHaveBeenCalledOnce()
     r.video.paused = true
     r.video.dispatchEvent(new Event('pause'))
     r.video.paused = false
     r.video.dispatchEvent(new Event('playing'))
-    const skipped = r.picture(1.135, 1.16, undefined, undefined, undefined, 1, null, 12)
+    const skipped = r.picture(1.135, 1.16, { notBefore: 1, join: { shot: 12, pts: null } })
     r.tick(1.14)
     expect(skipped.close).toHaveBeenCalledOnce()
     expect(r.receive).toHaveBeenCalledOnce()
@@ -192,7 +265,7 @@ describe('Cadence attached to a host player', () => {
     let timestamp = 1_000_000
     vi.stubGlobal('VideoFrame', function () { return { timestamp, close } })
     r.start()
-    r.picture(1.009, 1.035, undefined, undefined, undefined, 1.009, 1)
+    r.picture(1.009, 1.035, { notBefore: 1.009, join: { shot: 0, pts: 1 } })
     r.tick(0.996)
     expect(close).not.toHaveBeenCalled()
     timestamp = NaN
@@ -222,7 +295,7 @@ describe('Cadence attached to a host player', () => {
     let timestamp = 0
     vi.stubGlobal('VideoFrame', function () { return { timestamp, close } })
     r.start()
-    const p = r.picture(1.004, 1.037, undefined, undefined, undefined, 0, 1)
+    const p = r.picture(1.004, 1.037, { join: { shot: 0, pts: 1 } })
     r.tick(0.982, 10)
     r.present(0.959, 14)
     r.tick(0.985, 16)
@@ -250,7 +323,7 @@ describe('Cadence attached to a host player', () => {
     let timestamp = 959_000
     vi.stubGlobal('VideoFrame', function () { return { timestamp, close: vi.fn() } })
     r.start()
-    r.picture(1, 1.037, undefined, undefined, undefined, 0, 1)
+    r.picture(1, 1.037, { join: { shot: 0, pts: 1 } })
     for (const t of [959_000, 1_042_000, 2_000_000, -1, NaN]) {
       timestamp = t
       r.present(1, 30)
@@ -261,7 +334,37 @@ describe('Cadence attached to a host player', () => {
     r.c.destroy()
   })
 
-  it('limits colour reads on an untimed surface and rejects empty pictures', () => {
+  it('confirms a scheduled drawing at double speed only during its own refresh', () => {
+    const pixels = new Uint8ClampedArray(320 * 90 * 4).fill(255)
+    for (let i = 0; i < pixels.length; i += 8) pixels.fill(40, i, i + 3)
+    vi.stubGlobal('VideoFrame', function () { return { timestamp: 17, close: vi.fn() } })
+    for (const [expected, successor, wall, allowed] of [
+      [116.6, 0, 116.7, true],
+      [116.6, 133.3, 116.7, true],
+      [116.6, 116.6, 116.7, false],
+      [116.6, 0, 128, false],
+      [1000, 0, 116.7, false],
+      [NaN, 0, 116.7, false],
+    ] as const) {
+      const r = rig()
+      const read = vi.fn(() => ({ data: pixels }))
+      vi.stubGlobal('OffscreenCanvas', function () { return { getContext: () => ({ drawImage: vi.fn(), getImageData: read }) } })
+      r.video.playbackRate = 2
+      r.start()
+      const pic = r.picture(1.008, 1.037, { notBefore: 1, join: { shot: 24, pts: 1 } })
+      r.present(1, 100, expected)
+      r.tick(0.984, 100)
+      if (successor) r.present(1.042, 116.6, successor)
+      expect(read).not.toHaveBeenCalled()
+      r.tick(1.006, wall)
+      expect(read, String([expected, successor, wall])).toHaveBeenCalledTimes(Number(allowed))
+      if (allowed) expect(r.receive).toHaveBeenCalledExactlyOnceWith(pic)
+      else expect(r.canvas.hidden).toBe(true)
+      r.c.destroy()
+    }
+  })
+
+  it('limits colour reads on an untimed surface separately for each pan', () => {
     const r = rig()
     const pixels = new Uint8ClampedArray(320 * 90 * 4).fill(255)
     const read = vi.fn(() => ({ data: pixels }))
@@ -270,12 +373,18 @@ describe('Cadence attached to a host player', () => {
     r.start()
     for (let i = 0; i < 12; i++) {
       const time = 1 + i / 12
-      r.picture(time, time + 0.03, undefined, undefined, undefined, 0, time)
+      r.picture(time, time + 0.03, { join: { shot: 0, pts: time } })
       r.present(time, 100 * i)
       r.tick(time, 100 * i + 1)
     }
     expect(r.receive).not.toHaveBeenCalled()
     expect(read).toHaveBeenCalledTimes(8)
+    for (let i = 0; i < pixels.length; i += 8) pixels.fill(40, i, i + 3)
+    const next = r.picture(2, 2.03, { join: { shot: 48, pts: 2 } })
+    r.present(2, 1200)
+    r.tick(2, 1201)
+    expect(read).toHaveBeenCalledTimes(9)
+    expect(r.receive).toHaveBeenCalledExactlyOnceWith(next)
     r.c.destroy()
   })
 
@@ -304,8 +413,9 @@ describe('Cadence attached to a host player', () => {
   it('uses the drawing actually presented at an internal boundary up to half a refresh either side', () => {
     const r = rig()
     r.start()
-    const last = r.picture(0.025, 0.042, undefined, undefined, { pts: 0, side: 'last' })
-    const first = r.picture(0.042, 0.069, undefined, undefined, { pts: 0.042, side: 'first' })
+    r.enter()
+    const last = r.picture(0.025, 0.042, { edge: { pts: 0, side: 'last' } })
+    const first = r.picture(0.042, 0.069, { edge: { pts: 0.042, side: 'first' } })
     r.present(0, 100)
     r.tick(0.047, 136)
     expect(r.receive).toHaveBeenLastCalledWith(last)
@@ -313,7 +423,7 @@ describe('Cadence attached to a host player', () => {
     r.present(0.042, 145)
     r.tick(0.063, 152)
     expect(r.receive).toHaveBeenLastCalledWith(first)
-    const next = r.picture(0.083, 0.101, undefined, undefined, { pts: 0.083, side: 'first' })
+    const next = r.picture(0.083, 0.101, { edge: { pts: 0.083, side: 'first' } })
     r.present(0.083, 168)
     r.tick(0.080, 168)
     expect(r.receive).toHaveBeenLastCalledWith(next)
@@ -327,7 +437,8 @@ describe('Cadence attached to a host player', () => {
     ] as const) {
       const r = rig()
       r.start()
-      const last = r.picture(0.025, 0.042, undefined, undefined, allow ? { pts: 0, side: 'last' } : undefined)
+      r.enter()
+      const last = r.picture(0.025, 0.042, { edge: allow ? { pts: 0, side: 'last' } : undefined })
       r.present(pts, 100)
       r.tick(time, 100 + age)
       expect(last.close).toHaveBeenCalledOnce()
@@ -340,11 +451,11 @@ describe('Cadence attached to a host player', () => {
     for (const side of ['first', 'last'] as const) {
       const r = rig()
       r.start()
-      r.tick(0.004, 0)
+      r.enter(0.004)
       r.tick(0.044, 40)
       const first = side === 'first'
       const pts = first ? 0.082 : 0.04
-      const pic = r.picture(first ? 0.082 : 0.063, first ? 0.101 : 0.082, undefined, undefined, { pts, side })
+      const pic = r.picture(first ? 0.082 : 0.063, first ? 0.101 : 0.082, { edge: { pts, side } })
       r.present(pts, first ? 73 : 46)
       r.tick(0.044, first ? 74 : 80)
       expect(r.receive).toHaveBeenCalledExactlyOnceWith(pic)
@@ -357,8 +468,9 @@ describe('Cadence attached to a host player', () => {
     const r = rig()
     r.video.playbackRate = 0.25
     r.start()
-    const shown = r.picture(0.082, 0.110, undefined, undefined, { side: 'first', pts: 0.082 }, 0.042)
-    const following = r.picture(0.099, 0.123, undefined, undefined, undefined, 0.042)
+    r.enter(0.042)
+    const shown = r.picture(0.082, 0.110, { edge: { side: 'first', pts: 0.082 }, notBefore: 0.042 })
+    const following = r.picture(0.099, 0.123, { notBefore: 0.042 })
     r.present(0.082, 100)
     for (let i = 0; i < 12; i++) {
       r.tick(0.075 + 0.002 * i, 100 + 8 * i)
@@ -381,9 +493,9 @@ describe('Cadence attached to a host player', () => {
     ] as const) {
       const r = rig()
       r.start()
-      r.tick(previous, 0)
+      r.enter(previous)
       r.tick(0.044, 40)
-      r.picture(boundary, boundary + 0.015, undefined, undefined, { pts: boundary, side: 'first' }, notBefore)
+      r.picture(boundary, boundary + 0.015, { edge: { pts: boundary, side: 'first' }, notBefore })
       r.present(report, wall)
       r.tick(0.044, wall)
       expect(r.receive).not.toHaveBeenCalled()
@@ -414,7 +526,7 @@ describe('Cadence attached to a host player', () => {
         const t = Math.max(0, Math.floor((wall + phase) / 40) * 40 - phase) * rate / 1000
         while (shots[next] && shots[next]!.from <= t + 0.2) {
           const p = shots[next++]!
-          r.picture(p.from, p.to, undefined, undefined, p.edge, p.notBefore)
+          r.picture(p.from, p.to, { edge: p.edge, notBefore: p.notBefore })
         }
         if (smooth >= (timeAt(s, frame + 1) ?? Infinity)) {
           while (smooth >= (timeAt(s, frame + 1) ?? Infinity)) frame++
@@ -435,8 +547,8 @@ describe('Cadence attached to a host player', () => {
     r.start()
     r.tick(0, 0)
     r.tick(0.04, 40)
-    r.picture(0.05, 0.065, undefined, undefined, undefined, 0.05)
-    const second = r.picture(0.065, 0.083, undefined, undefined, undefined, 0.05)
+    r.picture(0.05, 0.065, { notBefore: 0.05 })
+    const second = r.picture(0.065, 0.083, { notBefore: 0.05 })
     r.tick(0.04, 56)
     r.tick(0.04, 73)
     expect(r.canvas.hidden).toBe(true)
@@ -462,7 +574,7 @@ describe('Cadence attached to a host player', () => {
     target.dispatchEvent(new Event(name))
     expect(r.canvas.hidden).toBe(true)
     expect(second.close).toHaveBeenCalledOnce()
-    expect(r.picture(1, 1.02, id).close).toHaveBeenCalledOnce()
+    expect(r.picture(1, 1.02, { epoch: id }).close).toHaveBeenCalledOnce()
     expect(r.c.stats().queued).toBe(0)
     r.c.destroy()
   })
@@ -474,7 +586,7 @@ describe('Cadence attached to a host player', () => {
     r.c.onOutput({ type: 'run', from: 30, pts: -10 })
     expect(old.terminate).toHaveBeenCalledOnce()
     expect(r.workers).toHaveLength(2)
-    expect(r.picture(30, 31, r.epoch(), old).close).toHaveBeenCalledOnce()
+    expect(r.picture(30, 31, { worker: old }).close).toHaveBeenCalledOnce()
     old.onerror()
     expect(r.events).toEqual([])
     r.picture(30, 31)
@@ -617,7 +729,7 @@ describe('Cadence attached to a host player', () => {
     expect(r.canvas.hidden).toBe(false)
     r.c.setMode('original')
     expect(r.canvas.hidden).toBe(true)
-    expect(r.picture(0, 0.03, old).close).toHaveBeenCalledOnce()
+    expect(r.picture(0, 0.03, { epoch: old }).close).toHaveBeenCalledOnce()
     expect(r.inputs().at(-1)).toMatchObject({ type: 'clock', mode: 'original' })
     r.c.onOutput({ type: 'fragment', data: Uint8Array.of(42).buffer })
     r.c.setMode('strict')

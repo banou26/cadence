@@ -217,7 +217,10 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         else post({
           type: 'picture', epoch, from: picture.from, to: picture.to,
           edge: picture.edge, notBefore: picture.notBefore, image: picture.image,
-          ...(current.join && { join: { shot: plan.first, pts: k % 5 === 0 ? timeAt(s, slot.frame) ?? null : null } }),
+          join: {
+            shot: plan.first, pts: k % 5 === 0 ? timeAt(s, slot.frame) ?? null : null,
+            ...(!current.join && slot.frame === plan.first && { cut: plan.start }),
+          },
         }, [picture.image])
       }
       // The page already has the tail of this shot. Use the same lookahead to prepare the next one.

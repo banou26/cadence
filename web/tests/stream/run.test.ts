@@ -243,12 +243,39 @@ it('prepares the source before a shot and withholds the pictures until their dis
   expect(mock.prime).toHaveBeenCalledOnce()
 })
 
+it('marks only the first drawing as a possible cut and keeps handoff times on later pictures', async () => {
+  const { handle, frames } = setup()
+  handle(clock(1, 0))
+  handle(fragment(0, 73))
+  await vi.waitFor(() => expect(frames().length).toBeGreaterThan(6))
+  expect(frames()[0]!.join).toEqual({ shot: 0, pts: 0, cut: 0 })
+  expect(frames()[1]!.join).toEqual({ shot: 0, pts: null, cut: 0 })
+  expect(frames()[2]!.join).toEqual({ shot: 0, pts: null })
+  expect(frames()[5]!.join?.pts).toBeCloseTo(2 / 24, 9)
+  expect(frames().slice(2).every((p) => p.join?.cut === undefined)).toBe(true)
+})
+
+it('still requires a matched entry when preparing the display overruns a cut', async () => {
+  const { handle, frames } = setup(-9.25)
+  const ready = Promise.withResolvers<void>()
+  mock.prime.mockReturnValueOnce(ready.promise)
+  handle(clock(1, 0))
+  handle(fragment(0, 73))
+  await vi.waitFor(() => expect(mock.prime).toHaveBeenCalledWith(44))
+  handle(clock(1, 0.95))
+  ready.resolve()
+  await vi.waitFor(() => expect(frames().length).toBeGreaterThan(3))
+  expect(frames().every((p) => p.join?.shot === 0 && p.join.cut === undefined)).toBe(true)
+  const whole = frames().find((p) => p.join?.pts != null)
+  expect(whole?.join?.pts).toBeCloseTo(1, 9)
+})
+
 it('waits for a whole source picture again when restarting inside a checked pan', async () => {
   const { handle, frames } = setup()
   handle(clock(1, 0))
   handle(fragment(0, 73))
   await vi.waitFor(() => expect(frames().length).toBeGreaterThan(0))
-  expect(frames()[0]!.join).toBeUndefined()
+  expect(frames()[0]!.join?.cut).toBe(0)
   for (const [epoch, time] of [[2, 0.21], [3, 0.45], [4, 0.13]] as const) {
     handle(clock(epoch, time, false))
     await vi.waitFor(() => expect(mock.close).toHaveBeenCalledTimes(epoch - 1))

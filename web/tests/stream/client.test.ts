@@ -6,6 +6,12 @@ import { append, displayInterval, intervalOf, timeAt, windowOf } from '../../src
 
 afterEach(() => vi.unstubAllGlobals())
 
+const matchingPixels = () => {
+  const pixels = new Uint8ClampedArray(320 * 540 * 4).fill(255)
+  for (let i = 0; i < pixels.length; i += 8) pixels.fill(40, i, i + 3)
+  return pixels
+}
+
 const rig = (supported = true) => {
   const receive = vi.fn()
   const events: CadenceEvent[] = []
@@ -280,13 +286,14 @@ describe('Cadence attached to a host player', () => {
 
   it.for([0, 1, 1_201])('can confirm an old surface timestamp of %i only when both presentation and pixels agree', (stamp) => {
     const r = rig()
-    const pixels = new Uint8ClampedArray(320 * 90 * 4)
+    vi.stubGlobal('performance', { now: () => 0 })
+    const pixels = new Uint8ClampedArray(320 * 540 * 4)
     for (let i = 0; i < pixels.length; i += 4) {
       const v = i % 8 === 0 ? 60 : 130
       pixels.set([v, v, v, 255], i)
     }
     const wrong = pixels.slice()
-    for (let i = 0; i < 20; i++) wrong[i * 4] = 180
+    for (let i = 0; i < 20; i++) wrong[(3 * 320 + i) * 4] = 180
     const read = vi.fn(() => ({ data: pixels }))
     read.mockReturnValueOnce({ data: wrong })
     const draw = vi.fn()
@@ -311,8 +318,82 @@ describe('Cadence attached to a host player', () => {
     expect(r.receive).not.toHaveBeenCalled()
     r.tick(1.002, 77)
     expect(r.receive).toHaveBeenCalledExactlyOnceWith(p)
-    expect(draw).toHaveBeenCalledTimes(8)
+    expect(draw).toHaveBeenCalledTimes(4)
     expect(close).toHaveBeenCalledTimes(6)
+    r.c.destroy()
+  })
+
+  it('reads the proposed pixels before sampling the live element when the surface timestamp is unusable', () => {
+    const r = rig()
+    const pixels = matchingPixels()
+    const draw = vi.fn()
+    vi.stubGlobal('OffscreenCanvas', function () { return { getContext: () => ({ drawImage: draw, getImageData: () => ({ data: pixels }) }) } })
+    vi.stubGlobal('VideoFrame', function () { return { timestamp: 17, close: vi.fn() } })
+    vi.stubGlobal('performance', { now: () => 117 })
+    r.start()
+    const pic = r.picture(1.008, 1.037, { join: { shot: 24, pts: 1 } })
+    r.present(1, 100, 116.6)
+    r.tick(1.006, 116.7)
+    expect(draw.mock.calls.map(([source]) => source)).toEqual([pic, r.video])
+    expect(r.receive).toHaveBeenCalledExactlyOnceWith(pic)
+    r.c.destroy()
+  })
+
+  it.for(['refresh', 'media', 'combined'])('leaves the video visible if the %s deadline passes during the pixel read', (which) => {
+    const r = rig()
+    const pixels = matchingPixels()
+    let now = 117
+    const read = vi.fn(() => {
+      if (which === 'media') r.video.currentTime = 1.042
+      else now = which === 'combined' ? 123.5 : 129
+      return { data: pixels }
+    })
+    vi.stubGlobal('performance', { now: () => now })
+    vi.stubGlobal('OffscreenCanvas', function () { return { getContext: () => ({ drawImage: vi.fn(), getImageData: read }) } })
+    vi.stubGlobal('VideoFrame', function () { return { timestamp: 17, close: vi.fn() } })
+    r.video.playbackRate = 2
+    r.start()
+    const stale = r.picture(1.008, 1.037, { join: { shot: 24, pts: 1 } })
+    r.present(1, 100, 116.6)
+    r.tick(which === 'combined' ? 1.007 : 1.006, 116.7)
+    expect(read).toHaveBeenCalledOnce()
+    expect(r.receive).not.toHaveBeenCalled()
+    expect(r.canvas.hidden).toBe(true)
+    r.tick(1.051, 140)
+    expect(stale.close).toHaveBeenCalledOnce()
+    r.c.destroy()
+  })
+
+  it('acknowledges only an actual transfer and forgets it on interruption', () => {
+    const r = rig()
+    r.start()
+    r.picture(1, 1.021, { notBefore: 1, join: { shot: 24, pts: null, cut: 1 } })
+    r.tick(0.99)
+    expect(r.inputs().some((m) => m.type === 'clock' && m.joined === 24)).toBe(false)
+    r.tick(1.01)
+    expect(r.receive).toHaveBeenCalledOnce()
+    expect(r.inputs().at(-1)).toMatchObject({ type: 'clock', joined: 24 })
+    r.video.paused = true
+    r.video.dispatchEvent(new Event('pause'))
+    expect(r.inputs().at(-1)).toMatchObject({ type: 'clock', joined: undefined })
+    r.c.destroy()
+  })
+
+  it('charges the repeated clock step as well as the pixel read to a fast handoff', () => {
+    const r = rig()
+    const pixels = matchingPixels()
+    vi.stubGlobal('performance', { now: () => 117 })
+    vi.stubGlobal('OffscreenCanvas', function () { return { getContext: () => ({ drawImage: vi.fn(), getImageData: () => ({ data: pixels }) }) } })
+    vi.stubGlobal('VideoFrame', function () { return { timestamp: 17, close: vi.fn() } })
+    r.video.playbackRate = 2
+    r.start()
+    r.tick(0.954, 83.3)
+    r.tick(0.994, 100)
+    r.picture(1.008, 1.037, { join: { shot: 24, pts: 1 } })
+    r.present(1, 100, 116.6)
+    r.tick(0.994, 116.7)
+    expect(r.receive).not.toHaveBeenCalled()
+    expect(r.canvas.hidden).toBe(true)
     r.c.destroy()
   })
 
@@ -334,13 +415,13 @@ describe('Cadence attached to a host player', () => {
     r.c.destroy()
   })
 
-  it('confirms a scheduled drawing at double speed only during its own refresh', () => {
-    const pixels = new Uint8ClampedArray(320 * 90 * 4).fill(255)
-    for (let i = 0; i < pixels.length; i += 8) pixels.fill(40, i, i + 3)
+  it('requires the newest report even if its successor is scheduled for a future refresh', () => {
+    vi.stubGlobal('performance', { now: () => 0 })
+    const pixels = matchingPixels()
     vi.stubGlobal('VideoFrame', function () { return { timestamp: 17, close: vi.fn() } })
     for (const [expected, successor, wall, allowed] of [
       [116.6, 0, 116.7, true],
-      [116.6, 133.3, 116.7, true],
+      [116.6, 133.3, 116.7, false],
       [116.6, 116.6, 116.7, false],
       [116.6, 0, 128, false],
       [1000, 0, 116.7, false],
@@ -366,7 +447,8 @@ describe('Cadence attached to a host player', () => {
 
   it('limits colour reads on an untimed surface separately for each pan', () => {
     const r = rig()
-    const pixels = new Uint8ClampedArray(320 * 90 * 4).fill(255)
+    vi.stubGlobal('performance', { now: () => 0 })
+    const pixels = new Uint8ClampedArray(320 * 540 * 4).fill(255)
     const read = vi.fn(() => ({ data: pixels }))
     vi.stubGlobal('OffscreenCanvas', function () { return { getContext: () => ({ drawImage: vi.fn(), getImageData: read }) } })
     vi.stubGlobal('VideoFrame', function () { return { timestamp: 0, close: vi.fn() } })

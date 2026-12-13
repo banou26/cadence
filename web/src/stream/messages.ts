@@ -42,6 +42,8 @@ export type CadencePlan = Readonly<{ start: number, end: number, outputs: number
 
 export type Clock = {
   type: 'clock', epoch: number, time: number, playing: boolean, rate: number, mode: CadenceMode,
+  /** First frame of the shot the page has actually shown in this epoch. */
+  joined?: number,
   colour?: DisplayColour, measuringColour?: boolean, revision: number, background?: boolean, ended?: boolean,
 }
 export type Input =

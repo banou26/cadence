@@ -967,17 +967,24 @@ The page records an entry only once it transfers the picture.
 
 At any entry inside a checked pan, including after pause, seek or a mode change, join only on an
 unheld whole source instant. Match the timestamp of the video surface to the checked drawing.
-If the surface time predates even the preceding drawing by half a frame, require both a fresh
-compositor timestamp identifying this drawing and agreement between the surface itself and the
+If the surface time predates even the preceding drawing by half a frame, require both the newest
+compositor timestamp identifying this drawing and agreement between the live video element and the
 checked picture. A callback can announce a future refresh up to half a source frame in advance.
-While that refresh is pending, the previous report can still identify the drawing due now.
+Once it identifies another drawing the previous report cannot confirm entry. Check freshness before
+and after the pixel read. Allow at most half a source frame on both the presentation clock and
+the estimated media clock, including the read time and two milliseconds for rounding and transfer.
 A different adjacent surface timestamp, an unreadable surface or an uncertain match keeps the
 original visible. Limit the pixel comparison to eight attempts per shot between interruptions.
 No lookahead may override a cut or a hold.
 
-For that comparison take the same 160 by 90 samples on both surfaces. Centre the vertical
-samples inside pairs of rows that share chroma. An evenly spaced reduction over all 1080 rows
-would place every centre between pairs, where two chroma filters can disagree on the same picture.
+For that comparison take the same 160 by 90 samples on both surfaces. Read each surface once,
+the video last. One row per chroma pair lets the check select the same centres in both halves
+without reading two halves of a video that may advance between them.
+
+Tell the worker the shot identity on the first successful transfer. Until then, if the last whole
+picture has expired and the next output is less than a clock tick ahead, aim for the next unheld
+whole picture. Give the first attempt a tick of lead and a retry the same 80 ms as a resume.
+Leave an outstanding picture its full interval. Once joined, keep the normal output schedule.
 
 The last pass can match the video element's colour matrix, transfer curve and handling of the
 low bits of ten-bit video. Compare flat samples from the decoder with a 64 by 36 grid from the

@@ -3,23 +3,20 @@ import type { DisplayColour, Swatch } from './messages.js'
 /** Compare the actual video drawing and the proposed whole source picture at the same 14,400
  * locations. Small colour rounding differences are expected. Blank or transparent samples cannot
  * confirm a handoff. The caller also checks the compositor's timestamp. */
-export const sameDrawing = (video: VideoFrame, image: ImageBitmap) => {
+export const sameDrawing = (video: HTMLVideoElement, image: ImageBitmap) => {
   const w = 160, h = 90
-  const c = new OffscreenCanvas(2 * w, h).getContext('2d', { willReadFrequently: true })
+  const c = new OffscreenCanvas(2 * w, 540).getContext('2d', { willReadFrequently: true })
   if (!c) return false
   c.imageSmoothingEnabled = false
-  // A 12:1 reduction centres every sample between two 4:2:0 row pairs, where
-  // chroma filters disagree. Move each half one source row towards the centre.
-  const sample = (source: VideoFrame | ImageBitmap, x: number) => {
-    c.drawImage(source, 0, 1, 1920, 540, x, 0, w, h / 2)
-    c.drawImage(source, 0, 539, 1920, 540, x, h / 2, w, h / 2)
-  }
-  sample(video, 0)
-  sample(image, w)
-  const { data } = c.getImageData(0, 0, w * 2, h)
+  // One row per chroma pair keeps its centre. Read each surface just once so that
+  // the two sampled halves cannot belong to different video frames.
+  c.drawImage(image, w, 0, w, 540)
+  c.drawImage(video, 0, 0, w, 540)
+  const { data } = c.getImageData(0, 0, w * 2, 540)
   let sum = 0, off = 0, low = Infinity, high = -Infinity
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-    const i = (2 * y * w + x) * 4, j = i + w * 4
+    const row = 6 * y + (y < h / 2 ? 3 : 2)
+    const i = (2 * row * w + x) * 4, j = i + w * 4
     if (data[i + 3] !== 255 || data[j + 3] !== 255) return false
     const r = Math.abs(data[i]! - data[j]!)
     const g = Math.abs(data[i + 1]! - data[j + 1]!)

@@ -252,40 +252,32 @@ it('releases video and temporary GPU storage on a refused, failed or stalled rea
   }
 })
 
-it('samples the same 90 row pairs on both surfaces, centred inside each chroma pair', () => {
-  const a = {} as VideoFrame, b = {} as ImageBitmap
-  const data = new Uint8ClampedArray(320 * 90 * 4)
+it('samples the same 90 pairs of chroma rows in one read of each surface', () => {
+  const video = {} as HTMLVideoElement, image = {} as ImageBitmap
+  const data = new Uint8ClampedArray(320 * 540 * 4)
   const drawImage = vi.fn()
   vi.stubGlobal('OffscreenCanvas', function () {
     return { getContext: () => ({ drawImage, getImageData: () => ({ data }) }) }
   })
-  sameDrawing(a, b)
-  const rows = (source: VideoFrame | ImageBitmap, left: number) => {
-    const positions: number[] = []
-    for (const [image, ...args] of drawImage.mock.calls) {
-      if (image !== source) continue
-      const [x, y, width, height, dx, dy, w, h] = args.length === 4 ? [0, 0, 1920, 1080, ...args] : args
-      expect([x, width, dx, dy, w]).toEqual([0, 1920, left, positions.length, 160])
-      expect(y).toBeGreaterThanOrEqual(0)
-      expect(y + height).toBeLessThanOrEqual(1080)
-      for (let i = 0; i < h; i++) {
-        const centre = y + (i + 0.5) * height / h
-        expect(centre % 2).toBe(1)
-        positions.push(centre)
-      }
-    }
-    return positions
+  // Only the historical sample centres have opaque pixels. Removing any one must fail the check.
+  const centres = Array.from({ length: 90 }, (_, y) => y < 45 ? 7 + 12 * y : 545 + 12 * (y - 45))
+  for (const centre of centres) {
+    const start = 320 * ((centre - 1) / 2) * 4
+    for (let i = start; i < start + 320 * 4; i += 4) data.set([i % 8 ? 40 : 150, 80, 75, 255], i)
   }
-  const video = rows(a, 0)
-  expect(new Set(video).size).toBe(90)
-  expect(video).toEqual(rows(b, 160))
-  expect(video[0]).toBe(7)
-  expect(video.at(-1)).toBe(1073)
+  expect(sameDrawing(video, image)).toBe(true)
+  expect(drawImage.mock.calls).toEqual([[image, 160, 0, 160, 540], [video, 0, 0, 160, 540]])
+  for (const centre of centres) {
+    const alpha = 320 * ((centre - 1) / 2) * 4 + 3
+    data[alpha] = 0
+    expect(sameDrawing(video, image)).toBe(false)
+    data[alpha] = 255
+  }
 })
 
 it('confirms opaque drawings with small rounding differences but rejects widespread or local changes', () => {
-  const a = {} as VideoFrame, b = {} as ImageBitmap
-  const data = new Uint8ClampedArray(320 * 90 * 4)
+  const a = {} as HTMLVideoElement, b = {} as ImageBitmap
+  const data = new Uint8ClampedArray(320 * 540 * 4)
   const ctx = { imageSmoothingEnabled: true, drawImage: vi.fn(), getImageData: () => ({ data }) }
   vi.stubGlobal('OffscreenCanvas', function () { return { getContext: () => ctx } })
   const fill = (offset: number) => {
@@ -300,11 +292,12 @@ it('confirms opaque drawings with small rounding differences but rejects widespr
   fill(3)
   expect(sameDrawing(a, b)).toBe(false)
   fill(0)
-  data[3] = 0
+  const first = 3 * 320 * 4
+  data[first + 3] = 0
   expect(sameDrawing(a, b)).toBe(false)
   fill(0)
-  for (let i = 0; i < 14; i++) data[i * 4] = 120
+  for (let i = 0; i < 14; i++) data[first + i * 4] = 120
   expect(sameDrawing(a, b)).toBe(true)
-  data[14 * 4] = 120
+  data[first + 14 * 4] = 120
   expect(sameDrawing(a, b)).toBe(false)
 })

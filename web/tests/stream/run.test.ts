@@ -270,6 +270,35 @@ it('still requires a matched entry when preparing the display overruns a cut', a
   expect(whole?.join?.pts).toBeCloseTo(1, 9)
 })
 
+it.for([false, true])('gets ahead only before the page has confirmed a handoff (joined %s)', async (joined) => {
+  const { handle, frames } = setup()
+  handle(clock(1, 0))
+  handle(fragment(0, 73))
+  await vi.waitFor(() => expect(frames().length).toBeGreaterThanOrEqual(18))
+  mock.draw.mockClear()
+  handle({ ...clock(1, 0.49), joined: joined ? 0 : undefined })
+  await vi.waitFor(() => expect(mock.draw).toHaveBeenCalled())
+  const k = mock.draw.mock.calls[0]![0]
+  if (joined) expect(k).toBeLessThan(35)
+  else expect(k).toBe(35)
+})
+
+it('does not jump over a whole drawing that the page still has time to accept', async () => {
+  const { handle, frames } = setup()
+  const pending = Promise.withResolvers<void>()
+  mock.draw.mockImplementation(async (k: number) => {
+    if (k === 5) await pending.promise
+    return { from: k / 60, to: (k + 1) / 60, notBefore: 0, image: { close: vi.fn() } }
+  })
+  handle(clock(1, 0))
+  handle(fragment(0, 73))
+  await vi.waitFor(() => expect(mock.draw).toHaveBeenCalledWith(5, 'bt709'))
+  handle(clock(1, 0.092))
+  pending.resolve()
+  await vi.waitFor(() => expect(frames().length).toBeGreaterThan(6))
+  expect(mock.draw.mock.calls.slice(5, 7).map(([k]) => k)).toEqual([5, 6])
+})
+
 it('waits for a whole source picture again when restarting inside a checked pan', async () => {
   const { handle, frames } = setup()
   handle(clock(1, 0))

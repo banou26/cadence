@@ -23,7 +23,7 @@ type Plan = {
   selected?: Shot, revision?: number, pixels?: Retained, sent?: number,
 }
 type Current = {
-  plan: Plan, epoch: number, k: number, join: boolean, colour?: DisplayColour, colourBy?: number,
+  plan: Plan, epoch: number, k: number, join: boolean, colour?: DisplayColour, colourBy?: number, offeredUntil?: number,
   source: NonNullable<Awaited<ReturnType<Painter['begin']>>>,
 }
 
@@ -215,11 +215,27 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         const k = current.k
         const slot = intervalOf(s, k)
         if (slot && slot.from > clock.time + queueTime(clock.rate)) break
+        if (slot && clock.time > plan.start && clock.joined !== plan.first &&
+          (current.offeredUntil === undefined || clock.time >= current.offeredUntil)) {
+          // The page still needs a whole picture. A late renderer can spend the rest of
+          // the pan on intermediate pictures that it cannot show. Aim one clock tick
+          // ahead at the cut, then use the same lead as a resume after a missed offer.
+          const tick = clock.time + 0.03 * clock.rate
+          if (slot.to <= clock.time || slot.from < tick) {
+            const ready = current.offeredUntil === undefined ? tick : clock.time + 0.08 * clock.rate
+            const next = firstWhole(s, shot, ready)
+            if (next > k && next < shot.first + shot.outputs) {
+              current.k = next
+              continue
+            }
+          }
+        }
         current.k++
         if (!slot || slot.to <= clock.time) continue
         current.colour ??= clock.colour ?? 'bt709'
         const picture = await current.source.draw(k, current.colour)
         if (!picture) continue
+        if (k % 5 === 0) current.offeredUntil = picture.to
         if (closed || clock.epoch !== epoch || picture.to <= clock.time) picture.image.close()
         else post({
           type: 'picture', epoch, from: picture.from, to: picture.to,

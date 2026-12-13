@@ -1026,10 +1026,23 @@ in flight. Original mode keeps analysing for comparison. Strict mode leaves an e
 single output is held.
 
 The worker retains the compact readings for complete whole-image attempts within the rolling window.
-The display can change the action of any check, the edge depth and the majority fallback. This applies
+The display can change the action of any check, the edge depth and the fallback. This applies
 the same policy function as the reference player, at the original instants. A mode change replaces the
 list of eligible shots and invalidates every queued picture, including replies to earlier selections.
-The Auto decisions and counts remain available for comparison. Nothing outside this window is saved.
+The Auto decisions and counts remain available for comparison. The current decisions include each
+refusal and the independent motion share where measured. Nothing outside this window is saved.
+
+The live custom mode can set inclusive percentage limits for held outputs, reversed motions, the mean
+unsupported share across the shot and the unsupported share of one output. Only an explicit output
+limit replaces the local made up patch test. The shot average still includes every in-between output
+as moved. Individual changes can be checked even where the shot passes its reversal limit.
+
+A separate independent motion limit can request the whole-picture checks on a shot that Auto
+would leave original for its measured share on another track. Auto still requires below 0.5% less
+the 0.2 percentage point margin. The custom limit replaces just this comparison. The lead's speed
+and support margins, colour evidence and complete output checks still apply. A new selection must
+qualify again against the measured share. An earlier refusal without full checks requires another
+scan. No mode enables the layered renderer.
 
 The worker bounds its compressed window by both duration and bytes. The scan reuses recent verified
 planes while checking a shot. When only the end of the shot fits, both decoders can reread the missing

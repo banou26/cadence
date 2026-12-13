@@ -3,7 +3,7 @@ import type { Order } from '../../src/gate/order.ts'
 
 import { describe, expect, it } from 'vite-plus/test'
 
-import { banded, orderBanded } from '../../src/gate/bands.ts'
+import { banded, extraAttempt, orderBanded } from '../../src/gate/bands.ts'
 import { DRAGGED, gateOf, JUDGED, REFERENCE, WHOLE } from '../../src/gate/moved.ts'
 import { IDENTITY } from '../../src/host.ts'
 import { SLOW } from '../../src/gate/order.ts'
@@ -113,6 +113,17 @@ describe('the gate with bands', () => {
 describe("the order's bands", () => {
   const moved: Order = { order: ['moved', 'repeat'], reason: '0.30% of the frame holds still, under 0.5%: one moving image' }
   const fine = { fastest: 2, support: 0.2, share: 0.003 }
+  it('only an explicit motion limit admits extra checks and never waives the other margins', () => {
+    const b = { share: 0.002, slow: 0.1, support: 0.001 }
+    expect(extraAttempt(fine, b)).toBe(false)
+    expect(extraAttempt(fine, b, 0.003)).toBe(true)
+    expect(extraAttempt({ ...fine, share: 0.002 }, b, 0.03)).toBe(false)
+    expect(extraAttempt({ ...fine, share: 0.0218 }, b, 0.03)).toBe(true)
+    expect(extraAttempt({ ...fine, share: 0.03 }, b, 0.03)).toBe(true)
+    expect(extraAttempt({ ...fine, share: 0.030001 }, b, 0.03)).toBe(false)
+    expect(extraAttempt({ ...fine, fastest: 0.59 }, b, 1)).toBe(false)
+    expect(extraAttempt({ ...fine, support: 0.0059 }, b, 1)).toBe(false)
+  })
   it('bands of 0 keep the order of the reference at its bounds; only a moved order is touched', () => {
     expect(orderBanded(moved, { fastest: SLOW, support: IDENTITY, share: next(IDENTITY, -1) })).toBe(moved)
     const off: Order = { order: ['repeat'], reason: 'no moving track was found' }

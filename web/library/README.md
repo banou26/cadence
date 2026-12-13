@@ -33,9 +33,8 @@ For a private trial, install the archive supplied in the kit.
 npm install ./banou-cadence-0.1.0-alpha.5.tgz
 ```
 
-When upgrading, replace both the package and its worker. See
-[Use the existing player engine](#use-the-existing-player-engine) for the stock player.
-The React `videoLayer` example requires a separate private companion.
+When upgrading, replace both the package and its worker. The React `videoLayer` example
+requires `@banou/media-player` 0.10.76 or the trial companion.
 
 The package contains a browser ESM entry, TypeScript declarations and a bundled module worker. Serve the
 worker as a real JavaScript file on the page's origin, using HTTPS or localhost. In Vite, import it with
@@ -102,7 +101,7 @@ seeks to keep the same drawing timing. A new initialization segment clears this 
 
 ## Optional React integration
 
-The private `@banou/media-player@0.10.73-cadence.0` companion in the trial kit adds the optional `videoLayer` prop.
+Use the optional `videoLayer` prop in `@banou/media-player` 0.10.76 or later.
 Keep this function stable across React renders. The player places the overlay below subtitles and controls
 and destroys it on unmount. Removing the prop releases Cadence while the video keeps playing.
 
@@ -162,13 +161,38 @@ export function chooseChecks(cadence: Cadence) {
 | `carried` | Motion applied to a drawing that should stay still |
 | `dragged` | A change in motion that the interpolation reverses |
 | `edgeDepth` | Minimum depth of an edge defect, an integer from 1 to 32 pixels, default 8 |
-| `fallback` | Keep the shot original if over half its in-between pictures would be skipped, default true |
+| `fallback` | Keep the shot original when the skipped share exceeds `heldPercent`, default true |
+| `heldPercent` | Maximum share of skipped in-between pictures before fallback, default 50 |
+| `frameErrorPercent` | Maximum share of unsupported pixels on an in-between picture. Overrides the `blob` test for a 15 by 15 pixel patch with more than 100 unsupported pixels. Omit to keep that test. |
+| `shotErrorPercent` | Maximum mean share of unsupported pixels over all in-between pictures, including skipped ones, default 1 |
+| `reversedPercent` | Maximum share of measured motions taken back at a change of source frame, default 10 |
+| `dragEverywhere` | With `dragged: 'skip'`, check individual changes even when the shot average passes, default false |
+| `independentPercent` | Maximum share of the picture that holds still or follows another motion during a camera move. Omit for Auto's stricter test. |
 
-Changing checks uses the measurements already in the rolling buffer. No setting enables layered motion,
-unverified source frames or incomplete checks. Invalid options throw before changing the current mode.
+All percentages take numbers from 0 to 100, including decimals. A value exactly at a custom limit
+passes that check. For example, to allow up to 3% unsupported pixels both on one frame and across the shot,
+call `cadence.setMode({ frameErrorPercent: 3, shotErrorPercent: 3 })`. A pixel is unsupported when neither
+source frame accounts for its colour at that position under the measured motion. A compact visible defect
+can fit within a small percentage. Other checks continue to apply. Setting `blob` to `'keep'` leaves the
+shot average in force. Setting it to `'shot'` rejects the whole shot if any frame crosses the frame limit.
+
+Independent motion is a separate measurement. Auto requires less than 0.3% after its safety margin.
+For example, `cadence.setMode({ independentPercent: 3 })` lets Cadence check a whole-picture move
+even where 2.18% of the frame appears to hold still. This can move a drawing that should stay in place.
+It never enables the layered renderer. Raising the limit applies to upcoming analysis and shots with
+complete readings in the rolling buffer. A shot already excluded before its frame checks needs a new
+scan, for example after a seek to an earlier cut. Lowering or removing the limit immediately rechecks
+eligibility. Unverified source frames and incomplete checks always stay original.
+
+Invalid options throw before changing the current mode.
 `cadence.plans()` returns the selected shots in the current buffer, each with `start` and `end` in seconds,
 `outputs` and `heldOutputs`. Read it on your UI refresh. It is empty while a new selection is pending,
 in Original mode, after a new remuxer run and after shutdown.
+
+`cadence.decisions()` includes both selected and declined shots under the current settings. Each entry
+has `start`, `end`, `converted`, `reason` and, where measured, `independentPercent`. Match the video clock
+against `start <= video.currentTime && video.currentTime < end`. Check `cadence.stats().visible` for
+whether the overlay is actually shown. A mode change or new run clears decisions until the worker replies.
 
 `cadence.stats()` returns a snapshot. `approved` counts shots accepted under the default checks and `held`
 counts flagged outputs in those shots. `received` counts active pictures delivered to the page, `shown`
@@ -217,8 +241,9 @@ stops the worker, closes queued bitmaps, removes listeners and hides the canvas.
   the last keyframe. In the background the worker accepts buffered input and suspends analysis between
   operations. The display device is released in the background and at the end.
   Returning to the tab or replaying can take a moment to prepare new pictures.
-- Layers with independent motion, unsupported formats, incomplete shots and shots over 360 source frames
-  stay original. Slow hardware can leave more shots original. WebGPU availability alone cannot guarantee 60 fps.
+- Auto leaves shots with independent motion original. Unsupported formats, incomplete shots and shots over
+  360 source frames always stay original. Slow hardware can leave more shots original. WebGPU availability
+  alone cannot guarantee 60 fps.
 - The stream retains at most 90 seconds or 96 MiB of compressed video. Input waiting for the worker is
   capped at 48 MiB. With WebCodecs the scanner can reuse up to 120 decoded frames within 640 MiB. With
   portable decoding, analysis and display share up to 240 frames within 1,280 MiB. The presentation queue

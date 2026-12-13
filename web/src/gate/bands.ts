@@ -19,6 +19,13 @@ export type GateBands = Partial<Record<PatchKey | 'dragged' | 'judged' | 'made u
 /** The order's three: the share held apart (under IDENTITY gives 'moved'), the fastest track's speed (px a frame,
  * against SLOW) and the lead's support (against IDENTITY). */
 export type OrderBands = { share?: number, slow?: number, support?: number }
+type Motion = { fastest: number, support: number, share: number }
+
+/** Extra live attempts still need a fast, well-supported lead. A custom percentage can replace
+ * only the independent motion bound, including its margin. The colour and output checks follow. */
+export const extraAttempt = (v: Motion, bands: OrderBands, limit?: number) =>
+  limit !== undefined && v.fastest >= SLOW + (bands.slow ?? 0) && v.support >= IDENTITY + (bands.support ?? 0) &&
+  v.share >= IDENTITY - (bands.share ?? 0) && Math.fround(v.share) <= Math.fround(limit)
 
 /** A share band as a percent (its digits as they are), a count or px band as it is. */
 const share = (band: number) => `${+(band * 100).toPrecision(6)}%`
@@ -58,7 +65,7 @@ export const banded = (bands: GateBands = {}): Rules => ({
  * 'repeat' where the fastest track lies under SLOW + band, the lead's support under IDENTITY + band, or the share at
  * or over IDENTITY - band, in cli._order's order and words (the share's are the order's own reason). Any other order
  * is kept. Not wired yet: the shadow calls it in step 8b, after `orderOf`, before the gate. */
-export const orderBanded = (o: Order, v: { fastest: number, support: number, share: number }, bands: OrderBands = {}): Order => {
+export const orderBanded = (o: Order, v: Motion, bands: OrderBands = {}): Order => {
   if (o.order[0] !== 'moved') return o
   const slow = bands.slow ?? 0, support = bands.support ?? 0, apart = bands.share ?? 0
   const refuse = (reason: string): Order => ({ order: ['repeat'], reason })

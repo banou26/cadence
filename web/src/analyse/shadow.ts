@@ -36,7 +36,7 @@ import { sameKind, stages } from '../source/decode.ts'
 import { frameSource } from '../source/index.ts'
 import { packReadings } from '../record/readings.ts'
 import { attempt, attemptBytes, inputOf, kindOf } from '../gate/attempt.ts'
-import { orderBanded } from '../gate/bands.ts'
+import { extraAttempt, orderBanded } from '../gate/bands.ts'
 import { orderOn, tabTable } from '../gate/evidence.ts'
 import { apartOf, apartShare, colourMotion, leadOf, orderOf, sharesOf, sharesPlan, speedOf } from '../gate/order.ts'
 import { DEFAULT } from '../gate/policy.ts'
@@ -268,6 +268,8 @@ export type Shadowed = {
   secondary?: { track: ReturnType<typeof briefOf>, share: number }[],
   /** The unrounded values the order checked, for comparing measured margins on the host. */
   order?: { fastest: number, support: number, share: number }
+  /** Auto's independent motion refusal when a live custom limit requested a full gate anyway. */
+  autoRefusal?: string
   /** (slice 6, step 8b) for an order 'moved': the lead's index, the third read's kind, and the gate when it was asked */
   lead?: number, kind?: Kind, gate?: Gated,
   /** ms of each part, the frames each read read, the frames kept at most (float32 and half luma; RGBA) */
@@ -310,6 +312,7 @@ export const timingFor = () => ({
  * unmodified order. A local decision also checks for movement while the leading track rests. */
 export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | undefined, options: {
   broken?: boolean, bands?: OrderBands, native?: boolean, local?: boolean, timing?: ReturnType<typeof timingFor>
+  independentLimit?: () => number | undefined
 } = {}) => {
   const { broken, bands = ORDER_BANDS, native = false, local = false } = options
   const { device } = g
@@ -642,9 +645,11 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
             tracks: briefs, tau: noise.tau, shares: shares.slice(0, tracks.length), order: v,
             ...(secondary.length && { secondary: secondary.map((t, i) => ({ track: briefOf(t), share: shares[tracks.length + i]! })) }),
           }
-          if (done.order[0] !== 'moved') return out(stageOf(done.order, done.reason), done.reason, details)
           const banded = orderBanded(done, v, bands)
-          if (banded !== done) return out('band', banded.reason, details)
+          const autoRefusal = banded.order[0] !== 'moved' ? banded.reason : undefined
+          if (autoRefusal && !(local && extraAttempt(v, bands, options.independentLimit?.()))) {
+            return out(banded !== done ? 'band' : stageOf(done.order, done.reason), autoRefusal, details)
+          }
           if (local) {
             drop()
             await held()
@@ -655,7 +660,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
               return out('still', 'the sampled colours show too little motion', details)
             }
           }
-          return out('moved', done.reason, { ...details, lead, kind: kind!, moved: { tracks, lead, tau: noise.tau, kind: kind! } })
+          return out('moved', done.reason, { ...details, autoRefusal, lead, kind: kind!, moved: { tracks, lead, tau: noise.tau, kind: kind! } })
         } finally {
           ms.order = performance.now() - t0
           tally(o.stats)

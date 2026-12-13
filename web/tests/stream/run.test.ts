@@ -516,21 +516,57 @@ it('switches a measured refusal on and off in the live buffer without rescanning
   const latest = () => sent.filter((m) => m.type === 'plans').at(-1)
   handle(clock(1, 0, false))
   handle(fragment(0, 73))
-  await vi.waitFor(() => expect(latest()).toEqual({ type: 'plans', revision: 1, plans: [] }))
+  const refused = [{ start: 0, end: 1, converted: false, reason: 'too many held pictures' }]
+  await vi.waitFor(() => expect(latest()).toEqual({ type: 'plans', revision: 1, plans: [], decisions: refused }))
   expect(mock.begin).not.toHaveBeenCalled()
   handle({ ...clock(2, 0, false), mode: { fallback: false } })
   await vi.waitFor(() => expect(latest()?.plans[0]?.heldOutputs).toHaveLength(32))
   expect(mock.begin).not.toHaveBeenCalled()
   handle({ ...clock(3, 0), mode: { edge: 'keep' } })
   await vi.waitFor(() => expect(frames().length).toBeGreaterThan(0))
-  expect(latest()).toEqual({ type: 'plans', revision: 3, plans: [{ start: 0, end: 1, outputs: 59, heldOutputs: [] }] })
+  expect(latest()).toEqual({
+    type: 'plans', revision: 3, plans: [{ start: 0, end: 1, outputs: 59, heldOutputs: [] }],
+    decisions: [{ start: 0, end: 1, converted: true, reason: 'moved' }],
+  })
   expect(mock.begin.mock.calls[0]![1].moved.held).toEqual([])
   handle(clock(4, 0.1))
-  await vi.waitFor(() => expect(latest()).toEqual({ type: 'plans', revision: 4, plans: [] }))
+  await vi.waitFor(() => expect(latest()).toEqual({ type: 'plans', revision: 4, plans: [], decisions: refused }))
   expect(mock.close).toHaveBeenCalledOnce()
   expect(scan).toHaveBeenCalledOnce()
   expect(sent.filter((m) => m.type === 'shot')).toHaveLength(1)
   expect(sent.find((m) => m.type === 'shot')).toMatchObject({ converted: false, outputs: 0, heldOutputs: [] })
+})
+
+it('reports the active limit separately from Auto, including shots without frame checks', async () => {
+  const reason = 'layers are switched off: 2.18% of the frame holds still over one moving track'
+  const independentShare = 0.0218
+  mock.open.mockImplementationOnce(async (_g: unknown, _s: Window, hooks: { decision: (d: Decision) => void }) => ({
+    destroy: mock.release, pause: mock.pause,
+    scan: async () => {
+      const outputs = Array.from({ length: 59 }, (_, k): Reading => [k % 5 ? [0, 0.3, 0, 0, 0, 0, 0] : 0])
+      hooks.decision({ first: 0, last: 23, reason, independentShare, checked: {
+        frames: [0, 23], first: 0, outputs: 59, verdict: 'moved', independentShare, autoRefusal: reason,
+        moved: { tau: 0.02, tracks: [], lead: 0, readings: { outputs, tau: 5, changes: [] } },
+      } })
+      hooks.decision({ first: 24, last: 47, reason: 'partial shot' })
+    },
+  }))
+  const { handle, sent } = setup()
+  const latest = () => sent.filter((m) => m.type === 'plans').at(-1)
+  handle({ ...clock(1, 0, false), mode: { independentPercent: 3 } })
+  handle(fragment(0, 73))
+  await vi.waitFor(() => expect(latest()?.decisions).toHaveLength(2))
+  expect(latest()?.plans).toHaveLength(1)
+  expect(latest()?.decisions[0]).toMatchObject({ converted: true, reason: 'moved' })
+  expect(latest()?.decisions[0]?.independentPercent).toBeCloseTo(2.18)
+  expect(latest()?.decisions[1]).toMatchObject({ converted: false, reason: 'partial shot' })
+  handle({ ...clock(2, 0, false), mode: { independentPercent: 2 } })
+  await vi.waitFor(() => expect(latest()?.decisions[0]?.reason).toContain('2.18% independent motion, over 2%'))
+  expect(latest()?.plans).toEqual([])
+  handle(clock(3, 0, false))
+  await vi.waitFor(() => expect(latest()?.decisions[0]).toMatchObject({ converted: false, reason }))
+  expect(latest()?.plans).toEqual([])
+  expect(sent.filter((m) => m.type === 'shot').map((m) => m.converted)).toEqual([false, false])
 })
 
 it('can retain two adjacent shots, releases each after display and seeks back by decoding', async () => {

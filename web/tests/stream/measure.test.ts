@@ -3,6 +3,7 @@ import type { Pace } from '../../src/pace.ts'
 import type { Feed } from '../../src/source/decode.ts'
 import type { GateAsk } from '../../src/analyse/shadow.ts'
 import type { Decision } from '../../src/stream/measure.ts'
+import type { CadenceMode } from '../../src/stream/messages.ts'
 import type { VideoTrack } from '../../src/stream/mp4.ts'
 
 import { beforeEach, describe, expect, it, vi } from 'vite-plus/test'
@@ -17,6 +18,7 @@ const state = vi.hoisted(() => ({
   checked: [] as number[][], partial: false, end: 'judged', now: -1,
   epoch: 0, playing: true, sources: 0, closed: 0, shifts: [] as number[],
   gate: undefined as ((first: number, ask: GateAsk) => void) | undefined,
+  mode: 'auto' as CadenceMode, limits: [] as (number | undefined)[], extra: false,
   readers: [] as boolean[], timing: [] as unknown[],
   instants: [] as number[][],
   batchSizes: [] as number[][],
@@ -80,21 +82,23 @@ vi.mock('../../src/scout/index.ts', () => ({ scout: async (_g: Gpu, pace: Pace) 
 }) }))
 vi.mock('../../src/analyse/shadow.ts', () => ({
   timingFor: () => ({}),
-  shadowOn: async (_g: unknown, feed: Feed, _gate: unknown, options: { timing: unknown }) => ({
+  shadowOn: async (_g: unknown, feed: Feed, _gate: unknown, options: { timing: unknown, independentLimit: () => number | undefined }) => ({
     judge: async (a: number, b: number, offset: number, _s: unknown, _active: unknown, kept: string, ask: GateAsk) => {
       await state.inspect?.(feed)
       state.readers.push(!!feed.planes)
       state.timing.push(options.timing)
+      state.limits.push(options.independentLimit())
       state.instants.push([...ask.instants])
       const { span } = ask
       expect(ask.submitMs).toBe(12)
       state.checked.push([a, b, offset])
       expect(kept).toBe('float32')
       expect(state.live).toBeLessThanOrEqual(6)
+      const extra = state.extra ? { order: { share: 0.0218 }, autoRefusal: '2.18% of the frame holds still' } : {}
       state.gate?.(a, ask)
       const outputs = Array.from({ length: span.outputs - Number(state.partial) }, () => [0])
       const entry = { ...span, verdict: 'moved', moved: { tracks: [], tau: 0.03, lead: 0, readings: { outputs } } }
-      return { stage: 'moved', gate: { entry, end: state.end, verdict: 'moved', outputs: span.outputs, kind: { native: state.native, format: 'I420', matrix: 'bt709' } } }
+      return { ...extra, stage: 'moved', gate: { entry, end: state.end, verdict: 'moved', outputs: span.outputs, kind: { native: state.native, format: 'I420', matrix: 'bt709' } } }
     },
     destroy: () => {},
   }),
@@ -109,7 +113,7 @@ const setup = async (from = 0) => {
   const decisions: Decision[] = []
   const reader = await measureOn({} as Gpu, s, {
     active: () => true, yield: () => undefined, decision: (d) => decisions.push(d),
-    head: () => ({ epoch: state.epoch, time: state.now, playing: state.playing }),
+    head: () => ({ epoch: state.epoch, time: state.now, playing: state.playing, mode: state.mode }),
   })
   return { s, reader, decisions }
 }
@@ -124,12 +128,30 @@ beforeEach(() => {
   state.closed = 0
   state.readers = []
   state.timing = []
+  state.limits = []
+  state.mode = 'auto'
+  state.extra = false
   state.instants = []
   state.batchSizes = []
   Object.assign(state, { exact: true, native: true, partial: false, now: -1, open: true, end: 'judged', fail: false, live: 0, checked: [], cuts: new Set() })
 })
 
 describe('a fresh analysis of the player’s stream', () => {
+  it('samples the current motion limit during analysis and keeps Auto separate from extra attempts', async () => {
+    const { s, reader, decisions } = await setup()
+    state.cuts.add(12)
+    state.mode = { independentPercent: 3 }
+    state.extra = true
+    state.gate = () => { state.mode = 'auto'; state.extra = false }
+    append(s, group(0, 24), true)
+    await reader.scan(s.groups[0]!)
+    expect(state.limits).toEqual([0.03, undefined])
+    expect(decisions[0]?.shot).toBeUndefined()
+    expect(decisions[0]?.reason).toContain('2.18%')
+    expect(decisions[0]?.checked).toMatchObject({ verdict: 'moved', independentShare: 0.0218 })
+    expect(decisions[1]?.shot).toBeDefined()
+    await reader.destroy()
+  })
   it('continues a pan across appends and closes it only at a cut, before end of file', async () => {
     const { s, reader, decisions } = await setup()
     state.cuts.add(14)

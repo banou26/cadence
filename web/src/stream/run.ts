@@ -4,6 +4,7 @@ import type { Clock, DisplayColour, Input, Output } from './messages.ts'
 import type { Window } from './window.ts'
 import type { Portable } from './decoder.ts'
 import type { Retained } from './planes.ts'
+import type { Checked } from './selection.ts'
 
 import { open } from '../device.ts'
 import { checkCompletion } from '../completion.ts'
@@ -13,13 +14,14 @@ import { decoderFrom, packetReaders } from './decoder.ts'
 import { measureOn } from './measure.ts'
 import { videoSamples, videoTrack } from './mp4.ts'
 import { paintOn } from './paint.ts'
-import { selectShot } from './selection.ts'
+import { selectionOf } from './selection.ts'
 import { surfaceGrid, swatchOf } from './swatches.ts'
 import { append, feedOf, frameOffset, intervalOf, ready, scanEnd, timeAt, windowOf } from './window.ts'
 
 type Painter = Awaited<ReturnType<typeof paintOn>>
 type Plan = {
-  first: number, start: number, end: number, standard?: Shot, checked?: Shot,
+  first: number, start: number, end: number, standard?: Shot, checked?: Checked,
+  autoReason: string, reason: string, independentShare?: number,
   selected?: Shot, revision?: number, pixels?: Retained, sent?: number,
 }
 type Current = {
@@ -98,7 +100,10 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
   const plans: Plan[] = []
   let changed = false
   const select = (p: Plan, s: Window) => {
-    p.selected = clock.mode === 'auto' ? p.standard : p.checked && selectShot(p.checked, frameOffset(s), clock.mode)
+    const { mode } = clock
+    const selected = mode !== 'auto' && p.checked ? selectionOf(p.checked, frameOffset(s), mode) : undefined
+    p.selected = mode === 'auto' ? p.standard : selected?.shot
+    p.reason = selected?.reason ?? (mode === 'original' ? 'original mode' : p.autoReason)
     p.revision = clock.revision
     changed = true
   }
@@ -180,7 +185,11 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       const active = plans.flatMap(({ start, end, selected }) => selected ? [{
         start, end, outputs: selected.outputs, heldOutputs: selected.moved?.held?.map((h) => h.k) ?? [],
       }] : [])
-      post({ type: 'plans', revision, plans: active })
+      const decisions = plans.map(({ start, end, selected, reason, independentShare }) => ({
+        start, end, converted: !!selected, reason,
+        ...(independentShare !== undefined && { independentPercent: independentShare * 100 }),
+      }))
+      post({ type: 'plans', revision, plans: active, decisions })
     }
     for (const p of plans) if (p.pixels && (away || p.end <= time || (mode === 'original' && p !== current?.plan))) release(p)
     if (away || (painter && !plan && !current && Math.abs(time - lastDisplay) >= lead)) {
@@ -318,13 +327,14 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
             type: 'shot', start, end, converted: !!d.shot, reason: d.reason,
             outputs: d.shot?.outputs ?? 0, held: heldOutputs.length, heldOutputs,
           })
-          if (d.shot || d.checked) {
-            const plan: Plan = { first: d.first, standard: d.shot, checked: d.checked, start, end }
-            select(plan, s)
-            if (plan.selected && end > clock.time) plan.pixels = d.take?.()
-            plans.push(plan)
-            render()
+          const plan: Plan = {
+            first: d.first, standard: d.shot, checked: d.checked, start, end,
+            autoReason: d.reason, reason: d.reason, independentShare: d.independentShare,
           }
+          select(plan, s)
+          if (plan.selected && end > clock.time) plan.pixels = d.take?.()
+          plans.push(plan)
+          render()
         },
       })
       if (!closed) post({ type: 'ready', decoder: s.planes ? 'wasm' : 'webcodecs' })

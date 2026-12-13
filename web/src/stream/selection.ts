@@ -2,42 +2,64 @@ import type { Policy } from '../gate/policy.ts'
 import type { Shot } from '../record/index.ts'
 import type { CadenceMode } from './messages.ts'
 
+import { limitText, pyPercent } from '../gate/moved.ts'
 import { DEFAULT } from '../gate/policy.ts'
 import { decideShot } from '../play/setting.ts'
 import { inputsOf } from '../record/index.ts'
 import { instantsOf } from '../record/timeline.ts'
 
+/** Complete frame readings plus the separate motion test. An extra attempt is never eligible
+ * without an explicit independent motion limit, even after a switch to Keep. */
+export type Checked = Shot & { independentShare?: number, autoRefusal?: string }
+
+const share = (percent?: number) => percent === undefined ? undefined : percent / 100
+
+/** An explicit motion limit applies both to the scan and to selection in the rolling buffer. */
+export const independentLimit = (mode: CadenceMode) => typeof mode === 'object' ? share(mode.independentPercent) : undefined
+
 const checks = (mode: Exclude<CadenceMode, 'original' | 'auto'>): Policy | 'whole' => {
   if (mode === 'strict') return 'whole'
-  const p = mode === 'keep' ? { edge: 'keep', blob: 'keep', stuck: 'keep', torn: 'keep', carried: 'keep', dragged: 'keep' } as const : mode
+  if (mode === 'keep') return {
+    ...DEFAULT, edge: 'keep', blob: 'keep', stuck: 'keep', torn: 'keep', carried: 'keep', dragged: 'keep', heldShare: Infinity,
+  }
   return {
-    edge: p.edge ?? DEFAULT.edge, blob: p.blob ?? DEFAULT.blob, stuck: p.stuck ?? DEFAULT.stuck,
-    torn: p.torn ?? DEFAULT.torn, carried: p.carried ?? DEFAULT.carried, dragged: p.dragged ?? DEFAULT.dragged,
-    edgeDeep: mode === 'keep' ? DEFAULT.edgeDeep : mode.edgeDepth ?? DEFAULT.edgeDeep,
-    heldShare: mode === 'keep' || mode.fallback === false ? Infinity : DEFAULT.heldShare,
-    dragEverywhere: false,
+    edge: mode.edge ?? DEFAULT.edge, blob: mode.blob ?? DEFAULT.blob, stuck: mode.stuck ?? DEFAULT.stuck,
+    torn: mode.torn ?? DEFAULT.torn, carried: mode.carried ?? DEFAULT.carried, dragged: mode.dragged ?? DEFAULT.dragged,
+    edgeDeep: mode.edgeDepth ?? DEFAULT.edgeDeep,
+    heldShare: mode.fallback === false ? Infinity : share(mode.heldPercent) ?? DEFAULT.heldShare,
+    dragEverywhere: mode.dragEverywhere ?? DEFAULT.dragEverywhere,
+    frameErrorShare: share(mode.frameErrorPercent), shotErrorShare: share(mode.shotErrorPercent),
+    reversedShare: share(mode.reversedPercent),
   }
 }
 
-/** Decide a fully measured whole-image attempt again. Only the compact readings and motion survive
- * the scan. Each decision uses the same movie-relative instants, even when the worker began on a seek. */
-export const selectShot = (entry: Shot, offset: number, mode: CadenceMode): Shot | undefined => {
-  if (mode === 'original' || entry.verdict === 'layers') return
+/** Decide a fully measured whole-image attempt again. Each decision uses the same movie-relative
+ * instants, including when the worker began on a seek. Keep the reason for the selected mode. */
+export const selectionOf = (entry: Checked, offset: number, mode: CadenceMode): { reason: string, shot?: Shot } => {
+  if (mode === 'original') return { reason: 'original mode' }
+  if (entry.verdict === 'layers') return { reason: 'layers are switched off' }
+  const limit = independentLimit(mode)
+  if (limit === undefined && entry.autoRefusal) return { reason: entry.autoRefusal }
+  if (limit !== undefined && entry.independentShare !== undefined && Math.fround(entry.independentShare) > Math.fround(limit)) {
+    return { reason: `${pyPercent(entry.independentShare, 2)} independent motion, over ${limitText(limit)}` }
+  }
   const m = entry.verdict === 'moved' ? entry.moved : entry.tried
-  if (!m || m.tracks.some((t) => t.model === 'homography')) return
-  const { readings, tracks, lead, tau } = m
+  if (m?.tracks.some((t) => t.model === 'homography')) return { reason: 'unsupported transform' }
   const { frames, first, outputs } = entry
-  if (!readings || readings.outputs.length !== outputs || !outputs) return
+  if (!m?.readings || m.readings.outputs.length !== outputs || !outputs) return { reason: 'incomplete motion check' }
+  const { readings, tracks, lead, tau } = m
   let held = entry.moved?.held
-  if (mode === 'auto') {
-    if (entry.verdict !== 'moved') return
-  } else {
-    if (mode === 'strict' && (entry.verdict !== 'moved' || held?.length)) return
+  if ((mode === 'auto' || mode === 'strict') && entry.verdict !== 'moved') return { reason: entry.why ?? 'shot refused' }
+  if (mode === 'strict' && held?.length) return { reason: held[0]!.why }
+  if (mode !== 'auto') {
     const count = frames[1] - frames[0] + 1
     const times = instantsOf(frames[0] + offset, first, outputs, [2, 5])
     const decision = decideShot({ count, tau: readings.tau ?? 0, inputs: inputsOf(readings, times, count) }, checks(mode))
-    if (decision.verdict !== 'moved') return
+    if (decision.verdict !== 'moved') return { reason: decision.why }
     held = decision.held.map(({ k, t, why }) => ({ k, t, why }))
   }
-  return { frames, first, outputs, verdict: 'moved', moved: { tracks, lead, tau, held } }
+  return { reason: 'moved', shot: { frames, first, outputs, verdict: 'moved', moved: { tracks, lead, tau, held } } }
 }
+
+/** The compact rendering plan, without the measurements used to derive it. */
+export const selectShot = (entry: Checked, offset: number, mode: CadenceMode) => selectionOf(entry, offset, mode).shot

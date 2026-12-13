@@ -1,7 +1,7 @@
-import type { CadenceChecks, CadenceEvent, CadenceMode, CadencePlan, DisplayColour, Edge, Input, Output, Picture, PlaybackOutput } from './messages.js'
+import type { CadenceChecks, CadenceDecision, CadenceEvent, CadenceMode, CadencePlan, DisplayColour, Edge, Input, Output, Picture, PlaybackOutput } from './messages.js'
 import { matchVideo, sameDrawing } from './colour.js'
 
-export type { CadenceAction, CadenceCheck, CadenceChecks, CadenceEvent, CadenceMode, CadencePlan, DisplayColour, PlaybackOutput } from './messages.js'
+export type { CadenceAction, CadenceCheck, CadenceChecks, CadenceDecision, CadenceEvent, CadenceMode, CadencePlan, DisplayColour, PlaybackOutput } from './messages.js'
 
 export type CadenceOptions = {
   /** The media element remains in charge of its picture, sound, timing and controls. */
@@ -32,6 +32,8 @@ export type Cadence = {
   setMode: (mode: CadenceMode) => void
   /** The selected conversions in the rolling buffer. A mode change clears the list until the worker replies. */
   plans: () => readonly CadencePlan[]
+  /** Decisions in the rolling buffer under the current checks. Clears and refreshes alongside plans. */
+  decisions: () => readonly CadenceDecision[]
   /** A new snapshot. Shown counts unique pictures handed to the display, not video refreshes. */
   stats: () => CadenceStats
   /** Stop processing, release queued pictures and remove all listeners. Safe to call more than once. */
@@ -45,9 +47,10 @@ const MAX_PENDING = 48 * 1024 * 1024
 const MAX_PICTURES = 24
 const HALF_OUTPUT = 1001 / 120000
 const HALF_FRAME = 1001 / 48000
-const EMPTY: readonly CadencePlan[] = Object.freeze([])
+const EMPTY: readonly never[] = Object.freeze([])
 
-const keys = ['edge', 'blob', 'stuck', 'torn', 'carried', 'dragged', 'edgeDepth', 'fallback'] as const
+const keys = ['edge', 'blob', 'stuck', 'torn', 'carried', 'dragged', 'edgeDepth', 'fallback',
+  'heldPercent', 'frameErrorPercent', 'shotErrorPercent', 'reversedPercent', 'dragEverywhere', 'independentPercent'] as const
 const checkedMode = (input: CadenceMode): CadenceMode => {
   if (input === 'auto' || input === 'strict' || input === 'original' || input === 'keep') return input
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new TypeError('Invalid Cadence mode.')
@@ -59,8 +62,12 @@ const checkedMode = (input: CadenceMode): CadenceMode => {
       if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 32) {
         throw new RangeError('edgeDepth must be an integer from 1 to 32.')
       }
-    } else if (key === 'fallback') {
-      if (typeof value !== 'boolean') throw new TypeError('fallback must be true or false.')
+    } else if (key === 'fallback' || key === 'dragEverywhere') {
+      if (typeof value !== 'boolean') throw new TypeError(`${key} must be true or false.`)
+    } else if (key.endsWith('Percent')) {
+      if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 100) {
+        throw new RangeError(`${key} must be between 0 and 100.`)
+      }
     } else if (value !== 'skip' && value !== 'shot' && value !== 'keep') {
       throw new TypeError(`Invalid action for ${key}.`)
     }
@@ -90,7 +97,8 @@ const probeSurface = (video: HTMLVideoElement, worker: Worker, time: number) => 
  * The host keeps its media clock and source. No analysis is loaded from storage. */
 export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, mode: initial = 'auto' }: CadenceOptions): Cadence => {
   let mode = checkedMode(initial), revision = 0
-  let plans = EMPTY
+  let plans: readonly CadencePlan[] = EMPTY
+  let decisions: readonly CadenceDecision[] = EMPTY
   const doc = video.ownerDocument
   const queue: Queued[] = []
   const totals = { runs: 0, fragments: 0, bytes: 0, shots: 0, approved: 0, held: 0, received: 0, shown: 0, expired: 0, discarded: 0 }
@@ -138,6 +146,7 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
   const stop = () => {
     flush()
     plans = EMPTY
+    decisions = EMPTY
     match = undefined
     worker?.terminate()
     worker = undefined
@@ -297,6 +306,7 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
     mode = next
     revision++
     plans = EMPTY
+    decisions = EMPTY
     flush()
     clock()
     wake()
@@ -374,8 +384,10 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
       }
       if (worker !== w) return
       if (m.type === 'plans') {
-        if (m.revision === revision) plans = Object.freeze(m.plans.map((p) =>
-          Object.freeze({ ...p, heldOutputs: Object.freeze(p.heldOutputs) })))
+        if (m.revision === revision) {
+          plans = Object.freeze(m.plans.map((p) => Object.freeze({ ...p, heldOutputs: Object.freeze(p.heldOutputs) })))
+          decisions = Object.freeze(m.decisions.map((d) => Object.freeze(d)))
+        }
         return
       }
       if (m.type === 'swatch') {
@@ -440,5 +452,5 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
     try { context?.transferFromImageBitmap(null) } catch { /* The canvas may have lost its context. */ }
   }
   const stats = () => ({ ...totals, mode, displayColour: colour, queued: queue.length, visible: !canvas.hidden })
-  return { onOutput, setMode, plans: () => plans, stats, destroy }
+  return { onOutput, setMode, plans: () => plans, decisions: () => decisions, stats, destroy }
 }

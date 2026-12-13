@@ -1,18 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { MediaPlayer, inputToRemuxerInput, type RemuxerInput, type VideoLayer } from '@banou/media-player'
-import { attachCadence, type Cadence, type CadenceChecks, type CadenceEvent, type CadenceMode } from '@banou/cadence'
+import { attachCadence, type Cadence, type CadenceChecks, type CadenceDecision, type CadenceMode } from '@banou/cadence'
 import workerUrl from '@banou/cadence/worker.js?no-inline&url'
 import { decoderUrl, playerAssets } from './assets'
 import { Checks } from './checks'
 import './style.css'
 
-type Decision = Extract<CadenceEvent, { type: 'shot' }>
 type Trial = {
   video: HTMLVideoElement
   canvas: HTMLCanvasElement
   cadence: Cadence
-  shots: Decision[]
   decoder?: string
   reason?: string
 }
@@ -21,7 +19,7 @@ const modes = {
   auto: 'Show the original picture whenever an individual frame fails a check.',
   strict: 'Keep the whole shot original if any frame fails a check.',
   original: 'Watch the original video while analysis continues in the background.',
-  custom: 'Keep interpolation applies only to checked camera moves. Shots with separate moving layers stay original.',
+  custom: 'Choose which camera moves to check and how to handle failed frames.',
 }
 
 const timestamp = (t: number) => Math.floor(t / 60) + ':' + String(Math.floor(t % 60)).padStart(2, '0')
@@ -33,9 +31,8 @@ const inBuffer = (v: HTMLVideoElement, start: number) => {
   return false
 }
 
-const originalReason = (shot: Decision) => {
+const originalReason = (shot: CadenceDecision) => {
   const why = shot.reason
-  if (shot.converted) return 'This shot is outside the current selection.'
   if (why === 'already playing') return 'Playback reached this shot before the checks finished.'
   if (why === 'not enough time') return 'Too little time to check this shot before playback.'
   if (why === 'partial shot') return 'The player joined partway through this shot.'
@@ -44,15 +41,16 @@ const originalReason = (shot: Decision) => {
   if (why.startsWith('layers')) {
     const share = why.match(/(\d+(?:\.\d+)?)% of the frame (holds still|moves on a track of its own)/)
     const motion = share ? `${share[1]}% of the picture ${share[2]}.` : 'Different parts of the picture move independently.'
-    return `${motion} Cadence leaves layered shots original in every mode.`
+    return `${motion} The independent motion check kept this shot original. Set a higher limit before scanning to try this move.`
   }
-  if (why.startsWith('within ')) return 'Motion is too close to a decision threshold.'
-  if (why.startsWith('refused')) return 'This shot did not pass the picture checks.'
-  return 'No single camera move passed the motion checks.'
+  if (why.startsWith('within ')) return 'Motion is too close to a decision threshold. ' + why
+  if (why === 'stopped' || why === 'still') return 'No single camera move passed the motion checks.'
+  return why.replace(/^refused: /, '')
 }
 
 const shotDescription = (trial: Trial) => {
-  const { video, cadence, shots, reason } = trial
+  const { video, cadence, reason } = trial
+  const shots = cadence.decisions()
   const stats = cadence.stats()
   const time = video.currentTime
   const current = shots.find((s) => s.start <= time && time < s.end)
@@ -69,7 +67,8 @@ const shotDescription = (trial: Trial) => {
     if (video.seeking) return 'Waiting for the player to finish seeking.'
     if (plan) {
       const held = plan.heldOutputs.length
-      return `Selected shot · ${held} of ${plan.outputs} planned frames stay original under these checks.`
+      const state = video.paused ? 'Paused. ' : stats.visible ? '' : 'Waiting for a checked frame. '
+      return `Selected shot · ${state}${held} of ${plan.outputs} planned frames stay original under these checks.`
     }
     return current ? originalReason(current) : 'Cadence needs a complete shot to make a decision. Pausing lets the checks catch up.'
   }
@@ -82,7 +81,8 @@ const Details = ({ trial, current, last, description }: { trial: Trial } & Retur
   return (
     <details className="details">
       <summary>Playback details</summary>
-      <p>{current && !trial.reason ? 'Auto decision · ' + current.reason : description}</p>
+      <p>{current && !trial.reason ? 'Current checks · ' + current.reason : description}
+        {current?.independentPercent !== undefined && ` · Independent motion ${current.independentPercent.toFixed(2)}%`}</p>
       <dl>
         <div><dt>Last shot checked to</dt><dd>{last ? timestamp(last.end) : 'Pending'}</dd></div>
         <div><dt>Frames received</dt><dd>{stats.received.toLocaleString()}</dd></div>
@@ -103,14 +103,13 @@ const Activity = ({ trial }: { trial: Trial }) => {
     visibility.observe(trial.canvas, { attributeFilter: ['hidden'] })
     return () => { clearInterval(timer); visibility.disconnect() }
   }, [trial])
-  const { video, cadence, decoder, reason, shots } = trial
+  const { video, cadence, decoder, reason } = trial
   const decision = shotDescription(trial)
   const { current, description } = decision
   const stats = cadence.stats()
   const left = video.currentTime - 15
-  const visible = shots.filter((s) => s.end > left && s.start < left + 45)
+  const visible = cadence.decisions().filter((s) => s.end > left && s.start < left + 45)
   const plans = cadence.plans()
-  const selected = new Set(plans.map((p) => p.start))
   const jump = plans.map((p) => ({ start: p.start, at: Math.max(0, p.start - 3) }))
     .filter((p) => inBuffer(video, p.at) && inBuffer(video, p.start))
   const previous = jump.findLast((p) => p.start < video.currentTime - 0.15)
@@ -128,7 +127,7 @@ const Activity = ({ trial }: { trial: Trial }) => {
         {description}
       </p>
       <div className="timeline" aria-hidden="true">
-        {visible.map((s) => <i key={s.start} className={selected.has(s.start) ? 'approved' : ''}
+        {visible.map((s) => <i key={s.start} className={s.converted ? 'approved' : ''}
           style={{ left: (s.start - left) / 45 * 100 + '%', width: (s.end - s.start) / 45 * 100 + '%' }} />)}
       </div>
       <div className="scale"><span>15s ago</span><span>Now</span><span>30s ahead</span></div>
@@ -162,26 +161,19 @@ const Playback = ({ source }: { source: RemuxerInput }) => {
   const current = useRef<CadenceMode>('auto')
   const layer = useCallback<VideoLayer>(({ video, canvas }) => {
     const state: Trial = {
-      video, canvas, shots: [],
+      video, canvas,
       cadence: attachCadence({
         video, canvas, workerUrl, decoderUrl, mode: current.current,
         onEvent(event) {
           if (event.type === 'ready') state.decoder = event.decoder === 'wasm' ? 'WebAssembly' : 'WebCodecs'
           if (event.type === 'original') state.reason = event.reason
-          if (event.type === 'shot') {
-            state.shots.push(event)
-            if (state.shots.length > 512) state.shots.shift()
-          }
         },
       }),
     }
     setTrial(state)
     return {
       onOutput(output) {
-        if (output.type === 'run') {
-          state.shots.length = 0
-          state.decoder = state.reason = undefined
-        }
+        if (output.type === 'run') state.decoder = state.reason = undefined
         state.cadence.onOutput(output)
       },
       destroy: state.cadence.destroy,

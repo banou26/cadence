@@ -28,7 +28,9 @@ current buffer. **Replay shot** and **Next shot** jump to just before a selected
 has that part of the video buffered. Press Play if you were paused.
 
 Open **Playback details** to see the current decision, how far the worker has checked and how many
-pictures arrived or expired. A missed overlay picture leaves the original visible. The source drop
+pictures arrived or expired. The decision and the strip follow your current checks. **Cadence on screen**
+means the overlay is visible right now. A selected shot still shows the original during pause,
+on a held frame or when the overlay is late. The source drop
 count comes from the video element itself. On a short clip, letting the initial frames buffer while
 paused can give Cadence enough time to check a pan.
 
@@ -41,6 +43,26 @@ paused can give Cadence enough time to check a pan.
 
 Changing modes keeps the same media element, audio and buffered video. A new file starts a fresh analysis.
 Long stills, complicated motion and the first incomplete shot after a seek can all play entirely as the original.
+
+## Tune Custom
+
+Enter percentages from 0 to 100, including decimals. A value exactly at the limit passes that check.
+Clear an input to return to its default. **Reset to Auto defaults** clears all overrides.
+
+| Control | Effect |
+| --- | --- |
+| Frame error | Replaces the local patch test for **Invented detail** with the percentage of unsupported pixels on one frame. A small visible defect can pass. |
+| Shot error | Caps the average unsupported share across all in-between pictures, even skipped ones. Defaults to 1%. |
+| Independent motion | Allows a camera move to be checked when part of the picture holds still or moves separately. Auto requires below 0.3%. Raising this can move a drawing that should stay still. |
+| Reversed motion | Caps the share of measured motions that reverse at the next source frame. Defaults to 10%. With **Original frame**, you can check each change even if the shot average passes. |
+| Skipped frames | Keeps the shot original when more than this share of in-between pictures fail. Defaults to 50%. The checkbox turns this fallback off. |
+
+For example, enter **3** for both frame and shot error to allow up to 3% unsupported pixels.
+A pixel is unsupported if neither source frame accounts for its colour under the measured motion.
+Other checks still apply. To try a whole-picture move where 2.18% of the picture holds still,
+set **Independent motion** to 3 before the shot is scanned.
+If it was already excluded, seek outside the buffered range and return a few seconds before its opening
+cut to trigger fresh analysis. Changing the limit alone cannot restore skipped checks.
 
 ## Build the example from the checkouts
 

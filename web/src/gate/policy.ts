@@ -11,7 +11,7 @@ import { IDENTITY } from '../host.ts'
 import { nearest } from '../record/timeline.ts'
 import { closes } from './drag.ts'
 import {
-  BLOB, BORDER, CARRIED, DOOR, DRAGGED, draggedSays, gainSays, JUDGED, PATCHES, PERSIST, pyFixed, pyPercent, pySum, rowOf,
+  BLOB, BORDER, CARRIED, DOOR, DRAGGED, draggedSays, gainSays, JUDGED, limitText, PATCHES, PERSIST, pyFixed, pyPercent, pySum, rowOf,
   scoresOf, shownOf, START, TORN, TORN_ONCE, WHOLE, wholeSays, WINDOW,
 } from './moved.ts'
 
@@ -41,8 +41,12 @@ export type Act = 'keep' | 'skip' | 'shot'
  * The fill at the edge (cli `fill`: the frame's own edge or the neighbours') and the hold of the track at its end knots
  * (cli `ends`) change PIXELS, not this decision: they are the renderer's and the track's (step 10), not read here.
  * The reference's `held_run` (a run of held outputs that falls back) is never on there and is not ported: `run` is
- * reported. */
-export type Policy = Readonly<Record<Check, Act> & { edgeDeep: number, heldShare: number, dragEverywhere: boolean }>
+ * reported. For a custom display, `frameErrorShare` replaces the local blob count with the unsupported
+ * share of one output. `shotErrorShare` and `reversedShare` replace the mean and motion limits independently. */
+export type Policy = Readonly<Record<Check, Act> & {
+  edgeDeep: number, heldShare: number, dragEverywhere: boolean,
+  frameErrorShare?: number, shotErrorShare?: number, reversedShare?: number,
+}>
 
 /** The converter as before 11 Dec 2026, to the bit: the edge not read for a verdict, every other check refuses the
  * shot. Nothing is held, so nothing falls back. */
@@ -109,22 +113,42 @@ const HELD: readonly Bound[] = [
   { check: 'carried', key: 'carried blob', bound: CARRIED, says: (v) => `a drawing of ${v} pixels moved though the frames show it holding still, in a ${WINDOW} px window of this output, over ${CARRIED}` },
   { check: 'torn', key: 'border blob', bound: BORDER, says: (v) => `a moving drawing torn at the frame's edge: ${v} pixels in the rows its track brings in that the other frame does not show, in a ${WINDOW} px window of this output, over ${BORDER}` },
 ]
+const unsupported = (scope: string, share: number, limit: number) =>
+  `${scope} has ${pyPercent(share, 2)} unsupported pixels, over ${limitText(limit)}`
+
+// The GPU reports pixel shares in float32. A frame at exactly 5% reads as 0.050000000745.
+const frameError = (row: Row, limit: number) => Math.fround(row['made up']) > Math.fround(limit)
+  ? { check: 'blob' as const, why: unsupported('frame', row['made up'], limit) } : undefined
+
 /** cli._patch(row, False, policy): the first patch bound crossed among the checks the policy sets to 'shot'. */
 export const patchFor = (made: Row | Scores, p: Policy) => {
-  for (const b of PATCHES) if (p[CHECK_OF[b.key]] === 'shot' && made[b.key] > b.bound) return { check: CHECK_OF[b.key], why: b.says(made[b.key]) }
+  for (const b of PATCHES) {
+    const check = CHECK_OF[b.key]
+    if (p[check] !== 'shot') continue
+    if (check === 'blob' && p.frameErrorShare !== undefined) {
+      const error = 't' in made && frameError(made, p.frameErrorShare)
+      if (error) return error
+    } else if (made[b.key] > b.bound) return { check, why: b.says(made[b.key]) }
+  }
   return undefined
 }
 /** cli._held: the first bound of a check the policy sets to 'skip' that the row, as if shown, crosses. */
 export const heldFor = (row: Row, p: Policy) => {
-  for (const b of HELD) if (p[b.check] === 'skip' && row[b.key] > b.bound) return { check: b.check, why: b.says(row[b.key]) }
+  for (const b of HELD) {
+    if (p[b.check] !== 'skip') continue
+    if (b.check === 'blob' && p.frameErrorShare !== undefined) {
+      const error = frameError(row, p.frameErrorShare)
+      if (error) return error
+    } else if (row[b.key] > b.bound) return { check: b.check, why: b.says(row[b.key]) }
+  }
   return undefined
 }
 /** cli._taken: the words of a change of source frame read alone as taken back, or undefined. */
-export const takenSays = (taken: number, judged: number) =>
-  judged >= DRAG_JUDGED && taken > DRAGGED * judged ? `${taken} of the ${judged} motions at this change of frame are taken back by the next frame, over ${pyPercent(DRAGGED, 0)}` : undefined
+export const takenSays = (taken: number, judged: number, limit = DRAGGED) =>
+  judged >= DRAG_JUDGED && taken / judged > limit ? `${taken} of the ${judged} motions at this change of frame are taken back by the next frame, over ${limitText(limit)}` : undefined
 /** The fallback's words (the lead's count): the held outputs between source frames (at no whole instant), of all the
  * outputs between source frames. An output held at a whole instant is in neither number. */
-export const fallbackSays = (held: number, between: number, share: number) => `${held} of its ${between} outputs between source frames held, over ${pyPercent(share, 0)}`
+export const fallbackSays = (held: number, between: number, share: number) => `${held} of its ${between} outputs between source frames held, over ${limitText(share)}`
 
 /** Why an output is held. 'fault': the card's dragged pair was wrong there (`Input.fault`). */
 export type Held = { k: number, t: number, check: Check | 'fault', why: string, row?: Row }
@@ -182,7 +206,7 @@ export const decide = (shot: { count: number, tau?: number }, outputs: readonly 
   if (p.dragged !== 'skip') return once(false)
   if (p.dragEverywhere) return once(true)
   const first = once(false)
-  return first.verdict === 'moved' && first.scores.judged >= JUDGED && first.scores.dragged > DRAGGED ? once(true) : first
+  return first.verdict === 'moved' && first.scores.judged >= JUDGED && first.scores.dragged > (p.reversedShare ?? DRAGGED) ? once(true) : first
 }
 
 /** cli._attempt of one moved piece, with made_up's hold; `local`: each change taken back is read alone. */
@@ -191,6 +215,7 @@ const attemptOf = (count: number, tau: number, outputs: readonly Input[], p: Pol
   const ns = outputs.map((o) => nearest(o.t, count))
   const aside: Row[] = [], held: Held[] = []
   let rows: Row[] = [], state: Running = START, dragged = 0, judged = 0, edge: string | undefined, at: number | undefined
+  let patch: ReturnType<typeof patchFor>
   // the outputs shown between source frames (made_up's `shown`), and the last change read: its frame m and words
   let shown: { k: number, t: number, n: number, c: Counts, row: Row }[] = []
   let taken: { m: number, why: string } | undefined
@@ -205,7 +230,7 @@ const attemptOf = (count: number, tau: number, outputs: readonly Input[], p: Pol
       judged += o.drag[1]
     }
     if (local && closes((j) => ns[j]!, k)) {
-      const why = o.drag && !o.fault ? takenSays(o.drag[0], o.drag[1]) : undefined
+      const why = o.drag && !o.fault ? takenSays(o.drag[0], o.drag[1], p.reversedShare) : undefined
       const m = ns[k - 1]!
       taken = why === undefined ? undefined : { m, why }
       // made_up's `gone`, `put` and `unshow`: frame m's outputs shown so far are held now, in order
@@ -230,7 +255,8 @@ const attemptOf = (count: number, tau: number, outputs: readonly Input[], p: Pol
     if (!c) throw new Error(`no counts for the output at ${t}`)
     const next = shownOf(state, t, n, c)
     const row = rowOf(t, c, next)
-    if (patchFor(row, p) ?? edge) {
+    patch = patchFor(row, p)
+    if (patch || edge) {
       rows.push(row)
       state = next
       at = k
@@ -268,14 +294,16 @@ const attemptOf = (count: number, tau: number, outputs: readonly Input[], p: Pol
   // cli._attempt, in its order: problem(made, policy), edged(), the fallback, and only then nothing to gain (a shot that
   // is both has the fallback's words). A stop always has words from the first two (its row's patch is the scores', its
   // edge is `edge`), so neither of the last two is asked after one. `refuse`: the check set to 'shot' that refused it.
-  const patch = patchFor(scores, p)
+  const shotError = p.shotErrorShare === undefined
+    ? madeUp > WHOLE ? wholeSays(madeUp) : undefined
+    : Math.fround(madeUp) > Math.fround(p.shotErrorShare) ? unsupported('shot', madeUp, p.shotErrorShare) : undefined
   const [refuse, wrong]: [Check | undefined, string | undefined] = patch ? [patch.check, patch.why]
-    : p.dragged === 'shot' && scores.judged >= JUDGED && scores.dragged > DRAGGED ? ['dragged', draggedSays(scores.dragged)]
-    : madeUp > WHOLE ? [undefined, wholeSays(madeUp)]
+    : p.dragged === 'shot' && scores.judged >= JUDGED && scores.dragged > (p.reversedShare ?? DRAGGED) ? ['dragged', draggedSays(scores.dragged, p.reversedShare)]
+    : shotError ? [undefined, shotError]
     : edge ? ['edge', edge]
     : [undefined, undefined]
   if (at !== undefined && wrong === undefined) throw new Error('the stop fired and the scores pass')
-  const fell = wrong === undefined && between > 0 && heldBetween > p.heldShare * between
+  const fell = wrong === undefined && between > 0 && heldBetween / between > p.heldShare
   const why = wrong ?? (fell ? fallbackSays(heldBetween, between, p.heldShare) : undefined)
     ?? (changes !== undefined && changes < IDENTITY ? gainSays(changes) : undefined)
   const base = { stop: at === undefined ? undefined : rows.length - 1, at, refuse, rows, scores, held, aside, run: longest, local, fell }

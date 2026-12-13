@@ -59,6 +59,58 @@ it('never uses an unverified output even with every check set to keep', () => {
   expect(selectShot(s, 0, { edge: 'keep' })?.moved?.held?.map((h) => h.k)).toEqual([5])
 })
 
+it('checks a percentage of unsupported pixels separately for one frame and the shot average', () => {
+  const s = attempt([], 0, true)
+  const readings = s.tried!.readings
+  const replace = (fraction: number) => {
+    readings.outputs = readings.outputs.map(([c]): Reading => [c ? [fraction, 0.3, 190, 0, 0, 0, 0] : 0])
+  }
+  const custom = { frameErrorPercent: 3, shotErrorPercent: 3 }
+  replace(0.03)
+  expect(selectShot(s, 0, custom)?.moved?.held).toEqual([])
+  expect(selectShot(s, 0, { frameErrorPercent: 3 })).toBeUndefined()
+  expect(selectShot(s, 0, { shotErrorPercent: 3 })).toBeUndefined()
+  replace(Math.fround(0.05))
+  expect(selectShot(s, 0, { frameErrorPercent: 5, shotErrorPercent: 5 })?.moved?.held).toEqual([])
+  replace(0.029)
+  const k = readings.outputs.findIndex(([c]) => !!c)
+  readings.outputs = readings.outputs.map((o, i) => i === k ? [[0.031, 0.3, 0, 0, 0, 0, 0]] : o)
+  const held = selectShot(s, 0, custom)?.moved?.held
+  expect(held?.map((h) => h.k)).toEqual([k])
+  expect(held?.[0]?.why).toContain('3%')
+  expect(selectShot(s, 0, { ...custom, blob: 'shot' })).toBeUndefined()
+  expect(selectShot(s, 0, { ...custom, blob: 'keep' })?.moved?.held).toEqual([])
+  expect(selectShot(s, 0, { ...custom, shotErrorPercent: 2.9 })).toBeUndefined()
+  expect(selectShot(s, 0, { ...custom, heldPercent: 2.5 })?.moved?.held).toHaveLength(1)
+  expect(selectShot(s, 0, { ...custom, heldPercent: 2.49 })).toBeUndefined()
+  expect(selectShot(s, 0, { ...custom, heldPercent: 0, fallback: false })?.moved?.held).toHaveLength(1)
+})
+
+it('allows exact reversal limits per shot and per change, with and without a second pass', () => {
+  const s = attempt([])
+  const r = s.moved!.readings!
+  r.changes = [[4, 100, 3]]
+  expect(selectShot(s, 0, { reversedPercent: 3 })?.moved?.held).toEqual([])
+  expect(selectShot(s, 0, { reversedPercent: 2.99 })?.moved?.held).toHaveLength(4)
+  expect(selectShot(s, 0, { reversedPercent: 2.99, dragged: 'shot' })).toBeUndefined()
+  expect(selectShot(s, 0, { reversedPercent: 2.99, dragged: 'keep' })?.moved?.held).toEqual([])
+  r.changes = [[4, 100, 29], [8, 200, 0]]
+  expect(selectShot(s, 0, {})?.moved?.held).toEqual([])
+  expect(selectShot(s, 0, { dragEverywhere: true })?.moved?.held).toHaveLength(4)
+  expect(selectShot(s, 0, { dragEverywhere: true, reversedPercent: 29 })?.moved?.held).toEqual([])
+})
+
+it('never admits extra motion in Auto, Strict, Keep or default custom checks after a switch', () => {
+  const s = { ...attempt([]), independentShare: 0.03, autoRefusal: '3.00% of the frame holds still' }
+  for (const mode of ['auto', 'original', 'strict', 'keep', {}, { independentPercent: 2.99 }] as const) {
+    expect(selectShot(s, 0, mode)).toBeUndefined()
+  }
+  expect(selectShot(s, 0, { independentPercent: 3 })?.moved).toBeDefined()
+  const normal = { ...attempt([]), independentShare: 0.001 }
+  expect(selectShot(normal, 0, { independentPercent: 0 })).toBeUndefined()
+  expect(selectShot(normal, 0, { independentPercent: 0.1 })?.moved).toBeDefined()
+})
+
 const records = REAL_GOLDEN ? recordsOf(REAL_GOLDEN) : []
 
 it.skipIf(!records.length)('matches the reference player on all 283 attempts at their original instants', () => {

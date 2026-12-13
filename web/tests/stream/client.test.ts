@@ -881,9 +881,12 @@ describe('Cadence attached to a host player', () => {
     r.start()
     const send = (revision: number) => r.workers[0]!.onmessage({ data: {
       type: 'plans', revision, plans: [{ start: 1, end: 2, outputs: 60, heldOutputs: [12] }],
+      decisions: [{ start: 1, end: 2, converted: true, reason: 'moved', independentPercent: 2.18 }],
     } })
     send(0)
     expect(r.c.plans()).toHaveLength(1)
+    expect(r.c.decisions()[0]?.independentPercent).toBe(2.18)
+    expect(Object.isFrozen(r.c.decisions()[0])).toBe(true)
     const current = r.epoch()
     const mode = { edge: 'shot' as const, edgeDepth: 4 }
     r.c.setMode(mode)
@@ -894,15 +897,34 @@ describe('Cadence attached to a host player', () => {
     expect(r.inputs().at(-1)).toMatchObject({ type: 'clock', mode: { edge: 'shot', edgeDepth: 4 }, revision: 1 })
     send(0)
     expect(r.c.plans()).toEqual([])
+    expect(r.c.decisions()).toEqual([])
     send(1)
     const selected = r.epoch()
     r.c.setMode({ edgeDepth: 4, edge: 'shot' })
     expect(r.epoch()).toBe(selected)
     expect(r.c.plans()[0]?.heldOutputs).toEqual([12])
+    expect(r.c.decisions()[0]?.converted).toBe(true)
     expect(r.events).toEqual([])
     r.c.onOutput({ type: 'run', from: 30, pts: -10 })
     send(1)
     expect(r.c.plans()).toEqual([])
+    expect(r.c.decisions()).toEqual([])
+    r.c.destroy()
+  })
+
+  it('sends each tolerance to the live worker and accepts both endpoints', () => {
+    const r = rig()
+    r.start()
+    for (const key of ['heldPercent', 'frameErrorPercent', 'shotErrorPercent', 'reversedPercent', 'independentPercent']) {
+      for (const value of [0, 3.125, 100]) {
+        const mode = { [key]: value, dragEverywhere: value > 0 }
+        r.c.setMode(mode)
+        expect(r.inputs().at(-1)).toMatchObject({ type: 'clock', mode })
+      }
+      for (const value of [NaN, Infinity, -1, 101, '3', null]) {
+        expect(() => r.c.setMode({ [key]: value })).toThrow(key)
+      }
+    }
     r.c.destroy()
   })
 
@@ -913,7 +935,7 @@ describe('Cadence attached to a host player', () => {
     r.tick(0.04)
     const epoch = r.epoch()
     for (const mode of [null, [], 'all', { tear: 'keep' }, { edge: 'discard' }, { edgeDepth: 0 }, { edgeDepth: 33 },
-      { edgeDepth: 1.5 }, { fallback: 'no' }, { edgeDepth: NaN }, { heldShare: 0.1 }]) {
+      { edgeDepth: 1.5 }, { fallback: 'no' }, { edgeDepth: NaN }, { heldShare: 0.1 }, { dragEverywhere: 1 }]) {
       expect(() => r.c.setMode(mode as never)).toThrow()
     }
     expect(r.epoch()).toBe(epoch)

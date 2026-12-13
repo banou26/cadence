@@ -6,6 +6,7 @@ import type { Verdict } from '../analyse/cuts-gpu.ts'
 import type { Clock } from './messages.ts'
 import type { Group, Window } from './window.ts'
 import type { Retained } from './planes.ts'
+import type { Checked } from './selection.ts'
 
 import { AHEAD, cutScan } from '../analyse/cuts-gpu.ts'
 import { measuredEntry } from '../analyse/measured.ts'
@@ -19,16 +20,16 @@ import { scout } from '../scout/index.ts'
 import { frameReader, I420_BYTES } from '../source/decode.ts'
 import { frameSource } from '../source/index.ts'
 import { planeWindow } from './planes.ts'
-import { selectShot } from './selection.ts'
+import { independentLimit, selectShot } from './selection.ts'
 import { feedOf, frameOffset, timeAt } from './window.ts'
 
 export type Decision = {
-  first: number, last: number, reason: string, shot?: Shot, checked?: Shot
+  first: number, last: number, reason: string, shot?: Shot, checked?: Checked, independentShare?: number
   take?: () => Retained | undefined
 }
 type Hooks = {
   active: () => boolean,
-  head: () => Pick<Clock, 'time' | 'playing' | 'epoch'>,
+  head: () => Pick<Clock, 'time' | 'playing' | 'epoch' | 'mode'>,
   yield: () => Promise<void> | undefined,
   sample?: (pts: number, bytes: Uint8Array) => void,
   decision: (result: Decision) => void,
@@ -95,7 +96,9 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
     // already passed the scan decoder’s checks and stay in the window until judgment ends.
     source.feed.planes ??= (feed, options) => frameReader(feed, options, 'i420')
     const feed = saved.source(source.feed, source.base, a, b)
-    const sh = await shadowOn(g, feed, hooks.yield, { native: true, local: true, timing }).catch((error: unknown) => {
+    const sh = await shadowOn(g, feed, hooks.yield, {
+      native: true, local: true, timing, independentLimit: () => independentLimit(hooks.head().mode),
+    }).catch((error: unknown) => {
       for (const cell of s.cells ?? []) cell?.destroy()
       throw error
     })
@@ -113,15 +116,20 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       const entry = j.gate && measuredEntry(j.gate, span, stream.track.depth)
       if (!wanted()) return original('already playing')
       const m = entry?.moved ?? entry?.tried
-      if (!entry || !m) return original(j.gate?.verdict === 'moved' ? 'incomplete motion check' : j.gate?.why ?? j.reason)
+      const independentShare = j.order?.share
+      if (!entry || !m) {
+        const reason = j.gate?.verdict === 'moved' ? 'incomplete motion check' : j.gate?.why ?? j.reason
+        return { ...original(reason), independentShare }
+      }
       if (m.tracks.some((t) => t.model === 'homography')) return original('unsupported transform')
-      const shot = selectShot(entry, offset, 'auto')
+      const checked = { ...entry, independentShare, autoRefusal: j.autoRefusal }
+      const shot = selectShot(checked, offset, 'auto')
       const done = hooks.head()
       const elapsed = done.time - began.time
       late = shot && !final && began.playing && done.playing && began.epoch === done.epoch && done.time >= start && elapsed > 0
         ? { epoch: done.epoch, until: done.time + elapsed, elapsed, count } : undefined
       return {
-        first: a, last: b, reason: shot ? 'moved' : j.gate?.why ?? j.reason, shot, checked: entry,
+        first: a, last: b, reason: shot ? 'moved' : j.autoRefusal ?? j.gate?.why ?? j.reason, shot, checked, independentShare,
         take: stream.planes || final ? () => saved.take(a, b) : undefined,
       }
     } finally {

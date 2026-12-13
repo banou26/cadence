@@ -28,9 +28,24 @@ export type CadenceEvent =
 export type CadenceCheck = 'edge' | 'blob' | 'stuck' | 'torn' | 'carried' | 'dragged'
 /** Skip just the flagged picture, leave the shot original, or keep the interpolation despite the warning. */
 export type CadenceAction = 'skip' | 'shot' | 'keep'
-/** Omitted checks use skip. Edge depth is in pixels, from 1 to 32. The fallback keeps a shot original
- * when over half of its in-between pictures are flagged. */
-export type CadenceChecks = Readonly<Partial<Record<CadenceCheck, CadenceAction>> & { edgeDepth?: number, fallback?: boolean }>
+/** Omitted checks use skip. Edge depth is in pixels, from 1 to 32. Percentages from 0 to 100
+ * are inclusive. Omit them for the conservative defaults. */
+export type CadenceChecks = Readonly<Partial<Record<CadenceCheck, CadenceAction>> & {
+  edgeDepth?: number, fallback?: boolean
+  /** Percent of in-between pictures allowed to be held before falling back. Default 50. */
+  heldPercent?: number
+  /** Unsupported pixels allowed on one frame. Replaces the local blob test only when specified. */
+  frameErrorPercent?: number
+  /** Mean unsupported pixels across the shot, in percent. Default 1. */
+  shotErrorPercent?: number
+  /** Reversed motions allowed among measured motions, in percent. Default 10. */
+  reversedPercent?: number
+  /** Check individual reversals even when the shot average passes. */
+  dragEverywhere?: boolean
+  /** Allow a whole-image attempt despite this much independent motion, in percent. Increasing the
+   * limit cannot recover a shot that already skipped its frame checks. This can move a held drawing. */
+  independentPercent?: number
+}>
 
 /** Auto holds individual damaged pictures. Strict holds the entire affected shot. Keep can show artifacts.
  * Original keeps analysing for comparison while showing only the host video. */
@@ -39,6 +54,13 @@ export type CadenceMode = 'auto' | 'strict' | 'original' | 'keep' | CadenceCheck
 /** An eligible shot in the current buffer under the selected checks. Times use the video element's clock.
  * Held indices start at zero within this shot. */
 export type CadencePlan = Readonly<{ start: number, end: number, outputs: number, heldOutputs: readonly number[] }>
+
+/** A completed decision for the selected mode, including shots left original. Times are media seconds.
+ * Independent motion is the largest measured share that disagrees with the camera. A positive decision
+ * can precede presentation. Only stats().visible reports that the canvas is on screen. */
+export type CadenceDecision = Readonly<{
+  start: number, end: number, converted: boolean, reason: string, independentPercent?: number,
+}>
 
 export type Clock = {
   type: 'clock', epoch: number, time: number, playing: boolean, rate: number, mode: CadenceMode,
@@ -65,4 +87,4 @@ export type Picture = {
 }
 export type Output = CadenceEvent | Picture | Swatch | { type: 'received', bytes: number } | { type: 'origin', time: number }
   | { type: 'surface', time: number, grid?: Uint8ClampedArray<ArrayBuffer> }
-  | { type: 'plans', revision: number, plans: CadencePlan[] }
+  | { type: 'plans', revision: number, plans: CadencePlan[], decisions: CadenceDecision[] }

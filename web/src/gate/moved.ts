@@ -55,6 +55,9 @@ export const pyFixed = (x: number, digits: number) => {
 /** Python's '.n%': the double times 100 (one rounding, as CPython's formatter does), then '.nf'. */
 export const pyPercent = (x: number, digits: number) => `${pyFixed(x * 100, digits)}%`
 
+/** User percentages can include decimals even where the reference limit is an integer. */
+export const limitText = (share: number) => `${Number((share * 100).toPrecision(12))}%`
+
 /** Python's sum() of floats from 3.12 on (builtin_sum: 0 + the first, then Neumaier's compensated sum, the
  * compensation added once at the end): the means of `made_up` are this over the row count, not a plain running sum. */
 export const pySum = (xs: readonly number[]) => {
@@ -80,7 +83,7 @@ export const PATCHES: readonly { key: PatchKey, bound: number, says: (v: number)
   { key: 'border blob', bound: BORDER, says: (v) => `a moving drawing torn at the frame's edge: ${v} pixels in the rows its track brings in that the other frame does not show, in a ${WINDOW} px window, over ${BORDER}` },
 ]
 /** cli.problem's words after the patches, and `_attempt`'s nothing to gain (cli:350-351, 416-417). */
-export const draggedSays = (dragged: number) => `${pyPercent(dragged, 1)} of the motions are taken back by the next frame, over ${pyPercent(DRAGGED, 0)}`
+export const draggedSays = (dragged: number, limit = DRAGGED) => `${pyPercent(dragged, 1)} of the motions are taken back by the next frame, over ${limitText(limit)}`
 export const wholeSays = (madeUp: number) => `made up ${pyPercent(madeUp, 2)} of the frame, over ${pyPercent(WHOLE, 1)}`
 export const gainSays = (changes: number) => `it changes ${pyPercent(changes, 2)} of the picture, under ${pyPercent(IDENTITY, 1)}: nothing to gain`
 

@@ -6390,3 +6390,17 @@ and 2,360 with the new timing out of 2,520 possible, given the same ready pictur
 The same replay over 27 intervals in Chrome gave 6,423 out of 6,557 both ways. Tests with a 40 ms
 clock, five display rates, three playback speeds and three phases also check that the overlay remains
 hidden during each hold and outside the shot.
+
+**GPU completion latency.** In Linux Firefox 161, the queue of four scout submissions introduced
+in f9a88a1 made the first pan of Yani Neko take 9.95 s in the scout alone. All three early pans
+missed their deadlines. With no extra queue limit the same 678 submissions took 0.52 s. Both runs
+detected delayed GPU notifications at startup. After the first 48 ms the shared timer that prompts
+the browser to deliver completions had stopped, even as new work kept arriving.
+
+The latest submission renews this limit without creating another timer. Work stops prompting after
+the final wait settles or after 24 ticks with no new request. At a depth of four the first search
+took 0.72 s. At 16 and 32 all three early pans were ready. The library uses 32 only when the probe
+establishes a benefit from the prompt. At 32 the search took 0.31 s, the client received all 735
+pictures and displayed 696 with no native drops out of 1,679. Replaying the exact recorded arrivals,
+video frame callbacks and refreshes reproduced all 696 picture choices, versus 671 with the timing
+from f9a88a1.

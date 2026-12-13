@@ -944,6 +944,7 @@ in the remaining window.
 
 When the page is hidden or the video is in native picture-in-picture, the scanner accepts incoming
 compressed data but waits before further work. A visible pause lets it check buffered shots. Live motion
-search can queue at most four successive submissions before waiting for the first and consulting the
-player again. The renderer releases its GPU device in the background and when playback ends. A replay
+search consults the player before each submission. It can queue four before waiting for the first,
+or 32 when the startup probe detects delayed completion notifications. The renderer releases its
+GPU device in the background and when playback ends. A replay
 can use a new device and the checks still in the window.

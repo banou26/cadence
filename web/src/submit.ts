@@ -1,7 +1,7 @@
 import type { Gpu, Pace as BeforeSubmit } from './device.ts'
 import type { Pace, Timed } from './pace.ts'
 
-import { gpuWait } from './completion.ts'
+import { delayedReports, gpuWait } from './completion.ts'
 import { clocked, stamps, timeOf } from './pace.ts'
 
 /** A pass of work: dispatches encoded into the submit's one compute pass. */
@@ -24,8 +24,9 @@ export const submitter = (g: Gpu, pace: Pace, before?: BeforeSubmit) => {
   const stamp = g.timestamps ? stamps(device) : undefined
   // Most seed passes are the last job of their group. Without a bound across groups a long run of
   // them can already be on the card by the time the display asks for its next picture.
+  const ahead = delayedReports(device) ? 32 : 4
   const turn = async (t: Tally) => {
-    const earlier = t.submits.at(-4)
+    const earlier = t.submits.at(-ahead)
     if (earlier) await earlier
     const wait = before?.()
     if (wait) await wait

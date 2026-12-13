@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
+import type { Gpu } from '../src/device.ts'
 import { checkCompletion, gpuWait } from '../src/completion.ts'
+import { pacer } from '../src/pace.ts'
+import { submitter, tally } from '../src/submit.ts'
 
 beforeEach(() => {
   vi.useFakeTimers()
@@ -65,5 +68,53 @@ describe('slow WebGPU completions', () => {
     expect(vi.getTimerCount()).toBe(0)
     stuck.resolve()
     await wait
+  })
+
+  it('keeps helping overlapping submissions but stops when no new work arrives', async () => {
+    const { result, device, submit } = probe([100, 95, 99, 2])
+    await vi.runAllTimersAsync()
+    expect(await result).toBe(true)
+    submit.mockClear()
+    const pending = Promise.withResolvers<void>()
+    const first = gpuWait(device, pending.promise)
+    await vi.advanceTimersByTimeAsync(40)
+    const second = gpuWait(device, pending.promise)
+    expect(vi.getTimerCount()).toBe(1)
+    await vi.advanceTimersByTimeAsync(20)
+    expect(submit.mock.calls.length).toBeGreaterThan(24)
+    await vi.advanceTimersByTimeAsync(100)
+    expect(vi.getTimerCount()).toBe(0)
+    const count = submit.mock.calls.length
+    const last = gpuWait(device, pending.promise)
+    expect(submit.mock.calls.length).toBe(count + 1)
+    expect(vi.getTimerCount()).toBe(1)
+    pending.resolve()
+    await Promise.all([first, second, last])
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('keeps a bounded group in flight when device completion reports are delayed', async () => {
+    const { result, device } = probe([100, 95, 99, 2])
+    await vi.runAllTimersAsync()
+    expect(await result).toBe(true)
+    const pending = Promise.withResolvers<void>()
+    Object.assign(device.queue, { onSubmittedWorkDone: () => pending.promise })
+    Object.assign(device, { createCommandEncoder: () => ({
+      beginComputePass: () => ({ end: vi.fn() }), finish: vi.fn(),
+    }) })
+    const sender = submitter({ device, timestamps: false } as Gpu, pacer(), () => undefined)
+    const stats = tally()
+    const run = async () => {
+      for (let k = 0; k < 33; k++) await sender.group('sample', [() => {}], stats)
+    }
+    const work = run()
+    await vi.advanceTimersByTimeAsync(0)
+    const count = stats.submits.length
+    pending.resolve()
+    await work
+    await sender.settle(stats)
+    expect(count).toBe(32)
+    expect(stats.submits).toHaveLength(33)
+    expect(vi.getTimerCount()).toBe(0)
   })
 })

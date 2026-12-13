@@ -8,8 +8,12 @@ There is no analysis file, filename match, media URL, upload or persistent analy
 starts with an empty timeline. Analysis looks ahead in buffered video. It needs the next cut or the end of
 the stream to check a complete shot, so playback can reach a shot before it is ready.
 
-Cadence never pauses the video to catch up. For the last shot only, checks can finish during playback
-while at least a second remains. On a short clip, waiting while paused can give the worker time to finish.
+Cadence never pauses the video to catch up. Picture checks already running can finish up to two seconds
+into a pan if at least half the pan and a second of video remain. After a late approval, Cadence can keep
+one nearby shot original if the previous check suggests there is too little time. The final shot can
+start its checks during playback while at least a second remains. On a short clip, pausing can give the
+worker time to finish.
+
 When entering a pan already on screen, including after a pause, seek or mode change, the overlay waits
 for a whole source picture it can match to the video surface. Playback stays original until that match.
 If the browser cannot identify the drawing this can mean waiting for the next shot.

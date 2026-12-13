@@ -268,7 +268,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       scanning = await device()
       analyst = await measureOn(scanning, s, {
         active: () => !closed && !clock.ended,
-        due: (start) => !clock.ended && (!clock.playing || start > clock.time),
+        head: () => clock,
         yield: () => hidden?.promise ?? urgent,
         sample: (time, bytes) => {
           if (closed || clock.colour || time < sampleAt || time < clock.time + 0.1) return

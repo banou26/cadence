@@ -2,6 +2,7 @@ import type { Gpu } from '../device.ts'
 import type { Feed } from '../source/decode.ts'
 import type { Shot } from '../record/index.ts'
 import type { Verdict } from '../analyse/cuts-gpu.ts'
+import type { Clock } from './messages.ts'
 import type { Group, Window } from './window.ts'
 import type { Retained } from './planes.ts'
 
@@ -26,7 +27,7 @@ export type Decision = {
 }
 type Hooks = {
   active: () => boolean,
-  due: (start: number) => boolean,
+  head: () => Pick<Clock, 'time' | 'playing' | 'epoch'>,
   yield: () => Promise<void> | undefined,
   sample?: (pts: number, bytes: Uint8Array) => void,
   decision: (result: Decision) => void,
@@ -44,6 +45,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
   const timing = timingFor()
   let next = -1
   let tooLong = false
+  let late: { epoch: number, until: number, elapsed: number, count: number } | undefined
   let frames: GPUBuffer[] = []
   const release = () => {
     for (const frame of frames) frame.destroy()
@@ -57,12 +59,31 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
     const start = timeAt(stream, a)
     const source = feedOf(stream, a, b)
     if (start === undefined || !source) return original('outside the buffer')
-    // A single-pan clip can be playing before the worker sees any frames. After a real end there
-    // is no next shot to delay. Only finish the check if at least one second of the pan remains.
+    // The last shot can already be on screen when the worker sees the end of the stream.
     const final = stream.complete && b === stream.next - 1
-    const deadline = final ? Math.max(start, timeAt(stream, b)! - 1) : start
-    const wanted = () => hooks.active() && hooks.due(deadline)
+    const last = timeAt(stream, b)!
+    let deadline = final ? Math.max(start, last - 1) : start
+    const wanted = () => {
+      const { time, playing } = hooks.head()
+      return hooks.active() && (!playing || time < deadline)
+    }
+    // Only the last stage can run into playback. Keep at least half the pan and a second
+    // of video for the handoff, and never spend over two extra seconds before the next shot.
+    const beginGate = () => {
+      if (!wanted()) return false
+      if (!final) deadline = Math.max(start, Math.min(start + 2, (start + last) / 2, last - 1))
+      return true
+    }
     if (!wanted()) return original('already playing')
+    const began = hooks.head()
+    const count = b - a + 1
+    // An overrun can leave every following check short of time. Spend the measurement
+    // once, on the same uninterrupted clock, and never project beyond the observed cost.
+    if (late && (began.epoch !== late.epoch || began.time >= late.until)) late = undefined
+    if (late && !final && began.playing && count > 3 && start - began.time < late.elapsed * Math.min(1, count / late.count)) {
+      late = undefined
+      return original('not enough time')
+    }
     const s = await sc.run(frames, undefined, { seeds: true, keep: true, deferStill: true })
     release()
     if (!wanted() || s.verdict !== 'goes on' || !s.pairs || !s.noise || !s.stride) {
@@ -82,7 +103,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       // The scout's frames are gone. At most one shot of float32 luma is alive and it is released before
       // allocating the gate, so the gate never needs to evict another shot to make room.
       const j = await sh.judge(a, b, -source.base, s, wanted, 'float32', {
-        span, instants, submitMs: 12, inTime: wanted, due: wanted, room: () => () => {},
+        span, instants, submitMs: 12, inTime: beginGate, due: wanted, room: () => () => {},
       })
       if (j.stage === 'failed' || j.gate?.end === 'failed') throw new Error(j.gate?.why ?? j.reason)
       const entry = j.gate && measuredEntry(j.gate, span, stream.track.depth)
@@ -91,6 +112,10 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       if (!entry || !m) return original(j.gate?.verdict === 'moved' ? 'incomplete motion check' : j.gate?.why ?? j.reason)
       if (m.tracks.some((t) => t.model === 'homography')) return original('unsupported transform')
       const shot = selectShot(entry, offset, 'auto')
+      const done = hooks.head()
+      const elapsed = done.time - began.time
+      late = shot && !final && began.playing && done.playing && began.epoch === done.epoch && done.time >= start && elapsed > 0
+        ? { epoch: done.epoch, until: done.time + elapsed, elapsed, count } : undefined
       return {
         first: a, last: b, reason: shot ? 'moved' : j.gate?.why ?? j.reason, shot, checked: entry,
         take: stream.planes || final ? () => saved.take(a, b) : undefined,

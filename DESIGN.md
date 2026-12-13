@@ -935,9 +935,19 @@ Weak rigid chains can provide evidence against moving the picture as one. They c
 A plan needs complete gate readings for exactly the requested source interval and output count. The
 renderer receives the motion and individual holds. It never draws layered shots.
 
-Checks normally stop when playback reaches the shot. After the remuxer signals a true end, the final
-shot can finish checking during playback if at least a second remains. At any entry inside a checked
-pan, including after pause, seek or a mode change, join only on an unheld whole source instant. Match
+While playing, the motion search must reach the full picture checks before the shot starts. Checks
+already under way can finish up to two seconds into the shot, provided at least half the source
+span and at least one second of video remain. Measure this span from the first to the last source
+timestamp. After a true end the final shot can start its checks during playback with at least a
+second remaining. There is no subsequent shot to delay.
+
+After a late approval, use the elapsed playback time of that check to estimate whether a nearby
+shot can finish before its start. Scale down for a shorter shot by the ratio of source frame counts.
+At most one shot with insufficient time can be left original on this estimate. It expires after
+another interval of the same length or a change of the playback clock such as a pause or seek.
+It never applies to the final shot.
+
+At any entry inside a checked pan, including after pause, seek or a mode change, join only on an unheld whole source instant. Match
 the timestamp of the video surface to the checked drawing. If the surface time predates even the
 preceding drawing by half a frame, require both a fresh compositor timestamp identifying this drawing
 and agreement between the surface itself and the checked picture. A different adjacent timestamp,

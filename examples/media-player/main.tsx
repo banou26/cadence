@@ -37,6 +37,7 @@ const originalReason = (shot: Decision) => {
   const why = shot.reason
   if (shot.converted) return 'This shot is outside the current selection.'
   if (why === 'already playing') return 'Playback reached this shot before the checks finished.'
+  if (why === 'not enough time') return 'Too little time to check this shot before playback.'
   if (why === 'partial shot') return 'The player joined partway through this shot.'
   if (why === 'long shot') return 'This shot exceeds the 360-frame limit.'
   if (why === 'short' || why === 'one frame') return 'This shot is too short to measure motion.'

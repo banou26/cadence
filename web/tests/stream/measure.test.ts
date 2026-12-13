@@ -12,7 +12,9 @@ import { append, windowOf } from '../../src/stream/window.ts'
 
 const state = vi.hoisted(() => ({
   exact: true, native: true, open: true, live: 0, fail: false, cuts: new Set<number>(),
-  checked: [] as number[][], partial: false, end: 'judged', due: true, now: -1,
+  checked: [] as number[][], partial: false, end: 'judged', now: -1,
+  epoch: 0, playing: true,
+  gate: undefined as ((first: number, ask: GateAsk) => void) | undefined,
   readers: [] as boolean[], timing: [] as unknown[],
   instants: [] as number[][],
   batchSizes: [] as number[][],
@@ -80,6 +82,7 @@ vi.mock('../../src/analyse/shadow.ts', () => ({
       state.checked.push([a, b, offset])
       expect(kept).toBe('float32')
       expect(state.live).toBeLessThanOrEqual(6)
+      state.gate?.(a, ask)
       const outputs = Array.from({ length: span.outputs - Number(state.partial) }, () => [0])
       const entry = { ...span, verdict: 'moved', moved: { tracks: [], tau: 0.03, lead: 0, readings: { outputs } } }
       return { stage: 'moved', gate: { entry, end: state.end, verdict: 'moved', outputs: span.outputs, kind: { native: state.native, format: 'I420', matrix: 'bt709' } } }
@@ -96,17 +99,21 @@ const setup = async (from = 0) => {
   const s = windowOf(track, from)
   const decisions: Decision[] = []
   const reader = await measureOn({} as Gpu, s, {
-    active: () => true, due: (t) => state.due && state.now < t, yield: () => undefined, decision: (d) => decisions.push(d),
+    active: () => true, yield: () => undefined, decision: (d) => decisions.push(d),
+    head: () => ({ epoch: state.epoch, time: state.now, playing: state.playing }),
   })
   return { s, reader, decisions }
 }
 
 beforeEach(() => {
+  state.gate = undefined
+  state.epoch = 0
+  state.playing = true
   state.readers = []
   state.timing = []
   state.instants = []
   state.batchSizes = []
-  Object.assign(state, { exact: true, native: true, partial: false, due: true, now: -1, open: true, end: 'judged', fail: false, live: 0, checked: [], cuts: new Set() })
+  Object.assign(state, { exact: true, native: true, partial: false, now: -1, open: true, end: 'judged', fail: false, live: 0, checked: [], cuts: new Set() })
 })
 
 describe('a fresh analysis of the player’s stream', () => {
@@ -166,6 +173,90 @@ describe('a fresh analysis of the player’s stream', () => {
     await reader.destroy()
   })
 
+  it.for([[25, 0], [37, 0.5], [73, 1.5], [145, 2]] as const)('limits a running check on %i frames to %s extra seconds', async ([count, extra]) => {
+    const { s, reader, decisions } = await setup()
+    state.cuts.add(count)
+    state.gate = (a, ask) => {
+      if (a) return
+      expect(ask.inTime({ count, moving: 1, proofs: 0 })).toBe(true)
+      state.now = extra - 0.001
+      expect(ask.due()).toBe(true)
+      state.now = extra
+      expect(ask.due()).toBe(false)
+    }
+    append(s, group(0, count + 6), true)
+    await reader.scan(s.groups[0]!)
+    expect(decisions[0]?.shot).toBeUndefined()
+    await reader.destroy()
+  })
+
+  it('can finish a running check before the next cut without accepting a late start or missing evidence', async () => {
+    for (const fault of ['none', 'late start', 'incomplete']) {
+      const { s, reader, decisions } = await setup()
+      state.now = -0.1
+      state.cuts.add(72)
+      state.partial = fault === 'incomplete'
+      state.gate = (a, ask) => {
+        if (a) return
+        if (fault === 'late start') state.now = 0
+        expect(ask.inTime({ count: 72, moving: 1, proofs: 0 })).toBe(fault !== 'late start')
+        state.now = 1.1
+      }
+      append(s, group(0, 84), true)
+      await reader.scan(s.groups[0]!)
+      expect(!!decisions[0]?.shot).toBe(fault === 'none')
+      expect(state.live).toBe(0)
+      await reader.destroy()
+    }
+  })
+
+  it.for(['same run', 'interrupted', 'seek', 'paused', 'shorter', 'expired', 'final'])(
+    'uses the cost of a late pan only for nearby work on the same clock (%s)', async (kind) => {
+      const { s, reader, decisions } = await setup()
+      state.now = kind === 'expired' ? 0.9 : 0.1
+      const count = kind === 'shorter' ? 24 : 72
+      state.cuts = new Set([24, 96, 96 + count])
+      state.gate = (a, ask) => {
+        if (a !== 24) return
+        expect(ask.inTime({ count: 72, moving: 1, proofs: 0 })).toBe(true)
+        if (kind === 'interrupted') state.epoch++
+        state.now = 2.35
+      }
+      append(s, [...group(0, 96), ...group(96, count), ...(kind === 'final' ? [] : group(96 + count, 72))], true)
+      await reader.scan(s.groups[0]!)
+      await reader.scan(s.groups[1]!)
+      expect(decisions[1]?.shot?.frames).toEqual([24, 95])
+      if (kind === 'seek') state.epoch++
+      if (kind === 'paused') state.playing = false
+      if (kind === 'expired') state.now = 3.96
+      if (s.groups[2]) await reader.scan(s.groups[2])
+      if (kind === 'same run') {
+        expect(decisions[2]?.reason).toBe('not enough time')
+        expect(state.checked.map(([a]) => a)).toEqual([24, 168])
+      } else {
+        expect(decisions[2]?.shot?.frames).toEqual([96, 96 + count - 1])
+      }
+      await reader.destroy()
+      expect(state.live).toBe(0)
+    })
+
+  it('a late approval can pass over only one nearby shot, even when the next one also looks too expensive', async () => {
+    const { s, reader, decisions } = await setup()
+    state.now = 0.25
+    state.cuts = new Set([120, 192, 216, 264])
+    state.gate = (a, ask) => {
+      if (a !== 120) return
+      expect(ask.inTime({ count: 72, moving: 1, proofs: 0 })).toBe(true)
+      state.now = 6.3
+    }
+    append(s, group(0, 288), true)
+    await reader.scan(s.groups[0]!)
+    expect(decisions.map((d) => d.reason)).toEqual(['already playing', 'moved', 'not enough time', 'moved', 'moved'])
+    expect(state.checked.map(([a]) => a)).toEqual([120, 216, 264])
+    await reader.destroy()
+    expect(state.live).toBe(0)
+  })
+
   it('measures identical instants when the remuxer seeks to a preceding odd frame', async () => {
     const { s, reader, decisions } = await setup(3)
     state.cuts.add(7)
@@ -198,7 +289,7 @@ describe('a fresh analysis of the player’s stream', () => {
 
   it.for(['late', 'partial', 'kind', 'deadline'])('never emits a conversion for %s evidence', async (fault) => {
     const { s, reader, decisions } = await setup()
-    if (fault === 'late') state.due = false
+    if (fault === 'late') state.now = 1
     if (fault === 'partial') state.partial = true
     if (fault === 'kind') state.native = false
     if (fault === 'deadline') state.end = 'deadline'

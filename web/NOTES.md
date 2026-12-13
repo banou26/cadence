@@ -6622,3 +6622,25 @@ each axis is enough. On the same 15 shots as the Fourier measurement above, the 
 spent finding the peaks of the scale maps went from 1,863 to 472 ms. The old and new peak
 searches agreed on all 65,268 words of intermediate and final results in each Mac browser
 on five window shapes with one or four peaks, ties and peaks at the wrapped edges.
+
+**Finishing a pan after playback reaches it.** In a Mac Chrome run of Yani Neko the picture
+checks of the opening pan reached 105 of 270 outputs when the pan started. The previous rule
+lost the whole shot. The motion search must still finish before a nonfinal shot starts. If
+the picture checks are already running, they can finish during the first half of the pan, at
+most two seconds in, with at least one second left. The page waits for the same whole drawing
+on the video surface before it can enter. No partially checked shot can be displayed.
+
+In two runs of the first 185 seconds with those limits, spending time on the next pan at
+12.512 seconds left the third one too late. Using the cost of the first late approval once
+kept the second original and allowed the third to finish. The two runs transferred 622 and
+875 pictures, with seven source drops in each. The estimate uses elapsed media time during
+continuous playback. It cannot carry across an interruption or apply to a final shot.
+
+Two full runs of the same file on Mac Chrome 151, played immediately, compared the previous
+worker at 0e6fb41 to the worker with the arithmetic, speed and timing changes together. The
+first converted 14 shots and transferred 2,718 pictures. The second converted 19 and transferred
+3,611. It matched all 529 reference intervals and every one of the 43 holds on the selected
+shots. At the late handoff the video and replacement identified the same 6.340 second drawing.
+Phase correlation and a fit in 0.025 px increments on three rows and three columns each gave
+zero displacement. The mean residual was 0.15 codes against 2.47 at the better quarter-pixel
+offset. The browser reported 15 and 29 drops out of 34,094 source frames. System load varied.

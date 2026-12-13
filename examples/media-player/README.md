@@ -45,8 +45,9 @@ Long stills, complicated motion and the first incomplete shot after a seek can a
 ## Build the example from the checkouts
 
 The example uses a private test build of the player with the optional `videoLayer` prop. Its version is
-`0.10.73-cadence.0`. The released player at 0.10.73 already has the lower-level `onOutput` callback in
-`@banou/media-player/engine`. See the Cadence package README for that integration.
+`0.10.73-cadence.0`. For this exact build, use the companion changes on the 0.10.73 source.
+For a player that already calls `startPlayback`, releases 0.10.73 and 0.10.74 both expose the
+`onOutput` callback in `@banou/media-player/engine`. See the Cadence package README for that integration.
 
 With the two source repositories side by side, install the build dependencies using `npm ci --ignore-scripts`
 in Cadence's `web/` and in the player checkout. Then run the following from `examples/media-player/`.

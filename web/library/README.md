@@ -68,7 +68,8 @@ It cannot recover packets already appended.
 
 ## Use the existing player engine
 
-The `@banou/media-player/engine` entry in 0.10.73 already exposes `onOutput`. Supply a dedicated, initially
+The `@banou/media-player/engine` entry in 0.10.73 and 0.10.74 exposes `onOutput`. Both released versions
+work with this integration without a player patch. Supply a dedicated, initially
 hidden canvas positioned over the video. The two elements must have the same rectangle and object fit.
 Keep controls and subtitles above the canvas and set `pointer-events: none` on it.
 

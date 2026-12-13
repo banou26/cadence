@@ -6533,3 +6533,10 @@ handoff, the test took a VideoFrame of the element immediately before transferri
 In the control and the two new trials all 36 corresponding rows matched at zero displacement and
 beat the residual a quarter pixel either way. Reading the element again after transfer gave a
 different drawing on the first control sample.
+
+**Released engine compatibility.** The lower-level integration built and played with both published
+versions 0.10.73 and 0.10.74. The Vite consumer built from each version produced byte-identical
+assets. In each run the same 58.559 s test video with delayed reads yielded the same ten byte ranges
+and 31 fragment lengths as playback with the observer disconnected. The browser dropped zero source
+frames out of 1,404 on each pass. The React example still uses the private 0.10.73 companion with
+the additional video layer.

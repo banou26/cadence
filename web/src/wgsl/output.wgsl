@@ -21,10 +21,10 @@ struct Move {
 fn displaced(e: array<f32, 8>, x: i32, y: i32, z: f32) -> vec2f {
   let fx = f32(x);
   let fy = f32(y);
-  let q = prod(e[6], fx, z) + prod(e[7], fy, z);
+  let q = fma(e[6], fx, z) + fma(e[7], fy, z);
   let d = 1.0 + q;
-  let nx = (prod(e[0], fx, z) + prod(e[1], fy, z)) + e[2] - prod(fx, q, z);
-  let ny = (prod(e[3], fx, z) + prod(e[4], fy, z)) + e[5] - prod(fy, q, z);
+  let nx = (fma(e[0], fx, z) + fma(e[1], fy, z)) + e[2] - fma(fx, q, z);
+  let ny = (fma(e[3], fx, z) + fma(e[4], fy, z)) + e[5] - fma(fy, q, z);
   return vec2f(nx / d, ny / d);
 }
 
@@ -42,7 +42,7 @@ fn written(x: u32, y: u32) -> vec3f {
 }
 
 fn code(w: f32, z: f32) -> u32 {
-  return u32(round(prod(clamp(prod(w, colour.display, z), 0.0, 1.0), 255.0, z)));
+  return u32(round(fma(clamp(fma(w, colour.display, z), 0.0, 1.0), 255.0, z)));
 }
 
 fn codes4(w: vec3f) -> u32 {

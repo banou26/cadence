@@ -2,8 +2,8 @@
 struct LivePlan { zero: f32, rest: array<u32, 7>, lead: Move }
 
 @group(0) @binding(3) var<storage, read> plan: LivePlan;
-@group(0) @binding(7) var<storage, read> moved: array<vec4f>;
-@group(0) @binding(9) var<storage, read> sideN: array<vec4f>;
+@group(0) @binding(0) var<storage, read> moved: array<vec4f>;
+@group(0) @binding(4) var<storage, read> sideN: array<vec4f>;
 
 // Read the very same clamped picture and border as the gate's codes pass, on the way to the canvas.
 @fragment

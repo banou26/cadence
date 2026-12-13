@@ -1,4 +1,6 @@
+import { H, W } from '../host.ts'
 import arithmetic from '../wgsl/arithmetic.wgsl?raw'
+import colour from '../wgsl/colour.wgsl?raw'
 import draw from '../wgsl/draw.wgsl?raw'
 import live from '../wgsl/live.wgsl?raw'
 import output from '../wgsl/output.wgsl?raw'
@@ -7,6 +9,10 @@ import render from '../wgsl/render.wgsl?raw'
 /** The compute renderer shared by playback, the motion checks and their tests. */
 export const renderShader = [arithmetic, output, render].join('\n')
 
-/** The display shares the pixel arithmetic. Its bindings are distinct and read-only even in
- * browsers that inspect the entire module when building a pipeline for a single entry point. */
-export const liveShader = [arithmetic, output, draw, live].join('\n')
+/** Present an already packed picture. */
+export const drawShader = [colour, draw].join('\n')
+
+/** Present a checked picture directly. Keep the fragment independent of compute overrides and
+ * give each canvas pipeline a single fragment entry with consecutive read-only bindings. */
+const size = `const W: u32 = ${W}u; const H: u32 = ${H}u;`
+export const liveShader = [size, output, colour, live].join('\n')

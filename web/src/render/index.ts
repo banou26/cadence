@@ -9,9 +9,8 @@ import type { Repair } from '../source/host.ts'
 import { moduleOf } from '../device.ts'
 import { H, W } from '../host.ts'
 import { repairMatrix, UNIT } from '../source/host.ts'
-import drawWgsl from '../wgsl/draw.wgsl?raw'
 import { DISPLAY, GAIN, NEAR32 } from './host.ts'
-import { liveShader, renderShader } from './shaders.ts'
+import { drawShader, liveShader, renderShader } from './shaders.ts'
 import { ZOOM_WORDS, zoomWeights } from './weights.ts'
 
 /** Frames live on the card in a texture array of LAYERS layers, frame n in layer n mod LAYERS: an output reads frames
@@ -433,7 +432,7 @@ const canvasOn = async (g: Gpu, canvas: HTMLCanvasElement | OffscreenCanvas, col
   const format = navigator.gpu.getPreferredCanvasFormat()
   const configure = () => context.configure({ device, format, colorSpace, alphaMode: 'opaque' })
   configure()
-  const code = live ? liveShader : drawWgsl
+  const code = live ? liveShader : drawShader
   const module = await moduleOf(device, 'draw.wgsl', code)
   const pipe = await device.createRenderPipelineAsync({
     layout: 'auto', vertex: { module, entryPoint: 'vertex' }, fragment: { module, entryPoint: live ? 'live' : 'fragment', targets: [{ format }] },
@@ -487,7 +486,7 @@ export const directDrawer = async (g: Gpu, canvas: HTMLCanvasElement | Offscreen
     }
     let group = slot.get(out.moved)
     if (!group) {
-      group = d.bind([[2, out.colour], [3, out.plan], [7, out.moved], [9, out.sideN]])
+      group = d.bind([[0, out.moved], [2, out.colour], [3, out.plan], [4, out.sideN]])
       slot.set(out.moved, group)
     }
     d.encode(encoder, group, 0, 0, colour)

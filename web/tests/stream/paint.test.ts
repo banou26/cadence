@@ -93,8 +93,10 @@ describe('the frames for a checked output', () => {
     }
     const d = await directDrawer({ device } as unknown as Gpu, canvas)
     d.destroy()
-    const bindings = [...code.matchAll(/@group\(0\) @binding\((\d+)\)/g)].map((m) => m[1])
-    expect(new Set(bindings).size).toBe(bindings.length)
+    const bindings = [...code.matchAll(/@group\(0\) @binding\((\d+)\)/g)].map((m) => Number(m[1]))
+    expect(bindings.sort((a, b) => a - b)).toEqual([0, 1, 2, 3, 4])
+    expect(code.match(/@fragment/g)).toHaveLength(1)
+    expect(code.includes('override ')).toBe(false)
     expect(code.includes('@compute')).toBe(false)
     expect(code.includes('read_write')).toBe(false)
     expect(code).toContain('codes4(written(')

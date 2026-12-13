@@ -708,11 +708,13 @@ fewer is repeated with no still test and no candidates: no track is followed ove
 kept for good what the longest shot had held, and an episode then peaked at 11.3 to 11.8 GiB against the 12 GiB
 every run is capped at (9.6 GiB with the mappings; a change to the writer, the queue or the settle is judged on a
 whole episode under that cap, not on stretches). The writer can restart an encoder once if it fails with at
-most 16 frames accepted. It replays their saved bytes, including the interrupted write. The first hardware
-session allows 15 seconds without progress while the frames can be replayed. Longer writes, the retry and
-software encoding allow 120 seconds. Waiting for the next source frame costs none of this time.
+most 16 frames accepted. It replays their saved bytes, including the interrupted write. If the hardware
+encoder failed, the retry uses the normal x264 encoder and the shot report names the file that needed
+software. Lossless encoding stays lossless. The hardware session allows 15 seconds without progress
+while the frames can be replayed. Longer writes and software encoding allow 120 seconds. Waiting for
+the next source frame costs none of this time.
 A shot's video is checked once 16 more shots are converted, or
-at the end of the range, and when the card's encoder failed on
+at the end of the range, and when the writer still reports a failure on
 it the shot is decoded again and converted with the software encoder, nothing of the failed attempt staying on
 the card; the next shot asks the card's encoder again. A full card while a shot is decoded, scanned or moved
 onto the card is waited for as a conversion is (20 tries 30 s apart: other jobs share the card); then the run

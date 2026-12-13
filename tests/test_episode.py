@@ -979,6 +979,25 @@ def test_a_card_encoder_that_fails_costs_time_not_the_shot(pal, device, monkeypa
     assert threading.active_count() == threads
 
 
+def test_a_writer_retry_from_saved_bytes_is_reported_on_its_own_shot_without_reconversion(pal, device, monkeypatch, tmp_path):
+    source, _, estimate = pal
+    monkeypatch.setattr(tracks_, 'estimate', estimate)
+    calls = []
+    note = 'wrote 000-side.mp4 in software after a hardware encoder stall'
+
+    def encode(images, path, fps, fast=False, size=None):
+        calls.append((path.name, fast))
+        assert sum(1 for _ in images) > 0
+        return note if path.name == '000-side.mp4' else None
+
+    monkeypatch.setattr(io, 'encode', encode)
+    reports = list(episode.shots(source, tmp_path, io.FPS_OUT, device, side=True))
+    assert reports[0]['mode'] == 'moved'
+    assert reports[0]['why'][-1] == note
+    assert all(note not in r['why'] for r in reports[1:])
+    assert sorted(calls) == sorted((f'{r["shot"]:03d}{suffix}.mp4', True) for r in reports for suffix in ('', '-side'))
+
+
 def test_a_refused_card_encoder_leaves_nothing_of_the_attempt_on_the_card(pal, device, monkeypatch, tmp_path):
     if device != 'cuda':
         pytest.skip('the card is what is measured')

@@ -588,14 +588,14 @@ def ahead(items: Iterable, depth: int) -> Iterator:
 def _write(q: queue.Queue, fps: Fraction) -> None:
     """Write the videos `q` hands on, in order: per video (path, on the card's encoder, size, a future), its frames as
     `io.yuv420` makes them, on the host, each with how many outputs in a row it is, then None; a None in place of a
-    video ends. A video's future gets its encoder's error, if it has one, and what is left of its frames is passed
-    over."""
+    video ends. A video's future gets the writer's recovery note or its error, if any. Remaining frames
+    of a failed video are passed over."""
     while (video := q.get()) is not None:
         path, fast, size, done = video
         frames = iter(q.get, None)
         try:
-            io.encode((frame for frame, count in frames for _ in range(count)), path, fps, fast=fast, size=size)
-            done.set_result(None)
+            note = io.encode((frame for frame, count in frames for _ in range(count)), path, fps, fast=fast, size=size)
+            done.set_result(note)
         except Exception as error:
             done.set_exception(error)
         for _ in frames:
@@ -840,9 +840,10 @@ def shots(source: Source, parts: Path, fps: Fraction = io.FPS_OUT, device: str =
     converted. A shot longer than `SHOT` frames is passed through, a frame at a time. Each output goes, as 8 bit 4:2:0
     on the host, to a thread per video (`_write`) that writes it behind the conversion, once with a count where it
     equals the outputs before it; a conversion `BEHIND` frames ahead of it waits. A shot's video is checked once
-    written, up to `PENDING` shots converted meanwhile: when the card's encoder failed on it, the shot is decoded again
-    and converted with the software encoder, and its reasons say so; the next shot asks the card again (a shot passed
-    through is not converted again: the error is raised).
+    written, up to `PENDING` shots converted meanwhile. An early card failure can use the saved frames for a
+    software retry. If the writer reports an error, decode and convert the shot again with software encoding.
+    Both recoveries are recorded. The next shot asks the card again. A shot passed through cannot be converted
+    again and a writer error there is raised.
     """
     found = Scan([], [], [], [], {}) if found is None else found
     size, rate, step = source.size, cli.rate(fps), Fraction(source.fps) / Fraction(fps)
@@ -910,6 +911,10 @@ def shots(source: Source, parts: Path, fps: Fraction = io.FPS_OUT, device: str =
             for done in opened[-1]:
                 done.result()
             info['why'] = [*info['why'], f'written by the software encoder: {error}']
+        else:
+            for done in videos:
+                if note := done.result():
+                    info['why'] = [*info['why'], note]
         return info | {'shot': s, 'frames': [a, b - 1], 'gpu GiB': gpu, 'seconds': {
             stage: round(took, 2) for stage, took in clock.items()} | {'total': round(spent + time.time() - start, 2)}}
 

@@ -105,7 +105,7 @@ def yuv420(frame: Tensor) -> Tensor:
 
 
 def encode(frames: Iterable[Tensor], path: str | Path, fps: Fraction = FPS_OUT, lossless: bool = False,
-           fast: bool = False, size: tuple[int, int] | None = None) -> None:
+           fast: bool = False, size: tuple[int, int] | None = None) -> str | None:
     """Encode frames (3, H, W) to a video with ffmpeg.
 
     The default is H.264, 8 bit 4:2:0 at a quality meant for review in any player (x264, slow), converted from
@@ -115,10 +115,10 @@ def encode(frames: Iterable[Tensor], path: str | Path, fps: Fraction = FPS_OUT, 
     machine is shared. An ffmpeg that takes no frame for `STALL` seconds, or, once the last one is in, whose file
     does not grow for as long (a slow encoder still has its lookahead to encode then, and writes as it goes), is
     stopped and reported: the card's encoder was seen spinning forever after a few frames with the machine under
-    load, and hanging, asleep, after an error. One that fails or is stopped while it has taken `EARLY` frames or fewer
-    (the card's encoder, at a session's start, now and then hangs once its file's header is written, or ends at once:
-    6 sessions in 30 on 7 Dec) is started once more and given those frames again. On the card only the first
-    session uses the shorter `STARTUP` wait while the frames can still be replayed. Raises `EncoderError` if the
+    load, and hanging, asleep, after an error. If the encoder fails with at most `EARLY` frames accepted, replay
+    the saved bytes once in software, including the interrupted write. The card has a shorter `STARTUP` wait
+    while the frames can still be replayed. Return a note naming the video if an early hardware failure
+    was recovered in software, otherwise None. Raises `EncoderError` if the
     encoder fails after that. With `size` (H, W) the frames come converted already, as `yuv420` makes them, on the host:
     the writer copies only the frames it may need for a retry. If the source raises, the encoder is stopped
     and the original exception is raised.
@@ -128,6 +128,7 @@ def encode(frames: Iterable[Tensor], path: str | Path, fps: Fraction = FPS_OUT, 
     fast = fast and not lossless and torch.cuda.is_available()
     tags = ['-color_range', 'tv', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709']
     review = ['-pix_fmt', 'yuv420p', *tags, '-movflags', '+faststart', '-video_track_timescale', str(fps.numerator)]
+    software = [*review, '-c:v', 'libx264', '-preset', 'slow', '-crf', '12', '-threads', str(THREADS)]
     if lossless:
         source, codec = ['-pix_fmt', 'rgb48le'], ['-c:v', 'ffv1', '-level', '3', '-pix_fmt', 'rgb48le', '-threads', str(THREADS)]
     elif fast:
@@ -135,7 +136,7 @@ def encode(frames: Iterable[Tensor], path: str | Path, fps: Fraction = FPS_OUT, 
         codec = [*review, '-c:v', 'h264_nvenc', '-preset', 'p5', '-tune', 'hq', '-rc', 'constqp', '-qp', '16']
     else:
         source = ['-pix_fmt', 'yuv420p', *tags]
-        codec = [*review, '-c:v', 'libx264', '-preset', 'slow', '-crf', '12', '-threads', str(THREADS)]
+        codec = software
     iterator = iter(frames)
     first = next(iterator, None)
     if first is None:
@@ -144,7 +145,7 @@ def encode(frames: Iterable[Tensor], path: str | Path, fps: Fraction = FPS_OUT, 
     stream = chain((first,), iterator)
     del first
     command = ['ffmpeg', '-v', 'error', '-y', '-f', 'rawvideo', *source, '-s', f'{w}x{h}',
-               '-r', f'{fps.numerator}/{fps.denominator}', '-i', '-', *codec, str(path)]
+               '-r', f'{fps.numerator}/{fps.denominator}', '-i', '-']
     kept: list[bytes] | None = []
 
     def packets():
@@ -166,12 +167,12 @@ def encode(frames: Iterable[Tensor], path: str | Path, fps: Fraction = FPS_OUT, 
                 kept = None
 
     pending = packets()
-    if _pipe(command, path, pending, early=fast):
-        return
+    if _pipe([*command, *codec, str(path)], path, pending, early=fast):
+        return None
     if kept is not None:
         retry, kept = chain(kept, pending), None
-        if _pipe(command, path, retry):
-            return
+        if _pipe([*command, *(software if fast else codec), str(path)], path, retry):
+            return f'wrote {path.name} in software after a hardware encoder startup failure' if fast else None
     raise EncoderError(f'ffmpeg failed or stalled writing {path}')
 
 

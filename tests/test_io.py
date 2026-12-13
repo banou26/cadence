@@ -140,6 +140,69 @@ def test_fast_encoding_without_cuda_uses_software_on_the_first_attempt(tmp_path,
     assert sessions == [('libx264', False, 4)]
 
 
+@pytest.mark.parametrize('stall', [True, False])
+def test_a_replayable_card_failure_writes_the_same_bytes_as_software_once(tmp_path, monkeypatch, stall):
+    real, codecs = subprocess.Popen, []
+    size = (256, 256)
+
+    def images():
+        frame = torch.empty(256 * 256 * 3 // 2, dtype=torch.uint8)
+        for k in range(5):
+            yield frame.fill_(32 + 20 * k)
+
+    def launch(command, **kwargs):
+        codec = command[command.index('-c:v') + 1]
+        codecs.append(codec)
+        if codec == 'h264_nvenc':
+            if stall and len(codecs) == 1:
+                return real(['sleep', '30'], **kwargs)
+            return real(['sh', '-c', 'cat >/dev/null; echo partial > "$0"; exit 1', command[-1]], **kwargs)
+        return real(command, **kwargs)
+
+    baseline, retry = tmp_path / 'baseline.mp4', tmp_path / 'retry.mp4'
+    assert io.encode(images(), baseline, size=size) is None
+    monkeypatch.setattr(torch.cuda, 'is_available', lambda: True)
+    monkeypatch.setattr(io, 'STARTUP', 0.25)
+    monkeypatch.setattr(io.subprocess, 'Popen', launch)
+    note = io.encode(images(), retry, fast=True, size=size)
+    assert codecs == ['h264_nvenc', 'libx264']
+    assert retry.name in note and 'software' in note
+    assert retry.read_bytes() == baseline.read_bytes()
+
+
+def test_a_card_error_past_the_saved_prefix_cannot_write_a_truncated_retry(tmp_path, monkeypatch):
+    calls = []
+
+    def write(command, path, frames, early=False):
+        calls.append((command[command.index('-c:v') + 1], early, len(list(frames))))
+        return False
+
+    monkeypatch.setattr(torch.cuda, 'is_available', lambda: True)
+    monkeypatch.setattr(io, '_pipe', write)
+    frame = torch.zeros(384, dtype=torch.uint8)
+    with pytest.raises(io.EncoderError):
+        io.encode([frame] * (io.EARLY + 1), tmp_path / 'late.mp4', fast=True, size=(16, 16))
+    assert calls == [('h264_nvenc', True, io.EARLY + 1)]
+    calls.clear()
+    with pytest.raises(io.EncoderError):
+        io.encode([frame] * io.EARLY, tmp_path / 'early.mp4', fast=True, size=(16, 16))
+    assert calls == [('h264_nvenc', True, io.EARLY), ('libx264', False, io.EARLY)]
+
+
+def test_a_lossless_retry_remains_ffv1_even_if_fast_was_requested(tmp_path, monkeypatch):
+    calls = []
+
+    def write(command, path, frames, early=False):
+        calls.append((command[command.index('-c:v') + 1], early, list(frames)))
+        return len(calls) == 2
+
+    monkeypatch.setattr(torch.cuda, 'is_available', lambda: True)
+    monkeypatch.setattr(io, '_pipe', write)
+    image = torch.zeros(3, 16, 16, dtype=torch.uint16)
+    assert io.encode([image], tmp_path / 'exact.mkv', lossless=True, fast=True) is None
+    assert calls == [('ffv1', False, [bytes(16 * 16 * 6)])] * 2
+
+
 @pytest.mark.parametrize('fast,count,starts', [(True, 5, 2), (False, 5, 1), (True, io.EARLY + 1, 1)])
 def test_only_the_first_replayable_card_session_has_a_shorter_wait(tmp_path, monkeypatch, fast, count, starts):
     real, children = subprocess.Popen, []

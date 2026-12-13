@@ -930,6 +930,11 @@ the decoder are compared with the video at the corresponding presentation time. 
 are required to change the matrix. A shot already being drawn keeps the same matrix. The scanner, the
 checks and the render's source pixels always use the unmodified reference conversion.
 
+For zooms the browser computes the eight normalized Lanczos weights as cubics in 1,024 intervals.
+Their coefficients are generated once from the filter alone. Reduce the sinc arguments about the
+nearest integer and evaluate through degree 20 in a fixed order so different implementations of
+sine cannot change the uploaded bytes. Translations still use the direct weights.
+
 The timing of every approved picture is clipped to its own drawing's actual presentation interval.
 At a boundary between two checked drawings, the video compositor and the media clock can disagree.
 Within half an output of that boundary the player can use a fresh presentation report that positively

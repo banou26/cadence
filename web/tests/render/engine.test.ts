@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vite-plus/test'
+import { describe, expect, it, vi } from 'vite-plus/test'
 
 import { H, W } from '../../src/host.ts'
 import { tapValues } from '../../src/record/track.ts'
@@ -14,6 +14,22 @@ import { encode, recorder } from './recorder.ts'
 const table = Float32Array.from({ length: 65536 }, (_, i) => i / 65535)
 const pipelines = (calls: string[]) => calls.filter((c) => c.startsWith('createComputePipelineAsync')).length
 const frame = new Uint8Array(64)
+
+it('uploads identical zoom coefficients when the host sine rounds a last bit differently', async () => {
+  const reference = zoomWeights()
+  vi.resetModules()
+  const { zoomWeights: fresh } = await import('../../src/render/weights.ts')
+  const sin = Math.sin
+  const changed = vi.spyOn(Math, 'sin').mockImplementation((x) => sin(x) * (1 + Number.EPSILON))
+  try {
+    const actual = fresh()
+    expect(actual).not.toBe(reference)
+    expect(actual.length).toBe(reference.length)
+    expect(actual.every((v, i) => Object.is(v, reference[i]))).toBe(true)
+  } finally {
+    changed.mockRestore()
+  }
+})
 
 it('the zoom table follows the normalized weights through the centre and both ends of every interval', () => {
   const table = zoomWeights()

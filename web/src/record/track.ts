@@ -229,11 +229,11 @@ export const stands = (a: Matrix) => a.every((v, i) => Math.abs(v - IDENTITY[i]!
 const sinc = (x: number) => (x === 0 ? 1 : Math.sin(Math.PI * x) / (Math.PI * x))
 
 /** The normalized weights of offsets -3 .. 4, in doubles until the last rounding in geometry._taps. */
-export const tapValues = (frac: number): number[] => {
+export const tapValues = (frac: number, kernel = sinc): number[] => {
   const w: number[] = []
   for (let o = 1 - LOBES; o <= LOBES; o++) {
     const x = frac - o
-    w.push(Math.abs(x) < LOBES ? sinc(x) * sinc(x / LOBES) : 0)
+    w.push(Math.abs(x) < LOBES ? kernel(x) * kernel(x / LOBES) : 0)
   }
   let sum = 0
   for (const v of w) sum += v

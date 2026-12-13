@@ -55,8 +55,10 @@ describe('an empty record for analysis from the file', () => {
     expect(acceptsNative(r, 'avc1.640028', true)).toBe(true)
     expect(acceptsNative(r, 'avc1.640028', false)).toBe(false)
     expect(acceptsNative(r, 'avc1.64001f', true)).toBe(false)
-    const earlier = { ...r, made: { ...r.made, commit: 'i420-v6' } }
-    expect(acceptsNative(earlier, 'avc1.640028', true)).toBe(false)
+    for (const commit of ['i420-v6', 'i420-v8']) {
+      const earlier = { ...r, made: { ...r.made, commit } }
+      expect(acceptsNative(earlier, 'avc1.640028', true)).toBe(false)
+    }
   })
 
   it('recognises a complete decimal 23.976 fps index and rejects a later clock change', () => {

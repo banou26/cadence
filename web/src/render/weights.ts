@@ -5,6 +5,20 @@ const BINS = 1024
 export const ZOOM_WORDS = BINS * 8 * 6
 let weights: Float32Array<ArrayBuffer> | undefined
 
+// The third difference amplifies a last-bit difference in Math.sin by about 1/h³. Reflect
+// the grid points into [-½, ½] and evaluate sinc through degree 20 with fixed operations.
+// The first omitted term is at most (π/2)^22 / 23! < 8.1e-19.
+const gridSinc = (x: number) => {
+  if (x === 0) return 1
+  const n = Math.round(x), r = x - n
+  const a = Math.PI * r, square = a * a
+  let v = 1
+  for (let k = 20; k >= 2; k -= 2) v = 1 - square * v / (k * (k + 1))
+  return (n % 2 ? -r : r) / x * v
+}
+
+const grid = (f: number) => tapValues(f, gridSinc)
+
 /** Cubics for the eight normalized Lanczos weights about the centre of each interval. Five point differences
  * give the three derivatives. Keep the rounding errors of the constant and linear terms for the last addition
  * on the card, where a single weight off by one float can change a decision at the edge. */
@@ -14,9 +28,9 @@ export const zoomWeights = () => {
   const h = 0.25 / BINS
   for (let j = 0; j < BINS; j++) {
     const centre = (j + 0.5) / BINS
-    const farLeft = tapValues(centre - 2 * h), left = tapValues(centre - h)
-    const mid = tapValues(centre)
-    const right = tapValues(centre + h), farRight = tapValues(centre + 2 * h)
+    const farLeft = grid(centre - 2 * h), left = grid(centre - h)
+    const mid = grid(centre)
+    const right = grid(centre + h), farRight = grid(centre + 2 * h)
     for (let k = 0; k < 8; k++) {
       const at = 6 * (8 * j + k)
       const a = mid[k]!, near = right[k]! - left[k]!, far = farRight[k]! - farLeft[k]!

@@ -6540,3 +6540,17 @@ assets. In each run the same 58.559 s test video with delayed reads yielded the 
 and 31 fragment lengths as playback with the observer disconnected. The browser dropped zero source
 frames out of 1,404 on each pass. The React example still uses the private 0.10.73 companion with
 the additional video layer.
+
+**Repeatable zoom coefficients.** At cd6f67e the call snapshots disagreed only on the 196,608-byte
+zoom table. Its FNV hash on Node 26.13.1 on the Mac was `a610785d`. On Linux x64 Node 26.14.0 it
+was `113039b9`. The direct normalized weights differed by at most 2.23e-16. The five-point third
+difference divided by the cube of the grid spacing amplified this into a difference of up to
+2.62e-6 in a cubic coefficient. Of the 49,152 table words, 1,557 differed. On 131,073 evenly spaced
+fractions, interpolation from those two tables differed at one weight after rounding to float32.
+
+The browser now evaluates sinc on the reduced interval with a fixed sequence of products and
+divisions. Both Node builds and the Mac browsers Chrome 151 and WebKit 26.5 produced identical bytes, with
+FNV hash `e008c9e1`. The two snapshots change only that one write. The maximum error in double
+precision against an independent 60-decimal-digit calculation was 7.59e-14 or less across all eight
+weights at 16,385 positions, including both ends of every interval. The check cancels the common
+sine of the fraction before normalizing. Translations and their reference tests are unchanged.

@@ -311,7 +311,7 @@ describe('Cadence attached to a host player', () => {
     expect(r.receive).not.toHaveBeenCalled()
     r.tick(1.002, 77)
     expect(r.receive).toHaveBeenCalledExactlyOnceWith(p)
-    expect(draw).toHaveBeenCalledTimes(4)
+    expect(draw).toHaveBeenCalledTimes(8)
     expect(close).toHaveBeenCalledTimes(6)
     r.c.destroy()
   })

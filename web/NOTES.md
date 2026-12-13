@@ -6720,3 +6720,22 @@ to 0.343. WebKit kept the low bits and measured 0.323 at 12.012 s.
 The worker returns a 64 by 36 grid, leaving the comparison code in the page. Sharing that
 code between both JavaScript entry points caused the bundler to emit a third script that a
 consumer copying just the worker would miss. The package build now rejects that split.
+
+**Aligning the handoff samples with the chroma rows.** In Yani Neko from 1131.797 to
+1137.303 s, Firefox 161 on Linux received all 330 pictures but showed none at 15ddcbc.
+The surface timestamp was unusable. At 1131.881 the compositor identified the requested
+drawing and 46 of the 14,400 pixel comparisons exceeded eight levels on a channel. The
+largest difference was 16 in blue. The luma differences were all under two.
+
+At a reduction of 12 to 1 the first row of samples was centred between source rows 5 and
+6, which use different 4:2:0 chroma rows. A comparison against the decoded planes at the
+46 positions put the checked picture's Cb within 0.15 codes on average of the reference
+filter, against 2.42 for the mean of the four adjacent chroma samples. The two browser
+surfaces need to be compared where this choice has less effect.
+
+Sample the top and bottom halves one source row towards the middle. Each half supplies
+45 distinct rows of 160 samples, all opaque. The first row now samples rows 6 and 7.
+On the same pair of images the count over eight fell from 46 to one. On two mismatched
+pairs the counts went from 662 and 726 to 642 and 655. The limits stayed at 14 outliers
+and a mean absolute difference of two levels. In a replay from 1110 s the handoff succeeded
+at 1131.874 s and 299 pictures reached the canvas with zero source drops in 696 frames.

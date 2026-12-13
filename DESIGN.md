@@ -963,6 +963,10 @@ A different adjacent surface timestamp, an unreadable surface or an uncertain ma
 original visible. Limit the pixel comparison to eight attempts per shot between interruptions.
 No lookahead may override a cut or a hold.
 
+For that comparison take the same 160 by 90 samples on both surfaces. Centre the vertical
+samples inside pairs of rows that share chroma. An evenly spaced reduction over all 1080 rows
+would place every centre between pairs, where two chroma filters can disagree on the same picture.
+
 The last pass can match the video element's colour matrix, transfer curve and handling of the
 low bits of ten-bit video. Compare flat samples from the decoder with a 64 by 36 grid from the
 same presentation time. A range of greys can establish the transfer curve alone. The surface

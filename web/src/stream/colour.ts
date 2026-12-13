@@ -8,8 +8,14 @@ export const sameDrawing = (video: VideoFrame, image: ImageBitmap) => {
   const c = new OffscreenCanvas(2 * w, h).getContext('2d', { willReadFrequently: true })
   if (!c) return false
   c.imageSmoothingEnabled = false
-  c.drawImage(video, 0, 0, w, h)
-  c.drawImage(image, w, 0, w, h)
+  // A 12:1 reduction centres every sample between two 4:2:0 row pairs, where
+  // chroma filters disagree. Move each half one source row towards the centre.
+  const sample = (source: VideoFrame | ImageBitmap, x: number) => {
+    c.drawImage(source, 0, 1, 1920, 540, x, 0, w, h / 2)
+    c.drawImage(source, 0, 539, 1920, 540, x, h / 2, w, h / 2)
+  }
+  sample(video, 0)
+  sample(image, w)
   const { data } = c.getImageData(0, 0, w * 2, h)
   let sum = 0, off = 0, low = Infinity, high = -Infinity
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {

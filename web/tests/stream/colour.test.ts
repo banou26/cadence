@@ -252,6 +252,37 @@ it('releases video and temporary GPU storage on a refused, failed or stalled rea
   }
 })
 
+it('samples the same 90 row pairs on both surfaces, centred inside each chroma pair', () => {
+  const a = {} as VideoFrame, b = {} as ImageBitmap
+  const data = new Uint8ClampedArray(320 * 90 * 4)
+  const drawImage = vi.fn()
+  vi.stubGlobal('OffscreenCanvas', function () {
+    return { getContext: () => ({ drawImage, getImageData: () => ({ data }) }) }
+  })
+  sameDrawing(a, b)
+  const rows = (source: VideoFrame | ImageBitmap, left: number) => {
+    const positions: number[] = []
+    for (const [image, ...args] of drawImage.mock.calls) {
+      if (image !== source) continue
+      const [x, y, width, height, dx, dy, w, h] = args.length === 4 ? [0, 0, 1920, 1080, ...args] : args
+      expect([x, width, dx, dy, w]).toEqual([0, 1920, left, positions.length, 160])
+      expect(y).toBeGreaterThanOrEqual(0)
+      expect(y + height).toBeLessThanOrEqual(1080)
+      for (let i = 0; i < h; i++) {
+        const centre = y + (i + 0.5) * height / h
+        expect(centre % 2).toBe(1)
+        positions.push(centre)
+      }
+    }
+    return positions
+  }
+  const video = rows(a, 0)
+  expect(new Set(video).size).toBe(90)
+  expect(video).toEqual(rows(b, 160))
+  expect(video[0]).toBe(7)
+  expect(video.at(-1)).toBe(1073)
+})
+
 it('confirms opaque drawings with small rounding differences but rejects widespread or local changes', () => {
   const a = {} as VideoFrame, b = {} as ImageBitmap
   const data = new Uint8ClampedArray(320 * 90 * 4)
@@ -266,7 +297,6 @@ it('confirms opaque drawings with small rounding differences but rejects widespr
   fill(2)
   expect(sameDrawing(a, b)).toBe(true)
   expect(ctx.imageSmoothingEnabled).toBe(false)
-  expect(ctx.drawImage.mock.calls).toEqual([[a, 0, 0, 160, 90], [b, 160, 0, 160, 90]])
   fill(3)
   expect(sameDrawing(a, b)).toBe(false)
   fill(0)

@@ -1,6 +1,6 @@
 # @banou/cadence
 
-Private browser alpha for `@banou/media-player`. Cadence measures motion from the video fragments the player
+Browser alpha for `@banou/media-player`. Cadence measures motion from the video fragments the player
 already receives. On a checked pan, tilt or zoom, it repositions a source drawing up to 60 times a second.
 The video element supplies every other picture, the playback clock and the sound.
 
@@ -19,18 +19,23 @@ for a whole source picture it can match to the video surface. This also applies 
 its checks early but the first picture arrived late. Playback stays original until that match.
 If the browser cannot identify the drawing this can mean waiting for the next shot.
 
-## Install the local build
+## Install Cadence
+
+For a release on npm, select the `alpha` tag and pin the resolved version.
+
+```sh
+npm install --save-exact @banou/cadence@alpha
+```
+
+For a private trial, install the archive supplied in the kit.
 
 ```sh
 npm install ./banou-cadence-0.1.0-alpha.4.tgz
 ```
 
-When upgrading, replace both the package and its worker. Alpha.4 skips display work during
-analysis and releases pictures from the incomplete shot after a seek as it scans for the next cut.
-
-Linux Firefox 161 could exit during display setup in trial 013. Trial 014 could show the previous
-drawing on entry to a pan at double speed. If the browser cannot confirm the drawing in time, Cadence
-keeps the video visible and tries again at a later whole drawing.
+When upgrading, replace both the package and its worker. See
+[Use the existing player engine](#use-the-existing-player-engine) for the stock player.
+The React `videoLayer` example requires a separate private companion.
 
 The package contains a browser ESM entry, TypeScript declarations and a bundled module worker. Serve the
 worker as a real JavaScript file on the page's origin, using HTTPS or localhost. In Vite, import it with
@@ -47,44 +52,16 @@ Other bundlers can copy `dist/worker.js` from the installed package to a public 
 its URL to `attachCadence`. Give the worker a new URL whenever the library changes so the browser loads
 both files from the same build. The worker can start additional workers at that URL for portable decoding.
 
-## Use the React player
-
-The companion `@banou/media-player@0.10.73-cadence.0` build adds the optional `videoLayer` prop.
-Keep this function stable across React renders. The player places the overlay below subtitles and controls
-and destroys it on unmount. Removing the prop releases Cadence while the video keeps playing.
-
-```tsx
-import { MediaPlayer, type MediaPlayerLocalOptions, type VideoLayer } from '@banou/media-player'
-import { attachCadence } from '@banou/cadence'
-import workerUrl from '@banou/cadence/worker.js?no-inline&url'
-
-const videoLayer: VideoLayer = (surface) => attachCadence({
-  ...surface,
-  workerUrl,
-  onEvent(event) {
-    if (event.type === 'original') console.info(event.reason)
-  },
-})
-
-export function Player(props: MediaPlayerLocalOptions) {
-  return <MediaPlayer {...props} videoLayer={videoLayer} />
-}
-```
-
-Pass your usual `read`, `size` and player assets to `Player`. The player can read from a file or an
-asynchronous byte-range source. Cadence receives only the remuxed output and never calls `read`.
-If the controls and the video live in different frames, attach the layer where the local player owns
-the video and receives the bytes. A remote media controller alone cannot supply the fragments.
-
-A layer attached during playback receives the current initialization and run followed by new fragments.
-It cannot recover packets already appended.
-
 ## Use the existing player engine
 
 Versions 0.10.73 through 0.10.75 expose `onOutput` in `@banou/media-player/engine`.
-They work with this integration without a player patch. Supply a dedicated, initially
-hidden canvas positioned over the video. The two elements must have the same rectangle and object fit.
-Keep controls and subtitles above the canvas and set `pointer-events: none` on it.
+Use that callback on the player that owns the video element. A remote controller cannot supply
+the fragments. If a parent page controls an embedded player, install Cadence inside the frame that
+runs `startPlayback`. The controller needs no worker or decoder.
+
+Supply a dedicated, initially hidden canvas positioned over the video. Give the two elements the
+same rectangle and object fit. Place the canvas below subtitles and controls and set
+`pointer-events: none` on it. Keep the player’s software video canvas separate.
 
 ```ts
 import { startPlayback, type PlaybackOptions } from '@banou/media-player/engine'
@@ -122,6 +99,36 @@ with the MediaSource timestamp offset and seek position in seconds, followed by 
 appends and `end`. Each remuxer seek starts a fresh `run`. A plain video URL alone cannot supply these events.
 Attach before the initial fragments when possible. Cadence remembers the first video timestamp across
 seeks to keep the same drawing timing. A new initialization segment clears this information.
+
+## Optional React integration
+
+The private `@banou/media-player@0.10.73-cadence.0` companion in the trial kit adds the optional `videoLayer` prop.
+Keep this function stable across React renders. The player places the overlay below subtitles and controls
+and destroys it on unmount. Removing the prop releases Cadence while the video keeps playing.
+
+```tsx
+import { MediaPlayer, type MediaPlayerLocalOptions, type VideoLayer } from '@banou/media-player'
+import { attachCadence } from '@banou/cadence'
+import workerUrl from '@banou/cadence/worker.js?no-inline&url'
+
+const videoLayer: VideoLayer = (surface) => attachCadence({
+  ...surface,
+  workerUrl,
+  onEvent(event) {
+    if (event.type === 'original') console.info(event.reason)
+  },
+})
+
+export function Player(props: MediaPlayerLocalOptions) {
+  return <MediaPlayer {...props} videoLayer={videoLayer} />
+}
+```
+
+Pass your usual `read`, `size` and player assets to `Player`. The player can read from a file or an
+asynchronous byte-range source. Cadence receives only the remuxed output and never calls `read`.
+
+A layer attached during playback receives the current initialization and run followed by new fragments.
+It cannot recover packets already appended.
 
 ## Control the display
 

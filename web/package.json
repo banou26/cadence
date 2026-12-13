@@ -8,6 +8,7 @@
     "dev": "vp dev --host 127.0.0.1 --port 4560",
     "build:lib": "vp build -c library/vite.config.ts && tsc -p library/tsconfig.json",
     "pack:lib": "npm run build:lib && npm pack ./library --ignore-scripts",
+    "stage:alpha": "npm run build:lib && node tools/npm-alpha.mjs",
     "check": "vp check --no-fmt",
     "test": "vp test run --project unit",
     "test:player": "node tests/stream/installed.ts",

@@ -1,0 +1,79 @@
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { build } from 'vite'
+
+const web = resolve(import.meta.dirname, '..')
+const library = join(web, 'library')
+const manifest = JSON.parse(readFileSync(join(library, 'package.json'), 'utf8'))
+assert.equal(manifest.name, '@banou/cadence')
+assert.equal(manifest.private, true)
+assert.match(manifest.version, /^\d+\.\d+\.\d+-alpha\.\d+$/)
+assert(process.argv.length <= 3, 'Usage: npm run stage:alpha -- [new directory]')
+const destination = process.argv[2] && resolve(process.argv[2])
+const scratch = mkdtempSync(join(tmpdir(), 'cadence-alpha-'))
+const stage = join(scratch, 'package')
+const consumer = join(scratch, 'consumer')
+const npm = (cwd, ...args) => execFileSync('npm', [...args, '--offline', '--ignore-scripts', '--no-audit', '--no-fund'], { cwd, encoding: 'utf8' })
+
+try {
+  const pkg = { ...manifest, publishConfig: { access: 'public', tag: 'alpha' } }
+  delete pkg.private
+  mkdirSync(stage)
+  copyFileSync(join(library, 'README.md'), join(stage, 'README.md'))
+  cpSync(join(library, 'dist'), join(stage, 'dist'), { recursive: true })
+  writeFileSync(join(stage, 'package.json'), JSON.stringify(pkg, null, 2) + '\n')
+  const [packed] = JSON.parse(npm(stage, 'pack', '--json', '--pack-destination', scratch))
+  const files = ['README.md', 'package.json', 'dist/index.js', 'dist/worker.js', 'dist/index.d.ts', 'dist/messages.d.ts', 'dist/colour.d.ts']
+  assert.deepEqual(packed.files.map((f) => f.path).sort(), files.sort())
+  const tarball = join(scratch, packed.filename)
+  const dry = JSON.parse(npm(stage, 'publish', tarball, '--dry-run', '--tag=alpha', '--access=public', '--json'))
+  assert.equal((dry[pkg.name] ?? dry).integrity, packed.integrity)
+
+  mkdirSync(consumer)
+  writeFileSync(join(consumer, 'package.json'), '{"private":true,"type":"module"}\n')
+  npm(consumer, 'install', '--no-save', '--package-lock=false', tarball)
+  const installed = join(consumer, 'node_modules', pkg.name)
+  for (const file of files) assert(readFileSync(join(installed, file)).equals(readFileSync(join(stage, file))), file)
+  execFileSync(process.execPath, ['--input-type=module', '--eval', `
+    import assert from 'node:assert/strict'
+    import { attachCadence } from '@banou/cadence'
+    assert.equal(typeof attachCadence, 'function')
+    assert.equal(import.meta.resolve('@banou/cadence/worker.js'), new URL('worker.js', import.meta.resolve('@banou/cadence')).href)
+  `], { cwd: consumer, stdio: 'inherit' })
+  const entry = join(consumer, 'main.ts')
+  writeFileSync(join(consumer, 'asset.d.ts'), "declare module '*?no-inline&url' { const url: string; export default url }\n")
+  writeFileSync(entry, `import { attachCadence, type CadenceOptions, type PlaybackOutput } from '@banou/cadence'
+import workerUrl from '@banou/cadence/worker.js?no-inline&url'
+export { attachCadence, workerUrl }
+export function attach(options: Omit<CadenceOptions, 'workerUrl'>, output: PlaybackOutput) {
+  const cadence = attachCadence({ ...options, workerUrl })
+  cadence.onOutput(output)
+  return cadence
+}
+`)
+  execFileSync(join(web, 'node_modules/.bin/tsc'), ['--noEmit', '--strict', '--target', 'esnext', '--module', 'preserve', 'asset.d.ts', 'main.ts'], { cwd: consumer, stdio: 'inherit' })
+  // Use a higher inline limit than the worker size so removing ?no-inline fails this check.
+  const { output } = await build({
+    root: consumer, configFile: false, base: '/demo/', publicDir: false, logLevel: 'error',
+    build: { target: 'esnext', assetsInlineLimit: 1_000_000, rolldownOptions: { input: entry, preserveEntrySignatures: 'strict' } },
+  })
+  const main = output.find((o) => o.type === 'chunk' && o.isEntry)
+  assert(main, 'Vite did not build the consumer entry')
+  const module = await import(pathToFileURL(join(consumer, 'dist', main.fileName)))
+  assert.equal(typeof module.attachCadence, 'function')
+  const worker = output.find((o) => o.type === 'asset' && '/demo/' + o.fileName === module.workerUrl)
+  assert(worker, 'Vite must emit the same-origin worker as a separate file')
+  assert(readFileSync(join(consumer, 'dist', worker.fileName)).equals(readFileSync(join(stage, 'dist/worker.js'))), 'Worker bytes changed')
+  if (destination) {
+    mkdirSync(destination)
+    cpSync(stage, join(destination, 'package'), { recursive: true })
+    copyFileSync(tarball, join(destination, packed.filename))
+  }
+  console.log('Verified alpha dry run, installed types, ESM and worker', packed.id, packed.integrity, destination ?? '')
+} finally {
+  rmSync(scratch, { recursive: true, force: true })
+}

@@ -4,6 +4,7 @@ import { H, W } from '../../src/host.ts'
 import { tapValues } from '../../src/record/track.ts'
 import { engine, LAYERS, SLOTS } from '../../src/render/index.ts'
 import { ZOOM_WORDS, zoomWeights } from '../../src/render/weights.ts'
+import { units16 } from '../../src/source/host.ts'
 import { still, translation } from './plans.ts'
 import { encode, recorder } from './recorder.ts'
 
@@ -14,6 +15,28 @@ import { encode, recorder } from './recorder.ts'
 const table = Float32Array.from({ length: 65536 }, (_, i) => i / 65535)
 const pipelines = (calls: string[]) => calls.filter((c) => c.startsWith('createComputePipelineAsync')).length
 const frame = new Uint8Array(64)
+
+it('multiplies a native channel only when the result matches every entry of its colour table', async () => {
+  const { g } = recorder()
+  const writes = vi.spyOn(g.device.queue, 'writeBuffer')
+  const scale = async (values?: Float32Array) => {
+    const e = await engine(g, values ? 'reference' : 'tab', values)
+    const data = writes.mock.calls.at(-1)![2]
+    e.destroy()
+    expect(data).toBeInstanceOf(Float32Array)
+    return (data as Float32Array)[19]
+  }
+  try {
+    const values = units16().slice()
+    expect(await scale(values)).toBe(Math.fround(1 / 65535))
+    values[65535] = 0.99
+    expect(await scale(values)).toBe(0)
+    expect(await scale(table)).toBe(0)
+    expect(await scale()).toBe(0)
+  } finally {
+    writes.mockRestore()
+  }
+})
 
 it('uploads identical zoom coefficients when the host sine rounds a last bit differently', async () => {
   const reference = zoomWeights()

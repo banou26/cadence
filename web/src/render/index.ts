@@ -145,6 +145,8 @@ export const engine = async (g: Gpu, source: Source, table?: Float32Array, slots
   const inStore = new Int32Array(LAYERS).fill(-1)
   const buffer = (size: number, usage = STORAGE | COPY_DST | COPY_SRC) => device.createBuffer({ size: Math.max(16, Math.ceil(size / 16) * 16), usage })
   const weights = zoomWeights()
+  const reciprocal = Math.fround(1 / 65535)
+  const unit16 = reference && values.every((v, i) => Object.is(v, Math.fround(i * reciprocal))) ? reciprocal : 0
   const tableBuffer = buffer(values.byteLength + weights.byteLength)
   device.queue.writeBuffer(tableBuffer, 0, values)
   device.queue.writeBuffer(tableBuffer, values.byteLength, weights)
@@ -173,7 +175,7 @@ export const engine = async (g: Gpu, source: Source, table?: Float32Array, slots
       const { m, o } = repairMatrix(repair)
       data.set([...m[0]!, 0, ...m[1]!, 0, ...m[2]!, 0, ...o, 0])
     }
-    data.set([GAIN, DISPLAY, 0, 0], 16)
+    data.set([GAIN, DISPLAY, 0, unit16], 16)
     device.queue.writeBuffer(colour, 0, data)
   }
   setColour(undefined)

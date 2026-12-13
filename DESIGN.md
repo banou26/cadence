@@ -954,6 +954,11 @@ Their coefficients are generated once from the filter alone. Reduce the sinc arg
 nearest integer and evaluate through degree 20 in a fixed order so different implementations of
 sine cannot change the uploaded bytes. Translations still use the direct weights.
 
+The renderer and its checks may turn a native 16-bit channel into a working value by a
+single multiply only when it reproduces every float32 entry of the supplied table. The four
+3 by 3 ranges around a bilinear position share their horizontal and vertical extrema. At a
+clamped corner both reads on the same pixel use its full range, including its inside neighbour.
+
 The timing of every approved picture is clipped to its own drawing's actual presentation interval.
 At a boundary between two checked drawings, the video compositor and the media clock can disagree.
 Within half an output of that boundary the player can use a fresh presentation report that positively

@@ -3,14 +3,14 @@
 // Every product the reference rounds alone is a prod (arithmetic.wgsl), every sum in the reference's order. A picture is
 // one vec4f a pixel (r, g, b, unused), row major.
 
-// texel(): the reference's frames (rgba16uint, through its to_float table of 65,536 float32) or the tab's own bytes
+// texel(): the reference's frames (rgba16uint, through its to_float table or an exactly matching scale) or the tab's own bytes
 // (rgba8uint, through the repair of spec 5.2)
 override REFERENCE: bool = false;
 const READINGS: u32 = 16u;
 const CANDIDATES: u32 = 24u;
 const INF: f32 = 3.0e38;
 
-struct Colour { r0: vec4f, r1: vec4f, r2: vec4f, o: vec4f, gain: f32, display: f32, zero: f32, pad: f32 }
+struct Colour { r0: vec4f, r1: vec4f, r2: vec4f, o: vec4f, gain: f32, display: f32, zero: f32, unit16: f32 }
 
 // How a frame is moved to the instant: kind 0 a translation (rows by y, then columns by x), 1 any other matrix, read
 // per pixel from its displacement: e = (r0 - 1, r1, r2, r3, r4 - 1, r5, r6, r7) of r = a / a[2][2] (a zoom's matrix at
@@ -65,6 +65,7 @@ fn cy(y: i32) -> i32 { return clamp(y, 0, i32(H) - 1); }
 fn texel(layer: u32, x: i32, y: i32) -> vec3f {
   let p = textureLoad(store, vec2i(cx(x), cy(y)), layer, 0);
   if (REFERENCE) {
+    if (colour.unit16 > 0.0) { return fma(vec3f(p.rgb), vec3f(colour.unit16), vec3f(colour.zero)); }
     return vec3f(table[p.r], table[p.g], table[p.b]);
   }
   let z = colour.zero;
@@ -519,39 +520,40 @@ fn clearTally(@builtin(global_invocation_id) g: vec3u) {
 @compute @workgroup_size(1)
 fn clearRefused() { atomicStore(&out[4], 0u); }
 
-// the 3 x 3 ranges of a frame around the four corners of a bilinear read, (x0, y0), (x1, y0), (x0, y1), (x1, y1), from
-// one 4 x 4 block of reads (x1 is x0 + 1, or x0 at the last column; and so for y): range3c's four, 16 reads not 36
+// The two horizontal windows share their middle pixels. Clamping a read to the image
+// edge repeats an existing value, which cannot change either extremum.
+fn twoRanges(layer: u32, x: i32, y: i32) -> array<Range, 2> {
+  let a = texel(layer, x - 1, y);
+  let b = texel(layer, x, y);
+  let c = texel(layer, x + 1, y);
+  let d = texel(layer, x + 2, y);
+  let l = min(b, c);
+  let h = max(b, c);
+  return array<Range, 2>(Range(min(l, a), max(h, a)), Range(min(l, d), max(h, d)));
+}
+
+fn joinedRange(a: Range, b: Range) -> Range {
+  return Range(min(a.lo, b.lo), max(a.hi, b.hi));
+}
+
+// The four bilinear corners share the two middle rows. At the last pixel on either axis
+// both corners use the same window, including its neighbour inside the frame.
 fn ranges4(layer: u32, b: Bi) -> array<Range, 4> {
-  var v: array<vec3f, 16>;
-  var ok: array<bool, 16>;
-  for (var r = 0; r < 4; r++) {
-    for (var c = 0; c < 4; c++) {
-      let px = i32(b.x0) - 1 + c;
-      let py = i32(b.y0) - 1 + r;
-      let inside = px >= 0 && px < i32(W) && py >= 0 && py < i32(H);
-      ok[r * 4 + c] = inside;
-      if (inside) { v[r * 4 + c] = texel(layer, px, py); }
-    }
-  }
-  let dx = i32(b.x1 - b.x0);
-  let dy = i32(b.y1 - b.y0);
-  var out4: array<Range, 4>;
-  for (var corner = 0; corner < 4; corner++) {
-    let ox = select(0, dx, corner == 1 || corner == 3);
-    let oy = select(0, dy, corner >= 2);
-    var lo = vec3f(INF);
-    var hi = vec3f(-INF);
-    for (var r = oy; r < oy + 3; r++) {
-      for (var c = ox; c < ox + 3; c++) {
-        if (ok[r * 4 + c]) {
-          lo = min(lo, v[r * 4 + c]);
-          hi = max(hi, v[r * 4 + c]);
-        }
-      }
-    }
-    out4[corner] = Range(lo, hi);
-  }
-  return out4;
+  let x = i32(b.x0);
+  let y = i32(b.y0);
+  let top = twoRanges(layer, x, y - 1);
+  let middle0 = twoRanges(layer, x, y);
+  let middle1 = twoRanges(layer, x, y + 1);
+  let bottom = twoRanges(layer, x, y + 2);
+  let l = joinedRange(middle0[0], middle1[0]);
+  let r = joinedRange(middle0[1], middle1[1]);
+  let nw = joinedRange(top[0], l);
+  var ne = joinedRange(top[1], r);
+  var sw = joinedRange(bottom[0], l);
+  var se = joinedRange(bottom[1], r);
+  if (b.x1 == b.x0) { ne = nw; se = sw; }
+  if (b.y1 == b.y0) { sw = nw; se = ne; }
+  return array<Range, 4>(nw, ne, sw, se);
 }
 
 var<workgroup> wneed: array<atomic<u32>, 4>;

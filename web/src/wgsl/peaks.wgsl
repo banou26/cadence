@@ -56,7 +56,10 @@ fn reduce(li: u32) {
 fn at(base: u32, y: i32, x: i32) -> f32 {
   let h = i32(peaks.h);
   let w = i32(peaks.w);
-  return surface[base + u32(((y % h) + h) % h) * peaks.w + u32(((x % w) + w) % w)];
+  // The 5 by 5 neighbourhood and the vertex fit reach at most two points past an edge.
+  let row = select(select(y, y + h, y < 0), y - h, y >= h);
+  let col = select(select(x, x + w, x < 0), x - w, x >= w);
+  return surface[base + u32(row) * peaks.w + u32(col)];
 }
 
 @compute @workgroup_size(256)

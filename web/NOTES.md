@@ -6601,3 +6601,24 @@ sums before pooling each group restored all 64,800 values in Chrome and WebKit. 
 check went from 19,341 differences in 32,400 values to zero. Both live decoders now measure
 47 of 390, a preceding share of 18.22% and layout agreement of 31.25%, so the cut disappears.
 The reference player's local native cache is now `i420-v10`. The npm library has no such cache.
+
+**Cost of the colour checks and the scale search.** On the Apple GPU the four overlapping
+3 by 3 ranges of a bilinear read now share their middle rows and columns. Reading the edge
+again leaves both extrema unchanged. For the native table the renderer verifies all 65,536
+products before taking the multiply path. Dividing the integer by 65,535 instead would change
+512 of the answers. The two render call snapshots change only the shader hash.
+
+Across a 256 by 256 pattern containing every native code, the old and new samples and ranges
+agreed at every position in Chrome 151 and WebKit 26.5, including the last row and column.
+This also held with a reversed table and with the tab's colour repair. In the first 108-frame
+pan of Yani Neko the measured follows pass took 1,240 ms through 105 outputs before the
+changes and 574 ms through 213 afterwards. Neither attempt finished before play reached the
+pan. Both changes help independently. Two short runs with just the ranges cost about 17 ms
+per source frame, with just the multiply about 19 ms and with both about 10 ms, estimated
+from the number of outputs covered.
+
+The peak search visits no point more than two positions outside a window, so one wrap on
+each axis is enough. On the same 15 shots as the Fourier measurement above, the GPU time
+spent finding the peaks of the scale maps went from 1,863 to 472 ms. The old and new peak
+searches agreed on all 65,268 words of intermediate and final results in each Mac browser
+on five window shapes with one or four peaks, ties and peaks at the wrapped edges.

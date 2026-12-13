@@ -163,24 +163,22 @@ export const innerOf = (a: Matrix, [h, w]: [number, number]): Rect | undefined =
   return x0 < x1 && y0 < y1 ? [x0, x1, y0, y1] : undefined
 }
 
-/** A double as two float32: hi, then what is left of it. */
-const split = (v: number) => {
-  const hi = f32(v)
-  return [hi, f32(v - hi)]
-}
-
 /** The sides of a separable lead's bare pixels, by column and by row (`Sides`). */
 export const sidesOf = (a: Matrix, [h, w]: [number, number]): Sides => {
   const x = new Float32Array(3 * w), y = new Float32Array(3 * h)
   for (let i = 0; i < w; i++) {
     const s = sxOf(a, i), left = -s, right = s - (w - 1)
-    const [hi, lo] = split(Math.max(left, right))
-    x.set([hi!, lo!, left >= right ? 0 : 1], 3 * i)
+    const v = Math.max(left, right), hi = f32(v), o = 3 * i
+    x[o] = hi
+    x[o + 1] = f32(v - hi)
+    x[o + 2] = left >= right ? 0 : 1
   }
   for (let i = 0; i < h; i++) {
     const s = syOf(a, i), top = -s, bottom = s - (h - 1)
-    const [hi, lo] = split(Math.max(top, bottom))
-    y.set([hi!, lo!, top >= bottom ? 2 : 3], 3 * i)
+    const v = Math.max(top, bottom), hi = f32(v), o = 3 * i
+    y[o] = hi
+    y[o + 1] = f32(v - hi)
+    y[o + 2] = top >= bottom ? 2 : 3
   }
   return { x, y }
 }
@@ -238,6 +236,10 @@ export type Moved = ReturnType<typeof shotOf> & { measureEdge?: boolean }
 
 const matrixAt = (tracks: Track[], curves: Curve[], t: number) => tracks.map((track, i) => sample(track, t, curves[i]))
 
+// Border checks map drawing n to another drawing. Only the sampling move depends on the instant between them.
+type Judged = Pick<Candidate, 'judge' | 'positions'>
+const judgedOf = new WeakMap<Moved, { n: number, entries: Map<number, Judged> }>()
+
 /** Everything the card needs of output at shot-local time `t`. */
 export const planOf = (s: Moved, t: number, keepAll = false): Plan => {
   const { tracks, lead, curves, count } = s
@@ -253,18 +255,30 @@ export const planOf = (s: Moved, t: number, keepAll = false): Plan => {
   const order = Array.from({ length: count }, (_, m) => m).filter((m) => m !== n && Math.abs(m - t) <= FAR)
     .sort((p, q) => Math.abs(p - t) - Math.abs(q - t) || p - q)
   const back = matrixOf(leadTrack, n)
+  let cache = judgedOf.get(s)
+  if (!cache || cache.n !== n) {
+    cache = { n, entries: new Map() }
+    judgedOf.set(s, cache)
+  }
   const candidates: Candidate[] = []
   for (const m of order) {
     const am = readingOf(leadTrack, m, samples[lead]!)
-    const j = readingOf(leadTrack, m, back)
-    const c: Candidate = { m, move: moveOf(am), rect: separable(am) ? rectOf(am, size) : undefined, judge: moveOf(j) }
-    if (s.measureEdge && c.rect) c.reach = rectOf(am, size, 0.5)
+    const rectM = separable(am) ? rectOf(am, size) : undefined
+    const reach = s.measureEdge && rectM ? rectOf(am, size, 0.5) : undefined
     // A candidate that cannot paint a pixel can still cover a gap within half a pixel of its edge.
-    const shown = c.reach ?? c.rect
+    const shown = reach ?? rectM
     const covered = shown && rect && within(shown, rect)
     if (keepAll || !covered) {
-      if (separable(j)) c.positions = positionsOf(j, size)
-      candidates.push(c)
+      let judged = cache.entries.get(m)
+      if (!judged) {
+        const j = readingOf(leadTrack, m, back)
+        judged = { judge: moveOf(j), ...(separable(j) && { positions: positionsOf(j, size) }) }
+        cache.entries.set(m, judged)
+      }
+      candidates.push({
+        m, move: moveOf(am), rect: rectM, ...(reach && { reach }),
+        judge: judged.judge, ...(judged.positions && { positions: judged.positions }),
+      })
     }
   }
   const readings: Reading[] = []

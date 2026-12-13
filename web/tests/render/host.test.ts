@@ -295,6 +295,25 @@ describe('a made-up shot of four tracks', () => {
     expect(rectOf([1, 0, -1e-7, 0, 1, 1e-7, 0, 0, 1], [H, W])).toEqual([0, W, 0, H])
     expect(rectOf([1, 0, -2.5, 0, 1, 3, 0, 0, 1], [H, W])).toEqual([3, W, 0, H - 3])
   })
+
+  it('reuses cached judge moves and positions across outputs of the same source frame and refreshes on the next frame', () => {
+    const a = planOf(s, 4.2, true)
+    const b = planOf(s, 4.4, true)
+    const fresh = planOf(shotOf(shot), 4.4, true)
+    for (const ca of a.candidates) {
+      const cb = b.candidates.find((c) => c.m === ca.m)!
+      const cf = fresh.candidates.find((c) => c.m === ca.m)!
+      expect(cb.judge).toBe(ca.judge)
+      expect(cb.positions).toBe(ca.positions)
+      expect(cb.judge).toEqual(cf.judge)
+      expect(cb.positions).toEqual(cf.positions)
+    }
+    const next = planOf(s, 5.4, true)
+    const c6a = a.candidates.find((c) => c.m === 6)!
+    const c6n = next.candidates.find((c) => c.m === 6)!
+    expect(c6n.judge).not.toBe(c6a.judge)
+    expect(c6n.judge.r[2]).toBeCloseTo(7.25, 12)
+  })
 })
 
 describe.skipIf(!GOLDEN)('the reference\'s table of to_float', () => {

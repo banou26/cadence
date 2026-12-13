@@ -63,7 +63,7 @@ describe('the frames for a checked output', () => {
     const device = {
       createShaderModule: () => ({ getCompilationInfo: async () => ({ messages: [] }) }),
       createRenderPipelineAsync: async () => ({ getBindGroupLayout: vi.fn() }),
-      createBuffer: vi.fn(), createBindGroup: vi.fn(),
+      createBuffer: () => ({ destroy: vi.fn() }), createBindGroup: vi.fn(),
       createCommandEncoder: () => ({ beginRenderPass: () => pass, finish: vi.fn() }),
       queue: { submit: vi.fn(), writeBuffer: vi.fn() },
     }

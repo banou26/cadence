@@ -9,7 +9,7 @@ import { gpuWait } from '../completion.ts'
 import { H, W } from '../host.ts'
 import { nearest, timeOf } from '../record/timeline.ts'
 import { FAR, planOf, shotOf } from '../render/host.ts'
-import { drawer, engine, LAYERS } from '../render/index.ts'
+import { directDrawer, engine, LAYERS } from '../render/index.ts'
 import { units16 } from '../source/host.ts'
 import { frameSource } from '../source/index.ts'
 import { displayInterval, feedOf, frameOffset } from './window.ts'
@@ -32,9 +32,7 @@ export const firstReusable = (store: Int32Array, through: number) => {
 /** Draw only approved pictures. A skipped output leaves the original video and its audio clock untouched. */
 export const paintOn = async (g: Gpu) => {
   const surface = new OffscreenCanvas(W, H)
-  const d = await drawer(g, surface)
-  const e = await engine(g, 'reference', units16(), 2)
-  const target = e.buffer(W * H * 4)
+  const [d, e] = await Promise.all([directDrawer(g, surface), engine(g, 'reference', units16(), 2)])
   let src: FrameSource | undefined
   const close = () => {
     src?.close()
@@ -85,16 +83,19 @@ export const paintOn = async (g: Gpu) => {
       await prime(k)
       if (read !== src) return
       const plan = planOf(m, t)
+      const prep = prepared === n ? undefined : e.prepare(n)
+      const out = e.outputDirect(plan, m.tau)
       const encoder = g.device.createCommandEncoder()
-      const pass = encoder.beginComputePass()
-      for (const job of [...(prepared === n ? [] : [e.prepare(n)]), e.output(plan, m.tau, target)]) {
-        if (Array.isArray(job)) job[0](pass)
-        else job(pass)
+      if (prep || out.job) {
+        const pass = encoder.beginComputePass()
+        for (const job of [prep, out.job]) {
+          if (job) (typeof job === 'function' ? job : job[0])(pass)
+        }
+        pass.end()
       }
-      pass.end()
-      g.device.queue.submit([encoder.finish()])
       prepared = n
-      d.show(target, 0, 0, colour)
+      d.encode(encoder, out, colour)
+      g.device.queue.submit([encoder.finish()])
       await gpuWait(g.device, g.device.queue.onSubmittedWorkDone())
       if (read !== src) return
       if (g.uncaptured.length) throw new Error(g.uncaptured[0])
@@ -106,8 +107,7 @@ export const paintOn = async (g: Gpu) => {
     begin,
     destroy: () => {
       close()
-      d.unconfigure()
-      target.destroy()
+      d.destroy()
       e.destroy()
     },
   }

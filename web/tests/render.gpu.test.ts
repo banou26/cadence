@@ -26,6 +26,11 @@ beforeAll(async () => {
 afterAll(async () => close?.())
 
 describe.for(POWERS)('frames in, pictures out, on %s', (power) => {
+  it('matches the gate’s output and canvas colour byte for byte in a single submit', async () => {
+    const answer = await call(page, 'renderDirect', [power], 120_000)
+    expect(answer).toEqual({ wrong: [], unique: 25, uncaptured: [] })
+  })
+
   it('reads bilinear positions to the same float as the host along both axes', async () => {
     const answer = await call(page, 'renderPositions', [power], 120_000)
     expect(answer).toEqual({ wrong: 0, largest: 0, count: (1920 + 1080) * 512, uncaptured: [] })

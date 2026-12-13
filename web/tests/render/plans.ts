@@ -17,8 +17,8 @@ const positions = (d: number): Positions => ({
   inY: Uint8Array.from({ length: H }, (_, i) => (i - d >= 0 && i - d <= H - 1 ? 1 : 0)),
 })
 
-export const translation = (n: number, dx = 3.25): Plan => {
-  const a = T(dx, -2.5)
+export const translation = (n: number, dx = 3.25, dy = -2.5): Plan => {
+  const a = T(dx, dy)
   return {
     t: n + 0.4, n, other: n + 1, lead: moveOf(a), leadTrack: 0, own: 0, rect: rectOf(a, size), sides: sidesOf(a, size),
     candidates: [

@@ -312,3 +312,34 @@ describe('what the gate\'s passes read', () => {
     expect(new Set([e.sides.v, e.sides.n, e.sides.moved, e.sides.P, e.sides.tally, e.sides.store]).size).toBe(6)
   })
 })
+
+it('finishes prepared frames without a codes pass and binds only the necessary shifts and border candidates', async () => {
+  const { g, calls } = recorder()
+  const e = await engine(g, 'reference', units16(), 2)
+  for (let n = 0; n < 3; n++) e.put(n, frame)
+  const names = new Map<string, string>()
+  for (const line of calls) {
+    const p = /^createComputePipelineAsync (#\d+) (\S+) /.exec(line)
+    if (p) names.set(p[1]!, p[2]!)
+  }
+  const sent = (plan: ReturnType<typeof translation>) => {
+    const from = calls.length
+    const out = e.outputDirect(plan, 0.02)
+    if (out.job) encode(g, out.job)
+    return calls.slice(from).flatMap((line) => {
+      const m = /^  setPipeline (#\d+)$/.exec(line)
+      return m ? [names.get(m[1]!)] : []
+    })
+  }
+  const whole = e.outputDirect(still(1), 0.02)
+  expect(whole.job).toBeUndefined()
+  expect(whole.moved).toBe(e.sides.P)
+  const border = ['clearRefused', 'need', 'judge', 'fill', 'borderA', 'borderB']
+  expect(sent(translation(1))).toEqual(['rows', 'columns', ...border])
+  expect(calls).toContain('  dispatchWorkgroups 60 8')
+  expect(sent(translation(1, 3.5, 0))).toEqual(['columns', ...border])
+  expect(() => whole.current()).toThrow(/slot/)
+  expect(sent(translation(1, 0, 4.5))).toEqual(['rows', ...border])
+  expect(sent({ ...translation(1), candidates: [] })).toEqual(['rows', 'columns', ...border.filter((p) => p !== 'judge')])
+  e.destroy()
+})

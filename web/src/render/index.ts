@@ -10,6 +10,7 @@ import { H, W } from '../host.ts'
 import { repairMatrix, UNIT } from '../source/host.ts'
 import arithmetic from '../wgsl/arithmetic.wgsl?raw'
 import drawWgsl from '../wgsl/draw.wgsl?raw'
+import liveWgsl from '../wgsl/live.wgsl?raw'
 import renderWgsl from '../wgsl/render.wgsl?raw'
 import { DISPLAY, GAIN, NEAR32 } from './host.ts'
 import { ZOOM_WORDS, zoomWeights } from './weights.ts'
@@ -155,7 +156,7 @@ export const engine = async (g: Gpu, source: Source, table?: Float32Array, slots
   const P = picture(), tmp = picture(), movedBuffer = picture(), sideV = picture(), sideN = picture()
   const dummies = Array.from({ length: 6 }, () => buffer(16))
   // `job`: the last job written into the slot, so that a job sees at its encoding whether its plan is still there
-  const plans = Array.from({ length: slots }, () => ({ plan: buffer((PLAN_WORDS + POSITION_WORDS) * 4), job: 0 }))
+  const plans = Array.from({ length: slots }, () => ({ plan: buffer((PLAN_WORDS + POSITION_WORDS) * 4), job: 0, groups: new Map<string, GPUBindGroup>() }))
   const tally = buffer(TALLY_WORDS * 4)
   const positions = new Float32Array(POSITION_WORDS)
   let slot = 0, jobs = 0
@@ -207,12 +208,12 @@ export const engine = async (g: Gpu, source: Source, table?: Float32Array, slots
 
   /** The plan's words, into the next slot; `n` the frame whose layer is `plan.layer`. A plan's frames are its shot's,
    * the store's are `base` + those. */
-  const writePlan = (n: number, plan?: Plan, tau = 0, base = 0, reach = 0) => {
+  const writePlan = (n: number, plan?: Plan, tau = 0, base = 0, reach = 0, upload: 'complete' | 'border' | 'lead' = 'complete') => {
     alive()
     const s = plans[slot]!
     slot = (slot + 1) % slots
     s.job = ++jobs
-    const words = new ArrayBuffer(PLAN_WORDS * 4)
+    const words = new ArrayBuffer((upload === 'lead' ? 8 + MOVE_WORDS : PLAN_WORDS) * 4)
     const u = new Uint32Array(words), f = new Float32Array(words), i = new Int32Array(words)
     f[0] = 0
     f[1] = tau
@@ -223,6 +224,11 @@ export const engine = async (g: Gpu, source: Source, table?: Float32Array, slots
       u[4] = plan.candidates.length
       u[5] = plan.readings.length
       writeMove(u, f, i, 8, plan.lead, plan.rect, plan.inner, plan.own | (plan.measureEdge ? 16 : 0) | reach)
+      if (upload === 'lead') {
+        device.queue.writeBuffer(s.plan, 0, words)
+        return { plan: s.plan, slot: s, job: s.job }
+      }
+      let anyCandidatePos = false
       plan.candidates.forEach((c, k) => {
         const at = 8 + MOVE_WORDS + k * CANDIDATE_WORDS
         u[at] = layerOf(base + c.m)
@@ -232,11 +238,12 @@ export const engine = async (g: Gpu, source: Source, table?: Float32Array, slots
         writeMove(u, f, i, at + 4, c.move, c.rect)
         writeMove(u, f, i, at + 4 + MOVE_WORDS, c.judge, c.reach)
         if (c.positions) {
+          anyCandidatePos = true
           const p = c.positions, o = (READINGS + k) * POSITIONS
           positions.set(p.xs, o)
           positions.set(p.ys, o + W)
-          positions.set(Float32Array.from(p.inX), o + W + H)
-          positions.set(Float32Array.from(p.inY), o + 2 * W + H)
+          positions.set(p.inX, o + W + H)
+          positions.set(p.inY, o + 2 * W + H)
         }
       })
       if (plan.sides) {
@@ -245,6 +252,7 @@ export const engine = async (g: Gpu, source: Source, table?: Float32Array, slots
         positions.set(plan.sides.x, SIDES_AT)
         positions.set(plan.sides.y, SIDES_AT + 3 * W)
       }
+      let anyReadingPos = false
       plan.readings.forEach((r, k) => {
         const at = 8 + MOVE_WORDS + CANDIDATES * CANDIDATE_WORDS + k * (8 + MOVE_WORDS)
         u[at] = layerOf(base + r.frame)
@@ -254,15 +262,18 @@ export const engine = async (g: Gpu, source: Source, table?: Float32Array, slots
         u[at + 4] = k * POSITIONS
         writeMove(u, f, i, at + 8, r.move)
         if (r.positions) {
+          anyReadingPos = true
           const p = r.positions
           positions.set(p.xs, k * POSITIONS)
           positions.set(p.ys, k * POSITIONS + W)
-          positions.set(Float32Array.from(p.inX), k * POSITIONS + W + H)
-          positions.set(Float32Array.from(p.inY), k * POSITIONS + 2 * W + H)
+          positions.set(p.inX, k * POSITIONS + W + H)
+          positions.set(p.inY, k * POSITIONS + 2 * W + H)
         }
       })
-      device.queue.writeBuffer(s.plan, PLAN_WORDS * 4, positions, 0, plan.readings.length * POSITIONS)
-      if (plan.candidates.length) device.queue.writeBuffer(s.plan, (PLAN_WORDS + READINGS * POSITIONS) * 4, positions, READINGS * POSITIONS, plan.candidates.length * POSITIONS)
+      if (upload === 'complete' || anyReadingPos) device.queue.writeBuffer(s.plan, PLAN_WORDS * 4, positions, 0, plan.readings.length * POSITIONS)
+      if (plan.candidates.length && (upload === 'complete' || anyCandidatePos)) {
+        device.queue.writeBuffer(s.plan, (PLAN_WORDS + READINGS * POSITIONS) * 4, positions, READINGS * POSITIONS, plan.candidates.length * POSITIONS)
+      }
       if (plan.sides) device.queue.writeBuffer(s.plan, (PLAN_WORDS + SIDES_AT) * 4, positions, SIDES_AT, 3 * (W + H))
     }
     device.queue.writeBuffer(s.plan, 0, words)
@@ -312,10 +323,14 @@ export const engine = async (g: Gpu, source: Source, table?: Float32Array, slots
   /** One moved output (P must hold frame plan.n), its codes into `target` (W x H words). */
   const output = (plan: Plan, tau: number, target: GPUBuffer, base = 0): Weighted => outputOn(plan, tau, target, base).job
 
+  type Reach = { buffer: GPUBuffer, at: number, counter: number }
+
   /** `output`, and the plan buffer its job runs on with `current`, which throws once a later job has its slot: the gate's
    * passes after the output read the same plan (src/gate/card.ts). When supplied, `reach` records which
    * pieces of the frame's edge were filled, starting at word `at`, and their count at word `counter`. */
-  const outputOn = (plan: Plan, tau: number, target: GPUBuffer, base = 0, reach?: { buffer: GPUBuffer, at: number, counter: number }) => {
+  const outputOn = (plan: Plan, tau: number, target: GPUBuffer, base = 0, reach?: Reach) => render(plan, tau, base, target, reach)
+
+  const render = (plan: Plan, tau: number, base: number, target?: GPUBuffer, reach?: Reach) => {
     let address = 0
     if (reach) {
       const { at, counter } = reach
@@ -324,29 +339,50 @@ export const engine = async (g: Gpu, source: Source, table?: Float32Array, slots
       }
       address = ((at / 4) << 16) | (counter << 5)
     }
-    const s = writePlan(plan.n, plan, tau, base, address)
-    const passes: [string, GPUBindGroup, [number, number?]][] = []
-    let moved = movedBuffer
-    if (!plan.lead.translation) passes.push(['zoom', group(s, { src: P, dst: movedBuffer }), frame16])
-    else if (still(plan)) moved = P
-    else passes.push(['rows', group(s, { src: P, dst: tmp }), frame16], ['columns', group(s, { src: tmp, dst: movedBuffer }), frame16])
     const box = plan.rect ?? plan.inner
     const borderCount = box ? W * H - (box[1] - box[0]) * (box[3] - box[2]) : W * H
+    const s = writePlan(plan.n, plan, tau, base, address, target ? 'complete' : borderCount ? 'border' : 'lead')
+    // Only direct display has fixed bindings per slot. A recording can supply different targets or reach tables.
+    const buffers = (name: string, b: Parameters<typeof group>[1]) => {
+      if (target) return group(s, b)
+      let held = s.slot.groups.get(name)
+      if (!held) {
+        held = group(s, b)
+        s.slot.groups.set(name, held)
+      }
+      return held
+    }
+    const passes: [string, GPUBindGroup, [number, number?]][] = []
+    let moved = movedBuffer
+    if (!plan.lead.translation) passes.push(['zoom', buffers('move', { src: P, dst: movedBuffer }), frame16])
+    else if (still(plan)) moved = P
+    else if (!target && plan.lead.y.whole && plan.lead.y.base === 0) passes.push(['columns', buffers('move', { src: P, dst: movedBuffer }), frame16])
+    else if (!target && plan.lead.x.whole && plan.lead.x.base === 0) passes.push(['rows', buffers('move', { src: P, dst: movedBuffer }), frame16])
+    else passes.push(['rows', buffers('rows', { src: P, dst: tmp }), frame16], ['columns', buffers('columns', { src: tmp, dst: movedBuffer }), frame16])
     if (borderCount) {
       // (the judging is held in the `out` binding, which the border's passes do not write otherwise)
-      const b = group(s, { src: reach?.buffer, moved, v: sideV, n: sideN, out: tally })
+      const b = buffers(moved === P ? 'stillBorder' : 'border', { src: reach?.buffer, moved, v: sideV, n: sideN, out: tally })
       const groups: [number] = [Math.ceil(borderCount / 256)]
       // the fill (render._single at 72d69fd): which candidates each side needs judged, their judging on the ring, the
       // fill a pixel at a time; then the guard
-      passes.push(['clearRefused', b, [1]], ['need', b, groups], ['judge', b, [RING_GROUPS, CANDIDATES * 4]], ['fill', b, groups])
+      passes.push(['clearRefused', b, [1]], ['need', b, groups])
+      const count = target ? CANDIDATES : plan.candidates.length
+      if (count) passes.push(['judge', b, [RING_GROUPS, count * 4]])
+      passes.push(['fill', b, groups])
       passes.push(['borderA', b, groups], ['borderB', b, groups])
     }
-    passes.push(['codes', group(s, { moved, v: sideV, n: sideN, out: target }), frame16])
+    if (target) passes.push(['codes', group(s, { moved, v: sideV, n: sideN, out: target }), frame16])
     const job: Weighted = [(pass) => {
       current(s)
       for (const [entry, b, groups] of passes) run(pass, entry, b, groups)
     }, 1]
-    return { job, plan: s.plan, current: () => current(s) }
+    return { job, plan: s.plan, current: () => current(s), moved, compute: passes.length > 0 }
+  }
+
+  /** Leave the picture and its border on the card for direct display. A prepared whole instant needs no compute pass. */
+  const outputDirect = (plan: Plan, tau: number, base = 0) => {
+    const o = render(plan, tau, base)
+    return { ...o, job: o.compute ? o.job : undefined, colour, sideN }
   }
 
   /** The written picture of the output just made, as uint16 into `target` (W x H x 2 words): for the tests. */
@@ -379,7 +415,7 @@ export const engine = async (g: Gpu, source: Source, table?: Float32Array, slots
   }
 
   return {
-    put, putFromCard, inStore, forget, prepare, output, outputOn, u16, repeated, setColour, destroy,
+    put, putFromCard, inStore, forget, prepare, output, outputOn, outputDirect, u16, repeated, setColour, destroy,
     /** What the gate's passes and the tests read of the output just made: the border's side buffers (v and flags, then
      * near or what is written), the moved picture (P itself when the lead does not move: `movedOf`), P (frame n's
      * working values), the border's judging, and the store (frame m in layer `layerOf(m)`); `table` and `colour`, what
@@ -391,35 +427,75 @@ export const engine = async (g: Gpu, source: Source, table?: Float32Array, slots
 }
 export type Engine = Awaited<ReturnType<typeof engine>>
 
-/** A canvas (on the page, or a worker's OffscreenCanvas) that shows an output's codes: configured as spec 5.5 says
- * (the preferred format, srgb, opaque, its backing store at the frame's size). `show(codes)` draws one; a view of `width` x `height` from (x0, y0) of the frame when
- * the canvas is smaller. */
-export const drawer = async (g: Gpu, canvas: HTMLCanvasElement | OffscreenCanvas, colorSpace: PredefinedColorSpace = 'srgb') => {
+const colours = { bt709: 0, bt601: 1, 'bt601-truncated': 2, 'bt709-srgb': 3, 'bt709-srgb-truncated': 4 }
+type Colour = keyof typeof colours
+
+const canvasOn = async (g: Gpu, canvas: HTMLCanvasElement | OffscreenCanvas, colorSpace: PredefinedColorSpace, live: boolean) => {
   const { device } = g
   const context = canvas.getContext('webgpu') as GPUCanvasContext
   const format = navigator.gpu.getPreferredCanvasFormat()
   const configure = () => context.configure({ device, format, colorSpace, alphaMode: 'opaque' })
   configure()
-  const module = device.createShaderModule({ label: 'draw', code: drawWgsl })
+  const code = live ? [arithmetic, renderWgsl, drawWgsl, liveWgsl].join('\n') : drawWgsl
+  const module = device.createShaderModule({ label: 'draw', code })
   const messages = (await module.getCompilationInfo()).messages.filter((m) => m.type !== 'info')
   if (messages.length) throw new Error(`draw.wgsl: ${messages.map((m) => `${m.lineNum}:${m.linePos} ${m.message}`).join('; ')}`)
   const pipe = await device.createRenderPipelineAsync({
-    layout: 'auto', vertex: { module, entryPoint: 'vertex' }, fragment: { module, entryPoint: 'fragment', targets: [{ format }] },
+    layout: 'auto', vertex: { module, entryPoint: 'vertex' }, fragment: { module, entryPoint: live ? 'live' : 'fragment', targets: [{ format }] },
     primitive: { topology: 'triangle-list' },
   })
   const view = device.createBuffer({ size: 32, usage: UNIFORM | COPY_DST })
-  const colours = { bt709: 0, bt601: 1, 'bt601-truncated': 2, 'bt709-srgb': 3, 'bt709-srgb-truncated': 4 }
-  const show = (codes: GPUBuffer, x0 = 0, y0 = 0, colour: keyof typeof colours = 'bt709') => {
+  const layout = pipe.getBindGroupLayout(0)
+  const bind = (buffers: [number, GPUBuffer][]) => device.createBindGroup({
+    layout, entries: [{ binding: 1, resource: { buffer: view } }, ...buffers.map(([binding, buffer]) => ({ binding, resource: { buffer } }))],
+  })
+  const encode = (encoder: GPUCommandEncoder, group: GPUBindGroup, x0: number, y0: number, colour: Colour) => {
     // Firefox 161 clears the WebGPU configuration when an OffscreenCanvas transfers an ImageBitmap.
     if (context.getConfiguration?.() === null) configure()
     device.queue.writeBuffer(view, 0, new Uint32Array([W, H, x0, y0, colours[colour]]))
-    const encoder = device.createCommandEncoder()
     const pass = encoder.beginRenderPass({ colorAttachments: [{ view: context.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }] })
     pass.setPipeline(pipe)
-    pass.setBindGroup(0, device.createBindGroup({ layout: pipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: codes } }, { binding: 1, resource: { buffer: view } }] }))
+    pass.setBindGroup(0, group)
     pass.draw(3)
     pass.end()
-    device.queue.submit([encoder.finish()])
   }
-  return { show, format, unconfigure: () => context.unconfigure() }
+  return { encode, bind, format, destroy: () => { view.destroy(); context.unconfigure() } }
+}
+
+/** Show an output's codes in a canvas at the frame size or a view from (x0, y0). */
+export const drawer = async (g: Gpu, canvas: HTMLCanvasElement | OffscreenCanvas, colorSpace: PredefinedColorSpace = 'srgb') => {
+  const d = await canvasOn(g, canvas, colorSpace, false)
+  const groups = new WeakMap<GPUBuffer, GPUBindGroup>()
+  const show = (codes: GPUBuffer, x0 = 0, y0 = 0, colour: Colour = 'bt709') => {
+    let group = groups.get(codes)
+    if (!group) {
+      group = d.bind([[0, codes]])
+      groups.set(codes, group)
+    }
+    const encoder = g.device.createCommandEncoder()
+    d.encode(encoder, group, x0, y0, colour)
+    g.device.queue.submit([encoder.finish()])
+  }
+  return { show, format: d.format, unconfigure: d.destroy }
+}
+
+/** Finish one output in the same encoder that moved it. Submit before writing another view. */
+export const directDrawer = async (g: Gpu, canvas: HTMLCanvasElement | OffscreenCanvas) => {
+  const d = await canvasOn(g, canvas, 'srgb', true)
+  const groups = new WeakMap<GPUBuffer, Map<GPUBuffer, GPUBindGroup>>()
+  const encode = (encoder: GPUCommandEncoder, out: ReturnType<Engine['outputDirect']>, colour: Colour = 'bt709') => {
+    out.current()
+    let slot = groups.get(out.plan)
+    if (!slot) {
+      slot = new Map()
+      groups.set(out.plan, slot)
+    }
+    let group = slot.get(out.moved)
+    if (!group) {
+      group = d.bind([[2, out.colour], [3, out.plan], [7, out.moved], [9, out.sideN]])
+      slot.set(out.moved, group)
+    }
+    d.encode(encoder, group, 0, 0, colour)
+  }
+  return { encode, format: d.format, destroy: d.destroy }
 }

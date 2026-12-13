@@ -9,7 +9,7 @@ import { play, renderCapture, renderOwn, renderTime } from './play.ts'
 import { playRun } from './player.ts'
 import { soundJoins, soundProbe, soundSamples } from './sound.ts'
 import { latencyRun, pauseHunt, soundRun } from './sound-check.ts'
-import { renderCanvas, renderCase, renderFrames, renderPositions, renderZoom, renderTab, renderTally } from './render.ts'
+import { renderCanvas, renderDirect, renderCase, renderFrames, renderPositions, renderZoom, renderTab, renderTally } from './render.ts'
 import { scoutCase, scoutTable } from './scout.ts'
 import { fftLines, seedsAround, seedsMaps, seedsPass, seedsPeaks, seedsRanks, seedsShot, seedsSurfaces, seedsZooms, zoomOffset } from './seeds.ts'
 import trivialWgsl from './trivial.wgsl?raw'
@@ -60,7 +60,7 @@ const trivial = async (power: Power, count = 1 << 20) => {
   })
 }
 
-const entries = { latencyRun, pauseHunt, soundJoins, soundProbe, soundRun, soundSamples, playRun, adapters, trivial, support, formats, rate, ways, scoutCase, scoutTable, tabLuma, seedsAround, seedsMaps, fftLines, seedsSurfaces, seedsPeaks, seedsZooms, zoomOffset, seedsShot, seedsPass, seedsRanks, pattern, planned, seekProbe, lastPictures, planeSamples, sourceLuma, sourceRun, sourceScout, renderCase, renderFrames, renderCanvas, renderPositions, renderZoom, renderTab, renderTally, renderOwn, renderTime, play, renderCapture }
+const entries = { latencyRun, pauseHunt, soundJoins, soundProbe, soundRun, soundSamples, playRun, adapters, trivial, support, formats, rate, ways, scoutCase, scoutTable, tabLuma, seedsAround, seedsMaps, fftLines, seedsSurfaces, seedsPeaks, seedsZooms, zoomOffset, seedsShot, seedsPass, seedsRanks, pattern, planned, seekProbe, lastPictures, planeSamples, sourceLuma, sourceRun, sourceScout, renderCase, renderFrames, renderCanvas, renderDirect, renderPositions, renderZoom, renderTab, renderTally, renderOwn, renderTime, play, renderCapture }
 
 declare global {
   interface Window {

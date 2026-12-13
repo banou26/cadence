@@ -1,6 +1,7 @@
 import type { Gpu, Power } from '../src/device.ts'
 import type { Engine } from '../src/render/index.ts'
 import type { Plan } from '../src/render/host.ts'
+import type { Weighted } from '../src/submit.ts'
 import type { Kind } from '../src/source/index.ts'
 
 import { bind, dispatch, open, pipeline, read, storage, uniform } from '../src/device.ts'
@@ -10,13 +11,14 @@ import { parseShot } from '../src/record/index.ts'
 import { instantsOf, stepOf } from '../src/record/timeline.ts'
 import { taps } from '../src/record/track.ts'
 import { moveOf, planOf, rgbOf, RING, shotOf, texelOf } from '../src/render/host.ts'
-import { drawer, engine, writeMove } from '../src/render/index.ts'
+import { directDrawer, drawer, engine, writeMove } from '../src/render/index.ts'
 import { zoomWeights } from '../src/render/weights.ts'
-import { repairMatrix, repairOf } from '../src/source/host.ts'
+import { repairMatrix, repairOf, units16 } from '../src/source/host.ts'
 import { frameSource } from '../src/source/index.ts'
 import { submitter, tally } from '../src/submit.ts'
 import arithmetic from '../src/wgsl/arithmetic.wgsl?raw'
 import render from '../src/wgsl/render.wgsl?raw'
+import { still, translation, zoom } from '../tests/render/plans.ts'
 import { feedOf } from './source.ts'
 
 // The tab's first pictures held to the golden cases (tools/record.py case): a shot's frames as the reference read them
@@ -371,6 +373,77 @@ export const renderFrames = async (power: Power, set: string, shot: number, fram
   codesTarget.destroy()
   await sub.settle(t)
   return { info: g.info, rows, uncaptured: [...g.uncaptured] }
+}
+
+/** Compare the two display paths on the same adapter. Use a texture in the canvas format so the
+ * low-power adapter can run the check even when it cannot present a canvas. */
+export const renderDirect = async (power: Power) => {
+  const g = await open(power)
+  const { device } = g
+  const output = device.createTexture({
+    size: [W, H], format: navigator.gpu.getPreferredCanvasFormat(),
+    usage: GPUTextureUsage.COPY_SRC | GPUTextureUsage.RENDER_ATTACHMENT,
+  })
+  const canvas = { getContext: () => ({ configure: () => {}, unconfigure: () => {}, getCurrentTexture: () => output }) } as unknown as OffscreenCanvas
+  const target = device.createBuffer({ size: W * H * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
+  const capture = async () => {
+    const enc = device.createCommandEncoder()
+    enc.copyTextureToBuffer({ texture: output }, { buffer: target, bytesPerRow: W * 4 }, [W, H])
+    device.queue.submit([enc.finish()])
+    await target.mapAsync(GPUMapMode.READ)
+    const hash = await sha(new Uint8Array(target.getMappedRange()))
+    target.unmap()
+    return hash
+  }
+  try {
+    const e = await engine(g, 'reference', units16(), 2)
+    const slow = await drawer(g, canvas)
+    const live = await directDrawer(g, canvas)
+    const codes = e.buffer(W * H * 4)
+    const data = new Uint16Array(W * H * 4)
+    let state = 83
+    for (let n = 0; n < 3; n++) {
+      for (let j = 0; j < data.length; j++) {
+        state = Math.imul(state, 1664525) + 1013904223
+        data[j] = state >>> 16
+      }
+      e.put(n, data)
+    }
+    const compute = (enc: GPUCommandEncoder, ...jobs: Weighted[]) => {
+      const pass = enc.beginComputePass()
+      for (const j of jobs) (typeof j === 'function' ? j : j[0])(pass)
+      pass.end()
+    }
+    const wrong: string[] = []
+    const unique = new Set<string>()
+    const plans = { whole: still(1), both: translation(1), x: translation(1, -4.25, 0), y: translation(1, 0, 2.75), zoom: zoom(1) }
+    const colours = ['bt709', 'bt601', 'bt601-truncated', 'bt709-srgb', 'bt709-srgb-truncated'] as const
+    for (const [name, plan] of Object.entries(plans)) {
+      const a = device.createCommandEncoder()
+      compute(a, e.prepare(1), e.output(plan, 0.02, codes))
+      device.queue.submit([a.finish()])
+      const b = device.createCommandEncoder()
+      const prep = e.prepare(1)
+      const out = e.outputDirect(plan, 0.02)
+      compute(b, prep, ...out.job ? [out.job] : [])
+      for (const colour of colours) {
+        slow.show(codes, 0, 0, colour)
+        const want = await capture()
+        unique.add(want)
+        const enc = colour === 'bt709' ? b : device.createCommandEncoder()
+        live.encode(enc, out, colour)
+        device.queue.submit([enc.finish()])
+        if (await capture() !== want) wrong.push(`${name} ${colour}`)
+      }
+    }
+    slow.unconfigure()
+    live.destroy()
+    codes.destroy()
+    e.destroy()
+    return { wrong, unique: unique.size, uncaptured: [...g.uncaptured] }
+  } finally {
+    device.destroy()
+  }
 }
 
 /** The canvas: an output's codes drawn on a canvas of the frame's size at the page's top left, for the caller to

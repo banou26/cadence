@@ -75,7 +75,7 @@ beforeAll(async () => {
 })
 afterAll(async () => { await page?.close(); await browser?.close() })
 
-type Entries = Record<'alignCells' | 'tracksParts' | 'tracksWhole' | 'tracksOwn' | 'measureEdge' | 'searchWide' | 'searchMask' | 'searchPartitions' | 'alignStale', (...a: unknown[]) => unknown>
+type Entries = Record<'heldCells' | 'alignCells' | 'tracksParts' | 'tracksWhole' | 'tracksOwn' | 'measureEdge' | 'searchWide' | 'searchMask' | 'searchPartitions' | 'alignStale', (...a: unknown[]) => unknown>
 const call = async <T>(name: keyof Entries, ...args: unknown[]) =>
   (await page.evaluate(([n, a]) => ((window as unknown as { tracks: Entries }).tracks[n as keyof Entries])(...(a as unknown[])), [name, args] as const)) as T
 
@@ -85,6 +85,13 @@ type Whole = {
   count: [number, number], tracks: { model: [string, string], support: [number, number], matrices?: number, steps?: number, frames?: number[], stepsEach?: number[], heldSame?: boolean }[],
   kept: [boolean[], boolean[]], alike: [boolean[], boolean[]], tests: Record<'misses' | 'redrawn' | 'zoomed', [number[], number[]]>, identity: [number, number], cost: Cost, uncaptured: string[]
 }
+
+describe.for(['default', 'low-power'] as const)('stationary cells on %s', (power) => {
+  it.for([false, true])('keeps point votes separate from the 12-point rule with full luma %s', { timeout: 60_000 }, async (full) => {
+    const r = await call('heldCells', power, full)
+    expect(r).toEqual({ values: [1, 0, 0.5, 0, 1, 0, 1, 1, 15 / 16], uncaptured: [] })
+  })
+})
 
 describe.for(['default', 'low-power'] as const)('the packed search mask on %s', (power) => {
   it('chooses the same points from expanded, compressed and mixed weights', { timeout: 120_000 }, async () => {

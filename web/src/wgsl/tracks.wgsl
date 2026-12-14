@@ -236,51 +236,40 @@ fn held(@builtin(global_invocation_id) g: vec3u) {
   let cx = g.x % CW;
   let cy = g.x / CW;
   let z = pr.zero;
-  var r0: array<Reading, 16>;
-  var r1: array<Reading, 16>;
-  var e0 = 0u;
+  var share = 0u;
+  var points = 0u;
+  var told = 0u;
+  var allInside = true;
+  var anyPoint = false;
   var en0 = 0.0;
   var en1 = 0.0;
   var dd = 0.0;
-  var bad0 = false;
-  var bad1 = false;
-  var anyPoint = false;
   for (var p = 0u; p < 16u; p++) {
     let i = 4u * cy + p / 4u;
     let j = 4u * cx + p % 4u;
-    r0[p] = reading(pr.mats, i, j);
-    r1[p] = reading(pr.mats + 1u, i, j);
-    // the Geman-McClure energies of the cell (r r / (1 + (r f32(1 / tau))^2), raster order)
-    let q0 = prod(r0[p].r, pr.p2, z);
-    en0 = en0 + div(prod(r0[p].r, r0[p].r, z), 1.0 + prod(q0, q0, z));
-    let q1 = prod(r1[p].r, pr.p2, z);
-    en1 = en1 + div(prod(r1[p].r, r1[p].r, z), 1.0 + prod(q1, q1, z));
-    let d = r0[p].mean - r1[p].mean;
+    let r0 = reading(pr.mats, i, j);
+    let r1 = reading(pr.mats + 1u, i, j);
+    let q0 = prod(r0.r, pr.p2, z);
+    en0 = en0 + div(prod(r0.r, r0.r, z), 1.0 + prod(q0, q0, z));
+    let q1 = prod(r1.r, pr.p2, z);
+    en1 = en1 + div(prod(r1.r, r1.r, z), 1.0 + prod(q1, q1, z));
+    let d = r0.mean - r1.mean;
     dd = dd + prod(d, d, z);
-    if (!r0[p].inside) { bad0 = true; }
-    if (!r1[p].inside) { bad1 = true; }
-  }
-  en0 = en0 + pr.p3;
-  en1 = en1 + pr.p3;
-  var points = 0u;
-  var share = 0u;
-  var pointOf: array<bool, 16>;
-  for (var p = 0u; p < 16u; p++) {
-    let a0 = r0[p].r <= pr.t1 && r0[p].inside;
-    let a1 = r1[p].r <= pr.t1 && r1[p].inside;
-    let d = abs(r0[p].mean - r1[p].mean);
-    let p0 = a0 && !a1 && d > pr.t2 && r1[p].inside;
-    let p1 = a1 && !a0 && d > pr.t2 && r0[p].inside;
-    pointOf[p] = p0;
-    if (p0 || p1) { anyPoint = true; }
+    let a0 = r0.r <= pr.t1 && r0.inside;
+    let a1 = r1.r <= pr.t1 && r1.inside;
+    let different = abs(d) > pr.t2;
+    let decisive = different && r0.inside && r1.inside && (a0 != a1);
+    if (decisive && a0) { share++; }
     if (a0) { points++; }
+    if (different) { told++; }
+    allInside = allInside && r0.inside && r1.inside;
+    anyPoint = anyPoint || decisive;
   }
-  let inside0 = !bad0 && !anyPoint;
-  let inside1 = !bad1 && !anyPoint;
-  for (var p = 0u; p < 16u; p++) {
-    let told = abs(r0[p].mean - r1[p].mean) > pr.t2 || dd > pr.told;
-    let cell0 = told && en1 > 2.0 * en0 && inside1;
-    if (pointOf[p] || (cell0 && inside0 && f32(points) >= 12.0)) { share++; }
+  // The cell test can only contribute when there were no individual votes
+  // for either motion. Then either the energy tells every point or only
+  // the points whose individual differences crossed the threshold count.
+  if (!anyPoint && allInside && points >= 12u && en1 + pr.p3 > 2.0 * (en0 + pr.p3)) {
+    share = select(told, 16u, dd > pr.told);
   }
   out[g.x] = 1.0 - f32(share) * 0.0625;
 }

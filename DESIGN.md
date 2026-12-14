@@ -1053,6 +1053,13 @@ The cell rule requires no decisive point, all readings inside, at least 12 match
 other energy strictly over twice the candidate's. At most one candidate can pass. Only its
 comparisons need the raster-order sum of the 16 squared differences of means.
 
+When extending a track, either individual vote in a cell precludes a
+whole-cell vote. Count the points favouring the identity and the points
+with enough contrast as the energy accumulates in raster order. If the
+cell qualifies without an individual vote, count all 16 points when
+their squared differences cross the threshold, or just the points
+with enough contrast otherwise.
+
 The final pass of candidate selection reserves a grid of cell counts only for candidates
 still under consideration. Pruning can reduce that set. When only the identity remains,
 release the grid. The tracker can borrow the surviving grids through the last follow.

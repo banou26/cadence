@@ -602,7 +602,36 @@ const alignCells = async (power: Power) => {
   }
 }
 
-const entries = { alignCells, tracksParts, tracksWhole, tracksOwn, tracksTab, measureEdge, searchWide, searchMask, searchPartitions, alignStale }
+// The two readings land on uniform patches 64 pixels apart. A single
+// different centre affects exactly one of the 16 points spaced by two.
+const heldCells = async (power: Power, full: boolean) => {
+  const g = await gpu(power)
+  const code = (v: number) => full ? v : f16bits(v)
+  const a = (full ? new Float32Array(1920 * 1080) : new Uint16Array(1920 * 1080)).fill(code(0.5))
+  const b = a.slice()
+  const row = (i: number) => 64 + 24 * i
+  const samples = [0.5, 0.75, 0.75, 0.53125, 0.53125, 0.53125, 0.5078125, 0.53125, 0.53125]
+  samples.forEach((value, i) => {
+    const start = row(i) * 1920
+    for (let y = -3; y <= 9; y++) b.fill(code(value), start + y * 1920 + 125, start + y * 1920 + 138)
+    const different = i === 2 ? 8 : i === 4 ? 5 : i === 5 ? 4 : i === 7 ? 1 : 0
+    for (let p = 0; p < different; p++) a[start + 64 + Math.floor(p / 4) * 3840 + (p % 4) * 2] = code(0.75)
+    if (i >= 7) b[start + 128] = code(0.75)
+  })
+  const frames = [storage(g.device, a), storage(g.device, b)]
+  const card = await cardOn(g, frames, 0.02, () => new Float32Array(CELLS), undefined, undefined, full)
+  const tr = await tracksOn(g, card, frames, () => frames[0]!, 0.02)
+  try {
+    const held = await card.region(await tr.ops.heldOf(0, [1, 0, 64, 0, 1, 0, 0, 0, 1]))
+    return { values: samples.map((_, i) => held[row(i) / 8 * 240 + 8]), uncaptured: [...g.uncaptured] }
+  } finally {
+    tr.destroy()
+    card.destroy()
+    for (const f of frames) f.destroy()
+  }
+}
+
+const entries = { heldCells, alignCells, tracksParts, tracksWhole, tracksOwn, tracksTab, measureEdge, searchWide, searchMask, searchPartitions, alignStale }
 
 declare global {
   interface Window {

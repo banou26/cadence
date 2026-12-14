@@ -16,6 +16,7 @@ struct Call {
   w: u32, h: u32, model: u32, jobs: u32,      // the level's size; 0 translation, 1 similarity; jobs of the call
   cx: f32, cy: f32, invS: f32, zero: f32,     // its centre, f32(1 / s) (s = max(w, h) / 2), 0 (not foldable)
   inv1: f32, inv2: f32, w1: f32, h1: f32,     // f32(1 / (w - 1)), f32(1 / (h - 1)), w - 1, h - 1
+  cell: u32, cols: u32,                       // common weight cell width and cells per row
 }
 // a job: its matrix (f32 of the double), its offset, the loss scale's reciprocal, its weight map (offset, width, factor)
 struct Job { m0: vec4f, m1: vec4f, m2: vec4f, wOff: u32, wW: u32, wF: u32, aOff: u32, bOff: u32, p0: u32, p1: u32, p2: u32 }   // m0..m2: 9 entries, offset, inv, -; its maps' offsets in la, lb
@@ -152,12 +153,12 @@ fn sums(@builtin(workgroup_id) wg0: vec3u, @builtin(local_invocation_index) li: 
 // the union of the call's jobs: where any job's weight is over 0.05
 @compute @workgroup_size(16, 16)
 fn unite(@builtin(global_invocation_id) g: vec3u) {
-  if (g.x >= call.w || g.y >= call.h) { return; }
+  if (g.x >= call.cols || g.y * call.cell >= call.h) { return; }
   var any = 0u;
   for (var j = 0u; j < call.jobs; j++) {
-    if (weightAt(jobs[j], g.x, g.y) > 0.05) { any = 1u; }
+    if (weightAt(jobs[j], g.x * call.cell, g.y * call.cell) > 0.05) { any = 1u; break; }
   }
-  marks[g.y * call.w + g.x] = any;
+  marks[g.y * call.cols + g.x] = any;
 }
 
 // (link3) a row in SEGS segments, a thread a segment (a thread a row of 1920 took the AMD part about 100 ms with listRows)
@@ -167,11 +168,12 @@ const SEGS: u32 = 16u;
 fn rowCounts(@builtin(global_invocation_id) g: vec3u) {
   if (g.x >= call.h * SEGS) { return; }
   let y = g.x / SEGS;
-  let width = (call.w + SEGS - 1u) / SEGS;
+  let width = (call.cols + SEGS - 1u) / SEGS;
+  let row = (y / call.cell) * call.cols;
   let x0 = (g.x % SEGS) * width;
   var c = 0u;
-  for (var x = x0; x < min(x0 + width, call.w); x++) { c += marks[y * call.w + x]; }
-  rows[g.x] = c;
+  for (var x = x0; x < min(x0 + width, call.cols); x++) { c += marks[row + x]; }
+  rows[g.x] = c * call.cell;
 }
 
 // a row's segments' starts within the row, and the row's count (a thread a row)
@@ -206,16 +208,23 @@ fn scan() {
 fn listRows(@builtin(global_invocation_id) g: vec3u) {
   if (g.x >= call.h * SEGS) { return; }
   let y = g.x / SEGS;
-  let width = (call.w + SEGS - 1u) / SEGS;
+  let width = (call.cols + SEGS - 1u) / SEGS;
+  let row = (y / call.cell) * call.cols;
   let x0 = (g.x % SEGS) * width;
-  let k = head[1];
+  let k = max(1u, head[1]);
   let n = call.h * SEGS;
   var rank = rows[2u * n + call.h + y] + rows[n + g.x];
-  for (var x = x0; x < min(x0 + width, call.w); x++) {
-    let p = y * call.w + x;
-    if (marks[p] == 1u) {
-      if (rank % k == 0u) { chosen[rank / k] = p; }
-      rank++;
+  // Each selected cell contributes consecutive points of the original
+  // raster row. Keep exactly the multiples of k in this interval of ranks.
+  var dest = (rank + k - 1u) / k;
+  for (var x = x0; x < min(x0 + width, call.cols); x++) {
+    if (marks[row + x] == 1u) {
+      let p = y * call.w + x * call.cell;
+      while (dest * k < rank + call.cell) {
+        chosen[dest] = p + (dest * k - rank);
+        dest++;
+      }
+      rank += call.cell;
     }
   }
 }

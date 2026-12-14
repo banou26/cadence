@@ -23,6 +23,7 @@ export type Level = { w: number, h: number, a?: GPUBuffer, b?: GPUBuffer }
 export type AlignJob = { m: Matrix, map: GPUBuffer, at?: number, width: number, factor: number, cells: number, a?: GPUBuffer, b?: GPUBuffer }
 
 const MOST = 8
+const LUMA_SLOTS = 8
 
 /** (wire3) Work another queue has finished and not submitted (src/link/card.ts `take`), carried by an alignment's first
  * submit; `done` lets its buffers go once that submit has run. */
@@ -147,8 +148,7 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
   const rows = storage(device, (2 * 1080 * 16 + 2 * 1080) * 4)
   const jobsBuf = storage(device, CHUNKS * 1024)
   const stateBuf = storage(device, CHUNKS * 1024)
-  // _measure's jobs read frames of their own: their maps side by side (4 at most a chunk)
-  const arena = { a: storage(device, 4 * 1920 * 1080 * 4), b: storage(device, 4 * 1920 * 1080 * 4) }
+  const arena = storage(device, LUMA_SLOTS * 1920 * 1080 * 4)
   const wmaps = storage(device, MOST * 540 * 960 * 4)
   const stats = { calls: 0, steps: 0, reads: 0, submits: 0, wall: 0, longestSubmit: 0, longestGpu: 0, longestFirst: 0, longestEstimate: 0, timed: 0, corrected: 0, paced: 0, gpuMs: 0, waitMs: 0, readBytes: 0, packs: true, longestOf: { prep: 0, sums: 0, step: 0 } }
   // a submit of one step on a slow card timed on the GPU's clock (where the adapter has timestamps)
@@ -202,11 +202,13 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
   // the first job and block of a sums dispatch: job j, its quarter b (32 of its 128 workgroups) at parts[4 j + b]
   const parts = Array.from({ length: 4 * MOST }, (_, i) => uniform(device, new Uint32Array([i >> 2, 32 * (i & 3), 0, 0])))
 
-  const callUniform = (l: Level, model: string, jobs: number) => {
+  const callUniform = (l: Level, model: string, jobs: number, cell: number) => {
     const s = Math.max(l.w, l.h) / 2
-    const d = new DataView(new ArrayBuffer(48))
+    const d = new DataView(new ArrayBuffer(64))
     ;[l.w, l.h, model === 'similarity' ? 1 : 0, jobs].forEach((v, i) => d.setUint32(4 * i, v, true))
     ;[(l.w - 1) / 2, (l.h - 1) / 2, f32(1 / s), 0, f32(1 / (l.w - 1)), f32(1 / (l.h - 1)), l.w - 1, l.h - 1].forEach((v, i) => d.setFloat32(16 + 4 * i, v, true))
+    d.setUint32(48, cell, true)
+    d.setUint32(52, l.w / cell, true)
     return uniform(device, new Uint8Array(d.buffer))
   }
   /** c and c^-1 of the level (tracks._update's _scale), 1e-6 and 1e-12, s: what the step pass reads in double-float */
@@ -244,6 +246,7 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
     const invs = lossInvs(scale, iters)
     const nexts = invs.map((_, it) => { const u = uniform(device, new Float32Array([invs[it + 1] ?? 0, 0, 0, 0])); made.push(u); return u })
     const size = level.w * level.h
+    const resident: GPUBuffer[] = []
     const out: Matrix[][] = []
     for (let g0 = 0; g0 < chunks.length; g0 += CHUNKS) {
       const group = chunks.slice(g0, g0 + CHUNKS)
@@ -251,14 +254,30 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
       const prepared = group.map((jobs, ci) => {
         if (jobs.length > MOST) throw new Error(`${jobs.length} jobs of one alignment: over ${MOST}`)
         const own = jobs.some((j) => j.a)
-        if (own && jobs.length > 4) throw new Error('over 4 jobs with maps of their own')
-        const u = callUniform(level, model, jobs.length)
+        if (own && 2 * jobs.length > LUMA_SLOTS) throw new Error('over 4 jobs with maps of their own')
+        const maps = !own ? level : jobs.length === 1 ? jobs[0]! : { a: arena, b: arena }
+        const frames = own && jobs.length > 1 ? jobs.flatMap((j) => [j.a!, j.b!]) : []
+        const copies: [GPUBuffer, number][] = []
+        // The second frame of a pair can be the first of another. Protect
+        // every frame this chunk reads before replacing any previous slot.
+        const frameAt = (frame: GPUBuffer) => {
+          const found = resident.indexOf(frame)
+          if (found >= 0) return size * found
+          const slot = resident.length < LUMA_SLOTS ? resident.length : resident.findIndex((b) => !frames.includes(b))
+          resident[slot] = frame
+          copies.push([frame, size * slot])
+          return size * slot
+        }
+        const factor = jobs[0]?.factor ?? 1
+        const cell = [2, 4, 8].includes(factor) && level.h % factor === 0 &&
+          jobs.every((j) => j.factor === factor && j.width * factor === level.w) ? factor : 1
+        const u = callUniform(level, model, jobs.length, cell)
         made.push(u)
         const words = new Uint8Array(80 * jobs.length), st = new Float32Array(20 * jobs.length), offs: number[] = []
         let at = 0
         jobs.forEach((j, i) => {
           offs.push(at)
-          words.set(jobWords(j.m, 0, invs[0]!, at, j.width, j.factor, own ? size * i : 0, own ? size * i : 0), 80 * i)
+          words.set(jobWords(j.m, 0, invs[0]!, at, j.width, j.factor, frames.length ? frameAt(j.a!) : 0, frames.length ? frameAt(j.b!) : 0), 80 * i)
           j.m.forEach((v, k) => { const [hi, lo] = dfWords(v); st[20 * i + k] = hi; st[20 * i + 9 + k] = lo })
           at += j.cells
         })
@@ -266,7 +285,7 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
         device.queue.writeBuffer(stateBuf, 1024 * ci, st)
         const slot = { buffer: jobsBuf, offset: 1024 * ci, size: 80 * jobs.length }
         const stateSlot = { buffer: stateBuf, offset: 1024 * ci, size: 80 * jobs.length }
-        return { jobs, own, u, offs, slot, stateSlot, maps: own ? arena : level }
+        return { jobs, copies, u, cell, offs, slot, stateSlot, maps }
       })
       const units: Unit[] = []
       if (!ests.has(level.w)) ests.set(level.w, { prep: Infinity, step: Infinity })
@@ -290,11 +309,11 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
             if (j.map !== wmaps) e.copyBufferToBuffer(j.map, 4 * at, wmaps, 4 * c.offs[i]!, 4 * j.cells)
             else if (at !== c.offs[i]) throw new Error('Misplaced alignment weights.')
           })
-          if (c.own) c.jobs.forEach((j, i) => { e.copyBufferToBuffer(j.a!, 0, arena.a, 4 * size * i, 4 * size); e.copyBufferToBuffer(j.b!, 0, arena.b, 4 * size * i, 4 * size) })
+          for (const [frame, offset] of c.copies) e.copyBufferToBuffer(frame, 0, arena, 4 * offset, 4 * size)
         }
         const pass = e.beginComputePass(query ? { timestampWrites: { querySet: query, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 } } : undefined)
         if (first === -1) {
-          run(pass, pipes.unite, [c.u, undefined, undefined, undefined, c.slot, wmaps, undefined, undefined, marks], Math.ceil(level.w / 16), Math.ceil(level.h / 16))
+          run(pass, pipes.unite, [c.u, undefined, undefined, undefined, c.slot, wmaps, undefined, undefined, marks], Math.ceil(level.w / (16 * c.cell)), Math.ceil(level.h / (16 * c.cell)))
           run(pass, pipes.rowCounts, [c.u, undefined, undefined, undefined, undefined, undefined, undefined, undefined, marks, rows], Math.ceil(level.h * 16 / 64))
           run(pass, pipes.rowScan, [c.u, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, rows], Math.ceil(level.h / 64))
           run(pass, pipes.scan, [c.u, undefined, undefined, undefined, undefined, undefined, undefined, head, undefined, rows], 1)
@@ -365,6 +384,6 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
   }
   /** One chunk's alignment (tracks._align of `jobs` together). */
   const align = async (level: Level, jobs: AlignJob[], model: string, scale: number, iters: number, before?: Carried) => (await alignMany(level, [jobs], model, scale, iters, before))[0]!
-  const destroy = () => { for (const b of [chosen, partial, head, marks, rows, jobsBuf, stateBuf, wmaps, arena.a, arena.b, resolved, staging]) b?.destroy(); for (const u of parts) u.destroy(); query?.destroy() }
+  const destroy = () => { for (const b of [chosen, partial, head, marks, rows, jobsBuf, stateBuf, wmaps, arena, resolved, staging]) b?.destroy(); for (const u of parts) u.destroy(); query?.destroy() }
   return { align, alignMany, stats, destroy, weights: wmaps }
 }

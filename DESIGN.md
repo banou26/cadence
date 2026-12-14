@@ -1012,6 +1012,14 @@ Track alignment measures a quarter of a job at a time until the device can group
 Within one submission and iteration, independent quarters can share a dispatch. Each job
 keeps its own row of 128 partial sums. The solve reads every block in the same order,
 including when the submission ends partway through that row.
+When all jobs share a weight grid, form the union of weights over 0.05
+once per cell. Count and sample the covered points in full raster order
+on each row, with the same stride and rank as individual pixel tests.
+
+A single full-size pair can bind its two luma frames directly. Within one alignment
+call, chunks of up to four pairs share eight frame slots. A frame on either side
+of a pair can reuse the same immutable buffer's slot. Protect all the current
+chunk's inputs before replacing a slot and copy only when that chunk begins.
 
 After excluding points explained by the identity or any earlier track, keep a search
 point only when its region weight is strictly above 0.5. Read back 30 words of 32 bits

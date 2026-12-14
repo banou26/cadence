@@ -562,7 +562,47 @@ const searchPartitions = async (power: Power) => {
   }
 }
 
-const entries = { tracksParts, tracksWhole, tracksOwn, tracksTab, measureEdge, searchWide, searchMask, searchPartitions, alignStale }
+// Compare against per-pixel weights with two disjoint supports, f32(0.05)
+// excluded from both. The union takes every third point across ragged segments.
+const alignCells = async (power: Power) => {
+  const g = await gpu(power)
+  const al = await alignOn(g)
+  const w = 568, h = 392
+  const data = (dx: number) => Float32Array.from({ length: w * h }, (_, i) => {
+    const x = i % w - dx, y = Math.floor(i / w)
+    return 0.5 + 0.2 * Math.sin(x * 0.13 + y * 0.21) + 0.2 * Math.cos(x * 0.2 - y * 0.09)
+  })
+  const a = storage(g.device, data(0)), b = storage(g.device, data(0.7))
+  const run = async (left: number, right: number) => {
+    const jobs = [left, right].map((factor, side) => {
+      const width = w / factor, cells = w * h / (factor * factor)
+      const values = Float32Array.from({ length: cells }, (_, i) => {
+        const x = (i % width) * factor, y = Math.floor(i / width) * factor
+        const k = Math.floor(y / 8) * (w / 8) + Math.floor(x / 8)
+        return k % 17 === 0 ? 0.05 : k % 2 === side ? 1 : 0
+      })
+      return { m: IDENTITY_MATRIX, map: storage(g.device, values), width, factor, cells }
+    })
+    try {
+      return (await al.align({ w, h, a, b }, jobs, 'translation', 0.02, 2)).flat()
+    } finally {
+      jobs.forEach((j) => j.map.destroy())
+    }
+  }
+  try {
+    const full = await run(1, 1)
+    const results = []
+    for (const f of [8, 4, 2]) results.push(await run(f, f))
+    results.push(await run(1, 8))
+    return { full, results, uncaptured: [...g.uncaptured] }
+  } finally {
+    al.destroy()
+    a.destroy()
+    b.destroy()
+  }
+}
+
+const entries = { alignCells, tracksParts, tracksWhole, tracksOwn, tracksTab, measureEdge, searchWide, searchMask, searchPartitions, alignStale }
 
 declare global {
   interface Window {

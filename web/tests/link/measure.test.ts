@@ -35,6 +35,62 @@ describe('the alignments on a recording card', () => {
     expect(r.made.filter((b) => !b.destroyed)).toEqual([])
   })
 
+  it('shares the two sides of neighbouring pairs and protects frames needed later in a chunk', async () => {
+    const { g, calls, device, made } = recorder()
+    const al = await alignOn(g)
+    const size = 32 * 16
+    const frames = Array.from({ length: 9 }, () => storage(g.device, size * 4))
+    const weights = storage(g.device, 4 * 8)
+    const offsets: number[][] = []
+    const save = device.queue.writeBuffer
+    device.queue.writeBuffer = (b, at, data, from, bytes) => {
+      if (data instanceof Uint8Array && data.byteLength === 4 * 80) {
+        const words = new Uint32Array(data.buffer, data.byteOffset, data.length / 4)
+        offsets.push(Array.from(words.filter((_, i) => i % 20 === 15 || i % 20 === 16), (n) => n / size))
+      }
+      save(b, at, data, from, bytes)
+    }
+    const pair = (a: number, b: number) => ({
+      m: IDENTITY_MATRIX, a: frames[a]!, b: frames[b]!, map: weights, width: 4, cells: 8, factor: 8,
+    })
+    const first = [pair(0, 1), pair(1, 2), pair(2, 3), pair(3, 4)]
+    const second = [pair(5, 6), pair(6, 7), pair(7, 8), pair(8, 0)]
+    const level = { w: 32, h: 16 }
+    const copies = () => calls.filter((c) => c.startsWith('copyBufferToBuffer ') && c.endsWith(' 2048')).length
+    await al.alignMany(level, [first, second, second], 'translation', 0.02, 1)
+    expect(copies()).toBe(9)
+    expect(offsets).toEqual([[0, 1, 1, 2, 2, 3, 3, 4], [5, 6, 6, 7, 7, 1, 1, 0], [5, 6, 6, 7, 7, 1, 1, 0]])
+    await al.align(level, [pair(7, 8)], 'translation', 0.02, 1)
+    expect(copies()).toBe(9)
+    await al.align(level, first, 'translation', 0.02, 1)
+    expect(copies()).toBe(14)
+    al.destroy()
+    weights.destroy()
+    frames.forEach((b) => b.destroy())
+    expect(made.filter((b) => !b.destroyed)).toEqual([])
+  })
+
+  it('tests the union once per common weight cell, including partial groups and mismatched grids', async () => {
+    const { g, calls } = recorder()
+    const al = await alignOn(g)
+    const frame = storage(g.device, 16), map = storage(g.device, 960 * 540 * 4)
+    const run = async (w: number, h: number, factors: number[]) => {
+      const jobs = factors.map((factor) => ({
+        m: IDENTITY_MATRIX, map, width: w / factor, factor, cells: w / factor * Math.ceil(h / factor),
+      }))
+      const from = calls.length
+      await al.align({ w, h, a: frame, b: frame }, jobs, 'translation', 0.02, 1)
+      return calls.slice(from).find((x) => x.startsWith('  dispatchWorkgroups'))
+    }
+    expect(await run(1920, 1080, [8, 8])).toBe('  dispatchWorkgroups 15 9')
+    expect(await run(960, 540, [4])).toBe('  dispatchWorkgroups 15 9')
+    expect(await run(960, 540, [1, 4])).toBe('  dispatchWorkgroups 60 34')
+    expect(await run(960, 537, [4])).toBe('  dispatchWorkgroups 60 34')
+    al.destroy()
+    frame.destroy()
+    map.destroy()
+  })
+
   it('covers each quarter exactly once when a submit starts or ends within a job', () => {
     for (let jobs = 1; jobs <= 8; jobs++) {
       for (let start = 0; start < 4 * jobs; start++) {

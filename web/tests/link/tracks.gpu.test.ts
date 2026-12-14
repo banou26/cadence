@@ -75,7 +75,7 @@ beforeAll(async () => {
 })
 afterAll(async () => { await page?.close(); await browser?.close() })
 
-type Entries = Record<'tracksParts' | 'tracksWhole' | 'tracksOwn' | 'measureEdge' | 'searchWide' | 'searchMask' | 'searchPartitions' | 'alignStale', (...a: unknown[]) => unknown>
+type Entries = Record<'alignCells' | 'tracksParts' | 'tracksWhole' | 'tracksOwn' | 'measureEdge' | 'searchWide' | 'searchMask' | 'searchPartitions' | 'alignStale', (...a: unknown[]) => unknown>
 const call = async <T>(name: keyof Entries, ...args: unknown[]) =>
   (await page.evaluate(([n, a]) => ((window as unknown as { tracks: Entries }).tracks[n as keyof Entries])(...(a as unknown[])), [name, args] as const)) as T
 
@@ -87,6 +87,15 @@ type Whole = {
 }
 
 describe.for(['default', 'low-power'] as const)('the packed search mask on %s', (power) => {
+  it('chooses the same points from expanded, compressed and mixed weights', { timeout: 120_000 }, async () => {
+    const r = await call<{ full: number[], results: number[][], uncaptured: string[] }>('alignCells', power)
+    expect(r.uncaptured).toEqual([])
+    expect(r.full).toHaveLength(18)
+    expect(r.full.every(Number.isFinite)).toBe(true)
+    expect(r.full[2]).toBeGreaterThan(0.4)
+    expect(r.results).toEqual([r.full, r.full, r.full, r.full])
+  })
+
   it('writes every alignment weight and cell share on both axes and ties', { timeout: 120_000 }, async () => {
     const result = await call('searchPartitions', power)
     expect(result).toEqual({ free: [2008, 2016, 2048], off: 0, uncaptured: [] })

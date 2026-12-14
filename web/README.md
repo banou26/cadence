@@ -20,6 +20,19 @@ display modes and limits. The [Vite example](../examples/media-player/README.md)
 The [optional decoder](./decoder/README.md) supplies native planes for HEVC and for browsers that otherwise
 give the analyser only RGB. It is distributed separately.
 
+## Publish an alpha
+
+Keep the source package private. After the local checks, bump the alpha version in the library,
+example and their installation instructions. Run **Publish Cadence** on `main` from GitHub
+Actions with the exact version in `web/library/package.json`.
+
+The check job uses `npm run stage:alpha` to pack the public client, worker, types and README,
+then installs and tests that archive. Only the publish job has an OIDC identity. The trusted
+publisher on npm must name `banou26/cadence` and `publish-lib.yml` with publish and dist-tag
+permissions. The job checks the archive before and after publishing. If npm delays the download,
+rerunning the same revision can finish the tags without publishing a second version. The
+`latest` tag follows the alpha series only while it already points at that series.
+
 ## Play an episode in the reference player
 
 The development player below still supports saved measurements for comparing the browser engine with

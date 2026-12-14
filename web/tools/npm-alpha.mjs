@@ -5,12 +5,14 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { build } from 'vite'
+import { packedRelease } from './npm-release.ts'
 
 const web = resolve(import.meta.dirname, '..')
 const library = join(web, 'library')
 const manifest = JSON.parse(readFileSync(join(library, 'package.json'), 'utf8'))
 assert.equal(manifest.name, '@banou/cadence')
 assert.equal(manifest.private, true)
+assert.equal(manifest.repository.url, 'git+https://github.com/banou26/cadence.git')
 assert.match(manifest.version, /^\d+\.\d+\.\d+-alpha\.\d+$/)
 assert(process.argv.length <= 3, 'Usage: npm run stage:alpha -- [new directory]')
 const destination = process.argv[2] && resolve(process.argv[2])
@@ -26,7 +28,7 @@ try {
   copyFileSync(join(library, 'README.md'), join(stage, 'README.md'))
   cpSync(join(library, 'dist'), join(stage, 'dist'), { recursive: true })
   writeFileSync(join(stage, 'package.json'), JSON.stringify(pkg, null, 2) + '\n')
-  const [packed] = JSON.parse(npm(stage, 'pack', '--json', '--pack-destination', scratch))
+  const packed = packedRelease(npm(stage, 'pack', '--json', '--pack-destination', scratch), pkg)
   const files = ['README.md', 'package.json', 'dist/index.js', 'dist/worker.js', 'dist/index.d.ts', 'dist/messages.d.ts', 'dist/colour.d.ts']
   assert.deepEqual(packed.files.map((f) => f.path).sort(), files.sort())
   const tarball = join(scratch, packed.filename)

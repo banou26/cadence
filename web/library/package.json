@@ -4,6 +4,11 @@
   "description": "Live motion analysis and checked video interpolation for a MediaSource player",
   "type": "module",
   "private": true,
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/banou26/cadence.git",
+    "directory": "web/library"
+  },
   "license": "UNLICENSED",
   "types": "./dist/index.d.ts",
   "exports": {

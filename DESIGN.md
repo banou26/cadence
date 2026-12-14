@@ -1024,6 +1024,15 @@ Between the noise pairs, each track's sample triples and the final colour pairs,
 only the expanded pictures also needed by the next check. A check needs at most 24
 pictures. Release them on completion, refusal or interruption.
 
+For each colour noise pair, sample every seventh overlapping pixel in raster order.
+Select the element at zero-based rank `floor(3 * count / 10)` by its nonnegative
+float32 bits on the device. Reserve a separate value for a missing sample, since a
+genuine zero is common. Check that every segment and row contributed and that the
+histogram at each of the four bytes accounts for the preceding prefix's population.
+Read back the selected values, ranks, populations, overlap counts and completion
+markers. A missing result or empty overlap leaves that shot original. Take the
+median of the eight readings and clamp the noise threshold on the host as before.
+
 During the output checks, a pixel can be stuck only if it follows a track strictly,
 torn only if it follows a track in isolation, and carried only if the hold mask proves it.
 Where none applies, preserve the earlier flags without resampling. The band still reports

@@ -1,5 +1,5 @@
 /** The order of the modes on the card (src/wgsl/evidence.wgsl; analysis1 spec 2.4, 2.5, slice 5; order1): tau
- * (layers.noise: eight pairs' differences, every 7th inside, their 30th percentiles taken by the host exactly) and each
+ * (layers.noise: eight pairs' differences, every 7th inside, their exact 30th percentiles) and each
  * sampled frame's `front` count (layers.evidence against its two neighbours). Two read-backs a track of `shares` (the
  * lighting's cells, then the counts) and one for tau. The host decides what the reference decides in doubles
  * (src/gate/order.ts); the card's passes cover a band of rows whose height follows its kind's measured time (start
@@ -18,12 +18,30 @@ import { GAIN, repairMatrix, UNIT } from '../source/host.ts'
 import { axisOf, IDENTITY, isTranslation, mul, normalized, taps } from '../record/track.ts'
 import arithmetic from '../wgsl/arithmetic.wgsl?raw'
 import evidenceWgsl from '../wgsl/evidence.wgsl?raw'
+import selectWgsl from '../wgsl/select.wgsl?raw'
 import stillRgb from '../wgsl/still-rgb.wgsl?raw'
 import { CH, CW, finished, frontOf, GRID, kth, noiseOf, OFF, rankOf } from './order.ts'
 import { AIM, CAP, learn, nextSubmit, packerFor, tell, wholeOf } from './submits.ts'
 
 /** every 7th of a frame's pixels at most: tau's list a pair */
 const LIST = Math.ceil((W * H) / 7)
+
+/** A missing, empty or incomplete noise measurement cannot support a conversion. */
+export const NO_NOISE = new Error('Incomplete RGB noise measurement.')
+
+const selected = (data: ArrayBuffer, pairs: number) => {
+  if (data.byteLength !== pairs * 16) throw NO_NOISE
+  const words = new Uint32Array(data), values = new Float32Array(data)
+  return Array.from({ length: pairs }, (_, i) => {
+    const at = 4 * i
+    const rank = words[at + 1]!, population = words[at + 2]!, progress = words[at + 3]!
+    const inside = progress & 0xffffff, count = Math.ceil(inside / 7), k = rankOf(count)
+    // Equal keys form a run of population values, starting rank places before k. Both ends must fit.
+    if ((progress >>> 24) !== 4 || !inside || inside > W * H || words[at]! >= 0x7f800000 ||
+      rank >= population || rank >= k || population - rank > count - k + 1) throw NO_NOISE
+    return { inside, count, k, low: values[at]! }
+  })
+}
 
 const translation = (dx: number, dy: number): Matrix => [1, 0, dx, 0, 1, dy, 0, 0, 1]
 /** Whether a matrix's grid positions are separable: its entries 1, 3, 6, 7 exactly 0 (geometry.grid then adds 0). */
@@ -82,7 +100,7 @@ const planOf = (moves: Matrix[]) => {
   return out
 }
 
-type Kind = 'warpRows' | 'warpColumns' | 'noiseDiff' | 'lightDiff' | 'cellMedians' | 'pairBits' | 'frontCounts' | 'scan' | 'stillCounts'
+type Kind = 'warpRows' | 'warpColumns' | 'noiseDiff' | 'lightDiff' | 'cellMedians' | 'pairBits' | 'frontCounts' | 'scan' | 'noiseSelect' | 'stillCounts'
 /** A unit of card work: its kind, how many rows (cell rows for the medians) it spans, and how it is encoded for a band. */
 type Unit = { kind: Kind, rows: number, encode: (pass: GPUComputePassEncoder, y0: number, rows: number) => void }
 
@@ -108,17 +126,23 @@ export const tabTable = (repair: Repair) => {
 /** (wire3, cut 3) `perRow`: the slowest ms a row of each kind measured, kept by the caller across shots (else each
  * shot learns it again from bands of FIRST rows, a submit each). (speed-ev) `packer`: how much this card packs
  * (src/gate/submits.ts `packerFor`), kept by the caller across shots likewise (else each shot's first bands go alone).
+ * `hostNoise` retains the full readback and CPU selection for comparisons on the same device.
  * `stats`: `submits` every submit (each paced, `paced`, and awaited); `reads` the calls' read-backs (one a call, riding
  * in its last submit where the card packs, else a submit of their own); `timed` the submits measured (all but the
  * reads' own); `bands` the passes; `gpuMs` and `longestGpu` the submits' card time (the GPU's clock from a submit's
  * first pass to its last's end, else the wall from submit to work done), summed and the longest; `long` the submits
  * over twice the aim (the stop rule of the packing's timing run); `longestOf` a kind's longest band; `perRow` its slowest ms a row; `over` the packs that ran over their estimate; `waitMs` the walls from
  * submit to the data mapped; `readBytes` the bytes mapped. */
-export const orderOn = async (g: Gpu, table: Float32Array, opt: { tab?: boolean, pace?: Pace, perRow?: Record<string, number>, packer?: Packer } = {}) => {
+export const orderOn = async (g: Gpu, table: Float32Array, opt: { tab?: boolean, pace?: Pace, perRow?: Record<string, number>, packer?: Packer, hostNoise?: boolean } = {}) => {
   const { device } = g
   const code = arithmetic + '\n' + evidenceWgsl
   const kinds = ['warpRows', 'warpColumns', 'noiseDiff', 'rowCounts', 'rowScan', 'scanRows', 'listRows', 'lightDiff', 'cellMedians', 'pairBits', 'frontCounts'] as const
   const pipes = Object.fromEntries(await Promise.all(kinds.map(async (e) => [e, await pipeline(device, `evidence ${e}`, code, opt.tab ? { TAB: 1 } : {}, e)] as const))) as Record<typeof kinds[number], GPUComputePipeline>
+  const selection = opt.hostNoise ? undefined : await Promise.all([
+    pipeline(device, 'evidence noiseRanks', code, {}, 'noiseRanks'),
+    pipeline(device, 'evidence histogram', arithmetic + '\n' + selectWgsl, {}, 'histogram'),
+    pipeline(device, 'evidence choose', arithmetic + '\n' + selectWgsl, {}, 'choose'),
+  ])
   const tableBuf = storage(device, table)
   const tmp = storage(device, W * H * 16)
   const warped = storage(device, 2 * W * H * 16)
@@ -134,11 +158,11 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: { tab?: boolean,
   let wide: { query: GPUQuerySet, resolved: GPUBuffer } | undefined
 
   /** a dispatch's uniform (U of evidence.wgsl) */
-  const params = (made: GPUBuffer[], p: Partial<Record<'thr' | 'y0' | 'rows' | 'slot' | 'back' | 'front' | 'side' | 'at' | 'move' | 'grid', number>>) => {
+  const params = (made: GPUBuffer[], p: Partial<Record<'thr' | 'y0' | 'rows' | 'slot' | 'back' | 'front' | 'side' | 'at' | 'move' | 'grid' | 'marked', number>>) => {
     const d = new DataView(new ArrayBuffer(64))
     const thr = p.thr ?? 0
     ;[f32(thr), f32(2 * thr), f32(4 * thr), f32(OFF), 0].forEach((v, i) => d.setFloat32(4 * i, v, true))
-    ;[p.y0 ?? 0, p.rows ?? H, p.slot ?? 0, p.back ?? 0, p.front ?? 0, p.side ?? 0, p.at ?? 0, p.move ?? 0, p.grid ?? 0].forEach((v, i) => d.setUint32(20 + 4 * i, v, true))
+    ;[p.y0 ?? 0, p.rows ?? H, p.slot ?? 0, p.back ?? 0, p.front ?? 0, p.side ?? 0, p.at ?? 0, p.move ?? 0, p.grid ?? 0, p.marked ?? 0].forEach((v, i) => d.setUint32(20 + 4 * i, v, true))
     const b = uniform(device, new Uint8Array(d.buffer))
     made.push(b)
     return b
@@ -161,7 +185,7 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: { tab?: boolean,
    * wall from its submit to its work done), its height from its kind's slowest measured ms a row (wire2: on every card,
    * never by the power asked for), in submits as src/gate/submits.ts plans them; then `reads` copied and read back
    * once: in the last submit where the card packs, else in a submit of their own. */
-  const execute = async (units: Unit[], made: GPUBuffer[], reads: [GPUBuffer, number][]) => {
+  const runUnits = async (units: Unit[], reads: [GPUBuffer, number][]) => {
     // each kind's slowest whole unit on the card's clock, which the packs are estimated by (never told without timestamps)
     const whole = wholeOf(packer.units)
     // a band alone, as 4daadee: its submit, its work done, then its two stamps mapped
@@ -254,10 +278,7 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: { tab?: boolean,
       else await lone(s.bands[0]!)
     }
     stats.reads++
-    if (rode) {
-      for (const b of made) b.destroy()
-      return rode
-    }
+    if (rode) return rode
     await paced()
     const enc = device.createCommandEncoder()
     const total = reads.reduce((s, [, n]) => s + n, 0)
@@ -273,8 +294,15 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: { tab?: boolean,
     const data = staging.getMappedRange().slice(0, total)
     staging.unmap()
     staging.destroy()
-    for (const b of made) b.destroy()
     return data
+  }
+
+  const execute = async (units: Unit[], made: GPUBuffer[], reads: [GPUBuffer, number][]) => {
+    try {
+      return await runUnits(units, reads)
+    } finally {
+      for (const b of made) b.destroy()
+    }
   }
 
   const band = (rows: number) => Math.ceil(rows / 16)
@@ -307,6 +335,7 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: { tab?: boolean,
   /** layers.noise of the shot: frame `pair` n and n + 1 (`frame(q)` their buffers) under `steps[k]` (M(n + 1) M(n)^-1
    * of the track of most support) */
   const noise = async (frame: (q: number) => GPUBuffer, pairs: number[], steps: Matrix[]) => {
+    if (!pairs.length || pairs.length > 16 || steps.length !== pairs.length) throw NO_NOISE
     const t0 = performance.now()
     const made: GPUBuffer[] = []
     const plan = storage(device, planOf(steps))
@@ -319,7 +348,7 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: { tab?: boolean,
       units.push({ kind: 'noiseDiff', rows: H, encode: (p, y0, r) => run(p, 'noiseDiff', [params(made, { y0, rows: r, move: o }), tableBuf, frame(n), undefined, plan, undefined, warped, diff], W / 16, band(r)) })
       units.push({
         kind: 'scan', rows: 1, encode: (p) => {
-          const u = params(made, { slot: k, at: k * LIST })
+          const u = params(made, { slot: k, at: k * LIST, marked: selection ? 1 : 0 })
           run(p, 'rowCounts', [undefined, undefined, undefined, undefined, undefined, undefined, undefined, diff, undefined, undefined, undefined, undefined, undefined, rows], Math.ceil((H * 16) / 64))
           run(p, 'rowScan', [undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, rows], Math.ceil(H / 64))
           run(p, 'scanRows', [u, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, rows], 1)
@@ -327,14 +356,40 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: { tab?: boolean,
         },
       })
     })
-    const data = await execute(units, made, [[rows, (2 * H * 16 + 2 * H + 16) * 4], [list, pairs.length * LIST * 4]])
-    const head = new Uint32Array(data, 0, 2 * H * 16 + 2 * H + 16)
-    const values = new Float32Array(data, (2 * H * 16 + 2 * H + 16) * 4)
-    const lows = pairs.map((_, k) => {
-      const inside = head[2 * H * 16 + 2 * H + k]!
-      const count = Math.ceil(inside / 7)
-      return { inside, count, k: rankOf(count), low: kth(values.subarray(k * LIST, k * LIST + count), rankOf(count)) }
-    })
+    let lows
+    if (selection) {
+      const [ranks, histogram, choose] = selection
+      const state = storage(device, pairs.length * 16)
+      const hist = storage(device, pairs.length * 257 * 4)
+      const rounds = [24, 16, 8, 0].map((shift) => uniform(device, new Uint32Array([LIST, 0, shift, 2])))
+      made.push(state, hist, ...rounds)
+      units.push({ kind: 'noiseSelect', rows: 1, encode: (p) => {
+        p.setPipeline(ranks)
+        p.setBindGroup(0, bind(device, ranks, [...Array<undefined>(11), state, undefined, rows]))
+        p.dispatchWorkgroups(pairs.length)
+        for (const round of rounds) {
+          p.setPipeline(histogram)
+          p.setBindGroup(0, bind(device, histogram, [list, round, hist, state]))
+          p.dispatchWorkgroups(64, pairs.length)
+          p.setPipeline(choose)
+          p.setBindGroup(0, bind(device, choose, [undefined, round, hist, state]))
+          p.dispatchWorkgroups(pairs.length)
+        }
+      } })
+      lows = selected(await execute(units, made, [[state, pairs.length * 16]]), pairs.length)
+    } else {
+      const data = await execute(units, made, [[rows, rows.size], [list, list.size]])
+      const head = new Uint32Array(data, 0, rows.size / 4)
+      const values = new Float32Array(data, rows.size)
+      lows = pairs.map((_, i) => {
+        const inside = head[2 * H * 16 + 2 * H + i]!
+        if (!inside || inside > W * H) throw NO_NOISE
+        const count = Math.ceil(inside / 7), k = rankOf(count)
+        const low = kth(values.subarray(i * LIST, i * LIST + count), k)
+        if (!Number.isFinite(low) || low < 0) throw NO_NOISE
+        return { inside, count, k, low }
+      })
+    }
     stats.wall += performance.now() - t0
     return { tau: noiseOf(lows.map((l) => l.low)), lows }
   }

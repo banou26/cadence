@@ -8,6 +8,7 @@ import { recorder } from '../render/recorder.ts'
 
 const mock = vi.hoisted(() => ({
   estimate: vi.fn(), order: vi.fn(), convert: vi.fn(), stats: { submits: 0, paced: 0, longestGpu: 0 },
+  noNoise: new Error('Incomplete RGB noise measurement.'),
 }))
 vi.mock('../../src/link/card.ts', () => ({ cardOn: async () => ({ stats: mock.stats, destroy() {} }) }))
 vi.mock('../../src/link/chains.ts', async (load) => ({
@@ -18,9 +19,9 @@ vi.mock('../../src/link/tracks.ts', () => ({
   tracksOn: async () => ({ stats: { opsMs: {} }, align: { stats: mock.stats }, destroy() {} }),
 }))
 vi.mock('../../src/source/i420.ts', () => ({ i420On: async () => ({ convert: mock.convert, destroy() {} }) }))
-vi.mock('../../src/gate/evidence.ts', () => ({ orderOn: mock.order }))
+vi.mock('../../src/gate/evidence.ts', () => ({ orderOn: mock.order, NO_NOISE: mock.noNoise }))
 
-const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 'defer' | 'still' = 'pass', extra = 0) => {
+const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 'defer' | 'still' | 'incomplete' = 'pass', extra = 0) => {
   const count = 40, base = 101
   const r = recorder()
   Object.assign(r.device, { limits: { maxBufferSize: 1 << 26 } })
@@ -70,6 +71,7 @@ const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 
     stats: mock.stats, destroy() {},
     noise: async (frame: (n: number) => GPUBuffer, pairs: number[]) => {
       check(frame, pairs, [0, 1])
+      if (end === 'incomplete') throw mock.noNoise
       return { tau: 0.02 }
     },
     fronts: async (frame: (n: number) => GPUBuffer, picks: number[]) => {
@@ -92,7 +94,7 @@ const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 
   }
   try {
     const result = await shadow.judge(base, base + count - 1, -base, scouted, undefined, { f16: kept, f32: kept })
-    if (end !== 'still' && !extra) expect(result.stage).toBe(['refuse', 'defer'].includes(end) ? 'layers' : 'moved')
+    if (end !== 'still' && end !== 'incomplete' && !extra) expect(result.stage).toBe(['refuse', 'defer'].includes(end) ? 'layers' : 'moved')
     return { groups, uploads: [...uploads.values()], stored, result }
   } finally {
     expect(active()).toEqual([])
@@ -100,6 +102,13 @@ const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 
     for (const b of r.made) expect(r.calls.filter((c) => c === `destroy #${b.id}`)).toHaveLength(1)
   }
 }
+
+it('declines only the current shot when noise evidence is incomplete', async () => {
+  const { result, groups } = await run(2, 0, 'incomplete')
+  expect(result).toMatchObject({ stage: 'unreadable', reason: mock.noNoise.message })
+  expect(result.gate).toBeUndefined()
+  expect(groups).toHaveLength(1)
+})
 
 it.for([0, 4])('borrows only verified scan slots with a mutable decoder prefix of %i', async (prefix) => {
   const { uploads, stored } = await run(2, prefix)

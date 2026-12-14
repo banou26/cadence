@@ -34,7 +34,7 @@ struct U {
 @group(0) @binding(9) var<storage, read> grid: array<f32>;           // per slot the finished grids of both neighbours
 @group(0) @binding(10) var<storage, read_write> masks: array<u32>;   // per neighbour a pixel's bits
 @group(0) @binding(11) var<storage, read_write> counts: array<atomic<u32>>;
-@group(0) @binding(12) var<storage, read_write> list: array<f32>;    // tau: every 7th difference inside, per slot
+@group(0) @binding(12) var<storage, read_write> list: array<u32>;    // tau: every 7th difference inside, per slot
 @group(0) @binding(13) var<storage, read_write> rows: array<u32>;    // tau: a row's segments' counts, starts; totals
 
 fn cxi(x: i32) -> u32 { return u32(clamp(x, 0, i32(W) - 1)); }
@@ -262,32 +262,42 @@ fn rowCounts(@builtin(global_invocation_id) g: vec3u) {
   let x0 = (g.x % SEGS) * width;
   var c = 0u;
   for (var x = x0; x < min(x0 + width, W); x++) { c += select(0u, 1u, diff[y * W + x].w > 0.5); }
-  rows[g.x] = c;
+  // A missing segment or row must be distinguishable from one completely outside.
+  rows[g.x] = c + 1u;
 }
 @compute @workgroup_size(64)
 fn rowScan(@builtin(global_invocation_id) g: vec3u) {
   if (g.x >= H) { return; }
   let n = H * SEGS;
   var total = 0u;
+  var complete = true;
   for (var k = 0u; k < SEGS; k++) {
-    rows[n + g.x * SEGS + k] = total;
-    total += rows[g.x * SEGS + k];
+    let i = g.x * SEGS + k;
+    let c = rows[i];
+    rows[i] = 0u;
+    rows[n + i] = total;
+    complete = complete && c > 0u;
+    total += max(c, 1u) - 1u;
   }
-  rows[2u * n + g.x] = total;
+  rows[2u * n + g.x] = select(0u, total + 1u, complete);
 }
 @compute @workgroup_size(1)
 fn scanRows() {
   let n = H * SEGS;
   var total = 0u;
+  var complete = true;
   for (var y = 0u; y < H; y++) {
+    let c = rows[2u * n + y];
+    rows[2u * n + y] = 0u;
     rows[2u * n + H + y] = total;
-    total += rows[2u * n + y];
+    complete = complete && c > 0u;
+    total += max(c, 1u) - 1u;
   }
-  rows[2u * n + 2u * H + u.slot] = total;
+  rows[2u * n + 2u * H + u.slot] = select(0u, total, complete);
 }
 @compute @workgroup_size(64)
 fn listRows(@builtin(global_invocation_id) g: vec3u) {
-  if (g.x >= H * SEGS) { return; }
+  if (g.x >= H * SEGS || rows[2u * H * (SEGS + 1u) + u.slot] == 0u) { return; }
   let y = g.x / SEGS;
   let width = (W + SEGS - 1u) / SEGS;
   let x0 = (g.x % SEGS) * width;
@@ -296,10 +306,25 @@ fn listRows(@builtin(global_invocation_id) g: vec3u) {
   for (var x = x0; x < min(x0 + width, W); x++) {
     let v = diff[y * W + x];
     if (v.w > 0.5) {
-      if (rank % 7u == 0u) { list[u.at + rank / 7u] = v.x; }
+      // The checked selector reserves zero for a sample never written. The host comparison reads raw bits.
+      if (rank % 7u == 0u) { list[u.at + rank / 7u] = bitcast<u32>(v.x) + u.p0; }
       rank++;
     }
   }
+}
+
+// Initialise select.wgsl's checked lists. The rank is zero-based and each count fits in 19 bits.
+@compute @workgroup_size(1)
+fn noiseRanks(@builtin(workgroup_id) g: vec3u) {
+  let at = 2u * H * (SEGS + 1u) + g.x;
+  let inside = rows[at];
+  rows[at] = 0u;
+  let count = (inside + 6u) / 7u;
+  let first = 4u * g.x;
+  atomicStore(&counts[first], 0u);
+  atomicStore(&counts[first + 1u], 3u * count / 10u);
+  atomicStore(&counts[first + 2u], count);
+  atomicStore(&counts[first + 3u], inside);
 }
 
 // ---- layers._pair's lighting: frame n less the neighbour read nearer (ahead where the front's residual is the

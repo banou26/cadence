@@ -3,7 +3,8 @@ import type { Matrix } from '../../src/record/track.ts'
 import { readFileSync } from 'node:fs'
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
-import { orderOn } from '../../src/gate/evidence.ts'
+import { NO_NOISE, orderOn } from '../../src/gate/evidence.ts'
+import { rankOf } from '../../src/gate/order.ts'
 import type { Packer } from '../../src/gate/submits.ts'
 
 import { AIM, packerFor } from '../../src/gate/submits.ts'
@@ -28,12 +29,102 @@ const STATS = ['reads', 'submits', 'paced', 'waitMs', 'readBytes', 'timed', 'lon
 
 afterEach(() => { vi.restoreAllMocks() })
 
+describe('the exact RGB noise selection', () => {
+  it('the integer shader rank agrees at every possible sample count', () => {
+    for (let n = 1; n <= Math.ceil(1920 * 1080 / 7); n++) {
+      if (Math.floor(3 * n / 10) + 1 !== rankOf(n)) throw new Error(`rank differs at ${n}`)
+    }
+  })
+
+  const pixels = [1, 7, 8, 63, 64, 70, 71, 1920 * 1080]
+  const complete = 4 << 24
+  const runNoise = async (change?: (words: Uint32Array) => void, timestamps = false) => {
+    const r = recorder({ timestamps, rate: () => 1 })
+    const create = r.device.createBuffer
+    r.device.createBuffer = (d) => {
+      const b = create(d)
+      if (d.size === pixels.length * 16 && (d.usage & GPUBufferUsage.STORAGE)) {
+        const words = new Uint32Array((b as unknown as GPUBuffer).getMappedRange())
+        pixels.forEach((inside, i) => words.set([0x3bc00000, 0, 1, complete + inside], i * 4))
+        change?.(words)
+      }
+      return b
+    }
+    const frame = r.g.device.createBuffer({ size: 16, usage: GPUBufferUsage.STORAGE })
+    const card = await orderOn(r.g, table, { pace: () => undefined })
+    try {
+      const result = await card.noise(() => frame, pixels.map((_, i) => i), pixels.map(() => t(0, 0)))
+      return { ...result, stats: card.stats, calls: r.calls }
+    } finally {
+      card.destroy()
+      frame.destroy()
+    }
+  }
+
+  it.for([false, true])('reads one checked 16-byte result per pair with timestamps %s', async (timestamps) => {
+    const { lows, tau, stats, calls } = await runNoise(undefined, timestamps)
+    expect(lows).toEqual(pixels.map((inside) => {
+      const count = Math.ceil(inside / 7)
+      return { inside, count, k: rankOf(count), low: 0.005859375 }
+    }))
+    expect(tau).toBe(3.6 * 0.005859375)
+    expect(stats.reads).toBe(1)
+    expect(stats.paced).toBe(stats.submits)
+    expect(stats.readBytes).toBe(128 + (timestamps ? 16 * stats.bands : 0))
+    expect(calls.filter((line) => line.trim() === 'dispatchWorkgroups 64 8')).toHaveLength(4)
+    expect(calls.filter((line) => line.trim() === 'dispatchWorkgroups 8')).toHaveLength(5)
+  })
+
+  it.for([
+    ['empty', 3, complete], ['oversized', 3, complete + 1920 * 1080 + 1], ['unfinished', 3, (3 << 24) + 70],
+    ['missing bin', 2, 0], ['too many values', 2, 11], ['rank outside bin', 1, 1],
+    ['infinite', 0, 0x7f800000], ['NaN', 0, 0x7fc00000], ['negative', 0, 0xbf800000], ['sign bit', 0, 0x80000000],
+  ] as const)('rejects a single %s result', async ([, j, value]) => {
+    await expect(runNoise((w) => { w[5 * 4 + j] = value })).rejects.toBe(NO_NOISE)
+  })
+
+  it('allows an entire list of ties only when the residual rank is exact', async () => {
+    const ties = (rank: number) => runNoise((w) => w.set([0, rank, 10], 5 * 4))
+    expect((await ties(3)).lows[5]).toEqual({ inside: 70, count: 10, k: 4, low: 0 })
+    await expect(ties(2)).rejects.toBe(NO_NOISE)
+    await expect(ties(4)).rejects.toBe(NO_NOISE)
+  })
+
+  it('rejects inconsistent pair counts and releases all scratch buffers when interrupted', async () => {
+    const r = recorder()
+    const stop = new Error('stopped')
+    const card = await orderOn(r.g, table, { pace: () => { throw stop } })
+    const frame = r.g.device.createBuffer({ size: 16, usage: GPUBufferUsage.STORAGE })
+    try {
+      await expect(card.noise(() => frame, [], [])).rejects.toBe(NO_NOISE)
+      await expect(card.noise(() => frame, [0], [])).rejects.toBe(NO_NOISE)
+      const steps = Array.from({ length: 17 }, () => t(0, 0))
+      await expect(card.noise(() => frame, steps.map(() => 0), steps)).rejects.toBe(NO_NOISE)
+      await expect(card.noise(() => frame, [0], [t(0, 0)])).rejects.toBe(stop)
+    } finally {
+      card.destroy()
+      frame.destroy()
+    }
+    expect(r.made.filter((b) => !b.destroyed)).toEqual([])
+  })
+})
+
 /** Shots as the shadow runs them on one card (its `perRow` kept across them, and `packer`, a new one by default; false:
  * each shot its own, as the harness's golden cases run): tau's
  * eight pairs (one step a zoom), then the fronts of `tracks` other tracks of three sampled frames each (the second a
  * zoom). A line `# shot k` before each. */
 const run = async (card: { scale: number, timestamps: boolean, gap?: number, step?: number }, shots: number[], packer: Packer | false = packerFor()) => {
   const r = recorder({ rate: rateOf(card.scale), timestamps: card.timestamps, gap: card.gap, step: card.step })
+  const create = r.device.createBuffer
+  r.device.createBuffer = (d) => {
+    const b = create(d)
+    if (d.size === (2 * 1080 * 17 + 16) * 4 && (d.usage & GPUBufferUsage.STORAGE)) {
+      const rows = new Uint32Array((b as unknown as GPUBuffer).getMappedRange())
+      rows.fill(1, rows.length - 16)
+      expect(r.calls.pop()).toMatch(/^getMappedRange #/)
+    }
+    return b
+  }
   vi.spyOn(performance, 'now').mockImplementation(r.now)
   const frames = Array.from({ length: 40 }, () => r.device.createBuffer({ size: 16, usage: 128 }) as unknown as GPUBuffer)
   const frame = (q: number) => frames[q]!
@@ -42,7 +133,7 @@ const run = async (card: { scale: number, timestamps: boolean, gap?: number, ste
   const stats: Awaited<ReturnType<typeof orderOn>>['stats'][] = []
   for (const [k, others] of shots.entries()) {
     r.calls.push(`# shot ${k}`)
-    const o = await orderOn(r.g, table, { tab: true, pace, perRow, ...(packer && { packer }) })
+    const o = await orderOn(r.g, table, { tab: true, pace, perRow, hostNoise: true, ...(packer && { packer }) })
     const pairs = [1, 4, 7, 10, 13, 16, 19, 22]
     await o.noise(frame, pairs, pairs.map((n) => (n === 13 ? zoom(1.01) : t(0.25 + n / 100, -0.5))))
     for (let i = 0; i < others; i++) {

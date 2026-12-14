@@ -8,7 +8,7 @@ import { chains, rigidOf } from '../src/link/chains.ts'
 import { estimateOf } from '../src/link/solve.ts'
 import { tracksOn } from '../src/link/tracks.ts'
 import { matrixOf, moves } from '../src/record/track.ts'
-import { frameWords, orderOn } from '../src/gate/evidence.ts'
+import { frameWords, NO_NOISE, orderOn } from '../src/gate/evidence.ts'
 import { units16 } from '../src/source/host.ts'
 import { apartOf, GRID, leadOf, meanOf, noisePairs, orderOf, shareOf, speedOf, stepBetween, stepOf } from '../src/gate/order.ts'
 
@@ -205,8 +205,52 @@ export const colourStrips = async (power: Power) => {
   }
 }
 
+/** Compare both noise selectors with a sorted list for tiny, cropped and full-frame overlaps. */
+export const noiseRanks = async (power: Power) => {
+  const g = await gpu(power)
+  const table = units16()
+  const pixels = new Uint16Array(W * H * 4)
+  const zero = storage(g.device, pixels)
+  for (let i = 1; i < W * H; i++) pixels[i * 4] = 300 + (i * 7919) % 509
+  const source = storage(g.device, pixels)
+  const frame = (q: number) => q === 0 ? source : zero
+  const crops = [[1, 1], [7, 1], [8, 1], [9, 7], [8, 8], [10, 7], [71, 1], [W, H]] as const
+  const steps = crops.map(([w, h]) => [1, 0, W - w, 0, 1, H - h, 0, 0, 1])
+  const expected = crops.map(([w, h]) => {
+    const inside = w * h, count = Math.ceil(inside / 7), k = Math.trunc(0.3 * count) + 1
+    const sorted = Float32Array.from({ length: count }, (_, i) => {
+      const x = (7 * i) % w, y = Math.floor(7 * i / w)
+      return table[pixels[4 * (y * W + x)]!]!
+    }).sort()
+    return { inside, count, k, low: sorted[k - 1]! }
+  })
+  const measure = async (hostNoise: boolean) => {
+    const card = await orderOn(g, table, { hostNoise })
+    try {
+      const result = await card.noise(frame, steps.map(() => 0), steps)
+      const bytes = card.stats.readBytes - (g.timestamps ? 16 * card.stats.bands : 0)
+      let refused = false
+      try {
+        await card.noise(frame, [0], [[1, 0, W, 0, 1, 0, 0, 0, 1]])
+      } catch (error) {
+        if (error !== NO_NOISE) throw error
+        refused = true
+      }
+      return { ...result, bytes, refused }
+    } finally {
+      card.destroy()
+    }
+  }
+  try {
+    return { expected, host: await measure(true), device: await measure(false), uncaptured: [...g.uncaptured] }
+  } finally {
+    source.destroy()
+    zero.destroy()
+  }
+}
+
 declare global { interface Window { order: Record<string, (...a: never[]) => unknown> } }
-window.order = { orderCase, colourStrips }
+window.order = { orderCase, colourStrips, noiseRanks }
 const info = document.createElement('pre')
 info.textContent = 'order: window.order.orderCase(power, name)'
 document.body.append(info)

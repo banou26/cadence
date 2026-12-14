@@ -4,18 +4,17 @@ This local React example takes a video file and starts playback normally. Cadenc
 going to the player. You can switch between the original and checked video during playback. No analysis file,
 server-side video processing or lookup by filename is involved.
 
-## Run the trial
+## Run the player
 
-The trial kit includes a built player. In the example directory, run `node start.mjs` with Node.js 22.12
-or newer. No package installation is needed. Open the address it prints and press Ctrl+C to stop the
-local server. It serves only the built player. Your video stays in the browser.
-
-To edit the example, run these commands with the two package archives in `packages/`. The kit includes them.
+From this directory, install the published Cadence and media-player packages and start Vite.
 
 ```sh
 npm install --ignore-scripts
 npm run dev
 ```
+
+If you already have a built trial kit, run `node start.mjs` in its directory instead.
+The local server serves only the built player. Press Ctrl+C to stop it.
 
 Open the loopback address Vite prints, choose a file and press Play. Try a 1920 by 1080, 23.976 or 24 fps
 H.264 MKV with a slow camera pan. The video stays on this computer. The browser needs WebGPU, and the player
@@ -64,40 +63,26 @@ set **Independent motion** to 3 before the shot is scanned.
 If it was already excluded, seek outside the buffered range and return a few seconds before its opening
 cut to trigger fresh analysis. Changing the limit alone cannot restore skipped checks.
 
-## Build the example from the checkouts
+## Try a local build
 
-The example uses a private test build of the player with the optional `videoLayer` prop. Its version is
-`0.10.73-cadence.0`. For this exact build, use the companion changes on the 0.10.73 source.
-For a player that already calls `startPlayback`, releases 0.10.73 through 0.10.75 expose the
-`onOutput` callback in `@banou/media-player/engine`. See **Use the existing player engine** in the
-Cadence package README or in the kit's `INTEGRATION.md`. In a remote setup use this callback in
-the frame running the local engine. The controller can stay on its own player version.
-
-With the two source repositories side by side, install the build dependencies using `npm ci --ignore-scripts`
-in Cadence's `web/` and in the player checkout. Then run the following from `examples/media-player/`.
+Use Node.js 26 for local development. After installing the build tools in Cadence's
+`web/` directory with `npm ci --ignore-scripts`, run these commands in this directory.
 
 ```sh
 npm run pack:local
-npm install --ignore-scripts
 npm run build
 node start.mjs
 ```
 
-If the checkouts are elsewhere, pass the companion path with `npm run pack:local -- /path/to/media-player`.
-The script builds the player in a temporary directory and writes two private archives into `packages/`.
-It leaves the player checkout's package version and build directory unchanged. To enable the optional
-decoder, place `cadence-video.wasm` alongside the archives before the example build.
+The first command builds the checked-out Cadence library and installs its archive in
+the example without changing the pinned dependencies. To test a local media-player
+build too, first run `npm run build-lib` in that checkout, then pass its directory
+with `npm run pack:local -- /path/to/media-player`. The script verifies the installed
+entry points and workers against the files it packed. It leaves the archives in
+`packages/`. A fresh install from the manifest uses the published versions.
 
-You can also supply these files directly before installing.
-
-| File | How to obtain it |
-| --- | --- |
-| `banou-cadence-0.1.0-alpha.7.tgz` | Run `npm run pack:lib` in Cadence's `web/` directory. |
-| `banou-media-player-0.10.73-cadence.0.tgz` | Use the companion player build from the trial kit. |
-| `cadence-video.wasm` | Optional. Build with `web/decoder/build.sh` or use the kit's module. |
-
-When replacing a local archive at the same version, reinstall from a clean example directory so a previous
-lockfile or installation cannot supply an older build. The example copies the player’s local libav worker
-and both of its WebAssembly builds into `public/` before starting Vite. The Cadence decoder runs only when
-needed. It provides the original planes for HEVC and for browsers that otherwise supply H.264 as RGB.
-Its presence does not add codec support to the player.
+The example copies the local libav worker and both WebAssembly builds into `public/`.
+The player package also provides Cadence's optional decoder. To test another build,
+place `cadence-video.wasm` in `packages/` before starting Vite. It supplies original
+planes for HEVC and for browsers that return H.264 as RGB. The video element must
+still support the original file.

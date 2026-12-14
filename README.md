@@ -9,7 +9,7 @@ How it works is in [DESIGN.md](./DESIGN.md).
 
 ## In a web player
 
-The [private npm alpha](./web/library/README.md) analyses buffered video as it plays. It uses the fragmented
+The [npm alpha](./web/library/README.md) analyses buffered video as it plays. It uses the fragmented
 MP4 already produced by `@banou/media-player`. No prior pass or sidecar file is needed. The
 [React example](./examples/media-player/README.md) includes a live shot timeline and a comparison with
 the original. See [the browser project](./web/README.md) for build instructions and the reference player.

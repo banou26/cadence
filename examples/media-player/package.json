@@ -10,11 +10,11 @@
     "preview": "vite preview --host 127.0.0.1"
   },
   "dependencies": {
-    "@banou/cadence": "file:packages/banou-cadence-0.1.0-alpha.7.tgz",
-    "@banou/media-player": "file:packages/banou-media-player-0.10.73-cadence.0.tgz",
+    "@banou/cadence": "0.1.0-alpha.7",
+    "@banou/media-player": "0.10.77",
     "@emotion/react": "11.14.0",
     "jassub": "2.5.37",
-    "libav-wasm": "0.8.19",
+    "libav-wasm": "0.8.20",
     "react": "19.0.0",
     "react-dom": "19.0.0"
   },

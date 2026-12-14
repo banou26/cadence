@@ -5,6 +5,7 @@ import jassubLegacyWasmUrl from 'jassub/dist/wasm/jassub-worker.wasm?no-inline&u
 import jassubLegacyWasmWorkerUrl from 'jassub/dist/wasm/jassub-worker.js?no-inline&url'
 import defaultFontUrl from 'jassub/dist/default.woff2?no-inline&url'
 import cjkFontUrl from '@banou/media-player/noto-sans-jp.otf?no-inline&url'
+import bundledDecoderUrl from '@banou/media-player/cadence-video.wasm?no-inline&url'
 import normalizerWorkletUrl from '@banou/media-player/volume-normalizer-worklet.js?no-inline&url'
 
 export const playerAssets = {
@@ -15,4 +16,4 @@ export const playerAssets = {
 }
 
 const optional = import.meta.glob<string>('./packages/cadence-video.wasm', { eager: true, query: '?no-inline&url', import: 'default' })
-export const decoderUrl = optional['./packages/cadence-video.wasm']
+export const decoderUrl = optional['./packages/cadence-video.wasm'] ?? bundledDecoderUrl

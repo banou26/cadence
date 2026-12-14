@@ -408,7 +408,7 @@ export const learn = (costs: Costs, key: string, rows: number, ms: number) => {
 
 const run = (job: Weighted, pass: GPUComputePassEncoder) => (typeof job === 'function' ? job : job[0])(pass)
 
-const ENTRIES = ['gateMasks', 'gateFollows', 'gateHeldRows', 'gateHeldColumns', 'gateStuck', 'gateRows', 'gateWindows', 'gateBlockDepth'] as const
+const ENTRIES = ['gateMasks', 'gateFollows', 'gateFollowsShift', 'gateHeldRows', 'gateHeldColumns', 'gateStuck', 'gateRows', 'gateWindows', 'gateBlockDepth'] as const
 type Pipes = { layout: GPUBindGroupLayout, pipes: Record<typeof ENTRIES[number], GPUComputePipeline>, detailLayout: GPUBindGroupLayout, detail: GPUComputePipeline }
 const made = new WeakMap<GPUDevice, Map<string, Promise<Pipes>>>()
 
@@ -754,7 +754,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
       dirty = true
     }
     const fresh = new Set(units.filter((u) => u.kind === 'prepare').map((u) => u.output))
-    type Made = { bind: GPUBindGroup, detailBind?: GPUBindGroup, current: () => void, a: number, b: number, before: number, after: number, interior: boolean, carry: number }
+    type Made = { bind: GPUBindGroup, detailBind?: GPUBindGroup, current: () => void, a: number, b: number, before: number, after: number, interior: boolean, shareColumns: boolean, carry: number }
     const madeOf: Made[] = []
     const written = new Set<number>()
     let at: At = { unit: 0, y0: 0 }
@@ -952,9 +952,12 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
           // that reads them: writeBuffer lands first)
           const oa = outputAt(u.output, T)
           device.queue.writeBuffer(buffer, oa * 4, outputWords(shot, moving, o.plan, oa))
+          let shareColumns = false
           if (fresh.has(u.output)) {
             const fa = frameAt(u.output, T)
-            device.queue.writeBuffer(buffer, fa * 4, frameWords(shot, moving, n, fa))
+            const steps = frameWords(shot, moving, n, fa)
+            device.queue.writeBuffer(buffer, fa * 4, steps.words)
+            shareColumns = steps.shareColumns
           }
           let carry = NONE
           if (reading[u.output] !== NONE) {
@@ -990,6 +993,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
             before: fresh.has(u.output) ? near(n - 1) : NONE,
             after: fresh.has(u.output) ? near(n + 1) : NONE,
             interior: n > 0 && n < shot.count - 1,
+            shareColumns,
             carry,
           }
         } else {
@@ -999,7 +1003,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
           const k = entry()
           words.set([p.y0, p.rows, u.output * RESULT_WORDS, m.a, m.b, T, records, m.before, m.after, m.interior ? 1 : 0, reading[u.output]!, m.carry], k * ENTRY / 4)
           const name = 'gate' + u.kind[0]!.toUpperCase() + u.kind.slice(1) as keyof Pipes['pipes']
-          pass.setPipeline(pipes[name])
+          pass.setPipeline(m.shareColumns && u.kind === 'follows' ? pipes.gateFollowsShift : pipes[name])
           pass.setBindGroup(0, m.bind, [k * ENTRY])
           pass.dispatchWorkgroups(Math.ceil(W / 16), Math.ceil(p.rows / 16))
           if (u.kind === 'windows' && p.y0 + p.rows === H) {

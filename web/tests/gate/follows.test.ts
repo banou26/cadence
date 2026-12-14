@@ -110,6 +110,16 @@ describe('the records the card reads (gate.wgsl `follow`)', () => {
   const shot = { tracks: [lead, track('identity', [T(0, 0), T(0, 0), T(0, 0), T(0, 0)]), other], count: 4 }
   const moving = movingOf(shot.tracks)
 
+  it('keeps separate samples for multiple tracks and changes of scale', () => {
+    const diagonal = track('translation', [T(0, 0), T(3.5, -0.25), T(7, -0.5)])
+    const second = track('translation', [T(0, 0), T(-1.5, 1.5), T(-3, 3)])
+    const zoom = track('similarity', [T(0, 0), S(1.01, 3.5, -0.25), S(1.02, 7, -0.5)])
+    const shared = (...tracks: Track[]) => frameWords({ tracks, count: 3 }, movingOf(tracks), 1, 0).shareColumns
+    expect(shared(diagonal)).toBe(true)
+    expect(shared(diagonal, second)).toBe(false)
+    expect(shared(zoom)).toBe(false)
+  })
+
   it('the layout: the follows word, the holds plane and its tag, the identity\'s positions, the frames\' records, the outputs\', their CARRY integers', () => {
     expect(moving).toEqual([0, 2])
     expect([HOLDS, TAG - HOLDS, IDENT - TAG]).toEqual([W * H, W * H / 32, 64])
@@ -122,7 +132,8 @@ describe('the records the card reads (gate.wgsl `follow`)', () => {
 
   it('a frame\'s steps: n - 1 then n + 1, each moving track, positions where separable; none past the shot', () => {
     const at = frameAt(3, 2)
-    const u = frameWords(shot, moving, 0, at)
+    const { words: u, shareColumns } = frameWords(shot, moving, 0, at)
+    expect(shareColumns).toBe(false)
     const f = new Float32Array(u.buffer)
     // n - 1 = -1 is past the shot: its records are left empty
     expect(u.subarray(0, 2 * FRAME_RECORD).every((v) => v === 0)).toBe(true)

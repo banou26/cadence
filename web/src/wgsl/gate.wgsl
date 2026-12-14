@@ -191,12 +191,54 @@ fn residualOf(layer: u32, separable: bool, pos: u32, m: Move, x: i32, y: i32, a:
 fn frameRecord() -> u32 { return RECORD + 2u * (W + H); }
 fn outputRecord() -> u32 { return RECORD + W + H; }
 
+// Each adjacent output reuses seven of the previous pixel's vertical Lanczos sums.
+// One 16 by 16 group needs 23 columns in each row for each neighbour. Use the same
+// clamping, per-tap rounding and addition order as movedAt.
+var<workgroup> sharedCols: array<vec3f, 736>;
+
+fn prepareShiftColumns(layer: u32, m: Move, w: vec3u, side: u32, l: u32) {
+  let z = plan.zero;
+  for (var k = l; k < 368u; k += 256u) {
+    let x = i32(w.x * 16u + k % 23u) + m.baseX - 3;
+    let y = i32(gate.y0 + w.y * 16u + k / 23u) + m.baseY - 3;
+    var col = prod3(texel(layer, x, y), m.wy[0], z);
+    for (var j = 1; j < 8; j++) {
+      col = col + prod3(texel(layer, x, y + j), m.wy[j], z);
+    }
+    sharedCols[side * 368u + k] = col;
+  }
+}
+
+fn acrossCols(m: Move, side: u32, l: u32) -> vec3f {
+  let z = plan.zero;
+  let k = side * 368u + (l / 16u) * 23u + l % 16u;
+  var acc = prod3(sharedCols[k], m.wx[0], z);
+  for (var j = 1u; j < 8u; j++) {
+    acc = acc + prod3(sharedCols[k + j], m.wx[j], z);
+  }
+  return acc;
+}
+
+@compute @workgroup_size(16, 16)
+fn gateFollows(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_index) l: u32, @builtin(workgroup_id) w: vec3u) {
+  followsCore(g, l, w, false, vec3f(0.0), vec3f(0.0));
+}
+
+@compute @workgroup_size(16, 16)
+fn gateFollowsShift(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_index) l: u32, @builtin(workgroup_id) w: vec3u) {
+  let prev = moveAt(gate.records + 4u);
+  let next = moveAt(gate.records + frameRecord() + 4u);
+  prepareShiftColumns(gate.before, prev, w, 0u, l);
+  prepareShiftColumns(gate.after, next, w, 1u, l);
+  workgroupBarrier();
+  followsCore(g, l, w, true, acrossCols(prev, 0u, l), acrossCols(next, 1u, l));
+}
+
 // Frame n's follows word of rows [y0, y0 + rows), before the dilation: per neighbour m (n - 1, n + 1 within the shot),
 // `here` and `inside` under the identity, then per moving track its step's `there`, `valid` and `tells` (frame m moved
 // by the step against itself, over 2 tau), `sure`; strict and may hold where every neighbour says so, one, deny and held
 // where any does (ev:330-345). The lone bit is one and not deny; ALONE's dilation of held takes it off after.
-@compute @workgroup_size(16, 16)
-fn gateFollows(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_index) l: u32, @builtin(workgroup_id) w: vec3u) {
+fn followsCore(g: vec3u, l: u32, w: vec3u, shifted: bool, prev: vec3f, next: vec3f) {
   let y = gate.y0 + g.y;
   if (g.x < W && g.y < gate.rows) {
     let x = i32(g.x);
@@ -220,7 +262,13 @@ fn gateFollows(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocatio
         let o = gate.records + (j * gate.moving + s) * frameRecord();
         let m = moveAt(o + 4u);
         let r = residualOf(layer, follow[o + 1u] == 1u, follow[o + 2u], m, x, yi, a);
-        let tells = r.valid && most3(abs(movedAt(layer, m, x, yi) - b0)) > 2.0 * tau;
+        var tells = false;
+        if (r.valid) {
+          var movedPixel: vec3f;
+          if (shifted) { movedPixel = select(next, prev, j == 0u); }
+          else { movedPixel = movedAt(layer, m, x, yi); }
+          tells = most3(abs(movedPixel - b0)) > 2.0 * tau;
+        }
         let sure = inside && here > tau && r.off <= tau && tells;
         let bit = 1u << s;
         if (!sure) { strict &= ~bit; }

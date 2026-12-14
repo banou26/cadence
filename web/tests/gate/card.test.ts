@@ -14,7 +14,8 @@ import { AIM, CAP, FIRST } from '../../src/gate/submits.ts'
 import { H, W } from '../../src/host.ts'
 import { PACK_UNIT } from '../../src/link/measure.ts'
 import { STEP } from '../../src/pace.ts'
-import { matrixOf } from '../../src/record/track.ts'
+import { curveOf, matrixOf } from '../../src/record/track.ts'
+import { planOf } from '../../src/render/host.ts'
 import { engine } from '../../src/render/index.ts'
 import { still, translation, zoom } from '../render/plans.ts'
 import { recorder } from '../render/recorder.ts'
@@ -1084,6 +1085,35 @@ const card = async (slots = 32, band?: number, costs?: Costs, drags = false, sea
 }
 
 describe('the card on a made-up device', () => {
+  it('shares vertical sums only for one two-axis fractional translation to both neighbours', async () => {
+    const { c, words, calls } = await card(32, 13, measured())
+    const names = new Map([...ids(calls)].map(([name, id]) => [`  setPipeline #${id}`, name]))
+    const check = async (dx: number, dy: number, n = 5, stop = false) => {
+      const track = SHOT.tracks[0]!
+      const matrices = track.matrices!.map((v, i) => {
+        const frame = Math.floor(i / 9)
+        const j = stop && frame > n ? n : frame
+        return i % 9 === 2 ? dx * j : i % 9 === 5 ? dy * j : v
+      })
+      const lead = { ...track, matrices }
+      const shot = { ...SHOT, tracks: [lead] }
+      const plan = planOf({ ...shot, lead: 0, tau: 0.01, curves: [curveOf(lead)] }, n)
+      c.forget()
+      fill(words, [true])
+      const at = calls.length
+      await c.batch([{ plan, shot, tau: 0.01 }])
+      const passes = calls.slice(at).map((line) => names.get(line)).filter((name) => name?.startsWith('gateFollows'))
+      expect(passes.length).toBeGreaterThan(1)
+      return [...new Set(passes)]
+    }
+    expect(await check(2.125, -1.25)).toEqual(['gateFollowsShift'])
+    expect(await check(2.125, -1.25, 0)).toEqual(['gateFollows'])
+    expect(await check(2.125, -1.25, 11)).toEqual(['gateFollows'])
+    expect(await check(2.125, -1.25, 5, true)).toEqual(['gateFollows'])
+    expect(await check(2.125, -1)).toEqual(['gateFollows'])
+    expect(await check(2, -1.25)).toEqual(['gateFollows'])
+  })
+
   it('plans only the first output when the card cannot pack a second one', async () => {
     const { c, e, words } = await card(32, undefined, slow())
     const first = job(translation(5)), next = job(translation(6))

@@ -1026,6 +1026,14 @@ pixel selection and byte packing as the buffer renderer before applying the host
 A pure translation can omit an identity axis. A prepared drawing with
 no motion and no border needs only the render pass. Await completion before transferring the image.
 
+When a single track translates by fractional amounts on both axes to both neighbours,
+adjacent pixels share seven of their eight vertical Lanczos sums in the motion check.
+A 16 by 16 workgroup prepares 23 columns per row for each neighbour. It clamps each tap
+and rounds the products and sums in the same order as the independent pixel calculation.
+All lanes finish the columns before checking which output rows are inside the band.
+At shot ends, on whole axes, with multiple tracks or with a general transform, use the
+independent calculation.
+
 While playing, the motion search must reach the full picture checks before the shot starts. Checks
 already under way can finish up to two seconds into the shot, provided at least half the source
 span and at least one second of video remain. Measure this span from the first to the last source

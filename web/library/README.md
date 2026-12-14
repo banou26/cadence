@@ -234,10 +234,10 @@ Invalid options throw before changing the current mode.
 in Original mode, after a new remuxer run and after shutdown.
 
 Within a pan, Cadence draws flagged pictures unchanged on the same canvas as the
-interpolated ones. This avoids flashing between surfaces and keeps the checked
-motion between holds. Leading and trailing holds use the video element.
-`heldOutputs` lists the original
-pictures for your current settings. The `shot` event and `stats().held` report Auto's flags.
+interpolated ones. This keeps the checked movement between holds without switching
+surfaces for every flagged picture. Leading and trailing holds use the video element.
+`heldOutputs` lists the original pictures for your current settings. The `shot`
+event and `stats().held` report Auto's flags.
 
 `cadence.decisions()` includes both selected and declined shots under the current settings. Each entry
 has `start`, `end`, `converted`, `reason` and, where measured, `independentPercent`. Match the video clock
@@ -251,7 +251,10 @@ pictures and pictures passed over while matching a late start, and `discarded` c
 such as a seek. The browser's compositor and display can
 still skip a refresh. Use `video.getVideoPlaybackQuality()` separately for the source video's dropped frames.
 After a gap in a pan the player waits for a continuous queue and a matching drawing
-before returning to Cadence.
+before returning to Cadence. If the browser reports conflicting video timestamps,
+the player can stay on the original through nearby holds until the timestamps
+agree consistently. An interpolated scene on the timeline can therefore include
+short intervals of original playback.
 
 Cadence can sample a 64 by 36 grid on up to eight video frames per run to match the host's colours.
 If the browser's 2D canvas misses a brightness change, the worker can measure a GPU copy at the

@@ -7038,3 +7038,69 @@ read about 15.5 MB per run, down from 173.7 MB. In WebKit the corresponding
 figures were 15.8 MB and 227.5 MB. These comparisons include skipping empty
 votes at `656d369`. All tracks and output readings agreed within each browser.
 Lower traffic did not guarantee a faster scan in every run.
+
+## Replaying the two pans on desktop and Mac, 15 December 2026
+
+Chrome 158 on Linux in a private Weston display ran the two Player builds
+over the same local 1080p AVC file. At 1215.132 s Auto in alpha.8 handed
+back to the video for 4.39 s. At `c27e415` it stayed on the canvas through
+the pan. All 418 positions arrived, 409 were displayed, including 84 of
+the 86 recovered in-betweens. At 1003.212 s Keep displayed 356 of 357
+positions without interruption on each build. All four runs reported
+zero dropped video frames. The desktop measured 2.9160% independent
+motion on the latter shot.
+
+For the 418-position shot, two runs per build in opposite orders on each
+adapter started from the same decoded planes, camera track and output
+times. These are wall times through the final picture check. They exclude
+decoding, tracking and display. Within each adapter, all output readings
+and all 124 flags matched exactly across the four runs.
+
+| Desktop GPU | alpha.8 | `c27e415` |
+| --- | ---: | ---: |
+| NVIDIA Blackwell | 2.083 s | 1.753 s |
+| AMD RDNA 2 | 128.844 s | 60.647 s |
+
+The integrated GPU still needs substantially more than the duration of
+this pan to check it. The desktop playback runs used the default adapter.
+
+A second complete Keep run on the Mac reached all 101 selected shots.
+At 971.819 s the reported media time stayed constant for over 100 ms
+while presentations advanced. The overlay left once and matched a whole
+drawing to resume. The video reported three drops in 34,046 frames.
+The earlier runs above and this one had different competing loads.
+
+At `a6ba547`, simulated alternating timestamp errors on the same Auto
+pan produced at most two transitions in one second across 192 clock
+and refresh combinations. The previous code could switch 15 times in
+one second. All 12,096 synchronized runs remained continuous. A separate
+336-case test varied cuts, missing slots, timestamp skew and playback
+rate. No drawing crossed a cut. Repeatedly removing pictures from the
+queue can still force repeated returns to the video.
+
+## Tracking costs, 15 December 2026
+
+The GPU now writes four search weight maps directly to the alignment
+buffer. For each qualifying search the worker previously uploaded
+8,424,000 bytes of weights and cell shares. The replacement needs
+16 bytes for the partition parameters and avoids two 8,294,400-byte
+copies within the GPU. Other search inputs are unchanged. Chromium and
+WebKit on Apple silicon and both desktop GPUs returned the same maps
+as a stable host sort, down to every cell. Rejected tracking attempts
+also release their uploaded grids for reuse. A synthetic 239-pair
+case with 956 rejected attempts used three working grids, down from 547.
+
+On the Mac, two runs in opposite orders for the 1003.212 s shot compared
+`44f58c5` with the frame reuse, common weight grid and texture vote changes
+through `b9c4335`. The measured track evaluation fell from 3.64 to 3.20 s
+in Chromium and from 2.86 to 2.31 s in WebKit. Tracks, picture checks and
+decisions were identical within each browser. Timings include the waits
+for GPU results. Across 26 reference cases, counting individual motion
+votes before batching gave 907 instead of 1,164.
+
+The separate change at `3421e57` counts stationary points without storing
+the 32 readings per cell. Across 60 checks per trial with five transforms,
+the median time in Chromium went from 231 to 193 ms with packed luma and
+171 to 164 ms with full luma. WebKit was mixed at 159 to 156 ms and
+144 to 151 ms respectively. All cell counts matched. An experimental
+bicubic sampler changed the computed matrices and was discarded.

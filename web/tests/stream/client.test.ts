@@ -213,6 +213,28 @@ describe('Cadence attached to a host player', () => {
     r.c.destroy()
   })
 
+  it.for(['next shot', 'last copy', 'same shot'])('respects the exact drawing at a coarse-clock boundary (%s)', (where) => {
+    const r = rig()
+    r.start()
+    r.picture(0.95, 0.97, { join: { shot: 16, pts: null, cut: 0.95 } })
+    r.tick(0.958, 958)
+    const last = r.picture(0.97, 1, { sourceOnly: where === 'last copy', join: { shot: 16, pts: null } })
+    const shot = where === 'same shot' ? 16 : 24
+    const notBefore = shot === 16 ? 0 : 1
+    const next = r.picture(1, 1.0125, { sourceOnly: true, notBefore, join: { shot, pts: null } })
+    r.picture(1.0125, 1.03, { holdEnd: 1.0125, notBefore, join: { shot, pts: null } })
+    r.tick(0.998, 998)
+    expect(r.receive).toHaveBeenLastCalledWith(last)
+    r.present(1, 1014)
+    for (const wall of [1014.667, 1031.33]) {
+      r.tick(0.998, wall)
+      expect(r.canvas.hidden).toBe(where !== 'same shot')
+      if (where === 'same shot') expect(r.receive).toHaveBeenLastCalledWith(next)
+      else expect(r.receive).not.toHaveBeenCalledWith(next)
+    }
+    r.c.destroy()
+  })
+
   it('never bridges missing pictures or a cut to qualify a recovery', () => {
     const r = rig()
     r.start()

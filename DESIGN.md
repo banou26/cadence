@@ -1207,8 +1207,10 @@ between each group can repeatedly switch the display surface. For those holds,
 draw the verified nearest source picture on the same canvas. Use the identity
 transform even on a stepped camera track. Keep each intervening checked pose at
 its measured time. A source copy cannot start a pan or confirm a handoff. It gets
-exactly its drawing's assigned slot. Do not predict past the end of a queued or
-visible copy, or show a later pose before the actual clock clears that slot.
+exactly its drawing's assigned slot. Protect a queued or visible copy from
+clock prediction only within the active pan, with a contiguous next picture
+and no confirmation of a later drawing. Do not rewind past the start of a
+queued copy or show a later pose before the actual clock clears that slot.
 An absent copy leaves a gap. Isolated holds and pairs of groups still use the
 underlying video. A shot with every output held stays original. Recompute the
 set of copies on each mode change from that mode's measured flags. This leaves

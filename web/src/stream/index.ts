@@ -305,12 +305,24 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
       changedAt = wall
     }
     const elapsed = (wall - changedAt) / 1000 * video.playbackRate
-    const estimated = raw + Math.min(step, Math.max(0, elapsed))
-    // A repeated media clock can otherwise expire a source copy before the
-    // following picture is allowed on screen, briefly exposing the video.
-    const crosses = (end: number) => raw < end && end <= estimated
-    const stop = estimated > raw && ((sourceOnly && crosses(to)) || queue.some((p) => p.sourceOnly && crosses(p.to)))
-    const time = stop ? raw : estimated
+    let time = raw + Math.min(step, Math.max(0, elapsed))
+    // Protect only a source copy with a contiguous successor in this pan.
+    // The clock can cross a whole slot between ticks. Do not rewind to the
+    // previous drawing or hold the last picture across a cut.
+    if (time > raw && !canvas.hidden) {
+      const waiting = (end: number, next?: Queued) => raw < end && end <= time &&
+        next && next.join.shot === joined && next.notBefore === lastStart && next.from === end && next.holdEnd === end &&
+        (!presented || presented.pts < end - 0.0011)
+      if (sourceOnly && waiting(to, queue[0])) time = raw
+      else for (let i = 0; i < queue.length; i++) {
+        const p = queue[i]!
+        if (p.join.shot !== joined || p.notBefore !== lastStart || p.to > time) break
+        if (p.sourceOnly && waiting(p.to, queue[i + 1])) {
+          time = Math.max(raw, p.from)
+          break
+        }
+      }
+    }
     if (performance.now() - ticked >= 30) clock()
     if (elapsed > 0.08 && wall - changedAt > 80) {
       hide()

@@ -45,7 +45,7 @@ describe.for(['default', 'low-power'] as const)('the seeds on %s', (power) => {
     const answer = await call(page, 'fftLines', [power], 120_000)
     writeResult(`seeds-fft-${power}.json`, answer)
     expect(answer.uncaptured).toEqual([])
-    expect(answer.rows.length).toBe(6)
+    expect(answer.rows.map((row) => row.n)).toEqual([960, 540, 480, 270, 240, 135, 256])
     for (const r of answer.rows) {
       expect(r.forwardDifferent, `forward rounding ${r.n}`).toBe(0)
       expect(r.inverseDifferent, `inverse rounding ${r.n}`).toBe(0)
@@ -69,6 +69,17 @@ describe.for(['default', 'low-power'] as const)('the seeds on %s', (power) => {
 const SHOTS = [19, 343, 41, 303, 1, 42, 463, 231, 535, 233, 529]
 
 describe.for(['default', 'low-power'] as const)('the peaks on %s', (power) => {
+  it('keeps the top position across ties, wraparound, far peaks and suppressed negative points', async () => {
+    const { one, two, uncaptured } = await call(page, 'peakEdges', [power])
+    expect(uncaptured).toEqual([])
+    expect(one).toEqual(two)
+    expect(one[0]).toEqual([5, 0, 1])
+    expect(one[1]).toEqual([-1, -1, 1])
+    expect(one[2]?.[2]).toBe(-1)
+    expect(one[3]?.[2]).toBe(-2)
+    expect(one[4]?.[2]).toBe(-1)
+  })
+
   it.for(SHOTS)('every pair of shot %i: the slots, the leasts and the scale search\'s best as the reference\'s', { timeout: 600_000 }, async (shot) => {
     const answer = await call(page, 'seedsPeaks', [shot, power], 590_000)
     writeResult(`seeds-peaks-${shot}-${power}.json`, answer)

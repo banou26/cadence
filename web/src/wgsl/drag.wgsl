@@ -69,17 +69,25 @@ fn binAt(s: u32, j: u32, y: u32, x: u32) -> u32 { return ((s * GROUP + j) * TS +
 fn transform256(li: u32) {
   let z = batch.zero;
   let half = twiddle(N / 2u);
-  for (var s = 0u; s < 8u; s++) {
+  // Two radix-2 stages per barrier. One lane owns all four intermediate values.
+  for (var s = 0u; s < 8u; s += 2u) {
     let m = 1u << s;
-    let step = N >> (s + 1u);
-    for (var g = li; g < N / 2u; g += LANES) {
-      let j = g & (m - 1u);
-      let at = ((g >> s) << (s + 1u)) + j;
-      let t0 = line[at];
-      let t1 = cmul(line[at + m], twiddle((j * step) % N), z);
-      line[at] = t0 + t1;
-      line[at + m] = t0 + cmul(t1, half, z);
-    }
+    let j = li & (m - 1u);
+    let at = 4u * li - 3u * j;
+    let phase = j * (N >> (s + 2u));
+    let root = twiddle(2u * phase);
+    let a = line[at];
+    let b = cmul(line[at + m], root, z);
+    let c = line[at + 2u * m];
+    let d = cmul(line[at + 3u * m], root, z);
+    let u = a + b;
+    let v = a + cmul(b, half, z);
+    let x = cmul(c + d, twiddle(phase), z);
+    let y = cmul(c + cmul(d, half, z), twiddle(phase + N / 4u), z);
+    line[at] = u + x;
+    line[at + m] = v + y;
+    line[at + 2u * m] = u + cmul(x, half, z);
+    line[at + 3u * m] = v + cmul(y, half, z);
     workgroupBarrier();
   }
 }

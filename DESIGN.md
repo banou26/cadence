@@ -926,6 +926,12 @@ then 5. Each complex product rounds the four real products separately to float32
 butterfly adds its terms in input order with a float32 rounding after every addition. The direct DFT
 in doubles checks accuracy. A separate float32 calculation checks the order in both directions.
 
+For the 256-point tile transform, one lane can compute two consecutive radix-2 stages
+between barriers. Preserve both complex products and sums at each stage, including the
+stored half-turn twiddle. A scale search that asks for one peak can take the global maximum
+directly above the -1 sentinel. Keep the lower index on ties and apply the distance limit
+only after fitting the winning peak. The other searches still compare local neighbourhoods.
+
 For the cut detector, round each weighted channel and add in RGB order in float32 before
 averaging the four lumas in row order. Regrouping the twelve terms can move a block across
 the motion threshold and split a shot differently on two GPUs.
@@ -977,11 +983,20 @@ Weak rigid chains can provide evidence against moving the picture as one. They c
 A plan needs complete gate readings for exactly the requested source interval and output count. The
 renderer receives the motion and individual holds. It never draws layered shots.
 
+During the output checks, a pixel can be stuck only if it follows a track strictly,
+torn only if it follows a track in isolation, and carried only if the hold mask proves it.
+Where none applies, preserve the earlier flags without resampling. The band still reports
+its full coverage and verifies the hold mask tag.
+
 For a separable transform, the visible columns and rows form a rectangle. Its greatest
 squared displacement equals the greatest squared column displacement plus the greatest
 squared row displacement. A yes/no carried-motion check may stop at the first row that
 reaches the bound with the greatest column. Per-pixel masks still use the full comparison.
 An unpacked gate validates all offered output indices and history but only plans the first.
+
+The gate validates every source layer even for an output with no border. Such an output
+needs only the lead transform and its header. For an exposed edge, upload a position
+table only if at least one of its entries uses the separable sampling path.
 
 The gate checks the moved picture and the filled edge with its flags. It leaves the final edge
 correction and byte packing to the renderer. The live display draws directly from the moved

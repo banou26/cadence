@@ -5,7 +5,7 @@ import { tapValues } from '../../src/record/track.ts'
 import { engine, LAYERS, SLOTS } from '../../src/render/index.ts'
 import { ZOOM_WORDS, zoomWeights } from '../../src/render/weights.ts'
 import { units16 } from '../../src/source/host.ts'
-import { still, translation } from './plans.ts'
+import { still, translation, zoom } from './plans.ts'
 import { encode, recorder } from './recorder.ts'
 
 // (slice 6, step 3) The engine made fit for the analyst's gate (design tabgate1 2.2 (9), (10), (15), 2.4, 3.4): an
@@ -285,6 +285,28 @@ describe('the plan slots and the store\'s layers at their bounds', () => {
 })
 
 describe('outputOn: the gate\'s passes read the output\'s own plan', () => {
+  it('reuses gate slots across zoom, pan and whole instants without stale positions', async () => {
+    const { g, calls } = recorder()
+    const e = await engine(g, 'tab', undefined, 1)
+    for (let n = 0; n < 3; n++) e.put(n, frame)
+    const written = (plan: ReturnType<typeof zoom>) => {
+      const start = calls.length
+      encode(g, e.outputOn(plan, 0.01, 'gate').job)
+      return calls.slice(start).filter((s) => s.startsWith('writeBuffer')).map((s) => Number(s.split(' ')[3]))
+    }
+    const cold = written(zoom(1))
+    expect(cold).toHaveLength(1)
+    expect(written(translation(1))).toHaveLength(4)
+    expect(written(zoom(1))).toEqual(cold)
+    const whole = translation(1, 0, 0)
+    expect(written(whole)).toEqual([4 * (8 + 36)])
+    e.forget()
+    e.put(1, frame)
+    expect(() => written(whole)).toThrow('not in the store')
+    expect(() => written({ ...whole, candidates: [] })).toThrow('not in the store')
+    e.destroy()
+  })
+
   it('its plan is the slot its job binds, and its check refuses once 8 later jobs took the slot', async () => {
     const { g, calls } = recorder()
     const e = await engine(g, 'tab', undefined, 8)

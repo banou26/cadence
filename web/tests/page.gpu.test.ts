@@ -513,7 +513,7 @@ describe.skipIf(!have).for(['default', 'low-power'] as const)('the pictures afte
     const window = { from: 222_000, seconds: 9, rate: 0.1, canvas: false, power, recordText }
     const capture = { from: 225_100, to: 230_200 }
     const value = (v: 'skip' | 'keep' | 'whole'): Values => ({ ...START, value: v, ...presetOf(v) })
-    type Run = { final: { errors: string[], totals: { late: number, dropped: number, held: number }, convertedAt: number[], switched: number }, settled: { longestSubmit: number }, switched: { at: number, media: number }[], shots: unknown }
+    type Run = { final: { errors: string[], totals: { late: number, dropped: number, held: number }, convertedAt: number[], switched: number }, settled: { longestSubmit: number, longestGpu: number, worst: (number | string)[][] }, switched: { at: number, media: number }[], shots: unknown }
     const runs = { keep: ['skip', 'keep'], skip: ['keep', 'skip'], whole: ['skip', 'whole'] } as const
     const out: Record<string, Run> = {}
     for (const [label, [from, to]] of Object.entries(runs)) {
@@ -521,7 +521,7 @@ describe.skipIf(!have).for(['default', 'low-power'] as const)('the pictures afte
       rmSync(join(rig().out, 'results', 'hash', l), { recursive: true, force: true })
       out[label] = (await call(page, 'playRun', [{ ...window, capture: { ...capture, label: `hash/${l}` }, values: value(from), switches: [{ at: 223_600, values: value(to) }] }], 1_400_000)) as unknown as Run
     }
-    writeResult(`page-switch-${power}.json`, Object.fromEntries(Object.entries(out).map(([k, r]) => [k, { final: { totals: r.final.totals, convertedAt: r.final.convertedAt, switched: r.final.switched, errors: r.final.errors }, settled: r.settled.longestSubmit, switched: r.switched }])))
+    writeResult(`page-switch-${power}.json`, Object.fromEntries(Object.entries(out).map(([k, r]) => [k, { final: { totals: r.final.totals, convertedAt: r.final.convertedAt, switched: r.final.switched, errors: r.final.errors }, settled: r.settled.longestSubmit, longestGpu: r.settled.longestGpu, worst: r.settled.worst, switched: r.switched }])))
     for (const [label, r] of Object.entries(out)) {
       expect(r.final.errors, label).toEqual([])
       expect(r.switched, label).toHaveLength(1)

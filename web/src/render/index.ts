@@ -336,7 +336,12 @@ export const engine = async (g: Gpu, source: Source, table?: Float32Array, slots
     }
     const box = plan.rect ?? plan.inner
     const borderCount = box ? W * H - (box[1] - box[0]) * (box[3] - box[2]) : W * H
-    const s = writePlan(plan.n, plan, tau, base, address, target !== 'display' ? 'complete' : borderCount ? 'border' : 'lead')
+    // Even with no border samples to upload, the gate requires the entire frame history.
+    if (target === 'gate' && !borderCount) {
+      for (const c of plan.candidates) layerOf(base + c.m)
+      for (const r of plan.readings) layerOf(base + r.frame)
+    }
+    const s = writePlan(plan.n, plan, tau, base, address, packed ? 'complete' : borderCount ? 'border' : 'lead')
     // Only direct display has fixed bindings per slot. A recording can supply different targets or reach tables.
     const buffers = (name: string, b: Parameters<typeof group>[1]) => {
       if (target !== 'display' || reach) return group(s, b)

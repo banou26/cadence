@@ -70,6 +70,7 @@ const NONE: u32 = 0xffffffffu;
 const ALONE: i32 = 6;
 const REACH2: f32 = 4.0;
 const CARRY2: f32 = 9.0;
+const STRICT_BITS: u32 = 0x11111111u;
 const ONE_BITS: u32 = 0x44444444u;
 const HELD_BITS: u32 = 0x88888888u;
 // follows.ts RECORD (4 + a Move's 36 words); a follows record also holds its positions, a stuck record far's integers
@@ -293,55 +294,57 @@ fn gateStuck(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_
   workgroupBarrier();
   let y = gate.y0 + g.y;
   if (g.x < W && g.y < gate.rows) {
-    let x = i32(g.x);
-    let yi = i32(y);
     let i = y * W + g.x;
-    let z = plan.zero;
-    let tau = plan.tau;
-    let bits = mask[i];
-    let src = texel(plan.layer, x, yi);
     let fw = follow[i];
-    let near = most3(abs(judged(i, x, yi, bits, src) - src)) <= tau;
-    var stuck = near;
-    var torn = near;
-    var claimed = false;
-    var alone = false;
-    for (var s = 0u; s < gate.moving; s++) {
-      let o = gate.records + s * outputRecord();
-      let m = moveAt(o + 4u);
-      var m3: vec3f;
-      if (follow[o] == 1u) { m3 = moved[i].rgb; } else { m3 = movedAt(plan.layer, m, x, yi); }
-      var far: bool;
-      if (follow[o + 1u] == 1u) {
-        far = follow[follow[o + 2u] + g.x] >= follow[follow[o + 3u] + y];
-      } else {
-        let d = displaced(m.e, x, yi, z);
-        far = prod(d.x, d.x, z) + prod(d.y, d.y, z) >= REACH2;
+    // The mask already holds the border and change flags. No other bit can be added
+    // without a strict match, an isolated match or a proof that this pixel held still.
+    let strict = (fw & STRICT_BITS) != 0u;
+    let lone = (fw & ONE_BITS) != 0u;
+    let held = gate.holds != NONE && ((follow[HOLDS + (i >> 5u)] >> (i & 31u)) & 1u) != 0u;
+    if (strict || lone || held) {
+      let x = i32(g.x);
+      let yi = i32(y);
+      let z = plan.zero;
+      let tau = plan.tau;
+      let bits = mask[i];
+      let src = texel(plan.layer, x, yi);
+      let error = most3(abs(judged(i, x, yi, bits, src) - src));
+      let near = error <= tau;
+      var stuck = near && strict;
+      var torn = near && lone;
+      for (var s = 0u; s < gate.moving && (stuck || torn); s++) {
+        let o = gate.records + s * outputRecord();
+        let m = moveAt(o + 4u);
+        var m3: vec3f;
+        if (follow[o] == 1u) { m3 = moved[i].rgb; } else { m3 = movedAt(plan.layer, m, x, yi); }
+        var far: bool;
+        if (follow[o + 1u] == 1u) {
+          far = follow[follow[o + 2u] + g.x] >= follow[follow[o + 3u] + y];
+        } else {
+          let d = displaced(m.e, x, yi, z);
+          far = prod(d.x, d.x, z) + prod(d.y, d.y, z) >= REACH2;
+        }
+        let change = most3(abs(m3 - src));
+        let may = ((fw >> (4u * s + 1u)) & 1u) != 0u;
+        if (may && !(far && change > 2.0 * tau)) { stuck = false; }
+        if (!(far && shows(m, x, yi) && change > plan.near)) { torn = false; }
       }
-      let change = most3(abs(m3 - src));
-      let k = 4u * s;
-      if (((fw >> k) & 1u) != 0u) { claimed = true; }
-      if (((fw >> (k + 1u)) & 1u) != 0u && !(far && change > 2.0 * tau)) { stuck = false; }
-      if (((fw >> (k + 2u)) & 1u) != 0u) { alone = true; }
-      if (!(far && shows(m, x, yi) && change > plan.near)) { torn = false; }
-    }
-    stuck = stuck && claimed;
-    torn = torn && alone;
-    var carried = false;
-    if (gate.holds != NONE && ((follow[HOLDS + (i >> 5u)] >> (i & 31u)) & 1u) != 0u && shows(plan.lead, x, yi)) {
-      var far: bool;
-      if (gate.carry != NONE) {
-        far = follow[gate.carry + g.x] >= follow[gate.carry + W + y];
-      } else {
-        let d = displaced(plan.lead.e, x, yi, z);
-        far = prod(d.x, d.x, z) + prod(d.y, d.y, z) >= CARRY2;
+      var carried = false;
+      if (held && shows(plan.lead, x, yi)) {
+        var far: bool;
+        if (gate.carry != NONE) {
+          far = follow[gate.carry + g.x] >= follow[gate.carry + W + y];
+        } else {
+          let d = displaced(plan.lead.e, x, yi, z);
+          far = prod(d.x, d.x, z) + prod(d.y, d.y, z) >= CARRY2;
+        }
+        carried = far && error > plan.near;
       }
-      carried = far && most3(abs(judged(i, x, yi, bits, src) - src)) > plan.near;
+      mask[i] = bits | select(0u, M_STUCK, stuck) | select(0u, M_TORN, torn) | select(0u, M_CARRIED, carried);
+      if (stuck) { atomicAdd(&scount[0], 1u); }
+      if (torn) { atomicAdd(&scount[1], 1u); }
+      if (carried) { atomicAdd(&scount[2], 1u); }
     }
-    mask[i] = bits | select(0u, M_STUCK, stuck) | select(0u, M_TORN, torn) | select(0u, M_CARRIED, carried);
-    if (stuck) { atomicAdd(&scount[0], 1u); }
-    if (torn) { atomicAdd(&scount[1], 1u); }
-    if (carried) { atomicAdd(&scount[2], 1u); }
   }
   workgroupBarrier();
   if (l < 3u) {
@@ -356,11 +359,11 @@ fn gateStuck(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_
 
 // ---- the window maxima
 
-// bit k of m into bits 4k to 4k + 3
+// Spread eight mask bits into the low bit of successive nibbles, four, two and one at a time.
 fn spread(m: u32) -> u32 {
-  var s = 0u;
-  for (var k = 0u; k < 8u; k++) { s |= ((m >> k) & 1u) << (4u * k); }
-  return s;
+  let a = (m | (m << 12u)) & 0x000f000fu;
+  let b = (a | (a << 6u)) & 0x03030303u;
+  return (b | (b << 3u)) & 0x11111111u;
 }
 
 // Each pixel's row sums of rows [y0, y0 + rows): the mask bits in BOXED over its 15 columns, those past the frame 0.

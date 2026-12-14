@@ -1,7 +1,7 @@
 import type { Gpu, Power } from '../src/device.ts'
 import type { Job } from '../src/seeds/transform.ts'
 
-import { bind, dispatch, open, pipeline, scoped, storage } from '../src/device.ts'
+import { bind, dispatch, open, pipeline, scoped, storage, uniform } from '../src/device.ts'
 import type { Matrix, Model, Seed, Six, Slot } from '../src/seeds/host.ts'
 
 import { f32 } from '../src/host.ts'
@@ -15,6 +15,8 @@ import type { Scouted } from '../src/scout/index.ts'
 import { submitter, tally as newTally } from '../src/submit.ts'
 import arithmetic from '../src/wgsl/arithmetic.wgsl?raw'
 import pairsWgsl from '../src/wgsl/pairs.wgsl?raw'
+import fftWgsl from '../src/wgsl/fft.wgsl?raw'
+import dragWgsl from '../src/wgsl/drag.wgsl?raw'
 
 // The seeds against the reference's golden cases (tools/golden.py seeds and smoke), piece by piece: the maps to the bit,
 // the transform against one in doubles, the surfaces and the peaks within the specification's bounds (spec 5).
@@ -234,6 +236,33 @@ const differentBins = (input: Float32Array, actual: Float32Array, n: number, inv
   return different
 }
 
+// The tile transform uses pairs of radix-2 stages. Run it on the same inputs as the independent model.
+const tileLines = async (device: GPUDevice, count: number, data: GPUBuffer, inverse: boolean) => {
+  const code = [arithmetic, fftWgsl, dragWgsl, `
+@compute @workgroup_size(64)
+fn checkTile(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
+  let base = wg.x * N;
+  for (var i = li; i < N; i += LANES) { line[i] = spec[base + perm[i]]; }
+  workgroupBarrier();
+  transform256(li);
+  for (var i = li; i < N; i += LANES) { spec[base + i] = line[i]; }
+}`].join('\n')
+  const p = await pipeline(device, 'tile transform', code, { N: 256 }, 'checkTile')
+  const u = uniform(device, new Uint32Array([256, 2, 1, 0, Number(inverse), 0, 0, 0]))
+  const perm = storage(device, permutation(256)), tw = storage(device, twiddles(256))
+  try {
+    await runJobs(device, [(pass) => {
+      pass.setPipeline(p)
+      pass.setBindGroup(0, bind(device, p, [u, undefined, perm, tw, undefined, undefined, undefined, undefined, data]))
+      pass.dispatchWorkgroups(count)
+    }])
+  } finally {
+    u.destroy()
+    perm.destroy()
+    tw.destroy()
+  }
+}
+
 /** Compare each line in both directions with the float32 transform, the forward result with a
  * direct DFT in doubles, and the round trip with the input. */
 export const fftLines = async (power: Power, count = 4) => {
@@ -243,12 +272,15 @@ export const fftLines = async (power: Power, count = 4) => {
     const rows = []
     let seed = 20261126
     const rnd = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff - 0.5
-    for (const n of [960, 540, 480, 270, 240, 135]) {
+    for (const n of [960, 540, 480, 270, 240, 135, 256]) {
       const data = new Float32Array(2 * n * count).map(() => rnd())
       const buffer = storage(device, data)
-      await runJobs(device, [t.lines(n, count, buffer, false)])
+      const transform = (inverse: boolean) => n === 256
+        ? tileLines(device, count, buffer, inverse)
+        : runJobs(device, [t.lines(n, count, buffer, inverse)])
+      await transform(false)
       const forward = new Float32Array(await readBuffer(device, buffer))
-      await runJobs(device, [t.lines(n, count, buffer, true)])
+      await transform(true)
       const back = new Float32Array(await readBuffer(device, buffer))
       buffer.destroy()
       let forwardError = 0, largest = 0, roundTrip = 0
@@ -267,6 +299,39 @@ export const fftLines = async (power: Power, count = 4) => {
     }
     return { power, info: g.info, rows, uncaptured: [...g.uncaptured] }
   })
+}
+
+/** Compare a single peak with the first of two, including ties across tiles and the -1 sentinel. */
+export const peakEdges = async (power: Power) => {
+  const { g, t } = await engine(power)
+  const { device } = g
+  const w = 128, h = 64, size = w * h
+  const surfaces = [
+    new Float32Array(size),
+    new Float32Array(size),
+    new Float32Array(size),
+    new Float32Array(size).fill(-2),
+    Float32Array.from({ length: size }, (_, i) => -1.25 - (i % 7) / 8),
+  ]
+  surfaces[0]![5] = surfaces[0]![17 * w + 5] = 1
+  surfaces[1]![size - 1] = 1
+  surfaces[1]![0] = 0.5
+  surfaces[2]![w / 2] = 1
+  const n = surfaces.length
+  const input = storage(device, Float32Array.from(surfaces.flatMap((s) => [...s])))
+  const list = storage(device, new Uint32Array(surfaces.flatMap((_, i) => [i, 2 * i, 0, 0])))
+  const best = storage(device, n * Math.ceil(size / 2048) * 4 * 8)
+  const slots = storage(device, n * 2 * 16)
+  const read = async (count: number) => {
+    await runJobs(device, t.peakJobs(h, w, count, list, n, input, best, slots))
+    const values = new Float32Array(await readBuffer(device, slots))
+    return surfaces.map((_, i) => [...values.subarray(8 * i, 8 * i + 3)])
+  }
+  try {
+    return { one: await read(1), two: await read(2), uncaptured: [...g.uncaptured] }
+  } finally {
+    for (const b of [input, list, best, slots]) b.destroy()
+  }
 }
 
 /** Step 3: the 24 surfaces and the 41 of the scale search of a smoke pair against the reference's made in doubles:

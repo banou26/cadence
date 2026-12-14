@@ -1,4 +1,4 @@
-import type { Feed, FrameReader } from '../source/decode.ts'
+import type { Feed, FrameReader, WritableFrame } from '../source/decode.ts'
 
 import { keyIndex, readerLife } from '../source/decode.ts'
 import { BT709 } from '../source/host.ts'
@@ -33,11 +33,14 @@ export const planeWindow = (frameBytes: number, budget = 640 * 1024 * 1024, limi
   const count = Math.min(limit, Math.floor(budget / frameBytes))
   if (count < 1) throw new Error('No room for a decoded picture.')
   const scan = Math.max(1, Math.min(12, Math.floor(count / 4)))
-  const slots = new Map<number, Uint8Array>()
-  const spare: Uint8Array[] = []
+  const slots = new Map<number, Uint8Array<ArrayBuffer>>()
+  const spare: Uint8Array<ArrayBuffer>[] = []
   let retained = 0
-  const put = (n: number, bytes: Uint8Array) => {
+  const put = (n: number, bytes: Uint8Array, owner?: WritableFrame) => {
     if (bytes.length !== frameBytes) throw new Error('Unexpected size of a decoded picture.')
+    if (owner && (owner.data !== bytes || bytes.buffer.byteLength !== frameBytes)) {
+      throw new Error('Expected an exclusive frame buffer.')
+    }
     let slot = slots.get(n)
     const oldest = slots.keys().next().value
     if (!slot && oldest !== undefined && slots.size + retained >= count) {
@@ -45,8 +48,14 @@ export const planeWindow = (frameBytes: number, budget = 640 * 1024 * 1024, limi
       slots.delete(oldest)
     }
     slot ??= spare.pop() ?? new Uint8Array(frameBytes)
-    slot.set(bytes)
-    slots.set(n, slot)
+    if (owner) {
+      slots.set(n, owner.data)
+      owner.data = slot
+    } else {
+      // A borrowed view into decoder memory must be copied before the next read.
+      slot.set(bytes)
+      slots.set(n, slot)
+    }
   }
   const get = (n: number) => slots.get(n)
   const complete = (a: number, b: number) => {
@@ -79,7 +88,7 @@ export const planeWindow = (frameBytes: number, budget = 640 * 1024 * 1024, limi
   }
   const take = (a: number, b: number): Retained | undefined => {
     if (retained + b - a + 1 > count - scan || !complete(a, b)) return
-    const frames = new Map<number, Uint8Array>()
+    const frames = new Map<number, Uint8Array<ArrayBuffer>>()
     for (let n = a; n <= b; n++) {
       frames.set(n, get(n)!)
       slots.delete(n)

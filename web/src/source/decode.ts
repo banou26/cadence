@@ -94,7 +94,10 @@ export type Kind = { format: VideoPixelFormat | null, matrix: VideoMatrixCoeffic
 export const sameKind = (a: Kind, b: Kind) =>
   a.format === b.format && a.matrix === b.matrix && a.native === b.native && (a.depth ?? 8) === (b.depth ?? 8)
 
-type Pending = { frame: VideoFrame, rgba: Uint8Array<ArrayBuffer>, row: Row, n: number, kind: Kind }
+/** When supplied to a frame consumer, the reader will reuse this slot after the callback.
+ * Retain its bytes only by replacing them with an exclusive buffer of the same size. */
+export type WritableFrame = { data: Uint8Array<ArrayBuffer> }
+type Pending = WritableFrame & { frame: VideoFrame, row: Row, n: number, kind: Kind }
 
 /** How many units past the last wanted frame's own the decoder is fed before it is flushed for the frames it holds: the
  * reference episode's reorder reaches 12 frames ahead and 2 behind, the chunks waiting in the decoder 8. */
@@ -260,7 +263,7 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}, layout: 'rgba
           if (g) await untilClosed(g)
           const c0 = performance.now()
           await untilClosed(copy(h.frame, second))
-          passed = equal(h.rgba, second)
+          passed = equal(h.data, second)
           again = second
           t.check += performance.now() - c0
         }
@@ -270,12 +273,12 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}, layout: 'rgba
         h.frame.close()
       }
       signal.throwIfAborted()
-      const observed = options.observe?.(h.n, h.rgba, h.row, passed, again)
+      const observed = options.observe?.(h.n, h.data, h.row, passed, again)
       if (observed) await untilClosed(observed)
       signal.throwIfAborted()
       if (passed) await accept(h)
       else reject(h.n)
-      spare.push(h.rgba)
+      spare.push(h.data)
     }
     const handle = async (frame: VideoFrame) => {
       const n = times && frame.timestamp !== WARM ? times.get(frame.timestamp) : frame.timestamp
@@ -306,7 +309,7 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}, layout: 'rgba
       t.copy += performance.now() - c0
       t.reads++
       const kind: Kind = { format: frame.format, matrix: frame.colorSpace.matrix, ...(layout === 'i420' && { native: true }) }
-      const pending: Pending = { frame, rgba, row: rowOf(frame.format, frame.colorSpace.matrix), n, kind }
+      const pending: Pending = { frame, data: rgba, row: rowOf(frame.format, frame.colorSpace.matrix), n, kind }
       // given by a flush: read once for whoever observes, never handed on, and not decoded again (a new decoder gives it
       // by a flush again)
       if (flushed === 'refuse' && byFlush.has(frame)) {
@@ -387,7 +390,7 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}, layout: 'rgba
       // a frame still held (an exception on the way) is closed unread
       if (held) {
         held.frame.close()
-        spare.push(held.rgba)
+        spare.push(held.data)
         reject(held.n)
         held = undefined
       }
@@ -399,7 +402,7 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}, layout: 'rgba
   }
 
   /** Frames first .. last, each that passed handed to `take` in order of its retries (frame order within a pass). */
-  const range = async (first: number, last: number, take: (n: number, rgba: Uint8Array, row: Row, kind: Kind) => Promise<void>, t: Stages = stages()): Promise<Read> => {
+  const range = async (first: number, last: number, take: (n: number, rgba: Uint8Array, row: Row, kind: Kind, slot?: WritableFrame) => Promise<void>, t: Stages = stages()): Promise<Read> => {
     signal.throwIfAborted()
     const rejected: number[] = []
     const final = new Set<number>()
@@ -410,7 +413,7 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}, layout: 'rgba
       const failed: number[] = []
       passes++
       // a frame rejected is decoded again on a new decoder that reads every frame it gives
-      await decodePass(todo, attempt > 0, attempt > 0, (p) => take(p.n, p.rgba, p.row, p.kind), (n, last) => {
+      await decodePass(todo, attempt > 0, attempt > 0, (p) => take(p.n, p.data, p.row, p.kind, p), (n, last) => {
         failed.push(n)
         if (last) final.add(n)
       }, t)

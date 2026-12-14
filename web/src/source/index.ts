@@ -1,5 +1,5 @@
 import type { Gpu } from '../device.ts'
-import type { Kind, ReadOptions, Stages } from './decode.ts'
+import type { Kind, ReadOptions, Stages, WritableFrame } from './decode.ts'
 import type { Row } from './host.ts'
 
 import { gpuWait } from '../completion.ts'
@@ -19,8 +19,8 @@ export type Options = ReadOptions & {
   native?: boolean
   /** Keep luma in a separate pass to measure it alone (timestamp queries, where the device has them). */
   timed?: boolean
-  /** Checked bytes, RGBA or native I420. The reader may overwrite them once this returns. */
-  into?: (n: number, bytes: Uint8Array, row: Row, kind: Kind) => void
+  /** Checked bytes, RGBA or native I420. The reader may overwrite them on return unless the consumer replaces slot.data. */
+  into?: (n: number, bytes: Uint8Array, row: Row, kind: Kind, slot?: WritableFrame) => void
   /** each frame handed on, once its RGBA is in this source's buffer on the card: a caller on the same device may copy it
    * in a submit of its own made before this returns (the next frame is written over it after; wire1: the cut scan) */
   onCard?: (n: number, rgba: GPUBuffer, kind: Kind) => void
@@ -108,8 +108,8 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
     }
     let read
     try {
-      read = await reader.range(first, last, async (n, bytes, row, kind) => {
-        options.into?.(n, bytes, row, kind)
+      read = await reader.range(first, last, async (n, bytes, row, kind, slot) => {
+        options.into?.(n, bytes, row, kind, slot)
         if (keep !== 'card' && !makeLuma) return
         const start = performance.now()
         const frame = keep === 'card' ? undefined : storage(device, W * H * (link ? 4 : 2))

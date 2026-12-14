@@ -3,6 +3,7 @@ import type { Command, Decoded } from '../../src/stream/ahead.ts'
 import type { VideoTrack } from '../../src/stream/mp4.ts'
 
 import { expect, it, vi } from 'vite-plus/test'
+import { planeWindow } from '../../src/stream/planes.ts'
 import { decodeAhead, decodeGroup } from '../../src/stream/ahead.ts'
 import { append, feedOf, windowOf } from '../../src/stream/window.ts'
 
@@ -96,6 +97,51 @@ it('prepares two groups, recycles buffers after the consumer finishes and handle
   expect(s.groups.flatMap((g) => g.samples).every((x) => x.data.byteLength === 1)).toBe(true)
   ahead.close()
   for (const w of workers) expect(w.terminate).toHaveBeenCalledOnce()
+})
+
+it('returns replacement buffers to the portable worker and leaves the checked pictures attached', async () => {
+  const { ahead, at, returned } = setup()
+  ahead.advance(0)
+  const { r, a, b } = at(0)
+  const frames = planeWindow(1, 6)
+  const held: Uint8Array[] = [], returnedSlots: Uint8Array[] = []
+  await r.range(a, b, async (n, bytes, _row, _kind, owner) => {
+    expect(owner?.data).toBe(bytes)
+    frames.put(n, bytes, owner)
+    held.push(bytes)
+    returnedSlots.push(owner!.data)
+    expect(bytes[0]).toBe(n)
+  })
+  expect(returned).toHaveBeenCalledTimes(6)
+  expect(held.map((bytes) => bytes[0])).toEqual([0, 1, 2, 3, 4, 5])
+  expect(returnedSlots.every((bytes) => bytes.buffer.byteLength === 0)).toBe(true)
+  r.close()
+  ahead.close()
+})
+
+it('does not pool a decoder whose last replacement is still with the consumer', async () => {
+  const { ahead, at, workers, returned } = setup()
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  ahead.advance(0)
+  const { r, a, b } = at(0)
+  const pending = r.range(a, b, async (n, _bytes, _row, _kind, slot) => {
+    if (n !== b) return
+    slot!.data = new Uint8Array(1)
+    entered.resolve()
+    await release.promise
+  })
+  try {
+    await entered.promise
+    expect(returned).toHaveBeenCalledTimes(5)
+    ahead.advance(6)
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+    expect(workers[0]!.terminate).toHaveBeenCalledOnce()
+    expect(workers).toHaveLength(3)
+  } finally {
+    release.resolve()
+    ahead.close()
+  }
 })
 
 it('drops skipped input and rejects an interrupted or out-of-order read', async () => {

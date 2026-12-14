@@ -304,6 +304,30 @@ describe('the native planes of an 8 bit frame', () => {
     expect(await one({})).toEqual({ sizes: [3110400], verdict: 'frames' })
     expect(await one({ changeV: true })).toEqual({ sizes: [], verdict: 'refused' })
   })
+  it('reuses a replacement only after both native reads agree', async () => {
+    world = fresh({ planes: {} })
+    const r = frameReader(feed, {}, 'i420')
+    const held: Uint8Array[] = []
+    let next: Uint8Array | undefined
+    try {
+      const read = await r.range(2, 5, async (_n, bytes, _row, _kind, owner) => {
+        expect(owner?.data).toBe(bytes)
+        if (next) expect(bytes).toBe(next)
+        held.push(bytes)
+        owner!.data = new Uint8Array(bytes.length)
+        next = owner!.data
+      })
+      expect(read.verdict).toBe('frames')
+      expect(held.map((data) => data.at(-1))).toEqual([2, 3, 4, 5].map(content))
+    } finally { r.close() }
+    world = fresh({ planes: { changeV: true } })
+    const rejected = frameReader(feed, {}, 'i420')
+    const take = vi.fn()
+    try {
+      expect((await rejected.range(2, 2, take)).verdict).toBe('refused')
+      expect(take).not.toHaveBeenCalled()
+    } finally { rejected.close() }
+  })
   it('refuses an opaque frame, other colour or shape, or unexpected plane layout', async () => {
     for (const p of [undefined, { matrix: 'smpte170m' }, { fullRange: true }, { height: 1078 }, { badStride: true },
       { displayWidth: 1440 }, { transfer: 'pq' }, { primaries: 'bt2020' }]) {

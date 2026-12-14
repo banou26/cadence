@@ -56,7 +56,7 @@ const jobFor = (worker: Worker, group: Group, previous?: Group) => {
   const queue: Frame[] = []
   let wake: (() => void) | undefined
   let failed: Error | undefined
-  let next = first
+  let next = first, returned = 0
   const notify = () => {
     wake?.()
     wake = undefined
@@ -82,16 +82,19 @@ const jobFor = (worker: Worker, group: Group, previous?: Group) => {
         if (!failed && !queue.length) await untilClosed(new Promise<void>((resolve) => { wake = resolve }))
         signal.throwIfAborted()
         if (failed) throw failed
-        const { data } = queue.shift()!
+        const frame = queue.shift()!
         next++
-        await untilClosed(take(i, data, BT709, { native: true, format: 'I420', matrix: 'bt709', depth: feed.depth }))
+        await untilClosed(take(i, frame.data, BT709, { native: true, format: 'I420', matrix: 'bt709', depth: feed.depth }, frame))
+        const { data } = frame
         worker.postMessage({ type: 'return', data } satisfies Command, [data.buffer])
+        returned++
       }
       return { verdict: 'frames', rejected: [], failed: [], passes: 1, flushed: [] }
     }
     return { range, keyBefore, untilClosed, close: abort }
   }
-  return { reader, worker, abort, finished: () => next > last && !failed }
+  // An interrupted final consumer may have taken its picture without returning a slot.
+  return { reader, worker, abort, finished: () => returned === last - first + 1 && !failed }
 }
 
 /** Prepare at most two closed groups while the scan checks the previous shot. Cloning compressed packets

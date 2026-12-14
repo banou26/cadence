@@ -1069,8 +1069,13 @@ and support margins, colour evidence and complete output checks still apply. A n
 qualify again against the measured share. An earlier refusal without full checks requires another
 scan. No mode enables the layered renderer.
 
-The worker bounds its compressed window by both duration and bytes. The scan reuses recent verified
-planes while checking a shot. When only the end of the shot fits, both decoders can reread the missing
+The worker bounds its compressed window by both duration and bytes. When a verified
+scan picture occupies an exclusive decoder buffer, the scan can keep it by returning a
+writable slot of the same size. WebCodecs still verifies both reads before the exchange.
+A portable worker receives the replacement by transfer after upload. Reuse that worker
+only when every slot has returned, including the final picture of its group. A borrowed view of
+decoder memory must be copied. No slot held for display can enter the writable pool.
+The scan reuses recent verified planes while checking a shot. When only the end of the shot fits, both decoders can reread the missing
 prefix and use the verified pictures for the rest. A finished shot returns its storage for reuse.
 An overlong shot or the partial shot after a seek releases each picture as soon as the cut
 detector has judged it. A cut inside a scan batch starts a complete shot at that same picture.

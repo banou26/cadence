@@ -9,6 +9,50 @@ const feed: Feed = {
   data: async () => { throw new Error('unexpected packet read') },
 }
 
+it('exchanges exclusive buffers within the limit and never gives back a picture held by the renderer', async () => {
+  const window = planeWindow(4, 12)
+  const producer = { data: new Uint8Array(4) }
+  const write = (n: number) => {
+    const bytes = producer.data.fill(n)
+    window.put(n, bytes, producer)
+    expect(producer.data).not.toBe(bytes)
+    expect(producer.data.byteLength).toBe(4)
+    return bytes
+  }
+  const first = write(1)
+  const second = write(2)
+  const display = window.take(1, 1)!
+  write(3)
+  const fourth = write(4)
+  expect(producer.data).toBe(second)
+  producer.data.fill(55)
+  const scan = window.source(feed, 0, 3, 4)
+  const reader = scan.planes!(scan, {})
+  await reader.range(4, 4, async (_, bytes, _row, _kind, owner) => {
+    expect(owner).toBeUndefined()
+    expect(bytes).toBe(fourth)
+    expect(bytes[0]).toBe(4)
+  })
+  reader.close()
+  const rendering = display.pictures(0)(feed, {})
+  await rendering.range(1, 1, async (_, bytes) => {
+    expect(bytes).toBe(first)
+    expect(bytes[0]).toBe(1)
+  })
+  rendering.close()
+  display.release()
+  write(5)
+  expect(producer.data).toBe(first)
+})
+
+it('never exchanges a borrowed subarray or an unrelated writable slot', () => {
+  const frames = planeWindow(4, 8)
+  const bytes = new Uint8Array(8).subarray(4)
+  expect(() => frames.put(0, bytes, { data: bytes })).toThrow(/exclusive/)
+  expect(() => frames.put(0, bytes, { data: new Uint8Array(4) })).toThrow(/exclusive/)
+  expect(frames.source(feed, 0, 0, 0)).toBe(feed)
+})
+
 it('keeps a private bounded copy of the scan for the other reads of that shot', async () => {
   const frames = planeWindow(4, 12)
   const data = new Uint8Array(4)

@@ -61,9 +61,8 @@ Clear an input to return to its default. **Reset to Auto defaults** clears all o
 For example, enter **3** for both frame and shot error to allow up to 3% unsupported pixels.
 A pixel is unsupported if neither source frame accounts for its colour under the measured motion.
 Other checks still apply. To try a whole-picture move where 2.18% of the picture holds still,
-set **Independent motion** to 3 before the shot is scanned.
-If it was already excluded, seek outside the buffered range and return a few seconds before its opening
-cut to trigger fresh analysis. Changing the limit alone cannot restore skipped checks.
+set **Independent motion** to 3. The worker can finish the checks on a previously declined camera move
+if its video is still buffered. Pause to give those checks more time.
 
 ## Try a local build
 

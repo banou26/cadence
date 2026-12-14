@@ -75,7 +75,7 @@ export const Checks = ({ options, change }: { options: CadenceChecks, change: (c
         </label>
       </div>
       <p className="caption">Frame and shot errors count unsupported pixels. Clear a limit to restore its default.
-        Set independent motion before scanning a shot.</p>
+        Raising the independent motion limit can trigger more checks on buffered scenes.</p>
       {relaxed && <p role="status">Relaxed checks can show artifacts or move a drawing that should stay still.</p>}
     </section>
   )

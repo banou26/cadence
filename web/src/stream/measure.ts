@@ -3,6 +3,7 @@ import type { Feed } from '../source/decode.ts'
 import type { FrameSource } from '../source/index.ts'
 import type { Shot } from '../record/index.ts'
 import type { Verdict } from '../analyse/cuts-gpu.ts'
+import type { GateAsk, Linked } from '../analyse/shadow.ts'
 import type { Clock } from './messages.ts'
 import type { Group, Window } from './window.ts'
 import type { Retained } from './planes.ts'
@@ -23,9 +24,35 @@ import { planeWindow } from './planes.ts'
 import { independentLimit, selectShot } from './selection.ts'
 import { displayLead, feedOf, frameOffset, timeAt } from './window.ts'
 
+/** Only the shot geometry and colour evidence survive a refusal for independent motion. */
+export type Deferred = { span: GateAsk['span'], linked: Linked, share: number, reason: string }
 export type Decision = {
   first: number, last: number, reason: string, shot?: Shot, checked?: Checked, independentShare?: number
+  deferred?: Deferred
   take?: () => Retained | undefined
+}
+
+/** Finish a buffered candidate from its original packets, with a fresh reader and the same output instants.
+ * No decoder, borrowed frame or analysis buffer from the earlier scan can be used here. */
+export const recheck = async (
+  g: Gpu, stream: Window, { span, linked, share, reason }: Deferred,
+  wanted: () => boolean, pace: Hooks['yield'],
+): Promise<Checked | undefined> => {
+  const [a, b] = span.frames
+  const source = feedOf(stream, a, b)
+  if (!source || !wanted()) return
+  const instants = instantsOf(a + frameOffset(stream), span.first, span.outputs, [2, 5])
+  const sh = await shadowOn(g, source.feed, pace, { native: true, local: true })
+  try {
+    if (!wanted()) return
+    const gate = await sh.gated(a, b, -source.base, linked, {
+      span, instants, submitMs: 12, inTime: wanted, due: wanted, room: () => () => {},
+    }, wanted)
+    const entry = measuredEntry(gate, span, stream.track.depth)
+    if (entry && wanted()) return { ...entry, independentShare: share, autoRefusal: reason }
+  } finally {
+    sh.destroy()
+  }
 }
 type Hooks = {
   active: () => boolean,
@@ -131,6 +158,10 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       const independentShare = j.order?.share
       if (!entry || !m) {
         const reason = j.gate?.verdict === 'moved' ? 'incomplete motion check' : j.gate?.why ?? j.reason
+        if (j.deferred && independentShare !== undefined && !j.deferred.tracks.some((t) => t.model === 'homography')) {
+          const deferred = { span, linked: j.deferred, share: independentShare, reason }
+          return { ...original(reason), independentShare, deferred }
+        }
         return { ...original(reason), independentShare }
       }
       if (m.tracks.some((t) => t.model === 'homography')) return original('unsupported transform')

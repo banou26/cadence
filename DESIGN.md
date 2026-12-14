@@ -1137,7 +1137,9 @@ one cycle of five outputs (two source frames at 24 fps), scaled down with the qu
 at slow playback rates. Count no coverage across a missing interval, a hold or a cut.
 After an unplanned gap within the same run of checked pictures, match a whole drawing
 to the video surface again. After a planned hold the raw clock still has to reach
-the next checked interval. The next shot uses its own ordinary entry check.
+the next checked interval. If its first picture never arrived or the intervals since
+then were discontinuous, require a new match there too. The next shot uses its own
+ordinary entry check.
 
 The worker retains the compact readings for complete whole-image attempts within the rolling window.
 The display can change the action of any check, the edge depth and the fallback. This applies
@@ -1159,6 +1161,19 @@ qualify again against the measured share. Live Keep accepts up to 100% independe
 100% average unsupported pixels, in addition to keeping flagged outputs. It still requires
 verified source pictures and complete readings without faults. The separate percentage limits
 in Custom still apply when each check is set to keep. No mode enables the layered renderer.
+
+For a live shot declined only for independent motion, finish the colour test on the
+samples already in hand. If it passes, keep its tracks, lead, noise threshold, source
+format, measured share and output interval in the rolling buffer. Keep no pixels for
+this purpose. When a new setting admits the shot, a fresh reader can finish the output
+checks from the original compressed groups between scans. A temporary device after
+end of input must pass the same arithmetic check and is released after the batch.
+An active shot needs at least a second left during playback. A visible pause lets it
+finish. Do not retry a refusal on each clock update. Ignore a stale result after a
+mode change, interruption or eviction. When the first buffered group is open, its
+leading pictures are no longer available after the preceding group is evicted.
+Update the current plans and decisions only.
+Auto's original decision, events and counts stay unchanged.
 
 The worker bounds its compressed window by both duration and bytes. When a verified
 scan picture occupies an exclusive decoder buffer, the scan can keep it by returning a

@@ -28,7 +28,7 @@ export type CadenceStats = {
 export type Cadence = {
   /** Pass directly to the media player's onOutput. The player keeps ownership of every buffer. */
   onOutput: (output: PlaybackOutput) => void
-  /** Switch the picture at the current time without interrupting playback or starting another analysis. */
+  /** Switch without interrupting playback. The worker can finish skipped checks on buffered shots. */
   setMode: (mode: CadenceMode) => void
   /** The selected conversions in the rolling buffer. A mode change clears the list until the worker replies. */
   plans: () => readonly CadencePlan[]

@@ -13,6 +13,7 @@ const mock = vi.hoisted(() => ({
   codec: 'avc1.640028',
   pause: vi.fn(), release: vi.fn(), scan: vi.fn(), open: vi.fn(), begin: vi.fn(), close: vi.fn(), paint: vi.fn(),
   display: vi.fn(), destroyed: vi.fn(), draw: vi.fn(), device: vi.fn(), native: vi.fn(), prime: vi.fn(), resume: vi.fn(),
+  recheck: vi.fn(), exact: vi.fn(),
 }))
 
 vi.mock('../../src/device.ts', () => ({ open: mock.device }))
@@ -25,7 +26,8 @@ vi.mock('../../src/stream/mp4.ts', () => ({
     key: n % 24 === 0, time: 10 + n / 24 + offset, data: Uint8Array.of(n),
   })),
 }))
-vi.mock('../../src/stream/measure.ts', () => ({ measureOn: mock.open }))
+vi.mock('../../src/stream/measure.ts', () => ({ measureOn: mock.open, recheck: mock.recheck }))
+vi.mock('../../src/link/exact.ts', () => ({ exactOf: mock.exact }))
 vi.mock('../../src/stream/paint.ts', () => ({ paintOn: mock.paint }))
 
 const start: Input = { type: 'start', pts: -10, from: 0, init: new ArrayBuffer(0) }
@@ -45,6 +47,7 @@ beforeEach(() => {
   mock.codec = 'avc1.640028'
   vi.stubGlobal('VideoDecoder', vi.fn())
   mock.native.mockResolvedValue(true)
+  mock.exact.mockResolvedValue({ exact: true })
   mock.device.mockImplementation(() => {
     const lost = Promise.withResolvers<void>()
     const id = mock.device.mock.calls.length
@@ -631,6 +634,141 @@ it('reports the active limit separately from Auto, including shots without frame
   handle(clock(5, 0, false))
   await vi.waitFor(() => expect(latest()?.plans).toEqual([]))
   expect(sent.filter((m) => m.type === 'shot').map((m) => m.converted)).toEqual([false, false])
+})
+
+const skippedMotion = (complete = true, scanning?: Promise<void>) => {
+  const span = { frames: [0, 23] as [number, number], first: 0, outputs: 59 }
+  const reason = 'layers are switched off: 2.91% of the frame moves on a track of its own over one moving track'
+  const share = 0.0291
+  const linked = { tracks: [], lead: 0, tau: 0.02, kind: { native: true, format: 'I420', matrix: 'bt709' } as const }
+  const deferred = { span, linked, share, reason }
+  mock.open.mockImplementationOnce(async (_g: unknown, _s: Window, hooks: { decision: (d: Decision) => void }) => ({
+    destroy: mock.release, pause: mock.pause,
+    scan: async () => {
+      mock.scan()
+      hooks.decision({ first: 0, last: 23, reason, independentShare: share, deferred })
+      await scanning
+    },
+  }))
+  const outputs = Array.from({ length: span.outputs }, (_, k): Reading => [k % 5 ? [0.03, 0.3, 190, 0, 0, 0, 0] : 0])
+  const checked = { ...span, verdict: 'repeat', autoRefusal: reason, independentShare: share,
+    tried: { tracks: [], lead: 0, tau: 0.02, readings: { tau: 5, outputs, changes: [] } } }
+  mock.recheck.mockResolvedValue(checked)
+  const { handle, sent } = setup()
+  const latest = () => sent.filter((m) => m.type === 'plans').at(-1)
+  handle(clock(1, 0.1, false))
+  handle(fragment(0, complete ? 24 : 73))
+  if (complete) handle({ type: 'end' })
+  return { deferred, checked, handle, sent, latest, reason }
+}
+
+it('checks buffered motion on a paused switch to Keep after scanning ends, without repeating the scan', async () => {
+  const { deferred, handle, sent, latest, reason } = skippedMotion()
+  await vi.waitFor(() => expect(mock.destroyed).toHaveBeenCalledOnce())
+  expect(latest()?.decisions[0]).toMatchObject({ converted: false, reason })
+  handle({ ...clock(2, 0.1, false), mode: { independentPercent: 2.9 } })
+  handle({ ...clock(3, 0.1, false), mode: 'keep', background: true })
+  expect(mock.recheck).not.toHaveBeenCalled()
+  handle({ ...clock(4, 0.1, false), mode: 'keep' })
+  await vi.waitFor(() => expect(latest()?.plans).toHaveLength(1))
+  expect(mock.recheck.mock.calls[0]![2]).toBe(deferred)
+  expect(mock.exact).toHaveBeenCalledOnce()
+  expect(mock.destroyed).toHaveBeenCalledTimes(2)
+  expect(mock.open).toHaveBeenCalledOnce()
+  expect(mock.begin).not.toHaveBeenCalled()
+  handle(clock(5, 0.1, false))
+  await vi.waitFor(() => expect(latest()?.decisions[0]).toMatchObject({ converted: false, reason }))
+  handle({ ...clock(6, 0.1), mode: 'keep' })
+  await vi.waitFor(() => expect(mock.begin).toHaveBeenCalledOnce())
+  expect(mock.recheck).toHaveBeenCalledOnce()
+  expect(mock.scan).toHaveBeenCalledOnce()
+  expect(sent.filter((m) => m.type === 'shot' || m.type === 'ready').map((m) => m.type)).toEqual(['ready', 'shot'])
+})
+
+it('discards stale checks and tries a refused read at most once per uninterrupted clock', async () => {
+  const { checked, handle, latest } = skippedMotion()
+  await vi.waitFor(() => expect(mock.destroyed).toHaveBeenCalledOnce())
+  const gate = Promise.withResolvers<unknown>()
+  mock.recheck.mockReturnValueOnce(gate.promise).mockResolvedValueOnce(undefined)
+  handle({ ...clock(2, 0.1, false), mode: 'keep' })
+  await vi.waitFor(() => expect(mock.recheck).toHaveBeenCalledOnce())
+  handle(clock(3, 0.1, false))
+  gate.resolve(checked)
+  await vi.waitFor(() => expect(mock.destroyed).toHaveBeenCalledTimes(2))
+  expect(latest()?.plans).toEqual([])
+  handle({ ...clock(4, 0.1, false), mode: 'keep' })
+  await vi.waitFor(() => expect(mock.destroyed).toHaveBeenCalledTimes(3))
+  for (let i = 0; i < 50; i++) handle({ ...clock(4, 0.1, false), mode: 'keep' })
+  expect(mock.recheck).toHaveBeenCalledTimes(2)
+  expect(latest()?.plans).toEqual([])
+  handle({ ...clock(5, 0, false), mode: 'keep' })
+  await vi.waitFor(() => expect(latest()?.plans).toHaveLength(1))
+  expect(mock.recheck).toHaveBeenCalledTimes(3)
+})
+
+it('does not reopen an ended or expired shot or gate on an inexact replacement device', async () => {
+  const { handle, latest } = skippedMotion()
+  await vi.waitFor(() => expect(mock.destroyed).toHaveBeenCalledOnce())
+  const end = latest()!.decisions[0]!.end
+  handle({ ...clock(2, end, false), ended: true, mode: 'keep' })
+  handle({ ...clock(3, end, false), mode: 'keep' })
+  await vi.waitFor(() => expect(latest()?.revision).toBe(3))
+  expect(mock.device).toHaveBeenCalledOnce()
+  mock.exact.mockResolvedValueOnce({ exact: false })
+  handle({ ...clock(4, 0, false), mode: 'keep' })
+  await vi.waitFor(() => expect(mock.destroyed).toHaveBeenCalledTimes(2))
+  expect(mock.recheck).not.toHaveBeenCalled()
+  expect(latest()?.plans).toEqual([])
+})
+
+it.for([false, true])('stops reporting a pending check after the clock passes it (seek: %s)', async (seek) => {
+  const { checked, handle, latest } = skippedMotion(false)
+  const hold = Promise.withResolvers<unknown>()
+  mock.recheck.mockReturnValueOnce(hold.promise)
+  await vi.waitFor(() => expect(latest()?.decisions).toHaveLength(1))
+  handle({ ...clock(2, 0.05, false), mode: 'keep' })
+  await vi.waitFor(() => expect(mock.recheck).toHaveBeenCalledOnce())
+  expect(mock.device).toHaveBeenCalledOnce()
+  expect(mock.exact).not.toHaveBeenCalled()
+  expect(latest()?.decisions[0]?.reason).toBe('checking buffered pictures')
+  handle({ ...clock(2, 1.2), epoch: seek ? 3 : 2, mode: 'keep' })
+  hold.resolve(checked)
+  await vi.waitFor(() => expect(latest()?.decisions[0]?.reason).toBe('already playing'))
+  expect(latest()?.plans).toEqual([])
+  handle({ ...clock(4, 0.01, false), revision: 2, mode: 'keep' })
+  await vi.waitFor(() => expect(latest()?.plans).toHaveLength(1))
+  expect(mock.recheck).toHaveBeenCalledTimes(2)
+  expect(mock.scan).toHaveBeenCalledOnce()
+})
+
+it('clears a queued check when playback overtakes the shot before the scanner is free', async () => {
+  const scanning = Promise.withResolvers<void>()
+  const { handle, latest } = skippedMotion(false, scanning.promise)
+  await vi.waitFor(() => expect(latest()?.decisions).toHaveLength(1))
+  handle({ ...clock(2, 0, false), mode: 'keep' })
+  await vi.waitFor(() => expect(latest()?.decisions[0]?.reason).toBe('checking buffered pictures'))
+  handle({ ...clock(2, 1.25), mode: 'keep' })
+  scanning.resolve()
+  await vi.waitFor(() => expect(latest()?.decisions[0]?.reason).toBe('already playing'))
+  expect(mock.recheck).not.toHaveBeenCalled()
+})
+
+it('drops a pending plan if an open group loses the predecessor needed for its leading pictures', async () => {
+  const { checked, handle, latest } = skippedMotion(false)
+  const hold = Promise.withResolvers<unknown>()
+  mock.recheck.mockReturnValueOnce(hold.promise)
+  await vi.waitFor(() => expect(latest()?.decisions).toHaveLength(1))
+  handle({ ...clock(2, 0, false), mode: 'keep' })
+  await vi.waitFor(() => expect(mock.recheck).toHaveBeenCalledOnce())
+  const s: Window = mock.open.mock.calls[0]![1]
+  // Emulate an eviction exposing an open GOP with two leading pictures.
+  const first = s.groups[0]!
+  first.samples[0]!.key = false
+  first.samples.unshift({ ...first.samples.splice(2, 1)[0]!, key: true, open: true })
+  handle(fragment(73, 1))
+  hold.resolve(checked)
+  await vi.waitFor(() => expect(latest()?.decisions).toEqual([]))
+  expect(latest()?.plans).toEqual([])
 })
 
 it('can retain two adjacent shots, releases each after display and seeks back by decoding', async () => {

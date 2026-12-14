@@ -218,10 +218,11 @@ The Keep preset allows both independent motion and shot error up to 100%. Choosi
 for each individual check in Custom still respects Custom's separate percentage limits.
 For example, `cadence.setMode({ independentPercent: 3 })` lets Cadence check a whole-picture move
 even where 2.18% of the frame appears to hold still. This can move a drawing that should stay in place.
-It never enables the layered renderer. Raising the limit applies to upcoming analysis and shots with
-complete readings in the rolling buffer. A shot already excluded before its frame checks needs a new
-scan, for example after a seek to an earlier cut. Lowering or removing the limit immediately rechecks
-eligibility. Unverified source frames and incomplete checks always stay original.
+It never enables the layered renderer. When you raise the limit or choose Keep, the worker can finish
+the frame checks for a buffered camera move it previously declined for independent motion. It reuses
+the measured tracks, reads the buffered packets again and verifies the pictures. Playback continues
+on the original while the checks run. Pausing can give a current shot more time. Lowering or removing
+the limit immediately rechecks eligibility. Unverified pictures and incomplete checks stay original.
 
 Invalid options throw before changing the current mode.
 `cadence.plans()` returns the selected shots in the current buffer, each with `start` and `end` in seconds,
@@ -239,6 +240,8 @@ counts transfers to the visible canvas, `queued` counts waiting pictures, `expir
 pictures and pictures passed over while matching a late start, and `discarded` counts interruptions
 such as a seek. The browser's compositor and display can
 still skip a refresh. Use `video.getVideoPlaybackQuality()` separately for the source video's dropped frames.
+After a gap in a pan the player waits for continuous pictures before returning to Cadence. Short
+stretches between held outputs can therefore remain original even if the individual pictures pass.
 
 Cadence can sample a 64 by 36 grid on up to eight video frames per run to match the host's colours.
 If the browser's 2D canvas misses a brightness change, the worker can measure a GPU copy at the

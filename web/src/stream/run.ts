@@ -5,16 +5,18 @@ import type { Window } from './window.ts'
 import type { Portable } from './decoder.ts'
 import type { Retained } from './planes.ts'
 import type { Checked } from './selection.ts'
+import type { Deferred } from './measure.ts'
 
 import { open } from '../device.ts'
 import { checkCompletion } from '../completion.ts'
+import { exactOf } from '../link/exact.ts'
 import { nativeFeed } from '../source/decode.ts'
 import { decodeAhead } from './ahead.ts'
 import { decoderFrom, packetReaders } from './decoder.ts'
-import { measureOn } from './measure.ts'
+import { measureOn, recheck } from './measure.ts'
 import { videoSamples, videoTrack } from './mp4.ts'
 import { paintOn } from './paint.ts'
-import { selectionOf } from './selection.ts'
+import { independentLimit, selectionOf } from './selection.ts'
 import { surfaceGrid, swatchOf } from './swatches.ts'
 import { append, appendEnd, bufferedEnd, displayLead, feedOf, frameOffset, intervalOf, ready, scanEnd, timeAt, windowOf } from './window.ts'
 
@@ -23,6 +25,7 @@ type Plan = {
   first: number, start: number, end: number, standard?: Shot, checked?: Checked,
   autoReason: string, reason: string, independentShare?: number,
   selected?: Shot, revision?: number, pixels?: Retained, sent?: number,
+  deferred?: Deferred, selectedEpoch?: number, tried?: number,
 }
 type Current = {
   plan: Plan, epoch: number, k: number, join: boolean, colour?: DisplayColour, colourBy?: number, offeredUntil?: number,
@@ -60,6 +63,10 @@ const firstWhole = (s: Window, shot: Shot, time: number) => {
 }
 
 const queueTime = (rate: number) => 0.3 * Math.min(1, rate)
+const CHECKING = 'checking buffered pictures'
+
+// Leading pictures of an open group need the previous key, which may have been evicted.
+const firstReadable = (s: Window) => s.groups[0]?.samples[0]!.n ?? s.next
 
 // Restarting the portable decoder can mean reading seconds of video from the last keyframe.
 // During a pause or comparison with the original keep just the current pan. Only rejoin where the renderer
@@ -99,11 +106,17 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
   const devices = new Set<Gpu>()
   const plans: Plan[] = []
   let changed = false
+  const requested = (p: Plan) => {
+    const limit = independentLimit(clock.mode)
+    return p.deferred && limit !== undefined && Math.fround(p.deferred.share) <= Math.fround(limit)
+  }
   const select = (p: Plan, s: Window) => {
     const { mode } = clock
     const selected = mode !== 'auto' && p.checked ? selectionOf(p.checked, frameOffset(s), mode) : undefined
     p.selected = mode === 'auto' ? p.standard : selected?.shot
     p.reason = selected?.reason ?? (mode === 'original' ? 'original mode' : p.autoReason)
+    if (requested(p)) p.reason = clock.ended || p.end <= clock.time ? 'already playing' : CHECKING
+    p.selectedEpoch = clock.epoch
     p.revision = clock.revision
     changed = true
   }
@@ -161,8 +174,11 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
   }
   const render = task(async (s) => {
     const { time, epoch, rate, mode, revision } = clock
-    const base = s.groups[0]?.first ?? s.next
-    for (const p of plans) if (p.first >= base && p.revision !== revision) select(p, s)
+    const base = firstReadable(s)
+    for (const p of plans) {
+      const refresh = p.deferred && (p.selectedEpoch !== epoch || (p.reason === CHECKING && p.end <= time))
+      if (p.first >= base && (p.revision !== revision || refresh)) select(p, s)
+    }
     // Reading from the last key frame and filling a cold texture array can take seconds
     // with either decoder. Only the short display queue below can send pictures to the page.
     const lead = displayLead(rate)
@@ -281,8 +297,42 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     retire(scanning)
     scanning = undefined
   }
+  // A setting change can make an earlier refusal eligible. Run its remaining checks
+  // between scan groups, never alongside another shot's linking or output checks.
+  const checkBuffered = async (s: Window) => {
+    const { epoch } = clock
+    const valid = (p: Plan) => !closed && !clock.ended && !hidden && epoch === clock.epoch &&
+      p.first >= firstReadable(s) && !!requested(p)
+    const pending = plans.filter((p) => p.tried !== epoch && p.end > clock.time && valid(p))
+    if (!pending.length) return
+    const g = scanning ?? await device()
+    try {
+      const exact = !!scanning || (await exactOf(g)).exact
+      for (const p of pending) {
+        if (!valid(p)) continue
+        p.tried = epoch
+        const current = () => valid(p) && p.end > clock.time && (!clock.playing || p.start > clock.time || p.end - clock.time >= 1)
+        const checked = exact && current()
+          ? await recheck(g, s, p.deferred!, current, () => hidden?.promise ?? urgent)
+          : undefined
+        if (!valid(p)) continue
+        if (checked && current()) {
+          p.checked = checked
+          p.deferred = undefined
+          select(p, s)
+        } else {
+          p.reason = current() ? 'incomplete motion check' : 'already playing'
+          changed = true
+        }
+        render()
+      }
+    } finally {
+      if (!scanning) retire(g)
+    }
+  }
   const analyse = task(async (s) => {
-    if (scanned || hidden) return
+    if (hidden) return
+    if (scanned) return checkBuffered(s)
     if (clock.ended) {
       if (analyst || s.complete) await finishScan()
       return
@@ -332,7 +382,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
           })
           const plan: Plan = {
             first: d.first, standard: d.shot, checked: d.checked, start, end,
-            autoReason: d.reason, reason: d.reason, independentShare: d.independentShare,
+            autoReason: d.reason, reason: d.reason, independentShare: d.independentShare, deferred: d.deferred,
           }
           select(plan, s)
           if (plan.selected && end > clock.time) plan.pixels = d.take?.()
@@ -343,6 +393,10 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       if (!closed) post({ type: 'ready', decoder: s.planes ? 'wasm' : 'webcodecs' })
     }
     while (!closed && !hidden && !clock.ended) {
+      if (independentLimit(clock.mode) !== undefined) {
+        await checkBuffered(s)
+        if (closed || hidden || clock.ended) break
+      }
       const group = s.groups.find((g) => g.first >= next)
       if (!group || !ready(s, group)) break
       ahead?.advance(next)
@@ -374,7 +428,8 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         dispose()
         post({ type: 'saved-end', samples }, samples.map((x) => x.data.buffer))
       } else if (message.type === 'clock') {
-        const resume = !!hidden || clock.ended
+        const resume = !!hidden || clock.ended ||
+          (message.epoch !== clock.epoch && independentLimit(message.mode) !== undefined && plans.some((p) => p.deferred))
         clock = message
         if (clock.background && !clock.ended) {
           if (!hidden) analyst?.pause()
@@ -398,7 +453,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
           if (message.type === 'fragment') post({ type: 'received', bytes: message.data.byteLength })
         }
         if (starting && stream.fromStart && stream.origin !== undefined) post({ type: 'origin', time: stream.origin })
-        if (plans.length && plans[0]!.first < (stream.groups[0]?.first ?? stream.next)) render()
+        if (plans.length && plans[0]!.first < firstReadable(stream)) render()
         analyse()
       }
     } catch (error) {

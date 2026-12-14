@@ -2,13 +2,14 @@ import type { Gpu } from '../../src/device.ts'
 import type { Pace } from '../../src/pace.ts'
 import type { Feed } from '../../src/source/decode.ts'
 import type { GateAsk } from '../../src/analyse/shadow.ts'
-import type { Decision } from '../../src/stream/measure.ts'
+import type { Decision, Deferred } from '../../src/stream/measure.ts'
 import type { Retained } from '../../src/stream/planes.ts'
 import type { CadenceMode } from '../../src/stream/messages.ts'
 import type { VideoTrack } from '../../src/stream/mp4.ts'
 
 import { beforeEach, describe, expect, it, vi } from 'vite-plus/test'
-import { measureOn } from '../../src/stream/measure.ts'
+import { measureOn, recheck } from '../../src/stream/measure.ts'
+import { outputsIn } from '../../src/record/index.ts'
 import { instantsOf } from '../../src/record/timeline.ts'
 import { append, feedOf, windowOf } from '../../src/stream/window.ts'
 
@@ -23,6 +24,7 @@ const state = vi.hoisted(() => ({
   readers: [] as boolean[], timing: [] as unknown[],
   instants: [] as number[][],
   batchSizes: [] as number[][],
+  later: vi.fn(), dispose: vi.fn(), defer: false,
 }))
 vi.mock('../../src/source/decode.ts', async (load) => ({
   ...await load<typeof import('../../src/source/decode.ts')>(), I420_BYTES: 8, frameReader: state.reader,
@@ -99,11 +101,16 @@ vi.mock('../../src/analyse/shadow.ts', () => ({
       expect(state.live).toBeLessThanOrEqual(6)
       const extra = state.extra ? { order: { share: 0.0218 }, autoRefusal: '2.18% of the frame holds still' } : {}
       state.gate?.(a, ask)
+      if (state.defer) return {
+        stage: 'layers', reason: 'independent motion', order: { share: 0.0291 },
+        deferred: { tracks: [], lead: 0, tau: 0.02, kind: { native: true, format: 'I420', matrix: 'bt709' } },
+      }
       const outputs = Array.from({ length: span.outputs - Number(state.partial) }, () => [0])
       const entry = { ...span, verdict: 'moved', moved: { tracks: [], tau: 0.03, lead: 0, readings: { outputs } } }
       return { ...extra, stage: 'moved', gate: { entry, end: state.end, verdict: 'moved', outputs: span.outputs, kind: { native: state.native, format: 'I420', matrix: 'bt709' } } }
     },
-    destroy: () => {},
+    gated: (...args: unknown[]) => state.later(feed, ...args),
+    destroy: state.dispose,
   }),
 }))
 
@@ -134,12 +141,63 @@ beforeEach(() => {
   state.limits = []
   state.mode = 'auto'
   state.extra = false
+  state.defer = false
+  state.later.mockReset()
+  state.dispose.mockClear()
   state.instants = []
   state.batchSizes = []
   Object.assign(state, { exact: true, native: true, partial: false, now: -1, open: true, end: 'judged', fail: false, live: 0, checked: [], cuts: new Set() })
 })
 
 describe('a fresh analysis of the player’s stream', () => {
+  it('finishes a deferred check from the compressed group on the same output grid without the scan reader', async () => {
+    const { s, reader, decisions } = await setup()
+    state.defer = true
+    state.cuts.add(25)
+    append(s, [...group(0, 24), ...group(24, 24)], true)
+    await reader.scan(s.groups[0]!)
+    await reader.scan(s.groups[1]!)
+    await reader.destroy()
+    const job = decisions[1]!.deferred!
+    expect(job).toMatchObject({ share: 0.0291, reason: 'independent motion', span: { frames: [25, 47] } })
+    expect(state.live).toBe(0)
+    const before = state.dispose.mock.calls.length
+    const { span } = job
+    const moved = { ...job.linked, readings: { outputs: Array.from({ length: span.outputs }, () => [0]) } }
+    const gate = { end: 'judged', outputs: span.outputs, verdict: 'moved', kind: job.linked.kind,
+      entry: { ...span, moved, verdict: 'moved' } }
+    state.later.mockResolvedValueOnce(gate)
+    const result = await recheck({} as Gpu, s, job, () => true, () => undefined)
+    expect(result).toMatchObject({ ...span, independentShare: 0.0291, autoRefusal: job.reason })
+    const [feed, first, last, base, linked, ask] = state.later.mock.calls[0]!
+    expect(feed.planes).toBeUndefined()
+    expect(feed.holds).toBeUndefined()
+    expect([first, last, base]).toEqual([25, 47, -24])
+    expect(linked).toBe(job.linked)
+    expect(ask.instants).toEqual(state.instants[1])
+    expect(state.dispose).toHaveBeenCalledTimes(before + 1)
+    expect(state.checked).toHaveLength(2)
+    for (const invalid of [{ end: 'unreadable' }, { outputs: span.outputs - 1 }, { kind: { ...gate.kind, depth: 10 } }]) {
+      state.later.mockResolvedValueOnce({ ...gate, ...invalid })
+      expect(await recheck({} as Gpu, s, job, () => true, () => undefined)).toBeUndefined()
+    }
+    expect(state.dispose).toHaveBeenCalledTimes(before + 4)
+  })
+
+  it('does not open a reader when an override is cancelled or its group has gone', async () => {
+    const s = windowOf(track, 0)
+    append(s, group(0, 24), true)
+    const job: Deferred = {
+      span: { frames: [0, 23], ...outputsIn(0, 23, 24, [2, 5]) }, share: 0.04, reason: 'independent motion',
+      linked: { tracks: [], lead: 0, tau: 0.02, kind: { native: true, format: 'I420', matrix: 'bt709' } },
+    }
+    expect(await recheck({} as Gpu, s, job, () => false, () => undefined)).toBeUndefined()
+    s.groups.length = 0
+    expect(await recheck({} as Gpu, s, job, () => true, () => undefined)).toBeUndefined()
+    expect(state.later).not.toHaveBeenCalled()
+    expect(state.dispose).not.toHaveBeenCalled()
+  })
+
   it.for([
     { mode: { independentPercent: 3 }, limit: 0.03 }, { mode: 'keep' as const, limit: 1 },
   ])('uses the current motion limit $limit during analysis and keeps Auto separate from extra attempts', async ({ mode, limit }) => {

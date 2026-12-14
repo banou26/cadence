@@ -38,6 +38,7 @@ import { packReadings } from '../record/readings.ts'
 import { attempt, attemptBytes, inputOf, kindOf } from '../gate/attempt.ts'
 import { extraAttempt, orderBanded } from '../gate/bands.ts'
 import { orderOn, tabTable } from '../gate/evidence.ts'
+import { MOST_MOVING, movingOf } from '../gate/follows.ts'
 import { apartOf, apartShare, colourMotion, leadOf, orderOf, sharesOf, sharesPlan, speedOf } from '../gate/order.ts'
 import { DEFAULT } from '../gate/policy.ts'
 import { moves } from '../record/track.ts'
@@ -278,6 +279,8 @@ export type Shadowed = {
   order?: { fastest: number, support: number, share: number }
   /** Auto's independent motion refusal when a live custom limit requested a full gate anyway. */
   autoRefusal?: string
+  /** A verified camera move declined only for independent motion. No pixels or GPU handles. */
+  deferred?: Linked
   /** (slice 6, step 8b) for an order 'moved': the lead's index, the third read's kind, and the gate when it was asked */
   lead?: number, kind?: Kind, gate?: Gated,
   /** ms of each part, the frames each read read, the frames kept at most (float32 and half luma; RGBA) */
@@ -663,8 +666,17 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
           }
           const banded = orderBanded(done, v, bands)
           const autoRefusal = banded.order[0] !== 'moved' ? banded.reason : undefined
-          if (autoRefusal && !(local && extraAttempt(v, bands, options.independentLimit?.()))) {
-            return out(banded !== done ? 'band' : stageOf(done.order, done.reason), autoRefusal, details)
+          const declined = (deferred?: Linked) =>
+            out(banded !== done ? 'band' : stageOf(done.order, done.reason), banded.reason, { ...details, deferred })
+          const live = local && !!options.independentLimit
+          const defer = !!autoRefusal && !(live && extraAttempt(v, bands, options.independentLimit?.()))
+          if (defer && !live) return declined()
+          if (defer && !extraAttempt(v, bands, 1)) {
+            // When both checks fail, raising the motion limit cannot recover a weak lead.
+            return out('band', done.order[0] === 'moved' ? banded.reason : 'camera motion too slow or weak to verify', details)
+          }
+          if (live && movingOf(tracks).length > MOST_MOVING) {
+            return out('long', 'too many moving tracks for the frame checks', details)
           }
           if (local) {
             drop(new Set(plan.pairs.flatMap((n) => [n, n + 1])))
@@ -672,11 +684,11 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
             const stationary = tracks[plan.most]!.model === 'identity' ? noise.tau : undefined
             const motion = await colourMotion(o, frame, plan.pairs, stationary)
             longestGpu = Math.max(longestGpu, o.stats.longestGpu)
-            if (!motion) {
-              return out('still', 'the sampled colours show too little motion', details)
-            }
+            if (!motion) return out('still', 'the sampled colours show too little motion', details)
           }
-          return out('moved', done.reason, { ...details, autoRefusal, lead, kind: kind!, moved: { tracks, lead, tau: noise.tau, kind: kind! } })
+          const moved = { tracks, lead, tau: noise.tau, kind: kind! }
+          if (defer) return declined(moved)
+          return out('moved', done.reason, { ...details, autoRefusal, lead, kind: kind!, moved })
         } finally {
           ms.order = performance.now() - t0
           tally(o.stats)
@@ -698,6 +710,6 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
     unit.destroy()
     for (const r of rows.values()) r.destroy()
   }
-  return { judge, luma32, destroy, costs }
+  return { judge, gated, luma32, destroy, costs }
 }
 export type Shadow = Awaited<ReturnType<typeof shadowOn>>

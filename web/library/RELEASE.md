@@ -19,5 +19,18 @@ with an explicit `--tag alpha`. It also installs that tarball into an empty Type
 consumer and checks the ESM exports and Vite worker URL. The worker must be a separate file
 on the page's origin with the same bytes as the build. No upload or registry change occurs.
 
-On success the output contains `package/` and its verified tarball. Use the tarball for
-integration testing. Preserve `--tag alpha` on publication so the release does not move `latest`.
+On success the output contains `package/` and its verified tarball. Use that tarball
+for local integration tests.
+
+## Publish from GitHub
+
+Run [Publish Cadence](../../.github/workflows/publish-lib.yml) on `main` with the
+exact version in `web/library/package.json`. The check job builds and tests the
+archive. The publish job verifies its integrity, uses npm trusted publishing with
+`--tag alpha` and downloads the published archive to verify it again. The registry
+can list a new version before its tarball is available.
+
+The workflow also advances `latest` if it points to an older alpha of the same
+series. A stable default stays in place. To resume an interrupted publication,
+first check the registry and the original workflow artifact. A retry can reuse
+an existing version only when the archive matches byte for byte.

@@ -6925,3 +6925,30 @@ reversing the order. WebKit used the portable decoder. One WebKit trial took
 30.1 seconds on the new build. Compare wall time for whole shots. With alternating
 long and short passes in a separate test, WebKit sometimes returned the preceding
 pass's GPU timestamps when a query was resolved in the same submission.
+
+## Desktop verification and lighting selection, 15 December 2026
+
+Chrome 158 on Linux used a private Weston display. Both the RTX 5090 and AMD
+RDNA 2 returned all 874,800 region weights unchanged and agreed on the noise
+ranks, including ties and partial rows. With eight 1080p pairs of the synthetic
+pan, the full noise measurement took 68.35 ms with host selection and 45.25 ms
+with GPU selection on NVIDIA. The corresponding times on AMD were 316.75 and
+283.10 ms. These are wall times including the readback.
+
+On the same desktop, native 1080p AVC verification in 12 trials per method
+took 0.743 ms per frame for JavaScript and 0.336 ms for direct SIMD. The full
+read took 3.03 and 2.77 ms respectively. With injected failures, both paths
+retried the same five reads. Both preserved the source buffers needed later.
+
+The lighting pass at `ef956e3` selects one lower median per channel instead
+of sorting all 1,600 samples. On the Mac, two passes in opposite orders over
+the same 11 shots gave median wall times of 19.60 s before and 18.31 s after
+in Chromium, and 26.51 s before and 22.20 s after in WebKit. All shot boundaries,
+decisions and measurements matched within each browser. Load varied. Combining
+this change with a shorter Fourier transform did not improve either median.
+
+The 735 output plans of the three accepted shots were offered to the gate
+multiple times as batches filled. One instrumented Chromium run counted 9,633
+carry tests and 9,583 motion tests. With reuse at `a5f7fdf` each ran 735 times.
+Their combined time fell from 62 to 9 ms. The two runs had different loads
+and this small saving did not translate into a faster overall scan in that pair.

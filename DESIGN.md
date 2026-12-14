@@ -1008,6 +1008,15 @@ Discarding a chain also discards its pending matrix uploads. Surviving regions b
 the device budget use disjoint views of one readback per follow. Release unused chain
 storage before allocating the track estimator's alignment buffers.
 
+When extending a track, a step needs at least 85% of the lesser of two
+texture medians. Fix the track-wide sample before adding moves. Flush
+queued region carries with that sample or, if there are none, wait until
+the first step to judge. Compare the nearest eight moves only for a step
+that passes its motion vote and falls below the track-wide threshold.
+Keep insertion order for equal distances. If replacing all missing shares
+by either extreme gives the same decision, use it without measuring them.
+A step exactly at either threshold passes the texture check.
+
 Track alignment measures a quarter of a job at a time until the device can group them.
 Within one submission and iteration, independent quarters can share a dispatch. Each job
 keeps its own row of 128 partial sums. The solve reads every block in the same order,

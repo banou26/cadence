@@ -15,6 +15,7 @@ import { fit, inverse, join, motionOf, mul, REF, supportOf } from './chains.ts'
 export const TRACKS = { REST: 4, EQUAL: 1e-3, MISSES: 5.0, PRIOR: 0.1, REDRAWN: 0.24, ZOOMED: 0.01, BASELINES: [1, 2, 4], CHAIN: REF.CHAIN }
 
 const H = 1080, W = 1920
+const TEXTURE_RATIO = 0.85
 /** The screen's corners (tracks._corners): (0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1). */
 export const CORNERS: [number, number][] = [[0, 0], [W - 1, 0], [0, H - 1], [W - 1, H - 1]]
 const maxAbs = (v: number[]) => v.reduce((a, x) => Math.max(a, Math.abs(x)), 0)
@@ -336,6 +337,7 @@ export const motionsOf = async <R>(ops: TrackOps<R>, pairs: TrackPair[], chain: 
       : first < c && c < last ? (kept.get(c) ?? fit(coarse, c).expected) : coarse.get(c < first ? first : last)!)
   }
   const spread = new Map<number, number[]>(), states = new Map<number, State>(), regions = new Map<number, R>()
+  let carried = false
   for (let q = 0; q < n - 1; q++) {
     const c = Math.min(Math.floor(q / stride), pairs.length - 1)
     if (!marks.has(c)) continue
@@ -343,7 +345,10 @@ export const motionsOf = async <R>(ops: TrackOps<R>, pairs: TrackPair[], chain: 
     states.set(q, marks.get(c)!)
     spread.set(q, (coarse.has(c) && stride > 1 ? fit(coarse, x).expected : steps[c - lo]!).map((v) => v / stride))
     if (q % stride === 0 && q < stride * pairs.length && chain.regions.has(c)) regions.set(q, chain.regions.get(c)!)
-    else if (regions.has(q - 1)) regions.set(q, ops.carry(regions.get(q - 1)!, motionOf(spread.get(q - 1)!), 0))
+    else if (regions.has(q - 1)) {
+      regions.set(q, ops.carry(regions.get(q - 1)!, motionOf(spread.get(q - 1)!), 0))
+      carried = true
+    }
   }
   const moves = new Map<number, number[]>()
   for (const [q, s] of states) if (s === MOVE) moves.set(q, spread.get(q)!)
@@ -358,16 +363,19 @@ export const motionsOf = async <R>(ops: TrackOps<R>, pairs: TrackPair[], chain: 
     return median(near.map((p) => shares.get(p)!))
   }
   const mk = [...moves.keys()]
-  const every = await seen(mk.filter((_, i) => i % Math.max(1, Math.floor(mk.length / 8)) === 0))
+  const sampled = mk.filter((_, i) => i % Math.max(1, Math.floor(mk.length / 8)) === 0)
+  // Flush queued carries with the first texture sample. Otherwise a complete track may use no samples at all.
+  let every = carried ? await seen(sampled) : undefined
   const wide = new Map<number, R>()
   const span = () => [Math.min(...moves.keys()), Math.max(...moves.keys())] as const
-  const judge = async (q: number, region: R, texture: number): Promise<{ state: State | null, move: number[], expected: number[], region: R }> => {
+  const judge = async (q: number, region: R, belowNearby?: (share: number) => Promise<boolean>): Promise<{ state: State | null, move: number[], expected: number[], region: R }> => {
+    every ??= await seen(sampled)
     const expected = fit(moves, q, undefined, 4).expected
     const init = motionOf(expected)
     const [a, b] = span()
     const near = a < q && q < b ? init : await ops.refined(q, region, init, model)
     const m = (await ops.measure([{ q, span: 1, init: maxAbs(sub(shift(near), expected)) <= 2 ? near : init, region }], model))[0]!
-    const state = await judgeOf(ops, q, region, m, expected, texture)
+    const state = await judgeOf(ops, q, region, m, expected, every, belowNearby)
     const move = shift(m)
     if (state === MOVE && maxAbs(sub(move, expected)) <= 1) return { state, move, expected, region }
     const moving = others.filter((o) => o[q]!.some((v, i) => v !== o[q + 1]![i]))
@@ -383,7 +391,7 @@ export const motionsOf = async <R>(ops: TrackOps<R>, pairs: TrackPair[], chain: 
       if (e < d) { d = e; at = i }
     })
     const q = left.splice(at, 1)[0]!
-    const j = await judge(q, regions.get(q)!, every)
+    const j = await judge(q, regions.get(q)!)
     if (j.state === MOVE) { states.set(q, MOVE); moves.set(q, j.move) }
   }
   for (const step of [-1, 1] as const) {
@@ -394,8 +402,15 @@ export const motionsOf = async <R>(ops: TrackOps<R>, pairs: TrackPair[], chain: 
       const held = await ops.heldOf(q, trend)
       trend = step === -1 ? inverse(trend) : trend
       wide.set(q, ops.times(ops.carry(wide.get(q - step) ?? regions.get(q - step)!, trend, 1.0), held))
-      const nearest = [...moves.keys()].map((p, i) => [p, i] as const).sort((x, y) => Math.abs(x[0] - q) - Math.abs(y[0] - q) || x[1] - y[1]).slice(0, 8).map(([p]) => p)
-      const j = await judge(q, ops.times(ops.carry(regions.get(q - step)!, trend, 0), held), Math.min(every, await seen(nearest)))
+      const belowNearby = async (share: number) => {
+        const nearest = [...moves.keys()].sort((x, y) => Math.abs(x - q) - Math.abs(y - q)).slice(0, 8)
+        // A partially measured median lies between the two extremes of its missing readings.
+        const bound = (v: number) => TEXTURE_RATIO * median(nearest.map((p) => shares.get(p) ?? v))
+        if (share >= bound(Infinity)) return false
+        if (share < bound(-Infinity)) return true
+        return share < TEXTURE_RATIO * (await seen(nearest))
+      }
+      const j = await judge(q, ops.times(ops.carry(regions.get(q - step)!, trend, 0), held), belowNearby)
       spread.set(q, j.expected)
       if (j.state === null) break
       states.set(q, j.state)
@@ -414,13 +429,16 @@ export const motionsOf = async <R>(ops: TrackOps<R>, pairs: TrackPair[], chain: 
   return { motions, states, model, regions }
 }
 
-/** tracks._judge: how the track goes on at pair q, voted on its cells. */
-export const judgeOf = async <R>(ops: TrackOps<R>, q: number, region: R, m: Matrix, expected: number[], seen: number): Promise<State | null> => {
+/** Judge a step on its cells. The nearby texture median can only lower
+ * the threshold, so request it only if the track-wide comparison fails. */
+export const judgeOf = async <R>(
+  ops: TrackOps<R>, q: number, region: R, m: Matrix, expected: number[], seen: number, belowNearby?: (share: number) => Promise<boolean>,
+): Promise<State | null> => {
   const off = maxAbs(sub(shift(m), expected))
   const both = off > 1 && ops.votes ? await ops.votes([{ q, region, m, base: null }, { q, region, m, base: motionOf(expected) }], 1) : undefined
   const vote = both?.[0] ?? await ops.vote(q, region, m, null)
   if ((vote[2]! >= 0.5 && vote[0]! >= 0.75) || vote[1]! < 0.5) return null
-  if (vote[3]! < 0.85 * seen) return REDRAW
+  if (vote[3]! < TEXTURE_RATIO * seen && (!belowNearby || await belowNearby(vote[3]!))) return REDRAW
   return off <= 1 || (both?.[1] ?? await ops.vote(q, region, m, motionOf(expected)))[2]! < 1 / 3 ? MOVE : REDRAW
 }
 

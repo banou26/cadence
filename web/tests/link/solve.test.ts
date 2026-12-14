@@ -59,9 +59,9 @@ describe('the strict readings of holds and redraws', () => {
 })
 
 describe('votes taken together', () => {
-  it('asks for texture at the sampled moves together, in the reference order', async () => {
-    const qs = Array.from({ length: 19 }, (_, q) => q)
-    const chain = { states: new Map(qs.map((q) => [q, 'move' as const])), picks: new Map(qs.map((q) => [q, 1])), regions: new Map(qs.map((q) => [q, q + 100])) }
+  it('flushes carried regions with the sampled moves together, in the reference order', async () => {
+    const qs = Array.from({ length: 10 }, (_, q) => q)
+    const chain = { states: new Map(qs.map((q) => [q, 'move' as const])), picks: new Map(qs.map((q) => [q, 1])), regions: new Map(qs.map((q) => [q, 2 * q + 100])) }
     const pairs = qs.map(() => ({ matrices: [T(0), T(2)], models: ['identity', 'translation'], supports: [0, 0.1] }))
     const batches: number[][] = []
     const vote = async (q: number) => [0, 1, 0, q / 20]
@@ -70,9 +70,39 @@ describe('votes taken together', () => {
       for (const j of jobs) expect([j.region, j.base]).toEqual([100 + j.q, null])
       return Promise.all(jobs.map((j) => vote(j.q)))
     }
-    const run = (group: boolean) => motionsOf({ ...unused, vote, votes: group ? votes : undefined }, pairs, chain, 1, 20, [])
+    const run = (group: boolean) => motionsOf({ ...unused, carry: (r) => r + 1, vote, votes: group ? votes : undefined }, pairs, chain, 2, 21, [])
     expect(await run(true)).toEqual(await run(false))
     expect(batches).toEqual([[0, 2, 4, 6, 8, 10, 12, 14, 16, 18]])
+  })
+  const extension = (count: number) => {
+    const qs = Array.from({ length: 16 }, (_, q) => q)
+    const chain = { states: new Map(qs.map((q) => [q, 'move' as const])), picks: new Map(qs.map((q) => [q, 1])), regions: new Map(qs.map((q) => [q, q])) }
+    const pairs = Array.from({ length: count }, () => ({ matrices: [T(0), T(2)], models: ['identity', 'translation'], supports: [0, 0.1] }))
+    return { chain, pairs }
+  }
+  it('uses no texture votes for an entirely linked track with no pending carries', async () => {
+    const { pairs, chain } = extension(16)
+    expect((await motionsOf(unused, pairs, chain, 1, 17, [])).states).toEqual(chain.states)
+  })
+  it.for([false, true])('measures nearby texture only when the missing share can change the decision (batched %s)', async (batch) => {
+    const { pairs, chain } = extension(20)
+    // For pair 18, missing pair 17 leaves the nearby median between 0.475 and 0.925.
+    // Reading that pair gives 0.7. Equality with 85% of it must pass.
+    for (const [share, state, read] of [[0.05, 'redraw', false], [0.84, 'move', false], [0.59, 'redraw', true], [0.85 * 0.7, 'move', true]] as const) {
+      const reads: number[] = []
+      const vote = async (q: number) => {
+        reads.push(q)
+        return [0, Number(q !== 19), 0, [0.85, 0.55, share][q - 16] ?? (q % 2 ? 0.1 : 1)]
+      }
+      const ops: TrackOps<number> = {
+        ...unused, vote, votes: batch ? async (jobs) => Promise.all(jobs.map(({ q }) => vote(q))) : undefined,
+        measure: async (jobs) => jobs.map(({ init }) => init), refined: async (_, _r, m) => m, search: async () => null,
+        heldOf: async (q) => q, carry: (r) => r, times: (_, b) => b,
+      }
+      const mo = await motionsOf(ops, pairs, chain, 1, 21, [])
+      expect([...mo.states].slice(16)).toEqual([[16, 'move'], [17, 'move'], [18, state]])
+      expect(reads).toEqual([0, 2, 4, 6, 8, 10, 12, 14, 16, 17, 16, 15, 13, 11, 9, 18, ...(read ? [17] : []), 19])
+    }
   })
   it.for([0.25, 1 / 3])('uses a second vote at %f only after the first accepts the move', async (closer) => {
     for (const first of [[0.8, 1, 0.6, 1], [0, 0.4, 0, 1], [0, 1, 0, 0.4], [0, 1, 0, 1]]) {

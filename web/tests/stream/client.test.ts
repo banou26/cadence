@@ -235,6 +235,35 @@ describe('Cadence attached to a host player', () => {
     r.c.destroy()
   })
 
+  it.for(['continuous', 'lost first', 'lost middle', 'short', 'next shot', 'stall'])(
+    'recovers after the compositor clears a source copy ahead of the clock (%s)', (kind) => {
+      const r = rig()
+      r.start()
+      r.enter(0.94)
+      const join = { shot: 0, pts: null }
+      const copy = r.picture(0.96, 1, { join, sourceOnly: true })
+      r.tick(0.958, 958)
+      r.tick(0.998, 998)
+      expect(r.receive).toHaveBeenLastCalledWith(copy)
+      const options = { join, holdEnd: 1 }
+      if (kind !== 'lost first') r.picture(1, 1.015, options)
+      if (kind !== 'lost middle') r.picture(1.015, 1.03, options)
+      if (kind === 'next shot') options.join = { shot: 24, pts: null }
+      const successor = r.picture(1.03, 1.05, options)
+      if (kind !== 'short') for (let k = 0; k < 6; k++) r.picture((105 + 2 * k) / 100, (107 + 2 * k) / 100, options)
+      r.present(1, 1014)
+      for (const wall of [1014.667, 1031.33]) {
+        r.tick(0.998, wall)
+        expect(r.canvas.hidden).toBe(true)
+        expect(r.receive).toHaveBeenLastCalledWith(copy)
+      }
+      if (kind === 'stall') r.tick(0.998, 1120)
+      r.tick(1.038, kind === 'stall' ? 1140 : 1048)
+      expect(r.canvas.hidden).toBe(kind !== 'continuous')
+      if (kind === 'continuous') expect(r.receive).toHaveBeenLastCalledWith(successor)
+      r.c.destroy()
+    })
+
   it('never bridges missing pictures or a cut to qualify a recovery', () => {
     const r = rig()
     r.start()

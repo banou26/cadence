@@ -1211,6 +1211,10 @@ exactly its drawing's assigned slot. Protect a queued or visible copy from
 clock prediction only within the active pan, with a contiguous next picture
 and no confirmation of a later drawing. Do not rewind past the start of a
 queued copy or show a later pose before the actual clock clears that slot.
+If the compositor has advanced beyond a visible copy while the clock still
+reports its slot, expose the video until the clock catches up. Treat the
+queued continuation like a planned hold only while every interval from the
+copy onward is accounted for. A missing interval, a stall or a cut ends it.
 An absent copy leaves a gap. Isolated holds and pairs of groups still use the
 underlying video. A shot with every output held stays original. Recompute the
 set of copies on each mode change from that mode's measured flags. This leaves

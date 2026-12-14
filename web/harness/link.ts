@@ -560,6 +560,45 @@ const linkTie = async (power: Power, full = false) => {
   return { power, info: g.info, vote: answers[0]![0]!, shows: parts.sums[5], showsCount: parts.counts[5], area: parts.sums[6], uncaptured: g.uncaptured }
 }
 
+/** Reuse the same two vote slots for dense, sparse and empty regions. Each
+ * active cell covers 16 points inside one dark or bright 128 px stripe. */
+const linkSparse = async (power: Power, full: boolean) => {
+  const g = await gpu(power)
+  const blank = () => full ? new Float32Array(1920 * 1080) : new Uint16Array(1920 * 1080)
+  const stripes = blank()
+  for (let y = 0; y < 1080; y++) {
+    for (let x = 0; x < 1920; x++) {
+      const v = ((x >> 7) & 1) * 0.75 + (y & 1) * 0.125
+      stripes[y * 1920 + x] = full ? v : f16bits(v)
+    }
+  }
+  const lum = [storage(g.device, blank()), storage(g.device, stripes)]
+  const card = await cardOn(g, lum, 1 / 128, () => new Float32Array(CELLS), undefined, undefined, full)
+  const shift = (x: number) => [1, 0, x, 0, 1, 0, 0, 0, 1]
+  const ask = async (weights: Float32Array) => {
+    const seen = card.put(weights)
+    const { sum } = await card.ask(0, seen, [{ seen, base: null, ms: [shift(128), shift(256)] }])
+    return { sum, parts: card.last.parts[0]! }
+  }
+  try {
+    const dense = await ask(new Float32Array(CELLS).fill(1))
+    const cells = new Float32Array(CELLS)
+    // Every offset in a group of four is the only nonzero cell once.
+    cells[4] = 1 / 16
+    cells[240 + 21] = 2 / 16
+    cells[480 + 38] = 4 / 16
+    cells[134 * 240 + 55] = 8 / 16
+    const sparse = await ask(cells)
+    const empty = await ask(cells.fill(-0))
+    cells[4] = 2 ** -88
+    const tiny = await ask(cells)
+    return { dense, sparse, empty, tiny, uncaptured: g.uncaptured }
+  } finally {
+    card.destroy()
+    for (const b of lum) b.destroy()
+  }
+}
+
 /** Several frame pairs, regions and bases. Compare all seven sums and counts in both orders, including the
  * first read after a rejected follow returns a queued carry's destination to the pool. */
 const linkBatch = async (power: Power) => {
@@ -638,7 +677,7 @@ const linkResident = async (power: Power) => {
   }
 }
 
-const entries = { linkTie, linkBatch, linkResident, linkArith, linkParts, linkChains, linkOwn, linkTab, linkCost, linkPlaces, linkExact, linkFlush, linkOwnedBatch }
+const entries = { linkTie, linkSparse, linkBatch, linkResident, linkArith, linkParts, linkChains, linkOwn, linkTab, linkCost, linkPlaces, linkExact, linkFlush, linkOwnedBatch }
 
 declare global {
   interface Window {

@@ -998,6 +998,9 @@ buffers after submitting the batch. Each pair still has its own writable jobs.
 
 The motion votes upload the used prefix of their matrix table once before each submission,
 including work handed to alignment. Keep the high and low parts in their original order.
+Four adjacent cells share a workgroup. When every weight is exactly zero, write
+all seven zero sums before returning. The next reduction also reads slots reused
+after a dense vote. Keep the original order of the 64 contributions otherwise.
 Only immutable parameters can be reused within that shot. Keep at most 192 such blocks and
 release any overflow with its submission. Read the timestamps directly from the mapped
 buffer and copy the result words once, without the timestamps.

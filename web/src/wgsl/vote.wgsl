@@ -175,13 +175,23 @@ var<workgroup> terms: array<array<f32, 7>, 64>;
 @compute @workgroup_size(64)
 fn vote(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
   let k = wg.z + 1u;
+  let group = wg.y * 60u + wg.x;
+  let slot = pr.slot + wg.z;
+  let part = (slot * GROUPS + group) * 7u;
+  let at = group * 4u;
+  let weights = vec4f(region[at], region[at + 1u], region[at + 2u], region[at + 3u]);
+  // The next reduction visits every group, including slots reused after a dense vote.
+  if (all((bitcast<vec4u>(weights) & vec4u(0x7fffffffu)) == vec4u(0u))) {
+    if (li < 7u) { parts[part + li] = 0.0; }
+    return;
+  }
   let c = li / 16u;
   let pt = li % 16u;
   let cx = 4u * wg.x + c;
   let cy = wg.y;
   let i = 4u * cy + pt / 4u;
   let j = 4u * cx + pt % 4u;
-  let w = region[cy * CW + cx];
+  let w = weights[c];
   var r0 = Reading(0.0, 0.0, 0.0, 0.0, false);
   var rk = r0;
   var d = 0.0;
@@ -216,8 +226,7 @@ fn vote(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
       sum = sum + v;
       if (v > 0.0) { n++; }
     }
-    let slot = pr.slot + k - 1u;
-    parts[(slot * GROUPS + wg.y * 60u + wg.x) * 7u + li] = sum;
+    parts[part + li] = sum;
     if (n > 0u) { atomicAdd(&counts[slot * 8u + li], n); }
   }
 }

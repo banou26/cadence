@@ -21,7 +21,7 @@ beforeAll(async () => {
 })
 afterAll(async () => { await page?.close(); await browser?.close() })
 
-type Entries = Record<'linkExact' | 'linkTie' | 'linkBatch' | 'linkResident' | 'linkOwnedBatch', (...a: unknown[]) => unknown>
+type Entries = Record<'linkExact' | 'linkTie' | 'linkSparse' | 'linkBatch' | 'linkResident' | 'linkOwnedBatch', (...a: unknown[]) => unknown>
 const call = async <T>(name: keyof Entries, ...args: unknown[]) =>
   (await page.evaluate(([n, a]) => ((window as unknown as { link: Entries }).link[n as keyof Entries])(...(a as unknown[])), [name, args] as const)) as T
 
@@ -54,6 +54,26 @@ describe('the card\'s arithmetic', () => {
 })
 
 describe.for(['default', 'low-power'] as const)('_vote on %s', (power) => {
+  it.for([false, true])('clears every partial when a sparse vote reuses dense slots, full luma %s', { timeout: 60_000 }, async (full) => {
+    type Read = { sum: number, parts: { sums: number[], counts: number[] }[] }
+    const r = await call<{ dense: Read, sparse: Read, empty: Read, tiny: Read, uncaptured: string[] }>('linkSparse', power, full)
+    expect(r.uncaptured).toEqual([])
+    expect(r.dense.sum).toBe(32400)
+    expect(r.dense.parts.map((p) => p.sums[6])).toEqual([518400, 518400])
+    expect(r.sparse).toEqual({
+      sum: 15 / 16,
+      parts: [
+        { sums: [15, 5, 10, 5, 15, 15, 15], counts: [64, 32, 32, 32, 64, 64, 64] },
+        { sums: [0, 0, 0, 0, 0, 15, 15], counts: [0, 0, 0, 0, 0, 64, 64] },
+      ],
+    })
+    const zero = [0, 0, 0, 0, 0, 0, 0]
+    expect(r.empty).toEqual({ sum: 0, parts: [{ sums: zero, counts: zero }, { sums: zero, counts: zero }] })
+    expect(r.tiny.sum).toBe(2 ** -88)
+    expect(r.tiny.parts.map((p) => p.sums[6])).toEqual([2 ** -84, 2 ** -84])
+    expect(r.tiny.parts.map((p) => p.counts[6])).toEqual([16, 16])
+  })
+
   it('matches uploaded weights for all thirteen candidates, transferring only two overflow grids via the host', { timeout: 60_000 }, async () => {
     const r = await call<{ compared: number, off: number, sumsOff: number, reads: number, readBytes: number, timed: number, uncaptured: string[] }>('linkResident', power)
     expect(r).toMatchObject({ compared: 27 * 32400, off: 0, sumsOff: 0, reads: 1, uncaptured: [] })

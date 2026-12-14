@@ -5,7 +5,7 @@ import { expect, it } from 'vite-plus/test'
 import { decidedShots, START } from '../../src/play/setting.ts'
 import { outputsIn, parse } from '../../src/record/index.ts'
 import { instantsOf } from '../../src/record/timeline.ts'
-import { selectShot } from '../../src/stream/selection.ts'
+import { playbackShot, selectShot } from '../../src/stream/selection.ts'
 import { REAL_GOLDEN } from '../gate/policy-real.ts'
 import { recordsOf } from '../readings.ts'
 
@@ -23,6 +23,32 @@ const attempt = (flags: number[], offset = 0, refused = false): Shot => {
   return refused ? { ...span, frames, verdict: 'repeat', tried: data }
     : { ...span, frames, verdict: 'moved', moved: { ...data, held: flags.map((k) => ({ k, t: times[k]!, why: 'edge' })) } }
 }
+
+it('keeps repeated interruptions original between their endpoints, leaving isolated holds and other runs intact', () => {
+  const offset = 175
+  const flags = [1, 2, 3, 5, 20, 36, 37, 40]
+  const shot = attempt(flags, offset)
+  const plan = playbackShot(shot, offset)!
+  const held = plan.moved!.held!
+  const times = instantsOf(shot.frames[0] + offset, shot.first, shot.outputs, [2, 5])
+  expect(held.map((h) => h.k)).toEqual([...Array.from({ length: 20 }, (_, k) => k + 1), 36, 37, 40])
+  expect(held.map((h) => h.t)).toEqual(held.map((h) => times[h.k]))
+  expect(shot.moved?.held?.map((h) => h.k)).toEqual(flags)
+  expect(held.filter((h) => h.why === 'edge')).toEqual(shot.moved?.held)
+  expect(plan.moved?.tracks).toBe(shot.moved?.tracks)
+})
+
+it('leaves single faults, two distinct holds and fully accepted pictures alone', () => {
+  for (const flags of [[], [5], [5, 6, 7], [5, 7], [1, 2, 3, 15, 16], [1, 17, 32]]) {
+    const shot = attempt(flags)
+    expect(playbackShot(shot, 0)).toBe(shot)
+  }
+  const checked = attempt([0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 49])
+  expect(playbackShot(selectShot(checked, 0, 'auto')!, 0)).toBeUndefined()
+  const keep = selectShot(checked, 0, 'keep')!
+  expect(playbackShot(keep, 0)).toBe(keep)
+  expect(keep.moved!.held).toEqual([])
+})
 
 it('uses the very same checked instants across settings, including after a seek to an odd frame', () => {
   const offset = 26949
@@ -140,6 +166,7 @@ it.skipIf(!records.length)('matches the reference player on all 283 attempts at 
     [{ ...custom, edgeDepth: 12, fallback: false }, { value: 'each', acts: custom, deep: 12, fallback: false }],
   ] as const
   const counts = modes.map((): [number, number] => [0, 0])
+  const display = { additional: 0, whole: 0 }
   let attempts = 0
   for (const record of records) {
     const film = parse(record.json)
@@ -161,10 +188,21 @@ it.skipIf(!records.length)('matches the reference player on all 283 attempts at 
         if (active) {
           counts[i]![0]++
           counts[i]![1] += active.moved!.held?.length ?? 0
+          if (mode === 'auto') {
+            const planned = playbackShot(active, offset)
+            const checked = active.moved!.held ?? []
+            if (!planned) display.whole++
+            else {
+              const holds = new Set(planned.moved!.held?.map((h) => h.k))
+              expect(checked.every((h) => holds.has(h.k))).toBe(true)
+            }
+            display.additional += (planned ? planned.moved!.held?.length ?? 0 : active.outputs) - checked.length
+          }
         }
       }
     }
   }
   expect(attempts).toBe(283)
   expect(counts.slice(0, 4)).toEqual([[241, 915], [179, 0], [266, 0], [0, 0]])
+  expect(display).toEqual({ additional: 614, whole: 1 })
 }, 60_000)

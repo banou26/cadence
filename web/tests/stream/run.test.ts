@@ -541,6 +541,24 @@ it('reports missing input or native planes without allocating a graphics device'
   expect(mock.device).not.toHaveBeenCalled()
 })
 
+it('reports the measured holds once and queues only the stable parts for display', async () => {
+  const held = [4, 6, 8, 9, 24, 40].map((k) => ({ k, t: k * 0.4, why: 'edge' }))
+  mock.open.mockImplementationOnce(async (_g: unknown, _s: Window, hooks: { decision: (d: Decision) => void }) => ({
+    destroy: mock.release, pause: mock.pause,
+    scan: async () => hooks.decision({ first: 0, last: 23, reason: 'moved', shot: {
+      frames: [0, 23], first: 0, outputs: 59, verdict: 'moved', moved: { tracks: [], tau: 0.02, lead: 0, held },
+    } }),
+  }))
+  const { handle, sent } = setup()
+  handle(clock(1, 0))
+  handle(fragment(0, 73))
+  await vi.waitFor(() => expect(mock.begin).toHaveBeenCalledOnce())
+  const planned = [...Array.from({ length: 21 }, (_, i) => 4 + i), 40]
+  expect(sent.find((m) => m.type === 'shot')).toMatchObject({ held: 6, heldOutputs: [4, 6, 8, 9, 24, 40] })
+  expect(sent.find((m) => m.type === 'plans')?.plans[0]?.heldOutputs).toEqual(planned)
+  expect(mock.begin.mock.calls[0]![1].moved.held.map((x: { k: number }) => x.k)).toEqual(planned)
+})
+
 it('shows the whole original shot in strict mode if a single output is held', async () => {
   const { handle, sent, frames } = setup()
   handle({ ...clock(1, 0), mode: 'strict' })

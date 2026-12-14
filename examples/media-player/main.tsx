@@ -16,7 +16,7 @@ type Trial = {
 }
 
 const modes = {
-  auto: 'Show the original picture whenever an individual frame fails a check.',
+  auto: 'Show the original on flagged frames and group frequent interruptions to avoid flashes.',
   strict: 'Keep the whole shot original if any frame fails a check.',
   keep: 'Interpolate verified camera moves even when details move separately. This can show artifacts.',
   original: 'Watch the original video while analysis continues in the background.',

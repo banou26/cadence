@@ -6865,3 +6865,18 @@ checks using packets already in the worker. The shot had 357 output positions,
 The two shots rechecked together took 11.36 s. This exercises buffered rechecks
 and leaves the cost of fresh analysis during uninterrupted playback unmeasured
 by this trial.
+
+**Repeated holds.** A second AVC shot, 1215.132 to 1222.097 s, exposed a different
+failure in Auto. On the RTX 5090 the released player switched the video layer on or
+off 106 times in that shot, up to 40 times in a second. A continuous queue alone
+reduced the count to 18. Joining the clusters in the display plan reduced it to four,
+including the transitions into and out of the shot. The equivalent Mac runs measured
+82 and four. Both machines retained the same 124 flagged positions in the raw checks.
+The display plan kept outputs 85 through 347 original, saving the work of drawing
+139 intervening pictures. The five source drops in the final desktop trial all
+occurred outside this shot. Neither Mac run dropped a source frame.
+
+Over the 283 reference attempts from seven episodes, the Auto checks selected 241
+shots with 55,073 unflagged outputs. The presentation rule kept 614 of these
+outputs original (1.11%), including one shot with no uninterrupted portion left.
+This comparison uses the recorded checks, without live timing losses.

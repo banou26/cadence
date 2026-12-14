@@ -172,7 +172,7 @@ Choose `mode` when attaching, or call `cadence.setMode(mode)` while playing.
 
 | Mode | Picture |
 | --- | --- |
-| `auto` (default) | Keep a flagged frame original. Keep the whole shot original if more than half the in-between pictures fail. |
+| `auto` (default) | Keep flagged frames original. Group closely spaced interruptions. Keep the whole shot original if more than half the in-between pictures fail. |
 | `strict` | Keep the whole shot original if even one picture is flagged. |
 | `original` | Hide all enhancement while continuing to analyse the stream. |
 | `keep` | Interpolate verified camera moves despite independent motion, frame errors and shot error. This can move drawings that should stay still or show other artifacts. |
@@ -228,6 +228,12 @@ Invalid options throw before changing the current mode.
 `cadence.plans()` returns the selected shots in the current buffer, each with `start` and `end` in seconds,
 `outputs` and `heldOutputs`. Read it on your UI refresh. It is empty while a new selection is pending,
 in Original mode, after a new remuxer run and after shutdown.
+
+The display plan includes a safeguard against rapid flashes. If three or more separate groups of
+flagged pictures have fewer than 15 good outputs between each group, the middle stays original from
+the first flag through the last. An isolated flag still affects just that picture. The worker skips
+drawing these gaps and recomputes them when you change modes. The `shot` event and `stats().held`
+count the original Auto flags, before these groups are joined.
 
 `cadence.decisions()` includes both selected and declined shots under the current settings. Each entry
 has `start`, `end`, `converted`, `reason` and, where measured, `independentPercent`. Match the video clock

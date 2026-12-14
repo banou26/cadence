@@ -1141,6 +1141,15 @@ the next checked interval. If its first picture never arrived or the intervals s
 then were discontinuous, require a new match there too. The next shot uses its own
 ordinary entry check.
 
+Three or more separate groups of held outputs with fewer than 15 checked pictures
+between each group can repeatedly flash the original through the overlay. Treat
+the interval from the first hold to the last in that cluster as one continuous
+hold for playback. Fifteen outputs are about a quarter second at the target rate.
+Leave the pictures on either side eligible. A single fault or two separate groups
+keep their exact flags. A cluster spanning the shot leaves it original. Apply this
+after the viewer's checks and before decoding for display. Keep the original
+readings and Auto events unchanged so switching to Keep can recover the pictures.
+
 The worker retains the compact readings for complete whole-image attempts within the rolling window.
 The display can change the action of any check, the edge depth and the fallback. This applies
 the same policy function as the reference player, at the original instants. A mode change replaces the

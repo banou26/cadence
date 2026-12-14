@@ -16,7 +16,7 @@ import { decoderFrom, packetReaders } from './decoder.ts'
 import { measureOn, recheck } from './measure.ts'
 import { videoSamples, videoTrack } from './mp4.ts'
 import { paintOn } from './paint.ts'
-import { independentLimit, selectionOf } from './selection.ts'
+import { independentLimit, playbackShot, selectionOf } from './selection.ts'
 import { surfaceGrid, swatchOf } from './swatches.ts'
 import { append, appendEnd, bufferedEnd, displayLead, feedOf, frameOffset, intervalOf, ready, scanEnd, timeAt, windowOf } from './window.ts'
 
@@ -113,8 +113,10 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
   const select = (p: Plan, s: Window) => {
     const { mode } = clock
     const selected = mode !== 'auto' && p.checked ? selectionOf(p.checked, frameOffset(s), mode) : undefined
-    p.selected = mode === 'auto' ? p.standard : selected?.shot
+    const shot = mode === 'auto' ? p.standard : selected?.shot
+    p.selected = shot && playbackShot(shot, frameOffset(s))
     p.reason = selected?.reason ?? (mode === 'original' ? 'original mode' : p.autoReason)
+    if (shot && !p.selected) p.reason = 'repeated frame holds'
     if (requested(p)) p.reason = clock.ended || p.end <= clock.time ? 'already playing' : CHECKING
     p.selectedEpoch = clock.epoch
     p.revision = clock.revision

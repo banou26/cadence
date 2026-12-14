@@ -307,6 +307,29 @@ describe('a fresh analysis of the player’s stream', () => {
     expect(state.live).toBe(0)
   })
 
+  it.for(['expired check', 'expired search', 'interrupted', 'final'] as const)(
+    'can recover after the running check misses its deadline (%s)', async (kind) => {
+      const { s, reader, decisions } = await setup()
+      state.now = 1.2
+      state.cuts = new Set(kind === 'final' ? [132, 240] : [132, 240, 300, 390])
+      state.gate = (a, ask) => {
+        if (a !== 132) { state.end = 'judged'; return }
+        if (kind !== 'expired search') expect(ask.inTime({ count: 108, moving: 1, proofs: 0 })).toBe(true)
+        if (kind === 'interrupted') state.epoch++
+        state.now = 7.51
+        state.end = 'left'
+        expect(ask.due()).toBe(false)
+      }
+      append(s, group(0, kind === 'final' ? 300 : 420), true)
+      await reader.scan(s.groups[0]!)
+      expect(decisions[1]?.reason).toBe('already playing')
+      expect(decisions[1]?.shot).toBeUndefined()
+      expect(decisions[2]?.reason).toBe(kind === 'expired check' ? 'not enough time' : 'moved')
+      if (kind !== 'final') expect(decisions[3]?.shot?.frames).toEqual([300, 389])
+      await reader.destroy()
+      expect(state.live).toBe(0)
+    })
+
   it('measures identical instants when the remuxer seeks to a preceding odd frame', async () => {
     const { s, reader, decisions } = await setup(3)
     state.cuts.add(7)

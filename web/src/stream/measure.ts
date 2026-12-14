@@ -72,8 +72,10 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
     }
     // Only the last stage can run into playback. Keep at least half the pan and a second
     // of video for the handoff, and never spend over two extra seconds before the next shot.
+    let checking = false
     const beginGate = () => {
       if (!wanted()) return false
+      checking = true
       if (!final) deadline = Math.max(start, Math.min(start + 2, (start + last) / 2, last - 1))
       return true
     }
@@ -86,6 +88,11 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
     if (late && !final && began.playing && count > 3 && start - began.time < late.elapsed * Math.min(1, count / late.count)) {
       late = undefined
       return original('not enough time')
+    }
+    const overrun = (done: typeof began) => {
+      const elapsed = done.time - began.time
+      return !final && began.playing && done.playing && began.epoch === done.epoch && done.time >= start && elapsed > 0
+        ? { epoch: done.epoch, until: done.time + elapsed, elapsed, count } : undefined
     }
     const s = await sc.run(frames, undefined, { seeds: true, keep: true, deferStill: true })
     release()
@@ -115,7 +122,11 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       })
       if (j.stage === 'failed' || j.gate?.end === 'failed') throw new Error(j.gate?.why ?? j.reason)
       const entry = j.gate && measuredEntry(j.gate, span, stream.track.depth)
-      if (!wanted()) return original('already playing')
+      if (!wanted()) {
+        // A gate that used its full allowance can leave the next shot just as late as an approval.
+        if (checking && hooks.active()) late = overrun(hooks.head())
+        return original('already playing')
+      }
       const m = entry?.moved ?? entry?.tried
       const independentShare = j.order?.share
       if (!entry || !m) {
@@ -126,9 +137,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       const checked = { ...entry, independentShare, autoRefusal: j.autoRefusal }
       const shot = selectShot(checked, offset, 'auto')
       const done = hooks.head()
-      const elapsed = done.time - began.time
-      late = shot && !final && began.playing && done.playing && began.epoch === done.epoch && done.time >= start && elapsed > 0
-        ? { epoch: done.epoch, until: done.time + elapsed, elapsed, count } : undefined
+      late = shot ? overrun(done) : undefined
       // WebCodecs has one shared window. Only lend it to the renderer when uploads can
       // start now, so an early approval cannot evict the next shot's analysis frames.
       const preparing = done.playing && start < done.time + displayLead(done.rate)

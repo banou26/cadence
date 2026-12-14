@@ -1011,8 +1011,9 @@ span and at least one second of video remain. Measure this span from the first t
 timestamp. After a true end the final shot can start its checks during playback with at least a
 second remaining. There is no subsequent shot to delay.
 
-After a late approval, use the elapsed playback time of that check to estimate whether a nearby
-shot can finish before its start. Scale down for a shorter shot by the ratio of source frame counts.
+After a late approval or a full picture check that ran out of time, use the elapsed
+playback time to estimate whether a nearby shot can finish before its start. A search
+that never reached the picture checks cannot supply this estimate. Scale down for a shorter shot by the ratio of source frame counts.
 At most one shot with insufficient time can be left original on this estimate. It expires after
 another interval of the same length or a change of the playback clock such as a pause or seek.
 It never applies to the final shot.

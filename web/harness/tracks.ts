@@ -4,7 +4,7 @@ import type { TrackPair } from '../src/link/solve.ts'
 import type { Matrix } from '../src/seeds/host.ts'
 
 import { open, pipeline, storage } from '../src/device.ts'
-import { f32 } from '../src/host.ts'
+import { f16bits, f32 } from '../src/host.ts'
 import { feedOfMkv, urlBytes } from '../src/play/mkv.ts'
 import { runs } from '../src/record/track.ts'
 import { scout } from '../src/scout/index.ts'
@@ -15,7 +15,7 @@ import { chains, inverse, rigidOf, shareOf } from '../src/link/chains.ts'
 import { estimateOf, searchOf } from '../src/link/solve.ts'
 import { alignmentTimes, alignOn } from '../src/link/measure.ts'
 import { tracksOn } from '../src/link/tracks.ts'
-import { shift } from '../src/seeds/host.ts'
+import { IDENTITY_MATRIX, shift } from '../src/seeds/host.ts'
 
 // The tracks' page of the harness (link2, slice 4): the tab's tracks held to the reference's golden shots (web/tools/
 // analysis.py tracks, served from $CADENCE_GOLDEN/link/): every card measurement fed the reference's inputs
@@ -467,7 +467,58 @@ const alignStale = async (power: Power) => {
   return out
 }
 
-const entries = { tracksParts, tracksWhole, tracksOwn, tracksTab, measureEdge, searchWide, alignStale }
+/** Read every packed word from real search passes. A repeated previous picture lets another
+ * track explain all textured points, including those selected in the preceding call. */
+const searchMask = async (power: Power, full: boolean) => {
+  const g = await gpu(power)
+  const frame = full ? new Float32Array(1920 * 1080) : new Uint16Array(1920 * 1080)
+  const high = full ? 0.75 : f16bits(0.75)
+  const weights = new Float32Array(CELLS)
+  const expected = new Uint32Array(30 * 540)
+  for (const y of [0, 1, 45, 107, 134]) for (const x of [0, 7, 8, 15, 16, 231, 232, 239]) {
+    weights[y * 240 + x] = 0.5 + 2 ** -24
+  }
+  weights[1] = 0.5
+  weights[238] = 0.5 - 2 ** -25
+  let points = 0
+  for (let y = 0; y < 540; y++) for (let x = 0; x < 960; x++) {
+    if ((x + y) % 2) continue
+    frame[2 * y * 1920 + 2 * x] = high
+    if (weights[Math.floor(y / 4) * 240 + Math.floor(x / 4)]! > 0.5) {
+      const i = y * 30 + Math.floor(x / 32)
+      expected[i] = expected[i]! | (1 << (x % 32))
+      points++
+    }
+  }
+  const a = storage(g.device, frame), b = storage(g.device, frame.byteLength)
+  const frames = [a, a, b]
+  const card = await cardOn(g, frames, 0.02, () => weights, undefined, undefined, full)
+  const tr = await tracksOn(g, card, frames, () => a, 0.02)
+  try {
+    const region = card.put(weights)
+    const flush = card.flush
+    let off = 0, cleared = false
+    card.flush = async (asked) => {
+      const data = await flush(asked)
+      const got = new Uint32Array(data)
+      if (got.length !== expected.length) throw new Error('Unexpected search read size.')
+      for (let i = 0; i < got.length; i++) if (got[i] !== (cleared ? 0 : expected[i])) off++
+      return data
+    }
+    for (cleared of [false, true, false]) {
+      const other = cleared ? [[IDENTITY_MATRIX, IDENTITY_MATRIX, IDENTITY_MATRIX]] : []
+      if (await tr.ops.search(1, IDENTITY_MATRIX, region, other, 'translation')) throw new Error('Too many free points.')
+    }
+    return { points, free: tr.stats.free, off, reads: card.stats.reads, uncaptured: [...g.uncaptured] }
+  } finally {
+    tr.destroy()
+    card.destroy()
+    a.destroy()
+    b.destroy()
+  }
+}
+
+const entries = { tracksParts, tracksWhole, tracksOwn, tracksTab, measureEdge, searchWide, searchMask, alignStale }
 
 declare global {
   interface Window {

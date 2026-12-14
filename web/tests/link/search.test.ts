@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vite-plus/test'
 import { storage } from '../../src/device.ts'
 import { cardOn } from '../../src/link/card.ts'
 import { dfWords, lossInvs, updateOf } from '../../src/link/measure.ts'
-import { bandRows, bestOf, costAfter, partsOf, pointsOf, reachOf, roundEven, tooFew, tracksOn } from '../../src/link/tracks.ts'
+import { bandRows, bestOf, costAfter, freePoints, partsOf, pointsOf, reachOf, roundEven, tooFew, tracksOn } from '../../src/link/tracks.ts'
 import { recorder } from '../render/recorder.ts'
 
 // (wire2, T3: the review of eb93f31) the host's rules of the tracks' card (src/link/tracks.ts `_search`, src/link/
@@ -12,20 +12,20 @@ import { recorder } from '../render/recorder.ts'
 const f32 = Math.fround
 
 describe('the search reads', () => {
-  it.for([0, 1, 600])('reads the region beside the mask and the table in the final band (shift %i)', async (dx) => {
+  it.for([[0, 0], [0, 1999], [1, 2000], [600, 2000]] as const)('reads only the packed mask and the final cost table (shift %i, points %i)', async ([dx, count]) => {
     const r = recorder({ timestamps: true, rate: () => 10 })
     const frame = storage(r.g.device, 16)
     const card = await cardOn(r.g, [frame, frame], 0.02, () => new Float32Array(32400))
     const tr = await tracksOn(r.g, card, [frame, frame], () => frame, 0.02)
     const region = card.put(new Float32Array(32400))
-    const flush = card.flush, mask = 960 * 540
+    const flush = card.flush, words = 30 * 540
     const reads: number[][] = []
     card.flush = async (asked) => {
       const data = await flush(asked)
       reads.push(asked.map((a) => a[2]))
-      if (dx && asked[0]?.[2] === mask * 4 && asked[1]) {
-        new Uint32Array(data, 0, mask).fill(1, 0, 2000)
-        new Float32Array(data, mask * 4, 32400).fill(1)
+      if (reads.length === 1) {
+        const packed = new Uint32Array(data)
+        for (let i = 0; i < count; i++) packed[i >>> 5] = packed[i >>> 5]! | (1 << (i & 31))
       }
       return data
     }
@@ -34,16 +34,70 @@ describe('the search reads', () => {
     tr.destroy()
     card.destroy()
     frame.destroy()
-    expect(reads[0]).toEqual([mask * 4, 32400 * 4])
-    expect(tr.stats.free).toEqual([dx ? 2000 : 0])
+    expect(reads[0]).toEqual([words * 4])
+    expect(tr.stats.free).toEqual([count])
     expect(found !== null).toBe(Boolean(dx))
     const bands = dx === 600 ? 2 : dx ? 1 : 0
     if (dx) expect(reads[1]).toEqual([(2 * reachOf(m) + 1) ** 2 * 8])
     expect(card.stats.submits).toBe(1 + bands)
     expect(card.stats.reads).toBe(dx ? 2 : 1)
     expect(card.stats.timed).toBe(card.stats.submits)
+    expect(card.stats.readBytes).toBe(64800 + (dx ? (2 * reachOf(m) + 1) ** 2 * 8 : 0) + 16 * card.stats.submits)
     expect(r.made.filter((b) => !b.destroyed)).toEqual([])
   })
+})
+
+it('reuses a single packed buffer and dispatches after both neighbour checks, including on cancellation', async () => {
+  const r = recorder()
+  const frame = storage(r.g.device, 16)
+  const frames = [frame, frame, frame]
+  let cancel = false
+  const card = await cardOn(r.g, frames, 0.02, () => new Float32Array(32400), undefined, () => {
+    if (cancel) throw new Error('cancelled')
+  })
+  const tr = await tracksOn(r.g, card, frames, () => frame, 0.02)
+  const region = card.put(new Float32Array(32400))
+  const m = [1, 0, 0, 0, 1, 0, 0, 0, 1]
+  const search = () => tr.ops.search(1, m, region, [[m, m, m]], 'translation')
+  const live = () => r.made.filter((b) => !b.destroyed && b.bytes === 64800)
+  expect(live()).toHaveLength(0)
+  expect(await search()).toBeNull()
+  const packed = live()
+  expect(packed).toHaveLength(1)
+  expect(await search()).toBeNull()
+  expect(live()).toEqual(packed)
+  const labels = new Map<string, string>()
+  const passes: string[] = []
+  for (const line of r.calls) {
+    const p = /^createComputePipelineAsync (#\d+) tracks (\w+) /.exec(line)
+    if (p) labels.set(p[1]!, p[2]!)
+    const use = /^  setPipeline (#\d+)$/.exec(line)
+    if (use) passes.push(labels.get(use[1]!)!)
+  }
+  const order = ['free', 'free', 'free', 'packFree', 'quarter', 'quarter']
+  expect(passes).toEqual([...order, ...order])
+  cancel = true
+  await expect(search()).rejects.toThrow('cancelled')
+  expect(card.stats).toMatchObject({ reads: 2, submits: 2, readBytes: 2 * 64800 })
+  tr.destroy()
+  card.destroy()
+  frame.destroy()
+  expect(r.made.filter((b) => !b.destroyed)).toEqual([])
+})
+
+it('visits every set bit in raster order, including bit 31 and both ends of every row', () => {
+  const mask = new Uint32Array(30 * 540)
+  const ys: number[] = [], xs: number[] = []
+  for (let y = 0; y < 540; y++) for (let x = 0; x < 960; x++) {
+    if (x > 0 && x < 959 && y > 0 && y < 539 && (x * 43 + y * 37) % 31) continue
+    const i = y * 30 + (x >>> 5)
+    mask[i] = mask[i]! | (1 << (x & 31))
+    ys.push(y)
+    xs.push(x)
+  }
+  expect(freePoints(mask)).toEqual({ ys, xs })
+  expect(freePoints(mask.fill(0))).toEqual({ ys: [], xs: [] })
+  expect(() => freePoints(mask.subarray(1))).toThrow(RangeError)
 })
 
 describe('_search on the host', () => {

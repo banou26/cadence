@@ -10,6 +10,7 @@
 @group(0) @binding(13) var<storage, read> pts: array<vec4i>;        // costs: px, py, gx, gy of each point
 @group(0) @binding(14) var<storage, read_write> costs: array<f32>;  // costs: per shift its mean, its inside count
 @group(0) @binding(15) var<uniform> win: vec4i;                     // costs: reach, points, the band's first row, -
+@group(0) @binding(16) var<storage, read_write> freeWords: array<u32>;
 
 fn aAt(i: u32, j: u32) -> f32 { return lumaA(2u * j, 2u * i); }
 
@@ -117,6 +118,24 @@ fn free(@builtin(global_invocation_id) g: vec3u) {
     let rd = reading(pr.mats + k, g.y, g.x);
     if (rd.r <= pr.t2 && rd.inside) { mask[at] = 0u; return; }
   }
+}
+
+// A word covers one row across eight adjacent 4 x 4 cells. The leftmost point is its low bit.
+@compute @workgroup_size(128)
+fn packFree(@builtin(global_invocation_id) g: vec3u) {
+  let stride = PW / 32u;
+  if (g.x >= stride * PH) { return; }
+  let cell = (g.x / stride / 4u) * CW + (g.x % stride) * 8u;
+  var bits = 0u;
+  for (var k = 0u; k < 8u; k++) {
+    if (region[cell + k] > 0.5) {
+      for (var j = 0u; j < 4u; j++) {
+        let bit = 4u * k + j;
+        if (mask[g.x * 32u + bit] != 0u) { bits |= 1u << bit; }
+      }
+    }
+  }
+  freeWords[g.x] = bits;
 }
 
 // a quarter map of frame a (avg_pool2d of 4: sixteen values in raster order, divided by 16) into out

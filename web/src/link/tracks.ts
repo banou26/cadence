@@ -20,6 +20,7 @@ const CELLS = 32400
 /** ms a band of _search's cost table aims at (as _owned's and the alignments' submits) */
 const SEARCH_AIM = 40
 const PW = 960, PH = 540
+const WORDS_PER_ROW = PW / 32, MASK_WORDS = PH * WORDS_PER_ROW
 const translation = (dx: number, dy: number): Matrix => [1, 0, dx, 0, 1, dy, 0, 0, 1]
 
 /** torch.round: half to even. */
@@ -35,11 +36,12 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
   const { device } = g
   const code = arithmetic + '\n' + voteWgsl + '\n' + tracksWgsl
   const make = (e: string) => pipeline(device, `tracks ${e}`, code, card.fullLuma ? { FULL_LUMA: 1 } : {}, e)
-  const pipes = { strict: await make('strict'), free: await make('free'), quarter: await make('quarter'), level: await make('level'), cost: await make('cost'), held: await make('held'), times: await make('times') }
+  const pipes = { strict: await make('strict'), free: await make('free'), packFree: await make('packFree'), quarter: await make('quarter'), level: await make('level'), cost: await make('cost'), held: await make('held'), times: await make('times') }
   const al = await alignOn(g, pace, times)
   const parts: GPUBuffer[] = []
   const strictPace = quickReadings()
   const mask = storage(device, PW * PH * 4)
+  let packed: GPUBuffer | undefined
   const maps = { a: storage(device, 1920 * 1080 * 4), b: storage(device, 1920 * 1080 * 4) }
   const q4 = { a: storage(device, 480 * 270 * 4), b: storage(device, 480 * 270 * 4) }
   const stats = { holds: 0, strict: 0, refined: 0, measures: 0, searches: 0, held: 0, reads: 0, least: 0, free: [] as number[], costLongest: 0, opsMs: {} as Record<string, number> }
@@ -137,16 +139,19 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
         for (const o of others.slice(1)) card.matrix(mul(o[e]!, inverse(o[q]!)))
         run('free', [params({ mats: at, hold: 1, count: others.length }), frames[q], frames[e], card.matsBuffer, undefined, undefined, undefined, undefined, undefined, undefined, mask], 60, 34)
       }
+      packed ??= storage(device, MASK_WORDS * 4)
+      const inputs: (GPUBuffer | undefined)[] = []
+      inputs[4] = card.bufferOf(region)
+      inputs[10] = mask
+      inputs[16] = packed
+      run('packFree', inputs, Math.ceil(MASK_WORDS / 128))
       // The quarter frames depend only on the two source frames. Make them while finding the free points.
       run('quarter', [undefined, frames[q], undefined, undefined, undefined, undefined, undefined, undefined, q4.a], 30, 17)
       run('quarter', [undefined, frames[q + 1], undefined, undefined, undefined, undefined, undefined, undefined, q4.b], 30, 17)
-      const data = await card.flush([[mask, 0, PW * PH * 4], [card.bufferOf(region), 0, CELLS * 4]])
-      const free = new Uint32Array(data, 0, PW * PH)
-      const cells = new Float32Array(data, PW * PH * 4, CELLS)
+      const data = await card.flush([[packed, 0, MASK_WORDS * 4]])
       stats.reads++
       settle()
-      const ys: number[] = [], xs: number[] = []
-      for (let y = 0; y < PH; y++) for (let x = 0; x < PW; x++) if (free[y * PW + x] && cells[Math.floor(y / 4) * 240 + Math.floor(x / 4)]! > 0.5) { ys.push(y); xs.push(x) }
+      const { ys, xs } = freePoints(new Uint32Array(data))
       // (order1) every search's free points, and the ones under `least` counted: what the reference's locals record
       stats.free.push(ys.length)
       if (tooFew(ys.length)) { stats.least++; return null }
@@ -222,7 +227,12 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
     add()
     return r
   }])) as unknown as TrackOps<number>
-  const destroy = () => { settle(); for (const b of [...parts, mask, maps.a, maps.b, q4.a, q4.b]) b.destroy(); al.destroy() }
+  const destroy = () => {
+    settle()
+    packed?.destroy()
+    for (const b of [...parts, mask, maps.a, maps.b, q4.a, q4.b]) b.destroy()
+    al.destroy()
+  }
   return { ops: timedOps, stats, align: al, destroy }
 }
 
@@ -237,6 +247,23 @@ export const bandRows = (costRow: number, left: number, side: number, n: number)
 export const costAfter = (costRow: number, ms: number, rows: number, side: number, n: number) => {
   const per = Math.max(ms, STEP) / (rows * side * n)
   return Number.isFinite(costRow) ? Math.max(costRow, per) : per
+}
+
+/** Expand a complete search mask in raster order. Point thinning and ties in the three parts depend on this order. */
+export const freePoints = (words: Uint32Array) => {
+  if (words.length !== MASK_WORDS) throw new RangeError('Incomplete search mask.')
+  const ys: number[] = [], xs: number[] = []
+  for (let i = 0; i < words.length; i++) {
+    let bits = words[i]!
+    if (!bits) continue
+    const y = Math.floor(i / WORDS_PER_ROW), x = (i % WORDS_PER_ROW) * 32
+    while (bits) {
+      ys.push(y)
+      xs.push(x + 31 - Math.clz32(bits & -bits))
+      bits &= bits - 1
+    }
+  }
+  return { ys, xs }
 }
 
 /** _search stops under LEAST free points. */

@@ -75,7 +75,7 @@ beforeAll(async () => {
 })
 afterAll(async () => { await page?.close(); await browser?.close() })
 
-type Entries = Record<'tracksParts' | 'tracksWhole' | 'tracksOwn' | 'measureEdge' | 'searchWide' | 'alignStale', (...a: unknown[]) => unknown>
+type Entries = Record<'tracksParts' | 'tracksWhole' | 'tracksOwn' | 'measureEdge' | 'searchWide' | 'searchMask' | 'alignStale', (...a: unknown[]) => unknown>
 const call = async <T>(name: keyof Entries, ...args: unknown[]) =>
   (await page.evaluate(([n, a]) => ((window as unknown as { tracks: Entries }).tracks[n as keyof Entries])(...(a as unknown[])), [name, args] as const)) as T
 
@@ -85,6 +85,13 @@ type Whole = {
   count: [number, number], tracks: { model: [string, string], support: [number, number], matrices?: number, steps?: number, frames?: number[], stepsEach?: number[], heldSame?: boolean }[],
   kept: [boolean[], boolean[]], alike: [boolean[], boolean[]], tests: Record<'misses' | 'redrawn' | 'zoomed', [number[], number[]]>, identity: [number, number], cost: Cost, uncaptured: string[]
 }
+
+describe.for(['default', 'low-power'] as const)('the packed search mask on %s', (power) => {
+  it.for([false, true])('matches every point and clears old words with full luma %s', { timeout: 60_000 }, async (full) => {
+    const result = await call('searchMask', power, full)
+    expect(result).toEqual({ points: 320, free: [320, 0, 320], off: 0, reads: 3, uncaptured: [] })
+  })
+})
 
 // (wire2, T6) the integrated GPU's subset names golden shots only: a name misspelt or gone would run nothing there
 describe.skipIf(!TRACK_CASES.length)('the integrated GPU\'s subset', () => {

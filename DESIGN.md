@@ -1010,6 +1010,11 @@ Within one submission and iteration, independent quarters can share a dispatch. 
 keeps its own row of 128 partial sums. The solve reads every block in the same order,
 including when the submission ends partway through that row.
 
+After excluding points explained by the identity or any earlier track, keep a search
+point only when its region weight is strictly above 0.5. Read back 30 words of 32 bits
+per row, lowest bit first. Visit the selected points in raster order before counting
+them, sampling every k-th point and breaking ties in the three parts.
+
 To check the nine quarter-pixel offsets of a track, project the three diagonal offsets.
 Translation after projection changes each coordinate independently, even in perspective.
 Every combination of the resulting columns and rows is inside exactly when the three

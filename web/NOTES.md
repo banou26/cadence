@@ -6880,3 +6880,48 @@ Over the 283 reference attempts from seven episodes, the Auto checks selected 24
 shots with 55,073 unflagged outputs. The presentation rule kept 614 of these
 outputs original (1.11%), including one shot with no uninterrupted portion left.
 This comparison uses the recorded checks, without live timing losses.
+
+## Where to compare frames and rank noise samples, 14 December 2026
+
+On the Mac, the worker compared three ways of finding the 30th percentile for
+eight arrays of 296,229 nonnegative float32 differences already on the GPU.
+The reference sorted each array independently. In Chrome 151 the medians over
+12 trials of random differences were 16.4 ms for JavaScript selection, 2.5 ms for
+Rust's `select_nth_unstable` in WebAssembly including the copy, and 1.1 ms for
+four radix passes on the GPU. All eight float32 values matched. Those times cover
+selection and readback only. The production shader also checks the overlap,
+sample count, rank and completion of each pass.
+
+For eight image pairs the live selector reads 128 bytes instead of 9,626,272.
+For eight sample centres and their two neighbours, finishing the lighting grids
+on the GPU reduces the data returned from 498,176 to 800 bytes. Both comparisons
+exclude timestamps. The tests in `tests/gate/order.gpu.test.ts` retain the host
+calculation for comparison. The tracking test in `tests/link/card.gpu.test.ts`
+compares all 874,800 weights of 27 regions, including two beyond the device budget.
+
+WebCodecs already supplies the first I420 read in transferable memory. The scanner
+copies it into private WebAssembly memory and directs the second read there.
+In Chrome 151, four runs per method of the same 11 shots gave these medians.
+Verification includes the second copy and comparison. The whole scan includes
+the motion search and picture checks between the first and last shot decisions.
+
+| Comparison | Verification per picture | Whole scan |
+| --- | ---: | ---: |
+| JavaScript loop | 0.683 ms | 18.13 s |
+| SIMD with two copies in 259,200-byte blocks | 0.299 ms | 18.13 s |
+| SIMD with a direct second read | 0.237 ms | 18.10 s |
+
+The direct check uses 95 fixed 64 KiB pages per scanner. Rebuild the embedded
+158-byte module with the command in `src/source/check.wat`. The first picture
+can still pass to the rolling window by exchanging buffers. All 12 runs matched
+on shot intervals, reasons, motion readings and held pictures. The reduction in
+verification work alone had little effect on total scan time.
+
+With all the changes from `6a6fd91` to `9eeccde`, the median time for the same
+11 shots fell from 19.77 to 17.42 seconds in Chrome 151 and from 24.80 to 21.46
+seconds in WebKit 26.5 on the Mac. The player was paused while it checked
+buffered video. There were two trials per build in Chrome and four in WebKit,
+reversing the order. WebKit used the portable decoder. One WebKit trial took
+30.1 seconds on the new build. Compare wall time for whole shots. With alternating
+long and short passes in a separate test, WebKit sometimes returned the preceding
+pass's GPU timestamps when a query was resolved in the same submission.

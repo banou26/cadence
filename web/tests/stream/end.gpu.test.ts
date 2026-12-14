@@ -29,6 +29,10 @@ it('the last closed AVC pictures and a seek back match FFmpeg before and at the 
       expect(got.all).toEqual(reference.slice(0, expected))
       if (limit) expect(got.after).toEqual(reference.slice(expected))
       expect(got.tail).toEqual(reference.slice(-4))
+      if (count === 164) {
+        const scan = await call(page, 'lastPictures', [mp4.toString('base64'), limit, true])
+        expect(scan).toEqual(got)
+      }
     }
   } finally {
     await close()

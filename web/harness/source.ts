@@ -31,7 +31,7 @@ const hash = async (data: BufferSource) =>
 
 /** Read a fragmented MP4 and seek back into the last group. With a packet limit, first read
  * the closed groups using unfinished lookahead, then continue on that decoder once it closes. */
-export const lastPictures = async (base64: string, limit?: number) => {
+export const lastPictures = async (base64: string, limit?: number, simd = false) => {
   const data = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0)).buffer
   const track = videoTrack(data)
   const s = windowOf(track, 0)
@@ -40,7 +40,7 @@ export const lastPictures = async (base64: string, limit?: number) => {
   if (!s.groups.length || !ready(s, s.groups.at(-1)!)) throw new Error('The last closed group is still waiting.')
   const last = s.next - 1
   const { feed } = streamFeed(s, 0, last, limit !== undefined)!
-  const reader = frameReader(feed, {}, 'i420')
+  const reader = frameReader(feed, { ordered: simd, simd }, 'i420')
   const read = async (first: number, end = last, base = 0) => {
     const pictures: [number, string][] = []
     for (let i = first; i <= end; i += 6) {

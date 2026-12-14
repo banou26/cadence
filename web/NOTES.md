@@ -6952,3 +6952,89 @@ multiple times as batches filled. One instrumented Chromium run counted 9,633
 carry tests and 9,583 motion tests. With reuse at `a5f7fdf` each ran 735 times.
 Their combined time fell from 62 to 9 ms. The two runs had different loads
 and this small saving did not translate into a faster overall scan in that pair.
+
+## Keeping checked motion between held pictures, 15 December 2026
+
+The 1080p AVC pan from 1215.132 to 1222.097 s has 418 display positions.
+Repeating the camera and picture checks from decoded planes reproduced all
+124 flagged positions. The reversal check flagged 67, the seam check 37 and
+the stationary drawing check 20. The 263 positions grouped together for
+display in alpha.8 also included 53 whole instants and 86 approved in-betweens.
+The plan now retains those 86. An unchanged drawing uses the identity transform,
+even for a camera whose knots fall between original drawings. On seven reference
+episodes this keeps all 55,073 unflagged positions in the 241 accepted shots.
+The measurements and all 915 flags on those shots stay unchanged.
+
+The underlying video can already show a newer drawing when its clock repeats.
+With the pan's measured holds, a simulated 165 Hz display and a 16 ms clock,
+returning to the video whenever a copy ended produced up to 26 transitions
+in a second. The page now checks the video surface timestamp against the
+compositor's report, including its expected display time. A disagreement
+can retire the old picture. It cannot advance the next one. When the two
+sources disagreed by one refresh throughout this pan, the player stayed on
+the video between closely spaced holds. With synchronized timestamps and a
+full queue, all 12,096 simulations kept a continuous overlay. These used
+the 62 reference shots with holds and the AVC pan, six refresh rates from
+60 through 240 Hz, four clock settings and eight phases. The synthetic
+tests in `tests/stream/client.test.ts` also cover lost pictures and cuts.
+
+In Mac Chromium 151 the full 1,420.053 s episode at `c27e415` gave 938
+intervals. Auto displayed all 23 selected shots without a switch within
+any of them. At 1215.132 s the decision was ready 8.35 s early. All 418
+pictures reached the page. The display took 353, including 82 of the 86
+restored in-betweens. The video element reported 12 drops out of 34,046
+source frames, all outside the overlay. Neither affected stretch reproduced
+the drops in separate runs with the feature off, alpha.8 or this build.
+
+Keep selected and displayed 88 shots, up from 78 in the earlier alpha.8
+run of this episode. The two runs shared 72 selections. The differences
+were all decisions about time available. The intervals and all shared
+independent motion readings matched. At 1003.212 s the reading was 2.9212%.
+The player received all 357 pictures, displayed 338 and stayed on the same
+surface. At 488.875 s the media clock stopped advancing for over 80 ms.
+The player showed the original and rejoined on a matched drawing. This was
+the only within-shot interruption in Keep. The video element reported 32
+drops. Machine load varied, so these runs measure coverage under the recorded
+conditions and cannot isolate the cause of the drops.
+
+The same two runs timed the page's copy of each compressed fragment, its
+transfer to the worker and each bitmap transfer to the display. Both modes
+copied 1,451,355,170 bytes in 710 fragments. The buffers were detached after
+posting. The totals below cover the synchronous calls on the page. They
+exclude decoding, worker execution, GPU work and subsequent compositing.
+
+| Mode | Fragment copies | Worker messages | Bitmap transfers | Bitmaps |
+| --- | ---: | ---: | ---: | ---: |
+| Auto | 123.3 ms | 21.5 ms | 52.1 ms | 5,599 |
+| Keep | 155.3 ms | 21.0 ms | 129.7 ms | 15,233 |
+
+## Reusing motion evidence on the GPU, 15 December 2026
+
+The lighting pass measures the lead residual at the very position needed
+later to decide if a pixel is stationary. If either neighbour agrees with
+the lead, no later test can prove the pixel stationary. Store that comparison
+in the lighting tag. Its sign still controls the cell median. A tag identifies
+its side and the proof that wrote it. Omitting a single write in the second
+neighbour of a general warp produced an error on both Mac browsers, even
+when both neighbours contributed the same number of lighting samples.
+
+Two runs per method in opposite orders on the 418 positions measured the
+following wall times from the already decoded planes through the last check.
+Both browsers returned identical readings on every position. The timings
+exclude finding the tracks. The test in `tests/gate/gate.gpu.test.ts` puts
+the residual one code below, at and one code above the limit while keeping
+the contrast test satisfied. It also checks a second moving track.
+
+| Mac browser | Original calculation | Shared ranges and residuals |
+| --- | ---: | ---: |
+| Chromium 151 | 8.04 s | 5.72 s |
+| WebKit 26.5 | 8.80 s | 6.57 s |
+
+The first read of each track search at `5246666` is 16,200 packed words
+instead of a 960 by 540 mask and 240 by 135 weights. This cuts the transfer
+from 2,203,200 to 64,800 bytes. Each search still has one wait at this step.
+In two Chromium trials of the 1003.212 s shot the complete track estimate
+read about 15.5 MB per run, down from 173.7 MB. In WebKit the corresponding
+figures were 15.8 MB and 227.5 MB. These comparisons include skipping empty
+votes at `656d369`. All tracks and output readings agreed within each browser.
+Lower traffic did not guarantee a faster scan in every run.

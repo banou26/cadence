@@ -1,0 +1,119 @@
+import type { Scouted } from '../../src/scout/index.ts'
+import type { Feed } from '../../src/source/decode.ts'
+
+import { expect, it, vi } from 'vite-plus/test'
+import { shadowOn } from '../../src/analyse/shadow.ts'
+import { planeWindow } from '../../src/stream/planes.ts'
+import { recorder } from '../render/recorder.ts'
+
+const mock = vi.hoisted(() => ({
+  estimate: vi.fn(), order: vi.fn(), convert: vi.fn(), stats: { submits: 0, paced: 0, longestGpu: 0 },
+}))
+vi.mock('../../src/link/card.ts', () => ({ cardOn: async () => ({ stats: mock.stats, destroy() {} }) }))
+vi.mock('../../src/link/chains.ts', async (load) => ({
+  ...await load<typeof import('../../src/link/chains.ts')>(), chains: async () => ({ merged: [] }), rigidOf: async () => [],
+}))
+vi.mock('../../src/link/solve.ts', () => ({ estimateOf: mock.estimate }))
+vi.mock('../../src/link/tracks.ts', () => ({
+  tracksOn: async () => ({ stats: { opsMs: {} }, align: { stats: mock.stats }, destroy() {} }),
+}))
+vi.mock('../../src/source/i420.ts', () => ({ i420On: async () => ({ convert: mock.convert, destroy() {} }) }))
+vi.mock('../../src/gate/evidence.ts', () => ({ orderOn: mock.order }))
+
+const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' = 'pass') => {
+  const count = 40, base = 101
+  const r = recorder()
+  Object.assign(r.device, { limits: { maxBufferSize: 1 << 26 } })
+  const frames = planeWindow(4, 4 * (count - prefix))
+  const stored = Array.from({ length: count }, (_, n) => new Uint8Array(4).fill(n))
+  stored.forEach((data, n) => { if (n >= prefix) frames.put(base + n, data, { data }) })
+  const decoder = new Uint8Array(4)
+  const feed: Feed = {
+    config: { codec: '' }, units: stored.map((_, n) => ({ n, key: !n })), data: async () => decoder,
+    planes: () => ({
+      close() {}, keyBefore: () => 0, untilClosed: (p) => p,
+      range: async (first, last, take) => {
+        for (let n = first; n <= last; n++) {
+          await take(n, decoder.fill(n), [0, 0, 0], { native: true, format: 'I420', matrix: 'bt709' })
+          decoder.fill(255)
+        }
+        return { verdict: 'frames', rejected: [], failed: [], passes: 1, flushed: [] }
+      },
+    }),
+  }
+  const track = { frames: count, support: 0.1, size: [1080, 1920] }
+  const pan = (speed: number) => {
+    const matrices = new Float64Array(count * 9)
+    for (let n = 0; n < count; n++) matrices.set([1, 0, speed * n, 0, 1, 0, 0, 0, 1], n * 9)
+    return { ...track, model: 'translation', matrices }
+  }
+  mock.estimate.mockResolvedValue({ kept: [], tracks: [pan(step), { ...track, model: 'identity' }, pan(step / 2)] })
+  const uploads = new Map<GPUBuffer, Uint8Array>()
+  const active = () => r.made.filter((b) => !b.destroyed && b.bytes === 1920 * 1080 * 8)
+  mock.convert.mockImplementation((data: Uint8Array, target: GPUBuffer) => {
+    expect(active().length).toBeLessThanOrEqual(24)
+    uploads.set(target, data)
+  })
+  const groups: number[] = []
+  const check = (frame: (n: number) => GPUBuffer, indices: number[], offsets: number[]) => {
+    const needed = new Set(indices.flatMap((n) => offsets.map((d) => n + d)))
+    const buffers = [...needed].map((n) => {
+      const b = frame(n) as GPUBuffer & { id: number }
+      expect(uploads.get(b)?.[0]).toBe(n)
+      return b.id
+    })
+    expect(new Set(active().map((b) => b.id))).toEqual(new Set(buffers))
+    groups.push(uploads.size)
+  }
+  mock.order.mockResolvedValue({
+    stats: mock.stats, destroy() {},
+    noise: async (frame: (n: number) => GPUBuffer, pairs: number[]) => {
+      check(frame, pairs, [0, 1])
+      return { tau: 0.02 }
+    },
+    fronts: async (frame: (n: number) => GPUBuffer, picks: number[]) => {
+      check(frame, picks, [-1, 0, 1])
+      return picks.map(() => ({ count: end === 'refuse' ? 20000 : 0 }))
+    },
+    outside: async (frame: (n: number) => GPUBuffer, pairs: number[]) => {
+      check(frame, pairs, [0, 1])
+      if (end === 'throw') throw new Error('colour interrupted')
+      return [3000]
+    },
+  })
+  const shadow = await shadowOn(r.g, frames.source(feed, base, base, base + count - 1), () => undefined, { local: true, native: true })
+  const kept = Array<GPUBuffer>(count).fill({} as GPUBuffer)
+  const scouted: Scouted = {
+    n: count, verdict: 'goes on', pairs: [], stride: 1, waits: 0, submits: 0, awaited: 0, longestSubmit: 0,
+    ms: { wall: 0, gpu: {} }, noise: { tau: 0.02, stepped: false, picks: [], moves: [], gains: [], rounds: [] },
+  }
+  try {
+    const result = await shadow.judge(base, base + count - 1, -base, scouted, undefined, { f16: kept, f32: kept })
+    expect(result.stage).toBe(end === 'refuse' ? 'layers' : 'moved')
+    return { groups, uploads: [...uploads.values()], stored }
+  } finally {
+    expect(active()).toEqual([])
+    shadow.destroy()
+    for (const b of r.made) expect(r.calls.filter((c) => c === `destroy #${b.id}`)).toHaveLength(1)
+  }
+}
+
+it.for([0, 4])('borrows only verified scan slots with a mutable decoder prefix of %i', async (prefix) => {
+  const { uploads, stored } = await run(2, prefix)
+  for (const bytes of uploads) {
+    const n = bytes[0]!
+    if (n >= prefix) expect(bytes).toBe(stored[n])
+    else expect(bytes).toEqual(stored[n])
+  }
+})
+
+it('keeps the noise pictures for the colour check when there are no front samples', async () => {
+  expect((await run(0.75)).groups).toEqual([16, 16])
+})
+
+it('keeps only the intersection between evidence groups and releases it on every exit', async () => {
+  // Both fronts need the same 24 pictures. Ten of them also belong to the 16 noise pictures.
+  expect((await run(2)).groups).toEqual([16, 30, 30, 36])
+  expect((await run(2, 0, 'refuse')).groups).toEqual([16, 30, 30])
+  await expect(run(2, 0, 'throw')).rejects.toThrow('colour interrupted')
+})

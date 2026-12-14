@@ -589,9 +589,11 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
       const raw = new Map<number, Uint8Array>()
       const planes = (await source()).planes
       if (local && !planes) return out('unreadable', 'native colour is unavailable', { tracks: briefs })
-      const drop = () => {
-        for (const x of bytes.values()) x.destroy()
-        bytes.clear()
+      const drop = (keep?: ReadonlySet<number>) => {
+        for (const [q, buffer] of bytes) if (!keep?.has(q)) {
+          buffer.destroy()
+          bytes.delete(q)
+        }
       }
       let kind: Kind | undefined, mixed = false
       const sample = (q: number, kd: Kind) => {
@@ -611,7 +613,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
             await held()
             const got = await planes.read(base + a + q, base + a + Math.min(hi, q + CHUNK - 1), async (n, data, _row, kd) => {
               const f = n - base - a
-              if (sample(f, kd)) raw.set(f, data.slice())
+              if (sample(f, kd)) raw.set(f, feed.holds?.(n, data) ? data : data.slice())
             }, t)
             if (got.verdict !== 'frames') { ok3 = false; break }
           }
@@ -646,8 +648,8 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
             }
             return bytes.get(q)!
           }
-          const { noise, shares } = await sharesOf(checked, plan, o, frame, () => {
-            if (planes) drop()
+          const { noise, shares } = await sharesOf(checked, plan, o, frame, (picks) => {
+            if (planes) drop(new Set(picks.flatMap((n) => [n - 1, n, n + 1])))
             return held()
           })
           const done = orderOf(checked, () => shares)
@@ -665,7 +667,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
             return out(banded !== done ? 'band' : stageOf(done.order, done.reason), autoRefusal, details)
           }
           if (local) {
-            drop()
+            drop(new Set(plan.pairs.flatMap((n) => [n, n + 1])))
             await held()
             const stationary = tracks[plan.most]!.model === 'identity' ? noise.tau : undefined
             const motion = await colourMotion(o, frame, plan.pairs, stationary)

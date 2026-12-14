@@ -16,6 +16,8 @@ export type Feed = {
   stamps?: number[]
   /** When WebCodecs only supplies RGB, an optional decoder of the same packets can supply the original I420 planes. */
   planes?: (feed: Feed, options: ReadOptions) => FrameReader
+  /** True only for a verified view that stays immutable until the current shot's analysis ends. */
+  holds?: (n: number, bytes: Uint8Array) => boolean
   /** Ten-bit planar samples occupy one little-endian word each. Other sources use eight bits. */
   depth?: 8 | 10
 }

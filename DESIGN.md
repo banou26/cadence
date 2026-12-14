@@ -1018,6 +1018,12 @@ Weak rigid chains can provide evidence against moving the picture as one. They c
 A plan needs complete gate readings for exactly the requested source interval and output count. The
 renderer receives the motion and individual holds. It never draws layered shots.
 
+The native colour checks may borrow a verified plane from the scan only while that
+exact view stays immutable through judgment. Copy other views before the next decode.
+Between the noise pairs, each track's sample triples and the final colour pairs, keep
+only the expanded pictures also needed by the next check. A check needs at most 24
+pictures. Release them on completion, refusal or interruption.
+
 During the output checks, a pixel can be stuck only if it follows a track strictly,
 torn only if it follows a track in isolation, and carried only if the hold mask proves it.
 Where none applies, preserve the earlier flags without resampling. The band still reports

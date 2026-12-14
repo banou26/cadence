@@ -247,8 +247,10 @@ export type Evidence<F, N extends { tau: number }, P extends { count: number }> 
   noise: (frame: (q: number) => F, pairs: number[], steps: Matrix[]) => Promise<N>
   fronts: (frame: (q: number) => F, picks: number[], back: (n: number, m: number) => Matrix, front: (n: number, m: number) => Matrix, thr: number, alone: boolean) => Promise<P[]>
 }
+/** Wait for each reading before handing the next track's sample centres to the caller.
+ * Only those pictures and their two neighbours are needed for that track. */
 export const sharesOf = async <F, N extends { tau: number }, P extends { count: number }>(
-  tracks: Track[], plan: ReturnType<typeof sharesPlan>, card: Evidence<F, N, P>, frame: (q: number) => F, held?: () => Promise<void>,
+  tracks: Track[], plan: ReturnType<typeof sharesPlan>, card: Evidence<F, N, P>, frame: (q: number) => F, held?: (picks: readonly number[]) => Promise<void>,
 ) => {
   const noise = await card.noise(frame, plan.pairs, plan.pairs.map((n) => stepOf(tracks[plan.most]!, n)))
   const shares: number[] = tracks.map((_, i) => (i === plan.lead ? 1 : 0))
@@ -256,7 +258,7 @@ export const sharesOf = async <F, N extends { tau: number }, P extends { count: 
   const back = tracks[plan.lead]!
   for (const o of plan.others) {
     if (!o.picks.length) continue
-    await held?.()
+    await held?.(o.picks)
     const front = tracks[o.track]!
     const got = await card.fronts(frame, o.picks, (n, m) => stepBetween((q) => matrixOf(back, q), n, m), (n, m) => stepBetween((q) => matrixOf(front, q), n, m), noise.tau, moves(front))
     const seen = got.map((p) => meanOf(p.count, W * H))

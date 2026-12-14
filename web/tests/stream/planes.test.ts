@@ -280,7 +280,11 @@ for (const exclusive of [true, false]) {
     const checking = source.planes!(source, {})
     await checking.range(1, 2, read)
     await checking.range(3, 6, read)
-    await checking.range(1, 6, read)
+    await checking.range(1, 6, async (n, bytes) => {
+      expect(source.holds?.(n, bytes)).toBe(true)
+      expect(source.holds?.(n, bytes.slice())).toBe(false)
+      await read(n, bytes)
+    })
     expect(calls).toEqual([1, 2, 3])
     expect(received).toEqual([4, 5, 6, 8, 9, 10, 11, 12, 13, 8, 9, 10, 11, 12, 13])
     expect(frames.source(feed, 7, 14, 14)).not.toBe(feed)
@@ -293,6 +297,7 @@ for (const exclusive of [true, false]) {
     const second = frames.take(8, 13)!
     const display = second.pictures(7)(feed, {})
     await display.range(1, 6, async (n, bytes) => {
+      expect(source.holds?.(n, bytes)).toBe(false)
       if (exclusive && n < 4) expect(bytes).toBe(sent[n - 1])
       expect(bytes[0]).toBe(n + 7)
     })

@@ -67,7 +67,8 @@ export const planeWindow = (frameBytes: number, budget = 640 * 1024 * 1024, limi
     return true
   }
   const source = (feed: Feed, base: number, a: number, b: number): Feed => {
-    if (complete(a, b)) return { ...feed, planes: picturesOf(a, b, get)(base) }
+    const holds = (n: number, bytes: Uint8Array) => get(n + base) === bytes
+    if (complete(a, b)) return { ...feed, holds, planes: picturesOf(a, b, get)(base) }
     const decode = feed.planes
     if (!decode || !get(b)) return feed
     // The renderer may have returned enough slots during motion search to fit the whole shot.
@@ -102,7 +103,7 @@ export const planeWindow = (frameBytes: number, budget = 640 * 1024 * 1024, limi
       }
       return { ...prefix, range, close: () => { prefix.close(); suffix.close() } }
     }
-    return { ...feed, planes }
+    return { ...feed, holds, planes }
   }
   const take = (a: number, b: number): Retained | undefined => {
     if (retained + b - a + 1 > count - scan || !complete(a, b)) return

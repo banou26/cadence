@@ -77,6 +77,15 @@ beforeEach(() => {
 })
 afterEach(() => vi.unstubAllGlobals())
 
+it.for([false, true])('only opts into SIMD on native scans when the host allows WASM (%s)', async (enabled) => {
+  const { handle, sent } = setup(-10, enabled ? '/decoder.wasm' : undefined)
+  handle(fragment(0, 72))
+  handle({ type: 'end' })
+  await vi.waitFor(() => expect(mock.release).toHaveBeenCalledOnce())
+  expect(sent).toContainEqual({ type: 'ready', decoder: 'webcodecs' })
+  expect(mock.open.mock.calls[0]![2].simd).toBe(enabled)
+})
+
 it.for(['HEVC', 'AVC without WebCodecs'])('scans a closed portable group on the very next key for %s', async (codec) => {
   if (codec === 'HEVC') mock.codec = 'hvc1.2.4.L120.B0'
   else vi.stubGlobal('VideoDecoder', undefined)

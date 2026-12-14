@@ -40,6 +40,9 @@ try {
   npm(consumer, 'install', '--no-save', '--package-lock=false', tarball)
   const installed = join(consumer, 'node_modules', pkg.name)
   for (const file of files) assert(readFileSync(join(installed, file)).equals(readFileSync(join(stage, file))), file)
+  const comparison = readFileSync(join(web, 'src/source/check.wasm'))
+  assert(WebAssembly.validate(comparison))
+  assert(readFileSync(join(installed, 'dist/worker.js'), 'utf8').includes(comparison.toString('base64')), 'Missing inline frame comparison')
   execFileSync(process.execPath, ['--input-type=module', '--eval', `
     import assert from 'node:assert/strict'
     import { attachCadence } from '@banou/cadence'

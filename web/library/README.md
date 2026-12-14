@@ -283,6 +283,10 @@ stops the worker, closes queued bitmaps, removes listeners and hides the canvas.
 - For 8-bit H.264 when the browser returns RGB, or 8/10-bit HEVC, supply the optional decoder with
   `decoderUrl: '/cadence-video.wasm'`. Host that asset yourself. It is separate from the npm archive and
   loads only when needed. The module assumes limited-range BT.709 when the bitstream omits the colour tags.
+- Supplying `decoderUrl` also enables an optional WebAssembly SIMD comparison inside the worker.
+  It compares the two reads of each native I420 scan frame without fetching the decoder. If SIMD is
+  unavailable the worker compares the same bytes in JavaScript. Hosts that disallow WebAssembly
+  can omit `decoderUrl`.
 - The overlay is hidden during pause, buffering, seeking, a hidden tab and native video picture-in-picture.
   Analysis can run ahead during a visible pause. A pause or switch to Original can retain the current
   shot's decoder and textures within the existing budget, so playback can resume without starting at

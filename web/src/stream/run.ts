@@ -364,6 +364,8 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       }
       scanning = await device()
       analyst = await measureOn(scanning, s, {
+        // Hosts that supply no WASM decoder can keep a JavaScript-only worker policy.
+        simd: native && !!decoderUrl,
         active: () => !closed && !clock.ended,
         head: () => clock,
         yield: () => hidden?.promise ?? urgent,

@@ -1,6 +1,7 @@
 import type { Row } from './host.ts'
 
 import { H, W } from '../host.ts'
+import comparison from './check.wasm?url&inline'
 import { FRAME_BYTES, rowOf } from './host.ts'
 
 /** A unit of the stream as the demuxer gives it, in decode order: the frame it shows (its presentation time in source
@@ -33,6 +34,8 @@ export type ReadOptions = {
   check?: Check
   /** For a sequential consumer, retry the rest of the requested range after a gap. */
   ordered?: boolean
+  /** Allow the live scanner to use the embedded SIMD check for its two native I420 reads. */
+  simd?: boolean
   /** decodes of a frame the check rejects before its range is given up */
   tries?: number
   /** the frames the decoder gives that are not asked for: read too (`read`: no frame is closed unread, which here never
@@ -65,6 +68,35 @@ export type Read = { verdict: 'frames' | 'refused', rejected: number[], failed: 
 const RGBA = { format: 'RGBA', colorSpace: 'srgb' } as VideoFrameCopyToOptions
 /** Bytes of the three tightly packed 8 bit planes at the size the converter reads. */
 export const I420_BYTES = W * H * 3 / 2
+
+let compiled: WebAssembly.Module | null | undefined
+
+/** Private verification storage for one reader. The second read goes directly into the
+ * upper half. The first stays transferable and can enter the scan window after comparison. */
+export const planeCheck = () => {
+  if (compiled === null || I420_BYTES !== 3_110_400) return
+  try {
+    if (!compiled) {
+      const bytes = Uint8Array.from(atob(comparison.split(',')[1]!), (c) => c.charCodeAt(0))
+      compiled = new WebAssembly.Module(bytes)
+    }
+    const { memory, same } = new WebAssembly.Instance(compiled).exports as { memory: WebAssembly.Memory, same: () => number }
+    const first = new Uint8Array(memory.buffer, 0, I420_BYTES)
+    const second = new Uint8Array(memory.buffer, I420_BYTES, I420_BYTES)
+    return {
+      second,
+      matches: (bytes: Uint8Array) => {
+        if (bytes.byteLength !== I420_BYTES) return false
+        first.set(bytes)
+        return same() === 1
+      },
+    }
+  } catch {
+    compiled = null
+    return
+  }
+}
+
 const planes = [
   { offset: 0, stride: W },
   { offset: W * H, stride: W / 2 },
@@ -171,7 +203,8 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}, layout: 'rgba
   const flushed = options.flushed ?? 'refuse'
   const size = layout === 'i420' ? I420_BYTES : FRAME_BYTES
   const copy = layout === 'i420' ? copyPlanes : (frame: VideoFrame, bytes: Uint8Array<ArrayBuffer>) => frame.copyTo(bytes, RGBA)
-  const second = new Uint8Array(size)
+  let verifier = options.simd && layout === 'i420' && check === 'again' && !options.observe ? planeCheck() : undefined
+  let second = verifier?.second ?? new Uint8Array(size)
   const spare: Uint8Array<ArrayBuffer>[] = []
   const fresh8 = () => spare.pop() ?? new Uint8Array(size)
 
@@ -270,11 +303,17 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}, layout: 'rgba
           if (g) await untilClosed(g)
           const c0 = performance.now()
           await untilClosed(copy(h.frame, second))
-          passed = equal(h.data, second)
+          passed = verifier ? verifier.matches(h.data) : equal(h.data, second)
           again = second
           t.check += performance.now() - c0
         }
       } catch {
+        // A decoder may refuse a non-detachable destination. Reject this picture as
+        // usual and let the next decode try both reads again with ordinary storage.
+        if (verifier && !signal.aborted) {
+          verifier = undefined
+          second = new Uint8Array(size)
+        }
         passed = false
       } finally {
         h.frame.close()

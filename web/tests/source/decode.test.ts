@@ -5,7 +5,7 @@ import type { Feed, ReadOptions } from '../../src/source/decode.ts'
 import type { VideoTrack } from '../../src/stream/mp4.ts'
 
 import { pipeline } from '../../src/device.ts'
-import { frameReader, nativeFeed } from '../../src/source/decode.ts'
+import { frameReader, I420_BYTES, nativeFeed, planeCheck } from '../../src/source/decode.ts'
 import { frameSource } from '../../src/source/index.ts'
 import { append, feedOf, windowOf } from '../../src/stream/window.ts'
 
@@ -44,7 +44,8 @@ type World = {
   flush?: () => Promise<void>
   lateOutput?: boolean
   planes?: { matrix?: string, transfer?: string, primaries?: string, fullRange?: boolean, height?: number,
-    displayWidth?: number, badStride?: boolean, changeV?: boolean, changeOnce?: Set<number> }
+    displayWidth?: number, badStride?: boolean, changeV?: boolean, changeOnce?: Set<number>,
+    copied?: (bytes: Uint8Array) => void }
   // In a sliding feed the decoder carries microsecond timestamps across appends.
   live?: boolean
   open: number
@@ -133,6 +134,7 @@ function FakeDecoder(this: unknown, init: Init) {
       let reads = 0
       f.copyTo = async (dest: Uint8Array, opts?: VideoFrameCopyToOptions) => {
         dest.fill(content(world.live ? Math.round(n * 24 / 1e6) : n))
+        p.copied?.(dest)
         if (world.throwOnce?.delete(n)) throw new DOMException('copyTo failed', 'OperationError')
         if (reads++ && (p.changeV || p.changeOnce?.delete(n))) dest[dest.length - 1] = 255
         return opts?.layout?.map(({ offset, stride }) => ({ offset, stride: stride + (p.badStride ? 1 : 0) }))
@@ -304,6 +306,76 @@ describe('the native planes of an 8 bit frame', () => {
   it('copies a tightly packed I420 frame twice, through the last chroma sample', async () => {
     expect(await one({})).toEqual({ sizes: [3110400], verdict: 'frames' })
     expect(await one({ changeV: true })).toEqual({ sizes: [], verdict: 'refused' })
+  })
+  it('compares every SIMD lane, the plane boundaries and the last block of an offset view', () => {
+    const a = planeCheck()!, b = planeCheck()!
+    expect(a.second.buffer).not.toBe(b.second.buffer)
+    const bytes = new Uint8Array(I420_BYTES + 7).subarray(7)
+    for (let i = 0; i < bytes.length; i++) bytes[i] = i * 13 + 1
+    a.second.set(bytes)
+    expect(a.matches(bytes)).toBe(true)
+    expect(b.matches(bytes)).toBe(false)
+    const y = 1920 * 1080, u = y + y / 4
+    for (const pos of [0, 63, 64, y - 1, y, u - 1, u, ...Array.from({ length: 64 }, (_, i) => I420_BYTES - 64 + i)]) {
+      bytes[pos] = bytes[pos]! ^ 128
+      expect(a.matches(bytes)).toBe(false)
+      bytes[pos] = bytes[pos]! ^ 128
+    }
+    expect(a.matches(bytes)).toBe(true)
+    expect(a.matches(bytes.subarray(1))).toBe(false)
+  })
+
+  it('keeps both reads and retries a mismatch when SIMD compilation is unavailable', async () => {
+    vi.resetModules()
+    const { frameReader: readerOf } = await import('../../src/source/decode.ts')
+    const blocked = vi.fn(function () { throw new Error('No WASM') })
+    vi.stubGlobal('WebAssembly', { Module: blocked })
+    world = fresh({ planes: { changeOnce: new Set([2]) } })
+    const reader = readerOf(feed, { simd: true }, 'i420')
+    try {
+      const read = await reader.range(2, 2, async () => {})
+      expect(read).toMatchObject({ verdict: 'frames', rejected: [2], passes: 2 })
+      expect(blocked).toHaveBeenCalledOnce()
+    } finally {
+      reader.close()
+      vi.unstubAllGlobals()
+      vi.resetModules()
+    }
+  })
+
+  it('checks the second I420 read in private memory and gives out only transferable first reads', async () => {
+    const second = new Set<ArrayBufferLike>()
+    world = fresh({ planes: { changeOnce: new Set([3]), copied: (bytes) => {
+      if (bytes.byteOffset === I420_BYTES) second.add(bytes.buffer)
+    } } })
+    const reader = frameReader(feed, { simd: true, ordered: true }, 'i420')
+    const got: number[] = []
+    try {
+      const read = await reader.range(2, 5, async (n, bytes, _row, _kind, slot) => {
+        expect(second.has(bytes.buffer)).toBe(false)
+        expect(bytes.buffer.byteLength).toBe(I420_BYTES)
+        slot!.data = new Uint8Array(I420_BYTES)
+        const retained = structuredClone(bytes, { transfer: [bytes.buffer] })
+        expect(retained.at(-1)).toBe(content(n))
+        got.push(n)
+      })
+      expect(read.rejected).toEqual([3, 4, 5])
+      expect(got).toEqual([2, 3, 4, 5])
+      expect(second.size).toBe(1)
+    } finally { reader.close() }
+  })
+
+  it('falls back to ordinary buffers on a fresh decode if a second copy into WASM fails', async () => {
+    let failures = 0
+    world = fresh({ planes: { copied: (bytes) => {
+      if (bytes.byteOffset) { failures++; throw new TypeError('Unsupported destination') }
+    } } })
+    const reader = frameReader(feed, { simd: true }, 'i420')
+    try {
+      const read = await reader.range(2, 2, async () => {})
+      expect(read).toMatchObject({ verdict: 'frames', rejected: [2], passes: 2 })
+      expect(failures).toBe(1)
+    } finally { reader.close() }
   })
   it('reuses a replacement only after both native reads agree', async () => {
     world = fresh({ planes: {} })

@@ -5,10 +5,10 @@
 import type { Policy, Shot } from '../record/index.ts'
 import type { Curve, Matrix, Track } from '../record/track.ts'
 
-import { f32, unnormalized, WHITE } from '../host.ts'
+import { f32, H, unnormalized, W, WHITE } from '../host.ts'
 import { UNIT } from '../source/host.ts'
 import { bracketsOf, nearest } from '../record/timeline.ts'
-import { axisOf, curveOf, inv3, isTranslation, matrixOf, normalized, readingOf, sample, stands, taps } from '../record/track.ts'
+import { axisOf, curveOf, IDENTITY, inv3, isTranslation, matrixOf, normalized, readingOf, sample, stands, taps } from '../record/track.ts'
 
 /** render.FAR: frames over 12 from t never fill a border pixel. */
 export const FAR = 12
@@ -99,6 +99,13 @@ export const moveOf = (a: Matrix): Move => {
     e: Float32Array.from([r[0]! - 1, r[1]!, r[2]!, r[3]!, r[4]! - 1, r[5]!, r[6]!, r[7]!]),
   }
 }
+
+/** Display the prepared source frame unchanged. Sampling the camera curve at n
+ * can still move a drawing when the track steps on twos or threes. */
+export const sourcePlan = (n: number): Plan => ({
+  n, t: n, other: undefined, leadTrack: 0, lead: moveOf(IDENTITY), rect: [0, W, 0, H],
+  own: 0, candidates: [], readings: [], samples: [IDENTITY],
+})
 
 export const separable = (a: Matrix) => a[1] === 0 && a[3] === 0 && a[6] === 0 && a[7] === 0
 

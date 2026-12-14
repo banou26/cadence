@@ -51,8 +51,8 @@ const HALF_FRAME = 1001 / 48000
 const EMPTY: readonly never[] = Object.freeze([])
 
 // After showing the original, wait for a full cycle of five outputs over two drawings.
-// A queue can be full of isolated pictures. Neither a hold nor a different shot counts
-// towards the run. Scale down with the worker's queue horizon at slow playback rates.
+// A source copy covers its own slot. A gap or another shot ends the run.
+// Scale down with the worker's queue horizon at slow playback rates.
 const bufferedRun = (queue: readonly Queued[], time: number, rate: number) => {
   const first = queue[0]!
   const until = time + Math.min(1, rate) * 2 / 24
@@ -177,6 +177,7 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
   let pending = 0, epoch = 0, closed = false, stalled = false
   let protectedStream = false
   let from = 0, to = 0, ticked = -Infinity
+  let sourceOnly = false
   let lastTime = NaN, changedAt = 0, step = 0
   let joined: number | undefined
   let lastStart = 0
@@ -191,6 +192,7 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
   const hide = () => {
     if (!canvas.hidden) canvas.hidden = true
     from = to = 0
+    sourceOnly = false
   }
   hide()
   const flush = () => {
@@ -303,7 +305,12 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
       changedAt = wall
     }
     const elapsed = (wall - changedAt) / 1000 * video.playbackRate
-    const time = raw + Math.min(step, Math.max(0, elapsed))
+    const estimated = raw + Math.min(step, Math.max(0, elapsed))
+    // A repeated media clock can otherwise expire a source copy before the
+    // following picture is allowed on screen, briefly exposing the video.
+    const crosses = (end: number) => raw < end && end <= estimated
+    const stop = estimated > raw && ((sourceOnly && crosses(to)) || queue.some((p) => p.sourceOnly && crosses(p.to)))
+    const time = stop ? raw : estimated
     if (performance.now() - ticked >= 30) clock()
     if (elapsed > 0.08 && wall - changedAt > 80) {
       hide()
@@ -326,7 +333,7 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
       // An intended hold ends on a known boundary. After an unexpected underrun
       // the source can be on another drawing, so match a whole picture again.
       const afterHold = p.notBefore > lastStart && p.continuous
-      if (p.join.shot === joined && (!canvas.hidden || afterHold)) return
+      if (p.join.shot === joined && (!canvas.hidden || (afterHold && !p.sourceOnly))) return
       // The compositor can present the new drawing before currentTime reaches the cut.
       if (p.readyAtCut !== undefined && (!presented || presented.pts < p.readyAtCut - 0.0011)) return
       return p.join.pts
@@ -349,7 +356,7 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
       return p.from <= time || matches(p, 'first')
     }
     const recovering = next && canvas.hidden && next.join.shot === joined
-    if (next && raw >= next.notBefore && (!recovering || bufferedRun(queue, time, video.playbackRate)) && due(next)) {
+    if (next && raw >= (next.holdEnd ?? next.notBefore) && (!recovering || bufferedRun(queue, time, video.playbackRate)) && due(next)) {
       const pic = queue.shift()!
       try { context!.transferFromImageBitmap(pic.image) } catch {
         pic.image.close()
@@ -365,6 +372,7 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
       // confirmed by the video. Do not switch back to the original between those ticks.
       from = Math.max(pic.notBefore, Math.min(raw, pic.from))
       to = pic.to
+      sourceOnly = !!pic.sourceOnly
       if (canvas.hidden) canvas.hidden = false
       if (entering) clock()
     } else if (time < from || time >= to) hide()

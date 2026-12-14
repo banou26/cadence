@@ -1191,10 +1191,11 @@ shows the original in gaps. A pause, seek, stall, mode change or new run immedia
 in flight. Original mode keeps analysing for comparison. Strict mode leaves an entire shot original when a
 single output is held.
 
-Once the original has appeared in a checked shot, isolated arrivals must not flash
+Once the underlying video has appeared in a checked shot, isolated arrivals must not flash
 the overlay on and off. Resume only with continuous coverage in the page queue for
 one cycle of five outputs (two source frames at 24 fps), scaled down with the queue
-at slow playback rates. Count no coverage across a missing interval, a hold or a cut.
+at slow playback rates. Count no coverage across a missing interval, a hold on the
+video element or a cut. A verified source copy in the queue covers its own interval.
 After an unplanned gap within the same run of checked pictures, match a whole drawing
 to the video surface again. After a planned hold the raw clock still has to reach
 the next checked interval. If its first picture never arrived or the intervals since
@@ -1202,13 +1203,16 @@ then were discontinuous, require a new match there too. The next shot uses its o
 ordinary entry check.
 
 Three or more separate groups of held outputs with fewer than 15 checked pictures
-between each group can repeatedly flash the original through the overlay. Treat
-the interval from the first hold to the last in that cluster as one continuous
-hold for playback. Fifteen outputs are about a quarter second at the target rate.
-Leave the pictures on either side eligible. A single fault or two separate groups
-keep their exact flags. A cluster spanning the shot leaves it original. Apply this
-after the viewer's checks and before decoding for display. Keep the original
-readings and Auto events unchanged so switching to Keep can recover the pictures.
+between each group can repeatedly switch the display surface. For those holds,
+draw the verified nearest source picture on the same canvas. Use the identity
+transform even on a stepped camera track. Keep each intervening checked pose at
+its measured time. A source copy cannot start a pan or confirm a handoff. It gets
+exactly its drawing's assigned slot. Do not predict past the end of a queued or
+visible copy, or show a later pose before the actual clock clears that slot.
+An absent copy leaves a gap. Isolated holds and pairs of groups still use the
+underlying video. A shot with every output held stays original. Recompute the
+set of copies on each mode change from that mode's measured flags. This leaves
+the readings, the whole-shot refusal rules and the Auto events unchanged.
 
 The worker retains the compact readings for complete whole-image attempts within the rolling window.
 The display can change the action of any check, the edge depth and the fallback. This applies

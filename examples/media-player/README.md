@@ -33,8 +33,8 @@ on a held frame or when the overlay is late. The source drop
 count comes from the video element itself. On a short clip, letting the initial frames buffer while
 paused can give Cadence enough time to check a pan.
 
-- **Auto** leaves the source visible on failed frames. Repeated interruptions close together play as
-  one stretch of original video to avoid flashes.
+- **Auto** shows the original on failed frames. When several failures occur close together,
+  Cadence draws those original pictures on the same canvas to keep the motion between them.
 - **Strict** also leaves the entire shot original when any of its frames fails.
 - **Keep** allows independent motion and ignores frame and shot error limits. A verified camera
   move can carry a drawing that should stay still. Incomplete or unverified shots stay original.

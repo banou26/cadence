@@ -176,7 +176,7 @@ Choose `mode` when attaching, or call `cadence.setMode(mode)` while playing.
 
 | Mode | Picture |
 | --- | --- |
-| `auto` (default) | Keep flagged frames original. Group closely spaced interruptions. Keep the whole shot original if more than half the in-between pictures fail. |
+| `auto` (default) | Keep flagged frames original. Keep the whole shot original if more than half the in-between pictures fail. |
 | `strict` | Keep the whole shot original if even one picture is flagged. |
 | `original` | Hide all enhancement while continuing to analyse the stream. |
 | `keep` | Interpolate verified camera moves despite independent motion, frame errors and shot error. This can move drawings that should stay still or show other artifacts. |
@@ -233,11 +233,11 @@ Invalid options throw before changing the current mode.
 `outputs` and `heldOutputs`. Read it on your UI refresh. It is empty while a new selection is pending,
 in Original mode, after a new remuxer run and after shutdown.
 
-The display plan includes a safeguard against rapid flashes. If three or more separate groups of
-flagged pictures have fewer than 15 good outputs between each group, the middle stays original from
-the first flag through the last. An isolated flag still affects just that picture. The worker skips
-drawing these gaps and recomputes them when you change modes. The `shot` event and `stats().held`
-count the original Auto flags, before these groups are joined.
+When three or more groups of flagged pictures have fewer than 15 good outputs between
+each group, Cadence draws the original pictures on the same canvas as the interpolated
+ones. This avoids flashing between surfaces and keeps the checked motion between holds.
+An isolated hold still reveals the underlying video. `heldOutputs` lists the original
+pictures for your current settings. The `shot` event and `stats().held` report Auto's flags.
 
 `cadence.decisions()` includes both selected and declined shots under the current settings. Each entry
 has `start`, `end`, `converted`, `reason` and, where measured, `independentPercent`. Match the video clock
@@ -246,7 +246,7 @@ whether the overlay is actually shown. A mode change or new run clears decisions
 
 `cadence.stats()` returns a snapshot. `approved` counts shots accepted under the default checks and `held`
 counts flagged outputs in those shots. `received` counts active pictures delivered to the page, `shown`
-counts transfers to the visible canvas, `queued` counts waiting pictures, `expired` counts late or excess
+counts transfers to the visible canvas including unmodified source copies, `queued` counts waiting pictures, `expired` counts late or excess
 pictures and pictures passed over while matching a late start, and `discarded` counts interruptions
 such as a seek. The browser's compositor and display can
 still skip a refresh. Use `video.getVideoPlaybackQuality()` separately for the source video's dropped frames.

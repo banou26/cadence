@@ -280,6 +280,31 @@ describe('the rolling stream', () => {
     }
   })
 
+  it('reserves a held drawing for its exact source interval, even between consecutive holds', () => {
+    const s = windowOf(track, 0)
+    append(s, group(0, 48), true)
+    const held = new Set([5, 6, 8, 13, 45])
+    const copies = new Set([5, 6, 8, 13])
+    const read = (k: number) => displayInterval(s, k, 0, 120, held, copies)
+    expect(read(45)).toBeUndefined()
+    expect(read(4)!.to).toBe(intervalOf(s, 5)!.from)
+    for (const k of copies) {
+      const picture = read(k)!
+      expect(picture).toMatchObject({ ...intervalOf(s, k), sourceOnly: true })
+      expect(picture.edge).toBeUndefined()
+      expect(read(k - 1)!.to).toBe(picture.from)
+      expect(read(k + 1)!.from).toBe(picture.to)
+      expect(read(k + 1)!.notBefore).toBe(read(0)!.from)
+      expect(read(k + 1)!.holdEnd).toBe(picture.to)
+    }
+    expect(read(7)!.sourceOnly).toBeFalsy()
+    expect(read(10)!.sourceOnly).toBeFalsy()
+    expect(read(46)!.notBefore).toBe(intervalOf(s, 45)!.to)
+    expect(read(46)!.holdEnd).toBeUndefined()
+    expect(displayInterval(s, 8, 0, 120, held)).toBeUndefined()
+    expect(displayInterval(s, 8, 0, 120, new Set(), copies)!.sourceOnly).toBeFalsy()
+  })
+
   it('does not move the first or last boundary of a converted shot', () => {
     const s = windowOf(track, 0)
     append(s, group(0, 48), true)

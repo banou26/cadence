@@ -252,25 +252,34 @@ export const intervalOf = (s: Window, k: number) => {
 
 /** An irregular display can miss a short interval entirely. Allow an unshown picture a quarter of an
  * output early and half an output late, clipped to its own source drawing and any neighbouring hold.
- * The display takes the oldest waiting picture in its window, once only. */
-export const displayInterval = (s: Window, k: number, first: number, count: number, held: ReadonlySet<number>) => {
+ * An on-canvas hold gets exactly its source slot. Never extend a moved picture into it. */
+export const displayInterval = (s: Window, k: number, first: number, count: number, held: ReadonlySet<number>, sourceHolds?: ReadonlySet<number>) => {
   const i = k - first
-  if (i < 0 || i >= count || held.has(i)) return
+  if (i < 0 || i >= count) return
+  const sourceOnly = held.has(i)
+  if (sourceOnly && !sourceHolds?.has(i)) return
   const slot = intervalOf(s, k)
   if (!slot) return
   const { frame } = slot
   const t = timeAt(s, frame)!
   const end = timeAt(s, frame + 1) ?? t + s.steps[0]!
-  const before = i > 0 && !held.has(i - 1)
-  const after = i + 1 < count && !held.has(i + 1)
+  const before = !sourceOnly && i > 0 && !held.has(i - 1)
+  const after = !sourceOnly && i + 1 < count && !held.has(i + 1)
   const from = before ? Math.max(t, slot.from - (end - t) / 10) : slot.from
   const to = after ? Math.min(end, slot.to + (end - t) / 5) : slot.to
-  let start = 0
-  for (const h of held) if (h >= start && h < i) start = h + 1
+  // A source copy keeps the overlay continuous. Its ending still has to be
+  // respected when the media clock repeats or the copy fails to arrive.
+  let start = 0, afterHold = 0
+  for (const h of held) {
+    if (h < start || h >= i) continue
+    afterHold = Math.max(afterHold, h + 1)
+    if (!sourceHolds?.has(h)) start = h + 1
+  }
   const clear = intervalOf(s, first + start)
-  if (!clear) return
+  const resume = afterHold === start ? clear : intervalOf(s, first + afterHold)
+  if (!clear || !resume) return
   let edge: Edge | undefined
   if (before && from === t) edge = { pts: t, side: 'first' }
   if (after && to === end) edge = { pts: t, side: 'last' }
-  return { from, to, frame, edge, notBefore: clear.from }
+  return { from, to, frame, edge, notBefore: clear.from, sourceOnly, holdEnd: afterHold === start ? undefined : resume.from }
 }

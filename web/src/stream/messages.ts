@@ -88,6 +88,10 @@ export type Input =
 export type Edge = { pts: number, side: 'first' | 'last' }
 export type Picture = {
   type: 'picture', epoch: number, from: number, to: number, edge?: Edge, image: ImageBitmap
+  /** A verified drawing shown unmoved during a planned hold. */
+  sourceOnly?: boolean
+  /** The last on-canvas hold must have ended on the actual media clock. */
+  holdEnd?: number
   /** The unpredicted media clock must have reached the start of this uninterrupted run of checked pictures. */
   notBefore: number
   /** Only the opening drawing can arrive in time for a direct cut. Otherwise the page

@@ -1,14 +1,14 @@
 import type { Gpu } from '../device.ts'
-import type { Shot } from '../record/index.ts'
 import type { FrameSource } from '../source/index.ts'
 import type { Window } from './window.ts'
 import type { Pictures } from './planes.ts'
 import type { DisplayColour } from './messages.ts'
+import type { PlaybackShot } from './selection.ts'
 
 import { gpuWait } from '../completion.ts'
 import { H, W } from '../host.ts'
 import { nearest, timeOf } from '../record/timeline.ts'
-import { FAR, planOf, shotOf } from '../render/host.ts'
+import { FAR, planOf, shotOf, sourcePlan } from '../render/host.ts'
 import { directDrawer, engine, LAYERS } from '../render/index.ts'
 import { units16 } from '../source/host.ts'
 import { frameSource } from '../source/index.ts'
@@ -29,7 +29,7 @@ export const firstReusable = (store: Int32Array, through: number) => {
   return first === 0 ? 0 : first + FAR
 }
 
-/** Draw only approved pictures. A skipped output leaves the original video and its audio clock untouched. */
+/** Draw checked poses and unmodified source drawings without touching the video's clock or audio. */
 export const paintOn = async (g: Gpu) => {
   const surface = new OffscreenCanvas(W, H)
   const [d, e] = await Promise.all([directDrawer(g, surface), engine(g, 'reference', units16(), 2)])
@@ -38,7 +38,7 @@ export const paintOn = async (g: Gpu) => {
     src?.close()
     src = undefined
   }
-  const begin = async (s: Window, shot: Shot, pixels?: Pictures) => {
+  const begin = async (s: Window, shot: PlaybackShot, pixels?: Pictures) => {
     close()
     e.forget()
     const [a, b] = shot.frames
@@ -48,6 +48,7 @@ export const paintOn = async (g: Gpu) => {
     const first = a + frameOffset(s)
     const m = shotOf(shot, 'own')
     let held = new Set(shot.moved.held?.map((h) => h.k))
+    let sourceHolds = shot.sourceHolds
     const read = await frameSource(g, data.feed, {
       native: true, luma: false,
       onCard: (n, rgb, kind) => {
@@ -57,10 +58,11 @@ export const paintOn = async (g: Gpu) => {
     })
     src = read
     let through = -1, prepared = -1, previous = -1
-    const resume = (selection: Shot) => {
+    const resume = (selection: PlaybackShot) => {
       if (read !== src || selection.moved?.tracks !== m.tracks || selection.first !== shot.first ||
         selection.outputs !== shot.outputs) return
       held = new Set(selection.moved.held?.map((h) => h.k))
+      sourceHolds = selection.sourceHolds
       previous = prepared = -1
       return firstReusable(e.inStore, through)
     }
@@ -76,13 +78,13 @@ export const paintOn = async (g: Gpu) => {
     const draw = async (k: number, colour: DisplayColour = 'bt709') => {
       if (read !== src || k <= previous || k < shot.first || k >= shot.first + shot.outputs) return
       previous = k
-      const interval = displayInterval(s, k, shot.first, shot.outputs, held)
+      const interval = displayInterval(s, k, shot.first, shot.outputs, held, sourceHolds)
       const t = timeOf(k, [2, 5]) - first
       const n = nearest(t, m.count)
       if (!interval || interval.frame !== n + a) return
       await prime(k)
       if (read !== src) return
-      const plan = planOf(m, t)
+      const plan = interval.sourceOnly ? sourcePlan(n) : planOf(m, t)
       const prep = prepared === n ? undefined : e.prepare(n)
       const out = e.outputDirect(plan, m.tau)
       const encoder = g.device.createCommandEncoder()

@@ -1,12 +1,12 @@
 import type { Policy } from '../gate/policy.ts'
-import type { Held, Shot } from '../record/index.ts'
+import type { Shot } from '../record/index.ts'
 import type { CadenceMode } from './messages.ts'
 
 import { limitText, pyPercent } from '../gate/moved.ts'
 import { DEFAULT } from '../gate/policy.ts'
 import { decideShot } from '../play/setting.ts'
 import { inputsOf } from '../record/index.ts'
-import { instantsOf, timeOf } from '../record/timeline.ts'
+import { instantsOf } from '../record/timeline.ts'
 
 /** Complete frame readings plus the independent motion test that Auto applied before the frame checks. */
 export type Checked = Shot & { independentShare?: number, autoRefusal?: string }
@@ -65,14 +65,17 @@ export const selectionOf = (entry: Checked, offset: number, mode: CadenceMode): 
 /** The compact rendering plan, without the measurements used to derive it. */
 export const selectShot = (entry: Checked, offset: number, mode: CadenceMode) => selectionOf(entry, offset, mode).shot
 
-/** Three or more interruptions less than a quarter second of checked pictures apart would
- * repeatedly flash back to the source. Join just those holds for display, leaving the
- * measured flags intact so a change of settings can recover every checked output. */
-export const playbackShot = (shot: Shot, offset: number): Shot | undefined => {
-  const moved = shot.moved
-  const flags = moved?.held
-  if (!moved || !flags || flags.length < 3) return shot
-  const held: Held[] = []
+/** Shot-local holds drawn from the verified source on the overlay. All other holds use the video element. */
+export type PlaybackShot = Shot & { sourceHolds?: ReadonlySet<number> }
+
+/** Three interruptions less than a quarter second of good pictures apart can flash
+ * between surfaces. Keep the intervening pictures and draw the flagged slots unmoved. */
+export const playbackShot = (shot: Shot): PlaybackShot | undefined => {
+  const flags = shot.moved?.held
+  if (!flags?.length) return shot
+  if (flags.length === shot.outputs) return
+  if (flags.length < 3) return shot
+  const sourceHolds = new Set<number>()
   for (let i = 0; i < flags.length;) {
     let end = i, gaps = 0
     while (end + 1 < flags.length) {
@@ -81,17 +84,8 @@ export const playbackShot = (shot: Shot, offset: number): Shot | undefined => {
       if (distance > 1) gaps++
       end++
     }
-    for (let j = i; j <= end; j++) {
-      if (j > i && gaps >= 2) {
-        for (let k = flags[j - 1]!.k + 1; k < flags[j]!.k; k++) {
-          const t = timeOf(shot.first + k, [2, 5]) - (shot.frames[0] + offset)
-          held.push({ k, t, why: 'between repeated frame holds' })
-        }
-      }
-      held.push(flags[j]!)
-    }
+    if (gaps >= 2) for (let j = i; j <= end; j++) sourceHolds.add(flags[j]!.k)
     i = end + 1
   }
-  if (held.length === shot.outputs) return
-  return held.length === flags.length ? shot : { ...shot, moved: { ...moved, held } }
+  return sourceHolds.size ? { ...shot, sourceHolds } : shot
 }

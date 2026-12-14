@@ -53,12 +53,12 @@ const rig = (supported = true) => {
     c.onOutput({ type: 'run', from: 0, pts: -10 })
     return init
   }
-  type Options = Partial<Pick<Picture, 'epoch' | 'edge' | 'notBefore' | 'join'>> & { worker?: typeof workers[number] }
+  type Options = Partial<Pick<Picture, 'epoch' | 'edge' | 'notBefore' | 'join' | 'sourceOnly' | 'holdEnd'>> & { worker?: typeof workers[number] }
   const picture = (from: number, to: number, {
-    epoch: id = epoch(), worker = workers.at(-1)!, edge, notBefore = 0, join = { shot: 0, pts: null, cut: from },
+    epoch: id = epoch(), worker = workers.at(-1)!, edge, notBefore = 0, join = { shot: 0, pts: null, cut: from }, sourceOnly, holdEnd,
   }: Options = {}) => {
     const image = { close: vi.fn() }
-    worker.onmessage({ data: { type: 'picture', epoch: id, from, to, notBefore, edge, join, image: image as unknown as ImageBitmap } })
+    worker.onmessage({ data: { type: 'picture', epoch: id, from, to, notBefore, edge, join, sourceOnly, holdEnd, image: image as unknown as ImageBitmap } })
     return image
   }
   const tick = (time: number, wall = performance.now()) => {
@@ -158,6 +158,58 @@ describe('Cadence attached to a host player', () => {
     r.tick(0.151, 151)
     expect(r.receive).toHaveBeenCalledExactlyOnceWith(after[0])
     expect(r.c.stats()).toMatchObject({ shown: 2, expired: 4, queued: 11 })
+    r.c.destroy()
+  })
+
+  const clocks = [60, 120, 144, 240].flatMap((hz) => [0, 16, 40].map((step) => ({ hz, step })))
+  it.for(clocks)('keeps one surface through a pan with held drawings at $hz Hz and a $step ms clock', ({ hz, step }) => {
+    const s = windowOf({
+      id: 1, timescale: 90_000, lengthSize: 4, defaults: { duration: 0, size: 0, flags: 0 }, config: { codec: 'avc1.640028' },
+    }, 0)
+    append(s, Array.from({ length: 48 }, (_, n) => ({
+      key: n === 0, time: Math.round(n * 1001 / 24) / 1000, data: Uint8Array.of(n),
+    })), true)
+    const { first, outputs } = outputsIn(0, 39, s.next, [2, 5])
+    const held = new Set([4, 6, 8, 9, 11, 14, 17, 19, 20, 21, 29, 32, 34, 44, 46, 54, 58])
+    const slots = Array.from({ length: outputs }, (_, i) => displayInterval(s, first + i, first, outputs, held, held)!)
+    const r = rig()
+    r.start()
+    const source = new Set<unknown>()
+    let next = 0, originals = 0
+    for (let tick = 0; tick / hz < timeAt(s, 40)!; tick++) {
+      const wall = tick * 1000 / hz
+      const time = (step ? Math.floor(wall / step) * step : wall) / 1000
+      while (slots[next] && slots[next]!.from <= time + 0.2) {
+        const slot = slots[next++]!
+        const image = r.picture(slot.from, slot.to, {
+          ...slot, join: { shot: 0, pts: null, ...(next === 1 && { cut: 0 }) },
+        })
+        if (slot.sourceOnly) source.add(image)
+      }
+      r.tick(time, wall)
+      expect(r.canvas.hidden).toBe(false)
+      if (slots.some((p) => p.sourceOnly && p.from <= time && time < p.to)) {
+        expect(source.has(r.receive.mock.lastCall?.[0])).toBe(true)
+        originals++
+      }
+    }
+    expect(originals).toBeGreaterThan(10)
+    r.tick(timeAt(s, 40)! + 0.01)
+    expect(r.canvas.hidden).toBe(true)
+    r.c.destroy()
+  })
+
+  it('waits for the real clock after a missing source copy, even with a later checked picture ready', () => {
+    const r = rig()
+    r.start()
+    r.enter()
+    const prev = r.picture(0.02, 0.05, { join: { shot: 0, pts: null } })
+    const next = r.picture(0.066, 0.09, { join: { shot: 0, pts: null }, holdEnd: 0.066 })
+    r.tick(0.04, 40)
+    expect(r.receive).toHaveBeenLastCalledWith(prev)
+    r.tick(0.04, 70)
+    expect(r.receive).not.toHaveBeenCalledWith(next)
+    expect(r.canvas.hidden).toBe(true)
     r.c.destroy()
   })
 

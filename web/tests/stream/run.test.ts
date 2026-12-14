@@ -358,6 +358,19 @@ it('marks only the first drawing as a possible cut and keeps handoff times on la
   expect(frames().slice(2).every((p) => p.join?.cut === undefined)).toBe(true)
 })
 
+it('never uses an on-canvas hold to enter a pan or confirm a handoff', async () => {
+  mock.draw.mockImplementation(async (k: number) => ({
+    from: k / 60, to: (k + 1) / 60, notBefore: 0, sourceOnly: k === 0 || k === 5, image: { close: vi.fn() },
+  }))
+  const { handle, frames } = setup()
+  handle(clock(1, 0))
+  handle(fragment(0, 73))
+  await vi.waitFor(() => expect(frames().length).toBeGreaterThan(10))
+  expect(frames()[0]!.join).toEqual({ shot: 0, pts: null })
+  expect(frames()[5]!.join).toEqual({ shot: 0, pts: null })
+  expect(frames()[10]!.join.pts).toBeCloseTo(4 / 24, 9)
+})
+
 it('still requires a matched entry when preparing the display overruns a cut', async () => {
   const { handle, frames } = setup(-9.25)
   const ready = Promise.withResolvers<void>()
@@ -550,7 +563,7 @@ it('reports missing input or native planes without allocating a graphics device'
   expect(mock.device).not.toHaveBeenCalled()
 })
 
-it('reports the measured holds once and queues only the stable parts for display', async () => {
+it('reports exactly the measured holds and uses the overlay only for closely spaced holds', async () => {
   const held = [4, 6, 8, 9, 24, 40].map((k) => ({ k, t: k * 0.4, why: 'edge' }))
   mock.open.mockImplementationOnce(async (_g: unknown, _s: Window, hooks: { decision: (d: Decision) => void }) => ({
     destroy: mock.release, pause: mock.pause,
@@ -562,10 +575,11 @@ it('reports the measured holds once and queues only the stable parts for display
   handle(clock(1, 0))
   handle(fragment(0, 73))
   await vi.waitFor(() => expect(mock.begin).toHaveBeenCalledOnce())
-  const planned = [...Array.from({ length: 21 }, (_, i) => 4 + i), 40]
+  const planned = [4, 6, 8, 9, 24, 40]
   expect(sent.find((m) => m.type === 'shot')).toMatchObject({ held: 6, heldOutputs: [4, 6, 8, 9, 24, 40] })
   expect(sent.find((m) => m.type === 'plans')?.plans[0]?.heldOutputs).toEqual(planned)
   expect(mock.begin.mock.calls[0]![1].moved.held.map((x: { k: number }) => x.k)).toEqual(planned)
+  expect(mock.begin.mock.calls[0]![1].sourceHolds).toEqual(new Set([4, 6, 8, 9, 24]))
 })
 
 it('shows the whole original shot in strict mode if a single output is held', async () => {

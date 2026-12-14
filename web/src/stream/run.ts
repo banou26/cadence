@@ -4,7 +4,7 @@ import type { Clock, DisplayColour, Input, Output } from './messages.ts'
 import type { Window } from './window.ts'
 import type { Portable } from './decoder.ts'
 import type { Retained } from './planes.ts'
-import type { Checked } from './selection.ts'
+import type { Checked, PlaybackShot } from './selection.ts'
 import type { Deferred } from './measure.ts'
 
 import { open } from '../device.ts'
@@ -24,7 +24,7 @@ type Painter = Awaited<ReturnType<typeof paintOn>>
 type Plan = {
   first: number, start: number, end: number, standard?: Shot, checked?: Checked,
   autoReason: string, reason: string, independentShare?: number,
-  selected?: Shot, revision?: number, pixels?: Retained, sent?: number,
+  selected?: PlaybackShot, revision?: number, pixels?: Retained, sent?: number,
   deferred?: Deferred, selectedEpoch?: number, tried?: number,
 }
 type Current = {
@@ -114,7 +114,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     const { mode } = clock
     const selected = mode !== 'auto' && p.checked ? selectionOf(p.checked, frameOffset(s), mode) : undefined
     const shot = mode === 'auto' ? p.standard : selected?.shot
-    p.selected = shot && playbackShot(shot, frameOffset(s))
+    p.selected = shot && playbackShot(shot)
     p.reason = selected?.reason ?? (mode === 'original' ? 'original mode' : p.autoReason)
     if (shot && !p.selected) p.reason = 'repeated frame holds'
     if (requested(p)) p.reason = clock.ended || p.end <= clock.time ? 'already playing' : CHECKING
@@ -269,7 +269,8 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         const began = clock.time
         const picture = await current.source.draw(k, current.colour)
         if (!picture) continue
-        if (k % 5 === 0) {
+        const whole = !picture.sourceOnly && k % 5 === 0
+        if (whole) {
           current.offeredUntil = picture.to
           current.retryLead = picture.to <= clock.time ? Math.min(clock.time - began, queueTime(clock.rate)) : 0
         }
@@ -277,9 +278,10 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         else post({
           type: 'picture', epoch, from: picture.from, to: picture.to,
           edge: picture.edge, notBefore: picture.notBefore, image: picture.image,
+          sourceOnly: picture.sourceOnly, holdEnd: picture.holdEnd,
           join: {
-            shot: plan.first, pts: k % 5 === 0 ? timeAt(s, slot.frame) ?? null : null,
-            ...(!current.join && slot.frame === plan.first && { cut: plan.start }),
+            shot: plan.first, pts: whole ? timeAt(s, slot.frame) ?? null : null,
+            ...(!picture.sourceOnly && !current.join && slot.frame === plan.first && { cut: plan.start }),
           },
         }, [picture.image])
       }

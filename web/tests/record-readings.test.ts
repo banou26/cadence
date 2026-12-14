@@ -17,7 +17,7 @@ import { packed, recordsOf } from './readings.ts'
 
 const TOOL = join(import.meta.dirname, '..', 'tools', 'record.py')
 const pack = (args: string[], input?: string) => {
-  const r = spawnSync('python3', [TOOL, 'pack', ...args], { input, encoding: 'utf8', maxBuffer: 64 << 20 })
+  const r = spawnSync('python3', ['-S', TOOL, 'pack', ...args], { input, encoding: 'utf8', maxBuffer: 64 << 20 })
   if (r.status !== 0) throw new Error(`record.py pack: ${r.stderr}`)
   return r.stdout.trim().split('\n').map((line) => JSON.parse(line) as { name: string, readings: ReturnType<typeof packed> })
 }
@@ -57,7 +57,7 @@ describe('the readings tools/record.py writes, against the tab\'s packing (plain
 
   it('tools/record_test.py passes: the files\' checks against the run, the attempts, the tau, the refusals', () => {
     // (f1-repair: the review's mutants of those checks were red in record_test.py alone, which nothing ran)
-    const r = spawnSync('python3', [join(import.meta.dirname, '..', 'tools', 'record_test.py')], { encoding: 'utf8', maxBuffer: 64 << 20 })
+    const r = spawnSync('python3', ['-S', join(import.meta.dirname, '..', 'tools', 'record_test.py')], { encoding: 'utf8', maxBuffer: 64 << 20 })
     expect(r.status, r.stderr).toBe(0)
     expect(r.stderr).toMatch(/\nOK( \(skipped=\d+\))?\n$/)
   }, 120_000)

@@ -49,6 +49,8 @@ and, for two of them, out/<k>.moved.f32 and out/<k>.image.f32 (the picture of 1.
 constants: to_float.f32 (the 65,536 float32 values of io.to_float on the card) into <out dir>, and the render's
 constants with three matrices of a record and their bits into <constants.json>.
 """
+from __future__ import annotations
+
 import argparse
 import gzip
 import hashlib

@@ -4,10 +4,10 @@ import type { Row } from '../src/source/host.ts'
 
 import { open, read, storage } from '../src/device.ts'
 import { shadowOn } from '../src/analyse/shadow.ts'
-import { H, W } from '../src/host.ts'
+import { f16bits, f32, H, W } from '../src/host.ts'
 import { feedOfMkv, urlBytes } from '../src/play/mkv.ts'
 import { scout, unreadable } from '../src/scout/index.ts'
-import { lumaOf } from '../src/source/host.ts'
+import { BT709, lumaOf, lumaParams } from '../src/source/host.ts'
 import { frameReader, I420_BYTES, stages } from '../src/source/decode.ts'
 import { frameSource } from '../src/source/index.ts'
 import { videoSamples, videoTrack } from '../src/stream/mp4.ts'
@@ -73,36 +73,79 @@ const compareScans = async (g: Gpu, depth: 8 | 10, bytes: Uint8Array, benchmark:
   const units = Array.from({ length: batch }, (_, n) => ({ n, key: n === 0 }))
   for (const { n } of units) memory.put(n, bytes)
   const feed = memory.source({ config: { codec: 'avc1.640028' }, units, depth, data: async () => { throw new Error('Unexpected decode') } }, 0, 0, batch - 1)
+  const shadow = await shadowOn(g, feed, () => undefined, { native: true })
+  const full: GPUBuffer[] = []
   let rgb: GPUBuffer
+  let linking = false
   const source = (timed: boolean) => frameSource({ ...g, timestamps: false }, feed, {
-    native: true, timed, onCard: (_, buffer) => { rgb = buffer },
+    native: true, timed, onCard: (_, buffer, kind) => {
+      rgb = buffer
+      if (linking) full.push(shadow.luma32(buffer, kind))
+    },
   })
+  const reference = new Float32Array(W * H)
+  const half = new Uint16Array(W * H)
   const sample = async (src: FrameSource) => {
     const result = await src.range(0, 0)
     const luma = result.luma[0]!
     try {
-      return { rgb: await hash(await read(g.device, rgb, W * H * 8)), luma: await hash(await read(g.device, luma, W * H * 2)) }
+      const codes = new Uint16Array(await read(g.device, rgb, W * H * 8))
+      const weights = lumaParams(BT709, true)
+      for (let i = 0; i < reference.length; i++) {
+        const red = f32(codes[4 * i]! * weights[0]!)
+        const green = f32(codes[4 * i + 1]! * weights[1]!)
+        const blue = f32(codes[4 * i + 2]! * weights[2]!)
+        reference[i] = f32(f32(red + green) + blue)
+        half[i] = f16bits(reference[i]!)
+      }
+      const values = new Uint16Array(await read(g.device, luma, W * H * 2))
+      let wrong = 0
+      for (let i = 0; i < values.length; i++) if (values[i] !== half[i]) wrong++
+      return { rgb: await hash(codes), luma: await hash(values), wrong }
     } finally { luma.destroy() }
   }
   const separate = await source(true), fused = await source(false)
+  const link = async (direct: boolean, n: number, verify: boolean) => {
+    linking = true
+    try {
+      const got = await fused.range(0, n - 1, direct ? 'float32' : 'card')
+      full.push(...got.luma)
+      if (got.verdict !== 'frames' || full.length !== n) throw new Error('Incomplete link batch')
+      if (!verify) return { ms: got.ms.wall / n }
+      const values = new Float32Array(await read(g.device, full[0]!, W * H * 4))
+      let wrong = 0
+      for (let i = 0; i < values.length; i++) if (values[i] !== reference[i]) wrong++
+      return { ms: got.ms.wall / n, hash: await hash(values), wrong }
+    } finally {
+      linking = false
+      for (const buffer of full.splice(0)) buffer.destroy()
+    }
+  }
   try {
     const hashes = { separate: await sample(separate), fused: await sample(fused) }
+    const original = await link(false, 1, true), direct = await link(true, 1, true)
+    const linkHashes = { separate: original.hash!, fused: direct.hash!, reference: await hash(reference) }
+    const linkErrors = { separate: original.wrong!, fused: direct.wrong! }
     const ms = { separate: [] as number[], fused: [] as number[] }
+    const linkMs = { separate: [] as number[], fused: [] as number[] }
     if (benchmark) {
       const order = ['separate', 'fused'] as const
       for (let i = 0; i < 12; i++) {
-        for (const path of i % 2 ? [...order].reverse() : order) {
+        const paths = i % 2 ? [...order].reverse() : order
+        for (const path of paths) {
           const got = await (path === 'fused' ? fused : separate).range(0, batch - 1)
           for (const frame of got.luma) frame.destroy()
           if (got.luma.length !== batch) throw new Error('Incomplete timing batch')
           ms[path].push(got.ms.wall / batch)
         }
+        for (const path of paths) linkMs[path].push((await link(path === 'fused', batch, false)).ms)
       }
     }
-    return { ...hashes, msPerFrame: ms }
+    return { ...hashes, msPerFrame: ms, linkHashes, linkErrors, linkMsPerFrame: linkMs }
   } finally {
     separate.close()
     fused.close()
+    shadow.destroy()
     memory.clear()
   }
 }
@@ -114,6 +157,7 @@ export const planeSamples = async (power: Power, file?: string, first = 0, count
   try {
     const frames: [number, string, string, ...string[]][] = []
     let comparison: Awaited<ReturnType<typeof compareScans>> | undefined
+    const linked: string[] = []
     if (!file) {
       const pixels = depth === 10 ? new Uint16Array(I420_BYTES) : new Uint8Array(I420_BYTES)
       for (let i = 0; i < pixels.length; i++) pixels[i] = ((i * 53) ^ (i >> 2) ^ (i >> 9) ^ (i >> 17) ^ 121) & ((1 << depth) - 1)
@@ -145,13 +189,20 @@ export const planeSamples = async (power: Power, file?: string, first = 0, count
         } finally {
           for (const x of [...got.rgba.values(), ...got.luma]) x.destroy()
         }
+        const direct = await src.range(first, first + count - 1, 'float32')
+        try {
+          if (direct.verdict !== 'frames') throw new Error('Linking read refused')
+          for (const frame of direct.luma) linked.push(await hash(await read(g.device, frame, W * H * 4)))
+        } finally {
+          for (const b of direct.luma) b.destroy()
+        }
       } finally {
         for (const b of full.values()) b.destroy()
         src.close()
         sh.destroy()
       }
     }
-    return { frames: frames.sort(([a], [b]) => a - b), comparison, uncaptured: [...g.uncaptured] }
+    return { frames: frames.sort(([a], [b]) => a - b), linked, comparison, uncaptured: [...g.uncaptured] }
   } finally {
     g.device.destroy()
   }

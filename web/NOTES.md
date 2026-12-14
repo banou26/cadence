@@ -6763,3 +6763,27 @@ being visible. Of 4,007 received pictures, 3,665 reached the canvas. The after-d
 samples showed no picture outside its shot or in a held interval. A separate observer
 reported the overlay disappearing at 1320.528 s for the cut at 1320.486 s. The renderer
 showed its last picture at 1320.483 s and hid it at the next refresh, 1320.502 s.
+
+**Native scan and linking on Metal, 14 December 2026.** The synthetic I420 patterns in
+`tests/source/i420.gpu.test.ts` compare the clipped 16-bit colour values, the half luma
+and the full luma. At 4656372 the combined scan matched separate RGB conversion on the
+Mac. The packed luma differed at 35 of 2,073,600 samples for 8-bit input and 36 for 10-bit
+input in both Chrome 151 and WebKit 26.5. Before rounding the two sums explicitly, direct
+float32 conversion in a trial changed 272,120 and 275,864 results respectively. A reference
+calculated on the CPU rounds the three weighted channels, then the red and green sum, then
+the addition of blue, each to float32.
+
+With those two additions rounded in the shader, both lumas and both depths matched the
+reference exactly in both browsers. The native local analysis cache now uses `i420-v11`.
+The live player keeps no such cache. Direct linking omits the write and read of an
+intermediate 16,588,800-byte RGBA buffer per source picture. In twelve alternating batches
+of six uploads and one queue wait each, median linking conversion time per 1080p frame in
+Mac Chrome changed from 0.850 to 0.617 ms for 8-bit input and 1.200 to 0.958 ms for 10-bit
+input. WebKit measured 1.667 to 1.417 ms and 1.750 to 1.500 ms on the same two patterns.
+These measurements cover conversion alone.
+
+The live cut detector no longer maps unused timestamps. Across the same warmed pair of
+native slots the recorder counts 2 new bind groups instead of 22. The caller's RGB input
+still gets a new binding on every use. The separable carried-motion predicate agreed with
+the earlier implementation on all 51,588 matrices from the 283 measured gate cases. The
+GPU still uses the exact per-pixel mask where the decision calls for a proof.

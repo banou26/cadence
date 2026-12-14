@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vite-plus/test'
+import { describe, expect, it, vi } from 'vite-plus/test'
 
 import type { Matrix, Track } from '../../src/record/track.ts'
 import type { Plan } from '../../src/render/host.ts'
@@ -51,6 +51,37 @@ const cardFar = (a: Matrix) => {
 }
 
 describe('the CARRY test (evaluate.carried\'s out.any(), ev:426-427)', () => {
+  it('checks separable motion without sorting columns for a pixel mask', () => {
+    const sort = vi.spyOn(Float64Array.prototype, 'sort')
+    try {
+      const answers = [T(3, 0), T(-1.5, 0), Z(1.002, -0.5, 0)].map((a) => carries(a))
+      expect(answers).toEqual([true, false, true])
+      expect(sort).not.toHaveBeenCalled()
+      expect(carryWords(T(3, 0))).toHaveLength(W + H)
+      expect(sort).toHaveBeenCalledOnce()
+    } finally {
+      sort.mockRestore()
+    }
+  })
+
+  it('matches every visible pixel for separable pans, cropped zooms and reflected axes', () => {
+    const w = 47, h = 31
+    const cases = [
+      T(1e9, -1e8), T(-w, 0), T(w - 1, 0), T(0, 1 - h), T(0, h), T(w - 1 + 2e-6, 0),
+      T(0.125, -2.875), T(1.8, -2.4), T(-2.4, 1.8), T(2, Math.sqrt(5)), T(2, Math.sqrt(5) - 1e-12),
+      Z(1.1, -2.3, -1.5), Z(0.9, 2.3, 1.5), Z(-1, w - 1, h - 1),
+    ]
+    let seed = 91
+    const random = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32
+    for (let i = 0; i < 384; i++) {
+      const angle = 2 * Math.PI * random(), offset = 3 + ((i % 7) - 3) * 1e-14
+      cases.push(T(offset * Math.cos(angle), offset * Math.sin(angle)))
+      const z = i % 2 ? 1 : 2.5
+      cases.push([z + random() * 0.1, 0, 5 * random() - 3, 0, z - random() * 0.1, 5 * random() - 2, 0, 0, z])
+    }
+    for (const a of cases) expect(carries(a, [h, w]), String(a)).toBe(outOf(a, w, h).any)
+  })
+
   it('a pan of exactly 3 px carries; a hair under (3 - 1e-9) does not; the card\'s integers are the reference\'s on every pixel', () => {
     for (const [a, want] of [[T(3, 0), true], [T(0, -3), true], [T(3 - 1e-9, 0), false], [T(-2.9, 0.5), false], [T(2.9, 0.9), true]] as const) {
       const ref = outOf(a)

@@ -32,8 +32,11 @@ fn div(a: f32, b: f32) -> f32 {
 
 // tracks._luma multiplies the uint16 channels by weights already divided by 65535, in RGB order.
 fn luma16(rg: u32, ba: u32, weights: vec3f, z: f32) -> f32 {
-  let b = ba & 65535u;
-  return prod(f32(rg & 65535u), weights.x, z) + prod(f32(rg >> 16u), weights.y, z) + prod(f32(b), weights.z, z);
+  let red = prod(f32(rg & 65535u), weights.x, z);
+  let green = prod(f32(rg >> 16u), weights.y, z);
+  let blue = prod(f32(ba & 65535u), weights.z, z);
+  // Metal can regroup the two sums when the colour conversion is in this same pass.
+  return fma(1.0 + z, fma(1.0 + z, red, green), blue);
 }
 
 // Luma is in [0, 1]. The smallest positive results from 16 bit RGB can be subnormal in half precision.

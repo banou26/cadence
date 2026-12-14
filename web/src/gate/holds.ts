@@ -10,7 +10,7 @@ import type { Shot } from './follows.ts'
 
 import { H, W } from '../host.ts'
 import { isTranslation, normalized, readingOf } from '../record/track.ts'
-import { rectOf, separable } from '../render/host.ts'
+import { rectOf, separable, sxOf, syOf } from '../render/host.ts'
 import { recordOf } from './evidence.ts'
 import { farAt, farOf, stepOf } from './follows.ts'
 import { GRID } from './order.ts'
@@ -55,7 +55,7 @@ const shownRegion = (a: Matrix, [h, w]: [number, number], wider = 0) => {
 const NEAR_AFFINE = 1e-6
 
 /** evaluate.carried's `out.any()` (ev:426-427): whether some pixel the lead shows (render.shows) lies CARRY px or more
- * from where it reads. Exact for a separable `a` (`farOf`'s integers over the rectangle it shows); for an affine one,
+ * from where it reads. Exact over the visible rectangle of a separable move. For an affine one,
  * no when every corner of the region it shows lies under CARRY ** 2 by MARGIN (the square of an affine displacement is
  * convex, so no pixel of that convex region lies farther than its farthest corner), else yes. A homography whose terms
  * move a position by q = (|a6| (w - 1) + |a7| (h - 1)) / |a8| under NEAR_AFFINE of itself is judged by its affine
@@ -65,11 +65,18 @@ export const carries = (a: Matrix, [h, w]: [number, number] = [H, W]) => {
   if (separable(a)) {
     const [x0, x1, y0, y1] = rectOf(a, [h, w])
     if (x0 === x1 || y0 === y1) return false
-    const { cols, rows } = farOf(a, [h, w], CARRY * CARRY)
-    let most = 0, least = Infinity
-    for (let x = x0; x < x1; x++) most = Math.max(most, cols[x]!)
-    for (let y = y0; y < y1; y++) least = Math.min(least, rows[y]!)
-    return most >= least
+    // The largest column and row displacements meet at a visible pixel. Even for a
+    // translation they can round differently at adjacent centres, so check every coordinate.
+    let mostX = 0
+    for (let x = x0; x < x1; x++) {
+      const dx = sxOf(a, x) - x
+      mostX = Math.max(mostX, dx * dx)
+    }
+    for (let y = y0; y < y1; y++) {
+      const dy = syOf(a, y) - y
+      if (mostX + dy * dy >= CARRY * CARRY) return true
+    }
+    return false
   }
   const q = (Math.abs(a[6]!) * (w - 1) + Math.abs(a[7]!) * (h - 1)) / Math.abs(a[8]!)
   if (!(q < NEAR_AFFINE)) return true

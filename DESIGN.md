@@ -938,6 +938,14 @@ after each addition. At the edge divide by the number of samples inside the pict
 For planar 8-bit and 10-bit input the live scan writes RGBA16 and packed half-precision
 luma in one pass. Compute luma from the same clipped and rounded RGB codes as a separate read.
 The timed probe keeps the separate luma pass so that it can still time that stage alone.
+On the native second read for linking, compute float32 luma directly from the same clipped
+RGB codes. Round every weighted channel and both additions in RGB order. The linking read
+skips the intermediate RGBA buffer write and still observes decoder verification, cancellation
+and completion for each chunk.
+
+A live cut scan reads the decision without collecting GPU timestamps. Other stages still
+measure their work for pacing. Cache bindings only for fixed slot or pair resources within
+one scanner. The incoming picture and variable repair and zoom parameters stay dynamic.
 
 Within one list of motion pairs, refinement can reuse the half-size luma of either of the
 last two immutable source frames. Zoom fitting also needs quarter size. In both cases the
@@ -952,6 +960,12 @@ outputs. The order also checks the parts of another track where it moves and whe
 Weak rigid chains can provide evidence against moving the picture as one. They cannot qualify a lead.
 A plan needs complete gate readings for exactly the requested source interval and output count. The
 renderer receives the motion and individual holds. It never draws layered shots.
+
+For a separable transform, the visible columns and rows form a rectangle. Its greatest
+squared displacement equals the greatest squared column displacement plus the greatest
+squared row displacement. A yes/no carried-motion check may stop at the first row that
+reaches the bound with the greatest column. Per-pixel masks still use the full comparison.
+An unpacked gate validates all offered output indices and history but only plans the first.
 
 The gate checks the moved picture and the filled edge with its flags. It leaves the final edge
 correction and byte packing to the renderer. The live display draws directly from the moved

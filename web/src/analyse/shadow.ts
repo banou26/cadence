@@ -362,14 +362,15 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
     return l
   }
 
-  /** frames a .. b (the file's numbers) read in order, a chunk at a time, each handed to `each` (its index in the shot);
-   * false when the source refused a range */
-  const readShot = async (a: number, b: number, each: (k: number, rgba: GPUBuffer, kind: Kind) => void, luma?: GPUBuffer[], took?: (ms: Record<string, number>) => void) => {
-    sink = (n, rgba, kind) => each(n - a, rgba, kind)
+  /** Read file frames a .. b in bounded chunks. A native float32 read returns only luma. Other
+   * reads give each RGBA buffer to the callback before reuse. A refused chunk rejects the shot. */
+  const readShot = async (a: number, b: number, each: 'float32' | ((k: number, rgba: GPUBuffer, kind: Kind) => void), luma?: GPUBuffer[], took?: (ms: Record<string, number>) => void) => {
+    const mode = each === 'float32' ? 'float32' : luma ? undefined : 'card'
+    sink = each === 'float32' ? undefined : (n, rgba, kind) => each(n - a, rgba, kind)
     try {
       for (let x = a; x <= b; x += CHUNK) {
         await held()
-        const got = await (await source()).range(x, Math.min(b, x + CHUNK - 1), luma ? undefined : 'card')
+        const got = await (await source()).range(x, Math.min(b, x + CHUNK - 1), mode)
         took?.(got.ms)
         if (got.verdict === 'refused') return false
         luma?.push(...got.luma)
@@ -474,7 +475,6 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
     }
     ms.cells = performance.now() - t0
 
-    // the second read: every frame's half and float32 luma; (wire3, cut 2) none where the first read's are kept
     t0 = performance.now()
     const complete = (buffers: readonly (GPUBuffer | undefined)[]) => buffers.length === count && !buffers.includes(undefined)
     const own = !(kept && complete(kept.f16) && complete(kept.f32))
@@ -482,10 +482,11 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
     const free = () => { if (own) release(f16, f32s); else { f16.length = 0; f32s.length = 0 } }
     try {
       if (own) {
-        const ok = await readShot(base + a, base + b, (k, rgba, kind) => {
+        const direct = single && native
+        const ok = await readShot(base + a, base + b, direct ? 'float32' : (k, rgba, kind) => {
           f32s[k]?.destroy()
           f32s[k] = luma32(rgba, kind)
-        }, single ? undefined : f16, (t) => add('read2', t, ['decode', 'copy', 'check', 'luma', 'wall']))
+        }, direct ? f32s : single ? undefined : f16, (t) => add('read2', t, ['decode', 'copy', 'check', 'luma', 'wall']))
         frames.read2 = count
         ms.read2 = performance.now() - t0
         if (!ok || (!single && !complete(f16)) || !complete(f32s)) {

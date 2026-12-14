@@ -96,6 +96,20 @@ export const cutsOn = async (g: Gpu, debug = false) => {
    * rule before 41e39a5 (link1: what a real film asks of MOST) */
   const largest = { shifts: 0, tops: 0, measured: 0, over28: 0 }
 
+  // For a fixed pipeline only the slot parameters or FFT item vary. Register just
+  // these finite sets, never the caller's picture or a variable colour repair.
+  const groups = new Map<GPUBuffer, Map<GPUComputePipeline, GPUBindGroup>>()
+  const group = (pipe: GPUComputePipeline, key: GPUBuffer | undefined, make: () => GPUBindGroup) => {
+    const entries = key && groups.get(key)
+    if (!entries) return make()
+    let found = entries.get(pipe)
+    if (!found) {
+      found = make()
+      entries.set(pipe, found)
+    }
+    return found
+  }
+
   // the uniforms of small.wgsl: one a (slot, other, out, repair) used
   const params = new Map<string, GPUBuffer>()
   const paramsOf = (slot: number, other = 0, out = 0, repair?: Repair, count = 0) => {
@@ -107,7 +121,9 @@ export const cutsOn = async (g: Gpu, debug = false) => {
       d.setInt32(48, REF.FAR, true)
       const { m, o } = repair ? repairMatrix(repair) : { m: [[0, 0, 0], [0, 0, 0], [0, 0, 0]], o: [0, 0, 0] }
       ;[...m[0]!, 0, ...m[1]!, 0, ...m[2]!, 0, ...o, 0].forEach((v, i) => d.setFloat32(64 + 4 * i, v, true))
-      params.set(key, uniform(device, new Uint8Array(d.buffer)))
+      const p = uniform(device, new Uint8Array(d.buffer))
+      params.set(key, p)
+      if (!repair && (count === 0 || count === 4)) groups.set(p, new Map())
     }
     return params.get(key)!
   }
@@ -124,7 +140,8 @@ export const cutsOn = async (g: Gpu, debug = false) => {
   }
   const run = (pass: GPUComputePassEncoder, pipe: GPUComputePipeline, p: GPUBuffer, x: number, y = 1, places?: GPUBuffer, pixels?: GPUBuffer) => {
     pass.setPipeline(pipe)
-    pass.setBindGroup(0, bind(device, pipe, resources(pipe, p, places, pixels)))
+    const key = places || pixels ? undefined : p
+    pass.setBindGroup(0, group(pipe, key, () => bind(device, pipe, resources(pipe, p, places, pixels))))
     pass.dispatchWorkgroups(x, y)
   }
 
@@ -141,12 +158,16 @@ export const cutsOn = async (g: Gpu, debug = false) => {
   const items = new Map<string, GPUBuffer>()
   const itemOf = (map: number, mean: number, a: number, b: number, out: number) => {
     const key = `${map} ${mean} ${a} ${b} ${out}`
-    if (!items.has(key)) items.set(key, storage(device, Uint32Array.from([map, 0, 0, mean, a, b, out, 0])))
+    if (!items.has(key)) {
+      const item = storage(device, Uint32Array.from([map, 0, 0, mean, a, b, out, 0]))
+      items.set(key, item)
+      groups.set(item, new Map())
+    }
     return items.get(key)!
   }
   const ffRun = (pass: GPUComputePassEncoder, pipe: GPUComputePipeline, r: (GPUBuffer | undefined)[], x: number, y = 1) => {
     pass.setPipeline(pipe)
-    pass.setBindGroup(0, bind(device, pipe, r))
+    pass.setBindGroup(0, group(pipe, r[1], () => bind(device, pipe, r)))
     pass.dispatchWorkgroups(x, y)
   }
   /** the windowed spectrum of luma slot s into spectrum slot s */
@@ -439,6 +460,7 @@ export const cutsOn = async (g: Gpu, debug = false) => {
     pending = undefined
   }
   const destroy = () => {
+    groups.clear()
     for (const b of Object.values(buf)) for (const x of Array.isArray(b) ? b : [b]) x.destroy()
     for (const b of [...params.values(), ...items.values(), forwardBatch, inverseBatch]) b.destroy()
   }

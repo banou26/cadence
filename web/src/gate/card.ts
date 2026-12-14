@@ -702,6 +702,12 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
       return r.n
     }
     const callAt = candidates.map((_, i) => drags && closes(nOf, k0! + i))
+    // Validate the full offer first, including the history needed by the next output.
+    // Without packing only one output can run, so leave the rest for the next batch.
+    if (candidates.length > 1 && !packs(costs)) {
+      candidates.length = 1
+      reads.length = 1
+    }
     // each frame's proof, before the first output that reads it
     const list: HoldUnits[] = []
     const before = holdsBefore(reads, wasPlane?.n).map((hs) => hs.map((h) => {

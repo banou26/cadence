@@ -370,6 +370,58 @@ describe('one decoder and upload buffer across analysis passes', () => {
     expect(card.live.size).toBe(0)
   })
 
+  it('writes only full precision luma for linking and still provides RGBA on the next read', async () => {
+    world = fresh({ planes: {} })
+    const card = onCard()
+    const seen: number[] = []
+    const src = await frameSource(card.gpu, feed, { native: true, onCard: (n) => { seen.push(n) } })
+    try {
+      const got = await src.range(2, 4, 'float32')
+      expect(got.verdict).toBe('frames')
+      expect(seen).toEqual([])
+      expect(got.rgba.size).toBe(0)
+      expect(got.luma.map((b) => b.size)).toEqual(Array(3).fill(1920 * 1080 * 4))
+      expect([card.submits(), card.dispatches()]).toEqual([3, 3])
+      for (const frame of got.luma) frame.destroy()
+      const later = await src.range(5, 5, 'card')
+      expect(later.luma).toEqual([])
+      expect(seen).toEqual([5])
+      expect(card.submits()).toBe(4)
+    } finally { src.close() }
+    expect(card.live.size).toBe(0)
+  })
+
+  it('refuses an unverified linking range without handing on any luma', async () => {
+    world = fresh({ planes: { changeV: true } })
+    const card = onCard()
+    const src = await frameSource(card.gpu, feed, { native: true })
+    try {
+      expect(await src.range(2, 2, 'float32')).toMatchObject({ verdict: 'refused', luma: [] })
+      expect(card.submits()).toBe(0)
+    } finally { src.close() }
+    expect(card.live.size).toBe(0)
+  })
+
+  it('releases every full precision target when its second submission fails', async () => {
+    world = fresh({ planes: {} })
+    const card = onCard()
+    const src = await frameSource(card.gpu, feed, { native: true })
+    const submit = card.gpu.device.queue.submit.bind(card.gpu.device.queue)
+    card.gpu.device.queue.submit = (commands) => {
+      if (card.submits() === 1) throw new Error('link upload failed')
+      submit(commands)
+    }
+    try { await expect(src.range(0, 2, 'float32')).rejects.toThrow('link upload failed') } finally { src.close() }
+    expect(card.live.size).toBe(0)
+  })
+
+  it('requires verified native planes for direct full precision conversion', async () => {
+    const card = onCard()
+    const src = await frameSource(card.gpu, feed)
+    try { await expect(src.range(0, 1, 'float32')).rejects.toThrow(/native/) } finally { src.close() }
+    expect(card.live.size).toBe(0)
+  })
+
   it('drops the half frame when the native conversion cannot be submitted', async () => {
     world = fresh({ planes: {} })
     const card = onCard()
@@ -391,13 +443,13 @@ describe('one decoder and upload buffer across analysis passes', () => {
     expect(card.live.size).toBe(0)
   })
 
-  it('drops luma and kept textures on close even when the GPU never signals completion', async () => {
-    world = fresh()
+  it.for(['float32', 'textures'] as const)('closes a %s read even when the GPU never signals completion', async (kind) => {
+    world = kind === 'float32' ? fresh({ planes: {} }) : fresh()
     const card = onCard()
     const entered = Promise.withResolvers<void>()
     card.gpu.device.queue.onSubmittedWorkDone = () => { entered.resolve(); return new Promise(() => {}) }
-    const src = await frameSource(card.gpu, feed)
-    const reading = src.range(0, 2, () => true).then(() => 'completed', (e: Error) => e.name)
+    const src = await frameSource(card.gpu, feed, { native: kind === 'float32' })
+    const reading = src.range(0, 2, kind === 'float32' ? 'float32' : () => true).then(() => 'completed', (e: Error) => e.name)
     await entered.promise
     src.close()
     await settleAll()

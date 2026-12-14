@@ -20,6 +20,10 @@ describe.for(['default', 'low-power'] as const)('native colour on %s', (power) =
     writeResult(`i420-${depth}-bit-${power}.json`, r)
     expect(r.uncaptured).toEqual([])
     expect(r.comparison!.fused).toEqual(r.comparison!.separate)
+    expect(r.comparison!.fused.wrong).toBe(0)
+    expect(r.comparison!.linkErrors).toEqual({ separate: 0, fused: 0 })
+    expect(r.comparison!.linkHashes.fused).toBe(r.comparison!.linkHashes.reference)
+    expect(r.comparison!.linkHashes.fused).toBe(r.comparison!.linkHashes.separate)
     return r
   }
   it('keeps all ten bits through the reference colour filter', async () => {
@@ -38,6 +42,7 @@ describe.for(['default', 'low-power'] as const)('native colour on %s', (power) =
       writeResult(`i420-${tag}-${power}.json`, r)
       expect(r.uncaptured).toEqual([])
       expect(r.frames).toEqual(want)
+      expect(r.linked).toEqual(want.map((row) => row[4]))
     })
   }
 })

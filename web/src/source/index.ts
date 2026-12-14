@@ -29,7 +29,8 @@ export type Options = ReadOptions & {
 }
 
 /** A range of frames as the source gives it: each frame's luma (W x H half precision, two pixels a word, as the scout
- * reads it), the RGBA of the frames asked to be kept (rgba8unorm or native rgba16uint), or `refused`: the range's frames could not
+ * reads it, or one float32 per pixel when requested for linking), the RGBA of the frames asked to be kept
+ * (rgba8unorm or native rgba16uint), or `refused`: the range's frames could not
  * be had right within the tries, so nothing of it is handed on and the range is not to be converted (principle 4: a
  * shot is repeated rather than shown with a defect). The caller destroys what it is given. */
 export type Got = {
@@ -88,11 +89,17 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
   })
 
   /** Frames first .. last. A function keeps selected RGBA textures beside the luma. With `card`, upload the
-   * checked frames for `onCard` alone, without making luma or textures. Discard all copies on refusal. */
-  const range = async (first: number, last: number, keep: 'card' | ((n: number) => boolean) = () => false): Promise<Got> => {
+   * checked frames for `onCard` alone. `float32` on a native scan returns only the linking luma and skips
+   * the RGBA callback. Discard all copies on refusal. */
+  const range = async (first: number, last: number, keep: 'card' | 'float32' | ((n: number) => boolean) = () => false): Promise<Got> => {
     if (keep === 'card' && !options.onCard) throw new Error('card range needs an onCard consumer')
     const t = stages()
     const w0 = performance.now()
+    let link: ((data: Uint8Array, frame: GPUBuffer) => void) | undefined
+    if (keep === 'float32') {
+      if (!native?.link) throw new Error('float32 range needs a native scan source')
+      link = await reader.untilClosed(native.link())
+    }
     const luma = new Map<number, GPUBuffer>()
     const rgba = new Map<number, GPUTexture>()
     const drop = () => {
@@ -105,11 +112,19 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
         options.into?.(n, bytes, row, kind)
         if (keep !== 'card' && !makeLuma) return
         const start = performance.now()
-        const frame = keep === 'card' ? undefined : storage(device, W * H * 2)
-        if (frame) luma.set(n, frame)
+        const frame = keep === 'card' ? undefined : storage(device, W * H * (link ? 4 : 2))
+        if (frame) {
+          luma.get(n)?.destroy()
+          luma.set(n, frame)
+          if (link) {
+            link(bytes, frame)
+            t.luma += performance.now() - start
+            return
+          }
+        }
         const pixels = native ? native.convert(bytes, undefined, fused ? frame : undefined) : input!
         if (!native) device.queue.writeBuffer(pixels, 0, bytes)
-        if (keep !== 'card') {
+        if (typeof keep === 'function') {
           if (toLuma) await toLuma(pixels, row, frame!, t)
           if (keep(n)) {
             const texture = device.createTexture({ size: [W, H], format: native ? 'rgba16uint' : 'rgba8unorm', usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC })

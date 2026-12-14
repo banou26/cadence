@@ -1084,6 +1084,35 @@ const card = async (slots = 32, band?: number, costs?: Costs, drags = false, sea
 }
 
 describe('the card on a made-up device', () => {
+  it('plans only the first output when the card cannot pack a second one', async () => {
+    const { c, e, words } = await card(32, undefined, slow())
+    const first = job(translation(5)), next = job(translation(6))
+    const movedOf = e.movedOf
+    const planned = new Set<Plan>()
+    e.movedOf = (plan) => { planned.add(plan); return movedOf(plan) }
+    fill(words, [true])
+    const offered = [first, ...Array.from({ length: MOST_OUTPUTS - 1 }, () => next)]
+    expect(await c.batch(offered)).toHaveLength(1)
+    expect(planned.has(first.plan)).toBe(true)
+    expect(planned.has(next.plan)).toBe(false)
+    expect(await c.batch([next])).toHaveLength(1)
+    expect(planned.has(next.plan)).toBe(true)
+  })
+
+  it('validates the entire offered prefix even when packing is off', async () => {
+    const { c } = await card(32, undefined, slow(), true, true)
+    const first = { ...job(translation(5)), k: 0 }
+    const next = { ...job(translation(6)), k: 1 }
+    await expect(c.batch([first, { ...next, shot: { ...SHOT } }])).rejects.toThrow('one shot')
+    await expect(c.batch([first, { ...next, tau: 0.02 }])).rejects.toThrow('one lead, base and noise level')
+    await expect(c.batch([first, { ...next, k: 3 }])).rejects.toThrow('their places in a row')
+    const singular = { ...next.plan, samples: [Array(9).fill(0)] }
+    await expect(c.batch([first, { ...next, plan: singular }])).rejects.toThrow('singular matrix')
+    // Only the second output in this offer needs the missing history at 0.
+    await expect(c.batch([next, { ...next, k: 2 }])).rejects.toThrow('need output 0')
+    expect(c.stats.submits).toBe(0)
+  })
+
   it('judges the moved pixels and edge flags without finishing a display image', async () => {
     const { c, words, calls } = await card(32, undefined, measured())
     const names = new Map([...ids(calls)].map(([name, id]) => [`  setPipeline #${id}`, name]))

@@ -1,0 +1,89 @@
+import { expect, it, vi } from 'vite-plus/test'
+
+import { cutScan, cutsOn } from '../../src/analyse/cuts-gpu.ts'
+import { storage } from '../../src/device.ts'
+import { I420_BYTES } from '../../src/source/decode.ts'
+import { measureOn } from '../../src/stream/measure.ts'
+import { planeWindow } from '../../src/stream/planes.ts'
+import { append, windowOf } from '../../src/stream/window.ts'
+import { recorder } from '../render/recorder.ts'
+
+vi.mock('../../src/link/exact.ts', () => ({ exactOf: async () => ({ exact: true }) }))
+
+it('maps just the cut verdict in live playback, preserving scout and standalone timings', async () => {
+  const { g, calls } = recorder({ timestamps: true, rate: () => 100 })
+  const source = windowOf({
+    id: 1, timescale: 90_000, config: { codec: 'avc1.640028' },
+    defaults: { flags: 0, size: 0, duration: 0 }, lengthSize: 4,
+  }, 0)
+  const planes = planeWindow(I420_BYTES)
+  planes.put(0, new Uint8Array(I420_BYTES))
+  source.planes = planes.take(0, 0)!.pictures(0)
+  append(source, [{ time: 0, key: true, data: Uint8Array.of(0) }], true)
+  const decision = vi.fn()
+  const scanner = await measureOn(g, source, {
+    active: () => true, yield: () => undefined, decision,
+    head: () => ({ time: 0, playing: false, epoch: 1, mode: 'auto', rate: 1 }),
+  })
+  await scanner.scan(source.groups[0]!)
+  await scanner.destroy()
+  expect(decision).toHaveBeenCalledWith({ first: 0, last: 0, reason: 'one frame' })
+  expect(calls.filter((s) => s.startsWith('mapAsync '))).toHaveLength(1)
+  expect(calls.filter((s) => s.startsWith('createQuerySet '))).toHaveLength(1)
+  expect(g.timestamps).toBe(true)
+
+  calls.length = 0
+  const timed = await cutScan(g)
+  timed.restart(0)
+  await timed.push({ kind: 'luma', data: new Float32Array(135 * 240) })
+  expect(timed.stats.gpu.frame).toBeGreaterThan(0)
+  expect(calls.filter((s) => s.startsWith('mapAsync '))).toHaveLength(2)
+  timed.destroy()
+})
+
+it('reuses scanner bindings by slot and pair while binding each new input buffer', async () => {
+  const { g, calls } = recorder()
+  const scanner = await cutsOn(g)
+  const create = vi.spyOn(g.device, 'createBindGroup')
+  const read = async (scan = scanner) => {
+    const buffer = storage(g.device, 16)
+    const from = calls.length
+    create.mockClear()
+    scan.send(0, { kind: 'rgba16', buffer })
+    scan.send(1, { kind: 'rgba16', buffer })
+    await scan.ops.frame(0)
+    await scan.ops.frame(1)
+    scan.forget()
+    buffer.destroy()
+    const log = calls.slice(from)
+    const groups = log.filter((s) => s.includes('setBindGroup'))
+    const dispatches = log.filter((s) => s.includes('dispatchWorkgroups'))
+    return { groups, dispatches, buffer }
+  }
+  // A restart returns the two slots to a stack. The first and third runs use them in the same order.
+  const first = await read()
+  const reversed = await read()
+  const again = await read()
+  expect(again.dispatches).toEqual(first.dispatches)
+  expect(again.groups).toHaveLength(22)
+  expect(create).toHaveBeenCalledTimes(2)
+  for (const [d] of create.mock.calls) {
+    const pixels = [...d.entries].find((e) => e.binding === 4)
+    expect((pixels!.resource as GPUBufferBinding).buffer).toBe(again.buffer)
+  }
+  expect(again.groups.slice(1, 9)).toEqual(first.groups.slice(1, 9))
+  expect(again.groups.slice(10)).toEqual(first.groups.slice(10))
+  expect(again.groups.slice(1, 9)).toEqual(reversed.groups.slice(10, 18))
+  for (let i = 1; i < 9; i++) expect(again.groups[i]).not.toBe(again.groups[i + 9])
+  expect(again.groups.slice(18, 20)).not.toEqual(reversed.groups.slice(18, 20))
+  expect(again.groups[21]).not.toBe(reversed.groups[21])
+  scanner.destroy()
+
+  const next = await cutsOn(g)
+  const fresh = await read(next)
+  expect(fresh.dispatches).toEqual(first.dispatches)
+  expect(create).toHaveBeenCalledTimes(22)
+  expect(fresh.groups.some((group) => again.groups.includes(group))).toBe(false)
+  next.destroy()
+  create.mockRestore()
+})

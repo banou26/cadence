@@ -288,6 +288,7 @@ describe('Cadence attached to a host player', () => {
 
   it.for(['next shot', 'last copy', 'same shot'])('respects the exact drawing at a coarse-clock boundary (%s)', (where) => {
     const r = rig()
+    vi.stubGlobal('VideoFrame', function () { return { timestamp: 1_000_000, close: vi.fn() } })
     r.start()
     r.picture(0.95, 0.97, { join: { shot: 16, pts: null, cut: 0.95 } })
     r.tick(0.958, 958)
@@ -305,6 +306,71 @@ describe('Cadence attached to a host player', () => {
       if (where === 'same shot') expect(r.receive).toHaveBeenLastCalledWith(next)
       else expect(r.receive).not.toHaveBeenCalledWith(next)
     }
+    r.c.destroy()
+  })
+
+  it('does not join on an old video surface after the compositor has advanced to a held drawing', () => {
+    const r = rig()
+    vi.stubGlobal('VideoFrame', function () { return { timestamp: 1_001_000, close: vi.fn() } })
+    r.start()
+    r.tick(0.99, 990)
+    const old = r.picture(1.014, 1.031, { join: { shot: 16, pts: 1.001 }, holdEnd: 1.014 })
+    r.picture(1.031, 1.043, { join: { shot: 16, pts: null }, holdEnd: 1.014 })
+    r.picture(1.043, 1.064, { join: { shot: 16, pts: null }, sourceOnly: true })
+    expect(r.present(1.043, 1043)).toBe(true)
+    r.tick(1.03, 1043)
+    expect(r.canvas.hidden).toBe(true)
+    expect(r.receive).not.toHaveBeenCalledWith(old)
+    r.c.destroy()
+  })
+
+  it('waits for the expected presentation time before leaving a held drawing', () => {
+    const r = rig()
+    vi.stubGlobal('VideoFrame', function () { return { timestamp: 1_000_000, close: vi.fn() } })
+    r.start()
+    r.enter(0.94)
+    const join = { shot: 0, pts: null }
+    const copy = r.picture(0.96, 1, { join, sourceOnly: true })
+    const next = r.picture(1, 1.02, { join, holdEnd: 1 })
+    r.tick(0.99, 990)
+    r.present(1, 995, 1007)
+    for (const wall of [995, 1002]) {
+      r.tick(0.99, wall)
+      expect(r.canvas.hidden).toBe(false)
+      expect(r.receive).toHaveBeenLastCalledWith(copy)
+    }
+    r.tick(0.99, 1007)
+    expect(r.receive).toHaveBeenLastCalledWith(next)
+    r.c.destroy()
+  })
+
+  it.for([true, false])('stays on the video between disputed holds until the clocks agree again (%s)', (agrees) => {
+    const r = rig()
+    let stamp = 0.958
+    vi.stubGlobal('VideoFrame', function () { return { timestamp: Math.round(stamp * 1e6), close: vi.fn() } })
+    r.start()
+    r.enter(0.94)
+    const join = { shot: 0, pts: null }
+    const copy = r.picture(0.96, 1, { join, sourceOnly: true })
+    const slots = Array.from({ length: 14 }, (_, i) => r.picture(1 + i / 50, 1 + (i + 1) / 50, {
+      join, sourceOnly: i === 4, holdEnd: i > 4 ? 1.1 : 1,
+    }))
+    r.tick(0.98, 980)
+    r.tick(0.99, 990)
+    expect(r.receive).toHaveBeenLastCalledWith(copy)
+    r.present(1, 995)
+    r.tick(0.99, 995)
+    expect(r.canvas.hidden).toBe(true)
+    r.tick(1.002, 1002)
+    expect(r.canvas.hidden).toBe(true)
+    if (agrees) stamp = 1.042
+    r.present(1.042, 1042)
+    r.tick(1.043, 1043)
+    expect(r.canvas.hidden).toBe(!agrees)
+    if (agrees) expect(r.receive).toHaveBeenLastCalledWith(slots[2])
+    r.tick(1.105, 1105)
+    expect(r.canvas.hidden).toBe(false)
+    expect(r.receive).toHaveBeenLastCalledWith(slots[5])
     r.c.destroy()
   })
 

@@ -1222,12 +1222,17 @@ and no confirmation of a later drawing. Do not rewind past the start of a
 queued copy or use elapsed refresh time alone to cross its ending. At a
 drawing boundary in a contiguous queue, the compositor and the video's own
 surface timestamp can together confirm that the drawing has advanced before
-the next media clock tick. Allow at most one measured tick of lead. Neither
+the next media clock tick. Wait for the reported display time and allow at
+most one measured tick of lead. Neither
 this check nor prediction can override a cut or a gap. If the compositor has
 advanced beyond a visible copy without confirmation from the video surface,
-expose the video until the clock catches up. Treat the
-queued continuation like a planned hold only while every interval from the
-copy onward is accounted for. A missing interval, a stall or a cut ends it.
+expose the video until the clock catches up. While the two timestamps
+disagree, wait for a queue without further source copies in this shot.
+Resume ordinary buffering as soon as a new presentation and the video
+agree. Do not rejoin on an old drawing after a newer presentation.
+Treat the queued continuation like a planned hold only while every interval
+from the copy onward is accounted for. A missing interval, a stall or a cut
+ends it.
 An absent copy leaves a gap. Opening and trailing holds use the underlying
 video. A shot with every output held stays original. Recompute the
 set of copies on each mode change from that mode's measured flags. This leaves

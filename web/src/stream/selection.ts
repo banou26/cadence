@@ -68,24 +68,15 @@ export const selectShot = (entry: Checked, offset: number, mode: CadenceMode) =>
 /** Shot-local holds drawn from the verified source on the overlay. All other holds use the video element. */
 export type PlaybackShot = Shot & { sourceHolds?: ReadonlySet<number> }
 
-/** Three interruptions less than a quarter second of good pictures apart can flash
- * between surfaces. Keep the intervening pictures and draw the flagged slots unmoved. */
+/** Keep the same surface from the first approved picture to the last. Draw any
+ * intervening flagged slots unmoved. No copy can open or extend a pan. */
 export const playbackShot = (shot: Shot): PlaybackShot | undefined => {
   const flags = shot.moved?.held
   if (!flags?.length) return shot
   if (flags.length === shot.outputs) return
-  if (flags.length < 3) return shot
-  const sourceHolds = new Set<number>()
-  for (let i = 0; i < flags.length;) {
-    let end = i, gaps = 0
-    while (end + 1 < flags.length) {
-      const distance = flags[end + 1]!.k - flags[end]!.k
-      if (distance > 15) break
-      if (distance > 1) gaps++
-      end++
-    }
-    if (gaps >= 2) for (let j = i; j <= end; j++) sourceHolds.add(flags[j]!.k)
-    i = end + 1
-  }
+  const sourceHolds = new Set(flags.map((h) => h.k))
+  let first = 0, last = shot.outputs - 1
+  while (sourceHolds.has(first)) sourceHolds.delete(first++)
+  while (sourceHolds.has(last)) sourceHolds.delete(last--)
   return sourceHolds.size ? { ...shot, sourceHolds } : shot
 }

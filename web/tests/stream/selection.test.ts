@@ -24,7 +24,7 @@ const attempt = (flags: number[], offset = 0, refused = false): Shot => {
     : { ...span, frames, verdict: 'moved', moved: { ...data, held: flags.map((k) => ({ k, t: times[k]!, why: 'edge' })) } }
 }
 
-it('keeps checked pictures between close holds and marks only the flagged slots for source copies', () => {
+it('keeps checked pictures between holds and marks only the flagged slots for source copies', () => {
   const offset = 175
   const flags = [1, 2, 3, 5, 20, 36, 37, 40]
   const shot = attempt(flags, offset)
@@ -32,21 +32,23 @@ it('keeps checked pictures between close holds and marks only the flagged slots 
   const held = plan.moved!.held!
   const times = instantsOf(shot.frames[0] + offset, shot.first, shot.outputs, [2, 5])
   expect(held.map((h) => h.k)).toEqual(flags)
-  expect([...plan.sourceHolds!]).toEqual([1, 2, 3, 5, 20])
+  expect([...plan.sourceHolds!]).toEqual(flags)
   expect(held.map((h) => h.t)).toEqual(held.map((h) => times[h.k]))
   expect(shot.moved?.held?.map((h) => h.k)).toEqual(flags)
   expect(held.filter((h) => h.why === 'edge')).toEqual(shot.moved?.held)
   expect(plan.moved?.tracks).toBe(shot.moved?.tracks)
 })
 
-it('leaves single faults, two distinct holds and fully accepted pictures alone', () => {
-  for (const flags of [[], [5], [5, 6, 7], [5, 7], [1, 2, 3, 15, 16], [1, 17, 32]]) {
+it('keeps isolated holds on the canvas and leaves the opening and trailing holds on the video', () => {
+  for (const flags of [[5], [5, 6, 7], [5, 7], [1, 2, 3, 15, 16], [1, 17, 32]]) {
     const shot = attempt(flags)
-    expect(playbackShot(shot)).toBe(shot)
+    expect(playbackShot(shot)?.sourceHolds).toEqual(new Set(flags))
   }
+  const edges = attempt([0, 1, 2, 5, 47, 48, 49])
+  expect(playbackShot(edges)?.sourceHolds).toEqual(new Set([5]))
   const checked = attempt([0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 49])
   const auto = playbackShot(selectShot(checked, 0, 'auto')!)!
-  expect(auto.sourceHolds?.size).toBe(11)
+  expect(auto.sourceHolds?.size).toBe(9)
   expect(auto.sourceHolds?.has(1)).toBe(false)
   expect(playbackShot(attempt(Array.from({ length: checked.outputs }, (_, k) => k)))).toBeUndefined()
   const keep = selectShot(checked, 0, 'keep')!

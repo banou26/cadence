@@ -90,7 +90,7 @@ export type Picture = {
   type: 'picture', epoch: number, from: number, to: number, edge?: Edge, image: ImageBitmap
   /** A verified drawing shown unmoved during a planned hold. */
   sourceOnly?: boolean
-  /** The last on-canvas hold must have ended on the actual media clock. */
+  /** The last on-canvas hold must have ended on the video clock or its confirmed surface. */
   holdEnd?: number
   /** The unpredicted media clock must have reached the start of this uninterrupted run of checked pictures. */
   notBefore: number

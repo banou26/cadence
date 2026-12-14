@@ -1202,21 +1202,24 @@ the next checked interval. If its first picture never arrived or the intervals s
 then were discontinuous, require a new match there too. The next shot uses its own
 ordinary entry check.
 
-Three or more separate groups of held outputs with fewer than 15 checked pictures
-between each group can repeatedly switch the display surface. For those holds,
+For each held output between the first and last approved pictures of a pan,
 draw the verified nearest source picture on the same canvas. Use the identity
 transform even on a stepped camera track. Keep each intervening checked pose at
 its measured time. A source copy cannot start a pan or confirm a handoff. It gets
 exactly its drawing's assigned slot. Protect a queued or visible copy from
 clock prediction only within the active pan, with a contiguous next picture
 and no confirmation of a later drawing. Do not rewind past the start of a
-queued copy or show a later pose before the actual clock clears that slot.
-If the compositor has advanced beyond a visible copy while the clock still
-reports its slot, expose the video until the clock catches up. Treat the
+queued copy or use elapsed refresh time alone to cross its ending. At a
+drawing boundary in a contiguous queue, the compositor and the video's own
+surface timestamp can together confirm that the drawing has advanced before
+the next media clock tick. Allow at most one measured tick of lead. Neither
+this check nor prediction can override a cut or a gap. If the compositor has
+advanced beyond a visible copy without confirmation from the video surface,
+expose the video until the clock catches up. Treat the
 queued continuation like a planned hold only while every interval from the
 copy onward is accounted for. A missing interval, a stall or a cut ends it.
-An absent copy leaves a gap. Isolated holds and pairs of groups still use the
-underlying video. A shot with every output held stays original. Recompute the
+An absent copy leaves a gap. Opening and trailing holds use the underlying
+video. A shot with every output held stays original. Recompute the
 set of copies on each mode change from that mode's measured flags. This leaves
 the readings, the whole-shot refusal rules and the Auto events unchanged.
 

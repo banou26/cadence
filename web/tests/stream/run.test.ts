@@ -563,7 +563,7 @@ it('reports missing input or native planes without allocating a graphics device'
   expect(mock.device).not.toHaveBeenCalled()
 })
 
-it('reports exactly the measured holds and uses the overlay only for closely spaced holds', async () => {
+it('reports exactly the measured holds and uses the overlay through isolated and repeated holds', async () => {
   const held = [4, 6, 8, 9, 24, 40].map((k) => ({ k, t: k * 0.4, why: 'edge' }))
   mock.open.mockImplementationOnce(async (_g: unknown, _s: Window, hooks: { decision: (d: Decision) => void }) => ({
     destroy: mock.release, pause: mock.pause,
@@ -579,7 +579,7 @@ it('reports exactly the measured holds and uses the overlay only for closely spa
   expect(sent.find((m) => m.type === 'shot')).toMatchObject({ held: 6, heldOutputs: [4, 6, 8, 9, 24, 40] })
   expect(sent.find((m) => m.type === 'plans')?.plans[0]?.heldOutputs).toEqual(planned)
   expect(mock.begin.mock.calls[0]![1].moved.held.map((x: { k: number }) => x.k)).toEqual(planned)
-  expect(mock.begin.mock.calls[0]![1].sourceHolds).toEqual(new Set([4, 6, 8, 9, 24]))
+  expect(mock.begin.mock.calls[0]![1].sourceHolds).toEqual(new Set(planned))
 })
 
 it('shows the whole original shot in strict mode if a single output is held', async () => {

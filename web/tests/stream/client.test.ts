@@ -213,6 +213,79 @@ describe('Cadence attached to a host player', () => {
     r.c.destroy()
   })
 
+  it.for([{ hz: 60, step: 40 }, { hz: 144, step: 40 }, { hz: 165, step: 16 }])(
+    'keeps the correct drawing at $hz Hz when presented frames lead a $step ms clock', ({ hz, step }) => {
+      const s = windowOf({
+        id: 1, timescale: 90_000, lengthSize: 4, defaults: { duration: 0, size: 0, flags: 0 }, config: { codec: 'avc1.640028' },
+      }, 0)
+      append(s, Array.from({ length: 72 }, (_, n) => ({ key: n === 0, time: n / 24, data: Uint8Array.of(n) })), true)
+      const { first, outputs } = outputsIn(16, 50, s.next, [2, 5])
+      const held = new Set([4, 8, 9, 12, 15, 17, 19, 20, 22, 24, 33, 38, 43, 48, 64, 68, 72])
+      const slots = Array.from({ length: outputs }, (_, i) => displayInterval(s, first + i, first, outputs, held, held)!)
+      const r = rig()
+      let stamp = 0, sent = 0, reports = 0
+      const closed = vi.fn()
+      vi.stubGlobal('VideoFrame', function () { return { timestamp: Math.round(stamp * 1e6), close: closed } })
+      const pictures = new Map<unknown, typeof slots[number]>()
+      r.start()
+      for (let tick = 0; tick / hz < 2.12; tick++) {
+        const wall = tick * 1000 / hz
+        const raw = Math.floor(wall / step) * step / 1000
+        while (slots[sent] && slots[sent]!.from <= raw + 0.22) {
+          const slot = slots[sent++]!
+          const image = r.picture(slot.from, slot.to, {
+            ...slot, join: {
+              shot: 16, pts: !slot.sourceOnly && (first + sent - 1) % 5 === 0 ? timeAt(s, slot.frame)! : null,
+              ...(slot.frame === 16 && { cut: 16 / 24 }),
+            },
+          })
+          pictures.set(image, slot)
+        }
+        const pts = Math.floor(24 * tick / hz) / 24
+        if (stamp !== pts) {
+          stamp = pts
+          if (r.present(pts, wall)) reports++
+        }
+        r.tick(raw, wall)
+        if (raw < 0.8) continue
+        expect(r.canvas.hidden, `video ${raw}, surface ${stamp}, wall ${wall}`).toBe(false)
+        const shown = pictures.get(r.receive.mock.lastCall![0])!
+        const reached = Math.max(raw, stamp)
+        expect(shown.holdEnd ?? 0).toBeLessThanOrEqual(reached)
+        if (shown.sourceOnly) expect(shown.frame).toBeGreaterThanOrEqual(Math.round(stamp * 24))
+        if (slots.some((p) => p.sourceOnly && p.from <= reached && reached < p.to)) expect(shown.sourceOnly).toBe(true)
+      }
+      expect(closed.mock.calls.length).toBeGreaterThan(0)
+      expect(closed.mock.calls.length).toBeLessThanOrEqual(reports)
+      r.c.destroy()
+    })
+
+  it.for(['same drawing', 'earlier surface', 'later surface', 'old report', 'missing copy', 'cut', 'missing successor'])(
+    'requires both timestamps and an uninterrupted queue to clear a copy (%s)', (kind) => {
+      const r = rig()
+      const stamp = kind === 'earlier surface' ? 23 / 24 : kind === 'later surface' ? 25 / 24 : 1
+      const close = vi.fn()
+      vi.stubGlobal('VideoFrame', function () { return { timestamp: Math.round(stamp * 1e6), close } })
+      r.start()
+      r.enter(0.94)
+      const join = { shot: 0, pts: null }
+      if (kind !== 'missing copy') r.picture(0.96, 1, { join, sourceOnly: true })
+      r.tick(0.958, 958)
+      const next = r.picture(kind === 'missing successor' ? 1.004 : 1, 1.03, {
+        join: kind === 'cut' ? { shot: 24, pts: null, cut: 1 } : join,
+        holdEnd: 1, notBefore: kind === 'cut' ? 1 : 0,
+      })
+      r.tick(0.998, 998)
+      r.present(1, kind === 'old report' ? 953 : 1014)
+      r.tick(0.998, 1014.667)
+      expect(r.canvas.hidden).toBe(kind !== 'same drawing')
+      if (kind === 'same drawing') {
+        expect(r.receive).toHaveBeenLastCalledWith(next)
+        expect(close).toHaveBeenCalledOnce()
+      } else expect(r.receive).not.toHaveBeenCalledWith(next)
+      r.c.destroy()
+    })
+
   it.for(['next shot', 'last copy', 'same shot'])('respects the exact drawing at a coarse-clock boundary (%s)', (where) => {
     const r = rig()
     r.start()

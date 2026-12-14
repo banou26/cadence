@@ -233,10 +233,10 @@ Invalid options throw before changing the current mode.
 `outputs` and `heldOutputs`. Read it on your UI refresh. It is empty while a new selection is pending,
 in Original mode, after a new remuxer run and after shutdown.
 
-When three or more groups of flagged pictures have fewer than 15 good outputs between
-each group, Cadence draws the original pictures on the same canvas as the interpolated
-ones. This avoids flashing between surfaces and keeps the checked motion between holds.
-An isolated hold still reveals the underlying video. `heldOutputs` lists the original
+Within a pan, Cadence draws flagged pictures unchanged on the same canvas as the
+interpolated ones. This avoids flashing between surfaces and keeps the checked
+motion between holds. Leading and trailing holds use the video element.
+`heldOutputs` lists the original
 pictures for your current settings. The `shot` event and `stats().held` report Auto's flags.
 
 `cadence.decisions()` includes both selected and declined shots under the current settings. Each entry
@@ -250,8 +250,8 @@ counts transfers to the visible canvas including unmodified source copies, `queu
 pictures and pictures passed over while matching a late start, and `discarded` counts interruptions
 such as a seek. The browser's compositor and display can
 still skip a refresh. Use `video.getVideoPlaybackQuality()` separately for the source video's dropped frames.
-After a gap in a pan the player waits for continuous pictures before returning to Cadence. Short
-stretches between held outputs can therefore remain original even if the individual pictures pass.
+After a gap in a pan the player waits for a continuous queue and a matching drawing
+before returning to Cadence.
 
 Cadence can sample a 64 by 36 grid on up to eight video frames per run to match the host's colours.
 If the browser's 2D canvas misses a brightness change, the worker can measure a GPU copy at the

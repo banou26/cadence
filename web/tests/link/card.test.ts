@@ -1,13 +1,71 @@
 import { describe, expect, it } from 'vite-plus/test'
 
 import { storage } from '../../src/device.ts'
-import { cardOn } from '../../src/link/card.ts'
+import { cardOn, matrixWords } from '../../src/link/card.ts'
 import { mul } from '../../src/link/chains.ts'
 import { tracksOn } from '../../src/link/tracks.ts'
 import { IDENTITY_MATRIX, translation, type Matrix } from '../../src/seeds/host.ts'
 import { recorder } from '../render/recorder.ts'
 
 const cells = () => new Float32Array(32400)
+
+it('uploads the used matrix prefix once per submit, including a pass handed to alignment', async () => {
+  const { g, device, made } = recorder({ timestamps: true, gap: 1000 })
+  const frame = storage(g.device, 16)
+  const card = await cardOn(g, [frame, frame], 0.02, cells)
+  const writes: Uint8Array[] = []
+  const save = device.queue.writeBuffer
+  device.queue.writeBuffer = (b, at, data, offset = 0, size) => {
+    if (b === card.matsBuffer) {
+      expect(at).toBe(0)
+      const bytes = ArrayBuffer.isView(data) ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : new Uint8Array(data)
+      writes.push(bytes.slice(offset, size === undefined ? undefined : offset + size))
+    }
+    save(b, at, data, offset, size)
+  }
+  const shift = translation(1 / 3, -0.1)
+  const packed = (...ms: Matrix[]) => new Uint8Array(Float32Array.from(ms.flatMap((m) => [...matrixWords(m)])).buffer)
+  expect(() => card.matrix(shift.slice(0, 8))).toThrow(/matrix/)
+  expect(() => card.matrix([...shift, 1])).toThrow(/matrix/)
+  expect(() => card.matrix([...shift.slice(0, 8), NaN])).toThrow(/matrix/)
+  expect(card.matrix(IDENTITY_MATRIX)).toBe(0)
+  expect(card.matrix(shift)).toBe(1)
+  expect(writes).toHaveLength(0)
+  card.passOf()
+  expect((await card.flush([[frame, 0, 4]])).byteLength).toBe(4)
+  expect(card.stats.timed).toBe(1)
+  expect(writes).toEqual([packed(IDENTITY_MATRIX, shift)])
+  expect(card.matrix(shift)).toBe(0)
+  card.passOf()
+  const carry = card.take()
+  expect(carry.buffers).toHaveLength(1)
+  expect(writes).toEqual([packed(IDENTITY_MATRIX, shift), packed(shift)])
+  carry.done()
+  await card.flushQueued()
+  expect(writes).toHaveLength(2)
+  card.destroy()
+  frame.destroy()
+  expect(made.filter((b) => !b.destroyed)).toEqual([])
+})
+
+it('bounds each card’s immutable vote uniforms and releases overflow after submission', async () => {
+  const { g, made } = recorder()
+  const frame = storage(g.device, 16)
+  const card = await cardOn(g, [frame, frame], 0.02, cells)
+  const start = made.length
+  const base = card.params({})
+  for (const key of ['count', 'slot', 'mats', 'hold', 'enter']) {
+    expect(card.params({ [key]: 1 })).not.toBe(base)
+  }
+  expect(card.params({ slot: 0 })).toBe(base)
+  for (let i = 0; i < 512; i++) card.params({ mats: i })
+  await card.flushQueued()
+  expect(card.params({})).toBe(base)
+  expect(made.slice(start).filter((b) => !b.destroyed).length).toBeLessThanOrEqual(192)
+  card.destroy()
+  frame.destroy()
+  expect(made.filter((b) => !b.destroyed)).toEqual([])
+})
 
 it('splits the ownership questions before the matrices of a busy pair exceed the buffer', async () => {
   const r = recorder({ timestamps: true, rate: () => 1 })
@@ -160,13 +218,30 @@ describe('motion votes in one read', () => {
 })
 
 describe('the regions of a follow', () => {
+  it('shares one readback across distinct surviving regions without overlapping their cells', async () => {
+    const r = recorder({ timestamps: true })
+    const card = await cardOn(r.g, [], 0.02, cells)
+    const a = card.put(cells()), b = card.put(cells())
+    await card.settle([a, b, a])
+    const first = await card.region(a), second = await card.region(b)
+    expect(first.buffer === second.buffer).toBe(true)
+    expect(second.byteOffset - first.byteOffset).toBe(first.byteLength)
+    expect(first.length).toBe(32400)
+    expect(second.length).toBe(first.length)
+    expect(card.stats.reads).toBe(1)
+    card.destroy()
+    expect(r.made.filter((b) => !b.destroyed)).toEqual([])
+  })
+
   it('drops the unobserved carry of a rejected chain before its buffer is reused', async () => {
     const r = recorder({ timestamps: true })
     const card = await cardOn(r.g, [], 0.02, cells, undefined, () => undefined)
     const seed = card.decisive(0, 1)
     const old = card.carry(seed, IDENTITY_MATRIX)
     const buffer = card.bufferOf(old)
+    const before = r.calls.length
     await card.settle([])
+    expect(r.calls.slice(before).filter((s) => s.startsWith('writeBuffer'))).toEqual([])
     expect(card.stats.submits).toBe(0)
     expect(card.stats.paced).toBe(0)
     const next = card.put(cells())

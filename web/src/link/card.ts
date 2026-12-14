@@ -19,6 +19,8 @@ const CELLS = 32400
 const GROUPS = 8100
 const SLOTS = 32
 const MATS = 1024
+// Keep at most 9 KiB of reusable 48-byte parameter blocks for a shot.
+const UNIFORMS = 192
 /** ms of the card's time a submit of _owned aims at (link2: the AMD part's 100 ms rule, with room) */
 const OWNED_AIM = 40
 
@@ -35,13 +37,15 @@ export const quickReadings = () => {
   }
 }
 
-/** A matrix as the card reads it: 9 f32 high parts, then 9 low parts (the double less its high part, rounded). */
-export const matrixWords = (m: Matrix) => {
-  const out = new Float32Array(18)
-  m.forEach((v, i) => {
-    out[i] = f32(v)
-    out[9 + i] = f32(v - out[i]!)
-  })
+/** Write a matrix at a float offset, 9 high parts then 9 rounded remainders. */
+export const matrixWords = (m: Matrix, out = new Float32Array(18), offset = 0) => {
+  if (m.length !== 9) throw new Error('Expected a 3 by 3 matrix.')
+  for (let i = 0; i < 9; i++) {
+    const v = m[i]!
+    if (!Number.isFinite(v)) throw new Error('Invalid matrix entry.')
+    out[offset + i] = f32(v)
+    out[offset + 9 + i] = f32(v - out[offset + i]!)
+  }
   return out
 }
 
@@ -116,17 +120,29 @@ export const cardOn = async (g: Gpu, lum: GPUBuffer[], tau: number, decisive: (q
   const query = g.timestamps ? device.createQuerySet({ type: 'timestamp', count: 2 }) : undefined
   const stamps = query ? device.createBuffer({ size: 16, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC }) : undefined
   const passOf = () => (pass ??= encoder.beginComputePass(query ? { timestampWrites: { querySet: query, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 } } : undefined))
+  const upload = new Float32Array(MATS * 18)
+  const uniforms = new Map<string, GPUBuffer>()
+  // writeBuffer snapshots the used prefix before either submit path can reuse it.
+  const writeMatrices = () => {
+    if (cursor) device.queue.writeBuffer(mats, 0, upload.buffer, 0, cursor * 72)
+    cursor = 0
+  }
   const matrix = (m: Matrix) => {
     if (cursor >= MATS) throw new Error('the chains asked more matrices of one submit than the card holds')
-    device.queue.writeBuffer(mats, cursor * 72, matrixWords(m))
+    matrixWords(m, upload, cursor * 18)
     return cursor++
   }
   const params = (p: { count?: number, slot?: number, hold?: number, mats?: number, enter?: number }) => {
+    // Tau is fixed for the lifetime of this card. These are the only varying fields.
+    const key = [p.count ?? 0, p.slot ?? 0, p.hold ?? 0, p.mats ?? 0, p.enter ?? 0].join('/')
+    const saved = uniforms.get(key)
+    if (saved) return saved
     const d = new DataView(new ArrayBuffer(48))
     ;[p.count ?? 0, p.slot ?? 0, p.hold ?? 0, p.mats ?? 0].forEach((v, i) => d.setUint32(4 * i, v, true))
     ;[f32(tau), f32(2 * tau), f32((4 + 2 * 16 / 9) * tau ** 2), 0, f32(0.9), 1, p.enter ?? 0].forEach((v, i) => d.setFloat32(16 + 4 * i, v, true))
     const u = uniform(device, new Uint8Array(d.buffer))
-    made.push(u)
+    if (uniforms.size < UNIFORMS) uniforms.set(key, u)
+    else made.push(u)
     return u
   }
   const run = (entry: string, resources: (GPUBuffer | undefined)[], x: number, y = 1, z = 1) => {
@@ -157,17 +173,25 @@ export const cardOn = async (g: Gpu, lum: GPUBuffer[], tau: number, decisive: (q
       at += n
     }
     const w0 = performance.now()
+    writeMatrices()
     device.queue.submit([encoder.finish()])
     stats.submits++
     encoder = device.createCommandEncoder()
-    cursor = 0
     const held = made
     made = []
     let data = new ArrayBuffer(0)
+    let duration = -1
     try {
       if (staging) {
         await gpuWait(device, staging.mapAsync(GPUMapMode.READ))
-        data = staging.getMappedRange().slice(0)
+        const read = staging.getMappedRange()
+        if (timed) {
+          // A caller can request an odd number of four-byte words before the timestamps.
+          const time = new DataView(read, total - 16)
+          const start = time.getBigUint64(0, true), end = time.getBigUint64(8, true)
+          if (end >= start) duration = Number(end - start) / 1e6
+        }
+        data = read.slice(0, timed ? total - 16 : total)
         staging.unmap()
         if (asked.length) stats.reads++
       } else await gpuWait(device, device.queue.onSubmittedWorkDone())
@@ -180,16 +204,11 @@ export const cardOn = async (g: Gpu, lum: GPUBuffer[], tau: number, decisive: (q
     stats.longestWall = Math.max(stats.longestWall, stats.lastWall)
     stats.waitMs += stats.lastWall
     stats.readBytes += total
-    stats.lastGpu = -1
-    if (timed) {
-      const t = new BigUint64Array(data.slice(data.byteLength - 16))
-      if (t[1]! >= t[0]!) {
-        stats.timed++
-        stats.gpuMs += Number(t[1]! - t[0]!) / 1e6
-        stats.lastGpu = Number(t[1]! - t[0]!) / 1e6
-        stats.longestGpu = Math.max(stats.longestGpu, Number(t[1]! - t[0]!) / 1e6)
-      }
-      return data.slice(0, data.byteLength - 16)
+    stats.lastGpu = duration
+    if (duration >= 0) {
+      stats.timed++
+      stats.gpuMs += duration
+      stats.longestGpu = Math.max(stats.longestGpu, duration)
     }
     return data
   }
@@ -206,6 +225,10 @@ export const cardOn = async (g: Gpu, lum: GPUBuffer[], tau: number, decisive: (q
 
   let temporary = false
   const votes = quickReadings()
+  const discard = () => {
+    cursor = 0
+    ops.take().done()
+  }
   const ops: Card = {
     fullLuma,
     decisive: (q, k) => {
@@ -252,7 +275,7 @@ export const cardOn = async (g: Gpu, lum: GPUBuffer[], tau: number, decisive: (q
           return await ops.askMany([now, ...extra])
         } finally {
           temporary = false
-          if (pass) ops.take().done()
+          if (pass) discard()
           // No predicted buffer escapes. The follow repeats only the chosen transition on its live region.
           for (let id = mark; id < next; id++) {
             pool.push(bufOf(id))
@@ -339,10 +362,10 @@ export const cardOn = async (g: Gpu, lum: GPUBuffer[], tau: number, decisive: (q
       const ids = [...new Set(kept)].filter((id) => regions.has(id) && !host.has(id))
       if (ids.length) {
         const data = await flush(ids.map((id): [GPUBuffer, number, number] => [bufOf(id), 0, CELLS * 4]))
-        ids.forEach((id, i) => host.set(id, new Float32Array(data.slice(i * CELLS * 4, (i + 1) * CELLS * 4))))
+        ids.forEach((id, i) => host.set(id, new Float32Array(data, i * CELLS * 4, CELLS)))
       } else if (pass) {
         // No region survives. Discard the trailing carries before their destinations return to the pool.
-        ops.take().done()
+        discard()
       }
       const decisives = new Set(decisiveIds.values())
       for (const [id, b] of regions) {
@@ -363,7 +386,7 @@ export const cardOn = async (g: Gpu, lum: GPUBuffer[], tau: number, decisive: (q
       pass = undefined
       const buffer = encoder.finish()
       encoder = device.createCommandEncoder()
-      cursor = 0
+      writeMatrices()
       const held = made
       made = []
       return { buffers: had ? [buffer] : [], done: () => { for (const b of held) b.destroy() } }
@@ -391,7 +414,8 @@ export const cardOn = async (g: Gpu, lum: GPUBuffer[], tau: number, decisive: (q
     },
     stats,
     destroy: () => {
-      for (const b of [mats, parts, counts, sums, ...regions.values(), ...pool, ...made, ...(stamps ? [stamps] : [])]) b.destroy()
+      for (const b of [mats, parts, counts, sums, ...regions.values(), ...pool, ...uniforms.values(), ...made, ...(stamps ? [stamps] : [])]) b.destroy()
+      host.clear()
       query?.destroy()
     },
   }

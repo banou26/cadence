@@ -512,6 +512,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
       const luma = single ? f32s : f16
       const linked = Array.from({ length: pairs.length + 1 }, (_, q) => luma[q * stride]!)
       const chainCard = await cardOn(g, linked, tau, (q, k) => cells[q]?.[k] ?? zero, undefined, pace, single)
+      let released = false
       let tracks: Track[]
       let secondary: Track[] = []
       try {
@@ -529,6 +530,10 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
             for (const [q, r] of c.regions) regions.set(q, card.put(await chainCard.region(r)))
             merged.push({ states: c.states, picks: c.picks, regions })
           }
+          // The track card has its own copies. Release the chain regions and vote
+          // uniforms before allocating the alignment buffers for the full shot.
+          chainCard.destroy()
+          released = true
           const tr = await tracksOn(g, card, luma, (q) => f32s[q]!, tau, pace, alignments)
           try {
             const est = await estimateOf(tr.ops, trackPairs, merged, rigid, stride, count, undefined, local ? mayJoin : undefined)
@@ -556,7 +561,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
       } finally {
         tally(chainCard.stats)
         add('chains', chainCard.stats, CARD)
-        chainCard.destroy()
+        if (!released) chainCard.destroy()
       }
       ms.tracks = performance.now() - t0
       free()

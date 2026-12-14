@@ -981,6 +981,15 @@ Within a batch, alignments with the same parameters can bind the same immutable 
 The ten iteration weights depend on the scale and the first block. Release the shared
 buffers after submitting the batch. Each pair still has its own writable jobs.
 
+The motion votes upload the used prefix of their matrix table once before each submission,
+including work handed to alignment. Keep the high and low parts in their original order.
+Only immutable parameters can be reused within that shot. Keep at most 192 such blocks and
+release any overflow with its submission. Read the timestamps directly from the mapped
+buffer and copy the result words once, without the timestamps.
+Discarding a chain also discards its pending matrix uploads. Surviving regions use disjoint
+views of a single readback. Release the chain storage after uploading those views to the
+track estimator and before allocating its alignment buffers.
+
 Track alignment measures a quarter of a job at a time until the device can group them.
 Within one submission and iteration, independent quarters can share a dispatch. Each job
 keeps its own row of 128 partial sums. The solve reads every block in the same order,

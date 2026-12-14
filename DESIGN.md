@@ -927,6 +927,11 @@ only after the group closes and passes the timestamp checks. An interruption dro
 After a seek the worker waits for the usual lookahead in closed groups if the new timestamps could
 still describe either 24 fps or a film rate.
 
+The live cut detector consumes frames in presentation order. When a WebCodecs read fails
+verification, retry from the first missing picture through the end of the current scan batch
+of at most six. Never submit a later picture before the gap closes. Random access checks can
+still retry just the individual pictures that failed.
+
 At the true end of an AVC stream, WebCodecs can receive the last closed key picture again for decoder
 lookahead. Its private indices are outside the movie. These packets never reach the media element, the cut
 detector or the gate. All real pictures still need two agreeing reads and a picture delivered only by

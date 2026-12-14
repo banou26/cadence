@@ -50,8 +50,10 @@ vi.mock('../../src/analyse/cuts-gpu.ts', () => ({
 }))
 vi.mock('../../src/source/index.ts', () => ({
   frameSource: async (_g: unknown, _f: unknown, o: {
+    ordered?: boolean,
     onCard: (n: number, b: unknown, kind: unknown) => void, into?: (n: number, b: Uint8Array) => void,
   }) => {
+    expect(o.ordered).toBe(true)
     state.sources++
     return {
       slide: (_feed: Feed, shift: number) => { state.shifts.push(shift) },

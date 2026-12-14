@@ -44,7 +44,7 @@ type World = {
   flush?: () => Promise<void>
   lateOutput?: boolean
   planes?: { matrix?: string, transfer?: string, primaries?: string, fullRange?: boolean, height?: number,
-    displayWidth?: number, badStride?: boolean, changeV?: boolean }
+    displayWidth?: number, badStride?: boolean, changeV?: boolean, changeOnce?: Set<number> }
   // In a sliding feed the decoder carries microsecond timestamps across appends.
   live?: boolean
   open: number
@@ -133,7 +133,8 @@ function FakeDecoder(this: unknown, init: Init) {
       let reads = 0
       f.copyTo = async (dest: Uint8Array, opts?: VideoFrameCopyToOptions) => {
         dest.fill(content(world.live ? Math.round(n * 24 / 1e6) : n))
-        if (p.changeV && reads++) dest[dest.length - 1] = 255
+        if (world.throwOnce?.delete(n)) throw new DOMException('copyTo failed', 'OperationError')
+        if (reads++ && (p.changeV || p.changeOnce?.delete(n))) dest[dest.length - 1] = 255
         return opts?.layout?.map(({ offset, stride }) => ({ offset, stride: stride + (p.badStride ? 1 : 0) }))
       }
       init.output(f)
@@ -377,6 +378,49 @@ const onCard = () => {
 }
 
 describe('one decoder and upload buffer across analysis passes', () => {
+  it('never advances a sequential consumer past a picture that fails every retry', async () => {
+    world = fresh({ late: new Set([2]) })
+    const reader = frameReader(feed, { ordered: true, tries: 2 })
+    const seen: number[] = []
+    try {
+      const got = await reader.range(0, 5, async (n) => { seen.push(n) })
+      expect(got).toMatchObject({ verdict: 'refused', passes: 2, failed: [2, 3, 4, 5] })
+      expect(seen).toEqual([0, 1])
+    } finally { reader.close() }
+    expect([world.closed, world.open]).toEqual([world.made, 0])
+  })
+
+  it.for(['mismatch', 'copy'] as const)('keeps a live cut scan consecutive across a transient %s failure', async (reason) => {
+    const once = new Set([2])
+    world = fresh(reason === 'mismatch' ? { planes: { changeOnce: once } } : { planes: {}, throwOnce: once })
+    const card = onCard()
+    const stored: number[] = [], scanned: number[] = []
+    const src = await frameSource(card.gpu, feed, {
+      native: true, ordered: true,
+      into: (n, bytes, _row, _kind, slot) => {
+        expect(bytes.at(-1)).toBe(content(n))
+        stored.push(n)
+        slot!.data = new Uint8Array(bytes.length)
+      },
+      onCard: (n) => { scanned.push(n) },
+    })
+    try {
+      const range = await src.range(0, 5)
+      for (const frame of range.luma) frame.destroy()
+      expect(scanned).toEqual([0, 1, 2, 3, 4, 5])
+      expect(stored).toEqual(scanned)
+      expect(range.verdict).toBe('frames')
+      expect(range.passes).toBe(2)
+      expect(range.rejected).toContain(2)
+      expect(card.submits()).toBe(6)
+      const next = await src.range(6, 7)
+      for (const frame of next.luma) frame.destroy()
+      expect(next.passes).toBe(1)
+      expect(scanned).toEqual([0, 1, 2, 3, 4, 5, 6, 7])
+    } finally { src.close() }
+    expect([world.made, world.closed, world.open, card.live.size]).toEqual([2, 2, 0, 0])
+  })
+
   it.for([false, true])('converts both native outputs together except when timing luma alone (timed=%s)', async (timed) => {
     world = fresh({ planes: {} })
     const card = onCard()

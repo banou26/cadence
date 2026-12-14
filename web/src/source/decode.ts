@@ -29,6 +29,8 @@ export type Check = 'again' | 'none'
 
 export type ReadOptions = {
   check?: Check
+  /** For a sequential consumer, retry the rest of the requested range after a gap. */
+  ordered?: boolean
   /** decodes of a frame the check rejects before its range is given up */
   tries?: number
   /** the frames the decoder gives that are not asked for: read too (`read`: no frame is closed unread, which here never
@@ -250,15 +252,18 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}, layout: 'rgba
       warm = feed.units[next]!.n === want[0]!
     }
     let held: Pending | undefined
+    let delivered = 0
     // `later`: the second read comes after the decoder's next frame is out, or after a flush gave every frame; a frame
     // held when the decoder failed has neither and is rejected unread (decoded again on a new decoder)
     const settle = async (later = true) => {
       if (!held) return
       const h = held
       held = undefined
-      let passed = later, again: Uint8Array | undefined
+      // The live cut detector cannot accept the following frame before a retry fills
+      // the gap. Retry the rest of this small batch without buffering extra pictures.
+      let passed = later && (!options.ordered || h.n === want[delivered]), again: Uint8Array | undefined
       try {
-        if (check === 'again' && later) {
+        if (check === 'again' && passed) {
           const g = options.gate?.()
           if (g) await untilClosed(g)
           const c0 = performance.now()
@@ -276,8 +281,10 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}, layout: 'rgba
       const observed = options.observe?.(h.n, h.data, h.row, passed, again)
       if (observed) await untilClosed(observed)
       signal.throwIfAborted()
-      if (passed) await accept(h)
-      else reject(h.n)
+      if (passed) {
+        await accept(h)
+        delivered++
+      } else reject(h.n)
       spare.push(h.data)
     }
     const handle = async (frame: VideoFrame) => {

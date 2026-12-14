@@ -173,7 +173,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
     saved.trim()
   }
   const open = (feed: Feed) => frameSource(g, feed, {
-    native: true, gate: hooks.yield,
+    native: true, ordered: true, gate: hooks.yield,
     into: (n, bytes, _row, _kind, slot) => {
       saved.put(n + base, bytes, slot)
       const time = timeAt(stream, n + base)

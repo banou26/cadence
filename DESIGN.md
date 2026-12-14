@@ -949,6 +949,14 @@ stored half-turn twiddle. A scale search that asks for one peak can take the glo
 directly above the -1 sentinel. Keep the lower index on ties and apply the distance limit
 only after fitting the winning peak. The other searches still compare local neighbourhoods.
 
+For a drag check, merge the three strongest peaks of each half of a block as sorted
+triples. Order equal heights by the lower flat index. Keep the origin in this order,
+since it can supply the denominator. If none of the three peaks within a drawing
+lies away from the origin at or above the peak threshold, that tile contributes
+zero to both counts regardless of the next drawing. Live checks can omit its second
+correlation. Every pass still reports coverage, including the merge that proves
+the omission. A diagnostic read of the tile records runs the full comparison.
+
 For the cut detector, round each weighted channel and add in RGB order in float32 before
 averaging the four lumas in row order. Regrouping the twelve terms can move a block across
 the motion threshold and split a shot differently on two GPUs.

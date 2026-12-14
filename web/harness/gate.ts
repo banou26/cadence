@@ -22,7 +22,7 @@ import { curveOf } from '../src/record/track.ts'
 import { parseShot } from '../src/record/index.ts'
 import { instantsOf, nearest, stepOf } from '../src/record/timeline.ts'
 import { MADE_UP, madeUpAt, madeUpTrack, TWO, twoAt, twoTracks } from '../tests/gate/made-up.ts'
-import { RECORD, TILES } from '../src/gate/drag.ts'
+import { PEAK, RECORD, TILES } from '../src/gate/drag.ts'
 import { compareCall, GOLDEN_TILE } from '../tests/gate/drag-compare.ts'
 
 // The gate's page of the harness (slice 6, steps 4 and 5): the rows of a moved attempt made on the card
@@ -381,6 +381,53 @@ export const madeUp = async (power: Power, band?: number, two = false) => {
   return { info: g.info, outputs, encoded, uncaptured: [...g.uncaptured] }
 }
 
+/** A pan across a flat field and a textured patch. Compare live readings with full diagnostics
+ * and check every omitted tile against the three peaks of the unabridged calculation. */
+export const mixedTiles = async (power: Power) => {
+  const { g, table } = await onCard(power)
+  const tracks = [madeUpTrack(W, H)]
+  const shot = { tracks, count: MADE_UP.count }
+  const moved = { ...shot, lead: 0, tau: MADE_UP.tau, curves: tracks.map(curveOf) }
+  const run = async (readingsOnly: boolean) => {
+    const e = await engine(g, 'reference', table, 4)
+    const card = await gateOn(g, e, { readingsOnly })
+    try {
+      const data = new Uint16Array(W * H * 4)
+      for (let k = 0; k < shot.count; k++) {
+        let seed = 23
+        for (let y = 0; y < H; y++) for (let x = W / 2; x < W; x++) {
+          seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+          const i = 4 * (y * W + x)
+          data.fill(seed >>> 16, i, i + 3)
+        }
+        e.put(k, data)
+      }
+      const rows = []
+      for (const [k, t] of [0, 0.4, 0.8].entries()) {
+        rows.push(...await card.batch([{ shot, k, plan: planOf(moved, t), tau: moved.tau }]))
+      }
+      return { rows, words: await wordsOf(g.device, card.records!, RECORD * TILES) }
+    } finally {
+      card.destroy()
+      e.destroy()
+    }
+  }
+  const full = await run(false), live = await run(true)
+  const values = new Float32Array(full.words.buffer)
+  let omitted = 0, errors = 0
+  for (let at = 0; at < full.words.length; at += RECORD) {
+    const possible = [0, 1, 2].some((p) => full.words[at + 21 + p] !== 0 && values[at + p]! >= Math.fround(PEAK))
+    const skipped = live.words[at + 20] === 0xffffffff
+    if (skipped) omitted++
+    if (skipped === possible) errors++
+    for (let i = 0; i < RECORD; i++) {
+      if (skipped && i >= 3 && i < 21) continue
+      if (full.words[at + i] !== live.words[at + i]) errors++
+    }
+  }
+  return { full: full.rows, live: live.rows, errors, omitted, uncaptured: g.uncaptured }
+}
+
 /** A solid black frame pans past the edge. A white neighbour is refused, a black one accepted.
  * The third frame, where present, is black and reaches only within half a pixel of a missing column. */
 export const bareStrips = async (power: Power) => {
@@ -491,6 +538,6 @@ export const seamStrips = async (power: Power) => {
 }
 
 declare global {
-  interface Window { gate: { gateCase: typeof gateCase, attemptCase: typeof attemptCase, edgeCase: typeof edgeCase, madeUp: typeof madeUp, bareStrips: typeof bareStrips, seamStrips: typeof seamStrips, seamPatterns: typeof seamPatterns } }
+  interface Window { gate: { gateCase: typeof gateCase, attemptCase: typeof attemptCase, edgeCase: typeof edgeCase, madeUp: typeof madeUp, mixedTiles: typeof mixedTiles, bareStrips: typeof bareStrips, seamStrips: typeof seamStrips, seamPatterns: typeof seamPatterns } }
 }
-window.gate = { gateCase, attemptCase, edgeCase, madeUp, bareStrips, seamStrips, seamPatterns }
+window.gate = { gateCase, attemptCase, edgeCase, madeUp, mixedTiles, bareStrips, seamStrips, seamPatterns }

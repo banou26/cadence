@@ -244,7 +244,7 @@ const job = (n: number, k?: number) => {
   const plan: Plan = translation(n)
   return { plan: { ...plan, samples: [matrixOf(SHOT.tracks[0]!, plan.n), ...plan.samples.slice(1)] }, tau: 0.01, shot: SHOT, ...(k !== undefined && { k }) }
 }
-const card = async (costs: Costs = fast()) => {
+const card = async (costs: Costs = fast(), readingsOnly = false) => {
   const r = recorder({ timestamps: true, rate: () => 1 })
   const buffers: { size: number, getMappedRange: () => ArrayBuffer }[] = []
   const create = r.device.createBuffer
@@ -256,7 +256,7 @@ const card = async (costs: Costs = fast()) => {
   const e = await engine(r.g, 'reference', new Float32Array(65536), 32)
   for (let n = 0; n < 12; n++) e.put(n, new Uint16Array(32))
   const before = buffers.length
-  const c = await gateOn(r.g, e, { costs })
+  const c = await gateOn(r.g, e, { costs, readingsOnly })
   const words = new Uint32Array(buffers.slice(before).find((b) => b.size === RESULTS * 4)!.getMappedRange())
   return { ...r, e, c, words }
 }
@@ -311,6 +311,36 @@ describe('the card\'s calls on a made-up device', () => {
     await expect(c.batch([job(5, 0), job(5, 2)])).rejects.toThrow('their places in a row')
     // output 2 first: the card does not know outputs 0 and 1, so cannot say whether a call closes there
     await expect(c.batch([job(5, 2)])).rejects.toThrow('output 2\'s dragged motions need output 0\'s detail, which is not on the card')
+  })
+
+  it('allows an empty tile to skip work only after merging the three peaks and keeps every pass check', async () => {
+    const { c, words, device } = await card(fast(), true)
+    const entries: Uint32Array[] = []
+    const write = device.queue.writeBuffer
+    device.queue.writeBuffer = ((b: GPUBuffer, at: number, data: BufferSource, o?: number, size?: number) => {
+      if (b.size === 1024 * 256 && data instanceof Uint32Array) entries.push(data.slice(0, size))
+      ;(write as (...a: unknown[]) => void).call(device.queue, b, at, data, o, size)
+    }) as typeof device.queue.writeBuffer
+    const complete = (w: Uint32Array) => {
+      fill(w, [false, false, false, false], 1)
+      for (let k = 0; k < 4; k++) w[k * RESULT_WORDS + DONE + 3] = 0
+    }
+    complete(words)
+    expect((await c.batch(FOUR()))[3]!.drag).toEqual([0, 0])
+    const phases = entries.flatMap((e) => Array.from({ length: e.length / 64 }, (_, i) => e.subarray(64 * i, 64 * i + 12)))
+      .filter((w) => w[6] === callWordsAt(0))
+    expect(phases).toHaveLength(2 * TILES / GROUP)
+    for (let k = 0; k < phases.length; k += 2) {
+      const first = phases[k]!, second = phases[k + 1]!
+      expect([first[0], first[1], first[10], second[10]]).toEqual([k / 2 * GROUP, GROUP, 0, 1])
+      expect(first.subarray(0, 10)).toEqual(second.subarray(0, 10))
+    }
+    for (const [i, pass] of CALL_PASSES.entries()) {
+      const { c: card2, words: results } = await card(fast(), true)
+      complete(results)
+      results[callWordsAt(0) + i] = CALL_RAN[pass] - 1
+      await expect(card2.batch(FOUR())).rejects.toThrow(`its ${pass} ran ${CALL_RAN[pass] - 1} of ${CALL_RAN[pass]}`)
+    }
   })
 
   it('across batches: the details of the batches before stay in the ring; the call reads the slots of outputs 1, 2 and 3', async () => {

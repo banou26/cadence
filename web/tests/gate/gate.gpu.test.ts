@@ -80,6 +80,16 @@ beforeAll(async () => {
 afterAll(async () => { await page?.close(); await browser?.close() })
 
 type Result = Awaited<ReturnType<typeof gateCase>>
+it.for(['default', 'low-power'] as const)('only tiles without a qualifying peak omit the second transform on %s', { timeout: 60_000 }, async (power) => {
+  const r = await page.evaluate((p) => window.gate.mixedTiles(p), power)
+  expect(r.uncaptured).toEqual([])
+  expect(r.errors).toBe(0)
+  expect(r.omitted).toBeGreaterThan(0)
+  expect(r.omitted).toBeLessThan(TILES)
+  expect(r.full[2]!.drag![1]).toBeGreaterThan(0)
+  expect(r.live).toEqual(r.full)
+})
+
 it.for(['default', 'low-power'] as const)('the half pixel gap on every side on %s', { timeout: 300_000 }, async (power) => {
   const r = await page.evaluate((p) => window.gate.bareStrips(p), power)
   writeResult(`bare-strips-${power}.json`, r)

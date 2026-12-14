@@ -14,6 +14,8 @@
 //   dragSpan               per 4,096 points of a tile: the most of `across` and the pixels of B over 2 tau (into
 //                          `blocks`, free once the tops are merged)
 //   dragDecide             the most of `across`, each peak's `there` (its circular 3 x 3), `textured`, judged, dragged
+// In readings-only mode the six passes after dragMerge may omit the arithmetic for a tile
+// with no peak that can be judged. Each still confirms the tile before returning.
 // Each pass counts its workgroups into the call's words (drag.ts CALL_PASSES) so that the host refuses a call any pass
 // of which did not run whole; dragDecide adds the call's dragged and judged peaks.
 //
@@ -47,7 +49,7 @@ const SPANS: u32 = 16u;
 // t0: the piece's first tile; count: its tiles; mapA, mapB, mapC: the ring slots (offsets in floats) of the outputs
 // before, here and after; rec: the call's first record word; at: the call's first word in the results; thr2: 2 tau as
 // float32; peak: float32(PEAK); textured: float32(TEXTURED)
-struct Drag { t0: u32, count: u32, mapA: u32, mapB: u32, mapC: u32, rec: u32, at: u32, thr2: f32, peak: f32, textured: f32, p0: u32, p1: u32 }
+struct Drag { t0: u32, count: u32, mapA: u32, mapB: u32, mapC: u32, rec: u32, at: u32, thr2: f32, peak: f32, textured: f32, skipEmpty: u32, p1: u32 }
 
 @group(0) @binding(12) var<uniform> drag: Drag;
 @group(0) @binding(13) var<storage, read> detail: array<f32>;
@@ -122,9 +124,23 @@ fn dragRowsAB(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index)
   if (li == 0u && wg.x == 0u) { atomicAdd(&dres[drag.at + W_ROWS_AB], 1u); }
 }
 
+// Word 20 holds the texture count after dragDecide. Until then only dragMerge
+// can mark a tile empty. A missing merge still fails the call's coverage check.
+const NO_PEAK: u32 = 0xffffffffu;
+var<workgroup> marker: u32;
+
+fn omitAcross(j: u32, li: u32, x: u32, counter: u32) -> bool {
+  if (drag.skipEmpty == 0u) { return false; }
+  if (li == 0u) { marker = rec[drag.rec + (drag.t0 + j) * RECW + 20u]; }
+  let empty = workgroupUniformLoad(&marker) == NO_PEAK;
+  if (empty && li == 0u && x == 0u) { atomicAdd(&dres[drag.at + counter], 1u); }
+  return empty;
+}
+
 // rows y and y + TILE / 2 of C, into set 0
 @compute @workgroup_size(64)
 fn dragRowsC(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
+  if (omitAcross(wg.y, li, wg.x, W_ROWS_C)) { return; }
   rowsOf(drag.mapC, 0u, wg.x, drag.mapC, 0u, wg.x + STEP, wg.y, li);
   if (li == 0u && wg.x == 0u) { atomicAdd(&dres[drag.at + W_ROWS_C], 1u); }
 }
@@ -132,6 +148,7 @@ fn dragRowsC(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) 
 // column x of tile j's spectrum in set z, in place
 @compute @workgroup_size(64)
 fn dragCols(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
+  if (omitAcross(wg.y, li, wg.x, W_COLS)) { return; }
   let x = wg.x;
   let j = wg.y;
   let s = wg.z;
@@ -170,6 +187,7 @@ fn dragWithin(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index)
 // across = _surfaces(b, c): the cross of C (set 0 by now) with B (set 1)
 @compute @workgroup_size(64)
 fn dragAcross(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
+  if (omitAcross(wg.y, li, wg.x, W_ACROSS)) { return; }
   crossOf(1u, 0u, wg.x, wg.y, li);
   if (li == 0u && wg.x == 0u) { atomicAdd(&dres[drag.at + W_ACROSS], 1u); }
 }
@@ -185,6 +203,7 @@ fn hermitian(j: u32, y: u32, k: u32) -> vec2f {
 // 1 / TILE^2 (irfft2, fft.wgsl rowsInverse), into surf
 @compute @workgroup_size(64)
 fn dragInverse(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
+  if (omitAcross(wg.y, li, wg.x, W_INVERSE)) { return; }
   let y = wg.x;
   let j = wg.y;
   let z = batch.zero;
@@ -207,39 +226,37 @@ fn dragInverse(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index
 // _pool(within, 2)); the PEAKS highest, a point that is no top counting as -1, equal heights the lower flat index first
 
 var<workgroup> halo: array<f32, 400>;
-var<workgroup> th: array<f32, 768>;
-var<workgroup> ti: array<u32, 768>;
+var<workgroup> picks: array<vec2u, 768>;
 
-fn above(v: f32, i: u32, u: f32, k: u32) -> bool { return v > u || (v == u && i < k); }
-
-// (v, i) into lane l's list of NPEAKS, highest first
-fn keep(l: u32, v: f32, i: u32) {
-  let base = l * NPEAKS;
-  var at = NPEAKS;
-  for (var r = 0u; r < NPEAKS; r++) {
-    if (above(v, i, th[base + r], ti[base + r])) { at = r; break; }
-  }
-  if (at == NPEAKS) { return; }
-  for (var r = NPEAKS - 1u; r > at; r--) {
-    th[base + r] = th[base + r - 1u];
-    ti[base + r] = ti[base + r - 1u];
-  }
-  th[base + at] = v;
-  ti[base + at] = i;
+fn above(a: vec2u, b: vec2u) -> bool {
+  let v = bitcast<f32>(a.x);
+  let u = bitcast<f32>(b.x);
+  return v > u || (v == u && a.y < b.y);
 }
 
-fn fresh(l: u32) {
-  for (var r = 0u; r < NPEAKS; r++) {
-    th[l * NPEAKS + r] = -3.0e38;
-    ti[l * NPEAKS + r] = 0xffffffffu;
-  }
-}
-
-// lane 0 ends with the workgroup's NPEAKS best
+// Both triples are sorted. Each winner exposes the next member of its own triple.
 fn gather(li: u32) {
+  let a = li * NPEAKS;
   for (var s = 128u; s > 0u; s = s / 2u) {
     if (li < s) {
-      for (var r = 0u; r < NPEAKS; r++) { keep(li, th[(li + s) * NPEAKS + r], ti[(li + s) * NPEAKS + r]); }
+      let b = (li + s) * NPEAKS;
+      let a0 = picks[a];
+      let a1 = picks[a + 1u];
+      let a2 = picks[a + 2u];
+      let b0 = picks[b];
+      let b1 = picks[b + 1u];
+      let b2 = picks[b + 2u];
+      let firstA = above(a0, b0);
+      let headA = select(a0, a1, firstA);
+      let headB = select(b1, b0, firstA);
+      let nextA = select(a1, a2, firstA);
+      let nextB = select(b2, b1, firstA);
+      let secondA = above(headA, headB);
+      let left = select(headA, nextA, secondA);
+      let right = select(nextB, headB, secondA);
+      picks[a] = select(b0, a0, firstA);
+      picks[a + 1u] = select(headB, headA, secondA);
+      picks[a + 2u] = select(right, left, above(left, right));
     }
     workgroupBarrier();
   }
@@ -257,7 +274,6 @@ fn dragTops(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_id) lid:
     let y = (by + k / 20u + TS - 2u) % TS;
     halo[k] = surf[sb + y * TS + x];
   }
-  fresh(li);
   workgroupBarrier();
   let v = halo[(lid.y + 2u) * 20u + lid.x + 2u];
   var top = true;
@@ -266,12 +282,16 @@ fn dragTops(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_id) lid:
       if (halo[(lid.y + dy) * 20u + lid.x + dx] > v) { top = false; }
     }
   }
-  keep(li, select(-1.0, v, top), (by + lid.y) * TS + bx + lid.x);
+  let base = li * NPEAKS;
+  let empty = vec2u(bitcast<u32>(-3.0e38f), 0xffffffffu);
+  picks[base] = vec2u(bitcast<u32>(select(-1.0, v, top)), (by + lid.y) * TS + bx + lid.x);
+  picks[base + 1u] = empty;
+  picks[base + 2u] = empty;
   workgroupBarrier();
   gather(li);
   if (li == 0u) {
     let at = (j * 256u + wg.y * 16u + wg.x) * NPEAKS;
-    for (var r = 0u; r < NPEAKS; r++) { blocks[at + r] = vec2u(bitcast<u32>(th[r]), ti[r]); }
+    for (var r = 0u; r < NPEAKS; r++) { blocks[at + r] = picks[r]; }
     if (wg.x == 0u && wg.y == 0u) { atomicAdd(&dres[drag.at + W_TOPS], 1u); }
   }
 }
@@ -280,19 +300,20 @@ fn dragTops(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_id) lid:
 @compute @workgroup_size(256)
 fn dragMerge(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
   let j = wg.x;
-  fresh(li);
   for (var r = 0u; r < NPEAKS; r++) {
-    let b = blocks[(j * 256u + li) * NPEAKS + r];
-    keep(li, bitcast<f32>(b.x), b.y);
+    picks[li * NPEAKS + r] = blocks[(j * 256u + li) * NPEAKS + r];
   }
   workgroupBarrier();
   gather(li);
   if (li == 0u) {
     let at = drag.rec + (drag.t0 + j) * RECW;
+    var possible = false;
     for (var r = 0u; r < NPEAKS; r++) {
-      rec[at + r] = bitcast<u32>(th[r]);
-      rec[at + 21u + r] = ti[r];
+      rec[at + r] = picks[r].x;
+      rec[at + 21u + r] = picks[r].y;
+      possible = possible || (picks[r].y != 0u && bitcast<f32>(picks[r].x) >= drag.peak);
     }
+    rec[at + 20u] = select(NO_PEAK, 0u, possible);
     atomicAdd(&dres[drag.at + W_MERGE], 1u);
   }
 }
@@ -309,6 +330,7 @@ fn fold(v: u32) -> i32 { return i32((v + STEP) % TS) - i32(STEP); }
 // tile over 2 tau (ev:310), into blocks[(j 256 + part) NPEAKS] (a max is exact in any order, a count too)
 @compute @workgroup_size(256)
 fn dragSpan(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
+  if (omitAcross(wg.y, li, wg.x, W_SPAN)) { return; }
   let j = wg.y;
   let sb = j * TS * TS;
   let ob = drag.mapB + tileAt(drag.t0 + j);
@@ -335,6 +357,7 @@ fn dragSpan(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) l
 
 @compute @workgroup_size(1)
 fn dragDecide(@builtin(workgroup_id) wg: vec3u) {
+  if (omitAcross(wg.x, 0u, 0u, W_DECIDE)) { return; }
   let j = wg.x;
   let t = drag.t0 + j;
   let sb = j * TS * TS;

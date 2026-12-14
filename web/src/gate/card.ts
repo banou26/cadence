@@ -78,7 +78,7 @@ export const resultsSize = (seam = false) => 4 * (seam
   : RESULTS)
 const BANDS_PER_PIECE = 8
 /** The pieces one submit holds at most (the query set's 2 x PIECES stamps), and the uniform's entries (a piece may take
- * two: the proof's two frame copies). */
+ * two for a proof's frame copies or the phases of a drag check). */
 export const PIECES = 512
 const ENTRIES_MOST = 2 * PIECES
 /** One band's entry of the gate's uniform, at a dynamic offset (WebGPU's default alignment). */
@@ -532,7 +532,7 @@ export const cardBytes = (o: { timestamps: boolean, moving: number, proof?: { ta
  * only, which give no `k`): no detail and no call, and no Read carries `drag`; an attempt never sets it. */
 export const gateOn = async (g: Gpu, e: Engine, opt: {
   costs?: Costs, pace?: Pace, submitMs?: number, band?: number, repair?: Repair, proofs?: boolean, drags?: boolean, seam?: 'full' | 'unsearched',
-  /** Only the output readings are needed. Omit provably empty checks and unused diagnostic follow words. */
+  /** Only the output readings are needed. Omit provably empty checks and unused diagnostic follow words and tile records. */
   readingsOnly?: boolean
 } = {}) => {
   const { device } = g
@@ -877,7 +877,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
       const b = dragBuffers!, pipes2 = dp!
       const k = candidates[u.output]!.k!
       const c = callOf.get(u.output)!
-      const d = entry()
+      let d = entry()
       const w = d * ENTRY / 4
       const mapOf = (m: number) => slotOf(m) * W * DETAIL_ROWS
       words.set([p.y0, p.rows, mapOf(k - 2), mapOf(k - 1), mapOf(k), c * TILES * RECORD, callWordsAt(c)], w)
@@ -902,7 +902,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
           if (name === 'dragRowsAB' || name === 'dragRowsC' || name === 'dragSpan') r[13] = b.ring
           if (name === 'dragInverse' || name === 'dragTops' || name === 'dragSpan' || name === 'dragDecide') r[15] = b.surfaces
           if (name === 'dragTops' || name === 'dragMerge' || name === 'dragSpan' || name === 'dragDecide') r[16] = b.blocks
-          if (name === 'dragMerge' || name === 'dragDecide') r[17] = b.records
+          if (name !== 'dragRowsAB' && name !== 'dragWithin' && name !== 'dragTops') r[17] = b.records
           r[18] = results
           dragBinds.set(key, bind(device, pipes2[name], r))
         }
@@ -918,6 +918,13 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
       go('dragInverse', true, TILE / 2, n)
       go('dragTops', false, 16, 16, n)
       go('dragMerge', false, n, 1)
+      // Columns and inverse rows also run before the merge, when no peak is known yet.
+      if (opt.readingsOnly) {
+        d = entry()
+        const second = d * ENTRY / 4
+        words.copyWithin(second, w, w + DRAG_BYTES / 4)
+        words[second + 10] = 1
+      }
       go('dragRowsC', false, TILE / 2, n)
       go('dragCols', false, bins, n, 1)
       go('dragAcross', true, bins, n)
@@ -1180,7 +1187,8 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
       return dragBuffers ? Object.fromEntries(Object.entries(dragBuffers).map(([k, b]) => [k, b.size])) : {}
     },
     /** (step 7, for the tests) the calls of the last batch (the output each closes on, in the batch, and its index) and
-     * the buffer of their tile records (drag.ts RECORD words a tile, TILES tiles a call). */
+     * the buffer of their tile records (RECORD words a tile, TILES tiles a call).
+     * Only diagnostic mode fills every field of each record. */
     get calls() { return lastCalls },
     get records() { return dragBuffers?.records },
     /** The proof's buffers by name, for the account of what the card holds. */

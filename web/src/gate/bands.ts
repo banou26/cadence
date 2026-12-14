@@ -21,8 +21,8 @@ export type GateBands = Partial<Record<PatchKey | 'dragged' | 'judged' | 'made u
 export type OrderBands = { share?: number, slow?: number, support?: number }
 type Motion = { fastest: number, support: number, share: number }
 
-/** Extra live attempts still need a fast, well-supported lead. A custom percentage can replace
- * only the independent motion bound, including its margin. The colour and output checks follow. */
+/** Extra live attempts still need a fast, well-supported lead. Keep and a custom percentage replace
+ * the independent motion bound, including its margin. The colour and output checks follow. */
 export const extraAttempt = (v: Motion, bands: OrderBands, limit?: number) =>
   limit !== undefined && v.fastest >= SLOW + (bands.slow ?? 0) && v.support >= IDENTITY + (bands.support ?? 0) &&
   v.share >= IDENTITY - (bands.share ?? 0) && Math.fround(v.share) <= Math.fround(limit)

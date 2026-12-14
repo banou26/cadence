@@ -9,6 +9,8 @@ import { selectShot } from '../../src/stream/selection.ts'
 import { REAL_GOLDEN } from '../gate/policy-real.ts'
 import { recordsOf } from '../readings.ts'
 
+const keepChecks = { edge: 'keep', blob: 'keep', stuck: 'keep', torn: 'keep', carried: 'keep', dragged: 'keep' } as const
+
 const attempt = (flags: number[], offset = 0, refused = false): Shot => {
   const frames: [number, number] = [11, 30]
   const span = outputsIn(frames[0] + offset, frames[1] + offset, 48 + offset, [2, 5])
@@ -67,6 +69,7 @@ it('checks a percentage of unsupported pixels separately for one frame and the s
   }
   const custom = { frameErrorPercent: 3, shotErrorPercent: 3 }
   replace(0.03)
+  expect(selectShot(s, 0, 'keep')?.moved?.held).toEqual([])
   expect(selectShot(s, 0, custom)?.moved?.held).toEqual([])
   expect(selectShot(s, 0, { frameErrorPercent: 3 })).toBeUndefined()
   expect(selectShot(s, 0, { shotErrorPercent: 3 })).toBeUndefined()
@@ -100,9 +103,22 @@ it('allows exact reversal limits per shot and per change, with and without a sec
   expect(selectShot(s, 0, { dragEverywhere: true, reversedPercent: 29 })?.moved?.held).toEqual([])
 })
 
-it('never admits extra motion in Auto, Strict, Keep or default custom checks after a switch', () => {
+it('keeps a checked pan despite both independent motion and unsupported pixels only on explicit override', () => {
+  const s = { ...attempt([], 0, true), independentShare: 0.0291, autoRefusal: 'layers are switched off: 2.91%' }
+  const readings = s.tried!.readings
+  readings.outputs = readings.outputs.map(([c]): Reading => [c ? [0.04, 0.3, 190, 0, 0, 0, 0] : 0])
+  expect(selectShot(s, 0, 'keep')?.moved?.held).toEqual([])
+  expect(selectShot(s, 0, { ...keepChecks, independentPercent: 3 })).toBeUndefined()
+  expect(selectShot(s, 0, { ...keepChecks, shotErrorPercent: 4 })).toBeUndefined()
+  expect(selectShot(s, 0, { ...keepChecks, independentPercent: 3, shotErrorPercent: 4 })?.moved?.held).toEqual([])
+  readings.faults = [[1, 'bad pair']]
+  expect(selectShot(s, 0, 'keep')).toBeUndefined()
+})
+
+it('never admits extra motion in Auto, Strict or default custom checks after a switch', () => {
   const s = { ...attempt([]), independentShare: 0.03, autoRefusal: '3.00% of the frame holds still' }
-  for (const mode of ['auto', 'original', 'strict', 'keep', {}, { independentPercent: 2.99 }] as const) {
+  expect(selectShot(s, 0, 'keep')?.moved).toBeDefined()
+  for (const mode of ['auto', 'original', 'strict', {}, { independentPercent: 2.99 }] as const) {
     expect(selectShot(s, 0, mode)).toBeUndefined()
   }
   expect(selectShot(s, 0, { independentPercent: 3 })?.moved).toBeDefined()
@@ -118,7 +134,7 @@ it.skipIf(!records.length)('matches the reference player on all 283 attempts at 
   const modes = [
     ['auto', START],
     ['strict', { ...START, value: 'whole' }],
-    ['keep', { ...START, value: 'keep' }],
+    [keepChecks, { ...START, value: 'keep' }],
     ['original', { ...START, value: 'none' }],
     [{ edgeDepth: 1 }, { ...START, value: 'each', deep: 1 }],
     [{ ...custom, edgeDepth: 12, fallback: false }, { value: 'each', acts: custom, deep: 12, fallback: false }],
@@ -133,6 +149,10 @@ it.skipIf(!records.length)('matches the reference player on all 283 attempts at 
       attempts++
       const offset = s.frames[0] > 0 ? 1 : 0
       const shifted: Shot = { ...s, frames: [s.frames[0] - offset, s.frames[1] - offset] }
+      // The offline player's Keep still applies the shot average. Live Keep also overrides that limit.
+      const kept = selectShot(shifted, offset, 'keep')
+      const explicit = selectShot(shifted, offset, { ...keepChecks, shotErrorPercent: 100, independentPercent: 100 })
+      expect(kept?.moved?.held ?? null).toEqual(explicit?.moved?.held ?? null)
       for (const [i, [mode]] of modes.entries()) {
         const reference = comparisons[i]![j]!.moved
         const active = selectShot(shifted, offset, mode)

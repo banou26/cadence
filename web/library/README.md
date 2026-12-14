@@ -175,7 +175,7 @@ Choose `mode` when attaching, or call `cadence.setMode(mode)` while playing.
 | `auto` (default) | Keep a flagged frame original. Keep the whole shot original if more than half the in-between pictures fail. |
 | `strict` | Keep the whole shot original if even one picture is flagged. |
 | `original` | Hide all enhancement while continuing to analyse the stream. |
-| `keep` | Keep the interpolation even on flagged pictures. This can show artifacts. |
+| `keep` | Interpolate verified camera moves despite independent motion, frame errors and shot error. This can move drawings that should stay still or show other artifacts. |
 
 You can also give `mode` or `setMode` an object. Each check accepts `'skip'` (original frame), `'shot'`
 (original shot) or `'keep'` (interpolate despite the warning). Omitted checks use `'skip'`. For example,
@@ -214,6 +214,8 @@ can fit within a small percentage. Other checks continue to apply. Setting `blob
 shot average in force. Setting it to `'shot'` rejects the whole shot if any frame crosses the frame limit.
 
 Independent motion is a separate measurement. Auto requires less than 0.3% after its safety margin.
+The Keep preset allows both independent motion and shot error up to 100%. Choosing `'keep'`
+for each individual check in Custom still respects Custom's separate percentage limits.
 For example, `cadence.setMode({ independentPercent: 3 })` lets Cadence check a whole-picture move
 even where 2.18% of the frame appears to hold still. This can move a drawing that should stay in place.
 It never enables the layered renderer. Raising the limit applies to upcoming analysis and shots with

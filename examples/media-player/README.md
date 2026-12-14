@@ -35,6 +35,8 @@ paused can give Cadence enough time to check a pan.
 
 - **Auto** shows only checked pictures, leaving the source visible for an individual frame that fails.
 - **Strict** also leaves the entire shot original when any of its frames fails.
+- **Keep** allows independent motion and ignores frame and shot error limits. A verified camera
+  move can carry a drawing that should stay still. Incomplete or unverified shots stay original.
 - **Original** shows the source and keeps analysing so you can switch back immediately.
 - **Custom** lets you choose the original frame, the original shot or continued interpolation for each of
   six checks. Keeping interpolation despite a warning can show artifacts. Edge depth defaults to 8 pixels.

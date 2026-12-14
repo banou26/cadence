@@ -1155,8 +1155,10 @@ A separate independent motion limit can request the whole-picture checks on a sh
 would leave original for its measured share on another track. Auto still requires below 0.5% less
 the 0.2 percentage point margin. The custom limit replaces just this comparison. The lead's speed
 and support margins, colour evidence and complete output checks still apply. A new selection must
-qualify again against the measured share. An earlier refusal without full checks requires another
-scan. No mode enables the layered renderer.
+qualify again against the measured share. Live Keep accepts up to 100% independent motion and
+100% average unsupported pixels, in addition to keeping flagged outputs. It still requires
+verified source pictures and complete readings without faults. The separate percentage limits
+in Custom still apply when each check is set to keep. No mode enables the layered renderer.
 
 The worker bounds its compressed window by both duration and bytes. When a verified
 scan picture occupies an exclusive decoder buffer, the scan can keep it by returning a

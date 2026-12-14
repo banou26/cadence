@@ -51,8 +51,9 @@ export type CadenceChecks = Readonly<Partial<Record<CadenceCheck, CadenceAction>
   independentPercent?: number
 }>
 
-/** Auto holds individual damaged pictures. Strict holds the entire affected shot. Keep can show artifacts.
- * Original keeps analysing for comparison while showing only the host video. */
+/** Auto holds individual damaged pictures. Strict holds the entire affected shot. Keep allows independent
+ * motion and flagged pictures on a verified camera move, which can show artifacts. Original keeps analysing
+ * for comparison while showing only the host video. */
 export type CadenceMode = 'auto' | 'strict' | 'original' | 'keep' | CadenceChecks
 
 /** An eligible shot in the current buffer under the selected checks. Times use the video element's clock.

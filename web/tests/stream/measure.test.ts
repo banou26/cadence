@@ -140,15 +140,17 @@ beforeEach(() => {
 })
 
 describe('a fresh analysis of the player’s stream', () => {
-  it('samples the current motion limit during analysis and keeps Auto separate from extra attempts', async () => {
+  it.for([
+    { mode: { independentPercent: 3 }, limit: 0.03 }, { mode: 'keep' as const, limit: 1 },
+  ])('uses the current motion limit $limit during analysis and keeps Auto separate from extra attempts', async ({ mode, limit }) => {
     const { s, reader, decisions } = await setup()
     state.cuts.add(12)
-    state.mode = { independentPercent: 3 }
+    state.mode = mode
     state.extra = true
     state.gate = () => { state.mode = 'auto'; state.extra = false }
     append(s, group(0, 24), true)
     await reader.scan(s.groups[0]!)
-    expect(state.limits).toEqual([0.03, undefined])
+    expect(state.limits).toEqual([limit, undefined])
     expect(decisions[0]?.shot).toBeUndefined()
     expect(decisions[0]?.reason).toContain('2.18%')
     expect(decisions[0]?.checked).toMatchObject({ verdict: 'moved', independentShare: 0.0218 })

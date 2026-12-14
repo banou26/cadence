@@ -8,19 +8,20 @@ import { decideShot } from '../play/setting.ts'
 import { inputsOf } from '../record/index.ts'
 import { instantsOf } from '../record/timeline.ts'
 
-/** Complete frame readings plus the separate motion test. An extra attempt is never eligible
- * without an explicit independent motion limit, even after a switch to Keep. */
+/** Complete frame readings plus the independent motion test that Auto applied before the frame checks. */
 export type Checked = Shot & { independentShare?: number, autoRefusal?: string }
 
 const share = (percent?: number) => percent === undefined ? undefined : percent / 100
 
-/** An explicit motion limit applies both to the scan and to selection in the rolling buffer. */
-export const independentLimit = (mode: CadenceMode) => typeof mode === 'object' ? share(mode.independentPercent) : undefined
+/** Keep permits the full measured share both during the scan and when selecting a buffered attempt. */
+export const independentLimit = (mode: CadenceMode) =>
+  mode === 'keep' ? 1 : typeof mode === 'object' ? share(mode.independentPercent) : undefined
 
 const checks = (mode: Exclude<CadenceMode, 'original' | 'auto'>): Policy | 'whole' => {
   if (mode === 'strict') return 'whole'
   if (mode === 'keep') return {
-    ...DEFAULT, edge: 'keep', blob: 'keep', stuck: 'keep', torn: 'keep', carried: 'keep', dragged: 'keep', heldShare: Infinity,
+    ...DEFAULT, edge: 'keep', blob: 'keep', stuck: 'keep', torn: 'keep', carried: 'keep', dragged: 'keep',
+    heldShare: Infinity, shotErrorShare: 1,
   }
   return {
     edge: mode.edge ?? DEFAULT.edge, blob: mode.blob ?? DEFAULT.blob, stuck: mode.stuck ?? DEFAULT.stuck,

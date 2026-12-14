@@ -623,6 +623,13 @@ it('reports the active limit separately from Auto, including shots without frame
   handle(clock(3, 0, false))
   await vi.waitFor(() => expect(latest()?.decisions[0]).toMatchObject({ converted: false, reason }))
   expect(latest()?.plans).toEqual([])
+  handle({ ...clock(4, 0, false), mode: 'keep' })
+  await vi.waitFor(() => expect(latest()?.revision).toBe(4))
+  expect(latest()?.decisions[0]).toMatchObject({ converted: true, reason: 'moved' })
+  expect(latest()?.plans).toHaveLength(1)
+  expect(latest()?.decisions[1]).toMatchObject({ converted: false, reason: 'partial shot' })
+  handle(clock(5, 0, false))
+  await vi.waitFor(() => expect(latest()?.plans).toEqual([]))
   expect(sent.filter((m) => m.type === 'shot').map((m) => m.converted)).toEqual([false, false])
 })
 

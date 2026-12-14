@@ -18,6 +18,7 @@ type Trial = {
 const modes = {
   auto: 'Show the original picture whenever an individual frame fails a check.',
   strict: 'Keep the whole shot original if any frame fails a check.',
+  keep: 'Interpolate verified camera moves even when details move separately. This can show artifacts.',
   original: 'Watch the original video while analysis continues in the background.',
   custom: 'Choose which camera moves to check and how to handle failed frames.',
 }
@@ -200,7 +201,7 @@ const Playback = ({ source }: { source: RemuxerInput }) => {
           <p>{modes[mode]}</p>
         </div>
         <div role="group" aria-label="Display mode">
-          {(['auto', 'strict', 'original', 'custom'] as const).map((m) => (
+          {(['auto', 'strict', 'keep', 'original', 'custom'] as const).map((m) => (
             <button key={m} type="button" aria-pressed={m === mode} onClick={() => change(m)}>
               {m[0]!.toUpperCase() + m.slice(1)}
             </button>

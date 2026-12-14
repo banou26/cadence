@@ -56,7 +56,7 @@ button:focus-visible, .checks :focus-visible { outline: 2px solid white; outline
 .settings > div:first-child { min-width: 0; }
 .settings h2 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 17px; font-weight: 560; }
 .settings p { font-size: 14px; margin-top: 3px; }
-.settings [role=group] { display: flex; background: #202426; padding: 4px; border-radius: 10px; }
+.settings [role=group] { display: flex; flex-wrap: wrap; background: #202426; padding: 4px; border-radius: 10px; }
 .settings button { padding: 8px 17px; font-size: 14px; border-radius: 7px; color: #c8cdca; }
 .settings button:hover { color: white; background: #33393b; }
 .settings button[aria-pressed=true] { background: #e3e9e5; color: #151c18; font-weight: 570; }

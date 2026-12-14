@@ -47,8 +47,8 @@ For a private trial, install the archive supplied in the kit.
 npm install ./banou-cadence-0.1.0-alpha.8.tgz
 ```
 
-When upgrading, replace both the package and its worker. The React `videoLayer` example
-requires `@banou/media-player` 0.10.76 or later.
+When upgrading, replace both the package and its worker. Use `@banou/media-player`
+0.10.78 or later for the React example with buffered replay.
 
 The package contains a browser ESM entry, TypeScript declarations and a bundled module worker. Serve the
 worker as a real JavaScript file on the page's origin, using HTTPS or localhost. In Vite, import it with
@@ -115,7 +115,8 @@ seeks to keep the same drawing timing. A new initialization segment clears this 
 
 ## Optional React integration
 
-Use the optional `videoLayer` prop in `@banou/media-player` 0.10.76 or later.
+The optional `videoLayer` prop is available from `@banou/media-player` 0.10.76.
+On 0.10.76 and 0.10.77 omit `bufferedEnd` from the return value below.
 Keep this function stable across React renders. The player places the overlay below subtitles and controls
 and destroys it on unmount. Removing the prop releases Cadence while the video keeps playing.
 
@@ -124,13 +125,16 @@ import { MediaPlayer, type MediaPlayerLocalOptions, type VideoLayer } from '@ban
 import { attachCadence } from '@banou/cadence'
 import workerUrl from '@banou/cadence/worker.js?no-inline&url'
 
-const videoLayer: VideoLayer = (surface) => attachCadence({
-  ...surface,
-  workerUrl,
-  onEvent(event) {
-    if (event.type === 'original') console.info(event.reason)
-  },
-})
+const videoLayer: VideoLayer = (surface) => {
+  const cadence = attachCadence({
+    ...surface,
+    workerUrl,
+    onEvent(event) {
+      if (event.type === 'original') console.info(event.reason)
+    },
+  })
+  return { bufferedEnd: true, onOutput: cadence.onOutput, destroy: cadence.destroy }
+}
 
 export function Player(props: MediaPlayerLocalOptions) {
   return <MediaPlayer {...props} videoLayer={videoLayer} />
@@ -145,9 +149,9 @@ are available only if the host can replay them.
 
 ### Returning to a buffered ending
 
-This protocol requires support on both sides. Cadence alpha.7 and media-player
-0.10.77 use the original event stream. After a backward seek, a final range already
-in the media buffer can play without interpolation on those releases.
+Cadence 0.1.0-alpha.8 and media-player 0.10.78 added support for returning to a
+buffered ending. Earlier versions can play the final range without interpolation
+after a backward seek. The player's built-in Cadence layer opts in automatically.
 
 Hosts supporting buffered continuation can opt in with `bufferedEnd: true` on the object
 returned by the video layer, or in the playback engine options. Earlier hosts can keep

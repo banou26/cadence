@@ -109,8 +109,10 @@ last command through `rig/run.sh` inside the memory cap.
 "$cap" -m 12 cadence-installed npm run test:player -- ../examples/media-player "$clip"
 ```
 
+On a Mac with WebGPU, append `webkit` after `"$clip"` to exercise the same flow in WebKit.
 The check opens the built app, supplies only the generated file, seeks beyond the initial buffer and back,
-checks the pictures and mode switches, and plays again without WebGPU. It rejects any request for video or
-analysis data. The checker knows when the synthetic pans start. The player has no access to those times.
+checks the pictures and mode switches, revisits the buffered ending, and plays again without WebGPU.
+It rejects any request for video or analysis data. Only the checker knows when the synthetic pans start.
+Set `CADENCE_BUFFERED_END=0` only when checking an older host without buffered continuation.
 
 [tools/golden.py](tools/golden.py) and [tools/record.py](tools/record.py) generate the reference data outside git. Use `record --readings` with a default run and its per-shot policy files to make a switchable record. The `case` command takes `--fill own` for the thin edge strips and defaults to `neighbour` for older comparisons. [tools/oracle.ts](tools/oracle.ts) adds the stages each shot reached in that run. [NOTES.md](NOTES.md) records the measurements.

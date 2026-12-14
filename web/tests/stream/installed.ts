@@ -5,11 +5,13 @@ import { strict as assert } from 'node:assert'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { resolve } from 'node:path'
-import { chromium } from 'playwright'
+import { chromium, webkit } from 'playwright'
 
-const [root, clip] = process.argv.slice(2)
+const [root, clip, engine = 'chromium'] = process.argv.slice(2)
 if (!root || !clip) throw new Error('Pass the built example directory and the synthetic live.mkv from clip.py.')
 const cdp = process.env.CADENCE_RIG_CDP
+if (engine !== 'chromium' && engine !== 'webkit') throw new Error('Choose chromium or webkit.')
+if (cdp && engine !== 'chromium') throw new Error('The desktop rig provides Chromium only.')
 if (process.platform === 'linux' && !cdp) throw new Error('On Linux run the check through rig/run.sh.')
 
 // A module loaded from the built example, never an import of the source tree.
@@ -140,7 +142,7 @@ const check = async (page: Page, origin: string, fallback: boolean) => {
     await visible.waitFor({ timeout: 1500 })
     assert(await video.evaluate((v: HTMLVideoElement, src) => v.currentSrc === src && v.currentTime < 19.6, source))
     console.log('Replayed a checked pan with custom settings on the same video.')
-    if (process.env.CADENCE_BUFFERED_END === '1') {
+    if (process.env.CADENCE_BUFFERED_END !== '0') {
       const buffered = await video.evaluate((v: HTMLVideoElement) =>
         Array.from({ length: v.buffered.length }, (_, i) => [v.buffered.start(i), v.buffered.end(i)] as const)
           .some(([a, b]) => a <= 41 && b >= 56.557))
@@ -173,7 +175,9 @@ try {
   })])
   const address = String(bytes[0]).match(/http:\/\/127\.0\.0\.1:\d+/)?.[0]
   if (!address) throw new Error('The example did not start.')
-  browser = cdp ? await chromium.connectOverCDP(cdp) : await chromium.launch({ channel: 'chromium', headless: true, args: ['--mute-audio'] })
+  browser = cdp ? await chromium.connectOverCDP(cdp)
+    : engine === 'webkit' ? await webkit.launch({ headless: true })
+    : await chromium.launch({ channel: 'chromium', headless: true, args: ['--mute-audio'] })
   const context = browser.contexts()[0] ?? await browser.newContext()
   for (const fallback of [false, true]) {
     const page = await context.newPage()

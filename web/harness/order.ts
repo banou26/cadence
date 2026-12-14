@@ -10,7 +10,7 @@ import { tracksOn } from '../src/link/tracks.ts'
 import { matrixOf, moves } from '../src/record/track.ts'
 import { frameWords, NO_NOISE, orderOn } from '../src/gate/evidence.ts'
 import { units16 } from '../src/source/host.ts'
-import { apartOf, GRID, leadOf, meanOf, noisePairs, orderOf, shareOf, speedOf, stepBetween, stepOf } from '../src/gate/order.ts'
+import { apartOf, finished, GRID, leadOf, meanOf, noisePairs, orderOf, shareOf, speedOf, stepBetween, stepOf } from '../src/gate/order.ts'
 
 // The order's page of the harness (order1, slice 5): the order of the modes held to the reference's golden shots
 // (web/tools/analysis.py order, served from $CADENCE_GOLDEN/order/): tau and every sampled frame's front count made on
@@ -101,7 +101,7 @@ const orderCase = async (power: Power, name: string, own = false, stamps = true)
     if (!b) throw new Error(`frame ${q} is not among the case's kept frames`)
     return b
   }
-  const o = await orderOn(g, table)
+  const o = await orderOn(g, table, { readGrids: true })
   const result: Record<string, unknown> = { name, power, info: g.info, upload, own }
   try {
     // the host's own lead, speeds and frames apart against the reference's
@@ -153,7 +153,7 @@ const orderCase = async (power: Power, name: string, own = false, stamps = true)
       // both steps are translations (the grid's values are differences of an exact warp), else the largest difference
       const translationOf = (m: number[]) => m[0] === 1 && m[1] === 0 && m[3] === 0 && m[4] === 1 && m[6] === 0 && m[7] === 0 && m[8] === 1
       const sides = own ? [] : got.flatMap((p, k) => (ref[k]?.sides ?? []).map((rs, j) => {
-        const mine = p.sides[j]!, grid = p.grids.subarray(j * GRID, (j + 1) * GRID)
+        const mine = p.sides[j]!, grid = p.grids!.subarray(j * GRID, (j + 1) * GRID)
         let off = 0, largest = 0
         rs.cells.forEach((v, x) => { const d = Math.abs(grid[x]! - v); if (d > 0) off++; largest = Math.max(largest, d) })
         return { n: p.n, m: rs.m, exact: translationOf(rs.back) && translationOf(rs.front), gridOff: off, gridLargest: largest,
@@ -249,8 +249,50 @@ export const noiseRanks = async (power: Power) => {
   }
 }
 
+/** Use constant neighbours so every qualifying pixel of a cell has a known signed difference. */
+export const lighting = async (power: Power) => {
+  const g = await gpu(power), table = units16()
+  const mid = storage(g.device, new Uint16Array(W * H * 4).fill(32768))
+  const dark = storage(g.device, W * H * 8)
+  const pixels = new Uint16Array(W * H * 4), cells = new Float32Array(GRID * 2)
+  for (let k = 0; k < GRID / 3; k++) {
+    const n = [0, 320, 321, 1600][k % 4]!
+    for (let c = 0; c < 3; c++) {
+      const code = 32768 + ((k * 13 + c * 7) % 37 - 18) * 79
+      cells.set([table[32768]! - table[code]!, n], 2 * (c * GRID / 3 + k))
+      const start = Math.floor(k / 48) * 40 * W + (k % 48) * 40
+      for (let p = 0; p < n; p++) pixels[4 * (start + Math.floor(p / 40) * W + p % 40) + c] = code
+    }
+  }
+  const field = storage(g.device, pixels)
+  const expected = new Uint32Array(finished(cells).buffer)
+  const frame = (q: number) => q === 1 ? field : q === 3 ? dark : mid
+  const identity = () => [1, 0, 0, 0, 1, 0, 0, 0, 1]
+  const measure = async (hostGrid: boolean) => {
+    const card = await orderOn(g, table, { hostGrid, readGrids: true })
+    try {
+      const result = await card.fronts(frame, [1, 3], identity, identity, 0.02, false)
+      let errors = 0
+      for (const { n, grids } of result) {
+        if (grids?.length !== 2 * GRID) throw new Error('Missing diagnostic grids')
+        new Uint32Array(grids.buffer, grids.byteOffset, grids.length).forEach((v, i) => {
+          if (v !== (n === 1 ? expected[i % GRID] : 0)) errors++
+        })
+      }
+      return { errors, reads: card.stats.reads, counts: result.map((p) => p.counts) }
+    } finally {
+      card.destroy()
+    }
+  }
+  try {
+    return { host: await measure(true), device: await measure(false), uncaptured: [...g.uncaptured] }
+  } finally {
+    for (const b of [mid, dark, field]) b.destroy()
+  }
+}
+
 declare global { interface Window { order: Record<string, (...a: never[]) => unknown> } }
-window.order = { orderCase, colourStrips, noiseRanks }
+window.order = { orderCase, colourStrips, noiseRanks, lighting }
 const info = document.createElement('pre')
 info.textContent = 'order: window.order.orderCase(power, name)'
 document.body.append(info)

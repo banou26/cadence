@@ -39,27 +39,27 @@ createBuffer #38 16 128
 createBuffer #39 16 128
 createBuffer #40 16 128
 # shot 0
-createShaderModule #41 evidence warpRows c84d170d
+createShaderModule #41 evidence warpRows e41633b8
 getCompilationInfo #41
-createShaderModule #42 evidence warpColumns c84d170d
+createShaderModule #42 evidence warpColumns e41633b8
 getCompilationInfo #42
-createShaderModule #43 evidence noiseDiff c84d170d
+createShaderModule #43 evidence noiseDiff e41633b8
 getCompilationInfo #43
-createShaderModule #44 evidence rowCounts c84d170d
+createShaderModule #44 evidence rowCounts e41633b8
 getCompilationInfo #44
-createShaderModule #45 evidence rowScan c84d170d
+createShaderModule #45 evidence rowScan e41633b8
 getCompilationInfo #45
-createShaderModule #46 evidence scanRows c84d170d
+createShaderModule #46 evidence scanRows e41633b8
 getCompilationInfo #46
-createShaderModule #47 evidence listRows c84d170d
+createShaderModule #47 evidence listRows e41633b8
 getCompilationInfo #47
-createShaderModule #48 evidence lightDiff c84d170d
+createShaderModule #48 evidence lightDiff e41633b8
 getCompilationInfo #48
-createShaderModule #49 evidence cellMedians c84d170d
+createShaderModule #49 evidence cellMedians e41633b8
 getCompilationInfo #49
-createShaderModule #50 evidence pairBits c84d170d
+createShaderModule #50 evidence pairBits e41633b8
 getCompilationInfo #50
-createShaderModule #51 evidence frontCounts c84d170d
+createShaderModule #51 evidence frontCounts e41633b8
 getCompilationInfo #51
 pushErrorScope internal
 pushErrorScope out-of-memory

@@ -1040,6 +1040,14 @@ Read back the selected values, ranks, populations, overlap counts and completion
 markers. A missing result or empty overlap leaves that shot original. Take the
 median of the eight readings and clamp the noise threshold on the host as before.
 
+Finish the lighting grids on the device with the same rule as the display's hold
+proof. Replace cells with at most 320 contributing pixels by the lower median of
+the other cells in the same channel, or zero if there are none. Take the median
+over each three by three neighbourhood with repeated edges. Check the source
+neighbour of each sample, every cell and all three channel counts. The live
+reader needs only those totals and the final evidence counts. The comparison
+harness can also request the grids.
+
 During the output checks, a pixel can be stuck only if it follows a track strictly,
 torn only if it follows a track in isolation, and carried only if the hold mask proves it.
 Where none applies, preserve the earlier flags without resampling. The band still reports

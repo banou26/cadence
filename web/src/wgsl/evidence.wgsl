@@ -6,8 +6,8 @@
 //   weights the host's float32 of its doubles: class 1); any other matrix per pixel from its displacement (class 2);
 // - geometry.interval_residual and geometry.sample: grid_sample's bilinear read (bi, mix4) at positions the host makes
 //   in doubles and rounds once (a separable matrix, per column and row), else per pixel (class 2);
-// - layers.lighting's cell medians exactly (torch.nanmedian: the lower middle of a cell's pixels that count); the host
-//   finishes the grid (layers.lighting's last steps) and the field is F.interpolate's bilinear (class 2: the lighting's
+// - layers.lighting's cell medians exactly (torch.nanmedian: the lower middle of a cell's pixels that count); holdsGrid
+//   finishes the grid and the field is F.interpolate's bilinear (class 2: the lighting's
 //   fit is the one part the spec does not hold to the bit).
 // A per pixel pass covers the rows [y0, y0 + rows) of the frame: a submit's work by its measured time.
 
@@ -328,7 +328,7 @@ fn noiseRanks(@builtin(workgroup_id) g: vec3u) {
 }
 
 // ---- layers._pair's lighting: frame n less the neighbour read nearer (ahead where the front's residual is the
-// smaller, else behind), where both residuals' least is under 4 thr and both places lie inside (w: 1, else 0)
+// smaller, else behind), where both residuals' least is under 4 thr and both places lie inside.
 @compute @workgroup_size(16, 16)
 fn lightDiff(@builtin(global_invocation_id) g: vec3u) {
   let y = g.y + u.y0;
@@ -342,7 +342,9 @@ fn lightDiff(@builtin(global_invocation_id) g: vec3u) {
   let i = y * W + g.x;
   let nearer = select(warped[i].rgb, warped[W * H + i].rgb, rf < rb);
   let ok = min(rb, rf) < u.thr4 && pb.inside && pf.inside;
-  diff[i] = vec4f(nearer - a, select(0.0, 1.0, ok));
+  // The sign records eligibility. The magnitude identifies this neighbour even for rejected pixels.
+  let tag = f32(u.slot);
+  diff[i] = vec4f(nearer - a, select(-tag, max(1.0, tag), ok));
 }
 
 // a cell's channel's median of the pixels that count (torch.nanmedian: the lower middle), and their count: a
@@ -363,6 +365,7 @@ fn cellMedians(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index
     var v = INF;
     if (s < 1600u) {
       let d = diff[(cy * 40u + s / 40u) * W + cx * 40u + s % 40u];
+      if (u.slot != 0u && abs(d.w) != f32(u.slot)) { mine += 1601u; }
       if (d.w > 0.5) {
         v = d[ch];
         mine++;
@@ -391,6 +394,7 @@ fn cellMedians(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index
   }
   if (li == 0u) {
     let n = atomicLoad(&many);
+    if (n > 1600u) { return; }
     let at = u.at + 2u * (ch * CH * CW + cell);
     cells[at] = select(INF, sorted[(max(n, 1u) - 1u) / 2u], n > 0u);
     cells[at + 1u] = f32(n);

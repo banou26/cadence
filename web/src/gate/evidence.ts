@@ -1,7 +1,7 @@
 /** The order of the modes on the card (src/wgsl/evidence.wgsl; analysis1 spec 2.4, 2.5, slice 5; order1): tau
  * (layers.noise: eight pairs' differences, every 7th inside, their exact 30th percentiles) and each
- * sampled frame's `front` count (layers.evidence against its two neighbours). Two read-backs a track of `shares` (the
- * lighting's cells, then the counts) and one for tau. The host decides what the reference decides in doubles
+ * sampled frame's `front` count (layers.evidence against its two neighbours). One read-back a track of `shares`
+ * and one for tau. The host decides what the reference decides in doubles
  * (src/gate/order.ts); the card's passes cover a band of rows whose height follows its kind's measured time (start
  * small: 64 rows), every band its own pass, timed on every card; the bands ride in submits as src/gate/submits.ts plans
  * them (one a submit on a card that may not pack), every submit awaited. */
@@ -18,6 +18,7 @@ import { GAIN, repairMatrix, UNIT } from '../source/host.ts'
 import { axisOf, IDENTITY, isTranslation, mul, normalized, taps } from '../record/track.ts'
 import arithmetic from '../wgsl/arithmetic.wgsl?raw'
 import evidenceWgsl from '../wgsl/evidence.wgsl?raw'
+import holdsWgsl from '../wgsl/holds.wgsl?raw'
 import selectWgsl from '../wgsl/select.wgsl?raw'
 import stillRgb from '../wgsl/still-rgb.wgsl?raw'
 import { CH, CW, finished, frontOf, GRID, kth, noiseOf, OFF, rankOf } from './order.ts'
@@ -28,6 +29,9 @@ const LIST = Math.ceil((W * H) / 7)
 
 /** A missing, empty or incomplete noise measurement cannot support a conversion. */
 export const NO_NOISE = new Error('Incomplete RGB noise measurement.')
+
+/** Decline a shot if a neighbour's lighting grid could not be verified. */
+export const NO_GRID = new Error('Incomplete RGB lighting grid.')
 
 const selected = (data: ArrayBuffer, pairs: number) => {
   if (data.byteLength !== pairs * 16) throw NO_NOISE
@@ -100,7 +104,7 @@ const planOf = (moves: Matrix[]) => {
   return out
 }
 
-type Kind = 'warpRows' | 'warpColumns' | 'noiseDiff' | 'lightDiff' | 'cellMedians' | 'pairBits' | 'frontCounts' | 'scan' | 'noiseSelect' | 'stillCounts'
+type Kind = 'warpRows' | 'warpColumns' | 'noiseDiff' | 'lightDiff' | 'cellMedians' | 'holdsGrid' | 'pairBits' | 'frontCounts' | 'scan' | 'noiseSelect' | 'stillCounts'
 /** A unit of card work: its kind, how many rows (cell rows for the medians) it spans, and how it is encoded for a band. */
 type Unit = { kind: Kind, rows: number, encode: (pass: GPUComputePassEncoder, y0: number, rows: number) => void }
 
@@ -127,13 +131,16 @@ export const tabTable = (repair: Repair) => {
  * shot learns it again from bands of FIRST rows, a submit each). (speed-ev) `packer`: how much this card packs
  * (src/gate/submits.ts `packerFor`), kept by the caller across shots likewise (else each shot's first bands go alone).
  * `hostNoise` retains the full readback and CPU selection for comparisons on the same device.
+ * `hostGrid` finishes lighting on the host for comparison. `readGrids` includes the device grids with the results.
  * `stats`: `submits` every submit (each paced, `paced`, and awaited); `reads` the calls' read-backs (one a call, riding
  * in its last submit where the card packs, else a submit of their own); `timed` the submits measured (all but the
  * reads' own); `bands` the passes; `gpuMs` and `longestGpu` the submits' card time (the GPU's clock from a submit's
  * first pass to its last's end, else the wall from submit to work done), summed and the longest; `long` the submits
  * over twice the aim (the stop rule of the packing's timing run); `longestOf` a kind's longest band; `perRow` its slowest ms a row; `over` the packs that ran over their estimate; `waitMs` the walls from
  * submit to the data mapped; `readBytes` the bytes mapped. */
-export const orderOn = async (g: Gpu, table: Float32Array, opt: { tab?: boolean, pace?: Pace, perRow?: Record<string, number>, packer?: Packer, hostNoise?: boolean } = {}) => {
+export const orderOn = async (g: Gpu, table: Float32Array, opt: {
+  tab?: boolean, pace?: Pace, perRow?: Record<string, number>, packer?: Packer, hostNoise?: boolean, hostGrid?: boolean, readGrids?: boolean
+} = {}) => {
   const { device } = g
   const code = arithmetic + '\n' + evidenceWgsl
   const kinds = ['warpRows', 'warpColumns', 'noiseDiff', 'rowCounts', 'rowScan', 'scanRows', 'listRows', 'lightDiff', 'cellMedians', 'pairBits', 'frontCounts'] as const
@@ -394,11 +401,14 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: { tab?: boolean,
     return { tau: noiseOf(lows.map((l) => l.low)), lows }
   }
 
+  let tag = 1
   /** layers.evidence(frames, back, n, thr, front).front counted at each sampled frame n of `picks`: `back(m, n)` and
    * `front(m, n)` the steps M(m) M(n)^-1 of the lead and of the other track (the identity when it has none); `alone`
    * whether the front moves. */
   const fronts = async (frame: (q: number) => GPUBuffer, picks: number[], back: (n: number, m: number) => Matrix, front: (n: number, m: number) => Matrix, thr: number, alone: boolean) => {
     const t0 = performance.now()
+    if (!picks.length) return []
+    const grid = opt.hostGrid ? undefined : await pipeline(device, 'evidence holdsGrid', code + '\n' + holdsWgsl, { HOLDS: 0, TAG: 0 }, 'holdsGrid')
     const slots = picks.flatMap((n) => [n - 1, n + 1].map((m) => ({ n, m })))
     // the lighting's cells of every sampled frame and neighbour
     let made: GPUBuffer[] = []
@@ -408,32 +418,59 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: { tab?: boolean,
     const units: Unit[] = []
     slots.forEach(({ n, m }, s) => {
       const ob = 32 * 2 * s, of = ob + 32
+      const slot = grid ? ++tag : 0
       units.push(...warpUnits(made, plan, frame(m), ob, moves[2 * s]!, 0), ...warpUnits(made, plan, frame(m), of, moves[2 * s + 1]!, 1))
-      units.push({ kind: 'lightDiff', rows: H, encode: (p, y0, r) => run(p, 'lightDiff', [params(made, { thr, y0, rows: r, back: ob, front: of }), tableBuf, frame(n), frame(m), plan, undefined, warped, diff], W / 16, band(r)) })
-      units.push({ kind: 'cellMedians', rows: CH, encode: (p, y0, r) => run(p, 'cellMedians', [params(made, { y0, at: s * GRID * 2 }), undefined, undefined, undefined, undefined, undefined, undefined, diff, cells], CW * r, 3) })
+      units.push({ kind: 'lightDiff', rows: H, encode: (p, y0, r) => run(p, 'lightDiff', [params(made, { thr, y0, rows: r, back: ob, front: of, slot }), tableBuf, frame(n), frame(m), plan, undefined, warped, diff], W / 16, band(r)) })
+      units.push({ kind: 'cellMedians', rows: CH, encode: (p, y0, r) => run(p, 'cellMedians', [params(made, { y0, at: s * GRID * 2, slot }), undefined, undefined, undefined, undefined, undefined, undefined, diff, cells], CW * r, 3) })
     })
-    const raw = new Float32Array(await execute(units, made, [[cells, slots.length * GRID * 2 * 4]]))
-    const grids = new Float32Array(slots.length * GRID)
-    slots.forEach((_, s) => grids.set(finished(raw, s * GRID * 2), s * GRID))
-    // the evidence's bits of both neighbours, and the counts
-    made = [plan, cells]
-    const gridBuf = storage(device, grids)
-    const counts = storage(device, new Uint32Array(picks.length * 16))
-    made.push(gridBuf, counts)
-    const units2: Unit[] = []
+    let grids: Float32Array | undefined
+    if (!grid) {
+      // The comparison needs the plan and cells through its second submission.
+      const raw = new Float32Array(await execute(units, made, [[cells, cells.size]]).catch((error: unknown) => {
+        plan.destroy()
+        cells.destroy()
+        throw error
+      }))
+      grids = new Float32Array(slots.length * GRID)
+      for (let s = 0; s < slots.length; s++) grids.set(finished(raw, s * GRID * 2), s * GRID)
+      made = []
+      units.length = 0
+    }
+    const start = grid ? 8 + slots.length * 4 : 0
+    const gridBuf = storage(device, grids ?? slots.length * GRID * 4)
+    const countWords = start + picks.length * 16
+    const counts = storage(device, grid ? countWords * 4 : new Uint32Array(countWords))
+    made.push(plan, cells, gridBuf, counts)
+    if (grid) units.push({ kind: 'holdsGrid', rows: slots.length, encode: (p, y0, r) => {
+      const resources = [params(made, { side: y0, at: y0 * GRID * 2, grid: y0 * GRID, marked: 1 })]
+      resources[8] = cells
+      resources[17] = counts
+      resources[18] = gridBuf
+      p.setPipeline(grid)
+      p.setBindGroup(0, bind(device, grid, resources))
+      p.dispatchWorkgroups(3, r)
+    } })
     picks.forEach((n, i) => {
       for (const side of [0, 1]) {
         const s = 2 * i + side, ob = 32 * 2 * s, of = ob + 32
-        units2.push({ kind: 'pairBits', rows: H, encode: (p, y0, r) => run(p, 'pairBits', [params(made, { thr, y0, rows: r, back: ob, front: of, side, grid: s * GRID }), tableBuf, frame(n), frame(slots[s]!.m), plan, undefined, undefined, undefined, undefined, gridBuf, masks], W / 16, band(r)) })
+        units.push({ kind: 'pairBits', rows: H, encode: (p, y0, r) => run(p, 'pairBits', [params(made, { thr, y0, rows: r, back: ob, front: of, side, grid: s * GRID }), tableBuf, frame(n), frame(slots[s]!.m), plan, undefined, undefined, undefined, undefined, gridBuf, masks], W / 16, band(r)) })
       }
-      units2.push({ kind: 'frontCounts', rows: H, encode: (p, y0, r) => run(p, 'frontCounts', [params(made, { y0, rows: r, at: 16 * i }), undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, masks, counts], W / 16, band(r)) })
+      units.push({ kind: 'frontCounts', rows: H, encode: (p, y0, r) => run(p, 'frontCounts', [params(made, { y0, rows: r, at: start + 16 * i }), undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, masks, counts], W / 16, band(r)) })
     })
-    const c = new Uint32Array(await execute(units2, made, [[counts, picks.length * 16 * 4]]))
+    const reads: [GPUBuffer, number][] = [[counts, counts.size]]
+    if (grid && opt.readGrids) reads.push([gridBuf, gridBuf.size])
+    const data = await execute(units, made, reads)
+    const words = new Uint32Array(data, 0, countWords)
+    for (let i = 8; i < start; i += 4) {
+      if (words[i + 3] !== 3 || words[i]! > W * H || words[i] !== words[i + 1] || words[i] !== words[i + 2]) throw NO_GRID
+    }
+    if (grid && opt.readGrids) grids = new Float32Array(data, words.byteLength)
+    const c = words.subarray(start)
     stats.wall += performance.now() - t0
     return picks.map((n, i) => {
       const k = c.subarray(16 * i, 16 * i + 16)
       const side = (j: number) => ({ inside: k[8 + j]!, proven: k[10 + j]!, follows: k[12 + j]!, off: k[14 + j]! })
-      return { n, counts: Array.from(k.subarray(0, 8)), ...frontOf(k, alone), sides: [side(0), side(1)], grids: grids.subarray(2 * i * GRID, 2 * i * GRID + 2 * GRID) }
+      return { n, counts: Array.from(k.subarray(0, 8)), ...frontOf(k, alone), sides: [side(0), side(1)], grids: grids?.subarray(2 * i * GRID, 2 * i * GRID + 2 * GRID) }
     })
   }
 

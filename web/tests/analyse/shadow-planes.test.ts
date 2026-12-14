@@ -9,6 +9,7 @@ import { recorder } from '../render/recorder.ts'
 const mock = vi.hoisted(() => ({
   estimate: vi.fn(), order: vi.fn(), convert: vi.fn(), stats: { submits: 0, paced: 0, longestGpu: 0 },
   noNoise: new Error('Incomplete RGB noise measurement.'),
+  noGrid: new Error('Incomplete RGB lighting grid.'),
 }))
 vi.mock('../../src/link/card.ts', () => ({ cardOn: async () => ({ stats: mock.stats, destroy() {} }) }))
 vi.mock('../../src/link/chains.ts', async (load) => ({
@@ -19,9 +20,9 @@ vi.mock('../../src/link/tracks.ts', () => ({
   tracksOn: async () => ({ stats: { opsMs: {} }, align: { stats: mock.stats }, destroy() {} }),
 }))
 vi.mock('../../src/source/i420.ts', () => ({ i420On: async () => ({ convert: mock.convert, destroy() {} }) }))
-vi.mock('../../src/gate/evidence.ts', () => ({ orderOn: mock.order, NO_NOISE: mock.noNoise }))
+vi.mock('../../src/gate/evidence.ts', () => ({ orderOn: mock.order, NO_NOISE: mock.noNoise, NO_GRID: mock.noGrid }))
 
-const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 'defer' | 'still' | 'incomplete' = 'pass', extra = 0) => {
+const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 'defer' | 'still' | 'noise' | 'grid' = 'pass', extra = 0) => {
   const count = 40, base = 101
   const r = recorder()
   Object.assign(r.device, { limits: { maxBufferSize: 1 << 26 } })
@@ -71,11 +72,12 @@ const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 
     stats: mock.stats, destroy() {},
     noise: async (frame: (n: number) => GPUBuffer, pairs: number[]) => {
       check(frame, pairs, [0, 1])
-      if (end === 'incomplete') throw mock.noNoise
+      if (end === 'noise') throw mock.noNoise
       return { tau: 0.02 }
     },
     fronts: async (frame: (n: number) => GPUBuffer, picks: number[]) => {
       check(frame, picks, [-1, 0, 1])
+      if (end === 'grid') throw mock.noGrid
       return picks.map(() => ({ count: ['refuse', 'defer', 'still'].includes(end) ? 20000 : 0 }))
     },
     outside: async (frame: (n: number) => GPUBuffer, pairs: number[]) => {
@@ -94,7 +96,7 @@ const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 
   }
   try {
     const result = await shadow.judge(base, base + count - 1, -base, scouted, undefined, { f16: kept, f32: kept })
-    if (end !== 'still' && end !== 'incomplete' && !extra) expect(result.stage).toBe(['refuse', 'defer'].includes(end) ? 'layers' : 'moved')
+    if (!['still', 'noise', 'grid'].includes(end) && !extra) expect(result.stage).toBe(['refuse', 'defer'].includes(end) ? 'layers' : 'moved')
     return { groups, uploads: [...uploads.values()], stored, result }
   } finally {
     expect(active()).toEqual([])
@@ -103,11 +105,11 @@ const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 
   }
 }
 
-it('declines only the current shot when noise evidence is incomplete', async () => {
-  const { result, groups } = await run(2, 0, 'incomplete')
-  expect(result).toMatchObject({ stage: 'unreadable', reason: mock.noNoise.message })
+it.for(['noise', 'grid'] as const)('declines only the current shot when %s evidence is incomplete', async (end) => {
+  const { result, groups } = await run(2, 0, end)
+  expect(result).toMatchObject({ stage: 'unreadable', reason: end === 'noise' ? mock.noNoise.message : mock.noGrid.message })
   expect(result.gate).toBeUndefined()
-  expect(groups).toHaveLength(1)
+  expect(groups).toHaveLength(end === 'noise' ? 1 : 2)
 })
 
 it.for([0, 4])('borrows only verified scan slots with a mutable decoder prefix of %i', async (prefix) => {

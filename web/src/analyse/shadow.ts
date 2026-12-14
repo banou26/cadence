@@ -37,7 +37,7 @@ import { frameSource } from '../source/index.ts'
 import { packReadings } from '../record/readings.ts'
 import { attempt, attemptBytes, inputOf, kindOf } from '../gate/attempt.ts'
 import { extraAttempt, orderBanded } from '../gate/bands.ts'
-import { NO_NOISE, orderOn, tabTable } from '../gate/evidence.ts'
+import { NO_GRID, NO_NOISE, orderOn, tabTable } from '../gate/evidence.ts'
 import { MOST_MOVING, movingOf } from '../gate/follows.ts'
 import { apartOf, apartShare, colourMotion, leadOf, orderOf, sharesOf, sharesPlan, speedOf } from '../gate/order.ts'
 import { DEFAULT } from '../gate/policy.ts'
@@ -731,8 +731,8 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
           if (defer) return declined(moved)
           return out('moved', done.reason, { ...details, autoRefusal, lead, kind: kind!, moved })
         } catch (error) {
-          if (error !== NO_NOISE) throw error
-          return out('unreadable', NO_NOISE.message, { tracks: briefs })
+          if (!(error instanceof Error) || (error !== NO_NOISE && error !== NO_GRID)) throw error
+          return out('unreadable', error.message, { tracks: briefs })
         } finally {
           ms.order = performance.now() - t0
           tally(o.stats)

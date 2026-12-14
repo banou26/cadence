@@ -74,8 +74,8 @@ fn holdsLight(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation
   }
 }
 
-// layers.lighting's last steps (order.ts `finished`, which the order runs on the host) on one side's cells, at u.at, into
-// its grid at u.grid; a workgroup a channel. They only select, so the card makes them to the bit: a cell counting no more
+// layers.lighting's last steps (order.ts `finished`) from u.at into u.grid. Each row of workgroups finishes one
+// neighbour, one workgroup per channel. They only select, so the card makes them to the bit: a cell counting no more
 // than a fifth of its 1600 pixels takes the channel's median over the other cells (the lower middle; 0 when none), then
 // each cell the median of its 3 x 3 cells, the edge repeated. A median is taken in the order the host's stable sort
 // gives: by value, equal values (0 and -0 among them) by place; the channel's cells sorted so (bitonic, as cellMedians,
@@ -102,7 +102,7 @@ fn sooner(a: u32, b: u32) -> bool {
 
 @compute @workgroup_size(256)
 fn holdsGrid(@builtin(workgroup_id) w: vec3u, @builtin(local_invocation_index) l: u32) {
-  let ch = w.x;
+  let ch = 3u * w.y + w.x;
   if (l == 0u) {
     atomicStore(&gvalid, 0u);
     atomicStore(&gsum, 0u);
@@ -118,7 +118,11 @@ fn holdsGrid(@builtin(workgroup_id) w: vec3u, @builtin(local_invocation_index) l
       gv[k] = cells[at];
       gs[k] = select(k | LAST, k, ok);
       valid += select(0u, 1u, ok);
-      sum += u32(count);
+      // A fresh cell without samples is (INF, 0). A skipped cell is (0, 0). One invalid cell puts
+      // this channel over the pixel budget, even when every other cell is empty.
+      let validCell = select(abs(gv[k]) < INF, gv[k] == INF, count == 0.0);
+      let bad = u.p0 != 0u && !(validCell && count >= 0.0 && count <= 1600.0 && count == floor(count));
+      sum += select(u32(count), W * H + 1u, bad);
     } else {
       gs[k] = k | LAST;
     }
@@ -173,8 +177,9 @@ fn holdsGrid(@builtin(workgroup_id) w: vec3u, @builtin(local_invocation_index) l
     hgrid[u.grid + ch * GRID_CELLS + k] = mid;
   }
   if (l == 0u) {
-    atomicAdd(&hres[u.p1 + 8u + 4u * u.side + ch], atomicLoad(&gsum));
-    atomicAdd(&hres[u.p1 + 8u + 4u * u.side + 3u], 1u);
+    let at = u.p1 + 8u + 4u * (u.side + w.y);
+    atomicAdd(&hres[at + w.x], atomicLoad(&gsum));
+    atomicAdd(&hres[at + 3u], 1u);
   }
 }
 

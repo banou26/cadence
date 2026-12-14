@@ -3,8 +3,8 @@ import type { Matrix } from '../../src/record/track.ts'
 import { readFileSync } from 'node:fs'
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
-import { NO_NOISE, orderOn } from '../../src/gate/evidence.ts'
-import { rankOf } from '../../src/gate/order.ts'
+import { NO_GRID, NO_NOISE, orderOn } from '../../src/gate/evidence.ts'
+import { GRID, rankOf } from '../../src/gate/order.ts'
 import type { Packer } from '../../src/gate/submits.ts'
 
 import { AIM, packerFor } from '../../src/gate/submits.ts'
@@ -109,6 +109,65 @@ describe('the exact RGB noise selection', () => {
   })
 })
 
+describe('lighting on the device', () => {
+  const runGrid = async (readGrids = false, change?: (words: Uint32Array) => void) => {
+    const r = recorder()
+    const create = r.device.createBuffer
+    r.device.createBuffer = (d) => {
+      const b = create(d)
+      if (d.size === 224 && (d.usage & GPUBufferUsage.STORAGE)) {
+        // WebKit reports a size of zero after the readback releases its inputs.
+        const destroy = b.destroy
+        b.destroy = () => { destroy(); Object.assign(b, { size: 0 }) }
+        const words = new Uint32Array((b as unknown as GPUBuffer).getMappedRange())
+        for (let s = 0; s < 4; s++) words.set([s, s, s, 3], 8 + s * 4)
+        change?.(words)
+      }
+      return b
+    }
+    const frame = r.g.device.createBuffer({ size: 16, usage: GPUBufferUsage.STORAGE })
+    const card = await orderOn(r.g, table, { readGrids })
+    try {
+      const result = await card.fronts(() => frame, [1, 3], () => t(1, 0), () => t(0, 0), 0.02, false)
+      return { result, stats: card.stats, calls: r.calls }
+    } finally {
+      card.destroy()
+      frame.destroy()
+      expect(r.made.filter((b) => !b.destroyed)).toEqual([])
+    }
+  }
+
+  it.for([false, true])('one readback and no grid upload, diagnostic grids %s', async (diagnostics) => {
+    const { result, stats, calls } = await runGrid(diagnostics)
+    expect(stats.reads).toBe(1)
+    expect(stats.readBytes).toBe(224 + (diagnostics ? 4 * GRID * 4 : 0))
+    expect(result.map((r) => r.grids?.length ?? 0)).toEqual(diagnostics ? [2 * GRID, 2 * GRID] : [0, 0])
+    expect(calls.filter((s) => s.trim() === 'dispatchWorkgroups 3 4')).toHaveLength(1)
+    expect(calls.some((s) => s.startsWith('writeBuffer ') && s.includes(` 0 ${4 * GRID * 4} `))).toBe(false)
+  })
+
+  it.for([[3, 2], [3, 0], [2, 1], [1, 0]])('refuses an incomplete grid report %j', async ([k, n]) => {
+    await expect(runGrid(false, (w) => { w[20 + k!] = n! })).rejects.toBe(NO_GRID)
+  })
+  it('refuses equal invalid channel counts', async () => {
+    await expect(runGrid(false, (w) => { w.fill(1920 * 1080 + 1, 20, 23) })).rejects.toBe(NO_GRID)
+  })
+
+  it.for([true, false])('releases the plan and cells if the first submission is interrupted, host grid %s', async (hostGrid) => {
+    const r = recorder()
+    const stop = new Error('seek')
+    const card = await orderOn(r.g, table, { hostGrid, pace: () => { throw stop } })
+    const frame = r.g.device.createBuffer({ size: 16, usage: GPUBufferUsage.STORAGE })
+    try {
+      await expect(card.fronts(() => frame, [1], () => t(1, 0), () => t(0, 0), 0.02, false)).rejects.toBe(stop)
+    } finally {
+      frame.destroy()
+      card.destroy()
+    }
+    expect(r.made.filter((b) => !b.destroyed)).toEqual([])
+  })
+})
+
 /** Shots as the shadow runs them on one card (its `perRow` kept across them, and `packer`, a new one by default; false:
  * each shot its own, as the harness's golden cases run): tau's
  * eight pairs (one step a zoom), then the fronts of `tracks` other tracks of three sampled frames each (the second a
@@ -133,7 +192,7 @@ const run = async (card: { scale: number, timestamps: boolean, gap?: number, ste
   const stats: Awaited<ReturnType<typeof orderOn>>['stats'][] = []
   for (const [k, others] of shots.entries()) {
     r.calls.push(`# shot ${k}`)
-    const o = await orderOn(r.g, table, { tab: true, pace, perRow, hostNoise: true, ...(packer && { packer }) })
+    const o = await orderOn(r.g, table, { tab: true, pace, perRow, hostNoise: true, hostGrid: true, ...(packer && { packer }) })
     const pairs = [1, 4, 7, 10, 13, 16, 19, 22]
     await o.noise(frame, pairs, pairs.map((n) => (n === 13 ? zoom(1.01) : t(0.25 + n / 100, -0.5))))
     for (let i = 0; i < others; i++) {

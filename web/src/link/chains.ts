@@ -55,7 +55,7 @@ export type Ops<R> = {
   ahead?: { room: () => number, ask: (now: Question<R>, predict: () => Question<R>[]) => Promise<Answer[]> }
   /** _owned's counts in order, with the card choosing its batch size. */
   owned: (asks: { q: number, own: Matrix, others: Matrix[], hold: boolean }[]) => Promise<[number, number][]>
-  /** a follow ended: the regions of a chain kept are read back (one read-back), all it made on the card may go */
+  /** Keep only these regions after a follow. The implementation owns their storage until transfer or disposal. */
   settle: (kept: R[]) => Promise<void>
 }
 

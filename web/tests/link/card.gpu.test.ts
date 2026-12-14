@@ -21,7 +21,7 @@ beforeAll(async () => {
 })
 afterAll(async () => { await page?.close(); await browser?.close() })
 
-type Entries = Record<'linkExact' | 'linkTie' | 'linkBatch' | 'linkOwnedBatch', (...a: unknown[]) => unknown>
+type Entries = Record<'linkExact' | 'linkTie' | 'linkBatch' | 'linkResident' | 'linkOwnedBatch', (...a: unknown[]) => unknown>
 const call = async <T>(name: keyof Entries, ...args: unknown[]) =>
   (await page.evaluate(([n, a]) => ((window as unknown as { link: Entries }).link[n as keyof Entries])(...(a as unknown[])), [name, args] as const)) as T
 
@@ -54,6 +54,12 @@ describe('the card\'s arithmetic', () => {
 })
 
 describe.for(['default', 'low-power'] as const)('_vote on %s', (power) => {
+  it('matches uploaded weights for all thirteen candidates, transferring only two overflow grids via the host', { timeout: 60_000 }, async () => {
+    const r = await call<{ compared: number, off: number, sumsOff: number, reads: number, readBytes: number, timed: number, uncaptured: string[] }>('linkResident', power)
+    expect(r).toMatchObject({ compared: 27 * 32400, off: 0, sumsOff: 0, reads: 1, uncaptured: [] })
+    expect(r.readBytes).toBe(2 * 32400 * 4 + 16 * r.timed)
+  })
+
   it('each vote and total alone and inside a batch, down to the seven sums and counts', { timeout: 60_000 }, async () => {
     const r = await call<{ alone: { sum: number }[], forward: unknown[], backward: unknown[], reused: boolean, submits: number, stats: { longestGpu: number }, uncaptured: string[] }>('linkBatch', power)
     writeResult(`link-batch-${power}.json`, r)

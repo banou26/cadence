@@ -19,7 +19,7 @@ struct Params {
 }
 
 @group(0) @binding(0) var<uniform> pr: Params;
-@group(0) @binding(1) var<storage, read> fa: array<u32>;
+@group(0) @binding(1) var<storage, read> fa: array<u32>;                    // first frame or the pair's decisive counts
 @group(0) @binding(2) var<storage, read> fb: array<u32>;
 @group(0) @binding(3) var<storage, read> mats: array<f32>;                   // 18 a matrix: 9 hi then 9 lo, row major
 @group(0) @binding(4) var<storage, read> region: array<f32>;                 // CH x CW cells
@@ -332,6 +332,23 @@ fn carry(@builtin(global_invocation_id) g: vec3u) {
 fn keep(@builtin(global_invocation_id) g: vec3u) {
   if (g.x >= CELLS) { return; }
   out[g.x] = max(prod(region[g.x], pr.keep, pr.zero), other[g.x]);
+}
+
+// A 129600-byte grid need not begin at an aligned storage binding offset. Index the whole pair.
+fn cellWeight(i: u32) -> f32 {
+  return f32(fa[pr.slot * CELLS + i]) * 0.0625;
+}
+
+@compute @workgroup_size(256)
+fn fromCounts(@builtin(global_invocation_id) g: vec3u) {
+  if (g.x >= CELLS) { return; }
+  out[g.x] = cellWeight(g.x);
+}
+
+@compute @workgroup_size(256)
+fn keepCounts(@builtin(global_invocation_id) g: vec3u) {
+  if (g.x >= CELLS) { return; }
+  out[g.x] = max(prod(region[g.x], pr.keep, pr.zero), cellWeight(g.x));
 }
 
 // (tests) the place of every point under matrix 0: ix, iy and inside (1 or 0); hold 1: the 135 x 240 cells

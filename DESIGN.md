@@ -986,9 +986,9 @@ including work handed to alignment. Keep the high and low parts in their origina
 Only immutable parameters can be reused within that shot. Keep at most 192 such blocks and
 release any overflow with its submission. Read the timestamps directly from the mapped
 buffer and copy the result words once, without the timestamps.
-Discarding a chain also discards its pending matrix uploads. Surviving regions use disjoint
-views of a single readback. Release the chain storage after uploading those views to the
-track estimator and before allocating its alignment buffers.
+Discarding a chain also discards its pending matrix uploads. Surviving regions beyond
+the device budget use disjoint views of one readback per follow. Release unused chain
+storage before allocating the track estimator's alignment buffers.
 
 Track alignment measures a quarter of a job at a time until the device can group them.
 Within one submission and iteration, independent quarters can share a dispatch. Each job
@@ -1008,8 +1008,15 @@ comparisons need the raster-order sum of the 16 squared differences of means.
 
 The final pass of candidate selection reserves a grid of cell counts only for candidates
 still under consideration. Pruning can reduce that set. When only the identity remains,
-release the grid. The host copies the surviving counts directly from each mapped piece
-into independent weights, one sixteenth per point, before releasing the mapping.
+release the grid. The tracker can borrow the surviving grids through the last follow.
+Each point contributes exactly one sixteenth to its cell. The seed sum is the same
+fraction of the candidate's support, since both counts come from the same point mask.
+Apply the scaling on the device when starting or extending a region.
+
+The borrowed grids and regions preserved between follows share 64 MiB. Charge the
+entire allocation, even if pruning discarded a suffix. Read overflow in bounded pieces,
+copying each candidate into independent weights before releasing the mapping. Every
+surviving region moves once to the track estimator, even when several steps refer to it.
 
 The scanner reads the original colour planes, checks cuts and accumulates a single shot of half precision
 luma. It releases that luma before linking in float32 and releases the linking buffers before judging the

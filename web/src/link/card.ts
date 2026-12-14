@@ -16,6 +16,7 @@ import voteWgsl from '../wgsl/vote.wgsl?raw'
 import { finer, inverse } from './chains.ts'
 
 const CELLS = 32400
+const REGION_BYTES = CELLS * 4
 const GROUPS = 8100
 const SLOTS = 32
 const MATS = 1024
@@ -57,8 +58,10 @@ export type Card = Ops<number> & {
   fullLuma: boolean
   /** the region's cells read back */
   region: (r: number) => Promise<Float32Array>
-  /** a region given by the host */
-  put: (cells: Float32Array) => number
+  /** Upload a host region or take ownership of one region buffer on this device. */
+  put: (cells: Float32Array | GPUBuffer) => number
+  /** Move one settled region to another card on the same device. Each source ID can move only once. */
+  transferTo: (r: number, card: Card) => number
   /** (link2) a region's buffer, and a new region whose buffer the caller fills (both kept until the next settle) */
   bufferOf: (r: number) => GPUBuffer
   fresh: () => number
@@ -89,15 +92,20 @@ export type Card = Ops<number> & {
   destroy: () => void
 }
 
-/** The ops over `lum` (two halves a word or, with `fullLuma`, the tab's float32 luma) of a shot whose pairs' decisive cells are
- * `decisive(q, k)` (f32, 135 x 240) with their sums. `tau` the shot's threshold. (wire3) `pace` waited on before each
- * submit (the player's word). */
-export const cardOn = async (g: Gpu, lum: GPUBuffer[], tau: number, decisive: (q: number, k: number) => Float32Array, batch = SLOTS, pace?: Pace, fullLuma = false) => {
+/** Measurements over packed half or full float luma. Each decisive input is either one candidate's weights
+ * or the pair's borrowed u32 grids and that candidate's point count. Keep borrowed grids alive through the
+ * final settle. Keep at most `retainBytes` of settled regions on the device and read back any overflow. */
+export const cardOn = async (
+  g: Gpu, lum: GPUBuffer[], tau: number, decisive: (q: number, k: number) => Float32Array | { buffer: GPUBuffer, support: number },
+  batch = SLOTS, pace?: Pace, fullLuma = false, retainBytes = 0,
+) => {
   if (batch < 1 || batch > SLOTS) throw new Error(`_owned's batch ${batch}: 1 to ${SLOTS}`)
+  if (!Number.isFinite(retainBytes) || retainBytes < 0) throw new RangeError('Invalid region budget.')
+  const capacity = Math.floor(retainBytes / REGION_BYTES)
   const { device } = g
   const code = arithmetic + '\n' + voteWgsl
   const constants: Record<string, number> = fullLuma ? { FULL_LUMA: 1 } : {}
-  const pipes = Object.fromEntries(await Promise.all(['vote', 'reduce', 'total', 'owned', 'carry', 'keep', 'places', 'zero', 'arith'].map(async (e) => [e, await pipeline(device, e, code, constants, e)] as const))) as Record<string, GPUComputePipeline>
+  const pipes = Object.fromEntries(await Promise.all(['vote', 'reduce', 'total', 'owned', 'carry', 'keep', 'fromCounts', 'keepCounts', 'places', 'zero', 'arith'].map(async (e) => [e, await pipeline(device, e, code, constants, e)] as const))) as Record<string, GPUComputePipeline>
   const mats = storage(device, MATS * 72)
   const parts = storage(device, SLOTS * GROUPS * 7 * 4)
   const counts = storage(device, SLOTS * 8 * 4)
@@ -105,9 +113,9 @@ export const cardOn = async (g: Gpu, lum: GPUBuffer[], tau: number, decisive: (q
   const regions = new Map<number, GPUBuffer>()
   let next = 0
   const pool: GPUBuffer[] = []
-  const fresh = () => {
+  const fresh = (buffer?: GPUBuffer) => {
     const id = next++
-    regions.set(id, pool.pop() ?? storage(device, CELLS * 4))
+    regions.set(id, buffer ?? pool.pop() ?? storage(device, REGION_BYTES))
     return id
   }
   const bufOf = (r: number) => regions.get(r)!
@@ -213,39 +221,60 @@ export const cardOn = async (g: Gpu, lum: GPUBuffer[], tau: number, decisive: (q
     return data
   }
   const decisiveIds = new Map<string, number>()
+  const expanded = new Map<string, number>()
+  const pinned = new Set<number>()
   const host = new Map<number, Float32Array>()
   const decisiveSums = new Map<string, number>()
   const last: Card['last'] = { parts: [], groups: [] }
 
-  const put = (cells: Float32Array) => {
+  const put = (cells: Float32Array | GPUBuffer) => {
+    if (cells instanceof GPUBuffer) {
+      if (cells.size !== REGION_BYTES) throw new RangeError('Expected one region buffer.')
+      return fresh(cells)
+    }
     const id = fresh()
     device.queue.writeBuffer(bufOf(id), 0, cells.buffer, cells.byteOffset, cells.byteLength)
     return id
   }
 
   let temporary = false
+  const candidate = (q: number, k: number) => {
+    const key = `${q} ${k}`
+    const cached = decisiveIds.get(key)
+    if (cached !== undefined) return cached
+    const source = decisive(q, k)
+    if ('support' in source) return source
+    const id = put(source)
+    if (!temporary) decisiveIds.set(key, id)
+    return id
+  }
   const votes = quickReadings()
   const discard = () => {
     cursor = 0
+    expanded.clear()
     ops.take().done()
   }
   const ops: Card = {
     fullLuma,
     decisive: (q, k) => {
       const key = `${q} ${k}`
-      if (!decisiveIds.has(key)) {
-        const id = put(decisive(q, k))
-        if (temporary) return id
-        decisiveIds.set(key, id)
-      }
-      return decisiveIds.get(key)!
+      const cached = expanded.get(key)
+      if (cached !== undefined) return cached
+      const source = candidate(q, k)
+      if (typeof source === 'number') return source
+      const id = fresh()
+      run('fromCounts', [params({ slot: k }), source.buffer, undefined, undefined, undefined, undefined, undefined, undefined, bufOf(id)], Math.ceil(CELLS / 256))
+      if (!temporary) expanded.set(key, id)
+      return id
     },
     decisiveSum: (q, k) => {
       const key = `${q} ${k}`
       if (!decisiveSums.has(key)) {
-        // torch's f32 sum of multiples of 1/16 under 2^15 is exact: any order gives it
+        const source = decisive(q, k)
+        // Both counts come from the same one-hot bits. Every multiple of 1/16 through 32400 is exact.
+        if ('support' in source) return source.support / 16
         let s = 0
-        for (const v of decisive(q, k)) s += v
+        for (const v of source) s += v
         decisiveSums.set(key, s)
       }
       return decisiveSums.get(key)!
@@ -258,7 +287,9 @@ export const cardOn = async (g: Gpu, lum: GPUBuffer[], tau: number, decisive: (q
     },
     keep: (region, q, k) => {
       const out = fresh()
-      run('keep', [params({}), undefined, undefined, undefined, bufOf(region), undefined, undefined, undefined, bufOf(out), bufOf(ops.decisive(q, k))], Math.ceil(CELLS / 256))
+      const source = candidate(q, k)
+      if (typeof source === 'number') run('keep', [params({}), undefined, undefined, undefined, bufOf(region), undefined, undefined, undefined, bufOf(out), bufOf(source)], Math.ceil(CELLS / 256))
+      else run('keepCounts', [params({ slot: k }), source.buffer, undefined, undefined, bufOf(region), undefined, undefined, undefined, bufOf(out)], Math.ceil(CELLS / 256))
       return out
     },
     ask: async (q, region, asks) => (await ops.askMany([{ q, region, asks }]))[0]!,
@@ -358,24 +389,37 @@ export const cardOn = async (g: Gpu, lum: GPUBuffer[], tau: number, decisive: (q
       return out
     },
     settle: async (kept) => {
-      // the regions kept read back at once (one read-back a chain kept); every other buffer of the follow goes
-      const ids = [...new Set(kept)].filter((id) => regions.has(id) && !host.has(id))
-      if (ids.length) {
-        const data = await flush(ids.map((id): [GPUBuffer, number, number] => [bufOf(id), 0, CELLS * 4]))
-        ids.forEach((id, i) => host.set(id, new Float32Array(data, i * CELLS * 4, CELLS)))
-      } else if (pass) {
-        // No region survives. Discard the trailing carries before their destinations return to the pool.
-        discard()
+      const ids = [...new Set(kept)].filter((id) => regions.has(id) && !host.has(id) && !pinned.has(id))
+      const room = capacity - pinned.size
+      const overflow = ids.slice(room)
+      if (overflow.length) {
+        const data = await flush(overflow.map((id): [GPUBuffer, number, number] => [bufOf(id), 0, REGION_BYTES]))
+        overflow.forEach((id, i) => host.set(id, new Float32Array(data, i * REGION_BYTES, CELLS)))
+      } else if (pass && ids.length) await flush([])
+      else if (pass) discard()
+      for (const id of ids.slice(0, room)) pinned.add(id)
+      expanded.clear()
+      const decisives = new Set<number>()
+      for (const [key, id] of decisiveIds) {
+        if (pinned.has(id) || host.has(id)) decisiveIds.delete(key)
+        else decisives.add(id)
       }
-      const decisives = new Set(decisiveIds.values())
       for (const [id, b] of regions) {
-        if (!decisives.has(id)) {
+        if (!pinned.has(id) && !decisives.has(id)) {
           pool.push(b)
           regions.delete(id)
         }
       }
     },
-    region: async (r) => host.get(r) ?? new Float32Array(await flush([[bufOf(r), 0, CELLS * 4]])),
+    region: async (r) => host.get(r) ?? new Float32Array(await flush([[bufOf(r), 0, REGION_BYTES]])),
+    transferTo: (r, card) => {
+      const source = pinned.has(r) ? bufOf(r) : host.get(r)
+      if (!source) throw new Error('Expected a settled region.')
+      const id = card.put(source)
+      if (pinned.delete(r)) regions.delete(r)
+      else host.delete(r)
+      return id
+    },
     put,
     bufferOf: bufOf,
     fresh,
@@ -415,6 +459,7 @@ export const cardOn = async (g: Gpu, lum: GPUBuffer[], tau: number, decisive: (q
     stats,
     destroy: () => {
       for (const b of [mats, parts, counts, sums, ...regions.values(), ...pool, ...uniforms.values(), ...made, ...(stamps ? [stamps] : [])]) b.destroy()
+      pinned.clear()
       host.clear()
       query?.destroy()
     },

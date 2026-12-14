@@ -9,7 +9,8 @@ import type { GateCard, Job, Read } from '../../src/gate/card.ts'
 import type { Track } from '../../src/record/track.ts'
 import type { Kind } from '../../src/source/index.ts'
 
-import { ANOTHER_KIND, cellWeights, F32_FRAME, gateShot, linkable, LONGEST, mayJoin, piecesOf, release, secondaryOf, stageOf } from '../../src/analyse/shadow.ts'
+import { ANOTHER_KIND, cellWeights, F32_FRAME, gateShot, linkable, LONGEST, mayJoin, piecesOf, release, scoutCells, secondaryOf, stageOf } from '../../src/analyse/shadow.ts'
+import { storage } from '../../src/device.ts'
 import { attemptBytes, RANGE } from '../../src/gate/attempt.ts'
 import { callsOf } from '../../src/gate/drag.ts'
 import { H, W } from '../../src/host.ts'
@@ -151,6 +152,50 @@ it('copies the right cell counts before releasing the mapped pair data', () => {
 // (wire3, the review of 5c6c457, 6) the scout's cells read back in pieces under a cap (the device's maxBufferSize, 256
 // MiB, was passed by one read-back from about 2,072 candidates on)
 describe('the cells read back in pieces', () => {
+  const bytes = 32400 * 4
+  const pairs = [2, 1, 3, 2].map((n) => ({ candidates: Array.from({ length: n }, (_, k) => ({ support: k * 8100 })) }))
+
+  it('keeps complete pairs until linking and shares the remaining space with settled regions', async () => {
+    const { g: { device }, made, calls } = recorder()
+    Object.assign(device, { limits: { maxBufferSize: 3 * bytes } })
+    const cells = [storage(device, 3 * bytes), undefined, storage(device, 3 * bytes), storage(device, 2 * bytes)]
+    const got = await scoutCells(device, pairs, cells, async () => { throw new Error('unexpected read') }, 10 * bytes)
+    expect(got.room).toBe(2 * bytes)
+    expect(got.get(0, 1)).toEqual({ buffer: cells[0], support: 8100 })
+    expect(got.get(2, 2)).toEqual({ buffer: cells[2], support: 16200 })
+    expect(made.every((b) => !b.destroyed)).toBe(true)
+    expect(calls.some((s) => s.includes('mapAsync'))).toBe(false)
+    got.destroy()
+    got.destroy()
+    for (const b of made) expect(calls.filter((s) => s === `destroy #${b.id}`)).toHaveLength(1)
+  })
+
+  it('counts the whole allocation before pruning and reads only overflow pairs', async () => {
+    const { g: { device }, made } = recorder()
+    Object.assign(device, { limits: { maxBufferSize: 3 * bytes } })
+    const third = storage(device, 3 * bytes)
+    new Uint32Array(third.getMappedRange()).fill(4, 2 * 32400)
+    const cells = [storage(device, 3 * bytes), undefined, third, storage(device, 2 * bytes)]
+    let held = 0
+    const got = await scoutCells(device, pairs, cells, async () => { held++ }, 5 * bytes)
+    expect(held).toBe(1)
+    expect(got.room).toBe(0)
+    expect((got.get(2, 2) as Float32Array).every((w) => w === 0.25)).toBe(true)
+    expect(got.get(3, 1)).toEqual({ buffer: cells[3], support: 8100 })
+    expect(made.map((b) => b.destroyed)).toEqual([true, false, false, true])
+    got.destroy()
+    expect(made.every((b) => b.destroyed)).toBe(true)
+  })
+
+  it('releases retained and unread pairs on interruption', async () => {
+    const { g: { device }, made } = recorder()
+    Object.assign(device, { limits: { maxBufferSize: 3 * bytes } })
+    const cells = [storage(device, 2 * bytes), undefined, storage(device, 3 * bytes), storage(device, 2 * bytes)]
+    let held = 0
+    await expect(scoutCells(device, pairs, cells, async () => { if (++held === 2) throw new Error('seek') }, 2 * bytes)).rejects.toThrow('seek')
+    expect(made.every((b) => b.destroyed)).toBe(true)
+  })
+
   it('each piece at most the cap, the pairs in order, those without cells left out', () => {
     const sizes = [5, 0, 4, 3, 0, 6, 1]
     const pieces = piecesOf(sizes, 8)

@@ -48,9 +48,8 @@ import luma32Wgsl from '../wgsl/luma32.wgsl?raw'
 
 const CELLS = 32400
 const CHUNK = 24
-/** (wire3) Bytes of the scout's decisive cells read back at once at most: 64 MiB, 518 candidates (a pair holds 13 at
- * most, 1.7 MB) */
-const CELLS_PIECE = 64 * 1024 * 1024
+/** The raw grids and settled regions share this allowance. Read overflow in pieces no larger than this. */
+const CELL_BYTES = 64 * 1024 * 1024
 
 /** (wire3, the review of 5c6c457, 6) The pairs whose cells are read (`sizes[q]` bytes, 0: none), in order, cut in
  * pieces of at most `cap` bytes (a pair larger than `cap` alone). */
@@ -72,6 +71,72 @@ export const cellWeights = (counts: Uint32Array, start: number) => {
   const weights = new Float32Array(CELLS)
   for (let i = 0; i < CELLS; i++) weights[i] = counts[start + i]! / 16
   return weights
+}
+
+/** Take ownership of the scout's counts. Keep whole pairs on the device up to the budget,
+ * copying only overflow candidates into independent host arrays. Release after the final follow. */
+export const scoutCells = async (
+  device: GPUDevice, pairs: { candidates: { support: number }[] }[], cells: (GPUBuffer | undefined)[],
+  held: () => Promise<void>, budget = CELL_BYTES,
+) => {
+  const buffers = cells.slice()
+  const drop = (q: number) => {
+    buffers[q]?.destroy()
+    buffers[q] = undefined
+  }
+  const host = new Map<number, Float32Array[]>()
+  const destroy = () => {
+    while (buffers.length) buffers.pop()?.destroy()
+    host.clear()
+  }
+  let room = budget
+  try {
+    const sizes = pairs.map(({ candidates }, q) => {
+      const buffer = buffers[q]
+      if (!buffer || candidates.length < 2) return 0
+      // Pruning can leave the final candidates in a larger allocation.
+      const used = candidates.length * CELLS * 4
+      if (buffer.size < used) throw new Error('Incomplete candidate grids.')
+      if (buffer.size > room) return used
+      room -= buffer.size
+      return 0
+    })
+    for (const piece of piecesOf(sizes, Math.min(CELL_BYTES, device.limits.maxBufferSize))) {
+      await held()
+      const size = piece.reduce((x, q) => x + sizes[q]!, 0)
+      const staging = device.createBuffer({ size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
+      try {
+        const e = device.createCommandEncoder()
+        let at = 0
+        for (const q of piece) {
+          e.copyBufferToBuffer(buffers[q]!, 0, staging, at, sizes[q]!)
+          at += sizes[q]!
+        }
+        device.queue.submit([e.finish()])
+        await gpuWait(device, staging.mapAsync(GPUMapMode.READ))
+        const words = new Uint32Array(staging.getMappedRange())
+        at = 0
+        for (const q of piece) {
+          host.set(q, pairs[q]!.candidates.map((_, k) => cellWeights(words, at / 4 + k * CELLS)))
+          at += sizes[q]!
+          drop(q)
+        }
+      } finally {
+        staging.destroy()
+      }
+    }
+    const get = (q: number, k: number) => {
+      const buffer = buffers[q]
+      if (buffer) return { buffer, support: pairs[q]!.candidates[k]!.support }
+      const weights = host.get(q)?.[k]
+      if (!weights) throw new Error('Missing candidate grid.')
+      return weights
+    }
+    return { get, room, destroy }
+  } catch (error) {
+    destroy()
+    throw error
+  }
 }
 
 /** At 1080p, 240 frames at both precisions and 360 frames at float32 alone each take 2,985,984,000 bytes. */
@@ -454,36 +519,8 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
       return out('long', `${count} frames, over ${single ? SCOUT_LONGEST : LONGEST}: too much luma to keep on the card`)
     }
     const pairs = s.pairs!, tau = s.noise!.tau, stride = s.stride!
-    // the decisive cells of every pair of two or more candidates, read back in pieces of at most CELLS_PIECE bytes
-    // (wire3: one read-back of them all could pass the device's maxBufferSize, 256 MiB, from about 2,072 candidates on);
-    // the scout's cells let go whatever happens
     let t0 = performance.now()
-    const sizes = pairs.map((p, q) => (s.cells?.[q] && p.candidates.length >= 2 ? p.candidates.length * CELLS * 4 : 0))
-    const cells: Float32Array[][] = pairs.map(() => [])
-    try {
-      for (const piece of piecesOf(sizes, Math.min(CELLS_PIECE, device.limits.maxBufferSize))) {
-        await held()
-        const total = piece.reduce((x, q) => x + sizes[q]!, 0)
-        const staging = device.createBuffer({ size: total, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
-        try {
-          const e = device.createCommandEncoder()
-          let at = 0
-          for (const q of piece) { e.copyBufferToBuffer(s.cells![q]!, 0, staging, at, sizes[q]!); at += sizes[q]! }
-          device.queue.submit([e.finish()])
-          await gpuWait(device, staging.mapAsync(GPUMapMode.READ))
-          const words = new Uint32Array(staging.getMappedRange())
-          at = 0
-          for (const q of piece) {
-            cells[q] = pairs[q]!.candidates.map((_, k) => cellWeights(words, at / 4 + k * CELLS))
-            at += sizes[q]!
-          }
-        } finally {
-          staging.destroy()
-        }
-      }
-    } finally {
-      for (const c of s.cells ?? []) c?.destroy()
-    }
+    const cells = await scoutCells(device, pairs, s.cells ?? [], held)
     ms.cells = performance.now() - t0
 
     t0 = performance.now()
@@ -514,12 +551,13 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
       const zero = new Float32Array(CELLS)
       const luma = single ? f32s : f16
       const linked = Array.from({ length: pairs.length + 1 }, (_, q) => luma[q * stride]!)
-      const chainCard = await cardOn(g, linked, tau, (q, k) => cells[q]?.[k] ?? zero, undefined, pace, single)
+      const chainCard = await cardOn(g, linked, tau, cells.get, undefined, pace, single, cells.room)
       let released = false
       let tracks: Track[]
       let secondary: Track[] = []
       try {
         const ch = await chains(chainCard, linkPairs, stride === 1 && !s.noise!.stepped, REF.CHAIN, local ? bands.support : 0)
+        cells.destroy()
         const rigid = await rigidOf(chainCard, linkPairs, ch.merged)
         ms.chains = performance.now() - t0
         longestGpu = Math.max(longestGpu, chainCard.stats.longestGpu)
@@ -527,14 +565,17 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
         t0 = performance.now()
         const card = await cardOn(g, luma, tau, () => zero, undefined, pace, single)
         try {
+          const transferred = new Map<number, number>()
           const merged: Chain<number>[] = []
           for (const c of ch.merged) {
             const regions = new Map<number, number>()
-            for (const [q, r] of c.regions) regions.set(q, card.put(await chainCard.region(r)))
+            for (const [q, r] of c.regions) {
+              if (!transferred.has(r)) transferred.set(r, chainCard.transferTo(r, card))
+              regions.set(q, transferred.get(r)!)
+            }
             merged.push({ states: c.states, picks: c.picks, regions })
           }
-          // The track card has its own copies. Release the chain regions and vote
-          // uniforms before allocating the alignment buffers for the full shot.
+          // Drop unused regions and vote uniforms before allocating the alignment buffers.
           chainCard.destroy()
           released = true
           const tr = await tracksOn(g, card, luma, (q) => f32s[q]!, tau, pace, alignments)
@@ -703,6 +744,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
         drop()
       }
     } finally {
+      cells.destroy()
       free()
     }
   }

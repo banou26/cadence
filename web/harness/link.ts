@@ -591,7 +591,54 @@ const linkBatch = async (power: Power) => {
   return { alone, forward, backward, reused, submits, stats: card.stats, uncaptured: g.uncaptured }
 }
 
-const entries = { linkTie, linkBatch, linkArith, linkParts, linkChains, linkOwn, linkTab, linkCost, linkPlaces, linkExact, linkFlush, linkOwnedBatch }
+/** Compare every seed and keep, including a carry, with the same inputs uploaded as float32 weights. */
+const linkResident = async (power: Power) => {
+  const g = await gpu(power)
+  const count = 13, bytes = CELLS * 4
+  const words = new Uint32Array(count * CELLS)
+  for (let i = 0; i < CELLS; i++) {
+    const k = i % count, points = Math.floor(i / count) % 17
+    words[k * CELLS + i] = points
+    words[((k + 1) % count) * CELLS + i] = 16 - points
+  }
+  const weights = Array.from({ length: count }, (_, k) => Float32Array.from(words.subarray(k * CELLS, (k + 1) * CELLS), (v) => v / 16))
+  const support = weights.map((w) => w.reduce((sum, x) => sum + 16 * x, 0))
+  const regions = (card: Card) => {
+    const ids = weights.flatMap((_, k) => {
+      const seed = card.decisive(0, k)
+      return [seed, card.keep(seed, 0, (k + 1) % count)]
+    })
+    return [card.carry(ids[1]!, [1, 0, 5.25, 0, 1, -3.5, 0, 0, 1]), ...ids]
+  }
+  const target = await cardOn(g, [], 0.02, (_, k) => weights[k]!)
+  try {
+    const pair = storage(g.device, words)
+    const source = await cardOn(g, [], 0.02, (_, k) => ({ buffer: pair, support: support[k]! }), undefined, undefined, false, 25 * bytes)
+    const moved: number[] = []
+    let sumsOff = 0
+    try {
+      source.keep(source.decisive(0, 12), 0, 1)
+      await source.settle([])
+      const ids = regions(source)
+      for (let k = 0; k < count; k++) if (source.decisiveSum(0, k) !== target.decisiveSum(0, k)) sumsOff++
+      await source.settle(ids)
+      for (const id of ids) moved.push(source.transferTo(id, target))
+    } finally {
+      source.destroy()
+      pair.destroy()
+    }
+    const expected = regions(target)
+    const grids = new Uint32Array(await target.flush([...moved, ...expected].map((id) => [target.bufferOf(id), 0, bytes])))
+    const compared = expected.length * CELLS
+    let off = 0
+    for (let i = 0; i < compared; i++) if (grids[i] !== grids[i + compared]) off++
+    return { compared, off, sumsOff, reads: source.stats.reads, readBytes: source.stats.readBytes, timed: source.stats.timed, uncaptured: g.uncaptured }
+  } finally {
+    target.destroy()
+  }
+}
+
+const entries = { linkTie, linkBatch, linkResident, linkArith, linkParts, linkChains, linkOwn, linkTab, linkCost, linkPlaces, linkExact, linkFlush, linkOwnedBatch }
 
 declare global {
   interface Window {

@@ -1069,6 +1069,16 @@ Otherwise select the lower middle value a byte at a time in float32 order.
 When a sample is negative zero, preserve the bitonic sort's tie order. An empty
 cell reports the sentinel so it is distinguishable from an unwritten cell.
 
+While testing for stationary pixels, the lighting pass already measures whether
+the lead motion explains a pixel in each neighbour. Keep the strict comparison
+against the noise limit in the magnitude of the lighting tag, with the proof
+number and side. Its sign still tells the median which samples count. A zero
+residual for the lead wins every tie. A pixel explained by the lead on either
+side cannot pass the stationary test. Skip its extra colour samples on that
+side, and check other motion tracks only for the remaining pixels. A missing
+or stale tag fails the batch. Reuse a finished mask only for the same frame,
+shot, lead, source offset and noise limit.
+
 During the output checks, a pixel can be stuck only if it follows a track strictly,
 torn only if it follows a track in isolation, and carried only if the hold mask proves it.
 Where none applies, preserve the earlier flags without resampling. The band still reports

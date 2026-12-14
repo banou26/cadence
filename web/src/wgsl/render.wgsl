@@ -287,26 +287,6 @@ fn border(i: u32) -> vec2i {
   return vec2i(-1);
 }
 
-struct Range { lo: vec3f, hi: vec3f }
-
-// the 3 x 3 low and high of a frame around a pixel, over the pixels inside (max_pool2d pads with -inf)
-fn range3c(layer: u32, x: u32, y: u32) -> Range {
-  var lo = vec3f(INF);
-  var hi = vec3f(-INF);
-  for (var dy = -1; dy <= 1; dy++) {
-    for (var dx = -1; dx <= 1; dx++) {
-      let px = i32(x) + dx;
-      let py = i32(y) + dy;
-      if (px >= 0 && px < i32(W) && py >= 0 && py < i32(H)) {
-        let v = texel(layer, px, py);
-        lo = min(lo, v);
-        hi = max(hi, v);
-      }
-    }
-  }
-  return Range(lo, hi);
-}
-
 // how far v lies outside a reading's range at (x, y), and the range: INF where the reading's position is outside
 struct Miss { miss: f32, low: vec3f, high: vec3f }
 
@@ -325,21 +305,15 @@ fn missOf(r: Reading, v: vec3f, x: i32, y: i32) -> Miss {
     ix = p.x;
     iy = p.y;
   }
-  let b = bi(ix, iy);
-  let nw = range3c(r.layer, b.x0, b.y0);
-  let ne = range3c(r.layer, b.x1, b.y0);
-  let sw = range3c(r.layer, b.x0, b.y1);
-  let se = range3c(r.layer, b.x1, b.y1);
-  let lo = vec3f(mix4(b, nw.lo.r, ne.lo.r, sw.lo.r, se.lo.r, z), mix4(b, nw.lo.g, ne.lo.g, sw.lo.g, se.lo.g, z), mix4(b, nw.lo.b, ne.lo.b, sw.lo.b, se.lo.b, z));
-  let hi = vec3f(mix4(b, nw.hi.r, ne.hi.r, sw.hi.r, se.hi.r, z), mix4(b, nw.hi.g, ne.hi.g, sw.hi.g, se.hi.g, z), mix4(b, nw.hi.b, ne.hi.b, sw.hi.b, se.hi.b, z));
+  let bounds = sampledRange(r.layer, bi(ix, iy), z);
   var m3: vec3f;
   if (r.lead == 1u) {
     m3 = moved[u32(y) * W + u32(x)].rgb;
   } else {
     m3 = movedAt(r.layer, r.mv, x, y);
   }
-  let low = min(lo, m3) - vec3f(plan.tau);
-  let high = max(hi, m3) + vec3f(plan.tau);
+  let low = min(bounds.lo, m3) - vec3f(plan.tau);
+  let high = max(bounds.hi, m3) + vec3f(plan.tau);
   let d = max(low - v, vec3f(0.0)) + max(v - high, vec3f(0.0));
   return Miss(select(INF, max(max(d.r, d.g), d.b), valid), low, high);
 }
@@ -487,42 +461,6 @@ fn clearTally(@builtin(global_invocation_id) g: vec3u) {
 @compute @workgroup_size(1)
 fn clearRefused() { atomicStore(&out[4], 0u); }
 
-// The two horizontal windows share their middle pixels. Clamping a read to the image
-// edge repeats an existing value, which cannot change either extremum.
-fn twoRanges(layer: u32, x: i32, y: i32) -> array<Range, 2> {
-  let a = texel(layer, x - 1, y);
-  let b = texel(layer, x, y);
-  let c = texel(layer, x + 1, y);
-  let d = texel(layer, x + 2, y);
-  let l = min(b, c);
-  let h = max(b, c);
-  return array<Range, 2>(Range(min(l, a), max(h, a)), Range(min(l, d), max(h, d)));
-}
-
-fn joinedRange(a: Range, b: Range) -> Range {
-  return Range(min(a.lo, b.lo), max(a.hi, b.hi));
-}
-
-// The four bilinear corners share the two middle rows. At the last pixel on either axis
-// both corners use the same window, including its neighbour inside the frame.
-fn ranges4(layer: u32, b: Bi) -> array<Range, 4> {
-  let x = i32(b.x0);
-  let y = i32(b.y0);
-  let top = twoRanges(layer, x, y - 1);
-  let middle0 = twoRanges(layer, x, y);
-  let middle1 = twoRanges(layer, x, y + 1);
-  let bottom = twoRanges(layer, x, y + 2);
-  let l = joinedRange(middle0[0], middle1[0]);
-  let r = joinedRange(middle0[1], middle1[1]);
-  let nw = joinedRange(top[0], l);
-  var ne = joinedRange(top[1], r);
-  var sw = joinedRange(bottom[0], l);
-  var se = joinedRange(bottom[1], r);
-  if (b.x1 == b.x0) { ne = nw; se = sw; }
-  if (b.y1 == b.y0) { sw = nw; se = ne; }
-  return array<Range, 4>(nw, ne, sw, se);
-}
-
 var<workgroup> wneed: array<atomic<u32>, 4>;
 var<workgroup> wrefused: atomic<u32>;
 
@@ -587,17 +525,10 @@ fn judge(@builtin(workgroup_id) w: vec3u, @builtin(local_invocation_index) l: u3
       iy = p.y;
     }
     if (valid) {
-      let b = bi(ix, iy);
-      let r4 = ranges4(k.layer, b);
-      let nw = r4[0];
-      let ne = r4[1];
-      let sw = r4[2];
-      let se = r4[3];
-      let lo = vec3f(mix4(b, nw.lo.r, ne.lo.r, sw.lo.r, se.lo.r, z), mix4(b, nw.lo.g, ne.lo.g, sw.lo.g, se.lo.g, z), mix4(b, nw.lo.b, ne.lo.b, sw.lo.b, se.lo.b, z));
-      let hi = vec3f(mix4(b, nw.hi.r, ne.hi.r, sw.hi.r, se.hi.r, z), mix4(b, nw.hi.g, ne.hi.g, sw.hi.g, se.hi.g, z), mix4(b, nw.hi.b, ne.hi.b, sw.hi.b, se.hi.b, z));
+      let bounds = sampledRange(k.layer, bi(ix, iy), z);
       let v = texel(plan.layer, q.x, q.y);
-      let above = max(v - hi, vec3f(0.0));
-      let below = max(lo - v, vec3f(0.0));
+      let above = max(v - bounds.hi, vec3f(0.0));
+      let below = max(bounds.lo - v, vec3f(0.0));
       let sum = above + below;
       inside = 1u;
       off = select(0u, 1u, max(max(sum.r, sum.g), sum.b) > OFF);

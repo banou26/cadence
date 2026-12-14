@@ -180,11 +180,8 @@ fn residualOf(layer: u32, separable: bool, pos: u32, m: Move, x: i32, y: i32, a:
     ix = p.x;
     iy = p.y;
   }
-  let b = bi(ix, iy);
-  let r = ranges4(layer, b);
-  let lo = vec3f(mix4(b, r[0].lo.r, r[1].lo.r, r[2].lo.r, r[3].lo.r, z), mix4(b, r[0].lo.g, r[1].lo.g, r[2].lo.g, r[3].lo.g, z), mix4(b, r[0].lo.b, r[1].lo.b, r[2].lo.b, r[3].lo.b, z));
-  let hi = vec3f(mix4(b, r[0].hi.r, r[1].hi.r, r[2].hi.r, r[3].hi.r, z), mix4(b, r[0].hi.g, r[1].hi.g, r[2].hi.g, r[3].hi.g, z), mix4(b, r[0].hi.b, r[1].hi.b, r[2].hi.b, r[3].hi.b, z));
-  let d = max(lo - a, vec3f(0.0)) + max(a - hi, vec3f(0.0));
+  let bounds = sampledRange(layer, bi(ix, iy), z);
+  let d = max(bounds.lo - a, vec3f(0.0)) + max(a - bounds.hi, vec3f(0.0));
   return Told(most3(d), valid);
 }
 

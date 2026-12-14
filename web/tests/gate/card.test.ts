@@ -1558,6 +1558,15 @@ describe('(step 6) the proof on a made-up device', () => {
     const [cells, grid, bits] = [all('holds cellMedians'), all('holds holdsGrid'), all('holds pairBits')]
     expect([cells.length, grid.length, bits.length]).toEqual([2, 2, 2])
     for (const s of [0, 1]) expect(cells[s]! < grid[s]! && grid[s]! < bits[s]!).toBe(true)
+    // The lead comparison lives in the lighting scratch buffer until the pair mask consumes it.
+    const differences = (label: string) => {
+      const layout = calls.find((x) => x.startsWith('getBindGroupLayout ') && x.endsWith(` of #${pipes.get(label)} 0`))!.split(' ')[1]
+      return calls.slice(at).filter((x) => x.startsWith('createBindGroup ') && x.includes(` layout ${layout} `))
+        .map((x) => / 7:buffer #([0-9]+)/.exec(x)?.[1])
+    }
+    const light = differences('holds holdsLight')
+    expect(light).toEqual([expect.any(String), expect.any(String)])
+    expect(differences('holds pairBits')).toEqual(light)
     expect(all('holds holdsBits')[0]!).toBeLessThan(all('gateStuck')[0]!)
     // the cells stay on the card: no copy from their buffer, no grid written by the host
     const of = (size: number) => calls.find((x) => x.startsWith('createBuffer #') && x.split(' ')[2] === String(size))!.split(' ')[1]
@@ -1571,7 +1580,28 @@ describe('(step 6) the proof on a made-up device', () => {
     const plane = tags.filter((x) => x[6] === H && x[10] === 3 && x[11] === stuck[10])
     expect(stuck[10]).toBeGreaterThan(0)
     expect(plane.length).toBeGreaterThan(0)
+    for (const side of [0, 1]) {
+      const marked = tags.filter((x) => x[6] === H && x[8]! > 0 && x[10] === side && x[7] === 4 * stuck[10]! + 2 * side)
+      expect(marked).toHaveLength(2)
+    }
     expect(c.plane).toEqual({ n: 5, tag: stuck[10] })
+  })
+
+  it.for(['noise', 'base', 'lead'])('rebuilds the stationary pixel mask after a change of %s', async (change) => {
+    const { c, words } = await card(32, undefined, measured())
+    const shot = { ...SHOT, tracks: [SHOT.tracks[0]!, SHOT.tracks[0]!] }
+    const job = carrying(5)
+    const plan = { ...job.plan, samples: [job.plan.samples[0]!, job.plan.samples[0]!] }
+    const first = { ...job, plan, shot }
+    const next = { ...first, tau: change === 'noise' ? 0.02 : first.tau, base: change === 'base' ? 1 : 0,
+      plan: { ...plan, leadTrack: change === 'lead' ? 1 : 0 } }
+    for (const input of [first, next]) {
+      fill(words, [input === first || change !== 'lead'])
+      fillHold(words, 0)
+      await c.batch([input])
+    }
+    expect(c.stats.proofs).toBe(2)
+    await expect(c.batch([first, next])).rejects.toThrow('one lead, base and noise level')
   })
 
   it('(the review of step 6, 1) a measured card makes the proofs of three frames in one batch in one awaited submit', async () => {

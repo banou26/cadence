@@ -1,16 +1,15 @@
 // The holds proof of a source frame n (slice 6, step 6; evaluate._holds, ev:397-408): the front of layers.evidence with no
 // front track (what holds still while the lead moves, ev:403), kept where neither neighbour shows the pixel under the
 // lead's step nor under any other moving track's (ev:404-407). Compiled after arithmetic.wgsl and evidence.wgsl, whose
-// entries warpRows, warpColumns, cellMedians and pairBits run unchanged (their order goldens hold them to the bit) on
+// entries warpRows, warpColumns and cellMedians run unchanged (their order goldens hold them to the bit) on
 // frames this file copies from the engine's store into fa and fc. Per neighbour m: holdsFrame (n into fa, m into fc), the
-// lead's warp of m, holdsLight, cellMedians, holdsGrid (the cells finished on the card), pairBits, holdsTold; then
+// lead's warp of m, holdsLight, cellMedians, holdsGrid (the cells finished on the card), holdsPair, holdsTold; then
 // holdsBits over both neighbours into the holds plane. Nothing goes to the host between them.
 //
-// A side's word in `masks` goes round: SENT (holdsBits leaves it so) -> pairBits writes its bits (1 proven, 2 follows, 4
-// inside, 8 off) -> holdsTold adds TOLD and TOLD_RAN -> holdsBits reads it and writes SENT again. holdsTold counts the
-// words still SENT (pairBits did not write them for this frame) and holdsBits those without TOLD_RAN: either fails the
-// batch, so a pass that did not run is never read as a pixel that does not hold.
-//
+// Each side starts with SENT. holdsPair replaces it with the lead residual flag and the evidence
+// bits. holdsTold checks the remaining tracks and marks completion with TOLD_RAN. holdsBits
+// requires that mark and resets both sides to SENT. Missing writes fail the batch.
+
 // The results, from u.p1 in the gate's results (card.ts HOLD_WORDS): [2 s] holdsLight's rows of side s, [2 s + 1] the
 // pixels it counted for the lighting, [4 + s] holdsTold's rows, [6] holdsBits' rows, [7] the faults above, [8 + 4 s + c]
 // the pixels side s's cells count in channel c (each must be [2 s + 1]: a cell cellMedians did not reach counts 0, the
@@ -59,11 +58,15 @@ fn holdsLight(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation
     let pb = placeOf(u.back, x, i32(y), 0, 0);
     let pf = placeOf(u.front, x, i32(y), 0, 0);
     let rb = rough(pb, a);
-    let rf = rough(pf, a);
+    // A nonnegative residual cannot improve on zero. The test for a tie favours the lead.
+    var rf = 0.0;
+    if (rb > 0.0) { rf = rough(pf, a); }
     let i = y * W + g.x;
     let nearer = select(warped[i].rgb, texC(x, i32(y)), rf < rb);
     let ok = min(rb, rf) < u.thr4 && pb.inside && pf.inside;
-    diff[i] = vec4f(nearer - a, select(0.0, 1.0, ok));
+    // The sign still selects pixels for the median. Save the lead comparison even outside that set.
+    let tag = f32(u.slot + select(0u, 1u, rb > u.thr));
+    diff[i] = vec4f(nearer - a, select(-tag, tag, ok));
     if (ok) { atomicAdd(&hcount, 1u); }
   }
   workgroupBarrier();
@@ -183,8 +186,19 @@ fn holdsGrid(@builtin(workgroup_id) w: vec3u, @builtin(local_invocation_index) l
   }
 }
 
-// ev:407 against neighbour u.side: TOLD where the interval residual of frame n in it lies over tau under the lead's step
-// (u.back) and under every other moving track's (u.p0 records from u.mv), the valid mask not asked
+// One neighbour explained by the lead rules out a stationary pixel whatever the other side says.
+// Leave unknown tags unwritten so holdsTold detects the missing result.
+@compute @workgroup_size(16, 16)
+fn holdsPair(@builtin(global_invocation_id) g: vec3u) {
+  let y = g.y + u.y0;
+  if (g.x >= W || y >= H || g.y >= u.rows) { return; }
+  let i = y * W + g.x;
+  let tag = abs(diff[i].w);
+  if (tag == f32(u.slot)) { masks[u.side * W * H + i] = 0u; }
+  if (tag == f32(u.slot + 1u)) { masks[u.side * W * H + i] = TOLD | pairMask(g, y, false); }
+}
+
+// A pixel unexplained by the lead must also disagree with every other moving track.
 @compute @workgroup_size(16, 16)
 fn holdsTold(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_index) l: u32, @builtin(workgroup_id) w: vec3u) {
   if (l == 0u) { atomicStore(&hcount, 0u); }
@@ -192,13 +206,15 @@ fn holdsTold(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_
   let y = g.y + u.y0;
   if (g.x < W && y < H && g.y < u.rows) {
     let x = i32(g.x);
-    let a = texA(x, i32(y));
-    var told = rough(placeOf(u.back, x, i32(y), 0, 0), a) > u.thr;
-    for (var k = 0u; k < u.p0; k++) {
-      if (!(rough(placeOf(u.mv + 32u * k, x, i32(y), 0, 0), a) > u.thr)) { told = false; }
-    }
     let i = u.side * W * H + y * W + g.x;
     let word = masks[i];
+    var told = (word & TOLD) != 0u;
+    if (told && u.p0 > 0u) {
+      let a = texA(x, i32(y));
+      for (var k = 0u; k < u.p0; k++) {
+        if (!(rough(placeOf(u.mv + 32u * k, x, i32(y), 0, 0), a) > u.thr)) { told = false; break; }
+      }
+    }
     if ((word & SENT) != 0u) { atomicAdd(&hcount, 1u); }
     masks[i] = (word & 15u) | select(0u, TOLD, told) | TOLD_RAN;
   }

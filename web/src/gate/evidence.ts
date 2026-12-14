@@ -19,10 +19,14 @@ import { axisOf, IDENTITY, isTranslation, mul, normalized, taps } from '../recor
 import arithmetic from '../wgsl/arithmetic.wgsl?raw'
 import evidenceWgsl from '../wgsl/evidence.wgsl?raw'
 import holdsWgsl from '../wgsl/holds.wgsl?raw'
+import ranges from '../wgsl/ranges.wgsl?raw'
 import selectWgsl from '../wgsl/select.wgsl?raw'
 import stillRgb from '../wgsl/still-rgb.wgsl?raw'
 import { CH, CW, finished, frontOf, GRID, kth, noiseOf, OFF, rankOf } from './order.ts'
 import { AIM, CAP, learn, nextSubmit, packerFor, tell, wholeOf } from './submits.ts'
+
+/** Colour comparisons shared by the motion classifier and the stationary pixel test. */
+export const evidenceShader = [arithmetic, ranges, evidenceWgsl].join('\n')
 
 /** every 7th of a frame's pixels at most: tau's list a pair */
 const LIST = Math.ceil((W * H) / 7)
@@ -142,7 +146,7 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
   tab?: boolean, pace?: Pace, perRow?: Record<string, number>, packer?: Packer, hostNoise?: boolean, hostGrid?: boolean, readGrids?: boolean
 } = {}) => {
   const { device } = g
-  const code = arithmetic + '\n' + evidenceWgsl
+  const code = evidenceShader
   const kinds = ['warpRows', 'warpColumns', 'noiseDiff', 'rowCounts', 'rowScan', 'scanRows', 'listRows', 'lightDiff', 'cellMedians', 'pairBits', 'frontCounts'] as const
   const pipes = Object.fromEntries(await Promise.all(kinds.map(async (e) => [e, await pipeline(device, `evidence ${e}`, code, opt.tab ? { TAB: 1 } : {}, e)] as const))) as Record<typeof kinds[number], GPUComputePipeline>
   const selection = opt.hostNoise ? undefined : await Promise.all([

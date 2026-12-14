@@ -6,7 +6,7 @@ import type { Decision } from '../src/gate/moved.ts'
 import type { Engine } from '../src/render/index.ts'
 import type { Track } from '../src/record/track.ts'
 
-import { open } from '../src/device.ts'
+import { open, read } from '../src/device.ts'
 import { attempt } from '../src/gate/attempt.ts'
 import { DEFAULT } from '../src/gate/policy.ts'
 import { gateOn, MASK, windowMost } from '../src/gate/card.ts'
@@ -153,31 +153,14 @@ export const goldenFrames = (base: string): Frames => ({
 
 const hex = (b: ArrayBuffer) => Array.from(new Uint8Array(b), (x) => x.toString(16).padStart(2, '0')).join('')
 /** A buffer of W x H words (or `words`) read back. */
-const wordsOf = async (device: GPUDevice, buffer: GPUBuffer, size = W * H) => {
-  const staging = device.createBuffer({ size: size * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
-  const enc = device.createCommandEncoder()
-  enc.copyBufferToBuffer(buffer, 0, staging, 0, size * 4)
-  device.queue.submit([enc.finish()])
-  await staging.mapAsync(GPUMapMode.READ)
-  const words = new Uint32Array(staging.getMappedRange().slice(0))
-  staging.unmap()
-  staging.destroy()
-  return words
-}
+const wordsOf = async (device: GPUDevice, buffer: GPUBuffer, size = W * H, offset = 0) =>
+  new Uint32Array(await read(device, buffer, size * 4, offset * 4))
 /** Bit b of each word, as the case's masks are kept: one byte a pixel, row major. */
 const bitOf = (words: Uint32Array, b: number) => Uint8Array.from(words, (w) => (w >>> b) & 1)
 /** The holds plane (one bit a pixel, pixel i at bit i % 32 of word i / 32) of the follow buffer: count and SHA-256 of its
  * bool bytes, as the case hashes `_holds`' mask. */
 const planeOf = async (device: GPUDevice, follow: GPUBuffer) => {
-  const words = W * H / 32
-  const staging = device.createBuffer({ size: words * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
-  const enc = device.createCommandEncoder()
-  enc.copyBufferToBuffer(follow, HOLDS * 4, staging, 0, words * 4)
-  device.queue.submit([enc.finish()])
-  await staging.mapAsync(GPUMapMode.READ)
-  const w = new Uint32Array(staging.getMappedRange().slice(0))
-  staging.unmap()
-  staging.destroy()
+  const w = await wordsOf(device, follow, W * H / 32, HOLDS)
   const m = Uint8Array.from({ length: W * H }, (_, i) => (w[i >>> 5]! >>> (i & 31)) & 1)
   return [m.reduce((x, v) => x + v, 0), hex(await crypto.subtle.digest('SHA-256', m))] as [number, string]
 }
@@ -381,6 +364,59 @@ export const madeUp = async (power: Power, band?: number, two = false) => {
   return { info: g.info, outputs, encoded, uncaptured: [...g.uncaptured] }
 }
 
+/** A stationary patch is held only if neither the lead nor any other moving
+ * track explains it. Exercise either neighbour and both sides of the noise limit. */
+export const heldPatches = async (power: Power) => {
+  const { g, table } = await onCard(power)
+  const { e, card } = await madeOn(power)
+  const track = (x: number, y: number): Track => ({
+    model: 'translation', support: 0.5, size: [H, W], frames: 3,
+    matrices: Float64Array.from([1, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0, x, 0, 1, y, 0, 0, 1, 1, 0, 2 * x, 0, 1, 2 * y, 0, 0, 1]),
+  })
+  const tau = Math.fround(table[65535]! - table[64511]!)
+  const patches = [[932, 500], [127, 210], [251, 64], [192, 0], [310, H - 9], [W - 11, 760]] as const
+  const rgba = new Uint16Array(W * H * 4)
+  for (const [x, y] of patches) {
+    for (let j = y; j < y + 9; j++) {
+      const start = 4 * (j * W + x)
+      rgba.fill(65535, start, start + 4 * 11)
+    }
+  }
+  // Leave the centre black so the two positions disagree by more than 2 tau.
+  // Its surrounding pixels put the interval residual just below, at and above tau.
+  const before = rgba.slice()
+  const centres = patches.map(([x, y]) => (y + 4) * W + x + 5)
+  for (const [k, centre] of centres.slice(0, 3).entries()) {
+    for (const dx of [-24, 24]) for (let y = -1; y <= 1; y++) for (let x = -1; x <= 1; x++) {
+      if (x === 0 && y === 0) continue
+      const start = 4 * (centre + dx + y * W + x)
+      before.fill(64512 - k, start, start + 3)
+    }
+  }
+  e.forget()
+  card.forget()
+  e.put(0, before)
+  e.put(1, rgba)
+  e.put(2, rgba)
+  const lead = track(24, 0)
+  const results = []
+  try {
+    for (const tracks of [[lead], [lead, track(0, 2)], [lead, track(0, 24)], [track(24.25, -0.125)]]) {
+      const shot = { tracks, count: 3 }
+      const plan = planOf({ ...shot, lead: 0, tau, curves: tracks.map(curveOf) }, 1.4)
+      await card.batch([{ plan, tau, shot, k: 0 }])
+      const mask = await wordsOf(g.device, card.follow!, W * H / 32, HOLDS)
+      const bits = centres.map((i) => (mask[i >>> 5]! >>> (i & 31)) & 1)
+      results.push({ frame: card.plane?.n, bits })
+      card.forget()
+    }
+    return { results, uncaptured: [...g.uncaptured] }
+  } finally {
+    e.forget()
+    card.forget()
+  }
+}
+
 /** A pan across a flat field and a textured patch. Compare live readings with full diagnostics
  * and check every omitted tile against the three peaks of the unabridged calculation. */
 export const mixedTiles = async (power: Power) => {
@@ -538,6 +574,6 @@ export const seamStrips = async (power: Power) => {
 }
 
 declare global {
-  interface Window { gate: { gateCase: typeof gateCase, attemptCase: typeof attemptCase, edgeCase: typeof edgeCase, madeUp: typeof madeUp, mixedTiles: typeof mixedTiles, bareStrips: typeof bareStrips, seamStrips: typeof seamStrips, seamPatterns: typeof seamPatterns } }
+  interface Window { gate: { gateCase: typeof gateCase, attemptCase: typeof attemptCase, edgeCase: typeof edgeCase, madeUp: typeof madeUp, heldPatches: typeof heldPatches, mixedTiles: typeof mixedTiles, bareStrips: typeof bareStrips, seamStrips: typeof seamStrips, seamPatterns: typeof seamPatterns } }
 }
-window.gate = { gateCase, attemptCase, edgeCase, madeUp, mixedTiles, bareStrips, seamStrips, seamPatterns }
+window.gate = { gateCase, attemptCase, edgeCase, madeUp, heldPatches, mixedTiles, bareStrips, seamStrips, seamPatterns }

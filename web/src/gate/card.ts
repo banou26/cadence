@@ -29,7 +29,6 @@ import { PACK_UNIT } from '../link/measure.ts'
 import { STEP } from '../pace.ts'
 import { FAR } from '../render/host.ts'
 import arithmetic from '../wgsl/arithmetic.wgsl?raw'
-import evidenceWgsl from '../wgsl/evidence.wgsl?raw'
 import gateWgsl from '../wgsl/gate.wgsl?raw'
 import holdsWgsl from '../wgsl/holds.wgsl?raw'
 import { renderShader } from '../render/shaders.ts'
@@ -38,7 +37,7 @@ import fftWgsl from '../wgsl/fft.wgsl?raw'
 import { hann } from '../seeds/host.ts'
 import { permutation, twiddles } from '../seeds/transform.ts'
 import { CALL_PASSES, CALL_RAN, CALL_WORDS, closes, DETAIL_ROWS, DRAGGED_AT, GROUP, JUDGED_AT, MOST_CALLS, PEAK, RECORD, slotOf, SPECTRUM_BYTES, SURFACE_BYTES, TEXTURED, TILE, TILES } from './drag.ts'
-import { tabTable } from './evidence.ts'
+import { evidenceShader, tabTable } from './evidence.ts'
 import { carryAt, frameAt, frameWords, HOLDS, identityWords, IDENT, MOST_MOVING, movingOf, needsMotionCheck, outputAt, outputWords, TAG, wordsOf } from './follows.ts'
 import { carriedAt, carryWords, CELLS, holdsBefore, IDENTITY_AT, identityRecord, jobAt, jobRecords, leadReading, othersOf, plainSides, planWords, recordAt, sidesOf } from './holds.ts'
 import { CH, CW, GRID, meanOf, OFF } from './order.ts'
@@ -471,8 +470,9 @@ const DRAG_BYTES = 48
  * entry binds what it reads, at most 7 storage buffers), through device.ts's cache. */
 const HOLD_ENTRIES: HoldKind[] = ['holdsFrame', 'warpRows', 'warpColumns', 'holdsLight', 'cellMedians', 'holdsGrid', 'pairBits', 'holdsTold', 'holdsBits']
 const holdPipes = async (device: GPUDevice, tab: boolean) => {
-  const code = arithmetic + '\n' + evidenceWgsl + '\n' + holdsWgsl
-  const made = await Promise.all(HOLD_ENTRIES.map((e) => pipeline(device, `holds ${e}`, code, { TAB: tab ? 1 : 0, HOLDS, TAG }, e)))
+  const code = evidenceShader + '\n' + holdsWgsl
+  const made = await Promise.all(HOLD_ENTRIES.map((e) =>
+    pipeline(device, `holds ${e}`, code, { TAB: tab ? 1 : 0, HOLDS, TAG }, e === 'pairBits' ? 'holdsPair' : e)))
   return Object.fromEntries(HOLD_ENTRIES.map((e, i) => [e, made[i]!])) as Record<HoldKind, GPUComputePipeline>
 }
 
@@ -482,7 +482,7 @@ const GATE_BYTES = 64
 const U_BYTES = 64
 /** gate.wgsl NONE: a neighbour past the shot's ends, an output that reads no proof, a lead decided per pixel */
 const NONE = 0xffffffff
-/** holds.wgsl SENT: the word of a side no pairBits has written since holdsBits consumed it */
+/** holds.wgsl SENT: the word of a side no holdsPair has written since holdsBits consumed it */
 const SENT = 0x80000000
 
 /** One output for the gate: the engine's plan of it, tau, `base` as the engine takes it, and its shot (every track's
@@ -642,8 +642,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
   // is of the shot's tracks, not of the frame alone): set only once a batch that made them has come back from the card
   // (a batch that throws, even while it is encoded, leaves them unknown)
   let prepared: { n: number, shot: Shot, lead: number, base: number, tau: number, bands: Reading[], followed: boolean } | undefined
-  // the proof the plane holds (its frame, shot and tag), set the same way
-  let plane: { n: number, shot: Shot, tag: number } | undefined
+  let plane: { n: number, shot: Shot, lead: number, base: number, tau: number, tag: number } | undefined
   let tags = 0
   // whether every side's word of the proof's masks may not be SENT (at first, and after a batch with a proof threw)
   let dirty = true
@@ -693,8 +692,6 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
     const buffer = room4(T)
     const was = prepared
     prepared = undefined
-    const wasPlane = plane?.shot === shot ? plane : undefined
-    plane = undefined
     let last = was?.shot === shot ? was.n : undefined
     const plain = moving.filter((k) => shot.tracks[k]!.model === 'translation').length
     const lead = outputs[0]!.plan.leadTrack
@@ -702,8 +699,10 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
     const base = outputs[0]!.base ?? 0
     const candidates = outputs.slice(0, MOST_OUTPUTS)
     const tau = candidates[0]!.tau
-    if (seam && candidates.some((o) => o.tau !== tau || o.plan.leadTrack !== lead || (o.base ?? 0) !== base)) {
-      throw new Error('gate: the seams of a batch need one lead, base and noise level')
+    const wasPlane = plane?.shot === shot && plane.lead === lead && plane.base === base && plane.tau === tau ? plane : undefined
+    plane = undefined
+    if (candidates.some((o) => o.tau !== tau || o.plan.leadTrack !== lead || (o.base ?? 0) !== base)) {
+      throw new Error('gate: a batch needs one lead, base and noise level')
     }
     const reads = candidates.map(geometryOf)
     // (step 7) the outputs' places, and where a `dragged` call closes: at k when k - 2 and k - 1 are of one source frame
@@ -815,6 +814,9 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
       }
       const lead0 = recordAt(j, O, s, 0)
       const res = holdWordsAt(j)
+      // Keep the two residual values of each side exact in a float32, including
+      // for a card reused across many shots. Zero belongs to an unwritten slot.
+      const stamp = 4 * (1 + (tagOf.get(u.hold!)! - 1) % 0x3fffff) + 2 * s
       const go = (kind: HoldKind, res2: (GPUBuffer | GPUBindingResource | undefined)[], x: number, y: number) => {
         pass.setPipeline(hp[kind])
         pass.setBindGroup(0, bind(device, hp[kind], res2))
@@ -838,7 +840,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
           go('warpColumns', [uniform({ y0: p.y0, rows: p.rows, mv: lead0, slot: 0 }), undefined, undefined, undefined, pr!.plan, e.sides.n, e.sides.moved], W / 16, rows16)
           return
         case 'holdsLight': {
-          const r: (GPUBuffer | GPUBindingResource | undefined)[] = [uniform({ y0: p.y0, rows: p.rows, back: lead0, front: IDENTITY_AT, side: s, p1: res }), holdTable(), pr!.a, pr!.c, pr!.plan, undefined, e.sides.moved, e.sides.n]
+          const r: (GPUBuffer | GPUBindingResource | undefined)[] = [uniform({ y0: p.y0, rows: p.rows, back: lead0, front: IDENTITY_AT, side: s, slot: stamp, p1: res }), holdTable(), pr!.a, pr!.c, pr!.plan, undefined, e.sides.moved, e.sides.n]
           r[17] = results
           go('holdsLight', r, W / 16, rows16)
           return
@@ -859,7 +861,8 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
           return
         }
         case 'pairBits': {
-          const r: (GPUBuffer | GPUBindingResource | undefined)[] = [uniform({ y0: p.y0, rows: p.rows, back: lead0, front: IDENTITY_AT, side: s, grid: (j * 2 + s) * GRID }), holdTable(), pr!.a, pr!.c, pr!.plan]
+          const r: (GPUBuffer | GPUBindingResource | undefined)[] = [uniform({ y0: p.y0, rows: p.rows, back: lead0, front: IDENTITY_AT, side: s, slot: stamp, grid: (j * 2 + s) * GRID }), holdTable(), pr!.a, pr!.c, pr!.plan]
+          r[7] = e.sides.n
           r[9] = pr!.grid
           r[10] = pr!.masks
           go('pairBits', r, W / 16, rows16)
@@ -1159,7 +1162,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
     const final = outputs[count - 1]!.plan.n
     prepared = { n: base + final, shot, lead, base, tau, followed: work[count - 1]!.followed, bands: readings.filter((b) => b.n === final) }
     const madeLast = jobs.at(-1)
-    plane = madeLast !== undefined ? { n: list[madeLast]!.n, shot, tag: tagOf.get(madeLast)! } : wasPlane
+    plane = madeLast !== undefined ? { n: list[madeLast]!.n, shot, lead, base, tau, tag: tagOf.get(madeLast)! } : wasPlane
     if (jobs.length) dirty = false
     // the ring as the batch left it: its outputs' details over the slots they took
     if (drags) {

@@ -4,10 +4,11 @@ import colour from '../wgsl/colour.wgsl?raw'
 import draw from '../wgsl/draw.wgsl?raw'
 import live from '../wgsl/live.wgsl?raw'
 import output from '../wgsl/output.wgsl?raw'
+import ranges from '../wgsl/ranges.wgsl?raw'
 import render from '../wgsl/render.wgsl?raw'
 
 /** The compute renderer shared by playback, the motion checks and their tests. */
-export const renderShader = [arithmetic, output, render].join('\n')
+export const renderShader = [arithmetic, output, ranges, render].join('\n')
 
 /** Present an already packed picture. */
 export const drawShader = [colour, draw].join('\n')

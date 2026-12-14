@@ -3,15 +3,13 @@ import type { Matrix, Track } from '../src/record/track.ts'
 
 import { bind, open, pipeline, read, storage, uniform } from '../src/device.ts'
 import { H, W } from '../src/host.ts'
-import arithmetic from '../src/wgsl/arithmetic.wgsl?raw'
-import evidence from '../src/wgsl/evidence.wgsl?raw'
 import holds from '../src/wgsl/holds.wgsl?raw'
 import { cardOn } from '../src/link/card.ts'
 import { chains, rigidOf } from '../src/link/chains.ts'
 import { estimateOf } from '../src/link/solve.ts'
 import { tracksOn } from '../src/link/tracks.ts'
 import { matrixOf, moves } from '../src/record/track.ts'
-import { frameWords, NO_NOISE, orderOn } from '../src/gate/evidence.ts'
+import { evidenceShader, frameWords, NO_NOISE, orderOn } from '../src/gate/evidence.ts'
 import { units16 } from '../src/source/host.ts'
 import { apartOf, finished, GRID, leadOf, meanOf, noisePairs, orderOf, shareOf, speedOf, stepBetween, stepOf } from '../src/gate/order.ts'
 
@@ -334,7 +332,7 @@ export const cellMedians = async (power: Power) => {
   const errors: string[] = []
   try {
     for (const slot of [0, 7]) {
-      const source = arithmetic + '\n' + evidence + (slot ? '' : '\n' + holds)
+      const source = evidenceShader + (slot ? '' : '\n' + holds)
       const pipe = await pipeline(device, 'direct cell medians', source, slot ? {} : { HOLDS: 0, TAG: 0 }, 'cellMedians')
       const u = uniform(device, new Uint32Array(16).fill(slot, 7, 8))
       const cells = storage(device, GRID * 2 * 4)

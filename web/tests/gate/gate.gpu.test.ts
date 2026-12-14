@@ -80,6 +80,18 @@ beforeAll(async () => {
 afterAll(async () => { await page?.close(); await browser?.close() })
 
 type Result = Awaited<ReturnType<typeof gateCase>>
+it.for(['default', 'low-power'] as const)('proves stationary patches against every moving track on %s', { timeout: 120_000 }, async (power) => {
+  const r = await page.evaluate((p) => window.gate.heldPatches(p), power)
+  expect(r.uncaptured).toEqual([])
+  const held = { frame: 1, bits: [0, 0, 1, 1, 1, 0] }
+  expect(r.results).toEqual([
+    held,
+    { frame: 1, bits: [0, 0, 0, 0, 0, 0] },
+    { frame: 1, bits: [0, 0, 1, 0, 0, 0] },
+    held,
+  ])
+})
+
 it.for(['default', 'low-power'] as const)('only tiles without a qualifying peak omit the second transform on %s', { timeout: 60_000 }, async (power) => {
   const r = await page.evaluate((p) => window.gate.mixedTiles(p), power)
   expect(r.uncaptured).toEqual([])

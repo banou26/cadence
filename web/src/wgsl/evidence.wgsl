@@ -127,37 +127,14 @@ fn bilinear(p: Place) -> vec3f {
   return vec3f(mix4(b, nw.r, ne.r, sw.r, se.r, z), mix4(b, nw.g, ne.g, sw.g, se.g, z), mix4(b, nw.b, ne.b, sw.b, se.b, z));
 }
 
-struct Range { lo: vec3f, hi: vec3f }
-// the neighbour's 3 x 3 low and high around a pixel, over the pixels inside (max_pool2d pads with -inf)
-fn rangeC(x: u32, y: u32) -> Range {
-  var lo = vec3f(INF);
-  var hi = vec3f(-INF);
-  for (var dy = -1; dy <= 1; dy++) {
-    for (var dx = -1; dx <= 1; dx++) {
-      let px = i32(x) + dx;
-      let py = i32(y) + dy;
-      if (px >= 0 && px < i32(W) && py >= 0 && py < i32(H)) {
-        let v = codeC(u32(px), u32(py));
-        lo = min(lo, v);
-        hi = max(hi, v);
-      }
-    }
-  }
-  return Range(lo, hi);
-}
+// The shared range sampler reads the single neighbouring frame.
+fn texel(layer: u32, x: i32, y: i32) -> vec3f { return texC(x, y); }
 
 // geometry.interval_residual of a (3 channels) in the neighbour at a place: the largest channel's distance to the 3 x 3
 // range read bilinear there
 fn rough(p: Place, a: vec3f) -> f32 {
-  let b = bi(p.ix, p.iy);
-  let z = u.zero;
-  let nw = rangeC(b.x0, b.y0);
-  let ne = rangeC(b.x1, b.y0);
-  let sw = rangeC(b.x0, b.y1);
-  let se = rangeC(b.x1, b.y1);
-  let lo = vec3f(mix4(b, nw.lo.r, ne.lo.r, sw.lo.r, se.lo.r, z), mix4(b, nw.lo.g, ne.lo.g, sw.lo.g, se.lo.g, z), mix4(b, nw.lo.b, ne.lo.b, sw.lo.b, se.lo.b, z));
-  let hi = vec3f(mix4(b, nw.hi.r, ne.hi.r, sw.hi.r, se.hi.r, z), mix4(b, nw.hi.g, ne.hi.g, sw.hi.g, se.hi.g, z), mix4(b, nw.hi.b, ne.hi.b, sw.hi.b, se.hi.b, z));
-  return amax3(max(lo - a, vec3f(0.0)) + max(a - hi, vec3f(0.0)));
+  let bounds = sampledRange(0u, bi(p.ix, p.iy), u.zero);
+  return amax3(max(bounds.lo - a, vec3f(0.0)) + max(a - bounds.hi, vec3f(0.0)));
 }
 
 // sinc by its series about the nearest whole number, the 8 weights of a fraction (render.wgsl's, class 2)
@@ -502,11 +479,17 @@ struct Read { at: vec3f, lo: vec3f, hi: vec3f }
 fn ranged(o: u32, x: i32, y: i32) -> Read {
   var lo = vec3f(INF);
   var hi = vec3f(-INF);
+  // The offset in each axis is independent once the point is projected.
+  let a = placeOf(o, x, y, -1, -1);
+  let b = placeOf(o, x, y, 0, 0);
+  let c = placeOf(o, x, y, 1, 1);
+  let xx = vec3f(a.ix, b.ix, c.ix);
+  let yy = vec3f(a.iy, b.iy, c.iy);
   var at = vec3f(0.0);
-  for (var dy = -1; dy <= 1; dy++) {
-    for (var dx = -1; dx <= 1; dx++) {
-      let s = bilinear(placeOf(o, x, y, dx, dy));
-      if (dx == 0 && dy == 0) { at = s; }
+  for (var dy = 0; dy < 3; dy++) {
+    for (var dx = 0; dx < 3; dx++) {
+      let s = bilinear(Place(xx[dx], yy[dy], true));
+      if (dx == 1 && dy == 1) { at = s; }
       lo = min(lo, s);
       hi = max(hi, s);
     }
@@ -514,10 +497,7 @@ fn ranged(o: u32, x: i32, y: i32) -> Read {
   return Read(at, lo, hi);
 }
 
-@compute @workgroup_size(16, 16)
-fn pairBits(@builtin(global_invocation_id) g: vec3u) {
-  let y = g.y + u.y0;
-  if (g.x >= W || y >= H || g.y >= u.rows) { return; }
+fn pairMask(g: vec3u, y: u32, withOff: bool) -> u32 {
   let x = i32(g.x);
   let a = texA(x, i32(y));
   let lit = a + field(u.grid, g.x, y);
@@ -532,8 +512,15 @@ fn pairBits(@builtin(global_invocation_id) g: vec3u) {
   let tells = apart > u.thr2 && inside;
   let proven = tells && rf < u.thr && rb >= u.thr;
   let follows = tells && rb < u.thr && rf >= u.thr;
-  let off = rough(pf, a) > u.off;
-  masks[u.side * W * H + y * W + g.x] = select(0u, 1u, proven) | select(0u, 2u, follows) | select(0u, 4u, inside) | select(0u, 8u, off);
+  let off = withOff && rough(pf, a) > u.off;
+  return select(0u, 1u, proven) | select(0u, 2u, follows) | select(0u, 4u, inside) | select(0u, 8u, off);
+}
+
+@compute @workgroup_size(16, 16)
+fn pairBits(@builtin(global_invocation_id) g: vec3u) {
+  let y = g.y + u.y0;
+  if (g.x >= W || y >= H || g.y >= u.rows) { return; }
+  masks[u.side * W * H + y * W + g.x] = pairMask(g, y, true);
 }
 
 // ---- layers._evidence's front of both neighbours, counted for each of the four ways the two neighbours may prove

@@ -1182,6 +1182,23 @@ describe('the card on a made-up device', () => {
     expect(planned.has(next.plan)).toBe(true)
   })
 
+  it('reuses geometry for a deferred plan, but checks it again for another shot', async () => {
+    const { c, words } = await card(2, undefined, fast(), false, false, true)
+    const move = pan([1])
+    const first = move(4.2), next = move(5.2)
+    const samples = next.plan.samples
+    let reads = 0
+    Object.defineProperty(next.plan, 'samples', { get: () => { reads++; return samples } })
+    report(words, 0, true, false, false)
+    expect(await c.batch([first, next])).toHaveLength(1)
+    const checked = reads
+    expect(checked).toBeGreaterThan(0)
+    expect(await c.batch([next])).toHaveLength(1)
+    expect(reads).toBe(checked)
+    expect(await c.batch([{ ...next, shot: { ...next.shot } }])).toHaveLength(1)
+    expect(reads).toBeGreaterThan(checked)
+  })
+
   it('validates the entire offered prefix even when packing is off', async () => {
     const { c } = await card(32, undefined, slow(), true, true)
     const first = { ...job(translation(5)), k: 0 }

@@ -1091,6 +1091,9 @@ squared displacement equals the greatest squared column displacement plus the gr
 squared row displacement. A yes/no carried-motion check may stop at the first row that
 reaches the bound with the greatest column. Per-pixel masks still use the full comparison.
 An unpacked gate validates all offered output indices and history but only plans the first.
+If only part of an offer fits, the same immutable shot and output plan can reuse
+the displacement tests when offered again. Which passes to run still depends on
+the last completed batch and the buffers it left ready.
 
 The gate validates every source layer even for an output with no border. Such an output
 needs only the lead transform and its header. For an exposed edge, upload a position

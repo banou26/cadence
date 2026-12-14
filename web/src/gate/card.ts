@@ -488,7 +488,7 @@ const SENT = 0x80000000
 /** One output for the gate: the engine's plan of it, tau, `base` as the engine takes it, and its shot (every track's
  * matrices and the shot's length: the follows and stuck passes read each moving track, not the lead alone); `k` (step 7)
  * its place among the attempt's outputs, from 0 (whole instants and those past the shot's ends too): which outputs a
- * `dragged` call takes and where it closes follow from it. */
+ * `dragged` call takes and where it closes follow from it. Plans and shots stay immutable across batches. */
 export type Job = { plan: Plan, tau: number, base?: number, shot: Shot, k?: number }
 
 const dragSizes = () => ({
@@ -627,6 +627,17 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
     if (!movingOfShot.has(shot)) movingOfShot.set(shot, movingOf(shot.tracks))
     return movingOfShot.get(shot)!
   }
+  // When only a prefix fits, the next batch offers the same plans again. Their
+  // displacements stay fixed, but the proof texture and pass history can change.
+  type Geometry = { shot: Shot, n: number, carried: boolean, stuck?: boolean }
+  const geometry = new WeakMap<Plan, Geometry>()
+  const geometryOf = ({ plan, shot }: Job): Geometry => {
+    const saved = geometry.get(plan)
+    if (saved?.shot === shot) return saved
+    const info = { shot, n: plan.n, carried: opt.proofs !== false && carriedAt(shot, plan) }
+    geometry.set(plan, info)
+    return info
+  }
   // the source frame whose working values P holds, and the shot whose follows of it the follows word holds (the word
   // is of the shot's tracks, not of the frame alone): set only once a batch that made them has come back from the card
   // (a batch that throws, even while it is encoded, leaves them unknown)
@@ -694,7 +705,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
     if (seam && candidates.some((o) => o.tau !== tau || o.plan.leadTrack !== lead || (o.base ?? 0) !== base)) {
       throw new Error('gate: the seams of a batch need one lead, base and noise level')
     }
-    const reads = candidates.map((o) => ({ n: o.plan.n, carried: opt.proofs !== false && carriedAt(shot, o.plan) }))
+    const reads = candidates.map(geometryOf)
     // (step 7) the outputs' places, and where a `dragged` call closes: at k when k - 2 and k - 1 are of one source frame
     // and k of another (ev:561-562), the frames of outputs before the batch read from the ring (unknown: the batch fails)
     const wasRing = ring
@@ -731,7 +742,8 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
       const n = (o.base ?? 0) + o.plan.n
       const prepare = n !== last
       if (prepare) followed = false
-      const stuck = !opt.readingsOnly || reads[k]!.carried || needsMotionCheck(shot, moving, o.plan)
+      const info = reads[k]!
+      const stuck = info.stuck ??= !opt.readingsOnly || info.carried || needsMotionCheck(shot, moving, o.plan)
       const follows = stuck && !followed
       followed ||= follows
       // Without stuck, torn, carried or a border the only possible flag is

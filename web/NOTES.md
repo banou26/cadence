@@ -6843,3 +6843,25 @@ on the NVIDIA card varied more than the GPU savings. A single pipeline reserving
 workgroup memory on all moves made the AMD check slower on one-axis translations.
 The dedicated pipeline runs only when both neighbours use a fractional translation
 on both axes and exactly one track moves.
+
+## Live picture recovery, 14 December 2026
+
+In Mac Chrome, two adjacent 1080p pans in a generated AVC file ran from 12.012 to
+18.977 s. The harness withheld every second worker picture starting between 15 and
+17 s, closing 60 bitmaps. Both shots had no flagged outputs. The page recorded
+each visibility change of the video layer between 15 and 17.55 s. With the
+alpha.7 client it switched 46 times. Waiting for continuous coverage and matching
+the source on reentry gave two switches, falling back once and resuming once.
+The same run in Keep had two switches. With uninterrupted delivery there were
+none in that interval. The video element reported zero source drops on all four
+runs. These are controlled delivery gaps. They do not measure how often a browser
+or a particular GPU will fall behind.
+
+On a 1080p AVC episode the camera move from 1003.212 to 1009.176 s had 2.92%
+independent motion measured on the Mac. With the player paused at 982 s, Auto
+declined it. Changing to Keep after that decision finished the missing picture
+checks using packets already in the worker. The shot had 357 output positions,
+334 transfers to the visible canvas and no internal switches to the original.
+The two shots rechecked together took 11.36 s. This exercises buffered rechecks
+and leaves the cost of fresh analysis during uninterrupted playback unmeasured
+by this trial.

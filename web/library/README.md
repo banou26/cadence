@@ -29,8 +29,8 @@ compete for CPU time, GPU time and memory.
 ## Install Cadence
 
 If your app already uses the optional `useCadence` hook from
-`@banou/media-player/cadence`, media-player 0.10.77 bundles Cadence alpha.7.
-Use its matching `@banou/media-player/cadence-worker.js` and
+`@banou/media-player/cadence`, it includes its own build of Cadence.
+Upgrade the player to pick up changes to that build. Use its matching `@banou/media-player/cadence-worker.js` and
 `@banou/media-player/cadence-video.wasm` assets. You can pass an optional
 `anime` boolean as the hook's second argument and let the viewer override it.
 
@@ -44,7 +44,7 @@ npm install --save-exact @banou/cadence@alpha
 For a private trial, install the archive supplied in the kit.
 
 ```sh
-npm install ./banou-cadence-0.1.0-alpha.7.tgz
+npm install ./banou-cadence-0.1.0-alpha.8.tgz
 ```
 
 When upgrading, replace both the package and its worker. The React `videoLayer` example

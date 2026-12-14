@@ -92,7 +92,7 @@ You can also supply these files directly before installing.
 
 | File | How to obtain it |
 | --- | --- |
-| `banou-cadence-0.1.0-alpha.6.tgz` | Run `npm run pack:lib` in Cadence's `web/` directory. |
+| `banou-cadence-0.1.0-alpha.7.tgz` | Run `npm run pack:lib` in Cadence's `web/` directory. |
 | `banou-media-player-0.10.73-cadence.0.tgz` | Use the companion player build from the trial kit. |
 | `cadence-video.wasm` | Optional. Build with `web/decoder/build.sh` or use the kit's module. |
 

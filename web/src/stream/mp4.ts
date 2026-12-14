@@ -1,12 +1,13 @@
 /** The clear video track in the fragmented MP4 that @banou/media-player appends to MediaSource.
  * A fragment can contain audio, several movie fragments and more than one run per track. */
+import type { Sample } from './messages.js'
 import { H, W } from '../host.ts'
 import { avcCodec, hvcc } from '../play/mkv.ts'
 
 type Box = { type: string, start: number, body: number, end: number }
 type Defaults = { duration: number, size: number, flags: number }
 export type VideoTrack = { id: number, timescale: number, config: VideoDecoderConfig, defaults: Defaults, lengthSize: number, depth?: 8 | 10 }
-export type Sample = { time: number, key: boolean, open?: boolean, data: Uint8Array<ArrayBuffer> }
+export type { Sample } from './messages.js'
 
 const fail = (why: string): never => { throw new Error(`Cadence cannot use this stream. ${why}`) }
 const text = (v: DataView, i: number) => String.fromCharCode(v.getUint8(i), v.getUint8(i + 1), v.getUint8(i + 2), v.getUint8(i + 3))

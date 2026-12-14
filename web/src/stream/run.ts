@@ -16,7 +16,7 @@ import { videoSamples, videoTrack } from './mp4.ts'
 import { paintOn } from './paint.ts'
 import { selectionOf } from './selection.ts'
 import { surfaceGrid, swatchOf } from './swatches.ts'
-import { append, displayLead, feedOf, frameOffset, intervalOf, ready, scanEnd, timeAt, windowOf } from './window.ts'
+import { append, appendEnd, bufferedEnd, displayLead, feedOf, frameOffset, intervalOf, ready, scanEnd, timeAt, windowOf } from './window.ts'
 
 type Painter = Awaited<ReturnType<typeof paintOn>>
 type Plan = {
@@ -107,16 +107,19 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     p.revision = clock.revision
     changed = true
   }
-  const fail = (error: unknown) => {
-    if (closed) return
+  const dispose = () => {
     closed = true
     hidden?.resolve()
-    post({ type: 'original', reason: String(error instanceof Error ? error.message : error).split('\n')[0]!.slice(0, 240) })
     ahead?.close()
     analyst?.pause()
     current?.source.close()
     painter?.destroy()
     for (const g of devices) g.device.destroy()
+  }
+  const fail = (error: unknown) => {
+    if (closed) return
+    dispose()
+    post({ type: 'original', reason: String(error instanceof Error ? error.message : error).split('\n')[0]!.slice(0, 240) })
   }
   const device = async () => {
     const g = await open('default')
@@ -366,6 +369,10 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         offset = message.pts
         decoderUrl = message.decoderUrl
         stream = windowOf(videoTrack(message.init), message.from, message.zero)
+      } else if (message.type === 'give-end') {
+        const samples = stream ? bufferedEnd(stream, message) : []
+        dispose()
+        post({ type: 'saved-end', samples }, samples.map((x) => x.data.buffer))
       } else if (message.type === 'clock') {
         const resume = !!hidden || clock.ended
         clock = message
@@ -379,13 +386,19 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         render()
         if (resume || clock.ended) analyse()
       } else if (stream) {
-        const bytes = message.type === 'fragment' ? message.data.byteLength : 0
-        const samples = message.type === 'fragment' ? videoSamples(stream.track, message.data, offset) : []
         const starting = stream.origin === undefined
-        append(stream, samples, message.type === 'end')
+        if (message.type === 'restore-end') {
+          const bytes = message.samples.reduce((n, p) => n + p.data.byteLength, 0)
+          const restored = appendEnd(stream, message.samples)
+          post({ type: 'received', bytes })
+          if (!restored) return
+        } else {
+          const samples = message.type === 'fragment' ? videoSamples(stream.track, message.data, offset) : []
+          append(stream, samples, message.type === 'end')
+          if (message.type === 'fragment') post({ type: 'received', bytes: message.data.byteLength })
+        }
         if (starting && stream.fromStart && stream.origin !== undefined) post({ type: 'origin', time: stream.origin })
         if (plans.length && plans[0]!.first < (stream.groups[0]?.first ?? stream.next)) render()
-        if (bytes) post({ type: 'received', bytes })
         analyse()
       }
     } catch (error) {

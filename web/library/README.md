@@ -19,6 +19,13 @@ for a whole source picture it can match to the video surface. This also applies 
 its checks early but the first picture arrived late. Playback stays original until that match.
 If the browser cannot identify the drawing this can mean waiting for the next shot.
 
+Analysis, WebGPU commands and rendering run in a dedicated worker. The page copies the
+player's compressed fragment once and transfers that copy. Inside the worker, the scanner
+keeps verified frames by exchanging reusable buffers with the decoder where possible.
+The worker transfers finished pictures as image bitmaps. The page follows the video clock
+and displays each picture only during its checked interval. Other programs can still
+compete for CPU time, GPU time and memory.
+
 ## Install Cadence
 
 For a release on npm, select the `alpha` tag and pin the resolved version.
@@ -126,8 +133,27 @@ export function Player(props: MediaPlayerLocalOptions) {
 Pass your usual `read`, `size` and player assets to `Player`. The player can read from a file or an
 asynchronous byte-range source. Cadence receives only the remuxed output and never calls `read`.
 
-A layer attached during playback receives the current initialization and run followed by new fragments.
-It cannot recover packets already appended.
+A layer attached during playback receives the current initialization and run. Earlier fragments
+are available only if the host can replay them.
+
+### Returning to a buffered ending
+
+Hosts supporting buffered continuation can opt in with `bufferedEnd: true` on the object
+returned by the video layer, or in the playback engine options. Earlier hosts can keep
+sending the usual four events.
+
+If a backward seek preserves a final buffered range, include `bufferedEnd: { from, to }`
+on the new `run`. Use the exact range endpoints in media seconds. Only when the new
+appends join that range and reading stops at the buffered end, send
+`{ type: 'buffered-end', from, to }` with those same endpoints in place of `end`.
+Start a fresh run before sending any more fragments. Send the ordinary `end` if the
+remuxer reads through to the end itself.
+
+The previous worker can give up to 30 seconds and 16 MiB of original compressed video
+to the new run under the same initialization and timestamp offset. The packets count
+against the 48 MiB input limit while waiting and expire after a minute without confirmation.
+Cadence verifies the join and analyses the pictures again. A gap, mismatch or missing
+keyframe leaves the unavailable portion on the original video.
 
 ## Control the display
 

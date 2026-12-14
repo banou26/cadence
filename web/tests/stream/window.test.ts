@@ -3,11 +3,63 @@ import type { VideoTrack } from '../../src/stream/mp4.ts'
 import { describe, expect, it } from 'vite-plus/test'
 
 import { outputsIn } from '../../src/record/index.ts'
-import { append, displayInterval, feedOf, frameOffset, intervalOf, MAX_BYTES, ready, scanEnd, timeAt, windowOf } from '../../src/stream/window.ts'
+import { append, appendEnd, bufferedEnd, displayInterval, feedOf, frameOffset, intervalOf, MAX_BYTES, ready, scanEnd, timeAt, windowOf } from '../../src/stream/window.ts'
 
 const track: VideoTrack = { id: 1, timescale: 90_000, config: { codec: 'avc1.640028' }, defaults: { flags: 0, size: 0, duration: 0 }, lengthSize: 4 }
 const sample = (i: number, key = false) => ({ time: Math.round(i * 1001 / 24) / 1000, key, data: Uint8Array.of(i) })
 const group = (start: number, count: number) => Array.from({ length: count }, (_, i) => sample(start + i, !i))
+
+describe('a final buffered range retained by the same source', () => {
+  const range = { from: sample(48).time, to: sample(96).time }
+  const tail = () => {
+    const s = windowOf(track, range.from)
+    append(s, [...group(48, 24), ...group(72, 24)], true)
+    return s
+  }
+  it.for([0, 1, 7, 24, 31])('joins in decode order with %i packets of matching overlap', (overlap) => {
+    const end = tail()
+    const saved = bufferedEnd(end, range)
+    expect(saved).toHaveLength(48)
+    expect(saved[0]!.data).toBe(end.groups[0]!.samples[0]!.data)
+    const s = windowOf(track, 0)
+    append(s, [...group(0, 24), ...group(24, 24), ...saved.slice(0, overlap)])
+    expect(appendEnd(s, saved)).toBe(true)
+    expect([s.next, s.bytes, s.complete]).toEqual([96, 96, true])
+    expect(s.groups.flatMap((g) => g.samples.map((x) => x.n))).toEqual(Array.from({ length: 96 }, (_, n) => n))
+    expect(appendEnd(s, saved)).toBe(false)
+  })
+  it('checks the entire overlapping sequence, including reordered pictures', () => {
+    const saved = bufferedEnd(tail(), range)
+    const prefix = [...group(0, 24), ...group(24, 24)]
+    const ordered = [saved[0]!, saved[3]!, saved[1]!, saved[2]!, ...saved.slice(4)]
+    const s = windowOf(track, 0)
+    append(s, [...prefix, ...ordered.slice(0, 2)])
+    expect(appendEnd(s, ordered)).toBe(true)
+    expect(s.groups[2]!.samples.slice(0, 4).map((x) => x.n)).toEqual([48, 51, 49, 50])
+  })
+  it.for(['gap', 'mismatch', 'duplicate', 'missing end', 'open group', 'over budget'])(
+    'leaves the current run usable after an invalid handoff (%s)', (fault) => {
+      const end = tail()
+      if (fault === 'missing end') end.complete = false
+      if (fault === 'open group') end.groups[0]!.samples[0]!.open = true
+      if (fault === 'over budget') end.groups[0]!.bytes = MAX_BYTES
+      const saved = bufferedEnd(end, range)
+      const s = windowOf(track, 0)
+      append(s, [...group(0, 24), ...group(24, fault === 'gap' ? 23 : 24)])
+      if (fault === 'mismatch') append(s, [sample(48, true), { ...sample(49), data: Uint8Array.of(191) }])
+      if (fault === 'duplicate') saved[26] = saved[25]!
+      const before = structuredClone(s)
+      expect(appendEnd(s, saved)).toBe(false)
+      expect(s).toEqual(before)
+      append(s, [sample(fault === 'gap' ? 47 : fault === 'mismatch' ? 50 : 48)])
+    })
+  it('requires both endpoints and a complete closed key frame at the start of the range', () => {
+    expect(bufferedEnd(tail(), { ...range, to: range.to + 1 })).toEqual([])
+    expect(bufferedEnd(tail(), { ...range, from: range.from + 0.25 })).toEqual([])
+    expect(bufferedEnd(tail(), { ...range, from: range.from + 0.018 })).toHaveLength(48)
+    expect(bufferedEnd(tail(), { ...range, from: sample(72).time })).toHaveLength(24)
+  })
+})
 
 describe('the rolling stream', () => {
   it('keeps B frames split across appends and starts the next decode from its own key frame', async () => {

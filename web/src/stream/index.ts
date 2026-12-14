@@ -1,4 +1,4 @@
-import type { CadenceChecks, CadenceDecision, CadenceEvent, CadenceMode, CadencePlan, DisplayColour, Edge, Input, Output, Picture, PlaybackOutput } from './messages.js'
+import type { BufferedEnd, CadenceChecks, CadenceDecision, CadenceEvent, CadenceMode, CadencePlan, DisplayColour, Edge, Input, Output, Picture, PlaybackOutput, Sample } from './messages.js'
 import { matchVideo, sameDrawing } from './colour.js'
 
 export type { CadenceAction, CadenceCheck, CadenceChecks, CadenceDecision, CadenceEvent, CadenceMode, CadencePlan, DisplayColour, PlaybackOutput } from './messages.js'
@@ -93,6 +93,53 @@ const probeSurface = (video: HTMLVideoElement, worker: Worker, time: number) => 
   }
 }
 
+// Ask a finished worker only on a same-source backward seek that retained its final range.
+// Both the packets and the host's later confirmation are needed, in either order.
+const takeEnd = (previous: Worker, { from, to }: BufferedEnd, room: () => number, deliver: (samples: Sample[], size: number) => void) => {
+  let saved: Sample[] | undefined
+  let confirmed = false, retired = false, bytes = 0
+  const retire = () => {
+    if (retired) return
+    retired = true
+    previous.terminate()
+  }
+  const cancel = () => {
+    retire()
+    clearTimeout(timer)
+    saved = undefined
+    bytes = 0
+  }
+  let timer = setTimeout(cancel, 1000)
+  const complete = () => {
+    if (!saved || !confirmed) return
+    const packets = saved, size = bytes
+    cancel()
+    if (size && size <= room()) deliver(packets, size)
+  }
+  previous.onmessage = ({ data }: MessageEvent<Output>) => {
+    if (data.type === 'picture') data.image.close()
+    if (retired || data.type !== 'saved-end') return
+    retire()
+    clearTimeout(timer)
+    bytes = data.samples.reduce((n, p) => n + p.data.byteLength, 0)
+    if (!bytes || bytes > room()) return cancel()
+    saved = data.samples
+    timer = setTimeout(cancel, 60_000)
+    complete()
+  }
+  previous.onerror = previous.onmessageerror = cancel
+  try { previous.postMessage({ type: 'give-end', from, to } satisfies Input) }
+  catch { cancel() }
+  return {
+    cancel, bytes: () => bytes,
+    confirm: (range: BufferedEnd) => {
+      if (range.from !== from || range.to !== to) return
+      confirmed = true
+      complete()
+    },
+  }
+}
+
 /** Analyse the player's remuxed video as it arrives. The worker and optional decoder are the only assets.
  * The host keeps its media clock and source. No analysis is loaded from storage. */
 export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, mode: initial = 'auto' }: CadenceOptions): Cadence => {
@@ -107,6 +154,9 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
   let colour: DisplayColour | undefined
   let match: ReturnType<typeof matchVideo> | undefined
   let worker: Worker | undefined
+  let retained: ReturnType<typeof takeEnd> | undefined
+  let finishedAt: number | undefined
+  let offset = 0
   let context: ImageBitmapRenderingContext | null = null
   let pending = 0, epoch = 0, closed = false, stalled = false
   let protectedStream = false
@@ -144,6 +194,9 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
     hide()
   }
   const stop = () => {
+    retained?.cancel()
+    retained = undefined
+    finishedAt = undefined
     flush()
     plans = EMPTY
     decisions = EMPTY
@@ -340,8 +393,16 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
     'ratechange', 'enterpictureinpicture', 'leavepictureinpicture', 'encrypted', 'timeupdate']
   for (const name of events) video.addEventListener(name, changed)
   doc.addEventListener('visibilitychange', changed)
-  const start = (pts: number, startTime: number) => {
+  const start = (pts: number, startTime: number, tail?: BufferedEnd) => {
+    const previous = tail && finishedAt === pts && startTime < tail.from && tail.from < tail.to ? worker : undefined
+    if (previous) worker = undefined
     stop()
+    offset = pts
+    if (previous && tail) retained = takeEnd(previous, tail, () => MAX_PENDING - pending, (samples, bytes) => {
+      pending += bytes
+      finishedAt = pts
+      send({ type: 'restore-end', samples }, samples.map((x) => x.data.buffer))
+    })
     if (!init) return
     if (!navigator.gpu) return fallback('WebGPU is unavailable in this browser.')
     if (!decoderUrl && typeof VideoDecoder !== 'function') {
@@ -382,7 +443,7 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
         wake()
         return
       }
-      if (worker !== w) return
+      if (worker !== w || m.type === 'saved-end') return
       if (m.type === 'plans') {
         if (m.revision === revision) {
           plans = Object.freeze(m.plans.map((p) => Object.freeze({ ...p, heldOutputs: Object.freeze(p.heldOutputs) })))
@@ -429,15 +490,22 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
         colour = undefined
         if (o.data.byteLength > MAX_PENDING) return fallback('The video header is too large.')
         init = o.data.slice(0)
-      } else if (o.type === 'run') start(o.pts, o.from)
+      } else if (o.type === 'run') start(o.pts, o.from, o.bufferedEnd)
+      else if (worker && o.type === 'buffered-end') retained?.confirm(o)
       else if (worker && o.type === 'fragment') {
         if (o.data.byteLength + pending > MAX_PENDING) return fallback('Analysis could not keep up with incoming video.')
+        if (retained && o.data.byteLength + pending + retained.bytes() > MAX_PENDING) retained.cancel()
         const data = o.data.slice(0)
         pending += data.byteLength
         totals.bytes += data.byteLength
         totals.fragments++
         send({ type: 'fragment', data }, [data])
-      } else if (worker && o.type === 'end') send({ type: 'end' })
+      } else if (worker && o.type === 'end' && finishedAt === undefined) {
+        retained?.cancel()
+        retained = undefined
+        finishedAt = offset
+        send({ type: 'end' })
+      }
     } catch (e) {
       fallback(e instanceof Error ? e.message : 'The stream could not be processed.')
     }

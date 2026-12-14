@@ -140,6 +140,24 @@ const check = async (page: Page, origin: string, fallback: boolean) => {
     await visible.waitFor({ timeout: 1500 })
     assert(await video.evaluate((v: HTMLVideoElement, src) => v.currentSrc === src && v.currentTime < 19.6, source))
     console.log('Replayed a checked pan with custom settings on the same video.')
+    if (process.env.CADENCE_BUFFERED_END === '1') {
+      const buffered = await video.evaluate((v: HTMLVideoElement) =>
+        Array.from({ length: v.buffered.length }, (_, i) => [v.buffered.start(i), v.buffered.end(i)] as const)
+          .some(([a, b]) => a <= 41 && b >= 56.557))
+      assert(buffered, 'The earlier seek should have retained the final buffered range.')
+      await video.evaluate((v: HTMLVideoElement) => { v.pause(); v.currentTime = 41 })
+      await page.waitForFunction(() => {
+        const v = document.querySelector('video')
+        return v && !v.seeking && v.readyState >= 2
+      })
+      assert(await layer.isHidden())
+      await play()
+      await layer.waitFor({ state: 'visible', timeout: 20_000 })
+      assert(await video.evaluate((v: HTMLVideoElement, src) =>
+        v.currentSrc === src && v.currentTime >= 54.50 && v.currentTime < 56.557, source))
+      await visible.waitFor({ timeout: 1500 })
+      console.log('Checked the pan again on a buffered return to 41 seconds.')
+    }
   }
   const quality = await video.evaluate((v: HTMLVideoElement) => {
     const q = v.getVideoPlaybackQuality()

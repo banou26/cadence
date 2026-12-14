@@ -91,6 +91,63 @@ it.for(['HEVC', 'AVC without WebCodecs'])('scans a closed portable group on the 
   expect(mock.scan.mock.calls).toEqual([[0, 23], [24, 47]])
 })
 
+it('passes only the encoded end into the new analysis and releases the first device', async () => {
+  const earlier = setup()
+  earlier.handle(fragment(48, 72))
+  earlier.handle({ type: 'end' })
+  await vi.waitFor(() => expect(mock.release).toHaveBeenCalledOnce())
+  earlier.handle({ type: 'give-end', from: 2, to: 5 })
+  const saved = earlier.sent.find((m) => m.type === 'saved-end')
+  expect(saved?.samples).toHaveLength(72)
+  expect(saved?.samples[0]!.data).toEqual(Uint8Array.of(48))
+  expect(mock.destroyed).toHaveBeenCalledOnce()
+  mock.scan.mockClear()
+  const next = setup()
+  next.handle(fragment(0, 48))
+  next.handle({ type: 'restore-end', samples: saved!.samples })
+  await vi.waitFor(() => expect(mock.release).toHaveBeenCalledTimes(2))
+  expect(mock.scan.mock.calls).toEqual([[0, 119]])
+  expect(next.sent.some((m) => m.type === 'original')).toBe(false)
+  expect(next.sent.filter((m) => m.type === 'received').map((m) => m.bytes)).toEqual([48, 72])
+})
+
+it('finishes the first group with a retained end and reports the actual timeline origin', async () => {
+  const { handle, sent } = setup(-9.96)
+  handle(fragment(0, 24))
+  const samples = Array.from({ length: 24 }, (_, n) => ({ time: 1.04 + n / 24, key: n === 0, data: Uint8Array.of(n) }))
+  handle({ type: 'restore-end', samples })
+  await vi.waitFor(() => expect(mock.release).toHaveBeenCalledOnce())
+  const origins = sent.filter((m) => m.type === 'origin')
+  expect(origins).toHaveLength(1)
+  expect(origins[0]!.time).toBeCloseTo(0.04, 8)
+})
+
+it('retires a worker even during a blocked scan, transferring the original packets only once', async () => {
+  const sent: Output[] = []
+  let detached = false
+  const blocked = Promise.withResolvers<void>()
+  mock.scan.mockReturnValueOnce(blocked.promise)
+  const { handle } = session((m, transfer = []) => {
+    sent.push(structuredClone(m, { transfer }))
+    if (m.type === 'saved-end') detached = m.samples.every((x) => x.data.byteLength === 0)
+  })
+  handle(start)
+  handle(fragment(0, 96))
+  handle({ type: 'end' })
+  await vi.waitFor(() => expect(mock.scan).toHaveBeenCalledOnce())
+  handle({ type: 'give-end', from: 2, to: 4 })
+  handle({ type: 'give-end', from: 2, to: 4 })
+  expect(mock.destroyed).toHaveBeenCalledOnce()
+  expect(mock.pause).toHaveBeenCalledOnce()
+  blocked.resolve()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(detached).toBe(true)
+  const saved = sent.filter((m) => m.type === 'saved-end')
+  expect(saved).toHaveLength(1)
+  expect(saved[0]!.samples[0]!.data).toEqual(Uint8Array.of(48))
+  expect(sent.some((m) => m.type === 'shot' || m.type === 'original')).toBe(false)
+})
+
 it('uses enough incoming AVC packets to start WebCodecs without scanning those packets', async () => {
   const { handle } = setup()
   handle(fragment(0, 71))

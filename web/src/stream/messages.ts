@@ -7,10 +7,14 @@ export type Swatch = {
   codes: Uint16Array<ArrayBuffer>, neutral?: boolean,
 }
 
+/** A final range of this source that survived a backwards seek, on the media clock. */
+export type BufferedEnd = { from: number, to: number }
+
 /** The parts of @banou/media-player's PlaybackOutput used by Cadence. Buffers always belong to the caller. */
 export type PlaybackOutput =
   | { type: 'init', data: ArrayBuffer }
-  | { type: 'run', pts: number, from: number }
+  | { type: 'run', pts: number, from: number, bufferedEnd?: BufferedEnd }
+  | ({ type: 'buffered-end' } & BufferedEnd)
   | { type: 'fragment', data: ArrayBuffer }
   | { type: 'end' }
 
@@ -62,6 +66,8 @@ export type CadenceDecision = Readonly<{
   start: number, end: number, converted: boolean, reason: string, independentPercent?: number,
 }>
 
+export type Sample = { time: number, key: boolean, open?: boolean, data: Uint8Array<ArrayBuffer> }
+
 export type Clock = {
   type: 'clock', epoch: number, time: number, playing: boolean, rate: number, mode: CadenceMode,
   /** First frame of the shot the page has actually shown in this epoch. */
@@ -69,6 +75,8 @@ export type Clock = {
   colour?: DisplayColour, measuringColour?: boolean, revision: number, background?: boolean, ended?: boolean,
 }
 export type Input =
+  | ({ type: 'give-end' } & BufferedEnd)
+  | { type: 'restore-end', samples: Sample[] }
   | { type: 'start', init: ArrayBuffer, pts: number, from: number, zero?: number, decoderUrl?: string }
   | { type: 'fragment', data: ArrayBuffer }
   | { type: 'end' }
@@ -86,5 +94,6 @@ export type Picture = {
   join: { shot: number, pts: number | null, cut?: number }
 }
 export type Output = CadenceEvent | Picture | Swatch | { type: 'received', bytes: number } | { type: 'origin', time: number }
+  | { type: 'saved-end', samples: Sample[] }
   | { type: 'surface', time: number, grid?: Uint8ClampedArray<ArrayBuffer> }
   | { type: 'plans', revision: number, plans: CadencePlan[], decisions: CadenceDecision[] }

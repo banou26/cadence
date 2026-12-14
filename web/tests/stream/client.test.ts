@@ -661,6 +661,96 @@ describe('Cadence attached to a host player', () => {
     r.c.destroy()
   })
 
+  it.for([false, true])('requires a matching confirmation to reuse packets from a finished run (early %s)', (early) => {
+    const r = rig()
+    r.start()
+    const old = r.workers[0]!
+    const range = { from: 40.541, to: 58.559 }
+    r.c.onOutput({ type: 'end' })
+    r.c.onOutput({ type: 'run', from: 0, pts: -10, bufferedEnd: range })
+    expect(old.postMessage).toHaveBeenLastCalledWith({ type: 'give-end', ...range })
+    const confirm = () => r.c.onOutput({ type: 'buffered-end', ...range })
+    const data = Uint8Array.of(12)
+    const samples = [{ key: true, time: range.from, data }]
+    r.c.onOutput({ type: 'buffered-end', ...range, to: 61 })
+    if (early) confirm()
+    const restored = () => r.inputs().filter((x) => x.type === 'restore-end')
+    expect(restored()).toEqual([])
+    old.onmessage({ data: { type: 'saved-end', samples } })
+    expect(old.terminate).toHaveBeenCalledOnce()
+    if (!early) expect(restored()).toEqual([])
+    confirm()
+    confirm()
+    expect(restored()).toEqual([{ type: 'restore-end', samples }])
+    expect(r.workers[1]!.postMessage).toHaveBeenCalledWith({ type: 'restore-end', samples }, [data.buffer])
+    expect(r.events).toEqual([])
+    r.c.destroy()
+  })
+
+  it.for(['same run', 'offset', 'init', 'destroy', 'timeout', 'unclosed', 'other run'])(
+    'drops an inapplicable or stale retained end (%s)', (fault) => {
+      vi.useFakeTimers()
+      try {
+        const r = rig()
+        r.start()
+        const old = r.workers[0]!
+        const range = { from: 5, to: 15 }
+        if (fault !== 'unclosed') r.c.onOutput({ type: 'end' })
+        r.c.onOutput({ type: 'run', from: fault === 'same run' ? 6 : 0, pts: fault === 'offset' ? -1 : -10, bufferedEnd: range })
+        if (fault === 'init') r.start()
+        if (fault === 'destroy') r.c.destroy()
+        if (fault === 'timeout') vi.advanceTimersByTime(2000)
+        if (fault === 'other run') r.c.onOutput({ type: 'run', from: 3, pts: -10 })
+        expect(old.terminate).toHaveBeenCalledOnce()
+        old.onmessage({ data: { type: 'saved-end', samples: [{ key: true, time: 5, data: Uint8Array.of(1) }] } })
+        r.c.onOutput({ type: 'buffered-end', ...range })
+        expect(r.inputs().some((m) => m.type === 'restore-end')).toBe(false)
+        r.c.destroy()
+      } finally { vi.useRealTimers() }
+    })
+
+  it('can rejoin the same buffered end again without an ordinary end or a stale picture', () => {
+    const r = rig()
+    r.start()
+    r.c.onOutput({ type: 'end' })
+    const range = { from: 40.541, to: 58.559 }
+    const saved = { type: 'saved-end' as const, samples: [{ time: 40.541, key: true, data: Uint8Array.of(7) }] }
+    for (let i = 0; i < 2; i++) {
+      const previous = r.workers.at(-1)!
+      r.c.onOutput({ type: 'run', from: 0, pts: -10, bufferedEnd: range })
+      expect(r.picture(0, 1, { worker: previous }).close).toHaveBeenCalledOnce()
+      previous.onmessage({ data: saved })
+      r.c.onOutput({ type: 'buffered-end', ...range })
+      expect(r.inputs().filter((x) => x.type === 'restore-end')).toHaveLength(1)
+      expect(previous.terminate).toHaveBeenCalledOnce()
+    }
+    r.c.onOutput({ type: 'end' })
+    expect(r.inputs().some((x) => x.type === 'end')).toBe(false)
+    r.c.destroy()
+  })
+
+  it.for(['early', 'late', 'stale'])('drops a retained end before it exceeds the input budget (%s)', (when) => {
+    vi.useFakeTimers()
+    try {
+      const r = rig()
+      r.start()
+      const old = r.workers[0]!
+      const range = { from: 5, to: 10 }
+      r.c.onOutput({ type: 'end' })
+      r.c.onOutput({ type: 'run', from: 0, pts: -10, bufferedEnd: range })
+      const fill = () => r.c.onOutput({ type: 'fragment', data: new ArrayBuffer(48 * 1024 * 1024) })
+      if (when === 'early') fill()
+      old.onmessage({ data: { type: 'saved-end', samples: [{ time: 5, key: true, data: Uint8Array.of(1) }] } })
+      if (when === 'late') fill()
+      if (when === 'stale') vi.advanceTimersByTime(61_000)
+      r.c.onOutput({ type: 'buffered-end', ...range })
+      expect(r.inputs().some((x) => x.type === 'restore-end')).toBe(false)
+      if (when !== 'stale') expect(r.inputs().some((x) => x.type === 'fragment')).toBe(true)
+      expect(r.events).toEqual([])
+      r.c.destroy()
+    } finally { vi.useRealTimers() }
+  })
+
   it('isolates remuxer runs, including callbacks still in flight on the old worker', () => {
     const r = rig()
     r.start()

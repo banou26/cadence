@@ -892,8 +892,20 @@ the stuck patch does not judge them. ep-a518 keeps a 1 px hairline 2 px off a co
 ## 7. Live analysis in a host player
 
 The library in `web/src/stream/` starts from a MediaSource initialization segment, the remuxer's time offset
-and the fragments it appends. A new run replaces the worker and all its state. The worker has no source URL,
-stored measurements, episode index or per-title decisions. It can load an optional decoder supplied by the host.
+and the fragments it appends. A new run replaces the worker and starts fresh analysis.
+If the same initialization and timestamp offset still apply, the host can announce a final
+range it retained across a backward seek. Only original compressed packets can move from
+the previous worker. No decode state, analysis results or selected shots survive the change.
+Transfer at most 720 packets and 16 MiB within the 48 MiB input budget. Give the retiring
+worker one second to respond. Discard the packet list after one minute without confirmation
+or sooner if new input needs the space. The host must confirm the exact endpoints after an
+append joins the ranges and the run stops at the buffered end. The first group must start
+at a closed random access point. Overlapping packets must agree byte for byte in decode
+order, including timing, and presentation order must be continuous before any packet
+enters the active window. A failed check leaves the existing run untouched.
+
+The worker has no source URL, stored measurements, episode index or per-title decisions.
+It can load an optional decoder supplied by the host.
 The video element owns time and sound. Falling behind cannot delay a media append.
 
 Presentation order comes from decode time and composition offsets. A complete group ends at a random

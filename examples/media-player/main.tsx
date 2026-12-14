@@ -172,6 +172,7 @@ const Playback = ({ source }: { source: RemuxerInput }) => {
     }
     setTrial(state)
     return {
+      bufferedEnd: true,
       onOutput(output) {
         if (output.type === 'run') state.decoder = state.reason = undefined
         state.cadence.onOutput(output)

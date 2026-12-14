@@ -1,5 +1,5 @@
 import type { Feed } from '../source/decode.ts'
-import type { Edge } from './messages.ts'
+import type { BufferedEnd, Edge } from './messages.ts'
 import type { Sample, VideoTrack } from './mp4.ts'
 
 import { FILM_PERIODS } from '../record/timeline.ts'
@@ -82,6 +82,49 @@ export const append = (s: Window, samples: Sample[], end = false) => {
     finish(s)
     s.complete = true
   }
+}
+
+const END_BYTES = 16 * 1024 * 1024
+const END_SAMPLES = 24 * 30
+
+/** Detach only complete groups from the very end of the previous run. A muxed range
+ * can start an audio frame after the key picture. Open groups need a predecessor. */
+export const bufferedEnd = (s: Window, range: BufferedEnd): Sample[] => {
+  if (!s.complete) return []
+  const first = s.groups.findIndex((g) => Math.abs(g.times[0]! - range.from) <= 0.025)
+  if (first < 0) return []
+  const groups = s.groups.slice(first)
+  if (groups[0]!.samples[0]!.open || s.next - groups[0]!.first > END_SAMPLES) return []
+  const last = groups.at(-1)!.times.at(-1)!
+  if (!s.steps.some((step) => Math.abs(last + step - range.to) <= 0.025)) return []
+  if (groups.reduce((bytes, g) => bytes + g.bytes, 0) > END_BYTES) return []
+  return groups.flatMap((g) => g.samples)
+}
+
+const samePacket = (a: Sample, b: Sample) => {
+  if (a.time !== b.time || a.key !== b.key || !!a.open !== !!b.open || a.data.length !== b.data.length) return false
+  for (let i = 0; i < a.data.length; i++) if (a.data[i] !== b.data[i]) return false
+  return true
+}
+
+/** Only the host can confirm that an earlier run still supplies the end of the video.
+ * Check any overlapping packets in decode order and the full timeline in presentation order.
+ * Validate on copies of the queues so a gap or duplicate leaves the active run untouched. */
+export const appendEnd = (s: Window, samples: Sample[]) => {
+  if (s.complete || !s.pending.length || !samples[0]?.key || samples[0].open || samples.length > END_SAMPLES) return false
+  const last = [...s.groups.flatMap((g) => g.samples), ...s.pending]
+  const start = last.findIndex((x) => x.key && x.time === samples[0]!.time)
+  const overlap = start < 0 ? 0 : last.length - start
+  if (overlap > samples.length) return false
+  for (let i = 0; i < overlap; i++) if (!samePacket(last[start + i]!, samples[i]!)) return false
+  const next = { ...s, groups: s.groups.slice(), pending: s.pending.slice() }
+  try {
+    append(next, samples.slice(overlap), true)
+  } catch {
+    return false
+  }
+  Object.assign(s, next)
+  return true
 }
 
 // An AVC IDR closes the preceding group. Its own packets can help WebCodecs reorder that

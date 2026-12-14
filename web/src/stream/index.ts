@@ -40,7 +40,7 @@ export type Cadence = {
   destroy: () => void
 }
 
-type Queued = Picture & { readyAtCut?: number }
+type Queued = Picture & { readyAtCut?: number, continuous?: boolean }
 type Presentation = { pts: number, wall: number, expected: number }
 
 const MAX_PENDING = 48 * 1024 * 1024
@@ -324,7 +324,8 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
     const entry = (p: Queued) => {
       // An intended hold ends on a known boundary. After an unexpected underrun
       // the source can be on another drawing, so match a whole picture again.
-      if (p.join.shot === joined && (!canvas.hidden || p.notBefore > lastStart)) return
+      const afterHold = p.notBefore > lastStart && p.continuous
+      if (p.join.shot === joined && (!canvas.hidden || afterHold)) return
       // The compositor can present the new drawing before currentTime reaches the cut.
       if (p.readyAtCut !== undefined && (!presented || presented.pts < p.readyAtCut - 0.0011)) return
       return p.join.pts
@@ -459,7 +460,14 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
         }
         // The display device, the first draw or the message itself can be late even
         // when analysis finished early. Only a picture already here can make the cut.
-        queue.push(m.join.cut !== undefined && time <= m.join.cut ? { ...m, readyAtCut: m.join.cut } : m)
+        const pic: Queued = m
+        if (m.join.cut !== undefined && time <= m.join.cut) pic.readyAtCut = m.join.cut
+        // A coarse clock can pass over the first interval after a hold. Remember
+        // that it reached the queue only while the following intervals overlap.
+        const prev = queue.at(-1)
+        pic.continuous = m.from === m.notBefore || !!(prev?.continuous && prev.join.shot === m.join.shot &&
+          prev.notBefore === m.notBefore && prev.to >= m.from)
+        queue.push(pic)
         wake()
         return
       }

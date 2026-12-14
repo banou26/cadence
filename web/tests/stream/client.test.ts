@@ -197,6 +197,21 @@ describe('Cadence attached to a host player', () => {
     r.c.destroy()
   })
 
+  it('requires a fresh match when the opening after a deliberate hold was also lost', () => {
+    const r = rig()
+    r.start()
+    r.enter()
+    r.tick(0.04, 40)
+    const resumed = Array.from({ length: 12 }, (_, i) => r.picture((12 + i) / 60, (13 + i) / 60,
+      { notBefore: 0.05, join: { shot: 0, pts: i === 3 ? 0.25 : null } }))
+    r.tick(0.201, 201)
+    expect(r.canvas.hidden).toBe(true)
+    vi.stubGlobal('VideoFrame', function () { return { timestamp: 250_000, close: vi.fn() } })
+    r.tick(0.252, 252)
+    expect(r.receive).toHaveBeenCalledExactlyOnceWith(resumed[3])
+    r.c.destroy()
+  })
+
   it('uses refresh time between coarse media clock readings and stops when the video stalls', () => {
     const r = rig()
     r.start()

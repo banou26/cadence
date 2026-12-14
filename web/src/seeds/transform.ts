@@ -334,5 +334,5 @@ export const transformOn = async (device: GPUDevice) => {
     return { frame: { ...lv.buffers, specs, means } as Frame, jobs }
   }
 
-  return { levels, means3, zoomed, frame, frameUnits, pair, pairUnits, halves, surfaces, lines, work }
+  return { levels, means3, zoomed, frame, frameUnits, pair, pairUnits, halves, surfaces, lines, peakJobs, work }
 }

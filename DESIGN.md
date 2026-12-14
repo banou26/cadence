@@ -954,6 +954,22 @@ Within a batch, alignments with the same parameters can bind the same immutable 
 The ten iteration weights depend on the scale and the first block. Release the shared
 buffers after submitting the batch. Each pair still has its own writable jobs.
 
+Track alignment measures a quarter of a job at a time until the device can group them.
+Within one submission and iteration, independent quarters can share a dispatch. Each job
+keeps its own row of 128 partial sums. The solve reads every block in the same order,
+including when the submission ends partway through that row.
+
+To check the nine quarter-pixel offsets of a track, project the three diagonal offsets.
+Translation after projection changes each coordinate independently, even in perspective.
+Every combination of the resulting columns and rows is inside exactly when the three
+diagonals are inside. The centre supplies the interval residual. The other eight readings
+use only the bilinear luma value, in the same order and precision as at the centre.
+
+The final pass of candidate selection reserves a grid of cell counts only for candidates
+still under consideration. Pruning can reduce that set. When only the identity remains,
+release the grid. The host copies the surviving counts directly from each mapped piece
+into independent weights, one sixteenth per point, before releasing the mapping.
+
 The scanner reads the original colour planes, checks cuts and accumulates a single shot of half precision
 luma. It releases that luma before linking in float32 and releases the linking buffers before judging the
 outputs. The order also checks the parts of another track where it moves and where the lead is at rest.

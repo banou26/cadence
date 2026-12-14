@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vite-plus/test'
 
 import { storage } from '../../src/device.ts'
-import { alignmentTimes, alignOn } from '../../src/link/measure.ts'
+import { alignmentTimes, alignOn, sumGrid } from '../../src/link/measure.ts'
 import { IDENTITY_MATRIX } from '../../src/seeds/host.ts'
 import { recorder } from '../render/recorder.ts'
 
@@ -20,6 +20,28 @@ describe('the alignments on a recording card', () => {
     expect(r.made.filter((b) => !b.destroyed)).toEqual([])
   })
 
+  it('covers each quarter exactly once when a submit starts or ends within a job', () => {
+    for (let jobs = 1; jobs <= 8; jobs++) {
+      for (let start = 0; start < 4 * jobs; start++) {
+        for (let stop = start + 1; stop <= 4 * jobs; stop++) {
+          const work: number[] = []
+          for (let q = start; q < stop;) {
+            const [width, height] = sumGrid(jobs, q, stop - q)
+            expect(width * height).toBeGreaterThan(0)
+            expect(q % 4 + width).toBeLessThanOrEqual(4)
+            for (let row = 0; row < height; row++) {
+              for (let col = 0; col < width; col++) work.push(q + 4 * row + col)
+            }
+            q += width * height
+          }
+          expect(work).toEqual(Array.from({ length: stop - start }, (_, i) => start + i))
+        }
+      }
+      // The next solve and any later steps can share the submit, never the dispatch.
+      expect(sumGrid(jobs, 0, 4 * jobs + 5)).toEqual([4, jobs])
+    }
+  })
+
   it('on a warm card, runs a chunk together and never replaces its shared maps mid-submit', async () => {
     const r = recorder({ timestamps: true, rate: (label) => label === 'measure sums' ? 5000 : 100 })
     const times = alignmentTimes()
@@ -35,7 +57,8 @@ describe('the alignments on a recording card', () => {
     map.destroy()
     expect(al.stats.submits).toBe(chunks.length)
     expect(r.calls.filter((c) => c.startsWith('beginComputePass'))).toHaveLength(chunks.length)
-    expect(r.calls.filter((c) => c.startsWith('  dispatchWorkgroups'))).toHaveLength(chunks.length * (5 + 6 * 17))
+    expect(r.calls.filter((c) => c.startsWith('  dispatchWorkgroups'))).toHaveLength(chunks.length * (5 + 6 * 2))
+    expect(r.calls.filter((c) => c === '  dispatchWorkgroups 128 4')).toHaveLength(chunks.length * 6)
     expect(al.stats.steps).toBe(chunks.length * 6)
     expect(al.stats.reads).toBe(1)
     expect(al.stats.longestGpu).toBeLessThan(40)

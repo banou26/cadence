@@ -2,8 +2,9 @@ import { describe, expect, it } from 'vite-plus/test'
 
 import { storage } from '../../src/device.ts'
 import { cardOn } from '../../src/link/card.ts'
+import { mul } from '../../src/link/chains.ts'
 import { tracksOn } from '../../src/link/tracks.ts'
-import { IDENTITY_MATRIX } from '../../src/seeds/host.ts'
+import { IDENTITY_MATRIX, translation, type Matrix } from '../../src/seeds/host.ts'
 import { recorder } from '../render/recorder.ts'
 
 const cells = () => new Float32Array(32400)
@@ -21,6 +22,29 @@ it('splits the ownership questions before the matrices of a busy pair exceed the
 })
 
 describe('strict sums for multiple pairs', () => {
+  it('reconstructs all nine quarter-pixel positions from three projections, including perspective', async () => {
+    const { g } = recorder()
+    const frame = storage(g.device, 16)
+    const card = await cardOn(g, [frame, frame], 0.02, cells)
+    const tr = await tracksOn(g, card, [frame, frame], () => frame, 0.02)
+    const m: Matrix = [1.05, -0.05, 0.125, 0.05, 1.05, -3.375, 0.0001, -0.0002, 0.99]
+    const written: Matrix[] = []
+    const put = card.matrix
+    card.matrix = (value) => { written.push(value); return put(value) }
+    await tr.ops.strict!([{ q: 0, region: card.put(cells()), m }], 1, 'held')
+    expect(written).toHaveLength(3)
+    const delta = [-0.25, 0, 0.25]
+    for (const [x, dx] of delta.entries()) for (const [y, dy] of delta.entries()) {
+      const rows = [...written[x]!.slice(0, 3), ...written[y]!.slice(3, 6), ...written[1]!.slice(6)]
+      expect(rows).toEqual(mul(translation(dx, dy), m))
+      expect(written[x]!.slice(6)).toEqual(m.slice(6))
+    }
+    tr.destroy()
+    card.destroy()
+    frame.destroy()
+  })
+
+
   it.for(['fast', 'slow', 'no timestamps'])('keeps each sum separate and bounds the group on a %s card', async (kind) => {
     const r = recorder({ timestamps: kind !== 'no timestamps', rate: (label) => label === 'tracks strict' && kind === 'slow' ? 900 : 10 })
     const frame = storage(r.g.device, 16)

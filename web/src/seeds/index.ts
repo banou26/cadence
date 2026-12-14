@@ -27,7 +27,6 @@ export type Noise = { tau: number, stepped: boolean, picks: number[], moves: boo
 export type Found = { noise: Noise, stride: number, pairs: Linked[], allows: number, cells?: GPUBuffer[] }
 
 const CELLS = 32400
-const MOST = 13
 const SLOT_BYTES = 112 * 16
 const JOB_STRIDE = 256
 const SEGMENT = 64
@@ -271,7 +270,7 @@ export const seedsOn = async (g: Gpu) => {
   type PassLog = { q: number, pass: number, into: number, cover: [number, number][], keep: number[], prunes: number[][] }
   type Active = {
     q: number, a: number, b: number, k: number, models: Model[], alive: number[], kept: number[], supports: number[],
-    cands: GPUBuffer, energy: GPUBuffer, table: GPUBuffer, sup: GPUBuffer, mask: GPUBuffer, cells: GPUBuffer, done: boolean,
+    cands: GPUBuffer, energy: GPUBuffer, table: GPUBuffer, sup: GPUBuffer, mask: GPUBuffer, cells?: GPUBuffer, done: boolean,
     final?: Float32Array, log?: PassLog,
   }
 
@@ -304,7 +303,7 @@ export const seedsOn = async (g: Gpu) => {
         return {
           q, a: linked[q]![0], b: linked[q]![1], k: list.length, models: list.map((s) => s.model), alive: list.map((_, i) => i), kept: [], supports: [],
           cands: storage(device, new Uint8Array(c.data)), energy: storage(device, list.length * CELLS * 4), table: storage(device, Math.max(16, 4 << list.length)),
-          sup: storage(device, 64), mask: storage(device, POINTS * 4), cells: keep ? storage(device, MOST * CELLS * 4) : dummy, done: false,
+          sup: storage(device, 64), mask: storage(device, POINTS * 4), done: false,
         }
       })
       const writeAlive = (p: Active) => {
@@ -349,6 +348,8 @@ export const seedsOn = async (g: Gpu) => {
         // the pruning: decisive on the kept, the weakest dropped while under LEAST, every pair at once
         let asking = live.filter((p) => p.kept.length > 1)
         for (const p of live) if (p.kept.length <= 1) p.supports = []
+        // Only the last pass writes cells. A pruning retry can only remove candidates.
+        if (keep && it === rounds) for (const p of asking) p.cells = storage(device, p.kept.length * CELLS * 4)
         let preparedMean = -1
         while (asking.length) {
           for (const p of asking) {
@@ -363,7 +364,7 @@ export const seedsOn = async (g: Gpu) => {
               const prep = bi === 0 && needPrep
               return [(pass) => {
                 if (prep) prepareB(pass, frames[p.b]!, aroundB, true)
-                dispatch(pass, pipes.decisive, [u, frames[p.a]!, undefined, xs, p.cands, aroundB, p.energy, p.sup, p.mask, p.cells], 60, band[1] - band[0])
+                dispatch(pass, pipes.decisive, [u, frames[p.a]!, undefined, xs, p.cands, aroundB, p.energy, p.sup, p.mask, p.cells ?? dummy], 60, band[1] - band[0])
               }, weight + (prep ? 1 : 0)]
             })
           }), tally)
@@ -445,7 +446,8 @@ export const seedsOn = async (g: Gpu) => {
           })
         }
         for (const b of [p.cands, p.energy, p.table, p.sup, p.mask]) b.destroy()
-        if (keep) cellsOut[p.q] = p.cells
+        if (p.cells && result[p.q]) cellsOut[p.q] = p.cells
+        else p.cells?.destroy()
       }
     }
     aroundB.destroy()

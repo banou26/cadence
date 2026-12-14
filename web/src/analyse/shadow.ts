@@ -65,6 +65,14 @@ export const piecesOf = (sizes: number[], cap: number) => {
   if (cur.length) out.push(cur)
   return out
 }
+
+/** Copy one candidate from a mapped buffer, in words. Each cell covers sixteen points. */
+export const cellWeights = (counts: Uint32Array, start: number) => {
+  const weights = new Float32Array(CELLS)
+  for (let i = 0; i < CELLS; i++) weights[i] = counts[start + i]! / 16
+  return weights
+}
+
 /** At 1080p, 240 frames at both precisions and 360 frames at float32 alone each take 2,985,984,000 bytes. */
 export const LONGEST = 240
 export const linkable = (frames: number, single = false) => frames <= (single ? SCOUT_LONGEST : LONGEST)
@@ -460,10 +468,10 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
           for (const q of piece) { e.copyBufferToBuffer(s.cells![q]!, 0, staging, at, sizes[q]!); at += sizes[q]! }
           device.queue.submit([e.finish()])
           await gpuWait(device, staging.mapAsync(GPUMapMode.READ))
-          const words = new Uint32Array(staging.getMappedRange().slice(0))
+          const words = new Uint32Array(staging.getMappedRange())
           at = 0
           for (const q of piece) {
-            cells[q] = pairs[q]!.candidates.map((_, k) => Float32Array.from(words.subarray(at / 4 + k * CELLS, at / 4 + (k + 1) * CELLS), (v) => v / 16))
+            cells[q] = pairs[q]!.candidates.map((_, k) => cellWeights(words, at / 4 + k * CELLS))
             at += sizes[q]!
           }
         } finally {

@@ -73,13 +73,17 @@ fn tiles(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: 
   }
   let first = wg.x * TILE + li * (TILE / LANES);
   for (var p = first; p < min(first + TILE / LANES, size); p++) {
-    let y = i32(p / peaks.w);
-    let x = i32(p % peaks.w);
     let v = surface[base + p];
     var top = true;
-    for (var dy = -2; dy <= 2; dy++) {
-      for (var dx = -2; dx <= 2; dx++) {
-        if (at(base, y + dy, x + dx) > v) { top = false; }
+    // A single global maximum always wins its neighbourhood. Preserve the -1 sentinel
+    // for surfaces whose greatest value does not beat it.
+    if (peaks.count != 1u || v <= -1.0) {
+      let y = i32(p / peaks.w);
+      let x = i32(p % peaks.w);
+      for (var dy = -2; dy <= 2; dy++) {
+        for (var dx = -2; dx <= 2; dx++) {
+          if (at(base, y + dy, x + dx) > v) { top = false; }
+        }
       }
     }
     insert(li, select(-1.0, v, top), p);

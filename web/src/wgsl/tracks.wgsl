@@ -35,7 +35,14 @@ var<workgroup> cellN: array<atomic<u32>, 4>;
 var<workgroup> cellBad: array<atomic<u32>, 4>;
 var<workgroup> wsums: array<array<f32, 3>, 64>;
 
-// tracks._strict of the nine matrices pr.mats .. + 8 (index 4 the motion) at every point, and per cell of 4 x 4 points
+// A translation after projection changes each coordinate independently. The three diagonal offsets
+// supply the columns and rows of all nine samples. Only the centre needs a neighbourhood range.
+fn strictValue(x: f32, y: f32) -> f32 {
+  let b = bi(x, y);
+  return mix4(b, lumaB(b.x0, b.y0), lumaB(b.x1, b.y0), lumaB(b.x0, b.y1), lumaB(b.x1, b.y1), pr.zero);
+}
+
+// tracks._strict over the nine offset pairs at every point, and per cell of 4 x 4 points
 // _holds' rule (n >= 8 points seen, those seen and off or failing <= f32(0.1) n); four cells a workgroup. Sums a
 // workgroup into parts: the region's weight where its cell holds (16 a cell), _redrawn's w off and w (w = the weight
 // where seen and passed)
@@ -51,22 +58,33 @@ fn strict(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li:
   let j = 4u * cx + pt % 4u;
   let a = aAt(i, j);
   let w = region[cy * CW + cx];
-  var all = true;
-  var lo = 65504.0;
-  var hi = -65504.0;
+  var seen = false;
   var passed = false;
-  // a cell of weight 0 adds nothing to any sum: its readings are skipped (the whole cell alike)
-  if (w != 0.0) {
-    for (var k = 0u; k < 9u; k++) {
-      let rd = reading(pr.mats + k, i, j);
-      all = all && rd.inside;
-      lo = min(lo, rd.value);
-      hi = max(hi, rd.value);
-      if (k == 4u) { passed = rd.r <= pr.t1; }
+  var off = false;
+  if (w != 0.0 && textured(i, j)) {
+    let x = 2u * j;
+    let y = 2u * i;
+    var samples: array<Place, 3>;
+    for (var k = 0u; k < 3u; k++) {
+      samples[k] = place(pr.mats + k, f32(x), f32(y), f32(W - 1u), f32(H - 1u));
+    }
+    seen = samples[0].inside && samples[1].inside && samples[2].inside;
+    if (seen) {
+      let mid = readingAt(samples[1], x, y);
+      passed = mid.r <= pr.t1;
+      var lo = mid.value;
+      var hi = mid.value;
+      for (var col = 0u; col < 3u; col++) {
+        for (var row = 0u; row < 3u; row++) {
+          if (col == 1u && row == 1u) { continue; }
+          let value = strictValue(samples[col].ix, samples[row].iy);
+          lo = min(lo, value);
+          hi = max(hi, value);
+        }
+      }
+      off = lo - a > pr.t1 || a - hi > pr.t1;
     }
   }
-  let seen = w != 0.0 && all && textured(i, j);
-  let off = (lo - a > pr.t1) || (a - hi > pr.t1);
   if (seen) { atomicAdd(&cellN[c], 1u); }
   if (seen && (off || !passed)) { atomicAdd(&cellBad[c], 1u); }
   workgroupBarrier();

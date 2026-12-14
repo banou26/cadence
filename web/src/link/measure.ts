@@ -109,6 +109,15 @@ export const packOf = (cost: (u: number) => number, u0: number, count: number, r
   while (u0 + n < count && Number.isFinite(sum) && cost(u0 + n) <= unit && sum + cost(u0 + n) <= room) sum += cost(u0 + n++)
   return { n, sum }
 }
+
+/** Width in quarters and height in jobs for the next sums dispatch. Stop at the earlier
+ * of the solve or the submit boundary. A partial job always occupies a single row. */
+export const sumGrid = (jobs: number, first: number, remaining: number) => {
+  const n = Math.min(4 * jobs - first, remaining)
+  const column = first % 4
+  return column === 0 && n >= 4 ? [4, Math.floor(n / 4)] as const : [Math.min(n, 4 - column), 1] as const
+}
+
 /** Chunks of jobs one read-back ends at most (their job words and states side by side, 1024 bytes each). */
 const CHUNKS = 64
 
@@ -285,10 +294,14 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
           run(pass, pipes.scan, [c.u, undefined, undefined, undefined, undefined, undefined, undefined, head, undefined, rows], 1)
           run(pass, pipes.listRows, [c.u, undefined, undefined, chosen, undefined, undefined, undefined, head, marks, rows], Math.ceil(level.h * 16 / 64))
         }
-        for (const [, it, j] of these) {
+        for (let i = 0; i < these.length; i++) {
+          const [, it, j] = these[i]!
           if (it === -1) continue
-          if (j >= 0) run(pass, pipes.sums, [c.u, c.maps.a, c.maps.b, chosen, c.slot, wmaps, partial, head, undefined, undefined, undefined, undefined, undefined, undefined, parts[j]], 32, 1)
-          else {
+          if (j >= 0) {
+            const [width, height] = sumGrid(c.jobs.length, j, these.length - i)
+            run(pass, pipes.sums, [c.u, c.maps.a, c.maps.b, chosen, c.slot, wmaps, partial, head, undefined, undefined, undefined, undefined, undefined, undefined, parts[j]], 32 * width, height)
+            i += width * height - 1
+          } else {
             run(pass, pipes.step, [c.u, undefined, undefined, undefined, undefined, undefined, partial, undefined, undefined, undefined, c.slot, c.stateSlot, consts, nexts[it]], c.jobs.length)
             stats.steps++
           }

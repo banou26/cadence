@@ -9,7 +9,7 @@ import type { GateCard, Job, Read } from '../../src/gate/card.ts'
 import type { Track } from '../../src/record/track.ts'
 import type { Kind } from '../../src/source/index.ts'
 
-import { ANOTHER_KIND, F32_FRAME, gateShot, linkable, LONGEST, mayJoin, piecesOf, release, secondaryOf, stageOf } from '../../src/analyse/shadow.ts'
+import { ANOTHER_KIND, cellWeights, F32_FRAME, gateShot, linkable, LONGEST, mayJoin, piecesOf, release, secondaryOf, stageOf } from '../../src/analyse/shadow.ts'
 import { attemptBytes, RANGE } from '../../src/gate/attempt.ts'
 import { callsOf } from '../../src/gate/drag.ts'
 import { H, W } from '../../src/host.ts'
@@ -138,6 +138,14 @@ describe('the shadow\'s frames let go', () => {
     expect(freed).toBe(5)
     expect(f16.length + f32s.length).toBe(0)
   })
+})
+
+it('copies the right cell counts before releasing the mapped pair data', () => {
+  const counts = Uint32Array.from({ length: 3 * 32400 }, (_, i) => (i * 11) % 17)
+  const weights = cellWeights(counts, 32400)
+  const expected = Float32Array.from(counts.subarray(32400, 64800), (v) => v / 16)
+  counts.fill(0)
+  expect(weights).toEqual(expected)
 })
 
 // (wire3, the review of 5c6c457, 6) the scout's cells read back in pieces under a cap (the device's maxBufferSize, 256

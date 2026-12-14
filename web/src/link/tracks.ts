@@ -62,7 +62,7 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
   }
   const settle = () => { for (const b of made.splice(0)) b.destroy() }
 
-  /** Each strict test reads nine positions about m. Give it its own sums and add them on the host in raster order. */
+  /** Three diagonal offsets supply the nine positions about m. Add the workgroup sums in raster order. */
   const strict = async (jobs: StrictJob<number>[], required: number, kind: 'held' | 'share') => {
     if (required > jobs.length) throw new RangeError('more strict readings required than supplied')
     const out: number[] = []
@@ -72,7 +72,8 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
       if (kind === 'held') stats.holds += group.length
       const reads = group.map(({ q, region, m }, i): [GPUBuffer, number, number] => {
         const at = card.matrix(mul(translation(-0.25, -0.25), m))
-        for (const dx of [-0.25, 0, 0.25]) for (const dy of [-0.25, 0, 0.25]) if (dx !== -0.25 || dy !== -0.25) card.matrix(mul(translation(dx, dy), m))
+        card.matrix(m)
+        card.matrix(mul(translation(0.25, 0.25), m))
         const buffer = parts[i] ??= storage(device, 8100 * 3 * 4)
         run('strict', [params({ mats: at, keep: f32(0.1) }), frames[q], frames[q + 1], card.matsBuffer, card.bufferOf(region), buffer], 60, 135)
         return [buffer, 0, 8100 * 3 * 4]

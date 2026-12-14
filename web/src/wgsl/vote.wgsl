@@ -148,6 +148,10 @@ fn reading(m: u32, i: u32, j: u32) -> Reading {
   let x = 2u * j;
   let y = 2u * i;
   let p = place(m, f32(x), f32(y), f32(W - 1u), f32(H - 1u));
+  return readingAt(p, x, y);
+}
+
+fn readingAt(p: Place, x: u32, y: u32) -> Reading {
   let b = bi(p.ix, p.iy);
   let nw = around(b.x0, b.y0);
   let ne = around(b.x1, b.y0);

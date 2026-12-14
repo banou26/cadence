@@ -37,13 +37,17 @@ it.for([false, true])('shares ranges and keeps only final cells through a prunin
 
   const names = new Map<string, string>()
   const sent: string[] = []
+  const groups: string[] = []
   for (const line of calls) {
     const p = /^createComputePipelineAsync (#\d+) (\S+) /.exec(line)
     if (p) names.set(p[1]!, p[2]!)
     const set = /^  setPipeline (#\d+)$/.exec(line)
     if (set) sent.push(names.get(set[1]!)!)
+    if (sent.at(-1) === 'energies' && line.startsWith('  dispatchWorkgroups ')) groups.push(line.trim())
   }
-  expect(sent).toEqual(['prepRange', 'energies', 'pattern', 'energies', 'pattern', 'prepAround', 'decisive', 'decisive'])
+  expect(sent).toEqual(['prepRange', 'energies', 'energies', 'prepAround', 'decisive', 'decisive'])
+  // One group takes 42 complete cells with six candidates. The bands contain 68 and 67 rows.
+  expect(groups).toEqual(['dispatchWorkgroups 389 1 1', 'dispatchWorkgroups 383 1 1'])
   expect(made.slice(before).filter((x) => !x.destroyed)).toEqual([])
 })
 

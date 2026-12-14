@@ -3,7 +3,7 @@
 // candidate's place, the 3 x 3 mean read there, and whether the place lies inside. Candidates share a table
 // of the 3 x 3 ranges of frame b (packed f16) and, in decisive, its means (f32).
 // The identity reads at the host's positions (to the bit); a moving candidate at float32 places.
-// energy: each cell's Geman-McClure energy under each candidate; pattern: the count of points of every pattern of the
+// energies: each cell's Geman-McClure energy under each candidate and the count of points of every pattern of the
 // cover's c_k; decisive: tracks._decisive on the candidates kept, its mask, supports and cells' counts.
 // gains, rbest: _noise's first cover step of a pick and the residual under the seed that explains each cell best.
 
@@ -11,7 +11,6 @@ const PW: u32 = 960u;
 const PH: u32 = 540u;
 const CW: u32 = 240u;
 const CELLS: u32 = 32400u;
-const MOST: u32 = 13u;
 
 struct Pair {
   k: u32, kept: u32, cells: u32, p0: u32,       // candidates of the pair, of them kept (decisive), cells' counts wanted
@@ -32,7 +31,7 @@ struct Cands { list: array<Cand, 13>, kept: array<u32, 16>, alive: array<u32, 16
 @group(0) @binding(4) var<storage, read> cands: Cands;              // the pair's candidates, and those kept (decisive)
 @group(0) @binding(5) var<storage, read_write> aroundB: array<u32>; // [0..W*H): packed f16 (lo, hi); [W*H..2*W*H): f32 mean bits
 @group(0) @binding(6) var<storage, read_write> energy: array<f32>;   // candidate, cell
-@group(0) @binding(7) var<storage, read_write> counts: array<atomic<u32>>;   // pattern: 2^k; decisive and gains: one a candidate
+@group(0) @binding(7) var<storage, read_write> counts: array<atomic<u32>>;   // energies: 2^k; decisive and gains: one a candidate
 @group(0) @binding(8) var<storage, read_write> mask: array<u32>;     // decisive: bits of the kept candidates a point; rbest: the map
 @group(0) @binding(9) var<storage, read_write> cells: array<u32>;    // decisive: candidate, cell: points decisive (0 .. 16)
 
@@ -150,60 +149,69 @@ fn reading(k: u32, i: u32, j: u32, a: f32, full: bool) -> Reading {
   return Reading(max(lo - a, 0.0) + max(a - hi, 0.0), mean, pl.valid);
 }
 
-// one invocation a cell and candidate: the energy over its 16 points, in raster order, plus tau^2
-@compute @workgroup_size(16, 16)
-fn energies(@builtin(global_invocation_id) gid: vec3u) {
-  let g = vec3u(gid.x, gid.y + pair.r0, gid.z);
-  if (g.x >= CW || g.y >= pair.r1) { return; }
-  let k = cands.alive[g.z];
-  let z = pair.zero;
-  var s = 0.0;
-  for (var dy = 0u; dy < 4u; dy++) {
-    for (var dx = 0u; dx < 4u; dx++) {
-      let py = 4u * g.y + dy;
-      let px = 4u * g.x + dx;
-      let r = reading(k, py, px, lumaA(2u * px, 2u * py), false).r;
-      if (r > 0.0) {
-        let q = prod(r, pair.inv, z);
-        s = s + div(prod(r, r, z), 1.0 + prod(q, q, z));
-      }
-    }
-  }
-  energy[g.z * CELLS + g.y * CW + g.x] = s + pair.tt;
-}
-
-// the cover's c_k = r_k <= tau, inside, and the cell's energy at most twice the least of every candidate's: the count
-// of points of each pattern of bits
+// Each group takes as many whole cells as fit, one lane per candidate and cell.
+// Keep the 16 inside-and-within-tau bits alongside the energy until the cell's minimum is known.
+var<workgroup> costs: array<f32, 256>;
+var<workgroup> matches: array<u32, 256>;
 var<workgroup> table: array<atomic<u32>, 512>;
 
-@compute @workgroup_size(16, 16)
-fn pattern(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocation_index) li: u32) {
-  let g = vec3u(gid.x, gid.y + 4u * pair.r0, gid.z);
+@compute @workgroup_size(256)
+fn energies(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
+  let span = 256u / pair.k;
+  let start = pair.r0 * CW + wg.x * span;
+  let size = min(span, pair.r1 * CW - start);
+  let slot = li / span;
+  let c = li % span;
   let small = pair.k <= 9u;
   if (small) {
     for (var p = li; p < (1u << pair.k); p += 256u) { atomicStore(&table[p], 0u); }
   }
+  if (slot < pair.k && c < size) {
+    let cell = start + c;
+    let k = cands.alive[slot];
+    let z = pair.zero;
+    var s = 0.0;
+    var bits = 0u;
+    for (var dy = 0u; dy < 4u; dy++) {
+      for (var dx = 0u; dx < 4u; dx++) {
+        let py = 4u * (cell / CW) + dy;
+        let px = 4u * (cell % CW) + dx;
+        let rd = reading(k, py, px, lumaA(2u * px, 2u * py), false);
+        let r = rd.r;
+        if (r <= pair.t1 && rd.valid) { bits |= 1u << (4u * dy + dx); }
+        if (r > 0.0) {
+          let q = prod(r, pair.inv, z);
+          s = s + div(prod(r, r, z), 1.0 + prod(q, q, z));
+        }
+      }
+    }
+    let e = s + pair.tt;
+    energy[slot * CELLS + cell] = e;
+    costs[li] = e;
+    matches[li] = bits;
+  }
   workgroupBarrier();
-  if (g.x < PW && g.y < 4u * pair.r1) {
-    let a = lumaA(2u * g.x, 2u * g.y);
-    let cell = (g.y / 4u) * CW + g.x / 4u;
+  if (li < size) {
     var least = 3.0e38;
-    for (var k = 0u; k < pair.k; k++) { least = min(least, energy[k * CELLS + cell]); }
-    let limit = 2.0 * least;
+    for (var k = 0u; k < pair.k; k++) { least = min(least, costs[k * span + li]); }
+    for (var k = 0u; k < pair.k; k++) {
+      let at = k * span + li;
+      if (!(costs[at] <= 2.0 * least)) { matches[at] = 0u; }
+    }
+  }
+  workgroupBarrier();
+  for (var p = li; p < 16u * size; p += 256u) {
     var bits = 0u;
     for (var k = 0u; k < pair.k; k++) {
-      if (energy[k * CELLS + cell] <= limit) {
-        let rd = reading(cands.alive[k], g.y, g.x, a, false);
-        if (rd.r <= pair.t1 && rd.valid) { bits = bits | (1u << k); }
-      }
+      bits |= ((matches[k * span + p / 16u] >> (p % 16u)) & 1u) << k;
     }
     if (small) { atomicAdd(&table[bits], 1u); } else { atomicAdd(&counts[bits], 1u); }
   }
   workgroupBarrier();
   if (small) {
     for (var p = li; p < (1u << pair.k); p += 256u) {
-      let c = atomicLoad(&table[p]);
-      if (c > 0u) { atomicAdd(&counts[p], c); }
+      let count = atomicLoad(&table[p]);
+      if (count > 0u) { atomicAdd(&counts[p], count); }
     }
   }
 }
@@ -212,15 +220,9 @@ fn pattern(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocation_
 var<workgroup> means: array<array<f32, 13>, 64>;
 var<workgroup> evalid: array<vec2u, 64>;   // (e, valid) bits of the kept candidates a point
 var<workgroup> points: array<u32, 64>;     // point_k bits a point
-var<workgroup> sumsq: array<array<f32, 78>, 4>;
-var<workgroup> cellOf: array<vec4u, 4>;    // per cell: any invalid (bits), any point (0 or 1), e counts packed
-var<workgroup> ecount: array<array<u32, 13>, 4>;
+var<workgroup> winner: array<u32, 4>;       // only a candidate beating every other energy by over 2x can win a cell
+var<workgroup> sumsq: array<array<f32, 13>, 4>;
 var<workgroup> found: array<atomic<u32>, 13>;
-
-fn pairIndex(k: u32, j: u32) -> u32 {
-  // k < j, over 13: row k starts at k (25 - k) / 2
-  return k * (2u * MOST - k - 1u) / 2u + (j - k - 1u);
-}
 
 @compute @workgroup_size(64)
 fn decisive(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
@@ -242,75 +244,65 @@ fn decisive(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) l
     if (rd.valid) { v = v | (1u << q); }
     if (rd.r <= pair.t1 && rd.valid) { e = e | (1u << q); }
   }
-  evalid[li] = vec2u(e, v);
-  workgroupBarrier();
+  let allValid = (1u << n) - 1u;
   var pk = 0u;
-  for (var q = 0u; q < n; q++) {
-    if (((e >> q) & 1u) == 0u) { continue; }
-    var all = true;
+  if (v == allValid && countOneBits(e) == 1u) {
+    let q = firstTrailingBit(e);
+    pk = e;
     for (var o = 0u; o < n; o++) {
       if (o == q) { continue; }
       let d = means[li][q] - means[li][o];
-      if (((e >> o) & 1u) == 1u || !(abs(d) > pair.t2) || ((v >> o) & 1u) == 0u) { all = false; break; }
+      if (!(abs(d) > pair.t2)) { pk = 0u; break; }
     }
-    if (all) { pk = pk | (1u << q); }
   }
+  evalid[li] = vec2u(e, v);
   points[li] = pk;
+  if (pt == 0u) { winner[c] = n; }
   workgroupBarrier();
-  // the cell's sums in raster order: squares of mean differences, counts of e, any invalid, any point
-  let pairs = n * (n - 1u) / 2u;
-  for (var t = pt; t < pairs; t += 16u) {
-    var q = 0u;
-    var rest = t;
-    while (rest >= n - 1u - q) { rest -= n - 1u - q; q++; }
-    let o = q + 1u + rest;
+
+  // A single point decision or an invalid reading rules out the cell fallback for everyone.
+  let cellIndex = cy * CW + cx;
+  if (pt < n) {
+    var hits = 0u;
+    var ok = true;
+    for (var p = 0u; p < 16u; p++) {
+      let at = 16u * c + p;
+      if (points[at] != 0u || evalid[at].y != allValid) { ok = false; break; }
+      hits += (evalid[at].x >> pt) & 1u;
+    }
+    if (ok && hits >= 12u) {
+      let limit = 2.0 * energy[cands.kept[pt] * CELLS + cellIndex];
+      for (var o = 0u; o < n; o++) {
+        if (o != pt && !(energy[cands.kept[o] * CELLS + cellIndex] > limit)) { ok = false; break; }
+      }
+      // Energies are nonnegative, so at most one lane can pass the strict comparison.
+      if (ok) { winner[c] = pt; }
+    }
+  }
+  workgroupBarrier();
+
+  let q = winner[c];
+  if (q < n && pt < n && pt != q) {
+    let lo = min(q, pt);
+    let hi = max(q, pt);
     var s = 0.0;
     for (var p = 0u; p < 16u; p++) {
-      let d = means[16u * c + p][q] - means[16u * c + p][o];
+      let d = means[16u * c + p][lo] - means[16u * c + p][hi];
       s = s + prod(d, d, z);
     }
-    sumsq[c][pairIndex(q, o)] = s;
-  }
-  if (pt == 0u) {
-    var invalid = 0u;
-    var any = 0u;
-    for (var p = 0u; p < 16u; p++) {
-      invalid = invalid | (((1u << n) - 1u) & ~evalid[16u * c + p].y);
-      any = any | points[16u * c + p];
-    }
-    cellOf[c] = vec4u(invalid, select(0u, 1u, any != 0u), 0u, 0u);
-    for (var q = 0u; q < n; q++) {
-      var cnt = 0u;
-      for (var p = 0u; p < 16u; p++) { cnt += (evalid[16u * c + p].x >> q) & 1u; }
-      ecount[c][q] = cnt;
-    }
+    sumsq[c][pt] = s;
   }
   workgroupBarrier();
-  let cellIndex = cy * CW + cx;
-  let anyPoint = cellOf[c].y == 1u;
-  var bits = 0u;
-  for (var q = 0u; q < n; q++) {
-    var dec = ((pk >> q) & 1u) == 1u;
-    let insideQ = ((cellOf[c].x >> q) & 1u) == 0u && !anyPoint;
-    if (!dec && insideQ && ecount[c][q] >= 12u) {
-      let eq = energy[cands.kept[q] * CELLS + cellIndex];
-      var all = true;
-      for (var o = 0u; o < n; o++) {
-        if (o == q) { continue; }
-        let d = means[li][q] - means[li][o];
-        let s = sumsq[c][select(pairIndex(o, q), pairIndex(q, o), q < o)];
-        let told = abs(d) > pair.t2 || s > pair.told;
-        let insideO = ((cellOf[c].x >> o) & 1u) == 0u && !anyPoint;
-        let eo = energy[cands.kept[o] * CELLS + cellIndex];
-        if (!(told && eo > 2.0 * eq && insideO)) { all = false; break; }
-      }
-      dec = all;
-    }
-    if (dec) {
-      bits = bits | (1u << q);
-      atomicAdd(&found[q], 1u);
+  var bits = pk;
+  if (q < n) {
+    bits = 1u << q;
+    for (var o = 0u; o < n; o++) {
+      if (o == q) { continue; }
+      let d = means[li][q] - means[li][o];
+      if (!(abs(d) > pair.t2 || sumsq[c][o] > pair.told)) { bits = 0u; break; }
     }
   }
+  if (bits != 0u) { atomicAdd(&found[firstTrailingBit(bits)], 1u); }
   mask[i * PW + j] = bits;
   points[li] = bits;
   workgroupBarrier();
@@ -318,13 +310,10 @@ fn decisive(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) l
     let f = atomicLoad(&found[li]);
     if (f > 0u) { atomicAdd(&counts[li], f); }
   }
-  // the cells' counts of decisive points, a candidate (what the linking reads: Pair.decisive times 16)
-  if (pt == 0u && pair.cells == 1u) {
-    for (var q = 0u; q < n; q++) {
-      var cnt = 0u;
-      for (var p = 0u; p < 16u; p++) { cnt += (points[16u * c + p] >> q) & 1u; }
-      cells[q * CELLS + cellIndex] = cnt;
-    }
+  if (pt < n && pair.cells == 1u) {
+    var cnt = 0u;
+    for (var p = 0u; p < 16u; p++) { cnt += (points[16u * c + p] >> pt) & 1u; }
+    cells[pt * CELLS + cellIndex] = cnt;
   }
 }
 

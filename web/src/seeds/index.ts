@@ -53,7 +53,7 @@ export const seedsOn = async (g: Gpu) => {
   const make = (code: string, entry: string) => pipeline(device, entry, arithmetic + '\n' + code, {}, entry)
   const pipes = {
     prepRange: await make(pairsWgsl, 'prepRange'), prepAround: await make(pairsWgsl, 'prepAround'),
-    energies: await make(pairsWgsl, 'energies'), pattern: await make(pairsWgsl, 'pattern'), decisive: await make(pairsWgsl, 'decisive'),
+    energies: await make(pairsWgsl, 'energies'), decisive: await make(pairsWgsl, 'decisive'),
     gains: await make(pairsWgsl, 'gains'), rbest: await make(pairsWgsl, 'rbest'), okKeys: await make(pairsWgsl, 'okKeys'), ranks: await make(pairsWgsl, 'ranks'),
     histogram: await make(selectWgsl, 'histogram'), choose: await make(selectWgsl, 'choose'),
     reading: await make(intervalWgsl + '\n' + identityWgsl, 'reading'), bound: await make(intervalWgsl + '\n' + identityWgsl, 'bound'),
@@ -331,8 +331,11 @@ export const seedsOn = async (g: Gpu) => {
           const u = uni(p.alive.length, 0, false, band)
           return [(pass) => {
             if (bi === 0) prepareB(pass, frames[p.b]!, aroundB)
-            dispatch(pass, pipes.energies, [u, frames[p.a]!, undefined, xs, p.cands, aroundB, p.energy], 15, Math.ceil((band[1] - band[0]) / 16), p.alive.length)
-            dispatch(pass, pipes.pattern, [u, frames[p.a]!, undefined, xs, p.cands, aroundB, p.energy, p.table], 60, Math.ceil(4 * (band[1] - band[0]) / 16))
+            // Each lane measures one candidate on a 4 by 4 cell of the half-resolution grid.
+            // All candidates for the cell must fit in the same group to share the minimum.
+            const span = Math.floor(256 / p.alive.length)
+            const cells = (band[1] - band[0]) * (W / 8)
+            dispatch(pass, pipes.energies, [u, frames[p.a]!, undefined, xs, p.cands, aroundB, p.energy, p.table], Math.ceil(cells / span))
           }, weight + (bi === 0 ? 1 : 0)]
         })), tally)
         const tables = await sub.readBack(tally, live.map((p): [GPUBuffer, number] => [p.table, 4 << p.alive.length]))

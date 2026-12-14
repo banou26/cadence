@@ -953,6 +953,10 @@ The order of nonnegative half-precision luma values is the order of their unsign
 When comparing the candidates' means, add each valid tap in raster order with a float32 rounding
 after each addition. At the edge divide by the number of samples inside the picture.
 
+One workgroup can measure all candidates of a cell. Preserve the 16 residual terms in raster order
+for its energy, including readings outside the picture. For the cover, retain the points that are
+inside and within the noise threshold only when that candidate's energy is at most twice the least.
+
 For planar 8-bit and 10-bit input the live scan writes RGBA16 and packed half-precision
 luma in one pass. Compute luma from the same clipped and rounded RGB codes as a separate read.
 The timed probe keeps the separate luma pass so that it can still time that stage alone.
@@ -982,6 +986,11 @@ Translation after projection changes each coordinate independently, even in pers
 Every combination of the resulting columns and rows is inside exactly when the three
 diagonals are inside. The centre supplies the interval residual. The other eight readings
 use only the bilinear luma value, in the same order and precision as at the centre.
+
+A point can be decisive only when all retained candidates are inside and exactly one matches.
+The cell rule requires no decisive point, all readings inside, at least 12 matches and every
+other energy strictly over twice the candidate's. At most one candidate can pass. Only its
+comparisons need the raster-order sum of the 16 squared differences of means.
 
 The final pass of candidate selection reserves a grid of cell counts only for candidates
 still under consideration. Pruning can reduce that set. When only the identity remains,

@@ -8,7 +8,7 @@ import type { Repair } from '../source/host.ts'
 
 import { moduleOf } from '../device.ts'
 import { H, W } from '../host.ts'
-import { repairMatrix, UNIT } from '../source/host.ts'
+import { repairMatrix, scale16Of, UNIT } from '../source/host.ts'
 import { DISPLAY, GAIN, NEAR32 } from './host.ts'
 import { drawShader, liveShader, renderShader } from './shaders.ts'
 import { ZOOM_WORDS, zoomWeights } from './weights.ts'
@@ -142,8 +142,7 @@ export const engine = async (g: Gpu, source: Source, table?: Float32Array, slots
   const inStore = new Int32Array(LAYERS).fill(-1)
   const buffer = (size: number, usage = STORAGE | COPY_DST | COPY_SRC) => device.createBuffer({ size: Math.max(16, Math.ceil(size / 16) * 16), usage })
   const weights = zoomWeights()
-  const reciprocal = Math.fround(1 / 65535)
-  const unit16 = reference && values.every((v, i) => Object.is(v, Math.fround(i * reciprocal))) ? reciprocal : 0
+  const unit16 = scale16Of(values)
   const tableBuffer = buffer(values.byteLength + weights.byteLength)
   device.queue.writeBuffer(tableBuffer, 0, values)
   device.queue.writeBuffer(tableBuffer, values.byteLength, weights)
@@ -421,7 +420,7 @@ export const engine = async (g: Gpu, source: Source, table?: Float32Array, slots
      * near or what is written), the moved picture (P itself when the lead does not move: `movedOf`), P (frame n's
      * working values), the border's judging, and the store (frame m in layer `layerOf(m)`); `table` and `colour`, what
      * texel() reads a frame through. */
-    sides: { v: sideV, n: sideN, moved: movedBuffer, tmp, P, tally, store: view, table: tableBuffer, colour },
+    sides: { v: sideV, n: sideN, moved: movedBuffer, tmp, P, tally, store: view, table: tableBuffer, colour, unit16 },
     movedOf: (plan: Plan) => (still(plan) ? P : movedBuffer),
     layerOf, buffer, source, bytes, slots,
   }

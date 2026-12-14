@@ -4,7 +4,10 @@ import { readFileSync } from 'node:fs'
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
 import { NO_GRID, NO_NOISE, orderOn } from '../../src/gate/evidence.ts'
+import { gateOn } from '../../src/gate/card.ts'
 import { GRID, rankOf } from '../../src/gate/order.ts'
+import { engine } from '../../src/render/index.ts'
+import { units16 } from '../../src/source/host.ts'
 import type { Packer } from '../../src/gate/submits.ts'
 
 import { AIM, packerFor } from '../../src/gate/submits.ts'
@@ -28,6 +31,29 @@ const zoom = (s: number): Matrix => [s, 0, 3, 0, s, -2, 0, 0, 1]
 const STATS = ['reads', 'submits', 'paced', 'waitMs', 'readBytes', 'timed', 'longestGpu', 'gpuMs', 'longestOf'] as const
 
 afterEach(() => { vi.restoreAllMocks() })
+
+it('specializes both motion and hold checks only for an exactly scalable colour table', async () => {
+  const { g, calls } = recorder()
+  const values = units16().slice()
+  const inspect = async (expected: number) => {
+    const start = calls.length
+    const order = await orderOn(g, values)
+    const render = await engine(g, 'reference', values)
+    const gate = await gateOn(g, render, { drags: false })
+    const pipes = calls.slice(start).filter((s) => s.startsWith('createComputePipelineAsync '))
+    for (const name of ['evidence warpRows', 'evidence pairBits', 'holds warpRows', 'holds holdsLight']) {
+      const line = pipes.find((s) => s.includes(` ${name} `))
+      expect(line, name).toBeDefined()
+      expect(JSON.parse(line!.slice(line!.indexOf('{'))).UNIT16 ?? 0).toBe(expected)
+    }
+    gate.destroy()
+    render.destroy()
+    order.destroy()
+  }
+  await inspect(Math.fround(1 / 65535))
+  values[65535] = 0.99
+  await inspect(0)
+})
 
 describe('the exact RGB noise selection', () => {
   it('the integer shader rank agrees at every possible sample count', () => {

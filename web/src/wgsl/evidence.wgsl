@@ -44,6 +44,7 @@ fn cyi(y: i32) -> u32 { return u32(clamp(y, 0, i32(H) - 1)); }
 // `texel`): a byte's c / 255 (table[0 .. 255]), the repair (table[256 ..]: rows r, g, b, then the offsets), clamped to
 // [0, 1], times the gain (table[268]). Else the reference's uint16 through its to_float table.
 override TAB: bool = false;
+override UNIT16: f32 = 0.0;
 
 fn codeOf(rg: u32, ba: u32) -> vec3f {
   if (TAB) {
@@ -55,6 +56,10 @@ fn codeOf(rg: u32, ba: u32) -> vec3f {
     let b = prod(table[262u], c.r, z) + prod(table[263u], c.g, z) + prod(table[264u], c.b, z) + table[267u];
     let v = clamp(vec3f(r, g, b), vec3f(0.0), vec3f(1.0));
     return vec3f(prod(v.r, table[268u], z), prod(v.g, table[268u], z), prod(v.b, table[268u], z));
+  }
+  if (UNIT16 > 0.0) {
+    let c = vec3f(f32(rg & 0xffffu), f32(rg >> 16u), f32(ba & 0xffffu));
+    return fma(c, vec3f(UNIT16), vec3f(u.zero));
   }
   return vec3f(table[rg & 0xffffu], table[rg >> 16u], table[ba & 0xffffu]);
 }

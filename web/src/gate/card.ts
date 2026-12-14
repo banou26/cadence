@@ -469,10 +469,10 @@ const DRAG_BYTES = 48
 /** The proof's pipelines: the evidence's entries and holds.wgsl's, from one module, each on its own layout ('auto': each
  * entry binds what it reads, at most 7 storage buffers), through device.ts's cache. */
 const HOLD_ENTRIES: HoldKind[] = ['holdsFrame', 'warpRows', 'warpColumns', 'holdsLight', 'cellMedians', 'holdsGrid', 'pairBits', 'holdsTold', 'holdsBits']
-const holdPipes = async (device: GPUDevice, tab: boolean) => {
+const holdPipes = async (device: GPUDevice, tab: boolean, unit16: number) => {
   const code = evidenceShader + '\n' + holdsWgsl
   const made = await Promise.all(HOLD_ENTRIES.map((e) =>
-    pipeline(device, `holds ${e}`, code, { TAB: tab ? 1 : 0, HOLDS, TAG }, e === 'pairBits' ? 'holdsPair' : e)))
+    pipeline(device, `holds ${e}`, code, { TAB: tab ? 1 : 0, HOLDS, TAG, UNIT16: unit16 }, e === 'pairBits' ? 'holdsPair' : e)))
   return Object.fromEntries(HOLD_ENTRIES.map((e, i) => [e, made[i]!])) as Record<HoldKind, GPUComputePipeline>
 }
 
@@ -545,7 +545,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
   }
   const { layout, pipes, detailLayout, detail: detailPipe } = await kept.get(e.source)!
   const tab = e.source === 'tab'
-  const hp = await holdPipes(device, tab)
+  const hp = await holdPipes(device, tab, e.sides.unit16)
   const drags = opt.drags !== false
   const dp = drags ? await dragPipes(device) : undefined
   const costs = opt.costs ?? {}

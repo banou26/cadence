@@ -10,7 +10,7 @@ import { estimateOf } from '../src/link/solve.ts'
 import { tracksOn } from '../src/link/tracks.ts'
 import { matrixOf, moves } from '../src/record/track.ts'
 import { evidenceShader, frameWords, NO_NOISE, orderOn } from '../src/gate/evidence.ts'
-import { units16 } from '../src/source/host.ts'
+import { scale16Of, units16 } from '../src/source/host.ts'
 import { apartOf, finished, GRID, leadOf, meanOf, noisePairs, orderOf, shareOf, speedOf, stepBetween, stepOf } from '../src/gate/order.ts'
 
 // The order's page of the harness (order1, slice 5): the order of the modes held to the reference's golden shots
@@ -360,8 +360,53 @@ export const cellMedians = async (power: Power) => {
   return { errors, uncaptured: [...g.uncaptured] }
 }
 
+/** Check every native RGB code in each channel, with and without the exact scale. */
+export const nativeChannels = async (power: Power) => {
+  const g = await gpu(power)
+  const { device } = g
+  const source = evidenceShader + `
+    @group(0) @binding(14) var<storage, read_write> channels: array<vec4f>;
+    @compute @workgroup_size(128)
+    fn ramp(@builtin(global_invocation_id) id: vec3u) {
+      let k = id.x;
+      let c = codeOf(k | ((65535u - k) << 16u), (k ^ 43690u) | 0xffff0000u);
+      channels[k] = vec4f(c, 1.0);
+    }`
+  const table = units16().slice()
+  const input = storage(device, table)
+  const out = storage(device, 65536 * 16)
+  const u = uniform(device, new Uint32Array(16))
+  const errors: number[] = []
+  try {
+    for (const modified of [false, true]) {
+      if (modified) {
+        table[65535] = 0.75
+        device.queue.writeBuffer(input, 0, table)
+      }
+      const pipe = await pipeline(device, 'native channels', source, { UNIT16: scale16Of(table) }, 'ramp')
+      const encoder = device.createCommandEncoder()
+      const pass = encoder.beginComputePass()
+      pass.setPipeline(pipe)
+      pass.setBindGroup(0, bind(device, pipe, [u, input, ...Array<undefined>(12), out]))
+      pass.dispatchWorkgroups(512)
+      pass.end()
+      device.queue.submit([encoder.finish()])
+      const data = new Float32Array(await read(device, out, out.size))
+      let wrong = 0
+      for (let i = 0; i < 65536; i++) {
+        if (!Object.is(data[4 * i], table[i]) || !Object.is(data[4 * i + 1], table[65535 - i]) ||
+          !Object.is(data[4 * i + 2], table[i ^ 43690]) || data[4 * i + 3] !== 1) wrong++
+      }
+      errors.push(wrong)
+    }
+  } finally {
+    for (const b of [input, out, u]) b.destroy()
+  }
+  return { errors, uncaptured: [...g.uncaptured] }
+}
+
 declare global { interface Window { order: Record<string, (...a: never[]) => unknown> } }
-window.order = { orderCase, colourStrips, noiseRanks, lighting, cellMedians }
+window.order = { orderCase, colourStrips, noiseRanks, lighting, cellMedians, nativeChannels }
 const info = document.createElement('pre')
 info.textContent = 'order: window.order.orderCase(power, name)'
 document.body.append(info)

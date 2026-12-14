@@ -14,7 +14,7 @@ import type { At, Band, Packer } from './submits.ts'
 import { gpuWait } from '../completion.ts'
 import { bind, pipeline, storage, uniform } from '../device.ts'
 import { f32, H, unnormalized, W } from '../host.ts'
-import { GAIN, repairMatrix, UNIT } from '../source/host.ts'
+import { GAIN, repairMatrix, scale16Of, UNIT } from '../source/host.ts'
 import { axisOf, IDENTITY, isTranslation, mul, normalized, taps } from '../record/track.ts'
 import arithmetic from '../wgsl/arithmetic.wgsl?raw'
 import evidenceWgsl from '../wgsl/evidence.wgsl?raw'
@@ -148,7 +148,8 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
   const { device } = g
   const code = evidenceShader
   const kinds = ['warpRows', 'warpColumns', 'noiseDiff', 'rowCounts', 'rowScan', 'scanRows', 'listRows', 'lightDiff', 'cellMedians', 'pairBits', 'frontCounts'] as const
-  const pipes = Object.fromEntries(await Promise.all(kinds.map(async (e) => [e, await pipeline(device, `evidence ${e}`, code, opt.tab ? { TAB: 1 } : {}, e)] as const))) as Record<typeof kinds[number], GPUComputePipeline>
+  const constants: Record<string, number> = opt.tab ? { TAB: 1 } : { UNIT16: scale16Of(table) }
+  const pipes = Object.fromEntries(await Promise.all(kinds.map(async (e) => [e, await pipeline(device, `evidence ${e}`, code, constants, e)] as const))) as Record<typeof kinds[number], GPUComputePipeline>
   const selection = opt.hostNoise ? undefined : await Promise.all([
     pipeline(device, 'evidence noiseRanks', code, {}, 'noiseRanks'),
     pipeline(device, 'evidence histogram', arithmetic + '\n' + selectWgsl, {}, 'histogram'),
@@ -328,7 +329,7 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
   /** The RGB pixels that fail the interval test under the identity, one count per pair. */
   const outside = async (frame: (q: number) => GPUBuffer, pairs: number[], thr: number) => {
     if (!pairs.length) return []
-    const pipe = await pipeline(device, 'evidence stillCounts', code + '\n' + stillRgb, opt.tab ? { TAB: 1 } : {}, 'stillCounts')
+    const pipe = await pipeline(device, 'evidence stillCounts', code + '\n' + stillRgb, constants, 'stillCounts')
     const plan = storage(device, planOf([IDENTITY]))
     const counts = storage(device, pairs.length * 4)
     const made = [plan, counts]

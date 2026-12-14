@@ -22,6 +22,14 @@ let values: Float32Array | undefined
 /** The reference's to_float for all 16 bit codes. Torch rounds the reciprocal before the multiply. */
 export const units16 = () => values ??= Float32Array.from({ length: 65536 }, (_, n) => n * f32(1 / 65535))
 
+/** Return the native channel multiplier only if it reproduces all 65,536 entries. Zero requests a table lookup. */
+export const scale16Of = (table: Float32Array) => {
+  if (table.length !== 65536) return 0
+  const scale = f32(1 / 65535)
+  for (let i = 0; i < table.length; i++) if (!Object.is(table[i], f32(i * scale))) return 0
+  return scale
+}
+
 /** The reference's gain: its 16 bit RGB puts white at io.WHITE (65283) of 65535. */
 export const GAIN = f32(WHITE / 65535)
 

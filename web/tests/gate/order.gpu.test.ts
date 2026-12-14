@@ -1,6 +1,6 @@
 /// <reference types="node" />
 import type { Browser, Page } from 'playwright'
-import type { cellMedians, colourStrips, lighting, noiseRanks } from '../../harness/order.ts'
+import type { cellMedians, colourStrips, lighting, nativeChannels, noiseRanks } from '../../harness/order.ts'
 
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
@@ -50,6 +50,11 @@ beforeAll(async () => {
   await page.waitForFunction(() => 'order' in window, undefined, { timeout: 30_000 })
 })
 afterAll(async () => { await page?.close(); await browser?.close() })
+
+it.for(['default', 'low-power'] as const)('native RGB channels match the full table on %s', async (power) => {
+  const result = await page.evaluate((p) => (window.order.nativeChannels as typeof nativeChannels)(p), power)
+  expect(result).toEqual({ errors: [0, 0], uncaptured: [] })
+})
 
 it.for(['default', 'low-power'] as const)('the stationary RGB test counts each changed pixel once on %s', async (power) => {
   const r = await page.evaluate((p) => (window.order.colourStrips as typeof colourStrips)(p), power)

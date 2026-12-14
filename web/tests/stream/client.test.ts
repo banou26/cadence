@@ -344,7 +344,146 @@ describe('Cadence attached to a host player', () => {
     r.c.destroy()
   })
 
-  it.for([true, false])('stays on the video between disputed holds until the clocks agree again (%s)', (agrees) => {
+  it.for([0.983, 0.967])('checks a due drawing even after a tiny clock step to %s', (time) => {
+    const r = rig()
+    vi.stubGlobal('VideoFrame', function () { return { timestamp: 1_000_000, close: vi.fn() } })
+    r.start()
+    r.enter(0.94)
+    const join = { shot: 0, pts: null }
+    const copy = r.picture(0.96, 1, { join, sourceOnly: true })
+    const next = r.picture(1, 1.02, { join, holdEnd: 1 })
+    r.tick(time - 0.001, 984)
+    expect(r.receive).toHaveBeenLastCalledWith(copy)
+    r.present(1, 995, 1000)
+    r.tick(time, 996)
+    expect(r.receive).toHaveBeenLastCalledWith(copy)
+    r.tick(time, 1000)
+    if (time === 0.983) {
+      expect(r.receive).toHaveBeenLastCalledWith(next)
+      expect(r.canvas.hidden).toBe(false)
+    } else {
+      expect(r.receive).not.toHaveBeenCalledWith(next)
+      expect(r.canvas.hidden).toBe(true)
+    }
+    r.c.destroy()
+  })
+
+  it.for([true, false])('retires a copy at a gap without advancing into the gap (already visible %s)', (visible) => {
+    const r = rig()
+    vi.stubGlobal('VideoFrame', function () { return { timestamp: 1_000_000, close: vi.fn() } })
+    r.start()
+    r.enter(0.94)
+    const join = { shot: 0, pts: null }
+    const copy = r.picture(0.96, 1, { join, sourceOnly: true })
+    const later = r.picture(1.01, 1.03, { join, holdEnd: 1 })
+    if (visible) r.tick(0.98, 980)
+    r.present(1, 1000)
+    r.tick(0.99, 1000)
+    expect(r.canvas.hidden).toBe(true)
+    if (visible) expect(r.receive).toHaveBeenCalledExactlyOnceWith(copy)
+    else expect(copy.close).toHaveBeenCalledOnce()
+    expect(r.receive).not.toHaveBeenCalledWith(later)
+    r.c.destroy()
+  })
+
+  it('shows the video if the next drawing has arrived on screen before the worker delivers the hold', () => {
+    const r = rig()
+    r.start()
+    r.enter(0.94)
+    const checked = r.picture(0.96, 0.98, { join: { shot: 0, pts: null } })
+    r.tick(0.96, 975)
+    expect(r.receive).toHaveBeenLastCalledWith(checked)
+    r.present(1, 1000)
+    r.tick(0.979, 1000)
+    expect(r.canvas.hidden).toBe(true)
+    const late = r.picture(0.98, 1, { sourceOnly: true, join: { shot: 0, pts: null } })
+    r.tick(0.99, 1008)
+    expect(late.close).toHaveBeenCalledOnce()
+    expect(r.canvas.hidden).toBe(true)
+    r.c.destroy()
+  })
+
+  it.for([false, true])('expires the outgoing pictures when the compositor reaches a cut (early report %s)', (early) => {
+    const r = rig()
+    vi.stubGlobal('VideoFrame', function () { return { timestamp: 1_000_000, close: vi.fn() } })
+    r.start()
+    r.picture(22 / 24, 23 / 24)
+    r.tick(0.943, 943)
+    const a = r.picture(23 / 24, 23.7 / 24, {
+      join: { shot: 0, pts: null }, edge: { side: 'first', pts: 23 / 24 },
+    })
+    const b = r.picture(23.4 / 24, 1, { join: { shot: 0, pts: null } })
+    r.picture(1, 1 + 0.5 / 24, { join: { cut: 1, shot: 24, pts: null }, notBefore: 1 })
+    const opening = r.picture(1 + 0.2 / 24, 1 + 0.9 / 24, { join: { cut: 1, shot: 24, pts: 1 }, notBefore: 1 })
+    r.tick(0.951, 970)
+    r.present(1, early ? 993 : 1000, 1000)
+    if (early) {
+      r.tick(0.971, 995)
+      expect(r.receive).toHaveBeenLastCalledWith(a)
+    }
+    r.tick(0.979, 1000)
+    expect(r.canvas.hidden).toBe(true)
+    if (!early) expect(a.close).toHaveBeenCalledOnce()
+    expect(b.close).toHaveBeenCalledOnce()
+    r.tick(1.007, 1017)
+    expect(r.receive).toHaveBeenLastCalledWith(opening)
+    r.c.destroy()
+  })
+
+  it('expires the old drawing before resuming when a second presentation overtakes a held copy', () => {
+    const r = rig()
+    let stamp = 0.958
+    vi.stubGlobal('VideoFrame', function () { return { timestamp: Math.round(stamp * 1e6), close: vi.fn() } })
+    r.start()
+    r.enter(0.94)
+    const join = { shot: 0, pts: null }
+    r.picture(0.96, 1, { join, sourceOnly: true })
+    r.picture(1, 1.02, { join, holdEnd: 1 })
+    const old = r.picture(1.02, 1.042, { join, holdEnd: 1 })
+    const tail = Array.from({ length: 8 }, (_, i) => r.picture(1.042 + i / 50, 1.042 + (i + 1) / 50, { join, holdEnd: 1 }))
+    r.tick(0.98, 980)
+    r.tick(0.99, 990)
+    r.present(1, 995)
+    r.tick(0.99, 995)
+    expect(r.canvas.hidden).toBe(true)
+    stamp = 1.042
+    r.present(stamp, 1042)
+    r.tick(1.03, 1042)
+    expect(r.receive).not.toHaveBeenCalledWith(old)
+    expect(old.close).toHaveBeenCalledOnce()
+    r.tick(1.045, 1050)
+    expect(r.receive).toHaveBeenLastCalledWith(tail[0])
+    r.c.destroy()
+  })
+
+  it('does not flash the overlay between holds when only alternate drawings agree', () => {
+    const r = rig()
+    let stamp = 0.958
+    vi.stubGlobal('VideoFrame', function () { return { timestamp: Math.round(stamp * 1e6), close: vi.fn() } })
+    r.start()
+    r.enter(0.94)
+    const join = { shot: 0, pts: null }
+    r.picture(0.96, 1, { join, sourceOnly: true })
+    r.tick(0.98, 980)
+    r.tick(0.99, 990)
+    let next = 0
+    for (let i = 0; i <= 16; i++) {
+      const time = 1 + i / 24
+      while (next <= i + 5) {
+        const from = 1 + next / 24, to = 1 + (next + 1) / 24
+        const sourceOnly = next % 2 === 1
+        r.picture(from, to, { join: { shot: 0, pts: sourceOnly ? null : from }, sourceOnly, holdEnd: from })
+        next++
+      }
+      stamp = (i < 9 && i % 2 === 0) ? time - 1 / 24 : time
+      expect(r.present(time, time * 1000)).toBe(true)
+      r.tick(i ? time : 0.99, time * 1000)
+      expect(r.canvas.hidden, `drawing ${i}`).toBe(i < 16)
+    }
+    r.c.destroy()
+  })
+
+  it.for([true, false])('can resume as soon as no disputed holds remain in the queue (%s)', (agrees) => {
     const r = rig()
     let stamp = 0.958
     vi.stubGlobal('VideoFrame', function () { return { timestamp: Math.round(stamp * 1e6), close: vi.fn() } })
@@ -366,8 +505,7 @@ describe('Cadence attached to a host player', () => {
     if (agrees) stamp = 1.042
     r.present(1.042, 1042)
     r.tick(1.043, 1043)
-    expect(r.canvas.hidden).toBe(!agrees)
-    if (agrees) expect(r.receive).toHaveBeenLastCalledWith(slots[2])
+    expect(r.canvas.hidden).toBe(true)
     r.tick(1.105, 1105)
     expect(r.canvas.hidden).toBe(false)
     expect(r.receive).toHaveBeenLastCalledWith(slots[5])

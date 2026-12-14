@@ -114,6 +114,89 @@ describe('Cadence attached to a host player', () => {
     r.c.destroy()
   })
 
+  it.for([60, 144, 240])('waits out isolated late arrivals and rejoins a buffered pan at %i Hz', (hz) => {
+    const r = rig()
+    r.start()
+    r.enter()
+    let next = 3
+    for (let i = 1; i < hz; i++) {
+      const time = i / hz
+      while (next / 60 <= time) {
+        const at = next / 60
+        r.picture(at, at + 1 / 60, { join: { shot: 0, pts: at } })
+        next += 2
+      }
+      r.tick(time, time * 1000)
+      if (time > 0.02) expect(r.canvas.hidden).toBe(true)
+    }
+    expect(r.receive).not.toHaveBeenCalled()
+    vi.stubGlobal('VideoFrame', function () { return { timestamp: 1_000_000, close: vi.fn() } })
+    const ready = Array.from({ length: 7 }, (_, i) =>
+      r.picture(1 + i / 60, 1 + (i + 1) / 60, { join: { shot: 0, pts: i ? null : 1 } }))
+    r.tick(1.002, 1002)
+    expect(r.receive).toHaveBeenCalledExactlyOnceWith(ready[0])
+    r.tick(1.018, 1018)
+    expect(r.receive).toHaveBeenLastCalledWith(ready[1])
+    r.c.destroy()
+  })
+
+  it('does not flash short islands between holds even with a full queue', () => {
+    const r = rig()
+    r.start()
+    r.enter()
+    const offer = (i: number, first: number) => r.picture(i / 60, (i + 1) / 60,
+      { notBefore: first / 60, join: { shot: 0, pts: null } })
+    offer(3, 3)
+    offer(5, 5)
+    offer(6, 5)
+    offer(7, 5)
+    const after = Array.from({ length: 12 }, (_, i) => offer(9 + i, 9))
+    for (let i = 2; i < 9; i++) {
+      r.tick((i + 0.1) / 60, i * 1000 / 60)
+      expect(r.canvas.hidden).toBe(true)
+    }
+    r.tick(0.151, 151)
+    expect(r.receive).toHaveBeenCalledExactlyOnceWith(after[0])
+    expect(r.c.stats()).toMatchObject({ shown: 2, expired: 4, queued: 11 })
+    r.c.destroy()
+  })
+
+  it('never bridges missing pictures or a cut to qualify a recovery', () => {
+    const r = rig()
+    r.start()
+    r.enter()
+    r.tick(0.03, 30)
+    vi.stubGlobal('VideoFrame', function () { return { timestamp: 50_000, close: vi.fn() } })
+    r.picture(0.05, 0.07, { join: { shot: 0, pts: 0.05 } })
+    r.picture(0.1, 0.12, { join: { shot: 0, pts: 0.1 } })
+    const cut = r.picture(0.12, 0.14, { notBefore: 0.12, join: { shot: 3, pts: null, cut: 0.12 } })
+    r.picture(0.14, 0.20, { notBefore: 0.12, join: { shot: 3, pts: null } })
+    r.tick(0.055, 55)
+    expect(r.canvas.hidden).toBe(true)
+    r.tick(0.105, 105)
+    expect(r.canvas.hidden).toBe(true)
+    r.tick(0.121, 121)
+    expect(r.receive).toHaveBeenCalledExactlyOnceWith(cut)
+    r.c.destroy()
+  })
+
+  it('matches the current drawing again after an underrun even if there is a long enough queue', () => {
+    const r = rig()
+    r.start()
+    r.enter()
+    r.tick(0.04, 40)
+    let stamp = 0.14
+    vi.stubGlobal('VideoFrame', function () { return { timestamp: stamp * 1e6, close: vi.fn() } })
+    const first = r.picture(0.1, 0.12, { join: { shot: 0, pts: 0.1 } })
+    for (let i = 6; i < 12; i++) r.picture(i / 50, (i + 1) / 50, { join: { shot: 0, pts: null } })
+    r.tick(0.101, 101)
+    expect(r.canvas.hidden).toBe(true)
+    stamp = 0.1
+    r.tick(0.108, 108)
+    expect(r.receive).toHaveBeenCalledExactlyOnceWith(first)
+    r.c.destroy()
+  })
+
   it('uses refresh time between coarse media clock readings and stops when the video stalls', () => {
     const r = rig()
     r.start()
@@ -127,12 +210,15 @@ describe('Cadence attached to a host player', () => {
     expect(r.c.stats().shown).toBe(3)
     r.tick(0.04, 157)
     expect(r.canvas.hidden).toBe(true)
-    const future = r.picture(0.10, 0.12)
+    vi.stubGlobal('VideoFrame', function () { return { timestamp: 100_000, close: vi.fn() } })
+    const future = r.picture(0.10, 0.12, { join: { shot: 0, pts: 0.10 } })
+    for (let i = 6; i < 11; i++) r.picture(i / 50, (i + 1) / 50, { join: { shot: 0, pts: null } })
     r.tick(0.04, 210)
     expect(r.c.stats().shown).toBe(3)
     expect(future.close).not.toHaveBeenCalled()
     r.tick(0.11, 219)
     expect(r.c.stats().shown).toBe(4)
+    expect(r.receive).toHaveBeenLastCalledWith(future)
     r.c.destroy()
   })
 
@@ -534,7 +620,11 @@ describe('Cadence attached to a host player', () => {
       const r = rig()
       r.start()
       r.enter(0.004)
+      // Stay inside the pan. An empty queue at this tick would now require a new handoff.
+      r.picture(0.04, 0.062, { join: { shot: 0, pts: null } })
       r.tick(0.044, 40)
+      expect(r.canvas.hidden).toBe(false)
+      r.receive.mockClear()
       const first = side === 'first'
       const pts = first ? 0.082 : 0.04
       const pic = r.picture(first ? 0.082 : 0.063, first ? 0.101 : 0.082, { edge: { pts, side } })
@@ -576,7 +666,10 @@ describe('Cadence attached to a host player', () => {
       const r = rig()
       r.start()
       r.enter(previous)
+      r.picture(0.04, 0.062, { join: { shot: 0, pts: null } })
       r.tick(0.044, 40)
+      expect(r.canvas.hidden).toBe(false)
+      r.receive.mockClear()
       r.picture(boundary, boundary + 0.015, { edge: { pts: boundary, side: 'first' }, notBefore })
       r.present(report, wall)
       r.tick(0.044, wall)

@@ -1131,6 +1131,14 @@ shows the original in gaps. A pause, seek, stall, mode change or new run immedia
 in flight. Original mode keeps analysing for comparison. Strict mode leaves an entire shot original when a
 single output is held.
 
+Once the original has appeared in a checked shot, isolated arrivals must not flash
+the overlay on and off. Resume only with continuous coverage in the page queue for
+one cycle of five outputs (two source frames at 24 fps), scaled down with the queue
+at slow playback rates. Count no coverage across a missing interval, a hold or a cut.
+After an unplanned gap within the same run of checked pictures, match a whole drawing
+to the video surface again. After a planned hold the raw clock still has to reach
+the next checked interval. The next shot uses its own ordinary entry check.
+
 The worker retains the compact readings for complete whole-image attempts within the rolling window.
 The display can change the action of any check, the edge depth and the fallback. This applies
 the same policy function as the reference player, at the original instants. A mode change replaces the

@@ -49,6 +49,21 @@ const HALF_OUTPUT = 1001 / 120000
 const HALF_FRAME = 1001 / 48000
 const EMPTY: readonly never[] = Object.freeze([])
 
+// After showing the original, wait for a full cycle of five outputs over two drawings.
+// A queue can be full of isolated pictures. Neither a hold nor a different shot counts
+// towards the run. Scale down with the worker's queue horizon at slow playback rates.
+const bufferedRun = (queue: readonly Queued[], time: number, rate: number) => {
+  const first = queue[0]!
+  const until = time + Math.min(1, rate) * 2 / 24
+  let through = first.to
+  for (let i = 1; through < until; i++) {
+    const p = queue[i]
+    if (!p || p.join.shot !== first.join.shot || p.notBefore !== first.notBefore || p.from > through) return false
+    through = p.to
+  }
+  return true
+}
+
 const keys = ['edge', 'blob', 'stuck', 'torn', 'carried', 'dragged', 'edgeDepth', 'fallback',
   'heldPercent', 'frameErrorPercent', 'shotErrorPercent', 'reversedPercent', 'dragEverywhere', 'independentPercent'] as const
 const checkedMode = (input: CadenceMode): CadenceMode => {
@@ -163,6 +178,7 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
   let from = 0, to = 0, ticked = -Infinity
   let lastTime = NaN, changedAt = 0, step = 0
   let joined: number | undefined
+  let lastStart = 0
   let comparing: number | undefined
   let comparisons = 0
   let request: number | undefined
@@ -306,7 +322,9 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
         (repeated || Math.abs(raw - boundary) <= HALF_OUTPUT) && Math.abs(time - boundary) <= HALF_OUTPUT
     }
     const entry = (p: Queued) => {
-      if (p.join.shot === joined) return
+      // An intended hold ends on a known boundary. After an unexpected underrun
+      // the source can be on another drawing, so match a whole picture again.
+      if (p.join.shot === joined && (!canvas.hidden || p.notBefore > lastStart)) return
       // The compositor can present the new drawing before currentTime reaches the cut.
       if (p.readyAtCut !== undefined && (!presented || presented.pts < p.readyAtCut - 0.0011)) return
       return p.join.pts
@@ -328,7 +346,8 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
       }
       return p.from <= time || matches(p, 'first')
     }
-    if (next && raw >= next.notBefore && due(next)) {
+    const recovering = next && canvas.hidden && next.join.shot === joined
+    if (next && raw >= next.notBefore && (!recovering || bufferedRun(queue, time, video.playbackRate)) && due(next)) {
       const pic = queue.shift()!
       try { context!.transferFromImageBitmap(pic.image) } catch {
         pic.image.close()
@@ -339,6 +358,7 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
       totals.shown++
       const entering = joined !== pic.join.shot
       joined = pic.join.shot
+      lastStart = pic.notBefore
       // On a high refresh display the next tick may still precede the nominal start of a picture
       // confirmed by the video. Do not switch back to the original between those ticks.
       from = Math.max(pic.notBefore, Math.min(raw, pic.from))

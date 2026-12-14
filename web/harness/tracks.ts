@@ -14,7 +14,7 @@ import { cardOn } from '../src/link/card.ts'
 import { chains, inverse, rigidOf, shareOf } from '../src/link/chains.ts'
 import { estimateOf, searchOf } from '../src/link/solve.ts'
 import { alignmentTimes, alignOn } from '../src/link/measure.ts'
-import { tracksOn } from '../src/link/tracks.ts'
+import { partsOf, tracksOn } from '../src/link/tracks.ts'
 import { IDENTITY_MATRIX, shift } from '../src/seeds/host.ts'
 
 // The tracks' page of the harness (link2, slice 4): the tab's tracks held to the reference's golden shots (web/tools/
@@ -518,7 +518,51 @@ const searchMask = async (power: Power, full: boolean) => {
   }
 }
 
-const entries = { tracksParts, tracksWhole, tracksOwn, tracksTab, measureEdge, searchWide, searchMask, alignStale }
+// Compare every output word after both alignment levels. Reuse the same buffers for
+// a wide strip, a tall strip and a square with equal spreads and three different remainders.
+const searchPartitions = async (power: Power) => {
+  const g = await gpu(power)
+  const size = 960 * 540
+  const frame = new Uint16Array(1920 * 1080)
+  const high = f16bits(0.75)
+  for (let y = 0; y < 540; y++) for (let x = y % 2; x < 960; x += 2) frame[2 * y * 1920 + 2 * x] = high
+  const a = storage(g.device, frame), b = storage(g.device, frame.byteLength)
+  const card = await cardOn(g, [a, b], 0.02, () => new Float32Array(CELLS))
+  const tr = await tracksOn(g, card, [a, b], () => a, 0.02)
+  let off = 0
+  try {
+    for (const [cols, count] of [[240, 251], [2, 252], [16, 256]] as const) {
+      const weights = new Float32Array(CELLS)
+      for (let i = 0; i < count; i++) weights[CELLS - 1 - i % cols - Math.floor(i / cols) * 240] = 1
+      const found = await tr.ops.search(0, IDENTITY_MATRIX, card.put(weights), [], 'translation')
+      if (!found) throw new Error('Missing search result.')
+      const actual = new Float32Array(await card.flush([[tr.align.weights, 0, 4 * size * 4], [card.bufferOf(found.cells), 0, CELLS * 4]]))
+      const expected = new Float32Array(4 * size + CELLS)
+      const ys: number[] = [], xs: number[] = []
+      for (let y = 0; y < 540; y++) for (let x = y % 2; x < 960; x += 2) {
+        const cell = Math.floor(y / 4) * 240 + Math.floor(x / 4)
+        if (!weights[cell]) continue
+        ys.push(y)
+        xs.push(x)
+        expected[y * 960 + x] = 1
+        expected[4 * size + cell]! += 1 / 16
+      }
+      partsOf(ys, xs).forEach((part, p) => {
+        for (const i of part) expected[(p + 1) * size + ys[i]! * 960 + xs[i]!] = 1
+      })
+      for (let i = 0; i < expected.length; i++) if (expected[i] !== actual[i]) off++
+      await card.settle([])
+    }
+    return { free: tr.stats.free, off, uncaptured: [...g.uncaptured] }
+  } finally {
+    tr.destroy()
+    card.destroy()
+    a.destroy()
+    b.destroy()
+  }
+}
+
+const entries = { tracksParts, tracksWhole, tracksOwn, tracksTab, measureEdge, searchWide, searchMask, searchPartitions, alignStale }
 
 declare global {
   interface Window {

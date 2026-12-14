@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vite-plus/test'
 import { storage } from '../../src/device.ts'
 import { cardOn } from '../../src/link/card.ts'
 import { dfWords, lossInvs, updateOf } from '../../src/link/measure.ts'
-import { bandRows, bestOf, costAfter, freePoints, partsOf, pointsOf, reachOf, roundEven, tooFew, tracksOn } from '../../src/link/tracks.ts'
+import { bandRows, bestOf, costAfter, freePoints, partsOf, pointsOf, reachOf, roundEven, searchCuts, tooFew, tracksOn } from '../../src/link/tracks.ts'
 import { recorder } from '../render/recorder.ts'
 
 // (wire2, T3: the review of eb93f31) the host's rules of the tracks' card (src/link/tracks.ts `_search`, src/link/
@@ -30,10 +30,18 @@ describe('the search reads', () => {
       return data
     }
     const m = [1, 0, dx, 0, 1, 0, 0, 0, 1]
+    const before = r.calls.length
     const found = await tr.ops.search(0, m, region, [], 'translation')
     tr.destroy()
     card.destroy()
     frame.destroy()
+    const work = r.calls.slice(before)
+    expect(work.filter((line) => line.startsWith('writeBuffer ') && / (2073600|129600) /.test(line))).toEqual([])
+    expect(work.filter((line) => line.startsWith('copyBufferToBuffer ') && line.endsWith(' 2073600'))).toEqual([])
+    const split = r.calls.find((line) => line.startsWith('createComputePipelineAsync ') && line.includes(' tracks splitFree '))?.split(' ')[1]
+    const events = work.filter((line) => line.startsWith('  setPipeline') || line.startsWith('  dispatchWorkgroups'))
+    const partitions = events.flatMap((line, i) => line === `  setPipeline ${split}` ? [events[i + 1]] : [])
+    expect(partitions).toEqual(dx ? ['  dispatchWorkgroups 254 1'] : [])
     expect(reads[0]).toEqual([words * 4])
     expect(tr.stats.free).toEqual([count])
     expect(found !== null).toBe(Boolean(dx))
@@ -98,6 +106,27 @@ it('visits every set bit in raster order, including bit 31 and both ends of ever
   expect(freePoints(mask)).toEqual({ ys, xs })
   expect(freePoints(mask.fill(0))).toEqual({ ys: [], xs: [] })
   expect(() => freePoints(mask.subarray(1))).toThrow(RangeError)
+})
+
+it('uses the first key of each later third, preserving raster ties on both axes', () => {
+  for (const [cols, rows] of [[960, 4], [3, 540], [13, 13], [32, 32], [1, 3], [3, 1]] as const) {
+    const ys: number[] = [], xs: number[] = []
+    for (let y = 540 - rows; y < 540; y++) for (let x = 960 - cols; x < 960; x++) {
+      ys.push(y)
+      xs.push(x)
+    }
+    for (let drop = 0; drop < 3 && ys.length >= 3; drop++) {
+      const [byX, first, second] = searchCuts(ys, xs)
+      if (cols === rows && !drop) expect(byX).toBe(0)
+      const parts = partsOf(ys, xs)
+      for (const [part, indices] of parts.entries()) for (const i of indices) {
+        const key = byX ? xs[i]! * 540 + ys[i]! : ys[i]! * 960 + xs[i]!
+        if ((key < first! ? 0 : key < second! ? 1 : 2) !== part) throw new Error(`Wrong part at ${i} of ${ys.length}`)
+      }
+      ys.shift()
+      xs.shift()
+    }
+  }
 })
 
 describe('_search on the host', () => {

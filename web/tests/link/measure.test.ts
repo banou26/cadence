@@ -20,6 +20,21 @@ describe('the alignments on a recording card', () => {
     expect(r.made.filter((b) => !b.destroyed)).toEqual([])
   })
 
+  it('requires resident alignment maps to match the offsets of their jobs', async () => {
+    const r = recorder()
+    const al = await alignOn(r.g)
+    const map = storage(r.g.device, 16 * 16 * 4)
+    const level = { w: 16, h: 16, a: map, b: map }
+    const job = { m: IDENTITY_MATRIX, map: al.weights, width: 16, factor: 1, cells: 256 }
+    await expect(al.align(level, [job, job], 'translation', 0.02, 1)).rejects.toThrow('Misplaced alignment weights')
+    expect(al.stats.submits).toBe(0)
+    await al.align(level, [job, { ...job, at: 256 }], 'translation', 0.02, 1)
+    expect(r.calls.filter((c) => c.startsWith('copyBufferToBuffer ') && c.endsWith(' 1024'))).toHaveLength(1)
+    al.destroy()
+    map.destroy()
+    expect(r.made.filter((b) => !b.destroyed)).toEqual([])
+  })
+
   it('covers each quarter exactly once when a submit starts or ends within a job', () => {
     for (let jobs = 1; jobs <= 8; jobs++) {
       for (let start = 0; start < 4 * jobs; start++) {

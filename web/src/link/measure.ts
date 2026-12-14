@@ -132,7 +132,9 @@ export const fullQuarter = (previous: number | undefined, points: number, ms: nu
 /** A single device's alignment timings. Only measurements survive the end of a shot. */
 export const alignmentTimes = () => ({ levels: new Map<number, { prep: number, step: number, quarter?: number }>(), packer: packerOf() })
 
-/** Align jobs on this shot's maps, sharing the device's timings when its own clock is available. */
+/** Align jobs on this shot's maps, sharing the device's timings when its own clock is available.
+ * A caller can supply weights in job order directly in `weights` for one chunk. Use its exact offsets.
+ * The next alignment can overwrite the buffer. */
 export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof alignmentTimes>) => {
   const { device } = g
   const code = arithmetic + '\n' + measureWgsl
@@ -283,7 +285,11 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
         const [ci, first] = these[0]!
         const c = prepared[ci]!
         if (first === -1) {
-          c.jobs.forEach((j, i) => e.copyBufferToBuffer(j.map, 4 * (j.at ?? 0), wmaps, 4 * c.offs[i]!, 4 * j.cells))
+          c.jobs.forEach((j, i) => {
+            const at = j.at ?? 0
+            if (j.map !== wmaps) e.copyBufferToBuffer(j.map, 4 * at, wmaps, 4 * c.offs[i]!, 4 * j.cells)
+            else if (at !== c.offs[i]) throw new Error('Misplaced alignment weights.')
+          })
           if (c.own) c.jobs.forEach((j, i) => { e.copyBufferToBuffer(j.a!, 0, arena.a, 4 * size * i, 4 * size); e.copyBufferToBuffer(j.b!, 0, arena.b, 4 * size * i, 4 * size) })
         }
         const pass = e.beginComputePass(query ? { timestampWrites: { querySet: query, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 } } : undefined)
@@ -360,5 +366,5 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
   /** One chunk's alignment (tracks._align of `jobs` together). */
   const align = async (level: Level, jobs: AlignJob[], model: string, scale: number, iters: number, before?: Carried) => (await alignMany(level, [jobs], model, scale, iters, before))[0]!
   const destroy = () => { for (const b of [chosen, partial, head, marks, rows, jobsBuf, stateBuf, wmaps, arena.a, arena.b, resolved, staging]) b?.destroy(); for (const u of parts) u.destroy(); query?.destroy() }
-  return { align, alignMany, stats, destroy }
+  return { align, alignMany, stats, destroy, weights: wmaps }
 }

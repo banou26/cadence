@@ -75,7 +75,7 @@ beforeAll(async () => {
 })
 afterAll(async () => { await page?.close(); await browser?.close() })
 
-type Entries = Record<'tracksParts' | 'tracksWhole' | 'tracksOwn' | 'measureEdge' | 'searchWide' | 'searchMask' | 'alignStale', (...a: unknown[]) => unknown>
+type Entries = Record<'tracksParts' | 'tracksWhole' | 'tracksOwn' | 'measureEdge' | 'searchWide' | 'searchMask' | 'searchPartitions' | 'alignStale', (...a: unknown[]) => unknown>
 const call = async <T>(name: keyof Entries, ...args: unknown[]) =>
   (await page.evaluate(([n, a]) => ((window as unknown as { tracks: Entries }).tracks[n as keyof Entries])(...(a as unknown[])), [name, args] as const)) as T
 
@@ -87,6 +87,10 @@ type Whole = {
 }
 
 describe.for(['default', 'low-power'] as const)('the packed search mask on %s', (power) => {
+  it('writes every alignment weight and cell share on both axes and ties', { timeout: 120_000 }, async () => {
+    const result = await call('searchPartitions', power)
+    expect(result).toEqual({ free: [2008, 2016, 2048], off: 0, uncaptured: [] })
+  })
   it.for([false, true])('matches every point and clears old words with full luma %s', { timeout: 60_000 }, async (full) => {
     const result = await call('searchMask', power, full)
     expect(result).toEqual({ points: 320, free: [320, 0, 320], off: 0, reads: 3, uncaptured: [] })

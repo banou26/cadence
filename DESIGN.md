@@ -1017,6 +1017,13 @@ After excluding points explained by the identity or any earlier track, keep a se
 point only when its region weight is strictly above 0.5. Read back 30 words of 32 bits
 per row, lowest bit first. Visit the selected points in raster order before counting
 them, sampling every k-th point and breaking ties in the three parts.
+Choose the wider axis by the sample standard deviation of every free point,
+with y first on ties. Use the first key of each later third after sorting by
+that axis in raster tie order. For n points the zero-based ranks are
+`ceil(n / 3)` and `ceil(2 * n / 3)`. The GPU expands the original packed
+mask and the two keys into the whole map, the three parts and the fraction
+of selected points in each four by four cell. Write all four weight maps in
+job order before the first alignment. Both levels read the same maps.
 
 To check the nine quarter-pixel offsets of a track, project the three diagonal offsets.
 Translation after projection changes each coordinate independently, even in perspective.

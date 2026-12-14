@@ -9,8 +9,9 @@
 @group(0) @binding(12) var<storage, read> qb: array<f32>;
 @group(0) @binding(13) var<storage, read> pts: array<vec4i>;        // costs: px, py, gx, gy of each point
 @group(0) @binding(14) var<storage, read_write> costs: array<f32>;  // costs: per shift its mean, its inside count
-@group(0) @binding(15) var<uniform> win: vec4i;                     // costs: reach, points, the band's first row, -
+@group(0) @binding(15) var<uniform> win: vec4i;                     // costs: reach, points, first row, -
 @group(0) @binding(16) var<storage, read_write> freeWords: array<u32>;
+@group(0) @binding(17) var<storage, read_write> searchWeights: array<vec4f>;
 
 fn aAt(i: u32, j: u32) -> f32 { return lumaA(2u * j, 2u * i); }
 
@@ -136,6 +137,33 @@ fn packFree(@builtin(global_invocation_id) g: vec3u) {
     }
   }
   freeWords[g.x] = bits;
+}
+
+// One invocation per 4 x 4 cell. win holds the sort axis and two exclusive
+// cut keys. Four neighbouring bits always fit in one packed word.
+@compute @workgroup_size(128)
+fn splitFree(@builtin(global_invocation_id) g: vec3u) {
+  if (g.x >= CELLS) { return; }
+  let x = (g.x % CW) * 4u;
+  let y = (g.x / CW) * 4u;
+  let lanes = vec4u(0u, 1u, 2u, 3u);
+  let size = PW * PH / 4u;
+  var count = 0u;
+  for (var j = 0u; j < 4u; j++) {
+    let i = (y + j) * PW + x;
+    let bits = (freeWords[i >> 5u] >> (i & 31u)) & 15u;
+    count += countOneBits(bits);
+    let w = vec4f((vec4u(bits) >> lanes) & vec4u(1u));
+    let key = select(vec4u(i) + lanes, (vec4u(x) + lanes) * PH + vec4u(y + j), win.x != 0);
+    let a = select(vec4f(0.0), w, key < vec4u(u32(win.y)));
+    let b = select(vec4f(0.0), w, key < vec4u(u32(win.z)));
+    let at = i / 4u;
+    searchWeights[at] = w;
+    searchWeights[size + at] = a;
+    searchWeights[2u * size + at] = b - a;
+    searchWeights[3u * size + at] = w - b;
+  }
+  out[g.x] = f32(count) * 0.0625;
 }
 
 // a quarter map of frame a (avg_pool2d of 4: sixteen values in raster order, divided by 16) into out

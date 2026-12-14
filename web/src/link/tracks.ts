@@ -36,7 +36,10 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
   const { device } = g
   const code = arithmetic + '\n' + voteWgsl + '\n' + tracksWgsl
   const make = (e: string) => pipeline(device, `tracks ${e}`, code, card.fullLuma ? { FULL_LUMA: 1 } : {}, e)
-  const pipes = { strict: await make('strict'), free: await make('free'), packFree: await make('packFree'), quarter: await make('quarter'), level: await make('level'), cost: await make('cost'), held: await make('held'), times: await make('times') }
+  const pipes = {
+    strict: await make('strict'), free: await make('free'), packFree: await make('packFree'), splitFree: await make('splitFree'),
+    quarter: await make('quarter'), level: await make('level'), cost: await make('cost'), held: await make('held'), times: await make('times'),
+  }
   const al = await alignOn(g, pace, times)
   const parts: GPUBuffer[] = []
   const strictPace = quickReadings()
@@ -184,24 +187,24 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
       settle()
       const best = bestOf(c, n)
       const grid: [number, number] = [best % side - reach, Math.floor(best / side) - reach]
-      const masks = [new Float32Array(PW * PH), new Float32Array(PW * PH), new Float32Array(PW * PH), new Float32Array(PW * PH)]
-      ys.forEach((y, i) => { masks[0]![y * PW + xs[i]!] = 1 })
-      partsOf(ys, xs).forEach((part, p) => { for (const i of part) masks[p + 1]![ys[i]! * PW + xs[i]!] = 1 })
-      const maskBufs = masks.map((m) => storage(device, m))
-      made.push(...maskBufs)
+      const cells = card.fresh()
+      const cuts = uniform(device, searchCuts(ys, xs))
+      made.push(cuts)
+      const split: (GPUBuffer | undefined)[] = []
+      split[8] = card.bufferOf(cells)
+      split[15] = cuts
+      split[16] = packed
+      split[17] = al.weights
+      run('splitFree', split, Math.ceil(CELLS / 128))
       let ms: Matrix[] = Array.from({ length: 4 }, () => mul(translation(4 * grid[0], 4 * grid[1]), s))
       for (const f of [2, 1]) {
         if (f === 2) { levelOf(frames[q]!, maps.a, false); levelOf(frames[q + 1]!, maps.b, false) } else { levelOf(frames[q]!, maps.a, true); levelOf(frames[q + 1]!, maps.b, true) }
         const lv = f === 2 ? { w: PW, h: PH } : { w: 1920, h: 1080 }
-        const got = await al.align({ ...lv, a: maps.a, b: maps.b }, ms.map((m, i) => ({ m: finer(m, 1 / f), map: maskBufs[i]!, width: PW, factor: f === 2 ? 1 : 2, cells: PW * PH })), model, tau / f, 10, card.take())
+        const got = await al.align({ ...lv, a: maps.a, b: maps.b }, ms.map((m, i) => ({ m: finer(m, 1 / f), map: al.weights, at: i * PW * PH, width: PW, factor: f === 2 ? 1 : 2, cells: PW * PH })), model, tau / f, 10, card.take())
         ms = got.map((m) => finer(m, f))
       }
-      // the free points' share of each cell (avg_pool2d of the free map by 4)
-      const share = new Float32Array(CELLS)
-      ys.forEach((y, i) => { const c2 = Math.floor(y / 4) * 240 + Math.floor(xs[i]! / 4); share[c2] = share[c2]! + 1 })
-      for (let c2 = 0; c2 < CELLS; c2++) share[c2] = share[c2]! * 0.0625
       settle()
-      return { reach, best: grid, found: ms, cells: card.put(share) }
+      return { reach, best: grid, found: ms, cells }
     },
     carry: (region, m, enter) => card.carry(region, m, enter),
     heldOf: async (q, trend) => {
@@ -298,11 +301,37 @@ export const bestOf = (c: Float32Array, n: number) => {
   return best
 }
 
-/** _search's three parts of the free points: sorted by y when they spread at least as far in y as in x (unbiased
- * standard deviation), else by x (ties by index), cut in thirds, the first ones a point longer. */
+const spread = (v: number[]) => {
+  const m = v.reduce((a, b) => a + b, 0) / v.length
+  return Math.sqrt(v.reduce((a, b) => a + (b - m) ** 2, 0) / (v.length - 1))
+}
+
+/** Sort axis and first key of each later third for splitFree. The points must be in
+ * raster order, so ties in any column are already ordered by row. */
+export const searchCuts = (ys: number[], xs: number[]) => {
+  const n = ys.length
+  if (n < 3 || n !== xs.length) throw new RangeError('Expected three nonempty search parts.')
+  const first = Math.ceil(n / 3), second = Math.ceil(2 * n / 3)
+  if (spread(ys) >= spread(xs)) {
+    const key = (i: number) => ys[i]! * PW + xs[i]!
+    return new Int32Array([0, key(first), key(second), 0])
+  }
+  const ranks = new Uint32Array(PW + 1)
+  for (const x of xs) ranks[x + 1]!++
+  for (let x = 1; x < PW; x++) ranks[x]! += ranks[x - 1]!
+  const cuts = new Int32Array([1, -1, -1, 0])
+  for (let i = 0; i < n; i++) {
+    const x = xs[i]!, rank = ranks[x]!++
+    if (rank === first) cuts[1] = x * PH + ys[i]!
+    if (rank === second) cuts[2] = x * PH + ys[i]!
+  }
+  return cuts
+}
+
+/** Reference partition for the host and GPU tests. Use the wider axis with y
+ * winning ties, stable index order and the extra points in the earliest thirds. */
 export const partsOf = (ys: number[], xs: number[]) => {
-  const std = (v: number[]) => { const m = v.reduce((a, b) => a + b, 0) / v.length; return Math.sqrt(v.reduce((a, b) => a + (b - m) ** 2, 0) / (v.length - 1)) }
-  const by = std(ys) >= std(xs) ? ys : xs
+  const by = spread(ys) >= spread(xs) ? ys : xs
   const order = by.map((v, i) => [v, i] as const).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map(([, i]) => i)
   const third = Math.floor(order.length / 3), extra = order.length % 3
   const parts: number[][] = []

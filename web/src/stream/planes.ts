@@ -36,26 +36,29 @@ export const planeWindow = (frameBytes: number, budget = 640 * 1024 * 1024, limi
   const slots = new Map<number, Uint8Array<ArrayBuffer>>()
   const spare: Uint8Array<ArrayBuffer>[] = []
   let retained = 0
-  const put = (n: number, bytes: Uint8Array, owner?: WritableFrame) => {
+  const capture = (bytes: Uint8Array, owner?: WritableFrame, recycled?: Uint8Array<ArrayBuffer>) => {
     if (bytes.length !== frameBytes) throw new Error('Unexpected size of a decoded picture.')
     if (owner && (owner.data !== bytes || bytes.buffer.byteLength !== frameBytes)) {
       throw new Error('Expected an exclusive frame buffer.')
     }
+    const slot = recycled ?? spare.pop() ?? new Uint8Array(frameBytes)
+    if (owner) {
+      const picture = owner.data
+      owner.data = slot
+      return picture
+    }
+    // A borrowed view into decoder memory must be copied before the next read.
+    slot.set(bytes)
+    return slot
+  }
+  const put = (n: number, bytes: Uint8Array, owner?: WritableFrame) => {
     let slot = slots.get(n)
     const oldest = slots.keys().next().value
-    if (!slot && oldest !== undefined && slots.size + retained >= count) {
-      slot = slots.get(oldest)
-      slots.delete(oldest)
-    }
-    slot ??= spare.pop() ?? new Uint8Array(frameBytes)
-    if (owner) {
-      slots.set(n, owner.data)
-      owner.data = slot
-    } else {
-      // A borrowed view into decoder memory must be copied before the next read.
-      slot.set(bytes)
-      slots.set(n, slot)
-    }
+    const evict = !slot && oldest !== undefined && slots.size + retained >= count
+    if (evict) slot = slots.get(oldest)
+    const picture = capture(bytes, owner, slot)
+    if (evict) slots.delete(oldest)
+    slots.set(n, picture)
   }
   const get = (n: number) => slots.get(n)
   const complete = (a: number, b: number) => {
@@ -67,19 +70,34 @@ export const planeWindow = (frameBytes: number, budget = 640 * 1024 * 1024, limi
     if (complete(a, b)) return { ...feed, planes: picturesOf(a, b, get)(base) }
     const decode = feed.planes
     if (!decode || !get(b)) return feed
-    // A long portable shot needs the decoder only up to the first retained picture. The checks
-    // read the entire shot several times and must see the same absolute frame numbers on every pass.
+    // The renderer may have returned enough slots during motion search to fit the whole shot.
+    // Never evict its verified suffix or the next shot's lookahead to restore a missing prefix.
     let split = b
     while (split > a && get(split - 1)) split--
-    const memory = picturesOf(split, b, get)(base)
+    const memory = picturesOf(a, b, get)(base)
+    let refill = false
     const planes: Feed['planes'] = (f, options) => {
+      if (split === a) return memory(f, options)
       const prefix = decode(feed, options)
       const suffix = memory(f, options)
       const range: FrameReader['range'] = async (first, last, read, stages) => {
         if (first + base >= split) return suffix.range(first, last, read, stages)
-        const got = await prefix.range(first, Math.min(last, split - base - 1), read, stages)
-        if (got.verdict !== 'frames' || last + base < split) return got
-        await suffix.range(split - base, last, read, stages)
+        const boundary = split - base
+        refill ||= slots.size + retained + split - a <= count
+        const pending = new Map<number, Uint8Array<ArrayBuffer>>()
+        const got = await prefix.range(first, Math.min(last, boundary - 1), !refill ? read : async (n, bytes, row, kind, owner) => {
+          await read(n, bytes, row, kind)
+          const i = n + base
+          if (i >= a && i < split && !get(i) && slots.size + retained + pending.size < count) {
+            pending.set(i, capture(bytes, owner))
+          }
+        }, stages)
+        if (got.verdict !== 'frames') return got
+        if (last >= boundary) await suffix.range(boundary, last, read, stages)
+        // A retry can deliver frames out of order. Publish only a successful range,
+        // then extend the suffix for subsequent reads, never for the one in progress.
+        for (const [i, bytes] of pending) slots.set(i, bytes)
+        while (split > a && get(split - 1)) split--
         return got
       }
       return { ...prefix, range, close: () => { prefix.close(); suffix.close() } }

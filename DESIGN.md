@@ -1119,8 +1119,12 @@ writable slot of the same size. WebCodecs still verifies both reads before the e
 A portable worker receives the replacement by transfer after upload. Reuse that worker
 only when every slot has returned, including the final picture of its group. A borrowed view of
 decoder memory must be copied. No slot held for display can enter the writable pool.
-The scan reuses recent verified planes while checking a shot. When only the end of the shot fits, both decoders can reread the missing
-prefix and use the verified pictures for the rest. A finished shot returns its storage for reuse.
+The scan reuses recent verified planes while checking a shot. When only the end of the shot
+fits, both decoders can reread the missing prefix and use the verified pictures for the rest.
+If display uploads free enough slots for the entire prefix, keep the verified pictures from
+each successful read for later passes. Never evict the suffix or the next scan batch to make
+room. A refused or interrupted read contributes no pictures. A finished shot returns its
+storage for reuse.
 An overlong shot or the partial shot after a seek releases each picture as soon as the cut
 detector has judged it. A cut inside a scan batch starts a complete shot at that same picture.
 The portable decoder can give the renderer complete checked shots, removing those buffers from

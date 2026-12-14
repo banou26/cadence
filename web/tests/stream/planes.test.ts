@@ -1,4 +1,4 @@
-import type { Feed } from '../../src/source/decode.ts'
+import type { Feed, FrameReader } from '../../src/source/decode.ts'
 
 import { expect, it, vi } from 'vite-plus/test'
 import { planeWindow } from '../../src/stream/planes.ts'
@@ -243,5 +243,127 @@ it('evicts advanced frames for reuse without disturbing live frames or the combi
   for (let n = 12; n < 16; n++) cache.put(n, new Uint8Array(4).fill(n))
   expect(cache.source(feed, 12, 13, 15)).toBe(feed)
   expect(cache.source(feed, 12, 14, 15)).not.toBe(feed)
+  display.release()
+})
+
+const withDecoder = (range: FrameReader['range']): Feed => ({
+  ...feed,
+  planes: () => ({ keyBefore: () => 0, close: () => {}, untilClosed: (p) => p, range }),
+})
+
+const native = { native: true, format: 'I420', matrix: 'bt709' } as const
+const successfulRead = () => ({ verdict: 'frames' as const, rejected: [], failed: [], passes: 1, flushed: [] })
+
+for (const exclusive of [true, false]) {
+  it('restores a missing prefix once the preceding upload frees space, exclusive=' + exclusive, async () => {
+    const frames = planeWindow(4, 4 * 8)
+    for (let n = 4; n < 8; n++) frames.put(n, new Uint8Array(4).fill(n))
+    const first = frames.take(4, 7)!
+    for (let n = 8; n <= 14; n++) frames.put(n, new Uint8Array(4).fill(n))
+    const reader = first.pictures(4)(feed, {})
+    const received: number[] = []
+    const read = async (_n: number, bytes: Uint8Array) => { received.push(bytes[0]!) }
+    await reader.range(0, 2, read)
+    const calls: number[] = []
+    const buffer = { data: new Uint8Array(4) }
+    const sent: Uint8Array[] = []
+    const input = withDecoder(async (start, end, take) => {
+      for (let n = start; n <= end; n++) {
+        calls.push(n)
+        sent.push(buffer.data)
+        await take(n, buffer.data.fill(n + 7), [0, 0, 0], native, exclusive ? buffer : undefined)
+        buffer.data.fill(255)
+      }
+      return successfulRead()
+    })
+    const source = frames.source(input, 7, 8, 13)
+    const checking = source.planes!(source, {})
+    await checking.range(1, 2, read)
+    await checking.range(3, 6, read)
+    await checking.range(1, 6, read)
+    expect(calls).toEqual([1, 2, 3])
+    expect(received).toEqual([4, 5, 6, 8, 9, 10, 11, 12, 13, 8, 9, 10, 11, 12, 13])
+    expect(frames.source(feed, 7, 14, 14)).not.toBe(feed)
+    expect(frames.take(8, 13)).toBeUndefined()
+    await reader.range(3, 3, read)
+    expect(received.at(-1)).toBe(7)
+    checking.close()
+    reader.close()
+    first.release()
+    const second = frames.take(8, 13)!
+    const display = second.pictures(7)(feed, {})
+    await display.range(1, 6, async (n, bytes) => {
+      if (exclusive && n < 4) expect(bytes).toBe(sent[n - 1])
+      expect(bytes[0]).toBe(n + 7)
+    })
+    display.close()
+    second.release()
+  })
+}
+
+it('keeps a partial or interrupted prefix private until a successful read', async () => {
+  const frames = planeWindow(4, 4 * 6)
+  frames.put(12, new Uint8Array(4).fill(12))
+  let attempt = 0
+  const input = withDecoder(async (start, end, take) => {
+    expect([start, end]).toEqual([1, 2])
+    for (const n of [2, 1]) {
+      await take(n, new Uint8Array(4).fill(n + 9), [0, 0, 0], native)
+      expect(frames.take(10, 12)).toBeUndefined()
+    }
+    if (++attempt === 1) return { verdict: 'refused', rejected: [1], failed: [1], passes: 1, flushed: [1] }
+    if (attempt === 2) throw new Error('interrupted')
+    return { verdict: 'frames', rejected: [1], failed: [], passes: 2, flushed: [] }
+  })
+  const source = frames.source(input, 9, 10, 12)
+  const reader = source.planes!(source, {})
+  const read = () => reader.range(1, 3, async () => {})
+  expect((await read()).verdict).toBe('refused')
+  expect(frames.take(10, 12)).toBeUndefined()
+  await expect(read()).rejects.toThrow(/interrupted/)
+  expect(frames.take(10, 12)).toBeUndefined()
+  expect((await read()).verdict).toBe('frames')
+  const second = source.planes!(source, {})
+  const seen: number[] = []
+  await second.range(1, 3, async (_n, bytes) => { seen.push(bytes[0]!) })
+  expect(seen).toEqual([10, 11, 12])
+  expect(attempt).toBe(3)
+  expect(frames.take(10, 12)).toBeDefined()
+  reader.close()
+  second.close()
+})
+
+it('waits for room for the entire prefix and protects the next scan batch', async () => {
+  const frames = planeWindow(4, 4 * 6)
+  for (let n = 0; n <= 2; n++) frames.put(n, new Uint8Array(4).fill(n))
+  const display = frames.take(0, 2)!
+  for (let n = 3; n <= 7; n++) frames.put(n, new Uint8Array(4).fill(n))
+  const slot = { data: new Uint8Array(4) }
+  const initial = slot.data
+  const prior = display.pictures(0)(feed, {})
+  const calls: number[] = []
+  const input = withDecoder(async (start, end, take) => {
+    for (let n = start; n <= end; n++) {
+      calls.push(n)
+      await take(n, slot.data.fill(n), [0, 0, 0], native, slot)
+    }
+    return successfulRead()
+  })
+  const source = frames.source(input, 0, 3, 6)
+  const reader = source.planes!(source, {})
+  const check = async (n: number, bytes: Uint8Array) => { expect(bytes[0]).toBe(n) }
+  await prior.range(0, 0, check)
+  await reader.range(3, 6, check)
+  expect(slot.data).toBe(initial)
+  await prior.range(1, 1, check)
+  await reader.range(3, 6, check)
+  await reader.range(3, 6, check)
+  expect(calls).toEqual([3, 4, 3, 4])
+  await prior.range(2, 2, check)
+  const ahead = frames.source(feed, 0, 7, 7).planes!(feed, {})
+  await ahead.range(7, 7, check)
+  ahead.close()
+  prior.close()
+  reader.close()
   display.release()
 })

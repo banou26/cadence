@@ -220,6 +220,25 @@ describe('motion votes in one read', () => {
 describe('the regions of a follow', () => {
   const bytes = 32400 * 4
 
+  it('reuses the uploaded grids of rejected follows when the borrowed grids fill the budget', async () => {
+    const { g, made } = recorder()
+    const weights = cells()
+    const card = await cardOn(g, [], 0.02, () => weights)
+    for (let q = 0; q < 12; q++) {
+      const seed = card.decisive(q, 1)
+      const grown = card.keep(seed, q, 2)
+      expect(card.decisive(q, 1)).toBe(seed)
+      expect(card.decisive(q, 2)).not.toBe(grown)
+      await card.settle([])
+      expect(card.bufferOf(seed)).toBeUndefined()
+      expect(card.bufferOf(grown)).toBeUndefined()
+    }
+    expect(made.filter((b) => b.bytes === bytes)).toHaveLength(3)
+    expect(card.stats.submits).toBe(0)
+    card.destroy()
+    expect(made.filter((b) => !b.destroyed)).toEqual([])
+  })
+
   it('borrows the pair counts, expands only a seed and combines other counts directly with the live region', async () => {
     const { g, calls, made } = recorder()
     const pair = storage(g.device, 13 * bytes)

@@ -220,7 +220,6 @@ export const cardOn = async (
     }
     return data
   }
-  const decisiveIds = new Map<string, number>()
   const expanded = new Map<string, number>()
   const pinned = new Set<number>()
   const host = new Map<number, Float32Array>()
@@ -240,12 +239,12 @@ export const cardOn = async (
   let temporary = false
   const candidate = (q: number, k: number) => {
     const key = `${q} ${k}`
-    const cached = decisiveIds.get(key)
+    const cached = expanded.get(key)
     if (cached !== undefined) return cached
     const source = decisive(q, k)
     if ('support' in source) return source
     const id = put(source)
-    if (!temporary) decisiveIds.set(key, id)
+    if (!temporary) expanded.set(key, id)
     return id
   }
   const votes = quickReadings()
@@ -257,14 +256,11 @@ export const cardOn = async (
   const ops: Card = {
     fullLuma,
     decisive: (q, k) => {
-      const key = `${q} ${k}`
-      const cached = expanded.get(key)
-      if (cached !== undefined) return cached
       const source = candidate(q, k)
       if (typeof source === 'number') return source
       const id = fresh()
       run('fromCounts', [params({ slot: k }), source.buffer, undefined, undefined, undefined, undefined, undefined, undefined, bufOf(id)], Math.ceil(CELLS / 256))
-      if (!temporary) expanded.set(key, id)
+      if (!temporary) expanded.set(`${q} ${k}`, id)
       return id
     },
     decisiveSum: (q, k) => {
@@ -399,13 +395,8 @@ export const cardOn = async (
       else if (pass) discard()
       for (const id of ids.slice(0, room)) pinned.add(id)
       expanded.clear()
-      const decisives = new Set<number>()
-      for (const [key, id] of decisiveIds) {
-        if (pinned.has(id) || host.has(id)) decisiveIds.delete(key)
-        else decisives.add(id)
-      }
       for (const [id, b] of regions) {
-        if (!pinned.has(id) && !decisives.has(id)) {
+        if (!pinned.has(id)) {
           pool.push(b)
           regions.delete(id)
         }

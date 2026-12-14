@@ -1040,6 +1040,8 @@ The borrowed grids and regions preserved between follows share 64 MiB. Charge th
 entire allocation, even if pruning discarded a suffix. Read overflow in bounded pieces,
 copying each candidate into independent weights before releasing the mapping. Every
 surviving region moves once to the track estimator, even when several steps refer to it.
+Reuse an uploaded or expanded weight grid within one follow. On completion return
+every unpinned grid to the working pool, including the seeds of rejected follows.
 
 The scanner reads the original colour planes, checks cuts and accumulates a single shot of half precision
 luma. It releases that luma before linking in float32 and releases the linking buffers before judging the

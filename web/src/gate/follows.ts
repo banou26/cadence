@@ -5,7 +5,7 @@
  * the card reads it. Pure: no card. */
 
 import type { Matrix, Track } from '../record/track.ts'
-import type { Plan } from '../render/host.ts'
+import type { Plan, Rect } from '../render/host.ts'
 
 import { H, positions, W } from '../host.ts'
 import { matrixOf, moves, readingOf } from '../record/track.ts'
@@ -36,6 +36,48 @@ export const farAt = (a: Matrix, x: number, y: number, bound = REACH * REACH) =>
   const dx = (a[0]! * x + a[1]! * y + a[2]!) / d - x, dy = (a[3]! * x + a[4]! * y + a[5]!) / d - y
   return dx * dx + dy * dy >= bound
 }
+
+/** Whether any centre in this rectangle reaches a squared displacement. For separable
+ * readings the greatest column and row can occur together. Even a translation can
+ * cross the threshold only at an interior pixel because of double rounding. */
+export const reaches = (a: Matrix, [x0, x1, y0, y1]: Rect, bound: number) => {
+  if (!separable(a)) throw new Error('reaches needs a separable reading')
+  if (x0 === x1 || y0 === y1) return false
+  let mostX = 0
+  for (let x = x0; x < x1; x++) {
+    const dx = sxOf(a, x) - x
+    mostX = Math.max(mostX, dx * dx)
+  }
+  for (let y = y0; y < y1; y++) {
+    const dy = syOf(a, y) - y
+    if (!(mostX + dy * dy < bound)) return true
+  }
+  return false
+}
+
+/** A sufficient proof that gateStuck cannot see a move of REACH pixels. Include pixels
+ * outside the visible rectangle. The stuck check can still read them. */
+export const belowReach = (a: Matrix) => {
+  if (separable(a)) return !reaches(a, [0, W, 0, H], REACH * REACH)
+  // Use displaced()'s actual float32 coefficients. The norm of the affine part
+  // is convex. If all corners pass, each linear term is under 4 px. At 1080p
+  // the denominator and projective correction cost under 0.003 px at |q| <=
+  // 1e-6. Reserve 0.01 px in total to include float32 arithmetic and division.
+  const e = a.map((v, i) => Math.fround(v / a[8]! - (i === 0 || i === 4 ? 1 : 0)))
+  const q = Math.abs(e[6]!) * (W - 1) + Math.abs(e[7]!) * (H - 1)
+  if (!(q <= 1e-6)) return false
+  for (const x of [0, W - 1]) for (const y of [0, H - 1]) {
+    const dx = e[0]! * x + e[1]! * y + e[2]!
+    const dy = e[3]! * x + e[4]! * y + e[5]!
+    if (!(dx * dx + dy * dy < (REACH - 0.01) ** 2)) return false
+  }
+  return true
+}
+
+/** A strict match also sets that track's may bit. If all tracks stay below REACH,
+ * neither a strict match nor a lone match can give a stuck or torn pixel. */
+export const needsMotionCheck = (shot: Shot, moving: number[], plan: Plan) =>
+  moving.some((k) => !belowReach(readingOf(shot.tracks[k]!, plan.n, plan.samples[k]!)))
 
 /** Add the row's square before comparing. Subtracting it from the bound would round differently. */
 const firstOf = (sorted: Float64Array, bound: number, extra = 0) => {

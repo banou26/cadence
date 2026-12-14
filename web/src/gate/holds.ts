@@ -10,9 +10,9 @@ import type { Shot } from './follows.ts'
 
 import { H, W } from '../host.ts'
 import { isTranslation, normalized, readingOf } from '../record/track.ts'
-import { rectOf, separable, sxOf, syOf } from '../render/host.ts'
+import { rectOf, separable } from '../render/host.ts'
 import { recordOf } from './evidence.ts'
-import { farAt, farOf, stepOf } from './follows.ts'
+import { farAt, farOf, reaches, stepOf } from './follows.ts'
 import { GRID } from './order.ts'
 
 /** evaluate.CARRY */
@@ -62,22 +62,7 @@ const NEAR_AFFINE = 1e-6
  * part: a shown pixel's position lies within 2 (w + h) q / (1 - q) of the affine one, so the region is widened and the
  * bound lowered by that; else yes. Never no where the reference says yes. */
 export const carries = (a: Matrix, [h, w]: [number, number] = [H, W]) => {
-  if (separable(a)) {
-    const [x0, x1, y0, y1] = rectOf(a, [h, w])
-    if (x0 === x1 || y0 === y1) return false
-    // The largest column and row displacements meet at a visible pixel. Even for a
-    // translation they can round differently at adjacent centres, so check every coordinate.
-    let mostX = 0
-    for (let x = x0; x < x1; x++) {
-      const dx = sxOf(a, x) - x
-      mostX = Math.max(mostX, dx * dx)
-    }
-    for (let y = y0; y < y1; y++) {
-      const dy = syOf(a, y) - y
-      if (mostX + dy * dy >= CARRY * CARRY) return true
-    }
-    return false
-  }
+  if (separable(a)) return reaches(a, rectOf(a, [h, w]), CARRY * CARRY)
   const q = (Math.abs(a[6]!) * (w - 1) + Math.abs(a[7]!) * (h - 1)) / Math.abs(a[8]!)
   if (!(q < NEAR_AFFINE)) return true
   const off = 2 * (w + h) * q / (1 - q)

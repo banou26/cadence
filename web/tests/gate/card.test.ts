@@ -1065,7 +1065,7 @@ const fill = (words: Uint32Array, fresh: boolean[]) => fresh.forEach((f, k) => {
   words.set([H, H, H, H, ...(f ? [H, H, H] : [0, 0, 0])], k * RESULT_WORDS + DONE)
   words[k * RESULT_WORDS + BLOCK_DONE] = H
 })
-const card = async (slots = 32, band?: number, costs?: Costs, drags = false, seam = false) => {
+const card = async (slots = 32, band?: number, costs?: Costs, drags = false, seam = false, readingsOnly = false) => {
   const r = recorder({ timestamps: true, rate: () => 1 })
   const buffers: { size: number, getMappedRange: () => ArrayBuffer }[] = []
   const create = r.device.createBuffer
@@ -1078,13 +1078,66 @@ const card = async (slots = 32, band?: number, costs?: Costs, drags = false, sea
   for (let n = 0; n < 12; n++) e.put(n, new Uint16Array(32))
   const before = buffers.length
   // (step 7) the cards of steps 4 to 6 make no `dragged` call; drag.test.ts holds those
-  const c = await gateOn(r.g, e, { band, ...(costs && { costs }), drags, seam: seam ? 'unsearched' : undefined })
+  const c = await gateOn(r.g, e, { band, ...(costs && { costs }), drags, seam: seam ? 'unsearched' : undefined, readingsOnly })
   const results = buffers.slice(before).find((b) => b.size === resultsSize(seam))!
   const words = new Uint32Array(results.getMappedRange())
   return { ...r, e, c, words }
 }
 
 describe('the card on a made-up device', () => {
+  const pan = (speeds: number[]) => {
+    const tracks = speeds.map((speed) => {
+      const track = SHOT.tracks[0]!
+      return { ...track, matrices: track.matrices!.map((v, i) => i % 9 === 2 ? speed * Math.floor(i / 9) : v) }
+    })
+    const shot = { ...SHOT, tracks }
+    const moved = { ...shot, lead: 0, tau: 0.01, curves: tracks.map(curveOf) }
+    return (t: number) => ({ shot, tau: moved.tau, plan: planOf(moved, t) })
+  }
+  const report = (words: Uint32Array, k: number, windows: boolean, stuck: boolean, follows: boolean) => {
+    const at = k * RESULT_WORDS
+    const f = follows ? H : 0, w = windows ? H : 0
+    words.set([H, w, w, stuck ? H : 0, f, f, f], at + DONE)
+    words[at + BLOCK_DONE] = w
+  }
+
+  it('waits until the first output reaching two pixels, even across a batch split', async () => {
+    const { c, words } = await card(32, undefined, fast(), false, false, true)
+    const move = pan([6])
+    report(words, 0, false, false, false)
+    report(words, 1, true, false, false)
+    await expect(c.batch([move(5), move(5.2)])).resolves.toHaveLength(2)
+    expect(c.stats.encoded.follows).toBeUndefined()
+    expect(c.stats.encoded.stuck).toBeUndefined()
+    expect(c.stats.encoded.windows).toBe(1)
+    expect(c.stats.encoded.masks).toBe(2)
+    report(words, 0, true, true, true)
+    await expect(c.batch([move(5.4)])).resolves.toHaveLength(1)
+    expect(c.stats.encoded.follows).toBe(1)
+    report(words, 0, true, false, false)
+    report(words, 1, true, true, false)
+    await expect(c.batch([move(5.2), move(5.4)])).resolves.toHaveLength(2)
+    expect(c.stats.encoded.follows).toBe(1)
+    c.forget()
+    report(words, 0, true, true, false)
+    await expect(c.batch([move(5.4)])).rejects.toThrow('follows')
+    report(words, 0, true, true, true)
+    await expect(c.batch([move(5.4)])).resolves.toHaveLength(1)
+    await expect(c.batch([pan([6])(5.4)])).resolves.toHaveLength(1)
+  })
+
+  it('checks a fast secondary track and never treats a missed pass as a zero measurement', async () => {
+    const { c, words } = await card(32, undefined, fast(), false, false, true)
+    const move = pan([1, 6])
+    report(words, 0, true, true, true)
+    await expect(c.batch([move(5.4)])).resolves.toHaveLength(1)
+    report(words, 0, true, false, false)
+    await expect(c.batch([move(5.4)])).rejects.toThrow('stuck')
+    report(words, 0, false, false, false)
+    await expect(c.batch([move(5.2)])).rejects.toThrow('row sums')
+    words.fill(0)
+    await expect(c.batch([move(5)])).rejects.toThrow('masks')
+  })
   it('shares vertical sums only for one two-axis fractional translation to both neighbours', async () => {
     const { c, words, calls } = await card(32, 13, measured())
     const names = new Map([...ids(calls)].map(([name, id]) => [`  setPipeline #${id}`, name]))
@@ -1208,10 +1261,15 @@ describe('the card on a made-up device', () => {
     expect(seams).toBe(3)
     set([true], true)
     await c.batch([first])
-    set([false], true)
+    // The source is unchanged but the noise threshold used to compute follows has changed.
+    const prepared = c.stats.encoded.prepare
+    const followed = c.stats.encoded.follows!
+    set([true], true)
     await c.batch([{ ...first, tau: 0.02 }])
+    expect(c.stats.encoded.prepare).toBe(prepared)
+    expect(c.stats.encoded.follows).toBeGreaterThan(followed)
     expect(seams).toBe(5)
-    set([false], false)
+    set([true], false)
     expect((await c.batch([first]))[0]!.pieces).toEqual([])
     expect(seams).toBe(5)
     await expect(c.batch([first, { ...first, tau: 0.02 }])).rejects.toThrow('one lead, base and noise level')

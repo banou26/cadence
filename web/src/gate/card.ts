@@ -39,7 +39,7 @@ import { hann } from '../seeds/host.ts'
 import { permutation, twiddles } from '../seeds/transform.ts'
 import { CALL_PASSES, CALL_RAN, CALL_WORDS, closes, DETAIL_ROWS, DRAGGED_AT, GROUP, JUDGED_AT, MOST_CALLS, PEAK, RECORD, slotOf, SPECTRUM_BYTES, SURFACE_BYTES, TEXTURED, TILE, TILES } from './drag.ts'
 import { tabTable } from './evidence.ts'
-import { carryAt, frameAt, frameWords, HOLDS, identityWords, IDENT, MOST_MOVING, movingOf, outputAt, outputWords, TAG, wordsOf } from './follows.ts'
+import { carryAt, frameAt, frameWords, HOLDS, identityWords, IDENT, MOST_MOVING, movingOf, needsMotionCheck, outputAt, outputWords, TAG, wordsOf } from './follows.ts'
 import { carriedAt, carryWords, CELLS, holdsBefore, IDENTITY_AT, identityRecord, jobAt, jobRecords, leadReading, othersOf, plainSides, planWords, recordAt, sidesOf } from './holds.ts'
 import { CH, CW, GRID, meanOf, OFF } from './order.ts'
 import { bandsOf, BAND_WORDS, filledPieces, matchOf, readBands, REACH_WORDS } from './seam.ts'
@@ -153,7 +153,9 @@ export type Kind = 'prepare' | OutputKind | 'follows' | 'heldRows' | 'heldColumn
 const FRAME_PASSES: Kind[] = ['follows', 'heldRows', 'heldColumns']
 /** An output's passes: the mask word's border and whole-frame bits, stuck and torn (which read bad and ghost), then the
  * window maxima. */
-const BANDED: Kind[] = ['masks', 'stuck', 'rows', 'windows']
+const BANDED: Record<'all' | 'edge' | 'mask', Kind[]> = {
+  all: ['masks', 'stuck', 'rows', 'windows'], edge: ['masks', 'rows', 'windows'], mask: ['masks'],
+}
 /** The passes whose work grows with each moving track: they read every track's records, and a track that is not a
  * translation per pixel (on the integrated GPU follows took 156 ms a frame with one translation, 188 with a
  * similarity, 267 with two translations). */
@@ -224,11 +226,15 @@ export const holdUnitsOf = (h: HoldUnits, output: number, moving: Moving): Unit[
  * follow its job); the output's passes; (step 7) its detail map (`detail`: it reads the engine's moved picture and
  * border, which the next job writes over) and the `dragged` call that closes at it (`drag`), which reads the details of
  * this output and the two before. `moving`: the shot's moving tracks (`Moving`; none: one translation). */
-export const unitsOf = (outputs: { kind: OutputKind, prepare: boolean, holds?: HoldUnits[], detail?: boolean, drag?: boolean }[], moving: Moving = [1, 0]): Unit[] => outputs.flatMap((o, k) => [
+export const unitsOf = (outputs: {
+  kind: OutputKind, prepare: boolean, follows?: boolean, passes?: keyof typeof BANDED,
+  holds?: HoldUnits[], detail?: boolean, drag?: boolean,
+}[], moving: Moving = [1, 0]): Unit[] => outputs.flatMap((o, k) => [
   ...(o.holds ?? []).flatMap((h) => holdUnitsOf(h, k, moving)),
   ...(o.prepare ? [{ kind: 'prepare' as const, output: k, rows: 1, job: true }] : []),
   { kind: o.kind, output: k, rows: 1, job: true },
-  ...[...(o.prepare ? FRAME_PASSES : []), ...BANDED].map((kind) => ({ kind, output: k, rows: H, job: false, ...(BY_TRACKS.includes(kind) && { moving }) })),
+  ...[...((o.follows ?? o.prepare) ? FRAME_PASSES : []), ...BANDED[o.passes ?? 'all']].map((kind) =>
+    ({ kind, output: k, rows: H, job: false, ...(BY_TRACKS.includes(kind) && { moving }) })),
   ...(o.detail ? [{ kind: 'detail' as const, output: k, rows: DETAIL_ROWS, job: false }] : []),
   ...(o.drag ? [{ kind: 'drag' as const, output: k, rows: TILES, job: false, most: GROUP, first: DRAG_FIRST }] : []),
 ])
@@ -526,6 +532,8 @@ export const cardBytes = (o: { timestamps: boolean, moving: number, proof?: { ta
  * only, which give no `k`): no detail and no call, and no Read carries `drag`; an attempt never sets it. */
 export const gateOn = async (g: Gpu, e: Engine, opt: {
   costs?: Costs, pace?: Pace, submitMs?: number, band?: number, repair?: Repair, proofs?: boolean, drags?: boolean, seam?: 'full' | 'unsearched',
+  /** Only the output readings are needed. Omit provably empty checks and unused diagnostic follow words. */
+  readingsOnly?: boolean
 } = {}) => {
   const { device } = g
   if (!made.has(device)) made.set(device, new Map())
@@ -622,7 +630,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
   // the source frame whose working values P holds, and the shot whose follows of it the follows word holds (the word
   // is of the shot's tracks, not of the frame alone): set only once a batch that made them has come back from the card
   // (a batch that throws, even while it is encoded, leaves them unknown)
-  let prepared: { n: number, shot: Shot, lead: number, base: number, tau: number, bands: Reading[] } | undefined
+  let prepared: { n: number, shot: Shot, lead: number, base: number, tau: number, bands: Reading[], followed: boolean } | undefined
   // the proof the plane holds (its frame, shot and tag), set the same way
   let plane: { n: number, shot: Shot, tag: number } | undefined
   let tags = 0
@@ -715,12 +723,26 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
       list.push(u)
       return u
     }))
-    const all = unitsOf(candidates.map((o, k) => {
+    // The first adjustment of a drawing can be small and the second large. Prepare
+    // the drawing once, then make its follow words only on the first adjustment
+    // that reads them. Only the accepted prefix survives across batches.
+    let followed = !!was?.followed && was.shot === shot && was.base === base && was.tau === tau
+    const work = candidates.map((o, k) => {
       const n = (o.base ?? 0) + o.plan.n
       const prepare = n !== last
+      if (prepare) followed = false
+      const stuck = !opt.readingsOnly || reads[k]!.carried || needsMotionCheck(shot, moving, o.plan)
+      const follows = stuck && !followed
+      followed ||= follows
+      // Without stuck, torn, carried or a border the only possible flag is
+      // apart. It has a count in masks, but is excluded from all window maxima.
+      const r = o.plan.rect
+      const full = r && r[0] === 0 && r[1] === W && r[2] === 0 && r[3] === H
+      const passes: keyof typeof BANDED = stuck ? 'all' : full ? 'mask' : 'edge'
       last = n
-      return { kind: kindOf(o.plan), prepare, holds: before[k], detail: drags, drag: callAt[k] }
-    }), [plain, T - plain])
+      return { kind: kindOf(o.plan), prepare, follows, followed, passes, holds: before[k], detail: drags, drag: callAt[k] }
+    })
+    const all = unitsOf(work, [plain, T - plain])
     const count = batchOf(all, costs, room)
     const units = all.filter((u) => u.output < count)
     // each call's index among the batch's: its records and its words in the results
@@ -753,7 +775,6 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
       if (dirty) device.queue.writeBuffer(pr!.masks, 0, new Uint32Array(2 * W * H).fill(SENT))
       dirty = true
     }
-    const fresh = new Set(units.filter((u) => u.kind === 'prepare').map((u) => u.output))
     type Made = { bind: GPUBindGroup, detailBind?: GPUBindGroup, current: () => void, a: number, b: number, before: number, after: number, interior: boolean, shareColumns: boolean, carry: number }
     const madeOf: Made[] = []
     const written = new Set<number>()
@@ -950,10 +971,13 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
           const frames = o.plan.readings.map((r) => r.frame)
           // this output's records, and its source frame's on the first output made from it (written before the submit
           // that reads them: writeBuffer lands first)
-          const oa = outputAt(u.output, T)
-          device.queue.writeBuffer(buffer, oa * 4, outputWords(shot, moving, o.plan, oa))
+          const checks = work[u.output]!
+          if (checks.passes === 'all') {
+            const oa = outputAt(u.output, T)
+            device.queue.writeBuffer(buffer, oa * 4, outputWords(shot, moving, o.plan, oa))
+          }
           let shareColumns = false
-          if (fresh.has(u.output)) {
+          if (checks.follows) {
             const fa = frameAt(u.output, T)
             const steps = frameWords(shot, moving, n, fa)
             device.queue.writeBuffer(buffer, fa * 4, steps.words)
@@ -990,8 +1014,8 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
             current: out.current,
             a: e.layerOf(base + Math.min(...frames)),
             b: e.layerOf(base + Math.max(...frames)),
-            before: fresh.has(u.output) ? near(n - 1) : NONE,
-            after: fresh.has(u.output) ? near(n + 1) : NONE,
+            before: checks.prepare || checks.follows ? near(n - 1) : NONE,
+            after: checks.prepare || checks.follows ? near(n + 1) : NONE,
             interior: n > 0 && n < shot.count - 1,
             shareColumns,
             carry,
@@ -1072,13 +1096,16 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
     const read: Read[] = []
     for (let k = 0; k < count; k++) {
       const o = r.subarray(k * RESULT_WORDS, (k + 1) * RESULT_WORDS)
+      const { follows, passes } = work[k]!
       PASSES.forEach((pass, d) => {
-        const want = d < 4 || fresh.has(k) ? H : 0
+        const needed = d === 0 || (d < 3 ? passes !== 'mask' : d === 3 ? passes === 'all' : follows)
+        const want = needed ? H : 0
         if (o[DONE + d] !== want) throw new Error(`gate: the ${pass === 'rows' ? 'row sums' : pass} of output ${k} of the batch covered ${o[DONE + d]} rows of ${want}`)
       })
       if (o[TAGGED] !== 0) throw new Error(`gate: output ${k} of the batch read a holds plane of another making in ${o[TAGGED]} bands`)
       if (o[DETAIL] !== (drags ? DETAIL_ROWS : 0)) throw new Error(`gate: the detail of output ${k} of the batch covered ${o[DETAIL]} rows of ${drags ? DETAIL_ROWS : 0}`)
-      if (o[BLOCK_DONE] !== H) throw new Error(`gate: the block depth of output ${k} of the batch covered ${o[BLOCK_DONE]} rows of ${H}`)
+      const blockRows = passes === 'mask' ? 0 : H
+      if (o[BLOCK_DONE] !== blockRows) throw new Error(`gate: the block depth of output ${k} of the batch covered ${o[BLOCK_DONE]} rows of ${blockRows}`)
       // (step 7) the call that closes here: every pass of it ran whole, else no pair
       let drag: readonly [number, number] | undefined
       const c = callOf.get(k)
@@ -1111,7 +1138,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
       if (w[7] !== 0) fail(`${w[7]} words read before their pass wrote them`)
     }
     const final = outputs[count - 1]!.plan.n
-    prepared = { n: base + final, shot, lead, base, tau, bands: readings.filter((b) => b.n === final) }
+    prepared = { n: base + final, shot, lead, base, tau, followed: work[count - 1]!.followed, bands: readings.filter((b) => b.n === final) }
     const madeLast = jobs.at(-1)
     plane = madeLast !== undefined ? { n: list[madeLast]!.n, shot, tag: tagOf.get(madeLast)! } : wasPlane
     if (jobs.length) dirty = false

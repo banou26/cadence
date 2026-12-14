@@ -1029,6 +1029,18 @@ torn only if it follows a track in isolation, and carried only if the hold mask 
 Where none applies, preserve the earlier flags without resampling. The band still reports
 its full coverage and verifies the hold mask tag.
 
+The live check can omit the stuck and torn passes when all the moving tracks displace
+every pixel by strictly less than two pixels and there is no carried-motion proof to
+read. Include the pixels beyond the visible rectangle. Use the exact separable test below,
+or a conservative bound on the shader's displacement for nearly affine transforms.
+With a full rectangle the only possible flag left is independent motion. Count it in the
+mask. It contributes to no window maximum or border depth.
+
+Preparing a drawing does not mean its neighbour comparisons are ready. Make those
+comparisons on the first output that needs them. Reuse them only at the same noise
+threshold and source position within the same shot after the batch has passed its
+coverage checks. Diagnostic requests for the comparison masks still run all passes.
+
 For a separable transform, the visible columns and rows form a rectangle. Its greatest
 squared displacement equals the greatest squared column displacement plus the greatest
 squared row displacement. A yes/no carried-motion check may stop at the first row that

@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vite-plus/test'
 import type { Matrix, Track } from '../../src/record/track.ts'
 import type { Mask, StuckIn } from './follows-model.ts'
 
-import { carryAt, farAt, farOf, FRAME_RECORD, frameAt, frameWords, HOLDS, IDENT, movingOf, OUTPUT_RECORD, outputAt, outputWords, REACH, RECORD, SLOTS, stepOf, TAG, wordsOf } from '../../src/gate/follows.ts'
+import { belowReach, carryAt, farAt, farOf, FRAME_RECORD, frameAt, frameWords, HOLDS, IDENT, movingOf, OUTPUT_RECORD, outputAt, outputWords, REACH, RECORD, SLOTS, stepOf, TAG, wordsOf } from '../../src/gate/follows.ts'
 import { f32, H, unnormalized, W } from '../../src/host.ts'
 import { NEAR32, planOf, rectOf } from '../../src/render/host.ts'
 import { curveOf, readingOf } from '../../src/record/track.ts'
@@ -17,6 +17,37 @@ import { MADE_UP, madeUpAnswer, madeUpAt, madeUpTrack, TWO, twoAnswer, twoAt, tw
 const T = (dx: number, dy: number): Matrix => [1, 0, dx, 0, 1, dy, 0, 0, 1]
 const S = (s: number, dx: number, dy: number): Matrix => [s, 0, dx, 0, s, dy, 0, 0, 1]
 const track = (model: Track['model'], ms: Matrix[]): Track => ({ model, support: 0.1, size: [H, W], frames: ms.length, matrices: Float64Array.from(ms.flat()) })
+
+describe('ruling out displacement before the pixel checks', () => {
+  it('requires every pixel to stay strictly under two pixels, including invisible pixels and interior roundoff', () => {
+    expect(belowReach(T(0, 0))).toBe(true)
+    expect(belowReach(T(-2 + 1e-12, 0))).toBe(true)
+    for (const a of [T(0, 2), T(-2, 0), T(2 - 1e-13, 0), T(1.99, 0.2), T(Math.SQRT2, Math.SQRT2)]) {
+      expect(belowReach(a)).toBe(false)
+    }
+    const edge = [1 + 1 / 1024, 0, 129 / 1024, 0, 1, 0, 0, 0, 1]
+    expect(farAt(edge, W - 2, 0)).toBe(false)
+    expect(farAt(edge, W - 1, 0)).toBe(true)
+    expect(rectOf(edge, [H, W])[1]).toBeLessThan(W)
+    expect(belowReach(edge)).toBe(false)
+    const inside = T(Math.sqrt(3), 1)
+    expect(farAt(inside, 0, 0)).toBe(false)
+    expect(farAt(inside, W - 1, 0)).toBe(false)
+    expect(farAt(inside, 256, 0)).toBe(true)
+    expect(belowReach(inside)).toBe(false)
+  })
+
+  it('reserves a margin for nonseparable readings, including perspective and invalid inputs', () => {
+    const move = (dx: number, q = 0) => [1, 1e-12, dx, 0, 1, 0, q, 0, 1]
+    expect(belowReach(move(1.98, 4e-10))).toBe(true)
+    expect(belowReach(move(1.999))).toBe(false)
+    expect(belowReach(move(0, 1e-9))).toBe(false)
+    expect(belowReach(move(NaN))).toBe(false)
+    expect(belowReach(T(Infinity, 0))).toBe(false)
+    expect(belowReach(move(1.7).map((v) => -v * 17))).toBe(true)
+    expect(belowReach([1, 0.001, 0, 0.001, 1, 0, 0, 0, 1])).toBe(false)
+  })
+})
 
 describe('which tracks move (render.moves, ev:336)', () => {
   it('a track whose matrices change, not one that holds or has none', () => {

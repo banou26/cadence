@@ -6787,3 +6787,59 @@ native slots the recorder counts 2 new bind groups instead of 22. The caller's R
 still gets a new binding on every use. The separable carried-motion predicate agreed with
 the earlier implementation on all 51,588 matrices from the 283 measured gate cases. The
 GPU still uses the exact per-pixel mask where the decision calls for a proof.
+
+## Live worker and motion checks, 14 December 2026
+
+The npm release is tagged `v0.1.0-alpha.7` at `d6f00ac`. Media-player 0.10.77 contains
+the same worker. The following full-episode observations use that worker, the same
+1,422-second 1080p AVC file and Chrome in a muted session. The browser analysed the file
+during playback. The comparison with the reference record happened afterwards.
+
+| Measurement | Mac Chrome 151 | RTX 5090 Chrome 158 |
+| --- | ---: | ---: |
+| Matching shot boundaries | 529 of 529 | 529 of 529 |
+| Pans shown out of 30 offline candidates | 20 | 21 |
+| Candidates lost to timing | 1 | 0 |
+| Outputs held by the checks | 60 | 60 |
+| Checked pictures received | 4,002 | 4,288 |
+| Checked pictures shown | 3,693 | 4,194 |
+| Source frames dropped out of 34,094 | 21 | 0 |
+
+The live checks excluded four candidates near the independent motion limit, three with
+independent motion above it and two near the minimum speed. Every selected shot reached
+the display. The time grid and held indices of each selected shot agreed with the
+reference. These are single runs. A received picture can expire between refreshes.
+The video element counts its own drops separately.
+
+On the Mac the page sliced 196 compressed fragments totalling 140.8 MB in 12.2 and
+13.1 ms in two 185-second runs. Posting them took a further 2.4 ms per run. The
+source retained its bytes and the posted copy detached. Video surfaces for colour
+matching and returned image bitmaps use transfers.
+
+**Work after alpha.7.** On the RTX 5090 desktop, four alternating runs of the same
+26.4-second section checked 11 shots. Each scan stored 636 verified 1080p pictures.
+Copying 1,978,214,400 bytes inside the worker took 151.3 and 136.8 ms. Exchanging
+exclusive slots took 6.3 and 5.7 ms. The order, readings and held outputs matched
+within each browser. Decoder verification still reads each picture twice. The exchange
+does not eliminate the upload to WebGPU. On the Mac, when an upload freed space for
+the next pan's missing 12 pictures, the worker read those pictures once instead of
+three times across linking and the subsequent checks.
+
+**Diagonal translations.** For a 13-output synthetic pan with steps of 6.875 and
+-2.125 pixels, the table gives the median GPU time in milliseconds summed over the
+motion check for each batch. Each pair reversed which build ran first. The two builds
+matched on all 84 tested outputs, including the masks and follow words, on each device.
+The comparison included bands 13 rows high to exercise partial workgroups.
+
+| Device | Batches per build | Independent samples | Shared vertical sums |
+| --- | ---: | ---: | ---: |
+| Mac Chrome 151 | 7 | 32.83 | 20.12 |
+| Mac WebKit 26.5 | 7 | 39.60 | 23.91 |
+| Desktop Chrome 158, NVIDIA Blackwell | 7 | 1.70 | 1.18 |
+| Desktop Chrome 158, AMD RDNA 2 | 5 | 222.95 | 167.58 |
+
+These numbers cover one GPU pass. In particular, the wall time of a short batch
+on the NVIDIA card varied more than the GPU savings. A single pipeline reserving
+workgroup memory on all moves made the AMD check slower on one-axis translations.
+The dedicated pipeline runs only when both neighbours use a fractional translation
+on both axes and exactly one track moves.

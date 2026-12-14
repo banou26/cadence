@@ -28,6 +28,13 @@ compete for CPU time, GPU time and memory.
 
 ## Install Cadence
 
+If your app already uses the optional `useCadence` hook from
+`@banou/media-player/cadence`, media-player 0.10.77 bundles Cadence alpha.7.
+Use its matching `@banou/media-player/cadence-worker.js` and
+`@banou/media-player/cadence-video.wasm` assets. You can pass an optional
+`anime` boolean as the hook's second argument and let the viewer override it.
+
+Install this package directly to attach Cadence to your own video layer.
 For a release on npm, select the `alpha` tag and pin the resolved version.
 
 ```sh
@@ -41,7 +48,7 @@ npm install ./banou-cadence-0.1.0-alpha.7.tgz
 ```
 
 When upgrading, replace both the package and its worker. The React `videoLayer` example
-requires `@banou/media-player` 0.10.76 or the trial companion.
+requires `@banou/media-player` 0.10.76 or later.
 
 The package contains a browser ESM entry, TypeScript declarations and a bundled module worker. Serve the
 worker as a real JavaScript file on the page's origin, using HTTPS or localhost. In Vite, import it with
@@ -137,6 +144,10 @@ A layer attached during playback receives the current initialization and run. Ea
 are available only if the host can replay them.
 
 ### Returning to a buffered ending
+
+This protocol requires support on both sides. Cadence alpha.7 and media-player
+0.10.77 use the original event stream. After a backward seek, a final range already
+in the media buffer can play without interpolation on those releases.
 
 Hosts supporting buffered continuation can opt in with `bufferedEnd: true` on the object
 returned by the video layer, or in the playback engine options. Earlier hosts can keep

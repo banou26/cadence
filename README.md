@@ -9,6 +9,15 @@ How it works is in [DESIGN.md](./DESIGN.md).
 
 ## In a web player
 
+Open a local file in [Player](https://player.fkn.app/) and enable **Settings → Cadence**.
+The arrow beside the switch opens the profiles and checks. With **Anime** on, try
+**Auto** first. Checked camera moves can become smoother while the original drawings
+keep their timing. **Anime** off selects FlyHigh for other video.
+
+The same controls are available in [Ripple](https://torrent.fkn.app/), including when
+Stub opens a title there. Stub can suggest the profile for each title. **Use automatic**
+restores its suggestion after a manual change.
+
 The [npm alpha](./web/library/README.md) analyses buffered video as it plays. It uses the fragmented
 MP4 already produced by `@banou/media-player`. No prior pass or sidecar file is needed. The
 [React example](./examples/media-player/README.md) includes a live shot timeline and a comparison with

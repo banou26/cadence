@@ -1,6 +1,6 @@
 /// <reference types="node" />
 import type { Browser, Page } from 'playwright'
-import type { colourStrips, lighting, noiseRanks } from '../../harness/order.ts'
+import type { cellMedians, colourStrips, lighting, noiseRanks } from '../../harness/order.ts'
 
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
@@ -54,6 +54,11 @@ afterAll(async () => { await page?.close(); await browser?.close() })
 it.for(['default', 'low-power'] as const)('the stationary RGB test counts each changed pixel once on %s', async (power) => {
   const r = await page.evaluate((p) => (window.order.colourStrips as typeof colourStrips)(p), power)
   expect(r).toEqual({ low: [3240, 0], high: [2160, 0], uncaptured: [] })
+})
+
+it.for(['default', 'low-power'] as const)('exact cell medians, signed zeros, counts and stale pixel rejection on %s', async (power) => {
+  const r = await page.evaluate((p) => (window.order.cellMedians as typeof cellMedians)(p), power)
+  expect(r).toEqual({ errors: [], uncaptured: [] })
 })
 
 it.for(['default', 'low-power'] as const)('exact lighting grids with empty, 320-, 321- and 1600-pixel cells on %s', async (power) => {

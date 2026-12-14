@@ -1063,6 +1063,12 @@ neighbour of each sample, every cell and all three channel counts. The live
 reader needs only those totals and the final evidence counts. The comparison
 harness can also request the grids.
 
+Every cell still reports its sample count. A cell that will be replaced needs
+no sort. For the others, counts below and above zero can prove a zero median.
+Otherwise select the lower middle value a byte at a time in float32 order.
+When a sample is negative zero, preserve the bitonic sort's tie order. An empty
+cell reports the sentinel so it is distinguishable from an unwritten cell.
+
 During the output checks, a pixel can be stuck only if it follows a track strictly,
 torn only if it follows a track in isolation, and carried only if the hold mask proves it.
 Where none applies, preserve the earlier flags without resampling. The band still reports

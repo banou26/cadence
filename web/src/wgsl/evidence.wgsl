@@ -347,21 +347,65 @@ fn lightDiff(@builtin(global_invocation_id) g: vec3u) {
   diff[i] = vec4f(nearer - a, select(-tag, max(1.0, tag), ok));
 }
 
-// a cell's channel's median of the pixels that count (torch.nanmedian: the lower middle), and their count: a
-// workgroup a cell and channel, its 1600 values sorted (bitonic, 2048 slots) in workgroup memory
+// One workgroup per cell and channel. Keep every count, even when the grid replaces the median.
 var<workgroup> sorted: array<f32, 2048>;
 var<workgroup> many: atomic<u32>;
+var<workgroup> signs: atomic<u32>;
+var<workgroup> totals: vec2u;
+var<workgroup> bins: array<atomic<u32>, 256>;
+var<workgroup> blocks: array<atomic<u32>, 16>;
+var<workgroup> chosen: vec2u;
+
+// Four exact byte selections. Flip the sign bit for positives, all bits for negatives.
+// The chosen prefix has zeros below the last selected byte. The rank is relative to that prefix.
+fn cellRank(li: u32, rank: u32) -> vec2u {
+  var best = vec2u(0u, rank);
+  for (var round = 0u; round < 4u; round++) {
+    let shift = 24u - 8u * round;
+    atomicStore(&bins[li], 0u);
+    if (li < 16u) { atomicStore(&blocks[li], 0u); }
+    workgroupBarrier();
+    for (var s = li; s < 1600u; s += 256u) {
+      let v = sorted[s];
+      let raw = bitcast<u32>(v);
+      let key = raw ^ select(0x80000000u, 0xffffffffu, (raw >> 31u) != 0u);
+      let bin = (key ^ best.x) >> shift;
+      if (v != INF && bin < 256u) { atomicAdd(&bins[bin], 1u); }
+    }
+    workgroupBarrier();
+    let count = atomicLoad(&bins[li]);
+    if (count > 0u) { atomicAdd(&blocks[li >> 4u], count); }
+    workgroupBarrier();
+    if (li == 0u) {
+      var k = best.y;
+      chosen = vec2u(0u, 0xffffffffu);
+      for (var b = 0u; b < 16u; b++) {
+        let group = atomicLoad(&blocks[b]);
+        if (k >= group) { k -= group; continue; }
+        for (var i = b * 16u; i < b * 16u + 16u; i++) {
+          let n = atomicLoad(&bins[i]);
+          if (k < n) { chosen = vec2u(best.x | (i << shift), k); break; }
+          k -= n;
+        }
+        break;
+      }
+    }
+    best = workgroupUniformLoad(&chosen);
+  }
+  return best;
+}
+
 @compute @workgroup_size(256)
 fn cellMedians(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
   let cell = wg.x + u.y0 * CW;     // u.y0: the first cell row of the dispatch
   let ch = wg.y;
   let cx = cell % CW;
   let cy = cell / CW;
-  if (li == 0u) { atomicStore(&many, 0u); }
+  if (li == 0u) { atomicStore(&many, 0u); atomicStore(&signs, 0u); }
   workgroupBarrier();
   var mine = 0u;
-  for (var k = 0u; k < 8u; k++) {
-    let s = li * 8u + k;
+  var sides = 0u;
+  for (var s = li; s < 2048u; s += 256u) {
     var v = INF;
     if (s < 1600u) {
       let d = diff[(cy * 40u + s / 40u) * W + cx * 40u + s % 40u];
@@ -369,16 +413,43 @@ fn cellMedians(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index
       if (d.w > 0.5) {
         v = d[ch];
         mine++;
+        // Two 11-bit counts fit 1600 values each. A negative zero needs the original tie order.
+        sides += select(0u, 1u, v < 0.0) + select(0u, 2048u, v > 0.0);
+        if (bitcast<u32>(v) == 0x80000000u) { atomicOr(&signs, 0x80000000u); }
+        if (!(abs(v) < INF)) { mine += 1601u; }
       }
     }
     sorted[s] = v;
   }
   atomicAdd(&many, mine);
+  atomicAdd(&signs, sides);
   workgroupBarrier();
+  if (li == 0u) { totals = vec2u(atomicLoad(&many), atomicLoad(&signs)); }
+  let stats = workgroupUniformLoad(&totals);
+  let n = stats.x;
+  if (n > 1600u) { return; }
+  let at = u.at + 2u * (ch * CH * CW + cell);
+  let rank = (max(n, 1u) - 1u) / 2u;
+  let zero = (stats.y & 2047u) <= rank && (stats.y >> 11u) < n - rank;
+  if (n <= 320u || zero) {
+    if (li == 0u) {
+      cells[at] = select(INF, 0.0, n > 0u);
+      cells[at + 1u] = f32(n);
+    }
+    return;
+  }
+  if ((stats.y & 0x80000000u) == 0u) {
+    let best = cellRank(li, rank);
+    if (li == 0u && best.y < n) {
+      cells[at] = bitcast<f32>(best.x ^ select(0xffffffffu, 0x80000000u, best.x >= 0x80000000u));
+      cells[at + 1u] = f32(n);
+    }
+    return;
+  }
+  // Descending comparisons swap ties. Only mixed signed zeros can expose their order.
   for (var size = 2u; size <= 2048u; size = size * 2u) {
     for (var stride = size / 2u; stride > 0u; stride = stride / 2u) {
-      for (var k = 0u; k < 4u; k++) {
-        let t = li * 4u + k;
+      for (var t = li; t < 1024u; t += 256u) {
         let i = 2u * t - (t & (stride - 1u));
         let j = i + stride;
         let up = (i & size) == 0u;
@@ -393,10 +464,7 @@ fn cellMedians(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index
     }
   }
   if (li == 0u) {
-    let n = atomicLoad(&many);
-    if (n > 1600u) { return; }
-    let at = u.at + 2u * (ch * CH * CW + cell);
-    cells[at] = select(INF, sorted[(max(n, 1u) - 1u) / 2u], n > 0u);
+    cells[at] = sorted[rank];
     cells[at + 1u] = f32(n);
   }
 }

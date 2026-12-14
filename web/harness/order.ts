@@ -1,8 +1,11 @@
 import type { Gpu, Power } from '../src/device.ts'
 import type { Matrix, Track } from '../src/record/track.ts'
 
-import { open, storage } from '../src/device.ts'
+import { bind, open, pipeline, read, storage, uniform } from '../src/device.ts'
 import { H, W } from '../src/host.ts'
+import arithmetic from '../src/wgsl/arithmetic.wgsl?raw'
+import evidence from '../src/wgsl/evidence.wgsl?raw'
+import holds from '../src/wgsl/holds.wgsl?raw'
 import { cardOn } from '../src/link/card.ts'
 import { chains, rigidOf } from '../src/link/chains.ts'
 import { estimateOf } from '../src/link/solve.ts'
@@ -291,8 +294,76 @@ export const lighting = async (power: Power) => {
   }
 }
 
+// Exact old lower median, including the sign of tied zeros. Descending stages swap equal values.
+const bitonic = (values: Float32Array, n: number) => {
+  for (let size = 2; size <= 2048; size *= 2) {
+    for (let stride = size / 2; stride; stride >>= 1) {
+      for (let t = 0; t < 1024; t++) {
+        const i = 2 * t - (t & (stride - 1)), j = i + stride
+        const a = values[i]!, b = values[j]!
+        if ((a > b) === ((i & size) === 0)) { values[i] = b; values[j] = a }
+      }
+    }
+  }
+  return values[(n - 1) >> 1]!
+}
+
+/** Directly check each channel of a row of cells, including a stale last pixel and both tag modes. */
+export const cellMedians = async (power: Power) => {
+  const g = await gpu(power), { device } = g
+  const data = new Float32Array(W * 40 * 4)
+  const sizes = [0, 1, 319, 320, 321, 322, 799, 800, 1599, 1600, 1111, 1600]
+  const inf = Math.fround(3e38)
+  const expected = Array.from({ length: 48 }, (_, cell) => {
+    const n = sizes[cell % sizes.length]!
+    const values = Array.from({ length: 3 }, () => new Float32Array(2048).fill(inf))
+    for (let k = 0; k < 1600; k++) {
+      const offset = 4 * (Math.floor(k / 40) * W + cell * 40 + k % 40)
+      const i = (k * 397 + cell) % 1600
+      data[offset + 3] = i < n ? 7 : -7
+      if (i >= n) continue
+      data[offset] = ((k * 65537 + cell * 251) % 1601 - 800) / 8192
+      data[offset + 1] = Math.sign(i - ((n - 1) >> 1) + (cell % 3) - 1)
+      data[offset + 2] = cell < 24 ? (k % 3 ? -0 : 0) : Math.fround(0.125 + ((k * 31) % 71) * 2 ** -26)
+      values.forEach((v, c) => { v[k] = data[offset + c]! })
+    }
+    return { n, medians: values.map((v) => n === 0 ? inf : n <= 320 ? 0 : bitonic(v, n)) }
+  })
+  data[data.length - 1] = 6
+  const diff = storage(device, data)
+  const errors: string[] = []
+  try {
+    for (const slot of [0, 7]) {
+      const source = arithmetic + '\n' + evidence + (slot ? '' : '\n' + holds)
+      const pipe = await pipeline(device, 'direct cell medians', source, slot ? {} : { HOLDS: 0, TAG: 0 }, 'cellMedians')
+      const u = uniform(device, new Uint32Array(16).fill(slot, 7, 8))
+      const cells = storage(device, GRID * 2 * 4)
+      try {
+        const enc = device.createCommandEncoder(), pass = enc.beginComputePass()
+        pass.setPipeline(pipe)
+        pass.setBindGroup(0, bind(device, pipe, [u, ...Array<undefined>(6), diff, cells]))
+        pass.dispatchWorkgroups(48, 3)
+        pass.end()
+        device.queue.submit([enc.finish()])
+        const raw = new Float32Array(await read(device, cells, cells.size))
+        expected.forEach(({ n, medians }, cell) => medians.forEach((v, c) => {
+          const at = 2 * (cell + c * GRID / 3)
+          const stale = slot !== 0 && cell === 47
+          if (raw[at + 1] !== (stale ? 0 : n) || !Object.is(raw[at], stale ? 0 : v)) errors.push(`${slot}/${cell}/${c}`)
+        }))
+      } finally {
+        u.destroy()
+        cells.destroy()
+      }
+    }
+  } finally {
+    diff.destroy()
+  }
+  return { errors, uncaptured: [...g.uncaptured] }
+}
+
 declare global { interface Window { order: Record<string, (...a: never[]) => unknown> } }
-window.order = { orderCase, colourStrips, noiseRanks, lighting }
+window.order = { orderCase, colourStrips, noiseRanks, lighting, cellMedians }
 const info = document.createElement('pre')
 info.textContent = 'order: window.order.orderCase(power, name)'
 document.body.append(info)

@@ -16,7 +16,7 @@ type Trial = {
 }
 
 const modes = {
-  auto: 'Show the original on flagged frames and group frequent interruptions to avoid flashes.',
+  auto: 'Keep the original drawing on flagged frames and interpolate the motion between them.',
   strict: 'Keep the whole shot original if any frame fails a check.',
   keep: 'Interpolate verified camera moves even when details move separately. This can show artifacts.',
   original: 'Watch the original video while analysis continues in the background.',
@@ -45,7 +45,8 @@ const originalReason = (shot: CadenceDecision) => {
     return `${motion} The independent motion check kept this shot original. Try a higher limit or Keep.`
   }
   if (why.startsWith('within ')) return 'Motion is too close to a decision threshold. ' + why
-  if (why === 'stopped' || why === 'still') return 'No single camera move passed the motion checks.'
+  if (why === 'bound' || why === 'stopped' || why === 'still') return 'No single camera move passed the motion checks.'
+  if (why === 'repeated frame holds') return 'Every picture in this shot was flagged.'
   return why.replace(/^refused: /, '')
 }
 

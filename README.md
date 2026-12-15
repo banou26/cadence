@@ -14,6 +14,12 @@ The arrow beside the switch opens the profiles and checks. With **Anime** on, tr
 **Auto** first. Checked camera moves can become smoother while the original drawings
 keep their timing. **Anime** off selects FlyHigh for other video.
 
+With **Anime** on, open **Advanced → Playback buffer** to choose how far ahead
+Cadence queues finished pictures. You can change it while watching, from 100 to
+1000 ms. The default is 300 ms. If a pan briefly switches back to the original,
+try 500 ms. At 1× and 60 fps that holds about 30 pictures, or 237 MiB of pixel
+data at 1080p. A larger buffer can cover a short worker delay once a shot is ready.
+
 The same controls are available in [Ripple](https://torrent.fkn.app/), including when
 Stub opens a title there. Stub can suggest the profile for each title. **Use automatic**
 restores its suggestion after a manual change.

@@ -956,6 +956,11 @@ stored half-turn twiddle. A scale search that asks for one peak can take the glo
 directly above the -1 sentinel. Keep the lower index on ties and apply the distance limit
 only after fitting the winning peak. The other searches still compare local neighbourhoods.
 
+The reversal check subtracts the local mean of the channel average. Read the
+9 by 9 window in raster order, rounding after each addition. The workgroup
+already supplies zeros outside the picture. Include these in the sum, then
+divide by the number of samples inside the picture, even on a partial band.
+
 For a reversal check, one workgroup owns a column of a tile. Keep the middle
 picture's spectrum for both correlations. Combine the other forward column
 transform, the normalized cross power and the inverse column transform without

@@ -632,15 +632,20 @@ fn gateDetail(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation
   workgroupBarrier();
   let y = gate.y0 + g.y;
   if (g.x < W && g.y < gate.rows) {
+    // The tile already contains zero outside the picture. Preserve the 81
+    // additions in raster order and divide only by the valid sample count.
     var s = 0.0;
     for (var dy = 0u; dy < 9u; dy++) {
-      let r = i32(y) + i32(dy) - 4;
-      if (r < 0 || r >= i32(H)) { continue; }
-      for (var dx = 0u; dx < 9u; dx++) {
-        let c = i32(g.x) + i32(dx) - 4;
-        if (c < 0 || c >= i32(W)) { continue; }
-        s = s + lum[(lid.y + dy) * 24u + lid.x + dx];
-      }
+      let base = (lid.y + dy) * 24u + lid.x;
+      s = s + lum[base + 0u];
+      s = s + lum[base + 1u];
+      s = s + lum[base + 2u];
+      s = s + lum[base + 3u];
+      s = s + lum[base + 4u];
+      s = s + lum[base + 5u];
+      s = s + lum[base + 6u];
+      s = s + lum[base + 7u];
+      s = s + lum[base + 8u];
     }
     let rows = min(i32(y) + 4, i32(H) - 1) - max(i32(y) - 4, 0) + 1;
     let cols = min(i32(g.x) + 4, i32(W) - 1) - max(i32(g.x) - 4, 0) + 1;

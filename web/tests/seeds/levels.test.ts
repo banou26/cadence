@@ -7,8 +7,44 @@ import { storage } from '../../src/device.ts'
 import { pacer } from '../../src/pace.ts'
 import { IDENTITY_MATRIX, translation } from '../../src/seeds/host.ts'
 import { seedsOn } from '../../src/seeds/index.ts'
+import { SHAPES } from '../../src/seeds/transform.ts'
 import { submitter, tally } from '../../src/submit.ts'
 import { recorder } from '../render/recorder.ts'
+
+it('skips fixed transform timestamps in playback while still timing the adaptive passes', async () => {
+  const pairs: [number, number][] = [[0, 1], [1, 2], [3, 4], [4, 3]]
+  const run = async (live: boolean) => {
+    const sequence: string[] = []
+    const r = recorder({ timestamps: true, rate: label => { sequence.push(label); return 1 } })
+    const engine = await seedsOn(r.g)
+    const frames = Array.from({ length: 5 }, () => storage(r.g.device, 16))
+    let turns = 0
+    const sub = submitter(r.g, pacer(12, 'refine'), live ? () => { turns++ } : undefined)
+    const timing = tally()
+    const result = await engine.seedsFor(frames, pairs, sub, timing)
+    const { submits, gpu, waits } = await sub.settle(timing)
+    const stamps = r.calls.filter(c => c.startsWith('resolveQuerySet')).length
+    const reads = r.calls.filter(c => c.startsWith('getMappedRange')).length
+    const dispatches = r.calls.filter(c => c.startsWith('  dispatchWorkgroups'))
+    if (live) expect(turns).toBe(submits)
+    expect(waits).toBe(2)
+    return { result, sequence, dispatches, submits, gpu, stamps, reads }
+  }
+  const full = await run(false), live = await run(true)
+  expect(live.result).toEqual(full.result)
+  expect(live.sequence).toEqual(full.sequence)
+  expect(live.dispatches).toEqual(full.dispatches)
+  expect(live.submits).toBe(full.submits)
+  expect(full.gpu).toHaveProperty('scale rows')
+  expect(live.gpu).not.toHaveProperty('scale rows')
+  expect(live.gpu).toHaveProperty('zoom Q')
+  expect(live.gpu).toHaveProperty('zoom H')
+  // Five frames with one level pass and one transform per shape. Each pair
+  // has one window pass per shape and six independent scale passes.
+  const fixed = 5 * (1 + SHAPES.length) + pairs.length * (SHAPES.length + 6)
+  expect(full.stamps - live.stamps).toBe(fixed)
+  expect(full.reads - live.reads).toBe(fixed)
+})
 
 it.for(['zoom', 'chosen'])('reuses only the two current source levels in %s refinement', async (mode) => {
   const { g } = recorder()

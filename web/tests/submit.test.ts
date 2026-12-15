@@ -52,6 +52,27 @@ it('bounds outstanding live work across groups without delaying an isolated job'
   expect((await sender.settle(stats)).submits).toBe(5)
 })
 
+it('keeps fixed transforms behind queued work and an active display draw', async () => {
+  const r = rig()
+  const draw = Promise.withResolvers<void>()
+  let painting = false
+  const sender = submitter(r.gpu, pacer(), () => painting ? draw.promise : undefined)
+  const stats = tally()
+  for (let k = 0; k < 4; k++) await sender.fixed('levels', () => {}, stats)
+  const next = sender.fixed('scale rows', () => {}, stats)
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(r.submit).toHaveBeenCalledTimes(4)
+  painting = true
+  r.done[0]!.resolve()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(r.submit).toHaveBeenCalledTimes(4)
+  draw.resolve()
+  await next
+  expect(r.submit).toHaveBeenCalledTimes(5)
+  for (const slot of r.done) slot.resolve()
+  expect((await sender.settle(stats)).submits).toBe(5)
+})
+
 it('keeps independent submissions asynchronous outside live playback', async () => {
   const r = rig()
   const sender = submitter(r.gpu, pacer())

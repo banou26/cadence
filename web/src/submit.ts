@@ -64,6 +64,18 @@ export const submitter = (g: Gpu, pace: Pace, before?: BeforeSubmit) => {
     }
   }
 
+  /** A transform always submitted alone cannot change the size of a later batch.
+   * Keep the live display check and queue limit. Only diagnostics read its timestamps. */
+  const fixed = async (name: string, job: Job, t: Tally) => {
+    if (!before) return group(name, [job], t)
+    await turn(t)
+    const encoder = device.createCommandEncoder()
+    const pass = encoder.beginComputePass()
+    job(pass)
+    pass.end()
+    t.submits.push(submit([encoder.finish()]))
+  }
+
   /** Copies buffers' first bytes to the host in one submit and waits for them: one read-back, counted as a wait. */
   const readBack = async (t: Tally, pairs: [GPUBuffer, number][]) => {
     if (before) await turn(t)
@@ -107,6 +119,6 @@ export const submitter = (g: Gpu, pace: Pace, before?: BeforeSubmit) => {
    * pieces may hold, so that a fast device gets few large dispatches and a slow one small ones. */
   const fits = (name: string) => pace.size(name, Number.MAX_SAFE_INTEGER)
 
-  return { group, readBack, settle, submit, fits }
+  return { group, fixed, readBack, settle, submit, fits }
 }
 export type Submitter = ReturnType<typeof submitter>

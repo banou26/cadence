@@ -998,8 +998,12 @@ RGB codes. Round every weighted channel and both additions in RGB order. The lin
 skips the intermediate RGBA buffer write and still observes decoder verification, cancellation
 and completion for each chunk.
 
-A live cut scan reads the decision without collecting GPU timestamps. Other stages still
-measure their work for pacing. Cache bindings only for fixed slot or pair resources within
+A live cut scan reads the decision without collecting GPU timestamps. In live motion
+search, the initial frame levels, window transforms and scale search stages each
+run alone. Keep their submission order, queue limits and display priority without
+reading a timestamp for each one. Diagnostics still time every stage. Measure all
+passes that can change the size of a later batch, including zoom refinement.
+Cache bindings only for fixed slot or pair resources within
 one scanner. The incoming picture and variable repair and zoom parameters stay dynamic.
 
 Within one list of motion pairs, refinement can reuse the half-size luma of either of the

@@ -172,17 +172,26 @@ export const transformOn = async (device: GPUDevice) => {
     pass.dispatchWorkgroups(x, y, z)
   }
 
+  const levelBuffers = () => ({
+    half: storage(device, 540 * 960 * 4), quarter: storage(device, 270 * 480 * 4),
+    highH: storage(device, 540 * 960 * 4), highQ: storage(device, 270 * 480 * 4),
+  })
+  const frameBuffers = (): Frame => ({
+    ...levelBuffers(),
+    specs: SHAPES.map((s, shape) => storage(device, SLOTS_OF[shape]! * s.h * binsOf(s.w) * 8)),
+    means: storage(device, 25 * 4),
+  })
+
   /** The levels of a frame: half and quarter resolution and both high passes. One job. */
-  const levels = (frame: GPUBuffer) => {
-    const half = storage(device, 540 * 960 * 4), quarter = storage(device, 270 * 480 * 4)
-    const highH = storage(device, 540 * 960 * 4), highQ = storage(device, 270 * 480 * 4)
+  const levels = (frame: GPUBuffer, buffers = levelBuffers()) => {
+    const { half, quarter, highH, highQ } = buffers
     const job: Job = (pass) => {
       dispatch(pass, pipes.halveFrame, [frame, undefined, half], 960 / 16, Math.ceil(540 / 16))
       dispatch(pass, pipes.halveMap, [undefined, half, quarter, sizes.quarter], 480 / 16, Math.ceil(270 / 16))
       dispatch(pass, pipes.highpass, [undefined, half, highH, sizes.half], 960 / 16, Math.ceil(540 / 16))
       dispatch(pass, pipes.highpass, [undefined, quarter, highQ, sizes.quarter], 480 / 16, Math.ceil(270 / 16))
     }
-    return { buffers: { half, quarter, highH, highQ }, job }
+    return { buffers, job }
   }
 
   /** The 3 x 3 mean of a frame (for the golden check; the readings make it where they read). */
@@ -205,16 +214,15 @@ export const transformOn = async (device: GPUDevice) => {
 
   /** A frame: its levels and the forward transforms of its 24 windows and of its quarter frame. */
   const frame = (luma: GPUBuffer) => {
-    const lv = levels(luma)
-    const specs = SHAPES.map((s, shape) => storage(device, SLOTS_OF[shape]! * s.h * binsOf(s.w) * 8))
-    const means = storage(device, 25 * 4)
+    const f = frameBuffers()
+    const lv = levels(luma, f)
+    const { specs, means } = f
     const jobs: Job[] = [lv.job]
     SHAPES.forEach((s, shape) => {
       const fi = frameItems[shape]!
       jobs.push(...forwardJobs(s.h, s.w, 960, fi.list, fi.count, lv.buffers.highH, means, specs[shape]!))
     })
     jobs.push(...forwardJobs(270, 480, 480, quarterItem, 1, lv.buffers.highQ, means, specs[3]!))
-    const f: Frame = { ...lv.buffers, specs, means }
     return { frame: f, jobs }
   }
 
@@ -317,12 +325,10 @@ export const transformOn = async (device: GPUDevice) => {
     return (pass) => dispatch(pass, pipes.cols.get(n)!, [u, list, t.perm, t.tw, undefined, undefined, undefined, undefined, data], 1, count)
   }
 
-  /** A frame's work in units of a shape: its levels, then the forward transforms of each window shape (the tiles' with
-   * the quarter frame's). */
-  const frameUnits = (luma: GPUBuffer) => {
-    const lv = levels(luma)
-    const specs = SHAPES.map((s, shape) => storage(device, SLOTS_OF[shape]! * s.h * binsOf(s.w) * 8))
-    const means = storage(device, 25 * 4)
+  /** Overwrite every level, mean and spectrum in order. The previous pair must already be submitted. */
+  const frameUnits = (luma: GPUBuffer, frame = frameBuffers()) => {
+    const lv = levels(luma, frame)
+    const { specs, means } = frame
     const all = (list: Job[]): Job => (pass) => { for (const job of list) job(pass) }
     const jobs: [string, Job][] = [['levels', lv.job]]
     SHAPES.forEach((s, shape) => {
@@ -331,7 +337,7 @@ export const transformOn = async (device: GPUDevice) => {
       if (shape === 3) list.push(...forwardJobs(270, 480, 480, quarterItem, 1, lv.buffers.highQ, means, specs[3]!))
       jobs.push([`frame ${s.h}x${s.w}`, all(list)])
     })
-    return { frame: { ...lv.buffers, specs, means } as Frame, jobs }
+    return { frame, jobs }
   }
 
   return { levels, means3, zoomed, frame, frameUnits, pair, pairUnits, halves, surfaces, lines, peakJobs, work }

@@ -115,29 +115,36 @@ export const seedsOn = async (g: Gpu) => {
     const slots = storage(device, list.length * SLOT_BYTES)
     const s = t.surfaces()
     const made = new Map<number, Frame>()
-    const drop = (f: Frame) => { for (const x of [f.half, f.quarter, f.highH, f.highQ, f.means, ...f.specs]) x.destroy() }
-    for (const [i, [a, b]] of list.entries()) {
-      for (const k of [a, b]) {
-        if (!made.has(k)) {
-          const u = t.frameUnits(frames[k]!)
-          made.set(k, u.frame)
-          for (const [name, job] of u.jobs) await sub.fixed(name, job, tally)
+    const spare: Frame[] = []
+    let raw: Float32Array
+    try {
+      for (const [i, [a, b]] of list.entries()) {
+        for (const k of [a, b]) {
+          if (!made.has(k)) {
+            const u = t.frameUnits(frames[k]!, spare.pop())
+            made.set(k, u.frame)
+            for (const [name, job] of u.jobs) await sub.fixed(name, job, tally)
+          }
+        }
+        const units = t.pairUnits(made.get(a)!, made.get(b)!, { ...s, slots }, i * SLOT_BYTES)
+        for (const [name, job] of units.windows) await sub.fixed(name, job, tally)
+        for (const [name, job] of units.scales) await sub.fixed(name, job, tally)
+        const next = list[i + 1]
+        for (const [k, f] of made) {
+          if (!next || (k !== next[0] && k !== next[1])) {
+            spare.push(f)
+            made.delete(k)
+          }
         }
       }
-      const units = t.pairUnits(made.get(a)!, made.get(b)!, { ...s, slots }, i * SLOT_BYTES)
-      for (const [name, job] of units.windows) await sub.fixed(name, job, tally)
-      for (const [name, job] of units.scales) await sub.fixed(name, job, tally)
-      const next = list[i + 1]
-      for (const [k, f] of made) {
-        if (!next || (k !== next[0] && k !== next[1])) {
-          drop(f)
-          made.delete(k)
-        }
+      raw = new Float32Array(await sub.readBack(tally, [[slots, list.length * SLOT_BYTES]]))
+    } finally {
+      for (const f of [...made.values(), ...spare]) {
+        for (const x of [f.half, f.quarter, f.highH, f.highQ, f.means, ...f.specs]) x.destroy()
       }
+      slots.destroy()
+      for (const x of [...s.surfaces, s.zoom, s.slots]) x.destroy()
     }
-    const raw = new Float32Array(await sub.readBack(tally, [[slots, list.length * SLOT_BYTES]]))
-    slots.destroy()
-    for (const x of [...s.surfaces, s.zoom, s.slots]) x.destroy()
     const found = list.map((_, i) => {
       const at = (k: number) => i * 112 * 4 + 4 * k
       const slot: Slot[] = Array.from({ length: 64 }, (_, k): Slot => [raw[at(k)]!, raw[at(k) + 1]!, raw[at(k) + 2]!])

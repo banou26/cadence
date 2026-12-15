@@ -46,6 +46,44 @@ it('skips fixed transform timestamps in playback while still timing the adaptive
   expect(full.reads - live.reads).toBe(fixed)
 })
 
+it('uses only two frames of scratch storage for neighbouring, disjoint and reversed pairs', async () => {
+  const { g, made } = recorder()
+  const engine = await seedsOn(g)
+  const frames = Array.from({ length: 6 }, () => storage(g.device, 16))
+  const sub = submitter(g, pacer(), () => undefined)
+  const sizes = async (pairs: [number, number][]) => {
+    const before = made.length
+    const timing = tally()
+    await engine.seedsFor(frames, pairs, sub, timing)
+    await sub.settle(timing)
+    // The slots and alignment jobs depend on pair count. Only maps and spectra reach this size.
+    const scratch = made.slice(before).filter((b) => b.bytes >= 480 * 270 * 4)
+    expect(scratch.length).toBeGreaterThan(0)
+    expect(scratch.filter((b) => !b.destroyed)).toEqual([])
+    return scratch.map((b) => b.bytes)
+  }
+  const one = await sizes([[0, 1]])
+  expect(await sizes([[0, 1], [1, 2], [3, 4], [4, 3], [4, 3], [5, 3]])).toEqual(one)
+})
+
+it('releases the current and spare frame when the next pair is interrupted', async () => {
+  const { g, made } = recorder()
+  const engine = await seedsOn(g)
+  const frames = Array.from({ length: 4 }, () => storage(g.device, 16))
+  const sender = submitter(g, pacer(), () => undefined)
+  let levels = 0
+  const sub: Submitter = {
+    ...sender,
+    fixed: async (name, job, timing) => {
+      if (name === 'levels' && ++levels === 3) throw new Error('interrupted')
+      await sender.fixed(name, job, timing)
+    },
+  }
+  const before = made.length
+  await expect(engine.seedsFor(frames, [[0, 1], [2, 3]], sub, tally())).rejects.toThrow('interrupted')
+  expect(made.slice(before).filter((b) => !b.destroyed && b.bytes >= 480 * 270 * 4)).toEqual([])
+})
+
 it.for(['zoom', 'chosen'])('reuses only the two current source levels in %s refinement', async (mode) => {
   const { g } = recorder()
   const { device } = g

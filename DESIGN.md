@@ -1006,6 +1006,12 @@ passes that can change the size of a later batch, including zoom refinement.
 Cache bindings only for fixed slot or pair resources within
 one scanner. The incoming picture and variable repair and zoom parameters stay dynamic.
 
+During motion search, keep two sets of frame levels, means and spectra per pair list.
+Retain either frame that the next pair uses. Once the window and scale passes for
+the current pair are in the queue, the next frame can overwrite the other set.
+Write every level and every spectrum before reading it. Release both sets after
+the last pair.
+
 Within one list of motion pairs, refinement can reuse the half-size luma of either of the
 last two immutable source frames. Zoom fitting also needs quarter size. In both cases the
 previous fit has to be queued before replacing a slot. A new list always starts empty.

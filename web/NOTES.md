@@ -7474,3 +7474,56 @@ stretch went from 1,516 to 389 MB, the second from 1,505 to 438 MB
 in both browsers. These are cumulative allocations. The change reuses
 the same two sets of levels and spectra across the list. Peak residency
 also depends on when the browser releases completed work.
+
+## A nine-track shot and the display queue, 16 December 2026
+
+On the Mac, play Overgeared episode 12 in the standalone Player with
+Keep and 500 ms selected. Use the packaged worker from `8936315`.
+The video element reported 34,046 source frames on each play.
+
+| Measurement | Chromium 151 | WebKit 26.5 |
+| --- | ---: | ---: |
+| Shots selected and shown | 109 | 94 |
+| Source frames dropped | 19 | 0 |
+| Returns to video inside a selected shot | 1 | 0 |
+| Median lead to the end of a picture's slot | 496 ms | 495 ms |
+| Longest gap between consecutive deliveries inside a shot | 182 ms | 306 ms |
+| Pictures shown of 357 delivered at 1003.212 s | 341 | 355 |
+
+Both plays finished. For the lead, omit the opening half second of
+each shot, the last 50 ms and deliveries within 250 ms of first display.
+At 991.020 s in Chromium, video time stopped advancing for over 80 ms
+while the compositor continued to report new drawings. The queue
+extended past 991.5 s. The page exposed the video until 991.226 s
+when it could match a whole picture again. More queue space alone
+cannot cover an unreliable clock.
+
+The 336.336 s shot passed in Chromium. WebKit reached its deadline
+during analysis and left it original. Pause at 331 s for 30 seconds
+and both engines deliver all 133 positions. Chromium displayed 119
+and WebKit displayed 132. Desktop Chrome 158 at 144 Hz displayed all
+133. All three continued with later shots.
+
+## Reusing colour readings, 16 December 2026
+
+On the same shot the nine tracks called for 17 sampling groups.
+Of the 126 centres, 105 were distinct within their own tracks.
+At `858c42f`, repeated centres cost no second read. An integer
+translation in the lighting check reads the neighbour without two
+image copies. A 16 by 16 workgroup reduces all 16 front counts in
+eight barriers. Each sum fits in one byte through the first 128 pixels.
+
+Take each browser's measured tracks and replay the same 53 decoded
+1080p I420 frames with both workers' colour checks on the Apple GPU.
+Run each build four times, alternating the order. Each visit measures
+three calls and omits the first from the median. Check the noise
+threshold, all counts, shares and a digest of each full lighting grid
+even on the first call. All matched within each browser. Median wall
+time through the colour checks, including frame expansion, fell from
+2.94 to 1.87 seconds in Chromium and 3.25 to 1.93 seconds in WebKit.
+
+These measurements isolate one stage. In four uninterrupted Keep plays
+per browser from 258 to 359 s, each build reached that shot once in
+two Chromium trials. WebKit missed it in both trials of each build.
+All selected shots starting from 260 to 355 s appeared without an
+internal return to video. Other work overlapped the replays.

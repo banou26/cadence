@@ -62,6 +62,13 @@ it.skipIf(!decoder).for(['AVC', 'HEVC'] as const)('the portable %s decoder agree
   await again.range(11, 12, take)
   again.close()
   expect(seen).toEqual([...Array.from({ length: 16 }, (_, n) => n), 2, 3, 11, 12])
+  const fetched: number[] = []
+  const step = factory({ ...feed, data: (i) => { fetched.push(i); return feed.data(i) } }, {})
+  for (let n = 0; n < 16; n++) await step.range(n, n, take)
+  expect(fetched).toEqual(feed.units.map((_, i) => i))
+  await step.range(0, 0, take)
+  expect(fetched[16]).toBe(0)
+  step.close()
   for (const [i, group] of w.groups.entries()) {
     const previous = group.samples[0]!.n > group.first ? w.groups[i - 1] : undefined
     const packets = previous ? previous.samples.concat(group.samples) : group.samples

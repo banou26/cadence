@@ -1398,7 +1398,14 @@ its own writable window. A WebCodecs scan can also do this for the final shot or
 when the renderer can already prepare the approved shot. An early approval leaves the scan
 window free for subsequent analysis. The scan always keeps room for its next two batches.
 Both readers share one fixed budget. The renderer returns each buffer as soon as its picture
-is uploaded. It reads only forwards. A visible pause or comparison with the original can retain
+is uploaded. It reads only forwards. Supply the current source frame and its twelve
+neighbours on either side, clipped to the shot. Read only the missing suffix of this
+range, so ordinary playback advances the upload one frame at a time. After a jump
+keep the entire required lookback. If the portable decoder has sent the end of
+its input, forward reads continue receiving the remaining reordered pictures.
+A seek back starts decoding at a key frame as before.
+
+A visible pause or comparison with the original can retain
 the current portable reader within the same budget.
 On resuming within that shot, the earliest usable frame must have its entire lookback in the texture
 array. The decoder can supply any later pictures in order. If the required history is missing from

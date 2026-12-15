@@ -8,6 +8,26 @@ import { firstReusable, requiredRange } from '../../src/stream/paint.ts'
 afterEach(() => vi.unstubAllGlobals())
 
 describe('the frames for a checked output', () => {
+  it('reads the exact lookahead for a fresh pan and advances it by one picture at a time', () => {
+    let through = -1
+    for (let n = 0; n < 101; n++) {
+      const got = requiredRange(n, 101, through)
+      if (through === 100) {
+        expect(got).toBeUndefined()
+        continue
+      }
+      expect(got).toEqual({ first: through + 1, last: n + FAR })
+      through = got!.last
+      expect(requiredRange(n, 101, through)).toBeUndefined()
+    }
+    expect(through).toBe(100)
+  })
+
+  it('fills the lookback after a jump and stops at the last required picture', () => {
+    expect(requiredRange(87, 120, 30)).toEqual({ first: 87 - FAR, last: 87 + FAR })
+    expect(requiredRange(117, 120, 99)).toEqual({ first: 117 - FAR, last: 119 })
+  })
+
   it('can restart only where the whole lookback still lives in the current ring', () => {
     const store = new Int32Array(LAYERS).fill(-1)
     expect(firstReusable(store, -1)).toBe(0)

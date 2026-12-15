@@ -16,9 +16,10 @@ import { displayInterval, feedOf, frameOffset } from './window.ts'
 
 /** Monotone renderer reads. No future read can evict any of the current output's suppliers. */
 export const requiredRange = (n: number, count: number, through: number) => {
-  const first = Math.max(0, n - FAR)
-  if (through >= Math.min(count - 1, n + FAR)) return
-  return { first: Math.max(through + 1, first), last: Math.min(count - 1, first + LAYERS - 1) }
+  const last = Math.min(count - 1, n + FAR)
+  if (through >= last) return
+  // Filling every free slot would leave eight frames to upload at the next refill.
+  return { first: Math.max(through + 1, n - FAR), last }
 }
 
 /** The first source frame whose entire lookback can still be supplied without decoding backwards.

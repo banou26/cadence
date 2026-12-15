@@ -54,7 +54,9 @@ export const packetReaders = (module: WebAssembly.Module, description: Uint8Arra
       if (busy) throw new Error('Overlapping video reads.')
       const key = keyBefore(first)
       if (end < first || end >= feed.units.length) throw new Error('Invalid video range.')
-      if (at < key || first <= last || flushed) {
+      // One null packet starts the drain. A later forward read can still
+      // receive reordered pictures without decoding the final group again.
+      if (at < key || first <= last) {
         m.reset()
         at = key
         last = feed.units[key]!.n - 1

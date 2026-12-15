@@ -1269,6 +1269,45 @@ describe('the card on a made-up device', () => {
     expect(await render(still(5))).toEqual([])
   })
 
+  it('reuses the uniform table and keeps no mapped timestamps or reach tables after a batch', async () => {
+    const { c, device, words } = await card(32, undefined, measured(), false, true)
+    const tables = new Set<ArrayBufferLike>()
+    const write = device.queue.writeBuffer
+    device.queue.writeBuffer = (b, at, data, offset, size) => {
+      if (data instanceof Uint32Array && data.byteLength === 2 * PIECES * 256) tables.add(data.buffer)
+      write(b, at, data, offset, size)
+    }
+    const create = device.createBuffer
+    let maps = 0, copied = 0
+    device.createBuffer = (d) => {
+      const b = create(d)
+      if (!(d.usage & GPUBufferUsage.MAP_READ)) return b
+      const range = b.getMappedRange
+      b.getMappedRange = () => {
+        const data = range() as ArrayBuffer
+        maps++
+        data.slice = (start, end) => {
+          const result = ArrayBuffer.prototype.slice.call(data, start, end)
+          copied += result.byteLength
+          return result
+        }
+        const destroy = b.destroy
+        b.destroy = () => { structuredClone(data, { transfer: [data] }); destroy() }
+        return data
+      }
+      return b
+    }
+    for (const n of [4, 5, 6]) {
+      fill(words, [true])
+      words[COUNT + MASK.bad] = n
+      const [read] = await c.batch([job(translation(n))])
+      expect(read!.bad).toBe(n)
+    }
+    expect(maps).toBeGreaterThanOrEqual(3)
+    expect(copied).toBeLessThanOrEqual(3 * RESULTS * 4)
+    expect(tables.size).toBe(1)
+  })
+
   it('only asks for filled pairs and reuses the band across batches of the same frame', async () => {
     const { c, words, device, calls } = await card(32, undefined, measured(), false, true)
     const submit = device.queue.submit.bind(device.queue)

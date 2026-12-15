@@ -680,6 +680,10 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
 
   const kindOf = (plan: Plan): OutputKind => (!plan.lead.translation ? 'zoom' : e.movedOf(plan) === e.sides.P ? 'still' : 'pan')
 
+  // Each submit writes every field it reads. writeBuffer snapshots that prefix
+  // before the next piece or batch can reuse it.
+  const words = new Uint32Array(ENTRIES_MOST * ENTRY / 4)
+  const floats = new Float32Array(words.buffer)
   const batch = async (outputs: Job[]) => {
     if (destroyed) throw new Error('gate: the card was destroyed')
     const shot = outputs[0]?.shot
@@ -793,8 +797,6 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
     const previous = was?.shot === shot && was.n === base + outputs[0]!.plan.n
       && was.lead === lead && was.base === base && was.tau === tau ? was.bands : []
     let fills: Fill[][] = [], pairs: Pair[] = [], readings = previous
-    const words = new Uint32Array(ENTRIES_MOST * ENTRY / 4)
-    const floats = new Float32Array(words.buffer)
     const holdTable = () => pr!.table ?? e.sides.table
     // a proof's pass: its uniform (evidence.wgsl U) at `entries`, its bind group, its dispatch
     const holdPass = (pass: GPUComputePassEncoder, u: Unit, p: Piece, entry: () => number) => {
@@ -1070,45 +1072,43 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
       const w0 = performance.now()
       device.queue.submit([enc.finish()])
       stats.submits++
-      // (step 8a) the staging is freed whatever the map does (a lost device rejects it)
-      let got: ArrayBuffer, wall: number
       try {
         await gpuWait(device, staging.mapAsync(GPUMapMode.READ))
-        wall = performance.now() - w0
-        got = staging.getMappedRange().slice(0)
-        staging.unmap()
+        const wall = performance.now() - w0
+        const got = staging.getMappedRange()
+        stats.waitMs += wall
+        stats.longestWall = Math.max(stats.longestWall, wall)
+        const t = query ? new BigUint64Array(got, 0, 2 * n) : undefined
+        const between = (i: number, j: number) => (t && t[j]! >= t[i]! ? Number(t[j]! - t[i]!) / 1e6 : undefined)
+        stats.longestGpu = Math.max(stats.longestGpu, between(0, 2 * n - 1) ?? wall)
+        s.pieces.forEach((p, i) => {
+          const u = units[p.unit]!, kind = u.kind
+          // without stamps only a lone piece is measured, by its submit's wall
+          const ms = t ? between(2 * i, 2 * i + 1) : n === 1 ? wall : undefined
+          if (ms === undefined) return
+          learn(costs, keyOf(u), p.rows, ms)
+          stats.ms[kind] = (stats.ms[kind] ?? 0) + ms
+          stats.pieces[kind] = (stats.pieces[kind] ?? 0) + 1
+          stats.longestOf[kind] = Math.max(stats.longestOf[kind] ?? 0, ms)
+        })
+        if (end && measuring) {
+          readings = [...previous, ...readBands(pairs, new Float32Array(got, stampBytes, readBytes / 4), search, opt.readingsOnly ? tau * 255 : 0)]
+        } else if (end) {
+          // Only the counts must survive unmapping while the seam checks run.
+          data = got.slice(stampBytes, stampBytes + 4 * RESULTS)
+          if (seam) {
+            const r = new Uint32Array(got, stampBytes, readBytes / 4)
+            const plans = candidates.slice(0, count).map((o) => o.plan)
+            fills = plans.map((plan, k) => {
+              const offset = RESULTS + k * REACH_WORDS
+              return filledPieces(plan, r.subarray(offset, offset + REACH_WORDS), r[k * RESULT_WORDS + SEAM_REACH]!)
+            })
+            pairs = bandsOf(plans, fills, previous)
+            if (pairs.length) units.push({ kind: 'seam', output: 0, job: false, rows: pairs.length, first: 1, most: BANDS_PER_PIECE })
+          }
+        }
       } finally {
         staging.destroy()
-      }
-      stats.waitMs += wall
-      stats.longestWall = Math.max(stats.longestWall, wall)
-      const t = query ? new BigUint64Array(got, 0, 2 * n) : undefined
-      const between = (i: number, j: number) => (t && t[j]! >= t[i]! ? Number(t[j]! - t[i]!) / 1e6 : undefined)
-      stats.longestGpu = Math.max(stats.longestGpu, between(0, 2 * n - 1) ?? wall)
-      s.pieces.forEach((p, i) => {
-        const u = units[p.unit]!, kind = u.kind
-        // without stamps only a lone piece is measured, by its submit's wall
-        const ms = t ? between(2 * i, 2 * i + 1) : n === 1 ? wall : undefined
-        if (ms === undefined) return
-        learn(costs, keyOf(u), p.rows, ms)
-        stats.ms[kind] = (stats.ms[kind] ?? 0) + ms
-        stats.pieces[kind] = (stats.pieces[kind] ?? 0) + 1
-        stats.longestOf[kind] = Math.max(stats.longestOf[kind] ?? 0, ms)
-      })
-      if (end && measuring) {
-        readings = [...previous, ...readBands(pairs, new Float32Array(got, stampBytes, readBytes / 4), search, opt.readingsOnly ? tau * 255 : 0)]
-      } else if (end) {
-        data = got.slice(stampBytes, stampBytes + readBytes)
-        if (seam) {
-          const r = new Uint32Array(data)
-          const plans = candidates.slice(0, count).map((o) => o.plan)
-          fills = plans.map((plan, k) => {
-            const offset = RESULTS + k * REACH_WORDS
-            return filledPieces(plan, r.subarray(offset, offset + REACH_WORDS), r[k * RESULT_WORDS + SEAM_REACH]!)
-          })
-          pairs = bandsOf(plans, fills, previous)
-          if (pairs.length) units.push({ kind: 'seam', output: 0, job: false, rows: pairs.length, first: 1, most: BANDS_PER_PIECE })
-        }
       }
       at = s.next
     }

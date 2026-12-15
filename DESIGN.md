@@ -1099,6 +1099,12 @@ both the next request and each returned output on the timeline. A missing or
 unexpected reversal measurement belongs to that same output when the worker
 packs the readings for later changes of mode.
 
+The frame checks reuse one host table for the uniform entries. Write every field
+the pass will read before submitting the used prefix. Read timestamps, border
+reach and seam values directly from the mapped buffer. Keep only the fixed
+result words across the subsequent seam submissions. No view of the mapped
+data can survive destruction of the buffer.
+
 The frame checks reserve four bits per moving track in a 32-bit word. The border
 guard also reads the stationary track. Reserve room for all nine tracks on both
 bracketing source frames, including at whole instants. Check both limits before

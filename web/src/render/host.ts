@@ -8,7 +8,7 @@ import type { Curve, Matrix, Track } from '../record/track.ts'
 import { f32, H, unnormalized, W, WHITE } from '../host.ts'
 import { UNIT } from '../source/host.ts'
 import { bracketsOf, nearest } from '../record/timeline.ts'
-import { axisOf, curveOf, IDENTITY, inv3, isTranslation, matrixOf, normalized, readingOf, sample, stands, taps } from '../record/track.ts'
+import { axisOf, curveOf, IDENTITY, inv3, isTranslation, matrixOf, mul, normalized, sample, stands, taps } from '../record/track.ts'
 
 /** render.FAR: frames over 12 from t never fill a border pixel. */
 export const FAR = 12
@@ -242,7 +242,7 @@ const matrixAt = (tracks: Track[], curves: Curve[], t: number) => tracks.map((tr
 
 // Border checks map drawing n to another drawing. Only the sampling move depends on the instant between them.
 type Judged = Pick<Candidate, 'judge' | 'positions'>
-const judgedOf = new WeakMap<Moved, { n: number, entries: Map<number, Judged> }>()
+const judgedOf = new WeakMap<Moved, { n: number, entries: Map<number, Judged>, identity?: Positions }>()
 
 /** Everything the card needs of output at shot-local time `t`. */
 export const planOf = (s: Moved, t: number, keepAll = false): Plan => {
@@ -252,21 +252,27 @@ export const planOf = (s: Moved, t: number, keepAll = false): Plan => {
   const now = bracketsOf(t, count)
   const samples = matrixAt(tracks, curves, t)
   const leadTrack = tracks[lead]!
-  const a = readingOf(leadTrack, n, samples[lead]!)
+  const inverses = samples.map(inv3)
+  const source = matrixOf(leadTrack, n)
+  const a = mul(source, inverses[lead]!)
   const move = moveOf(a)
   const rect = separable(a) ? rectOf(a, size) : undefined
   // render._fill: every frame but n within FAR of t, nearest first, the earlier of two equally near
-  const order = Array.from({ length: count }, (_, m) => m).filter((m) => m !== n && Math.abs(m - t) <= FAR)
-    .sort((p, q) => Math.abs(p - t) - Math.abs(q - t) || p - q)
-  const back = matrixOf(leadTrack, n)
+  const order: number[] = []
+  for (let m = Math.max(0, n - FAR); m <= n + FAR && m < count; m++) {
+    if (m !== n && Math.abs(m - t) <= FAR) order.push(m)
+  }
+  order.sort((p, q) => Math.abs(p - t) - Math.abs(q - t) || p - q)
+  let back: Matrix | undefined
   let cache = judgedOf.get(s)
   if (!cache || cache.n !== n) {
-    cache = { n, entries: new Map() }
+    cache = { n, entries: new Map(), identity: cache?.identity }
     judgedOf.set(s, cache)
   }
   const candidates: Candidate[] = []
   for (const m of order) {
-    const am = readingOf(leadTrack, m, samples[lead]!)
+    const frame = matrixOf(leadTrack, m)
+    const am = mul(frame, inverses[lead]!)
     const rectM = separable(am) ? rectOf(am, size) : undefined
     const reach = s.measureEdge && rectM ? rectOf(am, size, 0.5) : undefined
     // A candidate that cannot paint a pixel can still cover a gap within half a pixel of its edge.
@@ -275,7 +281,8 @@ export const planOf = (s: Moved, t: number, keepAll = false): Plan => {
     if (keepAll || !covered) {
       let judged = cache.entries.get(m)
       if (!judged) {
-        const j = readingOf(leadTrack, m, back)
+        back ??= inv3(source)
+        const j = mul(frame, back)
         judged = { judge: moveOf(j), ...(separable(j) && { positions: positionsOf(j, size) }) }
         cache.entries.set(m, judged)
       }
@@ -288,11 +295,17 @@ export const planOf = (s: Moved, t: number, keepAll = false): Plan => {
   const readings: Reading[] = []
   for (const f of now) {
     tracks.forEach((track, i) => {
-      const am = readingOf(track, f, samples[i]!)
+      const primary = f === n && i === lead
+      const am = primary ? a : mul(matrixOf(track, f), inverses[i]!)
       const still = stands(am)
+      let positions
+      if (separable(am)) {
+        const exact = still && am.every((v, j) => v === IDENTITY[j])
+        positions = exact ? (cache.identity ??= positionsOf(IDENTITY, size)) : positionsOf(am, size)
+      }
       readings.push({
-        frame: f, track: i, a: am, stands: still, kind: f === n ? 'own' : still ? 'stands' : 'carried', move: moveOf(am),
-        positions: separable(am) ? positionsOf(am, size) : undefined,
+        frame: f, track: i, a: am, stands: still, kind: f === n ? 'own' : still ? 'stands' : 'carried',
+        move: primary ? move : moveOf(am), positions,
       })
     })
   }

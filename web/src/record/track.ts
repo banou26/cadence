@@ -46,9 +46,19 @@ export const solve = (a: number[][], b: number[]): number[] => {
 
 const rows3 = (m: Matrix) => [[m[0]!, m[1]!, m[2]!], [m[3]!, m[4]!, m[5]!], [m[6]!, m[7]!, m[8]!]]
 
+// With zeros below the diagonal, solve keeps every pivot and skips all elimination.
+const solve3 = (m: Matrix, x: number, y: number, z: number): number[] => {
+  if (m[3] === 0 && m[6] === 0 && m[7] === 0 && m[0] && m[4] && m[8]) {
+    const w = z / m[8]
+    const v = (y - m[5]! * w) / m[4]
+    return [(x - m[1]! * v - m[2]! * w) / m[0], v, w]
+  }
+  return solve(rows3(m), [x, y, z])
+}
+
 /** tracks._to_track: where screen points sit in track coordinates. */
 export const toTrack = (m: Matrix, points: [number, number][]): [number, number][] => points.map(([x, y]) => {
-  const p = solve(rows3(m), [x, y, 1])
+  const p = solve3(m, x, y, 1)
   return [p[0]! / p[2]!, p[1]! / p[2]!]
 })
 
@@ -63,9 +73,19 @@ export const fromCorners = (trackPoints: [number, number][], screenPoints: [numb
   return [...solve(rows, rhs), 1]
 }
 
-/** tracks.runs: the holds as [first, last] frames, consecutive frames whose corners lie within EQUAL in track space. */
-export const runs = (track: Track): [number, number][] => {
+const holds = new WeakMap<Track, { h: number, w: number, frames: number, data: Float64Array, held: [number, number][] }>()
+
+const unchanged = (a: Float64Array, b: Float64Array) => {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) if (!Object.is(a[i], b[i])) return false
+  return true
+}
+
+const heldOf = (track: Track): [number, number][] => {
   if (!track.matrices) return [[0, track.frames - 1]]
+  const [h, w] = track.size
+  const old = holds.get(track)
+  if (old && old.h === h && old.w === w && old.frames === track.frames && unchanged(old.data, track.matrices)) return old.held
   const c = corners(track.size)
   const seen = Array.from({ length: track.frames }, (_, n) => toTrack(matrixOf(track, n), c).flat())
   const out: [number, number][] = []
@@ -76,16 +96,20 @@ export const runs = (track: Track): [number, number][] => {
       first = n
     }
   }
+  holds.set(track, { h, w, frames: track.frames, data: track.matrices.slice(), held: out })
   return out
 }
 
+/** tracks.runs: the holds as [first, last] frames, consecutive frames whose corners lie within EQUAL in track space. */
+export const runs = (track: Track): [number, number][] => heldOf(track).map(([first, last]) => [first, last])
+
 /** render.moves: whether the track's matrices change over the shot. */
-export const moves = (track: Track) => runs(track).length > 1
+export const moves = (track: Track) => heldOf(track).length > 1
 
 /** tracks.knots: a hold of up to REST frames gives a knot at its centre; a longer one a knot at each end, moved in by
  * half the neighbouring hold's length less one frame, at most 1.5. A knot's matrix is its hold's first frame's. */
 export const knots = (track: Track) => {
-  const held = runs(track)
+  const held = heldOf(track)
   const times: number[] = [], values: Matrix[] = []
   held.forEach(([first, last], k) => {
     let ends: number[]
@@ -209,8 +233,8 @@ export const mul = (a: Matrix, b: Matrix): Matrix => {
 
 /** The inverse by `solve` of the three unit vectors. */
 export const inv3 = (m: Matrix): Matrix => {
-  const cols = [0, 1, 2].map((j) => solve(rows3(m), [0, 1, 2].map((i) => (i === j ? 1 : 0))))
-  return [0, 1, 2].flatMap((i) => [0, 1, 2].map((j) => cols[j]![i]!))
+  const a = solve3(m, 1, 0, 0), b = solve3(m, 0, 1, 0), c = solve3(m, 0, 0, 1)
+  return [a[0]!, b[0]!, c[0]!, a[1]!, b[1]!, c[1]!, a[2]!, b[2]!, c[2]!]
 }
 
 /** The matrix an output pixel at time t reads frame `n` with, before normalizing: M(n) inv(M(t)) (`mt` = sample(t)). */

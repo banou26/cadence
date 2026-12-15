@@ -1,8 +1,9 @@
-import { describe, expect, it } from 'vite-plus/test'
+import { describe, expect, it, vi } from 'vite-plus/test'
 
 import type { TrackOps, VoteJob } from '../../src/link/solve.ts'
 
-import { agrees, alike, banded, heldPairs, joinAll, judgeOf, leastSquares, median, motionsOf, npMean, ordered, pairwise, project, redrawnOf, TRACKS, zoomedOf } from '../../src/link/solve.ts'
+import { agrees, alike, banded, CORNERS, heldPairs, joinAll, judgeOf, leastSquares, median, misses, motionsOf, npMean, ordered, pairwise, pchipAt, project, redrawnOf, TRACKS, zoomedOf } from '../../src/link/solve.ts'
+import * as track from '../../src/record/track.ts'
 import { shift } from '../../src/seeds/host.ts'
 
 // The host's numbers of the tracks (src/link/solve.ts, link2): the banded least squares against a dense one, numpy's
@@ -15,6 +16,29 @@ const unused: TrackOps<number> = {
   vote: unexpected, holds: unexpected, refined: unexpected, measure: unexpected, search: unexpected,
   carry: unexpected, heldOf: unexpected, times: unexpected, redrawnShare: unexpected,
 }
+
+describe('the prediction at a missing knot', () => {
+  it('matches the full curve using at most two neighbours on each side, including next to a rest', () => {
+    const counts = [1, 3, 1, 2, 5, 1, 1, 2, 1, 4, 7, 3]
+    for (let n = 3; n <= counts.length; n++) {
+      const ms = counts.slice(0, n).flatMap((count, i) => Array.from({ length: count }, () => T((i * i * 7) % 31, (i * 13) % 23)))
+      const t: track.Track = { model: 'translation', size: [1080, 1920], frames: ms.length, support: 1, matrices: Float64Array.from(ms.flat()) }
+      const { times, values } = track.knots(t)
+      const points = values.map((m) => track.toTrack(m, CORNERS).flat())
+      const full = times.slice(1, -1).map((at, k) => {
+        const other = times.filter((_, i) => i !== k + 1), seen = points.filter((_, i) => i !== k + 1)
+        return Math.max(...points[k + 1]!.map((v, j) => Math.abs(pchipAt(other, seen.map((p) => p[j]!), at) - v)))
+      })
+      const fits = vi.spyOn(track, 'pchip')
+      try {
+        expect(misses(t)).toBe(median(full))
+        expect(fits.mock.calls.every(([xs]) => xs.length <= 4)).toBe(true)
+      } finally {
+        fits.mockRestore()
+      }
+    }
+  })
+})
 
 describe('the strict readings of holds and redraws', () => {
   it.for([0.5, 0.49])('tests the move against its neighbour before consulting alternatives at %f', async (held) => {

@@ -169,7 +169,9 @@ export const misses = (track: Track) => {
   const seen = values.map((v) => toTrack(v, CORNERS).flat())
   const out: number[] = []
   for (let k = 1; k < times.length - 1; k++) {
-    const t = times.filter((_, i) => i !== k), ys = seen.filter((_, i) => i !== k)
+    // Both PCHIP slopes across the gap depend only on these four knots, even with the one-sided endpoint rule.
+    const near = [k - 2, k - 1, k + 1, k + 2].filter((i) => i >= 0 && i < times.length)
+    const t = near.map((i) => times[i]!), ys = near.map((i) => seen[i]!)
     let d = 0
     for (let j = 0; j < 8; j++) d = Math.max(d, Math.abs(pchipAt(t, ys.map((y) => y[j]!), times[k]!) - seen[k]![j]!))
     out.push(d)

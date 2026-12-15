@@ -8,7 +8,7 @@ import type { Rect } from '../../src/render/host.ts'
 
 import { parseShot } from '../../src/record/index.ts'
 import { instantsOf, stepOf } from '../../src/record/timeline.ts'
-import { innerOf, ownMask, planOf, rectOf, shotOf, sidesOf } from '../../src/render/host.ts'
+import { FAR, innerOf, ownMask, planOf, rectOf, shotOf, sidesOf } from '../../src/render/host.ts'
 import { units16 } from '../../src/source/host.ts'
 import { bitsOf, caseOf, GOLDEN, haveCase, OWN_SHOTS, SHOTS, u8Of } from '../cases.ts'
 
@@ -156,6 +156,20 @@ describe.skipIf(!GOLDEN)('the host\'s plan of every output of the golden shots',
   })
 })
 
+it('keeps every border candidate within reach in order, including exact ties and both ends', () => {
+  const frames = 80
+  const matrices = Array.from({ length: frames }, (_, n) => [1, 0, 3 * n, 0, 1, 0, 0, 0, 1]).flat()
+  const s = shotOf(parseShot({
+    frames: [0, frames - 1], first: 0, outputs: frames * 2.5, verdict: 'moved',
+    moved: { tau: 0.01, lead: 0, tracks: [{ model: 'translation', support: 1, matrices }] },
+  }, 0, [H, W]))
+  for (const t of [-0.4, 0, 11.5, 12, 39.999999, 40, 40.000001, 40.5, 67, 79, 79.4]) {
+    const plan = planOf(s, t, true)
+    const all = Array.from({ length: frames }, (_, n) => n).filter((n) => n !== plan.n && Math.abs(n - t) <= FAR)
+    expect(plan.candidates.map((c) => c.m)).toEqual(all.sort((a, b) => Math.abs(a - t) - Math.abs(b - t)))
+  }
+})
+
 describe('a made-up shot of four tracks', () => {
   const frames = 10
   const translation = (dx: number, dy: number) => Array.from({ length: frames }, (_, n) => [1, 0, dx * n, 0, 1, dy * n, 0, 0, 1]).flat()
@@ -207,6 +221,18 @@ describe('a made-up shot of four tracks', () => {
     const plan = planOf(s, 4.4)
     expect(plan.readings.map((r) => [r.frame, r.track])).toEqual([[4, 0], [4, 1], [4, 2], [4, 3], [5, 0], [5, 1], [5, 2], [5, 3]])
     expect(plan.readings.map((r) => r.kind)).toEqual(['own', 'own', 'own', 'own', 'stands', 'carried', 'carried', 'carried'])
+  })
+
+  it('shares the lead move and only reuses exact identity positions', () => {
+    const a = planOf(s, 4.4), b = planOf(s, 5)
+    const identity = a.readings[0]!.positions
+    expect(a.readings[1]!.move).toBe(a.lead)
+    expect(a.readings[4]!.positions).toBe(identity)
+    expect(b.readings[1]!.positions).toBe(identity)
+    const near = planOf(s, 5 + 1e-7).readings[1]!
+    expect(near.stands).toBe(true)
+    expect(near.positions).not.toBe(identity)
+    expect(near.positions!.xs).not.toEqual(identity!.xs)
   })
 
   it('past the shot\'s end it reads the last frame alone, and the lead moves on at its speed', () => {

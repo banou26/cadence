@@ -1087,6 +1087,14 @@ bracketing source frames, including at whole instants. Check both limits before
 offering a shot for immediate or deferred judgment. A shot outside either limit
 keeps its source timing and analysis continues with the next shot.
 
+For a missing knot the two nearest knots on each side determine both slopes of
+the cubic across the gap. At a track end keep the one-sided rule. Upper triangular
+transforms with nonzero diagonal need only back substitution, in the same order
+as the general solver. Reuse the hold boundaries while the size, frame count and
+matrix entries are unchanged. At each output invert each sampled transform once
+for all source readings. Share the stationary sampling grid only for an exact
+identity, even when a nearby transform passes the stationary test.
+
 The native colour checks may borrow a verified plane from the scan only while that
 exact view stays immutable through judgment. Copy other views before the next decode.
 Between the noise pairs, each track's sample triples and the final colour pairs, keep

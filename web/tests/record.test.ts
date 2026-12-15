@@ -2,7 +2,7 @@
 import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vite-plus/test'
+import { describe, expect, it, vi } from 'vite-plus/test'
 
 import type { Policy, Record } from '../src/record/index.ts'
 import type { Track } from '../src/record/track.ts'
@@ -11,7 +11,7 @@ import type { Hand } from './readings.ts'
 import { policyLine } from '../src/play/say.ts'
 import { analysed, attemptOf, outputsIn, parse, parseShot, policyOf, selfCheck, stringify, undecidable, withShot } from '../src/record/index.ts'
 import { bracketsOf, instantsOf, nearest, outputsOf, stepOf } from '../src/record/timeline.ts'
-import { axisOf, curveOf, isTranslation, normalized, readingOf, sample, taps } from '../src/record/track.ts'
+import { axisOf, curveOf, inv3, isTranslation, moves, normalized, readingOf, runs, sample, solve, taps, toTrack } from '../src/record/track.ts'
 import { bitsOf, caseOf, f32Of, f64Of, fromHex, GOLDEN, haveCase, recordText, SHOTS } from './cases.ts'
 import { handRecord } from './readings.ts'
 
@@ -31,6 +31,37 @@ const records: { [set: string]: Record } = {
 }
 
 const hexOf = (values: Float64Array) => Buffer.from(values.buffer, values.byteOffset, values.byteLength).toString('hex')
+
+describe('track coordinates and holds', () => {
+  it('uses the same solves for upper triangular matrices, including signed zeros and nonunit scales', () => {
+    const points: [number, number][] = [[0, -0], [-0, 1], [1919, 1079]]
+    for (const m of [[1, 0, 0, -0, 1, -0, 0, 0, 1], [-1.1, 0.3, 3.2, 0, 1.7, -0.6, -0, 0, 0.7], [1, 0, 3, 1e-13, 1, 4, 0, 0, 1]]) {
+      const rows = [m.slice(0, 3), m.slice(3, 6), m.slice(6)]
+      const cols = [0, 1, 2].map((j) => solve(rows, [0, 1, 2].map((i) => Number(i === j))))
+      expect(inv3(m)).toEqual([0, 1, 2].flatMap((i) => cols.map((c) => c[i])))
+      expect(toTrack(m, points)).toEqual(points.map(([x, y]) => {
+        const [u, v, w] = solve(rows, [x, y, 1])
+        return [u! / w!, v! / w!]
+      }))
+    }
+  })
+
+  it('solves the frames once until the size or a matrix changes, and never exposes cached holds', () => {
+    const matrices = Float64Array.from([1, 0, 0, 0, 1, 0, 0, 0, 1, 1.000001, 0, 0, 0, 1, 0, 0, 0, 1])
+    const t: Track = { model: 'similarity', frames: 2, size: [1080, 1920], support: 1, matrices }
+    const reads = vi.spyOn(matrices, 'subarray')
+    expect(moves(t)).toBe(true)
+    runs(t)[0]![1] = 1
+    expect(runs(t)).toEqual([[0, 0], [1, 1]])
+    expect(reads).toHaveBeenCalledTimes(2)
+    t.size[1] = 500
+    expect(moves(t)).toBe(false)
+    matrices[11] = 1
+    expect(moves(t)).toBe(true)
+    matrices[13] = 0
+    expect(() => moves(t)).toThrow('singular matrix')
+  })
+})
 
 describe('the record', () => {
   it('its doubles come through JSON to the bit', () => {

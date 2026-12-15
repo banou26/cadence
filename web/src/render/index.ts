@@ -10,14 +10,12 @@ import { moduleOf } from '../device.ts'
 import { H, W } from '../host.ts'
 import { repairMatrix, scale16Of, UNIT } from '../source/host.ts'
 import { DISPLAY, GAIN, NEAR32 } from './host.ts'
-import { drawShader, liveShader, renderShader } from './shaders.ts'
+import { CANDIDATES, drawShader, liveShader, READINGS, renderShader } from './shaders.ts'
 import { ZOOM_WORDS, zoomWeights } from './weights.ts'
 
 /** Frames live on the card in a texture array of LAYERS layers, frame n in layer n mod LAYERS: an output reads frames
  * within FAR (12) of its time, so 25 are live. */
 export const LAYERS = 32
-const READINGS = 16
-const CANDIDATES = 24
 export const MOVE_WORDS = 36
 const CANDIDATE_WORDS = 4 + 2 * MOVE_WORDS
 const PLAN_WORDS = 8 + MOVE_WORDS + CANDIDATES * CANDIDATE_WORDS + READINGS * (8 + MOVE_WORDS)

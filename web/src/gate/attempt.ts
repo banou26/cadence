@@ -17,7 +17,7 @@
  * the stop; what it cost. `stop: false` scores every output (the card sends every batch; the decision is still the
  * stopped one, made from the same rows, and `unstopped` is the rules' end of every row): the stop changes nothing on the
  * card but that no batch is sent after it. Any error of the card, the engine or the provider ends as 'failed' with its
- * words, never an error that escapes and never a verdict: the engine's throw past 16 readings or 24 candidates, a pass
+ * words, never an error that escapes and never a verdict: a plan beyond the engine's capacity, a pass
  * that did not cover its rows, a card error the device's scopes caught or one it raised meanwhile, and a dragged call
  * whose pair did not come back (moved.ts would read it as (0, 0)).
  *

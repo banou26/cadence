@@ -6,8 +6,6 @@
 // texel(): the reference's frames (rgba16uint, through its to_float table or an exactly matching scale) or the tab's own bytes
 // (rgba8uint, through the repair of spec 5.2)
 override REFERENCE: bool = false;
-const READINGS: u32 = 16u;
-const CANDIDATES: u32 = 24u;
 const INF: f32 = 3.0e38;
 
 // a frame that may fill the border: mv moves it to the instant; judge reads frame n's pixels in it (M(m) M(n)^-1), from

@@ -24,7 +24,7 @@ import type { TrackPair } from '../link/solve.ts'
 
 import { gpuWait } from '../completion.ts'
 import { bind, caught, pipeline, storage, uniform } from '../device.ts'
-import { H, LONGEST as SCOUT_LONGEST, W } from '../host.ts'
+import { H, LONGEST as SCOUT_LONGEST, MOST_MOVING, MOST_TRACKS, W } from '../host.ts'
 import { cardOn } from '../link/card.ts'
 import { chains, inverse, REF, rigidOf, shareOf } from '../link/chains.ts'
 import { alignmentTimes } from '../link/measure.ts'
@@ -38,7 +38,7 @@ import { packReadings } from '../record/readings.ts'
 import { attempt, attemptBytes, inputOf, kindOf } from '../gate/attempt.ts'
 import { extraAttempt, orderBanded } from '../gate/bands.ts'
 import { NO_GRID, NO_NOISE, orderOn, tabTable } from '../gate/evidence.ts'
-import { MOST_MOVING, movingOf } from '../gate/follows.ts'
+import { movingOf } from '../gate/follows.ts'
 import { apartOf, apartShare, colourMotion, leadOf, orderOf, sharesOf, sharesPlan, speedOf } from '../gate/order.ts'
 import { DEFAULT } from '../gate/policy.ts'
 import { moves } from '../record/track.ts'
@@ -716,8 +716,8 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
             // When both checks fail, raising the motion limit cannot recover a weak lead.
             return out('band', done.order[0] === 'moved' ? banded.reason : 'camera motion too slow or weak to verify', details)
           }
-          if (live && movingOf(tracks).length > MOST_MOVING) {
-            return out('long', 'too many moving tracks for the frame checks', details)
+          if (local && tracks.length > MOST_MOVING && (tracks.length > MOST_TRACKS || movingOf(tracks).length > MOST_MOVING)) {
+            return out('long', 'too many tracks for the frame checks', details)
           }
           if (local) {
             drop(new Set(plan.pairs.flatMap((n) => [n, n + 1])))

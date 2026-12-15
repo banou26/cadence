@@ -28,6 +28,9 @@ export const SURE = MOVES - 0.0002
 export const COARSE = 24
 export const STRIDES = [1, 2, 4, 8]
 export const LONGEST = 360
+/** The follows word has four bits per moving track. The renderer also reads the identity. */
+export const MOST_MOVING = 8
+export const MOST_TRACKS = MOST_MOVING + 1
 
 /** grid_sample's position for a double source coordinate on an axis of `size` pixels: normalized in doubles, rounded
  * to float32, unnormalized in float32 (align_corners), clipped to the border (geometry.sample, tracks._sample). */

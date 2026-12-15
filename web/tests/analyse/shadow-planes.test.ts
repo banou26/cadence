@@ -22,7 +22,7 @@ vi.mock('../../src/link/tracks.ts', () => ({
 vi.mock('../../src/source/i420.ts', () => ({ i420On: async () => ({ convert: mock.convert, destroy() {} }) }))
 vi.mock('../../src/gate/evidence.ts', () => ({ orderOn: mock.order, NO_NOISE: mock.noNoise, NO_GRID: mock.noGrid }))
 
-const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 'defer' | 'still' | 'noise' | 'grid' = 'pass', extra = 0) => {
+const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 'defer' | 'still' | 'noise' | 'grid' = 'pass', extra = 0, stationary = false) => {
   const count = 40, base = 101
   const r = recorder()
   Object.assign(r.device, { limits: { maxBufferSize: 1 << 26 } })
@@ -50,6 +50,7 @@ const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 
     return { ...track, model: 'translation', matrices }
   }
   const others = Array.from({ length: extra }, (_, n) => pan(-2 - n))
+  if (stationary) others.push(pan(0))
   mock.estimate.mockResolvedValue({ kept: [], tracks: [pan(step), { ...track, model: 'identity' }, pan(step / 2), ...others] })
   const uploads = new Map<GPUBuffer, Uint8Array>()
   const active = () => r.made.filter((b) => !b.destroyed && b.bytes === 1920 * 1080 * 8)
@@ -137,9 +138,15 @@ it('offers only colour-confirmed camera tracks for later checks in the live play
   expect((await run(2, 0, 'refuse')).result.deferred).toBeUndefined()
 })
 
-it('declines a shot beyond the eight moving tracks the frame checks can represent', async () => {
-  const { result } = await run(2, 0, 'defer', 7)
-  expect(result.reason).toContain('too many moving tracks')
+it('can recheck eight moving tracks and the identity after a mode change', async () => {
+  const { result } = await run(2, 0, 'defer', 6)
+  expect(result.deferred?.tracks).toHaveLength(9)
+})
+
+it.for([false, true])('declines only the shot beyond the track or reading budget (extra stationary track %s)', async (stationary) => {
+  const { result } = await run(2, 0, 'defer', stationary ? 6 : 7, stationary)
+  expect(result.reason).toBe('too many tracks for the frame checks')
+  expect(result.stage).toBe('long')
   expect(result.deferred).toBeUndefined()
   expect(result.gate).toBeUndefined()
 })

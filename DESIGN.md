@@ -1081,6 +1081,12 @@ Weak rigid chains can provide evidence against moving the picture as one. They c
 A plan needs complete gate readings for exactly the requested source interval and output count. The
 renderer receives the motion and individual holds. It never draws layered shots.
 
+The frame checks reserve four bits per moving track in a 32-bit word. The border
+guard also reads the stationary track. Reserve room for all nine tracks on both
+bracketing source frames, including at whole instants. Check both limits before
+offering a shot for immediate or deferred judgment. A shot outside either limit
+keeps its source timing and analysis continues with the next shot.
+
 The native colour checks may borrow a verified plane from the scan only while that
 exact view stays immutable through judgment. Copy other views before the next decode.
 Between the noise pairs, each track's sample triples and the final colour pairs, keep

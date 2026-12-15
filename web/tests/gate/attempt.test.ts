@@ -29,7 +29,7 @@ const pan = (count: number, px = 2): Track => ({
   model: 'translation', support: 0.5, size: [H, W], frames: count,
   matrices: Float64Array.from({ length: 9 * count }, (_, i) => (i % 9 === 2 ? px * Math.floor(i / 9) : [0, 4, 8].includes(i % 9) ? 1 : 0)),
 })
-/** A still track (it adds a reading at each bracket of every output: nine tracks give 18, over the engine's 16). */
+/** A still track also adds one reading per source frame bracketing an output. */
 const still = (count: number): Track => ({ ...pan(count), matrices: Float64Array.from({ length: 9 * count }, (_, i) => ([0, 4, 8].includes(i % 9) ? 1 : 0)) })
 /** A shot of `count` frames and its outputs at 2.5 a frame from -0.4, as 24 fps goes to 60. */
 const shotOf = (count: number, tracks = [pan(count)]): MovedShot => ({
@@ -46,7 +46,7 @@ type Script = {
   noPair?: number[], strayPair?: number[]
   /** the batch (from 0) whose submit throws, with these words */
   throwAt?: [number, string]
-  /** each output taken goes through the engine's outputOn (its plan written: past 16 readings the engine throws) */
+  /** Each output taken goes through the engine's outputOn, including its plan capacity check. */
   engineJobs?: boolean
   /** the batch (from 0) that gives no read, and the one that gives a read more than it took */
   empty?: number, more?: number
@@ -285,6 +285,15 @@ describe('wanted and the player\'s word', () => {
   })
 })
 
+it('judges all eight moving tracks and the identity at both bracketing frames', async () => {
+  const tracks = Array.from({ length: 8 }, (_, n) => pan(12, n + 1))
+  const shot = shotOf(12, [...tracks, { model: 'identity', frames: 12, size: [H, W], support: 0.1 }])
+  const { a, alive } = await run(shot, { engineJobs: true, readOf: () => ({ apart: 2e5 }) })
+  expect(a.stage).toBe('judged')
+  expect(a.outputs).toHaveLength(shot.instants.length)
+  expect(alive).toEqual([])
+})
+
 describe('every error ends as \'failed\' with its words: never a verdict, never an error that escapes', () => {
   it('the card throws in a batch', async () => {
     const { a, alive } = await run(shotOf(40), { throwAt: [2, 'gate: the masks of output 0 of the batch covered 0 rows of 1080'] })
@@ -292,8 +301,8 @@ describe('every error ends as \'failed\' with its words: never a verdict, never 
     expect(alive).toEqual([])
   })
 
-  it('the engine throws past 16 readings (nine tracks: 18 an output between frames)', async () => {
-    const shot = shotOf(20, [pan(20), ...Array.from({ length: 8 }, () => still(20))])
+  it('the engine still rejects a supplied plan with more than 18 readings', async () => {
+    const shot = shotOf(20, [pan(20), ...Array.from({ length: 9 }, () => still(20))])
     const { a, alive } = await run(shot, { engineJobs: true })
     expect([a.stage, a.words, a.decision]).toEqual(['failed', 'render: too many candidates or readings', undefined])
     expect(alive).toEqual([])

@@ -1,4 +1,5 @@
-import { H, W } from '../host.ts'
+import { H, MOST_TRACKS, W } from '../host.ts'
+import { FAR } from './host.ts'
 import arithmetic from '../wgsl/arithmetic.wgsl?raw'
 import colour from '../wgsl/colour.wgsl?raw'
 import draw from '../wgsl/draw.wgsl?raw'
@@ -7,8 +8,13 @@ import output from '../wgsl/output.wgsl?raw'
 import ranges from '../wgsl/ranges.wgsl?raw'
 import render from '../wgsl/render.wgsl?raw'
 
+/** Both source frames supply every track. Up to FAR other frames on each side can fill an edge. */
+export const READINGS = 2 * MOST_TRACKS
+export const CANDIDATES = 2 * FAR
+const layout = `const READINGS: u32 = ${READINGS}u; const CANDIDATES: u32 = ${CANDIDATES}u;`
+
 /** The compute renderer shared by playback, the motion checks and their tests. */
-export const renderShader = [arithmetic, output, ranges, render].join('\n')
+export const renderShader = [arithmetic, output, ranges, layout, render].join('\n')
 
 /** Present an already packed picture. */
 export const drawShader = [colour, draw].join('\n')

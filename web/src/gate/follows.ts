@@ -15,8 +15,6 @@ import { MOVE_WORDS, writeMove } from '../render/index.ts'
 /** evaluate.REACH, ALONE */
 export const REACH = 2
 export const ALONE = 6
-/** The moving tracks the follows word holds: four bits a track (gate.wgsl). */
-export const MOST_MOVING = 8
 /** Outputs and source frames a batch holds at most, each with its own records (card.ts MOST_OUTPUTS). */
 export const SLOTS = 64
 

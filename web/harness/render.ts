@@ -416,7 +416,19 @@ export const renderDirect = async (power: Power) => {
     }
     const wrong: string[] = []
     const unique = new Set<string>()
-    const plans = { whole: still(1), both: translation(1), x: translation(1, -4.25, 0), y: translation(1, 0, 2.75), zoom: zoom(1), held: sourcePlan(2) }
+    // The ninth track fills the final pair of readings next to the border position tables.
+    const tracks = Array.from({ length: 8 }, (_, k) => ({
+      model: 'translation', support: 0.1,
+      matrices: [0, 1, 2].flatMap((n) => [1, 0, n * (k + 2), 0, 1, 0, 0, 0, 1]),
+    }))
+    const full = shotOf(parseShot({
+      frames: [0, 2], first: 0, outputs: 8, verdict: 'moved',
+      moved: { tau: 0.02, lead: 7, tracks: [...tracks, { model: 'identity', support: 0.2 }] },
+    }, 0, [H, W]))
+    const plans = {
+      whole: still(1), both: translation(1), x: translation(1, -4.25, 0), y: translation(1, 0, 2.75),
+      zoom: zoom(1), held: sourcePlan(2), full: planOf(full, 1.4),
+    }
     const colours = ['bt709', 'bt601', 'bt601-truncated', 'bt709-srgb', 'bt709-srgb-truncated'] as const
     for (const [name, plan] of Object.entries(plans)) {
       const a = device.createCommandEncoder()

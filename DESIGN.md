@@ -1134,6 +1134,12 @@ side, and check other motion tracks only for the remaining pixels. A missing
 or stale tag fails the batch. Reuse a finished mask only for the same frame,
 shot, lead, source offset and noise limit.
 
+When packing that mask, consecutive invocations check consecutive pixels of
+a row. Emit a bit only for evidence in front on at least one side, following
+the background on neither and unexplained by every present neighbour.
+Verify completion on both present sides and reset both slots, even on the
+partial last band.
+
 During the output checks, a pixel can be stuck only if it follows a track strictly,
 torn only if it follows a track in isolation, and carried only if the hold mask proves it.
 Where none applies, preserve the earlier flags without resampling. The band still reports

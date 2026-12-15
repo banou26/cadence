@@ -1601,6 +1601,8 @@ describe('(step 6) the proof on a made-up device', () => {
     expect(light).toEqual([expect.any(String), expect.any(String)])
     expect(differences('holds pairBits')).toEqual(light)
     expect(all('holds holdsBits')[0]!).toBeLessThan(all('gateStuck')[0]!)
+    const packing = subs[0]!.indexOf(`  setPipeline #${pipes.get('holds holdsBits')}`)
+    expect(subs[0]!.slice(packing).find((s) => s.startsWith('  dispatchWorkgroups'))).toBe(`  dispatchWorkgroups ${W / 32} ${Math.ceil(H / 16)}`)
     // the cells stay on the card: no copy from their buffer, no grid written by the host
     const of = (size: number) => calls.find((x) => x.startsWith('createBuffer #') && x.split(' ')[2] === String(size))!.split(' ')[1]
     expect(calls.slice(at).filter((x) => x.startsWith(`copyBufferToBuffer ${of(MOST_HOLDS * 2 * CELLS * 4)} `) || x.startsWith(`writeBuffer ${of(MOST_HOLDS * 2 * 3 * 27 * 48 * 4)} `))).toEqual([])

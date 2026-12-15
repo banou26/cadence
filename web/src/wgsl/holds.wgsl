@@ -226,40 +226,40 @@ fn holdsTold(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_
   }
 }
 
-// The plane of rows [y0, y0 + rows), a word of 32 pixels a thread: front = proven by a neighbour and following the
-// back to none (layers._evidence with both neighbours proving, evidence.wgsl frontCounts' count 3), and TOLD by every
-// neighbour present (u.side: bit 0 n - 1, bit 1 n + 1); both sides' words left SENT. u.at is the tag of this making.
-@compute @workgroup_size(16, 16)
-fn holdsBits(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_index) l: u32, @builtin(workgroup_id) w: vec3u) {
+// A workgroup covers 16 rows of one word each. Consecutive lanes read
+// consecutive pixels. A lane contributes its bit only for a proven hold.
+var<workgroup> keptWords: array<atomic<u32>, 16>;
+
+@compute @workgroup_size(256)
+fn holdsBits(@builtin(local_invocation_index) l: u32, @builtin(workgroup_id) w: vec3u) {
   if (l == 0u) { atomicStore(&hcount, 0u); }
+  if (l < 16u) { atomicStore(&keptWords[l], 0u); }
   workgroupBarrier();
-  let y = g.y + u.y0;
-  let words = W / 32u;
-  if (g.x < words && y < H && g.y < u.rows) {
-    var bits = 0u;
-    var faults = 0u;
-    for (var b = 0u; b < 32u; b++) {
-      let i = y * W + g.x * 32u + b;
-      var ahead = false;
-      var once = false;
-      var told = true;
-      for (var s = 0u; s < 2u; s++) {
-        let j = s * W * H + i;
-        if (((u.side >> s) & 1u) != 0u) {
-          let m = masks[j];
-          if ((m & TOLD_RAN) == 0u) { faults++; }
-          ahead = ahead || (m & 1u) != 0u;
-          once = once || (m & 2u) != 0u;
-          told = told && (m & TOLD) != 0u;
-        }
-        masks[j] = SENT;
+  let y0 = w.y * 16u;
+  let b = l & 31u;
+  let x = w.x * 32u + b;
+  for (var row = l >> 5u; row < 16u; row += 8u) {
+    let y = y0 + row;
+    if (y >= u.rows) { continue; }
+    let i = (u.y0 + y) * W + x;
+    var both = TOLD;
+    var either = 0u;
+    for (var s = 0u; s < 2u; s++) {
+      let j = s * W * H + i;
+      if (((u.side >> s) & 1u) != 0u) {
+        let m = masks[j];
+        if ((m & TOLD_RAN) == 0u) { atomicAdd(&hcount, 1u); }
+        both &= m;
+        either |= m;
       }
-      if (ahead && !once && told) { bits |= 1u << b; }
+      masks[j] = SENT;
     }
-    hold[HOLDS + y * words + g.x] = bits;
-    if (faults != 0u) { atomicAdd(&hcount, faults); }
+    if ((either & 3u) == 1u && both != 0u) { atomicOr(&keptWords[row], 1u << b); }
   }
   workgroupBarrier();
+  if (l < 16u && y0 + l < u.rows) {
+    hold[HOLDS + (u.y0 + y0 + l) * (W / 32u) + w.x] = atomicLoad(&keptWords[l]);
+  }
   if (l == 0u) {
     let c = atomicLoad(&hcount);
     if (c != 0u) { atomicAdd(&hres[u.p1 + 7u], c); }

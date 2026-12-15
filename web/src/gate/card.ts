@@ -885,7 +885,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
           r[10] = pr!.masks
           r[14] = buffer
           r[17] = results
-          go('holdsBits', r, Math.ceil(W / 32 / 16), rows16)
+          go('holdsBits', r, W / 32, rows16)
           return
         }
         default:

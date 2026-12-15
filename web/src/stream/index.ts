@@ -66,8 +66,9 @@ const checkedBuffer = (ms: number) => {
   return ms
 }
 
-// The 60 Hz grid can straddle a clock tick. Keep the original six slots of slack.
-const capacity = (ms: number) => Math.ceil(ms * 60 / 1000) + 6
+// The worker can use up to the default lead while matching or at a high rate.
+// Allow six more slots for the 60 Hz grid straddling a clock tick.
+const capacity = (ms: number) => Math.ceil(Math.max(CADENCE_BUFFER_MS.default, ms) * 60 / 1000) + 6
 const HALF_OUTPUT = 1001 / 120000
 const HALF_FRAME = 1001 / 48000
 const EMPTY: readonly never[] = Object.freeze([])
@@ -273,7 +274,8 @@ export const attachCadence = ({
   const clock = () => {
     ticked = performance.now()
     send({ type: 'clock', epoch, time: video.currentTime, playing: playing(), rate: video.playbackRate, mode, bufferMs,
-      joined, revision, colour: canObserve ? colour : 'bt709', measuringColour: canObserve && match?.waiting(),
+      joined, recovering: canvas.hidden && joined !== undefined, revision,
+      colour: canObserve ? colour : 'bt709', measuringColour: canObserve && match?.waiting(),
       background: background(), ended: video.ended })
   }
   let canObserve = typeof video.requestVideoFrameCallback === 'function'

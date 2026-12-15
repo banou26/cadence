@@ -48,7 +48,7 @@ const Advanced = ({ ms, change }: { ms: number, change: (ms: number) => void }) 
         <button type="button" disabled={ms === CADENCE_BUFFER_MS.default}
           onClick={() => change(CADENCE_BUFFER_MS.default)}>Reset</button>
       </div>
-      <p id="buffer-cost">About {frames} frames ahead at 60 fps · {mib} MiB at 1080p</p>
+      <p id="buffer-cost">About {frames} frames ahead at 60 fps · {mib} MiB at 1080p (1×)</p>
     </details>
   )
 }

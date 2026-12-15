@@ -1467,12 +1467,17 @@ the display textures up to three seconds ahead, scaled up at faster playback rat
 The worker transfers ownership of each finished image bitmap to the page. The display
 consumes it with the bitmap renderer or closes it when it expires. The target lead of
 the picture queue is an integer from 100 to 1000 ms of video, initially 300 ms.
-Scale the lead down with slower playback. Use the selected lead before the cut
-and after joining the pan. While matching an unconfirmed drawing at or after
-the cut, limit new work to 300 ms ahead. The source video never waits for
-the queue to fill. A target change leaves the selected shots, mode and clock epoch
-alone. Preserve pictures already in flight on a decrease. Reserve at most six slots
-above the largest target in the current epoch rounded up to 60 Hz pictures.
+Scale the lead down with slower playback. At higher rates reserve 80 ms of
+playback time, with this minimum capped at 300 ms of video. Otherwise the
+next tick can jump past the whole queue. Apply the target before the cut.
+While matching a drawing in a pan already playing, keep 180 to 300 ms ahead
+for the drawing, a cycle of five pictures and clock rounding. After an underrun
+in a joined pan, use at least 180 ms until the overlay is visible again,
+preserving a larger selection. Apply these bounds before slow playback scaling.
+The source video never waits for the queue to fill. A target change leaves the
+selected shots, mode and clock epoch alone. Preserve pictures already in flight
+on a decrease. Reserve at most six slots above the larger of the default and
+the largest target in the current epoch, rounded up to 60 Hz pictures.
 The renderer releases its GPU device in the
 background, when playback ends or when it has no active shot and the clock has moved a full
 preparation interval since its last use. A replay can use a new device and the checks still in the window.

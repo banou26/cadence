@@ -5,9 +5,11 @@ import type { Reading, Shot } from '../../src/record/index.ts'
 import type { Pictures } from '../../src/stream/planes.ts'
 
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test'
+import { setImmediate as nextTurn } from 'node:timers/promises'
 import { outputsIn } from '../../src/record/index.ts'
+import { attachCadence } from '../../src/stream/index.ts'
 import { session } from '../../src/stream/run.ts'
-import { frameOffset } from '../../src/stream/window.ts'
+import { displayInterval, frameOffset } from '../../src/stream/window.ts'
 
 const mock = vi.hoisted(() => ({
   codec: 'avc1.640028',
@@ -76,6 +78,78 @@ beforeEach(() => {
   }))
 })
 afterEach(() => vi.unstubAllGlobals())
+
+it.for([
+  { hz: 144, rate: 3, from: 0, gap: false },
+  { hz: 60, rate: 4, from: 2.004, gap: false },
+  { hz: 24, rate: 1, from: 2, gap: false },
+  { hz: 24, rate: 1, from: 0, gap: true },
+])('keeps the smallest queue usable at $rate x and $hz Hz from $from s', async ({ hz, rate, from, gap }) => {
+  // Run both ends on their real clocks. The synthetic reader supplies every
+  // pose immediately except for the optional half second missing mid-pan.
+  const first = 59, outputs = 480
+  mock.open.mockImplementationOnce(async (_g: unknown, s: Window, hooks: { decision: (d: Decision) => void }) => ({
+    destroy: mock.release, pause: mock.pause,
+    scan: async ({ first: at }: Group) => {
+      if (at) return
+      const held = new Set<number>()
+      mock.draw.mockImplementation(async (k: number) => ({
+        ...displayInterval(s, k, first, outputs, held), image: { close() {} },
+      }))
+      hooks.decision({ first: 24, last: 215, reason: 'moved', shot: {
+        frames: [24, 215], first, outputs, verdict: 'moved', moved: { tracks: [], tau: 0.01, lead: 0 },
+      } })
+    },
+  }))
+  const doc = Object.assign(new EventTarget(), { hidden: false })
+  const video = Object.assign(new EventTarget(), {
+    ownerDocument: doc, currentTime: from, playbackRate: rate, paused: false, seeking: false, ended: false, readyState: 4,
+  })
+  const canvas = { hidden: true, getContext: () => ({ transferFromImageBitmap() {} }) }
+  let now = 0, draw: FrameRequestCallback | undefined
+  vi.stubGlobal('performance', { now: () => now })
+  vi.stubGlobal('navigator', { gpu: {} })
+  vi.stubGlobal('OffscreenCanvas', function () {})
+  vi.stubGlobal('VideoFrame', function () {
+    return { timestamp: Math.round(Math.floor(video.currentTime * 24 + 1e-6) * 1e6 / 24), close() {} }
+  })
+  vi.stubGlobal('requestAnimationFrame', (fn: FrameRequestCallback) => { draw = fn; return 1 })
+  vi.stubGlobal('cancelAnimationFrame', () => { draw = undefined })
+  vi.stubGlobal('Worker', function () {
+    const worker = { onmessage: (_e: { data: Output }) => {}, postMessage: (data: Input) => run.handle(data), terminate() {} }
+    const run = session((data) => {
+      if (gap && data.type === 'picture' && data.from >= 3.5 && data.from < 4) return
+      worker.onmessage({ data })
+    })
+    return worker
+  })
+  const client = attachCadence({
+    video: video as unknown as HTMLVideoElement, canvas: canvas as unknown as HTMLCanvasElement,
+    workerUrl: '/worker.js', bufferMs: 100,
+  })
+  client.onOutput({ type: 'init', data: start.init })
+  client.onOutput({ type: 'run', pts: -10, from: 0 })
+  client.onOutput({ type: 'fragment', data: Uint8Array.from({ length: 240 }, (_, i) => i).buffer })
+  client.onOutput({ type: 'end' })
+  await nextTurn()
+  let entries = 0, last = 0, visible = false
+  for (let tick = 0; from + tick * rate / hz < 9; tick++) {
+    now = tick * 1000 / hz
+    video.currentTime = from + tick * rate / hz
+    draw?.(now)
+    if (!canvas.hidden) {
+      if (!visible) entries++
+      last = video.currentTime
+    }
+    visible = !canvas.hidden
+    await nextTurn()
+  }
+  expect(client.stats().bufferMs).toBe(100)
+  expect(client.stats().shown).toBeGreaterThan(30)
+  expect(last).toBeGreaterThan(8.8)
+  expect(entries).toBe(gap ? 2 : 1)
+  client.destroy()
+})
 
 it('transfers ownership of each picture ahead of playback, including source copies', async () => {
   const pictures: { image: ImageBitmap, transfer?: Transferable[], sourceOnly?: boolean }[] = []

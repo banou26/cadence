@@ -75,6 +75,8 @@ export type Clock = {
   bufferMs?: number,
   /** First frame of the shot the page has actually shown in this epoch. */
   joined?: number,
+  /** The page needs continuous coverage again before resuming the joined shot. */
+  recovering?: boolean,
   colour?: DisplayColour, measuringColour?: boolean, revision: number, background?: boolean, ended?: boolean,
 }
 export type Input =

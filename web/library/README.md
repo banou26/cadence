@@ -187,9 +187,12 @@ already in flight play out. Increasing it never pauses playback to fill the queu
 `cadence.stats().bufferMs` reports the target and `queued` counts waiting pictures.
 
 At normal speed, 500 ms covers about 30 pictures at 60 fps, roughly 237 MiB
-of 1080p RGBA pixels. At slower speeds the worker queues fewer pictures. At
-faster speeds the same number of pictures covers less wall time. A longer queue
-can cover a short worker stall if the shot is ready. A late approval, a gap
+of 1080p RGBA pixels. At slower speeds the worker queues fewer pictures.
+At faster speeds a small target can run out between clock updates. Cadence
+reserves 80 ms of playback time, capped at 300 ms of video. When joining
+or recovering mid-pan it reserves at least 180 ms at normal speed to match a
+drawing and avoid flashing the original. The saved target stays unchanged.
+A longer queue can cover a short worker stall if the shot is ready. A late approval, a gap
 in the video or a busy page can still interrupt interpolation.
 
 ## Control the display

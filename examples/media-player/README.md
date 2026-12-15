@@ -29,8 +29,10 @@ has that part of the video buffered. Press Play if you were paused.
 Open **Advanced** and adjust **Playback buffer** to change how far ahead the worker sends
 finished pictures. The slider runs from 100 to 1000 ms in 50 ms steps. **Reset** restores
 300 ms. A larger buffer uses more memory and can cover longer worker stalls. The estimate
-assumes 60 pictures per second at 1080p. This choice applies across display modes and files
-and is saved on this site when browser storage is available.
+assumes 60 pictures per second at 1080p and normal playback speed. At high speeds or
+when rejoining a pan, Cadence can need more pictures than a small target allows.
+The setting applies across display modes and files. The site remembers it when browser
+storage is available.
 
 Open **Playback details** to see the current decision, how far the worker has checked and how many
 pictures arrived or expired. The decision and the strip follow your current checks. **Cadence on screen**

@@ -7202,3 +7202,167 @@ Mac Chromium, WebKit, NVIDIA Blackwell and AMD RDNA 2. The 418-output
 pan also matched in live mode over 166 checks, excluding unused fields
 of skipped tiles. Deliberately dropping the Nyquist column from either
 correlation now fails the coverage check on all four configurations.
+
+## The queue between the worker and the page, 15 December 2026
+
+The worker sends each finished bitmap in the transfer list and the page
+gives it to the bitmap renderer. A probe read the worker's bitmap dimensions
+immediately before and after posting. All 150 images in a synthetic
+500 ms run went from 1920 by 1080 to zero by zero in Mac Chromium 151
+and WebKit 26.5. Omitting the transfer list in a Chromium control left all
+150 images readable in the worker. This measures ownership at the JavaScript
+boundary. The browser manages its own graphics resources.
+
+At 17.017 s in the synthetic clip, delay the worker once after filling the
+queue in the middle of the pan. With a 400 ms delay and a 300 ms target,
+both browsers showed the original once before rejoining. At 500 ms both
+stayed on the canvas with six queued pictures left. At a 1000 ms target both
+had fourteen left after a 750 ms delay. The queue peaked at 19, 31 and
+60 or 61 bitmaps, respectively. One 1080p RGBA8 image has 7.91 MiB of
+pixel data. These counts exclude render textures and the decoded frames.
+
+The single wait at `ff3e0f0` covers the upload and draw of one new
+source picture. On the synthetic pan, 197 queue waits fell to 150 or 151.
+With the 500 ms target and no injected delay, two runs per build in reverse
+orders spent a total of 344 and 328 ms on the same 111 draws in Chromium
+before, 324 and 300 ms after. WebKit took 440 and 497 ms before, 412 and
+422 ms after. These times include waiting for the GPU.
+
+In the real 1003.212 s pan, change the target from 500 to 700 to 150 ms.
+The median time from arrival to the end of each display window during
+steady playback was 497, 695 and 145 ms in Chromium. WebKit gave 495,
+690 and 137 ms. Both kept the same worker, clock epoch, mode and video
+element. One WebKit gap of 217 ms outlasted the short queue. Reducing the
+target preserves the previous pictures until the new lead is reached.
+
+## Reusing memory during motion checks, 15 December 2026
+
+At `4de6693` the frame checks reuse one 256 KiB table for all passes of a
+shot. With 305 batches for 418 pictures in one Chromium replay, this avoided
+76 MiB of cumulative allocation. The readback keeps a copy of only the
+10,752 bytes of counts per completed batch. In a recorder with one output
+per batch and border readings, three mapped buffers previously copied
+68,688 bytes before a second copy. The same test now copies 32,256 bytes
+once. It detaches each mapping on destruction.
+
+For the 9 by 9 mean used in reversal detection, reading the workgroup's
+zeros outside the frame made it possible to unroll one row. Across seven
+test bands the 2,697,600 float32 words agreed in each Mac browser.
+Replacing the last term with its neighbour made the first sample fail.
+For the 418-picture pan, two runs per variant gave these GPU times
+in milliseconds. WebKit can report a neighbouring pass's timestamps.
+The full comparison also checks the resulting motion readings.
+
+| Browser | Per-tap bounds | Zero padding | Unrolled row |
+| --- | ---: | ---: | ---: |
+| Chromium | 294, 275 | 173, 160 | 176, 169 |
+| WebKit | 493, 514 | 416, 437 | 243, 242 |
+
+Omitting the displacement fit for edge pieces with a mismatch already
+under the noise limit removed 5,363 numeric fits from the 418-output
+pan and 2,484 from the 357-output pan. Each comparison preserved all
+compact readings and all 67 tested decisions, including every edge depth.
+The diagnostics on the 418 outputs still match on every piece. Deliberately leaving one
+shift unwritten on a repeated pair prevented acceptance of the result.
+
+## Spacing at high refresh rates, 15 December 2026
+
+With a 24 fps source on a 144 Hz display, one drawing lasts six display
+refreshes. When the drawing has three pictures, starting every picture at
+the first allowed instant can divide the refreshes 1, 3 and 2. The next
+drawing can split 2 and 4. The client test at `4a53d64` uses a 4 ms phase
+offset. After a steady clock it now divides the same instants 2, 2, 2 and
+3, 3. The first available refresh remains important after a stall.
+
+In three desktop Keep traces, replay the recorded arrivals, clock readings
+and video reports for each active shot from its first visible picture.
+Compare the time between consecutive pictures inside the shot. Exclude source
+copies, the opening five positions, missing positions and shot boundaries.
+The two clients handed the same set of 66,354 pictures to the simulated
+display. Among 64,284 measured intervals, 17,727 were under 11 ms or over
+24 ms before the change and 11,560 after. This is a replay of existing traces.
+It cannot predict whether the real browser will meet a new deadline.
+
+Among 8,320 simulations varying refresh rate, playback rate, clock rounding,
+presentation lead, phase and jitter, the pacing change produced no new
+misses or internal switches. An additional 10,752 trials included source
+copies and missing one, two or four refreshes every 37 ticks. The latter
+conditions never reached the required half second of regular refreshes.
+
+## Starting and rejoining a pan, 15 December 2026
+
+The initial 500 ms version filled at most 300 ms until the first visible
+picture of each pan. A full WebKit 26.5 Keep replay on the Mac showed all
+95 selected shots. The pans at 986.820, 1003.212 and 1215.132 s all stayed
+on the canvas. There were four
+other interruptions, at 463.936, 1018.951, 1346.135 and 1355.619 s.
+The video reported zero drops in 34,046 source pictures. Changes in
+background load and the worker build make this a separate observation
+from the earlier 300 ms replay.
+
+The two early returns exposed the shorter initial fill. At 1355.306 s
+the page had 300 ms left, then waited 544 ms for a picture. At 1018.818 s
+it had just 118 ms left when a 256 ms wait began. At the other two points
+delivery stopped for 536 and 670 ms, longer than the requested target.
+
+At `6a7a358` a future cut uses the selected lead. Repeat the synthetic
+400 ms stall just before 17.017 s at a 500 ms target. Before the change
+both browsers ran through the 15 pictures in the queue and briefly
+showed the source. Chromium now had 26 pictures before the stall, five
+after. WebKit had 27 and six. Neither switched away during the pan.
+
+With a 100 ms setting at high playback rates, the worker could aim
+past the end of its queue while matching an entry. Over 576 synthetic
+runs at 60, 120 and 144 Hz across the eight player speeds, 130 showed
+three pictures or fewer, including 72 with no entry. In 47 of the 576 runs
+the overlay reappeared repeatedly. The simulated renderer supplies a checked picture immediately.
+Requesting clocks more often alone left 105 cases with three pictures or
+fewer. Raising just the worker's minimum while leaving the page's small
+capacity in place produced repeated entries in 253 runs.
+
+With the reserve on both ends, all 576 entered once and stayed visible.
+A further 1,536 combinations of phase, rate and refresh frequency with a
+half-second hole all displayed pictures after the gap. In a separate
+24000/1001 fps sweep, twelve clock phases missed every matching whole
+drawing, both with resizing and at the unchanged 300 ms target. The source remains visible
+when there is no confirmed drawing to join.
+
+At 4x on a Mac, the installed example played the synthetic pan from 14 s
+and again after a seek to 17.189 s inside it. With a 100 ms selection
+before the change, neither browser displayed a checked picture in either
+trial. After the change Chromium displayed 38 pictures from the earlier
+start and 24 from the seek. WebKit displayed 36 and 20 respectively.
+All four reached the end of the pan without returning to video inside
+it. These are transfers at 4x, where the display cannot show every
+intermediate picture.
+
+## Display work between synchronous reads, 15 December 2026
+
+A WebKit worker trace of Overgeared episode 12 showed one interruption
+among 92 selected scenes during a complete Keep run. At 463.014 s the
+queue covered another 491 ms. The next delivery took 553 ms, including
+551 ms in the worker and about 2 ms in transit. The worker was tracking
+the later shot at 475.392 s. Two calls to `getMappedRange` held it for
+148 and 357 ms. The second call overlapped the wait to finish the current
+draw. This was observable after `mapAsync` had already resolved. Display
+checks before a GPU submission alone cannot cover that interval.
+
+To reproduce the overlap on the same pan, start playback at 440 s with
+a 500 ms buffer. In the test worker, let the later shot reach tracking at
+462.68 s or later. Delay the first two 16-byte timing reads during alignment
+by 148 and 357 ms. For the second read, let the map complete alongside a
+display draw with a 9 ms completion delay. These delays are injected.
+Two runs in opposite orders, after pauses of 26.5 and 29.5 seconds, gave
+these results in WebKit. All four trials delivered all 358 pictures.
+
+| Measurement | Before | With the display check |
+| --- | ---: | ---: |
+| Pictures sent between the two reads | 0, 0 | 27, 40 |
+| Queued time before the second read | 352, 337 ms | 489, 494 ms |
+| Interruptions in the pan | 1, 1 | 0, 0 |
+
+In another pair where the second read did not overlap a draw, both
+versions remained continuous. One synchronous call can still exceed the
+entire queue. The check at `03ee27c` gives an in-flight display operation
+a chance to finish before fetching the mapping. It does not change how
+long the browser takes to return data.

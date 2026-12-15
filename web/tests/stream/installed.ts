@@ -52,6 +52,15 @@ const check = async (page: Page, origin: string, fallback: boolean) => {
     assert(![...files].some((f) => /cadence-video|\/worker-/.test(f)))
   } else {
     await page.waitForFunction(() => (document.querySelector('video')?.currentTime ?? 0) > 0.5)
+    const advanced = page.locator('details.advanced')
+    await advanced.locator('summary').click()
+    const buffer = advanced.getByRole('slider', { name: 'Playback buffer' })
+    assert.equal(await buffer.inputValue(), '300')
+    await buffer.press('Home')
+    assert.equal(await buffer.inputValue(), '100')
+    await buffer.press('End')
+    assert.equal(await buffer.inputValue(), '1000')
+    assert.match(await advanced.innerText(), /60 frames ahead.*475 MiB/)
     const buffered = await video.evaluate((v: HTMLVideoElement) => v.buffered.end(v.buffered.length - 1))
     assert(buffered < 41, 'Expected a seek outside the initial buffer.')
     for (const [at, first] of [[41, 54.555], [1, 17.017]] as const) {
@@ -75,6 +84,12 @@ const check = async (page: Page, origin: string, fallback: boolean) => {
       })
       assert(colours > 20, 'Empty overlay')
       await visible.waitFor({ timeout: 1500 })
+      if (at === 41) {
+        await buffer.fill('500')
+        assert.equal(await layer.isVisible(), true)
+        assert.match(await advanced.innerText(), /30 frames ahead.*237 MiB/)
+      }
+      assert.equal(await buffer.inputValue(), '500')
       await page.getByRole('button', { name: 'Original', exact: true }).click()
       assert(await layer.isHidden())
       await original.waitFor({ timeout: 1500 })
@@ -94,6 +109,9 @@ const check = async (page: Page, origin: string, fallback: boolean) => {
     await decision.filter({ hasText: 'Original mode' }).waitFor({ timeout: 2500 })
     await page.getByRole('button', { name: 'Custom', exact: true }).click()
     const checks = page.getByRole('region', { name: 'Frame checks' })
+    assert.equal(await buffer.inputValue(), '500')
+    await advanced.getByRole('button', { name: 'Reset' }).click()
+    assert.equal(await buffer.inputValue(), '300')
     assert.equal(await checks.getByRole('combobox').count(), 8)
     const percent = (label: string) => checks.getByRole('spinbutton', { name: label + ' (%)', exact: true })
     const limits = ['Frame error', 'Shot error', 'Independent motion', 'Reversed motion', 'Skipped frames']

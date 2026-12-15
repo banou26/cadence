@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { MediaPlayer, inputToRemuxerInput, type RemuxerInput, type VideoLayer } from '@banou/media-player'
-import { attachCadence, type Cadence, type CadenceChecks, type CadenceDecision, type CadenceMode } from '@banou/cadence'
+import { attachCadence, CADENCE_BUFFER_MS, type Cadence, type CadenceChecks, type CadenceDecision, type CadenceMode } from '@banou/cadence'
 import workerUrl from '@banou/cadence/worker.js?no-inline&url'
 import { decoderUrl, playerAssets } from './assets'
 import { Checks } from './checks'
@@ -21,6 +21,36 @@ const modes = {
   keep: 'Interpolate verified camera moves even when details move separately. This can show artifacts.',
   original: 'Watch the original video while analysis continues in the background.',
   custom: 'Choose which camera moves to check and how to handle failed frames.',
+}
+
+const bufferKey = 'cadence.playback-buffer-ms'
+const bufferStep = 50
+const savedBuffer = (): number => {
+  try {
+    const ms = Number(localStorage.getItem(bufferKey))
+    if (ms >= CADENCE_BUFFER_MS.min && ms <= CADENCE_BUFFER_MS.max && ms % bufferStep === 0) return ms
+  } catch { /* The player also works without website storage. */ }
+  return CADENCE_BUFFER_MS.default
+}
+
+const Advanced = ({ ms, change }: { ms: number, change: (ms: number) => void }) => {
+  const frames = Math.ceil(ms * 60 / 1000)
+  const mib = Math.round(frames * 1920 * 1080 * 4 / 1024 ** 2)
+  return (
+    <details className="advanced">
+      <summary>Advanced</summary>
+      <div className="buffer">
+        <label htmlFor="buffer-ms">Playback buffer</label>
+        <input id="buffer-ms" type="range" min={CADENCE_BUFFER_MS.min} max={CADENCE_BUFFER_MS.max}
+          step={bufferStep} value={ms} aria-valuetext={`${ms} milliseconds`} aria-describedby="buffer-cost"
+          onChange={(e) => change(e.currentTarget.valueAsNumber)} />
+        <output htmlFor="buffer-ms">{ms} ms</output>
+        <button type="button" disabled={ms === CADENCE_BUFFER_MS.default}
+          onClick={() => change(CADENCE_BUFFER_MS.default)}>Reset</button>
+      </div>
+      <p id="buffer-cost">About {frames} frames ahead at 60 fps · {mib} MiB at 1080p</p>
+    </details>
+  )
 }
 
 const timestamp = (t: number) => Math.floor(t / 60) + ':' + String(Math.floor(t % 60)).padStart(2, '0')
@@ -160,12 +190,14 @@ const Playback = ({ source }: { source: RemuxerInput }) => {
   const [error, setError] = useState('')
   const [mode, setMode] = useState<keyof typeof modes>('auto')
   const [options, setOptions] = useState<CadenceChecks>({})
+  const [bufferMs, setBufferMs] = useState(savedBuffer)
+  const buffer = useRef(bufferMs)
   const current = useRef<CadenceMode>('auto')
   const layer = useCallback<VideoLayer>(({ video, canvas }) => {
     const state: Trial = {
       video, canvas,
       cadence: attachCadence({
-        video, canvas, workerUrl, decoderUrl, mode: current.current,
+        video, canvas, workerUrl, decoderUrl, mode: current.current, bufferMs: buffer.current,
         onEvent(event) {
           if (event.type === 'ready') state.decoder = event.decoder === 'wasm' ? 'WebAssembly' : 'WebCodecs'
           if (event.type === 'original') state.reason = event.reason
@@ -187,6 +219,12 @@ const Playback = ({ source }: { source: RemuxerInput }) => {
     trial?.cadence.setMode(current.current)
     setOptions(custom)
     setMode(next)
+  }
+  const resize = (ms: number) => {
+    buffer.current = ms
+    trial?.cadence.setBufferMs(ms)
+    setBufferMs(ms)
+    try { localStorage.setItem(bufferKey, String(ms)) } catch { /* Session only. */ }
   }
   return (
     <>
@@ -210,6 +248,7 @@ const Playback = ({ source }: { source: RemuxerInput }) => {
         </div>
       </div>
       {mode === 'custom' && <Checks options={options} change={(value) => change('custom', value)} />}
+      <Advanced ms={bufferMs} change={resize} />
       {trial && <Activity trial={trial} />}
     </>
   )

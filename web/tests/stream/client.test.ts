@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 import { outputsIn } from '../../src/record/index.ts'
-import { attachCadence } from '../../src/stream/index.ts'
+import { attachCadence, CADENCE_BUFFER_MS } from '../../src/stream/index.ts'
 import type { CadenceEvent, Input, Output, Picture } from '../../src/stream/messages.ts'
 import { append, displayInterval, intervalOf, timeAt, windowOf } from '../../src/stream/window.ts'
 
@@ -12,7 +12,7 @@ const matchingPixels = () => {
   return pixels
 }
 
-const rig = (supported = true) => {
+const rig = (supported = true, bufferMs?: number) => {
   const receive = vi.fn()
   const events: CadenceEvent[] = []
   let report: VideoFrameRequestCallback | undefined
@@ -43,7 +43,7 @@ const rig = (supported = true) => {
   })
   const c = attachCadence({
     canvas: canvas as unknown as HTMLCanvasElement, video: video as unknown as HTMLVideoElement,
-    workerUrl: '/cadence.js', onEvent: (e) => events.push(e),
+    workerUrl: '/cadence.js', bufferMs, onEvent: (e) => events.push(e),
   })
   const inputs = () => workers.at(-1)!.postMessage.mock.calls.map((args) => args[0] as Input)
   const epoch = () => inputs().filter((x) => x.type === 'clock').at(-1)!.epoch
@@ -1661,6 +1661,55 @@ describe('Cadence attached to a host player', () => {
     expect(r.events).toEqual([{ type: 'original', reason: expect.stringContaining('Protected') }])
     expect(r.canvas.hidden).toBe(true)
     r.c.destroy()
+  })
+
+  it('changes the playback buffer without flushing pictures, decisions, mode or the worker', () => {
+    expect(CADENCE_BUFFER_MS).toEqual({ min: 100, default: 300, max: 1000 })
+    const r = rig()
+    r.start()
+    expect(r.c.stats().bufferMs).toBe(300)
+    r.c.setMode('keep')
+    r.enter()
+    const plan = { start: 0, end: 2, outputs: 120, heldOutputs: [] }
+    r.workers[0]!.onmessage({ data: { type: 'plans', revision: 1, plans: [plan], decisions: [] } })
+    const epoch = r.epoch()
+    r.c.setBufferMs(1000)
+    expect(r.inputs().at(-1)).toMatchObject({ type: 'clock', bufferMs: 1000, epoch, joined: 0, revision: 1 })
+    const pictures = Array.from({ length: 60 }, (_, i) => r.picture(0.02 + i / 60, 0.02 + (i + 1) / 60))
+    r.c.setBufferMs(100)
+    const count = r.inputs().length
+    r.c.setBufferMs(100)
+    expect(r.inputs()).toHaveLength(count)
+    expect(r.inputs().at(-1)).toMatchObject({ type: 'clock', bufferMs: 100, epoch, joined: 0, revision: 1 })
+    expect(r.c.stats()).toMatchObject({ mode: 'keep', visible: true, queued: 60, expired: 0, discarded: 0, bufferMs: 100 })
+    expect(r.c.plans()).toEqual([plan])
+    for (const [i, picture] of pictures.entries()) {
+      r.tick(0.021 + i / 60, 21 + i * 1000 / 60)
+      expect(r.receive).toHaveBeenLastCalledWith(picture)
+    }
+    expect(r.workers).toHaveLength(1)
+    expect(r.c.stats()).toMatchObject({ queued: 0, shown: 61, expired: 0, discarded: 0 })
+    r.c.setMode({ edge: 'keep' })
+    r.start()
+    expect(r.inputs().at(-1)).toMatchObject({ type: 'clock', bufferMs: 100 })
+    r.c.destroy()
+  })
+
+  it('validates the initial and live buffer target before changing the queue', () => {
+    const r = rig(true, 451)
+    r.start()
+    r.enter()
+    expect(r.inputs().at(-1)).toMatchObject({ type: 'clock', bufferMs: 451 })
+    const before = r.inputs().length
+    for (const ms of [NaN, Infinity, -1, 0, 99, 1000.1, 1001, 229.5]) {
+      expect(() => r.c.setBufferMs(ms)).toThrow(RangeError)
+    }
+    expect(r.c.stats()).toMatchObject({ visible: true, bufferMs: 451 })
+    expect(r.inputs()).toHaveLength(before)
+    r.c.destroy()
+    r.c.setBufferMs(300)
+    expect(r.c.stats().bufferMs).toBe(451)
+    expect(() => rig(true, 50)).toThrow(RangeError)
   })
 
   it('accounts for late arrivals, queue limits and interrupted pictures separately', () => {

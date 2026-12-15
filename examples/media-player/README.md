@@ -26,6 +26,12 @@ pictures arrive late. Shots checked and frames shown are cumulative. The other t
 current buffer. **Replay shot** and **Next shot** jump to just before a selected shot if the player still
 has that part of the video buffered. Press Play if you were paused.
 
+Open **Advanced** and adjust **Playback buffer** to change how far ahead the worker sends
+finished pictures. The slider runs from 100 to 1000 ms in 50 ms steps. **Reset** restores
+300 ms. A larger buffer uses more memory and can cover longer worker stalls. The estimate
+assumes 60 pictures per second at 1080p. This choice applies across display modes and files
+and is saved on this site when browser storage is available.
+
 Open **Playback details** to see the current decision, how far the worker has checked and how many
 pictures arrived or expired. The decision and the strip follow your current checks. **Cadence on screen**
 means the overlay is visible right now. It can show an unchanged source drawing between

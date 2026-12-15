@@ -1433,7 +1433,15 @@ When the page is hidden or the video is in native picture-in-picture, the scanne
 compressed data but waits before further work. A visible pause lets it check buffered shots. Live motion
 search consults the player before each submission. It can queue four before waiting for the first,
 or 32 when the startup probe detects delayed completion notifications. Both decoders can prepare
-the display textures up to three seconds ahead, scaled up at faster playback rates. Pictures
-still enter the page queue at most 300 ms ahead. The renderer releases its GPU device in the
+the display textures up to three seconds ahead, scaled up at faster playback rates.
+The worker transfers ownership of each finished image bitmap to the page. The display
+consumes it with the bitmap renderer or closes it when it expires. The target lead of
+the picture queue is an integer from 100 to 1000 ms of video, initially 300 ms.
+Scale the lead down with slower playback. Until the first transfer to the visible
+canvas confirms the shot, use at most 300 ms. The source video never waits for
+the queue to fill. A target change leaves the selected shots, mode and clock epoch
+alone. Preserve pictures already in flight on a decrease. Reserve at most six slots
+above the largest target in the current epoch rounded up to 60 Hz pictures.
+The renderer releases its GPU device in the
 background, when playback ends or when it has no active shot and the clock has moved a full
 preparation interval since its last use. A replay can use a new device and the checks still in the window.

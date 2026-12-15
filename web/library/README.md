@@ -172,6 +172,25 @@ against the 48 MiB input limit while waiting and expire after a minute without c
 Cadence verifies the join and analyses the pictures again. A gap, mismatch or missing
 keyframe leaves the unavailable portion on the original video.
 
+## Playback buffer
+
+Set `bufferMs` in `attachCadence` or call `cadence.setBufferMs(500)` during playback.
+Use whole milliseconds from 100 to 1000. The default is 300. The exported
+`CADENCE_BUFFER_MS` gives the `min`, `max` and `default` values. Invalid targets
+throw a `RangeError`. The target is independent of the display mode.
+
+The worker transfers finished pictures to the page as soon as they enter the
+lookahead window. It uses up to 300 ms while entering a shot, then the selected
+target once the first picture is on screen. Decreasing the target lets pictures
+already in flight play out. Increasing it never pauses playback to fill the queue.
+`cadence.stats().bufferMs` reports the target and `queued` counts waiting pictures.
+
+At normal speed, 500 ms covers about 30 pictures at 60 fps, roughly 237 MiB
+of 1080p RGBA pixels. At slower speeds the worker queues fewer pictures. At
+faster speeds the same number of pictures covers less wall time. A longer queue
+can cover a short worker stall if the shot is ready. A late approval, a gap
+in the video or a busy page can still interrupt interpolation.
+
 ## Control the display
 
 Choose `mode` when attaching, or call `cadence.setMode(mode)` while playing.
@@ -311,5 +330,6 @@ stops the worker, closes queued bitmaps, removes listeners and hides the canvas.
   640 MiB. The display can take an entire checked shot when it is ready to start preparation, or
   at the end of the video. Otherwise the scanner can reuse the space immediately. With
   portable decoding, analysis and display share up to 240 frames within 1,280 MiB. The presentation queue
-  holds at most 24 images. GPU buffers and the decoders use additional memory. This is a desktop trial.
+  holds at most 24 images at the default setting and 66 at the largest setting, including six
+  slots for timing variation. GPU buffers and the decoders use additional memory. This is a desktop trial.
 - For a complete shutdown remove the layer or call `destroy()`. The Original comparison mode keeps doing work.

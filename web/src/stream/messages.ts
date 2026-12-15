@@ -71,6 +71,8 @@ export type Sample = { time: number, key: boolean, open?: boolean, data: Uint8Ar
 
 export type Clock = {
   type: 'clock', epoch: number, time: number, playing: boolean, rate: number, mode: CadenceMode,
+  /** Target lead for finished pictures, in milliseconds at normal speed. */
+  bufferMs?: number,
   /** First frame of the shot the page has actually shown in this epoch. */
   joined?: number,
   colour?: DisplayColour, measuringColour?: boolean, revision: number, background?: boolean, ended?: boolean,

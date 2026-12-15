@@ -3,6 +3,9 @@ import { matchVideo, sameDrawing } from './colour.js'
 
 export type { CadenceAction, CadenceCheck, CadenceChecks, CadenceDecision, CadenceEvent, CadenceMode, CadencePlan, DisplayColour, PlaybackOutput } from './messages.js'
 
+/** Valid playback buffer targets in whole milliseconds at normal speed. */
+export const CADENCE_BUFFER_MS = Object.freeze({ min: 100, default: 300, max: 1000 })
+
 export type CadenceOptions = {
   /** The media element remains in charge of its picture, sound, timing and controls. */
   video: HTMLVideoElement
@@ -15,12 +18,16 @@ export type CadenceOptions = {
   decoderUrl?: string | URL
   /** Initial display mode. Defaults to auto. */
   mode?: CadenceMode
+  /** How far ahead to queue finished pictures. Defaults to 300 ms. Does not delay playback. */
+  bufferMs?: number
   /** Receive live decisions and the reason for a fallback. No file or network access is required. */
   onEvent?: (event: CadenceEvent) => void
 }
 
 export type CadenceStats = {
   mode: CadenceMode
+  /** Requested lead at normal speed. The actual picture count is in queued. */
+  bufferMs: number
   displayColour?: DisplayColour
   runs: number, fragments: number, bytes: number, shots: number, approved: number, held: number,
   received: number, shown: number, expired: number, discarded: number, queued: number, visible: boolean,
@@ -31,6 +38,8 @@ export type Cadence = {
   onOutput: (output: PlaybackOutput) => void
   /** Switch without interrupting playback. The worker can finish skipped checks on buffered shots. */
   setMode: (mode: CadenceMode) => void
+  /** Change the target without restarting analysis. Already queued pictures play out on a decrease. */
+  setBufferMs: (ms: number) => void
   /** The selected conversions in the rolling buffer. A mode change clears the list until the worker replies. */
   plans: () => readonly CadencePlan[]
   /** Decisions in the rolling buffer under the current checks. Clears and refreshes alongside plans. */
@@ -49,7 +58,16 @@ type Presentation = {
 }
 
 const MAX_PENDING = 48 * 1024 * 1024
-const MAX_PICTURES = 24
+const checkedBuffer = (ms: number) => {
+  const { min, max } = CADENCE_BUFFER_MS
+  if (!Number.isInteger(ms) || ms < min || ms > max) {
+    throw new RangeError(`bufferMs must be an integer from ${min} to ${max}.`)
+  }
+  return ms
+}
+
+// The 60 Hz grid can straddle a clock tick. Keep the original six slots of slack.
+const capacity = (ms: number) => Math.ceil(ms * 60 / 1000) + 6
 const HALF_OUTPUT = 1001 / 120000
 const HALF_FRAME = 1001 / 48000
 const EMPTY: readonly never[] = Object.freeze([])
@@ -163,8 +181,11 @@ const takeEnd = (previous: Worker, { from, to }: BufferedEnd, room: () => number
 
 /** Analyse the player's remuxed video as it arrives. The worker and optional decoder are the only assets.
  * The host keeps its media clock and source. No analysis is loaded from storage. */
-export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, mode: initial = 'auto' }: CadenceOptions): Cadence => {
+export const attachCadence = ({
+  video, canvas, workerUrl, decoderUrl, onEvent, mode: initial = 'auto', bufferMs: target = CADENCE_BUFFER_MS.default,
+}: CadenceOptions): Cadence => {
   let mode = checkedMode(initial), revision = 0
+  let bufferMs = checkedBuffer(target), maxPictures = capacity(bufferMs)
   let plans: readonly CadencePlan[] = EMPTY
   let decisions: readonly CadenceDecision[] = EMPTY
   const doc = video.ownerDocument
@@ -219,6 +240,7 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
     totals.discarded += queue.length
     for (const p of queue) p.image.close()
     queue.length = 0
+    maxPictures = capacity(bufferMs)
     hide()
   }
   const stop = () => {
@@ -246,7 +268,7 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
     !background() && video.playbackRate > 0
   const clock = () => {
     ticked = performance.now()
-    send({ type: 'clock', epoch, time: video.currentTime, playing: playing(), rate: video.playbackRate, mode,
+    send({ type: 'clock', epoch, time: video.currentTime, playing: playing(), rate: video.playbackRate, mode, bufferMs,
       joined, revision, colour: canObserve ? colour : 'bt709', measuringColour: canObserve && match?.waiting(),
       background: background(), ended: video.ended })
   }
@@ -518,6 +540,13 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
     clock()
     wake()
   }
+  const setBufferMs = (ms: number) => {
+    if (closed || bufferMs === ms) return
+    bufferMs = checkedBuffer(ms)
+    // Accept transfers already in flight under the old limit until the next flush.
+    maxPictures = Math.max(maxPictures, capacity(bufferMs))
+    clock()
+  }
   const protect = () => {
     if (protectedStream) return
     protectedStream = true
@@ -586,7 +615,7 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
           return
         }
         const time = video.currentTime
-        if (queue.length >= MAX_PICTURES || m.to <= time) {
+        if (queue.length >= maxPictures || m.to <= time) {
           m.image.close()
           totals.expired++
           return
@@ -680,6 +709,6 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
     doc.removeEventListener('visibilitychange', changed)
     try { context?.transferFromImageBitmap(null) } catch { /* The canvas may have lost its context. */ }
   }
-  const stats = () => ({ ...totals, mode, displayColour: colour, queued: queue.length, visible: !canvas.hidden })
-  return { onOutput, setMode, plans: () => plans, decisions: () => decisions, stats, destroy }
+  const stats = () => ({ ...totals, mode, bufferMs, displayColour: colour, queued: queue.length, visible: !canvas.hidden })
+  return { onOutput, setMode, setBufferMs, plans: () => plans, decisions: () => decisions, stats, destroy }
 }

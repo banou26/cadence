@@ -87,8 +87,16 @@ button:focus-visible, .checks :focus-visible { outline: 2px solid white; outline
 .navigation button:disabled { color: #949b99; border-color: var(--line); cursor: default; background: none; }
 .navigation button:enabled:hover { color: var(--accent); border-color: var(--accent); }
 .details { margin-top: 17px; border-top: 1px solid var(--line); font-size: 14px; }
-.details summary { cursor: pointer; padding: 14px 0; color: #c8cdca; width: fit-content; }
-.details summary:hover { color: var(--accent); }
+.advanced { border-bottom: 1px solid var(--line); font-size: 14px; }
+.advanced summary, .details summary { cursor: pointer; padding: 14px 0; color: #c8cdca; width: fit-content; }
+.advanced summary:hover, .details summary:hover { color: var(--accent); }
+.advanced :focus-visible { outline: 2px solid white; outline-offset: 3px; }
+.advanced p { color: var(--muted); font-size: 13px; padding: 4px 0 15px; }
+.buffer { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }
+.buffer input { flex: 1; min-width: 90px; max-width: 320px; accent-color: var(--accent); cursor: pointer; }
+.buffer output { min-width: 8ch; text-align: right; font-variant-numeric: tabular-nums; }
+.buffer button { color: var(--accent); padding: 7px 0; font: inherit; }
+.buffer button:disabled { color: var(--muted); opacity: .65; cursor: default; }
 .details p { max-width: 70ch; }
 .details dl { margin-top: 14px; }
 .details dd { font-size: 18px; }
@@ -134,6 +142,7 @@ dd { font-size: clamp(22px, 3vw, 30px); font-variant-numeric: tabular-nums; lett
 }
 
 @media (max-width: 440px) {
+  .buffer label { width: 100%; }
   .checks .individual { grid-template-columns: minmax(0, 1fr); gap: 10px; }
   .checks .individual label { grid-template-columns: 1fr 1fr; }
   .checks select { font-size: 13px; padding-inline: 6px; min-width: 0; }

@@ -111,7 +111,7 @@ last command through `rig/run.sh` inside the memory cap.
 
 On a Mac with WebGPU, append `webkit` after `"$clip"` to exercise the same flow in WebKit.
 The check opens the built app, supplies only the generated file, seeks beyond the initial buffer and back,
-checks the pictures and mode switches, revisits the buffered ending, and plays again without WebGPU.
+checks the pictures, mode switches and playback buffer, revisits the buffered ending, and plays again without WebGPU.
 It rejects any request for video or analysis data. Only the checker knows when the synthetic pans start.
 Set `CADENCE_BUFFERED_END=0` only when checking an older host without buffered continuation.
 

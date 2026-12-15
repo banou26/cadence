@@ -77,6 +77,64 @@ beforeEach(() => {
 })
 afterEach(() => vi.unstubAllGlobals())
 
+it('transfers ownership of each picture ahead of playback, including source copies', async () => {
+  const pictures: { image: ImageBitmap, transfer?: Transferable[], sourceOnly?: boolean }[] = []
+  const { handle } = session((m, transfer) => {
+    if (m.type === 'picture') pictures.push({ image: m.image, transfer, sourceOnly: m.sourceOnly })
+  })
+  mock.draw.mockImplementation(async (k: number) => ({
+    from: k / 60, to: (k + 1) / 60, notBefore: 0, image: { close: vi.fn() }, sourceOnly: k === 7,
+  }))
+  handle(start)
+  handle(clock(1, 0))
+  handle(fragment(0, 73))
+  await vi.waitFor(() => expect(pictures.length).toBeGreaterThan(14))
+  expect(pictures.length).toBeLessThanOrEqual(20)
+  expect(pictures.some((p) => p.sourceOnly)).toBe(true)
+  for (const { image, transfer } of pictures) {
+    expect(transfer).toHaveLength(1)
+    expect(transfer![0]).toBe(image)
+  }
+})
+
+it.for([0.5, 1, 2])('buffers a joined pan through a short worker stall at %sx without extending entry', async (rate) => {
+  const { handle, frames } = setup()
+  const at = 0.1
+  handle({ ...clock(1, 0), rate, bufferMs: 450 })
+  handle(fragment(0, 73))
+  await vi.waitFor(() => expect(frames().length).toBeGreaterThan(7))
+  expect(frames().at(-1)!.from).toBeLessThanOrEqual(0.3 * Math.min(1, rate))
+  handle({ ...clock(1, at), joined: 0, rate, bufferMs: 450 })
+  const target = at + 0.45 * Math.min(1, rate)
+  await vi.waitFor(() => expect(frames().at(-1)!.to).toBeGreaterThanOrEqual(target - 0.01))
+  const sent = frames()
+  expect(sent.at(-1)!.from).toBeLessThanOrEqual(target + 0.01)
+  expect(sent.filter((p) => p.to > at).length).toBeLessThan(32)
+  expect(sent.every((p, i) => !i || sent[i - 1]!.to === p.from)).toBe(true)
+  handle({ ...clock(2, at, false), rate })
+  await vi.waitFor(() => expect(mock.close).toHaveBeenCalled())
+  expect(frames()).toHaveLength(sent.length)
+})
+
+it('stops drawing ahead on a decrease and fills the new target as playback advances', async () => {
+  const { handle, frames } = setup()
+  const advance = (time: number, bufferMs: number) => handle({ ...clock(1, time), joined: 0, bufferMs })
+  advance(0, 600)
+  handle(fragment(0, 73))
+  await vi.waitFor(() => expect(frames().at(-1)!.to).toBeGreaterThan(0.59))
+  const first = frames().length
+  advance(0.1, 100)
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(frames()).toHaveLength(first)
+  advance(0.55, 100)
+  await vi.waitFor(() => expect(frames().length).toBeGreaterThan(first))
+  const sent = frames()
+  expect(sent.at(-1)!.from).toBeLessThanOrEqual(0.66)
+  expect(sent.every((p, i) => !i || sent[i - 1]!.to === p.from)).toBe(true)
+  expect(mock.begin).toHaveBeenCalledOnce()
+  expect(mock.close).not.toHaveBeenCalled()
+})
+
 it.for([false, true])('only opts into SIMD on native scans when the host allows WASM (%s)', async (enabled) => {
   const { handle, sent } = setup(-10, enabled ? '/decoder.wasm' : undefined)
   handle(fragment(0, 72))

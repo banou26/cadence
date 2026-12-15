@@ -62,7 +62,10 @@ const firstWhole = (s: Window, shot: Shot, time: number) => {
   return end
 }
 
-const queueTime = (rate: number) => 0.3 * Math.min(1, rate)
+// A longer queue helps only once the page has matched this pan. Keep a short
+// entry window so an unsuccessful handoff cannot run a second ahead of the video.
+const queueTime = ({ rate, bufferMs = 300 }: Clock, joined = false) =>
+  (joined ? bufferMs : Math.min(300, bufferMs)) / 1000 * Math.min(1, rate)
 const CHECKING = 'checking buffered pictures'
 
 // Leading pictures of an open group need the previous key, which may have been evicted.
@@ -80,7 +83,7 @@ const resumePan = (s: Window, active: Current, next: Plan | undefined, clock: Cl
   const first = source.resume(plan.selected)
   if (first === undefined) return
   const ready = timeAt(s, plan.first + first)
-  if (ready === undefined || ready > time + queueTime(rate)) return
+  if (ready === undefined || ready > time + queueTime(clock, true)) return
   const k = firstWhole(s, plan.selected, Math.max(ready, time + 0.08 * rate))
   return { plan, source, k, epoch, join: true }
 }
@@ -247,7 +250,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       while (current.k < shot.first + shot.outputs && !closed && clock.epoch === epoch) {
         const k = current.k
         const slot = intervalOf(s, k)
-        if (slot && slot.from > clock.time + queueTime(clock.rate)) break
+        if (slot && slot.from > clock.time + queueTime(clock, clock.joined === plan.first)) break
         if (slot && clock.time > plan.start && clock.joined !== plan.first &&
           (current.offeredUntil === undefined || clock.time >= current.offeredUntil)) {
           // The page still needs a whole picture. A late renderer can spend the rest of
@@ -272,7 +275,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         const whole = !picture.sourceOnly && k % 5 === 0
         if (whole) {
           current.offeredUntil = picture.to
-          current.retryLead = picture.to <= clock.time ? Math.min(clock.time - began, queueTime(clock.rate)) : 0
+          current.retryLead = picture.to <= clock.time ? Math.min(clock.time - began, queueTime(clock)) : 0
         }
         if (closed || clock.epoch !== epoch || picture.to <= clock.time) picture.image.close()
         else post({

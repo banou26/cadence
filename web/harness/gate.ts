@@ -364,6 +364,48 @@ export const madeUp = async (power: Power, band?: number, two = false) => {
   return { info: g.info, outputs, encoded, uncaptured: [...g.uncaptured] }
 }
 
+/** Compare all output mask words for a zoom on the clipped stripes and nearby held patch. */
+export const selectedMotion = async (power: Power, band?: number) => {
+  const { g } = await onCard(power)
+  const { e } = await madeOn(power)
+  const track = madeUpTrack(W, H)
+  track.model = 'similarity'
+  track.matrices = track.matrices!.map((v, i) => i % 9 === 0 || i % 9 === 4 ? v + Math.floor(i / 9) / 100000 : v)
+  const shot = { tracks: [track], count: MADE_UP.count }
+  const moved = { ...shot, lead: 0, curves: [curveOf(track)], tau: MADE_UP.tau }
+  const plans = [0.4, 0.6, 1.4].map((t) => planOf(moved, t))
+  const run = async (readingsOnly: boolean) => {
+    const card = await gateOn(g, e, { readingsOnly, drags: false, band })
+    try {
+      const outputs = []
+      for (const plan of plans) {
+        const [read] = await card.batch([{ plan, shot, tau: MADE_UP.tau }])
+        const mask = await wordsOf(g.device, card.mask)
+        outputs.push({ read: read!, mask })
+      }
+      return { outputs, dilation: card.stats.encoded.heldRows ?? 0 }
+    } finally {
+      card.destroy()
+    }
+  }
+  e.forget()
+  try {
+    for (let n = 0; n < shot.count; n++) {
+      const rgba = new Uint16Array(W * H * 4)
+      for (let i = 0; i < W * H; i++) rgba.fill(madeUpAt(n, i % W, Math.floor(i / W)) * 65535, 4 * i, 4 * i + 3)
+      e.put(n, rgba)
+    }
+    const full = await run(false), live = await run(true)
+    const equal = full.outputs.every(({ mask }, k) => mask.every((v, i) => v === live.outputs[k]!.mask[i]))
+    return {
+      equal, full: full.outputs.map((o) => o.read), live: live.outputs.map((o) => o.read),
+      dilation: [full.dilation, live.dilation], uncaptured: [...g.uncaptured],
+    }
+  } finally {
+    e.forget()
+  }
+}
+
 /** A stationary patch is held only if neither the lead nor any other moving
  * track explains it. Exercise either neighbour and both sides of the noise limit. */
 export const heldPatches = async (power: Power) => {
@@ -574,6 +616,6 @@ export const seamStrips = async (power: Power) => {
 }
 
 declare global {
-  interface Window { gate: { gateCase: typeof gateCase, attemptCase: typeof attemptCase, edgeCase: typeof edgeCase, madeUp: typeof madeUp, heldPatches: typeof heldPatches, mixedTiles: typeof mixedTiles, bareStrips: typeof bareStrips, seamStrips: typeof seamStrips, seamPatterns: typeof seamPatterns } }
+  interface Window { gate: { gateCase: typeof gateCase, attemptCase: typeof attemptCase, edgeCase: typeof edgeCase, madeUp: typeof madeUp, selectedMotion: typeof selectedMotion, heldPatches: typeof heldPatches, mixedTiles: typeof mixedTiles, bareStrips: typeof bareStrips, seamStrips: typeof seamStrips, seamPatterns: typeof seamPatterns } }
 }
-window.gate = { gateCase, attemptCase, edgeCase, madeUp, heldPatches, mixedTiles, bareStrips, seamStrips, seamPatterns }
+window.gate = { gateCase, attemptCase, edgeCase, madeUp, selectedMotion, heldPatches, mixedTiles, bareStrips, seamStrips, seamPatterns }

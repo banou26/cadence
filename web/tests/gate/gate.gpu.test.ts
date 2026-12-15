@@ -80,6 +80,19 @@ beforeAll(async () => {
 afterAll(async () => { await page?.close(); await browser?.close() })
 
 type Result = Awaited<ReturnType<typeof gateCase>>
+it.for([['default', BAND], ['low-power', undefined]] as const)('keeps every motion flag after selecting neighbours on %s', { timeout: 180_000 }, async ([power, band]) => {
+  const r = await page.evaluate(([p, b]) => window.gate.selectedMotion(p, b), [power, band] as const)
+  expect(r.uncaptured).toEqual([])
+  expect(r.dilation[0]).toBeGreaterThan(0)
+  expect(r.dilation[1]).toBe(0)
+  expect(r.full[0]!.torn).toBeGreaterThan(0)
+  expect(r.full[2]!.stuck).toBeGreaterThan(0)
+  expect(r.full[2]!.torn).toBeGreaterThan(0)
+  expect(r.full[2]!.torn).toBeLessThan(r.full[2]!.stuck)
+  expect(r.equal).toBe(true)
+  expect(r.live).toEqual(r.full)
+})
+
 it.for(['default', 'low-power'] as const)('proves stationary patches against every moving track on %s', { timeout: 120_000 }, async (power) => {
   const r = await page.evaluate((p) => window.gate.heldPatches(p), power)
   expect(r.uncaptured).toEqual([])

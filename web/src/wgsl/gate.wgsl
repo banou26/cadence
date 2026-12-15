@@ -41,7 +41,7 @@
 // gateDetail writes (step 7)
 struct Gate {
   y0: u32, rows: u32, at: u32, layerA: u32, layerB: u32, moving: u32, records: u32, before: u32,
-  after: u32, interior: u32, holds: u32, carry: u32, detail: u32, p0: u32, p1: u32, p2: u32,
+  after: u32, interior: u32, holds: u32, carry: u32, detail: u32, selective: u32, p1: u32, p2: u32,
 }
 
 @group(0) @binding(11) var<storage, read_write> mask: array<u32>;
@@ -120,8 +120,21 @@ fn gateMasks(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_
       if ((flags & GHOST) != 0u) { bits |= M_GHOST; }
       if ((flags & BARE) != 0u) { bits |= M_BARE; atomicAdd(&gcount[3], 1u); }
     }
-    let a = abs(image - texel(gate.layerA, x, i32(y)));
-    let b = abs(image - texel(gate.layerB, x, i32(y)));
+    let first = texel(gate.layerA, x, i32(y));
+    let second = texel(gate.layerB, x, i32(y));
+    let a = abs(image - first);
+    let b = abs(image - second);
+    if (gate.selective != 0u) {
+      // With one moving lead every strict match also sets may. Both stuck and torn
+      // require a judged pixel near its source and a large change before clamping.
+      let src = select(first, second, gate.layerB == plan.layer);
+      let error = most3(abs(image - src));
+      let near = error <= plan.tau || (bits & (M_BAD | M_GHOST)) != 0u;
+      let change = most3(abs(moved[i].rgb - src));
+      let stuck = near && change > 2.0 * plan.tau;
+      let torn = near && change > plan.near && shows(plan.lead, x, i32(y));
+      sums[i] = select(0u, M_STUCK, stuck) | select(0u, M_TORN, torn);
+    }
     if (max(max(a.r, a.g), a.b) > plan.tau && max(max(b.r, b.g), b.b) > plan.tau) { bits |= M_APART; }
     mask[i] = bits;
     for (var k = 0u; k < 3u; k++) { if (((bits >> k) & 1u) != 0u) { atomicAdd(&gcount[k], 1u); } }
@@ -218,6 +231,30 @@ fn acrossCols(m: Move, side: u32, l: u32) -> vec3f {
 
 @compute @workgroup_size(16, 16)
 fn gateFollows(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_index) l: u32, @builtin(workgroup_id) w: vec3u) {
+  followsCore(g, l, w, false, vec3f(0.0), vec3f(0.0));
+}
+
+var<workgroup> nearbyTear: atomic<u32>;
+
+// Compute the whole group if a possible tear needs any of its held bits.
+// The selection covers the entire frame before the first band reads it.
+@compute @workgroup_size(16, 16)
+fn gateFollowsSelected(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_index) l: u32, @builtin(workgroup_id) w: vec3u) {
+  if (l == 0u) { atomicStore(&nearbyTear, 0u); }
+  workgroupBarrier();
+  let span = 16u + 2u * u32(ALONE);
+  for (var k = l; k < span * span; k += 256u) {
+    let x = w.x * 16u + k % span - u32(ALONE);
+    let y = gate.y0 + w.y * 16u + k / span - u32(ALONE);
+    if (x < W && y < H && (sums[y * W + x] & M_TORN) != 0u) { atomicStore(&nearbyTear, 1u); }
+  }
+  workgroupBarrier();
+  let i = (gate.y0 + g.y) * W + g.x;
+  if (g.x < W && g.y < gate.rows && sums[i] == 0u && atomicLoad(&nearbyTear) == 0u) {
+    follow[i] = 0u;
+    if (l == 0u && w.x == 0u && w.y == 0u) { atomicAdd(&results[gate.at + DONE + 4u], gate.rows); }
+    return;
+  }
   followsCore(g, l, w, false, vec3f(0.0), vec3f(0.0));
 }
 
@@ -325,6 +362,15 @@ fn gateHeldColumns(@builtin(global_invocation_id) g: vec3u, @builtin(local_invoc
 
 // ---- stuck and torn of an output (evaluate.stuck, ev:350-394, without `still`)
 
+fn isolated(x: i32, y: i32) -> bool {
+  for (var r = max(0, y - ALONE); r <= min(i32(H) - 1, y + ALONE); r++) {
+    for (var c = max(0, x - ALONE); c <= min(i32(W) - 1, x + ALONE); c++) {
+      if ((follow[u32(r) * W + u32(c)] & HELD_BITS) != 0u) { return false; }
+    }
+  }
+  return true;
+}
+
 // Rows [y0, y0 + rows): on the judged image (`judged`, held), a pixel within tau of frame n's own pixel there is stuck
 // where it strictly follows a moving track and every track that may carry it would move it REACH px or more and change
 // it over 2 tau; torn where it follows one alone and every moving track would move it REACH px or more inside frame n
@@ -374,6 +420,7 @@ fn gateStuck(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_
         if (may && !(far && change > 2.0 * tau)) { stuck = false; }
         if (!(far && shows(m, x, yi) && change > plan.near)) { torn = false; }
       }
+      if (torn && gate.selective != 0u) { torn = isolated(x, yi); }
       var carried = false;
       if (held && shows(plan.lead, x, yi)) {
         var far: bool;

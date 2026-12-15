@@ -1146,6 +1146,14 @@ or a conservative bound on the shader's displacement for nearly affine transform
 With a full rectangle the only possible flag left is independent motion. Count it in the
 mask. It contributes to no window maximum or border depth.
 
+For one moving track, a strict match implies that track can carry the pixel.
+Before comparing neighbours in live playback, keep only pixels near their source
+colour whose unclamped value changed enough to be stuck or torn. A bad pixel or
+ghost is judged at its source colour. Include every neighbour within six pixels
+of a possible tear so its isolation check sees every held pixel. This selection
+applies only to the current output. With several tracks, or for a diagnostic mask,
+the full comparison remains valid for the rest of that source frame.
+
 Preparing a drawing does not mean its neighbour comparisons are ready. Make those
 comparisons on the first output that needs them. Reuse them only at the same noise
 threshold and source position within the same shot after the batch has passed its

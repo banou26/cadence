@@ -1101,9 +1101,39 @@ describe('the card on a made-up device', () => {
     words[at + BLOCK_DONE] = w
   }
 
-  it('waits until the first output reaching two pixels, even across a batch split', async () => {
-    const { c, words } = await card(32, undefined, fast(), false, false, true)
-    const move = pan([6])
+  it.for(['translation', 'similarity'] as const)('selects neighbours per live output with a single %s track and checks coverage', async (model) => {
+    const key = model === 'translation' ? '1+0' : '0+1'
+    const costs = { ...fast(), [`follows ${key} selected`]: { rows: H, ms: 0 }, [`stuck ${key} selected`]: { rows: H, ms: 0 } }
+    const { c, words, calls } = await card(32, undefined, costs, false, false, true)
+    const names = new Map([...ids(calls)].map(([name, id]) => [`  setPipeline #${id}`, name]))
+    const base = SHOT.tracks[0]!
+    const matrices = base.matrices!.map((v, i) => {
+      const j = i % 9, n = Math.floor(i / 9)
+      return j === 2 ? 6 * n : model === 'similarity' && (j === 0 || j === 4) ? 1 + n / 100000 : v
+    })
+    const track = { ...base, model, matrices }
+    const shot = { ...SHOT, tracks: [track] }
+    const moved = { ...shot, lead: 0, tau: 0.01, curves: [curveOf(track)] }
+    const move = (t: number) => ({ shot, tau: moved.tau, plan: planOf(moved, t) })
+    for (const t of [4.6, 5.4]) {
+      const at = calls.length
+      report(words, 0, true, true, false)
+      words[DONE + 4] = H
+      await expect(c.batch([move(t)])).resolves.toHaveLength(1)
+      const passes = calls.slice(at).map((line) => names.get(line)).filter((name) => name?.startsWith('gate'))
+      expect(passes).toEqual(['gateMasks', 'gateFollowsSelected', 'gateStuck', 'gateRows', 'gateWindows', 'gateBlockDepth'])
+    }
+    words[DONE + 4] = H - 1
+    await expect(c.batch([move(5.4)])).rejects.toThrow('follows')
+    words[DONE + 4] = H
+    words[DONE + 5] = H
+    await expect(c.batch([move(5.4)])).rejects.toThrow('heldRows')
+  })
+
+  it('waits until the first output reaching two pixels and reuses all tracks across a batch split', async () => {
+    const costs = { ...fast(), 'follows 2+0': { rows: H, ms: 0 }, 'stuck 2+0': { rows: H, ms: 0 } }
+    const { c, words } = await card(32, undefined, costs, false, false, true)
+    const move = pan([6, 1])
     report(words, 0, false, false, false)
     report(words, 1, true, false, false)
     await expect(c.batch([move(5), move(5.2)])).resolves.toHaveLength(2)
@@ -1123,7 +1153,7 @@ describe('the card on a made-up device', () => {
     await expect(c.batch([move(5.4)])).rejects.toThrow('follows')
     report(words, 0, true, true, true)
     await expect(c.batch([move(5.4)])).resolves.toHaveLength(1)
-    await expect(c.batch([pan([6])(5.4)])).resolves.toHaveLength(1)
+    await expect(c.batch([pan([6, 1])(5.4)])).resolves.toHaveLength(1)
   })
 
   it('checks a fast secondary track and never treats a missed pass as a zero measurement', async () => {

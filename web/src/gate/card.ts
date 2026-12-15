@@ -150,6 +150,7 @@ export type HoldKind = 'holdsFrame' | 'warpRows' | 'warpColumns' | 'holdsLight' 
 export type Kind = 'prepare' | OutputKind | 'follows' | 'heldRows' | 'heldColumns' | 'masks' | 'stuck' | 'rows' | 'windows' | HoldKind | 'detail' | 'drag' | 'seam'
 /** A source frame's passes (on the first output made from it): its follows, then ALONE's dilation in two halves. */
 const FRAME_PASSES: Kind[] = ['follows', 'heldRows', 'heldColumns']
+const SELECTIVE_PASSES: Kind[] = ['masks', 'follows', 'stuck', 'rows', 'windows']
 /** An output's passes: the mask word's border and whole-frame bits, stuck and torn (which read bad and ghost), then the
  * window maxima. */
 const BANDED: Record<'all' | 'edge' | 'mask', Kind[]> = {
@@ -167,7 +168,7 @@ export type Moving = readonly [number, number]
  * of 40). (Step 7) The detail of an output: DETAIL_ROWS rows; a `dragged` call: its TILES tiles as rows, `most` of them a
  * piece (the tiles whose spectra the card holds at once). */
 export type Unit = {
-  kind: Kind, output: number, rows: number, job: boolean, moving?: Moving
+  kind: Kind, output: number, rows: number, job: boolean, moving?: Moving, selective?: boolean
   hold?: number, side?: number, first?: number, most?: number
 }
 /** A proof as the planner lays it out: its index in the batch, its present sides (sidesOf), whether the lead's step to
@@ -194,7 +195,8 @@ export type Costs = Partial<Record<string, {
 /** The cost a unit is measured and planned by: its kind, and for a pass of BY_TRACKS the shot's moving tracks too, so
  * that a shot of more tracks, or of tracks that are not translations, is never planned by a simpler shot's readings
  * (it starts unmeasured: FIRST rows a track). */
-export const keyOf = (u: Pick<Unit, 'kind' | 'moving'>) => (u.moving ? `${u.kind} ${u.moving[0]}+${u.moving[1]}` : u.kind)
+export const keyOf = (u: Pick<Unit, 'kind' | 'moving' | 'selective'>) =>
+  u.moving ? `${u.kind} ${u.moving[0]}+${u.moving[1]}${u.selective ? ' selected' : ''}` : u.kind
 /** The readings a kind's cost is the slowest of: the device's first output (its pipelines cold) read 36 to 49 ms on
  * the 5090 where the next read under 1, and as the slowest ever it held every later batch to one output. */
 export const RECENT = 16
@@ -226,14 +228,14 @@ export const holdUnitsOf = (h: HoldUnits, output: number, moving: Moving): Unit[
  * border, which the next job writes over) and the `dragged` call that closes at it (`drag`), which reads the details of
  * this output and the two before. `moving`: the shot's moving tracks (`Moving`; none: one translation). */
 export const unitsOf = (outputs: {
-  kind: OutputKind, prepare: boolean, follows?: boolean, passes?: keyof typeof BANDED,
+  kind: OutputKind, prepare: boolean, follows?: boolean, passes?: keyof typeof BANDED, selective?: boolean,
   holds?: HoldUnits[], detail?: boolean, drag?: boolean,
 }[], moving: Moving = [1, 0]): Unit[] => outputs.flatMap((o, k) => [
   ...(o.holds ?? []).flatMap((h) => holdUnitsOf(h, k, moving)),
   ...(o.prepare ? [{ kind: 'prepare' as const, output: k, rows: 1, job: true }] : []),
   { kind: o.kind, output: k, rows: 1, job: true },
-  ...[...((o.follows ?? o.prepare) ? FRAME_PASSES : []), ...BANDED[o.passes ?? 'all']].map((kind) =>
-    ({ kind, output: k, rows: H, job: false, ...(BY_TRACKS.includes(kind) && { moving }) })),
+  ...(o.selective ? SELECTIVE_PASSES : [...((o.follows ?? o.prepare) ? FRAME_PASSES : []), ...BANDED[o.passes ?? 'all']]).map((kind) =>
+    ({ kind, output: k, rows: H, job: false, ...(BY_TRACKS.includes(kind) && { moving }), ...(o.selective && { selective: true }) })),
   ...(o.detail ? [{ kind: 'detail' as const, output: k, rows: DETAIL_ROWS, job: false }] : []),
   ...(o.drag ? [{ kind: 'drag' as const, output: k, rows: TILES, job: false, most: GROUP, first: DRAG_FIRST }] : []),
 ])
@@ -413,7 +415,7 @@ export const learn = (costs: Costs, key: string, rows: number, ms: number) => {
 
 const run = (job: Weighted, pass: GPUComputePassEncoder) => (typeof job === 'function' ? job : job[0])(pass)
 
-const ENTRIES = ['gateMasks', 'gateFollows', 'gateFollowsShift', 'gateHeldRows', 'gateHeldColumns', 'gateStuck', 'gateRows', 'gateWindows', 'gateBlockDepth'] as const
+const ENTRIES = ['gateMasks', 'gateFollows', 'gateFollowsShift', 'gateFollowsSelected', 'gateHeldRows', 'gateHeldColumns', 'gateStuck', 'gateRows', 'gateWindows', 'gateBlockDepth'] as const
 type Pipes = { layout: GPUBindGroupLayout, pipes: Record<typeof ENTRIES[number], GPUComputePipeline>, detailLayout: GPUBindGroupLayout, detail: GPUComputePipeline }
 const made = new WeakMap<GPUDevice, Map<string, Promise<Pipes>>>()
 
@@ -733,9 +735,9 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
       list.push(u)
       return u
     }))
-    // The first adjustment of a drawing can be small and the second large. Prepare
-    // the drawing once, then make its follow words only on the first adjustment
-    // that reads them. Only the accepted prefix survives across batches.
+    // All adjustments of one drawing can share a full set of follow words.
+    // A selection depends on the adjusted picture, so it lasts just one output.
+    const selectPixels = opt.readingsOnly && T === 1 && moving[0] === lead
     let followed = !!was?.followed && was.shot === shot && was.base === base && was.tau === tau
     const work = candidates.map((o, k) => {
       const n = (o.base ?? 0) + o.plan.n
@@ -743,15 +745,16 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
       if (prepare) followed = false
       const info = reads[k]!
       const stuck = info.stuck ??= !opt.readingsOnly || info.carried || needsMotionCheck(shot, moving, o.plan)
-      const follows = stuck && !followed
-      followed ||= follows
+      const selective = stuck && selectPixels
+      const follows = stuck && (selective || !followed)
+      followed = !selective && (followed || follows)
       // Without stuck, torn, carried or a border the only possible flag is
       // apart. It has a count in masks, but is excluded from all window maxima.
       const r = o.plan.rect
       const full = r && r[0] === 0 && r[1] === W && r[2] === 0 && r[3] === H
       const passes: keyof typeof BANDED = stuck ? 'all' : full ? 'mask' : 'edge'
       last = n
-      return { kind: kindOf(o.plan), prepare, follows, followed, passes, holds: before[k], detail: drags, drag: callAt[k] }
+      return { kind: kindOf(o.plan), prepare, follows, followed, selective, passes, holds: before[k], detail: drags, drag: callAt[k] }
     })
     const all = unitsOf(work, [plain, T - plain])
     const count = batchOf(all, costs, room)
@@ -1047,9 +1050,10 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
           m.current()
           const records = FRAME_PASSES.includes(u.kind) ? frameAt(u.output, T) : outputAt(u.output, T)
           const k = entry()
-          words.set([p.y0, p.rows, u.output * RESULT_WORDS, m.a, m.b, T, records, m.before, m.after, m.interior ? 1 : 0, reading[u.output]!, m.carry], k * ENTRY / 4)
+          words.set([p.y0, p.rows, u.output * RESULT_WORDS, m.a, m.b, T, records, m.before, m.after, m.interior ? 1 : 0, reading[u.output]!, m.carry, 0, u.selective ? 1 : 0], k * ENTRY / 4)
           const name = 'gate' + u.kind[0]!.toUpperCase() + u.kind.slice(1) as keyof Pipes['pipes']
-          pass.setPipeline(m.shareColumns && u.kind === 'follows' ? pipes.gateFollowsShift : pipes[name])
+          const followPipe = u.selective ? pipes.gateFollowsSelected : m.shareColumns ? pipes.gateFollowsShift : pipes.gateFollows
+          pass.setPipeline(u.kind === 'follows' ? followPipe : pipes[name])
           pass.setBindGroup(0, m.bind, [k * ENTRY])
           pass.dispatchWorkgroups(Math.ceil(W / 16), Math.ceil(p.rows / 16))
           if (u.kind === 'windows' && p.y0 + p.rows === H) {
@@ -1118,9 +1122,10 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
     const read: Read[] = []
     for (let k = 0; k < count; k++) {
       const o = r.subarray(k * RESULT_WORDS, (k + 1) * RESULT_WORDS)
-      const { follows, passes } = work[k]!
+      const { follows, passes, selective } = work[k]!
       PASSES.forEach((pass, d) => {
-        const needed = d === 0 || (d < 3 ? passes !== 'mask' : d === 3 ? passes === 'all' : follows)
+        const needed = pass === 'masks' || (pass === 'rows' || pass === 'windows' ? passes !== 'mask'
+          : pass === 'stuck' ? passes === 'all' : pass === 'follows' ? follows : follows && !selective)
         const want = needed ? H : 0
         if (o[DONE + d] !== want) throw new Error(`gate: the ${pass === 'rows' ? 'row sums' : pass} of output ${k} of the batch covered ${o[DONE + d]} rows of ${want}`)
       })

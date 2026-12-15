@@ -514,6 +514,36 @@ describe('a fresh analysis of the player’s stream', () => {
     retained.release()
   })
 
+  it.for(['resume', 'continue', 'hide'])('offers a paused shot without pinning its source while the scan advances (%s)', async (action) => {
+    let claim: (() => Retained | undefined) | undefined
+    const { s, reader } = await setup(0, (d) => {
+      if (d.first) return
+      expect(d.take).toBeUndefined()
+      claim = d.offer?.()
+    })
+    state.playing = false
+    state.now = 0.5
+    state.cuts = new Set([48, 84])
+    append(s, [...group(0, 72), ...group(72, 72)], true)
+    await reader.scan(s.groups[0]!)
+    expect(claim).toBeTypeOf('function')
+    if (action === 'continue') await reader.scan(s.groups[1]!)
+    if (action === 'hide') reader.pause()
+    const held = claim!()
+    expect(!!held).toBe(action === 'resume')
+    expect(claim!()).toBeUndefined()
+    if (held) {
+      const { base, feed } = feedOf(s, 0, 47)!
+      const pictures = held.pictures(base)(feed, {})
+      const seen: number[] = []
+      await pictures.range(0, 47, async (_, bytes) => { seen.push(bytes[0]!) })
+      expect(seen).toEqual(Array.from({ length: 48 }, (_, i) => i))
+      pictures.close()
+      held.release()
+    }
+    await reader.destroy()
+  })
+
   it('leaves room for the scanner when an imminent WebCodecs pan fills its window', async () => {
     const take = vi.fn()
     const { s, reader } = await setup(0, (d) => { if (!d.first) take(d.take?.()) })

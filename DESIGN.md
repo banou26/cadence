@@ -1448,7 +1448,15 @@ its own writable window. A WebCodecs scan can also do this for the final shot or
 when the renderer can already prepare the approved shot. An early approval leaves the scan
 window free for subsequent analysis. The scan always keeps room for its next two batches.
 Both readers share one fixed budget. The renderer returns each buffer as soon as its picture
-is uploaded. It reads only forwards. Supply the current source frame and its twelve
+is uploaded. During a visible pause, a selected WebCodecs pan can stay in the ordinary
+scan slots until the next cut. On an overwrite or a competing read taking ownership,
+revoke the entire offer. When space runs out, recycle its remaining slots before
+any later picture, even if the decoder filled the pan's opening frames last.
+On resuming, claim the pan once only if all its pictures remain and the scan still
+has room for its next two batches. Otherwise read the original packets. Discard
+an unclaimed offer on hiding the page or resetting the scan.
+
+The renderer reads only forwards. Supply the current source frame and its twelve
 neighbours on either side, clipped to the shot. Read only the missing suffix of this
 range, so ordinary playback advances the upload one frame at a time. After a jump
 keep the entire required lookback. When a draw needs just one verified native

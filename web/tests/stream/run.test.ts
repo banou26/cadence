@@ -1106,6 +1106,67 @@ it('queues the start of the next pan before the cut without replaying the previo
   expect(mock.begin).toHaveBeenCalledTimes(3)
 })
 
+it.for([true, false])('tries a paused pan only when its display starts, pictures available: %s', async (available) => {
+  const retained = { pictures: vi.fn() as unknown as Pictures, release: vi.fn() }
+  const claim = vi.fn(() => available ? retained : undefined)
+  const offer = vi.fn(() => claim)
+  mock.open.mockImplementationOnce(async (_g: unknown, _s: Window, hooks: { decision: (d: Decision) => void }) => ({
+    destroy: mock.release, pause: mock.pause,
+    scan: async () => hooks.decision({
+      first: 0, last: 23, reason: 'moved', offer,
+      shot: { frames: [0, 23], first: 0, outputs: 59, verdict: 'moved' },
+    }),
+  }))
+  const { handle } = setup()
+  handle(clock(1, 0, false))
+  handle(fragment(0, 73))
+  await vi.waitFor(() => expect(offer).toHaveBeenCalledOnce())
+  expect(claim).not.toHaveBeenCalled()
+  handle(clock(2, 0.2))
+  await vi.waitFor(() => expect(mock.begin).toHaveBeenCalledOnce())
+  expect(claim).toHaveBeenCalledOnce()
+  expect(mock.begin.mock.calls[0]![2]).toBe(available ? retained.pictures : undefined)
+  handle(clock(3, 0.2, false))
+  await nextTurn()
+  expect(retained.release).toHaveBeenCalledTimes(available ? 1 : 0)
+  handle(clock(4, 0.2))
+  await vi.waitFor(() => expect(mock.begin).toHaveBeenCalledTimes(2))
+  expect(claim).toHaveBeenCalledOnce()
+  expect(mock.begin.mock.calls[1]![2]).toBeUndefined()
+})
+
+it('keeps the offer if playback pauses during renderer startup', async () => {
+  const setupDisplay = Promise.withResolvers<void>()
+  mock.paint.mockImplementationOnce(async () => {
+    await setupDisplay.promise
+    return { begin: mock.begin, destroy: mock.display }
+  })
+  const held = { pictures: vi.fn() as unknown as Pictures, release: vi.fn() }
+  const claim = vi.fn(() => held)
+  mock.open.mockImplementationOnce(async (_g: unknown, _s: Window, hooks: { decision: (d: Decision) => void }) => ({
+    destroy: mock.release, pause: mock.pause,
+    scan: async () => hooks.decision({
+      first: 0, last: 23, reason: 'moved', offer: () => claim,
+      shot: { frames: [0, 23], first: 0, outputs: 59, verdict: 'moved' },
+    }),
+  }))
+  const { handle } = setup()
+  handle(clock(1, 0, false))
+  handle(fragment(0, 73))
+  await nextTurn()
+  handle(clock(2, 0.1))
+  await vi.waitFor(() => expect(mock.paint).toHaveBeenCalledOnce())
+  handle(clock(3, 0.1, false))
+  setupDisplay.resolve()
+  await nextTurn()
+  expect(claim).not.toHaveBeenCalled()
+  expect(mock.begin).not.toHaveBeenCalled()
+  handle(clock(4, 0.1))
+  await vi.waitFor(() => expect(mock.begin).toHaveBeenCalledOnce())
+  expect(mock.begin.mock.calls[0]![2]).toBe(held.pictures)
+  expect(claim).toHaveBeenCalledOnce()
+})
+
 it('opens a fresh decoder when a paused shot has already given up its first pictures', async () => {
   const pixels = { pictures: vi.fn() as unknown as Pictures, release: vi.fn() }
   mock.open.mockImplementationOnce(async (_g: unknown, _s: Window, hooks: { decision: (d: Decision) => void }) => ({

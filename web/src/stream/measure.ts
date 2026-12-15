@@ -6,7 +6,7 @@ import type { Verdict } from '../analyse/cuts-gpu.ts'
 import type { GateAsk, Linked } from '../analyse/shadow.ts'
 import type { Clock } from './messages.ts'
 import type { Group, Window } from './window.ts'
-import type { Retained } from './planes.ts'
+import type { Claim } from './planes.ts'
 import type { Checked } from './selection.ts'
 
 import { AHEAD, cutScan } from '../analyse/cuts-gpu.ts'
@@ -29,7 +29,8 @@ export type Deferred = { span: GateAsk['span'], linked: Linked, share: number, r
 export type Decision = {
   first: number, last: number, reason: string, shot?: Shot, checked?: Checked, independentShare?: number
   deferred?: Deferred
-  take?: () => Retained | undefined
+  take?: Claim
+  offer?: () => Claim | undefined
 }
 
 /** Finish a buffered candidate from its original packets, with a fresh reader and the same output instants.
@@ -172,10 +173,11 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       late = shot ? overrun(done) : undefined
       // WebCodecs has one shared window. Only lend it to the renderer when uploads can
       // start now, so an early approval cannot evict the next shot's analysis frames.
-      const preparing = done.playing && start < done.time + displayLead(done.rate)
+      const immediate = stream.planes || final || (done.playing && start < done.time + displayLead(done.rate))
       return {
         first: a, last: b, reason: shot ? 'moved' : j.autoRefusal ?? j.gate?.why ?? j.reason, shot, checked, independentShare,
-        take: stream.planes || final || preparing ? () => saved.take(a, b) : undefined,
+        take: immediate ? () => saved.take(a, b) : undefined,
+        offer: !immediate && !done.playing ? () => saved.offer(a, b) : undefined,
       }
     } finally {
       sh.destroy()

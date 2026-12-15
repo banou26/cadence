@@ -3,7 +3,7 @@ import type { Shot } from '../record/index.ts'
 import type { Clock, DisplayColour, Input, Output } from './messages.ts'
 import type { Window } from './window.ts'
 import type { Portable } from './decoder.ts'
-import type { Retained } from './planes.ts'
+import type { Claim, Retained } from './planes.ts'
 import type { Checked, PlaybackShot } from './selection.ts'
 import type { Deferred } from './measure.ts'
 
@@ -24,7 +24,7 @@ type Painter = Awaited<ReturnType<typeof paintOn>>
 type Plan = {
   first: number, start: number, end: number, standard?: Shot, checked?: Checked,
   autoReason: string, reason: string, independentShare?: number,
-  selected?: PlaybackShot, revision?: number, pixels?: Retained, sent?: number,
+  selected?: PlaybackShot, revision?: number, pixels?: Retained, claim?: Claim, sent?: number,
   deferred?: Deferred, selectedEpoch?: number, tried?: number,
   partial?: Pick<Current, 'epoch' | 'k' | 'colour' | 'offeredUntil'>,
 }
@@ -37,6 +37,7 @@ type Current = {
 const release = (plan: Plan) => {
   plan.pixels?.release()
   plan.pixels = undefined
+  plan.claim = undefined
 }
 
 /** Find the first output whose time has not passed, without replaying a shot from its beginning after a seek. */
@@ -241,9 +242,14 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     await priority(async () => {
       if (!painter) {
         display = await device()
+        if (closed) return
         painter = await paintOn(display)
+        if (closed) { painter.destroy(); return }
       }
+      if (clock.epoch !== epoch) return
       if (!current) {
+        plan.pixels ??= plan.claim?.()
+        plan.claim = undefined
         const source = await painter.begin(s, shot, plan.pixels?.pictures)
         if (!source) return
         // A seek, resume or settings change exposes the original drawing even if this shot
@@ -412,7 +418,10 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
             autoReason: d.reason, reason: d.reason, independentShare: d.independentShare, deferred: d.deferred,
           }
           select(plan, s)
-          if (plan.selected && end > clock.time) plan.pixels = d.take?.()
+          if (plan.selected && end > clock.time && !clock.background && !clock.ended) {
+            plan.pixels = d.take?.()
+            plan.claim = d.offer?.()
+          }
           plans.push(plan)
           render()
         },

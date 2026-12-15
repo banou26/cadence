@@ -163,6 +163,68 @@ it('shares a fixed space between adjacent display shots and the advancing scan',
   expect(cache.source(feed, 41, 41, 49)).toBe(feed)
 })
 
+it('can claim one complete unconsumed pan after resuming, never twice', () => {
+  const window = planeWindow(4, 4 * 8)
+  for (let i = 0; i < 6; i++) window.put(i, new Uint8Array(4).fill(i))
+  const claim = window.offer(0, 3)!
+  window.advance(4)
+  window.put(6, new Uint8Array(4).fill(6))
+  const got = claim()
+  expect(got).toBeDefined()
+  expect(claim()).toBeUndefined()
+  expect(window.take(0, 3)).toBeUndefined()
+  got!.release()
+  expect(window.take(4, 6)).toBeDefined()
+})
+
+it('an unclaimed pan never evicts a later picture, even if only its tail remains', () => {
+  const cache = planeWindow(4, 8 * 4)
+  for (let n = 0; n < 4; n++) cache.put(n, new Uint8Array(4).fill(n))
+  const claim = cache.offer(0, 3)!
+  cache.advance(4)
+  for (let n = 4; n <= 8; n++) cache.put(n, new Uint8Array(4).fill(n))
+  expect(claim()).toBeUndefined()
+  expect(cache.take(4, 8)).toBeDefined()
+})
+
+it('offers only the last complete pan and leaves room for the next scan', () => {
+  const cache = planeWindow(4, 8 * 4)
+  for (let n = 0; n < 8; n++) cache.put(n, new Uint8Array(4).fill(n))
+  expect(cache.offer(0, 6)).toBeUndefined()
+  const earlier = cache.offer(0, 3)!
+  cache.advance(4)
+  const later = cache.offer(4, 7)!
+  cache.advance(8)
+  expect(earlier()).toBeUndefined()
+  expect(later()).toBeDefined()
+  expect(cache.take(0, 1)).toBeUndefined()
+})
+
+it.for(['clear', 'trim', 'advance'] as const)('cannot claim a stale offer after %s', (end) => {
+  const cache = planeWindow(4, 8 * 4)
+  for (let n = 0; n < 4; n++) cache.put(n, new Uint8Array(4).fill(n))
+  const claim = cache.offer(0, 3)!
+  cache.advance(4)
+  if (end === 'advance') cache.advance(5)
+  else cache[end]()
+  for (let n = 0; n < 4; n++) cache.put(n, new Uint8Array(4).fill(n))
+  expect(claim()).toBeUndefined()
+  expect(cache.take(0, 3)).toBeDefined()
+})
+
+it.for(['replace', 'take', 'evict'])('revokes a paused pan when its slots change (%s)', (change) => {
+  const cache = planeWindow(4, 8 * 4)
+  const put = (n: number) => cache.put(n, new Uint8Array(4).fill(n))
+  for (let n = 0; n < 4; n++) put(n)
+  const claim = cache.offer(0, 3)!
+  cache.advance(4)
+  if (change === 'take') cache.take(0, 3)!.release()
+  if (change === 'evict') for (let n = 4; n < 9; n++) put(n)
+  if (change === 'replace') cache.put(1, new Uint8Array(4).fill(99))
+  else for (let n = 0; n < 4; n++) put(n)
+  expect(claim()).toBeUndefined()
+})
+
 it('protects a pending upload and frees a skipped prefix only when the upload completes', async () => {
   const cache = planeWindow(4, 4 * 8)
   const put = (n: number) => cache.put(n, new Uint8Array(4).fill(n))
@@ -253,6 +315,29 @@ const withDecoder = (range: FrameReader['range']): Feed => ({
 
 const native = { native: true, format: 'I420', matrix: 'bt709' } as const
 const successfulRead = () => ({ verdict: 'frames' as const, rejected: [], failed: [], passes: 1, flushed: [] })
+
+it('recycles a restored prefix before evicting the next shot', async () => {
+  const cache = planeWindow(4, 8 * 4)
+  const put = (n: number) => cache.put(n, new Uint8Array(4).fill(n))
+  for (let i = 0; i < 5; i++) put(i)
+  const previous = cache.take(0, 4)!
+  for (let i = 5; i <= 9; i++) put(i)
+  previous.release()
+  // The first two pictures are restored after picture 9, already in the next shot.
+  const packet = withDecoder(async (a, b, take) => {
+    for (let n = a; n <= b; n++) await take(n, new Uint8Array(4).fill(n + 5), [0, 0, 0], native)
+    return successfulRead()
+  })
+  const source = cache.source(packet, 5, 5, 8)
+  const reader = source.planes!(source, {})
+  await reader.range(0, 3, async () => {})
+  reader.close()
+  const claim = cache.offer(5, 8)!
+  cache.advance(9)
+  for (let i = 10; i <= 15; i++) put(i)
+  expect(claim()).toBeUndefined()
+  expect(cache.source(feed, 9, 9, 15)).not.toBe(feed)
+})
 
 for (const exclusive of [true, false]) {
   it('restores a missing prefix once the preceding upload frees space, exclusive=' + exclusive, async () => {

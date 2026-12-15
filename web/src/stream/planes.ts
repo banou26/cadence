@@ -5,6 +5,7 @@ import { BT709 } from '../source/host.ts'
 
 export type Pictures = (base: number) => NonNullable<Feed['planes']>
 export type Retained = { pictures: Pictures, release: () => void }
+export type Claim = () => Retained | undefined
 
 const picturesOf = (a: number, b: number, get: (n: number) => Uint8Array | undefined, used?: (n: number) => void): Pictures =>
   (base) => (f, { gate }) => {
@@ -36,6 +37,19 @@ export const planeWindow = (frameBytes: number, budget = 640 * 1024 * 1024, limi
   const slots = new Map<number, Uint8Array<ArrayBuffer>>()
   const spare: Uint8Array<ArrayBuffer>[] = []
   let retained = 0
+  let offered: { first: number, end: number } | undefined
+  const overlaps = (first: number, last = first) => offered && first < offered.end && last >= offered.first
+  const discardOffer = () => {
+    if (!offered) return
+    for (let n = offered.first; n < offered.end; n++) {
+      const bytes = slots.get(n)
+      if (bytes) {
+        slots.delete(n)
+        spare.push(bytes)
+      }
+    }
+    offered = undefined
+  }
   const capture = (bytes: Uint8Array, owner?: WritableFrame, recycled?: Uint8Array<ArrayBuffer>) => {
     if (bytes.length !== frameBytes) throw new Error('Unexpected size of a decoded picture.')
     if (owner && (owner.data !== bytes || bytes.buffer.byteLength !== frameBytes)) {
@@ -52,6 +66,9 @@ export const planeWindow = (frameBytes: number, budget = 640 * 1024 * 1024, limi
     return slot
   }
   const put = (n: number, bytes: Uint8Array, owner?: WritableFrame) => {
+    // A restored prefix can be newer in map order than the next shot.
+    // Recycle the entire offer before evicting any other picture.
+    if (offered && (overlaps(n) || (!slots.has(n) && slots.size + retained >= count))) discardOffer()
     let slot = slots.get(n)
     const oldest = slots.keys().next().value
     const evict = !slot && oldest !== undefined && slots.size + retained >= count
@@ -97,7 +114,10 @@ export const planeWindow = (frameBytes: number, budget = 640 * 1024 * 1024, limi
         if (last >= boundary) await suffix.range(boundary, last, read, stages)
         // A retry can deliver frames out of order. Publish only a successful range,
         // then extend the suffix for subsequent reads, never for the one in progress.
-        for (const [i, bytes] of pending) slots.set(i, bytes)
+        for (const [i, bytes] of pending) {
+          if (overlaps(i)) discardOffer()
+          slots.set(i, bytes)
+        }
         while (split > a && get(split - 1)) split--
         return got
       }
@@ -105,13 +125,15 @@ export const planeWindow = (frameBytes: number, budget = 640 * 1024 * 1024, limi
     }
     return { ...feed, holds, planes }
   }
+  const canTake = (a: number, b: number) => retained + b - a + 1 <= count - scan && complete(a, b)
   const take = (a: number, b: number): Retained | undefined => {
-    if (retained + b - a + 1 > count - scan || !complete(a, b)) return
+    if (!canTake(a, b)) return
     const frames = new Map<number, Uint8Array<ArrayBuffer>>()
     for (let n = a; n <= b; n++) {
       frames.set(n, get(n)!)
       slots.delete(n)
     }
+    if (overlaps(a, b)) discardOffer()
     retained += frames.size
     // Display reads are monotone. A seek can skip a prefix before the first read.
     let next = a
@@ -131,14 +153,32 @@ export const planeWindow = (frameBytes: number, budget = 640 * 1024 * 1024, limi
       },
     }
   }
+  // On a visible pause, leave one pan in the scan slots. New pictures
+  // can still evict it. Take ownership only when the display needs it.
+  const offer = (first: number, last: number): Claim | undefined => {
+    if (!canTake(first, last)) return
+    const shot = { first, end: last + 1 }
+    offered = shot
+    return () => {
+      if (offered !== shot) return
+      const pixels = take(first, last)
+      if (!pixels) discardOffer()
+      return pixels
+    }
+  }
   // Reuse finished pictures before allocating. A retained picture stays outside this pool until display reads it.
   const advance = (first: number) => {
-    for (const [n, bytes] of slots) if (n < first) {
+    if (offered?.end !== first) offered = undefined
+    const keepFrom = offered?.first ?? first
+    for (const [n, bytes] of slots) if (n < keepFrom) {
       slots.delete(n)
       spare.push(bytes)
     }
   }
-  const trim = () => { if (spare.length > scan) spare.length = scan }
-  const clear = () => { slots.clear(); spare.length = 0 }
-  return { put, source, take, advance, trim, clear }
+  const trim = () => {
+    discardOffer()
+    if (spare.length > scan) spare.length = scan
+  }
+  const clear = () => { offered = undefined; slots.clear(); spare.length = 0 }
+  return { put, source, take, offer, advance, trim, clear }
 }

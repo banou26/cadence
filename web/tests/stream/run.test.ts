@@ -124,28 +124,31 @@ const playback = async (from: number, rate: number, bufferMs: number, gap = fals
   return { client, canvas, video, shown, tick }
 }
 
-it.for([
-  { hz: 144, rate: 3, from: 0, gap: false },
-  { hz: 60, rate: 4, from: 2.004, gap: false },
-  { hz: 24, rate: 1, from: 2, gap: false },
-  { hz: 24, rate: 1, from: 0, gap: true },
-])('keeps the smallest queue usable at $rate x and $hz Hz from $from s', async ({ hz, rate, from, gap }) => {
-  // Run both ends on their real clocks. The synthetic reader supplies every
-  // pose immediately except for the optional half second missing mid-pan.
+const eightSecondPan = (wait?: (k: number) => Promise<void> | undefined) => {
   const first = 59, outputs = 480
   mock.open.mockImplementationOnce(async (_g: unknown, s: Window, hooks: { decision: (d: Decision) => void }) => ({
     destroy: mock.release, pause: mock.pause,
     scan: async ({ first: at }: Group) => {
       if (at) return
       const held = new Set<number>()
-      mock.draw.mockImplementation(async (k: number) => ({
-        ...displayInterval(s, k, first, outputs, held), image: { k, close() {} },
-      }))
+      mock.draw.mockImplementation(async (k: number) => {
+        if (wait) await wait(k)
+        return { ...displayInterval(s, k, first, outputs, held), image: { k, close() {} } }
+      })
       hooks.decision({ first: 24, last: 215, reason: 'moved', shot: {
         frames: [24, 215], first, outputs, verdict: 'moved', moved: { tracks: [], tau: 0.01, lead: 0 },
       } })
     },
   }))
+}
+
+it.for([
+  { hz: 144, rate: 3, from: 0, gap: false },
+  { hz: 60, rate: 4, from: 2.004, gap: false },
+  { hz: 24, rate: 1, from: 2, gap: false },
+  { hz: 24, rate: 1, from: 0, gap: true },
+])('keeps the smallest queue usable at $rate x and $hz Hz from $from s', async ({ hz, rate, from, gap }) => {
+  eightSecondPan()
   const { client, canvas, video, tick } = await playback(from, rate, 100, gap)
   let entries = 0, last = 0, visible = false
   for (let i = 0; from + i * rate / hz < 9; i++) {
@@ -160,6 +163,39 @@ it.for([
   expect(client.stats().shown).toBeGreaterThan(30)
   expect(last).toBeGreaterThan(8.8)
   expect(entries).toBe(gap ? 2 : 1)
+  client.destroy()
+})
+
+it.for([300, 500])('plays queued pictures during a 400 ms draw stall after resizing to %i ms', async (ms) => {
+  const blocked = Promise.withResolvers<void>()
+  const hz = 120
+  let frame = 0, stopped = -1
+  eightSecondPan((k) => {
+    if (k !== 300) return
+    stopped = frame
+    return blocked.promise
+  })
+  const { client, canvas, tick } = await playback(0, 1, 100)
+  let visible = false, entries = 0
+  let before: ReturnType<typeof client.stats> | undefined
+  for (; frame < 9 * hz; frame++) {
+    if (frame === 2 * hz) client.setBufferMs(ms)
+    if (stopped >= 0 && frame === stopped + 48) {
+      const during = client.stats()
+      expect(during.received).toBe(before!.received)
+      expect(during.shown).toBeGreaterThan(before!.shown)
+      expect(during.visible).toBe(ms === 500)
+      expect(during.queued > 0).toBe(ms === 500)
+      blocked.resolve()
+    }
+    await tick(frame, hz)
+    if (frame === stopped) before = client.stats()
+    if (!visible && !canvas.hidden) entries++
+    visible = !canvas.hidden
+  }
+  expect(stopped).toBeGreaterThan(2 * hz)
+  expect(entries).toBe(ms === 500 ? 1 : 2)
+  expect(client.stats()).toMatchObject({ bufferMs: ms, runs: 1, visible: true })
   client.destroy()
 })
 

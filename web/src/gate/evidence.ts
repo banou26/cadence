@@ -215,13 +215,15 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
       stats.submits++
       await gpuWait(device, device.queue.onSubmittedWorkDone())
       let ms = performance.now() - w0
+      let timed = false
       if (query) {
         await gpuWait(device, stampRead!.mapAsync(GPUMapMode.READ))
         const [a, b] = new BigUint64Array(stampRead!.getMappedRange().slice(0))
         stampRead!.unmap()
         stats.readBytes += 16
         stats.waitMs += performance.now() - w0
-        if (b! >= a!) ms = Number(b! - a!) / 1e6
+        timed = b! >= a!
+        if (timed) ms = Number(b! - a!) / 1e6
       } else stats.waitMs += ms
       stats.timed++
       stats.bands++
@@ -231,7 +233,7 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
       stats.longestOf[kind] = Math.max(stats.longestOf[kind] ?? 0, ms)
       learn(stats.perRow, units, [band], [ms])
       if (query) {
-        whole(units, [band], [ms])
+        whole(units, [band], [ms], timed)
         tell(packer, units, [band], [ms], ms, band.est)
       }
     }
@@ -276,7 +278,7 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
       bands.forEach((b, i) => { const k = units[b.unit]!.kind; stats.longestOf[k] = Math.max(stats.longestOf[k] ?? 0, ms[i]!) })
       if (n > 1 && took > sum) stats.over++
       learn(stats.perRow, units, bands, ms)
-      whole(units, bands, ms)
+      whole(units, bands, ms, t[1]! >= t[0]!)
       tell(packer, units, bands, ms, took, sum)
       return ride ? data.slice(16 * n) : undefined
     }

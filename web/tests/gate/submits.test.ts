@@ -137,6 +137,44 @@ describe('the evidence\'s submits', () => {
     expect(q.packs()).toBe(false)
   })
 
+  it('retries an isolated lighting pass after 32 fast full readings across calls', () => {
+    const p = packerFor()
+    const units = [{ kind: 'lightDiff', rows: H }, { kind: 'warpRows', rows: H }]
+    const one = { unit: 0, y0: 0, rows: H, est: Infinity }
+    const observe = (ms: number) => wholeOf(p.units)(units, [one], [ms])
+    const next = () => nextSubmit(units, FAST, { unit: 0, y0: 0 }, 3, p.units).bands.length
+    p.units.warpRows = { per: FAST.warpRows!, bands: 1 }
+    const slow = 15 * 0.065536
+    observe(slow)
+    for (let i = 0; i < 31; i++) observe(0.131072)
+    expect(next()).toBe(1)
+    observe(0.131072)
+    expect(next()).toBe(2)
+    expect(p.units.lightDiff!.per * H).toBeCloseTo((slow + STEP) / 2)
+    observe(slow)
+    expect(next()).toBe(1)
+  })
+
+  it.for(['slow', 'split', 'packed', 'wall'])('does not recover across a %s reading', (kind) => {
+    const p = packerFor()
+    const units = [{ kind: 'lightDiff', rows: H }, { kind: 'warpRows', rows: H }]
+    const one = { unit: 0, y0: 0, rows: H, est: Infinity }
+    const read = wholeOf(p.units)
+    read(units, [one], [2])
+    for (let i = 0; i < 31; i++) read(units, [one], [0])
+    if (kind === 'slow') read(units, [one], [0.25 - STEP + 0.001])
+    if (kind === 'split') {
+      read(units, [{ ...one, rows: 64 }], [0])
+      read(units, [{ ...one, rows: H - 64, y0: 64 }], [0])
+    }
+    if (kind === 'packed') read(units, [one, { ...one, unit: 1 }], [0, 0])
+    if (kind === 'wall') read(units, [one], [0], false)
+    for (let i = 0; i < 31; i++) read(units, [one], [0])
+    expect(p.units.lightDiff!.per * H).toBeCloseTo(2 + STEP)
+    read(units, [one], [0])
+    expect(p.units.lightDiff!.per * H).toBeCloseTo(1 + STEP / 2)
+  })
+
   it('a band estimated over 1 ms goes alone, and none joins a pack past it', () => {
     const per = { ...FAST, lightDiff: 1.2 / H }
     const s = nextSubmit(fronts, per, { unit: 0, y0: 0 }, 30, wholes(per))

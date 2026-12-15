@@ -1204,6 +1204,13 @@ noise threshold can favour either motion. At those points apply the
 lighting field and extend each centre to a range with the other eight
 quarter-pixel offsets. The stationary pixel test uses the same rule.
 
+In colour checks, a whole pass estimated above 1 ms runs alone. Halve
+that estimate after 32 consecutive isolated readings of the complete
+pass at or below 0.25 ms, including the timer's rounding allowance. A
+partial pass, a shared submission, a missing GPU time or a slower
+reading breaks the sequence. Keep the row limits and the device's
+separate limits on grouping work.
+
 Each of the 16 front counts adds one bit per pixel. A group of 256 pixels
 can sum the two halves independently in packed bytes. Unpack the counts
 before adding the halves so that 256 cannot carry into another count.

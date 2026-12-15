@@ -10,6 +10,7 @@
  *    at 1.1 ms. Only the units read in the fewest bands count (each band adds a step of doubt: the cold unit's 64 rows
  *    and the rest would hold a 0.2 ms unit at 0.4 to 0.7 for good). A band of a kind with no unit read whole goes
  *    alone, and so does a band estimated over 1 ms (PACK_UNIT, as the alignments' units: the integrated GPU's).
+ *    A run of 32 isolated, full passes at or below a quarter of that limit can halve a high estimate.
  * 3. Bands ride together, in their order, while their estimates sum within the packer's room, never over AIM: 0 until
  *    three lone units read, then twice their median, growing only from packs that kept to their estimates (packerOf).
  *    A lone band is told to the packer as its unit's ms only when its reading, give or take a step, says on which side
@@ -31,7 +32,7 @@ export const CAP = 256
 
 /** A kind's whole unit on the card's clock (rule 2): the most ms a row it can have taken, and in how many bands it was
  * read. */
-export type Whole = { per: number, bands: number }
+export type Whole = { per: number, bands: number, quick?: number }
 /** The evidence's packer, under AIM, and `units`: each kind's slowest whole unit read on the card's clock (rule 2). The
  * shadow keeps one for its life, as it keeps `perRow`. */
 export const packerFor = () => ({ ...packerOf(AIM), units: {} as Record<string, Whole> })
@@ -74,13 +75,23 @@ export const learn = (perRow: Record<string, number>, units: Unit[], bands: Band
  * slowest of those read in the fewest bands. Made for each call, fed in the order its bands run. */
 export const wholeOf = (whole: Record<string, Whole>) => {
   let sum = 0, n = 0
-  return (units: Unit[], bands: Band[], ms: number[]) => bands.forEach((b, i) => {
+  return (units: Unit[], bands: Band[], ms: number[], timed = true) => bands.forEach((b, i) => {
     if (b.y0 === 0) { sum = 0; n = 0 }
     sum += ms[i]! + STEP
     n++
     const u = units[b.unit]!
-    if (b.y0 + b.rows < u.rows) return
     const known = whole[u.kind]
+    // One expensive reading can force every later pass of this kind to run alone.
+    // Only an isolated full unit on the GPU clock can show that it is cheap again.
+    if (known && known.per * u.rows > PACK_UNIT && timed && bands.length === 1 &&
+      b.rows === u.rows && sum <= PACK_UNIT / 4) {
+      known.quick = (known.quick ?? 0) + 1
+      if (known.quick === 32) {
+        known.per /= 2
+        known.quick = 0
+      }
+    } else if (known?.quick) known.quick = 0
+    if (b.y0 + b.rows < u.rows) return
     if (!known || n < known.bands) whole[u.kind] = { per: sum / u.rows, bands: n }
     else if (n === known.bands) known.per = Math.max(known.per, sum / u.rows)
   })

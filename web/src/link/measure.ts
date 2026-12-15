@@ -8,7 +8,7 @@
 import type { Gpu, Pace } from '../device.ts'
 import type { Matrix } from '../seeds/host.ts'
 
-import { gpuWait } from '../completion.ts'
+import { gpuWait, mapForRead } from '../completion.ts'
 import { bind, pipeline, storage, uniform } from '../device.ts'
 import { f32 } from '../host.ts'
 import { STEP } from '../pace.ts'
@@ -173,12 +173,12 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
     const s0 = performance.now()
     device.queue.submit([...before, e.finish()])
     stats.submits++
-    if (bytes) await gpuWait(device, staging.mapAsync(GPUMapMode.READ, 0, bytes))
-    else await gpuWait(device, device.queue.onSubmittedWorkDone())
-    const wall = performance.now() - s0
+    const reading = bytes ? await mapForRead(device, staging, pace, bytes) : undefined
+    if (!reading) await gpuWait(device, device.queue.onSubmittedWorkDone())
+    const wall = (reading?.ready ?? performance.now()) - s0
     stats.longestSubmit = Math.max(stats.longestSubmit, wall)
     stats.waitMs += wall
-    const mapped = bytes ? staging.getMappedRange(0, bytes) : undefined
+    const mapped = reading?.data
     const states = stateBytes ? new Float32Array(mapped!.slice(0, stateBytes)) : undefined
     const [a, b] = query ? new BigUint64Array(mapped!, stateBytes, 2) : []
     const points = probe ? new Uint32Array(mapped!, 16, 1)[0] : undefined

@@ -22,7 +22,7 @@ import type { Hold } from './holds.ts'
 import type { Piece as EdgePiece } from './policy.ts'
 import type { Fill, Pair, Reading } from './seam.ts'
 
-import { gpuWait } from '../completion.ts'
+import { mapForRead } from '../completion.ts'
 import { bind, pipeline, uniform } from '../device.ts'
 import { f32, H, MOST_MOVING, W } from '../host.ts'
 import { PACK_UNIT } from '../link/measure.ts'
@@ -1073,9 +1073,8 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
       device.queue.submit([enc.finish()])
       stats.submits++
       try {
-        await gpuWait(device, staging.mapAsync(GPUMapMode.READ))
-        const wall = performance.now() - w0
-        const got = staging.getMappedRange()
+        const { data: got, ready } = await mapForRead(device, staging, opt.pace)
+        const wall = ready - w0
         stats.waitMs += wall
         stats.longestWall = Math.max(stats.longestWall, wall)
         const t = query ? new BigUint64Array(got, 0, 2 * n) : undefined

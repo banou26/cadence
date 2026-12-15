@@ -9,6 +9,39 @@ import { recorder } from '../render/recorder.ts'
 
 const cells = () => new Float32Array(32400)
 
+it('lets a draw that started during an upload finish before the synchronous GPU read', async () => {
+  const { g, device, made } = recorder({ timestamps: true })
+  const frame = storage(g.device, 16)
+  const picture = Promise.withResolvers<void>()
+  const events: string[] = []
+  let drawing = false
+  const card = await cardOn(g, [frame, frame], 0.02, cells, undefined, () => drawing ? picture.promise : undefined)
+  const create = device.createBuffer
+  device.createBuffer = (desc) => {
+    const buffer = create(desc)
+    if (desc.usage & GPUBufferUsage.MAP_READ) {
+      const map = buffer.mapAsync, get = buffer.getMappedRange
+      buffer.mapAsync = async (mode) => {
+        drawing = true
+        events.push('drawing')
+        await map(mode)
+      }
+      buffer.getMappedRange = () => { events.push('read'); return get() }
+    }
+    return buffer
+  }
+  card.passOf()
+  const result = card.flush([[frame, 0, 4]])
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  events.push('displayed')
+  picture.resolve()
+  expect((await result).byteLength).toBe(4)
+  expect(events).toEqual(['drawing', 'displayed', 'read'])
+  card.destroy()
+  frame.destroy()
+  expect(made.every((item) => item.destroyed)).toBe(true)
+})
+
 it('uploads the used matrix prefix once per submit, including a pass handed to alignment', async () => {
   const { g, device, made } = recorder({ timestamps: true, gap: 1000 })
   const frame = storage(g.device, 16)

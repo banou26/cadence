@@ -1,3 +1,5 @@
+import type { Pace } from './device.ts'
+
 // On some devices completed maps sit in the browser for a full polling interval. A subsequent submission
 // delivers them promptly. Share one timer across waits and stop it on the last completion, error or timeout.
 type Pending = { count: number, left: number, timer?: ReturnType<typeof setInterval> }
@@ -28,6 +30,22 @@ export const gpuWait = <T>(device: GPUDevice, work: Promise<T>): Promise<T> => {
     advance()
   }
   return work.finally(() => { if (--state.count === 0) stop() })
+}
+
+/** Let a draw that arrived during mapAsync finish before getMappedRange, which
+ * can block the worker for hundreds of milliseconds. Time the map before that
+ * wait. The caller owns the mapping on success, including the duty to unmap it. */
+export const mapForRead = async (device: GPUDevice, buffer: GPUBuffer, pace?: Pace, size = buffer.size) => {
+  await gpuWait(device, buffer.mapAsync(GPUMapMode.READ, 0, size))
+  const ready = performance.now()
+  try {
+    const display = pace?.()
+    if (display) await display
+    return { ready, data: buffer.getMappedRange(0, size) }
+  } catch (error) {
+    buffer.unmap()
+    throw error
+  }
 }
 
 /** Measure a four-byte read at startup. Opt in only after two slow reads and a repeat that takes less than

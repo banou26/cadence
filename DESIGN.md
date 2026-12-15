@@ -1105,6 +1105,13 @@ reach and seam values directly from the mapped buffer. Keep only the fixed
 result words across the subsequent seam submissions. No view of the mapped
 data can survive destruction of the buffer.
 
+Before reading mapped tracking, alignment or output results, give any pending
+display work another turn. A new picture can come due while the worker
+awaits the mapping. Fetching the mapped range itself can then block the worker,
+even for a pair of timestamps. Measure completion before the extra wait so
+the display's work cannot inflate the estimated GPU cost. Release the mapping
+on cancellation.
+
 The frame checks reserve four bits per moving track in a 32-bit word. The border
 guard also reads the stationary track. Reserve room for all nine tracks on both
 bracketing source frames, including at whole instants. Check both limits before

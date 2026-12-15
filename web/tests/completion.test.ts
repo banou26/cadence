@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import type { Gpu } from '../src/device.ts'
-import { checkCompletion, gpuWait } from '../src/completion.ts'
+import { checkCompletion, gpuWait, mapForRead } from '../src/completion.ts'
 import { pacer } from '../src/pace.ts'
 import { submitter, tally } from '../src/submit.ts'
 
@@ -23,6 +23,39 @@ const probe = (delays: number[]) => {
   const result = checkCompletion(device)
   return { result, device, submit, buffer }
 }
+
+describe('reading a mapped analysis buffer', () => {
+  const mapping = () => {
+    const data = new ArrayBuffer(16)
+    const buffer = { size: 32, mapAsync: vi.fn(async () => {}), getMappedRange: vi.fn(() => data), unmap: vi.fn() }
+    return { buffer, device: {} as GPUDevice, staging: buffer as unknown as GPUBuffer }
+  }
+
+  it('keeps the mapping time separate from a pending display draw', async () => {
+    const { buffer, device, staging } = mapping()
+    const displayed = Promise.withResolvers<void>()
+    const reading = mapForRead(device, staging, () => displayed.promise, 16)
+    await vi.advanceTimersByTimeAsync(200)
+    expect(buffer.getMappedRange).not.toHaveBeenCalled()
+    displayed.resolve()
+    const result = await reading
+    expect(performance.now() - result.ready).toBe(200)
+    expect(buffer.mapAsync).toHaveBeenCalledExactlyOnceWith(GPUMapMode.READ, 0, 16)
+    expect(buffer.getMappedRange).toHaveBeenCalledExactlyOnceWith(0, 16)
+    expect(result.data.byteLength).toBe(16)
+    expect(buffer.unmap).not.toHaveBeenCalled()
+  })
+
+  it.for(['cancel', 'rejection'])('unmaps without reading on %s', async (reason) => {
+    const { buffer, device, staging } = mapping()
+    await expect(mapForRead(device, staging, () => {
+      if (reason === 'cancel') throw new Error(reason)
+      return Promise.reject(new Error(reason))
+    })).rejects.toThrow(reason)
+    expect(buffer.getMappedRange).not.toHaveBeenCalled()
+    expect(buffer.unmap).toHaveBeenCalledOnce()
+  })
+})
 
 describe('slow WebGPU completions', () => {
   it('uses no extra submits on ordinary devices or after a single long first read', async () => {

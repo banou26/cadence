@@ -6,7 +6,7 @@ import type { Gpu, Pace } from '../device.ts'
 import type { Matrix } from '../seeds/host.ts'
 import type { Answer, Ops, Question } from './chains.ts'
 
-import { gpuWait } from '../completion.ts'
+import { gpuWait, mapForRead } from '../completion.ts'
 import { bind, pipeline, storage, uniform } from '../device.ts'
 import { f32 } from '../host.ts'
 import { STEP } from '../pace.ts'
@@ -189,10 +189,12 @@ export const cardOn = async (
     made = []
     let data = new ArrayBuffer(0)
     let duration = -1
+    let ready: number | undefined
     try {
       if (staging) {
-        await gpuWait(device, staging.mapAsync(GPUMapMode.READ))
-        const read = staging.getMappedRange()
+        const mapped = await mapForRead(device, staging, pace)
+        ready = mapped.ready
+        const read = mapped.data
         if (timed) {
           // A caller can request an odd number of four-byte words before the timestamps.
           const time = new DataView(read, total - 16)
@@ -208,7 +210,7 @@ export const cardOn = async (
       for (const b of held) b.destroy()
     }
     stats.awaited++
-    stats.lastWall = performance.now() - w0
+    stats.lastWall = (ready ?? performance.now()) - w0
     stats.longestWall = Math.max(stats.longestWall, stats.lastWall)
     stats.waitMs += stats.lastWall
     stats.readBytes += total

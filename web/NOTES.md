@@ -7527,3 +7527,73 @@ per browser from 258 to 359 s, each build reached that shot once in
 two Chromium trials. WebKit missed it in both trials of each build.
 All selected shots starting from 260 to 355 s appeared without an
 internal return to video. Other work overlapped the replays.
+
+## Changing the buffer while watching, 16 December 2026
+
+With the packaged worker from `8936315`, repeat the synthetic stall tests
+at 100, 300, 500 and 1000 ms in both Mac engines. All 1,190 bitmaps
+detached on send. At 300 ms the queue emptied during a 400 ms delay
+and each browser rejoined once. At 500 ms Chromium had six pictures
+left and WebKit seven. At 1000 ms they had fifteen and fourteen left
+after a 750 ms delay.
+
+In a separate simulation the page and worker ran the same scheduling
+code with an immediate renderer and an exact video surface. During one
+eight-second pan, change the target every five refreshes, then settle
+on one target and block the next draw after 5.7 seconds. Exercise every
+integer target from 100 to 1000 ms, cycling through eight refresh rates
+from 60 to 240 Hz. At normal playback speed, a delay 80 ms below the
+target kept all 901 runs continuous. At 100 ms above it each run
+resumed once. Every test picture was consumed or closed exactly once.
+The test in `tests/stream/run.test.ts` uses 120 Hz and a 400 ms delay.
+
+On the 1003.212 s pan in Overgeared episode 12, switch the live Player
+setting from 500 to 700 to 150 ms. Measure the median lead to the end
+of each delivered picture's slot, after the queue has adjusted. The
+Mac used the pending controls with the 0.10.81 app. Desktop used the
+standalone build with the same worker. Each used one Cadence worker
+and kept the same video source across both changes.
+
+| Browser | 500 ms | 700 ms | 150 ms |
+| --- | ---: | ---: | ---: |
+| Chromium 151 on Mac | 494 ms | 693 ms | 144 ms |
+| WebKit 26.5 on Mac | 481 ms | 687 ms | 140 ms |
+| Chrome 158 on desktop | 492 ms | 697 ms | 144 ms |
+
+## Motion voting and alignment, 16 December 2026
+
+For the 53 frames at 336.336 s, compare linking with full precision
+luma before and after `df1ef67` on the Apple GPU. Time eight warm
+calls per version, alternating the order. The candidates, 938 steps,
+chain endings, retained chains and rigid measurements matched within
+each browser. Median elapsed time through linking fell from 777 to
+522 ms in Chromium and 769 to 506 ms in WebKit. Including the rigid
+measurements, it fell from 1,187 to 763 ms and 1,229 to 763 ms.
+
+For `0c1849b`, measure the motion search through the last candidate
+and cell grid on the same input. Also use the two stretches from
+the motion search storage test above. Run each version twice in
+opposite orders and take the median of the last two of three searches
+per visit. The first column for each browser uses `df1ef67`.
+
+| Shot start | Frames | Chromium before | After | WebKit before | After |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 336.336 s | 53 | 1,380 ms | 1,082 ms | 1,270 ms | 1,113 ms |
+| 1003.212 s | 39 | 713 ms | 714 ms | 872 ms | 667 ms |
+| 1215.132 s | 36 | 965 ms | 885 ms | 1,044 ms | 841 ms |
+
+All candidates and all 51, 38 and 35 retained grids matched within
+each browser. The GPU time for the fit alone fell on all six trials.
+The complete search on the 39-frame Chromium case was essentially
+unchanged. The two alignment shaders also matched the old scalar
+shaders at all 779,280 compared words per browser. The inputs included
+empty and partial blocks, sparse masks and points on all four borders.
+
+One high reading during a zoom fit could leave the worker submitting
+one step at a time indefinitely. To test `a8bec1d`, give each zoom
+level an initial cost of 16 ms per step, then use actual GPU timings
+on the 53-frame input. All 1,040 steps ran each time. The median number
+of submissions for those steps fell from 1,040 to 104 in Chromium and
+195 in WebKit. Over four warm calls per version, median search time
+fell from 1,171 to 862 ms and 1,276 to 1,087 ms respectively. These
+timings measure recovery from an injected cost.

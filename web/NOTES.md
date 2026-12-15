@@ -7366,3 +7366,57 @@ versions remained continuous. One synchronous call can still exceed the
 entire queue. The check at `03ee27c` gives an in-flight display operation
 a chance to finish before fetching the mapping. It does not change how
 long the browser takes to return data.
+
+## Playback and frame checks on the desktop, 15 December 2026
+
+On desktop Chrome 158, change the buffer while playing the 1003.212 s
+pan in Keep. With targets of 500, 700 and 150 ms at normal speed, the
+median time from receipt to the end of the picture's slot was 495, 697
+and 145 ms. The same worker served all three settings.
+
+In a separate 144 Hz compositor test, play from 963 to 1011 s with the
+same worker and 300 ms buffer. Use the previous client, the pacing change
+at `4a53d64` twice and the previous client again. The pan received 357
+pictures in each run and displayed 356, 357, 354 and 354 respectively.
+There was no switch back to video within the pan. The page observed
+139.55 to 140.17 refreshes per second. Count the intervals between first
+appearances of consecutive checked positions within a shot. Exclude
+source copies and gaps. The count below 11 ms or above 24 ms fell from
+774 of 2,676 to 467 of 2,680 across the clip, and from 207 of 708 to
+143 of 709 within the pan. Video frame drops were 18, 20, 23 and 21.
+
+For the frame checks alone, compare alpha.9 to the changes through
+`4de6693`. Use the same verified planes and tracks at each revision,
+running each twice in opposite orders. These are median wall seconds.
+
+| Adapter | 1003 s before | 1003 s after | 1215 s before | 1215 s after |
+| --- | ---: | ---: | ---: | ---: |
+| NVIDIA Blackwell | 1.319 | 1.145 | 1.542 | 1.312 |
+| AMD RDNA 2 | 19.065 | 13.704 | 42.780 | 26.122 |
+
+All 357 and 418 compact readings matched within each adapter, including
+the decisions under 67 policies. The integrated adapter still took longer
+than the shots themselves. A separate zoom cache matched all 132,710,400
+words per adapter but saved only 0.34 s of 26.12 s on AMD. On NVIDIA
+the total GPU time rose from 342 to 349 ms. The cache was left out.
+
+## Rechecking a pan with pictures already queued, 15 December 2026
+
+In the synthetic client and worker test, switch from Auto to Keep at
+2/3 s. The shot starting at 1.25 s is ready. At 0.85 s a recheck approves
+the preceding shot from 1 to 1.25 s. Appending those new pictures behind
+the following shot and redrawing part of that shot displayed only 451
+of 480 positions at 500 ms and 439 at 1000 ms. At `442e3f0` both cases
+displayed all 480 in order, with one draw and one transfer per position.
+Changing mode again before the cut also displayed all 480, with a fresh
+render of the discarded prefix.
+
+On the Mac, a full WebKit 26.5 Keep replay with the packaged worker at
+`03ee27c` and a 500 ms target showed all 89 selected shots. The source
+reported zero dropped frames of 34,046. The 461.962 s pan received all
+358 positions without interruption. The 1003.212 s pan finished its checks
+1.815 s after the cut and entered at 1.974 s. Both it and the 1215.132 s
+pan stayed on the canvas after entry. At 1285.812 s the player returned to
+the original once. The worker deliveries were 632 ms apart. There was no
+mode change in this run. A source drop count alone cannot measure these
+interruptions, or the time spent waiting to enter a pan.

@@ -6,9 +6,10 @@ import { describe, expect, it } from 'vite-plus/test'
 import type { Shot } from '../../src/record/index.ts'
 import type { Rect } from '../../src/render/host.ts'
 
+import { unnormalized } from '../../src/host.ts'
 import { parseShot } from '../../src/record/index.ts'
 import { instantsOf, stepOf } from '../../src/record/timeline.ts'
-import { FAR, innerOf, ownMask, planOf, rectOf, shotOf, sidesOf } from '../../src/render/host.ts'
+import { FAR, innerOf, ownMask, planOf, positionsOf, rectOf, shotOf, sidesOf } from '../../src/render/host.ts'
 import { units16 } from '../../src/source/host.ts'
 import { bitsOf, caseOf, GOLDEN, haveCase, OWN_SHOTS, SHOTS, u8Of } from '../cases.ts'
 
@@ -154,6 +155,15 @@ describe.skipIf(!GOLDEN)('the host\'s plan of every output of the golden shots',
     })
     expect(at).toBe(stands.length)
   })
+})
+
+it('marks outside samples before rounding while keeping both half-pixel edges and valid zeros', () => {
+  for (const shift of [-1.5, -0.500000001, -0.5, -0.499999999, 0, 0.499999999, 0.5, 0.500000001, 1.5]) {
+    const { xs, ys } = positionsOf([1, 0, shift, 0, 1, -shift, 0, 0, 1], [5, 9])
+    const wanted = (at: number, size: number) => at < -0.5 || at > size - 0.5 ? -1 : unnormalized(at, size)
+    expect([...xs]).toEqual(Array.from({ length: 9 }, (_, x) => wanted(x + shift, 9)))
+    expect([...ys]).toEqual(Array.from({ length: 5 }, (_, y) => wanted(y - shift, 5)))
+  }
 })
 
 it('keeps every border candidate within reach in order, including exact ties and both ends', () => {

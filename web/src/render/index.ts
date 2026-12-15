@@ -19,9 +19,8 @@ export const LAYERS = 32
 export const MOVE_WORDS = 36
 const CANDIDATE_WORDS = 4 + 2 * MOVE_WORDS
 const PLAN_WORDS = 8 + MOVE_WORDS + CANDIDATES * CANDIDATE_WORDS + READINGS * (8 + MOVE_WORDS)
-/** Per reading, and per candidate to judge it, its columns' and rows' positions and whether each lies inside: 2 (W + H)
- * floats. After them the sides of a separable lead's bare pixels: 3 (W + H). */
-const POSITIONS = 2 * (W + H)
+/** One sample position per column and row, followed by the sides of a separable lead's bare pixels. */
+const POSITIONS = W + H
 const SIDES_AT = (READINGS + CANDIDATES) * POSITIONS
 const POSITION_WORDS = SIDES_AT + 3 * (W + H)
 /** The border's judging (render.wgsl `tally`): 12 words, then 4 a frame's offset from n (25 of them) and side. */
@@ -235,8 +234,6 @@ export const engine = async (g: Gpu, source: Source, table?: Float32Array, slots
           const p = c.positions, o = (READINGS + k) * POSITIONS
           positions.set(p.xs, o)
           positions.set(p.ys, o + W)
-          positions.set(p.inX, o + W + H)
-          positions.set(p.inY, o + 2 * W + H)
         }
       })
       if (plan.sides) {
@@ -259,8 +256,6 @@ export const engine = async (g: Gpu, source: Source, table?: Float32Array, slots
           const p = r.positions
           positions.set(p.xs, k * POSITIONS)
           positions.set(p.ys, k * POSITIONS + W)
-          positions.set(p.inX, k * POSITIONS + W + H)
-          positions.set(p.inY, k * POSITIONS + 2 * W + H)
         }
       })
       if (upload === 'complete' || anyReadingPos) device.queue.writeBuffer(s.plan, PLAN_WORDS * 4, positions, 0, plan.readings.length * POSITIONS)

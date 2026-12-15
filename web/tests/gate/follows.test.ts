@@ -172,6 +172,10 @@ describe('the records the card reads (gate.wgsl `follow`)', () => {
     const o = 2 * FRAME_RECORD
     expect([u[o + 1], u[o + 2]]).toEqual([1, at + o + RECORD])
     expect(f[o + RECORD + 100]).toBe(unnormalized(103.5, W))
+    expect(f[o + RECORD + W - 4]).toBe(W - 1)
+    expect(f[o + RECORD + W - 3]).toBe(-1)
+    expect(f[o + RECORD + W]).toBe(0)
+    expect(FRAME_RECORD).toBe(RECORD + W + H)
     expect(u[o + 4]).toBe(0)
     // n + 1, the other: a turn, not separable (its rows depend on x), read per pixel
     expect(u[o + FRAME_RECORD + 1]).toBe(0)

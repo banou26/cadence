@@ -208,14 +208,18 @@ export const renderTally = async (power: Power, set: string, shot: number, k: nu
   await sub.group(plan.lead.translation ? 'pan' : 'zoom', [e.output(plan, s.tau, target)], t)
   const words = new Uint32Array(await sub.readBack(t, [[e.sides.tally, e.sides.tally.size]]))
   target.destroy()
-  const count = (from: number, to: number, inside: Uint8Array) => { let n = 0; for (let i = from; i < to; i++) n += inside[i]!; return n }
+  const count = (from: number, to: number, positions: Float32Array) => {
+    let n = 0
+    for (let i = from; i < to; i++) if (positions[i]! >= 0) n++
+    return n
+  }
   const rows: { m: number, side: number, card: number, host: number | null }[] = []
   for (const cand of plan.candidates) {
     const o = cand.m - plan.n + 12
     for (let side = 0; side < 4; side++) {
       if (!((words[5 + side]! >>> o) & 1)) continue
       const p = cand.positions
-      const host = p ? (side < 2 ? count(side === 0 ? 0 : W - RING, side === 0 ? RING : W, p.inX) * count(0, H, p.inY) : count(0, W, p.inX) * count(side === 2 ? 0 : H - RING, side === 2 ? RING : H, p.inY)) : null
+      const host = p ? (side < 2 ? count(side === 0 ? 0 : W - RING, side === 0 ? RING : W, p.xs) * count(0, H, p.ys) : count(0, W, p.xs) * count(side === 2 ? 0 : H - RING, side === 2 ? RING : H, p.ys)) : null
       rows.push({ m: cand.m, side, card: words[12 + 4 * (4 * o + side)]!, host })
     }
   }

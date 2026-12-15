@@ -170,15 +170,15 @@ describe('the bytes an engine holds', () => {
       const e = await engine(g, source, table, slots)
       expect(e.bytes).toBe(made.reduce((sum, m) => sum + m.bytes, 0))
     }
-    const store = W * H * LAYERS * 4, pictures = 5 * W * H * 16, slot = 1_054_640, small = 1024 + 196_608 + 80 + 6 * 16 + 1648
+    const store = W * H * LAYERS * 4, pictures = 5 * W * H * 16, slot = 550_640, small = 1024 + 196_608 + 80 + 6 * 16 + 1648
     expect(store).toBe(265_420_800)
     expect(pictures).toBe(165_888_000)
     const tab = await engine(recorder().g, 'tab')
     expect(tab.bytes).toBe(store + pictures + 32 * slot + small)
-    expect(tab.bytes).toBe(465_256_736)
+    expect(tab.bytes).toBe(449_128_736)
     const attempt = await engine(recorder().g, 'tab', undefined, 8)
     expect(attempt.bytes).toBe(store + pictures + 8 * slot + small)
-    expect(attempt.bytes).toBe(439_945_376)
+    expect(attempt.bytes).toBe(435_913_376)
   })
 })
 
@@ -220,10 +220,10 @@ describe('the plan slots and the store\'s layers at their bounds', () => {
     const { g, made } = recorder()
     const before = made.length
     const e = await engine(g, 'tab', undefined, 8)
-    expect(made.slice(before).filter((m) => m.bytes === 1_054_640)).toHaveLength(8)
+    expect(made.slice(before).filter((m) => m.bytes === 550_640)).toHaveLength(8)
     const player = recorder()
     await engine(player.g, 'tab')
-    expect(player.made.filter((m) => m.bytes === 1_054_640)).toHaveLength(32)
+    expect(player.made.filter((m) => m.bytes === 550_640)).toHaveLength(32)
     for (let n = 0; n < 12; n++) e.put(n, frame)
     const eight = Array.from({ length: 8 }, (_, n) => e.prepare(n))
     encode(g, ...eight)

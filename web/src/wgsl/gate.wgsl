@@ -186,19 +186,20 @@ fn residualOf(layer: u32, separable: bool, pos: u32, m: Move, x: i32, y: i32, a:
   if (separable) {
     ix = fl(pos + u32(x));
     iy = fl(pos + W + u32(y));
-    valid = fl(pos + W + H + u32(x)) > 0.5 && fl(pos + 2u * W + H + u32(y)) > 0.5;
+    valid = ix >= 0.0 && iy >= 0.0;
   } else {
     let p = readPosition(m, x, y);
     valid = p.valid;
     ix = p.x;
     iy = p.y;
   }
+  if (!valid) { return Told(0.0, false); }
   let bounds = sampledRange(layer, bi(ix, iy), z);
   let d = max(bounds.lo - a, vec3f(0.0)) + max(a - bounds.hi, vec3f(0.0));
-  return Told(most3(d), valid);
+  return Told(most3(d), true);
 }
 
-fn frameRecord() -> u32 { return RECORD + 2u * (W + H); }
+fn frameRecord() -> u32 { return RECORD + W + H; }
 fn outputRecord() -> u32 { return RECORD + W + H; }
 
 // Each adjacent output reuses seven of the previous pixel's vertical Lanczos sums.

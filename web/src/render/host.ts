@@ -55,7 +55,7 @@ export type Rect = [number, number, number, number]
  * rectangle), and how frame n's pixels are read in it to judge it (`judge`: M(m) M(n)^-1, its bilinear positions where
  * separable, as a reading's). Only when measuring the edge, `reach` widens what it shows by half a source pixel. */
 export type Candidate = { m: number, move: Move, rect?: Rect, reach?: Rect, judge: Move, positions?: Positions }
-export type Positions = { xs: Float32Array, ys: Float32Array, inX: Uint8Array, inY: Uint8Array }
+export type Positions = { xs: Float32Array, ys: Float32Array }
 /** The side of a bare output pixel under a separable lead (render._single: the argmax of -sx, sx - (w - 1), -sy,
  * sy - (h - 1), the first on a tie): per column its larger past and which (0 left, 1 right), per row (2 top, 3
  * bottom); each past as two float32 (hi, lo) so that the card compares the doubles. */
@@ -134,19 +134,18 @@ export const rectOf = (a: Matrix, [h, w]: [number, number], reach = 0): Rect => 
 const within = (inner: Rect, outer: Rect) =>
   inner[0] === inner[1] || (inner[0] >= outer[0] && inner[1] <= outer[1] && inner[2] >= outer[2] && inner[3] <= outer[3])
 
+/** Store the outside marker before rounding. A valid sample on either edge clamps to a nonnegative position. */
 export const positionsOf = (a: Matrix, [h, w]: [number, number]): Positions => {
-  const xs = new Float32Array(w), ys = new Float32Array(h), inX = new Uint8Array(w), inY = new Uint8Array(h)
+  const xs = new Float32Array(w), ys = new Float32Array(h)
   for (let x = 0; x < w; x++) {
     const s = sxOf(a, x)
-    xs[x] = unnormalized(s, w)
-    inX[x] = s >= -0.5 && s <= w - 0.5 ? 1 : 0
+    xs[x] = s >= -0.5 && s <= w - 0.5 ? unnormalized(s, w) : -1
   }
   for (let y = 0; y < h; y++) {
     const s = syOf(a, y)
-    ys[y] = unnormalized(s, h)
-    inY[y] = s >= -0.5 && s <= h - 0.5 ? 1 : 0
+    ys[y] = s >= -0.5 && s <= h - 0.5 ? unnormalized(s, h) : -1
   }
-  return { xs, ys, inX, inY }
+  return { xs, ys }
 }
 
 /** Where the lead is not separable (a zoom): a rectangle of output pixels it surely shows, the quad its frame's outer

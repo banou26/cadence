@@ -23,8 +23,7 @@ struct Plan {
   lead: Move,
   candidate: array<Candidate, CANDIDATES>,
   reading: array<Reading, READINGS>,
-  // per separable reading, at its `pos`: the bilinear read's position of every column, of every row, and whether each
-  // lies inside the frame (1 or 0)
+  // At each separable reading's pos, columns then rows, with -1 for an outside sample.
   positions: array<f32>,
 }
 
@@ -296,13 +295,14 @@ fn missOf(r: Reading, v: vec3f, x: i32, y: i32) -> Miss {
   if (r.separable == 1u) {
     ix = plan.positions[r.pos + u32(x)];
     iy = plan.positions[r.pos + W + u32(y)];
-    valid = plan.positions[r.pos + W + H + u32(x)] > 0.5 && plan.positions[r.pos + 2u * W + H + u32(y)] > 0.5;
+    valid = ix >= 0.0 && iy >= 0.0;
   } else {
     let p = readPosition(r.mv, x, y);
     valid = p.valid;
     ix = p.x;
     iy = p.y;
   }
+  if (!valid) { return Miss(INF, v, v); }
   let bounds = sampledRange(r.layer, bi(ix, iy), z);
   var m3: vec3f;
   if (r.lead == 1u) {
@@ -313,7 +313,7 @@ fn missOf(r: Reading, v: vec3f, x: i32, y: i32) -> Miss {
   let low = min(bounds.lo, m3) - vec3f(plan.tau);
   let high = max(bounds.hi, m3) + vec3f(plan.tau);
   let d = max(low - v, vec3f(0.0)) + max(v - high, vec3f(0.0));
-  return Miss(select(INF, max(max(d.r, d.g), d.b), valid), low, high);
+  return Miss(max(max(d.r, d.g), d.b), low, high);
 }
 
 // ---- the border's fill (render._single at 72d69fd; out/agents/review-border1/browser.md, lines 1 to 9)
@@ -515,7 +515,7 @@ fn judge(@builtin(workgroup_id) w: vec3u, @builtin(local_invocation_index) l: u3
     if (k.separable == 1u) {
       ix = plan.positions[k.pos + u32(q.x)];
       iy = plan.positions[k.pos + W + u32(q.y)];
-      valid = plan.positions[k.pos + W + H + u32(q.x)] > 0.5 && plan.positions[k.pos + 2u * W + H + u32(q.y)] > 0.5;
+      valid = ix >= 0.0 && iy >= 0.0;
     } else {
       let p = readPosition(k.judge, q.x, q.y);
       valid = p.valid;

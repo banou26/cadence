@@ -119,9 +119,8 @@ export const farOf = (a: Matrix, [h, w]: [number, number] = [H, W], bound = REAC
 /** A record: [0] a flag (stuck: the lead, read from the moved picture), [1] separable (positions or far's integers
  * follow the record), [2] and [3] their offsets in the buffer, then the move as render.wgsl's Move. */
 export const RECORD = 4 + MOVE_WORDS
-/** A separable move's positions: every column's bilinear read, every row's, whether each lies inside (render.wgsl's
- * `positions`, host.ts `Positions`), as floats. */
-export const POSITIONS = 2 * (W + H)
+/** A separable move's bilinear sample per column and row, or -1 outside. */
+export const POSITIONS = W + H
 /** A follows record (a moving track to one neighbour) with room for its positions, and a stuck record (a moving track
  * at an output) with room for far's integers. */
 export const FRAME_RECORD = RECORD + POSITIONS
@@ -152,7 +151,6 @@ export const identityWords = () => {
   const { f } = views(POSITIONS)
   f.set(positions(W), 0)
   f.set(positions(H), W)
-  f.fill(1, W + H)
   return f
 }
 
@@ -160,8 +158,6 @@ const positionsInto = (f: Float32Array, at: number, a: Matrix) => {
   const p = positionsOf(a, [H, W])
   f.set(p.xs, at)
   f.set(p.ys, at + W)
-  f.set(Float32Array.from(p.inX), at + W + H)
-  f.set(Float32Array.from(p.inY), at + 2 * W + H)
 }
 
 /** Frame n's follows records, to be written at `at` (frameAt): for its neighbours n - 1 then n + 1, each moving track's

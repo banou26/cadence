@@ -12,9 +12,8 @@ const Z = (s: number, dx: number, dy: number): Matrix => [s, 0, dx, 0, s, dy, 0,
 const size: [number, number] = [H, W]
 
 const positions = (d: number): Positions => ({
-  xs: Float32Array.from({ length: W }, (_, i) => i + d), ys: Float32Array.from({ length: H }, (_, i) => i - d),
-  inX: Uint8Array.from({ length: W }, (_, i) => (i + d >= 0 && i + d <= W - 1 ? 1 : 0)),
-  inY: Uint8Array.from({ length: H }, (_, i) => (i - d >= 0 && i - d <= H - 1 ? 1 : 0)),
+  xs: Float32Array.from({ length: W }, (_, i) => (i + d >= 0 && i + d <= W - 1 ? i + d : -1)),
+  ys: Float32Array.from({ length: H }, (_, i) => (i - d >= 0 && i - d <= H - 1 ? i - d : -1)),
 })
 
 export const translation = (n: number, dx = 3.25, dy = -2.5): Plan => {

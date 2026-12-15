@@ -1178,6 +1178,11 @@ The gate validates every source layer even for an output with no border. Such an
 needs only the lead transform and its header. For an exposed edge, upload a position
 table only if at least one of its entries uses the separable sampling path.
 
+For separable border and motion checks mark a sample outside the half-pixel
+margin with -1 in its coordinate table. Test the original double before rounding
+and clamping valid positions to the image. Outside samples supply no colour
+evidence. They still count as outside for the test of which track may carry a pixel.
+
 The gate checks the moved picture and the filled edge with its flags. It leaves the final edge
 correction and byte packing to the renderer. The live display draws directly from the moved
 picture and the guarded border in the same GPU submission. Its fragment shader uses the same

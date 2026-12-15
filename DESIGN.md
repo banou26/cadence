@@ -1052,6 +1052,14 @@ Keep insertion order for equal distances. If replacing all missing shares
 by either extreme gives the same decision, use it without measuring them.
 A step exactly at either threshold passes the texture check.
 
+Both motion refinement and track alignment skip a point when its weight is
+zero. Keep its place in the list. Each lane still sums eight consecutive
+points in order. Store the upper triangle of the normal matrix in row order
+and the right hand side starting at word 15. The five groups of four sums
+are independent. Round each product before adding it and combine the
+128 lanes at strides 64 through 1. Write all 20 words even for an empty
+block, since the next solve can read a reused buffer.
+
 Track alignment measures a quarter of a job at a time until the device can group them.
 Within one submission and iteration, independent quarters can share a dispatch. Each job
 keeps its own row of 128 partial sums. The solve reads every block in the same order,

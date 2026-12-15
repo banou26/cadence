@@ -13,6 +13,7 @@ import { permutation, PLACES, radices, SHAPES, transformOn, twiddles } from '../
 import { scout } from '../src/scout/index.ts'
 import type { Scouted } from '../src/scout/index.ts'
 import { submitter, tally as newTally } from '../src/submit.ts'
+import normal from '../src/wgsl/normal.wgsl?raw'
 import arithmetic from '../src/wgsl/arithmetic.wgsl?raw'
 import pairsWgsl from '../src/wgsl/pairs.wgsl?raw'
 import fftWgsl from '../src/wgsl/fft.wgsl?raw'
@@ -101,6 +102,78 @@ const bitsDiffer = (want: Float32Array, have: Float32Array) => {
     }
   }
   return { points: a.length, differing, largest, first, lengths: [want.length, have.length] }
+}
+
+/** Compare every entry in the two normal equations with the scalar upper triangle,
+ * eight additions per lane and the same binary tree, including a partial and an empty block. */
+export const normalSums = async (power: Power) => {
+  const g = await gpu(power)
+  const { device } = g
+  const code = [arithmetic, normal, `
+@group(0) @binding(0) var<storage, read> samples: array<f32>;
+@group(0) @binding(1) var<storage, read_write> partial: array<f32>;
+@group(0) @binding(2) var<uniform> z: f32;
+
+@compute @workgroup_size(128)
+fn main(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) lane: u32) {
+  var sums: NormalSums;
+  for (var k = 0u; k < 8u; k++) {
+    let i = ((group.x * 128u + lane) * 8u + k) * 6u;
+    if (i >= arrayLength(&samples)) { break; }
+    let x = samples[i];
+    let y = samples[i + 1u];
+    let w = samples[i + 4u];
+    let r = samples[i + 5u];
+    if (w == 0.0) { continue; }
+    if (group.y == 1u) {
+      addSimilarity(&sums, x, y, samples[i + 2u], samples[i + 3u], w, r, z);
+    } else {
+      addTranslation(&sums, x, y, w, r, z);
+    }
+  }
+  writeNormal(sums, lane, (group.y * 3u + group.x) * 20u);
+}
+`].join('\n')
+  const pipe = await pipeline(device, 'normal equations', code)
+  const samples = Float32Array.from({ length: 6 * 1813 }, (_, i) =>
+    i % 6 === 4 ? (i % 11 === 0 ? 0 : (i * 97 % 1021) / 1021) : (i * 4397 % 32749 - 16374) / 16789)
+  const expected = new Float32Array(2 * 3 * 20)
+  for (const model of [0, 1]) for (let block = 0; block < 3; block++) {
+    const lanes = Array.from({ length: 128 }, () => new Float32Array(20))
+    for (let i = 0; i < 1024; i++) {
+      const start = (block * 1024 + i) * 6
+      if (start >= samples.length) break
+      const x = samples[start]!, y = samples[start + 1]!, u = samples[start + 2]!, v = samples[start + 3]!
+      const w = samples[start + 4]!, r = samples[start + 5]!
+      const jacobian = model === 0 ? [x, y, 1] : [x, y, f32(f32(x * u) + f32(y * v)), f32(f32(y * u) - f32(x * v)), 1]
+      const sums = lanes[i >> 3]!
+      let index = 0
+      for (let a = 0; a < jacobian.length; a++) {
+        const weighted = f32(jacobian[a]! * w)
+        for (let b = a; b < jacobian.length; b++) {
+          sums[index] = sums[index]! + f32(weighted * jacobian[b]!)
+          index++
+        }
+        sums[15 + a] = sums[15 + a]! + f32(weighted * r)
+      }
+    }
+    for (let stride = 64; stride; stride >>= 1) for (let a = 0; a < stride; a++) {
+      const row = lanes[a]!
+      for (let i = 0; i < 20; i++) row[i] = row[i]! + lanes[a + stride]![i]!
+    }
+    expected.set(lanes[0]!, (model * 3 + block) * 20)
+  }
+  const values = storage(device, samples), out = storage(device, new Float32Array(expected.length).fill(-1))
+  const zero = uniform(device, new Float32Array(4))
+  try {
+    dispatch(device, pipe, bind(device, pipe, [values, out, zero]), [3, 2])
+    const have = new Float32Array(await readBuffer(device, out))
+    return { ...bitsDiffer(expected, have), uncaptured: [...g.uncaptured] }
+  } finally {
+    values.destroy()
+    out.destroy()
+    zero.destroy()
+  }
 }
 
 /** Compare both neighbourhood tables against clipped raster-order reads. Exercise half subnormals,

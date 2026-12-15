@@ -4,6 +4,7 @@ import type { Job } from './transform.ts'
 import { bind, pipeline, storage, uniform } from '../device.ts'
 import { f32 } from '../host.ts'
 import alignWgsl from '../wgsl/align.wgsl?raw'
+import normal from '../wgsl/normal.wgsl?raw'
 import arithmetic from '../wgsl/arithmetic.wgsl?raw'
 
 /** A level of a frame: half resolution (540 x 960) or quarter (270 x 480), with its centre and its unit (half its
@@ -28,7 +29,8 @@ export const sixOfJob = (data: Float32Array, i: number): Six => [data[8 * i]!, d
 
 /** tracks._align on the card (spec 4.5): ten steps, each a sums pass and a solve pass, one job of the pace a step. */
 export const alignOn = async (device: GPUDevice) => {
-  const make = (entry: string) => pipeline(device, entry, arithmetic + '\n' + alignWgsl, {}, entry)
+  const code = [arithmetic, normal, alignWgsl].join('\n')
+  const make = (entry: string) => pipeline(device, entry, code, {}, entry)
   const pipes = {
     sums: await make('sums'), solve: await make('solve'), clearUnion: await make('clearUnion'), uniteJobs: await make('uniteJobs'),
     rowCounts: await make('rowCounts'), scan: await make('scan'), listRows: await make('listRows'), load: await make('load'), store: await make('store'),

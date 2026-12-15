@@ -9,9 +9,6 @@
 // Then the chosen points: the union over a call's jobs of where a job's weight is over 0.05, in raster order, every
 // k-th, k = max(1, union / 65536) (the reference's `at`).
 
-const LANES: u32 = 128u;
-const PER: u32 = 8u;
-
 struct Call {
   w: u32, h: u32, model: u32, jobs: u32,      // the level's size; 0 translation, 1 similarity; jobs of the call
   cx: f32, cy: f32, invS: f32, zero: f32,     // its centre, f32(1 / s) (s = max(w, h) / 2), 0 (not foldable)
@@ -81,8 +78,6 @@ fn bicubic(o: u32, ix: f32, iy: f32) -> vec3f {
   return r[0] * wy.x + r[1] * wy.y + r[2] * wy.z + r[3] * wy.w;
 }
 
-var<workgroup> acc: array<array<f32, 20>, 128>;
-
 // a block of 1024 chosen points (8 an invocation, in order) for job wg.y: the upper triangle of the normal matrix
 // (15) and the right side (5)
 // (link3) the first job and the first block of a dispatch: on a slow card a step's sums go a quarter of a job a submit
@@ -95,14 +90,15 @@ fn sums(@builtin(workgroup_id) wg0: vec3u, @builtin(local_invocation_index) li: 
   let job = jobs[wg.y];
   let z = call.zero;
   let n = head[2];
-  var mine: array<f32, 20>;
-  for (var k = 0u; k < 20u; k++) { mine[k] = 0.0; }
+  var mine: NormalSums;
   for (var e = 0u; e < PER; e++) {
     let i = (wg.x * LANES + li) * PER + e;
     if (i < n) {
       let p = chosen[i];
       let xi = p % call.w;
       let yi = p / call.w;
+      let weight = weightAt(job, xi, yi);
+      if (weight == 0.0) { continue; }
       let x = f32(xi);
       let y = f32(yi);
       let d = (prod(entryOf(job, 6u), x, z) + prod(entryOf(job, 7u), y, z)) + entryOf(job, 8u);
@@ -117,37 +113,17 @@ fn sums(@builtin(workgroup_id) wg0: vec3u, @builtin(local_invocation_index) li: 
       let r = (b.x + job.m2.y) - la[job.aOff + p];
       let q = prod(r, job.m2.z, z);
       let g = 1.0 + prod(q, q, z);
-      let wt = div(select(0.0, weightAt(job, xi, yi), valid), prod(g, g, z));
-      var jac: array<f32, 5>;
-      var m = 3u;
+      let wt = div(select(0.0, weight, valid), prod(g, g, z));
       if (call.model == 1u) {
-        let xn = prod(sx - call.cx, call.invS, z);
-        let yn = prod(sy - call.cy, call.invS, z);
-        jac = array<f32, 5>(b.y, b.z, prod(b.y, xn, z) + prod(b.z, yn, z), prod(b.z, xn, z) - prod(b.y, yn, z), 1.0);
-        m = 5u;
+        let up = prod(sx - call.cx, call.invS, z);
+        let vp = prod(sy - call.cy, call.invS, z);
+        addSimilarity(&mine, b.y, b.z, up, vp, wt, r, z);
       } else {
-        jac = array<f32, 5>(b.y, b.z, 1.0, 0.0, 0.0);
-      }
-      var k = 0u;
-      for (var a = 0u; a < m; a++) {
-        let wa = prod(jac[a], wt, z);
-        for (var c = a; c < m; c++) {
-          mine[k] = mine[k] + prod(wa, jac[c], z);
-          k++;
-        }
-        mine[15u + a] = mine[15u + a] + prod(wa, r, z);
+        addTranslation(&mine, b.y, b.z, wt, r, z);
       }
     }
   }
-  for (var k = 0u; k < 20u; k++) { acc[li][k] = mine[k]; }
-  workgroupBarrier();
-  for (var s = LANES / 2u; s > 0u; s = s / 2u) {
-    if (li < s) {
-      for (var k = 0u; k < 20u; k++) { acc[li][k] = acc[li][k] + acc[li + s][k]; }
-    }
-    workgroupBarrier();
-  }
-  if (li < 20u) { partial[(wg.y * 128u + wg.x) * 20u + li] = acc[0][li]; }
+  writeNormal(mine, li, (wg.y * 128u + wg.x) * 20u);
 }
 
 // the union of the call's jobs: where any job's weight is over 0.05

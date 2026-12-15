@@ -27,6 +27,10 @@ beforeAll(async () => {
 afterAll(async () => close?.())
 
 describe.for(['default', 'low-power'] as const)('the seeds on %s', (power) => {
+  it('accumulates the two motion models in scalar order, including partial and empty blocks', async () => {
+    expect(await call(page, 'normalSums', [power])).toMatchObject({ points: 120, differing: 0, uncaptured: [] })
+  })
+
   it('prepares every clipped range and mean with the same bits as a raster-order read', async () => {
     expect(await call(page, 'seedsAround', [power])).toEqual({ wrong: 0, uncaptured: [] })
   })

@@ -5,9 +5,6 @@
 // sums: the 3 x 3 or 5 x 5 normal matrix and the right side over a block of points, a workgroup a block and job;
 // solve: the blocks added in order, the damping, a float32 Cholesky after scaling by the diagonal, the update.
 
-const LANES: u32 = 128u;
-const PER: u32 = 8u;   // points an invocation adds, in order, before the workgroup's sum
-
 struct Call {
   w: u32, h: u32, model: u32, every: u32,      // the level's size; 0 translation, 1 similarity; every > 0: every
   weighted: u32, jobs: u32, blocks: u32, p0: u32,   // every-th point of the grid (the zoom), else the chosen list
@@ -26,8 +23,6 @@ struct Job { six0: vec4f, six1: vec4f }   // (a, b, tx, c), (d, ty, offset, bit 
 @group(0) @binding(6) var<storage, read_write> jobs: array<Job>;
 @group(0) @binding(7) var<storage, read_write> partial: array<f32>;  // job, block, 20 sums
 @group(0) @binding(8) var<storage, read> header: array<u32>;        // the chosen list's union, stride, length
-
-var<workgroup> acc: array<array<f32, 20>, 128>;
 
 // Each _align starts a fresh brightness fit. The two zoom levels share only the matrix.
 fn current(j: u32) -> Job {
@@ -76,8 +71,8 @@ fn bicubic(sx: f32, sy: f32) -> vec3f {
   return rows[0] * wy.x + rows[1] * wy.y + rows[2] * wy.z + rows[3] * wy.w;
 }
 
-fn weightOf(p: u32, bit: u32) -> f32 {
-  if (call.weighted == 0u) { return 1.0; }
+fn contributes(p: u32, bit: u32) -> bool {
+  if (call.weighted == 0u) { return true; }
   let y = i32(p / call.w);
   let x = i32(p % call.w);
   for (var dy = -1; dy <= 1; dy++) {
@@ -85,11 +80,11 @@ fn weightOf(p: u32, bit: u32) -> f32 {
       let px = x + dx;
       let py = y + dy;
       if (px >= 0 && px < i32(call.w) && py >= 0 && py < i32(call.h)) {
-        if (((mask[u32(py) * call.w + u32(px)] >> bit) & 1u) == 1u) { return 1.0; }
+        if (((mask[u32(py) * call.w + u32(px)] >> bit) & 1u) == 1u) { return true; }
       }
     }
   }
-  return 0.0;
+  return false;
 }
 
 @compute @workgroup_size(128)
@@ -97,12 +92,12 @@ fn sums(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
   let job = current(wg.y);
   let z = call.zero;
   let n = select(header[2], (call.w * call.h + call.every - 1u) / call.every, call.every > 0u);
-  var mine: array<f32, 20>;
-  for (var k = 0u; k < 20u; k++) { mine[k] = 0.0; }
+  var mine: NormalSums;
   for (var e = 0u; e < PER; e++) {
-  let i = ((wg.x + iter.first) * LANES + li) * PER + e;
-  if (i < n) {
+    let i = ((wg.x + iter.first) * LANES + li) * PER + e;
+    if (i >= n) { break; }
     let p = select(points[i], i * call.every, call.every > 0u);
+    if (!contributes(p, u32(job.six1.w))) { continue; }
     let x = f32(p % call.w);
     let y = f32(p / call.w);
     let u = prod(x - call.cx, call.invS, z);
@@ -116,35 +111,14 @@ fn sums(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
     let r = (b.x + job.six1.z) - la[p];
     let q = prod(r, iter.inv, z);
     let g = 1.0 + prod(q, q, z);
-    let wt = select(0.0, weightOf(p, u32(job.six1.w)), valid) / prod(g, g, z);
-    var jac: array<f32, 5>;
-    var m = 3u;
+    let wt = select(0.0, 1.0, valid) / prod(g, g, z);
     if (call.model == 1u) {
-      jac = array<f32, 5>(b.y, b.z, prod(b.y, up, z) + prod(b.z, vp, z), prod(b.z, up, z) - prod(b.y, vp, z), 1.0);
-      m = 5u;
+      addSimilarity(&mine, b.y, b.z, up, vp, wt, r, z);
     } else {
-      jac = array<f32, 5>(b.y, b.z, 1.0, 0.0, 0.0);
-    }
-    var k = 0u;
-    for (var a = 0u; a < m; a++) {
-      let wa = prod(jac[a], wt, z);
-      for (var c = a; c < m; c++) {
-        mine[k] = mine[k] + prod(wa, jac[c], z);
-        k++;
-      }
-      mine[15u + a] = mine[15u + a] + prod(wa, r, z);
+      addTranslation(&mine, b.y, b.z, wt, r, z);
     }
   }
-  }
-  for (var k = 0u; k < 20u; k++) { acc[li][k] = mine[k]; }
-  workgroupBarrier();
-  for (var s = LANES / 2u; s > 0u; s = s / 2u) {
-    if (li < s) {
-      for (var k = 0u; k < 20u; k++) { acc[li][k] = acc[li][k] + acc[li + s][k]; }
-    }
-    workgroupBarrier();
-  }
-  if (li < 20u) { partial[(wg.y * call.blocks + wg.x + iter.first) * 20u + li] = acc[0][li]; }
+  writeNormal(mine, li, (wg.y * call.blocks + wg.x + iter.first) * 20u);
 }
 
 // a workgroup a job: each of 20 invocations adds one sum over the blocks in order, then the first solves

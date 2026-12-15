@@ -1196,6 +1196,13 @@ at its clamped integer coordinates. Use the same whole-axis decisions and offset
 as the separable warp. A fractional translation or a general transform still
 needs its own warped pixels. The noise pass always reads the warped image.
 
+When comparing two motions in colour, keep the counts of points inside
+both images and of large front residuals at every pixel. Only an inside
+point whose two centre colours differ by strictly more than twice the
+noise threshold can favour either motion. At those points apply the
+lighting field and extend each centre to a range with the other eight
+quarter-pixel offsets. The stationary pixel test uses the same rule.
+
 Each of the 16 front counts adds one bit per pixel. A group of 256 pixels
 can sum the two halves independently in packed bytes. Unpack the counts
 before adding the halves so that 256 cannot carry into another count.

@@ -1,6 +1,6 @@
 /// <reference types="node" />
 import type { Browser, Page } from 'playwright'
-import type { cellMedians, colourStrips, frontCounts, lighting, nativeChannels, noiseRanks, shiftedLight } from '../../harness/order.ts'
+import type { cellMedians, colourStrips, frontCounts, lighting, motionContrast, nativeChannels, noiseRanks, shiftedLight } from '../../harness/order.ts'
 
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
@@ -63,6 +63,17 @@ it.for(['default', 'low-power'] as const)('all 16 front counts stay independent 
     192, 96, 96, 48, 32, 64, 32, 64, ...Array(8).fill(128),
     ...Array(12).fill(256), 0, 0, 256, 256,
     272, 0, 0, 0, ...Array(12).fill(272),
+  ])
+})
+
+it.for(['default', 'low-power'] as const)('counts inside and off even when the centre colours cannot decide on %s', async (power) => {
+  const r = await page.evaluate((p) => (window.order.motionContrast as typeof motionContrast)(p), power)
+  expect(r.uncaptured).toEqual([])
+  const undecided = { inside: (1920 - 16) * 1080, proven: 0, follows: 0, off: 0 }
+  expect(r.result).toEqual([
+    undecided,
+    { ...undecided, proven: 16 * 1080 },
+    { ...undecided, off: 960 * 1080 },
   ])
 })
 

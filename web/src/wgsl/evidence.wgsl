@@ -488,45 +488,47 @@ fn field(at: u32, x: u32, y: u32) -> vec3f {
   return out;
 }
 
-struct Read { at: vec3f, lo: vec3f, hi: vec3f }
-fn ranged(o: u32, x: i32, y: i32) -> Read {
-  var lo = vec3f(INF);
-  var hi = vec3f(-INF);
+fn ranged(o: u32, x: i32, y: i32, p: Place, centre: vec3f) -> Range {
+  var lo = centre;
+  var hi = centre;
   // The offset in each axis is independent once the point is projected.
   let a = placeOf(o, x, y, -1, -1);
-  let b = placeOf(o, x, y, 0, 0);
   let c = placeOf(o, x, y, 1, 1);
-  let xx = vec3f(a.ix, b.ix, c.ix);
-  let yy = vec3f(a.iy, b.iy, c.iy);
-  var at = vec3f(0.0);
+  let xx = vec3f(a.ix, p.ix, c.ix);
+  let yy = vec3f(a.iy, p.iy, c.iy);
   for (var dy = 0; dy < 3; dy++) {
     for (var dx = 0; dx < 3; dx++) {
+      if (dx == 1 && dy == 1) { continue; }
       let s = bilinear(Place(xx[dx], yy[dy], true));
-      if (dx == 1 && dy == 1) { at = s; }
       lo = min(lo, s);
       hi = max(hi, s);
     }
   }
-  return Read(at, lo, hi);
+  return Range(lo, hi);
 }
 
 fn pairMask(g: vec3u, y: u32, withOff: bool) -> u32 {
   let x = i32(g.x);
   let a = texA(x, i32(y));
-  let lit = a + field(u.grid, g.x, y);
-  let b = ranged(u.back, x, i32(y));
-  let f = ranged(u.front, x, i32(y));
-  let rb = amax3(max(b.lo - lit, vec3f(0.0)) + max(lit - b.hi, vec3f(0.0)));
-  let rf = amax3(max(f.lo - lit, vec3f(0.0)) + max(lit - f.hi, vec3f(0.0)));
-  let apart = amax3(abs(f.at - b.at));
   let pb = placeOf(u.back, x, i32(y), 0, 0);
   let pf = placeOf(u.front, x, i32(y), 0, 0);
   let inside = pb.inside && pf.inside;
-  let tells = apart > u.thr2 && inside;
-  let proven = tells && rf < u.thr && rb >= u.thr;
-  let follows = tells && rb < u.thr && rf >= u.thr;
   let off = withOff && rough(pf, a) > u.off;
-  return select(0u, 1u, proven) | select(0u, 2u, follows) | select(0u, 4u, inside) | select(0u, 8u, off);
+  // Both counts matter even where the two motions cannot be distinguished.
+  let flags = select(0u, 4u, inside) | select(0u, 8u, off);
+  if (!inside) { return flags; }
+  let behind = bilinear(pb);
+  let ahead = bilinear(pf);
+  let tells = amax3(abs(ahead - behind)) > u.thr2;
+  if (!tells) { return flags; }
+  let lit = a + field(u.grid, g.x, y);
+  let b = ranged(u.back, x, i32(y), pb, behind);
+  let f = ranged(u.front, x, i32(y), pf, ahead);
+  let rb = amax3(max(b.lo - lit, vec3f(0.0)) + max(lit - b.hi, vec3f(0.0)));
+  let rf = amax3(max(f.lo - lit, vec3f(0.0)) + max(lit - f.hi, vec3f(0.0)));
+  let proven = rf < u.thr && rb >= u.thr;
+  let follows = rb < u.thr && rf >= u.thr;
+  return flags | select(0u, 1u, proven) | select(0u, 2u, follows);
 }
 
 @compute @workgroup_size(16, 16)

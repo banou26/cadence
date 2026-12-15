@@ -221,6 +221,33 @@ export const frontCounts = async (power: Power) => {
   }
 }
 
+/** A moving boundary gives evidence only above the contrast threshold.
+ * A flat neighbour can be far from the source even where the steps agree. */
+export const motionContrast = async (power: Power) => {
+  const g = await gpu(power)
+  const card = await orderOn(g, units16())
+  const pixels = new Uint16Array(W * H * 4)
+  const black = storage(g.device, pixels)
+  for (let y = 0; y < H; y++) pixels.fill(65535, (y * W + W / 2) * 4, (y + 1) * W * 4)
+  const split = storage(g.device, pixels)
+  const still = () => [1, 0, 0, 0, 1, 0, 0, 0, 1]
+  const step = () => [1, 0, 16, 0, 1, 0, 0, 0, 1]
+  try {
+    const result = []
+    for (const thr of [0.5, 0.49]) {
+      const [row] = await card.fronts(() => split, [1], step, still, thr, false)
+      result.push(row!.sides[0])
+    }
+    const [flat] = await card.fronts((n) => n === 1 ? split : black, [1], step, step, 0.02, false)
+    result.push(flat!.sides[0])
+    return { result, uncaptured: [...g.uncaptured] }
+  } finally {
+    card.destroy()
+    split.destroy()
+    black.destroy()
+  }
+}
+
 /** Stationary RGB test on three strips, including a colour change at equal luma and one just below the bound. */
 export const colourStrips = async (power: Power) => {
   const g = await gpu(power)
@@ -474,7 +501,7 @@ export const nativeChannels = async (power: Power) => {
 }
 
 declare global { interface Window { order: Record<string, (...a: never[]) => unknown> } }
-window.order = { orderCase, shiftedLight, colourStrips, noiseRanks, lighting, cellMedians, nativeChannels, frontCounts }
+window.order = { orderCase, shiftedLight, colourStrips, noiseRanks, lighting, cellMedians, nativeChannels, frontCounts, motionContrast }
 const info = document.createElement('pre')
 info.textContent = 'order: window.order.orderCase(power, name)'
 document.body.append(info)

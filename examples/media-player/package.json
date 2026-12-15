@@ -11,7 +11,7 @@
   },
   "dependencies": {
     "@banou/cadence": "0.1.0-alpha.9",
-    "@banou/media-player": "0.10.78",
+    "@banou/media-player": "0.10.79",
     "@emotion/react": "11.14.0",
     "jassub": "2.5.37",
     "libav-wasm": "0.8.20",

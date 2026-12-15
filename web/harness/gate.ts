@@ -560,6 +560,7 @@ export const seamPatterns = async (power: Power, source: 'reference' | 'tab') =>
   const params = e.buffer(512, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST), results = e.buffer(BAND_WORDS * 4)
   try {
     const draw = await seamOn(device, e, params, results, 256, true)
+    const live = await seamOn(device, e, params, results, 256, true, true)
     if (source === 'tab') e.setColour(repairOf({ format: 'I420', matrix: 'bt709' }))
     const frame = source === 'tab' ? new Uint8Array(W * H * 4) : new Uint16Array(W * H * 4)
     const pair = { n: 0, m: 1, side: 0 as const }
@@ -577,18 +578,28 @@ export const seamPatterns = async (power: Power, source: 'reference' | 'tab') =>
         model: 'translation', size: [H, W], frames: 2, support: 1,
         matrices: Float64Array.from([1, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0, scene.offset, 0, 1, 0, 0, 0, 1]),
       }
-      const enc = device.createCommandEncoder()
-      enc.clearBuffer(results)
-      const pass = enc.beginComputePass()
-      const words = new Uint32Array(128)
-      let entry = 0
-      draw(pass, pair, 0, track, scene.tau / 255, 0, words, () => entry++)
-      pass.end()
-      device.queue.writeBuffer(params, 0, words)
-      device.queue.submit([enc.finish()])
-      const values = new Float32Array((await wordsOf(device, results, BAND_WORDS)).buffer)
+      const run = async (encode: typeof draw, shorten = false) => {
+        const enc = device.createCommandEncoder()
+        enc.clearBuffer(results)
+        const pass = enc.beginComputePass()
+        if (shorten) {
+          const dispatch = pass.dispatchWorkgroups.bind(pass)
+          pass.dispatchWorkgroups = (x, y, z) => dispatch(x, y === 169 ? 168 : y, z)
+        }
+        const words = new Uint32Array(128)
+        let entry = 0
+        encode(pass, pair, 0, track, scene.tau / 255, 0, words, () => entry++)
+        pass.end()
+        device.queue.writeBuffer(params, 0, words)
+        device.queue.submit([enc.finish()])
+        return new Float32Array((await wordsOf(device, results, BAND_WORDS)).buffer)
+      }
+      const values = await run(draw), compact = await run(live)
       const piece = readBands([pair], values, true)[0]!.pieces[1]!
-      fits.push({ ...piece, cover: values[6]! })
+      readBands([pair], compact, true, scene.tau)
+      // Repeating the same pair leaves the preceding search's stamps in scratch.
+      const short = scene === scenes[0] ? Array.from(await run(live, true)) : undefined
+      fits.push({ ...piece, cover: values[6]!, full: Array.from(values), live: Array.from(compact), short })
     }
     return { fits, uncaptured: [...g.uncaptured] }
   } finally {

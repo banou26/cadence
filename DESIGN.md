@@ -1202,6 +1202,13 @@ The gate validates every source layer even for an output with no border. Such an
 needs only the lead transform and its header. For an exposed edge, upload a position
 table only if at least one of its entries uses the separable sampling path.
 
+The live border check may omit a displacement search when the piece's mismatch
+is already below the noise limit by more than 0.001 code. Keep this margin for
+rounding the mismatch to three decimal places. Recheck both the raw threshold
+and the rounded comparison on the host. Invalidate the previous scores before
+each search and require all 169 shifts to confirm the measurement or omission
+before accepting the piece. Diagnostic runs still measure every displacement.
+
 For separable border and motion checks mark a sample outside the half-pixel
 margin with -1 in its coordinate table. Test the original double before rounding
 and clamping valid positions to the image. Outside samples supply no colour

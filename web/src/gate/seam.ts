@@ -5,6 +5,7 @@ import type { Piece } from './policy.ts'
 import { f32, H, W } from '../host.ts'
 import { FAR } from '../render/host.ts'
 import { pyFixed } from './moved.ts'
+import { SEEN } from './policy.ts'
 
 /** seam.Seam._band measures pieces 64 pixels long in the outer 16 pixels of frame n. */
 export const LENGTH = 64, BAND = 16
@@ -96,12 +97,17 @@ export const areasOf = (side: Side, a: Matrix, search: boolean): { own: Area, ot
   return { own, other: [x0, y0, Math.min(W, x1 + 1) - x0, Math.min(H, y1 + 1) - y0] }
 }
 
-/** Four floats per piece, mismatch, displacement (-1 when unreadable), cover and a completion stamp. */
+/** Live fits can ignore differences below this limit in codes. Leave one full unit
+ * of the three-decimal rounding for the mismatch and the float32 uniform. */
+export const seamCutoff = (tau: number) => f32(SEEN * tau - 0.001)
+
+/** Four floats per piece, mismatch, displacement (-1 unreadable, -2 below noise), cover and a completion stamp. */
 export const BAND_WORDS = 4 * PIECES_PER_SIDE
 export type Reading = Pair & { pieces: Pick<Piece, 'mismatch' | 'reading' | 'searched'>[] }
 
-/** Check that every piece was measured, then round as seam.Seam.pieces does before applying a policy. */
-export const readBands = (pairs: readonly Pair[], words: Float32Array, searched: boolean): Reading[] =>
+/** A live search can omit a fit only when its rounded mismatch cannot affect any setting.
+ * Diagnostics omit the noise limit in codes and require a full result for each piece. */
+export const readBands = (pairs: readonly Pair[], words: Float32Array, searched: boolean, tau = 0): Reading[] =>
   pairs.map((pair, i) => {
     const pieces = startsOf(pair.side).map((_, j) => {
       const index = i * PIECES_PER_SIDE + j, at = 4 * index
@@ -109,10 +115,12 @@ export const readBands = (pairs: readonly Pair[], words: Float32Array, searched:
       const miss = words[at]!, shift = words[at + 1]!, cover = words[at + 2]!
       if (!Number.isFinite(miss) || miss < 0) throw new Error(`gate: invalid seam mismatch ${miss}`)
       if (!Number.isInteger(cover) || cover < 0 || cover > LENGTH * BAND) throw new Error(`gate: invalid seam cover ${cover}`)
-      if (shift !== -1 && !(searched && Number.isFinite(shift) && shift >= 0 && cover >= LENGTH * BAND / 2)) {
+      const mismatch = Number(pyFixed(miss, 3))
+      const omitted = shift === -2 && searched && miss < seamCutoff(tau) && mismatch <= SEEN * tau
+      if (!omitted && shift !== -1 && !(searched && Number.isFinite(shift) && shift >= 0 && cover >= LENGTH * BAND / 2)) {
         throw new Error(`gate: invalid seam reading ${shift}`)
       }
-      return { mismatch: Number(pyFixed(miss, 3)), reading: shift === -1 ? null : Number(pyFixed(shift, 4)), searched }
+      return { mismatch, reading: shift < 0 ? null : Number(pyFixed(shift, 4)), searched }
     })
     return { ...pair, pieces }
   })

@@ -8,6 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test'
 import { DETAIL_ROWS, TILES } from '../../src/gate/drag.ts'
 import { countsOf, ownOf } from '../../src/gate/card.ts'
 import { DEFAULT, decide } from '../../src/gate/policy.ts'
+import { seamCutoff, startsOf } from '../../src/gate/seam.ts'
 import { H, W } from '../../src/host.ts'
 import { NEAR32 } from '../../src/render/host.ts'
 import { nearest } from '../../src/record/timeline.ts'
@@ -157,6 +158,7 @@ it.for(['default', 'low-power'] as const)('known shifts at the seam on %s', { ti
     const r = await page.evaluate(([p, s]) => window.gate.seamPatterns(p, s), [power, source] as const)
     expect(r.uncaptured).toEqual([])
     expect(r.fits.length).toBe(scenes.length)
+    let omitted = 0, measured = 0
     for (const [i, got] of r.fits.entries()) {
       const expected = fit(scenes[i]!, source === 'tab')
       const where = `${source} scene ${i}`
@@ -164,7 +166,19 @@ it.for(['default', 'low-power'] as const)('known shifts at the seam on %s', { ti
       expect(Math.abs(got.mismatch - expected.mismatch), where).toBeLessThan(0.01)
       expect(got.reading === null, where).toBe(expected.reading === null)
       if (expected.reading !== null) expect(Math.abs(got.reading! - expected.reading), where).toBeLessThan(0.05)
+      for (const j of startsOf(0).keys()) {
+        const at = 4 * j
+        const want = got.full.slice(at, at + 4)
+        if (want[0]! < seamCutoff(scenes[i]!.tau)) {
+          want[1] = -2
+          omitted++
+        } else measured++
+        expect(got.live.slice(at, at + 4), `${where} piece ${j}`).toEqual(want)
+        if (i === 0) expect(got.short![at + 3], `${where} missing final shift`).toBe(-(j + 1))
+      }
     }
+    expect(omitted).toBeGreaterThan(0)
+    expect(measured).toBeGreaterThan(0)
   }
 })
 

@@ -6,7 +6,7 @@ import { matrixOf, readingOf } from '../record/track.ts'
 import { moveOf } from '../render/host.ts'
 import { renderShader } from '../render/shaders.ts'
 import seam from '../wgsl/seam.wgsl?raw'
-import { areasOf, gaussian, PIECES_PER_SIDE, startsOf } from './seam.ts'
+import { areasOf, gaussian, PIECES_PER_SIDE, seamCutoff, startsOf } from './seam.ts'
 
 const BYTES = 240
 const entries = ['seamAcross', 'seamDown', 'seamMismatch', 'seamSearch', 'seamRefine'] as const
@@ -36,7 +36,7 @@ const made = new WeakMap<GPUDevice, Map<string, ReturnType<typeof make>>>()
 
 /** A seam pass borrows the engine's temporary pictures after the batch. The store, the frame prepared
  * for the next batch and the proof and detail buffers remain untouched. Two uniform entries per pair. */
-export const seamOn = async (device: GPUDevice, e: Engine, params: GPUBuffer, results: GPUBuffer, stride: number, search: boolean) => {
+export const seamOn = async (device: GPUDevice, e: Engine, params: GPUBuffer, results: GPUBuffer, stride: number, search: boolean, readingsOnly = false) => {
   if (!made.has(device)) made.set(device, new Map())
   const kept = made.get(device)!
   const key = `${e.source} ${search}`
@@ -66,6 +66,7 @@ export const seamOn = async (device: GPUDevice, e: Engine, params: GPUBuffer, re
       const offset = entry() * stride, at = offset / 4
       words.set([...area, which, layer, side, index * PIECES_PER_SIDE], at)
       floats[at + 8] = tau * 255
+      floats[at + 9] = search && readingsOnly ? seamCutoff(tau * 255) : 0
       floats.set(move.e, at + 12)
       floats.set(weights, at + 20)
       pass.setPipeline(pipes[0]!)

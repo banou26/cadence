@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vite-plus/test'
 
 import { H, W } from '../../src/host.ts'
+import { edgeOf } from '../../src/gate/policy.ts'
 import { areasOf, bandsOf, filledPieces, gaussian, matchOf, pairAt, REACH_WORDS, readBands, startsOf } from '../../src/gate/seam.ts'
+import { packReadings } from '../../src/record/readings.ts'
 import { translation } from '../render/plans.ts'
 
 describe('the pieces of frame n that a fill reaches', () => {
@@ -98,6 +100,44 @@ describe('the side of m placed against n', () => {
     expect(readBands(p, words, true)[0]!.pieces[0]!.reading).toBeNull()
     words[4 * 16 + 3] = -17
     expect(() => readBands(p, words, true)).toThrow('piece 16 unwritten')
+  })
+
+  it('omits only shifts below the noise margin in a live search, at every edge depth', () => {
+    const pair = { n: 4, m: 3, side: 1 as const }, tau = 3.26327
+    const words = new Float32Array(30 * 4)
+    for (let j = 0; j < 17; j++) words.set([3.2621, 7, 1024, j + 1], 4 * j)
+    words.set([3.2636, 1.7, 512, 2], 4)
+    const piecesOf = (live: boolean) => {
+      const bands = readBands([pair], words, true, live ? tau : undefined)
+      return [0, 1].map((j) => matchOf(bands, pair.n, { ...pair, depth: j ? 8 : 12, start: j * 64 }))
+    }
+    const full = piecesOf(false)
+    words[1] = -2
+    const live = piecesOf(true)
+    expect(live[0]).toEqual({ ...full[0], reading: null })
+    expect(live[1]).toEqual(full[1])
+    const edge = (pieces: typeof full) => ({ bare: [0, 0, 0] as const, pieces })
+    const pack = (pieces: typeof full) => packReadings(5, tau, [{ t: 4, edge: edge(pieces) }])
+    expect(pack(live)).toEqual(pack(full))
+    expect(pack(live).outputs[0]![2]).toEqual([[1, 8, 1.7, 3.264]])
+    for (const depth of [1, 5, 8, 9, 12, 16]) {
+      expect(edgeOf(edge(live), tau, depth)).toEqual(edgeOf(edge(full), tau, depth))
+    }
+    expect(() => piecesOf(false)).toThrow('reading')
+    expect(() => readBands([pair], words, false, tau)).toThrow('reading')
+    words[3] = -1
+    expect(() => piecesOf(true)).toThrow('unwritten')
+    words[3] = 1
+    words[2] = 1025
+    expect(() => piecesOf(true)).toThrow('cover')
+    words[2] = 1024
+    for (const miss of [3.2629, 3.2636, 9]) {
+      words[0] = miss
+      expect(() => piecesOf(true)).toThrow('reading')
+    }
+    // Rounding can lift a raw mismatch of 3.2636 above a limit of 3.2637.
+    words[0] = 3.2636
+    expect(() => readBands([pair], words, true, 3.2637)).toThrow('reading')
   })
 
   it('takes out a change in tone even under half cover, counting only sample centres inside', () => {

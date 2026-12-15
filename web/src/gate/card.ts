@@ -568,7 +568,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
   const resolved = query && device.createBuffer({ size: 16 * PIECES, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC })
   const owned = [mask, sums, results, params, ...(resolved ? [resolved] : [])]
   const search = opt.seam === 'full'
-  const seam = opt.seam ? await seamOn(device, e, params, results, ENTRY, search).catch((err) => {
+  const seam = opt.seam ? await seamOn(device, e, params, results, ENTRY, search, opt.readingsOnly).catch((err) => {
     owned.forEach((b) => b.destroy())
     query?.destroy()
     throw err
@@ -1096,7 +1096,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
         stats.longestOf[kind] = Math.max(stats.longestOf[kind] ?? 0, ms)
       })
       if (end && measuring) {
-        readings = [...previous, ...readBands(pairs, new Float32Array(got, stampBytes, readBytes / 4), search)]
+        readings = [...previous, ...readBands(pairs, new Float32Array(got, stampBytes, readBytes / 4), search, opt.readingsOnly ? tau * 255 : 0)]
       } else if (end) {
         data = got.slice(stampBytes, stampBytes + readBytes)
         if (seam) {

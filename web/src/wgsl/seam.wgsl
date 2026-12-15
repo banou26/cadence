@@ -3,7 +3,7 @@
 struct Seam {
   box: vec4u,    // origin, extent of the vertical pass
   which: vec4u,  // 0 for n or 1 for m, layer, side, result offset
-  fit: vec4f,    // noise in codes, then unused
+  fit: vec4f,    // noise in codes, live search cutoff, then unused
   e0: vec4f, e1: vec4f,
   kernel: array<vec4f, 10>,
 }
@@ -93,6 +93,9 @@ fn seamSum(l: u32, v: vec4f) -> vec4f {
   return total;
 }
 
+const SHIFTS = 169u;
+const BELOW_NOISE = -2.0f;
+
 // One 16 x 64 piece per workgroup, four pixels per lane. Subtract the weighted mean so a
 // change in tone alone cannot break the seam. Even a piece under half covered has a mismatch.
 @compute @workgroup_size(256)
@@ -109,14 +112,22 @@ fn seamMismatch(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_i
   let count = max(total.y, 1.0);
   let diff = abs(residual - total.x / count);
   let miss = seamSum(l, vec4f(dot(w, diff), 0.0, 0.0, 0.0)).x / count;
+  // The blurs no longer need dst. Invalidate old score stamps even for a repeated pair.
+  if (SEAM_RADIUS == 9 && l < SHIFTS) { dst[group.x * SHIFTS + l] = vec4f(0.0); }
   if (l == 0u) {
     let k = seam.which.w + group.x;
     let stamp = f32(k + 1u);
-    bands[k] = vec4f(miss, -1.0, total.y, select(stamp, -stamp, SEAM_RADIUS == 9));
+    bands[k] = vec4f(miss, select(-1.0, BELOW_NOISE, miss < seam.fit.y), total.y, select(stamp, -stamp, SEAM_RADIUS == 9));
   }
 }
 
-const SHIFTS = 169u;
+var<workgroup> seamSkip: u32;
+fn belowNoise(piece: u32, l: u32) -> bool {
+  if (seam.fit.y <= 0.0) { return false; }
+  if (l == 0u) { seamSkip = select(0u, 1u, bands[seam.which.w + piece].y == BELOW_NOISE); }
+  return workgroupUniformLoad(&seamSkip) != 0u;
+}
+
 const NO_SCORE = 1e30;
 fn seamShift(i: u32) -> vec2f {
   return vec2f(f32(i % 13u), f32(i / 13u)) - 6.0;
@@ -125,6 +136,11 @@ fn seamShift(i: u32) -> vec2f {
 // The blurs are finished. Reuse dst for the 13 by 13 scores, x varying fastest.
 @compute @workgroup_size(256)
 fn seamSearch(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) l: u32) {
+  let stamp = f32(seam.which.w + group.x + 1u);
+  if (belowNoise(group.x, l)) {
+    if (l == 0u) { dst[group.x * SHIFTS + group.y] = vec4f(NO_SCORE, -stamp, 0.0, 0.0); }
+    return;
+  }
   let d = seamShift(group.y);
   var v = vec3f(0.0);
   for (var j = 0u; j < 4u; j++) {
@@ -137,18 +153,17 @@ fn seamSearch(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_ind
   if (l == 0u) {
     let means = total.xy / max(total.z, 1.0);
     let score = (means.x - means.y * means.y) * (1.0 + 0.01 * dot(d, d));
-    let stamp = f32(seam.which.w + group.x + 1u);
     dst[group.x * SHIFTS + group.y] = vec4f(select(NO_SCORE, score, total.z >= 512.0), stamp, 0.0, 0.0);
   }
 }
 
 // Keep the first minimum even when the scores are equal. An unwritten score invalidates the piece.
-fn seamBest(piece: u32, l: u32) -> vec4f {
+fn seamBest(piece: u32, l: u32, stamp: f32) -> vec4f {
   var v = vec4f(NO_SCORE, f32(l), 0.0, 0.0);
   if (l < SHIFTS) {
     let score = dst[piece * SHIFTS + l];
     v.x = score.x;
-    v.z = select(0.0, 1.0, score.y != f32(seam.which.w + piece + 1u));
+    v.z = select(0.0, 1.0, score.y != stamp);
   }
   seamSums[l] = v;
   workgroupBarrier();
@@ -200,7 +215,14 @@ var<workgroup> seamRight: array<vec2f, 256>;
 // use exactly the samples that are still inside m at this shift.
 @compute @workgroup_size(256)
 fn seamRefine(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) l: u32) {
-  let best = seamBest(group.x, l);
+  let k = seam.which.w + group.x;
+  let stamp = f32(k + 1u);
+  let skip = belowNoise(group.x, l);
+  let best = seamBest(group.x, l, select(stamp, -stamp, skip));
+  if (skip) {
+    if (l == 0u && best.z == 0.0 && bands[k].w == -stamp) { bands[k].w = stamp; }
+    return;
+  }
   var d = seamShift(u32(best.y));
   var reading = -1.0;
   for (var step = 0u; step < 7u; step++) {
@@ -239,9 +261,7 @@ fn seamRefine(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_ind
     reading = fit.z;
   }
   if (l == 0u) {
-    let k = seam.which.w + group.x;
     let result = bands[k];
-    let stamp = f32(k + 1u);
     if (result.w == -stamp && best.z == 0.0) {
       let seen = best.x < NO_SCORE && result.z >= 512.0;
       bands[k] = vec4f(result.x, select(-1.0, reading, seen), result.z, stamp);

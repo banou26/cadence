@@ -26,6 +26,7 @@ type Plan = {
   autoReason: string, reason: string, independentShare?: number,
   selected?: PlaybackShot, revision?: number, pixels?: Retained, sent?: number,
   deferred?: Deferred, selectedEpoch?: number, tried?: number,
+  partial?: Pick<Current, 'epoch' | 'k' | 'colour' | 'offeredUntil'>,
 }
 type Current = {
   plan: Plan, epoch: number, k: number, join: boolean, colour?: DisplayColour, colourBy?: number, offeredUntil?: number,
@@ -200,6 +201,12 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     if (current && (current.epoch !== epoch || current.plan !== plan)) {
       const kept = resumePan(s, current, plan, clock, base)
       if (!kept) {
+        // A recheck can make an earlier pan eligible. The page keeps the
+        // pictures we already sent for the later pan while we draw this one.
+        if (current.epoch === epoch && plan && plan.first < current.plan.first && current.colour) {
+          const { k, colour, offeredUntil } = current
+          current.plan.partial = { epoch, k, colour, offeredUntil }
+        }
         current.source.close()
         release(current.plan)
       }
@@ -241,9 +248,12 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         if (!source) return
         // A seek, resume or settings change exposes the original drawing even if this shot
         // was checked long ago. Prepare the textures before choosing the handoff picture.
-        current = { plan, epoch, k: firstDue(s, shot, time), source, join: time > plan.start }
+        const partial = plan.partial?.epoch === epoch ? plan.partial : undefined
+        plan.partial = undefined
+        current = { plan, epoch, source, join: time > plan.start, ...partial,
+          k: Math.max(firstDue(s, shot, time), partial?.k ?? 0) }
         if (clock.epoch === epoch && (plan.start > clock.time || current.join)) await source.prime(current.k)
-        if (clock.epoch === epoch && current.join) {
+        if (clock.epoch === epoch && current.join && !partial) {
           current.k = firstWhole(s, shot, clock.time + 0.08 * clock.rate)
         }
       }

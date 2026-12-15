@@ -79,33 +79,15 @@ beforeEach(() => {
 })
 afterEach(() => vi.unstubAllGlobals())
 
-it.for([
-  { hz: 144, rate: 3, from: 0, gap: false },
-  { hz: 60, rate: 4, from: 2.004, gap: false },
-  { hz: 24, rate: 1, from: 2, gap: false },
-  { hz: 24, rate: 1, from: 0, gap: true },
-])('keeps the smallest queue usable at $rate x and $hz Hz from $from s', async ({ hz, rate, from, gap }) => {
-  // Run both ends on their real clocks. The synthetic reader supplies every
-  // pose immediately except for the optional half second missing mid-pan.
-  const first = 59, outputs = 480
-  mock.open.mockImplementationOnce(async (_g: unknown, s: Window, hooks: { decision: (d: Decision) => void }) => ({
-    destroy: mock.release, pause: mock.pause,
-    scan: async ({ first: at }: Group) => {
-      if (at) return
-      const held = new Set<number>()
-      mock.draw.mockImplementation(async (k: number) => ({
-        ...displayInterval(s, k, first, outputs, held), image: { close() {} },
-      }))
-      hooks.decision({ first: 24, last: 215, reason: 'moved', shot: {
-        frames: [24, 215], first, outputs, verdict: 'moved', moved: { tracks: [], tau: 0.01, lead: 0 },
-      } })
-    },
-  }))
+const playback = async (from: number, rate: number, bufferMs: number, gap = false) => {
+  const shown: number[] = []
   const doc = Object.assign(new EventTarget(), { hidden: false })
   const video = Object.assign(new EventTarget(), {
     ownerDocument: doc, currentTime: from, playbackRate: rate, paused: false, seeking: false, ended: false, readyState: 4,
   })
-  const canvas = { hidden: true, getContext: () => ({ transferFromImageBitmap() {} }) }
+  const canvas = { hidden: true, getContext: () => ({
+    transferFromImageBitmap(image: { k: number } | null) { if (image) shown.push(image.k) },
+  }) }
   let now = 0, draw: FrameRequestCallback | undefined
   vi.stubGlobal('performance', { now: () => now })
   vi.stubGlobal('navigator', { gpu: {} })
@@ -125,29 +107,109 @@ it.for([
   })
   const client = attachCadence({
     video: video as unknown as HTMLVideoElement, canvas: canvas as unknown as HTMLCanvasElement,
-    workerUrl: '/worker.js', bufferMs: 100,
+    workerUrl: '/worker.js', bufferMs,
   })
   client.onOutput({ type: 'init', data: start.init })
   client.onOutput({ type: 'run', pts: -10, from: 0 })
   client.onOutput({ type: 'fragment', data: Uint8Array.from({ length: 240 }, (_, i) => i).buffer })
   client.onOutput({ type: 'end' })
   await nextTurn()
-  let entries = 0, last = 0, visible = false
-  for (let tick = 0; from + tick * rate / hz < 9; tick++) {
-    now = tick * 1000 / hz
-    video.currentTime = from + tick * rate / hz
+  const tick = async (i: number, hz: number) => {
+    now = i * 1000 / hz
+    video.currentTime = from + i * rate / hz
     draw?.(now)
+    await nextTurn()
+  }
+  return { client, canvas, video, shown, tick }
+}
+
+it.for([
+  { hz: 144, rate: 3, from: 0, gap: false },
+  { hz: 60, rate: 4, from: 2.004, gap: false },
+  { hz: 24, rate: 1, from: 2, gap: false },
+  { hz: 24, rate: 1, from: 0, gap: true },
+])('keeps the smallest queue usable at $rate x and $hz Hz from $from s', async ({ hz, rate, from, gap }) => {
+  // Run both ends on their real clocks. The synthetic reader supplies every
+  // pose immediately except for the optional half second missing mid-pan.
+  const first = 59, outputs = 480
+  mock.open.mockImplementationOnce(async (_g: unknown, s: Window, hooks: { decision: (d: Decision) => void }) => ({
+    destroy: mock.release, pause: mock.pause,
+    scan: async ({ first: at }: Group) => {
+      if (at) return
+      const held = new Set<number>()
+      mock.draw.mockImplementation(async (k: number) => ({
+        ...displayInterval(s, k, first, outputs, held), image: { k, close() {} },
+      }))
+      hooks.decision({ first: 24, last: 215, reason: 'moved', shot: {
+        frames: [24, 215], first, outputs, verdict: 'moved', moved: { tracks: [], tau: 0.01, lead: 0 },
+      } })
+    },
+  }))
+  const { client, canvas, video, tick } = await playback(from, rate, 100, gap)
+  let entries = 0, last = 0, visible = false
+  for (let i = 0; from + i * rate / hz < 9; i++) {
+    await tick(i, hz)
     if (!canvas.hidden) {
       if (!visible) entries++
       last = video.currentTime
     }
     visible = !canvas.hidden
-    await nextTurn()
   }
   expect(client.stats().bufferMs).toBe(100)
   expect(client.stats().shown).toBeGreaterThan(30)
   expect(last).toBeGreaterThan(8.8)
   expect(entries).toBe(gap ? 2 : 1)
+  client.destroy()
+})
+
+it.for([
+  { ms: 500, restart: false },
+  { ms: 1000, restart: false },
+  { ms: 1000, restart: true },
+])('orders a rechecked pan before a queued shot at $ms ms, restarting: $restart', async ({ ms, restart }) => {
+  const checked = (a: number, b: number): Shot => {
+    const span = outputsIn(a, b, 240, [2, 5])
+    const outputs = Array.from({ length: span.outputs }, (_, i): Reading =>
+      [(i + span.first) % 5 ? [0, 0.3, 0, 0, 0, 0, 0] : 0])
+    return { frames: [a, b], ...span, verdict: 'moved',
+      moved: { tracks: [], lead: 0, tau: 0.02, readings: { tau: 5, outputs, changes: [] } } }
+  }
+  const earlier = checked(24, 29), later = checked(30, 215)
+  const pending = Promise.withResolvers<Shot>()
+  mock.recheck.mockReturnValue(pending.promise)
+  mock.open.mockImplementationOnce(async (_g: unknown, s: Window, hooks: { decision: (d: Decision) => void }) => ({
+    destroy: mock.release, pause: mock.pause,
+    scan: async (group: Group) => {
+      if (group.first) return
+      const reason = 'independent motion', share = 0.03
+      const linked = { tracks: [], lead: 0, tau: 0.02, kind: { native: true, format: 'I420', matrix: 'bt709' } as const }
+      hooks.decision({ first: 24, last: 29, reason, deferred: { span: earlier, linked, share, reason } })
+      hooks.decision({ first: 30, last: 215, reason: 'moved', checked: later, shot: later })
+      mock.draw.mockImplementation(async (k: number) => {
+        const shot = k < later.first ? earlier : later
+        return { ...displayInterval(s, k, shot.first, shot.outputs, new Set()), image: { k, close() {} } }
+      })
+    },
+  }))
+  const { client, shown, tick } = await playback(0, 1, 300)
+  await tick(80, 120)
+  client.setMode('keep')
+  client.setBufferMs(ms)
+  for (let i = 81; i <= 102; i++) await tick(i, 120)
+  expect(mock.draw.mock.calls[0]![0]).toBe(later.first)
+  expect(client.stats().queued).toBeGreaterThan(0)
+  if (restart) client.setBufferMs(100)
+  pending.resolve(earlier)
+  await nextTurn()
+  // The later shot has been interrupted. A new selection discards its
+  // queued prefix, so the next epoch must start it again from the cut.
+  const discarded = restart ? client.stats().queued : 0
+  if (restart) client.setMode({ independentPercent: 4 })
+  for (let i = 103; i <= 1080; i++) await tick(i, 120)
+  const total = earlier.outputs + later.outputs
+  expect(shown).toEqual(Array.from({ length: total }, (_, k) => earlier.first + k))
+  expect(client.stats()).toMatchObject({ received: total + discarded, expired: 0, discarded })
+  expect(mock.draw).toHaveBeenCalledTimes(total + discarded)
   client.destroy()
 })
 

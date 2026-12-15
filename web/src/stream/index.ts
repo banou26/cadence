@@ -656,12 +656,17 @@ export const attachCadence = ({
         // when analysis finished early. Only a picture already here can make the cut.
         const pic: Queued = m
         if (m.join.cut !== undefined && time <= m.join.cut) pic.readyAtCut = m.join.cut
+        // A buffered recheck can approve a shot after the next one has started
+        // arriving. Pictures within each shot still arrive in order.
+        let at = queue.length
+        while (at && queue[at - 1]!.join.shot > m.join.shot) at--
         // A coarse clock can pass over the first interval after a hold. Remember
         // that it reached the queue only while the following intervals overlap.
-        const prev = queue.at(-1)
+        const prev = queue[at - 1]
         pic.continuous = m.from === m.notBefore || !!(prev?.continuous && prev.join.shot === m.join.shot &&
           prev.notBefore === m.notBefore && prev.to >= m.from)
-        queue.push(pic)
+        if (at === queue.length) queue.push(pic)
+        else queue.splice(at, 0, pic)
         wake()
         return
       }

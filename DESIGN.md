@@ -1462,6 +1462,9 @@ array. The decoder can supply any later pictures in order. If the required histo
 the display window, start again from the compressed video. A new shot clears the texture index.
 Shots that do not fit have an independent presentation reader.
 Once the page has queued the last output of a shot, the worker can prepare the next shot before the cut.
+If a recheck approves an earlier shot in the meantime, insert its pictures before
+the later shot in the page queue. Resume the later shot at its first unsent
+output, with the same display colour. A new clock epoch discards this progress.
 Two groups can be decoded concurrently with a fixed number of transferable buffers.
 The last scan releases its device and decoders while the player can still show or revisit checked shots
 in the remaining window.

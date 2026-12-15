@@ -16,8 +16,10 @@ worker time to finish.
 
 When entering a pan already on screen, including after a pause, seek or mode change, the overlay waits
 for a whole source picture it can match to the video surface. This also applies when the pan passed
-its checks early but the first picture arrived late. Playback stays original until that match.
-If the browser cannot identify the drawing this can mean waiting for the next shot.
+its checks early but the first picture arrived late. If the start is missing, Cadence also waits for
+about 83 ms of consecutive pictures at normal speed, or the rest of a shorter shot. This prevents a
+brief flash when only one or two pictures are ready. The original video stays visible until the
+handoff. If the browser cannot identify the drawing, this can mean waiting for the next shot.
 
 Analysis, WebGPU commands and rendering run in a dedicated worker. The page copies the
 player's compressed fragment once and transfers that copy. Inside the worker, the scanner

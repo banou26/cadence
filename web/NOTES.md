@@ -7153,3 +7153,52 @@ In a paired test of outputs 85 through 255 of the second pan on AMD,
 the 66 packing passes took 61 ms of GPU time, down from 1,262 ms.
 All readings and 112 flags in that shorter test matched. Its wall
 times were 15.860 s before and 14.504 s after.
+
+## Late entry and display uploads, 15 December 2026
+
+With 38 ms page stalls every 187 ms, Chromium twice exposed the video
+inside the 1215 s pan even though all 418 pictures arrived on time.
+The compositor announced the next drawing about 26 ms after the callback
+timestamp. The callback itself arrived late, before that refresh.
+At `e2af668` six repeats had zero internal switches. The page still
+missed refreshes, displaying 314 to 326 pictures in these trials.
+
+In one WebKit 26.5 replay at `a89db40`, the page entered the pan at
+412.428 s with two pictures covering only the next 26 ms. Delivery
+paused for 107 ms. The video reappeared for 49 ms. Waiting for a cycle
+of continuous coverage before that late entry let the page match the
+next whole drawing at 412.512 s in the recorded sequence. A separate
+case at 1269.546 s supplied five pictures on the second refresh.
+Allow half an output of that cycle to have elapsed so the page can use
+the match. The drawing and time checks themselves are unchanged.
+
+In the same replay 107 of 112 gaps over 90 ms between incoming pictures
+within shots coincided with refilling eight slots of the display texture
+array. The renderer now needs only the missing source frames through
+the twelve-frame lookahead. With single-frame reads of a 16-frame AVC
+test clip, restarting after the end packet had fetched the final eight
+packets twice. The corresponding open-group HEVC test failed to return
+consecutive frames. Continuing to receive reordered pictures gave one
+read of each packet and the same plane hashes as FFmpeg in both tests.
+
+Real underruns remain possible. On the 316.817 s shot of a different
+WebKit run, 790 ms elapsed between two deliveries. The clock kept
+advancing. The player showed the source for 633 ms and rejoined.
+Two isolated repeats had gaps of at most 47 and 46 ms. A queue of
+300 ms cannot cover the original stall.
+
+## Sharing the transform of the middle picture, 15 December 2026
+
+The reversal check compares three output pictures in 98 overlapping
+tiles. Computing each column and its inverse in the same workgroup
+reduces the number of dispatches for a full call in seven pieces from
+84 to 70 and removes 3,698,688 bytes of scratch storage. This is per
+gate allocation. Each lane owns the same four storage addresses for
+its reads and writes.
+
+For the 357-output pan, all 333,984 diagnostic words (142 calls,
+98 tiles per call, 24 words per tile) agreed with the earlier shader on each of
+Mac Chromium, WebKit, NVIDIA Blackwell and AMD RDNA 2. The 418-output
+pan also matched in live mode over 166 checks, excluding unused fields
+of skipped tiles. Deliberately dropping the Nyquist column from either
+correlation now fails the coverage check on all four configurations.

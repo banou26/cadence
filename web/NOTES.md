@@ -7104,3 +7104,52 @@ the median time in Chromium went from 231 to 193 ms with packed luma and
 171 to 164 ms with full luma. WebKit was mixed at 159 to 156 ms and
 144 to 151 ms respectively. All cell counts matched. An experimental
 bicubic sampler changed the computed matrices and was discarded.
+
+## Eight motions and a stationary track, 15 December 2026
+
+In Keep, pausing the 1080p AVC episode at 331 s let the worker finish
+tracking the shot from 336.336 to 338.547 s. The frame checks could
+represent all eight moving tracks. The border guard needed the stationary
+track as well, for 18 readings at the two source frames. The renderer
+reserved 16. The resulting error stopped the entire run in both alpha.8
+and alpha.9. Playing straight through could miss the failure if the shot
+started before the worker reached it.
+
+With the capacity fix at `f8bcb25`, desktop Chrome at 144 Hz displayed
+all 133 pictures in the paused test and continued into the next pans.
+In a separate uninterrupted run it reached all 114 selected shots out
+of 938 with no change back to video inside any of them. It displayed
+357 of 357 pictures at 1003.212 s and 418 of 418 at 1215.132 s. Chrome
+reported 551 drops in 34,046 source video frames. This is a separate
+counter from the canvas presentations. Copying 1,451,355,170 bytes of
+compressed input for transfer to the worker took 313 ms in total across
+710 fragments. Each transfer left the host's original buffer intact.
+
+## Measuring the live frame checks, 15 December 2026
+
+Replay the same source planes, camera tracks and instants at each revision.
+The table gives median wall seconds through the last frame check, excluding
+decoding, tracking and presentation. Every output reading matched within
+each adapter. The first pan has three moving tracks and 357 outputs, none
+flagged. The second has one moving track and 418 outputs, 124 flagged.
+
+| Device | 1003 s alpha.9 | 1003 s `e138b7a` | 1215 s alpha.9 | 1215 s `e138b7a` |
+| --- | ---: | ---: | ---: | ---: |
+| Mac Chromium | 4.390 | 3.632 | 6.095 | 4.838 |
+| Mac WebKit | 3.846 | 3.749 | 6.335 | 5.013 |
+| NVIDIA Blackwell | 1.205 | 1.026 | 1.360 | 1.248 |
+| AMD RDNA 2 | 18.651 | 17.178 | 42.476 | 33.560 |
+
+Two runs per build in opposite orders, except for one run per build on
+AMD at 1003 s and six on NVIDIA at 1215 s. The NVIDIA median includes
+the first 2.027 s run of the new shader. AMD still takes longer than
+the shots to check them. Background load and pipeline creation affect
+wall time. The 1215 s neighbour pass on AMD fell from 7.285 to 0.904 s
+of GPU time. The 16 by 16 groups read the motion mask out to the edge
+of each potential tear's isolation window.
+
+The later change at `264de39` packs 32 consecutive pixels per word.
+In a paired test of outputs 85 through 255 of the second pan on AMD,
+the 66 packing passes took 61 ms of GPU time, down from 1,262 ms.
+All readings and 112 flags in that shorter test matched. Its wall
+times were 15.860 s before and 14.504 s after.

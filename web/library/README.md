@@ -300,9 +300,10 @@ stops the worker, closes queued bitmaps, removes listeners and hides the canvas.
   the last keyframe. In the background the worker accepts buffered input and suspends analysis between
   operations. The display device is released in the background and at the end.
   Returning to the tab or replaying can take a moment to prepare new pictures.
-- Auto leaves shots with independent motion original. Unsupported formats, incomplete shots and shots over
-  360 source frames always stay original. Slow hardware can leave more shots original. WebGPU availability
-  alone cannot guarantee 60 fps.
+- Auto leaves shots with independent motion original. The frame checks support up to eight moving
+  tracks plus the stationary track. Shots beyond that limit, incomplete shots and shots over 360
+  source frames stay original. Checking resumes at the next shot. Unsupported formats stay original.
+  Slow hardware can leave more shots original. WebGPU availability alone cannot guarantee 60 fps.
 - The stream retains at most 90 seconds or 96 MiB of compressed video. Input waiting for the worker is
   capped at 48 MiB. With WebCodecs, analysis and display share up to 120 decoded frames within
   640 MiB. The display can take an entire checked shot when it is ready to start preparation, or

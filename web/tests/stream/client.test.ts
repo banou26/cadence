@@ -324,6 +324,165 @@ describe('Cadence attached to a host player', () => {
     r.c.destroy()
   })
 
+  it.for([25.7, 26.9, 45, 47.8])('keeps a held drawing when a delayed callback announces the next refresh %s ms after its timestamp', (ahead) => {
+    let now = 972 + ahead - 11
+    vi.stubGlobal('performance', { now: () => now })
+    const r = rig()
+    const close = vi.fn()
+    vi.stubGlobal('VideoFrame', function () { return { timestamp: 1_000_000, close } })
+    r.start()
+    r.enter(0.94)
+    const join = { shot: 0, pts: null }
+    const copy = r.picture(0.96, 1, { join, sourceOnly: true })
+    const next = r.picture(1, 1.02, { join, holdEnd: 1 })
+    r.tick(0.974, 958)
+    expect(r.receive).toHaveBeenLastCalledWith(copy)
+    expect(r.present(1, 972, 972 + ahead)).toBe(true)
+    r.tick(0.9745, 972)
+    expect(r.canvas.hidden).toBe(false)
+    expect(r.receive).toHaveBeenLastCalledWith(copy)
+    expect(close).not.toHaveBeenCalled()
+    now = 972 + ahead
+    r.tick(ahead > 42 ? 1.002 : 0.997, now)
+    expect(close).toHaveBeenCalledTimes(ahead > 42 ? 0 : 1)
+    expect(r.canvas.hidden).toBe(false)
+    expect(r.receive).toHaveBeenLastCalledWith(next)
+    r.c.destroy()
+  })
+
+  it.for([0.991, 0.997])('does not predict entry into a future copy on a repeated clock at %s', (raw) => {
+    let now = 1011
+    let stamp = 23 / 24
+    vi.stubGlobal('performance', { now: () => now })
+    const r = rig()
+    const close = vi.fn()
+    vi.stubGlobal('VideoFrame', function () { return { timestamp: Math.round(stamp * 1e6), close } })
+    r.start()
+    r.enter(0.94)
+    const join = { shot: 0, pts: null }
+    const last = r.picture(0.96, 1, { join })
+    const copy = r.picture(1, 1.0125, { join, sourceOnly: true })
+    r.picture(1.0125, 1.03, { join, holdEnd: 1.0125 })
+    r.tick(raw - 0.016, 962)
+    r.tick(raw, 978)
+    r.present(1, 995, 1022)
+    r.tick(raw, 995)
+    expect(r.canvas.hidden).toBe(false)
+    expect(r.receive).toHaveBeenLastCalledWith(last)
+    expect(close).not.toHaveBeenCalled()
+    stamp = 1
+    now = 1022
+    r.tick(raw, now)
+    expect(r.receive).toHaveBeenLastCalledWith(copy)
+    expect(close).toHaveBeenCalledOnce()
+    r.c.destroy()
+  })
+
+  it('confirms a delayed report at the first refresh after its scheduled display', () => {
+    let now = 1050.3
+    vi.stubGlobal('performance', { now: () => now })
+    const r = rig()
+    const close = vi.fn()
+    vi.stubGlobal('VideoFrame', function () { return { timestamp: 1_009_000, close } })
+    r.start()
+    r.enter(0.96)
+    const join = { shot: 0, pts: null }
+    const checked = r.picture(0.98, 0.9964, { join })
+    r.picture(0.9964, 1.009, { join, sourceOnly: true })
+    const next = r.picture(1.009, 1.03, { join, holdEnd: 1.009, sourceOnly: true })
+    r.tick(0.98596, 1010)
+    r.present(1.009, 1012.2, 1053.6)
+    r.tick(0.98613, 1037)
+    r.tick(0.98633, 1046)
+    expect(r.receive).toHaveBeenLastCalledWith(checked)
+    expect(close).not.toHaveBeenCalled()
+    now = 1060.4
+    r.tick(0.998, 1059.9)
+    expect(r.receive).toHaveBeenLastCalledWith(next)
+    expect(r.canvas.hidden).toBe(false)
+    expect(close).toHaveBeenCalledOnce()
+    r.c.destroy()
+  })
+
+  it('forgets a pending handoff when playback has already passed the copy', () => {
+    let now = 1010
+    vi.stubGlobal('performance', { now: () => now })
+    const r = rig()
+    const read = vi.fn()
+    vi.stubGlobal('VideoFrame', function () { read(); return { timestamp: 1_009_000, close() {} } })
+    r.start()
+    r.enter(0.93)
+    const join = { shot: 0, pts: null }
+    r.picture(0.95, 0.962, { join, sourceOnly: true })
+    r.picture(0.962, 0.976, { join, holdEnd: 0.962 })
+    const checked = r.picture(0.976, 1, { join, holdEnd: 0.962 })
+    const next = r.picture(1, 1.02, { join, holdEnd: 0.962 })
+    r.present(1, 976.4, 1019.7)
+    r.tick(0.98, 976.4)
+    expect(r.receive).toHaveBeenLastCalledWith(checked)
+    now = 1025.5
+    r.tick(0.995, 1025.2)
+    expect(r.canvas.hidden).toBe(false)
+    expect(r.receive).toHaveBeenLastCalledWith(checked)
+    expect(read).not.toHaveBeenCalled()
+    r.tick(1.005, 1035)
+    expect(r.receive).toHaveBeenLastCalledWith(next)
+    r.c.destroy()
+  })
+
+  it.for(['gap', 'cut', 'expired', 'fast', 'conflict', 'too early'])('rejects an invalid delayed handoff (%s)', (kind) => {
+    let now = 1005
+    vi.stubGlobal('performance', { now: () => now })
+    const r = rig()
+    if (kind === 'fast') r.video.playbackRate = 2
+    const close = vi.fn()
+    vi.stubGlobal('VideoFrame', function () { return { timestamp: kind === 'conflict' ? 958_000 : 1_000_000, close } })
+    const late = kind === 'expired' ? 35 : 15
+    const wall = now - late, due = now + (kind === 'too early' ? 23 : 12)
+    r.start()
+    r.enter(0.94)
+    const join = { shot: 0, pts: null }
+    const copy = r.picture(0.96, 1, { join, sourceOnly: true })
+    const next = r.picture(kind === 'gap' ? 1.005 : 1, 1.02, {
+      join: kind === 'cut' ? { shot: 24, pts: null, cut: 1 } : join,
+      notBefore: kind === 'cut' ? 1 : 0, holdEnd: 1,
+    })
+    r.tick(0.973, wall - 15)
+    r.present(1, wall, due)
+    r.tick(0.974, wall)
+    expect(r.receive).toHaveBeenLastCalledWith(copy)
+    if (kind === 'cut' || kind === 'gap' || kind === 'too early') {
+      expect(r.canvas.hidden).toBe(true)
+    } else {
+      expect(r.canvas.hidden).toBe(false)
+      now = due + (kind === 'expired' ? 23 : kind === 'fast' ? 12 : 0)
+      r.tick(0.99, now)
+      expect(r.canvas.hidden).toBe(true)
+      expect(close).toHaveBeenCalledTimes(kind === 'conflict' ? 1 : 0)
+    }
+    expect(r.receive).not.toHaveBeenCalledWith(next)
+    r.c.destroy()
+  })
+
+  it.for(['timed', 'untimed'])('a delayed callback cannot extend the deadline for joining on a %s video surface', (kind) => {
+    let now = 115
+    vi.stubGlobal('performance', { now: () => now })
+    const r = rig()
+    const pixels = matchingPixels()
+    const read = vi.fn(() => ({ data: pixels }))
+    vi.stubGlobal('OffscreenCanvas', function () { return { getContext: () => ({ drawImage: vi.fn(), getImageData: read }) } })
+    vi.stubGlobal('VideoFrame', function () { return { timestamp: kind === 'timed' ? 1_000_000 : 17, close: vi.fn() } })
+    r.start()
+    r.picture(1.008, 1.037, { join: { shot: 24, pts: 1 } })
+    r.present(kind === 'timed' ? 1.042 : 1, 100, 126)
+    if (kind === 'untimed') now = 138
+    r.tick(1.006, now)
+    expect(read).not.toHaveBeenCalled()
+    expect(r.canvas.hidden).toBe(true)
+    expect(r.receive).not.toHaveBeenCalled()
+    r.c.destroy()
+  })
+
   it('waits for the expected presentation time before leaving a held drawing', () => {
     const r = rig()
     vi.stubGlobal('VideoFrame', function () { return { timestamp: 1_000_000, close: vi.fn() } })
@@ -456,7 +615,9 @@ describe('Cadence attached to a host player', () => {
     r.c.destroy()
   })
 
-  it('does not flash the overlay between holds when only alternate drawings agree', () => {
+  it.for(['alternating', 'delayed'])('requires consecutive agreements to restore holds after %s reports', (kind) => {
+    let now = 990
+    vi.stubGlobal('performance', { now: () => now })
     const r = rig()
     let stamp = 0.958
     vi.stubGlobal('VideoFrame', function () { return { timestamp: Math.round(stamp * 1e6), close: vi.fn() } })
@@ -475,9 +636,22 @@ describe('Cadence attached to a host player', () => {
         r.picture(from, to, { join: { shot: 0, pts: sourceOnly ? null : from }, sourceOnly, holdEnd: from })
         next++
       }
-      stamp = (i < 9 && i % 2 === 0) ? time - 1 / 24 : time
-      expect(r.present(time, time * 1000)).toBe(true)
-      r.tick(i ? time : 0.99, time * 1000)
+      const delayed = kind === 'delayed' && i === 8
+      const wrong = kind === 'alternating' ? i < 9 && i % 2 === 0 : !i || delayed
+      stamp = wrong ? time - 1 / 24 : time
+      if (delayed) {
+        // The eighth report expires before display. Seven earlier matches
+        // cannot be carried over to the ninth report.
+        now = time * 1000 - 11
+        expect(r.present(time, now - 35, now + 11)).toBe(true)
+        r.tick(time - 0.011, now - 35)
+        now += 11
+        r.tick(time - 0.004, now)
+      } else {
+        now = time * 1000 - (kind === 'delayed' ? 8 : 0)
+        expect(r.present(time, now)).toBe(true)
+        r.tick(i ? time : 0.99, now)
+      }
       expect(r.canvas.hidden, `drawing ${i}`).toBe(i < 16)
     }
     r.c.destroy()

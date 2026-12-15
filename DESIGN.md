@@ -1319,6 +1319,19 @@ the media clock catches up, including when the next picture is missing.
 Treat the queued continuation like a planned hold only while every interval
 from the copy onward is accounted for. A missing interval, a stall or a cut
 ends it.
+
+After the page misses a refresh, the callback timestamp can lag its delivery.
+If the report is still within 42 ms of playback at delivery and the remaining
+time to display is positive and at most half a frame, a continuous run through
+a source copy can wait for that refresh. During this wait only the video
+clock can advance the picture. Recheck the queue then. The copy may
+already have passed. Allow confirmation only within half a frame of that display
+time and only with the matching video surface and the usual media clock bound.
+An expired report can retire the previous picture but cannot select a new one.
+Replacing a delayed report before confirming its drawing resets the consecutive
+match count used for recovery.
+This wait never extends the time to enter a shot or cross a cut.
+
 An absent copy leaves a gap. Opening and trailing holds use the underlying
 video. A shot with every output held stays original. Recompute the
 set of copies on each mode change from that mode's measured flags. This leaves

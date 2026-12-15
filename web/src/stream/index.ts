@@ -42,7 +42,11 @@ export type Cadence = {
 }
 
 type Queued = Picture & { readyAtCut?: number, continuous?: boolean }
-type Presentation = { pts: number, wall: number, expected: number, checked?: number, conflict?: number }
+type Presentation = {
+  pts: number, wall: number, expected: number,
+  delayedUntil?: number, awaitingCopy?: boolean,
+  checked?: number, conflict?: number,
+}
 
 const MAX_PENDING = 48 * 1024 * 1024
 const MAX_PICTURES = 24
@@ -264,7 +268,19 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
         frameRequest = undefined
         const ahead = expectedDisplayTime - wall
         const expected = ahead > 0 && ahead <= 1000 * HALF_FRAME ? expectedDisplayTime : wall
-        presented = Number.isFinite(mediaTime) ? { pts: mediaTime, wall, expected } : undefined
+        // After a page stall the callback timestamp can be a refresh old.
+        // Wait for the announced refresh before retiring a visible drawing.
+        // A delayed callback cannot extend the deadline for joining a shot.
+        let delayedUntil: number | undefined
+        if (ahead > 1000 * HALF_FRAME) {
+          const now = performance.now()
+          const remaining = expectedDisplayTime - now
+          if (remaining > 0 && remaining <= 1000 * HALF_FRAME && (now - wall) * video.playbackRate <= 42) delayedUntil = expectedDisplayTime
+        }
+        // A delayed presentation replaced before it was checked breaks
+        // the sequence of matching drawings required to resume.
+        if (disputed && presented?.delayedUntil !== undefined && presented.pts > disputed.pts + 0.0011) disputed.matches = 0
+        presented = Number.isFinite(mediaTime) ? { pts: mediaTime, wall, expected, delayedUntil } : undefined
         if (presented) match?.present(mediaTime)
         if (disputed && (!presented || mediaTime <= disputed.pts + 0.0011)) disputed.matches = 0
         observe()
@@ -311,8 +327,11 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
   // A tiny change in currentTime need not be the full delay of a drawing.
   // Only a due presentation and the video together can confirm its boundary.
   // An undefined result means playback reached a gap, a cut or a video hold.
-  const copyBoundary = (raw: number, limit: number, report?: Presentation) => {
-    if (canvas.hidden || !report || report.pts <= raw) return raw
+  const copyBoundary = (raw: number, limit: number, wall: number, report?: Presentation) => {
+    if (!report) return raw
+    const wasWaiting = report.awaitingCopy
+    report.awaitingCopy = false
+    if (canvas.hidden || report.pts <= raw) return raw
     if (report.checked !== undefined) return Math.max(raw, report.checked)
     let through = to, copy = sourceOnly
     for (const p of queue) {
@@ -320,10 +339,18 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
       copy ||= !!p.sourceOnly
       if (Math.abs(through - report.pts) <= 0.0011) {
         if (!copy || !step) return raw
-        if (report.pts <= limit && surfaceIs(through)) report.checked = through
+        // Only this uninterrupted run can wait. Recheck it on the next
+        // refresh because the clock may have passed the copy in the meantime.
+        if (report.delayedUntil !== undefined && wall + 1 < report.delayedUntil) {
+          report.awaitingCopy = true
+          return raw
+        }
+        const stale = wasWaiting && report.delayedUntil !== undefined &&
+          (Math.max(wall, performance.now()) - report.delayedUntil) * video.playbackRate > 1000 * HALF_FRAME
+        if (!stale && report.pts <= limit && surfaceIs(through)) report.checked = through
         else {
           report.conflict = through
-          disputed = { pts: report.pts, matches: 0 }
+          if (!stale) disputed = { pts: report.pts, matches: 0 }
         }
         return Math.max(raw, report.checked ?? raw)
       }
@@ -350,18 +377,21 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
       (wall - presented.wall) * video.playbackRate <= 42 ? presented : undefined
     // The surface can trail alternate reports. Check distinct drawings at
     // their display time, since a report may arrive one refresh early.
-    if (disputed && current && current.pts > disputed.pts + 0.0011) {
+    if (disputed && current && (current.delayedUntil ?? current.expected) <= wall + 1 && current.pts > disputed.pts + 0.0011) {
       disputed.pts = current.pts
       disputed.matches = current.pts <= limit && surfaceIs(current.pts) ? disputed.matches + 1 : 0
       if (disputed.matches === 8) disputed = undefined
     }
-    const boundary = copyBoundary(raw, limit, current)
+    // A delayed report that was fresh on arrival may confirm this one
+    // boundary within half a frame of its expected display time.
+    const boundary = copyBoundary(raw, limit, wall, presented?.awaitingCopy ? presented : current)
+    const awaitingCopy = presented?.awaitingCopy
     const reached = boundary ?? raw
     const gap = boundary === undefined
     // A due but disputed report can retire the old drawing. It cannot
     // authorize a new one or repeated handoffs between nearby holds.
     const conflict = presented?.conflict !== undefined && raw < presented.conflict
-    let time = Math.max(reached, presented?.conflict ?? raw, raw + Math.min(step, Math.max(0, elapsed)))
+    let time = awaitingCopy ? reached : Math.max(reached, presented?.conflict ?? raw, raw + Math.min(step, Math.max(0, elapsed)))
     // Protect only a source copy with a contiguous successor in this pan.
     // The clock can cross a whole slot between ticks. Do not rewind to the
     // previous drawing or hold the last picture across a cut.
@@ -393,7 +423,7 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
     // The compositor and currentTime can change drawings on different refreshes. Near a boundary
     // trust the compositor only if it positively identifies this picture's own source timestamp.
     const matches = (p: Picture, side: Edge['side']) => {
-      if (!presented || p.edge?.side !== side || Math.abs(p.edge.pts - presented.pts) > 0.0011) return false
+      if (awaitingCopy || !presented || p.edge?.side !== side || Math.abs(p.edge.pts - presented.pts) > 0.0011) return false
       const age = wall - presented.wall
       const boundary = side === 'first' ? p.from : p.to
       // The unchanged media clock can be a full tick behind the picture the compositor just
@@ -413,7 +443,7 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
     }
     // Retire the previous drawing at a gap, but let the new one use its
     // normal entry check on this refresh before exposing the video.
-    const passed = (end: number) => current && end <= current.pts + 0.0011
+    const passed = (end: number) => !awaitingCopy && current && end <= current.pts + 0.0011
     const overtaken = (p: Queued) => (gap || p.sourceOnly || (canvas.hidden && p === afterCopy)) && passed(p.to)
     while (queue.length && (entry(queue[0]!) === null || overtaken(queue[0]!) ||
       (queue[0]!.to <= time && !matches(queue[0]!, 'last')))) {

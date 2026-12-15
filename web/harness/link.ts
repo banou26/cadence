@@ -2,14 +2,16 @@ import type { Gpu, Power } from '../src/device.ts'
 import type { Chain, LinkPair, Ops } from '../src/link/chains.ts'
 import type { Card } from '../src/link/card.ts'
 
-import { open, storage } from '../src/device.ts'
+import { bind, dispatch, open, pipeline, read, storage, uniform } from '../src/device.ts'
 import { f16bits } from '../src/host.ts'
-import { cardOn } from '../src/link/card.ts'
+import { cardOn, matrixWords } from '../src/link/card.ts'
 import { chains, finer, inverse, rigidOf, shareOf } from '../src/link/chains.ts'
 import { exactOf } from '../src/link/exact.ts'
 import { feedOfMkv, urlBytes } from '../src/play/mkv.ts'
 import { frameSource } from '../src/source/index.ts'
 import { scout } from '../src/scout/index.ts'
+import arithmetic from '../src/wgsl/arithmetic.wgsl?raw'
+import voteShader from '../src/wgsl/vote.wgsl?raw'
 
 // The chains' page of the harness (link1, slice 3): the tab's chains held to the reference's golden shots
 // (web/tools/analysis.py link, served from $CADENCE_GOLDEN/link/): every measurement fed the reference's inputs
@@ -560,6 +562,60 @@ const linkTie = async (power: Power, full = false) => {
   return { power, info: g.info, vote: answers[0]![0]!, shows: parts.sums[5], showsCount: parts.counts[5], area: parts.sums[6], uncaptured: g.uncaptured }
 }
 
+/** Compare the four shared neighbourhoods with independent samples and the identity shortcut
+ * with a full projection. Include cropped patches and sums of very different magnitudes. */
+const linkSamples = async (power: Power, full: boolean) => {
+  const g = await gpu(power), { device } = g
+  const code = `
+    @compute @workgroup_size(16, 16)
+    fn compare(@builtin(global_invocation_id) g: vec3u) {
+      let x = 2u * g.x;
+      let y = 2u * ((g.y * 37u + g.x) % PH);
+      let p = place(0u, f32(x), f32(y), f32(W - 1u), f32(H - 1u));
+      if (p.ix != identityAt(x, W - 1u) || p.iy != identityAt(y, H - 1u)) { atomicAdd(&counts[1], 1u); }
+      let ix = f32(x) + f32(g.y % 5u) * 0.25;
+      let iy = f32(y) + f32(g.x % 5u) * 0.25;
+      let r = readingAt(Place(ix, iy, true), x, y);
+      let b = bi(ix, iy);
+      let a = around(b.x0, b.y0);
+      let c = around(b.x1, b.y0);
+      let d = around(b.x0, b.y1);
+      let e = around(b.x1, b.y1);
+      let low = mix4(b, a.x, c.x, d.x, e.x, pr.zero);
+      let high = mix4(b, a.y, c.y, d.y, e.y, pr.zero);
+      let value = mix4(b, a.z, c.z, d.z, e.z, pr.zero);
+      let mean = mix4(b, a.w, c.w, d.w, e.w, pr.zero);
+      let sample = lumaA(x, y);
+      let residual = max(low - sample, 0.0) + max(sample - high, 0.0);
+      if (any(vec4f(r.value, r.mean, r.range, r.r) != vec4f(value, mean, high - low, residual))) {
+        atomicAdd(&counts[2], 1u);
+      }
+      atomicAdd(&counts[0], 1u);
+    }`
+  const pipe = await pipeline(device, 'compare vote samples', [arithmetic, voteShader, code].join('\n'),
+    full ? { FULL_LUMA: 1 } : {}, 'compare')
+  let seed = 371
+  const random = () => {
+    seed = (Math.imul(1664525, seed) + 1013904223) >>> 0
+    return seed
+  }
+  const pixels = full ? new Float32Array(1920 * 1080) : new Uint16Array(1920 * 1080)
+  for (let i = 0; i < pixels.length; i++) {
+    const v = random() >>> 31 ? (random() % 1024) / 16777216 : random() / 4294967296
+    pixels[i] = full ? v : f16bits(v)
+  }
+  const frame = storage(device, pixels)
+  const matrix = storage(device, matrixWords([1, 0, 0, 0, 1, 0, 0, 0, 1]))
+  const u = uniform(device, new Uint32Array(12))
+  const counts = storage(device, 16)
+  try {
+    dispatch(device, pipe, bind(device, pipe, [u, frame, frame, matrix, undefined, undefined, counts]), [60, 2])
+    return { counts: [...new Uint32Array(await read(device, counts, 16))], uncaptured: [...g.uncaptured] }
+  } finally {
+    for (const b of [frame, matrix, u, counts]) b.destroy()
+  }
+}
+
 /** Reuse the same two vote slots for dense, sparse and empty regions. Each
  * active cell covers 16 points inside one dark or bright 128 px stripe. */
 const linkSparse = async (power: Power, full: boolean) => {
@@ -677,7 +733,7 @@ const linkResident = async (power: Power) => {
   }
 }
 
-const entries = { linkTie, linkSparse, linkBatch, linkResident, linkArith, linkParts, linkChains, linkOwn, linkTab, linkCost, linkPlaces, linkExact, linkFlush, linkOwnedBatch }
+const entries = { linkTie, linkSamples, linkSparse, linkBatch, linkResident, linkArith, linkParts, linkChains, linkOwn, linkTab, linkCost, linkPlaces, linkExact, linkFlush, linkOwnedBatch }
 
 declare global {
   interface Window {

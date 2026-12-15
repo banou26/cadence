@@ -1021,9 +1021,21 @@ buffers after submitting the batch. Each pair still has its own writable jobs.
 
 The motion votes upload the used prefix of their matrix table once before each submission,
 including work handed to alignment. Keep the high and low parts in their original order.
+For a vote against the identity, normalize each coordinate using the integer
+numerator twice its index less the last index. Keep the rounding on the return
+to pixel coordinates. An explicit base still uses the full projection.
+
+The four 3 by 3 neighbourhoods of a bilinear luma read share a 4 by 4
+patch in the interior. Add each neighbourhood in raster order, rounding
+after each addition. For a nonzero sum of half-precision luma values, divide
+its normalized significand by nine with integer rounding. A cropped patch
+retains its own pixel count and the general division.
+
 Four adjacent cells share a workgroup. When every weight is exactly zero, write
 all seven zero sums before returning. The next reduction also reads slots reused
 after a dense vote. Keep the original order of the 64 contributions otherwise.
+Reduce the seven totals in independent groups, preserving each sum's stride
+and order of additions.
 Only immutable parameters can be reused within that shot. Keep at most 192 such blocks and
 release any overflow with its submission. Read the timestamps directly from the mapped
 buffer and copy the result words once, without the timestamps.

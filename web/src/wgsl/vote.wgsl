@@ -13,7 +13,7 @@ const CELLS: u32 = 32400u;
 const GROUPS: u32 = 8100u;   // workgroups of a reading: 60 x 135, four cells each
 
 struct Params {
-  count: u32, slot: u32, hold: u32, mats: u32,   // matrices in the list, the first output slot, _owned's hold, offset of the list
+  count: u32, slot: u32, hold: u32, mats: u32,   // matrix count, first slot, hold (in vote: identity base), matrix offset
   t1: f32, t2: f32, told: f32, zero: f32,        // f32(tau), f32(2 tau), f32((4 + 2 * 16 / 9) tau ** 2), 0 (not foldable)
   keep: f32, one: f32, p2: f32, p3: f32,        // f32(0.9), 1 (not foldable), carry's enter (link2), -
 }
@@ -140,6 +140,21 @@ fn around(x: u32, y: u32) -> vec4f {
   return vec4f(lo, hi, lumaB(x, y), div(s, f32((r1 - r0 + 1) * (c1 - c0 + 1))));
 }
 
+// A nonzero sum of nine half-precision lumas and its mean are normal f32 values.
+// Normalize the significand before dividing. Nine is odd, so rounding has no ties.
+fn ninth(s: f32) -> f32 {
+  if (s == 0.0) { return 0.0; }
+  let bits = bitcast<u32>(s);
+  let m = (bits & 0x7fffffu) | 0x800000u;
+  let shift = select(4u, 3u, m >= 0x900000u);
+  let q = ((m << shift) + 4u) / 9u;
+  return bitcast<f32>((bits & 0xff800000u) - ((shift + 1u) << 23u) + q);
+}
+
+fn fourValues(x: u32, y: u32) -> vec4f {
+  return vec4f(lumaB(x, y), lumaB(x + 1u, y), lumaB(x + 2u, y), lumaB(x + 3u, y));
+}
+
 // one reading: the interval residual of a at the point, b's value and mean read there, whether the place is inside,
 // and the 3 x 3 range read there (hi - lo)
 struct Reading { r: f32, value: f32, mean: f32, range: f32, inside: bool }
@@ -153,10 +168,48 @@ fn reading(m: u32, i: u32, j: u32) -> Reading {
 
 fn readingAt(p: Place, x: u32, y: u32) -> Reading {
   let b = bi(p.ix, p.iy);
-  let nw = around(b.x0, b.y0);
-  let ne = around(b.x1, b.y0);
-  let sw = around(b.x0, b.y1);
-  let se = around(b.x1, b.y1);
+  var nw: vec4f;
+  var ne: vec4f;
+  var sw: vec4f;
+  var se: vec4f;
+  if (b.x0 > 0u && b.y0 > 0u && b.x0 + 2u < W && b.y0 + 2u < H) {
+    // The four 3 x 3 neighbourhoods share a 4 x 4 patch. Each vector
+    // contains the same tap of NW, NE, SW and SE, in that order.
+    let r0 = fourValues(b.x0 - 1u, b.y0 - 1u);
+    let r1 = fourValues(b.x0 - 1u, b.y0);
+    let r2 = fourValues(b.x0 - 1u, b.y1);
+    let r3 = fourValues(b.x0 - 1u, b.y1 + 1u);
+    let a0 = vec4f(r0.xy, r1.xy);
+    let a1 = vec4f(r0.yz, r1.yz);
+    let a2 = vec4f(r0.zw, r1.zw);
+    let b0 = vec4f(r1.xy, r2.xy);
+    let b1 = vec4f(r1.yz, r2.yz);
+    let b2 = vec4f(r1.zw, r2.zw);
+    let c0 = vec4f(r2.xy, r3.xy);
+    let c1 = vec4f(r2.yz, r3.yz);
+    let c2 = vec4f(r2.zw, r3.zw);
+    let low = min(min(min(a0, a1), min(a2, b0)), min(min(b1, b2), min(min(c0, c1), c2)));
+    let high = max(max(max(a0, a1), max(a2, b0)), max(max(b1, b2), max(max(c0, c1), c2)));
+    // An ordinary unrolled sum lets Metal change the rounding order.
+    let one = vec4f(1.0 + pr.zero);
+    var sum = fma(a0, one, a1);
+    sum = fma(sum, one, a2);
+    sum = fma(sum, one, b0);
+    sum = fma(sum, one, b1);
+    sum = fma(sum, one, b2);
+    sum = fma(sum, one, c0);
+    sum = fma(sum, one, c1);
+    sum = fma(sum, one, c2);
+    nw = vec4f(low.x, high.x, b1.x, ninth(sum.x));
+    ne = vec4f(low.y, high.y, b1.y, ninth(sum.y));
+    sw = vec4f(low.z, high.z, b1.z, ninth(sum.z));
+    se = vec4f(low.w, high.w, b1.w, ninth(sum.w));
+  } else {
+    nw = around(b.x0, b.y0);
+    ne = around(b.x1, b.y0);
+    sw = around(b.x0, b.y1);
+    se = around(b.x1, b.y1);
+  }
   let z = pr.zero;
   let lo = mix4(b, nw.x, ne.x, sw.x, se.x, z);
   let hi = mix4(b, nw.y, ne.y, sw.y, se.y, z);
@@ -164,6 +217,21 @@ fn readingAt(p: Place, x: u32, y: u32) -> Reading {
   let mean = mix4(b, nw.w, ne.w, sw.w, se.w, z);
   let a = lumaA(x, y);
   return Reading(max(lo - a, 0.0) + max(a - hi, 0.0), value, mean, hi - lo, p.inside);
+}
+
+// For the identity the normalized coordinate has an exact integer numerator.
+// Keep grid_sample's rounding back to image coordinates even at a whole pixel.
+fn identityAt(p: u32, last: u32) -> f32 {
+  let scale = f32(last);
+  let g = div(f32(2u * p) - scale, scale);
+  return clamp(prod((g + 1.0) * 0.5, scale, pr.zero), 0.0, scale);
+}
+
+fn baseReading(i: u32, j: u32) -> Reading {
+  if (pr.hold == 0u) { return reading(pr.mats, i, j); }
+  let x = 2u * j;
+  let y = 2u * i;
+  return readingAt(Place(identityAt(x, W - 1u), identityAt(y, H - 1u), true), x, y);
 }
 
 var<workgroup> squares: array<f32, 64>;
@@ -196,7 +264,7 @@ fn vote(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
   var rk = r0;
   var d = 0.0;
   if (w != 0.0) {
-    r0 = reading(pr.mats, i, j);
+    r0 = baseReading(i, j);
     rk = reading(pr.mats + k, i, j);
     d = r0.mean - rk.mean;
   }
@@ -233,22 +301,20 @@ fn vote(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
 
 var<workgroup> partial: array<f32, 256>;
 
-// a slot's seven sums of its GROUPS workgroups (z = the slot less pr.slot): f32, each invocation a stride, then halves
+// One group per slot and sum. Within a sum keep the same stride and halving order.
 @compute @workgroup_size(256)
 fn reduce(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
   let slot = pr.slot + wg.x;
-  for (var v = 0u; v < 7u; v++) {
-    var s = 0.0;
-    for (var g = li; g < GROUPS; g += 256u) { s = s + parts[(slot * GROUPS + g) * 7u + v]; }
-    partial[li] = s;
-    workgroupBarrier();
-    for (var h = 128u; h > 0u; h >>= 1u) {
-      if (li < h) { partial[li] = partial[li] + partial[li + h]; }
-      workgroupBarrier();
-    }
-    if (li == 0u) { sums[slot * 8u + v] = partial[0]; }
+  let v = wg.y;
+  var s = 0.0;
+  for (var g = li; g < GROUPS; g += 256u) { s = s + parts[(slot * GROUPS + g) * 7u + v]; }
+  partial[li] = s;
+  workgroupBarrier();
+  for (var h = 128u; h > 0u; h >>= 1u) {
+    if (li < h) { partial[li] = partial[li] + partial[li + h]; }
     workgroupBarrier();
   }
+  if (li == 0u) { sums[slot * 8u + v] = partial[0]; }
 }
 
 // a region's f32 sum into sums[slot * 8 + 7]: one workgroup, each invocation a stride of cells, then halves

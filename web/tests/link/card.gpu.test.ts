@@ -21,7 +21,7 @@ beforeAll(async () => {
 })
 afterAll(async () => { await page?.close(); await browser?.close() })
 
-type Entries = Record<'linkExact' | 'linkTie' | 'linkSparse' | 'linkBatch' | 'linkResident' | 'linkOwnedBatch', (...a: unknown[]) => unknown>
+type Entries = Record<'linkExact' | 'linkTie' | 'linkSamples' | 'linkSparse' | 'linkBatch' | 'linkResident' | 'linkOwnedBatch', (...a: unknown[]) => unknown>
 const call = async <T>(name: keyof Entries, ...args: unknown[]) =>
   (await page.evaluate(([n, a]) => ((window as unknown as { link: Entries }).link[n as keyof Entries])(...(a as unknown[])), [name, args] as const)) as T
 
@@ -54,6 +54,11 @@ describe('the card\'s arithmetic', () => {
 })
 
 describe.for(['default', 'low-power'] as const)('_vote on %s', (power) => {
+  it.for([false, true])('preserves every range, mean and identity position, full luma %s', async (full) => {
+    const r = await call('linkSamples', power, full)
+    expect(r).toEqual({ counts: [960 * 32, 0, 0, 0], uncaptured: [] })
+  })
+
   it.for([false, true])('clears every partial when a sparse vote reuses dense slots, full luma %s', { timeout: 60_000 }, async (full) => {
     type Read = { sum: number, parts: { sums: number[], counts: number[] }[] }
     const r = await call<{ dense: Read, sparse: Read, empty: Read, tiny: Read, uncaptured: string[] }>('linkSparse', power, full)

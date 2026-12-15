@@ -9,6 +9,23 @@ import { recorder } from '../render/recorder.ts'
 
 const cells = () => new Float32Array(32400)
 
+it('reduces all seven vote totals independently, one row per total and column per motion', async () => {
+  const { g, calls } = recorder()
+  const frame = storage(g.device, 16)
+  const card = await cardOn(g, [frame, frame], 0.02, cells)
+  try {
+    const seen = card.put(cells())
+    await card.ask(0, seen, [
+      { seen, base: null, ms: [translation(1, 0), translation(2, 0)] },
+      { seen, base: translation(3, 0), ms: [translation(4, 0)] },
+    ])
+    expect(calls.filter((s) => s.trim() === 'dispatchWorkgroups 3 7 1')).toHaveLength(1)
+  } finally {
+    card.destroy()
+    frame.destroy()
+  }
+})
+
 it('lets a draw that started during an upload finish before the synchronous GPU read', async () => {
   const { g, device, made } = recorder({ timestamps: true })
   const frame = storage(g.device, 16)

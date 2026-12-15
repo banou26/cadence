@@ -332,12 +332,15 @@ export const cardOn = async (
           const at = matrix(a.base ?? IDENTITY_MATRIX)
           for (const m of a.ms) matrix(m)
           const first = slot
-          if (a.ms.length) run('vote', [params({ slot, mats: at, count: 1 + a.ms.length }), lum[q], lum[q + 1], mats, bufOf(a.seen), parts, counts], 60, 135, a.ms.length)
+          if (a.ms.length) {
+            const u = params({ slot, mats: at, count: 1 + a.ms.length, hold: Number(a.base === null) })
+            run('vote', [u, lum[q], lum[q + 1], mats, bufOf(a.seen), parts, counts], 60, 135, a.ms.length)
+          }
           slot += a.ms.length
           return first
         })
       })
-      if (motions) run('reduce', [params({ slot: totals }), undefined, undefined, undefined, undefined, parts, undefined, sums], motions)
+      if (motions) run('reduce', [params({ slot: totals }), undefined, undefined, undefined, undefined, parts, undefined, sums], motions, 7)
       const data = await flush([[sums, 0, slot * 32], [counts, 0, slot * 32]])
       votes.seen(totals, motions ? stats.lastGpu : -1)
       const s = new Float32Array(data, 0, slot * 8), c = new Uint32Array(data, slot * 32, slot * 8)

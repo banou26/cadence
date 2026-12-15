@@ -392,7 +392,9 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         yield: () => hidden?.promise ?? urgent,
         sample: (time, bytes) => {
           if (closed || clock.colour || time < sampleAt || time < clock.time + 0.1) return
-          sampleAt = time + (samples++ < 6 ? 0.075 : 0.35)
+          // Cover the initial three seconds of preparation and the colour
+          // wait. At high speeds the browser can skip several source frames.
+          sampleAt = time + (samples++ < 48 ? 0.075 : 0.4)
           const sample = swatchOf(time, bytes, s.track.depth ?? 8)
           if (sample) post(sample, [sample.codes.buffer])
         },

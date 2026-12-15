@@ -722,6 +722,28 @@ it('joins a playing final pan on an unheld whole source instant after preparing 
   expect(frames()[0]!.epoch).toBe(1)
 })
 
+it.for([1 / 24, 1001 / 24000, 1 / 23.976])('covers an early seek and the full paused colour window at %s s per frame', async (period) => {
+  const bytes = new Uint8Array(1920 * 1080 * 3 / 2).fill(80)
+  mock.open.mockImplementationOnce(async (_g: unknown, _s: Window, hooks: { sample: (time: number, bytes: Uint8Array) => void }) => ({
+    destroy: mock.release, pause: mock.pause,
+    scan: async () => {
+      for (let n = 0; n < 90 * 24; n++) hooks.sample(Math.round(n * period * 1000) / 1000, bytes)
+    },
+  }))
+  const { handle, sent } = setup()
+  handle(clock(1, 0, false))
+  handle(fragment(0, 73))
+  await nextTurn()
+  const times = sent.filter(m => m.type === 'swatch').map(m => m.time)
+  expect(times.length).toBeLessThanOrEqual(256)
+  expect(times[0]).toBeLessThan(0.15)
+  expect(times.at(-1)).toBeGreaterThan(89.5)
+  // A resume near the end of the preparation window still needs two
+  // agreeing samples, even if fast playback skips source drawings.
+  expect(times.filter(t => t >= 3.2 && t < 4).length).toBeGreaterThanOrEqual(9)
+  expect(times.slice(1).every((t, i) => t - times[i]! < (t < 4 ? 0.085 : 0.42))).toBe(true)
+})
+
 it('primes a pan but waits for a pending colour measurement before its first draw', async () => {
   const { handle, frames } = setup()
   handle({ ...clock(1, 0.02), measuringColour: true })

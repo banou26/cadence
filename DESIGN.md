@@ -1081,6 +1081,11 @@ Weak rigid chains can provide evidence against moving the picture as one. They c
 A plan needs complete gate readings for exactly the requested source interval and output count. The
 renderer receives the motion and individual holds. It never draws layered shots.
 
+The card can complete only a prefix of a batch. Count accepted readings to locate
+both the next request and each returned output on the timeline. A missing or
+unexpected reversal measurement belongs to that same output when the worker
+packs the readings for later changes of mode.
+
 The frame checks reserve four bits per moving track in a 32-bit word. The border
 guard also reads the stationary track. Reserve room for all nine tracks on both
 bracketing source frames, including at whole instants. Check both limits before

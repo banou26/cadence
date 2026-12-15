@@ -297,7 +297,8 @@ export const attempt = async (d: Device, shot: MovedShot, frames: Frames, opt: O
       }
       // the store holds frames [max(0, L - LAYERS), L)
       let L = 0
-      for (let k = 0; k < N;) {
+      while (scored.length < N) {
+        const k = scored.length
         // the lowest frame an output still to make reads: planned ahead while a later output could read lower
         let keep = Infinity
         for (let j = k; j < N && lowOf(instants[j]!, count) < keep; j++) keep = Math.min(keep, planAt(j).lo)
@@ -327,8 +328,11 @@ export const attempt = async (d: Device, shot: MovedShot, frames: Frames, opt: O
         }
         const reads = await card.batch(jobs)
         if (!reads.length || reads.length > jobs.length) throw new Error(`gate: a batch of ${jobs.length} outputs gave ${reads.length}`)
-        const fed: Input[] = reads.map((r, i) => {
-          const j = k + i, t = instants[j]!
+        const fed: Input[] = []
+        for (const r of reads) {
+          // The card returns the first part of its offer. Use the same position
+          // for the instant, the motion pair and the compact record.
+          const j = scored.length, t = instants[j]!
           const fault = closing.has(j) && !r.drag ? `gate: output ${j} (t ${t}): a dragged call closes there and the card gave no pair; it is never judged as (0, 0)`
             : !closing.has(j) && r.drag ? `gate: output ${j} (t ${t}): the card gave a dragged pair where no call closes` : undefined
           if (fault !== undefined && !holds) throw new Error(fault)
@@ -336,8 +340,8 @@ export const attempt = async (d: Device, shot: MovedShot, frames: Frames, opt: O
           const output = { k: j, t, n: ns[j]!, read: r, ...(r.drag && { drag: r.drag }), ...(fault !== undefined && { fault }) }
           scored.push(output)
           rowOf.push(whole ? undefined : rows++)
-          return inputOf(output, moved.measureEdge)
-        })
+          fed.push(inputOf(output, moved.measureEdge))
+        }
         let stopped = false
         if (policy) {
           inputs.push(...fed)
@@ -348,7 +352,6 @@ export const attempt = async (d: Device, shot: MovedShot, frames: Frames, opt: O
         }
         for (let j = k; j < k + reads.length; j++) plans.delete(j)
         await opt.seen?.({ k0: k, reads, card, engine: e })
-        k += reads.length
         if (stopped && stopping) break
       }
       if (policy) return { stage: 'judged' as const, ...judgedBy(decide({ count, tau: tau * 255 }, inputs, policy), scored, stopping) }

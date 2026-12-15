@@ -4,7 +4,7 @@ import type { Frames, Make, MovedShot, Options } from '../../src/gate/attempt.ts
 import type { Costs, GateCard, Job, Read } from '../../src/gate/card.ts'
 import type { Track } from '../../src/record/track.ts'
 
-import { attempt, attemptBytes, framesOf, kindOf, lowOf, RANGE } from '../../src/gate/attempt.ts'
+import { attempt, attemptBytes, framesOf, inputOf, kindOf, lowOf, RANGE } from '../../src/gate/attempt.ts'
 import { BLOCK_DONE, callWordsAt, cardBytes, DETAIL, DONE, gateOn, holdWordsAt, MOST_HOLDS, MOST_OUTPUTS, RESULT_WORDS, resultsSize } from '../../src/gate/card.ts'
 import { carriedAt } from '../../src/gate/holds.ts'
 import { CALL_PASSES, CALL_RAN, callsOf, DETAIL_ROWS, MOST_CALLS } from '../../src/gate/drag.ts'
@@ -13,7 +13,9 @@ import { DEFAULT, TODAY } from '../../src/gate/policy.ts'
 import { H, W } from '../../src/host.ts'
 import { FAR, planOf } from '../../src/render/host.ts'
 import { engine, engineBytes, LAYERS, SLOTS } from '../../src/render/index.ts'
-import { nearest } from '../../src/record/timeline.ts'
+import { inputsOf } from '../../src/record/index.ts'
+import { packReadings } from '../../src/record/readings.ts'
+import { instantsOf, nearest } from '../../src/record/timeline.ts'
 import { repairOf } from '../../src/source/host.ts'
 import { curveOf } from '../../src/record/track.ts'
 import { recorder } from '../render/recorder.ts'
@@ -121,6 +123,23 @@ const run = async (shot: MovedShot, script: Script = {}, opt: Options = {}, refu
   const alive = r.made.filter((x) => !x.destroyed)
   return { a, r, asked: m.asked, edges: m.edges, measuring: m.measuring, calls: m.calls, ranges: p.ranges, made: r.made.length, alive }
 }
+
+it.for([1, 3, 18])('keeps picture positions through a partial final batch with up to %i reads', async (take) => {
+  const instants = instantsOf(24053, 60132, 357, [2, 5])
+  const shot = { ...shotOf(143), instants }
+  const opts = { policy: DEFAULT, stop: false, fill: 'own' as const }
+  const { a, calls } = await run(shot, { take }, opts)
+  expect(a.stage).toBe('judged')
+  expect(a.outputs.map((o) => o.k)).toEqual(instants.map((_, k) => k))
+  expect(a.outputs.map((o) => o.t)).toEqual(instants)
+  expect(a.outputs.flatMap((o) => o.drag ? [o.k] : [])).toEqual([...calls])
+  const pack = (out: typeof a.outputs) => packReadings(shot.count, shot.tau * 255, out.map((o) => inputOf(o, true)))
+  expect(pack(a.outputs).faults).toBeUndefined()
+  const missing = await run(shot, { take, noPair: [2] }, opts)
+  const inputs = inputsOf(pack(missing.a.outputs), instants, shot.count)
+  expect(inputs.flatMap((o) => o.fault ? [o.t] : [])).toEqual([instants[2]])
+  expect(inputs.at(-1)!.drag).toBeUndefined()
+})
 
 it('the default fill takes neighbours and the own fill keeps the thin strips of a slow pan', async () => {
   const shot = shotOf(6)

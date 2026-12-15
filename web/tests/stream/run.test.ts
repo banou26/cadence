@@ -97,7 +97,7 @@ it('transfers ownership of each picture ahead of playback, including source copi
   }
 })
 
-it.for([0.5, 1, 2])('buffers a joined pan through a short worker stall at %sx without extending entry', async (rate) => {
+it.for([0.5, 1, 2])('buffers a joined pan at %sx without extending an unconfirmed entry', async (rate) => {
   const { handle, frames } = setup()
   const at = 0.1
   handle({ ...clock(1, 0), rate, bufferMs: 450 })
@@ -368,6 +368,23 @@ it('prepares the source before a shot and withholds the pictures until their dis
   handle(clock(1, 0.70))
   await vi.waitFor(() => expect(mock.draw).toHaveBeenCalled())
   expect(mock.prime).toHaveBeenCalledOnce()
+})
+
+it('fills the selected buffer before an upcoming cut without relying on an entry confirmation', async () => {
+  const { handle, frames } = setup(-9.25)
+  const tick = (time: number) => handle({ ...clock(1, time), bufferMs: 500 })
+  tick(0.2)
+  handle(fragment(0, 73))
+  await vi.waitFor(() => expect(mock.prime).toHaveBeenCalledWith(44))
+  expect(frames()).toHaveLength(0)
+  tick(0.35)
+  await vi.waitFor(() => expect(frames().length).toBeGreaterThanOrEqual(5))
+  expect(frames()[0]!.join.cut).toBe(0.75)
+  tick(0.74)
+  await vi.waitFor(() => expect(frames().at(-1)!.to).toBeGreaterThan(1.22))
+  const queued = frames()
+  expect(queued.at(-1)!.from).toBeLessThanOrEqual(1.24)
+  expect(queued.every((p, i) => !i || queued[i - 1]!.to === p.from)).toBe(true)
 })
 
 it('can spend more than a second opening a native pan without missing its first drawing', async () => {

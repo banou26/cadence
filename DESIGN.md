@@ -1467,8 +1467,9 @@ the display textures up to three seconds ahead, scaled up at faster playback rat
 The worker transfers ownership of each finished image bitmap to the page. The display
 consumes it with the bitmap renderer or closes it when it expires. The target lead of
 the picture queue is an integer from 100 to 1000 ms of video, initially 300 ms.
-Scale the lead down with slower playback. Until the first transfer to the visible
-canvas confirms the shot, use at most 300 ms. The source video never waits for
+Scale the lead down with slower playback. Use the selected lead before the cut
+and after joining the pan. While matching an unconfirmed drawing at or after
+the cut, limit new work to 300 ms ahead. The source video never waits for
 the queue to fill. A target change leaves the selected shots, mode and clock epoch
 alone. Preserve pictures already in flight on a decrease. Reserve at most six slots
 above the largest target in the current epoch rounded up to 60 Hz pictures.

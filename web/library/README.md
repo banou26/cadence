@@ -180,8 +180,9 @@ Use whole milliseconds from 100 to 1000. The default is 300. The exported
 throw a `RangeError`. The target is independent of the display mode.
 
 The worker transfers finished pictures to the page as soon as they enter the
-lookahead window. It uses up to 300 ms while entering a shot, then the selected
-target once the first picture is on screen. Decreasing the target lets pictures
+lookahead window. It fills the selected buffer before the shot starts. If playback
+reaches the shot before Cadence can join, it limits new work to 300 ms ahead
+until the first picture is on screen. Decreasing the target lets pictures
 already in flight play out. Increasing it never pauses playback to fill the queue.
 `cadence.stats().bufferMs` reports the target and `queued` counts waiting pictures.
 

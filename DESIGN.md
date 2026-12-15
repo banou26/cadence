@@ -1246,6 +1246,14 @@ If the previous whole picture expired while the worker was drawing it, allow at 
 observed playback time of that draw for the retry, capped at the display queue's horizon.
 Leave an outstanding picture its full interval. Once joined, keep the normal output schedule.
 
+A late first match can expose a brief flash if only one or two pictures are ready.
+When the queue for a known shot has already missed the start of its run, require
+continuous coverage for the same cycle as on recovery, clipped at the shot end.
+Count from the matched picture's start or the current time less half an output,
+whichever is later. Scale the tolerance and cycle down together at slow rates.
+A picture ready at the cut and an uninterrupted queue keep their original entry
+rules. Never use the extra coverage to advance the display clock.
+
 The last pass can match the video element's colour matrix, transfer curve and handling of the
 low bits of ten-bit video. Compare flat samples from the decoder with a 64 by 36 grid from the
 same presentation time. A range of greys can establish the transfer curve alone. The surface

@@ -57,10 +57,10 @@ const EMPTY: readonly never[] = Object.freeze([])
 // After showing the original, wait for a full cycle of five outputs over two drawings.
 // A source copy covers its own slot. A gap or another shot ends the run.
 // Scale down with the worker's queue horizon at slow playback rates.
-const bufferedRun = (queue: readonly Queued[], time: number, rate: number, disputed: boolean) => {
+const bufferedRun = (queue: readonly Queued[], time: number, rate: number, disputed: boolean, end = Infinity) => {
   const first = queue[0]!
   if (disputed && queue.some((p) => p.join.shot === first.join.shot && p.sourceOnly)) return false
-  const until = time + Math.min(1, rate) * 2 / 24
+  const until = Math.min(end, time + Math.min(1, rate) * 2 / 24)
   let through = first.to
   for (let i = 1; through < until; i++) {
     const p = queue[i]
@@ -468,9 +468,17 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
       }
       return p.from <= time || matches(p, 'first')
     }
-    const recovering = next && canvas.hidden && next.join.shot === joined
-    if (next && !conflict && raw >= next.notBefore && reached >= (next.holdEnd ?? next.notBefore) &&
-      (!recovering || bufferedRun(queue, time, video.playbackRate, !!disputed)) && due(next)) {
+    const ready = (p: Queued) => {
+      if (p.join.shot === joined) return !canvas.hidden || bufferedRun(queue, time, video.playbackRate, !!disputed)
+      if (p.readyAtCut !== undefined || p.continuous) return true
+      // A late first picture can match the video just as the queue runs dry.
+      // Wait for a cycle or the rest of a short tail before switching surfaces.
+      const shot = plans.find((s) => s.start <= p.from && p.from < s.end)
+      const rate = video.playbackRate
+      const start = Math.max(p.from, time - HALF_OUTPUT * Math.min(1, rate))
+      return !shot || bufferedRun(queue, start, rate, false, shot.end)
+    }
+    if (next && !conflict && raw >= next.notBefore && reached >= (next.holdEnd ?? next.notBefore) && ready(next) && due(next)) {
       const pic = queue.shift()!
       try { context!.transferFromImageBitmap(pic.image) } catch {
         pic.image.close()

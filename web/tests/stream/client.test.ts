@@ -140,6 +140,92 @@ describe('Cadence attached to a host player', () => {
     r.c.destroy()
   })
 
+  it('waits for continuous pictures before a late entry when two early arrivals would flash on screen', () => {
+    const r = rig()
+    let pts = 412.412
+    vi.stubGlobal('VideoFrame', function () { return { timestamp: Math.round(pts * 1e6), close: vi.fn() } })
+    r.start()
+    r.workers[0]!.onmessage({ data: {
+      type: 'plans', revision: 0, plans: [{ start: 411.62, end: 420.337, outputs: 522, heldOutputs: [] }], decisions: [],
+    } })
+    const offer = (from: number, to: number, source: number | null = null) => r.picture(from, to, {
+      notBefore: 411.62, join: { shot: 9869, pts: source },
+    })
+    r.tick(412.369)
+    const early = offer(412.4204, 412.4498, pts)
+    const pair = offer(412.4372, 412.454)
+    r.tick(412.428)
+    r.tick(412.446)
+    expect(r.canvas.hidden).toBe(true)
+    expect(r.receive).not.toHaveBeenCalled()
+    r.tick(412.463)
+    expect(early.close).toHaveBeenCalledOnce()
+    expect(pair.close).toHaveBeenCalledOnce()
+    pts = 412.496
+    const first = offer(412.5044, 412.5338, pts)
+    for (let i = 0; i < 6; i++) offer(412.5212 + i / 60, 412.538 + i / 60)
+    r.tick(412.512)
+    expect(r.receive).toHaveBeenCalledExactlyOnceWith(first)
+    expect(r.canvas.hidden).toBe(false)
+    r.c.destroy()
+  })
+
+  it('keeps the first matching drawing when its five pictures finish arriving a refresh later', () => {
+    const r = rig()
+    vi.stubGlobal('VideoFrame', function () { return { timestamp: 1_269_520_000, close: vi.fn() } })
+    r.start()
+    r.workers[0]!.onmessage({ data: {
+      type: 'plans', revision: 0, plans: [{ start: 1268.81, end: 1273.232, outputs: 265, heldOutputs: [] }], decisions: [],
+    } })
+    const offer = (from: number, to: number, pts: number | null = null) => r.picture(from, to, {
+      notBefore: 1268.81, join: { shot: 30421, pts },
+    })
+    r.tick(1269.521)
+    const first = offer(1269.5282, 1269.5569, 1269.52)
+    offer(1269.5446, 1269.561)
+    r.tick(1269.53)
+    expect(r.canvas.hidden).toBe(true)
+    offer(1269.561, 1269.5904)
+    offer(1269.5778, 1269.603)
+    offer(1269.603, 1269.624)
+    r.tick(1269.54625)
+    expect(r.receive).toHaveBeenCalledExactlyOnceWith(first)
+    r.c.destroy()
+  })
+
+  it.for(['gap', 'cut', 'hold'])('a late entry cannot borrow pictures beyond a %s', (kind) => {
+    const r = rig()
+    vi.stubGlobal('VideoFrame', function () { return { timestamp: 1_000_000, close: vi.fn() } })
+    r.start()
+    r.workers[0]!.onmessage({ data: {
+      type: 'plans', revision: 0, plans: [{ start: 0.5, end: 2, outputs: 90, heldOutputs: [] }], decisions: [],
+    } })
+    r.tick(0.98)
+    r.picture(1, 1.025, { notBefore: 0.5, join: { shot: 12, pts: 1 } })
+    r.picture(kind === 'gap' ? 1.027 : 1.025, 1.1, {
+      notBefore: kind === 'hold' ? 1.025 : 0.5, join: { shot: kind === 'cut' ? 24 : 12, pts: null },
+    })
+    r.tick(1.01)
+    expect(r.canvas.hidden).toBe(true)
+    expect(r.receive).not.toHaveBeenCalled()
+    r.c.destroy()
+  })
+
+  it('permits a late whole drawing with continuous coverage through the final picture', () => {
+    const r = rig()
+    vi.stubGlobal('VideoFrame', function () { return { timestamp: 1_000_000, close: vi.fn() } })
+    r.start()
+    r.workers[0]!.onmessage({ data: {
+      type: 'plans', revision: 0, plans: [{ start: 0.5, end: 1.042, outputs: 32, heldOutputs: [] }], decisions: [],
+    } })
+    r.tick(0.98)
+    const first = r.picture(1, 1.025, { notBefore: 0.5, join: { shot: 12, pts: 1 } })
+    r.picture(1.016, 1.042, { notBefore: 0.5, join: { shot: 12, pts: null } })
+    r.tick(1.01)
+    expect(r.receive).toHaveBeenCalledExactlyOnceWith(first)
+    r.c.destroy()
+  })
+
   it('does not flash short islands between holds even with a full queue', () => {
     const r = rig()
     r.start()

@@ -89,9 +89,13 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
   })
 
   /** Frames first .. last. A function keeps selected RGBA textures beside the luma. With `card`, upload the
-   * checked frames for `onCard` alone. `float32` on a native scan returns only the linking luma and skips
-   * the RGBA callback. Discard all copies on refusal. */
-  const range = async (first: number, last: number, keep: 'card' | 'float32' | ((n: number) => boolean) = () => false): Promise<Got> => {
+   * checked frames for `onCard` alone. `draw` queues one verified native frame for immediate
+   * display. The caller must await the draw on this same queue before publishing its image.
+   * `float32` on a native scan returns only the linking luma and skips the RGBA callback.
+   * Discard all copies on refusal. */
+  const range = async (first: number, last: number, mode: 'card' | 'draw' | 'float32' | ((n: number) => boolean) = () => false): Promise<Got> => {
+    if (mode === 'draw' && (first !== last || !native || makeLuma)) throw new Error('draw needs one native display frame')
+    const keep = mode === 'draw' ? 'card' : mode
     if (keep === 'card' && !options.onCard) throw new Error('card range needs an onCard consumer')
     const t = stages()
     const w0 = performance.now()
@@ -139,9 +143,11 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
         t.luma += performance.now() - start
         options.onCard?.(n, pixels, kind)
       }, t)
-      const l0 = performance.now()
-      await reader.untilClosed(Promise.all([gpuWait(device, device.queue.onSubmittedWorkDone()), ...timings.splice(0)]))
-      t.luma += performance.now() - l0
+      if (mode !== 'draw' || read.verdict !== 'frames') {
+        const l0 = performance.now()
+        await reader.untilClosed(Promise.all([gpuWait(device, device.queue.onSubmittedWorkDone()), ...timings.splice(0)]))
+        t.luma += performance.now() - l0
+      }
     } catch (error) {
       timings.length = 0
       drop()

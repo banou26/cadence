@@ -1414,7 +1414,11 @@ Both readers share one fixed budget. The renderer returns each buffer as soon as
 is uploaded. It reads only forwards. Supply the current source frame and its twelve
 neighbours on either side, clipped to the shot. Read only the missing suffix of this
 range, so ordinary playback advances the upload one frame at a time. After a jump
-keep the entire required lookback. If the portable decoder has sent the end of
+keep the entire required lookback. When a draw needs just one verified native
+picture, queue its upload and draw on the same device and wait once for both.
+Wait before returning a separate preparation read, a multi-picture upload or a
+refusal. Never transfer an image after cancellation or a failed completion.
+If the portable decoder has sent the end of
 its input, forward reads continue receiving the remaining reordered pictures.
 A seek back starts decoding at a key frame as before.
 

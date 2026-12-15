@@ -3,7 +3,11 @@ import type { Gpu } from '../../src/device.ts'
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 import { FAR } from '../../src/render/host.ts'
 import { directDrawer, drawer, LAYERS } from '../../src/render/index.ts'
-import { firstReusable, requiredRange } from '../../src/stream/paint.ts'
+import { I420_BYTES, readerLife } from '../../src/source/decode.ts'
+import { BT709 } from '../../src/source/host.ts'
+import { firstReusable, paintOn, requiredRange } from '../../src/stream/paint.ts'
+import { append, windowOf } from '../../src/stream/window.ts'
+import { recorder } from '../render/recorder.ts'
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -63,6 +67,70 @@ describe('the frames for a checked output', () => {
         }
       }
     }
+  })
+
+  it.for(['display', 'close', 'error'])('waits once for a single upload and draw before %s', async (end) => {
+    const { g, device, made } = recorder()
+    const events: string[] = []
+    const encoder = device.createCommandEncoder
+    const pass = { setPipeline() {}, setBindGroup() {}, draw() { events.push('draw') }, end() {} }
+    device.createCommandEncoder = () => ({ ...encoder(), beginRenderPass: () => pass })
+    g.device.createRenderPipelineAsync = async () => ({ getBindGroupLayout: vi.fn() }) as unknown as GPURenderPipeline
+    const context = { configure() {}, unconfigure() {}, getCurrentTexture: () => ({ createView: vi.fn() }) }
+    vi.stubGlobal('navigator', { gpu: { getPreferredCanvasFormat: () => 'bgra8unorm' } })
+    vi.stubGlobal('OffscreenCanvas', function () {
+      return { getContext: () => context, transferToImageBitmap: () => events.push('transfer') }
+    })
+    const s = windowOf({ id: 1, timescale: 90000, config: { codec: 'avc1' }, lengthSize: 4, defaults: { duration: 0, size: 0, flags: 0 } }, 0)
+    append(s, Array.from({ length: 24 }, (_, n) => ({ time: n / 24, data: Uint8Array.of(n), key: !n })), true)
+    const bytes = new Uint8Array(I420_BYTES)
+    const { untilClosed, abort } = readerLife()
+    s.planes = () => ({
+      keyBefore: () => 0, untilClosed, close: abort,
+      range: async (a, b, take) => {
+        events.push(`${a}-${b}`)
+        const fail = a === 17
+        if (!fail) for (let i = a; i <= b; i++) await take(i, bytes, BT709, { native: true, format: 'I420', matrix: 'bt709' })
+        return { verdict: fail ? 'refused' : 'frames', rejected: [], failed: fail ? [a] : [], passes: 1, flushed: [] }
+      },
+    })
+    const painter = await paintOn(g)
+    try {
+      const pan = (await painter.begin(s, {
+        frames: [0, 23], first: 0, outputs: 60, verdict: 'moved',
+        moved: { tau: 0.01, lead: 0, tracks: [{ model: 'identity', size: [1080, 1920], support: 1, frames: 24 }] },
+      }))!
+      device.queue.onSubmittedWorkDone = async () => { events.push('wait') }
+      await pan.prime(0)
+      await pan.prime(2)
+      expect(events.splice(0)).toEqual(['0-12', 'wait', '13-13', 'wait'])
+      const fence = Promise.withResolvers<undefined>()
+      const started = Promise.withResolvers<void>()
+      device.queue.onSubmittedWorkDone = () => {
+        events.push('wait')
+        started.resolve()
+        return fence.promise
+      }
+      const first = pan.draw(5)
+      await started.promise
+      const pending = events.slice()
+      if (end === 'close') pan.close()
+      if (end === 'error') fence.reject(new Error('device failed'))
+      else fence.resolve(undefined)
+      if (end === 'error') await expect(first).rejects.toThrow('device failed')
+      else await first
+      expect(pending).toEqual(['14-14', 'draw', 'wait'])
+      if (end === 'display') {
+        expect(events.splice(0)).toEqual([...pending, 'transfer'])
+        await pan.draw(6)
+        expect(events.splice(0)).toEqual(['draw', 'wait', 'transfer'])
+        await pan.draw(10)
+        expect(events.splice(0)).toEqual(['15-16', 'wait', 'draw', 'wait', 'transfer'])
+        await expect(pan.draw(12)).rejects.toThrow('verify')
+        expect(events).toEqual(['17-17', 'wait'])
+      } else expect(events).toEqual(pending)
+    } finally { painter.destroy() }
+    expect(made.every((x) => x.destroyed)).toBe(true)
   })
 
   it('restores a canvas configuration lost on transfer, once and only when needed', async () => {

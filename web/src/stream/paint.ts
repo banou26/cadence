@@ -67,14 +67,17 @@ export const paintOn = async (g: Gpu) => {
       previous = prepared = -1
       return firstReusable(e.inStore, through)
     }
-    const prime = async (k: number) => {
-      if (read !== src || k < shot.first || k >= shot.first + shot.outputs) return
-      const n = nearest(timeOf(k, [2, 5]) - first, m.count)
+    const supply = async (n: number, drawing: boolean) => {
       const next = requiredRange(n, m.count, through)
       if (!next) return
-      const result = await read.range(a - data.base + next.first, a - data.base + next.last, 'card')
+      const mode = drawing && next.first === next.last ? 'draw' : 'card'
+      const result = await read.range(a - data.base + next.first, a - data.base + next.last, mode)
       if (result.verdict !== 'frames') throw new Error('The player could not verify the pictures needed for this shot.')
       through = next.last
+    }
+    const prime = async (k: number) => {
+      if (read !== src || k < shot.first || k >= shot.first + shot.outputs) return
+      await supply(nearest(timeOf(k, [2, 5]) - first, m.count), false)
     }
     const draw = async (k: number, colour: DisplayColour = 'bt709') => {
       if (read !== src || k <= previous || k < shot.first || k >= shot.first + shot.outputs) return
@@ -83,7 +86,7 @@ export const paintOn = async (g: Gpu) => {
       const t = timeOf(k, [2, 5]) - first
       const n = nearest(t, m.count)
       if (!interval || interval.frame !== n + a) return
-      await prime(k)
+      await supply(n, true)
       if (read !== src) return
       const plan = interval.sourceOnly ? sourcePlan(n) : planOf(m, t)
       const prep = prepared === n ? undefined : e.prepare(n)

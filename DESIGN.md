@@ -956,6 +956,14 @@ stored half-turn twiddle. A scale search that asks for one peak can take the glo
 directly above the -1 sentinel. Keep the lower index on ties and apply the distance limit
 only after fitting the winning peak. The other searches still compare local neighbourhoods.
 
+For a reversal check, one workgroup owns a column of a tile. Keep the middle
+picture's spectrum for both correlations. Combine the other forward column
+transform, the normalized cross power and the inverse column transform without
+an intermediate dispatch. Each lane replaces only its own four permuted input
+rows, after reading them. Finish all reads of the shared line before replacing
+it. Count the forward transforms only for a complete width of 129 columns,
+including the Nyquist frequency.
+
 For a drag check, merge the three strongest peaks of each half of a block as sorted
 triples. Order equal heights by the lower flat index. Keep the origin in this order,
 since it can supply the denominator. If none of the three peaks within a drawing

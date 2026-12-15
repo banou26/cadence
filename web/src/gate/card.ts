@@ -23,7 +23,7 @@ import type { Piece as EdgePiece } from './policy.ts'
 import type { Fill, Pair, Reading } from './seam.ts'
 
 import { gpuWait } from '../completion.ts'
-import { bind, pipeline } from '../device.ts'
+import { bind, pipeline, uniform } from '../device.ts'
 import { f32, H, MOST_MOVING, W } from '../host.ts'
 import { PACK_UNIT } from '../link/measure.ts'
 import { STEP } from '../pace.ts'
@@ -460,7 +460,7 @@ const makePipes = async (device: GPUDevice, reference: boolean): Promise<Pipes> 
 
 /** (step 7) `dragged`'s pipelines: drag.wgsl after arithmetic.wgsl and fft.wgsl (the seeds' transform, unchanged) at N =
  * TILE, each entry on its own layout ('auto'), through device.ts's cache. */
-const DRAG_ENTRIES = ['dragRowsAB', 'dragRowsC', 'dragCols', 'dragWithin', 'dragAcross', 'dragInverse', 'dragTops', 'dragMerge', 'dragSpan', 'dragDecide'] as const
+const DRAG_ENTRIES = ['dragRowsAB', 'dragRowsC', 'dragWithin', 'dragAcross', 'dragInverse', 'dragTops', 'dragMerge', 'dragSpan', 'dragDecide'] as const
 type DragEntry = typeof DRAG_ENTRIES[number]
 const dragPipes = async (device: GPUDevice) => {
   const code = arithmetic + '\n' + fftWgsl + '\n' + dragWgsl
@@ -496,9 +496,9 @@ const SENT = 0x80000000
 export type Job = { plan: Plan, tau: number, base?: number, shot: Shot, k?: number }
 
 const dragSizes = () => ({
-  ring: 3 * W * DETAIL_ROWS * 4, spectra: 3 * GROUP * SPECTRUM_BYTES, surfaces: GROUP * SURFACE_BYTES, blocks: GROUP * 256 * 3 * 8,
+  ring: 3 * W * DETAIL_ROWS * 4, spectra: 2 * GROUP * SPECTRUM_BYTES, surfaces: GROUP * SURFACE_BYTES, blocks: GROUP * 256 * 3 * 8,
   records: MOST_CALLS * TILES * RECORD * 4,
-  tables: permutation(TILE).byteLength + twiddles(TILE).byteLength + hann(TILE).byteLength, uniforms: 2 * 32,
+  tables: permutation(TILE).byteLength + twiddles(TILE).byteLength + hann(TILE).byteLength, uniforms: 32,
 })
 const proofSizes = (tab: boolean, others: number) => {
   const words = (tab ? 1 : 2) * W * H * 4
@@ -573,9 +573,9 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
     query?.destroy()
     throw err
   }) : undefined
-  // (step 7) `dragged`'s buffers: the detail ring (three outputs' maps, DETAIL_ROWS rows each), GROUP tiles' three
+  // (step 7) `dragged`'s buffers: the detail ring (three outputs' maps, DETAIL_ROWS rows each), GROUP tiles' two
   // spectra sets and surfaces, each 16 x 16 block's tops, the tile records of MOST_CALLS calls, fft.wgsl's tables at
-  // TILE points and its two batch uniforms (forward, inverse: 1 / TILE^2, 1e-9)
+  // TILE points and the shared batch uniform (inverse scale and 1e-9)
   const dragBuffers = drags
     ? (() => {
         const size = dragSizes()
@@ -584,16 +584,10 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
           device.queue.writeBuffer(b, 0, data)
           return b
         }
-        const batchOf = (inverse: boolean) => {
-          const b = device.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
-          const d = new DataView(new ArrayBuffer(32))
-          ;[TILE, TILE, TILE / 2 + 1, W, inverse ? 1 : 0].forEach((v, i) => d.setUint32(4 * i, v, true))
-          d.setFloat32(20, 0, true)
-          d.setFloat32(24, f32(1 / (TILE * TILE)), true)
-          d.setFloat32(28, f32(1e-9), true)
-          device.queue.writeBuffer(b, 0, d.buffer)
-          return b
-        }
+        const batch = new DataView(new ArrayBuffer(size.uniforms))
+        ;[TILE, TILE, TILE / 2 + 1, W].forEach((v, i) => batch.setUint32(4 * i, v, true))
+        batch.setFloat32(24, 1 / (TILE * TILE), true)
+        batch.setFloat32(28, 1e-9, true)
         return {
           ring: device.createBuffer({ size: size.ring, usage }),
           spectra: device.createBuffer({ size: size.spectra, usage }),
@@ -601,7 +595,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
           blocks: device.createBuffer({ size: size.blocks, usage }),
           records: device.createBuffer({ size: size.records, usage }),
           perm: table(permutation(TILE)), tw: table(twiddles(TILE)), hann: table(hann(TILE)),
-          forward: batchOf(false), inverse: batchOf(true),
+          batch: uniform(device, batch),
         }
       })()
     : undefined
@@ -610,7 +604,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
   let ring: ({ shot: Shot, k: number, n: number } | undefined)[] = [undefined, undefined, undefined]
   // the calls of the last batch that came back: the output each closes on (in the batch) and its records' index
   let lastCalls: { output: number, call: number }[] = []
-  // bind groups of the drag passes, by entry, batch uniform and uniform entry (the buffers never change)
+  // bind groups of the drag passes, by shader and piece entry (the buffers never change)
   const dragBinds = new Map<string, GPUBindGroup>()
   // the follows word, the holds plane and the host's records (src/gate/follows.ts), sized by the moving tracks: made
   // again larger when a shot has more than it holds
@@ -903,13 +897,13 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
       words.set([p.y0, p.rows, mapOf(k - 2), mapOf(k - 1), mapOf(k), c * TILES * RECORD, callWordsAt(c)], w)
       floats.set([f32(2 * candidates[u.output]!.tau), f32(PEAK), f32(TEXTURED)], w + 7)
       words.set([0, 0], w + 10)
-      const go = (name: DragEntry, inverse: boolean, x: number, y: number, z = 1) => {
-        const key = `${name} ${inverse} ${d}`
+      const go = (name: DragEntry, x: number, y: number, z = 1) => {
+        const key = `${name} ${d}`
         if (!dragBinds.has(key)) {
           const r: (GPUBuffer | GPUBindingResource | undefined)[] = []
-          const fft = ['dragRowsAB', 'dragRowsC', 'dragCols', 'dragWithin', 'dragAcross', 'dragInverse'].includes(name)
+          const fft = ['dragRowsAB', 'dragRowsC', 'dragWithin', 'dragAcross', 'dragInverse'].includes(name)
           if (fft) {
-            r[0] = inverse ? b.inverse : b.forward
+            r[0] = b.batch
             r[2] = b.perm
             r[3] = b.tw
             r[14] = b.spectra
@@ -932,25 +926,23 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
       }
       const n = p.rows, bins = TILE / 2 + 1
       // the rows' transforms two real rows each (A's with B's, C's two halves, the inverses' two halves)
-      go('dragRowsAB', false, TILE, n)
-      go('dragCols', false, bins, n, 2)
-      go('dragWithin', true, bins, n)
-      go('dragInverse', true, TILE / 2, n)
-      go('dragTops', false, 16, 16, n)
-      go('dragMerge', false, n, 1)
-      // Columns and inverse rows also run before the merge, when no peak is known yet.
+      go('dragRowsAB', TILE, n)
+      go('dragWithin', bins, n)
+      go('dragInverse', TILE / 2, n)
+      go('dragTops', 16, 16, n)
+      go('dragMerge', n, 1)
+      // Only the second correlation can skip empty tiles. Both correlations share dragInverse.
       if (opt.readingsOnly) {
         d = entry()
         const second = d * ENTRY / 4
         words.copyWithin(second, w, w + DRAG_BYTES / 4)
         words[second + 10] = 1
       }
-      go('dragRowsC', false, TILE / 2, n)
-      go('dragCols', false, bins, n, 1)
-      go('dragAcross', true, bins, n)
-      go('dragInverse', true, TILE / 2, n)
-      go('dragSpan', false, 16, n)
-      go('dragDecide', false, n, 1)
+      go('dragRowsC', TILE / 2, n)
+      go('dragAcross', bins, n)
+      go('dragInverse', TILE / 2, n)
+      go('dragSpan', 16, n)
+      go('dragDecide', n, 1)
     }
     while (at.unit < units.length) {
       const measuring = units[at.unit]!.kind === 'seam'

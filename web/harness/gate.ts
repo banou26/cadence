@@ -459,11 +459,14 @@ export const heldPatches = async (power: Power) => {
   }
 }
 
-/** A pan across a flat field and a textured patch. Compare live readings with full diagnostics
- * and check every omitted tile against the three peaks of the unabridged calculation. */
-export const mixedTiles = async (power: Power) => {
+/** Compare every live tile with full diagnostics on a mixed image or a diagonal pan.
+ * The texture moves with the camera for continuous motion and stays put for a reversal. */
+export const mixedTiles = async (power: Power, kind: 'mixed' | 'continuous' | 'reversed' = 'mixed') => {
   const { g, table } = await onCard(power)
-  const tracks = [madeUpTrack(W, H)]
+  const track = madeUpTrack(W, H)
+  const dy = kind === 'mixed' ? 0 : -4
+  for (let n = 0; n < track.frames; n++) track.matrices![9 * n + 5] = dy * n
+  const tracks = [track]
   const shot = { tracks, count: MADE_UP.count }
   const moved = { ...shot, lead: 0, tau: MADE_UP.tau, curves: tracks.map(curveOf) }
   const run = async (readingsOnly: boolean) => {
@@ -473,9 +476,11 @@ export const mixedTiles = async (power: Power) => {
       const data = new Uint16Array(W * H * 4)
       for (let k = 0; k < shot.count; k++) {
         let seed = 23
-        for (let y = 0; y < H; y++) for (let x = W / 2; x < W; x++) {
+        const step = kind === 'continuous' ? k : 0
+        const start = kind === 'mixed' ? W / 2 : 0
+        for (let y = 0; y < H; y++) for (let x = start; x < W; x++) {
           seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
-          const i = 4 * (y * W + x)
+          const i = 4 * (((y + dy * step + H) % H) * W + (x + MADE_UP.speed * step) % W)
           data.fill(seed >>> 16, i, i + 3)
         }
         e.put(k, data)

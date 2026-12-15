@@ -246,7 +246,11 @@ const job = (n: number, k?: number) => {
   return { plan: { ...plan, samples: [matrixOf(SHOT.tracks[0]!, plan.n), ...plan.samples.slice(1)] }, tau: 0.01, shot: SHOT, ...(k !== undefined && { k }) }
 }
 const card = async (costs: Costs = fast(), readingsOnly = false) => {
-  const r = recorder({ timestamps: true, rate: () => 1 })
+  const passes: string[] = []
+  const r = recorder({ timestamps: true, rate: (label) => {
+    if (label.startsWith('drag ')) passes.push(label)
+    return 1
+  } })
   const buffers: { size: number, getMappedRange: () => ArrayBuffer }[] = []
   const create = r.device.createBuffer
   ;(r.device as unknown as { createBuffer: (d: GPUBufferDescriptor) => unknown }).createBuffer = (d) => {
@@ -259,7 +263,7 @@ const card = async (costs: Costs = fast(), readingsOnly = false) => {
   const before = buffers.length
   const c = await gateOn(r.g, e, { costs, readingsOnly })
   const words = new Uint32Array(buffers.slice(before).find((b) => b.size === RESULTS * 4)!.getMappedRange())
-  return { ...r, e, c, words }
+  return { ...r, e, c, words, passes }
 }
 /** each output's passes covered (its frame's on `fresh`) and its detail; each call's passes whole with `pair` */
 const fill = (words: Uint32Array, fresh: boolean[], calls = 0, pair: [number, number] = [0, 0]) => {
@@ -284,6 +288,15 @@ describe('the card\'s calls on a made-up device', () => {
     const got = await c.batch(FOUR())
     expect(got.map((r) => r.drag)).toEqual([undefined, undefined, undefined, [3, 41]])
     expect([c.calls, c.stats.calls, c.stats.encoded.detail, c.stats.encoded.drag]).toEqual([[{ output: 3, call: 0 }], 1, 4, 7])
+  })
+
+  it('runs each pair of column transforms and their inverse without an intermediate dispatch', async () => {
+    const { c, words, passes } = await card()
+    fill(words, [true, false, false, true], 1)
+    await c.batch(FOUR())
+    const piece = ['dragRowsAB', 'dragWithin', 'dragInverse', 'dragTops', 'dragMerge',
+      'dragRowsC', 'dragAcross', 'dragInverse', 'dragSpan', 'dragDecide']
+    expect(passes).toEqual(Array.from({ length: TILES / GROUP }, () => piece.map((name) => `drag ${name}`)).flat())
   })
 
   it('a call every pass of which ran and that judged nothing is a true (0, 0); a pass short refuses the call', async () => {
@@ -404,8 +417,8 @@ describe('the card\'s calls on a made-up device', () => {
   it('the bytes `dragged` adds, by buffer, and their sum', async () => {
     const { c } = await card()
     expect(c.dragBytes).toEqual({
-      ring: 3 * W * DETAIL_ROWS * 4, spectra: 3 * GROUP * TILE * (TILE / 2 + 1) * 8, surfaces: GROUP * TILE * TILE * 4, blocks: GROUP * 256 * 3 * 8,
-      records: 32 * TILES * RECORD * 4, perm: TILE * 4, tw: TILE * 8, hann: TILE * 4, forward: 32, inverse: 32,
+      ring: 3 * W * DETAIL_ROWS * 4, spectra: 2 * GROUP * TILE * (TILE / 2 + 1) * 8, surfaces: GROUP * TILE * TILE * 4, blocks: GROUP * 256 * 3 * 8,
+      records: 32 * TILES * RECORD * 4, perm: TILE * 4, tw: TILE * 8, hann: TILE * 4, batch: 32,
     })
     const sum = Object.values(c.dragBytes).reduce((s, b) => s + b, 0)
     console.log(`dragged adds ${sum} bytes: ${JSON.stringify(c.dragBytes)}`)

@@ -1,26 +1,25 @@
 // `dragged` on the card (evaluate.dragged, ev:290-313; slice 6, step 7). Compiled after arithmetic.wgsl and fft.wgsl
-// with N = 256: the transform of a line in workgroup memory (`transform`, `line`, `cmul`), its permutation and twiddles,
-// the Hann table and `batch` (forward or inverse, its scale and its 1e-9) are fft.wgsl's own, unchanged; the entries here
-// load and store a tile's lines where the seeds' load and store a window's. The detail maps (each output's channel mean
+// with N = 256. Each tile uses the same permutation, twiddles, Hann table, inverse scale and 1e-9 as fft.wgsl.
+// The forward and inverse column transforms share one workgroup. The detail maps (each output's channel mean
 // less its 9 x 9 mean, ev:273-274) are made by gate.wgsl `gateDetail` into a ring of three slots.
 //
 // A call's 98 tiles go in pieces of at most GROUP tiles (src/gate/drag.ts); a tile's whole chain runs inside its piece,
 // tile j of the piece in slot j of `sp` and `surf`, in this order (one dispatch each):
-//   dragRowsAB, dragCols   the spectra of A (before) and B (here): rows of the windowed tile, then columns (sets 0, 1)
-//   dragWithin, dragInverse  F(B) conj(F(A)) over its modulus plus 1e-9, its inverse: `within` in surf (ev:282-283)
+//   dragRowsAB             forward rows of A (before) and B (here) into sets 0 and 1
+//   dragWithin, dragInverse  columns, normalized F(B) conj(F(A)), inverse columns then rows into surf (ev:282-283)
 //   dragTops, dragMerge    the PEAKS highest points of `within` no point of its circular 5 x 5 exceeds (ev:307)
-//   dragRowsC, dragCols    the spectrum of C (after) into set 0, A being done with
-//   dragAcross, dragInverse  F(C) conj(F(B)): `across` in surf
+//   dragRowsC              forward rows of C (after) into set 0
+//   dragAcross, dragInverse  reuse B to compute normalized F(C) conj(F(B)) and its inverse into surf
 //   dragSpan               per 4,096 points of a tile: the most of `across` and the pixels of B over 2 tau (into
 //                          `blocks`, free once the tops are merged)
 //   dragDecide             the most of `across`, each peak's `there` (its circular 3 x 3), `textured`, judged, dragged
-// In readings-only mode the six passes after dragMerge may omit the arithmetic for a tile
+// In readings-only mode the five passes after dragMerge may omit the arithmetic for a tile
 // with no peak that can be judged. Each still confirms the tile before returning.
 // Each pass counts its workgroups into the call's words (drag.ts CALL_PASSES) so that the host refuses a call any pass
 // of which did not run whole; dragDecide adds the call's dragged and judged peaks.
 //
-// Bindings past fft.wgsl's (0 to 11): 12 drag (uniform, a piece's entry), 13 detail (the ring), 14 sp (three spectra
-// sets of GROUP tiles: 0 A then C, 1 B, 2 the cross), 15 surf (GROUP surfaces), 16 blocks (each 16 x 16 block's tops),
+// Bindings past fft.wgsl's (0 to 11): 12 drag (uniform, a piece's entry), 13 detail (the ring), 14 sp (two spectra
+// sets of GROUP tiles, 0 for A then C and each cross, 1 for B), 15 surf (GROUP surfaces), 16 blocks (each 16 x 16 block's tops),
 // 17 rec (each call's tile records, drag.ts RECORD), 18 dres (the gate's results).
 
 override GROUP: u32 = 14u;
@@ -64,28 +63,31 @@ fn tileAt(t: u32) -> u32 { return (t / TCOLS) * STEP * W + (t % TCOLS) * STEP; }
 // bin x of row y of tile j's spectrum in set s
 fn binAt(s: u32, j: u32, y: u32, x: u32) -> u32 { return ((s * GROUP + j) * TS + y) * TB + x; }
 
-// fft.wgsl's `transform` at N = TILE = 256 with the same values (the same twiddles, the same cmul in the same order),
-// its radix 2 at every stage fixed so that a butterfly stays in registers: the general transform keeps a butterfly of
-// up to 5 points in arrays indexed at run time and divides by the stage's span. Its products by twiddle 0, (1, -0), are
-// left out: each gives its operand exactly (a zero's sign aside, which no later sum, max or comparison reads).
-fn transform256(li: u32) {
+// The transform direction changes inside a single column dispatch.
+fn phase256(k: u32, inverse: bool) -> vec2f {
+  let t = tw[k];
+  return select(t, vec2f(t.x, -t.y), inverse);
+}
+
+// Same complex products and sums as the radix-2 stages in fft.wgsl at N = 256.
+fn transform256(li: u32, inverse: bool) {
   let z = batch.zero;
-  let half = twiddle(N / 2u);
+  let half = phase256(N / 2u, inverse);
   // Two radix-2 stages per barrier. One lane owns all four intermediate values.
   for (var s = 0u; s < 8u; s += 2u) {
     let m = 1u << s;
     let j = li & (m - 1u);
     let at = 4u * li - 3u * j;
     let phase = j * (N >> (s + 2u));
-    let root = twiddle(2u * phase);
+    let root = phase256(2u * phase, inverse);
     let a = line[at];
     let b = cmul(line[at + m], root, z);
     let c = line[at + 2u * m];
     let d = cmul(line[at + 3u * m], root, z);
     let u = a + b;
     let v = a + cmul(b, half, z);
-    let x = cmul(c + d, twiddle(phase), z);
-    let y = cmul(c + cmul(d, half, z), twiddle(phase + N / 4u), z);
+    let x = cmul(c + d, phase256(phase, inverse), z);
+    let y = cmul(c + cmul(d, half, z), phase256(phase + N / 4u, inverse), z);
     line[at] = u + x;
     line[at + m] = v + y;
     line[at + 2u * m] = u + cmul(x, half, z);
@@ -108,7 +110,7 @@ fn rowsOf(map0: u32, s0: u32, y0: u32, map1: u32, s1: u32, y1: u32, j: u32, li: 
     line[i] = vec2f(windowed(map0, y0, j, x), windowed(map1, y1, j, x));
   }
   workgroupBarrier();
-  transform256(li);
+  transform256(li, false);
   for (var k = li; k < TB; k += LANES) {
     let a = line[k];
     let b = line[(N - k) % N];
@@ -145,57 +147,75 @@ fn dragRowsC(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) 
   if (li == 0u && wg.x == 0u) { atomicAdd(&dres[drag.at + W_ROWS_C], 1u); }
 }
 
-// column x of tile j's spectrum in set z, in place
-@compute @workgroup_size(64)
-fn dragCols(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
-  if (omitAcross(wg.y, li, wg.x, W_COLS)) { return; }
-  let x = wg.x;
-  let j = wg.y;
-  let s = wg.z;
+// A lane owns the same four permuted storage rows throughout. No other lane can
+// read a replaced row. Barriers protect the workgroup line shared by the FFTs.
+fn column256(s: u32, x: u32, j: u32, li: u32) {
   for (var i = li; i < N; i += LANES) { line[i] = sp[binAt(s, j, perm[i], x)]; }
   workgroupBarrier();
-  transform256(li);
-  for (var i = li; i < N; i += LANES) { sp[binAt(s, j, i, x)] = line[i]; }
-  if (li == 0u && x == 0u) { atomicAdd(&dres[drag.at + W_COLS], 1u); }
+  transform256(li, false);
 }
 
-// the inverse's column x of tile j, loaded as the normalized cross power F(b) conj(F(a)) / (|.| + 1e-9) of sets a and b
-// (ev:282-283; fft.wgsl crossCols), into set 2
-fn crossOf(a: u32, b: u32, x: u32, j: u32, li: u32) {
+fn crossColumn(x: u32, j: u32, li: u32, across: bool) {
   let z = batch.zero;
-  for (var i = li; i < N; i += LANES) {
-    let y = perm[i];
-    let fa = sp[binAt(a, j, y, x)];
-    let fb = sp[binAt(b, j, y, x)];
+  // Keep B locally for the first correlation and in set 1 for the second.
+  var bins: array<vec2f, 4>;
+  if (!across) {
+    column256(1u, x, j, li);
+    for (var k = 0u; k < 4u; k++) {
+      let y = perm[li + k * LANES];
+      bins[k] = line[y];
+      sp[binAt(1u, j, y, x)] = bins[k];
+    }
+    workgroupBarrier();
+  }
+  // Set 0 supplies A on the first call and C on the second. Normalization
+  // also puts the four products in the order needed for the inverse.
+  column256(0u, x, j, li);
+  for (var k = 0u; k < 4u; k++) {
+    let y = perm[li + k * LANES];
+    if (across) { bins[k] = sp[binAt(1u, j, y, x)]; }
+    let side = line[y];
+    let fa = select(side, bins[k], across);
+    let fb = select(bins[k], side, across);
     let c = cmul(fb, vec2f(fa.x, -fa.y), z);
     let mag = sqrt(prod(c.x, c.x, z) + prod(c.y, c.y, z)) + batch.tiny;
     let inv = div(1.0, mag);
-    line[i] = vec2f(prod(c.x, inv, z), prod(c.y, inv, z));
+    bins[k] = vec2f(prod(c.x, inv, z), prod(c.y, inv, z));
   }
   workgroupBarrier();
-  transform256(li);
-  for (var i = li; i < N; i += LANES) { sp[binAt(2u, j, i, x)] = line[i]; }
+  for (var k = 0u; k < 4u; k++) { line[li + k * LANES] = bins[k]; }
+  workgroupBarrier();
+  transform256(li, true);
+  for (var i = li; i < N; i += LANES) {
+    let y = perm[i];
+    sp[binAt(0u, j, y, x)] = line[y];
+  }
 }
 
-// within = _surfaces(a, b): the cross of B (set 1) with A (set 0)
 @compute @workgroup_size(64)
-fn dragWithin(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
-  crossOf(0u, 1u, wg.x, wg.y, li);
-  if (li == 0u && wg.x == 0u) { atomicAdd(&dres[drag.at + W_WITHIN], 1u); }
+fn dragWithin(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32,
+              @builtin(num_workgroups) groups: vec3u) {
+  crossColumn(wg.x, wg.y, li, false);
+  if (li == 0u && wg.x == 0u) {
+    if (groups.x == TB) { atomicAdd(&dres[drag.at + W_COLS], 2u); }
+    atomicAdd(&dres[drag.at + W_WITHIN], 1u);
+  }
 }
 
-// across = _surfaces(b, c): the cross of C (set 0 by now) with B (set 1)
 @compute @workgroup_size(64)
-fn dragAcross(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
-  if (omitAcross(wg.y, li, wg.x, W_ACROSS)) { return; }
-  crossOf(1u, 0u, wg.x, wg.y, li);
-  if (li == 0u && wg.x == 0u) { atomicAdd(&dres[drag.at + W_ACROSS], 1u); }
+fn dragAcross(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32,
+              @builtin(num_workgroups) groups: vec3u) {
+  if (!omitAcross(wg.y, li, wg.x, W_ACROSS)) {
+    crossColumn(wg.x, wg.y, li, true);
+    if (li == 0u && wg.x == 0u) { atomicAdd(&dres[drag.at + W_ACROSS], 1u); }
+  }
+  if (li == 0u && wg.x == 0u && groups.x == TB) { atomicAdd(&dres[drag.at + W_COLS], 1u); }
 }
 
-// bin k of row y of tile j's cross (set 2) as irfft reads it: bins TILE / 2 + 1 .. TILE - 1 the conjugates of bins
+// bin k of row y of tile j's inverse columns (set 0) as irfft reads it: bins TILE / 2 + 1 .. TILE - 1 the conjugates of bins
 // TILE / 2 - 1 .. 1, bins 0 and TILE / 2 real (their imaginary parts give an imaginary output alone)
 fn hermitian(j: u32, y: u32, k: u32) -> vec2f {
-  let v = sp[binAt(2u, j, y, select(N - k, k, k < TB))];
+  let v = sp[binAt(0u, j, y, select(N - k, k, k < TB))];
   return select(vec2f(v.x, -v.y), v, k < TB) * select(vec2f(1.0, 1.0), vec2f(1.0, 0.0), k == 0u || k == STEP);
 }
 
@@ -214,7 +234,7 @@ fn dragInverse(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index
     line[i] = vec2f(a.x - b.y, a.y + b.x);
   }
   workgroupBarrier();
-  transform256(li);
+  transform256(li, true);
   for (var i = li; i < N; i += LANES) {
     surf[(j * TS + y) * TS + i] = prod(line[i].x, batch.scale, z);
     surf[(j * TS + y + STEP) * TS + i] = prod(line[i].y, batch.scale, z);

@@ -42,7 +42,7 @@ export const TILES = GRID.tiles
 export const DETAIL_ROWS = (TILE_ROWS - 1) * STRIDE + TILE
 
 /** The tiles whose spectra the card holds at once (one row of tiles): the chain of a tile runs whole inside a piece,
- * and pieces reuse these slots in order. All 98 at once would take 103 MB (three spectra and a surface a tile). */
+ * and pieces reuse these slots in order. Two spectra per tile suffice because each inverse column replaces its input. */
 export const GROUP = TILE_COLS
 /** A tile's spectrum (rfft2: TILE rows of TILE / 2 + 1 complex bins, float32) and its surface. */
 export const BINS = TILE / 2 + 1
@@ -62,8 +62,8 @@ export const CALL_PASSES = ['rowsAB', 'cols', 'within', 'inverse', 'tops', 'merg
 export const CALL_WORDS = 12
 export const DRAGGED_AT = 10
 export const JUDGED_AT = 11
-/** What each pass counts in a whole call: the columns of A, B and C, the two inverses, then one a tile (the rows of A
- * and B go in one transform). */
+/** Each tile counts three forward column transforms and two inverse row passes.
+ * Every other pass counts it once. The forward rows of A and B share one transform. */
 export const CALL_RAN: Record<typeof CALL_PASSES[number], number> = {
   rowsAB: TILES, cols: 3 * TILES, within: TILES, inverse: 2 * TILES, tops: TILES, merge: TILES, rowsC: TILES, across: TILES, decide: TILES, span: TILES,
 }

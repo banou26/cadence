@@ -87,9 +87,9 @@ it.for(['default', 'low-power'] as const)('exact cell medians, signed zeros, cou
   expect(r).toEqual({ errors: [], uncaptured: [] })
 })
 
-it.for(['default', 'low-power'] as const)('reads whole shifts in opposite directions on %s', async (power) => {
+it.for(['default', 'low-power'] as const)('reads whole shifts and shares a fractional lead across three fronts on %s', async (power) => {
   const r = await page.evaluate((p) => (window.order.shiftedLight as typeof shiftedLight)(p), power)
-  expect(r).toEqual({ errors: 0, length: 2 * 48 * 27 * 3, uncaptured: [] })
+  expect(r).toEqual({ errors: 0, sharedErrors: 0, length: 2 * 48 * 27 * 3, uncaptured: [] })
 })
 
 it.for(['default', 'low-power'] as const)('exact lighting grids with empty, 320-, 321- and 1600-pixel cells on %s', async (power) => {

@@ -39,7 +39,7 @@ import { attempt, attemptBytes, inputOf, kindOf } from '../gate/attempt.ts'
 import { extraAttempt, orderBanded } from '../gate/bands.ts'
 import { NO_GRID, NO_NOISE, orderOn, tabTable } from '../gate/evidence.ts'
 import { movingOf } from '../gate/follows.ts'
-import { apartOf, apartShare, colourMotion, leadOf, orderOf, sharesOf, sharesPlan, speedOf } from '../gate/order.ts'
+import { apartOf, apartShare, colourMotion, leadOf, orderOf, SAMPLE, sharesOf, sharesPlan, speedOf } from '../gate/order.ts'
 import { DEFAULT } from '../gate/policy.ts'
 import { moves } from '../record/track.ts'
 import { packerFor } from '../gate/submits.ts'
@@ -650,8 +650,8 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
         const took = (t: Record<string, number>) => add('read3', t, ['decode', 'copy', 'check', 'luma', 'wall'])
         let ok3 = true
         if (planes) {
-          // A full picture is 16.6 MB. Retain the sampled I420 bytes on the host, expanding only the noise pairs
-          // or one track's sampled triples at once (16 and 24 pictures respectively).
+          // A full picture is 16.6 MB. Keep the sampled I420 bytes on the host and
+          // expand at most eight triples at a time, even when many tracks overlap.
           const t = stages()
           for (let q = lo; q <= hi; q += CHUNK) {
             await held()
@@ -692,8 +692,17 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
             }
             return bytes.get(q)!
           }
+          const pairs = new Set(plan.pairs.flatMap((n) => [n, n + 1]))
           const { noise, shares } = await sharesOf(checked, plan, o, frame, (picks) => {
-            if (planes) drop(new Set(picks.flatMap((n) => [n - 1, n, n + 1])))
+            if (planes) {
+              const keep = new Set(picks.flatMap((n) => [n - 1, n, n + 1]))
+              // Use spare slots for already expanded pictures needed by the final colour check.
+              if (local) for (const q of pairs) {
+                if (keep.size >= 3 * SAMPLE) break
+                if (bytes.has(q)) keep.add(q)
+              }
+              drop(keep)
+            }
             return held()
           })
           const done = orderOf(checked, () => shares)
@@ -720,7 +729,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
             return out('long', 'too many tracks for the frame checks', details)
           }
           if (local) {
-            drop(new Set(plan.pairs.flatMap((n) => [n, n + 1])))
+            drop(pairs)
             await held()
             const stationary = tracks[plan.most]!.model === 'identity' ? noise.tau : undefined
             const motion = await colourMotion(o, frame, plan.pairs, stationary)

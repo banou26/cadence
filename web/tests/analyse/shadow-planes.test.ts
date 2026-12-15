@@ -1,4 +1,5 @@
 import type { Scouted } from '../../src/scout/index.ts'
+import type { FrontSample } from '../../src/gate/order.ts'
 import type { Feed } from '../../src/source/decode.ts'
 
 import { expect, it, vi } from 'vite-plus/test'
@@ -59,14 +60,21 @@ const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 
     uploads.set(target, data)
   })
   const groups: number[] = []
+  const noiseFrames = new Set<number>()
+  const noiseBuffers = new Set<number>()
   const check = (frame: (n: number) => GPUBuffer, indices: number[], offsets: number[]) => {
     const needed = new Set(indices.flatMap((n) => offsets.map((d) => n + d)))
     const buffers = [...needed].map((n) => {
       const b = frame(n) as GPUBuffer & { id: number }
       expect(uploads.get(b)?.[0]).toBe(n)
+      if (!groups.length) noiseFrames.add(n)
+      if (noiseFrames.has(n)) noiseBuffers.add(b.id)
       return b.id
     })
-    expect(new Set(active().map((b) => b.id))).toEqual(new Set(buffers))
+    const live = new Set(active().map((b) => b.id))
+    expect(live.size).toBeLessThanOrEqual(24)
+    for (const id of buffers) expect(live.delete(id)).toBe(true)
+    for (const id of live) expect(offsets.length === 3 && noiseBuffers.has(id)).toBe(true)
     groups.push(uploads.size)
   }
   mock.order.mockResolvedValue({
@@ -76,8 +84,8 @@ const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 
       if (end === 'noise') throw mock.noNoise
       return { tau: 0.02 }
     },
-    fronts: async (frame: (n: number) => GPUBuffer, picks: number[]) => {
-      check(frame, picks, [-1, 0, 1])
+    fronts: async (frame: (n: number) => GPUBuffer, picks: FrontSample[]) => {
+      check(frame, picks.map((p) => p.n), [-1, 0, 1])
       if (end === 'grid') throw mock.noGrid
       return picks.map(() => ({ count: ['refuse', 'defer', 'still'].includes(end) ? 20000 : 0 }))
     },
@@ -151,9 +159,10 @@ it.for([false, true])('declines only the shot beyond the track or reading budget
   expect(result.gate).toBeUndefined()
 })
 
-it('keeps only the intersection between evidence groups and releases it on every exit', async () => {
-  // Both fronts need the same 24 pictures. Ten of them also belong to the 16 noise pictures.
-  expect((await run(2)).groups).toEqual([16, 30, 30, 36])
-  expect((await run(2, 0, 'refuse')).groups).toEqual([16, 30, 30])
+it('keeps the final colour pairs in spare slots and releases them on every exit', async () => {
+  // The two fronts use the same triples. Each batch adds seven new pictures
+  // to the 16 noise pictures. The final colour check needs no more uploads.
+  expect((await run(2)).groups).toEqual([16, 23, 30, 30])
+  expect((await run(2, 0, 'refuse')).groups).toEqual([16, 23, 30])
   await expect(run(2, 0, 'throw')).rejects.toThrow('colour interrupted')
 })

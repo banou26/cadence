@@ -1,6 +1,6 @@
 /** The order of the modes on the card (src/wgsl/evidence.wgsl; analysis1 spec 2.4, 2.5, slice 5; order1): tau
  * (layers.noise: eight pairs' differences, every 7th inside, their exact 30th percentiles) and each
- * sampled frame's `front` count (layers.evidence against its two neighbours). One read-back a track of `shares`
+ * sampled frame's `front` count (layers.evidence against its two neighbours). One read-back per sampling batch
  * and one for tau. The host decides what the reference decides in doubles
  * (src/gate/order.ts); the card's passes cover a band of rows whose height follows its kind's measured time (start
  * small: 64 rows), every band its own pass, timed on every card; the bands ride in submits as src/gate/submits.ts plans
@@ -10,6 +10,7 @@ import type { Gpu, Pace } from '../device.ts'
 import type { Matrix } from '../record/track.ts'
 import type { Repair } from '../source/host.ts'
 import type { At, Band, Packer } from './submits.ts'
+import type { FrontSample } from './order.ts'
 
 import { gpuWait } from '../completion.ts'
 import { bind, pipeline, storage, uniform } from '../device.ts'
@@ -410,24 +411,27 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
   }
 
   let tag = 1
-  /** layers.evidence(frames, back, n, thr, front).front counted at each sampled frame n of `picks`: `back(m, n)` and
-   * `front(m, n)` the steps M(m) M(n)^-1 of the lead and of the other track (the identity when it has none); `alone`
-   * whether the front moves. */
-  const fronts = async (frame: (q: number) => GPUBuffer, picks: number[], back: (n: number, m: number) => Matrix, front: (n: number, m: number) => Matrix, thr: number, alone: boolean) => {
+  /** Count both neighbours of each sample. Only the lead motion is common to all samples. */
+  const fronts = async (frame: (q: number) => GPUBuffer, picks: FrontSample[], back: (n: number, m: number) => Matrix, thr: number) => {
     const t0 = performance.now()
     if (!picks.length) return []
     const grid = opt.hostGrid ? undefined : await pipeline(device, 'evidence holdsGrid', code + '\n' + holdsWgsl, { HOLDS: 0, TAG: 0 }, 'holdsGrid')
-    const slots = picks.flatMap((n) => [n - 1, n + 1].map((m) => ({ n, m })))
+    const slots = picks.flatMap(({ n, step }) => [n - 1, n + 1].map((m) => ({ n, m, step })))
     // the lighting's cells of every sampled frame and neighbour
     let made: GPUBuffer[] = []
-    const moves = slots.flatMap(({ n, m }) => [back(n, m), front(n, m)])
+    const moves = slots.flatMap(({ n, m, step }) => [back(n, m), step(n, m)])
     const plan = storage(device, planOf(moves))
     const cells = storage(device, slots.length * GRID * 2 * 4)
     const units: Unit[] = []
-    slots.forEach(({ n, m }, s) => {
+    // Visit the same neighbour together. Only a new lead warp writes slot zero.
+    // The grid and count offsets still refer to the original sample order.
+    const sides = slots.map(({ n, m }, s) => ({ n, m, s })).sort((a, b) => a.n - b.n || a.m - b.m)
+    sides.forEach(({ n, m, s }, i) => {
       const ob = 32 * 2 * s, of = ob + 32
       const slot = grid ? ++tag : 0
-      units.push(...warpUnits(made, plan, frame(m), ob, moves[2 * s]!, 0), ...warpUnits(made, plan, frame(m), of, moves[2 * s + 1]!, 1))
+      const previous = sides[i - 1]
+      if (previous?.n !== n || previous.m !== m) units.push(...warpUnits(made, plan, frame(m), ob, moves[2 * s]!, 0))
+      units.push(...warpUnits(made, plan, frame(m), of, moves[2 * s + 1]!, 1))
       units.push({ kind: 'lightDiff', rows: H, encode: (p, y0, r) => run(p, 'lightDiff', [params(made, { thr, y0, rows: r, back: ob, front: of, slot }), tableBuf, frame(n), frame(m), plan, undefined, warped, diff], W / 16, band(r)) })
       units.push({ kind: 'cellMedians', rows: CH, encode: (p, y0, r) => run(p, 'cellMedians', [params(made, { y0, at: s * GRID * 2, slot }), undefined, undefined, undefined, undefined, undefined, undefined, diff, cells], CW * r, 3) })
     })
@@ -458,7 +462,7 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
       p.setBindGroup(0, bind(device, grid, resources))
       p.dispatchWorkgroups(3, r)
     } })
-    picks.forEach((n, i) => {
+    picks.forEach(({ n }, i) => {
       for (const side of [0, 1]) {
         const s = 2 * i + side, ob = 32 * 2 * s, of = ob + 32
         units.push({ kind: 'pairBits', rows: H, encode: (p, y0, r) => run(p, 'pairBits', [params(made, { thr, y0, rows: r, back: ob, front: of, side, grid: s * GRID }), tableBuf, frame(n), frame(slots[s]!.m), plan, undefined, undefined, undefined, undefined, gridBuf, masks], W / 16, band(r)) })
@@ -475,10 +479,10 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
     if (grid && opt.readGrids) grids = new Float32Array(data, words.byteLength)
     const c = words.subarray(start)
     stats.wall += performance.now() - t0
-    return picks.map((n, i) => {
+    return picks.map(({ n, moving }, i) => {
       const k = c.subarray(16 * i, 16 * i + 16)
       const side = (j: number) => ({ inside: k[8 + j]!, proven: k[10 + j]!, follows: k[12 + j]!, off: k[14 + j]! })
-      return { n, counts: Array.from(k.subarray(0, 8)), ...frontOf(k, alone), sides: [side(0), side(1)], grids: grids?.subarray(2 * i * GRID, 2 * i * GRID + 2 * GRID) }
+      return { n, counts: Array.from(k.subarray(0, 8)), ...frontOf(k, moving), sides: [side(0), side(1)], grids: grids?.subarray(2 * i * GRID, 2 * i * GRID + 2 * GRID) }
     })
   }
 

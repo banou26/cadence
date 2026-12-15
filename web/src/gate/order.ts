@@ -243,12 +243,13 @@ export const sharesPlan = (tracks: Track[], count: number, local = false) => {
   const frames = new Set<number>([...pairs.flatMap((n) => [n, n + 1]), ...others.flatMap((o) => o.picks.flatMap((n) => [n - 1, n, n + 1]))])
   return { lead, most, pairs, others, frames }
 }
+/** One centre and the competing track to compare against the lead at that frame. */
+export type FrontSample = { n: number, moving: boolean, step: (n: number, m: number) => Matrix }
 export type Evidence<F, N extends { tau: number }, P extends { count: number }> = {
   noise: (frame: (q: number) => F, pairs: number[], steps: Matrix[]) => Promise<N>
-  fronts: (frame: (q: number) => F, picks: number[], back: (n: number, m: number) => Matrix, front: (n: number, m: number) => Matrix, thr: number, alone: boolean) => Promise<P[]>
+  fronts: (frame: (q: number) => F, picks: FrontSample[], back: (n: number, m: number) => Matrix, thr: number) => Promise<P[]>
 }
-/** Report the centres that still need pixels before each sample, including an empty
- * list on a complete overlap. Restore the original order and weighting for each median. */
+/** Check neighbouring centres together, then restore each track's own sampling order and medians. */
 export const sharesOf = async <F, N extends { tau: number }, P extends { count: number }>(
   tracks: Track[], plan: ReturnType<typeof sharesPlan>, card: Evidence<F, N, P>, frame: (q: number) => F, held?: (picks: readonly number[]) => Promise<void>,
 ) => {
@@ -256,19 +257,27 @@ export const sharesOf = async <F, N extends { tau: number }, P extends { count: 
   const shares: number[] = tracks.map((_, i) => (i === plan.lead ? 1 : 0))
   const fronts: { track: number, got: P[], seen: number[] }[] = []
   const back = tracks[plan.lead]!
+  const centres = tracks.map(() => new Set<number>())
+  for (const { track, picks } of plan.others) for (const n of picks) centres[track]!.add(n)
+  const pending = centres.flatMap((set, track) => {
+    if (!set.size) return []
+    const front = tracks[track]!
+    const moving = moves(front)
+    const step = (n: number, m: number) => stepBetween((q) => matrixOf(front, q), n, m)
+    return Array.from(set, (n) => ({ n, track, moving, step }))
+  })
+  pending.sort((a, b) => a.n - b.n)
   const readings = tracks.map(() => new Map<number, P>())
+  for (let i = 0; i < pending.length; i += SAMPLE) {
+    const batch = pending.slice(i, i + SAMPLE)
+    await held?.(batch.map(({ n }) => n))
+    const more = await card.fronts(frame, batch, (n, m) => stepBetween((q) => matrixOf(back, q), n, m), noise.tau)
+    if (more.length !== batch.length) throw new Error('Incomplete front counts.')
+    batch.forEach(({ n, track }, j) => readings[track]!.set(n, more[j]!))
+  }
   for (const o of plan.others) {
     if (!o.picks.length) continue
     const saved = readings[o.track]!
-    const need = o.picks.filter((n) => !saved.has(n))
-    await held?.(need)
-    if (need.length) {
-      const front = tracks[o.track]!
-      const more = await card.fronts(frame, need, (n, m) => stepBetween((q) => matrixOf(back, q), n, m),
-        (n, m) => stepBetween((q) => matrixOf(front, q), n, m), noise.tau, moves(front))
-      if (more.length !== need.length) throw new Error('Incomplete front counts.')
-      need.forEach((n, i) => saved.set(n, more[i]!))
-    }
     const got = o.picks.map((n) => saved.get(n)!)
     const seen = got.map((p) => meanOf(p.count, W * H))
     shares[o.track] = Math.max(shares[o.track]!, shareOf(seen))

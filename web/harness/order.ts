@@ -145,7 +145,9 @@ const orderCase = async (power: Power, name: string, own = false, stamps = true)
         others.push({ track: other.track, picks: [picks, other.picks], missing })
         continue
       }
-      const got = await o.fronts(frame, want, (n, m) => stepBetween((q) => matrixOf(back, q), n, m), (n, m) => stepBetween((q) => matrixOf(front, q), n, m), thr, moves(front))
+      const step = (n: number, m: number) => stepBetween((q) => matrixOf(front, q), n, m)
+      const samples = want.map((n) => ({ n, step, moving: moves(front) }))
+      const got = await o.fronts(frame, samples, (n, m) => stepBetween((q) => matrixOf(back, q), n, m), thr)
       const ms = performance.now() - t1
       const seen = got.map((p) => meanOf(p.count, W * H))
       shares[other.track] = shareOf(seen)
@@ -235,10 +237,10 @@ export const motionContrast = async (power: Power) => {
   try {
     const result = []
     for (const thr of [0.5, 0.49]) {
-      const [row] = await card.fronts(() => split, [1], step, still, thr, false)
+      const [row] = await card.fronts(() => split, [{ n: 1, step: still, moving: false }], step, thr)
       result.push(row!.sides[0])
     }
-    const [flat] = await card.fronts((n) => n === 1 ? split : black, [1], step, step, 0.02, false)
+    const [flat] = await card.fronts((n) => n === 1 ? split : black, [{ n: 1, step, moving: false }], step, 0.02)
     result.push(flat!.sides[0])
     return { result, uncaptured: [...g.uncaptured] }
   } finally {
@@ -335,10 +337,27 @@ export const shiftedLight = async (power: Power) => {
   const movement = (n: number, m: number) => [1, 0, 9 * (m - n), 0, 1, -7 * (m - n), 0, 0, 1]
   const card = await orderOn(g, table, { readGrids: true })
   try {
-    const [r] = await card.fronts((i) => frames[i]!, [1], movement, movement, 0.02, false)
+    const [r] = await card.fronts((i) => frames[i]!, [{ n: 1, step: movement, moving: false }], movement, 0.02)
     const difference = table[35000 + 1024]! - table[35000]!
     const errors = r?.grids?.filter((v) => v !== difference).length
-    return { errors, length: r?.grids?.length, uncaptured: [...g.uncaptured] }
+    // The second front uses the scratch image between two reads of the lead.
+    const lead = (n: number, m: number) => [1, 0, 4.5 * (m - n), 0, 1, -3.5 * (m - n), 0, 0, 1]
+    const samples = [
+      { n: 1, step: () => [1, 0, 0, 0, 1, 0, 0, 0, 1], moving: false },
+      { n: 1, step: (n: number, m: number) => lead(m, n), moving: true },
+      { n: 1, step: movement, moving: true },
+    ]
+    const together = await card.fronts((i) => frames[i]!, samples, lead, 0.02)
+    let sharedErrors = 0
+    for (const [i, sample] of samples.entries()) {
+      const [single] = await card.fronts((j) => frames[j]!, [sample], lead, 0.02)
+      const { grids: a, ...counts } = single!
+      const { grids: b, ...actual } = together[i]!
+      if (a?.length !== 2 * GRID || b?.length !== a.length || JSON.stringify(counts) !== JSON.stringify(actual)) {
+        sharedErrors++
+      } else sharedErrors += a.filter((v, j) => !Object.is(v, b[j])).length
+    }
+    return { errors, sharedErrors, length: r?.grids?.length, uncaptured: [...g.uncaptured] }
   } finally {
     card.destroy()
     for (const f of frames) f.destroy()
@@ -367,7 +386,7 @@ export const lighting = async (power: Power) => {
   const measure = async (hostGrid: boolean) => {
     const card = await orderOn(g, table, { hostGrid, readGrids: true })
     try {
-      const result = await card.fronts(frame, [1, 3], identity, identity, 0.02, false)
+      const result = await card.fronts(frame, [1, 3].map((n) => ({ n, step: identity, moving: false })), identity, 0.02)
       let errors = 0
       for (const { n, grids } of result) {
         if (grids?.length !== 2 * GRID) throw new Error('Missing diagnostic grids')

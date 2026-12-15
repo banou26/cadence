@@ -1170,9 +1170,10 @@ identity, even when a nearby transform passes the stationary test.
 
 The native colour checks may borrow a verified plane from the scan only while that
 exact view stays immutable through judgment. Copy other views before the next decode.
-Between the noise pairs, each track's sample triples and the final colour pairs, keep
-only the expanded pictures also needed by the next check. A check needs at most 24
-pictures. Release them on completion, refusal or interruption.
+Batch the sample triples by centre across tracks, at most eight per batch.
+Keep only expanded pictures needed by the next batch and, in any spare
+slots, pictures already available for the final colour pairs. Keep at most
+24 pictures. Release them on completion, refusal or interruption.
 
 For each colour noise pair, sample every seventh overlapping pixel in raster order.
 Select the element at zero-based rank `floor(3 * count / 10)` by its nonnegative
@@ -1208,9 +1209,11 @@ can sum the two halves independently in packed bytes. Unpack the counts
 before adding the halves so that 256 cannot carry into another count.
 
 When a rest or a change of motion calls for a second sample of the same
-track, reuse any centre already measured in this order check. Keep each
-sample's original centres and its own median. A different track or a new
-check always needs its own readings.
+track, reuse any centre already measured in this order check. Compare
+tracks at the same centre against the same warped lead neighbour in a
+batch. Each competing track keeps its own transform, lighting grid,
+counts and decision about redraws. Restore each sample's original
+centres and take its own median. A new check starts with no readings.
 
 Every cell still reports its sample count. A cell that will be replaced needs
 no sort. For the others, counts below and above zero can prove a zero median.

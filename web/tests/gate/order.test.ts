@@ -1,3 +1,4 @@
+import type { FrontSample } from '../../src/gate/order.ts'
 import type { Track } from '../../src/record/track.ts'
 
 import { describe, expect, it } from 'vite-plus/test'
@@ -158,26 +159,30 @@ describe('cli.shares, one port', () => {
     const requests: number[][] = [], held: number[][] = []
     const card = {
       noise: async () => ({ tau: 0.02 }),
-      fronts: async (_f: unknown, picks: number[], _b: unknown, _fr: unknown, _t: number, moving: boolean) => {
-        requests.push(picks)
-        return picks.map((n) => ({ count: n + (moving ? 10 : 0) }))
+      fronts: async (_f: unknown, picks: FrontSample[]) => {
+        requests.push(picks.map((p) => p.n))
+        return picks.map(({ n, moving, step }) => {
+          expect(step(n, n - 1)[2]).toBe(moving ? 3 : 0)
+          expect(step(n, n + 1)[2]).toBe(moving ? -3 : 0)
+          return { count: n + (moving ? 10 : 0) }
+        })
       },
     }
     const run = () => sharesOf(tracks, plan, card, (q) => q, async (picks) => { held.push([...picks]) })
     const result = await run()
-    expect(requests).toEqual([[2, 5, 8], [2, 5, 8], [3, 7]])
-    expect(held).toEqual([...requests, []])
+    expect(requests).toEqual([[2, 2, 3, 5, 5, 7, 8, 8]])
+    expect(held).toEqual(requests)
     expect(result.fronts.map((r) => r.got.map((p) => p.count))).toEqual([[2, 5, 8], [12, 15, 18], [3, 5, 7], [2, 3, 5]])
     expect(result.shares).toEqual([1, meanOf(5, 1920 * 1080), meanOf(15, 1920 * 1080)])
     expect(await run()).toEqual(result)
-    expect(requests).toHaveLength(6)
+    expect(requests).toHaveLength(2)
   })
 
   it('refuses a partial row of front counts before using it for any median', async () => {
     const tracks = [panning(12, 2), still(12)]
     const card = {
       noise: async () => ({ tau: 0.02 }),
-      fronts: async (_frame: unknown, picks: number[]) => picks.slice(1).map(() => ({ count: 1 })),
+      fronts: async (_frame: unknown, picks: FrontSample[]) => picks.slice(1).map(() => ({ count: 1 })),
     }
     await expect(sharesOf(tracks, sharesPlan(tracks, 12), card, (q) => q)).rejects.toThrow('Incomplete front counts')
   })
@@ -190,10 +195,10 @@ describe('cli.shares, one port', () => {
       const plan = sharesPlan(tracks, n, rests)
       const card = {
         noise: async () => ({ tau: 0.02 }),
-        fronts: async (_f: unknown, picks: number[], _a: unknown, _b: unknown, _t: number, moving: boolean) => {
+        fronts: async (_f: unknown, picks: FrontSample[]) => {
           expect(picks.length).toBeLessThanOrEqual(8)
-          for (const q of picks) for (const d of [-1, 0, 1]) expect(plan.frames.has(q + d)).toBe(true)
-          return picks.map((q) => ({ count: moving && (q >= 40) === later ? 200_000 : 2000 }))
+          for (const { n: q } of picks) for (const d of [-1, 0, 1]) expect(plan.frames.has(q + d)).toBe(true)
+          return picks.map(({ n, moving }) => ({ count: moving && (n >= 40) === later ? 200_000 : 2000 }))
         },
       }
       const { shares } = await sharesOf(tracks, plan, card, (q) => q)
@@ -209,7 +214,7 @@ describe('cli.shares, one port', () => {
     const tracks = [panning(n, 2), panning(n, -12, 0, 0.002, 30)]
     const card = {
       noise: async () => ({ tau: 0.02 }),
-      fronts: async (_f: unknown, picks: number[]) => picks.map((q) => ({ count: q >= 30 ? 150_000 : 0 })),
+      fronts: async (_f: unknown, picks: FrontSample[]) => picks.map(({ n }) => ({ count: n >= 30 ? 150_000 : 0 })),
     }
     const check = async (local: boolean) => {
       const plan = sharesPlan(tracks, n, local)
@@ -243,24 +248,27 @@ describe('cli.shares, one port', () => {
     expect(plan.others[1]!.picks.every((q) => q < 21)).toBe(true)
     for (const o of plan.others) for (const q of o.picks) for (const d of [-1, 0, 1]) expect(plan.frames.has(q + d)).toBe(true)
     for (const q of plan.pairs) expect(plan.frames.has(q) && plan.frames.has(q + 1)).toBe(true)
-    const asked: { picks: number[], thr: number, alone: boolean }[] = []
+    const asked: FrontSample[] = []
     let steps: unknown[] = []
     const card = {
       noise: async (_f: unknown, _p: number[], s: unknown[]) => { steps = s; return { tau: 0.02 } },
-      fronts: async (_f: unknown, picks: number[], _b: unknown, _fr: unknown, thr: number, alone: boolean) => {
-        asked.push({ picks, thr, alone })
-        return picks.map((_, k) => ({ count: (k + 1) * 1000 }))
+      fronts: async (_f: unknown, picks: FrontSample[], _b: unknown, thr: number) => {
+        expect(thr).toBe(0.02)
+        expect(picks.length).toBeLessThanOrEqual(8)
+        asked.push(...picks)
+        return picks.map(({ n }) => ({ count: (n + 1) * 1000 }))
       },
     }
     let held = 0
     const got = await sharesOf(tracks, plan, card, (q) => q, async () => { held++ })
     expect(steps).toEqual(plan.pairs.map((q) => stepOf(tracks[0]!, q)))
-    expect(asked.map((a) => a.thr)).toEqual([0.02, 0.02])
-    expect(asked.map((a) => a.alone)).toEqual([false, true])
+    expect(asked.filter((a) => !a.moving).map((a) => a.n)).toEqual(plan.others[0]!.picks)
+    expect(asked.filter((a) => a.moving).map((a) => a.n)).toEqual(plan.others[1]!.picks)
     expect(held).toBe(2)
     expect(got.shares[1]).toBe(1)
-    const k = plan.others[0]!.picks.length
-    expect(got.shares[0]).toBe(shareOf(Array.from({ length: k }, (_, i) => meanOf((i + 1) * 1000, 1920 * 1080))))
+    for (const { track, picks } of plan.others) {
+      expect(got.shares[track]).toBe(shareOf(picks.map((n) => meanOf((n + 1) * 1000, 1920 * 1080))))
+    }
   })
 })
 

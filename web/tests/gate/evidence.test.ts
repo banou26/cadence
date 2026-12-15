@@ -136,7 +136,7 @@ describe('the exact RGB noise selection', () => {
 })
 
 describe('lighting on the device', () => {
-  const runGrid = async (readGrids = false, change?: (words: Uint32Array) => void, back = t(1, 0), front = t(0, 0)) => {
+  const runGrid = async (readGrids = false, change?: (words: Uint32Array) => void, back = t(1, 0), front = t(0, 0), centres = [1, 3]) => {
     const r = recorder()
     const create = r.device.createBuffer
     r.device.createBuffer = (d) => {
@@ -154,7 +154,8 @@ describe('lighting on the device', () => {
     const frame = r.g.device.createBuffer({ size: 16, usage: GPUBufferUsage.STORAGE })
     const card = await orderOn(r.g, table, { readGrids })
     try {
-      const result = await card.fronts(() => frame, [1, 3], () => back, () => front, 0.02, false)
+      const samples = centres.map((n) => ({ n, step: () => front, moving: false }))
+      const result = await card.fronts(() => frame, samples, () => back, 0.02)
       return { result, stats: card.stats, calls: r.calls }
     } finally {
       card.destroy()
@@ -162,6 +163,20 @@ describe('lighting on the device', () => {
       expect(r.made.filter((b) => !b.destroyed)).toEqual([])
     }
   }
+
+  it('shares both lead warps at a repeated centre and keeps each front independent', async () => {
+    const callCounts = async (centres: number[]) => {
+      const { calls } = await runGrid(false, undefined, t(0.25, 0), t(0, 0.5), centres)
+      return ['warpRows', 'warpColumns', 'lightDiff', 'pairBits'].map((name) => {
+        const id = calls.find((s) => s.startsWith('createComputePipelineAsync ') && s.includes(` evidence ${name} `))!.split(' ')[1]
+        return calls.filter((s) => s.trim() === `setPipeline ${id}`).length
+      })
+    }
+    const separate = await callCounts([1, 3])
+    const shared = await callCounts([1, 1])
+    // The second track still needs both front warps, lighting and comparisons.
+    expect(separate.map((n, i) => n - shared[i]!)).toEqual([2, 2, 0, 0])
+  })
 
   it.for([
     { back: t(3, -2), front: t(0, 0), rows: false, columns: false },
@@ -199,7 +214,8 @@ describe('lighting on the device', () => {
     const card = await orderOn(r.g, table, { hostGrid, pace: () => { throw stop } })
     const frame = r.g.device.createBuffer({ size: 16, usage: GPUBufferUsage.STORAGE })
     try {
-      await expect(card.fronts(() => frame, [1], () => t(1, 0), () => t(0, 0), 0.02, false)).rejects.toBe(stop)
+      const samples = [{ n: 1, step: () => t(0, 0), moving: false }]
+      await expect(card.fronts(() => frame, samples, () => t(1, 0), 0.02)).rejects.toBe(stop)
     } finally {
       frame.destroy()
       card.destroy()
@@ -237,7 +253,8 @@ const run = async (card: { scale: number, timestamps: boolean, gap?: number, ste
     await o.noise(frame, pairs, pairs.map((n) => (n === 13 ? zoom(1.01) : t(0.25 + n / 100, -0.5))))
     for (let i = 0; i < others; i++) {
       const picks = [3, 11, 19].map((n) => n + i)
-      await o.fronts(frame, picks, (n, m) => t((m - n) * 0.5, 0), (n, m) => (i === 1 ? zoom(1 + (m - n) / 100) : t(0, (m - n) * 0.25)), 0.02, i > 0)
+      const step = (n: number, m: number) => i === 1 ? zoom(1 + (m - n) / 100) : t(0, (m - n) * 0.25)
+      await o.fronts(frame, picks.map((n) => ({ n, step, moving: i > 0 })), (n, m) => t((m - n) * 0.5, 0), 0.02)
     }
     r.calls.push(`# stats ${JSON.stringify(Object.fromEntries(STATS.map((k) => [k, o.stats[k]])))}`)
     stats.push(structuredClone(o.stats))

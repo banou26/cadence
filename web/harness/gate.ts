@@ -512,9 +512,12 @@ export const bareStrips = async (power: Power) => {
   const { g } = await onCard(power)
   const { e, card } = await madeOn(power)
   const black = new Uint16Array(W * H * 4), white = new Uint16Array(W * H * 4).fill(65535)
+  const live = await gateOn(g, e, { readingsOnly: true, drags: false })
+  const patches: (readonly number[])[] = []
   const test = async (dx: number, dy: number, same = false, extra?: number) => {
     e.forget()
     card.forget()
+    live.forget()
     const moves = [[0, 0], [dx, dy], ...(extra === undefined ? [] : [[extra, 0]])]
     const count = moves.length
     const track: Track = {
@@ -525,16 +528,22 @@ export const bareStrips = async (power: Power) => {
     const tau = 0.01, shot = { tracks: [track], count }
     const plan = planOf({ ...shot, lead: 0, curves: [curveOf(track)], tau, fill: 'own', measureEdge: true }, 0.25)
     const [read] = await card.batch([{ plan, tau, shot, k: 0 }])
+    const [selected] = await live.batch([{ plan, tau, shot }])
+    patches.push(selected!.bare)
     return read!.bare
   }
-  const results = [
-    await test(30, 0), await test(30 + 1e-8, 0), await test(-30 - 1e-8, 0),
-    await test(0, 30), await test(0, -30 - 1e-8), await test(30, 0, true),
-    await test(5, 0), await test(6, 0), await test(17.5, 0, false, 0.25),
-  ]
-  e.forget()
-  card.forget()
-  return { results, uncaptured: [...g.uncaptured] }
+  try {
+    const results = [
+      await test(30, 0), await test(30 + 1e-8, 0), await test(-30 - 1e-8, 0),
+      await test(0, 30), await test(0, -30 - 1e-8), await test(30, 0, true),
+      await test(5, 0), await test(6, 0), await test(17.5, 0, false, 0.25),
+    ]
+    return { results, patches, passes: live.stats.encoded.patches, uncaptured: [...g.uncaptured] }
+  } finally {
+    live.destroy()
+    e.forget()
+    card.forget()
+  }
 }
 
 /** Known shifts on the left side, with and without a change in tone. Compare the second piece,

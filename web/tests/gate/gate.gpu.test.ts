@@ -119,6 +119,8 @@ it.for(['default', 'low-power'] as const)('the half pixel gap on every side on %
   const r = await page.evaluate((p) => window.gate.bareStrips(p), power)
   writeResult(`bare-strips-${power}.json`, r)
   expect(r.uncaptured).toEqual([])
+  expect(r.passes).toBeGreaterThan(0)
+  expect(r.patches).toEqual(r.results)
   const strip = (depth: number, along = H) => [depth * 15, depth * along, depth]
   expect(r.results).toEqual([
     strip(7), strip(8), strip(8), strip(7, W), strip(8, W), strip(0),

@@ -231,6 +231,7 @@ const room = { aim: AIM, slots: 32, cap: CAP }
 const kinds = (n: number, prepare = (k: number) => k % 3 === 0) => unitsOf(Array.from({ length: n }, (_, k) => ({ kind: 'pan' as const, prepare: prepare(k) })))
 // a 5090-like card: a pan 0.9 ms, a prepare 0.1, each gate pass under a step a whole frame
 const fast = (): Costs => ({
+  patches: { rows: H, ms: 0 },
   prepare: { rows: 1, ms: 0.1 }, pan: { rows: 1, ms: 0.9 }, zoom: { rows: 1, ms: 1.5 }, still: { rows: 1, ms: 0.3 }, masks: { rows: H, ms: 0 },
   'stuck 1+0': { rows: H, ms: 0 }, rows: { rows: H, ms: 0 }, windows: { rows: H, ms: 0 }, 'follows 1+0': { rows: H, ms: 0 }, heldRows: { rows: H, ms: 0 }, heldColumns: { rows: H, ms: 0 },
 })
@@ -1121,7 +1122,7 @@ describe('the card on a made-up device', () => {
       words[DONE + 4] = H
       await expect(c.batch([move(t)])).resolves.toHaveLength(1)
       const passes = calls.slice(at).map((line) => names.get(line)).filter((name) => name?.startsWith('gate'))
-      expect(passes).toEqual(['gateMasks', 'gateFollowsSelected', 'gateStuck', 'gateRows', 'gateWindows', 'gateBlockDepth'])
+      expect(passes).toEqual(['gateMasks', 'gateFollowsSelected', 'gateStuck', 'gatePatches'])
     }
     words[DONE + 4] = H - 1
     await expect(c.batch([move(5.4)])).rejects.toThrow('follows')
@@ -1139,7 +1140,9 @@ describe('the card on a made-up device', () => {
     await expect(c.batch([move(5), move(5.2)])).resolves.toHaveLength(2)
     expect(c.stats.encoded.follows).toBeUndefined()
     expect(c.stats.encoded.stuck).toBeUndefined()
-    expect(c.stats.encoded.windows).toBe(1)
+    expect(c.stats.encoded.patches).toBe(1)
+    expect(c.stats.encoded.windows).toBeUndefined()
+    expect(c.stats.encoded.rows).toBeUndefined()
     expect(c.stats.encoded.masks).toBe(2)
     report(words, 0, true, true, true)
     await expect(c.batch([move(5.4)])).resolves.toHaveLength(1)

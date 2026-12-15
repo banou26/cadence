@@ -1154,6 +1154,12 @@ of a possible tear so its isolation check sees every held pixel. This selection
 applies only to the current output. With several tracks, or for a diagnostic mask,
 the full comparison remains valid for the rest of that source frame.
 
+In live readings a 16 by 16 group loads the mask plus a seven-pixel margin,
+including neighbours outside the current band. Empty groups have zero maxima.
+Sum the six measured flags in each 15 by 15 window. The deepest bare pixel in
+any window with over 15 such pixels is the maximum of the individual depths
+of those windows. Diagnostics still produce the qualifying window centres.
+
 Preparing a drawing does not mean its neighbour comparisons are ready. Make those
 comparisons on the first output that needs them. Reuse them only at the same noise
 threshold and source position within the same shot after the batch has passed its

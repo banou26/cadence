@@ -147,14 +147,15 @@ export const windowMost = (mask: Uint8Array, w: number, h: number) => {
 export type OutputKind = 'pan' | 'zoom' | 'still'
 /** A proof's kinds (holds.wgsl, and the evidence's entries it runs unchanged). */
 export type HoldKind = 'holdsFrame' | 'warpRows' | 'warpColumns' | 'holdsLight' | 'cellMedians' | 'holdsGrid' | 'pairBits' | 'holdsTold' | 'holdsBits'
-export type Kind = 'prepare' | OutputKind | 'follows' | 'heldRows' | 'heldColumns' | 'masks' | 'stuck' | 'rows' | 'windows' | HoldKind | 'detail' | 'drag' | 'seam'
+export type Kind = 'prepare' | OutputKind | 'follows' | 'heldRows' | 'heldColumns' | 'masks' | 'stuck' | 'rows' | 'windows' | 'patches' | HoldKind | 'detail' | 'drag' | 'seam'
 /** A source frame's passes (on the first output made from it): its follows, then ALONE's dilation in two halves. */
 const FRAME_PASSES: Kind[] = ['follows', 'heldRows', 'heldColumns']
-const SELECTIVE_PASSES: Kind[] = ['masks', 'follows', 'stuck', 'rows', 'windows']
-/** An output's passes: the mask word's border and whole-frame bits, stuck and torn (which read bad and ghost), then the
- * window maxima. */
+const SELECTIVE_PASSES: Kind[] = ['masks', 'follows', 'stuck']
+/** Only diagnostic reads need to materialize the mask of qualifying window centres. */
+const PATCHES: Kind[] = ['patches']
+const WINDOWS: Kind[] = ['rows', 'windows']
 const BANDED: Record<'all' | 'edge' | 'mask', Kind[]> = {
-  all: ['masks', 'stuck', 'rows', 'windows'], edge: ['masks', 'rows', 'windows'], mask: ['masks'],
+  all: ['masks', 'stuck'], edge: ['masks'], mask: ['masks'],
 }
 /** The passes whose work grows with each moving track: they read every track's records, and a track that is not a
  * translation per pixel (on the integrated GPU follows took 156 ms a frame with one translation, 188 with a
@@ -230,12 +231,13 @@ export const holdUnitsOf = (h: HoldUnits, output: number, moving: Moving): Unit[
 export const unitsOf = (outputs: {
   kind: OutputKind, prepare: boolean, follows?: boolean, passes?: keyof typeof BANDED, selective?: boolean,
   holds?: HoldUnits[], detail?: boolean, drag?: boolean,
-}[], moving: Moving = [1, 0]): Unit[] => outputs.flatMap((o, k) => [
+}[], moving: Moving = [1, 0], readingsOnly = false): Unit[] => outputs.flatMap((o, k) => [
   ...(o.holds ?? []).flatMap((h) => holdUnitsOf(h, k, moving)),
   ...(o.prepare ? [{ kind: 'prepare' as const, output: k, rows: 1, job: true }] : []),
   { kind: o.kind, output: k, rows: 1, job: true },
   ...(o.selective ? SELECTIVE_PASSES : [...((o.follows ?? o.prepare) ? FRAME_PASSES : []), ...BANDED[o.passes ?? 'all']]).map((kind) =>
     ({ kind, output: k, rows: H, job: false, ...(BY_TRACKS.includes(kind) && { moving }), ...(o.selective && { selective: true }) })),
+  ...(o.passes === 'mask' ? [] : readingsOnly ? PATCHES : WINDOWS).map((kind) => ({ kind, output: k, rows: H, job: false })),
   ...(o.detail ? [{ kind: 'detail' as const, output: k, rows: DETAIL_ROWS, job: false }] : []),
   ...(o.drag ? [{ kind: 'drag' as const, output: k, rows: TILES, job: false, most: GROUP, first: DRAG_FIRST }] : []),
 ])
@@ -379,7 +381,7 @@ export const batchOf = (units: Unit[], costs: Costs, room: Room) => {
  * run 16 x 16 workgroups, ceil(rows / 16) of them in y, the invocations past the piece's rows idle (gate.wgsl,
  * holds.wgsl, evidence.wgsl; gateDetail still loads its whole tile). The proof's cells (CW workgroups a cell row) and a
  * dragged call's tiles grow one by one; an engine job, a frame's copy and a grid are one piece of one row. */
-const BY_16: Kind[] = ['follows', 'heldRows', 'heldColumns', 'masks', 'stuck', 'rows', 'windows', 'detail', 'warpRows', 'warpColumns', 'holdsLight', 'pairBits', 'holdsTold', 'holdsBits']
+const BY_16: Kind[] = ['follows', 'heldRows', 'heldColumns', 'masks', 'stuck', 'rows', 'windows', 'patches', 'detail', 'warpRows', 'warpColumns', 'holdsLight', 'pairBits', 'holdsTold', 'holdsBits']
 const workOf = (key: string, rows: number) => (BY_16.includes(key.split(' ')[0] as Kind) ? 16 * Math.ceil(rows / 16) : rows)
 /** A reading of `rows` rows priced at `to` rows or more: (ms + STEP) x to's rows of work / rows - STEP. An upper bound
  * of what `to` rows take when a piece's time is a fixed part and a part that grows with its rows of work, whether the
@@ -415,7 +417,7 @@ export const learn = (costs: Costs, key: string, rows: number, ms: number) => {
 
 const run = (job: Weighted, pass: GPUComputePassEncoder) => (typeof job === 'function' ? job : job[0])(pass)
 
-const ENTRIES = ['gateMasks', 'gateFollows', 'gateFollowsShift', 'gateFollowsSelected', 'gateHeldRows', 'gateHeldColumns', 'gateStuck', 'gateRows', 'gateWindows', 'gateBlockDepth'] as const
+const ENTRIES = ['gateMasks', 'gateFollows', 'gateFollowsShift', 'gateFollowsSelected', 'gateHeldRows', 'gateHeldColumns', 'gateStuck', 'gateRows', 'gateWindows', 'gateBlockDepth', 'gatePatches'] as const
 type Pipes = { layout: GPUBindGroupLayout, pipes: Record<typeof ENTRIES[number], GPUComputePipeline>, detailLayout: GPUBindGroupLayout, detail: GPUComputePipeline }
 const made = new WeakMap<GPUDevice, Map<string, Promise<Pipes>>>()
 
@@ -756,7 +758,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
       last = n
       return { kind: kindOf(o.plan), prepare, follows, followed, selective, passes, holds: before[k], detail: drags, drag: callAt[k] }
     })
-    const all = unitsOf(work, [plain, T - plain])
+    const all = unitsOf(work, [plain, T - plain], opt.readingsOnly)
     const count = batchOf(all, costs, room)
     const units = all.filter((u) => u.output < count)
     // each call's index among the batch's: its records and its words in the results

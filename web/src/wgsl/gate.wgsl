@@ -527,6 +527,77 @@ fn gateBlockDepth(@builtin(global_invocation_id) g: vec3u) {
   }
 }
 
+// Live readings need no stored window centres. A bare pixel contributes to the
+// depth iff some window containing it has over 15 bare pixels. Take the largest
+// bare depth in each such window, then the largest over the windows.
+const PATCH_SIDE = 16u + 2u * u32(HALF);
+const PATCH_AREA = PATCH_SIDE * PATCH_SIDE;
+const PATCH_ROWS = PATCH_SIDE * 16u;
+var<workgroup> patchAny: atomic<u32>;
+var<workgroup> patchPixels: array<vec2u, PATCH_AREA>;
+var<workgroup> patchRows: array<vec2u, PATCH_ROWS>;
+
+@compute @workgroup_size(16, 16)
+fn gatePatches(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_index) l: u32, @builtin(workgroup_id) w: vec3u) {
+  if (l < 8u) { atomicStore(&gmost[l], 0u); }
+  if (l == 0u) { atomicStore(&patchAny, 0u); }
+  workgroupBarrier();
+  var found = 0u;
+  for (var k = l; k < PATCH_AREA; k += 256u) {
+    let x = w.x * 16u + k % PATCH_SIDE - u32(HALF);
+    let y = gate.y0 + w.y * 16u + k / PATCH_SIDE - u32(HALF);
+    var bits = 0u;
+    if (x < W && y < H) { bits = mask[y * W + x] & BOXED; }
+    let depth = min(min(x + 1u, W - x), min(y + 1u, H - y));
+    patchPixels[k] = vec2u(spread(bits), select(0u, depth, (bits & M_BARE) != 0u));
+    found |= bits;
+  }
+  if (found != 0u) { atomicStore(&patchAny, 1u); }
+  workgroupBarrier();
+  let occupied = atomicLoad(&patchAny) != 0u;
+  if (occupied) {
+    for (var k = l; k < PATCH_ROWS; k += 256u) {
+      let base = (k / 16u) * PATCH_SIDE + k % 16u;
+      var row = vec2u(0u);
+      for (var dx = 0u; dx <= 2u * u32(HALF); dx++) {
+        let pixel = patchPixels[base + dx];
+        row = vec2u(row.x + pixel.x, max(row.y, pixel.y));
+      }
+      patchRows[k] = row;
+    }
+  }
+  workgroupBarrier();
+  if (occupied && g.x < W && g.y < gate.rows) {
+    var even = 0u;
+    var odd = 0u;
+    var deepest = 0u;
+    for (var dy = 0u; dy <= 2u * u32(HALF); dy++) {
+      let row = patchRows[l + dy * 16u];
+      even += row.x & 0x0f0f0f0fu;
+      odd += (row.x >> 4u) & 0x0f0f0f0fu;
+      deepest = max(deepest, row.y);
+    }
+    if ((even >> 24u) > 15u) { atomicMax(&gmost[7], deepest); }
+    for (var k = 0u; k < 7u; k++) {
+      if (((BOXED >> k) & 1u) != 0u) {
+        let lane = select(odd, even, (k & 1u) == 0u);
+        let v = (lane >> (8u * (k >> 1u))) & 255u;
+        if (v != 0u) { atomicMax(&gmost[k], v); }
+      }
+    }
+  }
+  workgroupBarrier();
+  if (l < 8u) {
+    let v = atomicLoad(&gmost[l]);
+    if (v != 0u) { atomicMax(&results[gate.at + select(MOST + l, BLOCK_DEPTH, l == 7u)], v); }
+  }
+  if (l == 0u && w.x == 0u && w.y == 0u) {
+    atomicAdd(&results[gate.at + DONE + 1u], gate.rows);
+    atomicAdd(&results[gate.at + DONE + 2u], gate.rows);
+    atomicAdd(&results[gate.at + BLOCK_DONE], gate.rows);
+  }
+}
+
 // ---- the detail of an output, for `dragged` (step 7; evaluate._tiles, ev:273-274)
 
 @group(0) @binding(16) var<storage, read_write> detail: array<f32>;

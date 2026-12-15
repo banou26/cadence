@@ -197,6 +197,7 @@ describe('a tile\'s decisions at each bound (ev:307-313; drag.wgsl dragTops, dra
 
 // a 5090-like card: every pass measured, the detail 0.05 ms an output, a piece of 14 tiles 0.6 ms
 const fast = (): Costs => ({
+  patches: { rows: H, ms: 0 },
   prepare: { rows: 1, ms: 0.1 }, pan: { rows: 1, ms: 0.9 }, masks: { rows: H, ms: 0 }, 'stuck 1+0': { rows: H, ms: 0 }, rows: { rows: H, ms: 0 }, windows: { rows: H, ms: 0 },
   'follows 1+0': { rows: H, ms: 0 }, heldRows: { rows: H, ms: 0 }, heldColumns: { rows: H, ms: 0 }, detail: { rows: DETAIL_ROWS, ms: 0.05 }, drag: { rows: GROUP, ms: 0.6 },
 })

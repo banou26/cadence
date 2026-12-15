@@ -8,6 +8,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test'
 import { setImmediate as nextTurn } from 'node:timers/promises'
 import { outputsIn } from '../../src/record/index.ts'
 import { attachCadence } from '../../src/stream/index.ts'
+import { matchVideo } from '../../src/stream/colour.ts'
 import { session } from '../../src/stream/run.ts'
 import { displayInterval, frameOffset } from '../../src/stream/window.ts'
 
@@ -722,26 +723,46 @@ it('joins a playing final pan on an unheld whole source instant after preparing 
   expect(frames()[0]!.epoch).toBe(1)
 })
 
-it.for([1 / 24, 1001 / 24000, 1 / 23.976])('covers an early seek and the full paused colour window at %s s per frame', async (period) => {
-  const bytes = new Uint8Array(1920 * 1080 * 3 / 2).fill(80)
+it.for([1 / 24, 1001 / 24000, 1 / 23.976])('matches sparse reports across the full paused colour window at %s s per frame', async (period) => {
+  const pixels = 1920 * 1080
+  const bytes = new Uint8Array(pixels * 3 / 2).fill(130)
+  bytes.fill(88, pixels, pixels * 5 / 4)
+  bytes.fill(168, pixels * 5 / 4)
+  const time = (n: number) => Math.round(n * period * 1000) / 1000
   mock.open.mockImplementationOnce(async (_g: unknown, _s: Window, hooks: { sample: (time: number, bytes: Uint8Array) => void }) => ({
     destroy: mock.release, pause: mock.pause,
     scan: async () => {
-      for (let n = 0; n < 90 * 24; n++) hooks.sample(Math.round(n * period * 1000) / 1000, bytes)
+      for (let n = 0; n < 90 * 24; n++) hooks.sample(time(n), bytes)
     },
   }))
   const { handle, sent } = setup()
   handle(clock(1, 0, false))
   handle(fragment(0, 73))
   await nextTurn()
-  const times = sent.filter(m => m.type === 'swatch').map(m => m.time)
+  const swatches = sent.filter(m => m.type === 'swatch')
+  const times = swatches.map(m => m.time)
   expect(times.length).toBeLessThanOrEqual(256)
   expect(times[0]).toBeLessThan(0.15)
   expect(times.at(-1)).toBeGreaterThan(89.5)
   // A resume near the end of the preparation window still needs two
   // agreeing samples, even if fast playback skips source drawings.
   expect(times.filter(t => t >= 3.2 && t < 4).length).toBeGreaterThanOrEqual(9)
-  expect(times.slice(1).every((t, i) => t - times[i]! < (t < 4 ? 0.085 : 0.42))).toBe(true)
+  expect(times.slice(1).every((t, i) => t - times[i]! < (t < 4 ? 0.13 : 0.46))).toBe(true)
+  const data = new Uint8ClampedArray(64 * 36 * 4)
+  for (let i = 0; i < data.length; i += 4) data.set([210, 131, 55, 255], i)
+  vi.stubGlobal('OffscreenCanvas', function () {
+    return { getContext: () => ({ drawImage() {}, getImageData: () => ({ data }) }) }
+  })
+  for (const first of [0, 1440]) for (let phase = 0; phase < 4; phase++) {
+    const report = vi.fn()
+    const match = matchVideo({} as HTMLVideoElement, report)
+    for (const item of swatches) match.add(item)
+    for (let n = first + phase; n < first + 96; n += 4) match.present(time(n))
+    expect(report).toHaveBeenCalledExactlyOnceWith('bt709-srgb')
+  }
+  for (let i = 0; i + 8 <= times.length; i++) {
+    expect(new Set(times.slice(i, i + 8).map(t => Math.round(t / period) % 8)).size).toBe(8)
+  }
 })
 
 it('primes a pan but waits for a pending colour measurement before its first draw', async () => {

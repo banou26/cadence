@@ -1301,10 +1301,12 @@ Two agreeing pictures are required to change the conversion. This also applies i
 to the low bits. No browser or device name selects a correction.
 
 Keep at most 256 source swatches, one pending surface comparison and eight comparisons per run.
-Try every second source frame for the first 48 samples, covering the initial three seconds
-of display preparation and the colour wait. Fast playback can pass a frame without
-a presentation report. Then try every tenth frame so the whole 90-second window
-still fits during a pause. An unusable sample still counts towards this schedule.
+For the first 48 samples, try one per two source frames on average, covering the
+initial three seconds of display preparation and the colour wait. Then average
+one per ten so the whole 90-second window still fits during a pause. Vary the
+intervals so every eight samples cover all eight frame indices modulo eight.
+This allows a match even if the browser reports only every second or fourth
+frame. An unusable sample still counts towards this schedule.
 At the start of a pan, allow an outstanding measurement up to 0.8 seconds of active playback or
 0.8 seconds of video, whichever is shorter. The video element keeps showing the original.
 A pan already being drawn keeps the same conversion. The scanner, the checks and the renderer's

@@ -76,6 +76,10 @@ const queueTime = ({ rate, bufferMs = 300, time, joined, recovering }: Clock, pl
 }
 const CHECKING = 'checking buffered pictures'
 
+// The cumulative positions 0, 2, 5, 6, 9, 11, 12, 15 hit every residue
+// modulo eight. A fixed even stride can miss every reported drawing.
+const SWATCH_STEPS = [2, 3, 1, 3, 2, 1, 3, 1]
+
 // Leading pictures of an open group need the previous key, which may have been evicted.
 const firstReadable = (s: Window) => s.groups[0]?.samples[0]!.n ?? s.next
 
@@ -400,7 +404,9 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
           if (closed || clock.colour || time < sampleAt || time < clock.time + 0.1) return
           // Cover the initial three seconds of preparation and the colour
           // wait. At high speeds the browser can skip several source frames.
-          sampleAt = time + (samples++ < 48 ? 0.075 : 0.4)
+          const frames = SWATCH_STEPS[samples % SWATCH_STEPS.length]! + (samples < 48 ? 0 : 8)
+          samples++
+          sampleAt = time + (frames - 0.5) / 24
           const sample = swatchOf(time, bytes, s.track.depth ?? 8)
           if (sample) post(sample, [sample.codes.buffer])
         },

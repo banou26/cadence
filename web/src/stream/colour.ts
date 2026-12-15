@@ -105,8 +105,7 @@ export const matchVideo = (video: HTMLVideoElement, send: (value: DisplayColour)
   }
   const add = (item: Swatch) => {
     if (done || (item.neutral && grey >= 2)) return
-    // 48 samples two frames apart, then one every ten, cover the 90 s compressed window
-    // even if playback starts with a seek into a video already checked while paused.
+    // Keep the full compressed window even across a seek into video checked while paused.
     if (queue.length === 256) queue.shift()
     queue.push(item)
   }

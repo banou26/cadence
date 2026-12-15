@@ -1305,6 +1305,14 @@ every float32 entry of the supplied table. The four
 clamped corner both reads on the same pixel use its full range, including its inside neighbour.
 
 The timing of every approved picture is clipped to its own drawing's actual presentation interval.
+On a fast display, transferring every picture at the start of its allowed window can
+show one pose for a single refresh and its neighbour for four. After half a second
+of video with at least four regular refreshes per drawing, divide the remaining
+time between pictures of the same drawing. Use only the overlap of their allowed
+windows. Keep two refreshes in reserve before expiry. An early first picture can
+bring the end estimate forward by the same amount. A missed refresh restarts
+observation. Retain the original transfer timing on a repeated or irregular
+media clock, a lagging presentation, a new entry, a source copy or a gap.
 At a boundary between two checked drawings, the video compositor and the media clock can disagree.
 Within half an output of that boundary the player can use a fresh presentation report that positively
 identifies the picture's own drawing. When the media clock repeats, elapsed refresh time can place

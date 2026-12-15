@@ -207,6 +207,8 @@ export const attachCadence = ({
   let afterCopy: Queued | undefined
   let disputed: { pts: number, matches: number } | undefined
   let lastTime = NaN, changedAt = 0, step = 0
+  let lastTick = NaN, steady = 0, refresh = 0
+  let shownAt = NaN, early = 0
   let joined: number | undefined
   let lastStart = 0
   let comparing: number | undefined
@@ -227,6 +229,8 @@ export const attachCadence = ({
     epoch++
     disputed = undefined
     afterCopy = undefined
+    lastTick = shownAt = NaN
+    steady = early = 0
     lastTime = NaN
     step = 0
     joined = undefined
@@ -383,11 +387,19 @@ export const attachCadence = ({
   const draw = (wall: number) => {
     request = undefined
     if (!worker || !playing() || mode === 'original') { afterCopy = undefined; hide(); return }
+    const raw = video.currentTime
+    const delta = raw - lastTime
+    const interval = (wall - lastTick) * video.playbackRate / 1000
+    lastTick = wall
+    // Only pace pictures with at least four refreshes per drawing. A missed
+    // refresh restarts the half-second observation window.
+    if (interval > 0 && interval < HALF_FRAME / 2 && (!steady || interval < refresh * 1.5)) {
+      refresh = steady ? refresh + (interval - refresh) / 4 : interval
+      steady += interval
+    } else steady = 0
     // Firefox can report one unchanged currentTime for two or three refreshes. Advance between readings
     // only after observing movement, by at most the last step and never farther than one source frame.
-    const raw = video.currentTime
     if (lastTime !== raw) {
-      const delta = raw - lastTime
       step = delta > 0 && delta < 0.1 ? Math.min(delta, 1001 / 24000) : 0
       if (!step) afterCopy = undefined
       lastTime = raw
@@ -488,7 +500,21 @@ export const attachCadence = ({
         }
         return raw >= pts - HALF_FRAME && onSurface(pts, p.image, wall, time)
       }
-      return p.from <= time || matches(p, 'first')
+      if (p.from > time) return matches(p, 'first')
+      // Only the windows inside one drawing overlap. Keep the earliest
+      // transfer for slow or irregular clocks, holds and late deliveries.
+      if (steady < 0.5 || delta < interval / 2 || delta > 1.5 * interval || canvas.hidden ||
+        sourceOnly || p.sourceOnly || awaitingCopy || p.join.shot !== joined || p.notBefore !== lastStart ||
+        time >= to || time + 2 * Math.max(refresh, interval) >= p.to) return true
+      if (presented) {
+        const lag = raw - presented.pts - Math.max(0, wall - presented.wall) * video.playbackRate / 1000
+        if (lag > 2 * (HALF_FRAME + HALF_OUTPUT)) return true
+      }
+      // Divide the remaining time between two or three pictures. Before
+      // a whole instant, the current window ends halfway into the drawing.
+      const target = p.edge?.side === 'last' ? (shownAt + p.to - early) / 2
+        : p.join.pts !== null ? shownAt + (2 * to - p.join.pts - shownAt - early) / 3 : p.from
+      return time + refresh / 3 >= target
     }
     const ready = (p: Queued) => {
       if (p.join.shot === joined) return !canvas.hidden || bufferedRun(queue, time, video.playbackRate, !!disputed)
@@ -512,6 +538,10 @@ export const attachCadence = ({
       afterCopy = undefined
       const entering = joined !== pic.join.shot
       if (entering) disputed = undefined
+      shownAt = time
+      if (pic.edge?.side === 'first' || canvas.hidden || entering || pic.sourceOnly || pic.notBefore !== lastStart) {
+        early = Math.max(0, pic.from - time)
+      }
       joined = pic.join.shot
       lastStart = pic.notBefore
       // On a high refresh display the next tick may still precede the nominal start of a picture

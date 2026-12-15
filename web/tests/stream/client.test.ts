@@ -247,6 +247,48 @@ describe('Cadence attached to a host player', () => {
     r.c.destroy()
   })
 
+  it.for(['steady', 'missed refresh', 'lagging video', '2x'])('spaces pictures inside each drawing at 144 Hz (%s)', (caseName) => {
+    const s = windowOf({
+      id: 1, timescale: 90_000, lengthSize: 4, defaults: { duration: 0, size: 0, flags: 0 }, config: { codec: 'avc1.640028' },
+    }, 0)
+    append(s, Array.from({ length: 36 }, (_, n) => ({ key: !n, time: n / 24, data: Uint8Array.of(n) })), true)
+    const { first, outputs } = outputsIn(24, 29, s.next, [2, 5])
+    const r = rig()
+    const rate = caseName === '2x' ? 2 : 1
+    r.video.playbackRate = rate
+    r.start()
+    const tick = (i: number) => {
+      const time = 1.004 + i / 144
+      r.tick(time, time * 1000 / rate)
+    }
+    for (let i = -90; i < 0; i += rate) {
+      if (caseName !== 'missed refresh' || i !== -3) tick(i)
+    }
+    const pictures = Array.from({ length: outputs }, (_, i) => {
+      const k = first + i
+      const p = displayInterval(s, k, first, outputs, new Set())!
+      return r.picture(p.from, p.to, {
+        ...p, join: { shot: 24, pts: k % 5 ? null : timeAt(s, p.frame)!, ...(i === 0 && { cut: 1 }) },
+      })
+    })
+    const shown: number[] = []
+    for (let i = 0; i < 24; i += rate) {
+      if (i % 6 === 0 && (i || caseName === 'lagging video')) {
+        const reported = 1 + i / 144 - (caseName === 'lagging video' ? 2 / 24 : 0)
+        r.present(reported, (1004 + i * 1000 / 144) / rate)
+      }
+      tick(i)
+      expect(r.canvas.hidden).toBe(false)
+      if (r.receive.mock.calls.length > shown.length) shown.push(i)
+    }
+    expect(r.receive.mock.calls.map(([image]) => image)).toEqual(pictures.slice(0, 10))
+    if (caseName === 'steady') {
+      // Six refreshes per drawing, divided between three pictures and then two.
+      expect(shown).toEqual([0, 2, 4, 6, 9, 12, 14, 16, 18, 21])
+    } else if (rate === 1) expect(shown[1]).toBe(1)
+    r.c.destroy()
+  })
+
   const clocks = [60, 120, 144, 240].flatMap((hz) => [0, 16, 40].map((step) => ({ hz, step })))
   it.for(clocks)('keeps one surface through a pan with held drawings at $hz Hz and a $step ms clock', ({ hz, step }) => {
     const s = windowOf({

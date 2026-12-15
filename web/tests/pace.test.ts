@@ -50,6 +50,25 @@ describe('the pace cuts submits by what they measure, never by what the adapter 
     expect(p.size('refine', 1000)).toBe(128)
   })
 
+  it('recovers the two zoom levels independently when a stall left each step running alone', () => {
+    const p = pacer(12, 'refine', 'zoom H', 'zoom Q')
+    for (const name of ['zoom H', 'zoom Q', 'refine', 'picks']) p.took(name, 1, 10, true, true)
+    for (let i = 0; i < 32; i++) {
+      p.took('zoom H', 1, 0.2, true, true)
+      p.took('zoom Q', 1, i === 7 ? 4 : 0.2, true, true)
+      p.took('picks', 1, 0.2, true, true)
+    }
+    expect(p.size('zoom H', 10)).toBe(2)
+    expect(p.size('zoom Q', 10)).toBe(1)
+    expect(p.size('refine', 10)).toBe(1)
+    expect(p.size('picks', 10)).toBe(1)
+    for (let i = 0; i < 8; i++) p.took('zoom Q', 1, 0.2, true, true)
+    expect(p.size('zoom Q', 10)).toBe(2)
+    p.took('zoom H', 2, 24, true, true)
+    expect(p.size('zoom H', 10)).toBe(1)
+    expect(p.size('zoom Q', 10)).toBe(2)
+  })
+
   it('keeps the high cost when the work varies or a slower GPU reading interrupts the run', () => {
     const p = pacer(12, 'refine')
     p.took('refine', 16, 48, true, true)

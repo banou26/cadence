@@ -30,10 +30,9 @@ export type Pace = {
 // unit has been, and normally only a group eight times larger lowers it. The same kind costs up to several times more on
 // other data (a refinement's jobs over scattered reads; a piece too small to fill the GPU), and a cost lowered by the
 // cheapest sent groups of 181 ms on the AMD part.
-/** For a pass that can stall at its smallest job, `recover` allows a gradual retry after sustained cheap GPU readings. */
-export const pacer = (target = TARGET, recover?: string): Pace => {
-  const cost = new Map<string, { per: number, count: number }>()
-  let fast = 0
+/** Allow each named pass to retry larger groups after sustained cheap readings on the GPU's own clock. */
+export const pacer = (target = TARGET, ...recover: string[]): Pace => {
+  const cost = new Map<string, { per: number, count: number, fast?: number }>()
   return {
     size: (name, left) => {
       const known = cost.get(name)
@@ -47,14 +46,13 @@ export const pacer = (target = TARGET, recover?: string): Pace => {
         // more of the kind's data, and replaces it (a first pass that read 0 founds a cost of one step a pass)
         if (!known || per > known.per || count >= 8 * known.count) {
           cost.set(name, { per, count })
-          if (name === recover) fast = 0
-        } else if (name === recover) {
+        } else if (recover.includes(name)) {
           // A single stall can make the larger group unreachable. Even after 32 consecutive
           // readings at an eighth of the cost, keep at least four times the measured cost.
-          fast = per * 8 <= known.per ? fast + 1 : 0
-          if (fast === 32) {
+          known.fast = per * 8 <= known.per ? (known.fast ?? 0) + 1 : 0
+          if (known.fast === 32) {
             known.per /= 2
-            fast = 0
+            known.fast = 0
           }
         }
         return

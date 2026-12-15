@@ -77,11 +77,12 @@ vi.mock('../../src/source/index.ts', () => ({
 vi.mock('../../src/scout/index.ts', () => ({ scout: async (_g: Gpu, pace: Pace) => ({
   run: async (_frames: unknown, _bound: unknown, o: { deferStill: boolean }) => {
     expect(o.deferStill).toBe(true)
-    for (const name of ['refine', 'picks']) {
+    const stages = ['refine', 'zoom Q', 'zoom H', 'picks']
+    for (const name of stages) {
       if (!state.batchSizes.length) pace.took(name, 16, 48, true, true)
       for (let i = 0; i < 16; i++) pace.took(name, 16, 0.3, true, true)
     }
-    state.batchSizes.push(['refine', 'picks'].map((name) => pace.size(name, 120)))
+    state.batchSizes.push(stages.map((name) => pace.size(name, 120)))
     return { verdict: 'goes on', pairs: [], noise: {}, stride: 1 }
   },
 }) }))
@@ -232,7 +233,7 @@ describe('a fresh analysis of the player’s stream', () => {
     expect(state.readers).toEqual([true, true])
     expect(state.timing[0]).toBeDefined()
     expect(state.timing[0]).toBe(state.timing[1])
-    expect(state.batchSizes).toEqual([[4, 4], [8, 4]])
+    expect(state.batchSizes).toEqual([[4, 4, 4, 4], [8, 8, 8, 4]])
     await reader.destroy()
     expect(state.live).toBe(0)
   })

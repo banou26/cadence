@@ -1003,6 +1003,11 @@ search, the initial frame levels, window transforms and scale search stages each
 run alone. Keep their submission order, queue limits and display priority without
 reading a timestamp for each one. Diagnostics still time every stage. Measure all
 passes that can change the size of a later batch, including zoom refinement.
+After a slow submission, the live search can retry larger batches for
+refinement and for the quarter and half resolution zoom fits. Keep the
+three histories separate. Halve a cost estimate only after 32 consecutive
+GPU readings at or below one eighth of that cost per unit. A higher cost
+immediately resets the estimate. Wall time alone cannot trigger this retry.
 Cache bindings only for fixed slot or pair resources within
 one scanner. The incoming picture and variable repair and zoom parameters stay dynamic.
 

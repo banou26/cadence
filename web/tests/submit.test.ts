@@ -58,8 +58,8 @@ it('keeps fixed transforms behind queued work and an active display draw', async
   let painting = false
   const sender = submitter(r.gpu, pacer(), () => painting ? draw.promise : undefined)
   const stats = tally()
-  for (let k = 0; k < 4; k++) await sender.fixed('levels', () => {}, stats)
-  const next = sender.fixed('scale rows', () => {}, stats)
+  for (let k = 0; k < 4; k++) await sender.fixed([['levels', () => {}]], stats)
+  const next = sender.fixed([['scale rows', () => {}]], stats)
   await new Promise((resolve) => setTimeout(resolve, 0))
   expect(r.submit).toHaveBeenCalledTimes(4)
   painting = true
@@ -81,4 +81,47 @@ it('keeps independent submissions asynchronous outside live playback', async () 
   expect(r.submit).toHaveBeenCalledTimes(9)
   for (const slot of r.done) slot.resolve()
   await sender.settle(stats)
+})
+
+it('groups only neighbouring fast transforms, in order, and splits a slow group again', async () => {
+  const r = rig()
+  let now = 0, delay = 0.5, turns = 0
+  using _clock = vi.spyOn(performance, 'now').mockImplementation(() => now)
+  r.gpu.device.queue.onSubmittedWorkDone = async () => { now += delay }
+  const sender = submitter(r.gpu, pacer(), () => { turns++ })
+  const run = async (...names: string[]) => {
+    const stats = tally(), order: string[] = []
+    const before = turns
+    await sender.fixed(names.map(name => [name, () => order.push(name)]), stats)
+    const { submits } = await sender.settle(stats)
+    expect(order).toEqual(names)
+    expect(turns - before).toBe(submits)
+    return submits
+  }
+  for (let i = 0; i < 3; i++) expect(await run('a', 'b', 'c', 'd')).toBe(4)
+  expect(await run('a', 'b', 'c', 'd')).toBe(2)
+  expect(await run('a', 'b', 'cold', 'c', 'd')).toBe(3)
+  delay = 6.1
+  expect(await run('a', 'b')).toBe(1)
+  delay = 0.5
+  expect(await run('a', 'b', 'c', 'd')).toBe(3)
+})
+
+it('requires three consecutive positive wall readings per transform and keeps diagnostics separate', async () => {
+  const r = rig()
+  let now = 0, delay = 1
+  using _clock = vi.spyOn(performance, 'now').mockImplementation(() => now)
+  r.gpu.device.queue.onSubmittedWorkDone = async () => { now += delay }
+  const jobs: [string, () => void][] = [['a', () => {}], ['b', () => {}]]
+  for (const live of [true, false]) {
+    const sender = submitter(r.gpu, pacer(), live ? () => undefined : undefined)
+    const run = async (ms: number) => {
+      delay = ms
+      const stats = tally()
+      await sender.fixed(jobs, stats)
+      return (await sender.settle(stats)).submits
+    }
+    for (const ms of [1, 1, 0, 1, 1, 4, 1, 1, 1]) expect(await run(ms)).toBe(2)
+    expect(await run(1)).toBe(live ? 1 : 2)
+  }
 })

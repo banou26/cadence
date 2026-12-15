@@ -999,9 +999,16 @@ skips the intermediate RGBA buffer write and still observes decoder verification
 and completion for each chunk.
 
 A live cut scan reads the decision without collecting GPU timestamps. In live motion
-search, the initial frame levels, window transforms and scale search stages each
-run alone. Keep their submission order, queue limits and display priority without
-reading a timestamp for each one. Diagnostics still time every stage. Measure all
+search, the initial frame levels, window transforms and scale search stages
+start separately. After three consecutive positive wall readings of at most
+3 ms per individual stage, up to three adjacent qualifying stages from the
+same list can share a pass. Measure from submission through completion,
+including earlier work and notification time. A zero reading or a group
+taking over 3 ms per stage resets every member. A group cannot qualify
+an individual stage. Keep stages separate on the longer queue used for
+delayed completion reports. Preserve dispatch order, queue limits and
+display priority without reading a timestamp for every fixed transform.
+Diagnostics still time every stage. Measure all
 passes that can change the size of a later batch, including zoom refinement.
 After a slow submission, the live search can retry larger batches for
 refinement and for the quarter and half resolution zoom fits. Keep the

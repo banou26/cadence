@@ -123,12 +123,12 @@ export const seedsOn = async (g: Gpu) => {
           if (!made.has(k)) {
             const u = t.frameUnits(frames[k]!, spare.pop())
             made.set(k, u.frame)
-            for (const [name, job] of u.jobs) await sub.fixed(name, job, tally)
+            await sub.fixed(u.jobs, tally)
           }
         }
         const units = t.pairUnits(made.get(a)!, made.get(b)!, { ...s, slots }, i * SLOT_BYTES)
-        for (const [name, job] of units.windows) await sub.fixed(name, job, tally)
-        for (const [name, job] of units.scales) await sub.fixed(name, job, tally)
+        await sub.fixed(units.windows, tally)
+        await sub.fixed(units.scales, tally)
         const next = list[i + 1]
         for (const [k, f] of made) {
           if (!next || (k !== next[0] && k !== next[1])) {

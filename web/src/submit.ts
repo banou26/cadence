@@ -24,7 +24,8 @@ export const submitter = (g: Gpu, pace: Pace, before?: BeforeSubmit) => {
   const stamp = g.timestamps ? stamps(device) : undefined
   // Most seed passes are the last job of their group. Without a bound across groups a long run of
   // them can already be on the card by the time the display asks for its next picture.
-  const ahead = delayedReports(device) ? 32 : 4
+  const delayed = delayedReports(device)
+  const ahead = delayed ? 32 : 4
   const turn = async (t: Tally) => {
     const earlier = t.submits.at(-ahead)
     if (earlier) await earlier
@@ -64,16 +65,39 @@ export const submitter = (g: Gpu, pace: Pace, before?: BeforeSubmit) => {
     }
   }
 
-  /** A transform always submitted alone cannot change the size of a later batch.
-   * Keep the live display check and queue limit. Only diagnostics read its timestamps. */
-  const fixed = async (name: string, job: Job, t: Tally) => {
-    if (!before) return group(name, [job], t)
-    await turn(t)
-    const encoder = device.createCommandEncoder()
-    const pass = encoder.beginComputePass()
-    job(pass)
-    pass.end()
-    t.submits.push(submit([encoder.finish()]))
+  // Include queueing and notification time. The clock used for adaptive
+  // jobs subtracts earlier work and can report zero for a busy queue.
+  const quick = new Map<string, number>()
+  /** Group up to three adjacent transforms after each has finished within
+   * 3 ms three times on its own. Keep the longer queue on single transforms. */
+  const fixed = async (jobs: readonly [string, Job][], t: Tally) => {
+    if (!before) {
+      for (const [name, job] of jobs) await group(name, [job], t)
+      return
+    }
+    for (let first = 0; first < jobs.length;) {
+      await turn(t)
+      let end = first
+      while (!delayed && end < jobs.length && end - first < 3 && quick.get(jobs[end]![0]) === 3) end++
+      const batch = jobs.slice(first, Math.max(end, first + 1))
+      const encoder = device.createCommandEncoder()
+      const pass = encoder.beginComputePass()
+      for (const [, job] of batch) job(pass)
+      pass.end()
+      const commands = encoder.finish()
+      const start = performance.now()
+      t.submits.push(submit([commands]).then((result) => {
+        const elapsed = performance.now() - start
+        if (!(elapsed > 0 && elapsed <= 3 * batch.length)) {
+          for (const [name] of batch) quick.delete(name)
+        } else if (batch.length === 1) {
+          const name = batch[0]![0]
+          quick.set(name, Math.min(3, (quick.get(name) ?? 0) + 1))
+        }
+        return result
+      }))
+      first += batch.length
+    }
   }
 
   /** Copies buffers' first bytes to the host in one submit and waits for them: one read-back, counted as a wait. */

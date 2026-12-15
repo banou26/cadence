@@ -1,4 +1,4 @@
-import { expect, it } from 'vite-plus/test'
+import { expect, it, vi } from 'vite-plus/test'
 
 import type { Seed } from '../../src/seeds/host.ts'
 import type { Submitter } from '../../src/submit.ts'
@@ -11,7 +11,9 @@ import { SHAPES } from '../../src/seeds/transform.ts'
 import { submitter, tally } from '../../src/submit.ts'
 import { recorder } from '../render/recorder.ts'
 
-it('skips fixed transform timestamps in playback while still timing the adaptive passes', async () => {
+it('groups fast transforms in playback without changing dispatch order or timing them individually', async () => {
+  let now = 0
+  using _clock = vi.spyOn(performance, 'now').mockImplementation(() => (now += 0.01))
   const pairs: [number, number][] = [[0, 1], [1, 2], [3, 4], [4, 3]]
   const run = async (live: boolean) => {
     const sequence: string[] = []
@@ -34,7 +36,7 @@ it('skips fixed transform timestamps in playback while still timing the adaptive
   expect(live.result).toEqual(full.result)
   expect(live.sequence).toEqual(full.sequence)
   expect(live.dispatches).toEqual(full.dispatches)
-  expect(live.submits).toBe(full.submits)
+  expect(live.submits).toBeLessThan(full.submits)
   expect(full.gpu).toHaveProperty('scale rows')
   expect(live.gpu).not.toHaveProperty('scale rows')
   expect(live.gpu).toHaveProperty('zoom Q')
@@ -74,9 +76,9 @@ it('releases the current and spare frame when the next pair is interrupted', asy
   let levels = 0
   const sub: Submitter = {
     ...sender,
-    fixed: async (name, job, timing) => {
-      if (name === 'levels' && ++levels === 3) throw new Error('interrupted')
-      await sender.fixed(name, job, timing)
+    fixed: async (jobs, timing) => {
+      if (jobs[0]?.[0] === 'levels' && ++levels === 3) throw new Error('interrupted')
+      await sender.fixed(jobs, timing)
     },
   }
   const before = made.length

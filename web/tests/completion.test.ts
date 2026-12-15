@@ -150,4 +150,21 @@ describe('slow WebGPU completions', () => {
     expect(stats.submits).toHaveLength(33)
     expect(vi.getTimerCount()).toBe(0)
   })
+
+  it('keeps individual transforms on the longer queue even after fast completions', async () => {
+    const { result, device } = probe([100, 95, 99, 2])
+    await vi.runAllTimersAsync()
+    expect(await result).toBe(true)
+    Object.assign(device.queue, { onSubmittedWorkDone: async () => { vi.advanceTimersByTime(1) } })
+    Object.assign(device, { createCommandEncoder: () => ({
+      beginComputePass: () => ({ end() {} }), finish: () => ({}),
+    }) })
+    const sender = submitter({ device, timestamps: false } as Gpu, pacer(), () => undefined)
+    for (let i = 0; i < 5; i++) {
+      const stats = tally()
+      await sender.fixed([['levels', () => {}], ['frame', () => {}]], stats)
+      expect((await sender.settle(stats)).submits).toBe(2)
+    }
+    expect(vi.getTimerCount()).toBe(0)
+  })
 })

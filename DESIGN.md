@@ -1159,6 +1159,20 @@ neighbour of each sample, every cell and all three channel counts. The live
 reader needs only those totals and the final evidence counts. The comparison
 harness can also request the grids.
 
+For lighting, read a translation with two whole axes directly from the neighbour
+at its clamped integer coordinates. Use the same whole-axis decisions and offsets
+as the separable warp. A fractional translation or a general transform still
+needs its own warped pixels. The noise pass always reads the warped image.
+
+Each of the 16 front counts adds one bit per pixel. A group of 256 pixels
+can sum the two halves independently in packed bytes. Unpack the counts
+before adding the halves so that 256 cannot carry into another count.
+
+When a rest or a change of motion calls for a second sample of the same
+track, reuse any centre already measured in this order check. Keep each
+sample's original centres and its own median. A different track or a new
+check always needs its own readings.
+
 Every cell still reports its sample count. A cell that will be replaced needs
 no sort. For the others, counts below and above zero can prove a zero median.
 Otherwise select the lower middle value a byte at a time in float32 order.

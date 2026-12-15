@@ -318,9 +318,12 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
   }
 
   const band = (rows: number) => Math.ceil(rows / 16)
-  /** the warp of frame `c` by the move at record `o` into warped's slot */
-  const warpUnits = (made: GPUBuffer[], plan: GPUBuffer, c: GPUBuffer, o: number, m: Matrix, slot: number): Unit[] => {
-    const general = !isTranslation(normalized(m))
+  // Lighting can read a whole-pixel shift from the neighbour directly.
+  // The noise pass always needs its warped image in slot zero.
+  const warpUnits = (made: GPUBuffer[], plan: GPUBuffer, c: GPUBuffer, o: number, m: Matrix, slot?: number): Unit[] => {
+    const r = normalized(m)
+    const general = !isTranslation(r)
+    if (slot !== undefined && !general && axisOf(r[2]!).whole && axisOf(r[5]!).whole) return []
     const rowsU: Unit = { kind: 'warpRows', rows: H, encode: (p, y0, n) => run(p, 'warpRows', [params(made, { y0, rows: n, move: o, slot }), tableBuf, undefined, c, plan, tmp, warped], W / 16, band(n)) }
     if (general) return [rowsU]
     return [rowsU, { kind: 'warpColumns', rows: H, encode: (p, y0, n) => run(p, 'warpColumns', [params(made, { y0, rows: n, move: o, slot }), undefined, undefined, undefined, plan, tmp, warped], W / 16, band(n)) }]
@@ -356,7 +359,7 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
     const units: Unit[] = []
     pairs.forEach((n, k) => {
       const o = 32 * k
-      units.push(...warpUnits(made, plan, frame(n + 1), o, steps[k]!, 0))
+      units.push(...warpUnits(made, plan, frame(n + 1), o, steps[k]!))
       units.push({ kind: 'noiseDiff', rows: H, encode: (p, y0, r) => run(p, 'noiseDiff', [params(made, { y0, rows: r, move: o }), tableBuf, frame(n), undefined, plan, undefined, warped, diff], W / 16, band(r)) })
       units.push({
         kind: 'scan', rows: 1, encode: (p) => {

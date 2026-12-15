@@ -136,7 +136,7 @@ describe('the exact RGB noise selection', () => {
 })
 
 describe('lighting on the device', () => {
-  const runGrid = async (readGrids = false, change?: (words: Uint32Array) => void) => {
+  const runGrid = async (readGrids = false, change?: (words: Uint32Array) => void, back = t(1, 0), front = t(0, 0)) => {
     const r = recorder()
     const create = r.device.createBuffer
     r.device.createBuffer = (d) => {
@@ -154,7 +154,7 @@ describe('lighting on the device', () => {
     const frame = r.g.device.createBuffer({ size: 16, usage: GPUBufferUsage.STORAGE })
     const card = await orderOn(r.g, table, { readGrids })
     try {
-      const result = await card.fronts(() => frame, [1, 3], () => t(1, 0), () => t(0, 0), 0.02, false)
+      const result = await card.fronts(() => frame, [1, 3], () => back, () => front, 0.02, false)
       return { result, stats: card.stats, calls: r.calls }
     } finally {
       card.destroy()
@@ -162,6 +162,20 @@ describe('lighting on the device', () => {
       expect(r.made.filter((b) => !b.destroyed)).toEqual([])
     }
   }
+
+  it.for([
+    { back: t(3, -2), front: t(0, 0), rows: false, columns: false },
+    { back: t(0, 0), front: t(-2, 1 + 1e-8), rows: false, columns: false },
+    { back: t(0.25, 0), front: t(0, 0), rows: true, columns: true },
+    { back: t(0, 0), front: t(0, -0.5), rows: true, columns: true },
+    { back: zoom(1.01), front: t(2, 0), rows: true, columns: false },
+  ])('only interpolates the lighting samples that need a warp (%j)', async ({ back, front, rows, columns }) => {
+    const { stats } = await runGrid(false, undefined, back, front)
+    expect(stats.longestOf.warpRows !== undefined).toBe(rows)
+    expect(stats.longestOf.warpColumns !== undefined).toBe(columns)
+    expect(stats.longestOf.lightDiff).toBeDefined()
+    expect(stats.longestOf.pairBits).toBeDefined()
+  })
 
   it.for([false, true])('one readback and no grid upload, diagnostic grids %s', async (diagnostics) => {
     const { result, stats, calls } = await runGrid(diagnostics)

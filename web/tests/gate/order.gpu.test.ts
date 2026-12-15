@@ -1,6 +1,6 @@
 /// <reference types="node" />
 import type { Browser, Page } from 'playwright'
-import type { cellMedians, colourStrips, lighting, nativeChannels, noiseRanks } from '../../harness/order.ts'
+import type { cellMedians, colourStrips, frontCounts, lighting, nativeChannels, noiseRanks, shiftedLight } from '../../harness/order.ts'
 
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
@@ -56,6 +56,16 @@ it.for(['default', 'low-power'] as const)('native RGB channels match the full ta
   expect(result).toEqual({ errors: [0, 0], uncaptured: [] })
 })
 
+it.for(['default', 'low-power'] as const)('all 16 front counts stay independent through 256 and a partial group on %s', async (power) => {
+  const r = await page.evaluate((p) => (window.order.frontCounts as typeof frontCounts)(p), power)
+  expect(r.uncaptured).toEqual([])
+  expect(r.counts).toEqual([
+    192, 96, 96, 48, 32, 64, 32, 64, ...Array(8).fill(128),
+    ...Array(12).fill(256), 0, 0, 256, 256,
+    272, 0, 0, 0, ...Array(12).fill(272),
+  ])
+})
+
 it.for(['default', 'low-power'] as const)('the stationary RGB test counts each changed pixel once on %s', async (power) => {
   const r = await page.evaluate((p) => (window.order.colourStrips as typeof colourStrips)(p), power)
   expect(r).toEqual({ low: [3240, 0], high: [2160, 0], uncaptured: [] })
@@ -64,6 +74,11 @@ it.for(['default', 'low-power'] as const)('the stationary RGB test counts each c
 it.for(['default', 'low-power'] as const)('exact cell medians, signed zeros, counts and stale pixel rejection on %s', async (power) => {
   const r = await page.evaluate((p) => (window.order.cellMedians as typeof cellMedians)(p), power)
   expect(r).toEqual({ errors: [], uncaptured: [] })
+})
+
+it.for(['default', 'low-power'] as const)('reads whole shifts in opposite directions on %s', async (power) => {
+  const r = await page.evaluate((p) => (window.order.shiftedLight as typeof shiftedLight)(p), power)
+  expect(r).toEqual({ errors: 0, length: 2 * 48 * 27 * 3, uncaptured: [] })
 })
 
 it.for(['default', 'low-power'] as const)('exact lighting grids with empty, 320-, 321- and 1600-pixel cells on %s', async (power) => {

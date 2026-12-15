@@ -223,6 +223,14 @@ fn warpColumns(@builtin(global_invocation_id) g: vec3u) {
   warped[u.slot * W * H + y * W + g.x] = vec4f(acc, 0.0);
 }
 
+// Whole translations use the same clamped source coordinates as the two copy passes.
+fn lightSample(o: u32, slot: u32, x: u32, y: u32) -> vec3f {
+  if (kindOf(o) == 0u && word(o + 1u) == 1u && word(o + 2u) == 1u) {
+    return texC(i32(x) + iword(o + 4u), i32(y) + iword(o + 3u));
+  }
+  return warped[slot * W * H + y * W + x].rgb;
+}
+
 // ---- layers.noise: what frame n + 1 moved by the step (warped slot 0) differs from frame n by, the largest channel,
 // and whether its place lies inside (x: the difference, w: 1 inside)
 @compute @workgroup_size(16, 16)
@@ -322,7 +330,7 @@ fn lightDiff(@builtin(global_invocation_id) g: vec3u) {
   let rb = rough(pb, a);
   let rf = rough(pf, a);
   let i = y * W + g.x;
-  let nearer = select(warped[i].rgb, warped[W * H + i].rgb, rf < rb);
+  let nearer = select(lightSample(u.back, 0u, g.x, y), lightSample(u.front, 1u, g.x, y), rf < rb);
   let ok = min(rb, rf) < u.thr4 && pb.inside && pf.inside;
   // The sign records eligibility. The magnitude identifies this neighbour even for rejected pixels.
   let tag = f32(u.slot);
@@ -533,7 +541,7 @@ fn pairBits(@builtin(global_invocation_id) g: vec3u) {
 // (p, n) = (0, 0), (1, 0), (0, 1), (1, 1); 4, 5: proven by n and inside and off at p, and proven by n and inside at p;
 // 6, 7 the same the other way round; then each neighbour's (p, n) pixels inside (8, 9), proven (10, 11), following the
 // back (12, 13) and over OFF (14, 15): what the reference's `_pair` gives, counted as the tool records it
-var<workgroup> red: array<u32, 256>;
+var<workgroup> red: array<vec4u, 256>;
 @compute @workgroup_size(16, 16)
 fn frontCounts(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_index) li: u32) {
   let y = g.y + u.y0;
@@ -562,14 +570,19 @@ fn frontCounts(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocatio
     c[14] = (p >> 3u) & 1u;
     c[15] = (n >> 3u) & 1u;
   }
-  for (var k = 0u; k < 16u; k++) {
-    red[li] = c[k];
+  // Each byte holds a sum of at most 128 flags. Unpack the two halves
+  // before the last addition so a full group can count all 256 pixels.
+  red[li] = vec4u(c[0], c[1], c[2], c[3]) | (vec4u(c[4], c[5], c[6], c[7]) << vec4u(8u)) |
+    (vec4u(c[8], c[9], c[10], c[11]) << vec4u(16u)) | (vec4u(c[12], c[13], c[14], c[15]) << vec4u(24u));
+  workgroupBarrier();
+  for (var s = 128u; s >= 2u; s /= 2u) {
+    if (li < s) { red[li] += red[li + s]; }
     workgroupBarrier();
-    for (var s = 128u; s > 0u; s = s / 2u) {
-      if (li < s) { red[li] = red[li] + red[li + s]; }
-      workgroupBarrier();
-    }
-    if (li == 0u) { atomicAdd(&counts[u.at + k], red[0]); }
-    workgroupBarrier();
+  }
+  if (li < 16u) {
+    let shift = 8u * (li / 4u);
+    let k = li % 4u;
+    let total = ((red[0][k] >> shift) & 255u) + ((red[1][k] >> shift) & 255u);
+    if (total != 0u) { atomicAdd(&counts[u.at + li], total); }
   }
 }

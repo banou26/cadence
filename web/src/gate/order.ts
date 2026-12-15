@@ -247,8 +247,8 @@ export type Evidence<F, N extends { tau: number }, P extends { count: number }> 
   noise: (frame: (q: number) => F, pairs: number[], steps: Matrix[]) => Promise<N>
   fronts: (frame: (q: number) => F, picks: number[], back: (n: number, m: number) => Matrix, front: (n: number, m: number) => Matrix, thr: number, alone: boolean) => Promise<P[]>
 }
-/** Wait for each reading before handing the next track's sample centres to the caller.
- * Only those pictures and their two neighbours are needed for that track. */
+/** Report the centres that still need pixels before each sample, including an empty
+ * list on a complete overlap. Restore the original order and weighting for each median. */
 export const sharesOf = async <F, N extends { tau: number }, P extends { count: number }>(
   tracks: Track[], plan: ReturnType<typeof sharesPlan>, card: Evidence<F, N, P>, frame: (q: number) => F, held?: (picks: readonly number[]) => Promise<void>,
 ) => {
@@ -256,11 +256,20 @@ export const sharesOf = async <F, N extends { tau: number }, P extends { count: 
   const shares: number[] = tracks.map((_, i) => (i === plan.lead ? 1 : 0))
   const fronts: { track: number, got: P[], seen: number[] }[] = []
   const back = tracks[plan.lead]!
+  const readings = tracks.map(() => new Map<number, P>())
   for (const o of plan.others) {
     if (!o.picks.length) continue
-    await held?.(o.picks)
-    const front = tracks[o.track]!
-    const got = await card.fronts(frame, o.picks, (n, m) => stepBetween((q) => matrixOf(back, q), n, m), (n, m) => stepBetween((q) => matrixOf(front, q), n, m), noise.tau, moves(front))
+    const saved = readings[o.track]!
+    const need = o.picks.filter((n) => !saved.has(n))
+    await held?.(need)
+    if (need.length) {
+      const front = tracks[o.track]!
+      const more = await card.fronts(frame, need, (n, m) => stepBetween((q) => matrixOf(back, q), n, m),
+        (n, m) => stepBetween((q) => matrixOf(front, q), n, m), noise.tau, moves(front))
+      if (more.length !== need.length) throw new Error('Incomplete front counts.')
+      need.forEach((n, i) => saved.set(n, more[i]!))
+    }
+    const got = o.picks.map((n) => saved.get(n)!)
     const seen = got.map((p) => meanOf(p.count, W * H))
     shares[o.track] = Math.max(shares[o.track]!, shareOf(seen))
     fronts.push({ track: o.track, got, seen })

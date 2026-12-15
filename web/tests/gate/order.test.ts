@@ -150,6 +150,38 @@ describe('the order on made up tracks', () => {
 // (wire3, Part B 4) cli.shares as one port (the shadow's, the harness's): on made up tracks and a made up card that
 // counts what it is asked
 describe('cli.shares, one port', () => {
+  it('reads overlapping centres once per track and restores each sample in its original order', async () => {
+    const tracks = [panning(12, 2), still(12), panning(12, -3)]
+    const plan = sharesPlan(tracks, 12)
+    const groups = [[1, [2, 5, 8]], [2, [2, 5, 8]], [1, [3, 5, 7]], [1, [2, 3, 5]]] as const
+    plan.others = groups.map(([track, picks]) => ({ track, apart: [...picks], picks: [...picks] }))
+    const requests: number[][] = [], held: number[][] = []
+    const card = {
+      noise: async () => ({ tau: 0.02 }),
+      fronts: async (_f: unknown, picks: number[], _b: unknown, _fr: unknown, _t: number, moving: boolean) => {
+        requests.push(picks)
+        return picks.map((n) => ({ count: n + (moving ? 10 : 0) }))
+      },
+    }
+    const run = () => sharesOf(tracks, plan, card, (q) => q, async (picks) => { held.push([...picks]) })
+    const result = await run()
+    expect(requests).toEqual([[2, 5, 8], [2, 5, 8], [3, 7]])
+    expect(held).toEqual([...requests, []])
+    expect(result.fronts.map((r) => r.got.map((p) => p.count))).toEqual([[2, 5, 8], [12, 15, 18], [3, 5, 7], [2, 3, 5]])
+    expect(result.shares).toEqual([1, meanOf(5, 1920 * 1080), meanOf(15, 1920 * 1080)])
+    expect(await run()).toEqual(result)
+    expect(requests).toHaveLength(6)
+  })
+
+  it('refuses a partial row of front counts before using it for any median', async () => {
+    const tracks = [panning(12, 2), still(12)]
+    const card = {
+      noise: async () => ({ tau: 0.02 }),
+      fronts: async (_frame: unknown, picks: number[]) => picks.slice(1).map(() => ({ count: 1 })),
+    }
+    await expect(sharesOf(tracks, sharesPlan(tracks, 12), card, (q) => q)).rejects.toThrow('Incomplete front counts')
+  })
+
   it('a second track moving during a rest gets its own evidence even when the first pan lasts longer', async () => {
     const n = 64, a = panning(n, 2), b = panning(n, -2, 0, 0.06, 40)
     for (let k = 32; k < n; k++) a.matrices![9 * k + 2] = 64

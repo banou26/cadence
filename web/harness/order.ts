@@ -180,6 +180,47 @@ const orderCase = async (power: Power, name: string, own = false, stamps = true)
   return result
 }
 
+/** Count every pair of four-bit masks, then saturate each counter in a full group and a partial group. */
+export const frontCounts = async (power: Power) => {
+  const g = await gpu(power), { device } = g
+  const pipe = await pipeline(device, 'front counts', evidenceShader, {}, 'frontCounts')
+  const pixels = new Uint32Array(W * H + W * 64).fill(15)
+  for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) {
+    pixels[y * W + x] = x
+    pixels[(H + y) * W + x] = y
+  }
+  for (let y = 16; y < 32; y++) {
+    pixels.fill(13, y * W, y * W + 16)
+    pixels.fill(13, (H + y) * W, (H + y) * W + 16)
+  }
+  const masks = storage(device, pixels), counts = storage(device, 3 * 16 * 4)
+  const inputs: GPUBuffer[] = []
+  try {
+    const encoder = device.createCommandEncoder()
+    const pass = encoder.beginComputePass()
+    pass.setPipeline(pipe)
+    for (const [i, rows] of [16, 16, 17].entries()) {
+      const u = new Uint32Array(16)
+      u[5] = i * 16
+      u[6] = rows
+      u[11] = i * 16
+      const params = uniform(device, u)
+      inputs.push(params)
+      const resources = [params]
+      resources[10] = masks
+      resources[11] = counts
+      pass.setBindGroup(0, bind(device, pipe, resources))
+      pass.dispatchWorkgroups(1, Math.ceil(rows / 16))
+    }
+    pass.end()
+    device.queue.submit([encoder.finish()])
+    const values = new Uint32Array(await read(device, counts, counts.size))
+    return { counts: [...values], uncaptured: [...g.uncaptured] }
+  } finally {
+    for (const b of [masks, counts, ...inputs]) b.destroy()
+  }
+}
+
 /** Stationary RGB test on three strips, including a colour change at equal luma and one just below the bound. */
 export const colourStrips = async (power: Power) => {
   const g = await gpu(power)
@@ -247,6 +288,33 @@ export const noiseRanks = async (power: Power) => {
   } finally {
     source.destroy()
     zero.destroy()
+  }
+}
+
+/** A translated colour ramp with a known nonzero lighting difference in every cell, including the cropped sides. */
+export const shiftedLight = async (power: Power) => {
+  const g = await gpu(power), table = units16()
+  const pixels = new Uint16Array(W * H * 4)
+  const ramp = (dx: number, dy: number, lift: number) => {
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const i = 4 * (y * W + x)
+      pixels[i] = 35000 + 10 * (x - dx) + lift
+      pixels[i + 1] = 37000 + 16 * (y - dy) + lift
+      pixels[i + 2] = 33000 + 7 * (x - dx + y - dy) + lift
+    }
+    return storage(g.device, pixels)
+  }
+  const frames = [ramp(-9, 7, 1024), ramp(0, 0, 0), ramp(9, -7, 1024)]
+  const movement = (n: number, m: number) => [1, 0, 9 * (m - n), 0, 1, -7 * (m - n), 0, 0, 1]
+  const card = await orderOn(g, table, { readGrids: true })
+  try {
+    const [r] = await card.fronts((i) => frames[i]!, [1], movement, movement, 0.02, false)
+    const difference = table[35000 + 1024]! - table[35000]!
+    const errors = r?.grids?.filter((v) => v !== difference).length
+    return { errors, length: r?.grids?.length, uncaptured: [...g.uncaptured] }
+  } finally {
+    card.destroy()
+    for (const f of frames) f.destroy()
   }
 }
 
@@ -406,7 +474,7 @@ export const nativeChannels = async (power: Power) => {
 }
 
 declare global { interface Window { order: Record<string, (...a: never[]) => unknown> } }
-window.order = { orderCase, colourStrips, noiseRanks, lighting, cellMedians, nativeChannels }
+window.order = { orderCase, shiftedLight, colourStrips, noiseRanks, lighting, cellMedians, nativeChannels, frontCounts }
 const info = document.createElement('pre')
 info.textContent = 'order: window.order.orderCase(power, name)'
 document.body.append(info)

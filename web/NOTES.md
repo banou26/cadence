@@ -7420,3 +7420,57 @@ pan stayed on the canvas after entry. At 1285.812 s the player returned to
 the original once. The worker deliveries were 632 ms apart. There was no
 mode change in this run. A source drop count alone cannot measure these
 interruptions, or the time spent waiting to enter a pan.
+
+## Resuming a checked pan, 15 December 2026
+
+On the Mac, pause the installed synthetic example at 14 s. Wait for the
+pan at 17.017 s to pass, seek into it at 17.189 s and play. Measure
+from the playing event until the page receives the first bitmap.
+Also record how far the media clock advances before the first canvas
+transfer. The two clocks can advance at different times during startup.
+
+Compare the playback buffer build at `442e3f0` with the worker through
+`4ca3cae`. The revised scan can lend the renderer a checked pan after
+a pause while the pictures are still available. It samples display
+colour more frequently near startup and varies the interval so a
+browser reporting alternate frames can still confirm a match. It also
+omits GPU timestamps for search stages always submitted one at a time.
+At normal speed and a 300 ms buffer, four trials per build in each
+browser, reversing the order, gave these medians.
+
+| Browser | First delivery before | After | Video advanced before | After |
+| --- | ---: | ---: | ---: | ---: |
+| Chromium 151 | 514 ms | 139 ms | 487 ms | 150 ms |
+| WebKit 26.5 | 790 ms | 428 ms | 519 ms | 177 ms |
+
+All 16 plays entered once, with zero dropped source frames. At 4x with
+a 100 ms selection, the number of Chromium plays showing a checked
+picture went from three of six to six of six. WebKit showed pictures
+in all four trials per build. These are short seeks into an already
+checked pan. A cold analysis still has to find the cut and judge the shot.
+
+## Motion search storage, 15 December 2026
+
+With the Mac's Apple GPU, run the live motion search with cell retention
+on two stretches of Overgeared episode 12. Start at frame 11 of the
+1003.212 s pan for 39 frames and frame 38 of the 1215.132 s pan for
+36 frames. Compare the same source planes before and after `7fbcb2e`
+in both orders, three searches per visit. Measure wall time through
+the search, then hash every result and each returned cell buffer.
+Within each browser every digest matched, including 38 and 35 cell
+grids respectively. A separate list of 11 pairs included a repeated
+pair, a reversal and jumps in both directions. It gave the same seeds
+with both live and diagnostic timing.
+
+| Browser | Pan start | Median before | Median after |
+| --- | ---: | ---: | ---: |
+| Chromium 151 | 1003 s | 734 ms | 699 ms |
+| WebKit 26.5 | 1003 s | 929 ms | 884 ms |
+| Chromium 151 | 1215 s | 887 ms | 881 ms |
+| WebKit 26.5 | 1215 s | 1105 ms | 1070 ms |
+
+Sum the sizes requested from `createBuffer` during a search. The first
+stretch went from 1,516 to 389 MB, the second from 1,505 to 438 MB
+in both browsers. These are cumulative allocations. The change reuses
+the same two sets of levels and spectra across the list. Peak residency
+also depends on when the browser releases completed work.

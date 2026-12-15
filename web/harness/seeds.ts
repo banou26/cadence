@@ -244,7 +244,7 @@ fn checkTile(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) 
   let base = wg.x * N;
   for (var i = li; i < N; i += LANES) { line[i] = spec[base + perm[i]]; }
   workgroupBarrier();
-  transform256(li);
+  transform256(li, batch.inverse != 0u);
   for (var i = li; i < N; i += LANES) { spec[base + i] = line[i]; }
 }`].join('\n')
   const p = await pipeline(device, 'tile transform', code, { N: 256 }, 'checkTile')

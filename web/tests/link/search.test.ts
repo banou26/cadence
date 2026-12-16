@@ -77,12 +77,12 @@ it('reuses a single packed buffer and dispatches after both neighbour checks, in
   const labels = new Map<string, string>()
   const passes: string[] = []
   for (const line of r.calls) {
-    const p = /^createComputePipelineAsync (#\d+) tracks (\w+) /.exec(line)
+    const p = /^createComputePipelineAsync (#\d+) (?:tracks )?(\w+) layout /.exec(line)
     if (p) labels.set(p[1]!, p[2]!)
     const use = /^  setPipeline (#\d+)$/.exec(line)
     if (use) passes.push(labels.get(use[1]!)!)
   }
-  const order = ['free', 'free', 'free', 'packFree', 'quarter', 'quarter']
+  const order = ['prepareAxes', 'free', 'prepareAxes', 'free', 'prepareAxes', 'free', 'packFree', 'quarter', 'quarter']
   expect(passes).toEqual([...order, ...order])
   cancel = true
   await expect(search()).rejects.toThrow('cancelled')

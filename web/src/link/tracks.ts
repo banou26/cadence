@@ -9,6 +9,7 @@ import type { StrictJob, TrackOps } from './solve.ts'
 import { bind, pipeline, storage, uniform } from '../device.ts'
 import { f32 } from '../host.ts'
 import { STEP } from '../pace.ts'
+import { IDENTITY_MATRIX } from '../seeds/host.ts'
 import arithmetic from '../wgsl/arithmetic.wgsl?raw'
 import tracksWgsl from '../wgsl/tracks.wgsl?raw'
 import voteWgsl from '../wgsl/vote.wgsl?raw'
@@ -51,14 +52,7 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
   // the slowest ms one shift's cost took a point, of the bands measured (_search's table: wire2)
   let costRow = Infinity
   const made: GPUBuffer[] = []
-  const params = (over: { mats?: number, count?: number, hold?: number, keep?: number, p2?: number, p3?: number }) => {
-    const d = new DataView(new ArrayBuffer(48))
-    ;[over.count ?? 0, 0, over.hold ?? 0, over.mats ?? 0].forEach((v, i) => d.setUint32(4 * i, v, true))
-    ;[f32(tau), f32(2 * tau), f32((4 + 2 * 16 / 9) * tau ** 2), 0, over.keep ?? 0, 1, over.p2 ?? 0, over.p3 ?? 0].forEach((v, i) => d.setFloat32(16 + 4 * i, v, true))
-    const u = uniform(device, new Uint8Array(d.buffer))
-    made.push(u)
-    return u
-  }
+  const { params, project } = card
   const run = (entry: keyof typeof pipes, res: (GPUBuffer | undefined)[], x: number, y = 1) => {
     const p = card.passOf()
     p.setPipeline(pipes[entry])
@@ -76,11 +70,12 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
       stats.strict += group.length
       if (kind === 'held') stats.holds += group.length
       const reads = group.map(({ q, region, m }, i): [GPUBuffer, number, number] => {
-        const at = card.matrix(mul(translation(-0.25, -0.25), m))
-        card.matrix(m)
-        card.matrix(mul(translation(0.25, 0.25), m))
+        const steps = [mul(translation(-0.25, -0.25), m), m, mul(translation(0.25, 0.25), m)]
+        const inputs = project(steps, { keep: 0.1 }, frames[q], frames[q + 1])
         const buffer = parts[i] ??= storage(device, 8100 * 3 * 4)
-        run('strict', [params({ mats: at, keep: f32(0.1) }), frames[q], frames[q + 1], card.matsBuffer, card.bufferOf(region), buffer], 60, 135)
+        inputs[4] = card.bufferOf(region)
+        inputs[5] = buffer
+        run('strict', inputs, 60, 135)
         return [buffer, 0, 8100 * 3 * 4]
       })
       const data = await card.flush(reads)
@@ -135,12 +130,15 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
     search: async (q, start, region, others, model) => {
       stats.searches++
       // _free: textured and not explained by the identity to q + 1, nor by another track to a neighbour
-      run('free', [params({ mats: card.matrix([1, 0, 0, 0, 1, 0, 0, 0, 1]) }), frames[q], frames[q + 1], card.matsBuffer, undefined, undefined, undefined, undefined, undefined, undefined, mask], 60, 34)
+      const free = (e: number, steps: Matrix[], hold: number) => {
+        const inputs = project(steps, { hold }, frames[q], frames[e])
+        inputs[10] = mask
+        run('free', inputs, 60, 34)
+      }
+      free(q + 1, [IDENTITY_MATRIX], 0)
       for (const e of [q - 1, q + 1]) {
         if (!others.length || e < 0 || e >= frames.length) continue
-        const at = card.matrix(mul(others[0]![e]!, inverse(others[0]![q]!)))
-        for (const o of others.slice(1)) card.matrix(mul(o[e]!, inverse(o[q]!)))
-        run('free', [params({ mats: at, hold: 1, count: others.length }), frames[q], frames[e], card.matsBuffer, undefined, undefined, undefined, undefined, undefined, undefined, mask], 60, 34)
+        free(e, others.map((o) => mul(o[e]!, inverse(o[q]!))), 1)
       }
       packed ??= storage(device, MASK_WORDS * 4)
       const inputs: (GPUBuffer | undefined)[] = []
@@ -210,9 +208,9 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
     heldOf: async (q, trend) => {
       stats.held++
       const out = card.fresh()
-      const at = card.matrix([1, 0, 0, 0, 1, 0, 0, 0, 1])
-      card.matrix(trend)
-      run('held', [params({ mats: at, p2: f32(1 / tau), p3: f32(tau ** 2) }), frames[q], frames[q + 1], card.matsBuffer, undefined, undefined, undefined, undefined, card.bufferOf(out)], Math.ceil(CELLS / 64))
+      const inputs = project([IDENTITY_MATRIX, trend], { p2: 1 / tau, p3: tau ** 2 }, frames[q], frames[q + 1])
+      inputs[8] = card.bufferOf(out)
+      run('held', inputs, Math.ceil(CELLS / 64))
       return out
     },
     times: (a, b) => {

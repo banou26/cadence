@@ -9,6 +9,37 @@ import { recorder } from '../render/recorder.ts'
 
 const cells = () => new Float32Array(32400)
 
+it('prepares one pair of axes per independent transform before each vote, without another submit', async () => {
+  const { g, calls, made } = recorder()
+  const frame = storage(g.device, 16)
+  const card = await cardOn(g, [frame, frame], 0.02, cells)
+  const seen = card.put(cells())
+  const pan = translation(60.04347559064627, -86.57888495363295)
+  const zoom = [1.02, 0, 0.25, 0, 0.98, -0.5, 0, 0, 1]
+  const skew = [1, 2 ** -45, 0, 0, 1, 0, 0, 0, 1]
+  const perspective = [1, 0, 0, 0, 1, 0, 0, 2 ** -45, 1]
+  try {
+    await card.ask(0, seen, [
+      { seen, base: pan, ms: [skew, zoom] },
+      { seen, base: skew, ms: [perspective] },
+      { seen, base: null, ms: [skew] },
+      { seen, base: zoom, ms: [pan] },
+    ])
+    expect(calls.map((s) => s.trim()).filter((s) => /^dispatchWorkgroups (15 |60 135 )/.test(s))).toEqual([
+      'dispatchWorkgroups 15 3 1', 'dispatchWorkgroups 60 135 2',
+      'dispatchWorkgroups 60 135 1',
+      'dispatchWorkgroups 60 135 1',
+      'dispatchWorkgroups 15 2 1', 'dispatchWorkgroups 60 135 1',
+    ])
+    expect(card.stats.submits).toBe(1)
+    expect(card.stats.reads).toBe(1)
+  } finally {
+    card.destroy()
+    frame.destroy()
+  }
+  expect(made.filter((b) => !b.destroyed)).toEqual([])
+})
+
 it('reduces all seven vote totals independently, one row per total and column per motion', async () => {
   const { g, calls } = recorder()
   const frame = storage(g.device, 16)
@@ -105,7 +136,7 @@ it('bounds each card’s immutable vote uniforms and releases overflow after sub
   const card = await cardOn(g, [frame, frame], 0.02, cells)
   const start = made.length
   const base = card.params({})
-  for (const key of ['count', 'slot', 'mats', 'hold', 'enter']) {
+  for (const key of ['count', 'slot', 'mats', 'hold', 'keep', 'axes', 'p2', 'p3']) {
     expect(card.params({ [key]: 1 })).not.toBe(base)
   }
   expect(card.params({ slot: 0 })).toBe(base)

@@ -1040,6 +1040,14 @@ step before replacing them for another pair. The zoom fits use unit weights.
 
 The motion votes upload the used prefix of their matrix table once before each submission,
 including work handed to alignment. Keep the high and low parts in their original order.
+For an axis-aligned scale and translation, the source column depends only on the
+output column and the source row only on the output row. Project the 960 columns
+and 540 rows once before sampling. Use the same double-float calculation as for
+individual points. Keep both inside flags from before clipping. Share the table
+only with the immediately following dispatch. Each matrix has its own slot.
+Use the full calculation per point for any cross term, any last row other than
+`[0, 0, 1]` and matrices beyond the first 32 in that dispatch.
+
 During linking, a zero or non-finite pivot after row selection invalidates
 the motion. Reject a matrix entry that cannot be represented by a finite
 float32 high part before submitting it. Without a valid transform the

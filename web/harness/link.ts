@@ -563,6 +563,53 @@ const linkTie = async (power: Power, full = false) => {
   return { power, info: g.info, vote: answers[0]![0]!, shows: parts.sums[5], showsCount: parts.counts[5], area: parts.sums[6], uncaptured: g.uncaptured }
 }
 
+/** Compare the shared coordinates and both bounds with full projection. Include
+ * an AMD rounding boundary, nonseparable entries and matrices beyond bit 31. */
+const linkAxes = async (power: Power) => {
+  const g = await gpu(power), { device } = g
+  const code = `
+    @compute @workgroup_size(64)
+    fn compare(@builtin(global_invocation_id) id: vec3u) {
+      let j = id.x;
+      let i = (7u * j + 23u * id.y) % PH;
+      let m = pr.mats + id.y;
+      let p = place(m, f32(2u * j), f32(2u * i), f32(W - 1u), f32(H - 1u));
+      let q = samplePlace(m, i, j);
+      atomicAdd(&counts[0], 1u);
+      if (p.ix != q.ix || p.iy != q.iy) { atomicAdd(&counts[1], 1u); }
+      if (p.inside != q.inside) { atomicAdd(&counts[2], 1u); }
+      if (id.x == 0u && id.y == 0u) { atomicStore(&counts[3], pr.axes); }
+    }`
+  const check = await pipeline(device, 'compare projected axes', [arithmetic, voteShader, code].join('\n'), {}, 'compare')
+  const card = await cardOn(g, [], 0.02, () => new Float32Array(CELLS))
+  const counts = storage(device, 16)
+  try {
+    const steps = Array.from({ length: 34 }, (_, k) => [
+      1 + k / 1024, 0, k / 3 - 2, 0, 1 - k / 2048, 8 - k / 5, 0, 0, 1,
+    ])
+    steps[0] = [1, 0, 60.04347559064627, 0, 1, -86.57888495363295, 0, 0, 1]
+    steps[1]![1] = 0.002
+    steps[2]![3] = -0.001
+    steps[3]![6] = 0.00002
+    steps[4]![7] = -0.00003
+    steps[5]![8] = 1 + 2 ** -45
+    steps[6] = [-1, 0, W - 1, 0, -1, H - 1, 0, 0, 1]
+    steps[7] = [1, 0, -(2 ** -35), 0, 1, 1 + 2 ** -35, 0, 0, 1]
+    card.matrix(IDENTITY_MATRIX)
+    const inputs = card.project(steps, {})
+    inputs[6] = counts
+    const pass = card.passOf()
+    pass.setPipeline(check)
+    pass.setBindGroup(0, bind(device, check, inputs))
+    pass.dispatchWorkgroups(15, steps.length)
+    const data = await card.flush([[counts, 0, 16]])
+    return { counts: [...new Uint32Array(data)], uncaptured: [...g.uncaptured] }
+  } finally {
+    card.destroy()
+    counts.destroy()
+  }
+}
+
 /** Compare the four shared neighbourhoods with independent samples and the identity shortcut
  * with a full projection. Include cropped patches and sums of very different magnitudes. */
 const linkSamples = async (power: Power, full: boolean) => {
@@ -770,7 +817,7 @@ const linkResident = async (power: Power) => {
   }
 }
 
-const entries = { linkTie, linkSamples, linkStripe, linkSparse, linkBatch, linkResident, linkArith, linkParts, linkChains, linkOwn, linkTab, linkCost, linkPlaces, linkExact, linkFlush, linkOwnedBatch }
+const entries = { linkTie, linkAxes, linkSamples, linkStripe, linkSparse, linkBatch, linkResident, linkArith, linkParts, linkChains, linkOwn, linkTab, linkCost, linkPlaces, linkExact, linkFlush, linkOwnedBatch }
 
 declare global {
   interface Window {

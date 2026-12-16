@@ -15,7 +15,7 @@ const GROUPS: u32 = 8100u;   // workgroups of a reading: 60 x 135, four cells ea
 struct Params {
   count: u32, slot: u32, hold: u32, mats: u32,   // matrix count, first slot, hold (in vote: identity base), matrix offset
   t1: f32, t2: f32, told: f32, zero: f32,        // f32(tau), f32(2 tau), f32((4 + 2 * 16 / 9) tau ** 2), 0 (not foldable)
-  keep: f32, one: f32, p2: f32, p3: f32,        // f32(0.9), 1 (not foldable), carry's enter (link2), -
+  keep: f32, axes: u32, p2: f32, p3: f32,       // f32(0.9), separable matrix bits, carry's enter (link2), -
 }
 
 @group(0) @binding(0) var<uniform> pr: Params;
@@ -28,6 +28,7 @@ struct Params {
 @group(0) @binding(7) var<storage, read_write> sums: array<f32>;             // per slot 8 sums
 @group(0) @binding(8) var<storage, read_write> out: array<f32>;              // _carry and keep: CH x CW cells
 @group(0) @binding(9) var<storage, read> other: array<f32>;                  // keep: the decisive cells
+@group(0) @binding(18) var<storage, read_write> axes: array<vec4f>;         // x, y and the inside flag for each axis
 
 fn lumaA(x: u32, y: u32) -> f32 {
   let i = y * W + x;
@@ -105,19 +106,45 @@ fn dfLe(a: DF, c: f32) -> bool { return a.hi < c || (a.hi == c && a.lo <= 0.0); 
 // grid_sample reads (ix, iy) and whether the f64 place lies inside
 struct Place { ix: f32, iy: f32, inside: bool }
 
-fn place(m: u32, x: f32, y: f32, w1: f32, h1: f32) -> Place {
+fn project(m: u32, x: f32, y: f32, w1: f32, h1: f32) -> vec4f {
   let d = dfAdd(dfAdd(dfMulF(entry(m, 6u), x), dfMulF(entry(m, 7u), y)), entry(m, 8u));
   let nx = dfAdd(dfAdd(dfMulF(entry(m, 0u), x), dfMulF(entry(m, 1u), y)), entry(m, 2u));
   let ny = dfAdd(dfAdd(dfMulF(entry(m, 3u), x), dfMulF(entry(m, 4u), y)), entry(m, 5u));
   let sx = dfDiv(nx, d);
   let sy = dfDiv(ny, d);
-  let inside = dfGe(sx, 0.0) && dfLe(sx, w1) && dfGe(sy, 0.0) && dfLe(sy, h1);
+  let insideX = dfGe(sx, 0.0) && dfLe(sx, w1);
+  let insideY = dfGe(sy, 0.0) && dfLe(sy, h1);
   // the grid in f32 (sx * 2 / (w - 1) - 1), unnormalized as grid_sample does ((g + 1) / 2 * (w - 1)), clipped
   let gx = dfAdd(dfDiv(dfMulF(sx, 2.0), DF(w1, 0.0)), DF(-1.0, 0.0)).hi;
   let gy = dfAdd(dfDiv(dfMulF(sy, 2.0), DF(h1, 0.0)), DF(-1.0, 0.0)).hi;
   let ix = clamp(prod((gx + 1.0) * 0.5, w1, pr.zero), 0.0, w1);
   let iy = clamp(prod((gy + 1.0) * 0.5, h1, pr.zero), 0.0, h1);
-  return Place(ix, iy, inside);
+  return vec4f(ix, iy, select(0.0, 1.0, insideX), select(0.0, 1.0, insideY));
+}
+
+fn place(m: u32, x: f32, y: f32, w1: f32, h1: f32) -> Place {
+  let p = project(m, x, y, w1, h1);
+  return Place(p.x, p.y, p.z == 1.0 && p.w == 1.0);
+}
+
+// For a diagonal scale and translation, one projection supplies a whole
+// column's x and a whole row's y. Preserve the flags from before clipping.
+@compute @workgroup_size(64)
+fn prepareAxes(@builtin(global_invocation_id) g: vec3u) {
+  if ((pr.axes & (1u << g.y)) == 0u) { return; }
+  let x = f32(2u * g.x);
+  let y = f32(2u * min(g.x, PH - 1u));
+  axes[g.y * PW + g.x] = project(pr.mats + g.y, x, y, f32(W - 1u), f32(H - 1u));
+}
+
+fn samplePlace(m: u32, i: u32, j: u32) -> Place {
+  let k = m - pr.mats;
+  if (k < 32u && (pr.axes & (1u << k)) != 0u) {
+    let col = axes[k * PW + j];
+    let row = axes[k * PW + i];
+    return Place(col.x, row.y, col.z == 1.0 && row.w == 1.0);
+  }
+  return place(m, f32(2u * j), f32(2u * i), f32(W - 1u), f32(H - 1u));
 }
 
 // b's 3 x 3 minimum, maximum (pads excluded), value and mean (over the pixels inside, divided once) at a pixel
@@ -162,7 +189,7 @@ struct Reading { r: f32, value: f32, mean: f32, range: f32, inside: bool }
 fn reading(m: u32, i: u32, j: u32) -> Reading {
   let x = 2u * j;
   let y = 2u * i;
-  let p = place(m, f32(x), f32(y), f32(W - 1u), f32(H - 1u));
+  let p = samplePlace(m, i, j);
   return readingAt(p, x, y);
 }
 

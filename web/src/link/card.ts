@@ -19,6 +19,7 @@ const CELLS = 32400
 const REGION_BYTES = CELLS * 4
 const GROUPS = 8100
 const SLOTS = 32
+const COLUMNS = 960
 const MATS = 1024
 // Keep at most 9 KiB of reusable 48-byte parameter blocks for a shot.
 const UNIFORMS = 192
@@ -54,6 +55,9 @@ export const matrixWords = (m: Matrix, out = new Float32Array(18), offset = 0) =
 /** What the card counted and summed for one ask's motion: _vote's seven sums and their counts of points. */
 export type Parts = { sums: number[], counts: number[] }
 
+type Sampling = { slot?: number, hold?: number, keep?: number, p2?: number, p3?: number }
+type Params = Sampling & { count?: number, mats?: number, axes?: number }
+
 export type Card = Ops<number> & {
   /** The luma buffers hold one float32 per pixel. The card rounds to half when reading them. */
   fullLuma: boolean
@@ -74,7 +78,9 @@ export type Card = Ops<number> & {
   /** (link2) the card's matrices of one submit and its passes, for the tracks' entries over vote.wgsl */
   matrix: (m: Matrix) => number
   matsBuffer: GPUBuffer
-  params: (p: { count?: number, slot?: number, hold?: number, mats?: number, enter?: number }) => GPUBuffer
+  params: (p: Params) => GPUBuffer
+  /** Prepare coordinates for the next sampling dispatch. A null base uses the vote's identity shortcut. */
+  project: (ms: (Matrix | null)[], p: Sampling, a?: GPUBuffer, b?: GPUBuffer) => (GPUBuffer | undefined)[]
   passOf: () => GPUComputePassEncoder
   flush: (asked: [GPUBuffer, number, number][]) => Promise<ArrayBuffer>
   /** Independent pairs in one read, in order. Each pair has its own total and each motion its own reductions. */
@@ -106,8 +112,9 @@ export const cardOn = async (
   const { device } = g
   const code = arithmetic + '\n' + voteWgsl
   const constants: Record<string, number> = fullLuma ? { FULL_LUMA: 1 } : {}
-  const pipes = Object.fromEntries(await Promise.all(['vote', 'reduce', 'total', 'owned', 'carry', 'keep', 'fromCounts', 'keepCounts', 'places', 'zero', 'arith'].map(async (e) => [e, await pipeline(device, e, code, constants, e)] as const))) as Record<string, GPUComputePipeline>
+  const pipes = Object.fromEntries(await Promise.all(['prepareAxes', 'vote', 'reduce', 'total', 'owned', 'carry', 'keep', 'fromCounts', 'keepCounts', 'places', 'zero', 'arith'].map(async (e) => [e, await pipeline(device, e, code, constants, e)] as const))) as Record<string, GPUComputePipeline>
   const mats = storage(device, MATS * 72)
+  const axes = storage(device, SLOTS * COLUMNS * 16)
   const parts = storage(device, SLOTS * GROUPS * 7 * 4)
   const counts = storage(device, SLOTS * 8 * 4)
   const sums = storage(device, SLOTS * 8 * 4)
@@ -141,14 +148,14 @@ export const cardOn = async (
     matrixWords(m, upload, cursor * 18)
     return cursor++
   }
-  const params = (p: { count?: number, slot?: number, hold?: number, mats?: number, enter?: number }) => {
-    // Tau is fixed for the lifetime of this card. These are the only varying fields.
-    const key = [p.count ?? 0, p.slot ?? 0, p.hold ?? 0, p.mats ?? 0, p.enter ?? 0].join('/')
+  const params = ({ count = 0, slot = 0, hold = 0, mats = 0, axes = 0, keep = 0.9, p2 = 0, p3 = 0 }: Params) => {
+    const key = [count, slot, hold, mats, axes, keep, p2, p3].join('/')
     const saved = uniforms.get(key)
     if (saved) return saved
     const d = new DataView(new ArrayBuffer(48))
-    ;[p.count ?? 0, p.slot ?? 0, p.hold ?? 0, p.mats ?? 0].forEach((v, i) => d.setUint32(4 * i, v, true))
-    ;[f32(tau), f32(2 * tau), f32((4 + 2 * 16 / 9) * tau ** 2), 0, f32(0.9), 1, p.enter ?? 0].forEach((v, i) => d.setFloat32(16 + 4 * i, v, true))
+    ;[count, slot, hold, mats].forEach((v, i) => d.setUint32(4 * i, v, true))
+    ;[tau, 2 * tau, (4 + 2 * 16 / 9) * tau ** 2, 0, keep, 0, p2, p3].forEach((v, i) => d.setFloat32(16 + 4 * i, v, true))
+    d.setUint32(36, axes, true)
     const u = uniform(device, new Uint8Array(d.buffer))
     if (uniforms.size < UNIFORMS) uniforms.set(key, u)
     else made.push(u)
@@ -281,7 +288,7 @@ export const cardOn = async (
     carry: (region, m, enter = 0) => {
       const out = fresh()
       const at = matrix(finer(inverse(m), 0.5 / 4))
-      run('carry', [params({ mats: at, enter }), undefined, undefined, mats, bufOf(region), undefined, undefined, undefined, bufOf(out)], 15, 9)
+      run('carry', [params({ mats: at, p2: enter }), undefined, undefined, mats, bufOf(region), undefined, undefined, undefined, bufOf(out)], 15, 9)
       return out
     },
     keep: (region, q, k) => {
@@ -330,13 +337,14 @@ export const cardOn = async (
       const slots = questions.map(({ q, region, asks }, i) => {
         run('total', [params({ slot: i }), undefined, undefined, undefined, bufOf(region), undefined, undefined, sums], 1)
         return asks.map((a) => {
-          const at = matrix(a.base ?? IDENTITY_MATRIX)
-          for (const m of a.ms) matrix(m)
           const first = slot
           if (a.ms.length) {
-            const u = params({ slot, mats: at, count: 1 + a.ms.length, hold: Number(a.base === null) })
-            run('vote', [u, lum[q], lum[q + 1], mats, bufOf(a.seen), parts, counts], 60, 135, a.ms.length)
-          }
+            const inputs = ops.project([a.base, ...a.ms], { slot, hold: Number(a.base === null) }, lum[q], lum[q + 1])
+            inputs[4] = bufOf(a.seen)
+            inputs[5] = parts
+            inputs[6] = counts
+            run('vote', inputs, 60, 135, a.ms.length)
+          } else matrix(a.base ?? IDENTITY_MATRIX)
           slot += a.ms.length
           return first
         })
@@ -374,10 +382,9 @@ export const cardOn = async (
         const these = asks.slice(first, first + n)
         run('zero', [params({ slot: 0, count: SLOTS }), undefined, undefined, undefined, undefined, undefined, counts], 1)
         these.forEach((a, i) => {
-          const at = matrix(a.own)
-          matrix(IDENTITY_MATRIX)
-          for (const m of a.others) matrix(m)
-          run('owned', [params({ slot: i, mats: at, count: 2 + a.others.length, hold: a.hold ? 1 : 0 }), lum[a.q], lum[a.q + 1], mats, undefined, undefined, counts], 60, 135)
+          const inputs = ops.project([a.own, IDENTITY_MATRIX, ...a.others], { slot: i, hold: Number(a.hold) }, lum[a.q], lum[a.q + 1])
+          inputs[6] = counts
+          run('owned', inputs, 60, 135)
         })
         const t0 = performance.now()
         stats.lastGpu = -1
@@ -435,6 +442,21 @@ export const cardOn = async (
     matrix,
     matsBuffer: mats,
     params,
+    project: (ms, p, a, b) => {
+      const at = cursor
+      let mask = 0
+      ms.forEach((m, i) => {
+        ops.matrix(m ?? IDENTITY_MATRIX)
+        if (m && i < SLOTS && m[1] === 0 && m[3] === 0 && m[6] === 0 && m[7] === 0 && m[8] === 1) mask |= 1 << i
+      })
+      const u = params({ ...p, mats: at, count: ms.length, axes: mask })
+      const inputs: (GPUBuffer | undefined)[] = [u, undefined, undefined, mats]
+      inputs[18] = axes
+      if (mask) run('prepareAxes', inputs, COLUMNS / 64, 32 - Math.clz32(mask))
+      inputs[1] = a
+      inputs[2] = b
+      return inputs
+    },
     passOf,
     flush,
     last,
@@ -455,7 +477,7 @@ export const cardOn = async (
     },
     stats,
     destroy: () => {
-      for (const b of [mats, parts, counts, sums, ...regions.values(), ...pool, ...uniforms.values(), ...made, ...(stamps ? [stamps] : [])]) b.destroy()
+      for (const b of [mats, axes, parts, counts, sums, ...regions.values(), ...pool, ...uniforms.values(), ...made, ...(stamps ? [stamps] : [])]) b.destroy()
       pinned.clear()
       host.clear()
       query?.destroy()

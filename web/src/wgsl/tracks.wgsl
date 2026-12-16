@@ -68,7 +68,7 @@ fn strict(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li:
     let y = 2u * i;
     var samples: array<Place, 3>;
     for (var k = 0u; k < 3u; k++) {
-      samples[k] = place(pr.mats + k, f32(x), f32(y), f32(W - 1u), f32(H - 1u));
+      samples[k] = samplePlace(pr.mats + k, i, j);
     }
     seen = samples[0].inside && samples[1].inside && samples[2].inside;
     if (seen) {

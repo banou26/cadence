@@ -7836,3 +7836,220 @@ All 1,200 pictures detached on transfer. When the queue empties, the
 visible picture can sometimes cover the next refresh. These trials
 measure recovery from an injected delay. Its frequency in ordinary
 playback is unknown.
+
+## Grouping motion votes, 17 December 2026
+
+For axis-aligned transforms, `86e20e0` projects each of 960 columns
+and 540 rows once per motion. At 32 motions this takes 480 KiB.
+A mixed test with 34 transforms included two beyond the table.
+All 32,640 sampled coordinates and inside flags agreed with direct
+projection on the two Mac browsers and both desktop GPUs. An
+alternative using the displacement sampler disagreed at three of
+3,932,160 positions on AMD. The shared projection passed this test
+and another 3,932,160 positions with scaling.
+
+Use the first eight frames of the 53 starting at 336.336 s in
+Overgeared episode 12. Alternate a full mask and every eleventh
+cell, starting with cell one. Each of 48 questions includes one
+measured motion and a translation, scale or perspective transform.
+Compare `4d948c2` and `86e20e0` in ABBA order. Omit the first of
+seven trials on each visit. The medians below cover 12 trials per
+build in milliseconds. The votes, sums and counts agreed within
+each browser and device.
+
+| Browser and device | Earlier elapsed | Shared elapsed | Earlier GPU | Shared GPU |
+| --- | ---: | ---: | ---: | ---: |
+| Chromium 151, Apple | 123.95 | 78.40 | 102.531 | 60.293 |
+| WebKit 26.5, Apple | 135.00 | 89.00 | 125.463 | 77.878 |
+| Chrome 158, NVIDIA | 116.80 | 116.45 | 3.539 | 2.753 |
+| Chrome 158, AMD | 389.80 | 201.55 | 360.710 | 160.104 |
+
+One optional prediction could reject a valid chain. Start with a
+horizontal scale of 1/16384 and offer 1/32768 on the next pair.
+Extrapolation collapses the width, although the measured votes
+choose three holds. At `9e711f5` that invalid prediction is discarded.
+If the votes choose the bad motion, the actual step still fails.
+Both desktop GPUs and both Mac browsers passed the two outcomes.
+
+At `77c2ed6`, two matching states can trigger up to three predictions
+along the same move or hold. Replay the 26 reference chains from the
+first pair with grouping available. Individual reads took 7,327
+round trips, testing the alternatives for the next step took 3,842,
+and predicting repeated steps took 3,593. Regions, states, chosen
+motions and stopping points agreed. In 480 generated sequences with
+varying space between reads the two grouped schedules took 84,299
+and 83,559 reads, respectively. Neither needed over six carries.
+
+Compare the motion linking at `9e711f5` and `f035813` on the desktop
+in ABBA order, skipping the first trial of each visit. Each cell
+shows median elapsed milliseconds for six NVIDIA trials or four
+AMD trials. The input is the same I420 sample within each pair.
+The hashes of the measured decisions agreed for every trial.
+
+| Source time | Frames | Earlier NVIDIA | Grouped NVIDIA | Earlier AMD | Grouped AMD |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 336.336 s | 53 | 1,427.05 | 1,415.65 | 2,650.95 | 2,658.15 |
+| 1003.212 s | 39 | 764.15 | 703.95 | 1,347.00 | 1,362.25 |
+| 1215.132 s | 36 | 1,047.40 | 1,025.80 | 1,664.00 | 1,633.45 |
+
+The 39-frame and 36-frame samples start 11 and 38 frames into their
+shots, respectively. Waiting for results accounts for most of the
+elapsed time on NVIDIA.
+
+## Testing a camera move against stationary detail, 17 December 2026
+
+At 1:20 in Nia Liston episode 1, the alpha.10 worker in Keep mode
+planned 588 outputs for the shot from 78.583 to 88.375 s. Auto kept
+the original. The lead had 0.68% support and the stationary track
+9.90%. The median independent share was 48.13%. Keep permits this
+share on a verified move.
+
+The chain spanned eight source frames per step. One coarse match
+spanned about 60 px horizontally and 218 px vertically. The fit
+spread that travel over pictures that held still between redraws.
+For each output, apply the inverse of the renderer's reading to the
+picture centre. Between 79.5 and 81.6 s the largest change in that
+offset was 15.71 px, at about 80.066 s. Chromium and WebKit agreed
+within 0.001 px on that maximum.
+
+Check all 234 pairs of original luma frames with phase correlation
+after subtracting a 5 by 5 local mean and applying a window. For
+25 of the 36 proposed steps of at least one pixel, the strongest
+peak was at zero in all 24 tiles of 320 by 270. At 80.400 s the
+offset changed by 14.75 px. All 24 tiles peaked at zero and 13
+also had lower error at zero than at every quarter-pixel shift
+along either axis. Sample every other interior pixel and cap the
+absolute residual at 16 codes before averaging.
+
+None of those 36 steps agreed with the alignment measured on
+adjacent source frames. The other 89 agreeing alignments were on
+slower steps. At all eight sampled centres, more pixels favoured
+standing still than following the proposed move. The live check
+at `a85a7a2` uses the existing readings before deciding whether to
+save a candidate for later. No additional passes or reads from
+the GPU are required. A higher independent motion limit cannot
+restore a movement that failed this test.
+
+Replay the readings of all 123 leads reaching the colour check
+during a separate Chromium play of Overgeared episode 12 at
+`f035813`. None failed the new test. Thirteen had at least three
+samples and stronger stationary evidence on every one. The pan
+at 1284.034 s was one of these. All 53 of its distinguishable steps
+agreed directly. The 1003.212 s pan agreed on 141 out of 141 interior
+steps. Auto kept that shot original because of independent motion
+and Keep played it.
+
+The [private scene checks](README.md#replay-reported-scenes) use
+eight video-only clips, 2,064 packets, 85,378,378 bytes in total.
+Recreating them on Linux from the original releases matched the
+Mac fingerprints, including each release name and time range.
+The 235 decoded I420 frames of the Nia shot matched the original
+byte for byte. The published worker reproduced its wrong decision
+on the 12-second clip alone. With the revised worker, both Mac
+browsers kept the video visible throughout the shot in Keep,
+including after the switch from Auto. These checks pause for
+analysis before playback. They do not measure whether analysis
+can finish by the cut during an uninterrupted episode.
+
+Check that the cases detect the earlier failures. Build a local
+example with the published worker for each control. In Chromium
+use the same short clip, test runner and mode as for the candidate.
+The same file reproduces different failures across releases.
+
+| Worker | Case | Observed failure | Revised behaviour |
+| --- | --- | --- | --- |
+| alpha.7 | `over-pan` | Keep refused the 2.92% independent motion. | Keep planned 357 outputs. |
+| alpha.7 | `over-holds` | Auto displayed the overlay in 39 intervals. | One uninterrupted interval. |
+| alpha.8 | `over-holds` | The plan held 263 positions. | Only the 124 flagged positions stayed original. |
+| alpha.9 | `over-short` | The renderer reported too many candidates or readings. | Keep planned 133 outputs. |
+| alpha.10 | `nia-camera` | Keep treated a redraw as camera motion. | The shot stayed original, including on a buffered mode switch. |
+
+Counts of visible intervals depend on the playback clock. The
+assertion on a pan is one continuous interval across its interior.
+In the default installed-player run, each Mac browser passed all
+ten replays, including the two buffered changes of mode. A separate
+build of Player 0.10.82 with the same local worker delivered no
+overlays at all on the Nia clip and all 357 positions on the
+1003.212 s pan. No source pictures dropped in these four plays.
+
+In a further control, start in Auto, select Custom, keep all six
+checks and set both shot error and independent motion to 100%.
+The Nia shot still produced no overlay and the 1003.212 s pan
+remained continuous with 357 planned outputs in both Mac browsers.
+
+On desktop Chrome 158, the published worker converted the same
+Nia shot in Keep on the short clip. The corrected worker refused it
+both directly and after switching from Auto. For a separate check on
+the integrated AMD card, request the low-power adapter and verify the
+adapter vendor in the test worker. Both paths also kept the shot
+original there.
+
+Check the full file in place in the local Player build. Seek to 65 s,
+pause for 12 s and play through 90 s with the default 300 ms buffer.
+At 144 Hz run Keep, disabled, disabled, Keep. At 60 Hz run Keep and
+disabled once each. Check that no Cadence worker runs when disabled.
+All three Keep runs rejected the shot by 70.87 s. From 78.583 to
+88.375 s they had zero planned, sent or shown overlays. Count native
+drops from the video element every 250 ms. The last column includes
+the sampling intervals that overlap either cut.
+
+| Refresh rate | Setting | Drops over 25 s | Drops around the shot |
+| --- | --- | ---: | ---: |
+| 144 Hz | Keep | 12, 12 | 4, 4 |
+| 144 Hz | Disabled | 11, 8 | 5, 4 |
+| 60 Hz | Keep | 0 | 0 |
+| 60 Hz | Disabled | 0 | 0 |
+
+The 144 Hz source drops also occurred without Cadence. These short
+checks cannot establish the cause of the drops or a rate difference
+between settings.
+
+### Continuous playback and checks on the desktop
+
+Chrome 158 passed the ten short replays at 144 Hz. A game started
+during the tenth check. After cleanup, the last case passed on its
+own. A separate pass requiring the NVIDIA adapter completed all ten
+in one run. The AMD check above exercised the two Nia replays.
+
+For the uninterrupted play, open Overgeared episode 12 at the
+beginning with Keep and a 500 ms queue. Verify the plan timestamps
+against the source packets and count a switch to video only between
+the first and last transfers of the same shot. Each build made 938
+decisions, selected 109 shots and showed all 109 without a mid-shot
+switch. All 105 common plans matched in position count and holds.
+Each build selected four shots that missed the deadline on the
+other run. The revised build displayed all 3,147 positions across
+the seven shots in the clip suite.
+
+| Chrome 158 at 144 Hz | Time on canvas | Delivered | Displayed | Native video drops |
+| --- | ---: | ---: | ---: | ---: |
+| alpha.10 | 358.16 s | 21,499 | 21,451 | 579 |
+| `4ea6c57` | 354.10 s | 21,237 | 21,208 | 5 |
+
+The two plays ran at different times and under different loads.
+Treat the native drop counts as observations of each play. They
+do not measure the effect of the worker on frame drops.
+
+In eight separate trials on the two Mac browsers, delay the worker
+while playing a synthetic pan. A 400 ms delay emptied a 300 ms queue
+and playback rejoined once in both. With a 500 ms target, six and
+seven pictures remained and the pan stayed continuous. A 750 ms
+delay at 1,000 ms left 14 in each. The 100 ms control had no delay.
+All 1,184 image bitmaps detached on transfer. The canvas consumed
+all 1,061 images that the page displayed.
+
+### Verification of `4ea6c57`
+
+The reference suite passed 3,328 tests on Mac and 3,332 on Linux,
+with five and one skipped respectively. All 23 hardware test files
+completed across two runs. A game started after the first three
+files. The second run covered the remaining 20 on the same signed
+revision. In total, 894 passed and 18 were skipped. Seventeen skips
+depend on which adapter is in use and one requires enabling a GPU
+crash test. Peak sampled GPU memory per process was 5,497 MiB.
+
+Compare with both `8936315` and `86e20e0`, excluding timing and
+resource counters. The values checked in 113 linking reports, 87
+tracking reports, 53 ordering reports and 21 analysis reports
+matched both builds. The npm dry run contained seven files and no
+media. Two independent builds produced identical package bytes.

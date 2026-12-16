@@ -25,6 +25,9 @@ A bigger buffer only helps once Cadence has finished checking a shot. Pausing
 briefly gives it more time to analyse buffered video. If **Auto** found
 independent motion, try **Interpolation → Keep interpolation**. This lets
 Cadence move the whole picture, including drawings meant to hold still.
+Keep still requires a verified camera move. If stationary details contradict
+the proposed motion and no visible step matches adjacent frames, the shot
+stays original.
 
 The same controls are available in [Ripple](https://torrent.fkn.app/), including when
 Stub opens a title there. Stub can suggest the profile for each title. **Use automatic**
@@ -34,6 +37,10 @@ The [npm alpha](./web/library/README.md) analyses buffered video as it plays. It
 MP4 already produced by `@banou/media-player`. No prior pass or sidecar file is needed. The
 [React example](./examples/media-player/README.md) includes a live shot timeline and a comparison with
 the original. See [the browser project](./web/README.md) for build instructions and the reference player.
+
+For playback regressions, [save and replay a short scene](./web/README.md#replay-reported-scenes).
+Each private clip keeps the original release filename in its Matroska title. The installed-player
+check replays the clips when the local archive is present.
 
 ## Run
 

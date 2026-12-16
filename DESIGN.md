@@ -1334,7 +1334,10 @@ playback time to estimate whether a nearby shot can finish before its start. A s
 that never reached the picture checks cannot supply this estimate. Scale down for a shorter shot by the ratio of source frame counts.
 At most one shot with insufficient time can be left original on this estimate. It expires after
 another interval of the same length or a change of the playback clock such as a pause or seek.
-It never applies to the final shot.
+Retire it also when a subsequent motion check finishes before its cut and rules out
+conversion in less playback time than the shot spans. Require a positive clock advance.
+A short cut without a motion check, a refused read or an interrupted search cannot
+establish recovery. The estimate never applies to the final shot.
 
 Only an output of the opening drawing that reaches the page by the cut can start a pan directly.
 The compositor may have presented that drawing even before the video clock reaches the cut. If

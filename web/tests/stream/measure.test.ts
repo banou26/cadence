@@ -18,6 +18,7 @@ const state = vi.hoisted(() => ({
   reader: vi.fn(),
   exact: true, native: true, open: true, live: 0, fail: false, cuts: new Set<number>(),
   checked: [] as number[][], partial: false, end: 'judged', now: -1,
+  stop: undefined as 'under' | 'unreadable' | undefined,
   epoch: 0, playing: true, sources: 0, closed: 0, shifts: [] as number[],
   gate: undefined as ((first: number, ask: GateAsk) => void) | undefined,
   mode: 'auto' as CadenceMode, limits: [] as (number | undefined)[], extra: false,
@@ -102,6 +103,7 @@ vi.mock('../../src/analyse/shadow.ts', () => ({
       expect(state.live).toBeLessThanOrEqual(6)
       const extra = state.extra ? { order: { share: 0.0218 }, autoRefusal: '2.18% of the frame holds still' } : {}
       state.gate?.(a, ask)
+      if (state.stop) return { stage: state.stop, reason: state.stop }
       if (state.defer) return {
         stage: 'layers', reason: 'independent motion', order: { share: 0.0291 },
         deferred: { tracks: [], lead: 0, tau: 0.02, kind: { native: true, format: 'I420', matrix: 'bt709' } },
@@ -131,6 +133,7 @@ const setup = async (from = 0, receive?: (d: Decision) => void, rate = 1) => {
 
 beforeEach(() => {
   state.gate = undefined
+  state.stop = undefined
   state.inspect = undefined
   state.epoch = 0
   state.playing = true
@@ -369,6 +372,34 @@ describe('a fresh analysis of the player’s stream', () => {
     await reader.destroy()
     expect(state.live).toBe(0)
   })
+
+  it.for(['faster', 'slow', 'unreadable', 'unchanged clock'] as const)(
+    'reconsiders an overrun after another motion check (%s)', async (kind) => {
+      const { s, reader, decisions } = await setup()
+      state.now = 0.25
+      state.cuts = new Set([120, 240, 264, 336])
+      state.gate = (a, ask) => {
+        state.stop = undefined
+        state.end = 'judged'
+        if (a === 120) {
+          expect(ask.inTime({ count: 120, moving: 1, proofs: 0 })).toBe(true)
+          state.now = 7.01
+          state.end = 'left'
+          expect(ask.due()).toBe(false)
+        } else if (a === 240) {
+          state.now += kind === 'slow' ? 1.1 : kind === 'unchanged clock' ? 0 : 0.5
+          state.stop = kind === 'unreadable' ? 'unreadable' : 'under'
+        }
+      }
+      append(s, group(0, 372), true)
+      await reader.scan(s.groups[0]!)
+      expect(decisions[1]?.reason).toBe('already playing')
+      expect(decisions[2]?.reason).toBe(kind === 'unreadable' ? 'unreadable' : 'under')
+      expect(decisions[3]?.reason).toBe(kind === 'faster' ? 'moved' : 'not enough time')
+      expect(decisions[4]?.reason).toBe('moved')
+      await reader.destroy()
+      expect(state.live).toBe(0)
+    })
 
   it.for(['expired check', 'expired search', 'interrupted', 'final'] as const)(
     'can recover after the running check misses its deadline (%s)', async (kind) => {

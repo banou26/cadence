@@ -159,6 +159,12 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       const m = entry?.moved ?? entry?.tried
       const independentShare = j.order?.share
       if (!entry || !m) {
+        // A completed motion check can regain time even when it finds no pan.
+        // A refused read or an interrupted search says nothing about the pace.
+        if (late && ['none', 'slow', 'under', 'layers', 'band', 'still'].includes(j.stage)) {
+          const elapsed = hooks.head().time - began.time
+          if (elapsed > 0 && elapsed < last - start) late = undefined
+        }
         const reason = j.gate?.verdict === 'moved' ? 'incomplete motion check' : j.gate?.why ?? j.reason
         if (j.deferred && independentShare !== undefined && !j.deferred.tracks.some((t) => t.model === 'homography')) {
           const deferred = { span, linked: j.deferred, share: independentShare, reason }

@@ -466,7 +466,11 @@ export const agrees = (m: Matrix, m0: Matrix) => {
 }
 
 /** What _solve made: the matrices a frame (one a run), and the system it solved (what the tests compare). */
-export type Solved<R> = Motions<R> & { matrices: Matrix[], run: number[], measures: Measure[], todo: [number, number][], guess: number[][], x: number[][] }
+export type Solved<R> = Motions<R> & {
+  matrices: Matrix[], run: number[], measures: Measure[], todo: [number, number][], guess: number[][], x: number[][],
+  /** Steps confirmed by measuring the two adjacent pictures, independent of the motion prior. */
+  aligned: ReadonlySet<number>,
+}
 
 /** tracks._solve: the track's matrix at every frame, one a run of held frames: the least correction to its pair
  * motions that fits the motions measured between frames 1, 2 and 4 apart on its region. */
@@ -489,10 +493,15 @@ export const solveOf = async <R>(ops: TrackOps<R>, pairs: TrackPair[], chain: Ch
       if (ok) todo.push([k, k + b])
     }
   }
+  const aligned = new Set<number>()
   if (todo.length) {
     const init = todo.map(([k, e]) => mul(chained[e]!, inverse(chained[k]!)))
     const found = await ops.measure(todo.map(([k, e], i) => ({ q: k, span: e - k, init: init[i]!, region: regions.get(k)! })), model)
-    todo.forEach(([k, e], i) => { if (agrees(found[i]!, init[i]!)) measures.push({ n: k, e, m: found[i]!, w: 1.0 }) })
+    todo.forEach(([k, e], i) => {
+      if (!agrees(found[i]!, init[i]!)) return
+      if (e === k + 1) aligned.add(k)
+      measures.push({ n: k, e, m: found[i]!, w: 1.0 })
+    })
   }
   const runs = run.at(-1)! + 1
   const guess = Array.from({ length: runs }, (_, r) => toTrack(inverse(chained[run.indexOf(r)]!), CORNERS).flat())
@@ -500,7 +509,7 @@ export const solveOf = async <R>(ops: TrackOps<R>, pairs: TrackPair[], chain: Ch
   const x = guess.map((g, r) => (r ? g.map((v, j) => v + corr[8 * (r - 1) + j]!) : [...g]))
   const byRun = x.map((c) => project(fromCorners(CORNERS, [[c[0]!, c[1]!], [c[2]!, c[3]!], [c[4]!, c[5]!], [c[6]!, c[7]!]]), model))
   const matrices = Array.from({ length: count }, (_, k) => [...byRun[run[k]!]!])
-  return { ...mo, matrices, run, measures, todo, guess, x }
+  return { ...mo, matrices, run, measures, todo, guess, x, aligned }
 }
 
 /** tracks._redrawn: the median over sampled moves (in states' order) of the share of the region's textured

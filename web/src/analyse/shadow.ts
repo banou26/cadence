@@ -24,7 +24,7 @@ import type { TrackPair } from '../link/solve.ts'
 
 import { gpuWait } from '../completion.ts'
 import { bind, caught, pipeline, storage, uniform } from '../device.ts'
-import { H, LONGEST as SCOUT_LONGEST, MOST_MOVING, MOST_TRACKS, W } from '../host.ts'
+import { H, IDENTITY, LONGEST as SCOUT_LONGEST, MOST_MOVING, MOST_TRACKS, W } from '../host.ts'
 import { cardOn } from '../link/card.ts'
 import { chains, inverse, INVALID_MATRIX, REF, rigidOf, shareOf } from '../link/chains.ts'
 import { alignmentTimes } from '../link/measure.ts'
@@ -146,6 +146,22 @@ export const linkable = (frames: number, single = false) => frames <= (single ? 
 /** Similar average travel can hide a moving part. Keep both motions if the evidence could distinguish
  * them on at least as many steps as it takes to establish a track. */
 export const mayJoin = (a: Track, b: Track) => apartOf(a, b).apart.length < TRACKS.CHAIN
+
+/** A coarse motion can cross several redraws. Reject it only when no distinguishable step
+ * aligns directly and every sampled step has stronger evidence for the stationary picture. */
+export const stationaryConflict = (
+  tracks: Track[], plan: ReturnType<typeof sharesPlan>, aligned: ReadonlySet<number>,
+  fronts: { track: number, got: { sides: { proven: number, follows: number }[] }[] }[],
+) => {
+  const still = plan.others.find(({ track }) => tracks[track]!.model === 'identity')
+  if (!still || still.picks.length < TRACKS.CHAIN || still.apart.some((n) => aligned.has(n))) return false
+  const sample = fronts.find(({ track }) => track === still.track)
+  return !!sample && sample.got.length === still.picks.length && sample.got.every(({ sides }) => {
+    // apartOf selects the step from n to n + 1. The previous drawing may be a redraw or a rest.
+    const { proven, follows } = sides[1]!
+    return proven >= IDENTITY * W * H && proven > follows
+  })
+}
 
 /** Recheck weak rigid chains only after an ordinary lead qualifies. A chain split by rounding can fall
  * below the support threshold on one card. Such a track can supply evidence against a pan, never the pan. */
@@ -555,6 +571,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
       const chainCard = await cardOn(g, linked, tau, cells.get, undefined, pace, single, cells.room)
       let released = false
       let tracks: Track[]
+      let aligned: ReadonlySet<number> | undefined
       let secondary: Track[] = []
       try {
         const ch = await chains(chainCard, linkPairs, stride === 1 && !s.noise!.stepped, REF.CHAIN, local ? bands.support : 0)
@@ -584,6 +601,8 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
             const est = await estimateOf(tr.ops, trackPairs, merged, rigid, stride, count, undefined, local ? mayJoin : undefined)
             tracks = est.tracks
             if (local) {
+              const lead = leadOf(tracks)
+              if (lead !== undefined) aligned = est.kept.find((k) => k.track === tracks[lead])!.solved.aligned
               const done = est.kept.map((k) => k.matrices)
               secondary = await secondaryOf(tracks, rigid, async (i) => {
                 const r = await keptOf(tr.ops, trackPairs, merged[i]!, stride, count, done, rigid[i]!.support)
@@ -694,7 +713,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
             return bytes.get(q)!
           }
           const pairs = new Set(plan.pairs.flatMap((n) => [n, n + 1]))
-          const { noise, shares } = await sharesOf(checked, plan, o, frame, (picks) => {
+          const { noise, shares, fronts } = await sharesOf(checked, plan, o, frame, (picks) => {
             if (planes) {
               const keep = new Set(picks.flatMap((n) => [n - 1, n, n + 1]))
               // Use spare slots for already expanded pictures needed by the final colour check.
@@ -725,6 +744,9 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
           if (defer && !extraAttempt(v, bands, 1)) {
             // When both checks fail, raising the motion limit cannot recover a weak lead.
             return out('band', done.order[0] === 'moved' ? banded.reason : 'camera motion too slow or weak to verify', details)
+          }
+          if (live && aligned && stationaryConflict(checked, plan, aligned, fronts)) {
+            return out('still', 'stationary detail contradicts the camera motion', details)
           }
           if (local && tracks.length > MOST_MOVING && (tracks.length > MOST_TRACKS || movingOf(tracks).length > MOST_MOVING)) {
             return out('long', 'too many tracks for the frame checks', details)

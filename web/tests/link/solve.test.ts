@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vite-plus/test'
 
 import type { TrackOps, VoteJob } from '../../src/link/solve.ts'
 
-import { agrees, alike, banded, CORNERS, heldPairs, joinAll, judgeOf, leastSquares, median, misses, motionsOf, npMean, ordered, pairwise, pchipAt, project, redrawnOf, TRACKS, zoomedOf } from '../../src/link/solve.ts'
+import { agrees, alike, banded, CORNERS, heldPairs, joinAll, judgeOf, leastSquares, median, misses, motionsOf, npMean, ordered, pairwise, pchipAt, project, redrawnOf, solveOf, TRACKS, zoomedOf } from '../../src/link/solve.ts'
 import * as track from '../../src/record/track.ts'
 import { shift } from '../../src/seeds/host.ts'
 
@@ -107,6 +107,14 @@ describe('votes taken together', () => {
   it('uses no texture votes for an entirely linked track with no pending carries', async () => {
     const { pairs, chain } = extension(16)
     expect((await motionsOf(unused, pairs, chain, 1, 17, [])).states).toEqual(chain.states)
+  })
+  it('counts only agreeing adjacent alignments, excluding guesses and longer baselines', async () => {
+    const { pairs, chain } = extension(16)
+    const solved = await solveOf({
+      ...unused, measure: async (jobs) => jobs.map(({ q, span, init }) => span === 1 && q < 12 ? T(0) : init),
+    }, pairs, chain, 1, 17, [])
+    expect(solved.measures.some(({ n, e }) => n === 0 && e === 4)).toBe(true)
+    expect([...solved.aligned]).toEqual([12, 13, 14, 15])
   })
   it.for([false, true])('measures nearby texture only when the missing share can change the decision (batched %s)', async (batch) => {
     const { pairs, chain } = extension(20)

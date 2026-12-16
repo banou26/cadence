@@ -16,14 +16,16 @@ vi.mock('../../src/link/card.ts', () => ({ cardOn: async () => ({ stats: mock.st
 vi.mock('../../src/link/chains.ts', async (load) => ({
   ...await load<typeof import('../../src/link/chains.ts')>(), chains: async () => ({ merged: [] }), rigidOf: async () => [],
 }))
-vi.mock('../../src/link/solve.ts', () => ({ estimateOf: mock.estimate }))
+vi.mock('../../src/link/solve.ts', async (load) => ({
+  ...await load<typeof import('../../src/link/solve.ts')>(), estimateOf: mock.estimate,
+}))
 vi.mock('../../src/link/tracks.ts', () => ({
   tracksOn: async () => ({ stats: { opsMs: {} }, align: { stats: mock.stats }, destroy() {} }),
 }))
 vi.mock('../../src/source/i420.ts', () => ({ i420On: async () => ({ convert: mock.convert, destroy() {} }) }))
 vi.mock('../../src/gate/evidence.ts', () => ({ orderOn: mock.order, NO_NOISE: mock.noNoise, NO_GRID: mock.noGrid }))
 
-const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 'defer' | 'still' | 'noise' | 'grid' = 'pass', extra = 0, stationary = false) => {
+const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 'defer' | 'still' | 'noise' | 'grid' | 'conflict' | 'force' = 'pass', extra = 0, stationary = false) => {
   const count = 40, base = 101
   const r = recorder()
   Object.assign(r.device, { limits: { maxBufferSize: 1 << 26 } })
@@ -52,7 +54,12 @@ const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 
   }
   const others = Array.from({ length: extra }, (_, n) => pan(-2 - n))
   if (stationary) others.push(pan(0))
-  mock.estimate.mockResolvedValue({ kept: [], tracks: [pan(step), { ...track, model: 'identity' }, pan(step / 2), ...others] })
+  const conflict = end === 'conflict' || end === 'force'
+  const lead = pan(step), second = pan(step / 2)
+  const solved = [second, lead, ...others].map((t) => ({
+    track: t, matrices: t.matrices, solved: { aligned: new Set(t === lead && conflict ? [] : [1, 2, 3]) },
+  }))
+  mock.estimate.mockResolvedValue({ kept: solved, tracks: [lead, { ...track, model: 'identity' }, second, ...others] })
   const uploads = new Map<GPUBuffer, Uint8Array>()
   const active = () => r.made.filter((b) => !b.destroyed && b.bytes === 1920 * 1080 * 8)
   mock.convert.mockImplementation((data: Uint8Array, target: GPUBuffer) => {
@@ -87,7 +94,8 @@ const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 
     fronts: async (frame: (n: number) => GPUBuffer, picks: FrontSample[]) => {
       check(frame, picks.map((p) => p.n), [-1, 0, 1])
       if (end === 'grid') throw mock.noGrid
-      return picks.map(() => ({ count: ['refuse', 'defer', 'still'].includes(end) ? 20000 : 0 }))
+      const count = conflict || ['refuse', 'defer', 'still'].includes(end) ? 20_000 : 0
+      return picks.map(() => ({ count, sides: [{ proven: 0, follows: count }, { proven: count, follows: 0 }] }))
     },
     outside: async (frame: (n: number) => GPUBuffer, pairs: number[]) => {
       check(frame, pairs, [0, 1])
@@ -96,7 +104,7 @@ const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 
     },
   })
   const shadow = await shadowOn(r.g, frames.source(feed, base, base, base + count - 1), () => undefined, {
-    local: true, native: true, ...((end === 'defer' || end === 'still') && { independentLimit: () => undefined }),
+    local: true, native: true, ...((conflict || end === 'defer' || end === 'still') && { independentLimit: () => end === 'force' ? 1 : undefined }),
   })
   const kept = Array<GPUBuffer>(count).fill({} as GPUBuffer)
   const scouted: Scouted = {
@@ -105,7 +113,7 @@ const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 
   }
   try {
     const result = await shadow.judge(base, base + count - 1, -base, scouted, undefined, { f16: kept, f32: kept })
-    if (!['still', 'noise', 'grid'].includes(end) && !extra) expect(result.stage).toBe(['refuse', 'defer'].includes(end) ? 'layers' : 'moved')
+    if (!conflict && !['still', 'noise', 'grid'].includes(end) && !extra) expect(result.stage).toBe(['refuse', 'defer'].includes(end) ? 'layers' : 'moved')
     return { groups, uploads: [...uploads.values()], stored, result }
   } finally {
     expect(active()).toEqual([])
@@ -144,6 +152,14 @@ it('offers only colour-confirmed camera tracks for later checks in the live play
   expect(still.stage).toBe('still')
   expect(still.reason).toContain('too little motion')
   expect((await run(2, 0, 'refuse')).result.deferred).toBeUndefined()
+})
+
+it.for(['conflict', 'force'] as const)('never offers contradicted camera motion for a live or deferred check (%s)', async (end) => {
+  const { result } = await run(18, 0, end)
+  expect(result.stage).toBe('still')
+  expect(result.reason).toBe('stationary detail contradicts the camera motion')
+  expect(result.deferred).toBeUndefined()
+  expect(result.gate).toBeUndefined()
 })
 
 it('can recheck eight moving tracks and the identity after a mode change', async () => {

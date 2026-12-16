@@ -10,7 +10,8 @@ import type { Track } from '../../src/record/track.ts'
 import type { Kind } from '../../src/source/index.ts'
 import type { Scouted } from '../../src/scout/index.ts'
 
-import { ANOTHER_KIND, cellWeights, F32_FRAME, gateShot, linkable, LONGEST, mayJoin, piecesOf, release, scoutCells, secondaryOf, shadowOn, stageOf } from '../../src/analyse/shadow.ts'
+import { ANOTHER_KIND, cellWeights, F32_FRAME, gateShot, linkable, LONGEST, mayJoin, piecesOf, release, scoutCells, secondaryOf, shadowOn, stageOf, stationaryConflict } from '../../src/analyse/shadow.ts'
+import { sharesPlan } from '../../src/gate/order.ts'
 import { storage } from '../../src/device.ts'
 import { attemptBytes, RANGE } from '../../src/gate/attempt.ts'
 import { callsOf } from '../../src/gate/drag.ts'
@@ -26,6 +27,38 @@ import { recorder } from '../render/recorder.ts'
 const pan = (count: number, px = 2): Track => ({
   model: 'translation', support: 0.5, size: [H, W], frames: count,
   matrices: Float64Array.from({ length: 9 * count }, (_, i) => (i % 9 === 2 ? px * Math.floor(i / 9) : [0, 4, 8].includes(i % 9) ? 1 : 0)),
+})
+
+it('rejects a burst over held drawings when only the slow tail has matching adjacent frames', () => {
+  const track = pan(80, 0.25)
+  for (let n = 0; n < track.frames; n++) track.matrices![9 * n + 2] = 0.25 * n + 18 * Math.min(32, n)
+  const still: Track = { model: 'identity', support: 0.1, size: [H, W], frames: 80 }
+  const tracks = [still, track]
+  const plan = sharesPlan(tracks, 80, true)
+  const slow = new Set(Array.from({ length: 47 }, (_, i) => 32 + i))
+  const held = { proven: 600_000, follows: 16_000 }, moved = { proven: 0, follows: 60_000 }
+  const got = plan.others[0]!.picks.map(() => ({ sides: [moved, held] }))
+  const check = () => stationaryConflict(tracks, plan, slow, [{ track: 0, got }])
+  expect(check()).toBe(true)
+  expect(plan.others[0]!.picks).not.toContain(2)
+  slow.add(2)
+  expect(check()).toBe(false)
+  slow.delete(2)
+  expect(stationaryConflict(tracks, plan, slow, [{ track: 1, got }])).toBe(false)
+  got[3]!.sides[1] = moved
+  expect(check()).toBe(false)
+  got[3]!.sides[1] = { proven: 60_000, follows: 60_000 }
+  expect(check()).toBe(false)
+  got[3]!.sides[1] = { proven: 15, follows: 0 }
+  expect(check()).toBe(false)
+})
+
+it('requires stationary evidence on at least three distinct steps', () => {
+  const tracks: Track[] = [pan(4), { model: 'identity', support: 1, size: [H, W], frames: 4 }]
+  const plan = sharesPlan(tracks, 4, true)
+  const got = plan.others[0]!.picks.map(() => ({ sides: Array(2).fill({ proven: 400_000, follows: 0 }) }))
+  expect(got).toHaveLength(2)
+  expect(stationaryConflict(tracks, plan, new Set(), [{ track: 1, got }])).toBe(false)
 })
 
 it('rejects a collapsed motion without losing the next shot or retaining its grids', async () => {

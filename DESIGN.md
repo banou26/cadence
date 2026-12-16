@@ -1547,6 +1547,15 @@ qualify again against the measured share. Live Keep accepts up to 100% independe
 verified source pictures and complete readings without faults. The separate percentage limits
 in Custom still apply when each check is set to keep. No mode enables the layered renderer.
 
+Before accepting or saving a live camera move, compare the solved steps with the direct
+alignments between adjacent source pictures. A guess, a redraw and an alignment over two
+or four steps cannot confirm the intervening motion. Consider the steps a pixel or more
+from the identity at a corner, as in the independent motion check. If none aligns directly
+and at least three such steps were sampled, check the forward neighbour at every sampled
+centre. When each one shows at least 0.5% of the picture decisively stationary and more
+pixels stationary than following the lead, the camera move is unverified. Leave the shot
+original in every mode. A slow stretch elsewhere in the same shot cannot verify the jump.
+
 For a live shot declined only for independent motion, finish the colour test on the
 samples already in hand. If it passes, keep its tracks, lead, noise threshold, source
 format, measured share and output interval in the rolling buffer. Keep no pixels for

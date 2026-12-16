@@ -301,7 +301,7 @@ export const cardOn = async (
     ask: async (q, region, asks) => (await ops.askMany([{ q, region, asks }]))[0]!,
     votesPerSubmit: () => votes.ready() ? Math.max(1, Math.floor(Math.min(SLOTS, MATS - cursor) / 2)) : 1,
     ahead: {
-      // A motion needs at most two matrices with its base, and each of three branches up to two carries.
+      // A motion needs at most two matrices with its base, and each of three predictions up to two carries.
       room: () => votes.ready() ? Math.max(0, Math.min(SLOTS, Math.floor((MATS - cursor - 6) / 2))) : 0,
       ask: async (now, predict) => {
         const mark = next

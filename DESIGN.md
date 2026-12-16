@@ -1048,10 +1048,15 @@ only with the immediately following dispatch. Each matrix has its own slot.
 Use the full calculation per point for any cross term, any last row other than
 `[0, 0, 1]` and matrices beyond the first 32 in that dispatch.
 
-The chain can ask about future pairs before it knows the current vote.
-An invalid fit or carry on a possible continuation invalidates only that
-prediction. If the vote chooses the same path, check it normally before
-using it. Device errors still stop the run.
+When the device can group votes, test the current pair and up to three
+possible continuations in one submission. After two moves with a close
+candidate, follow that path while candidates stay close. After two holds,
+follow holds while no candidate can be picked. Otherwise check the possible
+outcomes of the current step over just the next pair. Never cross the
+ordinary stopping limits. Each prediction can use two region carries.
+Use a result only after every preceding vote chose the predicted state.
+An invalid fit or carry on a possible continuation invalidates only the
+prediction. Check the actual path normally. Device errors still stop the run.
 
 During linking, a zero or non-finite pivot after row selection invalidates
 the motion. Reject a matrix entry that cannot be represented by a finite

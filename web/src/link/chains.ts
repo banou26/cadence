@@ -287,30 +287,57 @@ export const follow = async <R>(ops: Ops<R>, pairs: LinkPair[], p0: number, k0: 
       const alone = async () => ({ plan, answer: await ops.ask(q, region, now.asks) })
       if (!ops.ahead || room < plan.slots + 2) return alone()
 
-      // Only a move can add a pick, and only the nearest candidate can be picked. The next question therefore
-      // has at most three forms. No other seed starts until this follow has settled and marked its picks used.
-      const branches: { state: State, plan: Plan, motion: Matrix, pick?: number }[] = []
+      // Spend the three optional questions on one path after two matching steps.
+      // At a possible change, test the alternatives for just the next pair.
+      const previous = states.get(q - step)
+      const canMove = plan.close || plan.speedsAsk
+      const repeats = previous === states.get(q - 2 * step) &&
+        ((previous === MOVE && plan.close) || (previous === HOLD && !canMove))
+      // Index zero is the current pair. Each prediction gets the same index for
+      // its temporary region and for the answer that can use it.
+      const branches: { parent: number, state: State, plan: Plan, motion: Matrix, pick?: number }[] = []
       let slots = plan.slots
       for (const state of [HOLD, REDRAW, MOVE] as const) {
-        if (state === MOVE && !(plan.close || plan.speedsAsk)) continue
-        if (endOf(q + step, pairs.length, state === REDRAW ? misses + 1 : 0, state === MOVE ? q : last)) continue
-        const motion = state === HOLD ? IDENTITY_MATRIX : state === MOVE ? plan.cs[plan.first]! : plan.expectedMotion
-        const after = state === MOVE ? new Map(moves).set(q, shift(motion)) : moves
-        const next = predicted(() => planOf(pairs, q + step, used, strict, after, new Map(states).set(q, state)))
-        if (!next || next.ms.some((m) => m.some((x) => !Number.isFinite(f32(x))))) continue
-        slots += next.slots
-        if (slots > room) return alone()
-        branches.push({ state, plan: next, motion, pick: state === MOVE ? plan.first : undefined })
+        if (repeats && state !== previous) continue
+        if (state === MOVE && !canMove) continue
+        let here = plan, path = moves, history = states
+        let parent = 0
+        const limit = repeats ? 3 : 1
+        for (let n = 0; n < limit; n++) {
+          const at = here.q
+          if (endOf(at + step, pairs.length, state === REDRAW ? misses + 1 : 0, state === MOVE ? at : last)) break
+          const pick = state === MOVE ? here.first : undefined
+          const motion = state === HOLD ? IDENTITY_MATRIX : state === MOVE ? here.cs[here.first]! : here.expectedMotion
+          if (state === MOVE) path = new Map(path).set(at, shift(motion))
+          history = new Map(history).set(at, state)
+          const next = predicted(() => planOf(pairs, at + step, used, strict, path, history))
+          if (!next || next.ms.some((m) => m.some((x) => !Number.isFinite(f32(x))))) break
+          if (slots + next.slots > room) break
+          slots += next.slots
+          parent = branches.push({ parent, state, plan: next, motion, pick })
+          if (state === MOVE ? !next.close : next.close || next.speedsAsk) break
+          here = next
+        }
       }
       if (!branches.length) return alone()
-      const answers = await ops.ahead.ask(now, () => predicted(() => branches.map((b) => {
-        const r = advance(ops, step, region, q, b.motion, b.pick)
-        return questionOf(ops, step, r.next, b.plan)
-      })) ?? [])
-      if (answers.length === 1) return { plan, answer: answers[0]! }
-      const next = new Map<State, Reading>()
-      branches.forEach((b, i) => next.set(b.state, { plan: b.plan, answer: answers[i + 1]! }))
-      return { plan, answer: answers[0]!, next }
+      const answers = await ops.ahead.ask(now, () => predicted(() => {
+        const inputs = [region]
+        return branches.map((b) => {
+          const r = advance(ops, step, inputs[b.parent]!, b.plan.q - step, b.motion, b.pick)
+          inputs.push(r.next)
+          return questionOf(ops, step, r.next, b.plan)
+        })
+      }) ?? [])
+      const rows: Reading[] = [{ plan, answer: answers[0]! }]
+      for (let i = 1; i < answers.length; i++) {
+        const b = branches[i - 1]!
+        const row = { plan: b.plan, answer: answers[i]! }
+        const parent = rows[b.parent]!
+        parent.next ??= new Map()
+        parent.next.set(b.state, row)
+        rows.push(row)
+      }
+      return rows[0]!
     }
     for (;;) {
       why = endOf(q, pairs.length, misses, last)

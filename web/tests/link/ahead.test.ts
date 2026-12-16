@@ -34,10 +34,10 @@ const recorded = ({ q, asks }: Question<number>, f: GFollow): Answer => {
   return { sum: s.sum, answers }
 }
 
-const play = async (pairs: LinkPair[], strict: boolean, room: number, follows?: GFollow[]) => {
+const play = async (pairs: LinkPair[], strict: boolean, room: number, follows?: GFollow[], respond = scripted) => {
   let current: GFollow | undefined
-  let submits = 0, batches = 0, peak = 0
-  const answer = (query: Question<number>) => current ? recorded(query, current) : scripted(query)
+  let submits = 0, batches = 0, peak = 0, carries = 0
+  const answer = (query: Question<number>) => current ? recorded(query, current) : respond(query)
   const ops: Ops<number> = {
     decisive: (q, k) => hash([q, k]),
     decisiveSum: (q, k) => {
@@ -45,7 +45,7 @@ const play = async (pairs: LinkPair[], strict: boolean, room: number, follows?: 
       if (follows && !current) throw new Error(`unexpected seed ${q} ${k}`)
       return current ? current.least! / REF.SLIVER : 100
     },
-    carry: (r, m) => hash([r, m]),
+    carry: (r, m) => { carries++; return hash([r, m]) },
     keep: (r, q, k) => hash([r, q, k]),
     ask: async (q, region, asks) => { submits++; return answer({ q, region, asks }) },
     owned: async () => [],
@@ -53,7 +53,9 @@ const play = async (pairs: LinkPair[], strict: boolean, room: number, follows?: 
     ahead: room ? {
       room: () => room,
       ask: async (now, predict) => {
+        const start = carries
         const queries = [now, ...predict()]
+        if (carries - start > 6 || queries.length > 4) throw new Error('exceeded the prediction budget')
         const slots = queries.reduce((n, x) => n + 1 + x.asks.reduce((v, a) => v + a.ms.length, 0), 0)
         if (slots > room) throw new Error(`${slots} slots against ${room}`)
         peak = Math.max(peak, queries.length)
@@ -117,7 +119,42 @@ describe('an invalid prediction is not a measurement', () => {
   })
 })
 
-describe('one step ahead inside a follow', () => {
+describe('reading ahead inside a follow', () => {
+  it.for([0, 32])('shares a read across four continuing moves from seed %i and corrects a wrong prediction', async (seed) => {
+    const pairs = Array.from({ length: 33 }, (_, q) => ({
+      matrices: [motion(0), motion(2)], supports: [0, q === seed ? 0.6 : 0.001],
+    }))
+    for (const change of [false, true]) {
+      const answer = ({ q, asks }: Question<number>): Answer => ({
+        sum: 50,
+        answers: asks.map((a) => a.ms.map(() => change && q % 7 === 4 ? [1, 0, 1, 1] : [0, 1, 0, 1])),
+      })
+      const plain = await play(pairs, true, 0, undefined, answer)
+      const packed = await play(pairs, true, 32, undefined, answer)
+      expect(plain.submits).toBe(32)
+      expect(packed.result).toEqual(plain.result)
+      if (!change) expect(packed.submits).toBe(9)
+      for (const room of [3, 4, 7, 8]) {
+        expect((await play(pairs, true, room, undefined, answer)).result).toEqual(plain.result)
+      }
+    }
+  })
+
+  it('limits a run of predicted holds to the same last move as a single read', async () => {
+    const pairs = Array.from({ length: 13 }, (_, q) => q === 0
+      ? { matrices: [motion(0), motion(2)], supports: [0, 0.5] }
+      : { matrices: [motion(0)], supports: [0] })
+    const answer = ({ asks }: Question<number>): Answer => ({
+      sum: 50, answers: asks.map((a) => a.ms.map(() => [1, 0, 1, 1])),
+    })
+    const plain = await play(pairs, false, 0, undefined, answer)
+    const packed = await play(pairs, false, 32, undefined, answer)
+    expect(plain.submits).toBe(REF.STILL)
+    expect(packed.result).toEqual(plain.result)
+    expect(packed.submits).toBe(3)
+    expect(packed.result.follows[0]?.ends.forward).toBe('still')
+  })
+
   it.for([true, false])('keeps every state, motion, region, end, used seed and join (strict %s)', async (strict) => {
     const pairs = Array.from({ length: 39 }, (_, q) => ({
       matrices: [motion(0), motion(2 + q % 3), motion(-4), motion(8)],
@@ -134,7 +171,7 @@ describe('one step ahead inside a follow', () => {
 })
 
 describe.skipIf(!CASES.length).for(CASES)('the recorded votes of %s by seed and pair', (name) => {
-  it('follows the same chain one question at a time and with every possible next step', async () => {
+  it('follows the same chain with individual reads and with predictions', async () => {
     const c = caseOf(name), pairs = pairsOf(c), want = c.follows.filter((f) => f.steps)
     const plain = await play(pairs, c.strict, 0, want)
     const packed = await play(pairs, c.strict, 32, want)

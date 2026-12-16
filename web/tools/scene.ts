@@ -1,0 +1,79 @@
+/// <reference types="node" />
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { linkSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { basename, join, resolve } from 'node:path'
+
+type Packet = { pts_time: string, flags: string, data_hash: string }
+type Probe = { packets: Packet[], format: { duration: string, tags: Record<string, string> } }
+const ms = (packet: Packet) => Math.round(1000 * Number(packet.pts_time))
+const key = (packet: Packet) => packet.flags.includes('K')
+const probe = (path: string, interval: string) => JSON.parse(execFileSync('ffprobe', [
+  '-v', 'error', '-select_streams', 'v:0', '-read_intervals', interval, '-show_packets', '-show_data_hash', 'sha256',
+  '-show_entries', 'packet=pts_time,flags,data_hash:format=duration:format_tags', '-of', 'json', path,
+], { encoding: 'utf8', maxBuffer: 4 << 20, timeout: 30_000 })) as Probe
+
+const limit = 30_000
+
+/** Verify the release name, source interval and compressed pictures without depending on the muxer's random ID. */
+const fingerprint = (title: string, from: number, to: number, packets: Packet[], offset: number) => {
+  const hash = createHash('sha256').update(JSON.stringify([title, from, to]))
+  for (const p of packets) {
+    assert.match(p.data_hash, /^SHA256:[a-f0-9]{64}$/)
+    hash.update(`${ms(p) - offset} ${p.data_hash}\n`)
+  }
+  return hash.digest('hex')
+}
+
+/** Read and validate the source name and time range embedded in a private scene. */
+export const readScene = (path: string) => {
+  const { packets, format } = probe(resolve(path), '%31')
+  const { title, CADENCE_CASE: id, CADENCE_FROM_MS, CADENCE_TO_MS } = format.tags
+  const from = Number(CADENCE_FROM_MS), to = Number(CADENCE_TO_MS)
+  assert(title && title === basename(title) && id && basename(path) === id + '.mkv', 'Missing or mismatched scene name')
+  assert(from >= 0 && to > from && to - from <= limit && Math.abs(Number(format.duration) * 1000 - (to - from)) <= 2,
+    'Invalid scene duration')
+  assert(packets.length && key(packets[0]!) && ms(packets[0]!) === 0, 'Expected a key frame at zero')
+  return { id, title, from, to, frames: packets.length, sha256: fingerprint(title, from, to, packets, 0) }
+}
+
+/** Copy the smallest complete keyframe groups around a shot, preserving the original video packets. */
+export const saveScene = (directory: string, id: string, source: string, start: number, end: number) => {
+  assert.match(id, /^[a-z0-9]+(?:-[a-z0-9]+)*$/)
+  assert(start >= 0 && end > start && end - start < limit, 'Give the shot edges in milliseconds, under 30 seconds apart')
+  const path = resolve(source)
+  const { packets } = probe(path, `${Math.max(0, start - 1000) / 1000}%${(start + limit + 1000) / 1000}`)
+  const first = packets.findLastIndex((p) => key(p) && ms(p) <= Math.max(0, start - 250))
+  const after = packets.findIndex((p) => key(p) && ms(p) >= end + 250)
+  assert(first >= 0 && after > first, 'Need a key frame on each side of the scene')
+  const from = ms(packets[first]!), to = ms(packets[after]!)
+  assert(from >= 0 && to - from <= limit, 'Choose a shorter scene')
+  const expected = packets.slice(first, after)
+  const title = basename(path)
+  mkdirSync(directory, { recursive: true, mode: 0o700 })
+  const temp = mkdtempSync(join(directory, '.capture-'))
+  const file = join(temp, id + '.mkv')
+  try {
+    // Seek inside the group. At its exact start, B-frame preroll can select the preceding key frame.
+    execFileSync('ffmpeg', [
+      '-v', 'error', '-nostdin', '-ss', String((from + 250) / 1000), '-copyts', '-i', path,
+      '-map', '0:v:0', '-c', 'copy', '-frames:v', String(expected.length), '-output_ts_offset', String(-from / 1000),
+      '-avoid_negative_ts', 'disabled', '-map_chapters', '-1', '-map_metadata', '-1', '-map_metadata:s', '-1',
+      '-metadata', 'title=' + title, '-metadata', 'CADENCE_CASE=' + id,
+      '-metadata', 'CADENCE_FROM_MS=' + from, '-metadata', 'CADENCE_TO_MS=' + to, file,
+    ], { timeout: 30_000 })
+    const actual = readScene(file)
+    assert.deepEqual(actual, { id, title, from, to, frames: expected.length, sha256: fingerprint(title, from, to, expected, from) })
+    linkSync(file, join(directory, basename(file)))
+    return actual
+  } finally {
+    rmSync(temp, { recursive: true, force: true })
+  }
+}
+
+if (import.meta.main) {
+  const [directory, id, source, start, end] = process.argv.slice(2)
+  assert(directory && id && source && start && end, 'Usage: node tools/scene.ts DIRECTORY ID SOURCE START_MS END_MS')
+  console.log(saveScene(directory, id, source, Number(start), Number(end)))
+}

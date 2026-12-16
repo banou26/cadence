@@ -116,3 +116,52 @@ It rejects any request for video or analysis data. Only the checker knows when t
 Set `CADENCE_BUFFERED_END=0` only when checking an older host without buffered continuation.
 
 [tools/golden.py](tools/golden.py) and [tools/record.py](tools/record.py) generate the reference data outside git. Use `record --readings` with a default run and its per-shot policy files to make a switchable record. The `case` command takes `--fill own` for the thin edge strips and defaults to `neighbour` for older comparisons. [tools/oracle.ts](tools/oracle.ts) adds the stages each shot reached in that run. [NOTES.md](NOTES.md) records the measurements.
+
+### Replay reported scenes
+
+Keep private clips outside the checkout. The [case list](tests/stream/scenes.ts) records
+the original shot edges in milliseconds, video fingerprints, settings and expected decisions.
+The installed player gets only the short MKV. The test pauses playback for analysis, verifies
+both cuts and the planned output and hold counts, then watches for gaps on the playing surface.
+A missing or changed clip, a missed analysis deadline or a disabled worker fails the check.
+
+When `~/.local/share/cadence/regressions` exists, `test:player` runs these clips automatically
+after the synthetic checks. Export `CADENCE_CLIPS` to use another directory. To run only
+the scenes, build the example with the code under test. From `web/` with the memory cap above, run
+
+```sh
+CADENCE_CLIPS="${CADENCE_CLIPS:-$HOME/.local/share/cadence/regressions}"
+(cd ../examples/media-player && "$cap" -m 12 scenes-install npm run pack:local && "$cap" -m 12 scenes-build npm run build)
+"$cap" -m 12 scenes npm run test:scenes -- ../examples/media-player "$CADENCE_CLIPS" chromium
+```
+
+On Linux put `rig/run.sh` immediately before `npm run test:scenes`. On Mac replace `chromium` with
+`webkit` to check the other decoder. Append case IDs to run a subset.
+
+| Case | Source time | What must hold |
+| --- | --- | --- |
+| `nia-camera` | 1:20 | Local animation leaves the stationary picture alone, including when switching to Keep. |
+| `over-short` | 5:36 | The short pan still passes the motion checks. |
+| `over-buffer` | 9:19 | Keep stays on the canvas with a 500 ms queue. |
+| `over-long` | 16:27 | The long pan reaches its last drawing. |
+| `over-pan` | 16:43 | Auto declines the pan. Keep plays it continuously despite independent motion. |
+| `over-resume` | 18:58 | Auto stays on the canvas through a long shot. |
+| `over-holds` | 20:15 | Auto flags 124 pictures to stay at their source positions within the pan. |
+| `over-late` | 21:24 | The later pan still plays in Keep. |
+
+### Save a new report
+
+Run the capture on the machine with the original release, using its exact filename. Supply
+the complete shot boundaries in milliseconds, with the end exclusive. For example,
+
+```sh
+"$cap" -m 12 save-scene node tools/scene.ts "$CADENCE_CLIPS" some-pan "$source" 78583 88375
+ffprobe -v error -show_entries format_tags -of json "$CADENCE_CLIPS/some-pan.mkv"
+```
+
+The Matroska title is the full original release filename, including the extension. The other
+tags give the case ID and the source interval of the clip, including nearby key frames. The
+tool copies only the video, checks every packet and timestamp against the source, and refuses
+to replace a case, save the entire file or keep over 30 seconds. Add the printed SHA-256 and
+the expected result to the case list. Check the failure on the old build and the fix on the
+new one. Keep a synthetic test alongside the code so ordinary unit tests need no private media.

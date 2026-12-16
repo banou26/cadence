@@ -1,0 +1,45 @@
+/// <reference types="node" />
+import { execFileSync, spawnSync } from 'node:child_process'
+import { linkSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { expect, it } from 'vite-plus/test'
+import { readScene, saveScene } from '../../tools/scene.ts'
+
+const ffmpeg = spawnSync('ffmpeg', ['-hide_banner', '-encoders'], { encoding: 'utf8' })
+it.skipIf(!ffmpeg.stdout?.includes('libx264'))('keeps just the requested groups and release name without the directory or extra tracks', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cadence-test-'))
+  try {
+    const title = '[Group] テスト 01 (1080p) [AB12CD34].mkv'
+    const source = join(dir, title), clips = join(dir, 'clips')
+    execFileSync('ffmpeg', [
+      '-v', 'error', '-nostdin', '-f', 'lavfi', '-i', 'testsrc2=size=128x96:rate=24',
+      '-f', 'lavfi', '-i', 'anullsrc=r=48000', '-t', '10', '-threads', '1', '-c:v', 'libx264', '-bf', '3',
+      '-x264-params', 'scenecut=0:open-gop=0:keyint=48', '-c:a', 'aac', '-metadata', 'title=Short name',
+      '-metadata', 'comment=' + dir, '-metadata:s:v', 'title=' + dir, source,
+    ])
+    const id = 'steady'
+    const capture = () => saveScene(clips, id, source, 2850, 5360)
+    const clip = capture()
+    const file = join(clips, id + '.mkv')
+    expect(clip).toMatchObject({ id, title, frames: 96 })
+    expect(clip.from).toBeCloseTo(2000, -2)
+    expect(clip.to - clip.from).toBe(4000)
+    expect(clip.sha256).toMatch(/^[0-9a-f]{64}$/)
+    const tags = execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'format_tags:stream=codec_type:stream_tags', '-of', 'json', file], { encoding: 'utf8' })
+    expect(tags).not.toContain(dir)
+    expect(JSON.parse(tags).streams).toMatchObject([{ codec_type: 'video' }])
+    expect(capture).toThrow(/EEXIST/)
+    expect(() => saveScene(clips, 'long', source, 0, 30001)).toThrow()
+    expect(() => saveScene(clips, 'whole', source, 0, 10000)).toThrow()
+    expect(() => saveScene(clips, '../escape', source, 2000, 3000)).toThrow()
+    expect(readdirSync(clips)).toEqual(['steady.mkv'])
+    const renamed = join(dir, 'different release.mkv')
+    linkSync(source, renamed)
+    expect(saveScene(clips, 'renamed', renamed, 2850, 5360).sha256).not.toBe(clip.sha256)
+    rmSync(source)
+    expect(readScene(file)).toEqual(clip)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}, 30_000)

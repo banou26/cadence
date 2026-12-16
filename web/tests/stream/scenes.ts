@@ -1,0 +1,154 @@
+/// <reference types="node" />
+import type { BrowserContext, Page } from 'playwright'
+import type { Output } from '../../src/stream/messages.ts'
+
+import assert from 'node:assert/strict'
+import { resolve } from 'node:path'
+import { readScene } from '../../tools/scene.ts'
+
+type Scene = {
+  id: string, sha256: string, start: number, end: number, mode: 'Keep' | 'Auto',
+  outputs: number, held?: number, buffer?: number, afterAuto?: boolean, reason?: string,
+}
+
+// Original timestamps in ms. Only the test knows which shot to look for.
+const cases: Scene[] = [
+  { id: 'nia-camera', start: 78583, end: 88375, mode: 'Keep', outputs: 0, afterAuto: true,
+    reason: 'stationary detail contradicts the camera motion',
+    sha256: 'c989f6496ebec665194943c140d4c9c63496a7c7e0731c0f580f1818375ea17e' },
+  { id: 'over-pan', start: 1003212, end: 1009176, mode: 'Keep', outputs: 357, afterAuto: true,
+    sha256: '99bf2bfc380687947ea518ff0681e13c4bec12eb64ea31eebe79434c3ccf5b6b' },
+  { id: 'over-holds', start: 1215132, end: 1222097, mode: 'Auto', outputs: 418, held: 124,
+    sha256: 'ddacee5663016b057dd3a95bb3f3c23d343d853cdd163e13f0601ac6e25557c4' },
+  { id: 'over-short', start: 336336, end: 338547, mode: 'Keep', outputs: 133,
+    sha256: 'e65c79bdfda8b8f5960652da53b0a29030888abb0b74e2575551fa43582d77ec' },
+  { id: 'over-late', start: 1284034, end: 1289540, mode: 'Keep', outputs: 330,
+    sha256: '7076f07527514741d0f867173c95d754e82ab0c3d978e7ce92582f5009332eca' },
+  { id: 'over-long', start: 986820, end: 999249, mode: 'Keep', outputs: 745,
+    sha256: '2497b256698567181739aa31781e2a28caf3d94d326015532d2219e07f8027b1' },
+  { id: 'over-buffer', start: 558517, end: 563480, mode: 'Keep', outputs: 297, buffer: 500,
+    sha256: '3938e476da604d8d80874d6756a6c0a9fa2986413d3a8585c2c68409ddda16ee' },
+  { id: 'over-resume', start: 1138430, end: 1152903, mode: 'Auto', outputs: 867,
+    sha256: '59352cc652d220cbce7535626b13f968edc0a626ead73438ba1f86fa4e37ab12' },
+]
+
+declare global {
+  interface Window {
+    scenePlans?: Extract<Output, { type: 'plans' }>
+    sceneError?: string
+  }
+}
+
+const replay = async (page: Page, origin: string, file: string, scene: Scene) => {
+  const clip = readScene(file)
+  assert.equal(clip.sha256, scene.sha256, 'Unexpected source name, timestamps or video packets')
+  const start = (scene.start - clip.from) / 1000, end = (scene.end - clip.from) / 1000
+  const errors: string[] = []
+  page.on('pageerror', (e) => errors.push(e.message))
+  await page.route('**/*', (route) => {
+    const url = new URL(route.request().url())
+    if (url.origin === origin && route.request().method() === 'GET') return route.continue()
+    errors.push('Unexpected request to ' + url.pathname)
+    return route.abort()
+  })
+  await page.addInitScript(() => {
+    window.Worker = new Proxy(Worker, {
+      construct(target, args: ConstructorParameters<typeof Worker>) {
+        const worker = new target(...args)
+        if (args[1]?.name === 'Cadence') {
+          worker.addEventListener('message', ({ data }: MessageEvent<Output>) => {
+            if (data.type === 'original') window.sceneError = data.reason
+            if (data.type === 'plans') window.scenePlans = data
+          })
+        }
+        return worker
+      },
+    })
+  })
+  await page.goto(origin)
+  await page.locator('input[type=file]').first().setInputFiles(file)
+  await page.waitForFunction(() => (document.querySelector('video')?.readyState ?? 0) >= 2)
+  const video = page.locator('video').first()
+  await video.evaluate((v: HTMLVideoElement) => { v.muted = true; v.pause() })
+  if (scene.buffer) {
+    const advanced = page.locator('details.advanced')
+    await advanced.locator('summary').click()
+    await advanced.getByRole('slider', { name: 'Playback buffer' }).fill(String(scene.buffer))
+  }
+  const decision = async (revision: number) => {
+    await page.waitForFunction(({ at, revision }) => {
+      const p = window.scenePlans
+      return window.sceneError || (p?.revision === revision && p.decisions.some((d) =>
+        d.start <= at && at < d.end && d.reason !== 'checking buffered pictures'))
+    }, { at: (start + end) / 2, revision }, { timeout: 90_000 })
+    const { plans, error } = await page.evaluate(() => ({ plans: window.scenePlans, error: window.sceneError }))
+    assert(!error && plans, error ?? 'No worker decisions')
+    const shot = plans.decisions.find((d) => Math.abs(d.start - start) < 0.002 && Math.abs(d.end - end) < 0.002)
+    assert(shot, 'Missing complete shot ' + JSON.stringify(plans.decisions))
+    return { shot, plan: plans.plans.find((p) => p.start === shot.start) }
+  }
+  // Include switching on an already checked shot, where a deferred motion can otherwise return.
+  if (scene.afterAuto) {
+    const auto = await decision(0)
+    assert(!auto.shot.converted && !auto.plan, 'Auto should keep the original')
+  }
+  if (scene.mode === 'Keep') await page.getByRole('button', { name: 'Keep', exact: true }).click()
+  const { shot, plan } = await decision(scene.mode === 'Keep' ? 1 : 0)
+  assert.equal(shot.converted, scene.outputs > 0, JSON.stringify(shot))
+  assert.equal(plan?.outputs ?? 0, scene.outputs)
+  assert.equal(plan?.heldOutputs.length ?? 0, scene.held ?? 0)
+  if (scene.reason) assert.equal(shot.reason, scene.reason)
+
+  const visible = await video.evaluate(async (v: HTMLVideoElement, { start, end }) => {
+    const layer = document.querySelector<HTMLCanvasElement>('canvas[data-video-layer]')!
+    const spans: number[][] = []
+    const observe = () => {
+      const t = v.currentTime
+      if (layer.hidden) {
+        if (spans.at(-1)?.length === 1) spans.at(-1)!.push(t)
+      } else if (spans.at(-1)?.length !== 1) spans.push([t])
+    }
+    const watch = new MutationObserver(observe)
+    watch.observe(layer, { attributes: true, attributeFilter: ['hidden'] })
+    try {
+      await v.play()
+      observe()
+      await new Promise<void>((done, fail) => {
+        const timer = setTimeout(() => fail(new Error('Playback stalled')), 45_000)
+        const check = () => {
+          if (v.error) fail(new Error(v.error.message))
+          else if (v.currentTime >= end) done()
+          else if (v.ended) fail(new Error('Clip ended early'))
+          else return requestAnimationFrame(check)
+          clearTimeout(timer)
+        }
+        check()
+      })
+    } finally { watch.disconnect() }
+    return spans.filter(([a, b = end]) => a! < end - 0.05 && b > start + 0.05)
+  }, { start, end })
+  assert.equal(visible.length, scene.outputs ? 1 : 0, 'Unexpected overlay intervals ' + JSON.stringify(visible))
+  if (scene.outputs) {
+    const [first, last = end] = visible[0]!
+    assert(first! <= start + 0.5 && last >= end - 0.15, 'Incomplete pan ' + JSON.stringify(visible))
+  }
+  assert.equal(await page.evaluate(() => window.sceneError), undefined)
+  assert.deepEqual(errors, [])
+  console.log(scene.id, scene.afterAuto ? 'Auto to Keep' : scene.mode, shot.reason, scene.outputs, 'outputs, overlay intervals', visible)
+}
+
+/** Replay real reports serially in the installed example. A requested case can never silently skip. */
+export const checkScenes = async (context: BrowserContext, origin: string, directory: string, ids: string[]) => {
+  for (const id of ids) assert(cases.some((s) => s.id === id), 'Unknown scene ' + id)
+  for (const scene of cases) {
+    if (ids.length && !ids.includes(scene.id)) continue
+    for (const afterAuto of scene.afterAuto ? [false, true] : [false]) {
+      const page = await context.newPage()
+      try {
+        await replay(page, origin, resolve(directory, scene.id + '.mkv'), { ...scene, afterAuto })
+      } catch (error) {
+        throw new Error(scene.id + ' failed', { cause: error })
+      } finally { await page.close() }
+    }
+  }
+}

@@ -219,12 +219,10 @@ fn readingAt(p: Place, x: u32, y: u32) -> Reading {
   return Reading(max(lo - a, 0.0) + max(a - hi, 0.0), value, mean, hi - lo, p.inside);
 }
 
-// For the identity the normalized coordinate has an exact integer numerator.
-// Keep grid_sample's rounding back to image coordinates even at a whole pixel.
+// Even with no displacement the round trip through normalized coordinates
+// can move the sample. Use the same corrected projection as the other grids.
 fn identityAt(p: u32, last: u32) -> f32 {
-  let scale = f32(last);
-  let g = div(f32(2u * p) - scale, scale);
-  return clamp(prod((g + 1.0) * 0.5, scale, pr.zero), 0.0, scale);
+  return samplePosition(i32(p), vec2f(0.0), f32(last), pr.zero);
 }
 
 fn baseReading(i: u32, j: u32) -> Reading {

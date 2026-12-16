@@ -1033,9 +1033,10 @@ buffers after submitting the batch. Each pair still has its own writable jobs.
 
 The motion votes upload the used prefix of their matrix table once before each submission,
 including work handed to alignment. Keep the high and low parts in their original order.
-For a vote against the identity, normalize each coordinate using the integer
-numerator twice its index less the last index. Keep the rounding on the return
-to pixel coordinates. An explicit base still uses the full projection.
+For a vote against the identity, use the shared sampling projection at
+zero displacement. Keep its correction to the normalized coordinate and
+its separate rounding on the return to pixel coordinates. The result
+must agree with the full projection of an explicit identity matrix.
 
 The four 3 by 3 neighbourhoods of a bilinear luma read share a 4 by 4
 patch in the interior. Add each neighbourhood in raster order, rounding

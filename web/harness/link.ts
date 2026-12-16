@@ -3,13 +3,14 @@ import type { Chain, LinkPair, Ops } from '../src/link/chains.ts'
 import type { Card } from '../src/link/card.ts'
 
 import { bind, dispatch, open, pipeline, read, storage, uniform } from '../src/device.ts'
-import { f16bits } from '../src/host.ts'
+import { f16bits, H, positions, W } from '../src/host.ts'
 import { cardOn, matrixWords } from '../src/link/card.ts'
 import { chains, finer, inverse, rigidOf, shareOf } from '../src/link/chains.ts'
 import { exactOf } from '../src/link/exact.ts'
 import { feedOfMkv, urlBytes } from '../src/play/mkv.ts'
 import { frameSource } from '../src/source/index.ts'
 import { scout } from '../src/scout/index.ts'
+import { IDENTITY_MATRIX } from '../src/seeds/host.ts'
 import arithmetic from '../src/wgsl/arithmetic.wgsl?raw'
 import voteShader from '../src/wgsl/vote.wgsl?raw'
 
@@ -616,6 +617,42 @@ const linkSamples = async (power: Power, full: boolean) => {
   }
 }
 
+/** Count the stationary votes beside a one-pixel stripe, where a small change
+ * in the sampling position can put the residual just beyond the threshold. */
+const linkStripe = async (power: Power, full: boolean) => {
+  const g = await gpu(power)
+  const blank = () => full ? new Float32Array(W * H) : new Uint16Array(W * H)
+  const code = (v: number) => full ? v : f16bits(v)
+  const allowance = 2 ** -20
+  const counts = []
+  for (const vertical of [false, true]) {
+    const a = blank().fill(code(0.5 + 1 / 64)), b = blank().fill(code(0.125))
+    const width = vertical ? H : W, length = vertical ? W : H
+    const xy = positions(width)
+    let included = 0
+    for (let k = 0; k < width; k += 8) {
+      for (let i = 0; i < length; i++) b[vertical ? (k + 1) * W + i : i * W + k + 1] = code(0.5)
+      // Of the even positions, only k and k+2 see this stripe in their
+      // 3 by 3 window. Moving away loses 0.375 times the distance in luma.
+      if ((k - xy[k]!) * 0.375 <= allowance) included++
+      if ((xy[k + 2]! - (k + 2)) * 0.375 <= allowance) included++
+    }
+    const lum = [storage(g.device, a), storage(g.device, b)]
+    const card = await cardOn(g, lum, 1 / 64 + allowance, () => new Float32Array(CELLS), undefined, undefined, full)
+    try {
+      const seen = card.put(new Float32Array(CELLS).fill(1))
+      const m = [1, 0, vertical ? 0 : 4, 0, 1, vertical ? 4 : 0, 0, 0, 1]
+      await card.ask(0, seen, [null, IDENTITY_MATRIX].map((base) => ({ seen, base, ms: [m] })))
+      const [implicit, explicit] = card.last.parts.map((p) => p[0]!.counts[1])
+      counts.push({ expected: included * length / 2, implicit, explicit })
+    } finally {
+      card.destroy()
+      for (const b of lum) b.destroy()
+    }
+  }
+  return { counts, uncaptured: [...g.uncaptured] }
+}
+
 /** Reuse the same two vote slots for dense, sparse and empty regions. Each
  * active cell covers 16 points inside one dark or bright 128 px stripe. */
 const linkSparse = async (power: Power, full: boolean) => {
@@ -733,7 +770,7 @@ const linkResident = async (power: Power) => {
   }
 }
 
-const entries = { linkTie, linkSamples, linkSparse, linkBatch, linkResident, linkArith, linkParts, linkChains, linkOwn, linkTab, linkCost, linkPlaces, linkExact, linkFlush, linkOwnedBatch }
+const entries = { linkTie, linkSamples, linkStripe, linkSparse, linkBatch, linkResident, linkArith, linkParts, linkChains, linkOwn, linkTab, linkCost, linkPlaces, linkExact, linkFlush, linkOwnedBatch }
 
 declare global {
   interface Window {

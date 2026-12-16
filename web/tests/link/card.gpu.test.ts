@@ -21,7 +21,7 @@ beforeAll(async () => {
 })
 afterAll(async () => { await page?.close(); await browser?.close() })
 
-type Entries = Record<'linkExact' | 'linkTie' | 'linkSamples' | 'linkSparse' | 'linkBatch' | 'linkResident' | 'linkOwnedBatch', (...a: unknown[]) => unknown>
+type Entries = Record<'linkExact' | 'linkTie' | 'linkSamples' | 'linkStripe' | 'linkSparse' | 'linkBatch' | 'linkResident' | 'linkOwnedBatch', (...a: unknown[]) => unknown>
 const call = async <T>(name: keyof Entries, ...args: unknown[]) =>
   (await page.evaluate(([n, a]) => ((window as unknown as { link: Entries }).link[n as keyof Entries])(...(a as unknown[])), [name, args] as const)) as T
 
@@ -57,6 +57,18 @@ describe.for(['default', 'low-power'] as const)('_vote on %s', (power) => {
   it.for([false, true])('preserves every range, mean and identity position, full luma %s', async (full) => {
     const r = await call('linkSamples', power, full)
     expect(r).toEqual({ counts: [960 * 32, 0, 0, 0], uncaptured: [] })
+  })
+
+  it.for([false, true])('keeps both stationary votes at the stripe boundary, full luma %s', async (full) => {
+    type Result = { counts: { expected: number, implicit: number, explicit: number }[], uncaptured: string[] }
+    const r = await call<Result>('linkStripe', power, full)
+    expect(r.uncaptured).toEqual([])
+    expect(r.counts).toHaveLength(2)
+    for (const { expected, implicit, explicit } of r.counts) {
+      expect(expected).toBeGreaterThan(0)
+      expect(explicit).toBe(expected)
+      expect(implicit).toBe(expected)
+    }
   })
 
   it.for([false, true])('clears every partial when a sparse vote reuses dense slots, full luma %s', { timeout: 60_000 }, async (full) => {

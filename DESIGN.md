@@ -1365,6 +1365,13 @@ If the previous whole picture expired while the worker was drawing it, allow at 
 observed playback time of that draw for the retry, capped at the display queue's horizon.
 Leave an outstanding picture its full interval. Once joined, keep the normal output schedule.
 
+If the worker first approves a pan during its playback and preparing the display
+takes longer than the usual 80 ms lead, it can aim one cycle later. The selected
+buffer must exceed the unconfirmed entry window by at least that cycle. The next
+whole drawing must be within the window and start a cycle of five unheld outputs.
+The video keeps playing until the page confirms the drawing. A seek or mode
+change cancels this allowance.
+
 A late first match can expose a brief flash if only one or two pictures are ready.
 When the queue for a known shot has already missed the start of its run, require
 continuous coverage for the same cycle as on recovery, clipped at the shot end.

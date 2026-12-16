@@ -25,7 +25,7 @@ type Plan = {
   first: number, start: number, end: number, standard?: Shot, checked?: Checked,
   autoReason: string, reason: string, independentShare?: number,
   selected?: PlaybackShot, revision?: number, pixels?: Retained, claim?: Claim, sent?: number,
-  deferred?: Deferred, selectedEpoch?: number, tried?: number,
+  deferred?: Deferred, selectedEpoch?: number, tried?: number, lateEpoch?: number,
   partial?: Pick<Current, 'epoch' | 'k' | 'colour' | 'offeredUntil'>,
 }
 type Current = {
@@ -74,6 +74,21 @@ const queueTime = ({ rate, bufferMs = 300, time, joined, recovering }: Clock, pl
   }
   return ms / 1000 * Math.min(1, rate)
 }
+
+// When approval and preparation both ran late, the page can enter with barely a
+// cycle in hand. Use one extra cycle of the selected reserve to start further ahead.
+const preparedWhole = (s: Window, plan: Plan, shot: Shot, clock: Clock, began: number) => {
+  const lead = 0.08 * clock.rate
+  const first = firstWhole(s, shot, clock.time + lead)
+  if (plan.lateEpoch !== clock.epoch || clock.time - began <= lead) return first
+  const next = first + 5, local = next - shot.first
+  if (local + 5 > shot.outputs || shot.moved?.held?.some((h) => h.k >= local && h.k < local + 5)) return first
+  const a = intervalOf(s, first), b = intervalOf(s, next)
+  const joining = queueTime(clock, plan)
+  if (!a || !b || b.from > clock.time + joining || b.from - a.from > queueTime(clock) - joining) return first
+  return next
+}
+
 const CHECKING = 'checking buffered pictures'
 
 // The cumulative positions 0, 2, 5, 6, 9, 11, 12, 15 hit every residue
@@ -264,7 +279,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
           k: Math.max(firstDue(s, shot, time), partial?.k ?? 0) }
         if (clock.epoch === epoch && (plan.start > clock.time || current.join)) await source.prime(current.k)
         if (clock.epoch === epoch && current.join && !partial) {
-          current.k = firstWhole(s, shot, clock.time + 0.08 * clock.rate)
+          current.k = preparedWhole(s, plan, shot, clock, time)
         }
       }
       // A short clip can start inside a checked pan. Give two samples a chance to agree
@@ -425,6 +440,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
           }
           select(plan, s)
           if (plan.selected && end > clock.time && !clock.background && !clock.ended) {
+            if (clock.playing && clock.time > start) plan.lateEpoch = clock.epoch
             plan.pixels = d.take?.()
             plan.claim = d.offer?.()
           }

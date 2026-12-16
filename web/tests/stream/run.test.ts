@@ -166,6 +166,34 @@ it.for([
   client.destroy()
 })
 
+it('keeps a late pan on screen through a stall while filling the longer buffer', async () => {
+  const primed = Promise.withResolvers<void>()
+  const pictures = Array.from({ length: 25 }, () => Promise.withResolvers<void>())
+  let count = 0
+  mock.prime.mockReturnValueOnce(primed.promise)
+  eightSecondPan(() => pictures[count++]?.promise)
+  const { client, canvas, tick } = await playback(2.68, 1, 500)
+  const changes: number[] = []
+  let visible = false
+  for (let frame = 0; frame <= 120; frame++) {
+    // A slow start, then 24 pictures in 240 ms and a 270 ms interruption.
+    if (frame === 16) primed.resolve()
+    if (frame >= 17 && frame <= 40) pictures[frame - 17]!.resolve()
+    if (frame === 67) {
+      expect(count).toBe(25)
+      expect(client.stats().received).toBe(24)
+      pictures[24]!.resolve()
+    }
+    await tick(frame, 100)
+    if (visible === canvas.hidden) changes.push(frame)
+    visible = !canvas.hidden
+  }
+  expect(changes[0]).toBeLessThan(40)
+  expect(changes).toHaveLength(1)
+  expect(client.stats().visible).toBe(true)
+  client.destroy()
+})
+
 it.for([300, 500])('plays queued pictures during a 400 ms draw stall after resizing to %i ms', async (ms) => {
   const blocked = Promise.withResolvers<void>()
   const hz = 120
@@ -732,6 +760,35 @@ it('waits for a whole source picture again when restarting inside a checked pan'
   expect(mock.scan).toHaveBeenCalledOnce()
 })
 
+it.for([
+  { why: 'extra reserve', from: 0.41, at: 0.56, ms: 500, want: 45 },
+  { why: 'default buffer', from: 0.41, at: 0.56, ms: 300, want: 40 },
+  { why: 'less than a cycle extra', from: 0.41, at: 0.56, ms: 350, want: 40 },
+  { why: 'fast preparation', from: 0.52, at: 0.56, ms: 500, want: 40 },
+  { why: 'held next drawing', from: 0.01, at: 0.16, ms: 500, want: 15 },
+  { why: 'short tail', from: 0.57, at: 0.72, ms: 500, want: 50 },
+  { why: 'outside the entry window', from: 0.41, at: 0.56, ms: 1000, want: 40, rate: 0.5 },
+  { why: 'later seek', from: 0.41, at: 0.56, ms: 500, want: 40, seek: true },
+])('chooses a reachable whole drawing after late approval ($why)', async ({ from, at, ms, want, rate = 1, seek }) => {
+  const { handle, frames } = setup()
+  const ready = Promise.withResolvers<void>()
+  mock.prime.mockReturnValueOnce(ready.promise)
+  const tick = (time: number) => handle({ ...clock(2, time), bufferMs: ms, rate })
+  if (seek) handle(clock(1, from, false))
+  else tick(from)
+  handle(fragment(0, 73))
+  if (seek) {
+    await vi.waitFor(() => expect(mock.scan).toHaveBeenCalled())
+    tick(from)
+  }
+  await vi.waitFor(() => expect(mock.prime).toHaveBeenCalledOnce())
+  tick(at)
+  ready.resolve()
+  await vi.waitFor(() => expect(frames().length).toBeGreaterThan(0))
+  expect(mock.draw.mock.calls[0]![0]).toBe(want)
+  expect(frames()[0]!.join.pts).toBeCloseTo(want / 60)
+})
+
 it('joins a playing final pan on an unheld whole source instant after preparing its textures', async () => {
   const { handle, frames } = setup()
   const ready = Promise.withResolvers<void>()
@@ -757,6 +814,28 @@ it('joins a playing final pan on an unheld whole source instant after preparing 
   expect(frames()[0]!.join?.pts).toBeCloseTo(16 / 24, 9)
   expect(frames()[1]!.join).toEqual({ shot: 0, pts: null })
   expect(frames()[0]!.epoch).toBe(1)
+})
+
+it('keeps the earlier handoff when the next cycle would run into trailing holds', async () => {
+  const { handle, frames } = setup()
+  const ready = Promise.withResolvers<void>()
+  mock.prime.mockReturnValueOnce(ready.promise)
+  const held = Array.from({ length: 13 }, (_, i) => ({ k: 46 + i, t: (46 + i) * 0.4, why: 'edge' }))
+  mock.open.mockImplementationOnce(async (_g: unknown, _s: Window, hooks: { decision: (d: Decision) => void }) => ({
+    destroy: mock.release, pause: mock.pause,
+    scan: async () => hooks.decision({
+      first: 0, last: 23, reason: 'moved',
+      shot: { frames: [0, 23], verdict: 'moved', first: 0, outputs: 59, moved: { tracks: [], lead: 0, tau: 0.02, held } },
+    }),
+  }))
+  const tick = (t: number) => handle({ ...clock(1, t), bufferMs: 500 })
+  tick(0.41)
+  handle(fragment(0, 73))
+  await vi.waitFor(() => expect(mock.prime).toHaveBeenCalledOnce())
+  tick(0.56)
+  ready.resolve()
+  await vi.waitFor(() => expect(frames().length).toBeGreaterThan(0))
+  expect(mock.draw.mock.calls[0]![0]).toBe(40)
 })
 
 it.for([1 / 24, 1001 / 24000, 1 / 23.976])('matches sparse reports across the full paused colour window at %s s per frame', async (period) => {

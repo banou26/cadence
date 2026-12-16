@@ -7597,3 +7597,242 @@ of submissions for those steps fell from 1,040 to 104 in Chromium and
 195 in WebKit. Over four warm calls per version, median search time
 fell from 1,171 to 862 ms and 1,276 to 1,087 ms respectively. These
 timings measure recovery from an injected cost.
+
+## Motion search and colour checks, 16 December 2026
+
+In Overgeared episode 12, take 39 frames starting 11 frames into the pan at
+1003.212 s and 36 starting 38 frames into the one at 1215.132 s. Alternate
+builds, reversing their order on the next visit. Run three searches per
+visit and omit the first timing from the medians. Compare all candidates
+and all 38 and 35 retained grids on every run. They matched on each adapter.
+
+| Chrome 158 | Frames | Timed searches per build | Grouping, `a8bec1d` to `baff8a8` | Weight reuse, `c4d49ce` to `76d4451` |
+| --- | ---: | ---: | ---: | ---: |
+| NVIDIA | 39 | 8 | 539 to 407 ms | 405 to 401 ms |
+| NVIDIA | 36 | 8 | 611 to 479 ms | 483 to 476 ms |
+| AMD | 39 | 4 | 8,271 to 8,265 ms | 8,408 to 7,426 ms |
+| AMD | 36 | 4 | 9,491 to 9,628 ms | 9,708 to 8,940 ms |
+
+Grouping short transforms after measuring them separately cut the median
+number of submissions on NVIDIA from 1,018 to 607 and from 1,076 to 692.
+The integrated AMD device rarely qualified for grouping.
+
+At `e567c89` the shader collects the weights for each point when it loads
+the pair. The point's neighbourhood in the first picture stays fixed
+through all ten steps. Only the sampling position in the second picture
+moves. On AMD the refinement itself took 1,118 and 1,546 ms of GPU time,
+down from 2,071 and 2,648 ms. The full search still took longer than the
+video. In synthetic tests of both motion models, all 265,080 result words
+on NVIDIA and 24,040 on AMD agreed with the previous shader. Two variants
+that also shared bicubic samples changed some sums on the Mac and were
+discarded.
+
+For colour checks, take the same 53 decoded I420 pictures at 336.336 s.
+Chrome and Chromium used the Chromium tracks. WebKit used its own.
+The 17 groups needed 105 distinct centres out of 126 requests. Sharing
+expanded pictures and the lead warp across tracks cut expansions from
+169 to 50, keeping at most 24 pictures. The noise readings, counts,
+shares and lighting grids matched. Median times include the final
+colour pairs.
+
+| Browser and adapter | Warm calls per build | `baff8a8` | `5dd6bf5` |
+| --- | ---: | ---: | ---: |
+| Chrome 158, NVIDIA | 12 | 302 ms | 226 ms |
+| Chrome 158, AMD | 4 | 8,231 ms | 6,273 ms |
+| Chromium 151, Apple | 8 | 1,991 ms | 1,720 ms |
+| WebKit 26.5, Apple | 8 | 2,850 ms | 2,096 ms |
+
+A separate vote check caught a numerical error in `5dd6bf5`. On AMD,
+4,823 of 30,720 stationary positions differed from projection through
+an explicit identity matrix. On the zoom at 1877-27404 two of 84 votes
+differed from the reference by 0.000401, above the 0.0001 limit. With
+the shared projection at `c4d49ce`, all positions agreed. All 7,505
+votes in the 26 chain reports matched the published version.
+
+## Starting a pan late, 16 December 2026
+
+In WebKit 26.5 with Keep and 500 ms at `c4d49ce`, the pan at 597.055 s
+qualified at 598.700 s. Preparing the first picture took 171 ms.
+After 24 pictures the queue had only 239 ms of reserve. The next one
+took 273 ms. The overlay disappeared from 599.354 to 599.445 s despite
+zero source drops in the episode.
+
+At `8b1db0b`, if a check finishes late and display setup takes over
+80 ms, a larger buffer can allow a start five pictures later. The
+original stays visible about 83 ms longer at normal speed. The next
+cycle must fit without a hold. Replaying the same packet times on a
+simulated surface at 60, 120 and 144 Hz, the interruption occurred in
+26 of 36 trials before the change and none afterwards. Over a wider
+range of setup times and pause positions, interruptions fell from 318
+to 230 of 504 trials. A delay before the queue fills can still exhaust it.
+
+To check on a video surface, seek to 14 s in the installed test player,
+delay approval until 17.23 s and replay the delivery schedule for the
+first 24 pictures. Delay the next draw at least 273 ms. Run both orders
+in Mac Chromium and WebKit. With `c4d49ce` all four plays switched back
+to video for 56 to 167 ms. With `76d4451` all stayed on the canvas.
+
+A late check can also leave an estimate that suppresses the next pan.
+In WebKit, inject an earlier cost of 12 s for 208 frames and start at
+1273.7 s. The intervening 51 frames took 1.40 to 1.47 s to rule out.
+The 132-frame pan at 1284.034 s had 6.6 s of lead against a prediction
+of 7.62 s. Both controls missed it. At `76d4451` the completed motion
+check retired the estimate. Both trials caught this pan and the one at
+1291.124 s. A failed read, a clock that did not advance or an interrupted
+search cannot retire the estimate.
+
+## Uneven alignment costs, 16 December 2026
+
+In the full hardware run at `76d4451` the integrated AMD device spent
+188.809 ms in one submission on shot 204 (frames 20782 through 20795).
+The bound is 100 ms. The isolated rerun peaked at 36.372 ms. Record
+the first and last units, point count, prediction and GPU time of each
+submission. One of six repeats reached 189.596 ms.
+
+The first of four jobs had 66,304 points. Its first two quarters of
+32,768 points took 3.801 and 3.932 ms. The remaining 768 points and
+the empty final quarter each took 0.065536 ms. Using that last time
+for every quarter of the next job, the scheduler grouped 97 units
+at an estimated 10.889 ms. They took almost 18 times that long.
+
+At `cac514e` keep the slowest quarter in each chunk. Finish a split
+first job before extrapolating to later jobs. The last occupied quarter
+can write the trailing zeros in the same dispatch. Across six AMD
+repeats the longest alignment submission took 4.653 ms. The median
+elapsed time from linking through the order decision fell from 6,631
+to 5,884 ms. On the final `4d948c2` suite the longest submission in
+any measured stage on this shot took 36.372 ms. The same 0.306%
+stationary share kept the shot original.
+
+The first repair also exposed a problem with fast devices. On WebKit,
+a quarter took 0.291 ms with a median of 0.154 ms. Twice the median
+could never fit two at the higher cost. A test of 23 frame pairs took
+463 submissions instead of seven. Allow a first pair at the measured
+cost once both qualify. Both Mac browsers again used seven submissions
+for seven chunks and 23 for individual jobs. All translation and
+similarity matrices matched on sparse and dense inputs.
+
+For each hardware run below, compare the complete track reports after
+removing just the cost block. All paths, solutions and comparisons
+with the reference agreed. NVIDIA ran 26 cases covering 2,366 source
+frames. AMD ran three covering 602. Each row sums the elapsed times
+of one run on its own set of fixtures.
+
+| Device | Build | Alignment steps | Alignment submissions | Peak GPU time in alignment | Track estimation |
+| --- | --- | ---: | ---: | ---: | ---: |
+| NVIDIA | `8936315` | 20,240 | 3,337 | 1.442 ms | 11.56 s |
+| NVIDIA | `76d4451` | 20,240 | 3,342 | 1.245 ms | 10.94 s |
+| NVIDIA | `cac514e` | 20,240 | 3,337 | 0.852 ms | 10.55 s |
+| NVIDIA | `4d948c2` | 20,240 | 3,337 | 0.918 ms | 10.51 s |
+| AMD | `8936315` | 8,760 | 110,747 | 44.237 ms | 373.05 s |
+| AMD | `76d4451` | 8,760 | 110,037 | 26.018 ms | 380.25 s |
+| AMD | `cac514e` | 8,760 | 85,079 | 6.816 ms | 303.41 s |
+| AMD | `4d948c2` | 8,760 | 85,079 | 6.423 ms | 301.59 s |
+
+At `4d948c2`, 18 of the 24 NVIDIA cases that used alignment spent
+less time in that stage than at `8936315`. All three AMD cases spent
+less time there. These totals measure track estimation on fixed inputs.
+The earlier motion search, frame checks and display are separate.
+
+## Recovering after an invalid transform, 16 December 2026
+
+At `cac514e` in WebKit Auto, the worker reported an invalid matrix at
+1079.686 s and stopped interpolation after 803 decisions. Neither a
+replay from 1088 s nor an instrumented full replay reproduced the bad
+value. In the latter all 191 pairs of the next shot had finite
+candidates. The cause of the original invalid entry remains unknown.
+
+A collapsed similarity on four synthetic frames reproduced the same
+exception during linking. Inverting the transform divided by zero and
+the upload rejected the result. At `4d948c2`, the solver and inverse
+check each pivot after choosing the row. The upload checks the rounded
+float32 value too. These numerical failures leave the shot original.
+A simultaneous device error still ends the run.
+
+In WebKit, inject one NaN into the first matrix upload at 1090.632 s.
+The earlier worker stopped. With the repair, the later pan at 1138.430 s
+delivered all 867 positions, 811 shown. With Keep and 500 ms, inject
+the fault at 986.820 s instead. Only the affected pan lost its motion.
+The pan at 1003.212 s delivered all 357 positions, 348 shown without
+an interruption. Neither repaired trial dropped a source frame.
+
+## Full episode playback, 16 December 2026
+
+Play all 34,046 source frames and 938 shots of Overgeared episode 12
+at normal speed. Compare `8936315` with `4d948c2`. Keep the other
+assets fixed within each Mac comparison. Use 300 ms for Auto and
+500 ms for Keep. Count time on the canvas between visibility changes
+on the video clock. One interval can span several shots. Count a
+return to video within a shot only between its first and last transfers.
+
+| Browser | Mode | Worker | Shots shown | Seconds on canvas | Returns within a shot | Source drops |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| Mac Chromium 151 | Auto | Published | 23 | 99.54 | 0 | 1 |
+| Mac Chromium 151 | Auto | Revised | 25 | 102.79 | 0 | 16 |
+| Mac WebKit 26.5 | Auto | Published | 24 | 100.09 | 1 | 0 |
+| Mac WebKit 26.5 | Auto | Revised | 23 | 96.45 | 0 | 0 |
+| Mac Chromium 151 | Keep | Published | 109 | 353.10 | 1 | 19 |
+| Mac Chromium 151 | Keep | Revised | 109 | 347.91 | 0 | 30 |
+| Mac WebKit 26.5 | Keep | Published | 94 | 285.57 | 0 | 0 |
+| Mac WebKit 26.5 | Keep | Revised | 99 | 286.42 | 1 | 0 |
+| Chrome 158, 144 Hz | Keep | Published | 109 | 358.16 | 0 | 579 |
+| Chrome 158, 144 Hz | Keep | Revised | 122 | 394.18 | 0 | 514 |
+
+Every selected shot appeared. The builds agreed on cuts, output
+counts and held positions for every shot selected in both plays of
+a pair. All differences in selection were timing refusals. Load
+varied between runs. The source drop counter describes the underlying
+video and does not count missed canvas transfers.
+
+At 144 Hz the revised worker kept the 109 previously selected shots
+and gained 13. The canvas received 23,605 of 23,777 deliveries. Only
+six omissions were between the first and last transfers of a shot.
+The video element reported 483 drops in a separate run with Cadence
+off. On Mac Chromium, repeat the first 32 s nine times in rotating
+order. Source drops were eight, zero and zero with the published
+worker and zero in all six revised and disabled trials. These runs
+cannot establish a change in source drop rate.
+
+Check the output intervals against the original packet timestamps.
+Every recorded selection time fell within its shot. In WebKit Auto at
+`4d948c2`, the last sample before the cut at 1268.810 s was
+1268.809999875 s. A second reading after transfer was 1268.810037417 s.
+
+At 1003.212 s Auto measured about 2.92% independent motion and kept
+the original in both Mac browsers. In Keep, WebKit approved this pan
+in one of two focused trials with `4d948c2` from 963 s and missed
+the deadline in the full play. In both focused trials with the published
+worker it approved the pan after the cut. The buffer cannot extend
+the time available for motion analysis.
+
+In separate 144 Hz checks, pause at 331 s for 30 s. All 133 positions
+at 336.336 s reached the canvas. From 963 s without a pause, Keep
+displayed all 357 positions at 1003.212 s. From 1185 s, Auto displayed
+417 of 418 at 1215.132 s. The clock advanced from 1218.246998 to
+1218.261407 s across the interval of a queued source copy. All three
+shots stayed on the canvas. In the running Player, changing the target
+through 500, 700 and 150 ms gave median leads of 495, 698 and 147 ms
+without replacing the worker or the video.
+
+### A delay longer than the queue
+
+On WebKit with Keep at `4d948c2`, the 500 ms queue covered 481.7 ms at
+559.265 s. The next picture arrived 506.5 ms later. The original
+video showed for 68.7 ms until Cadence matched another whole drawing.
+The video element reported zero dropped frames.
+
+To test the reserve, play the synthetic pan in the installed example.
+Delay the worker for 507 ms after the first confirmed match past 17.63 s.
+Run the 500, 700, 700 and 500 ms targets in that order on each build.
+
+| Worker | Target | Actual delay | Pictures left | Plays returning to the original |
+| --- | ---: | --- | --- | ---: |
+| `8936315` | 500 ms | 516 and 515 ms | 0 and 0 | 2 of 2 |
+| `8936315` | 700 ms | 507 and 507 ms | 11 and 11 | 0 of 2 |
+| `4d948c2` | 500 ms | 514 and 510 ms | 0 and 0 | 1 of 2 |
+| `4d948c2` | 700 ms | 513 and 514 ms | 10 and 10 | 0 of 2 |
+
+All 1,200 pictures detached on transfer. When the queue empties, the
+visible picture can sometimes cover the next refresh. These trials
+measure recovery from an injected delay. Its frequency in ordinary
+playback is unknown.

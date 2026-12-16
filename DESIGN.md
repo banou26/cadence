@@ -1084,6 +1084,19 @@ Track alignment measures a quarter of a job at a time until the device can group
 Within one submission and iteration, independent quarters can share a dispatch. Each job
 keeps its own row of 128 partial sums. The solve reads every block in the same order,
 including when the submission ends partway through that row.
+
+If the first job's sums span submissions, finish them before using
+their cost for later jobs. A short final quarter must never
+lower the cost of an earlier one in the same chunk. Allow at least one
+timer tick per measured unit. Once the device qualifies for grouping,
+allow a first pair at the current cost even if the median is lower.
+A quarter over 1 ms still runs alone. When the point count is known,
+the remaining empty quarters of a job can finish with
+its last occupied quarter. They still write all their zero sums. A new
+chunk starts without a known point count or local timings. Only a full
+first quarter can establish a starting cost for another chunk at this
+level. The remaining occupied quarters of that first job can raise it.
+
 When all jobs share a weight grid, form the union of weights over 0.05
 once per cell. Count and sample the covered points in full raster order
 on each row, with the same stride and rank as individual pixel tests.

@@ -44,7 +44,10 @@ describe('the alignments\' packs', () => {
   it('quarters read as 0 ms (under the clock\'s step) pack all the same', () => {
     const p = packerOf(40, 1)
     for (let k = 0; k < 3; k++) p.seen(1, 0, true)
-    expect(p.room()).toBeGreaterThan(0.1)
+    expect(p.room()).toBe(2 * STEP)
+    expect(packOf(() => 2 * STEP, 0, 4, p.room(2 * STEP)).n).toBe(2)
+    expect(p.room(1.1)).toBe(2 * STEP)
+    expect(p.room(Infinity)).toBe(2 * STEP)
   })
   it('a pack over its estimate does not grow the next one: a pack is at most twice the estimate of one that kept to it', () => {
     const p = packerOf(40, 1)

@@ -35,7 +35,7 @@ g0.GPUBuffer ??= class { static [Symbol.hasInstance] (x: unknown) { return typeo
 type Made = { id: number, kind: 'buffer' | 'texture', bytes: number, destroyed: boolean }
 type Op = () => void
 
-export const recorder = (o: { rate?: (label: string) => number, gap?: number, timestamps?: boolean, step?: number } = {}) => {
+export const recorder = (o: { rate?: (label: string, groups: number) => number, gap?: number, timestamps?: boolean, step?: number } = {}) => {
   const calls: string[] = []
   const made: Made[] = []
   let ids = 0
@@ -71,7 +71,8 @@ export const recorder = (o: { rate?: (label: string) => number, gap?: number, ti
       setBindGroup: (i: number, b: unknown) => void calls.push(`  setBindGroup ${i} #${idOf(b)}`),
       dispatchWorkgroups: (...g: number[]) => {
         calls.push(`  dispatchWorkgroups ${g.join(' ')}`)
-        ops.push(() => { ns += g.reduce((s, x) => s * x, 1) * (o.rate?.(label) ?? 0) })
+        const groups = g.reduce((s, x) => s * x, 1)
+        ops.push(() => { ns += groups * (o.rate?.(label, groups) ?? 0) })
       },
       end: () => {
         calls.push('  end')

@@ -71,9 +71,9 @@ export const PACK_UNIT = 1
  * submits became 4,104), and the integrated GPU, whose quarters read 5 to 9 ms but under 1 ms on a small chunk, does not
  * go on packing. A pack runs over the sum of its units' lone readings (each pass of a pack pays what a lone reading
  * leaves out: 7 to 27 times on the integrated GPU, 18.8 ms estimated and 130 run; up to 3 times and 5 ms on the 5090),
- * so a pack grows only from packs that kept to their estimates (an overrun raises the estimates it used): the first
- * twice the median lone quarter (one clock step at least: quarters read as 0 made every unit go alone, 13,599 submits
- * for 1,050), each next at most twice the estimate of one that ran within 1.5 times it and 1 ms, to
+ * so a pack grows only from packs that kept to their estimates (an overrun raises the estimates it used). Allow
+ * a first pair at the current quarter's price even when the median is lower. Each next pack gets
+ * at most twice the estimate of one that ran within 1.5 times it and 1 ms, to
  * the aim (packs to about 165 ms passed the old rule of four times the estimate and 5 ms); a submit over twice the aim
  * ends packing for the shot. */
 export const packerOf = (aim = ALIGN_AIM, unit = PACK_UNIT) => {
@@ -85,11 +85,12 @@ export const packerOf = (aim = ALIGN_AIM, unit = PACK_UNIT) => {
     /** A stall ends packing for its shot. Start growth again on the next one, keeping the card's lone readings. */
     nextShot: () => { if (off) grown = 0; off = false },
     /** the most estimated ms the next submit may pack (0: one unit) */
-    room: () => {
+    room: (quarter = 0) => {
       if (!packs()) return 0
       if (grown === aim) return aim
       const sorted = [...lone].sort((x, y) => x - y)
-      return Math.min(aim, Math.max(grown, 2 * Math.max(STEP, sorted[Math.floor(sorted.length / 2)]!)))
+      const first = Math.max(STEP, sorted[Math.floor(sorted.length / 2)]!, quarter <= unit ? quarter : 0)
+      return Math.min(aim, Math.max(grown, 2 * first))
     },
     /** a submit of `n` units estimated at `sum` ms took `ms` (`loneSums`: one quarter of a job's sums, alone) */
     seen: (n: number, ms: number, loneSums: boolean, sum = ms) => {
@@ -127,9 +128,11 @@ const CHUNKS = 64
 type Unit = readonly [chunk: number, iteration: number, part: number]
 const kind = (x: Unit) => (x[1] === -1 ? 'prep' : x[2] === -2 ? 'step' : 'sums')
 
-/** A first quarter fills its 32 workgroups at 32,768 points. Only then can it price another chunk's sums. */
+const QUARTER_POINTS = 32 * 1024
+
+/** Only a full first quarter can price another chunk's sums. */
 export const fullQuarter = (previous: number | undefined, points: number, ms: number) =>
-  points < 32768 ? previous : Math.max(previous ?? 0, ms + STEP)
+  points < QUARTER_POINTS ? previous : Math.max(previous ?? 0, ms + STEP)
 
 /** A single device's alignment timings. Only measurements survive the end of a shot. */
 export const alignmentTimes = () => ({ levels: new Map<number, { prep: number, step: number, quarter?: number }>(), packer: packerOf() })
@@ -291,8 +294,6 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
       const units: Unit[] = []
       if (!ests.has(level.w)) ests.set(level.w, { prep: Infinity, step: Infinity })
       const est = ests.get(level.w)!
-      const quarters = new Map<number, number>()
-      const quarter = (ci: number) => quarters.get(ci) ?? est.quarter ?? Infinity
       const ends = prepared.map((c, ci) => {
         units.push([ci, -1, 0])
         for (let it = 0; it < iters; it++) {
@@ -334,36 +335,55 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
         }
         pass.end()
       }
-      // the units a submit: while their estimated time (each kind's last measured one, a chunk's own for its sums) stays
-      // under ALIGN_AIM, at least one, on a card that packs; (wire2) every submit waits and is timed (the GPU's clock, else the wall): one
-      // unit sets its estimate, several that ran over their estimates raise every estimate they used by as much
-      const cost = (x: Unit) => (kind(x) === 'sums' ? quarter(x[0]) : est[kind(x) as 'prep' | 'step'])
-      const set = (x: Unit, ms: number) => { if (kind(x) === 'sums') quarters.set(x[0], ms); else est[kind(x) as 'prep' | 'step'] = ms }
+      // A chunk's last quarter can be empty even when its first two take 4 ms each.
+      // Keep the slowest reading until the next chunk replaces the point list.
+      let quarter: number | undefined, occupied: number | undefined
+      const cost = (k: ReturnType<typeof kind>) => k === 'sums' ? quarter ?? est.quarter ?? Infinity : est[k]
+      const learn = (k: ReturnType<typeof kind>, ms: number) => {
+        if (k === 'sums') quarter = Math.max(quarter ?? 0, ms)
+        else est[k] = ms
+      }
       let u0 = 0
       // (wire3, cut 1) the group's first submit carries what the caller queued before it (the card's levels), its last
       // the copy of the group's states for the read-back: two awaited submits fewer a group, the same work in order
       while (u0 < units.length) {
         // Metal rejected a submit spanning the reload of the shared maps even at 64 passes. End at the chunk.
-        const { n, sum } = packOf((u) => cost(units[u]!), u0, ends[units[u0]![0]]!, packer.room())
-        const these = units.slice(u0, u0 + n)
-        u0 += n
+        const [ci, it, part] = units[u0]!
+        if (it === -1) {
+          quarter = undefined
+          occupied = undefined
+        }
+        // Time the rest of a split first job before extrapolating to later jobs, even without timestamps.
+        const probing = it === 0 && part > 0 && part < 4
+        const stop = probing ? u0 + 4 - part : ends[ci]!
+        const { n, sum } = packOf((u) => cost(kind(units[u]!)), u0, stop, packer.room(cost('sums')))
+        // Empty quarters still write zero sums. Finish them in the same dispatch as the last active one.
+        const last = units[u0 + n - 1]!
+        const col = last[2] % 4
+        const tail = kind(last) === 'sums' && occupied !== undefined && col + 1 >= occupied ? 3 - col : 0
+        const these = units.slice(u0, u0 + n + tail)
+        u0 += these.length
         const e = device.createCommandEncoder()
         encode(e, these)
         if (n > 1) stats.longestEstimate = Math.max(stats.longestEstimate, sum)
         const stateBytes = u0 === units.length ? 1024 * group.length : 0
         const { ms, states, points } = await timedSubmit(e, stateBytes, these, call.before?.buffers)
-        if (points !== undefined) est.quarter = fullQuarter(est.quarter, points, ms)
+        if (points !== undefined) {
+          occupied = Math.ceil(points / QUARTER_POINTS)
+          est.quarter = fullQuarter(est.quarter, points, ms)
+        } else if (probing && occupied !== undefined && part < occupied) {
+          // A full first quarter may contain mostly zero weights. Its busier neighbours
+          // can raise that initial estimate before the next chunk borrows it.
+          const active = Math.min(n, occupied - part)
+          est.quarter = Math.max(est.quarter ?? 0, ms / active + STEP)
+        }
         call.before?.done()
         call.before = undefined
         packer.seen(n, ms, n === 1 && kind(these[0]!) === 'sums', sum)
         stats.packs = packer.packs()
-        if (n === 1) set(these[0]!, Math.max(1e-3, ms))
-        // a submit that took longer than its units' estimates: every estimate it used raised by as much
+        if (n === 1) learn(kind(these[0]!), Math.max(STEP, ms))
         else if (ms > sum) {
-          for (const x of new Set(these.map((u) => (kind(u) === 'sums' ? u[0] : kind(u))))) {
-            if (typeof x === 'number') quarters.set(x, quarter(x) * ms / sum)
-            else est[x as 'prep' | 'step'] *= ms / sum
-          }
+          for (const k of new Set(these.map(kind))) learn(k, cost(k) * ms / sum)
           stats.corrected++
         }
         if (states) prepared.forEach((c, ci) => out.push(c.jobs.map((_, i) => Array.from({ length: 9 }, (_, k) => states[256 * ci + 20 * i + k]! + states[256 * ci + 20 * i + 9 + k]!))))

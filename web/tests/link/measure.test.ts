@@ -1,9 +1,18 @@
-import { describe, expect, it } from 'vite-plus/test'
+import { describe, expect, it, vi } from 'vite-plus/test'
 
 import { storage } from '../../src/device.ts'
 import { alignmentTimes, alignOn, sumGrid } from '../../src/link/measure.ts'
 import { IDENTITY_MATRIX } from '../../src/seeds/host.ts'
 import { recorder } from '../render/recorder.ts'
+
+const selectedPoints = (r: ReturnType<typeof recorder>, count: number) => {
+  const create = r.device.createBuffer
+  r.device.createBuffer = (desc) => {
+    const buf = create(desc)
+    if (desc.size === 16 && (desc.usage & GPUBufferUsage.STORAGE)) new Uint32Array(buf.getMappedRange())[2] = count
+    return buf
+  }
+}
 
 describe('the alignments on a recording card', () => {
   it('releases the shot and carried buffers even when the player cancels at the first submit', async () => {
@@ -136,13 +145,114 @@ describe('the alignments on a recording card', () => {
     expect(al.stats.readBytes).toBe(chunks.length * (1024 + 16))
   })
 
+  // The first case replays shot 204 on integrated AMD. The last 768 points and
+  // the empty quarter each took one timer tick. Also try cheap work first and reuse the estimates.
+  it.for([
+    { count: 66304, ns: [3801088, 3932160, 65536, 65536], steps: 6, calls: 1 },
+    { count: 131071, ns: [131072, 3932160, 3932160, 3932160], steps: 6, calls: 1 },
+    { count: 65536, ns: [105760, 2500000, 6000, 6000], steps: 10, calls: 4 },
+  ])('paces uneven alignment work on a warm device with $count selected points', async ({ count, ns, steps, calls }) => {
+    let quarters = 0
+    const r = recorder({ timestamps: true, step: 65536, rate: (label, groups) => {
+      if (label !== 'measure sums') return label === 'measure step' ? 40000 : 250
+      let cost = 0
+      for (let i = 0; i < groups; i += 32) cost += ns[quarters++ % 4]!
+      return cost / groups
+    } })
+    selectedPoints(r, count)
+    const times = alignmentTimes()
+    for (let i = 0; i < 16; i++) times.packer.seen(1, 0.065536, true)
+    times.packer.seen(20, 6, false, 6)
+    times.levels.set(1920, { prep: 0.3, step: 0.07 })
+    const al = await alignOn(r.g, undefined, times)
+    const map = storage(r.g.device, 32400 * 4)
+    const job = { m: IDENTITY_MATRIX, map, width: 240, factor: 8, cells: 32400 }
+    for (let i = 0; i < calls; i++) await al.align({ w: 1920, h: 1080, a: map, b: map }, [job, job, job, job], 'translation', 0.02, steps)
+    al.destroy()
+    map.destroy()
+    expect(quarters).toBe(16 * steps * calls)
+    expect(al.stats.steps).toBe(steps * calls)
+    expect(al.stats.longestGpu).toBeLessThan(100)
+    if (count === 66304) expect(al.stats.submits).toBe(1 + 6 * (4 * 3 + 1))
+  })
+
+  it.for([
+    { count: 0, widths: [128] },
+    { count: 32768, widths: [128] },
+    { count: 32769, widths: [32, 96] },
+    { count: 65536, widths: [32, 96] },
+    { count: 65537, widths: [32, 32, 64] },
+    { count: 98304, widths: [32, 32, 64] },
+    { count: 98305, widths: [32, 32, 32, 32] },
+  ])('writes the empty tail with the last occupied quarter for $count points', async ({ count, widths }) => {
+    const groups: number[] = []
+    const r = recorder({ timestamps: true, rate: (label, n) => {
+      if (label !== 'measure sums') return 100
+      groups.push(n)
+      return 200000
+    } })
+    selectedPoints(r, count)
+    const al = await alignOn(r.g)
+    const map = storage(r.g.device, 512 * 256 * 4)
+    const job = { m: IDENTITY_MATRIX, map, width: 512, factor: 1, cells: 512 * 256 }
+    await al.align({ w: 512, h: 256, a: map, b: map }, [job, job], 'translation', 0.02, 2)
+    al.destroy()
+    map.destroy()
+    // The initial probe returns the point count, so its first 32 groups always run alone.
+    const first = widths.length === 1 ? [32, 96] : widths
+    expect(groups).toEqual([...first, ...widths, ...widths, ...widths])
+  })
+
+  it('can start grouping when the first fast quarter costs more than the median', async () => {
+    let first = true
+    const r = recorder({ timestamps: true, rate: (label) => {
+      if (label !== 'measure sums') return 100
+      const rate = first ? 9100 : 4600
+      first = false
+      return rate
+    } })
+    selectedPoints(r, 131071)
+    const al = await alignOn(r.g)
+    const map = storage(r.g.device, 512 * 256 * 4)
+    const job = { m: IDENTITY_MATRIX, map, width: 512, factor: 1, cells: 512 * 256 }
+    await al.align({ w: 512, h: 256, a: map, b: map }, [job, job, job, job], 'translation', 0.02, 6)
+    al.destroy()
+    map.destroy()
+    expect(al.stats.steps).toBe(6)
+    expect(al.stats.submits).toBeLessThan(20)
+  })
+
+  it('measures the rest of a new job after a cheap first quarter without GPU timestamps', async () => {
+    let phase: 'warm' | 'first' | 'busy' = 'warm'
+    const r = recorder({ rate: (label) => {
+      if (label !== 'measure sums') return 100
+      if (phase === 'busy') return 125000
+      if (phase === 'first') phase = 'busy'
+      return 4000
+    } })
+    using _clock = vi.spyOn(performance, 'now').mockImplementation(r.now)
+    const al = await alignOn(r.g)
+    const map = storage(r.g.device, 512 * 256 * 4)
+    const job = { m: IDENTITY_MATRIX, map, width: 512, factor: 1, cells: 512 * 256 }
+    const run = () => al.align({ w: 512, h: 256, a: map, b: map }, [job, job, job, job], 'translation', 0.02, 6)
+    await run()
+    phase = 'first'
+    await run()
+    al.destroy()
+    map.destroy()
+    expect(al.stats.steps).toBe(12)
+    expect(al.stats.longestSubmit).toBeGreaterThan(0)
+    expect(al.stats.longestSubmit).toBeLessThan(100)
+  })
+
   it.for([5000, 200000])('carries the measured pace across shots at %i ns per group of sums', async (ns) => {
     const r = recorder({ timestamps: true, rate: (label) => label === 'measure sums' ? ns : 100 })
+    selectedPoints(r, 131071)
     const times = alignmentTimes()
-    const map = storage(r.g.device, 16 * 16 * 4)
+    const map = storage(r.g.device, 512 * 256 * 4)
     const shot = async () => {
       const al = await alignOn(r.g, undefined, times)
-      await al.align({ w: 16, h: 16, a: map, b: map }, [{ m: IDENTITY_MATRIX, map, width: 16, factor: 1, cells: 256 }], 'translation', 0.02, 6)
+      await al.align({ w: 512, h: 256, a: map, b: map }, [{ m: IDENTITY_MATRIX, map, width: 512, factor: 1, cells: 512 * 256 }], 'translation', 0.02, 6)
       al.destroy()
       return al.stats
     }

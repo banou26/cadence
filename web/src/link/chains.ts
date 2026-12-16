@@ -241,6 +241,17 @@ const planOf = (pairs: LinkPair[], q: number, used: Set<string>, strict: boolean
 type Plan = ReturnType<typeof planOf>
 type Reading = { plan: Plan, answer: Answer, next?: Map<State, Reading> }
 
+// An optional branch can collapse even when the move actually measured is sound.
+// Leave the next pair to the ordinary read if this branch is ever selected.
+const predicted = <T>(compute: () => T) => {
+  try {
+    return compute()
+  } catch (error) {
+    if (error !== INVALID_MATRIX) throw error
+    return undefined
+  }
+}
+
 const questionOf = <R>(ops: Ops<R>, step: 1 | -1, region: R, plan: Plan): Question<R> => {
   const seen = step === 1 ? region : ops.carry(region, inverse(plan.expectedMotion))
   const asks: Ask<R>[] = [{ seen, base: null, ms: plan.ms }]
@@ -285,16 +296,18 @@ export const follow = async <R>(ops: Ops<R>, pairs: LinkPair[], p0: number, k0: 
         if (endOf(q + step, pairs.length, state === REDRAW ? misses + 1 : 0, state === MOVE ? q : last)) continue
         const motion = state === HOLD ? IDENTITY_MATRIX : state === MOVE ? plan.cs[plan.first]! : plan.expectedMotion
         const after = state === MOVE ? new Map(moves).set(q, shift(motion)) : moves
-        const next = planOf(pairs, q + step, used, strict, after, new Map(states).set(q, state))
+        const next = predicted(() => planOf(pairs, q + step, used, strict, after, new Map(states).set(q, state)))
+        if (!next || next.ms.some((m) => m.some((x) => !Number.isFinite(f32(x))))) continue
         slots += next.slots
         if (slots > room) return alone()
         branches.push({ state, plan: next, motion, pick: state === MOVE ? plan.first : undefined })
       }
       if (!branches.length) return alone()
-      const answers = await ops.ahead.ask(now, () => branches.map((b) => {
+      const answers = await ops.ahead.ask(now, () => predicted(() => branches.map((b) => {
         const r = advance(ops, step, region, q, b.motion, b.pick)
         return questionOf(ops, step, r.next, b.plan)
-      }))
+      })) ?? [])
+      if (answers.length === 1) return { plan, answer: answers[0]! }
       const next = new Map<State, Reading>()
       branches.forEach((b, i) => next.set(b.state, { plan: b.plan, answer: answers[i + 1]! }))
       return { plan, answer: answers[0]!, next }

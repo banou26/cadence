@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vite-plus/test'
 
 import { storage } from '../../src/device.ts'
 import { cardOn, matrixWords } from '../../src/link/card.ts'
-import { mul } from '../../src/link/chains.ts'
+import { follow, mul } from '../../src/link/chains.ts'
 import { tracksOn } from '../../src/link/tracks.ts'
 import { IDENTITY_MATRIX, translation, type Matrix } from '../../src/seeds/host.ts'
 import { recorder } from '../render/recorder.ts'
@@ -244,6 +244,37 @@ describe('motion votes in one read', () => {
     }
     card.destroy()
     frame.destroy()
+  })
+
+  it('submits the live region and releases the temporary grids after a predicted carry collapses', async () => {
+    const { g, made } = recorder({ timestamps: true, rate: () => 10 })
+    const frame = storage(g.device, 16)
+    const card = await cardOn(g, [frame, frame, frame, frame], 0.02, cells)
+    const seed = card.decisive(0, 1)
+    const ask = () => card.ask(0, seed, [{ seen: seed, base: null, ms: [IDENTITY_MATRIX] }])
+    const carry = card.carry
+    let collapsed = 0
+    card.carry = (r, m) => {
+      if (m[0] === 0) collapsed++
+      return carry(r, m)
+    }
+    try {
+      for (let i = 0; i < 3; i++) await ask()
+      expect(card.ahead!.room()).toBe(32)
+      const pairs = [1 / 16384, 0, 0].map((x) => ({
+        matrices: [IDENTITY_MATRIX, [x, 0, 0, 0, 1, 0, 0, 0, 1]], supports: [0, 0.1],
+      }))
+      const result = await follow(card, pairs, 0, 1, new Set(), true)
+      expect(result.ends.forward).toBe('sliver')
+      expect(collapsed).toBe(1)
+      expect(card.bufferOf(seed)).toBeDefined()
+      await ask()
+      expect(card.stats).toMatchObject({ submits: 5, reads: 5, asks: 5 })
+    } finally {
+      card.destroy()
+      frame.destroy()
+    }
+    expect(made.every((b) => b.destroyed)).toBe(true)
   })
 
   it('pools only the temporary regions after reading the branches, including a newly seen decisive map', async () => {

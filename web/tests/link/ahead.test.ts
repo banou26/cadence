@@ -3,7 +3,8 @@ import { describe, expect, it } from 'vite-plus/test'
 import type { Answer, LinkPair, Ops, Question } from '../../src/link/chains.ts'
 import type { GFollow } from './golden.ts'
 
-import { chains, REF } from '../../src/link/chains.ts'
+import { matrixWords } from '../../src/link/card.ts'
+import { chains, follow, inverse, INVALID_MATRIX, REF } from '../../src/link/chains.ts'
 import { CASES, caseOf, pairsOf } from './golden.ts'
 
 // Region handles depend on the operations that made them. Reordering work cannot change an answer, but using
@@ -67,6 +68,55 @@ const play = async (pairs: LinkPair[], strict: boolean, room: number, follows?: 
 }
 
 const motion = (dx: number) => [1, 0, dx, 0, 1, 0, 0, 0, 1]
+
+describe('an invalid prediction is not a measurement', () => {
+  const scale = (x: number) => [x, 0, 0, 0, 1, 0, 0, 0, 1]
+  const run = (ms: number[][], ahead: boolean, choice: 'move' | 'hold' | 'sliver', fault?: Error) => {
+    const pairs = ms.map((m) => ({ matrices: [motion(0), m], supports: [0, 0.1] }))
+    const answer = ({ asks }: Question<number>) => ({
+      sum: choice === 'sliver' ? 0 : 100,
+      answers: asks.map((a) => a.ms.map((m) => {
+        matrixWords(m)
+        return choice === 'move' ? [0, 1, 0, 1] : [1, 0, 1, 1]
+      })),
+    })
+    const ops: Ops<number> = {
+      decisive: () => 1, decisiveSum: () => 100,
+      carry: (r, m) => {
+        if (fault && m === ms[1]) throw fault
+        inverse(m)
+        return r + 1
+      },
+      keep: (r) => r,
+      ask: async (q, region, asks) => answer({ q, region, asks }),
+      ahead: ahead ? { room: () => 32, ask: async (now, predict) => [now, ...predict()].map(answer) } : undefined,
+      owned: async () => [], settle: async () => undefined,
+    }
+    return follow(ops, pairs, 0, 1, new Set(), true)
+  }
+
+  it.for([0, 1 / 32768])('a singular carry or extrapolation on the unused move leaves the holds intact (%f)', async (x) => {
+    const steps = [scale(1 / 16384), scale(x), scale(x), scale(x)]
+    const plain = await run(steps, false, 'hold')
+    expect(plain.steps.map((s) => s.state)).toEqual(['hold', 'hold', 'hold'])
+    await expect(run(steps, true, 'hold')).resolves.toEqual(plain)
+    await expect(run(steps, true, 'move')).rejects.toBe(INVALID_MATRIX)
+  })
+
+  it('stops at a sliver before an unrepresentable future vote', async () => {
+    const steps = [motion(3), motion(3), motion(-Number.MAX_VALUE)]
+    const plain = await run(steps, false, 'sliver')
+    expect(plain.ends.forward).toBe('sliver')
+    await expect(run(steps, true, 'sliver')).resolves.toEqual(plain)
+    await expect(run(steps, true, 'move')).rejects.toBe(INVALID_MATRIX)
+  })
+
+  it('still reports a device error from a predicted carry', async () => {
+    const lost = new Error('lost device')
+    await expect(run([motion(2), motion(2), motion(2)], true, 'hold', lost)).rejects.toBe(lost)
+  })
+})
+
 describe('one step ahead inside a follow', () => {
   it.for([true, false])('keeps every state, motion, region, end, used seed and join (strict %s)', async (strict) => {
     const pairs = Array.from({ length: 39 }, (_, q) => ({

@@ -1048,6 +1048,11 @@ only with the immediately following dispatch. Each matrix has its own slot.
 Use the full calculation per point for any cross term, any last row other than
 `[0, 0, 1]` and matrices beyond the first 32 in that dispatch.
 
+The chain can ask about future pairs before it knows the current vote.
+An invalid fit or carry on a possible continuation invalidates only that
+prediction. If the vote chooses the same path, check it normally before
+using it. Device errors still stop the run.
+
 During linking, a zero or non-finite pivot after row selection invalidates
 the motion. Reject a matrix entry that cannot be represented by a finite
 float32 high part before submitting it. Without a valid transform the

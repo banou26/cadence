@@ -5,7 +5,7 @@ import type { Card } from '../src/link/card.ts'
 import { bind, dispatch, open, pipeline, read, storage, uniform } from '../src/device.ts'
 import { f16bits, H, positions, W } from '../src/host.ts'
 import { cardOn, matrixWords } from '../src/link/card.ts'
-import { chains, finer, inverse, rigidOf, shareOf } from '../src/link/chains.ts'
+import { chains, finer, follow, inverse, INVALID_MATRIX, rigidOf, shareOf } from '../src/link/chains.ts'
 import { exactOf } from '../src/link/exact.ts'
 import { feedOfMkv, urlBytes } from '../src/play/mkv.ts'
 import { frameSource } from '../src/source/index.ts'
@@ -563,6 +563,45 @@ const linkTie = async (power: Power, full = false) => {
   return { power, info: g.info, vote: answers[0]![0]!, shows: parts.sums[5], showsCount: parts.counts[5], area: parts.sums[6], uncaptured: g.uncaptured }
 }
 
+/** A narrow region centred on the first cell sees the same stripe three times.
+ * Replacing the first stripe with grey makes the singular move win instead. */
+const linkPrediction = async (power: Power, full: boolean) => {
+  const g = await gpu(power)
+  const pixels = full ? new Float32Array(W * H) : new Uint16Array(W * H)
+  const grey = storage(g.device, pixels.fill(full ? 0.5 : f16bits(0.5)))
+  pixels.fill(0)
+  for (let y = 0; y < H; y++) {
+    pixels[y * W + 3] = pixels[y * W + 4] = full ? 1 : f16bits(1)
+  }
+  const stripe = storage(g.device, pixels)
+  const region = Float32Array.from({ length: CELLS }, (_, i) => Number(i % 240 === 0))
+  const pairs = [1 / 16384, 0, 0, 0].map((x) => ({
+    matrices: [IDENTITY_MATRIX, [x, 0, 3.5 * (1 - x), 0, 1, 0, 0, 0, 1]], supports: [0, 1 / 240],
+  }))
+  const run = async (first: GPUBuffer, ahead: boolean) => {
+    const card = await cardOn(g, [stripe, first, stripe, stripe, stripe], 0.02, () => region, undefined, undefined, full)
+    if (ahead) card.ahead!.room = () => 32
+    else delete card.ahead
+    try {
+      const result = await follow(card, pairs, 0, 1, new Set(), true)
+      return { steps: result.steps.map((s) => [s.state, ...s.vote]), reads: card.stats.reads }
+    } catch (error) {
+      if (error !== INVALID_MATRIX) throw error
+      return null
+    } finally {
+      card.destroy()
+    }
+  }
+  try {
+    const single = await run(stripe, false), grouped = await run(stripe, true)
+    const selected = await run(grey, true)
+    return { single, grouped, selected, uncaptured: [...g.uncaptured] }
+  } finally {
+    grey.destroy()
+    stripe.destroy()
+  }
+}
+
 /** Compare the shared coordinates and both bounds with full projection. Include
  * an AMD rounding boundary, nonseparable entries and matrices beyond bit 31. */
 const linkAxes = async (power: Power) => {
@@ -817,7 +856,7 @@ const linkResident = async (power: Power) => {
   }
 }
 
-const entries = { linkTie, linkAxes, linkSamples, linkStripe, linkSparse, linkBatch, linkResident, linkArith, linkParts, linkChains, linkOwn, linkTab, linkCost, linkPlaces, linkExact, linkFlush, linkOwnedBatch }
+const entries = { linkTie, linkPrediction, linkAxes, linkSamples, linkStripe, linkSparse, linkBatch, linkResident, linkArith, linkParts, linkChains, linkOwn, linkTab, linkCost, linkPlaces, linkExact, linkFlush, linkOwnedBatch }
 
 declare global {
   interface Window {

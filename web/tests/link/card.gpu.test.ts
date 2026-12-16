@@ -21,7 +21,7 @@ beforeAll(async () => {
 })
 afterAll(async () => { await page?.close(); await browser?.close() })
 
-type Entries = Record<'linkExact' | 'linkTie' | 'linkAxes' | 'linkSamples' | 'linkStripe' | 'linkSparse' | 'linkBatch' | 'linkResident' | 'linkOwnedBatch', (...a: unknown[]) => unknown>
+type Entries = Record<'linkExact' | 'linkTie' | 'linkPrediction' | 'linkAxes' | 'linkSamples' | 'linkStripe' | 'linkSparse' | 'linkBatch' | 'linkResident' | 'linkOwnedBatch', (...a: unknown[]) => unknown>
 const call = async <T>(name: keyof Entries, ...args: unknown[]) =>
   (await page.evaluate(([n, a]) => ((window as unknown as { link: Entries }).link[n as keyof Entries])(...(a as unknown[])), [name, args] as const)) as T
 
@@ -54,6 +54,12 @@ describe('the card\'s arithmetic', () => {
 })
 
 describe.for(['default', 'low-power'] as const)('_vote on %s', (power) => {
+  it.for([false, true])('rejects a singular move only when the stripe votes for it, full luma %s', async (full) => {
+    const steps = Array.from({ length: 3 }, () => ['hold', 1, 1, 1, 1])
+    const r = await call('linkPrediction', power, full)
+    expect(r).toEqual({ single: { steps, reads: 3 }, grouped: { steps, reads: 2 }, selected: null, uncaptured: [] })
+  })
+
   it('shares only separable axes and preserves projection and inside flags across mixed batches', async () => {
     const r = await call('linkAxes', power)
     expect(r).toEqual({ counts: [960 * 34, 0, 0, 0xffffffc1], uncaptured: [] })

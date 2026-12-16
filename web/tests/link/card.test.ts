@@ -78,6 +78,7 @@ it('uploads the used matrix prefix once per submit, including a pass handed to a
   expect(() => card.matrix(shift.slice(0, 8))).toThrow(/matrix/)
   expect(() => card.matrix([...shift, 1])).toThrow(/matrix/)
   expect(() => card.matrix([...shift.slice(0, 8), NaN])).toThrow(/matrix/)
+  expect(() => card.matrix([...shift.slice(0, 8), Number.MAX_VALUE])).toThrow(/matrix/)
   expect(card.matrix(IDENTITY_MATRIX)).toBe(0)
   expect(card.matrix(shift)).toBe(1)
   expect(writes).toHaveLength(0)

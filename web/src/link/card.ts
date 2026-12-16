@@ -13,7 +13,7 @@ import { STEP } from '../pace.ts'
 import { IDENTITY_MATRIX } from '../seeds/host.ts'
 import arithmetic from '../wgsl/arithmetic.wgsl?raw'
 import voteWgsl from '../wgsl/vote.wgsl?raw'
-import { finer, inverse } from './chains.ts'
+import { finer, inverse, INVALID_MATRIX } from './chains.ts'
 
 const CELLS = 32400
 const REGION_BYTES = CELLS * 4
@@ -38,14 +38,15 @@ export const quickReadings = () => {
   }
 }
 
-/** Write a matrix at a float offset, 9 high parts then 9 rounded remainders. */
+/** Write nine high parts then nine rounded remainders. Reject values outside finite float32. */
 export const matrixWords = (m: Matrix, out = new Float32Array(18), offset = 0) => {
   if (m.length !== 9) throw new Error('Expected a 3 by 3 matrix.')
   for (let i = 0; i < 9; i++) {
     const v = m[i]!
-    if (!Number.isFinite(v)) throw new Error('Invalid matrix entry.')
-    out[offset + i] = f32(v)
-    out[offset + 9 + i] = f32(v - out[offset + i]!)
+    const hi = f32(v)
+    if (!Number.isFinite(v) || !Number.isFinite(hi)) throw INVALID_MATRIX
+    out[offset + i] = hi
+    out[offset + 9 + i] = f32(v - hi)
   }
   return out
 }

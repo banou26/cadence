@@ -73,13 +73,17 @@ const maxAbs = (v: number[]) => v.reduce((a, x) => Math.max(a, Math.abs(x)), 0)
 const dot = (a: number[], b: number[]) => a.reduce((s, x, i) => s + x * b[i]!, 0)
 const sub = (a: number[], b: number[]) => a.map((x, i) => x - b[i]!)
 
-/** Gaussian elimination with partial pivoting (LAPACK gesv's choice: the first largest in the column), in doubles. */
+/** A singular or non-finite motion cannot locate a drawing in this shot. */
+export const INVALID_MATRIX = new Error('Invalid matrix entry.')
+
+/** Gaussian elimination with partial pivoting in doubles. Reject a singular system before division. */
 export const solve = (a: number[][], b: number[]): number[] => {
   const n = b.length
   const m = a.map((row, i) => [...row, b[i]!])
   for (let c = 0; c < n; c++) {
     let p = c
     for (let r = c + 1; r < n; r++) if (Math.abs(m[r]![c]!) > Math.abs(m[p]![c]!)) p = r
+    if (m[p]![c] === 0 || !Number.isFinite(m[p]![c])) throw INVALID_MATRIX
     ;[m[c], m[p]] = [m[p]!, m[c]!]
     for (let r = c + 1; r < n; r++) {
       const f = m[r]![c]! / m[c]![c]!
@@ -106,7 +110,7 @@ export const motionOf = (s: number[]): Matrix => {
   return [...solve(rows, rhs), 1]
 }
 
-/** A 3 x 3 inverse (torch.linalg.inv), by Gauss-Jordan with partial pivoting in doubles. */
+/** A 3 x 3 inverse by Gauss-Jordan with partial pivoting in doubles. Reject a zero or non-finite pivot. */
 export const inverse = (m: Matrix): Matrix => {
   const a = [0, 1, 2].map((r) => [m[3 * r]!, m[3 * r + 1]!, m[3 * r + 2]!, ...[0, 1, 2].map((c) => (c === r ? 1 : 0))])
   for (let c = 0; c < 3; c++) {
@@ -114,6 +118,7 @@ export const inverse = (m: Matrix): Matrix => {
     for (let r = c + 1; r < 3; r++) if (Math.abs(a[r]![c]!) > Math.abs(a[p]![c]!)) p = r
     ;[a[c], a[p]] = [a[p]!, a[c]!]
     const d = a[c]![c]!
+    if (d === 0 || !Number.isFinite(d)) throw INVALID_MATRIX
     for (let k = 0; k < 6; k++) a[c]![k] = a[c]![k]! / d
     for (let r = 0; r < 3; r++) {
       if (r === c) continue

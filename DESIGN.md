@@ -1040,6 +1040,13 @@ step before replacing them for another pair. The zoom fits use unit weights.
 
 The motion votes upload the used prefix of their matrix table once before each submission,
 including work handed to alignment. Keep the high and low parts in their original order.
+During linking, a zero or non-finite pivot after row selection invalidates
+the motion. Reject a matrix entry that cannot be represented by a finite
+float32 high part before submitting it. Without a valid transform the
+shot has no trustworthy output positions. Release its grids and frames,
+leave it original and continue at the next shot. A device error still
+takes precedence, even if the same shot also had an invalid matrix.
+
 For a vote against the identity, use the shared sampling projection at
 zero displacement. Keep its correction to the normalized coordinate and
 its separate rounding on the return to pixel coordinates. The result

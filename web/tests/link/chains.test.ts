@@ -14,6 +14,12 @@ import { arraysOf, asG, caseOf, CASES, pairsOf, replayOf } from './golden.ts'
 // reference's, so that every state, pick, region, follow, merge and _rigid verdict is the host's logic alone.
 
 describe('the host\'s numbers', () => {
+  it('rejects a singular motion before division even when a pivot is missing only at the last step', () => {
+    expect(() => inverse([1, 0, 0, 0, 1, 0, 1, 1, 0])).toThrow(/matrix/)
+    expect(() => motionOf([0, 0, -1919, 0, 0, -1079, -1919, -1079])).toThrow(/matrix/)
+    expect(inverse([0, 1, 0, 1, 0, 0, 0, 0, 1])).toEqual([0, 1, 0, 1, 0, 0, 0, 0, 1])
+  })
+
   it('the constants are the reference\'s, by name (tools/analysis.py link, from the snapshot)', () => {
     const c = JSON.parse(readFileSync(joinPath(import.meta.dirname, '..', 'golden', 'link-constants.json'), 'utf8')) as Record<string, number>
     expect([REF.CELL, REF.SEED, REF.CHAIN, REF.SUPPORT, REF.GAP, REF.STILL, REF.AGREE_GAP, REF.RATIO]).toEqual([c.CELL, c.SEED, c.CHAIN, c.SUPPORT, c.GAP, c.STILL, c.AGREE_GAP, c.RATIO])

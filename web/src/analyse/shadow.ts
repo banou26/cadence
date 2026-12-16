@@ -26,7 +26,7 @@ import { gpuWait } from '../completion.ts'
 import { bind, caught, pipeline, storage, uniform } from '../device.ts'
 import { H, LONGEST as SCOUT_LONGEST, MOST_MOVING, MOST_TRACKS, W } from '../host.ts'
 import { cardOn } from '../link/card.ts'
-import { chains, inverse, REF, rigidOf, shareOf } from '../link/chains.ts'
+import { chains, inverse, INVALID_MATRIX, REF, rigidOf, shareOf } from '../link/chains.ts'
 import { alignmentTimes } from '../link/measure.ts'
 import { estimateOf, keptOf, TRACKS } from '../link/solve.ts'
 import { tracksOn } from '../link/tracks.ts'
@@ -173,7 +173,8 @@ export const briefOf = (t: Track) => {
 }
 
 /** The stage that ends a shot by the tab's own account (spec 1.1): no moving track, too slow, too little support, the
- * shares over 0.5% (layers first: source timing in the tab), or on to the moved attempt; `unreadable` a read refused;
+ * shares over 0.5% (layers first: source timing in the tab), or on to the moved attempt; `unreadable` a refused read
+ * or invalid motion evidence for this shot;
  * `failed` the card's work could not run (an error of the card, its words kept: never a result made of what it read
  * back then); (wire3) `left` given up: the viewer sought away, or the analysis stopped; `behind` not linked: its
  * linking would not have ended before the shot is due (src/analyse/loop.ts `linkIn`); (slice 6, step 8b) `band` an
@@ -752,6 +753,9 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
       } finally {
         drop()
       }
+    } catch (error) {
+      if (error !== INVALID_MATRIX) throw error
+      return out('unreadable', 'the motion check produced an invalid matrix')
     } finally {
       cells.destroy()
       free()

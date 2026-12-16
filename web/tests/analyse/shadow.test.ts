@@ -8,8 +8,9 @@ import type { Make } from '../../src/gate/attempt.ts'
 import type { GateCard, Job, Read } from '../../src/gate/card.ts'
 import type { Track } from '../../src/record/track.ts'
 import type { Kind } from '../../src/source/index.ts'
+import type { Scouted } from '../../src/scout/index.ts'
 
-import { ANOTHER_KIND, cellWeights, F32_FRAME, gateShot, linkable, LONGEST, mayJoin, piecesOf, release, scoutCells, secondaryOf, stageOf } from '../../src/analyse/shadow.ts'
+import { ANOTHER_KIND, cellWeights, F32_FRAME, gateShot, linkable, LONGEST, mayJoin, piecesOf, release, scoutCells, secondaryOf, shadowOn, stageOf } from '../../src/analyse/shadow.ts'
 import { storage } from '../../src/device.ts'
 import { attemptBytes, RANGE } from '../../src/gate/attempt.ts'
 import { callsOf } from '../../src/gate/drag.ts'
@@ -25,6 +26,52 @@ import { recorder } from '../render/recorder.ts'
 const pan = (count: number, px = 2): Track => ({
   model: 'translation', support: 0.5, size: [H, W], frames: count,
   matrices: Float64Array.from({ length: 9 * count }, (_, i) => (i % 9 === 2 ? px * Math.floor(i / 9) : [0, 4, 8].includes(i % 9) ? 1 : 0)),
+})
+
+it('rejects a collapsed motion without losing the next shot or retaining its grids', async () => {
+  const r = recorder({ timestamps: true })
+  Object.assign(r.device, { limits: { maxBufferSize: 1 << 26 } })
+  let fault = false
+  const shadow = await shadowOn(r.g, {
+    config: { codec: '' }, units: [], data: async () => new Uint8Array(),
+    planes: () => ({ close() {}, keyBefore: () => 0, untilClosed: (p) => p, range: async () => { throw new Error('unexpected read') } }),
+  }, () => {
+    if (fault) r.g.uncaptured.push('device error')
+    fault = false
+    return undefined
+  }, { native: true, local: true })
+  const frames = Array.from({ length: 4 }, () => storage(r.g.device, 16))
+  const read = (a: number, scale: number, x = 4) => {
+    const shot: Scouted = {
+      n: 4, stride: 1, verdict: 'goes on', waits: 0, submits: 0, awaited: 0, longestSubmit: 0,
+      ms: { wall: 0, gpu: {} }, noise: { tau: 0.02, stepped: false, picks: [], moves: [], gains: [], rounds: [] },
+      pairs: [0, 1, 2].map((q) => ({
+        a: q, b: q + 1, skipped: false, B: 50000,
+        candidates: [
+          { model: 'identity', support: 20000, matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1] },
+          { model: 'similarity', support: 40000, matrix: [scale, 0, x, 0, scale, 0, 0, 0, 1] },
+        ],
+      })),
+      cells: [0, 1, 2].map(() => storage(r.g.device, 2 * 32400 * 4)),
+    }
+    return shadow.judge(a, a + 3, 0, shot, undefined, { f16: frames, f32: frames })
+  }
+  try {
+    for (const bad of [await read(0, 0), await read(4, 1, NaN), await read(8, 1, Number.MAX_VALUE)]) {
+      expect(bad).toMatchObject({ stage: 'unreadable', tracks: [] })
+      expect(bad.reason).toMatch(/invalid matrix/)
+      expect(bad.gate).toBeUndefined()
+      expect(bad.deferred).toBeUndefined()
+    }
+    expect(await read(12, 1)).toMatchObject({ a: 12, b: 15, stage: 'none' })
+    expect(r.g.uncaptured).toEqual([])
+    fault = true
+    expect(await read(16, 0)).toMatchObject({ stage: 'failed', reason: 'could not run: device error' })
+  } finally {
+    shadow.destroy()
+    frames.forEach((f) => f.destroy())
+  }
+  expect(r.made.filter((b) => !b.destroyed)).toEqual([])
 })
 
 it('a weak motion can challenge an established pan but cannot start a conversion', async () => {

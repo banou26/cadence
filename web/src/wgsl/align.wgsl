@@ -19,7 +19,7 @@ struct Job { six0: vec4f, six1: vec4f }   // (a, b, tx, c), (d, ty, offset, bit 
 @group(0) @binding(2) var<storage, read> la: array<f32>;      // A, w x h
 @group(0) @binding(3) var<storage, read> lb: array<f32>;      // B, w x h
 @group(0) @binding(4) var<storage, read> points: array<u32>;  // the chosen points, flat indices of the grid
-@group(0) @binding(5) var<storage, read> mask: array<u32>;    // decisive bits of the pair at every point
+@group(0) @binding(5) var<storage, read> mask: array<u32>;    // raw bits by pixel in uniteJobs and load, grown bits by list index in sums
 @group(0) @binding(6) var<storage, read_write> jobs: array<Job>;
 @group(0) @binding(7) var<storage, read_write> partial: array<f32>;  // job, block, 20 sums
 @group(0) @binding(8) var<storage, read> header: array<u32>;        // the chosen list's union, stride, length
@@ -71,20 +71,18 @@ fn bicubic(sx: f32, sy: f32) -> vec3f {
   return rows[0] * wy.x + rows[1] * wy.y + rows[2] * wy.z + rows[3] * wy.w;
 }
 
-fn contributes(p: u32, bit: u32) -> bool {
-  if (call.weighted == 0u) { return true; }
-  let y = i32(p / call.w);
-  let x = i32(p % call.w);
+fn nearby(x: i32, y: i32) -> u32 {
+  var bits = 0u;
   for (var dy = -1; dy <= 1; dy++) {
     for (var dx = -1; dx <= 1; dx++) {
       let px = x + dx;
       let py = y + dy;
       if (px >= 0 && px < i32(call.w) && py >= 0 && py < i32(call.h)) {
-        if (((mask[u32(py) * call.w + u32(px)] >> bit) & 1u) == 1u) { return true; }
+        bits |= mask[u32(py) * call.w + u32(px)];
       }
     }
   }
-  return false;
+  return bits;
 }
 
 @compute @workgroup_size(128)
@@ -96,8 +94,11 @@ fn sums(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
   for (var e = 0u; e < PER; e++) {
     let i = ((wg.x + iter.first) * LANES + li) * PER + e;
     if (i >= n) { break; }
-    let p = select(points[i], i * call.every, call.every > 0u);
-    if (!contributes(p, u32(job.six1.w))) { continue; }
+    var p = i * call.every;
+    if (call.weighted != 0u) {
+      if (((mask[i] >> u32(job.six1.w)) & 1u) == 0u) { continue; }
+      p = points[i];
+    }
     let x = f32(p % call.w);
     let y = f32(p / call.w);
     let u = prod(x - call.cx, call.invS, z);
@@ -224,15 +225,8 @@ fn clearUnion(@builtin(global_invocation_id) g: vec3u) {
 @compute @workgroup_size(16, 16)
 fn uniteJobs(@builtin(global_invocation_id) g: vec3u) {
   if (g.x >= call.w || g.y >= call.h) { return; }
-  var any = 0u;
-  for (var dy = -1; dy <= 1; dy++) {
-    for (var dx = -1; dx <= 1; dx++) {
-      let px = i32(g.x) + dx;
-      let py = i32(g.y) + dy;
-      if (px >= 0 && px < i32(call.w) && py >= 0 && py < i32(call.h)) { any = any | mask[u32(py) * call.w + u32(px)]; }
-    }
-  }
-  if ((any & unite.bits) != 0u) { marks[g.y * call.w + g.x] = 1u; }
+  let bits = nearby(i32(g.x), i32(g.y));
+  if ((bits & unite.bits) != 0u) { marks[g.y * call.w + g.x] = 1u; }
 }
 
 @compute @workgroup_size(64)
@@ -277,6 +271,11 @@ fn listRows(@builtin(global_invocation_id) g: vec3u) {
 
 @compute @workgroup_size(64)
 fn load(@builtin(global_invocation_id) g: vec3u) {
+  // listRows has consumed the union. Reuse its storage for all ten iterations of this pair.
+  if (g.x < header[2]) {
+    let p = points[g.x];
+    marks[g.x] = nearby(i32(p % call.w), i32(p / call.w));
+  }
   if (g.x >= call.jobs) { return; }
   let k = which[g.x] & 0xffffu;
   let s1 = cands[2u * k + 1u];

@@ -84,11 +84,15 @@ export const alignOn = async (device: GPUDevice) => {
     })
   }
 
-  /** Ten steps on a chosen list (`points`, its `header`, `chosen` long: read back) with each job's own weight from its
-   * pair's decisive `mask`. A step is cut into pieces of at most PIECE blocks of 1024 points (a job each, weighing
+  /** Buffers for a call's chosen list. The union marks become per-pair weights after selection. */
+  const lists = () => ({ marks: storage(device, 518400 * 4), rows: storage(device, 2 * 540 * 4), points: storage(device, CHOSEN * 4), header: storage(device, 16) })
+  type List = ReturnType<typeof lists>
+
+  /** Ten steps on a chosen list with the weights prepared by loadJobs for this pair.
+   * A step is cut into pieces of at most PIECE blocks of 1024 points (a job each, weighing
    * the points of its blocks times jobs, so that a short piece at a list's end founds no low cost), the solve with the
    * last: one step of 12 jobs over 131,071 points went out as one job of 217 ms on the AMD part. */
-  const chosen = (model: 'translation' | 'similarity', a: GPUBuffer, b: GPUBuffer, mask: GPUBuffer, points: GPUBuffer, header: GPUBuffer, jobs: GPUBuffer,
+  const chosen = (model: 'translation' | 'similarity', a: GPUBuffer, b: GPUBuffer, list: List, jobs: GPUBuffer,
     count: number, scale: number, length: number, units = PIECE): [Job, number][][] => {
     // the partial sums of the blocks used only: the solve adds `blocks` of them, in order
     const used = Math.max(1, Math.ceil(length / LANES))
@@ -98,7 +102,7 @@ export const alignOn = async (device: GPUDevice) => {
     const pieces = Array.from({ length: Math.ceil(used / size) }, (_, p) => ({ first: p * size, n: Math.min(size, used - p * size) }))
     const its = pieces.map((p) => iterations(scale, p.first))
     return Array.from({ length: 10 }, (_, it) => pieces.map((p, i): [Job, number] => [(pass) => {
-      dispatch(pass, pipes.sums, [u, its[i]![it], a, b, points, mask, jobs, partial, header], p.n, count)
+      dispatch(pass, pipes.sums, [u, its[i]![it], a, b, list.points, list.marks, jobs, partial, list.header], p.n, count)
       if (i === pieces.length - 1) {
         dispatch(pass, pipes.solve, [u, its[i]![it], undefined, undefined, undefined, undefined, jobs, partial], count)
       }
@@ -119,18 +123,18 @@ export const alignOn = async (device: GPUDevice) => {
     }
   }
 
-  /** A pair's candidates into a call's jobs (`which`: the candidate's index, its mask bit from bit 16), and back. */
-  const loadJobs = (cands: GPUBuffer, which: GPUBuffer, jobs: GPUBuffer, count: number): Job => {
+  /** Load the pair's candidates and its own weights at every point in the shared list, including zero weights. */
+  const loadJobs = (cands: GPUBuffer, which: GPUBuffer, jobs: GPUBuffer, count: number, mask: GPUBuffer, list: List, length: number): Job => {
     const u = callUniform('H', 'translation', 0, true, count, 0)
-    return (pass) => dispatch(pass, pipes.load, [u, undefined, undefined, undefined, undefined, undefined, jobs, undefined, undefined, undefined, undefined, undefined, undefined, undefined, cands, which], Math.ceil(count / 64))
+    return (pass) => dispatch(pass, pipes.load, [
+      u, undefined, undefined, undefined, list.points, mask, jobs, undefined, list.header, undefined, list.marks,
+      undefined, undefined, undefined, cands, which,
+    ], Math.ceil(Math.max(count, length) / 64))
   }
   const storeJobs = (cands: GPUBuffer, which: GPUBuffer, jobs: GPUBuffer, count: number): Job => {
     const u = callUniform('H', 'translation', 0, true, count, 0)
     return (pass) => dispatch(pass, pipes.store, [u, undefined, undefined, undefined, undefined, undefined, jobs, undefined, undefined, undefined, undefined, undefined, undefined, undefined, cands, which], Math.ceil(count / 64))
   }
-
-  /** Buffers for a call's chosen list. */
-  const lists = () => ({ marks: storage(device, 518400 * 4), rows: storage(device, 2 * 540 * 4), points: storage(device, CHOSEN * 4), header: storage(device, 16) })
 
   /** Frees the uniforms made since the last call. */
   const release = () => {

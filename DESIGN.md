@@ -1031,6 +1031,13 @@ Within a batch, alignments with the same parameters can bind the same immutable 
 The ten iteration weights depend on the scale and the first block. Release the shared
 buffers after submitting the batch. Each pair still has its own writable jobs.
 
+For motion refinement the selected points belong to the union of the pairs in
+the call. Each pair uses only its own decisive bits in the clipped 3 by 3
+neighbourhood of each selected point. After listing the union, reuse its mark
+buffer for these bits in list order. Write every weight, including zeros,
+when loading the pair. All ten steps use those same weights. Queue the last
+step before replacing them for another pair. The zoom fits use unit weights.
+
 The motion votes upload the used prefix of their matrix table once before each submission,
 including work handed to alignment. Keep the high and low parts in their original order.
 For a vote against the identity, use the shared sampling projection at

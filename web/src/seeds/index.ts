@@ -434,8 +434,9 @@ export const seedsOn = async (g: Gpu) => {
             const whichBuf = storage(device, Uint32Array.from(jobs.map(({ k, i }) => k | (i << 16))))
             made.push(jobsBuf, whichBuf)
             const [left, right] = await levels(p.a, p.b)
-            const steps = al.chosen(model, left.half, right.half, p.mask, lists.points, lists.header, jobsBuf, jobs.length, scale, length, Math.max(8, Math.floor(0.75 * sub.fits('refine'))))
-            const load = al.loadJobs(p.cands, whichBuf, jobsBuf, jobs.length), store = al.storeJobs(p.cands, whichBuf, jobsBuf, jobs.length)
+            const steps = al.chosen(model, left.half, right.half, lists, jobsBuf, jobs.length, scale, length, Math.max(8, Math.floor(0.75 * sub.fits('refine'))))
+            const load = al.loadJobs(p.cands, whichBuf, jobsBuf, jobs.length, p.mask, lists, length)
+            const store = al.storeJobs(p.cands, whichBuf, jobsBuf, jobs.length)
             const units: Weighted[] = steps.flatMap((pieces, step) => pieces.map(([job, weight], i): Weighted => [(pass) => {
               if (step === 0 && i === 0) load(pass)
               job(pass)

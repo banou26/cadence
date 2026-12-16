@@ -176,6 +176,51 @@ fn main(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) la
   }
 }
 
+/** Compare the job weights with a clipped neighbourhood for a pair, then reuse the same list with new masks. */
+export const refinementWeights = async (power: Power) => {
+  const { g, al } = await engine(power)
+  const { device } = g
+  const width = 960, height = 540, length = width * height
+  const edges = [0, width - 1, length - width, length - 1, 1, width, 2 * width - 1]
+  const samples = Uint32Array.from({ length: 1025 }, (_, i) => edges[i] ?? (i * 3919) % length)
+  const data = new Uint32Array(length)
+  const lists = al.lists()
+  const mask = storage(device, data.byteLength)
+  const cands = storage(device, new Float32Array(8))
+  const indices = storage(device, Uint32Array.of(12 << 16))
+  const jobs = storage(device, 32)
+  let wrong = 0
+  try {
+    device.queue.writeBuffer(lists.points, 0, samples)
+    device.queue.writeBuffer(lists.marks, samples.byteLength, Uint32Array.of(0xdeadbeef))
+    device.queue.writeBuffer(lists.header, 0, Uint32Array.of(samples.length, 1, samples.length, 0))
+    for (const phase of ['full', 'sparse', 'empty']) {
+      if (phase === 'sparse') {
+        data.fill(0)
+        for (let j = 0; j < length; j += 23) data[j] = 1 << (j % 13)
+        data[width - 2] = 1 << 12
+        data[length - 1] = 1 << 12
+      } else data.fill(phase === 'full' ? 0x1fff : 0)
+      device.queue.writeBuffer(mask, 0, data)
+      await runJobs(device, [al.loadJobs(cands, indices, jobs, 1, mask, lists, samples.length)])
+      const have = new Uint32Array(await readBuffer(device, lists.marks, samples.byteLength + 4))
+      if (have[samples.length] !== 0xdeadbeef) wrong++
+      for (const [i, p] of samples.entries()) {
+        const x = p % width, y = Math.floor(p / width)
+        let bits = 0
+        for (let r = Math.max(0, y - 1); r <= Math.min(height - 1, y + 1); r++) {
+          for (let c = Math.max(0, x - 1); c <= Math.min(width - 1, x + 1); c++) bits |= data[r * width + c]!
+        }
+        if (have[i] !== bits) wrong++
+      }
+    }
+    return { wrong, uncaptured: [...g.uncaptured] }
+  } finally {
+    al.release()
+    for (const b of [mask, cands, indices, jobs, ...Object.values(lists)]) b.destroy()
+  }
+}
+
 /** Compare both neighbourhood tables against clipped raster-order reads. Exercise half subnormals,
  * ties, full and packed luma, and a final partial workgroup in each dimension. */
 export const seedsAround = async (power: Power) => {

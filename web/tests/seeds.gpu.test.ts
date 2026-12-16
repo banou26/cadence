@@ -27,6 +27,10 @@ beforeAll(async () => {
 afterAll(async () => close?.())
 
 describe.for(['default', 'low-power'] as const)('the seeds on %s', (power) => {
+  it('replaces every refinement weight when a shared point list changes pairs', async () => {
+    expect(await call(page, 'refinementWeights', [power])).toEqual({ wrong: 0, uncaptured: [] })
+  })
+
   it('accumulates the two motion models in scalar order, including partial and empty blocks', async () => {
     expect(await call(page, 'normalSums', [power])).toMatchObject({ points: 120, differing: 0, uncaptured: [] })
   })

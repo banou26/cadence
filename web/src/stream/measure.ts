@@ -258,10 +258,18 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
         pending = []
         const got = await src.range(first - base, last - base)
         if (got.verdict !== 'frames') {
+          const settled = await Promise.allSettled(pending)
           await find.idle()
+          const end = stream.complete && !!got.flushed?.length
+          // At the true end the source can verify the batch's first frame before it refuses a frame only a
+          // flush gives. A cut there closes the shot before it, whose frames are all held: judge that shot.
+          const head = settled[0]
+          if (end && head?.status === 'fulfilled' && head.value.n === first && head.value.finished) {
+            await finish(head.value.finished)
+          }
           release()
           next = -1
-          if (stream.complete && got.flushed?.length) return
+          if (end) return
           throw new Error(`Cannot verify the decoded frames at ${first}..${last}.`)
         }
         let taken = 0

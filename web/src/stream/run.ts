@@ -399,6 +399,8 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
           p.checked = checked
           p.deferred = undefined
           select(p, s)
+          // An approval by a recheck during the pan's playback is a first approval, as in the decision hook.
+          if (p.selected && clock.playing && clock.time > p.start) p.lateEpoch = clock.epoch
         } else {
           p.reason = current() ? 'incomplete motion check' : 'already playing'
           changed = true

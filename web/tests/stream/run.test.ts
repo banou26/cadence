@@ -886,6 +886,48 @@ it.for([
   expect(frames()[0]!.join.pts).toBeCloseTo(want / 60)
 })
 
+// A recheck after a switch to Keep is a first approval. While its pan plays, it gets the same
+// extra cycle as a late scan decision with the same times and buffer ('extra reserve' above).
+it.for([
+  { why: 'during playback', playing: true, want: 45 },
+  { why: 'while paused', playing: false, want: 40 },
+])('gives a pan approved by a buffered recheck $why the late entry cycle only if it plays', async ({ playing, want }) => {
+  // A three second pan (frames 0 to 71, 180 outputs) that Auto defers for independent motion.
+  const span = { frames: [0, 71] as [number, number], first: 0, outputs: 180 }
+  const reason = 'layers are switched off: 2.91% of the frame moves on a track of its own over one moving track'
+  const share = 0.0291
+  const linked = { tracks: [], lead: 0, tau: 0.02, kind: { native: true, format: 'I420', matrix: 'bt709' } as const }
+  mock.open.mockImplementationOnce(async (_g: unknown, _s: Window, hooks: { decision: (d: Decision) => void }) => ({
+    destroy: mock.release, pause: mock.pause,
+    scan: async (g: Group) => {
+      if (!g.first) hooks.decision({ first: 0, last: 71, reason, independentShare: share, deferred: { span, linked, share, reason } })
+    },
+  }))
+  const outputs = Array.from({ length: span.outputs }, (_, k): Reading => [k % 5 ? [0.03, 0.3, 190, 0, 0, 0, 0] : 0])
+  mock.recheck.mockResolvedValue({ ...span, verdict: 'repeat', autoRefusal: reason, independentShare: share,
+    tried: { tracks: [], lead: 0, tau: 0.02, readings: { tau: 5, outputs, changes: [] } } })
+  const { handle, sent, frames } = setup()
+  const latest = () => sent.filter((m) => m.type === 'plans').at(-1)
+  handle({ ...clock(1, 0.2), bufferMs: 500 })
+  handle(fragment(0, 73))
+  await vi.waitFor(() => expect(latest()?.decisions).toHaveLength(1))
+  expect(latest()?.plans).toEqual([])
+  // The viewer switches to Keep with 2.59 s of the pan left. A recheck keeps no pixels, so preparing
+  // the display reads from the key frame. Here it takes 150 ms.
+  const ready = Promise.withResolvers<void>()
+  mock.prime.mockReturnValueOnce(ready.promise)
+  const keep = (time: number, play = true) => handle({ ...clock(2, time, play), mode: 'keep', bufferMs: 500 })
+  keep(0.41, playing)
+  await vi.waitFor(() => expect(latest()?.plans).toHaveLength(1))
+  expect(mock.recheck).toHaveBeenCalledOnce()
+  if (!playing) keep(0.41)
+  await vi.waitFor(() => expect(mock.prime).toHaveBeenCalledOnce())
+  keep(0.56)
+  ready.resolve()
+  await vi.waitFor(() => expect(frames().length).toBeGreaterThan(0))
+  expect(mock.draw.mock.calls[0]![0]).toBe(want)
+})
+
 it('joins a playing final pan on an unheld whole source instant after preparing its textures', async () => {
   const { handle, frames } = setup()
   const ready = Promise.withResolvers<void>()

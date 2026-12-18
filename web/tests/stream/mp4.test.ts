@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vite-plus/test'
 
 import { videoSamples, videoTrack } from '../../src/stream/mp4.ts'
+import { append, windowOf } from '../../src/stream/window.ts'
 
 const bytes = (...values: number[]) => Uint8Array.from(values)
 const u32 = (...values: number[]) => bytes(...values.flatMap((x) => [x >>> 24, x >>> 16, x >>> 8, x]))
@@ -92,5 +93,47 @@ describe('the fragments passed to MediaSource', () => {
       expect(() => videoSamples(track, data.buffer, 0)).toThrow()
     }
     expect(videoSamples(track, box('free', pad(8)).buffer, 0)).toEqual([])
+  })
+})
+
+// Length-prefixed NAL units (lengthSize 4).
+const nal = (...unit: number[]) => join(u32(unit.length), bytes(...unit))
+const IDR = nal(0x65, 0x88, 0x84)
+// x264 --open-gop: a non-IDR I picture led by a recovery point SEI (payloadType 6, recovery_frame_cnt 0,
+// exact_match 1), marked as a sync sample by the muxer.
+const RECOVERY = join(nal(0x06, 0x06, 0x01, 0xc8, 0x80), nal(0x21, 0x88, 0x84))
+const P = nal(0x41, 0x9a, 0x02)
+
+/** One IDR, then a sync sample every `keyint` pictures that is a recovery point I picture (or an IDR), 24 fps,
+ * no B frames. */
+const openGop = (count: number, keyint: number, key = RECOVERY) => {
+  const samples = Array.from({ length: count }, (_, i) =>
+    i === 0 ? { data: IDR, flags: 0x2000000 } : i % keyint ? { data: P, flags: 0x1010000 } : { data: key, flags: 0x2000000 })
+  const tfhd = box('tfhd', u32(0x20008, 3, 3750))
+  const tfdt = box('tfdt', u32(0x1000000, 0, 0))
+  const moof = (offset: number) => box('moof', box('traf', tfhd, tfdt,
+    box('trun', u32(0x601, count, offset, ...samples.flatMap((x) => [x.data.length, x.flags])))))
+  return join(moof(moof(0).length + 8), box('mdat', ...samples.map((x) => x.data))).buffer
+}
+
+// TODAY'S LIMIT (library README, Scope of this alpha): H.264 needs an IDR picture at least every 20 seconds
+// (480 frames). Open-GOP H.264 stays original and the host gets `original` with the reason below. Starting a
+// decode at a picture that is not an IDR needs real files on every decoder first. Turn these round then.
+describe('open-GOP H.264, a stated limit of this alpha', () => {
+  it('reads only IDR pictures as random access points, not recovery point I pictures', () => {
+    const result = videoSamples(videoTrack(init()), openGop(49, 24), 0)
+    expect(result.map((x) => Math.round(x.time * 24))).toEqual(Array.from({ length: 49 }, (_, i) => i))
+    expect(result.filter((x) => x.key).map((x) => Math.round(x.time * 24))).toEqual([0])
+  })
+
+  it('ends the run as the original after twenty seconds without another IDR picture', () => {
+    const track = videoTrack(init())
+    const s = windowOf(track, 0)
+    expect(() => append(s, videoSamples(track, openGop(500, 24), 0))).toThrow('No usable random access point in twenty seconds.')
+    expect(s.groups).toEqual([])
+    // The same film with an IDR picture every second closes its groups.
+    const closed = windowOf(track, 0)
+    append(closed, videoSamples(track, openGop(500, 24, IDR), 0))
+    expect(closed.groups.length).toBeGreaterThan(10)
   })
 })

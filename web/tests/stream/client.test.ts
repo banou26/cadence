@@ -1872,6 +1872,20 @@ describe('Cadence attached to a host player', () => {
     r.c.destroy()
   })
 
+  it('counts shots, approvals and holds as running totals of shot events across runs', () => {
+    const r = rig()
+    r.start()
+    const shot: Output = { type: 'shot', start: 1, end: 2, converted: true, reason: 'moved', outputs: 5, held: 1, heldOutputs: [2] }
+    r.workers[0]!.onmessage({ data: shot })
+    // After a backward seek a fresh run judges the same buffered shot again. The README says it counts again.
+    r.c.onOutput({ type: 'run', from: 0.5, pts: -10 })
+    expect(r.workers).toHaveLength(2)
+    r.workers[1]!.onmessage({ data: shot })
+    expect(r.events.filter((e) => e.type === 'shot')).toHaveLength(2)
+    expect(r.c.stats()).toMatchObject({ runs: 2, shots: 2, approved: 2, held: 2 })
+    r.c.destroy()
+  })
+
   it('still rejects invalid targets and options after destroy, and ignores valid ones', () => {
     const r = rig()
     r.start()

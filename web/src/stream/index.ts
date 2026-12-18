@@ -523,7 +523,10 @@ export const attachCadence = ({
       if (p.readyAtCut !== undefined || p.continuous) return true
       // A late first picture can match the video just as the queue runs dry.
       // Wait for a cycle or the rest of a short tail before switching surfaces.
-      const shot = plans.find((s) => s.start <= p.from && p.from < s.end)
+      // A shot the worker stopped converting (a refused display read) is no longer a plan, but its decision
+      // still bounds the run: its pictures already sent must not flash in without one.
+      const covers = (s: { start: number, end: number }) => s.start <= p.from && p.from < s.end
+      const shot = plans.find(covers) ?? decisions.find(covers)
       const rate = video.playbackRate
       const start = Math.max(p.from, time - HALF_OUTPUT * Math.min(1, rate))
       return !shot || bufferedRun(queue, start, rate, false, shot.end)

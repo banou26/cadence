@@ -581,6 +581,26 @@ it('hides the canvas where the pictures of a refused pan stop, and the run goes 
   client.destroy()
 })
 
+it('does not flash the two pictures of a late entry whose pan the display then refused', async () => {
+  // Playback is at 2.68 s inside the 8 s pan. Two pictures are sent, then the third read is refused.
+  let count = 0
+  eightSecondPan(() => ++count < 3 ? undefined : Promise.reject(new UnverifiedPictures(REFUSED)))
+  const { client, canvas, shown, tick } = await playback(2.68, 1, 300)
+  let entries = 0, visible = false
+  for (let i = 0; i < 240; i++) {
+    await tick(i, 120)
+    if (!canvas.hidden && !visible) entries++
+    visible = !canvas.hidden
+  }
+  expect(count).toBe(3)
+  expect(client.stats().received).toBe(2)
+  // Without a buffered run the page must not switch surfaces for the pictures already sent.
+  expect(entries).toBe(0)
+  expect(shown).toEqual([])
+  expect(client.decisions()).toEqual([expect.objectContaining({ converted: false, reason: 'unverified pictures' })])
+  client.destroy()
+})
+
 it('accepts appends while hidden, scans when visible and releases the display GPU before replay', async () => {
   const { handle, sent, frames } = setup()
   handle({ ...clock(1, 0, false), background: true })

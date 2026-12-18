@@ -25,7 +25,7 @@ const state = vi.hoisted(() => ({
   readers: [] as boolean[], timing: [] as unknown[],
   instants: [] as number[][],
   batchSizes: [] as number[][],
-  later: vi.fn(), dispose: vi.fn(), defer: false, refuseFrom: -1,
+  later: vi.fn(), dispose: vi.fn(), defer: false, refuseFrom: -1, verifiedBeforeRefusal: 1,
 }))
 vi.mock('../../src/source/decode.ts', async (load) => ({
   ...await load<typeof import('../../src/source/decode.ts')>(), I420_BYTES: 8, frameReader: state.reader,
@@ -65,8 +65,10 @@ vi.mock('../../src/source/index.ts', () => ({
         // As src/source/index.ts does: a verified frame reaches `into` and `onCard` as it is decoded. A frame
         // that only a flush gives then refuses the range, and every luma copy is dropped.
         if (a === state.refuseFrom) {
-          o.into?.(a, new Uint8Array(8).fill(a))
-          o.onCard(a, {}, { native: true })
+          for (let n = a; n < a + state.verifiedBeforeRefusal; n++) {
+            o.into?.(n, new Uint8Array(8).fill(n))
+            o.onCard(n, {}, { native: true })
+          }
           return { verdict: 'refused', luma: [], flushed: [b] }
         }
         const luma = []
@@ -157,7 +159,7 @@ beforeEach(() => {
   state.dispose.mockClear()
   state.instants = []
   state.batchSizes = []
-  Object.assign(state, { exact: true, native: true, partial: false, now: -1, open: true, end: 'judged', fail: false, live: 0, checked: [], cuts: new Set(), refuseFrom: -1 })
+  Object.assign(state, { exact: true, native: true, partial: false, now: -1, open: true, end: 'judged', fail: false, live: 0, checked: [], cuts: new Set(), refuseFrom: -1, verifiedBeforeRefusal: 1 })
 })
 
 describe('a fresh analysis of the player’s stream', () => {
@@ -498,6 +500,20 @@ describe('a fresh analysis of the player’s stream', () => {
     expect(state.checked.map(([a, b]) => [a, b])).toEqual(refused ? [[0, 17]] : [[0, 17], [18, 23]])
     expect(decisions[0]).toMatchObject({ first: 0, last: 17, reason: 'moved' })
     expect(decisions).toHaveLength(refused ? 1 : 2)
+  })
+
+  it('does not judge a shot closed by a later frame of a refused final batch, whose earlier frames were dropped', async () => {
+    const { s, reader, decisions } = await setup()
+    state.cuts = new Set([19])
+    append(s, group(0, 24), true)
+    // At the true end, 18-23 is refused after frames 18 and 19 were verified. The cut at 19 closes 0 to 18,
+    // but the refusal dropped frame 18, so that shot has no complete frames to judge.
+    Object.assign(state, { refuseFrom: 18, verifiedBeforeRefusal: 2 })
+    await reader.scan(s.groups[0]!)
+    await reader.destroy()
+    expect(state.live).toBe(0)
+    expect(state.checked).toEqual([])
+    expect(decisions).toEqual([])
   })
 
   it('still ends the run on a refused batch before the true end, without judging the shot its first frame closed', async () => {

@@ -560,10 +560,10 @@ export const attachCadence = ({
     observe()
     if (worker && mode !== 'original' && request === undefined && playing()) request = requestAnimationFrame(draw)
   }
+  // Invalid values throw even after destroy(). Valid ones are then ignored.
   const setMode = (value: CadenceMode) => {
-    if (closed) return
     const next = checkedMode(value)
-    if (sameMode(mode, next)) return
+    if (closed || sameMode(mode, next)) return
     mode = next
     revision++
     plans = EMPTY
@@ -573,8 +573,9 @@ export const attachCadence = ({
     wake()
   }
   const setBufferMs = (ms: number) => {
-    if (closed || bufferMs === ms) return
-    bufferMs = checkedBuffer(ms)
+    const next = checkedBuffer(ms)
+    if (closed || bufferMs === next) return
+    bufferMs = next
     // Accept transfers already in flight under the old limit until the next flush.
     maxPictures = Math.max(maxPictures, capacity(bufferMs))
     clock()

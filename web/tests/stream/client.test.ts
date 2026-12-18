@@ -1871,4 +1871,18 @@ describe('Cadence attached to a host player', () => {
     expect(r.c.stats()).toMatchObject({ visible: true, mode: 'auto' })
     r.c.destroy()
   })
+
+  it('still rejects invalid targets and options after destroy, and ignores valid ones', () => {
+    const r = rig()
+    r.start()
+    const { bufferMs } = r.c.stats()
+    r.c.destroy()
+    const sent = r.inputs().length
+    expect(() => r.c.setBufferMs(50)).toThrow(RangeError)
+    expect(() => r.c.setMode({ edgeDepth: 0 })).toThrow(RangeError)
+    r.c.setBufferMs(500)
+    r.c.setMode('keep')
+    expect(r.c.stats()).toMatchObject({ bufferMs, mode: 'auto' })
+    expect(r.inputs()).toHaveLength(sent)
+  })
 })

@@ -488,7 +488,7 @@ it('closes an image that finished drawing after a seek and silences late errors 
 const REFUSED = 'The player could not verify the pictures needed for this shot.'
 
 // Two approved pans in a row: source frames 0 to 23 (0 s to 1 s) and 24 to 47 (1 s to 2 s).
-const twoPans = () => {
+const twoPans = (take?: Decision['take']) => {
   const firsts: number[] = []
   mock.open.mockImplementationOnce(async (_g: unknown, s: Window, hooks: { decision: (d: Decision) => void }) => ({
     destroy: mock.release, pause: mock.pause,
@@ -498,7 +498,7 @@ const twoPans = () => {
       for (const [first, last] of [[0, 23], [24, 47]] as const) {
         const span = outputsIn(base + first, base + last, base + s.next, [2, 5])
         firsts.push(span.first)
-        hooks.decision({ first, last, reason: 'moved', shot: {
+        hooks.decision({ first, last, reason: 'moved', take: first ? undefined : take, shot: {
           frames: [first, last], verdict: 'moved', ...span, moved: { tracks: [], lead: 0, tau: 0.02 },
         } })
       }
@@ -508,7 +508,8 @@ const twoPans = () => {
 }
 
 it.for(['prime', 'draw'] as const)('keeps converting the next pan after a refused display %s and retries that shot only after a seek', async (step) => {
-  const firsts = twoPans()
+  const release = vi.fn()
+  const firsts = twoPans(() => ({ pictures: vi.fn() as unknown as Pictures, release }))
   const earlier = (k: number) => k < firsts[1]!
   mock.prime.mockImplementation(async (k: number) => {
     if (step === 'prime' && earlier(k)) throw new UnverifiedPictures(REFUSED)
@@ -525,6 +526,9 @@ it.for(['prime', 'draw'] as const)('keeps converting the next pan after a refuse
   await vi.waitFor(() => expect(tries()).toBe(1))
   await vi.waitFor(() => expect(latest()?.decisions[0]).toMatchObject({ start: 0, converted: false, reason: 'unverified pictures' }))
   expect(mock.close).toHaveBeenCalled()
+  // The refused shot's retained pixels are freed at once, after its display source closed.
+  expect(release).toHaveBeenCalledOnce()
+  expect(mock.close).toHaveBeenCalledBefore(release)
   expect(latest()?.plans.map((p) => p.start)).toEqual([1])
   // Playback reaches the second pan without a seek. The refused pan is not read again in this epoch.
   for (const time of [0.5, 0.9, 1.05, 1.2]) {
@@ -533,15 +537,41 @@ it.for(['prime', 'draw'] as const)('keeps converting the next pan after a refuse
   }
   await vi.waitFor(() => expect(frames().some((p) => p.join.shot === 24)).toBe(true))
   expect(frames().every((p) => p.join.shot === 24)).toBe(true)
+  expect(release.mock.invocationCallOrder[0]).toBeLessThan(mock.begin.mock.invocationCallOrder[1]!)
   expect(tries()).toBe(1)
   expect(mock.begin).toHaveBeenCalledTimes(2)
   expect(mock.display).not.toHaveBeenCalled()
   expect(sent.some((m) => m.type === 'original')).toBe(false)
-  // A seek starts a new epoch, in which the shot is tried again.
-  handle(clock(2, 0.2))
+  // A seek starts a new epoch, in which the shot is tried again. On the page a seek keeps the revision.
+  handle({ ...clock(2, 0.2), revision: 1 })
   await vi.waitFor(() => expect(tries()).toBe(2))
   expect(sent.filter((m) => m.type === 'plans').some((m) => m.plans.length === 2)).toBe(true)
   await vi.waitFor(() => expect(latest()?.decisions[0]).toMatchObject({ converted: false, reason: 'unverified pictures' }))
+  expect(sent.some((m) => m.type === 'original')).toBe(false)
+})
+
+it('converts a refused shot again after a seek and forgets the refusal there', async () => {
+  const firsts = twoPans()
+  let refused = 0
+  mock.draw.mockImplementation(async (k: number) => {
+    if (k < firsts[1]! && !refused++) throw new UnverifiedPictures(REFUSED)
+    return { from: k / 60, to: (k + 1) / 60, notBefore: 0, image: { close: vi.fn() } }
+  })
+  const { handle, sent, frames } = setup()
+  const plans = () => sent.filter((m) => m.type === 'plans')
+  handle(clock(1, 0.2))
+  handle(fragment(0, 96))
+  await vi.waitFor(() => expect(plans().at(-1)?.decisions[0]).toMatchObject({ converted: false, reason: 'unverified pictures' }))
+  handle({ ...clock(2, 0.2), revision: 1 })
+  await vi.waitFor(() => expect(frames().some((p) => p.epoch === 2 && p.join.shot === 0)).toBe(true))
+  expect(plans().at(-1)?.decisions[0]).toMatchObject({ start: 0, converted: true })
+  // The shot is selected once in the new epoch, not again on every clock.
+  const count = plans().length
+  for (const time of [0.25, 0.3, 0.35, 0.4]) {
+    handle({ ...clock(2, time), revision: 1 })
+    await nextTurn()
+  }
+  expect(plans().length - count).toBeLessThanOrEqual(1)
   expect(sent.some((m) => m.type === 'original')).toBe(false)
 })
 

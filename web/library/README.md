@@ -270,7 +270,8 @@ against `start <= video.currentTime && video.currentTime < end`. Check `cadence.
 whether the overlay is actually shown. A mode change or new run clears decisions until the worker replies.
 
 `cadence.stats()` returns a snapshot. `approved` counts shots accepted under the default checks and `held`
-counts flagged outputs in those shots. `received` counts active pictures delivered to the page, `shown`
+counts flagged outputs in those shots. `shots`, `approved` and `held` are running totals of `shot` events,
+so a shot judged again after a seek counts again. `received` counts active pictures delivered to the page, `shown`
 counts transfers to the visible canvas including unmodified source copies, `queued` counts waiting pictures, `expired` counts late or excess
 pictures and pictures passed over while matching a late start, and `discarded` counts interruptions
 such as a seek. The browser's compositor and display can
@@ -315,6 +316,10 @@ stops the worker, closes queued bitmaps, removes listeners and hides the canvas.
 - For 8-bit H.264 when the browser returns RGB, or 8/10-bit HEVC, supply the optional decoder with
   `decoderUrl: '/cadence-video.wasm'`. Host that asset yourself. It is separate from the npm archive and
   loads only when needed. The module assumes limited-range BT.709 when the bitstream omits the colour tags.
+- H.264 needs an IDR picture at least every 20 seconds (480 frames). Open-GOP H.264 (x264 `--open-gop`),
+  whose later random access points are not IDR pictures, therefore stays original. When 20 seconds of
+  video arrive without another IDR picture, the host gets `original` with the reason "No usable random
+  access point in twenty seconds." A run that starts after a seek in such a video converts nothing.
 - Supplying `decoderUrl` also enables an optional WebAssembly SIMD comparison inside the worker.
   It compares the two reads of each native I420 scan frame without fetching the decoder. If SIMD is
   unavailable the worker compares the same bytes in JavaScript. Hosts that disallow WebAssembly

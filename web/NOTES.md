@@ -8053,3 +8053,38 @@ resource counters. The values checked in 113 linking reports, 87
 tracking reports, 53 ordering reports and 21 analysis reports
 matched both builds. The npm dry run contained seven files and no
 media. Two independent builds produced identical package bytes.
+
+## Review of the live library, 19 December 2026
+
+Six readers each read one part of the live library at `b139883`. A
+second reader tried to refute each finding and wrote a failing unit
+test for each one that remained. No finding showed a wrong picture.
+Four defects remained, and each test is now in the suite.
+
+- A refused display read ended Cadence until the next seek. At
+  `ac0755b` the refusal has its own error type. The render task
+  catches only that type around the display's prime and draw. That
+  shot stays original until the next seek or settings change, and
+  `decisions()` gives the reason `unverified pictures`. The pictures
+  already sent were verified, and the canvas hides where they stop.
+  Every other error still ends the run. A decoder output of another
+  colour depth than the track also still ends the run, because it is
+  the same for every shot of the run.
+- At the true end, a refused final batch dropped the shot that a cut
+  at the batch's first frame had closed. At `a9f9948` that shot is
+  judged before the release. A refused batch before the true end
+  still ends the run at once, without judging that shot.
+- A pan that a buffered recheck approved during its playback did not
+  get the extra entry cycle of a late approval. Fixed at `ba8c82c`.
+- After `destroy()`, `setBufferMs` and `setMode` accepted invalid
+  values without a `RangeError`. At `d921d5b` they check the value
+  first. Valid values after `destroy()` are still ignored.
+
+Not changed: H.264 whose random access points are not IDR pictures
+(x264 `--open-gop`) still never converts. The run ends as the
+original after 20 seconds of video. Starting a decode at a picture
+that is not an IDR is where a wrong picture could come from, and it
+needs real files on every decoder first. The README scope now states
+this limit, and `tests/stream/mp4.test.ts` states today's behaviour.
+The README also says that the shot counters of `stats()` are running
+totals of `shot` events.

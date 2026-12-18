@@ -8088,3 +8088,13 @@ needs real files on every decoder first. The README scope now states
 this limit, and `tests/stream/mp4.test.ts` states today's behaviour.
 The README also says that the shot counters of `stats()` are running
 totals of `shot` events.
+
+A second review of these fixes found one defect. When the display
+refused a pan just after a late entry had sent two pictures, the
+worker took the pan out of `plans()`, so the page no longer waited for
+a buffered run and showed the two pictures for about 42 ms. At
+`a4fd1a5` the page also looks for the shot in `decisions()` and waits
+as before. New tests also prove that the refused shot frees its
+retained pixels at once, that a retry after a seek selects it only
+once, and that a run after a seek in open-GOP H.264 waits without an
+event.

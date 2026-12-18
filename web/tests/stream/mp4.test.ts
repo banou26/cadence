@@ -116,8 +116,9 @@ const openGop = (count: number, keyint: number, key = RECOVERY) => {
   return join(moof(moof(0).length + 8), box('mdat', ...samples.map((x) => x.data))).buffer
 }
 
-// TODAY'S LIMIT (library README, Scope of this alpha): H.264 needs an IDR picture at least every 20 seconds
-// (480 frames). Open-GOP H.264 stays original and the host gets `original` with the reason below. Starting a
+// TODAY'S LIMIT (library README, Scope of this alpha): H.264 needs an IDR picture at least every 480 frames
+// (20 seconds at 24 fps). Open-GOP H.264 stays original and the host gets `original` with the reason below,
+// or, in a run that starts after a seek, no event at all. Starting a
 // decode at a picture that is not an IDR needs real files on every decoder first. Turn these round then.
 describe('open-GOP H.264, a stated limit of this alpha', () => {
   it('reads only IDR pictures as random access points, not recovery point I pictures', () => {
@@ -135,5 +136,14 @@ describe('open-GOP H.264, a stated limit of this alpha', () => {
     const closed = windowOf(track, 0)
     append(closed, videoSamples(track, openGop(500, 24, IDR), 0))
     expect(closed.groups.length).toBeGreaterThan(10)
+  })
+
+  it('waits without an event in a run that starts after a seek past the only IDR picture', () => {
+    const track = videoTrack(init())
+    const s = windowOf(track, 1)
+    // 599 pictures after the first IDR: recovery points and P pictures only. Nothing is kept and nothing throws.
+    append(s, videoSamples(track, openGop(600, 24), 0).slice(1))
+    expect(s.groups).toEqual([])
+    expect(s.pending).toEqual([])
   })
 })

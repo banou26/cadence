@@ -6,6 +6,7 @@ import { directDrawer, drawer, LAYERS } from '../../src/render/index.ts'
 import { I420_BYTES, readerLife } from '../../src/source/decode.ts'
 import { BT709 } from '../../src/source/host.ts'
 import { firstReusable, paintOn, requiredRange } from '../../src/stream/paint.ts'
+import { UnverifiedPictures } from '../../src/stream/unverified.ts'
 import { append, windowOf } from '../../src/stream/window.ts'
 import { recorder } from '../render/recorder.ts'
 
@@ -126,9 +127,48 @@ describe('the frames for a checked output', () => {
         expect(events.splice(0)).toEqual(['draw', 'wait', 'transfer'])
         await pan.draw(10)
         expect(events.splice(0)).toEqual(['15-16', 'wait', 'draw', 'wait', 'transfer'])
-        await expect(pan.draw(12)).rejects.toThrow('verify')
+        // A refused read has its own type, so the session leaves only this shot original.
+        const refused = pan.draw(12)
+        await expect(refused).rejects.toThrow('verify')
+        await expect(refused).rejects.toBeInstanceOf(UnverifiedPictures)
         expect(events).toEqual(['17-17', 'wait'])
       } else expect(events).toEqual(pending)
+    } finally { painter.destroy() }
+    expect(made.every((x) => x.destroyed)).toBe(true)
+  })
+
+  it('ends the run, not only the shot, when the decoder gives another colour depth than the track', async () => {
+    const { g, device, made } = recorder()
+    const encoder = device.createCommandEncoder
+    const pass = { setPipeline() {}, setBindGroup() {}, draw() {}, end() {} }
+    device.createCommandEncoder = () => ({ ...encoder(), beginRenderPass: () => pass })
+    g.device.createRenderPipelineAsync = async () => ({ getBindGroupLayout: vi.fn() }) as unknown as GPURenderPipeline
+    const context = { configure() {}, unconfigure() {}, getCurrentTexture: () => ({ createView: vi.fn() }) }
+    vi.stubGlobal('navigator', { gpu: { getPreferredCanvasFormat: () => 'bgra8unorm' } })
+    vi.stubGlobal('OffscreenCanvas', function () {
+      return { getContext: () => context, transferToImageBitmap: vi.fn() }
+    })
+    const s = windowOf({ id: 1, timescale: 90000, config: { codec: 'avc1' }, lengthSize: 4, defaults: { duration: 0, size: 0, flags: 0 } }, 0)
+    append(s, Array.from({ length: 24 }, (_, n) => ({ time: n / 24, data: Uint8Array.of(n), key: !n })), true)
+    const bytes = new Uint8Array(I420_BYTES)
+    const { untilClosed, abort } = readerLife()
+    s.planes = () => ({
+      keyBefore: () => 0, untilClosed, close: abort,
+      range: async (a, b, take) => {
+        for (let i = a; i <= b; i++) await take(i, bytes, BT709, { native: true, format: 'I420', matrix: 'bt709', depth: 10 })
+        return { verdict: 'frames', rejected: [], failed: [], passes: 1, flushed: [] }
+      },
+    })
+    const painter = await paintOn(g)
+    try {
+      const pan = (await painter.begin(s, {
+        frames: [0, 23], first: 0, outputs: 60, verdict: 'moved',
+        moved: { tau: 0.01, lead: 0, tracks: [{ model: 'identity', size: [1080, 1920], support: 1, frames: 24 }] },
+      }))!
+      // The decoder's output kind is the same for every shot of the run. This error is not a refusal.
+      const primed = pan.prime(0)
+      await expect(primed).rejects.toThrow('matching native colour')
+      await expect(primed).rejects.not.toBeInstanceOf(UnverifiedPictures)
     } finally { painter.destroy() }
     expect(made.every((x) => x.destroyed)).toBe(true)
   })

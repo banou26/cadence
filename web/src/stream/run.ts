@@ -18,6 +18,7 @@ import { videoSamples, videoTrack } from './mp4.ts'
 import { paintOn } from './paint.ts'
 import { independentLimit, playbackShot, selectionOf } from './selection.ts'
 import { surfaceGrid, swatchOf } from './swatches.ts'
+import { UnverifiedPictures } from './unverified.ts'
 import { append, appendEnd, bufferedEnd, displayLead, feedOf, frameOffset, intervalOf, ready, scanEnd, timeAt, windowOf } from './window.ts'
 
 type Painter = Awaited<ReturnType<typeof paintOn>>
@@ -27,6 +28,8 @@ type Plan = {
   selected?: PlaybackShot, revision?: number, pixels?: Retained, claim?: Claim, sent?: number,
   deferred?: Deferred, selectedEpoch?: number, tried?: number, lateEpoch?: number,
   partial?: Pick<Current, 'epoch' | 'k' | 'colour' | 'offeredUntil'>,
+  /** The epoch in which the display could not verify this shot's pictures. */
+  unverified?: number,
 }
 type Current = {
   plan: Plan, epoch: number, k: number, join: boolean, colour?: DisplayColour, colourBy?: number, offeredUntil?: number,
@@ -90,6 +93,7 @@ const preparedWhole = (s: Window, plan: Plan, shot: Shot, clock: Clock, began: n
 }
 
 const CHECKING = 'checking buffered pictures'
+const UNVERIFIED = 'unverified pictures'
 
 // The cumulative positions 0, 2, 5, 6, 9, 11, 12, 15 hit every residue
 // modulo eight. A fixed even stride can miss every reported drawing.
@@ -148,6 +152,11 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     p.reason = selected?.reason ?? (mode === 'original' ? 'original mode' : p.autoReason)
     if (shot && !p.selected) p.reason = 'repeated frame holds'
     if (requested(p)) p.reason = clock.ended || p.end <= clock.time ? 'already playing' : CHECKING
+    // A shot whose display pictures were refused stays original until the next seek or settings change.
+    if (p.unverified === clock.epoch) {
+      p.selected = undefined
+      p.reason = UNVERIFIED
+    } else p.unverified = undefined
     p.selectedEpoch = clock.epoch
     p.revision = clock.revision
     changed = true
@@ -200,6 +209,25 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       if (!busy) void work()
     }
   }
+  // A refused display read leaves only this shot original until the next seek or settings change.
+  // The pictures already sent were verified. Every other error still ends the run.
+  const verified = async <T>(active: Current, read: Promise<T>) => {
+    try {
+      return { value: await read }
+    } catch (error) {
+      if (!(error instanceof UnverifiedPictures)) throw error
+      active.source.close()
+      if (current === active) current = undefined
+      const { plan } = active
+      release(plan)
+      plan.partial = undefined
+      plan.unverified = active.epoch
+      plan.selected = undefined
+      plan.reason = UNVERIFIED
+      changed = true
+      render()
+    }
+  }
   const priority = async (work: () => Promise<void>) => {
     urgent = work()
     try { await urgent } finally { urgent = undefined }
@@ -209,7 +237,8 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     const base = firstReadable(s)
     for (const p of plans) {
       const refresh = p.deferred && (p.selectedEpoch !== epoch || (p.reason === CHECKING && p.end <= time))
-      if (p.first >= base && (p.revision !== revision || refresh)) select(p, s)
+      const retry = p.unverified !== undefined && p.unverified !== epoch
+      if (p.first >= base && (p.revision !== revision || refresh || retry)) select(p, s)
     }
     // Reading from the last key frame and filling a cold texture array can take seconds
     // with either decoder. Only the short display queue below can send pictures to the page.
@@ -277,7 +306,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         plan.partial = undefined
         current = { plan, epoch, source, join: time > plan.start, ...partial,
           k: Math.max(firstDue(s, shot, time), partial?.k ?? 0) }
-        if (clock.epoch === epoch && (plan.start > clock.time || current.join)) await source.prime(current.k)
+        if (clock.epoch === epoch && (plan.start > clock.time || current.join) && !await verified(current, source.prime(current.k))) return
         if (clock.epoch === epoch && current.join && !partial) {
           current.k = preparedWhole(s, plan, shot, clock, time)
         }
@@ -311,7 +340,9 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         if (!slot || slot.to <= clock.time) continue
         current.colour ??= clock.colour ?? 'bt709'
         const began = clock.time
-        const picture = await current.source.draw(k, current.colour)
+        const read = await verified(current, current.source.draw(k, current.colour))
+        if (!read) return
+        const picture = read.value
         if (!picture) continue
         const whole = !picture.sourceOnly && k % 5 === 0
         if (whole) {

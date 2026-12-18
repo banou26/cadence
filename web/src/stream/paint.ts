@@ -12,6 +12,7 @@ import { FAR, planOf, shotOf, sourcePlan } from '../render/host.ts'
 import { directDrawer, engine, LAYERS } from '../render/index.ts'
 import { units16 } from '../source/host.ts'
 import { frameSource } from '../source/index.ts'
+import { UnverifiedPictures } from './unverified.ts'
 import { displayInterval, feedOf, frameOffset } from './window.ts'
 
 /** Monotone renderer reads. No future read can evict any of the current output's suppliers. */
@@ -53,6 +54,7 @@ export const paintOn = async (g: Gpu) => {
     const read = await frameSource(g, data.feed, {
       native: true, luma: false,
       onCard: (n, rgb, kind) => {
+        // The decoder's output kind is the same for every shot of a run, so a mismatch ends the run.
         if (!kind.native || (kind.depth ?? 8) !== (s.track.depth ?? 8)) throw new Error('The renderer did not receive matching native colour.')
         e.putFromCard(n + data.base - a, rgb)
       },
@@ -72,7 +74,7 @@ export const paintOn = async (g: Gpu) => {
       if (!next) return
       const mode = drawing && next.first === next.last ? 'draw' : 'card'
       const result = await read.range(a - data.base + next.first, a - data.base + next.last, mode)
-      if (result.verdict !== 'frames') throw new Error('The player could not verify the pictures needed for this shot.')
+      if (result.verdict !== 'frames') throw new UnverifiedPictures('The player could not verify the pictures needed for this shot.')
       through = next.last
     }
     const prime = async (k: number) => {

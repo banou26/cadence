@@ -10,6 +10,7 @@ import { outputsIn } from '../../src/record/index.ts'
 import { attachCadence } from '../../src/stream/index.ts'
 import { matchVideo } from '../../src/stream/colour.ts'
 import { session } from '../../src/stream/run.ts'
+import { UnverifiedPictures } from '../../src/stream/unverified.ts'
 import { displayInterval, frameOffset } from '../../src/stream/window.ts'
 
 const mock = vi.hoisted(() => ({
@@ -482,6 +483,102 @@ it('closes an image that finished drawing after a seek and silences late errors 
   expect(mock.display).toHaveBeenCalledOnce()
   expect(sent.filter((m) => m.type === 'original')).toEqual([{ type: 'original', reason: 'primary error' }])
   expect(sent.filter((m) => m.type === 'received')).toHaveLength(1)
+})
+
+const REFUSED = 'The player could not verify the pictures needed for this shot.'
+
+// Two approved pans in a row: source frames 0 to 23 (0 s to 1 s) and 24 to 47 (1 s to 2 s).
+const twoPans = () => {
+  const firsts: number[] = []
+  mock.open.mockImplementationOnce(async (_g: unknown, s: Window, hooks: { decision: (d: Decision) => void }) => ({
+    destroy: mock.release, pause: mock.pause,
+    scan: async (g: Group) => {
+      if (g.first) return
+      const base = frameOffset(s)
+      for (const [first, last] of [[0, 23], [24, 47]] as const) {
+        const span = outputsIn(base + first, base + last, base + s.next, [2, 5])
+        firsts.push(span.first)
+        hooks.decision({ first, last, reason: 'moved', shot: {
+          frames: [first, last], verdict: 'moved', ...span, moved: { tracks: [], lead: 0, tau: 0.02 },
+        } })
+      }
+    },
+  }))
+  return firsts
+}
+
+it.for(['prime', 'draw'] as const)('keeps converting the next pan after a refused display %s and retries that shot only after a seek', async (step) => {
+  const firsts = twoPans()
+  const earlier = (k: number) => k < firsts[1]!
+  mock.prime.mockImplementation(async (k: number) => {
+    if (step === 'prime' && earlier(k)) throw new UnverifiedPictures(REFUSED)
+  })
+  mock.draw.mockImplementation(async (k: number) => {
+    if (step === 'draw' && earlier(k)) throw new UnverifiedPictures(REFUSED)
+    return { from: k / 60, to: (k + 1) / 60, notBefore: 0, image: { close: vi.fn() } }
+  })
+  const { handle, sent, frames } = setup()
+  const latest = () => sent.filter((m) => m.type === 'plans').at(-1)
+  const tries = () => mock[step].mock.calls.filter(([k]) => earlier(k as number)).length
+  handle(clock(1, 0.2))
+  handle(fragment(0, 96))
+  await vi.waitFor(() => expect(tries()).toBe(1))
+  await vi.waitFor(() => expect(latest()?.decisions[0]).toMatchObject({ start: 0, converted: false, reason: 'unverified pictures' }))
+  expect(mock.close).toHaveBeenCalled()
+  expect(latest()?.plans.map((p) => p.start)).toEqual([1])
+  // Playback reaches the second pan without a seek. The refused pan is not read again in this epoch.
+  for (const time of [0.5, 0.9, 1.05, 1.2]) {
+    handle(clock(1, time))
+    await nextTurn()
+  }
+  await vi.waitFor(() => expect(frames().some((p) => p.join.shot === 24)).toBe(true))
+  expect(frames().every((p) => p.join.shot === 24)).toBe(true)
+  expect(tries()).toBe(1)
+  expect(mock.begin).toHaveBeenCalledTimes(2)
+  expect(mock.display).not.toHaveBeenCalled()
+  expect(sent.some((m) => m.type === 'original')).toBe(false)
+  // A seek starts a new epoch, in which the shot is tried again.
+  handle(clock(2, 0.2))
+  await vi.waitFor(() => expect(tries()).toBe(2))
+  expect(sent.filter((m) => m.type === 'plans').some((m) => m.plans.length === 2)).toBe(true)
+  await vi.waitFor(() => expect(latest()?.decisions[0]).toMatchObject({ converted: false, reason: 'unverified pictures' }))
+  expect(sent.some((m) => m.type === 'original')).toBe(false)
+})
+
+it.for(['prime', 'draw'] as const)('still ends the run on any other error from the display %s', async (step) => {
+  mock[step].mockRejectedValue(new Error('device failed'))
+  const { handle, sent, frames } = setup()
+  handle(clock(1, 0.2))
+  handle(fragment(0, 73))
+  await vi.waitFor(() => expect(sent.filter((m) => m.type === 'original')).toEqual([{ type: 'original', reason: 'device failed' }]))
+  expect(mock.display).toHaveBeenCalledOnce()
+  expect(frames()).toEqual([])
+  handle(clock(1, 0.3))
+  await nextTurn()
+  expect(mock[step]).toHaveBeenCalledOnce()
+})
+
+it('hides the canvas where the pictures of a refused pan stop, and the run goes on', async () => {
+  eightSecondPan((k) => k >= 300 ? Promise.reject(new UnverifiedPictures(REFUSED)) : undefined)
+  const { client, canvas, video, shown, tick } = await playback(0, 1, 300)
+  let entries = 0, last = 0, visible = false
+  for (let i = 0; i < 9 * 120; i++) {
+    await tick(i, 120)
+    if (!canvas.hidden) {
+      if (!visible) entries++
+      last = video.currentTime
+    }
+    visible = !canvas.hidden
+  }
+  expect(entries).toBe(1)
+  // The last picture sent, output 299, covers 5 s to 5 s plus one output. The canvas hides at its end.
+  expect(Math.max(...shown)).toBe(299)
+  expect(last).toBeGreaterThan(4.9)
+  expect(last).toBeLessThanOrEqual(5 + 1 / 60 + 1e-9)
+  expect(client.decisions()).toEqual([expect.objectContaining({ converted: false, reason: 'unverified pictures' })])
+  expect(client.plans()).toEqual([])
+  expect(client.stats()).toMatchObject({ runs: 1 })
+  client.destroy()
 })
 
 it('accepts appends while hidden, scans when visible and releases the display GPU before replay', async () => {

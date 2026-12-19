@@ -227,6 +227,20 @@ def test_a_caption_of_strokes_across_a_slanted_pan_counts_the_carry_across_them_
     assert max(r['pinned blob'] for t, r in rows.items() if 0 < t < count - 1 and off(t) == 0.2) < 64
 
 
+def test_strokes_along_a_pair_of_the_pan_are_not_tested_on_it_but_on_the_pairs_that_move_them_across(device):
+    """The first sign in the proof (the reading review's B3, its second case): horizontal strokes on a pan of 8 px a frame
+    across, whose vertical part is 3 px on every other pair and 0 on the others. On a pair of (8, 0) the lead moves
+    them along themselves, which the window cannot tell from staying: not tested there, they are proven on the pairs
+    of (8, 3). Read in full, those pairs are tested and never told, and all but the strokes' ends are lost."""
+    y, x = torch.meshgrid(torch.arange(SIZE[0], device=device), torch.arange(SIZE[1], device=device), indexing='ij')
+    lines = rimmed((y >= 40) & (y < 88) & (x >= 30) & (x < 162) & (y % 8 < 2))
+    count = 12
+    lead = moves([-8.0 * n for n in range(count)], device, [-3.0 * ((n + 1) // 2) for n in range(count)])
+    tracks, frames = caption(device, count, lead=lead, shape=lambda n: lines)
+    reader = pinned.Reader(frames, tracks[1])
+    assert all(reader.pins(n).sum() > 0.5 * pinned.sharp(frames[n]).sum() for n in (3, 5, 7))
+
+
 def test_a_caption_that_drifts_a_pixel_a_frame_is_still_to_the_reading_on_a_fast_pan(device):
     """The place test takes the best match within a pixel, frame to frame: a part that floats a pixel a frame or less
     stays in place for it, and on a fast pan (every pair 2 px or more) it is proven and counted at the lead's carry.

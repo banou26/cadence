@@ -1,7 +1,7 @@
 import type { Power } from '../src/device.ts'
 import type { CadenceDecision, Diagnostic, Output } from '../src/stream/messages.ts'
 
-import { askTap, tapStop } from '../src/stages.ts'
+import { askTap, tapForget, tapStop } from '../src/stages.ts'
 import { session } from '../src/stream/run.ts'
 
 // (pin1, step 0) The stage tap (src/stages.ts) on the worker's own session (src/stream/run.ts), run in this page on a
@@ -58,4 +58,16 @@ export const stagesSession = async (base64: string, shots: number, ask: { on: bo
     handle({ type: 'give-end', from: 0, to: 0 })
     tapStop()
   }
+}
+
+// (pin1) The tap's per-submit log in this page, for every harness entry (tests/rig.ts with CADENCE_TAP=1): each submit
+// of the link card and of the evidence kept until taken. The tap makes its stages too, and they are dropped.
+const tapped: Extract<Diagnostic, { type: 'diagnostic-submit' }>[] = []
+export const tapSubmits = (on: boolean) => {
+  if (on) askTap({ type: 'diagnostic-stages', on: true }, (m) => { if (m.type === 'diagnostic-submit') tapped.push(m) })
+  else tapStop()
+}
+export const takeSubmits = () => {
+  tapForget()
+  return tapped.splice(0)
 }

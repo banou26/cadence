@@ -4,8 +4,9 @@ import type { Browser, Page } from 'playwright'
 import { spawn } from 'node:child_process'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { chromium } from 'playwright'
+import { expect } from 'vite-plus/test'
 
 // What a gpu test needs: in the `gpu` project, from rig/run.sh, the Chrome it started (over CDP) and the dev server's
 // address; in the `gpu-local` project (CADENCE_GPU_LOCAL=1, a machine without the rig), a dev server and Playwright's
@@ -72,8 +73,17 @@ export const openHarness = async (): Promise<{ browser: Browser, page: Page, clo
     await page.goto(`${url}/harness/`, { timeout: 30_000 })
     await page.waitForFunction(() => 'cadence' in window, undefined, { timeout: 30_000 })
     if (errors.length) throw new Error(`harness: ${errors.join('; ')}`)
+    // CADENCE_TAP=1: the stage tap's per-submit log of every harness entry, written to results/submits/ on close
+    const tapped = process.env.CADENCE_TAP === '1'
+    if (tapped) await page.evaluate(() => window.cadence.tapSubmits(true))
     const opened = browser
-    return { browser: opened, page, close: async () => { await page.close(); await opened.close(); await own?.stop() } }
+    const close = async () => {
+      if (tapped) writeResult(`submits/${basename(expect.getState().testPath ?? 'harness')}-${Date.now()}.json`, await page.evaluate(() => window.cadence.takeSubmits()))
+      await page.close()
+      await opened.close()
+      await own?.stop()
+    }
+    return { browser: opened, page, close }
   } catch (error) {
     await browser?.close().catch(() => {})
     await own?.stop()
@@ -88,7 +98,7 @@ export const call = <K extends keyof Entries>(page: Page, name: K, args: Paramet
   deadline(`${String(name)}`, ms, page.evaluate(([n, a]) => (window.cadence[n as K] as (...x: unknown[]) => unknown)(...(a as unknown[])), [name, args] as const)) as Promise<Awaited<ReturnType<Entries[K]>>>
 
 export const writeResult = (name: string, value: unknown) => {
-  const dir = join(need('CADENCE_OUT'), 'results')
-  mkdirSync(dir, { recursive: true })
-  writeFileSync(join(dir, name), JSON.stringify(value, null, 1))
+  const file = join(need('CADENCE_OUT'), 'results', name)
+  mkdirSync(dirname(file), { recursive: true })
+  writeFileSync(file, JSON.stringify(value, null, 1))
 }

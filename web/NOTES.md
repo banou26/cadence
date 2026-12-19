@@ -8939,3 +8939,181 @@ it:
 Not held by a unit test, by the review's planted faults: the state kept only for the tap (`gateHeld`, the plane
 hashes), which the scan does not see, and what a stage holds (a dropped `cuts` stage or a dropped field of `held`
 fails only the hardware test tests/stages.gpu.test.ts).
+
+## The pinned functions and their words, 20 December 2026
+
+pin1, step 2. The library of pinned functions is added at the end of
+[src/wgsl/arithmetic.wgsl](src/wgsl/arithmetic.wgsl). No kernel calls them yet, and no existing function changed. Every
+f32 `+`, `-` and `*` in them is one operation whose bits are XORed with a uniform +0 (the barrier). They use no `fma`,
+no card division and no card root. The zero reaches each function as its last parameter `z`: a module-scope uniform
+would take a binding in each of the 15 files that import arithmetic.wgsl, and an override is a pipeline constant that a
+compiler may fold.
+
+### The functions
+
+The cost is in pinned operations (one f32 operation and one XOR each). The proofs are on the exact host model
+[src/link/pinned.ts](src/link/pinned.ts), with [tools/pinned-proofs.ts](tools/pinned-proofs.ts).
+
+| Function | Cost | What it gives | Measured or proven |
+| --- | --- | --- | --- |
+| `pin`, `pin3`, `pin4` | 0 (one XOR) | the value, behind the barrier | (identity) |
+| `pmul`, `padd` | 1 | a b, a + b, each rounded alone | (one operation) |
+| `twoSumP` | 6 | hi + lo = a + b exactly (Knuth) | exact on 10^7 pairs (BigInt) |
+| `twoProdP` | 17 (13 with a split given) | hi + lo = a b exactly (Dekker, split by 4097) | exact on 10^7 pairs (BigInt) |
+| `prcp` | 12 | 1 / b, a quadratic start and two Newton steps, the exponent by bits | at most 1.150824 ulp over all 2^23 mantissas |
+| `divN` | 13 | a prcp(b) | deterministic, not correctly rounded |
+| `divCR` | 49 | a / b correctly rounded | equal to Math.fround(a / b), below |
+| `divOdd` | 0 (about 25 integer operations) | s / n, n a whole count with an odd part under 2^16 | equal on all significands for every divisor of the kernels |
+| `pinSqrt` | 19 and a walk of at most 4 steps | the root correctly rounded | equal on every mantissa at both parities and every subnormal |
+| `fmaExact` | 30 | a b + c rounded once (Boldo and Melquiond, rounding to odd) | equal to the true fma (BigInt) on 2 x 10^7 triples |
+| `samplePositionP` | 179 | samplePosition with every operation pinned | equal to samplePosition on an exact card on 975,000 cases |
+
+Choices that the plan left open:
+- `divCR` and `prcp` work on the significands in [1, 2) and move the exponent by bits. Only the domain edges see the
+  exponent. A quotient whose correct rounding at f32's precision is under 2^-126 is a zero, and so is a zero or
+  subnormal numerator. IEEE rounds a quotient in [2^-126 - 2^-150, 2^-126) up to 2^-126 on its subnormal grid; divCR
+  gives 0 there (the 4 cases of 729 that the first edge run found). No kernel divides into that range.
+- `divOdd` takes any odd part under 2^16 (the plan said 2^9): the first remainder shifted stays under 2^32. So it also
+  covers fft.wgsl 201's h w = 135 x 240 (odd part 2025), which the plan gives to divCR. The lead decides.
+- `pinSqrt` does not start from the card's `sqrt` (small.wgsl's walk does): it starts from three pinned Newton steps on
+  the seed 0x5f375a86 and one correction, then walks in integers. Over every f32 the walk moves at most once.
+- The helpers have their own names, new in every module: `struct Two`, `splitP`, `twoProdS`, `squareLimbs`,
+  `roundOddP`.
+
+### What the specifications promise, read today
+
+Read on 20 December 2026: the W3C Candidate Recommendation Draft of the WGSL specification of 28 November 2026
+(https://www.w3.org/TR/WGSL/) and the ECMA-262 draft of 17 December 2026 (https://tc39.es/ecma262/). The header of
+arithmetic.wgsl and the header of src/link/pinned.ts quote them.
+- WGSL 15.7.4.1 "Accuracy of Concrete Floating Point Expressions": x + y, x - y and x * y of f32 are "correctly rounded".
+  15.7.4 defines this as the exact value, or the smallest f32 above it, or the largest below it: either neighbour.
+  15.7.2 "Differences from IEEE-754": "No rounding mode is specified". So round to nearest is an assumption of the
+  model, and the words check it.
+- x / y: 2.5 ULP for |y| in [2^-126, 2^126]. sqrt: inherited from 1.0 / inverseSqrt(x), and inverseSqrt is 2 ULP.
+  fma: inherited from x * y + z, and 17.5.32 allows an ordinary multiply and add.
+- 15.7.5 "Reassociation and Fusion": an implementation may reassociate, and may fuse when the result is at least as
+  accurate.
+- 15.7.2: inputs and outputs of the operations of 15.7.4, and intermediate results of bitcast, may be flushed to zero.
+  The sign of a zero may be ignored. Under the finite math assumption a runtime infinity or NaN gives an indeterminate
+  value.
+- 15.7.6 "Floating Point Conversion": an integer that is not an f32 converts to either neighbour.
+- 17.2.1 "bitcast": a reinterpretation of bits. The barrier relies on two things the specification does not promise:
+  that no compiler can see that a uniform is zero, and that no compiler simplifies across integer bits. This was
+  measured (machine2: two Vulkan drivers and Metal), and the words check it on each card.
+- ECMA-262: 6.1.6.1 defines "the Number value for x" as roundTiesToEven to binary64; 6.1.6.1.4, .5 and .7 (multiply,
+  divide, add) round the exact result so; 21.3.2.17 Math.fround converts to binary32 with roundTiesToEven; 21.3.2.33
+  Math.sqrt returns the Number value of the exact root. So Math.fround of one double operation on f32 operands is the
+  f32 result (53 >= 2 x 24 + 2), and a run checks this on 10^6 quotients and roots against BigInt rationals. An fma is
+  not such an operation: Math.fround(a * b + c) gave another value than the true fma on 2,000,391 of 10^7 constructed
+  triples. So the model's fma is in BigInt rationals.
+
+### The proofs (tools/pinned-proofs.ts)
+
+`nice -n 19 node tools/pinned-proofs.ts <out> --jobs 4`, on this Mac: 104.3 s of wall time, 374 s of CPU. It resumes
+(a file a chunk) and logs each chunk with its counts. Every count of failures is 0:
+- prcp: all 2^23 mantissas, the largest error 1.150824110955 ulp (at b = 1.0014485120773315), 1,491 over 1 ulp;
+- divCR, every b mantissa with 64 a mantissas: 536,870,912 pairs;
+- divCR, 10^9 drawn pairs, both exponents in [-64, 63] (the kernels' sums, squares, energies, counts up to 2^21 and
+  places up to 2^11 lie inside; 121,431 quotients left the normal range and were zeros on both sides);
+- divCR, 10^7 drawn pairs over every normal exponent (1,270,269 zeros and 1,228,959 infinities on both sides);
+- divCR, 10^7 constructed pairs whose quotient lies at most 1.52e-5 ulp from a midpoint between two f32;
+- divCR at 729 edge pairs: zeros, signs, the smallest and largest normals, subnormals, infinities and NaN;
+- divOdd: all 2^23 significands for each of the 16 odd parts in use (1, 3, 5, 7, 9, 15, 21, 25, 27, 35, 45, 49, 63, 81,
+  257, 2025), each as o and as o 2^k for k from 1 to 4: 671,088,640 cases;
+- pinSqrt: every mantissa at both parities, every subnormal, every exponent with 4,096 mantissas: 26,206,207 cases, the
+  walk at most 1 step;
+- fmaExact: 10^7 drawn triples and 10^7 constructed ones (c = -RN(a b), moved by ulps, cut, deep cancellation, and
+  2,000,391 double rounding cases);
+- twoSumP and twoProdP: 10^7 pairs each, recovered exactly;
+- the premise: 10^6 quotients and roots, Math.fround against BigInt;
+- samplePositionP: 975,000 cases over the ends 1919, 1079, 959, 539, 239 and 134.
+
+Each proof went red first on a planted fault in its subject (`--plant`): prcp with one Newton step (1,712 ulp);
+divCR without its last move (676 of 10^6 near a midpoint wrong, 0 of the drawn ones) and without its correction;
+divOdd truncating; pinSqrt without its walk; fmaExact rounding to nearest where it rounds to odd (200,339 wrong, all
+double rounding cases); two-sum's fast form; Dekker's product without its last term. A fault I first planted did not
+fail: a split by 4096 in place of 4097 still gives exact products, so it is not a fault and was replaced. The quick forms
+of the same checks, each with its planted fault, are in [tests/link/pinned.test.ts](tests/link/pinned.test.ts) (under
+a second).
+
+### The words of exactOf (REPORT mode)
+
+[src/link/words.ts](src/link/words.ts) and [src/wgsl/words.wgsl](src/wgsl/words.wgsl): 3,640 cases, one thread each,
+compiled from arithmetic.wgsl as the kernels import it, in the same pass and the same read-back as exactOf's other two
+entries. Their words are compared with the model's. The result is `words` beside what exactOf returned before:
+`differ` (the held families), `subnormal`, `controls`, the count per family and the first six cases that differ.
+Nothing else changes: `exact`, `why`, `off` and `ran` are as before, so a card whose words differ keeps its analysis.
+The words pipeline is made in error scopes of its own, so a driver that does not take words.wgsl leaves no error on the
+device: that entry is then reported as not run. The stage tap's `adapter` stage does not carry the words (it is posted
+before exactOf runs), so no stage word changes.
+
+Which family catches what, from imagined cards in [tests/link/words.test.ts](tests/link/words.test.ts) (the words
+that differ, of each family's cases):
+- `round` (512): rounding toward zero (233), ties away from zero (26);
+- `zero` (24): a zero of -0 flips every pinned sign (24);
+- `fuse` (620): a product fused with the sum after it (256 of the padd(pmul(a, b), c) cases), prcp's Newton steps fused
+  (37);
+- `regroup` (896): (a + b) - a regrouped to b (128), two-sum's low part simplified to 0 (250);
+- `divide` (444), `root` (232), `count` (256), `place` (192): divCR, pinSqrt, divOdd and samplePositionP to the bit;
+- `subnormal` (80, its own count, WGSL lets a card flush): a card that flushes (77);
+- `control` (384, reported only): a b + c, (a + b) - a, a / b, sqrt, fma and prod(a, b) + c unpinned.
+
+### Hardware
+
+[tests/pinned.gpu.test.ts](tests/pinned.gpu.test.ts), in the `gpu` project (the rig's default and low-power adapters)
+and in `gpu-local`. For each adapter: exactOf's words equal the model in every held family and the check itself is
+exact as before; divCR equals the study's pinDiv on 2^20 pairs and pinSqrt the study's pinSqrt on 2^16 values (the
+study's functions are WGSL text inside the test, from machine2's pins-only.diff, renamed; they never enter `src`), and
+all of them equal the host's model and Math.fround; exactOf's time on fresh devices with and without the words, and the
+words' pipeline made from a text no cache has seen, are written to `results/pinned-times-<power>.json`.
+
+Ran on this Mac (`npm run test:gpu-local`, Chromium 151.0.7922.34 of Playwright, `apple metal-3` for both default and
+low-power), at b8a0294: 11 of 11 passed in 10.8 s (the 8 new tests and the 3 of tests/stages.gpu.test.ts). On both:
+- the words: 3,640 cases, 0 differ, 0 subnormal (this GPU keeps subnormals in these cases), 159 controls differ:
+  a b + c unpinned 64 of 64 (Metal fused it), (a + b) - a unpinned 64 of 64 (Metal regrouped it to b), the card's
+  a / b 16 of 64 and its sqrt 15 of 64 not correctly rounded; the card's fma and prod(a, b) + c agreed (0 of 64 each).
+  So in the very module of the words the compiler fuses and regroups where nothing stops it, and the pinned cases
+  still give the model's words;
+- divCR against the study's pinDiv: 0 apart of 1,048,576, both equal to the model and to Math.fround(a / b). A first
+  run drew the exponents in [-64, 63]: 128 quotients fell under 2^-126, where divCR gives a zero by its contract and
+  pinDiv falls back to the card's division, which missed the correctly rounded subnormal on 19 of them. The pairs are
+  now drawn in [-60, 60], so that every quotient is normal;
+- pinSqrt against the study's: 0 apart of 65,536, both equal to the model and to Math.fround(Math.sqrt(x)).
+
+Startup (the plan's stop line is 50 ms on the integrated AMD adapter; that is for the PC). On this Mac, median of 5
+fresh devices each: exactOf with the words 2.2 ms and without 1.8 ms on default, 2.1 and 1.7 ms on low-power, with
+compiled shaders in the browser's cache. Made from a text no cache has seen, the words' pipeline alone takes 35.5 ms
+(default) and 35.7 ms (low-power); the run before gave 45.5 and 46.0 ms, its first device 80.8 ms. In exactOf this
+compile runs beside the other two pipelines, so the time a first visit adds is at most that much; it is close to the
+stop line, and the integrated AMD adapter must be measured.
+
+`npm run stage:alpha` passed with the seven files. index.d.ts, messages.d.ts and colour.d.ts are the same bytes as
+fc2892f's build (no public type changed, so library/README.md is not changed). The worker grew from 647,530 to 682,867
+bytes; the client stayed at 21,221 bytes.
+
+Not run: anything on the PC (the 5090, the integrated AMD adapter), the 80 shots' stage words, the other hardware
+tests.
+
+### Commands
+
+From `web/`, with `cap=~/dev/agent/rigs/capped-run/capped.sh`:
+
+```sh
+nice -n 19 node tools/pinned-proofs.ts "$out/proofs" --jobs 4
+nice -n 19 node tools/pinned-proofs.ts "$out/red" --plant divcr-no-move --only divcr-midpoints --chunks 1
+CADENCE_OUT="$out" "$cap" -m 12 stages-local npm run test:gpu-local
+CADENCE_OUT="$out" "$cap" -m 12 cadence-gpu npm run test:gpu -- tests/pinned.gpu.test.ts
+```
+
+The last line is for the PC (the rig: the 5090 and the integrated AMD adapter; startup in
+`results/pinned-times-low-power.json`).
+
+### Landing
+
+- Adding text to arithmetic.wgsl changes the SHA-256 of every module that imports it, so the recorded call lists
+  tests/render/calls/*.txt and tests/gate/calls/evidence-*.txt now hold the new module hashes. Nothing else in them
+  changed.
+- words.wgsl is listed as not pinned in tests/wgsl/modules.ts: its controls are unpinned on purpose. The counts of
+  tests/wgsl/counts.json did not change; tests/host-counts.json lists src/link/pinned.ts and src/link/words.ts with no
+  count.
+- `gpu-local` now runs tests/pinned.gpu.test.ts too.

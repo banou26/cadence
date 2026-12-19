@@ -2,6 +2,7 @@ import type { Gpu, Power } from '../src/device.ts'
 
 import { bind, open, pipeline, read, scoped, storage, uniform } from '../src/device.ts'
 import { exactOf } from '../src/link/exact.ts'
+import { buildCases } from '../src/link/words.ts'
 import * as P from '../src/link/pinned.ts'
 import arithmetic from '../src/wgsl/arithmetic.wgsl?raw'
 import wordsWgsl from '../src/wgsl/words.wgsl?raw'
@@ -16,30 +17,53 @@ const gpu = (power: Power) => {
   return gpus.get(power)!
 }
 
-/** exactOf on the page's device for `power`, words and all */
-export const pinnedWords = async (power: Power) => {
-  const g = await gpu(power)
-  const r = await exactOf(g)
-  return { power, info: g.info, exact: r.exact, ran: r.ran, off: r.off, ms: r.ms, words: r.words, uncaptured: [...g.uncaptured] }
+/** exactOf on the page's device for `power`, words and all. `broken` (a test's question): the words' bind group lacks
+ * a binding, an error of the words' pass alone, on a fresh device of its own (closed after it) */
+export const pinnedWords = async (power: Power, broken = false) => {
+  const g = broken ? await open(power) : await gpu(power)
+  try {
+    const r = await exactOf(g, false, broken ? 'broken' : true)
+    return { power, info: g.info, exact: r.exact, ran: r.ran, why: r.why, off: r.off, ms: r.ms, words: r.words, uncaptured: [...g.uncaptured] }
+  } finally {
+    if (broken) g.device.destroy()
+  }
 }
 
-/** exactOf's ms on `n` fresh devices with the words and on `n` without, in turn (each device closed after its check);
- * the browser may keep compiled shaders across devices, so `cold` also times the words' module and pipeline made from
- * a text no cache has seen (its default word drawn) on `n` more fresh devices */
+/** exactOf's ms on fresh devices (each closed after its check), with the words and without, in turn:
+ * - `coldWith`, `coldWithout` (n + 1 each, first): exactOf with every text of the check and of the words new to every
+ *   shader cache (exactOf's `cold`: a drawn word written in), as on a first visit. Their first pair is also given apart
+ *   (`firstWith`, `firstWithout`): the first fresh devices of this timing, often slower for reasons not the words';
+ * - `withWords`, `without` (n each): the same texts every time, so the browser's caches hold them (a later visit);
+ * - `cold` (n): the words' module and pipeline alone made from a new text (step 2's first figure);
+ * - `casesMs`: the host's time to make the cases once (a first visit's share, not in the times above but the first).
+ * The words' cost on a first visit is median(coldWith) - median(coldWithout) + casesMs: that is the figure for the
+ * plan's 50 ms stop line. */
 export const pinnedTimes = async (power: Power, n: number) => {
-  const withWords: number[] = [], without: number[] = [], cold: number[] = []
+  const withWords: number[] = [], without: number[] = [], cold: number[] = [], coldWith: number[] = [], coldWithout: number[] = []
   let info: Gpu['info'] = {}
-  for (let k = 0; k < 2 * n; k++) {
+  const c0 = performance.now()
+  buildCases()
+  const casesMs = performance.now() - c0
+  const fresh = async (words: boolean, salt: number) => {
     const g = await open(power)
     info = g.info
     try {
-      const words = k % 2 === 0
-      const r = await exactOf(g, false, words)
+      const r = await exactOf(g, false, words, salt)
       if (!r.exact) throw new Error(`the check failed on a fresh device: ${r.why}`)
-      ;(words ? withWords : without).push(r.ms)
+      if (words && !r.words.ran) throw new Error(`the words did not run on a fresh device: ${r.words.why}`)
+      return r.ms
     } finally {
       g.device.destroy()
     }
+  }
+  const drawn = () => 1 + ((Math.random() * (2 ** 32 - 2)) >>> 0)
+  for (let k = 0; k < 2 * (n + 1); k++) {
+    const words = k % 2 === 0
+    ;(words ? coldWith : coldWithout).push(await fresh(words, drawn()))
+  }
+  for (let k = 0; k < 2 * n; k++) {
+    const words = k % 2 === 0
+    ;(words ? withWords : without).push(await fresh(words, 0))
   }
   for (let k = 0; k < n; k++) {
     const g = await open(power)
@@ -56,7 +80,7 @@ export const pinnedTimes = async (power: Power, n: number) => {
       g.device.destroy()
     }
   }
-  return { power, info, withWords, without, cold }
+  return { power, info, casesMs, firstWith: coldWith[0]!, firstWithout: coldWithout[0]!, coldWith, coldWithout, withWords, without, cold }
 }
 
 /** a seeded generator of u32 words (xorshift32) */

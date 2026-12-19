@@ -79,9 +79,11 @@ const generator = (seed: number) => {
 
 let made: Case[] | undefined
 
-/** The cases (about 4,096), made once. */
-export const wordCases = (): Case[] => {
-  if (made) return made
+/** The cases (about 4,096), made once a worker. */
+export const wordCases = (): Case[] => (made ??= buildCases())
+
+/** The cases made again (a test's question: the host's time to make them, the first visit's share). */
+export const buildCases = (): Case[] => {
   const next = generator(20261220)
   const r = (lo: number, hi: number, signed = true) => {
     const e = lo + (next() % (hi - lo + 1))
@@ -134,6 +136,8 @@ export const wordCases = (): Case[] => {
     const a = (q2 * b + d) / M
     if (Number.isInteger(a) && a >= 2 ** 23 && a < 2 ** 24) add(OP.divCR, 'divide', (k % 4 < 2 ? 1 : -1) * a * 2 ** -20, b * 2 ** -23)
   }
+  // the two pairs of 10^7 near a midpoint whose q1 lies an ulp above (divCR's downward move; the review of 7a9e771)
+  for (const [a, b] of [[0xb94be14f, 0x315529cb], [0xcba2fa37, 0xc831f4db]]) add(OP.divCR, 'divide', ofBits(a!), ofBits(b!))
   for (const b of [1, -3, f(0.1), 2 ** -126, f(2 ** 126 * 1.5)]) add(OP.divCR, 'divide', 0, b)
   // count: divOdd over the kernels' divisors (their odd parts and some powers of two)
   for (const n of [1, 2, 3, 4, 6, 9, 5, 12, 25, 45, 60, 81, 257, 32400, 63, 49]) {
@@ -162,7 +166,6 @@ export const wordCases = (): Case[] => {
   for (let k = 0; k < 64; k++) add(OP.cardSqrt, 'control', r(-60, 60, false))
   for (let k = 0; k < 64; k++) { const a = r(-25, 25), b = r(-25, 25); add(OP.cardFma, 'control', a, b, -P.pmul(a, b)) }
   for (let k = 0; k < 64; k++) { const a = r(-25, 25), b = r(-25, 25); add(OP.prodAdd, 'control', a, b, -P.pmul(a, b)) }
-  made = out
   return out
 }
 

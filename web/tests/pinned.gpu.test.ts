@@ -156,6 +156,14 @@ describe.for(POWERS)('the pinned functions on %s', (power) => {
     expect({ differ: r.words.differ, first: r.words.first }).toEqual({ differ: 0, first: r.words.subnormal ? expect.anything() : [] })
   })
 
+  it('an error of the words\' pass alone leaves the check\'s verdict as it is: exact, run, and no error on the device', async () => {
+    const r = await call(page, 'pinnedWords', [power, true], 120_000)
+    writeResult(`pinned-words-broken-${power}.json`, r)
+    expect({ exact: r.exact, ran: r.ran, why: r.why, off: r.off, uncaptured: r.uncaptured }).toEqual({ exact: true, ran: true, why: undefined, off: [], uncaptured: [] })
+    expect(r.words.ran).toBe(false)
+    expect(r.words.why).toMatch(/^its pass: /)
+  })
+
   it('divCR equals the study\'s pinDiv on 2^20 pairs, and both the host\'s Math.fround(a / b)', async () => {
     const r = await call(page, 'pinnedAgainst', [power, 'div', KERNELS, 'againstDiv', 1 << 20, 20261220], 180_000)
     writeResult(`pinned-div-${power}.json`, r)
@@ -170,10 +178,18 @@ describe.for(POWERS)('the pinned functions on %s', (power) => {
     expect({ apart: r.apart, oursOff: r.oursOff, theirsOff: r.theirsOff, first: r.first }).toEqual({ apart: 0, oursOff: 0, theirsOff: 0, first: [] })
   })
 
-  it('exactOf\'s time on fresh devices with and without the words (written, not held)', async () => {
+  it('exactOf\'s time on fresh devices with and without the words, cold and cached (written, not held)', async () => {
     const r = await call(page, 'pinnedTimes', [power, 5], 240_000)
     const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)]!
-    writeResult(`pinned-times-${power}.json`, { ...r, medianWith: median(r.withWords), medianWithout: median(r.without), added: median(r.withWords) - median(r.without), medianCold: median(r.cold) })
+    // addedFirstVisit is the figure for the plan's 50 ms stop line (harness/pinned.ts, pinnedTimes)
+    const addedCold = median(r.coldWith) - median(r.coldWithout)
+    writeResult(`pinned-times-${power}.json`, {
+      ...r, medianColdWith: median(r.coldWith), medianColdWithout: median(r.coldWithout), addedCold, addedFirstVisit: addedCold + r.casesMs,
+      addedFirst: r.firstWith - r.firstWithout, medianWith: median(r.withWords), medianWithout: median(r.without), added: median(r.withWords) - median(r.without),
+      medianCold: median(r.cold),
+    })
+    expect(r.coldWith).toHaveLength(6)
+    expect(r.coldWithout).toHaveLength(6)
     expect(r.withWords).toHaveLength(5)
     expect(r.without).toHaveLength(5)
     expect(r.cold).toHaveLength(5)

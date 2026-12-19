@@ -19,6 +19,7 @@ import voteWgsl from '../wgsl/vote.wgsl?raw'
 import wordsWgsl from '../wgsl/words.wgsl?raw'
 import { finer, inverse } from './chains.ts'
 import { matrixWords } from './card.ts'
+import type { HostReport } from './host-word.ts'
 import { caseWords, wordCases, wordsReport, type WordsReport } from './words.ts'
 
 const CELLS = 32400
@@ -88,6 +89,16 @@ export const offOf = (pairs: Float32Array, words: Float32Array, places: Float32A
   }
   if (cells) off.push(`${cells} places of ${CELLS}`)
   return off
+}
+
+/** (pin1, step 1) the host word's report, or not run (not asked, or its own error) */
+const hostOf = async (host?: () => HostReport | Promise<HostReport>): Promise<HostReport> => {
+  if (!host) return { ran: false, cases: 0, differ: 0, first: [], ms: 0, why: 'not asked' }
+  try {
+    return await host()
+  } catch (error) {
+    return { ran: false, cases: 0, differ: 0, first: [], ms: 0, why: String(error) }
+  }
 }
 
 /** (pin1, step 2) what the words entry gives when it did not run: its reason */
@@ -193,8 +204,12 @@ const wordsPass = async (g: Gpu, pipe: GPUComputePipeline, broken: boolean): Pro
  * false (a test's question) leaves the entry out, to time it; 'broken' (a test's question) breaks the words' pass.
  * `cold` (a test's question, to time a first visit): a nonzero u32 written into the check's two entries and into the
  * words' default word, so that no shader cache has seen their texts; the arithmetic is the same (the check's words
- * are ORed with the other entry's uniform field, which is 0 there; the words' default arm is never taken). */
-export const exactOf = async (g: Gpu, plain: boolean | 'broken' | 'fault' = false, withWords: boolean | 'broken' = true, cold = 0) => {
+ * are ORed with the other entry's uniform field, which is 0 there; the words' default arm is never taken).
+ * (pin1, step 1) `host` (in REPORT mode): the host word (src/link/host-word.ts hostReport, given by the caller: its
+ * fixture reaches the tracks and the order, which the play page's analyst loads only with the shadow), a fixture of
+ * the host's decision arithmetic run by this engine against its stored results; it changes nothing else, and its time
+ * is in `ms`. Not given: reported as not run. */
+export const exactOf = async (g: Gpu, plain: boolean | 'broken' | 'fault' = false, withWords: boolean | 'broken' = true, cold = 0, host?: () => HostReport | Promise<HostReport>) => {
   const t0 = performance.now()
   const { device } = g
   let code = arithmetic + '\n' + voteWgsl
@@ -256,11 +271,13 @@ export const exactOf = async (g: Gpu, plain: boolean | 'broken' | 'fault' = fals
   const scoped = (await popScopes(device)).filter((e): e is GPUError => e !== null).map((e) => e.message)
   const errors = [...g.uncaptured.slice(seen), ...scoped]
   g.uncaptured.push(...scoped)
-  if (errors.length) return { exact: false, ran: false, why: `a card error: ${errors[0]!.split('\n')[0]}`, off: [] as string[], ms: performance.now() - t0, words: notRun('a card error in the check') }
+  if (errors.length) return { exact: false, ran: false, why: `a card error: ${errors[0]!.split('\n')[0]}`, off: [] as string[], ms: performance.now() - t0, words: notRun('a card error in the check'), host: await hostOf(host) }
   if (thrown !== undefined) throw thrown
   const off = offOf(pairs, new Float32Array(data, 0, n * 8), new Float32Array(data, n * 32, CELLS * 3))
   const verdict = { exact: off.length === 0, ran: true, why: off.length ? `the card's arithmetic is not exact (${off.slice(0, 3).join('; ')}${off.length > 3 ? `; ${off.length - 3} more` : ''})` : undefined, off }
   const report = !withWords ? notRun('not asked') : got instanceof Error ? notRun(`its pipeline: ${got.message.split('\n')[0]}`)
     : await wordsPass(g, got!, withWords === 'broken')
-  return { ...verdict, ms: performance.now() - t0, words: report }
+  // (pin1, step 1) the host word, in the engine at hand: reported beside the card's words, nothing refused
+  const hosted = await hostOf(host)
+  return { ...verdict, ms: performance.now() - t0, words: report, host: hosted }
 }

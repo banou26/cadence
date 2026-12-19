@@ -228,7 +228,8 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
   // on, and the page says the check failed. A check that cannot run (its module does not compile on this driver, a
   // pipeline fails, the device is lost) is a check that failed, its reason kept: it never ends the analysis
   const e0 = now()
-  const exact = weak.ended ? undefined : await exactOf(g, o.plain).catch((error: unknown) => ({
+  // (pin1, step 1) the host word with it, loaded with the shadow's modules (dynamically: the page's graph stays lean)
+  const exact = weak.ended ? undefined : await exactOf(g, o.plain, true, 0, () => import('../link/host-word.ts').then((m) => m.hostReport())).catch((error: unknown) => ({
     exact: false, ran: false, why: (error instanceof Error ? error.message : String(error)).split('\n')[0]!, off: [] as string[], ms: now() - e0,
   }))
   mark('exact')

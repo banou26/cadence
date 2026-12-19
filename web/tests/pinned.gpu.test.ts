@@ -5,7 +5,8 @@ import { call, openHarness, writeResult } from './rig.ts'
 
 // (pin1, step 2) The pinned functions of src/wgsl/arithmetic.wgsl on the card it runs on (the `gpu` project: the rig's
 // default and low-power adapters; `gpu-local`: this Mac's GPU, through Playwright's Chromium):
-// - exactOf's words (src/link/words.ts) equal the exact host model (src/link/pinned.ts) in every held family;
+// - exactOf's words (src/link/words.ts) equal the exact host model (src/link/pinned.ts) in every held family, and its
+//   host word (src/link/host-word.ts, pin1 step 1) the stored results in the browser's own engine;
 // - divCR equal to the machine2 study's pinDiv on 2^20 pairs, and pinSqrt to the study's on 2^16 values (both also
 //   against the model and the host's Math.fround). The study's functions are in THIS file only (STUDY, from
 //   out/agents/lead/machine2/pins-only.diff, renamed): they use the card's own division and root and never enter src;
@@ -154,6 +155,9 @@ describe.for(POWERS)('the pinned functions on %s', (power) => {
     expect(r.words.ran, r.words.why).toBe(true)
     expect(r.words.cases).toBeGreaterThan(3500)
     expect({ differ: r.words.differ, first: r.words.first }).toEqual({ differ: 0, first: r.words.subnormal ? expect.anything() : [] })
+    // (pin1, step 1) the host word in this browser's own engine: its fixture's results the stored ones, to the bit
+    expect({ ran: r.host.ran, why: r.host.why, differ: r.host.differ, first: r.host.first }).toEqual({ ran: true, why: undefined, differ: 0, first: [] })
+    expect(r.host.cases).toBeGreaterThan(150)
   })
 
   it('an error of the words\' pass alone leaves the check\'s verdict as it is: exact, run, and no error on the device', async () => {

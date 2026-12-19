@@ -24,6 +24,8 @@
     "src/link/card.ts": {},
     "src/link/chains.ts": {},
     "src/link/exact.ts": {},
+    "src/link/host-word-data.ts": {},
+    "src/link/host-word.ts": {},
     "src/link/measure.ts": {},
     "src/link/pinned.ts": {},
     "src/link/solve.ts": {},

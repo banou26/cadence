@@ -2,6 +2,7 @@ import type { Gpu, Power } from '../src/device.ts'
 
 import { bind, open, pipeline, read, scoped, storage, uniform } from '../src/device.ts'
 import { exactOf } from '../src/link/exact.ts'
+import { hostReport } from '../src/link/host-word.ts'
 import { buildCases } from '../src/link/words.ts'
 import * as P from '../src/link/pinned.ts'
 import arithmetic from '../src/wgsl/arithmetic.wgsl?raw'
@@ -22,8 +23,8 @@ const gpu = (power: Power) => {
 export const pinnedWords = async (power: Power, broken = false) => {
   const g = broken ? await open(power) : await gpu(power)
   try {
-    const r = await exactOf(g, false, broken ? 'broken' : true)
-    return { power, info: g.info, exact: r.exact, ran: r.ran, why: r.why, off: r.off, ms: r.ms, words: r.words, uncaptured: [...g.uncaptured] }
+    const r = await exactOf(g, false, broken ? 'broken' : true, 0, hostReport)
+    return { power, info: g.info, userAgent: navigator.userAgent, exact: r.exact, ran: r.ran, why: r.why, off: r.off, ms: r.ms, words: r.words, host: r.host, uncaptured: [...g.uncaptured] }
   } finally {
     if (broken) g.device.destroy()
   }

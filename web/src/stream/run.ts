@@ -10,6 +10,7 @@ import type { Deferred } from './measure.ts'
 import { open } from '../device.ts'
 import { checkCompletion } from '../completion.ts'
 import { exactOf } from '../link/exact.ts'
+import { hostReport } from '../link/host-word.ts'
 import { tapOn, tapPower, tapStage } from '../stages.ts'
 import { nativeFeed } from '../source/decode.ts'
 import { decodeAhead } from './ahead.ts'
@@ -388,7 +389,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     if (!pending.length) return
     const g = scanning ?? await device()
     try {
-      const exact = !!scanning || (await exactOf(g)).exact
+      const exact = !!scanning || (await exactOf(g, false, true, 0, hostReport)).exact
       for (const p of pending) {
         if (!valid(p)) continue
         p.tried = epoch

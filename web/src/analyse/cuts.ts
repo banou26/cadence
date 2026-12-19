@@ -10,6 +10,8 @@
  * points within 2 of a peak that reach TOP of its height), the block scores of the identity and of every shift within a
  * pixel of a peak or of a top, each block explained when it reaches MATCH. */
 
+import { EXP_SCALE } from '../baked.ts'
+
 /** Every constant of episode.cuts, by the reference's own name (src/cadence/episode.py, 41e39a5). */
 export const REF = {
   SMALL: [270, 480],
@@ -59,7 +61,9 @@ export const linspace = (k: number) => {
 /** `_zoomed`'s grid at a log scale (the linspace times float32 exp(scale)) where grid_sample reads it: unnormalized
  * (align_corners) and clipped to the border; the 240 columns, then the 135 rows. */
 export const gridOf = (scale: number) => {
-  const e = f32(Math.exp(scale))
+  // (pin1) the f32 of exp(scale) baked (src/baked.ts EXP_SCALE, tools/bake.ts): Math.exp is implementation-approximated
+  const e = EXP_SCALE[String(scale)]
+  if (e === undefined) throw new RangeError(`no zoom of scale ${scale} is baked (tools/bake.ts SCALES)`)
   return { cols: linspace(LW).map((v) => f32(v * e)), rows: linspace(LH).map((v) => f32(v * e)) }
 }
 export const placesOf = (scale: number) => {

@@ -1,6 +1,7 @@
 /** The host's numbers of the seeds (tracks._seeds, _noise, _pairs and reach at the snapshot), made with the reference's
  * operations and roundings: doubles where it holds doubles, float32 where it rounds. */
 
+import { HANN } from '../baked.ts'
 import { f32, LEAST, MOVES, POINTS, share } from '../host.ts'
 
 /** The 41 scales of tracks._zooms, math.exp(0.01 k) for k = -20 .. 20 as Python gives them (tests/golden/constants.json
@@ -30,10 +31,13 @@ export const SLOTS = WINDOWS.reduce((s, w) => s + w.count, 0)
 
 /** torch.hann_window(n, periodic=False) by torch's own steps on the host: the cosine in doubles of the float32 argument
  * f32(k) f32(2 pi / (n - 1)), rounded, then times -0.5 plus 0.5 in float32. The card's cosine is another routine: up to
- * about a hundred entries of a length differ by one unit in the last place (class 2, spec 4.3). */
+ * about a hundred entries of a length differ by one unit in the last place (class 2, spec 4.3). (pin1) Baked
+ * (src/baked.ts, made by tools/bake.ts by these steps: Math.cos is implementation-approximated): a length baked there
+ * only. */
 export const hann = (n: number) => {
-  const step = f32(2 * Math.PI / (n - 1))
-  return Float32Array.from({ length: n }, (_, k) => f32(f32(f32(Math.cos(f32(k * step))) * -0.5) + 0.5))
+  const t = HANN[n]
+  if (!t) throw new RangeError(`no Hann window of length ${n} is baked (tools/bake.ts LENGTHS)`)
+  return new Float32Array(t)
 }
 
 export type Model = 'identity' | 'translation' | 'similarity'

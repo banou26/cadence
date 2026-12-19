@@ -2,6 +2,7 @@ import type { Plan } from '../render/host.ts'
 import type { Matrix } from '../record/track.ts'
 import type { Piece } from './policy.ts'
 
+import { BLURS } from '../baked.ts'
 import { f32, H, W } from '../host.ts'
 import { FAR } from '../render/host.ts'
 import { pyFixed } from './moved.ts'
@@ -65,8 +66,10 @@ export const bandsOf = (plans: readonly Plan[], fills: readonly Fill[][], kept: 
 
 /** Centre and positive half of the normalized, symmetric kernel in seam._gauss. */
 export const gaussian = (sigma: number) => {
-  const n = Math.max(1, Math.ceil(3 * sigma))
-  const g = Float32Array.from({ length: n + 1 }, (_, i) => Math.exp(f32(-i * i / (2 * sigma * sigma))))
+  // (pin1) exp(f32(-i i / (2 sigma^2))) baked (src/baked.ts BLURS, tools/bake.ts): Math.exp is approximated
+  const baked = BLURS[String(sigma)]
+  if (!baked) throw new RangeError(`no blur of sigma ${sigma} is baked (tools/bake.ts SIGMAS)`)
+  const g = new Float32Array(baked)
   const sum = f32(g[0]! + 2 * g.subarray(1).reduce((s, v) => s + v, 0))
   return g.map((v) => v / sum)
 }

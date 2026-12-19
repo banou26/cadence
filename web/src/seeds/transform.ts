@@ -1,4 +1,5 @@
 import { bind, pipeline, storage, uniform } from '../device.ts'
+import { TWIDDLES } from '../baked.ts'
 import { f32, H, unnormalized, W } from '../host.ts'
 import arithmetic from '../wgsl/arithmetic.wgsl?raw'
 import fftWgsl from '../wgsl/fft.wgsl?raw'
@@ -32,14 +33,13 @@ export const permutation = (n: number) => {
   return Uint32Array.from(rec(Array.from({ length: n }, (_, i) => i), radices(n)))
 }
 
-/** exp(-2 pi i k / n) made in doubles and rounded: (cos, -sin) a point. */
+/** exp(-2 pi i k / n) made in doubles and rounded: (cos, -sin) a point. (pin1) Baked (src/baked.ts, made by
+ * tools/bake.ts from Math.cos and Math.sin, which ECMA-262 leaves implementation-approximated): a length baked there
+ * only. */
 export const twiddles = (n: number) => {
-  const t = new Float32Array(2 * n)
-  for (let k = 0; k < n; k++) {
-    t[2 * k] = Math.cos(2 * Math.PI * k / n)
-    t[2 * k + 1] = -Math.sin(2 * Math.PI * k / n)
-  }
-  return t
+  const t = TWIDDLES[n]
+  if (!t) throw new RangeError(`no twiddles of length ${n} are baked (tools/bake.ts LENGTHS)`)
+  return new Float32Array(t)
 }
 
 /** The window shapes of the seeds: whole, bands of rows, bands of columns, tiles (and the quarter frame, 270 x 480). */

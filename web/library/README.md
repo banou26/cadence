@@ -344,10 +344,12 @@ stops the worker, closes queued bitmaps, removes listeners and hides the canvas.
   source frames stay original. Checking resumes at the next shot. Unsupported formats stay original.
   Slow hardware can leave more shots original. WebGPU availability alone cannot guarantee 60 fps.
 - A shot whose independent motion reads within a fraction of a point of 0.5% on one graphics card can be
-  decided differently on another. On seven measured episodes, two machines decided 4 of 5,444 shots
-  differently. Auto can also convert a rare shot that the offline converter leaves original, where a
-  small part of the picture that does not follow the camera moves by up to about a pixel between source
-  frames. That was 2 of 5,444 shots on one machine and 1 on the other.
+  decided differently on another. On seven measured episodes (5,444 shots), a Mac with an Apple GPU
+  and a PC with an RTX 5090 decided 4 shots differently, apart from shots given up for time.
+- Auto can convert a rare shot that the offline converter leaves original. There the conversion
+  carries a small part of the picture that does not follow the camera out of place by up to about a
+  pixel on the pictures between source frames. On the same episodes this happened for 2 shots on the
+  Apple GPU and 1 on the RTX 5090.
 - The stream retains at most 90 seconds or 96 MiB of compressed video. Input waiting for the worker is
   capped at 48 MiB. With WebCodecs, analysis and display share up to 120 decoded frames within
   640 MiB. The display can take an entire checked shot when it is ready to start preparation, or

@@ -9666,3 +9666,239 @@ No shader and no library file changed, so the build and the 26 shots of the step
 
 What ran on this Mac: the touched tests, both lints, `npm run check` (0 problems in 305 files), the unit project (2,139
 passed and 84 skipped) and `npm run test:gpu-local` (24 of 24, 19.0 s).
+
+## The zoom and the refinements pinned, 20 December 2026
+
+pin1, step 4. With step 3's build, this Mac's `seeds.fft` equals the machine2 study's fully pinned diagnostic on 26 of 26
+shots. The next stages that differ between cards are `seeds.zoom` (align.wgsl's zoom) and `pairs.refine` (align.wgsl's
+refinements). This step pins align.wgsl and normal.wgsl, and does three things step 3's verifier left.
+
+### Three things step 3 left
+
+- The drag's zero. src/gate/card.ts never wrote offset 20 of the drag's `batch` uniform (fft.wgsl's `Batch.zero`, which
+  drag.wgsl hands to the pinned `cmul`). It was +0 only because a new buffer is zero-filled. It is now written as +0.
+  tests/pinned-zero.test.ts runs the gate's card on the made-up device with one `dragged` call and reads the zero at
+  every drag bind group that binds the batch (dragRowsAB, dragWithin, dragInverse, dragRowsC, dragAcross: binding 0).
+  A planted `batch.setFloat32(20, -0, true)` fails it.
+- A wrong field as the zero. The lint now requires the zero of a named function to be the field named `zero` of a
+  uniform or storage read (or a `let` or a parameter that holds one). `let z = batch.tiny` in fft.wgsl is refused. So is
+  an element of a storage array (`zs[0]`): a fixture that allowed it moved to the refused list. No real file counts
+  one. Four new tests fail on the old lint.ts.
+- divOdd with an even part left in (one factor 2 kept in the odd part, the verifier's P7). Step 3 called it an
+  equivalent mutant. It is not on divOdd's whole domain: where the odd part is 2^15 or more, the kept factor makes it
+  2^16 or more, and the shifted remainder leaves 32 bits. The kernels' divisors (odd parts up to 2025) do not reach
+  that. Now:
+  - tests/link/pinned.test.ts checks odd parts 40001, 49999 and 65535 times 2 to 2^4, and the model has the planted
+    fault `divodd-even-part`, which its check must fail;
+  - the words have 64 more `count` cases (n = 131070, 262140, 799984, 80002); an imagined card with the fault differs
+    in `count`;
+  - the fft kernel words compare divOdd with divCR also for n = 131070 and 799984. CADENCE_PLANT=odd-even-part (the
+    WGSL text) gives 48,958 and 33,745 of 65,536 apart there, on both adapters.
+
+rgba.wgsl's luma is not on the library's path. src/stream opens every frame source with `native: true` (measure.ts,
+paint.ts, and shadow.ts through measure.ts), and without `timed`. So src/source/index.ts makes the luma by i420.wgsl
+and never compiles rgba.wgsl (its pipeline is made only when `!native || timed`). A browser that hands the decoder's
+frames over as RGB does not reach it either: the I420 reader refuses a frame that is not 1080p limited range BT.709
+I420 (src/source/decode.ts copyPlanes), and the WebAssembly decoder gives I420. The worker still carries the text
+(the module is imported). So rgba.wgsl did not change; it stays in the lint's not-pinned list.
+
+### What changed, operation by operation
+
+[src/wgsl/normal.wgsl](src/wgsl/normal.wgsl) (compiled with align.wgsl and with measure.wgsl):
+- `prod(x, w)` and the other products: `pmul`;
+- `(*s)[k] += fma(u, v, vec4f(z))` (a vector of products rounded once each, z the uniform +0): `(*s)[k] =
+  pin4((*s)[k] + pin4(u * v, z), z)`, one product and one sum a lane, rounded alone in the same order;
+- `(*s)[1] += vec4f(b, w, 0, 0)` and `(*s)[3].w += prod(a, r)`: `pin4` and `padd`;
+- `scale` and `rotation`: `padd` of two `pmul`;
+- `writeNormal`'s tree: each `+=` is `pin4`. It takes the zero as a new last parameter `z`; align.wgsl and
+  measure.wgsl pass `call.zero`, harness/seeds.ts its uniform.
+
+[src/wgsl/align.wgsl](src/wgsl/align.wgsl):
+- `stack`: `(B[x + 1] - B[x - 1]) / 2.0` became `pmul(padd(B[x + 1], -B[x - 1]), 0.5)`. A halving is exact;
+- `weights`: written once, as `cubicFar` (x in [1, 2], for t + 1 and 2 - t) and `cubicNear` (x in [0, 1], for t and
+  1 - t), each product and sum a `pmul` or `padd` in the order written before. -5A, 8A, -4A, A + 2 and -(A + 3) are the
+  exact constants 3.75, -6, 3, 1.25 and -2.25, so `a x - 5a` is `padd(pmul(-0.75, x), 3.75)`. The weights' t is
+  `padd(sx, -floor(sx))`;
+- `bicubic`: each tap times its weight and each sum by `pin3` (`mul3`, `add3`), left to right as before, the rows
+  then the column;
+- `sums`: x and y by `wholeP` (they were `f32` of the u32); u, v, up, vp, sx, sy, r, q and g by `pmul` and `padd`; the
+  bounds of `valid` by `wholeP(w - 1)`, `wholeP(h - 1)`; the loss weight `select(0, 1, valid) / prod(g, g)` became
+  `divCR(select(0, 1, valid), pmul(g, g))`;
+- `solve`: the blocks' sums `padd` in block order; the diagonal's mean `padd`, then `mean / f32(m)` became
+  `divOdd(mean, m)` (m = 3 or 5); `damp mean + tiny` `padd(pmul)`; `1.0 / sqrt(h)` became `divCR(1, pinSqrt(h))`;
+  the scaling `pmul(pmul(h, d[a]), d[c])`; the Cholesky's `s - h h` and `v - h h` `padd(s, -pmul(h, h))`, its root
+  `pinSqrt(max(s, 1e-30))`, its quotient `v / l` `divCR(v, l)`; both substitutions' sums `padd` of `-pmul`, their
+  quotients `divCR`; `-step * d` became `-pmul(step, d)` (the same value); the update of the six numbers, the offset
+  and the translation `pmul` and `padd` in the same order;
+- `load`: the job's bit `f32(which >> 16)` became `wholeP(which >> 16, call.zero)`;
+- `clearUnion`, `uniteJobs`, `rowCounts`, `scan`, `listRows` and `store` have no float arithmetic and did not change.
+
+No `fma`, no plain `/`, no `sqrt` and no `f32` of an integer is left in either file. The lint counts 0 for both
+(tests/wgsl/counts.json): align.wgsl had `-` 22, `*` 50, `/` 8, `+` 37, `call prod` 12, `f32 of int` 6 and `sqrt` 2;
+normal.wgsl `-` 1, `+` 1, `+=` 10, `call prod` 11 and `fma` 7. The WGSL lint's total fell from 1,100 to 933. The host
+lint is unchanged (0 counts in 68 files).
+
+Which fma: normal.wgsl's seven are `fma(u, v, vec4f(z))` with z the uniform +0: each lane is an exact product plus
++0, so it is the product rounded once (`pmul`). align.wgsl has no fma. No operation of the two files fuses in the
+reference: arithmetic.wgsl's `prod` exists so that the NVIDIA driver does not contract a product with the sum after it,
+and the study found the 5090's cubic weights equal to the model of each operation rounded alone. So none needs
+fmaExact.
+
+### The zero
+
+align.wgsl reads `call.zero` (binding 0, struct Call at byte 48), written as +0 by src/seeds/align.ts `callData`
+(the uniform's layout is now one exported function, which harness/kernels.ts writes too). normal.wgsl takes its
+caller's zero: align.wgsl's `call.zero`, and measure.wgsl's `call.zero` (binding 0, byte 28, written as 0 by
+src/link/measure.ts). tests/pinned-zero.test.ts reads the four bytes at every bind group of the zoom, the
+refinements, the chosen lists (sums, solve, load, store, clearUnion, uniteJobs, rowCounts, scan, listRows) and the
+links' `measure sums`: all 0x00000000. A planted -0 in callData and one in measure.ts each fail it. No binding and no
+override was added.
+
+### Where the pinned sequence is not the old one on a card that does not fuse
+
+The reference's hardware tests (tests/seeds.gpu.test.ts with its named zoom, tests/scout.gpu.test.ts) should be read
+first at these places:
+- the loss weight 1 / g^2 at every point (zoom and refinements): the card's `/` became divCR;
+- the solve: 1 / sqrt(h) of each diagonal (the card's root and quotient became pinSqrt and divCR, two roundings as
+  written), the Cholesky's roots (pinSqrt), its quotients and the two substitutions' (divCR), and the diagonal's mean
+  (divOdd in place of the card's `/` by 3 or 5);
+- on a card whose `/` and `sqrt` are correctly rounded, these give the same bits as before; this Mac's are not on all
+  (exactOf's controls: 16 and 15 of 64);
+- a product that is exactly -0: `prod(a, b, +0)` gave +0, `pmul` keeps -0. Every such product is added to a sum that
+  starts at +0, and +0 + -0 is +0, so no sum changes;
+- on cards that fuse or regroup, everything that was fused before: the study's AMD part fused `prod(A, x, zero) +
+  constant` in the cubic weights, and any card may have fused `s += fma(a, b, +0)` into one fma. This now also holds
+  for the links' alignments (measure.wgsl compiles normal.wgsl): their sums are pinned in this step, the rest of
+  measure.wgsl in step 6.
+
+### The words
+
+exactOf's words have 4,074 cases (3,850 before): 64 divOdd counts (above), and the combinations these kernels make of
+the named functions, at the end:
+- the cubic weights (48, `fuse`): cubicFar at t + 1 or 2 - t and cubicNear at t, t with full bits and t as a place's
+  bits below its integer;
+- 1 / sqrt as divCR of pinSqrt (32, `root`);
+- the loss weight divCR(1, pmul(g, g)) with g = padd(1, pmul(q, q)), both words (32, `divide`);
+- a sum of products in pin4 and in pin3, two lanes each (32 and 16, `fuse`).
+Imagined cards that fuse the far weight's second step, or the pin4 and pin3 products, differ in `fuse`; one whose 1 /
+sqrt is an ulp off differs in `root`. On this Mac: 0 differ on both adapters, the same 159 controls as before.
+
+### The kernel words (tests/kernels.gpu.test.ts)
+
+align.wgsl is compiled as src/seeds/align.ts compiles it (arithmetic.wgsl, normal.wgsl, align.wgsl) with the uniforms
+`callData` and `iterData` write. normal.wgsl also runs alone. The host model is in harness/kernel-model.ts, operation by
+operation on src/link/pinned.ts; tests/kernel-model.test.ts holds it to the mathematics in doubles (the weights and
+the bicubic read against the convolution, the sums, a solve).
+
+| Kernel | What runs | Words |
+| --- | --- | --- |
+| align | the zoom (3 jobs, ten steps at the quarter level on every point, then ten at the half level on every 7th); two refinements (12 jobs, translation then similarity: load, ten steps on 30,000 chosen points in pieces of 8 blocks, store); the solve alone on 512 jobs of made-up sums a model, two steps | 343,168 |
+| normal | addTranslation, addSimilarity and writeNormal on 512 blocks of 1,024 drawn samples a model | 20,480 |
+
+Every partial sum after each sums pass, the jobs after each solve, load's marks and jobs and the candidates after
+store are compared. On this Mac all are equal to the model on both adapters. The card wrote 1 word as -0 in each
+refinement's store: a candidate's kept last word, made -0 by the input.
+
+Which input catches what:
+- a fused cubic weight or a regrouped tap sum: drawn levels and places, so every weight and tap has full significands;
+- a regrouped sum of the normal equations: drawn samples (normal) and every point's sums (align), the tree and the
+  blocks' order;
+- a plain quotient or root: the loss weight at every point, the 300 solves of the zoom and the refinements, and the
+  2,048 solves of made-up sums (512 jobs, two models, two steps).
+
+Red on a planted fault (`CADENCE_PLANT`), each in turn, on both adapters (words apart, the same on both):
+
+| Plant | What | Apart |
+| --- | --- | --- |
+| align-fused | the far weight's second step ((A x - 5A) x + 8A) as one fma | 218,400 |
+| align-unpinned | the same step as plain arithmetic (this card fuses it) | 218,400 |
+| align-quotient | the loss weight's divCR as `/` | 106,018 |
+| align-root | the solve's pinSqrt as `sqrt` | 38,697 |
+| align-solve-quotient | the Cholesky's divCR as `/` | 35,426 |
+| align-mean | the diagonal's divOdd as `/ f32(m)` | 196 |
+| align-order | a row of the bicubic read regrouped | 196,280 |
+| align-blocks | the blocks added last to first | 86,515 |
+| normal-fused | a row's products fused with its sums | 1,371 |
+| normal-order | writeNormal's tree paired from stride 1 up | 8,950 |
+| odd-even-part | divOdd keeping one factor 2 (fft's odd words) | 48,958 and 33,745 of 65,536 |
+
+A plant that did not fail: the far weight's FIRST step (A x - 5A) as one fma, and as plain arithmetic, gave 0 words
+apart. x = t + 1 carries only the place's bits below its integer, so A x is exact wherever the place is 1 or more (in
+the model, 30 of 200,000 such steps differ, against 68,500 for the second step). So that fusion cannot change the zoom
+or a refinement except at places under 1. tests/kernel-model.test.ts holds that a fused second step moves more than a
+quarter of a small zoom's sums in the model.
+
+### The card's own answers before and after (this Mac, 26 shots)
+
+The example was built in a clone of 94f42e4 in scratch (the cadence worker 760,106 bytes, sha256 785a63c3...). The
+lead's script ran it on the 26 shots of machine2's jobs (records `mac-pin4-on-26`, 26 of 26, none failed), and
+tools/stages-compare.ts compared them with step 3's (`mac-pin3-on-26`):
+- `--require shot,cuts,planes,luma16,luma32,scout,seeds.fft`: passed. Every stage before the zoom is unchanged on 26
+  of 26;
+- the first stage that differs is `seeds.zoom` on 26 of 26 (up to 4.3e-4 in a matrix entry). After it, some stages
+  are still unchanged on some shots (`seeds.list` 6 of 26, `bounds` 24, `noise` 19, `plan` 21, `held` 22); the pairs'
+  passes and refinements, the candidates, the chains and every tracks stage differ on every shot;
+- one decision changed: Tongari 19751 from converted at 0.4955% to refused at 4.1703% (its plan changed with it, the
+  only plan that did). Three other refusals changed only their reason's number: Log Horizon 31467 0.97% to 1.50%,
+  Re:Zero 8586 from "nothing to gain" at 0.495% to layers switched off at 0.513%, Tongari 23652 0.67% to 0.68%. The
+  share changed on 19 shots: on 15 by at most 0.0011 points, on the four above by 0.0109 to 3.6748. Each begins at
+  `seeds.zoom`, the first stage apart on every shot.
+
+Against the machine2 study's fully pinned diagnostic (another build, whose pins are the study's: `mac-pinned-on`, this
+Mac, and `pc-5090-pinned-on`, the RTX 5090, which give the same counts here):
+- `seeds.zoom` is equal on 25 of 26, `seeds.list` on 26 of 26, `pairs.refine` on 17 of 26;
+- the zoom that differs is one pair of Re:Zero 1862's first call: 4 of its 220 numbers, up to 1.04e-4. Where the two
+  builds' zoom arithmetic is not the same: the study's pinDiv falls back to the card's `/` on a zero, subnormal or
+  infinite operand or result, where divCR gives a zero for a quotient under 2^-126, and the study's pinSqrt falls back
+  to the card's `sqrt` on a subnormal. Everything else is the same sequence of rounded operations. Which of these this
+  pair met was not located;
+- each of the 9 shots whose `pairs.refine` differs has a differing `pairs.pass` or noise round before it (pairs.wgsl,
+  pinned by the study, here in step 5): the refinement's inputs differ there, not the refinement;
+- converted or not is the same on 26 of 26 (one refusal's number differs: Re:Zero 8586, 0.52% against 0.51%), and
+  the share on 12 of 26; what differs comes later (pairs.wgsl, measure.wgsl, vote.wgsl, the evidence: steps 5 to 8). Tongari 19751's refusal at 4.17% and Log Horizon 31467's 1.50% are the
+  study's pinned build's own numbers for these shots (its report).
+
+### Cost on this Mac
+
+`CADENCE_COST=1 npm run test:gpu-local -- tests/kernels.gpu.test.ts`, as step 3 did, against the kernel files of
+9c83a9b (step 3's last, now the default of CADENCE_COST_BEFORE). The zoom's kinds run one job ten steps (sums and
+solve) on every point of the quarter level (`zoom Q`) and on every 7th of the half level (`zoom H`); `refine` runs 12
+jobs ten steps on 65,536 chosen points. Each kind is a pass of its own with timestamps, 8 times over, 3 rounds of 7
+runs, alternating the two texts; medians of 21, ms a call:
+
+| Kind | Default before | after | ratio | Low-power before | after | ratio |
+| --- | --- | --- | --- | --- | --- | --- |
+| zoom Q | 0.7373 | 0.8602 | 1.167 | 0.7373 | 0.8602 | 1.167 |
+| zoom H | 0.7127 | 0.7864 | 1.103 | 0.7209 | 0.7864 | 1.091 |
+| refine | 3.2850 | 3.7437 | 1.140 | 3.2850 | 3.7437 | 1.140 |
+
+The kinds whose text did not change (the transform, the maps, the peaks: the same text on both sides) read 0.833 to
+1.054: that is this measurement's noise (Chrome's timestamps are quantized). The plan's stop lines (the refinement at
+most 1.15 times, the zoom at most 1.25 times, the longest job under 60 ms) are for the integrated AMD adapter, on the
+PC.
+
+### What ran
+
+On this Mac:
+- the unit project, both lints and `npm run check` after every commit (the last: 2,154 passed and 84 skipped, 0 problems in 305 files).
+  The WGSL lint's counts fell from 1,100 to 933 (align.wgsl 137 and normal.wgsl 30 to 0); the host lint counts 0 in
+  68 files before and after;
+- `npm run test:gpu-local`: 28 of 28 (35.4 s at 94f42e4), and each planted fault above red on both adapters;
+- `npm run stage:alpha` in the clone: the seven files; index.js and the three type files are the same bytes as at
+  9c83a9b. The worker grew from 755,221 to 760,106 bytes;
+- the 26 shots and the cost above.
+
+Not run: anything on the PC. The reference's hardware tests (tests/seeds.gpu.test.ts with its named zoom 1877-27404,
+tests/scout.gpu.test.ts), the kernel words on the 5090 and the integrated AMD adapter, the 80 shots on three cards and
+the cost on the integrated adapter.
+
+### Commands
+
+From `web/`, on this Mac (the PC through `rig/run.sh`, `npm run test:gpu`):
+
+```sh
+CADENCE_OUT="$out" npm run test:gpu-local
+CADENCE_PLANT=align-root CADENCE_OUT="$out" npm run test:gpu-local -- tests/kernels.gpu.test.ts   # must fail
+CADENCE_COST=1 CADENCE_OUT="$out" npm run test:gpu-local -- tests/kernels.gpu.test.ts             # results/kernel-cost-<power>.json
+node tools/stages-compare.ts "$records/mac-pin3-on-26" "$records/mac-pin4-on-26" --require shot,cuts,planes,luma16,luma32,scout,seeds.fft
+```

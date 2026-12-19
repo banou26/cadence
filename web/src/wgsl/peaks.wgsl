@@ -3,6 +3,12 @@
 // that is no top counts as -1), equal heights the lower flat index first; for each, the parabola's vertex along each axis
 // read wrapped, the shift folded into (-w/2, w/2] and (-h/2, h/2], and the height -1 past a third of the window.
 // tiles: each workgroup keeps the best of 2048 points of one surface; merge: one workgroup a surface merges its tiles.
+//
+// (pin1, step 3) Pinned: every f32 + - * is one named function of arithmetic.wgsl (pmul, padd), the vertex's quotient
+// divCR, the whole numbers made f32 by wholeP. The NVIDIA compiler folded ((x + vx) + w/2) - w/2 (machine2): each sum
+// here is rounded alone behind the barrier, so the fold cannot be made. The zero is `peaks.zero`, a field of the uniform
+// both entry points already bind (binding 0), written by the host as the bits 0x00000000 (src/seeds/transform.ts): no
+// new binding, no new buffer.
 
 const TILE: u32 = 2048u;
 const LANES: u32 = 256u;
@@ -98,7 +104,9 @@ fn tiles(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: 
 }
 
 fn vertex(lo: f32, mid: f32, hi: f32) -> f32 {
-  return clamp(div(lo - hi, min(2.0 * ((lo - 2.0 * mid) + hi), peaks.tiny)), -0.5, 0.5);
+  let z = peaks.zero;
+  let d = padd(padd(lo, -pmul(2.0, mid, z), z), hi, z);
+  return clamp(divCR(padd(lo, -hi, z), min(pmul(2.0, d, z), peaks.tiny), z), -0.5, 0.5);
 }
 
 @compute @workgroup_size(256)
@@ -118,8 +126,9 @@ fn merge(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: 
   reduce(li);
   if (li == 0u) {
     let base = it.surface * peaks.h * peaks.w;
-    let w = f32(peaks.w);
-    let h = f32(peaks.h);
+    let z = peaks.zero;
+    let w = wholeP(peaks.w, z);
+    let h = wholeP(peaks.h, z);
     for (var r = 0u; r < peaks.count; r++) {
       let i = indices[r];
       let ys = i32(i / peaks.w);
@@ -127,12 +136,12 @@ fn merge(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: 
       let centre = at(base, ys, xs);
       let vx = vertex(at(base, ys, xs - 1), centre, at(base, ys, xs + 1));
       let vy = vertex(at(base, ys - 1, xs), centre, at(base, ys + 1, xs));
-      var tx = (f32(xs) + vx) + peaks.halfW;
-      if (tx >= w) { tx = tx - w; }
-      var ty = (f32(ys) + vy) + peaks.halfH;
-      if (ty >= h) { ty = ty - h; }
-      let dx = tx - peaks.halfW;
-      let dy = ty - peaks.halfH;
+      var tx = padd(padd(wholeP(u32(xs), z), vx, z), peaks.halfW, z);
+      if (tx >= w) { tx = padd(tx, -w, z); }
+      var ty = padd(padd(wholeP(u32(ys), z), vy, z), peaks.halfH, z);
+      if (ty >= h) { ty = padd(ty, -h, z); }
+      let dx = padd(tx, -peaks.halfW, z);
+      let dy = padd(ty, -peaks.halfH, z);
       let far = abs(dx) > peaks.thirdW || abs(dy) > peaks.thirdH;
       slots[it.slot + r] = vec4f(dx, dy, select(heights[r], -1.0, far), 0.0);
     }

@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 import time
+import weakref
 from concurrent.futures import Future
 from dataclasses import replace
 from fractions import Fraction
@@ -1252,23 +1253,148 @@ def test_an_attempt_thrown_away_leaves_nothing_in_the_file(pal, device, monkeypa
     assert abs(np.frombuffer(raw, np.uint8).mean() - float(io.to_float(frames[:24]).mean()) * 255) < 30
 
 
-@pytest.mark.parametrize('longest', [10, 5])
-def test_a_shot_too_long_to_hold_is_passed_through(pal, device, written, monkeypatch, tmp_path, longest):
+def small(monkeypatch, shot, piece, margin, window=None):
+    """The bounds of a long shot made small, so a clip of a few dozen frames goes in pieces."""
+    for name, value in (('SHOT', shot), ('PIECE', piece), ('MARGIN', margin),
+                        ('WINDOW', piece + 2 * margin if window is None else window)):
+        monkeypatch.setattr(episode, name, value, raising=False)
+
+
+def pieced(frames, instants, sink, clock, **more):
+    """`spy` for a shot in pieces: what each piece is given, its outputs half its nearest frames."""
+    pieced.calls.append((len(frames), list(instants)))
+    with sink('spy') as feed:
+        for t in instants:
+            feed(t, io.to_float(frames[render.nearest(t, len(frames))]) * 0.5)
+    return {'mode': 'spy', 'why': ['spy']}
+
+
+@pytest.mark.parametrize('bounds', [(360, 240, 24), (20, 8, 3), (10, 4, 2), (6, 4, 1)])
+def test_the_pieces_of_a_long_shot_partition_it_none_over_its_bound_with_its_margins_and_none_past_the_cut(
+        monkeypatch, bounds):
+    """Cores of PIECE frames from the shot's first, the cut ending the last (MARGIN to PIECE + MARGIN - 1 frames), each
+    piece read MARGIN frames past its core (none before the shot), the last back to WINDOW frames before the cut; and a
+    core closes once its piece's last frame is in: the pieces of a shot cut later begin with those of one cut sooner."""
+    shot, piece, margin = bounds
+    small(monkeypatch, *bounds)
+    for count in range(shot + 1, shot + 4 * piece + 3):
+        parts = episode.cores(count)
+        assert [p.core[0] for p in parts] == [i * piece for i in range(len(parts))] and parts[-1].core[1] == count - 1
+        assert all(p.core[1] + 1 == q.core[0] for p, q in zip(parts, parts[1:]))
+        assert all(p.last - p.first + 1 <= piece + 2 * margin for p in parts)
+        assert all(p.first == max(0, p.core[0] - margin) and p.last == p.core[1] + margin for p in parts[:-1])
+        last = parts[-1]
+        assert margin <= last.core[1] - last.core[0] + 1 < piece + margin and last.last == count - 1
+        assert last.first == max(0, min(last.core[0] - margin, count - piece - 2 * margin))
+        assert all(episode.cores(more)[:len(parts) - 1] == parts[:-1] for more in range(count, count + 2 * piece))
+
+
+def test_a_shot_of_shot_frames_is_converted_whole_as_before_and_one_frame_more_goes_in_pieces(pal, device, written,
+                                                                                              monkeypatch, tmp_path):
+    """The pan of 24 frames with SHOT at 24: one call of the converter with every frame and every output of the shot,
+    written as that call writes it; with SHOT at 23 the same frames go in the pieces of `cores`, each given the outputs
+    whose nearest frame lies in it."""
     source, frames, estimate = pal
-    monkeypatch.setattr(episode, 'SHOT', longest)
-    monkeypatch.setattr(tracks_, 'estimate', lambda f, first: estimate(f) if len(f) <= longest else pytest.fail('a long shot was held'))
+    monkeypatch.setattr(tracks_, 'estimate', estimate)
+    calls, convert = [], episode.convert_shot
+    monkeypatch.setattr(episode, 'convert_shot', lambda f, *a, **kw: calls.append(len(f)) or convert(f, *a, **kw))
+    small(monkeypatch, 24, 8, 3)
+    whole = list(episode.shots(source, tmp_path, io.FPS_OUT, device))
+    own = [t for t in render.times(32, 25, io.FPS_OUT) if render.nearest(t, 32) < 24]
+    sink, attempts = recorder()
+    alone = convert(frames[:24].clone(), own, sink, {})
+    assert calls == [24, 8] and whole[0]['mode'] == alone['mode'] == 'moved' and 'pieces' not in whole[0]
+    assert {k: v for k, v in whole[0].items() if k not in ('shot', 'frames', 'seconds', 'gpu GiB')} == alone
+    assert all(torch.equal(image, io.to_u16(made)) for image, (_, made) in zip(written['000.mp4'], attempts[-1][1], strict=True))
+    calls.clear()
+    written.clear()
+    small(monkeypatch, 23, 8, 3)
+    pieces = list(episode.shots(source, tmp_path, io.FPS_OUT, device))
+    assert calls == [p.last - p.first + 1 for p in episode.cores(24)] + [8]
+    assert pieces[0]['mode'] == 'repeat' and pieces[0]['why'] == ['24 frames, over 23: in 3 pieces, none moved']
+    assert sorted(written) == ['000-p00.mp4', '000-p01.mp4', '000-p02.mp4', '001.mp4']
+    assert [p['frames'] for p in pieces[0]['pieces']] == [[p.first, p.last] for p in episode.cores(24)]
+
+
+def test_a_long_shots_outputs_are_the_pass_throughs_instants_each_from_the_piece_whose_core_holds_its_nearest_frame(
+        source, scanned, decoded, device, written, monkeypatch, tmp_path):
+    """The four shots, every one over SHOT: in the order the run joins its videos, every output instant once, none
+    lost, each written by the piece whose core holds its nearest frame (half that frame), its side by side the plain
+    frame beside it; each piece was given every output whose nearest frame lies in it, its margins' unwritten."""
+    small(monkeypatch, 10, 4, 2)
+    pieced.calls = []
+    monkeypatch.setattr(episode, 'convert_shot', pieced)
     reports = list(episode.shots(source, tmp_path, io.FPS_OUT, device, side=True))
-    passed = [f'{n} frames, over {longest}: passed through' for n in (24, 8) if n > longest]
-    assert [r['why'][0] for r in reports[:len(passed)]] == passed and len(reports) == 2
-    times = render.times(32, 25, io.FPS_OUT)
-    out = written['000.mp4'] + written['001.mp4']
-    side = written['000-side.mp4'] + written['001-side.mp4']
+    count = len(decoded)
+    spans = list(zip(scanned.cuts, [*scanned.cuts[1:], count]))
+    assert [r['frames'] for r in reports] == [[a, b - 1] for a, b in spans] and all(b - a > 10 for a, b in spans)
+    times, k, given = render.times(count, FPS, io.FPS_OUT), 0, []
+    for r, (a, b) in zip(reports, spans):
+        assert r['mode'] == 'pieces' and r['why'][0] == f'{b - a} frames, over 10: in {len(r["pieces"])} pieces, {len(r["pieces"])} moved'
+        for p, part in zip(r['pieces'], episode.cores(b - a), strict=True):
+            assert p['frames'] == [a + part.first, a + part.last] and p['core'] == [a + part.core[0], a + part.core[1]]
+            near = [t for t in times if a + part.first <= render.nearest(t, count) <= a + part.last]
+            given.append((part.last - part.first + 1, [t - a - part.first for t in near]))
+    assert pieced.calls == given
+    out = [(name, image) for r in reports for name in episode.videos(r) for image in written[f'{name}.mp4']]
+    side = [image for r in reports for name in episode.videos(r) for image in written[f'{name}-side.mp4']]
     assert len(out) == len(side) == len(times)
-    for t, image, both in zip(times, out, side):
-        assert torch.equal(image, frames[render.nearest(t, 32)])
-        shot = int(render.nearest(t, 32) >= 24)
-        plain = label(shot, 'plain repetition', device)
-        assert torch.equal(halves(both)[0], io.to_u16(cli.burn(io.to_float(frames[math.floor(t)]), plain)))
+    for (name, image), both, t in zip(out, side, times):
+        n = render.nearest(t, count)
+        s = max(k for k, c in enumerate(scanned.cuts) if c <= n)
+        a = scanned.cuts[s]
+        part = next(i for i, p in enumerate(episode.cores(spans[s][1] - a)) if p.core[0] <= n - a <= p.core[1])
+        assert name == f'{s:03d}-p{part:02d}'
+        assert torch.equal(image, io.to_u16(io.to_float(decoded[n]) * 0.5))
+        left, right = halves(both)
+        assert torch.equal(left, io.to_u16(cli.burn(io.to_float(decoded[math.floor(t)]), label(s, 'plain repetition', device))))
+        assert torch.equal(right, io.to_u16(cli.burn(io.to_float(image), label(s, 'spy', device))))
+
+
+def test_a_refused_piece_writes_its_cores_source_frames_to_the_bit(pal, device, written, monkeypatch, tmp_path):
+    """The pan of 24 frames in three pieces, the first given the pan's true tracks and the others the identity alone:
+    the first moves, the others write every output of their cores as its nearest frame, to the bit."""
+    source, frames, estimate = pal
+    truth, given = estimate(frames[:24]), []
+
+    def first(f, candidates=None):
+        given.append(len(f))
+        eye = Track(torch.eye(3, dtype=torch.float64, device=device).repeat(len(f), 1, 1), 'identity', SIZE, 0.0)
+        return [t._replace(matrices=t.matrices[:len(f)]) for t in truth] if len(given) == 1 else [eye]
+
+    monkeypatch.setattr(tracks_, 'estimate', first)
+    small(monkeypatch, 20, 10, 3)
+    report = list(episode.shots(source, tmp_path, io.FPS_OUT, device))[0]
+    assert [p['mode'] for p in report['pieces']] == ['moved', 'repeat', 'repeat'] and report['mode'] == 'pieces'
+    assert report['why'][0] == '24 frames, over 20: in 3 pieces, 1 moved'
+    times = render.times(32, 25, io.FPS_OUT)
+    for i, p in enumerate(episode.cores(24)):
+        own = [t for t in times if p.core[0] <= render.nearest(t, 32) <= p.core[1]]
+        out = written[f'000-p{i:02d}.mp4']
+        same = [torch.equal(image, frames[render.nearest(t, 32)]) for t, image in zip(own, out, strict=True)]
+        assert all(same) if i else not all(same)
+
+
+def test_the_host_holds_no_more_of_a_long_shot_than_its_pieces_still_to_come_read(pal, device, written, monkeypatch,
+                                                                                  tmp_path):
+    """Every decoded frame counted while it lives: through the 24 frames of the pan in pieces with SHOT at 6, never
+    more than SHOT + 1 frames of the shot (SHOT and the one that shows it is longer) and those on their way to it."""
+    source, frames, estimate = pal
+    monkeypatch.setattr(tracks_, 'estimate', estimate)
+    monkeypatch.setattr(episode, 'AHEAD', 1)
+    small(monkeypatch, 6, 4, 1)
+    alive, most, decode = [0], [0], episode.decode
+
+    def counted(*args):
+        for frame in decode(*args):
+            alive[0] += 1
+            most[0] = max(most[0], alive[0])
+            weakref.finalize(frame, lambda: alive.__setitem__(0, alive[0] - 1))
+            yield frame
+
+    monkeypatch.setattr(episode, 'decode', counted)
+    reports = list(episode.shots(source, tmp_path, io.FPS_OUT, device))
+    assert reports[0]['why'][0] == '24 frames, over 6: in 6 pieces, none moved' and most[0] <= 6 + 1 + 3
 
 
 def test_the_side_by_side_video_is_an_option_that_changes_nothing_else(source, device, written, monkeypatch, tmp_path):

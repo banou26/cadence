@@ -63,6 +63,13 @@ HOLD = 0.25
 CALM = 6
 STAYS = 0.6
 SHOT = 360
+# A shot over SHOT frames is converted in pieces (`cores`): cores of PIECE frames, each read with MARGIN frames on
+# either side (`evaluate.PERSIST`, the longest look back of a check that holds outputs; it covers `render.FAR`), and
+# the last read back to WINDOW frames. 240 is what fits the card: a piece of 317 frames ran out at 7.06 GiB, 240 with
+# its margins peaked at 4.73 (long1, 19 Dec 2026).
+PIECE = 240
+MARGIN = 24
+WINDOW = PIECE + 2 * MARGIN
 AHEAD = 128
 BEHIND = 256
 PENDING = 16
@@ -643,12 +650,13 @@ def _brief(track: Track) -> dict:
 
 
 def convert_shot(frames: Tensor, instants: list[float], sink: Callable, clock: dict,
-                 policy: 'cli.Policy | None' = None) -> dict:
+                 policy: 'cli.Policy | None' = None, seen: dict | None = None) -> dict:
     """Convert one shot (N, 3, H, W, `uint16` on the GPU) in the one mode `cli.choose` picks in 'auto', its outputs
     at `instants` (in the shot's frames) written through `sink` (as `cli.choose` takes it) as they are scored, and
     say what was done: mode, why, the tracks in brief, the made up shares, and of a moved attempt the outputs held,
     their reasons and whether the shot fell back to the original (`cli.held_of`). `clock` gets the seconds per stage.
     `policy` (`cli.Policy`, by default `cli.DEFAULT`) says what a moved shot does with an output a check finds wrong.
+    `seen`, when given, gets the tracks found (`'tracks'`), for the joint between pieces of a long shot.
 
     Layers are made `LONGEST` frames at a time. A shot too short for a track (`tracks.CHAIN` frames or fewer) or in
     which nothing moves (`still`) is repeated without estimating tracks, and so is one whose candidates allow no moving
@@ -661,7 +669,7 @@ def convert_shot(frames: Tensor, instants: list[float], sink: Callable, clock: d
     info: dict = {}
     for left in reversed(range(TRIES)):
         try:
-            return _converted(frames, instants, sink, clock, info, policy)
+            return _converted(frames, instants, sink, clock, info, policy, seen)
         except io.EncoderError:
             raise
         except Exception as error:
@@ -676,7 +684,7 @@ def convert_shot(frames: Tensor, instants: list[float], sink: Callable, clock: d
 
 
 def _converted(frames: Tensor, instants: list[float], sink: Callable, clock: dict, info: dict,
-               policy: 'cli.Policy | None' = None) -> dict:
+               policy: 'cli.Policy | None' = None, seen: dict | None = None) -> dict:
     if len(frames) <= tracks_.CHAIN:
         cli.repeat(frames, instants, sink, clock)
         return info | {'mode': 'repeat', 'why': [f'{len(frames)} frames: no track is followed over fewer than '
@@ -694,6 +702,8 @@ def _converted(frames: Tensor, instants: list[float], sink: Callable, clock: dic
         return info | {'mode': 'repeat', 'why': [f'no moving track can carry {evaluate.IDENTITY:.1%} of the frame (its '
                                                  f'candidates allow {bound:.2%} at most)']}
     info['tracks'] = [_brief(t) for t in found]
+    if seen is not None:
+        seen['tracks'] = found
     plan = cli.choose(frames, found, 'auto', instants, sink, LONGEST, policy or cli.DEFAULT)
     for stage, spent in plan.seconds.items():
         clock[stage] = clock.get(stage, 0.0) + spent
@@ -817,6 +827,26 @@ def _sheet(firsts: list[Tensor], labels: list[str], path: Path, cols: int = 6) -
     cv2.imwrite(str(path), sheet, [cv2.IMWRITE_JPEG_QUALITY, 85])
 
 
+def cores(count: int) -> list['cli.Piece']:
+    """The pieces a shot of `count` frames over `SHOT` is converted in, in its own frames, as `shots` cuts it while its
+    frames come: from its first frame, cores of `PIECE` frames, each read with `MARGIN` frames on either side (none
+    before the shot's first). A core closes once its piece's last frame is in: frame `(k + 1) PIECE + MARGIN - 1` for
+    core k, so the look ahead is `MARGIN` frames. The cut ends the last core, whatever is left: from `MARGIN` to
+    `PIECE + MARGIN - 1` frames. The last piece reads back to `WINDOW` frames before the cut (at least `MARGIN` before
+    its core), so a short last core is still judged over a long piece. No piece is over `WINDOW` frames."""
+    out, c = [], 0
+    while c + PIECE + MARGIN <= count:
+        out.append(cli.Piece(max(0, c - MARGIN), c + PIECE + MARGIN - 1, (c, c + PIECE - 1)))
+        c += PIECE
+    return [*out, cli.Piece(max(0, min(c - MARGIN, count - WINDOW)), count - 1, (c, count - 1))]
+
+
+def _span(step: Fraction, lo: int, hi: int, last: bool) -> range:
+    """The output indices `k` whose instant `k * step` has its nearest frame in `lo` to `hi` (range frames), or, in
+    the range's last shot (`last`), lies from `lo - 1/2` to before `hi + 1`."""
+    return range(max(0, math.ceil((lo - Fraction(1, 2)) / step)), math.ceil((hi + (1 if last else Fraction(1, 2))) / step))
+
+
 def _instants(k: int, step: Fraction, b: int, last: bool) -> list[float]:
     """The output times `k * step`, from output `k` on (as `render.times` makes them), whose nearest frame lies
     before `b`, or, in the range's last shot, all those before `b`."""
@@ -836,13 +866,16 @@ def shots(source: Source, parts: Path, fps: Fraction = io.FPS_OUT, device: str =
     An output instant `t` (in source frames of the range, `k * fps_in / fps_out` at the source's own rate) belongs to
     the shot of its nearest frame. The range is decoded in a thread of its own (`ahead`), up to `AHEAD` frames ahead of
     the shot being collected; a shot waits on the host until its last frame is in, and is on `device` only while it is
-    converted. A shot longer than `SHOT` frames is passed through, a frame at a time. Each output goes, as 8 bit 4:2:0
+    converted. A shot longer than `SHOT` frames is converted in pieces as its frames come (`cores`): each piece on
+    `device` only while it is converted, as a shot is, into `parts/NNN-pPP.mp4` (its core's outputs), the host holding
+    only the frames a piece still to come may read; its record says so ('mode' 'pieces' when a piece moved, 'repeat'
+    when none did) and has each piece's record. Each output goes, as 8 bit 4:2:0
     on the host, to a thread per video (`_write`) that writes it behind the conversion, once with a count where it
     equals the outputs before it; a conversion `BEHIND` frames ahead of it waits. A shot's video is checked once
     written, up to `PENDING` shots converted meanwhile. An early card failure can use the saved frames for a
     software retry. If the writer reports an error, decode and convert the shot again with software encoding.
-    Both recoveries are recorded. The next shot asks the card again. A shot passed through cannot be converted
-    again and a writer error there is raised.
+    Both recoveries are recorded. The next shot asks the card again. A shot in pieces is not converted again: a
+    writer error there is raised.
     """
     found = Scan([], [], [], [], {}) if found is None else found
     size, rate, step = source.size, cli.rate(fps), Fraction(source.fps) / Fraction(fps)
@@ -852,13 +885,14 @@ def shots(source: Source, parts: Path, fps: Fraction = io.FPS_OUT, device: str =
     def shoot(*a) -> dict:
         return convert_shot(*a) if policy is None else convert_shot(*a, policy=policy)
 
-    def sink_of(s: int, shown: dict, opened: list, card: bool = True) -> Callable:
+    def sink_of(s: int, shown: dict, opened: list, card: bool = True, name: str | None = None) -> Callable:
         left = cli.caption(f'shot {s} | plain repetition | {rate} fps', size).to(device)
+        stem = f'{s:03d}' if name is None else name
 
         @contextmanager
         def sink(mode: str) -> Iterator[Callable[[float, Tensor], Tensor]]:
             right = cli.caption(f'shot {s} | {mode} | {rate} fps', size).to(device)
-            videos = [(f'{s:03d}.mp4', size), (f'{s:03d}-side.mp4', (size[0], 2 * size[1] + cli.DIVIDER))][:1 + side]
+            videos = [(f'{stem}.mp4', size), (f'{stem}-side.mp4', (size[0], 2 * size[1] + cli.DIVIDER))][:1 + side]
             # The card's encoder needs 610 MiB at 1080 lines: what this process keeps cached and unused goes first.
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
@@ -892,6 +926,51 @@ def shots(source: Source, parts: Path, fps: Fraction = io.FPS_OUT, device: str =
                     _hand(q, w, None)
         return sink
 
+    def only(sink: Callable, core: set[float]) -> Callable:
+        """`sink` for a piece: the outputs of `core` written, the others (its margins') judged and not written."""
+        @contextmanager
+        def piece(mode: str) -> Iterator[Callable[[float, Tensor], Tensor]]:
+            with sink(mode) as feed:
+                yield lambda t, image: feed(t, image) if t in core else image
+        return piece
+
+    def long(s: int, a: int, held: list[Tensor], k: int, clock: dict, pull: Callable) -> tuple:
+        """Shot `s` from range frame `a`, over `SHOT` frames (`held` so far), converted in pieces (`cores`) as its
+        frames come, each piece through `convert_shot` and into a video of its own, its core's outputs only; on the
+        host at most the frames a piece still to come may read. Its record, its end, the next shot's first frame, its
+        last frame on `device`, the next output's index and the videos' futures."""
+        host, have, got, ended, pieces, videos = dict(enumerate(held)), len(held), None, False, [], []
+        held.clear()
+        while True:
+            parts = cores(have)
+            for i, p in list(enumerate(parts if ended else parts[:-1]))[len(pieces):]:
+                last = ended and i == len(parts) - 1 and got is None
+                ks, core = _span(step, a + p.first, a + p.last, last), _span(step, a + p.core[0], a + p.core[1], last)
+                own = [float(j * step) - (a + p.first) for j in ks]
+                stack = _patient(f'while shot {s} was moved onto it', _stack, [host[n] for n in range(p.first, p.last + 1)],
+                                 device)
+                shown, opened = ({-1: before} if p.first == 0 else {}) | dict(enumerate(stack)), []
+                sink = only(sink_of(s, shown, opened, name=f'{s:03d}-p{i:02d}'), {float(j * step) - (a + p.first) for j in core})
+                info = shoot(stack, own, sink, clock)
+                videos += opened[-1]
+                pieces.append({'frames': [a + p.first, a + p.last], 'core': [a + p.core[0], a + p.core[1]]} | info)
+                if i == len(parts) - 1 and ended:
+                    k, end = core.stop, stack[-1].clone()
+                del stack, shown
+            if ended:
+                break
+            got = pull(frames, None)
+            if got is None or got[1]:
+                ended = True
+                continue
+            host[have], have, got = got[0], have + 1, None
+            keep = min(parts[-1].core[0] - MARGIN, have - WINDOW)
+            host = {n: frame for n, frame in host.items() if n >= keep}
+        moved = sum(p['mode'] != 'repeat' for p in pieces)
+        info = {'mode': 'pieces' if moved else 'repeat',
+                'why': [f'{have} frames, over {SHOT}: in {len(pieces)} pieces, {moved or "none"} moved'], 'pieces': pieces}
+        return info, a + have, got, end, k, videos
+
     def settle(s: int, a: int, b: int, own: list[float] | None, info: dict | None, error: str | None,
                videos: list[Future], clock: dict, spent: float, gpu: float) -> dict:
         start = time.time()
@@ -899,7 +978,7 @@ def shots(source: Source, parts: Path, fps: Fraction = io.FPS_OUT, device: str =
             error = error or done.exception() and str(done.exception())
         clock['write'] = clock.get('write', 0.0) + time.time() - start
         if error and own is None:
-            raise io.EncoderError(f'shot {s}, passed through: {error}')
+            raise io.EncoderError(f'shot {s}, in pieces: {error}')
         if error:
             again = list(decode(source._replace(first=source.first + max(a - 1, 0), count=b - max(a - 1, 0)), None))
             shown, opened = {-1: _on(again[0], device)} if a else {}, []
@@ -944,25 +1023,15 @@ def shots(source: Source, parts: Path, fps: Fraction = io.FPS_OUT, device: str =
                         info, failed = None, str(error)
                     before = stack[-1].clone()
                     del stack
+                    videos = opened[-1]
                 else:
-                    shown, own = {-1: before}, None
-                    with sink_of(s, shown, opened)('repeat') as feed:
-                        put, b = cli.timed(clock, 'write', feed), a
-                        while held:
-                            if len(held) == 1 and got is None and (got := pull(frames, None)) and not got[1]:
-                                held.append(got[0])
-                                got = None
-                            before = shown[b - a] = _patient(f'while shot {s} was passed through', _on, held.pop(0), device)
-                            shown.pop(b - a - 2, None)
-                            instants = _instants(k, step, b + 1, not held and got is None)
-                            for t in instants:
-                                put(t - a, io.to_float(before))
-                            k, b = k + len(instants), b + 1
-                    info = {'mode': 'repeat', 'why': [f'{b - a} frames, over {SHOT}: passed through']}
+                    own = None
+                    info, b, got, before, k, videos = long(s, a, held, k, clock, pull)
+                    held = None
                 gpu = torch.cuda.max_memory_allocated() / 2 ** 30 if torch.cuda.is_available() else 0.0
                 if torch.cuda.is_available():
                     torch.cuda.empty_cache()
-                waiting.append((s, a, b, own, info, failed, opened[-1], clock, time.time() - start, round(gpu, 2)))
+                waiting.append((s, a, b, own, info, failed, videos, clock, time.time() - start, round(gpu, 2)))
                 while len(waiting) > PENDING:
                     yield settle(*waiting.pop(0))
             while waiting:
@@ -971,6 +1040,13 @@ def shots(source: Source, parts: Path, fps: Fraction = io.FPS_OUT, device: str =
             frames.close()
             for q, w in zip(queues, writing):
                 _hand(q, w, None)
+
+
+def videos(shot: dict) -> list[str]:
+    """The names of the videos `shots` wrote for `shot` (its record), in the order they play: `NNN`, or for a shot in
+    pieces each piece's `NNN-pPP`."""
+    s = shot['shot']
+    return [f'{s:03d}-p{i:02d}' for i in range(len(shot['pieces']))] if 'pieces' in shot else [f'{s:03d}']
 
 
 def failed(shots: list[dict]) -> list[int]:
@@ -1013,7 +1089,7 @@ def convert(path: str | Path, start: float, duration: float, fps: Fraction = io.
     joined = time.time()
     stem = f'{name}-{cli.rate(fps)}'
     for suffix, part in (('', ''), ('-side-by-side', '-side'))[:1 + side]:
-        _mux([parts / f'{s:03d}{part}.mp4' for s in range(len(done))], source, folder / f'{stem}{suffix}.mp4')
+        _mux([parts / f'{v}{part}.mp4' for shot in done for v in videos(shot)], source, folder / f'{stem}{suffix}.mp4')
     shutil.rmtree(parts)
     stages = Counter()
     for shot in done:

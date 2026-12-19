@@ -271,6 +271,43 @@ describe('the bar of an extra attempt, unchanged', () => {
     expect(keep).toMatchObject({ stage: 'moved', autoRefusal: result.reason })
     expect(keep.deferred).toBeUndefined()
   })
+  // (bands1 repair) A caller's margins on the order do not move the bar: with none at all (`bands: {}`) or with the
+  // slow and support margins at 0, a lead at 0.55 px a frame or 0.55% still ends as too slow or weak in Keep.
+  it.for([
+    ['the fastest track at 0.55 px a frame', { jump: 2.2 }],
+    ['the lead\'s support at 0.55%', { support: 0.0055 }],
+  ] as [string, Bounds][])('%s with a caller\'s bands: the bar holds', async ([, bounds]) => {
+    for (const bands of [{}, { slow: 0, support: 0 }]) {
+      const { result } = await run(bounds.jump ? 0.4 : 2, 0, 'pass', 0, false, { ...layers, ...bounds, limit: () => 1, bands })
+      expect(result).toMatchObject({ stage: 'band', reason: 'camera motion too slow or weak to verify' })
+      expect(result.deferred).toBeUndefined()
+    }
+  })
+  // (bands1 repair) A Custom limit is the share a shot may have: at 0.8% a shot Auto refuses at 0.96% is offered for a
+  // later mode, not tried; at 1% it goes on to the frame checks with Auto's refusal.
+  it('a Custom limit under the share defers the shot, one over it sends it on', async () => {
+    const custom = (limit: number) => run(0.4, 0, 'pass', 0, false, { ...layers, jump: 2.4, limit: () => limit })
+    const under = (await custom(0.008)).result
+    expect(under.order!.share).toBeGreaterThan(0.008)
+    expect(under.stage).toBe('layers')
+    expect(under.reason).toMatch(/^layers are switched off: 0\.96% of the frame /)
+    expect(under.deferred).toMatchObject({ lead: 0, tau: 0.02 })
+    expect(under.gate).toBeUndefined()
+    const over = (await custom(0.01)).result
+    expect(over).toMatchObject({ stage: 'moved', autoRefusal: under.reason })
+    expect(over.deferred).toBeUndefined()
+  })
+  // (bands1 repair) Where a caller's margin refuses a 'moved' order with a lead too weak for the bar, the shot ends in
+  // the margin's own words, not as too slow or weak (no caller does this since 19 Dec 2026: ORDER_BANDS are 0).
+  it('a caller\'s margin refuses a moved order with a weak lead in its own words', async () => {
+    const { result } = await run(0.4, 0, 'pass', 0, false, { jump: 2.2, limit: () => 1, bands: { slow: 0.1 } })
+    expect(result.order!.share).toBe(0)
+    expect(result).toMatchObject({
+      stage: 'band',
+      reason: 'within 0.1 px a frame of 0.5: nothing moves faster than 0.55 px a frame, under 0.5: nothing to gain (under a quarter of a pixel between two outputs)',
+    })
+    expect(result.deferred).toBeUndefined()
+  })
 })
 
 // (bands1) The live linking's margin (shadow.ts LINK_MARGIN into src/link/chains.ts `chains`) is 0.001 on the live

@@ -105,6 +105,26 @@ describe('the WGSL lint counts each refused construct (one fixture a kind)', () 
     ['pin of a pinned value through a negation', ab('return pin(-pmul(a, b, z), z);'), { 'pin of pinned': 1 }],
     ['pin of a pinned lane', f('v: vec3f, z: f32', 'f32', 'return pin(pin3(v, z).x, z);'), { 'pin of pinned': 1 }],
     ['pin of a pinned field', ab('return pin(twoSumP(a, b, z).hi, z);'), { 'pin of pinned': 1 }],
+    ['pin of a value made pinned through a let pointer', ab('var v = 0.0; let p = &v; *p = pmul(a, b, z); return pin(v, z);'),
+      { 'pin of pinned': 1 }],
+    ['pin of a value made pinned through an out pointer', 'fn g(p: ptr<function, f32>, a: f32, z: f32) { *p = pmul(a, a, z); }\n' +
+      ab('var v = 0.0; g(&v, a, z); return pin(v, z);'), { 'pin of pinned': 1 }],
+    ['pin of a pinned value read through a pointer', ab('var v = pmul(a, b, z); let p = &v; return pin(*p, z);'),
+      { 'pin of pinned': 1 }],
+    ['pin of a pinned var read through a pointer parameter', 'fn g(p: ptr<function, f32>, z: f32) -> f32 { return pin(*p, z); }\n' +
+      ab('var v = 0.0; v = pmul(a, b, z); return g(&v, z);'), { 'pin of pinned': 1 }],
+    ['pin of a value stored through a pointer parameter and read back', f('p: ptr<function, f32>, a: f32, b: f32, z: f32', 'f32',
+      '*p = pmul(a, b, z); return pin(*p, z);'), { 'pin of pinned': 1 }],
+    ['pin of a var whose field was assigned a pinned value',ab('var d = DF(a, b); d.hi = pmul(a, b, z); return pin(d.hi, z);'),
+      { 'pin of pinned': 1 }],
+    ['pin of a var whose field was assigned a pinned value through a pointer', ab('var d = DF(a, b); let p = &d; ' +
+      '(*p).hi = pmul(a, b, z); return pin(d.hi, z);'), { 'pin of pinned': 1 }],
+    ['a constant array of literals read at a runtime index', 'const A = array(1.0, 3.0, 5.0);\n' +
+      'fn f(i: u32, y: f32) -> f32 { return A[i] * 3.0 + y; }', { '*': 1, '+': 1 }],
+    ['a constant vector of literals read at a runtime index', 'const K = vec2f(3.0, 5.0);\n' + f('i: u32', 'f32', 'return K[i] * 7.0;'),
+      { '*': 1 }],
+    ['a local constant array of literals read at a runtime index', f('i: u32', 'f32', 'const B = array(2.0, 4.0); return B[i] / 3.0;'),
+      { '/': 1 }],
   ]
   for (const [name, text, counts] of refused) {
     it(name, () => expect(lint(text).counts).toEqual(counts))
@@ -113,6 +133,13 @@ describe('the WGSL lint counts each refused construct (one fixture a kind)', () 
   it('lists the name whose type it cannot tell', () => {
     expect(lint(f('', 'f32', 'return mystery * 2.0;')).unknown).toEqual(['mystery'])
     expect(lint(f('', 'f32', 'return nothing().x;')).unknown).toEqual(['nothing()'])
+  })
+
+  it('takes a name of unknown type beside a concrete integer as that integer (WGSL converts nothing), and lists it', () => {
+    // f32 + u32 does not compile, so the name is a u32: listed, not counted
+    expect(lint(f('', 'u32', 'return ghost + 1u;'))).toEqual({ counts: {}, unknown: ['ghost'], lib: expect.anything() })
+    // beside an abstract literal it may be a float: counted
+    expect(lint(f('', 'f32', 'return ghost + 1;'))).toEqual({ counts: { '+': 1 }, unknown: ['ghost'], lib: expect.anything() })
   })
 })
 
@@ -135,6 +162,10 @@ describe('the WGSL lint lets the allowed constructs pass', () => {
     ['comparisons and negation', f('a: f32, b: f32', 'bool', 'let n = -a; return n < b && a >= -b;')],
     ['a float made from an integer literal', f('', 'f32', 'return f32(3u);')],
     ['unpack2x16float (a widening)', f('w: u32', 'vec2f', 'return unpack2x16float(w);')],
+    ['a constant array or vector of literals read at a literal index', 'const A = array(1.0, 3.0);\nconst K = vec2f(3.0, 5.0);\n' +
+      f('', 'f32', 'return A[1] * 3.0 + K[0] / 2.0;')],
+    ['arithmetic in comments, nested block comments included', 'fn f(a: f32, b: f32) -> f32 {\n  // a * b\n' +
+      '  /* x - y /* a / b */ c * d */\n  return a; /* a + b */\n}'],
   ]
   for (const [name, text] of allowed) {
     it(name, () => expect(lint(text)).toEqual({ counts: {}, unknown: [], lib: expect.anything() }))

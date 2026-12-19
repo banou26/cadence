@@ -376,11 +376,17 @@ export const declarations = (file: string, text: string): FileDecls => {
 // the walk
 
 /** A value: its type, whether it is a constant expression of literals only, whether a named function made it (pinned),
- * whether it is a one (1 or 1 + x, so that fma(one, a, b) is a sum), and the site of its top-level + - * if any. */
-type Val = { t: Ty, lit: boolean, pinned: boolean, one: boolean, top?: string }
-type Local = { t: Ty, lit: boolean, pinned: boolean, one: boolean, key?: string }
+ * whether it is a one (1 or 1 + x, so that fma(one, a, b) is a sum), the site of its top-level + - * if any, and the
+ * var it designates (a reference to a var, a pointer to one, or the memory a pointer parameter points to), so that a
+ * pinned value stored through `*p` or an out parameter pins that var. */
+type Val = { t: Ty, lit: boolean, pinned: boolean, one: boolean, top?: string, ref?: string }
+/** a local; `key` names a var (its pinned flag is shared over passes), `ref` the var a let pointer or a pointer parameter
+ * points to */
+type Local = { t: Ty, lit: boolean, pinned: boolean, one: boolean, key?: string, ref?: string }
 
 const val = (t: Ty, extra: Partial<Val> = {}): Val => ({ t, lit: false, pinned: false, one: false, ...extra })
+/** the key of the memory a pointer parameter points to */
+const pointee = (file: string, fn: string, i: number) => `${file}:${fn}:${i}:pointee`
 
 /** The state shared by the passes: the pinned flags converge over passes (a function's return, a var's assignments, a
  * parameter given a pinned argument anywhere). */
@@ -640,9 +646,13 @@ class Walk {
       if (skip && (NAMED as readonly string[]).includes(f.name)) continue
       this.fn = f.name
       this.scopes = [new Map()]
-      f.params.forEach((p, i) => this.declare(p.name, {
-        t: this.resolve(p.ty), lit: false, one: false, pinned: this.shared.paramPinned.has(`${this.file}:${f.name}:${i}`),
-      }))
+      f.params.forEach((p, i) => {
+        const t = this.resolve(p.ty)
+        this.declare(p.name, {
+          t, lit: false, one: false, pinned: this.shared.paramPinned.has(`${this.file}:${f.name}:${i}`),
+          ref: t.k === 'ptr' ? pointee(this.file, f.name, i) : undefined,
+        })
+      })
       this.c = new Cursor(this.toks, f.body[1] + 1)
       this.c.pos = f.body[0]
       this.block()
@@ -773,7 +783,10 @@ class Walk {
       if (init?.pinned) this.shared.varPinned.add(key)
       this.declare(name, { t, lit: false, pinned: false, one: init?.one ?? false, key })
     } else {
-      this.declare(name, { t, lit: kind === 'const' && (init?.lit ?? false), pinned: init?.pinned ?? false, one: init?.one ?? false })
+      this.declare(name, {
+        t, lit: kind === 'const' && (init?.lit ?? false), pinned: init?.pinned ?? false, one: init?.one ?? false,
+        ref: t.k === 'ptr' ? init?.ref : undefined,
+      })
     }
   }
 
@@ -788,13 +801,13 @@ class Walk {
       this.expr()
       return
     }
-    const lhsAt = c.pos
     const lhs = this.unary()
     if (c.v === '++' || c.v === '--') { c.next(); return }
     if (c.v === '=') {
       c.next()
       const r = this.expr()
-      if (r.pinned) this.markPinned(lhsAt)
+      // a var assigned a pinned value (whole, a field, a lane, through a pointer) is pinned from then on
+      if (r.pinned && lhs.ref) this.shared.varPinned.add(lhs.ref)
       return
     }
     const m = /^([-+*/%&|^]|<<|>>)=$/.exec(c.v)
@@ -804,18 +817,6 @@ class Walk {
       this.expr()
       const t = lhs.t.k === 'ptr' ? lhs.t.e : lhs.t
       if (/^[-+*/%]$/.test(m[1]!) && (t.k === 'u' || isFloat(elem(t)))) this.site(`${m[1]}=`, line, at)
-    }
-  }
-
-  /** a var assigned a pinned value is pinned from then on (any assignment) */
-  markPinned(at: number) {
-    const name = this.toks[at]!.v
-    for (let i = this.scopes.length - 1; i >= 0; i--) {
-      const l = this.scopes[i]!.get(name)
-      if (l) {
-        if (l.key) this.shared.varPinned.add(l.key)
-        return
-      }
     }
   }
 
@@ -872,12 +873,13 @@ class Walk {
     if (v === '&') {
       c.next()
       const x = this.unary()
-      return val({ k: 'ptr', e: x.t }, { pinned: x.pinned })
+      return val({ k: 'ptr', e: x.t }, { pinned: x.pinned, ref: x.ref })
     }
     if (v === '*') {
       c.next()
       const x = this.unary()
-      return val(x.t.k === 'ptr' ? x.t.e : UNKNOWN, { pinned: x.pinned })
+      const pinned = x.pinned || (x.ref !== undefined && this.shared.varPinned.has(x.ref))
+      return val(x.t.k === 'ptr' ? x.t.e : UNKNOWN, { pinned, ref: x.ref })
     }
     return this.postfix(this.primary())
   }
@@ -891,12 +893,13 @@ class Walk {
         x = this.member(x, name)
       } else if (c.v === '[') {
         c.next()
-        this.expr()
+        const index = this.expr()
         c.expect(']')
         let t = x.t.k === 'ptr' ? x.t.e : x.t
         t = this.resolve(t)
         const e: Ty = t.k === 'a' ? this.resolve(t.e) : t.k === 'v' ? S(t.s) : t.k === 'm' ? V(t.r, t.s) : UNKNOWN
-        x = val(e, { pinned: x.pinned, lit: x.lit })
+        // a constant of literals read at a runtime index is a runtime value
+        x = val(e, { pinned: x.pinned, lit: x.lit && index.lit, ref: x.ref })
       } else {
         return x
       }
@@ -906,18 +909,19 @@ class Walk {
   member(x: Val, name: string): Val {
     let t = x.t.k === 'ptr' ? x.t.e : x.t
     t = this.resolve(t)
+    const keep = { pinned: x.pinned, ref: x.ref }
     if (t.k === 'v' && /^([xyzw]{1,4}|[rgba]{1,4})$/.test(name)) {
-      return val(name.length === 1 ? S(t.s) : V(name.length, t.s), { pinned: x.pinned, lit: x.lit })
+      return val(name.length === 1 ? S(t.s) : V(name.length, t.s), { ...keep, lit: x.lit })
     }
     if (t.k === 'st') {
       const f = this.field(t.name, name)
-      if (f) return val(f, { pinned: x.pinned })
+      if (f) return val(f, keep)
       this.unknown(`${t.name}.${name}`)
-      return val(UNKNOWN, { pinned: x.pinned })
+      return val(UNKNOWN, keep)
     }
-    if (t.k === 'u') return val(UNKNOWN, { pinned: x.pinned })
+    if (t.k === 'u') return val(UNKNOWN, keep)
     this.unknown(`.${name}`)
-    return val(UNKNOWN, { pinned: x.pinned })
+    return val(UNKNOWN, keep)
   }
 
   primary(): Val {
@@ -957,7 +961,7 @@ class Walk {
     if (c.v === '(') return this.call(name, tok.line, at, tmpl)
     if (tmpl) return val(tmpl)
     const l = this.lookup(name)
-    if (l) return val(l.t, { lit: l.lit, pinned: l.pinned, one: l.one })
+    if (l) return val(l.t, { lit: l.lit, pinned: l.pinned, one: l.one, ref: l.key ?? l.ref })
     this.unknown(name)
     return val(UNKNOWN)
   }
@@ -991,7 +995,12 @@ class Walk {
         c.eat(',')
       }
       if (user) {
-        args.forEach((a, i) => { if (a.pinned) this.shared.paramPinned.add(`${user.file}:${name}:${i}`) })
+        args.forEach((a, i) => {
+          if (a.pinned) this.shared.paramPinned.add(`${user.file}:${name}:${i}`)
+          // a pinned store through an out parameter pins the var given (a pinned var given reaches the parameter as a
+          // pinned argument, above)
+          if (a.t.k === 'ptr' && a.ref && this.shared.varPinned.has(pointee(user.file, name, i))) this.shared.varPinned.add(a.ref)
+        })
         if (this.record) {
           const key = `${this.file}:${at}`
           this.shared.calls.set(key, { file: this.file, fn: this.fn, line, callee: `${user.file}:${name}`, at: key })

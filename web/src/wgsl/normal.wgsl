@@ -1,5 +1,8 @@
 // Normal equations in row order, followed by the right hand side at word 15.
 // The two alignments use the same 128 lanes and the same order of additions.
+// (pin1, step 4) Every product and sum rounded alone through the barrier (arithmetic.wgsl's pmul, padd and pin4; the
+// zero `z` the caller's uniform `zero`). fma(a, b, z) with z the uniform +0 was a product rounded once: it is pmul
+// (pin4 of the vector product), and each `+=` a sum rounded alone, in the same order.
 const LANES = 128u;
 const PER = 8u;
 
@@ -8,35 +11,35 @@ var<workgroup> equations: array<NormalSums, LANES>;
 
 // The Jacobian for a translation is (x, y, 1).
 fn addTranslation(s: ptr<function, NormalSums>, x: f32, y: f32, w: f32, r: f32, z: f32) {
-  let a = prod(x, w, z);
-  let b = prod(y, w, z);
-  (*s)[0] += fma(vec4f(a, a, a, b), vec4f(x, y, 1.0, y), vec4f(z));
-  (*s)[1] += vec4f(b, w, 0.0, 0.0);
-  (*s)[3].w += prod(a, r, z);
-  (*s)[4] += fma(vec4f(b, w, 0.0, 0.0), vec4f(r), vec4f(z));
+  let a = pmul(x, w, z);
+  let b = pmul(y, w, z);
+  (*s)[0] = pin4((*s)[0] + pin4(vec4f(a, a, a, b) * vec4f(x, y, 1.0, y), z), z);
+  (*s)[1] = pin4((*s)[1] + vec4f(b, w, 0.0, 0.0), z);
+  (*s)[3].w = padd((*s)[3].w, pmul(a, r, z), z);
+  (*s)[4] = pin4((*s)[4] + pin4(vec4f(b, w, 0.0, 0.0) * vec4f(r), z), z);
 }
 
 // The extra columns of the Jacobian model scale and rotation about the centre.
 fn addSimilarity(s: ptr<function, NormalSums>, x: f32, y: f32, u: f32, v: f32, w: f32, r: f32, z: f32) {
-  let scale = prod(x, u, z) + prod(y, v, z);
-  let rotation = prod(y, u, z) - prod(x, v, z);
-  let a = prod(x, w, z);
-  let b = prod(y, w, z);
-  let c = prod(scale, w, z);
-  let d = prod(rotation, w, z);
-  (*s)[0] += fma(vec4f(a), vec4f(x, y, scale, rotation), vec4f(z));
-  (*s)[1] += fma(vec4f(a, b, b, b), vec4f(1.0, y, scale, rotation), vec4f(z));
-  (*s)[2] += fma(vec4f(b, c, c, c), vec4f(1.0, scale, rotation, 1.0), vec4f(z));
-  (*s)[3] += fma(vec4f(d, d, w, a), vec4f(rotation, 1.0, 1.0, r), vec4f(z));
-  (*s)[4] += fma(vec4f(b, c, d, w), vec4f(r), vec4f(z));
+  let scale = padd(pmul(x, u, z), pmul(y, v, z), z);
+  let rotation = padd(pmul(y, u, z), -pmul(x, v, z), z);
+  let a = pmul(x, w, z);
+  let b = pmul(y, w, z);
+  let c = pmul(scale, w, z);
+  let d = pmul(rotation, w, z);
+  (*s)[0] = pin4((*s)[0] + pin4(vec4f(a) * vec4f(x, y, scale, rotation), z), z);
+  (*s)[1] = pin4((*s)[1] + pin4(vec4f(a, b, b, b) * vec4f(1.0, y, scale, rotation), z), z);
+  (*s)[2] = pin4((*s)[2] + pin4(vec4f(b, c, c, c) * vec4f(1.0, scale, rotation, 1.0), z), z);
+  (*s)[3] = pin4((*s)[3] + pin4(vec4f(d, d, w, a) * vec4f(rotation, 1.0, 1.0, r), z), z);
+  (*s)[4] = pin4((*s)[4] + pin4(vec4f(b, c, d, w) * vec4f(r), z), z);
 }
 
-fn writeNormal(s: NormalSums, lane: u32, offset: u32) {
+fn writeNormal(s: NormalSums, lane: u32, offset: u32, z: f32) {
   equations[lane] = s;
   workgroupBarrier();
   for (var stride = LANES / 2u; stride > 0u; stride /= 2u) {
     if (lane < stride) {
-      for (var k = 0u; k < 5u; k++) { equations[lane][k] += equations[lane + stride][k]; }
+      for (var k = 0u; k < 5u; k++) { equations[lane][k] = pin4(equations[lane][k] + equations[lane + stride][k], z); }
     }
     workgroupBarrier();
   }

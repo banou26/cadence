@@ -123,7 +123,7 @@ fn sums(@builtin(workgroup_id) wg0: vec3u, @builtin(local_invocation_index) li: 
       }
     }
   }
-  writeNormal(mine, li, (wg.y * 128u + wg.x) * 20u);
+  writeNormal(mine, li, (wg.y * 128u + wg.x) * 20u, z);
 }
 
 // the union of the call's jobs: where any job's weight is over 0.05

@@ -119,7 +119,7 @@ fn sums(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
       addTranslation(&mine, b.y, b.z, wt, r, z);
     }
   }
-  writeNormal(mine, li, (wg.y * call.blocks + wg.x + iter.first) * 20u);
+  writeNormal(mine, li, (wg.y * call.blocks + wg.x + iter.first) * 20u, z);
 }
 
 // a workgroup a job: each of 20 invocations adds one sum over the blocks in order, then the first solves

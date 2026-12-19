@@ -13,7 +13,7 @@
     "luma32.wgsl": {},
     "maps.wgsl": {},
     "measure.wgsl": {"-": 27, "*": 40, "/": 4, "+": 37, "call div": 3, "call prod": 16, "f32 of int": 3},
-    "normal.wgsl": {"-": 1, "+": 1, "+=": 10, "call prod": 11, "fma": 7},
+    "normal.wgsl": {},
     "output.wgsl": {"-": 4, "/": 2, "+": 8, "f32 of int": 6, "fma": 10},
     "pairs.wgsl": {"-": 7, "*": 2, "+": 14, "call bi": 1, "call div": 3, "call half": 2, "call luma": 1, "call mix4": 3, "call prod": 14, "f32 of int": 10, "fma one": 3},
     "peaks.wgsl": {},

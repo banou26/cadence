@@ -131,7 +131,7 @@ fn main(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) la
       addTranslation(&sums, x, y, w, r, z);
     }
   }
-  writeNormal(sums, lane, (group.y * 3u + group.x) * 20u);
+  writeNormal(sums, lane, (group.y * 3u + group.x) * 20u, z);
 }
 `].join('\n')
   const pipe = await pipeline(device, 'normal equations', code)

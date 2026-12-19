@@ -9343,3 +9343,58 @@ node tools/host-word.ts --expect
 
 `--expect` writes the host word's results again after an intended change of the host's arithmetic (commit the data
 with the change); `node tools/bake.ts` writes the tables again.
+
+## The repair of pin1 step 1: the votes the host read, the host word's reach, 20 December 2026
+
+The stage `tracks.votes` was not the same from run to run on one machine with one build (the lead's records
+`mac-tap-on-7` and `mac-tap-on-again`: 4 of 7 shots apart there, every other stage equal). The cause is the card's
+grouping by its measured time: src/link/card.ts `quickReadings` (a group only after three single readings under 1 ms
+of the GPU's clock), `votesPerSubmit` and src/link/tracks.ts `strictPace`. A grouped read (`votes`, `strict`) then
+answers jobs past the `required` ones, which the host reads only when it needs them; alone, the host asks them again
+one at a time, or never. On those records it shows in the calls of `votes` with 2 jobs and 1 required: on Re:Zero
+8586, 209 of them answered both jobs and 32 one job in the first run, 187 and 54 in the second.
+
+The tap now posts two stages for these calls (src/stages.ts `tapTrackOps`):
+- `tracks.votes`: one entry an answer the host READ (`op` vote, held or share, its question and its answer), sorted
+  by its canonical text. A trailing answer of a group is noted when the host first reads it. This is a function of
+  the shot;
+- `tracks.asked`: the calls as the card was asked them, in order, with their grouping: a DIAGNOSTIC.
+  tools/stages-compare.ts never names it as the first stage apart and refuses it in `--require` (exit 2).
+
+tools/stages-replay.ts reads the card's answers from `tracks.asked`, and from `tracks.votes` in a record made before
+it (such a record has no read votes to compare). On the old records its outputs and its `--locate` lines are the same
+as before but for that stage's name. Replayed with the new tap, the two runs' read votes are equal on 7 of 7 shots,
+and those of step 0's and step 2's builds over the 80 shots of the baseline on 51 of 51 (the shots with tracks;
+`tracks.votes` was apart on 7 of the 80).
+
+Can the grouping reach a decision? Not by reading, and not on these records. The host reads a grouped answer where it
+has one and asks the same question alone where it has not: src/link/solve.ts lines 320 to 331 (`group[k] ??
+ops.holds(...)`), 444 to 448 (`both?.[1] ?? ops.vote(...)`); the other grouped reads require every job (lines 366 and
+530). Each job has its own slot and reductions on the card (card.ts `askMany`), and its own sums (tracks.ts `strict`).
+On the 7 shots twice, no question got two answers. Over the 80 shots, the two builds' decisions, shares and plans
+are all equal, and every stage but `tracks.votes`.
+
+`--locate` now names the chunk of 4 jobs of a measure apart. Of the 14 shots where a measure parts first, the job lies
+in the last chunk (whose last step's sums the tap reads, equal on both machines) on 3: Log Horizon 29586, Re:Zero 24350
+and Wistoria 27475. The section above says 4: Wistoria 34029's job is in chunk 1 of 14, its sums not read.
+
+The host word (211 results, was 165; the 165 unchanged) now also holds the sinc's doubles at ten arguments, the taps of
+one fraction before the float32 rounding, and the squares that `apartOf` holds against 1 (src/gate/order.ts `farOf`).
+Math.sin's sinc, or Math.hypot in the frames apart, put back now turns its unit test red. A power put back to `**` gives
+the same bits in this engine (6,000,084 cases of the sites' exponents, 0 apart in node 26.13.1 arm64): only the lint can
+see it. The seeds' zoom reads its loss scales by `lossInvs` (now src/loss.ts), held by tests/seeds/uniforms.test.ts. The
+worker's and the harness's REPORT mode is held: tests/stream/measure.test.ts and run.test.ts (the word is given, and a
+word that differs changes nothing), tests/pinned.gpu.test.ts (a stored word planted one bit off: exact, run and words
+as they are, `host.differ` 1). tests/host-lint.test.ts holds the lint to ECMA-262 21.3.2's list written out apart from
+its own.
+
+Not reached: the hardware test of "the tap on twice" on a clip that shows the variation. Four synthetic clips (the old
+one; with a pan on twos; with jolts; pans that stop, start and shake) on the old source gave `tracks.votes` equal twice
+and no judged step on two votes. The test now holds every stage but `tracks.asked` equal on its clip. The variation is
+shown on the records above, and in the unit test of tests/stages.test.ts (the host's own judgeOf and held readings on
+groups of 1 and 16: the same `tracks.votes`, another `tracks.asked`).
+
+Ran on this Mac: the unit project after each commit (the last, 2,113 passed and 84 skipped; one run before had a
+timeout of tests/play/choose.test.ts at load average 46, which passed alone and in the rerun); `npm run check`;
+`npm run test:gpu-local` (15 of 15 in 14.3 s; the host word in Playwright's Chromium 151: 211 results, 0 differ, both
+adapters). No host value changed, so the PC replay was not run again.

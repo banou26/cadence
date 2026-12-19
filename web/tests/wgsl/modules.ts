@@ -1,0 +1,75 @@
+import type { Role, Source } from './lint.ts'
+
+/** The files the plan pins (pin1 plan, "Pinned"): every float + - * in them goes through a named function by step 10. */
+export const PINNED = ['fft.wgsl', 'peaks.wgsl', 'maps.wgsl', 'align.wgsl', 'normal.wgsl', 'pairs.wgsl', 'identity.wgsl',
+  'measure.wgsl', 'vote.wgsl', 'tracks.wgsl', 'evidence.wgsl', 'drag.wgsl', 'gate.wgsl', 'holds.wgsl', 'small.wgsl']
+
+/** The files the plan audits (steps 5 and 9): pinned where they decide, else moved to NOT_PINNED with the reason. */
+export const AUDITED = ['interval.wgsl', 'seam.wgsl', 'output.wgsl']
+
+/** The library: the named functions will live here (step 2). Arithmetic inside their bodies is theirs and is not
+ * counted. The old shared functions (prod, div, luma16, samplePosition, bi, mix4, half) are counted here, and a call of
+ * any of them from another file is counted there as `call <name>`. The plan keeps prod and div for the renderer, so
+ * this file's counts fall but do not reach zero. */
+export const LIBRARY = ['arithmetic.wgsl']
+
+/** Not pinned, each with the reason. A new shader file fails the lint until it is put in one list. A call from a pinned
+ * file into one of these that hides arithmetic is still counted in the caller as `call <name>`. */
+export const NOT_PINNED: Record<string, string> = {
+  'render.wgsl': 'presentation: the rendered output pixels (the plan leaves them out)',
+  'draw.wgsl': 'presentation: presents a packed picture',
+  'colour.wgsl': 'presentation: the display colour',
+  'live.wgsl': 'presentation: live display',
+  'ranges.wgsl': 'shared 3 x 3 minimum and maximum (no rounding); compiled with render and evidence',
+  'i420.wgsl': 'input: the decoded frame to luma, held to the reference by its own words (plan step 3: luma16P callers)',
+  'rgba.wgsl': 'input: the tab\'s RGBA frame to luma, held to the reference by its own words (plan step 3)',
+  'luma32.wgsl': 'input: the float32 luma of the cut scan (plan step 3: luma32 callers); not in the plan\'s pinned list',
+  'levels.wgsl': 'input: a luma from the host\'s table (no rounding here); used by the harness only',
+  'select.wgsl': 'radix select on bit patterns (integer only)',
+  'still.wgsl': 'the scout\'s still test; not in the plan\'s pinned list (the plan names it as missed)',
+  'still-rgb.wgsl': 'the evidence\'s still count; not in the plan\'s pinned list',
+}
+
+/** Texts the host adds to a module (src/render/shaders.ts): only their names and types matter here. */
+export const VIRTUAL: Source[] = [
+  { name: 'layout', text: 'const READINGS: u32 = 1u; const CANDIDATES: u32 = 1u;' },
+  { name: 'size', text: 'const W: u32 = 1u; const H: u32 = 1u;' },
+]
+
+/** Every module the host compiles (the files joined in order), read from src: seeds, scout, link, gate, analyse,
+ * render and source. A file's names resolve in the modules it is compiled in; a site counts if it counts in any. */
+export const MODULES: string[][] = [
+  ['arithmetic.wgsl', 'i420.wgsl'],
+  ['arithmetic.wgsl', 'rgba.wgsl'],
+  ['arithmetic.wgsl', 'output.wgsl', 'ranges.wgsl', 'layout', 'render.wgsl'],
+  ['arithmetic.wgsl', 'output.wgsl', 'ranges.wgsl', 'layout', 'render.wgsl', 'gate.wgsl'],
+  ['arithmetic.wgsl', 'output.wgsl', 'ranges.wgsl', 'layout', 'render.wgsl', 'seam.wgsl'],
+  ['colour.wgsl', 'draw.wgsl'],
+  ['size', 'output.wgsl', 'colour.wgsl', 'live.wgsl'],
+  ['arithmetic.wgsl', 'luma32.wgsl'],
+  ['arithmetic.wgsl', 'levels.wgsl'],
+  ['arithmetic.wgsl', 'select.wgsl'],
+  ['arithmetic.wgsl', 'interval.wgsl', 'still.wgsl'],
+  ['arithmetic.wgsl', 'interval.wgsl', 'identity.wgsl'],
+  ['arithmetic.wgsl', 'pairs.wgsl'],
+  ['arithmetic.wgsl', 'fft.wgsl'],
+  ['arithmetic.wgsl', 'maps.wgsl'],
+  ['arithmetic.wgsl', 'peaks.wgsl'],
+  ['arithmetic.wgsl', 'normal.wgsl', 'align.wgsl'],
+  ['arithmetic.wgsl', 'normal.wgsl', 'measure.wgsl'],
+  ['arithmetic.wgsl', 'vote.wgsl'],
+  ['arithmetic.wgsl', 'vote.wgsl', 'tracks.wgsl'],
+  ['arithmetic.wgsl', 'small.wgsl'],
+  ['arithmetic.wgsl', 'fft.wgsl', 'drag.wgsl'],
+  ['arithmetic.wgsl', 'ranges.wgsl', 'evidence.wgsl'],
+  ['arithmetic.wgsl', 'ranges.wgsl', 'evidence.wgsl', 'holds.wgsl'],
+  ['arithmetic.wgsl', 'ranges.wgsl', 'evidence.wgsl', 'still-rgb.wgsl'],
+]
+
+export const ROLES: Record<string, Role> = {
+  ...Object.fromEntries(PINNED.map((f) => [f, 'pinned'])),
+  ...Object.fromEntries(AUDITED.map((f) => [f, 'audited'])),
+  ...Object.fromEntries(LIBRARY.map((f) => [f, 'library'])),
+  ...Object.fromEntries(Object.keys(NOT_PINNED).map((f) => [f, 'presentation'])),
+  ...Object.fromEntries(VIRTUAL.map((s) => [s.name, 'virtual'])),
+}

@@ -140,7 +140,7 @@ const tablesOf = (n: number): M.Tables => ({ perm: permutation(n), tw: twiddles(
 /** fft.wgsl: windowMeans, rowsForward, cols, crossCols and rowsInverse on 2 K windows of 135 x 240 (the cut finder's
  * size: rows of 240 = 2^4 3 5 points, columns of 135 = 3^3 5, so every radix) in made-up maps; B is A moved by (5, -3)
  * pixels with a little noise, so that the surfaces have a peak; one window of each side is all zeros and one constant.
- * Then divOdd(s, n) against divCR(s, f32(n)) for the windows' counts on 2^16 sums. */
+ * Then divOdd(s, n) against divCR(s, f32(n)) on 2^16 sums for the windows' counts and two with odd parts near 2^16. */
 const fftWords = async (g: Gpu, plant?: Plant) => {
   const { device } = g
   const h = 135, w = 240, bins = w / 2 + 1, mapW = 260, mapH = 150, K = 24
@@ -215,7 +215,8 @@ fn oddAgainst(@builtin(global_invocation_id) g: vec3u) {
   const count = 1 << 16
   const next = generator(20261222)
   const out: Record<string, { apart: number, oddOff: number, crOff: number }> = {}
-  for (const n of [32400, 129600, 518400]) {
+  // (pin1 step 4) and counts whose odd part is near divOdd's bound (2^16), where one factor 2 kept in the odd part shows
+  for (const n of [32400, 129600, 518400, 2 * 65535, 16 * 49999]) {
     const s = Float32Array.from({ length: count }, () => drawn(next, -20, 19))
     const u = uniform(device, new Uint32Array([count, n, 0, 0, 0, 0, 0, 0]))
     const inp = storage(device, s), res = storage(device, 8 * count)

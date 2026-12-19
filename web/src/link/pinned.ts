@@ -144,7 +144,9 @@ export const divOdd = (s: number, n: number): number => {
   const b = bitsOf(s)
   const e = (b >>> 23) & 0xff
   const sign = (b & 0x80000000) >>> 0
-  const k = n === 0 ? 32 : 31 - Math.clz32(n & -n)
+  const k0 = n === 0 ? 32 : 31 - Math.clz32(n & -n)
+  // the planted fault of step 3's verifier (P7): one factor 2 left in the odd part
+  const k = plant.name === 'divodd-even-part' && n !== 0 ? Math.max(k0, 1) - 1 : k0
   const o = (n >>> Math.min(k, 31)) >>> 0
   const L = 32 - Math.clz32(o)
   const m = ((b & 0x7fffff) | 0x800000) >>> 0

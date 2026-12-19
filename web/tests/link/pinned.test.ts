@@ -19,6 +19,9 @@ afterEach(() => { P.plant.name = '' })
  * divcr-midpoints found in 10^7 (the review of 7a9e771), as the bits of a and b */
 const DOWN = [[0xb94be14f, 0x315529cb], [0xcba2fa37, 0xc831f4db]].map(([a, b]) => [ofBits(a!), ofBits(b!)] as const)
 
+/** odd parts near divOdd's bound (2^16) */
+const LARGE_ODD = [40001, 49999, 65535]
+
 /** the count of cases that fail each check, for the checks below */
 const checks = {
   prcp: () => {
@@ -52,6 +55,14 @@ const checks = {
     for (const o of DIVISORS) {
       for (let k = 0; k < 4096; k++) {
         const s = randomF32(next, -100, 100), n = o * P.twoTo(next() % 5)
+        if (!sameBits(P.divOdd(s, n), f(s / n))) off++
+      }
+    }
+    // (pin1 step 4, step 3's verifier P7) odd parts near divOdd's bound of 2^16, times 2 to 2^4: one factor 2 kept in the
+    // odd part makes it 2^16 or more there, and its shifted remainder leaves 32 bits (none of the kernels' divisors does)
+    for (const o of LARGE_ODD) {
+      for (let k = 0; k < 1024; k++) {
+        const s = randomF32(next, -100, 100), n = o * P.twoTo(1 + (next() % 4))
         if (!sameBits(P.divOdd(s, n), f(s / n))) off++
       }
     }
@@ -115,7 +126,7 @@ describe('the pinned functions on their model', () => {
   })
 
   const plants: [string, keyof typeof checks][] = [['prcp-one-step', 'prcp'], ['divcr-no-move', 'divCR'], ['divcr-no-down', 'divCR'], ['divcr-no-correction', 'divCR'],
-    ['divodd-truncate', 'divOdd'], ['sqrt-no-walk', 'pinSqrt'], ['fma-round-nearest', 'fmaExact'], ['twosum-fast', 'twoSumP'],
+    ['divodd-truncate', 'divOdd'], ['divodd-even-part', 'divOdd'], ['sqrt-no-walk', 'pinSqrt'], ['fma-round-nearest', 'fmaExact'], ['twosum-fast', 'twoSumP'],
     ['twoprod-no-lolo', 'twoProdP']]
   it.for(plants)('a planted fault (%s) makes its check fail', ([plant, check]) => {
     P.plant.name = plant

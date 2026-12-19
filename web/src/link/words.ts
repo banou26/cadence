@@ -184,6 +184,11 @@ export const buildCases = (): Case[] => {
   // (pin1, step 3) wholeP: whole numbers made f32 by bits, every 16 bit channel's range and up to 2^23 - 1
   for (const n of [0, 1, 2, 255, 256, 65535, 65536, 0x7fffff]) add(OP.wholeP, 'count', ofBits(n))
   for (let k = 0; k < 56; k++) add(OP.wholeP, 'count', ofBits(k % 2 ? next() & 0xffff : next() & 0x7fffff))
+  // (pin1 step 4, step 3's verifier P7) divOdd by counts whose odd part is near its bound of 2^16: a card or a text that
+  // keeps one factor 2 in the odd part gives other words here (the kernels' divisors cannot show it)
+  for (const n of [2 * 65535, 4 * 65535, 16 * 49999, 2 * 40001]) {
+    for (let k = 0; k < 16; k++) add(OP.divOdd, 'count', r(-30, 30), ofBits(n))
+  }
   return out
 }
 

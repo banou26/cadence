@@ -105,6 +105,12 @@ describe('the words of exactOf, on the host', () => {
       const red = P.pmul(P.wholeP(rg & 0xffff), c.args[2]!)
       return [P.fmaRef(P.wholeP(ba & 0xffff), c.args[4]!, P.fmaRef(P.wholeP(rg >>> 16), c.args[3]!, red)), 0]
     }],
+    // (pin1 step 4, step 3's verifier P7) the model with its planted fault: one factor 2 left in divOdd's odd part
+    ['keeps a factor 2 in divOdd\'s odd part', 'count', (c) => {
+      if (c.op !== OP.divOdd) return undefined
+      P.plant.name = 'divodd-even-part'
+      try { return [P.divOdd(c.args[0]!, bitsOf(c.args[1]!)), 0] } finally { P.plant.name = '' }
+    }],
     ['regroups (a + b) - a to b', 'regroup', (c) => (c.op === OP.addSub ? [c.args[1]!, 0] : undefined)],
     ['simplifies two-sum (its low part 0)', 'regroup', (c) => (c.op === OP.twoSumP ? [c.want[0], 0] : undefined)],
     ['flushes subnormal results and operands', 'subnormal', (c) => {

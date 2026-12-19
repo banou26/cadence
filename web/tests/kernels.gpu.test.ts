@@ -31,6 +31,8 @@ const PLANTS: Record<string, { kernel: 'fft' | 'peaks' | 'maps' | 'luma' } & Pla
   'fft-quotient': { kernel: 'fft', file: 'fft.wgsl', from: 'divCR(1.0, mag, z)', to: '(1.0 / mag)' },
   'fft-fused': { kernel: 'fft', file: 'fft.wgsl', from: 'padd(pmul(a.x, b.x, z), -pmul(a.y, b.y, z), z)', to: 'fma(a.x, b.x, -pmul(a.y, b.y, z))' },
   'fft-order': { kernel: 'fft', file: 'fft.wgsl', from: 'complexSum(complexSum(sumThree(a, b, c, z), d, z), e, z)', to: 'complexSum(a, complexSum(b, complexSum(c, complexSum(d, e, z), z), z), z)' },
+  // (pin1 step 4, step 3's verifier P7) one factor 2 left in divOdd's odd part
+  'odd-even-part': { kernel: 'fft', file: 'arithmetic.wgsl', from: '  let k = countTrailingZeros(n);', to: '  let k = max(countTrailingZeros(n), 1u) - 1u;' },
   'fft-mean': { kernel: 'fft', file: 'fft.wgsl', from: 'divOdd(s, batch.h * batch.w)', to: '(s / f32(batch.h * batch.w))' },
   // the machine2 form: ((x + vx) + w/2) - w/2 in plain sums along x, which a compiler may fold
   'peaks-fold': {

@@ -1141,8 +1141,7 @@ def test_the_policy_of_the_command_line():
     p = cli.Policy.of()
     assert p == cli.DEFAULT and p.edge == 'skip' and p.edge_deep == 8 and p.fill == 'own' and not p.ends
     assert p.held_share == 0.5
-    # `--faults` sets every check, `still` too: TODAY keeps it, as the edge
-    every = cli.Policy.of('shot', ['edge=keep', 'still=keep'], edge_fill='neighbour', end_hold='off', held_share=1.0)
+    every = cli.Policy.of('shot', ['edge=keep'], edge_fill='neighbour', end_hold='off', held_share=1.0)
     assert every == cli.TODAY and not cli.TODAY.skips()
     one = cli.Policy.of(None, ['dragged=shot', 'carried=keep'], edge_depth=5, held_share=0.5)
     assert (one.dragged, one.carried, one.blob, one.edge_deep, one.held_share) == ('shot', 'keep', 'skip', 5, 0.5)
@@ -1476,8 +1475,15 @@ def test_the_flags_of_the_still_check_and_the_share_apart():
     args = lambda *flags: cli.policy_of(parser.parse_args(list(flags)))
     assert args() == cli.DEFAULT
     assert args('--fault', 'still=skip', '--apart-share', '0.03') == replace(cli.DEFAULT, still='skip', apart_share=0.03)
-    # every check, `still` too
-    assert args('--faults', 'shot').still == 'shot' and args('--faults', 'keep') == KEEP
+    # `--faults` sets the six checks of before `still`, so a command line of before it gives what it gave and writes
+    # what it wrote; `still` is set by its name alone
+    assert args('--faults', 'skip') == cli.DEFAULT and cli.written(args('--faults', 'skip')) == cli.written(cli.DEFAULT)
+    assert args('--faults', 'shot').still == 'keep' and args('--faults', 'keep') == KEEP
+    assert args('--faults', 'shot', '--fault', 'still=shot').still == 'shot'
+    assert cli.FAULTS == cli.CHECKS[:-1] == ('edge', 'blob', 'stuck', 'torn', 'carried', 'dragged')
+    text = ' '.join(parser.format_help().split())
+    faults, fault = text.split('--faults {keep,skip,shot}')[-1].split('--fault CHECK=VALUE')
+    assert 'still' in faults and 'not still' in faults and 'edge, blob, stuck, torn, carried, dragged, still' in fault
     assert cli.Policy.of(apart_share=0.01).apart_share == 0.01
     with pytest.raises(ValueError):
         replace(cli.DEFAULT, apart_share=1.5)

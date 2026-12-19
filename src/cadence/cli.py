@@ -58,6 +58,9 @@ DRAG_JUDGED = 10
 # more than a 4 x 4 piece; the studies' level A, overlay1 and overlay2 of 19 Dec 2026).
 STILL = TORN
 CHECKS = ('edge', 'blob', 'stuck', 'torn', 'carried', 'dragged', 'still')
+# The checks `--faults` sets: those of before `still`, so that a command line of before it gives what it gave and
+# writes what it wrote; `still` is set by its name alone (`--fault still=VALUE`).
+FAULTS = CHECKS[:-1]
 ACTS = ('keep', 'skip', 'shot')
 
 
@@ -77,7 +80,8 @@ class Policy:
     share dragged, or in every shot with `drag_everywhere`; as 'shot', the share over the whole shot), 'still' (a part
     that holds its place on screen over a lasting run of frames shown moved, `pinned`: as 'skip' each output that
     carries one over STILL pixels in a window; as 'shot' any such output refuses the shot; 'keep' by default, so that
-    a run gives what it gave before the check, to the bit: it is for the shots over today's `apart_share`).
+    a run gives what it gave before the check, to the bit: it is for the shots over today's `apart_share`; set by its
+    name alone, never by `faults`, FAULTS).
     `edge_deep`: the edge counts from this depth (px); `fill`: 'own', a strip under `render.STRIP` px past frame n is
     that frame's own moved edge, 'neighbour', taken from the frames that show it; `ends`: the track holds at its end
     knots (`tracks.sample`); `held_share`, `held_run`: the fallback (`_fallback`), a shot with over that share of its
@@ -122,12 +126,12 @@ class Policy:
     def of(cls, faults: str | None = None, fault: list[str] = (), edge_depth: int | None = None,
            edge_fill: str | None = None, end_hold: str | None = None, held_share: float | None = None,
            base: 'Policy | None' = None, apart_share: float | None = None) -> 'Policy':
-        """The policy of the command line: `base` (DEFAULT), every check set to `faults`, then each NAME=VALUE of
+        """The policy of the command line: `base` (DEFAULT), every check of FAULTS set to `faults`, then each NAME=VALUE of
         `fault`, the edge's depth and fill, the hold at the end knots ('on' or 'off'), the fallback share and the
         share apart under which a shot is one moving image."""
         out = base or DEFAULT
         if faults is not None:
-            out = replace(out, **dict.fromkeys(CHECKS, faults))
+            out = replace(out, **dict.fromkeys(FAULTS, faults))
         for item in fault:
             name, _, value = item.partition('=')
             if name not in CHECKS:
@@ -936,8 +940,9 @@ def _share(text: str) -> float:
 
 def policy_arguments(parser: argparse.ArgumentParser) -> None:
     """The flags of `Policy` (`policy_of` reads them back). A value out of its range is the parser's usage error."""
-    parser.add_argument('--faults', choices=ACTS, help='what every check does with an output it finds wrong: keep it '
-                        'moved, skip it (show its drawn frame), or refuse the whole shot (default: the owner\'s policy)')
+    parser.add_argument('--faults', choices=ACTS, help=f'what every check of {", ".join(FAULTS)} (not still, which '
+                        '--fault sets alone) does with an output it finds wrong: keep it moved, skip it (show its drawn '
+                        'frame), or refuse the whole shot (default: the owner\'s policy)')
     parser.add_argument('--fault', action='append', default=[], metavar='CHECK=VALUE', type=_fault,
                         help=f'one check ({", ".join(CHECKS)}) set to one of {", ".join(ACTS)}; repeatable')
     parser.add_argument('--edge-depth', type=_depth, help='the edge counts from this depth, px (default 8)')

@@ -605,7 +605,9 @@ check is still read and reported, but `still`, which at `keep` is not read at al
 output is HELD, written as its nearest source frame, unmoved, to the bit (the frame a viewer sees at the nearest
 whole instant), the rest of the shot converted; `shot`, the shot plays as the original, as the bounds above say
 (the attempt stops at the first crossing). The command line of `convert`, `evaluate`, `all` and `cadence.episode`: `--faults
-keep|skip|shot` sets every check (`still` too), `--fault CHECK=VALUE` one, `--edge-depth N`, `--edge-fill own|neighbour`,
+keep|skip|shot` sets the six checks of before `still` (`cli.FAULTS`: so a command line of before it gives what it
+gave and writes what it wrote, `--faults skip` DEFAULT, `--faults shot --fault edge=keep` with the fill, the end and
+the share below TODAY), `--fault CHECK=VALUE` one of all seven (`still` only so), `--edge-depth N`, `--edge-fill own|neighbour`,
 `--end-hold on|off`, `--held-share`, `--apart-share` (the share apart under which 'auto' moves a shot as one image:
 `apart_share`, `evaluate.IDENTITY` by default, read by `_order` in that one comparison only; the lead's support test
 before it stays at `evaluate.IDENTITY`, and the reason says the bound asked, `under 3%: one moving image`), `--today`.

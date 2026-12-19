@@ -8264,6 +8264,11 @@ original at its share (0.67%). Until now only the hardware test held
 them; a unit test in `tests/analyse/shadow-planes.test.ts`
 (`70307fe`) now fails if the shadow leaves them out of the share.
 
+(Measured later on 19 December 2026: with these tracks in, the Mac
+converts Tongari 23652 at 0.3498%, and the PC reads 0.6866% and leaves
+it original. See "The day's changes played on two machines, 19
+December 2026" below.)
+
 The private clip suite, the example built from this tree, Chromium
 and WebKit (Playwright's own, headless, muted): before the change of
 its cases, `over-pan` failed at "Auto should keep the original" in
@@ -8397,7 +8402,10 @@ Still owed: the same seeks in a browser on this Mac, and in the PC's
 rig at the tip.
 
 (Both done later on 19 December 2026, at `5b2e3ed`: see "The day's
-changes played on two machines, 19 December 2026" below.)
+changes played on two machines, 19 December 2026" below. In WebKit
+the seek to 182.9 s ends, at `03a30e0` and at the tip; only in
+Chromium 151 does it never end. The seeks to 447.4 and 951.9 s never
+end in either browser.)
 
 ## The day's changes played on two machines, 19 December 2026
 
@@ -8438,7 +8446,7 @@ did not, and these released them:
   the other is Tongari 23652 (below);
 - the support's margin: 4 (13.7 s), the slow one's: 2 (10.9 s), all
   the reference's;
-- one sampling taken out: 11 (36.8 s), 10 of them the reference's;
+- the samplings taken out: 11 (36.8 s), 10 of them the reference's;
   the eleventh is Youjo 32833 (below).
 
 Still lost, shots the reference converts and the library does not:
@@ -8470,7 +8478,7 @@ The skipped frames, on the shots the reference converts too:
 
 WebKit converts the same 70 shots of Log Horizon 01 as Chromium
 (285.9 s), with the same outputs and held. That is 11 more than the
-lead's WebKit play at `03a30e0`. It loses the same 4 the Chromium
+earlier WebKit play of Log Horizon 01 at `03a30e0`. It loses the same 4 the Chromium
 play loses there (16738, 31218 and 31467 for the share, 8810 already
 playing) and converts nothing the reference leaves original.
 
@@ -8484,7 +8492,7 @@ reference converts 2 of them (16.5 s). The plan arrived a median of
 (live1 330). As far as one play of each shows, the two changes did
 not cost time on the Mac: 53 more shots went through the frame checks
 and fewer were given up. In WebKit 4 shots (29.1 s) were given up,
-against 6 in the lead's play, with a median lead of 15.54 s against
+against 6 in the play at `03a30e0`, with a median lead of 15.54 s against
 15.17 s, and no source frame was dropped.
 
 On the PC 79 shots (322.2 s) were given up: 78 "already playing" and
@@ -8543,8 +8551,7 @@ carries the figure's outlines by half a step at most (0.6 px on
 average, 0.95 px at the largest step of 1.91 px) on the outputs it
 does not hold.
 
-Where the holds part, the two sides read other tracks. The reference
-has a translation at 1.04 px a frame (0.0081) and the identity
+The two sides read these tracks. The reference has a translation at 1.04 px a frame (0.0081) and the identity
 (0.0058). The library on the RTX 5090 (the harness's `shadowGate` with
 the live path's options, at the tip) has the identity (0.0102), the
 lead at 1.19 px a frame over all 53 frames (0.0069) and a second
@@ -8586,8 +8593,7 @@ differently. Two are time on the PC: Log Horizon 31885 and Wistoria
 Mac. The other four are the machine, each confirmed paused on the PC:
 the three shots above, and Tongari 19751, which the Mac converts at
 0.4957% as the reference does (0.28%) and the PC leaves original at
-12.7954%. So 4 of 5,444 shots are decided differently by the graphics
-hardware.
+12.7954%. So 4 of 5,444 shots are decided differently by the machine.
 
 813 shots state a share on both machines. 51 differ by more than
 0.05 points (36 higher on the PC, 15 lower). 5 sit on opposite sides
@@ -8608,7 +8614,7 @@ the arithmetic of the kernels after the planes pinned, a build that is
 not landed, the two adapters give the same decision and the same
 share to the last digit on 26 of 26 shots. One pixel in the evidence's
 counts and the last bits of its noise percentiles still differ.
-`seeds.gpu.test.ts` passes on both trees (165).
+`seeds.gpu.test.ts` passes on the study's two trees (165).
 
 ### The seek repair at the tip
 
@@ -8655,11 +8661,11 @@ On the PC the hardware project (`--project gpu`, both adapters) runs
 file by file beside other work on the machine, so it gives results
 and no timing acceptance. Passed by 17:12 JST: `analyse/analyst` (28
 tests, 13 skipped), `gate/order` (70), `analyse/replay` (1),
-`stream/end` (1),
-`gate/attempt` (23), `source` (18), `analyse/equal` (1), `source/i420`
-(14), `device` (5) and `gate/gate` (64). `analyse/shadow` passed at
-`7506acd` (27 passed, 4 skipped). The lead adds the rest of the
-hardware project and the unit project of the PC when they have run.
+`stream/end` (1), `gate/attempt` (23), `source` (18), `analyse/equal`
+(1), `source/i420` (14), `device` (5) and `gate/gate` (64).
+`analyse/shadow` passed at `7506acd` (27 passed, 4 skipped). The lead
+adds the rest of the hardware project and the unit project of the PC
+when they have run.
 
 No file under `src/` or `tests/` (the Python reference) changed since
 `b139883`, so the Python suite was not run.

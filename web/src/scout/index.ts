@@ -7,6 +7,7 @@ import { bind, pipeline, scoped, storage, uniform } from '../device.ts'
 import { clip, ended, f32, H, IDENTITY, LONGEST, median, MOVES, noisePicks, PIXELS, POINTS, positions, share, STOP_SEEDED, strideOf, SUPPORT, W, linspaceLong } from '../host.ts'
 import { pacer } from '../pace.ts'
 import { seedsOn } from '../seeds/index.ts'
+import { tapOn, tapStage } from '../stages.ts'
 import { submitter, tally as newTally } from '../submit.ts'
 import arithmetic from '../wgsl/arithmetic.wgsl?raw'
 import identityWgsl from '../wgsl/identity.wgsl?raw'
@@ -194,6 +195,7 @@ export const scout = async (g: Gpu, pace: Pace = pacer(), before?: BeforeSubmit)
       mean /= Math.max(1, linked)
       for (const b of made) b.destroy()
       let verdict: Verdict = isStill ? 'still' : ended(m4, mean) ? 'bound' : 'goes on'
+      if (tapOn()) tapStage('scout', { n, verdict, picks, m4, free, tauS, still: stillCounts, bound: bound ? { tau: bound.tau, stride: bound.stride, counts: bCounts, mean, fails: failCounts } : null })
       let found: Found | undefined
       if (verdict === 'goes on' && options.seeds) {
         seeds ??= await seedsOn(g)

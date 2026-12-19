@@ -20,6 +20,7 @@ import { instantsOf } from '../record/timeline.ts'
 import { scout } from '../scout/index.ts'
 import { frameReader, I420_BYTES } from '../source/decode.ts'
 import { frameSource } from '../source/index.ts'
+import { tapForget, tapHashes, tapOn, tapSha, tapStage } from '../stages.ts'
 import { planeWindow } from './planes.ts'
 import { independentLimit, selectShot } from './selection.ts'
 import { displayLead, feedOf, frameOffset, timeAt } from './window.ts'
@@ -79,6 +80,9 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
   let discardUntilCut = false
   let late: { epoch: number, until: number, elapsed: number, count: number } | undefined
   let frames: GPUBuffer[] = []
+  // (the stage tap, filled only with it on) each read frame's planes' SHA-256 and each judged frame's cut verdict
+  const planeHashes = new Map<number, Promise<string>>()
+  const verdicts = new Map<number, Verdict>()
   const release = () => {
     for (const frame of frames) frame.destroy()
     frames = []
@@ -123,7 +127,17 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       return !final && began.playing && done.playing && began.epoch === done.epoch && done.time >= start && elapsed > 0
         ? { epoch: done.epoch, until: done.time + elapsed, elapsed, count } : undefined
     }
+    if (tapOn()) {
+      const planes: string[] = []
+      for (let n = a; n <= b; n++) planes.push(await (planeHashes.get(n) ?? Promise.resolve('missing')))
+      tapStage('planes', { frames: planes })
+      tapStage('luma16', { frames: await tapHashes(g.device, frames) })
+    }
     const s = await sc.run(frames, undefined, { seeds: true, keep: true, deferStill: true })
+    if (tapOn()) {
+      tapStage('noise', s.noise ?? null)
+      tapStage('candidates', { verdict: s.verdict, stride: s.stride ?? null, allows: s.allows ?? null, pairs: s.pairs ?? null })
+    }
     release()
     if (!wanted() || s.verdict !== 'goes on' || !s.pairs || !s.noise || !s.stride) {
       for (const cell of s.cells ?? []) cell?.destroy()
@@ -190,13 +204,27 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
     }
   }
   const finish = async (range: NonNullable<Verdict['finished']>) => {
+    if (tapOn()) {
+      const [a, b] = range.frames
+      tapForget()
+      tapStage('shot', { a, b, count: b - a + 1, whole: range.whole })
+      tapStage('cuts', Array.from({ length: b - a + 2 }, (_, i) => verdicts.get(a + i) ?? null))
+    }
     try {
       const wait = hooks.yield()
       if (wait) await wait
       if (!hooks.active()) return
       const r = await judge(range)
+      if (tapOn()) {
+        tapStage('held', { outputs: r.shot?.outputs ?? null, held: r.shot?.moved?.held ?? null })
+        tapStage('decision', { first: r.first, last: r.last, reason: r.reason, independentShare: r.independentShare ?? null, converted: !!r.shot, held: r.shot?.moved?.held?.length ?? null })
+      }
       if (hooks.active()) hooks.decision(r)
     } finally {
+      if (tapOn()) {
+        for (const n of planeHashes.keys()) if (n <= range.frames[1]) planeHashes.delete(n)
+        for (const n of verdicts.keys()) if (n <= range.frames[1]) verdicts.delete(n)
+      }
       saved.advance(range.frames[1] + 1)
       release()
     }
@@ -215,6 +243,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
   const open = (feed: Feed) => frameSource(g, feed, {
     native: true, ordered: true, simd: hooks.simd, gate: hooks.yield,
     into: (n, bytes, _row, _kind, slot) => {
+      if (tapOn()) planeHashes.set(n + base, tapSha(bytes))
       saved.put(n + base, bytes, slot)
       const time = timeAt(stream, n + base)
       if (time !== undefined) hooks.sample?.(time, bytes)
@@ -244,6 +273,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       const whole = next === 0 && stream.fromStart
       find.restart(next, whole)
       discardUntilCut = !whole
+      if (tapOn()) verdicts.clear()
     }
     const src = idle ?? await open(source.feed)
     try {
@@ -265,6 +295,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
           // flush gives. A cut there closes the shot before it, whose frames are all held: judge that shot.
           const head = settled[0]
           if (end && head?.status === 'fulfilled' && head.value.n === first && head.value.finished) {
+            if (tapOn()) verdicts.set(head.value.n, head.value)
             await finish(head.value.finished)
           }
           release()
@@ -277,6 +308,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
           const results = await Promise.all(pending)
           if (results.length !== got.luma.length || next !== last + 1) throw new Error('Incomplete cut scan.')
           for (const v of results) {
+            if (tapOn()) verdicts.set(v.n, v)
             if (v.finished) await finish(v.finished)
             if (!hooks.active()) return
             const frame = got.luma[taken++]!

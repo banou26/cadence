@@ -5,6 +5,7 @@ import type { Frame } from './transform.ts'
 
 import { bind, pipeline, storage, uniform } from '../device.ts'
 import { f32, H, LEAST, median, noisePicks, POINTS, positions, share, strideOf, W } from '../host.ts'
+import { h64, tapOn, tapRead, tapStage } from '../stages.ts'
 import arithmetic from '../wgsl/arithmetic.wgsl?raw'
 import identityWgsl from '../wgsl/identity.wgsl?raw'
 import intervalWgsl from '../wgsl/interval.wgsl?raw'
@@ -152,6 +153,7 @@ export const seedsOn = async (g: Gpu) => {
       const j = best(heights)
       return { slots: slot, best: j, start: zoomStart(SCALES[j]!, raw[at(64 + j)]!, raw[at(64 + j) + 1]!) }
     })
+    if (tapOn()) tapStage('seeds.fft', { list, found: found.map((f) => ({ slots: f.slots, best: f.best, start: f.start })) })
     // the zoom seeds refined: on the quarter lumas at every point, then on the half lumas at every 7th
     const jobs = storage(device, list.length * JOB_STRIDE)
     for (const [i, f] of found.entries()) device.queue.writeBuffer(jobs, i * JOB_STRIDE, jobData([{ six: f.start }]))
@@ -165,10 +167,15 @@ export const seedsOn = async (g: Gpu) => {
     const zooms = new Float32Array(await sub.readBack(tally, [[jobs, list.length * JOB_STRIDE]]))
     jobs.destroy()
     al.release()
-    return found.map((f, i) => {
+    const out = found.map((f, i) => {
       const zoom = matrixOf(sixOfJob(zooms.subarray(i * JOB_STRIDE / 4), 0))
       return { ...f, zoom, seeds: seedsOf(f.slots, zoom) }
     })
+    if (tapOn()) {
+      tapStage('seeds.zoom', { list, zooms: out.map((f) => f.zoom) })
+      tapStage('seeds.list', { list, seeds: out.map((f) => f.seeds) })
+    }
+    return out
   }
 
   /** tracks._noise on a shot that is not free (spec 4.10): the picks that may move get their seeds; their gains, the
@@ -227,6 +234,7 @@ export const seedsOn = async (g: Gpu) => {
       })
     }
     const first = await round(tau0, per)
+    if (tapOn()) tapStage('noise.round1', { picks: per.map((x) => x.p), first })
     const moving = per.map((x, i) => moves(first[i]!.gain))
     const taus = [tau0]
     let tau = tau0
@@ -235,6 +243,7 @@ export const seedsOn = async (g: Gpu) => {
       tau = median(first.filter((_, i) => moving[i]).map((r) => r.q))
       taus.push(tau)
       const second = await round(tau, movers)
+      if (tapOn()) tapStage('noise.round2', { tau, picks: movers.map((x) => x.p), second })
       tau = median(second.map((r) => r.q))
       taus.push(tau)
     }
@@ -347,9 +356,11 @@ export const seedsOn = async (g: Gpu) => {
         })), tally)
         const tables = await sub.readBack(tally, live.map((p): [GPUBuffer, number] => [p.table, 4 << p.alive.length]))
         let at = 0
+        let tableWords: Map<number, string> | undefined
         for (const p of live) {
           const table = new Uint32Array(tables, at, 1 << p.alive.length)
           at += 4 << p.alive.length
+          if (tapOn()) (tableWords ??= new Map()).set(p.q, h64(table))
           const covered = cover(table, p.alive.length)
           p.kept = covered.keep
           p.log = { q: p.q, pass: it, into: p.alive.length, cover: covered.steps, keep: covered.keep, prunes: [] }
@@ -404,6 +415,7 @@ export const seedsOn = async (g: Gpu) => {
           p.kept = p.alive.map((_, i) => i)
           if (p.alive.length <= 1) p.done = true
         }
+        if (tapOn()) tapStage('pairs.pass', { it, pairs: live.map((p) => ({ log: p.log ?? null, table: tableWords?.get(p.q) ?? null, alive: p.alive })) })
         if (it === rounds) {
           for (const b of made) b.destroy()
           break
@@ -447,6 +459,11 @@ export const seedsOn = async (g: Gpu) => {
           made.push(...Object.values(lists))
         }
         al.release()
+        if (tapOn()) {
+          const left = live.filter((p) => !p.done)
+          const read = await tapRead(device, left.map((p) => p.cands), 13 * 32)
+          tapStage('pairs.refine', { it, heads: Array.from(heads), cands: left.map((p, i) => ({ q: p.q, alive: p.alive, f: Array.from(new Float32Array(read[i]!, 0, 13 * 8)) })) })
+        }
         for (const b of made) b.destroy()
       }
       for (const p of active) {
@@ -480,6 +497,7 @@ export const seedsOn = async (g: Gpu) => {
     const linked = Array.from({ length: Math.ceil(n / stride) - 1 }, (_, q): [number, number] => [q * stride, (q + 1) * stride])
     const made0 = free && B && fails ? { bs: B, fails } : await bounds(frames, linked, nz.tau, sub, tally)
     const bs = made0.bs
+    if (tapOn()) tapStage('bounds', { tau: nz.tau, stride, bs, fails: made0.fails })
     const skipped = bs.map((c) => share(c, POINTS) < LEAST)
     const seeds: (Seed[] | undefined)[] = linked.map(([a], q) => (skipped[q] ? undefined : stride === 1 ? pickSeeds.get(a) : undefined))
     const todo = linked.map((_, q) => q).filter((q) => !skipped[q] && !seeds[q])

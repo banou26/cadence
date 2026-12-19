@@ -11,13 +11,16 @@ import { dirname, join, relative, resolve } from 'node:path'
 export const APPROXIMATED = ['hypot', 'pow', 'sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'atan2', 'sinh', 'cosh', 'tanh',
   'asinh', 'acosh', 'atanh', 'exp', 'expm1', 'log', 'log1p', 'log2', 'log10', 'cbrt']
 /** Exact by the specification: rounding to an integer, sign, extremes, the float32 and float16 roundings (correctly
- * rounded), integer helpers, the constants, and sqrt (ECMA-262 21.3.2.32 returns 𝔽 of the exact root, that is correctly
+ * rounded), integer helpers, the constants, and sqrt (ECMA-262 21.3.2.33 returns 𝔽 of the exact root, that is correctly
  * rounded, as IEEE 754 requires; checked in Node on random and constructed doubles, see host-lint.test.ts). Any other
  * Math member (random, a future one) is counted as its own kind. */
 export const EXACT = ['abs', 'ceil', 'floor', 'round', 'trunc', 'sign', 'max', 'min', 'fround', 'f16round', 'clz32',
   'imul', 'sqrt', 'PI', 'E', 'LN2', 'LN10', 'LOG2E', 'LOG10E', 'SQRT1_2', 'SQRT2']
 
-export type Tok = { k: 'id' | 'num' | 'str' | 'tmpl' | 'regex' | 'op', v: string, line: number }
+/** The names of the global object: `self.Math` in a worker is Math. */
+const GLOBALS = ['globalThis', 'self', 'window']
+
+export type Tok ={ k: 'id' | 'num' | 'str' | 'tmpl' | 'regex' | 'op', v: string, line: number }
 
 const PUNCT = ['>>>=', '...', '===', '!==', '**=', '<<=', '>>=', '>>>', '&&=', '||=', '??=', '=>', '==', '!=', '<=', '>=',
   '&&', '||', '??', '?.', '++', '--', '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=', '**', '<<', '>>']
@@ -234,9 +237,12 @@ export type HostSite = { line: number, kind: string }
 export const countHost = (text: string): { counts: Record<string, number>, sites: HostSite[] } => {
   const toks = tokenize(text)
   const sites: HostSite[] = []
+  const member = (i: number) => toks[i]?.v === '.' || toks[i]?.v === '?.'
   toks.forEach((t, i) => {
     const prev = toks[i - 1], next = toks[i + 1]
-    if (t.k === 'id' && t.v === 'Math' && prev?.v !== '.' && prev?.v !== '?.') {
+    // Math itself, or reached through the global object (globalThis.Math, self.Math in a worker, window.Math)
+    const global = member(i - 1) && toks[i - 2]?.k === 'id' && GLOBALS.includes(toks[i - 2]!.v) && !member(i - 3)
+    if (t.k === 'id' && t.v === 'Math' && (!member(i - 1) || global)) {
       if ((next?.v === '.' || next?.v === '?.') && toks[i + 2]?.k === 'id') {
         const name = toks[i + 2]!.v
         if (!EXACT.includes(name)) sites.push({ line: t.line, kind: `Math.${name}` })
@@ -244,6 +250,8 @@ export const countHost = (text: string): { counts: Record<string, number>, sites
         sites.push({ line: t.line, kind: 'Math alias' })
       }
     }
+    // an object indexed by the string 'Math' (globalThis['Math']): an alias the lint cannot follow
+    if (t.k === 'str' && t.v === 'Math' && prev?.v === '[' && next?.v === ']') sites.push({ line: t.line, kind: 'Math alias' })
     if (t.k === 'op' && t.v === '**=') sites.push({ line: t.line, kind: '**' })
     if (t.k === 'op' && t.v === '**') {
       const left = prev?.k === 'num'

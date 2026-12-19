@@ -30,6 +30,12 @@ describe('the host lint counts each refused construct (one fixture a kind)', () 
     ['Math passed on', 'const m = Math', { 'Math alias': 1 }],
     ['a call inside a template substitution', 'const s = `${Math.exp(x)} and ${`${y ** 2}`}`', { 'Math.exp': 1, '**': 1 }],
     ['a call after a division and a non-null assertion', 'const y = a! / 2 + Math.log(b) / c', { 'Math.log': 1 }],
+    ['Math through globalThis', 'const y = globalThis.Math.sin(x)', { 'Math.sin': 1 }],
+    ['Math through self (a worker\'s global object)', 'const y = self.Math.cos(x)', { 'Math.cos': 1 }],
+    ['Math through window', 'const y = window.Math.tan(x)', { 'Math.tan': 1 }],
+    ['Math through an optional global', 'const y = globalThis?.Math?.exp(x)', { 'Math.exp': 1 }],
+    ['Math through a global, aliased', 'const m = self.Math', { 'Math alias': 1 }],
+    ['Math indexed on a global object', "const y = globalThis['Math'].sin(x)", { 'Math alias': 1 }],
   ]
   for (const [name, text, counts] of refused) it(name, () => expect(count(text)).toEqual(counts))
 })
@@ -47,7 +53,7 @@ describe('the host lint lets the allowed constructs pass', () => {
       'const d = /Math.sin|x ** 2/.test(s)',
       'const e = s.replace(/[/]Math.tan/g, "")',
     ].join('\n')],
-    ['a member named Math of another object', 'const y = window.Math.sin(x)'],
+    ['a member named Math of another object', 'const y = obj.Math.sin(x) + a.self.Math.cos(x)'],
   ]
   for (const [name, text] of allowed) it(name, () => expect(count(text)).toEqual({}))
 

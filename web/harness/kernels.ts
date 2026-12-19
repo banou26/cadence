@@ -1,0 +1,543 @@
+import type { Gpu, Power } from '../src/device.ts'
+
+import { bind, open, pipeline, read, scoped, storage, uniform } from '../src/device.ts'
+import { f16bits, f32, H, W } from '../src/host.ts'
+import { WEIGHTS } from '../src/analyse/cuts.ts'
+import * as P from '../src/link/pinned.ts'
+import { hann, SCALES, WINDOWS } from '../src/seeds/host.ts'
+import { permutation, PLACES, SHAPES, twiddles, zoomPlaces } from '../src/seeds/transform.ts'
+import { BT709, lumaParams, UNIT } from '../src/source/host.ts'
+import arithmeticWgsl from '../src/wgsl/arithmetic.wgsl?raw'
+import fftWgsl from '../src/wgsl/fft.wgsl?raw'
+import i420Wgsl from '../src/wgsl/i420.wgsl?raw'
+import luma32Wgsl from '../src/wgsl/luma32.wgsl?raw'
+import mapsWgsl from '../src/wgsl/maps.wgsl?raw'
+import peaksWgsl from '../src/wgsl/peaks.wgsl?raw'
+import smallWgsl from '../src/wgsl/small.wgsl?raw'
+import * as M from './kernel-model.ts'
+
+// (pin1, step 3) The pinned kernels' words (tests/kernels.gpu.test.ts): each kernel as the library compiles it
+// (arithmetic.wgsl, a newline, the kernel's file, the library's constants: src/seeds/transform.ts, src/source/i420.ts,
+// src/analyse/shadow.ts, src/analyse/cuts-gpu.ts) runs on made-up inputs with the uniforms the library writes (the zero
+// the bits 0x00000000), and EVERY word it writes is compared with the host model of harness/kernel-model.ts, which is
+// written operation by operation on src/link/pinned.ts. A planted fault replaces a text of one source file (a test's
+// question: the words must then differ). Also the kernels' cost by kind (kernelCost), for any texts of the kernel files.
+
+/** the sources a module is made of, by file name, and a planted fault: `from` replaced by `to` in `file` */
+export type Plant = { file: string, from: string, to: string }
+const SOURCES: Record<string, string> = {
+  'arithmetic.wgsl': arithmeticWgsl, 'fft.wgsl': fftWgsl, 'peaks.wgsl': peaksWgsl, 'maps.wgsl': mapsWgsl,
+  'i420.wgsl': i420Wgsl, 'luma32.wgsl': luma32Wgsl, 'small.wgsl': smallWgsl,
+}
+/** the text of a source, planted */
+const text = (file: string, plant?: Plant) => {
+  const t = SOURCES[file]!
+  if (!plant || plant.file !== file) return t
+  if (!t.includes(plant.from)) throw new Error(`the plant's text is not in ${file}: ${plant.from}`)
+  return t.replace(plant.from, plant.to)
+}
+/** a kernel's module as the library joins it */
+const moduleOf = (file: string, plant?: Plant, texts?: Record<string, string>) => (texts?.['arithmetic.wgsl'] ?? text('arithmetic.wgsl', plant)) + '\n' + (texts?.[file] ?? text(file, plant))
+
+const gpus = new Map<Power, Promise<Gpu>>()
+const gpu = (power: Power) => {
+  if (!gpus.has(power)) gpus.set(power, open(power))
+  return gpus.get(power)!
+}
+
+/** a seeded generator of u32 words (xorshift32) */
+const generator = (seed: number) => {
+  let s = seed >>> 0 || 1
+  return () => {
+    s ^= s << 13; s >>>= 0
+    s ^= s >>> 17
+    s ^= s << 5; s >>>= 0
+    return s
+  }
+}
+/** an f32 of full significand in +-[2^lo, 2^(hi + 1)) */
+const drawn = (next: () => number, lo: number, hi: number) =>
+  P.ofBits(((next() & 0x80000000) | ((lo + (next() % (hi - lo + 1)) + 127) << 23) | (next() & 0x7fffff)) >>> 0)
+
+/** words compared, stage by stage: how many, how many apart, the first few apart */
+type Tally = { stages: Record<string, { words: number, apart: number }>, first: string[] }
+const tally = (): Tally => ({ stages: {}, first: [] })
+const compare = (t: Tally, stage: string, got: ArrayBufferLike, want: Float32Array | Uint32Array) => {
+  const g = new Uint32Array(got, 0, want.length)
+  const w = want instanceof Float32Array ? new Uint32Array(want.buffer, want.byteOffset, want.length) : want
+  let apart = 0
+  for (let i = 0; i < w.length; i++) {
+    if (g[i] === w[i]) continue
+    apart++
+    if (t.first.length < 8) t.first.push(`${stage}[${i}]: 0x${g[i]!.toString(16)}, the model 0x${w[i]!.toString(16)}`)
+  }
+  t.stages[stage] = { words: w.length, apart }
+}
+const result = (g: Gpu, kernel: string, t: Tally, extra: Record<string, unknown> = {}) => {
+  const words = Object.values(t.stages).reduce((s, x) => s + x.words, 0)
+  const apart = Object.values(t.stages).reduce((s, x) => s + x.apart, 0)
+  return { kernel, power: g.power, info: g.info, words, apart, stages: t.stages, first: t.first, ...extra, uncaptured: [...g.uncaptured] }
+}
+
+/** one pass of dispatches, submitted */
+type Dispatch = [GPUComputePipeline, (GPUBuffer | undefined)[], number, number?, number?]
+const run = (device: GPUDevice, list: Dispatch[], query?: { set: GPUQuerySet, at: number }) => {
+  const e = device.createCommandEncoder()
+  const pass = e.beginComputePass(query ? { timestampWrites: { querySet: query.set, beginningOfPassWriteIndex: query.at, endOfPassWriteIndex: query.at + 1 } } : undefined)
+  for (const [pipe, resources, x, y = 1, z = 1] of list) {
+    pass.setPipeline(pipe)
+    pass.setBindGroup(0, bind(device, pipe, resources))
+    pass.dispatchWorkgroups(x, y, z)
+  }
+  pass.end()
+  device.queue.submit([e.finish()])
+}
+const readAll = (device: GPUDevice, b: GPUBuffer, bytes: number) => read(device, b, bytes)
+
+// ---------------------------------------------------------------------------------------------------------------
+// the uniforms, as the library writes them
+
+/** fft.wgsl's Batch (src/seeds/transform.ts batch, src/analyse/cuts-gpu.ts batchOf) */
+const batchData = (h: number, w: number, mapW: number, inverse: boolean) => {
+  const d = new DataView(new ArrayBuffer(32))
+  ;[h, w, w / 2 + 1, mapW, inverse ? 1 : 0].forEach((v, i) => d.setUint32(4 * i, v, true))
+  d.setFloat32(20, 0, true)
+  d.setFloat32(24, f32(1 / (h * w)), true)
+  d.setFloat32(28, f32(1e-12), true)
+  return new Uint8Array(d.buffer)
+}
+const itemsData = (list: M.Item[]) => {
+  const data = new Uint32Array(8 * list.length)
+  list.forEach((it, i) => data.set([it.map, it.r0, it.c0, it.mean, it.a, it.b, it.out, 0], 8 * i))
+  return data
+}
+/** peaks.wgsl's Peaks (src/seeds/transform.ts peaksUniform) */
+const peaksData = (h: number, w: number, count: number) => {
+  const d = new DataView(new ArrayBuffer(48))
+  ;[h, w, count, Math.ceil(h * w / 2048)].forEach((v, i) => d.setUint32(4 * i, v, true))
+  ;[0, f32(-1e-9), w / 2, h / 2, w / 3, h / 3].forEach((v, i) => d.setFloat32(16 + 4 * i, v, true))
+  return new Uint8Array(d.buffer)
+}
+const peakSizes = (h: number, w: number, count: number): M.PeakSizes =>
+  ({ h, w, count, tiny: f32(-1e-9), halfW: f32(w / 2), halfH: f32(h / 2), thirdW: f32(w / 3), thirdH: f32(h / 3) })
+/** maps.wgsl's Size (src/seeds/transform.ts size) */
+const sizeData = (w: number, h: number, count = 0, first = 0) => {
+  const d = new DataView(new ArrayBuffer(32))
+  d.setUint32(0, w, true)
+  d.setUint32(4, h, true)
+  d.setUint32(8, count, true)
+  d.setFloat32(12, 0, true)
+  d.setUint32(16, first, true)
+  return new Uint8Array(d.buffer)
+}
+const tablesOf = (n: number): M.Tables => ({ perm: permutation(n), tw: twiddles(n), hann: hann(n) })
+
+// ---------------------------------------------------------------------------------------------------------------
+// the words
+
+/** fft.wgsl: windowMeans, rowsForward, cols, crossCols and rowsInverse on 2 K windows of 135 x 240 (the cut finder's
+ * size: rows of 240 = 2^4 3 5 points, columns of 135 = 3^3 5, so every radix) in made-up maps; B is A moved by (5, -3)
+ * pixels with a little noise, so that the surfaces have a peak; one window of each side is all zeros and one constant.
+ * Then divOdd(s, n) against divCR(s, f32(n)) for the windows' counts on 2^16 sums. */
+const fftWords = async (g: Gpu, plant?: Plant) => {
+  const { device } = g
+  const h = 135, w = 240, bins = w / 2 + 1, mapW = 260, mapH = 150, K = 24
+  const code = moduleOf('fft.wgsl', plant)
+  const pipe = (entry: string, n: number) => pipeline(device, `kernel words ${entry} ${n}`, code, { N: n }, entry)
+  const means = await pipe('windowMeans', 960), rowsP = await pipe('rowsForward', w), colsP = await pipe('cols', h)
+  const crossP = await pipe('crossCols', h), inverseP = await pipe('rowsInverse', w)
+  const next = generator(20261221)
+  const size = mapW * mapH
+  const maps = new Float32Array(4 * size)
+  for (let i = 0; i < size; i++) maps[i] = drawn(next, -12, -2)
+  for (let y = 0; y < mapH; y++) for (let x = 0; x < mapW; x++) maps[size + y * mapW + x] = f32(maps[((y - 3 + mapH) % mapH) * mapW + (x + 5) % mapW]! + drawn(next, -16, -10))
+  maps.fill(0.0625, 3 * size, 4 * size)
+  const list: M.Item[] = []
+  for (let side = 0; side < 2; side++) {
+    for (let k = 0; k < K; k++) {
+      const map = k === K - 2 ? 2 * size : k === K - 1 ? 3 * size : side * size
+      list.push({ map, r0: (7 * k) % (mapH - h + 1), c0: (13 * k) % (mapW - w + 1), mean: side * K + k, a: 0, b: 0, out: side * K + k })
+    }
+  }
+  const pairs = Array.from({ length: K }, (_, k): M.Item => ({ map: 0, r0: 0, c0: 0, mean: 0, a: k, b: K + k, out: k }))
+  const rows = tablesOf(w), cols = tablesOf(h)
+  const fb = uniform(device, batchData(h, w, mapW, false)), ib = uniform(device, batchData(h, w, w, true))
+  const items = storage(device, itemsData(list)), pairItems = storage(device, itemsData(pairs))
+  const mapsB = storage(device, maps), meansB = storage(device, 2 * K * 4)
+  const spec = storage(device, 2 * K * h * bins * 8), cross = storage(device, K * h * bins * 8), surface = storage(device, K * h * w * 4)
+  const t = { rows: { perm: storage(device, rows.perm), tw: storage(device, rows.tw), hann: storage(device, rows.hann) }, cols: { perm: storage(device, cols.perm), tw: storage(device, cols.tw), hann: storage(device, cols.hann) } }
+  const all = [fb, ib, items, pairItems, mapsB, meansB, spec, cross, surface, ...Object.values(t.rows), ...Object.values(t.cols)]
+  try {
+    const out = tally()
+    const b: M.Batch = { h, w, mapW }
+    const mm = new Float32Array(2 * K)
+    run(device, [[means, [fb, items, undefined, undefined, mapsB, undefined, undefined, undefined, undefined, undefined, undefined, meansB], 2 * K]])
+    M.windowMeans(maps, list, b, mm)
+    compare(out, 'windowMeans', await readAll(device, meansB, 2 * K * 4), mm)
+    run(device, [[rowsP, [fb, items, t.rows.perm, t.rows.tw, mapsB, meansB, t.cols.hann, t.rows.hann, spec], h, 2 * K]])
+    const sm = new Float32Array(2 * K * h * bins * 2)
+    M.rowsForward(maps, mm, list, b, rows, cols, sm)
+    compare(out, 'rowsForward', await readAll(device, spec, sm.byteLength), sm)
+    run(device, [[colsP, [fb, items, t.cols.perm, t.cols.tw, undefined, undefined, undefined, undefined, spec], bins, 2 * K]])
+    M.cols(list, b, cols, sm)
+    compare(out, 'cols', await readAll(device, spec, sm.byteLength), sm)
+    run(device, [[crossP, [ib, pairItems, t.cols.perm, t.cols.tw, undefined, undefined, undefined, undefined, cross, spec, spec], bins, K]])
+    const cm = new Float32Array(K * h * bins * 2)
+    M.crossCols(pairs, b, cols, sm, sm, cm, f32(1e-12))
+    compare(out, 'crossCols', await readAll(device, cross, cm.byteLength), cm)
+    run(device, [[inverseP, [ib, pairItems, t.rows.perm, t.rows.tw, undefined, undefined, undefined, undefined, cross, undefined, undefined, surface], h, K]])
+    const um = new Float32Array(K * h * w)
+    M.rowsInverse(pairs, b, rows, cm, um, f32(1 / (h * w)))
+    compare(out, 'rowsInverse', await readAll(device, surface, um.byteLength), um)
+    return result(g, 'fft', out, { odd: await oddAgainstCR(g, plant) })
+  } finally {
+    for (const x of all) x.destroy()
+  }
+}
+
+/** divOdd(s, n) and divCR(s, f32(n)) on the card for the windows' counts n: both are the correctly rounded quotient */
+const oddAgainstCR = async (g: Gpu, plant?: Plant) => {
+  const { device } = g
+  const code = moduleOf('fft.wgsl', plant) + `
+struct OddParams { count: u32, n: u32, p1: u32, p2: u32, zero: f32, q0: f32, q1: f32, q2: f32 }
+@group(0) @binding(0) var<uniform> op: OddParams;
+@group(0) @binding(1) var<storage, read> oddIn: array<f32>;
+@group(0) @binding(2) var<storage, read_write> oddOut: array<u32>;
+@compute @workgroup_size(64)
+fn oddAgainst(@builtin(global_invocation_id) g: vec3u) {
+  if (g.x >= op.count) { return; }
+  oddOut[2u * g.x] = bitcast<u32>(divOdd(oddIn[g.x], op.n));
+  oddOut[2u * g.x + 1u] = bitcast<u32>(divCR(oddIn[g.x], wholeP(op.n, op.zero), op.zero));
+}`
+  const pipe = await pipeline(device, 'kernel words oddAgainst', code, { N: 960 }, 'oddAgainst')
+  const count = 1 << 16
+  const next = generator(20261222)
+  const out: Record<string, { apart: number, oddOff: number, crOff: number }> = {}
+  for (const n of [32400, 129600, 518400]) {
+    const s = Float32Array.from({ length: count }, () => drawn(next, -20, 19))
+    const u = uniform(device, new Uint32Array([count, n, 0, 0, 0, 0, 0, 0]))
+    const inp = storage(device, s), res = storage(device, 8 * count)
+    run(device, [[pipe, [u, inp, res], count / 64]])
+    const got = new Uint32Array(await readAll(device, res, 8 * count))
+    let apart = 0, oddOff = 0, crOff = 0
+    for (let i = 0; i < count; i++) {
+      const want = P.bitsOf(Math.fround(s[i]! / n))
+      if (got[2 * i] !== got[2 * i + 1]) apart++
+      if (got[2 * i] !== want) oddOff++
+      if (got[2 * i + 1] !== want) crOff++
+    }
+    out[n] = { apart, oddOff, crOff }
+    for (const x of [u, inp, res]) x.destroy()
+  }
+  return out
+}
+
+/** peaks.wgsl: tiles and merge on made-up surfaces: smooth bumps at fractional centres (so every vertex has low bits)
+ * over noise, a peak by each edge and corner (the shift folded past w and h), one past a third (far), equal heights, a
+ * flat zero surface and one under -1; 8 of 135 x 240 with count 4 and 3 of 270 x 480 with count 1 (the scale search);
+ * and 4,096 drawn surfaces of 4 x 4 with count 4. A vertex's last bits reach a slot only where they cross a rounding of
+ * x + vx + w/2, whose ulp is 2^8 or more times vx's on the library's sizes: at w = 4 it is a few times, so the
+ * 32,768 vertices there show a quotient or a sum of the vertex done otherwise (a few on the large surfaces would not). */
+const peaksWords = async (g: Gpu, plant?: Plant) => {
+  const { device } = g
+  const code = moduleOf('peaks.wgsl', plant)
+  const tilesP = await pipeline(device, 'kernel words tiles', code, {}, 'tiles')
+  const mergeP = await pipeline(device, 'kernel words merge', code, {}, 'merge')
+  const next = generator(20261223)
+  const surfaceOf = (h: number, w: number, kind: number) => {
+    const s = new Float32Array(h * w)
+    if (kind === 6) return s
+    if (kind === 7) return s.fill(-1.5)
+    if (kind === 8) { for (let i = 0; i < s.length; i++) s[i] = drawn(next, -4, -1); return s }
+    for (let i = 0; i < s.length; i++) s[i] = drawn(next, -9, -6)
+    const bumps: [number, number, number][] = kind === 5
+      ? [[40, 60, 0.5], [90, 180, 0.5]]
+      : [[h / 2 + 0.3 * kind, w / 2 - 0.37, 0.9], [0.4, w - 0.6 - kind, 0.7], [h - 0.45, 1.2 + kind, 0.6], [h / 2, 0.31, 0.65], [2.2, w / 3 + 20.4, 0.8]]
+    for (const [cy, cx, a] of bumps) {
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const dy = Math.min(Math.abs(y - cy), h - Math.abs(y - cy)), dx = Math.min(Math.abs(x - cx), w - Math.abs(x - cx))
+          if (dx < 4 && dy < 4) s[y * w + x] = kind === 5 ? a : f32(s[y * w + x]! + a * Math.exp(-(dx * dx + dy * dy) / 2.3))
+        }
+      }
+    }
+    return s
+  }
+  const out = tally()
+  for (const [h, w, count, kinds] of [[135, 240, 4, [0, 1, 2, 3, 4, 5, 6, 7]], [270, 480, 1, [0, 3, 7]], [4, 4, 4, Array<number>(4096).fill(8)]] as const) {
+    const n = kinds.length, size = h * w, tiles = Math.ceil(size / 2048)
+    const surfaces = new Float32Array(n * size)
+    kinds.forEach((k, i) => surfaces.set(surfaceOf(h, w, k), i * size))
+    const u = uniform(device, peaksData(h, w, count))
+    const list = storage(device, new Uint32Array(Array.from({ length: n }, (_, i) => [i, i * count, 0, 0]).flat()))
+    const sb = storage(device, surfaces), best = storage(device, n * tiles * 4 * 8), slots = storage(device, n * count * 16)
+    try {
+      run(device, [[tilesP, [u, list, sb, best], tiles, n]])
+      const s = peakSizes(h, w, count)
+      const bm = new Uint32Array(n * tiles * 4 * 2)
+      for (let i = 0; i < n; i++) M.tiles(surfaces, i * size, s, i, bm)
+      const bg = new Uint32Array(await readAll(device, best, bm.byteLength))
+      // a rank past `count` is never written: compare the ranks written
+      const written = (a: Uint32Array) => Uint32Array.from({ length: n * tiles * count * 2 }, (_, k) => a[(Math.floor(k / (2 * count)) * 4 + Math.floor(k / 2) % count) * 2 + (k % 2)]!)
+      compare(out, `tiles ${h}x${w}`, written(bg).buffer, written(bm))
+      run(device, [[mergeP, [u, list, sb, best, slots], n]])
+      const sm = new Float32Array(n * count * 4)
+      for (let i = 0; i < n; i++) M.merge(surfaces, i * size, s, i, bm, sm, i * count)
+      compare(out, `merge ${h}x${w}`, await readAll(device, slots, sm.byteLength), sm)
+    } finally {
+      for (const x of [u, list, sb, best, slots]) x.destroy()
+    }
+  }
+  return result(g, 'peaks', out)
+}
+
+/** maps.wgsl: halveFrame, halveMap, both highpasses, means and 5 of the 41 zoomed maps on a made-up frame of half
+ * precision luma (W x H, values 0 to 1, zeros and subnormal halves among them, a flat block) */
+const mapsWords = async (g: Gpu, plant?: Plant) => {
+  const { device } = g
+  const code = moduleOf('maps.wgsl', plant)
+  const entry = (e: string) => pipeline(device, `kernel words ${e}`, code, {}, e)
+  const halveFrameP = await entry('halveFrame'), halveMapP = await entry('halveMap'), highpassP = await entry('highpass')
+  const meansP = await entry('means'), zoomedP = await entry('zoomed')
+  const next = generator(20261224)
+  const frame = new Uint32Array(W * H / 2)
+  const halfBits = () => { const r = next() % 16; return r === 0 ? 0 : r === 1 ? next() % 0x400 : next() % 0x3c01 }
+  for (let i = 0; i < frame.length; i++) frame[i] = (halfBits() | (halfBits() << 16)) >>> 0
+  for (let y = 100; y < 140; y++) for (let x = 100; x < 140; x++) frame[y * W / 2 + x] = 0x38003800
+  const places = zoomPlaces()
+  const sizes = { full: uniform(device, sizeData(W, H)), half: uniform(device, sizeData(960, 540)), quarter: uniform(device, sizeData(480, 270)) }
+  const frameB = storage(device, frame), half = storage(device, 960 * 540 * 4), quarter = storage(device, 480 * 270 * 4)
+  const highH = storage(device, 960 * 540 * 4), highQ = storage(device, 480 * 270 * 4), mean = storage(device, W * H * 4)
+  const moved = storage(device, SCALES.length * 129600 * 4), placesB = storage(device, places)
+  const scales = [0, 7, 20, 33, 40]
+  const zoomOne = scales.map((j) => uniform(device, sizeData(480, 270, SCALES.length, j)))
+  const all = [...Object.values(sizes), frameB, half, quarter, highH, highQ, mean, moved, placesB, ...zoomOne]
+  try {
+    run(device, [
+      [halveFrameP, [frameB, undefined, half, sizes.full], 960 / 16, Math.ceil(540 / 16)],
+      [halveMapP, [undefined, half, quarter, sizes.quarter], 480 / 16, Math.ceil(270 / 16)],
+      [highpassP, [undefined, half, highH, sizes.half], 960 / 16, Math.ceil(540 / 16)],
+      [highpassP, [undefined, quarter, highQ, sizes.quarter], 480 / 16, Math.ceil(270 / 16)],
+      [meansP, [frameB, undefined, mean, sizes.full], W / 16, Math.ceil(H / 16)],
+      ...scales.map((_, k): Dispatch => [zoomedP, [undefined, highQ, moved, zoomOne[k], placesB], 480 / 16, Math.ceil(270 / 16), 1]),
+    ])
+    const out = tally()
+    const hm = M.halveFrame(frame, W, H)
+    compare(out, 'halveFrame', await readAll(device, half, hm.byteLength), hm)
+    const qm = M.halveMap(hm, 480, 270)
+    compare(out, 'halveMap', await readAll(device, quarter, qm.byteLength), qm)
+    const hh = M.highpass(hm, 960, 540)
+    compare(out, 'highpass 960x540', await readAll(device, highH, hh.byteLength), hh)
+    const hq = M.highpass(qm, 480, 270)
+    compare(out, 'highpass 480x270', await readAll(device, highQ, hq.byteLength), hq)
+    const m3 = M.means3(frame, W, H)
+    compare(out, 'means', await readAll(device, mean, m3.byteLength), m3)
+    const mv = await readAll(device, moved, SCALES.length * 129600 * 4)
+    for (const j of scales) compare(out, `zoomed ${j}`, mv.slice(j * 129600 * 4, (j + 1) * 129600 * 4), M.zoomed(hq, 480, 270, places, SCALES.length, j))
+    return result(g, 'maps', out)
+  } finally {
+    for (const x of all) x.destroy()
+  }
+}
+
+/** luma16P where the luma is made: luma32.wgsl (16 bit words and bytes), i420.wgsl (linkLuma, and scan's half
+ * precision), small.wgsl's lumaHalf (the cut finder's), each on a made-up frame; and luma16 against luma16P on 2^20
+ * drawn words in one kernel */
+const lumaWords = async (g: Gpu, plant?: Plant) => {
+  const { device } = g
+  const next = generator(20261225)
+  const out = tally()
+  const row16 = lumaParams(BT709, true), row8 = lumaParams(BT709)
+  const w16 = [row16[0]!, row16[1]!, row16[2]!] as const
+  // luma32.wgsl
+  {
+    const pipe = await pipeline(device, 'kernel words luma32', moduleOf('luma32.wgsl', plant), {}, 'main')
+    const words = new Uint32Array(2 * W * H).map(() => next())
+    for (let i = 1; i < words.length; i += 2) words[i] = (words[i]! | 0xffff0000) >>> 0
+    const bytes = new Uint32Array(W * H).map(() => next())
+    const unit = storage(device, UNIT), frame = storage(device, W * H * 4)
+    for (const [name, data, row] of [['luma32 words', words, row16], ['luma32 bytes', bytes, row8]] as const) {
+      const rgba = storage(device, data), u = uniform(device, row)
+      run(device, [[pipe, [rgba, unit, u, frame], Math.min(65535, Math.ceil(W * H / 256)), Math.ceil(W * H / 256 / 65535)]])
+      const want = new Float32Array(W * H)
+      for (let i = 0; i < W * H; i++) want[i] = name === 'luma32 words' ? P.luma16P(data[2 * i]!, data[2 * i + 1]!, w16) : M.lumaBytes(data[i]!, row, UNIT)
+      compare(out, name, await readAll(device, frame, W * H * 4), want)
+      rgba.destroy(); u.destroy()
+    }
+    unit.destroy(); frame.destroy()
+  }
+  // i420.wgsl
+  {
+    const code = moduleOf('i420.wgsl', plant)
+    const link = await pipeline(device, 'kernel words I420 link', code, { TEN: 0 }, 'linkLuma')
+    const scan = await pipeline(device, 'kernel words I420 scan', code, { TEN: 0 }, 'scan')
+    const planes = new Uint8Array(W * H * 3 / 2).map(() => next() & 0xff)
+    const input = storage(device, planes), row = uniform(device, row16), rgba = storage(device, W * H * 8)
+    const f32s = storage(device, W * H * 4), halves = storage(device, W * H * 2)
+    run(device, [[link, [input, undefined, row, f32s], Math.ceil(W / 32), Math.ceil(H / 16)], [scan, [input, rgba, row, halves], Math.ceil(W / 32), Math.ceil(H / 16)]])
+    const lm = new Float32Array(W * H), hm = new Uint32Array(W * H / 2)
+    for (let y = 0; y < H; y++) {
+      for (let x2 = 0; x2 < W / 2; x2++) {
+        const [a, b, c, d] = M.i420Pair(planes, W, H, x2, y)
+        const i = y * W + 2 * x2
+        lm[i] = P.luma16P(a, b, w16)
+        lm[i + 1] = P.luma16P(c, d, w16)
+        hm[i >>> 1] = (f16bits(lm[i]!) | (f16bits(lm[i + 1]!) << 16)) >>> 0
+      }
+    }
+    compare(out, 'i420 linkLuma', await readAll(device, f32s, W * H * 4), lm)
+    compare(out, 'i420 scan', await readAll(device, halves, W * H * 2), hm)
+    for (const x of [input, row, rgba, f32s, halves]) x.destroy()
+  }
+  // small.wgsl's lumaHalf (src/analyse/cuts-gpu.ts paramsOf: the zero, then the weights)
+  {
+    const SH = 270, SW = 480, LH = 135, LW = 240, SMALL_WORDS = 194400
+    const pipe = await pipeline(device, 'kernel words lumaHalf', moduleOf('small.wgsl', plant), {}, 'lumaHalf')
+    const small = new Uint32Array(SMALL_WORDS).map(() => next())
+    const d = new DataView(new ArrayBuffer(128))
+    ;[0, 0, 0, 0, ...WEIGHTS].forEach((v, i) => d.setFloat32(16 + 4 * i, v, true))
+    const p = uniform(device, new Uint8Array(d.buffer)), sb = storage(device, small), thumb = storage(device, (LH * LW + 3 * 54 * 96) * 4)
+    run(device, [[pipe, [p, sb, undefined, undefined, undefined, undefined, thumb], Math.ceil(LW / 16), Math.ceil(LH / 16)]])
+    const code16 = (ch: number, y: number, x: number) => { const i = (ch * SH + y) * SW + x; return (small[i >>> 1]! >>> (16 * (i & 1))) & 0xffff }
+    const wc = [WEIGHTS[0]!, WEIGHTS[1]!, WEIGHTS[2]!] as const
+    const tm = new Float32Array(LH * LW)
+    for (let y = 0; y < LH; y++) {
+      for (let x = 0; x < LW; x++) {
+        let s = 0
+        for (let dy = 0; dy < 2; dy++) for (let dx = 0; dx < 2; dx++) s = P.padd(s, P.luma16P((code16(0, 2 * y + dy, 2 * x + dx) | (code16(1, 2 * y + dy, 2 * x + dx) << 16)) >>> 0, code16(2, 2 * y + dy, 2 * x + dx), wc))
+        tm[y * LW + x] = P.pmul(s, 0.25)
+      }
+    }
+    compare(out, 'small lumaHalf', await readAll(device, thumb, tm.byteLength), tm)
+    for (const x of [p, sb, thumb]) x.destroy()
+  }
+  // luma16 (the old function, kept for the renderer's files) against luma16P, one kernel, 2^20 drawn words
+  const code = moduleOf('luma32.wgsl', plant) + `
+@group(0) @binding(4) var<storage, read> againstIn: array<u32>;
+@group(0) @binding(5) var<storage, read_write> againstOut: array<u32>;
+@compute @workgroup_size(64)
+fn lumaAgainst(@builtin(global_invocation_id) g: vec3u) {
+  let i = g.x;
+  let w = vec3f(row.r, row.g, row.b);
+  againstOut[2u * i] = bitcast<u32>(luma16(againstIn[2u * i], againstIn[2u * i + 1u], w, row.zero));
+  againstOut[2u * i + 1u] = bitcast<u32>(luma16P(againstIn[2u * i], againstIn[2u * i + 1u], w, row.zero));
+}`
+  const pipe = await pipeline(device, 'kernel words lumaAgainst', code, {}, 'lumaAgainst')
+  const n = 1 << 20
+  const words = new Uint32Array(2 * n).map(() => next())
+  words.set([0, 0, 0xffffffff, 0xffffffff, 0xffff, 0, 0xffff0000, 0], 0)
+  const row = uniform(device, row16), inp = storage(device, words), res = storage(device, 8 * n)
+  run(device, [[pipe, [undefined, undefined, row, undefined, inp, res], n / 64]])
+  const got = new Uint32Array(await readAll(device, res, 8 * n))
+  let apart = 0, off = 0
+  for (let i = 0; i < n; i++) {
+    if (got[2 * i] !== got[2 * i + 1]) apart++
+    if (got[2 * i + 1] !== P.bitsOf(P.luma16P(words[2 * i]!, words[2 * i + 1]!, w16))) off++
+  }
+  for (const x of [row, inp, res]) x.destroy()
+  return result(g, 'luma', out, { against: { cases: n, apart, off } })
+}
+
+const WORDS = { fft: fftWords, peaks: peaksWords, maps: mapsWords, luma: lumaWords }
+export type Kernel = keyof typeof WORDS
+
+/** a pinned kernel's words on `power`'s card against the model (a planted fault in one source, a test's question) */
+export const kernelWords = async (power: Power, kernel: Kernel, plant?: Plant) => {
+  const g = await gpu(power)
+  return scoped(g.device, `kernel words ${kernel}`, () => WORDS[kernel](g, plant))
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// the cost
+
+/** The seeds' transform, peaks and maps kinds of one frame and one pair (src/seeds/transform.ts frame and pair, at the
+ * library's sizes: the 24 windows by shape and the quarter, the 41 scales), each kind in a compute pass of its own with
+ * timestamps, its dispatches REPS times over (Chrome quantizes a timestamp to about 0.1 ms, longer than one merge),
+ * `runs` times; `texts` the kernel files' texts (the library's by default), arithmetic.wgsl the library's. Returns the
+ * GPU's ms of each kind once (a pass / REPS) in each run. Inputs are drawn values; the cost does not depend on them but
+ * where a root's walk or a peak's neighbourhood does. */
+export const REPS = 8
+export const kernelCost = async (power: Power, runs: number, texts: Record<string, string> = {}) => {
+  const g = await gpu(power)
+  const { device } = g
+  if (!g.timestamps) return { power, info: g.info, timestamps: false, kinds: {} as Record<string, number[]> }
+  return scoped(device, 'kernel cost', async () => {
+    const fftCode = moduleOf('fft.wgsl', undefined, texts), mapsCode = moduleOf('maps.wgsl', undefined, texts), peaksCode = moduleOf('peaks.wgsl', undefined, texts)
+    const salt = `cost ${Object.keys(texts).length ? 'given' : 'library'}`
+    const fft = (entry: string, n: number) => pipeline(device, `${salt} ${entry} ${n}`, fftCode, { N: n }, entry)
+    const maps = (entry: string) => pipeline(device, `${salt} ${entry}`, mapsCode, {}, entry)
+    const peak = (entry: string) => pipeline(device, `${salt} ${entry}`, peaksCode, {}, entry)
+    const next = generator(20261226)
+    const made: GPUBuffer[] = []
+    const keep = <T extends GPUBuffer>(b: T) => { made.push(b); return b }
+    const frame = keep(storage(device, new Uint32Array(W * H / 2).map(() => (next() % 0x3c01) | ((next() % 0x3c01) << 16))))
+    const half = keep(storage(device, 960 * 540 * 4)), quarter = keep(storage(device, 480 * 270 * 4))
+    const highH = keep(storage(device, Float32Array.from({ length: 960 * 540 }, () => drawn(next, -12, -2))))
+    const highQ = keep(storage(device, Float32Array.from({ length: 480 * 270 }, () => drawn(next, -12, -2))))
+    const sizes = { full: keep(uniform(device, sizeData(W, H))), half: keep(uniform(device, sizeData(960, 540))), quarter: keep(uniform(device, sizeData(480, 270))), zoom: keep(uniform(device, sizeData(480, 270, SCALES.length))) }
+    const places = keep(storage(device, zoomPlaces())), moved = keep(storage(device, SCALES.length * 129600 * 4))
+    const tables = new Map<number, { perm: GPUBuffer, tw: GPUBuffer, hann: GPUBuffer }>()
+    const tab = (n: number) => {
+      if (!tables.has(n)) tables.set(n, { perm: keep(storage(device, permutation(n))), tw: keep(storage(device, twiddles(n))), hann: keep(storage(device, hann(n))) })
+      return tables.get(n)!
+    }
+    const kinds: Record<string, Dispatch[]> = { halveFrame: [], halveMap: [], highpass: [], zoomed: [], windowMeans: [], rowsForward: [], cols: [], crossCols: [], rowsInverse: [], tiles: [], merge: [] }
+    // halveFrame reads the uniform at binding 3 only since step 3: an older text's layout has no binding there
+    const halveBody = /fn halveFrame[\s\S]*?\n}\n/.exec(mapsCode)?.[0] ?? ''
+    kinds.halveFrame!.push([await maps('halveFrame'), [frame, undefined, half, halveBody.includes('size.') ? sizes.full : undefined], 960 / 16, Math.ceil(540 / 16)])
+    kinds.halveMap!.push([await maps('halveMap'), [undefined, half, quarter, sizes.quarter], 480 / 16, Math.ceil(270 / 16)])
+    kinds.highpass!.push([await maps('highpass'), [undefined, half, keep(storage(device, 960 * 540 * 4)), sizes.half], 960 / 16, Math.ceil(540 / 16)])
+    kinds.highpass!.push([await maps('highpass'), [undefined, quarter, keep(storage(device, 480 * 270 * 4)), sizes.quarter], 480 / 16, Math.ceil(270 / 16)])
+    kinds.zoomed!.push([await maps('zoomed'), [undefined, highQ, moved, sizes.zoom, places], 480 / 16, Math.ceil(270 / 16), SCALES.length])
+    const means = keep(storage(device, 25 * 4)), movedMeans = keep(storage(device, SCALES.length * 4))
+    // the frame's windows by shape and the quarter, then the pair's 24 inverses, and the 41 scales
+    const forward = async (h: number, w: number, mapW: number, list: M.Item[], map: GPUBuffer, meansB: GPUBuffer) => {
+      const u = keep(uniform(device, batchData(h, w, mapW, false))), items = keep(storage(device, itemsData(list)))
+      const spec = keep(storage(device, list.length * h * (w / 2 + 1) * 8))
+      kinds.windowMeans!.push([await fft('windowMeans', 960), [u, items, undefined, undefined, map, undefined, undefined, undefined, undefined, undefined, undefined, meansB], list.length])
+      kinds.rowsForward!.push([await fft('rowsForward', w), [u, items, tab(w).perm, tab(w).tw, map, meansB, tab(h).hann, tab(w).hann, spec], h, list.length])
+      kinds.cols!.push([await fft('cols', h), [u, items, tab(h).perm, tab(h).tw, undefined, undefined, undefined, undefined, spec], w / 2 + 1, list.length])
+      return spec
+    }
+    const inverse = async (h: number, w: number, n: number, spec: GPUBuffer, count: number) => {
+      const u = keep(uniform(device, batchData(h, w, w, true)))
+      const items = keep(storage(device, itemsData(Array.from({ length: n }, (_, i) => ({ map: 0, r0: 0, c0: 0, mean: 0, a: i, b: i, out: i })))))
+      const cross = keep(storage(device, n * h * (w / 2 + 1) * 8)), surface = keep(storage(device, n * h * w * 4))
+      kinds.crossCols!.push([await fft('crossCols', h), [u, items, tab(h).perm, tab(h).tw, undefined, undefined, undefined, undefined, cross, spec, spec], w / 2 + 1, n])
+      kinds.rowsInverse!.push([await fft('rowsInverse', w), [u, items, tab(w).perm, tab(w).tw, undefined, undefined, undefined, undefined, cross, undefined, undefined, surface], h, n])
+      const tilesN = Math.ceil(h * w / 2048)
+      const pu = keep(uniform(device, peaksData(h, w, count)))
+      const pitems = keep(storage(device, new Uint32Array(Array.from({ length: n }, (_, i) => [i, i * count, 0, 0]).flat())))
+      const best = keep(storage(device, n * tilesN * 4 * 8)), slots = keep(storage(device, n * count * 16))
+      kinds.tiles!.push([await peak('tiles'), [pu, pitems, surface, best], tilesN, n])
+      kinds.merge!.push([await peak('merge'), [pu, pitems, surface, best, slots], n])
+    }
+    for (const [shape, s] of SHAPES.entries()) {
+      const list = WINDOWS.flatMap((w, i) => (PLACES[i]!.shape === shape ? [{ map: 0, r0: w.r0, c0: w.c0, mean: i, a: 0, b: 0, out: PLACES[i]!.slot }] : []))
+      const spec = await forward(s.h, s.w, 960, list, highH, means)
+      await inverse(s.h, s.w, list.length, spec, WINDOWS.find((_, i) => PLACES[i]!.shape === shape)!.count)
+    }
+    await forward(270, 480, 480, [{ map: 0, r0: 0, c0: 0, mean: 24, a: 0, b: 0, out: 0 }], highQ, means)
+    const zoomSpec = await forward(270, 480, 480, Array.from({ length: SCALES.length }, (_, j) => ({ map: j * 129600, r0: 0, c0: 0, mean: j, a: 0, b: 0, out: j })), moved, movedMeans)
+    await inverse(270, 480, SCALES.length, zoomSpec, 1)
+    const names = Object.keys(kinds)
+    const set = device.createQuerySet({ type: 'timestamp', count: 2 * names.length })
+    const resolved = keep(device.createBuffer({ size: 16 * names.length, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC }))
+    const ms: Record<string, number[]> = Object.fromEntries(names.map((n) => [n, []]))
+    try {
+      for (let r = 0; r < runs + 1; r++) {
+        names.forEach((name, k) => run(device, Array.from({ length: REPS }, () => kinds[name]!).flat(), { set, at: 2 * k }))
+        const e = device.createCommandEncoder()
+        e.resolveQuerySet(set, 0, 2 * names.length, resolved, 0)
+        device.queue.submit([e.finish()])
+        const stamps = new BigUint64Array(await read(device, resolved, 16 * names.length))
+        // the first run warms the pipelines and caches: not kept
+        if (r > 0) names.forEach((name, k) => ms[name]!.push(Number(stamps[2 * k + 1]! - stamps[2 * k]!) / 1e6 / REPS))
+      }
+    } finally {
+      set.destroy()
+      for (const b of made) b.destroy()
+    }
+    return { power, info: g.info, timestamps: true, kinds: ms, uncaptured: [...g.uncaptured] }
+  })
+}

@@ -1,0 +1,168 @@
+/// <reference types="node" />
+import type { Diagnostic } from '../src/stream/messages.ts'
+
+import { createHash } from 'node:crypto'
+import { readdirSync, readFileSync, statSync } from 'node:fs'
+import { join, relative } from 'node:path'
+import { afterEach, describe, expect, it } from 'vite-plus/test'
+import { askTap, canonical, h64, tapOn, tapPower, tapStage, tapStop, tapSubmit } from '../src/stages.ts'
+
+const sha = (text: string) => createHash('sha256').update(text).digest('hex')
+const handle = (tag: string) => ({ [Symbol.toStringTag]: tag, label: String(Math.random()) })
+const settled = () => new Promise((resolve) => setTimeout(resolve, 20))
+
+afterEach(() => tapStop())
+
+describe('the canonical text', () => {
+  it('gives equal text for equal values, whatever the order of keys, of a Map or of a Set', () => {
+    expect(canonical({ b: 1, a: [2, 'x'] })).toBe(canonical({ a: [2, 'x'], b: 1 }))
+    expect(canonical(new Map([[2, 'b'], [1, 'a']]))).toBe(canonical(new Map([[1, 'a'], [2, 'b']])))
+    expect(canonical(new Set(['z', 'a']))).toBe(canonical(new Set(['a', 'z'])))
+    expect(canonical(Float32Array.from({ length: 300 }, (_, i) => i))).toBe(canonical(Float32Array.from({ length: 300 }, (_, i) => i)))
+  })
+
+  it('gives unequal text for unequal values, minus zero, NaN and the infinities included', () => {
+    const values: unknown[] = [
+      0, -0, NaN, Infinity, -Infinity, '0', '-0', 'NaN', 'Infinity', null, undefined, [undefined], [null], [],
+      {}, { a: 0 }, { a: -0 }, [0], [-0], Float32Array.of(0), Float32Array.of(-0), Float64Array.of(0), Int32Array.of(0),
+      new Map([[0, 1]]), new Map([[0, -0]]), new Set([0]), new Set(['0']), 1n, '1', true, 'true', 0.1, Math.fround(0.1),
+      Float32Array.from({ length: 65 }, () => 0), Float32Array.from({ length: 65 }, (_, i) => (i === 64 ? -0 : 0)),
+      Float32Array.from({ length: 66 }, () => 0), Uint8Array.from({ length: 260 }, () => 0),
+    ]
+    const texts = values.map((v) => canonical(v))
+    expect(new Set(texts).size).toBe(values.length)
+    expect(texts[1]).not.toBe(texts[0])
+    expect(JSON.stringify(-0)).toBe(JSON.stringify(0))
+  })
+
+  it('lists a typed array of 64 entries and gives one of 65 as its length and a word of its bytes', () => {
+    const short = JSON.parse(canonical(Float32Array.from({ length: 64 }, (_, i) => i / 4)))
+    expect(short.$Float32Array).toHaveLength(64)
+    const long = Float32Array.from({ length: 65 }, (_, i) => i / 4)
+    expect(JSON.parse(canonical(long))).toEqual({ $Float32Array: { n: 65, h64: h64(long) } })
+  })
+
+  it('never writes a GPU handle: two handles give the same text', () => {
+    expect(canonical({ cells: handle('GPUBuffer') })).toBe(canonical({ cells: handle('GPUBuffer') }))
+    expect(canonical({ cells: handle('GPUBuffer') })).not.toContain('label')
+  })
+
+  it('refuses a key that could be read as one of its own marks, and a cycle', () => {
+    expect(() => canonical({ $Map: [] })).toThrow()
+    const loop: Record<string, unknown> = {}
+    loop.self = loop
+    expect(() => canonical(loop)).toThrow()
+  })
+
+  it('reads as JSON, numbers as the shortest text that gives them back', () => {
+    const v = { x: 0.1 + 0.2, y: [1e21, 5e-324, Math.fround(1 / 3)], s: 'a "b"' }
+    expect(JSON.parse(canonical(v))).toEqual(v)
+  })
+})
+
+describe('the 64-bit word of a typed array', () => {
+  it('is of its bytes: minus zero and zero differ, a view gives the word of the bytes it sees', () => {
+    expect(h64(Float32Array.of(-0))).not.toBe(h64(Float32Array.of(0)))
+    const whole = Uint8Array.from({ length: 100 }, (_, i) => i)
+    expect(h64(whole.subarray(10, 90))).toBe(h64(whole.slice(10, 90)))
+    expect(h64(whole)).toMatch(/^[0-9a-f]{16}$/)
+  })
+})
+
+describe('the tap off', () => {
+  it('posts nothing, reads nothing of a stage it is given and opens the default adapter', async () => {
+    let reads = 0
+    const value = new Proxy({}, { get: () => { reads++; return 1 }, ownKeys: () => { reads++; return [] } })
+    tapStage('shot', value)
+    tapSubmit({ where: 'card', kind: 'vote', size: { motions: 1 }, ms: 1, clock: 'gpu' })
+    await settled()
+    expect(tapOn()).toBe(false)
+    expect(reads).toBe(0)
+    expect(tapPower()).toBe('default')
+  })
+
+  it('with an ask that leaves it off posts nothing, and opens the adapter asked', async () => {
+    const posted: unknown[] = []
+    askTap({ type: 'diagnostic-stages', on: false, power: 'low-power' }, (m) => posted.push(m))
+    tapStage('shot', { a: 1 })
+    await settled()
+    expect(tapOn()).toBe(false)
+    expect(tapPower()).toBe('low-power')
+    expect(posted).toEqual([])
+  })
+})
+
+describe('the tap on', () => {
+  it('posts each stage with its order, its canonical text and that text\'s SHA-256, and each submit with its own order', async () => {
+    const posted: { type: string, seq: number, stage?: string, text?: string, hash?: string }[] = []
+    askTap({ type: 'diagnostic-stages', on: true }, (m) => posted.push(m))
+    expect(tapOn()).toBe(true)
+    expect(tapPower()).toBe('default')
+    tapStage('shot', { b: 2, a: 1 })
+    tapSubmit({ where: 'evidence', kind: 'noiseDiff', size: { rows: 64 }, ms: 0.5, clock: 'gpu' })
+    tapStage('decision', { converted: false })
+    await settled()
+    const stages = posted.filter((m) => m.type === 'diagnostic-stage').sort((x, y) => x.seq - y.seq)
+    expect(stages.map((m) => [m.seq, m.stage])).toEqual([[1, 'shot'], [2, 'decision']])
+    expect(stages[0]!.text).toBe('{"a":1,"b":2}')
+    for (const m of stages) expect(m.hash).toBe(sha(m.text!))
+    expect(posted.filter((m) => m.type === 'diagnostic-submit').map((m) => m.seq)).toEqual([1])
+    tapStop()
+    expect(tapOn()).toBe(false)
+    expect(tapPower()).toBe('default')
+  })
+
+  it('posts a stage whose value cannot be written as an error text, and goes on', async () => {
+    const posted: Diagnostic[] = []
+    askTap({ type: 'diagnostic-stages', on: true }, (m) => posted.push(m))
+    const loop: Record<string, unknown> = {}
+    loop.self = loop
+    tapStage('chains', loop)
+    await settled()
+    expect(posted[0]!.type === 'diagnostic-stage' && JSON.parse(posted[0]!.text)).toHaveProperty('$error')
+  })
+})
+
+// Every use of the tap in the library stands behind the one test of the flag, on its own line or as the block it
+// opens: an argument is never made, read back or hashed with the tap off. A call this scan cannot see guarded fails.
+describe('every call of the tap in src/ is guarded', () => {
+  const ROOT = join(import.meta.dirname, '..', 'src')
+  const files = (dir: string): string[] => readdirSync(dir).flatMap((name) => {
+    const path = join(dir, name)
+    return statSync(path).isDirectory() ? files(path) : path.endsWith('.ts') ? [path] : []
+  })
+  const CALL = /\btap(Stage|Submit|Read|Hashes|Sha|Dispatch|Taken|TakenDispatches|Note|Forget|TrackOps)\(/
+  const unguarded = (text: string) => {
+    const out: number[] = []
+    const open: number[] = []
+    let depth = 0
+    text.split('\n').forEach((line, i) => {
+      if (CALL.test(line) && !/\bif \(tapOn\(\)\)/.test(line.slice(0, line.search(CALL))) && !open.length) out.push(i + 1)
+      const opens = /\bif \(tapOn\(\)\) \{\s*$/.test(line)
+      for (const c of line) {
+        if (c === '{') depth++
+        if (c === '}') {
+          depth--
+          if (open.length && depth < open.at(-1)!) open.pop()
+        }
+      }
+      if (opens) open.push(depth)
+    })
+    return out
+  }
+
+  it('finds the calls it checks', () => {
+    const calls = files(ROOT).filter((f) => !f.endsWith('stages.ts')).filter((f) => CALL.test(readFileSync(f, 'utf8')))
+    expect(calls.length, 'no call of the tap found: the scan proves nothing').toBeGreaterThan(0)
+  })
+
+  it('a call outside a guard is refused by the scan', () => {
+    expect(unguarded('const a = 1\ntapStage(\'x\', a)\n')).toEqual([2])
+    expect(unguarded('if (tapOn()) tapStage(\'x\', 1)\nif (tapOn()) {\n  tapStage(\'y\', 2)\n}\ntapStage(\'z\', 3)\n')).toEqual([5])
+  })
+
+  it('has every call of every file of the library guarded', () => {
+    const found = files(ROOT).filter((f) => !f.endsWith('stages.ts')).flatMap((f) => unguarded(readFileSync(f, 'utf8')).map((line) => `${relative(ROOT, f)}:${line}`))
+    expect(found).toEqual([])
+  })
+})

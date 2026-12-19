@@ -10,6 +10,7 @@ import type { Deferred } from './measure.ts'
 import { open } from '../device.ts'
 import { checkCompletion } from '../completion.ts'
 import { exactOf } from '../link/exact.ts'
+import { tapOn, tapPower, tapStage } from '../stages.ts'
 import { nativeFeed } from '../source/decode.ts'
 import { decodeAhead } from './ahead.ts'
 import { decoderFrom, packetReaders } from './decoder.ts'
@@ -176,7 +177,8 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     post({ type: 'original', reason: String(error instanceof Error ? error.message : error).split('\n')[0]!.slice(0, 240) })
   }
   const device = async () => {
-    const g = await open('default')
+    const g = await open(tapPower())
+    if (tapOn()) tapStage('adapter', { asked: tapPower(), info: g.info, features: g.features, timestamps: g.timestamps, limits: g.limits })
     if (closed) { g.device.destroy(); throw new Error('Closed') }
     devices.add(g)
     void g.device.lost.then(() => { if (devices.has(g)) fail('The graphics device was lost.') })

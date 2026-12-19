@@ -102,7 +102,23 @@ export type Picture = {
    * needs a matching whole source instant before it can show pictures from this shot. */
   join: { shot: number, pts: number | null, cut?: number }
 }
+/** A DIAGNOSTIC, NOT A STABLE INTERFACE: it may change or go in any release. Sent to the worker before its first
+ * message, it asks for the stage tap (src/stages.ts) and the adapter the analysis opens. Without it the worker
+ * opens the default adapter and posts no diagnostic. */
+export type DiagnosticAsk = { type: 'diagnostic-stages', on: boolean, power?: 'default' | 'low-power' }
+/** A diagnostic: a stage of a shot's analysis, `seq` its order, `text` the canonical text of its value and `hash`
+ * that text's SHA-256. */
+export type DiagnosticStage = { type: 'diagnostic-stage', seq: number, stage: string, hash: string, text: string, at: number }
+/** A diagnostic: one GPU submit of the link card or of the evidence, `ms` on the GPU's clock or the wall as `clock`
+ * says, `after` the last stage posted before it. */
+export type DiagnosticSubmit = {
+  type: 'diagnostic-submit', seq: number, after: number, at: number, where: 'card' | 'evidence', kind: string,
+  size: Record<string, number>, ms: number, clock: 'gpu' | 'wall', est?: number,
+}
+export type Diagnostic = DiagnosticStage | DiagnosticSubmit
+
 export type Output = CadenceEvent | Picture | Swatch | { type: 'received', bytes: number } | { type: 'origin', time: number }
+  | Diagnostic
   | { type: 'saved-end', samples: Sample[] }
   | { type: 'surface', time: number, grid?: Uint8ClampedArray<ArrayBuffer> }
   | { type: 'plans', revision: number, plans: CadencePlan[], decisions: CadenceDecision[] }

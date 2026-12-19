@@ -674,7 +674,7 @@ export const attachCadence = ({
         wake()
         return
       }
-      if (worker !== w || m.type === 'saved-end') return
+      if (worker !== w || m.type === 'saved-end' || m.type === 'diagnostic-stage' || m.type === 'diagnostic-submit') return
       if (m.type === 'plans') {
         if (m.revision === revision) {
           plans = Object.freeze(m.plans.map((p) => Object.freeze({ ...p, heldOutputs: Object.freeze(p.heldOutputs) })))

@@ -1,7 +1,8 @@
-import type { Input, Output } from './messages.ts'
+import type { DiagnosticAsk, Input, Output } from './messages.ts'
 import type { Command, Decoded } from './ahead.ts'
 import type { Portable } from './decoder.ts'
 
+import { askTap } from '../stages.ts'
 import { decodeGroup } from './ahead.ts'
 import { packetReaders } from './decoder.ts'
 import { session } from './run.ts'
@@ -20,10 +21,13 @@ const spawn = (decoder: Portable) => {
   }
 }
 
-// The same published worker handles both roles, even after the host hashes its filename.
-const initial = self as unknown as Scope<Input | Boot, Output>
+// The same published worker handles both roles, even after the host hashes its filename. A diagnostic ask
+// (src/stages.ts) may come before the session's first message and leaves this handler in place for it.
+const initial = self as unknown as Scope<Input | Boot | DiagnosticAsk, Output>
 initial.onmessage = ({ data }) => {
-  if (data.type === 'decoder') {
+  if (data.type === 'diagnostic-stages') {
+    askTap(data, (m) => initial.postMessage(m, []))
+  } else if (data.type === 'decoder') {
     const { module, description, hevc, depth } = data.decoder
     const scope = self as unknown as Scope<Command, Decoded>
     const readers = packetReaders(module, description, hevc, depth, true)

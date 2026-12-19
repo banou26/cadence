@@ -413,9 +413,12 @@ export const timingFor = () => ({
 })
 
 /** Judge shots on the analyst's device, waiting on the player before reads. The survey rig can measure the
- * unmodified order. A local decision also checks for movement while the leading track rests. `bands` are Auto's
- * margins on the order only (default ORDER_BANDS): the bar of an extra attempt (EXTRA_BAR) and the linking's margin
- * (LINK_MARGIN) do not follow them. */
+ * unmodified order. A local decision reads the share as cli.shares does, with no sampling of its own (samplings1, 19
+ * Dec 2026). What it adds: the linking's margin (LINK_MARGIN), the `mayJoin` test before two tracks join, the weak
+ * secondary tracks in the share, native colour, at most MOST_TRACKS tracks for the frame checks, the colour check,
+ * and, live (an `independentLimit` given), the check of stationary detail against the camera motion. `bands` are
+ * Auto's margins on the order only (default ORDER_BANDS): the bar of an extra attempt (EXTRA_BAR) and the linking's
+ * margin (LINK_MARGIN) do not follow them. */
 export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | undefined, options: {
   broken?: boolean, bands?: OrderBands, native?: boolean, local?: boolean, timing?: ReturnType<typeof timingFor>
   independentLimit?: () => number | undefined

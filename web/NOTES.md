@@ -8719,7 +8719,8 @@ unequal text:
 
 - object keys are sorted; a Map's entries and a Set's members are sorted by their own text;
 - NaN, the infinities, minus zero, undefined and bigints are tagged objects (JSON prints -0 as 0 and NaN as null);
-- a typed array of up to 64 entries is listed, a longer one is its length and a 64-bit word of its bytes;
+- a typed array of up to 64 entries is listed, a longer one is its length and a 64-bit word of its bytes (so two NaNs
+  of other bit patterns differ only in a longer one);
 - a GPU handle is its kind alone; a key that starts with `$`, a cycle or a function is refused.
 
 The stages of a judged shot, in the order they run (a stage that runs twice is `name#2` in the tools):
@@ -8727,7 +8728,7 @@ The stages of a judged shot, in the order they run (a stage that runs twice is `
 | Stage | What it holds |
 | --- | --- |
 | `adapter` | the adapter asked and opened: info, features, limits, timestamps (once a device opens) |
-| `shot` | the shot's first and last frame, its frame count and whether it is whole |
+| `shot` | the shot's first and last frame, its frame count, whether it is whole and the time of its first frame |
 | `cuts` | the cut finder's verdict on every frame of the shot and on the frame after it (cut, found, pair, rich) |
 | `planes` | the SHA-256 of each frame's planes as the decoder hands them to the analysis |
 | `luma16` | the SHA-256 of each frame's half precision luma, read back |
@@ -8750,7 +8751,7 @@ The stages of a judged shot, in the order they run (a stage that runs twice is `
 | `planes3` | a 64-bit word of each frame's bytes in the third read |
 | `tau`, `shares` | the evidence noise, then every front count and share |
 | `order` | the order and the banded order (or the early order, with no shares) |
-| `held` | the plan's held outputs with their reasons |
+| `held` | the plan's held outputs with their reasons, and the gate's own held list (check and reason) for a refused shot too |
 | `decision` | first, last, reason, independent share, converted, the count held |
 
 The tracks' sub-stages place a difference in `tracks` on the card's side (votes, refined, measure, search) or on the
@@ -8770,12 +8771,15 @@ both machines, and the parts without a browser are tested in the unit project.
   muted; inside `rig/run.sh` it drives the rig's Chrome. `TAP=0` asks nothing (a viewer's page), `TAP=1` asks the tap,
   `POWER=low-power` the integrated adapter. A record keeps the adapter (the tap's, and the page's own), the browser's
   version, the build (a SHA-256 over `dist/` and the worker file loaded), the decision, share and plan from the
-  library's ordinary messages, and with the tap the shot's stages and submits. It resumes; a shot that fails leaves
-  `<id>.json.failed`.
+  library's ordinary messages, and with the tap the shot's stages and submits. The shot's stages are found by the time
+  of its first frame, so a build that cuts the shot at other frames than the table is still recorded (`bounds` gives
+  both counts). It resumes; a shot that fails leaves `<id>.json.failed`.
 - [tools/stages-compare.ts](tools/stages-compare.ts) compares two record folders shot by shot: the adapters, the first
   stage that differs and how (the path of the first value apart and, for numbers, how far), both decisions and shares.
-  `--require <stages>` exits 1 when a named stage differs, is missing on a side, or a shot is missing or failed;
-  `@decision`, `@share` and `@plan` name the ordinary messages' values, so a build without the tap can be held to them.
+  `--require <stages>` exits 1 when a named stage differs, is on one side only, a side has no stage at all, or a shot is
+  missing or failed; a stage neither side ran (a still shot runs no seeds) agrees. `@decision`, `@share` and `@plan`
+  name the ordinary messages' values, so a build without the tap can be held to them; a side with no decision for the
+  shot fails them.
 - [tools/stages-jobs.ts](tools/stages-jobs.ts) writes a list of shots: a base list, named shots, then shots picked by a
   seeded generator (seed 20261220 in the file) from the plays' table, the episodes in turn, none twice, from 24 to 360
   frames. The episodes file and the list hold paths of the owner's files and stay outside git.
@@ -8836,3 +8840,26 @@ On this Mac (Chromium 151.0.7922.34 of Playwright, `apple metal-3` for both defa
 
 Not run: any episode, anything on the PC, both adapters of one machine, a shot that the wasm decoder reads with the
 tap on, and the other hardware tests in `gpu-local`.
+
+### Repair after the review, 20 December 2026
+
+A non-author review asked for these, each now with a test that failed first (or that fails on the fault planted):
+
+- `stages-compare --require`: a stage neither side ran agrees (a still shot runs no seeds on either card), a side
+  with no stage at all fails, and `@decision`, `@share` and `@plan` fail where a side has no decision for the shot.
+  A test runs the command and reads its exit code.
+- The guard scan of tests/stages.test.ts now refuses every value src/stages.ts exports outside `if (tapOn())`, but
+  the flag, the adapter asked and the ask: an eager `h64`, `chainsValue` or `kindsText` fails it as a call does.
+- `stages-shots` finds a shot's stages by the time of its first frame (the `shot` stage now holds it), not by the
+  table's frame count, so a card that cuts the shot at other frames is recorded rather than timed out
+  ([tools/stages-span.ts](tools/stages-span.ts)).
+- `held` also holds the gate's own held list, so a refused shot's held outputs are compared too.
+- tests/rig.ts stops its own dev server whatever its close throws; the harness's submit log (`CADENCE_TAP=1`) stays
+  on across the stage test's sessions and takes their submits.
+- Pinned: the seeded pick's first numbers and shots (checked against a Python mulberry32), the default adapter with
+  no ask, and that a host gets no diagnostic.
+
+Ran on this Mac: `npm run test:gpu-local` with `CADENCE_TAP=1`, 3 of 3 passed (9.41 s), its submit log file with 282
+entries and no dev server left; the unit project, 1,891 tests passed and 84 skipped; `npm run check` found nothing.
+The worker built from this tree is 647,530 bytes. No `stages-shots` run used the new matching: it is tested in the
+unit project only.

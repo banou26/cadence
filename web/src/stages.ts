@@ -57,7 +57,8 @@ const tag = (x: object) => Object.prototype.toString.call(x).slice(8, -1)
  * text. Object keys sorted; a Map's entries and a Set's members sorted by their own text; NaN, the infinities, minus
  * zero, undefined and bigints as tagged objects (JSON prints -0 as 0 and NaN as null); a typed array as
  * `{"$Float32Array": [...]}` up to LISTED entries, else its length and the h64 of its bytes (so -0 and 0 differ there
- * too); a GPU handle as its kind alone. A key that starts with `$`, a cycle or a function throws. */
+ * too, and so do two NaNs of other bit patterns, which a listed array writes alike); a GPU handle as its kind alone. A
+ * key that starts with `$`, a cycle or a function throws. Map keys of equal text keep their insertion order. */
 export const canonical = (value: unknown): string => {
   const seen = new Set<object>()
   const num = (x: number) => (Object.is(x, -0) ? '{"$n":"-0"}' : Number.isFinite(x) ? JSON.stringify(x) : `{"$n":"${String(x)}"}`)

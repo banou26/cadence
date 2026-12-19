@@ -8334,9 +8334,10 @@ that group (with Cadence off too, up to the next key: 2.3 s at
 seconds after such a seek stay original, where before the rest of the
 film did.
 
-While a run has no verified group, every open group with a hole is
-dropped, so a film whose every group has an open key and a hole
-converts nothing and gets its reason only at the end of the stream
+Until a run has kept its first group (it has no origin yet), every
+open group with a hole is dropped, so a film whose every group has an
+open key and a hole converts nothing and gets its reason only at the
+end of the stream
 ("No complete video group was available."), where before it got "The
 video does not have a continuous 24 fps timeline." at its first group.
 The viewer sees the original video either way.
@@ -8344,8 +8345,11 @@ The viewer sees the original video either way.
 An older case stays open. A sought open first group that lost its LAST
 picture in presentation order shows no empty slot, so it passes the
 check of consecutive slots, is kept and numbered, and only the close
-of the next group throws "The video does not have a continuous 24 fps
-timeline." It is older than this step: the new test (`bea6c9c`) passes
+of the next group, if one comes, throws "The video does not have a
+continuous 24 fps timeline." The same holds for any group that lost
+its last picture, in the middle of a run too, and in a stream's last
+group nothing throws. It is older than this step: the new test
+(`bea6c9c`) passes
 the same against `src/stream/window.ts` as at `7506acd`. The test, a
 group of 40 pictures without its last, pins that each kept picture has
 its own time, that the last kept one ends where the lost one would
@@ -8357,6 +8361,20 @@ left because the player's known loss (BAN-132) takes the first
 reference picture after the leading ones, not the last picture,
 because every frame number and time of such a group still comes from
 its own pictures, and because the run ends at the next group.
+
+What that test cannot show, and what the verifier of this step read
+in the decoder: the pictures of such a group that referenced the lost
+one. FFmpeg 7.1.3, the portable decoder, puts a grey picture in place
+of a missing HEVC reference (`libavcodec/hevc/refs.c`), logs it and
+reports no error and no corrupt flag, so `decoder/packets.c` and
+`src/stream/decoder.ts` let those pictures through: decoded damaged,
+of the right frame and time. With planes the group can be scanned
+before the next group closes. For one of them to be shown, a whole
+shot that holds it must end before the group's last kept frame, be
+judged, and be played before the close of the next group ends the
+run. The original video shows that group damaged too. No test covers
+this and nothing refuses such a picture: it is open, and older than
+this step.
 
 Still owed: the same seeks in a browser on this Mac, and in the PC's
 rig at the tip.

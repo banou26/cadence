@@ -1,0 +1,173 @@
+import { afterEach, describe, expect, it } from 'vite-plus/test'
+
+import * as P from '../../src/link/pinned.ts'
+import { DIVISORS, divExpected, nearMidpoint, randomF32, samplePositionRef, same, sameBits, ulpOf, words32 } from '../../tools/pinned-cases.ts'
+
+// (pin1, step 2) The quick forms of the proofs of the pinned functions (src/wgsl/arithmetic.wgsl) on their exact host
+// model (src/link/pinned.ts): seconds here, the whole proofs in tools/pinned-proofs.ts (web/NOTES.md, 20 Dec 2026).
+// Each check is also run with a planted fault in its subject, and must then fail.
+
+const f = Math.fround
+const { bitsOf, ofBits } = P
+
+afterEach(() => { P.plant.name = '' })
+
+/** the count of cases that fail each check, for the checks below */
+const checks = {
+  prcp: () => {
+    let worst = 0
+    for (let k = 0; k < 1 << 23; k += 97) {
+      const b = ofBits((0x3f800000 | k) >>> 0)
+      worst = Math.max(worst, Math.abs(P.prcp(b) - 1 / b) / ulpOf(1 / b))
+    }
+    return worst > 1.2 ? 1 : 0
+  },
+  divCR: () => {
+    const next = words32(1)
+    let off = 0
+    for (let k = 0; k < 100_000; k++) {
+      const a = randomF32(next, -64, 63), b = randomF32(next, -64, 63)
+      if (!sameBits(P.divCR(a, b), divExpected(a, b))) off++
+    }
+    for (let k = 0; k < 20_000;) {
+      const pair = nearMidpoint(next, 2 * (next() % 256) - 255)
+      if (!pair) continue
+      k++
+      if (!sameBits(P.divCR(pair[0], pair[1]), f(pair[0] / pair[1]))) off++
+    }
+    return off
+  },
+  divOdd: () => {
+    const next = words32(2)
+    let off = 0
+    for (const o of DIVISORS) {
+      for (let k = 0; k < 4096; k++) {
+        const s = randomF32(next, -100, 100), n = o * P.twoTo(next() % 5)
+        if (!sameBits(P.divOdd(s, n), f(s / n))) off++
+      }
+    }
+    return off
+  },
+  pinSqrt: () => {
+    let off = 0
+    for (let m = 0; m < 1 << 23; m += 61) {
+      for (const e of [127, 128, 1, 254]) if (!sameBits(P.pinSqrt(ofBits(((e << 23) | m) >>> 0)), f(Math.sqrt(ofBits(((e << 23) | m) >>> 0))))) off++
+      if (m && !sameBits(P.pinSqrt(ofBits(m)), f(Math.sqrt(ofBits(m))))) off++
+    }
+    return off
+  },
+  fmaExact: () => {
+    const next = words32(3)
+    let off = 0
+    for (let k = 0; k < 20_000; k++) {
+      const a = randomF32(next, -30, 30), b = randomF32(next, -30, 30), p = f(a * b)
+      const c = k % 3 === 0 ? -p : k % 3 === 1 ? randomF32(next, -30, 30) : -ofBits(bitsOf(p) + (next() % 5) - 2)
+      if (!same(P.fmaExact(a, b, c), P.fmaRef(a, b, c))) off++
+    }
+    // the double rounding cases (tools/pinned-proofs.ts fma-cancel)
+    for (let j = 1; j < 362; j++) {
+      const x = j * 2 ** -23, s = (j % 41) - 20
+      const a = f(1 + x), b = f((1 - x) * P.twoTo(s)), c = ofBits((((s + 24 + 127) << 23) | ((j * 2654435761) & 0x7ffffe) | 1) >>> 0)
+      if (!same(P.fmaExact(a, b, c), P.fmaRef(a, b, c))) off++
+    }
+    return off
+  },
+  twoSumP: () => {
+    const next = words32(4)
+    let off = 0
+    for (let k = 0; k < 20_000; k++) {
+      const a = randomF32(next, -60, 60), b = f(randomF32(next, -40, 2) * Math.abs(a))
+      const t = P.twoSumP(a, b)
+      if (P.big149(t.hi) + P.big149(t.lo) !== P.big149(a) + P.big149(b)) off++
+    }
+    return off
+  },
+  twoProdP: () => {
+    const next = words32(5)
+    let off = 0
+    for (let k = 0; k < 20_000; k++) {
+      const a = randomF32(next, -50, 50), b = randomF32(next, -50, 50)
+      const t = P.twoProdP(a, b)
+      if ((P.big149(t.hi) + P.big149(t.lo)) << 149n !== P.big149(a) * P.big149(b)) off++
+    }
+    return off
+  },
+}
+
+describe('the pinned functions on their model', () => {
+  it('prcp: within 1.2 ulp over a 97th of all mantissas', () => expect(checks.prcp()).toBe(0))
+  it('divCR: Math.fround(a / b) on 100,000 drawn pairs and 20,000 pairs near a midpoint', () => expect(checks.divCR()).toBe(0))
+  it('divOdd: correctly rounded for every divisor of the kernels', () => expect(checks.divOdd()).toBe(0))
+  it('pinSqrt: Math.fround(Math.sqrt(x)) at both parities, the extreme exponents and subnormals', () => expect(checks.pinSqrt()).toBe(0))
+  it('fmaExact: the true fma (BigInt) on drawn, cancelling and double rounding triples', () => expect(checks.fmaExact()).toBe(0))
+  it('twoSumP and twoProdP: the sum and the product recovered exactly (BigInt)', () => {
+    expect(checks.twoSumP()).toBe(0)
+    expect(checks.twoProdP()).toBe(0)
+  })
+
+  const plants: [string, keyof typeof checks][] = [['prcp-one-step', 'prcp'], ['divcr-no-move', 'divCR'], ['divcr-no-correction', 'divCR'],
+    ['divodd-truncate', 'divOdd'], ['sqrt-no-walk', 'pinSqrt'], ['fma-round-nearest', 'fmaExact'], ['twosum-fast', 'twoSumP'],
+    ['twoprod-no-lolo', 'twoProdP']]
+  it.for(plants)('a planted fault (%s) makes its check fail', ([plant, check]) => {
+    P.plant.name = plant
+    expect(checks[check]()).toBeGreaterThan(0)
+  })
+
+  it('divCR at zero, the signs, the extreme normals, subnormals, infinities and NaN', () => {
+    const v = [0, -0, 2 ** -149, 2 ** -126, -(2 ** -126), 1, -3, f(2 ** 127 * (2 - 2 ** -23)), Infinity, -Infinity, NaN]
+    for (const a of v) for (const b of v) expect(sameBits(P.divCR(a, b), divExpected(a, b)), `${a} / ${b}`).toBe(true)
+    // the quotient IEEE rounds up to 2^-126 on its subnormal grid is a zero here (divExpected's contract)
+    expect(P.divCR(f(2 - 2 ** -23), 2 ** 127)).toBe(0)
+    expect(f(f(2 - 2 ** -23) / 2 ** 127)).toBe(2 ** -126)
+  })
+
+  it('divOdd at zero, subnormals and a zero count', () => {
+    expect(P.divOdd(0, 9)).toBe(0)
+    expect(P.divOdd(2 ** -140, 3)).toBe(0)
+    expect(P.divOdd(f(1.5 * 2 ** -125), 3)).toBe(2 ** -126)
+    expect(P.divOdd(f(1.5 * 2 ** -125), 6)).toBe(0)
+    expect(P.divOdd(-2, 0)).toBe(-Infinity)
+    expect(P.divOdd(0, 0)).toBeNaN()
+  })
+
+  it('pinSqrt at zero, a negative, an infinity', () => {
+    expect(sameBits(P.pinSqrt(-0), -0)).toBe(true)
+    expect(P.pinSqrt(0)).toBe(0)
+    expect(P.pinSqrt(-1)).toBeNaN()
+    expect(P.pinSqrt(Infinity)).toBe(Infinity)
+  })
+
+  it('prcp moves the exponent by bits: each exponent gives the reciprocal of 1 and of 1.5 scaled', () => {
+    for (let e = -125; e <= 125; e++) {
+      expect(P.prcp(P.twoTo(e))).toBe(P.twoTo(-e))
+      expect(P.prcp(f(1.5 * P.twoTo(e)))).toBe(P.prcp(1.5) * P.twoTo(-e))
+    }
+    expect(P.prcp(2 ** 127)).toBe(0)
+    expect(P.prcp(-(2 ** -140))).toBe(-Infinity)
+  })
+
+  it('samplePositionP: samplePosition on an exact card (every end of the kernels, i drawn)', () => {
+    const next = words32(6)
+    let off = 0
+    for (const end of [1919, 1079, 959, 539]) {
+      for (let k = 0; k < 2000; k++) {
+        const i = next() % (end + 1), dx = k % 7 === 0 ? 0 : randomF32(next, -30, 9), dy = k % 3 === 0 ? 0 : randomF32(next, -40, -1)
+        if (!sameBits(P.samplePositionP(i, dx, dy, end, f(1 / end)), samplePositionRef(i, dx, dy, end))) off++
+      }
+    }
+    expect(off).toBe(0)
+  })
+
+  it('the premise: Math.fround of a double / and sqrt is the exact result rounded once (BigInt); of a * b + c it is not', () => {
+    const next = words32(7)
+    for (let k = 0; k < 2000; k++) {
+      const pair = nearMidpoint(next, 2 * (next() % 8) - 7) ?? [randomF32(next, -126, 127), randomF32(next, -126, 127)]
+      expect(sameBits(f(pair[0] / pair[1]), P.divRef(pair[0], pair[1]))).toBe(true)
+      expect(sameBits(f(Math.sqrt(Math.abs(pair[0]))), P.sqrtRef(Math.abs(pair[0])))).toBe(true)
+    }
+    // a b + c 2^-46 under a midpoint: the double rounds onto it, fround then to the even neighbour
+    const a = f(1 + 2 ** -23), b = f(1 - 2 ** -23), c = ofBits(((24 + 127) << 23 | 1) >>> 0)
+    expect(f(a * b + c)).not.toBe(P.fmaRef(a, b, c))
+    expect(P.fmaExact(a, b, c)).toBe(P.fmaRef(a, b, c))
+  })
+})

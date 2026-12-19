@@ -14,7 +14,7 @@ import { AIM, packerFor } from '../../src/gate/submits.ts'
 import { recorder } from '../render/recorder.ts'
 
 // (speed-ev) The order's evidence on a made-up card that records every call (tests/render/recorder.ts). The records in
-// ./calls/evidence-*.txt follow 4daadee with updated shader hashes (149b4cb; evidence-fast-step.txt with its src/gate/evidence.ts on
+// ./calls/evidence-*.txt follow 4daadee with updated shader hashes (149b4cb, and pin1 step 2 for arithmetic.wgsl; evidence-fast-step.txt with its src/gate/evidence.ts on
 // the clock of steps, after the review of 44821cc), before the evidence's bands were packed into submits: a card
 // that may not pack (slow, or without timestamps) makes them again call for call; a fast card makes the same passes
 // with the same parameters in the same order, the same reads after them, in fewer submits. What the card computes from

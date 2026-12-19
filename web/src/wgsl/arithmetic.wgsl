@@ -1,6 +1,43 @@
 // Arithmetic that gives the reference's bits (out/agents/slice1 notes, section 3; the reference runs on CUDA).
 // Pixel (row i, column j) has its centre at x = j, y = i. A frame's luma is half precision, two pixels a word.
 
+// (pin1, step 2) The pinned functions at the end of this file (pin, pmul, padd, pin3, pin4, twoSumP, twoProdP, prcp,
+// divN, divCR, divOdd, pinSqrt, fmaExact, samplePositionP) give the same bits on every card that rounds each f32 + - *
+// alone to nearest. Their host model is src/link/pinned.ts; the words of exactOf hold a card to it.
+//
+// WHAT THE SPECIFICATION PROMISES, read on 20 Dec 2026 in the W3C Candidate Recommendation Draft of 28 November 2026
+// (https://www.w3.org/TR/WGSL/):
+// - 15.7.4.1 "Accuracy of Concrete Floating Point Expressions": x + y, x - y, x * y and -x of f32 are "Correctly
+//   rounded", and 15.7.4 defines that as the exact result when it is an f32, else "the smallest value in T greater
+//   than x, or the largest value in T less than x": EITHER NEIGHBOUR. 15.7.2 "Differences from IEEE-754": "No rounding
+//   mode is specified. An implementation may round an intermediate result up or down." So round to nearest is NOT
+//   promised: the model assumes it, and the words catch a card that rounds otherwise.
+// - x / y: "2.5 ULP for |y| in the range [2^-126, 2^126]". sqrt: "Inherited from 1.0 / inverseSqrt(x)", and
+//   inverseSqrt is "2 ULP". fma(x, y, z): "Inherited from x * y + z", and 17.5.32 "fma" says it may be "an ordinary
+//   multiply to the target type followed by an ordinary addition". None of the three is used inside these functions.
+// - 15.7.5 "Reassociation and Fusion": "An implementation may reassociate operations" and "may fuse operations if the
+//   transformed expression is at least as accurate". This is why every operation here goes through the barrier.
+// - Subnormals, 15.7.2: "Any inputs or outputs of operations listed in 15.7.4 Floating Point Accuracy may be flushed to
+//   zero", and so may "intermediate result values of operations listed in 17.2 Bit Reinterpretation Built-in
+//   Functions" (bitcast). So a subnormal is never certain, even through the barrier: these functions flush the ones
+//   they make by bits (a zero), and keep their intermediates normal over their domains.
+// - 15.7.2 also: "Implementations may ignore the sign field of a floating point zero value", and under the "Finite
+//   Math Assumption" a runtime overflow, infinity or NaN gives "an indeterminate value". The words compare zeros
+//   without their sign and use no infinity or NaN.
+// - Integers to f32, 15.7.6 "Floating Point Conversion": exact when the integer is an f32; else "WGSL does not specify
+//   whether the higher or lower representable value is chosen, and different instances of such a conversion may choose
+//   differently". samplePositionP converts 2 i only, exact for |i| under 2^23; the others convert none.
+// - The barrier, pin(x, z) = bitcast<f32>(bitcast<u32>(x) ^ bitcast<u32>(z)) with z a uniform +0 (bits 0x00000000):
+//   17.2.1 "bitcast" is "Reinterpretation of bits", and the XOR is u32 arithmetic, not a floating point operation, so
+//   15.7.5 gives no leave to fuse or regroup float operations across it. It relies on the compiler not knowing z: a
+//   uniform buffer is written by the host after the pipeline is made, while an override is a pipeline constant (15.7.3
+//   evaluates override-expressions at pipeline creation) that a compiler may fold, so the zero is NEVER an override.
+//   The specification promises nothing about what an optimizer can prove; the barrier rests on measurement (machine2:
+//   two Vulkan drivers; Metal), and the words check it on each card.
+// The zero reaches every function as its last parameter `z`: a module-scope uniform here would take a binding in every
+// module that imports this file (15 files of src import it, each module with its own bindings), and an override is
+// refused above. The names of the helpers (struct Two, splitP, twoProdS, squareLimbs, roundOddP) are new in every module.
+
 override W: u32 = 1920u;
 override H: u32 = 1080u;
 override FULL_LUMA: bool = false;
@@ -92,4 +129,260 @@ fn mix4(b: Bi, nw: f32, ne: f32, sw: f32, se: f32, zero: f32) -> f32 {
   acc = fma(ne, b.ne, acc);
   acc = fma(sw, b.sw, acc);
   return fma(se, b.se, acc);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// (pin1, step 2) The pinned functions. Each f32 + - * is one operation whose result goes through the barrier; no fma,
+// no card division, no card root. Their domain is written with each; signs and zeros are handled on the bits. The model,
+// operation by operation: src/link/pinned.ts; the proofs: tools/pinned-proofs.ts (web/NOTES.md, 20 Dec 2026).
+
+// the barrier: x's bits XOR a uniform +0 (vote.wgsl's `opaque`)
+fn pin(x: f32, z: f32) -> f32 { return bitcast<f32>(bitcast<u32>(x) ^ bitcast<u32>(z)); }
+fn pmul(a: f32, b: f32, z: f32) -> f32 { return pin(a * b, z); }
+fn padd(a: f32, b: f32, z: f32) -> f32 { return pin(a + b, z); }
+fn pin3(x: vec3f, z: f32) -> vec3f { return bitcast<vec3f>(bitcast<vec3u>(x) ^ vec3u(bitcast<u32>(z))); }
+fn pin4(x: vec4f, z: f32) -> vec4f { return bitcast<vec4f>(bitcast<vec4u>(x) ^ vec4u(bitcast<u32>(z))); }
+
+// hi + lo
+struct Two { hi: f32, lo: f32 }
+
+// Knuth's two-sum: hi + lo = a + b exactly (6 pinned operations)
+fn twoSumP(a: f32, b: f32, z: f32) -> Two {
+  let s = padd(a, b, z);
+  let bv = padd(s, -a, z);
+  let av = padd(s, -bv, z);
+  return Two(s, padd(padd(a, -av, z), padd(b, -bv, z), z));
+}
+
+// Veltkamp's split by 4097 = 2^12 + 1: hi of 12 bits, lo of 12 bits with its sign (4 pinned operations)
+fn splitP(a: f32, z: f32) -> Two {
+  let c = pmul(4097.0, a, z);
+  let hi = padd(c, -padd(c, -a, z), z);
+  return Two(hi, padd(a, -hi, z));
+}
+
+// Dekker's product a b with b's split given (13 pinned operations)
+fn twoProdS(a: f32, b: f32, sb: Two, z: f32) -> Two {
+  let p = pmul(a, b, z);
+  let x = splitP(a, z);
+  let e = padd(padd(padd(padd(pmul(x.hi, sb.hi, z), -p, z), pmul(x.hi, sb.lo, z), z), pmul(x.lo, sb.hi, z), z), pmul(x.lo, sb.lo, z), z);
+  return Two(p, e);
+}
+
+// Dekker's product: hi + lo = a b exactly, no fma (17 pinned operations). Domain: no overflow (|a| and |b| under
+// 2^115), and the error term not under 2^-126 (the product at least about 2^-78)
+fn twoProdP(a: f32, b: f32, z: f32) -> Two { return twoProdS(a, b, splitP(b, z), z); }
+
+// A reciprocal, deterministic, NOT correctly rounded (at most 1.15 ulp: web/NOTES.md). b = m 2^(e - 127), m in [1, 2):
+// a start (32 m^2 - 144 m + 210) / 99, whose error 1 - m y is -T3(2m - 3) / 99, two Newton steps, then the exponent by
+// bits (12 pinned operations). Zero or subnormal b: an infinity of its sign; an infinite b: a zero; NaN: NaN; |b| over
+// about 2^126 (a result under 2^-126): a zero, flushed by bits. The constants are the f32 of 32/99, -144/99, 210/99.
+fn prcp(b: f32, z: f32) -> f32 {
+  let u = bitcast<u32>(b);
+  let e = (u >> 23u) & 0xffu;
+  let m = bitcast<f32>((u & 0x7fffffu) | 0x3f800000u);
+  var y = padd(pmul(padd(pmul(bitcast<f32>(0x3ea57eb5u), m, z), bitcast<f32>(0xbfba2e8cu), z), m, z), bitcast<f32>(0x4007c1f0u), z);
+  y = padd(y, pmul(y, padd(1.0, -pmul(m, y, z), z), z), z);
+  y = padd(y, pmul(y, padd(1.0, -pmul(m, y, z), z), z), z);
+  let yb = bitcast<u32>(y);
+  let ex = i32(yb >> 23u) - (i32(e) - 127);
+  let sign = u & 0x80000000u;
+  var out = sign | (u32(ex) << 23u) | (yb & 0x7fffffu);
+  if (e == 0u) {
+    out = sign | 0x7f800000u;
+  } else if (e == 255u) {
+    if ((u & 0x7fffffu) != 0u) { out = 0x7fc00000u; } else { out = sign; }
+  } else if (ex <= 0) {
+    out = sign;
+  }
+  return bitcast<f32>(out);
+}
+
+// a / b deterministic, NOT correctly rounded: a prcp(b) (13 pinned operations)
+fn divN(a: f32, b: f32, z: f32) -> f32 { return pmul(a, prcp(b, z), z); }
+
+// a / b correctly rounded to nearest (no tie can occur), with no card division (49 pinned operations, branch-free on its
+// domain). On the significands ma, mb in [1, 2): y = prcp(mb), q = ma y, the remainder by Dekker's product, q1 = q + r y
+// (within an ulp), then q1's exact remainder r1 = ma - q1 mb (exact: q1 mb is Dekker's pair and ma - hi is exact by
+// Sterbenz) against the midpoints q1 +- ulp/2, which lie at r1 = -+ mb ulp / 2 (h, made by bits; below a power of two
+// half of it); q1 moved one ulp on its bits; then the exponent by bits. Domain: a and b normal, the quotient normal.
+// Outside it: a zero or subnormal a gives a zero (a subnormal is flushed by bits), a quotient under 2^-126 a zero, at or
+// over 2^128 an infinity; an infinity or a NaN as IEEE gives them (0/0 and inf/inf NaN). Signs by bits.
+fn divCR(a: f32, b: f32, z: f32) -> f32 {
+  let ua = bitcast<u32>(a);
+  let ub = bitcast<u32>(b);
+  let ea = (ua >> 23u) & 0xffu;
+  let eb = (ub >> 23u) & 0xffu;
+  let sign = (ua ^ ub) & 0x80000000u;
+  let ma = bitcast<f32>((ua & 0x7fffffu) | 0x3f800000u);
+  let mb = bitcast<f32>((ub & 0x7fffffu) | 0x3f800000u);
+  let sb = splitP(mb, z);
+  let y = prcp(mb, z);
+  let q = pmul(ma, y, z);
+  let t = twoProdS(q, mb, sb, z);
+  let r = padd(padd(ma, -t.hi, z), -t.lo, z);
+  let q1 = padd(q, pmul(r, y, z), z);
+  let t1 = twoProdS(q1, mb, sb, z);
+  let r1 = padd(padd(ma, -t1.hi, z), -t1.lo, z);
+  let qb = bitcast<u32>(q1);
+  let eq = (qb >> 23u) & 0xffu;
+  let h = bitcast<f32>(((eq - 24u) << 23u) | (ub & 0x7fffffu));
+  var hLow = h;
+  if ((qb & 0x7fffffu) == 0u) { hLow = bitcast<f32>(((eq - 25u) << 23u) | (ub & 0x7fffffu)); }
+  var qf = qb;
+  if (r1 > h) { qf = qb + 1u; } else if (r1 < -hLow) { qf = qb - 1u; }
+  let ex = i32((qf >> 23u) & 0xffu) + i32(ea) - i32(eb);
+  var out = sign | (u32(ex) << 23u) | (qf & 0x7fffffu);
+  if (ex >= 255) { out = sign | 0x7f800000u; } else if (ex <= 0) { out = sign; }
+  let aNaN = ea == 255u && (ua & 0x7fffffu) != 0u;
+  let bNaN = eb == 255u && (ub & 0x7fffffu) != 0u;
+  let aInf = ea == 255u && !aNaN;
+  let bInf = eb == 255u && !bNaN;
+  if (aNaN || bNaN || (aInf && bInf) || (ea == 0u && eb == 0u)) {
+    out = 0x7fc00000u;
+  } else if (aInf || (eb == 0u && ea != 0u)) {
+    out = sign | 0x7f800000u;
+  } else if (bInf || ea == 0u) {
+    out = sign;
+  }
+  return bitcast<f32>(out);
+}
+
+// s / n for a whole count n whose odd part o is under 2^16, correctly rounded, in integers alone (vote.wgsl's `ninth`
+// made general; no f32 operation, so no zero is needed): n = o 2^k; s's significand shifted by sh so that the quotient
+// has 24 bits, divided by o in two u32 steps (the first remainder under o, shifted by sh <= 16 bits, stays under 2^32),
+// rounded to nearest (o odd: no tie), then 2^k taken from the exponent. A zero or subnormal s: a zero of its sign (a
+// subnormal flushed by bits); a quotient under 2^-126: a zero; an infinite or NaN s: s; n = 0: s / 0 as IEEE gives it.
+fn divOdd(s: f32, n: u32) -> f32 {
+  let b = bitcast<u32>(s);
+  let e = (b >> 23u) & 0xffu;
+  let sign = b & 0x80000000u;
+  let k = countTrailingZeros(n);
+  let o = n >> min(k, 31u);
+  let L = 32u - countLeadingZeros(o);
+  let m = (b & 0x7fffffu) | 0x800000u;
+  var sh = L;
+  if (m >= (o << (24u - L))) { sh = L - 1u; }
+  let qa = m / o;
+  let rb = (m % o) << sh;
+  let q0 = (qa << sh) + rb / o;
+  var q = q0;
+  if (2u * (rb % o) > o) { q = q0 + 1u; }
+  let ex = i32(e) - i32(sh) - i32(k) - 1 + i32(q >> 23u);
+  var out = sign | (u32(ex) << 23u) | (q & 0x7fffffu);
+  if (ex <= 0 || e == 0u) { out = sign; }
+  if (e == 255u) { out = b; }
+  if (n == 0u) {
+    if (e == 0u || (e == 255u && (b & 0x7fffffu) != 0u)) { out = 0x7fc00000u; } else { out = sign | 0x7f800000u; }
+  }
+  return bitcast<f32>(out);
+}
+
+// q^2 for q < 2^26 as two u32 limbs (hi, lo), from 13 bit halves (small.wgsl's againstSquare)
+fn squareLimbs(q: u32) -> vec2u {
+  let qh = q >> 13u;
+  let ql = q & 0x1fffu;
+  let hh = qh * qh;
+  let mid = 2u * qh * ql;
+  let ll = ql * ql;
+  let lo1 = ll + ((mid & 0x7ffffu) << 13u);
+  let lo = lo1 + ((hh & 0x3fu) << 26u);
+  var hi = (hh >> 6u) + (mid >> 19u);
+  if (lo1 < ll) { hi = hi + 1u; }
+  if (lo < lo1) { hi = hi + 1u; }
+  return vec2u(hi, lo);
+}
+
+// The square root correctly rounded, the card's root never used (19 pinned operations and the walk). x = mx 2^(2h) with
+// mx in [1, 4) (a subnormal x normalized by its leading zeros first, so its root is exact too): a start of three pinned
+// Newton steps for 1/sqrt(mx) from the integer seed 0x5f375a86, s = mx y with one correction, then small.wgsl's walk in
+// integers alone: the root's significand C (C 2^-23 in [1, 2)) moved while mx 2^48 lies past (2C + 1)^2 or under
+// (2C - 1)^2, squared exactly in limbs; an odd square never equals mx 2^48, so no midpoint is a root. The walk ends in
+// at most one move over every f32 (tools/pinned-proofs.ts); its bound is 4. Zero: x; a negative x: NaN; an infinity or
+// a NaN: x.
+fn pinSqrt(x: f32, z: f32) -> f32 {
+  let b = bitcast<u32>(x);
+  let e = (b >> 23u) & 0xffu;
+  let frac = b & 0x7fffffu;
+  var X = frac | 0x800000u;
+  var E = i32(e) - 127;
+  if (e == 0u) {
+    let lz = countLeadingZeros(frac) - 8u;
+    X = frac << lz;
+    E = -126 - i32(lz);
+  }
+  let p = u32(E & 1);
+  let X2 = X << p;
+  let mx = bitcast<f32>(((127u + p) << 23u) | (X & 0x7fffffu));
+  var y = bitcast<f32>(0x5f375a86u - (bitcast<u32>(mx) >> 1u));
+  let hx = pmul(0.5, mx, z);
+  for (var k = 0; k < 3; k++) { y = pmul(y, padd(1.5, -pmul(hx, pmul(y, y, z), z), z), z); }
+  let s0 = pmul(mx, y, z);
+  let s = padd(s0, pmul(pmul(0.5, y, z), padd(mx, -pmul(s0, s0, z), z), z), z);
+  var C = (clamp(bitcast<u32>(s), 0x3f800000u, 0x3fffffffu) & 0x7fffffu) | 0x800000u;
+  let xh = X2 >> 7u;
+  let xl = X2 << 25u;
+  for (var k = 0; k < 4; k++) {
+    let up = squareLimbs(2u * C + 1u);
+    if (xh > up.x || (xh == up.x && xl > up.y)) {
+      C = C + 1u;
+      continue;
+    }
+    if (C > 0x800000u) {
+      let dn = squareLimbs(2u * C - 1u);
+      if (xh < dn.x || (xh == dn.x && xl < dn.y)) {
+        C = C - 1u;
+        continue;
+      }
+    }
+    break;
+  }
+  var out = (u32(127 + (E >> 1u)) << 23u) | (C & 0x7fffffu);
+  if ((b & 0x7fffffffu) == 0u) {
+    out = b;
+  } else if ((b >> 31u) == 1u) {
+    out = 0x7fc00000u;
+  } else if (e == 255u) {
+    out = b;
+  }
+  return bitcast<f32>(out);
+}
+
+// a + b rounded to odd: two-sum's hi, moved one ulp toward the exact sum when the sum is not an f32 and hi's last bit is 0
+fn roundOddP(a: f32, b: f32, z: f32) -> f32 {
+  let s = twoSumP(a, b, z);
+  let u = bitcast<u32>(s.hi);
+  var out = u;
+  if (s.lo != 0.0 && (u & 1u) == 0u) {
+    if ((s.lo > 0.0) == (s.hi > 0.0)) { out = u + 1u; } else { out = u - 1u; }
+  }
+  return bitcast<f32>(out);
+}
+
+// a b + c rounded once, as a true fused multiply-add, with no fma (30 pinned operations): Boldo and Melquiond's
+// emulation by rounding to odd. (ph, pl) = a b exactly, (th, tl) = c + ph exactly, v = RO(tl + pl), the result th + v.
+// Domain: twoProdP's, and no overflow.
+fn fmaExact(a: f32, b: f32, c: f32, z: f32) -> f32 {
+  let p = twoProdP(a, b, z);
+  let t = twoSumP(c, p.hi, z);
+  return padd(t.hi, roundOddP(t.lo, p.lo, z), z);
+}
+
+// samplePosition above with every operation pinned (the old one stays for its callers, the renderer among them): the
+// quotients by divCR; 1 / end the host's f32 (`inv`); the remainders fma(-q, end, sum) and fma(-h, end, r) by Dekker's
+// product (exact: the remainder of a correctly rounded quotient is an f32, sum - p is exact by Sterbenz, and a clipped q
+// gives p = end with no error); fma(2.0, x, y) as (x + x) + y (2 x is exact); the last correction fma(1 / end, ., h) by
+// fmaExact; g + 1 and (end / 2) times it pinned. Domain: |i| under 2^23 (2 i is an f32), d and end as the kernels give.
+fn samplePositionP(i: i32, d: vec2f, end: f32, inv: f32, z: f32) -> f32 {
+  let a = padd(f32(2 * i), -end, z);
+  let sum = padd(padd(d.x, d.x, z), a, z);
+  let tail = padd(padd(d.y, d.y, z), padd(padd(d.x, d.x, z), padd(a, -sum, z), z), z);
+  let q = clamp(divCR(sum, end, z), -1.0, 1.0);
+  let t = twoProdP(q, end, z);
+  let r = padd(padd(padd(sum, -t.hi, z), -t.lo, z), tail, z);
+  let h = divCR(r, end, z);
+  let u = twoProdP(h, end, z);
+  let inner = padd(padd(r, -u.hi, z), -u.lo, z);
+  let g = padd(q, clamp(fmaExact(inv, inner, h, z), -1.0, 1.0), z);
+  return pmul(padd(clamp(g, -1.0, 1.0), 1.0, z), pmul(end, 0.5, z), z);
 }

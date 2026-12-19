@@ -8098,3 +8098,76 @@ as before. New tests also prove that the refused shot frees its
 retained pixels at once, that a retry after a seek selects it only
 once, and that a run after a seek in open-GOP H.264 waits without an
 event.
+
+## Auto's order margins set to 0, 19 December 2026
+
+Since 12 December the live library added a margin to each of the
+order's three bounds: 0.2% to the share (refused from 0.3%), 0.1 px a
+frame to the fastest track's speed and 0.1% to the lead's support. They
+were estimates. Two measurements on the seven reference episodes now
+replace them.
+
+The whole plays (live1, at `b139883`, Chromium, mode Auto): all 5,444
+shots matched the reference's cuts one to one. The library converted
+180 shots (726.7 s) and the reference 241 (934.1 s). Every shot the
+library converted, the reference converted too. The three margins
+refused 41 shots (128.5 s) that the reference converts: the share's 35
+(103.9 s), the support's 4 (13.7 s) and the slow one's 2 (10.9 s).
+Fifteen shots that the reference leaves original were refused by a
+margin alone.
+
+The margins removed (margin1, the same code, 102 shots decided with
+the video paused, four builds): the unchanged build gave live1's
+decision on all 101 shots it decided. With the three order margins at
+0 and the linking's margin kept at 0.001, all 41 shots converted, each
+with the reference's held outputs (287 of 7,703, every position the
+same). Auto then converts 855.2 s of the reference's 934.1 s. Of the
+15 shots that the reference leaves original, 14 stayed original: the
+library's own frame checks refused them in the reference's words. One
+converted: Tongari Boushi 01, frames 23652 to 23753 (16:26.5, 4.3 s).
+The library reads 0.35% on a track of its own and the reference 0.67%,
+for a figure at 3.37 px a frame against the lead's 3.41. Forced to try
+it, the reference converts it with 255 outputs, none held, and carries
+the figure at most 0.49 px. A smaller share margin does not stop this
+shot: at 0.1% or 0.05% it passes, and those margins release only 14 or
+26 of the 35. One shot was not measured (Log Horizon 10847 to 11098,
+whose seek never ended), but its share is 60.57%, far over any margin.
+
+What changed (`59912b7`): `ORDER_BANDS` in `src/analyse/shadow.ts` is 0
+for all three, so Auto refuses a shot at the order only by the
+reference's own bounds. `orderBanded` stays, and a caller of `shadowOn`
+can still pass margins of its own (stage `band`, words "within ...").
+The order's numbers that decide the other two jobs of the old constant
+have their own names, with the numbers of 12 December:
+
+- `EXTRA_BAR` (share 0.2%, slow 0.1 px, support 0.1%): Keep and a
+  custom motion limit try the frame checks on a shot Auto refuses for
+  its share only when the fastest track moves 0.6 px a frame and the
+  lead carries 0.6% of the frame. Auto defers such a shot for a later
+  mode on the same bar. Below it the shot ends as "camera motion too
+  slow or weak to verify". This bar keeps Keep and Custom from
+  following a weak lead, and nobody has measured it.
+- `LINK_MARGIN` (0.001): the live linking lets a nearly tied seed extend
+  its chain once. It is not an order rule. Set to 0 it changed nothing
+  on the 101 shots margin1 decided, but it changes the linking of every
+  shot, and only those were measured.
+
+The unit tests drive the live path of `shadowOn` with made-up cards
+(`tests/analyse/shadow-planes.test.ts`): a share of 0.31% and of 0.49%,
+the fastest track at 0.51 px a frame and the lead's support at 0.52%
+now go on as 'moved' in the order's words. Under the extra attempt's
+bar (0.55 px a frame, or 0.55% for the lead) a shot Auto refuses for
+its share still ends as too slow or weak, and at the bar (0.6 px a
+frame and 0.6%) it is still deferred. The linking's margin is 0.001
+when local and 0 otherwise, whatever margins a caller passes.
+
+Still owed: whole plays under the new margins, since margin1 decided
+each shot with the video paused and a shot converted there can still
+be given up for time in a live play; and the hardware test
+`tests/analyse/shadow.gpu.test.ts`, whose shot 204 (`a5ad340`) now
+expects stage `moved` in the order's own words. Its expectations were
+changed without a run. In the same file the Tongari shot at 23652 is
+expected as `layers` or `band` with no gate: on NVIDIA it read 0.687%
+on 13 December, but if it now reads under 0.5% there, as the live
+library read 0.35% on the Mac, it goes on to its gate and that
+expectation fails.

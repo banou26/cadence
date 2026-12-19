@@ -1,6 +1,6 @@
 // pin1, step 1: the host's tracks replayed in node on what a record of tools/stages-shots.ts holds. The card's answers
-// (every vote, hold, share, refined place, measure and search, as tracks.votes, tracks.refined, tracks.measure and
-// tracks.search hold them, in their order) are given back to the host's own code (src/link/solve.ts estimateOf, then
+// (every vote, hold, share, refined place, measure and search, as tracks.asked, tracks.refined, tracks.measure and
+// tracks.search hold them, in their order; a record made before tracks.asked holds the votes' calls in tracks.votes) are given back to the host's own code (src/link/solve.ts estimateOf, then
 // the secondary tracks as src/analyse/shadow.ts makes them, the plan and the order), from the stages before them
 // (candidates, chains, rigid, shot). Every value the host makes is then compared, in the order the host makes it, with
 // the record's: the questions it asks the card (their matrices), the least squares' inputs and outputs, the tracks,
@@ -107,11 +107,32 @@ export type Replayed = {
   /** every note of the tracks' sub-stages in the order the host made it: its run (1, or 2 for the secondary tracks),
    * its stage and its index there */
   trace: { run: number, stage: string, index: number }[]
+  /** each run's votes the host read (src/stages.ts tapTrackOps `tracks.votes`), sorted: a function of the shot */
+  votes: unknown[][]
   /** the outputs: every solve's corrections and matrices, the tracks, the secondary tracks, the plan, the order */
   outputs: { solves: unknown[], tracks: unknown, secondary: unknown, plan: unknown, order: unknown, words?: unknown }
 }
 
-const SUB = ['tracks.votes', 'tracks.refined', 'tracks.measure', 'tracks.search', 'tracks.solve.in', 'tracks.solve.out']
+const SUB = ['tracks.votes', 'tracks.asked', 'tracks.refined', 'tracks.measure', 'tracks.search', 'tracks.solve.in', 'tracks.solve.out']
+/** The sub-stages that hold the card's answers to the host's calls, in the order of the calls. */
+const ASKED = ['tracks.asked', 'tracks.refined', 'tracks.measure', 'tracks.search']
+
+/** A record's notes of the tracks' sub-stages, a run apart: those before the `tracks` stage, then those after it (the
+ * secondary tracks; a sub-stage with nothing noted in a run is not posted, so the keys alone do not tell the run).
+ * `legacy`: the record was made before `tracks.asked` (its `tracks.votes` holds the calls in order, as tracks.asked
+ * does now): its tracks.votes is read as tracks.asked, and the host's read votes have nothing to compare with. */
+export const runsOf = (r: ShotRecord) => {
+  const ordered = stagesOf(r)
+  const legacy = !ordered.some((s) => s.name === 'tracks.asked')
+  const cut = ordered.findIndex((s) => s.key === 'tracks')
+  const runs = [ordered.slice(0, cut), ordered.slice(cut + 1)].map((part) => {
+    const notes = (name: string) => { const s = part.find((x) => x.name === name); return (s ? JSON.parse(s.text) : []) as Record<string, unknown>[] }
+    const run = Object.fromEntries(SUB.map((s) => [s, notes(s)]))
+    if (legacy) { run['tracks.asked'] = run['tracks.votes']!; run['tracks.votes'] = [] }
+    return run
+  })
+  return { runs, legacy }
+}
 
 /** One ulp above a double (a positive or negative finite one). */
 export const ulpUp = (x: number) => {
@@ -139,14 +160,10 @@ export const replayShot = async (r: ShotRecord, plant = false): Promise<Replayed
   const rigid = get('rigid') as { support: number, rigid: boolean }[]
   const local = raw.has('secondary')
 
-  // the record's sub-stages of each run of the tracks: those before the `tracks` stage, then those after it (the
-  // secondary tracks). A sub-stage with nothing noted in a run is not posted, so the keys alone do not tell the run.
-  const ordered = stagesOf(r)
-  const cut = ordered.findIndex((s) => s.key === 'tracks')
-  const runs = [ordered.slice(0, cut), ordered.slice(cut + 1)].map((part) => Object.fromEntries(SUB.map((s) => [s, (part.find((x) => x.name === s) ? JSON.parse(part.find((x) => x.name === s)!.text) : []) as unknown[]])))
+  const { runs, legacy } = runsOf(r)
   let run = runs[0]!
   const next = Object.fromEntries(SUB.map((s) => [s, 0]))
-  const out: Replayed = { compared: 0, apart: [], trace: [], outputs: { solves: [], tracks: null, secondary: null, plan: null, order: null } }
+  const out: Replayed = { compared: 0, apart: [], trace: [], votes: [], outputs: { solves: [], tracks: null, secondary: null, plan: null, order: null } }
   let at = 0
   const compare = (stage: string, index: number, mine: unknown, theirs: unknown) => {
     out.compared++
@@ -171,11 +188,11 @@ export const replayShot = async (r: ShotRecord, plant = false): Promise<Replayed
   let sums = ''
   let planted = 0
   const ops: TrackOps<Region> = {
-    vote: async () => take('tracks.votes', 'vote').out as number[],
-    votes: async () => take('tracks.votes', 'votes').out as number[][],
-    strict: async () => take('tracks.votes', 'strict').out as number[],
-    holds: async () => take('tracks.votes', 'holds').out as number,
-    redrawnShare: async () => take('tracks.votes', 'redrawnShare').out as number,
+    vote: async () => take('tracks.asked', 'vote').out as number[],
+    votes: async () => take('tracks.asked', 'votes').out as number[][],
+    strict: async () => take('tracks.asked', 'strict').out as number[],
+    holds: async () => take('tracks.asked', 'holds').out as number,
+    redrawnShare: async () => take('tracks.asked', 'redrawnShare').out as number,
     refined: async () => take('tracks.refined').out as Matrix,
     measure: async () => {
       const e = take('tracks.measure')
@@ -214,17 +231,27 @@ export const replayShot = async (r: ShotRecord, plant = false): Promise<Replayed
     const all = posted.splice(0).sort((a, b) => a.seq - b.seq)
     from = end + 1
     const seen = Object.fromEntries(SUB.map((s) => [s, 0]))
+    const check = (stage: string, v: unknown) => {
+      const i = seen[stage]!++
+      const theirs = run[stage]![i]
+      if (theirs === undefined) { out.apart.push({ at: at++, stage, index: i, path: '.', text: 'not in the record' }); return }
+      compare(stage, i, decode(v), theirs)
+    }
+    // the votes the host read: the browser posts them once a run, sorted (the replay posts before each call); a
+    // legacy record has none to compare with. They are not a step of the host's order (tracks.asked is)
+    const read: unknown[] = []
     for (const p of all) {
       if (p.stage === 'replay.end') continue
       for (const v of JSON.parse(p.text) as unknown[]) {
-        const i = seen[p.stage]!++
-        out.trace.push({ run: run === runs[0] ? 1 : 2, stage: p.stage, index: i })
-        const theirs = run[p.stage]![i]
+        if (p.stage === 'tracks.votes') { read.push(v); continue }
+        out.trace.push({ run: run === runs[0] ? 1 : 2, stage: p.stage, index: seen[p.stage]! })
         if (p.stage === 'tracks.solve.out') out.outputs.solves.push(v)
-        if (theirs === undefined) { out.apart.push({ at: at++, stage: p.stage, index: i, path: '.', text: 'not in the record' }); continue }
-        compare(p.stage, i, decode(v), theirs)
+        check(p.stage, v)
       }
     }
+    // (as the parsed canonical text: its JSON is that text again, so it sorts as the tap sorted)
+    out.votes.push(read.map((v) => [JSON.stringify(v), v] as const).sort((x, y) => (x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : 0)).map(([, v]) => v))
+    if (!legacy) for (const v of out.votes.at(-1)!) check('tracks.votes', v)
     for (const s of SUB) if (seen[s]! < run[s]!.length) out.apart.push({ at: at++, stage: s, index: seen[s]!, path: '.', text: `the record holds ${run[s]!.length - seen[s]!} more` })
   }
   try {
@@ -305,7 +332,7 @@ type Note = Record<string, unknown>
 export const questionsOf = (stage: string, e: Note): { key: string, answer: unknown, trailing?: boolean }[] => {
   const k = (...x: unknown[]) => JSON.stringify(x)
   const out = e.out as unknown[]
-  if (stage === 'tracks.votes') {
+  if (stage === 'tracks.asked') {
     const jobs = e.jobs as Note[] | undefined
     if (e.op === 'vote') return [{ key: k('vote', e.q, e.m, e.base), answer: e.out }]
     if (e.op === 'votes') return out.map((a, i) => ({ key: k('vote', jobs![i]!.q, jobs![i]!.m, jobs![i]!.base), answer: a, trailing: i >= (e.required as number) }))
@@ -324,16 +351,11 @@ export const questionsOf = (stage: string, e: Note): { key: string, answer: unkn
  * B never asked, or a least squares whose inputs or outputs differ though every answer before it was the same
  * (`host`: that would be the host's arithmetic). Up to it, the host had the same inputs on both sides. */
 export const locate = (trace: Replayed['trace'], a: ShotRecord, b: ShotRecord) => {
-  const part = (r: ShotRecord) => {
-    const ordered = stagesOf(r)
-    const cut = ordered.findIndex((s) => s.key === 'tracks')
-    return [ordered.slice(0, cut), ordered.slice(cut + 1)].map((p) => Object.fromEntries(SUB.map((s) => [s, (p.find((x) => x.name === s) ? JSON.parse(p.find((x) => x.name === s)!.text) : []) as Note[]])))
-  }
-  const A = part(a), B = part(b)
+  const A = runsOf(a).runs as Record<string, Note[]>[], B = runsOf(b).runs as Record<string, Note[]>[]
   // B's answers by question, each run apart, in the order B asked them
   const answers = B.map((run) => {
     const m = new Map<string, unknown[]>()
-    for (const stage of SUB.slice(0, 4)) for (const e of run[stage]!) for (const { key, answer } of questionsOf(stage, e)) m.set(key, [...(m.get(key) ?? []), answer])
+    for (const stage of ASKED) for (const e of run[stage]!) for (const { key, answer } of questionsOf(stage, e)) m.set(key, [...(m.get(key) ?? []), answer])
     return m
   })
   for (const [k, t] of trace.entries()) {
@@ -353,9 +375,14 @@ export const locate = (trace: Replayed['trace'], a: ShotRecord, b: ShotRecord) =
       if (!queue?.length) return { at: k, ...t, side: 'host', text: 'a question B never asked', op }
       const theirs = queue.shift()
       const d = firstDifference(answer, theirs)
-      // a measure's answer: the matrices, and the h64 of the last step's workgroup sums (equal sums and other matrices:
-      // the card's last step pass, which solves and updates on those sums)
-      const sums = t.stage === 'tracks.measure' ? `; the last step's sums ${(answer as Note).sums === (theirs as Note).sums ? 'equal' : 'differ'}` : ''
+      // a measure's answer: the matrices, and the h64 of the last step's workgroup sums of its LAST chunk of 4 jobs
+      // (src/link/tracks.ts measure; the tap reads the sums after the call). Where the job apart lies in that chunk,
+      // equal sums and other matrices place it in the card's last step pass, which solves and updates on those sums;
+      // in an earlier chunk the tap read nothing of its sums
+      const job = t.stage === 'tracks.measure' ? /^\.out\[(\d+)\]/.exec(d.path ?? '') : null
+      const chunks = Math.ceil(((x.jobs as unknown[] | undefined)?.length ?? 0) / 4)
+      const chunk = job ? Math.floor(Number(job[1]) / 4) + 1 : 0
+      const sums = !job ? '' : `; job ${job[1]}, in chunk ${chunk} of ${chunks}: ${chunk === chunks ? `the last step's sums ${(answer as Note).sums === (theirs as Note).sums ? 'equal' : 'differ'}` : 'its sums not read'}`
       if (d.path !== undefined) return { at: k, ...t, side: 'card', text: d.text! + sums, op }
     }
   }

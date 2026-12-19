@@ -17,7 +17,7 @@ import { bitsOf, decode, locate, replayShot, ulpUp } from '../tools/stages-repla
 // planted ulp must part it, and two records must be told apart at the first card answer or host value that differs.
 
 const T = (x: number, y = 0) => [1, 0, x, 0, 1, y, 0, 0, 1]
-const SUB = ['tracks.votes', 'tracks.refined', 'tracks.measure', 'tracks.search', 'tracks.solve.in', 'tracks.solve.out']
+const SUB = ['tracks.votes', 'tracks.asked', 'tracks.refined', 'tracks.measure', 'tracks.search', 'tracks.solve.in', 'tracks.solve.out']
 
 /** A shot of 17 frames whose 16 pairs move by about 2 px, its chains and tracks made on scripted answers, recorded. */
 const recordOf = async (): Promise<ShotRecord> => {
@@ -56,8 +56,8 @@ const recordOf = async (): Promise<ShotRecord> => {
     tapTaken(...SUB)
     tapStage('tracks', { tracks: est.tracks.map(trackValue), tests: est.kept.map((k) => k.tests), held: est.held, identity: est.identity })
     const stages = () => posted.filter((m) => m.type === 'diagnostic-stage')
-    // the tap posts each stage once its text is hashed: all eleven
-    for (let t = 0; stages().length < 11 && t < 10000; t++) await new Promise((f) => setTimeout(f, 1))
+    // the tap posts each stage once its text is hashed: all twelve
+    for (let t = 0; stages().length < 12 && t < 10000; t++) await new Promise((f) => setTimeout(f, 1))
     return { job: { id: 'made' }, stages: stages().sort((x, y) => x.seq - y.seq).map((m) => ({ seq: m.seq, stage: m.stage, hash: m.hash, text: m.text })) }
   } finally {
     tapStop()
@@ -92,7 +92,7 @@ describe('the replay of a recorded shot', () => {
 
   it('gives every host value of a record made on the same machine, and parts at a planted ulp', { timeout: 30_000 }, async () => {
     const r = await recordOf()
-    expect(r.stages!.map((s) => s.stage)).toEqual(['shot', 'noise', 'candidates', 'chains', 'rigid', 'tracks.votes', 'tracks.refined', 'tracks.measure', 'tracks.solve.in', 'tracks.solve.out', 'tracks'])
+    expect(r.stages!.map((s) => s.stage)).toEqual(['shot', 'noise', 'candidates', 'chains', 'rigid', 'tracks.votes', 'tracks.asked', 'tracks.refined', 'tracks.measure', 'tracks.solve.in', 'tracks.solve.out', 'tracks'])
     const got = await replayShot(r)
     expect(got.broken).toBeUndefined()
     expect(got.apart).toEqual([])

@@ -1,11 +1,13 @@
 /// <reference types="node" />
+import type { TrackOps } from '../src/link/solve.ts'
 import type { Diagnostic } from '../src/stream/messages.ts'
 
 import { createHash } from 'node:crypto'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { afterEach, describe, expect, it } from 'vite-plus/test'
-import { askTap, canonical, h64, kindsText, tapDispatch, tapOn, tapPower, tapSha, tapStage, tapStop, tapSubmit, tapTakenDispatches } from '../src/stages.ts'
+import { judgeOf } from '../src/link/solve.ts'
+import { askTap, canonical, h64, kindsText, tapDispatch, tapOn, tapPower, tapSha, tapStage, tapStop, tapSubmit, tapTaken, tapTakenDispatches, tapTrackOps } from '../src/stages.ts'
 
 const sha = (text: string) => createHash('sha256').update(text).digest('hex')
 const handle = (tag: string) => ({ [Symbol.toStringTag]: tag, label: String(Math.random()) })
@@ -143,6 +145,55 @@ describe('the tap on', () => {
     tapStage('chains', loop)
     await settled()
     expect(posted[0]!.type === 'diagnostic-stage' && JSON.parse(posted[0]!.text)).toHaveProperty('$error')
+  })
+})
+
+describe('the tracks\' notes', () => {
+  // (pin1-1, the repair) the card groups the votes and strict readings into submits by its measured time
+  // (src/link/card.ts quickReadings, votesPerSubmit; src/link/tracks.ts strictPace), so one run reads a trailing answer
+  // of a group where another asks it alone, or never asks it. `tracks.votes` holds what the host READ, sorted:
+  // a function of the shot. `tracks.asked` holds the calls as the card was asked them: a diagnostic.
+  const T = (x: number) => [1, 0, x, 0, 1, 0, 0, 0, 1]
+  const answer = (j: { q: number, base: number[] | null }) => [0, 0.9, 0.2, 0.5 + (j.base ? 0.125 : 0) + j.q / 64]
+  const held = (j: { q: number, m: number[] }) => 1 + j.q / 8 + j.m[2]! / 64
+  /** Ops whose grouped reads answer `group` jobs at once (at least the jobs required), each answer of its question. */
+  const opsOf = (group: number): TrackOps<number> => ({
+    vote: async (q, _r, m, base) => answer({ q, base }),
+    votes: async (jobs, required) => jobs.slice(0, Math.max(required, Math.min(group, jobs.length))).map(answer),
+    strict: async (jobs, required, kind) => jobs.slice(0, Math.max(required, Math.min(group, jobs.length))).map((j) => (kind === 'held' ? held(j) : j.q / 16)),
+    holds: async (q, _r, m) => held({ q, m }),
+    redrawnShare: async (q) => q / 16,
+    refined: async (_q, _r, m) => m, measure: async (jobs) => jobs.map((j) => j.init), search: async () => null,
+    carry: (r) => r, heldOf: async (q) => q, times: (_a, b) => b,
+  })
+  /** The host's reads of one step: judgeOf (src/link/solve.ts) off its expected place, then motionsOf's held readings
+   * (solve.ts, the pick, its nearest and the candidates read only where the pick held under half its nearest). */
+  const notesOf = async (group: number) => {
+    const posted: Diagnostic[] = []
+    askTap({ type: 'diagnostic-stages', on: true }, (m) => posted.push(m))
+    const ops = tapTrackOps(opsOf(group))
+    expect(await judgeOf(ops, 3, 0, T(3), Array.from({ length: 8 }, () => 0), 0)).toBe('move')
+    const jobs = [{ q: 4, region: 0, m: T(0) }, { q: 5, region: 0, m: T(1) }, { q: 4, region: 0, m: T(2) }, { q: 4, region: 0, m: T(5) }]
+    const g = await ops.strict!(jobs, 2, 'held')
+    expect(2 * g[0]! < g[1]!).toBe(false)
+    const h = g[2] ?? await ops.holds(4, 0, T(2))
+    expect(h).toBe(held(jobs[2]!))
+    tapTaken('tracks.votes', 'tracks.asked')
+    await settled()
+    tapStop()
+    const text = (s: string) => posted.find((m) => m.type === 'diagnostic-stage' && m.stage === s) as { text: string } | undefined
+    return { votes: text('tracks.votes')?.text, asked: text('tracks.asked')?.text }
+  }
+
+  it('hold what the host read, whatever the card grouped: one answer a question read, sorted', async () => {
+    const alone = await notesOf(1), grouped = await notesOf(16)
+    expect(grouped.votes).toBe(alone.votes)
+    expect(grouped.asked).not.toBe(alone.asked)
+    const read = (JSON.parse(alone.votes!) as unknown[]).map((r) => JSON.stringify(r))
+    // judgeOf read two votes, the strict readings three of the four asked; each entry's text (as JSON writes it, the
+    // canonical text's keys already sorted) in order
+    expect(read.map((r) => (JSON.parse(r) as { op: string }).op).sort()).toEqual(['held', 'held', 'held', 'vote', 'vote'])
+    expect(read).toEqual([...read].sort())
   })
 })
 

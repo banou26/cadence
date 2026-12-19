@@ -131,6 +131,11 @@ export const tapNote = (stage: string, value: unknown) => {
   if (list) list.push(value)
   else s.notes.set(stage, [value])
 }
+/** The stages whose kept values are posted sorted by their canonical text: what the host read, whatever order or
+ * submit carried it. */
+const SORTED = new Set(['tracks.votes'])
+/** Values sorted by their canonical text (equal texts kept: a question read twice is there twice). */
+export const sortedByText = (list: unknown[]) => list.map((v) => [canonical(v), v] as const).sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)).map(([, v]) => v)
 /** Posts what `tapNote` kept under each stage named, in the order given (a stage with nothing kept is not posted). */
 export const tapTaken = (...stages: string[]) => {
   const s = state
@@ -138,7 +143,7 @@ export const tapTaken = (...stages: string[]) => {
   for (const stage of stages) {
     const list = s.notes.get(stage)
     s.notes.delete(stage)
-    if (list) tapStage(stage, list)
+    if (list) tapStage(stage, SORTED.has(stage) ? sortedByText(list) : list)
   }
 }
 /** Drops what `tapNote` kept (a shot begins). */
@@ -196,10 +201,33 @@ export const kindsText = (kinds: string[]) => {
   return out.map(([k, n]) => (n > 1 ? `${k} x${n}` : k)).join('+')
 }
 
-/** The tracks' ops with every call kept (tapNote) under its sub-stage, the card's region handles left out: the votes
- * (vote, votes, strict, holds, redrawnShare: what the card read), the refined places (refined), the measures (measure,
- * with `sums`: the h64 of the alignment's last workgroup sums, read back after the call) and the searches. carry,
- * heldOf and times only queue card work whose effect the next reading shows. */
+/** A grouped read's answers as the host gets them: those required noted at once, a trailing one (past `required`)
+ * noted when the host first reads it (an answer it never reads is never noted). */
+const readOf = <T>(out: T[], required: number, note: (i: number) => void): T[] => {
+  for (let i = 0; i < Math.min(required, out.length); i++) note(i)
+  const read = new Set<number>()
+  return new Proxy(out, {
+    get: (t, p, r) => {
+      if (typeof p === 'string' && /^\d+$/.test(p)) {
+        const i = Number(p)
+        if (i >= required && i < t.length && !read.has(i)) {
+          read.add(i)
+          note(i)
+        }
+      }
+      return Reflect.get(t, p, r) as unknown
+    },
+  })
+}
+
+/** The tracks' ops with every call kept (tapNote) under its sub-stage, the card's region handles left out. The votes
+ * (vote, votes, strict, holds, redrawnShare: what the card read) twice: `tracks.votes`, one entry an answer the host
+ * READ (`op` vote, held or share, its question and its answer), posted sorted, whatever submit carried it, so a
+ * function of the shot; and `tracks.asked`, the calls as the card was asked them, in order, with their grouping and
+ * every trailing answer: a DIAGNOSTIC, not a function of the shot (src/link/card.ts quickReadings and votesPerSubmit,
+ * src/link/tracks.ts strictPace: the grouping follows the card's measured time). Then the refined places (refined),
+ * the measures (measure, with `sums`: the h64 of the alignment's last workgroup sums, read back after the call) and the
+ * searches. carry, heldOf and times only queue card work whose effect the next reading shows. */
 export const tapTrackOps = <R>(ops: TrackOps<R>, sums?: () => Promise<string>): TrackOps<R> => {
   const kept = <A extends unknown[], T>(stage: string, f: (...a: A) => Promise<T>, what: (a: A, out: T) => unknown) =>
     async (...a: A) => {
@@ -207,13 +235,27 @@ export const tapTrackOps = <R>(ops: TrackOps<R>, sums?: () => Promise<string>): 
       tapNote(stage, what(a, out))
       return out
     }
+  const vote = (q: number, m: unknown, base: unknown, out: unknown) => tapNote('tracks.votes', { op: 'vote', q, m, base, out })
+  const strictRead = (kind: string, q: number, m: unknown, out: unknown) => tapNote('tracks.votes', { op: kind, q, m, out })
   return {
     ...ops,
-    vote: kept('tracks.votes', ops.vote, ([q, , m, base], out) => ({ op: 'vote', q, m, base, out })),
-    ...(ops.votes && { votes: kept('tracks.votes', ops.votes, ([jobs, required], out) => ({ op: 'votes', jobs: jobs.map(({ q, m, base }) => ({ q, m, base })), required, out })) }),
-    ...(ops.strict && { strict: kept('tracks.votes', ops.strict, ([jobs, required, kind], out) => ({ op: 'strict', jobs: jobs.map(({ q, m }) => ({ q, m })), required, kind, out })) }),
-    holds: kept('tracks.votes', ops.holds, ([q, , m], out) => ({ op: 'holds', q, m, out })),
-    redrawnShare: kept('tracks.votes', ops.redrawnShare, ([q, m], out) => ({ op: 'redrawnShare', q, m, out })),
+    vote: kept('tracks.asked', ops.vote, ([q, , m, base], out) => (vote(q, m, base, out), { op: 'vote', q, m, base, out })),
+    ...(ops.votes && {
+      votes: async (jobs, required) => {
+        const out = await ops.votes!(jobs, required)
+        tapNote('tracks.asked', { op: 'votes', jobs: jobs.map(({ q, m, base }) => ({ q, m, base })), required, out })
+        return readOf(out, required, (i) => vote(jobs[i]!.q, jobs[i]!.m, jobs[i]!.base, out[i]))
+      },
+    }),
+    ...(ops.strict && {
+      strict: async (jobs, required, kind) => {
+        const out = await ops.strict!(jobs, required, kind)
+        tapNote('tracks.asked', { op: 'strict', jobs: jobs.map(({ q, m }) => ({ q, m })), required, kind, out })
+        return readOf(out, required, (i) => strictRead(kind, jobs[i]!.q, jobs[i]!.m, out[i]))
+      },
+    }),
+    holds: kept('tracks.asked', ops.holds, ([q, , m], out) => (strictRead('held', q, m, out), { op: 'holds', q, m, out })),
+    redrawnShare: kept('tracks.asked', ops.redrawnShare, ([q, m], out) => (strictRead('share', q, m, out), { op: 'redrawnShare', q, m, out })),
     refined: kept('tracks.refined', ops.refined, ([q, , m, model], out) => ({ q, m, model, out })),
     measure: async (jobs, model) => {
       const out = await ops.measure(jobs, model)

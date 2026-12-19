@@ -53,6 +53,15 @@ describe('two folders of records', () => {
     expect(rows[0]!.how).toContain('[1]: 4 against 5')
   })
 
+  it('refuses a diagnostic stage as a gate, and does not name it as the first stage apart', () => {
+    const a = [stage(1, 'shot', { count: 30 }), stage(2, 'tracks.votes', [1]), stage(3, 'tracks.asked', [{ op: 'votes', out: [1, 2] }]), stage(4, 'decision', { c: false })]
+    const b = [stage(1, 'shot', { count: 30 }), stage(2, 'tracks.votes', [1]), stage(3, 'tracks.asked', [{ op: 'votes', out: [1] }, { op: 'vote', out: 2 }]), stage(4, 'decision', { c: true })]
+    const A = new Map([['s', record('s', a)]]), B = new Map([['s', record('s', b)]])
+    expect(() => compareFolders(A, B, ['tracks.votes', 'tracks.asked'])).toThrow(/tracks\.asked is a diagnostic/)
+    expect(compareFolders(A, B, ['tracks.votes']).failed).toEqual([])
+    expect(compareFolders(A, B).rows[0]!.first).toBe('decision')
+  })
+
   it('gates on a named stage, and only on it', () => {
     const A = new Map([['s', record('s', one)]]), B = new Map([['s', record('s', other)]])
     expect(compareFolders(A, B, ['shot', 'decision']).failed).toEqual([])

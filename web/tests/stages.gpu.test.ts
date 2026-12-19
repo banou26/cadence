@@ -9,18 +9,21 @@ import { call, openHarness, writeResult } from './rig.ts'
 // (pin1, step 0) The stage tap (src/stages.ts) on the worker's own session, in the page, over a clip made here with no
 // media: a still shot, a pan, a still shot (as tests/stream/clip.py makes its shots: block noise of three sizes, a
 // bright bar and a dark band, each shot its own picture). With the tap on the same clip twice gives every stage the
-// same words on one card; with it off nothing is posted and the decisions, shares and plans are the tap's. Default
+// same words on one card, but the diagnostic `tracks.asked` (pin1-1, the repair: the tracks' calls as the card was asked
+// them, grouped by its measured time, src/link/card.ts quickReadings); with it off nothing is posted and the decisions, shares and plans are the tap's. Default
 // against low-power is written to results/stages-adapters.json stage by stage, NOT asserted: the cards differ today.
 
 const W = 1920, H = 1080, WIDE = 2304
 const SHOTS: [count: number, step: number][] = [[24, 0], [48, 6], [24, 0]]
 const PAN = 48
+/** The stages that are a diagnostic, not a function of the shot (src/stages.ts tapTrackOps). */
+const DIAGNOSTIC = new Set(['tracks.asked'])
 
 /** The stages in the order each first runs in a judged pan (each must be there; a stage that runs only for some
  * shots, as noise.round2, tracks.refined or tracks.search, may come between). */
 const ORDER = [
   'shot', 'cuts', 'planes', 'luma16', 'scout', 'seeds.fft', 'seeds.zoom', 'seeds.list', 'noise.round1', 'bounds',
-  'pairs.pass', 'pairs.refine', 'noise', 'candidates', 'luma32', 'chains', 'rigid', 'tracks.votes', 'tracks.measure',
+  'pairs.pass', 'pairs.refine', 'noise', 'candidates', 'luma32', 'chains', 'rigid', 'tracks.votes', 'tracks.asked', 'tracks.measure',
   'tracks.solve.in', 'tracks.solve.out', 'tracks', 'secondary', 'plan', 'planes3', 'tau', 'shares', 'order', 'held',
   'decision',
 ]
@@ -89,7 +92,7 @@ beforeAll(async () => {
 }, 180_000)
 afterAll(async () => { await close?.() })
 
-it('with the tap on, the same clip twice gives every stage the same words, every stage of the list in its order', async () => {
+it('with the tap on, the same clip twice gives every stage the same words (but the diagnostic), every stage of the list in its order', async () => {
   on = await call(page, 'stagesSession', [clip, SHOTS.length, { on: true, power: 'default' }], 290_000)
   const again = await call(page, 'stagesSession', [clip, SHOTS.length, { on: true, power: 'default' }], 290_000)
   writeResult('stages-run.json', { ms: [on.ms, again.ms], stages: on.stages.map(({ seq, stage, hash, text }) => ({ seq, stage, hash, bytes: text.length })), submits: on.submits })
@@ -97,7 +100,9 @@ it('with the tap on, the same clip twice gives every stage the same words, every
   expect(on.shots.map((s) => s.reason)).toHaveLength(SHOTS.length)
   expect(on.stages[0]!.stage).toBe('adapter')
   expect(on.stages.map((s) => s.seq)).toEqual(on.stages.map((_, i) => i + 1))
-  expect(again.stages.map((s) => [s.stage, s.hash])).toEqual(on.stages.map((s) => [s.stage, s.hash]))
+  const kept = (p: Posted) => p.stages.filter((s) => !DIAGNOSTIC.has(s.stage)).map((s) => [s.stage, s.hash])
+  expect(kept(again)).toEqual(kept(on))
+  expect(on.stages.some((s) => s.stage === 'tracks.votes') && on.stages.some((s) => DIAGNOSTIC.has(s.stage))).toBe(true)
   const pan = panOf(on).map((s) => s.stage)
   const firsts = ORDER.map((name) => pan.indexOf(name))
   expect(ORDER.filter((_, i) => firsts[i]! < 0), 'stages missing from the pan').toEqual([])

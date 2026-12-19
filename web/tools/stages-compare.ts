@@ -9,6 +9,8 @@
 //   independent share) and `@plan` (the outputs and the held ones) are those of the ordinary messages, so a build
 //   without the tap can be held to them; a side with no decision for the shot fails them.
 // --stages: every stage of every shot, = where both sides agree.
+// A DIAGNOSTIC stage (`tracks.asked`: the tracks' calls as the card was asked them, grouped by its measured time, so not
+// a function of the shot) is listed with --stages but never the first stage apart, and refused by --require.
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -24,6 +26,9 @@ export type ShotRecord = {
   stages?: Stage[]
   error?: string
 }
+
+/** The stages that are not a function of the shot (src/stages.ts tapTrackOps): never a gate, never the first apart. */
+export const DIAGNOSTIC = new Set(['tracks.asked'])
 
 /** The shot's stages in order, keyed by name and, from its second run on, `name#k`. */
 export const stagesOf = (r: ShotRecord) => {
@@ -113,12 +118,13 @@ export const compareShot = (a: ShotRecord, b: ShotRecord, require: string[] = []
     first = sa.length || sb.length ? 'no stages on a side' : 'no stages'
   } else {
     for (const s of sa) {
+      if (DIAGNOSTIC.has(s.name)) continue
       const o = kb.get(s.key)
       if (!o) { first = s.key; how = 'only in A'; break }
       if (o.hash !== s.hash) { first = s.key; how = describe(s.text, o.text); break }
     }
     if (first === 'none') {
-      const extra = sb.find((s) => !sa.some((x) => x.key === s.key))
+      const extra = sb.find((s) => !DIAGNOSTIC.has(s.name) && !sa.some((x) => x.key === s.key))
       if (extra) { first = extra.key; how = 'only in B' }
     }
   }
@@ -164,6 +170,7 @@ export const compareShot = (a: ShotRecord, b: ShotRecord, require: string[] = []
 
 /** Every shot of A, then those only in B. `failed`: what breaks the gate `require` (nothing when none is named). */
 export const compareFolders = (A: Map<string, ShotRecord>, B: Map<string, ShotRecord>, require: string[] = []) => {
+  for (const name of require) if (DIAGNOSTIC.has(name)) throw new Error(`${name} is a diagnostic, not a function of the shot: it cannot be a gate`)
   const rows: ReturnType<typeof compareShot>['row'][] = []
   const shots: ReturnType<typeof compareShot>[] = []
   const failed: string[] = []
@@ -206,6 +213,11 @@ if (import.meta.main) {
   const [a, b] = args.filter((x) => !x.startsWith('--'))
   if (!a || !b) {
     console.error('usage: node tools/stages-compare.ts <records A> <records B> [--require <stage>,...] [--tsv <file>] [--stages]')
+    process.exit(2)
+  }
+  const bad = require.filter((n) => DIAGNOSTIC.has(n))
+  if (bad.length) {
+    console.error(`${bad.join(',')}: a diagnostic, not a function of the shot: it cannot be a gate`)
     process.exit(2)
   }
   const { rows, shots, failed } = compareFolders(load(a), load(b), require)

@@ -120,7 +120,7 @@ export default defineConfig({
           extends: true as const,
           test: {
             name: 'gpu-local',
-            include: ['tests/stages.gpu.test.ts'],
+            include: ['tests/stages.gpu.test.ts', 'tests/pinned.gpu.test.ts'],
             fileParallelism: false,
             maxWorkers: 1,
             testTimeout: 300_000,

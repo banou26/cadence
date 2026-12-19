@@ -193,14 +193,25 @@ export const briefOf = (t: Track) => {
  * or invalid motion evidence for this shot;
  * `failed` the card's work could not run (an error of the card, its words kept: never a result made of what it read
  * back then); (wire3) `left` given up: the viewer sought away, or the analysis stopped; `behind` not linked: its
- * linking would not have ended before the shot is due (src/analyse/loop.ts `linkIn`); (slice 6, step 8b) `band` an
- * order 'moved' on the tab's own numbers that lies within a band of one of its three bounds (src/gate/bands.ts
- * `orderBanded`): refused before any gate, in its own words. */
+ * linking would not have ended before the shot is due (src/analyse/loop.ts `linkIn`); `band` a shot Auto refuses
+ * whose lead is too slow or weak for an extra attempt (EXTRA_BAR: "camera motion too slow or weak to verify"), or, only
+ * when a caller gives `shadowOn` margins of its own (`bands`; ORDER_BANDS are 0), an order 'moved' on the tab's own
+ * numbers that lies within a margin of one of its three bounds (src/gate/bands.ts `orderBanded`): refused before any
+ * gate, in its own words. */
 export type Stage = 'none' | 'slow' | 'under' | 'layers' | 'moved' | 'band' | 'still' | 'unreadable' | 'failed' | 'long' | 'left' | 'behind'
 
-/** (slice 6, step 8b) The order's bands on the tab's own frames, PROVISIONAL (tabgate1 design 2.2 (2), estimates, no
- * measurement read): step 9 sets them from the measured differences. */
-export const ORDER_BANDS: OrderBands = { share: 0.002, slow: 0.1, support: 0.001 }
+/** Auto's margins on the order's three bounds (src/gate/bands.ts `orderBanded`): 0 since 19 Dec 2026. The margins of
+ * 12 Dec (share 0.2%, slow 0.1 px a frame, support 0.1%) were estimates. Measured on seven episodes against the
+ * reference, they refused 41 of its 241 converted shots and guarded one; at 0 all 41 convert with the reference's held
+ * outputs, and one shot the reference leaves original for its share converts (web/NOTES.md, 19 Dec 2026). */
+export const ORDER_BANDS: OrderBands = { share: 0, slow: 0, support: 0 }
+/** The bar of an extra attempt (src/gate/bands.ts `extraAttempt`): on a shot Auto refuses, Keep and a custom motion
+ * limit try the frame checks only when the fastest track moves 0.6 px a frame, the lead carries 0.6% of the frame and
+ * the share is 0.3% or more; Auto defers such a shot for a later mode on the same bar. Not measured; kept from 12 Dec. */
+export const EXTRA_BAR: OrderBands = { share: 0.002, slow: 0.1, support: 0.001 }
+/** The live linking's margin (src/link/chains.ts `chains`): a nearly tied seed within 0.1% of the frame may extend its
+ * chain once. Not an order rule; kept from 12 Dec. */
+export const LINK_MARGIN = 0.001
 /** The bytes of one of the analyst's float32 luma frames (luma32's buffer): the unit of the gate's room. */
 export const F32_FRAME = W * H * 4
 /** The words of a fourth read whose frames came in another kind than the third read's. */
@@ -402,7 +413,9 @@ export const timingFor = () => ({
 })
 
 /** Judge shots on the analyst's device, waiting on the player before reads. The survey rig can measure the
- * unmodified order. A local decision also checks for movement while the leading track rests. */
+ * unmodified order. A local decision also checks for movement while the leading track rests. `bands` are Auto's
+ * margins on the order only (default ORDER_BANDS): the bar of an extra attempt (EXTRA_BAR) and the linking's margin
+ * (LINK_MARGIN) do not follow them. */
 export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | undefined, options: {
   broken?: boolean, bands?: OrderBands, native?: boolean, local?: boolean, timing?: ReturnType<typeof timingFor>
   independentLimit?: () => number | undefined
@@ -574,7 +587,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
       let aligned: ReadonlySet<number> | undefined
       let secondary: Track[] = []
       try {
-        const ch = await chains(chainCard, linkPairs, stride === 1 && !s.noise!.stepped, REF.CHAIN, local ? bands.support : 0)
+        const ch = await chains(chainCard, linkPairs, stride === 1 && !s.noise!.stepped, REF.CHAIN, local ? LINK_MARGIN : 0)
         cells.destroy()
         const rigid = await rigidOf(chainCard, linkPairs, ch.merged)
         ms.chains = performance.now() - t0
@@ -739,9 +752,9 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
           const declined = (deferred?: Linked) =>
             out(banded !== done ? 'band' : stageOf(done.order, done.reason), banded.reason, { ...details, deferred })
           const live = local && !!options.independentLimit
-          const defer = !!autoRefusal && !(live && extraAttempt(v, bands, options.independentLimit?.()))
+          const defer = !!autoRefusal && !(live && extraAttempt(v, EXTRA_BAR, options.independentLimit?.()))
           if (defer && !live) return declined()
-          if (defer && !extraAttempt(v, bands, 1)) {
+          if (defer && !extraAttempt(v, EXTRA_BAR, 1)) {
             // When both checks fail, raising the motion limit cannot recover a weak lead.
             return out('band', done.order[0] === 'moved' ? banded.reason : 'camera motion too slow or weak to verify', details)
           }

@@ -3,6 +3,7 @@ import type { Order } from '../../src/gate/order.ts'
 
 import { describe, expect, it } from 'vite-plus/test'
 
+import { EXTRA_BAR, ORDER_BANDS } from '../../src/analyse/shadow.ts'
 import { banded, extraAttempt, orderBanded } from '../../src/gate/bands.ts'
 import { DRAGGED, gateOf, JUDGED, REFERENCE, WHOLE } from '../../src/gate/moved.ts'
 import { IDENTITY } from '../../src/host.ts'
@@ -143,6 +144,24 @@ describe("the order's bands", () => {
     const b = { support: 0.001 }
     expect(orderBanded(moved, { ...fine, support: IDENTITY + 0.001 }, b)).toBe(moved)
     expect(orderBanded(moved, { ...fine, support: next(IDENTITY + 0.001, -1) }, b).reason).toBe('within 0.1% of 0.5%: no moving track carries 0.5% of the frame (at most 0.60%)')
+  })
+  // (bands1, 19 Dec 2026) Auto's margins (src/analyse/shadow.ts ORDER_BANDS) are 0: at the bounds themselves and just
+  // inside the old margins, no order changes. The bar of an extra attempt (EXTRA_BAR) keeps the numbers of 12 Dec.
+  it('Auto\'s margins are 0: no order changes, at the bounds or inside the old margins', () => {
+    expect(ORDER_BANDS).toEqual({ share: 0, slow: 0, support: 0 })
+    for (const v of [
+      { fastest: SLOW, support: IDENTITY, share: next(IDENTITY, -1) },
+      { ...fine, share: 0.0031 }, { ...fine, share: 0.0049 }, { ...fine, fastest: 0.51 }, { ...fine, support: 0.0052 },
+    ]) expect(orderBanded(moved, v, ORDER_BANDS)).toBe(moved)
+  })
+  it('the bar of an extra attempt: fastest 0.6 px a frame, support 0.6%, share 0.3%', () => {
+    expect(EXTRA_BAR).toEqual({ share: 0.002, slow: 0.1, support: 0.001 })
+    const lead = { fastest: SLOW + 0.1, support: IDENTITY + 0.001, share: 0.0096 }
+    expect(extraAttempt(lead, EXTRA_BAR, 1)).toBe(true)
+    expect(extraAttempt({ ...lead, fastest: 0.55 }, EXTRA_BAR, 1)).toBe(false)
+    expect(extraAttempt({ ...lead, support: 0.0055 }, EXTRA_BAR, 1)).toBe(false)
+    expect(extraAttempt({ ...lead, share: IDENTITY - 0.002 }, EXTRA_BAR, 1)).toBe(true)
+    expect(extraAttempt({ ...lead, share: next(IDENTITY - 0.002, -1) }, EXTRA_BAR, 1)).toBe(false)
   })
   it("in cli._order's order: speed, support, share", () => {
     const all = { fastest: SLOW, support: IDENTITY, share: IDENTITY - 0.001 }

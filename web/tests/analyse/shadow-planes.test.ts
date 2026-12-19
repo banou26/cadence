@@ -1,9 +1,11 @@
 import type { Scouted } from '../../src/scout/index.ts'
+import type { OrderBands } from '../../src/gate/bands.ts'
 import type { FrontSample } from '../../src/gate/order.ts'
 import type { Feed } from '../../src/source/decode.ts'
 
-import { expect, it, vi } from 'vite-plus/test'
+import { describe, expect, it, vi } from 'vite-plus/test'
 import { shadowOn } from '../../src/analyse/shadow.ts'
+import { H, W } from '../../src/host.ts'
 import { planeWindow } from '../../src/stream/planes.ts'
 import { recorder } from '../render/recorder.ts'
 
@@ -11,10 +13,14 @@ const mock = vi.hoisted(() => ({
   estimate: vi.fn(), order: vi.fn(), convert: vi.fn(), stats: { submits: 0, paced: 0, longestGpu: 0 },
   noNoise: new Error('Incomplete RGB noise measurement.'),
   noGrid: new Error('Incomplete RGB lighting grid.'),
+  // the margin each linking was given (chains' fifth argument)
+  margins: [] as unknown[],
 }))
 vi.mock('../../src/link/card.ts', () => ({ cardOn: async () => ({ stats: mock.stats, destroy() {} }) }))
 vi.mock('../../src/link/chains.ts', async (load) => ({
-  ...await load<typeof import('../../src/link/chains.ts')>(), chains: async () => ({ merged: [] }), rigidOf: async () => [],
+  ...await load<typeof import('../../src/link/chains.ts')>(),
+  chains: async (...args: unknown[]) => { mock.margins.push(args[4]); return { merged: [] } },
+  rigidOf: async () => [],
 }))
 vi.mock('../../src/link/solve.ts', async (load) => ({
   ...await load<typeof import('../../src/link/solve.ts')>(), estimateOf: mock.estimate,
@@ -25,7 +31,14 @@ vi.mock('../../src/link/tracks.ts', () => ({
 vi.mock('../../src/source/i420.ts', () => ({ i420On: async () => ({ convert: mock.convert, destroy() {} }) }))
 vi.mock('../../src/gate/evidence.ts', () => ({ orderOn: mock.order, NO_NOISE: mock.noNoise, NO_GRID: mock.noGrid }))
 
-const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 'defer' | 'still' | 'noise' | 'grid' | 'conflict' | 'force' = 'pass', extra = 0, stationary = false) => {
+/** (bands1) What a test of the order's bounds sets: `front` the count every sampled front gives (the share of the
+ * frame on the other tracks is meanOf(front, W * H)); `support` the lead's (the second track's is half of it); `jump`:
+ * the lead moves that many px on the steps 1, 5, 9 ... and holds between (a speed of jump / 4 px a frame), the second
+ * track `step` / 2 px every frame; `limit` the shadow's independentLimit (the live player's: undefined in Auto, 1 in
+ * Keep); `local` (default true); `bands` the shadow's option. */
+type Bounds = { front?: number, support?: number, jump?: number, limit?: () => number | undefined, local?: boolean, bands?: OrderBands }
+
+const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 'defer' | 'still' | 'noise' | 'grid' | 'conflict' | 'force' = 'pass', extra = 0, stationary = false, o: Bounds = {}) => {
   const count = 40, base = 101
   const r = recorder()
   Object.assign(r.device, { limits: { maxBufferSize: 1 << 26 } })
@@ -55,7 +68,13 @@ const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 
   const others = Array.from({ length: extra }, (_, n) => pan(-2 - n))
   if (stationary) others.push(pan(0))
   const conflict = end === 'conflict' || end === 'force'
-  const lead = pan(step), second = pan(step / 2)
+  const jumps = (jump: number) => {
+    const matrices = new Float64Array(count * 9)
+    for (let n = 0; n < count; n++) matrices.set([1, 0, jump * Math.floor((n + 2) / 4), 0, 1, 0, 0, 0, 1], n * 9)
+    return { ...track, model: 'translation', matrices }
+  }
+  const lead = { ...(o.jump ? jumps(o.jump) : pan(step)), ...(o.support !== undefined && { support: o.support }) }
+  const second = { ...pan(step / 2), ...(o.support !== undefined && { support: o.support / 2 }) }
   const solved = [second, lead, ...others].map((t) => ({
     track: t, matrices: t.matrices, solved: { aligned: new Set(t === lead && conflict ? [] : [1, 2, 3]) },
   }))
@@ -94,7 +113,7 @@ const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 
     fronts: async (frame: (n: number) => GPUBuffer, picks: FrontSample[]) => {
       check(frame, picks.map((p) => p.n), [-1, 0, 1])
       if (end === 'grid') throw mock.noGrid
-      const count = conflict || ['refuse', 'defer', 'still'].includes(end) ? 20_000 : 0
+      const count = o.front ?? (conflict || ['refuse', 'defer', 'still'].includes(end) ? 20_000 : 0)
       return picks.map(() => ({ count, sides: [{ proven: 0, follows: count }, { proven: count, follows: 0 }] }))
     },
     outside: async (frame: (n: number) => GPUBuffer, pairs: number[]) => {
@@ -104,7 +123,8 @@ const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 
     },
   })
   const shadow = await shadowOn(r.g, frames.source(feed, base, base, base + count - 1), () => undefined, {
-    local: true, native: true, ...((conflict || end === 'defer' || end === 'still') && { independentLimit: () => end === 'force' ? 1 : undefined }),
+    local: o.local ?? true, native: true, ...((conflict || end === 'defer' || end === 'still') && { independentLimit: () => end === 'force' ? 1 : undefined }),
+    ...(o.limit && { independentLimit: o.limit }), ...(o.bands && { bands: o.bands }),
   })
   const kept = Array<GPUBuffer>(count).fill({} as GPUBuffer)
   const scouted: Scouted = {
@@ -113,7 +133,7 @@ const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 
   }
   try {
     const result = await shadow.judge(base, base + count - 1, -base, scouted, undefined, { f16: kept, f32: kept })
-    if (!conflict && !['still', 'noise', 'grid'].includes(end) && !extra) expect(result.stage).toBe(['refuse', 'defer'].includes(end) ? 'layers' : 'moved')
+    if (!conflict && !['still', 'noise', 'grid'].includes(end) && !extra && !Object.keys(o).length) expect(result.stage).toBe(['refuse', 'defer'].includes(end) ? 'layers' : 'moved')
     return { groups, uploads: [...uploads.values()], stored, result }
   } finally {
     expect(active()).toEqual([])
@@ -181,4 +201,88 @@ it('keeps the final colour pairs in spare slots and releases them on every exit'
   expect((await run(2)).groups).toEqual([16, 23, 30, 30])
   expect((await run(2, 0, 'refuse')).groups).toEqual([16, 23, 30])
   await expect(run(2, 0, 'throw')).rejects.toThrow('colour interrupted')
+})
+
+// (bands1, 19 Dec 2026) Auto's margins on the order are 0 (src/analyse/shadow.ts ORDER_BANDS): on the live path (the
+// player's measure.ts: local, native, a motion limit asked for, none in Auto) a 'moved' order near one of its three
+// bounds goes on to the frame checks in the order's own words. Before, each was refused as stage 'band', "within ...".
+const share = (percent: number) => Math.round(percent / 100 * W * H)
+const auto = () => undefined
+
+describe('Auto\'s margins on the order at 0, on the live path', () => {
+  it.for([0.31, 0.49])('a share of %s percent on another track: moved, in the order\'s words', async (p) => {
+    const { result } = await run(2, 0, 'pass', 0, false, { front: share(p), limit: auto })
+    expect(result.order!.share).toBeCloseTo(p / 100, 6)
+    expect(result).toMatchObject({ stage: 'moved', reason: `${p.toFixed(2)}% of the frame holds still, under 0.5%: one moving image` })
+    expect(result.autoRefusal).toBeUndefined()
+    expect(result.deferred).toBeUndefined()
+  })
+
+  it('the fastest track at 0.51 px a frame: moved', async () => {
+    const { result } = await run(0.51, 0, 'pass', 0, false, { limit: auto })
+    expect(result.order!.fastest).toBeGreaterThanOrEqual(0.5)
+    expect(result.order!.fastest).toBeCloseTo(0.51, 6)
+    expect(result).toMatchObject({ stage: 'moved', reason: '0.00% of the frame holds still, under 0.5%: one moving image' })
+    expect(result.autoRefusal).toBeUndefined()
+  })
+
+  it('the lead\'s support at 0.52%: moved', async () => {
+    const { result } = await run(2, 0, 'pass', 0, false, { support: 0.0052, limit: auto })
+    expect(result.order!.support).toBe(0.0052)
+    expect(result).toMatchObject({ stage: 'moved', reason: '0.00% of the frame holds still, under 0.5%: one moving image' })
+    expect(result.autoRefusal).toBeUndefined()
+  })
+
+  it('a margin a caller still sets refuses in its own words, stage band', async () => {
+    const { result } = await run(2, 0, 'pass', 0, false, { front: share(0.31), local: false, bands: { share: 0.002 } })
+    expect(result).toMatchObject({ stage: 'band', reason: 'within 0.2% of 0.5%: 0.31% of the frame holds still, under 0.5%: one moving image' })
+  })
+})
+
+// (bands1) The bar of an extra attempt (shadow.ts EXTRA_BAR) keeps the numbers of 12 Dec 2026. A shot Auto refuses
+// for its share (a 'layers' order: 0.96% of the frame on other tracks) is offered for a later mode only when its fastest
+// track moves 0.6 px a frame and its lead carries 0.6% of the frame; below either, it ends as too slow or weak.
+describe('the bar of an extra attempt, unchanged', () => {
+  const layers = { front: 20_000 }
+  it.for([
+    ['the fastest track at 0.55 px a frame', { jump: 2.2 }],
+    ['the lead\'s support at 0.55%', { support: 0.0055 }],
+  ] as [string, Bounds][])('%s: too slow or weak to verify, not deferred', async ([, bounds]) => {
+    for (const limit of [auto, () => 1]) {
+      const { result } = await run(bounds.jump ? 0.4 : 2, 0, 'pass', 0, false, { ...layers, ...bounds, limit })
+      expect(result.reason).not.toMatch(/^within/)
+      expect(result).toMatchObject({ stage: 'band', reason: 'camera motion too slow or weak to verify' })
+      expect(result.deferred).toBeUndefined()
+      expect(result.autoRefusal).toBeUndefined()
+    }
+  })
+  it.for([
+    ['the fastest track at 0.6 px a frame', { jump: 2.4 }],
+    ['the lead\'s support at 0.6%', { support: 0.006 }],
+  ] as [string, Bounds][])('%s: deferred in Auto, sent on in Keep with Auto\'s refusal', async ([, bounds]) => {
+    const step = bounds.jump ? 0.4 : 2
+    const { result } = await run(step, 0, 'pass', 0, false, { ...layers, ...bounds, limit: auto })
+    expect(result.order!.fastest).toBeGreaterThanOrEqual(0.6)
+    expect(result.order!.support).toBeGreaterThanOrEqual(0.006)
+    expect(result.stage).toBe('layers')
+    expect(result.reason).toMatch(/^layers are switched off: 0\.96% of the frame /)
+    expect(result.deferred).toMatchObject({ lead: 0, tau: 0.02 })
+    const keep = (await run(step, 0, 'pass', 0, false, { ...layers, ...bounds, limit: () => 1 })).result
+    expect(keep).toMatchObject({ stage: 'moved', autoRefusal: result.reason })
+    expect(keep.deferred).toBeUndefined()
+  })
+})
+
+// (bands1) The live linking's margin (shadow.ts LINK_MARGIN into src/link/chains.ts `chains`) is 0.001 on the live
+// path and 0 elsewhere, whatever margin a caller gives Auto's order.
+describe('the linking\'s margin', () => {
+  it('0.001 when local, 0 when not, with or without a caller\'s bands', async () => {
+    mock.margins.length = 0
+    await run(2, 0, 'pass', 0, false, { limit: auto })
+    await run(2, 0, 'pass', 0, false, { local: false })
+    await run(2, 0, 'pass', 0, false, { limit: auto, bands: { support: 0.004 } })
+    await run(2, 0, 'pass', 0, false, { local: false, bands: { support: 0.004 } })
+    await run(2, 0, 'pass', 0, false, { limit: auto, bands: {} })
+    expect(mock.margins).toEqual([0.001, 0, 0.001, 0, 0.001])
+  })
 })

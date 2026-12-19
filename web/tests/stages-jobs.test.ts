@@ -1,7 +1,7 @@
 import type { Job } from '../tools/stages-jobs.ts'
 
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
-import { jobOf, jobsOf, parseTable, pick, SEED } from '../tools/stages-jobs.ts'
+import { generator, jobOf, jobsOf, parseTable, pick, SEED } from '../tools/stages-jobs.ts'
 
 const EPISODES = ['ash', 'birch', 'cedar']
 // per episode 40 shots of 20 to 400 frames, back to back at 24000/1001 fps
@@ -43,6 +43,13 @@ describe('the seeded pick', () => {
     vi.spyOn(Math, 'random').mockImplementation(() => { throw new Error('Math.random') })
     expect(pick(rows, base, 30, SEED)).toEqual(pick(rows, base, 30, SEED))
     expect(pick(rows, base, 30, SEED + 1)).not.toEqual(pick(rows, base, 30, SEED))
+  })
+
+  it('gives the same numbers and shots on every run and machine (mulberry32, checked against a Python one)', () => {
+    const random = generator(SEED)
+    expect([random(), random(), random()]).toEqual([0.2526622782461345, 0.8215645840391517, 0.3987325429916382])
+    expect(pick(rows, base, 6, SEED).map((r) => `${r.episode}-${r.first}-${r.last}`))
+      .toEqual(['ash-2255-2300', 'birch-6480-6577', 'cedar-2855-3085', 'ash-4415-4486', 'birch-917-1195', 'cedar-2661-2854'])
   })
 
   it('picks none twice, none already listed, none under 24 or over 360 frames, spread over the episodes in turn', () => {

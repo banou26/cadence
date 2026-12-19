@@ -9,6 +9,9 @@ import { storage } from '../src/device.ts'
 import { BLOCK_DONE, callWordsAt, DETAIL, DONE, gateOn, RESULT_WORDS, RESULTS } from '../src/gate/card.ts'
 import { CALL_PASSES, CALL_RAN, DETAIL_ROWS, GROUP } from '../src/gate/drag.ts'
 import { H, W } from '../src/host.ts'
+import { alignOn as alignLinks } from '../src/link/measure.ts'
+import { alignOn as alignSeeds } from '../src/seeds/align.ts'
+import { IDENTITY_MATRIX } from '../src/seeds/host.ts'
 import { matrixOf } from '../src/record/track.ts'
 import { engine } from '../src/render/index.ts'
 import { BT709, lumaParams } from '../src/source/host.ts'
@@ -146,6 +149,33 @@ it('the cut finder\'s small kernels and transform are given the zero +0 in every
   scan.destroy()
   expect(kinds(zeros)).toEqual(expect.arrayContaining(['cuts blockScores', 'cuts cols', 'cuts crossCols', 'cuts highpass', 'cuts lumaHalf',
     'cuts peaks', 'cuts rowsForward', 'cuts rowsInverse', 'cuts windowMeans']))
+  expect(zeros.filter((z) => z.bits !== 0)).toEqual([])
+})
+
+// (pin1 step 4) align.wgsl (the zoom and the refinements) and normal.wgsl, which the links' alignments compile too
+it('the zoom, the refinements and their lists are given the zero +0 in every bind group the library makes', async () => {
+  const { g, zeros } = watched()
+  const al = await alignSeeds(g.device)
+  const a = storage(g.device, 16), b = storage(g.device, 16), jobs = storage(g.device, 16), mask = storage(g.device, 16)
+  const lists = al.lists()
+  encode(g, ...al.everywhere('Q', a, b, jobs, 1, 1, 2 / 255), ...al.everywhere('H', a, b, jobs, 1, 7, 2 / 255))
+  for (const model of ['translation', 'similarity'] as const) encode(g, ...al.chosen(model, a, b, lists, jobs, 12, 2 / 255, 30000, 8).flat())
+  encode(g, al.union([{ mask, bits: 3 }], lists.marks, lists.rows, lists.points, lists.header), al.loadJobs(a, b, jobs, 12, mask, lists, 30000), al.storeJobs(a, b, jobs, 12))
+  al.release()
+  expect(kinds(zeros)).toEqual(['clearUnion', 'listRows', 'load', 'rowCounts', 'scan', 'solve', 'store', 'sums', 'uniteJobs'])
+  expect(zeros.filter((z) => z.binding !== 0)).toEqual([])
+  expect(zeros.filter((z) => z.bits !== 0)).toEqual([])
+})
+
+it('the links\' alignments (measure.wgsl with normal.wgsl) are given the zero +0 in every bind group they make', async () => {
+  const { g, zeros } = watched({ timestamps: true })
+  const al = await alignLinks(g)
+  const map = storage(g.device, 16 * 16 * 4)
+  const level = { w: 16, h: 16, a: map, b: map }
+  for (const model of ['translation', 'similarity'] as const) await al.align(level, [{ m: IDENTITY_MATRIX, map, width: 16, factor: 1, cells: 256 }], model, 0.02, 1)
+  al.destroy()
+  expect(kinds(zeros)).toEqual(expect.arrayContaining(['measure sums']))
+  expect(zeros.length).toBeGreaterThan(1)
   expect(zeros.filter((z) => z.bits !== 0)).toEqual([])
 })
 

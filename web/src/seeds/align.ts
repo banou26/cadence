@@ -11,7 +11,7 @@ import arithmetic from '../wgsl/arithmetic.wgsl?raw'
 /** A level of a frame: half resolution (540 x 960) or quarter (270 x 480), with its centre and its unit (half its
  * width), the same six numbers serving both (spec 4.0). */
 export type Level = 'H' | 'Q'
-const LEVELS = { H: { w: 960, h: 540, s: 480, cx: 479.5, cy: 269.5 }, Q: { w: 480, h: 270, s: 240, cx: 239.5, cy: 134.5 } }
+export const LEVELS = { H: { w: 960, h: 540, s: 480, cx: 479.5, cy: 269.5 }, Q: { w: 480, h: 270, s: 240, cx: 239.5, cy: 134.5 } }
 const LANES = 128 * 8
 /** At most this many chosen points (spec 4.9: k = max(1, union // 65536) leaves under 131072). */
 const CHOSEN = 131072
@@ -27,6 +27,25 @@ export const jobData = (jobs: { six: Six, bit?: number }[]) => {
   return data
 }
 export const sixOfJob = (data: Float32Array, i: number): Six => [data[8 * i]!, data[8 * i + 1]!, data[8 * i + 2]!, data[8 * i + 3]!, data[8 * i + 4]!, data[8 * i + 5]!]
+
+/** align.wgsl's Call as the library writes it: the level, the model, every (0: the chosen list), weighted, the jobs and
+ * blocks of the call; s, the centre, f32(1 / s), the zero (the bits of +0: the pinned functions' barrier), the damping
+ * and the tiny (harness/kernels.ts writes the same bytes). */
+export const callData = (level: Level, model: 'translation' | 'similarity', every: number, weighted: boolean, jobs: number, blocks: number) => {
+  const l = LEVELS[level]
+  const d = new DataView(new ArrayBuffer(64))
+  ;[l.w, l.h, model === 'similarity' ? 1 : 0, every, weighted ? 1 : 0, jobs, blocks, 0].forEach((v, i) => d.setUint32(4 * i, v, true))
+  ;[l.s, l.cx, l.cy, f32(1 / l.s), 0, f32(1e-6), f32(1e-12), 0].forEach((v, i) => d.setFloat32(32 + 4 * i, v, true))
+  return new Uint8Array(d.buffer)
+}
+/** align.wgsl's Iter: the loss scale's f32 reciprocal at step `it`, the step, the piece's first block */
+export const iterData = (inv: number, it: number, first: number) => {
+  const d = new DataView(new ArrayBuffer(16))
+  d.setFloat32(0, inv, true)
+  d.setUint32(4, it, true)
+  d.setUint32(8, first, true)
+  return new Uint8Array(d.buffer)
+}
 
 /** tracks._align on the card (spec 4.5): ten steps, each a sums pass and a solve pass, one job of the pace a step. */
 export const alignOn = async (device: GPUDevice) => {
@@ -51,11 +70,7 @@ export const alignOn = async (device: GPUDevice) => {
     const key = [level, model, every, weighted, jobs, blocks].join()
     const cached = calls.get(key)
     if (cached) return cached
-    const l = LEVELS[level]
-    const d = new DataView(new ArrayBuffer(64))
-    ;[l.w, l.h, model === 'similarity' ? 1 : 0, every, weighted ? 1 : 0, jobs, blocks, 0].forEach((v, i) => d.setUint32(4 * i, v, true))
-    ;[l.s, l.cx, l.cy, f32(1 / l.s), 0, f32(1e-6), f32(1e-12), 0].forEach((v, i) => d.setFloat32(32 + 4 * i, v, true))
-    const u = keep(uniform(device, new Uint8Array(d.buffer)))
+    const u = keep(uniform(device, callData(level, model, every, weighted, jobs, blocks)))
     calls.set(key, u)
     return u
   }
@@ -65,13 +80,7 @@ export const alignOn = async (device: GPUDevice) => {
     if (cached) return cached
     // (pin1) 8 ** (1 - it / 9) baked (src/baked.ts STEPS_8 of 10 steps): a fractional power is approximated
     const invs = lossInvs(scale, 10)
-    const buffers = invs.map((inv, it) => {
-      const d = new DataView(new ArrayBuffer(16))
-      d.setFloat32(0, inv, true)
-      d.setUint32(4, it, true)
-      d.setUint32(8, first, true)
-      return keep(uniform(device, new Uint8Array(d.buffer)))
-    })
+    const buffers = invs.map((inv, it) => keep(uniform(device, iterData(inv, it, first))))
     steps.set(key, buffers)
     return buffers
   }

@@ -9398,3 +9398,238 @@ Ran on this Mac: the unit project after each commit (the last, 2,113 passed and 
 timeout of tests/play/choose.test.ts at load average 46, which passed alone and in the rerun); `npm run check`;
 `npm run test:gpu-local` (15 of 15 in 14.3 s; the host word in Playwright's Chromium 151: 211 results, 0 differ, both
 adapters). No host value changed, so the PC replay was not run again.
+
+## The transform, the peaks, the maps and the luma pinned, 20 December 2026
+
+pin1, step 3: the first kernels that use the pinned functions of arithmetic.wgsl. On the same 80 shots, the Apple GPU
+and the RTX 5090 first parted at `seeds.fft` on 75. This step pins the kernels of that stage, which the cut finder and
+the gate's drag also compile.
+
+### What changed, operation by operation
+
+[src/wgsl/fft.wgsl](src/wgsl/fft.wgsl):
+- `cmul`: `prod(a.x, b.x) - prod(a.y, b.y)` and `prod(a.x, b.y) + prod(a.y, b.x)` became
+  `padd(pmul(a.x, b.x), -pmul(a.y, b.y))` and `padd(pmul(a.x, b.y), pmul(a.y, b.x))`;
+- `complexSum` (`fma(vec2f(1 + z), a, b)`) became one `padd` a lane, so `sumThree` and `sumFive` keep their order;
+- `rowsForward`: `prod(maps - mean, prod(hy, hannW))` became `pmul(padd(maps, -mean), pmul(hy, hannW))`;
+- `crossCols`: `sqrt(prod(c.x, c.x) + prod(c.y, c.y)) + tiny` became
+  `padd(pinSqrt(padd(pmul(c.x, c.x), pmul(c.y, c.y))), tiny)`, `div(1, mag)` became `divCR(1, mag)`, and the two
+  products are `pmul`;
+- `rowsInverse`: `prod(x, scale)` became `pmul`;
+- `windowMeans`: both running sums are `padd`, and `div(s, f32(h w))` became `divOdd(s, h w)`. divOdd was chosen over
+  divCR because the count stays a u32 (no integer is made a float, which WGSL rounds either way above 2^24 and the
+  lint counts) and it makes no f32 operation. Every window's h w has the odd part 2025 (2^4, 2^6 or 2^8 times it).
+  Both are the correctly rounded quotient. On this Mac's card, divOdd(s, n) and divCR(s, f32(n)) gave the same bits
+  on 3 x 65,536 sums, for n = 32400, 129600 and 518400, and both equal Math.fround(s / n). A run of the model over
+  every significand at three exponents, with both signs, for n = 32400, 129600, 518400 and 64 found 0 wrong of
+  25,165,824 for each n.
+
+[src/wgsl/peaks.wgsl](src/wgsl/peaks.wgsl):
+- `vertex`: `div(lo - hi, min(2 ((lo - 2 mid) + hi), tiny))` became
+  `divCR(padd(lo, -hi), min(pmul(2, padd(padd(lo, -pmul(2, mid)), hi)), tiny))`;
+- `merge`: `f32(w)`, `f32(h)`, `f32(xs)` and `f32(ys)` became `wholeP`, and every sum of the shift is a `padd`:
+  `padd(padd(x, vx), w/2)`, `padd(tx, -w)`, `padd(tx, -w/2)`. A compiler cannot fold `((x + vx) + w/2) - w/2` through
+  the barrier. `tiles` has no float arithmetic and did not change.
+
+[src/wgsl/maps.wgsl](src/wgsl/maps.wgsl):
+- `frameAt` reads the half precision pair itself, as arithmetic.wgsl's `luma` without FULL_LUMA. Only the links'
+  cards set FULL_LUMA, and the other arm of `luma` is arithmetic that the lint counts;
+- `halveFrame` and `halveMap`: `((a + b) + c) + d` became three `padd`, and `s * 0.25` became `pmul`;
+- `highpass` and `means`: the sums are `padd`, `div(s, f32(count))` became `divOdd(s, count)`, and the difference is
+  `padd`;
+- `bilinear`: the weights' sums and products are `padd` and `pmul`, `prod` became `pmul`, and the three `fma` became
+  `fmaExact`, which is the fma rounded once (the reference fuses here).
+
+The luma, by a new `luma16P` in arithmetic.wgsl (luma16 stays, for its other callers). Each 16 bit channel is made an
+f32 by the new `wholeP` (the bits of 2^23 + n, less 2^23, exact under 2^23). Then each product is rounded alone, and
+the sum is (red + green) + blue. These are luma16's rounded operations in its order: fma(a, b, +0) is a b rounded,
+fma(1, a, b) is a + b rounded, and the channels and weights are not negative. Its callers:
+- [src/wgsl/i420.wgsl](src/wgsl/i420.wgsl) `scan` and `linkLuma`;
+- [src/wgsl/luma32.wgsl](src/wgsl/luma32.wgsl), for words; its byte path is `pmul` and `padd` in the same order;
+- [src/wgsl/small.wgsl](src/wgsl/small.wgsl) `lumaHalf`: the luma of each pixel, then `padd` of the four and
+  `pmul(s, 0.25)`.
+
+### What stayed, and why
+
+- drag.wgsl's own `crossColumn` (a plain `sqrt`, `prod`, `div`) and the rest of small.wgsl: plan step 9. drag.wgsl
+  calls fft.wgsl's `cmul`, which is now pinned. Its counts did not change, because a call into a pinned file is not
+  counted in the caller.
+- i420.wgsl still rounds to half precision by arithmetic.wgsl's `half` (`call half`, 2). rgba.wgsl (the tab's luma)
+  still calls `luma16`: the brief named i420, small and luma32.
+- `prod`, `div`, `luma16`, `bi`, `mix4` and `samplePosition` are not changed. A pinned file stopped calling them.
+
+### The zero
+
+Every kernel here reads the uniform +0 from a uniform it already had, written by the host as the bits 0x00000000:
+- fft.wgsl: `batch.zero` (binding 0, src/seeds/transform.ts `batch`, src/analyse/cuts-gpu.ts `batchOf`);
+- peaks.wgsl: `peaks.zero` (binding 0);
+- maps.wgsl: `size.zero` (binding 3). `halveFrame` and `means` did not read that uniform before, so
+  src/seeds/transform.ts now also binds a `size(W, H)` buffer to them (`sizes.full`): one more uniform in two bind
+  groups and one buffer of 32 bytes, made once;
+- i420.wgsl: `lumaRow.zero`; luma32.wgsl: `row.zero`; small.wgsl: `pr.zero`.
+
+No new binding, and no override.
+
+### Where the pinned sequence is not the old one on a card that does not fuse
+
+The reference's hardware tests (on the PC) should be read first at these places:
+- crossCols' root: the card's `sqrt` became pinSqrt, the correctly rounded root. On a card whose sqrt is not
+  correctly rounded (this Mac: 15 of 64 in exactOf's controls), |c| changes in its last bit;
+- crossCols' 1 / |c|, the vertex's quotient, and the means of highpass, `means` and windowMeans: `div` became divCR
+  or divOdd. `div` is correctly rounded only where its `fma` is a true fma. Where a card splits that fma, the result
+  differs. With a true fma, both give the same bits;
+- the bilinear read: the true `fma` became fmaExact. That is the same on a card with a true fma, and different where
+  a card split it;
+- a product that is exactly -0 (a negative value times a zero, as with the twiddle (1, -0) of k = 0, or a flat
+  window): `prod(a, b, +0)` gave +0, and `pmul` keeps -0. A sum with a nonzero value is unchanged. A zero that is
+  only a sum of such zeros keeps the sign -0, for example a surface height of a window that is all zeros. The stage
+  text tells -0 apart;
+- on cards that fold or fuse, everything that was folded or fused before. On this Mac the old `merge` was folded: a
+  planted plain `((x + vx) + w/2) - w/2` gives 974 words apart (below). This is why the 26 shots' slots moved by up
+  to 2^-14.
+
+### What a card that fuses would do, and what the lint does not see
+
+The study named, for these kernels: the plain root of crossCols, the fold in merge, and a fused
+`prod(a, b, zero) + c`. In fft.wgsl, peaks.wgsl and maps.wgsl, every f32 `+`, `-` and `*` is now one named call. There
+is no `fma`, no plain `/` and no `sqrt` left: the lint counts 0 for all three in tests/wgsl/counts.json. i420.wgsl
+`{"call half": 2}` and luma32.wgsl `{}` moved to the pinned list. small.wgsl fell from 25 `*`, 48 `+`, 33 `call prod`
+and 3 `fma one` to 24, 45, 30 and 0.
+
+The lint does not see:
+- whether a compiler proves the uniform zero (a driver that specializes on a uniform's value);
+- subnormals that a card flushes, in the named functions, in `unpack2x16float` or in comparisons;
+- a domain left: wholeP over 2^23, fmaExact with a product under about 2^-78, divCR outside the normal range;
+- that the module the library compiles is the one it linted. The kernel words test below sees that.
+
+The lint counts `f32(n)` of an integer even where it is exact, because it cannot see the range. The fixture
+"an integer made a float" in tests/wgsl/lint.test.ts shows this. The pinned files make such numbers by wholeP. No
+rule of the lint was changed. Its list of named functions gained `wholeP` and `luma16P`. Their bodies are held by the
+existing test that walks the pinned part of arithmetic.wgsl as a pinned file, which still finds only samplePositionP's
+`f32(2 * i)`.
+
+### The words
+
+exactOf's words have 3,850 cases (3,642 before). The new cases are at the end, so that every case before them is
+drawn as before:
+- `luma16P` (96, family `fuse`);
+- `wholeP` (64, family `count`);
+- divOdd by 518400, 129600 and 64 (48, family `count`).
+
+A unit test plants a card that fuses luma16P's sums, and the `fuse` family sees it. On this Mac: 0 differ on both
+adapters, and the same 159 controls as before.
+
+### The kernel words (tests/kernels.gpu.test.ts)
+
+Each kernel is compiled as the library compiles it: arithmetic.wgsl, a newline, the kernel's file, and the library's
+constants. Each runs on made-up inputs with the uniforms the library writes. Every word it writes is compared with
+[harness/kernel-model.ts](harness/kernel-model.ts), the kernels written again operation by operation on
+src/link/pinned.ts ([harness/kernels.ts](harness/kernels.ts)). [tests/kernel-model.test.ts](tests/kernel-model.test.ts)
+holds the model to the mathematics in doubles: the transform against the DFT for every length, a moved window found
+at its shift, the vertex, the bilinear read and the means.
+
+| Kernel | What runs | Words |
+| --- | --- | --- |
+| fft | windowMeans, rowsForward, cols, crossCols and rowsInverse on 2 x 24 windows of 135 x 240 (one all zeros, one constant; B is A moved by (5, -3)) | 4,698,048 |
+| peaks | tiles and merge: bumps at fractional places by every edge, a far one, equal heights, a zero and a -1.5 surface (135 x 240, count 4; 270 x 480, count 1), and 4,096 drawn 4 x 4 surfaces | 99,852 |
+| maps | halveFrame, halveMap, both highpasses, means and 5 of the 41 zoomed maps on a drawn frame of half precision luma (zeros, subnormal halves, a flat block) | 4,017,600 |
+| luma | luma32 (words and bytes), i420 linkLuma and scan, small's lumaHalf, on drawn frames | 7,290,000 |
+
+On this Mac, all of them are equal to the model on both adapters. luma16 against luma16P in one kernel on 2^20 drawn
+words: 0 apart, so on this card the luma words cannot change.
+
+Which input catches what:
+- a fused product or a regrouped sum: drawn values of full significand everywhere;
+- the fold in merge: peaks at fractional places, by every edge;
+- a plain root or quotient: 24 windows of drawn spectra, every pixel of the maps, every vertex;
+- a split fma: the drawn maps and places of the bilinear read.
+
+A vertex's last bits reach a slot only where they cross a rounding of x + vx + w/2. On the library's sizes, that ulp
+is 2^8 or more times vx's. The first peaks inputs (35 peaks) saw no planted quotient or order in the vertex. The 4,096
+surfaces of 4 x 4 (w/2 = 2) were added, and then they did.
+
+Red on a planted fault: each of 13 faults, planted in turn with `CADENCE_PLANT`, failed its kernel's test on both
+adapters (words apart on the default adapter):
+
+| Plant | What | Apart |
+| --- | --- | --- |
+| fft-root | pinSqrt as sqrt | 1,302,503 |
+| fft-quotient | divCR(1, mag) as 1 / mag | 1,228,011 |
+| fft-fused | cmul's difference as fma | 3,108,996 |
+| fft-order | sumFive regrouped | 3,216,545 |
+| fft-mean | divOdd as s / f32(h w) | 58,423 (1 of 48 means) |
+| peaks-fold | the study's plain shift | 974 |
+| peaks-quotient | the vertex's divCR as / | 257 |
+| peaks-order | the vertex's sum regrouped | 349 |
+| maps-mean | highpass's divOdd as / | 189,140 |
+| maps-unfused | one fmaExact as padd of pmul | 68,408 |
+| maps-order | halveFrame regrouped | 4,080 |
+| luma-order | (red + green) + blue regrouped | 634,804 |
+| luma-fused | green's product fused | 624,113 |
+
+The fold had to be planted in both sums. With only the first sum plain, 2 words were apart.
+
+### The card's own answers before and after (this Mac, 26 shots)
+
+The example was built in a clone of e336230 in scratch (worker 755,221 bytes). The lead's script ran it on the 26
+shots of machine2's jobs, and the records were compared with step 1's (`mac-pin1-on-80`, the same 26):
+- `--require shot,cuts,planes,luma16,luma32,scout`: passed. Those six stages are unchanged on 26 of 26, the cut
+  finder's verdicts too;
+- the first stage that differs is `seeds.fft` on 26 of 26. Slots move by up to 6.1e-5 (the shift now rounded at the
+  size of x + w/2, as on the 5090 and the AMD part before) and heights move in the last bits (the root);
+- decisions changed on 3 shots: Re:Zero 21791 from refused at 3.06% to converted at 0.034%, Tongari 23652 from
+  converted at 0.35% to refused at 0.67%, and Wistoria 22949 (refused at 0.91%, now 1.07%, only its reason's
+  number). Shares changed on 11, and the plan on 2 (5 by the `plan` stage's hash). Each begins at `seeds.fft`;
+- `seeds.fft` (every instance of the stage) is the same on 26 of 26 as in the machine2 study's pinned records, both
+  of this Mac (`mac-pinned-on`) and of the RTX 5090 (`pc-5090-pinned-on`). Those records come from another build,
+  so this is not the lead's proof of three cards on 80 shots. But the two cards' pinned transforms and peaks, made
+  another way, gave these words.
+
+### Cost on this Mac
+
+`CADENCE_COST=1 npm run test:gpu-local`, tests/kernels.gpu.test.ts. The library's sizes: one frame's 24 windows and
+the quarter, one pair's inverses and peaks, and the 41 scales. Each kind runs in a pass of its own with timestamps,
+its dispatches 8 times over, because Chrome quantizes a timestamp to about 0.1 ms. The kinds of e336230 and of
+6470417's kernel files alternate, 3 rounds of 7 runs, and the medians of 21 are below. The default adapter, in ms a
+frame and a pair:
+
+| Kind | Before | After | Ratio |
+| --- | --- | --- | --- |
+| windowMeans | 0.7045 | 0.6799 | 0.965 |
+| rowsForward | 0.9093 | 1.1059 | 1.216 |
+| cols | 0.7782 | 0.8110 | 1.042 |
+| crossCols | 1.0568 | 1.1633 | 1.101 |
+| rowsInverse | 0.9257 | 1.1305 | 1.221 |
+| tiles | 0.8765 | 0.8847 | 1.009 |
+| merge | 0.0492 | 0.0410 | 0.833 |
+| highpass | 0.3686 | 0.4915 | 1.333 |
+| zoomed | 0.4178 | 0.6472 | 1.549 |
+
+The transform's kinds together went from 4.3745 to 4.8906 ms (1.118x), and the peaks' from 0.9257 to 0.9257 ms
+(1.000x). Low-power is the same GPU: 1.108x and 0.991x. The plan's stop line, at most 1.05x for the transform and
+the peaks, is for the integrated AMD adapter, and this Mac's transform is over it. The barrier is one integer XOR an
+operation, and the radix 2 stages (rows of 960, 480 and 240) show it most.
+
+### What ran
+
+On this Mac:
+- the unit project and `npm run check` after every commit (the last, 2,120 passed and 84 skipped), with both lints in
+  it;
+- `npm run test:gpu-local`: 24 of 24 in 16.3 s;
+- `npm run stage:alpha` in a clone: the seven files. The type files and index.js are the same bytes as 6470417's.
+  The worker grew from 748,434 to 755,221 bytes;
+- the 26 shots and the cost above.
+
+Not run: anything on the PC. The reference's hardware tests (seeds, scout, cuts and gate, which need the golden data)
+did not run, and neither did the 80 shots on three cards or the cost on the integrated AMD adapter.
+
+### Commands
+
+From `web/`, on this Mac (the PC through `rig/run.sh`, `npm run test:gpu`):
+
+```sh
+CADENCE_OUT="$out" npm run test:gpu-local
+CADENCE_PLANT=fft-root CADENCE_OUT="$out" npm run test:gpu-local   # must fail
+CADENCE_COST=1 CADENCE_OUT="$out" npm run test:gpu-local           # results/kernel-cost-<power>.json
+node tools/stages-compare.ts "$records/mac-pin1-26" "$records/mac-pin3-on-26" --require shot,cuts,planes,luma16,luma32,scout
+```

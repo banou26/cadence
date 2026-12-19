@@ -95,4 +95,70 @@ describe('the kernels\' model', () => {
     for (const x of half) s += x
     expect(hp[0]).toBeCloseTo(half[0]! - s / half.length, 6)
   })
+
+  // (pin1, step 4) align.wgsl and normal.wgsl
+  it('weighs bicubic as torch\'s cubic convolution (A = -0.75) and reads B and its differences as the convolution does in doubles', () => {
+    const A = -0.75
+    const far = (x: number) => ((A * x - 5 * A) * x + 8 * A) * x - 4 * A, near = (x: number) => ((A + 2) * x - (A + 3)) * x * x + 1
+    const weights = (t: number) => [far(t + 1), near(t), near(1 - t), far(2 - t)]
+    for (const t of [0, 0.25, 0.5, f(0.3141592), f(0.9999)]) {
+      const w = M.cubicWeights(t), exact = weights(t)
+      w.forEach((v, i) => expect(Math.abs(v - exact[i]!)).toBeLessThan(1e-6))
+      expect(Math.abs(w.reduce((s, v) => s + v, 0) - 1)).toBeLessThan(1e-6)
+    }
+    const w = 64, h = 48, rnd = seeded(17)
+    const lb = Float32Array.from({ length: w * h }, () => f(0.5 + rnd()))
+    const at = (x: number, y: number) => lb[Math.min(Math.max(y, 0), h - 1) * w + Math.min(Math.max(x, 0), w - 1)]!
+    const channels = (x: number, y: number) => [at(x, y), x > 0 && x < w - 1 ? (at(x + 1, y) - at(x - 1, y)) / 2 : 0, y > 0 && y < h - 1 ? (at(x, y + 1) - at(x, y - 1)) / 2 : 0]
+    for (const [sx, sy] of [[10.25, 7.5], [f(30.123), f(20.987)], [3, 4], [0.4, 46.6], [62.9, 0.2]]) {
+      const x0 = Math.floor(sx!), y0 = Math.floor(sy!), wx = weights(sx! - x0), wy = weights(sy! - y0)
+      const want = [0, 1, 2].map((ch) => wy.reduce((s, b, r) => s + b * wx.reduce((t, a, c) => t + a * channels(x0 - 1 + c, y0 - 1 + r)[ch]!, 0), 0))
+      M.bicubicAt(lb, w, h, sx!, sy!).forEach((v, ch) => expect(Math.abs(v - want[ch]!), `${sx} ${sy} ${ch}`).toBeLessThan(1e-6))
+    }
+  })
+
+  it('adds the normal equations as in doubles, and solves them as Cholesky does in doubles', () => {
+    const rnd = seeded(13)
+    const lanes = Array.from({ length: 128 }, () => new Float32Array(20))
+    const exact = new Float64Array(20)
+    for (let i = 0; i < 1024; i++) {
+      const [x, y, u, v, w, r] = [f(rnd() * 0.1), f(rnd() * 0.1), f(rnd()), f(rnd()), f(rnd() + 0.5), f(rnd() * 0.01)]
+      M.addSimilarity(lanes[i >> 3]!, x, y, u, v, w, r)
+      const J = [x, y, x * u + y * v, y * u - x * v, 1]
+      let k = 0
+      for (let a = 0; a < 5; a++) for (let c = a; c < 5; c++) exact[k++]! += J[a]! * w * J[c]!
+      for (let a = 0; a < 5; a++) exact[15 + a]! += J[a]! * w * r
+    }
+    const sums = M.writeNormal(lanes)
+    for (let k = 0; k < 20; k++) expect(Math.abs(sums[k]! - exact[k]!)).toBeLessThan(1e-4 * (1 + Math.abs(exact[k]!)))
+    // the solve: a translation job, its system H s = g with H = diag(4, 9, 1) + damping, g = (2, -3, 0.5)
+    const c: M.AlignCall = { w: 960, h: 540, model: 0, every: 0, weighted: true, blocks: 1, s: 480, cx: 479.5, cy: 269.5, invS: f(1 / 480), damp: f(1e-6), tiny: f(1e-12) }
+    const partial = new Float32Array(20)
+    partial.set([4, 0, 0, 9, 0, 1], 0)
+    partial.set([2, -3, 0.5], 15)
+    const jobs = new Float32Array([1, 0, 0, 0, 1, 0, 0.1, 0])
+    M.alignSolve(c, jobs, 1, 1, partial)
+    const mean = 14 / 3, add = 1e-6 * mean + 1e-12
+    const want = [-2 / (4 + add) / 480, 3 / (9 + add) / 480, 0.1 - 0.5 / (1 + add)]
+    expect(Math.abs(jobs[2]! - want[0]!)).toBeLessThan(1e-9)
+    expect(Math.abs(jobs[5]! - want[1]!)).toBeLessThan(1e-9)
+    expect(Math.abs(jobs[6]! - want[2]!)).toBeLessThan(1e-6)
+  })
+
+  it('sees a fused cubic weight in the zoom\'s sums on drawn places (the kernel words\' inputs), in the model', () => {
+    const w = 96, h = 54, rnd = seeded(19)
+    const la = Float32Array.from({ length: w * h }, () => f(0.5 + rnd())), lb = Float32Array.from({ length: w * h }, () => f(0.5 + rnd()))
+    const c: M.AlignCall = { w, h, model: 1, every: 1, weighted: false, blocks: Math.ceil(w * h / 1024), s: 48, cx: 47.5, cy: 26.5, invS: f(1 / 48), damp: f(1e-6), tiny: f(1e-12) }
+    const job = () => Float32Array.from([f(1.01), f(0.003), f(0.0042), f(-0.002), f(0.993), f(-0.0061), 0, 0])
+    const sums = () => {
+      const partial = new Float32Array(c.blocks * 20)
+      M.alignSums(c, { la, lb }, job(), 1, f(40), 0, 0, c.blocks, partial)
+      return partial
+    }
+    const plain = sums()
+    M.modelPlant.name = 'fused-weight'
+    let fused: Float32Array
+    try { fused = sums() } finally { M.modelPlant.name = '' }
+    expect(plain.filter((v, i) => v !== fused[i]).length).toBeGreaterThan(plain.length / 4)
+  })
 })

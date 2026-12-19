@@ -4,14 +4,18 @@ import { bind, open, pipeline, read, scoped, storage, uniform } from '../src/dev
 import { f16bits, f32, H, W } from '../src/host.ts'
 import { WEIGHTS } from '../src/analyse/cuts.ts'
 import * as P from '../src/link/pinned.ts'
+import { lossInvs } from '../src/loss.ts'
+import { callData, iterData, LEVELS, type Level } from '../src/seeds/align.ts'
 import { hann, SCALES, WINDOWS } from '../src/seeds/host.ts'
 import { permutation, PLACES, SHAPES, twiddles, zoomPlaces } from '../src/seeds/transform.ts'
 import { BT709, lumaParams, UNIT } from '../src/source/host.ts'
+import alignWgsl from '../src/wgsl/align.wgsl?raw'
 import arithmeticWgsl from '../src/wgsl/arithmetic.wgsl?raw'
 import fftWgsl from '../src/wgsl/fft.wgsl?raw'
 import i420Wgsl from '../src/wgsl/i420.wgsl?raw'
 import luma32Wgsl from '../src/wgsl/luma32.wgsl?raw'
 import mapsWgsl from '../src/wgsl/maps.wgsl?raw'
+import normalWgsl from '../src/wgsl/normal.wgsl?raw'
 import peaksWgsl from '../src/wgsl/peaks.wgsl?raw'
 import smallWgsl from '../src/wgsl/small.wgsl?raw'
 import * as M from './kernel-model.ts'
@@ -27,7 +31,7 @@ import * as M from './kernel-model.ts'
 export type Plant = { file: string, from: string, to: string }
 const SOURCES: Record<string, string> = {
   'arithmetic.wgsl': arithmeticWgsl, 'fft.wgsl': fftWgsl, 'peaks.wgsl': peaksWgsl, 'maps.wgsl': mapsWgsl,
-  'i420.wgsl': i420Wgsl, 'luma32.wgsl': luma32Wgsl, 'small.wgsl': smallWgsl,
+  'i420.wgsl': i420Wgsl, 'luma32.wgsl': luma32Wgsl, 'small.wgsl': smallWgsl, 'normal.wgsl': normalWgsl, 'align.wgsl': alignWgsl,
 }
 /** the text of a source, planted */
 const text = (file: string, plant?: Plant) => {
@@ -38,6 +42,9 @@ const text = (file: string, plant?: Plant) => {
 }
 /** a kernel's module as the library joins it */
 const moduleOf = (file: string, plant?: Plant, texts?: Record<string, string>) => (texts?.['arithmetic.wgsl'] ?? text('arithmetic.wgsl', plant)) + '\n' + (texts?.[file] ?? text(file, plant))
+/** align.wgsl's module as src/seeds/align.ts joins it: arithmetic.wgsl, normal.wgsl, align.wgsl */
+const alignModule = (plant?: Plant, texts?: Record<string, string>) =>
+  [texts?.['arithmetic.wgsl'] ?? text('arithmetic.wgsl', plant), texts?.['normal.wgsl'] ?? text('normal.wgsl', plant), texts?.['align.wgsl'] ?? text('align.wgsl', plant)].join('\n')
 
 const gpus = new Map<Power, Promise<Gpu>>()
 const gpu = (power: Power) => {
@@ -441,7 +448,213 @@ fn lumaAgainst(@builtin(global_invocation_id) g: vec3u) {
   return result(g, 'luma', out, { against: { cases: n, apart, off } })
 }
 
-const WORDS = { fft: fftWords, peaks: peaksWords, maps: mapsWords, luma: lumaWords }
+// ---------------------------------------------------------------------------------------------------------------
+// (pin1, step 4) align.wgsl and normal.wgsl
+
+/** a made-up level of w x h: smooth texture (two waves and a ridge) with drawn noise of full significand, values about
+ * 0.2 to 0.8; B is A read at a zoom of 1.012 about the centre and moved by (1.37, -0.61) level pixels, plus other noise */
+const levelPair = (next: () => number, w: number, h: number) => {
+  const base = (x: number, y: number) => 0.5 + 0.18 * Math.sin(0.061 * x + 0.037 * y) + 0.12 * Math.cos(0.083 * y - 0.029 * x) + 0.05 * Math.sin(0.4 * x) * Math.cos(0.31 * y)
+  const la = new Float32Array(w * h), lb = new Float32Array(w * h)
+  const cx = (w - 1) / 2, cy = (h - 1) / 2
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      la[y * w + x] = f32(base(x, y) + 0.01 * (P.ofBits(0x3f800000 | (next() & 0x7fffff)) - 1.5))
+      lb[y * w + x] = f32(base(cx + (x - cx) / 1.012 - 1.37, cy + (y - cy) / 1.012 + 0.61) + 0.01 * (P.ofBits(0x3f800000 | (next() & 0x7fffff)) - 1.5))
+    }
+  }
+  return { la, lb }
+}
+/** a job's six numbers near the identity, every word of full significand, then its offset and bit */
+const jobNear = (next: () => number, similarity: boolean, bit: number) => {
+  const small = (scale: number) => f32(scale * (P.ofBits(0x3f800000 | (next() & 0x7fffff)) - 1.5))
+  return similarity
+    ? [f32(1 + small(0.02)), small(0.01), small(0.01), small(0.01), f32(1 + small(0.02)), small(0.01), 0, bit]
+    : [1, 0, small(0.02), 0, 1, small(0.02), 0, bit]
+}
+
+/** the solve's inputs on their own: `jobs` jobs of `blocks` partial sums each whose total is a scaled diagonal dominant
+ * matrix (so the Cholesky stays real) with drawn diagonals over 2^-2 .. 2^8 and drawn right sides */
+const solveInputs = (next: () => number, model: number, jobs: number, blocks: number) => {
+  const m = model === 1 ? 5 : 3
+  const partial = new Float32Array(jobs * blocks * 20)
+  const u = () => P.ofBits(0x3f800000 | (next() & 0x7fffff)) - 1.5
+  for (let j = 0; j < jobs; j++) {
+    const diag = Array.from({ length: m }, () => drawn(next, -2, 7))
+    const total = new Float64Array(20)
+    let k = 0
+    for (let a = 0; a < m; a++) for (let c = a; c < m; c++) total[k++] = a === c ? Math.abs(diag[a]!) : 0.3 * u() * Math.sqrt(Math.abs(diag[a]! * diag[c]!))
+    for (let a = 0; a < m; a++) total[15 + a] = drawn(next, -6, 4)
+    for (let b = 0; b < blocks; b++) for (let i = 0; i < 20; i++) partial[(j * blocks + b) * 20 + i] = f32(total[i]! * [0.5, 0.3125, 0.1875][b % 3]!)
+  }
+  return partial
+}
+
+/** align.wgsl, as src/seeds/align.ts compiles it and writes its uniforms (callData, iterData): the zoom (sums and solve,
+ * ten steps at the quarter level on every point, then ten at the half level on every 7th; 3 jobs), the refinements
+ * (load from candidates, ten steps on a chosen list of 30,000 points in pieces of 8 blocks, store; 12 jobs, translation
+ * then similarity), and the solve on its own (512 jobs of made-up sums, both models). Every word of the partial sums
+ * after each sums pass, the jobs after each solve, the marks and jobs of load and the candidates after store, against
+ * harness/kernel-model.ts. What catches what: the drawn levels and places give every cubic weight, tap and product full
+ * significands (a fused weight or a regrouped sum moves words); the loss weight 1 / g^2 at every point, and the
+ * 512 + 60 solves' roots and quotients (a card's own division or root is not correctly rounded on some). */
+const alignWords = async (g: Gpu, plant?: Plant) => {
+  const { device } = g
+  const code = alignModule(plant)
+  const pipe = (entry: string) => pipeline(device, `kernel words align ${entry}`, code, {}, entry)
+  const sumsP = await pipe('sums'), solveP = await pipe('solve'), loadP = await pipe('load'), storeP = await pipe('store')
+  const next = generator(20261227)
+  const out = tally()
+  const made: GPUBuffer[] = []
+  const keep = <T extends GPUBuffer>(b: T) => { made.push(b); return b }
+  const none = keep(storage(device, 16))
+  const callOf = (level: Level, model: 'translation' | 'similarity', every: number, weighted: boolean, jobs: number, blocks: number): M.AlignCall => {
+    const l = LEVELS[level]
+    return { w: l.w, h: l.h, model: model === 'similarity' ? 1 : 0, every, weighted, blocks, s: l.s, cx: l.cx, cy: l.cy, invS: f32(1 / l.s), damp: f32(1e-6), tiny: f32(1e-12) }
+  }
+  /** ten steps of a call: each sums pass (in pieces of `piece` blocks) and solve on the card and in the model, compared */
+  const steps = async (name: string, c: M.AlignCall, level: Level, model: 'translation' | 'similarity', maps: M.AlignMaps, bufs: { la: GPUBuffer, lb: GPUBuffer, points: GPUBuffer, marks: GPUBuffer, header: GPUBuffer },
+    jobsB: GPUBuffer, jobs: Float32Array, count: number, piece: number) => {
+    const u = keep(uniform(device, callData(level, model, c.every, c.weighted, count, c.blocks)))
+    const partialB = keep(storage(device, count * c.blocks * 20 * 4))
+    const partial = new Float32Array(count * c.blocks * 20)
+    const invs = lossInvs(2 / 255, 10)
+    for (let it = 0; it < 10; it++) {
+      const list: Dispatch[] = []
+      for (let first = 0; first < c.blocks; first += piece) {
+        const n = Math.min(piece, c.blocks - first)
+        const itB = keep(uniform(device, iterData(invs[it]!, it, first)))
+        list.push([sumsP, [u, itB, bufs.la, bufs.lb, bufs.points, bufs.marks, jobsB, partialB, bufs.header], n, count])
+        M.alignSums(c, maps, jobs, count, invs[it]!, it, first, n, partial)
+      }
+      run(device, list)
+      compare(out, `${name} sums ${it}`, await readAll(device, partialB, partial.byteLength), partial)
+      const itB = keep(uniform(device, iterData(invs[it]!, it, 0)))
+      run(device, [[solveP, [u, itB, undefined, undefined, undefined, undefined, jobsB, partialB], count]])
+      M.alignSolve(c, jobs, count, it, partial)
+      compare(out, `${name} solve ${it}`, await readAll(device, jobsB, jobs.byteLength), jobs)
+    }
+  }
+  try {
+    // the zoom: Q then H, 3 jobs (the library runs one a pair; a call takes several)
+    {
+      const q = levelPair(next, 480, 270), hh = levelPair(next, 960, 540)
+      const jobs = Float32Array.from([0, 1, 2].flatMap(() => jobNear(next, true, 0)))
+      const jobsB = keep(storage(device, jobs))
+      const qB = { la: keep(storage(device, q.la)), lb: keep(storage(device, q.lb)), points: none, marks: none, header: none }
+      const hB = { la: keep(storage(device, hh.la)), lb: keep(storage(device, hh.lb)), points: none, marks: none, header: none }
+      await steps('zoom Q', callOf('Q', 'similarity', 1, false, 3, Math.ceil(480 * 270 / 1024)), 'Q', 'similarity', q, qB, jobsB, jobs, 3, 1 << 20)
+      await steps('zoom H', callOf('H', 'similarity', 7, false, 3, Math.ceil(Math.ceil(960 * 540 / 7) / 1024)), 'H', 'similarity', hh, hB, jobsB, jobs, 3, 1 << 20)
+    }
+    // the refinements: a chosen list in raster order, each job its own bit; load, ten steps, store
+    for (const model of ['translation', 'similarity'] as const) {
+      const { w, h } = LEVELS.H
+      const maps = levelPair(next, w, h)
+      const mask = new Uint32Array(w * h)
+      for (let i = 0; i < mask.length; i++) if (next() % 9 === 0) mask[i] = 1 << (next() % 12)
+      const length = 30000
+      const picked = new Set<number>()
+      while (picked.size < length) picked.add(next() % (w * h))
+      const points = Uint32Array.from([...picked].sort((a, b) => a - b))
+      const K = 12
+      const cands = Float32Array.from(Array.from({ length: K }, (_, k) => jobNear(next, model === 'similarity', 0).slice(0, 6).concat([f32(0.25 * k), f32(-0.5 * k)])).flat())
+      const which = Uint32Array.from({ length: K }, (_, k) => ((K - 1 - k) | (k << 16)) >>> 0)
+      const bufs = { la: keep(storage(device, maps.la)), lb: keep(storage(device, maps.lb)), points: keep(storage(device, points)), marks: keep(storage(device, 4 * length)),
+        header: keep(storage(device, Uint32Array.of(length, 1, length, 0))) }
+      const maskB = keep(storage(device, mask)), candsB = keep(storage(device, cands)), whichB = keep(storage(device, which)), jobsB = keep(storage(device, 8 * 4 * K))
+      const blocks = Math.ceil(length / 1024)
+      const c = callOf('H', model, 0, true, K, blocks)
+      const lu = keep(uniform(device, callData('H', 'translation', 0, true, K, 0)))
+      run(device, [[loadP, [lu, undefined, undefined, undefined, bufs.points, maskB, jobsB, undefined, bufs.header, undefined, bufs.marks, undefined, undefined, undefined, candsB, whichB], Math.ceil(Math.max(K, length) / 64)]])
+      const loaded = M.alignLoad(w, h, points, length, mask, cands, which)
+      compare(out, `refine ${model} load marks`, await readAll(device, bufs.marks, 4 * length), loaded.marks)
+      compare(out, `refine ${model} load jobs`, await readAll(device, jobsB, 8 * 4 * K), loaded.jobs)
+      const jobs = loaded.jobs
+      await steps(`refine ${model}`, c, 'H', model, { ...maps, points, marks: loaded.marks, length }, bufs, jobsB, jobs, K, 8)
+      run(device, [[storeP, [lu, undefined, undefined, undefined, undefined, undefined, jobsB, undefined, undefined, undefined, undefined, undefined, undefined, undefined, candsB, whichB], 1]])
+      M.alignStore(jobs, cands, which)
+      compare(out, `refine ${model} store`, await readAll(device, candsB, cands.byteLength), cands)
+    }
+    // the solve alone: 512 jobs of made-up sums a model, 3 blocks
+    for (const model of ['translation', 'similarity'] as const) {
+      const count = 512, blocks = 3
+      const c = callOf('H', model, 0, true, count, blocks)
+      const partial = solveInputs(next, c.model, count, blocks)
+      const jobs = Float32Array.from(Array.from({ length: count }, (_, j) => jobNear(next, model === 'similarity', j % 12)).flat())
+      const u = keep(uniform(device, callData('H', model, 0, true, count, blocks)))
+      const jobsB = keep(storage(device, jobs)), partialB = keep(storage(device, partial))
+      for (const it of [0, 5]) {
+        const itB = keep(uniform(device, iterData(1, it, 0)))
+        run(device, [[solveP, [u, itB, undefined, undefined, undefined, undefined, jobsB, partialB], count]])
+        M.alignSolve(c, jobs, count, it, partial)
+        compare(out, `solve ${model} ${it}`, await readAll(device, jobsB, jobs.byteLength), jobs)
+      }
+    }
+    return result(g, 'align', out)
+  } finally {
+    for (const b of made) b.destroy()
+  }
+}
+
+/** normal.wgsl alone (addTranslation, addSimilarity, writeNormal) in a kernel of its own: 512 blocks of 1,024 drawn
+ * samples (x, y, u, v, w, r) a model, every eleventh weight 0, the sums of each block against the model */
+const normalWords = async (g: Gpu, plant?: Plant) => {
+  const { device } = g
+  const code = [text('arithmetic.wgsl', plant), text('normal.wgsl', plant), `
+struct NormalWords { blocks: u32, p0: u32, p1: u32, p2: u32, zero: f32, q0: f32, q1: f32, q2: f32 }
+@group(0) @binding(0) var<uniform> nw: NormalWords;
+@group(0) @binding(1) var<storage, read> samples: array<f32>;
+@group(0) @binding(2) var<storage, read_write> partial: array<f32>;
+@compute @workgroup_size(128)
+fn normalWords(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) lane: u32) {
+  let z = nw.zero;
+  var sums: NormalSums;
+  for (var k = 0u; k < PER; k++) {
+    let i = ((group.x * LANES + lane) * PER + k) * 6u;
+    if (samples[i + 4u] == 0.0) { continue; }
+    if (group.y == 1u) {
+      addSimilarity(&sums, samples[i], samples[i + 1u], samples[i + 2u], samples[i + 3u], samples[i + 4u], samples[i + 5u], z);
+    } else {
+      addTranslation(&sums, samples[i], samples[i + 1u], samples[i + 4u], samples[i + 5u], z);
+    }
+  }
+  writeNormal(sums, lane, (group.y * nw.blocks + group.x) * 20u, z);
+}`].join('\n')
+  const pipe = await pipeline(device, 'kernel words normal', code, {}, 'normalWords')
+  const next = generator(20261228)
+  const blocks = 512
+  const samples = new Float32Array(blocks * 1024 * 6)
+  for (let i = 0; i < blocks * 1024; i++) {
+    samples.set([drawn(next, -9, -3), drawn(next, -9, -3), drawn(next, -2, 0), drawn(next, -2, 0), i % 11 === 0 ? 0 : Math.abs(drawn(next, -3, -1)), drawn(next, -8, -2)], 6 * i)
+  }
+  const u = uniform(device, new Uint32Array([blocks, 0, 0, 0, 0, 0, 0, 0])), sb = storage(device, samples), pb = storage(device, 2 * blocks * 20 * 4)
+  try {
+    run(device, [[pipe, [u, sb, pb], blocks, 2]])
+    const want = new Float32Array(2 * blocks * 20)
+    for (let model = 0; model < 2; model++) {
+      for (let b = 0; b < blocks; b++) {
+        const lanes = Array.from({ length: 128 }, () => new Float32Array(20))
+        for (let lane = 0; lane < 128; lane++) {
+          for (let k = 0; k < 8; k++) {
+            const i = ((b * 128 + lane) * 8 + k) * 6
+            const [x, y, uu, v, w, r] = samples.subarray(i, i + 6) as unknown as number[]
+            if (w === 0) continue
+            if (model === 1) M.addSimilarity(lanes[lane]!, x!, y!, uu!, v!, w!, r!)
+            else M.addTranslation(lanes[lane]!, x!, y!, w!, r!)
+          }
+        }
+        want.set(M.writeNormal(lanes), (model * blocks + b) * 20)
+      }
+    }
+    const out = tally()
+    compare(out, 'normal sums', await readAll(device, pb, want.byteLength), want)
+    return result(g, 'normal', out)
+  } finally {
+    for (const x of [u, sb, pb]) x.destroy()
+  }
+}
+
+const WORDS = { fft: fftWords, peaks: peaksWords, maps: mapsWords, luma: lumaWords, align: alignWords, normal: normalWords }
 export type Kernel = keyof typeof WORDS
 
 /** a pinned kernel's words on `power`'s card against the model (a planted fault in one source, a test's question) */
@@ -484,7 +697,8 @@ export const kernelCost = async (power: Power, runs: number, texts: Record<strin
       if (!tables.has(n)) tables.set(n, { perm: keep(storage(device, permutation(n))), tw: keep(storage(device, twiddles(n))), hann: keep(storage(device, hann(n))) })
       return tables.get(n)!
     }
-    const kinds: Record<string, Dispatch[]> = { halveFrame: [], halveMap: [], highpass: [], zoomed: [], windowMeans: [], rowsForward: [], cols: [], crossCols: [], rowsInverse: [], tiles: [], merge: [] }
+    const kinds: Record<string, Dispatch[]> = { halveFrame: [], halveMap: [], highpass: [], zoomed: [], windowMeans: [], rowsForward: [], cols: [], crossCols: [], rowsInverse: [], tiles: [], merge: [],
+      'zoom Q': [], 'zoom H': [], refine: [] }
     // halveFrame reads the uniform at binding 3 only since step 3: an older text's layout has no binding there
     const halveBody = /fn halveFrame[\s\S]*?\n}\n/.exec(mapsCode)?.[0] ?? ''
     kinds.halveFrame!.push([await maps('halveFrame'), [frame, undefined, half, halveBody.includes('size.') ? sizes.full : undefined], 960 / 16, Math.ceil(540 / 16)])
@@ -523,6 +737,35 @@ export const kernelCost = async (power: Power, runs: number, texts: Record<strin
     await forward(270, 480, 480, [{ map: 0, r0: 0, c0: 0, mean: 24, a: 0, b: 0, out: 0 }], highQ, means)
     const zoomSpec = await forward(270, 480, 480, Array.from({ length: SCALES.length }, (_, j) => ({ map: j * 129600, r0: 0, c0: 0, mean: j, a: 0, b: 0, out: j })), moved, movedMeans)
     await inverse(270, 480, SCALES.length, zoomSpec, 1)
+    // (pin1, step 4) the zoom (one job: ten steps of sums and solve on every point of the quarter level, and on every 7th
+    // of the half level) and a refinement (12 jobs, ten steps on 65,536 chosen points), as src/seeds/align.ts dispatches them
+    {
+      const alignCode = alignModule(undefined, texts)
+      const align = (entry: string) => pipeline(device, `${salt} align ${entry}`, alignCode, {}, entry)
+      const sumsP = await align('sums'), solveP = await align('solve')
+      const none = keep(storage(device, 16))
+      const invs = lossInvs(2 / 255, 10)
+      const its = invs.map((inv, it) => keep(uniform(device, iterData(inv, it, 0))))
+      const tenSteps = (kind: string, level: Level, model: 'translation' | 'similarity', every: number, count: number, blocks: number, la: GPUBuffer, lb: GPUBuffer,
+        points: GPUBuffer, marks: GPUBuffer, header: GPUBuffer) => {
+        const u = keep(uniform(device, callData(level, model, every, every === 0, count, blocks)))
+        const jobs = keep(storage(device, Float32Array.from(Array.from({ length: count }, (_, j) => jobNear(next, model === 'similarity', j % 12)).flat())))
+        const partial = keep(storage(device, count * blocks * 20 * 4))
+        for (const it of its) {
+          kinds[kind]!.push([sumsP, [u, it, la, lb, points, marks, jobs, partial, header], blocks, count])
+          kinds[kind]!.push([solveP, [u, it, undefined, undefined, undefined, undefined, jobs, partial], count])
+        }
+      }
+      const q = levelPair(next, 480, 270), hh = levelPair(next, 960, 540)
+      const qa = keep(storage(device, q.la)), qb = keep(storage(device, q.lb)), ha = keep(storage(device, hh.la)), hb = keep(storage(device, hh.lb))
+      tenSteps('zoom Q', 'Q', 'similarity', 1, 1, Math.ceil(480 * 270 / 1024), qa, qb, none, none, none)
+      tenSteps('zoom H', 'H', 'similarity', 7, 1, Math.ceil(Math.ceil(960 * 540 / 7) / 1024), ha, hb, none, none, none)
+      const length = 65536
+      const points = keep(storage(device, Uint32Array.from({ length }, (_, i) => Math.floor(i * 960 * 540 / length))))
+      const marks = keep(storage(device, Uint32Array.from({ length }, () => next() & 0xfff)))
+      const header = keep(storage(device, Uint32Array.of(length, 1, length, 0)))
+      tenSteps('refine', 'H', 'similarity', 0, 12, length / 1024, ha, hb, points, marks, header)
+    }
     const names = Object.keys(kinds)
     const set = device.createQuerySet({ type: 'timestamp', count: 2 * names.length })
     const resolved = keep(device.createBuffer({ size: 16 * names.length, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC }))

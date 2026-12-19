@@ -337,3 +337,212 @@ export const i420Pair = (planes: Uint8Array, W: number, H: number, x2: number, y
   const i = y * W + 2 * x2
   return [...pixel(i), ...pixel(i + 1)] as [number, number, number, number]
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// (pin1, step 4) normal.wgsl and align.wgsl
+
+/** normal.wgsl's NormalSums of one lane: 5 vec4, 20 words in row order */
+export const addTranslation = (s: Float32Array, x: number, y: number, w: number, r: number) => {
+  const a = pmul(x, w), b = pmul(y, w)
+  const add = (k: number, v: number) => { s[k] = padd(s[k]!, v) }
+  ;[pmul(a, x), pmul(a, y), pmul(a, 1), pmul(b, y)].forEach((v, k) => add(k, v))
+  ;[b, w, 0, 0].forEach((v, k) => add(4 + k, v))
+  add(15, pmul(a, r))
+  ;[pmul(b, r), pmul(w, r), pmul(0, r), pmul(0, r)].forEach((v, k) => add(16 + k, v))
+}
+export const addSimilarity = (s: Float32Array, x: number, y: number, u: number, v: number, w: number, r: number) => {
+  const scale = padd(pmul(x, u), pmul(y, v)), rotation = padd(pmul(y, u), -pmul(x, v))
+  const a = pmul(x, w), b = pmul(y, w), c = pmul(scale, w), d = pmul(rotation, w)
+  const rows = [
+    [pmul(a, x), pmul(a, y), pmul(a, scale), pmul(a, rotation)],
+    [pmul(a, 1), pmul(b, y), pmul(b, scale), pmul(b, rotation)],
+    [pmul(b, 1), pmul(c, scale), pmul(c, rotation), pmul(c, 1)],
+    [pmul(d, rotation), pmul(d, 1), pmul(w, 1), pmul(a, r)],
+    [pmul(b, r), pmul(c, r), pmul(d, r), pmul(w, r)],
+  ]
+  rows.forEach((row, i) => row.forEach((p, k) => { s[4 * i + k] = padd(s[4 * i + k]!, p) }))
+}
+/** writeNormal: the 128 lanes' sums added by the tree (stride 64 down to 1), the first lane's 20 words */
+export const writeNormal = (lanes: Float32Array[]) => {
+  for (let stride = 64; stride > 0; stride >>= 1) {
+    for (let lane = 0; lane < stride; lane++) for (let k = 0; k < 20; k++) lanes[lane]![k] = padd(lanes[lane]![k]!, lanes[lane + stride]![k]!)
+  }
+  return lanes[0]!
+}
+
+/** align.wgsl's Call, as the host writes it (src/seeds/align.ts callData): f32 values */
+export type AlignCall = { w: number, h: number, model: number, every: number, weighted: boolean, blocks: number, s: number, cx: number, cy: number,
+  invS: number, damp: number, tiny: number }
+/** the inputs of a call: the levels A and B (w x h), and for a weighted call the chosen points, their bits by list index
+ * (`marks`) and the list's length */
+export type AlignMaps = { la: Float32Array, lb: Float32Array, points?: Uint32Array, marks?: Uint32Array, length?: number }
+
+/** stack: B, its central differences halved (0 on the first and last column and row), at a pixel clipped to the map */
+const stackAt = (lb: Float32Array, w: number, h: number, x: number, y: number): [number, number, number] => {
+  const cx = Math.min(Math.max(x, 0), w - 1), cy = Math.min(Math.max(y, 0), h - 1)
+  const v = lb[cy * w + cx]!
+  const dx = cx > 0 && cx < w - 1 ? pmul(padd(lb[cy * w + cx + 1]!, -lb[cy * w + cx - 1]!), 0.5) : 0
+  const dy = cy > 0 && cy < h - 1 ? pmul(padd(lb[(cy + 1) * w + cx]!, -lb[(cy - 1) * w + cx]!), 0.5) : 0
+  return [v, dx, dy]
+}
+/** a planted fault of the model alone (tests/kernel-model.test.ts): 'fused-weight' fuses the far weight's second product
+ * and sum, as a compiler that fuses would; never set elsewhere */
+export const modelPlant = { name: '' }
+/** torch's cubic weights (A = -0.75), each product and sum rounded alone */
+const cubicFar = (x: number) => {
+  const inner = padd(pmul(-0.75, x), 3.75)
+  return padd(pmul(modelPlant.name === 'fused-weight' ? P.fmaRef(inner, x, -6) : padd(pmul(inner, x), -6), x), 3)
+}
+const cubicNear = (x: number) => padd(pmul(pmul(padd(pmul(1.25, x), -2.25), x), x), 1)
+export const cubicWeights = (t: number) => [cubicFar(padd(t, 1)), cubicNear(t), cubicNear(padd(1, -t)), cubicFar(padd(2, -t))]
+const mul3 = (a: number[], w: number) => a.map((x) => pmul(x, w))
+const add3 = (a: number[], b: number[]) => a.map((x, i) => padd(x, b[i]!))
+/** bicubic: the three channels at (sx, sy), four rows by the x weights, then the column by the y weights */
+export const bicubicAt = (lb: Float32Array, w: number, h: number, sx: number, sy: number) => {
+  const x0 = Math.floor(sx), y0 = Math.floor(sy)
+  const wx = cubicWeights(padd(sx, -x0)), wy = cubicWeights(padd(sy, -y0))
+  const s = (x: number, y: number) => stackAt(lb, w, h, x, y)
+  const rows = [0, 1, 2, 3].map((r) => add3(add3(add3(mul3(s(x0 - 1, y0 - 1 + r), wx[0]!), mul3(s(x0, y0 - 1 + r), wx[1]!)),
+    mul3(s(x0 + 1, y0 - 1 + r), wx[2]!)), mul3(s(x0 + 2, y0 - 1 + r), wx[3]!)))
+  return add3(add3(add3(mul3(rows[0]!, wy[0]!), mul3(rows[1]!, wy[1]!)), mul3(rows[2]!, wy[2]!)), mul3(rows[3]!, wy[3]!))
+}
+
+/** a job at step `it` as align.wgsl's current(): the offset 0 at the first step */
+const currentJob = (jobs: Float32Array, j: number, it: number) => {
+  const job = jobs.slice(8 * j, 8 * j + 8)
+  if (it === 0) job[6] = 0
+  return job
+}
+
+/** align.wgsl sums: the partial sums of blocks first .. first + count - 1 of every job, into `partial` (20 a job and block) */
+export const alignSums = (c: AlignCall, m: AlignMaps, jobs: Float32Array, count: number, inv: number, it: number, first: number, blocks: number,
+  partial: Float32Array) => {
+  const n = c.every > 0 ? Math.floor((c.w * c.h + c.every - 1) / c.every) : m.length!
+  for (let j = 0; j < count; j++) {
+    const job = currentJob(jobs, j, it)
+    for (let wx = 0; wx < blocks; wx++) {
+      const lanes = Array.from({ length: 128 }, () => new Float32Array(20))
+      for (let li = 0; li < 128; li++) {
+        const mine = lanes[li]!
+        for (let e = 0; e < 8; e++) {
+          const i = ((wx + first) * 128 + li) * 8 + e
+          if (i >= n) break
+          let p = i * c.every
+          if (c.weighted) {
+            if (((m.marks![i]! >>> job[7]!) & 1) === 0) continue
+            p = m.points![i]!
+          }
+          const x = P.wholeP(p % c.w), y = P.wholeP(Math.floor(p / c.w))
+          const u = pmul(padd(x, -c.cx), c.invS), v = pmul(padd(y, -c.cy), c.invS)
+          const up = padd(padd(pmul(job[0]!, u), pmul(job[1]!, v)), job[2]!)
+          const vp = padd(padd(pmul(job[3]!, u), pmul(job[4]!, v)), job[5]!)
+          const sx = padd(pmul(c.s, up), c.cx), sy = padd(pmul(c.s, vp), c.cy)
+          const valid = sx >= 0 && sx <= c.w - 1 && sy >= 0 && sy <= c.h - 1
+          const b = bicubicAt(m.lb, c.w, c.h, sx, sy)
+          const r = padd(padd(b[0]!, job[6]!), -m.la[p]!)
+          const q = pmul(r, inv)
+          const g = padd(1, pmul(q, q))
+          const wt = P.divCR(valid ? 1 : 0, pmul(g, g))
+          if (c.model === 1) addSimilarity(mine, b[1]!, b[2]!, up, vp, wt, r)
+          else addTranslation(mine, b[1]!, b[2]!, wt, r)
+        }
+      }
+      partial.set(writeNormal(lanes), (j * c.blocks + wx + first) * 20)
+    }
+  }
+}
+
+/** align.wgsl solve: each job's blocks added in order, the damping, the Cholesky solve, the update (in place) */
+export const alignSolve = (c: AlignCall, jobs: Float32Array, count: number, it: number, partial: Float32Array) => {
+  const tiny30 = Math.fround(1e-30)
+  for (let j = 0; j < count; j++) {
+    const t = Array.from({ length: 20 }, (_, k) => {
+      let s = 0
+      for (let b = 0; b < c.blocks; b++) s = padd(s, partial[(j * c.blocks + b) * 20 + k]!)
+      return s
+    })
+    const m = c.model === 1 ? 5 : 3
+    const hs = Array.from({ length: 5 }, () => Array.from({ length: 5 }, () => 0))
+    let k = 0
+    for (let a = 0; a < m; a++) for (let cc = a; cc < m; cc++) { hs[a]![cc] = t[k]!; hs[cc]![a] = t[k]!; k++ }
+    let mean = 0
+    for (let a = 0; a < m; a++) mean = padd(mean, hs[a]![a]!)
+    mean = P.divOdd(mean, m)
+    const add = padd(pmul(c.damp, mean), c.tiny)
+    const d = Array.from({ length: 5 }, () => 0), g = Array.from({ length: 5 }, () => 0)
+    for (let a = 0; a < m; a++) {
+      hs[a]![a] = padd(hs[a]![a]!, add)
+      d[a] = P.divCR(1, P.pinSqrt(hs[a]![a]!))
+      g[a] = pmul(t[15 + a]!, d[a]!)
+    }
+    for (let a = 0; a < m; a++) for (let cc = 0; cc < m; cc++) hs[a]![cc] = pmul(pmul(hs[a]![cc]!, d[a]!), d[cc]!)
+    for (let cc = 0; cc < m; cc++) {
+      let s = hs[cc]![cc]!
+      for (let e = 0; e < cc; e++) s = padd(s, -pmul(hs[cc]![e]!, hs[cc]![e]!))
+      const l = P.pinSqrt(Math.max(s, tiny30))
+      hs[cc]![cc] = l
+      for (let a = cc + 1; a < m; a++) {
+        let v = hs[a]![cc]!
+        for (let e = 0; e < cc; e++) v = padd(v, -pmul(hs[a]![e]!, hs[cc]![e]!))
+        hs[a]![cc] = P.divCR(v, l)
+      }
+    }
+    const y = Array.from({ length: 5 }, () => 0)
+    for (let a = 0; a < m; a++) {
+      let v = g[a]!
+      for (let e = 0; e < a; e++) v = padd(v, -pmul(hs[a]![e]!, y[e]!))
+      y[a] = P.divCR(v, hs[a]![a]!)
+    }
+    const step = Array.from({ length: 5 }, () => 0)
+    for (let ai = 0; ai < m; ai++) {
+      const a = m - 1 - ai
+      let v = y[a]!
+      for (let e = a + 1; e < m; e++) v = padd(v, -pmul(hs[e]![a]!, step[e]!))
+      step[a] = P.divCR(v, hs[a]![a]!)
+    }
+    for (let a = 0; a < m; a++) step[a] = -pmul(step[a]!, d[a]!)
+    const job = currentJob(jobs, j, it)
+    const q0 = pmul(step[0]!, c.invS), q1 = pmul(step[1]!, c.invS)
+    if (c.model === 1) {
+      const e = padd(1, pmul(step[2]!, c.invS)), r = pmul(step[3]!, c.invS)
+      const [a, b, tx, cc, dd, ty] = [job[0]!, job[1]!, job[2]!, job[3]!, job[4]!, job[5]!]
+      job.set([padd(pmul(e, a), -pmul(r, cc)), padd(pmul(e, b), -pmul(r, dd)), padd(padd(pmul(e, tx), -pmul(r, ty)), q0), padd(pmul(r, a), pmul(e, cc)),
+        padd(pmul(r, b), pmul(e, dd)), padd(padd(pmul(r, tx), pmul(e, ty)), q1), padd(job[6]!, step[4]!)])
+    } else {
+      job[2] = padd(job[2]!, q0)
+      job[5] = padd(job[5]!, q1)
+      job[6] = padd(job[6]!, step[2]!)
+    }
+    jobs.set(job, 8 * j)
+  }
+}
+
+/** align.wgsl load: each chosen point's bits (the 3 x 3 around it in the pixel mask, clipped), each job from its candidate
+ * (`which`: the index, from bit 16 the job's bit), its offset 0 */
+export const alignLoad = (w: number, h: number, points: Uint32Array, length: number, mask: Uint32Array, cands: Float32Array, which: Uint32Array) => {
+  const marks = new Uint32Array(length)
+  for (let g = 0; g < length; g++) {
+    const p = points[g]!, x = p % w, y = Math.floor(p / w)
+    let bits = 0
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+      const px = x + dx, py = y + dy
+      if (px >= 0 && px < w && py >= 0 && py < h) bits |= mask[py * w + px]!
+    }
+    marks[g] = bits >>> 0
+  }
+  const jobs = new Float32Array(8 * which.length)
+  which.forEach((wh, g) => {
+    const k = wh & 0xffff
+    jobs.set([...cands.subarray(8 * k, 8 * k + 4), cands[8 * k + 4]!, cands[8 * k + 5]!, 0, P.wholeP(wh >>> 16)], 8 * g)
+  })
+  return { marks, jobs }
+}
+
+/** align.wgsl store: each job back into its candidate, the candidate's last two words kept */
+export const alignStore = (jobs: Float32Array, cands: Float32Array, which: Uint32Array) => {
+  which.forEach((wh, g) => {
+    const k = wh & 0xffff
+    cands.set(jobs.subarray(8 * g, 8 * g + 4), 8 * k)
+    cands.set([jobs[8 * g + 4]!, jobs[8 * g + 5]!], 8 * k + 4)
+  })
+}

@@ -20,13 +20,19 @@ import { call, openHarness, writeResult } from './rig.ts'
 //   means' quotients on every pixel of the maps and on 48 windows (a card's root and division are not correctly rounded
 //   on all of them: on this Mac 15 and 16 of 64 in exactOf's controls);
 // - a split fma in the bilinear read: drawn maps and places, where the fma's single rounding shows.
+// (pin1, step 4) align.wgsl's zoom, refinements (load, sums, solve, store) and solve alone, and normal.wgsl's sums alone:
+// - a fused cubic weight or a regrouped tap sum: drawn levels and places, so every weight and tap has full significands;
+// - a regrouped sum of the normal equations (a lane's, the tree's, the blocks'): drawn samples and partial sums;
+// - a plain quotient or root: the loss weight 1 / g^2 at every point, and the solves' 1 / sqrt, Cholesky and
+//   substitutions over 572 solves (512 of made-up sums).
 // CADENCE_PLANT=<name> plants one fault of PLANTS (one named call replaced by the plain operation, or an operand order
 // changed) into the module the card compiles: the test must then fail (the red runs of web/NOTES.md, 20 Dec 2026).
-// CADENCE_COST=1 also times the transform's, the peaks' and the maps' kinds against the kernel files of CADENCE_COST_BEFORE
-// (a git revision, 6470417 by default: step 2's), written to results/kernel-cost-<power>.json, not held.
+// CADENCE_COST=1 also times the transform's, the peaks', the maps', the zoom's and the refinement's kinds against the kernel
+// files of CADENCE_COST_BEFORE (a git revision; 9c83a9b by default, step 3's last: step 3 timed against 6470417, step 2's),
+// written to results/kernel-cost-<power>.json, not held.
 
 type Plant = { file: string, from: string, to: string }
-const PLANTS: Record<string, { kernel: 'fft' | 'peaks' | 'maps' | 'luma' } & Plant> = {
+const PLANTS: Record<string, { kernel: Kernel } & Plant> = {
   'fft-root': { kernel: 'fft', file: 'fft.wgsl', from: 'pinSqrt(padd(pmul(c.x, c.x, z), pmul(c.y, c.y, z), z), z)', to: 'sqrt(padd(pmul(c.x, c.x, z), pmul(c.y, c.y, z), z))' },
   'fft-quotient': { kernel: 'fft', file: 'fft.wgsl', from: 'divCR(1.0, mag, z)', to: '(1.0 / mag)' },
   'fft-fused': { kernel: 'fft', file: 'fft.wgsl', from: 'padd(pmul(a.x, b.x, z), -pmul(a.y, b.y, z), z)', to: 'fma(a.x, b.x, -pmul(a.y, b.y, z))' },
@@ -55,10 +61,35 @@ const PLANTS: Record<string, { kernel: 'fft' | 'peaks' | 'maps' | 'luma' } & Pla
   'maps-order': { kernel: 'maps', file: 'maps.wgsl', from: 'padd(padd(padd(frameAt(x, y), frameAt(x + 1u, y), z), frameAt(x, y + 1u), z), frameAt(x + 1u, y + 1u), z)', to: 'padd(padd(frameAt(x, y), frameAt(x + 1u, y), z), padd(frameAt(x, y + 1u), frameAt(x + 1u, y + 1u), z), z)' },
   'luma-order': { kernel: 'luma', file: 'arithmetic.wgsl', from: 'return padd(padd(red, green, z), blue, z);', to: 'return padd(red, padd(green, blue, z), z);' },
   'luma-fused': { kernel: 'luma', file: 'arithmetic.wgsl', from: 'return padd(padd(red, green, z), blue, z);', to: 'return padd(fma(wholeP(rg >> 16u, z), weights.y, red), blue, z);' },
+  // (pin1, step 4) align.wgsl and normal.wgsl
+  // the cubic weight's second product and sum, ((A x - 5A) x + 8A), written as one fma, and as plain arithmetic that a
+  // compiler may fuse (the study's AMD fusion of prod(A, x, zero) + constant). Its first, A x - 5A, is no plant: x = t + 1
+  // has the bits of the place below the integer only, so A x is exact wherever the place is 1 or more (web/NOTES.md)
+  'align-fused': { kernel: 'align', file: 'align.wgsl', from: 'padd(pmul(padd(pmul(-0.75, x, z), 3.75, z), x, z), -6.0, z)', to: 'fma(padd(pmul(-0.75, x, z), 3.75, z), x, -6.0)' },
+  'align-unpinned': { kernel: 'align', file: 'align.wgsl', from: 'padd(pmul(padd(pmul(-0.75, x, z), 3.75, z), x, z), -6.0, z)', to: '(padd(pmul(-0.75, x, z), 3.75, z) * x - 6.0)' },
+  'align-quotient': { kernel: 'align', file: 'align.wgsl', from: 'divCR(select(0.0, 1.0, valid), pmul(g, g, z), z)', to: '(select(0.0, 1.0, valid) / pmul(g, g, z))' },
+  'align-root': { kernel: 'align', file: 'align.wgsl', from: 'd[a] = divCR(1.0, pinSqrt(hs[a][a], z), z);', to: 'd[a] = divCR(1.0, sqrt(hs[a][a]), z);' },
+  'align-solve-quotient': { kernel: 'align', file: 'align.wgsl', from: 'hs[a][c] = divCR(v, l, z);', to: 'hs[a][c] = v / l;' },
+  'align-mean': { kernel: 'align', file: 'align.wgsl', from: 'mean = divOdd(mean, m);', to: 'mean = mean / f32(m);' },
+  'align-order': {
+    kernel: 'align', file: 'align.wgsl',
+    from: 'rows[r] = add3(add3(add3(mul3(stack(ix - 1, iy - 1 + r), wx.x, z), mul3(stack(ix, iy - 1 + r), wx.y, z), z),\n      mul3(stack(ix + 1, iy - 1 + r), wx.z, z), z), mul3(stack(ix + 2, iy - 1 + r), wx.w, z), z);',
+    to: 'rows[r] = add3(add3(mul3(stack(ix - 1, iy - 1 + r), wx.x, z), mul3(stack(ix, iy - 1 + r), wx.y, z), z),\n      add3(mul3(stack(ix + 1, iy - 1 + r), wx.z, z), mul3(stack(ix + 2, iy - 1 + r), wx.w, z), z), z);',
+  },
+  'align-blocks': { kernel: 'align', file: 'align.wgsl', from: 's = padd(s, partial[(j * call.blocks + b) * 20u + li], z);', to: 's = padd(s, partial[(j * call.blocks + call.blocks - 1u - b) * 20u + li], z);' },
+  'normal-fused': { kernel: 'normal', file: 'normal.wgsl', from: '(*s)[4] = pin4((*s)[4] + pin4(vec4f(b, c, d, w) * vec4f(r), z), z);', to: '(*s)[4] = pin4(fma(vec4f(b, c, d, w), vec4f(r), (*s)[4]), z);' },
+  'normal-order': {
+    kernel: 'normal', file: 'normal.wgsl',
+    from: 'for (var stride = LANES / 2u; stride > 0u; stride /= 2u) {\n    if (lane < stride) {',
+    to: 'for (var stride = 1u; stride < LANES; stride *= 2u) {\n    if (lane % (2u * stride) == 0u) {',
+  },
 }
 
 const POWERS = ['default', 'low-power'] as const
-const KERNELS = ['fft', 'peaks', 'maps', 'luma'] as const
+const KERNELS = ['fft', 'peaks', 'maps', 'luma', 'align', 'normal'] as const
+type Kernel = typeof KERNELS[number]
+/** the least words a kernel writes (a run that compares fewer proves less than this test says) */
+const LEAST: Record<Kernel, number> = { fft: 1_000_000, peaks: 1000, maps: 1_000_000, luma: 1_000_000, align: 100_000, normal: 10_000 }
 const planted = process.env.CADENCE_PLANT ? PLANTS[process.env.CADENCE_PLANT] : undefined
 if (process.env.CADENCE_PLANT && !planted) throw new Error(`no plant ${process.env.CADENCE_PLANT}: ${Object.keys(PLANTS).join(', ')}`)
 
@@ -81,7 +112,7 @@ describe.for(POWERS)('the pinned kernels\' words on %s', (power) => {
     const r = await call(page, 'kernelWords', [power, kernel, plant], 240_000)
     writeResult(`kernel-words-${kernel}-${power}${plant ? `-${process.env.CADENCE_PLANT}` : ''}.json`, r)
     expect(r.uncaptured).toEqual([])
-    expect(r.words).toBeGreaterThan(kernel === 'peaks' ? 1000 : 1_000_000)
+    expect(r.words).toBeGreaterThan(LEAST[kernel])
     expect({ apart: r.apart, first: r.first }).toEqual({ apart: 0, first: [] })
     if ('odd' in r) {
       // divOdd and divCR of the same sum by the same count: both correctly rounded, so the same bits
@@ -93,9 +124,9 @@ describe.for(POWERS)('the pinned kernels\' words on %s', (power) => {
 
 if (process.env.CADENCE_COST === '1') describe.for(POWERS)('the kinds\' cost on %s (written, not held)', (power) => {
   it('the kernel files of the library against those of CADENCE_COST_BEFORE, in turn', async () => {
-    const rev = process.env.CADENCE_COST_BEFORE ?? '6470417'
+    const rev = process.env.CADENCE_COST_BEFORE ?? '9c83a9b'
     const web = join(import.meta.dirname, '..')
-    const before = Object.fromEntries(['fft.wgsl', 'peaks.wgsl', 'maps.wgsl'].map((f) => [f, execFileSync('git', ['-C', web, 'show', `${rev}:web/src/wgsl/${f}`], { encoding: 'utf8' })]))
+    const before = Object.fromEntries(['fft.wgsl', 'peaks.wgsl', 'maps.wgsl', 'normal.wgsl', 'align.wgsl'].map((f) => [f, execFileSync('git', ['-C', web, 'show', `${rev}:web/src/wgsl/${f}`], { encoding: 'utf8' })]))
     const runs = Number(process.env.CADENCE_COST_RUNS ?? 7)
     const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)]!
     const now: Record<string, number[]> = {}, then: Record<string, number[]> = {}

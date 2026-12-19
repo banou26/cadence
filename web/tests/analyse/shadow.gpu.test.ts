@@ -53,13 +53,12 @@ describe.skipIf(!have)('independent native motion estimates', () => {
       if (!('judged' in r) || !r.judged) throw new Error(JSON.stringify(r))
       expect(r.uncaptured).toEqual([])
       expect(r.alive.leftBytes).toBe(0)
-      if (tag === 'ys' || tag === 'yn' || (tag === 'wi' && first === 30417)) {
+      // (samplings1, 19 Dec 2026) the share read as cli.shares reads it, with no sampling of its own: ys 4925 stays
+      // over 0.5% at the reference's own 3.67%; yn 6907 (0.42%) and wi 30417 (0.044%, 32 held) are moved below, as the
+      // reference converts them
+      if (tag === 'ys') {
         expect(r.judged.stage).toBe('layers')
-        expect(r.judged.order!.share).toBeGreaterThan(0.05)
-        if (tag === 'wi') {
-          expect(shot.moved!.held).toHaveLength(32)
-          expect(Math.max(...r.judged.shares!.filter((share) => share < 1))).toBeGreaterThan(0.07)
-        }
+        expect(r.judged.order!.share).toBeGreaterThan(0.03)
         expect(r.judged.gate).toBeUndefined()
       } else if (tag === 'rz' && first === 28982) {
         const attempt = attemptOf(record, shot)!
@@ -73,6 +72,7 @@ describe.skipIf(!have)('independent native motion estimates', () => {
         expect(r.judged.order!.share).toBeGreaterThanOrEqual(0.003)
         expect(r.judged.gate).toBeUndefined()
       } else {
+        if (tag === 'wi' && first === 30417) expect(shot.moved!.held).toHaveLength(32)
         expect(r.judged.stage).toBe('moved')
         expect(r.judged.gate).toMatchObject({ end: 'judged', verdict: 'moved', kind: { native: true } })
         expect(r.judged.gate!.held.map((h) => h.k)).toEqual(shot.moved!.held?.map((h) => h.k) ?? [])

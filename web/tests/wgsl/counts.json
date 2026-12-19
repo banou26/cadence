@@ -1,6 +1,6 @@
 {
   "counts": {
-    "align.wgsl": {"-": 22, "*": 50, "/": 8, "+": 37, "call prod": 12, "f32 of int": 6, "sqrt": 2},
+    "align.wgsl": {},
     "arithmetic.wgsl": {"-": 10, "*": 6, "/": 4, "+": 7, "f32 of int": 4, "fma": 12, "fma one": 3},
     "drag.wgsl": {"-": 3, "*": 5, "+": 13, "call div": 3, "call prod": 8, "f32 of int": 4, "sqrt": 1},
     "evidence.wgsl": {"-": 22, "*": 15, "/": 4, "+": 33, "call bi": 2, "call mix4": 3, "call prod": 23, "call sampledRange": 1, "call samplePosition": 2, "f32 of int": 26, "fma": 11},

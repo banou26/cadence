@@ -4,6 +4,10 @@
 // offset; its weight at a point is 1 everywhere (the zoom) or its decisive points grown by one (a pair's refinement).
 // sums: the 3 x 3 or 5 x 5 normal matrix and the right side over a block of points, a workgroup a block and job;
 // solve: the blocks added in order, the damping, a float32 Cholesky after scaling by the diagonal, the update.
+// (pin1, step 4) Every f32 + - * is a named function of arithmetic.wgsl (pmul, padd, pin3), each rounded alone in the
+// order written before; whole numbers by wholeP; the quotients by divCR (correctly rounded) and divOdd (the mean of the
+// diagonal, a count of 3 or 5); the roots by pinSqrt (correctly rounded); a halving by pmul(x, 0.5) (exact). The zero is
+// `call.zero` (binding 0, the host writes +0: src/seeds/align.ts callData).
 
 struct Call {
   w: u32, h: u32, model: u32, every: u32,      // the level's size; 0 translation, 1 similarity; every > 0: every
@@ -39,36 +43,47 @@ fn stack(x: i32, y: i32) -> vec3f {
   let cx = clamp(x, 0, w - 1);
   let cy = clamp(y, 0, h - 1);
   let v = lb[u32(cy) * call.w + u32(cx)];
+  let z = call.zero;
   var dx = 0.0;
-  if (cx > 0 && cx < w - 1) { dx = (lb[u32(cy) * call.w + u32(cx + 1)] - lb[u32(cy) * call.w + u32(cx - 1)]) / 2.0; }
+  if (cx > 0 && cx < w - 1) { dx = pmul(padd(lb[u32(cy) * call.w + u32(cx + 1)], -lb[u32(cy) * call.w + u32(cx - 1)], z), 0.5, z); }
   var dy = 0.0;
-  if (cy > 0 && cy < h - 1) { dy = (lb[u32(cy + 1) * call.w + u32(cx)] - lb[u32(cy - 1) * call.w + u32(cx)]) / 2.0; }
+  if (cy > 0 && cy < h - 1) { dy = pmul(padd(lb[u32(cy + 1) * call.w + u32(cx)], -lb[u32(cy - 1) * call.w + u32(cx)], z), 0.5, z); }
   return vec3f(v, dx, dy);
 }
 
-// torch's cubic convolution weights (A = -0.75) at t
-fn weights(t: f32) -> vec4f {
-  let a = -0.75;
-  let x1 = t + 1.0;
-  let x2 = 1.0 - t;
-  let x3 = 2.0 - t;
-  return vec4f(((a * x1 - 5.0 * a) * x1 + 8.0 * a) * x1 - 4.0 * a, ((a + 2.0) * t - (a + 3.0)) * t * t + 1.0,
-    ((a + 2.0) * x2 - (a + 3.0)) * x2 * x2 + 1.0, ((a * x3 - 5.0 * a) * x3 + 8.0 * a) * x3 - 4.0 * a);
+// torch's cubic convolution weights (A = -0.75), written once for the four: cubicFar at x in [1, 2],
+// ((A x - 5A) x + 8A) x - 4A, and cubicNear at x in [0, 1], ((A + 2) x - (A + 3)) x x + 1, each product and sum rounded
+// alone in that order. -5A = 3.75, 8A = -6, -4A = 3, A + 2 = 1.25 and -(A + 3) = -2.25 are exact, so subtracting them is
+// adding these. The study (machine2) found the AMD part's compiler fusing `prod(A, x, zero) + constant` here.
+fn cubicFar(x: f32, z: f32) -> f32 {
+  return padd(pmul(padd(pmul(padd(pmul(-0.75, x, z), 3.75, z), x, z), -6.0, z), x, z), 3.0, z);
 }
+fn cubicNear(x: f32, z: f32) -> f32 {
+  return padd(pmul(pmul(padd(pmul(1.25, x, z), -2.25, z), x, z), x, z), 1.0, z);
+}
+fn weights(t: f32, z: f32) -> vec4f {
+  return vec4f(cubicFar(padd(t, 1.0, z), z), cubicNear(t, z), cubicNear(padd(1.0, -t, z), z), cubicFar(padd(2.0, -t, z), z));
+}
+// a channel vector times a weight, and a sum of two, rounded alone
+fn mul3(a: vec3f, w: f32, z: f32) -> vec3f { return pin3(a * w, z); }
+fn add3(a: vec3f, b: vec3f, z: f32) -> vec3f { return pin3(a + b, z); }
 
-// the three channels read bicubic at (sx, sy): four rows first, then the column; taps clipped to the map
+// the three channels read bicubic at (sx, sy): four rows first, then the column; taps clipped to the map; each sum
+// left to right as before
 fn bicubic(sx: f32, sy: f32) -> vec3f {
+  let z = call.zero;
   let x0 = floor(sx);
   let y0 = floor(sy);
-  let wx = weights(sx - x0);
-  let wy = weights(sy - y0);
+  let wx = weights(padd(sx, -x0, z), z);
+  let wy = weights(padd(sy, -y0, z), z);
   let ix = i32(x0);
   let iy = i32(y0);
   var rows: array<vec3f, 4>;
   for (var r = 0; r < 4; r++) {
-    rows[r] = stack(ix - 1, iy - 1 + r) * wx.x + stack(ix, iy - 1 + r) * wx.y + stack(ix + 1, iy - 1 + r) * wx.z + stack(ix + 2, iy - 1 + r) * wx.w;
+    rows[r] = add3(add3(add3(mul3(stack(ix - 1, iy - 1 + r), wx.x, z), mul3(stack(ix, iy - 1 + r), wx.y, z), z),
+      mul3(stack(ix + 1, iy - 1 + r), wx.z, z), z), mul3(stack(ix + 2, iy - 1 + r), wx.w, z), z);
   }
-  return rows[0] * wy.x + rows[1] * wy.y + rows[2] * wy.z + rows[3] * wy.w;
+  return add3(add3(add3(mul3(rows[0], wy.x, z), mul3(rows[1], wy.y, z), z), mul3(rows[2], wy.z, z), z), mul3(rows[3], wy.w, z), z);
 }
 
 fn nearby(x: i32, y: i32) -> u32 {
@@ -99,20 +114,20 @@ fn sums(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
       if (((mask[i] >> u32(job.six1.w)) & 1u) == 0u) { continue; }
       p = points[i];
     }
-    let x = f32(p % call.w);
-    let y = f32(p / call.w);
-    let u = prod(x - call.cx, call.invS, z);
-    let v = prod(y - call.cy, call.invS, z);
-    let up = (prod(job.six0.x, u, z) + prod(job.six0.y, v, z)) + job.six0.z;
-    let vp = (prod(job.six0.w, u, z) + prod(job.six1.x, v, z)) + job.six1.y;
-    let sx = prod(call.s, up, z) + call.cx;
-    let sy = prod(call.s, vp, z) + call.cy;
-    let valid = sx >= 0.0 && sx <= f32(call.w - 1u) && sy >= 0.0 && sy <= f32(call.h - 1u);
+    let x = wholeP(p % call.w, z);
+    let y = wholeP(p / call.w, z);
+    let u = pmul(padd(x, -call.cx, z), call.invS, z);
+    let v = pmul(padd(y, -call.cy, z), call.invS, z);
+    let up = padd(padd(pmul(job.six0.x, u, z), pmul(job.six0.y, v, z), z), job.six0.z, z);
+    let vp = padd(padd(pmul(job.six0.w, u, z), pmul(job.six1.x, v, z), z), job.six1.y, z);
+    let sx = padd(pmul(call.s, up, z), call.cx, z);
+    let sy = padd(pmul(call.s, vp, z), call.cy, z);
+    let valid = sx >= 0.0 && sx <= wholeP(call.w - 1u, z) && sy >= 0.0 && sy <= wholeP(call.h - 1u, z);
     let b = bicubic(sx, sy);
-    let r = (b.x + job.six1.z) - la[p];
-    let q = prod(r, iter.inv, z);
-    let g = 1.0 + prod(q, q, z);
-    let wt = select(0.0, 1.0, valid) / prod(g, g, z);
+    let r = padd(padd(b.x, job.six1.z, z), -la[p], z);
+    let q = pmul(r, iter.inv, z);
+    let g = padd(1.0, pmul(q, q, z), z);
+    let wt = divCR(select(0.0, 1.0, valid), pmul(g, g, z), z);
     if (call.model == 1u) {
       addSimilarity(&mine, b.y, b.z, up, vp, wt, r, z);
     } else {
@@ -128,14 +143,14 @@ var<workgroup> totals: array<f32, 20>;
 @compute @workgroup_size(32)
 fn solve(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
   let j = wg.x;
+  let z = call.zero;
   if (li < 20u) {
     var s = 0.0;
-    for (var b = 0u; b < call.blocks; b++) { s = s + partial[(j * call.blocks + b) * 20u + li]; }
+    for (var b = 0u; b < call.blocks; b++) { s = padd(s, partial[(j * call.blocks + b) * 20u + li], z); }
     totals[li] = s;
   }
   workgroupBarrier();
   if (li != 0u) { return; }
-  let z = call.zero;
   let m = select(3u, 5u, call.model == 1u);
   var t: array<f32, 20>;
   for (var k = 0u; k < 20u; k++) { t[k] = totals[k]; }
@@ -150,58 +165,61 @@ fn solve(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: 
     }
   }
   var mean = 0.0;
-  for (var a = 0u; a < m; a++) { mean = mean + hs[a][a]; }
-  mean = mean / f32(m);
-  let add = prod(call.damp, mean, z) + call.tiny;
+  for (var a = 0u; a < m; a++) { mean = padd(mean, hs[a][a], z); }
+  mean = divOdd(mean, m);
+  let add = padd(pmul(call.damp, mean, z), call.tiny, z);
   var d: array<f32, 5>;
   var g: array<f32, 5>;
   for (var a = 0u; a < m; a++) {
-    hs[a][a] = hs[a][a] + add;
-    d[a] = 1.0 / sqrt(hs[a][a]);
-    g[a] = t[15u + a] * d[a];
+    hs[a][a] = padd(hs[a][a], add, z);
+    d[a] = divCR(1.0, pinSqrt(hs[a][a], z), z);
+    g[a] = pmul(t[15u + a], d[a], z);
   }
   for (var a = 0u; a < m; a++) {
-    for (var c = 0u; c < m; c++) { hs[a][c] = hs[a][c] * d[a] * d[c]; }
+    for (var c = 0u; c < m; c++) { hs[a][c] = pmul(pmul(hs[a][c], d[a], z), d[c], z); }
   }
   // Cholesky: hs = L L^T, L in place in the lower triangle
   for (var c = 0u; c < m; c++) {
     var s = hs[c][c];
-    for (var e = 0u; e < c; e++) { s = s - hs[c][e] * hs[c][e]; }
-    let l = sqrt(max(s, 1e-30));
+    for (var e = 0u; e < c; e++) { s = padd(s, -pmul(hs[c][e], hs[c][e], z), z); }
+    let l = pinSqrt(max(s, 1e-30), z);
     hs[c][c] = l;
     for (var a = c + 1u; a < m; a++) {
       var v = hs[a][c];
-      for (var e = 0u; e < c; e++) { v = v - hs[a][e] * hs[c][e]; }
-      hs[a][c] = v / l;
+      for (var e = 0u; e < c; e++) { v = padd(v, -pmul(hs[a][e], hs[c][e], z), z); }
+      hs[a][c] = divCR(v, l, z);
     }
   }
   var y: array<f32, 5>;
   for (var a = 0u; a < m; a++) {
     var v = g[a];
-    for (var e = 0u; e < a; e++) { v = v - hs[a][e] * y[e]; }
-    y[a] = v / hs[a][a];
+    for (var e = 0u; e < a; e++) { v = padd(v, -pmul(hs[a][e], y[e], z), z); }
+    y[a] = divCR(v, hs[a][a], z);
   }
   var step: array<f32, 5>;
   for (var ai = 0u; ai < m; ai++) {
     let a = m - 1u - ai;
     var v = y[a];
-    for (var e = a + 1u; e < m; e++) { v = v - hs[e][a] * step[e]; }
-    step[a] = v / hs[a][a];
+    for (var e = a + 1u; e < m; e++) { v = padd(v, -pmul(hs[e][a], step[e], z), z); }
+    step[a] = divCR(v, hs[a][a], z);
   }
-  for (var a = 0u; a < m; a++) { step[a] = -step[a] * d[a]; }
+  // -(s d) is (-s) d exactly
+  for (var a = 0u; a < m; a++) { step[a] = -pmul(step[a], d[a], z); }
   var job = current(j);
-  let q0 = step[0] * call.invS;
-  let q1 = step[1] * call.invS;
+  let q0 = pmul(step[0], call.invS, z);
+  let q1 = pmul(step[1], call.invS, z);
   if (call.model == 1u) {
-    let e = 1.0 + step[2] * call.invS;
-    let r = step[3] * call.invS;
+    let e = padd(1.0, pmul(step[2], call.invS, z), z);
+    let r = pmul(step[3], call.invS, z);
     let a = job.six0.x; let b = job.six0.y; let tx = job.six0.z; let c = job.six0.w; let dd = job.six1.x; let ty = job.six1.y;
-    job.six0 = vec4f(e * a - r * c, e * b - r * dd, (e * tx - r * ty) + q0, r * a + e * c);
-    job.six1 = vec4f(r * b + e * dd, (r * tx + e * ty) + q1, job.six1.z + step[4], job.six1.w);
+    job.six0 = vec4f(padd(pmul(e, a, z), -pmul(r, c, z), z), padd(pmul(e, b, z), -pmul(r, dd, z), z),
+      padd(padd(pmul(e, tx, z), -pmul(r, ty, z), z), q0, z), padd(pmul(r, a, z), pmul(e, c, z), z));
+    job.six1 = vec4f(padd(pmul(r, b, z), pmul(e, dd, z), z), padd(padd(pmul(r, tx, z), pmul(e, ty, z), z), q1, z),
+      padd(job.six1.z, step[4], z), job.six1.w);
   } else {
-    job.six0.z = job.six0.z + q0;
-    job.six1.y = job.six1.y + q1;
-    job.six1.z = job.six1.z + step[2];
+    job.six0.z = padd(job.six0.z, q0, z);
+    job.six1.y = padd(job.six1.y, q1, z);
+    job.six1.z = padd(job.six1.z, step[2], z);
   }
   jobs[j] = job;
 }
@@ -279,7 +297,7 @@ fn load(@builtin(global_invocation_id) g: vec3u) {
   if (g.x >= call.jobs) { return; }
   let k = which[g.x] & 0xffffu;
   let s1 = cands[2u * k + 1u];
-  jobs[g.x] = Job(cands[2u * k], vec4f(s1.x, s1.y, 0.0, f32(which[g.x] >> 16u)));
+  jobs[g.x] = Job(cands[2u * k], vec4f(s1.x, s1.y, 0.0, wholeP(which[g.x] >> 16u, call.zero)));
 }
 
 @compute @workgroup_size(64)

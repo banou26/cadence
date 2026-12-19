@@ -366,6 +366,121 @@ describe('the rolling stream', () => {
     expect(sought.fromStart).toBe(false)
   })
 
+  // Log Horizon 01 after a seek to 446.4 s, as the player handed it over: the open group at 441.066 s (frame 10575)
+  // came without its three leading pictures and without the reference picture at 441.149 s (frame 10577).
+  const sought = () => {
+    const hevc = { ...track, config: { codec: 'hev1.2.4.L150.90' } }
+    const open = (i: number) => ({ ...sample(i, true), open: true })
+    const lost = [open(10575), ...[10576, 10583, 10580, 10578, 10579, 10581, 10582].map((i) => sample(i))]
+    for (let i = 10584; i < 10823; i++) lost.push(sample(i))
+    const next = [open(10825), sample(10824), sample(10823)]
+    for (let i = 10826; i < 10850; i++) next.push(sample(i))
+    return { s: windowOf(hevc, sample(10575).time, 0), lost, next }
+  }
+
+  it('leaves a sought open group with a lost picture on the original video and starts at the next key', () => {
+    const { s, lost, next } = sought()
+    append(s, [...lost, ...next], true)
+    expect(s.origin).toBe(sample(10825).time)
+    expect(s.groups.map((g) => [g.first, g.last])).toEqual([[0, 24]])
+    expect(s.groups[0]!.times).toEqual(Array.from({ length: 25 }, (_, i) => sample(10825 + i).time))
+    expect(s.groups[0]!.samples.map((x) => x.n)).toEqual(Array.from({ length: 25 }, (_, n) => n))
+    expect([s.bytes, s.fromStart, s.complete]).toEqual([25, false, true])
+  })
+
+  it('still ends the run for a sought open group off the grid or a lost picture after the run has started', () => {
+    const { s, lost, next } = sought()
+    lost[5] = { ...lost[5]!, time: lost[5]!.time + 0.02 }
+    expect(() => append(s, [...lost, ...next], true)).toThrow(/continuous/)
+    const started = sought()
+    append(started.s, [...started.lost, ...started.next])
+    const after = [{ ...sample(10850, true), open: true }, ...Array.from({ length: 20 }, (_, i) => sample(10852 + i))]
+    expect(() => append(started.s, after, true)).toThrow(/continuous/)
+  })
+
+  // The packets the window keeps, in decode order: the next key and its trailing pictures, never its leading ones.
+  const keptOf = (next: { data: Uint8Array }[]) => [next[0]!, ...next.slice(3)].map((x) => x.data)
+
+  it('leaves no trace of the dropped group in the bytes, the decoder feeds or the start of the run', async () => {
+    const { s, lost, next } = sought()
+    s.fromStart = true
+    append(s, [...lost, next[0]!])
+    expect([s.groups, s.pending, s.bytes, s.origin, s.next, s.fromStart]).toEqual([[], [next[0]], 1, undefined, 0, false])
+    append(s, next.slice(1), true)
+    expect([s.origin, s.next, s.bytes, s.fromStart]).toEqual([sample(10825).time, 25, 25, false])
+    const kept = keptOf(next)
+    expect(s.groups.flatMap((g) => g.samples.map((x) => x.data))).toEqual(kept)
+    for (const rolling of [false, true]) {
+      const { feed, base } = feedOf(s, 0, 24, rolling)!
+      expect(base).toBe(0)
+      expect(feed.units.map((u) => u.n)).toEqual(Array.from({ length: 25 }, (_, n) => n))
+      const fed = await Promise.all(feed.units.map((_, i) => feed.data(i)))
+      fed.forEach((data, i) => expect(data).toBe(kept[i]))
+      if (rolling) expect(feed.stamps![0]).toBe(0)
+    }
+    expect(timeAt(s, 0)).toBe(sample(10825).time)
+    expect(bufferedEnd(s, { from: sample(10825).time, to: sample(10850).time })).toEqual([])
+    // A run from the very start whose first group lost a picture: the kept group does not start the movie.
+    const open = (i: number) => ({ ...sample(i, true), open: true })
+    const first = windowOf({ ...track, config: { codec: 'hev1.2.4.L150.90' } }, 0)
+    append(first, [open(0), sample(1), ...group(3, 19).map((x) => ({ ...x, key: false })), open(24), sample(22), sample(23)])
+    append(first, group(25, 24).map((x) => ({ ...x, key: false })), true)
+    expect([first.origin, first.next, first.bytes, first.fromStart, frameOffset(first)]).toEqual([sample(24).time, 25, 25, false, 24])
+    expect(intervalOf(first, 0)).toBeUndefined()
+    expect(intervalOf(first, 59)?.frame).toBe(0)
+    expect(intervalOf(first, 59)!.from).toBeGreaterThanOrEqual(sample(24).time)
+    expect(intervalOf(first, 58)).toBeUndefined()
+  })
+
+  it('drops a second damaged open group in turn and starts at the key after it', () => {
+    const { s, lost, next } = sought()
+    // The next group lost frame 10827. The key after it, 10850, leads with 10848 and 10849.
+    const second = next.filter((x) => x.time < sample(10848).time && x.time !== sample(10827).time)
+    const third = [{ ...sample(10850, true), open: true }, sample(10849), sample(10848)]
+    for (let i = 10851; i < 10875; i++) third.push(sample(i))
+    append(s, [...lost, ...second, ...third], true)
+    expect([s.origin, s.next, s.bytes, s.fromStart]).toEqual([sample(10850).time, 25, 25, false])
+    expect(s.groups.map((g) => [g.first, g.last])).toEqual([[0, 24]])
+    expect(s.groups[0]!.times).toEqual(Array.from({ length: 25 }, (_, i) => sample(10850 + i).time))
+    expect(s.groups[0]!.samples.map((x) => x.data)).toEqual(keptOf(third))
+  })
+
+  it.for([false, true])('converts nothing and throws nothing when the stream ends with the dropped group (separate end: %s)', (separate) => {
+    const { s, lost } = sought()
+    if (separate) append(s, lost)
+    append(s, separate ? [] : lost, true)
+    expect([s.groups, s.pending, s.bytes, s.origin, s.next, s.complete, s.fromStart]).toEqual([[], [], 0, undefined, 0, true, false])
+    expect([feedOf(s, 0, 0), timeAt(s, 0), intervalOf(s, 0), frameOffset(s)]).toEqual([undefined, undefined, undefined, 0])
+    expect(bufferedEnd(s, { from: lost[0]!.time, to: sample(10823).time })).toEqual([])
+  })
+
+  it.for([[10577], [10577, 10700], [10577, 10600, 10601, 10602], [10577, 10821]].map((missing) => ({ missing })))(
+    'gives the first kept group no frame or time that rests on a dropped group missing $missing', ({ missing }) => {
+      const { s, lost, next } = sought()
+      const damaged = lost.filter((x, i) => i < 2 || !missing.includes(Math.round(x.time * 24000 / 1001)))
+      append(s, [...damaged, ...next], true)
+      const direct = sought()
+      append(direct.s, direct.next, true)
+      expect(s).toEqual(direct.s)
+      expect(frameOffset(s)).toBe(frameOffset(direct.s))
+      const k = Math.ceil(frameOffset(s) * 2.5)
+      for (let i = 0; i < 60; i++) {
+        expect(intervalOf(s, k + i)).toBeDefined()
+        expect(intervalOf(s, k + i)).toEqual(intervalOf(direct.s, k + i))
+      }
+    })
+
+  it.for(['closed HEVC key', 'H.264 key', 'repeated time', 'two pictures on one slot'])(
+    'still ends the run at its start for a sought group with a lost picture and a %s', (fault) => {
+      const { s, lost, next } = sought()
+      if (fault === 'closed HEVC key') lost[0] = sample(10575, true)
+      if (fault === 'H.264 key') Object.assign(s, windowOf(track, sample(10575).time, 0))
+      if (fault === 'H.264 key') lost[0] = sample(10575, true)
+      if (fault === 'repeated time') lost[4] = { ...lost[4]!, time: sample(10576).time }
+      if (fault === 'two pictures on one slot') lost[4] = { ...lost[4]!, time: sample(10576).time + 0.0005 }
+      expect(() => append(s, [...lost, ...next], true)).toThrow(/continuous/)
+    })
+
   it('releases old groups without changing a decode in progress and bounds an unfinished group', async () => {
     const s = windowOf(track, 0)
     append(s, [...group(0, 48), ...group(48, 48)])

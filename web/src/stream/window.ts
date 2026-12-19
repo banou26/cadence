@@ -30,6 +30,17 @@ const PERIODS = [...FILM_PERIODS, 1 / 24]
 export const windowOf = (track: VideoTrack, from: number, zero?: number): Window =>
   ({ track, zero, groups: [], pending: [], bytes: 0, next: 0, steps: [...PERIODS], complete: false, fromStart: from === 0 })
 
+/** Sorted times that all sit on one frame grid from `origin`, each on a later slot than the one before. */
+const holed = (times: number[], origin: number, step: number, tolerance: number) => {
+  let last = -1
+  for (const t of times) {
+    const slot = Math.round((t - origin) / step)
+    if (!Number.isFinite(t) || slot <= last || Math.abs(t - origin - slot * step) > tolerance) return false
+    last = slot
+  }
+  return true
+}
+
 const finish = (s: Window) => {
   let block = s.pending
   if (!block.length) return
@@ -52,7 +63,18 @@ const finish = (s: Window) => {
   const tolerance = 0.0011 + 1 / s.track.timescale
   const steps = s.steps.filter((step) => times.every((t, i) =>
     Number.isFinite(t) && Math.abs(t - origin - (s.next + i) * step) <= tolerance))
-  if (!steps.length) throw new Error('The video does not have a continuous 24 fps timeline.')
+  if (!steps.length) {
+    // After a seek into an open group, @banou/media-player 0.10.82 (libav-wasm 0.8.20) can lose a reference picture
+    // with the leading ones (BAN-132). Before the run has a verified group, leave such a group with empty slots on
+    // the original video and start at the next key. No frame or time comes from it. A fixed player makes this unneeded.
+    if (key.open && s.origin === undefined && s.steps.some((step) => holed(times, origin, step, tolerance))) {
+      s.bytes -= block.reduce((n, x) => n + x.data.byteLength, 0)
+      s.fromStart = false
+      s.pending = []
+      return
+    }
+    throw new Error('The video does not have a continuous 24 fps timeline.')
+  }
   const indices = new Map(ordered.map((sample, i) => [sample, s.next + i]))
   const samples = block.map((sample) => ({ ...sample, n: indices.get(sample)! }))
   const bytes = samples.reduce((n, x) => n + x.data.byteLength, 0)

@@ -2,23 +2,28 @@
  * (the worker's, at exactOf), its results compared to the bit with the ones stored in src/link/host-word-data.ts
  * (made by tools/host-word.ts in node on the Mac). It exercises every operation pin1 step 1 changed or baked: the
  * tracks' banded least squares on a recorded system (its Givens roots), _project (the corners' least squares), the
- * motion fit (its powers by products), the order's speed and apart frames (squares and a root), the baked tables (the
- * loss scales, a zoom, a Hann window, twiddles, a blur), the taps' sinc and Python's fixed digits. A browser whose
- * engine gives another bit anywhere here is seen (REPORT mode: nothing is refused). Functions and plain data. */
+ * motion fit (its powers by products), the order's speed and apart frames (squares and a root, and the squares
+ * themselves), the baked tables (the loss scales, a zoom, a Hann window, twiddles, a blur), the taps' sinc (its
+ * doubles at ten arguments, one fraction's taps before and after the float32 rounding) and Python's fixed digits. A
+ * browser whose engine gives another bit anywhere here is seen (REPORT mode: nothing is refused). Functions and plain
+ * data. */
 
 import type { Matrix, Track } from '../record/track.ts'
 
 import { gridOf } from '../analyse/cuts.ts'
 import { pyFixed } from '../gate/moved.ts'
-import { apartOf, speedOf } from '../gate/order.ts'
+import { apartOf, farOf, speedOf } from '../gate/order.ts'
 import { gaussian } from '../gate/seam.ts'
-import { fromCorners, taps } from '../record/track.ts'
+import { fromCorners, sinc, tapValues, taps } from '../record/track.ts'
 import { hann } from '../seeds/host.ts'
 import { twiddles } from '../seeds/transform.ts'
 import { fit } from './chains.ts'
 import { EXPECTED, FIXTURE } from './host-word-data.ts'
 import { lossInvs } from './measure.ts'
 import { banded, CORNERS, project } from './solve.ts'
+
+/** The sinc's arguments the word holds: in (-4, 4), as the taps read it (frac - o and (frac - o) / 4). */
+export const SINC_AT = [0.125, 0.3, -0.7, 1.3, -1.875, 2.71875, -3.4, 0.075, -0.175, 0.325] as const
 
 /** The fixture's results, each named: the numbers the host makes from the stored inputs. */
 export const hostResults = (): [string, number][] => {
@@ -43,6 +48,8 @@ export const hostResults = (): [string, number][] => {
   put('order.speed.slower', speedOf(slower))
   const apart = apartOf(track, slower)
   put('order.apart', apart.apart)
+  // the squares apartOf holds against 1 (a root in their place, as Math.hypot gave, parts them)
+  put('order.far', farOf(track, slower))
   put('order.picks', apart.picks)
   // the motion fit between its knots (polyfit's powers, the fit's powers of q)
   const moves = new Map(byRun.map((m, r) => [2 * r, CORNERS.flatMap(([u, v]) => { const d = m[6]! * u + m[7]! * v + m[8]!; return [(m[0]! * u + m[1]! * v + m[2]!) / d - u, (m[3]! * u + m[4]! * v + m[5]!) / d - v] })]))
@@ -57,6 +64,9 @@ export const hostResults = (): [string, number][] => {
   put('blur.0.7', gaussian(0.7))
   // the taps (the fixed sinc) and Python's fixed digits
   for (const f of [0.125, 0.3, 0.71875]) put(`taps.${f}`, taps(f))
+  // the kernel's doubles, before the float32 rounding that hides most of a kernel's change
+  put('sinc', SINC_AT.map(sinc))
+  put('taps.0.3.doubles', tapValues(0.3))
   put('pyFixed', Number(pyFixed(0.012345, 4)) + Number(pyFixed(0.125, 2)))
   return out
 }

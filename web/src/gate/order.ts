@@ -56,20 +56,29 @@ export const leadOf = (tracks: Track[]) => {
 
 /** The frames 1 .. count - 2 where the two tracks' steps lie a pixel or more apart at a corner, and the ones
  * cli.shares samples: every len // SAMPLE-th, SAMPLE at most. */
-export const apartOf = (lead: Track, other: Track) => {
+/** (pin1) The largest square of a corner's distance between the two tracks' steps, at each frame 1 .. frames - 2 (in
+ * that order): what apartOf holds against 1 (the host word stores these squares). The operands seen are far from the
+ * squares' limits (about 1e-154 to 1e154). */
+export const farOf = (lead: Track, other: Track) => {
   const corners = cornersOf(lead.size)
-  const apart: number[] = []
+  const out: number[] = []
   for (let n = 1; n < lead.frames - 1; n++) {
     const a = stepOf(lead, n), b = stepOf(other, n)
-    // (pin1) the squares against 1: a correctly rounded root is at least 1 exactly where its square is
     let far = 0
     for (const c of corners) {
       const [ax, ay] = apply(a, c), [bx, by] = apply(b, c)
       const dx = ax - bx, dy = ay - by
       far = Math.max(far, dx * dx + dy * dy)
     }
-    if (far >= 1) apart.push(n)
+    out.push(far)
   }
+  return out
+}
+
+export const apartOf = (lead: Track, other: Track) => {
+  const apart: number[] = []
+  // (pin1) the squares against 1: a correctly rounded root is at least 1 exactly where its square is
+  farOf(lead, other).forEach((far, i) => { if (far >= 1) apart.push(i + 1) })
   const every = Math.max(1, Math.trunc(apart.length / SAMPLE))
   return { apart, picks: apart.filter((_, i) => i % every === 0).slice(0, SAMPLE) }
 }

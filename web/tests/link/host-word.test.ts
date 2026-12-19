@@ -4,7 +4,8 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
 import { EXPECTED, FIXTURE } from '../../src/link/host-word-data.ts'
-import { hostReport, hostResults, hostWords } from '../../src/link/host-word.ts'
+import { hostReport, hostResults, hostWords, SINC_AT } from '../../src/link/host-word.ts'
+import { tapValues } from '../../src/record/track.ts'
 import { text, type Fixture } from '../../tools/host-word.ts'
 
 // (pin1, step 1) The host word: a fixture of the host's decision arithmetic whose results are stored to the bit. Here,
@@ -30,6 +31,22 @@ describe('the host word', () => {
     // the order's frames apart: some, not every one (the slower track parts on some steps only)
     const apart = hostResults().filter(([n]) => n.startsWith('order.apart')).length
     expect(apart).toBeGreaterThan(0)
+  })
+
+  it('holds the kernel\'s doubles and the corners\' squares, where the float32 taps and the frames apart do not see', () => {
+    // (pin1-1, the repair) Math.sin's sinc, or Math.hypot in the frames apart, put back: the word must part
+    const stored = (prefix: string) => EXPECTED.filter(([n]) => n.startsWith(`${prefix}[`)).map(([, b]) => b)
+    const word = (v: number) => { const d = new DataView(new ArrayBuffer(8)); d.setFloat64(0, v); return d.getBigUint64(0).toString(16).padStart(16, '0') }
+    const sines = SINC_AT.map((x) => Math.sin(Math.PI * x) / (Math.PI * x))
+    expect(stored('sinc')).toHaveLength(SINC_AT.length)
+    expect(sines.map(word).filter((b, i) => b !== stored('sinc')[i]).length).toBeGreaterThan(SINC_AT.length / 2)
+    const doubles = stored('taps.0.3.doubles')
+    expect(doubles).toHaveLength(8)
+    expect(tapValues(0.3, (x) => (x === 0 ? 1 : Math.sin(Math.PI * x) / (Math.PI * x))).map(word)).not.toEqual(doubles)
+    const far = stored('order.far')
+    expect(far.length).toBeGreaterThan(20)
+    const roots = hostResults().filter(([n]) => n.startsWith('order.far[')).map(([, v]) => word(Math.sqrt(v)))
+    expect(roots.filter((b, i) => b !== far[i]).length).toBeGreaterThan(far.length / 2)
   })
 
   it('sees one result off by a bit, and a root one unit off in the engine', () => {

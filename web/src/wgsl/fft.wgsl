@@ -1,10 +1,16 @@
 // The Fourier transform of the seeds (spec 6.2; out/agents/seeds1/fft_ref.py is its model in numpy): a complex
 // transform of a line of N = 2^a 3^b 5^c points in place in workgroup memory, decimation in time, one stage a radix
-// (every 2, then every 3, then every 5), float32, every product rounded before it is added (prod) so that both GPUs give
-// the same bits. One line a workgroup of 64. Never padded: a window keeps its own length, whose heights are thresholded.
-// A window of h x w real points: forward, every row (w points, imaginary part 0, bins 0 .. w/2 kept), then every one of
-// the w/2 + 1 columns (h points); inverse, the columns, then every row with bins w/2 + 1 .. w - 1 the conjugates of bins
-// w/2 - 1 .. 1, its real part times 1 / (h w).
+// (every 2, then every 3, then every 5), float32. One line a workgroup of 64. Never padded: a window keeps its own
+// length, whose heights are thresholded. A window of h x w real points: forward, every row (w points, imaginary part 0,
+// bins 0 .. w/2 kept), then every one of the w/2 + 1 columns (h points); inverse, the columns, then every row with bins
+// w/2 + 1 .. w - 1 the conjugates of bins w/2 - 1 .. 1, its real part times 1 / (h w).
+//
+// (pin1, step 3) Pinned: every f32 + - * is one named function of arithmetic.wgsl (pmul, padd), each rounded alone
+// behind the barrier, so no compiler can fuse a product into a sum or regroup a sum; the root is pinSqrt and the
+// quotients divCR and divOdd (correctly rounded, no card division or root). The zero they take is `batch.zero`, a field
+// of the uniform every entry point here already binds (binding 0), written by the host as the bits 0x00000000
+// (src/seeds/transform.ts, src/analyse/cuts-gpu.ts): no new binding, no new buffer. drag.wgsl, compiled with this file,
+// calls cmul and binds the same uniform.
 
 override N: u32 = 960u;
 const LANES: u32 = 64u;
@@ -29,8 +35,10 @@ struct Item { map: u32, r0: u32, c0: u32, mean: u32, a: u32, b: u32, out: u32, p
 
 var<workgroup> line: array<vec2f, N>;
 
+// a b: each product rounded alone, then the difference and the sum (the same rounded operations as prod - prod and
+// prod + prod; only an exact zero product differs, -0 here where fma(a, b, +0) gave +0)
 fn cmul(a: vec2f, b: vec2f, z: f32) -> vec2f {
-  return vec2f(prod(a.x, b.x, z) - prod(a.y, b.y, z), prod(a.x, b.y, z) + prod(a.y, b.x, z));
+  return vec2f(padd(pmul(a.x, b.x, z), -pmul(a.y, b.y, z), z), padd(pmul(a.x, b.y, z), pmul(a.y, b.x, z), z));
 }
 
 fn twiddle(k: u32) -> vec2f {
@@ -38,10 +46,9 @@ fn twiddle(k: u32) -> vec2f {
   return select(t, vec2f(t.x, -t.y), batch.inverse == 1u);
 }
 
-// Keep a product's real and imaginary sums separate from the next addition. In particular,
-// Metal can reassociate a sequence of ordinary additions when a butterfly is unrolled.
+// Each lane's sum rounded alone. Metal reassociates a sequence of ordinary additions when a butterfly is unrolled.
 fn complexSum(a: vec2f, b: vec2f, z: f32) -> vec2f {
-  return fma(vec2f(1.0 + z), a, b);
+  return vec2f(padd(a.x, b.x, z), padd(a.y, b.y, z));
 }
 
 fn sumThree(a: vec2f, b: vec2f, c: vec2f, z: f32) -> vec2f {
@@ -126,7 +133,7 @@ fn rowsForward(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index
   let row = it.map + (it.r0 + y) * batch.mapW + it.c0;
   for (var i = li; i < N; i += LANES) {
     let x = perm[i];
-    line[i] = vec2f(prod(maps[row + x] - mean, prod(hy, hannW[x], z), z), 0.0);
+    line[i] = vec2f(pmul(padd(maps[row + x], -mean, z), pmul(hy, hannW[x], z), z), 0.0);
   }
   workgroupBarrier();
   transform(li);
@@ -145,7 +152,8 @@ fn cols(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
 }
 
 // the inverse's columns, loaded as the normalized cross power of two spectra: c = fb conj(fa), then c / (|c| + 1e-12)
-// as torch divides a complex by a real (times the float reciprocal)
+// as torch divides a complex by a real (times the float reciprocal). (pin1, step 3) |c| is pinSqrt of the sum of the
+// squares, correctly rounded (the card's sqrt is not so on every card); 1 / mag is divCR
 @compute @workgroup_size(64)
 fn crossCols(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
   let x = wg.x;
@@ -156,9 +164,9 @@ fn crossCols(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) 
     let fa = specA[(it.a * batch.h + y) * batch.bins + x];
     let fb = specB[(it.b * batch.h + y) * batch.bins + x];
     let c = cmul(fb, vec2f(fa.x, -fa.y), z);
-    let mag = sqrt(prod(c.x, c.x, z) + prod(c.y, c.y, z)) + batch.tiny;
-    let inv = div(1.0, mag);
-    line[i] = vec2f(prod(c.x, inv, z), prod(c.y, inv, z));
+    let mag = padd(pinSqrt(padd(pmul(c.x, c.x, z), pmul(c.y, c.y, z), z), z), batch.tiny, z);
+    let inv = divCR(1.0, mag, z);
+    line[i] = vec2f(pmul(c.x, inv, z), pmul(c.y, inv, z));
   }
   workgroupBarrier();
   transform(li);
@@ -179,25 +187,30 @@ fn rowsInverse(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index
   }
   workgroupBarrier();
   transform(li);
-  for (var i = li; i < N; i += LANES) { surface[(it.out * batch.h + y) * N + i] = prod(line[i].x, batch.scale, z); }
+  for (var i = li; i < N; i += LANES) { surface[(it.out * batch.h + y) * N + i] = pmul(line[i].x, batch.scale, z); }
 }
 
-// the mean of every window of the batch: each row added in order, then the rows in order, one division by h w
+// the mean of every window of the batch: each row added in order, then the rows in order, one division by h w.
+// (pin1, step 3) The division is divOdd, the correctly rounded quotient by a whole count in integers: the count stays a
+// u32 (no conversion to f32) and no f32 operation is made. Every window's h w has the odd part 2025 (135 x 240 = 2^4
+// 2025, 135 x 960 and 270 x 480 = 2^6 2025, 540 x 960 = 2^8 2025), inside divOdd's proof. divCR(s, f32(h w)) gives the
+// same bits (both are the correctly rounded quotient; tests/kernels.gpu.test.ts shows it on the card)
 var<workgroup> rowSums: array<f32, 540>;
 
 @compute @workgroup_size(256)
 fn windowMeans(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
   let it = items[wg.x];
+  let z = batch.zero;
   for (var y = li; y < batch.h; y += 256u) {
     let row = it.map + (it.r0 + y) * batch.mapW + it.c0;
     var s = 0.0;
-    for (var x = 0u; x < batch.w; x++) { s = s + maps[row + x]; }
+    for (var x = 0u; x < batch.w; x++) { s = padd(s, maps[row + x], z); }
     rowSums[y] = s;
   }
   workgroupBarrier();
   if (li == 0u) {
     var s = 0.0;
-    for (var y = 0u; y < batch.h; y++) { s = s + rowSums[y]; }
-    surface[it.mean] = div(s, f32(batch.h * batch.w));
+    for (var y = 0u; y < batch.h; y++) { s = padd(s, rowSums[y], z); }
+    surface[it.mean] = divOdd(s, batch.h * batch.w);
   }
 }

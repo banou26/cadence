@@ -8171,3 +8171,19 @@ expected as `layers` or `band` with no gate: on NVIDIA it read 0.687%
 on 13 December, but if it now reads under 0.5% there, as the live
 library read 0.35% on the Mac, it goes on to its gate and that
 expectation fails.
+
+The review of this change found three more readers. The example
+player (`examples/media-player`) still told the owner that Auto
+requires below 0.3%, in its Custom placeholder and its README, and
+warned of relaxed checks from a limit of 0.3%. A limit from 0.3% to
+0.49% is now stricter than Auto, so the warning was false. All three
+now say 0.5%, and `tests/stream/example.test.ts` reads them against
+`IDENTITY` and `ORDER_BANDS`. The example's built copy changes at its
+next build. The development player's own analysis (`analyst.ts` with
+`local`) and its other shadow modes take the default `ORDER_BANDS` too,
+so their Auto margins are also 0. Only the survey with `every` passes
+margins of its own, and those were already 0. New unit tests show that
+a caller's margins do not move the extra attempt's bar, that a custom
+limit under the share defers the shot and one over it sends it on, and
+that a caller's margin refuses a 'moved' order with a weak lead in its
+own words.

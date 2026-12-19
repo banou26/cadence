@@ -918,6 +918,11 @@ Presentation order comes from decode time and composition offsets. A complete gr
 access point or the actual stream end. A fragment boundary alone proves neither a complete group nor a cut.
 An open HEVC group may require its predecessor to decode leading pictures. A seek into it discards any leading
 pictures that cannot be checked. The first shot after a seek remains partial until the cut detector sees a cut.
+Every time of a group must sit on one frame grid in consecutive slots, or the run ends. One exception: while the
+run has no verified group, an open group whose times sit on a grid in later and later slots with empty ones between
+(after a seek the player can lose a reference picture with the leading pictures) is dropped whole. Its bytes, times
+and frame numbers are never used, and the run starts at the next key as after any seek. A hole after the run has
+started, a hole in a closed group, two pictures on one slot and times off every grid still end the run.
 The player's first video timestamp anchors the output grid for subsequent seeks in this stream. A run that
 starts on an odd source frame keeps the same output instants for each drawing as continuous playback.
 A layer joining after the first fragments uses the media timeline until the beginning is known. It cannot

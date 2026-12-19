@@ -112,6 +112,8 @@ Call `destroy()` on the returned handle when the source is replaced or the playe
 copies what it keeps. It never transfers or mutates your buffers. The input order is `init`, then `run`
 with the MediaSource timestamp offset and seek position in seconds, followed by complete fragmented MP4
 appends and `end`. Each remuxer seek starts a fresh `run`. A plain video URL alone cannot supply these events.
+If the first group after a seek arrives with pictures missing, Cadence leaves that group on the original
+video and starts at the next keyframe.
 Attach before the initial fragments when possible. Cadence remembers the first video timestamp across
 seeks to keep the same drawing timing. A new initialization segment clears this information.
 
@@ -323,6 +325,10 @@ stops the worker, closes queued bitmaps, removes listeners and hides the canvas.
   480 frames arrive after an IDR picture without another one, the host gets `original` with the reason
   "No usable random access point in twenty seconds." A run that starts after a seek in such a video
   waits for an IDR picture: it converts nothing and sends no event.
+- After a seek into an open HEVC group (a CRA picture followed by leading pictures), `@banou/media-player`
+  0.10.82 can hand over that group with pictures missing. Cadence leaves that group on the original video
+  and starts at the next keyframe, with frame numbers and times from that group only. A missing picture
+  anywhere else, or in a group that does not start at an open keyframe, still ends the run with `original`.
 - Supplying `decoderUrl` also enables an optional WebAssembly SIMD comparison inside the worker.
   It compares the two reads of each native I420 scan frame without fetching the decoder. If SIMD is
   unavailable the worker compares the same bytes in JavaScript. Hosts that disallow WebAssembly

@@ -111,17 +111,17 @@ describe.skipIf(!have)('the shadow\'s longest shot, through its judge', () => {
 })
 
 describe.skipIf(!have).for(['default', 'low-power'] as const)('the shadow on %s', (power) => {
-  // (slice 6, step 8b) the order's provisional bands (shadow.ts ORDER_BANDS, share 0.2%) refuse it on the tab's own
-  // numbers: its share 0.31% lies within 0.2% of 0.5%
-  it('shot 204: the float32 luma, the tracks, tau and the order: moved, refused within the share\'s band', { timeout: 600_000 }, async () => {
+  // (bands1, 19 Dec 2026) Auto's margins on the order are 0 (shadow.ts ORDER_BANDS): its share 0.31% on the tab's own
+  // numbers is under 0.5%, so the order is 'moved' in its own words, as the reference's
+  it('shot 204: the float32 luma, the tracks, tau and the order: moved', { timeout: 600_000 }, async () => {
     const r = await shadowTab(power, 20782, 20795)
     writeResult(`shadow-204-${power}.json`, r)
     expect(r.uncaptured).toEqual([])
     expect(r.frames).toBe(14)
     expect(r.lumaOff).toBe(0)
     const j = r.judged
-    expect(j.stage).toBe('band')
-    expect(j.reason).toMatch(/^within 0\.2% of 0\.5%: 0\.\d\d% of the frame holds still, under 0\.5%: one moving image$/)
+    expect(j.stage).toBe('moved')
+    expect(j.reason).toMatch(/^0\.\d\d% of the frame holds still, under 0\.5%: one moving image$/)
     expect(j.tracks.map((t) => t.model)).toEqual(['identity', 'translation'])
     expect(Math.abs(j.tracks[1]!.support - 0.0978)).toBeLessThanOrEqual(0.002)
     expect(j.tracks[1]!.holds).toBe(12)

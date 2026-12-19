@@ -77,11 +77,18 @@ export const openHarness = async (): Promise<{ browser: Browser, page: Page, clo
     const tapped = process.env.CADENCE_TAP === '1'
     if (tapped) await page.evaluate(() => window.cadence.tapSubmits(true))
     const opened = browser
+    // the dev server is detached in a group of its own: a throw before its stop would leave it running after vitest
     const close = async () => {
-      if (tapped) writeResult(`submits/${basename(expect.getState().testPath ?? 'harness')}-${Date.now()}.json`, await page.evaluate(() => window.cadence.takeSubmits()))
-      await page.close()
-      await opened.close()
-      await own?.stop()
+      try {
+        if (tapped) writeResult(`submits/${basename(expect.getState().testPath ?? 'harness')}-${Date.now()}.json`, await page.evaluate(() => window.cadence.takeSubmits()))
+      } finally {
+        try {
+          await page.close()
+          await opened.close()
+        } finally {
+          await own?.stop()
+        }
+      }
     }
     return { browser: opened, page, close }
   } catch (error) {

@@ -1,0 +1,137 @@
+import { expect, it } from 'vite-plus/test'
+
+import { cutsOn } from '../src/analyse/cuts-gpu.ts'
+import { storage } from '../src/device.ts'
+import { BT709, lumaParams } from '../src/source/host.ts'
+import { transformOn } from '../src/seeds/transform.ts'
+import i420 from '../src/wgsl/i420.wgsl?raw'
+import luma32 from '../src/wgsl/luma32.wgsl?raw'
+import { encode, recorder } from './render/recorder.ts'
+
+// (pin1 step 3, the review's K3) The named functions take the zero from a uniform the host writes. The kernel words
+// (tests/kernels.gpu.test.ts) build their own uniforms, so they cannot see what the library writes: here every bind
+// group the library makes for a pinned kernel is read back, and the four bytes at the offset of the `zero` field of the
+// struct the module declares at that binding must be 0x00000000 (-0 flips the sign of every result the barrier gives).
+
+const SIZES: Record<string, [number, number]> = { f32: [4, 4], u32: [4, 4], i32: [4, 4], vec2f: [8, 8], vec2u: [8, 8], vec3f: [12, 16],
+  vec3u: [12, 16], vec4f: [16, 16], vec4u: [16, 16] }
+
+/** binding -> the byte offset of `zero` in the struct of that uniform, for every uniform of the module that has one */
+const zeroOffsets = (code: string) => {
+  const text = code.replace(/\/\/[^\n]*/g, '')
+  const structs = new Map<string, string>()
+  for (const m of text.matchAll(/struct\s+(\w+)\s*\{([^}]*)\}/g)) structs.set(m[1]!, m[2]!)
+  const out = new Map<number, number>()
+  for (const m of text.matchAll(/@group\(0\)\s*@binding\((\d+)\)\s*var<uniform>\s*\w+\s*:\s*(\w+)/g)) {
+    const body = structs.get(m[2]!)
+    if (!body) continue
+    let at = 0
+    for (const field of body.split(',').map((f) => f.trim()).filter(Boolean)) {
+      const [name, type] = field.split(':').map((s) => s.trim()) as [string, string]
+      const size = SIZES[type]
+      if (!size) throw new Error(`a field of type ${type} in struct ${m[2]}: add its size`)
+      at = Math.ceil(at / size[1]) * size[1]
+      if (name === 'zero') {
+        out.set(Number(m[1]), at)
+        break
+      }
+      at += size[0]
+    }
+  }
+  return out
+}
+
+/** a made-up card that keeps the bytes written to each buffer and reads, at each bind group made, the zero the bound
+ * pipeline's module declares */
+const watched = () => {
+  const r = recorder()
+  const device = r.device as unknown as GPUDevice
+  const bytes = new Map<unknown, Uint8Array>()
+  const codeOf = new Map<unknown, string>()
+  const layoutOf = new Map<unknown, { label: string, code: string }>()
+  const zeros: { label: string, binding: number, bits: number }[] = []
+  const q = device.queue as unknown as { writeBuffer: (b: GPUBuffer, at: number, data: BufferSource, offset?: number, size?: number) => void }
+  const write = q.writeBuffer
+  q.writeBuffer = (b, at, data, offset = 0, size) => {
+    const per = ArrayBuffer.isView(data) ? (data as unknown as { BYTES_PER_ELEMENT?: number }).BYTES_PER_ELEMENT ?? 1 : 1
+    const view = ArrayBuffer.isView(data)
+      ? new Uint8Array(data.buffer, data.byteOffset + offset * per, (size ?? data.byteLength / per - offset) * per)
+      : new Uint8Array(data, offset, size ?? data.byteLength - offset)
+    if (!bytes.has(b)) bytes.set(b, new Uint8Array(b.size))
+    bytes.get(b)!.set(view, at)
+    write(b, at, data, offset, size)
+  }
+  const module = device.createShaderModule.bind(device)
+  device.createShaderModule = (d) => {
+    const m = module(d)
+    codeOf.set(m, d.code)
+    return m
+  }
+  const make = device.createComputePipelineAsync.bind(device)
+  device.createComputePipelineAsync = async (d) => {
+    const p = await make(d)
+    const layout = p.getBindGroupLayout.bind(p)
+    p.getBindGroupLayout = (i) => {
+      const l = layout(i)
+      layoutOf.set(l, { label: d.label!, code: codeOf.get(d.compute.module)! })
+      return l
+    }
+    return p
+  }
+  const group = device.createBindGroup.bind(device)
+  device.createBindGroup = (d) => {
+    const info = layoutOf.get(d.layout)
+    if (info) {
+      const offsets = zeroOffsets(info.code)
+      for (const e of d.entries) {
+        const at = offsets.get(e.binding)
+        if (at === undefined) continue
+        const res = e.resource as GPUBufferBinding
+        const b = bytes.get(res.buffer)
+        const base = (res.offset ?? 0) + at
+        zeros.push({ label: info.label, binding: e.binding, bits: b ? new DataView(b.buffer).getUint32(base, true) : -1 })
+      }
+    }
+    return group(d)
+  }
+  return { ...r, zeros }
+}
+
+const kinds = (zeros: { label: string }[]) => [...new Set(zeros.map((z) => z.label.split(' ').filter((w) => !/^\d+$/.test(w)).join(' ')))].sort()
+
+it('the transform, the maps and the peaks are given the zero +0 in every bind group the library makes', async () => {
+  const { g, zeros } = watched()
+  const t = await transformOn(g.device)
+  const luma = storage(g.device, 16)
+  const a = t.frame(luma), b = t.frame(luma)
+  const out = t.surfaces()
+  encode(g, ...a.jobs, ...b.jobs, ...t.pair(a.frame, b.frame, out), t.means3(luma, storage(g.device, 16)), t.halves(luma, storage(g.device, 16), storage(g.device, 16)))
+  const units = t.pairUnits(a.frame, b.frame, out)
+  encode(g, ...units.windows.map(([, job]) => job), ...units.scales.map(([, job]) => job), ...t.frameUnits(luma).jobs.map(([, job]) => job))
+  expect(kinds(zeros)).toEqual(['cols', 'crossCols', 'halveFrame', 'halveMap', 'highpass', 'means', 'merge', 'rowsForward', 'rowsInverse',
+    'tiles', 'windowMeans', 'zoomed'])
+  expect(zeros.length).toBeGreaterThan(100)
+  expect(zeros.filter((z) => z.bits !== 0)).toEqual([])
+})
+
+it('the cut finder\'s small kernels and transform are given the zero +0 in every bind group it makes', async () => {
+  const { g, zeros } = watched()
+  const scan = await cutsOn(g)
+  const buffer = storage(g.device, 16)
+  scan.send(0, { kind: 'rgba16', buffer })
+  scan.send(1, { kind: 'rgba16', buffer })
+  await scan.ops.frame(0)
+  await scan.ops.frame(1)
+  scan.destroy()
+  expect(kinds(zeros)).toEqual(expect.arrayContaining(['cuts blockScores', 'cuts cols', 'cuts crossCols', 'cuts highpass', 'cuts lumaHalf',
+    'cuts peaks', 'cuts rowsForward', 'cuts rowsInverse', 'cuts windowMeans']))
+  expect(zeros.filter((z) => z.bits !== 0)).toEqual([])
+})
+
+it('the luma rows give i420 and luma32 the zero +0 at the offset their structs declare', () => {
+  const at = (code: string) => zeroOffsets(code).get(2)!
+  expect([at(i420), at(luma32)]).toEqual([16, 16])
+  for (const [code, row] of [[i420, lumaParams(BT709, true)], [luma32, lumaParams(BT709)], [luma32, lumaParams(BT709, true)]] as const) {
+    expect(new DataView(row.buffer).getUint32(at(code), true)).toBe(0)
+  }
+})

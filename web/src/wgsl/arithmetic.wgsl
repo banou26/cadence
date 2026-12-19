@@ -2,8 +2,9 @@
 // Pixel (row i, column j) has its centre at x = j, y = i. A frame's luma is half precision, two pixels a word.
 
 // (pin1, step 2) The pinned functions at the end of this file (pin, pmul, padd, pin3, pin4, twoSumP, twoProdP, prcp,
-// divN, divCR, divOdd, pinSqrt, fmaExact, samplePositionP) give the same bits on every card that rounds each f32 + - *
-// alone to nearest. Their host model is src/link/pinned.ts; the words of exactOf hold a card to it.
+// divN, divCR, divOdd, pinSqrt, fmaExact, samplePositionP; step 3: wholeP, luma16P) give the same bits on every card
+// that rounds each f32 + - * alone to nearest. Their host model is src/link/pinned.ts; the words of exactOf hold a card
+// to it.
 //
 // WHAT THE SPECIFICATION PROMISES, read on 20 Dec 2026 in the W3C Candidate Recommendation Draft of 28 November 2026
 // (https://www.w3.org/TR/WGSL/):
@@ -385,4 +386,20 @@ fn samplePositionP(i: i32, d: vec2f, end: f32, inv: f32, z: f32) -> f32 {
   let inner = padd(padd(r, -u.hi, z), -u.lo, z);
   let g = padd(q, clamp(fmaExact(inv, inner, h, z), -1.0, 1.0), z);
   return pmul(padd(clamp(g, -1.0, 1.0), 1.0, z), pmul(end, 0.5, z), z);
+}
+
+// (pin1, step 3) n as an f32, exactly, with no integer conversion: the bits of 2^23 + n, less 2^23 (1 pinned
+// operation). WGSL converts an integer exactly only where it is an f32, and the lint cannot see a range, so the kernels
+// make their whole numbers here. Domain: n under 2^23.
+fn wholeP(n: u32, z: f32) -> f32 { return padd(bitcast<f32>(0x4b000000u | n), -8388608.0, z); }
+
+// (pin1, step 3) luma16 above with every operation pinned (luma16 stays for its other callers): each 16 bit channel
+// made an f32 by wholeP, each product rounded alone, then (red + green) + blue. These are luma16's rounded operations
+// in its order (fma(a, b, +0) is a b rounded; fma(1, a, b) is a + b rounded), so on a card that rounds each to nearest
+// both give the same bits (8 pinned operations). Domain: weights and channels not negative.
+fn luma16P(rg: u32, ba: u32, weights: vec3f, z: f32) -> f32 {
+  let red = pmul(wholeP(rg & 65535u, z), weights.x, z);
+  let green = pmul(wholeP(rg >> 16u, z), weights.y, z);
+  let blue = pmul(wholeP(ba & 65535u, z), weights.z, z);
+  return padd(padd(red, green, z), blue, z);
 }

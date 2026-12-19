@@ -46,6 +46,9 @@ fn pinnedWords(@builtin(global_invocation_id) g: vec3u) {
     case 14u: { w.x = wordOf(padd(pmul(a, b, z), c, z)); }
     // (a + b) - a, each pinned: a card that regroups through the barrier gives b
     case 15u: { w.x = wordOf(padd(padd(a, b, z), -a, z)); }
+    // (pin1, step 3) a whole number made an f32 by bits; the pinned luma of two words of 16 bit channels
+    case 16u: { w.x = wordOf(wholeP(wordCases[8u * i + 1u], z)); }
+    case 17u: { w.x = wordOf(luma16P(wordCases[8u * i + 1u], wordCases[8u * i + 2u], vec3f(c, d, e), z)); }
     // the controls, unpinned
     case 100u: { w.x = wordOf(a * b + c); }
     case 101u: { w.x = wordOf((a + b) - a); }

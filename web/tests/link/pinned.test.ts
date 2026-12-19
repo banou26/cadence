@@ -139,6 +139,32 @@ describe('the pinned functions on their model', () => {
     expect(P.divOdd(0, 0)).toBeNaN()
   })
 
+  it('(step 3) wholeP: every n under 2^23 exactly', () => {
+    let off = 0
+    for (let n = 0; n < 1 << 23; n++) if (P.wholeP(n) !== n) off++
+    expect(off).toBe(0)
+    expect(sameBits(P.wholeP(0), 0)).toBe(true)
+  })
+
+  it('(step 3) luma16P: luma16 to the bit, luma16 modelled with its fma (BigInt), drawn channels and weights', () => {
+    // luma16: red = fma(R, wr, +0), ..., then fma(1, fma(1, red, green), blue), each fma rounded once
+    const luma16 = (r: number, g: number, b: number, w: readonly number[]) =>
+      P.fmaRef(1, P.fmaRef(1, P.fmaRef(r, w[0]!, 0), P.fmaRef(g, w[1]!, 0)), P.fmaRef(b, w[2]!, 0))
+    const next = words32(8)
+    const row = (w: number[]) => [w[0]!, w[1]!, w[2]!] as const
+    const rows = [row([0.2126, 0.7152, 0.0722].map((x) => f(f(x) * f(1 / 65535)))), row([0.299, 0.587, 0.114].map((x) => f(x / 65535)))]
+    let off = 0
+    for (let k = 0; k < 40_000; k++) {
+      const r = next() & 0xffff, g = next() & 0xffff, b = next() & 0xffff
+      const w = k % 3 === 2 ? [randomF32(next, -20, 0, false), randomF32(next, -20, 0, false), randomF32(next, -20, 0, false)] as const : rows[k % 2]!
+      if (!sameBits(P.luma16P(r | (g << 16), b, w), luma16(r, g, b, w))) off++
+    }
+    for (const [r, g, b] of [[0, 0, 0], [65535, 65535, 65535], [65535, 0, 0], [0, 0, 1]]) {
+      if (!sameBits(P.luma16P(r! | (g! << 16), b!, rows[0]!), luma16(r!, g!, b!, rows[0]!))) off++
+    }
+    expect(off).toBe(0)
+  })
+
   it('pinSqrt at zero, a negative, an infinity', () => {
     expect(sameBits(P.pinSqrt(-0), -0)).toBe(true)
     expect(P.pinSqrt(0)).toBe(0)

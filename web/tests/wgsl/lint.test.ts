@@ -245,7 +245,7 @@ describe('the real shaders', () => {
 
   it('knows the named functions of the plan', () => {
     expect([...NAMED]).toEqual(['pin', 'pmul', 'padd', 'pin3', 'pin4', 'twoSumP', 'twoProdP', 'prcp', 'divN', 'divCR', 'divOdd',
-      'pinSqrt', 'fmaExact', 'samplePositionP'])
+      'pinSqrt', 'fmaExact', 'samplePositionP', 'wholeP', 'luma16P'])
   })
 })
 

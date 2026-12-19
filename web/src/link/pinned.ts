@@ -259,6 +259,18 @@ export const samplePositionP = (i: number, dx: number, dy: number, end: number, 
   return pmul(shifted, pmul(end, 0.5))
 }
 
+/** (pin1, step 3) wholeP: n (under 2^23) as an f32, exactly: 2^23 + n by its bits, less 2^23. One pinned operation. */
+export const wholeP = (n: number) => padd(ofBits((0x4b000000 | n) >>> 0), -8388608)
+
+/** (pin1, step 3) luma16P: arithmetic.wgsl's luma16 with each operation pinned: the 16 bit channels of rg (red low,
+ * green high) and ba (blue low) made f32 by wholeP, each times its weight rounded alone, then (red + green) + blue. */
+export const luma16P = (rg: number, ba: number, w: readonly [number, number, number]) => {
+  const red = pmul(wholeP(rg & 0xffff), w[0])
+  const green = pmul(wholeP(rg >>> 16), w[1])
+  const blue = pmul(wholeP(ba & 0xffff), w[2])
+  return padd(padd(red, green), blue)
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // exact references in BigInt rationals
 

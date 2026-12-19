@@ -99,6 +99,12 @@ describe('the words of exactOf, on the host', () => {
       for (let k = 0; k < 2; k++) y = P.fmaRef(y, P.fmaRef(-m, y, 1), y)
       return [ofBits((((u & 0x80000000) | ((((bitsOf(y) >>> 23) - (e - 127)) << 23)) | (bitsOf(y) & 0x7fffff))) >>> 0), 0]
     }],
+    ['fuses luma16P\'s green and blue products with the sums after them', 'fuse', (c) => {
+      if (c.op !== OP.luma16P) return undefined
+      const [rg, ba] = [bitsOf(c.args[0]!), bitsOf(c.args[1]!)]
+      const red = P.pmul(P.wholeP(rg & 0xffff), c.args[2]!)
+      return [P.fmaRef(P.wholeP(ba & 0xffff), c.args[4]!, P.fmaRef(P.wholeP(rg >>> 16), c.args[3]!, red)), 0]
+    }],
     ['regroups (a + b) - a to b', 'regroup', (c) => (c.op === OP.addSub ? [c.args[1]!, 0] : undefined)],
     ['simplifies two-sum (its low part 0)', 'regroup', (c) => (c.op === OP.twoSumP ? [c.want[0], 0] : undefined)],
     ['flushes subnormal results and operands', 'subnormal', (c) => {

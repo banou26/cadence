@@ -8,11 +8,13 @@
  *   ties (1 + j 2^-12)(1 + k 2^-12) and 1 + 2^-24 + ... (ties away from zero, or to odd, differ there);
  * - `zero`: pin, pin3 and pin4 of nonzero values (a zero that is not +0, as -0, flips their sign bit);
  * - `fuse`: padd(pmul(a, b), c) with c = -RN(a b) and near it (fused through the barrier: the product's error, not 0),
- *   and prcp, divN (a Newton step fused gives other bits, as they are not correctly rounded);
+ *   and prcp, divN (a Newton step fused gives other bits, as they are not correctly rounded), and (step 3) luma16P (a
+ *   channel's product fused with the sum after it);
  * - `regroup`: padd(padd(a, b), -a) with b far under a (regrouped or the zero folded: b itself), twoSumP and twoProdP
  *   (their low parts come out 0 or wrong), fmaExact (round to odd needs every low part);
  * - `divide`, `root`, `count`, `place`: divCR (drawn, near midpoints, a zero numerator), pinSqrt, divOdd over the
- *   kernels' divisors, samplePositionP over the kernels' ends: each against its model to the bit;
+ *   kernels' divisors (step 3: the transform's window counts too), samplePositionP over the kernels' ends, and (step 3)
+ *   wholeP, a whole number made an f32 by its bits: each against its model to the bit;
  * - `subnormal` (its own count; WGSL 15.7.2 lets a card flush): pmul with a subnormal result, padd of subnormals, pin
  *   and pinSqrt of a subnormal;
  * - `control` (reported only, not held): a * b + c, (a + b) - a, a / b, sqrt, fma and prod(a, b) + c unpinned, against
@@ -30,7 +32,7 @@ export type Case = { op: number, args: number[], family: Family, want: [number, 
 /** the op codes of src/wgsl/words.wgsl */
 export const OP = {
   pmul: 0, padd: 1, pin: 2, pin3: 3, pin4: 4, twoSumP: 5, twoProdP: 6, prcp: 7, divN: 8, divCR: 9, divOdd: 10, pinSqrt: 11,
-  fmaExact: 12, samplePositionP: 13, mulAdd: 14, addSub: 15,
+  fmaExact: 12, samplePositionP: 13, mulAdd: 14, addSub: 15, wholeP: 16, luma16P: 17,
   plainMulAdd: 100, plainAddSub: 101, cardDiv: 102, cardSqrt: 103, cardFma: 104, prodAdd: 105,
 } as const
 
@@ -56,6 +58,8 @@ export const modelOf = (op: number, x: number[]): [number, number] => {
     case OP.samplePositionP: return [P.samplePositionP(bitsOf(a) | 0, b, c, d, e), 0]
     case OP.mulAdd: return [P.padd(P.pmul(a, b), c), 0]
     case OP.addSub: return [P.padd(P.padd(a, b), -a), 0]
+    case OP.wholeP: return [P.wholeP(bitsOf(a)), 0]
+    case OP.luma16P: return [P.luma16P(bitsOf(a), bitsOf(b), [c, d, e]), 0]
     case OP.plainMulAdd: return [P.padd(P.pmul(a, b), c), 0]
     case OP.plainAddSub: return [P.padd(P.padd(a, b), -a), 0]
     case OP.cardDiv: return [f(a / b), 0]
@@ -166,6 +170,20 @@ export const buildCases = (): Case[] => {
   for (let k = 0; k < 64; k++) add(OP.cardSqrt, 'control', r(-60, 60, false))
   for (let k = 0; k < 64; k++) { const a = r(-25, 25), b = r(-25, 25); add(OP.cardFma, 'control', a, b, -P.pmul(a, b)) }
   for (let k = 0; k < 64; k++) { const a = r(-25, 25), b = r(-25, 25); add(OP.prodAdd, 'control', a, b, -P.pmul(a, b)) }
+  // (pin1, step 3) last, so that every case before is drawn as before. luma16P: its products and sums, fused or regrouped, give other bits; the channels as two words (green
+  // under 0x7f80, so that the word read as an f32 is finite), the weights drawn and the BT.709 row of the 16 bit read
+  for (let k = 0; k < 96; k++) {
+    const g = k === 0 ? 0x7f7f : next() % 0x7f80, rg = ((k === 0 ? 0xffff : next() & 0xffff) | (g << 16)) >>> 0
+    const w = k % 2 ? [r(-20, -14, false), r(-20, -14, false), r(-20, -14, false)] : [0.2126, 0.7152, 0.0722].map((x) => f(f(x) * f(1 / 65535)))
+    add(OP.luma16P, 'fuse', ofBits(rg), ofBits(k === 0 ? 0xffff : next() & 0xffff), ...w)
+  }
+  // (pin1, step 3) the counts of the transform's windows (h w: 2^8 2025, 2^6 2025) and of an 8 x 8 window of maps.wgsl
+  for (const n of [518400, 129600, 64]) {
+    for (let k = 0; k < 16; k++) add(OP.divOdd, 'count', r(-30, 30), ofBits(n))
+  }
+  // (pin1, step 3) wholeP: whole numbers made f32 by bits, every 16 bit channel's range and up to 2^23 - 1
+  for (const n of [0, 1, 2, 255, 256, 65535, 65536, 0x7fffff]) add(OP.wholeP, 'count', ofBits(n))
+  for (let k = 0; k < 56; k++) add(OP.wholeP, 'count', ofBits(k % 2 ? next() & 0xffff : next() & 0x7fffff))
   return out
 }
 

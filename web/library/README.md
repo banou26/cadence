@@ -112,8 +112,8 @@ Call `destroy()` on the returned handle when the source is replaced or the playe
 copies what it keeps. It never transfers or mutates your buffers. The input order is `init`, then `run`
 with the MediaSource timestamp offset and seek position in seconds, followed by complete fragmented MP4
 appends and `end`. Each remuxer seek starts a fresh `run`. A plain video URL alone cannot supply these events.
-If the first group after a seek arrives with pictures missing, Cadence leaves that group on the original
-video and starts at the next keyframe.
+If the first group after a seek starts at an open HEVC keyframe and arrives with pictures missing, Cadence
+leaves that group on the original video and starts at the next keyframe (see the scope of this alpha).
 Attach before the initial fragments when possible. Cadence remembers the first video timestamp across
 seeks to keep the same drawing timing. A new initialization segment clears this information.
 
@@ -235,7 +235,7 @@ export function chooseChecks(cadence: Cadence) {
 | `shotErrorPercent` | Maximum mean share of unsupported pixels over all in-between pictures, including skipped ones, default 1 |
 | `reversedPercent` | Maximum share of measured motions taken back at a change of source frame, default 10 |
 | `dragEverywhere` | With `dragged: 'skip'`, check individual changes even when the shot average passes, default false |
-| `independentPercent` | Maximum share of the picture that holds still or follows another motion during a camera move. Omit for Auto's stricter test. |
+| `independentPercent` | Maximum share of the picture that holds still or follows another motion during a camera move. Omit for Auto's test, which requires less than 0.5%. |
 
 All percentages take numbers from 0 to 100, including decimals. A value exactly at a custom limit
 passes that check. For example, to allow up to 3% unsupported pixels both on one frame and across the shot,
@@ -327,7 +327,7 @@ stops the worker, closes queued bitmaps, removes listeners and hides the canvas.
   waits for an IDR picture: it converts nothing and sends no event.
 - After a seek into an open HEVC group (a CRA picture followed by leading pictures), `@banou/media-player`
   0.10.82 can hand over that group with pictures missing. Cadence leaves that group on the original video
-  and starts at the next keyframe, with frame numbers and times from that group only. A missing picture
+  and starts at the next keyframe. No frame number or time comes from the dropped group. A missing picture
   anywhere else, or in a group that does not start at an open keyframe, still ends the run with `original`.
 - Supplying `decoderUrl` also enables an optional WebAssembly SIMD comparison inside the worker.
   It compares the two reads of each native I420 scan frame without fetching the decoder. If SIMD is

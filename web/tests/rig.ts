@@ -84,9 +84,12 @@ export const openHarness = async (): Promise<{ browser: Browser, page: Page, clo
       } finally {
         try {
           await page.close()
-          await opened.close()
         } finally {
-          await own?.stop()
+          try {
+            await opened.close()
+          } finally {
+            await own?.stop()
+          }
         }
       }
     }

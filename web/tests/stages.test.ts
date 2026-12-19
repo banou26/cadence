@@ -218,6 +218,23 @@ describe('every call of the tap in src/ is guarded', () => {
     expect(unguarded('const power = tapPower()\nif (tapOn()) x()\naskTap(ask, post)\n')).toEqual([])
   })
 
+  // the scan matches the helpers by their names: an import under another name, or of the whole module, would hide a use
+  const renamed = (text: string) => [...text.matchAll(/import\s+(?:type\s+)?([^;'"]*?)\s+from\s+'[^']*\/stages\.ts'/g)]
+    .some((m) => /\bas\b|\*/.test(m[1]!))
+
+  it('refuses an import of the tap under another name', () => {
+    expect(renamed("import { h64, tapOn } from '../stages.ts'\nimport type { Dispatched } from '../stages.ts'\n")).toBe(false)
+    expect(renamed("import { h64 as hx } from '../stages.ts'\n")).toBe(true)
+    expect(renamed("import {\n  tapOn,\n  h64 as hx,\n} from '../stages.ts'\n")).toBe(true)
+    expect(renamed("import * as tap from '../stages.ts'\n")).toBe(true)
+    expect(renamed("import { join as j } from 'node:path'\nimport { tapOn } from '../stages.ts'\n")).toBe(false)
+  })
+
+  it('has no import of the tap under another name in the library', () => {
+    const found = files(ROOT).filter((f) => renamed(readFileSync(f, 'utf8'))).map((f) => relative(ROOT, f))
+    expect(found).toEqual([])
+  })
+
   it('has every call of every file of the library guarded', () => {
     const found = files(ROOT).filter((f) => !f.endsWith('stages.ts')).flatMap((f) => unguarded(readFileSync(f, 'utf8')).map((line) => `${relative(ROOT, f)}:${line}`))
     expect(found).toEqual([])

@@ -250,7 +250,18 @@ export const isTranslation = (r: Matrix, tol = 1e-9) =>
 /** torch.allclose(a, identity, atol=1e-6): |a - I| <= 1e-6 + 1e-5 |I| on every entry. */
 export const stands = (a: Matrix) => a.every((v, i) => Math.abs(v - IDENTITY[i]!) <= 1e-6 + 1e-5 * Math.abs(IDENTITY[i]!))
 
-const sinc = (x: number) => (x === 0 ? 1 : Math.sin(Math.PI * x) / (Math.PI * x))
+/** sin(pi x) / (pi x) with fixed operations (pin1: Math.sin is implementation-approximated; this was render/weights.ts's
+ * grid sinc): x reflected to r = x - round(x) in [-1/2, 1/2] (exact), sin(pi r) / (pi r) by its series through degree
+ * 20 (the first term left out is at most (pi/2)^22 / 23! < 8.1e-19), and the sign of (-1)^round(x). Every operation is
+ * correctly rounded, so every browser gives the same bits. 1 at 0, exactly 0 at the other integers. */
+export const sinc = (x: number) => {
+  if (x === 0) return 1
+  const n = Math.round(x), r = x - n
+  const a = Math.PI * r, square = a * a
+  let v = 1
+  for (let k = 20; k >= 2; k -= 2) v = 1 - square * v / (k * (k + 1))
+  return (n % 2 ? -r : r) / x * v
+}
 
 /** The normalized weights of offsets -3 .. 4, in doubles until the last rounding in geometry._taps. */
 export const tapValues = (frac: number, kernel = sinc): number[] => {

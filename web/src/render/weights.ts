@@ -1,23 +1,13 @@
-import { tapValues } from '../record/track.ts'
+import { sinc, tapValues } from '../record/track.ts'
 
 const BINS = 1024
 /** Floats after the colour table for render.wgsl's preciseTaps. */
 export const ZOOM_WORDS = BINS * 8 * 6
 let weights: Float32Array<ArrayBuffer> | undefined
 
-// The third difference amplifies a last-bit difference in Math.sin by about 1/h³. Reflect
-// the grid points into [-½, ½] and evaluate sinc through degree 20 with fixed operations.
-// The first omitted term is at most (π/2)^22 / 23! < 8.1e-19.
-const gridSinc = (x: number) => {
-  if (x === 0) return 1
-  const n = Math.round(x), r = x - n
-  const a = Math.PI * r, square = a * a
-  let v = 1
-  for (let k = 20; k >= 2; k -= 2) v = 1 - square * v / (k * (k + 1))
-  return (n % 2 ? -r : r) / x * v
-}
-
-const grid = (f: number) => tapValues(f, gridSinc)
+// The third difference amplifies a last-bit difference in Math.sin by about 1/h³: the grid reads record/track.ts's
+// sinc, the series through degree 20 with fixed operations (pin1: also the taps' own kernel now).
+const grid = (f: number) => tapValues(f, sinc)
 
 /** Cubics for the eight normalized Lanczos weights about the centre of each interval. Five point differences
  * give the three derivatives. Keep the rounding errors of the constant and linear terms for the last addition

@@ -36,7 +36,7 @@
     "src/record/index.ts": {},
     "src/record/readings.ts": {},
     "src/record/timeline.ts": {},
-    "src/record/track.ts": {"Math.sin": 1},
+    "src/record/track.ts": {},
     "src/render/host.ts": {},
     "src/render/index.ts": {},
     "src/render/shaders.ts": {},

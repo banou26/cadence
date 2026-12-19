@@ -8476,16 +8476,17 @@ The skipped frames, on the shots the reference converts too:
 - WebKit, Log Horizon 01: 70 shots, 17,139 outputs, 260 held on both
   sides, all equal.
 
-WebKit converts the same 70 shots of Log Horizon 01 as Chromium (285.9
-s), with the same outputs and held. That is 11 more than the earlier
-WebKit play of Log Horizon 01 at `03a30e0`. It loses the same 4 the
-Chromium play loses there (16738, 31218 and 31467 for the share, 8810
-already playing) and converts nothing the reference leaves original.
+WebKit converts the same 70 shots of Log Horizon 01 as Chromium
+(285.9 s), with the same outputs and held. That is 11 more than the
+earlier WebKit play of Log Horizon 01 at `03a30e0`. It loses the same
+4 the Chromium play loses there (16738, 31218 and 31467 for the share,
+8810 already playing) and converts nothing the reference leaves
+original.
 
 ### Time
 
-On the Mac 12 shots (76.5 s) were given up for time, against 13 (89.5
-s) in live1: 11 "already playing" and 1 "not enough time". The
+On the Mac 12 shots (76.5 s) were given up for time, against 13
+(89.5 s) in live1: 11 "already playing" and 1 "not enough time". The
 reference converts 2 of them (16.5 s). The plan arrived a median of
 20.76 s before a converted shot began (p10 11.01 s), against 20.13 s
 (p10 11.10 s) in live1. 158 of 239,805 source frames were dropped
@@ -8658,32 +8659,36 @@ the private clip suite) exited 0 in Chromium and in WebKit. In both:
 the camera motion").
 
 On the PC the hardware project (`--project gpu`, both adapters) ran
-file by file beside other work on the machine, from 16:03 to 18:50
-JST, so it gives results and the tests' own bounds, and no timing
-acceptance. All 23 files passed: 894 tests, 18 skipped, the counts of
-the last whole run at `4ea6c57`. Seventeen files ran in a copy of
-`5b2e3ed`: `analyse/analyst` (28 tests, 13 skipped), `gate/order`
-(70), `analyse/replay` (1), `stream/end` (1), `gate/attempt` (23),
-`source` (18), `analyse/equal` (1), `source/i420` (14), `device` (5),
+file by file beside other work on the machine, so it gives results and
+the tests' own bounds, and no timing acceptance. All 23 files passed:
+894 tests passed and 18 were skipped, the counts of the last whole run
+at `4ea6c57`. Seventeen files ran in a copy of `5b2e3ed`, from 16:03
+to 18:50 JST (each with its tests, and how many of them were skipped):
+`analyse/analyst` (28, 13 skipped), `gate/order` (70),
+`analyse/replay` (1), `stream/end` (1), `gate/attempt` (23), `source`
+(18), `analyse/equal` (1), `source/i420` (14), `device` (5),
 `gate/gate` (64), `render` (138), `analyse/cuts` (28),
 `analyse/contract` (3), `page` (20, 1 skipped), `sound` (19), `play`
 (12) and `held` (6). The other six ran in the study's untouched tree
-of the same commit, through the same rig: `seeds` (165), `link/tracks`
-(102), `scout` (27), `link/card` (30), `link/chains` (106) and
-`analyse/shadow` (27 passed, 4 skipped).
+of the same commit, through the same rig, between 16:02 and 17:36 JST:
+`seeds` (165), `link/tracks` (102), `scout` (27), `link/card` (30),
+`link/chains` (106) and `analyse/shadow` (31, 4 skipped).
 
-`held` took two runs. In the first, 5 of its 6 tests passed. The sixth
-passed every comparison of pictures and then failed its last line, the
-time bound of the integrated adapter: the longest submit took 143 ms
-against under 100, while other jobs ran on that adapter. Run again
-with no other job of this project on the cards, all 6 passed.
+`held` took two runs. In the first, from 17:27 to 17:41 JST, 5 of its
+6 tests passed. The sixth passed every comparison of pictures and then
+failed its last line, the time bound of the integrated adapter: the
+longest submit took 143 ms against under 100. The study's hardware
+tests ran on the same two adapters during that run, and the machine's
+one minute load reached 23.5. Run again from 18:36 to 18:50 JST with
+the study's tests paused, at a load of up to 8.7, all 6 passed.
 
 On the PC at `dcbab00`, whose code, tests and tools equal `5b2e3ed`'s
-file for file, the unit project passed (86 files, 1 skipped; 3,393
-tests, 3 skipped), `npm run check` found nothing, and the records
-tool's test passed (15 tests). On this Mac the unit project passed at
-`dcbab00` (85 files, 2 skipped; 1,841 tests, 84 skipped: the Mac has
-no golden data folder, which the larger count needs).
+file for file, the unit project passed: 86 files passed and 1 was
+skipped, 3,393 tests passed and 3 were skipped. `npm run check` found
+nothing, and the records tool's test passed (15 tests). On this Mac
+the unit project passed at `dcbab00`: 85 files passed and 2 were
+skipped, 1,841 tests passed and 84 were skipped. The Mac has no golden
+data folder, which the larger count needs.
 
 No file under `src/` or `tests/` (the Python reference) changed since
 `b139883`, so the Python suite was not run.

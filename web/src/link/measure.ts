@@ -406,5 +406,6 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
   /** One chunk's alignment (tracks._align of `jobs` together). */
   const align = async (level: Level, jobs: AlignJob[], model: string, scale: number, iters: number, before?: Carried) => (await alignMany(level, [jobs], model, scale, iters, before))[0]!
   const destroy = () => { for (const b of [chosen, partial, head, marks, rows, jobsBuf, stateBuf, wmaps, arena, resolved, staging]) b?.destroy(); for (const u of parts) u.destroy(); query?.destroy() }
-  return { align, alignMany, stats, destroy, weights: wmaps }
+  /** `sums`: the last step's workgroup sums of the last call (what the stage tap reads back). */
+  return { align, alignMany, stats, destroy, weights: wmaps, sums: partial }
 }

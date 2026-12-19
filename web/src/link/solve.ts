@@ -8,6 +8,7 @@ import type { Matrix } from '../seeds/host.ts'
 import type { Chain, State } from './chains.ts'
 
 import { fromCorners, knots, pchip, toTrack } from '../record/track.ts'
+import { tapNote, tapOn } from '../stages.ts'
 import { shift } from '../seeds/host.ts'
 import { fit, inverse, join, motionOf, mul, REF, supportOf } from './chains.ts'
 
@@ -509,6 +510,10 @@ export const solveOf = async <R>(ops: TrackOps<R>, pairs: TrackPair[], chain: Ch
   const x = guess.map((g, r) => (r ? g.map((v, j) => v + corr[8 * (r - 1) + j]!) : [...g]))
   const byRun = x.map((c) => project(fromCorners(CORNERS, [[c[0]!, c[1]!], [c[2]!, c[3]!], [c[4]!, c[5]!], [c[6]!, c[7]!]]), model))
   const matrices = Array.from({ length: count }, (_, k) => [...byRun[run[k]!]!])
+  if (tapOn()) {
+    tapNote('tracks.solve.in', { model, run, measures, todo, guess })
+    tapNote('tracks.solve.out', { x, matrices })
+  }
   return { ...mo, matrices, run, measures, todo, guess, x, aligned }
 }
 

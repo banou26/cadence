@@ -43,6 +43,7 @@ import { apartOf, apartShare, colourMotion, leadOf, orderOf, SAMPLE, sharesOf, s
 import { DEFAULT } from '../gate/policy.ts'
 import { moves } from '../record/track.ts'
 import { packerFor } from '../gate/submits.ts'
+import { chainsValue, h64, tapHashes, tapOn, tapRead, tapStage, tapTaken, tapTrackOps, trackValue } from '../stages.ts'
 import arithmetic from '../wgsl/arithmetic.wgsl?raw'
 import luma32Wgsl from '../wgsl/luma32.wgsl?raw'
 
@@ -575,6 +576,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
         }
       }
       frames.kept = count
+      if (tapOn()) tapStage('luma32', { frames: await tapHashes(device, f32s) })
 
       // the chains (link1) over the linked frames, then the tracks (link3) over every frame
       await held()
@@ -592,7 +594,9 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
       try {
         const ch = await chains(chainCard, linkPairs, stride === 1 && !s.noise!.stepped, REF.CHAIN, local ? LINK_MARGIN : 0)
         cells.destroy()
+        if (tapOn()) tapStage('chains', chainsValue(ch))
         const rigid = await rigidOf(chainCard, linkPairs, ch.merged)
+        if (tapOn()) tapStage('rigid', rigid)
         ms.chains = performance.now() - t0
         longestGpu = Math.max(longestGpu, chainCard.stats.longestGpu)
         await held()
@@ -613,18 +617,29 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
           chainCard.destroy()
           released = true
           const tr = await tracksOn(g, card, luma, (q) => f32s[q]!, tau, pace, alignments)
+          // (the stage tap) every op of the tracks kept, with the alignment's last sums read after each measure
+          const ops = tapOn() ? tapTrackOps(tr.ops, async () => h64((await tapRead(device, [tr.align.sums]))[0]!)) : tr.ops
+          const SUB = ['tracks.votes', 'tracks.refined', 'tracks.measure', 'tracks.search', 'tracks.solve.in', 'tracks.solve.out']
           try {
-            const est = await estimateOf(tr.ops, trackPairs, merged, rigid, stride, count, undefined, local ? mayJoin : undefined)
+            const est = await estimateOf(ops, trackPairs, merged, rigid, stride, count, undefined, local ? mayJoin : undefined)
             tracks = est.tracks
+            if (tapOn()) {
+              tapTaken(...SUB)
+              tapStage('tracks', { tracks: tracks.map(trackValue), tests: est.kept.map((k) => k.tests), held: est.held, identity: est.identity })
+            }
             if (local) {
               const lead = leadOf(tracks)
               if (lead !== undefined) aligned = est.kept.find((k) => k.track === tracks[lead])!.solved.aligned
               const done = est.kept.map((k) => k.matrices)
               secondary = await secondaryOf(tracks, rigid, async (i) => {
-                const r = await keptOf(tr.ops, trackPairs, merged[i]!, stride, count, done, rigid[i]!.support)
+                const r = await keptOf(ops, trackPairs, merged[i]!, stride, count, done, rigid[i]!.support)
                 if (r.kept) done.push(r.kept.matrices)
                 return r.kept?.track
               })
+              if (tapOn()) {
+                tapTaken(...SUB)
+                tapStage('secondary', { tracks: secondary.map(trackValue) })
+              }
             }
           } finally {
             longestGpu = Math.max(longestGpu, tr.align.stats.longestGpu, card.stats.longestGpu)
@@ -655,7 +670,10 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
         if (error !== NEED) throw error
       }
       const briefs = tracks.map(briefOf)
-      if (first) return out(stageOf(first.order, first.reason), first.reason, { tracks: briefs })
+      if (first) {
+        if (tapOn()) tapStage('order', { early: true, order: first.order, reason: first.reason })
+        return out(stageOf(first.order, first.reason), first.reason, { tracks: briefs })
+      }
 
       // the third read: the frames tau and the evidence read, their bytes kept
       await held()
@@ -663,6 +681,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
       // (wire3, Part B 4) cli.shares one port with the harness's (src/gate/order.ts): its plan says what to read
       const checked = tracks.concat(secondary)
       const plan = sharesPlan(checked, count)
+      if (tapOn()) tapStage('plan', plan)
       const want = plan.frames
       const lo = Math.min(...want), hi = Math.max(...want)
       const bytes = new Map<number, GPUBuffer>()
@@ -713,6 +732,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
         frames.read3 = hi - lo + 1
         frames.kept = Math.max(frames.kept, want.size)
         ms.read3 = performance.now() - t0
+        if (tapOn()) tapStage('planes3', { frames: [...raw].sort(([x], [y]) => x - y).map(([f, d]) => [f, h64(d)]) })
         if (!ok3 || (planes ? raw : bytes).size !== want.size) return out('unreadable', 'the third read was refused', { tracks: briefs })
         if (mixed) return out('unreadable', 'the shot\'s frames came in two kinds', { tracks: briefs })
 
@@ -741,6 +761,10 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
             }
             return held()
           })
+          if (tapOn()) {
+            tapStage('tau', noise)
+            tapStage('shares', { shares, fronts })
+          }
           const done = orderOf(checked, () => shares)
           longestGpu = Math.max(longestGpu, o.stats.longestGpu)
           // (step 8b) the order's bands (src/gate/bands.ts) on the tab's own numbers, then the gate
@@ -751,6 +775,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
             ...(secondary.length && { secondary: secondary.map((t, i) => ({ track: briefOf(t), share: shares[tracks.length + i]! })) }),
           }
           const banded = orderBanded(done, v, bands)
+          if (tapOn()) tapStage('order', { v, order: done.order, reason: done.reason, banded: { order: banded.order, reason: banded.reason } })
           const autoRefusal = banded.order[0] !== 'moved' ? banded.reason : undefined
           const declined = (deferred?: Linked) =>
             out(banded !== done ? 'band' : stageOf(done.order, done.reason), banded.reason, { ...details, deferred })

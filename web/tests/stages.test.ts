@@ -137,7 +137,7 @@ describe('every call of the tap in src/ is guarded', () => {
     const open: number[] = []
     let depth = 0
     text.split('\n').forEach((line, i) => {
-      if (CALL.test(line) && !/\bif \(tapOn\(\)\)/.test(line.slice(0, line.search(CALL))) && !open.length) out.push(i + 1)
+      if (CALL.test(line) && !/\bif \(tapOn\(\)\)|\btapOn\(\) \?/.test(line.slice(0, line.search(CALL))) && !open.length) out.push(i + 1)
       const opens = /\bif \(tapOn\(\)\) \{\s*$/.test(line)
       for (const c of line) {
         if (c === '{') depth++
@@ -159,6 +159,7 @@ describe('every call of the tap in src/ is guarded', () => {
   it('a call outside a guard is refused by the scan', () => {
     expect(unguarded('const a = 1\ntapStage(\'x\', a)\n')).toEqual([2])
     expect(unguarded('if (tapOn()) tapStage(\'x\', 1)\nif (tapOn()) {\n  tapStage(\'y\', 2)\n}\ntapStage(\'z\', 3)\n')).toEqual([5])
+    expect(unguarded('const o = tapOn() ? tapTrackOps(ops) : ops\nconst p = on ? tapTrackOps(ops) : ops\n')).toEqual([2])
   })
 
   it('has every call of every file of the library guarded', () => {

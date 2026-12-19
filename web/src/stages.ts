@@ -7,6 +7,8 @@
 
 import type { Diagnostic, DiagnosticAsk, DiagnosticSubmit } from './stream/messages.ts'
 import type { TrackOps } from './link/solve.ts'
+import type { Chain, Chained } from './link/chains.ts'
+import type { Track } from './record/track.ts'
 
 type Power = 'default' | 'low-power'
 type State = { on: boolean, power: Power, post: (m: Diagnostic) => void, stage: number, submit: number, notes: Map<string, unknown[]> }
@@ -203,3 +205,13 @@ export const tapTrackOps = <R>(ops: TrackOps<R>, sums?: () => Promise<string>): 
     search: kept('tracks.search', ops.search, ([q, start, , others, model], out) => ({ q, start, others, model, out: out && { reach: out.reach, best: out.best, found: out.found } })),
   }
 }
+
+/** A chain with its card region handles left out: the frames that have a region. */
+const regionless = <R>(c: Chain<R>) => ({ states: c.states, picks: c.picks, regions: [...c.regions.keys()] })
+/** The chains' stage: every chain kept and merged, every follow and agreement, region handles left out. */
+export const chainsValue = <R>(ch: Chained<R>) => ({
+  kept: ch.kept.map(regionless), merged: ch.merged.map(regionless), agrees: ch.agrees,
+  follows: ch.follows.map((f) => ({ ...f, chain: regionless(f.chain) })),
+})
+/** A track with every matrix listed (the compare then says how far two tracks are apart). */
+export const trackValue = (t: Track) => ({ ...t, matrices: t.matrices ? Array.from(t.matrices) : null })

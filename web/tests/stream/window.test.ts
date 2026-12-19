@@ -484,6 +484,48 @@ describe('the rolling stream', () => {
       expect(() => append(s, [...lost, ...next], true)).toThrow(/continuous/)
     })
 
+  it('still ends a started run whose groups the byte budget released when a group with a lost picture follows', () => {
+    const packet = new Uint8Array(1024 * 1024)
+    const big = <T extends { data: Uint8Array }>(x: T) => ({ ...x, data: packet })
+    const { s, next } = sought()
+    append(s, next.map(big))
+    // The open key 10850 comes without 10851. Its 80 pictures of 1 MiB push the run's only group out of the budget.
+    const holed = [{ ...sample(10850, true), open: true }, ...Array.from({ length: 79 }, (_, i) => sample(10852 + i))]
+    append(s, holed.map(big))
+    expect([s.groups, s.origin, s.next, s.pending.length, s.bytes]).toEqual([[], sample(10825).time, 25, 80, 80 * packet.byteLength])
+    expect(() => append(s, [], true)).toThrow(/continuous/)
+  })
+
+  // Older than the drop above: a sought open group that lost its last picture in presentation order shows no empty
+  // slot. It is kept and numbered from its own pictures, and only the close of the next group finds the gap.
+  it('keeps a sought open group that lost its last picture until the close of the next group ends the run', () => {
+    const open = (i: number) => ({ ...sample(i, true), open: true })
+    const s = windowOf({ ...track, config: { codec: 'hev1.2.4.L150.90' } }, sample(10575).time, 0)
+    // A group of 40 pictures, 10575 to 10614, that came without 10614. The next key, 10615, is open too.
+    const lost = [open(10575), ...[10577, 10576, 10583, 10580, 10578, 10579, 10581, 10582].map((i) => sample(i))]
+    for (let i = 10584; i < 10614; i++) lost.push(sample(i))
+    const next = [open(10615), ...Array.from({ length: 24 }, (_, i) => sample(10616 + i))]
+    append(s, [...lost, ...next])
+    const own = Array.from({ length: 39 }, (_, i) => sample(10575 + i).time)
+    expect(s.groups.map((g) => [g.first, g.last])).toEqual([[0, 38]])
+    expect([s.groups[0]!.times, s.origin, s.next, s.pending.length, s.fromStart]).toEqual([own, own[0], 39, 25, false])
+    expect(s.steps).toEqual([1001 / 24000, 1 / 23.976])
+    for (let n = 0; n < 39; n++) expect(timeAt(s, n)).toBe(own[n])
+    expect(timeAt(s, 39)).toBeUndefined()
+    // The last kept picture ends one frame later, where the lost picture would have started.
+    const k = Math.ceil(frameOffset(s) * 2.5)
+    const last = Array.from({ length: 120 }, (_, i) => intervalOf(s, k + i)).filter((x) => x?.frame === 38)
+    expect(last.length).toBeGreaterThan(0)
+    expect(Math.max(...last.map((x) => x!.to))).toBeCloseTo(sample(10614).time, 2)
+    expect(intervalOf(s, Math.ceil((frameOffset(s) + 39) * 2.5))).toBeUndefined()
+    // Before the next group closes: the WebCodecs path waits for its decoder lead, the portable reader may scan it.
+    expect(ready(s, s.groups[0]!)).toBe(false)
+    s.planes = () => { throw new Error('portable reader') }
+    expect(ready(s, s.groups[0]!)).toBe(true)
+    expect(() => append(s, [], true)).toThrow(/continuous/)
+    expect([s.groups.length, s.next]).toEqual([1, 39])
+  })
+
   it('releases old groups without changing a decode in progress and bounds an unfinished group', async () => {
     const s = windowOf(track, 0)
     append(s, [...group(0, 48), ...group(48, 48)])

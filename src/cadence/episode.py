@@ -64,12 +64,12 @@ CALM = 6
 STAYS = 0.6
 SHOT = 360
 # A shot over SHOT frames is converted in pieces (`cores`): cores of PIECE frames, each read with MARGIN frames on
-# either side (`evaluate.PERSIST`, the longest look back of a check that holds outputs; it covers `render.FAR`), and
-# the last read back to WINDOW frames. 240 is what fits the card: a piece of 317 frames ran out at 7.06 GiB, 240 with
-# its margins peaked at 4.73 (long1, 19 Dec 2026).
+# either side (`evaluate.PERSIST`, the longest look back of a check that holds outputs; it covers `render.FAR`). 240
+# is what fits the card: a piece of 317 frames ran out at 7.06 GiB, 240 with its margins peaked at 4.73 (long1, 19
+# Dec 2026). A last piece read back to 288 frames gave the same pictures on the 12 long shots of seven episodes
+# (long2, 20 Dec 2026), so it reads its margin only.
 PIECE = 240
 MARGIN = 24
-WINDOW = PIECE + 2 * MARGIN
 AHEAD = 128
 BEHIND = 256
 PENDING = 16
@@ -832,13 +832,13 @@ def cores(count: int) -> list['cli.Piece']:
     frames come: from its first frame, cores of `PIECE` frames, each read with `MARGIN` frames on either side (none
     before the shot's first). A core closes once its piece's last frame is in: frame `(k + 1) PIECE + MARGIN - 1` for
     core k, so the look ahead is `MARGIN` frames. The cut ends the last core, whatever is left: from `MARGIN` to
-    `PIECE + MARGIN - 1` frames. The last piece reads back to `WINDOW` frames before the cut (at least `MARGIN` before
-    its core), so a short last core is still judged over a long piece. No piece is over `WINDOW` frames."""
+    `PIECE + MARGIN - 1` frames, read with `MARGIN` frames before it and none past the cut. No piece is over
+    `PIECE + 2 MARGIN` frames."""
     out, c = [], 0
     while c + PIECE + MARGIN <= count:
         out.append(cli.Piece(max(0, c - MARGIN), c + PIECE + MARGIN - 1, (c, c + PIECE - 1)))
         c += PIECE
-    return [*out, cli.Piece(max(0, min(c - MARGIN, count - WINDOW)), count - 1, (c, count - 1))]
+    return [*out, cli.Piece(max(0, c - MARGIN), count - 1, (c, count - 1))]
 
 
 def _span(step: Fraction, lo: int, hi: int, last: bool) -> range:
@@ -1022,8 +1022,7 @@ def shots(source: Source, parts: Path, fps: Fraction = io.FPS_OUT, device: str =
                 ended = True
                 continue
             host[have], have, got = got[0], have + 1, None
-            keep = min(parts[-1].core[0] - MARGIN, have - WINDOW)
-            host = {n: frame for n, frame in host.items() if n >= keep}
+            host = {n: frame for n, frame in host.items() if n >= parts[-1].core[0] - MARGIN}
         moved = sum(p['mode'] != 'repeat' for p in pieces)
         info = {'mode': 'pieces' if moved else 'repeat',
                 'why': [f'{have} frames, over {SHOT}: in {len(pieces)} pieces, {moved or "none"} moved'], 'pieces': pieces,

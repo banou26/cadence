@@ -1253,10 +1253,9 @@ def test_an_attempt_thrown_away_leaves_nothing_in_the_file(pal, device, monkeypa
     assert abs(np.frombuffer(raw, np.uint8).mean() - float(io.to_float(frames[:24]).mean()) * 255) < 30
 
 
-def small(monkeypatch, shot, piece, margin, window=None):
+def small(monkeypatch, shot, piece, margin):
     """The bounds of a long shot made small, so a clip of a few dozen frames goes in pieces."""
-    for name, value in (('SHOT', shot), ('PIECE', piece), ('MARGIN', margin),
-                        ('WINDOW', piece + 2 * margin if window is None else window)):
+    for name, value in (('SHOT', shot), ('PIECE', piece), ('MARGIN', margin)):
         monkeypatch.setattr(episode, name, value, raising=False)
 
 
@@ -1273,8 +1272,8 @@ def pieced(frames, instants, sink, clock, **more):
 def test_the_pieces_of_a_long_shot_partition_it_none_over_its_bound_with_its_margins_and_none_past_the_cut(
         monkeypatch, bounds):
     """Cores of PIECE frames from the shot's first, the cut ending the last (MARGIN to PIECE + MARGIN - 1 frames), each
-    piece read MARGIN frames past its core (none before the shot), the last back to WINDOW frames before the cut; and a
-    core closes once its piece's last frame is in: the pieces of a shot cut later begin with those of one cut sooner."""
+    piece read MARGIN frames past its core (none before the shot, none past the cut); and a core closes once its
+    piece's last frame is in: the pieces of a shot cut later begin with those of one cut sooner."""
     shot, piece, margin = bounds
     small(monkeypatch, *bounds)
     for count in range(shot + 1, shot + 4 * piece + 3):
@@ -1285,7 +1284,7 @@ def test_the_pieces_of_a_long_shot_partition_it_none_over_its_bound_with_its_mar
         assert all(p.first == max(0, p.core[0] - margin) and p.last == p.core[1] + margin for p in parts[:-1])
         last = parts[-1]
         assert margin <= last.core[1] - last.core[0] + 1 < piece + margin and last.last == count - 1
-        assert last.first == max(0, min(last.core[0] - margin, count - piece - 2 * margin))
+        assert last.first == max(0, last.core[0] - margin)
         assert all(episode.cores(more)[:len(parts) - 1] == parts[:-1] for more in range(count, count + 2 * piece))
 
 
@@ -1429,11 +1428,11 @@ def long_pan(tmp_path_factory, device):
 
 def test_a_pan_of_500_frames_in_pieces_shows_around_its_joint_what_one_shot_of_it_shows_within_a_few_codes(
         long_pan, device, written, monkeypatch, tmp_path):
-    """In two pieces (cores 0-239 and 240-499, the last read from frame 212), each tracked on its own frames, and as one
+    """In two pieces (cores 0-239 and 240-499, the last read from frame 216), each tracked on its own frames, and as one
     shot of 500 frames: both move; the two leads place the hand-over's outputs within a tenth of a pixel of each other, so
     it holds nothing, and around it (frames 237 to 242) the outputs differ from the one shot's over 4 codes on at most
-    0.1% of the picture (measured 20 Dec 2026: over 2 codes on 4 of its 15 outputs, at most 0.19% of the picture; the
-    worst pixel 9.8 codes)."""
+    0.1% of the picture (measured 20 Dec 2026: 0.019 px apart at the hand-over; over 2 codes on 2 of its 15 outputs, at
+    most 0.07% of the picture; the worst pixel 4.2 codes)."""
     report, = episode.shots(long_pan, tmp_path, io.FPS_OUT, device)
     pieces = dict(written)
     written.clear()
@@ -1452,22 +1451,22 @@ def test_a_pan_of_500_frames_in_pieces_shows_around_its_joint_what_one_shot_of_i
 
 def test_the_record_of_a_shot_in_pieces_has_each_piece_and_each_joint_and_its_video_every_output(
         rows, device, monkeypatch, tmp_path):
-    """The tilt in three pieces through the episode's command, each piece holding the output 18.4 frames after its
+    """The tilt in three pieces through the episode's command, each piece holding the output 4.4 frames after its
     first (its own check, stubbed): shots.json keeps per piece its frames, core, mode, why, tracks, what holds still,
-    the held outputs in the shot's frames with their reasons (the last piece's in its margin, so not written), its
+    the held outputs in the shot's frames with their reasons (the later two pieces' in their margins, not written), its
     seconds and the card's peak, and per joint its frame, modes, the gaps and what it held; the joined video has every
     output of the range, the held ones their source frames."""
     source, frames = rows
     small(monkeypatch, 60, 40, 8)
     monkeypatch.setattr(io, 'ROOT', tmp_path)
     monkeypatch.setattr(tracks_, 'estimate', across(device, (0.0, 5.0, 6.25)))
-    monkeypatch.setattr(cli, '_held', lambda row, policy=None: 'stubbed' if abs(row['t'] - 18.4) < 1e-6 else None)
+    monkeypatch.setattr(cli, '_held', lambda row, policy=None: 'stubbed' if abs(row['t'] - 4.4) < 1e-6 else None)
     summary, folder = episode.convert(source.path, 0, 10.0)
     shot, = json.loads((folder / 'shots.json').read_text())['shots']
     assert summary['modes'] == {'pieces': 1} and summary['errors'] == []
     assert sorted(shot) == ['frames', 'gpu GiB', 'joints', 'mode', 'pieces', 'seconds', 'shot', 'source frames', 'start',
                             'why']
-    assert [p['held'] for p in shot['pieces']] == [[18.4], [50.4], [62.4]]
+    assert [p['held'] for p in shot['pieces']] == [[4.4], [36.4], [76.4]]
     for p in shot['pieces']:
         assert {'frames', 'core', 'mode', 'why', 'tracks', 'candidates allow', 'holds still', 'made up', 'moved', 'held',
                 'held why', 'fell back', 'seconds', 'gpu GiB'} <= set(p) and p['held why'] == ['stubbed']
@@ -1481,7 +1480,7 @@ def test_the_record_of_a_shot_in_pieces_has_each_piece_and_each_joint_and_its_vi
     assert len(out) == len(times) == summary['outputs']
     plain = lambda n: io.yuv420(frames[n])[:SIZE[0] * SIZE[1]].view(SIZE).float().cpu().numpy()
     shown = {t: abs(out[k] - plain(render.nearest(t, 100))).mean() for k, t in enumerate(times)}
-    assert max(shown[t] for t in (18.4, 50.4, 38.8, 39.2, 39.6, 40.4)) < 1 < min(shown[t] for t in (18.8, 62.4, 79.6))
+    assert max(shown[t] for t in (4.4, 38.8, 39.2, 39.6, 40.4)) < 1 < min(shown[t] for t in (18.8, 36.4, 76.4, 79.6))
 
 
 def test_the_host_holds_no_more_of_a_long_shot_than_its_pieces_still_to_come_read(pal, device, written, monkeypatch,

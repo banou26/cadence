@@ -8863,3 +8863,79 @@ Ran on this Mac: `npm run test:gpu-local` with `CADENCE_TAP=1`, 3 of 3 passed (9
 entries and no dev server left; the unit project, 1,891 tests passed and 84 skipped; `npm run check` found nothing.
 The worker built from this tree is 647,530 bytes. No `stages-shots` run used the new matching: it is tested in the
 unit project only.
+
+## The two arithmetic lints, 20 December 2026
+
+pin1, step 0 (tools only), the second part. They land before any shader is pinned and count the state of today, so
+that every later step can only lower the counts.
+
+Two unit tests count the arithmetic that can give other bits on another graphics card or in another browser. Each test
+stores its counts per file and kind in a JSON file beside it. The test fails when a count rises (a new unpinned
+operation) and when a count falls (then lower the stored number in the same commit, so that the file always tells the
+truth). A file whose counts are all zero is pinned and must stay at zero. To lower the stored numbers after a step,
+run the unit tests once with CADENCE_RATCHET=lower: the file is rewritten only when no count rose and no new unknown
+name appeared. Commit the JSON with the change.
+
+The WGSL lint (tests/wgsl/lint.test.ts, counts in tests/wgsl/counts.json) reads the shaders with their types. It
+counts, per file and kind, each float + - * / and % (scalars, vectors and matrices), the compound forms += -= *= /=,
+sqrt, inverseSqrt, mix, dot, length, distance, normalize, pow, exp, exp2, log, log2, the trigonometric functions,
+smoothstep, fract, cross, every fma ("fma one" when an argument is 1 + x or a splat of 1, the form a compiler may
+fold), and an integer made a float ("f32 of int": it rounds above 2^24). Integer arithmetic is not counted. A constant
+expression of literals only is allowed; one that reaches an override is counted. A name whose type the lint cannot
+tell is counted as f32 and listed in the JSON. A call into arithmetic.wgsl or a presentation file whose body has
+arithmetic is counted in the caller as "call <name>" (call prod, call div, call mix4).
+
+arithmetic.wgsl is the library. The plan's named functions (pin, pmul, padd, pin3, pin4, twoSumP, twoProdP, prcp,
+divN, divCR, divOdd, pinSqrt, fmaExact, samplePositionP) are known by name: arithmetic in their own bodies is theirs,
+and a value they return is pinned. One + - * written as the first argument of pin, pin3 or pin4 is pinned there. pin
+of a value that is already pinned is refused (the barrier is an XOR with zero, so two of them cancel). The lint
+follows this through let, var, returns and parameters. The old shared functions (prod, div, bi, mix4, samplePosition,
+luma16, half) stay counted in arithmetic.wgsl until no pinned file calls them. The renderer keeps prod and div, so
+this file does not reach zero.
+
+Pinned files: fft, peaks, maps, align, normal, pairs, identity, measure, vote, tracks, evidence, drag, gate, holds,
+small. Audited files: interval, seam, output. Not pinned, each with its reason in tests/wgsl/modules.ts: render, draw,
+colour, live, ranges, i420, rgba, luma32, levels, select, still, still-rgb. A new shader file fails the test until it
+is put in one list. Its module must also be added to MODULES.
+
+The host lint (tests/host-lint.test.ts, counts in tests/host-counts.json) follows the imports from
+src/stream/worker.ts (the library's worker) and counts per file:
+- the Math functions ECMA-262 leaves implementation-approximated (hypot, pow, sin, cos, tan, asin, acos, atan, atan2,
+  sinh, cosh, tanh, asinh, acosh, atanh, exp, expm1, log, log1p, log2, log10, cbrt);
+- any other Math member not known to be exact;
+- Math used other than as Math.<name>;
+- ** or **= with an operand that is not a numeric literal.
+
+Math.sqrt is allowed: ECMA-262 21.3.2.33 returns the correctly rounded root, and a test checks this on more than
+100,000 doubles. A use that never reaches a decision (a log line, a displayed value) is still counted. The plan
+removes each such use from the path or lists it by name with the reason.
+
+### What the lints do not see
+
+A non-author review planted faults in both lints; what stayed unseen is a limit, written here so that nobody relies on
+it:
+- the host lint follows `Math`, `globalThis.Math`, `self.Math`, `window.Math`, an index by a string and a variable
+  that holds `Math`. It does not see `globalThis.self.Math`, `(globalThis).Math`, an index by a template,
+  `Reflect.get`, or a global kept in a variable. No file of `src` writes any of these today;
+- the WGSL lint marks a `var` pinned once any assignment gives it a pinned value, whatever the flow, and a parameter
+  once any caller passes one. `abs`, `min`, `max` and `clamp` of a pinned value drop the mark. A module-scope
+  `var<private>` given a pinned value is not followed;
+- the host lint starts from [src/stream/worker.ts](src/stream/worker.ts) alone, the library's worker.
+  `src/analyse/analyst.ts` and the analysis worker of the play page (`src/analyse/worker.ts` and what only it reaches)
+  are outside it; they count nothing today. `src/stream/colour.ts` (`**` twice) and `src/play/out.ts` (`Math.cos`
+  once) are outside it too: they make display values.
+
+### Landing
+
+- `f32 of int` (an integer made a float) is a kind of the lint's own, with 152 sites: the plan names no function for
+  it yet. It stays counted until the step that adds the named functions decides its form.
+- The stage tap landed beside the lints: [src/stages.ts](src/stages.ts) joined the files the host lint reaches and is
+  stored with no count.
+- To lower a stored number after a count fell: `CADENCE_RATCHET=lower npx vp test run --project unit tests/wgsl
+  tests/host-lint.test.ts`, in the same commit as the change. A count that rose is never written by it.
+- Two fixtures were added after the review (a pinned value kept in an array element, directly and through an out
+  pointer), and the tap's guard scan now refuses an import of [src/stages.ts](src/stages.ts) under another name, which
+  would hide a use from it.
+Not held by a unit test, by the review's planted faults: the state kept only for the tap (`gateHeld`, the plane
+hashes), which the scan does not see, and what a stage holds (a dropped `cuts` stage or a dropped field of `held`
+fails only the hardware test tests/stages.gpu.test.ts).

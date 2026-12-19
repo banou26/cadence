@@ -503,11 +503,17 @@ also check rigid chains carrying between half and all of the usual 0.1% track th
 between cards can split a secondary motion into several such chains. These extra tracks must pass the same
 fit and redraw tests. They can supply colour evidence for keeping the original, never a motion to render.
 
-**Independent motion during a rest.** For a file measured by the browser itself, the ordinary sample can cover
-mostly the opening pan even when a different part of the image starts to move later. Also measure the pairs a
-pixel apart on which the leading track holds across both neighbours. If at least three such pairs form a proper
-subset, take up to eight evenly spread over that subset and keep the larger of the two median shares for that
-track. This can rule out a conversion. It never changes the decisions in a supplied record.
+**Independent motion, read as the reference reads it.** A file measured by the browser itself takes the share
+of the frame that holds still or moves on a track of its own from the reference's sample (`cli.shares`): for each
+track but the lead, up to eight of the pairs a pixel apart, and the median of their front shares. From 13 to 19
+Dec 2026 the browser also sampled each moving track twice more: the pairs apart on which the leading track holds
+across both neighbours, and those on which that track itself steps. Each was used when at least three such pairs
+formed a proper subset, with up to eight spread over it, and the track kept the largest of its medians. These two
+samplings were taken out on 19 Dec 2026. Their frames mostly show a redraw or an effect on a few frames, which the
+frame checks skip one by one, or a motion while the camera rests, which a conversion as one image leaves in place.
+On seven reference episodes they alone refused nine shots that the reference reads under 0.5%; the reference
+converts seven, and in the stills of the five studied nothing was carried, torn or stuck (web/NOTES.md, 19 Dec 2026).
+Do not add a sampling of the share again without such a measurement against the reference.
 
 **Mode per shot (`cadence.cli`).** `moved` when the whole frame is one moving image, `layers` when part of the
 frame provably follows a second track (measured from the frames, not from track support: a pan that comes to
@@ -1177,7 +1183,7 @@ every unpinned grid to the working pool, including the seeds of rejected follows
 
 The scanner reads the original colour planes, checks cuts and accumulates a single shot of half precision
 luma. It releases that luma before linking in float32 and releases the linking buffers before judging the
-outputs. The order also checks the parts of another track where it moves and where the lead is at rest.
+outputs. The order samples each track but the lead once, on the reference's frames.
 Weak rigid chains can provide evidence against moving the picture as one. They cannot qualify a lead.
 A plan needs complete gate readings for exactly the requested source interval and output count. The
 renderer receives the motion and individual holds. It never draws layered shots.
@@ -1261,12 +1267,11 @@ Each of the 16 front counts adds one bit per pixel. A group of 256 pixels
 can sum the two halves independently in packed bytes. Unpack the counts
 before adding the halves so that 256 cannot carry into another count.
 
-When a rest or a change of motion calls for a second sample of the same
-track, reuse any centre already measured in this order check. Compare
+Measure each centre of a track once in this order check. Compare
 tracks at the same centre against the same warped lead neighbour in a
 batch. Each competing track keeps its own transform, lighting grid,
-counts and decision about redraws. Restore each sample's original
-centres and take its own median. A new check starts with no readings.
+counts and decision about redraws. Restore each track's centres in
+their order and take its median. A new check starts with no readings.
 
 Every cell still reports its sample count. A cell that will be replaced needs
 no sort. For the others, counts below and above zero can prove a zero median.

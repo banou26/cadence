@@ -141,10 +141,10 @@ On Linux put `rig/run.sh` immediately before `npm run test:scenes`. On Mac repla
 | Case | Source time | What must hold |
 | --- | --- | --- |
 | `nia-camera` | 1:20 | Local animation leaves the stationary picture alone, including when switching to Keep. |
-| `over-short` | 5:36 | The short pan still passes the motion checks. |
+| `over-short` | 5:36 | Auto declines the short pan for independent motion. Keep converts it, including when switching from Auto. |
 | `over-buffer` | 9:19 | Keep stays on the canvas with a 500 ms queue. |
 | `over-long` | 16:27 | The long pan reaches its last drawing. |
-| `over-pan` | 16:43 | Auto declines the pan. Keep plays it continuously despite independent motion. |
+| `over-pan` | 16:43 | Auto converts the pan, which the reference also converts: 357 outputs, none skipped. |
 | `over-resume` | 18:58 | Auto stays on the canvas through a long shot. |
 | `over-holds` | 20:15 | Auto flags 124 pictures to stay at their source positions within the pan. |
 | `over-late` | 21:24 | The later pan still plays in Keep. |

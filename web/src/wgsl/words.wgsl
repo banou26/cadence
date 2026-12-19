@@ -15,6 +15,14 @@ const CONTROL: u32 = 100u;
 
 fn wordOf(x: f32) -> u32 { return bitcast<u32>(x); }
 
+// (pin1, step 4) align.wgsl's cubic weights at x in [1, 2] and in [0, 1], as align.wgsl writes them
+fn wordsCubicFar(x: f32, z: f32) -> f32 {
+  return padd(pmul(padd(pmul(padd(pmul(-0.75, x, z), 3.75, z), x, z), -6.0, z), x, z), 3.0, z);
+}
+fn wordsCubicNear(x: f32, z: f32) -> f32 {
+  return padd(pmul(pmul(padd(pmul(1.25, x, z), -2.25, z), x, z), x, z), 1.0, z);
+}
+
 @compute @workgroup_size(64)
 fn pinnedWords(@builtin(global_invocation_id) g: vec3u) {
   let i = g.x;
@@ -49,6 +57,13 @@ fn pinnedWords(@builtin(global_invocation_id) g: vec3u) {
     // (pin1, step 3) a whole number made an f32 by bits; the pinned luma of two words of 16 bit channels
     case 16u: { w.x = wordOf(wholeP(wordCases[8u * i + 1u], z)); }
     case 17u: { w.x = wordOf(luma16P(wordCases[8u * i + 1u], wordCases[8u * i + 2u], vec3f(c, d, e), z)); }
+    // (pin1, step 4) the combinations of align.wgsl and normal.wgsl: the cubic weights, 1 / sqrt, the loss weight, a sum
+    // of products in pin4 and in pin3
+    case 18u: { w = vec2u(wordOf(wordsCubicFar(a, z)), wordOf(wordsCubicNear(b, z))); }
+    case 19u: { w.x = wordOf(divCR(1.0, pinSqrt(a, z), z)); }
+    case 20u: { let g2 = padd(1.0, pmul(a, a, z), z); w = vec2u(wordOf(divCR(1.0, pmul(g2, g2, z), z)), wordOf(g2)); }
+    case 21u: { let v = vec4f(a, b, c, d); let s = pin4(v + pin4(vec4f(e) * v, z), z); w = vec2u(wordOf(s.y), wordOf(s.w)); }
+    case 22u: { let v = vec3f(a, b, c); let s = pin3(v + pin3(v * d, z), z); w = vec2u(wordOf(s.x), wordOf(s.z)); }
     // the controls, unpinned
     case 100u: { w.x = wordOf(a * b + c); }
     case 101u: { w.x = wordOf((a + b) - a); }

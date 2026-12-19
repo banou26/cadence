@@ -111,6 +111,19 @@ describe('the words of exactOf, on the host', () => {
       P.plant.name = 'divodd-even-part'
       try { return [P.divOdd(c.args[0]!, bitsOf(c.args[1]!)), 0] } finally { P.plant.name = '' }
     }],
+    // (pin1, step 4) the cubic weights' second product fused with the sum after it; the normal sums' products fused
+    ['fuses the far cubic weight\'s second product with its sum', 'fuse', (c) => {
+      if (c.op !== OP.cubic) return undefined
+      const x = c.args[0]!, inner = P.padd(P.pmul(-0.75, x), 3.75)
+      return [P.padd(P.pmul(P.fmaRef(inner, x, -6), x), 3), c.want[1]]
+    }],
+    ['fuses the products of pin4 and pin3 with the sums after them', 'fuse', (c) => {
+      const [a = 0, b = 0, cc = 0, d = 0, e = 0] = c.args
+      if (c.op === OP.mulAdd4) return [P.fmaRef(e, b, b), P.fmaRef(e, d, d)]
+      if (c.op === OP.mulAdd3) return [P.fmaRef(a, d, a), P.fmaRef(cc, d, cc)]
+      return undefined
+    }],
+    ['takes 1 / sqrt by the card\'s own inverseSqrt (here: the root rounded down)', 'root', (c) => (c.op === OP.rsqrtCR ? [P.ofBits(P.bitsOf(c.want[0]) + 1), 0] : undefined)],
     ['regroups (a + b) - a to b', 'regroup', (c) => (c.op === OP.addSub ? [c.args[1]!, 0] : undefined)],
     ['simplifies two-sum (its low part 0)', 'regroup', (c) => (c.op === OP.twoSumP ? [c.want[0], 0] : undefined)],
     ['flushes subnormal results and operands', 'subnormal', (c) => {

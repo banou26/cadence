@@ -33,8 +33,13 @@ export type Case = { op: number, args: number[], family: Family, want: [number, 
 export const OP = {
   pmul: 0, padd: 1, pin: 2, pin3: 3, pin4: 4, twoSumP: 5, twoProdP: 6, prcp: 7, divN: 8, divCR: 9, divOdd: 10, pinSqrt: 11,
   fmaExact: 12, samplePositionP: 13, mulAdd: 14, addSub: 15, wholeP: 16, luma16P: 17,
+  cubic: 18, rsqrtCR: 19, lossWeight: 20, mulAdd4: 21, mulAdd3: 22,
   plainMulAdd: 100, plainAddSub: 101, cardDiv: 102, cardSqrt: 103, cardFma: 104, prodAdd: 105,
 } as const
+
+/** (pin1, step 4) align.wgsl's cubic weights (A = -0.75) at x in [1, 2] and in [0, 1], each operation pinned */
+export const cubicFar = (x: number) => P.padd(P.pmul(P.padd(P.pmul(P.padd(P.pmul(-0.75, x), 3.75), x), -6), x), 3)
+export const cubicNear = (x: number) => P.padd(P.pmul(P.pmul(P.padd(P.pmul(1.25, x), -2.25), x), x), 1)
 
 const NAMES = Object.fromEntries(Object.entries(OP).map(([k, v]) => [v, k])) as Record<number, string>
 
@@ -60,6 +65,11 @@ export const modelOf = (op: number, x: number[]): [number, number] => {
     case OP.addSub: return [P.padd(P.padd(a, b), -a), 0]
     case OP.wholeP: return [P.wholeP(bitsOf(a)), 0]
     case OP.luma16P: return [P.luma16P(bitsOf(a), bitsOf(b), [c, d, e]), 0]
+    case OP.cubic: return [cubicFar(a), cubicNear(b)]
+    case OP.rsqrtCR: return [P.divCR(1, P.pinSqrt(a)), 0]
+    case OP.lossWeight: { const g = P.padd(1, P.pmul(a, a)); return [P.divCR(1, P.pmul(g, g)), g] }
+    case OP.mulAdd4: return [P.padd(b, P.pmul(e, b)), P.padd(d, P.pmul(e, d))]
+    case OP.mulAdd3: return [P.padd(a, P.pmul(a, d)), P.padd(c, P.pmul(c, d))]
     case OP.plainMulAdd: return [P.padd(P.pmul(a, b), c), 0]
     case OP.plainAddSub: return [P.padd(P.padd(a, b), -a), 0]
     case OP.cardDiv: return [f(a / b), 0]
@@ -189,6 +199,18 @@ export const buildCases = (): Case[] => {
   for (const n of [2 * 65535, 4 * 65535, 16 * 49999, 2 * 40001]) {
     for (let k = 0; k < 16; k++) add(OP.divOdd, 'count', r(-30, 30), ofBits(n))
   }
+  // (pin1, step 4) the combinations align.wgsl and normal.wgsl make of the named functions: the cubic weights (a product
+  // fused with the sum after it, or a step regrouped, moves them; t with full bits, and t as a place's bits below its
+  // integer), 1 / sqrt as divCR of pinSqrt (the solve's scaling), the loss weight 1 / (1 + q^2)^2, and the normal
+  // equations' sums of products in pin4 and the bicubic taps' in pin3 (fused lane by lane, they give other words)
+  for (let k = 0; k < 48; k++) {
+    const t = k % 2 ? ofBits((0x3f800000 | (next() & 0x7fffff)) >>> 0) - 1 : f(f(1 + (next() % 959) + (next() & 0xffffff) / 2 ** 24) % 1)
+    add(OP.cubic, 'fuse', k % 4 < 2 ? P.padd(t, 1) : P.padd(2, -t), t)
+  }
+  for (let k = 0; k < 32; k++) add(OP.rsqrtCR, 'root', r(-60, 60, false))
+  for (let k = 0; k < 32; k++) add(OP.lossWeight, 'divide', r(-10, 6))
+  for (let k = 0; k < 32; k++) add(OP.mulAdd4, 'fuse', r(-20, 20), r(-20, 20), r(-20, 20), r(-20, 20), r(-20, 0))
+  for (let k = 0; k < 16; k++) add(OP.mulAdd3, 'fuse', r(-20, 20), r(-20, 20), r(-20, 20), r(-20, 0))
   return out
 }
 

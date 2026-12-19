@@ -8187,3 +8187,66 @@ a caller's margins do not move the extra attempt's bar, that a custom
 limit under the share defers the shot and one over it sends it on, and
 that a caller's margin refuses a 'moved' order with a weak lead in its
 own words.
+
+## The live share read as the reference's, 19 December 2026
+
+On 13 December two more samplings were added to the live library's
+share of independent motion (`bc5aeb4`, `cc88989`): for every moving
+track but the lead, the frames apart on which the lead rests ("rest")
+and those on which that track steps ("changes"), each a sample of its
+own, and the track kept the largest of its medians. They were meant to
+be stricter than the reference. A study of this morning (share1, at
+`b139883`) measured them against it.
+
+On the seven reference episodes (live1's whole plays, the Mac's
+numbers) the library read over 0.5% on 22 shots that the reference
+reads under; the reference converts 18 of them (62.3 s). For 9 of the
+22 (7 converted, 27.4 s) the cause is one of the two samplings on the
+same tracks: the reference's own tracks with the same sampling give
+the library's number (60.55 against 60.55, 13.38 against 13.38, 7.53
+against 7.53, 8.18 against 8.17, and 2.94 against 2.92 for Overgeared
+12 at 16:43), and the centres alone give the reference's. Their frames
+are a redraw or an effect on a few frames (a figure's outlines as it
+turns, a flash) or a motion while the camera rests. In the reference's
+converted output of these shots, looked at as stills, nothing was seen
+carried, torn or stuck. Without the two samplings the live path on the
+PC converts Youjo 2350 and 11600, Yani Neko 18983, Wistoria 1405 and
+30417 (32 held, as the reference), Tongari 8771, and Overgeared 12 at
+16:43 (the pan the owner asked about on 14 December) and 21:08. Youjo
+4925, which the first sampling was added for, stays original at 3.67%,
+the reference's own number. No shot the reference refuses converts.
+
+What changed (`a1e22c8`): `sharesPlan` in `src/gate/order.ts` has no
+`local` parameter and gives each track but the lead one entry, the
+reference's centres, on every path. `sharesOf` keeps its `Math.max`:
+with one entry a track it is that entry's median, and a plan made by
+hand with more entries still gets the largest. Nothing else read the
+extra entries: `stationaryConflict` reads the identity track's entry,
+which never had one; `colourMotion` reads tau's pairs; the third read
+keeps `plan.frames`, now fewer. New unit tests in
+`tests/gate/order.test.ts` keep the two scenarios the samplings were
+made for and expect `moved` on the live path with the reference's
+plan, and fail if a second sampling of a track is planned again.
+
+What stays: the weak secondary tracks of 13 December (`cbe746d`).
+Without them Tongari 01 at 23652 converts, which the reference leaves
+original at its share (0.67%).
+
+The private clip suite, the example built from this tree, Chromium
+and WebKit (Playwright's own, headless, muted): before the change of
+its cases, `over-pan` failed at "Auto should keep the original" in
+both. Auto now converts it with 357 outputs, none skipped. The switch
+from Auto to Keep moved to `over-short`: Auto leaves it original (on
+Chromium "layers are switched off: 11.49% of the frame moves on a
+track of its own over one moving track") and Keep converts its 133
+outputs after the switch. `over-late` showed the same path (Auto
+27.17% holds still, Keep 330 after the switch). All ten runs of the
+eight cases pass in both browsers (`01b19ea`).
+
+Still owed: whole plays on both machines, since the gain above was
+measured on the PC and the library's share differs between the Mac and
+the PC on several shots; and the hardware test
+`tests/analyse/shadow.gpu.test.ts` (`28381a7`), whose expectations
+were changed without a run: Youjo 4925 stays `layers` (share over
+3%), and Yani Neko 6907 and Wistoria 30417 now go to their gate and
+must hold the record's outputs (12 and 32).

@@ -1543,7 +1543,8 @@ A separate independent motion limit can request the whole-picture checks on a sh
 would leave original for its measured share on another track. Auto requires below 0.5%. The custom
 limit replaces just this comparison. The speed and support bar of an extra attempt (the fastest
 track at least 0.6 px a frame, the lead at least 0.6% of the frame), colour evidence and complete
-output checks still apply. A new selection must qualify again against the measured share. Live Keep accepts up to 100% independent motion and
+output checks still apply. A new selection must qualify again against the measured share.
+Live Keep accepts up to 100% independent motion and
 100% average unsupported pixels, in addition to keeping flagged outputs. It still requires
 verified source pictures and complete readings without faults. The separate percentage limits
 in Custom still apply when each check is set to keep. No mode enables the layered renderer.

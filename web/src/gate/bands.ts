@@ -64,7 +64,8 @@ export const banded = (bands: GateBands = {}): Rules => ({
 /** The order's three bounds with their bands, on an order of the tab's own frames (`orderOf`): a 'moved' order becomes
  * 'repeat' where the fastest track lies under SLOW + band, the lead's support under IDENTITY + band, or the share at
  * or over IDENTITY - band, in cli._order's order and words (the share's are the order's own reason). Any other order
- * is kept. Not wired yet: the shadow calls it in step 8b, after `orderOf`, before the gate. */
+ * is kept. The shadow (src/analyse/shadow.ts) calls it after `orderOf`, before the gate, with Auto's margins
+ * (ORDER_BANDS, 0 since 19 Dec 2026) or a caller's own. */
 export const orderBanded = (o: Order, v: Motion, bands: OrderBands = {}): Order => {
   if (o.order[0] !== 'moved') return o
   const slow = bands.slow ?? 0, support = bands.support ?? 0, apart = bands.share ?? 0

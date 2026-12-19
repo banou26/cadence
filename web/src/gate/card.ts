@@ -586,6 +586,8 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
         }
         const batch = new DataView(new ArrayBuffer(size.uniforms))
         ;[TILE, TILE, TILE / 2 + 1, W].forEach((v, i) => batch.setUint32(4 * i, v, true))
+        // the zero fft.wgsl's pinned cmul takes: the bits of +0, written (tests/pinned-zero.test.ts)
+        batch.setFloat32(20, 0, true)
         batch.setFloat32(24, 1 / (TILE * TILE), true)
         batch.setFloat32(28, 1e-9, true)
         return {

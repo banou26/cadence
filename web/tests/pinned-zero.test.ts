@@ -1,12 +1,22 @@
 import { expect, it } from 'vite-plus/test'
 
+import type { Costs } from '../src/gate/card.ts'
+import type { Shot } from '../src/gate/follows.ts'
+import type { Plan } from '../src/render/host.ts'
+
 import { cutsOn } from '../src/analyse/cuts-gpu.ts'
 import { storage } from '../src/device.ts'
+import { BLOCK_DONE, callWordsAt, DETAIL, DONE, gateOn, RESULT_WORDS, RESULTS } from '../src/gate/card.ts'
+import { CALL_PASSES, CALL_RAN, DETAIL_ROWS, GROUP } from '../src/gate/drag.ts'
+import { H, W } from '../src/host.ts'
+import { matrixOf } from '../src/record/track.ts'
+import { engine } from '../src/render/index.ts'
 import { BT709, lumaParams } from '../src/source/host.ts'
 import { transformOn } from '../src/seeds/transform.ts'
 import i420 from '../src/wgsl/i420.wgsl?raw'
 import luma32 from '../src/wgsl/luma32.wgsl?raw'
 import maps from '../src/wgsl/maps.wgsl?raw'
+import { translation } from './render/plans.ts'
 import { encode, recorder } from './render/recorder.ts'
 
 // (pin1 step 3, the review's K3) The named functions take the zero from a uniform the host writes. The kernel words
@@ -44,8 +54,8 @@ const zeroOffsets = (code: string) => {
 
 /** a made-up card that keeps the bytes written to each buffer and reads, at each bind group made, the zero the bound
  * pipeline's module declares */
-const watched = () => {
-  const r = recorder()
+const watched = (o: Parameters<typeof recorder>[0] = {}) => {
+  const r = recorder(o)
   const device = r.device as unknown as GPUDevice
   const bytes = new Map<unknown, Uint8Array>()
   const codeOf = new Map<unknown, string>()
@@ -136,6 +146,47 @@ it('the cut finder\'s small kernels and transform are given the zero +0 in every
   scan.destroy()
   expect(kinds(zeros)).toEqual(expect.arrayContaining(['cuts blockScores', 'cuts cols', 'cuts crossCols', 'cuts highpass', 'cuts lumaHalf',
     'cuts peaks', 'cuts rowsForward', 'cuts rowsInverse', 'cuts windowMeans']))
+  expect(zeros.filter((z) => z.bits !== 0)).toEqual([])
+})
+
+// (pin1 step 4, step 3's verifier V1) the gate's drag compiles fft.wgsl and hands batch.zero to its pinned cmul
+it('the gate\'s drag is given the zero +0 in the transform\'s batch at every bind group it makes', async () => {
+  const { g, zeros, device } = watched({ timestamps: true, rate: () => 1 })
+  const buffers: { size: number, getMappedRange: () => ArrayBuffer }[] = []
+  const create = device.createBuffer
+  ;(device as unknown as { createBuffer: (d: GPUBufferDescriptor) => unknown }).createBuffer = (d) => {
+    const b = create(d)
+    buffers.push(b as unknown as typeof buffers[number])
+    return b
+  }
+  const shot: Shot = {
+    tracks: [{ model: 'translation', support: 0.5, size: [H, W], frames: 12, matrices: Float64Array.from({ length: 108 }, (_, i) => (i % 9 === 2 ? 2 * Math.floor(i / 9) : [0, 4, 8].includes(i % 9) ? 1 : 0)) }],
+    count: 12,
+  }
+  const job = (n: number, k: number) => {
+    const plan: Plan = translation(n)
+    return { plan: { ...plan, samples: [matrixOf(shot.tracks[0]!, plan.n), ...plan.samples.slice(1)] }, tau: 0.01, shot, k }
+  }
+  const e = await engine(g, 'reference', new Float32Array(65536), 32)
+  for (let n = 0; n < 12; n++) e.put(n, new Uint16Array(32))
+  const before = buffers.length
+  const costs: Costs = {
+    patches: { rows: H, ms: 0 }, prepare: { rows: 1, ms: 0.1 }, pan: { rows: 1, ms: 0.9 }, masks: { rows: H, ms: 0 }, 'stuck 1+0': { rows: H, ms: 0 },
+    rows: { rows: H, ms: 0 }, windows: { rows: H, ms: 0 }, 'follows 1+0': { rows: H, ms: 0 }, heldRows: { rows: H, ms: 0 }, heldColumns: { rows: H, ms: 0 },
+    detail: { rows: DETAIL_ROWS, ms: 0.05 }, drag: { rows: GROUP, ms: 0.6 },
+  }
+  const c = await gateOn(g, e, { costs })
+  const words = new Uint32Array(buffers.slice(before).find((b) => b.size === RESULTS * 4)!.getMappedRange())
+  ;[true, false, false, true].forEach((fresh, k) => {
+    words.set([H, H, H, H, ...(fresh ? [H, H, H] : [0, 0, 0])], k * RESULT_WORDS + DONE)
+    words[k * RESULT_WORDS + BLOCK_DONE] = H
+    words[k * RESULT_WORDS + DETAIL] = DETAIL_ROWS
+  })
+  CALL_PASSES.forEach((p, i) => { words[callWordsAt(0) + i] = CALL_RAN[p] })
+  await c.batch([job(5, 0), job(5, 1), job(5, 2), job(6, 3)])
+  const drag = zeros.filter((z) => z.label.startsWith('drag '))
+  expect(kinds(drag)).toEqual(['drag dragAcross', 'drag dragInverse', 'drag dragRowsAB', 'drag dragRowsC', 'drag dragWithin'])
+  expect(drag.every((z) => z.binding === 0)).toBe(true)
   expect(zeros.filter((z) => z.bits !== 0)).toEqual([])
 })
 

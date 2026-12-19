@@ -659,7 +659,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
       t0 = performance.now()
       // (wire3, Part B 4) cli.shares one port with the harness's (src/gate/order.ts): its plan says what to read
       const checked = tracks.concat(secondary)
-      const plan = sharesPlan(checked, count, local)
+      const plan = sharesPlan(checked, count)
       const want = plan.frames
       const lo = Math.min(...want), hi = Math.max(...want)
       const bytes = new Map<number, GPUBuffer>()

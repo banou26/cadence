@@ -187,12 +187,34 @@ describe('cli.shares, one port', () => {
     await expect(sharesOf(tracks, sharesPlan(tracks, 12), card, (q) => q)).rejects.toThrow('Incomplete front counts')
   })
 
-  it('a second track moving during a rest gets its own evidence even when the first pan lasts longer', async () => {
+  // (samplings1, 19 Dec 2026) The live path reads what cli.shares reads. From 13 to 19 Dec the shadow's call gave a
+  // third argument, `local`, and the plan sampled each moving other track twice more: on the frames where the lead
+  // rests ("rest") and on those where that track steps ("changes"), its share the largest of its samplings. Measured
+  // against the reference they refused its conversions for a redraw on a few frames (web/NOTES.md, 19 Dec 2026).
+  // `asLive` makes that old call: whatever comes after the count, the plan is the reference's.
+  const asLive = (tracks: Track[], n: number) => (sharesPlan as (tracks: Track[], count: number, local?: boolean) => ReturnType<typeof sharesPlan>)(tracks, n, true)
+  /** What cli.shares reads: one entry for each track but the lead, its frames apart and its centres, and the frames
+   * tau's pairs and those centres need. */
+  const referenceOf = (tracks: Track[], n: number) => {
+    const lead = leadOf(tracks)!
+    const others = tracks.flatMap((t, i) => (i === lead ? [] : [{ track: i, ...apartOf(tracks[lead]!, t) }]))
+    const frames = new Set([...noisePairs(n).flatMap((q) => [q, q + 1]), ...others.flatMap((o) => o.picks.flatMap((q) => [q - 1, q, q + 1]))])
+    return { others, frames }
+  }
+  const expectReference = (plan: ReturnType<typeof sharesPlan>, tracks: Track[], n: number) => {
+    const ref = referenceOf(tracks, n)
+    expect(new Set(plan.others.map((o) => o.track)).size).toBe(plan.others.length)
+    expect(plan.others).toEqual(ref.others)
+    expect([...plan.frames].sort((x, y) => x - y)).toEqual([...ref.frames].sort((x, y) => x - y))
+  }
+
+  it('a second track moving while the lead rests: the centres alone, as cli.shares, give moved on the live path', async () => {
     const n = 64, a = panning(n, 2), b = panning(n, -2, 0, 0.06, 40)
     for (let k = 32; k < n; k++) a.matrices![9 * k + 2] = 64
     const tracks = [still(n), a, b]
-    const check = async (rests: boolean, later: boolean) => {
-      const plan = sharesPlan(tracks, n, rests)
+    const check = async (live: boolean, later: boolean) => {
+      const plan = live ? asLive(tracks, n) : sharesPlan(tracks, n)
+      expectReference(plan, tracks, n)
       const card = {
         noise: async () => ({ tau: 0.02 }),
         fronts: async (_f: unknown, picks: FrontSample[]) => {
@@ -204,35 +226,63 @@ describe('cli.shares, one port', () => {
       const { shares } = await sharesOf(tracks, plan, card, (q) => q)
       return orderOf(tracks, () => shares)
     }
+    // the second track's own motion (from frame 40, while the lead rests) on two of its eight centres: under 0.5%
     expect((await check(false, true)).order[0]).toBe('moved')
-    expect((await check(true, true)).reason).toContain('layers are switched off: 9.65%')
+    expect((await check(true, true)).order[0]).toBe('moved')
+    // what its centres themselves see stays theirs, on both paths
+    expect((await check(false, false)).reason).toContain('layers are switched off: 9.65%')
     expect((await check(true, false)).reason).toContain('layers are switched off: 9.65%')
   })
 
-  it('checks the moving part of a second track even when both move and most of the second track holds', async () => {
+  it('a second track that holds for most of the shot, then moves: the centres alone give moved on the live path', async () => {
     const n = 48
     const tracks = [panning(n, 2), panning(n, -12, 0, 0.002, 30)]
     const card = {
       noise: async () => ({ tau: 0.02 }),
       fronts: async (_f: unknown, picks: FrontSample[]) => picks.map(({ n }) => ({ count: n >= 30 ? 150_000 : 0 })),
     }
-    const check = async (local: boolean) => {
-      const plan = sharesPlan(tracks, n, local)
+    const check = async (live: boolean) => {
+      const plan = live ? asLive(tracks, n) : sharesPlan(tracks, n)
+      expectReference(plan, tracks, n)
       const { shares } = await sharesOf(tracks, plan, card, (q) => q)
       return orderOf(tracks, () => shares)
     }
     expect((await check(false)).order[0]).toBe('moved')
-    expect((await check(true)).reason).toContain('layers are switched off: 7.23%')
-    const together = [panning(n, 2), panning(n, -12)]
-    expect(sharesPlan(together, n, true)).toEqual(sharesPlan(together, n))
+    expect((await check(true)).order[0]).toBe('moved')
   })
 
-  it('does not infer independent motion from one bad pair, an identity, or an uninterrupted pan', () => {
-    const n = 32, a = panning(n, 2), b = panning(n, 3, 0, 0.02, 29)
-    const tracks = [a, b, still(n)]
-    expect(sharesPlan(tracks, n, true)).toEqual(sharesPlan(tracks, n))
-    for (let k = 16; k < n; k++) a.matrices![9 * k + 2] = 32
-    expect(sharesPlan(tracks, n, true)).toEqual(sharesPlan(tracks, n))
+  it('never plans a second sampling of a track, on the live path or off it', () => {
+    const shots: [string, Track[], number][] = []
+    {
+      const n = 64, a = panning(n, 2), b = panning(n, -2, 0, 0.06, 40)
+      for (let k = 32; k < n; k++) a.matrices![9 * k + 2] = 64
+      shots.push(['a second track moves while the lead rests', [still(n), a, b], n])
+    }
+    shots.push(['a second track holds, then steps', [panning(48, 2), panning(48, -12, 0, 0.002, 30)], 48])
+    shots.push(['two pans together', [panning(48, 2), panning(48, -12)], 48])
+    {
+      const n = 32, a = panning(n, 2), b = panning(n, 3, 0, 0.02, 29)
+      shots.push(['a late pan beside a still', [a, b, still(n)], n])
+      const rests = panning(n, 2)
+      for (let k = 16; k < n; k++) rests.matrices![9 * k + 2] = 32
+      shots.push(['the lead rests half the shot', [rests, b, still(n)], n])
+    }
+    {
+      const n = 96, a = panning(n, 3)
+      for (let k = 20; k < 60; k++) a.matrices![9 * k + 2] = 60
+      for (let k = 60; k < n; k++) a.matrices![9 * k + 2] = 60 + 3 * (k - 60)
+      const b = panning(n, -4, 1, 0.03, 30), c = panning(n, 5, 0, 0.02, 70)
+      for (let k = 50; k < n; k++) b.matrices![9 * k + 2] = -80
+      shots.push(['a lead that rests, two tracks that step on and off', [still(n, 0.4), a, b, c], n])
+    }
+    for (const [what, tracks, n] of shots) {
+      for (const plan of [sharesPlan(tracks, n), asLive(tracks, n)]) {
+        const seen = plan.others.map((o) => o.track)
+        expect(new Set(seen).size, what).toBe(seen.length)
+        expect(seen.length, what).toBe(tracks.length - 1)
+        expectReference(plan, tracks, n)
+      }
+    }
   })
 
   it('reads tau\'s pairs and each other track\'s sampled frames; tau from the track of most support; the lead 1', async () => {

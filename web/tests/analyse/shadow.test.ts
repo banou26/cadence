@@ -34,7 +34,7 @@ it('rejects a burst over held drawings when only the slow tail has matching adja
   for (let n = 0; n < track.frames; n++) track.matrices![9 * n + 2] = 0.25 * n + 18 * Math.min(32, n)
   const still: Track = { model: 'identity', support: 0.1, size: [H, W], frames: 80 }
   const tracks = [still, track]
-  const plan = sharesPlan(tracks, 80, true)
+  const plan = sharesPlan(tracks, 80)
   const slow = new Set(Array.from({ length: 47 }, (_, i) => 32 + i))
   const held = { proven: 600_000, follows: 16_000 }, moved = { proven: 0, follows: 60_000 }
   const got = plan.others[0]!.picks.map(() => ({ sides: [moved, held] }))
@@ -55,7 +55,7 @@ it('rejects a burst over held drawings when only the slow tail has matching adja
 
 it('requires stationary evidence on at least three distinct steps', () => {
   const tracks: Track[] = [pan(4), { model: 'identity', support: 1, size: [H, W], frames: 4 }]
-  const plan = sharesPlan(tracks, 4, true)
+  const plan = sharesPlan(tracks, 4)
   const got = plan.others[0]!.picks.map(() => ({ sides: Array(2).fill({ proven: 400_000, follows: 0 }) }))
   expect(got).toHaveLength(2)
   expect(stationaryConflict(tracks, plan, new Set(), [{ track: 1, got }])).toBe(false)

@@ -7,7 +7,7 @@
 import type { Matrix, Track } from '../record/track.ts'
 
 import { clip, f32, H, IDENTITY, median, SUPPORT, W } from '../host.ts'
-import { IDENTITY as EYE, inv3, matrixOf, moves, mul, runs } from '../record/track.ts'
+import { IDENTITY as EYE, inv3, matrixOf, moves, mul } from '../record/track.ts'
 
 /** cli.SLOW, cli.SPAN, evaluate.SAMPLE */
 export const SLOW = 0.5
@@ -214,32 +214,16 @@ export const stepBetween = (ms: (q: number) => Matrix, n: number, m: number): Ma
  * track (most support, the first of equals), tau's pairs, each other track's sampled frames, and the frames all of
  * them read), then tau and every other track's share on the card's evidence (src/gate/evidence.ts `orderOn`), the lead
  * 1, a track with no sampled frame 0. `frame(q)` the shot's frame q on the card; `held` waited on before each track's
- * evidence (the player's word). In live analysis, also check when the second track moves and when the lead
- * rests. An earlier pan past a stationary object can otherwise crowd the object's own motion out of the median. */
-export const sharesPlan = (tracks: Track[], count: number, local = false) => {
+ * evidence (the player's word). One entry for each track but the lead, on every path, the live one too (samplings1,
+ * 19 Dec 2026: the two more samplings of 13 Dec, where the lead rests and where a moving track steps, are gone;
+ * DESIGN.md 4.5). */
+export const sharesPlan = (tracks: Track[], count: number) => {
   const lead = leadOf(tracks)
   if (lead === undefined) throw new Error('cli.shares: no lead')
   let most = 0
   tracks.forEach((t, i) => { if (t.support > tracks[most]!.support) most = i })
   const pairs = noisePairs(count)
   const others = tracks.flatMap((t, i) => (i === lead ? [] : [{ track: i, ...apartOf(tracks[lead]!, t) }]))
-  if (local && others.some((o) => moves(tracks[o.track]!))) {
-    const rest = new Set<number>()
-    for (const [a, b] of runs(tracks[lead]!)) {
-      for (let n = a + 1; n < b; n++) rest.add(n)
-    }
-    for (const o of others.slice()) {
-      if (!moves(tracks[o.track]!)) continue
-      const changes = new Set(runs(tracks[o.track]!).map(([, end]) => end))
-      for (const set of [rest, changes]) {
-        const apart = o.apart.filter((n) => set.has(n))
-        if (apart.length < 3 || apart.length === o.apart.length) continue
-        const picks = apart.length <= SAMPLE ? apart : Array.from({ length: SAMPLE }, (_, i) => apart[Math.floor((i + 0.5) * apart.length / SAMPLE)]!)
-        if (others.some((x) => x.track === o.track && x.picks.length === picks.length && picks.every((n, i) => n === x.picks[i]))) continue
-        others.push({ track: o.track, apart, picks })
-      }
-    }
-  }
   const frames = new Set<number>([...pairs.flatMap((n) => [n, n + 1]), ...others.flatMap((o) => o.picks.flatMap((n) => [n - 1, n, n + 1]))])
   return { lead, most, pairs, others, frames }
 }
@@ -280,6 +264,8 @@ export const sharesOf = async <F, N extends { tau: number }, P extends { count: 
     const saved = readings[o.track]!
     const got = o.picks.map((n) => saved.get(n)!)
     const seen = got.map((p) => meanOf(p.count, W * H))
+    // sharesPlan gives a track one entry, so this is its median (a share starts at 0, a median of means is never
+    // under 0); a plan made by hand with more entries for a track keeps the largest
     shares[o.track] = Math.max(shares[o.track]!, shareOf(seen))
     fronts.push({ track: o.track, got, seen })
   }

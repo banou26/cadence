@@ -8476,23 +8476,23 @@ The skipped frames, on the shots the reference converts too:
 - WebKit, Log Horizon 01: 70 shots, 17,139 outputs, 260 held on both
   sides, all equal.
 
-WebKit converts the same 70 shots of Log Horizon 01 as Chromium
-(285.9 s), with the same outputs and held. That is 11 more than the
-earlier WebKit play of Log Horizon 01 at `03a30e0`. It loses the same 4 the Chromium
-play loses there (16738, 31218 and 31467 for the share, 8810 already
-playing) and converts nothing the reference leaves original.
+WebKit converts the same 70 shots of Log Horizon 01 as Chromium (285.9
+s), with the same outputs and held. That is 11 more than the earlier
+WebKit play of Log Horizon 01 at `03a30e0`. It loses the same 4 the
+Chromium play loses there (16738, 31218 and 31467 for the share, 8810
+already playing) and converts nothing the reference leaves original.
 
 ### Time
 
-On the Mac 12 shots (76.5 s) were given up for time, against 13
-(89.5 s) in live1: 11 "already playing" and 1 "not enough time". The
+On the Mac 12 shots (76.5 s) were given up for time, against 13 (89.5
+s) in live1: 11 "already playing" and 1 "not enough time". The
 reference converts 2 of them (16.5 s). The plan arrived a median of
 20.76 s before a converted shot began (p10 11.01 s), against 20.13 s
 (p10 11.10 s) in live1. 158 of 239,805 source frames were dropped
-(live1 330). As far as one play of each shows, the two changes did
-not cost time on the Mac: 53 more shots went through the frame checks
-and fewer were given up. In WebKit 4 shots (29.1 s) were given up,
-against 6 in the play at `03a30e0`, with a median lead of 15.54 s against
+(live1 330). As far as one play of each shows, the two changes did not
+cost time on the Mac: 53 more shots went through the frame checks and
+fewer were given up. In WebKit 4 shots (29.1 s) were given up, against
+6 in the play at `03a30e0`, with a median lead of 15.54 s against
 15.17 s, and no source frame was dropped.
 
 On the PC 79 shots (322.2 s) were given up: 78 "already playing" and
@@ -8551,18 +8551,18 @@ carries the figure's outlines by half a step at most (0.6 px on
 average, 0.95 px at the largest step of 1.91 px) on the outputs it
 does not hold.
 
-The two sides read these tracks. The reference has a translation at 1.04 px a frame (0.0081) and the identity
-(0.0058). The library on the RTX 5090 (the harness's `shadowGate` with
-the live path's options, at the tip) has the identity (0.0102), the
-lead at 1.19 px a frame over all 53 frames (0.0069) and a second
-translation at 0.46 px over 14 frames (0.0031), and reads 0.38% moving
-on a track of its own. Its drag check found over 10% of the motions
-taken back at five changes of frame (12 of 78, 10 of 76, 9 of 78, 67
-of 75 and 66 of 77), so it held 18 outputs, all among the reference's
-50. It shows 32 outputs that the reference holds. With its 18 held,
-the library's own "nothing to gain" check read the change over 0.5%
-and let the shot go on. No study has gone further into why the drag
-checks part.
+The two sides read these tracks. The reference has a translation at
+1.04 px a frame (0.0081) and the identity (0.0058). The library on the
+RTX 5090 (the harness's `shadowGate` with the live path's options, at
+the tip) has the identity (0.0102), the lead at 1.19 px a frame over
+all 53 frames (0.0069) and a second translation at 0.46 px over 14
+frames (0.0031), and reads 0.38% moving on a track of its own. Its
+drag check found over 10% of the motions taken back at five changes of
+frame (12 of 78, 10 of 76, 9 of 78, 67 of 75 and 66 of 77), so it held
+18 outputs, all among the reference's 50. It shows 32 outputs that the
+reference holds. With its 18 held, the library's own "nothing to gain"
+check read the change over 0.5% and let the shot go on. No study has
+gone further into why the drag checks part.
 
 Nobody has watched any of the three in motion. On the PC the
 reference forced on the Re:Zero shot was saved as stills and two
@@ -8657,15 +8657,33 @@ the private clip suite) exited 0 in Chromium and in WebKit. In both:
 0 and Auto to Keep 0 (kept original: "stationary detail contradicts
 the camera motion").
 
-On the PC the hardware project (`--project gpu`, both adapters) runs
-file by file beside other work on the machine, so it gives results
-and no timing acceptance. Passed by 17:12 JST: `analyse/analyst` (28
-tests, 13 skipped), `gate/order` (70), `analyse/replay` (1),
-`stream/end` (1), `gate/attempt` (23), `source` (18), `analyse/equal`
-(1), `source/i420` (14), `device` (5) and `gate/gate` (64).
-`analyse/shadow` passed at `7506acd` (27 passed, 4 skipped). The lead
-adds the rest of the hardware project and the unit project of the PC
-when they have run.
+On the PC the hardware project (`--project gpu`, both adapters) ran
+file by file beside other work on the machine, from 16:03 to 18:50
+JST, so it gives results and the tests' own bounds, and no timing
+acceptance. All 23 files passed: 894 tests, 18 skipped, the counts of
+the last whole run at `4ea6c57`. Seventeen files ran in a copy of
+`5b2e3ed`: `analyse/analyst` (28 tests, 13 skipped), `gate/order`
+(70), `analyse/replay` (1), `stream/end` (1), `gate/attempt` (23),
+`source` (18), `analyse/equal` (1), `source/i420` (14), `device` (5),
+`gate/gate` (64), `render` (138), `analyse/cuts` (28),
+`analyse/contract` (3), `page` (20, 1 skipped), `sound` (19), `play`
+(12) and `held` (6). The other six ran in the study's untouched tree
+of the same commit, through the same rig: `seeds` (165), `link/tracks`
+(102), `scout` (27), `link/card` (30), `link/chains` (106) and
+`analyse/shadow` (27 passed, 4 skipped).
+
+`held` took two runs. In the first, 5 of its 6 tests passed. The sixth
+passed every comparison of pictures and then failed its last line, the
+time bound of the integrated adapter: the longest submit took 143 ms
+against under 100, while other jobs ran on that adapter. Run again
+with no other job of this project on the cards, all 6 passed.
+
+On the PC at `dcbab00`, whose code, tests and tools equal `5b2e3ed`'s
+file for file, the unit project passed (86 files, 1 skipped; 3,393
+tests, 3 skipped), `npm run check` found nothing, and the records
+tool's test passed (15 tests). On this Mac the unit project passed at
+`dcbab00` (85 files, 2 skipped; 1,841 tests, 84 skipped: the Mac has
+no golden data folder, which the larger count needs).
 
 No file under `src/` or `tests/` (the Python reference) changed since
 `b139883`, so the Python suite was not run.

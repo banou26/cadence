@@ -490,7 +490,7 @@ use the noise measured under the identity. A positive result proves the shot pas
 all pairs. Motion confined to other pairs may still be missed.
 
 **Nearly tied seeds.** When the browser measures a shot, a stronger seed can claim a second seed
-whose support is within the order's support margin. If a run of redraws ends the chain
+whose support is within the linking's own margin of 0.1% of the frame. If a run of redraws ends the chain
 at that second seed, try following it outwards once from its own motion. Keep the extension only
 when it meets the usual minimum of three moves including the shared endpoint and has more moves
 than redraws. No other pick may be reused. This never extends a chain that ended because its
@@ -1540,13 +1540,19 @@ limit replaces the local made up patch test. The shot average still includes eve
 as moved. Individual changes can be checked even where the shot passes its reversal limit.
 
 A separate independent motion limit can request the whole-picture checks on a shot that Auto
-would leave original for its measured share on another track. Auto still requires below 0.5% less
-the 0.2 percentage point margin. The custom limit replaces just this comparison. The lead's speed
-and support margins, colour evidence and complete output checks still apply. A new selection must
-qualify again against the measured share. Live Keep accepts up to 100% independent motion and
+would leave original for its measured share on another track. Auto requires below 0.5%. The custom
+limit replaces just this comparison. The speed and support bar of an extra attempt (the fastest
+track at least 0.6 px a frame, the lead at least 0.6% of the frame), colour evidence and complete
+output checks still apply. A new selection must qualify again against the measured share. Live Keep accepts up to 100% independent motion and
 100% average unsupported pixels, in addition to keeping flagged outputs. It still requires
 verified source pictures and complete readings without faults. The separate percentage limits
 in Custom still apply when each check is set to keep. No mode enables the layered renderer.
+
+Auto's margins of 12 Dec on the order's three bounds were estimates. Measured on 19 Dec over seven
+episodes, they refused 41 of the 241 shots the reference converts and guarded one. With them gone,
+Auto converts one shot the reference leaves original for its share: Tongari Boushi 01 at 16:26.5,
+where the library reads 0.35% and the reference 0.67% for a figure 0.04 px a frame apart from the
+lead; forced to try it, the reference converts it with nothing held.
 
 Before accepting or saving a live camera move, compare the solved steps with the direct
 alignments between adjacent source pictures. A guess, a redraw and an alignment over two

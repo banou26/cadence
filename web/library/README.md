@@ -242,7 +242,9 @@ source frame accounts for its colour at that position under the measured motion.
 can fit within a small percentage. Other checks continue to apply. Setting `blob` to `'keep'` leaves the
 shot average in force. Setting it to `'shot'` rejects the whole shot if any frame crosses the frame limit.
 
-Independent motion is a separate measurement. Auto requires less than 0.3% after its safety margin.
+Independent motion is a separate measurement. Auto requires less than 0.5%.
+On a shot Auto leaves original for this share, Keep and a raised limit check the pictures only when
+the fastest motion is at least 0.6 pixel a frame and the camera move covers at least 0.6% of the picture.
 The Keep preset allows both independent motion and shot error up to 100%. Choosing `'keep'`
 for each individual check in Custom still respects Custom's separate percentage limits.
 For example, `cadence.setMode({ independentPercent: 3 })` lets Cadence check a whole-picture move

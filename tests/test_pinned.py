@@ -1,0 +1,164 @@
+import math
+import pytest
+import torch
+
+from cadence import evaluate, pinned, render
+from cadence import geometry as g
+from cadence.io import to_u16
+from cadence.model import Track
+
+SIZE = (128, 192)
+# the bound a row's `pinned blob` is held over (the gate's smallest damage, as `cli.TORN`)
+HELD = 16
+
+
+def pan(speed, count, device, support=0.9, angle=0.0):
+    dx, dy = speed * math.cos(angle), speed * math.sin(angle)
+    return Track(torch.stack([g.translation(dx * n, dy * n) for n in range(count)]).to(device), 'translation', SIZE,
+                 support)
+
+
+def still(count, device, support=0.05):
+    return Track(torch.eye(3, dtype=torch.float64, device=device).expand(count, 3, 3).clone(), 'identity', SIZE, support)
+
+
+def clouds(track, device):
+    """Soft clouds on the pan `track`: no step over NEAR anywhere, so nothing of them is sharp."""
+    out = []
+    for m in track.matrices:
+        u, v = g.grid(torch.linalg.inv(m), SIZE, device)
+        sky = 0.35 + 0.12 * torch.sin(2 * math.pi * u / 40) * torch.cos(2 * math.pi * v / 30)
+        out.append(torch.stack([sky, sky + 0.05, sky + 0.15]).float())
+    return torch.stack(out)
+
+
+def letters(device, box=(48, 80, 40, 152), x0=0.0, y0=0.0):
+    """A line of caption: thin white strokes in a dark rim inside `box` (rows, columns), moved by (x0, y0)."""
+    y, x = torch.meshgrid(torch.arange(SIZE[0], device=device, dtype=torch.float32),
+                          torch.arange(SIZE[1], device=device, dtype=torch.float32), indexing='ij')
+    x, y = (x - x0).round(), (y - y0).round()
+    inside = (y >= box[0]) & (y < box[1]) & (x >= box[2]) & (x < box[3])
+    stroke = inside & (((x % 9 < 2) & (y % 16 < 12)) | ((y % 16 == 0) & (x % 18 < 9)))
+    rim = (torch.nn.functional.max_pool2d(stroke[None, None].float(), 3, 1, 1)[0, 0] > 0) & ~stroke
+    return stroke, rim
+
+
+def grained(clean, device, seed=6):
+    gen = torch.Generator(device=device).manual_seed(seed)
+    return to_u16(clean + torch.randn(clean.shape, generator=gen, device=device) / 255)
+
+
+def caption(device, count=12, speed=4.0, gain=None):
+    """A still caption over clouds panning left `speed` px a frame, its strokes at `gain[n]` of white in frame n (1 by
+    default): the tracks (still, pan) and the uint16 frames."""
+    tracks = [still(count, device), pan(-speed, count, device)]
+    stroke, rim = letters(device)
+    back = clouds(tracks[1], device)
+    gain = [1.0] * count if gain is None else gain
+    clean = torch.stack([torch.where(stroke, back[n] + gain[n] * (0.95 - back[n]),
+                                     torch.where(rim, back[n] + gain[n] * (0.08 - back[n]), back[n]))
+                         for n in range(count)])
+    return tracks, grained(clean, device)
+
+
+def along(device, count=12, speed=8.0, step=2, period=47, depth=0.3):
+    """Lines across the whole frame on clouds that pan left `speed` px a frame, moving with them along their length
+    (their paint `depth` lighter or darker every `period` px along), redrawn every `step` frames a pixel lower or back:
+    a drawing whose lines run along the move (a robe's folds over a pan). A 7 x 7 window reads them in place, and the
+    pan's step is told apart from staying only on the redraws."""
+    tracks = [still(count, device), pan(-speed, count, device)]
+    back = clouds(tracks[1], device)
+    y, x = torch.meshgrid(torch.arange(SIZE[0], device=device), torch.arange(SIZE[1], device=device), indexing='ij')
+    frames = []
+    for n, m in enumerate(tracks[1].matrices):
+        v = y - (n // step) % 2
+        stroke = (v % 20 < 2) & (v > 10) & (v < SIZE[0] - 10)
+        rim = (torch.nn.functional.max_pool2d(stroke[None, None].float(), 3, 1, 1)[0, 0] > 0) & ~stroke
+        u = (x - float(m[0, 2])).float()
+        light = 0.95 - depth + depth * torch.sin(2 * math.pi * u / period)
+        frames.append(torch.where(stroke, light, torch.where(rim, 0.08, back[n])))
+    return tracks, grained(torch.stack(frames), device)
+
+
+def follows(device, count=12, period=8, step=2):
+    """A check of `period` px painted on a pan of `period` px a frame (it reads the same in place), moving with the
+    pan and redrawn every `step` frames a pixel aside or back: a drawing that follows the camera, which a window holds
+    in place on every pair and the pan's step tells apart from staying only on the redraws."""
+    tracks = [still(count, device), pan(-float(period), count, device)]
+    back = clouds(tracks[1], device)
+    y, x = torch.meshgrid(torch.arange(SIZE[0], device=device), torch.arange(SIZE[1], device=device), indexing='ij')
+    frames = []
+    for n, m in enumerate(tracks[1].matrices):
+        u = x - int(m[0, 2]) - (n // step) % 2
+        box = (y >= 32) & (y < 96) & (u >= 48) & (u < 144)
+        check = ((u // (period // 2)) + (y // (period // 2))) % 2 == 0
+        frames.append(torch.where(box, torch.where(check, 0.9, 0.1), back[n]).float().expand(3, *SIZE))
+    return tracks, grained(torch.stack(frames), device)
+
+
+def moved_rows(tracks, frames, ends=False):
+    """Every row of `made_up` with the reading, the shot moved as one image by its pan."""
+    count = len(frames)
+    at = lambda t: render.at(frames, tracks[1:], render.nearest(t, count), t)
+    return evaluate.made_up(frames, tracks, at, pins=pinned.Reader(frames, tracks[1], ends))
+
+
+def off(t):
+    """How far `t` is from its nearest source frame, in source frames."""
+    return round(abs(t - round(t)), 6)
+
+
+def test_a_still_caption_over_a_pan_is_counted_where_the_pan_carries_it_a_pixel_or_more(device):
+    tracks, frames = caption(device)
+    made = moved_rows(tracks, frames)
+    rows = {round(r['t'], 4): r for r in made['frames']}
+    inside = [t for t in rows if 0 < t < len(frames) - 1]
+    assert inside and all(rows[t]['pinned blob'] > HELD for t in inside if off(t) == 0.4)
+    # 0.2 of a frame of a 4 px pan carries it 0.8 px: under the floor, read from half a pixel only
+    assert all(rows[t]['pinned blob'] == 0 < rows[t]['pinned half blob'] for t in inside if off(t) == 0.2)
+    assert all(rows[t]['pinned carry'] == pytest.approx(1.6, abs=0.01) for t in inside if off(t) == 0.4)
+    # outside the shot's frames the track holds: nothing is read there
+    assert all(r['pinned blob'] == 0 for t, r in rows.items() if not 0 < t < len(frames) - 1)
+    assert made['pinned blob'] == max(r['pinned blob'] for r in made['frames'])
+    # the check of a held drawing cannot see it: under its 3 px floor
+    assert made['carried blob'] == 0
+
+
+def test_lines_along_the_move_and_a_drawing_that_follows_the_camera_are_not_counted(device):
+    """overlay2's two signs (19 Dec 2026): a displacement counts for the part across the local structure only, and a
+    pixel is proven only where it contradicts the lead's visible step on EVERY pair of its run. Without both (overlay1's
+    reading) the lines are counted; without the second the check is."""
+    for tracks, frames in (along(device), follows(device)):
+        made = moved_rows(tracks, frames)
+        assert made['pinned blob'] == 0, max(r['pinned anywhere blob'] for r in made['frames'])
+
+
+def test_a_caption_that_fades_in_is_counted(device):
+    gain = [min(1.0, 0.25 + 0.075 * n) for n in range(12)]
+    tracks, frames = caption(device, gain=gain)
+    rows = {round(r['t'], 4): r for r in moved_rows(tracks, frames)['frames']}
+    carrying = [t for t in rows if 0 < t < 11 and off(t) == 0.4]
+    assert carrying and all(rows[t]['pinned blob'] > HELD for t in carrying)
+
+
+def test_a_blurred_caption_a_hold_under_six_frames_and_a_caption_in_the_edge_band_are_not_counted(device):
+    tracks, frames = caption(device)
+    # defocused by a gaussian of 3 px: no step over NEAR is left
+    k = torch.exp(-torch.arange(-9, 10, device=device, dtype=torch.float32) ** 2 / 18)
+    k = (k / k.sum())[None, None]
+    x = frames.float().reshape(-1, 1, *SIZE)
+    x = torch.nn.functional.conv2d(torch.nn.functional.pad(x, (9, 9, 0, 0), mode='replicate'), k[..., None, :])
+    x = torch.nn.functional.conv2d(torch.nn.functional.pad(x, (0, 0, 9, 9), mode='replicate'), k[..., None])
+    soft = x.reshape(frames.shape).round().to(torch.uint16)
+    assert moved_rows(tracks, soft)['pinned blob'] == 0
+    # held 5 frames, then gone: no run of 6
+    tracks, frames = caption(device)
+    _, bare = caption(device, gain=[0.0] * 12)
+    short = torch.where(torch.tensor([3 <= n < 8 for n in range(12)], device=device)[:, None, None, None], frames, bare)
+    assert moved_rows(tracks, short)['pinned blob'] == 0
+    # a strip of letters with their rim inside the 8 px band at the top
+    tracks, frames = caption(device)
+    stroke, rim = letters(device, box=(0, 7, 40, 152))
+    back = clouds(tracks[1], device)
+    top = grained(torch.stack([torch.where(stroke, 0.95, torch.where(rim, 0.08, b)) for b in back]), device)
+    assert moved_rows(tracks, top)['pinned blob'] == 0

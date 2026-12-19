@@ -484,7 +484,8 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
             still: Callable[[int], tuple[Tensor, Tensor] | None] | None = None,
             stop: Callable[[dict], object] | None = None, front: Callable[[int], Layer] | None = None,
             warped: dict | None = None, hold: Callable[[float, dict | None], str | None] | None = None,
-            taken_back: Callable[[int, int], str | None] | None = None, ends: bool = False) -> dict:
+            taken_back: Callable[[int, int], str | None] | None = None, ends: bool = False,
+            pins: Callable[[Tensor, int, float], dict] | None = None) -> dict:
     """Output pixels that no source frame shows: the check that needs no ground truth.
 
     `at(t)` is the converter's output at time `t`; it is called once for every one of `instants`, in order. They are
@@ -552,6 +553,11 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
 
     `ends` is the render's (`tracks.sample`: the track held at its end knots): every frame moved to `t` is read with
     it, and with it a change is not judged on three outputs that start before the first knot.
+
+    `pins(image, n, t)`, when given (`pinned.Reader`), adds its fields to the row of every output between source
+    frames, read where `carried` is, on the output as made before any hold: a part that holds its place on screen over
+    a lasting run of frames, shown moved (`pinned blob` and the level free fields beside it); the scores then keep
+    the largest `pinned blob` of the rows. Without it no row has those fields and nothing of them is read.
 
     `hold(t, row)`, when given, is the gate of each output: asked once its row is made (None at a whole instant, which
     gets no row), as if the output were shown, it gives why the output is held, or None. A held output is written as
@@ -682,6 +688,8 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
                'torn blob': tear, 'torn twice': state[1], 'carried blob': blob, 'carried lasting': state[3],
                'border blob': _patch(edge), 'held back': stilled,
                'held back twice': max(kept_back[0], min(stilled, kept_back[1]))}
+        if pins is not None:
+            row |= pins(held, nearest, t)
         if classes is not None:
             labels = classes(t)
             strip = labels == CLASSES.index('strip')
@@ -722,6 +730,8 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
         'controls': {'whole t': sum(whole) / max(len(whole), 1), 'repetition': mean('repetition'),
                      'grey strip': _pooled(rows, 'grey strip') if classes is not None else None},
     }
+    if pins is not None:
+        scores['pinned blob'] = max((r['pinned blob'] for r in rows), default=0)
     if classes is not None:
         scores['classes'] = {name: _pooled(rows, name) for name in CLASSES}
     if hold is not None:

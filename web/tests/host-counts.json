@@ -31,6 +31,7 @@
     "src/link/solve.ts": {},
     "src/link/tracks.ts": {},
     "src/link/words.ts": {},
+    "src/loss.ts": {},
     "src/pace.ts": {},
     "src/play/mkv.ts": {},
     "src/play/say.ts": {},

@@ -1,8 +1,9 @@
 import { expect, it } from 'vite-plus/test'
 
 import { storage } from '../../src/device.ts'
+import { lossInvs } from '../../src/link/measure.ts'
 import { alignOn } from '../../src/seeds/align.ts'
-import { encode, recorder } from '../render/recorder.ts'
+import { encode, fnv, recorder } from '../render/recorder.ts'
 
 it('loads all job weights once per pair, including a partial last group or no points', async () => {
   const { g, calls, made } = recorder()
@@ -53,4 +54,25 @@ it('uploads one set of immutable steps per scale and block offset until release'
   expect(writes().slice(44)).toEqual(writes().slice(0, 12))
   align.release()
   expect(made.slice(start).every((u) => u.destroyed)).toBe(true)
+})
+
+it('writes each zoom step\'s loss scale as the alignments read it: lossInvs of ten steps, the step, the offset', async () => {
+  // (pin1-1, the repair) f32(1 / (scale 8 ** (1 - it / 9))) from the baked table, at the step's own index
+  const { g, calls } = recorder()
+  const align = await alignOn(g.device)
+  const b = storage(g.device, 16)
+  const scale = 2 / 255
+  const at = calls.length
+  align.everywhere('Q', b, b, b, 1, 1, scale)
+  const writes = calls.slice(at).filter((line) => line.startsWith('writeBuffer ')).map((s) => s.split(' ').slice(-2).join(' '))
+  const steps = lossInvs(scale, 10).map((inv, it) => {
+    const d = new DataView(new ArrayBuffer(16))
+    d.setFloat32(0, inv, true)
+    d.setUint32(4, it, true)
+    d.setUint32(8, 0, true)
+    return `16 ${fnv(new Uint8Array(d.buffer))}`
+  })
+  expect(writes).toHaveLength(11)
+  expect(writes.slice(1)).toEqual(steps)
+  align.release()
 })

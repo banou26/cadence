@@ -10,8 +10,8 @@ import type { Matrix } from '../seeds/host.ts'
 
 import { gpuWait, mapForRead } from '../completion.ts'
 import { bind, pipeline, storage, uniform } from '../device.ts'
-import { STEPS_8 } from '../baked.ts'
 import { f32 } from '../host.ts'
+import { lossInvs } from '../loss.ts'
 import { STEP } from '../pace.ts'
 import normal from '../wgsl/normal.wgsl?raw'
 import arithmetic from '../wgsl/arithmetic.wgsl?raw'
@@ -46,14 +46,8 @@ export const updateOf = (q: number[], model: string, w: number, h: number): Matr
   return mul(mul(c, d), inverse(c))
 }
 
-/** tracks._align's loss scale over `iters` steps, falling from 8 times `scale` to `scale`: the f32 of its inverse a
- * step. (pin1) 8 ** (1 - it / max(iters - 1, 1)) is baked (src/baked.ts STEPS_8, tools/bake.ts): a fractional power is
- * implementation-approximated. */
-export const lossInvs = (scale: number, iters: number) => {
-  const steps = STEPS_8[iters]
-  if (!steps) throw new RangeError(`no loss scale of ${iters} steps is baked (tools/bake.ts STEPS)`)
-  return steps.map((s) => f32(1 / (scale * s)))
-}
+// (pin1-1) the loss scale's inverses, shared with the seeds' zoom (src/seeds/align.ts)
+export { lossInvs }
 
 /** The double-float words of a double: its f32 and the f32 of what is left. */
 export const dfWords = (x: number): [number, number] => {

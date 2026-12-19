@@ -10,7 +10,7 @@ import type { Weighted } from '../../src/submit.ts'
 // `step`: every stamp cut down to a multiple of it, ns, as Chrome gives them without --enable-webgpu-developer-features
 // (65,536 ns on both adapters here, src/pace.ts STEP); none, the exact ns.
 
-const fnv = (bytes: Uint8Array) => {
+export const fnv = (bytes: Uint8Array) => {
   let h = 0x811c9dc5
   for (let i = 0; i < bytes.length; i++) h = Math.imul(h ^ bytes[i]!, 0x01000193) >>> 0
   return h.toString(16).padStart(8, '0')

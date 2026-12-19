@@ -2,8 +2,8 @@ import type { Six } from './host.ts'
 import type { Job } from './transform.ts'
 
 import { bind, pipeline, storage, uniform } from '../device.ts'
-import { STEPS_8 } from '../baked.ts'
 import { f32 } from '../host.ts'
+import { lossInvs } from '../loss.ts'
 import alignWgsl from '../wgsl/align.wgsl?raw'
 import normal from '../wgsl/normal.wgsl?raw'
 import arithmetic from '../wgsl/arithmetic.wgsl?raw'
@@ -63,10 +63,11 @@ export const alignOn = async (device: GPUDevice) => {
     const key = scale + ',' + first
     const cached = steps.get(key)
     if (cached) return cached
-    const buffers = Array.from({ length: 10 }, (_, it) => {
+    // (pin1) 8 ** (1 - it / 9) baked (src/baked.ts STEPS_8 of 10 steps): a fractional power is approximated
+    const invs = lossInvs(scale, 10)
+    const buffers = invs.map((inv, it) => {
       const d = new DataView(new ArrayBuffer(16))
-      // (pin1) 8 ** (1 - it / 9) baked (src/baked.ts STEPS_8 of 10 steps): a fractional power is approximated
-      d.setFloat32(0, f32(1 / (scale * STEPS_8[10]![it]!)), true)
+      d.setFloat32(0, inv, true)
       d.setUint32(4, it, true)
       d.setUint32(8, first, true)
       return keep(uniform(device, new Uint8Array(d.buffer)))

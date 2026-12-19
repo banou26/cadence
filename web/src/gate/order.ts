@@ -265,7 +265,7 @@ export const sharesOf = async <F, N extends { tau: number }, P extends { count: 
     const got = o.picks.map((n) => saved.get(n)!)
     const seen = got.map((p) => meanOf(p.count, W * H))
     // sharesPlan gives a track one entry, so this is its median (a share starts at 0, a median of means is never
-    // under 0); a plan made by hand with more entries for a track keeps the largest
+    // under 0); only a plan made by hand (tests/gate/order.test.ts) has more entries for a track, and keeps the largest
     shares[o.track] = Math.max(shares[o.track]!, shareOf(seen))
     fronts.push({ track: o.track, got, seen })
   }

@@ -94,11 +94,14 @@ fn sqrtRn(x: f32) -> f32 {
   return c;
 }
 
-fn smallAt(slot: u32, ch: u32, y: u32, x: u32) -> f32 {
+// a channel's 16 bit value in the small frame
+fn smallCode(slot: u32, ch: u32, y: u32, x: u32) -> u32 {
   let i = (ch * SH + y) * SW + x;
   let w = small[slot * SMALL_WORDS + (i >> 1u)];
-  return f32(select(w & 0xffffu, w >> 16u, (i & 1u) == 1u));
+  return select(w & 0xffffu, w >> 16u, (i & 1u) == 1u);
 }
+
+fn smallAt(slot: u32, ch: u32, y: u32, x: u32) -> f32 { return f32(smallCode(slot, ch, y, x)); }
 
 // _small of a whole uint16 frame. With four channels the data are interleaved RGBA, otherwise planar RGB.
 @compute @workgroup_size(16, 16)
@@ -154,7 +157,9 @@ fn smallRgba(@builtin(global_invocation_id) g: vec3u) {
   }
 }
 
-// _luma before its high pass: (frame * LUMA / 65535).sum(0) at the small size, then avg_pool2d of 2
+// _luma before its high pass: (frame * LUMA / 65535).sum(0) at the small size, then avg_pool2d of 2. (pin1, step 3)
+// Each pixel's luma is arithmetic.wgsl's luma16P (its products rounded alone, then (red + green) + blue, as the fma
+// forms here before), the four added in order and times 1/4 (exact), each pinned: the zero is `pr.zero` (binding 0).
 @compute @workgroup_size(16, 16)
 fn lumaHalf(@builtin(global_invocation_id) g: vec3u) {
   if (g.x >= LW || g.y >= LH) { return; }
@@ -164,15 +169,11 @@ fn lumaHalf(@builtin(global_invocation_id) g: vec3u) {
     for (var dx = 0u; dx < 2u; dx++) {
       let y = 2u * g.y + dy;
       let x = 2u * g.x + dx;
-      // A compiler can otherwise regroup all twelve products across the four pixels.
-      let red = prod(smallAt(pr.slot, 0u, y, x), pr.w0, z);
-      let green = prod(smallAt(pr.slot, 1u, y, x), pr.w1, z);
-      let blue = prod(smallAt(pr.slot, 2u, y, x), pr.w2, z);
-      let v = fma(1.0 + z, fma(1.0 + z, red, green), blue);
-      s = fma(1.0 + z, s, v);
+      let rg = smallCode(pr.slot, 0u, y, x) | (smallCode(pr.slot, 1u, y, x) << 16u);
+      s = padd(s, luma16P(rg, smallCode(pr.slot, 2u, y, x), vec3f(pr.w0, pr.w1, pr.w2), z), z);
     }
   }
-  thumb[g.y * LW + g.x] = s * 0.25;
+  thumb[g.y * LW + g.x] = pmul(s, 0.25, z);
 }
 
 // _luma's high pass: less the mean over AROUND x AROUND px inside the map (maps.wgsl's highpass, into the slot)

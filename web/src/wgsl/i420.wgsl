@@ -1,5 +1,8 @@
 // The reference's 8 or 10 bit BT.709 limited range to rgb48le at 1920 x 1080. Two adjacent pixels
 // share chroma. The vertical filter and colour coefficients are measured in web/NOTES.md.
+// (pin1, step 3) The colour is integers alone; the luma is arithmetic.wgsl's luma16P (the same rounded operations as
+// luma16), its zero `lumaRow.zero`, the uniform scan and linkLuma already bind (the host writes the bits 0x00000000).
+// Its rounding to half precision (arithmetic.wgsl's half) is not pinned yet.
 @group(0) @binding(0) var<storage, read> planes: array<u32>;
 @group(0) @binding(1) var<storage, read_write> rgb: array<vec2u>;
 struct Row { weights: vec3f, gain: f32, zero: f32 }
@@ -65,8 +68,8 @@ fn scan(@builtin(global_invocation_id) g: vec3u) {
   let i = g.y * W + 2u * g.x;
   let p = convertPair(g, i);
   storePair(i, p);
-  let a = half(luma16(p.x, p.y, lumaRow.weights, lumaRow.zero));
-  let b = half(luma16(p.z, p.w, lumaRow.weights, lumaRow.zero));
+  let a = half(luma16P(p.x, p.y, lumaRow.weights, lumaRow.zero));
+  let b = half(luma16P(p.z, p.w, lumaRow.weights, lumaRow.zero));
   frame[i >> 1u] = a | (b << 16u);
 }
 
@@ -76,6 +79,6 @@ fn linkLuma(@builtin(global_invocation_id) g: vec3u) {
   if (g.x >= W / 2u || g.y >= H) { return; }
   let i = g.y * W + 2u * g.x;
   let p = convertPair(g, i);
-  frame[i] = bitcast<u32>(luma16(p.x, p.y, lumaRow.weights, lumaRow.zero));
-  frame[i + 1u] = bitcast<u32>(luma16(p.z, p.w, lumaRow.weights, lumaRow.zero));
+  frame[i] = bitcast<u32>(luma16P(p.x, p.y, lumaRow.weights, lumaRow.zero));
+  frame[i + 1u] = bitcast<u32>(luma16P(p.z, p.w, lumaRow.weights, lumaRow.zero));
 }

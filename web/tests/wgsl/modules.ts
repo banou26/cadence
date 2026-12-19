@@ -1,8 +1,10 @@
 import type { Role, Source } from './lint.ts'
 
-/** The files the plan pins (pin1 plan, "Pinned"): every float + - * in them goes through a named function by step 10. */
+/** The files the plan pins (pin1 plan, "Pinned"): every float + - * in them goes through a named function by step 10.
+ * i420 and luma32 joined in step 3, when their luma became luma16P (i420's rounding to half precision is still counted). */
 export const PINNED = ['fft.wgsl', 'peaks.wgsl', 'maps.wgsl', 'align.wgsl', 'normal.wgsl', 'pairs.wgsl', 'identity.wgsl',
-  'measure.wgsl', 'vote.wgsl', 'tracks.wgsl', 'evidence.wgsl', 'drag.wgsl', 'gate.wgsl', 'holds.wgsl', 'small.wgsl']
+  'measure.wgsl', 'vote.wgsl', 'tracks.wgsl', 'evidence.wgsl', 'drag.wgsl', 'gate.wgsl', 'holds.wgsl', 'small.wgsl',
+  'i420.wgsl', 'luma32.wgsl']
 
 /** The files the plan audits (steps 5 and 9): pinned where they decide, else moved to NOT_PINNED with the reason. */
 export const AUDITED = ['interval.wgsl', 'seam.wgsl', 'output.wgsl']
@@ -21,9 +23,7 @@ export const NOT_PINNED: Record<string, string> = {
   'colour.wgsl': 'presentation: the display colour',
   'live.wgsl': 'presentation: live display',
   'ranges.wgsl': 'shared 3 x 3 minimum and maximum (no rounding); compiled with render and evidence',
-  'i420.wgsl': 'input: the decoded frame to luma, held to the reference by its own words (plan step 3: luma16P callers)',
   'rgba.wgsl': 'input: the tab\'s RGBA frame to luma, held to the reference by its own words (plan step 3)',
-  'luma32.wgsl': 'input: the float32 luma of the cut scan (plan step 3: luma32 callers); not in the plan\'s pinned list',
   'levels.wgsl': 'input: a luma from the host\'s table (no rounding here); used by the harness only',
   'select.wgsl': 'radix select on bit patterns (integer only)',
   'still.wgsl': 'the scout\'s still test; not in the plan\'s pinned list (the plan names it as missed)',

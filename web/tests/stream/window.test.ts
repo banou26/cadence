@@ -424,6 +424,8 @@ describe('the rolling stream', () => {
     const open = (i: number) => ({ ...sample(i, true), open: true })
     const first = windowOf({ ...track, config: { codec: 'hev1.2.4.L150.90' } }, 0)
     append(first, [open(0), sample(1), ...group(3, 19).map((x) => ({ ...x, key: false })), open(24), sample(22), sample(23)])
+    // The drop itself says the run does not start the movie, before the next group is closed.
+    expect([first.pending.length, first.fromStart]).toEqual([3, false])
     append(first, group(25, 24).map((x) => ({ ...x, key: false })), true)
     expect([first.origin, first.next, first.bytes, first.fromStart, frameOffset(first)]).toEqual([sample(24).time, 25, 25, false, 24])
     expect(intervalOf(first, 0)).toBeUndefined()
@@ -470,7 +472,7 @@ describe('the rolling stream', () => {
       }
     })
 
-  it.for(['closed HEVC key', 'H.264 key', 'repeated time', 'two pictures on one slot'])(
+  it.for(['closed HEVC key', 'H.264 key', 'repeated time', 'two pictures on one slot', 'time at infinity'])(
     'still ends the run at its start for a sought group with a lost picture and a %s', (fault) => {
       const { s, lost, next } = sought()
       if (fault === 'closed HEVC key') lost[0] = sample(10575, true)
@@ -478,6 +480,7 @@ describe('the rolling stream', () => {
       if (fault === 'H.264 key') lost[0] = sample(10575, true)
       if (fault === 'repeated time') lost[4] = { ...lost[4]!, time: sample(10576).time }
       if (fault === 'two pictures on one slot') lost[4] = { ...lost[4]!, time: sample(10576).time + 0.0005 }
+      if (fault === 'time at infinity') lost[4] = { ...lost[4]!, time: Number.POSITIVE_INFINITY }
       expect(() => append(s, [...lost, ...next], true)).toThrow(/continuous/)
     })
 

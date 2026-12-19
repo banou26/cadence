@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { describe, expect, it } from 'vite-plus/test'
 
-import { APPROXIMATED, closure, countHost, specifiers, tokenize } from './host-lint.ts'
+import { APPROXIMATED, closure, countHost, EXACT, specifiers, tokenize } from './host-lint.ts'
 import { differences, format, stored, type Counts } from './ratchet.ts'
 
 // pin1 step 0b: the host's decision path uses no function ECMA-262 leaves implementation-approximated and no `**` with an
@@ -38,6 +38,15 @@ describe('the host lint counts each refused construct (one fixture a kind)', () 
     ['Math indexed on a global object', "const y = globalThis['Math'].sin(x)", { 'Math alias': 1 }],
   ]
   for (const [name, text, counts] of refused) it(name, () => expect(count(text)).toEqual(counts))
+
+  // (pin1-1, the repair) the specification's list written out here, apart from the lint's own: a member taken out of
+  // APPROXIMATED (or put in EXACT) is still refused
+  const SPEC = ['acos', 'acosh', 'asin', 'asinh', 'atan', 'atanh', 'atan2', 'cbrt', 'cos', 'cosh', 'exp', 'expm1', 'hypot',
+    'log', 'log1p', 'log10', 'log2', 'pow', 'sin', 'sinh', 'tan', 'tanh']
+  it('every member ECMA-262 21.3.2 leaves implementation-approximated, as the specification lists them', () => {
+    expect(SPEC.filter((name) => (count(`const y = Math.${name}(x, 2)`)[`Math.${name}`] ?? 0) !== 1)).toEqual([])
+    expect(SPEC.filter((name) => EXACT.includes(name))).toEqual([])
+  })
 })
 
 describe('the host lint lets the allowed constructs pass', () => {

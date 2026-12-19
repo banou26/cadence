@@ -33,15 +33,18 @@ export const stepOf = (track: Track, n: number) => mul(matrixOf(track, n + 1), i
 export const speedOf = (track: Track) => {
   const k = Math.min(SPAN, track.frames - 1)
   const corners = cornersOf(track.size)
+  // (pin1) the largest square, then its root: the root is correctly rounded and so does not decrease, so the root of
+  // the largest square is the largest root (ECMA-262 leaves Math.hypot implementation-approximated)
   let fastest = -Infinity
   for (let n = 0; n + k < track.frames; n++) {
     const step = mul(matrixOf(track, n + k), inv3(matrixOf(track, n)))
     for (const c of corners) {
       const [x, y] = apply(step, c)
-      fastest = Math.max(fastest, Math.hypot(x - c[0], y - c[1]))
+      const dx = x - c[0], dy = y - c[1]
+      fastest = Math.max(fastest, dx * dx + dy * dy)
     }
   }
-  return fastest / k
+  return (fastest === -Infinity ? fastest : Math.sqrt(fastest)) / k
 }
 
 /** cli._lead: the moving track of most support (the first of equals), or undefined. */
@@ -58,10 +61,12 @@ export const apartOf = (lead: Track, other: Track) => {
   const apart: number[] = []
   for (let n = 1; n < lead.frames - 1; n++) {
     const a = stepOf(lead, n), b = stepOf(other, n)
+    // (pin1) the squares against 1: a correctly rounded root is at least 1 exactly where its square is
     let far = 0
     for (const c of corners) {
       const [ax, ay] = apply(a, c), [bx, by] = apply(b, c)
-      far = Math.max(far, Math.hypot(ax - bx, ay - by))
+      const dx = ax - bx, dy = ay - by
+      far = Math.max(far, dx * dx + dy * dy)
     }
     if (far >= 1) apart.push(n)
   }

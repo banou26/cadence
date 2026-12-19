@@ -184,7 +184,9 @@ export const secondaryOf = async (
 export const briefOf = (t: Track) => {
   const ms = t.matrices ? Array.from({ length: t.frames }, (_, n) => Array.from(t.matrices!.subarray(9 * n, 9 * n + 9))) : [[1, 0, 0, 0, 1, 0, 0, 0, 1]]
   const seen = ms.map((m) => { const v = inverse(m), d = v[6]! * 959.5 + v[7]! * 539.5 + v[8]!; return [(v[0]! * 959.5 + v[1]! * 539.5 + v[2]!) / d, (v[3]! * 959.5 + v[4]! * 539.5 + v[5]!) / d] })
-  const steps = seen.length > 1 ? seen.slice(1).map((p, n) => Math.hypot(p[0]! - seen[n]![0]!, p[1]! - seen[n]![1]!)) : [0]
+  // (pin1) the root of a sum of products, not Math.hypot (implementation-approximated)
+  const length = (dx: number, dy: number) => Math.sqrt(dx * dx + dy * dy)
+  const steps = seen.length > 1 ? seen.slice(1).map((p, n) => length(p[0]! - seen[n]![0]!, p[1]! - seen[n]![1]!)) : [0]
   const r2 = (x: number) => Math.round(x * 100) / 100
   return { model: t.model, support: Math.round(t.support * 1e4) / 1e4, holds: t.matrices ? runs(t).length : 1, 'px per frame': r2(steps.reduce((a, b) => a + b, 0) / steps.length), 'largest step': r2(Math.max(...steps)) }
 }

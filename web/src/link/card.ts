@@ -5,12 +5,14 @@
 import type { Gpu, Pace } from '../device.ts'
 import type { Matrix } from '../seeds/host.ts'
 import type { Answer, Ops, Question } from './chains.ts'
+import type { Dispatched } from '../stages.ts'
 
 import { gpuWait, mapForRead } from '../completion.ts'
 import { bind, pipeline, storage, uniform } from '../device.ts'
 import { f32 } from '../host.ts'
 import { STEP } from '../pace.ts'
 import { IDENTITY_MATRIX } from '../seeds/host.ts'
+import { tapDispatch, tapOn, tapSubmit, tapTakenDispatches } from '../stages.ts'
 import arithmetic from '../wgsl/arithmetic.wgsl?raw'
 import voteWgsl from '../wgsl/vote.wgsl?raw'
 import { finer, inverse, INVALID_MATRIX } from './chains.ts'
@@ -96,6 +98,8 @@ export type Card = Ops<number> & {
   /** (wire2) every submit awaited: `lastGpu` its GPU time where the adapter has timestamps (else -1), `lastWall` its wall
    * time from its submit to its work done */
   stats: { asks: number, reads: number, submits: number, gpuMs: number, longestGpu: number, lastGpu: number, ownedLongest: number, lastWall: number, longestWall: number, timed: number, awaited: number, paced: number, waitMs: number, readBytes: number }
+  /** (the stage tap) the dispatches queued for the next submit, by entry point; filled only with the tap on */
+  dispatched: Dispatched
   destroy: () => void
 }
 
@@ -161,7 +165,9 @@ export const cardOn = async (
     else made.push(u)
     return u
   }
+  const dispatched: Dispatched = new Map()
   const run = (entry: string, resources: (GPUBuffer | undefined)[], x: number, y = 1, z = 1) => {
+    if (tapOn()) tapDispatch(dispatched, entry, x * y * z)
     const p = passOf()
     p.setPipeline(pipes[entry]!)
     p.setBindGroup(0, bind(device, pipes[entry]!, resources))
@@ -227,6 +233,10 @@ export const cardOn = async (
       stats.timed++
       stats.gpuMs += duration
       stats.longestGpu = Math.max(stats.longestGpu, duration)
+    }
+    if (tapOn()) {
+      const { kind, size } = tapTakenDispatches(dispatched)
+      tapSubmit({ where: 'card', kind, size: { ...size, readBytes: total }, ms: duration >= 0 ? duration : stats.lastWall, clock: duration >= 0 ? 'gpu' : 'wall' })
     }
     return data
   }
@@ -429,6 +439,8 @@ export const cardOn = async (
     fresh,
     flushQueued: async () => { await flush([]) },
     take: () => {
+      // (the stage tap) what is queued rides in another queue's submit, which the tap does not log
+      if (tapOn()) dispatched.clear()
       const had = pass !== undefined
       pass?.end()
       pass = undefined
@@ -476,6 +488,7 @@ export const cardOn = async (
       return new Float32Array(await flush([[out, 0, n * 32]]))
     },
     stats,
+    dispatched,
     destroy: () => {
       for (const b of [mats, axes, parts, counts, sums, ...regions.values(), ...pool, ...uniforms.values(), ...made, ...(stamps ? [stamps] : [])]) b.destroy()
       pinned.clear()

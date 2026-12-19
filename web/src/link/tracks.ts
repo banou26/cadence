@@ -10,6 +10,7 @@ import { bind, pipeline, storage, uniform } from '../device.ts'
 import { f32 } from '../host.ts'
 import { STEP } from '../pace.ts'
 import { IDENTITY_MATRIX } from '../seeds/host.ts'
+import { tapDispatch, tapOn } from '../stages.ts'
 import arithmetic from '../wgsl/arithmetic.wgsl?raw'
 import tracksWgsl from '../wgsl/tracks.wgsl?raw'
 import voteWgsl from '../wgsl/vote.wgsl?raw'
@@ -54,6 +55,7 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
   const made: GPUBuffer[] = []
   const { params, project } = card
   const run = (entry: keyof typeof pipes, res: (GPUBuffer | undefined)[], x: number, y = 1) => {
+    if (tapOn()) tapDispatch(card.dispatched, `tracks ${entry}`, x * y)
     const p = card.passOf()
     p.setPipeline(pipes[entry])
     p.setBindGroup(0, bind(device, pipes[entry], res))

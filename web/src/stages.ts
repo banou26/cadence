@@ -171,11 +171,22 @@ export const tapDispatch = (queued: Dispatched, entry: string, groups: number) =
 /** A card's submit from its queued dispatches: its kind (the entry points in order) and size (dispatches,
  * workgroups). Empties `queued`. */
 export const tapTakenDispatches = (queued: Dispatched) => {
-  const kind = [...queued].map(([e, d]) => (d.n > 1 ? `${e}x${d.n}` : e)).join('+') || 'copy'
+  const kind = [...queued].map(([e, d]) => (d.n > 1 ? `${e} x${d.n}` : e)).join('+') || 'copy'
   let dispatches = 0, workgroups = 0
   for (const d of queued.values()) { dispatches += d.n; workgroups += d.groups }
   queued.clear()
   return { kind, size: { dispatches, workgroups } }
+}
+
+/** A submit's kinds in order, a run of one kind written once with its count: `warpRows x3+noiseDiff`. */
+export const kindsText = (kinds: string[]) => {
+  const out: [string, number][] = []
+  for (const k of kinds) {
+    const last = out.at(-1)
+    if (last?.[0] === k) last[1]++
+    else out.push([k, 1])
+  }
+  return out.map(([k, n]) => (n > 1 ? `${k} x${n}` : k)).join('+')
 }
 
 /** The tracks' ops with every call kept (tapNote) under its sub-stage, the card's region handles left out: the votes

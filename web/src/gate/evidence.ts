@@ -25,6 +25,7 @@ import selectWgsl from '../wgsl/select.wgsl?raw'
 import stillRgb from '../wgsl/still-rgb.wgsl?raw'
 import { CH, CW, finished, frontOf, GRID, kth, noiseOf, OFF, rankOf } from './order.ts'
 import { AIM, CAP, learn, nextSubmit, packerFor, tell, wholeOf } from './submits.ts'
+import { kindsText, tapOn, tapSubmit } from '../stages.ts'
 
 /** Colour comparisons shared by the motion classifier and the stationary pixel test. */
 export const evidenceShader = [arithmetic, ranges, evidenceWgsl].join('\n')
@@ -236,6 +237,7 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
         whole(units, [band], [ms], timed)
         tell(packer, units, [band], [ms], ms, band.est)
       }
+      if (tapOn()) tapSubmit({ where: 'evidence', kind, size: { bands: 1, rows: band.rows, y0: band.y0 }, ms, clock: timed ? 'gpu' : 'wall' })
     }
     // bands packed (or one where it may not ride with others): each its own pass and pair of stamps, the stamps (and
     // in the call's last submit the reads after them) copied to one staging, one map for all: no onSubmittedWorkDone.
@@ -280,6 +282,12 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
       learn(stats.perRow, units, bands, ms)
       whole(units, bands, ms, t[1]! >= t[0]!)
       tell(packer, units, bands, ms, took, sum)
+      if (tapOn()) {
+        tapSubmit({
+          where: 'evidence', kind: kindsText(bands.map((b) => units[b.unit]!.kind)), est: sum,
+          size: { bands: n, rows: bands.reduce((s, b) => s + b.rows, 0), readBytes: 16 * n + total }, ms: took, clock: t[2 * n - 1]! >= t[0]! ? 'gpu' : 'wall',
+        })
+      }
       return ride ? data.slice(16 * n) : undefined
     }
     let at: At = { unit: 0, y0: 0 }
@@ -304,8 +312,10 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
     device.queue.submit([enc.finish()])
     stats.submits++
     await gpuWait(device, staging.mapAsync(GPUMapMode.READ))
-    stats.waitMs += performance.now() - r0
+    const wall = performance.now() - r0
+    stats.waitMs += wall
     stats.readBytes += total
+    if (tapOn()) tapSubmit({ where: 'evidence', kind: 'reads', size: { readBytes: total }, ms: wall, clock: 'wall' })
     const data = staging.getMappedRange().slice(0, total)
     staging.unmap()
     staging.destroy()

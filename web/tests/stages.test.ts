@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { afterEach, describe, expect, it } from 'vite-plus/test'
-import { askTap, canonical, h64, tapOn, tapPower, tapStage, tapStop, tapSubmit } from '../src/stages.ts'
+import { askTap, canonical, h64, kindsText, tapDispatch, tapOn, tapPower, tapStage, tapStop, tapSubmit, tapTakenDispatches } from '../src/stages.ts'
 
 const sha = (text: string) => createHash('sha256').update(text).digest('hex')
 const handle = (tag: string) => ({ [Symbol.toStringTag]: tag, label: String(Math.random()) })
@@ -123,6 +123,23 @@ describe('the tap on', () => {
   })
 })
 
+describe('the per-submit kind log', () => {
+  it('names a submit by its kinds in order, a run of one kind once with its count', () => {
+    expect(kindsText(['warpRows', 'warpRows', 'warpRows', 'noiseDiff', 'warpRows'])).toBe('warpRows x3+noiseDiff+warpRows')
+    expect(kindsText([])).toBe('')
+  })
+
+  it('names a card\'s submit by the entry points queued, counts their dispatches and workgroups, and empties the queue', () => {
+    const queued = new Map()
+    tapDispatch(queued, 'zero', 1)
+    tapDispatch(queued, 'vote', 60 * 135 * 2)
+    tapDispatch(queued, 'vote', 60 * 135)
+    expect(tapTakenDispatches(queued)).toEqual({ kind: 'zero+vote x2', size: { dispatches: 3, workgroups: 1 + 3 * 60 * 135 } })
+    expect(queued.size).toBe(0)
+    expect(tapTakenDispatches(queued).kind).toBe('copy')
+  })
+})
+
 // Every use of the tap in the library stands behind the one test of the flag, on its own line or as the block it
 // opens: an argument is never made, read back or hashed with the tap off. A call this scan cannot see guarded fails.
 describe('every call of the tap in src/ is guarded', () => {
@@ -151,9 +168,12 @@ describe('every call of the tap in src/ is guarded', () => {
     return out
   }
 
-  it('finds the calls it checks', () => {
+  it('finds the calls it checks, in every file that taps', () => {
     const calls = files(ROOT).filter((f) => !f.endsWith('stages.ts')).filter((f) => CALL.test(readFileSync(f, 'utf8')))
-    expect(calls.length, 'no call of the tap found: the scan proves nothing').toBeGreaterThan(0)
+    expect(calls.map((f) => relative(ROOT, f)).sort()).toEqual([
+      'analyse/shadow.ts', 'gate/evidence.ts', 'link/card.ts', 'link/solve.ts', 'link/tracks.ts', 'scout/index.ts',
+      'seeds/index.ts', 'stream/measure.ts', 'stream/run.ts',
+    ])
   })
 
   it('a call outside a guard is refused by the scan', () => {

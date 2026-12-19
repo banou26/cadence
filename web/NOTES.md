@@ -8272,3 +8272,65 @@ what Yani Neko 6907 and Re:Zero 22015 give. And the hardware test
 were changed without a run: Youjo 4925 stays `layers` (share over
 3%), and Yani Neko 6907 and Wistoria 30417 now go to their gate and
 must hold the record's outputs (12 and 32).
+
+## A seek into a group the player hands over with a picture lost, 19 December 2026
+
+A study of this morning (seek1, on the PC, at `b139883`) found why
+Cadence gives up a whole HEVC film after some seeks. In Log Horizon 01
+(HEVC Main 10, 23.976 fps), 19 of its 319 keys are a CRA followed by
+leading (RASL) pictures, and 14 of those groups also lose a reference
+picture after a seek (70.5 s of its 1472 s, 4.8%). A seek into one of
+the 14 made the worker post `original` ("The video does not have a
+continuous 24 fps timeline.") every time, paused or playing, and
+nothing converted for the rest of the film until the next seek. After
+the seek to 446.4 s the first group came as 441.066, 441.107, then
+441.191 s: the reference picture at 441.149 s never came. In its
+sweep of 358 seeks over four films, Log Horizon 01 fell back at 2 of
+73 paused seeks (450 and 1430 s) and none of 18 playing ones; Mushoku
+Tensei S2 01 (HEVC, no such keys) and the two H.264 films never did.
+In the first 300 s of the owner's 265 Matroska files, 65 of the 129
+HEVC files have such keys (all 62 Log Horizon episodes and 3 films).
+
+The cause is in the player (`@banou/media-player` 0.10.82 with
+libav-wasm 0.8.20, filed as BAN-132). After a seek FFmpeg's Matroska
+demuxer gives the first two packets no dts, and libav-wasm's mp4
+muxer then sets one above the leading pictures' dts and refuses those
+as not increasing. Each refused write loses two packets in
+libav-wasm's `read()`, the refused one and the one in hand, and when
+the pair reaches past the leading pictures a trailing reference
+picture is lost with them.
+
+What changed (`4c013c2`): `finish` in `src/stream/window.ts`. When no
+frame step puts a group's times on consecutive slots, the run has no
+verified group yet, the group's key is open, and its times all sit on
+one step's grid in later and later slots with empty ones between, the
+group is dropped whole: its bytes leave the count, its packets leave
+the window, and `origin`, `next` and `steps` stay as they were. The
+next key starts the run as after any seek, and the existing rule
+drops its own leading pictures. A second damaged group in a row is
+dropped in turn. Everything else still throws: a hole after the run
+has started, a hole in a closed group (so nothing changes for H.264),
+two pictures on one slot, times off every grid. Tests in
+`tests/stream/window.test.ts` (the study's two, built from the
+captured frames 10575 to 10849 with 10577 missing, and twelve more) and
+in `tests/stream/run.test.ts` (`d3112bf`: the run goes on from the
+next key, its first decision, plans, pictures and decoder packets all
+from there; a stream that ends right after the dropped group gets
+`original` "No complete video group was available.", as any stream
+without a complete group; a damaged group after the run has started
+still ends the run). That last case was not seen in the study and
+stays as it was. The study's patched build, in its rig: 8 of 8
+reproduction seeks and 19 of 19 groups went on, and 176 of the 180
+HEVC sweep seeks gave b139883's first outcome (the other four are the
+two repaired places and two playing seeks whose first decision was
+another shot of the same play).
+
+What did not change: the damaged picture of the original video in
+that group (with Cadence off too, up to the next key: 2.3 s at
+181.723 s, 10.4 s at 441.066 s), and the Mac's paused seeks to 182.9,
+447.4 and 951.9 s that never end. Both are the player's. The first
+seconds after such a seek stay original, where before the rest of the
+film did.
+
+Still owed: the same seeks in a browser on this Mac, and in the PC's
+rig at the tip.

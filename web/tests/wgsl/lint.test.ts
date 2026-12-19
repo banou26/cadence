@@ -140,6 +140,14 @@ describe('the WGSL lint counts each refused construct (one fixture a kind)', () 
       ab('return pmul(a, b, -u.zero);'), { 'zero not uniform': 1 }],
     ['the zero kept in a function var', 'struct U { zero: f32 }\n@group(0) @binding(0) var<uniform> u: U;\n' +
       ab('var y = u.zero; return pmul(a, b, y);'), { 'zero not uniform': 1 }],
+    // (pin1 step 4, step 3's verifier V2) another field of the same uniform, and a buffer's element: values the lint
+    // cannot tell from +0, so the zero is the field named `zero`
+    ['the zero another field of the uniform', 'struct U { tiny: f32, zero: f32 }\n@group(0) @binding(0) var<uniform> u: U;\n' +
+      ab('let y = u.tiny; return pmul(a, b, y);'), { 'zero not uniform': 1 }],
+    ['the zero another field, through a parameter', 'struct U { tiny: f32, zero: f32 }\n@group(0) @binding(0) var<uniform> u: U;\n' +
+      'fn g(a: f32, z: f32) -> f32 { return pmul(a, a, z); }\n' + f('a: f32', 'f32', 'return g(a, u.zero) + g(a, u.tiny);'), { '+': 1, 'zero not uniform': 1 }],
+    ['the zero an element of a storage buffer', '@group(0) @binding(0) var<storage, read> zs: array<f32>;\n' +
+      f('a: f32', 'f32', 'return pmul(a, a, zs[0]);'), { 'zero not uniform': 1 }],
   ]
   for (const [name, text, counts] of refused) {
     it(name, () => expect(lint(text).counts).toEqual(counts))
@@ -184,8 +192,8 @@ describe('the WGSL lint lets the allowed constructs pass', () => {
     ['the zero read from a uniform field, through a let and a parameter', 'struct U { n: u32, zero: f32 }\n' +
       '@group(0) @binding(0) var<uniform> u: U;\nfn g(a: f32, z: f32) -> f32 { return pmul(a, a, z); }\n' +
       f('a: f32', 'f32', 'let z = u.zero; let q = u; return padd(g(a, z), a, q.zero);')],
-    ['the zero read from a storage buffer', '@group(0) @binding(0) var<storage, read> zs: array<f32>;\n' +
-      f('a: f32', 'f32', 'return pmul(a, a, zs[0]);')],
+    ['the zero read from a field of a storage buffer', 'struct U { zero: f32 }\n@group(0) @binding(0) var<storage, read> us: array<U>;\n' +
+      f('a: f32', 'f32', 'return pmul(a, a, us[0].zero);')],
   ]
   for (const [name, text] of allowed) {
     it(name, () => expect(lint(text)).toEqual({ counts: {}, unknown: [], lib: expect.anything() }))
@@ -269,6 +277,15 @@ describe('the real shaders', () => {
       : s)
     expect(sources.find((s) => s.name === file)!.text.includes(field), `${file} reads no ${field}`).toBe(true)
     expect(results[file]!.counts['zero not uniform']).toBeUndefined()
+    expect(lintWgsl(planted, MODULES, ROLES)[file]!.counts['zero not uniform']).toBeGreaterThan(0)
+  })
+
+  // (pin1 step 4, step 3's verifier V2, its plant I) another field of the same uniform as the zero: passed every test
+  it('refuses another field of the batch as the zero in fft.wgsl', () => {
+    const file = 'fft.wgsl'
+    const text = sources.find((s) => s.name === file)!.text
+    expect(text.includes('let z = batch.zero;'), `${file} reads no batch.zero`).toBe(true)
+    const planted = sources.map((s) => (s.name === file ? { name: s.name, text: s.text.replace('let z = batch.zero;', 'let z = batch.tiny;') } : s))
     expect(lintWgsl(planted, MODULES, ROLES)[file]!.counts['zero not uniform']).toBeGreaterThan(0)
   })
 

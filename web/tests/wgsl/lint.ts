@@ -381,12 +381,14 @@ export const declarations = (file: string, text: string): FileDecls => {
 /** A value: its type, whether it is a constant expression of literals only, whether a named function made it (pinned),
  * whether it is a one (1 or 1 + x, so that fma(one, a, b) is a sum), the site of its top-level + - * if any, the var it
  * designates (a reference to a var, a pointer to one, or the memory a pointer parameter points to), so that a pinned
- * value stored through `*p` or an out parameter pins that var, and `mem`: read as it is from a uniform or storage
- * buffer (a field, an element, a let or a parameter that holds one), the only zero a named function may take. */
-type Val = { t: Ty, lit: boolean, pinned: boolean, one: boolean, top?: string, ref?: string, mem?: boolean }
+ * value stored through `*p` or an out parameter pins that var, `mem`: read as it is from a uniform or storage buffer
+ * (a field, an element, a let or a parameter that holds one), and `zf`: the field named `zero` of such a read (or a
+ * let or a parameter that holds one), the only zero a named function may take. (pin1 step 4, step 3's verifier V2) The
+ * lint cannot tell two fields apart by their values, so it holds the name: `batch.tiny` passed as the zero is refused. */
+type Val = { t: Ty, lit: boolean, pinned: boolean, one: boolean, top?: string, ref?: string, mem?: boolean, zf?: boolean }
 /** a local; `key` names a var (its pinned flag is shared over passes), `ref` the var a let pointer or a pointer parameter
  * points to */
-type Local = { t: Ty, lit: boolean, pinned: boolean, one: boolean, key?: string, ref?: string, mem?: boolean }
+type Local = { t: Ty, lit: boolean, pinned: boolean, one: boolean, key?: string, ref?: string, mem?: boolean, zf?: boolean }
 
 const val = (t: Ty, extra: Partial<Val> = {}): Val => ({ t, lit: false, pinned: false, one: false, ...extra })
 /** the key of the memory a pointer parameter points to */
@@ -398,6 +400,8 @@ type Shared = {
   returnsPinned: Set<string>, paramPinned: Set<string>, varPinned: Set<string>,
   /** parameters given, somewhere, a value not read from a uniform or storage buffer */
   paramNotMem: Set<string>,
+  /** parameters given, somewhere, a value that is not the field `zero` of such a read */
+  paramNotZero: Set<string>,
   sites: Map<string, Site & { fn: string }>, unknown: Map<string, Set<string>>,
   calls: Map<string, { file: string, fn: string, line: number, callee: string, at: string }>,
 }
@@ -458,7 +462,7 @@ export class WgslLint {
 
   run(): Record<string, FileResult> {
     const shared: Shared = {
-      returnsPinned: new Set(), paramPinned: new Set(), varPinned: new Set(), paramNotMem: new Set(),
+      returnsPinned: new Set(), paramPinned: new Set(), varPinned: new Set(), paramNotMem: new Set(), paramNotZero: new Set(),
       sites: new Map(), unknown: new Map(), calls: new Map(),
     }
     // every file in every module it is compiled in; a file in no module is walked alone
@@ -471,7 +475,7 @@ export class WgslLint {
       shared.unknown.clear()
       shared.calls.clear()
       for (const [m, f] of units) new Walk(this, m, f, shared).walkFile()
-      const now = [...shared.returnsPinned, '|', ...shared.paramPinned, '|', ...shared.varPinned, '|', ...shared.paramNotMem].sort().join(',')
+      const now = [...shared.returnsPinned, '|', ...shared.paramPinned, '|', ...shared.varPinned, '|', ...shared.paramNotMem, '|', ...shared.paramNotZero].sort().join(',')
       if (now === before) break
       before = now
     }
@@ -660,6 +664,7 @@ class Walk {
         this.declare(p.name, {
           t, lit: false, one: false, pinned: this.shared.paramPinned.has(`${this.file}:${f.name}:${i}`),
           ref: t.k === 'ptr' ? pointee(this.file, f.name, i) : undefined, mem: !this.shared.paramNotMem.has(`${this.file}:${f.name}:${i}`),
+          zf: !this.shared.paramNotZero.has(`${this.file}:${f.name}:${i}`),
         })
       })
       this.c = new Cursor(this.toks, f.body[1] + 1)
@@ -795,6 +800,7 @@ class Walk {
       this.declare(name, {
         t, lit: kind === 'const' && (init?.lit ?? false), pinned: init?.pinned ?? false, one: init?.one ?? false,
         ref: t.k === 'ptr' ? init?.ref : undefined, mem: kind === 'let' && (init?.mem ?? false),
+        zf: kind === 'let' && (init?.zf ?? false),
       })
     }
   }
@@ -877,7 +883,7 @@ class Walk {
     if (v === '-' || v === '!' || v === '~') {
       c.next()
       const x = this.unary()
-      return { ...x, one: false, top: undefined, mem: false }
+      return { ...x, one: false, top: undefined, mem: false, zf: false }
     }
     if (v === '&') {
       c.next()
@@ -924,7 +930,7 @@ class Walk {
     }
     if (t.k === 'st') {
       const f = this.field(t.name, name)
-      if (f) return val(f, keep)
+      if (f) return val(f, { ...keep, zf: (x.mem ?? false) && name === 'zero' })
       this.unknown(`${t.name}.${name}`)
       return val(UNKNOWN, keep)
     }
@@ -970,7 +976,7 @@ class Walk {
     if (c.v === '(') return this.call(name, tok.line, at, tmpl)
     if (tmpl) return val(tmpl)
     const l = this.lookup(name)
-    if (l) return val(l.t, { lit: l.lit, pinned: l.pinned, one: l.one, ref: l.key ?? l.ref, mem: l.mem })
+    if (l) return val(l.t, { lit: l.lit, pinned: l.pinned, one: l.one, ref: l.key ?? l.ref, mem: l.mem, zf: l.zf })
     this.unknown(name)
     return val(UNKNOWN)
   }
@@ -1004,13 +1010,16 @@ class Walk {
         c.eat(',')
       }
       // (pin1 step 3, the review's K1) the zero, a named function's last argument, read from a uniform or storage buffer:
-      // a zero the compiler knows (an override, a constant, a literal, a private var) lets it fold the barrier's XOR
+      // a zero the compiler knows (an override, a constant, a literal, a private var) lets it fold the barrier's XOR;
+      // (pin1 step 4) and it is the field named `zero` of that buffer: another field (the verifier's `batch.tiny`) is a
+      // value the lint cannot tell from +0
       const zero = args[args.length - 1]
-      if (named && zero && !isInt(elem(zero.t)) && !zero.mem) this.site('zero not uniform', line, at)
+      if (named && zero && !isInt(elem(zero.t)) && !(zero.mem && zero.zf)) this.site('zero not uniform', line, at)
       if (user) {
         args.forEach((a, i) => {
           if (a.pinned) this.shared.paramPinned.add(`${user.file}:${name}:${i}`)
           if (!a.mem) this.shared.paramNotMem.add(`${user.file}:${name}:${i}`)
+          if (!a.zf) this.shared.paramNotZero.add(`${user.file}:${name}:${i}`)
           // a pinned store through an out parameter pins the var given (a pinned var given reaches the parameter as a
           // pinned argument, above)
           if (a.t.k === 'ptr' && a.ref && this.shared.varPinned.has(pointee(user.file, name, i))) this.shared.varPinned.add(a.ref)

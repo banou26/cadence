@@ -8692,3 +8692,147 @@ data folder, which the larger count needs.
 
 No file under `src/` or `tests/` (the Python reference) changed since
 `b139883`, so the Python suite was not run.
+
+## The stage tap and its tools, 20 December 2026
+
+pin1, step 0 (tools only). The same build decides a few shots differently on different graphics cards. The plan
+makes every card give the same words at every stage, step by step. This step lands the tools that prove each later
+step. It changes no decision, share or plan.
+
+### The tap
+
+[src/stages.ts](src/stages.ts) is a diagnostic, not a stable interface. It is off by default. Off means: no stage
+text is built, nothing is hashed, no buffer is read back, nothing extra is submitted or posted, and the session opens
+the default adapter, as before. Every use in the library stands behind `if (tapOn())`, and
+[tests/stages.test.ts](tests/stages.test.ts) refuses a call outside that test in any file of `src/`.
+
+The page switches it on with one message to the worker before the session's first message:
+`{ type: 'diagnostic-stages', on: true, power: 'default' | 'low-power' }` (`DiagnosticAsk` in
+[src/stream/messages.ts](src/stream/messages.ts)). A page can send it to any build by wrapping `Worker` before the
+library makes its worker, so the built page is not changed. A build without the tap takes the message as a first
+message with no effect. The worker then posts `diagnostic-stage` and `diagnostic-submit` messages. The library's
+client drops both, so a host never sees them. `power` alone (with `on: false`) picks the adapter and posts nothing.
+
+A stage message holds the stage's name, its order in the run (`seq`), the canonical text of its value and the
+SHA-256 of that text. In the canonical text, equal values give equal text on every machine and unequal values give
+unequal text:
+
+- object keys are sorted; a Map's entries and a Set's members are sorted by their own text;
+- NaN, the infinities, minus zero, undefined and bigints are tagged objects (JSON prints -0 as 0 and NaN as null);
+- a typed array of up to 64 entries is listed, a longer one is its length and a 64-bit word of its bytes;
+- a GPU handle is its kind alone; a key that starts with `$`, a cycle or a function is refused.
+
+The stages of a judged shot, in the order they run (a stage that runs twice is `name#2` in the tools):
+
+| Stage | What it holds |
+| --- | --- |
+| `adapter` | the adapter asked and opened: info, features, limits, timestamps (once a device opens) |
+| `shot` | the shot's first and last frame, its frame count and whether it is whole |
+| `cuts` | the cut finder's verdict on every frame of the shot and on the frame after it (cut, found, pair, rich) |
+| `planes` | the SHA-256 of each frame's planes as the decoder hands them to the analysis |
+| `luma16` | the SHA-256 of each frame's half precision luma, read back |
+| `scout` | the scout's picks, m4, free, tauS, still counts and the bound's counts |
+| `seeds.fft`, `seeds.zoom`, `seeds.list` | the scale search's slots, the zoom refined on the card, the seeds (for the noise's picks, then for the linked pairs) |
+| `noise.round1`, `noise.round2` | the noise's rounds (the second only when a pick moves) |
+| `bounds` | the identity bound's counts and fails on every linked pair |
+| `pairs.pass` | each pass's cover, keep, prunings and the 64-bit word of its energies table |
+| `pairs.refine` | the candidates after each refinement, read back |
+| `noise`, `candidates` | the scout's tau and every linked pair's candidates |
+| `luma32` | the SHA-256 of each frame's float32 luma, read back |
+| `chains`, `rigid` | every chain kept and merged, every follow and agreement (region handles left out), then rigidity |
+| `tracks.votes` | every vote, strict reading and hold the tracks asked of the card, with its answer |
+| `tracks.refined` | every refined place (half size alignment) |
+| `tracks.measure` | every measure call: its jobs, the matrices found, and a 64-bit word of the last step's workgroup sums |
+| `tracks.search` | every search: start, window and what it found |
+| `tracks.solve.in`, `tracks.solve.out` | the host's least squares: its inputs (model, runs, measures, guess), then its outputs (corrections, matrices) |
+| `tracks`, `secondary` | every track with every matrix, the tests, held pairs and the identity's support; the secondary tracks |
+| `plan` | the shares' plan (what the third read reads) |
+| `planes3` | a 64-bit word of each frame's bytes in the third read |
+| `tau`, `shares` | the evidence noise, then every front count and share |
+| `order` | the order and the banded order (or the early order, with no shares) |
+| `held` | the plan's held outputs with their reasons |
+| `decision` | first, last, reason, independent share, converted, the count held |
+
+The tracks' sub-stages place a difference in `tracks` on the card's side (votes, refined, measure, search) or on the
+host's (solve in, solve out). With the tap on, every submit of the link card ([src/link/card.ts](src/link/card.ts),
+with the tracks' passes that ride in it) and of the evidence ([src/gate/evidence.ts](src/gate/evidence.ts)) is posted:
+its kind (the entry points or bands it held, in order), its size (dispatches and workgroups, or bands and rows, and
+the bytes read), and the ms the code already measures for its pacing (the GPU's clock where the adapter has one). The
+card's queued work that rides in an alignment's submit is not logged.
+
+### The tools
+
+All are TypeScript that node runs as it is (`node tools/<tool>.ts`), as the other tools here; node has Playwright on
+both machines, and the parts without a browser are tested in the unit project.
+
+- [tools/stages-shots.ts](tools/stages-shots.ts) decides listed shots PAUSED, one page a shot, against a build folder
+  (the example's `start.mjs` and its built `dist/`). Off the rig it launches Playwright's own Chromium, headless and
+  muted; inside `rig/run.sh` it drives the rig's Chrome. `TAP=0` asks nothing (a viewer's page), `TAP=1` asks the tap,
+  `POWER=low-power` the integrated adapter. A record keeps the adapter (the tap's, and the page's own), the browser's
+  version, the build (a SHA-256 over `dist/` and the worker file loaded), the decision, share and plan from the
+  library's ordinary messages, and with the tap the shot's stages and submits. It resumes; a shot that fails leaves
+  `<id>.json.failed`.
+- [tools/stages-compare.ts](tools/stages-compare.ts) compares two record folders shot by shot: the adapters, the first
+  stage that differs and how (the path of the first value apart and, for numbers, how far), both decisions and shares.
+  `--require <stages>` exits 1 when a named stage differs, is missing on a side, or a shot is missing or failed;
+  `@decision`, `@share` and `@plan` name the ordinary messages' values, so a build without the tap can be held to them.
+- [tools/stages-jobs.ts](tools/stages-jobs.ts) writes a list of shots: a base list, named shots, then shots picked by a
+  seeded generator (seed 20261220 in the file) from the plays' table, the episodes in turn, none twice, from 24 to 360
+  frames. The episodes file and the list hold paths of the owner's files and stay outside git.
+- [tools/stages-submits.ts](tools/stages-submits.ts) lists every logged submit over a bound (100 ms by default) and
+  each kind's count and longest, from records or from the hardware tests' log (`CADENCE_TAP=1`).
+
+### The hardware test and `gpu-local`
+
+[tests/stages.gpu.test.ts](tests/stages.gpu.test.ts) runs the worker's own session in the harness page over a clip it
+makes with ffmpeg and no media: a still shot, a pan of 48 frames, a still shot, each its own picture of block noise as
+tests/stream/clip.py makes. With the tap on, the clip twice gives every stage the same hash and every stage of the
+list in its order; with it off, nothing is posted and the decisions, shares and plans equal the tap's; where two
+adapters exist, default against low-power is written to `results/stages-adapters.json` stage by stage, not asserted.
+
+The `gpu-local` project exists only with `CADENCE_GPU_LOCAL=1` (`npm run test:gpu-local`): [tests/rig.ts](tests/rig.ts)
+then starts a dev server and Playwright's own Chromium, headless and muted, for each harness it opens. It runs only
+the stage test. Of the other hardware tests, `stream/end` needs only ffmpeg and could run there as it is. `device` and
+`scout` read the rig Chrome's command line from `/proc`. All the others read the golden data folder
+(`CADENCE_GOLDEN`, on the PC): the reference's cases, clips, episodes or records. With it copied, they would also see
+one adapter twice on the Mac, where default and low-power are the same Apple GPU.
+
+### Commands
+
+On the Mac, from `web/`, with `cap=~/dev/agent/rigs/capped-run/capped.sh` and a build folder for each build
+(`npm run build:lib`, the library's `dist/` put in the example's `node_modules/@banou/cadence/dist`, then
+`npm run build` in a copy of the example):
+
+```sh
+"$cap" -m 12 stages-local env CADENCE_OUT="$out" npm run test:gpu-local
+TAP=1 VIDEOS="$videos" "$cap" -m 12 stages-shots node tools/stages-shots.ts "$build" "$jobs" "$records" mac-tap
+node tools/stages-compare.ts "$records/a" "$records/b" --require @decision,@share,@plan
+node tools/stages-jobs.ts --table "$table" --videos "$episodes" --base "$jobs26" --named tongari:19751-19846 --total 80 --out "$list"
+```
+
+On the PC, from `web/`, the same tools through the rig (`POWER=low-power` for the integrated adapter):
+
+```sh
+TAP=1 POWER=low-power CADENCE_OUT="$out" "$cap" -m 12 stages-shots rig/run.sh node tools/stages-shots.ts "$build" "$jobs" "$records" pc-amd-tap
+CADENCE_TAP=1 CADENCE_OUT="$out" "$cap" -m 12 cadence-gpu npm run test:gpu -- tests/link/tracks.gpu.test.ts tests/gate/order.gpu.test.ts
+node tools/stages-submits.ts "$out/results/submits"
+```
+
+A build without the tap opens the default adapter whatever is asked, so it cannot be held to the tap's build on the
+integrated adapter through the ask.
+
+### What ran
+
+On this Mac (Chromium 151.0.7922.34 of Playwright, `apple metal-3` for both default and low-power):
+
+- the unit project, 1,874 tests passed and 84 skipped; `npm run check` found nothing; `npm run stage:alpha` passed, with
+  the archive's seven files. Of the three type files, only `messages.d.ts` changed: it gained the three diagnostic
+  types. `index.d.ts` does not export them. The worker grew from 636,061 to 647,438 bytes and the client from 21,154 to
+  21,221 bytes;
+- `npm run test:gpu-local`: 3 of 3 passed in 10.3 s; with `CADENCE_TAP=1` again 3 of 3, and its log file written;
+- `stages-shots` on the three pans of clip.py's clip: with the tap on twice, every stage equal on 3 of 3 (38 stages a
+  shot); `9e4802b`'s build against this one with the tap off, the decisions, shares and plans equal on 3 of 3. Every
+  pan converts with a share of 0, so the shares there prove little.
+
+Not run: any episode, anything on the PC, both adapters of one machine, a shot that the wasm decoder reads with the
+tap on, and the other hardware tests in `gpu-local`.

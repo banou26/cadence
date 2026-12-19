@@ -96,7 +96,14 @@ cap=~/dev/agent/rigs/capped-run/capped.sh
 "$cap" -m 12 cadence-unit npm test -- --no-file-parallelism
 "$cap" -m 12 cadence-check npm run check
 "$cap" -m 12 cadence-gpu npm run test:gpu -- --no-file-parallelism
+"$cap" -m 12 cadence-gpu-local env CADENCE_OUT="$out" npm run test:gpu-local
 ```
+
+The last command runs the stage tap's hardware test on a machine without the rig, such as the Mac, in Playwright's
+own headless and muted Chromium. Set `CADENCE_TAP=1` on a GPU run to log every link card and evidence submit to
+`results/submits/`, and read it with `node tools/stages-submits.ts`. The stage tools `tools/stages-shots.ts`,
+`tools/stages-compare.ts` and `tools/stages-jobs.ts` decide listed shots paused against a build, compare two runs
+stage by stage, and pick the shots. [NOTES.md](NOTES.md) gives their commands.
 
 Set `CADENCE_OUT` to a fresh results directory for the GPU run. Set `CADENCE_VIDEO` to the reference video, `CADENCE_GOLDEN` to the reference arrays and `CADENCE_POLICY_GOLDEN` to the policy cases. Tests that need missing fixtures can be skipped. `CADENCE_HOLD` lists files that prevent a run, separated by `:`. The rig uses Chrome's normal WebGPU features unless `CADENCE_DEVELOPER=1` is set.
 

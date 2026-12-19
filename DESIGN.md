@@ -771,7 +771,73 @@ onto the card is waited for as a conversion is (20 tries 30 s apart: other jobs 
 stops, saying what was full. A shot whose conversion still raised is repetition with the error as its reason,
 and the run names such shots at its end: they are lost to the machine, not refused by the gate (a battle pan
 was lost that way to three tries on a full card). Layers are built in
-overlapping pieces of a shot; a shot too long to hold is passed through.
+overlapping pieces of a shot; a shot over 360 frames is converted in pieces (below).
+
+#### Shots over 360 frames: pieces
+
+The owner, 20 Dec 2026: "We should analyze scenes over 15s wtf? There's no reason not to". A shot of `episode.SHOT`
+= 360 frames (15 s) or fewer is converted whole, as before, to the bit. A longer one is converted in overlapping
+pieces as its frames come (`episode.cores`, `shots`):
+
+- **The cut of a long shot is a function of the shot alone, made as the stream comes.** Count the shot's frames from
+  0. Cores of `PIECE` = 240 frames from its first frame: core k is frames 240k to 240k + 239. Core k closes once
+  frame 240k + 263 is in without a cut, and its piece is frames max(0, 240k - 24) to 240k + 263: the core with
+  `MARGIN` = 24 frames on either side, none before the shot's first. The cut, or the range's end, ends the last core:
+  what no closed core holds, 24 to 263 frames, read with the 24 frames before it and none past the cut. So a core is
+  known 24 frames after its last frame; the first only once frame 360 shows the shot is long.
+- **Bounds.** No piece is over 288 frames, on the card one at a time: on the 36 pieces of the twelve long shots of
+  the seven reference episodes a piece took 6.26 GiB of the card at most (`torch.cuda.max_memory_allocated`; a piece
+  of 317 frames had run out at 7.06 GiB, long1, 19 Dec 2026). On the host the shot's frames wait until frame 360 as
+  for any shot (with the frame that shows it is longer, SHOT + 1), then only those a piece still to come reads: from
+  the open core's first frame less 24, at most 288. A run of such a shot with its neighbours peaked at 9.1 GiB of
+  host memory under the 12 GiB cap.
+- **A piece is converted as a shot is**: `convert_shot` on its frames under the run's policy, given every output
+  whose nearest frame lies in the piece, so its margins are judged too (held, refused, counted in the fallback and in
+  nothing to gain) and the checks that look back see at a core's first output what a whole shot would show:
+  `MARGIN` is `evaluate.PERSIST`, the longest look back of a check that holds outputs (`torn twice`), and covers the
+  edge fill's `render.FAR` = 12. Only the core's outputs are written, into the piece's own video `NNN-pPP.mp4`. A
+  refused piece writes its core's source frames to the bit, as a refused shot does.
+- **The joint.** An output comes from the piece whose core holds its nearest frame. The outputs of the two frames
+  around a hand-over (the last of a core, c - 1, and the first of the next, c) wait for the later piece's verdict:
+  they are kept aside, 16 bit, and written after it into `NNN-jPP.mp4`. Where both pieces moved, each piece's lead
+  (`cli._lead`) places each of those outputs between source frames as the render does (`M(n) S(t)^-1`, in its own
+  frames, with the policy's hold at the end knots), and the four corners of the frame are mapped by both: over
+  `cli.OFF` = 1 px apart at any of them (the reference's own line for a seam that breaks, and about what a viewer
+  resolves of a whole picture at a 1080-line distance: one minute of arc), ALL those outputs between source frames
+  are written as their nearest source frame, so for a twelfth of a second the move steps as the source does. Where
+  only one moved, both pieces' outputs are written as made. Measured on the ending of Yani Neko 01 (six joints
+  where both moved): the two leads place the hand-over's outputs within 0.0009 px of each other (their steps over
+  the 48 shared frames within 0.12 px), so none is held; against one window of 360 frames centred on the joint the
+  joined outputs are within 0.036 px, where the same tracks differ from the window by up to 0.064 px far from any
+  joint (two fits of the same frames: the joint adds nothing). A test forces 2 px (held) and 0.5 px (not).
+- **The record.** A long shot's `mode` is 'pieces' when a piece moved and 'repeat' when none did (every output then
+  its source frame, as a refused shot: a reader of the old modes is right about it), its `why` "N frames, over 360:
+  in P pieces, M moved". A reader that knows only 'moved', 'layers' and 'repeat' stops on 'pieces' rather than
+  taking a shot moved by several tracks for one moved by one (`web/tools/record.py` asserts the mode). `pieces`:
+  per piece `frames` and `core` (the range's frames), what `convert_shot` says (mode, why, candidates allow,
+  tracks, holds still, made up, moved, held with its reasons, fell back), its `seconds` and `gpu GiB`; held instants
+  are in the shot's frames, those outside the core are its margins' (judged, not written). `joints`: per joint its
+  `frame` (the later core's first), the two `modes`, `steps apart` (the largest gap between the two leads' steps over
+  the frames both read, px at the corners), `hand-over apart` (the largest over the outputs around it) and `held`.
+  `run.json` is unchanged. A shot with a piece lost to an error is named at the run's end (`failed`).
+- **Cost.** The 48 frames of each joint are analysed twice: on the twelve long shots, 8,828 frames for 7,676 (15%
+  more). A piece that moves took 10 to 50 s on the PC's card (shared), about what a shot of its length takes.
+- **The last piece, chosen by what converts** (long2's `rules.tsv`, the twelve long shots): this rule converts 76.0 s
+  of their 320.2 s. A last piece read back to 288 frames gave the same pictures (it recorded 6.9 s more as moved, a
+  core whose lead moved only in the read back, its outputs its source frames within the encoder's noise), so it reads
+  its margin only. Cores of near equal length (`cli.pieces` with the shot's length known, at the same bound)
+  convert 90.6 s, by where they fall: Youjo Senki S2 01's opening credits (8.0 s for 5.9), its whip pan at 13:07 (8.1
+  for 0), the ending of Yani Neko 01 (74.5 for 70.1); that cut needs the whole shot before its first piece, which
+  the browser, meeting the shot as it plays, does not have.
+- **What it cannot do.** Where one piece converts and its neighbour is refused, the move turns smooth, or stops being
+  smooth, at a frame that is not a cut: no picture is wrong (each output is a moved one its own piece's checks passed
+  or a source frame to the bit), but a viewer may see the glide start or stop in mid shot (Youjo Senki S2 01 at
+  0:10.0; the ending of Yani Neko 01 at 23:24.2, its last 13.8 s original). A piece's verdict is its own: a still
+  part, a weak lead or nothing to gain is read over its frames, its margins' outputs included, so where the cut falls
+  decides what converts, and a piece whose lead moves only in its margins can be 'moved' while its core shows its
+  source frames. A joint that holds steps for a twelfth of a second. The browser library still passes a long shot
+  through. A writer error in a shot in pieces stops the run, as a pass-through's did: it is not converted again in
+  software.
 
 ## 5. Layout
 

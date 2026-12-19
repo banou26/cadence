@@ -6,6 +6,7 @@ import { BT709, lumaParams } from '../src/source/host.ts'
 import { transformOn } from '../src/seeds/transform.ts'
 import i420 from '../src/wgsl/i420.wgsl?raw'
 import luma32 from '../src/wgsl/luma32.wgsl?raw'
+import maps from '../src/wgsl/maps.wgsl?raw'
 import { encode, recorder } from './render/recorder.ts'
 
 // (pin1 step 3, the review's K3) The named functions take the zero from a uniform the host writes. The kernel words
@@ -50,6 +51,7 @@ const watched = () => {
   const codeOf = new Map<unknown, string>()
   const layoutOf = new Map<unknown, { label: string, code: string }>()
   const zeros: { label: string, binding: number, bits: number }[] = []
+  const pipes: { code: string, constants: Record<string, GPUPipelineConstantValue> }[] = []
   const q = device.queue as unknown as { writeBuffer: (b: GPUBuffer, at: number, data: BufferSource, offset?: number, size?: number) => void }
   const write = q.writeBuffer
   q.writeBuffer = (b, at, data, offset = 0, size) => {
@@ -70,6 +72,7 @@ const watched = () => {
   const make = device.createComputePipelineAsync.bind(device)
   device.createComputePipelineAsync = async (d) => {
     const p = await make(d)
+    pipes.push({ code: codeOf.get(d.compute.module)!, constants: d.compute.constants ?? {} })
     const layout = p.getBindGroupLayout.bind(p)
     p.getBindGroupLayout = (i) => {
       const l = layout(i)
@@ -94,7 +97,7 @@ const watched = () => {
     }
     return group(d)
   }
-  return { ...r, zeros }
+  return { ...r, zeros, pipes }
 }
 
 const kinds = (zeros: { label: string }[]) => [...new Set(zeros.map((z) => z.label.split(' ').filter((w) => !/^\d+$/.test(w)).join(' ')))].sort()
@@ -112,6 +115,14 @@ it('the transform, the maps and the peaks are given the zero +0 in every bind gr
     'tiles', 'windowMeans', 'zoomed'])
   expect(zeros.length).toBeGreaterThan(100)
   expect(zeros.filter((z) => z.bits !== 0)).toEqual([])
+})
+
+it('compiles maps.wgsl without FULL_LUMA: its frameAt reads the half precision pair itself (the review\'s K5)', async () => {
+  const { g, pipes } = watched()
+  await transformOn(g.device)
+  const own = pipes.filter((p) => p.code.includes(maps))
+  expect(own.length).toBe(5)
+  expect(own.filter((p) => 'FULL_LUMA' in p.constants)).toEqual([])
 })
 
 it('the cut finder\'s small kernels and transform are given the zero +0 in every bind group it makes', async () => {

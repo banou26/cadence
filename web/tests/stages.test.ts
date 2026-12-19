@@ -67,6 +67,17 @@ describe('the 64-bit word of a typed array', () => {
     expect(h64(whole.subarray(10, 90))).toBe(h64(whole.slice(10, 90)))
     expect(h64(whole)).toMatch(/^[0-9a-f]{16}$/)
   })
+
+  it('changes with each byte, whichever one it is', () => {
+    const bytes = new Uint8Array(16)
+    const words = new Set([h64(bytes)])
+    for (let i = 0; i < bytes.length; i++) {
+      const one = bytes.slice()
+      one[i] = 1
+      words.add(h64(one))
+    }
+    expect(words.size).toBe(17)
+  })
 })
 
 describe('the SHA-256 of bytes', () => {
@@ -96,6 +107,7 @@ describe('the tap off', () => {
     const posted: unknown[] = []
     askTap({ type: 'diagnostic-stages', on: false, power: 'low-power' }, (m) => posted.push(m))
     tapStage('shot', { a: 1 })
+    tapSubmit({ where: 'card', kind: 'vote', size: { motions: 1 }, ms: 1, clock: 'gpu' })
     await settled()
     expect(tapOn()).toBe(false)
     expect(tapPower()).toBe('low-power')
@@ -159,13 +171,18 @@ describe('every call of the tap in src/ is guarded', () => {
     const path = join(dir, name)
     return statSync(path).isDirectory() ? files(path) : path.endsWith('.ts') ? [path] : []
   })
-  const CALL = /\btap(Stage|Submit|Read|Hashes|Sha|Dispatch|Taken|TakenDispatches|Note|Forget|TrackOps)\(/
+  // every value src/stages.ts exports, but the flag, the adapter asked, the ask itself and a constant: a call, or a
+  // helper handed on (`tracks.map(trackValue)`), builds or posts a stage
+  const FREE = new Set(['tapOn', 'tapPower', 'askTap', 'tapStop', 'LISTED'])
+  const names = [...readFileSync(join(ROOT, 'stages.ts'), 'utf8').matchAll(/^export const (\w+)/gm)].map((m) => m[1]!).filter((n) => !FREE.has(n))
+  const CALL = new RegExp(`\\b(${names.join('|')})\\b`)
+  const uses = (line: string) => !/^\s*(import|\/\/|\*|\/\*)/.test(line) && CALL.test(line)
   const unguarded = (text: string) => {
     const out: number[] = []
     const open: number[] = []
     let depth = 0
     text.split('\n').forEach((line, i) => {
-      if (CALL.test(line) && !/\bif \(tapOn\(\)\)|\btapOn\(\) \?/.test(line.slice(0, line.search(CALL))) && !open.length) out.push(i + 1)
+      if (uses(line) && !/\bif \(tapOn\(\)\)|\btapOn\(\) \?/.test(line.slice(0, line.search(CALL))) && !open.length) out.push(i + 1)
       const opens = /\bif \(tapOn\(\)\) \{\s*$/.test(line)
       for (const c of line) {
         if (c === '{') depth++
@@ -180,7 +197,8 @@ describe('every call of the tap in src/ is guarded', () => {
   }
 
   it('finds the calls it checks, in every file that taps', () => {
-    const calls = files(ROOT).filter((f) => !f.endsWith('stages.ts')).filter((f) => CALL.test(readFileSync(f, 'utf8')))
+    expect(names).toEqual(expect.arrayContaining(['tapStage', 'tapSubmit', 'tapRead', 'h64', 'canonical', 'chainsValue', 'trackValue', 'kindsText', 'tapTrackOps']))
+    const calls = files(ROOT).filter((f) => !f.endsWith('stages.ts')).filter((f) => readFileSync(f, 'utf8').split('\n').some(uses))
     expect(calls.map((f) => relative(ROOT, f)).sort()).toEqual([
       'analyse/shadow.ts', 'gate/evidence.ts', 'link/card.ts', 'link/solve.ts', 'link/tracks.ts', 'scout/index.ts',
       'seeds/index.ts', 'stream/measure.ts', 'stream/run.ts',
@@ -191,6 +209,13 @@ describe('every call of the tap in src/ is guarded', () => {
     expect(unguarded('const a = 1\ntapStage(\'x\', a)\n')).toEqual([2])
     expect(unguarded('if (tapOn()) tapStage(\'x\', 1)\nif (tapOn()) {\n  tapStage(\'y\', 2)\n}\ntapStage(\'z\', 3)\n')).toEqual([5])
     expect(unguarded('const o = tapOn() ? tapTrackOps(ops) : ops\nconst p = on ? tapTrackOps(ops) : ops\n')).toEqual([2])
+  })
+
+  it('refuses a stage value built outside a guard, whatever helper of the tap builds it', () => {
+    expect(unguarded('(words ??= new Map()).set(p.q, h64(table))\nif (tapOn()) (w ??= new Map()).set(p.q, h64(table))\n')).toEqual([1])
+    expect(unguarded('const w = chainsValue(ch)\nif (tapOn()) tapStage(\'chains\', w)\n')).toEqual([1])
+    expect(unguarded('const t = tracks.map(trackValue)\nconst k = kindsText(kinds)\nconst c = canonical(v)\n')).toEqual([1, 2, 3])
+    expect(unguarded('const power = tapPower()\nif (tapOn()) x()\naskTap(ask, post)\n')).toEqual([])
   })
 
   it('has every call of every file of the library guarded', () => {

@@ -9,6 +9,7 @@ import { setImmediate as nextTurn } from 'node:timers/promises'
 import { outputsIn } from '../../src/record/index.ts'
 import { attachCadence } from '../../src/stream/index.ts'
 import { matchVideo } from '../../src/stream/colour.ts'
+import { askTap, tapStop } from '../../src/stages.ts'
 import { session } from '../../src/stream/run.ts'
 import { UnverifiedPictures } from '../../src/stream/unverified.ts'
 import { displayInterval, feedOf, frameOffset } from '../../src/stream/window.ts'
@@ -1698,4 +1699,17 @@ it('releases a waiting scan on entering the background and on session failure', 
   handle(clock(2, 0))
   fail(new Error('failed'))
   expect(mock.pause).toHaveBeenCalledTimes(2)
+})
+
+it.for(['no ask', 'low-power'] as const)('opens the default adapter with no diagnostic ask, the one asked with it (%s)', async (power) => {
+  if (power !== 'no ask') askTap({ type: 'diagnostic-stages', on: false, power }, () => {})
+  try {
+    const { handle } = setup()
+    handle(clock(1, 0, false))
+    handle(fragment(0, 73))
+    await vi.waitFor(() => expect(mock.device).toHaveBeenCalledOnce())
+    expect(mock.device).toHaveBeenCalledWith(power === 'no ask' ? 'default' : power)
+  } finally {
+    tapStop()
+  }
 })

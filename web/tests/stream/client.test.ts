@@ -1886,6 +1886,15 @@ describe('Cadence attached to a host player', () => {
     r.c.destroy()
   })
 
+  it('gives the host none of the stage tap\'s diagnostics', () => {
+    const r = rig()
+    r.start()
+    r.workers[0]!.onmessage({ data: { type: 'diagnostic-stage', seq: 1, stage: 'shot', hash: 'h', text: '{}', at: 0 } })
+    r.workers[0]!.onmessage({ data: { type: 'diagnostic-submit', seq: 1, after: 1, at: 0, where: 'card', kind: 'vote', size: {}, ms: 1, clock: 'gpu' } })
+    expect(r.events).toEqual([])
+    r.c.destroy()
+  })
+
   it('still rejects invalid targets and options after destroy, and ignores valid ones', () => {
     const r = rig()
     r.start()

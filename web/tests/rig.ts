@@ -1,20 +1,26 @@
 /// <reference types="node" />
 import type { Browser, Page } from 'playwright'
 
+import { spawn } from 'node:child_process'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:net'
 import { join } from 'node:path'
 import { chromium } from 'playwright'
 
-// What a gpu test needs from rig/run.sh: the Chrome it started (over CDP), the dev server's address, where results go.
+// What a gpu test needs: in the `gpu` project, from rig/run.sh, the Chrome it started (over CDP) and the dev server's
+// address; in the `gpu-local` project (CADENCE_GPU_LOCAL=1, a machine without the rig), a dev server and Playwright's
+// own Chromium, headless and muted, started here for each harness opened. Both: where results go (CADENCE_OUT).
 // Every call into the page carries a deadline, so a page that never answers fails the test instead of hanging it.
 
 const need = (name: string) => {
   const value = process.env[name]
-  if (!value) throw new Error(`${name} is unset: run the gpu tests through rig/run.sh (npm run test:gpu)`)
+  if (!value) throw new Error(`${name} is unset: run the gpu tests through rig/run.sh (npm run test:gpu), or with CADENCE_GPU_LOCAL=1 and CADENCE_OUT (npm run test:gpu-local)`)
   return value
 }
 
 export const rig = () => ({ cdp: need('CADENCE_RIG_CDP'), url: need('CADENCE_RIG_URL'), pid: need('CADENCE_RIG_PID'), out: need('CADENCE_OUT') })
+/** Whether the harness is this process's own (the `gpu-local` project) rather than the rig's. */
+export const local = () => process.env.CADENCE_GPU_LOCAL === '1' && !process.env.CADENCE_RIG_CDP
 
 // Chrome rewrites its own title, so /proc holds its arguments joined by spaces, not NULs
 export const chromeCommandLine = () => readFileSync(`/proc/${rig().pid}/cmdline`, 'utf8').split(/[\0 ]/).filter(Boolean)
@@ -22,17 +28,57 @@ export const chromeCommandLine = () => readFileSync(`/proc/${rig().pid}/cmdline`
 const deadline = <T>(label: string, ms: number, promise: Promise<T>) =>
   Promise.race([promise, new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`${label}: no answer in ${ms} ms`)), ms))])
 
+/** The dev server of `gpu-local`: `vp dev` on a free port of 127.0.0.1, in a process group of its own. */
+const devServer = async () => {
+  const port = await new Promise<number>((resolve, reject) => {
+    const s = createServer()
+    s.once('error', reject)
+    s.listen(0, '127.0.0.1', () => {
+      const p = (s.address() as { port: number }).port
+      s.close(() => resolve(p))
+    })
+  })
+  const web = join(import.meta.dirname, '..')
+  const server = spawn(join(web, 'node_modules', '.bin', 'vp'), ['dev', '--host', '127.0.0.1', '--port', String(port), '--strictPort'], { cwd: web, detached: true, stdio: 'ignore' })
+  const stop = async () => {
+    if (server.exitCode !== null) return
+    const exited = new Promise((resolve) => server.once('exit', resolve))
+    process.kill(-server.pid!, 'SIGTERM')
+    await deadline('dev server stop', 10_000, exited).catch(() => process.kill(-server.pid!, 'SIGKILL'))
+  }
+  const url = `http://127.0.0.1:${port}`
+  for (let i = 0; ; i++) {
+    if (await fetch(`${url}/harness/`).then((r) => r.ok, () => false)) return { url, stop }
+    if (i === 300 || server.exitCode !== null) {
+      await stop()
+      throw new Error(`the dev server did not start on ${url}`)
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100))
+  }
+}
+
 export const openHarness = async (): Promise<{ browser: Browser, page: Page, close: () => Promise<void> }> => {
-  const { cdp, url } = rig()
-  const browser = await deadline('connectOverCDP', 20_000, chromium.connectOverCDP(cdp, { timeout: 20_000 }))
-  const context = browser.contexts()[0] ?? await browser.newContext()
-  const page = await context.newPage()
-  const errors: string[] = []
-  page.on('pageerror', (error) => errors.push(String(error)))
-  await page.goto(`${url}/harness/`, { timeout: 30_000 })
-  await page.waitForFunction(() => 'cadence' in window, undefined, { timeout: 30_000 })
-  if (errors.length) throw new Error(`harness: ${errors.join('; ')}`)
-  return { browser, page, close: async () => { await page.close(); await browser.close() } }
+  const own = local() ? await devServer() : undefined
+  const url = own?.url ?? rig().url
+  let browser: Browser | undefined
+  try {
+    browser = own
+      ? await chromium.launch({ channel: 'chromium', headless: true, args: ['--mute-audio'] })
+      : await deadline('connectOverCDP', 20_000, chromium.connectOverCDP(rig().cdp, { timeout: 20_000 }))
+    const context = browser.contexts()[0] ?? await browser.newContext()
+    const page = await context.newPage()
+    const errors: string[] = []
+    page.on('pageerror', (error) => errors.push(String(error)))
+    await page.goto(`${url}/harness/`, { timeout: 30_000 })
+    await page.waitForFunction(() => 'cadence' in window, undefined, { timeout: 30_000 })
+    if (errors.length) throw new Error(`harness: ${errors.join('; ')}`)
+    const opened = browser
+    return { browser: opened, page, close: async () => { await page.close(); await opened.close(); await own?.stop() } }
+  } catch (error) {
+    await browser?.close().catch(() => {})
+    await own?.stop()
+    throw error
+  }
 }
 
 type Entries = Window['cadence']
@@ -42,7 +88,7 @@ export const call = <K extends keyof Entries>(page: Page, name: K, args: Paramet
   deadline(`${String(name)}`, ms, page.evaluate(([n, a]) => (window.cadence[n as K] as (...x: unknown[]) => unknown)(...(a as unknown[])), [name, args] as const)) as Promise<Awaited<ReturnType<Entries[K]>>>
 
 export const writeResult = (name: string, value: unknown) => {
-  const dir = join(rig().out, 'results')
+  const dir = join(need('CADENCE_OUT'), 'results')
   mkdirSync(dir, { recursive: true })
   writeFileSync(join(dir, name), JSON.stringify(value, null, 1))
 }

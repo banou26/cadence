@@ -1,0 +1,133 @@
+import type { Page } from 'playwright'
+import type { Posted } from '../harness/stages.ts'
+
+import { spawn } from 'node:child_process'
+import { afterAll, beforeAll, expect, it } from 'vite-plus/test'
+import { firstDifference, stagesOf } from '../tools/stages-compare.ts'
+import { call, openHarness, writeResult } from './rig.ts'
+
+// (pin1, step 0) The stage tap (src/stages.ts) on the worker's own session, in the page, over a clip made here with no
+// media: a still shot, a pan, a still shot (as tests/stream/clip.py makes its shots: block noise of three sizes, a
+// bright bar and a dark band, each shot its own picture). With the tap on the same clip twice gives every stage the
+// same words on one card; with it off nothing is posted and the decisions, shares and plans are the tap's. Default
+// against low-power is written to results/stages-adapters.json stage by stage, NOT asserted: the cards differ today.
+
+const W = 1920, H = 1080, WIDE = 2304
+const SHOTS: [count: number, step: number][] = [[24, 0], [48, 6], [24, 0]]
+const PAN = 48
+
+/** The stages in the order each first runs in a judged pan (each must be there; a stage that runs only for some
+ * shots, as noise.round2, tracks.refined or tracks.search, may come between). */
+const ORDER = [
+  'shot', 'cuts', 'planes', 'luma16', 'scout', 'seeds.fft', 'seeds.zoom', 'seeds.list', 'noise.round1', 'bounds',
+  'pairs.pass', 'pairs.refine', 'noise', 'candidates', 'luma32', 'chains', 'rigid', 'tracks.votes', 'tracks.measure',
+  'tracks.solve.in', 'tracks.solve.out', 'tracks', 'secondary', 'plan', 'planes3', 'tau', 'shares', 'order', 'held',
+  'decision',
+]
+
+const pictureOf = (seed: number) => {
+  let s = seed >>> 0
+  const random = () => (s = (Math.imul(s, 1664525) + 1013904223) >>> 0) / 2 ** 32
+  const image = new Float32Array(WIDE * H)
+  for (const [scale, contrast] of [[4, 25], [16, 33], [32, 42]] as const) {
+    const bw = Math.ceil(WIDE / scale), bh = Math.ceil(H / scale)
+    const blocks = Float32Array.from({ length: bw * bh }, () => (2 * random() - 1) * contrast)
+    for (let y = 0; y < H; y++) for (let x = 0; x < WIDE; x++) image[y * WIDE + x]! += blocks[Math.floor(y / scale) * bw + Math.floor(x / scale)]!
+  }
+  for (let y = 145; y < 540; y++) for (let x = 890; x < 1040; x++) image[y * WIDE + x]! += 37
+  for (let y = 664; y < 682; y++) for (let x = 0; x < WIDE; x++) image[y * WIDE + x]! -= 22
+  const at = (x: number, y: number) => image[((y + H) % H) * WIDE + ((x + WIDE) % WIDE)]!
+  const luma = new Uint8Array(WIDE * H)
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < WIDE; x++) {
+      const near = at(x, y - 1) + at(x, y + 1) + at(x - 1, y) + at(x + 1, y)
+      luma[y * WIDE + x] = Math.trunc(Math.min(235, Math.max(16, 123 + 0.5 * at(x, y) + 0.125 * near)))
+    }
+  }
+  const chroma = new Uint8Array(2 * (W / 2) * (H / 2))
+  chroma.fill(92 + Math.floor(random() * 62), 0, chroma.length / 2)
+  chroma.fill(92 + Math.floor(random() * 62), chroma.length / 2)
+  return { luma, chroma }
+}
+
+/** The clip as a fragmented MP4 (H.264, 24000/1001), base64. */
+const clipOf = async () => {
+  const ffmpeg = spawn('ffmpeg', ['-v', 'error', '-nostdin', '-f', 'rawvideo', '-s', `${W}x${H}`, '-pix_fmt', 'yuv420p',
+    '-framerate', '24000/1001', '-i', '-', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-g', '48', '-bf', '3',
+    '-threads', '2', '-pix_fmt', 'yuv420p', '-color_range', 'tv', '-colorspace', 'bt709', '-color_primaries', 'bt709',
+    '-color_trc', 'bt709', '-movflags', 'empty_moov+default_base_moof+frag_keyframe', '-f', 'mp4', '-'], { stdio: ['pipe', 'pipe', 'inherit'] })
+  const chunks: Buffer[] = []
+  ffmpeg.stdout.on('data', (c: Buffer) => chunks.push(c))
+  const done = new Promise<number | null>((resolve) => ffmpeg.on('close', resolve))
+  const frame = new Uint8Array(W * H * 3 / 2)
+  for (const [k, [count, step]] of SHOTS.entries()) {
+    const { luma, chroma } = pictureOf(588 + k)
+    for (let n = 0; n < count; n++) {
+      const x = 64 + n * step
+      for (let y = 0; y < H; y++) frame.set(luma.subarray(y * WIDE + x, y * WIDE + x + W), y * W)
+      frame.set(chroma, W * H)
+      if (!ffmpeg.stdin.write(frame)) await new Promise((resolve) => ffmpeg.stdin.once('drain', resolve))
+    }
+  }
+  ffmpeg.stdin.end()
+  if (await done !== 0) throw new Error('ffmpeg could not make the clip')
+  return Buffer.concat(chunks).toString('base64')
+}
+
+/** The pan's stages: from its 'shot' (PAN frames) to the 'decision' after it. */
+const panOf = (p: Posted) => {
+  const from = p.stages.findIndex((s) => s.stage === 'shot' && (JSON.parse(s.text) as { count: number }).count === PAN)
+  const to = p.stages.findIndex((s, i) => i > from && s.stage === 'decision')
+  return from < 0 || to < 0 ? [] : p.stages.slice(from, to + 1)
+}
+const plainOf = (p: Posted) => ({ decisions: p.decisions, shots: p.shots })
+
+let page: Page, close: () => Promise<void>, clip: string, on: Posted
+beforeAll(async () => {
+  clip = await clipOf()
+  ;({ page, close } = await openHarness())
+}, 180_000)
+afterAll(async () => { await close?.() })
+
+it('with the tap on, the same clip twice gives every stage the same words, every stage of the list in its order', async () => {
+  on = await call(page, 'stagesSession', [clip, SHOTS.length, { on: true, power: 'default' }], 290_000)
+  const again = await call(page, 'stagesSession', [clip, SHOTS.length, { on: true, power: 'default' }], 290_000)
+  writeResult('stages-run.json', { ms: [on.ms, again.ms], stages: on.stages.map(({ seq, stage, hash, text }) => ({ seq, stage, hash, bytes: text.length })), submits: on.submits })
+  expect(on.originals).toEqual([])
+  expect(on.shots.map((s) => s.reason)).toHaveLength(SHOTS.length)
+  expect(on.stages[0]!.stage).toBe('adapter')
+  expect(on.stages.map((s) => s.seq)).toEqual(on.stages.map((_, i) => i + 1))
+  expect(again.stages.map((s) => [s.stage, s.hash])).toEqual(on.stages.map((s) => [s.stage, s.hash]))
+  const pan = panOf(on).map((s) => s.stage)
+  const firsts = ORDER.map((name) => pan.indexOf(name))
+  expect(ORDER.filter((_, i) => firsts[i]! < 0), 'stages missing from the pan').toEqual([])
+  expect(firsts).toEqual([...firsts].sort((a, b) => a - b))
+  expect(on.submits.some((s) => s.where === 'card') && on.submits.some((s) => s.where === 'evidence')).toBe(true)
+  for (const s of on.submits) expect(Number.isFinite(s.ms) && s.ms >= 0 && s.kind.length > 0).toBe(true)
+}, 600_000)
+
+it('with the tap off, nothing is posted and the decisions, shares and plans are the tap\'s', async () => {
+  const off = await call(page, 'stagesSession', [clip, SHOTS.length, null], 290_000)
+  expect(off.stages).toEqual([])
+  expect(off.submits).toEqual([])
+  expect(off.originals).toEqual([])
+  expect(plainOf(off)).toEqual(plainOf(on))
+  expect(on.shots.some((s) => s.converted), 'the pan is converted: the test reaches the frame checks').toBe(true)
+}, 600_000)
+
+it('reports default against low-power stage by stage, where the machine has two adapters', async () => {
+  const { adapters } = await call(page, 'adapters', [])
+  const infos = adapters.map((a) => ('info' in a ? JSON.stringify(a.info) : 'error'))
+  if (infos[0] === infos[1]) {
+    writeResult('stages-adapters.json', { two: false, adapters })
+    return
+  }
+  const low = await call(page, 'stagesSession', [clip, SHOTS.length, { on: true, power: 'low-power' }], 290_000)
+  const keyed = (p: Posted) => stagesOf({ job: { id: 'clip' }, stages: p.stages })
+  const lows = new Map(keyed(low).map((s) => [s.key, s]))
+  const rows = keyed(on).map((s) => {
+    const o = lows.get(s.key)
+    return { stage: s.key, equal: o?.hash === s.hash, how: !o ? 'missing in low-power' : o.hash === s.hash ? '' : firstDifference(JSON.parse(s.text), JSON.parse(o.text)).text }
+  })
+  writeResult('stages-adapters.json', { two: true, adapters, default: plainOf(on), lowPower: plainOf(low), stages: rows, first: rows.find((r) => !r.equal) ?? null })
+}, 600_000)

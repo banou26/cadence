@@ -113,6 +113,21 @@ export default defineConfig({
           },
         }]
         : []),
+      // Only with CADENCE_GPU_LOCAL=1 (npm run test:gpu-local), on a machine without the rig: tests/rig.ts starts a dev
+      // server and Playwright's own Chromium, headless and muted, for each harness. Only the files listed run there.
+      ...(process.env.CADENCE_GPU_LOCAL === '1'
+        ? [{
+          extends: true as const,
+          test: {
+            name: 'gpu-local',
+            include: ['tests/stages.gpu.test.ts'],
+            fileParallelism: false,
+            maxWorkers: 1,
+            testTimeout: 300_000,
+            hookTimeout: 120_000,
+          },
+        }]
+        : []),
     ],
   },
 })

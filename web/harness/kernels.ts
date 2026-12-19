@@ -59,19 +59,21 @@ const generator = (seed: number) => {
 const drawn = (next: () => number, lo: number, hi: number) =>
   P.ofBits(((next() & 0x80000000) | ((lo + (next() % (hi - lo + 1)) + 127) << 23) | (next() & 0x7fffff)) >>> 0)
 
-/** words compared, stage by stage: how many, how many apart, the first few apart */
-type Tally = { stages: Record<string, { words: number, apart: number }>, first: string[] }
+/** words compared, stage by stage: how many, how many apart, how many the card wrote as -0 (the review's K6: where pmul's
+ * -0, which prod(a, b, +0) gave as +0, reaches an output word), the first few apart */
+type Tally = { stages: Record<string, { words: number, apart: number, negativeZeros: number }>, first: string[] }
 const tally = (): Tally => ({ stages: {}, first: [] })
 const compare = (t: Tally, stage: string, got: ArrayBufferLike, want: Float32Array | Uint32Array) => {
   const g = new Uint32Array(got, 0, want.length)
   const w = want instanceof Float32Array ? new Uint32Array(want.buffer, want.byteOffset, want.length) : want
-  let apart = 0
+  let apart = 0, negativeZeros = 0
   for (let i = 0; i < w.length; i++) {
+    if (g[i] === 0x80000000) negativeZeros++
     if (g[i] === w[i]) continue
     apart++
     if (t.first.length < 8) t.first.push(`${stage}[${i}]: 0x${g[i]!.toString(16)}, the model 0x${w[i]!.toString(16)}`)
   }
-  t.stages[stage] = { words: w.length, apart }
+  t.stages[stage] = { words: w.length, apart, negativeZeros }
 }
 const result = (g: Gpu, kernel: string, t: Tally, extra: Record<string, unknown> = {}) => {
   const words = Object.values(t.stages).reduce((s, x) => s + x.words, 0)

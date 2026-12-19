@@ -86,6 +86,8 @@ const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 
     uploads.set(target, data)
   })
   const groups: number[] = []
+  // (samplings1) each batch of fronts asked: its centres, and whether each is on a moving track
+  const asked: [number, boolean][][] = []
   const noiseFrames = new Set<number>()
   const noiseBuffers = new Set<number>()
   const check = (frame: (n: number) => GPUBuffer, indices: number[], offsets: number[]) => {
@@ -112,6 +114,7 @@ const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 
     },
     fronts: async (frame: (n: number) => GPUBuffer, picks: FrontSample[]) => {
       check(frame, picks.map((p) => p.n), [-1, 0, 1])
+      asked.push(picks.map((p) => [p.n, p.moving]))
       if (end === 'grid') throw mock.noGrid
       const count = o.front ?? (conflict || ['refuse', 'defer', 'still'].includes(end) ? 20_000 : 0)
       return picks.map(() => ({ count, sides: [{ proven: 0, follows: count }, { proven: count, follows: 0 }] }))
@@ -134,7 +137,7 @@ const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 
   try {
     const result = await shadow.judge(base, base + count - 1, -base, scouted, undefined, { f16: kept, f32: kept })
     if (!conflict && !['still', 'noise', 'grid'].includes(end) && !extra && !Object.keys(o).length) expect(result.stage).toBe(['refuse', 'defer'].includes(end) ? 'layers' : 'moved')
-    return { groups, uploads: [...uploads.values()], stored, result }
+    return { groups, asked, uploads: [...uploads.values()], stored, result }
   } finally {
     expect(active()).toEqual([])
     shadow.destroy()
@@ -321,5 +324,33 @@ describe('the linking\'s margin', () => {
     await run(2, 0, 'pass', 0, false, { local: false, bands: { support: 0.004 } })
     await run(2, 0, 'pass', 0, false, { limit: auto, bands: {} })
     expect(mock.margins).toEqual([0.001, 0, 0.001, 0, 0.001])
+  })
+})
+
+// (samplings1 repair, 19 Dec 2026) The live path reads the share as cli.shares reads it: the same frames, the same
+// fronts, the same shares as the path that is not local. From 13 to 19 Dec it sampled each moving track twice more,
+// where the lead rests and where that track steps (web/NOTES.md, 19 Dec 2026). The lead here moves 8 px on every
+// fourth step and rests between, and the second track moves 1 px every frame: the shot those samplings were made for.
+describe('the live path\'s share, as the reference path reads it', () => {
+  const read = async (o: Bounds) => {
+    const { uploads, asked, result } = await run(2, 0, 'pass', 0, false, { jump: 8, ...o })
+    const frames = [...new Set(uploads.map((b) => b[0]!))].sort((x, y) => x - y)
+    const fronts = asked.flat()
+    return { frames, fronts, moving: fronts.filter(([, moving]) => moving).length, stage: result.stage, shares: result.shares, order: result.order }
+  }
+
+  it.for([
+    ['local, in Auto (the player)', { local: true, limit: auto }],
+    ['local, in Keep', { local: true, limit: () => 1 }],
+    ['local, no limit', { local: true }],
+  ] as [string, Bounds][])('%s: no second sampling of a track, with a lead that rests', async ([, o]) => {
+    const live = await read(o), reference = await read({ local: false })
+    expect(reference.stage).toBe('moved')
+    // one sampling of each track but the lead: the identity's centres and the second track's, at most eight each
+    expect(reference.moving).toBeGreaterThan(0)
+    expect(reference.moving).toBeLessThanOrEqual(8)
+    expect(reference.fronts.length - reference.moving).toBeLessThanOrEqual(8)
+    expect(new Set(reference.fronts.map(([n, moving]) => `${n} ${moving}`)).size).toBe(reference.fronts.length)
+    expect(live).toEqual(reference)
   })
 })

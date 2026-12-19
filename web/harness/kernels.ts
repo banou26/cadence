@@ -497,7 +497,7 @@ const solveInputs = (next: () => number, model: number, jobs: number, blocks: nu
  * after each sums pass, the jobs after each solve, the marks and jobs of load and the candidates after store, against
  * harness/kernel-model.ts. What catches what: the drawn levels and places give every cubic weight, tap and product full
  * significands (a fused weight or a regrouped sum moves words); the loss weight 1 / g^2 at every point, and the
- * 512 + 60 solves' roots and quotients (a card's own division or root is not correctly rounded on some). */
+ * 2,048 + 300 solves' roots and quotients (a card's own division or root is not correctly rounded on some). */
 const alignWords = async (g: Gpu, plant?: Plant) => {
   const { device } = g
   const code = alignModule(plant)

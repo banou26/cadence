@@ -24,7 +24,7 @@ import { call, openHarness, writeResult } from './rig.ts'
 // - a fused cubic weight or a regrouped tap sum: drawn levels and places, so every weight and tap has full significands;
 // - a regrouped sum of the normal equations (a lane's, the tree's, the blocks'): drawn samples and partial sums;
 // - a plain quotient or root: the loss weight 1 / g^2 at every point, and the solves' 1 / sqrt, Cholesky and
-//   substitutions over 572 solves (512 of made-up sums).
+//   substitutions over 2,348 solves (2,048 of made-up sums).
 // CADENCE_PLANT=<name> plants one fault of PLANTS (one named call replaced by the plain operation, or an operand order
 // changed) into the module the card compiles: the test must then fail (the red runs of web/NOTES.md, 20 Dec 2026).
 // CADENCE_COST=1 also times the transform's, the peaks', the maps', the zoom's and the refinement's kinds against the kernel

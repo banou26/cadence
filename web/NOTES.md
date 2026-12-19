@@ -8312,7 +8312,9 @@ dropped in turn. Everything else still throws: a hole after the run
 has started, a hole in a closed group (so nothing changes for H.264),
 two pictures on one slot, times off every grid. Tests in
 `tests/stream/window.test.ts` (the study's two, built from the
-captured frames 10575 to 10849 with 10577 missing, and twelve more) and
+captured frames 10575 to 10849 with 10577 missing, and fifteen more,
+among them, from `bea6c9c`, a started run whose groups the byte budget
+released: a group with a hole after that still ends the run) and
 in `tests/stream/run.test.ts` (`d3112bf`: the run goes on from the
 next key, its first decision, plans, pictures and decoder packets all
 from there; a stream that ends right after the dropped group gets
@@ -8331,6 +8333,30 @@ that group (with Cadence off too, up to the next key: 2.3 s at
 447.4 and 951.9 s that never end. Both are the player's. The first
 seconds after such a seek stay original, where before the rest of the
 film did.
+
+While a run has no verified group, every open group with a hole is
+dropped, so a film whose every group has an open key and a hole
+converts nothing and gets its reason only at the end of the stream
+("No complete video group was available."), where before it got "The
+video does not have a continuous 24 fps timeline." at its first group.
+The viewer sees the original video either way.
+
+An older case stays open. A sought open first group that lost its LAST
+picture in presentation order shows no empty slot, so it passes the
+check of consecutive slots, is kept and numbered, and only the close
+of the next group throws "The video does not have a continuous 24 fps
+timeline." It is older than this step: the new test (`bea6c9c`) passes
+the same against `src/stream/window.ts` as at `7506acd`. The test, a
+group of 40 pictures without its last, pins that each kept picture has
+its own time, that the last kept one ends where the lost one would
+start and no output is given after it, that `ready` gives false for
+the group without planes and true with them (the portable reader,
+which every HEVC run uses) before the next group closes, so the group
+can be scanned before that throw, and that the close throws. It was
+left because the player's known loss (BAN-132) takes the first
+reference picture after the leading ones, not the last picture,
+because every frame number and time of such a group still comes from
+its own pictures, and because the run ends at the next group.
 
 Still owed: the same seeks in a browser on this Mac, and in the PC's
 rig at the tip.

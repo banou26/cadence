@@ -513,7 +513,9 @@ samplings were taken out on 19 Dec 2026. Their frames mostly show a redraw or an
 frame checks skip one by one, or a motion while the camera rests, which a conversion as one image leaves in place.
 On seven reference episodes they alone refused nine shots that the reference reads under 0.5%; the reference
 converts seven, and in the stills of the five studied nothing was carried, torn or stuck (web/NOTES.md, 19 Dec 2026).
-Do not add a sampling of the share again without such a measurement against the reference.
+In whole plays on the Mac with the samplings out and the order's margins at 0, their removal released 11 shots; the
+reference converts 10. The eleventh, Youjo Senki S2 01 at 22:49.4, reads 0.44% on the Mac where the reference reads
+0.73% and converts beyond the reference there (section 7, Auto's margins). Do not add a sampling of the share again without such a measurement against the reference.
 
 **Mode per shot (`cadence.cli`).** `moved` when the whole frame is one moving image, `layers` when part of the
 frame provably follows a second track (measured from the frames, not from track support: a pan that comes to
@@ -1560,10 +1562,21 @@ verified source pictures and complete readings without faults. The separate perc
 in Custom still apply when each check is set to keep. No mode enables the layered renderer.
 
 Auto's margins of 12 Dec on the order's three bounds were estimates. Measured on 19 Dec over seven
-episodes, they refused 41 of the 241 shots the reference converts and guarded one. With them gone,
-Auto converts one shot the reference leaves original for its share: Tongari Boushi 01 at 16:26.5,
-where the library reads 0.35% and the reference 0.67% for a figure 0.04 px a frame apart from the
-lead; forced to try it, the reference converts it with nothing held.
+episodes, they refused 41 of the 241 shots the reference converts. With them and the two extra samplings
+of the share gone, whole plays of the same commit on two machines convert three shots the reference leaves
+original, each on one machine only. On the Mac (Chromium 151, Apple GPU): Tongari Boushi 01 at 16:26.5
+(the Mac reads 0.35%, the PC 0.69%, the reference 0.67%) and Youjo Senki S2 01 at 22:49.4 (0.44%,
+0.74%, 0.73%). The reference leaves both original for their share; forced to try them, it converts
+both with nothing held. On the PC (Chrome 158, RTX 5090): Re:Zero S3 04 at 14:21.4 (the PC reads 0.38%
+and holds 18 of 132 outputs, the Mac 0.57%), a slow pan of about a pixel a frame with a figure that
+stays in place on the screen. The reference refuses it at its frame checks: its attempt holds 50
+outputs for motions taken back, and what is left changes 0.33% of the picture, nothing to gain. The
+old share margin, which refused from 0.3%, would refuse all three, and 35 shots the reference converts.
+
+A shot close to a bound can be decided differently by different graphics hardware. The same commit and
+worker file decided 4 of 5,444 shots differently on the two machines: the three above and Tongari
+Boushi 01 at 13:43.8, which the Mac converts at 0.4957% as the reference does and the PC leaves original
+(web/NOTES.md, 19 Dec 2026).
 
 Before accepting or saving a live camera move, compare the solved steps with the direct
 alignments between adjacent source pictures. A guess, a redraw and an alignment over two

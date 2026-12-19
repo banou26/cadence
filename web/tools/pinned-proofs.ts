@@ -6,7 +6,7 @@
 //
 // usage: nice -n 19 node tools/pinned-proofs.ts <out> [--jobs <n, at most 4>] [--only <proof>,...] [--plant <fault>]
 //        [--chunks <n>]   (the first n chunks of each proof only: for a planted fault's red run)
-// A planted fault (src/link/pinned.ts `plant`) must make its proof red: prcp-one-step, divcr-no-move,
+// A planted fault (src/link/pinned.ts `plant`) must make its proof red: prcp-one-step, divcr-no-move, divcr-no-down,
 // divcr-no-correction, divodd-truncate, sqrt-no-walk, fma-round-nearest, twosum-fast, twoprod-no-lolo.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { availableParallelism } from 'node:os'

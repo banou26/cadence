@@ -1,3 +1,6 @@
+/// <reference types="node" />
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vite-plus/test'
 
 import * as P from '../../src/link/pinned.ts'
@@ -11,6 +14,10 @@ const f = Math.fround
 const { bitsOf, ofBits } = P
 
 afterEach(() => { P.plant.name = '' })
+
+/** divCR pairs whose q1 lies an ulp above the quotient (the downward move): the two that tools/pinned-proofs.ts's
+ * divcr-midpoints found in 10^7 (the review of 7a9e771), as the bits of a and b */
+const DOWN = [[0xb94be14f, 0x315529cb], [0xcba2fa37, 0xc831f4db]].map(([a, b]) => [ofBits(a!), ofBits(b!)] as const)
 
 /** the count of cases that fail each check, for the checks below */
 const checks = {
@@ -35,6 +42,8 @@ const checks = {
       k++
       if (!sameBits(P.divCR(pair[0], pair[1]), f(pair[0] / pair[1]))) off++
     }
+    // the review of 7a9e771 (P3): the only pairs of 10^7 near a midpoint that need the downward move (q1 an ulp above)
+    for (const [a, b] of DOWN) if (!sameBits(P.divCR(a, b), f(a / b))) off++
     return off
   },
   divOdd: () => {
@@ -105,7 +114,7 @@ describe('the pinned functions on their model', () => {
     expect(checks.twoProdP()).toBe(0)
   })
 
-  const plants: [string, keyof typeof checks][] = [['prcp-one-step', 'prcp'], ['divcr-no-move', 'divCR'], ['divcr-no-correction', 'divCR'],
+  const plants: [string, keyof typeof checks][] = [['prcp-one-step', 'prcp'], ['divcr-no-move', 'divCR'], ['divcr-no-down', 'divCR'], ['divcr-no-correction', 'divCR'],
     ['divodd-truncate', 'divOdd'], ['sqrt-no-walk', 'pinSqrt'], ['fma-round-nearest', 'fmaExact'], ['twosum-fast', 'twoSumP'],
     ['twoprod-no-lolo', 'twoProdP']]
   it.for(plants)('a planted fault (%s) makes its check fail', ([plant, check]) => {
@@ -135,6 +144,21 @@ describe('the pinned functions on their model', () => {
     expect(P.pinSqrt(0)).toBe(0)
     expect(P.pinSqrt(-1)).toBeNaN()
     expect(P.pinSqrt(Infinity)).toBe(Infinity)
+  })
+
+  it('divCR needs its downward move on the two fixed pairs alone (without it the quick check sees only them)', () => {
+    for (const [a, b] of DOWN) expect(sameBits(P.divCR(a, b), f(a / b)), `${a} / ${b}`).toBe(true)
+    P.plant.name = 'divcr-no-down'
+    for (const [a, b] of DOWN) expect(sameBits(P.divCR(a, b), f(a / b)), `${a} / ${b}`).toBe(false)
+  })
+
+  it('prcp\'s start: its constants are the f32 of 32/99, -144/99 and 210/99, in the model and in arithmetic.wgsl', () => {
+    const want = [32 / 99, -144 / 99, 210 / 99].map((x) => bitsOf(f(x)))
+    expect([P.C1, P.C2, P.C3].map(bitsOf)).toEqual(want)
+    const wgsl = readFileSync(join(import.meta.dirname, '..', '..', 'src', 'wgsl', 'arithmetic.wgsl'), 'utf8')
+    const body = /\nfn prcp\(b: f32, z: f32\) -> f32 \{\n([\s\S]*?)\n\}\n/.exec(wgsl)?.[1]
+    expect(body, 'prcp is not in arithmetic.wgsl').toBeDefined()
+    expect([...body!.matchAll(/bitcast<f32>\((0x[0-9a-f]{8})u\)/g)].map((m) => Number(m[1]))).toEqual(want)
   })
 
   it('prcp moves the exponent by bits: each exponent gives the reciprocal of 1 and of 1.5 scaled', () => {

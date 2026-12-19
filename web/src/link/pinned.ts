@@ -9,7 +9,7 @@
  * - a * b: the exact product has at most 48 significant bits and lies in the double range, so the double product is
  *   exact and fround rounds it once;
  * - a + b, a - b: when the exponents are at most 29 apart the exact sum has at most 53 bits and the double is exact;
- *   further apart the smaller operand is under 2^-28 ulp of the larger, so the exact sum and its double lie on the
+ *   further apart the smaller operand is under 2^-6 ulp of the larger, so the exact sum and its double lie on the
  *   same side of every f32 midpoint (a midpoint is half an ulp away) and both round to the same f32;
  * - a / b and sqrt(a): the exact result is never an f32 midpoint (a midpoint has 25 significant bits with the last
  *   one set: m b = a would give a an odd factor of 25 bits; m^2 = a an odd square of 49 bits), and it lies at least
@@ -122,7 +122,7 @@ export const divCR = (a: number, b: number): number => {
   let qf = qb
   if (plant.name !== 'divcr-no-move') {
     if (r1 > h) qf = qb + 1
-    else if (r1 < -hLow) qf = qb - 1
+    else if (r1 < -hLow && plant.name !== 'divcr-no-down') qf = qb - 1
   }
   const ex = ((qf >>> 23) & 0xff) + ea - eb
   let out = (sign | (ex << 23) | (qf & 0x7fffff)) >>> 0

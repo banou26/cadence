@@ -16,8 +16,10 @@ import { bind, pipeline, popScopes, storage, uniform } from '../device.ts'
 import { f32 } from '../host.ts'
 import arithmetic from '../wgsl/arithmetic.wgsl?raw'
 import voteWgsl from '../wgsl/vote.wgsl?raw'
+import wordsWgsl from '../wgsl/words.wgsl?raw'
 import { finer, inverse } from './chains.ts'
 import { matrixWords } from './card.ts'
+import { caseWords, wordCases, wordsReport, type WordsReport } from './words.ts'
 
 const CELLS = 32400
 
@@ -88,17 +90,52 @@ export const offOf = (pairs: Float32Array, words: Float32Array, places: Float32A
   return off
 }
 
+/** (pin1, step 2) what the words entry gives when it did not run: its reason */
+const notRun = (why: string): WordsReport => ({ ran: false, cases: 0, differ: 0, subnormal: 0, controls: 0, families: {}, controlOps: {}, first: [], why })
+
+/** The words' pipeline, once a device, made apart from the device's other pipelines: its module is made inside error
+ * scopes of its own, pushed and popped around that one call (no other scope can come between), so a driver that does
+ * not take words.wgsl leaves no error on the device; that one entry is then reported as not run. */
+const wordsPipes = new WeakMap<GPUDevice, Promise<GPUComputePipeline>>()
+const wordsPipeline = (device: GPUDevice) => {
+  const known = wordsPipes.get(device)
+  if (known) return known
+  device.pushErrorScope('internal')
+  device.pushErrorScope('out-of-memory')
+  device.pushErrorScope('validation')
+  const module = device.createShaderModule({ label: 'exact words', code: arithmetic + '\n' + wordsWgsl })
+  const scopes = popScopes(device)
+  const made = (async () => {
+    const errors = [...(await scopes).filter((e) => e !== null).map((e) => e.message),
+      ...(await module.getCompilationInfo()).messages.filter((m) => m.type === 'error').map((m) => `${m.lineNum}:${m.linePos} ${m.message}`)]
+    if (errors.length) throw new Error(errors[0]!)
+    return device.createComputePipelineAsync({ label: 'exact words', layout: 'auto', compute: { module, entryPoint: 'pinnedWords' } })
+  })()
+  wordsPipes.set(device, made)
+  made.catch(() => wordsPipes.delete(device))
+  return made
+}
+
 /** The check on the card: one submit, one read-back. `plain` (a test's question) takes the XOR barrier out of the
  * double-float, as the shader was before link1 found the drivers simplifying through it; `broken` adds a line no
  * compiler takes (a driver that does not compile the module): the check then throws. Whatever it made on the device
- * is released whether it ends or throws. */
-export const exactOf = async (g: Gpu, plain: boolean | 'broken' | 'fault' = false) => {
+ * is released whether it ends or throws.
+ * (pin1, step 2) `words` (in REPORT mode): the pinned functions of arithmetic.wgsl on the card against their exact
+ * model (src/link/words.ts), in the same pass and the same read-back. It changes nothing else: `exact`, `why` and
+ * `off` are as before, and a words pipeline that cannot be made is reported (`words.ran` false) and left out of the
+ * pass. `words = false` (a test's question) leaves the entry out, to time it. */
+export const exactOf = async (g: Gpu, plain: boolean | 'broken' | 'fault' = false, withWords = true) => {
   const t0 = performance.now()
   const { device } = g
   let code = arithmetic + '\n' + voteWgsl
   if (plain === true) code = code.replace(/fn opaque\(x: f32\) -> f32 \{[^}]*\}/, 'fn opaque(x: f32) -> f32 { return x; }')
   if (plain === 'broken') code += '\nfn broken( {'
+  // asked first: its scopes are pushed and popped before the others' pipelines push theirs
+  const asked = withWords ? wordsPipeline(device).catch((error: unknown) => error instanceof Error ? error : new Error(String(error))) : undefined
   const [arith, places] = await Promise.all([pipeline(device, 'exact arith', code, {}, 'arith'), pipeline(device, 'exact places', code, {}, 'places')])
+  const got = await asked
+  const wordsPipe = got instanceof Error ? undefined : got
+  const cases = wordsPipe ? wordCases() : []
   const pairs = operands()
   const n = pairs.length / 3
   const params = (count: number, hold: number) => {
@@ -110,8 +147,13 @@ export const exactOf = async (g: Gpu, plain: boolean | 'broken' | 'fault' = fals
   const input = storage(device, pairs), mats = storage(device, matrixWords(MATRIX))
   const words = storage(device, n * 32), at = storage(device, CELLS * 12)
   const u1 = params(n, 0), u2 = params(0, 1)
-  const staging = device.createBuffer({ size: n * 32 + CELLS * 12, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
-  const made = [staging, input, mats, words, at, u1, u2]
+  // the words' cases, their words and their uniform (the zero written as the bits 0x00000000)
+  const wordBytes = 8 * cases.length
+  const wordsIn = wordsPipe ? storage(device, caseWords(cases)) : undefined
+  const wordsOut = wordsPipe ? storage(device, wordBytes) : undefined
+  const wordsU = wordsPipe ? uniform(device, new Uint32Array([cases.length, 0, 0, 0, 0, 0, 0, 0])) : undefined
+  const staging = device.createBuffer({ size: n * 32 + CELLS * 12 + wordBytes, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
+  const made = [staging, input, mats, words, at, u1, u2, ...(wordsPipe ? [wordsIn!, wordsOut!, wordsU!] : [])]
   // (wire2, H7) an error of the card during the check (a refused submit, an out-of-memory, an internal error, one the
   // device recorded uncaught meanwhile) means the check did not run: its read-back would be zeros, read as "not exact".
   // `fault` (a test): an input destroyed before the submit. (wire3, the review of 5c6c457: the page's line said "could
@@ -131,9 +173,15 @@ export const exactOf = async (g: Gpu, plain: boolean | 'broken' | 'fault' = fals
     pass.setPipeline(places)
     pass.setBindGroup(0, bind(device, places, [u2, undefined, undefined, mats, undefined, undefined, undefined, undefined, at]))
     pass.dispatchWorkgroups(Math.ceil(CELLS / 256))
+    if (wordsPipe) {
+      pass.setPipeline(wordsPipe)
+      pass.setBindGroup(0, bind(device, wordsPipe, [wordsU, wordsIn, wordsOut]))
+      pass.dispatchWorkgroups(Math.ceil(cases.length / 64))
+    }
     pass.end()
     e.copyBufferToBuffer(words, 0, staging, 0, n * 32)
     e.copyBufferToBuffer(at, 0, staging, n * 32, CELLS * 12)
+    if (wordsPipe) e.copyBufferToBuffer(wordsOut!, 0, staging, n * 32 + CELLS * 12, wordBytes)
     device.queue.submit([e.finish()])
     await gpuWait(device, staging.mapAsync(GPUMapMode.READ))
     data = staging.getMappedRange().slice(0)
@@ -146,8 +194,12 @@ export const exactOf = async (g: Gpu, plain: boolean | 'broken' | 'fault' = fals
   const scoped = (await popScopes(device)).filter((e): e is GPUError => e !== null).map((e) => e.message)
   const errors = [...g.uncaptured.slice(seen), ...scoped]
   g.uncaptured.push(...scoped)
-  if (errors.length) return { exact: false, ran: false, why: `a card error: ${errors[0]!.split('\n')[0]}`, off: [] as string[], ms: performance.now() - t0 }
+  const report = !withWords ? notRun('not asked') : got instanceof Error ? notRun(`its pipeline: ${got.message.split('\n')[0]}`) : undefined
+  if (errors.length) return { exact: false, ran: false, why: `a card error: ${errors[0]!.split('\n')[0]}`, off: [] as string[], ms: performance.now() - t0, words: report ?? notRun('a card error') }
   if (thrown !== undefined) throw thrown
   const off = offOf(pairs, new Float32Array(data, 0, n * 8), new Float32Array(data, n * 32, CELLS * 3))
-  return { exact: off.length === 0, ran: true, why: off.length ? `the card's arithmetic is not exact (${off.slice(0, 3).join('; ')}${off.length > 3 ? `; ${off.length - 3} more` : ''})` : undefined, off, ms: performance.now() - t0 }
+  return {
+    exact: off.length === 0, ran: true, why: off.length ? `the card's arithmetic is not exact (${off.slice(0, 3).join('; ')}${off.length > 3 ? `; ${off.length - 3} more` : ''})` : undefined, off, ms: performance.now() - t0,
+    words: report ?? wordsReport(cases, new Uint32Array(data, n * 32 + CELLS * 12, 2 * cases.length)),
+  }
 }

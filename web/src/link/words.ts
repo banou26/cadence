@@ -1,0 +1,212 @@
+/** (pin1, step 2) The `words` entry of exactOf (src/link/exact.ts), in REPORT mode: the pinned functions of
+ * src/wgsl/arithmetic.wgsl run on the card from that very file (with src/wgsl/words.wgsl, one case a thread) on made-up
+ * cases, their words compared with the host's exact model (src/link/pinned.ts). What differs is returned beside the
+ * check's verdict; it changes nothing (a card whose words differ keeps its analysis; refusing is a later step).
+ *
+ * The cases, and what a card gives where it is not the model (each family's `why`):
+ * - `round`: pmul and padd of drawn operands (round toward zero, up or down differ on about half of them) and of exact
+ *   ties (1 + j 2^-12)(1 + k 2^-12) and 1 + 2^-24 + ... (ties away from zero, or to odd, differ there);
+ * - `zero`: pin, pin3 and pin4 of nonzero values (a zero that is not +0, as -0, flips their sign bit);
+ * - `fuse`: padd(pmul(a, b), c) with c = -RN(a b) and near it (fused through the barrier: the product's error, not 0),
+ *   and prcp, divN (a Newton step fused gives other bits, as they are not correctly rounded);
+ * - `regroup`: padd(padd(a, b), -a) with b far under a (regrouped or the zero folded: b itself), twoSumP and twoProdP
+ *   (their low parts come out 0 or wrong), fmaExact (round to odd needs every low part);
+ * - `divide`, `root`, `count`, `place`: divCR (drawn, near midpoints, a zero numerator), pinSqrt, divOdd over the
+ *   kernels' divisors, samplePositionP over the kernels' ends: each against its model to the bit;
+ * - `subnormal` (its own count; WGSL 15.7.2 lets a card flush): pmul with a subnormal result, padd of subnormals, pin
+ *   and pinSqrt of a subnormal;
+ * - `control` (reported only, not held): a * b + c, (a + b) - a, a / b, sqrt, fma and prod(a, b) + c unpinned, against
+ *   each operation rounded alone (a / b and sqrt correctly rounded; fma rounded once).
+ * No infinity or NaN is made or given (WGSL's finite math assumption); zeros are compared without their sign. */
+
+import * as P from './pinned.ts'
+
+const f = Math.fround
+const { bitsOf, ofBits } = P
+
+export type Family = 'round' | 'zero' | 'fuse' | 'regroup' | 'divide' | 'root' | 'count' | 'place' | 'subnormal' | 'control'
+export type Case = { op: number, args: number[], family: Family, want: [number, number] }
+
+/** the op codes of src/wgsl/words.wgsl */
+export const OP = {
+  pmul: 0, padd: 1, pin: 2, pin3: 3, pin4: 4, twoSumP: 5, twoProdP: 6, prcp: 7, divN: 8, divCR: 9, divOdd: 10, pinSqrt: 11,
+  fmaExact: 12, samplePositionP: 13, mulAdd: 14, addSub: 15,
+  plainMulAdd: 100, plainAddSub: 101, cardDiv: 102, cardSqrt: 103, cardFma: 104, prodAdd: 105,
+} as const
+
+const NAMES = Object.fromEntries(Object.entries(OP).map(([k, v]) => [v, k])) as Record<number, string>
+
+/** the model's two words of a case (as f32 values; a second word 0 where the op gives one) */
+export const modelOf = (op: number, x: number[]): [number, number] => {
+  const [a = 0, b = 0, c = 0, d = 0, e = 0] = x
+  switch (op) {
+    case OP.pmul: return [P.pmul(a, b), 0]
+    case OP.padd: return [P.padd(a, b), 0]
+    case OP.pin: return [a, 0]
+    case OP.pin3: return [a, c]
+    case OP.pin4: return [b, d]
+    case OP.twoSumP: { const t = P.twoSumP(a, b); return [t.hi, t.lo] }
+    case OP.twoProdP: { const t = P.twoProdP(a, b); return [t.hi, t.lo] }
+    case OP.prcp: return [P.prcp(a), 0]
+    case OP.divN: return [P.divN(a, b), 0]
+    case OP.divCR: return [P.divCR(a, b), 0]
+    case OP.divOdd: return [P.divOdd(a, bitsOf(b)), 0]
+    case OP.pinSqrt: return [P.pinSqrt(a), 0]
+    case OP.fmaExact: return [P.fmaExact(a, b, c), 0]
+    case OP.samplePositionP: return [P.samplePositionP(bitsOf(a) | 0, b, c, d, e), 0]
+    case OP.mulAdd: return [P.padd(P.pmul(a, b), c), 0]
+    case OP.addSub: return [P.padd(P.padd(a, b), -a), 0]
+    case OP.plainMulAdd: return [P.padd(P.pmul(a, b), c), 0]
+    case OP.plainAddSub: return [P.padd(P.padd(a, b), -a), 0]
+    case OP.cardDiv: return [f(a / b), 0]
+    case OP.cardSqrt: return [f(Math.sqrt(a)), 0]
+    case OP.cardFma: return [P.fmaRef(a, b, c), 0]
+    case OP.prodAdd: return [P.padd(P.pmul(a, b), c), 0]
+    default: throw new Error(`no op ${op}`)
+  }
+}
+
+/** a seeded generator of u32 words (xorshift32), so every device gets the same cases */
+const generator = (seed: number) => {
+  let s = seed >>> 0 || 1
+  return () => {
+    s ^= s << 13; s >>>= 0
+    s ^= s >>> 17
+    s ^= s << 5; s >>>= 0
+    return s
+  }
+}
+
+let made: Case[] | undefined
+
+/** The cases (about 4,096), made once. */
+export const wordCases = (): Case[] => {
+  if (made) return made
+  const next = generator(20261220)
+  const r = (lo: number, hi: number, signed = true) => {
+    const e = lo + (next() % (hi - lo + 1))
+    return ofBits((((signed ? next() & 0x80000000 : 0) | ((e + 127) << 23) | (next() & 0x7fffff)) >>> 0))
+  }
+  const out: Case[] = []
+  const add = (op: number, family: Family, ...args: number[]) => out.push({ op, args, family, want: modelOf(op, args) })
+  // round
+  for (let k = 0; k < 224; k++) add(OP.pmul, 'round', r(-40, 40), r(-40, 40))
+  for (let k = 0; k < 32; k++) add(OP.pmul, 'round', f(1 + (1 + (next() % 2047)) * 2 ** -12), f(1 + (1 + (next() % 2047)) * 2 ** -12))
+  for (let k = 0; k < 224; k++) { const a = r(-40, 40); add(OP.padd, 'round', a, r(-40, 40)) }
+  for (let k = 0; k < 32; k++) { const a = ofBits((0x3f800000 | (next() & 0x7fffff)) >>> 0); add(OP.padd, 'round', a, (next() & 1 ? 1 : -1) * 2 ** -24) }
+  // zero
+  for (const v of [1, -1, 0.5, 3, f(0.1), 2 ** -126, f(2 ** 127 * 1.5), -(2 ** -100)]) add(OP.pin, 'zero', v)
+  for (let k = 0; k < 8; k++) add(OP.pin3, 'zero', r(-20, 20), r(-20, 20), r(-20, 20))
+  for (let k = 0; k < 8; k++) add(OP.pin4, 'zero', r(-20, 20), r(-20, 20), r(-20, 20), r(-20, 20))
+  // fuse
+  for (let k = 0; k < 256; k++) {
+    const a = r(-30, 30), b = r(-30, 30), p = P.pmul(a, b)
+    add(OP.mulAdd, 'fuse', a, b, k % 2 ? -p : -ofBits(bitsOf(p) + (next() % 5) - 2))
+  }
+  for (let k = 0; k < 224; k++) add(OP.prcp, 'fuse', r(-60, 60))
+  for (const m of [1.0014485120773315, f(1 + 2 ** -23), f(2 - 2 ** -23), 1.5]) for (const e of [-125, 0, 125]) add(OP.prcp, 'fuse', f(m * P.twoTo(e)))
+  for (let k = 0; k < 128; k++) add(OP.divN, 'fuse', r(-30, 30), r(-30, 30))
+  // regroup
+  for (let k = 0; k < 128; k++) { const a = r(-20, 20); add(OP.addSub, 'regroup', a, f(r(-60, -30) * Math.abs(a))) }
+  for (let k = 0; k < 256; k++) { const a = r(-40, 40); add(OP.twoSumP, 'regroup', a, f(r(-40, 0) * Math.abs(a))) }
+  for (let k = 0; k < 256; k++) add(OP.twoProdP, 'regroup', r(-40, 40), r(-40, 40))
+  for (let k = 0; k < 192; k++) {
+    const a = r(-25, 25), b = r(-25, 25), p = P.pmul(a, b)
+    add(OP.fmaExact, 'regroup', a, b, k % 3 === 0 ? -p : k % 3 === 1 ? f(r(-25, 25) * Math.abs(p)) : -ofBits((bitsOf(p) & 0xffffff00) >>> 0))
+  }
+  // fmaExact on double rounding cases: a = 1 + x, b = (1 - x) 2^s, c of odd significand, a b + c just under a midpoint
+  for (let k = 0; k < 64; k++) {
+    const j = 1 + (next() % 361), s = (next() % 41) - 20, x = j * 2 ** -23
+    add(OP.fmaExact, 'regroup', f(1 + x), f((1 - x) * P.twoTo(s)), ofBits((((s + 24 + 127) << 23) | ((next() & 0x7ffffe) | 1)) >>> 0))
+  }
+  // divide
+  for (let k = 0; k < 384; k++) add(OP.divCR, 'divide', r(-64, 63), r(-64, 63))
+  // near a midpoint, as tools/pinned-proofs.ts makes them, here in doubles (every product under 2^48, exact): b odd,
+  // a 2^24 = (2Q + 1) b + d with d = +-1, so a / b lies 1 / (2 b) ulp from a midpoint
+  const M = 0x1000000
+  const mulMod = (x: number, y: number) => (x * y) % M
+  for (let k = 0; k < 120; k++) {
+    const b = (next() & 0x7fffff) | 0x800001
+    let inv = b
+    for (let t = 0; t < 5; t++) inv = mulMod(inv, (M + 2 - mulMod(b, inv)) % M)
+    const d = k % 2 ? 1 : -1
+    const q2 = mulMod((M - d) % M, inv) + M
+    const a = (q2 * b + d) / M
+    if (Number.isInteger(a) && a >= 2 ** 23 && a < 2 ** 24) add(OP.divCR, 'divide', (k % 4 < 2 ? 1 : -1) * a * 2 ** -20, b * 2 ** -23)
+  }
+  for (const b of [1, -3, f(0.1), 2 ** -126, f(2 ** 126 * 1.5)]) add(OP.divCR, 'divide', 0, b)
+  // count: divOdd over the kernels' divisors (their odd parts and some powers of two)
+  for (const n of [1, 2, 3, 4, 6, 9, 5, 12, 25, 45, 60, 81, 257, 32400, 63, 49]) {
+    for (let k = 0; k < 16; k++) add(OP.divOdd, 'count', r(-30, 30), ofBits(n))
+  }
+  // root
+  for (let k = 0; k < 224; k++) add(OP.pinSqrt, 'root', r(-126, 127, false))
+  for (const v of [1, 2, 4, f(2 - 2 ** -23), f(4 - 2 ** -21), 2 ** -126, f(2 ** 127 * (2 - 2 ** -23)), 0]) add(OP.pinSqrt, 'root', v)
+  // place: samplePositionP on the kernels' ends
+  for (const end of [1919, 1079, 959, 539]) {
+    for (let k = 0; k < 48; k++) {
+      const i = next() % (end + 1)
+      const dx = k === 0 ? 0 : k === 1 ? 0.25 : r(-20, 8), dy = k % 3 === 0 ? 0 : r(-40, -2)
+      add(OP.samplePositionP, 'place', ofBits(i), dx, dy, end, f(1 / end))
+    }
+  }
+  // subnormal
+  for (let k = 0; k < 24; k++) add(OP.pmul, 'subnormal', r(-80, -64), r(-80, -64))
+  for (let k = 0; k < 24; k++) add(OP.padd, 'subnormal', ofBits(1 + (next() & 0x3fffff)), ofBits(1 + (next() & 0x3fffff)))
+  for (let k = 0; k < 8; k++) add(OP.pin, 'subnormal', ofBits(1 + (next() & 0x7fffff)))
+  for (let k = 0; k < 24; k++) add(OP.pinSqrt, 'subnormal', ofBits(1 + (next() & 0x7fffff)))
+  // control
+  for (let k = 0; k < 64; k++) { const a = r(-25, 25), b = r(-25, 25); add(OP.plainMulAdd, 'control', a, b, -P.pmul(a, b)) }
+  for (let k = 0; k < 64; k++) { const a = r(-20, 20); add(OP.plainAddSub, 'control', a, f(r(-60, -30) * Math.abs(a))) }
+  for (let k = 0; k < 64; k++) add(OP.cardDiv, 'control', r(-30, 30), r(-30, 30))
+  for (let k = 0; k < 64; k++) add(OP.cardSqrt, 'control', r(-60, 60, false))
+  for (let k = 0; k < 64; k++) { const a = r(-25, 25), b = r(-25, 25); add(OP.cardFma, 'control', a, b, -P.pmul(a, b)) }
+  for (let k = 0; k < 64; k++) { const a = r(-25, 25), b = r(-25, 25); add(OP.prodAdd, 'control', a, b, -P.pmul(a, b)) }
+  made = out
+  return out
+}
+
+/** the cases as words.wgsl reads them: 8 u32 a case */
+export const caseWords = (cases: Case[]) => {
+  const out = new Uint32Array(8 * cases.length)
+  cases.forEach((c, i) => {
+    out[8 * i] = c.op
+    c.args.forEach((v, k) => { out[8 * i + 1 + k] = bitsOf(v) })
+  })
+  return out
+}
+
+/** what the words entry reports: how many words differ from the model (the held families), how many of the subnormal
+ * family and of the controls, and the first few with their cases */
+export type WordsReport = {
+  ran: boolean, cases: number, differ: number, subnormal: number, controls: number, families: Partial<Record<Family, number>>,
+  /** the controls that differ, by op */
+  controlOps: Record<string, number>, first: string[], why?: string,
+}
+
+const sameWord = (got: number, want: number) => got === want || ((got & 0x7fffffff) === 0 && (want & 0x7fffffff) === 0)
+
+/** the card's words (2 u32 a case) against the model */
+export const wordsReport = (cases: Case[], got: Uint32Array): WordsReport => {
+  let differ = 0, subnormal = 0, controls = 0
+  const families: Partial<Record<Family, number>> = {}
+  const controlOps: Record<string, number> = {}
+  const first: string[] = []
+  cases.forEach((c, i) => {
+    const w0 = bitsOf(c.want[0]), w1 = bitsOf(c.want[1])
+    if (sameWord(got[2 * i]!, w0) && sameWord(got[2 * i + 1]!, w1)) return
+    families[c.family] = (families[c.family] ?? 0) + 1
+    if (c.family === 'control') {
+      controls++
+      controlOps[NAMES[c.op]!] = (controlOps[NAMES[c.op]!] ?? 0) + 1
+      return
+    }
+    if (c.family === 'subnormal') subnormal++
+    else differ++
+    if (first.length < 6) {
+      const hex = (u: number) => `0x${(u >>> 0).toString(16).padStart(8, '0')}`
+      first.push(`${c.family} ${NAMES[c.op]}(${c.args.map((v) => hex(bitsOf(v))).join(', ')}): ${hex(got[2 * i]!)} ${hex(got[2 * i + 1]!)}, not ${hex(w0)} ${hex(w1)}`)
+    }
+  })
+  return { ran: true, cases: cases.length, differ, subnormal, controls, families, controlOps, first }
+}

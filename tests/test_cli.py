@@ -1418,8 +1418,8 @@ def test_the_still_check_at_shot_refuses_the_shot_and_its_holds_count_in_the_fal
 
 
 def test_at_the_default_the_still_part_is_not_read_and_no_row_or_record_gains_a_field(monkeypatch, device):
-    """THE DEFAULT IS TODAY'S TO THE BIT: `still` 'keep', the reading is never made, no row and no score gains a
-    field, and the policy a run writes is the one it wrote before the flag."""
+    """THE DEFAULT IS TODAY'S TO THE BIT: `still` 'keep' and the share apart at `evaluate.IDENTITY`, the reading is never
+    made, no row and no score gains a field, and the policy a run writes is the one it wrote before the two flags."""
     monkeypatch.setattr(cli, 'shares', lambda f, tr: [0.0, 1.0])
     frames, tracks = captioned(device)
     made = []
@@ -1429,30 +1429,58 @@ def test_at_the_default_the_still_part_is_not_read_and_no_row_or_record_gains_a_
         plan = cli.choose(frames, tracks, policy=policy)
         rows = plan.made['frames'] + plan.made.get('held rows', [])
         assert not made and not any(k.startswith('pinned') for r in rows for k in r) and 'pinned blob' not in plan.made
-    assert (cli.DEFAULT.still, cli.TODAY.still) == ('keep', 'keep')
+    assert (cli.DEFAULT.still, cli.TODAY.still, cli.DEFAULT.apart_share) == ('keep', 'keep', evaluate.IDENTITY)
     browser = ['edge', 'blob', 'stuck', 'torn', 'carried', 'dragged', 'edge_deep', 'fill', 'ends', 'held_share', 'held_run',
                'drag_everywhere']
     assert list(cli.written(cli.DEFAULT)) == list(cli.written(cli.TODAY)) == browser
-    asked = replace(cli.DEFAULT, still='skip')
-    assert cli.written(asked) == asdict(asked)
+    asked = replace(cli.DEFAULT, still='skip', apart_share=0.03)
+    assert cli.written(asked) == asdict(asked) and cli.written(replace(asked, still='keep'))['apart_share'] == 0.03
     cli.choose(frames, tracks, policy=replace(cli.DEFAULT, still='skip'))
     assert made == [1]
 
 
-def test_the_flags_of_the_still_check():
+def test_the_share_apart_moves_only_the_bound_of_one_moving_image(monkeypatch, device):
+    """`apart_share` is the share under which 'auto' moves a shot as one image (`_order`), and only that: the lead's
+    support under `evaluate.IDENTITY` still repeats the shot, and the words say the bound asked."""
+    frames, tracks = captioned(device)
+    size = tuple(frames.shape[-2:])
+    two = lambda: [0.02, 1.0]
+    assert cli._order(tracks, two, 'auto', size) == (
+        ['repeat'], 'layers are switched off: 2.00% of the frame holds still over one moving track')
+    assert cli._order(tracks, two, 'auto', size, 0.03) == (
+        ['moved', 'repeat'], '2.00% of the frame holds still, under 3%: one moving image')
+    # the bound said as asked: 1.2% would say 1.20% is under it
+    assert cli._order(tracks, lambda: [0.012, 1.0], 'auto', size, 0.0125)[1] == (
+        '1.20% of the frame holds still, under 1.25%: one moving image')
+    assert cli._order(tracks, lambda: [0.001, 1.0], 'auto', size)[1] == (
+        '0.10% of the frame holds still, under 0.5%: one moving image')
+    weak = [tracks[0], tracks[1]._replace(support=0.004)]
+    assert cli._order(weak, two, 'auto', size, 0.03) == (
+        ['repeat'], 'no moving track carries 0.5% of the frame (at most 0.40%)')
+    monkeypatch.setattr(cli, 'shares', lambda f, tr: [0.02, 1.0])
+    assert cli.choose(frames, tracks).mode == 'repeat'
+    plan = cli.choose(frames, tracks, policy=replace(cli.DEFAULT, apart_share=0.03))
+    assert plan.mode == 'moved' and plan.why == ['2.00% of the frame holds still, under 3%: one moving image']
+
+
+def test_the_flags_of_the_still_check_and_the_share_apart():
     parser = __import__('argparse').ArgumentParser()
     cli.policy_arguments(parser)
     args = lambda *flags: cli.policy_of(parser.parse_args(list(flags)))
     assert args() == cli.DEFAULT
-    assert args('--fault', 'still=skip') == replace(cli.DEFAULT, still='skip')
+    assert args('--fault', 'still=skip', '--apart-share', '0.03') == replace(cli.DEFAULT, still='skip', apart_share=0.03)
     # every check, `still` too
     assert args('--faults', 'shot').still == 'shot' and args('--faults', 'keep') == KEEP
+    assert cli.Policy.of(apart_share=0.01).apart_share == 0.01
+    with pytest.raises(ValueError):
+        replace(cli.DEFAULT, apart_share=1.5)
     with pytest.raises(ValueError):
         replace(cli.DEFAULT, still='hold')
 
 
-@pytest.mark.parametrize('flags', [['--fault', 'still=hold'], ['--fault', 'Still=skip']])
-def test_a_bad_value_of_the_still_check_is_the_command_lines_usage_error(flags, capsys):
+@pytest.mark.parametrize('flags', [['--fault', 'still=hold'], ['--fault', 'Still=skip'], ['--apart-share', '-0.1'],
+                                   ['--apart-share', '2'], ['--apart-share', 'nan'], ['--apart-share', 'some']])
+def test_a_bad_value_of_the_still_check_or_the_share_apart_is_the_command_lines_usage_error(flags, capsys):
     for argv in (['convert', 'shot'] + flags, ['video.mkv'] + flags):
         with pytest.raises(SystemExit) as stop:
             (cli.main if argv[0] == 'convert' else episode.main)(argv)

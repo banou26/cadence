@@ -77,13 +77,13 @@ class Policy:
     share dragged, or in every shot with `drag_everywhere`; as 'shot', the share over the whole shot), 'still' (a part
     that holds its place on screen over a lasting run of frames shown moved, `pinned`: as 'skip' each output that
     carries one over STILL pixels in a window; as 'shot' any such output refuses the shot; 'keep' by default, so that
-    a run gives what it gave before the check, to the bit: it is for the shots over today's bound of
-    `evaluate.IDENTITY` apart).
+    a run gives what it gave before the check, to the bit: it is for the shots over today's `apart_share`).
     `edge_deep`: the edge counts from this depth (px); `fill`: 'own', a strip under `render.STRIP` px past frame n is
     that frame's own moved edge, 'neighbour', taken from the frames that show it; `ends`: the track holds at its end
     knots (`tracks.sample`); `held_share`, `held_run`: the fallback (`_fallback`), a shot with over that share of its
     outputs between source frames held, or a run of over that many showing a source frame, plays as the original
-    (1.0 and 10 ** 9: never). Whatever the
+    (1.0 and 10 ** 9: never). `apart_share`: 'auto' moves a shot as one image only when under this share of the
+    frame holds still or moves on a track of its own (`_order`; `evaluate.IDENTITY` by default). Whatever the
     policy, nothing to gain and the share of made up pixels over the whole frame rule a shot out, and a layered or
     planes attempt is gated as before. `TODAY` gives the converter of before 11 Dec to the bit."""
     edge: str = 'skip'
@@ -99,6 +99,7 @@ class Policy:
     held_run: int = 10 ** 9
     drag_everywhere: bool = False
     still: str = 'keep'
+    apart_share: float = evaluate.IDENTITY
 
     def __post_init__(self):
         for name in CHECKS:
@@ -110,6 +111,8 @@ class Policy:
             raise ValueError(f'edge depth must be at least 1, not {self.edge_deep}')
         if not 0 <= self.held_share <= 1:
             raise ValueError(f'the held share must be from 0 to 1, not {self.held_share}')
+        if not 0 <= self.apart_share <= 1:
+            raise ValueError(f'the share apart must be from 0 to 1, not {self.apart_share}')
 
     def skips(self) -> bool:
         """Whether any check holds outputs (`evaluate.made_up` then judges each output before it writes it)."""
@@ -118,9 +121,10 @@ class Policy:
     @classmethod
     def of(cls, faults: str | None = None, fault: list[str] = (), edge_depth: int | None = None,
            edge_fill: str | None = None, end_hold: str | None = None, held_share: float | None = None,
-           base: 'Policy | None' = None) -> 'Policy':
+           base: 'Policy | None' = None, apart_share: float | None = None) -> 'Policy':
         """The policy of the command line: `base` (DEFAULT), every check set to `faults`, then each NAME=VALUE of
-        `fault`, the edge's depth and fill, the hold at the end knots ('on' or 'off') and the fallback share."""
+        `fault`, the edge's depth and fill, the hold at the end knots ('on' or 'off'), the fallback share and the
+        share apart under which a shot is one moving image."""
         out = base or DEFAULT
         if faults is not None:
             out = replace(out, **dict.fromkeys(CHECKS, faults))
@@ -129,7 +133,7 @@ class Policy:
             if name not in CHECKS:
                 raise ValueError(f'no check {name!r}: one of {", ".join(CHECKS)}')
             out = replace(out, **{name: value})
-        changes = {'edge_deep': edge_depth, 'fill': edge_fill, 'held_share': held_share,
+        changes = {'edge_deep': edge_depth, 'fill': edge_fill, 'held_share': held_share, 'apart_share': apart_share,
                    'ends': None if end_hold is None else {'on': True, 'off': False}[end_hold]}
         return replace(out, **{k: v for k, v in changes.items() if v is not None})
 
@@ -143,7 +147,7 @@ class Policy:
 DEFAULT = Policy()
 # The fields of Policy that a run writes only where they differ from DEFAULT (`written`): those added after the
 # records the browser reads (`web/src/record`) were made.
-LATER = ('still',)
+LATER = ('still', 'apart_share')
 
 
 def written(policy: Policy) -> dict:
@@ -378,7 +382,8 @@ def _speed(track: Track, size: tuple[int, int]) -> float:
     return max(float((geometry.apply(step, corners) - corners).norm(dim=-1).max()) for step in steps) / k
 
 
-def _order(tracks: list[Track], carried: Callable[[], list[float]], mode: str, size: tuple[int, int]) -> tuple[list[str], str]:
+def _order(tracks: list[Track], carried: Callable[[], list[float]], mode: str, size: tuple[int, int],
+           apart: float = evaluate.IDENTITY) -> tuple[list[str], str]:
     lead = _lead(tracks)
     if lead is None:
         return ['repeat'], 'no moving track was found'
@@ -391,8 +396,8 @@ def _order(tracks: list[Track], carried: Callable[[], list[float]], mode: str, s
     if lead.support < evaluate.IDENTITY:
         return ['repeat'], f'no moving track carries {evaluate.IDENTITY:.1%} of the frame (at most {lead.support:.2%})'
     share, does = _apart(carried(), tracks)
-    if share < evaluate.IDENTITY:
-        return ['moved', 'repeat'], f'{share:.2%} of the frame {does}, under {evaluate.IDENTITY:.1%}: one moving image'
+    if share < apart:
+        return ['moved', 'repeat'], f'{share:.2%} of the frame {does}, under {apart * 100:g}%: one moving image'
     held = f'{share:.2%} of the frame {does} over one moving track'
     if not AUTO_LAYERS:
         return ['repeat'], f'layers are switched off: {held}'
@@ -684,8 +689,8 @@ def choose(frames: Tensor, tracks: list[Track], mode: str = 'auto', instants: li
            sink: Callable | None = None, longest: int | None = None, policy: Policy | None = None,
            levels: bool = False) -> Plan:
     """The one mode to convert the shot with, its outputs written as they are scored, so what is judged is what is
-    written. 'auto' tries 'layers' (`layered`) when at least `evaluate.IDENTITY` of the frame holds still or moves on
-    a second track (`shares`) and AUTO_LAYERS is on (off, such a shot is 'repeat', its reason starting 'layers are
+    written. 'auto' tries 'layers' (`layered`) when at least `policy.apart_share` (`evaluate.IDENTITY` at DEFAULT) of
+    the frame holds still or moves on a second track (`shares`) and AUTO_LAYERS is on (off, such a shot is 'repeat', its reason starting 'layers are
     switched off' and keeping the share), 'moved' when the whole frame is one moving image, 'repeat' when no moving
     track carries `evaluate.IDENTITY` of the frame (its support), and goes on to the next, in the end to 'repeat',
     while a mode does not apply, `problem` rules it out, or its outputs differ from both source frames around them on
@@ -710,7 +715,7 @@ def choose(frames: Tensor, tracks: list[Track], mode: str = 'auto', instants: li
     """
     count, policy = len(frames), DEFAULT if policy is None else policy
     instants = render.times(count) if instants is None else instants
-    order, reason = _order(tracks, lambda: shares(frames, tracks), mode, tuple(frames.shape[-2:]))
+    order, reason = _order(tracks, lambda: shares(frames, tracks), mode, tuple(frames.shape[-2:]), policy.apart_share)
     why, tried, clock = [reason], {}, dict.fromkeys(('layers', 'render', 'score', 'write'), 0.0)
     for m in order:
         if m == 'repeat':
@@ -941,6 +946,8 @@ def policy_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument('--end-hold', choices=('on', 'off'), help="the track held at its end knots (default off)")
     parser.add_argument('--held-share', type=_share, help='a moved shot with over this share of its outputs between '
                         'source frames held plays as the original (default 0.5; 1 never)')
+    parser.add_argument('--apart-share', type=_share, help='a shot is moved as one image only when under this share of '
+                        'the frame holds still or moves on a track of its own (default 0.005)')
     parser.add_argument('--today', action='store_true', help='the converter of before 11 Dec 2026 (the policy TODAY), '
                         'then the flags above')
 
@@ -948,7 +955,7 @@ def policy_arguments(parser: argparse.ArgumentParser) -> None:
 def policy_of(args: argparse.Namespace) -> Policy:
     """The `Policy` of the flags of `policy_arguments`."""
     return Policy.of(args.faults, args.fault, args.edge_depth, args.edge_fill, args.end_hold, args.held_share,
-                     TODAY if args.today else DEFAULT)
+                     TODAY if args.today else DEFAULT, args.apart_share)
 
 
 def main(argv: list[str] | None = None) -> None:

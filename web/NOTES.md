@@ -8209,12 +8209,26 @@ against 7.53, 8.18 against 8.17, and 2.94 against 2.92 for Overgeared
 are a redraw or an effect on a few frames (a figure's outlines as it
 turns, a flash) or a motion while the camera rests. In the reference's
 converted output of these shots, looked at as stills, nothing was seen
-carried, torn or stuck. Without the two samplings the live path on the
-PC converts Youjo 2350 and 11600, Yani Neko 18983, Wistoria 1405 and
+carried, torn or stuck. Without the two samplings, at `b139883` and so
+still with the 0.2% margin on the share, the live path on the PC
+converts Youjo 2350 and 11600, Yani Neko 18983, Wistoria 1405 and
 30417 (32 held, as the reference), Tongari 8771, and Overgeared 12 at
 16:43 (the pan the owner asked about on 14 December) and 21:08. Youjo
 4925, which the first sampling was added for, stays original at 3.67%,
-the reference's own number. No shot the reference refuses converts.
+the reference's own number. In that run no shot the reference refuses
+converted.
+
+That run is not this code: the margins are now 0 (the section above).
+Four shots that the 0.2% margin refused in it now read under 0.5% and
+go on to the library's frame checks, and no run has shown what those
+checks decide (the PC's numbers, share1's `table.tsv`, the share
+without the two samplings, the secondary tracks kept). The reference
+converts two of them: Yani Neko 6907 (0.42%) and Re:Zero 22015 (0.45%
+in the library, 0.34% in the reference). It refuses the other two at
+its own frame checks: Re:Zero 21216 (0.48%, refused for its holds) and
+Re:Zero 20653 (0.38% in the library, 0.30% in the reference). If the
+library's frame checks convert either of these two, Auto converts
+beyond the reference.
 
 What changed (`a1e22c8`): `sharesPlan` in `src/gate/order.ts` has no
 `local` parameter and gives each track but the lead one entry, the
@@ -8226,11 +8240,17 @@ which never had one; `colourMotion` reads tau's pairs; the third read
 keeps `plan.frames`, now fewer. New unit tests in
 `tests/gate/order.test.ts` keep the two scenarios the samplings were
 made for and expect `moved` on the live path with the reference's
-plan, and fail if a second sampling of a track is planned again.
+plan, and fail if a second sampling of a track is planned again. A
+test in `tests/analyse/shadow-planes.test.ts` (`e6a3a56`) drives the
+shadow itself with a lead that rests and a second track that moves:
+local, in Auto, in Keep or with no limit, it reads the same frames,
+asks the same fronts and gets the same shares as when not local.
 
 What stays: the weak secondary tracks of 13 December (`cbe746d`).
 Without them Tongari 01 at 23652 converts, which the reference leaves
-original at its share (0.67%).
+original at its share (0.67%). Until now only the hardware test held
+them; a unit test in `tests/analyse/shadow-planes.test.ts`
+(`70307fe`) now fails if the shadow leaves them out of the share.
 
 The private clip suite, the example built from this tree, Chromium
 and WebKit (Playwright's own, headless, muted): before the change of
@@ -8245,7 +8265,9 @@ eight cases pass in both browsers (`01b19ea`).
 
 Still owed: whole plays on both machines, since the gain above was
 measured on the PC and the library's share differs between the Mac and
-the PC on several shots; and the hardware test
+the PC on several shots. They must show Re:Zero 21216 (884.9 s) and
+20653 (861.4 s) staying original, as the reference leaves them, and
+what Yani Neko 6907 and Re:Zero 22015 give. And the hardware test
 `tests/analyse/shadow.gpu.test.ts` (`28381a7`), whose expectations
 were changed without a run: Youjo 4925 stays `layers` (share over
 3%), and Yani Neko 6907 and Wistoria 30417 now go to their gate and

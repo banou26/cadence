@@ -8172,6 +8172,12 @@ on 13 December, but if it now reads under 0.5% there, as the live
 library read 0.35% on the Mac, it goes on to its gate and that
 expectation fails.
 
+(Later on 19 December 2026: both are done. The whole plays on two
+machines found three shots converted beyond the reference, Tongari
+23652 among them, each on one machine only, and the hardware test
+passed at `7506acd` on the PC. See "The day's changes played on two
+machines, 19 December 2026" below.)
+
 The review of this change found three more readers. The example
 player (`examples/media-player`) still told the owner that Auto
 requires below 0.3%, in its Custom placeholder and its README, and
@@ -8230,6 +8236,12 @@ Re:Zero 20653 (0.38% in the library, 0.30% in the reference). If the
 library's frame checks convert either of these two, Auto converts
 beyond the reference.
 
+(Measured later on 19 December 2026, on both machines: Yani Neko
+6907 and Re:Zero 22015 convert as the reference does, and Re:Zero
+21216 stays original in the reference's words. Re:Zero 20653 reads
+0.57% on the Mac and stays original, and converts on the PC. See
+"The day's changes played on two machines, 19 December 2026" below.)
+
 What changed (`a1e22c8`): `sharesPlan` in `src/gate/order.ts` has no
 `local` parameter and gives each track but the lead one entry, the
 reference's centres, on every path. `sharesOf` keeps its `Math.max`:
@@ -8272,6 +8284,11 @@ what Yani Neko 6907 and Re:Zero 22015 give. And the hardware test
 were changed without a run: Youjo 4925 stays `layers` (share over
 3%), and Yani Neko 6907 and Wistoria 30417 now go to their gate and
 must hold the record's outputs (12 and 32).
+
+(Later on 19 December 2026: the whole plays ran on both machines,
+and Re:Zero 20653 does not stay original on the PC. The hardware test
+passed at `7506acd` on the PC. See "The day's changes played on two
+machines, 19 December 2026" below.)
 
 ## A seek into a group the player hands over with a picture lost, 19 December 2026
 
@@ -8378,3 +8395,271 @@ this step.
 
 Still owed: the same seeks in a browser on this Mac, and in the PC's
 rig at the tip.
+
+(Both done later on 19 December 2026, at `5b2e3ed`: see "The day's
+changes played on two machines, 19 December 2026" below.)
+
+## The day's changes played on two machines, 19 December 2026
+
+The margins at 0 and the share read as the reference's were measured
+in whole plays at `7506acd`: one Auto play of each of the seven
+reference episodes on this Mac (Playwright's Chromium 151, headless,
+muted) and Log Horizon 01 once more in WebKit 26.5, and the same seven
+plays on the PC (Chrome 158 in the rig, the RTX 5090). On the PC 206
+shots were then decided again with the video paused: on all 112 that
+both the play and the paused page decided, the paused answer was the
+play's to the bit. Every play reached the film's end with one worker
+run, no page or worker error and no fall back. On both machines all
+5,444 shots matched the reference's cuts one to one.
+
+### What converts
+
+Shots and seconds converted, against the reference and against
+live1, the Mac's play before the two changes (at `b139883`):
+
+| Episode | Reference | live1 (Mac) | Mac now | PC now |
+| --- | --- | --- | --- | --- |
+| Mushoku Tensei S2 01 | 9, 26.1 s | 7, 25.2 s | 9, 26.1 s | 9, 26.1 s |
+| Log Horizon 01 | 74, 313.7 s | 59, 246.9 s | 70, 285.9 s | 69, 279.7 s |
+| Youjo Senki S2 01 | 25, 95.7 s | 16, 67.4 s | 26, 98.9 s | 25, 95.7 s |
+| Re:Zero S3 04 | 49, 213.3 s | 37, 176.0 s | 47, 207.7 s | 48, 209.9 s |
+| Yani Neko 01 | 30, 103.7 s | 21, 72.6 s | 29, 100.9 s | 29, 100.9 s |
+| Wistoria S2 01 | 28, 78.4 s | 20, 59.3 s | 25, 69.2 s | 24, 66.5 s |
+| Tongari Boushi 01 | 26, 103.1 s | 20, 79.2 s | 27, 107.4 s | 25, 99.1 s |
+| All | 241, 934.1 s | 180, 726.7 s | 233, 896.2 s | 229, 878.0 s |
+
+Of the Mac's 233, the reference converts 231 (888.8 s); of the PC's
+229, it converts 228. With the paused answer for the shots its play
+gave up, the PC converts 233 (903.5 s). Every shot live1 converted is
+converted now on the Mac. It converts 53 shots (169.5 s) that live1
+did not, and these released them:
+
+- the share's margin: 36 shots (108.1 s), 35 of them the reference's;
+  the other is Tongari 23652 (below);
+- the support's margin: 4 (13.7 s), the slow one's: 2 (10.9 s), all
+  the reference's;
+- one sampling taken out: 11 (36.8 s), 10 of them the reference's;
+  the eleventh is Youjo 32833 (below).
+
+Still lost, shots the reference converts and the library does not:
+
+- the Mac: 10 shots (45.3 s). 8 (28.8 s) because the library's share
+  is over 0.5% where the reference's is under: Log Horizon 16738,
+  31218 and 31467, Re:Zero 21791 and 25535, Yani Neko 6271, Wistoria
+  22949 and 30006. Each was refused for the same reason in live1. 2
+  (16.5 s) were "already playing": Log Horizon 8810 and Wistoria's
+  first shot.
+- the PC, with the paused answer where the play gave up: 9 shots
+  (32.8 s), all for the share over 0.5%: the same 8, and Tongari 19751
+  (13:43.8), which the Mac converts.
+- Nothing on either machine is lost to a margin, to "not enough time"
+  or to a fault.
+
+The skipped frames, on the shots the reference converts too:
+
+- the Mac: 231 shots, 53,272 outputs; the plan holds 851 and the
+  reference 847. On 230 shots count and positions are equal. One
+  differs: Youjo 11600 (8:03.8), where the library holds 12 and the
+  reference 8. All 8 of the reference's match, and the library holds
+  4 more at the shot's start. It shows the source frame where the
+  reference moves the picture, the safe side.
+- the PC: 228 shots, 52,494 outputs, 827 held on both sides, every
+  count and position equal, Youjo 11600 too.
+- WebKit, Log Horizon 01: 70 shots, 17,139 outputs, 260 held on both
+  sides, all equal.
+
+WebKit converts the same 70 shots of Log Horizon 01 as Chromium
+(285.9 s), with the same outputs and held. That is 11 more than the
+lead's WebKit play at `03a30e0`. It loses the same 4 the Chromium
+play loses there (16738, 31218 and 31467 for the share, 8810 already
+playing) and converts nothing the reference leaves original.
+
+### Time
+
+On the Mac 12 shots (76.5 s) were given up for time, against 13
+(89.5 s) in live1: 11 "already playing" and 1 "not enough time". The
+reference converts 2 of them (16.5 s). The plan arrived a median of
+20.76 s before a converted shot began (p10 11.01 s), against 20.13 s
+(p10 11.10 s) in live1. 158 of 239,805 source frames were dropped
+(live1 330). As far as one play of each shows, the two changes did
+not cost time on the Mac: 53 more shots went through the frame checks
+and fewer were given up. In WebKit 4 shots (29.1 s) were given up,
+against 6 in the lead's play, with a median lead of 15.54 s against
+15.17 s, and no source frame was dropped.
+
+On the PC 79 shots (322.2 s) were given up: 78 "already playing" and
+1 "not enough time". The reference converts 4 of them (Log Horizon
+8810 and 31885, Wistoria 0 and 92), and paused the library converts
+all 4. The median lead was 18.47 s (p10 5.95 s). 224 source frames
+were dropped.
+
+Neither machine's timing is an acceptance. Four of the Mac's plays
+(Log Horizon 01 from a few minutes in, Youjo, Re:Zero and Yani Neko)
+ran at a lowered priority beside another project's work, and the
+PC's card was shared all through with a hardware test of this project
+and with PyTorch jobs of other studies.
+
+### The shots converted beyond the reference
+
+Three shots, each on one machine only. Where it converts, the
+library reads between 0.35% and 0.44%, and the old share margin
+refused from 0.3%, so all three sit where it refused. That margin
+also refused 35 shots the reference converts (103.9 s on the Mac).
+
+- Tongari Boushi 01, frames 23652 to 23753 (16:26.5, 4.3 s). The Mac
+  converts it at 0.3498%: 255 outputs, none held. The PC reads
+  0.6866% and leaves it original. The reference leaves it original:
+  0.67% moves on a track of its own. Forced to try it as one image,
+  the reference converts it, holds none of its 204 outputs between
+  source frames and carries the part at most 0.49 px. The share's
+  margin released it.
+- Youjo Senki S2 01, frames 32833 to 32909 (22:49.4, 3.2 s). The Mac
+  converts it at 0.4416%: 192 outputs, none held. The PC reads
+  0.7416% and leaves it original. The reference leaves it original:
+  0.73% moves on a track of its own, a second translation at 7.00 px
+  a frame beside the lead's 5.93. Forced, it converts with none of
+  154 held and carries the part at most 1.01 px. The sampling's
+  removal released it: live1 read 0.66% with the samplings. Without
+  them the Mac reads farther from the reference, not closer, the only
+  one of the 11 sampling releases where that happened. Nobody has
+  looked at this shot.
+- Re:Zero S3 04, frames 20653 to 20705 (14:21.4, 2.2 s). The PC
+  converts it at 0.3803%: 132 outputs, 18 held. The Mac reads 0.5732%
+  and leaves it original without reaching the frame checks. The
+  reference leaves it original at its frame checks: "0.30% of the
+  frame holds still, under 0.5%: one moving image | moved ruled out:
+  it changes 0.33% of the picture, under 0.5%: nothing to gain". Its
+  moved attempt held 50 outputs, each for motions taken back by the
+  next frame (31.6% of its changes of frame were dragged). Forced
+  with nothing held it reads a change of 1.74%.
+
+What the Re:Zero shot is, measured by phase correlation of the wall
+left of the figure against the shot's first frame: the background
+moves 0.29 px to the left after 1 frame, 7.98 after 8, 23.63 after 24
+and 48.42 after 52. It is a slow pan of about one pixel a frame,
+which the lead track follows. The figure in front stays in place on
+the screen. A conversion as one image moves the wall as it should and
+carries the figure's outlines by half a step at most (0.6 px on
+average, 0.95 px at the largest step of 1.91 px) on the outputs it
+does not hold.
+
+Where the holds part, the two sides read other tracks. The reference
+has a translation at 1.04 px a frame (0.0081) and the identity
+(0.0058). The library on the RTX 5090 (the harness's `shadowGate` with
+the live path's options, at the tip) has the identity (0.0102), the
+lead at 1.19 px a frame over all 53 frames (0.0069) and a second
+translation at 0.46 px over 14 frames (0.0031), and reads 0.38% moving
+on a track of its own. Its drag check found over 10% of the motions
+taken back at five changes of frame (12 of 78, 10 of 76, 9 of 78, 67
+of 75 and 66 of 77), so it held 18 outputs, all among the reference's
+50. It shows 32 outputs that the reference holds. With its 18 held,
+the library's own "nothing to gain" check read the change over 0.5%
+and let the shot go on. No study has gone further into why the drag
+checks part.
+
+Nobody has watched any of the three in motion. On the PC the
+reference forced on the Re:Zero shot was saved as stills and two
+short videos; the library's own pictures were not taken, and nobody
+has called the shot clean or damaged. Stills cannot show a motion
+that goes and comes back between frames.
+
+### The four named shots
+
+The section of the share above named four shots that would reach the
+frame checks unmeasured. On both machines:
+
+- Yani Neko 6907 (4:48.1): converts, 180 outputs, 12 held at the
+  reference's positions (0.424% on the Mac, 0.4229% on the PC).
+- Re:Zero 22015 (15:18.2): converts, 72 outputs, none held (0.454%,
+  the reference 0.34%).
+- Re:Zero 21216 (14:44.9): original, in the reference's own words:
+  "refused: 60 of its 94 outputs between source frames held, over
+  50%" (0.477%).
+- Re:Zero 20653 (14:21.4): original on the Mac at the share, converted
+  on the PC (above).
+
+### The two machines
+
+The same commit and the same worker file decide 6 of 5,444 shots
+differently. Two are time on the PC: Log Horizon 31885 and Wistoria
+92 were "already playing" there, and paused they convert as on the
+Mac. The other four are the machine, each confirmed paused on the PC:
+the three shots above, and Tongari 19751, which the Mac converts at
+0.4957% as the reference does (0.28%) and the PC leaves original at
+12.7954%. So 4 of 5,444 shots are decided differently by the graphics
+hardware.
+
+813 shots state a share on both machines. 51 differ by more than
+0.05 points (36 higher on the PC, 15 lower). 5 sit on opposite sides
+of 0.5%: the four above and Re:Zero 8586 (0.5792% on the PC, 0.4952%
+on the Mac), which both leave original. On the 228 shots both convert
+the outputs and held positions are equal on 227; the other is Youjo
+11600.
+
+Why, as far as a study in progress on the PC has it (its two
+adapters, the RTX 5090 and the integrated AMD part, with the same
+browser, decoder and system, on 26 shots; nothing of it has landed):
+the decoded planes are equal on every shot, and the first stage whose
+result differs between the adapters is the seeds' transform, on 25 of
+25 shots. With the plain build 2 decisions and 21 of 25 shares differ
+(Tongari 19751: 12.80% on the RTX 5090, 0.496% and converted on the
+AMD part; Re:Zero 21791: 0.576% against 0.034% and converted). With
+the arithmetic of the kernels after the planes pinned, a build that is
+not landed, the two adapters give the same decision and the same
+share to the last digit on 26 of 26 shots. One pixel in the evidence's
+counts and the last bits of its noise percentiles still differ.
+`seeds.gpu.test.ts` passes on both trees (165).
+
+### The seek repair at the tip
+
+At `5b2e3ed`, on the PC (Chrome 158 in the rig, the RTX 5090), the
+seek study's own seeks against the example built at the tip, compared
+row by row with its patched build on whether the seek ended, where the
+run starts, the worker's answer and the decision:
+
+- the 8 reproduction places of Log Horizon 01 (six paused, two
+  playing): all 8 end with a decision, all 8 rows equal the study's;
+- one paused seek into each of the 19 open groups: all 19 end with a
+  decision and equal the study's. At `b139883`, 14 of the 19 ended in
+  `original`;
+- the sweep of 180 seeks through Log Horizon 01 and Mushoku Tensei S2
+  01: all end with a decision, none with `original`. 178 rows equal
+  the study's. The other two are playing seeks in Mushoku Tensei (510
+  and 990 s) whose first decision is another shot of the same play.
+
+So 207 seeks, and none falls back.
+
+On this Mac, paused seeks in Log Horizon 01 with the library on and
+then off: in WebKit at the tip the seek to 182.9 s ends in 0.5 s, and
+the worker posts `ready`, then 1 plan and 2 decisions. At `03a30e0`
+the same seek posted `original` ("The video does not have a continuous
+24 fps timeline."). The seeks to 447.4 and 951.9 s never end in
+WebKit, with the library on or off. In Chromium 151 the seeks to
+182.9, 447.4 and 951.9 s never end, with the library on or off, at
+the tip and at `03a30e0`, on a decode error of the system's decoder.
+The control seek to 300 s ends everywhere (in 0.8 s at the tip). So
+on this Mac the repair shows in WebKit at 182.9 s; the seeks that
+never end are the player's (BAN-132) and hide Cadence's part.
+
+### Verification of `5b2e3ed`
+
+On this Mac, `npm run test:player` (the installed player checks and
+the private clip suite) exited 0 in Chromium and in WebKit. In both:
+`over-pan` Auto 357 outputs, `over-holds` Auto 418, `over-short` Keep
+133 and Auto to Keep 133, `over-late` Keep 330, `over-long` Keep 745,
+`over-buffer` Keep 297, `over-resume` Auto 867, and `nia-camera` Keep
+0 and Auto to Keep 0 (kept original: "stationary detail contradicts
+the camera motion").
+
+On the PC the hardware project (`--project gpu`, both adapters) runs
+file by file beside other work on the machine, so it gives results
+and no timing acceptance. Passed by 17:12 JST: `analyse/analyst` (28
+tests, 13 skipped), `gate/order` (70), `analyse/replay` (1),
+`stream/end` (1),
+`gate/attempt` (23), `source` (18), `analyse/equal` (1), `source/i420`
+(14), `device` (5) and `gate/gate` (64). `analyse/shadow` passed at
+`7506acd` (27 passed, 4 skipped). The lead adds the rest of the
+hardware project and the unit project of the PC when they have run.
+
+No file under `src/` or `tests/` (the Python reference) changed since
+`b139883`, so the Python suite was not run.

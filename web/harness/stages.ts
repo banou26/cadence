@@ -57,13 +57,20 @@ export const stagesSession = async (base64: string, shots: number, ask: { on: bo
     out.ms = performance.now() - t0
     handle({ type: 'give-end', from: 0, to: 0 })
     tapStop()
+    // the harness log (CADENCE_TAP=1) goes on, with this session's submits
+    if (logging) {
+      tapped.push(...out.submits)
+      tapSubmits(true)
+    }
   }
 }
 
 // (pin1) The tap's per-submit log in this page, for every harness entry (tests/rig.ts with CADENCE_TAP=1): each submit
 // of the link card and of the evidence kept until taken. The tap makes its stages too, and they are dropped.
 const tapped: Extract<Diagnostic, { type: 'diagnostic-submit' }>[] = []
+let logging = false
 export const tapSubmits = (on: boolean) => {
+  logging = on
   if (on) askTap({ type: 'diagnostic-stages', on: true }, (m) => { if (m.type === 'diagnostic-submit') tapped.push(m) })
   else tapStop()
 }

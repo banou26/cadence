@@ -7,7 +7,6 @@ conversion; the shots' videos are joined and the sound added at the end.
 """
 
 import argparse
-import dataclasses
 import functools
 import itertools
 import json
@@ -1002,7 +1001,7 @@ def convert(path: str | Path, start: float, duration: float, fps: Fraction = io.
     began, name = time.time(), _name(path, start)
     folder = io.run_folder(name, what, {'video': str(path), 'start': start, 'duration': duration, 'fps': str(fps),
                                         'first frame': source.first, 'side by side': side, 'complete': complete,
-                                        'policy': dataclasses.asdict(policy or cli.DEFAULT)})
+                                        'policy': cli.written(policy or cli.DEFAULT)})
     parts, found, done = folder / 'parts', Scan([], [], [], [], {}), []
     for shot in shots(source, parts, fps, device, side, found, policy):
         a, b = shot['frames']

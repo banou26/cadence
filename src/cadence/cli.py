@@ -20,7 +20,7 @@ import torch
 import torch.nn.functional as F
 from torch import Tensor
 
-from . import evaluate, geometry, io, render, seam
+from . import evaluate, geometry, io, pinned, render, seam
 from . import layers as layers_
 from . import planes as planes_
 from . import tracks as tracks_
@@ -54,7 +54,10 @@ OFF = 1.0
 # taken back would cross the bound alone (on the 49 shots refused as dragged in runs 1898 to 1904, the changes under
 # it hold 5 of their 15,403 motions taken back).
 DRAG_JUDGED = 10
-CHECKS = ('edge', 'blob', 'stuck', 'torn', 'carried', 'dragged')
+# A still part carried with the picture is held over STILL pixels in one window, the gate's smallest damage (as TORN:
+# more than a 4 x 4 piece; the studies' level A, overlay1 and overlay2 of 19 Dec 2026).
+STILL = TORN
+CHECKS = ('edge', 'blob', 'stuck', 'torn', 'carried', 'dragged', 'still')
 ACTS = ('keep', 'skip', 'shot')
 
 
@@ -63,14 +66,19 @@ class Policy:
     """What a moved shot does when a check finds an output wrong (the owner, 11 Dec 2026: "turn them on/off as we
     want as flags, so users can choose to have frame perfect, or skipped frames, or whole scene discarded").
 
-    One of ACTS per check of CHECKS: 'keep', the output stays moved (the check is still read and reported);
+    One of ACTS per check of CHECKS: 'keep', the output stays moved (the check is still read and reported, but for
+    'still', which is then not read at all);
     'skip', the output is HELD: written as its nearest source frame, unmoved, to the bit, the rest of the shot
     converted; 'shot', the shot plays as the original, as the gate did before 11 Dec (the attempt stops at the first
     row that crosses the check's bound). The checks: 'edge' (the strip at the frame's edge: `edge`; as 'shot', any
     flagged output refuses the shot), 'blob' (made up pixels), 'stuck', 'torn' (and a front torn at the frame's edge),
     'carried' (as 'skip' each output that carries a held drawing over the bound; as 'shot' one carried over two
     frame pairs, `carried lasting`), 'dragged' (as 'skip', each change of source frame taken back, in a shot over the
-    share dragged, or in every shot with `drag_everywhere`; as 'shot', the share over the whole shot).
+    share dragged, or in every shot with `drag_everywhere`; as 'shot', the share over the whole shot), 'still' (a part
+    that holds its place on screen over a lasting run of frames shown moved, `pinned`: as 'skip' each output that
+    carries one over STILL pixels in a window; as 'shot' any such output refuses the shot; 'keep' by default, so that
+    a run gives what it gave before the check, to the bit: it is for the shots over today's bound of
+    `evaluate.IDENTITY` apart).
     `edge_deep`: the edge counts from this depth (px); `fill`: 'own', a strip under `render.STRIP` px past frame n is
     that frame's own moved edge, 'neighbour', taken from the frames that show it; `ends`: the track holds at its end
     knots (`tracks.sample`); `held_share`, `held_run`: the fallback (`_fallback`), a shot with over that share of its
@@ -90,6 +98,7 @@ class Policy:
     held_share: float = 0.5
     held_run: int = 10 ** 9
     drag_everywhere: bool = False
+    still: str = 'keep'
 
     def __post_init__(self):
         for name in CHECKS:
@@ -132,6 +141,17 @@ class Policy:
 # as the original (of the 283 attempts of runs 1898 to 1904, 20 carry its words: 12 that would convert without it
 # and 8 that have nothing to gain anyway; real runs of 12 Dec).
 DEFAULT = Policy()
+# The fields of Policy that a run writes only where they differ from DEFAULT (`written`): those added after the
+# records the browser reads (`web/src/record`) were made.
+LATER = ('still',)
+
+
+def written(policy: Policy) -> dict:
+    """The policy as a run's record keeps it: every field of `policy`, but those of LATER only where they differ
+    from DEFAULT, so that a run at DEFAULT writes what it wrote before they were flags."""
+    return {k: v for k, v in asdict(policy).items() if k not in LATER or v != getattr(DEFAULT, k)}
+
+
 # The converter as it was before 11 Dec 2026, to the bit: the edge is not read for a verdict, every other check
 # refuses the shot, the strip is taken from the neighbours, the track goes on past its end knots.
 TODAY = Policy(edge='keep', blob='shot', stuck='shot', torn='shot', carried='shot', dragged='shot', fill='neighbour',
@@ -416,6 +436,9 @@ def _patch(made: dict, layered: bool, policy: Policy | None = None) -> str | Non
     if on('torn') and made['border blob'] > BORDER:
         return (f"a moving drawing torn at the frame's edge: {made['border blob']} pixels in the rows its track "
                 f'brings in that the other frame does not show, in a {evaluate.WINDOW} px window, over {BORDER}')
+    if on('still') and made.get('pinned blob', 0) > STILL:
+        return (f'a still part of {made["pinned blob"]} pixels in a {evaluate.WINDOW} px window carried with the '
+                f'picture though it holds its place on screen over {pinned.LASTING} source frames or more, over {STILL}')
     return None
 
 
@@ -425,7 +448,8 @@ def _held(row: dict, policy: Policy = DEFAULT) -> str | None:
     pixels or BLOB pixels held in place in one window; a tear over TORN_ONCE, or over TORN while an output shown
     within `evaluate.PERSIST` frames has one too (the second of the pair: the first, alone, is not seen), or a front
     torn at the frame's edge over BORDER; a held drawing carried over CARRIED (each output that shows it: a pair of
-    frames that cannot tell a hold from a redraw costs one output, not the shot)."""
+    frames that cannot tell a hold from a redraw costs one output, not the shot); a still part carried with the
+    picture over STILL (`pinned`: credits, a letterbox's edge)."""
     on = lambda name: getattr(policy, name) == 'skip'
     if on('blob') and row['blob'] > BLOB:
         return f'a patch of {row["blob"]} made up pixels in a {evaluate.WINDOW} px window of this output, over {BLOB}'
@@ -444,6 +468,10 @@ def _held(row: dict, policy: Policy = DEFAULT) -> str | None:
     if on('torn') and row['border blob'] > BORDER:
         return (f"a moving drawing torn at the frame's edge: {row['border blob']} pixels in the rows its track brings "
                 f'in that the other frame does not show, in a {evaluate.WINDOW} px window of this output, over {BORDER}')
+    if on('still') and row.get('pinned blob', 0) > STILL:
+        return (f'a still part carried {row["pinned carry"]:.1f} px with the picture though it holds its place on screen '
+                f'over {pinned.LASTING} source frames or more: {row["pinned"]} pixels, {row["pinned blob"]} in a '
+                f'{evaluate.WINDOW} px window of this output, over {STILL}')
     return None
 
 
@@ -620,6 +648,9 @@ def _attempt(frames: Tensor, tracks: list[Track], mode: str, instants: list[floa
             start, inner = time.time(), clock['render'] + clock['write']
             holding = pol is not None and pol.skips()
             edged = lambda: next(iter(flagged.values()), None) if pol is not None and pol.edge == 'shot' else None
+            # the still part is read only where its check is not 'keep': at DEFAULT a row is what it was before it
+            pins = (pinned.Reader(sub, _lead(tr), pol.ends)
+                    if pol is not None and pol.still != 'keep' and _lead(tr) is not None else None)
             made = evaluate.made_up(sub, tr, draw, classes, drawn, lambda t, image: put(next(shown) + p.first, image),
                                     still=_still(tr, split) if kind == 'planes' else None,
                                     stop=lambda row: check and (_patch(row, classes is not None, pol) or edged()),
@@ -627,7 +658,7 @@ def _attempt(frames: Tensor, tracks: list[Track], mode: str, instants: list[floa
                                     hold=(lambda t, row: (flagged.get(t) if pol.edge == 'skip' else None)
                                           or (_held(row, pol) if row is not None else None)) if holding else None,
                                     taken_back=_taken if holding and pol.dragged == 'skip' and (pol.drag_everywhere or local)
-                                    else None, ends=pol.ends if pol is not None else False)
+                                    else None, ends=pol.ends if pol is not None else False, pins=pins)
             clock['score'] += time.time() - start - (clock['render'] + clock['write'] - inner)
             if reader is not None:
                 made['edges'], made['tau'] = edges, reader.tau
@@ -770,7 +801,7 @@ def convert(shot: str | Path, fps: Fraction = io.FPS_OUT, what: str = 'convert',
     summary = {'shot': name, 'frames': len(frames), 'fps': str(fps), 'mode': plan.mode, 'why': plan.why,
                'converted': plan.mode != 'repeat', 'moved': plan.made['moved'] if plan.made else 0.0,
                'holds still': evaluate.still_share(tracks), 'tried': plan.tried, 'scores': scores,
-               'policy': asdict(DEFAULT if policy is None else policy)} | held_of(plan)
+               'policy': written(DEFAULT if policy is None else policy)} | held_of(plan)
     (folder / 'tracks.json').write_text(json.dumps(tracks_json(tracks), indent=1) + '\n')
     (folder / 'summary.json').write_text(json.dumps(summary, indent=1) + '\n')
     return summary, folder
@@ -957,7 +988,7 @@ def main(argv: list[str] | None = None) -> None:
         policy = policy_of(args)
         results = scores(frames, tracks_.estimate(frames), args.mode, Fraction(args.fps), policy=policy)
         _report(io.run_folder(Path(args.shot).name, 'evaluate', {'mode': args.mode, 'fps': args.fps,
-                                                                  'policy': asdict(policy)}), results)
+                                                                  'policy': written(policy)}), results)
     elif args.command == 'all':
         lines = []
         for shot in sorted(p for p in (io.ROOT / 'work' / 'shots').iterdir() if p.is_dir() and not p.is_symlink()):

@@ -11,7 +11,7 @@ import sys
 import threading
 import time
 from concurrent.futures import Future
-from dataclasses import asdict, replace
+from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
@@ -1303,7 +1303,7 @@ def test_the_episode_command_converts_every_shot_under_its_policy_and_the_run_ke
                   '--held-share', '0'])
     folder = Path(capsys.readouterr().out.splitlines()[-1])
     policy = replace(cli.DEFAULT, edge_deep=1, ends=True, held_share=0.0)
-    assert json.loads((folder / 'run.json').read_text())['settings']['policy'] == asdict(policy)
+    assert json.loads((folder / 'run.json').read_text())['settings']['policy'] == cli.written(policy)
     shot = json.loads((folder / 'shots.json').read_text())['shots'][2]
     last = shot['frames'][1] - shot['frames'][0]
     assert shot['mode'] == 'repeat' and shot['fell back'] is True

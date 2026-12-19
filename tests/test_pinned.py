@@ -1,15 +1,15 @@
 import math
+from dataclasses import replace
+
 import pytest
 import torch
 
-from cadence import evaluate, pinned, render
+from cadence import cli, evaluate, pinned, render
 from cadence import geometry as g
 from cadence.io import to_u16
 from cadence.model import Track
 
 SIZE = (128, 192)
-# the bound a row's `pinned blob` is held over (the gate's smallest damage, as `cli.TORN`)
-HELD = 16
 
 
 def pan(speed, count, device, support=0.9, angle=0.0):
@@ -113,7 +113,7 @@ def test_a_still_caption_over_a_pan_is_counted_where_the_pan_carries_it_a_pixel_
     made = moved_rows(tracks, frames)
     rows = {round(r['t'], 4): r for r in made['frames']}
     inside = [t for t in rows if 0 < t < len(frames) - 1]
-    assert inside and all(rows[t]['pinned blob'] > HELD for t in inside if off(t) == 0.4)
+    assert inside and all(rows[t]['pinned blob'] > cli.STILL for t in inside if off(t) == 0.4)
     # 0.2 of a frame of a 4 px pan carries it 0.8 px: under the floor, read from half a pixel only
     assert all(rows[t]['pinned blob'] == 0 < rows[t]['pinned half blob'] for t in inside if off(t) == 0.2)
     assert all(rows[t]['pinned carry'] == pytest.approx(1.6, abs=0.01) for t in inside if off(t) == 0.4)
@@ -138,7 +138,8 @@ def test_a_caption_that_fades_in_is_counted(device):
     tracks, frames = caption(device, gain=gain)
     rows = {round(r['t'], 4): r for r in moved_rows(tracks, frames)['frames']}
     carrying = [t for t in rows if 0 < t < 11 and off(t) == 0.4]
-    assert carrying and all(rows[t]['pinned blob'] > HELD for t in carrying)
+    assert carrying and all(rows[t]['pinned blob'] > cli.STILL for t in carrying)
+    assert all('a still part carried 1.6 px' in cli._held(rows[t], replace(cli.DEFAULT, still='skip')) for t in carrying)
 
 
 def test_a_blurred_caption_a_hold_under_six_frames_and_a_caption_in_the_edge_band_are_not_counted(device):

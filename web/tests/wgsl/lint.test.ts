@@ -105,6 +105,9 @@ describe('the WGSL lint counts each refused construct (one fixture a kind)', () 
     ['pin of a pinned value through a negation', ab('return pin(-pmul(a, b, z), z);'), { 'pin of pinned': 1 }],
     ['pin of a pinned lane', f('v: vec3f, z: f32', 'f32', 'return pin(pin3(v, z).x, z);'), { 'pin of pinned': 1 }],
     ['pin of a pinned field', ab('return pin(twoSumP(a, b, z).hi, z);'), { 'pin of pinned': 1 }],
+    ['pin of a pinned array element', ab('var q = array<f32, 2>(0.0, 0.0); q[0] = pmul(a, b, z); return pin(q[0], z);'), { 'pin of pinned': 1 }],
+    ['pin of an array element made pinned through an out pointer', 'fn g(p: ptr<function, f32>, a: f32, z: f32) { *p = pmul(a, a, z); }\n' +
+      ab('var q = array<f32, 2>(0.0, 0.0); g(&q[1], a, z); return pin(q[1], z);'), { 'pin of pinned': 1 }],
     ['pin of a value made pinned through a let pointer', ab('var v = 0.0; let p = &v; *p = pmul(a, b, z); return pin(v, z);'),
       { 'pin of pinned': 1 }],
     ['pin of a value made pinned through an out pointer', 'fn g(p: ptr<function, f32>, a: f32, z: f32) { *p = pmul(a, a, z); }\n' +

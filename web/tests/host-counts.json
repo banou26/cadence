@@ -47,6 +47,7 @@
     "src/source/host.ts": {},
     "src/source/i420.ts": {},
     "src/source/index.ts": {},
+    "src/stages.ts": {},
     "src/stream/ahead.ts": {},
     "src/stream/decoder.ts": {},
     "src/stream/measure.ts": {},

@@ -513,9 +513,11 @@ samplings were taken out on 19 Dec 2026. Their frames mostly show a redraw or an
 frame checks skip one by one, or a motion while the camera rests, which a conversion as one image leaves in place.
 On seven reference episodes they alone refused nine shots that the reference reads under 0.5%; the reference
 converts seven, and in the stills of the five studied nothing was carried, torn or stuck (web/NOTES.md, 19 Dec 2026).
-In whole plays on the Mac with the samplings out and the order's margins at 0, their removal released 11 shots; the
-reference converts 10. The eleventh, Youjo Senki S2 01 at 22:49.4, reads 0.44% on the Mac where the reference reads
-0.73% and converts beyond the reference there (section 7, Auto's margins). Do not add a sampling of the share again without such a measurement against the reference.
+That count was made at `b139883`, from the Mac's whole plays with the margins still in, and the conversions were
+tried on the PC. A later measurement, whole plays on the Mac at `7506acd` with the samplings out and the order's
+margins at 0, found that their removal released 11 shots; the reference converts 10. The eleventh, Youjo Senki S2 01
+at 22:49.4, reads 0.44% on the Mac where the reference reads 0.73% and converts beyond the reference there (section
+7, Auto's margins). Do not add a sampling of the share again without such a measurement against the reference.
 
 **Mode per shot (`cadence.cli`).** `moved` when the whole frame is one moving image, `layers` when part of the
 frame provably follows a second track (measured from the frames, not from track support: a pan that comes to
@@ -1574,9 +1576,9 @@ outputs for motions taken back, and what is left changes 0.33% of the picture, n
 old share margin, which refused from 0.3%, would refuse all three, and 35 shots the reference converts.
 
 A shot close to a bound can be decided differently by different graphics hardware. The same commit and
-worker file decided 4 of 5,444 shots differently on the two machines: the three above and Tongari
-Boushi 01 at 13:43.8, which the Mac converts at 0.4957% as the reference does and the PC leaves original
-(web/NOTES.md, 19 Dec 2026).
+worker file decided 4 of 5,444 shots differently on the two machines, apart from shots the PC gave up for
+time: the three above and Tongari Boushi 01 at 13:43.8, which the Mac converts at 0.4957% as the
+reference does and the PC leaves original (web/NOTES.md, 19 Dec 2026).
 
 Before accepting or saving a live camera move, compare the solved steps with the direct
 alignments between adjacent source pictures. A guess, a redraw and an alignment over two

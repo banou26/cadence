@@ -1250,7 +1250,7 @@ OVER = {'blob': {'blob': cli.BLOB + 1}, 'stuck': {'stuck blob': cli.BLOB + 1},
         'still': {'pinned blob': cli.STILL + 1, 'pinned': cli.STILL + 9, 'pinned carry': 1.6}}
 LASTING = {'carried': {'carried lasting': cli.CARRIED + 1}}
 WORDS = {'blob': 'made up pixels', 'stuck': 'held in place though the frames show them moving', 'torn': 'tear',
-         'carried': 'moved though the frames show it holding still', 'still': 'holds its place on screen'}
+         'carried': 'moved though the frames show it holding still', 'still': 'read in place on screen'}
 CLEAN = {'blob': 0, 'stuck blob': 0, 'torn blob': 0, 'torn twice': 0, 'carried blob': 0, 'carried lasting': 0,
          'border blob': 0, 'held back twice': 0.0}
 
@@ -1407,9 +1407,9 @@ def test_the_still_check_holds_the_outputs_that_carry_a_still_caption_and_skip_c
     carrying = [t for t in render.times(12) if near(t) == 0.4]
     assert carrying[-1] == 11.6
     assert plan.mode == base.mode == 'moved' and plan.made['held'] == carrying and base.made['held'] == []
-    assert all(w.startswith(f'a still part carried {2.0 if t == 11.6 else 1.6} px with the picture though it holds its '
-                            'place on screen over 6 source frames or more: ') and w.endswith('in a 15 px window of this output, over 16')
-               for t, w in zip(plan.made['held'], plan.made['held why']))
+    assert all(w.startswith('a part read in place on screen (within a pixel a frame, over 6 source frames or more) '
+                            f'carried {2.0 if t == 11.6 else 1.6} px with the picture: ')
+               and w.endswith('in a 15 px window of this output, over 16') for t, w in zip(plan.made['held'], plan.made['held why']))
     for (t, image), (u, other) in zip(attempts[-1][1], plain[-1][1]):
         assert t == u and torch.equal(image, io.to_float(frames[render.nearest(t, 12)]) if t in carrying else other)
     from test_pinned import episode_instants
@@ -1422,8 +1422,9 @@ def test_the_still_check_at_shot_refuses_the_shot_and_its_holds_count_in_the_fal
     monkeypatch.setattr(cli, 'shares', lambda f, tr: [0.0, 1.0])
     frames, tracks = captioned(device)
     shot_ = cli.choose(frames, tracks, policy=replace(cli.DEFAULT, still='shot'))
-    assert shot_.mode == 'repeat' and shot_.why[1].startswith('moved ruled out: a still part of ')
-    assert shot_.why[1].endswith('holds its place on screen over 6 source frames or more, over 16')
+    assert shot_.mode == 'repeat' and shot_.why[1].startswith('moved ruled out: a part read in place on screen (within '
+                                                              'a pixel a frame, over 6 source frames or more) carried ')
+    assert shot_.why[1].endswith('pixels in a 15 px window, over 16')
     between = [t for t in render.times(12) if t != math.floor(t)]
     held = cli.choose(frames, tracks, policy=replace(cli.DEFAULT, still='skip')).made['held']
     fell = cli.choose(frames, tracks, policy=replace(cli.DEFAULT, still='skip', held_share=len(held) / len(between) - 0.01))

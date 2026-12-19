@@ -1,5 +1,6 @@
-"""A still part carried with the picture: frame structure that holds its place on screen over a lasting run of source
-frames while the leading track moves, shown moved in an output. The reading of the check `still` (DESIGN.md 4.5).
+"""A still part carried with the picture: frame structure that stays in place on screen (within a pixel a frame) over a
+lasting run of source frames while the leading track moves, shown moved in an output. The reading of the check
+`still` (DESIGN.md 4.5).
 
 For source frame `n` of a shot (uint16, N x 3 x H x W) and its leading track (`cli._lead`), a pixel is PINNED where
 - the frame is sharp there (`sharp`): within a pixel of a step over `evaluate.NEAR` between two neighbours, so that
@@ -12,9 +13,10 @@ For source frame `n` of a shot (uint16, N x 3 x H x W) and its leading track (`c
   pixel `evaluate.REACH` px or more across the local structure, and on DECISIVE of them at least, the next frame moved
   back by that step correlates GAP less than in place. Where the pair's step is under REACH px at the frame's corners
   (a slow pan) the step from `n` to the frame of the run is read instead, against frame `n`.
-Every displacement is read as the part of it the window's structure can show (`visible`): on a straight edge the part
-across it, elsewhere all of it. A line moved along itself looks the same to the window and to the eye, and a drawing
-that follows the camera contradicts it only on the pairs where it is redrawn, never on all of them.
+Every displacement but the slow pair's test at the frame's corners is read as the part of it the window's structure
+can show (`visible`): on a straight edge the part across it, elsewhere all of it. A line moved along itself looks the
+same to the window and to the eye, and a drawing that follows the camera contradicts it only on the pairs where it is
+redrawn, never on all of them.
 
 At an output at `t` (frame `n` its nearest), a pinned pixel is COUNTED where frame `n` covers the output under the lead
 moved to `t`, the lead brought what the output shows there from FLOOR px or more away (visibly), the output lies over
@@ -23,9 +25,12 @@ check's). Counted pixels are judged inside the GRAPHIC REGIONS of frame `n` and 
 every BLOCK px square that holds BLOCK pinned pixels or more (as many as a line across it), not a speck of a few pixels
 that happens to stay in place.
 
-Measured by the studies overlay1 and overlay2 (19 Dec 2026, `out/agents/overlay1/report.md`, `overlay2/report.md`) on
-the seven reference episodes: the letterbox of Wistoria 18:45 (1913-s684) is counted on 215 of its 256 outputs shown,
-the credits of Re:Zero 0:07 (1911-s004) on every output from 7.4, those carried 2.3 px too, where `carried` counts none.
+Measured by the studies overlay1 and overlay2 (19 Dec 2026, on the PC `out/agents/overlay1/report.md`,
+`overlay2/report.md`) on the seven reference episodes: the letterbox of Wistoria 18:45 (1913-s684) is counted on 215 of
+its 256 outputs inside the shot, the credits of Re:Zero 0:07 (1911-s004) on every output from 7.4, those carried 2.3 px
+too, where `carried blob` reads 48, under its bound of 50 (`cli.CARRIED`). Those counts are of the outputs inside the
+shot (the study read none past its ends); with them, of the two outputs past each shot's ends one is counted (128.2 and
+70.2: 216 of 258 for the letterbox; still1-repair's golden run, 20 Dec 2026).
 """
 
 import torch
@@ -52,7 +57,8 @@ DECISIVE = 2
 FLOOR = 1.0
 HALF = 0.5
 # The band at the frame's edge left to the edge check (`cli.Policy.edge_deep` by default: the owner's decision of
-# 11 Dec that strips of a few rows there are not damage; without it 1909-s757 counted its bottom rows).
+# 11 Dec that strips of a few rows there are not damage; without it 1909-s757 counted its bottom rows). Fixed: it does
+# not follow `--edge-depth`.
 EDGE = 8
 # A graphic region: a square of BLOCK px holding BLOCK pinned pixels (specks of 20 to 60 px reached the window bound
 # without it, overlay1).

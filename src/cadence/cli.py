@@ -78,7 +78,7 @@ class Policy:
     'carried' (as 'skip' each output that carries a held drawing over the bound; as 'shot' one carried over two
     frame pairs, `carried lasting`), 'dragged' (as 'skip', each change of source frame taken back, in a shot over the
     share dragged, or in every shot with `drag_everywhere`; as 'shot', the share over the whole shot), 'still' (a part
-    that holds its place on screen over a lasting run of frames shown moved, `pinned`: as 'skip' each output that
+    read in place on screen over a lasting run of frames shown moved, `pinned`: as 'skip' each output that
     carries one over STILL pixels in a window; as 'shot' any such output refuses the shot; 'keep' by default, so that
     a run gives what it gave before the check, to the bit: it is for the shots over today's `apart_share`; set by its
     name alone, never by `faults`, FAULTS).
@@ -150,7 +150,8 @@ class Policy:
 # and 8 that have nothing to gain anyway; real runs of 12 Dec).
 DEFAULT = Policy()
 # The fields of Policy that a run writes only where they differ from DEFAULT (`written`): those added after the
-# records the browser reads (`web/src/record`) were made.
+# records the browser reads (`web/src/record`) were made. Their DEFAULT values are frozen: a record without one means
+# that value, whatever the commit; a field whose DEFAULT changes leaves LATER and is written always from then on.
 LATER = ('still', 'apart_share')
 
 
@@ -446,8 +447,8 @@ def _patch(made: dict, layered: bool, policy: Policy | None = None) -> str | Non
         return (f"a moving drawing torn at the frame's edge: {made['border blob']} pixels in the rows its track "
                 f'brings in that the other frame does not show, in a {evaluate.WINDOW} px window, over {BORDER}')
     if on('still') and made.get('pinned blob', 0) > STILL:
-        return (f'a still part of {made["pinned blob"]} pixels in a {evaluate.WINDOW} px window carried with the '
-                f'picture though it holds its place on screen over {pinned.LASTING} source frames or more, over {STILL}')
+        return (f'a part read in place on screen (within a pixel a frame, over {pinned.LASTING} source frames or more) '
+                f'carried with the picture: {made["pinned blob"]} pixels in a {evaluate.WINDOW} px window, over {STILL}')
     return None
 
 
@@ -457,8 +458,9 @@ def _held(row: dict, policy: Policy = DEFAULT) -> str | None:
     pixels or BLOB pixels held in place in one window; a tear over TORN_ONCE, or over TORN while an output shown
     within `evaluate.PERSIST` frames has one too (the second of the pair: the first, alone, is not seen), or a front
     torn at the frame's edge over BORDER; a held drawing carried over CARRIED (each output that shows it: a pair of
-    frames that cannot tell a hold from a redraw costs one output, not the shot); a still part carried with the
-    picture over STILL (`pinned`: credits, a letterbox's edge)."""
+    frames that cannot tell a hold from a redraw costs one output, not the shot); a part read in place on screen
+    carried with the picture over STILL (`pinned`: credits, a letterbox's edge; the words say what the reading found,
+    since a part on a motion of its own is flagged now and then, overlay2's plane of 1910-s157)."""
     on = lambda name: getattr(policy, name) == 'skip'
     if on('blob') and row['blob'] > BLOB:
         return f'a patch of {row["blob"]} made up pixels in a {evaluate.WINDOW} px window of this output, over {BLOB}'
@@ -478,8 +480,8 @@ def _held(row: dict, policy: Policy = DEFAULT) -> str | None:
         return (f"a moving drawing torn at the frame's edge: {row['border blob']} pixels in the rows its track brings "
                 f'in that the other frame does not show, in a {evaluate.WINDOW} px window of this output, over {BORDER}')
     if on('still') and row.get('pinned blob', 0) > STILL:
-        return (f'a still part carried {row["pinned carry"]:.1f} px with the picture though it holds its place on screen '
-                f'over {pinned.LASTING} source frames or more: {row["pinned"]} pixels, {row["pinned blob"]} in a '
+        return (f'a part read in place on screen (within a pixel a frame, over {pinned.LASTING} source frames or more) '
+                f'carried {row["pinned carry"]:.1f} px with the picture: {row["pinned"]} pixels, {row["pinned blob"]} in a '
                 f'{evaluate.WINDOW} px window of this output, over {STILL}')
     return None
 
@@ -952,7 +954,9 @@ def policy_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument('--held-share', type=_share, help='a moved shot with over this share of its outputs between '
                         'source frames held plays as the original (default 0.5; 1 never)')
     parser.add_argument('--apart-share', type=_share, help='a shot is moved as one image only when under this share of '
-                        'the frame holds still or moves on a track of its own (default 0.005)')
+                        f'the frame holds still or moves on a track of its own (default {evaluate.IDENTITY:g}; the '
+                        "lead's support test stays at it); meant with --fault still=skip: alone, a still part carried "
+                        'under 3 px is shown moved')
     parser.add_argument('--today', action='store_true', help='the converter of before 11 Dec 2026 (the policy TODAY), '
                         'then the flags above')
 

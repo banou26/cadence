@@ -436,38 +436,54 @@ No single score sees everything, so a change is judged on all of them together.
   staff: 6). Layered, ep-a326's embers read 46 and Log Horizon 300's credits 204; every kept layered attempt of six
   runs reads 12 or less (ep-a457). The proof against every moving track only lowers a reading: of the 214 moved
   attempts, 41 have a second moving track, eight readings fell (Yani Neko 183 27 to 5) and no verdict moved.
-- **Pinned pixels** (`cadence.pinned`, read only for the check `still`, off by default): a part that holds its
-  place on screen over a lasting run of source frames while the leading track moves, shown moved. Frame n's pixel is
-  pinned where it lies within a pixel of a step over 24 codes (`evaluate.NEAR`: moving it a pixel changes it past
-  NEAR; a defocused edge has no such step), its 7 x 7 window of luma correlates (normalised: blind to gain and offset,
-  so credits that fade stay in place) at 0.9 or more with the next frame's window moved a pixel at most, frame to
-  frame, over a run of 6 frames or more through n (longer than a drawing's hold on fours), and the run contradicts the
-  lead wherever the lead visibly moves it: on EVERY pair of the run whose step moves the pixel 2 px (`evaluate.REACH`)
-  or more across the local structure, and on 2 of them at least, the next frame moved back by that step correlates
-  0.2 less than in place (a pair under 2 px at the corners is read from frame n over the longer step). Every
-  displacement counts only for the part the window's structure can show, sqrt(d'Jd / l1) with J the 7 x 7 structure
-  tensor: on a straight edge the part across it. At an output it counts where frame n covers the output under the
-  lead, the lead brought the pixel 1 px or more (visibly) and the output lies over 24 codes from frame n's pixel, 8 px
-  or more from the frame's edge (strips there are the edge check's), inside a graphic region (a 63 px square holding
-  63 pinned pixels, in frame n or the 6 before it read so far: not a speck that happens to stay), as the most in one
-  15 px window (`pinned blob`, held over `cli.STILL`, 16, the gate's smallest damage as `cli.TORN`). The row also
-  keeps `pinned` (the counted pixels), `pinned carry` (their largest visible carry), `pinned half blob` (from half a
-  pixel: lyrics and captions carried 0.8 px on slow pans) and `pinned anywhere blob` (with no region), for a later
-  bound. Measured by the studies overlay1 and overlay2 (19 Dec 2026, `out/agents/overlay1/report.md`,
-  `out/agents/overlay2/report.md`) on the seven reference episodes and Overgeared 12, every constant theirs: the
-  letterbox of Wistoria 18:45 (1913-s684) on 215 of its 256 outputs shown, the credits of Re:Zero 0:07 (1911-s004)
-  on every output from 7.4, those carried 2.3 px too, where `carried blob` read 48 and nothing under its 3 px floor.
-  Without the two signs (the visible part, every pair) the reading flagged 29 of the 241 shots converted today,
-  23 of them drawings whose lines run along the camera's move and are proven only on the pairs where they are
-  redrawn; with them 6 (15 outputs), and every named graphic keeps its flags. It cannot see a part that floats or
-  animates by about a pixel a frame (Log Horizon 20:11's HUD plates float 3 to 6 px a frame and wipe out: a moving
-  layer, not a still one), a carry under 1 px across (lyrics at 0.8 px, the letterbox edge of 1912-s413), edges that
-  lie along the move (on purpose: they cannot show the carry), a held part on a slow move whose patch cannot tell
-  staying from following (og12-0689.314), soft or translucent overlays with no 24 code step, the 8 px band at the
-  edge, a part held under 6 frames or a shot under 6 frames, and the difference between a graphic and a drawing held
-  still over a slow move (both are still, and both are carried). OFF BY DEFAULT: under 0.5% apart (`apart_share`)
-  little of a shot holds still, and with `still` at `keep` nothing of it is read and every output, row and record is
-  the one of before it, to the bit; it is meant for shots tried over today's bound.
+- **Pinned pixels** (`cadence.pinned`, read only for the check `still`, off by default): a part that holds its place on
+  screen over a lasting run of source frames while the leading track moves, shown moved. Frame n's pixel is pinned where
+  it lies within a pixel of a step over 24 codes (`evaluate.NEAR`: moving it a pixel changes it past NEAR; a defocused
+  edge has no such step), its 7 x 7 window of luma correlates (normalised: blind to gain and offset, so credits that
+  fade stay in place) at 0.9 or more with the next frame's window moved a pixel at most, frame to frame, over a run of 6
+  frames or more through n (longer than a drawing's hold on fours), and the run contradicts the lead wherever the lead
+  visibly moves it: on EVERY pair of the run whose step moves the pixel 2 px (`evaluate.REACH`) or more across the local
+  structure, and on 2 of them at least, the next frame moved back by that step correlates 0.2 less than in place (a pair
+  under 2 px at the corners is read from frame n over the longer step). Every displacement but that corner test counts
+  only for the part the window's structure can show, sqrt(d'Jd / l1) with J the 7 x 7 structure tensor: on a straight
+  edge the part across it. At an output it counts where frame n covers the output under the lead, the lead brought the
+  pixel 1 px or more (visibly) and the output lies over 24 codes from frame n's pixel, 8 px or more from the frame's
+  edge (strips there are the edge check's), inside a graphic region (a 63 px square holding 63 pinned pixels, in frame n
+  or the 6 before it read so far: not a speck that happens to stay), as the most in one 15 px window (`pinned blob`,
+  held over `cli.STILL`, 16, the gate's smallest damage as `cli.TORN`; a window cut by the frame's edge counts as the
+  mean of what it holds times 225, the studies' count: since nothing is counted in the 8 px band, a window that holds a
+  counted pixel is scaled up to 1.7 times along an edge, 2.8 at a corner, where every other window of the gate counts
+  what it holds). The outputs past the shot's first and last frame (an episode gives a shot those from -0.5 to N - 0.5)
+  are read too, from frame 0 or N - 1, which the track going on at its end speed carries up to half a step; with the end
+  hold (`--end-hold on`) they are their frame unmoved and are not read. The row also keeps `pinned` (the counted
+  pixels), `pinned carry` (their largest visible carry), `pinned half blob` (from half a pixel: lyrics and captions
+  carried 0.8 px on slow pans) and `pinned anywhere blob` (with no region), for a later bound. Measured by the studies
+  overlay1 and overlay2 (19 Dec 2026, `out/agents/overlay1/report.md`, `out/agents/overlay2/report.md`) on the seven
+  reference episodes and Overgeared 12, every constant theirs: the letterbox of Wistoria 18:45 (1913-s684) on 215 of its
+  256 outputs inside the shot, the credits of Re:Zero 0:07 (1911-s004) on every output from 7.4, those carried 2.3 px
+  too, where `carried blob` read 48 and nothing under its 3 px floor; of the two outputs past each shot's ends, read
+  since 20 Dec, one is counted (216 of 258 for the letterbox). Without the two signs (the visible part, every pair) the
+  reading flagged 29 of the 241 shots converted today, 23 of them drawings whose lines run along the camera's move and
+  are proven only on the pairs where they are redrawn; with them 6 (15 outputs), and every named graphic keeps its
+  flags. The place test takes the best match within a pixel frame to frame, so a part that drifts a pixel a frame or
+  less is still to it: on a fast pan (every pair 2 px or more) it is proven and counted at the lead's carry, on a slower
+  one, read against frame n, it is lost. It cannot see a part that floats more than a pixel a frame or animates (Log
+  Horizon 20:11's HUD plates float 3 to 6 px a frame and wipe out: a moving layer, not a still one), a carry under 1 px
+  across (lyrics at 0.8 px, the letterbox edge of 1912-s413), the jump a viewer sees from one output to the next (the
+  carry is measured from the source frame: on a 4 px pan the two outputs 0.2 of a frame on either side of a frame are
+  carried 0.8 px back and 0.8 px on, each under the floor, and are 1.6 px apart, as far as an output the check holds is
+  carried), edges that lie along the move (on purpose: they cannot show the carry), a held part on a slow move whose
+  patch cannot tell staying from following (og12-0689.314), soft or translucent overlays with no 24 code step, the 8 px
+  band at the edge, a part held under 6 frames or a shot under 6 frames, and the difference between a graphic and a
+  drawing held still over a slow move (both are still, and both are carried). OFF BY DEFAULT: under 0.5% apart
+  (`apart_share`) little of a shot holds still, and with `still` at `keep` nothing of it is read and every output, row
+  and record is the one of before it, to the bit; it is meant for shots tried over today's bound. A part on a motion of
+  its own is flagged now and then (overlay2: the plane of 1910-s157, an arc of 1909-s986), so its words say what the
+  reading found, `a part read in place on screen`. As every hold, a hold by `still` takes the output out of the running
+  `torn twice` and `carried lasting` of the rows after it, which read only the outputs shown: an output another check
+  would hold can be held by `still` instead (1908-s458: 12 holds said by `still`, 56 held with and without it), so the
+  holds `still` says are not the holds it adds. A record of a run whose policy sets `still` or `apart_share` is not read
+  by the browser's record yet (`web/src/record`'s `parsePolicy` refuses a field it does not know).
 - **Torn edges**: under held drawings, the rows a front on a moving track brings in from outside frame n that no
   reading of the other frame around the instant holds within 24 codes (`border blob`). Where no frame of its drawing
   shows them the render keeps the front's pixels there unmoved (4.4): s1-day-pan reads up to 225 (output 41: a band

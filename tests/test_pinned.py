@@ -187,7 +187,7 @@ def test_a_caption_that_fades_in_is_counted(device):
     rows = {round(r['t'], 4): r for r in moved_rows(tracks, frames)['frames']}
     carrying = [t for t in rows if 0 < t < 11 and off(t) == 0.4]
     assert carrying and all(rows[t]['pinned blob'] > cli.STILL for t in carrying)
-    assert all('a still part carried 1.6 px' in cli._held(rows[t], replace(cli.DEFAULT, still='skip')) for t in carrying)
+    assert all('carried 1.6 px with the picture' in cli._held(rows[t], replace(cli.DEFAULT, still='skip')) for t in carrying)
 
 
 def test_a_blurred_caption_a_hold_under_six_frames_and_a_caption_in_the_edge_band_are_not_counted(device):
@@ -229,11 +229,15 @@ def test_a_caption_of_strokes_across_a_slanted_pan_counts_the_carry_across_them_
 
 def test_a_caption_that_drifts_a_pixel_a_frame_is_still_to_the_reading_on_a_fast_pan(device):
     """The place test takes the best match within a pixel, frame to frame: a part that floats a pixel a frame or less
-    stays in place for it, and on a fast pan (every pair 2 px or more) it is proven and counted at the lead's carry."""
+    stays in place for it, and on a fast pan (every pair 2 px or more) it is proven and counted at the lead's carry.
+    On a pan under 2 px a frame it is read against frame n, from which it has drifted more than a pixel: lost."""
     tracks, frames = caption(device, shape=lambda n: letters(device, x0=float(n)))
     rows = {round(r['t'], 4): r for r in moved_rows(tracks, frames)['frames']}
     carrying = [t for t in rows if 0 < t < 11 and off(t) == 0.4]
     assert carrying and all(rows[t]['pinned blob'] > cli.STILL for t in carrying)
+    tracks, frames = caption(device, speed=1.5, shape=lambda n: letters(device, x0=float(n)))
+    rows = {round(r['t'], 4): r for r in moved_rows(tracks, frames)['frames']}
+    assert all(r['pinned half blob'] == 0 for r in rows.values())
 
 
 def test_a_pixel_told_apart_from_the_lead_on_one_pair_is_not_pinned_and_on_two_it_is(device):

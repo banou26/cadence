@@ -554,10 +554,11 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
     `ends` is the render's (`tracks.sample`: the track held at its end knots): every frame moved to `t` is read with
     it, and with it a change is not judged on three outputs that start before the first knot.
 
-    `pins(image, n, t)`, when given (`pinned.Reader`), adds its fields to the row of every output between source
-    frames, read where `carried` is, on the output as made before any hold: a part that holds its place on screen over
-    a lasting run of frames, shown moved (`pinned blob` and the level free fields beside it); the scores then keep
-    the largest `pinned blob` of the rows. Without it no row has those fields and nothing of them is read.
+    `pins(image, n, t)`, when given (`pinned.Reader`), adds its fields to the row of every output between source frames,
+    the outputs past the shot's ends too (where `carried` is not read), on the image `carried` reads, as made before any
+    hold: a part that stays in place on screen over a lasting run of frames, shown moved (`pinned blob` and the level
+    free fields beside it); the scores then keep the largest `pinned blob` of the rows. Without it no row has those
+    fields and nothing of them is read.
 
     `hold(t, row)`, when given, is the gate of each output: asked once its row is made (None at a whole instant, which
     gets no row), as if the output were shown, it gives why the output is held, or None. A held output is written as

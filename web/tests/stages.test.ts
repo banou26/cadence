@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { afterEach, describe, expect, it } from 'vite-plus/test'
-import { askTap, canonical, h64, kindsText, tapDispatch, tapOn, tapPower, tapStage, tapStop, tapSubmit, tapTakenDispatches } from '../src/stages.ts'
+import { askTap, canonical, h64, kindsText, tapDispatch, tapOn, tapPower, tapSha, tapStage, tapStop, tapSubmit, tapTakenDispatches } from '../src/stages.ts'
 
 const sha = (text: string) => createHash('sha256').update(text).digest('hex')
 const handle = (tag: string) => ({ [Symbol.toStringTag]: tag, label: String(Math.random()) })
@@ -66,6 +66,17 @@ describe('the 64-bit word of a typed array', () => {
     const whole = Uint8Array.from({ length: 100 }, (_, i) => i)
     expect(h64(whole.subarray(10, 90))).toBe(h64(whole.slice(10, 90)))
     expect(h64(whole)).toMatch(/^[0-9a-f]{16}$/)
+  })
+})
+
+describe('the SHA-256 of bytes', () => {
+  it('reads a view of shared memory as its bytes, and the bytes when it is called', async () => {
+    const shared = new Uint8Array(new SharedArrayBuffer(8)).fill(7)
+    const plain = new Uint8Array(8).fill(7)
+    const later = tapSha(plain)
+    plain.fill(0)
+    expect(await tapSha(shared)).toBe(createHash('sha256').update(Buffer.from([7, 7, 7, 7, 7, 7, 7, 7])).digest('hex'))
+    expect(await later).toBe(await tapSha(shared))
   })
 })
 

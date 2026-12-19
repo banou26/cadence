@@ -129,7 +129,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
     }
     if (tapOn()) {
       const planes: string[] = []
-      for (let n = a; n <= b; n++) planes.push(await (planeHashes.get(n) ?? Promise.resolve('missing')))
+      for (let n = a; n <= b; n++) planes.push(await (planeHashes.get(n)?.catch((e: unknown) => `unhashed: ${String(e)}`) ?? 'missing'))
       tapStage('planes', { frames: planes })
       tapStage('luma16', { frames: await tapHashes(g.device, frames) })
     }

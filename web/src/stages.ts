@@ -26,8 +26,12 @@ export const tapOn = () => state?.on === true
 export const tapPower = (): Power => state?.power ?? 'default'
 
 const hex = (b: ArrayBuffer) => Array.from(new Uint8Array(b), (x) => x.toString(16).padStart(2, '0')).join('')
-/** The SHA-256 of bytes, in hex. `crypto.subtle.digest` copies the bytes when it is called: the caller may reuse them. */
-export const tapSha = async (data: Uint8Array) => hex(await crypto.subtle.digest('SHA-256', data as Uint8Array<ArrayBuffer>))
+/** The SHA-256 of bytes, in hex. The bytes are read when it is called (a view of shared memory is copied first, as
+ * `digest` refuses one): the caller may reuse them at once. */
+export const tapSha = (data: Uint8Array) => {
+  const bytes = data.buffer instanceof ArrayBuffer ? data as Uint8Array<ArrayBuffer> : data.slice()
+  return crypto.subtle.digest('SHA-256', bytes).then(hex)
+}
 
 /** Two 32-bit lanes of a multiply-xorshift hash over the bytes a view sees (the machine2 study's): a fingerprint of
  * equal bytes, not a cryptographic hash. */
@@ -105,7 +109,9 @@ export const tapStage = (stage: string, value: unknown) => {
     text = `{"$error":${JSON.stringify(String(error))}}`
   }
   const at = performance.now()
-  void tapSha(new TextEncoder().encode(text)).then((hash) => s.post({ type: 'diagnostic-stage', seq, stage, hash, text, at }))
+  // a failure here must not reach the worker's unhandled rejections, which end the session
+  void tapSha(new TextEncoder().encode(text)).then((hash) => hash, (error: unknown) => `unhashed: ${String(error)}`)
+    .then((hash) => s.post({ type: 'diagnostic-stage', seq, stage, hash, text, at }))
 }
 
 /** Posts one GPU submit: where it ran, what it held (`kind`), its size as the code knows it and its measured ms (the

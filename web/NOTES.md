@@ -9038,13 +9038,14 @@ a second).
 
 ### The words of exactOf (REPORT mode)
 
-[src/link/words.ts](src/link/words.ts) and [src/wgsl/words.wgsl](src/wgsl/words.wgsl): 3,640 cases, one thread each,
-compiled from arithmetic.wgsl as the kernels import it, in the same pass and the same read-back as exactOf's other two
-entries. Their words are compared with the model's. The result is `words` beside what exactOf returned before:
+[src/link/words.ts](src/link/words.ts) and [src/wgsl/words.wgsl](src/wgsl/words.wgsl): 3,642 cases, one thread each,
+compiled from arithmetic.wgsl as the kernels import it, in a pass and a read-back of their own after the check's
+(the repair below; the build had them in the check's pass). Their words are compared with the model's. The result is `words` beside what exactOf returned before:
 `differ` (the held families), `subnormal`, `controls`, the count per family and the first six cases that differ.
 Nothing else changes: `exact`, `why`, `off` and `ran` are as before, so a card whose words differ keeps its analysis.
-The words pipeline is made in error scopes of its own, so a driver that does not take words.wgsl leaves no error on the
-device: that entry is then reported as not run. The stage tap's `adapter` stage does not carry the words (it is posted
+The words pipeline and the words pass are each made in error scopes of their own, so a driver that does not take
+words.wgsl, or a card that refuses the words' pass, leaves no error on the device: that entry is then reported as not
+run, with its reason. The stage tap's `adapter` stage does not carry the words (it is posted
 before exactOf runs), so no stage word changes.
 
 Which family catches what, from imagined cards in [tests/link/words.test.ts](tests/link/words.test.ts) (the words
@@ -9054,7 +9055,7 @@ that differ, of each family's cases):
 - `fuse` (620): a product fused with the sum after it (256 of the padd(pmul(a, b), c) cases), prcp's Newton steps fused
   (37);
 - `regroup` (896): (a + b) - a regrouped to b (128), two-sum's low part simplified to 0 (250);
-- `divide` (444), `root` (232), `count` (256), `place` (192): divCR, pinSqrt, divOdd and samplePositionP to the bit;
+- `divide` (446), `root` (232), `count` (256), `place` (192): divCR, pinSqrt, divOdd and samplePositionP to the bit;
 - `subnormal` (80, its own count, WGSL lets a card flush): a card that flushes (77);
 - `control` (384, reported only): a b + c, (a + b) - a, a / b, sqrt, fma and prod(a, b) + c unpinned.
 
@@ -9083,9 +9084,9 @@ low-power), at b8a0294: 11 of 11 passed in 10.8 s (the 8 new tests and the 3 of 
 Startup (the plan's stop line is 50 ms on the integrated AMD adapter; that is for the PC). On this Mac, median of 5
 fresh devices each: exactOf with the words 2.2 ms and without 1.8 ms on default, 2.1 and 1.7 ms on low-power, with
 compiled shaders in the browser's cache. Made from a text no cache has seen, the words' pipeline alone takes 35.5 ms
-(default) and 35.7 ms (low-power); the run before gave 45.5 and 46.0 ms, its first device 80.8 ms. In exactOf this
-compile runs beside the other two pipelines, so the time a first visit adds is at most that much; it is close to the
-stop line, and the integrated AMD adapter must be measured.
+(default) and 35.7 ms (low-power); the run before gave 45.5 and 46.0 ms, its first device 80.8 ms. These figures leave
+out what a first visit adds in exactOf itself; the repair below measures that, and its figure is the one for the stop
+line.
 
 `npm run stage:alpha` passed with the seven files. index.d.ts, messages.d.ts and colour.d.ts are the same bytes as
 fc2892f's build (no public type changed, so library/README.md is not changed). The worker grew from 647,530 to 682,867
@@ -9101,12 +9102,13 @@ From `web/`, with `cap=~/dev/agent/rigs/capped-run/capped.sh`:
 ```sh
 nice -n 19 node tools/pinned-proofs.ts "$out/proofs" --jobs 4
 nice -n 19 node tools/pinned-proofs.ts "$out/red" --plant divcr-no-move --only divcr-midpoints --chunks 1
+nice -n 19 node tools/pinned-proofs.ts "$out/red-down" --plant divcr-no-down --only divcr-midpoints
 CADENCE_OUT="$out" "$cap" -m 12 stages-local npm run test:gpu-local
 CADENCE_OUT="$out" "$cap" -m 12 cadence-gpu npm run test:gpu -- tests/pinned.gpu.test.ts
 ```
 
 The last line is for the PC (the rig: the 5090 and the integrated AMD adapter; startup in
-`results/pinned-times-low-power.json`).
+`results/pinned-times-low-power.json`, its `addedFirstVisit` against the 50 ms stop line).
 
 ### Landing
 
@@ -9117,3 +9119,84 @@ The last line is for the PC (the rig: the 5090 and the integrated AMD adapter; s
   tests/wgsl/counts.json did not change; tests/host-counts.json lists src/link/pinned.ts and src/link/words.ts with no
   count.
 - `gpu-local` now runs tests/pinned.gpu.test.ts too.
+
+### Repair after the review, 20 December 2026
+
+The non-author review of bd84f7d..7a9e771 asked for one fix before landing and four more. All are done.
+
+- An error of the words' pass alone turned exactOf's verdict to not run (exact false). Only the words' compile was in
+  scopes of its own; their bind group, dispatch, buffers and copy were inside the check's. On the stream path
+  measureOn then throws, and the original plays. Now the words run after the check's verdict, in a pass, a submit and
+  a read-back of their own. Their buffers, bind group, encoder, submit and map are made inside error scopes of their
+  own, pushed and popped with no wait between. An error there gives `words.ran` false with its reason ("its pass:
+  ..."). It is not added to the device's uncaught errors, which the player reads. The check's own pass is again the
+  same as fc2892f's, call for call. A new hardware test plants a words bind group without its third binding (exactOf's
+  `withWords = 'broken'`, on a fresh device of its own). Before the fix it failed (exact false, ran false, the error in
+  the device's uncaught list). After it, it passes on both adapters: exact true, ran true, no uncaught error, and the
+  words not run, with the card's message.
+- Nothing read the text of the pinned bodies: the lint takes arithmetic in a named function of the library as its own.
+  A test in tests/wgsl/lint.test.ts now lints the pinned part of arithmetic.wgsl (from its marker to the end) as a
+  PINNED file. Its counts must be only samplePositionP's `f32(2 * i)` (exact in its domain), with no unknown name, no
+  `select`, `override`, `fma`, `sqrt`, `inverseSqrt`, `exp2`, `exp`, `log2`, `log` or `pow`, and the five barrier
+  lines exactly as written. Seven faults planted in the real text fail it: prcp's Newton step unpinned, pmul without
+  its barrier, pin returning x, fmaExact as a true fma, a select, a card division, and the zero as an override.
+- divCR's downward move (q1 an ulp above the quotient) had no fast test: only 2 pairs of the 10^7 near-midpoint pairs
+  need it. Those 2 pairs are now fixed cases of the quick divCR check and of the words' `divide` family (3,640 cases
+  became 3,642). The new planted fault `divcr-no-down` turns the quick check red. In the whole proof it gives 2 of 10^7
+  near-midpoint pairs wrong, and 0 in its first 2 chunks.
+- prcp's constants were held by no test. A unit test now holds the model's C1, C2 and C3 to the f32 of 32/99, -144/99
+  and 210/99. It also holds the three `bitcast<f32>(0x...u)` words in prcp's body in arithmetic.wgsl to the same
+  bits. A last bit changed in the model, or in the WGSL, fails it.
+- The startup figure left out a first visit's real cost. `pinnedTimes` now also times exactOf itself on fresh devices
+  with every text of the check and of the words new to the shader caches: exactOf's `cold`, a drawn word written into
+  the check's two entries and into the words' default arm. The arithmetic stays the same, because the word is ORed
+  with a uniform field that is 0 in that entry. It runs with and without the words, 6 devices each, and the first
+  pair is also given apart (`firstWith`, `firstWithout`). It also times the host's making of the cases once
+  (`casesMs`). The figure for the 50 ms stop line is `addedFirstVisit` = median(coldWith) - median(coldWithout) +
+  casesMs.
+
+On this Mac (`apple metal-3`, both adapters; Playwright Chromium; the whole `gpu-local` project, 13 of 13 passed in
+12.1 s):
+
+| | default | low-power |
+| --- | --- | --- |
+| exactOf cold, with the words (median of 6; first device) | 68.0 ms; 77.1 ms | 67.4 ms; 67.0 ms |
+| exactOf cold, without the words (median of 6; first device) | 61.9 ms; 68.7 ms | 62.7 ms; 60.8 ms |
+| the cases made on the host | 1.2 ms | 1.9 ms |
+| `addedFirstVisit` (against the 50 ms stop line) | 7.3 ms | 6.6 ms |
+| exactOf cached, with and without the words (median of 5) | 3.1 and 2.3 ms | 2.9 and 2.2 ms |
+| the words' pipeline alone from a new text (median of 5) | 36.0 ms | 35.0 ms |
+
+So on this Mac the words' compile mostly overlaps the check's own, and a first visit gets about 7 ms more. The words
+pass of its own costs a submit more: cached, the words now add 0.8 and 0.7 ms (0.4 ms in the build's one pass). The
+medians of 6 are the upper middle value (the fourth). The integrated AMD adapter is the PC's.
+
+The same run, both adapters: the words 3,642 cases, 0 differ, 0 subnormal, 159 controls (the same four as before);
+divCR against pinDiv 0 apart of 1,048,576; pinSqrt against the study's 0 apart of 65,536; tests/stages.gpu.test.ts
+passed.
+
+The whole proofs ran again on the changed model (only a planted switch was added to divCR):
+`nice -n 19 node tools/pinned-proofs.ts <out> --jobs 4`, 79.2 s of wall time, 307 s of CPU. Every count is the one
+above (prcp 1.150824110955 ulp and 1,491 over 1 ulp; every failure count 0).
+
+Notes of the review, also done:
+- Three comments were wrong. arithmetic.wgsl cited 15.7.3 for when an override is fixed; it is 7.2 "Value
+  Declarations": "override-declarations, at pipeline-creation time". pinned.ts said a sum's smaller operand is under
+  2^-28 ulp beyond 29 exponents apart; it is under 2^-6 ulp, and the conclusion holds. words.wgsl said the lint counts
+  its controls; the lint lists the file as not pinned and counts none of it. The changed comment in arithmetic.wgsl
+  changes the module hashes again: tests/render/calls/*.txt and tests/gate/calls/evidence-*.txt hold the new ones
+  (46 lines, hashes only).
+- The lint typed the returns of twoSumP and twoProdP as `DF`; they are `Two`. A fixture now holds that.
+
+What these proofs do not cover (the review's mutants that change nothing measurable):
+- divCR's lower half-ulp at a power of two (`hLow`): with it removed, 0 pairs are off in every proof. q1 never landed
+  on a power of two above the quotient. The line is right, but nothing exercises it.
+- A split by 4096 in place of 4097 gives the same exact products (all a mantissas against 8 b's). So it is not a fault.
+- samplePositionP with its last correction unfused in place of fmaExact gives the same 975,000 results. The place
+  proof and the place words do not exercise fmaExact in context; fmaExact's own proofs do.
+- pinSqrt's comparisons at a midpoint (no midpoint is a root), divOdd's tie (o is odd, so there is no tie), and the
+  order of two-sum's low terms give the same results by construction.
+- The words read two lanes of pin3 (x and z) and of pin4 (y and w), not all of them.
+- checkBuffered in src/stream/run.ts opens a fresh device on each call when the scan is over, so exactOf, the words
+  included, runs before each such recheck. That is "once per device where exactOf runs today", as the brief allows;
+  on this Mac it adds about 0.8 ms cached and about 7 ms cold before a recheck that reads the play clock.

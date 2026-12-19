@@ -30,8 +30,8 @@
 // - The barrier, pin(x, z) = bitcast<f32>(bitcast<u32>(x) ^ bitcast<u32>(z)) with z a uniform +0 (bits 0x00000000):
 //   17.2.1 "bitcast" is "Reinterpretation of bits", and the XOR is u32 arithmetic, not a floating point operation, so
 //   15.7.5 gives no leave to fuse or regroup float operations across it. It relies on the compiler not knowing z: a
-//   uniform buffer is written by the host after the pipeline is made, while an override is a pipeline constant (15.7.3
-//   evaluates override-expressions at pipeline creation) that a compiler may fold, so the zero is NEVER an override.
+//   uniform buffer is written by the host after the pipeline is made, while an override is a pipeline constant (7.2: its
+//   value is fixed "at pipeline-creation time") that a compiler may fold, so the zero is NEVER an override.
 //   The specification promises nothing about what an optimizer can prove; the barrier rests on measurement (machine2:
 //   two Vulkan drivers; Metal), and the words check it on each card.
 // The zero reaches every function as its last parameter `z`: a module-scope uniform here would take a binding in every

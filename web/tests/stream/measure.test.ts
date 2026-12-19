@@ -11,6 +11,7 @@ import { beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import { measureOn, recheck } from '../../src/stream/measure.ts'
 import { outputsIn } from '../../src/record/index.ts'
 import { instantsOf } from '../../src/record/timeline.ts'
+import { hostReport } from '../../src/link/host-word.ts'
 import { append, feedOf, windowOf } from '../../src/stream/window.ts'
 
 const state = vi.hoisted(() => ({
@@ -26,11 +27,12 @@ const state = vi.hoisted(() => ({
   instants: [] as number[][],
   batchSizes: [] as number[][],
   later: vi.fn(), dispose: vi.fn(), defer: false, refuseFrom: -1, verifiedBeforeRefusal: 1,
+  host: undefined as unknown, exactArgs: [] as unknown[][],
 }))
 vi.mock('../../src/source/decode.ts', async (load) => ({
   ...await load<typeof import('../../src/source/decode.ts')>(), I420_BYTES: 8, frameReader: state.reader,
 }))
-vi.mock('../../src/link/exact.ts', () => ({ exactOf: async () => ({ exact: state.exact }) }))
+vi.mock('../../src/link/exact.ts', () => ({ exactOf: async (...args: unknown[]) => { state.exactArgs.push(args); return { exact: state.exact, host: state.host } } }))
 vi.mock('../../src/analyse/cuts-gpu.ts', () => ({
   AHEAD: 6,
   cutScan: async () => {
@@ -159,10 +161,28 @@ beforeEach(() => {
   state.dispose.mockClear()
   state.instants = []
   state.batchSizes = []
-  Object.assign(state, { exact: true, native: true, partial: false, now: -1, open: true, end: 'judged', fail: false, live: 0, checked: [], cuts: new Set(), refuseFrom: -1, verifiedBeforeRefusal: 1 })
+  Object.assign(state, { host: undefined, exactArgs: [], exact: true, native: true, partial: false, now: -1, open: true, end: 'judged', fail: false, live: 0, checked: [], cuts: new Set(), refuseFrom: -1, verifiedBeforeRefusal: 1 })
 })
 
 describe('a fresh analysis of the player’s stream', () => {
+  it('gives the card\'s check the host word, and only reports a host word that differs: the analysis as before', async () => {
+    // (pin1-1, the repair) REPORT mode: exactOf's `host` refuses nothing
+    const run = async () => {
+      const { s, reader, decisions } = await setup()
+      state.cuts.add(12)
+      append(s, group(0, 24), true)
+      await reader.scan(s.groups[0]!)
+      await reader.destroy()
+      return decisions.map((d) => [d.shot?.first, d.reason])
+    }
+    const plain = await run()
+    expect(state.exactArgs).toHaveLength(1)
+    expect(state.exactArgs[0]![4]).toBe(hostReport)
+    state.host = { ran: true, cases: 211, differ: 3, first: ['solve.x[0]: 0, stored solve.x[0] 1'], ms: 1 }
+    expect(await run()).toEqual(plain)
+    expect(plain.length).toBeGreaterThan(0)
+  })
+
   it('finishes a deferred check from the compressed group on the same output grid without the scan reader', async () => {
     const { s, reader, decisions } = await setup()
     state.defer = true

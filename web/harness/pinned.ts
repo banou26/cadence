@@ -2,6 +2,7 @@ import type { Gpu, Power } from '../src/device.ts'
 
 import { bind, open, pipeline, read, scoped, storage, uniform } from '../src/device.ts'
 import { exactOf } from '../src/link/exact.ts'
+import { EXPECTED } from '../src/link/host-word-data.ts'
 import { hostReport } from '../src/link/host-word.ts'
 import { buildCases } from '../src/link/words.ts'
 import * as P from '../src/link/pinned.ts'
@@ -19,11 +20,13 @@ const gpu = (power: Power) => {
 }
 
 /** exactOf on the page's device for `power`, words and all. `broken` (a test's question): the words' bind group lacks
- * a binding, an error of the words' pass alone, on a fresh device of its own (closed after it) */
-export const pinnedWords = async (power: Power, broken = false) => {
+ * a binding, an error of the words' pass alone, on a fresh device of its own (closed after it). `planted` (pin1-1, the
+ * repair): the host word held against a stored word with its first result one bit off, as another engine would give */
+export const pinnedWords = async (power: Power, broken = false, planted = false) => {
   const g = broken ? await open(power) : await gpu(power)
+  const stored = planted ? EXPECTED.map(([n, b], i): readonly [string, string] => [n, i ? b : (BigInt(`0x${b}`) ^ 1n).toString(16).padStart(16, '0')]) : EXPECTED
   try {
-    const r = await exactOf(g, false, broken ? 'broken' : true, 0, hostReport)
+    const r = await exactOf(g, false, broken ? 'broken' : true, 0, () => hostReport(stored))
     return { power, info: g.info, userAgent: navigator.userAgent, exact: r.exact, ran: r.ran, why: r.why, off: r.off, ms: r.ms, words: r.words, host: r.host, uncaptured: [...g.uncaptured] }
   } finally {
     if (broken) g.device.destroy()

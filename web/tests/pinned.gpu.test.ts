@@ -160,6 +160,16 @@ describe.for(POWERS)('the pinned functions on %s', (power) => {
     expect(r.host.cases).toBeGreaterThan(150)
   })
 
+  it('a host word that differs is reported only: the check\'s verdict, its words and its run as they are', async () => {
+    // (pin1-1, the repair) REPORT mode in exactOf itself: the stored word planted one bit off
+    const plain = await call(page, 'pinnedWords', [power], 120_000)
+    const r = await call(page, 'pinnedWords', [power, false, true], 120_000)
+    writeResult(`pinned-words-planted-${power}.json`, r)
+    expect({ exact: r.exact, ran: r.ran, why: r.why, off: r.off, uncaptured: r.uncaptured }).toEqual({ exact: true, ran: true, why: undefined, off: [], uncaptured: [] })
+    expect({ ran: r.words.ran, differ: r.words.differ }).toEqual({ ran: plain.words.ran, differ: plain.words.differ })
+    expect({ ran: r.host.ran, differ: r.host.differ, cases: r.host.cases }).toEqual({ ran: true, differ: 1, cases: plain.host.cases })
+  })
+
   it('an error of the words\' pass alone leaves the check\'s verdict as it is: exact, run, and no error on the device', async () => {
     const r = await call(page, 'pinnedWords', [power, true], 120_000)
     writeResult(`pinned-words-broken-${power}.json`, r)

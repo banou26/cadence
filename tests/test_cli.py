@@ -1387,20 +1387,27 @@ def captioned(device, **rest):
 def test_the_still_check_holds_the_outputs_that_carry_a_still_caption_and_skip_changes_nothing_else(monkeypatch, device):
     """A still caption over a pan: with `still` at 'skip' the outputs that carry it 1.6 px are held (written as their
     source frame), with words that say what, how many pixels and how far; those 0.8 px off and the whole instants are
-    not; every other output is the default's to the bit. `carried` holds none of them (under its 3 px floor)."""
+    not; every other output is the default's to the bit. `carried` holds none of them (under its 3 px floor). Past the
+    last frame the track goes on (`ends` False): 11.6 is frame 11 moved 2 px, held too; before frame 0, with the
+    episode's instants, -0.4 is frame 0 moved 1.6 px, held."""
     monkeypatch.setattr(cli, 'shares', lambda f, tr: [0.0, 1.0])
     frames, tracks = captioned(device)
     skip = replace(cli.DEFAULT, still='skip')
     plan, attempts = written_of(frames, tracks, policy=skip)
     base, plain = written_of(frames, tracks)
     near = lambda t: round(abs(t - round(t)), 6)
-    carrying = [t for t in render.times(12) if 0 < t < 11 and near(t) == 0.4]
+    carrying = [t for t in render.times(12) if near(t) == 0.4]
+    assert carrying[-1] == 11.6
     assert plan.mode == base.mode == 'moved' and plan.made['held'] == carrying and base.made['held'] == []
-    assert all(w.startswith('a still part carried 1.6 px with the picture though it holds its place on screen over 6 '
-                            'source frames or more: ') and w.endswith('in a 15 px window of this output, over 16')
-               for w in plan.made['held why'])
+    assert all(w.startswith(f'a still part carried {2.0 if t == 11.6 else 1.6} px with the picture though it holds its '
+                            'place on screen over 6 source frames or more: ') and w.endswith('in a 15 px window of this output, over 16')
+               for t, w in zip(plan.made['held'], plan.made['held why']))
     for (t, image), (u, other) in zip(attempts[-1][1], plain[-1][1]):
         assert t == u and torch.equal(image, io.to_float(frames[render.nearest(t, 12)]) if t in carrying else other)
+    from test_pinned import episode_instants
+    instants = episode_instants(12, -0.4)
+    episode_plan = cli.choose(frames, tracks, 'auto', instants, policy=skip)
+    assert instants[0] == -0.4 and episode_plan.made['held'] == [t for t in instants if near(t) == 0.4]
 
 
 def test_the_still_check_at_shot_refuses_the_shot_and_its_holds_count_in_the_fallback(monkeypatch, device):

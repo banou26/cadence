@@ -96,11 +96,18 @@ def follows(device, count=12, period=8, step=2):
     return tracks, grained(torch.stack(frames), device)
 
 
-def moved_rows(tracks, frames, ends=False):
-    """Every row of `made_up` with the reading, the shot moved as one image by its pan."""
+def moved_rows(tracks, frames, ends=False, instants=None):
+    """Every row of `made_up` with the reading, the shot moved as one image by its pan (at `instants`, `render.times`
+    by default)."""
     count = len(frames)
-    at = lambda t: render.at(frames, tracks[1:], render.nearest(t, count), t)
-    return evaluate.made_up(frames, tracks, at, pins=pinned.Reader(frames, tracks[1], ends))
+    at = lambda t: render.at(frames, tracks[1:], render.nearest(t, count), t, ends=ends)
+    return evaluate.made_up(frames, tracks, at, instants=instants, ends=ends, pins=pinned.Reader(frames, tracks[1], ends))
+
+
+def episode_instants(count, start):
+    """A shot's outputs as an episode gives them (`episode._instants`): every 0.4 of a frame from `start` whose nearest
+    frame lies in the shot, so from -0.5 to N - 0.5."""
+    return [round(start + 0.4 * k, 6) for k in range(round((count - 0.5 - start) / 0.4) + 1) if start + 0.4 * k < count - 0.5]
 
 
 def off(t):
@@ -117,11 +124,39 @@ def test_a_still_caption_over_a_pan_is_counted_where_the_pan_carries_it_a_pixel_
     # 0.2 of a frame of a 4 px pan carries it 0.8 px: under the floor, read from half a pixel only
     assert all(rows[t]['pinned blob'] == 0 < rows[t]['pinned half blob'] for t in inside if off(t) == 0.2)
     assert all(rows[t]['pinned carry'] == pytest.approx(1.6, abs=0.01) for t in inside if off(t) == 0.4)
-    # outside the shot's frames the track holds: nothing is read there
-    assert all(r['pinned blob'] == 0 for t, r in rows.items() if not 0 < t < len(frames) - 1)
+    # past the last frame the track goes on at its end speed up to N - 0.5 (`ends` False): 11.2 is frame 11 moved 0.8
+    # px, 11.6 moved 2 px
+    assert rows[11.6]['pinned blob'] > cli.STILL and rows[11.6]['pinned carry'] == pytest.approx(2.0, abs=0.01)
+    assert rows[11.2]['pinned blob'] == 0 < rows[11.2]['pinned half blob']
     assert made['pinned blob'] == max(r['pinned blob'] for r in made['frames'])
     # the check of a held drawing cannot see it: under its 3 px floor
     assert made['carried blob'] == 0
+
+
+def test_the_outputs_past_the_shots_ends_are_read_where_the_track_goes_on_and_carry_nothing_where_it_holds(device):
+    """With `ends` False (DEFAULT) the track goes on past its end knots at its end speed to -0.5 and N - 0.5
+    (`tracks.sample`): the one or two outputs before frame 0 and after frame N - 1 are those frames moved up to half a
+    step, and carry the caption as the others do. With `ends` the track holds there: those outputs are their frame
+    unmoved, carry nothing, and are not read."""
+    tracks, frames = caption(device)
+    count = len(frames)
+    for start in (-0.4, -0.2):
+        instants = episode_instants(count, start)
+        past = [t for t in instants if not 0 <= t <= count - 1]
+        assert len(past) == 2 and past[0] < 0 < count - 1 < past[1]
+        rows = {round(r['t'], 4): r for r in moved_rows(tracks, frames, instants=instants)['frames']}
+        for t in past:
+            carry = 4 * min(abs(t - render.nearest(t, count)), 0.5)
+            assert rows[t]['pinned carry'] == (pytest.approx(carry, abs=0.01) if carry >= pinned.FLOOR else 0.0), t
+            assert (rows[t]['pinned blob'] > cli.STILL) == (carry >= pinned.FLOOR), t
+        held = {round(r['t'], 4): r for r in moved_rows(tracks, frames, True, instants)['frames']}
+        assert all(held[t]['pinned blob'] == held[t]['pinned half blob'] == 0 for t in past)
+        reader = pinned.Reader(frames, tracks[1], True)
+        for t in past:
+            n = render.nearest(t, count)
+            image = render.at(frames, tracks[1:], n, t, ends=True)
+            assert torch.equal(image, render.at(frames, tracks[1:], n, float(n), ends=True))
+            assert float(reader.read(image, n, t)[1].max()) < pinned.HALF
 
 
 def test_lines_along_the_move_and_a_drawing_that_follows_the_camera_are_not_counted(device):

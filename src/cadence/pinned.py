@@ -151,8 +151,11 @@ class Reader:
     `t` (float, 3 x H x W, as written before any hold) of frame `n`, outputs asked in time order. `frames` are the
     shot's (uint16), `lead` its leading track, `ends` the render's (`tracks.sample`). What a frame needs is read once:
     each frame's luma and each pair's maps while within SPAN + 1 frames of the frame asked, each frame's pinned map and
-    region for the outputs of that frame and the SPAN frames after it. Outputs at `t` not strictly inside the shot (0
-    to N - 1, where the track holds at its ends) count nothing, as `evaluate.carried`."""
+    region for the outputs of that frame and the SPAN frames after it. The outputs past the shot's first and last frame
+    (`t` under 0 or over N - 1: an episode gives a shot those from -0.5 to N - 0.5) are frame 0 or N - 1 moved by the
+    track gone on at its end speed (`tracks.sample`), up to half a step, and are read as the others, from that frame,
+    whose run and proof are those of the outputs beside it inside the shot. With `ends` the track holds there: they
+    are their frame unmoved, carry nothing, and are not read."""
 
     def __init__(self, frames: Tensor, lead: Track, ends: bool = False):
         self.frames, self.lead, self.ends = frames, lead, ends
@@ -238,7 +241,7 @@ class Reader:
         return self.union, carry, self.pin & inside & seen
 
     def __call__(self, image: Tensor, n: int, t: float) -> dict:
-        if not 0 < t < len(self.frames) - 1:
+        if self.ends and not 0 < t < len(self.frames) - 1:
             return dict.fromkeys(KEYS, 0) | {'pinned carry': 0.0}
         union, carry, base = self.read(image, n, t)
         counted = base & (carry >= FLOOR)

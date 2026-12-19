@@ -992,9 +992,20 @@ def shots(source: Source, parts: Path, fps: Fraction = io.FPS_OUT, device: str =
                 shown, opened, kept, seen = ({-1: before} if p.first == 0 else {}) | dict(enumerate(stack)), [], {}, {}
                 sink = only(sink_of(s, shown, opened, name=f'{s:03d}-p{i:02d}'), {at(j) for j in core},
                             {at(j): j for j in head | tail}, kept, shown)
-                info = shoot(stack, [at(j) for j in ks], sink, clock, seen=seen)
+                if torch.cuda.is_available():
+                    torch.cuda.reset_peak_memory_stats()
+                began, spent = time.time(), {}
+                info = shoot(stack, [at(j) for j in ks], sink, spent, seen=seen)
                 videos += opened[-1]
-                pieces.append({'frames': [a + p.first, a + p.last], 'core': [a + p.core[0], a + p.core[1]]} | info)
+                for stage, took in spent.items():
+                    clock[stage] = clock.get(stage, 0.0) + took
+                index = {at(j): j for j in ks}
+                if 'held' in info:
+                    info['held'] = [float(index[t] * step) - a for t in info['held']]
+                pieces.append({'frames': [a + p.first, a + p.last], 'core': [a + p.core[0], a + p.core[1]]} | info | {
+                    'seconds': {stage: round(took, 2) for stage, took in spent.items()} | {
+                        'total': round(time.time() - began, 2)},
+                    'gpu GiB': round(torch.cuda.max_memory_allocated() / 2 ** 30 if torch.cuda.is_available() else 0.0, 2)})
                 lead = cli._lead(seen['tracks']) if info['mode'] != 'repeat' and 'tracks' in seen else None
                 if earlier is not None:
                     record, done = joint(s, a, i, earlier, (p, info['mode'], lead, {j: kept[j] for j in head}), host, clock)
@@ -1077,6 +1088,8 @@ def shots(source: Source, parts: Path, fps: Fraction = io.FPS_OUT, device: str =
                     info, b, got, before, k, videos = long(s, a, held, k, clock, pull)
                     held = None
                 gpu = torch.cuda.max_memory_allocated() / 2 ** 30 if torch.cuda.is_available() else 0.0
+                if own is None:
+                    gpu = max([gpu] + [p['gpu GiB'] for p in info['pieces']])
                 if torch.cuda.is_available():
                     torch.cuda.empty_cache()
                 waiting.append((s, a, b, own, info, failed, videos, clock, time.time() - start, round(gpu, 2)))
@@ -1123,8 +1136,8 @@ def _steps(a: Track, first_a: int, b: Track, first_b: int, frames: range) -> flo
 
 def failed(shots: list[dict]) -> list[int]:
     """The numbers of the shots that are repetition because their conversion raised (a card that stayed full, most
-    often): conversions lost to the machine, not refused by the gate."""
-    return [s['shot'] for s in shots if s['why'][0].startswith('error, repeated')]
+    often), or that have a piece that is: conversions lost to the machine, not refused by the gate."""
+    return [s['shot'] for s in shots if any(x['why'][0].startswith('error, repeated') for x in [s, *s.get('pieces', [])])]
 
 
 def convert(path: str | Path, start: float, duration: float, fps: Fraction = io.FPS_OUT,

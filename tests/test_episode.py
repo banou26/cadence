@@ -1450,6 +1450,40 @@ def test_a_pan_of_500_frames_in_pieces_shows_around_its_joint_what_one_shot_of_i
     assert all(float((c > 4).float().mean()) <= 0.001 for c in codes) and max(float(c.max()) for c in codes) > 0
 
 
+def test_the_record_of_a_shot_in_pieces_has_each_piece_and_each_joint_and_its_video_every_output(
+        rows, device, monkeypatch, tmp_path):
+    """The tilt in three pieces through the episode's command, each piece holding the output 18.4 frames after its
+    first (its own check, stubbed): shots.json keeps per piece its frames, core, mode, why, tracks, what holds still,
+    the held outputs in the shot's frames with their reasons (the last piece's in its margin, so not written), its
+    seconds and the card's peak, and per joint its frame, modes, the gaps and what it held; the joined video has every
+    output of the range, the held ones their source frames."""
+    source, frames = rows
+    small(monkeypatch, 60, 40, 8)
+    monkeypatch.setattr(io, 'ROOT', tmp_path)
+    monkeypatch.setattr(tracks_, 'estimate', across(device, (0.0, 5.0, 6.25)))
+    monkeypatch.setattr(cli, '_held', lambda row, policy=None: 'stubbed' if abs(row['t'] - 18.4) < 1e-6 else None)
+    summary, folder = episode.convert(source.path, 0, 10.0)
+    shot, = json.loads((folder / 'shots.json').read_text())['shots']
+    assert summary['modes'] == {'pieces': 1} and summary['errors'] == []
+    assert sorted(shot) == ['frames', 'gpu GiB', 'joints', 'mode', 'pieces', 'seconds', 'shot', 'source frames', 'start',
+                            'why']
+    assert [p['held'] for p in shot['pieces']] == [[18.4], [50.4], [62.4]]
+    for p in shot['pieces']:
+        assert {'frames', 'core', 'mode', 'why', 'tracks', 'candidates allow', 'holds still', 'made up', 'moved', 'held',
+                'held why', 'fell back', 'seconds', 'gpu GiB'} <= set(p) and p['held why'] == ['stubbed']
+        assert p['seconds']['total'] > 0 and p['gpu GiB'] > 0 and p['fell back'] is False
+    assert [sorted(j) for j in shot['joints']] == [['frame', 'hand-over apart', 'held', 'modes', 'steps apart']] * 2
+    raw = subprocess.run(['ffmpeg', '-v', 'error', '-i', str(folder / 'rows-0000-59.94.mp4'), '-f', 'rawvideo', '-pix_fmt',
+                          'yuv420p', '-'], capture_output=True, check=True).stdout
+    out = np.frombuffer(raw, np.uint8).reshape(-1, SIZE[0] * SIZE[1] * 3 // 2)[:, :SIZE[0] * SIZE[1]].reshape(-1, *SIZE)
+    out = out.astype(float)
+    times = render.times(100, FPS, io.FPS_OUT)
+    assert len(out) == len(times) == summary['outputs']
+    plain = lambda n: io.yuv420(frames[n])[:SIZE[0] * SIZE[1]].view(SIZE).float().cpu().numpy()
+    shown = {t: abs(out[k] - plain(render.nearest(t, 100))).mean() for k, t in enumerate(times)}
+    assert max(shown[t] for t in (18.4, 50.4, 38.8, 39.2, 39.6, 40.4)) < 1 < min(shown[t] for t in (18.8, 62.4, 79.6))
+
+
 def test_the_host_holds_no_more_of_a_long_shot_than_its_pieces_still_to_come_read(pal, device, written, monkeypatch,
                                                                                   tmp_path):
     """Every decoded frame counted while it lives: through the 24 frames of the pan in pieces with SHOT at 6, never
@@ -1608,6 +1642,8 @@ def test_a_shot_lost_to_an_error_is_said_at_the_end_of_the_run(monkeypatch, caps
     shots = [{'shot': 0, 'why': ['no moving track was found']}, {'shot': 1, 'why': ['error, repeated: OutOfMemoryError: full']},
              {'shot': 2, 'why': ['12.00% of the frame holds still over one moving track', 'layers ruled out: a patch']}]
     assert episode.failed(shots) == [1]
+    pieces = {'shot': 3, 'why': ['900 frames, over 360: in 4 pieces, 1 moved'], 'pieces': [shots[0], shots[1]]}
+    assert episode.failed(shots + [pieces]) == [1, 3]
     summary = {'modes': {'repeat': 3}, 'seconds': {}, 'errors': episode.failed(shots)}
     monkeypatch.setattr(episode, 'convert', lambda *a: (summary, tmp_path))
     episode.main(['video.mkv'])

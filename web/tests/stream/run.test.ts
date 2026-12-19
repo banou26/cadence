@@ -11,13 +11,13 @@ import { attachCadence } from '../../src/stream/index.ts'
 import { matchVideo } from '../../src/stream/colour.ts'
 import { session } from '../../src/stream/run.ts'
 import { UnverifiedPictures } from '../../src/stream/unverified.ts'
-import { displayInterval, frameOffset } from '../../src/stream/window.ts'
+import { displayInterval, feedOf, frameOffset } from '../../src/stream/window.ts'
 
 const mock = vi.hoisted(() => ({
   codec: 'avc1.640028',
   pause: vi.fn(), release: vi.fn(), scan: vi.fn(), open: vi.fn(), begin: vi.fn(), close: vi.fn(), paint: vi.fn(),
   display: vi.fn(), destroyed: vi.fn(), draw: vi.fn(), device: vi.fn(), native: vi.fn(), prime: vi.fn(), resume: vi.fn(),
-  recheck: vi.fn(), exact: vi.fn(),
+  recheck: vi.fn(), exact: vi.fn(), openKeys: [] as number[],
 }))
 
 vi.mock('../../src/device.ts', () => ({ open: mock.device }))
@@ -27,7 +27,7 @@ vi.mock('../../src/stream/decoder.ts', () => ({ decoderFrom: async () => ({}), p
 vi.mock('../../src/stream/mp4.ts', () => ({
   videoTrack: () => ({ config: { codec: mock.codec }, timescale: 90000 }),
   videoSamples: (_t: unknown, data: ArrayBuffer, offset: number) => [...new Uint8Array(data)].map((n) => ({
-    key: n % 24 === 0, time: 10 + n / 24 + offset, data: Uint8Array.of(n),
+    key: n % 24 === 0, time: 10 + n / 24 + offset, data: Uint8Array.of(n), ...(mock.openKeys.includes(n) && { open: true }),
   })),
 }))
 vi.mock('../../src/stream/measure.ts', () => ({ measureOn: mock.open, recheck: mock.recheck }))
@@ -49,6 +49,7 @@ const setup = (pts = start.pts, decoderUrl?: string) => {
 beforeEach(() => {
   vi.resetAllMocks()
   mock.codec = 'avc1.640028'
+  mock.openKeys = []
   vi.stubGlobal('VideoDecoder', vi.fn())
   mock.native.mockResolvedValue(true)
   mock.exact.mockResolvedValue({ exact: true })
@@ -361,6 +362,73 @@ it.for(['HEVC', 'AVC without WebCodecs'])('scans a closed portable group on the 
   handle({ type: 'end' })
   await vi.waitFor(() => expect(mock.release).toHaveBeenCalledOnce())
   expect(mock.scan.mock.calls).toEqual([[0, 23], [24, 47]])
+})
+
+// After a seek into an open HEVC group the player can hand over that group with a picture lost (BAN-132).
+const packets = (...n: number[]): Input => ({ type: 'fragment', data: Uint8Array.from(n).buffer })
+const span = (a: number, b: number) => Array.from({ length: b - a }, (_, i) => a + i)
+const sought = () => {
+  mock.codec = 'hvc1.2.4.L120.B0'
+  const sent: Output[] = []
+  const run = session((message) => sent.push(message))
+  run.handle({ ...start, pts: 0, from: 10, decoderUrl: '/decoder.wasm' })
+  return { ...run, sent, frames: () => sent.filter((m) => m.type === 'picture') }
+}
+
+it('leaves a sought open group with a lost picture on the original video and converts from the next key', async () => {
+  mock.openKeys = [0, 24]
+  const { handle, sent, frames } = sought()
+  // Picture 2 is lost. Pictures 22 and 23 lead the next open key in decode order.
+  handle(packets(0, 1, ...span(3, 22)))
+  handle(packets(24, 22, 23, ...span(25, 48)))
+  handle(packets(...span(48, 72)))
+  handle({ type: 'end' })
+  await vi.waitFor(() => expect(mock.release).toHaveBeenCalledOnce())
+  const s: Window = mock.open.mock.calls[0]![1]
+  const kept = [24, ...span(25, 72)]
+  expect(s.origin).toBe(11)
+  expect(s.groups.flatMap((g) => g.samples.map((x) => x.data[0]))).toEqual(kept)
+  const { feed, base } = feedOf(s, 0, 47)!
+  expect(base).toBe(0)
+  expect((await Promise.all(feed.units.map((_, i) => feed.data(i)))).map((x) => (x as Uint8Array)[0])).toEqual(kept)
+  expect(mock.scan.mock.calls).toEqual([[0, 23], [24, 47]])
+  expect(sent.filter((m) => m.type === 'shot').map(({ start, end, converted }) => [start, end, converted])).toEqual([[11, 12, true]])
+  const offset = frameOffset(s)
+  const shot = outputsIn(offset, offset + 23, offset + s.next, [2, 5])
+  mock.draw.mockImplementation(async (k: number) => ({
+    ...displayInterval(s, k, shot.first, shot.outputs, new Set()), image: { close: vi.fn() },
+  }))
+  handle(clock(1, 10.9))
+  await vi.waitFor(() => expect(frames().length).toBeGreaterThan(0))
+  expect(frames().every((m) => m.from >= 11 && m.to <= 12 && m.join.shot === 0)).toBe(true)
+  const plans = sent.filter((m) => m.type === 'plans')
+  expect(plans.at(-1)).toMatchObject({ plans: [{ start: 11, end: 12 }], decisions: [{ start: 11, end: 12, converted: true }] })
+  expect(plans.every((m) => m.plans.every((p) => p.start >= 11) && m.decisions.every((d) => d.start >= 11))).toBe(true)
+  expect(sent.some((m) => m.type === 'original' || m.type === 'origin')).toBe(false)
+})
+
+it('reports no complete group when a sought stream ends right after its damaged open group', async () => {
+  mock.openKeys = [0]
+  const { handle, sent } = sought()
+  handle(packets(0, 1, ...span(3, 24)))
+  handle({ type: 'end' })
+  await vi.waitFor(() => expect(sent.filter((m) => m.type === 'original')).toEqual([
+    { type: 'original', reason: 'No complete video group was available.' },
+  ]))
+  expect(mock.device).not.toHaveBeenCalled()
+  expect(sent.some((m) => m.type === 'shot' || m.type === 'picture')).toBe(false)
+})
+
+it('still ends the run when an open group after the start of the run has a lost picture', async () => {
+  mock.openKeys = [24]
+  const { handle, sent } = sought()
+  handle(packets(...span(0, 24)))
+  handle(packets(24, 25, ...span(27, 48)))
+  handle(packets(48))
+  await vi.waitFor(() => expect(sent.filter((m) => m.type === 'original')).toEqual([
+    { type: 'original', reason: 'The video does not have a continuous 24 fps timeline.' },
+  ]))
+  expect(sent.some((m) => m.type === 'shot' || m.type === 'picture')).toBe(false)
 })
 
 it('passes only the encoded end into the new analysis and releases the first device', async () => {

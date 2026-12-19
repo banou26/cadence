@@ -128,6 +128,18 @@ describe('the WGSL lint counts each refused construct (one fixture a kind)', () 
       { '*': 1 }],
     ['a local constant array of literals read at a runtime index', f('i: u32', 'f32', 'const B = array(2.0, 4.0); return B[i] / 3.0;'),
       { '/': 1 }],
+    // (pin1 step 3, the review's K1) the zero a named function takes must be read from a uniform or storage buffer: a
+    // compiler that knows it folds the barrier's XOR, and the operation is plain again
+    ['the zero as an override', 'override Z: f32 = 0.0;\n' + ab('return pmul(a, b, Z);'), { 'zero not uniform': 1 }],
+    ['the zero as an override through a let and a parameter', 'override Z: f32 = 0.0;\n' +
+      'fn g(a: f32, z: f32) -> f32 { return pmul(a, a, z); }\n' + f('a: f32', 'f32', 'let z = Z; return g(a, z);'), { 'zero not uniform': 1 }],
+    ['the zero as a literal', ab('return padd(a, b, 0.0);'), { 'zero not uniform': 1 }],
+    ['the zero as a module constant', 'const Z = 0.0;\n' + ab('return divCR(a, b, Z);'), { 'zero not uniform': 1 }],
+    ['the zero as a private var', 'var<private> Z: f32 = 0.0;\n' + ab('return pin(a * b, Z);'), { 'zero not uniform': 1 }],
+    ['the zero negated (-0 flips the sign the barrier gives)', 'struct U { zero: f32 }\n@group(0) @binding(0) var<uniform> u: U;\n' +
+      ab('return pmul(a, b, -u.zero);'), { 'zero not uniform': 1 }],
+    ['the zero kept in a function var', 'struct U { zero: f32 }\n@group(0) @binding(0) var<uniform> u: U;\n' +
+      ab('var y = u.zero; return pmul(a, b, y);'), { 'zero not uniform': 1 }],
   ]
   for (const [name, text, counts] of refused) {
     it(name, () => expect(lint(text).counts).toEqual(counts))
@@ -169,6 +181,11 @@ describe('the WGSL lint lets the allowed constructs pass', () => {
       f('', 'f32', 'return A[1] * 3.0 + K[0] / 2.0;')],
     ['arithmetic in comments, nested block comments included', 'fn f(a: f32, b: f32) -> f32 {\n  // a * b\n' +
       '  /* x - y /* a / b */ c * d */\n  return a; /* a + b */\n}'],
+    ['the zero read from a uniform field, through a let and a parameter', 'struct U { n: u32, zero: f32 }\n' +
+      '@group(0) @binding(0) var<uniform> u: U;\nfn g(a: f32, z: f32) -> f32 { return pmul(a, a, z); }\n' +
+      f('a: f32', 'f32', 'let z = u.zero; let q = u; return padd(g(a, z), a, q.zero);')],
+    ['the zero read from a storage buffer', '@group(0) @binding(0) var<storage, read> zs: array<f32>;\n' +
+      f('a: f32', 'f32', 'return pmul(a, a, zs[0]);')],
   ]
   for (const [name, text] of allowed) {
     it(name, () => expect(lint(text)).toEqual({ counts: {}, unknown: [], lib: expect.anything() }))
@@ -241,6 +258,18 @@ describe('the real shaders', () => {
   it('cannot tell the type of no more and no fewer names than counts.json lists', () => {
     const s = stored(COUNTS, actual)
     expect(actual.unknown).toEqual(s.unknown)
+  })
+
+  // (pin1 step 3, the review's K1, its plant P9) the zero made an override in a real kernel file: every read of the
+  // uniform's zero field replaced. On this Mac the fft words then went 3,726,722 apart; here the lint alone must see it.
+  it.for<[string, string]>([['fft.wgsl', 'batch.zero'], ['peaks.wgsl', 'peaks.zero'], ['maps.wgsl', 'size.zero'],
+    ['i420.wgsl', 'lumaRow.zero'], ['luma32.wgsl', 'row.zero'], ['small.wgsl', 'pr.zero']])('refuses a zero made an override in %s', ([file, field]) => {
+    const planted = sources.map((s) => s.name === file
+      ? { name: s.name, text: 'override ZERO_O: f32 = 0.0;\n' + s.text.replaceAll(field, 'ZERO_O') }
+      : s)
+    expect(sources.find((s) => s.name === file)!.text.includes(field), `${file} reads no ${field}`).toBe(true)
+    expect(results[file]!.counts['zero not uniform']).toBeUndefined()
+    expect(lintWgsl(planted, MODULES, ROLES)[file]!.counts['zero not uniform']).toBeGreaterThan(0)
   })
 
   it('knows the named functions of the plan', () => {

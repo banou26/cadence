@@ -165,7 +165,8 @@ const arith = (a: Ty, b: Ty, op: string): Ty => {
 type Range = [number, number]
 type Param = { name: string, ty: Ty }
 type FnDecl = { name: string, file: string, params: Param[], ret: Ty | undefined, body: Range }
-type GlobalDecl = { name: string, file: string, kind: 'var' | 'const' | 'override', ty: Ty | undefined, init: Range | undefined, at: number }
+/** `space`: a var's address space (uniform, storage, private, workgroup), or undefined */
+type GlobalDecl = { name: string, file: string, kind: 'var' | 'const' | 'override', ty: Ty | undefined, init: Range | undefined, at: number, space?: string }
 type FileDecls = {
   file: string, toks: Tok[],
   fns: Map<string, FnDecl>, globals: Map<string, GlobalDecl>, structs: Map<string, Map<string, Ty>>, aliases: Map<string, Ty>,
@@ -359,11 +360,12 @@ export const declarations = (file: string, text: string): FileDecls => {
     } else if (v === 'var' || v === 'const' || v === 'override') {
       const at = c.pos
       c.next()
+      const space = v === 'var' && c.v === '<' ? c.peek() : undefined
       if (v === 'var' && c.v === '<') c.skipGroup()
       const name = c.next().v
       const ty = c.eat(':') ? parseType(c) : undefined
       const init = c.eat('=') ? toSemicolon() : (c.eat(';'), undefined)
-      d.globals.set(name, { name, file, kind: v, ty, init, at })
+      d.globals.set(name, { name, file, kind: v, ty, init, at, space })
     } else if (v === 'enable' || v === 'requires' || v === 'diagnostic' || v === 'const_assert') {
       toSemicolon()
     } else {
@@ -377,13 +379,14 @@ export const declarations = (file: string, text: string): FileDecls => {
 // the walk
 
 /** A value: its type, whether it is a constant expression of literals only, whether a named function made it (pinned),
- * whether it is a one (1 or 1 + x, so that fma(one, a, b) is a sum), the site of its top-level + - * if any, and the
- * var it designates (a reference to a var, a pointer to one, or the memory a pointer parameter points to), so that a
- * pinned value stored through `*p` or an out parameter pins that var. */
-type Val = { t: Ty, lit: boolean, pinned: boolean, one: boolean, top?: string, ref?: string }
+ * whether it is a one (1 or 1 + x, so that fma(one, a, b) is a sum), the site of its top-level + - * if any, the var it
+ * designates (a reference to a var, a pointer to one, or the memory a pointer parameter points to), so that a pinned
+ * value stored through `*p` or an out parameter pins that var, and `mem`: read as it is from a uniform or storage
+ * buffer (a field, an element, a let or a parameter that holds one), the only zero a named function may take. */
+type Val = { t: Ty, lit: boolean, pinned: boolean, one: boolean, top?: string, ref?: string, mem?: boolean }
 /** a local; `key` names a var (its pinned flag is shared over passes), `ref` the var a let pointer or a pointer parameter
  * points to */
-type Local = { t: Ty, lit: boolean, pinned: boolean, one: boolean, key?: string, ref?: string }
+type Local = { t: Ty, lit: boolean, pinned: boolean, one: boolean, key?: string, ref?: string, mem?: boolean }
 
 const val = (t: Ty, extra: Partial<Val> = {}): Val => ({ t, lit: false, pinned: false, one: false, ...extra })
 /** the key of the memory a pointer parameter points to */
@@ -393,6 +396,8 @@ const pointee = (file: string, fn: string, i: number) => `${file}:${fn}:${i}:poi
  * parameter given a pinned argument anywhere). */
 type Shared = {
   returnsPinned: Set<string>, paramPinned: Set<string>, varPinned: Set<string>,
+  /** parameters given, somewhere, a value not read from a uniform or storage buffer */
+  paramNotMem: Set<string>,
   sites: Map<string, Site & { fn: string }>, unknown: Map<string, Set<string>>,
   calls: Map<string, { file: string, fn: string, line: number, callee: string, at: string }>,
 }
@@ -453,7 +458,7 @@ export class WgslLint {
 
   run(): Record<string, FileResult> {
     const shared: Shared = {
-      returnsPinned: new Set(), paramPinned: new Set(), varPinned: new Set(),
+      returnsPinned: new Set(), paramPinned: new Set(), varPinned: new Set(), paramNotMem: new Set(),
       sites: new Map(), unknown: new Map(), calls: new Map(),
     }
     // every file in every module it is compiled in; a file in no module is walked alone
@@ -466,7 +471,7 @@ export class WgslLint {
       shared.unknown.clear()
       shared.calls.clear()
       for (const [m, f] of units) new Walk(this, m, f, shared).walkFile()
-      const now = [...shared.returnsPinned, '|', ...shared.paramPinned, '|', ...shared.varPinned].sort().join(',')
+      const now = [...shared.returnsPinned, '|', ...shared.paramPinned, '|', ...shared.varPinned, '|', ...shared.paramNotMem].sort().join(',')
       if (now === before) break
       before = now
     }
@@ -587,7 +592,10 @@ class Walk {
       const g = d.globals.get(name)
       if (!g) continue
       if (g.kind === 'override') return { t: g.ty ? concretize(this.resolve(g.ty)) : this.initType(g), lit: false, pinned: false, one: false }
-      if (g.kind === 'var') return { t: g.ty ? this.resolve(g.ty) : this.initType(g), lit: false, pinned: false, one: false }
+      if (g.kind === 'var') {
+        const mem = g.space === 'uniform' || g.space === 'storage'
+        return { t: g.ty ? this.resolve(g.ty) : this.initType(g), lit: false, pinned: false, one: false, mem }
+      }
       // a const: a constant expression; it is of literals only when its initializer is
       const init = this.initVal(g)
       return { t: g.ty ? this.resolve(g.ty) : init.t, lit: init.lit, pinned: false, one: init.one }
@@ -651,7 +659,7 @@ class Walk {
         const t = this.resolve(p.ty)
         this.declare(p.name, {
           t, lit: false, one: false, pinned: this.shared.paramPinned.has(`${this.file}:${f.name}:${i}`),
-          ref: t.k === 'ptr' ? pointee(this.file, f.name, i) : undefined,
+          ref: t.k === 'ptr' ? pointee(this.file, f.name, i) : undefined, mem: !this.shared.paramNotMem.has(`${this.file}:${f.name}:${i}`),
         })
       })
       this.c = new Cursor(this.toks, f.body[1] + 1)
@@ -786,7 +794,7 @@ class Walk {
     } else {
       this.declare(name, {
         t, lit: kind === 'const' && (init?.lit ?? false), pinned: init?.pinned ?? false, one: init?.one ?? false,
-        ref: t.k === 'ptr' ? init?.ref : undefined,
+        ref: t.k === 'ptr' ? init?.ref : undefined, mem: kind === 'let' && (init?.mem ?? false),
       })
     }
   }
@@ -869,7 +877,7 @@ class Walk {
     if (v === '-' || v === '!' || v === '~') {
       c.next()
       const x = this.unary()
-      return { ...x, one: false, top: undefined }
+      return { ...x, one: false, top: undefined, mem: false }
     }
     if (v === '&') {
       c.next()
@@ -900,7 +908,7 @@ class Walk {
         t = this.resolve(t)
         const e: Ty = t.k === 'a' ? this.resolve(t.e) : t.k === 'v' ? S(t.s) : t.k === 'm' ? V(t.r, t.s) : UNKNOWN
         // a constant of literals read at a runtime index is a runtime value
-        x = val(e, { pinned: x.pinned, lit: x.lit && index.lit, ref: x.ref })
+        x = val(e, { pinned: x.pinned, lit: x.lit && index.lit, ref: x.ref, mem: x.mem })
       } else {
         return x
       }
@@ -910,7 +918,7 @@ class Walk {
   member(x: Val, name: string): Val {
     let t = x.t.k === 'ptr' ? x.t.e : x.t
     t = this.resolve(t)
-    const keep = { pinned: x.pinned, ref: x.ref }
+    const keep = { pinned: x.pinned, ref: x.ref, mem: x.mem }
     if (t.k === 'v' && /^([xyzw]{1,4}|[rgba]{1,4})$/.test(name)) {
       return val(name.length === 1 ? S(t.s) : V(name.length, t.s), { ...keep, lit: x.lit })
     }
@@ -962,7 +970,7 @@ class Walk {
     if (c.v === '(') return this.call(name, tok.line, at, tmpl)
     if (tmpl) return val(tmpl)
     const l = this.lookup(name)
-    if (l) return val(l.t, { lit: l.lit, pinned: l.pinned, one: l.one, ref: l.key ?? l.ref })
+    if (l) return val(l.t, { lit: l.lit, pinned: l.pinned, one: l.one, ref: l.key ?? l.ref, mem: l.mem })
     this.unknown(name)
     return val(UNKNOWN)
   }
@@ -995,9 +1003,14 @@ class Walk {
         args.push(a)
         c.eat(',')
       }
+      // (pin1 step 3, the review's K1) the zero, a named function's last argument, read from a uniform or storage buffer:
+      // a zero the compiler knows (an override, a constant, a literal, a private var) lets it fold the barrier's XOR
+      const zero = args[args.length - 1]
+      if (named && zero && !isInt(elem(zero.t)) && !zero.mem) this.site('zero not uniform', line, at)
       if (user) {
         args.forEach((a, i) => {
           if (a.pinned) this.shared.paramPinned.add(`${user.file}:${name}:${i}`)
+          if (!a.mem) this.shared.paramNotMem.add(`${user.file}:${name}:${i}`)
           // a pinned store through an out parameter pins the var given (a pinned var given reaches the parameter as a
           // pinned argument, above)
           if (a.t.k === 'ptr' && a.ref && this.shared.varPinned.has(pointee(user.file, name, i))) this.shared.varPinned.add(a.ref)

@@ -343,6 +343,11 @@ stops the worker, closes queued bitmaps, removes listeners and hides the canvas.
   tracks plus the stationary track. Shots beyond that limit, incomplete shots and shots over 360
   source frames stay original. Checking resumes at the next shot. Unsupported formats stay original.
   Slow hardware can leave more shots original. WebGPU availability alone cannot guarantee 60 fps.
+- A shot whose independent motion reads within a fraction of a point of 0.5% on one graphics card can be
+  decided differently on another. On seven measured episodes, two machines decided 4 of 5,444 shots
+  differently. Auto can also convert a rare shot that the offline converter leaves original, where a
+  small part of the picture that does not follow the camera moves by up to about a pixel between source
+  frames. That was 2 of 5,444 shots on one machine and 1 on the other.
 - The stream retains at most 90 seconds or 96 MiB of compressed video. Input waiting for the worker is
   capped at 48 MiB. With WebCodecs, analysis and display share up to 120 decoded frames within
   640 MiB. The display can take an entire checked shot when it is ready to start preparation, or

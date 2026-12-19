@@ -48,17 +48,30 @@ def grained(clean, device, seed=6):
     return to_u16(clean + torch.randn(clean.shape, generator=gen, device=device) / 255)
 
 
-def caption(device, count=12, speed=4.0, gain=None):
-    """A still caption over clouds panning left `speed` px a frame, its strokes at `gain[n]` of white in frame n (1 by
-    default): the tracks (still, pan) and the uint16 frames."""
-    tracks = [still(count, device), pan(-speed, count, device)]
-    stroke, rim = letters(device)
+def caption(device, count=12, speed=4.0, gain=None, lead=None, shape=None):
+    """A still caption over clouds panning left `speed` px a frame (or on the track `lead`), its strokes at `gain[n]` of
+    white in frame n (1 by default), `shape(n)` its (stroke, rim) in frame n (`letters` by default): the tracks
+    (still, pan) and the uint16 frames."""
+    tracks = [still(count, device), pan(-speed, count, device) if lead is None else lead]
     back = clouds(tracks[1], device)
     gain = [1.0] * count if gain is None else gain
-    clean = torch.stack([torch.where(stroke, back[n] + gain[n] * (0.95 - back[n]),
-                                     torch.where(rim, back[n] + gain[n] * (0.08 - back[n]), back[n]))
-                         for n in range(count)])
-    return tracks, grained(clean, device)
+    shape = shape or (lambda n, fixed=letters(device): fixed)
+    clean = []
+    for n in range(count):
+        stroke, rim = shape(n)
+        clean.append(torch.where(stroke, back[n] + gain[n] * (0.95 - back[n]),
+                                 torch.where(rim, back[n] + gain[n] * (0.08 - back[n]), back[n])))
+    return tracks, grained(torch.stack(clean), device)
+
+
+def moves(xs, device, ys=None):
+    """A lead track through the screen offsets `xs` (and `ys`, 0 by default), px."""
+    ys = [0.0] * len(xs) if ys is None else ys
+    return Track(torch.stack([g.translation(x, y) for x, y in zip(xs, ys)]).to(device), 'translation', SIZE, 0.9)
+
+
+def rimmed(stroke):
+    return stroke, (torch.nn.functional.max_pool2d(stroke[None, None].float(), 3, 1, 1)[0, 0] > 0) & ~stroke
 
 
 def along(device, count=12, speed=8.0, step=2, period=47, depth=0.3):
@@ -198,3 +211,68 @@ def test_a_blurred_caption_a_hold_under_six_frames_and_a_caption_in_the_edge_ban
     back = clouds(tracks[1], device)
     top = grained(torch.stack([torch.where(stroke, 0.95, torch.where(rim, 0.08, b)) for b in back]), device)
     assert moved_rows(tracks, top)['pinned blob'] == 0
+
+
+def test_a_caption_of_strokes_across_a_slanted_pan_counts_the_carry_across_them_only(device):
+    """The first sign (still1-review's case): horizontal strokes, a structure of one direction, on a pan of (-8, -2) px
+    a frame. Every pair moves them 2 px across, so they are proven; at 0.2 of a frame the pan carries them 0.4 px
+    across and 1.6 px along, which the window cannot show but at their ends. Counted in full (no visible part) the
+    whole strokes are: 155 in a window (at the tip 36)."""
+    y, x = torch.meshgrid(torch.arange(SIZE[0], device=device), torch.arange(SIZE[1], device=device), indexing='ij')
+    lines = rimmed((y >= 40) & (y < 88) & (x >= 30) & (x < 162) & (y % 8 < 2))
+    count = 12
+    tracks, frames = caption(device, count, lead=moves([-8.0 * n for n in range(count)], device, [-2.0 * n for n in range(count)]),
+                             shape=lambda n: lines)
+    rows = {round(r['t'], 4): r for r in moved_rows(tracks, frames)['frames']}
+    assert max(r['pinned blob'] for t, r in rows.items() if 0 < t < count - 1 and off(t) == 0.2) < 64
+
+
+def test_a_caption_that_drifts_a_pixel_a_frame_is_still_to_the_reading_on_a_fast_pan(device):
+    """The place test takes the best match within a pixel, frame to frame: a part that floats a pixel a frame or less
+    stays in place for it, and on a fast pan (every pair 2 px or more) it is proven and counted at the lead's carry."""
+    tracks, frames = caption(device, shape=lambda n: letters(device, x0=float(n)))
+    rows = {round(r['t'], 4): r for r in moved_rows(tracks, frames)['frames']}
+    carrying = [t for t in rows if 0 < t < 11 and off(t) == 0.4]
+    assert carrying and all(rows[t]['pinned blob'] > cli.STILL for t in carrying)
+
+
+def test_a_pixel_told_apart_from_the_lead_on_one_pair_is_not_pinned_and_on_two_it_is(device):
+    """DECISIVE: a caption over clouds that hold still and jump 6 px on the last pair: frame 9 is told apart from the
+    lead on that pair alone (the pairs before it do not move it, nor does the step from 9 to them). Over two jumps,
+    frame 8 is told apart on both."""
+    count = 11
+    one = caption(device, count, lead=moves([0.0] * (count - 1) + [-6.0], device))
+    two = caption(device, count, lead=moves([0.0] * (count - 2) + [-6.0, -12.0], device))
+    assert not pinned.Reader(one[1], one[0][1]).pins(count - 2).any()
+    assert pinned.Reader(two[1], two[0][1]).pins(count - 3).sum() > pinned.BLOCK
+
+
+def test_a_still_speck_outside_any_graphic_region_is_not_counted(device):
+    """A still speck of a few dozen pixels over the pan is pinned and carried 1.6 px, and counted with no region
+    (`pinned anywhere blob`); it fills no 63 px square with 63 pinned pixels, so it is no graphic and not counted."""
+    y, x = torch.meshgrid(torch.arange(SIZE[0], device=device), torch.arange(SIZE[1], device=device), indexing='ij')
+    speck = rimmed((y >= 60) & (y < 62) & (x >= 90) & (x < 92))
+    tracks, frames = caption(device, shape=lambda n: speck)
+    assert 0 < int(pinned.Reader(frames, tracks[1]).pins(5).sum()) < pinned.BLOCK
+    rows = {round(r['t'], 4): r for r in moved_rows(tracks, frames)['frames']}
+    carrying = [t for t in rows if 0 < t < 11 and off(t) == 0.4]
+    assert all(rows[t]['pinned anywhere blob'] > cli.STILL and rows[t]['pinned blob'] == 0 for t in carrying)
+
+
+def test_on_a_pan_under_2_px_a_frame_the_caption_is_proven_against_frame_n(device):
+    """A pan of 1.5 px a frame moves nothing 2 px on a pair: each pair is read from frame n over the step from n
+    instead, which reaches 2 px from the second frame on. The caption is proven, and carried 0.6 px at 0.4 of a frame:
+    under the floor, counted from half a pixel."""
+    tracks, frames = caption(device, speed=1.5)
+    rows = {round(r['t'], 4): r for r in moved_rows(tracks, frames)['frames']}
+    carrying = [t for t in rows if 0 < t < 11 and off(t) == 0.4]
+    assert all(rows[t]['pinned blob'] == 0 and rows[t]['pinned half blob'] > cli.STILL for t in carrying)
+
+
+def test_a_shot_of_six_frames_is_read_and_one_of_five_is_not(device):
+    """A run of LASTING (6) frames through n is needed: a shot of 6 frames has one, a shot of 5 none."""
+    for count, read in ((6, True), (5, False)):
+        tracks, frames = caption(device, count)
+        rows = {round(r['t'], 4): r for r in moved_rows(tracks, frames)['frames']}
+        carrying = [t for t in rows if 0 < t < count - 1 and off(t) == 0.4]
+        assert carrying and all((rows[t]['pinned blob'] > cli.STILL) == read for t in carrying), count

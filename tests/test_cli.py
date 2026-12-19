@@ -1272,6 +1272,15 @@ def test_each_check_set_alone_holds_or_refuses_by_its_own_value(check):
         assert cli._patch(CLEAN | OVER[other] | LASTING.get(other, {}), False, alone('shot', 'keep')) is None, other
 
 
+def test_the_still_check_holds_and_refuses_over_its_bound_not_at_it():
+    """`pinned blob` OVER `cli.STILL` (16), as every bound of the gate: at 16 nothing, at 17 a hold and a refusal."""
+    skip, shot = replace(cli.DEFAULT, still='skip'), replace(cli.DEFAULT, still='shot')
+    at = CLEAN | OVER['still'] | {'pinned blob': cli.STILL}
+    assert cli._held(at, skip) is None and cli._patch(at, False, shot) is None
+    over = at | {'pinned blob': cli.STILL + 1}
+    assert WORDS['still'] in cli._held(over, skip) and WORDS['still'] in cli._patch(over, False, shot)
+
+
 def test_carried_set_to_shot_refuses_by_carried_lasting_whatever_torn_is():
     made = CLEAN | {'carried lasting': cli.CARRIED + 1}
     for torn in cli.ACTS:
@@ -1467,6 +1476,30 @@ def test_the_share_apart_moves_only_the_bound_of_one_moving_image(monkeypatch, d
     assert cli.choose(frames, tracks).mode == 'repeat'
     plan = cli.choose(frames, tracks, policy=replace(cli.DEFAULT, apart_share=0.03))
     assert plan.mode == 'moved' and plan.why == ['2.00% of the frame holds still, under 3%: one moving image']
+
+
+def test_the_share_apart_is_a_bound_under_which_and_the_leads_support_is_not_read_by_it(device):
+    """A share exactly at `apart_share` is not under it (as at 0.5% before it was a flag), and a lead that carries 1%
+    of the frame passes the support test (`evaluate.IDENTITY`, 0.5%) whatever the share apart asked, 3% here."""
+    frames, tracks = captioned(device)
+    size = tuple(frames.shape[-2:])
+    assert cli._order(tracks, lambda: [0.03, 1.0], 'auto', size, 0.03) == (
+        ['repeat'], 'layers are switched off: 3.00% of the frame holds still over one moving track')
+    weak = [tracks[0], tracks[1]._replace(support=0.01)]
+    assert cli._order(weak, lambda: [0.02, 1.0], 'auto', size, 0.03) == (
+        ['moved', 'repeat'], '2.00% of the frame holds still, under 3%: one moving image')
+
+
+def test_the_reader_is_made_with_the_end_hold_of_the_policy(monkeypatch, device):
+    """The reading reads the track as the render samples it (`tracks.sample`'s `ends`, the policy's)."""
+    monkeypatch.setattr(cli, 'shares', lambda f, tr: [0.0, 1.0])
+    frames, tracks = captioned(device)
+    made, reader = [], cli.pinned.Reader
+    monkeypatch.setattr(cli.pinned, 'Reader', lambda *a: made.append(a[2]) or reader(*a))
+    for ends in (True, False):
+        cli.choose(frames, tracks, policy=replace(cli.DEFAULT, still='skip', ends=ends))
+        assert made and set(made) == {ends}, ends
+        made.clear()
 
 
 def test_the_flags_of_the_still_check_and_the_share_apart():

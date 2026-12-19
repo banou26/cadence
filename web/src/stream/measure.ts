@@ -3,7 +3,7 @@ import type { Feed } from '../source/decode.ts'
 import type { FrameSource } from '../source/index.ts'
 import type { Shot } from '../record/index.ts'
 import type { Verdict } from '../analyse/cuts-gpu.ts'
-import type { GateAsk, Linked } from '../analyse/shadow.ts'
+import type { GateAsk, Gated, Linked } from '../analyse/shadow.ts'
 import type { Clock } from './messages.ts'
 import type { Group, Window } from './window.ts'
 import type { Claim } from './planes.ts'
@@ -80,9 +80,11 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
   let discardUntilCut = false
   let late: { epoch: number, until: number, elapsed: number, count: number } | undefined
   let frames: GPUBuffer[] = []
-  // (the stage tap, filled only with it on) each read frame's planes' SHA-256 and each judged frame's cut verdict
+  // (the stage tap, filled only with it on) each read frame's planes' SHA-256, each judged frame's cut verdict and the
+  // shot's gate's held outputs
   const planeHashes = new Map<number, Promise<string>>()
   const verdicts = new Map<number, Verdict>()
+  let gateHeld: Gated['held'] | undefined
   const release = () => {
     for (const frame of frames) frame.destroy()
     frames = []
@@ -163,6 +165,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       const j = await sh.judge(a, b, -source.base, s, wanted, 'float32', {
         span, instants, submitMs: 12, inTime: beginGate, due: wanted, room: () => () => {},
       })
+      if (tapOn()) gateHeld = j.gate?.held
       if (j.stage === 'failed' || j.gate?.end === 'failed') throw new Error(j.gate?.why ?? j.reason)
       const entry = j.gate && measuredEntry(j.gate, span, stream.track.depth)
       if (!wanted()) {
@@ -207,7 +210,8 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
     if (tapOn()) {
       const [a, b] = range.frames
       tapForget()
-      tapStage('shot', { a, b, count: b - a + 1, whole: range.whole })
+      gateHeld = undefined
+      tapStage('shot', { a, b, count: b - a + 1, whole: range.whole, start: timeAt(stream, a) ?? null })
       tapStage('cuts', Array.from({ length: b - a + 2 }, (_, i) => verdicts.get(a + i) ?? null))
     }
     try {
@@ -216,7 +220,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       if (!hooks.active()) return
       const r = await judge(range)
       if (tapOn()) {
-        tapStage('held', { outputs: r.shot?.outputs ?? null, held: r.shot?.moved?.held ?? null })
+        tapStage('held', { outputs: r.shot?.outputs ?? null, held: r.shot?.moved?.held ?? null, gate: gateHeld ?? null })
         tapStage('decision', { first: r.first, last: r.last, reason: r.reason, independentShare: r.independentShare ?? null, converted: !!r.shot, held: r.shot?.moved?.held?.length ?? null })
       }
       if (hooks.active()) hooks.decision(r)

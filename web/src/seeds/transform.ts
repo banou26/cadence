@@ -112,7 +112,8 @@ export const transformOn = async (device: GPUDevice) => {
     d.setUint32(16, first, true)
     return uniform(device, new Uint8Array(d.buffer))
   }
-  const sizes = { half: size(960, 540), quarter: size(480, 270), zoom: size(480, 270, SCALES.length) }
+  // `full`: halveFrame and means read only its zero (pin1, step 3: their sums are pinned)
+  const sizes = { full: size(W, H), half: size(960, 540), quarter: size(480, 270), zoom: size(480, 270, SCALES.length) }
   const zoomOne = SCALES.map((_, j) => size(480, 270, SCALES.length, j))
   const places = storage(device, zoomPlaces())
   const batchOf = new Map<string, GPUBuffer>()
@@ -186,7 +187,7 @@ export const transformOn = async (device: GPUDevice) => {
   const levels = (frame: GPUBuffer, buffers = levelBuffers()) => {
     const { half, quarter, highH, highQ } = buffers
     const job: Job = (pass) => {
-      dispatch(pass, pipes.halveFrame, [frame, undefined, half], 960 / 16, Math.ceil(540 / 16))
+      dispatch(pass, pipes.halveFrame, [frame, undefined, half, sizes.full], 960 / 16, Math.ceil(540 / 16))
       dispatch(pass, pipes.halveMap, [undefined, half, quarter, sizes.quarter], 480 / 16, Math.ceil(270 / 16))
       dispatch(pass, pipes.highpass, [undefined, half, highH, sizes.half], 960 / 16, Math.ceil(540 / 16))
       dispatch(pass, pipes.highpass, [undefined, quarter, highQ, sizes.quarter], 480 / 16, Math.ceil(270 / 16))
@@ -195,7 +196,7 @@ export const transformOn = async (device: GPUDevice) => {
   }
 
   /** The 3 x 3 mean of a frame (for the golden check; the readings make it where they read). */
-  const means3 = (frame: GPUBuffer, out: GPUBuffer): Job => (pass) => dispatch(pass, pipes.means, [frame, undefined, out], W / 16, Math.ceil(H / 16))
+  const means3 = (frame: GPUBuffer, out: GPUBuffer): Job => (pass) => dispatch(pass, pipes.means, [frame, undefined, out, sizes.full], W / 16, Math.ceil(H / 16))
 
   /** The 41 zoomed maps of a quarter frame's high pass, or the one of scale `j`. */
   const zoomed = (highQ: GPUBuffer, out: GPUBuffer, j?: number): Job => (pass) =>
@@ -304,7 +305,7 @@ export const transformOn = async (device: GPUDevice) => {
 
   /** Half resolution luma and, for the zoom search, the quarter level made from it. */
   const halves = (frame: GPUBuffer, half: GPUBuffer, quarter?: GPUBuffer): Job => (pass) => {
-    dispatch(pass, pipes.halveFrame, [frame, undefined, half], 960 / 16, Math.ceil(540 / 16))
+    dispatch(pass, pipes.halveFrame, [frame, undefined, half, sizes.full], 960 / 16, Math.ceil(540 / 16))
     if (quarter) dispatch(pass, pipes.halveMap, [undefined, half, quarter, sizes.quarter], 480 / 16, Math.ceil(270 / 16))
   }
 

@@ -4,6 +4,7 @@ the refusals, and the golden record of run 1908 against the record made without 
   python3 tools/record_test.py   ($CADENCE_POLICY_GOLDEN: also the 283 policy files of 7 Dec packed)
 """
 import copy
+import importlib.util
 import json
 import os
 import sys
@@ -223,6 +224,54 @@ class Card(unittest.TestCase):
                 'print(os.environ.get("PYTORCH_CUDA_ALLOC_CONF"))')
         got = subprocess.run([sys.executable, '-c', code, str(Path(R.__file__).parent)], env=env, capture_output=True, text=True)
         self.assertEqual(got.stdout.strip(), 'expandable_segments:True', got.stderr)
+
+
+def browser_policy() -> list[str]:
+    """The names of web/src/record/index.ts POLICY, in order: its parsePolicy refuses any other (`has an unknown field`)."""
+    source = (Path(__file__).parent.parent / 'src' / 'record' / 'index.ts').read_text()
+    checks = source.split('export const CHECKS = [', 1)[1].split(']', 1)[0]
+    rest = source.split('const POLICY = [...CHECKS, ', 1)[1].split(']', 1)[0]
+    return [k.strip().strip("'") for k in (checks + ',' + rest).split(',') if k.strip()]
+
+
+class OlderSnapshot(unittest.TestCase):
+    def test_a_snapshot_without_written_writes_every_field_and_one_without_a_policy_none(self):
+        import dataclasses
+        import types
+        Policy = dataclasses.make_dataclass('Policy', [(k, type(v), dataclasses.field(default=v)) for k, v in DEFAULT.items()],
+                                            frozen=True)
+        cli = types.SimpleNamespace(DEFAULT=Policy())
+        self.assertEqual(R.default_policy(cli), DEFAULT)
+        self.assertEqual(R.policy_document(cli, 'default', cli.DEFAULT), {'name': 'default', **DEFAULT})
+        self.assertEqual(R.default_policy(object()), {})
+
+
+@unittest.skipUnless(importlib.util.find_spec('torch'), 'the reference needs torch (../run)')
+class TheReferencesDefault(unittest.TestCase):
+    """The reference of this tree (src): since still1 (19 Dec) cli.Policy has 14 fields where a DEFAULT run writes 12
+    (`cli.written`: `still` and `apart_share` only where they differ from DEFAULT). Read through `asdict`, --readings
+    refused every run, --regate wrote a policy the browser's parsePolicy refuses, and analysis.py `policy` wrote files
+    that policy-real.test.ts and file_differences refuse."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.cli = R.load(str(Path(__file__).resolve().parents[2] / 'src'))[0]
+
+    def test_is_the_policy_a_default_run_writes_and_is_not_refused(self):
+        self.assertEqual(R.default_policy(self.cli), DEFAULT)
+        self.assertIsNone(R.refusal(dict(DEFAULT), R.default_policy(self.cli)))
+
+    def test_a_policy_document_of_default_and_today_has_the_fields_of_before_and_passes_the_files_check(self):
+        cli = self.cli
+        for name, policy in (('default', cli.DEFAULT), ('today', cli.TODAY)):
+            self.assertEqual(list(R.policy_document(cli, name, policy)), ['name', *DEFAULT], name)
+        self.assertEqual(R.policy_document(cli, 'today', cli.TODAY)['edge'], 'keep')
+        file = doc() | {'policy': R.policy_document(cli, 'default', cli.DEFAULT)}
+        self.assertEqual(R.file_differences(file, shot(), RUN, '6ba9f99', [-0.4, 0.0, 0.4, 0.8], R.default_policy(cli)), [])
+
+    def test_a_regate_records_policy_has_exactly_the_browsers_twelve_names(self):
+        self.assertEqual(len(browser_policy()), 12)
+        self.assertEqual(list(R.default_policy(self.cli)), browser_policy())
 
 
 ROOT = os.environ.get('CADENCE_POLICY_GOLDEN')

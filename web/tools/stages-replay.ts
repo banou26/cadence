@@ -317,10 +317,11 @@ export const replayShot = async (r: ShotRecord, plant = false): Promise<Replayed
 /** The words the host makes for the tracks' card from the shot's tau (no card answer in them): the loss inverses of
  * every alignment (src/link/measure.ts lossInvs: _measure at tau, 6 steps; _refined at tau / 2 and _search at tau / f,
  * f = 2, 1, 10 steps), the card's uniform (src/link/card.ts params: tau, 2 tau, (4 + 2 16 / 9) tau^2) and the held
- * pass's (src/link/tracks.ts heldOf: 1 / tau, tau^2), each as the f32 the card reads. */
+ * pass's (src/link/tracks.ts heldOf: 1 / tau, tau^2), each as the f32 the card reads. A COPY of the library's
+ * expressions (tau * tau as there), not a call of them: the card's uniform is made inside src/link/card.ts cardOn. */
 export const cardWords = ({ tau }: { tau: number }, lossInvs: (scale: number, iters: number) => number[]) => ({
   measure: lossInvs(tau, 6), refined: lossInvs(tau / 2, 10), search2: lossInvs(tau / 2, 10), search1: lossInvs(tau / 1, 10),
-  card: [tau, 2 * tau, (4 + 2 * 16 / 9) * tau ** 2].map(f32), held: [1 / tau, tau ** 2].map(f32),
+  card: [tau, 2 * tau, (4 + 2 * 16 / 9) * (tau * tau)].map(f32), held: [1 / tau, tau * tau].map(f32),
 })
 
 type Note = Record<string, unknown>

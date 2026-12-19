@@ -34,7 +34,9 @@ export const speedOf = (track: Track) => {
   const k = Math.min(SPAN, track.frames - 1)
   const corners = cornersOf(track.size)
   // (pin1) the largest square, then its root: the root is correctly rounded and so does not decrease, so the root of
-  // the largest square is the largest root (ECMA-262 leaves Math.hypot implementation-approximated)
+  // the largest square is the largest root (ECMA-262 leaves Math.hypot implementation-approximated). Unlike Math.hypot,
+  // a square overflows above about 1e154, and an infinite difference with a NaN gives NaN (hypot: Infinity); the
+  // differences seen are a few px
   let fastest = -Infinity
   for (let n = 0; n + k < track.frames; n++) {
     const step = mul(matrixOf(track, n + k), inv3(matrixOf(track, n)))

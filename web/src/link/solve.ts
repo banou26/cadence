@@ -139,7 +139,8 @@ export const banded = (measures: Measure[], run: number[], guess: number[][]) =>
       }
       const p = row[0]!, q = v[j]!
       // (pin1) the root of a sum of products, each operation correctly rounded (ECMA-262 leaves Math.hypot
-      // implementation-approximated)
+      // implementation-approximated). Unlike Math.hypot, it gives 0 (and c, s NaN) where |p| and |q| are both under
+      // about 1e-154, and overflows above about 1e154; the operands seen are about 1e-21 to 2e3
       const h = Math.sqrt(p * p + q * q), c = p / h, s = q / h
       for (let k = 0; k < band; k++) {
         const x = row[k]!, y = v[j + k]!

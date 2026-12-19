@@ -22,6 +22,7 @@ import { once } from 'node:events'
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { basename, join, relative, resolve } from 'node:path'
 import { chromium } from 'playwright'
+import { spanOf } from './stages-span.ts'
 
 type Job = { id: string, episode: string, video: string, start: number, end: number, count: number, before?: number }
 type Seen = {
@@ -141,25 +142,10 @@ try {
         const s = window.__stages
         return s.originals.length > 0 || !!s.plans?.decisions.some((d) => d.start <= at && at < d.end && d.reason !== 'checking buffered pictures')
       }, at, { timeout: WAIT * 1000, polling: 250 })
-      // with the tap: the shot's stages from its 'shot' (of the job's frame count) to its 'decision', every one arrived
+      // with the tap: the shot's stages from its 'shot' to its 'decision', every one arrived (tools/stages-span.ts)
       const found = TAP
-        ? await page.waitForFunction(({ at, count }) => {
-          const s = window.__stages, d = s.plans?.decisions.find((x) => x.start <= at && at < x.end)
-          if (!d) return { none: true }
-          const run = s.plans!.run, mine = s.stages.filter((r) => r.run === run).sort((x, y) => x.seq - y.seq)
-          let found: { from: number, to: number } | undefined
-          for (const r of mine) {
-            if (r.stage !== 'shot') continue
-            const shot = JSON.parse(r.text) as { a: number, count: number }
-            if (shot.count !== count) continue
-            const end = mine.find((x) => x.seq > r.seq && x.stage === 'decision' && (JSON.parse(x.text) as { first: number }).first === shot.a)
-            if (end && (JSON.parse(end.text) as { reason: string }).reason === d.reason) found = { from: r.seq, to: end.seq }
-          }
-          if (!found) return false
-          const have = new Set(mine.map((r) => r.seq))
-          for (let q = 1; q <= found.to; q++) if (!have.has(q)) return false
-          return { run, ...found }
-        }, { at, count: job.count }, { timeout: 120_000, polling: 250 }).then((h) => h.jsonValue() as Promise<{ none: true } | { run: number, from: number, to: number }>)
+        ? await page.waitForFunction(`(${String(spanOf)})(window.__stages, ${at}, ${job.count})`, null, { timeout: 120_000, polling: 250 })
+          .then((h) => h.jsonValue() as Promise<{ none: true } | { run: number, from: number, to: number, count: number }>)
         : { none: true as const }
       const got = await page.evaluate(() => ({ ...window.__stages, time: document.querySelector('video')?.currentTime, userAgent: navigator.userAgent }))
       const decision = got.plans?.decisions.find((d) => d.start <= at && at < d.end) ?? null
@@ -169,7 +155,7 @@ try {
       result = {
         job, label, tap: TAP, power: POWER, seekTo, browser: browser.version(), userAgent: got.userAgent,
         build: { tree, worker: workerOf(got.worker) }, pageAdapter, adapter: adapter ? JSON.parse(adapter.text) : null, ready: got.ready,
-        decision, shot, span, decisions: got.plans?.decisions ?? [], originals: got.originals, runs: got.runs,
+        decision, shot, span, ...(span && span.count !== job.count && { bounds: { table: job.count, shot: span.count } }), decisions: got.plans?.decisions ?? [], originals: got.originals, runs: got.runs,
         stages: span ? got.stages.filter((r) => r.run === span.run && r.seq >= span.from && r.seq <= span.to).map(({ seq, stage, hash, text }) => ({ seq, stage, hash, text })) : [],
         submits: span ? got.submits.filter((r) => r.run === span.run && r.after >= span.from && r.after < span.to) : [],
         errors, seconds: (Date.now() - began) / 1000, at: new Date().toISOString(),

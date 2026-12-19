@@ -15,15 +15,17 @@ const mock = vi.hoisted(() => ({
   noGrid: new Error('Incomplete RGB lighting grid.'),
   // the margin each linking was given (chains' fifth argument)
   margins: [] as unknown[],
+  // (samplings1 repair) the weak rigid chains rigidOf finds, and the track keptOf solves each to
+  rigid: [] as { support: number, rigid: boolean }[], kept: undefined as unknown,
 }))
 vi.mock('../../src/link/card.ts', () => ({ cardOn: async () => ({ stats: mock.stats, destroy() {} }) }))
 vi.mock('../../src/link/chains.ts', async (load) => ({
   ...await load<typeof import('../../src/link/chains.ts')>(),
   chains: async (...args: unknown[]) => { mock.margins.push(args[4]); return { merged: [] } },
-  rigidOf: async () => [],
+  rigidOf: async () => mock.rigid,
 }))
 vi.mock('../../src/link/solve.ts', async (load) => ({
-  ...await load<typeof import('../../src/link/solve.ts')>(), estimateOf: mock.estimate,
+  ...await load<typeof import('../../src/link/solve.ts')>(), estimateOf: mock.estimate, keptOf: async () => ({ kept: mock.kept }),
 }))
 vi.mock('../../src/link/tracks.ts', () => ({
   tracksOn: async () => ({ stats: { opsMs: {} }, align: { stats: mock.stats }, destroy() {} }),
@@ -35,8 +37,9 @@ vi.mock('../../src/gate/evidence.ts', () => ({ orderOn: mock.order, NO_NOISE: mo
  * frame on the other tracks is meanOf(front, W * H)); `support` the lead's (the second track's is half of it); `jump`:
  * the lead moves that many px on the steps 1, 5, 9 ... and holds between (a speed of jump / 4 px a frame), the second
  * track `step` / 2 px every frame; `limit` the shadow's independentLimit (the live player's: undefined in Auto, 1 in
- * Keep); `local` (default true); `bands` the shadow's option. */
-type Bounds = { front?: number, support?: number, jump?: number, limit?: () => number | undefined, local?: boolean, bands?: OrderBands }
+ * Keep); `local` (default true); `bands` the shadow's option; (samplings1 repair) `weak`: one weak rigid chain (support
+ * 0.0007, under REF.SUPPORT) that solves to a track moving `weak` px a frame, the one track whose fronts count `front`. */
+type Bounds = { front?: number, support?: number, jump?: number, limit?: () => number | undefined, local?: boolean, bands?: OrderBands, weak?: number }
 
 const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 'defer' | 'still' | 'noise' | 'grid' | 'conflict' | 'force' = 'pass', extra = 0, stationary = false, o: Bounds = {}) => {
   const count = 40, base = 101
@@ -79,6 +82,9 @@ const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 
     track: t, matrices: t.matrices, solved: { aligned: new Set(t === lead && conflict ? [] : [1, 2, 3]) },
   }))
   mock.estimate.mockResolvedValue({ kept: solved, tracks: [lead, { ...track, model: 'identity' }, second, ...others] })
+  const weak = o.weak === undefined ? undefined : { ...pan(o.weak), support: 0.0007 }
+  mock.rigid = weak ? [{ support: weak.support, rigid: true }] : []
+  mock.kept = weak && { track: weak, matrices: [] }
   const uploads = new Map<GPUBuffer, Uint8Array>()
   const active = () => r.made.filter((b) => !b.destroyed && b.bytes === 1920 * 1080 * 8)
   mock.convert.mockImplementation((data: Uint8Array, target: GPUBuffer) => {
@@ -117,7 +123,10 @@ const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 
       asked.push(picks.map((p) => [p.n, p.moving]))
       if (end === 'grid') throw mock.noGrid
       const count = o.front ?? (conflict || ['refuse', 'defer', 'still'].includes(end) ? 20_000 : 0)
-      return picks.map(() => ({ count, sides: [{ proven: 0, follows: count }, { proven: count, follows: 0 }] }))
+      return picks.map((p) => {
+        const c = o.weak === undefined || Math.abs(p.step(p.n, p.n + 1)[2]! - o.weak) < 1e-9 ? count : 0
+        return { count: c, sides: [{ proven: 0, follows: c }, { proven: c, follows: 0 }] }
+      })
     },
     outside: async (frame: (n: number) => GPUBuffer, pairs: number[]) => {
       check(frame, pairs, [0, 1])
@@ -139,6 +148,8 @@ const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 
     if (!conflict && !['still', 'noise', 'grid'].includes(end) && !extra && !Object.keys(o).length) expect(result.stage).toBe(['refuse', 'defer'].includes(end) ? 'layers' : 'moved')
     return { groups, asked, uploads: [...uploads.values()], stored, result }
   } finally {
+    mock.rigid = []
+    mock.kept = undefined
     expect(active()).toEqual([])
     shadow.destroy()
     for (const b of r.made) expect(r.calls.filter((c) => c === `destroy #${b.id}`)).toHaveLength(1)
@@ -352,5 +363,33 @@ describe('the live path\'s share, as the reference path reads it', () => {
     expect(reference.fronts.length - reference.moving).toBeLessThanOrEqual(8)
     expect(new Set(reference.fronts.map(([n, moving]) => `${n} ${moving}`)).size).toBe(reference.fronts.length)
     expect(live).toEqual(reference)
+  })
+})
+
+// (samplings1 repair, 19 Dec 2026) What stays of the extras of 13 Dec: the weak secondary tracks (shadow.ts
+// secondaryOf, `cbe746d`) are read in the share on the local path. Without them Tongari 01 at 23652 converts, which the
+// reference refuses (web/NOTES.md, 19 Dec 2026). Here only the weak track's fronts count: 0.72% of the frame.
+describe('the weak secondary tracks, in the share', () => {
+  const words = 'layers are switched off: 0.72% of the frame moves on a track of its own over one moving track'
+  it.for([
+    ['in Auto (the player)', { limit: auto }],
+    ['in Keep', { limit: () => 1 }],
+    ['no limit', {}],
+  ] as [string, Bounds][])('local, %s: a weak track over 0.5% is the share Auto refuses', async ([what, o]) => {
+    const { result } = await run(2, 0, 'pass', 0, false, { ...o, weak: -7, front: share(0.72) })
+    expect(result.secondary).toHaveLength(1)
+    expect(result.secondary![0]!.share).toBeGreaterThan(0.005)
+    expect(result.shares!.filter((x) => x < 1)).toEqual([0, 0])
+    expect(result.order!.share).toBeGreaterThan(0.005)
+    // Keep tries the frame checks on a shot Auto refuses for its share, Auto's words kept (src/gate/bands.ts)
+    if (what === 'in Keep') expect(result).toMatchObject({ stage: 'moved', autoRefusal: words })
+    else expect(result).toMatchObject({ stage: 'layers', reason: words })
+    expect(result.gate).toBeUndefined()
+  })
+
+  it('not local: no secondary track is looked for, and the same shot is moved', async () => {
+    const { result } = await run(2, 0, 'pass', 0, false, { local: false, weak: -7, front: share(0.72) })
+    expect(result.secondary).toBeUndefined()
+    expect(result.stage).toBe('moved')
   })
 })

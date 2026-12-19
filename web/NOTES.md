@@ -9468,7 +9468,8 @@ Every kernel here reads the uniform +0 from a uniform it already had, written by
   groups and one buffer of 32 bytes, made once;
 - i420.wgsl: `lumaRow.zero`; luma32.wgsl: `row.zero`; small.wgsl: `pr.zero`.
 
-No new binding, and no override.
+No new binding declaration (the bind groups of `halveFrame` and `means` gain the uniform the module already
+declared), and no override.
 
 ### Where the pinned sequence is not the old one on a card that does not fuse
 
@@ -9481,9 +9482,10 @@ The reference's hardware tests (on the PC) should be read first at these places:
 - the bilinear read: the true `fma` became fmaExact. That is the same on a card with a true fma, and different where
   a card split it;
 - a product that is exactly -0 (a negative value times a zero, as with the twiddle (1, -0) of k = 0, or a flat
-  window): `prod(a, b, +0)` gave +0, and `pmul` keeps -0. A sum with a nonzero value is unchanged. A zero that is
-  only a sum of such zeros keeps the sign -0, for example a surface height of a window that is all zeros. The stage
-  text tells -0 apart;
+  window): `prod(a, b, +0)` gave +0, and `pmul` keeps -0. A sum with a nonzero value is unchanged. Only a zero that
+  is a sum of such zeros alone would keep -0. In the kernel words' inputs (an all-zero window and a constant one among
+  them) no output word of any kernel is -0 on either adapter (the repair, below), so where one reaches a stage is not
+  known. The stage text tells -0 apart;
 - on cards that fold or fuse, everything that was folded or fused before. On this Mac the old `merge` was folded: a
   planted plain `((x + vx) + w/2) - w/2` gives 974 words apart (below). This is why the 26 shots' slots moved by up
   to 2^-14.
@@ -9504,7 +9506,7 @@ The lint does not see:
 
 The lint counts `f32(n)` of an integer even where it is exact, because it cannot see the range. The fixture
 "an integer made a float" in tests/wgsl/lint.test.ts shows this. The pinned files make such numbers by wholeP. No
-rule of the lint was changed. Its list of named functions gained `wholeP` and `luma16P`. Their bodies are held by the
+rule of the lint was changed in this step (the repair added one, below). Its list of named functions gained `wholeP` and `luma16P`. Their bodies are held by the
 existing test that walks the pinned part of arithmetic.wgsl as a pinned file, which still finds only samplePositionP's
 `f32(2 * i)`.
 
@@ -9576,7 +9578,8 @@ shots of machine2's jobs, and the records were compared with step 1's (`mac-pin1
 - `--require shot,cuts,planes,luma16,luma32,scout`: passed. Those six stages are unchanged on 26 of 26, the cut
   finder's verdicts too;
 - the first stage that differs is `seeds.fft` on 26 of 26. Slots move by up to 6.1e-5 (the shift now rounded at the
-  size of x + w/2, as on the 5090 and the AMD part before) and heights move in the last bits (the root);
+  size of x + w/2, as on the AMD part before; this Mac and the 5090 folded it) and heights move in the last bits (the
+  root);
 - decisions changed on 3 shots: Re:Zero 21791 from refused at 3.06% to converted at 0.034%, Tongari 23652 from
   converted at 0.35% to refused at 0.67%, and Wistoria 22949 (refused at 0.91%, now 1.07%, only its reason's
   number). Shares changed on 11, and the plan on 2 (5 by the `plan` stage's hash). Each begins at `seeds.fft`;
@@ -9633,3 +9636,33 @@ CADENCE_PLANT=fft-root CADENCE_OUT="$out" npm run test:gpu-local   # must fail
 CADENCE_COST=1 CADENCE_OUT="$out" npm run test:gpu-local           # results/kernel-cost-<power>.json
 node tools/stages-compare.ts "$records/mac-pin1-26" "$records/mac-pin3-on-26" --require shot,cuts,planes,luma16,luma32,scout
 ```
+
+## The repair of pin1 step 3: the zero held by the lint and the host, 20 December 2026
+
+The non-author review found nothing that must be fixed. Its should-fix items and notes:
+- K1, the lint. A named function's zero (its last argument; divOdd's count is a u32 and is not one) must now be read
+  from a uniform or storage buffer: a field or an element of one, or a `let` or a parameter that holds one. An
+  override, a constant, a literal, a private or function var, or a negated zero counts as `zero not uniform`: a
+  compiler that knows the zero can fold the barrier's XOR, and the operation is plain again. The review's plant (the
+  zero made an `override` in fft.wgsl) passed every unit test before; on this Mac only the kernel words saw it,
+  because the compiler then fused. Seven fixtures, and one plant a kernel file (fft, peaks, maps, i420, luma32 and
+  small: every read of the uniform's zero made an override), failed on the old lint (13 tests) and pass on the new.
+  No real file counts one, so counts.json is unchanged.
+- K3, the host. The kernel words build their own uniforms. tests/pinned-zero.test.ts runs transformOn and cutsOn on
+  the made-up card and reads, at every bind group made for a pinned kernel, the four bytes at the offset of `zero`
+  in the struct the module declares at that binding: all are 0x00000000, for the 12 kinds of the transform, the maps
+  and the peaks and the 9 of the cut finder. lumaParams writes +0 where i420.wgsl's and luma32.wgsl's structs keep
+  it. Seven planted -0 writes each fail it: the transform's zero, then its batch, size and peaks uniforms alone, the
+  cut finder's params and batch, and lumaParams.
+- K2 and K4: two lines above are corrected (only the AMD part rounded the shift; this Mac and the 5090 folded it. The
+  bind groups of halveFrame and means gain a uniform, but no binding is declared).
+- K5: a unit test holds that transformOn compiles maps.wgsl without FULL_LUMA, which frameAt does not read. It fails
+  on a planted FULL_LUMA constant.
+- K6: the kernel words now count the words a card writes as -0. On both adapters, 0 of every kernel's words are -0
+  (fft 4,698,048, peaks 99,852, maps 4,017,600, luma 7,290,000), and every kernel is 0 apart from its model. No input
+  that makes one was added.
+
+No shader and no library file changed, so the build and the 26 shots of the step stand.
+
+What ran on this Mac: the touched tests, both lints, `npm run check` (0 problems in 305 files), the unit project (2,139
+passed and 84 skipped) and `npm run test:gpu-local` (24 of 24, 19.0 s).

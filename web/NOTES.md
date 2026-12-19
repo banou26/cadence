@@ -9200,3 +9200,146 @@ What these proofs do not cover (the review's mutants that change nothing measura
 - checkBuffered in src/stream/run.ts opens a fresh device on each call when the scan is over, so exactOf, the words
   included, runs before each such recheck. That is "once per device where exactOf runs today", as the brief allows;
   on this Mac it adds about 0.8 ms cached and about 7 ms cold before a recheck that reads the play clock.
+
+## The host's arithmetic alike on every processor and engine, 20 December 2026
+
+pin1, step 1. The plan said that the rest of the Mac against PC difference after a diagnostic pinned build is host
+arithmetic in the links. This step first located it, then made the host's decision path free of every function that
+ECMA-262 leaves implementation-approximated, and added a host word beside the card's check.
+
+### Where the two machines part (located first)
+
+[tools/stages-replay.ts](tools/stages-replay.ts) replays the host's tracks in node on what a record of
+`stages-shots` holds. It rebuilds the merged chains from the `chains` stage (each follow's picks in the order they
+were found, an end retry joined, then the host's own merge, checked against the recorded chains), and gives the host's
+own code (`estimateOf`, the secondary tracks as the shadow makes them, the plan and the order) the card's recorded
+answers in their order: every vote, hold, share, refined place, measure and search. Every value the host makes is
+compared with the record's, in the order the host makes it: each question it asks the card, the least squares' inputs
+and outputs, the tracks, the plan and the order. `--out` writes every output number as its 64 bits, so that two
+machines' files compare as text. `--locate <other records>` names the first question whose answer differs between two
+records of a shot, in the order the host worked: a grouped read (`votes`, `strict`) counts as one question a job,
+because the card groups by its measured time, so one browser can answer a trailing job that another asks again alone.
+`--plant` answers the first measure one ulp off (a negative control). The tap did not have to record more.
+
+On the diagnostic pinned build's records of 26 shots (`apple metal-3` in Playwright's Chromium 151, arm64; the RTX 5090
+in Chrome 158, x86-64):
+- node 26.13.1 on this Mac (arm64) gives every host value of both records: 6,275 of the Mac's and 6,164 of the PC's
+  compared, 0 apart. So given the same card answers, node computes what each browser computed;
+- the outputs of the replay (115,642 numbers a folder) are the same bits from node 26.13.1 arm64 (this Mac), node
+  26.13.1 x86-64 and node 26.14.0 x86-64 (the PC). All three run V8 14.6.202.34. So the processor changes nothing here,
+  and no V8 difference was seen either (node's V8 against Chromium 151's and Chrome 158's, on these inputs);
+- `--locate`: on 26 of 26 shots, the first question apart is one the host asked alike on both machines, and the card
+  answered otherwise: a measure (14 shots), a refined place (10) or a search (2), all of them alignments of
+  src/link/measure.ts. No host value is apart before it. The value the brief named first (`tracks.votes` `[1].m[1]` of
+  Log Horizon 2107) is a question the host made from such an answer, `tracks.refined[0]`, which came before it;
+- on 4 of the 14 measures the job apart lies in the chunk whose last step's workgroup sums the tap reads, and those
+  sums are equal on both machines: there the card's last step pass (the `step` entry of measure.wgsl, which solves and
+  updates in double-float on those sums) gives another matrix. The other 10 lie in earlier chunks, whose sums the tap
+  does not read;
+- `--plant`: 26 of 26 shots part from their record.
+
+So the difference that is left is the card's, in the links' alignments (plan step 6), not the host's. The host changes
+below do not close it. Two lines reproduce it, from `web/` at e4d3586 (the tool's commit, before the host changes: at
+the tip the replay parts from these records where the changes below moved a host value):
+
+```sh
+node tools/stages-replay.ts "$records/pc-5090-pinned-on" --shots rezero-24350-24394
+node tools/stages-replay.ts "$records/mac-pinned-on" --locate "$records/pc-5090-pinned-on" --shots rezero-24350-24394
+```
+
+The first line, on this Mac, gives every host value the PC's browser made ("agrees"); the second names the first answer
+apart, the card's measure `tracks.measure[0]`, with the last step's sums equal.
+
+To place the card's difference further, the tap would have to read every chunk's last sums and the step pass's
+states, not only the last chunk's sums.
+
+### What changed on the decision path
+
+The host lint now counts 0 on all 67 files the library's worker reaches (tests/host-counts.json). Each change, with
+what it does to its own result on the replay's calls over the 26 shots of both records (from a copy of the old tree
+with Math.hypot recorded), and what it does to the replay's outputs:
+- `Math.hypot` becomes the root of a sum of products: link/solve.ts (the Givens rotation, 970,496 calls, 368,448 give
+  another double, at most 2 ulp), gate/order.ts `speedOf` (the largest square, then its root: the root is correctly
+  rounded and so does not decrease; 73,656 calls, 26,398 other doubles, at most 2 ulp) and `apartOf` (the squares
+  against 1: a correctly rounded root is at least 1 exactly where its square is; 38,272 calls, 13,381 other doubles,
+  at most 2 ulp, 0 other answers against 1), analyse/shadow.ts `briefOf` (a shot's description only). Over the
+  replay's outputs: 11,967 numbers changed in the Mac's records and 11,447 in the PC's, the largest by 7.96e-13 (a
+  matrix entry of 4.2e-4, 4,194,060 ulp of so small a value); the questions to the card moved on 592 and 598 notes;
+  `misses` moved in its 13th to 15th digit on 7 and 5 solves (the bound is 5); the plan did not change on any shot,
+  and the order only in `v.fastest`'s last digits (12 shots each), no order and no reason;
+- `**` with a whole exponent becomes ordered products, through `power` in src/host.ts (1, x, x x, then left to right):
+  link/chains.ts polyfit (xi to the power 0, 1 or 2: fit asks degree 1 or 2) and fit (q, a pair's index, to the power
+  0 to 2: exact); link/tracks.ts tau^2 and the spread's square; link/card.ts tau^2; gate/follows.ts (REACH - 0.01)^2;
+  gate/holds.ts (CARRY - off)^2; analyse/cuts-gpu.ts FLAT^2; gate/moved.ts 2^(n + 1) and 10^n (exact: a power of two,
+  and 10^n for n up to 22); play/mkv.ts 2^(7 len - 1) of the lace sizes (exact: a power of two). For an exponent of 2
+  the product is the correctly rounded square, mathematically the same value as x^2 rounded once. Measured: `x ** 2`
+  against `x * x` 0 of 10^7 drawn doubles apart, and `q ** k`, `2 ** k`, `10 ** k` over the ranges above 0 apart, in
+  node 26.13.1 arm64, 26.13.1 x86-64 and 26.14.0 x86-64; the replay's outputs did not change by one bit;
+- the tables made at start with Math.cos, Math.sin, Math.exp or a fractional `**` are baked (below);
+- record/track.ts's taps read a fixed-operation sinc (render/weights.ts's grid sinc, moved there): r = x - round(x),
+  sin(pi r) / (pi r) by its series through degree 20, the sign of (-1)^round(x). The taps are on the decision path (the
+  evidence's fractional reads, gate/evidence.ts). On 2^20 fractions 8 of 8,388,608 float32 taps change (6,877,836
+  doubles). The unit project's recorded evidence and render calls did not change; a planted fault in the sinc
+  (1e-9 x^2) turns 8 of their tests red. The golden taps test of tests/record.test.ts needs CADENCE_GOLDEN and did not
+  run here.
+No other host operation was located, so no new kind of the host lint was needed. The lint's own guard that the scan
+found something counted uses (over 10); now that they are 0 it holds that the scan saw over 100 Math tokens.
+
+### The baked tables
+
+[src/baked.ts](src/baked.ts) is made by [tools/bake.ts](tools/bake.ts) from the formulas the library used before, each
+named there: the twiddles and Hann windows of the lengths 960, 540, 480, 270, 240, 135 and 256 (the drag tile), 8 to the
+power 1 - it / max(n - 1, 1) for 1 to 10 steps (src/link/measure.ts `lossInvs`, src/seeds/align.ts), the float32 of
+exp(scale) of the cut finder's 5 scales, and the seam's 3 blurs. Doubles are literals, float32 arrays the base64 of
+their bytes. A length, a step count, a scale or a sigma that is not baked throws. `node tools/bake.ts --check` lists
+every stored value this node computes otherwise: 0 on node 26.13.1 arm64 (the Mac, where they were made), 26.13.1
+x86-64 and 26.14.0 x86-64 (the PC). [tests/baked.test.ts](tests/baked.test.ts) holds them to the formulas, plants a moved
+entry, a short table and a missing one, holds src/baked.ts to the generator's text, and holds the library's readers to
+the tables. The replay's outputs did not change by one bit.
+
+### The host word
+
+[src/link/host-word.ts](src/link/host-word.ts): a fixture of the host's decision arithmetic, its 165 results stored
+to the bit in [src/link/host-word-data.ts](src/link/host-word-data.ts) (made by [tools/host-word.ts](tools/host-word.ts);
+the fixture is a least squares of a recorded shot, numbers only). It runs the banded least squares and _project, a
+track's speed and the frames it lies a pixel apart from a slower one, the motion fit at two places, the loss scales,
+a zoom, a Hann window, twiddles, a blur, the taps of three fractions and Python's fixed digits. exactOf takes it as its
+fifth argument (REPORT mode: `host` beside `words`, nothing refused, its time in `ms`). The library's worker
+(src/stream/measure.ts, src/stream/run.ts) and the harness give it; the play page's analyst loads it with the shadow's
+modules, dynamically, so that the page's graph stays as it was. [tests/link/host-word.test.ts](tests/link/host-word.test.ts)
+holds it in the unit project (so the unit project on both machines proves arm64 and x86-64 alike), plants a result one
+bit off and a root one unit off, and holds the data to the tool's text. tests/pinned.gpu.test.ts reads it in `gpu` and
+`gpu-local`. `node tools/host-word.ts --check`: 165 results, 0 differ on node 26.13.1 arm64, 26.13.1 x86-64 and 26.14.0
+x86-64.
+
+### The records again
+
+At 001d207 the replay of both records' 26 shots gives the same output bits (every solve's corrections and matrices,
+the tracks, the plan, the order, the card's words from tau) on node 26.13.1 arm64 (this Mac), 26.13.1 x86-64 and
+26.14.0 x86-64 (the PC): 52 rows (26 shots of each record), all equal, 621 to 18,601 numbers a shot.
+
+### What ran
+
+On this Mac: the unit project after every commit (the last, 2,107 passed and 84 skipped); `npm run check` (nothing
+found, 299 files); both lints (151 passed); `npm run test:gpu-local` (13 of 13 in 14.0 s; the host word in Playwright's
+Chromium 151: 165 results, 0 differ, 0.5 to 2.4 ms, on both adapters); `npm run stage:alpha` (the seven files; the
+three type files and index.js the same bytes as 68f5b7e's; the worker from 684,468 to 745,444 bytes, mostly the baked
+tables). On the PC, in node only: the replays, `bake --check` and `host-word --check` above.
+
+Not run: tests/link/tracks.test.ts and the golden replays of the chains and taps (they need CADENCE_GOLDEN, on the
+PC), any browser on the PC, Chrome stable on this Mac, the 80 shots on three cards with this build.
+
+### Commands
+
+From `web/`:
+
+```sh
+node tools/stages-replay.ts "$records" --out "$out/replay.json"
+node tools/stages-replay.ts "$records_a" --locate "$records_b"
+node tools/bake.ts --check
+node tools/host-word.ts --check
+node tools/host-word.ts --expect
+```
+
+`--expect` writes the host word's results again after an intended change of the host's arithmetic (commit the data
+with the change); `node tools/bake.ts` writes the tables again.

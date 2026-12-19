@@ -178,6 +178,12 @@ describe('the WGSL lint lets the allowed constructs pass', () => {
     expect(lint('').lib).toEqual({ '*': 1, '/': 1, fma: 1 })
   })
 
+  it('the pair of twoSumP and twoProdP is arithmetic.wgsl\'s struct Two, read where the call is not declared', () => {
+    // (the review of 7a9e771, P7) a library with struct Two and neither function: their fields are f32, no type unknown
+    const lib = 'struct Two { hi: f32, lo: f32 }\nfn pin(x: f32, z: f32) -> f32 { return bitcast<f32>(bitcast<u32>(x) ^ bitcast<u32>(z)); }'
+    expect(lint(ab('return twoSumP(a, b, z).hi * twoProdP(a, b, z).lo;'), lib)).toEqual({ counts: { '*': 1 }, unknown: [], lib: {} })
+  })
+
   it('a named function outside the library has no exemption', () => {
     expect(lint('fn pmul(a: f32, b: f32, z: f32) -> f32 { return a * b; }', 'override W: u32 = 1u;').counts).toEqual({ '*': 1 })
   })
@@ -240,5 +246,67 @@ describe('the real shaders', () => {
   it('knows the named functions of the plan', () => {
     expect([...NAMED]).toEqual(['pin', 'pmul', 'padd', 'pin3', 'pin4', 'twoSumP', 'twoProdP', 'prcp', 'divN', 'divCR', 'divOdd',
       'pinSqrt', 'fmaExact', 'samplePositionP'])
+  })
+})
+
+// ---------------------------------------------------------------------------------------------------------------
+// (pin1, step 2; the review of 7a9e771, P2) the bodies of the pinned functions themselves. The lint above takes
+// arithmetic inside a named function of the library as its own, so here the pinned part of arithmetic.wgsl (from its
+// marker to the end) is walked as a PINNED file: each f32 + - * must sit as the first argument of a barrier (pmul and
+// padd are pin(a * b, z) and pin(a + b, z)), and no fma, no division, no root or other approximate built-in is left.
+// The one site kept: samplePositionP's f32(2 * i), exact for |i| under 2^23 (its domain). Then what the lint does not
+// count: no select (one arm must run, as written), no override (the zero is a uniform), and the barriers exactly the XOR.
+
+const ARITHMETIC = readFileSync(join(SHADERS, 'arithmetic.wgsl'), 'utf8')
+const MARKER = '// (pin1, step 2) The pinned functions.'
+const BARRIER_LINES = [
+  'fn pin(x: f32, z: f32) -> f32 { return bitcast<f32>(bitcast<u32>(x) ^ bitcast<u32>(z)); }',
+  'fn pmul(a: f32, b: f32, z: f32) -> f32 { return pin(a * b, z); }',
+  'fn padd(a: f32, b: f32, z: f32) -> f32 { return pin(a + b, z); }',
+  'fn pin3(x: vec3f, z: f32) -> vec3f { return bitcast<vec3f>(bitcast<vec3u>(x) ^ vec3u(bitcast<u32>(z))); }',
+  'fn pin4(x: vec4f, z: f32) -> vec4f { return bitcast<vec4f>(bitcast<vec4u>(x) ^ vec4u(bitcast<u32>(z))); }',
+]
+
+/** what is wrong in the pinned part of an arithmetic.wgsl text: the lint's counts there, its unknown names, the refused
+ * words, and the barrier lines missing */
+const pinnedBodies = (text: string) => {
+  const at = text.indexOf(MARKER)
+  if (at < 0) return { marker: false }
+  const part = text.slice(at)
+  const r = lintWgsl([{ name: 'pinned-part', text: part }], [['pinned-part']], { 'pinned-part': 'pinned' })['pinned-part']!
+  const code = part.replace(/\/\/[^\n]*/g, '')
+  const lines = part.split('\n')
+  return {
+    marker: true,
+    counts: r.counts,
+    sites: r.sites.map((s) => `${s.kind}: ${lines[s.line - 1]!.trim()}`),
+    unknown: r.unknown,
+    refused: [...code.matchAll(/\b(select|override|fma|sqrt|inverseSqrt|exp2|exp|log2|log|pow)\b/g)].map((m) => m[1]),
+    barriers: BARRIER_LINES.filter((l) => !part.includes(l)),
+  }
+}
+
+describe('the bodies of the pinned functions in arithmetic.wgsl', () => {
+  const clean = {
+    marker: true, counts: { 'f32 of int': 1 }, sites: ['f32 of int: let a = padd(f32(2 * i), -end, z);'], unknown: [], refused: [], barriers: [],
+  }
+
+  it('round each f32 + - * alone through the barrier, with no fma, division, root, select or override', () => {
+    expect(pinnedBodies(ARITHMETIC)).toEqual(clean)
+  })
+
+  // each planted in the real file (its first place), one at a time: the review's W1, W2, W4 and W5, and the two words the lint does not count
+  const plants: [string, string, string][] = [
+    ['prcp\'s Newton step unpinned (W1)', 'y = padd(y, pmul(y, padd(1.0, -pmul(m, y, z), z), z), z);', 'y = y + y * (1.0 - m * y);'],
+    ['pmul without its barrier (W2)', 'fn pmul(a: f32, b: f32, z: f32) -> f32 { return pin(a * b, z); }', 'fn pmul(a: f32, b: f32, z: f32) -> f32 { return a * b; }'],
+    ['pin returning x (W4)', 'fn pin(x: f32, z: f32) -> f32 { return bitcast<f32>(bitcast<u32>(x) ^ bitcast<u32>(z)); }', 'fn pin(x: f32, z: f32) -> f32 { return x; }'],
+    ['fmaExact as a true fma (W5)', 'return padd(t.hi, roundOddP(t.lo, p.lo, z), z);', 'return fma(a, b, c);'],
+    ['a select in place of if/else', 'if (r1 > h) { qf = qb + 1u; }', 'qf = select(qf, qb + 1u, r1 > h); if (false) { }'],
+    ['a card division', 'let h = divCR(r, end, z);', 'let h = r / end;'],
+    ['the zero as an override', 'fn pin(x: f32, z: f32) -> f32 {', 'override ZERO: f32 = 0.0;\nfn pin(x: f32, z: f32) -> f32 {'],
+  ]
+  it.for(plants)('refuses %s', ([, from, to]) => {
+    expect(ARITHMETIC.includes(from), `the text to plant is not in arithmetic.wgsl: ${from}`).toBe(true)
+    expect(pinnedBodies(ARITHMETIC.replace(from, to))).not.toEqual(clean)
   })
 })

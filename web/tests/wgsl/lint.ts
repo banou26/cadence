@@ -1057,7 +1057,7 @@ class Walk {
 
 const NAMED_RETURNS: Record<string, Ty> = {
   pin: F32, pmul: F32, padd: F32, pin3: V(3, 'f32'), pin4: V(4, 'f32'), prcp: F32, divN: F32, divCR: F32, divOdd: F32,
-  pinSqrt: F32, fmaExact: F32, samplePositionP: F32, twoSumP: { k: 'named', name: 'DF' }, twoProdP: { k: 'named', name: 'DF' },
+  pinSqrt: F32, fmaExact: F32, samplePositionP: F32, twoSumP: { k: 'named', name: 'Two' }, twoProdP: { k: 'named', name: 'Two' },
 }
 
 /** the type the first `n` arguments meet at (min, max, clamp, abs and the like) */

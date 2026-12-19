@@ -1,5 +1,10 @@
+/// <reference types="node" />
 import type { ShotRecord } from '../tools/stages-compare.ts'
 
+import { spawnSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vite-plus/test'
 import { canonical } from '../src/stages.ts'
 import { compareFolders, firstDifference, stagesOf } from '../tools/stages-compare.ts'
@@ -63,8 +68,49 @@ describe('two folders of records', () => {
 
   it('fails a gate where a named stage or a shot is missing, or a record failed', () => {
     const A = new Map([['s', record('s', one)], ['t', record('t', one)]])
-    expect(compareFolders(A, new Map([['s', record('s', [])]]), ['seeds.fft']).failed).toEqual(['s: seeds.fft missing in B', 't: missing in B'])
+    expect(compareFolders(A, new Map([['s', record('s', [])]]), ['seeds.fft']).failed).toEqual(['s: no stages in B', 's: seeds.fft missing in B', 't: missing in B'])
     const failed = { ...record('s', one), error: 'timeout' }
     expect(compareFolders(new Map([['s', failed]]), new Map([['s', record('s', one)]]), ['shot']).failed).toEqual(['s: A failed: timeout'])
+  })
+
+  it('passes a named stage that neither side has: a still shot runs no seeds on either card', () => {
+    const still = [stage(1, 'shot', { count: 30 }), stage(2, 'scout', { verdict: 'still' }), stage(3, 'decision', { c: false })]
+    const A = new Map([['s', record('s', still)]]), B = new Map([['s', record('s', still)]])
+    expect(compareFolders(A, B, ['seeds.fft', 'tracks']).failed).toEqual([])
+    const bare = new Map([['s', record('s', [])]])
+    expect(compareFolders(bare, bare, ['seeds.fft']).failed).toEqual(['s: no stages in A', 's: no stages in B'])
+  })
+
+  it('fails the ordinary gates where a side has no decision to hold', () => {
+    const none = (id: string): ShotRecord => ({ ...record(id, [stage(1, 'shot', { count: 30 })]), decision: null, shot: null })
+    const A = new Map([['s', none('s')]]), B = new Map([['s', none('s')]])
+    expect(compareFolders(A, B, ['@decision', '@share', '@plan']).failed).toEqual(['s: no decision in A', 's: no decision in B'])
+    expect(compareFolders(A, new Map([['s', record('s', [])]]), ['@share']).failed).toEqual(['s: no decision in A', 's: @share differs'])
+    expect(compareFolders(A, B, ['shot']).failed).toEqual([])
+  })
+})
+
+describe('the command line', () => {
+  const run = (a: ShotRecord, b: ShotRecord, require: string) => {
+    const dir = mkdtempSync(join(tmpdir(), 'stages-compare-'))
+    try {
+      for (const [name, r] of [['A', a], ['B', b]] as const) {
+        mkdirSync(join(dir, name))
+        writeFileSync(join(dir, name, `${r.job.id}.json`), JSON.stringify(r))
+      }
+      return spawnSync(process.execPath, [join(import.meta.dirname, '..', 'tools', 'stages-compare.ts'), join(dir, 'A'), join(dir, 'B'), '--require', require], { encoding: 'utf8' })
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }
+  const one = [stage(1, 'shot', { count: 30 }), stage(2, 'seeds.fft', [1, 2])]
+
+  it('exits 0 where the named stages agree and 1 where one differs', () => {
+    const same = run(record('s', one), record('s', one), 'seeds.fft,@decision')
+    expect(same.stdout).toContain('GATE PASSED')
+    expect(same.status).toBe(0)
+    const apart = run(record('s', one), record('s', [stage(1, 'shot', { count: 30 }), stage(2, 'seeds.fft', [1, 3])]), 'seeds.fft')
+    expect(apart.stdout).toContain('GATE FAILED')
+    expect(apart.status).toBe(1)
   })
 })

@@ -3,10 +3,11 @@
 // far apart), and each side's decision, share and plan as the library's ordinary messages give them.
 //
 // usage: node tools/stages-compare.ts <records A> <records B> [--require <stage>,...] [--tsv <file>] [--stages]
-// --require: exit 1 when a named stage differs on any shot, is missing on a side, a shot is missing on a side or a
-//   record failed (the later steps' gate). A name takes every run of that stage (`seeds.fft` also `seeds.fft#2`).
-//   `@decision` (converted and reason), `@share` (the independent share) and `@plan` (the outputs and the held ones)
-//   are those of the ordinary messages, so a build without the tap can be held to them.
+// --require: exit 1 when a named stage differs on any shot, is on one side only, a side has no stage at all, a shot
+//   is missing on a side or a record failed (the later steps' gate). A stage neither side ran agrees. A name takes
+//   every run of that stage (`seeds.fft` also `seeds.fft#2`). `@decision` (converted and reason), `@share` (the
+//   independent share) and `@plan` (the outputs and the held ones) are those of the ordinary messages, so a build
+//   without the tap can be held to them; a side with no decision for the shot fails them.
 // --stages: every stage of every shot, = where both sides agree.
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -125,14 +126,24 @@ export const compareShot = (a: ShotRecord, b: ShotRecord, require: string[] = []
   const failed: string[] = []
   if (a.error) failed.push(`A failed: ${a.error}`)
   if (b.error) failed.push(`B failed: ${b.error}`)
-  for (const name of a.error || b.error ? [] : require) {
+  const gates = a.error || b.error ? [] : require
+  if (gates.some((n) => !n.startsWith('@'))) {
+    if (!sa.length) failed.push('no stages in A')
+    if (!sb.length) failed.push('no stages in B')
+  }
+  if (gates.some((n) => n.startsWith('@'))) {
+    if (!a.decision) failed.push('no decision in A')
+    if (!b.decision) failed.push('no decision in B')
+  }
+  for (const name of gates) {
     if (name.startsWith('@')) {
       if (pa[name as keyof typeof pa] !== pb[name as keyof typeof pb]) failed.push(`${name} differs`)
       continue
     }
     const ra = sa.filter((s) => s.name === name), rb = sb.filter((s) => s.name === name)
-    if (!ra.length) failed.push(`${name} missing in A`)
-    if (!rb.length) failed.push(`${name} missing in B`)
+    // a stage neither side ran (a still shot runs no seeds) agrees
+    if (ra.length && !rb.length) failed.push(`${name} missing in B`)
+    if (!ra.length && rb.length) failed.push(`${name} missing in A`)
     for (const s of ra) {
       const o = kb.get(s.key)
       if (o && o.hash !== s.hash) failed.push(`${s.key} differs`)

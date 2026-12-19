@@ -44,9 +44,9 @@ export const format = (s: Stored): string => {
   return lines.join('\n')
 }
 
-/** the stored counts; in lowering mode the file is first rewritten if no count rose */
-export const stored = (path: string, actual: Stored): Stored => {
-  const lower = process.env.CADENCE_RATCHET === 'lower'
+/** the stored counts; in lowering mode (CADENCE_RATCHET=lower, or `lower` given) the file is first rewritten if no count
+ * rose and no name of unknown type appeared */
+export const stored = (path: string, actual: Stored, lower = process.env.CADENCE_RATCHET === 'lower'): Stored => {
   if (!existsSync(path)) {
     if (lower) writeFileSync(path, format(actual))
     else return { counts: {}, unknown: {} }

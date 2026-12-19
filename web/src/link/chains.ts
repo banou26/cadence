@@ -5,7 +5,7 @@
 
 import type { Matrix } from '../seeds/host.ts'
 
-import { f32 } from '../host.ts'
+import { f32, power } from '../host.ts'
 import { IDENTITY_MATRIX, shift } from '../seeds/host.ts'
 
 /** The reference's constants of the chains, by name (tracks.py and the defaults of its functions). */
@@ -143,7 +143,8 @@ export const finer = (m: Matrix, f: number): Matrix => {
  * squares by Householder QR in doubles (numpy: LAPACK gelsd), then unscaled; coefficients from the highest power down. */
 export const polyfit = (x: number[], ys: number[][], deg: number): number[][] => {
   const order = deg + 1
-  const a = x.map((xi) => Array.from({ length: order }, (_, j) => xi ** (deg - j)))
+  // (pin1) the powers by ordered products: deg is 1 or 2 where fit calls it, so each is xi, or xi xi correctly rounded
+  const a = x.map((xi) => Array.from({ length: order }, (_, j) => power(xi, deg - j)))
   const scale = Array.from({ length: order }, (_, j) => Math.sqrt(a.reduce((s, row) => s + row[j]! * row[j]!, 0)))
   for (const row of a) for (let j = 0; j < order; j++) row[j] = row[j]! / scale[j]!
   const n = x.length, cols = ys[0]!.length
@@ -197,7 +198,8 @@ export const fit = (moves: Map<number, number[]>, q: number, states?: Map<number
   // sum(c * q ** k for k, c in enumerate(coef[::-1])): from 0, the constant first
   const low = [...coef].reverse()
   const out = Array.from({ length: 8 }, () => 0)
-  low.forEach((c, k) => { for (let i = 0; i < 8; i++) out[i] = out[i]! + c[i]! * q ** k })
+  // (pin1) q a pair's index and k <= 2: q^k by products is exact
+  low.forEach((c, k) => { for (let i = 0; i < 8; i++) out[i] = out[i]! + c[i]! * power(q, k) })
   return { expected: out, ones }
 }
 

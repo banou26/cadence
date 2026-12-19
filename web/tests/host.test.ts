@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vite-plus/test'
 
-import { ended, f16bits, IDENTITY, linspaceLong, lumaTable, MOVES, noisePicks, PIXELS, POINTS, share, strideOf, SUPPORT, unnormalized } from '../src/host.ts'
+import { ended, f16bits, IDENTITY, linspaceLong, lumaTable, MOVES, noisePicks, PIXELS, POINTS, power, share, strideOf, SUPPORT, unnormalized } from '../src/host.ts'
 
 // The host's numbers decide what the card is asked: which pairs, which threshold, which count is over a bound. Each is
 // held here to the reference's own answer on every shot of the episode (tests/golden/verdicts.json, tools/golden.py).
@@ -106,5 +106,21 @@ describe('positions and luma', () => {
     for (let y = 0; y < 1024; y++) expect(t[y]).toBe(f16bits(Math.f16round(white / 65535 * (y - 64) / 876)))
     const t8 = lumaTable(8)
     for (let y = 0; y < 256; y++) expect(t8[y]).toBe(f16bits(Math.f16round(white / 65535 * (y - 16) / 219)))
+  })
+})
+
+describe('a whole power by ordered products (pin1 step 1, in place of **)', () => {
+  it('is 1, x, the rounded x x, then products left to right; exact for powers of two and of ten to 10^22', () => {
+    expect(power(0.1, 0)).toBe(1)
+    expect(power(0.1, 1)).toBe(0.1)
+    expect(power(0.1, 2)).toBe(0.1 * 0.1)
+    expect(power(0.1, 3)).toBe((0.1 * 0.1) * 0.1)
+    for (let k = 0; k <= 1023; k++) expect(power(2, k)).toBe(Number(2n ** BigInt(k)))
+    for (let k = 0; k <= 22; k++) expect(power(10, k)).toBe(Number(10n ** BigInt(k)))
+    for (let q = -300; q <= 300; q++) expect([power(q, 0), power(q, 1), power(q, 2)]).toEqual([1, q, q * q])
+  })
+  it('refuses a power that is not whole or is negative', () => {
+    expect(() => power(2, 0.5)).toThrow(RangeError)
+    expect(() => power(2, -1)).toThrow(RangeError)
   })
 })

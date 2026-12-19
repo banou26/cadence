@@ -10,6 +10,8 @@ import type { Record as Rec } from '../record/index.ts'
 import type { Feed, Unit } from '../source/decode.ts'
 import type { Fraction } from '../record/timeline.ts'
 
+import { power } from '../host.ts'
+
 /** Bytes of a file, read where asked: a File in the tab, a ranged fetch in the rig, the disk in node. */
 export type Bytes = { size: number, read: (offset: number, length: number) => Promise<Uint8Array> }
 
@@ -106,7 +108,7 @@ export const laces = (h: Uint8Array, flags: number, size: number) => {
       if (at >= h.length) throw new Error('mkv: a lace header longer than read')
       const x = vint(h, at)
       // after the first, each size is a signed difference to the one before (its range's middle is 0)
-      sizes.push(i === 0 ? x.v : sizes[i - 1]! + x.v - (2 ** (7 * x.len - 1) - 1))
+      sizes.push(i === 0 ? x.v : sizes[i - 1]! + x.v - (power(2, 7 * x.len - 1) - 1))
       at += x.len
     }
   }

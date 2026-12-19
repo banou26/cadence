@@ -67,7 +67,7 @@ export const carries = (a: Matrix, [h, w]: [number, number] = [H, W]) => {
   if (!(q < NEAR_AFFINE)) return true
   const off = 2 * (w + h) * q / (1 - q)
   const affine: Matrix = [a[0]!, a[1]!, a[2]!, a[3]!, a[4]!, a[5]!, 0, 0, a[8]!]
-  return shownRegion(affine, [h, w], off).some(([x, y]) => farAt(affine, x, y, (CARRY - off) ** 2 - MARGIN))
+  return shownRegion(affine, [h, w], off).some(([x, y]) => farAt(affine, x, y, (CARRY - off) * (CARRY - off) - MARGIN))
 }
 
 /** Whether the reference reads frame n's proof for this output (ev:592-593): an instant strictly between source frames

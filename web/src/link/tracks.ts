@@ -210,7 +210,7 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
     heldOf: async (q, trend) => {
       stats.held++
       const out = card.fresh()
-      const inputs = project([IDENTITY_MATRIX, trend], { p2: 1 / tau, p3: tau ** 2 }, frames[q], frames[q + 1])
+      const inputs = project([IDENTITY_MATRIX, trend], { p2: 1 / tau, p3: tau * tau }, frames[q], frames[q + 1])
       inputs[8] = card.bufferOf(out)
       run('held', inputs, Math.ceil(CELLS / 64))
       return out
@@ -303,7 +303,7 @@ export const bestOf = (c: Float32Array, n: number) => {
 
 const spread = (v: number[]) => {
   const m = v.reduce((a, b) => a + b, 0) / v.length
-  return Math.sqrt(v.reduce((a, b) => a + (b - m) ** 2, 0) / (v.length - 1))
+  return Math.sqrt(v.reduce((a, b) => a + (b - m) * (b - m), 0) / (v.length - 1))
 }
 
 /** Sort axis and first key of each later third for splitFree. The points must be in

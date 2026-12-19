@@ -158,7 +158,7 @@ export const cardOn = async (
     if (saved) return saved
     const d = new DataView(new ArrayBuffer(48))
     ;[count, slot, hold, mats].forEach((v, i) => d.setUint32(4 * i, v, true))
-    ;[tau, 2 * tau, (4 + 2 * 16 / 9) * tau ** 2, 0, keep, 0, p2, p3].forEach((v, i) => d.setFloat32(16 + 4 * i, v, true))
+    ;[tau, 2 * tau, (4 + 2 * 16 / 9) * (tau * tau), 0, keep, 0, p2, p3].forEach((v, i) => d.setFloat32(16 + 4 * i, v, true))
     d.setUint32(36, axes, true)
     const u = uniform(device, new Uint8Array(d.buffer))
     if (uniforms.size < UNIFORMS) uniforms.set(key, u)

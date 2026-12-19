@@ -67,7 +67,7 @@ export const belowReach = (a: Matrix) => {
   for (const x of [0, W - 1]) for (const y of [0, H - 1]) {
     const dx = e[0]! * x + e[1]! * y + e[2]!
     const dy = e[3]! * x + e[4]! * y + e[5]!
-    if (!(dx * dx + dy * dy < (REACH - 0.01) ** 2)) return false
+    if (!(dx * dx + dy * dy < (REACH - 0.01) * (REACH - 0.01))) return false
   }
   return true
 }

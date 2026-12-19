@@ -1,6 +1,15 @@
 /** The host's numbers, made with the reference's operations and roundings (doubles, then float32 where it rounds). */
 
 export const f32 = Math.fround
+/** x to a whole power k >= 0 by ordered products, left to right: ((1 x) x) ... (pin1: ECMA-262 leaves `**` and
+ * Math.pow implementation-approximated; a product is one correctly rounded operation, and 1 x is x). For k <= 2 the
+ * result is the correctly rounded x^k; for a power of two, or an integer whose powers stay under 2^53, it is exact. */
+export const power = (x: number, k: number) => {
+  if (!Number.isInteger(k) || k < 0) throw new RangeError(`a whole power is asked, not ${k}`)
+  let r = 1
+  for (let i = 0; i < k; i++) r *= x
+  return r
+}
 
 export const W = 1920
 export const H = 1080

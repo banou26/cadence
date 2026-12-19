@@ -117,7 +117,7 @@ export const cutsOn = async (g: Gpu, debug = false) => {
     if (!params.has(key)) {
       const d = new DataView(new ArrayBuffer(128))
       ;[slot, other, out, count].forEach((v, i) => d.setUint32(4 * i, v, true))
-      ;[0, f32(REF.FLAT ** 2), f32(REF.MATCH), f32(REF.TWO), ...WEIGHTS, f32(65283 / 65535)].forEach((v, i) => d.setFloat32(16 + 4 * i, v, true))
+      ;[0, f32(REF.FLAT * REF.FLAT), f32(REF.MATCH), f32(REF.TWO), ...WEIGHTS, f32(65283 / 65535)].forEach((v, i) => d.setFloat32(16 + 4 * i, v, true))
       d.setInt32(48, REF.FAR, true)
       const { m, o } = repair ? repairMatrix(repair) : { m: [[0, 0, 0], [0, 0, 0], [0, 0, 0]], o: [0, 0, 0] }
       ;[...m[0]!, 0, ...m[1]!, 0, ...m[2]!, 0, ...o, 0].forEach((v, i) => d.setFloat32(64 + 4 * i, v, true))

@@ -154,8 +154,10 @@ const PLAN = ['link/solve.ts', 'gate/order.ts', 'analyse/shadow.ts', 'link/chain
 describe('the decision path from the worker', () => {
   it('is found', () => {
     expect(path.files.length, 'the scan found no file at all, so it proves nothing').toBeGreaterThan(30)
-    const total = Object.values(actual.counts).flatMap((c) => Object.values(c)).reduce((s, n) => s + n, 0)
-    expect(total, 'the scan found no use at all, so it proves nothing').toBeGreaterThan(10)
+    // (pin1 step 1) the counts reach zero on this path, so the guard is that the scan reads the files' Math at all:
+    // every Math member it passes as exact (sqrt, fround, floor, max ...) is a token it saw
+    const seen = path.files.reduce((n, f) => n + tokenize(readFileSync(f, 'utf8')).filter((t) => t.k === 'id' && t.v === 'Math').length, 0)
+    expect(seen, 'the scan found no Math at all, so it proves nothing').toBeGreaterThan(100)
   })
 
   it('resolves every import it names (no package, no missing file)', () => {

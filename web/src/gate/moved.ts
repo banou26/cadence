@@ -5,7 +5,7 @@
  * (cli:414-417) on the scores (ev:615-631), with the reference's words. Pure: no card, no DOM. The card's counts become
  * a row's shares elsewhere (`meanOf`, order.ts); the bands of the tab's own frames are src/gate/bands.ts. */
 
-import { IDENTITY } from '../host.ts'
+import { IDENTITY, power } from '../host.ts'
 import { nearest } from '../record/timeline.ts'
 
 /** cli.WHOLE, DRAGGED, JUDGED, BLOB, TORN, TORN_ONCE, CARRIED, BORDER; evaluate.WINDOW, PERSIST */
@@ -47,10 +47,11 @@ export type Scores = {
  * is an odd integer (then x 10^n = j 5^n / 2 with j odd), so that is the one case mended; x 10^n is then exact.
  * Shares and percents only: x >= 0, x 10^n under 2^53. */
 export const pyFixed = (x: number, digits: number) => {
-  const half = x * 2 ** (digits + 1)
+  // (pin1) the powers by products: 2^(n + 1) is exact, and so is 10^n for n <= 22
+  const half = x * power(2, digits + 1)
   if (!Number.isInteger(half) || half % 2 === 0) return x.toFixed(digits)
-  const low = Math.floor(x * 10 ** digits)
-  return ((low % 2 === 0 ? low : low + 1) / 10 ** digits).toFixed(digits)
+  const low = Math.floor(x * power(10, digits))
+  return ((low % 2 === 0 ? low : low + 1) / power(10, digits)).toFixed(digits)
 }
 /** Python's '.n%': the double times 100 (one rounding, as CPython's formatter does), then '.nf'. */
 export const pyPercent = (x: number, digits: number) => `${pyFixed(x * 100, digits)}%`

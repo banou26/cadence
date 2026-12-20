@@ -11035,6 +11035,28 @@ continuously. A GPU test checks every pixel against a separate average
 of the three 8-bit or 10-bit planes before colour conversion. Pictures
 that fit the original GPU limits still use their full display size.
 
+After four smaller videos in the same WebKit session, two further 8K
+replays sent only 148 and 65 pictures. The latter averaged 28.9 ms per
+draw as swap rose above 4 GiB. The first visible draw sometimes needed
+more than 100 ms. The first requested output is number 179 on this
+timeline. Priming used 180, an unmoved whole drawing. The test now
+checks the actual motion pass for both kinds of opening.
+
+For a compact display with a precise two-to-one reduction in all three
+planes, one pass can now write the packed cells directly. With 8K input
+this avoids a 24,883,200-byte intermediate. In a paired test on the Mac
+both methods gave identical values for all 4,147,200 words of the packed
+picture, in each browser and at each depth. The table gives median wall
+time in ms from upload through GPU completion for 20 interleaved trials
+per method after four warm-ups. These timings exclude decoding and drawing.
+
+| Browser | Depth | Separate reduction and packing | Combined |
+| --- | ---: | ---: | ---: |
+| Chromium | 8 | 13.7 | 9.9 |
+| Chromium | 10 | 22.8 | 21.9 |
+| WebKit | 8 | 14 | 10 |
+| WebKit | 10 | 23 | 20 |
+
 ## Entering the short pan at 15:08, 21 December 2026
 
 The saved Re:Zero pan starts 1.960 s into its clip and ends at 3.128 s.

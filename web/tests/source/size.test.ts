@@ -1,6 +1,24 @@
 import { expect, it } from 'vite-plus/test'
+import { i420On } from '../../src/source/i420.ts'
 import { displaySize, i420Layout, rgbaPitch } from '../../src/source/size.ts'
 import { resizeTable } from '../../src/source/resize.ts'
+import { recorder } from '../render/recorder.ts'
+
+it.for([
+  [68, 36, 34, 18, 1],
+  [70, 36, 35, 18, 2],
+  [68, 38, 34, 19, 2],
+  [72, 36, 34, 18, 2],
+] as const)('packs directly only when all three planes halve exactly, %j', async ([w, h, width, height, passes]) => {
+  const { g, calls, made } = recorder()
+  const source = { width: w, height: h }
+  const input = await i420On(g, 8, false, source, { width, height }, true)
+  try {
+    input.convert(new Uint8Array(i420Layout(source).bytes))
+    expect(calls.filter((c) => c.includes('dispatchWorkgroups'))).toHaveLength(passes)
+  } finally { input.destroy() }
+  expect(made.every((item) => item.destroyed)).toBe(true)
+})
 
 it('fits 8K to an exact two-to-one grid and leaves a picture that fits the whole binding alone', () => {
   const size = (codedWidth: number, codedHeight: number) => displaySize({ codec: 'avc1', codedWidth, codedHeight })

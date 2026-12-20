@@ -1111,6 +1111,10 @@ Fit larger outputs proportionally within the default 8192-pixel texture side and
 8,388,608 working pixels (16 bytes each). If the area exceeds the binding,
 scale to the UHD pixel count or smaller. This gives an 8K input exact
 two-by-two sample footprints on every display plane.
+If each plane halves exactly on both axes, combine the area reduction
+and compact storage in one pass. Sum the four eight-bit codes directly
+or round the mean of four ten-bit codes once. Use the general filter
+when even one chroma dimension needs a partial cell.
 For each axis the mapping from analysis
 coordinate x to display coordinate is (x + 0.5) times the display-to-analysis size
 ratio, minus 0.5. Evaluate curves before the change of coordinates. Conjugate each

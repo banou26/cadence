@@ -185,7 +185,7 @@ export const retainedColours = async (power: Power, depth: 8 | 10) => {
 
 /** Compare packed display history to full RGBA16 on the same device, through preparation,
  * fractional motion, border selection and final codes. */
-export const compareHistory = async (power: Power, size: Size, depth: 8 | 10) => {
+export const compareHistory = async (power: Power, size: Size, depth: 8 | 10, source: Size = size) => {
   const g = await open(power)
   const { device } = g
   const { width: w, height: h } = size
@@ -199,10 +199,10 @@ export const compareHistory = async (power: Power, size: Size, depth: 8 | 10) =>
   const plan = planOf(shot, 1.4)
   const render = async (compact: boolean) => {
     const e = await engine(g, compact ? 'i420' : 'reference', units16(), 2, size)
-    const input = await i420On(g, depth, false, size, size, compact)
+    const input = await i420On(g, depth, false, source, size, compact)
     const output = storage(device, w * h * 4)
     try {
-      const length = i420Layout(size, depth).bytes
+      const length = i420Layout(source, depth).bytes
       const data = depth === 8 ? new Uint8Array(length) : new Uint16Array(length / 2)
       for (let n = 0; n < 4; n++) {
         for (let i = 0; i < data.length; i++) data[i] = ((i * 53 + n * 201) ^ (i >> 3) ^ (i >> 9)) & ((1 << depth) - 1)

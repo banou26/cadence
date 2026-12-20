@@ -23,6 +23,12 @@ describe.for(['default', 'low-power'] as const)('picture dimensions on %s', (pow
     expect(result.compact).toEqual(result.full)
   })
 
+  it.for([8, 10] as const)('halves %i-bit video directly into compact history with identical pixels and motion', async (depth) => {
+    const result = await call(page, 'compareHistory', [power, { width: 322, height: 178 }, depth, { width: 644, height: 356 }])
+    expect(result.errors).toEqual([])
+    expect(result.compact).toEqual(result.full)
+  })
+
   it.for([8, 10] as const)('keeps every %i-bit pixel and the last chroma sample at an odd size', async (depth) => {
     const size = { width: 35, height: 19 }
     const scale = depth === 8 ? 1 : 4, y = 35 * 19, uv = 18 * 10

@@ -22,11 +22,13 @@ export const i420On = async (g: Gpu, depth: 8 | 10 = 8, scan = false, source: Si
   const { device } = g
   const { width, height } = targetSize
   if (scan && (compact || width !== W || height !== H)) throw new Error('The scan needs the analysis grid.')
-  const scaled = source.width !== width || source.height !== height
+  const halve = compact && source.width === 2 * width && source.height === 2 * height && width % 2 === 0 && height % 2 === 0
+  const scaled = !halve && (source.width !== width || source.height !== height)
   const { bytes } = i420Layout(source, depth)
   const code = [arithmetic(), yuv, i420].join('\n')
   const constants = { TEN: depth === 10 || scaled ? 1 : 0, ...(width !== W || height !== H ? { W: width, H: height } : {}) }
-  const pipe = compact ? await pipeline(device, 'I420 cells', code, constants, 'pack420') : await pipeline(device, 'I420 to RGB', code, constants)
+  const pipe = compact ? await pipeline(device, 'I420 cells', code, constants, halve ? 'halfCells' : 'pack420')
+    : await pipeline(device, 'I420 to RGB', code, constants)
   const fused = scan ? await pipeline(device, 'I420 to RGB and luma', code, constants, 'scan') : undefined
   const row = fused && uniform(device, lumaParams(BT709, true))
   const input = storage(device, scaled ? i420Layout(targetSize, 10).bytes : bytes)

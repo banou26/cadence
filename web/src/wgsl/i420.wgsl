@@ -63,6 +63,27 @@ fn pack420(@builtin(global_invocation_id) g: vec3u) {
   rgb[g.y * pitch + g.x] = vec2u(packedRow(a, a + next, pair.x), packedRow(b, b + next, pair.y));
 }
 
+// Four eight-bit samples sum directly to their ten-bit mean. Ten-bit inputs
+// round once, as in resize.wgsl with two equal weights on each axis.
+fn reducedCode(i: u32, stride: u32) -> u32 {
+  let sum = sampleAt(i) + sampleAt(i + 1u) + sampleAt(i + stride) + sampleAt(i + stride + 1u);
+  return u32(select(sum, (sum + 2) >> 2u, TEN));
+}
+
+@compute @workgroup_size(16, 16)
+fn halfCells(@builtin(global_invocation_id) g: vec3u) {
+  let x = 2u * g.x;
+  let y = 2u * g.y;
+  if (x >= W || y >= H) { return; }
+  let a = 4u * y * W + 2u * x;
+  let b = a + 4u * W;
+  let u = 4u * W * H + y * W + x;
+  let pitch = ((W + 63u) / 64u) * 32u;
+  let first = reducedCode(a, 2u * W) | (reducedCode(a + 2u, 2u * W) << 10u) | (reducedCode(u, W) << 20u);
+  let other = reducedCode(b, 2u * W) | (reducedCode(b + 2u, 2u * W) << 10u) | (reducedCode(u + W * H, W) << 20u);
+  rgb[g.y * pitch + g.x] = vec2u(first, other);
+}
+
 fn storePair(i: u32, p: vec4u) {
   rgb[i] = p.xy;
   rgb[i + 1u] = p.zw;

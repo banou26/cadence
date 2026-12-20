@@ -89,14 +89,14 @@ def test_convert_moves_a_one_track_shot_and_writes_every_file(tmp_path, monkeypa
     assert lines[0].startswith('shot: moved, moved ') and 'controls: whole t 0.00%, repetition 0.00%' in lines[0]
     assert json.loads((out / 'tracks.json').read_text())[1]['runs'][:2] == [[0, 0], [1, 1]]
     # the record says which policy made it, and what the moved attempt held
-    assert summary['policy'] == asdict(cli.DEFAULT) and (summary['held'], summary['fell back']) == ([], False)
+    assert summary['policy'] == cli.written(cli.DEFAULT) and (summary['held'], summary['fell back']) == ([], False)
 
 
 def test_the_summary_says_the_policy_the_outputs_held_and_the_fallback(tmp_path, monkeypatch, run, device):
     shot_folder = str(folder_of(to_u16(shot(pan(-4.0, 9), device)), tmp_path / 'pan'))
     panning(monkeypatch)
     today = json.loads((run('convert', shot_folder, '--today')[1] / 'summary.json').read_text())
-    assert today['mode'] == 'moved' and today['policy'] == asdict(cli.TODAY) and today['held'] == []
+    assert today['mode'] == 'moved' and today['policy'] == cli.written(cli.TODAY) and today['held'] == []
     # the edge from 1 px holds the outputs past the last frame (the track goes on there): with no share left, the
     # shot falls back, and the record keeps what it held
     flags = ['--edge-depth', '1', '--held-share', '0']
@@ -104,7 +104,7 @@ def test_the_summary_says_the_policy_the_outputs_held_and_the_fallback(tmp_path,
     assert fell['mode'] == 'repeat' and fell['fell back'] and fell['held'] == [t for t in render.times(9) if t > 8]
     assert fell['why'][-1] == 'moved ruled out: 2 of its 18 outputs between source frames held, over 0%'
     assert all('that no frame of the shot shows' in w for w in fell['held why'])
-    assert fell['policy'] == asdict(replace(cli.DEFAULT, edge_deep=1, held_share=0.0))
+    assert fell['policy'] == cli.written(replace(cli.DEFAULT, edge_deep=1, held_share=0.0))
 
 
 def test_a_conversion_that_changes_next_to_nothing_is_not_made(tmp_path, monkeypatch, run, device):
@@ -371,7 +371,9 @@ def recorder():
     return sink, attempts
 
 
-SHOT = cli.Policy(**dict.fromkeys(cli.CHECKS, 'shot'))
+# the checks of before `still` refuse the shot: `still` reads a drawing held over a pan too, and these tests are of
+# the others
+SHOT = cli.Policy(**dict.fromkeys(cli.CHECKS, 'shot') | {'still': 'keep'})
 KEEP = cli.Policy(**dict.fromkeys(cli.CHECKS, 'keep'))
 # the five gate checks refuse the shot, the edge is not read for a verdict (as TODAY): with the track going on past
 # its end knots, a fast synthetic pan's outputs past its end frames show a block no frame shows
@@ -1244,15 +1246,16 @@ def test_a_bad_value_of_a_policy_flag_is_the_command_lines_usage_error(flags, ca
 # each check's keys in a row, and in a whole attempt's scores, over their bounds
 OVER = {'blob': {'blob': cli.BLOB + 1}, 'stuck': {'stuck blob': cli.BLOB + 1},
         'torn': {'torn blob': cli.TORN_ONCE + 1, 'torn twice': cli.TORN + 1, 'border blob': cli.BORDER + 1},
-        'carried': {'carried blob': cli.CARRIED + 1}}
+        'carried': {'carried blob': cli.CARRIED + 1},
+        'still': {'pinned blob': cli.STILL + 1, 'pinned': cli.STILL + 9, 'pinned carry': 1.6}}
 LASTING = {'carried': {'carried lasting': cli.CARRIED + 1}}
 WORDS = {'blob': 'made up pixels', 'stuck': 'held in place though the frames show them moving', 'torn': 'tear',
-         'carried': 'moved though the frames show it holding still'}
+         'carried': 'moved though the frames show it holding still', 'still': 'read in place on screen'}
 CLEAN = {'blob': 0, 'stuck blob': 0, 'torn blob': 0, 'torn twice': 0, 'carried blob': 0, 'carried lasting': 0,
          'border blob': 0, 'held back twice': 0.0}
 
 
-@pytest.mark.parametrize('check', ['blob', 'stuck', 'torn', 'carried'])
+@pytest.mark.parametrize('check', ['blob', 'stuck', 'torn', 'carried', 'still'])
 def test_each_check_set_alone_holds_or_refuses_by_its_own_value(check):
     """review-ge's mutants: a check read by another's value (blob held by stuck's, carried lasting refusing by torn's)
     survived every test that set all the checks alike."""
@@ -1267,6 +1270,15 @@ def test_each_check_set_alone_holds_or_refuses_by_its_own_value(check):
     assert cli._patch(made, False, alone('keep', 'shot')) is None and cli._patch(made, False, alone('skip', 'shot')) is None
     for other in set(OVER) - {check}:
         assert cli._patch(CLEAN | OVER[other] | LASTING.get(other, {}), False, alone('shot', 'keep')) is None, other
+
+
+def test_the_still_check_holds_and_refuses_over_its_bound_not_at_it():
+    """`pinned blob` OVER `cli.STILL` (16), as every bound of the gate: at 16 nothing, at 17 a hold and a refusal."""
+    skip, shot = replace(cli.DEFAULT, still='skip'), replace(cli.DEFAULT, still='shot')
+    at = CLEAN | OVER['still'] | {'pinned blob': cli.STILL}
+    assert cli._held(at, skip) is None and cli._patch(at, False, shot) is None
+    over = at | {'pinned blob': cli.STILL + 1}
+    assert WORDS['still'] in cli._held(over, skip) and WORDS['still'] in cli._patch(over, False, shot)
 
 
 def test_carried_set_to_shot_refuses_by_carried_lasting_whatever_torn_is():
@@ -1351,7 +1363,7 @@ def test_evaluate_and_all_take_the_policy_flags_and_scores_render_with_the_polic
     cli.main(['evaluate', 'shot', '--today', '--fault', 'blob=skip'])
     assert asked == [replace(cli.TODAY, blob='skip')]
     run = json.loads(next((tmp_path / 'out').glob('*-evaluate/run.json')).read_text())
-    assert run['settings']['policy'] == asdict(replace(cli.TODAY, blob='skip'))
+    assert run['settings']['policy'] == cli.written(replace(cli.TODAY, blob='skip'))
     (tmp_path / 'work' / 'shots' / 'a').mkdir(parents=True)
     monkeypatch.setattr(cli, 'convert', lambda shot, fps, what, policy=None: asked.append(policy) or (
         {'shot': 'a', 'mode': 'repeat', 'why': ['x']}, tmp_path))
@@ -1371,3 +1383,153 @@ def test_evaluate_and_all_take_the_policy_flags_and_scores_render_with_the_polic
     out = cli.scores(frames, tracks, policy=policy)
     assert out['mode'] == 'moved' and drawn[-1] == policy
     assert torch.equal(out['identity'], render.at(frames, [track], 2, 2.4, ends=True, own=True))
+
+
+def captioned(device, **rest):
+    """`test_pinned.caption`: a still caption over clouds panning left 4 px a frame, 12 frames."""
+    from test_pinned import caption
+    tracks, frames = caption(device, **rest)
+    return frames, tracks
+
+
+def test_the_still_check_holds_the_outputs_that_carry_a_still_caption_and_skip_changes_nothing_else(monkeypatch, device):
+    """A still caption over a pan: with `still` at 'skip' the outputs that carry it 1.6 px are held (written as their
+    source frame), with words that say what, how many pixels and how far; those 0.8 px off and the whole instants are
+    not; every other output is the default's to the bit. `carried` holds none of them (under its 3 px floor). Past the
+    last frame the track goes on (`ends` False): 11.6 is frame 11 moved 2 px, held too; before frame 0, with the
+    episode's instants, -0.4 is frame 0 moved 1.6 px, held."""
+    monkeypatch.setattr(cli, 'shares', lambda f, tr: [0.0, 1.0])
+    frames, tracks = captioned(device)
+    skip = replace(cli.DEFAULT, still='skip')
+    plan, attempts = written_of(frames, tracks, policy=skip)
+    base, plain = written_of(frames, tracks)
+    near = lambda t: round(abs(t - round(t)), 6)
+    carrying = [t for t in render.times(12) if near(t) == 0.4]
+    assert carrying[-1] == 11.6
+    assert plan.mode == base.mode == 'moved' and plan.made['held'] == carrying and base.made['held'] == []
+    assert all(w.startswith('a part read in place on screen (within a pixel a frame, over 6 source frames or more) '
+                            f'carried {2.0 if t == 11.6 else 1.6} px with the picture: ')
+               and w.endswith('in a 15 px window of this output, over 16') for t, w in zip(plan.made['held'], plan.made['held why']))
+    for (t, image), (u, other) in zip(attempts[-1][1], plain[-1][1]):
+        assert t == u and torch.equal(image, io.to_float(frames[render.nearest(t, 12)]) if t in carrying else other)
+    from test_pinned import episode_instants
+    instants = episode_instants(12, -0.4)
+    episode_plan = cli.choose(frames, tracks, 'auto', instants, policy=skip)
+    assert instants[0] == -0.4 and episode_plan.made['held'] == [t for t in instants if near(t) == 0.4]
+
+
+def test_the_still_check_at_shot_refuses_the_shot_and_its_holds_count_in_the_fallback(monkeypatch, device):
+    monkeypatch.setattr(cli, 'shares', lambda f, tr: [0.0, 1.0])
+    frames, tracks = captioned(device)
+    shot_ = cli.choose(frames, tracks, policy=replace(cli.DEFAULT, still='shot'))
+    assert shot_.mode == 'repeat' and shot_.why[1].startswith('moved ruled out: a part read in place on screen (within '
+                                                              'a pixel a frame, over 6 source frames or more) carried ')
+    assert shot_.why[1].endswith('pixels in a 15 px window, over 16')
+    between = [t for t in render.times(12) if t != math.floor(t)]
+    held = cli.choose(frames, tracks, policy=replace(cli.DEFAULT, still='skip')).made['held']
+    fell = cli.choose(frames, tracks, policy=replace(cli.DEFAULT, still='skip', held_share=len(held) / len(between) - 0.01))
+    assert fell.mode == 'repeat' and fell.tried['moved']['fell back']
+    assert fell.why[-1] == f'moved ruled out: {len(held)} of its {len(between)} outputs between source frames held, over ' \
+                           f'{len(held) / len(between) - 0.01:.0%}'
+
+
+def test_at_the_default_the_still_part_is_not_read_and_no_row_or_record_gains_a_field(monkeypatch, device):
+    """THE DEFAULT IS TODAY'S TO THE BIT: `still` 'keep' and the share apart at `evaluate.IDENTITY`, the reading is never
+    made, no row and no score gains a field, and the policy a run writes is the one it wrote before the two flags."""
+    monkeypatch.setattr(cli, 'shares', lambda f, tr: [0.0, 1.0])
+    frames, tracks = captioned(device)
+    made = []
+    reader = cli.pinned.Reader
+    monkeypatch.setattr(cli.pinned, 'Reader', lambda *a, **k: made.append(1) or reader(*a, **k))
+    for policy in (cli.DEFAULT, cli.TODAY, replace(cli.DEFAULT, still='keep', carried='shot')):
+        plan = cli.choose(frames, tracks, policy=policy)
+        rows = plan.made['frames'] + plan.made.get('held rows', [])
+        assert not made and not any(k.startswith('pinned') for r in rows for k in r) and 'pinned blob' not in plan.made
+    assert (cli.DEFAULT.still, cli.TODAY.still, cli.DEFAULT.apart_share) == ('keep', 'keep', evaluate.IDENTITY)
+    browser = ['edge', 'blob', 'stuck', 'torn', 'carried', 'dragged', 'edge_deep', 'fill', 'ends', 'held_share', 'held_run',
+               'drag_everywhere']
+    assert list(cli.written(cli.DEFAULT)) == list(cli.written(cli.TODAY)) == browser
+    asked = replace(cli.DEFAULT, still='skip', apart_share=0.03)
+    assert cli.written(asked) == asdict(asked) and cli.written(replace(asked, still='keep'))['apart_share'] == 0.03
+    cli.choose(frames, tracks, policy=replace(cli.DEFAULT, still='skip'))
+    assert made == [1]
+
+
+def test_the_share_apart_moves_only_the_bound_of_one_moving_image(monkeypatch, device):
+    """`apart_share` is the share under which 'auto' moves a shot as one image (`_order`), and only that: the lead's
+    support under `evaluate.IDENTITY` still repeats the shot, and the words say the bound asked."""
+    frames, tracks = captioned(device)
+    size = tuple(frames.shape[-2:])
+    two = lambda: [0.02, 1.0]
+    assert cli._order(tracks, two, 'auto', size) == (
+        ['repeat'], 'layers are switched off: 2.00% of the frame holds still over one moving track')
+    assert cli._order(tracks, two, 'auto', size, 0.03) == (
+        ['moved', 'repeat'], '2.00% of the frame holds still, under 3%: one moving image')
+    # the bound said as asked: 1.2% would say 1.20% is under it
+    assert cli._order(tracks, lambda: [0.012, 1.0], 'auto', size, 0.0125)[1] == (
+        '1.20% of the frame holds still, under 1.25%: one moving image')
+    assert cli._order(tracks, lambda: [0.001, 1.0], 'auto', size)[1] == (
+        '0.10% of the frame holds still, under 0.5%: one moving image')
+    weak = [tracks[0], tracks[1]._replace(support=0.004)]
+    assert cli._order(weak, two, 'auto', size, 0.03) == (
+        ['repeat'], 'no moving track carries 0.5% of the frame (at most 0.40%)')
+    monkeypatch.setattr(cli, 'shares', lambda f, tr: [0.02, 1.0])
+    assert cli.choose(frames, tracks).mode == 'repeat'
+    plan = cli.choose(frames, tracks, policy=replace(cli.DEFAULT, apart_share=0.03))
+    assert plan.mode == 'moved' and plan.why == ['2.00% of the frame holds still, under 3%: one moving image']
+
+
+def test_the_share_apart_is_a_bound_under_which_and_the_leads_support_is_not_read_by_it(device):
+    """A share exactly at `apart_share` is not under it (as at 0.5% before it was a flag), and a lead that carries 1%
+    of the frame passes the support test (`evaluate.IDENTITY`, 0.5%) whatever the share apart asked, 3% here."""
+    frames, tracks = captioned(device)
+    size = tuple(frames.shape[-2:])
+    assert cli._order(tracks, lambda: [0.03, 1.0], 'auto', size, 0.03) == (
+        ['repeat'], 'layers are switched off: 3.00% of the frame holds still over one moving track')
+    weak = [tracks[0], tracks[1]._replace(support=0.01)]
+    assert cli._order(weak, lambda: [0.02, 1.0], 'auto', size, 0.03) == (
+        ['moved', 'repeat'], '2.00% of the frame holds still, under 3%: one moving image')
+
+
+def test_the_reader_is_made_with_the_end_hold_of_the_policy(monkeypatch, device):
+    """The reading reads the track as the render samples it (`tracks.sample`'s `ends`, the policy's)."""
+    monkeypatch.setattr(cli, 'shares', lambda f, tr: [0.0, 1.0])
+    frames, tracks = captioned(device)
+    made, reader = [], cli.pinned.Reader
+    monkeypatch.setattr(cli.pinned, 'Reader', lambda *a: made.append(a[2]) or reader(*a))
+    for ends in (True, False):
+        cli.choose(frames, tracks, policy=replace(cli.DEFAULT, still='skip', ends=ends))
+        assert made and set(made) == {ends}, ends
+        made.clear()
+
+
+def test_the_flags_of_the_still_check_and_the_share_apart():
+    parser = __import__('argparse').ArgumentParser()
+    cli.policy_arguments(parser)
+    args = lambda *flags: cli.policy_of(parser.parse_args(list(flags)))
+    assert args() == cli.DEFAULT
+    assert args('--fault', 'still=skip', '--apart-share', '0.03') == replace(cli.DEFAULT, still='skip', apart_share=0.03)
+    # `--faults` sets the six checks of before `still`, so a command line of before it gives what it gave and writes
+    # what it wrote; `still` is set by its name alone
+    assert args('--faults', 'skip') == cli.DEFAULT and cli.written(args('--faults', 'skip')) == cli.written(cli.DEFAULT)
+    assert args('--faults', 'shot').still == 'keep' and args('--faults', 'keep') == KEEP
+    assert args('--faults', 'shot', '--fault', 'still=shot').still == 'shot'
+    assert cli.FAULTS == cli.CHECKS[:-1] == ('edge', 'blob', 'stuck', 'torn', 'carried', 'dragged')
+    text = ' '.join(parser.format_help().split())
+    faults, fault = text.split('--faults {keep,skip,shot}')[-1].split('--fault CHECK=VALUE')
+    assert 'still' in faults and 'not still' in faults and 'edge, blob, stuck, torn, carried, dragged, still' in fault
+    assert cli.Policy.of(apart_share=0.01).apart_share == 0.01
+    with pytest.raises(ValueError):
+        replace(cli.DEFAULT, apart_share=1.5)
+    with pytest.raises(ValueError):
+        replace(cli.DEFAULT, still='hold')
+
+
+@pytest.mark.parametrize('flags', [['--fault', 'still=hold'], ['--fault', 'Still=skip'], ['--apart-share', '-0.1'],
+                                   ['--apart-share', '2'], ['--apart-share', 'nan'], ['--apart-share', 'some']])
+def test_a_bad_value_of_the_still_check_or_the_share_apart_is_the_command_lines_usage_error(flags, capsys):
+    for argv in (['convert', 'shot'] + flags, ['video.mkv'] + flags):
+        with pytest.raises(SystemExit) as stop:
+            (cli.main if argv[0] == 'convert' else episode.main)(argv)
+        err = capsys.readouterr().err
+        assert stop.value.code == 2 and 'usage:' in err and f'argument {flags[0]}' in err, err

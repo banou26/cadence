@@ -249,6 +249,24 @@ def held_entries(own: list[float], a: int, held: list[float], why: list[str], sh
     return out
 
 
+def written(cli, policy) -> dict:
+    """`policy` as a run of the snapshot `cli` writes it in run.json: `cli.written` where the snapshot has it (still1, 19
+    Dec: the fields added after the browser's record only where they differ from DEFAULT, so a DEFAULT run writes the
+    twelve it wrote before), every field (`asdict`) for an older snapshot."""
+    return getattr(cli, 'written', asdict)(policy)
+
+
+def default_policy(cli) -> dict:
+    """The policy a DEFAULT run of the snapshot `cli` writes (`written`); {} for a snapshot with no policy (before 11
+    Dec)."""
+    return written(cli, cli.DEFAULT) if hasattr(cli, 'DEFAULT') else {}
+
+
+def policy_document(cli, name: str, policy) -> dict:
+    """The policy of a policy file (tools/analysis.py `policy`): its name, then `policy` as a run writes it."""
+    return {'name': name, **written(cli, policy)}
+
+
 def run_policy(run_json: Path) -> dict | None:
     """The policy the run was made under, as its run.json keeps it (`settings.policy`); None for a run of before 11 Dec."""
     if not run_json.exists():
@@ -269,7 +287,7 @@ def record_main(argv: list[str]):
     files = None
     if root is not None:
         # every file held to the run before a frame is decoded (the policy files' decisions are the proof's half)
-        why = refusal(run_policy(Path(shots_json).with_name('run.json')), asdict(cli.DEFAULT) if hasattr(cli, 'DEFAULT') else {})
+        why = refusal(run_policy(Path(shots_json).with_name('run.json')), default_policy(cli))
         if why:
             sys.exit(f'--readings: {why}')
         from cadence import seam
@@ -279,7 +297,7 @@ def record_main(argv: list[str]):
         bad = 0
         for s, (first, own) in zip(summary['shots'], timeline):
             if s['shot'] in files:
-                for line in file_differences(files[s['shot']], s, run, commit, [t - s['frames'][0] for t in own], asdict(cli.DEFAULT)):
+                for line in file_differences(files[s['shot']], s, run, commit, [t - s['frames'][0] for t in own], default_policy(cli)):
                     print(f'shot {s["shot"]}: {line}', flush=True)
                     bad += 1
         if bad:
@@ -360,7 +378,7 @@ def record_main(argv: list[str]):
               'fpsIn': [fin.numerator, fin.denominator], 'fpsOut': [fout.numerator, fout.denominator], 'shots': shots}
     policy = run_policy(Path(shots_json).with_name('run.json'))
     if regate and hasattr(cli, 'DEFAULT'):
-        policy = asdict(cli.DEFAULT)
+        policy = default_policy(cli)
     if policy is not None:
         record['policy'] = policy
     if files is not None:

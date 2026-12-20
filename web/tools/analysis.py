@@ -1573,7 +1573,6 @@ def gate(src: str, commit: str, out: str, run: str, shots: list[str], subset: se
 def policy_case(src: str, commit: str, out: str, run: str, argv: list[str]) -> None:
     """See the module's head: `policy`."""
     import argparse
-    import dataclasses
     sys.path.insert(0, src)
     import cadence
     from cadence import cli, episode, io, render, tracks as T
@@ -1660,7 +1659,7 @@ def policy_case(src: str, commit: str, out: str, run: str, argv: list[str]) -> N
         rows = sorted(made['frames'] + made.get('held rows', []), key=lambda r: r['t'])
         why = next((w for w in reversed(plan.why) if w.startswith('moved ruled out: ')), None)
         doc = {'commit': commit, 'run': Path(run).name, 'shot': s['shot'], 'frames': [a, b], 'count': len(frames),
-               'policy': {'name': name, **dataclasses.asdict(policy)},
+               'policy': R.policy_document(cli, name, policy),
                'instants': own, 'instants hex': [t.hex() for t in own],
                'level-free': {
                    'tau': made.get('tau'), 'rows': [hexed(r) for r in rows],

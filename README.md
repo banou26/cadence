@@ -57,6 +57,8 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt   # once
 whole frame is one moving image) or `repeat` (nothing it trusts, or a kind that is switched off: the source's
 own timing). `layers` (a backdrop moving under drawings) and `planes` (several paintings sliding at different
 speeds) are made only when asked for (`--mode`). `cadence.episode` cuts a
-video into shots, converts each the same way and writes one video with the sound, plus `shots.json`.
+video into shots, converts each the same way and writes one video with the sound, plus `shots.json`. A shot over 360
+frames (15 s) is converted in overlapping pieces as its frames come (cores of 120 frames, read with 24 more on either
+side), each judged as a shot is (DESIGN.md, "Shots over 360 frames: pieces").
 
 `./run` is the project's Python with the GPU libraries on NixOS. A shot is a folder of `f%05d.png` frames.

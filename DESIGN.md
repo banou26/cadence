@@ -436,6 +436,54 @@ No single score sees everything, so a change is judged on all of them together.
   staff: 6). Layered, ep-a326's embers read 46 and Log Horizon 300's credits 204; every kept layered attempt of six
   runs reads 12 or less (ep-a457). The proof against every moving track only lowers a reading: of the 214 moved
   attempts, 41 have a second moving track, eight readings fell (Yani Neko 183 27 to 5) and no verdict moved.
+- **Pinned pixels** (`cadence.pinned`, read only for the check `still`, off by default): a part that holds its place on
+  screen over a lasting run of source frames while the leading track moves, shown moved. Frame n's pixel is pinned where
+  it lies within a pixel of a step over 24 codes (`evaluate.NEAR`: moving it a pixel changes it past NEAR; a defocused
+  edge has no such step), its 7 x 7 window of luma correlates (normalised: blind to gain and offset, so credits that
+  fade stay in place) at 0.9 or more with the next frame's window moved a pixel at most, frame to frame, over a run of 6
+  frames or more through n (longer than a drawing's hold on fours), and the run contradicts the lead wherever the lead
+  visibly moves it: on EVERY pair of the run whose step moves the pixel 2 px (`evaluate.REACH`) or more across the local
+  structure, and on 2 of them at least, the next frame moved back by that step correlates 0.2 less than in place (a pair
+  under 2 px at the corners is read from frame n over the longer step). Every displacement but that corner test counts
+  only for the part the window's structure can show, sqrt(d'Jd / l1) with J the 7 x 7 structure tensor: on a straight
+  edge the part across it. At an output it counts where frame n covers the output under the lead, the lead brought the
+  pixel 1 px or more (visibly) and the output lies over 24 codes from frame n's pixel, 8 px or more from the frame's
+  edge (strips there are the edge check's), inside a graphic region (a 63 px square holding 63 pinned pixels, in frame n
+  or the 6 before it read so far: not a speck that happens to stay), as the most in one 15 px window (`pinned blob`,
+  held over `cli.STILL`, 16, the gate's smallest damage as `cli.TORN`; a window cut by the frame's edge counts as the
+  mean of what it holds times 225, the studies' count: since nothing is counted in the 8 px band, a window that holds a
+  counted pixel is scaled up to 1.7 times along an edge, 2.8 at a corner, where every other window of the gate counts
+  what it holds). The outputs past the shot's first and last frame (an episode gives a shot those from -0.5 to N - 0.5)
+  are read too, from frame 0 or N - 1, which the track going on at its end speed carries up to half a step; with the end
+  hold (`--end-hold on`) they are their frame unmoved and are not read. The row also keeps `pinned` (the counted
+  pixels), `pinned carry` (their largest visible carry), `pinned half blob` (from half a pixel: lyrics and captions
+  carried 0.8 px on slow pans) and `pinned anywhere blob` (with no region), for a later bound. Measured by the studies
+  overlay1 and overlay2 (19 Dec 2026, `out/agents/overlay1/report.md`, `out/agents/overlay2/report.md`) on the seven
+  reference episodes and Overgeared 12, every constant theirs: the letterbox of Wistoria 18:45 (1913-s684) on 215 of its
+  256 outputs inside the shot, the credits of Re:Zero 0:07 (1911-s004) on every output from 7.4, those carried 2.3 px
+  too, where `carried blob` read 48 and nothing under its 3 px floor; of the two outputs past each shot's ends, read
+  since 20 Dec, one is counted (216 of 258 for the letterbox). Without the two signs (the visible part, every pair) the
+  reading flagged 29 of the 241 shots converted today, 23 of them drawings whose lines run along the camera's move and
+  are proven only on the pairs where they are redrawn; with them 6 (15 outputs), and every named graphic keeps its
+  flags. The place test takes the best match within a pixel frame to frame, so a part that drifts a pixel a frame or
+  less is still to it: on a fast pan (every pair 2 px or more) it is proven and counted at the lead's carry, on a slower
+  one, read against frame n, it is lost. It cannot see a part that floats more than a pixel a frame or animates (Log
+  Horizon 20:11's HUD plates float 3 to 6 px a frame and wipe out: a moving layer, not a still one), a carry under 1 px
+  across (lyrics at 0.8 px, the letterbox edge of 1912-s413), the jump a viewer sees from one output to the next (the
+  carry is measured from the source frame: on a 4 px pan the two outputs 0.2 of a frame on either side of a frame are
+  carried 0.8 px back and 0.8 px on, each under the floor, and are 1.6 px apart, as far as an output the check holds is
+  carried), edges that lie along the move (on purpose: they cannot show the carry), a held part on a slow move whose
+  patch cannot tell staying from following (og12-0689.314), soft or translucent overlays with no 24 code step, the 8 px
+  band at the edge, a part held under 6 frames or a shot under 6 frames, and the difference between a graphic and a
+  drawing held still over a slow move (both are still, and both are carried). OFF BY DEFAULT: under 0.5% apart
+  (`apart_share`) little of a shot holds still, and with `still` at `keep` nothing of it is read and every output, row
+  and record is the one of before it, to the bit; it is meant for shots tried over today's bound. A part on a motion of
+  its own is flagged now and then (overlay2: the plane of 1910-s157, an arc of 1909-s986), so its words say what the
+  reading found, `a part read in place on screen`. As every hold, a hold by `still` takes the output out of the running
+  `torn twice` and `carried lasting` of the rows after it, which read only the outputs shown: an output another check
+  would hold can be held by `still` instead (1908-s458: 12 holds said by `still`, 56 held with and without it), so the
+  holds `still` says are not the holds it adds. A record of a run whose policy sets `still` or `apart_share` is not read
+  by the browser's record yet (`web/src/record`'s `parsePolicy` refuses a field it does not know).
 - **Torn edges**: under held drawings, the rows a front on a moving track brings in from outside frame n that no
   reading of the other frame around the instant holds within 24 codes (`border blob`). Where no frame of its drawing
   shows them the render keeps the front's pixels there unmoved (4.4): s1-day-pan reads up to 225 (output 41: a band
@@ -532,7 +580,8 @@ is `repeat`, no layers are made, and its reason keeps the share, after the words
 switched off: 12.00% of the frame holds still over one moving track` (a reader of `shots.json` counts the
 switched-off shots by ANY of its reasons that starts `layers are switched off`: an encoder's line can follow). The rules below on layered attempts
 hold when layers are asked for or the switch is on. A shot gets one mode for
-its whole length. `cli.shares` is measured only once the leading track passes the support test. Under 0.5% held is no proof that nothing holds (Log Horizon 757: 0.29% by the median), so a moved attempt ruled out by the carried patch is followed by layers, then repetition (with the switch
+its whole length. `cli.shares` is measured only once the leading track passes the support test. The share apart
+under which a shot is one moving image is the policy's `apart_share` (0.5% by default). Under 0.5% held is no proof that nothing holds (Log Horizon 757: 0.29% by the median), so a moved attempt ruled out by the carried patch is followed by layers, then repetition (with the switch
 off, by repetition at once, with the reason `layers are switched off: the held drawing is not tried under
 layers`). A mode is ruled out when, anywhere in the shot, a patch is stuck (over 100 pixels of one 15 x 15 window) or torn in two outputs within a second (over `cli.TORN`, 16: more than a 4 x 4 piece held wrongly; nothing in the reference episode reads between 5 and 19) or in one output over `cli.TORN_ONCE` (64), or a held drawing is carried, moved as one image or with a layer, over `cli.CARRIED` (50 pixels of one 15 x 15 window) in outputs of two frame pairs or more, or a moving front is torn at the frame's
 edge over `cli.BORDER` (16: more than one row; a bound one over the highest kept reading, not a measure of what shows:
@@ -567,12 +616,18 @@ video and `summary.json` say which mode a shot got and why; `repeat` is reported
 "skip error frames while keeping the shots with correct frames", then "turn them on/off as we want as flags, so
 users can choose to have frame perfect, or skipped frames, or whole scene discarded"). Each check (the edge; made up
 pixels, `blob`; `stuck`; `torn`, with a front torn at the frame's edge; a `carried` drawing; a motion `dragged`, taken
-back) has one of three values: `keep`, the output stays moved (the check is still read and reported); `skip`, the
+back; a `still` part carried with the picture, `pinned`) has one of three values: `keep`, the output stays moved (the
+check is still read and reported, but `still`, which at `keep` is not read at all); `skip`, the
 output is HELD, written as its nearest source frame, unmoved, to the bit (the frame a viewer sees at the nearest
 whole instant), the rest of the shot converted; `shot`, the shot plays as the original, as the bounds above say
 (the attempt stops at the first crossing). The command line of `convert`, `evaluate`, `all` and `cadence.episode`: `--faults
-keep|skip|shot` sets every check, `--fault CHECK=VALUE` one, `--edge-depth N`, `--edge-fill own|neighbour`, `--end-hold
-on|off`, `--held-share`, `--today`. Two policies are named: TODAY (the edge `keep`, the five others `shot`, the
+keep|skip|shot` sets the six checks of before `still` (`cli.FAULTS`: so a command line of before it gives what it
+gave and writes what it wrote, `--faults skip` DEFAULT, `--faults shot --fault edge=keep` with the fill, the end and
+the share below TODAY), `--fault CHECK=VALUE` one of all seven (`still` only so), `--edge-depth N`, `--edge-fill own|neighbour`,
+`--end-hold on|off`, `--held-share`, `--apart-share` (the share apart under which 'auto' moves a shot as one image:
+`apart_share`, `evaluate.IDENTITY` by default, read by `_order` in that one comparison only; the lead's support test
+before it stays at `evaluate.IDENTITY`, and the reason says the bound asked, `under 3%: one moving image`), `--today`.
+Two policies are named: TODAY (the edge and `still` `keep`, the five others `shot`, the
 neighbours' fill, the track going on past its knots) gives the converter of before 11 Dec to the bit (the landed code
 run beside main's on 69 attempts (land-ge), 61 (review-ge) and 20 others of every kind (review-land): every 16 bit
 output, the mode, the reasons and the rows equal; and the verdicts derived from main's own rows on all 283); DEFAULT
@@ -580,10 +635,12 @@ is the owner's decisions as they stand: the five gate checks `skip`, the edge `s
 a strip of a few rows at an edge is "BARELY noticeable": it stays moved), the own-edge fill, and the lead's of 12 Dec:
 the track going on past its end knots (held there, `--end-hold on`, a shot converted today is lost, 1903-477, and
 review-hp found it refuses four shots main converts when alone: hold1's `res/ends.md`), the fallback at half the
-outputs between source frames. Whatever the policy, nothing to gain and the share made up over the frame rule a shot
+outputs between source frames, `still` at `keep` and the share apart at 0.5% (the lead's, 19 Dec: whether the bound
+moves is the owner's decision, on real runs). Whatever the policy, nothing to gain and the share made up over the frame rule a shot
 out, and layered and planes attempts are gated as above. THE RECORD SAYS WHICH POLICY MADE IT: the episode's
 `run.json` and `convert`'s `summary.json` keep the policy (every check's value, the edge's depth, the fill, the end hold, the
-fallback's share), and per shot with a moved attempt `shots.json` and `summary.json` keep its outputs held, their
+fallback's share; `still` and `apart_share` only where they are not DEFAULT's, `cli.written`, so that a run at DEFAULT
+writes the policy it wrote before them and the browser's record, which knows only those fields, reads it), and per shot with a moved attempt `shots.json` and `summary.json` keep its outputs held, their
 reasons and whether it fell back (`cli.held_of`). Under TODAY every output, mode and reason is main's to the bit; the
 record has more keys (the policy, `held`, `held why`, `fell back`), and no value of main's changes: in `summary.json`
 `scores.made up` and `tried.moved` gain an empty `held`; the keys of `shots.json` are main's but for the new ones.
@@ -620,7 +677,8 @@ ones.
 Where checks `skip`, the gate reads each output's row first, as if it were shown, then holds it or not, then writes it
 (`evaluate.made_up`'s `hold`; `cli._held`): a made up or stuck patch over 100, a tear over 64, or over 16 with one
 shown within a second, a held drawing carried over 50 (each output that carries it: one pair of frames cannot tell a
-hold from a redraw, and an output costs less than a shot), a front torn at the edge over 16. A check set to `shot`
+hold from a redraw, and an output costs less than a shot), a front torn at the edge over 16, a still part carried
+over 16 (`pinned blob`; its words say how far, how many pixels and in what window). A check set to `shot`
 is asked of the same row before any hold. Motions taken back are read per change of source frame (`cli._taken`), and
 with `dragged` at `skip`, in `auto` mode only, `choose` makes TWO attempts: the first reads no change alone (it
 holds only what the rows hold); only if it converts and its share over every change, judged on the outputs as moved,
@@ -731,7 +789,93 @@ onto the card is waited for as a conversion is (20 tries 30 s apart: other jobs 
 stops, saying what was full. A shot whose conversion still raised is repetition with the error as its reason,
 and the run names such shots at its end: they are lost to the machine, not refused by the gate (a battle pan
 was lost that way to three tries on a full card). Layers are built in
-overlapping pieces of a shot; a shot too long to hold is passed through.
+overlapping pieces of a shot; a shot over 360 frames is converted in pieces (below).
+
+#### Shots over 360 frames: pieces
+
+The owner, 20 Dec 2026: "We should analyze scenes over 15s wtf? There's no reason not to". A shot of `episode.SHOT`
+= 360 frames (15 s) or fewer is converted whole, as before, to the bit. A longer one is converted in overlapping
+pieces as its frames come (`episode.cores`, `shots`):
+
+- **The cut of a long shot is a function of the shot alone, made as the stream comes.** Count the shot's frames from
+  0. Cores of `PIECE` = 120 frames from its first frame: core k is frames 120k to 120k + 119. Core k closes once
+  frame 120k + 143 is in without a cut, and its piece is frames max(0, 120k - 24) to 120k + 143: the core with
+  `MARGIN` = 24 frames on either side, none before the shot's first. The cut, or the range's end, ends the last core:
+  what no closed core holds, 24 to 143 frames (at least the margin, as the core before it closed only with the margin
+  past it in; under PIECE + MARGIN, or it would have closed too), read with the 24 frames before it and none past the
+  cut. So a core is known 24 frames after its last frame, but none before the shot is known to be long: at frame 361
+  (its index 360) cores 0 and 1 close at once (pieces 0 to 143 and 96 to 263), and core 2 (from frame 240) is open.
+- **Bounds.** No piece is over 168 frames, on the card one at a time: on the 67 pieces of the twelve long shots of
+  the seven reference episodes a piece took 4.38 GiB of the card at most (`torch.cuda.max_memory_allocated`; with
+  cores of 240, pieces of 288 frames, 6.26; a piece of 317 frames had run out at 7.06 GiB, long1, 19 Dec 2026). On
+  the host the shot's frames wait until frame 360 as for any shot (with the frame that shows it is longer, SHOT + 1),
+  then only those a piece still to come reads: from the open core's first frame less 24, at most 168, the frames no
+  piece will read dropped before the next is pulled. A run of such a shot with its neighbours peaked at 8.8 GiB of
+  host memory under the 12 GiB cap (9.1 with cores of 240). Counted with the decoder's frames ahead, a made pan of
+  5,000 frames in one shot keeps at most 490 decoded frames alive at once (5.8 GiB at 1080 lines), as the worst
+  short shot of the episodes does (long2-review's `big.py`, with cores of 240 and of 120): a long shot costs the
+  host no more than a shot of 360 frames.
+- **A piece is converted as a shot is**: `convert_shot` on its frames under the run's policy, given every output
+  whose nearest frame lies in the piece, so its margins are judged too (held, refused, counted in the fallback and in
+  nothing to gain) and the checks that look back see at a core's first output what a whole shot would show:
+  `MARGIN` is `evaluate.PERSIST`, the longest look back of a check that holds outputs (`torn twice` holds an output
+  where one up to PERSIST frames before it was torn too): a core's first output lies from c - 1/2, so the outputs it
+  reads back to are those of frame c - 24, and a margin one frame shorter loses them. The other reaches are shorter,
+  either way: the edge fill draws from frames within `render.FAR` = 12, the still check reads `pinned.SPAN` = 6 frames
+  on either side. Only the core's outputs are written, into the piece's own video `NNN-pPP.mp4`. A
+  refused piece writes its core's source frames to the bit, as a refused shot does.
+- **The joint.** An output comes from the piece whose core holds its nearest frame. The outputs of the two frames
+  around a hand-over (the last of a core, c - 1, and the first of the next, c) wait for the later piece's verdict:
+  they are kept aside, 16 bit, and written after it into `NNN-jPP.mp4`. Where both pieces moved, each piece's lead
+  (`cli._lead`) places each of those outputs between source frames as the render does (`M(n) S(t)^-1`, in its own
+  frames, with the policy's hold at the end knots), and the four corners of the frame are mapped by both: over
+  `cli.OFF` = 1 px apart at any of them (the reference's own line for a seam that breaks, and about what a viewer
+  resolves of a whole picture at a 1080-line distance: one minute of arc), ALL those outputs between source frames
+  are written as their nearest source frame, so for a twelfth of a second the move steps as the source does. Where
+  only one moved, both pieces' outputs are written as made. Measured on the twelve long shots with cores of 120 (15
+  joints where both moved, 14 of them in the ending of Yani Neko 01): the two leads place the hand-over's outputs
+  within 0.0016 px of each other (their steps over the 48 shared frames within 0.075 px), so none is held. With cores
+  of 240 (the ending's six joints): within 0.0009 px; against one window of 360 frames centred on the joint the
+  joined outputs are within 0.036 px, where the same tracks differ from the window by up to 0.064 px far from any
+  joint (two fits of the same frames: the joint adds nothing). Tests force 2 px (held), 0.5 px (not), and 1.9 px at
+  two corners with 0 at the other two (held).
+- **The record.** A long shot's `mode` is 'pieces' when a piece moved and 'repeat' when none did (every output then
+  its source frame, as a refused shot: a reader of the old modes is right about it), its `why` "N frames, over 360:
+  in P pieces, M moved". A reader that knows only 'moved', 'layers' and 'repeat' stops on 'pieces' rather than
+  taking a shot moved by several tracks for one moved by one (`web/tools/record.py` asserts the mode). `pieces`:
+  per piece `frames` and `core` (the range's frames), what `convert_shot` says (mode, why, candidates allow,
+  tracks, holds still, made up, moved, held with its reasons, fell back), its `seconds` and `gpu GiB`; held instants
+  are in the shot's frames, those outside the core are its margins' (judged, not written). `joints`: per joint its
+  `frame` (the later core's first), the two `modes`, `steps apart` (the largest gap between the two leads' steps over
+  the frames both read, px at the corners), `hand-over apart` (the largest over the outputs around it) and `held`.
+  `frame` counts in the range's frames, as a piece's `frames` and `core`; `held` in the shot's frames, as a piece's
+  `held`. `run.json` is unchanged. A shot with a piece lost to an error is named at the run's end (`failed`).
+- **Cost.** The 48 frames of each joint are analysed twice: on the twelve long shots, 10,316 frames for 7,676 (34%
+  more; 8,828 with cores of 240). A piece that moves took 10 to 50 s on the PC's card (shared), about what a shot of
+  its length takes.
+- **The size of the cores, chosen by what converts** (long2-repair's `shots.tsv`, the twelve long shots): cores of 120
+  convert 99.5 s of their 320.2 s, cores of 240 76.0 s. A stretch whose own picture spoils a piece's verdict (a still
+  part, a second motion, a weak lead) spoils 5 s and not 10: Youjo Senki S2 01's opening from 0:05.0 (10.9 s for
+  5.9), its whip pan's first 5 s at 13:07 (5.0 for 0), the last 3.5 s of Wistoria 2nd Season 01's shot of 20:33.0
+  (from 20:48.0; for 0), Tongari Boushi no Atelier 01 at 6:59 (5.0 for 0), the ending of Yani Neko 01 to 23:29.2
+  (75.1 for 70.1). Two of those verdicts sit near their bound of 0.5%: Youjo's core from 0:05.0 holds still on 0.47%
+  of the frame, the ending's last moved core changes 0.60% of the picture.
+- **The last piece, chosen by what converts** (long2's `rules.tsv`, with cores of 240): it converted 76.0 s of the
+  320.2 s. A last piece read back to 288 frames gave the same pictures (it recorded 6.9 s more as moved, a core whose
+  lead moved only in the read back, its outputs its source frames within the encoder's noise), so it reads its margin
+  only. Cores of near equal length (`cli.pieces` with the shot's length known, at the same bound) converted 90.6 s, by
+  where they fall: Youjo Senki S2 01's opening credits (8.0 s for 5.9), its whip pan at 13:07 (8.1 for 0), the ending
+  of Yani Neko 01 (74.5 for 70.1); that cut needs the whole shot before its first piece, which the browser, meeting
+  the shot as it plays, does not have.
+- **What it cannot do.** Where one piece converts and its neighbour is refused, the move turns smooth, or stops being
+  smooth, at a frame that is not a cut: no picture is wrong (each output is a moved one its own piece's checks passed
+  or a source frame to the bit), but a viewer may see the glide start or stop in mid shot (Youjo Senki S2 01 at
+  0:05.0; the ending of Yani Neko 01 at 23:29.2, its last 8.8 s original; with cores of 120, six such joints on the
+  twelve long shots). A piece's verdict is its own: a still part, a weak lead or nothing to gain is read over its
+  frames, its margins' outputs included, so where the cut falls decides what converts, and a piece whose lead moves
+  only in its margins can be 'moved' while its core shows its source frames. A joint that holds steps for a twelfth
+  of a second. The browser library still passes a long shot through. A writer error in a shot in pieces stops the
+  run, as a pass-through's did: it is not converted again in software.
 
 ## 5. Layout
 

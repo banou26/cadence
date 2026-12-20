@@ -4,13 +4,16 @@ the refusals, and the golden record of run 1908 against the record made without 
   python3 tools/record_test.py   ($CADENCE_POLICY_GOLDEN: also the 283 policy files of 7 Dec packed)
 """
 import copy
+import importlib.util
 import json
 import os
 import sys
 import unittest
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).parent))
 import record as R  # noqa: E402
@@ -223,6 +226,91 @@ class Card(unittest.TestCase):
                 'print(os.environ.get("PYTORCH_CUDA_ALLOC_CONF"))')
         got = subprocess.run([sys.executable, '-c', code, str(Path(R.__file__).parent)], env=env, capture_output=True, text=True)
         self.assertEqual(got.stdout.strip(), 'expandable_segments:True', got.stderr)
+
+
+def browser_policy() -> list[str]:
+    """The names of web/src/record/index.ts POLICY, in order: its parsePolicy refuses any other (`has an unknown field`)."""
+    source = (Path(__file__).parent.parent / 'src' / 'record' / 'index.ts').read_text()
+    checks = source.split('export const CHECKS = [', 1)[1].split(']', 1)[0]
+    rest = source.split('const POLICY = [...CHECKS, ', 1)[1].split(']', 1)[0]
+    return [k.strip().strip("'") for k in (checks + ',' + rest).split(',') if k.strip()]
+
+
+class OlderSnapshot(unittest.TestCase):
+    def test_a_snapshot_without_written_writes_every_field_and_one_without_a_policy_none(self):
+        import dataclasses
+        import types
+        Policy = dataclasses.make_dataclass('Policy', [(k, type(v), dataclasses.field(default=v)) for k, v in DEFAULT.items()],
+                                            frozen=True)
+        cli = types.SimpleNamespace(DEFAULT=Policy())
+        self.assertEqual(R.default_policy(cli), DEFAULT)
+        self.assertEqual(R.policy_document(cli, 'default', cli.DEFAULT), {'name': 'default', **DEFAULT})
+        self.assertEqual(R.default_policy(object()), {})
+
+
+@unittest.skipUnless(importlib.util.find_spec('torch'), 'the reference needs torch (../run)')
+class TheReferencesDefault(unittest.TestCase):
+    """The reference of this tree (src): since still1 (19 Dec) cli.Policy has 14 fields where a DEFAULT run writes 12
+    (`cli.written`: `still` and `apart_share` only where they differ from DEFAULT). Read through `asdict`, --readings
+    refused every run, --regate wrote a policy the browser's parsePolicy refuses, and analysis.py `policy` wrote files
+    that policy-real.test.ts and file_differences refuse."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.src = str(Path(__file__).resolve().parents[2] / 'src')
+        cls.cli = R.load(cls.src)[0]
+
+    def setUp(self):
+        self.folder = Path(self.enterContext(TemporaryDirectory())) / RUN
+        self.folder.mkdir()
+        self.shots = self.folder / 'shots.json'
+        self.record = self.folder / 'record.json'
+        self.argv = [str(self.shots), self.src, str(self.record), '--commit', '6ba9f99']
+        self.summary = {'fps in': '24000/1001', 'fps out': '60000/1001', 'outputs': 20, 'video': 'pan.mkv',
+                        'shots': [shot(shot=0, frames=[0, 7], held=[], **{'held why': []})]}
+        self.shots.write_text(json.dumps(self.summary))
+        (self.folder / 'run.json').write_text(json.dumps({'settings': {'policy': self.cli.written(self.cli.DEFAULT)}}))
+
+    def test_readings_accepts_a_default_run_before_looking_for_its_policy_files(self):
+        with self.assertRaisesRegex(SystemExit, '0 policy files .* where it has 1 attempts'):
+            R.record_main([*self.argv, '--readings', str(self.folder)])
+
+    def test_regate_writes_the_browser_policy_even_if_the_old_run_had_a_different_one(self):
+        (self.folder / 'run.json').write_text(json.dumps({'settings': {'policy': self.cli.written(self.cli.TODAY)}}))
+        self.summary['shots'][0].update(mode='repeat', why=['still'])
+        self.shots.write_text(json.dumps(self.summary))
+        with patch.object(R.torch, 'cuda'), redirect_stdout(StringIO()):
+            R.record_main([*self.argv, '--regate'])
+        self.assertEqual(json.loads(self.record.read_text())['policy'], DEFAULT)
+
+    def test_policy_case_writes_the_same_fields_as_the_run(self):
+        import analysis
+        from cadence import episode, synth, tracks
+        pan = synth.make('pan', (128, 192), 8, device='cpu')
+        self.summary['shots'][0]['tracks'] = [episode._brief(track) for track in pan.tracks]
+        self.shots.write_text(json.dumps(self.summary))
+        with (patch.object(R.torch.cuda, 'get_device_properties'), patch.object(R.torch.cuda, 'set_per_process_memory_fraction'),
+              patch.object(R, 'shot_frames', return_value=pan.frames), patch.object(tracks, 'candidates'),
+              patch.object(tracks, 'estimate', return_value=pan.tracks), redirect_stdout(StringIO())):
+            analysis.policy_case(self.src, '6ba9f99', str(self.folder), str(self.folder), ['0'])
+        file = self.folder / 'gate' / f'{RUN[:4]}-0' / 'policy-default.json'
+        self.assertEqual(json.loads(file.read_text())['policy'], {'name': 'default', **DEFAULT})
+
+    def test_is_the_policy_a_default_run_writes_and_is_not_refused(self):
+        self.assertEqual(R.default_policy(self.cli), DEFAULT)
+        self.assertIsNone(R.refusal(dict(DEFAULT), R.default_policy(self.cli)))
+
+    def test_a_policy_document_of_default_and_today_has_the_fields_of_before_and_passes_the_files_check(self):
+        cli = self.cli
+        for name, policy in (('default', cli.DEFAULT), ('today', cli.TODAY)):
+            self.assertEqual(list(R.policy_document(cli, name, policy)), ['name', *DEFAULT], name)
+        self.assertEqual(R.policy_document(cli, 'today', cli.TODAY)['edge'], 'keep')
+        file = doc() | {'policy': R.policy_document(cli, 'default', cli.DEFAULT)}
+        self.assertEqual(R.file_differences(file, shot(), RUN, '6ba9f99', [-0.4, 0.0, 0.4, 0.8], R.default_policy(cli)), [])
+
+    def test_a_regate_records_policy_has_exactly_the_browsers_twelve_names(self):
+        self.assertEqual(len(browser_policy()), 12)
+        self.assertEqual(list(R.default_policy(self.cli)), browser_policy())
 
 
 ROOT = os.environ.get('CADENCE_POLICY_GOLDEN')

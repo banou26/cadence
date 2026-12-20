@@ -10,17 +10,22 @@ import type { TrackOps } from './link/solve.ts'
 import type { Chain, Chained } from './link/chains.ts'
 import type { Track } from './record/track.ts'
 
+import { askFused } from './wgsl/arithmetic.ts'
+
 type Power = 'default' | 'low-power'
 type State = { on: boolean, power: Power, post: (m: Diagnostic) => void, stage: number, submit: number, notes: Map<string, unknown[]> }
 
 let state: State | undefined
 
-/** Takes the page's ask (in the worker: before the session's first message). `post` sends what the tap makes. */
+/** Takes the page's ask (in the worker: before the session's first message). `post` sends what the tap makes. The ask
+ * also sets the session's mode of the fused step (pin1, step 5b; src/wgsl/arithmetic.ts): `fused` 'card' or 'exact',
+ * else the default. */
 export const askTap = (ask: DiagnosticAsk, post: (m: Diagnostic) => void) => {
   state = { on: ask.on === true, power: ask.power === 'low-power' ? 'low-power' : 'default', post, stage: 0, submit: 0, notes: new Map() }
+  askFused(ask.fused === 'card' || ask.fused === 'exact' ? ask.fused : undefined)
 }
 /** (tests) Back to no ask. */
-export const tapStop = () => { state = undefined }
+export const tapStop = () => { state = undefined; askFused() }
 export const tapOn = () => state?.on === true
 /** The adapter the session opens: the one asked, else 'default' (what it opened before the tap). */
 export const tapPower = (): Power => state?.power ?? 'default'

@@ -88,6 +88,22 @@ fn pinnedWords(@builtin(global_invocation_id) g: vec3u) {
       let two = fmaP(e, pmul(west, south, z), acc, z);
       w = vec2u(wordOf(fmaP(-c, pmul(east, south, z), two, z)), wordOf(two));
     }
+    // (pin1, step 5c) the family `barrier`: where a compiler may fold a pinned operation away, so that two barriers meet
+    // (src/wgsl/arithmetic.wgsl's header); each as the kernels write it
+    case 29u: { w.x = wordOf(padd(padd(0.0, pmul(a, a, z), z), pmul(b, b, z), z)); }
+    case 30u: {
+      let v = array<f32, 4>(a, b, c, d);
+      var s = 0.0;
+      for (var p = 0u; p < 16u; p++) { s = padd(s, pmul(v[p % 4u], v[p % 4u], z), z); }
+      w.x = wordOf(s);
+    }
+    case 31u: { w.x = wordOf(padd(pmul(pmul(a, b, z), 1.0, z), c, z)); }
+    case 32u: { w.x = wordOf(padd(padd(pmul(a, b, z), -0.0, z), c, z)); }
+    case 33u: {
+      let t = pmul(a, c, z);
+      let s = pin4(vec4f(d, e, d, e) + pin4(vec4f(t, t, t, pmul(b, c, z)) * vec4f(a, b, 1.0, b), z), z);
+      w = vec2u(wordOf(s.z), wordOf(s.x));
+    }
     // the controls, unpinned
     case 100u: { w.x = wordOf(a * b + c); }
     case 101u: { w.x = wordOf((a + b) - a); }

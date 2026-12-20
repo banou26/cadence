@@ -21,6 +21,10 @@
  *   the card's own fma: a word apart here says that this card's own fused step is not a true one. In the mode 'exact'
  *   it is fmaExact: the family then holds the emulation's chains, and the kernels do not use the card's own fma (its
  *   control, cardFma, still runs and is reported apart);
+ * - `barrier` (pin1, step 5c): the shapes where a compiler may fold a pinned operation away and so put two barriers next
+ *   to each other (a sum's first steps from the literal 0.0, alone and in a loop of 16; x * 1.0; x - 0.0; normal.wgsl's
+ *   lanes times 1.0), on operands where the product before, fused into the sum after, gives another word. With the
+ *   barrier an OR one barrier stays; a word apart here says that this card's compiler passed even that;
  * - `subnormal` (its own count; WGSL 15.7.2 lets a card flush): pmul with a subnormal result, padd of subnormals, pin
  *   and pinSqrt of a subnormal;
  * - `control` (reported only, not held): a * b + c, (a + b) - a, a / b, sqrt, fma and prod(a, b) + c unpinned, against
@@ -34,7 +38,7 @@ import * as P from './pinned.ts'
 const f = Math.fround
 const { bitsOf, ofBits } = P
 
-export type Family = 'round' | 'zero' | 'fuse' | 'regroup' | 'divide' | 'root' | 'count' | 'place' | 'fused' | 'subnormal' | 'control'
+export type Family = 'round' | 'zero' | 'fuse' | 'regroup' | 'divide' | 'root' | 'count' | 'place' | 'fused' | 'barrier' | 'subnormal' | 'control'
 export type Case = { op: number, args: number[], family: Family, want: [number, number] }
 
 /** the op codes of src/wgsl/words.wgsl */
@@ -43,6 +47,7 @@ export const OP = {
   fmaExact: 12, samplePositionP: 13, mulAdd: 14, addSub: 15, wholeP: 16, luma16P: 17,
   cubic: 18, rsqrtCR: 19, lossWeight: 20, mulAdd4: 21, mulAdd3: 22,
   bilinear: 23, energy: 24, placeSimilarity: 25, sumSquares: 26, halfP: 27, bilinearMap: 28,
+  firstTwo: 29, loopFromZero: 30, timesOne: 31, minusZero: 32, normalLane: 33,
   plainMulAdd: 100, plainAddSub: 101, cardDiv: 102, cardSqrt: 103, cardFma: 104, prodAdd: 105,
 } as const
 
@@ -76,6 +81,38 @@ export const mapsChain = (step: Step, ix: number, iy: number, v00: number, v01: 
   const two = step(v10, P.pmul(west, south), step(v01, P.pmul(east, north), P.pmul(v00, P.pmul(west, north))))
   return [step(-v00, P.pmul(east, south), two), two]
 }
+
+/** (pin1, step 5c) the family `barrier` (words.wgsl ops 29 to 33), each shape's two words: as the model rounds them
+ * (each operation alone, in order), or (`passed`) as a card gives them whose compiler folds the operation between two
+ * barriers, cancels the two and fuses the product before into the sum after (one rounding, fmaExact's value) */
+export const barrierShape = (op: number, x: number[], passed = false): [number, number] => {
+  // (op 33's e is the sums' lanes y and w, which give no word)
+  const [a = 0, b = 0, c = 0, d = 0] = x
+  const fold = (p: number, q: number, s: number, folded: number) => (passed ? P.fmaExact(p, q, s) : folded)
+  switch (op) {
+    // (a) a sum's two first steps from the literal 0.0
+    case OP.firstTwo: return [fold(a, a, P.pmul(b, b), P.padd(P.padd(0, P.pmul(a, a)), P.pmul(b, b))), 0]
+    // (b) the same in a loop of 16 (pairs.wgsl decisive's), over a, b, c, d in turn
+    case OP.loopFromZero: {
+      const v = [a, b, c, d]
+      let s = fold(a, a, P.pmul(b, b), P.padd(P.padd(0, P.pmul(a, a)), P.pmul(b, b)))
+      for (let p = 2; p < 16; p++) s = P.padd(s, P.pmul(v[p % 4]!, v[p % 4]!))
+      return [s, 0]
+    }
+    // (c) a product times the literal 1.0, then a sum; (d) a product plus the literal -0.0, then a sum
+    case OP.timesOne: return [fold(a, b, c, P.padd(P.pmul(P.pmul(a, b), 1), c)), 0]
+    case OP.minusZero: return [fold(a, b, c, P.padd(P.padd(P.pmul(a, b), -0), c)), 0]
+    // (e) normal.wgsl addTranslation's first line, x = a, y = b, w = c, the sums (d, e, d, e): its lanes z and x
+    case OP.normalLane: { const t = P.pmul(a, c); return [fold(a, c, d, P.padd(d, P.pmul(t, 1))), P.padd(d, P.pmul(t, a))] }
+    default: throw new Error(`no barrier op ${op}`)
+  }
+}
+
+/** (pin1, step 5c) what the family `barrier` says, `apart` of `cases` differing */
+export const barrierSays = (cases: number, apart: number) =>
+  apart === 0
+    ? `no barrier was passed on the ${cases} cases where a compiler may fold an operation between two`
+    : `this card's compiler passed the barrier where an operation between two is folded (${apart} of ${cases} cases apart)`
 
 const half16 = new DataView(new ArrayBuffer(2))
 /** (pin1, step 5) halfP: an f32 in [0, 65504] to half precision bits, to nearest even (as a word: an f32 of those bits) */
@@ -116,6 +153,7 @@ export const modelOf = (op: number, x: number[]): [number, number] => {
     case OP.sumSquares: { const dd = P.padd(a, -b); return [P.padd(c, P.pmul(dd, dd)), dd] }
     case OP.halfP: return [halfWord(a), 0]
     case OP.bilinearMap: return mapsChain(FUSED_STEP, a, b, c, d, e)
+    case OP.firstTwo: case OP.loopFromZero: case OP.timesOne: case OP.minusZero: case OP.normalLane: return barrierShape(op, x)
     case OP.plainMulAdd: return [P.padd(P.pmul(a, b), c), 0]
     case OP.plainAddSub: return [P.padd(P.padd(a, b), -a), 0]
     case OP.cardDiv: return [f(a / b), 0]
@@ -181,8 +219,9 @@ export const buildCases = (): Case[] => {
     const j = 1 + (next() % 361), s = (next() % 41) - 20, x = j * 2 ** -23
     add(OP.fmaExact, 'regroup', f(1 + x), f((1 - x) * P.twoTo(s)), ofBits((((s + 24 + 127) << 23) | ((next() & 0x7ffffe) | 1)) >>> 0))
   }
-  // divide
-  for (let k = 0; k < 384; k++) add(OP.divCR, 'divide', r(-64, 63), r(-64, 63))
+  // divide (pin1, step 5c: the last 20 of the 384 drawn are drawn and dropped, to make room for the family `barrier`
+  // under the plan's 4,096, so that every other case is drawn as before)
+  for (let k = 0; k < 384; k++) { const a = r(-64, 63), b = r(-64, 63); if (k < 364) add(OP.divCR, 'divide', a, b) }
   // near a midpoint, as tools/pinned-proofs.ts makes them, here in doubles (every product under 2^48, exact): b odd,
   // a 2^24 = (2Q + 1) b + d with d = +-1, so a / b lies 1 / (2 b) ulp from a midpoint
   const M = 0x1000000
@@ -301,6 +340,25 @@ export const buildCases = (): Case[] => {
   }
   add(OP.halfP, 'round', ofBits((0x33000000 | (next() & 0x7fffff)) >>> 0))
   add(OP.halfP, 'round', r(-6, -1, false))
+  // (pin1, step 5c) the family `barrier`, last and from a generator of its own: 4 cases a shape, each drawn until a card
+  // that passes the barrier there gives another first word than the model
+  {
+    const own = generator(20261236)
+    const g = (lo: number, hi: number, signed = true) =>
+      ofBits((((signed ? own() & 0x80000000 : 0) | ((lo + (own() % (hi - lo + 1)) + 127) << 23) | (own() & 0x7fffff)) >>> 0))
+    /** a, b of a product, c of the product's size (its exponent, a drawn sign and significand) */
+    const product = () => { const a = g(-4, 1), b = g(-4, 1); return [a, b, ofBits(((bitsOf(g(-2, 2)) & 0x807fffff) | (bitsOf(P.pmul(a, b)) & 0x7f800000)) >>> 0)] }
+    const shapes: [number, () => number[]][] = [
+      [OP.firstTwo, () => [g(-8, -7), g(-8, -7)]],
+      [OP.loopFromZero, () => [g(-8, -7), g(-8, -7), g(-8, -7), g(-8, -7)]],
+      [OP.timesOne, product],
+      [OP.minusZero, product],
+      [OP.normalLane, () => [g(-9, -3), g(-9, -3), g(-3, -1, false), g(-12, -4), g(-12, -4)]],
+    ]
+    for (const [op, make] of shapes) {
+      for (let k = 0; k < 4; k++) add(op, 'barrier', ...until(make, (x) => barrierShape(op, x)[0] !== barrierShape(op, x, true)[0]))
+    }
+  }
   return out
 }
 
@@ -322,6 +380,8 @@ export type WordsReport = {
   controlOps: Record<string, number>, first: string[], why?: string,
   /** (pin1, step 5b) the family `fused` in the session's mode: its cases, how many differ, and what that says */
   fused: { mode: Fused, cases: number, apart: number, says: string },
+  /** (pin1, step 5c) the family `barrier`: its cases, how many differ, and what that says */
+  barrier: { cases: number, apart: number, says: string },
 }
 
 /** (pin1, step 5b) what the family `fused` says in a mode, `apart` of `cases` differing */
@@ -355,5 +415,7 @@ export const wordsReport = (cases: Case[], got: Uint32Array, mode: Fused = 'card
     }
   })
   const fusedCases = cases.filter((c) => c.family === 'fused').length, apart = families.fused ?? 0
-  return { ran: true, cases: cases.length, differ, subnormal, controls, families, controlOps, first, fused: { mode, cases: fusedCases, apart, says: fusedSays(mode, fusedCases, apart) } }
+  const barrierCases = cases.filter((c) => c.family === 'barrier').length, passed = families.barrier ?? 0
+  return { ran: true, cases: cases.length, differ, subnormal, controls, families, controlOps, first, fused: { mode, cases: fusedCases, apart, says: fusedSays(mode, fusedCases, apart) },
+    barrier: { cases: barrierCases, apart: passed, says: barrierSays(barrierCases, passed) } }
 }

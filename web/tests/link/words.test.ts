@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vite-plus/test'
 
 import * as P from '../../src/link/pinned.ts'
-import { caseWords, FUSED_STEP, mapsChain, mix4Chain, modelOf, OP, SPLIT_STEP, wordCases, wordsReport, type Case, type Family } from '../../src/link/words.ts'
+import { barrierShape, caseWords, FUSED_STEP, mapsChain, mix4Chain, modelOf, OP, SPLIT_STEP, wordCases, wordsReport, type Case, type Family } from '../../src/link/words.ts'
 
 // (pin1, step 2) The words entry of exactOf (src/link/words.ts) on the host: the cases, their model words, and what
 // imagined cards that round, fuse, regroup, flush or take another zero give: each one differs in the family meant to
@@ -42,7 +42,7 @@ describe('the words of exactOf, on the host', () => {
     expect(cases.length).toBeGreaterThan(3500)
     expect(cases.length).toBeLessThanOrEqual(4096)
     const families = new Set(cases.map((c) => c.family))
-    expect([...families].sort()).toEqual(['control', 'count', 'divide', 'fuse', 'fused', 'place', 'regroup', 'root', 'round', 'subnormal', 'zero'])
+    expect([...families].sort()).toEqual(['barrier', 'control', 'count', 'divide', 'fuse', 'fused', 'place', 'regroup', 'root', 'round', 'subnormal', 'zero'])
     expect(wordCases()).toBe(cases)
     const words = caseWords(cases)
     expect(words.length).toBe(8 * cases.length)
@@ -60,13 +60,14 @@ describe('the words of exactOf, on the host', () => {
 
   it('a card that gives the model\'s words differs nowhere; zeros of either sign are the same word', () => {
     expect(wordsReport(cases, cardWords(() => undefined))).toEqual({ ran: true, cases: cases.length, differ: 0, subnormal: 0, controls: 0, families: {}, controlOps: {}, first: [],
-      fused: { mode: 'card', cases: 8, apart: 0, says: 'this card\'s own fused step is a true one on the 8 cases' } })
+      fused: { mode: 'card', cases: 8, apart: 0, says: 'this card\'s own fused step is a true one on the 8 cases' },
+      barrier: { cases: 20, apart: 0, says: 'no barrier was passed on the 20 cases where a compiler may fold an operation between two' } })
     const zeros = cardWords((c) => [c.want[0] === 0 ? -0 : c.want[0], c.want[1] === 0 ? -0 : c.want[1]])
     expect(wordsReport(cases, zeros).differ).toBe(0)
   })
 
   it('one word an ulp off in any held family is counted and named; a control is counted apart', () => {
-    for (const family of ['round', 'zero', 'fuse', 'regroup', 'divide', 'root', 'count', 'place', 'fused', 'subnormal', 'control'] as Family[]) {
+    for (const family of ['round', 'zero', 'fuse', 'regroup', 'divide', 'root', 'count', 'place', 'fused', 'barrier', 'subnormal', 'control'] as Family[]) {
       const at = cases.findIndex((c) => c.family === family && c.want[0] !== 0)
       const r = wordsReport(cases, cardWords((c) => (c === cases[at] ? [ofBits(bitsOf(c.want[0]) ^ 1), c.want[1]] : undefined)))
       expect(r.families).toEqual({ [family]: 1 })
@@ -202,5 +203,35 @@ describe('the words of exactOf, on the host', () => {
     expect(r.fused).toEqual({ mode: 'exact', cases: 8, apart: 0, says: 'the fused step is emulated (fmaExact): the kernels do not use the card\'s own fma (its control is reported apart)' })
     const wrong = wordsReport(cases, cardWords(split), 'exact')
     expect(wrong.fused.says).toBe('the emulated fused step is not the model\'s (8 of 8 cases apart)')
+  })
+
+  // (pin1, step 5c) the family `barrier`: the shapes where a compiler may fold a pinned operation away, each case drawn so
+  // that a card that then cancels the two barriers and fuses the product before into the sum after gives another word
+  const barrierCases = cases.filter((c) => c.family === 'barrier')
+  const SHAPE_OPS = [OP.firstTwo, OP.loopFromZero, OP.timesOne, OP.minusZero, OP.normalLane]
+  /** an imagined card whose compiler cancels two barriers where an operation between them folds, and fuses: the fused
+   * value where a case's shape has a foldable operation (no other case of the words has one) */
+  const passes = (c: Case): [number, number] | undefined => (SHAPE_OPS.includes(c.op as never) ? barrierShape(c.op, c.args, true) : undefined)
+
+  it('the family barrier: 20 cases, 4 a shape, each telling a passed barrier apart; the model each operation alone', () => {
+    expect(barrierCases.map((c) => c.op)).toEqual(SHAPE_OPS.flatMap((op) => [op, op, op, op]))
+    const r = Math.fround
+    for (const c of barrierCases) {
+      const [a = 0, b = 0, cc = 0, d = 0] = c.args
+      expect(passes(c)![0], `${c.op}`).not.toBe(c.want[0])
+      // in doubles, Math.fround after each operation, as the kernels write them; the folded operation exact (x 1, x - 0)
+      const loop = () => { let s = 0; for (let p = 0; p < 16; p++) { const v = [a, b, cc, d][p % 4]!; s = r(s + r(v * v)) } return s }
+      const want = c.op === OP.firstTwo ? r(r(a * a) + r(b * b)) : c.op === OP.loopFromZero ? loop() : c.op === OP.normalLane ? r(d + r(a * cc)) : r(r(a * b) + cc)
+      expect(c.want[0], `${c.op}`).toBe(want)
+    }
+    expect(cases.filter((c) => c.family !== 'barrier' && SHAPE_OPS.includes(c.op as never))).toEqual([])
+  })
+
+  it('a card that passes the barrier where an operation between two folds differs in the family barrier and in no other', () => {
+    const r = wordsReport(cases, cardWords(passes))
+    expect(r.families).toEqual({ barrier: 20 })
+    expect(r.differ).toBe(20)
+    expect(r.barrier).toEqual({ cases: 20, apart: 20, says: 'this card\'s compiler passed the barrier where an operation between two is folded (20 of 20 cases apart)' })
+    expect(r.fused.apart).toBe(0)
   })
 })

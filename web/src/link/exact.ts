@@ -103,7 +103,7 @@ const hostOf = async (host?: () => HostReport | Promise<HostReport>): Promise<Ho
 
 /** (pin1, step 2) what the words entry gives when it did not run: its reason */
 const notRun = (why: string, mode: Fused = fusedMode()): WordsReport =>
-  ({ ran: false, cases: 0, differ: 0, subnormal: 0, controls: 0, families: {}, controlOps: {}, first: [], why, fused: { mode, cases: 0, apart: 0, says: 'not run' } })
+  ({ ran: false, cases: 0, differ: 0, subnormal: 0, controls: 0, families: {}, controlOps: {}, first: [], why, fused: { mode, cases: 0, apart: 0, says: 'not run' }, barrier: { cases: 0, apart: 0, says: 'not run' } })
 
 /** The words' pipeline, once a device, made apart from the device's other pipelines: its module is made inside error
  * scopes of its own, pushed and popped around that one call (no other scope can come between), so a driver that does

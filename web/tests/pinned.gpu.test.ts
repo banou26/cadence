@@ -158,6 +158,8 @@ describe.for(POWERS)('the pinned functions on %s', (power) => {
     // (pin1, step 5b) the family `fused` in the session's mode (CADENCE_FUSED, the default 'card'): in 'card' this card's
     // own fused step is a true one on its cases, in 'exact' the emulation's chains are the model's
     expect(r.words.fused).toEqual({ mode: process.env.CADENCE_FUSED ?? 'card', cases: 8, apart: 0, says: expect.any(String) })
+    // (pin1, step 5c) the family `barrier`: no barrier passed where an operation between two folds
+    expect(r.words.barrier).toEqual({ cases: 20, apart: 0, says: 'no barrier was passed on the 20 cases where a compiler may fold an operation between two' })
     // (pin1, step 1) the host word in this browser's own engine: its fixture's results the stored ones, to the bit
     expect({ ran: r.host.ran, why: r.host.why, differ: r.host.differ, first: r.host.first }).toEqual({ ran: true, why: undefined, differ: 0, first: [] })
     expect(r.host.cases).toBeGreaterThan(150)

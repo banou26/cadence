@@ -9,9 +9,11 @@ import json
 import os
 import sys
 import unittest
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).parent))
 import record as R  # noqa: E402
@@ -255,7 +257,44 @@ class TheReferencesDefault(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.cli = R.load(str(Path(__file__).resolve().parents[2] / 'src'))[0]
+        cls.src = str(Path(__file__).resolve().parents[2] / 'src')
+        cls.cli = R.load(cls.src)[0]
+
+    def setUp(self):
+        self.folder = Path(self.enterContext(TemporaryDirectory())) / RUN
+        self.folder.mkdir()
+        self.shots = self.folder / 'shots.json'
+        self.record = self.folder / 'record.json'
+        self.argv = [str(self.shots), self.src, str(self.record), '--commit', '6ba9f99']
+        self.summary = {'fps in': '24000/1001', 'fps out': '60000/1001', 'outputs': 20, 'video': 'pan.mkv',
+                        'shots': [shot(shot=0, frames=[0, 7], held=[], **{'held why': []})]}
+        self.shots.write_text(json.dumps(self.summary))
+        (self.folder / 'run.json').write_text(json.dumps({'settings': {'policy': self.cli.written(self.cli.DEFAULT)}}))
+
+    def test_readings_accepts_a_default_run_before_looking_for_its_policy_files(self):
+        with self.assertRaisesRegex(SystemExit, '0 policy files .* where it has 1 attempts'):
+            R.record_main([*self.argv, '--readings', str(self.folder)])
+
+    def test_regate_writes_the_browser_policy_even_if_the_old_run_had_a_different_one(self):
+        (self.folder / 'run.json').write_text(json.dumps({'settings': {'policy': self.cli.written(self.cli.TODAY)}}))
+        self.summary['shots'][0].update(mode='repeat', why=['still'])
+        self.shots.write_text(json.dumps(self.summary))
+        with patch.object(R.torch, 'cuda'), redirect_stdout(StringIO()):
+            R.record_main([*self.argv, '--regate'])
+        self.assertEqual(json.loads(self.record.read_text())['policy'], DEFAULT)
+
+    def test_policy_case_writes_the_same_fields_as_the_run(self):
+        import analysis
+        from cadence import episode, synth, tracks
+        pan = synth.make('pan', (128, 192), 8, device='cpu')
+        self.summary['shots'][0]['tracks'] = [episode._brief(track) for track in pan.tracks]
+        self.shots.write_text(json.dumps(self.summary))
+        with (patch.object(R.torch.cuda, 'get_device_properties'), patch.object(R.torch.cuda, 'set_per_process_memory_fraction'),
+              patch.object(R, 'shot_frames', return_value=pan.frames), patch.object(tracks, 'candidates'),
+              patch.object(tracks, 'estimate', return_value=pan.tracks), redirect_stdout(StringIO())):
+            analysis.policy_case(self.src, '6ba9f99', str(self.folder), str(self.folder), ['0'])
+        file = self.folder / 'gate' / f'{RUN[:4]}-0' / 'policy-default.json'
+        self.assertEqual(json.loads(file.read_text())['policy'], {'name': 'default', **DEFAULT})
 
     def test_is_the_policy_a_default_run_writes_and_is_not_refused(self):
         self.assertEqual(R.default_policy(self.cli), DEFAULT)

@@ -2,9 +2,9 @@
 // Pixel (row i, column j) has its centre at x = j, y = i. A frame's luma is half precision, two pixels a word.
 
 // (pin1, step 2) The pinned functions at the end of this file (pin, pmul, padd, pin3, pin4, twoSumP, twoProdP, prcp,
-// divN, divCR, divOdd, pinSqrt, fmaExact, samplePositionP; step 3: wholeP, luma16P) give the same bits on every card
-// that rounds each f32 + - * alone to nearest. Their host model is src/link/pinned.ts; the words of exactOf hold a card
-// to it.
+// divN, divCR, divOdd, pinSqrt, fmaExact, samplePositionP; step 3: wholeP, luma16P; step 5: biP, mix4P, halfP, lumaP)
+// give the same bits on every card that rounds each f32 + - * alone to nearest. Their host model is src/link/pinned.ts;
+// the words of exactOf hold a card to it.
 //
 // WHAT THE SPECIFICATION PROMISES, read on 20 Dec 2026 in the W3C Candidate Recommendation Draft of 28 November 2026
 // (https://www.w3.org/TR/WGSL/):
@@ -402,4 +402,50 @@ fn luma16P(rg: u32, ba: u32, weights: vec3f, z: f32) -> f32 {
   let green = pmul(wholeP(rg >> 16u, z), weights.y, z);
   let blue = pmul(wholeP(ba & 65535u, z), weights.z, z);
   return padd(padd(red, green, z), blue, z);
+}
+
+// (pin1, step 5) bi above with every operation pinned (bi stays for its other callers): the four differences from the
+// floors, then each weight their product, each rounded alone, as grid_sample's kernel makes them (no sum follows a
+// product there, so nothing is fused) (10 pinned operations). Domain: ix and iy clipped to [0, W - 1] and [0, H - 1].
+fn biP(ix: f32, iy: f32, z: f32) -> Bi {
+  let fx = floor(ix);
+  let fy = floor(iy);
+  let x0 = u32(fx);
+  let y0 = u32(fy);
+  let west = padd(padd(fx, 1.0, z), -ix, z);
+  let east = padd(ix, -fx, z);
+  let north = padd(padd(fy, 1.0, z), -iy, z);
+  let south = padd(iy, -fy, z);
+  return Bi(x0, y0, min(x0 + 1u, W - 1u), min(y0 + 1u, H - 1u), pmul(west, north, z), pmul(east, north, z), pmul(west, south, z),
+    pmul(east, south, z));
+}
+
+// (pin1, step 5) mix4 above with every operation pinned (mix4 stays for its other callers): the first corner's product
+// rounded alone, then three fused multiply-adds by fmaExact, as the reference's kernel accumulates (nvcc contracts
+// `acc += v * w`; tests/scout.gpu.test.ts holds the fused read to the reference, and measured the plain one apart on the
+// AMD part). So on a card whose fma is a true fma this gives mix4's bits, and where a card splits mix4's fma, the
+// reference's (91 pinned operations). Domain: fmaExact's (a product under about 2^-78 can lose its error term).
+fn mix4P(b: Bi, nw: f32, ne: f32, sw: f32, se: f32, z: f32) -> f32 {
+  var acc = pmul(nw, b.nw, z);
+  acc = fmaExact(ne, b.ne, acc, z);
+  acc = fmaExact(sw, b.sw, acc, z);
+  return fmaExact(se, b.se, acc, z);
+}
+
+// (pin1, step 5) half above with its one product pinned (half stays for its other callers): under 2^-14, x 2^24 is
+// exact (a power of two, no overflow), so this is half's rounding to nearest even (1 pinned operation). Domain: x in
+// [0, 65504].
+fn halfP(x: f32, z: f32) -> u32 {
+  let b = bitcast<u32>(x);
+  if (b < 0x38800000u) { return u32(round(pmul(x, 16777216.0, z))); }
+  return ((b + 0xfffu + ((b >> 13u) & 1u)) >> 13u) - (112u << 10u);
+}
+
+// (pin1, step 5) luma above with halfP (luma stays for its other callers): pixel i's luma from its word, a half
+// precision pair, or with FULL_LUMA an f32 rounded to half precision first.
+fn lumaP(word: u32, i: u32, z: f32) -> f32 {
+  if (FULL_LUMA) { return unpack2x16float(halfP(bitcast<f32>(word), z)).x; }
+  let pair = unpack2x16float(word);
+  if ((i & 1u) == 1u) { return pair.y; }
+  return pair.x;
 }

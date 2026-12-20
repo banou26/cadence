@@ -291,7 +291,7 @@ describe('the real shaders', () => {
 
   it('knows the named functions of the plan', () => {
     expect([...NAMED]).toEqual(['pin', 'pmul', 'padd', 'pin3', 'pin4', 'twoSumP', 'twoProdP', 'prcp', 'divN', 'divCR', 'divOdd',
-      'pinSqrt', 'fmaExact', 'samplePositionP', 'wholeP', 'luma16P'])
+      'pinSqrt', 'fmaExact', 'samplePositionP', 'wholeP', 'luma16P', 'biP', 'mix4P', 'halfP', 'lumaP'])
   })
 })
 
@@ -319,7 +319,10 @@ const pinnedBodies = (text: string) => {
   const at = text.indexOf(MARKER)
   if (at < 0) return { marker: false }
   const part = text.slice(at)
-  const r = lintWgsl([{ name: 'pinned-part', text: part }], [['pinned-part']], { 'pinned-part': 'pinned' })['pinned-part']!
+  // (pin1 step 5) the part before the marker beside it, as the library, so that the twins' names of the file (W, H,
+  // FULL_LUMA, struct Bi) resolve; a call into an old function that hides arithmetic is still counted in the part
+  const r = lintWgsl([{ name: 'pinned-part', text: part }, { name: 'library-head', text: text.slice(0, at) }], [['library-head', 'pinned-part']],
+    { 'pinned-part': 'pinned', 'library-head': 'library' })['pinned-part']!
   const code = part.replace(/\/\/[^\n]*/g, '')
   const lines = part.split('\n')
   return {
@@ -350,6 +353,10 @@ describe('the bodies of the pinned functions in arithmetic.wgsl', () => {
     ['a select in place of if/else', 'if (r1 > h) { qf = qb + 1u; }', 'qf = select(qf, qb + 1u, r1 > h); if (false) { }'],
     ['a card division', 'let h = divCR(r, end, z);', 'let h = r / end;'],
     ['the zero as an override', 'fn pin(x: f32, z: f32) -> f32 {', 'override ZERO: f32 = 0.0;\nfn pin(x: f32, z: f32) -> f32 {'],
+    // (pin1 step 5) the twins: mix4P's fma the card's, biP's weight a plain product, lumaP calling the old half
+    ['mix4P with a true fma', 'acc = fmaExact(ne, b.ne, acc, z);', 'acc = fma(ne, b.ne, acc);'],
+    ['biP with a plain product', 'pmul(west, north, z), pmul(east, north, z)', 'west * north, pmul(east, north, z)'],
+    ['lumaP calling the old half', 'unpack2x16float(halfP(bitcast<f32>(word), z)).x', 'unpack2x16float(half(bitcast<f32>(word))).x'],
   ]
   it.for(plants)('refuses %s', ([, from, to]) => {
     expect(ARITHMETIC.includes(from), `the text to plant is not in arithmetic.wgsl: ${from}`).toBe(true)

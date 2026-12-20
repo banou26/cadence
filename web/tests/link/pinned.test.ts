@@ -176,6 +176,29 @@ describe('the pinned functions on their model', () => {
     expect(off).toBe(0)
   })
 
+  it('(step 5) biP and mix4P: the old bi and mix4 modelled with mix4\'s true fma (BigInt), to the bit; and the read in doubles', () => {
+    // bi: (ex - ix) (ey - iy) and the others, each rounded; mix4: fma(nw, w, +0), then three fma, each rounded once
+    const mix4 = (ix: number, iy: number, v: readonly number[]) => {
+      const fx = Math.floor(ix), fy = Math.floor(iy), ex = f(fx + 1), ey = f(fy + 1)
+      const w = [f(f(ex - ix) * f(ey - iy)), f(f(ix - fx) * f(ey - iy)), f(f(ex - ix) * f(iy - fy)), f(f(ix - fx) * f(iy - fy))]
+      return P.fmaRef(v[3]!, w[3]!, P.fmaRef(v[2]!, w[2]!, P.fmaRef(v[1]!, w[1]!, P.fmaRef(v[0]!, w[0]!, 0))))
+    }
+    const next = words32(9)
+    let off = 0, worst = 0
+    for (let k = 0; k < 40_000; k++) {
+      const ix = k % 7 === 0 ? next() % 960 : f((next() % 959) + (next() & 0xffffff) / 2 ** 24), iy = k % 5 === 0 ? next() % 540 : f((next() % 539) + (next() & 0xffffff) / 2 ** 24)
+      const v = [0, 1, 2, 3].map((i) => (k % 11 === i ? 0 : k % 2 ? randomF32(next, -24, -1, false) : f((next() % 0x3c01) * 2 ** -14)))
+      const b = P.biP(ix, iy, 960, 540)
+      const got = P.mix4P(b, v[0]!, v[1]!, v[2]!, v[3]!)
+      if (!sameBits(got, mix4(ix, iy, v))) off++
+      const fx = ix - Math.floor(ix), fy = iy - Math.floor(iy)
+      worst = Math.max(worst, Math.abs(got - (v[0]! * (1 - fx) * (1 - fy) + v[1]! * fx * (1 - fy) + v[2]! * (1 - fx) * fy + v[3]! * fx * fy)))
+    }
+    expect(off).toBe(0)
+    expect(worst).toBeLessThan(1e-6)
+    expect(P.biP(959, 539, 960, 540)).toEqual({ x0: 959, y0: 539, x1: 959, y1: 539, nw: 1, ne: 0, sw: 0, se: 0 })
+  })
+
   it('pinSqrt at zero, a negative, an infinity', () => {
     expect(sameBits(P.pinSqrt(-0), -0)).toBe(true)
     expect(P.pinSqrt(0)).toBe(0)

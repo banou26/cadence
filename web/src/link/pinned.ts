@@ -273,6 +273,18 @@ export const luma16P = (rg: number, ba: number, w: readonly [number, number, num
   return padd(padd(red, green), blue)
 }
 
+/** (pin1, step 5) biP: grid_sample's bilinear corners and weights at a place already clipped to [0, w - 1] x [0, h - 1]
+ * (struct Bi of arithmetic.wgsl): the differences from the floors and the four products, each rounded alone. */
+export type Bi = { x0: number, y0: number, x1: number, y1: number, nw: number, ne: number, sw: number, se: number }
+export const biP = (ix: number, iy: number, w: number, h: number): Bi => {
+  const fx = Math.floor(ix), fy = Math.floor(iy)
+  const west = padd(padd(fx, 1), -ix), east = padd(ix, -fx), north = padd(padd(fy, 1), -iy), south = padd(iy, -fy)
+  return { x0: fx, y0: fy, x1: Math.min(fx + 1, w - 1), y1: Math.min(fy + 1, h - 1), nw: pmul(west, north), ne: pmul(east, north), sw: pmul(west, south), se: pmul(east, south) }
+}
+/** (pin1, step 5) mix4P: the first corner's product rounded alone, then three fmaExact, as grid_sample accumulates */
+export const mix4P = (b: Bi, nw: number, ne: number, sw: number, se: number) =>
+  fmaExact(se, b.se, fmaExact(sw, b.sw, fmaExact(ne, b.ne, pmul(nw, b.nw))))
+
 // ---------------------------------------------------------------------------------------------------------------
 // exact references in BigInt rationals
 

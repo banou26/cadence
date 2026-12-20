@@ -9,11 +9,11 @@ export type Source = { name: string, text: string }
 export type Site = { file: string, line: number, kind: string }
 export type FileResult = { counts: Record<string, number>, unknown: string[], sites: Site[] }
 
-/** The named functions of the plan (arithmetic.wgsl, step 2; step 3 added wholeP and luma16P). A value they return is
- * pinned. Arithmetic inside their own bodies in the library is theirs and is not counted here: lint.test.ts walks those
- * bodies as a pinned file. */
+/** The named functions of the plan (arithmetic.wgsl, step 2; step 3 added wholeP and luma16P; step 5 the twins biP,
+ * mix4P, halfP and lumaP of bi, mix4, half and luma). A value they return is pinned. Arithmetic inside their own bodies
+ * in the library is theirs and is not counted here: lint.test.ts walks those bodies as a pinned file. */
 export const NAMED = ['pin', 'pmul', 'padd', 'pin3', 'pin4', 'twoSumP', 'twoProdP', 'prcp', 'divN', 'divCR', 'divOdd',
-  'pinSqrt', 'fmaExact', 'samplePositionP', 'wholeP', 'luma16P'] as const
+  'pinSqrt', 'fmaExact', 'samplePositionP', 'wholeP', 'luma16P', 'biP', 'mix4P', 'halfP', 'lumaP'] as const
 /** The barriers themselves: one + - * written as their first argument is pinned there; a pinned first argument is
  * refused (the barrier is an XOR with zero: two of them cancel after inlining). */
 const BARRIERS = new Set(['pin', 'pin3', 'pin4'])
@@ -1081,6 +1081,7 @@ class Walk {
 const NAMED_RETURNS: Record<string, Ty> = {
   pin: F32, pmul: F32, padd: F32, pin3: V(3, 'f32'), pin4: V(4, 'f32'), prcp: F32, divN: F32, divCR: F32, divOdd: F32,
   pinSqrt: F32, fmaExact: F32, samplePositionP: F32, wholeP: F32, luma16P: F32, twoSumP: { k: 'named', name: 'Two' }, twoProdP: { k: 'named', name: 'Two' },
+  biP: { k: 'named', name: 'Bi' }, mix4P: F32, halfP: U32, lumaP: F32,
 }
 
 /** the type the first `n` arguments meet at (min, max, clamp, abs and the like) */

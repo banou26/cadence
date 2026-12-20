@@ -444,7 +444,7 @@ No single score sees everything, so a change is judged on all of them together.
   frames or more through n (longer than a drawing's hold on fours), and the run contradicts the lead wherever the lead
   visibly moves it: on EVERY pair of the run whose step moves the pixel 2 px (`evaluate.REACH`) or more across the local
   structure, and on 2 of them at least, the next frame moved back by that step correlates 0.2 less than in place (a pair
-  under 2 px at the corners is read from frame n over the longer step). Every displacement but that corner test counts
+  of at most 2 px at the corners is read from frame n over the longer step). Every displacement but that corner test counts
   only for the part the window's structure can show, sqrt(d'Jd / l1) with J the 7 x 7 structure tensor: on a straight
   edge the part across it. At an output it counts where frame n covers the output under the lead, the lead brought the
   pixel 1 px or more (visibly) and the output lies over 24 codes from frame n's pixel, 8 px or more from the frame's
@@ -616,7 +616,7 @@ video and `summary.json` say which mode a shot got and why; `repeat` is reported
 "skip error frames while keeping the shots with correct frames", then "turn them on/off as we want as flags, so
 users can choose to have frame perfect, or skipped frames, or whole scene discarded"). Each check (the edge; made up
 pixels, `blob`; `stuck`; `torn`, with a front torn at the frame's edge; a `carried` drawing; a motion `dragged`, taken
-back; a `still` part carried with the picture, `pinned`) has one of three values: `keep`, the output stays moved (the
+back; a `still` part carried with the picture, `pinned`) accepts the following three values. With `keep`, the output stays moved (the
 check is still read and reported, but `still`, which at `keep` is not read at all); `skip`, the
 output is HELD, written as its nearest source frame, unmoved, to the bit (the frame a viewer sees at the nearest
 whole instant), the rest of the shot converted; `shot`, the shot plays as the original, as the bounds above say
@@ -644,6 +644,29 @@ writes the policy it wrote before them and the browser's record, which knows onl
 reasons and whether it fell back (`cli.held_of`). Under TODAY every output, mode and reason is main's to the bit; the
 record has more keys (the policy, `held`, `held why`, `fell back`), and no value of main's changes: in `summary.json`
 `scores.made up` and `tried.moved` gain an empty `held`; the keys of `shots.json` are main's but for the new ones.
+
+**Local holds for stationary graphics.** The reference converter also accepts
+`--fault still=local`. For an in-between picture strictly inside the shot, measure the translation
+from the nearest drawing to the output. For a nonzero shift under one pixel, count the pinned
+pixels inside graphic regions with a change over 24 codes, using the same eight-pixel border
+exclusion as the still check. More than 16 in a 15 by 15 window triggers a repair.
+
+Read the nearest drawing and the other frame bracketing this instant. A pixel within four
+pixels of a pin can extend a stroke if it agrees with the other frame in place within the noise
+threshold and following the camera misses by more than twice that threshold. Allow the
+four-pixel reach of the resampling kernel around pins and these extensions. The remainder
+of the eight-pixel neighbourhood needs agreement in place within the noise threshold.
+Every candidate must be in a graphic region and within 24 codes of the other drawing's
+3 by 3 range in place. Exclude the outer eight rows and columns.
+
+Group all changes over 24 codes using eight-connected components. Take a component only
+if it touches a detected stroke and every pixel qualifies. Copy the nearest drawing at exactly
+those coordinates. Every exterior neighbour then differs from that drawing by at most
+24 codes. This bounds the new contrast along the repair, including diagonal edges.
+Apply the other frame checks to the repaired output. Its row reports the largest patch
+before and after and the number of restored pixels. A remaining patch over 16 holds the
+entire output. Elsewhere use the usual `still=skip` rule. Whole source instants stay unchanged.
+The default remains `still=keep`. A browser record cannot encode these per-pixel holds.
 
 The edge of one output (`cli.edge`) is not continued where a BLOCK of bare pixels (past frame n, and no frame of the
 shot shows them within half a pixel: a strip pasted), over `cli.BARE` (15) of them in one 15 px square, reaches the

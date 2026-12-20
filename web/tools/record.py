@@ -283,11 +283,15 @@ def record_main(argv: list[str]):
         sys.exit('--readings and --regate: one or the other')
     cli, episode, evaluate, geometry, io, render, tracks_ = load(src)
     summary = json.loads(Path(shots_json).read_text())
+    policy = run_policy(Path(shots_json).with_name('run.json'))
+    if policy and policy.get('still') == 'local' and not regate:
+        sys.exit('still=local restores individual pixels. A browser record can only hold whole pictures. '
+                 'Use --regate for a new decision under the default policy.')
     timeline = instants_of(episode, summary)
     files = None
     if root is not None:
         # every file held to the run before a frame is decoded (the policy files' decisions are the proof's half)
-        why = refusal(run_policy(Path(shots_json).with_name('run.json')), default_policy(cli))
+        why = refusal(policy, default_policy(cli))
         if why:
             sys.exit(f'--readings: {why}')
         from cadence import seam
@@ -376,7 +380,6 @@ def record_main(argv: list[str]):
               'media': {'name': Path(summary['video']).name, 'first': summary.get('first frame', 0) + first,
                         'frames': summary['shots'][-1]['frames'][1] - first + 1, 'size': [H, W]},
               'fpsIn': [fin.numerator, fin.denominator], 'fpsOut': [fout.numerator, fout.denominator], 'shots': shots}
-    policy = run_policy(Path(shots_json).with_name('run.json'))
     if regate and hasattr(cli, 'DEFAULT'):
         policy = default_policy(cli)
     if policy is not None:

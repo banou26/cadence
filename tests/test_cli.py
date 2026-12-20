@@ -1525,6 +1525,56 @@ def test_the_flags_of_the_still_check_and_the_share_apart():
         replace(cli.DEFAULT, still='hold')
 
 
+def test_only_still_can_request_a_local_repair():
+    parser = __import__('argparse').ArgumentParser()
+    cli.policy_arguments(parser)
+    policy = cli.policy_of(parser.parse_args(['--faults', 'keep', '--fault', 'still=local']))
+    assert policy.skips() and cli.written(policy)['still'] == 'local'
+    assert policy == replace(KEEP, still='local')
+    with pytest.raises(ValueError):
+        replace(cli.DEFAULT, carried='local')
+    with pytest.raises(SystemExit):
+        parser.parse_args(['--fault', 'edge=local'])
+    with pytest.raises(SystemExit):
+        parser.parse_args(['--faults', 'local'])
+
+
+def test_local_repair_is_visible_in_the_written_frames_and_the_checks(monkeypatch, device):
+    monkeypatch.setattr(cli, 'shares', lambda f, tr: [0.0, 1.0])
+    frames, tracks = captioned(device, speed=1.6)
+    baseline, ordinary = written_of(frames, tracks)
+    plan, attempts = written_of(frames, tracks, policy=replace(cli.DEFAULT, still='local'))
+    assert plan.mode == baseline.mode == 'moved'
+    rows = {r['t']: r for r in plan.made['frames']}
+    assert not plan.made['held']
+    repaired = 0
+    for (t, fixed), (u, original) in zip(attempts[-1][1], ordinary[-1][1], strict=True):
+        assert t == u
+        if rows.get(t, {}).get('local pixels', 0):
+            repaired += 1
+            assert rows[t]['pinned half blob'] <= cli.STILL
+            assert rows[t]['local remaining'] <= cli.STILL
+            assert not torch.equal(fixed, original)
+            assert not torch.equal(fixed, io.to_float(frames[render.nearest(t, len(frames))]))
+        else:
+            assert torch.equal(fixed, original)
+    assert repaired > 0
+
+
+def test_local_repair_keeps_the_still_checks_fallback_on_larger_moves(monkeypatch, device):
+    monkeypatch.setattr(cli, 'shares', lambda f, tr: [0.0, 1.0])
+    frames, tracks = captioned(device, speed=4)
+    policy = cli.Policy.of('keep', ['still=local'])
+    plan, attempts = written_of(frames, tracks, policy=policy)
+    assert plan.mode == 'moved' and plan.made['held']
+    assert 4.4 in plan.made['held']
+    for t, image in attempts[-1][1]:
+        if t in plan.made['held']:
+            assert torch.equal(image, io.to_float(frames[render.nearest(t, len(frames))]))
+    strict = cli.choose(frames, tracks, policy=replace(policy, held_share=0.0))
+    assert strict.mode == 'repeat' and strict.tried['moved']['fell back']
+
+
 @pytest.mark.parametrize('flags', [['--fault', 'still=hold'], ['--fault', 'Still=skip'], ['--apart-share', '-0.1'],
                                    ['--apart-share', '2'], ['--apart-share', 'nan'], ['--apart-share', 'some']])
 def test_a_bad_value_of_the_still_check_or_the_share_apart_is_the_command_lines_usage_error(flags, capsys):

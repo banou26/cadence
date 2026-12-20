@@ -64,6 +64,10 @@ FAULTS = CHECKS[:-1]
 ACTS = ('keep', 'skip', 'shot')
 
 
+def _actions(name: str) -> tuple[str, ...]:
+    return (*ACTS, 'local') if name == 'still' else ACTS
+
+
 @dataclass(frozen=True)
 class Policy:
     """What a moved shot does when a check finds an output wrong (the owner, 11 Dec 2026: "turn them on/off as we
@@ -81,7 +85,8 @@ class Policy:
     read in place on screen over a lasting run of frames shown moved, `pinned`: as 'skip' each output that
     carries one over STILL pixels in a window; as 'shot' any such output refuses the shot; 'keep' by default, so that
     a run gives what it gave before the check, to the bit: it is for the shots over today's `apart_share`; set by its
-    name alone, never by `faults`, FAULTS).
+    name alone, never by `faults`, FAULTS). Only 'still' also accepts 'local': repair stationary details in
+    subpixel pans, hold the output if a visible patch remains, and use 'skip' elsewhere.
     `edge_deep`: the edge counts from this depth (px); `fill`: 'own', a strip under `render.STRIP` px past frame n is
     that frame's own moved edge, 'neighbour', taken from the frames that show it; `ends`: the track holds at its end
     knots (`tracks.sample`); `held_share`, `held_run`: the fallback (`_fallback`), a shot with over that share of its
@@ -107,8 +112,8 @@ class Policy:
 
     def __post_init__(self):
         for name in CHECKS:
-            if getattr(self, name) not in ACTS:
-                raise ValueError(f'{name} must be one of {", ".join(ACTS)}, not {getattr(self, name)!r}')
+            if getattr(self, name) not in _actions(name):
+                raise ValueError(f'{name} must be one of {", ".join(_actions(name))}, not {getattr(self, name)!r}')
         if self.fill not in ('own', 'neighbour'):
             raise ValueError(f"fill must be 'own' or 'neighbour', not {self.fill!r}")
         if self.edge_deep < 1:
@@ -120,7 +125,7 @@ class Policy:
 
     def skips(self) -> bool:
         """Whether any check holds outputs (`evaluate.made_up` then judges each output before it writes it)."""
-        return any(getattr(self, name) == 'skip' for name in CHECKS)
+        return self.still == 'local' or any(getattr(self, name) == 'skip' for name in CHECKS)
 
     @classmethod
     def of(cls, faults: str | None = None, fault: list[str] = (), edge_depth: int | None = None,
@@ -479,7 +484,10 @@ def _held(row: dict, policy: Policy = DEFAULT) -> str | None:
     if on('torn') and row['border blob'] > BORDER:
         return (f"a moving drawing torn at the frame's edge: {row['border blob']} pixels in the rows its track brings "
                 f'in that the other frame does not show, in a {evaluate.WINDOW} px window of this output, over {BORDER}')
-    if on('still') and row.get('pinned blob', 0) > STILL:
+    if policy.still == 'local' and row.get('local remaining', 0) > STILL:
+        return (f'a stationary patch still moves after repair: {row["local remaining"]} pixels in a '
+                f'{evaluate.WINDOW} px window of this output, over {STILL}')
+    if (on('still') or policy.still == 'local') and row.get('pinned blob', 0) > STILL:
         return (f'a part read in place on screen (within a pixel a frame, over {pinned.LASTING} source frames or more) '
                 f'carried {row["pinned carry"]:.1f} px with the picture: {row["pinned"]} pixels, {row["pinned blob"]} in a '
                 f'{evaluate.WINDOW} px window of this output, over {STILL}')
@@ -662,6 +670,9 @@ def _attempt(frames: Tensor, tracks: list[Track], mode: str, instants: list[floa
             # the still part is read only where its check is not 'keep': at DEFAULT a row is what it was before it
             pins = (pinned.Reader(sub, _lead(tr), pol.ends)
                     if pol is not None and pol.still != 'keep' and _lead(tr) is not None else None)
+            repair = None
+            if pins is not None and pol.still == 'local':
+                repair = lambda image, n, t, tau: pinned.local_hold(pins, image, n, t, tau, STILL)
             made = evaluate.made_up(sub, tr, draw, classes, drawn, lambda t, image: put(next(shown) + p.first, image),
                                     still=_still(tr, split) if kind == 'planes' else None,
                                     stop=lambda row: check and (_patch(row, classes is not None, pol) or edged()),
@@ -669,7 +680,7 @@ def _attempt(frames: Tensor, tracks: list[Track], mode: str, instants: list[floa
                                     hold=(lambda t, row: (flagged.get(t) if pol.edge == 'skip' else None)
                                           or (_held(row, pol) if row is not None else None)) if holding else None,
                                     taken_back=_taken if holding and pol.dragged == 'skip' and (pol.drag_everywhere or local)
-                                    else None, ends=pol.ends if pol is not None else False, pins=pins)
+                                    else None, ends=pol.ends if pol is not None else False, pins=pins, repair=repair)
             clock['score'] += time.time() - start - (clock['render'] + clock['write'] - inner)
             if reader is not None:
                 made['edges'], made['tau'] = edges, reader.tau
@@ -914,9 +925,9 @@ def _report(folder: Path, results: dict) -> None:
 
 def _fault(text: str) -> str:
     name, _, value = text.partition('=')
-    if name not in CHECKS or value not in ACTS:
+    if name not in CHECKS or value not in _actions(name):
         raise argparse.ArgumentTypeError(f'{text!r}: CHECK=VALUE, the check one of {", ".join(CHECKS)}, the value one '
-                                         f'of {", ".join(ACTS)}')
+                                         f'of {", ".join(ACTS)}, or local for still')
     return text
 
 
@@ -946,7 +957,8 @@ def policy_arguments(parser: argparse.ArgumentParser) -> None:
                         '--fault sets alone) does with an output it finds wrong: keep it moved, skip it (show its drawn '
                         'frame), or refuse the whole shot (default: the owner\'s policy)')
     parser.add_argument('--fault', action='append', default=[], metavar='CHECK=VALUE', type=_fault,
-                        help=f'one check ({", ".join(CHECKS)}) set to one of {", ".join(ACTS)}; repeatable')
+                        help=f'one check ({", ".join(CHECKS)}) set to one of {", ".join(ACTS)}; repeatable. '
+                        'still=local restores stationary strokes on subpixel pans before checking the output')
     parser.add_argument('--edge-depth', type=_depth, help='the edge counts from this depth, px (default 8)')
     parser.add_argument('--edge-fill', choices=('own', 'neighbour'), help="a strip under 1.5 px: the frame's own edge, "
                         "or the neighbours' (default own)")

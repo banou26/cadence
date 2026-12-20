@@ -11,7 +11,7 @@ For source frame `n` of a shot (uint16, N x 3 x H x W) and its leading track (`c
   fade in and a picture that dims under a bar stay in place for it;
 - the run contradicts the lead wherever the lead visibly moves it: on every frame pair of the run whose step moves the
   pixel `evaluate.REACH` px or more across the local structure, and on DECISIVE of them at least, the next frame moved
-  back by that step correlates GAP less than in place. Where the pair's step is under REACH px at the frame's corners
+  back by that step correlates GAP less than in place. Where the pair's step is at most REACH px at the frame's corners
   (a slow pan) the step from `n` to the frame of the run is read instead, against frame `n`.
 Every displacement but the slow pair's test at the frame's corners is read as the part of it the window's structure
 can show (`visible`): on a straight edge the part across it, elsewhere all of it. A line moved along itself looks the
@@ -37,7 +37,7 @@ import torch
 import torch.nn.functional as F
 from torch import Tensor
 
-from . import evaluate, geometry
+from . import evaluate, geometry, layers
 from . import tracks as tracks_
 from .model import Track
 
@@ -216,7 +216,8 @@ class Reader:
                 alive = alive & place
                 run += alive.int()
                 step = self._step(m - direction, m)
-                if float((geometry.apply(step, corners) - corners).norm(dim=-1).max()) < evaluate.REACH:
+                # At exactly REACH only edges perfectly perpendicular to the move can show the full step.
+                if float((geometry.apply(step, corners) - corners).norm(dim=-1).max()) <= evaluate.REACH:
                     whole = self._step(n, m)
                     told = far = _far(whole, self.size, jn)
                     if far.any():
@@ -263,3 +264,52 @@ class Reader:
                 'pinned carry': float(carry[held].max()) if held.any() else 0.0,
                 'pinned half blob': _most(base & (carry >= HALF) & union),
                 'pinned anywhere blob': _most(counted) if counted.any() else 0}
+
+
+def _complete_regions(changed: Tensor, seen: Tensor, safe: Tensor) -> Tensor:
+    """Take a connected change only if it touches a carried stroke and every pixel can stay in place."""
+    labels, count = layers.components(changed, eight=True)
+    take = torch.zeros(count + 1, dtype=torch.bool, device=labels.device)
+    take[labels[seen].long()] = True
+    take[labels[changed & ~safe].long()] = False
+    take[0] = False
+    return take[labels.long()]
+
+
+def local_hold(reader: Reader, image: Tensor, n: int, t: float, tau: float, limit: int) -> tuple[Tensor, dict]:
+    """Restore stationary strokes on an in-between translation of less than one pixel.
+
+    Copy only pixels of frame n at their own coordinates. A pin or a neighbouring pixel proven
+    stationary can support a rim the width of the resampling kernel, within NEAR of the other
+    bracketing frame's range. Never split a connected change over NEAR, including across a diagonal.
+    Thus every exterior neighbour of a restored pixel differs from the source by at most NEAR.
+    Report any remaining carried patch for the caller's whole-output fallback.
+    """
+    frames, lead = reader.frames, reader.lead
+    if lead.model != 'translation' or not 0 < t < len(frames) - 1 or t == n:
+        return image, {}
+    motion = lead.matrices[n] @ geometry.inv(tracks_.sample(lead, t, reader.ends))
+    if not geometry.is_translation(motion) or not 0 < float(motion[:2, 2].norm()) < FLOOR:
+        return image, {}
+    union, _, base = reader.read(image, n, t)
+    seen = base & union
+    if not seen.any() or (before := _most(seen)) <= limit:
+        return image, {}
+
+    here = frames[n].float() / 65535
+    b = n + (1 if t > n else -1)
+    other = frames[b].float() / 65535
+    residual, _ = geometry.interval_residual(here, other, torch.eye(3, dtype=torch.float64, device=image.device))
+    moved, valid = geometry.interval_residual(here, other, lead.matrices[b] @ geometry.inv(lead.matrices[n]))
+    close = layers.dilate(reader.pin & union, geometry.LOBES)
+    still = close & valid & (residual <= tau) & (moved > 2 * tau)
+    rim = close | layers.dilate(still, geometry.LOBES)
+    safe = union & (residual <= evaluate.NEAR) & (rim | (layers.dilate(close, geometry.LOBES) & (residual <= tau)))
+    safe[:EDGE] = safe[-EDGE:] = False
+    safe[:, :EDGE] = safe[:, -EDGE:] = False
+    changed = (image - here).abs().amax(0) > evaluate.NEAR
+    keep = _complete_regions(changed, seen, safe)
+    remaining = seen & ~keep
+    row = {'local before': before, 'local pixels': int(keep.sum()),
+           'local remaining': _most(remaining) if remaining.any() else 0}
+    return torch.where(keep[None], here, image), row

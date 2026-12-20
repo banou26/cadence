@@ -275,6 +275,15 @@ class TheReferencesDefault(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, '0 policy files .* where it has 1 attempts'):
             R.record_main([*self.argv, '--readings', str(self.folder)])
 
+    def test_a_browser_record_cannot_recreate_a_local_still_repair(self):
+        (self.folder / 'run.json').write_text(json.dumps({'settings': {'policy': DEFAULT | {'still': 'local'}}}))
+        for flags in ([], ['--readings', str(self.folder)]):
+            with patch.object(R.torch, 'cuda'), patch.object(R, 'shot_frames', side_effect=AssertionError) as decode:
+                with self.assertRaisesRegex(SystemExit, 'still=local'):
+                    R.record_main([*self.argv, *flags])
+                decode.assert_not_called()
+                self.assertFalse(self.record.exists())
+
     def test_regate_writes_the_browser_policy_even_if_the_old_run_had_a_different_one(self):
         (self.folder / 'run.json').write_text(json.dumps({'settings': {'policy': self.cli.written(self.cli.TODAY)}}))
         self.summary['shots'][0].update(mode='repeat', why=['still'])

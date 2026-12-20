@@ -190,6 +190,88 @@ def test_a_caption_that_fades_in_is_counted(device):
     assert all('carried 1.6 px with the picture' in cli._held(rows[t], replace(cli.DEFAULT, still='skip')) for t in carrying)
 
 
+@pytest.mark.parametrize('t', [4.4, 5.6])
+def test_a_subpixel_hold_restores_the_letters_without_stopping_the_pan(device, t):
+    tracks, frames = caption(device, speed=1.6)
+    reader = pinned.Reader(frames, tracks[1])
+    n = render.nearest(t, len(frames))
+    source = frames[n].float() / 65535
+    image = render.at(frames, [tracks[1]], n, t)
+    before = reader(image, n, t)
+    assert before['pinned blob'] == 0 and before['pinned half blob'] > cli.STILL
+    fixed, row = pinned.local_hold(reader, image, n, t, 3 / 255, cli.STILL)
+    assert row['local before'] > cli.STILL and row['local remaining'] == 0
+    assert reader(fixed, n, t)['pinned half blob'] == 0
+    restored = (fixed != image).any(0)
+    assert int(restored.sum()) == row['local pixels'] > 100
+    assert torch.equal(fixed[:, restored], source[:, restored])
+    assert torch.equal(fixed[:, :32], image[:, :32])
+    assert not torch.equal(fixed[:, :32], source[:, :32])
+    # Every neighbour just outside the repair is within the ordinary contrast limit of the unmoved drawing.
+    border = torch.nn.functional.max_pool2d(restored[None, None].float(), 3, 1, 1)[0, 0].bool() & ~restored
+    assert (fixed - source).abs()[:, border].max() <= evaluate.NEAR
+
+
+def test_a_local_hold_does_not_split_a_stroke_or_take_a_disconnected_change(device):
+    high = torch.zeros(SIZE, dtype=torch.bool, device=device)
+    high[30:35, 30:35] = high[35:40, 35:40] = high[64:72, 64:72] = True
+    seen = high.clone()
+    seen[64:72, 64:72] = False
+    safe = torch.ones_like(seen)
+    safe[39, 39] = False
+    assert not pinned._complete_regions(high, seen, safe).any()
+    safe[39, 39] = True
+    assert torch.equal(pinned._complete_regions(high, seen, safe), seen)
+
+
+@pytest.mark.parametrize('speed', [1.9999, 2.0, 2.0001])
+def test_subpixel_credits_survive_the_two_pixel_alignment_boundary(device, speed):
+    tracks, frames = caption(device, count=13, speed=speed)
+    reader = pinned.Reader(frames, tracks[1])
+    image = render.at(frames, [tracks[1]], 6, 6.4)
+    fixed, row = pinned.local_hold(reader, image, 6, 6.4, 3 / 255, cli.STILL)
+    assert row and row['local before'] > cli.STILL
+    assert row['local remaining'] == 0 and not torch.equal(fixed, image)
+    tracks, frames = along(device, count=13, speed=speed)
+    reader = pinned.Reader(frames, tracks[1])
+    image = render.at(frames, [tracks[1]], 6, 6.4)
+    fixed, row = pinned.local_hold(reader, image, 6, 6.4, 3 / 255, cli.STILL)
+    assert fixed is image and not row
+
+
+@pytest.mark.parametrize('direction', [-1, 1])
+def test_an_unconfirmed_part_of_a_stroke_holds_the_output_and_a_stray_pixel_does_not(device, direction, monkeypatch):
+    """A single pixel denied by the other bracketing frame prevents copying the connected stroke."""
+    n, t = 5, 5 + direction * 0.2
+    lead = pan(1.6, 12, device)
+    frames = torch.zeros((12, 3, *SIZE), dtype=torch.uint16, device=device)
+    frames[n + direction, :, 63:66, 83:86] = 65535
+    reader = pinned.Reader(frames, lead)
+    pins = torch.zeros(SIZE, dtype=torch.bool, device=device)
+    pins[60:70, 80:90] = True
+    monkeypatch.setattr(reader, 'pins', lambda _: pins)
+    image = torch.zeros((3, *SIZE), device=device)
+    image[:, 61, 81] = 1
+    fixed, row = pinned.local_hold(reader, image, n, t, 3 / 255, cli.STILL)
+    assert fixed is image and not row
+    image[:, 61:66, 81:86] = 1
+    fixed, row = pinned.local_hold(reader, image, n, t, 3 / 255, cli.STILL)
+    assert torch.equal(fixed, image)
+    assert row == {'local before': 25, 'local remaining': 25, 'local pixels': 0}
+    assert cli._held(row, cli.Policy.of('keep', ['still=local'])).startswith('a stationary patch')
+
+
+@pytest.mark.parametrize('t', [-0.4, 0, 4.4, 6, 11.2])
+def test_local_repair_never_reaches_across_cuts_whole_instants_or_a_fast_move(device, t, monkeypatch):
+    tracks, frames = caption(device, speed=4)
+    reader = pinned.Reader(frames, tracks[1])
+    n = render.nearest(t, len(frames))
+    image = render.at(frames, [tracks[1]], n, t)
+    monkeypatch.setattr(reader, 'read', lambda *args: pytest.fail('Unnecessary reading'))
+    result, row = pinned.local_hold(reader, image, n, t, 3 / 255, cli.STILL)
+    assert result is image and not row
+
+
 def test_a_blurred_caption_and_a_hold_under_six_frames_are_not_counted(device):
     tracks, frames = caption(device)
     # defocused by a gaussian of 3 px: no step over NEAR is left

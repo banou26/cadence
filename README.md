@@ -61,4 +61,10 @@ video into shots, converts each the same way and writes one video with the sound
 frames (15 s) is converted in overlapping pieces as its frames come (cores of 120 frames, read with 24 more on either
 side), each judged as a shot is (DESIGN.md, "Shots over 360 frames: pieces").
 
+For stationary credits over a slow pan, the offline converter accepts `--fault still=local`.
+On shifts under one pixel it can restore a stroke from the nearest drawing while the background
+keeps moving. If the stroke still moves too much, the output keeps the original drawing.
+This option takes extra analysis time. It is off by default and applies only to the offline
+conversion. The browser record format cannot reproduce a correction to part of a picture.
+
 `./run` is the project's Python with the GPU libraries on NixOS. A shot is a folder of `f%05d.png` frames.

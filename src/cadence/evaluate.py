@@ -485,7 +485,8 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
             stop: Callable[[dict], object] | None = None, front: Callable[[int], Layer] | None = None,
             warped: dict | None = None, hold: Callable[[float, dict | None], str | None] | None = None,
             taken_back: Callable[[int, int], str | None] | None = None, ends: bool = False,
-            pins: Callable[[Tensor, int, float], dict] | None = None) -> dict:
+            pins: Callable[[Tensor, int, float], dict] | None = None,
+            repair: Callable[[Tensor, int, float, float], tuple[Tensor, dict]] | None = None) -> dict:
     """Output pixels that no source frame shows: the check that needs no ground truth.
 
     `at(t)` is the converter's output at time `t`; it is called once for every one of `instants`, in order. They are
@@ -553,6 +554,9 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
 
     `ends` is the render's (`tracks.sample`: the track held at its end knots): every frame moved to `t` is read with
     it, and with it a change is not judged on three outputs that start before the first knot.
+
+    `repair(image, n, t, tau)`, when given, can restore a stationary graphic before any check, including the
+    comparison of three successive outputs. Its counts go in the row of the repaired picture.
 
     `pins(image, n, t)`, when given (`pinned.Reader`), adds its fields to the row of every output between source frames,
     the outputs past the shot's ends too (where `carried` is not read), on the image `carried` reads, as made before any
@@ -628,6 +632,9 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
     for t in render.times(count) if instants is None else instants:
         image = _image(at(t))
         nearest = render.nearest(t, count)
+        local = None
+        if repair is not None and t != math.floor(t):
+            image, local = repair(image, nearest, t, tau)
         last, stamps = (last + [(nearest, image)])[-3:], (stamps + [t])[-3:]
         if len(last) == 3 and last[0][0] == last[1][0] != last[2][0] and stamps[0] >= begins:
             here = dragged(*(x for _, x in last), tau)
@@ -691,6 +698,8 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
                'held back twice': max(kept_back[0], min(stilled, kept_back[1]))}
         if pins is not None:
             row |= pins(held, nearest, t)
+        if local:
+            row |= local
         if classes is not None:
             labels = classes(t)
             strip = labels == CLASSES.index('strip')

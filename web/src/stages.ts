@@ -17,15 +17,16 @@ type State = { on: boolean, power: Power, post: (m: Diagnostic) => void, stage: 
 
 let state: State | undefined
 
-/** Takes the page's ask (in the worker: before the session's first message). `post` sends what the tap makes. The ask
- * also sets the session's mode of the fused step (pin1, step 5b; src/wgsl/arithmetic.ts): `fused` 'card' or 'exact',
- * else the default. */
+/** Takes the page's ask (in the worker: before the session's first message). `post` sends what the tap makes. An ask
+ * that holds `fused` ('card' or 'exact') also sets the session's mode of the fused step (pin1, step 5b;
+ * src/wgsl/arithmetic.ts); an ask without it (or with another value) leaves the mode as it is (pin1, step 5c: the
+ * harness asks the tap again and again in one page, tests/stages-harness.test.ts; a worker starts at the default). */
 export const askTap = (ask: DiagnosticAsk, post: (m: Diagnostic) => void) => {
   state = { on: ask.on === true, power: ask.power === 'low-power' ? 'low-power' : 'default', post, stage: 0, submit: 0, notes: new Map() }
-  askFused(ask.fused === 'card' || ask.fused === 'exact' ? ask.fused : undefined)
+  if (ask.fused === 'card' || ask.fused === 'exact') askFused(ask.fused)
 }
-/** (tests) Back to no ask. */
-export const tapStop = () => { state = undefined; askFused() }
+/** (tests) Back to no ask of the tap. The mode of the fused step is not the tap's: it stays as asked. */
+export const tapStop = () => { state = undefined }
 export const tapOn = () => state?.on === true
 /** The adapter the session opens: the one asked, else 'default' (what it opened before the tap). */
 export const tapPower = (): Power => state?.power ?? 'default'

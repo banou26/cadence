@@ -117,7 +117,7 @@ describe('the tap off', () => {
     expect(posted).toEqual([])
   })
 
-  it('makes the fused step the mode asked for the whole session, and the default where none or another is asked', () => {
+  it('makes the fused step the mode asked for the whole session, and leaves it where none or another is asked', () => {
     // (pin1, step 5b) the worker's one way to the other mode: its diagnostic ask, taken by askTap (src/stream/worker.ts)
     expect(fusedMode()).toBe('card')
     askTap({ type: 'diagnostic-stages', on: false, fused: 'exact' }, () => {})
@@ -125,15 +125,22 @@ describe('the tap off', () => {
     expect(arithmetic().startsWith(fusedLine('exact') + '\n')).toBe(true)
     askTap({ type: 'diagnostic-stages', on: true, fused: 'card' }, () => {})
     expect(fusedMode()).toBe('card')
+    // (pin1, step 5c; step 5b's verifier V1) an ask without fused, another value, and tapStop leave the mode as asked
     askTap({ type: 'diagnostic-stages', on: false, fused: 'exact' }, () => {})
     askTap({ type: 'diagnostic-stages', on: false, power: 'low-power' }, () => {})
-    expect(fusedMode(), 'an ask without fused is the default').toBe('card')
-    askTap({ type: 'diagnostic-stages', on: false, fused: 'exact' }, () => {})
+    expect(fusedMode(), 'an ask without fused leaves the mode').toBe('exact')
     askTap({ type: 'diagnostic-stages', on: false, fused: 'EXACT' } as unknown as DiagnosticAsk, () => {})
-    expect(fusedMode(), 'another value is the default').toBe('card')
-    askTap({ type: 'diagnostic-stages', on: false, fused: 'exact' }, () => {})
+    expect(fusedMode(), 'another value leaves the mode').toBe('exact')
     tapStop()
-    expect(fusedMode(), 'tapStop is back to no ask').toBe('card')
+    expect(fusedMode(), 'tapStop leaves the mode').toBe('exact')
+    askTap({ type: 'diagnostic-stages', on: true, fused: 'card' }, () => {})
+    askTap({ type: 'diagnostic-stages', on: true }, () => {})
+    tapStop()
+    expect(fusedMode()).toBe('card')
+    // a worker's first ask without fused: the default
+    askFused()
+    askTap({ type: 'diagnostic-stages', on: true }, () => {})
+    expect(fusedMode(), 'no ask at all is the default').toBe('card')
   })
 
   it('is what the worker does with its diagnostic ask, and the only thing', () => {

@@ -64,6 +64,15 @@ const hex64 = (v: number) => {
   return d.getBigUint64(0).toString(16).padStart(16, '0')
 }
 
+// The other three axes retain the original rounding of sin(pi) and cos(pi/2).
+const quarter = (table: Float32Array) => {
+  const q = table.length / 4
+  const data = new Float32Array(q + 6)
+  data.set(table.subarray(0, q))
+  for (let i = 1; i < 4; i++) data.set(table.subarray(i * q, i * q + 2), q + (i - 1) * 2)
+  return base64(data)
+}
+
 /** The text of src/baked.ts. Doubles as literals (a literal reads back to its double exactly: ECMA-262 12.9.3 rounds
  * to nearest, and String(x) is the shortest text that does), float32 arrays as the base64 of their little-endian
  * bytes. */
@@ -82,9 +91,31 @@ const floats = (b64: string) => {
 /** where these were made */
 export const MADE = { node: ${JSON.stringify(process.version)}, arch: ${JSON.stringify(process.arch)} }
 
+// A clockwise quarter turn maps (cos, -sin) to (-sin, -cos). Copy all four axes
+// verbatim, including negative zero and the small nonzero values near zero.
+const circle = (n: number, data: Float32Array) => {
+  const out = new Float32Array(2 * n)
+  const q = n / 2
+  out.set(data.subarray(0, q))
+  for (let i = 1; i < 4; i++) {
+    const axis = q + 2 * (i - 1)
+    out.set(data.subarray(axis, axis + 2), q * i)
+    for (let k = q * i + 2; k < q * (i + 1); k += 2) {
+      out[k] = out[k - q + 1]!
+      out[k + 1] = -out[k - q]!
+    }
+  }
+  return out
+}
+const every = (table: Float32Array, step: number) =>
+  Float32Array.from({ length: table.length / step }, (_, i) => table[(i - i % 2) * step + i % 2]!)
+const wide = circle(960, floats('${quarter(c.twiddles[960]!)}'))
+const tall = circle(540, floats('${quarter(c.twiddles[540]!)}'))
+
 /** (src/seeds/transform.ts twiddles) (cos, -sin) of 2 pi k / n for k < n, float32, by length */
 export const TWIDDLES: Readonly<Record<number, Float32Array>> = {
-${LENGTHS.map((n) => `  ${n}: floats('${base64(c.twiddles[n]!)}'),`).join('\n')}
+  960: wide, 540: tall, 480: every(wide, 2), 270: every(tall, 2),
+  240: every(wide, 4), 135: every(tall, 4), 256: circle(256, floats('${quarter(c.twiddles[256]!)}')),
 }
 /** (src/seeds/host.ts hann) torch's Hann window of n points, float32, by length */
 export const HANN: Readonly<Record<number, Float32Array>> = {

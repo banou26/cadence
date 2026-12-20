@@ -41,6 +41,21 @@ describe('the baked tables', () => {
     expect(text === mine, 'run node tools/bake.ts and commit src/baked.ts').toBe(true)
   })
 
+  it('stores independent transform tables with the exact axes and negative zero', () => {
+    const expected = computed().twiddles
+    expect(new Set(LENGTHS.map((n) => TWIDDLES[n]!.buffer)).size).toBe(LENGTHS.length)
+    for (const n of LENGTHS) {
+      const t = TWIDDLES[n]!
+      expect(t[1]).toBe(-0)
+      if (n % 4) continue
+      for (let k = 0; k < 4; k++) {
+        const i = k * n / 2
+        expect(t[i]).toBe(expected[n]![i])
+        expect(t[i + 1]).toBe(expected[n]![i + 1])
+      }
+    }
+  })
+
   it('are what the library reads: twiddles, Hann windows, loss scales, zooms and blurs', () => {
     for (const n of LENGTHS) {
       expect(twiddles(n)).toEqual(TWIDDLES[n])

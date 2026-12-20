@@ -1109,6 +1109,13 @@ then 5. Each complex product rounds the four real products separately to float32
 butterfly adds its terms in input order with a float32 rounding after every addition. The direct DFT
 in doubles checks accuracy. A separate float32 calculation checks the order in both directions.
 
+Keep the first quadrant and all four axis values of the 960, 540 and
+256-point twiddle tables. Reconstruct the remaining quadrants with swaps
+and sign changes. Copy every second or fourth pair for the smaller transforms.
+Check every float32 bit against the original formulas, including negative
+zero. Keep the complete Hann windows because their rounded angles break
+reflection symmetry.
+
 For the 256-point tile transform, one lane can compute two consecutive radix-2 stages
 between barriers. Preserve both complex products and sums at each stage, including the
 stored half-turn twiddle. A scale search that asks for one peak can take the global maximum

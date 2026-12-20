@@ -65,7 +65,8 @@ export const offOf = (pairs: Float32Array, words: Float32Array, places: Float32A
     const [sh, sl, ph, pl, qh, ql, rem] = Array.from(words.subarray(8 * i, 8 * i + 7))
     if (sh! + sl! !== a + b) off.push(`a sum (${a} + ${b})`)
     if (ph! + pl! !== a * b) off.push(`a product (${a} x ${b})`)
-    if (Math.abs((qh! + ql!) - a / b) > 2 ** -44 * Math.abs(a / b)) off.push(`a quotient (${a} / ${b})`)
+    const quotient = qh! + ql!
+    if (!Number.isFinite(quotient) || Math.abs(quotient - a / b) > 2 ** -44 * Math.abs(a / b)) off.push(`a quotient (${a} / ${b})`)
     if (rem !== a * b - p) off.push(`a fused multiply-add (${a} x ${b})`)
   }
   // tracks._sample's places, exact doubles rounded as torch rounds (out/agents/link1/browser.md "Places")

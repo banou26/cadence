@@ -48,6 +48,11 @@ describe('the card\'s arithmetic check', () => {
   it('an exact card passes', () => {
     expect(offOf(pairs, exactWords(pairs), exactPlaces(), M)).toEqual([])
   })
+  it.for([4, 5])('rejects a NaN in quotient word %i', (slot) => {
+    const words = exactWords(pairs)
+    words[slot] = NaN
+    expect(offOf(pairs, words, exactPlaces(), M).join()).toContain('a quotient')
+  })
   it('a lost low part of a sum, a product or a quotient, an unfused remainder, a place an ulp off: each caught', () => {
     const cases: [number, string][] = [[1, 'a sum'], [3, 'a product'], [5, 'a quotient'], [6, 'a fused multiply-add']]
     for (const [slot, what] of cases) {

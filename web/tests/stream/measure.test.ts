@@ -524,6 +524,32 @@ describe('a fresh analysis of the player’s stream', () => {
     expect(state.live).toBe(0)
   })
 
+  it.for(['normal', 'fast', 'paused', 'changed during', 'changed after'] as const)(
+    'uses a long section’s measured wall time only on its uninterrupted clock (%s)', async (kind) => {
+      state.pieces = true
+      let time = 0
+      const wall = vi.spyOn(performance, 'now').mockImplementation(() => time)
+      const { s, reader, decisions } = await setup(0, (d) => {
+        if (d.first === 0 && kind === 'changed after') state.epoch++
+      }, kind === 'normal' ? 1 : 2)
+      state.gate = (a) => {
+        if (a !== 0) return
+        time += 4000
+        if (kind === 'changed during') state.epoch++
+        if (kind === 'paused') state.playing = false
+      }
+      try {
+        append(s, [...group(0, 360), ...group(360, 6), ...group(366, 48)])
+        for (const group of s.groups) await reader.scan(group)
+        // The second core is six media seconds ahead, three seconds at double speed.
+        expect(decisions.map((d) => d.reason)).toEqual(['moved', kind === 'fast' ? 'not enough time' : 'moved'])
+        expect(state.luma).toHaveLength(kind === 'fast' ? 1 : 2)
+      } finally {
+        wall.mockRestore()
+        await reader.destroy()
+      }
+    })
+
   it.for([361, 383, 384, 385, 504, 2009])('uses the true end exactly once at %i frames', async (n) => {
     state.playing = false
     state.pieces = true

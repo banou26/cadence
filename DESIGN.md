@@ -1838,7 +1838,8 @@ releases the outstanding window and keeps the remainder original until a cut.
 Judge the entire window and crop only its output indices. Keep the tracks and
 sample times relative to the full window. Test deadlines against the core's
 presentation times. While playing, a section with less time than the previous
-measurement can stay original. A pause permits analysis of buffered sections.
+measurement on the same uninterrupted clock can stay original. Ignore the cost of
+a check that spanned a clock change. A pause permits analysis of buffered sections.
 Keep the checked readings for changes of mode. A declined long section has no
 deferred pass for a later increase of the independent motion limit.
 

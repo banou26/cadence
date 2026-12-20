@@ -84,7 +84,10 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
   let discardUntilCut = false
   let late: { epoch: number, until: number, elapsed: number, count: number } | undefined
   let frames: GPUBuffer[] = []
-  type Long = { shot: number, shotStart: number, from: number, done: number, moved: number, cost?: number, previous?: Shot }
+  type Long = {
+    shot: number, shotStart: number, from: number, done: number, moved: number,
+    cost?: { epoch: number, seconds: number }, previous?: Shot,
+  }
   let long: Long | undefined
   // (the stage tap, filled only with it on) each read frame's planes' SHA-256, each judged frame's cut verdict and the
   // shot's gate's held outputs
@@ -133,7 +136,10 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
     if (!wanted()) return original('already playing')
     const began = hooks.head()
     const count = b - a + 1
-    if (part && long?.cost && began.playing && (deadline - began.time) / began.rate < long.cost) return original('not enough time')
+    const cost = part && long?.cost
+    if (cost && cost.epoch === began.epoch && began.playing && (deadline - began.time) / began.rate < cost.seconds) {
+      return original('not enough time')
+    }
     // An overrun can leave every following check short of time. Spend the measurement
     // once, on the same uninterrupted clock, and never project beyond the observed cost.
     if (late && (began.epoch !== late.epoch || began.time >= late.until)) late = undefined
@@ -237,6 +243,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       const wait = hooks.yield()
       if (wait) await wait
       if (!hooks.active()) return
+      const epoch = part ? hooks.head().epoch : 0
       const began = part ? performance.now() : 0
       const r = await judge(range, part)
       if (part && long) {
@@ -244,8 +251,13 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
         r.last = part.core[1]
         r.piece = { ...part, shotStart: long.shotStart }
         const seconds = (performance.now() - began) / 1000
-        if (r.reason === 'already playing') long.cost = Math.max(long.cost ?? 0, seconds)
-        else if (r.reason !== 'not enough time') long.cost = seconds
+        // A hidden tab can suspend a measurement for minutes. Do not charge that wait
+        // to every remaining section when playback resumes.
+        if (epoch !== hooks.head().epoch) long.cost = undefined
+        else if (r.reason !== 'not enough time') {
+          const prior = long.cost?.epoch === epoch ? long.cost.seconds : 0
+          long.cost = { epoch, seconds: r.reason === 'already playing' ? Math.max(prior, seconds) : seconds }
+        }
         long.done++
         if (r.shot) long.moved++
         if (tapOn()) {

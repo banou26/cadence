@@ -158,6 +158,14 @@ describe('the WGSL lint counts each refused construct (one fixture a kind)', () 
     // is in the pinned part of arithmetic.wgsl, by name (step 5b keyed it on a file that holds fmaExact)
     ['a kernel\'s own fmaP, with no fmaExact beside it', FMA_P, { fma: 1 }],
     ['a kernel\'s own fmaP, with its own fmaExact beside it', FMA_EXACT + FMA_P, { fma: 1 }],
+    // (pin1, step 5c) a pinned operation a compiler may fold away, which puts two barriers next to each other
+    ['a product by a literal 1 before a sum', ab('return padd(pmul(pmul(a, b, z), 1.0, z), a, z);'), { 'fold times 1': 1 }],
+    ['a product by a literal 1, first', ab('return pmul(1.0, pmul(a, b, z), z);'), { 'fold times 1': 1 }],
+    ['a sum with a literal -0.0', ab('return padd(padd(pmul(a, b, z), -0.0, z), a, z);'), { 'fold plus 0': 1 }],
+    ['a sum with a literal 0.0, first', ab('return padd(padd(0.0, pmul(a, b, z), z), a, z);'), { 'fold plus 0': 1 }],
+    ['a sum started from 0.0 in a loop', ab('var s = 0.0; for (var i = 0; i < 16; i++) { s = padd(s, pmul(a, b, z), z); } return s;'), { 'sum from 0.0': 1 }],
+    ['a sum started from -0.0, the var on the right', ab('var s = -0.0; s = padd(pmul(a, b, z), s, z); s = padd(a, s, z); return s;'), { 'sum from 0.0': 1 }],
+    ['a sum started from vec2f(0.0), through a lane', f('a: f32, z: f32', 'f32', 'var s = vec2f(0.0); s = vec2f(padd(s.x, a, z), s.y); return s.x;'), { 'sum from 0.0': 1 }],
   ]
   for (const [name, text, counts] of refused) {
     it(name, () => expect(lint(text).counts).toEqual(counts))
@@ -210,6 +218,11 @@ describe('the WGSL lint lets the allowed constructs pass', () => {
     ['comparisons and negation', f('a: f32, b: f32', 'bool', 'let n = -a; return n < b && a >= -b;')],
     ['a float made from an integer literal', f('', 'f32', 'return f32(3u);')],
     ['unpack2x16float (a widening)', f('w: u32', 'vec2f', 'return unpack2x16float(w);')],
+    // (pin1, step 5c) a sum from the uniform zero; a literal 1 that is a term, a literal that is not 1 or 0; a var from
+    // 0.0 that no padd reads
+    ['a sum started from the uniform zero', 'struct U { zero: f32 }\n@group(0) @binding(0) var<uniform> u: U;\n' +
+      f('a: f32', 'f32', 'let z = u.zero; var s = z; for (var i = 0; i < 16; i++) { s = padd(s, pmul(a, a, z), z); } return s;')],
+    ['padd(1.0, x), pmul(0.5, x) and a var from 0.0 read by max', ab('var m = 0.0; m = max(m, a); return padd(1.0, pmul(0.5, pmul(m, b, z), z), z);')],
     ['a constant array or vector of literals read at a literal index', 'const A = array(1.0, 3.0);\nconst K = vec2f(3.0, 5.0);\n' +
       f('', 'f32', 'return A[1] * 3.0 + K[0] / 2.0;')],
     ['arithmetic in comments, nested block comments included', 'fn f(a: f32, b: f32) -> f32 {\n  // a * b\n' +
@@ -312,6 +325,20 @@ describe('the real shaders', () => {
   })
 
   // (pin1 step 4, step 3's verifier V2, its plant I) another field of the same uniform as the zero: passed every test
+  // (pin1, step 5c) the sums from 0.0 the step removed (decisive's, lumaHalf's, and ten more), each put back: counted
+  it.for<[string, string, string]>([
+    ['pairs.wgsl', '    var s = z;\n    for (var p = 0u; p < 16u; p++) {', '    var s = 0.0;\n    for (var p = 0u; p < 16u; p++) {'],
+    ['small.wgsl', '  var s = z;\n  for (var dy = 0u; dy < 2u; dy++) {', '  var s = 0.0;\n  for (var dy = 0u; dy < 2u; dy++) {'],
+    ['fft.wgsl', '    var s = z;\n    for (var x = 0u; x < batch.w; x++)', '    var s = 0.0;\n    for (var x = 0u; x < batch.w; x++)'],
+    ['pairs.wgsl', '  var s = vec2f(z);', '  var s = vec2f(0.0);'],
+  ])('refuses a sum from 0.0 put back in %s', ([file, from, to]) => {
+    const text = sources.find((s) => s.name === file)!.text
+    expect(text.split(from).length, `${file}: ${from}`).toBe(2)
+    expect(results[file]!.counts['sum from 0.0']).toBeUndefined()
+    const planted = sources.map((s) => (s.name === file ? { name: s.name, text: s.text.replace(from, to) } : s))
+    expect(lintWgsl(planted, MODULES, ROLES)[file]!.counts['sum from 0.0']).toBe(1)
+  })
+
   it('refuses another field of the batch as the zero in fft.wgsl', () => {
     const file = 'fft.wgsl'
     const text = sources.find((s) => s.name === file)!.text

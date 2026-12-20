@@ -391,7 +391,9 @@ export const declarations = (file: string, text: string): FileDecls => {
  * (a field, an element, a let or a parameter that holds one), and `zf`: the field named `zero` of such a read (or a
  * let or a parameter that holds one), the only zero a named function may take. (pin1 step 4, step 3's verifier V2) The
  * lint cannot tell two fields apart by their values, so it holds the name: `batch.tiny` passed as the zero is refused. */
-type Val = { t: Ty, lit: boolean, pinned: boolean, one: boolean, top?: string, ref?: string, mem?: boolean, zf?: boolean, fused?: string }
+type Val = { t: Ty, lit: boolean, pinned: boolean, one: boolean, top?: string, ref?: string, mem?: boolean, zf?: boolean, fused?: string,
+  /** (pin1, step 5c) a literal zero of either sign, or a constructor of them */
+  zero?: boolean }
 /** a local; `key` names a var (its pinned flag is shared over passes), `ref` the var a let pointer or a pointer parameter
  * points to */
 type Local = { t: Ty, lit: boolean, pinned: boolean, one: boolean, key?: string, ref?: string, mem?: boolean, zf?: boolean }
@@ -410,6 +412,8 @@ type Shared = {
   paramNotZero: Set<string>,
   sites: Map<string, Site & { fn: string }>, unknown: Map<string, Set<string>>,
   calls: Map<string, { file: string, fn: string, line: number, callee: string, at: string }>,
+  /** (pin1, step 5c) the vars started from a literal zero, by key: where each is declared */
+  zeroVars: Map<string, { line: number, at: number }>,
 }
 
 /** kinds of built-in functions that are counted, with the reason (WGSL's accuracy section, from memory: + - * correctly
@@ -469,7 +473,7 @@ export class WgslLint {
   run(): Record<string, FileResult> {
     const shared: Shared = {
       returnsPinned: new Set(), paramPinned: new Set(), varPinned: new Set(), paramNotMem: new Set(), paramNotZero: new Set(),
-      sites: new Map(), unknown: new Map(), calls: new Map(),
+      sites: new Map(), unknown: new Map(), calls: new Map(), zeroVars: new Map(),
     }
     // every file in every module it is compiled in; a file in no module is walked alone
     const units: [string[], string][] = []
@@ -804,6 +808,9 @@ class Walk {
     if (kind === 'var') {
       const key = `${this.file}:${at}`
       if (init?.pinned) this.shared.varPinned.add(key)
+      // (pin1, step 5c) a var of f32 started from a literal zero (0.0, vec2f(0.0)): a sum that starts there folds its
+      // first step (padd(0.0, x) is x), and puts two barriers next to each other (the call's rule below)
+      if (init?.lit && init.zero && isFloat(elem(t))) this.shared.zeroVars.set(key, { line: this.toks[at]!.line, at })
       this.declare(name, { t, lit: false, pinned: false, one: init?.one ?? false, key })
     } else {
       this.declare(name, {
@@ -892,7 +899,7 @@ class Walk {
     if (v === '-' || v === '!' || v === '~') {
       c.next()
       const x = this.unary()
-      return { ...x, one: false, top: undefined, mem: false, zf: false, fused: undefined }
+      return { ...x, one: false, top: undefined, mem: false, zf: false, fused: undefined, zero: v === '-' && x.zero }
     }
     if (v === '&') {
       c.next()
@@ -954,7 +961,7 @@ class Walk {
     if (tok.k === 'num') {
       c.next()
       const s = literalType(tok.v)
-      return val(S(s), { lit: true, one: Number(tok.v.replace(/[fhiu]$/, '')) === 1 })
+      return val(S(s), { lit: true, one: Number(tok.v.replace(/[fhiu]$/, '')) === 1, zero: Number(tok.v.replace(/[fhiu]$/, '')) === 0 })
     }
     if (tok.v === '(') {
       c.next()
@@ -1026,6 +1033,19 @@ class Walk {
       // value the lint cannot tell from +0
       const zero = args[args.length - 1]
       if (named && zero && !isInt(elem(zero.t)) && !(zero.mem && zero.zf)) this.site('zero not uniform', line, at)
+      // (pin1, step 5c) a pinned operation a compiler may fold away, which puts two barriers next to each other: a
+      // product by a literal 1, a sum with a literal zero, and a sum whose operand is a var started from a literal zero
+      // (counted once, at the var). With the barrier an OR one barrier stays (arithmetic.wgsl's header); the shape is
+      // still one compiler away from the next hole. Not seen: a lane of a vector constructor (normal.wgsl's
+      // vec4f(b, w, 0.0, 0.0)), and a sum started from a var that holds a zero the lint cannot tell
+      if (name === 'pmul' && args.slice(0, 2).some((a) => a.lit && a.one)) this.site('fold times 1', line, at)
+      if (name === 'padd' && args.slice(0, 2).some((a) => a.lit && a.zero)) this.site('fold plus 0', line, at)
+      if (name === 'padd') {
+        for (const a of args.slice(0, 2)) {
+          const z0 = a.ref === undefined ? undefined : this.shared.zeroVars.get(a.ref)
+          if (z0) this.site('sum from 0.0', z0.line, z0.at)
+        }
+      }
       if (user) {
         args.forEach((a, i) => {
           if (a.pinned) this.shared.paramPinned.add(`${user.file}:${name}:${i}`)
@@ -1056,12 +1076,13 @@ class Walk {
       if (!t) t = UNKNOWN
       const s = elem(t)
       const one = (t.k === 'v' || t.k === 's') && args.length > 0 && args.every((a) => a.one)
+      const zero = (t.k === 'v' || t.k === 's') && args.length > 0 && args.every((a) => a.zero)
       const pinned = args.some((a) => a.pinned)
       // an integer converted to a float: it rounds above 2^24, and the rounding is the card's
       if (isFloat(s) && args.length === 1 && isInt(elem(args[0]!.t)) && !args[0]!.lit && (t.k === 's' || t.k === 'v')) {
         this.site('f32 of int', line, at)
       }
-      return val(t, { lit, one, pinned })
+      return val(t, { lit, one, pinned, zero })
     }
     for (const d of this.order) {
       if (d.structs.has(name)) return val({ k: 'st', name }, { lit, pinned: args.some((a) => a.pinned) })

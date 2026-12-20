@@ -190,7 +190,7 @@ def test_a_caption_that_fades_in_is_counted(device):
     assert all('carried 1.6 px with the picture' in cli._held(rows[t], replace(cli.DEFAULT, still='skip')) for t in carrying)
 
 
-def test_a_blurred_caption_a_hold_under_six_frames_and_a_caption_in_the_edge_band_are_not_counted(device):
+def test_a_blurred_caption_and_a_hold_under_six_frames_are_not_counted(device):
     tracks, frames = caption(device)
     # defocused by a gaussian of 3 px: no step over NEAR is left
     k = torch.exp(-torch.arange(-9, 10, device=device, dtype=torch.float32) ** 2 / 18)
@@ -205,12 +205,36 @@ def test_a_blurred_caption_a_hold_under_six_frames_and_a_caption_in_the_edge_ban
     _, bare = caption(device, gain=[0.0] * 12)
     short = torch.where(torch.tensor([3 <= n < 8 for n in range(12)], device=device)[:, None, None, None], frames, bare)
     assert moved_rows(tracks, short)['pinned blob'] == 0
-    # a strip of letters with their rim inside the 8 px band at the top
-    tracks, frames = caption(device)
-    stroke, rim = letters(device, box=(0, 7, 40, 152))
-    back = clouds(tracks[1], device)
-    top = grained(torch.stack([torch.where(stroke, 0.95, torch.where(rim, 0.08, b)) for b in back]), device)
-    assert moved_rows(tracks, top)['pinned blob'] == 0
+
+
+@pytest.mark.parametrize('box', [(0, 7, 40, 152), (121, 128, 40, 152), (16, 112, 0, 4), (16, 112, 188, 192)])
+def test_a_caption_carried_in_any_of_the_four_edge_bands_is_left_to_the_edge_check(device, box):
+    tracks, frames = caption(device, shape=lambda n: letters(device, box))
+    reader = pinned.Reader(frames, tracks[1])
+    assert reader.pins(5).any()
+    assert moved_rows(tracks, frames)['pinned blob'] == 0
+
+
+def test_a_still_line_at_the_edge_of_the_band_counts_only_the_visible_part_of_the_window(device):
+    """The first window reaching row 8 has nine visible rows. A line on row 20 fills one of fifteen."""
+    mask = torch.zeros(SIZE, dtype=torch.bool, device=device)
+    mask[8] = True
+    assert pinned._most(mask) == 25
+    assert pinned._most(mask.roll(12, 0)) == 15
+
+
+def test_a_speck_left_when_a_caption_disappears_counts_for_six_more_frames(device):
+    """The dot is too small to mark a graphic by itself. The nearby caption last marked one on frame 7."""
+    y, x = torch.meshgrid(torch.arange(SIZE[0], device=device), torch.arange(SIZE[1], device=device), indexing='ij')
+    dot = (y >= 60) & (y < 62) & (x >= 90) & (x < 92)
+    text, _ = letters(device, box=(48, 80, 40, 72))
+    tracks, frames = caption(device, count=18, shape=lambda n: rimmed(dot | text if n <= 7 else dot))
+    made = moved_rows(tracks, frames, instants=[n + 0.4 for n in range(7, 15)])
+    rows = {round(r['t'], 4): r for r in made['frames']}
+    for n in range(8, 15):
+        row = rows[n + 0.4]
+        assert row['pinned anywhere blob'] > 0
+        assert (row['pinned blob'] > 0) == (n <= 13)
 
 
 def test_a_caption_of_strokes_across_a_slanted_pan_counts_the_carry_across_them_only(device):

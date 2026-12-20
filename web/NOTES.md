@@ -11038,3 +11038,36 @@ the reported display time, 30 consecutive Chromium replays passed the
 unchanged limit. The first visible times ranged from 2.015 to 2.420 s.
 The tests also replay these clock readings with a stale report, a gap,
 a different drawing, a seek and a pause.
+
+## The credits replay and GPU memory, 21 December 2026
+
+On the 18.018 s credits clip one WebKit run delivered all 655 outputs
+but exposed the video for 132 ms. Another lost thirteen outputs. Among
+the measured pauses was a 402 ms wait between submitting a draw and
+receiving its completion, with 3 ms the median for that run. The normal
+buffer holds 300 ms. Keeping the analysis device open, warming the
+first draw and using a smaller display history each still had a miss.
+
+The three checks of overlapping sections in this clip run in one scan
+group. Reusing discarded luma and colour targets between those checks
+changes the number of allocations. The following are two runs of the
+same installed-player test in fresh WebKit processes on the Mac.
+The worker counted buffer and texture sizes at creation and destruction.
+The OS measurements use the GPU process's peak physical footprint from
+`footprint`. They include memory the browser keeps after destruction.
+
+| Measurement | Separate targets | Reused targets |
+| --- | ---: | ---: |
+| Cumulative allocations through scan completion | 11,846 MiB | 7,464 MiB |
+| Largest set of live buffers and textures | 2,511 MiB | 3,217 MiB |
+| GPU process peak footprint | 9.72 GiB | 6.98 GiB |
+| Delivered pictures | 655 | 655 |
+
+The live set grew because storage can wait for the next section. The
+scanner returns it before waiting for another decode group. Both runs
+kept the overlay visible across the join. In three more runs with the
+reused targets the third still ran dry during a 309 ms wait. Another
+replay with a 317 ms gap between deliveries showed 53 stack samples in
+`wgpuBindGroupRelease` at a 4 ms sampling interval, including 35 in
+Metal buffer deallocation. The rendering worker received clock messages
+while it awaited the GPU. Storage reuse alone does not cover that pause.

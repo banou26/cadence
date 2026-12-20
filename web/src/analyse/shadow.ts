@@ -409,6 +409,10 @@ export const stageOf = (order: string[], reason: string): Stage =>
 /** (wire3, cut 2) A shot's luma kept from the first read, frame by frame: half precision (the scout's) and float32. */
 export type Kept = { f16: GPUBuffer[], f32: (GPUBuffer | undefined)[] }
 
+/** Free targets shared by serial sections of a single long shot. Their contents
+ * are invalid. The scanner owns and destroys the buffers left in these lists. */
+export type SectionBuffers = { luma: GPUBuffer[], colour: GPUBuffer[] }
+
 const LEFT = new Error('given up: the viewer sought away, or the analysis stopped')
 
 /** GPU work estimates for one device. They can outlive an individual shot's readers and buffers. */
@@ -426,6 +430,7 @@ export const timingFor = () => ({
 export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | undefined, options: {
   broken?: boolean, bands?: OrderBands, native?: boolean, local?: boolean, timing?: ReturnType<typeof timingFor>
   independentLimit?: () => number | undefined
+  spare?: SectionBuffers
 } = {}) => {
   const { broken, bands = ORDER_BANDS, native = false, local = false } = options
   const { device } = g
@@ -444,7 +449,10 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
   let live: { src: FrameSource } | undefined
   const openSource = async () => {
     const me = {} as { src: FrameSource }
-    me.src = await frameSource(g, feed, { gate, native, onCard: (n, rgba, kind) => { if (live === me) sink?.(n, rgba, kind) } })
+    me.src = await frameSource(g, feed, {
+      gate, native, spareLuma32: options.spare?.luma,
+      onCard: (n, rgba, kind) => { if (live === me) sink?.(n, rgba, kind) },
+    })
     live = me
     return me.src
   }
@@ -564,7 +572,14 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
     const complete = (buffers: readonly (GPUBuffer | undefined)[]) => buffers.length === count && !buffers.includes(undefined)
     const own = !(kept && complete(kept.f16) && complete(kept.f32))
     const f16: GPUBuffer[] = own ? [] : [...kept!.f16], f32s: GPUBuffer[] = own ? [] : kept!.f32.map((x) => x!)
-    const free = () => { if (own) release(f16, f32s); else { f16.length = 0; f32s.length = 0 } }
+    const free = () => {
+      if (!own) { f16.length = 0; f32s.length = 0; return }
+      if (single && native && options.spare) {
+        for (const frame of f32s) if (frame) options.spare.luma.push(frame)
+        f32s.length = 0
+      }
+      release(f16, f32s)
+    }
     try {
       if (own) {
         const direct = single && native
@@ -694,7 +709,8 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
       if (local && !planes) return out('unreadable', 'native colour is unavailable', { tracks: briefs })
       const drop = (keep?: ReadonlySet<number>) => {
         for (const [q, buffer] of bytes) if (!keep?.has(q)) {
-          buffer.destroy()
+          if (planes && options.spare) options.spare.colour.push(buffer)
+          else buffer.destroy()
           bytes.delete(q)
         }
       }
@@ -751,7 +767,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
         try {
           const frame = (q: number) => {
             if (planes && !bytes.has(q)) {
-              const target = storage(device, W * H * 8)
+              const target = options.spare?.colour.pop() ?? storage(device, W * H * 8)
               bytes.set(q, target)
               const saved = raw.get(q)!
               if (saved instanceof Uint8Array) planes.convert(saved, target)

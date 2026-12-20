@@ -1457,9 +1457,9 @@ Reuse an uploaded or expanded weight grid within one follow. On completion retur
 every unpinned grid to the working pool, including the seeds of rejected follows.
 
 The scanner reads the original colour planes, checks cuts and accumulates up to one short shot of half precision
-luma plus the current scan batch. It releases luma that no later window needs before linking in float32
-and releases the linking buffers before judging the
-outputs. The order samples each track but the lead once, on the reference's frames.
+luma plus the current scan batch. It releases luma that no later window needs before linking in float32.
+The linking pass gives up its buffers before judging the outputs.
+The order samples each track but the lead once, on the reference's frames.
 Weak rigid chains can provide evidence against moving the picture as one. They cannot qualify a lead.
 A plan needs complete gate readings for exactly the requested source interval and output count. The
 renderer receives the motion and individual holds. It never draws layered shots.
@@ -1506,6 +1506,14 @@ Batch the sample triples by centre across tracks, at most eight per batch.
 Keep only expanded pictures needed by the next batch and, in any spare
 slots, pictures already available for the final colour pairs. Keep at most
 24 pictures. Release them on completion, refusal or interruption.
+
+Consecutive sections of a long shot in one scan can reuse the storage of
+released targets. Keep at most one window of float32 luma (168 frames)
+and one batch of expanded colour (24 frames). The next use writes every
+pixel on the same queue before any read. No picture, measurement or frame
+number carries over with a buffer. Destroy spare targets at a cut, when
+discarding the rest of a shot, on suspension and on leaving the scan,
+including on failure or before waiting for another group.
 
 For each colour noise pair, sample every seventh overlapping pixel in raster order.
 Select the element at zero-based rank `floor(3 * count / 10)` by its nonnegative

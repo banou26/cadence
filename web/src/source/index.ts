@@ -16,6 +16,9 @@ import { sourceSize } from './size.ts'
 export type { Check, Feed, Kind, Stages, Unit } from './decode.ts'
 
 export type Options = ReadOptions & {
+  /** Unused full precision luma buffers on this device. A linking read takes ownership
+   * of each buffer it removes and overwrites every pixel before handing it on. */
+  spareLuma32?: GPUBuffer[]
   /** Read native I420 planes. The card consumer gets the converted RGBA16 buffer. */
   native?: boolean
   /** Keep luma in a separate pass to measure it alone (timestamp queries, where the device has them). */
@@ -119,7 +122,9 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
         options.into?.(n, bytes, row, kind, slot)
         if (keep !== 'card' && !makeLuma) return
         const start = performance.now()
-        const frame = keep === 'card' ? undefined : storage(device, W * H * (link ? 4 : 2))
+        const frame = keep === 'card' ? undefined : link
+          ? options.spareLuma32?.pop() ?? storage(device, W * H * 4)
+          : storage(device, W * H * 2)
         if (frame) {
           luma.get(n)?.destroy()
           luma.set(n, frame)

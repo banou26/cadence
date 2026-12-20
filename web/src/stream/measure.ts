@@ -3,7 +3,7 @@ import type { Feed } from '../source/decode.ts'
 import type { FrameSource } from '../source/index.ts'
 import type { Shot } from '../record/index.ts'
 import type { Verdict } from '../analyse/cuts-gpu.ts'
-import type { GateAsk, Gated, Linked } from '../analyse/shadow.ts'
+import type { GateAsk, Gated, Linked, SectionBuffers } from '../analyse/shadow.ts'
 import type { Clock } from './messages.ts'
 import type { Group, Window } from './window.ts'
 import type { Claim } from './planes.ts'
@@ -91,12 +91,22 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
     cost?: { epoch: number, seconds: number }, previous?: Shot,
   }
   let long: Long | undefined
+  // Several sections can run back to back in one decode group. Some GPU processes
+  // reclaim destroyed targets only seconds later, in the middle of playback.
+  const spare: SectionBuffers = { luma: [], colour: [] }
+  const clearSpare = () => {
+    for (const list of [spare.luma, spare.colour]) {
+      for (const buffer of list) buffer.destroy()
+      list.length = 0
+    }
+  }
   // (the stage tap, filled only with it on) each read frame's planes' SHA-256, each judged frame's cut verdict and the
   // shot's gate's held outputs
   const planeHashes = new Map<number, Promise<string>>()
   const verdicts = new Map<number, Verdict>()
   let gateHeld: Gated['held'] | undefined
   const release = () => {
+    clearSpare()
     for (const frame of frames) frame.destroy()
     frames = []
     long = undefined
@@ -175,7 +185,8 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
     source.feed.planes ??= (feed, options) => frameReader(feed, options, 'i420')
     const feed = saved.source(source.feed, source.base, a, b)
     const sh = await shadowOn(g, feed, hooks.yield, {
-      native: true, local: true, timing, independentLimit: () => independentLimit(hooks.head().mode),
+      native: true, local: true, timing, spare: part ? spare : undefined,
+      independentLimit: () => independentLimit(hooks.head().mode),
     }).catch((error: unknown) => {
       for (const cell of s.cells ?? []) cell?.destroy()
       throw error
@@ -186,8 +197,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       const outputs = part ? outputSpan(part.frames, offset, final) : outputsIn(a + offset, b + offset, stream.next + offset, step)
       const span = { frames: [a, b] as [number, number], ...outputs }
       const instants = instantsOf(a + offset, span.first, span.outputs, step)
-      // The scout's frames are gone. At most one shot of float32 luma is alive and it is released before
-      // allocating the gate, so the gate never needs to evict another shot to make room.
+      // Only a later section of this shot can reuse the full precision targets.
       const j = await sh.judge(a, b, -source.base, s, wanted, 'float32', {
         span, instants, submitMs: 12, inTime: beginGate, due: wanted, room: () => () => {},
       })
@@ -288,6 +298,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
   const advance = async (state: Long, through: number, close?: 'cut' | 'end') => {
     while (hooks.active()) {
       if (!hooks.head().pieces || discardUntilCut) {
+        clearSpare()
         for (const f of frames.splice(0)) f.destroy()
         discardUntilCut = true
         saved.advance(through + 1)
@@ -324,6 +335,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
   let paused = false
   const pause = () => {
     paused = true
+    clearSpare()
     idle?.close()
     idle = undefined
     saved.trim()
@@ -424,6 +436,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
         if (final) await finish(final)
       } else if (rolling && !paused && hooks.active()) idle = src
     } finally {
+      clearSpare()
       if (src !== idle) src.close()
     }
   }

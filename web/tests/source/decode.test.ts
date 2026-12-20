@@ -568,6 +568,26 @@ describe('one decoder and upload buffer across analysis passes', () => {
     expect(card.live.size).toBe(0)
   })
 
+  it('overwrites returned full precision targets only on linking reads', async () => {
+    world = fresh({ planes: {} })
+    const card = onCard()
+    const spare: GPUBuffer[] = []
+    const src = await frameSource(card.gpu, feed, { native: true, spareLuma32: spare })
+    try {
+      const first = await src.range(0, 1, 'float32')
+      spare.push(...first.luma)
+      const scan = await src.range(2, 2)
+      expect(spare).toHaveLength(2)
+      scan.luma[0]!.destroy()
+      const next = await src.range(3, 5, 'float32')
+      expect(spare).toEqual([])
+      expect(new Set([...first.luma, ...next.luma]).size).toBe(3)
+      expect(card.dispatches()).toBe(6)
+      for (const frame of next.luma) frame.destroy()
+    } finally { src.close() }
+    expect(card.live.size).toBe(0)
+  })
+
   it('refuses an unverified linking range without handing on any luma', async () => {
     world = fresh({ planes: { changeV: true } })
     const card = onCard()

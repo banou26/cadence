@@ -1,7 +1,7 @@
 import type { Gpu } from '../../src/device.ts'
 import type { Pace } from '../../src/pace.ts'
 import type { Feed } from '../../src/source/decode.ts'
-import type { GateAsk } from '../../src/analyse/shadow.ts'
+import type { GateAsk, SectionBuffers } from '../../src/analyse/shadow.ts'
 import type { Decision, Deferred } from '../../src/stream/measure.ts'
 import type { Retained } from '../../src/stream/planes.ts'
 import type { CadenceMode } from '../../src/stream/messages.ts'
@@ -16,6 +16,7 @@ import { append, feedOf, windowOf } from '../../src/stream/window.ts'
 
 const state = vi.hoisted(() => ({
   inspect: undefined as ((feed: Feed) => Promise<void>) | undefined,
+  buffers: vi.fn<(spare?: SectionBuffers) => void>(),
   reader: vi.fn(),
   exact: true, native: true, open: true, live: 0, fail: false, cuts: new Set<number>(),
   checked: [] as number[][], partial: false, end: 'judged', now: -1,
@@ -104,8 +105,9 @@ vi.mock('../../src/scout/index.ts', () => ({ scout: async (_g: Gpu, pace: Pace) 
 }) }))
 vi.mock('../../src/analyse/shadow.ts', () => ({
   timingFor: () => ({}),
-  shadowOn: async (_g: unknown, feed: Feed, _gate: unknown, options: { timing: unknown, independentLimit: () => number | undefined }) => ({
+  shadowOn: async (_g: unknown, feed: Feed, _gate: unknown, options: { timing: unknown, independentLimit: () => number | undefined, spare?: SectionBuffers }) => ({
     judge: async (a: number, b: number, offset: number, _s: unknown, _active: unknown, kept: string, ask: GateAsk) => {
+      state.buffers(options.spare)
       await state.inspect?.(feed)
       state.readers.push(!!feed.planes)
       state.timing.push(options.timing)
@@ -155,6 +157,7 @@ beforeEach(() => {
   state.gate = undefined
   state.stop = undefined
   state.inspect = undefined
+  state.buffers.mockReset()
   state.epoch = 0
   state.playing = true
   state.shifts = []
@@ -490,6 +493,39 @@ describe('a fresh analysis of the player’s stream', () => {
     expect(state.checked).toEqual([[370, 389, -366]])
     await reader.destroy()
     expect(state.live).toBe(0)
+  })
+
+  it.for(['cut', 'pause', 'error', 'wait'] as const)('shares temporary buffers only across consecutive sections until %s', async (stop) => {
+    state.pieces = true
+    state.playing = false
+    const { s, reader } = await setup()
+    const freeLuma = vi.fn(), freeColour = vi.fn()
+    const luma = { destroy: freeLuma } as unknown as GPUBuffer
+    const colour = { destroy: freeColour } as unknown as GPUBuffer
+    state.buffers.mockImplementationOnce((spare) => {
+      expect(spare).toEqual({ luma: [], colour: [] })
+      spare!.luma.push(luma)
+      spare!.colour.push(colour)
+      if (stop === 'error') throw new Error('motion check failed')
+      if (stop === 'pause') reader.pause()
+    }).mockImplementationOnce((spare) => {
+      expect(spare!.luma[0]).toBe(stop === 'pause' ? undefined : luma)
+      expect(spare!.colour[0]).toBe(stop === 'pause' ? undefined : colour)
+    })
+    if (stop === 'cut') state.cuts.add(370)
+    append(s, [...group(0, 380), ...group(380, 12)])
+    const scanning = reader.scan(s.groups[0]!)
+    if (stop === 'error') await expect(scanning).rejects.toThrow('motion check failed')
+    else {
+      await scanning
+      expect(state.buffers).toHaveBeenCalledTimes(stop === 'cut' ? 3 : 2)
+    }
+    expect(freeLuma).toHaveBeenCalledOnce()
+    expect(freeColour).toHaveBeenCalledOnce()
+    await reader.destroy()
+    expect(state.live).toBe(0)
+    expect(freeLuma).toHaveBeenCalledOnce()
+    expect(freeColour).toHaveBeenCalledOnce()
   })
 
   it('waits through frame 359, then releases two cores and finishes the last one at the next cut', async () => {

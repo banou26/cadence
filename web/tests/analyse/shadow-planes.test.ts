@@ -4,13 +4,13 @@ import type { FrontSample } from '../../src/gate/order.ts'
 import type { Feed } from '../../src/source/decode.ts'
 
 import { describe, expect, it, vi } from 'vite-plus/test'
-import { shadowOn } from '../../src/analyse/shadow.ts'
+import { shadowOn, type SectionBuffers } from '../../src/analyse/shadow.ts'
 import { H, W } from '../../src/host.ts'
 import { planeWindow } from '../../src/stream/planes.ts'
 import { recorder } from '../render/recorder.ts'
 
 const mock = vi.hoisted(() => ({
-  estimate: vi.fn(), order: vi.fn(), convert: vi.fn(), stats: { submits: 0, paced: 0, longestGpu: 0 },
+  estimate: vi.fn(), order: vi.fn(), convert: vi.fn(), link: vi.fn(), stats: { submits: 0, paced: 0, longestGpu: 0 },
   retain: undefined as undefined | ((data: Uint8Array) => { convert: (target: GPUBuffer) => void, destroy: () => void }),
   noNoise: new Error('Incomplete RGB noise measurement.'),
   noGrid: new Error('Incomplete RGB lighting grid.'),
@@ -31,7 +31,9 @@ vi.mock('../../src/link/solve.ts', async (load) => ({
 vi.mock('../../src/link/tracks.ts', () => ({
   tracksOn: async () => ({ stats: { opsMs: {} }, align: { stats: mock.stats }, destroy() {} }),
 }))
-vi.mock('../../src/source/i420.ts', () => ({ i420On: async () => ({ convert: mock.convert, retain: mock.retain, destroy() {} }) }))
+vi.mock('../../src/source/i420.ts', () => ({ i420On: async () => ({
+  convert: mock.convert, retain: mock.retain, link: async () => mock.link, destroy() {},
+}) }))
 vi.mock('../../src/gate/evidence.ts', () => ({ orderOn: mock.order, NO_NOISE: mock.noNoise, NO_GRID: mock.noGrid }))
 
 /** (bands1) What a test of the order's bounds sets: `front` the count every sampled front gives (the share of the
@@ -40,7 +42,7 @@ vi.mock('../../src/gate/evidence.ts', () => ({ orderOn: mock.order, NO_NOISE: mo
  * track `step` / 2 px every frame; `limit` the shadow's independentLimit (the live player's: undefined in Auto, 1 in
  * Keep); `local` (default true); `bands` the shadow's option; (samplings1 repair) `weak`: one weak rigid chain (support
  * 0.0007, under REF.SUPPORT) that solves to a track moving `weak` px a frame, the one track whose fronts count `front`. */
-type Bounds = { front?: number, support?: number, jump?: number, limit?: () => number | undefined, local?: boolean, bands?: OrderBands, weak?: number }
+type Bounds = { front?: number, support?: number, jump?: number, limit?: () => number | undefined, local?: boolean, bands?: OrderBands, weak?: number, reuse?: boolean }
 
 const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 'defer' | 'still' | 'noise' | 'grid' | 'conflict' | 'force' = 'pass', extra = 0, stationary = false, o: Bounds = {}) => {
   const count = 40, base = 101
@@ -87,6 +89,7 @@ const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 
   mock.rigid = weak ? [{ support: weak.support, rigid: true }] : []
   mock.kept = weak && { track: weak, matrices: [] }
   const uploads = new Map<GPUBuffer, Uint8Array>()
+  const spare: SectionBuffers | undefined = o.reuse ? { luma: [], colour: [] } : undefined
   const active = () => r.made.filter((b) => !b.destroyed && b.bytes === 1920 * 1080 * 8)
   mock.convert.mockImplementation((data: Uint8Array, target: GPUBuffer) => {
     expect(active().length).toBeLessThanOrEqual(24)
@@ -108,6 +111,7 @@ const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 
     })
     const live = new Set(active().map((b) => b.id))
     expect(live.size).toBeLessThanOrEqual(24)
+    for (const buffer of spare?.colour ?? []) expect(live.delete((buffer as GPUBuffer & { id: number }).id)).toBe(true)
     for (const id of buffers) expect(live.delete(id)).toBe(true)
     for (const id of live) expect(offsets.length === 3 && noiseBuffers.has(id)).toBe(true)
     groups.push(uploads.size)
@@ -136,7 +140,7 @@ const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 
     },
   })
   const shadow = await shadowOn(r.g, frames.source(feed, base, base, base + count - 1), () => undefined, {
-    local: o.local ?? true, native: true, ...((conflict || end === 'defer' || end === 'still') && { independentLimit: () => end === 'force' ? 1 : undefined }),
+    local: o.local ?? true, native: true, spare, ...((conflict || end === 'defer' || end === 'still') && { independentLimit: () => end === 'force' ? 1 : undefined }),
     ...(o.limit && { independentLimit: o.limit }), ...(o.bands && { bands: o.bands }),
   })
   const kept = Array<GPUBuffer>(count).fill({} as GPUBuffer)
@@ -145,17 +149,35 @@ const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 
     ms: { wall: 0, gpu: {} }, noise: { tau: 0.02, stepped: false, picks: [], moves: [], gains: [], rounds: [] },
   }
   try {
-    const result = await shadow.judge(base, base + count - 1, -base, scouted, undefined, { f16: kept, f32: kept })
+    const judge = () => shadow.judge(base, base + count - 1, -base, scouted, undefined, spare ? 'float32' : { f16: kept, f32: kept })
+    mock.link.mockClear()
+    const result = await judge()
+    if (spare) {
+      expect(spare.luma).toHaveLength(count)
+      expect(spare.colour.length).toBeGreaterThan(0)
+      const targets = new Set([...spare.luma, ...spare.colour])
+      expect(targets.size).toBe(count + spare.colour.length)
+      expect(await judge()).toMatchObject({ stage: result.stage })
+      expect(new Set([...spare.luma, ...spare.colour])).toEqual(targets)
+      expect(mock.link).toHaveBeenCalledTimes(count * 2)
+    }
     if (!conflict && !['still', 'noise', 'grid'].includes(end) && !extra && !Object.keys(o).length) expect(result.stage).toBe(['refuse', 'defer'].includes(end) ? 'layers' : 'moved')
     return { groups, asked, uploads: [...uploads.values()], stored, result }
   } finally {
     mock.rigid = []
     mock.kept = undefined
+    if (spare) for (const b of [...spare.luma, ...spare.colour]) b.destroy()
     expect(active()).toEqual([])
     shadow.destroy()
     for (const b of r.made) expect(r.calls.filter((c) => c === `destroy #${b.id}`)).toHaveLength(1)
   }
 }
+
+it('reuses the same targets for the next section without skipping any conversions', async () => {
+  const { groups } = await run(2, 0, 'pass', 0, false, { reuse: true })
+  expect(groups).toHaveLength(8)
+  expect(Math.max(...groups)).toBeLessThanOrEqual(24)
+})
 
 it.for(['noise', 'grid'] as const)('declines only the current shot when %s evidence is incomplete', async (end) => {
   const { result, groups } = await run(2, 0, end)

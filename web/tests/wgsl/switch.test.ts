@@ -84,7 +84,7 @@ describe('the switch of a fused step', () => {
     expect(calls['maps.wgsl bilinear']).toEqual({ fmaP: 3 })
     expect(calls['arithmetic.wgsl samplePositionP']).toEqual({ fmaExact: 1 })
     expect(calls['arithmetic.wgsl fmaP']).toEqual({ fma: 1, fmaExact: 1 })
-    expect(calls['words.wgsl pinnedWords']).toEqual({ fma: 1, fmaExact: 1, fmaP: 3 })
+    expect(calls['words.wgsl pinnedWords']).toEqual({ fma: 1, fmaExact: 1, fmaP: 6 })
     const exact = Object.entries(calls).filter(([, c]) => c.fmaExact).map(([f]) => f).sort()
     expect(exact).toEqual(['arithmetic.wgsl fmaP', 'arithmetic.wgsl samplePositionP', 'words.wgsl pinnedWords'])
     const fmaP = Object.entries(calls).filter(([, c]) => c.fmaP).map(([f]) => f).sort()

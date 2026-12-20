@@ -1,13 +1,12 @@
 import type { Gpu, Power } from '../src/device.ts'
 
 import { bind, open, pipeline, read, scoped, storage, uniform } from '../src/device.ts'
-import { exactOf } from '../src/link/exact.ts'
+import { exactOf, wordsCode } from '../src/link/exact.ts'
 import { EXPECTED } from '../src/link/host-word-data.ts'
 import { hostReport } from '../src/link/host-word.ts'
 import { buildCases } from '../src/link/words.ts'
 import * as P from '../src/link/pinned.ts'
-import { arithmetic } from '../src/wgsl/arithmetic.ts'
-import wordsWgsl from '../src/wgsl/words.wgsl?raw'
+import { arithmetic, fusedMode } from '../src/wgsl/arithmetic.ts'
 
 // (pin1, step 2) The pinned functions of arithmetic.wgsl on the card (tests/pinned.gpu.test.ts): exactOf's words entry
 // against the exact host model, exactOf's time with and without it on fresh devices, and divCR and pinSqrt against
@@ -74,8 +73,7 @@ export const pinnedTimes = async (power: Power, n: number) => {
     try {
       const t0 = performance.now()
       // a comment alone is dropped before the driver's compiler (its cache hit at 2.4 ms here): the default word changed
-      const code = `${arithmetic()}\n${wordsWgsl}`.replace('vec2u(0xffffffffu)', `vec2u(${(Math.random() * 2 ** 32) >>> 0}u)`)
-      if (code === `${arithmetic()}\n${wordsWgsl}`) throw new Error('the words text has no default word to change')
+      const code = wordsCode(fusedMode(), drawn())
       const module = g.device.createShaderModule({ code })
       await module.getCompilationInfo()
       await g.device.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint: 'pinnedWords' } })

@@ -15,6 +15,7 @@ import { gpuWait } from '../completion.ts'
 import { bind, pipeline, popScopes, storage, uniform } from '../device.ts'
 import { f32 } from '../host.ts'
 import { arithmetic, fusedMode, type Fused } from '../wgsl/arithmetic.ts'
+import double from '../wgsl/double.wgsl?raw'
 import wordsWgsl from '../wgsl/words.wgsl?raw'
 import { finer, inverse } from './chains.ts'
 import { matrixWords, voteBody, voteBytes } from './card.ts'
@@ -111,7 +112,7 @@ const notRun = (why: string, mode: Fused = fusedMode()): WordsReport =>
 const wordsPipes = new WeakMap<GPUDevice, Map<Fused, Promise<GPUComputePipeline>>>()
 /** The words' text in a mode of the switch (`cold`: the check's salt, else 0). */
 export const wordsCode = (mode: Fused, cold: number) =>
-  arithmetic(mode) + '\n' + (cold ? salted(wordsWgsl, 'vec2u(0xffffffffu)', `vec2u(${cold}u)`) : wordsWgsl)
+  [arithmetic(mode), double, cold ? salted(wordsWgsl, 'vec2u(0xffffffffu)', `vec2u(${cold}u)`) : wordsWgsl].join('\n')
 /** (tests/link/exact.test.ts holds that the module is made of wordsCode in the mode given) */
 export const wordsPipeline = (device: GPUDevice, cold: number, mode: Fused) => {
   // (pin1, step 5b) one a device and mode of the switch: the words run in the mode the session's kernels use

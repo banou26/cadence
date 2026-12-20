@@ -66,7 +66,7 @@ export const MODULES: string[][] = [
   ['arithmetic.wgsl', 'ranges.wgsl', 'evidence.wgsl'],
   ['arithmetic.wgsl', 'ranges.wgsl', 'evidence.wgsl', 'holds.wgsl'],
   ['arithmetic.wgsl', 'ranges.wgsl', 'evidence.wgsl', 'still-rgb.wgsl'],
-  ['arithmetic.wgsl', 'words.wgsl'],
+  ['arithmetic.wgsl', 'double.wgsl', 'words.wgsl'],
 ]
 
 export const ROLES: Record<string, Role> = {

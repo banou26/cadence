@@ -186,3 +186,15 @@ if (process.env.CADENCE_COST === '1') describe.for(POWERS)('the kinds\' cost on 
     writeResult(`kernel-cost-${power}.json`, { power, rev, kinds, before: then, after: now, twinless: mixed })
   }, 1_800_000)
 })
+
+// (pin1, step 5 repair, review K2) CADENCE_SEEDS_COST=1: the seeds' total, the library's scout with its seeds on a
+// made-up shot (harness/seeds-cost.ts), each kind's GPU time a run, written to results/seeds-cost-<power>.json, not
+// held. The same file and test run in a tree of an earlier commit give the total before (web/NOTES.md, step 5's cost).
+if (process.env.CADENCE_SEEDS_COST === '1') describe.for(POWERS)('the seeds\' total on %s (written, not held)', (power) => {
+  it('the scout with its seeds on a made-up shot', async () => {
+    const r = await call(page, 'seedsCost', [power, 24, Number(process.env.CADENCE_COST_RUNS ?? 7)], 1_200_000)
+    expect(r.uncaptured).toEqual([])
+    expect(r.timestamps).toBe(true)
+    writeResult(`seeds-cost-${power}.json`, r)
+  }, 1_800_000)
+})

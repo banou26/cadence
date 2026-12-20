@@ -13,6 +13,7 @@ import { renderCanvas, renderDirect, renderCase, renderFrames, renderPositions, 
 import { scoutCase, scoutTable } from './scout.ts'
 import { pinnedAgainst, pinnedTimes, pinnedWords } from './pinned.ts'
 import { kernelCost, kernelWords } from './kernels.ts'
+import { seedsCost } from './seeds-cost.ts'
 import { stagesSession, takeSubmits, tapSubmits } from './stages.ts'
 import { fftLines, normalSums, peakEdges, refinementWeights, seedsAround, seedsMaps, seedsPass, seedsPeaks, seedsRanks, seedsShot, seedsSurfaces, seedsZooms, zoomOffset } from './seeds.ts'
 import trivialWgsl from './trivial.wgsl?raw'
@@ -63,7 +64,7 @@ const trivial = async (power: Power, count = 1 << 20) => {
   })
 }
 
-const entries = { latencyRun, pauseHunt, soundJoins, soundProbe, soundRun, soundSamples, playRun, adapters, trivial, support, formats, rate, ways, scoutCase, scoutTable, tabLuma, normalSums, refinementWeights, seedsAround, seedsMaps, fftLines, peakEdges, seedsSurfaces, seedsPeaks, seedsZooms, zoomOffset, seedsShot, seedsPass, seedsRanks, pattern, planned, seekProbe, lastPictures, planeSamples, sourceLuma, sourceRun, sourceScout, renderCase, renderFrames, renderCanvas, renderDirect, renderPositions, renderZoom, renderTab, renderTally, renderOwn, renderTime, play, renderCapture, stagesSession, tapSubmits, takeSubmits, pinnedWords, pinnedTimes, pinnedAgainst, kernelWords, kernelCost }
+const entries = { latencyRun, pauseHunt, soundJoins, soundProbe, soundRun, soundSamples, playRun, adapters, trivial, support, formats, rate, ways, scoutCase, scoutTable, tabLuma, normalSums, refinementWeights, seedsAround, seedsMaps, fftLines, peakEdges, seedsSurfaces, seedsPeaks, seedsZooms, zoomOffset, seedsShot, seedsPass, seedsRanks, pattern, planned, seekProbe, lastPictures, planeSamples, sourceLuma, sourceRun, sourceScout, renderCase, renderFrames, renderCanvas, renderDirect, renderPositions, renderZoom, renderTab, renderTally, renderOwn, renderTime, play, renderCapture, stagesSession, tapSubmits, takeSubmits, pinnedWords, pinnedTimes, pinnedAgainst, kernelWords, kernelCost, seedsCost }
 
 declare global {
   interface Window {

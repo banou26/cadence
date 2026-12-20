@@ -154,6 +154,35 @@ const compareScans = async (g: Gpu, depth: 8 | 10, bytes: Uint8Array, benchmark:
   }
 }
 
+/** Read a retained analysis picture after the next decode overwrites all transient buffers. */
+export const retainedColours = async (power: Power, depth: 8 | 10) => {
+  const g = await open(power)
+  try {
+    const size = { width: 3840, height: 2160 }
+    const convert = await i420On(g, depth, true, size)
+    const target = storage(g.device, W * H * 8)
+    try {
+      const bytes = i420Layout(size, depth).bytes
+      const input = depth === 8 ? new Uint8Array(bytes) : new Uint16Array(bytes / 2)
+      for (let i = 0; i < input.length; i++) input[i] = (31 * i ^ (i >> 11)) & ((1 << depth) - 1)
+      const picture = new Uint8Array(input.buffer)
+      const original = convert.convert(picture)
+      const first = await hash(await read(g.device, original, target.size))
+      const retained = convert.retain!(picture)
+      try {
+        const next = convert.convert(picture.fill(0))
+        retained.convert(target)
+        const saved = await hash(await read(g.device, target, target.size))
+        const second = await hash(await read(g.device, next, target.size))
+        return { first, saved, second, errors: [...g.uncaptured] }
+      } finally { retained.destroy() }
+    } finally {
+      target.destroy()
+      convert.destroy()
+    }
+  } finally { g.device.destroy() }
+}
+
 /** Compare packed display history to full RGBA16 on the same device, through preparation,
  * fractional motion, border selection and final codes. */
 export const compareHistory = async (power: Power, size: Size, depth: 8 | 10) => {

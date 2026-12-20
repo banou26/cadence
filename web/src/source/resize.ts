@@ -49,9 +49,9 @@ export const resizeOn = async (device: GPUDevice, source: Size, target: Size, de
   const raw = storage(device, input.bytes)
   const taps = storage(device, resizeTable(source, target))
   const group = bind(device, kernel, [raw, taps, dest])
-  const encode = (pass: GPUComputePassEncoder) => {
+  const encode = (pass: GPUComputePassEncoder, target = dest) => {
     pass.setPipeline(kernel)
-    pass.setBindGroup(0, group)
+    pass.setBindGroup(0, target === dest ? group : bind(device, kernel, [raw, taps, target]))
     pass.dispatchWorkgroups(Math.ceil(output.bytes / 4 / 256))
   }
   return { raw, encode, destroy: () => { raw.destroy(); taps.destroy() } }

@@ -11,6 +11,7 @@ import { recorder } from '../render/recorder.ts'
 
 const mock = vi.hoisted(() => ({
   estimate: vi.fn(), order: vi.fn(), convert: vi.fn(), stats: { submits: 0, paced: 0, longestGpu: 0 },
+  retain: undefined as undefined | ((data: Uint8Array) => { convert: (target: GPUBuffer) => void, destroy: () => void }),
   noNoise: new Error('Incomplete RGB noise measurement.'),
   noGrid: new Error('Incomplete RGB lighting grid.'),
   // the margin each linking was given (chains' fifth argument)
@@ -30,7 +31,7 @@ vi.mock('../../src/link/solve.ts', async (load) => ({
 vi.mock('../../src/link/tracks.ts', () => ({
   tracksOn: async () => ({ stats: { opsMs: {} }, align: { stats: mock.stats }, destroy() {} }),
 }))
-vi.mock('../../src/source/i420.ts', () => ({ i420On: async () => ({ convert: mock.convert, destroy() {} }) }))
+vi.mock('../../src/source/i420.ts', () => ({ i420On: async () => ({ convert: mock.convert, retain: mock.retain, destroy() {} }) }))
 vi.mock('../../src/gate/evidence.ts', () => ({ orderOn: mock.order, NO_NOISE: mock.noNoise, NO_GRID: mock.noGrid }))
 
 /** (bands1) What a test of the order's bounds sets: `front` the count every sampled front gives (the share of the
@@ -170,6 +171,23 @@ it.for([0, 4])('borrows only verified scan slots with a mutable decoder prefix o
     if (n >= prefix) expect(bytes).toBe(stored[n])
     else expect(bytes).toEqual(stored[n])
   }
+})
+
+it.for(['pass', 'noise', 'throw'] as const)('compacts only borrowed large pictures and frees every copy on %s', async (end) => {
+  const releases: ReturnType<typeof vi.fn>[] = []
+  mock.retain = (data) => {
+    const saved = data.slice(), destroy = vi.fn()
+    releases.push(destroy)
+    expect(saved[0]).toBeLessThan(20)
+    return { convert: (target) => mock.convert(saved, target), destroy }
+  }
+  try {
+    const pending = run(2, 20, end)
+    if (end === 'throw') await expect(pending).rejects.toThrow('colour interrupted')
+    else await pending
+    expect(releases.length).toBeGreaterThan(0)
+    for (const release of releases) expect(release).toHaveBeenCalledOnce()
+  } finally { mock.retain = undefined }
 })
 
 it('keeps the noise pictures for the colour check when there are no front samples', async () => {

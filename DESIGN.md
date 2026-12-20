@@ -1498,6 +1498,10 @@ identity, even when a nearby transform passes the stationary test.
 
 The native colour checks may borrow a verified plane from the scan only while that
 exact view stays immutable through judgment. Copy other views before the next decode.
+When a copy would exceed a ten-bit picture on the analysis grid, run the same
+resize pass into a private GPU buffer and retain only those filtered planes.
+The diagnostic hash still describes the original samples. Release every retained
+buffer after the colour checks, including when a shot is refused or interrupted.
 Batch the sample triples by centre across tracks, at most eight per batch.
 Keep only expanded pictures needed by the next batch and, in any spare
 slots, pictures already available for the final colour pairs. Keep at most

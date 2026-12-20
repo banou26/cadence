@@ -9,6 +9,9 @@ import { BT709, lumaParams } from './host.ts'
 import { resizeOn } from './resize.ts'
 import { cellSize, i420Layout, REFERENCE, rgbaPitch, type Size } from './size.ts'
 
+/** A private filtered picture for the colour checks, valid until the owner destroys it. */
+export type RetainedPlanes = { convert: (target: GPUBuffer) => void, destroy: () => void }
+
 /** Convert a checked planar 4:2:0 frame to the renderer's RGBA16 words. Unless the caller supplies its own
  * destination the buffer is reused. Submit every read of it before the next conversion, in queue order.
  * With scan enabled, convert can also write the scout's packed half precision luma in the same pass.
@@ -37,7 +40,7 @@ export const i420On = async (g: Gpu, depth: 8 | 10 = 8, scan = false, source: Si
   const picture = storage(device, rgbaPitch(store.width) * store.height * 8)
   const group = bind(device, pipe, [input, picture])
   const tail = new Uint8Array(4)
-  const submit = (data: Uint8Array, kernel: GPUComputePipeline, bindings: GPUBindGroup) => {
+  const write = (data: Uint8Array) => {
     if (data.byteLength !== bytes) throw new Error('incomplete I420 frame')
     // WebGPU writes whole words. The last chroma row need not end on a word boundary.
     const full = bytes - bytes % 4
@@ -46,15 +49,41 @@ export const i420On = async (g: Gpu, depth: 8 | 10 = 8, scan = false, source: Si
       tail.set(data.subarray(full))
       device.queue.writeBuffer(upload, full, tail)
     }
+  }
+  const submit = (data: Uint8Array | undefined, kernel: GPUComputePipeline, bindings: GPUBindGroup) => {
+    if (data) write(data)
     const encoder = device.createCommandEncoder()
     const pass = encoder.beginComputePass()
-    resize?.encode(pass)
+    if (data) resize?.encode(pass)
     pass.setPipeline(kernel)
     pass.setBindGroup(0, bindings)
     pass.dispatchWorkgroups(Math.ceil(width / 32), Math.ceil(store.height / 16))
     pass.end()
     device.queue.submit([encoder.finish()])
   }
+  // Colour evidence may need many non-consecutive frames after a decoder reuses its slots.
+  // A 10-bit UHD copy costs four times as much as its entire filtered analysis picture.
+  const retain = scan && resize && bytes > input.size ? (data: Uint8Array): RetainedPlanes => {
+    write(data)
+    const saved = storage(device, input.size)
+    try {
+      const encoder = device.createCommandEncoder()
+      const pass = encoder.beginComputePass()
+      resize.encode(pass, saved)
+      pass.end()
+      device.queue.submit([encoder.finish()])
+      return {
+        convert: (target) => {
+          if (target.size !== picture.size) throw new Error('incorrect RGBA16 buffer size')
+          submit(undefined, pipe, bind(device, pipe, [saved, target]))
+        },
+        destroy: () => saved.destroy(),
+      }
+    } catch (error) {
+      saved.destroy()
+      throw error
+    }
+  } : undefined
   const convert = (data: Uint8Array, target = picture, frame?: GPUBuffer) => {
     if (target.size !== picture.size) throw new Error('incorrect RGBA16 buffer size')
     if (frame) {
@@ -70,5 +99,5 @@ export const i420On = async (g: Gpu, depth: 8 | 10 = 8, scan = false, source: Si
       submit(data, kernel, bind(device, kernel, [input, undefined, row, frame]))
     }
   })
-  return { convert, link, destroy: () => { resize?.destroy(); input.destroy(); picture.destroy(); row?.destroy() } }
+  return { convert, retain, link, destroy: () => { resize?.destroy(); input.destroy(); picture.destroy(); row?.destroy() } }
 }

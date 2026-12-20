@@ -16,6 +16,7 @@ import type { OrderBands } from '../gate/bands.ts'
 import type { Costs } from '../gate/card.ts'
 import type { Check, Judged } from '../gate/policy.ts'
 import type { Feed, FrameSource, Kind } from '../source/index.ts'
+import type { RetainedPlanes } from '../source/i420.ts'
 import type { Scouted } from '../scout/index.ts'
 import type { Track } from '../record/track.ts'
 import type { Shot } from '../record/index.ts'
@@ -687,7 +688,8 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
       const want = plan.frames
       const lo = Math.min(...want), hi = Math.max(...want)
       const bytes = new Map<number, GPUBuffer>()
-      const raw = new Map<number, Uint8Array>()
+      const raw = new Map<number, Uint8Array | RetainedPlanes>()
+      const digests = tapOn() ? new Map<number, string>() : undefined
       const planes = (await source()).planes
       if (local && !planes) return out('unreadable', 'native colour is unavailable', { tracks: briefs })
       const drop = (keep?: ReadonlySet<number>) => {
@@ -707,14 +709,19 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
         const took = (t: Record<string, number>) => add('read3', t, ['decode', 'copy', 'check', 'luma', 'wall'])
         let ok3 = true
         if (planes) {
-          // A full picture is 16.6 MB. Keep the sampled I420 bytes on the host and
-          // expand at most eight triples at a time, even when many tracks overlap.
+          // Borrow immutable scan slots. Otherwise keep at most the filtered
+          // picture per sample and expand at most eight triples at a time.
           const t = stages()
           for (let q = lo; q <= hi; q += CHUNK) {
             await held()
             const got = await planes.read(base + a + q, base + a + Math.min(hi, q + CHUNK - 1), async (n, data, _row, kd) => {
               const f = n - base - a
-              if (sample(f, kd)) raw.set(f, feed.holds?.(n, data) ? data : data.slice())
+              if (!sample(f, kd)) return
+              digests?.set(f, h64(data))
+              const saved = feed.holds?.(n, data) ? data : planes.retain?.(data) ?? data.slice()
+              const prior = raw.get(f)
+              raw.set(f, saved)
+              if (prior && !(prior instanceof Uint8Array)) prior.destroy()
             }, t)
             if (got.verdict !== 'frames') { ok3 = false; break }
           }
@@ -734,7 +741,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
         frames.read3 = hi - lo + 1
         frames.kept = Math.max(frames.kept, want.size)
         ms.read3 = performance.now() - t0
-        if (tapOn()) tapStage('planes3', { frames: [...raw].sort(([x], [y]) => x - y).map(([f, d]) => [f, h64(d)]) })
+        if (digests) tapStage('planes3', { frames: [...digests].sort(([x], [y]) => x - y) })
         if (!ok3 || (planes ? raw : bytes).size !== want.size) return out('unreadable', 'the third read was refused', { tracks: briefs })
         if (mixed) return out('unreadable', 'the shot\'s frames came in two kinds', { tracks: briefs })
 
@@ -746,7 +753,9 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
             if (planes && !bytes.has(q)) {
               const target = storage(device, W * H * 8)
               bytes.set(q, target)
-              planes.convert(raw.get(q)!, target)
+              const saved = raw.get(q)!
+              if (saved instanceof Uint8Array) planes.convert(saved, target)
+              else saved.convert(target)
             }
             return bytes.get(q)!
           }
@@ -817,6 +826,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
         }
       } finally {
         drop()
+        for (const saved of raw.values()) if (!(saved instanceof Uint8Array)) saved.destroy()
       }
     } catch (error) {
       if (error !== INVALID_MATRIX) throw error

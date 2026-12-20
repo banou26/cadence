@@ -10,6 +10,13 @@ const channel = (luma10: number, colour = 0) =>
   Math.max(0, Math.min(65535, (((luma10 - 512) * 9539 * 128 + colour) >> 14) + 33387))
 
 describe.for(['default', 'low-power'] as const)('picture dimensions on %s', (power) => {
+  it.for([8, 10] as const)('retains the same %i-bit UHD colour evidence after decoder reuse', async (depth) => {
+    const result = await call(page, 'retainedColours', [power, depth])
+    expect(result.errors).toEqual([])
+    expect(result.first).not.toBe(result.second)
+    expect(result.first).toBe(result.saved)
+  })
+
   it.for([8, 10] as const)('rebuilds every %i-bit input sample from compact history without changing the output', async (depth) => {
     const result = await call(page, 'compareHistory', [power, { width: 321, height: 179 }, depth])
     expect(result.errors).toEqual([])

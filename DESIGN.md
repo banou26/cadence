@@ -798,17 +798,23 @@ The owner, 20 Dec 2026: "We should analyze scenes over 15s wtf? There's no reaso
 pieces as its frames come (`episode.cores`, `shots`):
 
 - **The cut of a long shot is a function of the shot alone, made as the stream comes.** Count the shot's frames from
-  0. Cores of `PIECE` = 240 frames from its first frame: core k is frames 240k to 240k + 239. Core k closes once
-  frame 240k + 263 is in without a cut, and its piece is frames max(0, 240k - 24) to 240k + 263: the core with
+  0. Cores of `PIECE` = 120 frames from its first frame: core k is frames 120k to 120k + 119. Core k closes once
+  frame 120k + 143 is in without a cut, and its piece is frames max(0, 120k - 24) to 120k + 143: the core with
   `MARGIN` = 24 frames on either side, none before the shot's first. The cut, or the range's end, ends the last core:
-  what no closed core holds, 24 to 263 frames, read with the 24 frames before it and none past the cut. So a core is
-  known 24 frames after its last frame; the first only once frame 360 shows the shot is long.
-- **Bounds.** No piece is over 288 frames, on the card one at a time: on the 36 pieces of the twelve long shots of
-  the seven reference episodes a piece took 6.26 GiB of the card at most (`torch.cuda.max_memory_allocated`; a piece
-  of 317 frames had run out at 7.06 GiB, long1, 19 Dec 2026). On the host the shot's frames wait until frame 360 as
-  for any shot (with the frame that shows it is longer, SHOT + 1), then only those a piece still to come reads: from
-  the open core's first frame less 24, at most 288, the frames no piece will read dropped before the next is pulled.
-  A run of such a shot with its neighbours peaked at 9.1 GiB of host memory under the 12 GiB cap.
+  what no closed core holds, 24 to 143 frames (at least the margin, as the core before it closed only with the margin
+  past it in; under PIECE + MARGIN, or it would have closed too), read with the 24 frames before it and none past the
+  cut. So a core is known 24 frames after its last frame, but none before the shot is known to be long: at frame 361
+  (its index 360) cores 0 and 1 close at once (pieces 0 to 143 and 96 to 263), and core 2 (from frame 240) is open.
+- **Bounds.** No piece is over 168 frames, on the card one at a time: on the 67 pieces of the twelve long shots of
+  the seven reference episodes a piece took 4.38 GiB of the card at most (`torch.cuda.max_memory_allocated`; with
+  cores of 240, pieces of 288 frames, 6.26; a piece of 317 frames had run out at 7.06 GiB, long1, 19 Dec 2026). On
+  the host the shot's frames wait until frame 360 as for any shot (with the frame that shows it is longer, SHOT + 1),
+  then only those a piece still to come reads: from the open core's first frame less 24, at most 168, the frames no
+  piece will read dropped before the next is pulled. A run of such a shot with its neighbours peaked at 8.8 GiB of
+  host memory under the 12 GiB cap (9.1 with cores of 240). Counted with the decoder's frames ahead, a made pan of
+  5,000 frames in one shot keeps at most 490 decoded frames alive at once (5.8 GiB at 1080 lines), as the worst
+  short shot of the episodes does (long2-review's `big.py`, with cores of 240 and of 120): a long shot costs the
+  host no more than a shot of 360 frames.
 - **A piece is converted as a shot is**: `convert_shot` on its frames under the run's policy, given every output
   whose nearest frame lies in the piece, so its margins are judged too (held, refused, counted in the fallback and in
   nothing to gain) and the checks that look back see at a core's first output what a whole shot would show:
@@ -826,11 +832,13 @@ pieces as its frames come (`episode.cores`, `shots`):
   `cli.OFF` = 1 px apart at any of them (the reference's own line for a seam that breaks, and about what a viewer
   resolves of a whole picture at a 1080-line distance: one minute of arc), ALL those outputs between source frames
   are written as their nearest source frame, so for a twelfth of a second the move steps as the source does. Where
-  only one moved, both pieces' outputs are written as made. Measured on the ending of Yani Neko 01 (six joints
-  where both moved): the two leads place the hand-over's outputs within 0.0009 px of each other (their steps over
-  the 48 shared frames within 0.12 px), so none is held; against one window of 360 frames centred on the joint the
+  only one moved, both pieces' outputs are written as made. Measured on the twelve long shots with cores of 120 (15
+  joints where both moved, 14 of them in the ending of Yani Neko 01): the two leads place the hand-over's outputs
+  within 0.0016 px of each other (their steps over the 48 shared frames within 0.075 px), so none is held. With cores
+  of 240 (the ending's six joints): within 0.0009 px; against one window of 360 frames centred on the joint the
   joined outputs are within 0.036 px, where the same tracks differ from the window by up to 0.064 px far from any
-  joint (two fits of the same frames: the joint adds nothing). A test forces 2 px (held) and 0.5 px (not).
+  joint (two fits of the same frames: the joint adds nothing). Tests force 2 px (held), 0.5 px (not), and 1.9 px at
+  two corners with 0 at the other two (held).
 - **The record.** A long shot's `mode` is 'pieces' when a piece moved and 'repeat' when none did (every output then
   its source frame, as a refused shot: a reader of the old modes is right about it), its `why` "N frames, over 360:
   in P pieces, M moved". A reader that knows only 'moved', 'layers' and 'repeat' stops on 'pieces' rather than
@@ -842,24 +850,32 @@ pieces as its frames come (`episode.cores`, `shots`):
   the frames both read, px at the corners), `hand-over apart` (the largest over the outputs around it) and `held`.
   `frame` counts in the range's frames, as a piece's `frames` and `core`; `held` in the shot's frames, as a piece's
   `held`. `run.json` is unchanged. A shot with a piece lost to an error is named at the run's end (`failed`).
-- **Cost.** The 48 frames of each joint are analysed twice: on the twelve long shots, 8,828 frames for 7,676 (15%
-  more). A piece that moves took 10 to 50 s on the PC's card (shared), about what a shot of its length takes.
-- **The last piece, chosen by what converts** (long2's `rules.tsv`, the twelve long shots): this rule converts 76.0 s
-  of their 320.2 s. A last piece read back to 288 frames gave the same pictures (it recorded 6.9 s more as moved, a
-  core whose lead moved only in the read back, its outputs its source frames within the encoder's noise), so it reads
-  its margin only. Cores of near equal length (`cli.pieces` with the shot's length known, at the same bound)
-  convert 90.6 s, by where they fall: Youjo Senki S2 01's opening credits (8.0 s for 5.9), its whip pan at 13:07 (8.1
-  for 0), the ending of Yani Neko 01 (74.5 for 70.1); that cut needs the whole shot before its first piece, which
-  the browser, meeting the shot as it plays, does not have.
+- **Cost.** The 48 frames of each joint are analysed twice: on the twelve long shots, 10,316 frames for 7,676 (34%
+  more; 8,828 with cores of 240). A piece that moves took 10 to 50 s on the PC's card (shared), about what a shot of
+  its length takes.
+- **The size of the cores, chosen by what converts** (long2-repair's `shots.tsv`, the twelve long shots): cores of 120
+  convert 99.5 s of their 320.2 s, cores of 240 76.0 s. A stretch whose own picture spoils a piece's verdict (a still
+  part, a second motion, a weak lead) spoils 5 s and not 10: Youjo Senki S2 01's opening from 0:05.0 (10.9 s for
+  5.9), its whip pan's first 5 s at 13:07 (5.0 for 0), the last 3.5 s of Wistoria 2nd Season 01's shot of 20:33.0
+  (from 20:48.0; for 0), Tongari Boushi no Atelier 01 at 6:59 (5.0 for 0), the ending of Yani Neko 01 to 23:29.2
+  (75.1 for 70.1). Two of those verdicts sit near their bound of 0.5%: Youjo's core from 0:05.0 holds still on 0.47%
+  of the frame, the ending's last moved core changes 0.60% of the picture.
+- **The last piece, chosen by what converts** (long2's `rules.tsv`, with cores of 240): it converted 76.0 s of the
+  320.2 s. A last piece read back to 288 frames gave the same pictures (it recorded 6.9 s more as moved, a core whose
+  lead moved only in the read back, its outputs its source frames within the encoder's noise), so it reads its margin
+  only. Cores of near equal length (`cli.pieces` with the shot's length known, at the same bound) converted 90.6 s, by
+  where they fall: Youjo Senki S2 01's opening credits (8.0 s for 5.9), its whip pan at 13:07 (8.1 for 0), the ending
+  of Yani Neko 01 (74.5 for 70.1); that cut needs the whole shot before its first piece, which the browser, meeting
+  the shot as it plays, does not have.
 - **What it cannot do.** Where one piece converts and its neighbour is refused, the move turns smooth, or stops being
   smooth, at a frame that is not a cut: no picture is wrong (each output is a moved one its own piece's checks passed
   or a source frame to the bit), but a viewer may see the glide start or stop in mid shot (Youjo Senki S2 01 at
-  0:10.0; the ending of Yani Neko 01 at 23:24.2, its last 13.8 s original). A piece's verdict is its own: a still
-  part, a weak lead or nothing to gain is read over its frames, its margins' outputs included, so where the cut falls
-  decides what converts, and a piece whose lead moves only in its margins can be 'moved' while its core shows its
-  source frames. A joint that holds steps for a twelfth of a second. The browser library still passes a long shot
-  through. A writer error in a shot in pieces stops the run, as a pass-through's did: it is not converted again in
-  software.
+  0:05.0; the ending of Yani Neko 01 at 23:29.2, its last 8.8 s original; with cores of 120, six such joints on the
+  twelve long shots). A piece's verdict is its own: a still part, a weak lead or nothing to gain is read over its
+  frames, its margins' outputs included, so where the cut falls decides what converts, and a piece whose lead moves
+  only in its margins can be 'moved' while its core shows its source frames. A joint that holds steps for a twelfth
+  of a second. The browser library still passes a long shot through. A writer error in a shot in pieces stops the
+  run, as a pass-through's did: it is not converted again in software.
 
 ## 5. Layout
 

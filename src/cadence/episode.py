@@ -64,10 +64,11 @@ CALM = 6
 STAYS = 0.6
 SHOT = 360
 # A shot over SHOT frames is converted in pieces (`cores`): cores of PIECE frames, each read with MARGIN frames on
-# either side. 240 is what fits the card: a piece of 317 frames ran out at 7.06 GiB, 240 with its margins peaked at
-# 4.73 (long1, 19 Dec 2026). A last piece read back to 288 frames gave the same pictures on the 12 long shots of seven
-# episodes (long2, 20 Dec 2026), so it reads its margin only.
-PIECE = 240
+# either side. 120 (the lead's decision, 20 Dec 2026): what a stretch that spoils a piece's verdict spoils is 5 s, not
+# 10, and a piece is at most 168 frames on the card (one of 317 ran out at 7.06 GiB, long1, 19 Dec 2026). A last
+# piece read back to 288 frames gave the same pictures on the 12 long shots of seven episodes (long2, 20 Dec 2026,
+# cores of 240), so it reads its margin only.
+PIECE = 120
 # The longest look back of a check that holds outputs: `torn twice` holds an output at t where one at s, t - s <=
 # PERSIST, was torn too. A core's first output lies from c - 1/2 (c its first frame), so the outputs it must see
 # reach back to c - PERSIST - 1/2, those of frame c - PERSIST: a margin of PERSIST frames holds them, one less does

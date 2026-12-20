@@ -1268,7 +1268,7 @@ def pieced(frames, instants, sink, clock, **more):
     return {'mode': 'spy', 'why': ['spy']}
 
 
-@pytest.mark.parametrize('bounds', [(360, 240, 24), (20, 8, 3), (10, 4, 2), (6, 4, 1)])
+@pytest.mark.parametrize('bounds', [(360, 120, 24), (20, 8, 3), (10, 4, 2), (6, 4, 1)])
 def test_the_pieces_of_a_long_shot_partition_it_none_over_its_bound_with_its_margins_and_none_past_the_cut(
         monkeypatch, bounds):
     """Cores of PIECE frames from the shot's first, the cut ending the last (MARGIN to PIECE + MARGIN - 1 frames), each
@@ -1490,25 +1490,28 @@ def long_pan(tmp_path_factory, device):
 
 def test_a_pan_of_500_frames_in_pieces_shows_around_its_joint_what_one_shot_of_it_shows_within_a_few_codes(
         long_pan, device, written, monkeypatch, tmp_path):
-    """In two pieces (cores 0-239 and 240-499, the last read from frame 216), each tracked on its own frames, and as one
-    shot of 500 frames: both move; the two leads place the hand-over's outputs within a tenth of a pixel of each other, so
-    it holds nothing, and around it (frames 237 to 242) the outputs differ from the one shot's over 4 codes on at most
-    0.1% of the picture (measured 20 Dec 2026: 0.019 px apart at the hand-over; over 2 codes on 2 of its 15 outputs, at
-    most 0.07% of the picture; the worst pixel 4.2 codes)."""
+    """In four pieces (cores 0-119, 120-239, 240-359 and 360-499, the last read from frame 336), each tracked on its own
+    frames, and as one shot of 500 frames: all move; at each joint the two leads place the hand-over's outputs within a
+    tenth of a pixel of each other, so it holds nothing, and around it (frames c - 3 to c + 2) the outputs differ from
+    the one shot's over 4 codes on at most 0.1% of the picture (measured 20 Dec 2026: 0.0005 to 0.036 px apart at the
+    hand-overs; over 4 codes on at most 0.024% of the picture, the worst pixel 28 codes, where far from any joint, inside
+    the cores, one pixel differs by up to 41 codes and frame 72's output by over 4 codes on 0.16%: two fits of the same
+    frames, the joint adds nothing)."""
     report, = episode.shots(long_pan, tmp_path, io.FPS_OUT, device)
     pieces = dict(written)
     written.clear()
     monkeypatch.setattr(episode, 'SHOT', 1000)
     whole, = episode.shots(long_pan, tmp_path, io.FPS_OUT, device)
-    hand = report['joints'][0]
     times = render.times(500, FPS, io.FPS_OUT)
     out = [image for name in episode.videos(report) for image in pieces[f'{name}.mp4']]
-    near = [k for k, t in enumerate(times) if 237 <= render.nearest(t, 500) <= 242]
-    codes = [(out[k].float() - written['000.mp4'][k].float()).abs().amax(0) / 257 for k in near]
-    assert [p['mode'] for p in report['pieces']] == ['moved', 'moved'] and whole['mode'] == 'moved'
-    assert hand['frame'] == 240 and hand['steps apart'] < cli.OFF and hand['hand-over apart'] < 0.1 and hand['held'] == []
-    assert len(out) == len(written['000.mp4']) == len(times)
-    assert all(float((c > 4).float().mean()) <= 0.001 for c in codes) and max(float(c.max()) for c in codes) > 0
+    assert [p['mode'] for p in report['pieces']] == ['moved'] * 4 and whole['mode'] == 'moved'
+    assert [j['frame'] for j in report['joints']] == [120, 240, 360] and len(out) == len(written['000.mp4']) == len(times)
+    for hand in report['joints']:
+        c = hand['frame']
+        near = [k for k, t in enumerate(times) if c - 3 <= render.nearest(t, 500) <= c + 2]
+        codes = [(out[k].float() - written['000.mp4'][k].float()).abs().amax(0) / 257 for k in near]
+        assert hand['steps apart'] < cli.OFF and hand['hand-over apart'] < 0.1 and hand['held'] == []
+        assert all(float((x > 4).float().mean()) <= 0.001 for x in codes) and max(float(x.max()) for x in codes) > 0
 
 
 def test_the_record_of_a_shot_in_pieces_has_each_piece_and_each_joint_and_its_video_every_output(

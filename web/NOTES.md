@@ -10288,3 +10288,252 @@ peak lost or gained, or other tops). Either means a margin other than this one m
 The test needs the PC's golden data, so it did not run here. On this Mac: `npm run check` (the test's file type-checks
 with `peaksOff` typed) and the unit test above, which fails with the filter loosened to the pair's number alone (2 of
 4 tests) or to its peaks without its tops (1 of 4).
+
+## One switch for the fused step, 20 December 2026
+
+pin1, step 5b. Steps 3 and 5 made every fused step of the reference (a b + c rounded once: mix4's three steps, the
+maps' bilinear read) by fmaExact, about thirty pinned operations for one. On this Mac that made the pairs' energies 2.41
+times step 4's time and the seeds' total 1.082 times (the plan's line is 1.05), and no card measured so far needed it:
+mix4 and mix4P gave the same bits on 2^20 reads here, and the scout, which reads through mix4's own fma, gave the same
+stage on this GPU, an RTX 5090 and the integrated AMD adapter. The lead decided: one switch, the card's own fma by
+default, the exact emulation kept and tested for a card that does not truly fuse.
+
+### The switch
+
+[src/wgsl/arithmetic.wgsl](src/wgsl/arithmetic.wgsl), beside fmaExact:
+
+```wgsl
+fn fmaP(a: f32, b: f32, c: f32, z: f32) -> f32 {
+  if (FUSED_BY_CARD) { return pin(fma(a, b, c), z); }
+  return fmaExact(a, b, c, z);
+}
+```
+
+FUSED_BY_CARD is a const of the module's text, never an override and never a uniform, so that a compiler sees it and
+drops the other arm. The file does not declare it. The host writes its one line before the file, in ONE PLACE:
+[src/wgsl/arithmetic.ts](src/wgsl/arithmetic.ts) `arithmetic(mode)` gives `const FUSED_BY_CARD: bool = true;` (or
+`false`), a newline, then the file. Every module of the library and of the harness that joins arithmetic.wgsl takes its
+text from `arithmetic()` (15 files of src, 7 of the harness); a module made from the file alone does not compile.
+tests/wgsl/switch.test.ts holds that no other file imports arithmetic.wgsl itself (but harness/kernels.ts, which plants
+faults into the text and joins it by `arithmetic(mode, text)`).
+
+- The default is `FUSED = 'card'` in src/wgsl/arithmetic.ts. An exact build is that one line made `'exact'`.
+- A whole session can ask the other mode (a diagnostic): the worker's diagnostic ask takes `fused: 'exact'` beside the
+  tap (src/stream/messages.ts DiagnosticAsk, src/stream/worker.ts), before the session's first message; the harness has
+  an entry `askFused`, and tests/rig.ts calls it from `CADENCE_FUSED=exact` (or `card`) for the whole page. The texts
+  joined at import (the renderer's and the evidence's, which call no fmaP) keep the default.
+- mix4P (pairs.wgsl, interval.wgsl) and maps.wgsl's bilinear call fmaP for their three fused steps.
+- samplePositionP keeps fmaExact: its correction is not a fused step of the reference. The reference rounds the
+  normalized coordinate once; samplePositionP reaches that one rounding by an exact remainder and a correction, which
+  needs the fused value on every card. A card's split fma would move it, and the switch's default would then let it.
+- The host model (src/link/pinned.ts) did not change: a true fused step and fmaExact are the same number.
+  tests/wgsl/switch.test.ts holds that the model's fmaExact is the BigInt fma (fmaRef) on 20,000 drawn triples, among
+  them more than 1,000 where a product rounded before its sum gives another f32, for either mode.
+
+### The zero
+
+fmaP takes its caller's zero as every named function does: mix4P's (pairs.wgsl `pair.zero`, interval.wgsl the caller's
+`params.zero`), maps.wgsl's bilinear `size.zero`. No binding and no override was added.
+
+### Where the pinned sequence is not the old one on a card that does not fuse
+
+In the default mode, against step 5 (993a96d): where a card's fma is not a true fma (it makes a product and a sum), the
+three fused steps of mix4P (pairs.wgsl `reading`: the ranges' low and high and the mean; interval.wgsl `outside`: the
+low and high, so the scout's r0, m4 and the bounds) and of maps.wgsl's bilinear (`zoomed`, the 41 scales) give that
+card's split value, not the reference's fused one. Step 5 gave the fused value there by fmaExact on every card. On a card
+whose fma is a true fma both give the same bits. In the mode 'exact' the sequence is step 5's, operation by operation.
+Against the kernels before any pin (6470417), the default mode is the old true fma with its result through the barrier.
+
+### The lint
+
+tests/wgsl/lint.ts: `fma` is allowed in a pinned text only as fmaP's one call, written as pin's first argument itself,
+in the file that holds fmaExact (the pinned part of arithmetic.wgsl). Any other fma is counted: a bare fma in a kernel,
+fmaP's fma outside pin, a second function with an fma in pin, a second fma in fmaP, fmaP's fma kept in a let first or
+negated inside pin or given to pin3, a kernel's own fmaP. Nine fixtures (tests/wgsl/lint.test.ts); five mutants of the
+rule each fail one of them (any function, no count, no fmaExact beside it, any barrier, a negation keeping the mark),
+and the old lint fails 8 tests. fmaP joined the named functions (NAMED). The walk of the pinned part of arithmetic.wgsl
+(the bodies' test) now reads the switch's line too, and refuses four new plants: fmaP's fma outside pin, as a plain
+product and sum (`pin(a * b + c, z)`), a second function with an fma in pin, and the switch made an override.
+counts.json did not move (857 in the WGSL lint; the host lint 0 in 69 files, one new: src/wgsl/arithmetic.ts).
+
+### The words
+
+exactOf's words keep 4,096 cases. The 8 cases of step 5's bilinear read (family `fuse`) are a new family, `fused`: fmaP
+as the kernels use it, mix4P's chain (4, op 23: a product then three fused steps, half precision corners and full ones)
+and maps.wgsl's bilinear chain as maps.wgsl writes it (4, op 28: its value and the sum after the second step). Each is
+drawn until a product rounded before its sum gives another first word than the fused step: 8 of 8 tell the two apart
+(step 5's 8 told 4). They are drawn from a generator of their own, and the 56 words step 5's cases drew there are drawn
+and dropped: the other 4,088 cases are the same as before, word for word.
+
+The report (src/link/words.ts `WordsReport.fused`) says, in the session's mode:
+- 'card': "this card's own fused step is a true one on the 8 cases", or "this card's own fused step is not a true one
+  (k of 8 cases apart)". The family counts in `differ` like the other held families;
+- 'exact': "the fused step is emulated (fmaExact): the card's own fma is not asked", or that the emulation's chains are
+  not the model's.
+An imagined card that splits its fma (tests/link/words.test.ts) differs in `fused` (8) and in no other held family; its
+control of the card's own fma (`cardFma`) differs too, as a control. In the mode 'exact' the same card differs only in
+that control. The words' pipeline is made once a device and a mode (src/link/exact.ts).
+
+On this Mac, on both adapters, in both modes: 0 differ, `fused` 0 of 8 apart, the same 159 controls as before (64 plain
+multiply-adds, 64 plain sums, 16 divisions, 15 roots; the card's own fma control 0). One-off plants of the file
+(restored after): fmaP's card arm as `padd(pmul(a, b, z), c, z)` (a split fma) gives `fused` 8 of 8 apart and the report
+"not a true one"; as `pin(a * b + c, z)` gives 0 apart, because this card's compiler fuses a plain product and sum.
+
+### The kernel words in both modes (tests/kernels.gpu.test.ts)
+
+Every pinned kernel runs with the switch on the card's own fma and on fmaExact, against the one model
+(harness/kernels.ts `kernelWords(power, kernel, plant, mode)`; the result files of the mode 'exact' end in `-exact`).
+On this Mac all are equal to the model on both adapters in both modes: fft 4,698,048 words, peaks 99,852, maps 4,017,600,
+luma 7,290,000, align 359,552, normal 20,480, pairs 12,765,683, identity 1,036,805.
+
+| Plant | What | Apart (both adapters) |
+| --- | --- | --- |
+| fused-card-plain | fmaP's fma as `pin(a * b + c, z)` (maps) | 0 in both modes |
+| fused-card-plain-pairs | the same (pairs) | 0 in both modes |
+| fused-card-split | fmaP's fma as a product and a sum each pinned (maps) | 185,481 with the card's fma, 0 exact |
+| fused-exact-split | fmaExact as a product and a sum (maps) | 185,481 exact, 0 with the card's fma |
+| fused-exact-split-pairs | the same (pairs) | 34,191 exact, 0 with the card's fma |
+| mix4-split | mix4P's second step as a product and a sum | 11,407 in both modes |
+| maps-unfused | the bilinear's first fused step as a product and a sum | 68,408 in both modes |
+
+THE PLAIN PLANT OF THE MODE 'card' IS SEEN BY THE LINT ONLY ON THIS GPU: Apple's compiler fuses `a * b + c` into a
+true fma. On a card that does not fuse a plain product and sum, its words would differ as fused-card-split's do.
+
+THE EDGE'S COVER (step 5's verifier V1). decisive's made-up means now hold their cover: with `edge` in the result,
+`hit` must be 32,400 and `reversed` and `fused` each over 12,000 (24,271 and 20,297 here). harness/kernels.ts
+`decisiveEdge` takes told from the pair's own inputs (`base(around).told`), not computed a second time. Red first: the
+verifier's plant (no draw: `tries < 0`) with CADENCE_PLANT=pairs-sumsq-order gave every word the model's (0 apart: the
+hole) and fails on `hit` (0, not 32,400). Unplanted the draws are the same as before (hit 32,400, 24,271, 20,297), and
+pairs-sumsq-order alone gives 404,060 apart as in step 5.
+
+### The card's own answers (this Mac, 26 shots, both builds, two engines)
+
+The example was built in a clone of 5054444 in scratch, twice: as the library ships (build `pin5b-5054444`, the cadence
+worker 772,674 bytes, sha256 3472dfcf...) and with the one line `FUSED = 'exact'` (build `pin5b-exact-5054444`, the
+same commit with that line changed and nothing else, as `git diff` showed; worker 772,675 bytes, sha256 419f7d8f...;
+the bundled default reads `?? "exact"`). The lead's scripts ran the 26 shots of machine2's jobs, 26 of 26 each, none
+failed, and tools/stages-compare.ts compared them with step 5's second run (`mac-pin5-on-26-b`):
+- the shipped build, run a (`mac-pin5b-on-26-a`, the build's first run): 26 of 26 the same at every stage. It proves
+  nothing alone; it held no odd `seeds.zoom` this time;
+- run b (`mac-pin5b-on-26-b`, the records of the build): 26 of 26 THE SAME AT EVERY STAGE, 0 decisions, 0 shares and 0
+  plans apart (with `--stages`); a against b: 26 of 26 the same;
+- WebKit (`mac-webkit-pin5b-on-26`): against step 5's Chromium b, `--require` of every stage through the candidates
+  (shot, cuts, planes, luma16, luma32, scout, seeds.fft, seeds.zoom, seeds.list, the noise rounds, bounds, pairs.pass,
+  pairs.refine, noise, candidates) passed on 26 of 26; what differs begins at `tracks.votes` (4 shares, 0 decisions),
+  as in step 5. Against step 5's WebKit run (`mac-webkit-pin5-on-26`): 26 of 26 the same at every stage;
+- the exact build (`mac-pin5b-exact-on-26`, its one run): 26 of 26 the same at every stage as step 5's b, and as this
+  build's b.
+So on this GPU no stage of any shot changed, in either engine, in either mode: this card's fma is a true fma in these
+kernels too.
+
+### Cost on this Mac
+
+THE KINDS. `CADENCE_COST=1 npm run test:gpu-local -- tests/kernels.gpu.test.ts -t cost`: the library's kernels in the
+mode 'card' and in the mode 'exact' against the kernel files of 3651ace (step 4's last) and of 6470417 (before any pin),
+each with the library's arithmetic.wgsl; 3 rounds alternating the four, 7 runs each, each kind a pass of its own 8 times
+over; medians of 21, ms a call, the default adapter:
+
+| Kind | 3651ace | 6470417 | card | exact | card / 3651ace | exact / 3651ace | card / 6470417 | exact / 6470417 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| highpass | 0.4669 | 0.3686 | 0.3768 | 0.5489 | 0.807 | 1.175 | 1.022 | 1.489 |
+| zoomed | 0.6472 | 0.4178 | 0.4342 | 0.6390 | 0.671 | 0.987 | 1.039 | 1.529 |
+| rowsForward | 1.1141 | 0.9093 | 1.1059 | 1.1059 | 0.993 | 0.993 | 1.216 | 1.216 |
+| crossCols | 1.1387 | 1.0404 | 1.1469 | 1.1387 | 1.007 | 1.000 | 1.102 | 1.094 |
+| rowsInverse | 1.1305 | 0.9257 | 1.1305 | 1.1305 | 1.000 | 1.000 | 1.221 | 1.221 |
+| zoom Q | 0.8684 | 0.7537 | 0.8684 | 0.8765 | 1.000 | 1.009 | 1.152 | 1.163 |
+| refine | 3.7519 | 3.2932 | 3.7519 | 3.7519 | 1.000 | 1.000 | 1.139 | 1.139 |
+| prepAround | 0.1393 | 0.1393 | 0.1556 | 0.1556 | 1.118 | 1.118 | 1.118 | 1.118 |
+| energies | 0.2458 | 0.2376 | 0.2703 | 0.5571 | 1.100 | 2.267 | 1.138 | 2.345 |
+| decisive | 0.1802 | 0.1966 | 0.2048 | 0.4669 | 1.136 | 2.591 | 1.042 | 2.375 |
+| gains | 0.2785 | 0.2949 | 0.3277 | 0.8028 | 1.176 | 2.882 | 1.111 | 2.722 |
+| rbest | 0.1393 | 0.1393 | 0.1638 | 0.4260 | 1.176 | 3.059 | 1.176 | 3.059 |
+| reading | 0.2294 | 0.2294 | 0.2458 | 0.4997 | 1.071 | 2.179 | 1.071 | 2.179 |
+| bound | 0.0164 | 0.0246 | 0.0246 | 0.0246 | 1.500 | 1.500 | 1.000 | 1.000 |
+| all 22 kinds | 13.6233 | 12.1569 | 13.4676 | 15.3846 | 0.989 | 1.129 | 1.108 | 1.265 |
+
+The other kinds (halveFrame, halveMap, windowMeans, cols, tiles, merge, zoom H, prepRange) read 0.833 to 1.012 of
+3651ace in both modes. Low-power (the same GPU): all 22 kinds 0.989 and 1.127 of 3651ace, 1.107 and 1.262 of 6470417;
+energies 1.138 and 2.379 of 3651ace. Chrome quantizes the stamps (about 0.008 ms a call here), so a kind under 0.05 ms
+says little (the bound). highpass reads like zoomed though its text is the same in every mode (0.3768 against 0.5489):
+it is compiled from the same maps.wgsl module, and the measured difference is the measurement's, not explained here.
+
+THE SEEDS' TOTAL. `CADENCE_SEEDS_COST=1 CADENCE_COST_RUNS=7 ... -t total`: the library's scout with its seeds on the
+made-up shot of 24 frames (harness/seeds-cost.ts), one session a tree, alternated 3 rounds: clones of 3651ace and
+6470417 with harness/seeds-cost.ts, its entry in harness/main.ts and this tests/kernels.gpu.test.ts copied in (and, at
+6470417, kernels.gpu.test.ts added to gpu-local's list), the main tree in the mode 'card', and with CADENCE_FUSED=exact.
+Every run of every tree: "goes on", 23 pairs, 3 candidates a pair. Medians of 21 runs, ms a run (the whole shot), the
+default adapter:
+
+| Kinds | 3651ace | 6470417 | card | exact | card / 3651ace | exact / 3651ace | card / 6470417 | exact / 6470417 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| the seeds (every kind after the scout's own) | 321.32 | 296.88 | 319.29 | 365.89 | 0.994 | 1.139 | 1.075 | 1.232 |
+| the pairs' kinds (rbest, bound, energies, decisive) | 56.30 | 56.82 | 60.62 | 104.14 | 1.077 | 1.850 | 1.067 | 1.833 |
+| the scout's own (still counts and picks) | 13.57 | 14.16 | 14.29 | 17.37 | 1.053 | 1.280 | 1.009 | 1.227 |
+| scale maps (the zoomed maps) | 13.89 | 9.90 | 9.70 | 13.96 | 0.698 | 1.005 | 0.980 | 1.411 |
+| rbest | 8.91 | 8.98 | 10.75 | 29.56 | 1.206 | 3.316 | 1.197 | 3.292 |
+| energies | 19.07 | 19.33 | 20.25 | 33.95 | 1.062 | 1.780 | 1.047 | 1.756 |
+| decisive | 24.77 | 25.10 | 26.61 | 36.77 | 1.074 | 1.484 | 1.060 | 1.465 |
+| bound | 3.15 | 3.08 | 3.21 | 3.93 | 1.021 | 1.250 | 1.043 | 1.277 |
+
+Low-power: the seeds 318.31, 295.83, 317.85 and 365.17 (card 0.999 and exact 1.147 of 3651ace; 1.074 and 1.234 of
+6470417); the pairs' kinds 55.77, 56.62, 59.51, 104.14. The noise: the sessions' own medians of the seeds lie within
+2.6% of each other in every tree (3651ace 319.2 to 326.6, 6470417 295.9 to 297.3, card 316.6 to 324.7, exact 364.8 to
+370.0 on the default adapter). The longest pass (the median of the runs' longest): 10.49, 10.68, 11.08 and 21.89 ms
+(the most 11.27, 13.63, 12.91, 24.58); the longest job at most 1.31, 1.57, 1.44, 1.31 ms.
+
+SO, ON THIS MAC: the mode 'card' costs what step 4's kernels cost (the seeds 0.994; the pairs' kinds 1.077, paid back by
+the zoomed maps, which step 3 had made fmaExact: 0.698), and 1.075 of the kernels before any pin. The mode 'exact' is
+step 5's cost: 1.139 of 3651ace (step 5 measured 1.082 against 3651ace in its own sessions, which read 3651ace about 5%
+high; here 3651ace read 321.32 against step 5's 332.86). The plan's line (+5% for the seeds, 1.5 for the energies) is
+for the integrated AMD adapter: its numbers are the lead's.
+
+### What a card that does not truly fuse gets
+
+Today, in the default mode: its fused steps are its own split fma, so its seeds and the scout's reads part from the
+reference and from the other cards (the stages' words would show it), and exactOf's words REPORT it ("this card's own
+fused step is not a true one", family `fused`); the card keeps its analysis (the words are in REPORT mode until the
+plan's step 10).
+
+At the plan's last step it should get the other mode by itself: the analyst reads the words' `fused` family at startup
+and, where it differs, makes the session's modules with fmaExact (the mode 'exact') before the seeds and the scout make
+theirs, and states it on the page. That needs: the words run before the first module of the analysis is made (today
+exactOf runs once at the analyst's start, beside the probe: its order against the scout's and the seeds' pipelines must
+be held by a test); `askFused('exact')` called in the worker at that point (one call; the texts joined at import, the
+renderer's and the evidence's, call no fmaP today, and would have to be made at that call if they did); the words of the
+family run again in the mode 'exact' so that the card is held to the emulation's chains; and a test on a card that
+splits (a made-up card in the unit project, a planted text on a real one) that the session's kernels then give the
+model's words. None of this is built in this step.
+
+### What ran
+
+On this Mac:
+- the unit project, both lints and `npm run check` after every commit (the last: 2,193 passed and 84 skipped, 0
+  problems in 310 files). The WGSL lint's counts stayed 857; the host lint counts 0 in 69 files (68 and the new
+  src/wgsl/arithmetic.ts);
+- `npm run test:gpu-local`: after the switch, 32 of 32 in each session mode (40.2 s card, 40.9 s exact); after the
+  kernel words in both modes, 48 of 48 (59.6 s) and with CADENCE_FUSED=exact 48 of 48 (59.8 s); each plant above;
+- `npm run stage:alpha -- <scratch>` in the clone of 5054444: the dry run passed (alpha.11). index.js, index.d.ts and
+  colour.d.ts are the same bytes as at 993a96d; messages.d.ts changed (DiagnosticAsk's `fused`); the worker grew from
+  768,378 to 772,674 bytes (the same bytes as the example's worker);
+- the 26 shots and the cost above.
+
+Not run: anything on the PC. The cut finder's test with its named pair (it needs the PC's golden data), the kernel
+words in both modes on the RTX 5090 and the integrated AMD adapter, the reference's hardware tests (seeds, scout), the
+80 shots with both builds on three cards, and the cost in both modes on the integrated adapter.
+
+### Commands
+
+From `web/`, on this Mac (the PC through `rig/run.sh`, `npm run test:gpu`):
+
+```sh
+CADENCE_OUT="$out" npm run test:gpu-local                                  # the kernel words in both modes
+CADENCE_FUSED=exact CADENCE_OUT="$out" npm run test:gpu-local              # the whole session in the mode 'exact'
+CADENCE_PLANT=fused-card-split CADENCE_OUT="$out" npm run test:gpu-local -- tests/kernels.gpu.test.ts   # must fail
+CADENCE_COST=1 CADENCE_OUT="$out" npm run test:gpu-local -- tests/kernels.gpu.test.ts -t cost   # results/kernel-cost-<power>.json
+CADENCE_SEEDS_COST=1 CADENCE_COST_RUNS=7 CADENCE_OUT="$out" npm run test:gpu-local -- tests/kernels.gpu.test.ts -t total
+CADENCE_FUSED=exact CADENCE_SEEDS_COST=1 CADENCE_COST_RUNS=7 CADENCE_OUT="$out" npm run test:gpu-local -- tests/kernels.gpu.test.ts -t total
+# an exact build: the same commit with src/wgsl/arithmetic.ts `export const FUSED: Fused = 'exact'`
+node tools/stages-compare.ts "$records/mac-pin5-on-26-b" "$records/mac-pin5b-on-26-b" --stages
+node tools/stages-compare.ts "$records/mac-pin5-on-26-b" "$records/mac-pin5b-exact-on-26" --stages
+node tools/stages-compare.ts "$records/mac-pin5-on-26-b" "$records/mac-webkit-pin5b-on-26" --stages
+```

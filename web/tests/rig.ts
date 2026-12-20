@@ -5,12 +5,12 @@ import { spawn } from 'node:child_process'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { basename, dirname, join } from 'node:path'
-import { chromium } from 'playwright'
+import { chromium, webkit } from 'playwright'
 import { expect } from 'vite-plus/test'
 
 // What a gpu test needs: in the `gpu` project, from rig/run.sh, the Chrome it started (over CDP) and the dev server's
 // address; in the `gpu-local` project (CADENCE_GPU_LOCAL=1, a machine without the rig), a dev server and Playwright's
-// own Chromium, headless and muted, started here for each harness opened. Both: where results go (CADENCE_OUT).
+// own Chromium or WebKit, headless and muted, started here for each harness opened. Both: where results go (CADENCE_OUT).
 // Every call into the page carries a deadline, so a page that never answers fails the test instead of hanging it.
 
 const need = (name: string) => {
@@ -59,15 +59,22 @@ const devServer = async () => {
 }
 
 export const openHarness = async (): Promise<{ browser: Browser, page: Page, close: () => Promise<void> }> => {
+  const engine = process.env.CADENCE_ENGINE ?? 'chromium'
+  if (engine !== 'chromium' && !(local() && engine === 'webkit')) throw new Error('Choose chromium, or webkit with gpu-local.')
   const own = local() ? await devServer() : undefined
   const url = own?.url ?? rig().url
   let browser: Browser | undefined
   try {
-    browser = own
-      ? await chromium.launch({ channel: 'chromium', headless: true, args: ['--mute-audio'] })
-      : await deadline('connectOverCDP', 20_000, chromium.connectOverCDP(rig().cdp, { timeout: 20_000 }))
+    browser = !own ? await deadline('connectOverCDP', 20_000, chromium.connectOverCDP(rig().cdp, { timeout: 20_000 }))
+      : engine === 'webkit' ? await webkit.launch({ headless: true })
+      : await chromium.launch({ channel: 'chromium', headless: true, args: ['--mute-audio'] })
     const context = browser.contexts()[0] ?? await browser.newContext()
     const page = await context.newPage()
+    if (engine === 'webkit') await page.addInitScript(() => {
+      document.addEventListener('play', (e) => {
+        if (e.target instanceof HTMLMediaElement) { e.target.muted = true; e.target.volume = 0 }
+      }, true)
+    })
     const errors: string[] = []
     page.on('pageerror', (error) => errors.push(String(error)))
     await page.goto(`${url}/harness/`, { timeout: 30_000 })

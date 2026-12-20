@@ -20,7 +20,8 @@ export type Posted = {
   ms: number
 }
 
-export const stagesSession = async (base64: string, shots: number, ask: { on: boolean, power: Power } | null, ms = 240_000): Promise<Posted> => {
+export const stagesSession = async (base64: string, shots: number, ask: { on: boolean, power: Power } | null, ms = 240_000,
+  decoderUrl?: string): Promise<Posted> => {
   const data = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0)).buffer
   const out: Posted = { stages: [], submits: [], shots: [], decisions: [], originals: [], ms: 0 }
   let wake = () => {}
@@ -39,7 +40,7 @@ export const stagesSession = async (base64: string, shots: number, ask: { on: bo
   const t0 = performance.now()
   const { handle } = session(post)
   try {
-    handle({ type: 'start', init: data, pts: 0, from: 0 })
+    handle({ type: 'start', init: data, pts: 0, from: 0, decoderUrl })
     handle({ type: 'clock', epoch: 1, time: 0, playing: false, rate: 1, mode: 'auto', revision: 1 })
     handle({ type: 'fragment', data: data.slice(0) })
     handle({ type: 'end' })

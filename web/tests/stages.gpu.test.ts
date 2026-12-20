@@ -2,6 +2,8 @@ import type { Page } from 'playwright'
 import type { Posted } from '../harness/stages.ts'
 
 import { spawn } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { afterAll, beforeAll, expect, it } from 'vite-plus/test'
 import { firstDifference, stagesOf } from '../tools/stages-compare.ts'
 import { call, openHarness, writeResult } from './rig.ts'
@@ -86,17 +88,26 @@ const panOf = (p: Posted) => {
 const plainOf = (p: Posted) => ({ decisions: p.decisions, shots: p.shots })
 
 let page: Page, close: () => Promise<void>, clip: string, on: Posted
+let decoderUrl: string | undefined
 beforeAll(async () => {
   clip = await clipOf()
   ;({ page, close } = await openHarness())
+  if (process.env.CADENCE_ENGINE === 'webkit') {
+    const path = process.env.CADENCE_DECODER ?? resolve(import.meta.dirname,
+      '../../examples/media-player/node_modules/@banou/media-player/decoder/cadence-video.wasm')
+    if (!existsSync(path)) throw new Error('Set CADENCE_DECODER or install the example player for the WebKit stage test.')
+    decoderUrl = new URL('/cadence-test-decoder.wasm', page.url()).href
+    await page.route(decoderUrl, (route) => route.fulfill({ path, contentType: 'application/wasm' }))
+  }
 }, 180_000)
 afterAll(async () => { await close?.() })
 
 it('with the tap on, the same clip twice gives every stage the same words (but the diagnostic), every stage of the list in its order', async () => {
-  on = await call(page, 'stagesSession', [clip, SHOTS.length, { on: true, power: 'default' }], 290_000)
-  const again = await call(page, 'stagesSession', [clip, SHOTS.length, { on: true, power: 'default' }], 290_000)
+  on = await call(page, 'stagesSession', [clip, SHOTS.length, { on: true, power: 'default' }, undefined, decoderUrl], 290_000)
+  const again = await call(page, 'stagesSession', [clip, SHOTS.length, { on: true, power: 'default' }, undefined, decoderUrl], 290_000)
   writeResult('stages-run.json', { ms: [on.ms, again.ms], stages: on.stages.map(({ seq, stage, hash, text }) => ({ seq, stage, hash, bytes: text.length })), submits: on.submits })
   expect(on.originals).toEqual([])
+  expect(again.originals).toEqual([])
   expect(on.shots.map((s) => s.reason)).toHaveLength(SHOTS.length)
   expect(on.stages[0]!.stage).toBe('adapter')
   expect(on.stages.map((s) => s.seq)).toEqual(on.stages.map((_, i) => i + 1))
@@ -112,7 +123,7 @@ it('with the tap on, the same clip twice gives every stage the same words (but t
 }, 600_000)
 
 it('with the tap off, nothing is posted and the decisions, shares and plans are the tap\'s', async () => {
-  const off = await call(page, 'stagesSession', [clip, SHOTS.length, null], 290_000)
+  const off = await call(page, 'stagesSession', [clip, SHOTS.length, null, undefined, decoderUrl], 290_000)
   expect(off.stages).toEqual([])
   expect(off.submits).toEqual([])
   expect(off.originals).toEqual([])
@@ -127,7 +138,7 @@ it('reports default against low-power stage by stage, where the machine has two 
     writeResult('stages-adapters.json', { two: false, adapters })
     return
   }
-  const low = await call(page, 'stagesSession', [clip, SHOTS.length, { on: true, power: 'low-power' }], 290_000)
+  const low = await call(page, 'stagesSession', [clip, SHOTS.length, { on: true, power: 'low-power' }, undefined, decoderUrl], 290_000)
   const keyed = (p: Posted) => stagesOf({ job: { id: 'clip' }, stages: p.stages })
   const lows = new Map(keyed(low).map((s) => [s.key, s]))
   const rows = keyed(on).map((s) => {

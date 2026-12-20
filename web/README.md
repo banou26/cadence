@@ -99,8 +99,11 @@ cap=~/dev/agent/rigs/capped-run/capped.sh
 "$cap" -m 12 cadence-gpu-local env CADENCE_OUT="$out" npm run test:gpu-local
 ```
 
-The last command runs the stage tap's hardware test on a machine without the rig, such as the Mac, in Playwright's
-own headless and muted Chromium. Set `CADENCE_TAP=1` on a GPU run to log every link card and evidence submit to
+The last command checks the analysis stages, arithmetic and kernel results in Playwright's headless Chromium.
+Use `CADENCE_ENGINE=webkit` for the local WebKit checks. For the generated clip, WebKit needs access to the
+player's WebAssembly decoder. Install the example player or set `CADENCE_DECODER` to the local decoder file.
+Set `CADENCE_TAP=1` on a GPU run to log each submission
+for motion votes, alignment and colour evidence to
 `results/submits/`, and read it with `node tools/stages-submits.ts`. The stage tools `tools/stages-shots.ts`,
 `tools/stages-compare.ts` and `tools/stages-jobs.ts` decide listed shots paused against a build, compare two runs
 stage by stage, and pick the shots. [NOTES.md](NOTES.md) gives their commands.

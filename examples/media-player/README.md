@@ -100,7 +100,9 @@ entry points and workers against the files it packed. It leaves the archives in
 `packages/`. A fresh install from the manifest uses the published versions.
 
 The example copies the local libav worker and both WebAssembly builds into `public/`.
-The player package also provides Cadence's optional decoder. To test another build,
-place `cadence-video.wasm` in `packages/` before starting Vite. It supplies original
-planes for HEVC and for browsers that return H.264 as RGB. The video element must
-still support the original file.
+The player package also provides Cadence's optional decoder. It supplies original
+planes for HEVC and for browsers that return H.264 as RGB. Player 0.10.84 and
+earlier include a decoder limited to 1080p. For other sizes with those versions,
+[build the matching decoder](../../web/decoder/README.md) and put
+`cadence-video.wasm` in `packages/` before starting Vite or building the
+example. The video element must still support the original file.

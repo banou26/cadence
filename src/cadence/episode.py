@@ -1021,12 +1021,12 @@ def shots(source: Source, parts: Path, fps: Fraction = io.FPS_OUT, device: str =
                 del stack, shown, kept
             if ended:
                 break
+            host = {n: frame for n, frame in host.items() if n >= parts[-1].core[0] - MARGIN}
             got = pull(frames, None)
             if got is None or got[1]:
                 ended = True
                 continue
             host[have], have, got = got[0], have + 1, None
-            host = {n: frame for n, frame in host.items() if n >= parts[-1].core[0] - MARGIN}
         moved = sum(p['mode'] != 'repeat' for p in pieces)
         info = {'mode': 'pieces' if moved else 'repeat',
                 'why': [f'{have} frames, over {SHOT}: in {len(pieces)} pieces, {moved or "none"} moved'], 'pieces': pieces,

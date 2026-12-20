@@ -1585,14 +1585,18 @@ def test_a_piece_whose_move_is_ruled_out_after_it_wrote_it_writes_its_joints_out
         assert torch.equal(image, frames[n]) == (40 <= n <= 79 or t == math.floor(t)), t
 
 
+@pytest.mark.parametrize('bounds', [(6, 4, 1), (4, 6, 2)])
 def test_the_host_holds_no_more_of_a_long_shot_than_its_pieces_still_to_come_read(pal, device, written, monkeypatch,
-                                                                                  tmp_path):
-    """Every decoded frame counted while it lives: through the 24 frames of the pan in pieces with SHOT at 6, never
-    more than SHOT + 1 frames of the shot (SHOT and the one that shows it is longer) and those on their way to it."""
+                                                                                  tmp_path, bounds):
+    """Every decoded frame counted while it lives, the range decoded as it is asked for (no thread ahead): through the
+    24 frames of the pan in pieces, never more than SHOT + 1 frames (SHOT and the one that shows the shot is longer)
+    nor a piece's PIECE + 2 MARGIN (review G8: the frames no piece reads went only after the next was pulled, one
+    more for an instant)."""
     source, frames, estimate = pal
+    shot, piece, margin = bounds
     monkeypatch.setattr(tracks_, 'estimate', estimate)
-    monkeypatch.setattr(episode, 'AHEAD', 1)
-    small(monkeypatch, 6, 4, 1)
+    monkeypatch.setattr(episode, 'ahead', lambda items, depth: (item for item in items))
+    small(monkeypatch, *bounds)
     alive, most, decode = [0], [0], episode.decode
 
     def counted(*args):
@@ -1604,7 +1608,8 @@ def test_the_host_holds_no_more_of_a_long_shot_than_its_pieces_still_to_come_rea
 
     monkeypatch.setattr(episode, 'decode', counted)
     reports = list(episode.shots(source, tmp_path, io.FPS_OUT, device))
-    assert reports[0]['why'][0] == '24 frames, over 6: in 6 pieces, none moved' and most[0] <= 6 + 1 + 3
+    assert reports[0]['why'][0] == f'24 frames, over {shot}: in {len(episode.cores(24))} pieces, none moved'
+    assert most[0] <= max(shot + 1, piece + 2 * margin), most[0]
 
 
 def test_the_side_by_side_video_is_an_option_that_changes_nothing_else(source, device, written, monkeypatch, tmp_path):

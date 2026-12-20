@@ -547,3 +547,301 @@ export const alignStore = (jobs: Float32Array, cands: Float32Array, which: Uint3
     cands.set([jobs[8 * g + 4]!, jobs[8 * g + 5]!], 8 * k + 4)
   })
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// (pin1, step 5) pairs.wgsl, identity.wgsl and interval.wgsl
+
+/** a frame of half precision luma, two pixels a word, w x h: pixel (x, y)'s value and bits */
+const halfBitsAt = (f: Uint32Array, w: number, x: number, y: number) => { const i = y * w + x; return (f[i >>> 1]! >>> (16 * (i & 1))) & 0xffff }
+const lumaAt = (f: Uint32Array, w: number, x: number, y: number) => halfValue(halfBitsAt(f, w, x, y))
+const PW = 960, PH = 540, CW = 240, CELLS = 32400
+/** 1 / 960 as pairs.wgsl writes it: the bits of Math.fround(1 / 960) */
+export const INV960 = P.ofBits(0x3a888889)
+
+/** prepRange and prepAround: every pixel's 3 x 3 range of the frame as half bits (lo | hi << 16), and with `mean` its
+ * 3 x 3 mean (the pixels inside added in raster order, divOdd by their count) after the w h range words */
+export const prepare = (fb: Uint32Array, w: number, h: number, mean: boolean) => {
+  const out = new Uint32Array((mean ? 2 : 1) * w * h)
+  const means = new Float32Array(out.buffer, 4 * w * h, mean ? w * h : 0)
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      let lo = 0x7bff, hi = 0, s = 0
+      const r0 = Math.max(y - 1, 0), r1 = Math.min(y + 1, h - 1), c0 = Math.max(x - 1, 0), c1 = Math.min(x + 1, w - 1)
+      for (let r = r0; r <= r1; r++) {
+        for (let c = c0; c <= c1; c++) {
+          const b = halfBitsAt(fb, w, c, r)
+          lo = Math.min(lo, b)
+          hi = Math.max(hi, b)
+          s = padd(s, halfValue(b))
+        }
+      }
+      out[y * w + x] = (lo | (hi << 16)) >>> 0
+      if (mean) means[y * w + x] = P.divOdd(s, (r1 - r0 + 1) * (c1 - c0 + 1))
+    }
+  }
+  return out
+}
+
+/** a candidate as pairs.wgsl reads it: six numbers (a, b, tx, c, d, ty) and the model (0 identity, 1, 2) */
+export type PairCand = { six: number[], model: number }
+/** what the pairs' kernels read: the frames A and B, the identity's positions, the table of B (ranges, then means), tau's
+ * numbers as the Pair uniform holds them, the candidates */
+export type PairInputs = { fa: Uint32Array, xs: Float32Array, around: Uint32Array, w: number, h: number, cands: PairCand[],
+  t1: number, t2: number, tt: number, inv: number, told: number, four: number, t3: number }
+
+/** placeOf: the identity's positions, x + 960 tx under a translation, the similarity in units of 960 about the centre */
+export const placeOf = (p: PairInputs, c: PairCand, x: number, y: number) => {
+  if (c.model === 0) return { sx: p.xs[x]!, sy: p.xs[p.w + y]!, valid: true }
+  let sx: number, sy: number
+  const s = c.six
+  if (c.model === 1) {
+    sx = padd(P.wholeP(x), pmul(960, s[2]!))
+    sy = padd(P.wholeP(y), pmul(960, s[5]!))
+  } else {
+    const u = pmul(padd(P.wholeP(x), -959.5), INV960), v = pmul(padd(P.wholeP(y), -539.5), INV960)
+    const up = padd(padd(pmul(s[0]!, u), pmul(s[1]!, v)), s[2]!), vp = padd(padd(pmul(s[3]!, u), pmul(s[4]!, v)), s[5]!)
+    sx = padd(pmul(960, up), 959.5)
+    sy = padd(pmul(960, vp), 539.5)
+  }
+  const right = P.wholeP(p.w - 1), bottom = P.wholeP(p.h - 1)
+  const valid = sx >= 0 && sx <= right && sy >= 0 && sy <= bottom
+  return { sx: Math.min(Math.max(sx, 0), right), sy: Math.min(Math.max(sy, 0), bottom), valid }
+}
+
+/** reading: point (i, j) of the half grid under candidate c, against A's luma a: the residual outside B's range read
+ * bilinear (biP, mix4P), the mean read so when `full`, whether the place lies inside */
+export const pairReading = (p: PairInputs, c: PairCand, i: number, j: number, a: number, full: boolean) => {
+  const pl = placeOf(p, c, 2 * j, 2 * i)
+  const b = P.biP(pl.sx, pl.sy, p.w, p.h)
+  const at = [b.y0 * p.w + b.x0, b.y0 * p.w + b.x1, b.y1 * p.w + b.x0, b.y1 * p.w + b.x1]
+  const lo = at.map((k) => halfValue(p.around[k]! & 0xffff)), hi = at.map((k) => halfValue(p.around[k]! >>> 16))
+  const l = P.mix4P(b, lo[0]!, lo[1]!, lo[2]!, lo[3]!), u = P.mix4P(b, hi[0]!, hi[1]!, hi[2]!, hi[3]!)
+  const mean = full ? P.mix4P(b, ...at.map((k) => P.ofBits(p.around[p.w * p.h + k]!)) as [number, number, number, number]) : 0
+  return { r: padd(Math.max(padd(l, -a), 0), Math.max(padd(a, -u), 0)), mean, valid: pl.valid }
+}
+const lumaOfA = (p: PairInputs, px: number, py: number) => lumaAt(p.fa, p.w, 2 * px, 2 * py)
+
+/** energies: each alive candidate's Geman-McClure energy of every cell of cell rows [r0, r1), and the count of the
+ * points of every pattern of the candidates within tau, inside and of an energy at most twice the cell's least */
+export const energies = (p: PairInputs, alive: number[], r0: number, r1: number, energy: Float32Array, table: Uint32Array) => {
+  const k = alive.length
+  for (let cell = r0 * CW; cell < r1 * CW; cell++) {
+    const e: number[] = [], bits: number[] = []
+    for (let slot = 0; slot < k; slot++) {
+      const c = p.cands[alive[slot]!]!
+      let s = 0, m = 0
+      for (let dy = 0; dy < 4; dy++) {
+        for (let dx = 0; dx < 4; dx++) {
+          const py = 4 * Math.floor(cell / CW) + dy, px = 4 * (cell % CW) + dx
+          const rd = pairReading(p, c, py, px, lumaOfA(p, px, py), false)
+          if (rd.r <= p.t1 && rd.valid) m |= 1 << (4 * dy + dx)
+          if (rd.r > 0) {
+            const q = pmul(rd.r, p.inv)
+            s = padd(s, P.divCR(pmul(rd.r, rd.r), padd(1, pmul(q, q))))
+          }
+        }
+      }
+      e.push(padd(s, p.tt))
+      bits.push(m)
+      energy[slot * CELLS + cell] = e[slot]!
+    }
+    const least = Math.min(Math.fround(3e38), ...e)
+    for (let slot = 0; slot < k; slot++) if (!(e[slot]! <= pmul(2, least))) bits[slot] = 0
+    for (let pt = 0; pt < 16; pt++) {
+      let pattern = 0
+      for (let slot = 0; slot < k; slot++) pattern |= ((bits[slot]! >>> pt) & 1) << slot
+      table[pattern]!++
+    }
+  }
+}
+
+/** decisive: tracks._decisive on the kept candidates (positions in alive) over cell rows [r0, r1): each point's mask of
+ * the decisive candidate, each kept candidate's count (`counts`) and, with `cells`, each cell's decisive points */
+export const decisive = (p: PairInputs, alive: number[], kept: number[], r0: number, r1: number, energy: Float32Array,
+  counts: Uint32Array, mask: Uint32Array, cells?: Uint32Array) => {
+  const n = kept.length, allValid = (1 << n) - 1
+  let winners = 0
+  for (let cy = r0; cy < r1; cy++) {
+    for (let cx = 0; cx < CW; cx++) {
+      const cellIndex = cy * CW + cx
+      const means: number[][] = [], ev: [number, number][] = [], points: number[] = []
+      for (let pt = 0; pt < 16; pt++) {
+        const i = 4 * cy + Math.floor(pt / 4), j = 4 * cx + pt % 4
+        const a = lumaOfA(p, j, i)
+        let e = 0, v = 0
+        const m: number[] = []
+        for (let q = 0; q < n; q++) {
+          const rd = pairReading(p, p.cands[alive[kept[q]!]!]!, i, j, a, true)
+          m.push(rd.mean)
+          if (rd.valid) v |= 1 << q
+          if (rd.r <= p.t1 && rd.valid) e |= 1 << q
+        }
+        let pk = 0
+        if (v === allValid && e !== 0 && (e & (e - 1)) === 0) {
+          const q = Math.log2(e)
+          pk = e
+          for (let o = 0; o < n; o++) {
+            if (o === q) continue
+            if (!(Math.abs(padd(m[q]!, -m[o]!)) > p.t2)) { pk = 0; break }
+          }
+        }
+        means.push(m)
+        ev.push([e, v])
+        points.push(pk)
+      }
+      let winner = n
+      for (let pt = 0; pt < n; pt++) {
+        let hits = 0, ok = true
+        for (let q = 0; q < 16; q++) {
+          if (points[q] !== 0 || ev[q]![1] !== allValid) { ok = false; break }
+          hits += (ev[q]![0] >>> pt) & 1
+        }
+        if (ok && hits >= 12) {
+          const limit = pmul(2, energy[kept[pt]! * CELLS + cellIndex]!)
+          for (let o = 0; o < n; o++) if (o !== pt && !(energy[kept[o]! * CELLS + cellIndex]! > limit)) { ok = false; break }
+          if (ok) winner = pt
+        }
+      }
+      const sumsq: number[] = []
+      if (winner < n) winners++
+      if (winner < n) {
+        for (let pt = 0; pt < n; pt++) {
+          if (pt === winner) continue
+          const lo = Math.min(winner, pt), hi = Math.max(winner, pt)
+          let s = 0
+          for (let q = 0; q < 16; q++) {
+            const d = padd(means[q]![lo]!, -means[q]![hi]!)
+            s = padd(s, pmul(d, d))
+          }
+          sumsq[pt] = s
+        }
+      }
+      const out: number[] = []
+      for (let pt = 0; pt < 16; pt++) {
+        let bits = points[pt]!
+        if (winner < n) {
+          bits = 1 << winner
+          for (let o = 0; o < n; o++) {
+            if (o === winner) continue
+            const d = padd(means[pt]![winner]!, -means[pt]![o]!)
+            if (!(Math.abs(d) > p.t2 || sumsq[o]! > p.told)) { bits = 0; break }
+          }
+        }
+        if (bits !== 0) counts[Math.log2(bits & -bits)]!++
+        mask[(4 * cy + Math.floor(pt / 4)) * PW + 4 * cx + pt % 4] = bits
+        out.push(bits)
+      }
+      if (cells) for (let pt = 0; pt < n; pt++) cells[pt * CELLS + cellIndex] = out.reduce((s, b) => s + ((b >>> pt) & 1), 0)
+    }
+  }
+  return winners
+}
+
+/** gains: over point rows [4 r0, 4 r1), the points over 4 codes under the identity (list index 0) that each other
+ * candidate (list index k) reads within 4 codes, an outside place counting as r = 1 */
+export const gains = (p: PairInputs, r0: number, r1: number, counts: Uint32Array) => {
+  for (let y = 4 * r0; y < 4 * r1; y++) {
+    for (let x = 0; x < PW; x++) {
+      const a = lumaOfA(p, x, y)
+      if (pairReading(p, p.cands[0]!, y, x, a, false).r <= p.four) continue
+      for (let k = 1; k < p.cands.length; k++) {
+        const rd = pairReading(p, p.cands[k]!, y, x, a, false)
+        if ((rd.valid ? rd.r : 1) <= p.four) counts[k]!++
+      }
+    }
+  }
+}
+
+/** rbest: over cell rows [r0, r1), the residuals of each cell's points under the first candidate (list index) of least
+ * sum (raster order; r = 1 outside), as bits in `mask` */
+export const rbest = (p: PairInputs, r0: number, r1: number, mask: Uint32Array) => {
+  for (let gy = r0; gy < r1; gy++) {
+    for (let gx = 0; gx < CW; gx++) {
+      let least = Math.fround(3e38), rs: number[] = []
+      for (let k = 0; k < p.cands.length; k++) {
+        let s = 0
+        const mine: number[] = []
+        for (let pt = 0; pt < 16; pt++) {
+          const i = 4 * gy + Math.floor(pt / 4), j = 4 * gx + pt % 4
+          const rd = pairReading(p, p.cands[k]!, i, j, lumaOfA(p, j, i), false)
+          mine.push(rd.valid ? rd.r : 1)
+          s = padd(s, mine[pt]!)
+        }
+        if (s < least) { least = s; rs = mine }
+      }
+      for (let pt = 0; pt < 16; pt++) mask[(4 * gy + Math.floor(pt / 4)) * PW + 4 * gx + pt % 4] = P.bitsOf(rs[pt]!)
+    }
+  }
+}
+
+/** okKeys: a point is ok when rbest is at most 3 tau over its 5 x 5 around (clipped); its key rbest's bits, else all
+ * ones; and the count of ok. ranks: torch.quantile's two ranks of 0.995 among that count, in integers */
+export const okKeys = (rb: Uint32Array, t3: number) => {
+  const keys = new Uint32Array(PW * PH)
+  let count = 0
+  for (let y = 0; y < PH; y++) {
+    for (let x = 0; x < PW; x++) {
+      let ok = true
+      for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
+        const px = x + dx, py = y + dy
+        if (px >= 0 && px < PW && py >= 0 && py < PH && !(P.ofBits(rb[py * PW + px]!) <= t3)) ok = false
+      }
+      keys[y * PW + x] = ok ? rb[y * PW + x]! : 0xffffffff
+      if (ok) count++
+    }
+  }
+  return { keys, count }
+}
+export const ranks = (n: number): [number, number] => {
+  if (n === 0) return [0, 0]
+  const k = n - 1, k1 = k >>> 12, k0 = k & 4095
+  const t = 4075 * k0 + 2130 * k1 + ((2130 * k0) >>> 12)
+  const lo = 4075 * k1 + (t >>> 12)
+  return [lo, (t & 4095) === 0 && ((2130 * k0) & 4095) === 0 ? lo : lo + 1]
+}
+
+/** interval.wgsl's outside under the identity: A's luma at (x, y) against B's 3 x 3 ranges (over the pixels inside) of
+ * the four corners at the identity's positions, read by biP and mix4P */
+export const identityReading = (fa: Uint32Array, fb: Uint32Array, w: number, h: number, xs: Float32Array, four: number) => {
+  const r0 = new Float32Array(PW * PH)
+  let over = 0
+  const range3 = (x: number, y: number) => {
+    let lo = 65504, hi = -65504
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+      const px = x + dx, py = y + dy
+      if (px >= 0 && px < w && py >= 0 && py < h) { const v = lumaAt(fb, w, px, py); lo = Math.min(lo, v); hi = Math.max(hi, v) }
+    }
+    return [lo, hi] as const
+  }
+  for (let gy = 0; gy < PH; gy++) {
+    for (let gx = 0; gx < PW; gx++) {
+      const x = 2 * gx, y = 2 * gy, a = lumaAt(fa, w, x, y)
+      const b = P.biP(xs[x]!, xs[w + y]!, w, h)
+      const nw = range3(b.x0, b.y0), ne = range3(b.x1, b.y0), sw = range3(b.x0, b.y1), se = range3(b.x1, b.y1)
+      const lo = P.mix4P(b, nw[0], ne[0], sw[0], se[0]), hi = P.mix4P(b, nw[1], ne[1], sw[1], se[1])
+      const r = padd(Math.max(padd(lo, -a), 0), Math.max(padd(a, -hi), 0))
+      r0[gy * PW + gx] = r
+      if (r > four) over++
+    }
+  }
+  return { r0, over }
+}
+
+/** identity.wgsl's bound: each cell's energy of r0 (raster order) plus tau^2; its 16 points when that is over 2 tau^2,
+ * else those over tau */
+export const identityBound = (r0: Float32Array, tau: number, tau2: number, inv: number) => {
+  let found = 0
+  for (let gy = 0; gy < PH / 4; gy++) {
+    for (let gx = 0; gx < PW / 4; gx++) {
+      let sum = 0, failed = 0
+      for (let dy = 0; dy < 4; dy++) for (let dx = 0; dx < 4; dx++) {
+        const r = r0[(4 * gy + dy) * PW + 4 * gx + dx]!
+        const q = pmul(r, inv)
+        sum = padd(sum, P.divCR(pmul(r, r), padd(1, pmul(q, q))))
+        if (!(r <= tau)) failed++
+      }
+      found += padd(sum, tau2) > pmul(2, tau2) ? 16 : failed
+    }
+  }
+  return found
+}

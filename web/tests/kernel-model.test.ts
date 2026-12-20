@@ -203,6 +203,71 @@ describe('the kernels\' model', () => {
     expect(worst).toBeGreaterThan(1e-5)
   })
 
+  // (pin1, step 5) pairs.wgsl, identity.wgsl and interval.wgsl
+  const halfFrame = (rnd: () => number, w: number, h: number) => Uint32Array.from({ length: w * h / 2 }, () => ((Math.floor((rnd() + 0.5) * 0x3c00)) | (Math.floor((rnd() + 0.5) * 0x3c00) << 16)) >>> 0)
+  const pixel = (fr: Uint32Array, w: number, x: number, y: number) => { const i = y * w + x; return M.halfValue((fr[i >>> 1]! >>> (16 * (i & 1))) & 0xffff) }
+
+  it('prepares the 3 x 3 ranges and means of a frame as in doubles', () => {
+    const rnd = seeded(29), w = 10, h = 6
+    const fr = halfFrame(rnd, w, h)
+    const t = M.prepare(fr, w, h, true)
+    const means = new Float32Array(t.buffer, 4 * w * h, w * h)
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const vs: number[] = []
+      for (let r = Math.max(0, y - 1); r <= Math.min(h - 1, y + 1); r++) for (let c = Math.max(0, x - 1); c <= Math.min(w - 1, x + 1); c++) vs.push(pixel(fr, w, c, r))
+      expect([M.halfValue(t[y * w + x]! & 0xffff), M.halfValue(t[y * w + x]! >>> 16)]).toEqual([Math.min(...vs), Math.max(...vs)])
+      expect(Math.abs(means[y * w + x]! - vs.reduce((s, v) => s + v, 0) / vs.length)).toBeLessThan(1e-6)
+    }
+  })
+
+  it('places, reads and weighs a pair as in doubles; counts the bound as in doubles', () => {
+    const rnd = seeded(31), w = 1920, h = 1080
+    const fa = halfFrame(rnd, w, 8), fb = halfFrame(rnd, w, 8)
+    const pad = (fr: Uint32Array) => { const out = new Uint32Array(w * h / 2); out.set(fr); return out }
+    const around = M.prepare(pad(fb), w, h, false)
+    const xs = Float32Array.from({ length: w + h }, (_, i) => (i < w ? i : i - w))
+    const sim: M.PairCand = { six: [f(1.003), f(-0.002), f(0.0011), f(0.0015), f(0.997), f(0.0004)], model: 2 }
+    const tau = 3 / 255
+    const p: M.PairInputs = { fa: pad(fa), xs, around, w, h, cands: [sim], t1: f(tau), t2: f(2 * tau), tt: f(tau * tau), inv: f(1 / tau), told: 0, four: f(4 / 255), t3: f(3 * tau) }
+    for (const [x, y] of [[0, 0], [100, 2], [1919, 1079], [960, 540], [37, 3]]) {
+      const u = (x! - 959.5) / 960, v = (y! - 539.5) / 960
+      const pl = M.placeOf(p, sim, x!, y!)
+      const sx = 960 * (1.003 * u - 0.002 * v + 0.0011) + 959.5, sy = 960 * (0.0015 * u + 0.997 * v + 0.0004) + 539.5
+      expect(Math.abs(pl.sx - Math.min(Math.max(sx, 0), w - 1))).toBeLessThan(2e-3)
+      expect(Math.abs(pl.sy - Math.min(Math.max(sy, 0), h - 1))).toBeLessThan(2e-3)
+      expect(pl.valid).toBe(sx >= 0 && sx <= w - 1 && sy >= 0 && sy <= h - 1)
+    }
+    // the reading at points of the first rows under a translation: B's ranges read bilinear, the residual outside them
+    const tr: M.PairCand = { six: [1, 0, f(2.375 / 960), 0, 1, f(0.625 / 960)], model: 1 }
+    for (let j = 0; j < 900; j += 37) {
+      const a = pixel(p.fa, w, 2 * j, 2)
+      const rd = M.pairReading(p, tr, 1, j, a, false)
+      const sx = 2 * j + 960 * f(2.375 / 960), sy = 2 + 960 * f(0.625 / 960), x0 = Math.floor(sx), y0 = Math.floor(sy), fx = sx - x0, fy = sy - y0
+      const at = (x: number, y: number) => around[y * w + x]!
+      const read = (sh: number) => [[x0, y0, (1 - fx) * (1 - fy)], [x0 + 1, y0, fx * (1 - fy)], [x0, y0 + 1, (1 - fx) * fy], [x0 + 1, y0 + 1, fx * fy]]
+        .reduce((s, [x, y, wt]) => s + M.halfValue((at(x!, y!) >>> sh) & 0xffff) * wt!, 0)
+      const want = Math.max(read(0) - a, 0) + Math.max(a - read(16), 0)
+      expect(Math.abs(rd.r - want)).toBeLessThan(1e-6)
+    }
+    // one band of energies: the cell's sum of r^2 / (1 + (r / tau)^2) plus tau^2
+    const energy = new Float32Array(32400), table = new Uint32Array(2)
+    M.energies(p, [0], 0, 1, energy, table)
+    for (const cell of [0, 17, 200]) {
+      let want = tau * tau
+      for (let dy = 0; dy < 4; dy++) for (let dx = 0; dx < 4; dx++) {
+        const px = 4 * cell + dx, r = M.pairReading(p, sim, dy, px, pixel(p.fa, w, 2 * px, 2 * dy), false).r
+        want += r * r / (1 + (r / tau) ** 2)
+      }
+      expect(Math.abs(energy[cell]! - want) / want).toBeLessThan(1e-5)
+    }
+    expect(table[0]! + table[1]!).toBe(240 * 16)
+    // the bound: cells of r0 0 (none counted), large (16 each), one point over tau in a cell of small energy (1)
+    const r0 = new Float32Array(960 * 540)
+    for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) { r0[i * 960 + 4 + j] = 0.2; r0[i * 960 + 8 + j] = 0.001 }
+    r0[8] = f(tau * 1.01)
+    expect(M.identityBound(r0, f(tau), f(tau * tau), f(1 / tau))).toBe(16 + 1)
+  })
+
   it('sees a fused cubic weight in the zoom\'s sums on drawn places (the kernel words\' inputs), in the model', () => {
     const w = 96, h = 54, rnd = seeded(19)
     const la = Float32Array.from({ length: w * h }, () => f(0.5 + rnd())), lb = Float32Array.from({ length: w * h }, () => f(0.5 + rnd()))

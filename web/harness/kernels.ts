@@ -1,7 +1,7 @@
 import type { Gpu, Power } from '../src/device.ts'
 
 import { bind, open, pipeline, read, scoped, storage, uniform } from '../src/device.ts'
-import { f16bits, f32, H, W } from '../src/host.ts'
+import { f16bits, f32, H, POINTS, positions, W } from '../src/host.ts'
 import { WEIGHTS } from '../src/analyse/cuts.ts'
 import * as P from '../src/link/pinned.ts'
 import { lossInvs } from '../src/loss.ts'
@@ -13,9 +13,12 @@ import alignWgsl from '../src/wgsl/align.wgsl?raw'
 import arithmeticWgsl from '../src/wgsl/arithmetic.wgsl?raw'
 import fftWgsl from '../src/wgsl/fft.wgsl?raw'
 import i420Wgsl from '../src/wgsl/i420.wgsl?raw'
+import identityWgsl from '../src/wgsl/identity.wgsl?raw'
+import intervalWgsl from '../src/wgsl/interval.wgsl?raw'
 import luma32Wgsl from '../src/wgsl/luma32.wgsl?raw'
 import mapsWgsl from '../src/wgsl/maps.wgsl?raw'
 import normalWgsl from '../src/wgsl/normal.wgsl?raw'
+import pairsWgsl from '../src/wgsl/pairs.wgsl?raw'
 import peaksWgsl from '../src/wgsl/peaks.wgsl?raw'
 import smallWgsl from '../src/wgsl/small.wgsl?raw'
 import * as M from './kernel-model.ts'
@@ -32,6 +35,7 @@ export type Plant = { file: string, from: string, to: string }
 const SOURCES: Record<string, string> = {
   'arithmetic.wgsl': arithmeticWgsl, 'fft.wgsl': fftWgsl, 'peaks.wgsl': peaksWgsl, 'maps.wgsl': mapsWgsl,
   'i420.wgsl': i420Wgsl, 'luma32.wgsl': luma32Wgsl, 'small.wgsl': smallWgsl, 'normal.wgsl': normalWgsl, 'align.wgsl': alignWgsl,
+  'pairs.wgsl': pairsWgsl, 'identity.wgsl': identityWgsl, 'interval.wgsl': intervalWgsl,
 }
 /** the text of a source, planted */
 const text = (file: string, plant?: Plant) => {
@@ -658,7 +662,279 @@ fn normalWords(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_in
   }
 }
 
-const WORDS = { fft: fftWords, peaks: peaksWords, maps: mapsWords, luma: lumaWords, align: alignWords, normal: normalWords }
+// ---------------------------------------------------------------------------------------------------------------
+// (pin1, step 5) pairs.wgsl, identity.wgsl and interval.wgsl
+
+/** pairs.wgsl's Pair as src/seeds/index.ts pairUniform writes it (the zero at byte 40: +0) */
+const pairData = (tau: number, k: number, kept: number, cells: boolean, band: [number, number] = [0, 135]) => {
+  const d = new DataView(new ArrayBuffer(64))
+  ;[k, kept, cells ? 1 : 0, 0].forEach((v, i) => d.setUint32(4 * i, v, true))
+  ;[f32(tau), f32(2 * tau), f32(tau * tau), f32(1 / tau), f32((4 + 2 * 16 / 9) * (tau * tau)), f32(4 / 255), 0, 1, f32(3 * tau)]
+    .forEach((v, i) => d.setFloat32(16 + 4 * i, v, true))
+  d.setUint32(52, band[0], true)
+  d.setUint32(56, band[1], true)
+  return new Uint8Array(d.buffer)
+}
+/** identity.wgsl's Params as src/seeds/index.ts bounds writes them (the zero at byte 16: +0) */
+const boundData = (tau: number, q: number) => {
+  const d = new DataView(new ArrayBuffer(32))
+  ;[f32(tau), f32(tau), f32(tau * tau), f32(1 / tau), 0].forEach((v, i) => d.setFloat32(4 * i, v, true))
+  d.setUint32(20, q, true)
+  return new Uint8Array(d.buffer)
+}
+/** pairs.wgsl's Cands as src/seeds/index.ts candsData and writeAlive write them */
+const candsBytes = (cands: M.PairCand[], kept: number[], alive: number[]) => {
+  const data = new ArrayBuffer(13 * 32 + 64 + 64)
+  const f = new Float32Array(data), u = new Uint32Array(data)
+  cands.forEach((c, k) => f.set([...c.six, c.model, 0], 8 * k))
+  kept.forEach((v, i) => { u[104 + i] = v })
+  alive.forEach((v, i) => { u[120 + i] = v })
+  return new Uint8Array(data)
+}
+
+/** a made-up pair of W x H frames of half precision luma (two a word): a texture of waves and blocks with drawn noise;
+ * B is A moved by (dx, dy) pixels ((3.25, -1.5): one translation explains most points and the others do not) */
+const framePair = (next: () => number, dx = 3.25, dy = -1.5) => {
+  const blocks = Float32Array.from({ length: 240 * 135 }, () => (next() % 1000) / 1000 - 0.5)
+  const tex = (x: number, y: number) => 0.45 + 0.15 * Math.sin(0.13 * x + 0.09 * y) + 0.1 * Math.cos(0.31 * y - 0.23 * x) +
+    0.15 * blocks[Math.min(134, Math.max(0, Math.floor(y / 8))) * 240 + Math.min(239, Math.max(0, Math.floor(x / 8)))]!
+  const noise = () => 0.003 * ((next() % 2001) / 1000 - 1)
+  const half = (v: number) => f16bits(Math.min(1, Math.max(0, v)))
+  const fa = new Uint32Array(W * H / 2), fb = new Uint32Array(W * H / 2)
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x += 2) {
+      fa[(y * W + x) >>> 1] = (half(tex(x, y) + noise()) | (half(tex(x + 1, y) + noise()) << 16)) >>> 0
+      fb[(y * W + x) >>> 1] = (half(tex(x - dx, y - dy) + noise()) | (half(tex(x + 1 - dx, y - dy) + noise()) << 16)) >>> 0
+    }
+  }
+  // a dark corner of zeros and subnormal halves, and a flat block
+  for (let y = 0; y < 40; y++) for (let x = 0; x < 80; x += 2) { fa[(y * W + x) >>> 1] = (next() % 0x400) | ((next() % 2) << 16); fb[(y * W + x) >>> 1] = (next() % 0x400) | ((next() % 3) << 16) }
+  for (let y = 500; y < 560; y++) for (let x = 1000; x < 1100; x += 2) { fa[(y * W + x) >>> 1] = 0x38003800; fb[(y * W + x) >>> 1] = 0x38003800 }
+  return { fa, fb }
+}
+/** the candidates: the identity, the translation that explains B, one a little off, and two similarities near the
+ * identity whose six numbers have full significands (one moves places out by the left and top edges) */
+const pairCands = (next: () => number): M.PairCand[] => {
+  const small = (scale: number) => f32(scale * (P.ofBits(0x3f800000 | (next() & 0x7fffff)) - 1.5))
+  return [
+    { six: [1, 0, 0, 0, 1, 0], model: 0 },
+    { six: [1, 0, f32(3.25 / 960), 0, 1, f32(-1.5 / 960)], model: 1 },
+    { six: [1, 0, f32((3.25 + small(0.6)) / 960), 0, 1, f32((-1.5 + small(0.6)) / 960)], model: 1 },
+    { six: [f32(1 + small(0.004)), small(0.002), f32(3.1 / 960 + small(0.0004)), small(0.002), f32(1 + small(0.004)), f32(-1.6 / 960 + small(0.0004))], model: 2 },
+    { six: [f32(0.998 + small(0.002)), small(0.003), f32(-0.004 + small(0.001)), small(0.003), f32(1.001 + small(0.002)), f32(-0.003 + small(0.001))], model: 2 },
+  ]
+}
+
+/** the model's words of the pairs' kernels, made once (the same on both adapters) */
+let pairsModel: ReturnType<typeof makePairsModel> | undefined
+const makePairsModel = () => {
+  const next = generator(20261229)
+  const { fa, fb } = framePair(next)
+  const cands = pairCands(next)
+  const fullB = Float32Array.from({ length: W * H }, (_, i) => (i % 97 === 0 ? P.ofBits((0x33000000 + (next() % 0x5800000)) >>> 0) : P.ofBits((0x3e000000 | (next() & 0xffffff)) >>> 0)))
+  const fullWords = new Uint32Array(W * H / 2)
+  for (let i = 0; i < W * H; i += 2) fullWords[i >>> 1] = (f16bits(fullB[i]!) | (f16bits(fullB[i + 1]!) << 16)) >>> 0
+  const tau = 3 / 255
+  const xs = new Float32Array([...positions(W), ...positions(H)])
+  const ranges = M.prepare(fb, W, H, false), around = M.prepare(fb, W, H, true), aroundFull = M.prepare(fullWords, W, H, true)
+  const inputs = (table: Uint32Array): M.PairInputs => ({ fa, xs, around: table, w: W, h: H, cands, t1: f32(tau), t2: f32(2 * tau), tt: f32(tau * tau),
+    inv: f32(1 / tau), told: f32((4 + 2 * 16 / 9) * (tau * tau)), four: f32(4 / 255), t3: f32(3 * tau) })
+  const alive = [0, 1, 2, 3, 4], kept = [0, 1, 4]
+  const bandsOf: [number, number][] = [[0, 68], [68, 135]]
+  const energy = new Float32Array(alive.length * 32400), table = new Uint32Array(1 << alive.length)
+  for (const [r0, r1] of bandsOf) M.energies(inputs(ranges), alive, r0, r1, energy, table)
+  const counts = new Uint32Array(16), mask = new Uint32Array(POINTS), cells = new Uint32Array(kept.length * 32400)
+  let winners = 0
+  for (const [r0, r1] of bandsOf) winners += M.decisive(inputs(around), alive, kept, r0, r1, energy, counts, mask, cells)
+  const gainCounts = new Uint32Array(16), rb = new Uint32Array(POINTS)
+  for (const [r0, r1] of bandsOf) {
+    M.gains(inputs(ranges), r0, r1, gainCounts)
+    M.rbest(inputs(ranges), r0, r1, rb)
+  }
+  const ok = M.okKeys(rb, f32(3 * tau))
+  return { fa, fb, fullB, cands, tau, xs, alive, kept, bandsOf, ranges, around, aroundFull, energy, table, counts, winners, mask, cells, gainCounts, rb, ok, ranks: M.ranks(ok.count) }
+}
+
+/** pairs.wgsl as src/seeds/index.ts compiles it (no constants: FULL_LUMA off) and dispatches it, on a made-up pair of
+ * frames and five candidates (the identity, two translations, two similarities), tau 3/255: prepRange and prepAround (and
+ * prepAround with FULL_LUMA on drawn f32 frames, halfP's two arms), energies and decisive (alive 0 to 4, kept 0, 1 and 3,
+ * cells on) in the library's two bands of cell rows, gains and rbest in the same bands, okKeys and ranks. Every word
+ * written against harness/kernel-model.ts. What catches what: the drawn frames and places give every bilinear weight,
+ * corner and product full significands (a split or fused fma, a regrouped sum moves words), r > 0 at most points (a
+ * plain quotient in the energies), the 3 x 3 sums of halves (a regrouped mean or a plain quotient by 4, 6 or 9) */
+const pairsWords = async (g: Gpu, plant?: Plant) => {
+  const { device } = g
+  const m = (pairsModel ??= makePairsModel())
+  const code = moduleOf('pairs.wgsl', plant)
+  const entry = (e: string, constants: Record<string, number> = {}) => pipeline(device, `kernel words pairs ${e} ${JSON.stringify(constants)}`, code, constants, e)
+  const prepRangeP = await entry('prepRange'), prepAroundP = await entry('prepAround'), prepFullP = await entry('prepAround', { FULL_LUMA: 1 })
+  const energiesP = await entry('energies'), decisiveP = await entry('decisive'), gainsP = await entry('gains'), rbestP = await entry('rbest')
+  const okKeysP = await entry('okKeys'), ranksP = await entry('ranks')
+  const made: GPUBuffer[] = []
+  const keep = <T extends GPUBuffer>(b: T) => { made.push(b); return b }
+  const out = tally()
+  try {
+    const faB = keep(storage(device, m.fa)), fbB = keep(storage(device, m.fb)), fullB = keep(storage(device, m.fullB)), xsB = keep(storage(device, m.xs))
+    const u0 = keep(uniform(device, pairData(m.tau, 5, 0, false)))
+    const ranges = keep(storage(device, 2 * W * H * 4)), around = keep(storage(device, 2 * W * H * 4)), aroundFull = keep(storage(device, 2 * W * H * 4))
+    run(device, [
+      [prepRangeP, [u0, undefined, fbB, undefined, undefined, ranges], W / 32, Math.ceil(H / 16)],
+      [prepAroundP, [u0, undefined, fbB, undefined, undefined, around], W / 32, Math.ceil(H / 16)],
+      [prepFullP, [u0, undefined, fullB, undefined, undefined, aroundFull], W / 32, Math.ceil(H / 16)],
+    ])
+    compare(out, 'prepRange', await readAll(device, ranges, W * H * 4), m.ranges)
+    compare(out, 'prepAround', await readAll(device, around, 2 * W * H * 4), m.around)
+    compare(out, 'prepAround full', await readAll(device, aroundFull, 2 * W * H * 4), m.aroundFull)
+    // energies and decisive, in the two bands
+    const candsB = keep(storage(device, candsBytes(m.cands, m.kept, m.alive)))
+    const energy = keep(storage(device, 5 * 32400 * 4)), table = keep(storage(device, 4 << 5))
+    const span = Math.floor(256 / 5)
+    run(device, m.bandsOf.map((band): Dispatch => [energiesP, [keep(uniform(device, pairData(m.tau, 5, 0, false, band))), faB, undefined, xsB, candsB, ranges, energy, table],
+      Math.ceil((band[1] - band[0]) * 240 / span)]))
+    compare(out, 'energies', await readAll(device, energy, 5 * 32400 * 4), m.energy)
+    compare(out, 'energies table', await readAll(device, table, 4 << 5), m.table)
+    const sup = keep(storage(device, 64)), mask = keep(storage(device, POINTS * 4)), cells = keep(storage(device, 3 * 32400 * 4))
+    run(device, m.bandsOf.map((band): Dispatch => [decisiveP, [keep(uniform(device, pairData(m.tau, 5, 3, true, band))), faB, undefined, xsB, candsB, around, energy, sup, mask, cells],
+      60, band[1] - band[0]]))
+    compare(out, 'decisive counts', await readAll(device, sup, 64), m.counts)
+    compare(out, 'decisive mask', await readAll(device, mask, POINTS * 4), m.mask)
+    compare(out, 'decisive cells', await readAll(device, cells, 3 * 32400 * 4), m.cells)
+    // the noise's gains and rbest in the bands, then okKeys and ranks
+    const gainsB = keep(storage(device, 64)), rb = keep(storage(device, POINTS * 4))
+    run(device, m.bandsOf.flatMap((band): Dispatch[] => {
+      const u = keep(uniform(device, pairData(m.tau, 5, 0, false, band)))
+      return [[gainsP, [u, faB, undefined, xsB, candsB, ranges, undefined, gainsB], 60, Math.ceil(4 * (band[1] - band[0]) / 16)],
+        [rbestP, [u, faB, undefined, xsB, candsB, ranges, undefined, undefined, rb], 15, Math.ceil((band[1] - band[0]) / 16)]]
+    }))
+    compare(out, 'gains', await readAll(device, gainsB, 64), m.gainCounts)
+    compare(out, 'rbest', await readAll(device, rb, POINTS * 4), m.rb)
+    const count = keep(storage(device, 16)), keys = keep(storage(device, POINTS * 4)), state = keep(storage(device, 512))
+    run(device, [[okKeysP, [u0, undefined, undefined, undefined, undefined, undefined, undefined, count, rb, undefined, keys], 60, 34],
+      [ranksP, [undefined, undefined, undefined, undefined, undefined, undefined, undefined, count, undefined, undefined, undefined, state], 1]])
+    compare(out, 'okKeys', await readAll(device, keys, POINTS * 4), m.ok.keys)
+    compare(out, 'okKeys count', await readAll(device, count, 4), Uint32Array.of(m.ok.count))
+    const st = new Uint32Array(await readAll(device, state, 512))
+    compare(out, 'ranks', Uint32Array.of(st[1]!, st[65]!).buffer, Uint32Array.from(m.ranks))
+    return result(g, 'pairs', out, { decisive: Array.from(m.counts.subarray(0, 3)), winners: m.winners, gains: Array.from(m.gainCounts.subarray(0, 5)), ok: m.ok.count,
+      mix4: await mix4Against(g, plant) })
+  } finally {
+    for (const b of made) b.destroy()
+  }
+}
+
+/** mix4 (the old function, its true fma, kept for the other callers) against mix4P in one kernel, on 2^20 drawn places and
+ * corners: on a card whose fma is a true fma they are the same bits */
+const mix4Against = async (g: Gpu, plant?: Plant) => {
+  const { device } = g
+  const code = text('arithmetic.wgsl', plant) + `
+struct AgainstParams { count: u32, p0: u32, p1: u32, p2: u32, zero: f32, q0: f32, q1: f32, q2: f32 }
+@group(0) @binding(0) var<uniform> ap: AgainstParams;
+@group(0) @binding(1) var<storage, read> againstIn: array<vec4f>;
+@group(0) @binding(2) var<storage, read_write> againstOut: array<u32>;
+@compute @workgroup_size(64)
+fn mix4Against(@builtin(global_invocation_id) g: vec3u) {
+  if (g.x >= ap.count) { return; }
+  let p = againstIn[2u * g.x];
+  let v = againstIn[2u * g.x + 1u];
+  againstOut[2u * g.x] = bitcast<u32>(mix4(bi(p.x, p.y), v.x, v.y, v.z, v.w, ap.zero));
+  againstOut[2u * g.x + 1u] = bitcast<u32>(mix4P(biP(p.x, p.y, ap.zero), v.x, v.y, v.z, v.w, ap.zero));
+}`
+  const pipe = await pipeline(device, 'kernel words mix4Against', code, {}, 'mix4Against')
+  const n = 1 << 20
+  const next = generator(20261230)
+  const data = new Float32Array(8 * n)
+  for (let i = 0; i < n; i++) {
+    const corner = () => (i % 2 ? P.ofBits((0x3e000000 | (next() & 0xffffff)) >>> 0) : (next() % 0x3c01) * 2 ** -14)
+    data.set([f32((next() % 1919) + (next() & 0xffffff) / 2 ** 24), f32((next() % 1079) + (next() & 0xffffff) / 2 ** 24), 0, 0, corner(), corner(), corner(), corner()], 8 * i)
+  }
+  const u = uniform(device, new Uint32Array([n, 0, 0, 0, 0, 0, 0, 0])), inp = storage(device, data), res = storage(device, 8 * n)
+  run(device, [[pipe, [u, inp, res], n / 64]])
+  const got = new Uint32Array(await readAll(device, res, 8 * n))
+  let apart = 0, off = 0
+  for (let i = 0; i < n; i++) {
+    if (got[2 * i] !== got[2 * i + 1]) apart++
+    const b = P.biP(data[8 * i]!, data[8 * i + 1]!, W, H)
+    if (got[2 * i + 1] !== P.bitsOf(P.mix4P(b, data[8 * i + 4]!, data[8 * i + 5]!, data[8 * i + 6]!, data[8 * i + 7]!))) off++
+  }
+  for (const x of [u, inp, res]) x.destroy()
+  return { cases: n, apart, off }
+}
+
+/** identity.wgsl with interval.wgsl as src/seeds/index.ts and src/scout/index.ts compile them (arithmetic.wgsl,
+ * interval.wgsl, identity.wgsl): reading (r0 at every point under the identity's positions and its count over tau) and
+ * bound (the cells' energies and the points they count), with Params as the seeds' bounds write them, on two made-up
+ * pairs (B moved by (3.25, -1.5), and by (0.375, -0.25), where many cells' energies lie near 2 tau^2). What catches what: the identity's positions
+ * have low bits (every weight a full product), the ranges are drawn halves (a split fma moves r0), and r0 > 0 at most
+ * points (a plain quotient or a fused 1 + q^2 moves a cell's energy, which the count sees only near 2 tau^2: the r0
+ * words and the count are both compared) */
+let identityModel: ReturnType<typeof makeIdentityModel> | undefined
+const makeIdentityModel = () => {
+  const m = (pairsModel ??= makePairsModel())
+  const near = framePair(generator(20261231), 0.375, -0.25)
+  const tau = 3 / 255
+  const pairs = [[m.fa, m.fb], [near.fa, near.fb]].map(([a, b]) => {
+    const r = M.identityReading(a!, b!, W, H, m.xs, f32(tau))
+    return { a: a!, b: b!, r0: r.r0, over: r.over, bound: M.identityBound(r.r0, f32(tau), f32(tau * tau), f32(1 / tau)) }
+  })
+  return { pairs, edge: edgeCells(tau) }
+}
+/** a made-up r0 for the bound alone, every cell's energy on its threshold: two points r1 (drawn, under tau) and r2 (over
+ * tau), the rest 0, with r2 the f32 near the root of r1's and r2's terms summing to tau^2 whose energy (the model's) is
+ * 2 tau^2 itself (not counted: 1 point, r2's) or the f32 above it (counted: 16), alternately. A term one ulp off (a
+ * plain quotient, a fused 1 + q^2) moves the energy an ulp and the cell's count by 15. */
+const edgeCells = (tau: number) => {
+  const next = generator(20261232)
+  const t = f32(tau), tt = f32(tau * tau), inv = f32(1 / tau), limit = P.pmul(2, tt)
+  const term = (r: number) => { const q = P.pmul(r, inv); return P.divCR(P.pmul(r, r), P.padd(1, P.pmul(q, q))) }
+  const r0 = new Float32Array(POINTS)
+  let hit = 0
+  for (let cell = 0; cell < 32400; cell++) {
+    const gy = Math.floor(cell / 240), gx = cell % 240
+    const r1 = f32(t * (0.3 + 0.7 * (next() % 4096) / 4096))
+    const e1 = term(r1), want = P.ofBits(P.bitsOf(limit) + (cell % 2))
+    const E = tt - e1, guess = f32(Math.sqrt(E / (1 - E / (t * t))))
+    let best = guess, gap = Infinity
+    for (let d = -12; d <= 12; d++) {
+      const r2 = P.ofBits(P.bitsOf(guess) + d)
+      const energy = P.padd(P.padd(P.padd(0, e1), term(r2)), tt)
+      const g = Math.abs(P.bitsOf(energy) - P.bitsOf(want))
+      if (g < gap) { gap = g; best = r2 }
+    }
+    if (gap === 0) hit++
+    r0[(4 * gy) * 960 + 4 * gx] = r1
+    r0[(4 * gy) * 960 + 4 * gx + 1] = best
+  }
+  return { r0, hit, bound: M.identityBound(r0, t, tt, inv) }
+}
+const identityWords = async (g: Gpu, plant?: Plant) => {
+  const { device } = g
+  const model = (identityModel ??= makeIdentityModel()), ms = model.pairs
+  const code = [text('arithmetic.wgsl', plant), text('interval.wgsl', plant), text('identity.wgsl', plant)].join('\n')
+  const readingP = await pipeline(device, 'kernel words identity reading', code, {}, 'reading')
+  const boundP = await pipeline(device, 'kernel words identity bound', code, {}, 'bound')
+  const xs = storage(device, pairsModel!.xs), r0 = storage(device, POINTS * 4), fails = storage(device, 16), bs = storage(device, 16)
+  const out = tally()
+  try {
+    for (const [q, m] of ms.entries()) {
+      const a = storage(device, m.a), b = storage(device, m.b), p = uniform(device, boundData(3 / 255, q))
+      run(device, [[readingP, [a, b, p, xs, r0, fails], 960 / 16, Math.ceil(540 / 16)], [boundP, [undefined, undefined, p, undefined, r0, bs], 240 / 16, Math.ceil(135 / 16)]])
+      compare(out, `reading ${q}`, await readAll(device, r0, POINTS * 4), m.r0)
+      for (const x of [a, b, p]) x.destroy()
+    }
+    // the bound alone on the made-up r0 whose cells' energies lie on the threshold (slot 2)
+    const edge = storage(device, model.edge.r0), p2 = uniform(device, boundData(3 / 255, 2))
+    run(device, [[boundP, [undefined, undefined, p2, undefined, edge, bs], 240 / 16, Math.ceil(135 / 16)]])
+    edge.destroy(); p2.destroy()
+    const counts = new Uint32Array(await readAll(device, fails, 8)), bounds = new Uint32Array(await readAll(device, bs, 12))
+    compare(out, 'reading counts', counts.buffer, Uint32Array.from(ms.map((m) => m.over)))
+    compare(out, 'bound counts', bounds.buffer, Uint32Array.from([...ms.map((m) => m.bound), model.edge.bound]))
+    return result(g, 'identity', out, { over: ms.map((m) => m.over), bound: [...ms.map((m) => m.bound), model.edge.bound], edgeHit: model.edge.hit })
+  } finally {
+    for (const x of [xs, r0, fails, bs]) x.destroy()
+  }
+}
+
+const WORDS = { fft: fftWords, peaks: peaksWords, maps: mapsWords, luma: lumaWords, align: alignWords, normal: normalWords, pairs: pairsWords, identity: identityWords }
 export type Kernel = keyof typeof WORDS
 
 /** a pinned kernel's words on `power`'s card against the model (a planted fault in one source, a test's question) */
@@ -702,7 +978,7 @@ export const kernelCost = async (power: Power, runs: number, texts: Record<strin
       return tables.get(n)!
     }
     const kinds: Record<string, Dispatch[]> = { halveFrame: [], halveMap: [], highpass: [], zoomed: [], windowMeans: [], rowsForward: [], cols: [], crossCols: [], rowsInverse: [], tiles: [], merge: [],
-      'zoom Q': [], 'zoom H': [], refine: [] }
+      'zoom Q': [], 'zoom H': [], refine: [], prepRange: [], prepAround: [], energies: [], decisive: [], gains: [], rbest: [], reading: [], bound: [] }
     // halveFrame reads the uniform at binding 3 only since step 3: an older text's layout has no binding there
     const halveBody = /fn halveFrame[\s\S]*?\n}\n/.exec(mapsCode)?.[0] ?? ''
     kinds.halveFrame!.push([await maps('halveFrame'), [frame, undefined, half, halveBody.includes('size.') ? sizes.full : undefined], 960 / 16, Math.ceil(540 / 16)])
@@ -769,6 +1045,40 @@ export const kernelCost = async (power: Power, runs: number, texts: Record<strin
       const marks = keep(storage(device, Uint32Array.from({ length }, () => next() & 0xfff)))
       const header = keep(storage(device, Uint32Array.of(length, 1, length, 0)))
       tenSteps('refine', 'H', 'similarity', 0, 12, length / 1024, ha, hb, points, marks, header)
+    }
+    // (pin1, step 5) the pairs' kinds of one pair of five candidates (alive 0 to 4, decisive on three kept) in the library's
+    // two bands, the noise's gains and rbest, and the bound's reading and bound, as src/seeds/index.ts dispatches them
+    {
+      const pairsCode = moduleOf('pairs.wgsl', undefined, texts)
+      const pe = (e: string) => pipeline(device, `${salt} pairs ${e}`, pairsCode, {}, e)
+      const idCode = [texts['arithmetic.wgsl'] ?? arithmeticWgsl, texts['interval.wgsl'] ?? intervalWgsl, texts['identity.wgsl'] ?? identityWgsl].join('\n')
+      const ie = (e: string) => pipeline(device, `${salt} identity ${e}`, idCode, {}, e)
+      const pn = generator(20261229)
+      const { fa, fb } = framePair(pn)
+      const cands = pairCands(pn)
+      const tau = 3 / 255, bandsOf: [number, number][] = [[0, 68], [68, 135]]
+      const faB = keep(storage(device, fa)), fbB = keep(storage(device, fb)), xsB = keep(storage(device, new Float32Array([...positions(W), ...positions(H)])))
+      const candsB = keep(storage(device, candsBytes(cands, [0, 1, 4], [0, 1, 2, 3, 4])))
+      const around = keep(storage(device, 2 * W * H * 4)), energy = keep(storage(device, 5 * 32400 * 4)), table = keep(storage(device, 4 << 5))
+      const sup = keep(storage(device, 64)), mask = keep(storage(device, POINTS * 4)), cellsB = keep(storage(device, 3 * 32400 * 4))
+      const gainsB = keep(storage(device, 64)), rb = keep(storage(device, POINTS * 4))
+      // prepare reads the pair's uniform only since step 5: an older text's layout has no binding there
+      const prepBody = /fn prepare[\s\S]*?\n}\n/.exec(pairsCode)?.[0] ?? ''
+      const u0 = keep(uniform(device, pairData(tau, 5, 0, false)))
+      const prepU = prepBody.includes('pair.') ? u0 : undefined
+      kinds.prepRange!.push([await pe('prepRange'), [prepU, undefined, fbB, undefined, undefined, around], W / 32, Math.ceil(H / 16)])
+      kinds.prepAround!.push([await pe('prepAround'), [prepU, undefined, fbB, undefined, undefined, around], W / 32, Math.ceil(H / 16)])
+      const energiesP = await pe('energies'), decisiveP = await pe('decisive'), gainsP = await pe('gains'), rbestP = await pe('rbest')
+      for (const band of bandsOf) {
+        const u = keep(uniform(device, pairData(tau, 5, 0, false, band))), u3 = keep(uniform(device, pairData(tau, 5, 3, true, band)))
+        kinds.energies!.push([energiesP, [u, faB, undefined, xsB, candsB, around, energy, table], Math.ceil((band[1] - band[0]) * 240 / Math.floor(256 / 5))])
+        kinds.decisive!.push([decisiveP, [u3, faB, undefined, xsB, candsB, around, energy, sup, mask, cellsB], 60, band[1] - band[0]])
+        kinds.gains!.push([gainsP, [u, faB, undefined, xsB, candsB, around, undefined, gainsB], 60, Math.ceil(4 * (band[1] - band[0]) / 16)])
+        kinds.rbest!.push([rbestP, [u, faB, undefined, xsB, candsB, around, undefined, undefined, rb], 15, Math.ceil((band[1] - band[0]) / 16)])
+      }
+      const p = keep(uniform(device, boundData(tau, 0))), r0 = keep(storage(device, POINTS * 4)), fails = keep(storage(device, 16)), bs = keep(storage(device, 16))
+      kinds.reading!.push([await ie('reading'), [faB, fbB, p, xsB, r0, fails], 960 / 16, Math.ceil(540 / 16)])
+      kinds.bound!.push([await ie('bound'), [undefined, undefined, p, undefined, r0, bs], 240 / 16, Math.ceil(135 / 16)])
     }
     const names = Object.keys(kinds)
     const set = device.createQuerySet({ type: 'timestamp', count: 2 * names.length })

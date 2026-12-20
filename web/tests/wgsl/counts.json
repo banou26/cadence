@@ -15,7 +15,7 @@
     "measure.wgsl": {"-": 27, "*": 40, "/": 4, "+": 37, "call div": 3, "call prod": 16, "f32 of int": 3},
     "normal.wgsl": {},
     "output.wgsl": {"-": 4, "/": 2, "+": 8, "f32 of int": 6, "fma": 10},
-    "pairs.wgsl": {"-": 7, "*": 2, "+": 14, "call bi": 1, "call div": 3, "call half": 2, "call luma": 1, "call mix4": 3, "call prod": 14, "f32 of int": 10, "fma one": 3},
+    "pairs.wgsl": {},
     "peaks.wgsl": {},
     "seam.wgsl": {"-": 14, "*": 32, "/": 9, "+": 17, "+=": 9, "call texel": 1, "dot": 4, "f32 of int": 13, "length": 2, "mix": 3, "normalize": 1},
     "small.wgsl": {"-": 17, "*": 24, "+": 45, "call div": 18, "call prod": 30, "exp2": 1, "f32 of int": 9, "fma": 3, "sqrt": 2},

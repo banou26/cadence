@@ -87,9 +87,10 @@ export const seedsOn = async (g: Gpu) => {
     pass.dispatchWorkgroups(x, y, z)
   }
   // The submitter keeps band order even when it splits a pair across submissions.
-  // The first band prepares one table for all candidates. Only decisive also needs the mean.
-  const prepareB = (pass: GPUComputePassEncoder, frame: GPUBuffer, table: GPUBuffer, mean = false) =>
-    dispatch(pass, mean ? pipes.prepAround : pipes.prepRange, [undefined, undefined, frame, undefined, undefined, table], W / 32, Math.ceil(H / 16))
+  // The first band prepares one table for all candidates. Only decisive also needs the mean. (pin1 step 5) The pair's
+  // uniform is bound for its zero (pairs.wgsl's prepare reads `pair.zero`).
+  const prepareB = (pass: GPUComputePassEncoder, u: GPUBuffer, frame: GPUBuffer, table: GPUBuffer, mean = false) =>
+    dispatch(pass, mean ? pipes.prepAround : pipes.prepRange, [u, undefined, frame, undefined, undefined, table], W / 32, Math.ceil(H / 16))
   const pairUniform = (tau: number, k: number, kept: number, cells: boolean, band: [number, number] = [0, 135]) => {
     const d = new DataView(new ArrayBuffer(64))
     ;[k, kept, cells ? 1 : 0, 0].forEach((v, i) => d.setUint32(4 * i, v, true))
@@ -203,7 +204,7 @@ export const seedsOn = async (g: Gpu) => {
     await sub.group('rbest', per.flatMap((x) => bands(x.k).map(({ band, weight }, bi): Weighted => {
       const u = uni(tau0, x.k, band)
       return [(pass) => {
-        if (bi === 0) prepareB(pass, frames[x.p + 1]!, aroundB)
+        if (bi === 0) prepareB(pass, u, frames[x.p + 1]!, aroundB)
         dispatch(pass, pipes.gains, [u, frames[x.p]!, undefined, xs, x.cands, aroundB, undefined, x.gains], 60, Math.ceil(4 * (band[1] - band[0]) / 16))
         dispatch(pass, pipes.rbest, [u, frames[x.p]!, undefined, xs, x.cands, aroundB, undefined, undefined, x.rbest], 15, Math.ceil((band[1] - band[0]) / 16))
       }, weight + (bi === 0 ? 1 : 0)]
@@ -346,7 +347,7 @@ export const seedsOn = async (g: Gpu) => {
         await sub.group('energies', live.flatMap((p) => bands(p.alive.length).map(({ band, weight }, bi): Weighted => {
           const u = uni(p.alive.length, 0, false, band)
           return [(pass) => {
-            if (bi === 0) prepareB(pass, frames[p.b]!, aroundB)
+            if (bi === 0) prepareB(pass, u, frames[p.b]!, aroundB)
             // Each lane measures one candidate on a 4 by 4 cell of the half-resolution grid.
             // All candidates for the cell must fit in the same group to share the minimum.
             const span = Math.floor(256 / p.alive.length)
@@ -384,7 +385,7 @@ export const seedsOn = async (g: Gpu) => {
               const u = uni(p.alive.length, p.kept.length, keep && it === rounds, band)
               const prep = bi === 0 && needPrep
               return [(pass) => {
-                if (prep) prepareB(pass, frames[p.b]!, aroundB, true)
+                if (prep) prepareB(pass, u, frames[p.b]!, aroundB, true)
                 dispatch(pass, pipes.decisive, [u, frames[p.a]!, undefined, xs, p.cands, aroundB, p.energy, p.sup, p.mask, p.cells ?? dummy], 60, band[1] - band[0])
               }, weight + (prep ? 1 : 0)]
             })

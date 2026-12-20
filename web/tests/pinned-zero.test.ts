@@ -3,15 +3,17 @@ import { afterAll, expect, it } from 'vite-plus/test'
 import type { Costs } from '../src/gate/card.ts'
 import type { Shot } from '../src/gate/follows.ts'
 import type { Plan } from '../src/render/host.ts'
+import type { Seed } from '../src/seeds/host.ts'
+import type { Submitter } from '../src/submit.ts'
 
 import { cutsOn } from '../src/analyse/cuts-gpu.ts'
 import { storage } from '../src/device.ts'
 import { BLOCK_DONE, callWordsAt, DETAIL, DONE, gateOn, RESULT_WORDS, RESULTS } from '../src/gate/card.ts'
 import { CALL_PASSES, CALL_RAN, DETAIL_ROWS, GROUP } from '../src/gate/drag.ts'
-import { H, W } from '../src/host.ts'
+import { H, POINTS, W } from '../src/host.ts'
 import { alignOn as alignLinks } from '../src/link/measure.ts'
 import { alignOn as alignSeeds } from '../src/seeds/align.ts'
-import { IDENTITY_MATRIX } from '../src/seeds/host.ts'
+import { IDENTITY_MATRIX, translation as translationOf } from '../src/seeds/host.ts'
 import { matrixOf } from '../src/record/track.ts'
 import { pacer } from '../src/pace.ts'
 import { engine } from '../src/render/index.ts'
@@ -280,5 +282,32 @@ it('the seeds\' bound is given the zero +0, set, in every bind group it makes', 
   const own = zeros.filter((z) => z.label === 'reading' || z.label === 'bound')
   expect(kinds(own)).toEqual(['bound', 'reading'])
   expect(own.length).toBe(6)
+  expect(zeros.filter((z) => z.bits !== 0 || !z.set)).toEqual([])
+})
+
+// (pin1 step 5) pairs.wgsl at every bind group of the seeds: the noise's gains, rbest and keys (with their tables), and
+// the pairs' passes (energies, decisive and their tables): `pair.zero`, binding 0, set by pairUniform
+it('the pairs\' tables, energies, decisive, gains, rbest and keys are given the zero +0, set, in every bind group', async () => {
+  const { g, zeros } = watched()
+  const engine = await seedsOn(g)
+  const frames = Array.from({ length: 12 }, () => storage(g.device, 16))
+  let pass = 0
+  const sub: Submitter = {
+    ...submitter(g, pacer()),
+    readBack: async (_t, entries) => {
+      const buffer = new ArrayBuffer(entries.reduce((n, [, size]) => n + size, 0))
+      // two alternatives to the identity kept by the cover, then one pruned (tests/seeds/around.test.ts)
+      if (pass++ === 0) new Uint32Array(buffer).set([0, 0, 20_000, 0, 20_000])
+      else new Uint32Array(buffer).set([20_000, 20_000, 100])
+      return buffer
+    },
+  }
+  const seeds: Seed[] = [{ model: 'identity', matrix: IDENTITY_MATRIX }, ...[1, 2, 3].map((x): Seed => ({ model: 'translation', matrix: translationOf(x, 0) }))]
+  await engine.pairsPasses(frames, [seeds], [[0, 1]], 4 / 255, false, sub, tally(), undefined, 0)
+  pass = 0
+  await engine.noise(frames, Array.from({ length: 12 }, () => POINTS), submitter(g, pacer()), tally(), new Map())
+  const own = zeros.filter((z) => ['prepRange', 'prepAround', 'energies', 'decisive', 'gains', 'rbest', 'okKeys'].includes(z.label))
+  expect(kinds(own)).toEqual(['decisive', 'energies', 'gains', 'okKeys', 'prepAround', 'prepRange', 'rbest'])
+  expect(own.filter((z) => z.binding !== 0)).toEqual([])
   expect(zeros.filter((z) => z.bits !== 0 || !z.set)).toEqual([])
 })

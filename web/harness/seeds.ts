@@ -245,6 +245,8 @@ export const seedsAround = async (power: Power) => {
     means[y * W + x] = sum / count
   }
   let wrong = 0
+  // (pin1 step 5) pairs.wgsl's Pair, for its zero (byte 40): the bits of +0
+  const pair = uniform(device, new Uint8Array(64))
   for (const full of [false, true]) {
     const frame = storage(device, full ? Float32Array.from(values) : bits)
     try {
@@ -252,7 +254,7 @@ export const seedsAround = async (power: Power) => {
         const pipe = await pipeline(device, entry, arithmetic + '\n' + pairsWgsl, { W, H, FULL_LUMA: Number(full) }, entry)
         const table = storage(device, n * (entry === 'prepRange' ? 4 : 8))
         try {
-          dispatch(device, pipe, bind(device, pipe, [undefined, undefined, frame, undefined, undefined, table]), [Math.ceil(W / 32), Math.ceil(H / 16)])
+          dispatch(device, pipe, bind(device, pipe, [pair, undefined, frame, undefined, undefined, table]), [Math.ceil(W / 32), Math.ceil(H / 16)])
           const raw = await readBuffer(device, table)
           const words = new Uint32Array(raw)
           for (let i = 0; i < n; i++) if (ranges[i] !== words[i]) wrong++
@@ -265,6 +267,7 @@ export const seedsAround = async (power: Power) => {
       frame.destroy()
     }
   }
+  pair.destroy()
   return { wrong, uncaptured: [...g.uncaptured] }
 }
 

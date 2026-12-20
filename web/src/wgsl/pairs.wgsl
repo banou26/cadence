@@ -6,6 +6,14 @@
 // energies: each cell's Geman-McClure energy under each candidate and the count of points of every pattern of the
 // cover's c_k; decisive: tracks._decisive on the candidates kept, its mask, supports and cells' counts.
 // gains, rbest: _noise's first cover step of a pick and the residual under the seed that explains each cell best.
+//
+// (pin1, step 5) Pinned: every f32 + - * is one named function of arithmetic.wgsl, rounded alone behind the barrier in
+// the order written before: the places (pmul, padd; whole numbers by wholeP), the bilinear read by biP and mix4P (its
+// three fused multiply-adds by fmaExact: the reference's kernel fuses them), the residual, the energies' r^2 / (1 + q^2)
+// by divCR (correctly rounded, as CUDA divides) and their sums, decisive's differences and sums of squares, rbest's
+// sums, and the means around a point by divOdd (a whole count of 4, 6 or 9: correctly rounded, in integers). The luma is
+// lumaP and halfP. The zero is `pair.zero` (binding 0, byte 40), written by the host as the bits of +0
+// (src/seeds/index.ts pairUniform); prepRange and prepAround read it too, so the host binds the pair's uniform to them.
 
 const PW: u32 = 960u;
 const PH: u32 = 540u;
@@ -35,22 +43,23 @@ struct Cands { list: array<Cand, 13>, kept: array<u32, 16>, alive: array<u32, 16
 @group(0) @binding(8) var<storage, read_write> mask: array<u32>;     // decisive: bits of the kept candidates a point; rbest: the map
 @group(0) @binding(9) var<storage, read_write> cells: array<u32>;    // decisive: candidate, cell: points decisive (0 .. 16)
 
-fn lumaA(x: u32, y: u32) -> f32 {
+fn lumaA(x: u32, y: u32, z: f32) -> f32 {
   let i = y * W + x;
-  return luma(fa[wordAt(i)], i);
+  return lumaP(fa[wordAt(i)], i, z);
 }
 
 // Two adjacent centres share the middle two columns of their 3 x 3 neighbourhoods.
 // Luma is nonnegative. Its half bits have the same order as its values, including subnormals.
-fn wordB(x: u32, y: u32) -> u32 {
+fn wordB(x: u32, y: u32, z: f32) -> u32 {
   let i = y * (W / 2u) + x;
   if (FULL_LUMA) {
-    return half(bitcast<f32>(fb[2u * i])) | (half(bitcast<f32>(fb[2u * i + 1u])) << 16u);
+    return halfP(bitcast<f32>(fb[2u * i]), z) | (halfP(bitcast<f32>(fb[2u * i + 1u]), z) << 16u);
   }
   return fb[i];
 }
 
 fn prepare(g: vec3u, mean: bool) {
+  let z = pair.zero;
   let width = W / 2u;
   if (g.x >= width || g.y >= H) { return; }
   let left = g.x == 0u;
@@ -61,21 +70,21 @@ fn prepare(g: vec3u, mean: bool) {
   var hi = vec2u(0u);
   var s = vec2f(0.0);
   for (var y = first; y <= last; y++) {
-    let b = wordB(g.x, y);
-    let a = wordB(max(g.x, 1u) - 1u, y) >> 16u;
-    let d = wordB(min(g.x + 1u, width - 1u), y) & 0xffffu;
+    let b = wordB(g.x, y, z);
+    let a = wordB(max(g.x, 1u) - 1u, y, z) >> 16u;
+    let d = wordB(min(g.x + 1u, width - 1u), y, z) & 0xffffu;
     let sides = vec2u(a, d);
     let l = b & 0xffffu;
     let r = b >> 16u;
     lo = min(lo, min(sides, vec2u(min(l, r))));
     hi = max(hi, max(sides, vec2u(max(l, r))));
     if (mean) {
-      // Fused adds by one pin raster order. The Mac regroups ordinary adds and changes the last bit.
+      // Each lane's sum in raster order, one padd a term (the Mac regroups ordinary adds and changes the last bit)
       let bc = unpack2x16float(b);
       let ad = unpack2x16float(a | (d << 16u));
-      s = fma(vec2f(1.0), vec2f(select(ad.x, 0.0, left), bc.x), s);
-      s = fma(vec2f(1.0), bc, s);
-      s = fma(vec2f(1.0), vec2f(bc.y, select(ad.y, 0.0, right)), s);
+      s = vec2f(padd(s.x, select(ad.x, 0.0, left), z), padd(s.y, bc.x, z));
+      s = vec2f(padd(s.x, bc.x, z), padd(s.y, bc.y, z));
+      s = vec2f(padd(s.x, bc.y, z), padd(s.y, select(ad.y, 0.0, right), z));
     }
   }
   let i = g.y * W + 2u * g.x;
@@ -84,8 +93,8 @@ fn prepare(g: vec3u, mean: bool) {
   aroundB[i + 1u] = ranges.y;
   if (mean) {
     let h = last - first + 1u;
-    aroundB[W * H + i] = bitcast<u32>(div(s.x, f32(h * select(3u, 2u, left))));
-    aroundB[W * H + i + 1u] = bitcast<u32>(div(s.y, f32(h * select(3u, 2u, right))));
+    aroundB[W * H + i] = bitcast<u32>(divOdd(s.x, h * select(3u, 2u, left)));
+    aroundB[W * H + i + 1u] = bitcast<u32>(divOdd(s.y, h * select(3u, 2u, right)));
   }
 }
 
@@ -110,19 +119,23 @@ fn placeOf(k: u32, x: u32, y: u32) -> Place {
     sy = xs[W + y];
   } else {
     if (model == 1u) {
-      sx = f32(x) + prod(960.0, c.six0.z, z);
-      sy = f32(y) + prod(960.0, c.six1.y, z);
+      sx = padd(wholeP(x, z), pmul(960.0, c.six0.z, z), z);
+      sy = padd(wholeP(y, z), pmul(960.0, c.six1.y, z), z);
     } else {
-      let u = prod(f32(x) - 959.5, 1.0 / 960.0, z);
-      let v = prod(f32(y) - 539.5, 1.0 / 960.0, z);
-      let up = (prod(c.six0.x, u, z) + prod(c.six0.y, v, z)) + c.six0.z;
-      let vp = (prod(c.six0.w, u, z) + prod(c.six1.x, v, z)) + c.six1.y;
-      sx = prod(960.0, up, z) + 959.5;
-      sy = prod(960.0, vp, z) + 539.5;
+      // 1 / 960 as its f32's bits (Math.fround(1 / 960)), not a constant expression the compiler rounds
+      let inv = bitcast<f32>(0x3a888889u);
+      let u = pmul(padd(wholeP(x, z), -959.5, z), inv, z);
+      let v = pmul(padd(wholeP(y, z), -539.5, z), inv, z);
+      let up = padd(padd(pmul(c.six0.x, u, z), pmul(c.six0.y, v, z), z), c.six0.z, z);
+      let vp = padd(padd(pmul(c.six0.w, u, z), pmul(c.six1.x, v, z), z), c.six1.y, z);
+      sx = padd(pmul(960.0, up, z), 959.5, z);
+      sy = padd(pmul(960.0, vp, z), 539.5, z);
     }
-    valid = sx >= 0.0 && sx <= f32(W - 1u) && sy >= 0.0 && sy <= f32(H - 1u);
-    sx = clamp(sx, 0.0, f32(W - 1u));
-    sy = clamp(sy, 0.0, f32(H - 1u));
+    let right = wholeP(W - 1u, z);
+    let bottom = wholeP(H - 1u, z);
+    valid = sx >= 0.0 && sx <= right && sy >= 0.0 && sy <= bottom;
+    sx = clamp(sx, 0.0, right);
+    sy = clamp(sy, 0.0, bottom);
   }
   return Place(sx, sy, valid);
 }
@@ -130,7 +143,7 @@ fn placeOf(k: u32, x: u32, y: u32) -> Place {
 fn reading(k: u32, i: u32, j: u32, a: f32, full: bool) -> Reading {
   let z = pair.zero;
   let pl = placeOf(k, 2u * j, 2u * i);
-  let b = bi(pl.sx, pl.sy);
+  let b = biP(pl.sx, pl.sy, z);
   let i00 = b.y0 * W + b.x0;
   let i10 = b.y0 * W + b.x1;
   let i01 = b.y1 * W + b.x0;
@@ -139,14 +152,15 @@ fn reading(k: u32, i: u32, j: u32, a: f32, full: bool) -> Reading {
   let ne = unpack2x16float(aroundB[i10]);
   let sw = unpack2x16float(aroundB[i01]);
   let se = unpack2x16float(aroundB[i11]);
-  let lo = mix4(b, nw.x, ne.x, sw.x, se.x, z);
-  let hi = mix4(b, nw.y, ne.y, sw.y, se.y, z);
+  let lo = mix4P(b, nw.x, ne.x, sw.x, se.x, z);
+  let hi = mix4P(b, nw.y, ne.y, sw.y, se.y, z);
   var mean = 0.0;
   if (full) {
-    mean = mix4(b, bitcast<f32>(aroundB[W * H + i00]), bitcast<f32>(aroundB[W * H + i10]),
+    mean = mix4P(b, bitcast<f32>(aroundB[W * H + i00]), bitcast<f32>(aroundB[W * H + i10]),
       bitcast<f32>(aroundB[W * H + i01]), bitcast<f32>(aroundB[W * H + i11]), z);
   }
-  return Reading(max(lo - a, 0.0) + max(a - hi, 0.0), mean, pl.valid);
+  // at most one of the two terms is not 0 (lo <= hi), so the sum is exact
+  return Reading(padd(max(padd(lo, -a, z), 0.0), max(padd(a, -hi, z), 0.0), z), mean, pl.valid);
 }
 
 // Each group takes as many whole cells as fit, one lane per candidate and cell.
@@ -176,16 +190,16 @@ fn energies(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) l
       for (var dx = 0u; dx < 4u; dx++) {
         let py = 4u * (cell / CW) + dy;
         let px = 4u * (cell % CW) + dx;
-        let rd = reading(k, py, px, lumaA(2u * px, 2u * py), false);
+        let rd = reading(k, py, px, lumaA(2u * px, 2u * py, z), false);
         let r = rd.r;
         if (r <= pair.t1 && rd.valid) { bits |= 1u << (4u * dy + dx); }
         if (r > 0.0) {
-          let q = prod(r, pair.inv, z);
-          s = s + div(prod(r, r, z), 1.0 + prod(q, q, z));
+          let q = pmul(r, pair.inv, z);
+          s = padd(s, divCR(pmul(r, r, z), padd(1.0, pmul(q, q, z), z), z), z);
         }
       }
     }
-    let e = s + pair.tt;
+    let e = padd(s, pair.tt, z);
     energy[slot * CELLS + cell] = e;
     costs[li] = e;
     matches[li] = bits;
@@ -196,7 +210,7 @@ fn energies(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) l
     for (var k = 0u; k < pair.k; k++) { least = min(least, costs[k * span + li]); }
     for (var k = 0u; k < pair.k; k++) {
       let at = k * span + li;
-      if (!(costs[at] <= 2.0 * least)) { matches[at] = 0u; }
+      if (!(costs[at] <= pmul(2.0, least, pair.zero))) { matches[at] = 0u; }
     }
   }
   workgroupBarrier();
@@ -235,7 +249,7 @@ fn decisive(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) l
   let i = 4u * cy + pt / 4u;
   let j = 4u * cx + pt % 4u;
   if (li < 13u) { atomicStore(&found[li], 0u); }
-  let a = lumaA(2u * j, 2u * i);
+  let a = lumaA(2u * j, 2u * i, z);
   var e = 0u;
   var v = 0u;
   for (var q = 0u; q < n; q++) {
@@ -251,7 +265,7 @@ fn decisive(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) l
     pk = e;
     for (var o = 0u; o < n; o++) {
       if (o == q) { continue; }
-      let d = means[li][q] - means[li][o];
+      let d = padd(means[li][q], -means[li][o], z);
       if (!(abs(d) > pair.t2)) { pk = 0u; break; }
     }
   }
@@ -271,7 +285,7 @@ fn decisive(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) l
       hits += (evalid[at].x >> pt) & 1u;
     }
     if (ok && hits >= 12u) {
-      let limit = 2.0 * energy[cands.kept[pt] * CELLS + cellIndex];
+      let limit = pmul(2.0, energy[cands.kept[pt] * CELLS + cellIndex], z);
       for (var o = 0u; o < n; o++) {
         if (o != pt && !(energy[cands.kept[o] * CELLS + cellIndex] > limit)) { ok = false; break; }
       }
@@ -287,8 +301,8 @@ fn decisive(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) l
     let hi = max(q, pt);
     var s = 0.0;
     for (var p = 0u; p < 16u; p++) {
-      let d = means[16u * c + p][lo] - means[16u * c + p][hi];
-      s = s + prod(d, d, z);
+      let d = padd(means[16u * c + p][lo], -means[16u * c + p][hi], z);
+      s = padd(s, pmul(d, d, z), z);
     }
     sumsq[c][pt] = s;
   }
@@ -298,7 +312,7 @@ fn decisive(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) l
     bits = 1u << q;
     for (var o = 0u; o < n; o++) {
       if (o == q) { continue; }
-      let d = means[li][q] - means[li][o];
+      let d = padd(means[li][q], -means[li][o], z);
       if (!(abs(d) > pair.t2 || sumsq[c][o] > pair.told)) { bits = 0u; break; }
     }
   }
@@ -325,7 +339,7 @@ fn gains(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocation_in
   if (li < 13u) { atomicStore(&found[li], 0u); }
   workgroupBarrier();
   if (g.x < PW && g.y < 4u * pair.r1) {
-    let a = lumaA(2u * g.x, 2u * g.y);
+    let a = lumaA(2u * g.x, 2u * g.y, pair.zero);
     let r0 = reading(0u, g.y, g.x, a, false).r;
     if (!(r0 <= pair.four)) {
       for (var k = 1u; k < pair.k; k++) {
@@ -351,8 +365,9 @@ fn rbest(@builtin(global_invocation_id) gid: vec3u) {
   var least = 3.0e38;
   var rs: array<f32, 16>;
   var la: array<f32, 16>;
+  let z = pair.zero;
   for (var p = 0u; p < 16u; p++) {
-    la[p] = lumaA(2u * (4u * g.x + p % 4u), 2u * (4u * g.y + p / 4u));
+    la[p] = lumaA(2u * (4u * g.x + p % 4u), 2u * (4u * g.y + p / 4u), z);
   }
   for (var k = 0u; k < pair.k; k++) {
     var s = 0.0;
@@ -360,7 +375,7 @@ fn rbest(@builtin(global_invocation_id) gid: vec3u) {
     for (var p = 0u; p < 16u; p++) {
       let rd = reading(k, 4u * g.y + p / 4u, 4u * g.x + p % 4u, la[p], false);
       mine[p] = select(pair.one, rd.r, rd.valid);
-      s = s + mine[p];
+      s = padd(s, mine[p], z);
     }
     if (s < least) {
       least = s;

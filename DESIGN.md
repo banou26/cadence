@@ -1125,6 +1125,8 @@ odd cells. Read the same vertical chroma filter and integer colour conversion on
 demand. A compact history must produce the same prepared pixels and moved output
 as the full RGBA16 history. For a fresh display raster different from the reference,
 exercise the first draw during preparation, without transferring it to the page.
+Prefer a fractional instant on that same drawing. A whole instant can skip
+the motion and border passes that the first visible picture needs.
 The actual output still requires a current clock, interval and display colour.
 
 The development player's Matroska index carries the coded size and any

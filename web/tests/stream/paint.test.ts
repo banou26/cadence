@@ -147,6 +147,40 @@ describe('the frames for a checked output', () => {
     expect(made.every((x) => x.destroyed)).toBe(true)
   })
 
+  it.for([59, 60])('primes motion on the first drawing without sending a picture from output %i', async (k) => {
+    const events: string[] = []
+    const { g, calls, made } = recordingDisplay(events)
+    const size = { width: 640, height: 360 }
+    const config = { codec: 'avc1', codedWidth: size.width, codedHeight: size.height }
+    const s = windowOf({ id: 1, timescale: 90000, config, lengthSize: 4, defaults: { duration: 0, size: 0, flags: 0 } }, 0)
+    append(s, Array.from({ length: 72 }, (_, n) => ({ time: n / 24, data: Uint8Array.of(n), key: n % 24 === 0 })), true)
+    const bytes = new Uint8Array(size.width * size.height * 3 / 2)
+    const { untilClosed, abort } = readerLife()
+    s.planes = () => ({
+      keyBefore: () => 0, untilClosed, close: abort,
+      range: async (a, b, take) => {
+        expect(b - a).toBe(FAR)
+        for (let i = a; i <= b; i++) await take(i, bytes, BT709, { native: true, format: 'I420', matrix: 'bt709' })
+        return { verdict: 'frames', rejected: [], failed: [], passes: 1, flushed: [] }
+      },
+    })
+    const painter = await paintOn(g, size)
+    try {
+      const matrices = Float64Array.from(Array.from({ length: 24 }, (_, n) => [1, 0, 6 * n, 0, 1, 0, 0, 0, 1]).flat())
+      const pan = (await painter.begin(s, {
+        frames: [24, 47], ...outputSpan([24, 47], 0, false), verdict: 'moved',
+        moved: { tau: 0.01, lead: 0, tracks: [{ model: 'translation', size: [1080, 1920], matrices, support: 1, frames: 24 }] },
+      }))!
+      await pan.prime(k)
+      const columns = calls.find((c) => c.includes(' columns layout '))!.split(' ')[1]
+      expect(calls).toContain(`  setPipeline ${columns}`)
+      expect(events).toEqual(['draw'])
+      expect((await pan.draw(k))?.frame).toBe(24)
+      expect(events).toEqual(['draw', 'draw', 'transfer'])
+    } finally { painter.destroy() }
+    expect(made.every((b) => b.destroyed)).toBe(true)
+  })
+
   it('reads each drawing once as the decoder and texture ring cross three joins', async () => {
     const { g, made, calls } = recordingDisplay()
     const s = windowOf({ id: 1, timescale: 90000, config: { codec: 'avc1' }, lengthSize: 4, defaults: { duration: 0, size: 0, flags: 0 } }, 0)

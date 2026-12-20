@@ -127,10 +127,11 @@ export const paintOn = async (g: Gpu, size: Size = REFERENCE, spawn?: () => Work
       const n = nearest(at(k), m.count)
       await supply(n, false)
       if (!cold || read !== src) return
-      // New raster pipelines and large buffers can stall the first draw well beyond
-      // the queue horizon. Exercise them before the cut, without posting a picture.
-      const next = k + 1 < shot.first + shot.outputs && nearest(at(k + 1), m.count) === n ? k + 1 : k
-      await render(planOf(m, at(next)), 'bt709')
+      // A pan can start one output before a whole drawing. The whole instant
+      // skips the motion kernels, so warm a fractional pose of this same drawing.
+      const warm = Number.isInteger(at(k)) && k + 1 < shot.first + shot.outputs &&
+        nearest(at(k + 1), m.count) === n ? k + 1 : k
+      await render(planOf(m, at(warm)), 'bt709')
     }
     const draw = async (k: number, colour: DisplayColour = 'bt709') => {
       if (read !== src || k <= previous || k < shot.first || k >= shot.first + shot.outputs) return

@@ -3,7 +3,7 @@ import type { Kept } from '../tools/stages-span.ts'
 
 import { runInNewContext } from 'node:vm'
 import { describe, expect, it } from 'vite-plus/test'
-import { hashesOf, spanOf } from '../tools/stages-span.ts'
+import { hashesOf, measurementError, spanOf } from '../tools/stages-span.ts'
 
 const STEP = 1001 / 24000
 // a run of two shots, frames 10..39 and 40..89, as the worker's tap posts them; `start` the time of the first frame
@@ -22,6 +22,18 @@ const kept = (cut = 40, timed = true): Kept => {
 const AT = 5 + 60 * STEP
 
 describe('the stages of the shot a job asks for', () => {
+  it('does not count a failed startup or an unfinished check as a shot left original', () => {
+    const refused = { decision: null, originals: [{ reason: 'arithmetic failed' }], stages: [] }
+    const decision = { converted: false, reason: 'no moving track' }
+    for (const tap of [true, false]) {
+      expect(measurementError(refused, tap)).toEqual('arithmetic failed')
+      expect(measurementError({ decision: { ...decision, reason: 'checking buffered pictures' } }, tap)).toMatch(/No decision/)
+      expect(measurementError({ decision, stages: [{ stage: 'decision' }] }, tap)).toBeUndefined()
+    }
+    expect(measurementError({ decision, stages: [] }, true)).toMatch(/Missing stage/)
+    expect(measurementError({ decision, stages: [] }, false)).toBeUndefined()
+  })
+
   it('checks both passes of the selected shot and worker even when their hashes arrive backwards', () => {
     const s = kept()
     const stages = s.stages.map((r) => ({ ...r, hash: 'hash' + r.seq }))
@@ -40,6 +52,14 @@ describe('the stages of the shot a job asks for', () => {
 
   it('finds the shot by the time of its first frame', () => {
     expect(spanOf(kept(), AT, 50)).toEqual({ run: 1, from: 5, to: 7, count: 50 })
+  })
+
+  it('keeps the joint and last-piece summary in the span with the core decision', () => {
+    const shot = kept()
+    shot.stages[4]!.text = JSON.stringify({ a: 16, count: 74, start: 5 + 40 * STEP, piece: { core: [40, 89] } })
+    shot.stages[6]!.seq = 9
+    shot.stages.push({ run: 1, seq: 7, stage: 'joint', text: '{}' }, { run: 1, seq: 8, stage: 'long', text: '{}' })
+    expect(spanOf(shot, AT, 74)).toEqual({ run: 1, from: 5, to: 9, count: 74 })
   })
 
   it('finds the shot where this build cuts it at other bounds than the table, and gives its frame count', () => {

@@ -8,6 +8,20 @@ export type Kept = {
 
 export type Hashed = Pick<Kept, 'plans'> & { stages: (Kept['stages'][number] & { hash: string })[] }
 
+/** Refusing to start the worker leaves the video original without judging the requested shot.
+ * Such a result must fail the run and must not count as completed on a retry. */
+export const measurementError = (record: {
+  decision?: { converted: boolean, reason: string } | null
+  originals?: { reason: string }[]
+  stages?: { stage: string }[]
+}, tap: boolean) => {
+  const d = record.decision
+  if (!d || typeof d.converted !== 'boolean' || d.reason === 'checking buffered pictures') {
+    return record.originals?.at(-1)?.reason || 'No decision for the requested shot'
+  }
+  if (tap && !record.stages?.some((s) => s.stage === 'decision')) return 'Missing stage measurements'
+}
+
 /** Each occurrence of a stage for one complete shot, in computation order even when the hashes arrived out of order. */
 export const hashesOf = (trace: Hashed, at: number, stage: string) => {
   const span = spanOf(trace, at, 0)
@@ -27,11 +41,12 @@ export const spanOf = (s: Kept, at: number, count: number) => {
   let found: { from: number, to: number, count: number } | undefined
   for (const r of mine) {
     if (r.stage !== 'shot') continue
-    const shot = JSON.parse(r.text) as { a: number, count: number, start?: unknown }
+    const shot = JSON.parse(r.text) as { a: number, count: number, start?: unknown, piece?: { core: number[] } }
     // the time of the shot's first frame is the decision's own start, whatever frames this build cut the shot at; a
     // build whose 'shot' stage has no time is matched by the job's frame count
     if (typeof shot.start === 'number' ? shot.start !== d.start : shot.count !== count) continue
-    const end = mine.find((x) => x.seq > r.seq && x.stage === 'decision' && (JSON.parse(x.text) as { first: number }).first === shot.a)
+    const first = shot.piece?.core[0] ?? shot.a
+    const end = mine.find((x) => x.seq > r.seq && x.stage === 'decision' && (JSON.parse(x.text) as { first: number }).first === first)
     if (end && (JSON.parse(end.text) as { reason: string }).reason === d.reason) found = { from: r.seq, to: end.seq, count: shot.count }
   }
   if (!found) return false

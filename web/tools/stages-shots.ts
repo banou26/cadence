@@ -13,7 +13,7 @@
 //   seconds to wait for the shot's decision. VIDEOS=<dir>: read each job's file by its base name there. EPISODE=<name>:
 //   only that episode's jobs. HOLD=<file:file>: stop between shots while one exists (exit 75).
 // Inside the PC rig (rig/run.sh sets CADENCE_RIG_CDP) it drives the rig's Chrome; elsewhere it launches Playwright's
-// own Chromium, headless and muted. Exit 3 when a shot of this run failed.
+// own Chromium or CADENCE_ENGINE=webkit, headless and muted. Exit 3 when a shot of this run failed.
 import type { Browser, BrowserContext } from 'playwright'
 
 import { spawn } from 'node:child_process'
@@ -21,8 +21,8 @@ import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { basename, join, relative, resolve } from 'node:path'
-import { chromium } from 'playwright'
-import { spanOf } from './stages-span.ts'
+import { chromium, webkit } from 'playwright'
+import { measurementError, spanOf } from './stages-span.ts'
 
 type Job = { id: string, episode: string, video: string, start: number, end: number, count: number, before?: number }
 type Seen = {
@@ -65,6 +65,9 @@ const jobs = (JSON.parse(readFileSync(jobsFile!, 'utf8')) as Job[])
 const dir = resolve(outDir!, label)
 mkdirSync(dir, { recursive: true })
 const cdp = process.env.CADENCE_RIG_CDP
+const engine = process.env.CADENCE_ENGINE ?? 'chromium'
+if (engine !== 'chromium' && !(engine === 'webkit' && !cdp)) throw new Error('Choose chromium, or webkit outside the desktop rig.')
+if (!jobs.length || ids.some((id) => !jobs.some((j) => j.id === id))) throw new Error('No matching job for the requested shot or episode')
 const videoOf = (job: Job) => (process.env.VIDEOS ? join(process.env.VIDEOS, basename(job.video)) : job.video)
 const workerOf = (url: string | null) => {
   if (!url) return null
@@ -80,14 +83,22 @@ let browser: Browser | undefined, code = 0, failures = 0
 try {
   const [line] = await once(server.stdout!, 'data') as [Buffer]
   const origin = /http:\/\/127\.0\.0\.1:\d+/.exec(line.toString())![0]
-  browser = cdp ? await chromium.connectOverCDP(cdp) : await chromium.launch({ channel: 'chromium', headless: true, args: ['--mute-audio'] })
+  browser = cdp ? await chromium.connectOverCDP(cdp)
+    : engine === 'webkit' ? await webkit.launch({ headless: true })
+    : await chromium.launch({ channel: 'chromium', headless: true, args: ['--mute-audio'] })
   const context: BrowserContext = cdp ? (browser.contexts()[0] ?? await browser.newContext()) : await browser.newContext({ viewport: { width: 1600, height: 900 } })
   for (const job of jobs) {
     const file = join(dir, job.id + '.json')
-    if (existsSync(file)) continue
+    if (existsSync(file)) {
+      const saved = JSON.parse(readFileSync(file, 'utf8'))
+      if (saved.build?.tree !== tree || saved.tap !== TAP || saved.power !== POWER || (saved.engine ?? 'chromium') !== engine) {
+        throw new Error(`Use a new label for a different build, engine, stage setting or adapter (${job.id})`)
+      }
+      if (!measurementError(saved, TAP)) continue
+    }
     if (holds.some((h) => existsSync(h))) { console.log('paused before', job.id, ': hold'); code = 75; break }
     const video = videoOf(job)
-    if (!existsSync(video)) { console.log('skipped', job.id, ': no file'); continue }
+    if (!existsSync(video)) { console.error('missing source for', job.id); failures++; continue }
     const began = Date.now()
     const page = await context.newPage()
     const errors: string[] = []
@@ -151,9 +162,11 @@ try {
       const decision = got.plans?.decisions.find((d) => d.start <= at && at < d.end) ?? null
       const shot = decision ? got.shots.filter((s) => s.run === got.plans!.run && s.start === decision.start).at(-1) ?? null : null
       const span = 'from' in found ? found : null
+      const problem = measurementError({ decision, originals: got.originals, stages: span ? got.stages : [] }, TAP)
+      if (problem) throw new Error(problem)
       const adapter = got.stages.find((r) => r.stage === 'adapter' && r.run === (span?.run ?? got.plans?.run))
       result = {
-        job, label, tap: TAP, power: POWER, seekTo, browser: browser.version(), userAgent: got.userAgent,
+        job, label, tap: TAP, power: POWER, engine, seekTo, browser: browser.version(), userAgent: got.userAgent,
         build: { tree, worker: workerOf(got.worker) }, pageAdapter, adapter: adapter ? JSON.parse(adapter.text) : null, ready: got.ready,
         decision, shot, span, ...(span && span.count !== job.count && { bounds: { table: job.count, shot: span.count } }), decisions: got.plans?.decisions ?? [], originals: got.originals, runs: got.runs,
         stages: span ? got.stages.filter((r) => r.run === span.run && r.seq >= span.from && r.seq <= span.to).map(({ seq, stage, hash, text }) => ({ seq, stage, hash, text })) : [],

@@ -230,6 +230,11 @@ export const attachCadence = ({
   let comparisons = 0
   let request: number | undefined
   let frameRequest: number | undefined
+  let entryCheck: ReturnType<typeof setTimeout> | undefined
+  const cancelEntryCheck = () => {
+    if (entryCheck !== undefined) clearTimeout(entryCheck)
+    entryCheck = undefined
+  }
   let presented: Presentation | undefined
   const say = (event: CadenceEvent) => {
     try { onEvent?.(event) } catch { /* An observer cannot interrupt an append. */ }
@@ -242,6 +247,7 @@ export const attachCadence = ({
   hide()
   const flush = () => {
     epoch++
+    cancelEntryCheck()
     disputed = undefined
     afterCopy = undefined
     lastTick = shownAt = NaN
@@ -402,6 +408,7 @@ export const attachCadence = ({
     return through <= report.pts + 0.0011 ? undefined : raw
   }
   const draw = (wall: number) => {
+    cancelEntryCheck()
     request = undefined
     if (!worker || !playing() || mode === 'original') { afterCopy = undefined; hide(); return }
     const raw = video.currentTime
@@ -510,6 +517,32 @@ export const attachCadence = ({
     const next = queue[0]
     const due = (p: Queued) => {
       const pts = entry(p)
+      if (reached < (p.holdEnd ?? p.notBefore)) {
+        // A copied predecessor can be gone from the video before currentTime
+        // crosses its end. At a first entry only, require both surfaces to
+        // confirm that exact boundary. Never shorten a hold within a drawing.
+        const report = presented
+        if (!canvas.hidden || joined === p.join.shot || !p.continuous || p.sourceOnly ||
+          pts == null || pts !== p.holdEnd || pts <= p.notBefore || raw < pts - HALF_FRAME ||
+          !step || disputed || !report || report.delayedUntil !== undefined ||
+          Math.abs(report.pts - pts) > 0.0011) return false
+        const now = Math.max(wall, performance.now())
+        if ((now - report.wall) * video.playbackRate > 42) return false
+        // A callback can announce this drawing one refresh early. By the next
+        // refresh the video surface may already contain its successor.
+        if (now + 1 < report.expected) {
+          entryCheck = setTimeout(() => {
+            entryCheck = undefined
+            const at = performance.now()
+            if (presented !== report || queue[0] !== p || at + 1 < report.expected ||
+              (at - report.expected) * video.playbackRate > 1000 * HALF_FRAME) return
+            if (request !== undefined) cancelAnimationFrame(request)
+            draw(at)
+          }, Math.ceil(report.expected - now))
+          return false
+        }
+        return surfaceIs(pts) && (Math.max(wall, performance.now()) - report.expected) * video.playbackRate <= 1000 * HALF_FRAME
+      }
       if (pts != null) {
         if (comparing !== p.join.shot) {
           comparing = p.join.shot
@@ -546,7 +579,7 @@ export const attachCadence = ({
       const start = Math.max(p.from, time - HALF_OUTPUT * Math.min(1, rate))
       return !shot || bufferedRun(queue, start, rate, false, shot.end)
     }
-    if (next && !conflict && raw >= next.notBefore && reached >= (next.holdEnd ?? next.notBefore) && ready(next) && due(next)) {
+    if (next && !conflict && raw >= next.notBefore && ready(next) && due(next)) {
       const pic = queue.shift()!
       try {
         if (canvas.width !== pic.image.width) canvas.width = pic.image.width

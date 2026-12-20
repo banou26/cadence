@@ -11019,3 +11019,22 @@ WebKit delivered all 150 outputs on four consecutive passes. The installed
 8K test then passed on Chromium and WebKit. This is a timed pan after
 analysis while paused. It does not measure sustained 8K conversion of a
 whole film.
+
+## Entering the short pan at 15:08, 21 December 2026
+
+The saved Re:Zero pan starts 1.960 s into its clip and ends at 3.128 s.
+The opening three outputs stay on the video. In a failed Chromium run
+all 67 later pictures reached the page before expiry. The compositor
+reported the drawing at 2.419 s, the end of the last on-canvas source
+copy, when the video clock read 2.41754 s. By its next refresh the
+video surface already showed the following drawing. The player had
+to wait for another whole instant before switching surfaces.
+
+The same capture exposed three misses in ten traced replays. Matching
+the new drawing at a confirmed boundary helped. Three of 22 repeats
+still missed the handoff when the report came before display and the
+next refresh came after the surface had advanced. With a recheck at
+the reported display time, 30 consecutive Chromium replays passed the
+unchanged limit. The first visible times ranged from 2.015 to 2.420 s.
+The tests also replay these clock readings with a stale report, a gap,
+a different drawing, a seek and a pause.

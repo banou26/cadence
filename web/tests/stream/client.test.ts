@@ -1122,6 +1122,38 @@ describe('Cadence attached to a host player', () => {
     r.c.destroy()
   })
 
+  it.for(['confirmed', 'adjacent surface', 'late surface', 'absent', 'early', 'stale', 'gap', 'same drawing',
+    'too far', 'opening hold', 'different report', 'source copy'] as const)(
+    'matches a first drawing as a held predecessor ends (%s)', (kind) => {
+      const r = rig()
+      let now = 5162
+      vi.stubGlobal('performance', { now: () => now })
+      const pts = 2.419
+      const surface = kind === 'adjacent surface' ? 2.461 : kind === 'late surface' ? 2.335 : pts
+      const close = vi.fn()
+      vi.stubGlobal('VideoFrame', function () { return { timestamp: Math.round(surface * 1e6), close } })
+      r.start()
+      r.tick(2.37, 5130)
+      const notBefore = kind === 'opening hold' ? pts : 2.377
+      const shot = 47
+      const holdEnd = kind === 'same drawing' ? 2.423 : pts
+      if (kind !== 'gap') r.picture(notBefore, holdEnd, { notBefore, sourceOnly: true, join: { shot, pts: null } })
+      r.picture(holdEnd, 2.44, { notBefore, holdEnd, join: { shot, pts: null } })
+      const first = r.picture(2.4274, 2.4568, { notBefore, holdEnd, join: { shot, pts }, sourceOnly: kind === 'source copy' })
+      r.tick(2.388, now)
+      const at = kind === 'stale' ? 5144 : 5162
+      if (kind !== 'absent') expect(r.present(kind === 'different report' ? 2.377 : pts, at,
+        kind === 'early' ? 5182 : kind === 'stale' ? at : 5170)).toBe(true)
+      now = 5179
+      r.tick(kind === 'too far' ? 2.397 : 2.41754, 5178.6)
+      if (kind === 'confirmed') {
+        expect(r.receive).toHaveBeenCalledExactlyOnceWith(first)
+        expect(close).toHaveBeenCalledOnce()
+        expect(r.inputs().at(-1)).toMatchObject({ type: 'clock', joined: shot })
+      } else expect(r.receive).not.toHaveBeenCalled()
+      r.c.destroy()
+    })
+
   it('refuses a late start across a hold or without a readable timestamp', () => {
     const r = rig()
     const close = vi.fn()
@@ -1140,6 +1172,43 @@ describe('Cadence attached to a host player', () => {
     expect(r.events).toEqual([])
     r.c.destroy()
   })
+
+  it.for(['due', 'pause', 'seek', 'change', 'replacement', 'late', 'lost', 'destroy'] as const)(
+    'rechecks the reported end of the copied drawing between refreshes (%s)', async (kind) => {
+      vi.useFakeTimers()
+      let now = 5745, stamp = 2_419_000
+      vi.stubGlobal('performance', { now: () => now })
+      vi.stubGlobal('VideoFrame', function () { return { timestamp: stamp, close: vi.fn() } })
+      const r = rig()
+      try {
+        r.start()
+        r.tick(2.38, 5720)
+        const shot = 47, notBefore = 2.398, pts = 2.419
+        r.picture(notBefore, pts, { notBefore, sourceOnly: true, join: { shot, pts: null } })
+        r.picture(pts, 2.44, { notBefore, holdEnd: pts, join: { shot, pts: null } })
+        const first = r.picture(2.4274, 2.4568, { notBefore, holdEnd: pts, join: { shot, pts } })
+        r.tick(2.4009, 5731.5)
+        expect(r.present(pts, 5731.5, 5748.2)).toBe(true)
+        r.tick(2.4047, 5744.6)
+        expect(r.receive).not.toHaveBeenCalled()
+        expect(vi.getTimerCount()).toBe(1)
+        now = kind === 'late' ? 5780 : 5749
+        if (kind === 'pause') { r.video.paused = true; r.video.dispatchEvent(new Event('pause')) }
+        if (kind === 'seek') { r.video.seeking = true; r.video.dispatchEvent(new Event('seeking')) }
+        if (kind === 'change') r.c.setMode('keep')
+        if (kind === 'replacement') r.present(2.461, 5748, 5764)
+        if (kind === 'lost') stamp = 2_461_000
+        if (kind === 'destroy') r.c.destroy()
+        await vi.advanceTimersByTimeAsync(5)
+        expect(vi.getTimerCount()).toBe(0)
+        if (kind === 'due') expect(r.receive).toHaveBeenCalledExactlyOnceWith(first)
+        else if (kind === 'destroy') expect(r.receive).toHaveBeenCalledExactlyOnceWith(null)
+        else expect(r.receive).not.toHaveBeenCalled()
+      } finally {
+        r.c.destroy()
+        vi.useRealTimers()
+      }
+    })
 
   it.for([0, 1, 1_201])('can confirm an old surface timestamp of %i only when both presentation and pixels agree', (stamp) => {
     const r = rig()

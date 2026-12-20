@@ -1680,6 +1680,18 @@ A different adjacent surface timestamp, an unreadable surface or an uncertain ma
 original visible. Limit the pixel comparison to eight attempts per shot between interruptions.
 No lookahead may override a cut or a hold.
 
+At the first entry after a run of on-canvas source copies, the compositor
+may have left the last held drawing while the media clock still trails its
+ending. Only the whole instant whose source timestamp is that exact ending
+can enter then. Require a continuous queue, an advancing clock within half a
+source frame, a due and fresh presentation of that timestamp, and the same
+timestamp from the actual video. For an early report recheck at its expected
+display time. The queued picture, report and playback epoch must still be
+current. A refresh or playback reset cancels the pending check.
+Reject delayed or disputed reports. The
+clock must already have passed the start of this run. A hold within the same
+drawing still lasts until its own ending on the media clock.
+
 For that comparison take the same 160 by 90 samples on both surfaces. Read each surface once,
 the video last. One row per chroma pair lets the check select the same centres in both halves
 without reading two halves of a video that may advance between them.

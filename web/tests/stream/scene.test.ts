@@ -1,6 +1,6 @@
 /// <reference types="node" />
 import { execFileSync, spawnSync } from 'node:child_process'
-import { linkSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { linkSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vite-plus/test'
@@ -22,6 +22,7 @@ it.skipIf(!ffmpeg.stdout?.includes('libx264'))('keeps just the requested groups 
     const capture = () => saveScene(clips, id, source, 2850, 5360)
     const clip = capture()
     const file = join(clips, id + '.mkv')
+    if (process.platform !== 'win32') expect(statSync(file).mode & 0o777).toBe(0o600)
     expect(clip).toMatchObject({ id, title, frames: 96 })
     expect(clip.from).toBeCloseTo(2000, -2)
     expect(clip.to - clip.from).toBe(4000)

@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { linkSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { chmodSync, linkSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
 
 type Packet = { pts_time: string, flags: string, data_hash: string }
@@ -65,6 +65,7 @@ export const saveScene = (directory: string, id: string, source: string, start: 
     ], { timeout: 30_000 })
     const actual = readScene(file)
     assert.deepEqual(actual, { id, title, from, to, frames: expected.length, sha256: fingerprint(title, from, to, expected, from) })
+    chmodSync(file, 0o600)
     linkSync(file, join(directory, basename(file)))
     return actual
   } finally {

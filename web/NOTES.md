@@ -10621,3 +10621,164 @@ e71a7905...) and `pin5b-exact-18997ad` (that commit with the one line `FUSED = '
 In the mode 'card' the repair's gpu-local ran 48 of 48 (61.0 s), and with CADENCE_FUSED=exact 48 of 48 (57.8 s); the
 verifier's run with CADENCE_FUSED=exact CADENCE_TAP=1 failed pinned.gpu on both adapters (V1); at d62320a the same run
 passes, 12 of 12 (3.9 s).
+
+## The barrier an OR with the zero, 20 December 2026
+
+pin1, step 5c. On an integrated AMD adapter the pairs' kernel words of step 5 were 9,113 words apart from the model, all
+in decisive's edge, the same in four runs, and 0 apart on the RTX 5090 and on this Mac. The study on that machine
+(pin1-5-amd, 20 Dec 2026) found the cause, and the lead took its correction: the barrier is an OR with the zero, not an
+XOR.
+
+### The hole: three legal rewrites
+
+decisive's sum of squares started from the literal 0.0: `var s = 0.0;` then `s = padd(s, pmul(d, d, z), z)` in a loop
+of 16. A compiler unrolls the loop and then may, each step legal on its own:
+1. fold 0 + x to x on the first step (WGSL 15.7.2 lets it ignore the sign of a zero), so that `padd(0.0, pmul(d0, d0))`
+   is `pin(pin(d0 * d0))`: two barriers next to each other;
+2. fold x ^ z ^ z to x: integer algebra, true whatever z is, so the compiler does not need to know the uniform. The two
+   XORs cancel, and d0 * d0 reaches the second step's sum with no barrier;
+3. contract that product and sum into one fma (WGSL 15.7.5): `fma(d0, d0, round(d1 * d1))`.
+RADV's NIR showed it (`ixor` on d1 * d1, none on d0 * d0, then one `v_fmac_f32`), and the card's sums matched that rule
+in 32,400 of 32,400 cells against the model's 31,795. The same three rewrites apply wherever a pinned operation folds
+away: `pmul(x, 1.0)`, `padd(x, -0.0)`, a written `pin` of a pinned value. The lint refused only the last of these, and
+only when written.
+
+### The OR
+
+`pin`, `pin3` and `pin4` (src/wgsl/arithmetic.wgsl) are `bitcast<f32>(bitcast<u32>(x) | bitcast<u32>(z))`. x | z | z is
+x | z: where an operation between two barriers folds, one barrier stays, so the product before is still not bare. With
+z = +0 (bits 0) both give x's bits, so the model (src/link/pinned.ts `pin`, the identity) and every word are the same.
+fmaP's card arm, `pin(fma(a, b, c), z)`, is this `pin`. The header's paragraph on the barrier, the lint's comment and the
+lint test's BARRIER_LINES and its "pin returning x" plant follow; two new plants (pin and pin4 an XOR again) are
+refused by the bodies' test. A zero that is not +0 now SETS bits (-0 sets every sign) where the XOR flipped them: the
+words' family `zero` still differs there. What else at the tip names an XOR: vote.wgsl's and measure.wgsl's `opaque`
+(their own barriers, unpinned kernels: owed, below), arithmetic.wgsl's divCR sign `(ua ^ ub)` and evidence.wgsl's key
+orderings (integer arithmetic, not barriers), and src/link/exact.ts's "XOR barrier" (vote.wgsl's `opaque`).
+
+### The test of the shapes (tests/kernels.gpu.test.ts, kernel `barrier`)
+
+harness/kernels.ts runs six shapes, each in an entry point of its own, written with the library's named functions as
+the kernels write them, the zero the uniform's field: (a) `padd(padd(0.0, pmul(d0, d0, z), z), pmul(d1, d1, z), z)`;
+(b) the same as decisive's loop of 16 from 0.0; (c) `pmul(x, 1.0, z)` between a product and a sum; (d) `padd(x, -0.0, z)`
+there; (e) normal.wgsl's lane as step 5b wrote it, `pin4(s + pin4(vec4f(a, a, a, b) * vec4f(x, y, 1.0, y), z), z)` with
+`a = pmul(x, w, z)`; (f) a written `pin(pmul(a, b, z), z)` before a sum. The harness's text is not in the lint's list
+(tests/wgsl/lint.test.ts reads src/wgsl/*.wgsl only), so it may hold (f). harness/kernel-model.ts `barrierCases` draws
+16,384 cases a shape, each until the fused form (the folded product fused into the sum after it, a true fma) is another
+f32 than the model's; tests/kernel-model.test.ts holds the model to each operation rounded alone in doubles and the
+fused form to the BigInt fma (fmaRef). Each shape's `fused` count (how many words equal the fused form) is written.
+
+WITH THE XOR (1bd46da), ON THIS MAC, both power preferences, both modes of the switch, the same in all four:
+
+| Shape | Chromium: apart / fused (of 16,384) | WebKit: apart / fused |
+| --- | --- | --- |
+| (a) first-two | 16,384 / 16,384 | 16,384 / 16,384 |
+| (b) loop16 | 16,384 / 16,384 | 0 / 0 |
+| (c) times-one | 16,384 / 16,384 | 16,384 / 16,384 |
+| (d) minus-zero | 16,384 / 16,384 | 16,384 / 16,384 |
+| (e) normal-lane | 0 / 0 | 0 / 0 |
+| (f) pin-of-pinned | 16,384 / 16,384 | 16,384 / 16,384 |
+
+SO THIS GPU'S COMPILERS CANCEL TWO XORS AND FUSE TOO: in Chromium five shapes of six, decisive's loop among them; in
+WebKit four (it does not unroll this loop, or not so). Every word apart is the fused form's. normal.wgsl's lane is not
+fused by either. Yet the real kernels' words were 0 apart here at every step, decisive's edge among them (whose fused
+plant gave 339,133 words apart): why this compiler fused the shape alone and not decisive is not known. With no barrier at all (the plant
+`barrier-none`, pin returns x) the shapes are 66,446 words apart (times-one, minus-zero, pin-of-pinned all; first-two
+7,243, loop16 8,643, normal-lane 1,408, some of them other fusions than the one modelled).
+
+WITH THE OR (9ea9d8b and after): every shape 0 apart and 0 fused, in Chromium and in WebKit, on both power preferences, in both
+modes. The plant `barrier-xor` (pin, pin3 and pin4 an XOR again) gives at the OR exactly the XOR's counts (81,920 apart
+in Chromium), so the lead can show the red on another card at any later commit.
+
+### The words' family `barrier` (src/link/words.ts, src/wgsl/words.wgsl ops 29 to 33)
+
+20 cases, 4 a shape of (a) to (e), drawn from a generator of their own until a card that passes the barrier there gives
+another first word (`barrierShape(op, x, true)`: the fused value where the shape folds). To keep the plan's 4,096, the
+last 20 of the 384 drawn divCR cases are drawn and dropped: every other case is the same as before, in the same order
+(a scratch check against the old buildCases: 20 divide lost, 20 barrier added, the rest equal in order). The report has
+`barrier: { cases, apart, says }`: "no barrier was passed on the 20 cases ..." or "this card's compiler passed the
+barrier where an operation between two is folded (k of 20 cases apart)"; the family counts in `differ` like the others.
+An imagined card that cancels and fuses (tests/link/words.test.ts) differs in `barrier` (20 of 20) and in no other
+family. On this Mac with the OR: 0 apart on both power preferences, the same 159 controls. A one-off plant of the XOR in the main
+tree (restored after): 12 of 20 apart on both power preferences, the report saying so. The report names the first six in the
+cases' order: the four of (a), then two of (c), so none of (b)'s four; the other six are among (c), (d) and (e).
+
+### The shapes removed
+
+Each is harmless with the OR and one compiler away from the next hole, and each edit changes no word (padd(+0, x) is
+padd(0.0, x) on the same bits; x times 1.0 is x exactly):
+- pairs.wgsl decisive's sum and small.wgsl lumaHalf's sum start from the uniform zero `z` (the study's alternative);
+- normal.wgsl: the six lanes that were a value times the literal 1.0 are that value: addTranslation's first line
+  `vec4f(pmul(a, x, z), pmul(a, y, z), a, pmul(b, y, z))`; addSimilarity's lines 1 to 3 likewise (lane x of line 1 `a`,
+  lanes x and w of line 2 `b` and `c`, lanes y and z of line 3 `d` and `w`), the other lanes pmul or pin3 of the same
+  products. The lanes 0.0 of addTranslation (`vec4f(b, w, 0.0, 0.0)`) stay: they are zero always;
+- THE LINT COUNTS THESE NOW (tests/wgsl/lint.ts): `fold times 1` (pmul with a literal 1), `fold plus 0` (padd with a
+  literal zero of either sign) and `sum from 0.0` (a var of f32 started from a literal zero, read by a padd; counted once
+  at the var). In the pinned files it found ten more sums from 0.0 and no false alarm: align.wgsl solve's totals and
+  its diagonals' mean, fft.wgsl windowMeans' row sums and their sum, identity.wgsl bound's sum, maps.wgsl highpass's
+  and mean3's sums, pairs.wgsl prepare's means (`vec2f(0.0)`), energies' cell sum and rbest's sum. They start from `z`
+  too (e706162), so the counts stay 857. Eleven fixtures and real plants (decisive's, lumaHalf's, fft's and prepare's
+  0.0 put back) are red at the old lint. Not seen by the rule: a lane of a vector constructor (normal.wgsl's lanes
+  times 1.0 would need the lint to follow lanes through a vector product), and a zero the lint cannot tell.
+The kernel words after each: 37 of 37, every kernel 0 apart (normal 20,480, align 359,552, pairs 12,765,683, luma
+7,290,000 words on each adapter in each mode).
+
+### Where the pinned sequence is not the same sequence of rounded operations as before
+
+On a card that does not fold: nowhere. The OR is an integer operation on bits that the XOR also left unchanged; a sum
+from `z` is the same sum of the same bits as from 0.0; normal.wgsl's six lanes lose a product by 1.0, which is exact,
+so the value is the same. On a card that folded and fused (the AMD adapter's decisive): decisive's first square is now
+rounded alone, the model's sum, where step 5 gave the fused one there; the seeds' reference tests (steps, keeps,
+prunes) on that adapter are where to look first.
+
+### Real shots and cost
+
+The two builds at e706162 differ in the fused step only. On the Apple GPU the two Chromium runs of each build
+agree at every measured stage of all 26 shots. They also agree with each other and with the second run after
+the step 5b repair. WebKit agrees with its previous run and between modes at every stage on all 26 shots.
+Across engines the first difference is still `tracks.votes` on all 26. Four independent motion shares differ.
+The decisions and the output plans agree. Each run has 50 recorded zoom stages. None of the 300 differed here.
+This does not establish that the rare zoom difference is gone.
+
+Apple GPU, Chromium, default power preference, GPU ms. Each row is the median of 21 measurements with one
+kind per submission. The last row adds the unrounded medians. The first three columns use each revision's
+own arithmetic and the card's fused operation. The last two use e706162 with each setting.
+
+| Kind | XOR 1bd46da | OR bd23fe2 | First folds removed d2130ea | Card | Exact |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| halveFrame | 0.0246 | 0.0246 | 0.0246 | 0.0246 | 0.0328 |
+| halveMap | 0.0082 | 0.0082 | 0.0082 | 0.0082 | 0.0082 |
+| highpass | 0.3195 | 0.3195 | 0.3195 | 0.3195 | 0.3195 |
+| zoomed | 0.1884 | 0.1802 | 0.1966 | 0.1720 | 0.3359 |
+| windowMeans | 0.8110 | 0.8028 | 0.8110 | 0.7946 | 0.8192 |
+| rowsForward | 1.1633 | 1.1387 | 1.1387 | 1.1305 | 1.1387 |
+| cols | 0.9748 | 0.9748 | 0.9585 | 0.9339 | 0.9667 |
+| crossCols | 1.3189 | 1.3681 | 1.3599 | 1.3189 | 1.3435 |
+| rowsInverse | 1.1796 | 1.1551 | 1.1551 | 1.1469 | 1.1551 |
+| tiles | 0.9748 | 0.9667 | 0.9667 | 0.9421 | 0.9585 |
+| merge | 0.0410 | 0.0410 | 0.0492 | 0.0492 | 0.0410 |
+| zoom Q | 0.8684 | 0.8684 | 0.8684 | 0.8684 | 0.8684 |
+| zoom H | 0.7946 | 0.7946 | 0.7946 | 0.7946 | 0.7946 |
+| refine | 3.7601 | 3.7601 | 3.7683 | 3.7601 | 3.7601 |
+| prepRange | 0.0573 | 0.0573 | 0.0573 | 0.0573 | 0.0573 |
+| prepAround | 0.1966 | 0.1802 | 0.1884 | 0.1720 | 0.1884 |
+| energies | 0.2212 | 0.2212 | 0.2212 | 0.2212 | 0.4342 |
+| decisive | 0.2376 | 0.2294 | 0.2294 | 0.2294 | 0.3523 |
+| gains | 0.1065 | 0.1065 | 0.1065 | 0.0983 | 0.2949 |
+| rbest | 0.1556 | 0.1556 | 0.1638 | 0.1556 | 0.4014 |
+| reading | 0.1147 | 0.1147 | 0.1147 | 0.1147 | 0.1475 |
+| bound | 0.0246 | 0.0246 | 0.0246 | 0.0246 | 0.0246 |
+| Sum | 13.5414 | 13.4922 | 13.5250 | 13.3366 | 14.4425 |
+
+In a separate session the first two sums were 12.6730 and 12.6321 ms. The difference between the two
+barriers was smaller than the variation between sessions. This measures individual kernels, not playback.
+
+The unit run at 96a9549 passed 2,225 tests with 84 skipped. The host lint reported zero and the shader lint
+still counted 857. The local GPU project passed 52 tests in each mode. With CADENCE_FUSED=exact and
+CADENCE_TAP=1 all 12 pinned tests passed. The two WebKit files passed 49 tests. The staged worker grew from
+772,764 to 777,250 bytes. To repeat the arithmetic comparison use tests/kernels.gpu.test.ts with CADENCE_COST=1,
+CADENCE_COST_ARITHMETIC=1 and CADENCE_COST_BEFORE=1bd46da,bd23fe2,d2130ea on the Mac. Keep timing loops off
+the integrated PC adapter. CADENCE_PLANT=barrier-xor and a test filter of `barrier:` run the negative control
+without the timing loop.
+
+The matrix calculations in measure.wgsl and vote.wgsl still use their earlier XOR barriers at this revision.
+The next step replaces both and checks the three adapters on the larger shot set.

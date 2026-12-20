@@ -5,7 +5,14 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vite-plus/test'
 import { readScene, saveScene } from '../../tools/scene.ts'
-import { checkPlayback } from './scenes.ts'
+import { checkArchive, checkPlayback } from './scenes.ts'
+
+it('notices an unregistered clip, a missing clip and a duplicate case without reading media', () => {
+  checkArchive(['pan', 'credits'], ['credits.mkv', '.DS_Store', 'pan.mkv'])
+  expect(() => checkArchive(['pan'], ['pan.mkv', 'missed.mkv'])).toThrow(/unregistered.*missed\.mkv/i)
+  expect(() => checkArchive(['pan', 'lost'], ['pan.mkv'])).toThrow(/missing.*lost\.mkv/i)
+  expect(() => checkArchive(['pan', 'pan'], ['pan.mkv'])).toThrow(/duplicate.*pan/i)
+})
 
 it('detects even a single generated picture in a stationary shot, before the overlay can show it', () => {
   const previous = { from: 0.98, to: 1, at: 0.7, received: 123 }

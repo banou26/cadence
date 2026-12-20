@@ -141,7 +141,8 @@ A missing or changed clip, a missed analysis deadline or a disabled worker fails
 To find a release again, run `"$cap" -m 2 clips npm run check:scenes` from
 `web/`. This verifies the archive against the case list and prints the exact
 original filenames, source intervals and frame counts without starting a
-browser. Append `-- nia-camera` to check only that case.
+browser. It reports missing files, duplicate case IDs and any MKV that
+has no test. Append `-- nia-camera` to check only that case.
 
 When `~/.local/share/cadence/regressions` exists, `test:player` runs these clips automatically
 after the synthetic checks. Export `CADENCE_CLIPS` to use another directory. To run only
@@ -162,6 +163,11 @@ On Linux put `rig/run.sh` immediately before `npm run test:scenes`. On Mac repla
 | `refine-repeat` | 17:22.708 | Both refinement passes reproduce their fingerprints. Only output 20 of 83 is held. |
 | `zoom-repeat` | 21:19.238 | Both zoom estimates reproduce their fingerprints, including the pair 108 and 112 in the second pass. All 330 outputs stay approved. |
 | `long-credits` | 0:00 | The opening section stays original. The next two deliver all 655 pictures in order and play continuously across the join after toggling long shots off and on. |
+| `yanineko-pan` | 4:21.553 | Auto accepts the same pan as the offline reference and keeps all 165 outputs. |
+| `youjo-detail` | 22:49.411 | Independent motion keeps the picture original. Earlier Apple and NVIDIA runs disagreed on this shot. |
+| `tongari-detail` | 16:26.486 | Auto detects the smaller independent track and keeps the original on both machines. |
+| `rezero-speck` | 14:21.403 | A slow pan past a stationary figure stays original, including on NVIDIA. |
+| `rezero-pan` | 15:08.867 | A fast pan produces 70 outputs. The test checks the exact 22 positions that retain the source drawing. |
 | `over-short` | 5:36 | Auto declines the short pan for independent motion. Keep converts it, including when switching from Auto. |
 | `over-buffer` | 9:19 | Keep stays on the canvas with a 500 ms queue. |
 | `over-long` | 16:27 | The long pan reaches its last drawing. |

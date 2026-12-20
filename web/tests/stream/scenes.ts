@@ -3,6 +3,7 @@ import type { BrowserContext, Page } from 'playwright'
 import type { Output } from '../../src/stream/messages.ts'
 
 import assert from 'node:assert/strict'
+import { readdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { resolve } from 'node:path'
 import { readScene } from '../../tools/scene.ts'
@@ -10,10 +11,13 @@ import { hashesOf, spanOf, type Hashed } from '../../tools/stages-span.ts'
 
 type Scene = {
   id: string, sha256: string, start: number, end: number, mode: 'Keep' | 'Auto',
-  outputs: number, held?: number, buffer?: number, afterAuto?: boolean, reason?: string,
-  check?: { stage: string, hashes: string[], heldOutputs: number[] },
+  outputs: number, held?: number | number[], buffer?: number, afterAuto?: boolean, reason?: string,
+  check?: { stage: string, hashes: string[] },
   cores?: [endMs: number, outputs: number][],
 }
+
+const independent = (percent: number) =>
+  `layers are switched off: ${percent}% of the frame moves on a track of its own over one moving track`
 
 // Original timestamps in ms. Only the test knows which shot to look for.
 const cases: Scene[] = [
@@ -23,15 +27,15 @@ const cases: Scene[] = [
   { id: 'long-credits', start: 5005, end: 15933, mode: 'Auto', outputs: 655,
     cores: [[5005, 0], [10010, 300], [15933, 355]],
     sha256: '380dab784072839cd1a0f16b598459e332bfe0d20d5a9fb161e3b9846185be71' },
-  { id: 'refine-repeat', start: 1042708, end: 1044085, mode: 'Auto', outputs: 83, held: 1,
+  { id: 'refine-repeat', start: 1042708, end: 1044085, mode: 'Auto', outputs: 83, held: [20],
     sha256: '87aa12d508268a2d6af1070a91a4dab82e21e9fc25294bce3d80a66e1837211e',
-    check: { stage: 'pairs.refine', heldOutputs: [20], hashes: [
+    check: { stage: 'pairs.refine', hashes: [
       '269bc3f1824d3cdc814be1009c89f49e622614bb475032801513835fd4b05877',
       '19f9a2b4b1ff1ffce1e3dee0a823ae5e9261927eb18807ae1edcb3c05c1fa7ff',
     ] } },
   { id: 'zoom-repeat', start: 1279238, end: 1284743, mode: 'Auto', outputs: 330,
     sha256: '3e40c733da2c2073cac0edae4492fa22f2ea0964ebb2f48b74cf56eb86025c1c',
-    check: { stage: 'seeds.zoom', heldOutputs: [], hashes: [
+    check: { stage: 'seeds.zoom', hashes: [
       '3c1214aa0c343d526ae75768d41b4834de42a8f839f9907ce18a2a6352a14adb',
       '4daf8c5fb32895ad8f2a20c82e9153fbc7cb36aed539826b0afe5e2cfb235921',
     ] } },
@@ -49,6 +53,20 @@ const cases: Scene[] = [
     sha256: '3938e476da604d8d80874d6756a6c0a9fa2986413d3a8585c2c68409ddda16ee' },
   { id: 'over-resume', start: 1138430, end: 1152903, mode: 'Auto', outputs: 867,
     sha256: '59352cc652d220cbce7535626b13f968edc0a626ead73438ba1f86fa4e37ab12' },
+  { id: 'yanineko-pan', start: 261553, end: 264306, mode: 'Auto', outputs: 165,
+    sha256: 'ade10345cf5976f621e43c9ab05792383af415c25e3d557b93b26a4841860f69' },
+  { id: 'youjo-detail', start: 1369411, end: 1372623, mode: 'Auto', outputs: 0,
+    reason: independent(0.68),
+    sha256: 'd89af1ec52f052eb46c8dbb4a6786520412b83bf380c047c2d137320241191f7' },
+  { id: 'tongari-detail', start: 986486, end: 990741, mode: 'Auto', outputs: 0,
+    reason: independent(0.68),
+    sha256: '5355b38d600769876663e2920df700c3be740eb628861ec564cd9844c9127684' },
+  { id: 'rezero-speck', start: 861403, end: 863614, mode: 'Auto', outputs: 0,
+    reason: independent(1.61),
+    sha256: '24a8aaa66a91ce7f18b28afd2f85eb1038844e9af673345a250d977da8445807' },
+  { id: 'rezero-pan', start: 908867, end: 910035, mode: 'Auto', outputs: 70,
+    held: [0, 1, 2, 4, 5, 6, 7, 9, 10, 11, 12, 14, 15, 16, 17, 19, 20, 21, 22, 24, 25, 26],
+    sha256: '77a766f4d463d4321b954f9cf1a1446e981a534f4a878138b258f0006a976519' },
 ]
 
 declare global {
@@ -63,6 +81,22 @@ declare global {
 const casesFor = (ids: string[]) => {
   for (const id of ids) assert(cases.some((s) => s.id === id), 'Unknown scene ' + id)
   return ids.length ? cases.filter((s) => ids.includes(s.id)) : cases
+}
+
+/** A capture only protects playback once a case actually replays it. Ignore unrelated files. */
+export const checkArchive = (ids: string[], files: string[]) => {
+  const clips = new Set(files.filter((file) => /\.mkv$/i.test(file)))
+  const seen = new Set<string>()
+  const missing = []
+  for (const id of ids) {
+    assert(!seen.has(id), 'Duplicate scene ' + id)
+    seen.add(id)
+    if (!clips.delete(id + '.mkv')) missing.push(id + '.mkv')
+  }
+  const problems = []
+  if (missing.length) problems.push('Missing clips ' + missing.join(', '))
+  if (clips.size) problems.push('Unregistered clips ' + [...clips].join(', '))
+  assert(!problems.length, problems.join('\n'))
 }
 
 const clipFor = (file: string, scene: Scene) => {
@@ -103,7 +137,9 @@ export const checkPlayback = (start: number, end: number, outputs: number, joine
 
 if (import.meta.main) {
   const dir = process.env.CADENCE_CLIPS ?? resolve(homedir(), '.local/share/cadence/regressions')
-  for (const scene of casesFor(process.argv.slice(2))) {
+  const ids = process.argv.slice(2)
+  if (!ids.length) checkArchive(cases.map((s) => s.id), readdirSync(dir))
+  for (const scene of casesFor(ids)) {
     const { id, title, from, to, frames } = clipFor(resolve(dir, scene.id + '.mkv'), scene)
     console.log(`${id}\t${from}..${to} ms\t${frames} frames\t${JSON.stringify(title)}`)
   }
@@ -209,10 +245,10 @@ const replay = async (page: Page, origin: string, file: string, scene: Scene) =>
     reason = shot.reason
     assert.equal(shot.converted, scene.outputs > 0, JSON.stringify(shot))
     assert.equal(plan?.outputs ?? 0, scene.outputs)
-    assert.equal(plan?.heldOutputs.length ?? 0, scene.held ?? 0)
+    if (Array.isArray(scene.held)) assert.deepEqual(plan?.heldOutputs, scene.held)
+    else assert.equal(plan?.heldOutputs.length ?? 0, scene.held ?? 0)
     if (scene.reason) assert.equal(shot.reason, scene.reason)
     if (scene.check) {
-      assert.deepEqual(plan?.heldOutputs, scene.check.heldOutputs)
       // Hashes arrive asynchronously. Wait for the complete range belonging to this shot and this worker.
       const at = (start + end) / 2
       await page.waitForFunction(`window.sceneTrace && (${String(spanOf)})(window.sceneTrace, ${at}, 0)?.to`, null, { timeout: 10_000 })

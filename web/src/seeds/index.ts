@@ -12,7 +12,7 @@ import intervalWgsl from '../wgsl/interval.wgsl?raw'
 import pairsWgsl from '../wgsl/pairs.wgsl?raw'
 import selectWgsl from '../wgsl/select.wgsl?raw'
 import { alignOn, jobData, sixOfJob } from './align.ts'
-import { best, cover, IDENTITY_MATRIX, matrixOf, moves, quantile, reachOf, SCALES, seedsOf, sixOf, weakest, zoomStart } from './host.ts'
+import { best, cover, IDENTITY_MATRIX, matrixOf, moves, pairBytes, quantile, reachOf, SCALES, seedsOf, sixOf, weakest, zoomStart } from './host.ts'
 import { transformOn } from './transform.ts'
 
 /** What a shot's candidates hold for the slices that follow (spec 9): per linked pair its frames, whether the bound
@@ -91,15 +91,8 @@ export const seedsOn = async (g: Gpu) => {
   // uniform is bound for its zero (pairs.wgsl's prepare reads `pair.zero`).
   const prepareB = (pass: GPUComputePassEncoder, u: GPUBuffer, frame: GPUBuffer, table: GPUBuffer, mean = false) =>
     dispatch(pass, mean ? pipes.prepAround : pipes.prepRange, [u, undefined, frame, undefined, undefined, table], W / 32, Math.ceil(H / 16))
-  const pairUniform = (tau: number, k: number, kept: number, cells: boolean, band: [number, number] = [0, 135]) => {
-    const d = new DataView(new ArrayBuffer(64))
-    ;[k, kept, cells ? 1 : 0, 0].forEach((v, i) => d.setUint32(4 * i, v, true))
-    ;[f32(tau), f32(2 * tau), f32(tau * tau), f32(1 / tau), f32((4 + 2 * 16 / 9) * (tau * tau)), f32(4 / 255), 0, 1, f32(3 * tau)]
-      .forEach((v, i) => d.setFloat32(16 + 4 * i, v, true))
-    d.setUint32(52, band[0], true)
-    d.setUint32(56, band[1], true)
-    return uniform(device, new Uint8Array(d.buffer))
-  }
+  const pairUniform = (tau: number, k: number, kept: number, cells: boolean, band: [number, number] = [0, 135]) =>
+    uniform(device, pairBytes(tau, k, kept, cells, band))
   // A pass over a pair of K candidates in bands of cell rows, about four candidates' worth of the frame a job, so that
   // no job of a pair of 13 runs long (40 ms on the AMD part as one job). Each band: its rows and its weight.
   const bands = (k: number): { band: [number, number], weight: number }[] => {

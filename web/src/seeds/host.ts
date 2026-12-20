@@ -16,6 +16,22 @@ export const SCALES = [
   1.1853048513203654, 1.1972173631218102, 1.2092495976572515, 1.2214027581601699,
 ]
 
+/** (pin1, step 5c; step 5b's verifier V5) pairs.wgsl's numbers of a tau, the ONE copy: src/seeds/index.ts writes its
+ * uniform of them (pairBytes), and the kernel words' harness takes the same for its model and its uniform */
+export const pairNumbers = (tau: number) => ({ t1: f32(tau), t2: f32(2 * tau), tt: f32(tau * tau), inv: f32(1 / tau),
+  told: f32((4 + 2 * 16 / 9) * (tau * tau)), four: f32(4 / 255), t3: f32(3 * tau) })
+/** pairs.wgsl's struct Pair: k, kept, cells; the numbers of a tau with the zero (+0) at byte 40 and a one; the band's
+ * cell rows */
+export const pairBytes = (tau: number, k: number, kept: number, cells: boolean, band: [number, number] = [0, 135]) => {
+  const d = new DataView(new ArrayBuffer(64))
+  const n = pairNumbers(tau)
+  ;[k, kept, cells ? 1 : 0, 0].forEach((v, i) => d.setUint32(4 * i, v, true))
+  ;[n.t1, n.t2, n.tt, n.inv, n.told, n.four, 0, 1, n.t3].forEach((v, i) => d.setFloat32(16 + 4 * i, v, true))
+  d.setUint32(52, band[0], true)
+  d.setUint32(56, band[1], true)
+  return new Uint8Array(d.buffer)
+}
+
 /** Windows of a half resolution frame (tracks._windows(540, 960)): rows, columns, peaks kept, least height. 24 of them,
  * 64 peak slots a pair in this order. */
 export type Window = { r0: number, h: number, c0: number, w: number, count: number, least: number }

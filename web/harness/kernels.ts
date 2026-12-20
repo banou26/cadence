@@ -6,7 +6,7 @@ import { WEIGHTS } from '../src/analyse/cuts.ts'
 import * as P from '../src/link/pinned.ts'
 import { lossInvs } from '../src/loss.ts'
 import { callData, iterData, LEVELS, type Level } from '../src/seeds/align.ts'
-import { hann, SCALES, WINDOWS } from '../src/seeds/host.ts'
+import { hann, pairBytes, pairNumbers, SCALES, WINDOWS } from '../src/seeds/host.ts'
 import { permutation, PLACES, SHAPES, twiddles, zoomPlaces } from '../src/seeds/transform.ts'
 import { BT709, lumaParams, UNIT } from '../src/source/host.ts'
 import alignWgsl from '../src/wgsl/align.wgsl?raw'
@@ -669,20 +669,9 @@ fn normalWords(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_in
 // ---------------------------------------------------------------------------------------------------------------
 // (pin1, step 5) pairs.wgsl, identity.wgsl and interval.wgsl
 
-/** pairs.wgsl's numbers of a tau, as src/seeds/index.ts pairUniform writes them: ONE copy, which the uniform below and
- * the model's inputs (pairsModel) both take */
-const pairNumbers = (tau: number) => ({ t1: f32(tau), t2: f32(2 * tau), tt: f32(tau * tau), inv: f32(1 / tau),
-  told: f32((4 + 2 * 16 / 9) * (tau * tau)), four: f32(4 / 255), t3: f32(3 * tau) })
-/** pairs.wgsl's Pair as src/seeds/index.ts pairUniform writes it (the zero at byte 40: +0) */
-const pairData = (tau: number, k: number, kept: number, cells: boolean, band: [number, number] = [0, 135]) => {
-  const d = new DataView(new ArrayBuffer(64))
-  const n = pairNumbers(tau)
-  ;[k, kept, cells ? 1 : 0, 0].forEach((v, i) => d.setUint32(4 * i, v, true))
-  ;[n.t1, n.t2, n.tt, n.inv, n.told, n.four, 0, 1, n.t3].forEach((v, i) => d.setFloat32(16 + 4 * i, v, true))
-  d.setUint32(52, band[0], true)
-  d.setUint32(56, band[1], true)
-  return new Uint8Array(d.buffer)
-}
+/** pairs.wgsl's Pair and its numbers as src/seeds/index.ts pairUniform writes them (the zero at byte 40: +0): the
+ * library's own (src/seeds/host.ts pairBytes, pairNumbers), the one copy the uniform and the model's inputs take */
+const pairData = pairBytes
 /** identity.wgsl's Params as src/seeds/index.ts bounds writes them (the zero at byte 16: +0) */
 const boundData = (tau: number, q: number) => {
   const d = new DataView(new ArrayBuffer(32))

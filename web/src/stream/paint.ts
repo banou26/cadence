@@ -40,15 +40,16 @@ export const paintOn = async (g: Gpu) => {
     src?.close()
     src = undefined
   }
-  const begin = async (s: Window, shot: PlaybackShot, pixels?: Pictures) => {
+  const begin = async (s: Window, shot: PlaybackShot, pixels?: Pictures, pieces = false) => {
     close()
     e.forget()
-    const [a, b] = shot.frames
-    const data = feedOf(s, a, b)
+    const [origin, b] = shot.frames
+    const data = feedOf(s, origin, b, pieces)
     if (!data || !shot.moved) return
     if (pixels) data.feed.planes = pixels(data.base)
-    const first = a + frameOffset(s)
-    const m = shotOf(shot, 'own')
+    let base = data.base, shift = 0
+    const first = origin + frameOffset(s)
+    let m = shotOf(shot, 'own')
     let held = new Set(shot.moved.held?.map((h) => h.k))
     let sourceHolds = shot.sourceHolds
     const read = await frameSource(g, data.feed, {
@@ -56,43 +57,62 @@ export const paintOn = async (g: Gpu) => {
       onCard: (n, rgb, kind) => {
         // The decoder's output kind is the same for every shot of a run, so a mismatch ends the run.
         if (!kind.native || (kind.depth ?? 8) !== (s.track.depth ?? 8)) throw new Error('The renderer did not receive matching native colour.')
-        e.putFromCard(n + data.base - a, rgb)
+        e.putFromCard(n + base - origin, rgb)
       },
     })
     src = read
     let through = -1, prepared = -1, previous = -1
+    // The texture ring keeps its original numbering. Only the track and the compressed
+    // window change origin. Adjacent cores share enough verified pictures for the full lookback.
+    const follow = (next: PlaybackShot) => {
+      const [a, end] = next.frames
+      if (!pieces || pixels || read !== src || !read.slide || !next.moved ||
+        next.first !== shot.first + shot.outputs || a <= shot.frames[0] || a > origin + through) return false
+      const more = feedOf(s, a, end, true)
+      if (!more) return false
+      read.slide(more.feed, more.base - base)
+      base = more.base
+      shift = a - origin
+      shot = next
+      m = shotOf(next, 'own')
+      held = new Set(next.moved.held?.map((h) => h.k))
+      sourceHolds = next.sourceHolds
+      prepared = -1
+      return true
+    }
     const resume = (selection: PlaybackShot) => {
       if (read !== src || selection.moved?.tracks !== m.tracks || selection.first !== shot.first ||
         selection.outputs !== shot.outputs) return
       held = new Set(selection.moved.held?.map((h) => h.k))
       sourceHolds = selection.sourceHolds
       previous = prepared = -1
-      return firstReusable(e.inStore, through)
+      return Math.max(0, firstReusable(e.inStore, through) - shift)
     }
     const supply = async (n: number, drawing: boolean) => {
-      const next = requiredRange(n, m.count, through)
+      const next = requiredRange(n, m.count, through - shift)
       if (!next) return
       const mode = drawing && next.first === next.last ? 'draw' : 'card'
-      const result = await read.range(a - data.base + next.first, a - data.base + next.last, mode)
+      const start = origin + shift - base
+      const result = await read.range(start + next.first, start + next.last, mode)
       if (result.verdict !== 'frames') throw new UnverifiedPictures('The player could not verify the pictures needed for this shot.')
-      through = next.last
+      through = shift + next.last
     }
     const prime = async (k: number) => {
       if (read !== src || k < shot.first || k >= shot.first + shot.outputs) return
-      await supply(nearest(timeOf(k, [2, 5]) - first, m.count), false)
+      await supply(nearest(timeOf(k, [2, 5]) - (first + shift), m.count), false)
     }
     const draw = async (k: number, colour: DisplayColour = 'bt709') => {
       if (read !== src || k <= previous || k < shot.first || k >= shot.first + shot.outputs) return
       previous = k
       const interval = displayInterval(s, k, shot.first, shot.outputs, held, sourceHolds)
-      const t = timeOf(k, [2, 5]) - first
+      const t = timeOf(k, [2, 5]) - (first + shift)
       const n = nearest(t, m.count)
-      if (!interval || interval.frame !== n + a) return
+      if (!interval || interval.frame !== n + origin + shift) return
       await supply(n, true)
       if (read !== src) return
       const plan = interval.sourceOnly ? sourcePlan(n) : planOf(m, t)
-      const prep = prepared === n ? undefined : e.prepare(n)
-      const out = e.outputDirect(plan, m.tau)
+      const prep = prepared === n ? undefined : e.prepare(n, shift)
+      const out = e.outputDirect(plan, m.tau, shift)
       const encoder = g.device.createCommandEncoder()
       if (prep || out.job) {
         const pass = encoder.beginComputePass()
@@ -109,7 +129,7 @@ export const paintOn = async (g: Gpu) => {
       if (g.uncaptured.length) throw new Error(g.uncaptured[0])
       return { ...interval, image: surface.transferToImageBitmap() }
     }
-    return { prime, draw, resume, close: () => { if (read === src) close() } }
+    return { prime, draw, resume, follow, close: () => { if (read === src) close() } }
   }
   return {
     begin,

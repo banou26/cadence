@@ -34,6 +34,11 @@ when rejoining a pan, Cadence can need more pictures than a small target allows.
 The setting applies across display modes and files. The site remembers it when browser
 storage is available.
 
+**Analyze shots longer than 15 seconds** is on by default. Each section of a
+long shot gets its own decision on the strip. Turn it off in **Advanced** to
+compare with the original. Turning it back on can restore checked sections
+that are still buffered.
+
 Open **Playback details** to see the current decision, how far the worker has checked and how many
 pictures arrived or expired. The decision and the strip follow your current checks. **Cadence on screen**
 means the overlay is visible right now. It can show an unchanged source drawing between

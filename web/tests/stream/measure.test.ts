@@ -28,6 +28,7 @@ const state = vi.hoisted(() => ({
   batchSizes: [] as number[][],
   later: vi.fn(), dispose: vi.fn(), defer: false, refuseFrom: -1, verifiedBeforeRefusal: 1,
   host: undefined as unknown, exactArgs: [] as unknown[][],
+  pieces: false, peak: 0, heldDuringGate: [] as number[], luma: [] as number[][],
 }))
 vi.mock('../../src/source/decode.ts', async (load) => ({
   ...await load<typeof import('../../src/source/decode.ts')>(), I420_BYTES: 8, frameReader: state.reader,
@@ -78,7 +79,9 @@ vi.mock('../../src/source/index.ts', () => ({
           o.into?.(n, new Uint8Array(8).fill(n))
           o.onCard(n, {}, { native: true })
           state.live++
-          luma.push({ destroy: () => state.live-- })
+          state.peak = Math.max(state.peak, state.live)
+          let alive = true
+          luma.push({ frame: n, destroy: () => { expect(alive).toBe(true); alive = false; state.live-- } })
         }
         return { verdict: 'frames', luma }
       },
@@ -89,6 +92,7 @@ vi.mock('../../src/source/index.ts', () => ({
 vi.mock('../../src/scout/index.ts', () => ({ scout: async (_g: Gpu, pace: Pace) => ({
   run: async (_frames: unknown, _bound: unknown, o: { deferStill: boolean }) => {
     expect(o.deferStill).toBe(true)
+    state.luma.push((_frames as { frame: number }[]).map((x) => x.frame))
     const stages = ['refine', 'zoom Q', 'zoom H', 'picks']
     for (const name of stages) {
       if (!state.batchSizes.length) pace.took(name, 16, 48, true, true)
@@ -111,7 +115,8 @@ vi.mock('../../src/analyse/shadow.ts', () => ({
       expect(ask.submitMs).toBe(12)
       state.checked.push([a, b, offset])
       expect(kept).toBe('float32')
-      expect(state.live).toBeLessThanOrEqual(6)
+      state.heldDuringGate.push(state.live)
+      if (!state.pieces) expect(state.live).toBeLessThanOrEqual(6)
       const extra = state.extra ? { order: { share: 0.0218 }, autoRefusal: '2.18% of the frame holds still' } : {}
       state.gate?.(a, ask)
       if (state.stop) return { stage: state.stop, reason: state.stop }
@@ -137,12 +142,16 @@ const setup = async (from = 0, receive?: (d: Decision) => void, rate = 1) => {
   const decisions: Decision[] = []
   const reader = await measureOn({} as Gpu, s, {
     active: () => true, yield: () => undefined, decision: (d) => { decisions.push(d); receive?.(d) },
-    head: () => ({ rate, epoch: state.epoch, time: state.now, playing: state.playing, mode: state.mode }),
+    head: () => ({ rate, epoch: state.epoch, time: state.now, playing: state.playing, mode: state.mode, pieces: state.pieces }),
   })
   return { s, reader, decisions }
 }
 
 beforeEach(() => {
+  state.pieces = false
+  state.peak = 0
+  state.heldDuringGate = []
+  state.luma = []
   state.gate = undefined
   state.stop = undefined
   state.inspect = undefined
@@ -479,6 +488,130 @@ describe('a fresh analysis of the player’s stream', () => {
     await reader.scan(s.groups[2]!)
     expect(decisions.map((x) => [x.first, x.last, x.reason])).toEqual([[0, 369, 'long shot'], [370, 389, 'moved']])
     expect(state.checked).toEqual([[370, 389, -366]])
+    await reader.destroy()
+    expect(state.live).toBe(0)
+  })
+
+  it('waits through frame 359, then releases two cores and finishes the last one at the next cut', async () => {
+    state.pieces = true
+    state.playing = false
+    const { s, reader, decisions } = await setup()
+    append(s, [...group(0, 360), ...group(360, 6), ...group(366, 24)])
+    await reader.scan(s.groups[0]!)
+    expect(decisions).toEqual([])
+    expect(state.live).toBe(360)
+    await reader.scan(s.groups[1]!)
+    expect(decisions.map((d) => [d.first, d.last])).toEqual([[0, 119], [120, 239]])
+    expect(state.live).toBe(150)
+    expect(state.heldDuringGate).toEqual([270, 150])
+    state.cuts.add(370)
+    append(s, [], true)
+    await reader.scan(s.groups[2]!)
+    expect(decisions.map((d) => [d.first, d.last, d.piece?.final])).toEqual([
+      [0, 119, false], [120, 239, false], [240, 369, true], [370, 389, undefined],
+    ])
+    expect(state.checked.map(([a, b]) => [a, b])).toEqual([[0, 143], [96, 263], [216, 369], [370, 389]])
+    expect(state.luma.map((f) => f.length)).toEqual([144, 168, 154, 20])
+    expect(state.luma[0]!.slice(-48)).toEqual(state.luma[1]!.slice(0, 48))
+    expect(state.luma[1]!.slice(-48)).toEqual(state.luma[2]!.slice(0, 48))
+    for (const p of decisions.slice(0, 3)) {
+      expect([p.take, p.offer, p.deferred]).toEqual([undefined, undefined, undefined])
+      expect(p.shot?.frames).toEqual(p.piece!.frames)
+      expect(p.piece?.shotStart).toBe(0)
+    }
+    expect(state.peak).toBeLessThanOrEqual(366)
+    await reader.destroy()
+    expect(state.live).toBe(0)
+  })
+
+  it.for([361, 383, 384, 385, 504, 2009])('uses the true end exactly once at %i frames', async (n) => {
+    state.playing = false
+    state.pieces = true
+    const { s, reader, decisions } = await setup()
+    const packets = Array.from({ length: Math.ceil(n / 120) }, (_, i) => group(i * 120, Math.min(120, n - i * 120))).flat()
+    append(s, packets, true)
+    for (const g of s.groups) await reader.scan(g)
+    expect(decisions.at(-1)?.last).toBe(n - 1)
+    expect(decisions.at(-1)?.piece?.end).toBe(true)
+    for (const [i, d] of decisions.entries()) {
+      const [a, b] = d.piece!.frames
+      const span = outputsIn(a, b, i === decisions.length - 1 ? n : Infinity, [2, 5])
+      expect(state.instants[i]).toEqual(instantsOf(a, span.first, span.outputs, [2, 5]))
+      expect(d.first).toBe(i * 120)
+      expect(d.piece!.index).toBe(i)
+      expect(d.piece!.end).toBe(i === decisions.length - 1)
+    }
+    expect(state.peak).toBeLessThanOrEqual(366)
+    expect(state.live).toBe(0)
+    await reader.destroy()
+  })
+
+  it('never overlaps a published core if disabled during the scan and re-enabled at the cut', async () => {
+    state.pieces = true
+    state.playing = false
+    const { s, reader, decisions } = await setup(0, () => { state.pieces = false })
+    append(s, [...group(0, 366), ...group(366, 30)], true)
+    state.cuts.add(380)
+    await reader.scan(s.groups[0]!)
+    expect(state.live).toBe(0)
+    state.pieces = true
+    await reader.scan(s.groups[1]!)
+    expect(decisions.map((d) => [d.first, d.last, d.reason])).toEqual([[0, 119, 'moved'], [120, 379, 'long shot'], [380, 395, 'moved']])
+    expect(state.live).toBe(0)
+    await reader.destroy()
+  })
+
+  it('never starts a partial long shot or reuses luma across a discontinuity', async () => {
+    state.pieces = true
+    state.playing = false
+    const { s, reader, decisions } = await setup()
+    append(s, [...group(0, 400), ...group(400, 6), ...group(406, 420)], true)
+    await reader.scan(s.groups[0]!)
+    expect(decisions.map((d) => d.first)).toEqual([0, 120, 240])
+    state.cuts.add(790)
+    await reader.scan(s.groups[2]!)
+    expect(decisions.slice(3).map((d) => [d.first, d.last, d.reason])).toEqual([[406, 789, 'partial shot'], [790, 825, 'moved']])
+    expect(state.checked.at(-1)?.slice(0, 2)).toEqual([790, 825])
+    await reader.destroy()
+    expect(state.live).toBe(0)
+  })
+
+  it('does not defer a rejected piece or let it borrow the next piece’s planes', async () => {
+    state.pieces = true
+    state.playing = false
+    state.defer = true
+    const { s, reader, decisions } = await setup(0, () => { state.defer = false })
+    append(s, group(0, 361), true)
+    await reader.scan(s.groups[0]!)
+    expect(decisions.map((d) => d.reason)).toEqual(['independent motion', 'moved', 'moved'])
+    expect(decisions.every((d) => !d.deferred && !d.take && !d.offer)).toBe(true)
+    await reader.destroy()
+    expect(state.live).toBe(0)
+  })
+
+  it('judges a cut in the last margin at its actual frame and keeps the next shot whole', async () => {
+    state.pieces = true
+    state.playing = false
+    state.cuts.add(383)
+    const { s, reader, decisions } = await setup()
+    append(s, [...group(0, 360), ...group(360, 72)], true)
+    for (const g of s.groups) await reader.scan(g)
+    expect(decisions.map((d) => [d.first, d.last])).toEqual([[0, 119], [120, 239], [240, 382], [383, 431]])
+    expect(state.luma.map((f) => f.length)).toEqual([144, 168, 167, 49])
+    expect(state.live).toBe(0)
+    await reader.destroy()
+  })
+
+  it('keeps the first output of the next core when a closed margin reaches the newest buffered frame', async () => {
+    state.pieces = true
+    state.playing = false
+    const { s, reader, decisions } = await setup()
+    append(s, [...group(0, 384), ...group(384, 48)])
+    await reader.scan(s.groups[0]!)
+    expect(s.next).toBe(384)
+    expect(decisions.map((d) => d.first)).toEqual([0, 120, 240])
+    expect(decisions[2]!.shot).toMatchObject(outputsIn(216, 383, Infinity, [2, 5]))
+    expect(decisions[2]!.shot?.outputs).not.toBe(outputsIn(216, 383, 384, [2, 5]).outputs)
     await reader.destroy()
     expect(state.live).toBe(0)
   })

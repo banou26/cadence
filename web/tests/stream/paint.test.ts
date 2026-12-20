@@ -6,11 +6,27 @@ import { directDrawer, drawer, LAYERS } from '../../src/render/index.ts'
 import { I420_BYTES, readerLife } from '../../src/source/decode.ts'
 import { BT709 } from '../../src/source/host.ts'
 import { firstReusable, paintOn, requiredRange } from '../../src/stream/paint.ts'
+import { outputSpan, pieceAt } from '../../src/stream/pieces.ts'
+import type { PlaybackShot } from '../../src/stream/selection.ts'
 import { UnverifiedPictures } from '../../src/stream/unverified.ts'
 import { append, windowOf } from '../../src/stream/window.ts'
 import { recorder } from '../render/recorder.ts'
 
 afterEach(() => vi.unstubAllGlobals())
+
+const recordingDisplay = (events: string[] = []) => {
+  const r = recorder(), { device } = r
+  const encoder = device.createCommandEncoder
+  const pass = { setPipeline() {}, setBindGroup() {}, draw() { events.push('draw') }, end() {} }
+  device.createCommandEncoder = () => ({ ...encoder(), beginRenderPass: () => pass })
+  r.g.device.createRenderPipelineAsync = async () => ({ getBindGroupLayout: vi.fn() }) as unknown as GPURenderPipeline
+  const context = { configure() {}, unconfigure() {}, getCurrentTexture: () => ({ createView: vi.fn() }) }
+  vi.stubGlobal('navigator', { gpu: { getPreferredCanvasFormat: () => 'bgra8unorm' } })
+  vi.stubGlobal('OffscreenCanvas', function () {
+    return { getContext: () => context, transferToImageBitmap: () => events.push('transfer') }
+  })
+  return r
+}
 
 describe('the frames for a checked output', () => {
   it('reads the exact lookahead for a fresh pan and advances it by one picture at a time', () => {
@@ -71,17 +87,8 @@ describe('the frames for a checked output', () => {
   })
 
   it.for(['display', 'close', 'error'])('waits once for a single upload and draw before %s', async (end) => {
-    const { g, device, made } = recorder()
     const events: string[] = []
-    const encoder = device.createCommandEncoder
-    const pass = { setPipeline() {}, setBindGroup() {}, draw() { events.push('draw') }, end() {} }
-    device.createCommandEncoder = () => ({ ...encoder(), beginRenderPass: () => pass })
-    g.device.createRenderPipelineAsync = async () => ({ getBindGroupLayout: vi.fn() }) as unknown as GPURenderPipeline
-    const context = { configure() {}, unconfigure() {}, getCurrentTexture: () => ({ createView: vi.fn() }) }
-    vi.stubGlobal('navigator', { gpu: { getPreferredCanvasFormat: () => 'bgra8unorm' } })
-    vi.stubGlobal('OffscreenCanvas', function () {
-      return { getContext: () => context, transferToImageBitmap: () => events.push('transfer') }
-    })
+    const { g, device, made } = recordingDisplay(events)
     const s = windowOf({ id: 1, timescale: 90000, config: { codec: 'avc1' }, lengthSize: 4, defaults: { duration: 0, size: 0, flags: 0 } }, 0)
     append(s, Array.from({ length: 24 }, (_, n) => ({ time: n / 24, data: Uint8Array.of(n), key: !n })), true)
     const bytes = new Uint8Array(I420_BYTES)
@@ -137,17 +144,59 @@ describe('the frames for a checked output', () => {
     expect(made.every((x) => x.destroyed)).toBe(true)
   })
 
-  it('ends the run, not only the shot, when the decoder gives another colour depth than the track', async () => {
-    const { g, device, made } = recorder()
-    const encoder = device.createCommandEncoder
-    const pass = { setPipeline() {}, setBindGroup() {}, draw() {}, end() {} }
-    device.createCommandEncoder = () => ({ ...encoder(), beginRenderPass: () => pass })
-    g.device.createRenderPipelineAsync = async () => ({ getBindGroupLayout: vi.fn() }) as unknown as GPURenderPipeline
-    const context = { configure() {}, unconfigure() {}, getCurrentTexture: () => ({ createView: vi.fn() }) }
-    vi.stubGlobal('navigator', { gpu: { getPreferredCanvasFormat: () => 'bgra8unorm' } })
-    vi.stubGlobal('OffscreenCanvas', function () {
-      return { getContext: () => context, transferToImageBitmap: vi.fn() }
+  it('reads each drawing once as the decoder and texture ring cross three joins', async () => {
+    const { g, made, calls } = recordingDisplay()
+    const s = windowOf({ id: 1, timescale: 90000, config: { codec: 'avc1' }, lengthSize: 4, defaults: { duration: 0, size: 0, flags: 0 } }, 0)
+    append(s, Array.from({ length: 432 }, (_, n) => ({ time: n / 24, data: Uint8Array.of(n), key: n % 48 === 0 })), true)
+    const bytes = new Uint8Array(I420_BYTES)
+    const { untilClosed, abort } = readerLife()
+    let base = 0
+    const read: number[] = []
+    const bases: number[] = []
+    s.planes = () => ({
+      keyBefore: () => 0, untilClosed, close: abort,
+      slide: (more, removed) => {
+        base += removed
+        bases.push(base)
+        expect(more.stamps?.[0]).toBe(Math.round(base * 1e6 / 24))
+      },
+      range: async (a, b, take) => {
+        for (let i = a; i <= b; i++) {
+          read.push(base + i)
+          await take(i, bytes, BT709, { native: true, format: 'I420', matrix: 'bt709' })
+        }
+        return { verdict: 'frames', rejected: [], failed: [], passes: 1, flushed: [] }
+      },
     })
+    const shot = (index: number): PlaybackShot => {
+      const { frames, core } = pieceAt(13, index, 396, 'cut')!
+      return { frames, ...outputSpan(core, 0, false), verdict: 'moved',
+        moved: { tau: 0.01, lead: 0, tracks: [{ model: 'identity', size: [1080, 1920], support: 1, frames: frames[1] - frames[0] + 1 }] } }
+    }
+    const painter = await paintOn(g)
+    try {
+      const pan = (await painter.begin(s, shot(0), undefined, true))!
+      expect(pan.follow(shot(2))).toBe(false)
+      for (let i = 0; i < 4; i++) {
+        const part = shot(i)
+        if (i) expect(pan.follow(part)).toBe(true)
+        for (let k = part.first; k < part.first + part.outputs; k++) {
+          if (k === part.first || k === part.first + part.outputs - 1) {
+            expect((await pan.draw(k))?.frame).toBe(Math.floor(k * 2 / 5 + 0.5))
+          } else await pan.prime(k)
+        }
+      }
+      expect(read).toEqual(Array.from({ length: 384 }, (_, i) => i + 13))
+      expect(bases).toEqual([96, 192, 336])
+      const uploads = calls.filter((c) => c.startsWith('copyBufferToTexture'))
+      expect(uploads).toHaveLength(read.length)
+      uploads.forEach((c, i) => expect(c).toContain(`[0,0,${i % LAYERS}]`))
+    } finally { painter.destroy() }
+    expect(made.every((x) => x.destroyed)).toBe(true)
+  })
+
+  it('ends the run, not only the shot, when the decoder gives another colour depth than the track', async () => {
+    const { g, made } = recordingDisplay()
     const s = windowOf({ id: 1, timescale: 90000, config: { codec: 'avc1' }, lengthSize: 4, defaults: { duration: 0, size: 0, flags: 0 } }, 0)
     append(s, Array.from({ length: 24 }, (_, n) => ({ time: n / 24, data: Uint8Array.of(n), key: !n })), true)
     const bytes = new Uint8Array(I420_BYTES)

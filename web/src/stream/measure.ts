@@ -23,6 +23,7 @@ import { frameReader, I420_BYTES } from '../source/decode.ts'
 import { frameSource } from '../source/index.ts'
 import { tapForget, tapHashes, tapOn, tapSha, tapStage } from '../stages.ts'
 import { planeWindow } from './planes.ts'
+import { jointOf, MARGIN, outputSpan, PIECE, pieceAt, type Piece } from './pieces.ts'
 import { independentLimit, selectShot } from './selection.ts'
 import { displayLead, feedOf, frameOffset, timeAt } from './window.ts'
 
@@ -30,6 +31,8 @@ import { displayLead, feedOf, frameOffset, timeAt } from './window.ts'
 export type Deferred = { span: GateAsk['span'], linked: Linked, share: number, reason: string }
 export type Decision = {
   first: number, last: number, reason: string, shot?: Shot, checked?: Checked, independentShare?: number
+  /** The decision owns the core, while the tracks and measurements cover both margins as well. */
+  piece?: Piece & { shotStart: number }
   deferred?: Deferred
   take?: Claim
   offer?: () => Claim | undefined
@@ -60,7 +63,7 @@ export const recheck = async (
 type Hooks = {
   simd?: boolean,
   active: () => boolean,
-  head: () => Pick<Clock, 'time' | 'playing' | 'epoch' | 'mode' | 'rate'>,
+  head: () => Pick<Clock, 'time' | 'playing' | 'epoch' | 'mode' | 'rate' | 'pieces'>,
   yield: () => Promise<void> | undefined,
   sample?: (pts: number, bytes: Uint8Array) => void,
   decision: (result: Decision) => void,
@@ -81,6 +84,8 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
   let discardUntilCut = false
   let late: { epoch: number, until: number, elapsed: number, count: number } | undefined
   let frames: GPUBuffer[] = []
+  type Long = { shot: number, shotStart: number, from: number, done: number, moved: number, cost?: number, previous?: Shot }
+  let long: Long | undefined
   // (the stage tap, filled only with it on) each read frame's planes' SHA-256, each judged frame's cut verdict and the
   // shot's gate's held outputs
   const planeHashes = new Map<number, Promise<string>>()
@@ -89,22 +94,32 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
   const release = () => {
     for (const frame of frames) frame.destroy()
     frames = []
+    long = undefined
     discardUntilCut = false
   }
-  const judge = async ({ frames: [a, b], whole }: NonNullable<Verdict['finished']>): Promise<Decision> => {
+  const drop = (part?: Piece) => {
+    if (!part || !long) return release()
+    const keep = part.final ? part.frames[1] + 1 : part.core[1] + 1 - MARGIN
+    for (const f of frames.splice(0, keep - long.from)) f.destroy()
+    long.from = keep
+  }
+  const judge = async ({ frames: [a, b], whole }: NonNullable<Verdict['finished']>, part?: Piece): Promise<Decision> => {
     const original = (reason: string) => ({ first: a, last: b, reason })
     if (!whole) return original('partial shot')
-    if (discardUntilCut || frames.length !== b - a + 1) return original('long shot')
-    const start = timeAt(stream, a)
+    if (discardUntilCut) return original('long shot')
+    const at = part && long ? a - long.from : 0
+    const luma = part ? frames.slice(at, at + b - a + 1) : frames
+    if (at < 0 || luma.length !== b - a + 1) return original(part ? 'piece frames missing' : 'long shot')
+    const start = timeAt(stream, part?.core[0] ?? a)
     const source = feedOf(stream, a, b)
     if (start === undefined || !source) return original('outside the buffer')
     // The last shot can already be on screen when the worker sees the end of the stream.
-    const final = stream.complete && b === stream.next - 1
-    const last = timeAt(stream, b)!
+    const final = part ? part.end : stream.complete && b === stream.next - 1
+    const last = timeAt(stream, part?.core[1] ?? b)!
     let deadline = final ? Math.max(start, last - 1) : start
     const wanted = () => {
-      const { time, playing } = hooks.head()
-      return hooks.active() && (!playing || time < deadline)
+      const { time, playing, pieces } = hooks.head()
+      return hooks.active() && (!part || !!pieces) && (!playing || time < deadline)
     }
     // Only the last stage can run into playback. Keep at least half the pan and a second
     // of video for the handoff, and never spend over two extra seconds before the next shot.
@@ -118,6 +133,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
     if (!wanted()) return original('already playing')
     const began = hooks.head()
     const count = b - a + 1
+    if (part && long?.cost && began.playing && (deadline - began.time) / began.rate < long.cost) return original('not enough time')
     // An overrun can leave every following check short of time. Spend the measurement
     // once, on the same uninterrupted clock, and never project beyond the observed cost.
     if (late && (began.epoch !== late.epoch || began.time >= late.until)) late = undefined
@@ -134,14 +150,14 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       const planes: string[] = []
       for (let n = a; n <= b; n++) planes.push(await (planeHashes.get(n)?.catch((e: unknown) => `unhashed: ${String(e)}`) ?? 'missing'))
       tapStage('planes', { frames: planes })
-      tapStage('luma16', { frames: await tapHashes(g.device, frames) })
+      tapStage('luma16', { frames: await tapHashes(g.device, luma) })
     }
-    const s = await sc.run(frames, undefined, { seeds: true, keep: true, deferStill: true })
+    const s = await sc.run(luma, undefined, { seeds: true, keep: true, deferStill: true })
     if (tapOn()) {
       tapStage('noise', s.noise ?? null)
       tapStage('candidates', { verdict: s.verdict, stride: s.stride ?? null, allows: s.allows ?? null, pairs: s.pairs ?? null })
     }
-    release()
+    drop(part)
     if (!wanted() || s.verdict !== 'goes on' || !s.pairs || !s.noise || !s.stride) {
       for (const cell of s.cells ?? []) cell?.destroy()
       return original(wanted() ? s.verdict : 'already playing')
@@ -159,7 +175,8 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
     try {
       const step: [number, number] = [2, 5]
       const offset = frameOffset(stream)
-      const span = { frames: [a, b] as [number, number], ...outputsIn(a + offset, b + offset, stream.next + offset, step) }
+      const outputs = part ? outputSpan(part.frames, offset, final) : outputsIn(a + offset, b + offset, stream.next + offset, step)
+      const span = { frames: [a, b] as [number, number], ...outputs }
       const instants = instantsOf(a + offset, span.first, span.outputs, step)
       // The scout's frames are gone. At most one shot of float32 luma is alive and it is released before
       // allocating the gate, so the gate never needs to evict another shot to make room.
@@ -184,7 +201,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
           if (elapsed > 0 && elapsed < last - start) late = undefined
         }
         const reason = j.gate?.verdict === 'moved' ? 'incomplete motion check' : j.gate?.why ?? j.reason
-        if (j.deferred && independentShare !== undefined && !j.deferred.tracks.some((t) => t.model === 'homography')) {
+        if (!part && j.deferred && independentShare !== undefined && !j.deferred.tracks.some((t) => t.model === 'homography')) {
           const deferred = { span, linked: j.deferred, share: independentShare, reason }
           return { ...original(reason), independentShare, deferred }
         }
@@ -200,37 +217,89 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       const immediate = stream.planes || final || (done.playing && start < done.time + displayLead(done.rate))
       return {
         first: a, last: b, reason: shot ? 'moved' : j.autoRefusal ?? j.gate?.why ?? j.reason, shot, checked, independentShare,
-        take: immediate ? () => saved.take(a, b) : undefined,
-        offer: !immediate && !done.playing ? () => saved.offer(a, b) : undefined,
+        take: !part && immediate ? () => saved.take(a, b) : undefined,
+        offer: !part && !immediate && !done.playing ? () => saved.offer(a, b) : undefined,
       }
     } finally {
       sh.destroy()
     }
   }
-  const finish = async (range: NonNullable<Verdict['finished']>) => {
+  const finishRange = async (range: NonNullable<Verdict['finished']>, part?: Piece) => {
     if (tapOn()) {
       const [a, b] = range.frames
       tapForget()
       gateHeld = undefined
-      tapStage('shot', { a, b, count: b - a + 1, whole: range.whole, start: timeAt(stream, a) ?? null })
+      tapStage('shot', { a, b, count: b - a + 1, whole: range.whole, start: timeAt(stream, part?.core[0] ?? a) ?? null,
+        ...(part && { piece: part }) })
       tapStage('cuts', Array.from({ length: b - a + 2 }, (_, i) => verdicts.get(a + i) ?? null))
     }
     try {
       const wait = hooks.yield()
       if (wait) await wait
       if (!hooks.active()) return
-      const r = await judge(range)
+      const began = part ? performance.now() : 0
+      const r = await judge(range, part)
+      if (part && long) {
+        r.first = part.core[0]
+        r.last = part.core[1]
+        r.piece = { ...part, shotStart: long.shotStart }
+        const seconds = (performance.now() - began) / 1000
+        if (r.reason === 'already playing') long.cost = Math.max(long.cost ?? 0, seconds)
+        else if (r.reason !== 'not enough time') long.cost = seconds
+        long.done++
+        if (r.shot) long.moved++
+        if (tapOn()) {
+          if (part.index) tapStage('joint', jointOf(long.previous, r.shot, r.first, frameOffset(stream), true))
+          long.previous = r.shot
+          if (part.final) tapStage('long', { first: long.shot, last: r.last, pieces: long.done, moved: long.moved })
+        }
+      }
       if (tapOn()) {
         tapStage('held', { outputs: r.shot?.outputs ?? null, held: r.shot?.moved?.held ?? null, gate: gateHeld ?? null })
         tapStage('decision', { first: r.first, last: r.last, reason: r.reason, independentShare: r.independentShare ?? null, converted: !!r.shot, held: r.shot?.moved?.held?.length ?? null })
       }
       if (hooks.active()) hooks.decision(r)
     } finally {
+      drop(part)
+      const keep = part && long ? long.from : range.frames[1] + 1
       if (tapOn()) {
-        for (const n of planeHashes.keys()) if (n <= range.frames[1]) planeHashes.delete(n)
-        for (const n of verdicts.keys()) if (n <= range.frames[1]) verdicts.delete(n)
+        for (const n of planeHashes.keys()) if (n < keep) planeHashes.delete(n)
+        for (const n of verdicts.keys()) if (n < keep) verdicts.delete(n)
       }
-      saved.advance(range.frames[1] + 1)
+      saved.advance(keep)
+    }
+  }
+
+  // Frame 360 can close two cores at once. Keep their shared luma until the second scout has read it.
+  const advance = async (state: Long, through: number, close?: 'cut' | 'end') => {
+    while (hooks.active()) {
+      if (!hooks.head().pieces || discardUntilCut) {
+        for (const f of frames.splice(0)) f.destroy()
+        discardUntilCut = true
+        saved.advance(through + 1)
+        saved.trim()
+        if (close) {
+          const first = state.shot + state.done * PIECE
+          hooks.decision({ first, last: through, reason: 'long shot', piece: {
+            index: state.done, shot: state.shot, shotStart: state.shotStart, final: true, end: close === 'end',
+            frames: [first, through], core: [first, through],
+          } })
+        }
+        return
+      }
+      const part = pieceAt(state.shot, state.done, through, close)
+      if (!part) return
+      await finishRange({ frames: part.frames, whole: true }, part)
+      if (part.final) return
+    }
+  }
+  const finish = async (range: NonNullable<Verdict['finished']>) => {
+    if (!long) return finishRange(range)
+    const [a, b] = range.frames
+    try {
+      if (a !== long.shot || !range.whole) throw new Error('Unexpected long shot boundary.')
+      await advance(long, b, stream.complete && b === stream.next - 1 ? 'end' : 'cut')
+    } finally {
       release()
     }
   }
@@ -278,7 +347,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       const whole = next === 0 && stream.fromStart
       find.restart(next, whole)
       discardUntilCut = !whole
-      if (tapOn()) verdicts.clear()
+      if (tapOn()) { verdicts.clear(); planeHashes.clear() }
     }
     const src = idle ?? await open(source.feed)
     try {
@@ -317,15 +386,20 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
             if (v.finished) await finish(v.finished)
             if (!hooks.active()) return
             const frame = got.luma[taken++]!
-            if (frames.length === LONGEST) {
-              release()
-              discardUntilCut = true
+            if (frames.length === LONGEST && !long) {
+              const shot = v.n - LONGEST
+              const shotStart = hooks.head().pieces ? timeAt(stream, shot) : undefined
+              if (shotStart !== undefined) long = { shot, shotStart, from: shot, done: 0, moved: 0 }
+              else { release(); discardUntilCut = true }
             }
             if (discardUntilCut) {
               saved.advance(v.n + 1)
               saved.trim()
               frame.destroy()
-            } else frames.push(frame)
+            } else {
+              frames.push(frame)
+              if (long) await advance(long, v.n)
+            }
           }
         } finally {
           for (const f of got.luma.slice(taken)) f.destroy()

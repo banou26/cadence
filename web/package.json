@@ -12,6 +12,7 @@
     "check": "vp check --no-fmt",
     "test": "vp test run --project unit",
     "test:player": "node tests/stream/installed.ts",
+    "check:scenes": "node tests/stream/scenes.ts",
     "test:scenes": "node tests/stream/installed.ts --scenes",
     "test:gpu": "rig/run.sh vp test run --project gpu",
     "test:gpu-local": "CADENCE_GPU_LOCAL=1 vp test run --project gpu-local",

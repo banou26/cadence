@@ -18,6 +18,7 @@ import { decoderFrom, packetReaders } from './decoder.ts'
 import { measureOn, recheck } from './measure.ts'
 import { videoSamples, videoTrack } from './mp4.ts'
 import { paintOn } from './paint.ts'
+import { coreOf, heldAtJoint, jointOf, tailOf, type Piece } from './pieces.ts'
 import { independentLimit, playbackShot, selectionOf } from './selection.ts'
 import { surfaceGrid, swatchOf } from './swatches.ts'
 import { UnverifiedPictures } from './unverified.ts'
@@ -26,6 +27,7 @@ import { append, appendEnd, bufferedEnd, displayLead, feedOf, frameOffset, inter
 type Painter = Awaited<ReturnType<typeof paintOn>>
 type Plan = {
   first: number, start: number, end: number, standard?: Shot, checked?: Checked,
+  piece?: Piece, core?: Shot, tail?: 'wait' | 'draw' | 'cut',
   autoReason: string, reason: string, independentShare?: number,
   selected?: PlaybackShot, revision?: number, pixels?: Retained, claim?: Claim, sent?: number,
   deferred?: Deferred, selectedEpoch?: number, tried?: number, lateEpoch?: number,
@@ -33,6 +35,13 @@ type Plan = {
   /** The epoch in which the display could not verify this shot's pictures. */
   unverified?: number,
 }
+// All pieces of a pan have one display identity. Eviction and the decoder still use the first frame of each window.
+const identityOf = (plan: Plan) => plan.piece?.shot ?? plan.first
+const tailStart = (p: Plan, shot: Shot, offset: number) =>
+  shot.first + shot.outputs - (p.piece && p.tail !== 'draw' ? tailOf(p.piece, offset) : 0)
+// A pending decision reserves the whole drawing. Once a disagreement is known, only
+// in-between pictures need to stay original. A whole instant can be on either side.
+const skipTail = (p: Plan, k: number) => p.tail === 'wait' || (p.tail === 'cut' && k % 5 !== 0)
 type Current = {
   plan: Plan, epoch: number, k: number, join: boolean, colour?: DisplayColour, colourBy?: number, offeredUntil?: number,
   retryLead?: number,
@@ -74,7 +83,7 @@ const firstWhole = (s: Window, shot: Shot, time: number) => {
 const queueTime = ({ rate, bufferMs = 300, time, joined, recovering }: Clock, plan?: Plan) => {
   let ms = Math.max(bufferMs, Math.min(300, 80 * rate))
   if (plan && time >= plan.start) {
-    if (joined !== plan.first) ms = Math.min(300, Math.max(180, ms))
+    if (joined !== identityOf(plan)) ms = Math.min(300, Math.max(180, ms))
     else if (recovering) ms = Math.max(180, ms)
   }
   return ms / 1000 * Math.min(1, rate)
@@ -146,13 +155,27 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     const limit = independentLimit(clock.mode)
     return p.deferred && limit !== undefined && Math.fround(p.deferred.share) <= Math.fround(limit)
   }
-  const select = (p: Plan, s: Window) => {
+  const select = (p: Plan, s: Window, previous?: Plan) => {
     const { mode } = clock
     const selected = mode !== 'auto' && p.checked ? selectionOf(p.checked, frameOffset(s), mode) : undefined
     const shot = mode === 'auto' ? p.standard : selected?.shot
-    p.selected = shot && playbackShot(shot)
     p.reason = selected?.reason ?? (mode === 'original' ? 'original mode' : p.autoReason)
-    if (shot && !p.selected) p.reason = 'repeated frame holds'
+    let draw = shot
+    if (p.piece) {
+      const piece = p.piece, offset = frameOffset(s)
+      p.tail = piece.final ? 'draw' : 'wait'
+      draw = clock.pieces && shot ? coreOf(shot, piece, offset) : undefined
+      if (!clock.pieces) p.reason = 'long-shot analysis off'
+      else if (shot && !draw) p.reason = 'incomplete long-shot plan'
+      p.core = draw
+      if (previous?.piece?.shot === piece.shot && previous.piece.index + 1 === piece.index) {
+        const joint = jointOf(previous.core, draw, piece.core[0], offset)
+        previous.tail = joint.held.length ? 'cut' : 'draw'
+        if (draw) draw = heldAtJoint(draw, joint, offset)
+      }
+    }
+    p.selected = draw && playbackShot(draw)
+    if (draw && !p.selected) p.reason = 'repeated frame holds'
     if (requested(p)) p.reason = clock.ended || p.end <= clock.time ? 'already playing' : CHECKING
     // A shot whose display pictures were refused stays original until the next seek or settings change.
     if (p.unverified === clock.epoch) {
@@ -238,10 +261,13 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
   const render = task(async (s) => {
     const { time, epoch, rate, mode, revision } = clock
     const base = firstReadable(s)
+    let previous: Plan | undefined
     for (const p of plans) {
       const refresh = p.deferred && (p.selectedEpoch !== epoch || (p.reason === CHECKING && p.end <= time))
       const retry = p.unverified !== undefined && p.unverified !== epoch
-      if (p.first >= base && (p.revision !== revision || refresh || retry)) select(p, s)
+      if (p.first < base) continue
+      if (p.revision !== revision || refresh || retry || (p.piece && p.selectedEpoch !== epoch)) select(p, s, previous)
+      previous = p
     }
     // Reading from the last key frame and filling a cold texture array can take seconds
     // with either decoder. Only the short display queue below can send pictures to the page.
@@ -251,7 +277,14 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       ? plans.find((x) => x.selected && x.sent !== epoch && x.first >= base && x.end > time && x.start < time + lead)
       : undefined
     if (current && (current.epoch !== epoch || current.plan !== plan)) {
-      const kept = resumePan(s, current, plan, clock, base)
+      const before = current.plan
+      const joined = current.epoch === epoch && before.sent === epoch && before.tail === 'draw' &&
+        before.piece && plan?.piece && plan.selected && before.piece.shot === plan.piece.shot &&
+        before.piece.index + 1 === plan.piece.index && current.source.follow(plan.selected)
+      const kept = joined && plan?.selected ? {
+        plan, epoch, source: current.source, colour: current.colour,
+        join: clock.joined !== identityOf(plan), k: firstDue(s, plan.selected, time),
+      } : resumePan(s, current, plan, clock, base)
       if (!kept) {
         // A recheck can make an earlier pan eligible. The page keeps the
         // pictures we already sent for the later pan while we draw this one.
@@ -271,11 +304,22 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     }
     if (changed) {
       changed = false
-      const active = plans.flatMap(({ start, end, selected }) => selected ? [{
-        start, end, outputs: selected.outputs, heldOutputs: selected.moved?.held?.map((h) => h.k) ?? [],
-      }] : [])
-      const decisions = plans.map(({ start, end, selected, reason, independentShare }) => ({
+      const active = plans.flatMap((p) => {
+        const { start, end, selected, piece } = p
+        if (!selected) return []
+        const heldOutputs = selected.moved?.held?.map((h) => h.k) ?? []
+        if (piece && p.tail !== 'draw') {
+          const limit = tailStart(p, selected, frameOffset(s)) - selected.first
+          for (let k = limit; k < selected.outputs; k++) {
+            if (skipTail(p, selected.first + k) && !heldOutputs.includes(k)) heldOutputs.push(k)
+          }
+          heldOutputs.sort((a, b) => a - b)
+        }
+        return [{ start, end, outputs: selected.outputs, heldOutputs, ...(piece && { piece: piece.index }) }]
+      })
+      const decisions = plans.map(({ start, end, selected, reason, independentShare, piece }) => ({
         start, end, converted: !!selected, reason,
+        ...(piece && { piece: piece.index }),
         ...(independentShare !== undefined && { independentPercent: independentShare * 100 }),
       }))
       post({ type: 'plans', revision, plans: active, decisions })
@@ -290,6 +334,9 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     if (!plan?.selected) return
     lastDisplay = time
     const shot = plan.selected
+    const join = identityOf(plan)
+    const tail = plan.piece ? tailStart(plan, shot, frameOffset(s)) : shot.first + shot.outputs
+    const until = plan.tail === 'wait' ? tail : shot.first + shot.outputs
     await priority(async () => {
       if (!painter) {
         display = await device()
@@ -301,13 +348,13 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       if (!current) {
         plan.pixels ??= plan.claim?.()
         plan.claim = undefined
-        const source = await painter.begin(s, shot, plan.pixels?.pictures)
+        const source = await painter.begin(s, shot, plan.pixels?.pictures, !!plan.piece)
         if (!source) return
         // A seek, resume or settings change exposes the original drawing even if this shot
         // was checked long ago. Prepare the textures before choosing the handoff picture.
         const partial = plan.partial?.epoch === epoch ? plan.partial : undefined
         plan.partial = undefined
-        current = { plan, epoch, source, join: time > plan.start, ...partial,
+        current = { plan, epoch, source, join: time > plan.start && (!plan.piece || clock.joined !== join), ...partial,
           k: Math.max(firstDue(s, shot, time), partial?.k ?? 0) }
         if (clock.epoch === epoch && (plan.start > clock.time || current.join) && !await verified(current, source.prime(current.k))) return
         if (clock.epoch === epoch && current.join && !partial) {
@@ -320,11 +367,11 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         current.colourBy ??= clock.time + 0.8 * Math.min(1, clock.rate)
         if (clock.time < current.colourBy) return
       }
-      while (current.k < shot.first + shot.outputs && !closed && clock.epoch === epoch) {
+      while (current.k < until && !closed && clock.epoch === epoch) {
         const k = current.k
         const slot = intervalOf(s, k)
         if (slot && slot.from > clock.time + queueTime(clock, plan)) break
-        if (slot && clock.time > plan.start && clock.joined !== plan.first &&
+        if (slot && clock.time > plan.start && clock.joined !== join &&
           (current.offeredUntil === undefined || clock.time >= current.offeredUntil)) {
           // The page still needs a whole picture. A late renderer can spend the rest of
           // the pan on intermediate pictures that it cannot show. If even the whole
@@ -340,7 +387,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
           }
         }
         current.k++
-        if (!slot || slot.to <= clock.time) continue
+        if (!slot || slot.to <= clock.time || (k >= tail && skipTail(plan, k))) continue
         current.colour ??= clock.colour ?? 'bt709'
         const began = clock.time
         const read = await verified(current, current.source.draw(k, current.colour))
@@ -358,13 +405,13 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
           edge: picture.edge, notBefore: picture.notBefore, image: picture.image,
           sourceOnly: picture.sourceOnly, holdEnd: picture.holdEnd,
           join: {
-            shot: plan.first, pts: whole ? timeAt(s, slot.frame) ?? null : null,
-            ...(!picture.sourceOnly && !current.join && slot.frame === plan.first && { cut: plan.start }),
+            shot: join, pts: whole ? timeAt(s, slot.frame) ?? null : null,
+            ...(!picture.sourceOnly && !current.join && slot.frame === join && { cut: plan.start }),
           },
         }, [picture.image])
       }
       // The page already has the tail of this shot. Use the same lookahead to prepare the next one.
-      if (current.k === shot.first + shot.outputs && clock.epoch === epoch) {
+      if (current.k >= until && plan.tail !== 'wait' && clock.epoch === epoch) {
         plan.sent = epoch
         render()
       }
@@ -465,16 +512,19 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
           const start = timeAt(s, d.first), last = timeAt(s, d.last)
           if (closed || start === undefined || last === undefined) return
           const end = timeAt(s, d.last + 1) ?? last + s.steps[0]!
-          const heldOutputs = d.shot?.moved?.held?.map((h) => h.k) ?? []
+          const shot = d.piece && d.shot ? coreOf(d.shot, d.piece, frameOffset(s)) : d.shot
+          const heldOutputs = shot?.moved?.held?.map((h) => h.k) ?? []
           post({
-            type: 'shot', start, end, converted: !!d.shot, reason: d.reason,
-            outputs: d.shot?.outputs ?? 0, held: heldOutputs.length, heldOutputs,
+            type: 'shot', start, end, converted: !!shot, reason: d.shot && !shot ? 'incomplete long-shot plan' : d.reason,
+            outputs: shot?.outputs ?? 0, held: heldOutputs.length, heldOutputs,
+            ...(d.piece && { piece: { index: d.piece.index, final: d.piece.final, shotStart: d.piece.shotStart } }),
           })
           const plan: Plan = {
-            first: d.first, standard: d.shot, checked: d.checked, start, end,
+            first: d.piece?.frames[0] ?? d.first, piece: d.piece, standard: d.shot, checked: d.checked, start, end,
             autoReason: d.reason, reason: d.reason, independentShare: d.independentShare, deferred: d.deferred,
           }
-          select(plan, s)
+          // The render task selects a piece together with its predecessor, even if a decision came during a draw.
+          if (!plan.piece) select(plan, s)
           if (plan.selected && end > clock.time && !clock.background && !clock.ended) {
             if (clock.playing && clock.time > start) plan.lateEpoch = clock.epoch
             plan.pixels = d.take?.()

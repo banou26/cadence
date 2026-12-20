@@ -874,7 +874,7 @@ pieces as its frames come (`episode.cores`, `shots`):
   twelve long shots). A piece's verdict is its own: a still part, a weak lead or nothing to gain is read over its
   frames, its margins' outputs included, so where the cut falls decides what converts, and a piece whose lead moves
   only in its margins can be 'moved' while its core shows its source frames. A joint that holds steps for a twelfth
-  of a second. The browser library still passes a long shot through. A writer error in a shot in pieces stops the
+  of a second. The browser uses the same boundaries and the live deadlines in section 7. A writer error in a shot in pieces stops the
   run, as a pass-through's did: it is not converted again in software.
 
 ## 5. Layout
@@ -1369,8 +1369,9 @@ surviving region moves once to the track estimator, even when several steps refe
 Reuse an uploaded or expanded weight grid within one follow. On completion return
 every unpinned grid to the working pool, including the seeds of rejected follows.
 
-The scanner reads the original colour planes, checks cuts and accumulates a single shot of half precision
-luma. It releases that luma before linking in float32 and releases the linking buffers before judging the
+The scanner reads the original colour planes, checks cuts and accumulates up to one short shot of half precision
+luma plus the current scan batch. It releases luma that no later window needs before linking in float32
+and releases the linking buffers before judging the
 outputs. The order samples each track but the lead once, on the reference's frames.
 Weak rigid chains can provide evidence against moving the picture as one. They cannot qualify a lead.
 A plan needs complete gate readings for exactly the requested source interval and output count. The
@@ -1793,7 +1794,7 @@ If display uploads free enough slots for the entire prefix, keep the verified pi
 each successful read for later passes. Never evict the suffix or the next scan batch to make
 room. A refused or interrupted read contributes no pictures. A finished shot returns its
 storage for reuse.
-An overlong shot or the partial shot after a seek releases each picture as soon as the cut
+When long-shot analysis is off, an overlong shot releases each picture as soon as the cut
 detector has judged it. A cut inside a scan batch starts a complete shot at that same picture.
 The portable decoder can give the renderer complete checked shots, removing those buffers from
 its own writable window. A WebCodecs scan can also do this for the final shot or while playing
@@ -1825,6 +1826,36 @@ On resuming within that shot, the earliest usable frame must have its entire loo
 array. The decoder can supply any later pictures in order. If the required history is missing from
 the display window, start again from the compressed video. A new shot clears the texture index.
 Shots that do not fit have an independent presentation reader.
+
+For a complete shot keep the single analysis through frame 359. On frame 360
+without a cut, start using the reference's 120-frame cores and 24-frame margins.
+Decide the first two sections at once and each following one when its right
+margin arrives. At a cut or the true stream end, finish the remaining section.
+Only the last section at the stream end gets the extra output. A partial shot
+after a seek cannot establish these boundaries. Turning long-shot analysis off
+releases the outstanding window and keeps the remainder original until a cut.
+
+Judge the entire window and crop only its output indices. Keep the tracks and
+sample times relative to the full window. Test deadlines against the core's
+presentation times. While playing, a section with less time than the previous
+measurement can stay original. A pause permits analysis of buffered sections.
+Keep the checked readings for changes of mode. A declined long section has no
+deferred pass for a later increase of the independent motion limit.
+
+Reserve the last drawing of each nonfinal section until the next decision.
+If both sections move, compare the two placements at all four corners for
+every in-between output of the two drawings at the join. Above one pixel
+of disagreement, keep those in-between pictures original on both sides.
+Keep the ordinary decision at a whole instant. If a decision arrives late,
+never replace pictures whose presentation intervals have already passed.
+
+Successive approved sections of the same pan share one display identity.
+Advance the compressed window only if every overlapping submitted packet
+keeps its presentation timestamp. Carry the decoder's queued picture numbers
+and keep the original numbering of the GPU texture ring. Shift the new
+section's local frame indices by its start relative to the ring's origin.
+A new cut, interruption or missing history requires a fresh entry.
+
 Once the page has queued the last output of a shot, the worker can prepare the next shot before the cut.
 If a recheck approves an earlier shot in the meantime, insert its pictures before
 the later shot in the page queue. Resume the later shot at its first unsent

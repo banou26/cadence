@@ -197,6 +197,25 @@ drawing and avoid flashing the original. The saved target stays unchanged.
 A longer queue can cover a short worker stall if the shot is ready. A late approval, a gap
 in the video or a busy page can still interrupt interpolation.
 
+## Long shots
+
+Cadence analyses shots longer than 360 source frames by default. At 24 fps
+that is 15 seconds. It checks sections of about five seconds with one second
+of overlap on each side. Each section has its own decision. A pan can start
+or stop looking smooth partway through a shot. If adjacent measurements
+disagree by more than a pixel at a corner, Cadence leaves the in-between
+pictures at that join original.
+
+Pass `longShots: false` when attaching, or call `cadence.setLongShots(false)`
+to leave long shots original. Switching back on can restore sections already
+checked in the buffer. It cannot recover pictures discarded while analysis
+was off. Seeking into a shot leaves its incomplete opening original.
+
+For long shots the checks below apply to each section including its margins.
+Only the section's own pictures enter playback. If a section was declined
+for independent motion before its picture checks ran, raising the limit
+later cannot recover that section without a new analysis.
+
 ## Control the display
 
 Choose `mode` when attaching, or call `cadence.setMode(mode)` while playing.
@@ -273,9 +292,16 @@ has `start`, `end`, `converted`, `reason` and, where measured, `independentPerce
 against `start <= video.currentTime && video.currentTime < end`. Check `cadence.stats().visible` for
 whether the overlay is actually shown. A mode change or new run clears decisions until the worker replies.
 
-`cadence.stats()` returns a snapshot. `approved` counts shots accepted under the default checks and `held`
-counts flagged outputs in those shots. `shots`, `approved` and `held` are running totals of `shot` events,
-so a shot judged again after a seek counts again. `received` counts active pictures delivered to the page, `shown`
+For a long shot the worker emits a `shot` event per section. Its `piece` gives
+the zero-based `index`, the parent `shotStart` in seconds and whether this is
+the `final` section. Plans and decisions give the section index as `piece`.
+An event reports Auto's flags when the section was checked. Read the current
+plan for holds added or released at a join.
+
+`cadence.stats()` returns a snapshot. `longShots` reports the setting and `pieces`
+counts section events. `shots` counts each parent once and `approved` counts it
+once if Auto approved any section. `held` counts Auto's flagged outputs.
+A shot judged again after a seek counts again. `received` counts active pictures delivered to the page, `shown`
 counts transfers to the visible canvas including unmodified source copies, `queued` counts waiting pictures, `expired` counts late or excess
 pictures and pictures passed over while matching a late start, and `discarded` counts interruptions
 such as a seek. The browser's compositor and display can
@@ -340,8 +366,8 @@ stops the worker, closes queued bitmaps, removes listeners and hides the canvas.
   operations. The display device is released in the background and at the end.
   Returning to the tab or replaying can take a moment to prepare new pictures.
 - Auto leaves shots with independent motion original. The frame checks support up to eight moving
-  tracks plus the stationary track. Shots beyond that limit, incomplete shots and shots over 360
-  source frames stay original. Checking resumes at the next shot. Unsupported formats stay original.
+  tracks plus the stationary track. Shots beyond that track limit and incomplete shots
+  stay original. Checking resumes at the next shot. Unsupported formats stay original.
   Slow hardware can leave more shots original. WebGPU availability alone cannot guarantee 60 fps.
 - A shot whose independent motion reads within a fraction of a point of 0.5% on one graphics card can be
   decided differently on another. On seven measured episodes (5,444 shots), a Mac with an Apple GPU

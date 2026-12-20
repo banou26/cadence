@@ -30,23 +30,23 @@ const ORDER = [
   'decision',
 ]
 
-const pictureOf = (seed: number) => {
+const pictureOf = (seed: number, width = WIDE) => {
   let s = seed >>> 0
   const random = () => (s = (Math.imul(s, 1664525) + 1013904223) >>> 0) / 2 ** 32
-  const image = new Float32Array(WIDE * H)
+  const image = new Float32Array(width * H)
   for (const [scale, contrast] of [[4, 25], [16, 33], [32, 42]] as const) {
-    const bw = Math.ceil(WIDE / scale), bh = Math.ceil(H / scale)
+    const bw = Math.ceil(width / scale), bh = Math.ceil(H / scale)
     const blocks = Float32Array.from({ length: bw * bh }, () => (2 * random() - 1) * contrast)
-    for (let y = 0; y < H; y++) for (let x = 0; x < WIDE; x++) image[y * WIDE + x]! += blocks[Math.floor(y / scale) * bw + Math.floor(x / scale)]!
+    for (let y = 0; y < H; y++) for (let x = 0; x < width; x++) image[y * width + x]! += blocks[Math.floor(y / scale) * bw + Math.floor(x / scale)]!
   }
-  for (let y = 145; y < 540; y++) for (let x = 890; x < 1040; x++) image[y * WIDE + x]! += 37
-  for (let y = 664; y < 682; y++) for (let x = 0; x < WIDE; x++) image[y * WIDE + x]! -= 22
-  const at = (x: number, y: number) => image[((y + H) % H) * WIDE + ((x + WIDE) % WIDE)]!
-  const luma = new Uint8Array(WIDE * H)
+  for (let y = 145; y < 540; y++) for (let x = 890; x < 1040; x++) image[y * width + x]! += 37
+  for (let y = 664; y < 682; y++) for (let x = 0; x < width; x++) image[y * width + x]! -= 22
+  const at = (x: number, y: number) => image[((y + H) % H) * width + ((x + width) % width)]!
+  const luma = new Uint8Array(width * H)
   for (let y = 0; y < H; y++) {
-    for (let x = 0; x < WIDE; x++) {
+    for (let x = 0; x < width; x++) {
       const near = at(x, y - 1) + at(x, y + 1) + at(x - 1, y) + at(x + 1, y)
-      luma[y * WIDE + x] = Math.trunc(Math.min(235, Math.max(16, 123 + 0.5 * at(x, y) + 0.125 * near)))
+      luma[y * width + x] = Math.trunc(Math.min(235, Math.max(16, 123 + 0.5 * at(x, y) + 0.125 * near)))
     }
   }
   const chroma = new Uint8Array(2 * (W / 2) * (H / 2))
@@ -56,7 +56,7 @@ const pictureOf = (seed: number) => {
 }
 
 /** The clip as a fragmented MP4 (H.264, 24000/1001), base64. */
-const clipOf = async () => {
+const clipOf = async (shots = SHOTS) => {
   const ffmpeg = spawn('ffmpeg', ['-v', 'error', '-nostdin', '-f', 'rawvideo', '-s', `${W}x${H}`, '-pix_fmt', 'yuv420p',
     '-framerate', '24000/1001', '-i', '-', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-g', '48', '-bf', '3',
     '-threads', '2', '-pix_fmt', 'yuv420p', '-color_range', 'tv', '-colorspace', 'bt709', '-color_primaries', 'bt709',
@@ -65,11 +65,12 @@ const clipOf = async () => {
   ffmpeg.stdout.on('data', (c: Buffer) => chunks.push(c))
   const done = new Promise<number | null>((resolve) => ffmpeg.on('close', resolve))
   const frame = new Uint8Array(W * H * 3 / 2)
-  for (const [k, [count, step]] of SHOTS.entries()) {
-    const { luma, chroma } = pictureOf(588 + k)
+  for (const [k, [count, step]] of shots.entries()) {
+    const width = Math.max(WIDE, 64 + (count - 1) * step + W)
+    const { luma, chroma } = pictureOf(588 + k, width)
     for (let n = 0; n < count; n++) {
       const x = 64 + n * step
-      for (let y = 0; y < H; y++) frame.set(luma.subarray(y * WIDE + x, y * WIDE + x + W), y * W)
+      for (let y = 0; y < H; y++) frame.set(luma.subarray(y * width + x, y * width + x + W), y * W)
       frame.set(chroma, W * H)
       if (!ffmpeg.stdin.write(frame)) await new Promise((resolve) => ffmpeg.stdin.once('drain', resolve))
     }
@@ -81,7 +82,11 @@ const clipOf = async () => {
 
 /** The pan's stages: from its 'shot' (PAN frames) to the 'decision' after it. */
 const panOf = (p: Posted) => {
-  const from = p.stages.findIndex((s) => s.stage === 'shot' && (JSON.parse(s.text) as { count: number }).count === PAN)
+  const from = p.stages.findIndex((s) => {
+    if (s.stage !== 'shot') return false
+    const shot = JSON.parse(s.text) as { count: number, piece?: unknown }
+    return shot.count === PAN && !shot.piece
+  })
   const to = p.stages.findIndex((s, i) => i > from && s.stage === 'decision')
   return from < 0 || to < 0 ? [] : p.stages.slice(from, to + 1)
 }
@@ -147,3 +152,33 @@ it('reports default against low-power stage by stage, where the machine has two 
   })
   writeResult('stages-adapters.json', { two: true, adapters, default: plainOf(on), lowPower: plainOf(low), stages: rows, first: rows.find((r) => !r.equal) ?? null })
 }, 600_000)
+
+it('analyses a continuous 384-frame pan in pieces and leaves the next pan unchanged', async () => {
+  const input = await clipOf([[24, 0], [384, 4], [48, 6], [24, 0]])
+  const replay = (pieces: boolean) => call(page, 'stagesSession', [
+    input, pieces ? 7 : 4, { on: true, power: 'default' }, 480_000, decoderUrl, pieces,
+  ], 500_000)
+  const off = await replay(false)
+  const on = await replay(true)
+  const events = (p: Posted) => p.stages.filter((s) => s.stage === 'joint' || s.stage === 'long').map((s) => JSON.parse(s.text) as unknown)
+  writeResult('pan-in-pieces.json', { before: plainOf(off), after: plainOf(on), joins: events(on), ms: [off.ms, on.ms] })
+  expect(off.originals).toEqual([])
+  expect(on.originals).toEqual([])
+  expect(off.shots[1]).toMatchObject({ reason: 'long shot', converted: false })
+  const cores = on.shots.filter((s) => s.piece)
+  expect(cores.map((s) => s.piece!.index)).toEqual([0, 1, 2, 3])
+  expect(cores.every((s) => s.converted)).toBe(true)
+  expect(cores[0]!.start).toBe(off.shots[1]!.start)
+  for (let i = 1; i < cores.length; i++) expect(cores[i]!.start).toBe(cores[i - 1]!.end)
+  expect(cores.at(-1)!.end).toBe(off.shots[1]!.end)
+  expect(cores.reduce((sum, c) => sum + c.outputs, 0)).toBe(960)
+  expect(events(on)).toMatchObject([
+    { frame: 144, held: [] }, { frame: 264, held: [] }, { frame: 384, held: [] },
+    { first: 24, last: 407, pieces: 4, moved: 4 },
+  ])
+  expect(on.shots.slice(-2)).toEqual(off.shots.slice(-2))
+  expect(on.shots.at(-2)?.converted).toBe(true)
+  const following = (p: Posted) => panOf(p).filter((s) => !DIAGNOSTIC.has(s.stage)).map((s) => [s.stage, s.hash])
+  expect(following(off).length).toBeGreaterThan(20)
+  expect(following(on)).toEqual(following(off))
+}, 1_100_000)

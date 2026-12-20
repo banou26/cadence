@@ -138,6 +138,11 @@ The installed player gets only the short MKV. The test pauses playback for analy
 both cuts and the planned output and hold counts, then watches for gaps on the playing surface.
 A missing or changed clip, a missed analysis deadline or a disabled worker fails the check.
 
+To find a release again, run `"$cap" -m 2 clips npm run check:scenes` from
+`web/`. This verifies the archive against the case list and prints the exact
+original filenames, source intervals and frame counts without starting a
+browser. Append `-- nia-camera` to check only that case.
+
 When `~/.local/share/cadence/regressions` exists, `test:player` runs these clips automatically
 after the synthetic checks. Export `CADENCE_CLIPS` to use another directory. To run only
 the scenes, build the example with the code under test. From `web/` with the memory cap above, run
@@ -154,6 +159,8 @@ On Linux put `rig/run.sh` immediately before `npm run test:scenes`. On Mac repla
 | Case | Source time | What must hold |
 | --- | --- | --- |
 | `nia-camera` | 1:20 | Local animation leaves the stationary picture alone, including when switching to Keep. |
+| `refine-repeat` | 17:22.708 | Both refinement passes reproduce their fingerprints. Only output 20 of 83 is held. |
+| `long-credits` | 0:00 | The opening section stays original. The next two play as a continuous pan across the join, including after toggling long shots off and on. |
 | `over-short` | 5:36 | Auto declines the short pan for independent motion. Keep converts it, including when switching from Auto. |
 | `over-buffer` | 9:19 | Keep stays on the canvas with a 500 ms queue. |
 | `over-long` | 16:27 | The long pan reaches its last drawing. |

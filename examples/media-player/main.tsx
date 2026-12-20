@@ -33,7 +33,9 @@ const savedBuffer = (): number => {
   return CADENCE_BUFFER_MS.default
 }
 
-const Advanced = ({ ms, change }: { ms: number, change: (ms: number) => void }) => {
+const Advanced = ({ ms, change, longShots, setLongShots }: {
+  ms: number, change: (ms: number) => void, longShots: boolean, setLongShots: (on: boolean) => void,
+}) => {
   const frames = Math.ceil(ms * 60 / 1000)
   const mib = Math.round(frames * 1920 * 1080 * 4 / 1024 ** 2)
   return (
@@ -49,6 +51,10 @@ const Advanced = ({ ms, change }: { ms: number, change: (ms: number) => void }) 
           onClick={() => change(CADENCE_BUFFER_MS.default)}>Reset</button>
       </div>
       <p id="buffer-cost">About {frames} frames ahead at 60 fps · {mib} MiB at 1080p (1×)</p>
+      <label className="long-shots">
+        <input type="checkbox" checked={longShots} onChange={(e) => setLongShots(e.currentTarget.checked)} />
+        Analyze shots longer than 15 seconds
+      </label>
     </details>
   )
 }
@@ -191,13 +197,15 @@ const Playback = ({ source }: { source: RemuxerInput }) => {
   const [mode, setMode] = useState<keyof typeof modes>('auto')
   const [options, setOptions] = useState<CadenceChecks>({})
   const [bufferMs, setBufferMs] = useState(savedBuffer)
+  const [longShots, setLongShots] = useState(true)
+  const long = useRef(longShots)
   const buffer = useRef(bufferMs)
   const current = useRef<CadenceMode>('auto')
   const layer = useCallback<VideoLayer>(({ video, canvas }) => {
     const state: Trial = {
       video, canvas,
       cadence: attachCadence({
-        video, canvas, workerUrl, decoderUrl, mode: current.current, bufferMs: buffer.current,
+        video, canvas, workerUrl, decoderUrl, mode: current.current, bufferMs: buffer.current, longShots: long.current,
         onEvent(event) {
           if (event.type === 'ready') state.decoder = event.decoder === 'wasm' ? 'WebAssembly' : 'WebCodecs'
           if (event.type === 'original') state.reason = event.reason
@@ -248,7 +256,11 @@ const Playback = ({ source }: { source: RemuxerInput }) => {
         </div>
       </div>
       {mode === 'custom' && <Checks options={options} change={(value) => change('custom', value)} />}
-      <Advanced ms={bufferMs} change={resize} />
+      <Advanced ms={bufferMs} change={resize} longShots={longShots} setLongShots={(on) => {
+        long.current = on
+        trial?.cadence.setLongShots(on)
+        setLongShots(on)
+      }} />
       {trial && <Activity trial={trial} />}
     </>
   )

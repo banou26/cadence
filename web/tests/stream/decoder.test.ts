@@ -69,6 +69,31 @@ it.skipIf(!decoder).for(['AVC', 'HEVC'] as const)('the portable %s decoder agree
   await step.range(0, 0, take)
   expect(fetched[16]).toBe(0)
   step.close()
+  // Some of the packets already sent for the next group are still waiting inside the decoder.
+  // Rebase those pictures without replaying the keyframe or losing their presentation order.
+  const start = feedOf(w, 0, 15, true)!
+  const next = feedOf(w, w.groups[1]!.samples[0]!.n, 15, true)!
+  const asks: number[] = []
+  const counted = (d: typeof start) => ({ ...d.feed, data: (i: number) => {
+    asks.push(i + d.base)
+    return d.feed.data(i)
+  } })
+  const reusable = factory(counted(start), {})
+  const split = Math.max(next.base, 10)
+  seen.splice(0)
+  await reusable.range(0, split, take)
+  expect(next.base).toBeGreaterThan(0)
+  const changed = counted(next)
+  changed.stamps = changed.stamps!.map((v, i) => i ? v : v + 1)
+  expect(() => reusable.slide!(changed, next.base)).toThrow(/lookahead/)
+  reusable.slide!(counted(next), next.base)
+  await reusable.range(split + 1 - next.base, 15 - next.base, (n, b) => take(n + next.base, b))
+  expect(asks).toEqual(feed.units.map((_, i) => i))
+  expect(seen).toEqual(feed.units.map((_, i) => i))
+  const key = next.feed.units[0]!.n
+  await reusable.range(key, key, (n, b) => take(n + next.base, b))
+  expect(seen.at(-1)).toBe(key + next.base)
+  reusable.close()
   for (const [i, group] of w.groups.entries()) {
     const previous = group.samples[0]!.n > group.first ? w.groups[i - 1] : undefined
     const packets = previous ? previous.samples.concat(group.samples) : group.samples

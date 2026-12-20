@@ -12,7 +12,7 @@ const matchingPixels = () => {
   return pixels
 }
 
-const rig = (supported = true, bufferMs?: number) => {
+const rig = (supported = true, bufferMs?: number, longShots?: boolean) => {
   const receive = vi.fn()
   const events: CadenceEvent[] = []
   let report: VideoFrameRequestCallback | undefined
@@ -43,7 +43,7 @@ const rig = (supported = true, bufferMs?: number) => {
   })
   const c = attachCadence({
     canvas: canvas as unknown as HTMLCanvasElement, video: video as unknown as HTMLVideoElement,
-    workerUrl: '/cadence.js', bufferMs, onEvent: (e) => events.push(e),
+    workerUrl: '/cadence.js', bufferMs, longShots, onEvent: (e) => events.push(e),
   })
   const inputs = () => workers.at(-1)!.postMessage.mock.calls.map((args) => args[0] as Input)
   const epoch = () => inputs().filter((x) => x.type === 'clock').at(-1)!.epoch
@@ -78,6 +78,45 @@ const rig = (supported = true, bufferMs?: number) => {
 }
 
 describe('Cadence attached to a host player', () => {
+  it('analyses long shots by default and lets the host opt out from the first clock', () => {
+    for (const value of [undefined, true, false]) {
+      const r = rig(true, 300, value)
+      r.start()
+      expect(r.c.stats().longShots).toBe(value ?? true)
+      expect(r.inputs().at(-1)).toMatchObject({ type: 'clock', pieces: value ?? true, revision: 0 })
+      r.c.destroy()
+    }
+    expect(() => rig(true, 300, 'true' as never)).toThrow(/boolean/)
+  })
+
+  it('changes long-shot analysis without replacing the worker or accepting its older plan', () => {
+    const r = rig(true, 300, true)
+    r.start()
+    const first = r.epoch()
+    expect(r.inputs().at(-1)).toMatchObject({ type: 'clock', pieces: true, revision: 0 })
+    const stale = r.picture(2, 2.04)
+    r.c.setLongShots(false)
+    expect(stale.close).toHaveBeenCalledOnce()
+    expect(r.epoch()).toBeGreaterThan(first)
+    expect(r.inputs().at(-1)).toMatchObject({ pieces: false, revision: 1 })
+    r.workers[0]!.onmessage({ data: { type: 'plans', revision: 0, plans: [],
+      decisions: [{ start: 0, end: 5, reason: 'moved', converted: true, piece: 0 }] } })
+    expect(r.c.decisions()).toEqual([])
+    const after = r.epoch()
+    r.c.setLongShots(false)
+    expect(r.epoch()).toBe(after)
+    expect(() => r.c.setLongShots(1 as never)).toThrow(/boolean/)
+    r.c.setLongShots(true)
+    expect(r.workers).toHaveLength(1)
+    expect(r.inputs().at(-1)).toMatchObject({ pieces: true, revision: 2 })
+    for (const index of [0, 1, 2]) r.workers[0]!.onmessage({ data: {
+      type: 'shot', start: 5 * index, end: 5 * index + 5, reason: 'moved', converted: index > 0, outputs: 300,
+      held: 1, heldOutputs: [17], piece: { index, final: index === 2, shotStart: 0 },
+    } })
+    expect(r.c.stats()).toMatchObject({ longShots: true, shots: 1, approved: 1, pieces: 3, held: 3 })
+    r.c.destroy()
+  })
+
   it('makes no player requests, copies the init and transfers only its own copy of a fragment', () => {
     const r = rig()
     const init = r.start()

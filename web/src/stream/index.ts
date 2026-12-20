@@ -18,6 +18,8 @@ export type CadenceOptions = {
   decoderUrl?: string | URL
   /** Initial display mode. Defaults to auto. */
   mode?: CadenceMode
+  /** Analyse shots longer than 360 frames in overlapping sections. Defaults to true. */
+  longShots?: boolean
   /** How far ahead to queue finished pictures. Defaults to 300 ms. Does not delay playback. */
   bufferMs?: number
   /** Receive live decisions and the reason for a fallback. No file or network access is required. */
@@ -26,6 +28,9 @@ export type CadenceOptions = {
 
 export type CadenceStats = {
   mode: CadenceMode
+  longShots: boolean
+  /** Number of sections analysed within long shots. The shots count includes their parent only once. */
+  pieces: number
   /** Requested lead at normal speed. The actual picture count is in queued. */
   bufferMs: number
   displayColour?: DisplayColour
@@ -38,6 +43,8 @@ export type Cadence = {
   onOutput: (output: PlaybackOutput) => void
   /** Switch without interrupting playback. The worker can finish skipped checks on buffered shots. */
   setMode: (mode: CadenceMode) => void
+  /** Disable long-shot plans immediately. Re-enabling cannot recover input already discarded. */
+  setLongShots: (enabled: boolean) => void
   /** Change the target without restarting analysis. Already queued pictures play out on a decrease. */
   setBufferMs: (ms: number) => void
   /** The selected conversions in the rolling buffer. A mode change clears the list until the worker replies. */
@@ -58,6 +65,10 @@ type Presentation = {
 }
 
 const MAX_PENDING = 48 * 1024 * 1024
+const checkedLongShots = (value: boolean) => {
+  if (typeof value !== 'boolean') throw new TypeError('longShots must be a boolean.')
+  return value
+}
 const checkedBuffer = (ms: number) => {
   const { min, max } = CADENCE_BUFFER_MS
   if (!Number.isInteger(ms) || ms < min || ms > max) {
@@ -184,14 +195,17 @@ const takeEnd = (previous: Worker, { from, to }: BufferedEnd, room: () => number
  * The host keeps its media clock and source. No analysis is loaded from storage. */
 export const attachCadence = ({
   video, canvas, workerUrl, decoderUrl, onEvent, mode: initial = 'auto', bufferMs: target = CADENCE_BUFFER_MS.default,
+  longShots: enabled = true,
 }: CadenceOptions): Cadence => {
   let mode = checkedMode(initial), revision = 0
+  let longShots = checkedLongShots(enabled)
   let bufferMs = checkedBuffer(target), maxPictures = capacity(bufferMs)
   let plans: readonly CadencePlan[] = EMPTY
   let decisions: readonly CadenceDecision[] = EMPTY
   const doc = video.ownerDocument
   const queue: Queued[] = []
-  const totals = { runs: 0, fragments: 0, bytes: 0, shots: 0, approved: 0, held: 0, received: 0, shown: 0, expired: 0, discarded: 0 }
+  const totals = { runs: 0, fragments: 0, bytes: 0, shots: 0, pieces: 0, approved: 0, held: 0, received: 0, shown: 0, expired: 0, discarded: 0 }
+  let approved = false
   let init: ArrayBuffer | undefined
   let zero: number | undefined
   let colour: DisplayColour | undefined
@@ -273,7 +287,7 @@ export const attachCadence = ({
     !background() && video.playbackRate > 0
   const clock = () => {
     ticked = performance.now()
-    send({ type: 'clock', epoch, time: video.currentTime, playing: playing(), rate: video.playbackRate, mode, bufferMs,
+    send({ type: 'clock', epoch, time: video.currentTime, playing: playing(), rate: video.playbackRate, mode, bufferMs, pieces: longShots,
       joined, recovering: canvas.hidden && joined !== undefined, revision,
       colour: canObserve ? colour : 'bt709', measuringColour: canObserve && match?.waiting(),
       background: background(), ended: video.ended })
@@ -563,17 +577,26 @@ export const attachCadence = ({
     observe()
     if (worker && mode !== 'original' && request === undefined && playing()) request = requestAnimationFrame(draw)
   }
-  // Invalid values throw even after destroy(). Valid ones are then ignored.
-  const setMode = (value: CadenceMode) => {
-    const next = checkedMode(value)
-    if (closed || sameMode(mode, next)) return
-    mode = next
+  const reviseSelection = () => {
     revision++
     plans = EMPTY
     decisions = EMPTY
     flush()
     clock()
     wake()
+  }
+  // Invalid values throw even after destroy(). Valid ones are then ignored.
+  const setMode = (value: CadenceMode) => {
+    const next = checkedMode(value)
+    if (closed || sameMode(mode, next)) return
+    mode = next
+    reviseSelection()
+  }
+  const setLongShots = (value: boolean) => {
+    const next = checkedLongShots(value)
+    if (closed || longShots === next) return
+    longShots = next
+    reviseSelection()
   }
   const setBufferMs = (ms: number) => {
     const next = checkedBuffer(ms)
@@ -697,8 +720,9 @@ export const attachCadence = ({
       if (m.type === 'received') { pending -= m.bytes; return }
       if (m.type === 'original') { fallback(m.reason); return }
       if (m.type === 'shot') {
-        totals.shots++
-        if (m.converted) totals.approved++
+        if (!m.piece || m.piece.index === 0) { totals.shots++; approved = false }
+        if (m.piece) totals.pieces++
+        if (m.converted && !approved) { totals.approved++; approved = true }
         totals.held += m.held
       }
       say(m)
@@ -750,6 +774,6 @@ export const attachCadence = ({
     doc.removeEventListener('visibilitychange', changed)
     try { context?.transferFromImageBitmap(null) } catch { /* The canvas may have lost its context. */ }
   }
-  const stats = () => ({ ...totals, mode, bufferMs, displayColour: colour, queued: queue.length, visible: !canvas.hidden })
-  return { onOutput, setMode, setBufferMs, plans: () => plans, decisions: () => decisions, stats, destroy }
+  const stats = () => ({ ...totals, mode, longShots, bufferMs, displayColour: colour, queued: queue.length, visible: !canvas.hidden })
+  return { onOutput, setMode, setLongShots, setBufferMs, plans: () => plans, decisions: () => decisions, stats, destroy }
 }

@@ -13,7 +13,7 @@ export type Unit = { n: number, key: boolean }
  * bytes on request. */
 export type Feed = {
   config: VideoDecoderConfig, units: Unit[], data: (i: number) => Promise<BufferSource>
-  /** Stable microsecond timestamps in decode order when the scanner continues across packet windows. */
+  /** Stable microsecond timestamps in decode order when a reader continues across packet windows. */
   stamps?: number[]
   /** When WebCodecs only supplies RGB, an optional decoder of the same packets can supply the original I420 planes. */
   planes?: (feed: Feed, options: ReadOptions) => FrameReader
@@ -175,6 +175,17 @@ export const keyIndex = (feed: Feed) => {
   return { keyBefore, unitOf }
 }
 
+/** A window may slide only at a group boundary on the same stream. Every submitted packet
+ * still in the window must keep its presentation timestamp, even if its picture is pending. */
+export const checkSlide = (feed: Feed, more: Feed, removed: number, next: number) => {
+  if (!feed.stamps || !more.stamps || !Number.isInteger(removed) || removed < 0 || removed > next || more.config !== feed.config) {
+    throw new Error('Different packet stream.')
+  }
+  for (let i = removed; i < next; i++) {
+    if (feed.stamps[i] !== more.stamps[i - removed]) throw new Error('Changed decoder lookahead.')
+  }
+}
+
 // A queued picture can outlive the packet window that sent it. Resolve its timestamp only when
 // taking it, after the next window has established the presentation order of the lookahead.
 const stampIndex = (feed: Feed) => {
@@ -255,12 +266,7 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}, layout: 'rgba
   /** Continue between ranges on the same stream. Both windows start at a group boundary. */
   const slide = (more: Feed, removed: number) => {
     signal.throwIfAborted()
-    if (!feed.stamps || !more.stamps || !Number.isInteger(removed) || removed < 0 || removed > next || more.config !== feed.config) {
-      throw new Error('Different packet stream.')
-    }
-    for (let i = removed; i < next; i++) {
-      if (feed.stamps[i] !== more.stamps[i - removed]) throw new Error('Changed decoder lookahead.')
-    }
+    checkSlide(feed, more, removed, next)
     index = keyIndex(more)
     times = stampIndex(more)
     feed = more
@@ -481,7 +487,7 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}, layout: 'rgba
 
   return { range, close, keyBefore, untilClosed, slide }
 }
-export type FrameReader = Omit<ReturnType<typeof frameReader>, 'slide'>
+export type FrameReader = Omit<ReturnType<typeof frameReader>, 'slide'> & { slide?: ReturnType<typeof frameReader>['slide'] }
 
 /** Try the native 8 bit path before reserving the renderer. Decoder support alone does not establish
  * the colour range, format, visible size or layout of its frames. Leave the original feed usable on failure. */

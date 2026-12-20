@@ -13,6 +13,7 @@ import { hostReport } from '../../src/link/host-word.ts'
 import { askTap, tapStop } from '../../src/stages.ts'
 import { session } from '../../src/stream/run.ts'
 import { UnverifiedPictures } from '../../src/stream/unverified.ts'
+import { outputSpan, pieceAt } from '../../src/stream/pieces.ts'
 import { displayInterval, feedOf, frameOffset } from '../../src/stream/window.ts'
 
 const mock = vi.hoisted(() => ({
@@ -77,7 +78,7 @@ beforeEach(() => {
     },
   }))
   mock.paint.mockImplementation(async () => ({ begin: mock.begin, destroy: mock.display }))
-  mock.begin.mockImplementation(async () => ({ close: mock.close, draw: mock.draw, prime: mock.prime, resume: mock.resume }))
+  mock.begin.mockImplementation(async () => ({ close: mock.close, draw: mock.draw, prime: mock.prime, resume: mock.resume, follow: () => false }))
   mock.draw.mockImplementation(async (k: number) => ({
     from: k / 60, to: (k + 1) / 60, notBefore: 0, image: { close: vi.fn() },
   }))
@@ -556,6 +557,103 @@ it('closes an image that finished drawing after a seek and silences late errors 
 })
 
 const REFUSED = 'The player could not verify the pictures needed for this shot.'
+
+const twoCores = async (speed: number | undefined, delay: boolean, begin = 0) => {
+  const ready = Promise.withResolvers<void>()
+  const add = (index: number, dx: number | undefined): Decision => {
+    const p = pieceAt(begin, index, begin + 79, 'cut', 40, 8)!
+    const [first, last] = p.core
+    const frames = p.frames[1] - p.frames[0] + 1
+    const matrices = Float64Array.from(Array.from({ length: frames }, (_, n) => [1, 0, -(dx ?? 0) * n, 0, 1, -3 * n, 0, 0, 1]).flat())
+    const shot: Shot = { frames: p.frames, verdict: 'moved', ...outputSpan(p.frames, 0, false), moved: {
+      tracks: [{ frames, matrices, support: 0.9, size: [270, 480], model: 'translation' }], lead: 0, tau: 0.02,
+    } }
+    return { first, last, piece: { ...p, shotStart: begin / 24 }, shot: dx === undefined ? undefined : shot,
+      reason: dx === undefined ? 'still' : 'moved' }
+  }
+  mock.open.mockImplementationOnce(async (_g: unknown, _s: Window, hooks: { decision: (d: Decision) => void }) => ({
+    destroy: mock.release, pause: mock.pause,
+    scan: async (g: Group) => {
+      if (g.first) return
+      hooks.decision(add(0, 0))
+      if (delay) await ready.promise
+      hooks.decision(add(1, speed))
+    },
+  }))
+  const r = setup()
+  const tick = (t: number, epoch = 1, pieces = true) => r.handle({ ...clock(epoch, t), pieces, joined: begin, bufferMs: 300 })
+  tick(1.5)
+  r.handle(fragment(0, 169))
+  const last = () => r.sent.filter((m) => m.type === 'plans').at(-1)
+  await vi.waitFor(() => expect(last()?.decisions).toHaveLength(delay ? 1 : 2))
+  return { ...r, tick, last, ready }
+}
+
+it.for([true, false])('only draws the tail once a later decision confirms it, delayed %s', async (delay) => {
+  const r = await twoCores(1.25, delay)
+  if (delay) {
+    await vi.waitFor(() => expect(mock.draw).toHaveBeenCalledWith(96, 'bt709'))
+    expect(r.last()?.plans[0]?.heldOutputs).toEqual([97, 98])
+    expect(mock.draw.mock.calls.some(([k]) => k >= 97)).toBe(false)
+    r.ready.resolve()
+  }
+  await vi.waitFor(() => expect(r.frames().some((p) => p.from >= 1.75)).toBe(true))
+  expect(r.last()?.plans.map((p) => [p.piece, p.heldOutputs])).toEqual([[0, []], [1, []]])
+  expect(r.frames().every((p) => p.join.shot === 0 && p.join.cut === undefined)).toBe(true)
+  expect(r.frames().map((p) => Math.round(p.from * 60))).toEqual(expect.arrayContaining([97, 98, 99, 100, 101]))
+  expect(mock.begin.mock.calls.map((a) => [a[1].frames, a[1].first])).toEqual([[[0, 47], 0], [[32, 79], 99]])
+  expect(r.sent.filter((m) => m.type === 'shot').map((p) => [p.outputs, p.piece?.index])).toEqual([[99, 0], [100, 1]])
+})
+
+it('carries the verified display reader across adjacent sections of a pan', async () => {
+  const follow = vi.fn(() => true)
+  mock.begin.mockImplementation(async () => ({ close: mock.close, draw: mock.draw, prime: mock.prime, resume: mock.resume, follow }))
+  const r = await twoCores(1.25, false)
+  await vi.waitFor(() => expect(r.frames().some((p) => p.from >= 1.75)).toBe(true))
+  expect(follow).toHaveBeenCalledOnce()
+  expect(follow).toHaveBeenCalledWith(expect.objectContaining({ first: 99, frames: [32, 79] }))
+  expect(mock.begin).toHaveBeenCalledOnce()
+  expect(mock.close).not.toHaveBeenCalled()
+  expect(r.frames().map((p) => Math.round(p.from * 60))).toEqual(expect.arrayContaining([98, 99, 100]))
+})
+
+it.for([true, false])('keeps the source at a two-pixel disagreement, delayed %s', async (delay) => {
+  const r = await twoCores(5, delay)
+  r.ready.resolve()
+  await vi.waitFor(() => expect(mock.begin).toHaveBeenCalledTimes(2))
+  expect(mock.draw.mock.calls.some(([k]) => k === 97 || k === 98)).toBe(false)
+  expect(r.last()?.plans.map((p) => p.heldOutputs)).toEqual([[97, 98], [0, 2]])
+  const right = mock.begin.mock.calls[1]![1] as Shot
+  expect(right.moved?.held?.map((v) => v.k)).toEqual([0, 2])
+  expect(right.moved?.held?.map((v) => v.t)).toEqual([99 * 2 / 5 - 32, 101 * 2 / 5 - 32])
+  r.tick(1.5, 2, false)
+  await vi.waitFor(() => expect(r.last()?.plans).toEqual([]))
+  r.tick(1.5, 3, true)
+  await vi.waitFor(() => expect(r.last()?.plans.map((p) => p.heldOutputs)).toEqual([[97, 98], [0, 2]]))
+  expect(mock.draw.mock.calls.some(([k]) => k === 97 || k === 98)).toBe(false)
+})
+
+it.for([true, false])('keeps the whole instant at a disputed join following an odd start, delayed %s', async (delay) => {
+  const r = await twoCores(5, delay, 1)
+  if (delay) {
+    await vi.waitFor(() => expect(mock.draw).toHaveBeenCalledWith(98, 'bt709'))
+    expect(r.last()?.plans[0]?.heldOutputs).toEqual([97, 98, 99])
+    r.ready.resolve()
+  }
+  await vi.waitFor(() => expect(mock.begin).toHaveBeenCalledTimes(2))
+  expect(r.last()?.plans.map((p) => p.heldOutputs)).toEqual([[97, 99], [0, 1]])
+  expect(mock.draw).toHaveBeenCalledWith(100, 'bt709')
+  expect(mock.draw.mock.calls.some(([k]) => k === 99 || k === 101)).toBe(false)
+})
+
+it('releases the first core unchanged if the second cannot convert', async () => {
+  const r = await twoCores(undefined, true)
+  r.ready.resolve()
+  await vi.waitFor(() => expect(mock.draw).toHaveBeenCalledWith(98, 'bt709'))
+  expect(r.last()?.plans).toHaveLength(1)
+  expect(r.last()?.plans[0]?.heldOutputs).toEqual([])
+  expect(mock.begin).toHaveBeenCalledOnce()
+})
 
 // Two approved pans in a row: source frames 0 to 23 (0 s to 1 s) and 24 to 47 (1 s to 2 s).
 const twoPans = (take?: Decision['take']) => {

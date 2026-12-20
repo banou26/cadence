@@ -18,13 +18,14 @@ export type PlaybackOutput =
   | { type: 'fragment', data: ArrayBuffer }
   | { type: 'end' }
 
-/** Shot positions are in seconds on the video element's clock. A decision is available only after the cut
- * that ends the shot or the end of the stream. Playback can still keep the original if a picture arrives late. */
+/** Times use the video clock. A long shot can emit one event per completed core before the next cut.
+ * The reported output indices exclude its analysis margins. A later join can add holds to the live plan. */
 export type CadenceEvent =
   | { type: 'ready', decoder: 'webcodecs' | 'wasm' }
   | { type: 'original', reason: string }
   | {
     type: 'shot', start: number, end: number, converted: boolean, reason: string,
+    piece?: { index: number, final: boolean, shotStart: number },
     /** Number of planned outputs, and the zero-based positions left original within this shot. */
     outputs: number, held: number, heldOutputs: number[],
   }
@@ -58,13 +59,13 @@ export type CadenceMode = 'auto' | 'strict' | 'original' | 'keep' | CadenceCheck
 
 /** An eligible shot in the current buffer under the selected checks. Times use the video element's clock.
  * Held indices start at zero within this shot. */
-export type CadencePlan = Readonly<{ start: number, end: number, outputs: number, heldOutputs: readonly number[] }>
+export type CadencePlan = Readonly<{ start: number, end: number, outputs: number, heldOutputs: readonly number[], piece?: number }>
 
 /** A completed decision for the selected mode, including shots left original. Times are media seconds.
  * Independent motion is the largest measured share that disagrees with the camera. A positive decision
  * can precede presentation. Only stats().visible reports that the canvas is on screen. */
 export type CadenceDecision = Readonly<{
-  start: number, end: number, converted: boolean, reason: string, independentPercent?: number,
+  start: number, end: number, converted: boolean, reason: string, independentPercent?: number, piece?: number,
 }>
 
 export type Sample = { time: number, key: boolean, open?: boolean, data: Uint8Array<ArrayBuffer> }
@@ -73,6 +74,8 @@ export type Clock = {
   type: 'clock', epoch: number, time: number, playing: boolean, rate: number, mode: CadenceMode,
   /** Target lead for finished pictures, in milliseconds at normal speed. */
   bufferMs?: number,
+  /** Enable overlapping analysis windows for complete shots longer than 360 frames. */
+  pieces?: boolean,
   /** First frame of the shot the page has actually shown in this epoch. */
   joined?: number,
   /** The page needs continuous coverage again before resuming the joined shot. */

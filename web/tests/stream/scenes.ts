@@ -3,6 +3,7 @@ import type { BrowserContext, Page } from 'playwright'
 import type { Output } from '../../src/stream/messages.ts'
 
 import assert from 'node:assert/strict'
+import { homedir } from 'node:os'
 import { resolve } from 'node:path'
 import { readScene } from '../../tools/scene.ts'
 import { hashesOf, spanOf, type Hashed } from '../../tools/stages-span.ts'
@@ -11,6 +12,7 @@ type Scene = {
   id: string, sha256: string, start: number, end: number, mode: 'Keep' | 'Auto',
   outputs: number, held?: number, buffer?: number, afterAuto?: boolean, reason?: string,
   check?: { stage: string, hashes: string[], heldOutputs: number[] },
+  cores?: [endMs: number, outputs: number][],
 }
 
 // Original timestamps in ms. Only the test knows which shot to look for.
@@ -18,6 +20,9 @@ const cases: Scene[] = [
   { id: 'nia-camera', start: 78583, end: 88375, mode: 'Keep', outputs: 0, afterAuto: true,
     reason: 'stationary detail contradicts the camera motion',
     sha256: 'c989f6496ebec665194943c140d4c9c63496a7c7e0731c0f580f1818375ea17e' },
+  { id: 'long-credits', start: 5005, end: 15933, mode: 'Auto', outputs: 655,
+    cores: [[5005, 0], [10010, 300], [15933, 355]],
+    sha256: '380dab784072839cd1a0f16b598459e332bfe0d20d5a9fb161e3b9846185be71' },
   { id: 'refine-repeat', start: 1042708, end: 1044085, mode: 'Auto', outputs: 83, held: 1,
     sha256: '87aa12d508268a2d6af1070a91a4dab82e21e9fc25294bce3d80a66e1837211e',
     check: { stage: 'pairs.refine', heldOutputs: [20], hashes: [
@@ -48,9 +53,28 @@ declare global {
   }
 }
 
-const replay = async (page: Page, origin: string, file: string, scene: Scene) => {
+const casesFor = (ids: string[]) => {
+  for (const id of ids) assert(cases.some((s) => s.id === id), 'Unknown scene ' + id)
+  return ids.length ? cases.filter((s) => ids.includes(s.id)) : cases
+}
+
+const clipFor = (file: string, scene: Scene) => {
   const clip = readScene(file)
-  assert.equal(clip.sha256, scene.sha256, 'Unexpected source name, timestamps or video packets')
+  assert.equal(clip.sha256, scene.sha256, scene.id + ' has an unexpected source name, timestamps or video packets')
+  assert(scene.start >= clip.from && scene.start < scene.end && scene.end <= clip.to, scene.id + ' is outside the clip')
+  return clip
+}
+
+if (import.meta.main) {
+  const dir = process.env.CADENCE_CLIPS ?? resolve(homedir(), '.local/share/cadence/regressions')
+  for (const scene of casesFor(process.argv.slice(2))) {
+    const { id, title, from, to, frames } = clipFor(resolve(dir, scene.id + '.mkv'), scene)
+    console.log(`${id}\t${from}..${to} ms\t${frames} frames\t${JSON.stringify(title)}`)
+  }
+}
+
+const replay = async (page: Page, origin: string, file: string, scene: Scene) => {
+  const clip = clipFor(file, scene)
   const start = (scene.start - clip.from) / 1000, end = (scene.end - clip.from) / 1000
   const errors: string[] = []
   page.on('pageerror', (e) => errors.push(e.message))
@@ -96,15 +120,15 @@ const replay = async (page: Page, origin: string, file: string, scene: Scene) =>
     await advanced.locator('summary').click()
     await advanced.getByRole('slider', { name: 'Playback buffer' }).fill(String(scene.buffer))
   }
-  const decision = async (revision: number) => {
+  const decision = async (revision: number, a = start, b = end) => {
     await page.waitForFunction(({ at, revision }) => {
       const p = window.scenePlans
       return window.sceneError || (p?.revision === revision && p.decisions.some((d) =>
         d.start <= at && at < d.end && d.reason !== 'checking buffered pictures'))
-    }, { at: (start + end) / 2, revision }, { timeout: 90_000 })
+    }, { at: (a + b) / 2, revision }, { timeout: 90_000 })
     const { plans, error } = await page.evaluate(() => ({ plans: window.scenePlans, error: window.sceneError }))
     assert(!error && plans, error ?? 'No worker decisions')
-    const shot = plans.decisions.find((d) => Math.abs(d.start - start) < 0.002 && Math.abs(d.end - end) < 0.002)
+    const shot = plans.decisions.find((d) => Math.abs(d.start - a) < 0.002 && Math.abs(d.end - b) < 0.002)
     assert(shot, 'Missing complete shot ' + JSON.stringify(plans.decisions))
     return { shot, plan: plans.plans.find((p) => p.start === shot.start) }
   }
@@ -114,18 +138,46 @@ const replay = async (page: Page, origin: string, file: string, scene: Scene) =>
     assert(!auto.shot.converted && !auto.plan, 'Auto should keep the original')
   }
   if (scene.mode === 'Keep') await page.getByRole('button', { name: 'Keep', exact: true }).click()
-  const { shot, plan } = await decision(scene.mode === 'Keep' ? 1 : 0)
-  assert.equal(shot.converted, scene.outputs > 0, JSON.stringify(shot))
-  assert.equal(plan?.outputs ?? 0, scene.outputs)
-  assert.equal(plan?.heldOutputs.length ?? 0, scene.held ?? 0)
-  if (scene.reason) assert.equal(shot.reason, scene.reason)
-  if (scene.check) {
-    assert.deepEqual(plan?.heldOutputs, scene.check.heldOutputs)
-    // Hashes arrive asynchronously. Wait for the complete range belonging to this shot and this worker.
-    const at = (start + end) / 2
-    await page.waitForFunction(`window.sceneTrace && (${String(spanOf)})(window.sceneTrace, ${at}, 0)?.to`, null, { timeout: 10_000 })
-    const trace = await page.evaluate(() => window.sceneTrace!)
-    assert.deepEqual(hashesOf(trace, at, scene.check.stage), scene.check.hashes, scene.check.stage + ' changed')
+  let reason = 'long shot'
+  if (scene.cores) {
+    const parts = scene.cores
+    const verify = async (revision: number, enabled: boolean) => {
+      let outputs = 0
+      // Wait for the final decision first. Only then are both sides of each join known.
+      for (let i = parts.length - 1; i >= 0; i--) {
+        const [to, count] = parts[i]!
+        const from = i ? parts[i - 1]![0] : clip.from
+        const { shot, plan } = await decision(revision, (from - clip.from) / 1000, (to - clip.from) / 1000)
+        assert.equal(shot.piece, i)
+        assert.equal(shot.converted, enabled && count > 0, JSON.stringify(shot))
+        assert.equal(plan?.outputs ?? 0, enabled ? count : 0)
+        if (plan) { assert.equal(plan.piece, i); assert.deepEqual(plan.heldOutputs, []); outputs += plan.outputs }
+      }
+      assert.equal(outputs, enabled ? scene.outputs : 0)
+    }
+    await verify(0, true)
+    const advanced = page.locator('details.advanced')
+    await advanced.locator('summary').click()
+    const toggle = advanced.getByRole('checkbox', { name: 'Analyze shots longer than 15 seconds' })
+    await toggle.uncheck()
+    await verify(1, false)
+    await toggle.check()
+    await verify(2, true)
+  } else {
+    const { shot, plan } = await decision(scene.mode === 'Keep' ? 1 : 0)
+    reason = shot.reason
+    assert.equal(shot.converted, scene.outputs > 0, JSON.stringify(shot))
+    assert.equal(plan?.outputs ?? 0, scene.outputs)
+    assert.equal(plan?.heldOutputs.length ?? 0, scene.held ?? 0)
+    if (scene.reason) assert.equal(shot.reason, scene.reason)
+    if (scene.check) {
+      assert.deepEqual(plan?.heldOutputs, scene.check.heldOutputs)
+      // Hashes arrive asynchronously. Wait for the complete range belonging to this shot and this worker.
+      const at = (start + end) / 2
+      await page.waitForFunction(`window.sceneTrace && (${String(spanOf)})(window.sceneTrace, ${at}, 0)?.to`, null, { timeout: 10_000 })
+      const trace = await page.evaluate(() => window.sceneTrace!)
+      assert.deepEqual(hashesOf(trace, at, scene.check.stage), scene.check.hashes, scene.check.stage + ' changed')
+    }
   }
 
   const visible = await video.evaluate(async (v: HTMLVideoElement, { start, end }) => {
@@ -159,18 +211,17 @@ const replay = async (page: Page, origin: string, file: string, scene: Scene) =>
   assert.equal(visible.length, scene.outputs ? 1 : 0, 'Unexpected overlay intervals ' + JSON.stringify(visible))
   if (scene.outputs) {
     const [first, last = end] = visible[0]!
+    if (scene.cores) assert(first! >= start - 0.05, 'Overlay began in the refused part of the shot')
     assert(first! <= start + 0.5 && last >= end - 0.15, 'Incomplete pan ' + JSON.stringify(visible))
   }
   assert.equal(await page.evaluate(() => window.sceneError), undefined)
   assert.deepEqual(errors, [])
-  console.log(scene.id, scene.afterAuto ? 'Auto to Keep' : scene.mode, shot.reason, scene.outputs, 'outputs, overlay intervals', visible)
+  console.log(scene.id, scene.afterAuto ? 'Auto to Keep' : scene.mode, reason, scene.outputs, 'outputs, overlay intervals', visible)
 }
 
 /** Replay real reports serially in the installed example. A requested case can never silently skip. */
 export const checkScenes = async (context: BrowserContext, origin: string, directory: string, ids: string[]) => {
-  for (const id of ids) assert(cases.some((s) => s.id === id), 'Unknown scene ' + id)
-  for (const scene of cases) {
-    if (ids.length && !ids.includes(scene.id)) continue
+  for (const scene of casesFor(ids)) {
     for (const afterAuto of scene.afterAuto ? [false, true] : [false]) {
       const page = await context.newPage()
       try {

@@ -1,6 +1,6 @@
 import type { Feed, FrameReader, Read, ReadOptions, Stages } from '../source/decode.ts'
 
-import { I420_BYTES, keyIndex, readerLife, stages } from '../source/decode.ts'
+import { checkSlide, I420_BYTES, keyIndex, readerLife, stages } from '../source/decode.ts'
 import { BT709 } from '../source/host.ts'
 
 type Decoder = {
@@ -45,10 +45,23 @@ const nextTask = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
 export const packetReaders = (module: WebAssembly.Module, description: Uint8Array, hevc = false, depth: 8 | 10 = 8, dedicated = false) => {
   const pool: Decoder[] = []
   return (feed: Feed, options: ReadOptions): FrameReader => {
-    const { keyBefore } = keyIndex(feed)
+    let index = keyIndex(feed)
+    const keyBefore = (n: number) => index.keyBefore(n)
     const { signal, abort, untilClosed } = readerLife()
     const m = pool.pop() ?? instance(module, description, hevc, depth)
-    let at = -1, last = -1, flushed = false, busy = false
+    let at = -1, last = -1, flushed = false, busy = false, base = 0
+    // The decoder can still hold reordered pictures numbered from the first window.
+    // Keep numbering packets from there until a seek resets the decoder.
+    const slide = (more: Feed, removed: number) => {
+      signal.throwIfAborted()
+      if (busy) throw new Error('Overlapping video reads.')
+      checkSlide(feed, more, removed, at)
+      index = keyIndex(more)
+      feed = more
+      at = flushed ? -1 : at - removed
+      last -= removed
+      base += removed
+    }
     const range = async (first: number, end: number, take: Parameters<FrameReader['range']>[2], t: Stages = stages()): Promise<Read> => {
       signal.throwIfAborted()
       if (busy) throw new Error('Overlapping video reads.')
@@ -58,6 +71,7 @@ export const packetReaders = (module: WebAssembly.Module, description: Uint8Arra
       // receive reordered pictures without decoding the final group again.
       if (at < key || first <= last) {
         m.reset()
+        base = 0
         at = key
         last = feed.units[key]!.n - 1
         flushed = false
@@ -74,8 +88,8 @@ export const packetReaders = (module: WebAssembly.Module, description: Uint8Arra
           if (wait) await untilClosed(wait)
           signal.throwIfAborted()
           const start = performance.now()
-          const n = m.receive()
-          if (n === -1) {
+          const picture = m.receive()
+          if (picture === -1) {
             if (flushed) throw new Error('Incomplete video decode.')
             if (at === feed.units.length) {
               if (m.send(-1, 0)) throw new Error('Could not finish the video decode.')
@@ -88,12 +102,13 @@ export const packetReaders = (module: WebAssembly.Module, description: Uint8Arra
               const target = m.input(bytes.length)
               if (!target) throw new Error('Invalid video packet size.')
               new Uint8Array(m.memory.buffer, target, bytes.length).set(bytes)
-              if (m.send(packet.n, Number(packet.key))) throw new Error('The video decoder rejected a packet.')
+              if (m.send(packet.n + base, Number(packet.key))) throw new Error('The video decoder rejected a packet.')
             }
             t.decode += performance.now() - start
             continue
           }
-          if (n === -3) throw new Error('Live conversion requires 1080p limited range BT.709 4:2:0.')
+          if (picture === -3) throw new Error('Live conversion requires 1080p limited range BT.709 4:2:0.')
+          const n = picture - base
           if (n !== last + 1 || n < 0) throw new Error('The video decoder did not return consecutive pictures.')
           last = n
           t.frames++
@@ -119,7 +134,7 @@ export const packetReaders = (module: WebAssembly.Module, description: Uint8Arra
         pool.push(m)
       }
     }
-    return { range, close, untilClosed, keyBefore }
+    return { range, close, untilClosed, keyBefore, slide }
   }
 }
 

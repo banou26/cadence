@@ -64,6 +64,16 @@ fn pinnedWords(@builtin(global_invocation_id) g: vec3u) {
     case 20u: { let g2 = padd(1.0, pmul(a, a, z), z); w = vec2u(wordOf(divCR(1.0, pmul(g2, g2, z), z)), wordOf(g2)); }
     case 21u: { let v = vec4f(a, b, c, d); let s = pin4(v + pin4(vec4f(e) * v, z), z); w = vec2u(wordOf(s.y), wordOf(s.w)); }
     case 22u: { let v = vec3f(a, b, c); let s = pin3(v + pin3(v * d, z), z); w = vec2u(wordOf(s.x), wordOf(s.z)); }
+    // (pin1, step 5) the combinations of pairs.wgsl, identity.wgsl and interval.wgsl: the bilinear read, the energy, the
+    // place under a similarity, a sum of squares, halfP
+    case 23u: { let bw = biP(a, b, z); w = vec2u(wordOf(mix4P(bw, c, d, e, c, z)), wordOf(bw.se)); }
+    case 24u: { let q = pmul(a, b, z); w = vec2u(wordOf(divCR(pmul(a, a, z), padd(1.0, pmul(q, q, z), z), z)), wordOf(q)); }
+    case 25u: {
+      let u = pmul(padd(wholeP(wordCases[8u * i + 1u], z), -959.5, z), bitcast<f32>(0x3a888889u), z);
+      w = vec2u(wordOf(padd(pmul(960.0, padd(padd(pmul(b, u, z), pmul(c, e, z), z), d, z), z), 959.5, z)), wordOf(u));
+    }
+    case 26u: { let dd = padd(a, -b, z); w = vec2u(wordOf(padd(c, pmul(dd, dd, z), z)), wordOf(dd)); }
+    case 27u: { w.x = halfP(a, z); }
     // the controls, unpinned
     case 100u: { w.x = wordOf(a * b + c); }
     case 101u: { w.x = wordOf((a + b) - a); }

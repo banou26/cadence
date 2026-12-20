@@ -123,6 +123,37 @@ describe('the words of exactOf, on the host', () => {
       if (c.op === OP.mulAdd3) return [P.fmaRef(a, d, a), P.fmaRef(cc, d, cc)]
       return undefined
     }],
+    // (pin1, step 5) the bilinear read's fma split, the energy's 1 + q^2 fused, the place's and a square's products fused,
+    // halfP rounding toward zero
+    ['splits mix4P\'s fused multiply-adds into a product and a sum', 'fuse', (c) => {
+      if (c.op !== OP.bilinear) return undefined
+      const [a = 0, b = 0, cc = 0, d = 0, e = 0] = c.args
+      const w = P.biP(a, b, 1920, 1080)
+      return [P.padd(P.padd(P.padd(P.pmul(cc, w.nw), P.pmul(d, w.ne)), P.pmul(e, w.sw)), P.pmul(cc, w.se)), w.se]
+    }],
+    ['fuses the energy\'s 1 + q^2', 'divide', (c) => {
+      if (c.op !== OP.energy) return undefined
+      const q = P.pmul(c.args[0]!, c.args[1]!)
+      return [P.divCR(P.pmul(c.args[0]!, c.args[0]!), P.fmaRef(q, q, 1)), q]
+    }],
+    ['fuses the place\'s products with the sums after them', 'fuse', (c) => {
+      if (c.op !== OP.placeSimilarity) return undefined
+      const [x = 0, a = 0, b = 0, tx = 0, v = 0] = c.args
+      const u = P.pmul(P.padd(P.wholeP(bitsOf(x)), -959.5), ofBits(0x3a888889))
+      return [P.fmaRef(960, P.fmaRef(a, u, P.fmaRef(b, v, tx)), 959.5), u]
+    }],
+    ['fuses a square with the sum after it', 'fuse', (c) => {
+      if (c.op !== OP.sumSquares) return undefined
+      const d = P.padd(c.args[0]!, -c.args[1]!)
+      return [P.fmaRef(d, d, c.args[2]!), d]
+    }],
+    ['rounds halfP toward zero', 'round', (c) => {
+      if (c.op !== OP.halfP) return undefined
+      const h = bitsOf(c.want[0]), x = c.args[0]!
+      const value = new DataView(new ArrayBuffer(2))
+      value.setUint16(0, h)
+      return [value.getFloat16(0) > x ? ofBits(h - 1) : c.want[0], 0]
+    }],
     ['takes 1 / sqrt by the card\'s own inverseSqrt (here: the root rounded down)', 'root', (c) => (c.op === OP.rsqrtCR ? [P.ofBits(P.bitsOf(c.want[0]) + 1), 0] : undefined)],
     ['regroups (a + b) - a to b', 'regroup', (c) => (c.op === OP.addSub ? [c.args[1]!, 0] : undefined)],
     ['simplifies two-sum (its low part 0)', 'regroup', (c) => (c.op === OP.twoSumP ? [c.want[0], 0] : undefined)],

@@ -34,12 +34,23 @@ export const OP = {
   pmul: 0, padd: 1, pin: 2, pin3: 3, pin4: 4, twoSumP: 5, twoProdP: 6, prcp: 7, divN: 8, divCR: 9, divOdd: 10, pinSqrt: 11,
   fmaExact: 12, samplePositionP: 13, mulAdd: 14, addSub: 15, wholeP: 16, luma16P: 17,
   cubic: 18, rsqrtCR: 19, lossWeight: 20, mulAdd4: 21, mulAdd3: 22,
+  bilinear: 23, energy: 24, placeSimilarity: 25, sumSquares: 26, halfP: 27,
   plainMulAdd: 100, plainAddSub: 101, cardDiv: 102, cardSqrt: 103, cardFma: 104, prodAdd: 105,
 } as const
 
 /** (pin1, step 4) align.wgsl's cubic weights (A = -0.75) at x in [1, 2] and in [0, 1], each operation pinned */
 export const cubicFar = (x: number) => P.padd(P.pmul(P.padd(P.pmul(P.padd(P.pmul(-0.75, x), 3.75), x), -6), x), 3)
 export const cubicNear = (x: number) => P.padd(P.pmul(P.pmul(P.padd(P.pmul(1.25, x), -2.25), x), x), 1)
+
+/** (pin1, step 5) pairs.wgsl's place under a similarity (x a whole number; 1 / 960 the f32's bits): u, then sx */
+export const INV960 = P.ofBits(0x3a888889)
+export const placeSimilarity = (x: number, a: number, b: number, tx: number, v: number) => {
+  const u = P.pmul(P.padd(P.wholeP(x), -959.5), INV960)
+  return [P.padd(P.pmul(960, P.padd(P.padd(P.pmul(a, u), P.pmul(b, v)), tx)), 959.5), u] as [number, number]
+}
+const half16 = new DataView(new ArrayBuffer(2))
+/** (pin1, step 5) halfP: an f32 in [0, 65504] to half precision bits, to nearest even (as a word: an f32 of those bits) */
+export const halfWord = (x: number) => { half16.setFloat16(0, x); return P.ofBits(half16.getUint16(0)) }
 
 const NAMES = Object.fromEntries(Object.entries(OP).map(([k, v]) => [v, k])) as Record<number, string>
 
@@ -70,6 +81,11 @@ export const modelOf = (op: number, x: number[]): [number, number] => {
     case OP.lossWeight: { const g = P.padd(1, P.pmul(a, a)); return [P.divCR(1, P.pmul(g, g)), g] }
     case OP.mulAdd4: return [P.padd(b, P.pmul(e, b)), P.padd(d, P.pmul(e, d))]
     case OP.mulAdd3: return [P.padd(a, P.pmul(a, d)), P.padd(c, P.pmul(c, d))]
+    case OP.bilinear: { const w = P.biP(a, b, 1920, 1080); return [P.mix4P(w, c, d, e, c), w.se] }
+    case OP.energy: { const q = P.pmul(a, b); return [P.divCR(P.pmul(a, a), P.padd(1, P.pmul(q, q))), q] }
+    case OP.placeSimilarity: return placeSimilarity(bitsOf(a), b, c, d, e)
+    case OP.sumSquares: { const dd = P.padd(a, -b); return [P.padd(c, P.pmul(dd, dd)), dd] }
+    case OP.halfP: return [halfWord(a), 0]
     case OP.plainMulAdd: return [P.padd(P.pmul(a, b), c), 0]
     case OP.plainAddSub: return [P.padd(P.padd(a, b), -a), 0]
     case OP.cardDiv: return [f(a / b), 0]
@@ -211,6 +227,33 @@ export const buildCases = (): Case[] => {
   for (let k = 0; k < 32; k++) add(OP.lossWeight, 'divide', r(-10, 6))
   for (let k = 0; k < 32; k++) add(OP.mulAdd4, 'fuse', r(-20, 20), r(-20, 20), r(-20, 20), r(-20, 20), r(-20, 0))
   for (let k = 0; k < 16; k++) add(OP.mulAdd3, 'fuse', r(-20, 20), r(-20, 20), r(-20, 20), r(-20, 0))
+  // (pin1, step 5) the combinations pairs.wgsl, identity.wgsl and interval.wgsl make of the named functions, in the 22
+  // cases left under 4,096: the bilinear read biP and mix4P (a split fma, or a weight fused, gives other words; half
+  // precision corners and full ones), the energy r^2 / (1 + q^2) (a card's own division or a fused 1 + q^2), the place
+  // under a similarity (products fused with the sums after them), a sum of squares, and halfP (subnormal and normal halves)
+  for (let k = 0; k < 8; k++) {
+    const at = (n: number) => f((next() % n) + (next() & 0xffffff) / 2 ** 24)
+    const corner = () => (k % 2 ? ofBits((0x3f000000 | (next() & 0x7fffff)) >>> 0) : f((next() % 0x3c01) * 2 ** -14))
+    add(OP.bilinear, 'fuse', at(959), at(539), corner(), corner(), corner())
+  }
+  // the energy and the sum of squares drawn until the fused form gives another word (most draws do not: a fused 1 + q^2
+  // or c + d^2 moves the last bit only where d^2's rounding crosses one of the sum's)
+  const until = (make: () => number[], apart: (x: number[]) => boolean) => { for (;;) { const x = make(); if (apart(x)) return x } }
+  for (let k = 0; k < 6; k++) {
+    add(OP.energy, 'divide', ...until(() => [r(-12, -3, false), r(5, 7, false)], ([a = 0, b = 0]) => {
+      const q = P.pmul(a, b)
+      return P.divCR(P.pmul(a, a), P.padd(1, P.pmul(q, q))) !== P.divCR(P.pmul(a, a), P.fmaRef(q, q, 1))
+    }))
+  }
+  for (let k = 0; k < 4; k++) add(OP.placeSimilarity, 'fuse', ofBits(next() % 1920), f(1 + r(-8, -5)), r(-10, -6), r(-12, -7), f(r(-1, -1) - 0.25))
+  for (let k = 0; k < 2; k++) {
+    add(OP.sumSquares, 'fuse', ...until(() => [r(-2, -1, false), r(-4, -3, false), r(-6, -2, false)], ([a = 0, b = 0, c = 0]) => {
+      const d = P.padd(a, -b)
+      return P.padd(c, P.pmul(d, d)) !== P.fmaRef(d, d, c)
+    }))
+  }
+  add(OP.halfP, 'round', ofBits((0x33000000 | (next() & 0x7fffff)) >>> 0))
+  add(OP.halfP, 'round', r(-6, -1, false))
   return out
 }
 

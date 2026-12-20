@@ -17,6 +17,19 @@ const cases = [
   { id: 'portrait', size: [720, 1280], portrait: true },
   { id: 'wide', size: [1920, 800], hevc: true },
   { id: 'uhd', size: [3840, 2160] },
+] as const
+
+// Keep these reproducible without storing any of the generated media.
+const optional = [
+  { id: 'vcd', size: [352, 240], sd: true, ratio: '10/11', overlay: [352, 264] },
+  { id: 'palwide', size: [720, 576], sd: true, ratio: '64/45', overlay: [1024, 576] },
+  { id: 'anamorphic-hd', size: [1440, 1080], ratio: '4/3', overlay: [1920, 1080] },
+  { id: '360p', size: [640, 360], sd: true },
+  { id: '540p', size: [960, 540] },
+  { id: 'square', size: [800, 800] },
+  { id: 'portrait360', size: [360, 640], portrait: true },
+  { id: 'cinema', size: [2560, 1080] },
+  { id: 'qhd', size: [2560, 1440] },
   { id: '8k', size: [7680, 4320], overlay: [3840, 2160] },
 ] as const
 
@@ -26,11 +39,11 @@ export const checkSizes = async (context: BrowserContext, origin: string, source
   const directory = mkdtempSync(join(tmpdir(), 'cadence-sizes-'))
   const file = join(directory, 'pan.mkv')
   try {
-    for (const id of ids) assert(cases.some((c) => c.id === id), 'Unknown size ' + id)
-    for (const c of cases) {
+    const available = ids.length ? [...cases, ...optional] : cases
+    for (const id of ids) assert(available.some((c) => c.id === id), 'Unknown size ' + id)
+    for (const c of available) {
       if (ids.length && !ids.includes(c.id)) continue
       const large = c.id === '8k'
-      if (large && !ids.length) continue
       const [w, h] = c.size
       const scale = 'portrait' in c ? `${h}:${w}:flags=lanczos,transpose=clock` : `${w}:${h}:flags=${large ? 'bilinear' : 'lanczos'}`
       const matrix = 'sd' in c ? 'smpte170m' : 'bt709'

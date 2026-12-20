@@ -141,7 +141,9 @@ known drawing and again 40 drawings later. Temporary
 files are removed after the run. To run just these cases use
 `npm run test:sizes -- ../examples/media-player "$clip" chromium` under the same cap.
 Append one or more of `qvga sd dvd pal unaligned hd portrait wide uhd` to select cases.
-They require FFmpeg with libx264 and libx265 and a current [decoder](decoder/README.md).
+For extra coverage, request `vcd palwide anamorphic-hd 360p 540p square portrait360 cinema qhd`.
+The first three exercise non-square pixels on 352 by 240, 720 by 576 and 1440 by 1080 sources.
+The tests require FFmpeg with libx264 and libx265 and a current [decoder](decoder/README.md).
 Request `8k` explicitly on a machine that plays 7680 by 4320 AVC. This case
 checks the GPU size limit and requires extra memory.
 

@@ -62,6 +62,7 @@ const PLANTS: Record<string, { kernel: Kernel } & Plant> = {
   'tracks-pooled': { kernel: 'tracks', file: 'tracks.wgsl', from: '4u * g.y + r), pr.zero);', to: '4u * g.y + 3u - r), pr.zero);' },
   'tracks-held': { kernel: 'tracks', file: 'tracks.wgsl', from: 'if (decisive && a0)', to: 'if (decisive && a1)' },
   'vote-order': { kernel: 'vote', file: 'vote.wgsl', from: 'let v = terms[p][li];', to: 'let v = terms[63u - p][li];' },
+  'vote-shared-product': { kernel: 'vote', file: 'vote.wgsl', from: 'fmaP(pin(a, z), b, -region', to: 'fmaP(a, b, -region' },
   'vote-unfused': { kernel: 'vote', file: 'vote.wgsl', from: 'v = fmaP(vse, pmul(ny, wx, z), v, z);', to: 'v = padd(pmul(vse, pmul(ny, wx, z), z), v, z);' },
   'vote-place': { kernel: 'vote', file: 'vote.wgsl', from: 'let g = dfAdd(q, Two(-1.0, z), z).hi;', to: 'let g = padd(q.hi, -1.0, z);' },
   // The arbitrary weights, perspective row and second iteration expose both the fitting and the update arithmetic.

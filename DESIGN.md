@@ -1240,6 +1240,12 @@ coordinate once before returning to pixel coordinates. For a vote against
 the identity, read the host's table of 1,920 columns and 1,080 rows.
 It must agree with the full projection of an explicit identity matrix.
 
+The startup check compares a fused multiply-add with the exact remainder of
+a product rounded on the host. Pass one operand through the uniform barrier
+before that operation so the compiler cannot reuse the separately rounded
+product tested by the same invocation. Check the actual interpolation and
+region updates against the host model on each adapter too.
+
 The four 3 by 3 neighbourhoods of a bilinear luma read share a 4 by 4
 patch in the interior. Add each neighbourhood in raster order, rounding
 after each addition. For a nonzero sum of half-precision luma values, divide

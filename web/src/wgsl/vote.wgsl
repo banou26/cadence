@@ -442,7 +442,8 @@ fn arith(@builtin(global_invocation_id) g: vec3u) {
   out[8u * g.x + 3u] = p.lo;
   out[8u * g.x + 4u] = q.hi;
   out[8u * g.x + 5u] = q.lo;
-  // the fused multiply-add's remainder of a product the host rounded (no compiler can know it)
-  out[8u * g.x + 6u] = fmaP(a, b, -region[3u * g.x + 2u], z);
+  // Test the fused remainder independently of dfMulF's rounded a * b. Otherwise
+  // the AMD compiler reuses that product and the check reads zero on every pair.
+  out[8u * g.x + 6u] = fmaP(pin(a, z), b, -region[3u * g.x + 2u], z);
   out[8u * g.x + 7u] = twoProdP(a, b, z).lo;
 }

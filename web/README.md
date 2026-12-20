@@ -166,7 +166,6 @@ On Linux put `rig/run.sh` immediately before `npm run test:scenes`. On Mac repla
 | `over-buffer` | 9:19 | Keep stays on the canvas with a 500 ms queue. |
 | `over-long` | 16:27 | The long pan reaches its last drawing. |
 | `over-pan` | 16:43 | Auto converts the pan, which the reference also converts: 357 outputs, none skipped. |
-| `refine-repeat` | 17:22 | Both motion refinements match the saved results. Auto produces 83 outputs and holds only output 20. |
 | `over-resume` | 18:58 | Auto stays on the canvas through a long shot. |
 | `over-holds` | 20:15 | Auto flags 124 pictures to stay at their source positions within the pan. |
 | `over-late` | 21:24 | The later pan still plays in Keep. |
@@ -182,8 +181,9 @@ ffprobe -v error -show_entries format_tags -of json "$CADENCE_CLIPS/some-pan.mkv
 ```
 
 The Matroska title is the full original release filename, including the extension. The other
-tags give the case ID and the source interval of the clip, including nearby key frames. The
-tool copies only the video, checks every packet and timestamp against the source, and refuses
-to replace a case, save the entire file or keep over 30 seconds. Add the printed SHA-256 and
+tags give the case ID and the source interval of the clip, including nearby key frames.
+For a report in the last group, the clip ends with the last video frame even if audio continues.
+The tool copies only the video, checks every packet and timestamp against the source, and refuses
+to replace a case, save the entire video or keep over 30 seconds. Add the printed SHA-256 and
 the expected result to the case list. Check the failure on the old build and the fix on the
 new one. Keep a synthetic test alongside the code so ordinary unit tests need no private media.

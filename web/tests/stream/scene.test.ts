@@ -13,8 +13,8 @@ it.skipIf(!ffmpeg.stdout?.includes('libx264'))('keeps just the requested groups 
     const title = '[Group] テスト 01 (1080p) [AB12CD34].mkv'
     const source = join(dir, title), clips = join(dir, 'clips')
     execFileSync('ffmpeg', [
-      '-v', 'error', '-nostdin', '-f', 'lavfi', '-i', 'testsrc2=size=128x96:rate=24',
-      '-f', 'lavfi', '-i', 'anullsrc=r=48000', '-t', '10', '-threads', '1', '-c:v', 'libx264', '-bf', '3',
+      '-v', 'error', '-nostdin', '-f', 'lavfi', '-i', 'testsrc2=size=128x96:rate=24:duration=10',
+      '-f', 'lavfi', '-i', 'anullsrc=r=48000', '-t', '12', '-threads', '1', '-c:v', 'libx264', '-bf', '3',
       '-x264-params', 'scenecut=0:open-gop=0:keyint=48', '-c:a', 'aac', '-metadata', 'title=Short name',
       '-metadata', 'comment=' + dir, '-metadata:s:v', 'title=' + dir, source,
     ])
@@ -38,13 +38,20 @@ it.skipIf(!ffmpeg.stdout?.includes('libx264'))('keeps just the requested groups 
     expect(capture).toThrow(/EEXIST/)
     expect(() => saveScene(clips, 'long', source, 0, 30001)).toThrow()
     expect(() => saveScene(clips, 'whole', source, 0, 10000)).toThrow()
+    expect(() => saveScene(clips, 'all-groups', source, 400, 10000)).toThrow(/whole/)
+    expect(() => saveScene(clips, 'past-end', source, 8300, 10500)).toThrow(/last video frame/)
     expect(() => saveScene(clips, '../escape', source, 2000, 3000)).toThrow()
     expect(readdirSync(clips)).toEqual(['steady.mkv'])
+    const tail = saveScene(clips, 'ending', source, 9550, 10000)
+    expect(tail).toMatchObject({ id: 'ending', title, frames: 48 })
+    expect(tail.from).toBeCloseTo(8000, -2)
+    expect(tail.to - tail.from).toBeCloseTo(2000, -1)
     const renamed = join(dir, 'different release.mkv')
     linkSync(source, renamed)
     expect(saveScene(clips, 'renamed', renamed, 2850, 5360).sha256).not.toBe(clip.sha256)
     rmSync(source)
     expect(readScene(file)).toEqual(clip)
+    expect(readScene(join(clips, 'ending.mkv'))).toEqual(tail)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

@@ -5,16 +5,27 @@ import { createHash } from 'node:crypto'
 import { chmodSync, linkSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
 
-type Packet = { pts_time: string, flags: string, data_hash: string }
+type Packet = { pts_time: string, duration_time?: string, flags: string, data_hash: string }
 type Probe = { packets: Packet[], format: { duration: string, nb_streams: number, tags: Record<string, string> } }
 const ms = (packet: Packet) => Math.round(1000 * Number(packet.pts_time))
 const key = (packet: Packet) => packet.flags.includes('K')
 const probe = (path: string, interval: string) => JSON.parse(execFileSync('ffprobe', [
   '-v', 'error', '-select_streams', 'v:0', '-read_intervals', interval, '-show_packets', '-show_data_hash', 'sha256',
-  '-show_entries', 'packet=pts_time,flags,data_hash:format=duration,nb_streams:format_tags', '-of', 'json', path,
+  '-show_entries', 'packet=pts_time,duration_time,flags,data_hash:format=duration,nb_streams:format_tags', '-of', 'json', path,
 ], { encoding: 'utf8', maxBuffer: 4 << 20, timeout: 30_000 })) as Probe
 
 const limit = 30_000
+
+// With no following key, prove that the probe reached the end and that at least
+// one group was left out. Reordered video can end before the soundtrack.
+const tailOf = (path: string, from: number, until: number, { packets, format }: Probe) => {
+  assert(Number(format.duration) * 1000 <= until, 'Need a key frame after the scene')
+  const [opening] = probe(path, '%+#1').packets
+  assert(opening && ms(opening) < from, 'Refusing to save the whole video')
+  const last = packets.reduce((a, b) => ms(a) > ms(b) ? a : b)
+  assert(Number(last.duration_time) > 0, 'Missing duration of the last video frame')
+  return ms(last) + Math.round(Number(last.duration_time) * 1000)
+}
 
 /** Verify the release name, source interval and compressed pictures without depending on the muxer's random ID. */
 const fingerprint = (title: string, from: number, to: number, packets: Packet[], offset: number) => {
@@ -44,13 +55,17 @@ export const saveScene = (directory: string, id: string, source: string, start: 
   assert.match(id, /^[a-z0-9]+(?:-[a-z0-9]+)*$/)
   assert(start >= 0 && end > start && end - start < limit, 'Give the shot edges in milliseconds, under 30 seconds apart')
   const path = resolve(source)
-  const { packets } = probe(path, `${Math.max(0, start - 1000) / 1000}%${(start + limit + 1000) / 1000}`)
+  const until = start + limit + 1000
+  const input = probe(path, `${Math.max(0, start - 1000) / 1000}%${until / 1000}`)
+  const { packets } = input
   const first = packets.findLastIndex((p) => key(p) && ms(p) <= Math.max(0, start - 250))
   const after = packets.findIndex((p) => key(p) && ms(p) >= end + 250)
-  assert(first >= 0 && after > first, 'Need a key frame on each side of the scene')
-  const from = ms(packets[first]!), to = ms(packets[after]!)
+  assert(first >= 0 && (after < 0 || after > first), 'Need a key frame before the scene')
+  const from = ms(packets[first]!)
+  const to = after < 0 ? tailOf(path, from, until, input) : ms(packets[after]!)
+  assert(to >= end, 'Scene extends past the last video frame')
   assert(from >= 0 && to - from <= limit, 'Choose a shorter scene')
-  const expected = packets.slice(first, after)
+  const expected = packets.slice(first, after < 0 ? undefined : after)
   const title = basename(path)
   mkdirSync(directory, { recursive: true, mode: 0o700 })
   const temp = mkdtempSync(join(directory, '.capture-'))

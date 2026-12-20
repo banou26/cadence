@@ -1551,7 +1551,8 @@ def test_the_record_of_a_shot_in_pieces_has_each_piece_and_each_joint_and_its_vi
     for p in shot['pieces']:
         assert {'frames', 'core', 'mode', 'why', 'tracks', 'candidates allow', 'holds still', 'made up', 'moved', 'held',
                 'held why', 'fell back', 'seconds', 'gpu GiB'} <= set(p) and p['held why'] == ['stubbed']
-        assert p['seconds']['total'] > 0 and p['gpu GiB'] > 0 and p['fell back'] is False
+        assert p['seconds']['total'] > 0 and p['fell back'] is False
+        assert p['gpu GiB'] > 0 if device == 'cuda' else p['gpu GiB'] == 0
     assert [sorted(j) for j in shot['joints']] == [['frame', 'hand-over apart', 'held', 'modes', 'steps apart']] * 2
     raw = subprocess.run(['ffmpeg', '-v', 'error', '-i', str(folder / 'rows-0000-59.94.mp4'), '-f', 'rawvideo', '-pix_fmt',
                           'yuv420p', '-'], capture_output=True, check=True).stdout

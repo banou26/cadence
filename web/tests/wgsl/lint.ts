@@ -17,6 +17,9 @@ export const NAMED = ['pin', 'pmul', 'padd', 'pin3', 'pin4', 'twoSumP', 'twoProd
 /** The barriers themselves: one + - * written as their first argument is pinned there; a pinned first argument is
  * refused (the barrier is an XOR with zero: two of them cancel after inlining). */
 const BARRIERS = new Set(['pin', 'pin3', 'pin4'])
+/** (pin1, step 5c) the name the pinned part of arithmetic.wgsl is walked under (tests/wgsl/lint.test.ts): the one text
+ * where fmaP's fma is allowed */
+export const PINNED_PART = 'arithmetic.wgsl, pinned part'
 
 type Scalar = 'f32' | 'f16' | 'i32' | 'u32' | 'bool' | 'af' | 'ai'
 type Ty =
@@ -1066,12 +1069,13 @@ class Walk {
     if (name === 'fma') {
       if (!floaty) return val(concretizeLike(args))
       const key = this.site(args[0]?.one || args[1]?.one ? 'fma one' : 'fma', line, at)
-      // (pin1, step 5b) the one fma a pinned text may hold: the first in fmaP, in the file that holds fmaExact (the pinned
-      // part of arithmetic.wgsl), and only where it is pin's first argument itself (the call above drops its site); any
-      // other fma, a second one in fmaP, or one wrapped or kept in a let first, is counted. The rule does not see which
-      // arm of FUSED_BY_CARD the fma is in, nor the range of an integer inside it: tests/wgsl/switch.test.ts fixes fmaP's
-      // whole text in arithmetic.wgsl, and that every fmaP, fmaExact and fma call of the kernels is where it is named
-      const allowed = this.fn === 'fmaP' && this.fmas++ === 0 && this.lint.decls.get(this.file)!.fns.has('fmaExact')
+      // (pin1, step 5b) the one fma a pinned text may hold: the first in fmaP, in the pinned part of arithmetic.wgsl (by
+      // its name, PINNED_PART; step 5c: a kernel file that declares its own fmaP and fmaExact is counted), and only where
+      // it is pin's first argument itself (the call above drops its site); any other fma, a second one in fmaP, or one
+      // wrapped or kept in a let first, is counted. The rule does not see which arm of FUSED_BY_CARD the fma is in, nor
+      // the range of an integer inside it: tests/wgsl/switch.test.ts fixes fmaP's whole text in arithmetic.wgsl, and that
+      // every fmaP, fmaExact and fma call of the kernels is where it is named
+      const allowed = this.fn === 'fmaP' && this.fmas++ === 0 && this.file === PINNED_PART
       return val(concretizeLike(args), { fused: allowed ? key : undefined })
     }
     if (name in BUILTIN_KIND) {

@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vite-plus/test'
 
 import { differences, format, stored, type Counts } from '../ratchet.ts'
 import { fusedLine } from '../../src/wgsl/arithmetic.ts'
-import { lintWgsl, NAMED } from './lint.ts'
+import { lintWgsl, NAMED, PINNED_PART } from './lint.ts'
 import { AUDITED, LIBRARY, MODULES, NOT_PINNED, PINNED, ROLES, VIRTUAL } from './modules.ts'
 
 // pin1 step 0b: every float + - * in the files that decide goes through a named function that rounds it alone, and
@@ -29,11 +29,13 @@ fn divCR(a: f32, b: f32, z: f32) -> f32 { return pin(a / b, z) * 1.0; }
 fn twoSumP(a: f32, b: f32, z: f32) -> DF { let s = padd(a, b, z); return DF(s, a - (s - b)); }
 `
 
-const lint = (kernel: string, lib = LIB) => {
-  const r = lintWgsl([{ name: 'lib.wgsl', text: lib }, { name: 'k.wgsl', text: kernel }], [['lib.wgsl', 'k.wgsl']],
-    { 'lib.wgsl': 'library', 'k.wgsl': 'pinned' })
-  return { counts: r['k.wgsl']!.counts, unknown: r['k.wgsl']!.unknown, lib: r['lib.wgsl']!.counts }
+const lint = (kernel: string, lib = LIB, name = 'k.wgsl') => {
+  const r = lintWgsl([{ name: 'lib.wgsl', text: lib }, { name, text: kernel }], [['lib.wgsl', name]],
+    { 'lib.wgsl': 'library', [name]: 'pinned' })
+  return { counts: r[name]!.counts, unknown: r[name]!.unknown, lib: r['lib.wgsl']!.counts }
 }
+/** (pin1, step 5c) a text walked as the pinned part of arithmetic.wgsl (the one place fmaP's fma is allowed, by name) */
+const asPart = (text: string) => lint(text, LIB, PINNED_PART)
 
 const f = (params: string, ret: string, body: string) => `fn f(${params}) -> ${ret} { ${body} }`
 /** (pin1, step 5b) fmaExact and fmaP as the pinned part of arithmetic.wgsl writes them, the switch a const */
@@ -152,19 +154,28 @@ describe('the WGSL lint counts each refused construct (one fixture a kind)', () 
       'fn g(a: f32, z: f32) -> f32 { return pmul(a, a, z); }\n' + f('a: f32', 'f32', 'return g(a, u.zero) + g(a, u.tiny);'), { '+': 1, 'zero not uniform': 1 }],
     ['the zero an element of a storage buffer', '@group(0) @binding(0) var<storage, read> zs: array<f32>;\n' +
       f('a: f32', 'f32', 'return pmul(a, a, zs[0]);'), { 'zero not uniform': 1 }],
-    // (pin1, step 5b) fma is allowed in a pinned text only as fmaP's one call, pin's first argument itself, beside
-    // fmaExact (the pinned part of arithmetic.wgsl): each way round it is counted
-    ['a bare fma in a kernel (beside fmaP)', FMA_EXACT + FMA_P + ab('return fma(a, b, z);'), { fma: 1 }],
+    // (pin1, step 5c) a kernel file's own fmaP is counted, with or without its own fmaExact beside it: the one fma allowed
+    // is in the pinned part of arithmetic.wgsl, by name (step 5b keyed it on a file that holds fmaExact)
+    ['a kernel\'s own fmaP, with no fmaExact beside it', FMA_P, { fma: 1 }],
+    ['a kernel\'s own fmaP, with its own fmaExact beside it', FMA_EXACT + FMA_P, { fma: 1 }],
+  ]
+  for (const [name, text, counts] of refused) {
+    it(name, () => expect(lint(text).counts).toEqual(counts))
+  }
+
+  // (pin1, step 5b) fma is allowed in a pinned text only as fmaP's one call, pin's first argument itself, in the pinned
+  // part of arithmetic.wgsl: each way round it is counted there too
+  const inPart: [string, string, Record<string, number>][] = [
+    ['a bare fma (beside fmaP)', FMA_EXACT + FMA_P + ab('return fma(a, b, z);'), { fma: 1 }],
     ['fma in fmaP outside pin', FMA_EXACT + FMA_P.replace('return pin(fma(a, b, c), z);', 'return fma(a, b, c);'), { fma: 1 }],
     ['a second function with fma in pin', FMA_EXACT + FMA_P + 'fn other(a: f32, b: f32, c: f32, z: f32) -> f32 { return pin(fma(a, b, c), z); }\n', { fma: 1 }],
     ['a second fma in fmaP', FMA_EXACT + FMA_P.replace('return fmaExact(a, b, c, z);', 'return pin(fma(b, a, c), z);'), { fma: 1 }],
     ['fmaP\'s fma kept in a let before pin', FMA_EXACT + FMA_P.replace('return pin(fma(a, b, c), z);', 'let t = fma(a, b, c); return pin(t, z);'), { fma: 1 }],
     ['fmaP\'s fma negated inside pin', FMA_EXACT + FMA_P.replace('return pin(fma(a, b, c), z);', 'return pin(-fma(a, b, c), z);'), { fma: 1 }],
     ['fmaP\'s fma in pin3', FMA_EXACT + FMA_P.replace('return pin(fma(a, b, c), z);', 'return pin3(fma(vec3f(a), vec3f(b), vec3f(c)), z).x;'), { fma: 1 }],
-    ['a kernel\'s own fmaP, with no fmaExact beside it', FMA_P, { fma: 1 }],
   ]
-  for (const [name, text, counts] of refused) {
-    it(name, () => expect(lint(text).counts).toEqual(counts))
+  for (const [name, text, counts] of inPart) {
+    it(`${name}, in the pinned part of arithmetic.wgsl`, () => expect(asPart(text).counts).toEqual(counts))
   }
 
   it('lists the name whose type it cannot tell', () => {
@@ -208,12 +219,16 @@ describe('the WGSL lint lets the allowed constructs pass', () => {
       f('a: f32', 'f32', 'let z = u.zero; let q = u; return padd(g(a, z), a, q.zero);')],
     ['the zero read from a field of a storage buffer', 'struct U { zero: f32 }\n@group(0) @binding(0) var<storage, read> us: array<U>;\n' +
       f('a: f32', 'f32', 'return pmul(a, a, us[0].zero);')],
-    // (pin1, step 5b) fmaP's one fma, pin's first argument itself, beside fmaExact
-    ['fmaP\'s one fma in pin, beside fmaExact', FMA_EXACT + FMA_P],
   ]
   for (const [name, text] of allowed) {
     it(name, () => expect(lint(text)).toEqual({ counts: {}, unknown: [], lib: expect.anything() }))
   }
+
+  // (pin1, step 5b; step 5c: by the part's name) fmaP's one fma, pin's first argument itself, in the pinned part
+  it('fmaP\'s one fma in pin, in the pinned part of arithmetic.wgsl', () => {
+    expect(asPart(FMA_EXACT + FMA_P)).toEqual({ counts: {}, unknown: [], lib: expect.anything() })
+    expect(asPart(FMA_P)).toEqual({ counts: {}, unknown: [], lib: expect.anything() })
+  })
 
   it('in the library, arithmetic inside a named function is its own; the old functions are counted', () => {
     expect(lint('').lib).toEqual({ '*': 1, '/': 1, fma: 1 })
@@ -339,8 +354,8 @@ const pinnedBodies = (text: string) => {
   // FULL_LUMA, struct Bi) resolve; a call into an old function that hides arithmetic is still counted in the part
   // (pin1, step 5b) and the switch's line the host writes before the file (src/wgsl/arithmetic.ts), so that FUSED_BY_CARD
   // resolves
-  const r = lintWgsl([{ name: 'pinned-part', text: part }, { name: 'library-head', text: text.slice(0, at) }, { name: 'switch', text: fusedLine('card') }],
-    [['switch', 'library-head', 'pinned-part']], { 'pinned-part': 'pinned', 'library-head': 'library', switch: 'library' })['pinned-part']!
+  const r = lintWgsl([{ name: PINNED_PART, text: part }, { name: 'library-head', text: text.slice(0, at) }, { name: 'switch', text: fusedLine('card') }],
+    [['switch', 'library-head', PINNED_PART]], { [PINNED_PART]: 'pinned', 'library-head': 'library', switch: 'library' })[PINNED_PART]!
   // fmaP's one fma, pin's first argument itself, is the one fma allowed (the lint holds where it is): taken out once
   const code = part.replace(/\/\/[^\n]*/g, '').replace('return pin(fma(a, b, c), z);', '')
   const lines = part.split('\n')

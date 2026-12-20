@@ -58,7 +58,7 @@ whole frame is one moving image) or `repeat` (nothing it trusts, or a kind that 
 own timing). `layers` (a backdrop moving under drawings) and `planes` (several paintings sliding at different
 speeds) are made only when asked for (`--mode`). `cadence.episode` cuts a
 video into shots, converts each the same way and writes one video with the sound, plus `shots.json`. A shot over 360
-frames (15 s) is converted in overlapping pieces of 240 frames as its frames come, each judged as a shot is
-(DESIGN.md, "Shots over 360 frames: pieces").
+frames (15 s) is converted in overlapping pieces as its frames come (cores of 240 frames, read with 24 more on either
+side), each judged as a shot is (DESIGN.md, "Shots over 360 frames: pieces").
 
 `./run` is the project's Python with the GPU libraries on NixOS. A shot is a folder of `f%05d.png` frames.

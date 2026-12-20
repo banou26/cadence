@@ -807,13 +807,16 @@ pieces as its frames come (`episode.cores`, `shots`):
   the seven reference episodes a piece took 6.26 GiB of the card at most (`torch.cuda.max_memory_allocated`; a piece
   of 317 frames had run out at 7.06 GiB, long1, 19 Dec 2026). On the host the shot's frames wait until frame 360 as
   for any shot (with the frame that shows it is longer, SHOT + 1), then only those a piece still to come reads: from
-  the open core's first frame less 24, at most 288. A run of such a shot with its neighbours peaked at 9.1 GiB of
-  host memory under the 12 GiB cap.
+  the open core's first frame less 24, at most 288, the frames no piece will read dropped before the next is pulled.
+  A run of such a shot with its neighbours peaked at 9.1 GiB of host memory under the 12 GiB cap.
 - **A piece is converted as a shot is**: `convert_shot` on its frames under the run's policy, given every output
   whose nearest frame lies in the piece, so its margins are judged too (held, refused, counted in the fallback and in
   nothing to gain) and the checks that look back see at a core's first output what a whole shot would show:
-  `MARGIN` is `evaluate.PERSIST`, the longest look back of a check that holds outputs (`torn twice`), and covers the
-  edge fill's `render.FAR` = 12. Only the core's outputs are written, into the piece's own video `NNN-pPP.mp4`. A
+  `MARGIN` is `evaluate.PERSIST`, the longest look back of a check that holds outputs (`torn twice` holds an output
+  where one up to PERSIST frames before it was torn too): a core's first output lies from c - 1/2, so the outputs it
+  reads back to are those of frame c - 24, and a margin one frame shorter loses them. The other reaches are shorter,
+  either way: the edge fill draws from frames within `render.FAR` = 12, the still check reads `pinned.SPAN` = 6 frames
+  on either side. Only the core's outputs are written, into the piece's own video `NNN-pPP.mp4`. A
   refused piece writes its core's source frames to the bit, as a refused shot does.
 - **The joint.** An output comes from the piece whose core holds its nearest frame. The outputs of the two frames
   around a hand-over (the last of a core, c - 1, and the first of the next, c) wait for the later piece's verdict:
@@ -837,7 +840,8 @@ pieces as its frames come (`episode.cores`, `shots`):
   are in the shot's frames, those outside the core are its margins' (judged, not written). `joints`: per joint its
   `frame` (the later core's first), the two `modes`, `steps apart` (the largest gap between the two leads' steps over
   the frames both read, px at the corners), `hand-over apart` (the largest over the outputs around it) and `held`.
-  `run.json` is unchanged. A shot with a piece lost to an error is named at the run's end (`failed`).
+  `frame` counts in the range's frames, as a piece's `frames` and `core`; `held` in the shot's frames, as a piece's
+  `held`. `run.json` is unchanged. A shot with a piece lost to an error is named at the run's end (`failed`).
 - **Cost.** The 48 frames of each joint are analysed twice: on the twelve long shots, 8,828 frames for 7,676 (15%
   more). A piece that moves took 10 to 50 s on the PC's card (shared), about what a shot of its length takes.
 - **The last piece, chosen by what converts** (long2's `rules.tsv`, the twelve long shots): this rule converts 76.0 s

@@ -11006,3 +11006,16 @@ would use 1,658,880,000. In both browsers and at both power preferences,
 the compact and expanded histories produced identical prepared float32
 pixels and final output codes on 8-bit and 10-bit patterns of 321 by 179.
 Under heavy load a checked pan can still start late.
+
+The optional 8K case uses 7680 by 4320 H.264 input. The display fits
+3861 by 2172 working pixels into a 128 MiB binding. On this Mac the
+Chromium WebCodecs decoder supplied I420. WebKit reported no decoder
+for that configuration and used the portable one. Running that decoder
+on the rendering worker sent 71 of the 150 pictures on one pass. On a
+traced pass, supplying new drawings took 35.7 ms per read on average
+and drawing took 13.7 ms per output. Some reads covered several frames.
+With a decoding worker preparing the next source picture during the draw,
+WebKit delivered all 150 outputs on four consecutive passes. The installed
+8K test then passed on Chromium and WebKit. This is a timed pan after
+analysis while paused. It does not measure sustained 8K conversion of a
+whole film.

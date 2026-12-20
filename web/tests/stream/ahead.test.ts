@@ -4,7 +4,7 @@ import type { VideoTrack } from '../../src/stream/mp4.ts'
 
 import { expect, it, vi } from 'vite-plus/test'
 import { planeWindow } from '../../src/stream/planes.ts'
-import { decodeAhead, decodeGroup } from '../../src/stream/ahead.ts'
+import { decodeAhead, decodeGroup, displayReader } from '../../src/stream/ahead.ts'
 import { append, feedOf, windowOf } from '../../src/stream/window.ts'
 
 const track: VideoTrack = {
@@ -63,8 +63,45 @@ const setup = () => {
     const r = ahead.forGroup(g)!(feed, {})
     return { r, a: g.first - base, b: g.last - base }
   }
-  return { s, started, sent, returned, workers, at, ahead, ended }
+  return { s, started, sent, returned, workers, at, ahead, ended, readers, spawn }
 }
+
+it('begins display at a seek, advances across an open group and recycles skipped pictures', async () => {
+  const { s, sent, returned, workers, spawn, readers } = setup()
+  const { feed, base, samples } = feedOf(s, 7, 15)!
+  const view = displayReader(spawn, base, samples, 15, readers)(feed, {})
+  const got: number[][] = []
+  const take = async (n: number, bytes: Uint8Array) => { got.push([n, bytes[0]!]) }
+  expect(base).toBe(6)
+  expect(workers).toHaveLength(0)
+  await view.range(2, 3, take)
+  await vi.waitFor(() => expect(sent).toEqual([8, 9, 10, 11]))
+  await view.range(6, 9, take)
+  expect(got).toEqual([[2, 8], [3, 9], [6, 12], [7, 13], [8, 14], [9, 15]])
+  expect(returned).toHaveBeenCalledTimes(8)
+  expect(samples.every((p) => p.data.length === 1)).toBe(true)
+  await expect(view.range(9, 9, take)).rejects.toThrow(/order/)
+  view.close()
+  view.close()
+  expect(workers[0]!.terminate).toHaveBeenCalledOnce()
+  await expect(view.range(9, 9, take)).rejects.toMatchObject({ name: 'AbortError' })
+})
+
+it('closes a pending display read and uses the direct reader when worker creation is unavailable', async () => {
+  const { s, workers, spawn, readers } = setup()
+  const { feed, base, samples } = feedOf(s, 7, 15)!
+  const view = displayReader(spawn, base, samples, 15, readers)(feed, {})
+  const take = vi.fn(async () => {})
+  const pending = view.range(1, 2, take)
+  view.close()
+  await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+  expect(workers[0]!.terminate).toHaveBeenCalledOnce()
+  expect(take).not.toHaveBeenCalled()
+  const direct = displayReader(() => { throw new Error('blocked') }, base, samples, 15, readers)(feed, {})
+  await direct.range(1, 2, take)
+  expect(take).toHaveBeenCalledTimes(2)
+  direct.close()
+})
 
 it('prepares two groups, recycles buffers after the consumer finishes and handles open groups in order', async () => {
   const { s, started, sent, returned, workers, at, ahead, ended } = setup()

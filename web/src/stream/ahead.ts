@@ -49,10 +49,9 @@ export const decodeGroup = (readers: Readers, send: (m: Decoded, transfer: Trans
   }
 }
 
-const jobFor = (worker: Worker, group: Group, previous?: Group) => {
+const jobFor = (worker: Worker, request: Extract<Command, { type: 'decode' }>, display = false) => {
   const { signal, abort, untilClosed } = readerLife()
-  const { first, last } = group
-  const base = previous?.first ?? first
+  const { first, last, base } = request
   const queue: Frame[] = []
   let wake: (() => void) | undefined
   let failed: Error | undefined
@@ -69,14 +68,13 @@ const jobFor = (worker: Worker, group: Group, previous?: Group) => {
     notify()
   }
   worker.onerror = worker.onmessageerror = () => fail('The background video decoder could not run.')
-  const packets = previous ? previous.samples.concat(group.samples) : group.samples
-  worker.postMessage({ type: 'decode', first, last, base, packets } satisfies Command)
+  worker.postMessage(request)
   const reader: Readers = (feed, { gate }) => {
     const { keyBefore } = keyIndex(feed)
     const range: FrameReader['range'] = async (a, b, take) => {
       signal.throwIfAborted()
-      if (a + base !== next || b + base > last || b < a) throw new Error('The cut scan must read in order.')
-      for (let i = a; i <= b; i++) {
+      if (a + base < next || (!display && a + base !== next) || b + base > last || b < a) throw new Error('Video pictures must be read in order.')
+      for (let i = next - base; i <= b; i++) {
         const pause = gate?.()
         if (pause) await untilClosed(pause)
         if (!failed && !queue.length) await untilClosed(new Promise<void>((resolve) => { wake = resolve }))
@@ -84,7 +82,7 @@ const jobFor = (worker: Worker, group: Group, previous?: Group) => {
         if (failed) throw failed
         const frame = queue.shift()!
         next++
-        await untilClosed(take(i, frame.data, BT709, { native: true, format: 'I420', matrix: 'bt709', depth: feed.depth }, frame))
+        if (i >= a) await untilClosed(take(i, frame.data, BT709, { native: true, format: 'I420', matrix: 'bt709', depth: feed.depth }, frame))
         const { data } = frame
         worker.postMessage({ type: 'return', data } satisfies Command, [data.buffer])
         returned++
@@ -96,6 +94,36 @@ const jobFor = (worker: Worker, group: Group, previous?: Group) => {
   // An interrupted final consumer may have taken its picture without returning a slot.
   return { reader, worker, abort, finished: () => returned === last - first + 1 && !failed }
 }
+
+/** Overlap a large portable decode with drawing. Start at the first requested picture.
+ * A forward jump recycles each unused slot. Closing abandons the job and all its waits. */
+export const displayReader = (spawn: () => Worker, base: number, packets: Packet[], last: number, fallback: Readers): Readers =>
+  (feed, options) => {
+    const { keyBefore } = keyIndex(feed)
+    const { signal, abort, untilClosed } = readerLife()
+    let worker: Worker | undefined, reader: FrameReader | undefined
+    const range: FrameReader['range'] = async (a, b, take, t) => {
+      signal.throwIfAborted()
+      if (!reader) {
+        try {
+          worker = spawn()
+          reader = jobFor(worker, { type: 'decode', base, packets, first: a + base, last }, true).reader(feed, options)
+        } catch {
+          worker?.terminate()
+          worker = undefined
+          reader = fallback(feed, options)
+        }
+      }
+      return reader.range(a, b, take, t)
+    }
+    const close = () => {
+      if (signal.aborted) return
+      abort()
+      reader?.close()
+      worker?.terminate()
+    }
+    return { range, close, keyBefore, untilClosed }
+  }
 
 /** Prepare at most two closed groups while the scan checks the previous shot. Cloning compressed packets
  * keeps the window usable for seeks and rendering. A skipped group abandons its worker and every wait. */
@@ -120,7 +148,10 @@ export const decodeAhead = (s: Window, spawn: () => Worker, count: number) => {
       let worker: Worker | undefined
       try {
         worker = pool.pop() ?? spawn()
-        jobs.set(group, jobFor(worker, group, leading ? s.groups[i - 1] : undefined))
+        const previous = leading ? s.groups[i - 1] : undefined
+        const packets = previous ? previous.samples.concat(group.samples) : group.samples
+        jobs.set(group, jobFor(worker, { type: 'decode', first: group.first, last: group.last,
+          base: previous?.first ?? group.first, packets }))
       } catch {
         worker?.terminate()
         disabled = true

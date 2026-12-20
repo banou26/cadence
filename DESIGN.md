@@ -1957,6 +1957,12 @@ If a recheck approves an earlier shot in the meantime, insert its pictures befor
 the later shot in the page queue. Resume the later shot at its first unsent
 output, with the same display colour. A new clock epoch discards this progress.
 Two groups can be decoded concurrently with a fixed number of transferable buffers.
+When a complete shot above the reference pixel count needs a second portable
+read for display, one decoding worker can run ahead of the renderer. Start
+at the first requested picture, reuse the scan's buffer limit per worker and
+return skipped pictures without uploading them. Use an existing verified
+shot first. Long-shot sections keep the sliding reader. Closing the display
+reader interrupts outstanding waits and terminates its worker.
 The last scan releases its device and decoders while the player can still show or revisit checked shots
 in the remaining window.
 

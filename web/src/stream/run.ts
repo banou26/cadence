@@ -144,6 +144,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
   let display: Gpu | undefined
   let sampleAt = 0, samples = 0
   let ahead: ReturnType<typeof decodeAhead> | undefined
+  let displayDecoder: (() => Worker) | undefined
   let painter: Painter | undefined
   let lastDisplay = 0
   let current: Current | undefined
@@ -347,7 +348,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       if (!painter) {
         display = await device()
         if (closed) return
-        painter = await paintOn(display, displaySize(s.track.config))
+        painter = await paintOn(display, displaySize(s.track.config), displayDecoder)
         if (closed) { painter.destroy(); return }
       }
       if (clock.epoch !== epoch) return
@@ -495,6 +496,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         s.planes = packetReaders(d.module, d.description, d.hevc, d.depth)
         if (spawn) {
           ahead = decodeAhead(s, () => spawn(d), navigator.hardwareConcurrency >= 6 ? 2 : 1)
+          if (largePicture(sourceSize(s.track.config))) displayDecoder = () => spawn(d)
           ahead.advance(next)
         }
       }

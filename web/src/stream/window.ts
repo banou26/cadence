@@ -221,7 +221,7 @@ export const feedOf = (s: Window, first: number, last: number, rolling = false) 
     const count = s.next - base
     feed.stamps = samples.map((x, i) => s.complete && i >= count ? tail + (i - count + 1) : stamp(x.time))
   }
-  return { feed, base }
+  return { feed, base, samples }
 }
 
 /** Time in seconds of a submitted source picture on the actual MediaSource timeline. */

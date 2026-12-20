@@ -12,6 +12,7 @@ import { FAR, planOf, shotOf, sourcePlan } from '../render/host.ts'
 import { directDrawer, engine } from '../render/index.ts'
 import { units16 } from '../source/host.ts'
 import { frameSource } from '../source/index.ts'
+import { displayReader } from './ahead.ts'
 import { UnverifiedPictures } from './unverified.ts'
 import { displayInterval, feedOf, frameOffset } from './window.ts'
 
@@ -32,7 +33,7 @@ export const firstReusable = (store: Int32Array, through: number) => {
 }
 
 /** Draw checked poses and unmodified source drawings without touching the video's clock or audio. */
-export const paintOn = async (g: Gpu, size: Size = REFERENCE) => {
+export const paintOn = async (g: Gpu, size: Size = REFERENCE, spawn?: () => Worker) => {
   const surface = new OffscreenCanvas(size.width, size.height)
   const compact = largePicture(size)
   const [d, e] = await Promise.all([directDrawer(g, surface, size), engine(g, compact ? 'i420' : 'reference', units16(), 2, size)])
@@ -49,6 +50,7 @@ export const paintOn = async (g: Gpu, size: Size = REFERENCE) => {
     const data = feedOf(s, origin, b, pieces)
     if (!data || !shot.moved) return
     if (pixels) data.feed.planes = pixels(data.base)
+    else if (spawn && !pieces && data.feed.planes) data.feed.planes = displayReader(spawn, data.base, data.samples, b, data.feed.planes)
     let base = data.base, shift = 0
     const first = origin + frameOffset(s)
     let m = shotOf(shot, 'own', size)

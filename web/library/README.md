@@ -395,4 +395,8 @@ stops the worker, closes queued bitmaps, removes listeners and hides the canvas.
   holds at most 24 images at the default setting and 66 at the largest setting, including six
   slots for timing variation. Each queued 4K UHD picture costs about 32 MiB.
   GPU buffers and the decoders use additional memory. This is a desktop trial.
+- For large pictures Cadence can prepare a nearby checked pan while the video is
+  paused and visible. An extra portable decoder can prepare its next drawing while
+  the GPU renders the current one. Playback stays on the original until the overlay
+  has a matching picture. Slow decoding can still interrupt a pan.
 - For a complete shutdown remove the layer or call `destroy()`. The Original comparison mode keeps doing work.

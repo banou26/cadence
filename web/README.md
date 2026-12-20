@@ -140,6 +140,8 @@ files are removed after the run. To run just these cases use
 `npm run test:sizes -- ../examples/media-player "$clip" chromium` under the same cap.
 Append one or more of `sd dvd unaligned hd portrait wide uhd` to select cases.
 They require FFmpeg with libx264 and libx265 and a current [decoder](decoder/README.md).
+Request `8k` explicitly on a machine that plays 7680 by 4320 AVC. This case
+checks the GPU size limit and requires extra memory.
 
 [tools/golden.py](tools/golden.py) and [tools/record.py](tools/record.py) generate the reference data outside git. Use `record --readings` with a default run and its per-shot policy files to make a switchable record. The `case` command takes `--fill own` for the thin edge strips and defaults to `neighbour` for older comparisons. [tools/oracle.ts](tools/oracle.ts) adds the stages each shot reached in that run. [NOTES.md](NOTES.md) records the measurements.
 

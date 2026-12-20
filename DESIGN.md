@@ -1220,6 +1220,14 @@ Within a batch, alignments with the same parameters can bind the same immutable 
 The ten iteration weights depend on the scale and the first block. Release the shared
 buffers after submitting the batch. Each pair still has its own writable jobs.
 
+Back substitution visits all five slots in descending order, skipping
+the two unused slots for translations. Leave the solution of the
+triangular system intact. Compute the signed,
+scaled corrections separately before updating the job. The brightness
+correction uses coefficient three for translation and five for similarity.
+An error there changes the residuals of the next iteration, even when
+the current motion matrix is unchanged.
+
 For motion refinement the selected points belong to the union of the pairs in
 the call. Each pair uses only its own decisive bits in the clipped 3 by 3
 neighbourhood of each selected point. After listing the union, reuse its mark

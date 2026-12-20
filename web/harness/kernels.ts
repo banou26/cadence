@@ -98,7 +98,10 @@ const compare = (t: Tally, stage: string, got: ArrayBufferLike, want: Float32Arr
     apart++
     if (t.first.length < 8) t.first.push(`${stage}[${i}]: 0x${g[i]!.toString(16)}, the model 0x${w[i]!.toString(16)}`)
   }
-  t.stages[stage] = { words: w.length, apart, negativeZeros }
+  const totals = t.stages[stage] ??= { words: 0, apart: 0, negativeZeros: 0 }
+  totals.words += w.length
+  totals.apart += apart
+  totals.negativeZeros += negativeZeros
 }
 const result = (g: Gpu, kernel: string, t: Tally, extra: Record<string, unknown> = {}) => {
   const words = Object.values(t.stages).reduce((s, x) => s + x.words, 0)
@@ -600,6 +603,33 @@ const alignWords = async (g: Gpu, mode: Fused, plant?: Plant) => {
       M.alignStore(jobs, cands, which)
       compare(out, `refine ${model} store`, await readAll(device, candsB, cands.byteLength), cands)
     }
+    // Exercise the ten updates in one compute pass like a live fit. A readback
+    // between updates can hide the intermittent loss of the brightness scale.
+    for (const model of ['translation', 'similarity'] as const) {
+      const blocks = 73
+      const c = callOf('H', model, 7, false, 1, blocks)
+      const u = keep(uniform(device, callData('H', model, 7, false, 1, blocks)))
+      const jobs = new Float32Array([1, 0, 0, 0, 1, 0, 0.25, 0])
+      const jobsB = keep(storage(device, jobs))
+      const list: Dispatch[] = []
+      const size = model === 'similarity' ? 5 : 3
+      for (let it = 0; it < 10; it++) {
+        const partial = new Float32Array(blocks * 20)
+        for (let b = 0; b < blocks; b++) {
+          let k = b * 20
+          for (let a = 0; a < size; a++) {
+            partial[k] = a === size - 1 ? 960 : 1 + a
+            k += size - a
+          }
+          partial[b * 20 + 15 + size - 1] = (it - 3) / 128
+        }
+        const itB = keep(uniform(device, iterData(1, it, 0)))
+        list.push([solveP, [u, itB, undefined, undefined, undefined, undefined, jobsB, keep(storage(device, partial))], 1])
+        M.alignSolve(c, jobs, 1, it, partial)
+      }
+      run(device, list)
+      compare(out, `brightness ${model}`, await readAll(device, jobsB, jobs.byteLength), jobs)
+    }
     // the solve alone: 512 jobs of made-up sums a model, 3 blocks; then 512 whose diagonals are 2^20 or more apart (K2)
     for (const wide of [false, true]) {
       for (const model of ['translation', 'similarity'] as const) {
@@ -611,9 +641,17 @@ const alignWords = async (g: Gpu, mode: Fused, plant?: Plant) => {
         const jobsB = keep(storage(device, jobs)), partialB = keep(storage(device, partial))
         for (const it of [0, 5]) {
           const itB = keep(uniform(device, iterData(1, it, 0)))
-          run(device, [[solveP, [u, itB, undefined, undefined, undefined, undefined, jobsB, partialB], count]])
-          M.alignSolve(c, jobs, count, it, partial)
-          compare(out, `solve ${wide ? 'wide ' : ''}${model} ${it}`, await readAll(device, jobsB, jobs.byteLength), jobs)
+          // Identical inputs can give one bad update in tens of thousands on Metal.
+          // Keep each pass small and check every result before reusing its buffer.
+          const repeats = wide && it === 0 && g.info.vendor === 'apple' ? 512 : 1
+          const expected = jobs.slice()
+          M.alignSolve(c, expected, count, it, partial)
+          for (let repeat = 0; repeat < repeats; repeat++) {
+            if (repeat) device.queue.writeBuffer(jobsB, 0, jobs)
+            run(device, [[solveP, [u, itB, undefined, undefined, undefined, undefined, jobsB, partialB], count]])
+            compare(out, `solve ${wide ? 'wide ' : ''}${model} ${it}`, await readAll(device, jobsB, jobs.byteLength), expected)
+          }
+          jobs.set(expected)
         }
       }
     }

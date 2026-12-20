@@ -180,29 +180,36 @@ fn solve(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: 
     y[a] = divCR(v, hs[a][a], z);
   }
   var step: array<f32, 5>;
-  for (var ai = 0u; ai < m; ai++) {
-    let a = m - 1u - ai;
+  // A variable trip count could leave the final x correction unwritten on Metal.
+  for (var ai = 0u; ai < 5u; ai++) {
+    let a = 4u - ai;
+    if (a >= m) { continue; }
     var v = y[a];
     for (var e = a + 1u; e < m; e++) { v = padd(v, -pmul(hs[e][a], step[e], z), z); }
     step[a] = divCR(v, hs[a][a], z);
   }
-  // -(s d) is (-s) d exactly
-  for (var a = 0u; a < m; a++) { step[a] = -pmul(step[a], d[a], z); }
+  // Keep the triangular solution intact. On Apple an in-place loop could
+  // use the unscaled last coefficient as the brightness correction.
+  let dx = -pmul(step[0], d[0], z);
+  let dy = -pmul(step[1], d[1], z);
+  let third = -pmul(step[2], d[2], z);
   var job = current(j);
-  let q0 = pmul(step[0], call.invS, z);
-  let q1 = pmul(step[1], call.invS, z);
+  let q0 = pmul(dx, call.invS, z);
+  let q1 = pmul(dy, call.invS, z);
   if (call.model == 1u) {
-    let e = padd(1.0, pmul(step[2], call.invS, z), z);
-    let r = pmul(step[3], call.invS, z);
+    let rotation = -pmul(step[3], d[3], z);
+    let brightness = -pmul(step[4], d[4], z);
+    let e = padd(1.0, pmul(third, call.invS, z), z);
+    let r = pmul(rotation, call.invS, z);
     let a = job.six0.x; let b = job.six0.y; let tx = job.six0.z; let c = job.six0.w; let dd = job.six1.x; let ty = job.six1.y;
     job.six0 = vec4f(padd(pmul(e, a, z), -pmul(r, c, z), z), padd(pmul(e, b, z), -pmul(r, dd, z), z),
       padd(padd(pmul(e, tx, z), -pmul(r, ty, z), z), q0, z), padd(pmul(r, a, z), pmul(e, c, z), z));
     job.six1 = vec4f(padd(pmul(r, b, z), pmul(e, dd, z), z), padd(padd(pmul(r, tx, z), pmul(e, ty, z), z), q1, z),
-      padd(job.six1.z, step[4], z), job.six1.w);
+      padd(job.six1.z, brightness, z), job.six1.w);
   } else {
     job.six0.z = padd(job.six0.z, q0, z);
     job.six1.y = padd(job.six1.y, q1, z);
-    job.six1.z = padd(job.six1.z, step[2], z);
+    job.six1.z = padd(job.six1.z, third, z);
   }
   jobs[j] = job;
 }

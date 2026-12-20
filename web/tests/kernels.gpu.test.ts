@@ -106,6 +106,14 @@ const PLANTS: Record<string, { kernel: Kernel } & Plant> = {
   'align-unpinned': { kernel: 'align', file: 'normal.wgsl', from: 'padd(pmul(padd(pmul(-0.75, x, z), 3.75, z), x, z), -6.0, z)', to: '(padd(pmul(-0.75, x, z), 3.75, z) * x - 6.0)' },
   'align-quotient': { kernel: 'align', file: 'align.wgsl', from: 'divCR(select(0.0, 1.0, valid), pmul(g, g, z), z)', to: '(select(0.0, 1.0, valid) / pmul(g, g, z))' },
   'align-root': { kernel: 'align', file: 'align.wgsl', from: 'd[a] = divCR(1.0, pinSqrt(hs[a][a], z), z);', to: 'd[a] = divCR(1.0, sqrt(hs[a][a]), z);' },
+  'align-raw-brightness': {
+    kernel: 'align', file: 'align.wgsl',
+    from: 'padd(job.six1.z, brightness, z)', to: 'padd(job.six1.z, select(brightness, step[4], iter.it == 1u), z)',
+  },
+  'align-raw-third': {
+    kernel: 'align', file: 'align.wgsl',
+    from: 'padd(job.six1.z, third, z)', to: 'padd(job.six1.z, select(third, step[2], iter.it == 1u), z)',
+  },
   'align-solve-quotient': { kernel: 'align', file: 'align.wgsl', from: 'hs[a][c] = divCR(v, l, z);', to: 'hs[a][c] = v / l;' },
   'align-mean': { kernel: 'align', file: 'align.wgsl', from: 'mean = divOdd(mean, m);', to: 'mean = mean / f32(m);' },
   // (pin1 step 5, step 4's review K2) a deterministic quotient that is not the exact one: seen only by the solves whose
@@ -208,6 +216,13 @@ describe.for(POWERS)('the pinned kernels\' words on %s', (power) => {
     expect(r.uncaptured).toEqual([])
     expect(r.words).toBeGreaterThan(LEAST[kernel])
     expect({ apart: r.apart, first: r.first }).toEqual({ apart: 0, first: [] })
+    if (kernel === 'align') {
+      for (const model of ['translation', 'similarity']) {
+        expect(r.stages[`brightness ${model}`]).toMatchObject({ words: 8, apart: 0 })
+        const repeats = r.info.vendor === 'apple' ? 512 : 1
+        expect(r.stages[`solve wide ${model} 0`]?.words).toBe(512 * 8 * repeats)
+      }
+    }
     if ('odd' in r) {
       // divOdd and divCR of the same sum by the same count: both correctly rounded, so the same bits
       for (const v of Object.values(r.odd as Record<string, { apart: number, oddOff: number, crOff: number }>)) expect(v).toEqual({ apart: 0, oddOff: 0, crOff: 0 })

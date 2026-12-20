@@ -274,6 +274,14 @@ const actual = {
 const COUNTS = join(import.meta.dirname, 'counts.json')
 
 describe('the real shaders', () => {
+  it('writes each raw alignment coefficient only in back substitution', () => {
+    // On Apple the last iteration of the in-place scaling loop could leave the raw brightness step in the job.
+    const code = sources.find((s) => s.name === 'align.wgsl')!.text.replace(/\/\/[^\n]*/g, '')
+    const writes = code.match(/\bstep\s*\[[^\]]+\]\s*=(?!=)[^;]+;/g)
+    expect(writes).toHaveLength(1)
+    expect(writes![0]).toContain('divCR(')
+  })
+
   it('are found', () => {
     expect(files.length, 'the scan found no file at all, so it proves nothing').toBeGreaterThan(20)
     const total = Object.values(actual.counts).flatMap((c) => Object.values(c)).reduce((s, n) => s + n, 0)

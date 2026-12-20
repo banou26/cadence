@@ -10022,6 +10022,13 @@ equal to the bit) should be read first at these places:
   energies' 1 + q^2 and sums, decisive's sums of squares and the means' division, and identity.wgsl's 1 + q^2 (Tongari
   18959's `bounds` on the AMD part).
 
+ON THIS MAC ALL OF THIS STEP'S CHANGE IN THE PAIRS IS IN THE SIMILARITY'S PLACE (the non-author review ran it): the
+old pairs.wgsl of 3651ace against the new model gives 21,062 kernel words apart (energies 19,490, the energies' table
+2, rbest 793, okKeys 777), and the old similarity place alone, put into the new text, gives the same 21,062. The old
+identity.wgsl and interval.wgsl give 0 apart: the identity's reading and bound are the same bits as before here. So
+Apple's compiler fused or regrouped the old place (plain `+` after `prod`); the reference's seeds tests (steps, keeps,
+prunes) should be read first at the place.
+
 ### The words
 
 exactOf's words have 4,096 cases (4,074 before): the 22 cases left under the plan's 4,096, at the end, for the
@@ -10044,7 +10051,7 @@ similarities whose six numbers have full significands), tau 3/255, the library's
 
 | Kernel | What runs | Words |
 | --- | --- | --- |
-| pairs | prepRange, prepAround (and prepAround with FULL_LUMA on drawn f32 frames, halfP's two arms), energies (alive 0 to 4) and its table, decisive (kept 0, 1 and 4, cells on: 249,399 points decided, 360 cells won), gains and rbest, okKeys and ranks | 12,182,467 |
+| pairs | prepRange, prepAround (and prepAround with FULL_LUMA on drawn f32 frames, halfP's two arms), energies (alive 0 to 4) and its table, decisive (kept 0, 1 and 4, cells on: 249,399 points decided, 360 cells won), decisive again on made-up means whose every cell's sum of squares is told or the f32 above it (the repair, below), gains and rbest, okKeys and ranks | 12,765,683 |
 | identity | reading (r0 and its count) on B moved by (3.25, -1.5) and by (0.375, -0.25), bound on both, and bound alone on a made-up r0 whose every cell's energy is 2 tau^2 or the f32 above it (32,012 of 32,400 cells exactly) | 1,036,805 |
 
 On this Mac every word is the model's on both adapters, and none is -0. tests/kernel-model.test.ts holds the model to
@@ -10065,12 +10072,25 @@ Which input catches what (planted with `CADENCE_PLANT`, each in turn; words apar
 | mix4-split-identity | the same in the identity's module | 8,868 (r0) |
 | identity-quotient | the bound's divCR as `/` | 1 (the made-up r0's count: 245,580 against 269,580) |
 | identity-fused | the bound's 1 + q^2 as one fma | 1 (the same count: 238,605) |
+| pairs-sumsq-order | decisive's sum of squares in reverse order (the repair) | 404,060 (the made-up means: mask 379,788, cells 24,271, counts 1) |
+| pairs-sumsq-fused | decisive's sum of squares as `s = fma(d, d, s)` (the repair) | 339,133 (the made-up means: mask 318,835, cells 20,297, counts 1) |
 
 The regrouped mean shows on 2 words only: the sum of nine halves is exact in f32 but where tiny and larger values meet
 (the dark corner). The bound's quotient reaches no word of the real frames: a cell's energy is not written, and it
-moves the count only where it crosses 2 tau^2; the made-up r0 puts every cell there. A fused square in decisive's sum
-(`s = fma(d, d, s)`) gave 0 words apart: that sum reaches a word only through its comparison with told, in the 360
-cells a candidate wins. It is not a plant; exactOf's words hold that combination.
+moves the count only where it crosses 2 tau^2; the made-up r0 puts every cell there.
+
+DECISIVE'S SUM OF SQUARES (the repair, review K1). On the frames above that sum reaches a word only through its
+comparison with told, in the 360 cells a candidate wins, and no input put it near told: the builder's fused square
+and the reviewer's reversed sum gave 0 words apart. So decisive runs a second time on made-up inputs
+(harness/kernels.ts `decisiveEdge`): two kept candidates, the identity (read at x + 1, y + 1 through made-up
+positions) and the translation by 0 (read at x, y), so every reading is one corner of the means table; A's luma and B's
+ranges 0, so r = 0 at every point and no point decides alone; the energies given (1 and 3), so the identity wins all
+32,400 cells. The identity's means are drawn differences d (the translation's are 0). The 16th d of each cell is
+chosen so that the cell's sum of the d^2 in point order is told itself (no point kept) or the f32 above it (16 points
+kept), alternately, and of up to 8 draws a cell the one where the reversed sum and the sum with fused squares also
+fall on the other side of told. The host counts 24,271 cells where the reversed sum crosses and 20,297 where the fused
+one does; the planted faults move exactly those cells' counts (the table). Unplanted: every word the model's, on both
+adapters.
 
 ### The card's own answers before and after (this Mac, 26 shots, two runs and two engines)
 
@@ -10143,6 +10163,33 @@ and 1.010. The kinds whose text did not change read 0.976 to 1.175 (highpass), t
 pairs run, a pair's energies run in up to three passes and decisive in one or more prunings, so the seeds' total for a
 pair rises more than this sum says; the AMD part's numbers, and whether the twins stay, are the lead's.
 
+THE SEEDS' TOTAL (the repair, review K2). The kinds above are not the seeds' total, and the shots' records log no
+submit of the seeds. So `CADENCE_SEEDS_COST=1` (tests/kernels.gpu.test.ts, harness/seeds-cost.ts) runs the library's
+scout with its seeds on a made-up shot of 24 frames (a texture panned by (3.25, -1.5) pixels a frame and a block that
+moves on its own), one warm run and 7 timed, every kind's passes summed on the GPU's clock (src/submit.ts). The same
+file and test were copied into a clone of 3651ace (before), and into a clone of this step with the old `bi` and `mix4`
+in place of the twins in pairs.wgsl and interval.wgsl (twinless, as the kinds' measure above). One session a tree,
+alternated: 5 of 3651ace, 8 of this build, 3 twinless (35, 56 and 21 runs). Every run: verdict "goes on", 23 pairs, 3
+candidates a pair, the same in every tree. Medians, ms a run (the whole shot):
+
+| Power | Kinds | 3651ace | this build | ratio | twinless | ratio |
+| --- | --- | --- | --- | --- | --- | --- |
+| default | the seeds (every kind after the scout's own) | 332.86 | 360.25 | 1.082 | 316.41 | 0.951 |
+| default | the pairs' kinds (rbest, bound, energies, decisive) | 62.98 | 105.22 | 1.671 | 58.85 | 0.934 |
+| default | the scout's own (its still counts and picks read with interval.wgsl) | 23.59 | 26.54 | 1.125 | 23.27 | 0.986 |
+| low-power | the seeds | 337.38 | 359.01 | 1.064 | 310.44 | 0.920 |
+| low-power | the pairs' kinds | 63.57 | 104.92 | 1.651 | 57.87 | 0.910 |
+
+Per kind on the default adapter: rbest 9.63 to 29.62 (3.075), energies 20.77 to 34.37 (1.655), decisive 28.25 to
+37.26 (1.319), bound 3.21 to 3.93 (1.224); twinless each 0.949 to 1.007 of 3651ace. The kinds this step did not touch
+(the transform, scale, zoom, refine, quantile, union) read 0.90 to 0.99 of 3651ace in this build and in the twinless
+one: the sessions of the 3651ace clone read about 5% high, so the ratio of the total understates this step's share.
+Counted against 3651ace's total, the pairs' kinds alone add 42.2 ms, 12.7% of 332.86. The longest pass grew from 14.75
+to 25.10 ms (rbest, 24.64; twinless 12.32); the longest job 1.84 and 1.38 ms. SO ON THIS MAC THE SEEDS' TOTAL IS OVER
+THE PLAN'S +5% LINE WITH THE TWINS (about +8% measured, +12.7% in the pairs' kinds), AND UNDER IT TWINLESS. This
+shot's pairs have 3 candidates; real pairs have up to 13, where the pairs' kinds weigh more. The AMD part's total is
+the lead's (the commands below).
+
 ### What ran
 
 On this Mac:
@@ -10152,7 +10199,11 @@ On this Mac:
 - `npm run test:gpu-local`: 32 of 32 (42.5 s), and each planted fault above red on both adapters;
 - `npm run stage:alpha` in scratch: index.js and the three type files are the same bytes as at 94f42e4; the worker grew
   from 760,106 to 768,378 bytes;
-- the 26 shots twice in Chromium and once in WebKit, and the cost above.
+- the 26 shots twice in Chromium and once in WebKit, and the cost above;
+- the repair (it changed no shader and no library file, so no new build and no shots): the plants pairs-sumsq-order
+  and pairs-sumsq-fused red on both adapters, then green; the seeds' total above; then `npm run test:gpu-local`, 32
+  of 32 (41.2 s), pairs 12,765,683 words on each adapter, every one the model's; the unit project 2,170 passed and 84
+  skipped; `npm run check` 0 problems in 306 files.
 
 Not run: anything on the PC. The reference's hardware tests (tests/seeds.gpu.test.ts with its steps, keeps and prunes;
 tests/scout.gpu.test.ts), the kernel words on the 5090 and the integrated AMD adapter, the 80 shots on three cards and
@@ -10166,6 +10217,10 @@ From `web/`, on this Mac (the PC through `rig/run.sh`, `npm run test:gpu`):
 CADENCE_OUT="$out" npm run test:gpu-local
 CADENCE_PLANT=pairs-quotient CADENCE_OUT="$out" npm run test:gpu-local -- tests/kernels.gpu.test.ts   # must fail
 CADENCE_COST=1 CADENCE_OUT="$out" npm run test:gpu-local -- tests/kernels.gpu.test.ts                 # results/kernel-cost-<power>.json
+CADENCE_PLANT=pairs-sumsq-order CADENCE_OUT="$out" npm run test:gpu-local -- tests/kernels.gpu.test.ts -t pairs   # must fail
+# the seeds' total: in this tree, then in a clone of the commit before with harness/seeds-cost.ts, its entry in
+# harness/main.ts and this tests/kernels.gpu.test.ts copied in; sessions alternated
+CADENCE_SEEDS_COST=1 CADENCE_COST_RUNS=7 CADENCE_OUT="$out" npm run test:gpu-local -- tests/kernels.gpu.test.ts -t total   # results/seeds-cost-<power>.json
 # $pin4_26: a folder of links to the 26 shots' records of mac-pin4-on-80 (a shot on one side only fails --require)
 node tools/stages-compare.ts "$pin4_26" "$records/mac-pin5-on-26-b" --require shot,cuts,planes,luma16,luma32,scout,seeds.fft,seeds.zoom
 node tools/stages-compare.ts "$records/mac-pin5-on-26-a" "$records/mac-pin5-on-26-b"   # the two runs first

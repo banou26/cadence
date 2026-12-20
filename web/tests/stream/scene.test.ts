@@ -5,7 +5,18 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vite-plus/test'
 import { readScene, saveScene } from '../../tools/scene.ts'
-import { checkArchive, checkPlayback } from './scenes.ts'
+import { checkArchive, checkPan, checkPlayback } from './scenes.ts'
+
+it('checks the in-between as well as the total distance of the synthetic pan', () => {
+  const pattern = (offset: number) => Array.from({ length: 800 * 18 }, (_, i) => ((i + offset) * 39) % 251)
+  const first = pattern(0)
+  checkPan([first, pattern(1), pattern(100)])
+  expect(() => checkPan([first, pattern(1)])).toThrow()
+  expect(() => checkPan([first, first, pattern(100)])).toThrow()
+  expect(() => checkPan([first, pattern(1), pattern(99)])).toThrow()
+  const blank = pattern(0).fill(0)
+  expect(() => checkPan([blank, blank, blank])).toThrow()
+})
 
 it('notices an unregistered clip, a missing clip and a duplicate case without reading media', () => {
   checkArchive(['pan', 'credits'], ['credits.mkv', '.DS_Store', 'pan.mkv'])

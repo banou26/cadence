@@ -75,6 +75,7 @@ declare global {
     sceneError?: string
     sceneTrace?: Hashed
     scenePictures: { from: number, to: number, at: number, received: number }[]
+    panSamples: number[][]
   }
 }
 
@@ -151,6 +152,26 @@ if (import.meta.main) {
   }
 }
 
+/** The synthetic camera in clip.py advances 6 of 1920 columns per drawing.
+ * At 800 columns the next in-between advances one, and 40 drawings advance 100. */
+export const checkPan = (samples: number[][]) => {
+  assert.equal(samples.length, 3, 'Missing pictures for the synthetic pan')
+  for (const shift of [1, 100]) {
+    const a = samples[0]!, b = samples[shift === 1 ? 1 : 2]!
+    const error = (distance: number) => {
+      let sum = 0
+      for (let y = 0; y < 18; y++) for (let x = 4; x < 695; x++) {
+        const i = 800 * y + x
+        sum += Math.abs(a[i + distance]! - b[i]!)
+      }
+      return sum
+    }
+    const expected = error(shift)
+    const other = Math.min(error(0), error(shift - 1), error(shift + 1))
+    assert(expected < other * 0.8, `Incorrect pan distance or blank picture at ${shift} columns (residuals ${expected}, ${other})`)
+  }
+}
+
 /** Check the selected interval in the installed player. Synthetic inputs start at zero.
  * Archived inputs use the saved timestamp of their first video picture. */
 export const replay = async (page: Page, origin: string, file: string, scene: Omit<Scene, 'sha256'>,
@@ -164,8 +185,9 @@ export const replay = async (page: Page, origin: string, file: string, scene: Om
     errors.push('Unexpected request to ' + url.pathname)
     return route.abort()
   })
-  await page.addInitScript((trace: boolean) => {
+  await page.addInitScript(({ trace, sample }) => {
     window.scenePictures = []
+    window.panSamples = []
     window.Worker = new Proxy(Worker, {
       construct(target, args: ConstructorParameters<typeof Worker>) {
         const worker = new target(...args)
@@ -176,6 +198,16 @@ export const replay = async (page: Page, origin: string, file: string, scene: Om
             if (data.type === 'picture') {
               const at = document.querySelector('video')!.currentTime
               window.scenePictures.push({ from: data.from, to: data.to, at, received: performance.now() })
+              if (sample && (window.panSamples.length === 1 ||
+                (data.join.pts !== null && [78, 118].includes(Math.round(data.join.pts * 24000 / 1001))))) {
+                const c = new OffscreenCanvas(800, 18).getContext('2d', { willReadFrequently: true })!
+                if (sample === 'portrait') {
+                  c.translate(0, 18)
+                  c.rotate(-Math.PI / 2)
+                  c.drawImage(data.image, 0, 0, 18, 800)
+                } else c.drawImage(data.image, 0, 0, 800, 18)
+                window.panSamples.push(Array.from(c.getImageData(0, 0, 800, 18).data.filter((_, i) => i % 4 === 1)))
+              }
             }
             if (data.type === 'original') window.sceneError = data.reason
             if (kept && data.type === 'diagnostic-stage') {
@@ -194,7 +226,7 @@ export const replay = async (page: Page, origin: string, file: string, scene: Om
         return worker
       },
     })
-  }, !!scene.check)
+  }, { trace: !!scene.check, sample: raster && (raster[1] > raster[0] ? 'portrait' : 'landscape') })
   await page.goto(origin)
   await page.locator('input[type=file]').first().setInputFiles(file)
   await page.waitForFunction(() => (document.querySelector('video')?.readyState ?? 0) >= 2)
@@ -296,6 +328,7 @@ export const replay = async (page: Page, origin: string, file: string, scene: Om
   assert.equal(await page.evaluate(() => window.sceneError), undefined)
   checkPlayback(start, end, scene.outputs, !!scene.cores || !!raster, visible, await page.evaluate(() => window.scenePictures))
   if (raster) {
+    checkPan(await page.evaluate(() => window.panSamples))
     const sizes = await video.evaluate((v: HTMLVideoElement) => {
       const layer = document.querySelector<HTMLCanvasElement>('canvas[data-video-layer]')!
       return { overlay: [layer.width, layer.height], aspect: v.videoWidth / v.videoHeight }

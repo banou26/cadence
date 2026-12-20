@@ -133,12 +133,14 @@ checks the pictures, mode switches and playback buffer, revisits the buffered en
 It rejects any request for video or analysis data. Only the checker knows when the synthetic pans start.
 Set `CADENCE_BUFFERED_END=0` only when checking an older host without buffered continuation.
 
-The installed check also generates short SD, anamorphic, unaligned-width, HD, portrait,
-widescreen and UHD versions of the synthetic pan. It verifies the output dimensions,
-aspect ratio, all 150 delivered pictures and one continuous visible interval. Temporary
+The installed check also generates short versions of the synthetic pan from 320 by 240
+through UHD, including both 480-line and 576-line anamorphic video. It verifies the
+output dimensions, aspect ratio, all 150 delivered pictures and one continuous visible
+interval. It measures the pan distance in the pixels of the first in-between after a
+known drawing and again 40 drawings later. Temporary
 files are removed after the run. To run just these cases use
 `npm run test:sizes -- ../examples/media-player "$clip" chromium` under the same cap.
-Append one or more of `sd dvd unaligned hd portrait wide uhd` to select cases.
+Append one or more of `qvga sd dvd pal unaligned hd portrait wide uhd` to select cases.
 They require FFmpeg with libx264 and libx265 and a current [decoder](decoder/README.md).
 Request `8k` explicitly on a machine that plays 7680 by 4320 AVC. This case
 checks the GPU size limit and requires extra memory.

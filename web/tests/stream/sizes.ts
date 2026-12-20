@@ -8,14 +8,16 @@ import { join } from 'node:path'
 import { replay } from './scenes.ts'
 
 const cases = [
+  { id: 'qvga', size: [320, 240], sd: true },
   { id: 'sd', size: [640, 480], sd: true },
-  { id: 'dvd', size: [720, 480], sd: true, anamorphic: true },
+  { id: 'dvd', size: [720, 480], sd: true, ratio: '8/9', overlay: [720, 540] },
+  { id: 'pal', size: [720, 576], sd: true, ratio: '16/15', overlay: [768, 576] },
   { id: 'unaligned', size: [854, 478] },
   { id: 'hd', size: [1280, 720] },
   { id: 'portrait', size: [720, 1280], portrait: true },
   { id: 'wide', size: [1920, 800], hevc: true },
   { id: 'uhd', size: [3840, 2160] },
-  { id: '8k', size: [7680, 4320] },
+  { id: '8k', size: [7680, 4320], overlay: [3861, 2172] },
 ] as const
 
 /** Re-encode only the first pan of the synthetic live.mkv and its two still neighbours.
@@ -32,7 +34,7 @@ export const checkSizes = async (context: BrowserContext, origin: string, source
       const [w, h] = c.size
       const scale = 'portrait' in c ? `${h}:${w}:flags=lanczos,transpose=clock` : `${w}:${h}:flags=${large ? 'bilinear' : 'lanczos'}`
       const matrix = 'sd' in c ? 'smpte170m' : 'bt709'
-      const ratio = 'anamorphic' in c ? '8/9' : '1'
+      const ratio = 'ratio' in c ? c.ratio : '1'
       const codec = large ? ['-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-tune', 'zerolatency'] : 'hevc' in c
         ? ['-c:v', 'libx265', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p10le', '-x265-params', 'log-level=error:pools=1:frame-threads=2:open-gop=0:scenecut=0']
         : ['-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-x264-params', 'open-gop=0:scenecut=0']
@@ -45,7 +47,7 @@ export const checkSizes = async (context: BrowserContext, origin: string, source
       try {
         await replay(page, origin, file, {
           id: c.id, start: 3003, end: 5506, mode: 'Auto', outputs: 150,
-        }, { from: 0 }, large ? [3861, 2172] : 'anamorphic' in c ? [720, 540] : c.size)
+        }, { from: 0 }, 'overlay' in c ? c.overlay : c.size)
       } catch (error) {
         throw new Error(`${w} by ${h} playback failed`, { cause: error })
       } finally { await page.close() }

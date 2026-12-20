@@ -3,7 +3,11 @@
 // bound B of out/agents/carbon1/stopbound/proof.txt: the points the identity fails (over tau) or whose cell's
 // Geman-McClure energy is over twice the least, which bounds every candidate's decisive support.
 
-// tau2 is f32(tau * tau) and inv f32(1 / f32(tau)): torch divides by a scalar as a multiply by its float reciprocal
+// tau2 is f32(tau * tau) and inv f32(1 / f32(tau)): torch divides by a scalar as a multiply by its float reciprocal.
+// (pin1, step 5) Pinned: every product and sum of the bound rounded alone (pmul, padd) in the order written before, the
+// energy's quotient r^2 / (1 + q^2) by divCR (correctly rounded, as CUDA divides), 2 tau^2 by pmul (exact). The zero is
+// `params.zero` (binding 2, byte 16), written by the host as the bits of +0 (src/seeds/index.ts bounds,
+// src/scout/index.ts). The reading's arithmetic is interval.wgsl's.
 struct Params { four: f32, tau: f32, tau2: f32, inv: f32, zero: f32, slot: u32, p0: u32, p1: u32 }
 
 const PW: u32 = 960u;
@@ -45,19 +49,20 @@ fn bound(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_inde
   if (li == 0u) { atomicStore(&found, 0u); }
   workgroupBarrier();
   if (g.x < PW / CELL && g.y < PH / CELL) {
+    let z = params.zero;
     var sum = 0.0;
     var failed = 0u;
     for (var dy = 0u; dy < CELL; dy++) {
       for (var dx = 0u; dx < CELL; dx++) {
         let r = r0[(CELL * g.y + dy) * PW + CELL * g.x + dx];
-        let q = prod(r, params.inv, params.zero);
-        let e = div(prod(r, r, params.zero), 1.0 + prod(q, q, params.zero));
-        sum = sum + e;
+        let q = pmul(r, params.inv, z);
+        let e = divCR(pmul(r, r, z), padd(1.0, pmul(q, q, z), z), z);
+        sum = padd(sum, e, z);
         if (!(r <= params.tau)) { failed++; }
       }
     }
-    let energy = sum + params.tau2;
-    let n = select(failed, CELL * CELL, energy > 2.0 * params.tau2);
+    let energy = padd(sum, params.tau2, z);
+    let n = select(failed, CELL * CELL, energy > pmul(2.0, params.tau2, z));
     if (n > 0u) { atomicAdd(&found, n); }
   }
   workgroupBarrier();

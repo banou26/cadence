@@ -13,7 +13,11 @@ import { alignOn as alignLinks } from '../src/link/measure.ts'
 import { alignOn as alignSeeds } from '../src/seeds/align.ts'
 import { IDENTITY_MATRIX } from '../src/seeds/host.ts'
 import { matrixOf } from '../src/record/track.ts'
+import { pacer } from '../src/pace.ts'
 import { engine } from '../src/render/index.ts'
+import { scout } from '../src/scout/index.ts'
+import { seedsOn } from '../src/seeds/index.ts'
+import { submitter, tally } from '../src/submit.ts'
 import { BT709, lumaParams } from '../src/source/host.ts'
 import { transformOn } from '../src/seeds/transform.ts'
 import i420 from '../src/wgsl/i420.wgsl?raw'
@@ -250,4 +254,31 @@ it('the luma rows give i420 and luma32 the zero +0 at the offset their structs d
   for (const [code, row] of [[i420, lumaParams(BT709, true)], [luma32, lumaParams(BT709)], [luma32, lumaParams(BT709, true)]] as const) {
     expect(new DataView(row.buffer).getUint32(at(code), true)).toBe(0)
   }
+})
+
+// (pin1 step 5) the scout compiles interval.wgsl with still.wgsl and with identity.wgsl: the still test's samples and
+// counts, the picks' readings and the bound, each given params.zero +0, set by the host
+it('the scout\'s still test, readings and bound are given the zero +0, set, in every bind group it makes', async () => {
+  const { g, zeros } = watched()
+  const s = await scout(g)
+  const frames = Array.from({ length: 6 }, () => storage(g.device, 16))
+  const r = await s.run(frames)
+  expect(r.verdict).toBe('still')
+  await s.reading(frames[0]!, frames[1]!)
+  expect(kinds(zeros)).toEqual(['bound', 'count', 'reading', 'samples'])
+  expect(zeros.filter((z) => z.binding !== 2)).toEqual([])
+  expect(zeros.filter((z) => z.bits !== 0 || !z.set)).toEqual([])
+})
+
+// (pin1 step 5) the seeds' bound (identity.wgsl and interval.wgsl) at every linked pair
+it('the seeds\' bound is given the zero +0, set, in every bind group it makes', async () => {
+  const { g, zeros } = watched()
+  const engine = await seedsOn(g)
+  const frames = Array.from({ length: 4 }, () => storage(g.device, 16))
+  const sub = submitter(g, pacer())
+  await engine.bounds(frames, [[0, 1], [1, 2], [2, 3]], 4 / 255, sub, tally())
+  const own = zeros.filter((z) => z.label === 'reading' || z.label === 'bound')
+  expect(kinds(own)).toEqual(['bound', 'reading'])
+  expect(own.length).toBe(6)
+  expect(zeros.filter((z) => z.bits !== 0 || !z.set)).toEqual([])
 })

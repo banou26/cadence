@@ -8,7 +8,7 @@
     "gate.wgsl": {"-": 10, "*": 3, "+": 16, "call bi": 1, "call div": 1, "call movedAt": 2, "call prod": 5, "call prod3": 4, "call readPosition": 1, "call sampledRange": 1, "call texel": 7, "f32 of int": 1},
     "holds.wgsl": {"-": 1, "f32 of int": 3},
     "i420.wgsl": {"call half": 2},
-    "identity.wgsl": {"*": 1, "+": 3, "call div": 1, "call prod": 3},
+    "identity.wgsl": {},
     "interval.wgsl": {},
     "luma32.wgsl": {},
     "maps.wgsl": {},

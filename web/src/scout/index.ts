@@ -230,6 +230,8 @@ export const scout = async (g: Gpu, pace: Pace = pacer(), before?: BeforeSubmit)
     const counts = storage(device, 16)
     const data = new DataView(new ArrayBuffer(32))
     data.setFloat32(0, FOUR, true)
+    // the zero interval.wgsl's pinned read takes (identity.wgsl's Params.zero): the bits of +0, written
+    data.setFloat32(16, 0, true)
     const p = uniform(device, new Uint8Array(data.buffer))
     const encoder = device.createCommandEncoder()
     const pass = encoder.beginComputePass()

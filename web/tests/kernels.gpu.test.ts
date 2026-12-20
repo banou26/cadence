@@ -24,7 +24,8 @@ import { call, openHarness, writeResult } from './rig.ts'
 // - a fused cubic weight or a regrouped tap sum: drawn levels and places, so every weight and tap has full significands;
 // - a regrouped sum of the normal equations (a lane's, the tree's, the blocks'): drawn samples and partial sums;
 // - a plain quotient or root: the loss weight 1 / g^2 at every point, and the solves' 1 / sqrt, Cholesky and
-//   substitutions over 2,348 solves (2,048 of made-up sums).
+//   substitutions over 4,396 solves (4,096 of made-up sums, half of them with diagonals 2^20 or more apart, where the
+//   diagonals' mean by divOdd shows: step 4's review K2).
 // CADENCE_PLANT=<name> plants one fault of PLANTS (one named call replaced by the plain operation, or an operand order
 // changed) into the module the card compiles: the test must then fail (the red runs of web/NOTES.md, 20 Dec 2026).
 // CADENCE_COST=1 also times the transform's, the peaks', the maps', the zoom's and the refinement's kinds against the kernel
@@ -71,6 +72,9 @@ const PLANTS: Record<string, { kernel: Kernel } & Plant> = {
   'align-root': { kernel: 'align', file: 'align.wgsl', from: 'd[a] = divCR(1.0, pinSqrt(hs[a][a], z), z);', to: 'd[a] = divCR(1.0, sqrt(hs[a][a]), z);' },
   'align-solve-quotient': { kernel: 'align', file: 'align.wgsl', from: 'hs[a][c] = divCR(v, l, z);', to: 'hs[a][c] = v / l;' },
   'align-mean': { kernel: 'align', file: 'align.wgsl', from: 'mean = divOdd(mean, m);', to: 'mean = mean / f32(m);' },
+  // (pin1 step 5, step 4's review K2) a deterministic quotient that is not the exact one: seen only by the solves whose
+  // diagonals are 2^20 or more apart (the damping 1e-6 of the mean is then of the small diagonal's size)
+  'align-mean-divn': { kernel: 'align', file: 'align.wgsl', from: 'mean = divOdd(mean, m);', to: 'mean = divN(mean, wholeP(m, z), z);' },
   'align-order': {
     kernel: 'align', file: 'align.wgsl',
     from: 'rows[r] = add3(add3(add3(mul3(stack(ix - 1, iy - 1 + r), wx.x, z), mul3(stack(ix, iy - 1 + r), wx.y, z), z),\n      mul3(stack(ix + 1, iy - 1 + r), wx.z, z), z), mul3(stack(ix + 2, iy - 1 + r), wx.w, z), z);',

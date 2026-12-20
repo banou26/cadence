@@ -474,13 +474,15 @@ const jobNear = (next: () => number, similarity: boolean, bit: number) => {
 }
 
 /** the solve's inputs on their own: `jobs` jobs of `blocks` partial sums each whose total is a scaled diagonal dominant
- * matrix (so the Cholesky stays real) with drawn diagonals over 2^-2 .. 2^8 and drawn right sides */
-const solveInputs = (next: () => number, model: number, jobs: number, blocks: number) => {
+ * matrix (so the Cholesky stays real) with drawn diagonals over 2^-2 .. 2^8 and drawn right sides. `wide` (pin1 step 5,
+ * step 4's review K2): one diagonal over 2^10 .. 2^14 and one over 2^-11 .. 2^-10, 2^20 or more apart, so that the
+ * damping (1e-6 of the diagonals' mean) is of the small diagonal's size and the mean's last bit shows there */
+const solveInputs = (next: () => number, model: number, jobs: number, blocks: number, wide = false) => {
   const m = model === 1 ? 5 : 3
   const partial = new Float32Array(jobs * blocks * 20)
   const u = () => P.ofBits(0x3f800000 | (next() & 0x7fffff)) - 1.5
   for (let j = 0; j < jobs; j++) {
-    const diag = Array.from({ length: m }, () => drawn(next, -2, 7))
+    const diag = Array.from({ length: m }, (_, a) => (wide && a === j % m ? drawn(next, 10, 13) : wide && a === (j + 1) % m ? drawn(next, -11, -11) : drawn(next, -2, 7)))
     const total = new Float64Array(20)
     let k = 0
     for (let a = 0; a < m; a++) for (let c = a; c < m; c++) total[k++] = a === c ? Math.abs(diag[a]!) : 0.3 * u() * Math.sqrt(Math.abs(diag[a]! * diag[c]!))
@@ -497,7 +499,7 @@ const solveInputs = (next: () => number, model: number, jobs: number, blocks: nu
  * after each sums pass, the jobs after each solve, the marks and jobs of load and the candidates after store, against
  * harness/kernel-model.ts. What catches what: the drawn levels and places give every cubic weight, tap and product full
  * significands (a fused weight or a regrouped sum moves words); the loss weight 1 / g^2 at every point, and the
- * 2,048 + 300 solves' roots and quotients (a card's own division or root is not correctly rounded on some). */
+ * 4,096 + 300 solves' roots and quotients (a card's own division or root is not correctly rounded on some). */
 const alignWords = async (g: Gpu, plant?: Plant) => {
   const { device } = g
   const code = alignModule(plant)
@@ -575,19 +577,21 @@ const alignWords = async (g: Gpu, plant?: Plant) => {
       M.alignStore(jobs, cands, which)
       compare(out, `refine ${model} store`, await readAll(device, candsB, cands.byteLength), cands)
     }
-    // the solve alone: 512 jobs of made-up sums a model, 3 blocks
-    for (const model of ['translation', 'similarity'] as const) {
-      const count = 512, blocks = 3
-      const c = callOf('H', model, 0, true, count, blocks)
-      const partial = solveInputs(next, c.model, count, blocks)
-      const jobs = Float32Array.from(Array.from({ length: count }, (_, j) => jobNear(next, model === 'similarity', j % 12)).flat())
-      const u = keep(uniform(device, callData('H', model, 0, true, count, blocks)))
-      const jobsB = keep(storage(device, jobs)), partialB = keep(storage(device, partial))
-      for (const it of [0, 5]) {
-        const itB = keep(uniform(device, iterData(1, it, 0)))
-        run(device, [[solveP, [u, itB, undefined, undefined, undefined, undefined, jobsB, partialB], count]])
-        M.alignSolve(c, jobs, count, it, partial)
-        compare(out, `solve ${model} ${it}`, await readAll(device, jobsB, jobs.byteLength), jobs)
+    // the solve alone: 512 jobs of made-up sums a model, 3 blocks; then 512 whose diagonals are 2^20 or more apart (K2)
+    for (const wide of [false, true]) {
+      for (const model of ['translation', 'similarity'] as const) {
+        const count = 512, blocks = 3
+        const c = callOf('H', model, 0, true, count, blocks)
+        const partial = solveInputs(next, c.model, count, blocks, wide)
+        const jobs = Float32Array.from(Array.from({ length: count }, (_, j) => jobNear(next, model === 'similarity', j % 12)).flat())
+        const u = keep(uniform(device, callData('H', model, 0, true, count, blocks)))
+        const jobsB = keep(storage(device, jobs)), partialB = keep(storage(device, partial))
+        for (const it of [0, 5]) {
+          const itB = keep(uniform(device, iterData(1, it, 0)))
+          run(device, [[solveP, [u, itB, undefined, undefined, undefined, undefined, jobsB, partialB], count]])
+          M.alignSolve(c, jobs, count, it, partial)
+          compare(out, `solve ${wide ? 'wide ' : ''}${model} ${it}`, await readAll(device, jobsB, jobs.byteLength), jobs)
+        }
       }
     }
     return result(g, 'align', out)

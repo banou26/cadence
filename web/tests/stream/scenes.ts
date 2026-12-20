@@ -29,6 +29,12 @@ const cases: Scene[] = [
       '269bc3f1824d3cdc814be1009c89f49e622614bb475032801513835fd4b05877',
       '19f9a2b4b1ff1ffce1e3dee0a823ae5e9261927eb18807ae1edcb3c05c1fa7ff',
     ] } },
+  { id: 'zoom-repeat', start: 1279238, end: 1284743, mode: 'Auto', outputs: 330,
+    sha256: '3e40c733da2c2073cac0edae4492fa22f2ea0964ebb2f48b74cf56eb86025c1c',
+    check: { stage: 'seeds.zoom', heldOutputs: [], hashes: [
+      '3c1214aa0c343d526ae75768d41b4834de42a8f839f9907ce18a2a6352a14adb',
+      '4daf8c5fb32895ad8f2a20c82e9153fbc7cb36aed539826b0afe5e2cfb235921',
+    ] } },
   { id: 'over-pan', start: 1003212, end: 1009176, mode: 'Auto', outputs: 357,
     sha256: '99bf2bfc380687947ea518ff0681e13c4bec12eb64ea31eebe79434c3ccf5b6b' },
   { id: 'over-holds', start: 1215132, end: 1222097, mode: 'Auto', outputs: 418, held: 124,

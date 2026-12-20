@@ -30,6 +30,11 @@ it.skipIf(!ffmpeg.stdout?.includes('libx264'))('keeps just the requested groups 
     const tags = execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'format_tags:stream=codec_type:stream_tags', '-of', 'json', file], { encoding: 'utf8' })
     expect(tags).not.toContain(dir)
     expect(JSON.parse(tags).streams).toMatchObject([{ codec_type: 'video' }])
+    const extra = join(dir, id + '.mkv')
+    execFileSync('ffmpeg', [
+      '-v', 'error', '-nostdin', '-i', file, '-map', '0:v:0', '-map', '0:v:0', '-c', 'copy', extra,
+    ])
+    expect(() => readScene(extra)).toThrow(/single video track/)
     expect(capture).toThrow(/EEXIST/)
     expect(() => saveScene(clips, 'long', source, 0, 30001)).toThrow()
     expect(() => saveScene(clips, 'whole', source, 0, 10000)).toThrow()

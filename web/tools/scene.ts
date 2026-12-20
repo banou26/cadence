@@ -6,12 +6,12 @@ import { chmodSync, linkSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
 
 type Packet = { pts_time: string, flags: string, data_hash: string }
-type Probe = { packets: Packet[], format: { duration: string, tags: Record<string, string> } }
+type Probe = { packets: Packet[], format: { duration: string, nb_streams: number, tags: Record<string, string> } }
 const ms = (packet: Packet) => Math.round(1000 * Number(packet.pts_time))
 const key = (packet: Packet) => packet.flags.includes('K')
 const probe = (path: string, interval: string) => JSON.parse(execFileSync('ffprobe', [
   '-v', 'error', '-select_streams', 'v:0', '-read_intervals', interval, '-show_packets', '-show_data_hash', 'sha256',
-  '-show_entries', 'packet=pts_time,flags,data_hash:format=duration:format_tags', '-of', 'json', path,
+  '-show_entries', 'packet=pts_time,flags,data_hash:format=duration,nb_streams:format_tags', '-of', 'json', path,
 ], { encoding: 'utf8', maxBuffer: 4 << 20, timeout: 30_000 })) as Probe
 
 const limit = 30_000
@@ -29,6 +29,7 @@ const fingerprint = (title: string, from: number, to: number, packets: Packet[],
 /** Read and validate the source name and time range embedded in a private scene. */
 export const readScene = (path: string) => {
   const { packets, format } = probe(resolve(path), '%31')
+  assert(format.nb_streams === 1 && packets?.length, 'Expected a single video track')
   const { title, CADENCE_CASE: id, CADENCE_FROM_MS, CADENCE_TO_MS } = format.tags
   const from = Number(CADENCE_FROM_MS), to = Number(CADENCE_TO_MS)
   assert(title && title === basename(title) && id && basename(path) === id + '.mkv', 'Missing or mismatched scene name')

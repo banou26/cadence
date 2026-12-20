@@ -7,6 +7,7 @@ import { readdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { resolve } from 'node:path'
 import { readScene } from '../../tools/scene.ts'
+import { selectVideo } from '../../tools/select-video.ts'
 import { hashesOf, spanOf, type Hashed } from '../../tools/stages-span.ts'
 
 type Scene = {
@@ -228,7 +229,7 @@ export const replay = async (page: Page, origin: string, file: string, scene: Om
     })
   }, { trace: !!scene.check, sample: raster && (raster[1] > raster[0] ? 'portrait' : 'landscape') })
   await page.goto(origin)
-  await page.locator('input[type=file]').first().setInputFiles(file)
+  await selectVideo(page, file)
   await page.waitForFunction(() => (document.querySelector('video')?.readyState ?? 0) >= 2)
   const video = page.locator('video').first()
   await video.evaluate((v: HTMLVideoElement) => { v.muted = true; v.pause() })

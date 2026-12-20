@@ -8,6 +8,7 @@ import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { resolve } from 'node:path'
 import { chromium, webkit } from 'playwright'
+import { selectVideo } from '../../tools/select-video.ts'
 import { checkScenes } from './scenes.ts'
 import { checkSizes } from './sizes.ts'
 
@@ -37,7 +38,7 @@ const check = async (page: Page, origin: string, fallback: boolean) => {
   })
   if (fallback) await page.addInitScript(() => { Object.defineProperty(navigator, 'gpu', { value: null }) })
   await page.goto(origin)
-  await page.locator('input[type=file]').first().setInputFiles(resolve(clip))
+  await selectVideo(page, clip)
   const video = page.locator('video').first()
   const layer = page.locator('canvas[data-video-layer]')
   const visible = page.locator('.summary .showing', { hasText: 'Cadence on screen' })

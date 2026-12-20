@@ -22,6 +22,7 @@ import { once } from 'node:events'
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { basename, join, relative, resolve } from 'node:path'
 import { chromium, webkit } from 'playwright'
+import { selectVideo } from './select-video.ts'
 import { measurementError, spanOf } from './stages-span.ts'
 
 type Job = { id: string, episode: string, video: string, start: number, end: number, count: number, before?: number }
@@ -138,15 +139,7 @@ try {
         for (const k in a.info) { const v = (a.info as unknown as Record<string, unknown>)[k]; if (typeof v !== 'function') out[k] = v }
         return out
       }, POWER)
-      await page.locator('input[type=file]').first().waitFor({ state: 'attached' })
-      if (cdp) {
-        // Playwright over CDP refuses files over 50 MB; the rig's Chrome is on this machine and reads the path itself
-        const s = await context.newCDPSession(page)
-        const { root } = await s.send('DOM.getDocument', { depth: 0 })
-        const { nodeId } = await s.send('DOM.querySelector', { nodeId: root.nodeId, selector: 'input[type=file]' })
-        await s.send('DOM.setFileInputFiles', { nodeId, files: [resolve(video)] })
-        await s.detach()
-      } else await page.locator('input[type=file]').first().setInputFiles(resolve(video))
+      await selectVideo(page, video)
       await page.waitForFunction(() => (document.querySelector('video')?.readyState ?? 0) >= 2, null, { timeout: 120_000 })
       await page.evaluate((t) => { const v = document.querySelector('video')!; v.muted = true; v.volume = 0; v.pause(); v.currentTime = t }, seekTo)
       await page.waitForFunction((at) => {

@@ -3,8 +3,9 @@ import type { BrowserContext, Page } from 'playwright'
 import type { Output } from '../../src/stream/messages.ts'
 
 import assert from 'node:assert/strict'
-import { readdirSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
 import { resolve } from 'node:path'
 import { readScene } from '../../tools/scene.ts'
 import { selectVideo } from '../../tools/select-video.ts'
@@ -46,6 +47,9 @@ const cases: Scene[] = [
     sha256: 'ddacee5663016b057dd3a95bb3f3c23d343d853cdd163e13f0601ac6e25557c4' },
   { id: 'over-short', start: 336336, end: 338547, mode: 'Keep', outputs: 133, afterAuto: true,
     sha256: 'e65c79bdfda8b8f5960652da53b0a29030888abb0b74e2575551fa43582d77ec' },
+  { id: 'over-brief', start: 355063, end: 358525, mode: 'Keep', outputs: 0, afterAuto: true,
+    reason: 'stationary detail contradicts the camera motion',
+    sha256: 'd34b6121cee5be4b32a5fd8c7668a0a90fe316240354ce502adb44878df9699d' },
   { id: 'over-late', start: 1284034, end: 1289540, mode: 'Keep', outputs: 330,
     sha256: '7076f07527514741d0f867173c95d754e82ab0c3d978e7ce92582f5009332eca' },
   { id: 'over-long', start: 986820, end: 999249, mode: 'Keep', outputs: 745,
@@ -344,16 +348,38 @@ export const replay = async (page: Page, origin: string, file: string, scene: Om
   console.log(scene.id, scene.afterAuto ? 'Auto to Keep' : scene.mode, reason, scene.outputs, 'outputs, overlay intervals', visible)
 }
 
+// The SD encode gives a different motion estimate despite showing the same drawings.
+// Generate it from the verified clip so the archive needs only one copy of this shot.
+const replayAnamorphic = async (page: Page, origin: string, file: string, scene: Scene, clip: { from: number }) => {
+  const directory = mkdtempSync(resolve(tmpdir(), 'cadence-anamorphic-'))
+  try {
+    const output = resolve(directory, 'short.mkv')
+    execFileSync('ffmpeg', [
+      '-v', 'error', '-nostdin', '-threads', '2', '-i', file, '-map', '0:v:0', '-map_metadata', '-1', '-filter_threads', '1',
+      '-vf', 'scale=720:480:flags=lanczos:in_color_matrix=bt709:out_color_matrix=bt601,setsar=32/27',
+      '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-threads', '2', '-pix_fmt', 'yuv420p', '-g', '24', '-bf', '3',
+      '-color_range', 'tv', '-colorspace', 'smpte170m', '-color_trc', 'smpte170m', '-color_primaries', 'smpte170m', output,
+    ], { timeout: 60_000 })
+    // Different encoder versions can rule out the motion earlier. All must deliver zero pictures.
+    await replay(page, origin, output, { ...scene, id: scene.id + '-sd', afterAuto: true, reason: undefined }, clip)
+  } finally { rmSync(directory, { recursive: true, force: true }) }
+}
+
 /** Replay real reports serially in the installed example. A requested case can never silently skip. */
 export const checkScenes = async (context: Pick<BrowserContext, 'newPage'>, origin: string, directory: string, ids: string[]) => {
   for (const scene of casesFor(directory, ids)) {
-    for (const afterAuto of scene.afterAuto ? [false, true] : [false]) {
+    const variants: ('direct' | 'switch' | 'anamorphic')[] = ['direct']
+    if (scene.afterAuto) variants.push('switch')
+    if (scene.id === 'nia-camera') variants.push('anamorphic')
+    for (const variant of variants) {
       const page = await context.newPage()
       try {
         const file = resolve(directory, scene.id + '.mkv')
-        await replay(page, origin, file, { ...scene, afterAuto }, clipFor(file, scene))
+        const clip = clipFor(file, scene)
+        if (variant === 'anamorphic') await replayAnamorphic(page, origin, file, scene, clip)
+        else await replay(page, origin, file, { ...scene, afterAuto: variant === 'switch' }, clip)
       } catch (error) {
-        throw new Error(scene.id + ' failed', { cause: error })
+        throw new Error(scene.id + ' ' + variant + ' failed', { cause: error })
       } finally { await page.close() }
     }
   }

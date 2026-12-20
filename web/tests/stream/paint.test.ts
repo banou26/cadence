@@ -169,7 +169,9 @@ describe('the frames for a checked output', () => {
       const matrices = Float64Array.from(Array.from({ length: 24 }, (_, n) => [1, 0, 6 * n, 0, 1, 0, 0, 0, 1]).flat())
       const pan = (await painter.begin(s, {
         frames: [24, 47], ...outputSpan([24, 47], 0, false), verdict: 'moved',
-        moved: { tau: 0.01, lead: 0, tracks: [{ model: 'translation', size: [1080, 1920], matrices, support: 1, frames: 24 }] },
+        moved: { tau: 0.01, lead: 0, tracks: [{ model: 'translation', size: [1080, 1920], matrices, support: 1, frames: 24 }],
+          held: [{ k: 2, t: 0.4, why: 'unverified camera motion' }] },
+        sourceHolds: new Set([2]),
       }))!
       await pan.prime(k)
       const columns = calls.find((c) => c.includes(' columns layout '))!.split(' ')[1]
@@ -177,6 +179,11 @@ describe('the frames for a checked output', () => {
       expect(events).toEqual(['draw'])
       expect((await pan.draw(k))?.frame).toBe(24)
       expect(events).toEqual(['draw', 'draw', 'transfer'])
+      // Output 61 is a fractional pose of this same drawing. A source copy must bypass the warp.
+      const before = calls.length
+      expect(await pan.draw(61)).toMatchObject({ frame: 24, sourceOnly: true })
+      expect(calls.slice(before)).not.toContain(`  setPipeline ${columns}`)
+      expect(events.slice(-2)).toEqual(['draw', 'transfer'])
     } finally { painter.destroy() }
     expect(made.every((b) => b.destroyed)).toBe(true)
   })

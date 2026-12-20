@@ -29,7 +29,7 @@ const pan = (count: number, px = 2): Track => ({
   matrices: Float64Array.from({ length: 9 * count }, (_, i) => (i % 9 === 2 ? px * Math.floor(i / 9) : [0, 4, 8].includes(i % 9) ? 1 : 0)),
 })
 
-it('rejects a burst over held drawings when only the slow tail has matching adjacent frames', () => {
+it('requires three directly aligned moves to confirm a burst contradicted by stationary drawings', () => {
   const track = pan(80, 0.25)
   for (let n = 0; n < track.frames; n++) track.matrices![9 * n + 2] = 0.25 * n + 18 * Math.min(32, n)
   const still: Track = { model: 'identity', support: 0.1, size: [H, W], frames: 80 }
@@ -40,10 +40,16 @@ it('rejects a burst over held drawings when only the slow tail has matching adja
   const got = plan.others[0]!.picks.map(() => ({ sides: [moved, held] }))
   const check = () => stationaryConflict(tracks, plan, slow, [{ track: 0, got }])
   expect(check()).toBe(true)
-  expect(plan.others[0]!.picks).not.toContain(2)
+  // Confirmations need not fall on the eight colour samples. The slow tail
+  // has many matches but none distinguishes the proposed burst from a hold.
+  for (const n of [2, 5, 8]) expect(plan.others[0]!.picks).not.toContain(n)
   slow.add(2)
+  expect(check()).toBe(true)
+  slow.add(5)
+  expect(check()).toBe(true)
+  slow.add(8)
   expect(check()).toBe(false)
-  slow.delete(2)
+  slow.delete(8)
   expect(stationaryConflict(tracks, plan, slow, [{ track: 1, got }])).toBe(false)
   got[3]!.sides[1] = moved
   expect(check()).toBe(false)

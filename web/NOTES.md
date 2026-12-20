@@ -11141,3 +11141,50 @@ and the overlay stayed visible across the whole converted interval.
 All used the same 300 ms target. The permanent test holds a draw open
 while the playback clock advances 315 ms. A longer interruption can
 still exhaust the queue and expose the video.
+
+## Stationary detail after resizing, 21 December 2026
+
+The original 12-second Nia Liston clip stayed still at `c9d252e`. A
+720 by 480 AVC encode of that same clip with pixel aspect 32/27
+reproduced the jump in Keep. In both Chromium and WebKit the lead
+matched just two of 56 distinguishable steps directly, numbers 35
+and 107 within the shot. All eight sampled forward neighbours showed
+more stationary detail than detail following the lead. A single match
+anywhere among the 56 steps used to clear the entire shot.
+
+For each pair of consecutive delivered poses invert the renderer's
+sampling matrix at the centre of the 853 by 480 overlay. The largest
+change of offset was 7.244 pixels near 80.042 s in both engines.
+For the source, split each luma frame into 24 tiles of 120 by 120.
+Subtract the 5 by 5 local mean, apply a Hann window and find the
+integer maximum of the phase correlation on each adjacent pair.
+All 24 peaks were at zero on 35 of the 56 steps. On step 34, all
+24 tiles also matched better at zero than with a quarter-pixel
+shift in any cardinal direction. This comparison samples every
+other interior pixel and clips absolute differences at 16 codes.
+
+The live check now uses the three direct matches needed for a track
+when every sampled step contradicts the motion. On the recorded
+123 Overgeared estimates from 17 December, 13 had that stationary
+evidence. Eleven had three or more direct matches. One was already
+below the support threshold for a second attempt. The remaining
+shot, at 355.063 s, contains a real slow tilt with a brief jump.
+
+For that shot the original estimator proposed moving 3.247 pixels
+right and 2.924 up on step 20, then 4.063 right and 3.413 up on
+step 21. Both steps matched the fit on its own region. On the full
+frame, none of the 24 tiles of 320 by 270 had a phase peak within
+one pixel of those shifts. Every tile had lower residual at zero.
+On step 61 the tilt moved 0.750 pixels down. The estimated movement
+beat zero on all 24 tiles and beat each of the four neighbouring
+quarter-pixel displacements on 18.
+
+A trial kept the two directly measured stretches, steps 0 through 14 and
+29 through 81. It held drawings 14 through 30 for the intervening movement
+and the cubic slopes on either side. Once those outputs used the original
+drawings, only 0.27% of the picture changed. Chromium and WebKit on Apple
+and Chrome on NVIDIA all refused the attempt under the existing 0.5% gain
+threshold. The live rule therefore keeps the whole disputed shot original.
+The six-second regression clip checks for zero generated pictures both
+in Keep and after switching from Auto. The SD variant of the Nia clip is
+regenerated at test time and removed afterwards.

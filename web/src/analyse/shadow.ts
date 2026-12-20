@@ -149,14 +149,16 @@ export const linkable = (frames: number, single = false) => frames <= (single ? 
  * them on at least as many steps as it takes to establish a track. */
 export const mayJoin = (a: Track, b: Track) => apartOf(a, b).apart.length < TRACKS.CHAIN
 
-/** A coarse motion can cross several redraws. Reject it only when no distinguishable step
- * aligns directly and every sampled step has stronger evidence for the stationary picture. */
+/** When every sample favours stationary detail, a coarse move across redraws needs
+ * as many direct, distinguishable matches as it takes to establish a motion track. */
 export const stationaryConflict = (
   tracks: Track[], plan: ReturnType<typeof sharesPlan>, aligned: ReadonlySet<number>,
   fronts: { track: number, got: { sides: { proven: number, follows: number }[] }[] }[],
 ) => {
   const still = plan.others.find(({ track }) => tracks[track]!.model === 'identity')
-  if (!still || still.picks.length < TRACKS.CHAIN || still.apart.some((n) => aligned.has(n))) return false
+  if (!still || still.picks.length < TRACKS.CHAIN) return false
+  let confirmed = 0
+  for (const n of still.apart) if (aligned.has(n) && ++confirmed >= TRACKS.CHAIN) return false
   const sample = fronts.find(({ track }) => track === still.track)
   return !!sample && sample.got.length === still.picks.length && sample.got.every(({ sides }) => {
     // apartOf selects the step from n to n + 1. The previous drawing may be a redraw or a rest.

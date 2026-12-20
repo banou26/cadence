@@ -42,7 +42,10 @@ vi.mock('../../src/gate/evidence.ts', () => ({ orderOn: mock.order, NO_NOISE: mo
  * track `step` / 2 px every frame; `limit` the shadow's independentLimit (the live player's: undefined in Auto, 1 in
  * Keep); `local` (default true); `bands` the shadow's option; (samplings1 repair) `weak`: one weak rigid chain (support
  * 0.0007, under REF.SUPPORT) that solves to a track moving `weak` px a frame, the one track whose fronts count `front`. */
-type Bounds = { front?: number, support?: number, jump?: number, limit?: () => number | undefined, local?: boolean, bands?: OrderBands, weak?: number, reuse?: boolean }
+type Bounds = {
+  front?: number, support?: number, jump?: number, limit?: () => number | undefined, local?: boolean, bands?: OrderBands,
+  weak?: number, reuse?: boolean, aligned?: number[],
+}
 
 const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 'defer' | 'still' | 'noise' | 'grid' | 'conflict' | 'force' = 'pass', extra = 0, stationary = false, o: Bounds = {}) => {
   const count = 40, base = 101
@@ -81,8 +84,9 @@ const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 
   }
   const lead = { ...(o.jump ? jumps(o.jump) : pan(step)), ...(o.support !== undefined && { support: o.support }) }
   const second = { ...pan(step / 2), ...(o.support !== undefined && { support: o.support / 2 }) }
+  const confirmed = o.aligned ?? (o.jump ? [1, 5, 9] : [1, 2, 3])
   const solved = [second, lead, ...others].map((t) => ({
-    track: t, matrices: t.matrices, solved: { aligned: new Set(t === lead && conflict ? [] : [1, 2, 3]) },
+    track: t, matrices: t.matrices, solved: { aligned: new Set(t === lead ? confirmed : [1, 2, 3]) },
   }))
   mock.estimate.mockResolvedValue({ kept: solved, tracks: [lead, { ...track, model: 'identity' }, second, ...others] })
   const weak = o.weak === undefined ? undefined : { ...pan(o.weak), support: 0.0007 }
@@ -229,11 +233,13 @@ it('offers only colour-confirmed camera tracks for later checks in the live play
 })
 
 it.for(['conflict', 'force'] as const)('never offers contradicted camera motion for a live or deferred check (%s)', async (end) => {
-  const { result } = await run(18, 0, end)
-  expect(result.stage).toBe('still')
-  expect(result.reason).toBe('stationary detail contradicts the camera motion')
-  expect(result.deferred).toBeUndefined()
-  expect(result.gate).toBeUndefined()
+  for (const aligned of [[], [2], [2, 35]]) {
+    const { result } = await run(18, 0, end, 0, false, { aligned })
+    expect(result.stage).toBe('still')
+    expect(result.reason).toBe('stationary detail contradicts the camera motion')
+    expect(result.deferred).toBeUndefined()
+    expect(result.gate).toBeUndefined()
+  }
 })
 
 it('can recheck eight moving tracks and the identity after a mode change', async () => {

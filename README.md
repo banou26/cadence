@@ -31,9 +31,9 @@ A bigger buffer only helps once Cadence has finished checking a shot. Pausing
 briefly gives it more time to analyse buffered video. If **Auto** found
 independent motion, try **Interpolation → Keep interpolation**. This lets
 Cadence move the whole picture, including drawings meant to hold still.
-Keep still requires a verified camera move. If stationary details contradict
-the proposed motion and no visible step matches adjacent frames, the shot
-stays original.
+Keep still requires a verified camera move. When every sample favors
+stationary detail, Cadence looks for three visible steps confirmed by
+adjacent drawings. With fewer matches the shot stays original.
 
 The same controls are available in [Ripple](https://torrent.fkn.app/), including when
 Stub opens a title there. Stub can suggest the profile for each title. **Use automatic**

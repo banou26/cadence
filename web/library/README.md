@@ -271,6 +271,10 @@ shot average in force. Setting it to `'shot'` rejects the whole shot if any fram
 Independent motion is a separate measurement. Auto requires less than 0.5%.
 On a shot Auto leaves original for this share, Keep and a raised limit check the pictures only when
 the fastest motion is at least 0.6 pixel a frame and the camera move covers at least 0.6% of the picture.
+If all sampled steps favor stationary detail on at least 0.5% of the picture,
+the proposed move needs three direct matches between adjacent source pictures.
+This check applies when there are at least three distinguishable steps to sample.
+If the motion fails this check, the whole shot stays original even in Keep.
 The Keep preset allows both independent motion and shot error up to 100%. Choosing `'keep'`
 for each individual check in Custom still respects Custom's separate percentage limits.
 For example, `cadence.setMode({ independentPercent: 3 })` lets Cadence check a whole-picture move

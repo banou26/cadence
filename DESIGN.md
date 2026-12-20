@@ -1856,11 +1856,14 @@ reference does and the PC leaves original (web/NOTES.md, 19 Dec 2026).
 Before accepting or saving a live camera move, compare the solved steps with the direct
 alignments between adjacent source pictures. A guess, a redraw and an alignment over two
 or four steps cannot confirm the intervening motion. Consider the steps a pixel or more
-from the identity at a corner, as in the independent motion check. If none aligns directly
-and at least three such steps were sampled, check the forward neighbour at every sampled
-centre. When each one shows at least 0.5% of the picture decisively stationary and more
-pixels stationary than following the lead, the camera move is unverified. Leave the shot
-original in every mode. A slow stretch elsewhere in the same shot cannot verify the jump.
+from the identity at a corner, as in the independent motion check. When at least three
+such steps were sampled, check the forward neighbour at every sampled centre. If each
+shows at least 0.5% of the picture decisively stationary and more pixels stationary
+than following the lead, require three directly aligned steps, the minimum to establish
+a track. Count all distinguishable steps, including ones outside the colour sample.
+A slow stretch elsewhere in the same shot cannot verify a jump. With too few
+confirmations leave the shot original in every mode, including after a change
+of settings.
 
 For a live shot declined only for independent motion, finish the colour test on the
 samples already in hand. If it passes, keep its tracks, lead, noise threshold, source

@@ -1,6 +1,6 @@
 import type { Policy } from '../gate/policy.ts'
 import type { Shot } from '../record/index.ts'
-import type { CadenceMode } from './messages.ts'
+import type { CadenceMode, Picture } from './messages.ts'
 
 import { limitText, pyPercent } from '../gate/moved.ts'
 import { DEFAULT } from '../gate/policy.ts'
@@ -65,8 +65,13 @@ export const selectionOf = (entry: Checked, offset: number, mode: CadenceMode): 
 /** The compact rendering plan, without the measurements used to derive it. */
 export const selectShot = (entry: Checked, offset: number, mode: CadenceMode) => selectionOf(entry, offset, mode).shot
 
-/** Shot-local holds drawn from the verified source on the overlay. All other holds use the video element. */
-export type PlaybackShot = Shot & { sourceHolds?: ReadonlySet<number> }
+/** Internal holds use verified source copies. Contiguous sections share the last uninterrupted
+ * interval of the preceding section. Keep only the times, so a long pan can leave the buffer. */
+export type PlaybackShot = Shot & {
+  sourceHolds?: ReadonlySet<number>
+  continuation?: Pick<Picture, 'notBefore' | 'holdEnd'>
+  continues?: boolean
+}
 
 /** Keep the same surface from the first approved picture to the last. Draw any
  * intervening flagged slots unmoved. No copy can open or extend a pan. */

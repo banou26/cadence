@@ -83,6 +83,7 @@ export const paintOn = async (g: Gpu) => {
     const resume = (selection: PlaybackShot) => {
       if (read !== src || selection.moved?.tracks !== m.tracks || selection.first !== shot.first ||
         selection.outputs !== shot.outputs) return
+      shot = selection
       held = new Set(selection.moved.held?.map((h) => h.k))
       sourceHolds = selection.sourceHolds
       previous = prepared = -1
@@ -104,7 +105,7 @@ export const paintOn = async (g: Gpu) => {
     const draw = async (k: number, colour: DisplayColour = 'bt709') => {
       if (read !== src || k <= previous || k < shot.first || k >= shot.first + shot.outputs) return
       previous = k
-      const interval = displayInterval(s, k, shot.first, shot.outputs, held, sourceHolds)
+      const interval = displayInterval(s, k, shot.first, shot.outputs, held, sourceHolds, shot)
       const t = timeOf(k, [2, 5]) - (first + shift)
       const n = nearest(t, m.count)
       if (!interval || interval.frame !== n + origin + shift) return

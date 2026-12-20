@@ -14,6 +14,7 @@ import { askTap, tapStop } from '../../src/stages.ts'
 import { session } from '../../src/stream/run.ts'
 import { UnverifiedPictures } from '../../src/stream/unverified.ts'
 import { outputSpan, pieceAt } from '../../src/stream/pieces.ts'
+import type { PlaybackShot } from '../../src/stream/selection.ts'
 import { displayInterval, feedOf, frameOffset } from '../../src/stream/window.ts'
 
 const mock = vi.hoisted(() => ({
@@ -603,6 +604,31 @@ it.for([true, false])('only draws the tail once a later decision confirms it, de
   expect(r.frames().map((p) => Math.round(p.from * 60))).toEqual(expect.arrayContaining([97, 98, 99, 100, 101]))
   expect(mock.begin.mock.calls.map((a) => [a[1].frames, a[1].first])).toEqual([[[0, 47], 0], [[32, 79], 99]])
   expect(r.sent.filter((m) => m.type === 'shot').map((p) => [p.outputs, p.piece?.index])).toEqual([[99, 0], [100, 1]])
+})
+
+it.for([false, true])('gives a confirmed join the same presentation intervals as an unsplit pan, delayed %s', async (delay) => {
+  let window: Window
+  mock.begin.mockImplementation(async (s: Window, shot: PlaybackShot) => {
+    window = s
+    return {
+      close: mock.close, prime: mock.prime, resume: mock.resume, follow: () => false,
+      draw: async (k: number) => ({
+        ...displayInterval(s, k, shot.first, shot.outputs, new Set(), undefined, shot), image: { close() {} },
+      }),
+    }
+  })
+  const r = await twoCores(1.25, delay)
+  if (delay) {
+    await vi.waitFor(() => expect(r.frames().length).toBeGreaterThan(1))
+    r.ready.resolve()
+  }
+  await vi.waitFor(() => expect(r.frames().some((p) => p.to > 1.75)).toBe(true))
+  const full = outputSpan([0, 79], 0, false)
+  for (const k of [97, 98, 99, 100, 101, 102]) {
+    const { frame, ...expected } = displayInterval(window!, k, full.first, full.outputs, new Set())!
+    const got = r.frames().find((p) => Math.abs(p.from - expected.from) < 1e-8)
+    expect(got, 'frame ' + frame + ', output ' + k).toMatchObject({ ...expected, join: { shot: 0 } })
+  }
 })
 
 it('carries the verified display reader across adjacent sections of a pan', async () => {

@@ -3,11 +3,44 @@ import type { VideoTrack } from '../../src/stream/mp4.ts'
 import { describe, expect, it } from 'vite-plus/test'
 
 import { outputsIn } from '../../src/record/index.ts'
-import { append, appendEnd, bufferedEnd, displayInterval, feedOf, frameOffset, intervalOf, MAX_BYTES, ready, scanEnd, timeAt, windowOf } from '../../src/stream/window.ts'
+import { playbackShot, type PlaybackShot } from '../../src/stream/selection.ts'
+import { append, appendEnd, bufferedEnd, connectDisplay, displayInterval, feedOf, frameOffset, intervalOf, MAX_BYTES, ready, scanEnd, timeAt, windowOf } from '../../src/stream/window.ts'
 
 const track: VideoTrack = { id: 1, timescale: 90_000, config: { codec: 'avc1.640028' }, defaults: { flags: 0, size: 0, duration: 0 }, lengthSize: 4 }
 const sample = (i: number, key = false) => ({ time: Math.round(i * 1001 / 24) / 1000, key, data: Uint8Array.of(i) })
 const group = (start: number, count: number) => Array.from({ length: count }, (_, i) => sample(start + i, !i))
+
+describe('presentation across adjacent sections of one checked shot', () => {
+  const section = (from: number, holds: number[] = []): PlaybackShot => playbackShot({
+    frames: [from, from + 119], ...outputsIn(from, from + 119, Infinity, [2, 5]), verdict: 'moved',
+    moved: { tracks: [], lead: 0, tau: 0.01, held: holds.map((k) => ({ k, t: 0, why: 'edge' })) },
+  })!
+  it.for([0, 1])('matches one uninterrupted display queue after a source copy, starting at %i', (from) => {
+    const s = windowOf(track, 0)
+    append(s, group(0, 400), true)
+    const a = section(from, [17]), b = section(from + 120), c = section(from + 240, [7])
+    connectDisplay(s, a, b)
+    connectDisplay(s, b, c)
+    const all = new Set([17, a.outputs + b.outputs + 7])
+    for (const part of [a, b, c]) {
+      const flags = new Set(part.moved!.held!.map((h) => h.k))
+      for (let k = part.first; k < part.first + part.outputs; k++) {
+        const expected = displayInterval(s, k, a.first, a.outputs + b.outputs + c.outputs, all, all)
+        expect(displayInterval(s, k, part.first, part.outputs, flags, part.sourceHolds, part)).toEqual(expected)
+      }
+    }
+  })
+
+  it.for(['gap', 'trailing hold', 'opening hold'])('does not predict past a %s', (kind) => {
+    const s = windowOf(track, 0)
+    append(s, group(0, 300), true)
+    const a = section(0, kind === 'trailing hold' ? [298] : [])
+    const b = section(kind === 'gap' ? 121 : 120, kind === 'opening hold' ? [0] : [])
+    connectDisplay(s, a, b)
+    expect(a.continues).toBeUndefined()
+    expect(b.continuation).toBeUndefined()
+  })
+})
 
 describe('a final buffered range retained by the same source', () => {
   const range = { from: sample(48).time, to: sample(96).time }

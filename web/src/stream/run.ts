@@ -22,7 +22,7 @@ import { coreOf, heldAtJoint, jointOf, tailOf, type Piece } from './pieces.ts'
 import { independentLimit, playbackShot, selectionOf } from './selection.ts'
 import { surfaceGrid, swatchOf } from './swatches.ts'
 import { UnverifiedPictures } from './unverified.ts'
-import { append, appendEnd, bufferedEnd, displayLead, feedOf, frameOffset, intervalOf, ready, scanEnd, timeAt, windowOf } from './window.ts'
+import { append, appendEnd, bufferedEnd, connectDisplay, displayLead, feedOf, frameOffset, intervalOf, ready, scanEnd, timeAt, windowOf } from './window.ts'
 
 type Painter = Awaited<ReturnType<typeof paintOn>>
 type Plan = {
@@ -160,7 +160,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     const selected = mode !== 'auto' && p.checked ? selectionOf(p.checked, frameOffset(s), mode) : undefined
     const shot = mode === 'auto' ? p.standard : selected?.shot
     p.reason = selected?.reason ?? (mode === 'original' ? 'original mode' : p.autoReason)
-    let draw = shot
+    let draw = shot, preceding: PlaybackShot | undefined
     if (p.piece) {
       const piece = p.piece, offset = frameOffset(s)
       p.tail = piece.final ? 'draw' : 'wait'
@@ -171,6 +171,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       if (previous?.piece?.shot === piece.shot && previous.piece.index + 1 === piece.index) {
         const joint = jointOf(previous.core, draw, piece.core[0], offset)
         previous.tail = joint.held.length ? 'cut' : 'draw'
+        if (!joint.held.length) preceding = previous.selected
         if (draw) draw = heldAtJoint(draw, joint, offset)
       }
     }
@@ -182,6 +183,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       p.selected = undefined
       p.reason = UNVERIFIED
     } else p.unverified = undefined
+    if (preceding && p.selected) connectDisplay(s, preceding, p.selected)
     p.selectedEpoch = clock.epoch
     p.revision = clock.revision
     changed = true

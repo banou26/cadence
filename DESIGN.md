@@ -1858,6 +1858,10 @@ Keep the ordinary decision at a whole instant. If a decision arrives late,
 never replace pictures whose presentation intervals have already passed.
 
 Successive approved sections of the same pan share one display identity.
+When the outputs touch and neither side has a hold, use the same drawing
+boundary flags and earliest presentation times as a single continuous pan.
+Carry forward the end time of the last source copy. A gap, a hold at either
+end or a disagreement at the join keeps the two presentation intervals separate.
 Advance the compressed window only if every overlapping submitted packet
 keeps its presentation timestamp. Carry the decoder's queued picture numbers
 and keep the original numbering of the GPU texture ring. Shift the new

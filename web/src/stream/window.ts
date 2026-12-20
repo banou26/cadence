@@ -1,6 +1,7 @@
 import type { Feed } from '../source/decode.ts'
 import type { BufferedEnd, Edge } from './messages.ts'
 import type { Sample, VideoTrack } from './mp4.ts'
+import type { PlaybackShot } from './selection.ts'
 
 import { FILM_PERIODS } from '../record/timeline.ts'
 import { LEAD } from '../source/decode.ts'
@@ -275,7 +276,8 @@ export const intervalOf = (s: Window, k: number) => {
 /** An irregular display can miss a short interval entirely. Allow an unshown picture a quarter of an
  * output early and half an output late, clipped to its own source drawing and any neighbouring hold.
  * An on-canvas hold gets exactly its source slot. Never extend a moved picture into it. */
-export const displayInterval = (s: Window, k: number, first: number, count: number, held: ReadonlySet<number>, sourceHolds?: ReadonlySet<number>) => {
+export const displayInterval = (s: Window, k: number, first: number, count: number, held: ReadonlySet<number>,
+  sourceHolds?: ReadonlySet<number>, links?: Pick<PlaybackShot, 'continuation' | 'continues'>) => {
   const i = k - first
   if (i < 0 || i >= count) return
   const sourceOnly = held.has(i)
@@ -285,8 +287,8 @@ export const displayInterval = (s: Window, k: number, first: number, count: numb
   const { frame } = slot
   const t = timeAt(s, frame)!
   const end = timeAt(s, frame + 1) ?? t + s.steps[0]!
-  const before = !sourceOnly && i > 0 && !held.has(i - 1)
-  const after = !sourceOnly && i + 1 < count && !held.has(i + 1)
+  const before = !sourceOnly && (i > 0 ? !held.has(i - 1) : !!links?.continuation)
+  const after = !sourceOnly && (i + 1 < count ? !held.has(i + 1) : !!links?.continues)
   const from = before ? Math.max(t, slot.from - (end - t) / 10) : slot.from
   const to = after ? Math.min(end, slot.to + (end - t) / 5) : slot.to
   // A source copy keeps the overlay continuous. Its ending still has to be
@@ -303,5 +305,19 @@ export const displayInterval = (s: Window, k: number, first: number, count: numb
   let edge: Edge | undefined
   if (before && from === t) edge = { pts: t, side: 'first' }
   if (after && to === end) edge = { pts: t, side: 'last' }
-  return { from, to, frame, edge, notBefore: clear.from, sourceOnly, holdEnd: afterHold === start ? undefined : resume.from }
+  const prior = start === 0 ? links?.continuation : undefined
+  return { from, to, frame, edge, notBefore: prior?.notBefore ?? clear.from, sourceOnly,
+    holdEnd: afterHold === start ? prior?.holdEnd : resume.from }
+}
+
+/** A checked join is an ordinary drawing boundary. Preserve its presentation flags on both sides
+ * so a compositor report just ahead of the video clock cannot open a one-refresh gap. */
+export const connectDisplay = (s: Window, left: PlaybackShot, right: PlaybackShot) => {
+  if (left.first + left.outputs !== right.first || right.moved?.held?.[0]?.k === 0) return
+  const held = new Set(left.moved?.held?.map((h) => h.k))
+  if (held.has(left.outputs - 1)) return
+  const tail = displayInterval(s, right.first - 1, left.first, left.outputs, held, left.sourceHolds, left)
+  if (!tail || tail.to !== intervalOf(s, right.first)?.from) return
+  left.continues = true
+  right.continuation = { notBefore: tail.notBefore, holdEnd: tail.holdEnd }
 }

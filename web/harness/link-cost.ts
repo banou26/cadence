@@ -3,7 +3,7 @@
 import { bind, open, pipeline, read, scoped, storage, uniform } from '../src/device.ts'
 import { H, POINTS, W } from '../src/host.ts'
 import { identityGrid, matrixWords, voteBytes } from '../src/link/card.ts'
-import { dfWords, measureCall, measureConstants, measureJob } from '../src/link/measure.ts'
+import { measureCall, measureConstants, measureJob, putMeasureState } from '../src/link/measure.ts'
 import { lossInvs } from '../src/loss.ts'
 import { IDENTITY_MATRIX, translation } from '../src/seeds/host.ts'
 import type { Fused } from '../src/wgsl/arithmetic.ts'
@@ -79,7 +79,8 @@ export const linkKernelCost = async (sources: LinkSources, mode: Fused, runs: nu
       const call = uniform(device, measureCall(level, 'similarity', 1, 8))
       const job = measureJob(matrices, 0, invs[0]!, 0, 240, 8, 0, 0)
       const state = new Float32Array(20)
-      matrices.forEach((v, i) => { const [hi, lo] = dfWords(v); state[i] = hi; state[9 + i] = lo })
+      if (sources.double) putMeasureState(state, 0, matrices)
+      else state.set(matrices)
       const st = store(state), jobs = store(job), partial = store(128 * 20 * 4)
       const fit = await kernel(measure, 'sums', { 0: call, 1: store(pooled(fa, 1, H)), 2: store(pooled(fb, 1, H)),
         3: store(Uint32Array.from({ length: 65536 }, (_, i) => Math.floor(i * W * H / 65536))), 4: jobs, 5: region, 6: partial,

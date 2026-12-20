@@ -215,7 +215,7 @@ fn dfGt(a: Two, b: Two) -> bool { return a.hi > b.hi || (a.hi == b.hi && a.lo > 
 
 struct Next { inv: f32, p0: f32, p1: f32, p2: f32 }   // the next step's f32(1 / c)
 @group(0) @binding(10) var<storage, read_write> jobsRW: array<Job>;
-@group(0) @binding(11) var<storage, read_write> state: array<f32>;   // a job (20 floats): 9 hi, 9 lo, its offset, -
+@group(0) @binding(11) var<storage, read_write> state: array<f32>;   // 9 scaled hi, 9 scaled lo, brightness offset, inverse scale
 @group(0) @binding(12) var<storage, read> consts: array<f32>;       // c, c^-1 (9 hi, 9 lo each), 1e-6, 1e-12 (hi, lo), s
 @group(0) @binding(13) var<uniform> next: Next;
 
@@ -304,10 +304,12 @@ fn step(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
     m[i] = Two(state[20u * j + i], state[20u * j + 9u + i]);
   }
   m = product3(product3(product3(cm, d), ci), m);
+  let restore = state[20u * j + 19u];
   let off = padd(state[20u * j + 18u], -x[n - 1u].hi, z);
   for (var i = 0u; i < 9u; i++) {
     state[20u * j + i] = m[i].hi;
     state[20u * j + 9u + i] = m[i].lo;
+    m[i].hi = pmul(m[i].hi, restore, z);
   }
   state[20u * j + 18u] = off;
   var job = jobsRW[j];

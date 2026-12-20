@@ -1284,6 +1284,15 @@ uses one reciprocal of the high part, three quotient terms from successive
 remainders, then one correction against the combined quotient. Preserve
 both parts between iterations and use only the high parts for sampling.
 
+For an initial matrix whose entries are at most 2^48 in magnitude, store
+both parts multiplied by 2^48. Leave larger matrices unscaled to allow
+room for splitting each product. A translation update can multiply a
+projective term near 1e-21 by a very small displacement. Its rounding
+error can otherwise enter the range that some GPUs flush to zero.
+Keep this scale through every matrix update. Restore the high part
+for sampling and the sum of both parts for the host. The brightness
+offset and the normal equations stay in their original units.
+
 Track alignment measures a quarter of a job at a time until the device can group them.
 Within one submission and iteration, independent quarters can share a dispatch. Each job
 keeps its own row of 128 partial sums. The solve reads every block in the same order,

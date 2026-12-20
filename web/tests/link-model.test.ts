@@ -2,7 +2,7 @@ import { expect, it } from 'vite-plus/test'
 import { carry, costs, free, held, measureStep, measureSums, pooled, project, reduced, strict, votes } from '../harness/link-model.ts'
 import { f16bits, H, unnormalized, W } from '../src/host.ts'
 import { identityGrid, matrixWords, voteBytes } from '../src/link/card.ts'
-import { measureConstants, measureJob, updateOf } from '../src/link/measure.ts'
+import { measureConstants, measureJob, measureMatrix, putMeasureState, updateOf } from '../src/link/measure.ts'
 import { IDENTITY_MATRIX } from '../src/seeds/host.ts'
 
 it('rounds the two grids like a double projection, including the four boundaries', () => {
@@ -86,6 +86,36 @@ it('adds only the chosen points with nonzero weights to the normal equations', (
   expect(sums.slice(18).every((v) => v === 0)).toBe(true)
 })
 
+it('keeps the small perspective correction through an alignment step', () => {
+  const term = 1.25e-26
+  const state = new Float32Array(40)
+  putMeasureState(state, 0, IDENTITY_MATRIX)
+  putMeasureState(state, 20, [1, 0, 0, 0, 1, 0, term, 0, 1])
+  const partial = new Float32Array(2 * 128 * 20)
+  for (const at of [0, 128 * 20]) {
+    partial[at] = partial[at + 3] = partial[at + 5] = 1
+    partial[at + 16] = 1.1e-7
+  }
+  const got = measureStep(false, partial, state, new Float32Array(40), measureConstants({ w: W, h: H }), 0)
+  const dy = measureMatrix(got.state, 0)[5]!
+  // Left multiplication by a translation adds dy times the last row to the second.
+  const m = measureMatrix(got.state, 20)
+  expect(Math.abs(m[3]! / (dy * term) - 1)).toBeLessThan(2 ** -44)
+  expect(m[5]).toBe(dy)
+  expect(Math.abs(got.state[32]!)).toBeGreaterThan(2 ** -126)
+  expect(got.jobs[23]).toBe(Math.fround(m[3]!))
+})
+
+it('keeps the alignment state in its own slot and leaves very large values unscaled', () => {
+  const states = new Float32Array(296).fill(12)
+  const m = [1, 0, 2 ** 90, 0, 1, 0, -0.125, 0, 1]
+  putMeasureState(states, 276, m)
+  expect(states.slice(0, 276).every((x) => x === 12)).toBe(true)
+  expect(states[294]).toBe(12)
+  expect(states[295]).toBe(1)
+  expect(measureMatrix(states, 276)).toEqual(m)
+})
+
 it.for([false, true])('solves the damped system including a row interchange, similarity %s', (similarity) => {
   const w = 113, h = 77, n = similarity ? 5 : 3
   const step = [0.0625, -0.125, 0.5, 0.25, -0.03125].slice(0, n)
@@ -101,11 +131,12 @@ it.for([false, true])('solves the damped system including a row interchange, sim
     partial[20 + 15 + r] = rhs - partial[15 + r]!
   })
   const state = new Float32Array(20)
-  state.set(IDENTITY_MATRIX)
+  putMeasureState(state, 0, IDENTITY_MATRIX)
   const got = measureStep(similarity, partial, state, new Float32Array(20), measureConstants({ w, h }), 4)
   const expected = updateOf(step.map((v) => -v), similarity ? 'similarity' : 'translation', w, h)
+  const matrix = measureMatrix(got.state, 0)
   expected.forEach((v, i) => {
-    expect(got.state[i]! + got.state[i + 9]!).toBeCloseTo(v, 11)
+    expect(matrix[i]).toBeCloseTo(v, 11)
     expect(got.jobs[i]).toBe(Math.fround(v))
   })
   expect(got.jobs[9]).toBe(-step[n - 1]!)

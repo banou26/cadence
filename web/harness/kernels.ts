@@ -6,7 +6,7 @@ import { WEIGHTS } from '../src/analyse/cuts.ts'
 import { identityGrid, matrixWords, voteBytes } from '../src/link/card.ts'
 import { operands } from '../src/link/exact.ts'
 import * as P from '../src/link/pinned.ts'
-import { dfWords, measureCall, measureConstants, measureJob } from '../src/link/measure.ts'
+import { measureCall, measureConstants, measureJob, putMeasureState } from '../src/link/measure.ts'
 import { lossInvs } from '../src/loss.ts'
 import { callData, iterData, LEVELS, type Level } from '../src/seeds/align.ts'
 import { hann, IDENTITY_MATRIX, pairBytes, pairNumbers, SCALES, WINDOWS } from '../src/seeds/host.ts'
@@ -1165,7 +1165,7 @@ const measureWords = async (g: Gpu, mode: Fused, plant?: Plant) => {
       let jobs: Float32Array = new Float32Array(40)
       matrices.forEach((m, j) => {
         jobs.set(new Float32Array(measureJob(m, 0.00123, 17.25, j * size, w, 1, 0, 0).buffer), j * 20)
-        m.forEach((v, i) => { const [hi, lo] = dfWords(v); state[j * 20 + i] = hi; state[j * 20 + i + 9] = lo })
+        putMeasureState(state, 20 * j, m)
         state[20 * j + 18] = jobs[20 * j + 9]!
       })
       const jobsB = store(jobs), stateB = store(state)
@@ -1191,6 +1191,26 @@ const measureWords = async (g: Gpu, mode: Fused, plant?: Plant) => {
         compare(out, name + ' jobs', await read(device, jobsB, jobs.byteLength), jobs)
       }
     }
+    // A tiny projective term times a short translation can have a normal high and low
+    // part even though the products used to recover the low part are subnormal.
+    const level = { w: W, h: H }
+    const tiny = [[1.1e-7, 1.2e-23], [1e-6, 2e-23], [1.27e-6, -2e-23]] as const
+    const small = new Float32Array(tiny.length * 128 * 20)
+    const start = new Float32Array(tiny.length * 20)
+    tiny.forEach(([dy, k], j) => {
+      const at = j * 128 * 20
+      small[at] = small[at + 3] = small[at + 5] = 1
+      small[at + 16] = dy
+      putMeasureState(start, 20 * j, [1, 0, 0, 0, 1, 0, k, 0, 1])
+    })
+    const constants2 = measureConstants(level)
+    const u = param(measureCall(level, 'translation', tiny.length, 8))
+    const jobs = new Float32Array(start.length), jobsB = store(jobs), stateB = store(start)
+    run(device, [[step!, resources({ 0: u, 6: store(small), 10: jobsB, 11: stateB, 12: store(constants2),
+      13: param(new Float32Array(4)) }), tiny.length]])
+    const expected = L.measureStep(false, small, start, jobs, constants2, 0)
+    compare(out, 'small projective update', await read(device, stateB, start.byteLength), expected.state)
+    compare(out, 'small projective jobs', await read(device, jobsB, jobs.byteLength), expected.jobs)
     return result(g, 'measure', out)
   } finally {
     for (const buffer of buffers) buffer.destroy()

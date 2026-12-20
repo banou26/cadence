@@ -57,6 +57,27 @@ export const dfWords = (x: number): [number, number] => {
   return [hi, f32(x - hi)]
 }
 
+// The fit to four corners can have projective terms near 1e-21 even on a translation.
+// Multiplying by a small update then puts the product error below the normal float32 range.
+// Carry the entire matrix in units of 2^-48 through the solve. A power of two preserves
+// both significands. Leave large inputs alone so splitting the scaled value cannot overflow.
+const LIFT = 2 ** 48
+
+/** Write both parts of the solver matrix and its inverse scale. Word 18 is the brightness offset. */
+export const putMeasureState = (out: Float32Array, at: number, m: Matrix) => {
+  const scale = m.every((v) => Math.abs(v) <= LIFT) ? LIFT : 1
+  for (let k = 0; k < 9; k++) {
+    const [hi, lo] = dfWords(m[k]! * scale)
+    out[at + k] = hi
+    out[at + 9 + k] = lo
+  }
+  out[at + 19] = 1 / scale
+}
+
+/** Restore the solver's coordinates in double precision, including the low part of tiny entries. */
+export const measureMatrix = (state: Float32Array, at: number): Matrix =>
+  Array.from({ length: 9 }, (_, k) => (state[at + k]! + state[at + 9 + k]!) * state[at + 19]!)
+
 /** ms a submit of alignments aims at (the AMD part's 100 ms rule, with room): the steps of a submit follow the
  * measured time of the ones before, as _owned's states do (src/link/card.ts). */
 const ALIGN_AIM = 40
@@ -294,7 +315,7 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
         jobs.forEach((j, i) => {
           offs.push(at)
           words.set(measureJob(j.m, 0, invs[0]!, at, j.width, j.factor, frames.length ? frameAt(j.a!) : 0, frames.length ? frameAt(j.b!) : 0), 80 * i)
-          j.m.forEach((v, k) => { const [hi, lo] = dfWords(v); st[20 * i + k] = hi; st[20 * i + 9 + k] = lo })
+          putMeasureState(st, 20 * i, j.m)
           at += j.cells
         })
         device.queue.writeBuffer(jobsBuf, 1024 * ci, words)
@@ -398,7 +419,7 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
           for (const k of new Set(these.map(kind))) learn(k, cost(k) * ms / sum)
           stats.corrected++
         }
-        if (states) prepared.forEach((c, ci) => out.push(c.jobs.map((_, i) => Array.from({ length: 9 }, (_, k) => states[256 * ci + 20 * i + k]! + states[256 * ci + 20 * i + 9 + k]!))))
+        if (states) prepared.forEach((c, ci) => out.push(c.jobs.map((_, i) => measureMatrix(states, 256 * ci + 20 * i))))
       }
     }
     return out

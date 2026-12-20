@@ -98,7 +98,11 @@ export const measureStep = (
     const turn = similarity ? change(3) : df(0)
     const d = [scale, similarity ? dfNeg(turn) : df(0), change(0), turn, scale, change(1), df(0), df(0), df(1)]
     const m = product3(product3(product3(left, d), right), matrix(state, j))
-    m.forEach((v, i) => { next[j + i] = updated[j + i] = v.hi; next[j + 9 + i] = v.lo })
+    m.forEach((v, i) => {
+      next[j + i] = v.hi
+      next[j + 9 + i] = v.lo
+      updated[j + i] = pmul(v.hi, state[j + 19]!)
+    })
     updated[j + 9] = next[j + 18] = padd(state[j + 18]!, -x[n - 1]!.hi)
     updated[j + 10] = inv
   }

@@ -161,6 +161,42 @@ it('splits the ownership questions before the matrices of a busy pair exceed the
   frame.destroy()
 })
 
+it.for([0, 4])('bounds ownership work after a cheap first state, with %i competing motions', async (others) => {
+  // A first state with many early exits made the following 32 states look cheaper than they were.
+  let states = 0
+  const r = recorder({ timestamps: true, rate: (label) => label === 'owned' ? (++states === 1 ? 290 : 500) : 0 })
+  const frame = storage(r.g.device, 16)
+  const card = await cardOn(r.g, [frame, frame], 0.02, cells)
+  const job = (k: number) => ({ q: 0, own: IDENTITY_MATRIX, others: Array<Matrix>(k).fill(IDENTITY_MATRIX), hold: false })
+  const jobs = [job(6), ...Array.from({ length: 32 }, () => job(others))]
+  try {
+    expect(await card.owned(jobs)).toHaveLength(jobs.length)
+    expect(states).toBe(33)
+    expect(card.stats.ownedLongest).toBeLessThan(100)
+    expect(card.stats.submits).toBe(others ? 9 : 5)
+  } finally {
+    card.destroy()
+    frame.destroy()
+  }
+})
+
+it('keeps a large state intact and limits later groups without a GPU clock', async () => {
+  const { g } = recorder()
+  const frame = storage(g.device, 16)
+  const card = await cardOn(g, [frame, frame], 0.02, cells)
+  const job = { q: 0, own: IDENTITY_MATRIX, others: [], hold: true }
+  const large = { ...job, others: Array<Matrix>(23).fill(IDENTITY_MATRIX) }
+  try {
+    const jobs = [job, large, ...Array.from({ length: 9 }, () => job)]
+    expect(await card.owned(jobs)).toHaveLength(jobs.length)
+    expect(card.stats.timed).toBe(0)
+    expect(card.stats.submits).toBeGreaterThanOrEqual(4)
+  } finally {
+    card.destroy()
+    frame.destroy()
+  }
+})
+
 describe('strict sums for multiple pairs', () => {
   it('reconstructs all nine quarter-pixel positions from three projections, including perspective', async () => {
     const { g } = recorder()

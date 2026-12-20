@@ -27,6 +27,10 @@ const MATS = 1024
 const UNIFORMS = 192
 /** ms of the card's time a submit of _owned aims at (link2: the AMD part's 100 ms rule, with room) */
 const OWNED_AIM = 40
+// One state can dismiss its competing motions early. On a slow card that first reading let 32 states
+// through in one pass (105 ms). Limit both the number of states and the total projections in a group.
+const OWNED_STATES = 8
+const OWNED_PROJECTIONS = 24
 
 /** Allow a group after three consecutive device readings under 1 ms. A slow group or a missing clock
  * returns the next call to single readings. Keep independent histories for votes and strict sums. */
@@ -380,11 +384,12 @@ export const cardOn = async (
       // part a batch of 32 states took 439 ms of its clock on shot 1877-22872, 16 took 226: over the 100 ms rule)
       const out: [number, number][] = []
       const readings = (a: { others: Matrix[] }) => 2 + a.others.length
-      let perReading = Infinity
+      let perReading = Infinity, slow = false
       for (let first = 0; first < asks.length;) {
         let n = 1, sum = readings(asks[first]!)
         while (first + n < asks.length && n < batch) {
           const more = sum + readings(asks[first + n]!)
+          if (slow && (n >= OWNED_STATES || more > OWNED_PROJECTIONS)) break
           if (cursor + more > MATS || more * perReading > OWNED_AIM) break
           sum = more
           n++
@@ -400,7 +405,8 @@ export const cardOn = async (
         stats.lastGpu = -1
         const c = new Uint32Array(await flush([[counts, 0, these.length * 32]]))
         const ms = stats.lastGpu >= 0 ? stats.lastGpu : performance.now() - t0
-        perReading = Math.max(first ? perReading : 0, Math.max(ms, STEP) / sum)
+        slow ||= stats.lastGpu < 0 || ms + STEP >= n
+        perReading = Math.max(first ? perReading : 0, (ms + STEP) / sum)
         stats.ownedLongest = Math.max(stats.ownedLongest, ms)
         these.forEach((_, i) => out.push([c[8 * i]!, c[8 * i + 1]!]))
         first += n

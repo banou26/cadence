@@ -1073,6 +1073,14 @@ Use a result only after every preceding vote chose the predicted state.
 An invalid fit or carry on a possible continuation invalidates only the
 prediction. Check the actual path normally. Device errors still stop the run.
 
+When measuring ownership, send the first state alone. Budget later groups
+at 40 ms using the highest time per projection so far, allowing one clock
+tick per measurement. If a group takes at least 1 ms per state including
+that tick, or there is no GPU clock, limit the remaining groups in the call
+to eight states and 24 projections. A single larger state runs alone.
+The first state can skip most of its competing motions. On one integrated
+GPU its timing let the next 32 states take 105 ms in one submission.
+
 During linking, a zero or non-finite pivot after row selection invalidates
 the motion. Reject a matrix entry that cannot be represented by a finite
 float32 high part before submitting it. Without a valid transform the

@@ -218,3 +218,129 @@ export const votes = (fa: Uint32Array, fb: Uint32Array, matrices: Float32Array[]
   sums[7] = reduced(region.length, (i) => region[i]!)
   return { parts, counts, sums, owned }
 }
+
+const textured = (frame: Uint32Array, x: number, y: number, t2: number) => {
+  let lo = 65504, hi = -65504
+  for (let r = Math.max(0, y - 2); r <= Math.min(H - 1, y + 2); r += 2) {
+    for (let c = Math.max(0, x - 2); c <= Math.min(W - 1, x + 2); c += 2) {
+      const v = luma(frame, c, r)
+      lo = Math.min(lo, v)
+      hi = Math.max(hi, v)
+    }
+  }
+  return padd(hi, -lo) > t2
+}
+
+/** Each point probes all nine offsets. Cell counts decide the contribution of each weight to the sums. */
+export const strict = (fa: Uint32Array, fb: Uint32Array, ms: Float32Array[], weights: Float32Array, tau: number, rows: number) => {
+  const out = new Float32Array(rows * 60 * 3)
+  for (let cell = 0; cell < rows * 240; cell++) {
+    const w = weights[cell]!
+    if (w === 0) continue
+    let seen = 0, bad = 0, passed = 0, off = 0
+    for (let k = 0; k < 16; k++) {
+      const x = 8 * (cell % 240) + 2 * (k % 4), y = 8 * Math.floor(cell / 240) + 2 * Math.floor(k / 4)
+      if (!textured(fa, x, y, Math.fround(2 * tau))) continue
+      const pos = ms.map((m) => project(m, x, y))
+      if (!pos.every((p) => p.insideX && p.insideY)) continue
+      seen++
+      const mid = reading(fa, fb, ms[1]!, x, y)
+      if (mid.r > Math.fround(tau)) { bad++; continue }
+      passed++
+      let lo = mid.value, hi = mid.value
+      for (const col of pos) for (const row of pos) {
+        const b = biP(col.x, row.y, W, H)
+        const v = mix4P(b, luma(fb, b.x0, b.y0), luma(fb, b.x1, b.y0), luma(fb, b.x0, b.y1), luma(fb, b.x1, b.y1))
+        lo = Math.min(lo, v)
+        hi = Math.max(hi, v)
+      }
+      const a = luma(fa, x, y)
+      if (padd(lo, -a) > Math.fround(tau) || padd(a, -hi) > Math.fround(tau)) { bad++; off++ }
+    }
+    const start = Math.floor(cell / 4) * 3
+    const contributions = [seen >= 8 && bad <= pmul(Math.fround(0.1), seen) ? 16 : 0, off, passed]
+    contributions.forEach((count, i) => {
+      for (let k = 0; k < count; k++) out[start + i] = padd(out[start + i]!, w)
+    })
+  }
+  return out
+}
+
+/** Frame halves and quarters, summing the samples in row order before scaling. */
+export const pooled = (a: Uint32Array, scale: number, rows: number) => {
+  const width = W / scale
+  return Float32Array.from({ length: width * rows }, (_, i) => {
+    const x = scale * (i % width), y = scale * Math.floor(i / width)
+    let sum = 0
+    for (let r = y; r < y + scale; r++) for (let c = x; c < x + scale; c++) sum = padd(sum, luma(a, c, r))
+    return pmul(sum, 1 / (scale * scale))
+  })
+}
+
+/** The sum and the count inside the map at every shift in the square search window. */
+export const costs = (a: Float32Array, b: Float32Array, points: Int32Array, reach: number, inv: number) => {
+  const side = 2 * reach + 1, out = new Float32Array(side * side * 2)
+  for (let k = 0; k < side * side; k++) {
+    let count = 0
+    out[k * 2] = reduced(points.length / 4, (i) => {
+      const x = points[4 * i + 2]! + k % side - reach, y = points[4 * i + 3]! + Math.floor(k / side) - reach
+      if (x < 0 || x >= 480 || y < 0 || y >= 270) return 0
+      count++
+      const d = padd(b[y * 480 + x]!, -a[points[4 * i + 1]! * 480 + points[4 * i]!]!)
+      const t = pmul(d, inv)
+      return divCR(pmul(d, d), padd(1, pmul(t, t)))
+    })
+    out[k * 2 + 1] = count
+  }
+  return out
+}
+
+/** Points unexplained by the identity on a textured region, and what remains after a second warp. */
+export const free = (a: Uint32Array, b: Uint32Array, ms: Float32Array[], tau: number, rows: number) => {
+  const mask = Uint32Array.from({ length: rows * 960 }, (_, k) => {
+    const x = 2 * (k % 960), y = 2 * Math.floor(k / 960)
+    const r = reading(a, b, ms[0]!, x, y)
+    return +(textured(a, x, y, Math.fround(2 * tau)) && !(r.inside && r.r <= Math.fround(tau)))
+  })
+  const remaining = mask.map((v, k) => {
+    if (!v) return 0
+    const r = reading(a, b, ms[1]!, 2 * (k % 960), 2 * Math.floor(k / 960))
+    return +(r.r > Math.fround(2 * tau) || !r.inside)
+  })
+  return { mask, remaining }
+}
+
+/** Prefer an individual point's evidence to that of its whole cell. */
+export const held = (fa: Uint32Array, fb: Uint32Array, ms: Float32Array[], tau: number, cells: number) => {
+  const t1 = Math.fround(tau), t2 = Math.fround(2 * tau), inv = Math.fround(1 / tau), floor = Math.fround(tau * tau)
+  const energy = (v: number) => {
+    const q = pmul(v, inv)
+    return divCR(pmul(v, v), padd(1, pmul(q, q)))
+  }
+  return Float32Array.from({ length: cells }, (_, cell) => {
+    let base = 0, trend = 0, squares = 0, held = 0, points = 0, different = 0
+    let allInside = true, decisive = false
+    for (let k = 0; k < 16; k++) {
+      const x = 8 * (cell % 240) + 2 * (k % 4), y = 8 * Math.floor(cell / 240) + 2 * Math.floor(k / 4)
+      const a = reading(fa, fb, ms[0]!, x, y), b = reading(fa, fb, ms[1]!, x, y)
+      const d = padd(a.mean, -b.mean)
+      base = padd(base, energy(a.r))
+      trend = padd(trend, energy(b.r))
+      squares = padd(squares, pmul(d, d))
+      const passes = a.inside && a.r <= t1
+      if (passes) points++
+      if (!a.inside || !b.inside) allInside = false
+      if (Math.abs(d) > t2) {
+        different++
+        if (a.inside && b.inside && passes !== (b.r <= t1)) {
+          decisive = true
+          if (passes) held++
+        }
+      }
+    }
+    if (!decisive && allInside && points >= 12 && padd(trend, floor) > pmul(2, padd(base, floor))) {
+      held = squares > Math.fround((4 + 2 * 16 / 9) * (tau * tau)) ? 16 : different
+    }
+    return 1 - held / 16
+  })
+}

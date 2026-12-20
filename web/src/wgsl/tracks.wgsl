@@ -30,7 +30,7 @@ fn textured(i: u32, j: u32) -> bool {
       hi = max(hi, v);
     }
   }
-  return hi + (-lo) > pr.t2;
+  return padd(hi, -lo, pr.zero) > pr.t2;
 }
 
 var<workgroup> cellN: array<atomic<u32>, 4>;
@@ -40,8 +40,8 @@ var<workgroup> wsums: array<array<f32, 3>, 64>;
 // A translation after projection changes each coordinate independently. The three diagonal offsets
 // supply the columns and rows of all nine samples. Only the centre needs a neighbourhood range.
 fn strictValue(x: f32, y: f32) -> f32 {
-  let b = bi(x, y);
-  return mix4(b, lumaB(b.x0, b.y0), lumaB(b.x1, b.y0), lumaB(b.x0, b.y1), lumaB(b.x1, b.y1), pr.zero);
+  let b = biP(x, y, pr.zero);
+  return mix4P(b, lumaB(b.x0, b.y0), lumaB(b.x1, b.y0), lumaB(b.x0, b.y1), lumaB(b.x1, b.y1), pr.zero);
 }
 
 // tracks._strict over the nine offset pairs at every point, and per cell of 4 x 4 points
@@ -84,21 +84,21 @@ fn strict(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li:
           hi = max(hi, value);
         }
       }
-      off = lo - a > pr.t1 || a - hi > pr.t1;
+      off = padd(lo, -a, pr.zero) > pr.t1 || padd(a, -hi, pr.zero) > pr.t1;
     }
   }
   if (seen) { atomicAdd(&cellN[c], 1u); }
   if (seen && (off || !passed)) { atomicAdd(&cellBad[c], 1u); }
   workgroupBarrier();
-  let n = f32(atomicLoad(&cellN[c]));
-  let bad = f32(atomicLoad(&cellBad[c]));
-  let held = n >= 8.0 && bad <= prod(pr.keep, n, pr.zero);
+  let n = wholeP(atomicLoad(&cellN[c]), pr.zero);
+  let bad = wholeP(atomicLoad(&cellBad[c]), pr.zero);
+  let held = n >= 8.0 && bad <= pmul(pr.keep, n, pr.zero);
   let wsp = select(0.0, w, seen && passed);
   wsums[li] = array<f32, 3>(select(0.0, w, held), select(0.0, wsp, off), wsp);
   workgroupBarrier();
   if (li < 3u) {
-    var s = 0.0;
-    for (var p = 0u; p < 64u; p++) { s = s + wsums[p][li]; }
+    var s = pr.zero;
+    for (var p = 0u; p < 64u; p++) { s = padd(s, wsums[p][li], pr.zero); }
     parts[(wg.y * 60u + wg.x) * 3u + li] = s;
   }
 }
@@ -153,28 +153,28 @@ fn splitFree(@builtin(global_invocation_id) g: vec3u) {
     let i = (y + j) * PW + x;
     let bits = (freeWords[i >> 5u] >> (i & 31u)) & 15u;
     count += countOneBits(bits);
-    let w = vec4f((vec4u(bits) >> lanes) & vec4u(1u));
+    let w = select(vec4f(0.0), vec4f(1.0), ((vec4u(bits) >> lanes) & vec4u(1u)) != vec4u(0u));
     let key = select(vec4u(i) + lanes, (vec4u(x) + lanes) * PH + vec4u(y + j), win.x != 0);
     let a = select(vec4f(0.0), w, key < vec4u(u32(win.y)));
     let b = select(vec4f(0.0), w, key < vec4u(u32(win.z)));
     let at = i / 4u;
     searchWeights[at] = w;
     searchWeights[size + at] = a;
-    searchWeights[2u * size + at] = b - a;
-    searchWeights[3u * size + at] = w - b;
+    searchWeights[2u * size + at] = pin4(b - a, pr.zero);
+    searchWeights[3u * size + at] = pin4(w - b, pr.zero);
   }
-  out[g.x] = f32(count) * 0.0625;
+  out[g.x] = pmul(wholeP(count, pr.zero), 0.0625, pr.zero);
 }
 
 // a quarter map of frame a (avg_pool2d of 4: sixteen values in raster order, divided by 16) into out
 @compute @workgroup_size(16, 16)
 fn quarter(@builtin(global_invocation_id) g: vec3u) {
   if (g.x >= W / 4u || g.y >= H / 4u) { return; }
-  var s = 0.0;
+  var s = pr.zero;
   for (var r = 0u; r < 4u; r++) {
-    for (var c = 0u; c < 4u; c++) { s = s + lumaA(4u * g.x + c, 4u * g.y + r); }
+    for (var c = 0u; c < 4u; c++) { s = padd(s, lumaA(4u * g.x + c, 4u * g.y + r), pr.zero); }
   }
-  out[g.y * (W / 4u) + g.x] = s * 0.0625;
+  out[g.y * (W / 4u) + g.x] = pmul(s, 0.0625, pr.zero);
 }
 
 // a half map of frame a (avg_pool2d of 2, the four values in raster order) and the full map as f32 (hold 1)
@@ -188,7 +188,10 @@ fn level(@builtin(global_invocation_id) g: vec3u) {
   if (g.x >= W / 2u || g.y >= H / 2u) { return; }
   let x = 2u * g.x;
   let y = 2u * g.y;
-  out[g.y * (W / 2u) + g.x] = (((lumaA(x, y) + lumaA(x + 1u, y)) + lumaA(x, y + 1u)) + lumaA(x + 1u, y + 1u)) * 0.25;
+  let z = pr.zero;
+  let first = padd(lumaA(x, y), lumaA(x + 1u, y), z);
+  let sum = padd(padd(first, lumaA(x, y + 1u), z), lumaA(x + 1u, y + 1u), z);
+  out[g.y * (W / 2u) + g.x] = pmul(sum, 0.25, z);
 }
 
 var<workgroup> csum: array<f32, 256>;
@@ -205,27 +208,27 @@ fn cost(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
   let sj = row - win.x;
   let at = u32(row * side) + wg.x;
   let z = pr.zero;
-  var s = 0.0;
+  var s = z;
   var n = 0u;
   for (var p = li; p < u32(win.y); p += 256u) {
     let q = pts[p];
     let gx = q.z + si;
     let gy = q.w + sj;
     let inside = gx >= 0 && gx < 480 && gy >= 0 && gy < 270;
-    let d = qb[u32(clamp(gy, 0, 269)) * 480u + u32(clamp(gx, 0, 479))] - qa[u32(q.y) * 480u + u32(q.x)];
-    let t = prod(d, pr.p2, z);
-    let term = div(prod(select(0.0, d, inside), d, z), 1.0 + prod(t, t, z));
-    s = s + term;
+    let d = padd(qb[u32(clamp(gy, 0, 269)) * 480u + u32(clamp(gx, 0, 479))], -qa[u32(q.y) * 480u + u32(q.x)], z);
+    let t = pmul(d, pr.p2, z);
+    let term = divCR(pmul(select(0.0, d, inside), d, z), padd(1.0, pmul(t, t, z), z), z);
+    s = padd(s, term, z);
     if (inside) { n++; }
   }
   csum[li] = s;
   ccount[li] = n;
   workgroupBarrier();
   for (var h = 128u; h > 0u; h >>= 1u) {
-    if (li < h) { csum[li] = csum[li] + csum[li + h]; ccount[li] = ccount[li] + ccount[li + h]; }
+    if (li < h) { csum[li] = padd(csum[li], csum[li + h], z); ccount[li] = ccount[li] + ccount[li + h]; }
     workgroupBarrier();
   }
-  if (li == 0u) { costs[2u * at] = csum[0]; costs[2u * at + 1u] = f32(ccount[0]); }
+  if (li == 0u) { costs[2u * at] = csum[0]; costs[2u * at + 1u] = wholeP(ccount[0], z); }
 }
 
 // _decisive of [I (pr.mats), trend (pr.mats + 1)] on pair q, the identity's share of each cell, as 1 less it (the
@@ -241,20 +244,20 @@ fn held(@builtin(global_invocation_id) g: vec3u) {
   var told = 0u;
   var allInside = true;
   var anyPoint = false;
-  var en0 = 0.0;
-  var en1 = 0.0;
-  var dd = 0.0;
+  var en0 = z;
+  var en1 = z;
+  var dd = z;
   for (var p = 0u; p < 16u; p++) {
     let i = 4u * cy + p / 4u;
     let j = 4u * cx + p % 4u;
     let r0 = reading(pr.mats, i, j);
     let r1 = reading(pr.mats + 1u, i, j);
-    let q0 = prod(r0.r, pr.p2, z);
-    en0 = en0 + div(prod(r0.r, r0.r, z), 1.0 + prod(q0, q0, z));
-    let q1 = prod(r1.r, pr.p2, z);
-    en1 = en1 + div(prod(r1.r, r1.r, z), 1.0 + prod(q1, q1, z));
-    let d = r0.mean - r1.mean;
-    dd = dd + prod(d, d, z);
+    let q0 = pmul(r0.r, pr.p2, z);
+    en0 = padd(en0, divCR(pmul(r0.r, r0.r, z), padd(1.0, pmul(q0, q0, z), z), z), z);
+    let q1 = pmul(r1.r, pr.p2, z);
+    en1 = padd(en1, divCR(pmul(r1.r, r1.r, z), padd(1.0, pmul(q1, q1, z), z), z), z);
+    let d = padd(r0.mean, -r1.mean, z);
+    dd = padd(dd, pmul(d, d, z), z);
     let a0 = r0.r <= pr.t1 && r0.inside;
     let a1 = r1.r <= pr.t1 && r1.inside;
     let different = abs(d) > pr.t2;
@@ -268,15 +271,15 @@ fn held(@builtin(global_invocation_id) g: vec3u) {
   // The cell test can only contribute when there were no individual votes
   // for either motion. Then either the energy tells every point or only
   // the points whose individual differences crossed the threshold count.
-  if (!anyPoint && allInside && points >= 12u && en1 + pr.p3 > 2.0 * (en0 + pr.p3)) {
+  if (!anyPoint && allInside && points >= 12u && padd(en1, pr.p3, z) > pmul(2.0, padd(en0, pr.p3, z), z)) {
     share = select(told, 16u, dd > pr.told);
   }
-  out[g.x] = 1.0 - f32(share) * 0.0625;
+  out[g.x] = padd(1.0, -pmul(wholeP(share, z), 0.0625, z), z);
 }
 
 // the cells' f32 product of region and other into out
 @compute @workgroup_size(256)
 fn times(@builtin(global_invocation_id) g: vec3u) {
   if (g.x >= CELLS) { return; }
-  out[g.x] = prod(region[g.x], other[g.x], pr.zero);
+  out[g.x] = pmul(region[g.x], other[g.x], pr.zero);
 }

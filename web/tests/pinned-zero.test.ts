@@ -245,7 +245,7 @@ it('writes the vote zero for both projection grids and every region operation', 
     await tracks.ops.search(0, m, seen, [], 'translation')
     expect(kinds(zeros)).toEqual(expect.arrayContaining(['prepareAxes', 'vote', 'total',
       'reduce', 'owned', 'carry', 'keep', 'keepCounts', 'fromCounts', 'places', 'zero', 'arith', 'tracks strict',
-      'tracks held', 'tracks times', 'tracks free', 'tracks quarter', 'tracks level', 'tracks cost']))
+      'tracks held', 'tracks times', 'tracks free', 'tracks quarter', 'tracks level', 'tracks cost', 'tracks splitFree']))
     expect(zeros.filter((z) => z.bits !== 0 || !z.set)).toEqual([])
   } finally {
     tracks.destroy()

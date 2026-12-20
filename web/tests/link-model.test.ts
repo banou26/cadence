@@ -1,6 +1,6 @@
 import { expect, it } from 'vite-plus/test'
-import { carry, measureStep, measureSums, project, reduced } from '../harness/link-model.ts'
-import { H, unnormalized, W } from '../src/host.ts'
+import { carry, costs, free, held, measureStep, measureSums, pooled, project, reduced, strict, votes } from '../harness/link-model.ts'
+import { f16bits, H, unnormalized, W } from '../src/host.ts'
 import { identityGrid, matrixWords, voteBytes } from '../src/link/card.ts'
 import { measureConstants, measureJob, updateOf } from '../src/link/measure.ts'
 import { IDENTITY_MATRIX } from '../src/seeds/host.ts'
@@ -35,6 +35,40 @@ it('carries a ramp by a fractional cell and uses enter outside the grid', () => 
 it('reduces the strided lanes before joining the two halves of the tree', () => {
   // The unit after 2^24 in lane zero rounds away. A contiguous sum would keep it after cancellation.
   expect(reduced(257, (i) => i === 0 ? 16777216 : i === 1 ? -16777216 : i === 256 ? 1 : 0)).toBe(0)
+})
+
+it('counts only in-bounds costs, with a known minimum one quarter pixel to the right', () => {
+  const a = new Float32Array(480 * 270), b = a.slice()
+  b.fill(0.5)
+  b[1] = 0
+  const points = new Int32Array([0, 0, 0, 0])
+  const table = costs(a, b, points, 1, 2)
+  expect(Array.from(table)).toEqual([
+    0, 0, 0, 0, 0, 0,
+    0, 0, 0.125, 1, 0, 1,
+    0, 0, 0.125, 1, 0.125, 1,
+  ])
+})
+
+it('an eight-pixel shift contradicts the stationary stripes while the identity accounts for them', () => {
+  // Exact halves. Alternate eight-pixel stripes so the second motion exchanges light and dark.
+  const frame = Uint32Array.from({ length: W * 32 / 2 }, (_, k) => f16bits((k & 4) ? 0.75 : 0.25) * 65537)
+  const base = matrixWords(IDENTITY_MATRIX), shifted = matrixWords([1, 0, 8, 0, 1, 0, 0, 0, 1])
+  const region = new Float32Array(32400).fill(1)
+  expect(Array.from(pooled(frame, 4, 1).subarray(0, 4))).toEqual([0.25, 0.25, 0.75, 0.75])
+  const mask = free(frame, frame, [base, shifted], 0.02, 4)
+  expect(mask.mask.every((v) => v === 0)).toBe(true)
+  const cells = held(frame, frame, [base, shifted], 0.02, 240)
+  expect(cells[0]).toBeLessThan(0.5)
+  expect(cells[239]).toBe(1)
+  const parts = strict(frame, frame, [base, base, base], region, 0.02, 1)
+  expect(parts[0]).toBeGreaterThan(0)
+  expect(parts[1]).toBe(0)
+  const vote = votes(frame, frame, [base, shifted, base], region, 0.02, 1)
+  expect(vote.counts[0]).toBeGreaterThan(0)
+  expect(vote.counts[0]).toBe(vote.counts[1])
+  expect(vote.counts[2]!).toBeLessThan(vote.counts[1]!)
+  expect(vote.sums[7]).toBe(32400)
 })
 
 it('adds only the chosen points with nonzero weights to the normal equations', () => {

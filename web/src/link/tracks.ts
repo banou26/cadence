@@ -191,6 +191,7 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
       const cuts = uniform(device, searchCuts(ys, xs))
       made.push(cuts)
       const split: (GPUBuffer | undefined)[] = []
+      split[0] = params({})
       split[8] = card.bufferOf(cells)
       split[15] = cuts
       split[16] = packed

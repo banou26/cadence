@@ -1088,16 +1088,20 @@ shot has no trustworthy output positions. Release its grids and frames,
 leave it original and continue at the next shot. A device error still
 takes precedence, even if the same shot also had an invalid matrix.
 
-For a vote against the identity, use the shared sampling projection at
-zero displacement. Keep its correction to the normalized coordinate and
-its separate rounding on the return to pixel coordinates. The result
-must agree with the full projection of an explicit identity matrix.
+Motion votes use the alignment solver's paired arithmetic to project a
+point. Both coordinates use the same reciprocal of the homogeneous
+denominator. Supply the four grid reciprocals as float32 values from the
+host. Keep both parts through normalization and round the normalized
+coordinate once before returning to pixel coordinates. For a vote against
+the identity, read the host's table of 1,920 columns and 1,080 rows.
+It must agree with the full projection of an explicit identity matrix.
 
 The four 3 by 3 neighbourhoods of a bilinear luma read share a 4 by 4
 patch in the interior. Add each neighbourhood in raster order, rounding
 after each addition. For a nonzero sum of half-precision luma values, divide
 its normalized significand by nine with integer rounding. A cropped patch
-retains its own pixel count and the general division.
+uses the same integer rounding with its own count. The four weighted
+corners accumulate with three fused multiply-adds, as in motion search.
 
 Four adjacent cells share a workgroup. When every weight is exactly zero, write
 all seven zero sums before returning. The next reduction also reads slots reused

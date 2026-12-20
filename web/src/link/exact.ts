@@ -1,6 +1,6 @@
 /** The card's exact arithmetic, checked before the tab's own linking trusts it (link2, Part A 2). The chains place their points
- * in double-float made of f32 (src/wgsl/vote.wgsl), held exact against two drivers by tricks (an integer XOR barrier,
- * Dekker's product, a four-term division; out/agents/link1/browser.md); the carry's reads need a fused multiply-add. A
+ * in double-float made of f32 (src/wgsl/vote.wgsl), using an integer OR barrier,
+ * Dekker's product and a four-term division. The carry's reads need a fused multiply-add. A
  * card or a driver nobody here has tried may break one silently: wrong grid positions, wrong counts, chains that are
  * not the reference's. So at the analyst's start one pass and one read-back: made-up operands whose exact results the
  * host knows in doubles (a sum that cancels, a product, a quotient, a fused multiply-add) and the places of a carry's
@@ -15,10 +15,9 @@ import { gpuWait } from '../completion.ts'
 import { bind, pipeline, popScopes, storage, uniform } from '../device.ts'
 import { f32 } from '../host.ts'
 import { arithmetic, fusedMode, type Fused } from '../wgsl/arithmetic.ts'
-import voteWgsl from '../wgsl/vote.wgsl?raw'
 import wordsWgsl from '../wgsl/words.wgsl?raw'
 import { finer, inverse } from './chains.ts'
-import { matrixWords } from './card.ts'
+import { matrixWords, voteBody, voteBytes } from './card.ts'
 import type { HostReport } from './host-word.ts'
 import { caseWords, wordCases, wordsReport, type WordsReport } from './words.ts'
 
@@ -202,7 +201,7 @@ const wordsPass = async (g: Gpu, pipe: GPUComputePipeline, broken: boolean, mode
   }
 }
 
-/** The check on the card: one submit, one read-back. `plain` (a test's question) takes the XOR barrier out of the
+/** The check on the card: one submit, one read-back. `plain` (a test's question) takes the OR barrier out of the
  * double-float, as the shader was before link1 found the drivers simplifying through it; `broken` adds a line no
  * compiler takes (a driver that does not compile the module): the check then throws. Whatever it made on the device
  * is released whether it ends or throws.
@@ -221,8 +220,8 @@ const wordsPass = async (g: Gpu, pipe: GPUComputePipeline, broken: boolean, mode
 export const exactOf = async (g: Gpu, plain: boolean | 'broken' | 'fault' = false, withWords: boolean | 'broken' = true, cold = 0, host?: () => HostReport | Promise<HostReport>) => {
   const t0 = performance.now()
   const { device } = g
-  let code = arithmetic() + '\n' + voteWgsl
-  if (plain === true) code = code.replace(/fn opaque\(x: f32\) -> f32 \{[^}]*\}/, 'fn opaque(x: f32) -> f32 { return x; }')
+  let code = arithmetic() + '\n' + voteBody
+  if (plain === true) code = salted(code, 'return bitcast<f32>(bitcast<u32>(x) | bitcast<u32>(z));', 'return x;')
   if (plain === 'broken') code += '\nfn broken( {'
   if (cold) {
     code = salted(code, 'fn arith(@builtin(global_invocation_id) g: vec3u) {\n  if (g.x >= pr.count) { return; }',
@@ -236,12 +235,7 @@ export const exactOf = async (g: Gpu, plain: boolean | 'broken' | 'fault' = fals
   const got = await asked
   const pairs = operands()
   const n = pairs.length / 3
-  const params = (count: number, hold: number) => {
-    const d = new DataView(new ArrayBuffer(48))
-    ;[count, 0, hold, 0].forEach((v, i) => d.setUint32(4 * i, v, true))
-    ;[0, 0, 0, 0, 0, 1].forEach((v, i) => d.setFloat32(16 + 4 * i, v, true))
-    return uniform(device, new Uint8Array(d.buffer))
-  }
+  const params = (count: number, hold: number) => uniform(device, voteBytes(0, { count, hold }))
   const input = storage(device, pairs), mats = storage(device, matrixWords(MATRIX))
   const words = storage(device, n * 32), at = storage(device, CELLS * 12)
   const u1 = params(n, 0), u2 = params(0, 1)

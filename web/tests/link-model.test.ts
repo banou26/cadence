@@ -1,7 +1,41 @@
 import { expect, it } from 'vite-plus/test'
-import { measureStep, measureSums } from '../harness/link-model.ts'
+import { carry, measureStep, measureSums, project, reduced } from '../harness/link-model.ts'
+import { H, unnormalized, W } from '../src/host.ts'
+import { identityGrid, matrixWords, voteBytes } from '../src/link/card.ts'
 import { measureConstants, measureJob, updateOf } from '../src/link/measure.ts'
 import { IDENTITY_MATRIX } from '../src/seeds/host.ts'
+
+it('rounds the two grids like a double projection, including the four boundaries', () => {
+  const m = matrixWords(IDENTITY_MATRIX)
+  const inv = new Float32Array(voteBytes(0.033, {}).buffer, 48)
+  expect(Array.from(inv)).toEqual([W, H, 240, 135].map((n) => Math.fround(1 / (n - 1))))
+  for (const [w, h] of [[W, H], [240, 135]] as const) {
+    const expected: number[] = [], got: number[] = []
+    for (let i = 0; i < w; i++) {
+      const p = project(m, i, i % h, w, h)
+      got.push(p.x, p.y)
+      expected.push(unnormalized(i, w), unnormalized(i % h, h))
+    }
+    expect(got).toEqual(expected)
+    if (w === W) expect(got).toEqual(Array.from({ length: w }, (_, i) => [identityGrid[i], identityGrid[w + i % h]]).flat())
+    const edge = matrixWords([1, 0, -(2 ** -24), 0, 1, 2 ** -24, 0, 0, 1])
+    expect(project(edge, 0, h - 1, w, h)).toMatchObject({ x: 0, y: h - 1, insideX: false, insideY: false })
+  }
+})
+
+it('carries a ramp by a fractional cell and uses enter outside the grid', () => {
+  const m = matrixWords([1, 0, 0.125, 0, 1, 0.5, 0, 0, 1])
+  const field = Float32Array.from({ length: 32_400 }, (_, i) => i)
+  const out = carry(m, field, -1)
+  expect(out[0]).toBeCloseTo(120.125, 3)
+  expect(out[239]).toBe(-1)
+  expect(out[134 * 240]).toBe(-1)
+})
+
+it('reduces the strided lanes before joining the two halves of the tree', () => {
+  // The unit after 2^24 in lane zero rounds away. A contiguous sum would keep it after cancellation.
+  expect(reduced(257, (i) => i === 0 ? 16777216 : i === 1 ? -16777216 : i === 256 ? 1 : 0)).toBe(0)
+})
 
 it('adds only the chosen points with nonzero weights to the normal equations', () => {
   const w = 19, h = 17, size = w * h, at = 8 * w + 9

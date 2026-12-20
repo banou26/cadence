@@ -54,6 +54,9 @@ import { call, openHarness, writeResult } from './rig.ts'
 
 type Plant = { file: string, from: string, to: string }
 const PLANTS: Record<string, { kernel: Kernel } & Plant> = {
+  'vote-order': { kernel: 'vote', file: 'vote.wgsl', from: 'let v = terms[p][li];', to: 'let v = terms[63u - p][li];' },
+  'vote-unfused': { kernel: 'vote', file: 'vote.wgsl', from: 'v = fmaP(vse, pmul(ny, wx, z), v, z);', to: 'v = padd(pmul(vse, pmul(ny, wx, z), z), v, z);' },
+  'vote-place': { kernel: 'vote', file: 'vote.wgsl', from: 'let g = dfAdd(q, Two(-1.0, z), z).hi;', to: 'let g = padd(q.hi, -1.0, z);' },
   // The arbitrary weights, perspective row and second iteration expose both the fitting and the update arithmetic.
   'measure-fused': { kernel: 'measure', file: 'measure.wgsl', from: 'padd(1.0, pmul(q, q, z), z)', to: 'fma(q, q, 1.0)' },
   'measure-quotient': { kernel: 'measure', file: 'measure.wgsl', from: 'divCR(select(0.0, weight, valid), pmul(g, g, z), z)', to: 'select(0.0, weight, valid) / pmul(g, g, z)' },
@@ -165,10 +168,13 @@ fn pin4(x: vec4f, z: f32) -> vec4f { return bitcast<vec4f>(bitcast<vec4u>(x) ^ v
 const POWERS = ['default', 'low-power'] as const
 /** (pin1, step 5b) the two modes of arithmetic.wgsl's switch: every kernel's words are the model's in both */
 const MODES = ['card', 'exact'] as const
-const KERNELS = ['fft', 'peaks', 'maps', 'luma', 'align', 'normal', 'pairs', 'identity', 'barrier', 'measure'] as const
+const KERNELS = ['fft', 'peaks', 'maps', 'luma', 'align', 'normal', 'pairs', 'identity', 'barrier', 'measure', 'vote'] as const
 type Kernel = typeof KERNELS[number]
 /** the least words a kernel writes (a run that compares fewer proves less than this test says) */
-const LEAST: Record<Kernel, number> = { fft: 1_000_000, peaks: 1000, maps: 1_000_000, luma: 1_000_000, align: 100_000, normal: 10_000, pairs: 5_000_000, identity: 1_000_000, barrier: 300_000, measure: 30_000 }
+const LEAST: Record<Kernel, number> = {
+  fft: 1_000_000, peaks: 1000, maps: 1_000_000, luma: 1_000_000, align: 100_000, normal: 10_000, pairs: 5_000_000,
+  identity: 1_000_000, barrier: 300_000, measure: 30_000, vote: 375_000,
+}
 const planted = process.env.CADENCE_PLANT ? PLANTS[process.env.CADENCE_PLANT] : undefined
 if (process.env.CADENCE_PLANT && !planted) throw new Error(`no plant ${process.env.CADENCE_PLANT}: ${Object.keys(PLANTS).join(', ')}`)
 

@@ -9,11 +9,12 @@ import type { Dispatched } from '../stages.ts'
 
 import { gpuWait, mapForRead } from '../completion.ts'
 import { bind, pipeline, storage, uniform } from '../device.ts'
-import { f32 } from '../host.ts'
+import { f32, H, positions, W } from '../host.ts'
 import { STEP } from '../pace.ts'
 import { IDENTITY_MATRIX } from '../seeds/host.ts'
 import { tapDispatch, tapOn, tapSubmit, tapTakenDispatches } from '../stages.ts'
 import { arithmetic } from '../wgsl/arithmetic.ts'
+import double from '../wgsl/double.wgsl?raw'
 import voteWgsl from '../wgsl/vote.wgsl?raw'
 import { finer, inverse, INVALID_MATRIX } from './chains.ts'
 
@@ -23,7 +24,7 @@ const GROUPS = 8100
 const SLOTS = 32
 const COLUMNS = 960
 const MATS = 1024
-// Keep at most 9 KiB of reusable 48-byte parameter blocks for a shot.
+// Keep at most 12 KiB of reusable 64-byte parameter blocks for a shot.
 const UNIFORMS = 192
 /** ms of the card's time a submit of _owned aims at (link2: the AMD part's 100 ms rule, with room) */
 const OWNED_AIM = 40
@@ -63,6 +64,22 @@ export type Parts = { sums: number[], counts: number[] }
 
 type Sampling = { slot?: number, hold?: number, keep?: number, p2?: number, p3?: number }
 type Params = Sampling & { count?: number, mats?: number, axes?: number }
+
+/** The shader body used by the vote, track and startup pipelines after the session's arithmetic. */
+export const voteBody = double + '\n' + voteWgsl
+
+/** Projection of a stationary pixel through the normalized float32 grid, columns then rows. */
+export const identityGrid = new Float32Array([...positions(W), ...positions(H)])
+
+/** The complete vote uniform, including +0 at byte 28 and one float32 reciprocal per grid axis. */
+export const voteBytes = (tau: number, { count = 0, slot = 0, hold = 0, mats = 0, axes = 0, keep = 0.9, p2 = 0, p3 = 0 }: Params) => {
+  const d = new DataView(new ArrayBuffer(64))
+  ;[count, slot, hold, mats].forEach((v, i) => d.setUint32(4 * i, v, true))
+  ;[tau, 2 * tau, (4 + 2 * 16 / 9) * (tau * tau), 0, keep, 0, p2, p3,
+    1 / (W - 1), 1 / (H - 1), 1 / (W / 8 - 1), 1 / (H / 8 - 1)].forEach((v, i) => d.setFloat32(16 + 4 * i, v, true))
+  d.setUint32(36, axes, true)
+  return new Uint8Array(d.buffer)
+}
 
 export type Card = Ops<number> & {
   /** The luma buffers hold one float32 per pixel. The card rounds to half when reading them. */
@@ -118,11 +135,12 @@ export const cardOn = async (
   if (!Number.isFinite(retainBytes) || retainBytes < 0) throw new RangeError('Invalid region budget.')
   const capacity = Math.floor(retainBytes / REGION_BYTES)
   const { device } = g
-  const code = arithmetic() + '\n' + voteWgsl
+  const code = arithmetic() + '\n' + voteBody
   const constants: Record<string, number> = fullLuma ? { FULL_LUMA: 1 } : {}
   const pipes = Object.fromEntries(await Promise.all(['prepareAxes', 'vote', 'reduce', 'total', 'owned', 'carry', 'keep', 'fromCounts', 'keepCounts', 'places', 'zero', 'arith'].map(async (e) => [e, await pipeline(device, e, code, constants, e)] as const))) as Record<string, GPUComputePipeline>
   const mats = storage(device, MATS * 72)
   const axes = storage(device, SLOTS * COLUMNS * 16)
+  const identity = uniform(device, identityGrid)
   const parts = storage(device, SLOTS * GROUPS * 7 * 4)
   const counts = storage(device, SLOTS * 8 * 4)
   const sums = storage(device, SLOTS * 8 * 4)
@@ -160,11 +178,7 @@ export const cardOn = async (
     const key = [count, slot, hold, mats, axes, keep, p2, p3].join('/')
     const saved = uniforms.get(key)
     if (saved) return saved
-    const d = new DataView(new ArrayBuffer(48))
-    ;[count, slot, hold, mats].forEach((v, i) => d.setUint32(4 * i, v, true))
-    ;[tau, 2 * tau, (4 + 2 * 16 / 9) * (tau * tau), 0, keep, 0, p2, p3].forEach((v, i) => d.setFloat32(16 + 4 * i, v, true))
-    d.setUint32(36, axes, true)
-    const u = uniform(device, new Uint8Array(d.buffer))
+    const u = uniform(device, voteBytes(tau, { count, slot, hold, mats, axes, keep, p2, p3 }))
     if (uniforms.size < UNIFORMS) uniforms.set(key, u)
     else made.push(u)
     return u
@@ -357,6 +371,7 @@ export const cardOn = async (
             inputs[4] = bufOf(a.seen)
             inputs[5] = parts
             inputs[6] = counts
+            inputs[19] = identity
             run('vote', inputs, 60, 135, a.ms.length)
           } else matrix(a.base ?? IDENTITY_MATRIX)
           slot += a.ms.length
@@ -496,7 +511,7 @@ export const cardOn = async (
     stats,
     dispatched,
     destroy: () => {
-      for (const b of [mats, axes, parts, counts, sums, ...regions.values(), ...pool, ...uniforms.values(), ...made, ...(stamps ? [stamps] : [])]) b.destroy()
+      for (const b of [mats, axes, identity, parts, counts, sums, ...regions.values(), ...pool, ...uniforms.values(), ...made, ...(stamps ? [stamps] : [])]) b.destroy()
       pinned.clear()
       host.clear()
       query?.destroy()

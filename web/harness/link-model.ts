@@ -1,7 +1,8 @@
 /** Independent word models for the link kernels. One f32 rounding at every named operation. */
 import type { Two } from '../src/link/pinned.ts'
-import { df, dfAdd, dfDiv, dfMul, dfNeg, dfSub, divCR, padd, pmul } from '../src/link/pinned.ts'
-import { addSimilarity, addTranslation, bicubicAt, writeNormal } from './kernel-model.ts'
+import { H, W } from '../src/host.ts'
+import { biP, df, dfAdd, dfDiv, dfMul, dfMulF, dfNeg, dfSub, divCR, divOdd, fmaExact, mix4P, padd, pmul, prcp } from '../src/link/pinned.ts'
+import { addSimilarity, addTranslation, bicubicAt, halfValue, writeNormal } from './kernel-model.ts'
 
 /** A block consists of 128 lanes. Each lane takes eight adjacent entries of the chosen list in order. */
 export const measureSums = (
@@ -102,4 +103,118 @@ export const measureStep = (
     updated[j + 10] = inv
   }
   return { state: next, jobs: updated }
+}
+
+/** Project using both parts of the uploaded matrix. The two flags describe the point before clipping. */
+export const project = (m: Float32Array, x: number, y: number, w = W, h = H) => {
+  const entry = (i: number) => df(m[i]!, m[i + 9]!)
+  const row = (i: number) => dfAdd(dfAdd(dfMulF(entry(i), x), dfMulF(entry(i + 1), y)), entry(i + 2))
+  const d = row(6), inv = prcp(d.hi)
+  const inside = (s: Two, last: number) => (s.hi > 0 || (s.hi === 0 && s.lo >= 0)) &&
+    (s.hi < last || (s.hi === last && s.lo <= 0))
+  const coordinate = (s: Two, last: number) => {
+    const q = dfDiv(dfMulF(s, 2), df(last), Math.fround(1 / last))
+    const g = dfAdd(q, df(-1)).hi
+    return Math.max(0, Math.min(last, pmul(pmul(padd(g, 1), 0.5), last)))
+  }
+  const sx = dfDiv(row(0), d, inv), sy = dfDiv(row(3), d, inv)
+  return { x: coordinate(sx, w - 1), y: coordinate(sy, h - 1), insideX: inside(sx, w - 1), insideY: inside(sy, h - 1) }
+}
+
+/** The carry uses the fractional parts directly, with a fused accumulation in corner order. */
+export const carry = (m: Float32Array, region: Float32Array, enter: number) => {
+  const w = W / 8, h = H / 8
+  return Float32Array.from(region, (_, i) => {
+    const p = project(m, i % w, Math.floor(i / w), w, h)
+    if (!(p.insideX && p.insideY)) return enter
+    const x = Math.floor(p.x), y = Math.floor(p.y), at = y * w + x
+    const wx = padd(p.x, -x), wy = padd(p.y, -y)
+    const ex = padd(1, -wx), ey = padd(1, -wy)
+    let v = pmul(region[at]!, pmul(ey, ex))
+    v = fmaExact(x + 1 < w ? region[at + 1]! : 0, pmul(ey, wx), v)
+    v = fmaExact(y + 1 < h ? region[at + w]! : 0, pmul(wy, ex), v)
+    return fmaExact(x + 1 < w && y + 1 < h ? region[at + w + 1]! : 0, pmul(wy, wx), v)
+  })
+}
+
+export const luma = (frame: Uint32Array, x: number, y: number) => halfValue((frame[(y * W + x) >>> 1]! >>> (16 * (x & 1))) & 65535)
+
+/** Read all four neighbourhoods independently, including the clipped ones at the edge. */
+export const reading = (fa: Uint32Array, fb: Uint32Array, m: Float32Array, x: number, y: number) => {
+  const point = project(m, x, y)
+  const b = biP(point.x, point.y, W, H)
+  const patch = (cx: number, cy: number) => {
+    let lo = 65504, hi = -65504, sum = 0, count = 0
+    for (let i = Math.max(0, cy - 1); i <= Math.min(H - 1, cy + 1); i++) {
+      for (let j = Math.max(0, cx - 1); j <= Math.min(W - 1, cx + 1); j++) {
+        const v = luma(fb, j, i)
+        lo = Math.min(lo, v)
+        hi = Math.max(hi, v)
+        sum = padd(sum, v)
+        count++
+      }
+    }
+    return [lo, hi, luma(fb, cx, cy), divOdd(sum, count)]
+  }
+  const nw = patch(b.x0, b.y0), ne = patch(b.x1, b.y0), sw = patch(b.x0, b.y1), se = patch(b.x1, b.y1)
+  const mix = (k: number) => mix4P(b, nw[k]!, ne[k]!, sw[k]!, se[k]!)
+  const lo = mix(0), hi = mix(1), a = luma(fa, x, y)
+  const r = padd(Math.max(0, padd(lo, -a)), Math.max(0, padd(a, -hi)))
+  return { r, value: mix(2), mean: mix(3), range: padd(hi, -lo), inside: point.insideX && point.insideY }
+}
+
+/** One workgroup's strided sum followed by the eight stages of its reduction tree. */
+export const reduced = (length: number, value: (i: number) => number) => {
+  const sums = new Float32Array(256)
+  for (let i = 0; i < length; i++) sums[i % 256] = padd(sums[i % 256]!, value(i))
+  for (let stride = 128; stride; stride >>= 1) {
+    for (let i = 0; i < stride; i++) sums[i] = padd(sums[i]!, sums[i + stride]!)
+  }
+  return sums[0]!
+}
+
+/** The four cells of each group vote in raster order. Ownership additionally reads a competing motion
+ * and does not depend on the region's weights or the cell threshold. */
+export const votes = (fa: Uint32Array, fb: Uint32Array, matrices: Float32Array[], region: Float32Array, tau: number, rows: number) => {
+  const parts = new Float32Array(8100 * 7), counts = new Uint32Array(8), sums = new Float32Array(8)
+  const owned = [new Uint32Array(8), new Uint32Array(8)]
+  const t1 = Math.fround(tau), t2 = Math.fround(2 * tau), threshold = Math.fround((4 + 2 * 16 / 9) * (tau * tau))
+  for (let cell = 0; cell < 240 * rows; cell++) {
+    const cx = (cell % 240) * 8, cy = Math.floor(cell / 240) * 8
+    const points = Array.from({ length: 16 }, (_, i) => {
+      const x = cx + 2 * (i % 4), y = cy + 2 * Math.floor(i / 4)
+      const read = (k: number) => reading(fa, fb, matrices[k]!, x, y)
+      const base = read(0), other = read(1)
+      const d = padd(base.mean, -other.mean)
+      const e0 = base.r <= t1 && base.inside, e1 = other.r <= t1 && other.inside
+      const both = base.inside && other.inside
+      if (both && Math.abs(d) > t2) {
+        const third = read(2)
+        const claimed = third.inside && third.r <= t1
+        for (let hold = 0; hold < 2; hold++) {
+          const mine = hold ? e1 : e0, c = owned[hold]!
+          if (mine) c[0] = c[0]! + 1
+          if (mine || (!claimed && (hold || !e1))) c[1] = c[1]! + 1
+        }
+      }
+      const a = luma(fa, x, y)
+      return { d, both, e0, e1, closer: Math.abs(padd(a, -base.value)) <= Math.abs(padd(a, -other.value)),
+        shows: other.inside && other.range > t2 }
+    })
+    const energy = points.reduce((s, p) => padd(s, pmul(p.d, p.d)), 0)
+    const w = region[cell]!, at = Math.floor(cell / 4) * 7
+    for (const p of points) {
+      const told = p.both && (Math.abs(p.d) > t2 || energy > threshold)
+      const either = told && (p.e0 || p.e1)
+      ;[told, told && p.e0, told && p.e1, either && p.closer, either, p.shows, true].forEach((yes, k) => {
+        if (yes && w > 0) {
+          counts[k] = counts[k]! + 1
+          parts[at + k] = padd(parts[at + k]!, w)
+        }
+      })
+    }
+  }
+  for (let k = 0; k < 7; k++) sums[k] = reduced(8100, (i) => parts[7 * i + k]!)
+  sums[7] = reduced(region.length, (i) => region[i]!)
+  return { parts, counts, sums, owned }
 }

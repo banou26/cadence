@@ -3,11 +3,13 @@ import type { Gpu, Power } from '../src/device.ts'
 import { bind, open, pipeline, read, scoped, storage, uniform } from '../src/device.ts'
 import { f16bits, f32, H, POINTS, positions, W } from '../src/host.ts'
 import { WEIGHTS } from '../src/analyse/cuts.ts'
+import { identityGrid, matrixWords, voteBytes } from '../src/link/card.ts'
+import { operands } from '../src/link/exact.ts'
 import * as P from '../src/link/pinned.ts'
 import { dfWords, measureCall, measureConstants, measureJob } from '../src/link/measure.ts'
 import { lossInvs } from '../src/loss.ts'
 import { callData, iterData, LEVELS, type Level } from '../src/seeds/align.ts'
-import { hann, pairBytes, pairNumbers, SCALES, WINDOWS } from '../src/seeds/host.ts'
+import { hann, IDENTITY_MATRIX, pairBytes, pairNumbers, SCALES, WINDOWS } from '../src/seeds/host.ts'
 import { permutation, PLACES, SHAPES, twiddles, zoomPlaces } from '../src/seeds/transform.ts'
 import { BT709, lumaParams, UNIT } from '../src/source/host.ts'
 import alignWgsl from '../src/wgsl/align.wgsl?raw'
@@ -24,6 +26,7 @@ import normalWgsl from '../src/wgsl/normal.wgsl?raw'
 import pairsWgsl from '../src/wgsl/pairs.wgsl?raw'
 import peaksWgsl from '../src/wgsl/peaks.wgsl?raw'
 import smallWgsl from '../src/wgsl/small.wgsl?raw'
+import voteWgsl from '../src/wgsl/vote.wgsl?raw'
 import { arithmetic, fusedMode, type Fused } from '../src/wgsl/arithmetic.ts'
 import * as M from './kernel-model.ts'
 import * as L from './link-model.ts'
@@ -41,7 +44,7 @@ const SOURCES: Record<string, string> = {
   'arithmetic.wgsl': arithmeticWgsl, 'fft.wgsl': fftWgsl, 'peaks.wgsl': peaksWgsl, 'maps.wgsl': mapsWgsl,
   'i420.wgsl': i420Wgsl, 'luma32.wgsl': luma32Wgsl, 'small.wgsl': smallWgsl, 'normal.wgsl': normalWgsl, 'align.wgsl': alignWgsl,
   'pairs.wgsl': pairsWgsl, 'identity.wgsl': identityWgsl, 'interval.wgsl': intervalWgsl,
-  'double.wgsl': doubleWgsl, 'measure.wgsl': measureWgsl,
+  'double.wgsl': doubleWgsl, 'measure.wgsl': measureWgsl, 'vote.wgsl': voteWgsl,
 }
 /** the text of a source, planted */
 const text = (file: string, plant?: Plant) => {
@@ -1192,7 +1195,91 @@ const measureWords = async (g: Gpu, mode: Fused, plant?: Plant) => {
   }
 }
 
-const WORDS = { fft: fftWords, peaks: peaksWords, maps: mapsWords, luma: lumaWords, align: alignWords, normal: normalWords, pairs: pairsWords, identity: identityWords, barrier: barrierWords, measure: measureWords }
+const voteModule = (mode: Fused, plant?: Plant) => [lib(mode, plant), text('double.wgsl', plant), text('vote.wgsl', plant)].join('\n')
+
+/** Keep the real frame width and dispatch a few rows of the independent workgroups. The reductions
+ * still traverse the full grid. Unvisited parts are zero, as for groups with no weights. */
+const voteWords = async (g: Gpu, mode: Fused, plant?: Plant) => {
+  const { device } = g, out = tally(), next = generator(0x6a29)
+  const code = voteModule(mode, plant)
+  const pipe = (entry: string) => pipeline(device, entry, code, {}, entry)
+  const buffers: GPUBuffer[] = []
+  const keep = (b: GPUBuffer) => { buffers.push(b); return b }
+  const store = (data: ArrayBufferView | number) => keep(storage(device, data))
+  const tau = 0.011735
+  const param = (p: Parameters<typeof voteBytes>[1]) => keep(uniform(device, voteBytes(tau, p)))
+  const check = async (stage: string, b: GPUBuffer, expected: Float32Array | Uint32Array) =>
+    compare(out, stage, await read(device, b, expected.byteLength), expected)
+  const send = async (entry: string, bindings: Record<number, GPUBuffer>, x: number, y = 1) =>
+    run(device, [[await pipe(entry), resources(bindings), x, y]])
+  try {
+    const { fa, fb } = framePair(next)
+    const skew = [1.000235, 0.002718, 1.7531, -0.002718, 0.99987, -0.5119, 0.000021, -0.00007, 1.0000012]
+    const matrices = [IDENTITY_MATRIX, [1.00132, 0, 2.31117, 0, 0.999721, 0.4192, 0, 0, 1], skew].map((m) => matrixWords(m))
+    const mats = store(Float32Array.from(matrices.flatMap((v) => Array.from(v))))
+    const axes = store(2 * 960 * 16)
+    const cells = 240 * 135, rows = 3
+    const weights = Float32Array.from({ length: cells }, (_, i) => i < 4 || i % 17 === 0 ? 0 : Math.abs(drawn(next, -9, -1)))
+    const region = store(weights), counts = store(32), sums = store(32), parts = store(8100 * 7 * 4)
+    const base = { 1: store(fa), 2: store(fb), 3: mats, 18: axes }
+    const mask = { count: 3, axes: 3 }
+    const u = param(mask)
+    await send('prepareAxes', { 0: u, 3: mats, 18: axes }, 15, 2)
+    const prepared = new Float32Array(960 * 2 * 4)
+    for (let k = 0; k < 2; k++) for (let j = 0; j < 960; j++) {
+      const p = L.project(matrices[k]!, 2 * j, 2 * Math.min(539, j))
+      prepared.set([p.x, p.y, +p.insideX, +p.insideY], 4 * (960 * k + j))
+    }
+    await check('axes', axes, prepared)
+    const expected = L.votes(fa, fb, matrices, weights, tau, rows)
+    const grid = keep(uniform(device, identityGrid))
+    for (const hold of [0, 1]) {
+      const p = param({ ...mask, hold })
+      await send('zero', { 0: param({ count: 1 }), 6: counts }, 1)
+      await send('vote', { ...base, 0: p, 4: region, 5: parts, 6: counts, 19: grid }, 60, rows)
+      await check('vote sums ' + hold, parts, expected.parts)
+      await check('vote counts ' + hold, counts, expected.counts)
+      await send('reduce', { 0: p, 5: parts, 7: sums }, 1, 7)
+      await send('total', { 0: p, 4: region, 7: sums }, 1)
+      await check('reduce and total ' + hold, sums, expected.sums)
+      await send('zero', { 0: param({ count: 1 }), 6: counts }, 1)
+      await send('owned', { ...base, 0: p, 6: counts }, 60, rows)
+      await check('owned ' + hold, counts, expected.owned[hold]!)
+    }
+    const cellMatrix = matrices[2]!, cell = store(cellMatrix), dest = store(cells * 12)
+    await send('places', { 0: param({ hold: 1 }), 3: cell, 8: dest }, Math.ceil(cells / 256))
+    const places = new Float32Array(cells * 3)
+    for (let i = 0; i < cells; i++) {
+      const p = L.project(cellMatrix, i % 240, Math.floor(i / 240), 240, 135)
+      places.set([p.x, p.y, +(p.insideX && p.insideY)], i * 3)
+    }
+    await check('places', dest, places)
+    await send('carry', { 0: param({ p2: 1 }), 3: cell, 4: region, 8: dest }, 15, 9)
+    await check('carry', dest, L.carry(cellMatrix, weights, 1))
+    const packed = Uint32Array.from(weights, () => next() % 17)
+    const other = Float32Array.from(packed, (v) => v / 16), raw = store(packed)
+    const kept = weights.map((v, i) => Math.max(P.pmul(v, f32(0.9)), other[i]!))
+    await send('fromCounts', { 0: u, 1: raw, 8: dest }, Math.ceil(cells / 256))
+    await check('fromCounts', dest, other)
+    await send('keepCounts', { 0: u, 1: raw, 4: region, 8: dest }, Math.ceil(cells / 256))
+    await check('keepCounts', dest, kept)
+    await send('keep', { 0: u, 4: region, 8: dest, 9: store(other) }, Math.ceil(cells / 256))
+    await check('keep', dest, kept)
+    const pairs = operands(4096), words = new Float32Array(4096 * 8)
+    for (let i = 0; i < 4096; i++) {
+      const a = pairs[i * 3]!, b = pairs[i * 3 + 1]!
+      const s = P.twoSumP(a, b), p = P.dfMulF(P.df(a), b), q = P.dfDiv(P.df(a), P.df(b))
+      words.set([s.hi, s.lo, p.hi, p.lo, q.hi, q.lo, P.fmaExact(a, b, -pairs[3 * i + 2]!), P.twoProdP(a, b).lo], 8 * i)
+    }
+    await send('arith', { 0: param({ count: 4096 }), 4: store(pairs), 8: dest }, 64)
+    await check('arith', dest, words)
+    return result(g, 'vote', out)
+  } finally {
+    for (const buffer of buffers) buffer.destroy()
+  }
+}
+
+const WORDS = { fft: fftWords, peaks: peaksWords, maps: mapsWords, luma: lumaWords, align: alignWords, normal: normalWords, pairs: pairsWords, identity: identityWords, barrier: barrierWords, measure: measureWords, vote: voteWords }
 export type Kernel = keyof typeof WORDS
 
 /** a pinned kernel's words on `power`'s card against the model (a planted fault in one source, a test's question), its

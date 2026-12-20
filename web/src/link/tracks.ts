@@ -13,8 +13,7 @@ import { IDENTITY_MATRIX } from '../seeds/host.ts'
 import { tapDispatch, tapOn } from '../stages.ts'
 import { arithmetic } from '../wgsl/arithmetic.ts'
 import tracksWgsl from '../wgsl/tracks.wgsl?raw'
-import voteWgsl from '../wgsl/vote.wgsl?raw'
-import { type Card, quickReadings } from './card.ts'
+import { type Card, quickReadings, voteBody } from './card.ts'
 import { finer, inverse, mul } from './chains.ts'
 import { type alignmentTimes, alignOn } from './measure.ts'
 
@@ -36,7 +35,7 @@ export const roundEven = (x: number) => {
  * (the card's on its own). */
 export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: (q: number) => GPUBuffer, tau: number, pace?: Pace, times?: ReturnType<typeof alignmentTimes>) => {
   const { device } = g
-  const code = arithmetic() + '\n' + voteWgsl + '\n' + tracksWgsl
+  const code = arithmetic() + '\n' + voteBody + '\n' + tracksWgsl
   const make = (e: string) => pipeline(device, `tracks ${e}`, code, card.fullLuma ? { FULL_LUMA: 1 } : {}, e)
   const pipes = {
     strict: await make('strict'), free: await make('free'), packFree: await make('packFree'), splitFree: await make('splitFree'),
@@ -149,8 +148,9 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
       inputs[16] = packed
       run('packFree', inputs, Math.ceil(MASK_WORDS / 128))
       // The quarter frames depend only on the two source frames. Make them while finding the free points.
-      run('quarter', [undefined, frames[q], undefined, undefined, undefined, undefined, undefined, undefined, q4.a], 30, 17)
-      run('quarter', [undefined, frames[q + 1], undefined, undefined, undefined, undefined, undefined, undefined, q4.b], 30, 17)
+      const quarter = params({})
+      run('quarter', [quarter, frames[q], undefined, undefined, undefined, undefined, undefined, undefined, q4.a], 30, 17)
+      run('quarter', [quarter, frames[q + 1], undefined, undefined, undefined, undefined, undefined, undefined, q4.b], 30, 17)
       const data = await card.flush([[packed, 0, MASK_WORDS * 4]])
       stats.reads++
       settle()

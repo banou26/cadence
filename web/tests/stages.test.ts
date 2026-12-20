@@ -284,7 +284,7 @@ describe('every call of the tap in src/ is guarded', () => {
     expect(names).toEqual(expect.arrayContaining(['tapStage', 'tapSubmit', 'tapRead', 'h64', 'canonical', 'chainsValue', 'trackValue', 'kindsText', 'tapTrackOps']))
     const calls = files(ROOT).filter((f) => !f.endsWith('stages.ts')).filter((f) => readFileSync(f, 'utf8').split('\n').some(uses))
     expect(calls.map((f) => relative(ROOT, f)).sort()).toEqual([
-      'analyse/shadow.ts', 'gate/evidence.ts', 'link/card.ts', 'link/solve.ts', 'link/tracks.ts', 'scout/index.ts',
+      'analyse/shadow.ts', 'gate/evidence.ts', 'link/card.ts', 'link/measure.ts', 'link/solve.ts', 'link/tracks.ts', 'scout/index.ts',
       'seeds/index.ts', 'stream/measure.ts', 'stream/run.ts',
     ])
   })

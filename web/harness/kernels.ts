@@ -4,6 +4,7 @@ import { bind, open, pipeline, read, scoped, storage, uniform } from '../src/dev
 import { f16bits, f32, H, POINTS, positions, W } from '../src/host.ts'
 import { WEIGHTS } from '../src/analyse/cuts.ts'
 import * as P from '../src/link/pinned.ts'
+import { dfWords, measureCall, measureConstants, measureJob } from '../src/link/measure.ts'
 import { lossInvs } from '../src/loss.ts'
 import { callData, iterData, LEVELS, type Level } from '../src/seeds/align.ts'
 import { hann, pairBytes, pairNumbers, SCALES, WINDOWS } from '../src/seeds/host.ts'
@@ -11,18 +12,21 @@ import { permutation, PLACES, SHAPES, twiddles, zoomPlaces } from '../src/seeds/
 import { BT709, lumaParams, UNIT } from '../src/source/host.ts'
 import alignWgsl from '../src/wgsl/align.wgsl?raw'
 import arithmeticWgsl from '../src/wgsl/arithmetic.wgsl?raw'
+import doubleWgsl from '../src/wgsl/double.wgsl?raw'
 import fftWgsl from '../src/wgsl/fft.wgsl?raw'
 import i420Wgsl from '../src/wgsl/i420.wgsl?raw'
 import identityWgsl from '../src/wgsl/identity.wgsl?raw'
 import intervalWgsl from '../src/wgsl/interval.wgsl?raw'
 import luma32Wgsl from '../src/wgsl/luma32.wgsl?raw'
 import mapsWgsl from '../src/wgsl/maps.wgsl?raw'
+import measureWgsl from '../src/wgsl/measure.wgsl?raw'
 import normalWgsl from '../src/wgsl/normal.wgsl?raw'
 import pairsWgsl from '../src/wgsl/pairs.wgsl?raw'
 import peaksWgsl from '../src/wgsl/peaks.wgsl?raw'
 import smallWgsl from '../src/wgsl/small.wgsl?raw'
 import { arithmetic, fusedMode, type Fused } from '../src/wgsl/arithmetic.ts'
 import * as M from './kernel-model.ts'
+import * as L from './link-model.ts'
 
 // (pin1, step 3) The pinned kernels' words (tests/kernels.gpu.test.ts): each kernel as the library compiles it
 // (arithmetic.wgsl, a newline, the kernel's file, the library's constants: src/seeds/transform.ts, src/source/i420.ts,
@@ -37,6 +41,7 @@ const SOURCES: Record<string, string> = {
   'arithmetic.wgsl': arithmeticWgsl, 'fft.wgsl': fftWgsl, 'peaks.wgsl': peaksWgsl, 'maps.wgsl': mapsWgsl,
   'i420.wgsl': i420Wgsl, 'luma32.wgsl': luma32Wgsl, 'small.wgsl': smallWgsl, 'normal.wgsl': normalWgsl, 'align.wgsl': alignWgsl,
   'pairs.wgsl': pairsWgsl, 'identity.wgsl': identityWgsl, 'interval.wgsl': intervalWgsl,
+  'double.wgsl': doubleWgsl, 'measure.wgsl': measureWgsl,
 }
 /** the text of a source, planted */
 const text = (file: string, plant?: Plant) => {
@@ -98,6 +103,11 @@ const result = (g: Gpu, kernel: string, t: Tally, extra: Record<string, unknown>
 
 /** one pass of dispatches, submitted */
 type Dispatch = [GPUComputePipeline, (GPUBuffer | undefined)[], number, number?, number?]
+const resources = (bindings: Record<number, GPUBuffer>) => {
+  const list: (GPUBuffer | undefined)[] = []
+  for (const [index, buffer] of Object.entries(bindings)) list[Number(index)] = buffer
+  return list
+}
 const run = (device: GPUDevice, list: Dispatch[], query?: { set: GPUQuerySet, at: number }) => {
   const e = device.createCommandEncoder()
   const pass = e.beginComputePass(query ? { timestampWrites: { querySet: query.set, beginningOfPassWriteIndex: query.at, endOfPassWriteIndex: query.at + 1 } } : undefined)
@@ -1115,7 +1125,74 @@ const barrierWords = async (g: Gpu, mode: Fused, plant?: Plant) => {
   }
 }
 
-const WORDS = { fft: fftWords, peaks: peaksWords, maps: mapsWords, luma: lumaWords, align: alignWords, normal: normalWords, pairs: pairsWords, identity: identityWords, barrier: barrierWords }
+/** Run the actual point selection, two iterations of the sums and the double-float solve. Compare every
+ * block, including those that have to overwrite earlier data with zero, then the state and next job. */
+const measureWords = async (g: Gpu, mode: Fused, plant?: Plant) => {
+  const { device } = g, out = tally()
+  const code = [lib(mode, plant), ...['double.wgsl', 'normal.wgsl', 'measure.wgsl'].map((f) => text(f, plant))].join('\n')
+  const make = (entry: string) => pipeline(device, `measure ${entry}`, code, {}, entry)
+  const [unite, rowCounts, rowScan, scan, listRows, sums, step] = await Promise.all(
+    (['unite', 'rowCounts', 'rowScan', 'scan', 'listRows', 'sums', 'step'] as const).map(make))
+  const buffers: GPUBuffer[] = []
+  const keep = (b: GPUBuffer) => { buffers.push(b); return b }
+  const store = (data: ArrayBufferView | number) => keep(storage(device, data))
+  const param = (data: ArrayBufferView) => keep(uniform(device, data))
+  const next = generator(0x5d6d)
+  const w = 113, h = 77, size = w * h
+  const { la, lb } = levelPair(next, w, h)
+  const matrices = [
+    [1, 0, 1.37223, 0, 1, -0.61113, 0, 0, 1],
+    [1.01135, -0.00217, 0.71246, 0.00217, 1.01135, -1.13273, 0.0000317, -0.0000293, 1.0000011],
+  ]
+  const weights = Float32Array.from({ length: 2 * size }, (_, i) =>
+    i % size % 11 === 0 ? 0.05 : next() % 4 === 0 ? 0 : Math.abs(drawn(next, -5, -1)))
+  const chosen = Uint32Array.from(Array.from({ length: size }, (_, i) => i)
+    .filter((i) => Math.max(weights[i]!, weights[i + size]!) > f32(0.05)))
+  const constants = measureConstants({ w, h })
+  try {
+    const a = store(la), b = store(lb), maps = store(weights), consts = store(constants)
+    const points = store(size * 4), header = store(16), marks = store(size * 4), rows = store(34 * h * 4)
+    const partial = store(new Float32Array(2 * 128 * 20).fill(41))
+    const part = param(new Uint32Array(4))
+    for (const model of ['translation', 'similarity'] as const) {
+      const u = param(measureCall({ w, h }, model, 2, 1))
+      let state: Float32Array = new Float32Array(40)
+      let jobs: Float32Array = new Float32Array(40)
+      matrices.forEach((m, j) => {
+        jobs.set(new Float32Array(measureJob(m, 0.00123, 17.25, j * size, w, 1, 0, 0).buffer), j * 20)
+        m.forEach((v, i) => { const [hi, lo] = dfWords(v); state[j * 20 + i] = hi; state[j * 20 + i + 9] = lo })
+        state[20 * j + 18] = jobs[20 * j + 9]!
+      })
+      const jobsB = store(jobs), stateB = store(state)
+      const segments = Math.ceil(h * 16 / 64)
+      run(device, [
+        [unite!, resources({ 0: u, 4: jobsB, 5: maps, 8: marks }), Math.ceil(w / 16), Math.ceil(h / 16)],
+        [rowCounts!, resources({ 0: u, 8: marks, 9: rows }), segments],
+        [rowScan!, resources({ 0: u, 9: rows }), Math.ceil(h / 64)],
+        [scan!, resources({ 0: u, 7: header, 9: rows }), 1],
+        [listRows!, resources({ 0: u, 3: points, 7: header, 8: marks, 9: rows }), segments],
+      ])
+      compare(out, model + ' header', await read(device, header, 12), new Uint32Array([chosen.length, 1, chosen.length]))
+      compare(out, model + ' chosen', await read(device, points, chosen.byteLength), chosen)
+      for (const inv of [40.5, 0]) {
+        const name = model + (inv ? ' first' : ' second')
+        const expected = L.measureSums(w, h, model === 'similarity', la, lb, chosen, jobs, weights)
+        run(device, [[sums!, resources({ 0: u, 1: a, 2: b, 3: points, 4: jobsB, 5: maps, 6: partial, 7: header, 14: part }), 128, 2]])
+        compare(out, name + ' sums', await read(device, partial, expected.byteLength), expected)
+        const nextInv = param(new Float32Array([inv, 0, 0, 0]))
+        run(device, [[step!, resources({ 0: u, 6: partial, 10: jobsB, 11: stateB, 12: consts, 13: nextInv }), 2]])
+        ;({ state, jobs } = L.measureStep(model === 'similarity', expected, state, jobs, constants, inv))
+        compare(out, name + ' state', await read(device, stateB, state.byteLength), state)
+        compare(out, name + ' jobs', await read(device, jobsB, jobs.byteLength), jobs)
+      }
+    }
+    return result(g, 'measure', out)
+  } finally {
+    for (const buffer of buffers) buffer.destroy()
+  }
+}
+
+const WORDS = { fft: fftWords, peaks: peaksWords, maps: mapsWords, luma: lumaWords, align: alignWords, normal: normalWords, pairs: pairsWords, identity: identityWords, barrier: barrierWords, measure: measureWords }
 export type Kernel = keyof typeof WORDS
 
 /** a pinned kernel's words on `power`'s card against the model (a planted fault in one source, a test's question), its

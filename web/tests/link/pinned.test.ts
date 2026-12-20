@@ -15,6 +15,24 @@ const { bitsOf, ofBits } = P
 
 afterEach(() => { P.plant.name = '' })
 
+it('keeps four-term division within the startup bound with both high and low parts present', () => {
+  const next = words32(66123)
+  const pair = () => {
+    const a = randomF32(next, -14, 14)
+    return P.df(a, P.pmul(a, randomF32(next, -29, -26)))
+  }
+  let largest = 0, lost = 0
+  for (let i = 0; i < 65_536; i++) {
+    const a = pair(), b = pair()
+    const actual = P.dfDiv(a, b)
+    const ref = (a.hi + a.lo) / (b.hi + b.lo)
+    largest = Math.max(largest, Math.abs((actual.hi + actual.lo - ref) / ref))
+    if (Math.abs((actual.hi - ref) / ref) > 2 ** -44) lost++
+  }
+  expect(largest).toBeLessThanOrEqual(2 ** -44)
+  expect(lost).toBeGreaterThan(65_000)
+})
+
 /** divCR pairs whose q1 lies an ulp above the quotient (the downward move): the two that tools/pinned-proofs.ts's
  * divcr-midpoints found in 10^7 (the review of 7a9e771), as the bits of a and b */
 const DOWN = [[0xb94be14f, 0x315529cb], [0xcba2fa37, 0xc831f4db]].map(([a, b]) => [ofBits(a!), ofBits(b!)] as const)

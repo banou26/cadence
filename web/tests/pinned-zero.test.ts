@@ -202,9 +202,9 @@ it('the links\' alignments (measure.wgsl with normal.wgsl) are given the zero +0
   const level = { w: 16, h: 16, a: map, b: map }
   for (const model of ['translation', 'similarity'] as const) await al.align(level, [{ m: IDENTITY_MATRIX, map, width: 16, factor: 1, cells: 256 }], model, 0.02, 1)
   al.destroy()
-  expect(kinds(zeros)).toEqual(expect.arrayContaining(['measure sums']))
+  expect(kinds(zeros)).toEqual(expect.arrayContaining(['measure sums', 'measure step']))
   expect(zeros.length).toBeGreaterThan(1)
-  expect(zeros.filter((z) => z.bits !== 0)).toEqual([])
+  expect(zeros.filter((z) => z.bits !== 0 || !z.set)).toEqual([])
 })
 
 // (pin1 step 4, step 3's verifier V1) the gate's drag compiles fft.wgsl and hands batch.zero to its pinned cmul

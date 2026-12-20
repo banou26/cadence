@@ -54,6 +54,11 @@ import { call, openHarness, writeResult } from './rig.ts'
 
 type Plant = { file: string, from: string, to: string }
 const PLANTS: Record<string, { kernel: Kernel } & Plant> = {
+  // The arbitrary weights, perspective row and second iteration expose both the fitting and the update arithmetic.
+  'measure-fused': { kernel: 'measure', file: 'measure.wgsl', from: 'padd(1.0, pmul(q, q, z), z)', to: 'fma(q, q, 1.0)' },
+  'measure-quotient': { kernel: 'measure', file: 'measure.wgsl', from: 'divCR(select(0.0, weight, valid), pmul(g, g, z), z)', to: 'select(0.0, weight, valid) / pmul(g, g, z)' },
+  'measure-order': { kernel: 'measure', file: 'measure.wgsl', from: 'padd(padd(b.x, job.m2.y, z), -la[job.aOff + p], z)', to: 'padd(b.x, padd(job.m2.y, -la[job.aOff + p], z), z)' },
+  'measure-remainder': { kernel: 'measure', file: 'double.wgsl', from: 'let t = twoProdP(a.hi, b.hi, z);', to: 'let t = Two(pmul(a.hi, b.hi, z), z);' },
   'fft-root': { kernel: 'fft', file: 'fft.wgsl', from: 'pinSqrt(padd(pmul(c.x, c.x, z), pmul(c.y, c.y, z), z), z)', to: 'sqrt(padd(pmul(c.x, c.x, z), pmul(c.y, c.y, z), z))' },
   'fft-quotient': { kernel: 'fft', file: 'fft.wgsl', from: 'divCR(1.0, mag, z)', to: '(1.0 / mag)' },
   'fft-fused': { kernel: 'fft', file: 'fft.wgsl', from: 'padd(pmul(a.x, b.x, z), -pmul(a.y, b.y, z), z)', to: 'fma(a.x, b.x, -pmul(a.y, b.y, z))' },
@@ -86,8 +91,8 @@ const PLANTS: Record<string, { kernel: Kernel } & Plant> = {
   // the cubic weight's second product and sum, ((A x - 5A) x + 8A), written as one fma, and as plain arithmetic that a
   // compiler may fuse (the study's AMD fusion of prod(A, x, zero) + constant). Its first, A x - 5A, is no plant: x = t + 1
   // has the bits of the place below the integer only, so A x is exact wherever the place is 1 or more (web/NOTES.md)
-  'align-fused': { kernel: 'align', file: 'align.wgsl', from: 'padd(pmul(padd(pmul(-0.75, x, z), 3.75, z), x, z), -6.0, z)', to: 'fma(padd(pmul(-0.75, x, z), 3.75, z), x, -6.0)' },
-  'align-unpinned': { kernel: 'align', file: 'align.wgsl', from: 'padd(pmul(padd(pmul(-0.75, x, z), 3.75, z), x, z), -6.0, z)', to: '(padd(pmul(-0.75, x, z), 3.75, z) * x - 6.0)' },
+  'align-fused': { kernel: 'align', file: 'normal.wgsl', from: 'padd(pmul(padd(pmul(-0.75, x, z), 3.75, z), x, z), -6.0, z)', to: 'fma(padd(pmul(-0.75, x, z), 3.75, z), x, -6.0)' },
+  'align-unpinned': { kernel: 'align', file: 'normal.wgsl', from: 'padd(pmul(padd(pmul(-0.75, x, z), 3.75, z), x, z), -6.0, z)', to: '(padd(pmul(-0.75, x, z), 3.75, z) * x - 6.0)' },
   'align-quotient': { kernel: 'align', file: 'align.wgsl', from: 'divCR(select(0.0, 1.0, valid), pmul(g, g, z), z)', to: '(select(0.0, 1.0, valid) / pmul(g, g, z))' },
   'align-root': { kernel: 'align', file: 'align.wgsl', from: 'd[a] = divCR(1.0, pinSqrt(hs[a][a], z), z);', to: 'd[a] = divCR(1.0, sqrt(hs[a][a]), z);' },
   'align-solve-quotient': { kernel: 'align', file: 'align.wgsl', from: 'hs[a][c] = divCR(v, l, z);', to: 'hs[a][c] = v / l;' },
@@ -160,10 +165,10 @@ fn pin4(x: vec4f, z: f32) -> vec4f { return bitcast<vec4f>(bitcast<vec4u>(x) ^ v
 const POWERS = ['default', 'low-power'] as const
 /** (pin1, step 5b) the two modes of arithmetic.wgsl's switch: every kernel's words are the model's in both */
 const MODES = ['card', 'exact'] as const
-const KERNELS = ['fft', 'peaks', 'maps', 'luma', 'align', 'normal', 'pairs', 'identity', 'barrier'] as const
+const KERNELS = ['fft', 'peaks', 'maps', 'luma', 'align', 'normal', 'pairs', 'identity', 'barrier', 'measure'] as const
 type Kernel = typeof KERNELS[number]
 /** the least words a kernel writes (a run that compares fewer proves less than this test says) */
-const LEAST: Record<Kernel, number> = { fft: 1_000_000, peaks: 1000, maps: 1_000_000, luma: 1_000_000, align: 100_000, normal: 10_000, pairs: 5_000_000, identity: 1_000_000, barrier: 300_000 }
+const LEAST: Record<Kernel, number> = { fft: 1_000_000, peaks: 1000, maps: 1_000_000, luma: 1_000_000, align: 100_000, normal: 10_000, pairs: 5_000_000, identity: 1_000_000, barrier: 300_000, measure: 30_000 }
 const planted = process.env.CADENCE_PLANT ? PLANTS[process.env.CADENCE_PLANT] : undefined
 if (process.env.CADENCE_PLANT && !planted) throw new Error(`no plant ${process.env.CADENCE_PLANT}: ${Object.keys(PLANTS).join(', ')}`)
 

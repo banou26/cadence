@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from 'vite-plus/test'
 import { storage } from '../../src/device.ts'
 import { alignmentTimes, alignOn, sumGrid } from '../../src/link/measure.ts'
 import { IDENTITY_MATRIX } from '../../src/seeds/host.ts'
+import { askTap, tapStop } from '../../src/stages.ts'
+import type { DiagnosticSubmit } from '../../src/stream/messages.ts'
 import { recorder } from '../render/recorder.ts'
 
 const selectedPoints = (r: ReturnType<typeof recorder>, count: number) => {
@@ -15,6 +17,27 @@ const selectedPoints = (r: ReturnType<typeof recorder>, count: number) => {
 }
 
 describe('the alignments on a recording card', () => {
+  it.for([true, false])('reports the existing alignment time and every unit once, timestamps %s', async (timestamps) => {
+    const { g } = recorder({ timestamps, rate: () => 9 })
+    const al = await alignOn(g)
+    const map = storage(g.device, 16 * 16 * 4)
+    const submits: DiagnosticSubmit[] = []
+    askTap({ type: 'diagnostic-stages', on: true }, (m) => { if (m.type === 'diagnostic-submit') submits.push(m) })
+    try {
+      await al.align({ w: 16, h: 16, a: map, b: map },
+        [{ m: IDENTITY_MATRIX, map, width: 16, factor: 1, cells: 256 }], 'translation', 0.02, 2)
+      expect(submits.length).toBe(al.stats.submits)
+      expect(submits.every((s) => s.where === 'alignment' && s.clock === (timestamps ? 'gpu' : 'wall'))).toBe(true)
+      expect(submits.reduce((v, s) => v + s.ms, 0)).toBeCloseTo(al.stats.gpuMs, 8)
+      const counts = ['prep', 'sums', 'step'].map((kind) => submits.reduce((v, s) => v + s.size[kind]!, 0))
+      expect(counts).toEqual([1, 8, 2])
+    } finally {
+      tapStop()
+      al.destroy()
+      map.destroy()
+    }
+  })
+
   it('releases the shot and carried buffers even when the player cancels at the first submit', async () => {
     const r = recorder({ timestamps: true })
     const al = await alignOn(r.g, () => { throw new Error('left') })

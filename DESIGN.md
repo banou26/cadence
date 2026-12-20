@@ -1128,6 +1128,14 @@ are independent. Round each product before adding it and combine the
 128 lanes at strides 64 through 1. Write all 20 words even for an empty
 block, since the next solve can read a reused buffer.
 
+Seed refinement and track alignment share the cubic weights and the
+normal equations in `normal.wgsl`. For track alignment use correctly
+rounded float32 quotients for the coordinates and loss weights. Carry
+the matrix update as pairs of float32 values. Each double-float division
+uses one reciprocal of the high part, three quotient terms from successive
+remainders, then one correction against the combined quotient. Preserve
+both parts between iterations and use only the high parts for sampling.
+
 Track alignment measures a quarter of a job at a time until the device can group them.
 Within one submission and iteration, independent quarters can share a dispatch. Each job
 keeps its own row of 128 partial sums. The solve reads every block in the same order,

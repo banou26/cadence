@@ -58,7 +58,7 @@ fn highpass(@builtin(global_invocation_id) g: vec3u) {
   let r1 = min(i32(g.y) + 4, i32(size.h) - 1);
   let c0 = max(i32(g.x) - 4, 0);
   let c1 = min(i32(g.x) + 4, i32(size.w) - 1);
-  var s = 0.0;
+  var s = z;
   for (var r = r0; r <= r1; r++) {
     for (var c = c0; c <= c1; c++) {
       s = padd(s, src[u32(r) * size.w + u32(c)], z);
@@ -74,7 +74,7 @@ fn mean3(x: u32, y: u32, z: f32) -> f32 {
   let r1 = min(i32(y) + 1, i32(H) - 1);
   let c0 = max(i32(x) - 1, 0);
   let c1 = min(i32(x) + 1, i32(W) - 1);
-  var s = 0.0;
+  var s = z;
   for (var r = r0; r <= r1; r++) {
     for (var c = c0; c <= c1; c++) {
       s = padd(s, frameAt(u32(c), u32(r)), z);

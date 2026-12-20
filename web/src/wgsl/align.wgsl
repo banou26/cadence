@@ -145,7 +145,7 @@ fn solve(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: 
   let j = wg.x;
   let z = call.zero;
   if (li < 20u) {
-    var s = 0.0;
+    var s = z;
     for (var b = 0u; b < call.blocks; b++) { s = padd(s, partial[(j * call.blocks + b) * 20u + li], z); }
     totals[li] = s;
   }
@@ -164,7 +164,7 @@ fn solve(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: 
       k++;
     }
   }
-  var mean = 0.0;
+  var mean = z;
   for (var a = 0u; a < m; a++) { mean = padd(mean, hs[a][a], z); }
   mean = divOdd(mean, m);
   let add = padd(pmul(call.damp, mean, z), call.tiny, z);

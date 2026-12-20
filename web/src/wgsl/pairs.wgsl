@@ -68,7 +68,7 @@ fn prepare(g: vec3u, mean: bool) {
   let last = min(g.y + 1u, H - 1u);
   var lo = vec2u(0x7bffu);
   var hi = vec2u(0u);
-  var s = vec2f(0.0);
+  var s = vec2f(z);
   for (var y = first; y <= last; y++) {
     let b = wordB(g.x, y, z);
     let a = wordB(max(g.x, 1u) - 1u, y, z) >> 16u;
@@ -184,7 +184,7 @@ fn energies(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) l
     let cell = start + c;
     let k = cands.alive[slot];
     let z = pair.zero;
-    var s = 0.0;
+    var s = z;
     var bits = 0u;
     for (var dy = 0u; dy < 4u; dy++) {
       for (var dx = 0u; dx < 4u; dx++) {
@@ -372,7 +372,7 @@ fn rbest(@builtin(global_invocation_id) gid: vec3u) {
     la[p] = lumaA(2u * (4u * g.x + p % 4u), 2u * (4u * g.y + p / 4u), z);
   }
   for (var k = 0u; k < pair.k; k++) {
-    var s = 0.0;
+    var s = z;
     var mine: array<f32, 16>;
     for (var p = 0u; p < 16u; p++) {
       let rd = reading(k, 4u * g.y + p / 4u, 4u * g.x + p % 4u, la[p], false);

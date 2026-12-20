@@ -50,7 +50,7 @@ fn bound(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_inde
   workgroupBarrier();
   if (g.x < PW / CELL && g.y < PH / CELL) {
     let z = params.zero;
-    var sum = 0.0;
+    var sum = z;
     var failed = 0u;
     for (var dy = 0u; dy < CELL; dy++) {
       for (var dx = 0u; dx < CELL; dx++) {

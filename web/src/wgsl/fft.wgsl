@@ -203,13 +203,13 @@ fn windowMeans(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index
   let z = batch.zero;
   for (var y = li; y < batch.h; y += 256u) {
     let row = it.map + (it.r0 + y) * batch.mapW + it.c0;
-    var s = 0.0;
+    var s = z;
     for (var x = 0u; x < batch.w; x++) { s = padd(s, maps[row + x], z); }
     rowSums[y] = s;
   }
   workgroupBarrier();
   if (li == 0u) {
-    var s = 0.0;
+    var s = z;
     for (var y = 0u; y < batch.h; y++) { s = padd(s, rowSums[y], z); }
     surface[it.mean] = divOdd(s, batch.h * batch.w);
   }

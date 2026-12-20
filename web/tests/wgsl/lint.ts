@@ -1068,7 +1068,9 @@ class Walk {
       const key = this.site(args[0]?.one || args[1]?.one ? 'fma one' : 'fma', line, at)
       // (pin1, step 5b) the one fma a pinned text may hold: the first in fmaP, in the file that holds fmaExact (the pinned
       // part of arithmetic.wgsl), and only where it is pin's first argument itself (the call above drops its site); any
-      // other fma, a second one in fmaP, or one wrapped or kept in a let first, is counted
+      // other fma, a second one in fmaP, or one wrapped or kept in a let first, is counted. The rule does not see which
+      // arm of FUSED_BY_CARD the fma is in, nor the range of an integer inside it: tests/wgsl/switch.test.ts fixes fmaP's
+      // whole text in arithmetic.wgsl, and that every fmaP, fmaExact and fma call of the kernels is where it is named
       const allowed = this.fn === 'fmaP' && this.fmas++ === 0 && this.lint.decls.get(this.file)!.fns.has('fmaExact')
       return val(concretizeLike(args), { fused: allowed ? key : undefined })
     }

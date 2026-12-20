@@ -55,6 +55,40 @@ describe('the switch of a fused step', () => {
     expect(joined.length, 'the scan found no module joined, so it proves nothing').toBeGreaterThan(20)
   })
 
+  it('is the one way to a fused step: mix4P and the bilinear call fmaP three times, and fmaExact only where named', () => {
+    // every call of fmaP, fmaExact and fma in every WGSL file, by the function that holds it. A fused step of the
+    // reference that called fmaExact or fma itself would keep its own mode whatever the switch says (a mixed session).
+    const dir = join(WEB, 'src', 'wgsl')
+    const calls: Record<string, Record<string, number>> = {}
+    for (const file of readdirSync(dir).filter((f) => f.endsWith('.wgsl')).sort()) {
+      const text = code(readFileSync(join(dir, file), 'utf8'))
+      for (const m of text.matchAll(/\bfn\s+(\w+)\s*\(/g)) {
+        const i = text.indexOf('{', m.index)
+        let depth = 0, end = i
+        for (; end < text.length; end++) {
+          if (text[end] === '{') depth++
+          else if (text[end] === '}' && --depth === 0) break
+        }
+        for (const c of text.slice(i, end).matchAll(/\b(fmaP|fmaExact|fma)\s*\(/g)) {
+          const at = (calls[`${file} ${m[1]}`] ??= {})
+          at[c[1]!] = (at[c[1]!] ?? 0) + 1
+        }
+      }
+    }
+    // mix4P and the bilinear: three fmaP each, no fmaExact, no fma; samplePositionP: its one fmaExact (its correction is
+    // not a fused step of the reference); the words: their fmaExact case, their control of the card's own fma (op 104)
+    // and the bilinear's chain as maps.wgsl writes it. The other fma calls are arithmetic.wgsl's own (the fused steps the plan names, and pinned operations made by fma)
+    expect(calls['arithmetic.wgsl mix4P']).toEqual({ fmaP: 3 })
+    expect(calls['maps.wgsl bilinear']).toEqual({ fmaP: 3 })
+    expect(calls['arithmetic.wgsl samplePositionP']).toEqual({ fmaExact: 1 })
+    expect(calls['arithmetic.wgsl fmaP']).toEqual({ fma: 1, fmaExact: 1 })
+    expect(calls['words.wgsl pinnedWords']).toEqual({ fma: 1, fmaExact: 1, fmaP: 3 })
+    const exact = Object.entries(calls).filter(([, c]) => c.fmaExact).map(([f]) => f).sort()
+    expect(exact).toEqual(['arithmetic.wgsl fmaP', 'arithmetic.wgsl samplePositionP', 'words.wgsl pinnedWords'])
+    const fmaP = Object.entries(calls).filter(([, c]) => c.fmaP).map(([f]) => f).sort()
+    expect(fmaP).toEqual(['arithmetic.wgsl mix4P', 'maps.wgsl bilinear', 'words.wgsl pinnedWords'])
+  })
+
   it('needs no mode in the model: a true fused step and fmaExact are the same number (the model\'s fmaExact)', () => {
     // in the mode 'card' a card whose fma is a true fma gives a b + c rounded once (fmaRef, BigInt); in the mode 'exact'
     // every card gives fmaExact. The model the kernel words hold both modes to is P.fmaExact: it is fmaRef on every case,

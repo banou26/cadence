@@ -9,7 +9,7 @@
     "holds.wgsl": {"-": 1, "f32 of int": 3},
     "i420.wgsl": {"call half": 2},
     "identity.wgsl": {"*": 1, "+": 3, "call div": 1, "call prod": 3},
-    "interval.wgsl": {"-": 2, "+": 1, "call bi": 1, "call luma": 2, "call mix4": 2},
+    "interval.wgsl": {},
     "luma32.wgsl": {},
     "maps.wgsl": {},
     "measure.wgsl": {"-": 27, "*": 40, "/": 4, "+": 37, "call div": 3, "call prod": 16, "f32 of int": 3},

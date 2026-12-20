@@ -1,6 +1,8 @@
 // The still test on luma (spec 3.2: episode.still with the luma for the three channels).
 // samples: |L[k + 1] - L[k]| at every 7th pixel in raster order, as keys for the radix select of its 30th percentile.
 // count: the pixels of L[k] outside the 3 x 3 range of L[k + 1] read under the identity by more than the threshold.
+// (pin1, step 5) interval.wgsl's luma and range read take the zero, `params.zero`; this file's own difference is not
+// pinned (the luma is read as it is, the same value).
 
 struct Params { threshold: f32, zero: f32, pick: u32, len: u32 }
 
@@ -18,7 +20,7 @@ fn samples(@builtin(global_invocation_id) g: vec3u) {
   let s = g.x + g.y * 65535u * 256u;
   if (s >= params.len) { return; }
   let i = 7u * s;
-  let d = abs(lumaB(i % W, i / W) - lumaA(i % W, i / W));
+  let d = abs(lumaB(i % W, i / W, params.zero) - lumaA(i % W, i / W, params.zero));
   keys[params.pick * params.len + s] = bitcast<u32>(d);   // d >= 0: the bits order as the values
 }
 
@@ -27,7 +29,7 @@ fn count(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_inde
   if (li == 0u) { atomicStore(&found, 0u); }
   workgroupBarrier();
   if (g.x < W && g.y < H) {
-    let r = outside(lumaA(g.x, g.y), xs[g.x], xs[W + g.y], params.zero);
+    let r = outside(lumaA(g.x, g.y, params.zero), xs[g.x], xs[W + g.y], params.zero);
     if (r > params.threshold) { atomicAdd(&found, 1u); }
   }
   workgroupBarrier();

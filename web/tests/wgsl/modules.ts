@@ -1,13 +1,14 @@
 import type { Role, Source } from './lint.ts'
 
 /** The files the plan pins (pin1 plan, "Pinned"): every float + - * in them goes through a named function by step 10.
- * i420 and luma32 joined in step 3, when their luma became luma16P (i420's rounding to half precision is still counted). */
+ * i420 and luma32 joined in step 3, when their luma became luma16P (i420's rounding to half precision is still counted);
+ * interval.wgsl in step 5, audited and pinned (the scout's and the bound's interval residual). */
 export const PINNED = ['fft.wgsl', 'peaks.wgsl', 'maps.wgsl', 'align.wgsl', 'normal.wgsl', 'pairs.wgsl', 'identity.wgsl',
   'measure.wgsl', 'vote.wgsl', 'tracks.wgsl', 'evidence.wgsl', 'drag.wgsl', 'gate.wgsl', 'holds.wgsl', 'small.wgsl',
-  'i420.wgsl', 'luma32.wgsl']
+  'i420.wgsl', 'luma32.wgsl', 'interval.wgsl']
 
 /** The files the plan audits (steps 5 and 9): pinned where they decide, else moved to NOT_PINNED with the reason. */
-export const AUDITED = ['interval.wgsl', 'seam.wgsl', 'output.wgsl']
+export const AUDITED = ['seam.wgsl', 'output.wgsl']
 
 /** The library: the named functions will live here (step 2). Arithmetic inside their bodies is theirs and is not
  * counted. The old shared functions (prod, div, luma16, samplePosition, bi, mix4, half) are counted here, and a call of

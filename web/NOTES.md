@@ -10319,9 +10319,10 @@ faults into the text and joins it by `arithmetic(mode, text)`).
 
 - The default is `FUSED = 'card'` in src/wgsl/arithmetic.ts. An exact build is that one line made `'exact'`.
 - A whole session can ask the other mode (a diagnostic): the worker's diagnostic ask takes `fused: 'exact'` beside the
-  tap (src/stream/messages.ts DiagnosticAsk, src/stream/worker.ts), before the session's first message; the harness has
-  an entry `askFused`, and tests/rig.ts calls it from `CADENCE_FUSED=exact` (or `card`) for the whole page. The texts
-  joined at import (the renderer's and the evidence's, which call no fmaP) keep the default.
+  tap (src/stream/messages.ts DiagnosticAsk; src/stages.ts askTap sets it, src/stream/worker.ts), before the session's
+  first message; the harness has an entry `askFused`, and tests/rig.ts calls it from `CADENCE_FUSED=exact` (or `card`)
+  for the whole page. No text of the library is joined at import (the repair below), so every module of a session
+  takes its mode.
 - mix4P (pairs.wgsl, interval.wgsl) and maps.wgsl's bilinear call fmaP for their three fused steps.
 - samplePositionP keeps fmaExact: its correction is not a fused step of the reference. The reference rounds the
   normalized coordinate once; samplePositionP reaches that one rounding by an exact remainder and a correction, which
@@ -10368,8 +10369,8 @@ and dropped: the other 4,088 cases are the same as before, word for word.
 The report (src/link/words.ts `WordsReport.fused`) says, in the session's mode:
 - 'card': "this card's own fused step is a true one on the 8 cases", or "this card's own fused step is not a true one
   (k of 8 cases apart)". The family counts in `differ` like the other held families;
-- 'exact': "the fused step is emulated (fmaExact): the card's own fma is not asked", or that the emulation's chains are
-  not the model's.
+- 'exact': "the fused step is emulated (fmaExact): the kernels do not use the card's own fma (its control is reported
+  apart)", or that the emulation's chains are not the model's.
 An imagined card that splits its fma (tests/link/words.test.ts) differs in `fused` (8) and in no other held family; its
 control of the card's own fma (`cardFma`) differs too, as a control. In the mode 'exact' the same card differs only in
 that control. The words' pipeline is made once a device and a mode (src/link/exact.ts).
@@ -10431,7 +10432,9 @@ kernels too.
 THE KINDS. `CADENCE_COST=1 npm run test:gpu-local -- tests/kernels.gpu.test.ts -t cost`: the library's kernels in the
 mode 'card' and in the mode 'exact' against the kernel files of 3651ace (step 4's last) and of 6470417 (before any pin),
 each with the library's arithmetic.wgsl; 3 rounds alternating the four, 7 runs each, each kind a pass of its own 8 times
-over; medians of 21, ms a call, the default adapter:
+over; medians of 21, ms a call, the default adapter. THIS TABLE MISMEASURES NEIGHBOURS: its kinds were submitted back
+to back, and on this GPU one kind's stamps then hold some of another's work. The repair below times each kind in a
+submit of its own; read its table, not this one:
 
 | Kind | 3651ace | 6470417 | card | exact | card / 3651ace | exact / 3651ace | card / 6470417 | exact / 6470417 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -10498,8 +10501,8 @@ At the plan's last step it should get the other mode by itself: the analyst read
 and, where it differs, makes the session's modules with fmaExact (the mode 'exact') before the seeds and the scout make
 theirs, and states it on the page. That needs: the words run before the first module of the analysis is made (today
 exactOf runs once at the analyst's start, beside the probe: its order against the scout's and the seeds' pipelines must
-be held by a test); `askFused('exact')` called in the worker at that point (one call; the texts joined at import, the
-renderer's and the evidence's, call no fmaP today, and would have to be made at that call if they did); the words of the
+be held by a test); `askFused('exact')` called in the worker at that point (one call: since the repair no text is joined
+at import, tests/wgsl/modes.test.ts); the words of the
 family run again in the mode 'exact' so that the card is held to the emulation's chains; and a test on a card that
 splits (a made-up card in the unit project, a planted text on a real one) that the session's kernels then give the
 model's words. None of this is built in this step.
@@ -10537,3 +10540,84 @@ node tools/stages-compare.ts "$records/mac-pin5-on-26-b" "$records/mac-pin5b-on-
 node tools/stages-compare.ts "$records/mac-pin5-on-26-b" "$records/mac-pin5b-exact-on-26" --stages
 node tools/stages-compare.ts "$records/mac-pin5-on-26-b" "$records/mac-webkit-pin5b-on-26" --stages
 ```
+
+### The repair (step 5b's review and verifier)
+
+Five commits answer the non-author review (K1 to K8), and step 5c's first four answer its verifier (V1, V4, V5 and the
+lint's key; V2 and V3 are this section):
+- 50559bd (K1): the renderer's and the evidence's texts (src/render/shaders.ts, src/gate/evidence.ts) were joined at
+  import, so a session's ask of the other mode did not reach them. They are functions now, joined when a module is made.
+  tests/wgsl/modes.test.ts imports every module of src under a mock of `arithmetic()` and refuses a call at import, and
+  names a mode only in src/link/exact.ts and harness/kernels.ts. In both builds the texts are the same bytes as before;
+- 0490903 (K3): the worker's diagnostic ask takes `fused` in askTap (src/stages.ts), not in a call of its own. ITS
+  FAULT (the verifier's V1): askTap set the mode from EVERY ask and tapStop reset it. The harness calls tapStop at the
+  start and end of every stages session and asks the tap without `fused` (harness/stages.ts tapSubmits), so a page that
+  asked the mode 'exact' went back to 'card' without a word: with `CADENCE_FUSED=exact CADENCE_TAP=1`, pinned.gpu
+  failed on both adapters. Fixed in d62320a (step 5c): tapStop leaves the mode alone, and askTap sets it only when the
+  ask holds `fused` (a worker starts at the default, so the worker needs no reset; the harness keeps one copy of the
+  page's mode, rig.ts's). tests/stages-harness.test.ts asks each mode, then runs stages sessions with and without the tap
+  and the harness log: the mode stays; red at 18997ad ("after a session with no ask: expected 'card' to be 'exact'");
+- 734f5a9 (K2, K7): tests/wgsl/switch.test.ts counts the fmaP, fmaExact and fma calls of every function of src/wgsl:
+  mix4P and maps.wgsl's bilinear 3 fmaP each, samplePositionP 1 fmaExact, fmaP 1 fma and 1 fmaExact, and the words'
+  kernel its own. The lint's comment says what it cannot see (the arm of FUSED_BY_CARD, an integer's range);
+- 4e0827e (K6, K8): src/link/exact.ts `wordsCode(mode, cold)` builds the words' text, held by tests/link/exact.test.ts;
+  the exact mode's report says "the fused step is emulated (fmaExact): the kernels do not use the card's own fma (its
+  control is reported apart)". Nothing held that the words' pipeline passes its own mode to wordsCode (V4): 473635f
+  (step 5c) adds a test that makes the pipeline on a device that keeps the code it is given, red with
+  `wordsCode('card', cold)` planted in the pipeline;
+- 18997ad (K4, K5): the kinds' cost times each kind with its submit awaited (below), and harness/kernels.ts writes the
+  pair's numbers from one copy. The library's pairUniform was still a second copy of the same expression (V5): ddf89d4
+  (step 5c) moves `pairNumbers` and `pairBytes` into src/seeds/host.ts, and src/seeds/index.ts and the harness both take
+  them;
+- the lint's key (step 5c, 7267ba0): fmaP's one fma was allowed in "a file that holds fmaExact". It is now allowed only
+  in the text walked as the pinned part of arithmetic.wgsl, by its name (tests/wgsl/lint.ts PINNED_PART); a fixture of
+  a kernel file that declares its own fmaExact and fmaP is counted (red at the old key).
+
+THE COST WITH EACH KIND IN A SUBMIT OF ITS OWN (18997ad, `CADENCE_COST=1 ... -t cost`; `CADENCE_COST_APART=0` gives the
+old back to back timing and `CADENCE_COST_ORDER=reverse` the kinds in the other order). The repair's three runs, medians
+of 21, ms a call, the default adapter (results: kernel-cost-default.json, -default-reverse.json,
+-default-together-reverse.json):
+
+| Kind | 6470417 | 3651ace | card | exact | card / 6470417 | exact / 6470417 | card / 3651ace | exact / 3651ace |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| highpass | 0.3113 | 0.3195 | 0.3195 | 0.3195 | 1.026 | 1.026 | 1.000 | 1.000 |
+| zoomed | 0.1229 | 0.3359 | 0.1311 | 0.3359 | 1.067 | 2.733 | 0.390 | 1.000 |
+| rowsForward | 0.9093 | 1.1059 | 1.1141 | 1.1141 | 1.225 | 1.225 | 1.007 | 1.007 |
+| crossCols | 1.0732 | 1.1305 | 1.1633 | 1.1387 | 1.084 | 1.061 | 1.029 | 1.007 |
+| rowsInverse | 0.9257 | 1.1223 | 1.1305 | 1.1305 | 1.221 | 1.221 | 1.007 | 1.007 |
+| zoom Q | 0.7455 | 0.8602 | 0.8602 | 0.8602 | 1.154 | 1.154 | 1.000 | 1.000 |
+| refine | 3.2850 | 3.7437 | 3.7356 | 3.7437 | 1.137 | 1.140 | 0.998 | 1.000 |
+| prepAround | 0.1393 | 0.1393 | 0.1556 | 0.1556 | 1.118 | 1.118 | 1.118 | 1.118 |
+| energies | 0.1966 | 0.1966 | 0.2212 | 0.4260 | 1.125 | 2.167 | 1.125 | 2.167 |
+| decisive | 0.1802 | 0.1720 | 0.1884 | 0.3359 | 1.045 | 1.864 | 1.095 | 1.952 |
+| gains | 0.0819 | 0.0819 | 0.0901 | 0.2949 | 1.100 | 3.600 | 1.100 | 3.600 |
+| rbest | 0.1229 | 0.1229 | 0.1393 | 0.3850 | 1.133 | 3.133 | 1.133 | 3.133 |
+| reading | 0.1147 | 0.1147 | 0.1147 | 0.1475 | 1.000 | 1.286 | 1.000 | 1.286 |
+| bound | 0.0246 | 0.0246 | 0.0246 | 0.0246 | 1.000 | 1.000 | 1.000 | 1.000 |
+| all 22 kinds | 11.4688 | 12.7468 | 12.6976 | 13.6970 | 1.107 | 1.194 | 0.996 | 1.075 |
+
+In the other order (apart, reverse) the sums are 11.4033, 12.7386, 12.6157 and 13.6724, and zoomed 0.1147, 0.3359,
+0.1229, 0.3359: 75 of the 88 medians move by at most one step of Chrome's clock (about 0.008 ms a call), the most
+0.0410 (tiles, 3651ace; tiles moves by 0.0328 in the three other trees) and 0.0328 (crossCols, card). Back to back in
+the other order the sums are 11.8620, 13.3693, 13.1564 and 14.4097, and the small kinds that now come first read high
+(bound 0.0819 to 0.1884, reading 0.1802 to 0.3523): the overlap is shown. Low-power (apart, the same GPU): 11.4524,
+12.7713, 12.6403, 13.7216. So step 5b's table above was wrong where neighbours overlap: highpass is the same in every
+tree (it read 0.3768 against 0.5489), zoomed in the mode 'exact' is 2.73 times the kernels before any pin (the table
+said 1.529), and the mode 'card' costs what step 4's kernels cost (0.996 of 3651ace). The seeds' total (its own table
+above) times whole runs on the GPU's clock and is not changed by this.
+
+THE SHOTS OF THE REPAIR. Built in clones of 18997ad: `pin5b-18997ad` (the cadence worker 772,764 bytes, sha256
+e71a7905...) and `pin5b-exact-18997ad` (that commit with the one line `FUSED = 'exact'`: 772,765 bytes, sha256
+8b71ae13...). 26 of 26 records each, none failed. tools/stages-compare.ts against step 5's second run
+(`mac-pin5-on-26-b`), with `--stages`:
+- `mac-pin5b-r-on-26-a` and `-b`: 26 of 26 the same at every stage, 0 decisions, 0 shares and 0 plans apart;
+- `mac-webkit-pin5b-r-on-26`: `--require` of every stage through the candidates passed on 26 of 26; what differs begins
+  at `tracks.votes` (4 shares, 0 decisions), as in step 5;
+- `mac-pin5b-r-exact-on-26`, THE EXACT BUILD'S ONE RUN: 25 of 26 the same at every stage. On Tongari 27076 the SECOND
+  zoom stage, `seeds.zoom#2`, differs in 4 of 484 numbers (`.zooms[33][1]` -3.6707560866e-6 against -3.6731539694e-6;
+  the largest by 1.44e-5 at `.zooms[33][2]`), and nothing after it (0 decisions, 0 shares, 0 plans). Step 5's run a had
+  such an odd zoom on the same shot, in its FIRST zoom stage. It is the rare run to run difference a study is on; the
+  build ran once, so this record proves no equality there. Step 5c runs its own exact build twice.
+In the mode 'card' the repair's gpu-local ran 48 of 48 (61.0 s), and with CADENCE_FUSED=exact 48 of 48 (57.8 s); the
+verifier's run with CADENCE_FUSED=exact CADENCE_TAP=1 failed pinned.gpu on both adapters (V1); at d62320a the same run
+passes, 12 of 12 (3.9 s).

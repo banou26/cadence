@@ -56,6 +56,7 @@ declare global {
     scenePlans?: Extract<Output, { type: 'plans' }>
     sceneError?: string
     sceneTrace?: Hashed
+    scenePictures: { from: number, to: number, at: number, received: number }[]
   }
 }
 
@@ -69,6 +70,35 @@ const clipFor = (file: string, scene: Scene) => {
   assert.equal(clip.sha256, scene.sha256, scene.id + ' has an unexpected source name, timestamps or video packets')
   assert(scene.start >= clip.from && scene.start < scene.end && scene.end <= clip.to, scene.id + ' is outside the clip')
   return clip
+}
+
+/** Check delivery and visible intervals separately from the plan the worker announced.
+ * Clip boundaries and the player's remuxed timestamps can differ by a millisecond. */
+export const checkPlayback = (start: number, end: number, outputs: number, joined: boolean,
+  visible: number[][], pictures: Window['scenePictures']) => {
+  const during = pictures.filter((p) => p.to > start + 0.002 && p.from < end - 0.002)
+  if (!outputs) assert.equal(during.length, 0, 'Worker sent pictures for a shot that should stay original')
+  if (visible.length !== (outputs ? 1 : 0)) {
+    const gaps = visible.slice(0, -1).map(([, until]) => {
+      const previous = during.findLast((p) => p.at <= until!)
+      const next = during.find((p) => p.at > until!)
+      return { until, availableThrough: previous?.to, nextAt: next?.at,
+        waitMs: next && previous && Math.round(next.received - previous.received) }
+    })
+    assert.fail('Unexpected overlay intervals ' + JSON.stringify({ visible, delivered: during.length, gaps }))
+  }
+  if (!outputs) return
+  const [first, last = end] = visible[0]!
+  assert(first! <= start + 0.5 && last >= end - 0.15, 'Incomplete pan ' + JSON.stringify(visible))
+  if (!joined) return
+  assert(first! >= start - 0.05, 'Overlay began in the refused part of the shot')
+  assert.equal(during.length, outputs, `Worker delivered ${during.length} of ${outputs} pictures across the join`)
+  let through = start
+  for (const p of during) {
+    assert(p.from <= through + 0.002 && p.to > through, 'Delivery gap or duplicate at ' + through)
+    through = p.to
+  }
+  assert(Math.abs(through - end) <= 0.002, 'Incomplete final section')
 }
 
 if (import.meta.main) {
@@ -91,6 +121,7 @@ const replay = async (page: Page, origin: string, file: string, scene: Scene) =>
     return route.abort()
   })
   await page.addInitScript((trace: boolean) => {
+    window.scenePictures = []
     window.Worker = new Proxy(Worker, {
       construct(target, args: ConstructorParameters<typeof Worker>) {
         const worker = new target(...args)
@@ -98,6 +129,10 @@ const replay = async (page: Page, origin: string, file: string, scene: Scene) =>
           const kept: Hashed | undefined = trace ? { stages: [], plans: null } : undefined
           if (kept) worker.postMessage({ type: 'diagnostic-stages', on: true })
           worker.addEventListener('message', ({ data }: MessageEvent<Output>) => {
+            if (data.type === 'picture') {
+              const at = document.querySelector('video')!.currentTime
+              window.scenePictures.push({ from: data.from, to: data.to, at, received: performance.now() })
+            }
             if (data.type === 'original') window.sceneError = data.reason
             if (kept && data.type === 'diagnostic-stage') {
               const { seq, stage, text, hash } = data
@@ -214,12 +249,7 @@ const replay = async (page: Page, origin: string, file: string, scene: Scene) =>
     } finally { watch.disconnect() }
     return spans.filter(([a, b = end]) => a! < end - 0.05 && b > start + 0.05)
   }, { start, end })
-  assert.equal(visible.length, scene.outputs ? 1 : 0, 'Unexpected overlay intervals ' + JSON.stringify(visible))
-  if (scene.outputs) {
-    const [first, last = end] = visible[0]!
-    if (scene.cores) assert(first! >= start - 0.05, 'Overlay began in the refused part of the shot')
-    assert(first! <= start + 0.5 && last >= end - 0.15, 'Incomplete pan ' + JSON.stringify(visible))
-  }
+  checkPlayback(start, end, scene.outputs, !!scene.cores, visible, await page.evaluate(() => window.scenePictures))
   assert.equal(await page.evaluate(() => window.sceneError), undefined)
   assert.deepEqual(errors, [])
   console.log(scene.id, scene.afterAuto ? 'Auto to Keep' : scene.mode, reason, scene.outputs, 'outputs, overlay intervals', visible)

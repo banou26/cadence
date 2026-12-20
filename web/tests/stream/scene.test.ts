@@ -5,6 +5,22 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vite-plus/test'
 import { readScene, saveScene } from '../../tools/scene.ts'
+import { checkPlayback } from './scenes.ts'
+
+it('detects even a single generated picture in a stationary shot, before the overlay can show it', () => {
+  const previous = { from: 0.98, to: 1, at: 0.7, received: 123 }
+  const first = { from: 1, to: 1.017, at: 0.71, received: 130 }
+  checkPlayback(1, 2, 0, false, [], [previous])
+  expect(() => checkPlayback(1, 2, 0, false, [], [previous, first])).toThrow(/original/)
+})
+
+it('detects missing pictures at a join even when the overlay stays visible', () => {
+  const left = { from: 1, to: 1.02, at: 0.7, received: 123 }
+  const right = { from: 1.02, to: 1.04, at: 0.71, received: 130 }
+  checkPlayback(1, 1.04, 2, true, [[1]], [left, right])
+  expect(() => checkPlayback(1, 1.04, 2, true, [[1]], [left])).toThrow(/delivered/)
+  expect(() => checkPlayback(1, 1.04, 2, true, [[1]], [left, { ...right, from: 1.03 }])).toThrow(/gap/)
+})
 
 const ffmpeg = spawnSync('ffmpeg', ['-hide_banner', '-encoders'], { encoding: 'utf8' })
 it.skipIf(!ffmpeg.stdout?.includes('libx264'))('keeps just the requested groups and release name without the directory or extra tracks', () => {

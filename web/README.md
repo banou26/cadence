@@ -158,10 +158,10 @@ On Linux put `rig/run.sh` immediately before `npm run test:scenes`. On Mac repla
 
 | Case | Source time | What must hold |
 | --- | --- | --- |
-| `nia-camera` | 1:20 | Local animation leaves the stationary picture alone, including when switching to Keep. |
+| `nia-camera` | 1:20 | The worker sends no generated pictures and the overlay stays hidden, including when switching to Keep. |
 | `refine-repeat` | 17:22.708 | Both refinement passes reproduce their fingerprints. Only output 20 of 83 is held. |
 | `zoom-repeat` | 21:19.238 | Both zoom estimates reproduce their fingerprints, including the pair 108 and 112 in the second pass. All 330 outputs stay approved. |
-| `long-credits` | 0:00 | The opening section stays original. The next two play as a continuous pan across the join, including after toggling long shots off and on. |
+| `long-credits` | 0:00 | The opening section stays original. The next two deliver all 655 pictures in order and play continuously across the join after toggling long shots off and on. |
 | `over-short` | 5:36 | Auto declines the short pan for independent motion. Keep converts it, including when switching from Auto. |
 | `over-buffer` | 9:19 | Keep stays on the canvas with a 500 ms queue. |
 | `over-long` | 16:27 | The long pan reaches its last drawing. |

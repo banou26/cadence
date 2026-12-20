@@ -10226,3 +10226,65 @@ node tools/stages-compare.ts "$pin4_26" "$records/mac-pin5-on-26-b" --require sh
 node tools/stages-compare.ts "$records/mac-pin5-on-26-a" "$records/mac-pin5-on-26-b"   # the two runs first
 node tools/stages-compare.ts "$records/mac-pin5-on-26-b" "$records/mac-webkit-pin5-on-26" --stages
 ```
+
+## The cut finder's one named pair: lh-8600 610, 20 December 2026
+
+pin1, step 5b, first part. On the PC, after step 3, one test of tests/analyse/cuts.gpu.test.ts failed the same way on
+both adapters: "the golden range lh-8600", pair 610. The reference offers three peaks, (0, 0), (20, 31) and (-27, 27);
+the pinned kernels offer the first two. In the same result no number, cut or shot moved (`largest` 0 in every field,
+`cutsOff` and `shotsOff` empty). A study on the PC (the lead's, 20 Dec 2026) found a razor's edge, not a fault. The lead
+decided that the pinned root stays and that the test names this one pair.
+
+### The numbers
+
+TOP bounds only the tops, not a peak. So the bound of the third peak is the fourth local maximum, at (-19, -60),
+which lies past FAR (60 > 40). Where the fourth overtakes the third, the third is not offered. The study's values (f32
+bits; one ulp there is 2^-37, 7.3e-12):
+
+| Surface | (-27, 27) | (-19, -60) | Third over fourth |
+| --- | --- | --- | --- |
+| the reference (golden, CUDA) | 0x38e07cd5 | 0x38e071ce | +2,823 ulps (2.05e-8) |
+| float64 on the CPU | 1.07038901e-4 | 1.07024549e-4 | +1,972 ulps (1.44e-8) |
+| 68f5b7e (before step 3), RTX 5090 | 0x38e07949 | 0x38e078c4 | +133 ulps |
+| 68f5b7e, the integrated AMD adapter | 0x38e07938 | 0x38e078dc | +92 ulps |
+| 9c83a9b (step 3), both adapters | 0x38e07863 | 0x38e078d9 | -118 ulps (8.6e-10) |
+
+The surface's bound in the test is 1e-5; these margins are under 1e-7.
+
+### The one operation
+
+fft.wgsl `crossCols`: the card's `sqrt` of |c| became `pinSqrt`, the correctly rounded root (step 3). The study put
+back one part of step 3 at a time on the PC: with the card's `sqrt` alone put back, the surface of pair 610 is the old
+one bit for bit on each adapter and the peak is back; with the quotient, the transform's products and sums, the means
+or the luma put back, it is the pinned one bit for bit.
+
+What the reference computes there (torch on CUDA, which gives the golden surface bit for bit): |c| is CUDA's `hypotf`
+on every bin (16,335 of 16,335), not a root of a sum of squares, and not the old kernel's or the pinned one's. It has
+no exact form. On 2^22 drawn complexes it is one ulp from the correctly rounded hypot on 13%, and one ulp from the
+pinned sequence on 11%. The cross product is fused by nvcc. The old and the pinned transform are equally far from
+float64 on this pair (rms 3.985e-9; the reference's own 3.466e-9). The library's transform is another algorithm than
+cuFFT (radix 2, 3 and 5 with baked twiddles), and that moves this margin by about 2,900 ulps against the reference:
+class 2. Given the reference's `hypotf`, the pinned transform keeps the peak (+250 ulps); given the reference's fused
+cross, also (+114).
+
+### Why the pair is named, and what would make the name wrong
+
+Of the 13,979 golden pairs that are not exact ties (13,993 in 7 ranges, 14 with an all-zero surface), 3 have a margin
+at or under this one's, 17 under 1e-7. The study ran the library on all 17 on both adapters, before and after step 3:
+only 610 parts, and only after step 3. It explains nothing alone (unexplained 0, led 1.0): the first peak's shifts
+explain every textured block.
+
+tests/analyse/cuts-edge.ts names it: `EDGE` holds lh-8600 610 with the card's peaks `[[0, 0], [20, 31]]` and the
+reference's `[[0, 0], [20, 31], [-27, 27]]`, and `onEdge` lets a `peaksOff` entry through only if it is that pair with
+exactly those peaks, and tops that are those same lists (`tops: [mine, ref]`). The test filters `peaksOff` by it and
+requires the rest empty; every other check of the range (the luma, the surface's bound, every pair's numbers, the cuts
+and the shots) is as before. tests/analyse/cuts-edge.test.ts holds the filter on plain data: the recorded entry passes;
+a second pair of lh-8600, the same pair in another range, and this pair with another third peak, a third peak of the
+card's, a lost second peak, another order or other tops are each refused.
+
+The name is wrong, and the test fails, if a second pair parts (any range), or if this pair parts another way (another
+peak lost or gained, or other tops). Either means a margin other than this one moved, and is a finding of its own.
+
+The test needs the PC's golden data, so it did not run here. On this Mac: `npm run check` (the test's file type-checks
+with `peaksOff` typed) and the unit test above, which fails with the filter loosened to the pair's number alone (2 of
+4 tests) or to its peaks without its tops (1 of 4).

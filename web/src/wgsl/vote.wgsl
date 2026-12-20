@@ -1,8 +1,8 @@
 // The chains' measurements (tracks._vote, _explains, _owned, _carry at 2d1ec49; link1, analysis1 spec 2.3). The
 // contract: out/agents/link1/browser.md. Readings of any matrices on a pair of full resolution lumas at every other row
 // and column (tracks._readings): the place of a point under a matrix made as torch makes it in doubles (here in
-// double-float: pairs of f32, products by Dekker splitting, sums by two-sum), the grid rounded to f32, then grid_sample's
-// bilinear read of b's 3 x 3 minimum, maximum, value and mean (CUDA's arithmetic: arithmetic.wgsl's biP and mix4P).
+// double-float: pairs of f32, products by fma remainders, sums by two-sum), the grid rounded to f32, then grid_sample's
+// bilinear read of b's 3 x 3 minimum, maximum, value and mean (CUDA's arithmetic: arithmetic.wgsl's bi and mix4).
 // _carry reads a region of cells as the reference's CPU does (it carries on the CPU).
 
 const PW: u32 = 960u;
@@ -16,7 +16,6 @@ struct Params {
   count: u32, slot: u32, hold: u32, mats: u32,   // matrix count, first slot, hold (in vote: identity base), matrix offset
   t1: f32, t2: f32, told: f32, zero: f32,        // f32(tau), f32(2 tau), f32((4 + 2 * 16 / 9) tau ** 2), 0 (not foldable)
   keep: f32, axes: u32, p2: f32, p3: f32,       // f32(0.9), separable matrix bits, carry's enter (link2), -
-  inv: vec4f,                                    // reciprocals of frame and cell grid extents, x then y
 }
 
 @group(0) @binding(0) var<uniform> pr: Params;
@@ -31,52 +30,95 @@ struct Params {
 @group(0) @binding(9) var<storage, read> other: array<f32>;                  // keep: the decisive cells
 @group(0) @binding(18) var<storage, read_write> axes: array<vec4f>;         // x, y and the inside flag for each axis
 
-// The stationary grid fits in one uniform (1,920 columns then 1,080 rows).
-@group(0) @binding(19) var<uniform> identityGrid: array<vec4f, 750>;
-
 fn lumaA(x: u32, y: u32) -> f32 {
   let i = y * W + x;
-  return lumaP(fa[wordAt(i)], i, pr.zero);
+  return luma(fa[wordAt(i)], i);
 }
 fn lumaB(x: u32, y: u32) -> f32 {
   let i = y * W + x;
-  return lumaP(fb[wordAt(i)], i, pr.zero);
+  return luma(fb[wordAt(i)], i);
 }
 
-// Projection uses the same paired arithmetic as the alignment solve (double.wgsl).
-fn entry(m: u32, k: u32) -> Two { return Two(mats[18u * m + k], mats[18u * m + 9u + k]); }
+// double-float: hi + lo, |lo| at most half an ulp of hi. Every difference whose rounding error the next step reads is
+// passed through `opaque` (its bits XOR a uniform 0): the drivers otherwise simplify (a + b) - a to b (measured: 27% of
+// the identity's grid positions an ulp off on the NVIDIA part), and the AMD part's optimizer saw through a multiply by
+// a uniform 1 (every product's error lost) where it cannot see through integer bits.
+struct DF { hi: f32, lo: f32 }
+
+fn opaque(x: f32) -> f32 { return bitcast<f32>(bitcast<u32>(x) ^ bitcast<u32>(pr.zero)); }
+fn twoSum(a: f32, b: f32) -> DF {
+  let s = opaque(a + b);
+  let v = opaque(s - a);
+  return DF(s, opaque(a - opaque(s - v)) + opaque(b - v));
+}
+fn fastTwoSum(a: f32, b: f32) -> DF {
+  let s = opaque(a + b);
+  return DF(s, b - opaque(s - a));
+}
+fn dfAdd(a: DF, b: DF) -> DF {
+  let s = twoSum(a.hi, b.hi);
+  let t = twoSum(a.lo, b.lo);
+  let u = fastTwoSum(s.hi, s.lo + t.hi);
+  return fastTwoSum(u.hi, u.lo + t.lo);
+}
+fn dfNeg(a: DF) -> DF { return DF(-a.hi, -a.lo); }
+// a times an f32 b. The product's exact error by Dekker's split (halves of 12 bits, whose products are exact, so a
+// fused or unfused multiply-add gives the same): the AMD part's compiler emits an unfused multiply-add for some
+// fma(a, b, -p) (measured: every remainder 0 inside this function, exact in a lone fma of a product given by the host)
+fn split(a: f32) -> DF {
+  let c = opaque(4097.0 * a);
+  let hi = opaque(c - opaque(c - a));
+  return DF(hi, opaque(a - hi));
+}
+fn twoProd(a: f32, b: f32) -> DF {
+  let p = opaque(prod(a, b, pr.zero));
+  let x = split(a);
+  let y = split(b);
+  let e = opaque(opaque(opaque(opaque(x.hi * y.hi) - p) + opaque(x.hi * y.lo)) + opaque(x.lo * y.hi)) + opaque(x.lo * y.lo);
+  return DF(p, e);
+}
+fn dfMul(a: DF, b: DF) -> DF {
+  let t = twoProd(a.hi, b.hi);
+  return fastTwoSum(t.hi, opaque(t.lo + opaque(opaque(a.hi * b.lo) + opaque(a.lo * b.hi))));
+}
+fn dfMulF(a: DF, b: f32) -> DF {
+  let t = twoProd(a.hi, b);
+  return fastTwoSum(t.hi, opaque(t.lo + opaque(a.lo * b)));
+}
+fn dfDiv(a: DF, b: DF) -> DF {
+  let q1 = a.hi / b.hi;
+  let r1 = dfAdd(a, dfNeg(dfMulF(b, q1)));
+  let q2 = r1.hi / b.hi;
+  let r2 = dfAdd(r1, dfNeg(dfMulF(b, q2)));
+  let q3 = r2.hi / b.hi;
+  // a fourth term: the AMD part divides less precisely (measured: 1.2e-14 relative with three terms, 1.8e-15 on the
+  // NVIDIA part)
+  let q = dfAdd(fastTwoSum(q1, q2), DF(q3, 0.0));
+  let r3 = dfAdd(a, dfNeg(dfMul(b, q)));
+  return dfAdd(q, DF(r3.hi / b.hi, 0.0));
+}
+fn entry(m: u32, k: u32) -> DF { return DF(mats[18u * m + k], mats[18u * m + 9u + k]); }
 // a > c, a >= c for a constant c
-fn dfGe(a: Two, c: f32) -> bool { return a.hi > c || (a.hi == c && a.lo >= 0.0); }
-fn dfLe(a: Two, c: f32) -> bool { return a.hi < c || (a.hi == c && a.lo <= 0.0); }
+fn dfGe(a: DF, c: f32) -> bool { return a.hi > c || (a.hi == c && a.lo >= 0.0); }
+fn dfLe(a: DF, c: f32) -> bool { return a.hi < c || (a.hi == c && a.lo <= 0.0); }
 
 // tracks._sample's place of point (x, y) under matrix m on a map of w x h: the clipped, unnormalized f32 position
 // grid_sample reads (ix, iy) and whether the f64 place lies inside
 struct Place { ix: f32, iy: f32, inside: bool }
 
-fn projectedRow(m: u32, k: u32, x: f32, y: f32, z: f32) -> Two {
-  let ax = dfMulF(entry(m, k), x, z);
-  let by = dfMulF(entry(m, k + 1u), y, z);
-  return dfAdd(dfAdd(ax, by, z), entry(m, k + 2u), z);
-}
-
-// Normalize in double-float, round the grid once, then unnormalize in f32 as grid_sample does.
-fn coordinate(s: Two, last: f32, inv: f32, z: f32) -> f32 {
-  let q = dfQuotient(dfMulF(s, 2.0, z), Two(last, z), inv, z);
-  let g = dfAdd(q, Two(-1.0, z), z).hi;
-  return clamp(pmul(pmul(padd(g, 1.0, z), 0.5, z), last, z), 0.0, last);
-}
-
 fn project(m: u32, x: f32, y: f32, w1: f32, h1: f32) -> vec4f {
-  let z = pr.zero;
-  let d = projectedRow(m, 6u, x, y, z);
-  let inv = prcp(d.hi, z);
-  let sx = dfQuotient(projectedRow(m, 0u, x, y, z), d, inv, z);
-  let sy = dfQuotient(projectedRow(m, 3u, x, y, z), d, inv, z);
+  let d = dfAdd(dfAdd(dfMulF(entry(m, 6u), x), dfMulF(entry(m, 7u), y)), entry(m, 8u));
+  let nx = dfAdd(dfAdd(dfMulF(entry(m, 0u), x), dfMulF(entry(m, 1u), y)), entry(m, 2u));
+  let ny = dfAdd(dfAdd(dfMulF(entry(m, 3u), x), dfMulF(entry(m, 4u), y)), entry(m, 5u));
+  let sx = dfDiv(nx, d);
+  let sy = dfDiv(ny, d);
   let insideX = dfGe(sx, 0.0) && dfLe(sx, w1);
   let insideY = dfGe(sy, 0.0) && dfLe(sy, h1);
-  let scale = select(pr.inv.xy, pr.inv.zw, w1 == 239.0);
-  let ix = coordinate(sx, w1, scale.x, z);
-  let iy = coordinate(sy, h1, scale.y, z);
+  // the grid in f32 (sx * 2 / (w - 1) - 1), unnormalized as grid_sample does ((g + 1) / 2 * (w - 1)), clipped
+  let gx = dfAdd(dfDiv(dfMulF(sx, 2.0), DF(w1, 0.0)), DF(-1.0, 0.0)).hi;
+  let gy = dfAdd(dfDiv(dfMulF(sy, 2.0), DF(h1, 0.0)), DF(-1.0, 0.0)).hi;
+  let ix = clamp(prod((gx + 1.0) * 0.5, w1, pr.zero), 0.0, w1);
+  let iy = clamp(prod((gy + 1.0) * 0.5, h1, pr.zero), 0.0, h1);
   return vec4f(ix, iy, select(0.0, 1.0, insideX), select(0.0, 1.0, insideY));
 }
 
@@ -90,9 +132,9 @@ fn place(m: u32, x: f32, y: f32, w1: f32, h1: f32) -> Place {
 @compute @workgroup_size(64)
 fn prepareAxes(@builtin(global_invocation_id) g: vec3u) {
   if ((pr.axes & (1u << g.y)) == 0u) { return; }
-  let x = wholeP(2u * g.x, pr.zero);
-  let y = wholeP(2u * min(g.x, PH - 1u), pr.zero);
-  axes[g.y * PW + g.x] = project(pr.mats + g.y, x, y, wholeP(W - 1u, pr.zero), wholeP(H - 1u, pr.zero));
+  let x = f32(2u * g.x);
+  let y = f32(2u * min(g.x, PH - 1u));
+  axes[g.y * PW + g.x] = project(pr.mats + g.y, x, y, f32(W - 1u), f32(H - 1u));
 }
 
 fn samplePlace(m: u32, i: u32, j: u32) -> Place {
@@ -102,14 +144,14 @@ fn samplePlace(m: u32, i: u32, j: u32) -> Place {
     let row = axes[k * PW + i];
     return Place(col.x, row.y, col.z == 1.0 && row.w == 1.0);
   }
-  return place(m, wholeP(2u * j, pr.zero), wholeP(2u * i, pr.zero), wholeP(W - 1u, pr.zero), wholeP(H - 1u, pr.zero));
+  return place(m, f32(2u * j), f32(2u * i), f32(W - 1u), f32(H - 1u));
 }
 
 // b's 3 x 3 minimum, maximum (pads excluded), value and mean (over the pixels inside, divided once) at a pixel
 fn around(x: u32, y: u32) -> vec4f {
   var lo = 65504.0;
   var hi = -65504.0;
-  var s = pr.zero;
+  var s = 0.0;
   let r0 = max(i32(y) - 1, 0);
   let r1 = min(i32(y) + 1, i32(H) - 1);
   let c0 = max(i32(x) - 1, 0);
@@ -119,10 +161,21 @@ fn around(x: u32, y: u32) -> vec4f {
       let v = lumaB(u32(c), u32(r));
       lo = min(lo, v);
       hi = max(hi, v);
-      s = padd(s, v, pr.zero);
+      s = s + v;
     }
   }
-  return vec4f(lo, hi, lumaB(x, y), divOdd(s, u32((r1 - r0 + 1) * (c1 - c0 + 1))));
+  return vec4f(lo, hi, lumaB(x, y), div(s, f32((r1 - r0 + 1) * (c1 - c0 + 1))));
+}
+
+// A nonzero sum of nine half-precision lumas and its mean are normal f32 values.
+// Normalize the significand before dividing. Nine is odd, so rounding has no ties.
+fn ninth(s: f32) -> f32 {
+  if (s == 0.0) { return 0.0; }
+  let bits = bitcast<u32>(s);
+  let m = (bits & 0x7fffffu) | 0x800000u;
+  let shift = select(4u, 3u, m >= 0x900000u);
+  let q = ((m << shift) + 4u) / 9u;
+  return bitcast<f32>((bits & 0xff800000u) - ((shift + 1u) << 23u) + q);
 }
 
 fn fourValues(x: u32, y: u32) -> vec4f {
@@ -141,8 +194,7 @@ fn reading(m: u32, i: u32, j: u32) -> Reading {
 }
 
 fn readingAt(p: Place, x: u32, y: u32) -> Reading {
-  let z = pr.zero;
-  let b = biP(p.ix, p.iy, z);
+  let b = bi(p.ix, p.iy);
   var nw: vec4f;
   var ne: vec4f;
   var sw: vec4f;
@@ -166,38 +218,38 @@ fn readingAt(p: Place, x: u32, y: u32) -> Reading {
     let low = min(min(min(a0, a1), min(a2, b0)), min(min(b1, b2), min(min(c0, c1), c2)));
     let high = max(max(max(a0, a1), max(a2, b0)), max(max(b1, b2), max(max(c0, c1), c2)));
     // An ordinary unrolled sum lets Metal change the rounding order.
-    var sum = pin4(a0 + a1, z);
-    sum = pin4(sum + a2, z);
-    sum = pin4(sum + b0, z);
-    sum = pin4(sum + b1, z);
-    sum = pin4(sum + b2, z);
-    sum = pin4(sum + c0, z);
-    sum = pin4(sum + c1, z);
-    sum = pin4(sum + c2, z);
-    nw = vec4f(low.x, high.x, b1.x, divOdd(sum.x, 9u));
-    ne = vec4f(low.y, high.y, b1.y, divOdd(sum.y, 9u));
-    sw = vec4f(low.z, high.z, b1.z, divOdd(sum.z, 9u));
-    se = vec4f(low.w, high.w, b1.w, divOdd(sum.w, 9u));
+    let one = vec4f(1.0 + pr.zero);
+    var sum = fma(a0, one, a1);
+    sum = fma(sum, one, a2);
+    sum = fma(sum, one, b0);
+    sum = fma(sum, one, b1);
+    sum = fma(sum, one, b2);
+    sum = fma(sum, one, c0);
+    sum = fma(sum, one, c1);
+    sum = fma(sum, one, c2);
+    nw = vec4f(low.x, high.x, b1.x, ninth(sum.x));
+    ne = vec4f(low.y, high.y, b1.y, ninth(sum.y));
+    sw = vec4f(low.z, high.z, b1.z, ninth(sum.z));
+    se = vec4f(low.w, high.w, b1.w, ninth(sum.w));
   } else {
     nw = around(b.x0, b.y0);
     ne = around(b.x1, b.y0);
     sw = around(b.x0, b.y1);
     se = around(b.x1, b.y1);
   }
-  let lo = mix4P(b, nw.x, ne.x, sw.x, se.x, z);
-  let hi = mix4P(b, nw.y, ne.y, sw.y, se.y, z);
-  let value = mix4P(b, nw.z, ne.z, sw.z, se.z, z);
-  let mean = mix4P(b, nw.w, ne.w, sw.w, se.w, z);
+  let z = pr.zero;
+  let lo = mix4(b, nw.x, ne.x, sw.x, se.x, z);
+  let hi = mix4(b, nw.y, ne.y, sw.y, se.y, z);
+  let value = mix4(b, nw.z, ne.z, sw.z, se.z, z);
+  let mean = mix4(b, nw.w, ne.w, sw.w, se.w, z);
   let a = lumaA(x, y);
-  let residual = padd(max(padd(lo, -a, z), 0.0), max(padd(a, -hi, z), 0.0), z);
-  return Reading(residual, value, mean, padd(hi, -lo, z), p.inside);
+  return Reading(max(lo - a, 0.0) + max(a - hi, 0.0), value, mean, hi - lo, p.inside);
 }
 
 // Even with no displacement the round trip through normalized coordinates
-// can move the sample. The host evaluates this projection once at every integer position.
+// can move the sample. Use the same corrected projection as the other grids.
 fn identityAt(p: u32, last: u32) -> f32 {
-  let i = p + select(W, 0u, last == W - 1u);
-  return identityGrid[i / 4u][i % 4u];
+  return samplePosition(i32(p), vec2f(0.0), f32(last), pr.zero);
 }
 
 fn baseReading(i: u32, j: u32) -> Reading {
@@ -239,12 +291,12 @@ fn vote(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
   if (w != 0.0) {
     r0 = baseReading(i, j);
     rk = reading(pr.mats + k, i, j);
-    d = padd(r0.mean, -rk.mean, pr.zero);
+    d = r0.mean - rk.mean;
   }
-  squares[li] = pmul(d, d, pr.zero);
+  squares[li] = prod(d, d, pr.zero);
   workgroupBarrier();
-  var s = pr.zero;
-  for (var p = 0u; p < 16u; p++) { s = padd(s, squares[16u * c + p], pr.zero); }
+  var s = 0.0;
+  for (var p = 0u; p < 16u; p++) { s = s + squares[16u * c + p]; }
   var t = array<f32, 7>(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
   if (w != 0.0) {
     let toldBit = (abs(d) > pr.t2 || s > pr.told) && rk.inside && r0.inside;
@@ -253,18 +305,18 @@ fn vote(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
     let ek = rk.r <= pr.t1 && rk.inside;
     let either = select(0.0, told, e0 || ek);
     let a = lumaA(2u * j, 2u * i);
-    let closer = abs(padd(a, -r0.value, pr.zero)) <= abs(padd(a, -rk.value, pr.zero));
+    let closer = abs(a - r0.value) <= abs(a - rk.value);
     t = array<f32, 7>(told, select(0.0, told, e0), select(0.0, told, ek), select(0.0, either, closer), either,
       select(0.0, w, rk.inside && rk.range > pr.t2), w);
   }
   terms[li] = t;
   workgroupBarrier();
   if (li < 7u) {
-    var sum = pr.zero;
+    var sum = 0.0;
     var n = 0u;
     for (var p = 0u; p < 64u; p++) {
       let v = terms[p][li];
-      sum = padd(sum, v, pr.zero);
+      sum = sum + v;
       if (v > 0.0) { n++; }
     }
     parts[part + li] = sum;
@@ -279,12 +331,12 @@ var<workgroup> partial: array<f32, 256>;
 fn reduce(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
   let slot = pr.slot + wg.x;
   let v = wg.y;
-  var s = pr.zero;
-  for (var g = li; g < GROUPS; g += 256u) { s = padd(s, parts[(slot * GROUPS + g) * 7u + v], pr.zero); }
+  var s = 0.0;
+  for (var g = li; g < GROUPS; g += 256u) { s = s + parts[(slot * GROUPS + g) * 7u + v]; }
   partial[li] = s;
   workgroupBarrier();
   for (var h = 128u; h > 0u; h >>= 1u) {
-    if (li < h) { partial[li] = padd(partial[li], partial[li + h], pr.zero); }
+    if (li < h) { partial[li] = partial[li] + partial[li + h]; }
     workgroupBarrier();
   }
   if (li == 0u) { sums[slot * 8u + v] = partial[0]; }
@@ -293,12 +345,12 @@ fn reduce(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li:
 // a region's f32 sum into sums[slot * 8 + 7]: one workgroup, each invocation a stride of cells, then halves
 @compute @workgroup_size(256)
 fn total(@builtin(local_invocation_index) li: u32) {
-  var s = pr.zero;
-  for (var c = li; c < CELLS; c += 256u) { s = padd(s, region[c], pr.zero); }
+  var s = 0.0;
+  for (var c = li; c < CELLS; c += 256u) { s = s + region[c]; }
   partial[li] = s;
   workgroupBarrier();
   for (var h = 128u; h > 0u; h >>= 1u) {
-    if (li < h) { partial[li] = padd(partial[li], partial[li + h], pr.zero); }
+    if (li < h) { partial[li] = partial[li] + partial[li + h]; }
     workgroupBarrier();
   }
   if (li == 0u) { sums[pr.slot * 8u + 7u] = partial[0]; }
@@ -319,7 +371,7 @@ fn owned(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: 
   let j = 4u * (4u * wg.x + c) + pt % 4u;
   let r0 = reading(pr.mats, i, j);
   let r1 = reading(pr.mats + 1u, i, j);
-  let told = abs(padd(r0.mean, -r1.mean, pr.zero)) > pr.t2 && r0.inside && r1.inside;
+  let told = abs(r0.mean - r1.mean) > pr.t2 && r0.inside && r1.inside;
   if (told) {
     let e0 = r0.r <= pr.t1 && r0.inside;
     let e1 = r1.r <= pr.t1 && r1.inside;
@@ -350,7 +402,7 @@ fn owned(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: 
 fn carry(@builtin(global_invocation_id) g: vec3u) {
   if (g.x >= CW || g.y >= CH) { return; }
   let z = pr.zero;
-  let p = place(pr.mats, wholeP(g.x, pr.zero), wholeP(g.y, pr.zero), wholeP(CW - 1u, pr.zero), wholeP(CH - 1u, pr.zero));
+  let p = place(pr.mats, f32(g.x), f32(g.y), f32(CW - 1u), f32(CH - 1u));
   // (link2) `enter` where the place is not inside: 0 for the chains, 1 for _motions' wide region
   var v = pr.p2;
   if (p.inside) {
@@ -358,10 +410,10 @@ fn carry(@builtin(global_invocation_id) g: vec3u) {
     let fy = floor(p.iy);
     let x0 = u32(fx);
     let y0 = u32(fy);
-    let wx = padd(p.ix, -fx, z);
-    let ny = padd(p.iy, -fy, z);
-    let e = padd(1.0, -wx, z);
-    let s = padd(1.0, -ny, z);
+    let wx = p.ix - fx;
+    let ny = p.iy - fy;
+    let e = 1.0 - wx;
+    let s = 1.0 - ny;
     let x1 = x0 + 1u;
     let y1 = y0 + 1u;
     let vnw = region[y0 * CW + x0];
@@ -370,10 +422,7 @@ fn carry(@builtin(global_invocation_id) g: vec3u) {
     let vse = select(0.0, region[min(y1, CH - 1u) * CW + min(x1, CW - 1u)], x1 < CW && y1 < CH);
     // the CPU's weights (s e, s w, n e, n w, each rounded), its accumulation fused like CUDA's (measured on the
     // reference's torch: 0 of 1,296,000 cells differ so, 232,651 with every product rounded alone)
-    v = pmul(vnw, pmul(s, e, z), z);
-    v = fmaP(vne, pmul(s, wx, z), v, z);
-    v = fmaP(vsw, pmul(ny, e, z), v, z);
-    v = fmaP(vse, pmul(ny, wx, z), v, z);
+    v = fma(vse, prod(ny, wx, z), fma(vsw, prod(ny, e, z), fma(vne, prod(s, wx, z), prod(vnw, prod(s, e, z), z))));
   }
   out[g.y * CW + g.x] = v;
 }
@@ -382,12 +431,12 @@ fn carry(@builtin(global_invocation_id) g: vec3u) {
 @compute @workgroup_size(256)
 fn keep(@builtin(global_invocation_id) g: vec3u) {
   if (g.x >= CELLS) { return; }
-  out[g.x] = max(pmul(region[g.x], pr.keep, pr.zero), other[g.x]);
+  out[g.x] = max(prod(region[g.x], pr.keep, pr.zero), other[g.x]);
 }
 
 // A 129600-byte grid need not begin at an aligned storage binding offset. Index the whole pair.
 fn cellWeight(i: u32) -> f32 {
-  return pmul(wholeP(fa[pr.slot * CELLS + i], pr.zero), 0.0625, pr.zero);
+  return f32(fa[pr.slot * CELLS + i]) * 0.0625;
 }
 
 @compute @workgroup_size(256)
@@ -399,7 +448,7 @@ fn fromCounts(@builtin(global_invocation_id) g: vec3u) {
 @compute @workgroup_size(256)
 fn keepCounts(@builtin(global_invocation_id) g: vec3u) {
   if (g.x >= CELLS) { return; }
-  out[g.x] = max(pmul(region[g.x], pr.keep, pr.zero), cellWeight(g.x));
+  out[g.x] = max(prod(region[g.x], pr.keep, pr.zero), cellWeight(g.x));
 }
 
 // (tests) the place of every point under matrix 0: ix, iy and inside (1 or 0); hold 1: the 135 x 240 cells
@@ -410,9 +459,9 @@ fn places(@builtin(global_invocation_id) g: vec3u) {
   if (g.x >= n) { return; }
   var p: Place;
   if (cells) {
-    p = place(pr.mats, wholeP(g.x % CW, pr.zero), wholeP(g.x / CW, pr.zero), wholeP(CW - 1u, pr.zero), wholeP(CH - 1u, pr.zero));
+    p = place(pr.mats, f32(g.x % CW), f32(g.x / CW), f32(CW - 1u), f32(CH - 1u));
   } else {
-    p = place(pr.mats, wholeP(2u * (g.x % PW), pr.zero), wholeP(2u * (g.x / PW), pr.zero), wholeP(W - 1u, pr.zero), wholeP(H - 1u, pr.zero));
+    p = place(pr.mats, f32(2u * (g.x % PW)), f32(2u * (g.x / PW)), f32(W - 1u), f32(H - 1u));
   }
   out[3u * g.x] = p.ix;
   out[3u * g.x + 1u] = p.iy;
@@ -432,18 +481,16 @@ fn arith(@builtin(global_invocation_id) g: vec3u) {
   if (g.x >= pr.count) { return; }
   let a = region[3u * g.x];
   let b = region[3u * g.x + 1u];
-  let z = pr.zero;
-  let s = twoSumP(a, b, z);
-  let p = dfMulF(Two(a, z), b, z);
-  let q = dfDiv(Two(a, z), Two(b, z), z);
+  let s = twoSum(a, b);
+  let p = dfMulF(DF(a, 0.0), b);
+  let q = dfDiv(DF(a, 0.0), DF(b, 0.0));
   out[8u * g.x] = s.hi;
   out[8u * g.x + 1u] = s.lo;
   out[8u * g.x + 2u] = p.hi;
   out[8u * g.x + 3u] = p.lo;
   out[8u * g.x + 4u] = q.hi;
   out[8u * g.x + 5u] = q.lo;
-  // Test the fused remainder independently of dfMulF's rounded a * b. Otherwise
-  // the AMD compiler reuses that product and the check reads zero on every pair.
-  out[8u * g.x + 6u] = fmaP(pin(a, z), b, -region[3u * g.x + 2u], z);
-  out[8u * g.x + 7u] = twoProdP(a, b, z).lo;
+  // the fused multiply-add's remainder of a product the host rounded (no compiler can know it)
+  out[8u * g.x + 6u] = fma(a, b, -region[3u * g.x + 2u]);
+  out[8u * g.x + 7u] = twoProd(a, b).lo;
 }

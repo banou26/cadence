@@ -95,39 +95,6 @@ export const prcp = (b: number): number => {
 /** divN: a / b as a times prcp(b): thirteen pinned operations, deterministic, not correctly rounded. */
 export const divN = (a: number, b: number) => pmul(a, prcp(b))
 
-/** The paired arithmetic of double.wgsl. Each intermediate is rounded as in the shader. */
-export const df = (hi: number, lo = 0): Two => ({ hi, lo })
-const fastTwoSum = (a: number, b: number) => {
-  const s = padd(a, b)
-  return df(s, padd(b, -padd(s, -a)))
-}
-export const dfNeg = (a: Two) => df(-a.hi, -a.lo)
-export const dfAdd = (a: Two, b: Two) => {
-  const s = twoSumP(a.hi, b.hi), t = twoSumP(a.lo, b.lo)
-  const u = fastTwoSum(s.hi, padd(s.lo, t.hi))
-  return fastTwoSum(u.hi, padd(u.lo, t.lo))
-}
-export const dfSub = (a: Two, b: Two) => dfAdd(a, dfNeg(b))
-export const dfMul = (a: Two, b: Two) => {
-  const t = twoProdP(a.hi, b.hi)
-  return fastTwoSum(t.hi, padd(t.lo, padd(pmul(a.hi, b.lo), pmul(a.lo, b.hi))))
-}
-export const dfMulF = (a: Two, b: number) => {
-  const t = twoProdP(a.hi, b)
-  return fastTwoSum(t.hi, padd(t.lo, pmul(a.lo, b)))
-}
-
-/** Four terms using one reciprocal. The divisor and the combined quotient retain both parts. */
-export const dfDiv = (a: Two, b: Two, inv = prcp(b.hi)) => {
-  const q1 = pmul(a.hi, inv)
-  const r1 = dfSub(a, dfMulF(b, q1))
-  const q2 = pmul(r1.hi, inv)
-  const r2 = dfSub(r1, dfMulF(b, q2))
-  const q = dfAdd(fastTwoSum(q1, q2), df(pmul(r2.hi, inv)))
-  const r3 = dfSub(a, dfMul(b, q))
-  return dfAdd(q, df(pmul(r3.hi, inv)))
-}
-
 /** divCR: a / b correctly rounded (to nearest, ties never occur), with no card division. On the significands ma, mb in
  * [1, 2): y = prcp(mb), q = ma y, one remainder by Dekker's product, q1 = q + r y (within an ulp), then the exact
  * remainder r1 of q1 against the midpoints q1 +- ulp/2 (mb ulp / 2 made by bits; half of that below a power of two),

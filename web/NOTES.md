@@ -10783,12 +10783,14 @@ without the timing loop.
 The matrix calculations in measure.wgsl and vote.wgsl still use their earlier XOR barriers at this revision.
 The next step replaces both and checks the three adapters on the larger shot set.
 
-## Motion links and the startup check, 20 December 2026
+## Motion links and the startup check in the step 6 experiment, 20 December 2026
 
-The alignment solver and the vote projection now share the paired float32
-operations in [double.wgsl](src/wgsl/double.wgsl). The alignment sums,
+This section describes the experimental build at `6fe34b1`. The release
+uses the earlier links after the reference comparison below.
+In the experiment the alignment solver and the vote projection share the paired float32
+operations in `src/wgsl/double.wgsl`. The alignment sums,
 projection coordinates, masks, motion votes, search costs and region carries
-are checked against [a separate host calculation](harness/link-model.ts).
+are checked against a separate host calculation in `harness/link-model.ts`.
 The startup check still uses the original product, quotient and cell placement
 tests. It rejects a nonfinite quotient even if an ordinary comparison with
 the tolerance would return false.
@@ -10923,6 +10925,24 @@ pass went from 0.131 to 0.197 ms. The separate fused emulation took
 0.459 ms for a complete vote. All three versions ran in the same
 browser session. The default remains the card's fused operation.
 
+### Reference comparison for the release, 21 December 2026
+
+The 80-shot comparison above asks whether the cards agree with each other.
+The [track tests](tests/link/tracks.gpu.test.ts) also compare each frame
+with the offline estimate. At `6c3bd86` both PC adapters missed the same
+44 frames of the 192-frame zoom in `1877-27404`. All other whole-track
+cases passed. The first failure was at frame 148. At frame 150 the
+largest corner distance was 1.109 px against a 0.666 px limit. The test
+measures estimated positions. It cannot establish what a viewer would see.
+
+With the motion links from `e3a52a2`, the same six tests of the zoom
+passed on both adapters together. The maximum distances were 0.417 px
+on NVIDIA and 0.354 px on AMD, the same as at `68f5b7e`. Each frame
+retained its existing limit. The source-size changes, the Apple correction
+in seed refinement, the smaller ownership batches and long shots stay in
+the release. The step 6 shaders, model and diagnostics remain available
+in the experiment at `ea3b7dc`.
+
 ## Playing a long shot, 20 December 2026
 
 A 384-frame synthetic pan produces four sections and 960 outputs.
@@ -10979,7 +10999,7 @@ opening a decoder. The old native reader, portable decoder, scan slots,
 colour probes and display also assumed a full HD picture. In the new path
 only the analysis grid has that shape (DESIGN.md, section 7).
 
-The installed player check makes seven versions of the same synthetic
+The installed player check makes nine versions of the same synthetic
 pan with still neighbours. The pan starts at 3.003 s and ends at 5.506 s.
 In Chromium and WebKit on the Mac, each variant sent all 150 outputs,
 in order, covering the interval. The canvas stayed visible continuously
@@ -10989,8 +11009,10 @@ and WebKit a 640 by 480 one.
 
 | Source in samples | Overlay in pixels | Input |
 | --- | --- | --- |
+| 320 by 240 | 320 by 240 | H.264, BT.601 |
 | 640 by 480 | 640 by 480 | H.264, BT.601 |
 | 720 by 480 | 720 by 540 | H.264, BT.601, pixel aspect 8/9 |
+| 720 by 576 | 768 by 576 | H.264, BT.601, pixel aspect 16/15 |
 | 854 by 478 | 854 by 478 | H.264, partial upload word |
 | 1280 by 720 | 1280 by 720 | H.264 |
 | 720 by 1280 | 720 by 1280 | H.264, vertical pan |

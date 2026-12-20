@@ -4,8 +4,8 @@
 // normalized and unnormalized as grid_sample does (sx * 2 * f32(1 / (w - 1)) - 1, then ((g + 1) / 2) (w - 1)), the
 // stack (b and its central differences) read bicubic with the taps clipped to the map, the Geman-McClure weight with
 // the loss scale's reciprocal made in doubles, the jacobian of a translation or a similarity about the map's centre,
-// and the normal matrix and right side summed in float32. The GPU adds the block sums in order, solves, and
-// updates the matrix in double-float. normal.wgsl also supplies the seed alignment's cubic weights and tap order.
+// and the normal matrix and right side summed in float32 a workgroup (the host adds the workgroups in doubles, solves
+// in doubles and updates the double matrix: torch's sums are cuBLAS's own order, not reproducible).
 // Then the chosen points: the union over a call's jobs of where a job's weight is over 0.05, in raster order, every
 // k-th, k = max(1, union / 65536) (the reference's `at`).
 
@@ -39,38 +39,43 @@ fn weightAt(j: Job, x: u32, y: u32) -> f32 {
   return wmaps[j.wOff + (y / j.wF) * j.wW + x / j.wF];
 }
 
-// the three channels of the stack at a pixel already clipped: B, (B[x+1] - B[x-1]) / 2 and (B[y+1] - B[y-1]) / 2,
-// 0 on the first and last column (row)
+// b and its central differences at a pixel already clipped: (B[x+1] - B[x-1]) / 2, 0 on the first and last column
 fn stackAt(o: u32, x: i32, y: i32) -> vec3f {
   let w = i32(call.w);
   let h = i32(call.h);
   let cx = clamp(x, 0, w - 1);
   let cy = clamp(y, 0, h - 1);
   let v = lb[o + u32(cy) * call.w + u32(cx)];
-  let z = call.zero;
   var dx = 0.0;
-  if (cx > 0 && cx < w - 1) { dx = pmul(padd(lb[o + u32(cy) * call.w + u32(cx + 1)], -lb[o + u32(cy) * call.w + u32(cx - 1)], z), 0.5, z); }
+  if (cx > 0 && cx < w - 1) { dx = (lb[o + u32(cy) * call.w + u32(cx + 1)] - lb[o + u32(cy) * call.w + u32(cx - 1)]) * 0.5; }
   var dy = 0.0;
-  if (cy > 0 && cy < h - 1) { dy = pmul(padd(lb[o + u32(cy + 1) * call.w + u32(cx)], -lb[o + u32(cy - 1) * call.w + u32(cx)], z), 0.5, z); }
+  if (cy > 0 && cy < h - 1) { dy = (lb[o + u32(cy + 1) * call.w + u32(cx)] - lb[o + u32(cy - 1) * call.w + u32(cx)]) * 0.5; }
   return vec3f(v, dx, dy);
 }
 
-// the three channels read bicubic at (sx, sy): four rows first, then the column; taps clipped to the map; each sum
-// left to right as before
-fn bicubic(o: u32, sx: f32, sy: f32) -> vec3f {
-  let z = call.zero;
-  let x0 = floor(sx);
-  let y0 = floor(sy);
-  let wx = weights(padd(sx, -x0, z), z);
-  let wy = weights(padd(sy, -y0, z), z);
-  let ix = i32(x0);
-  let iy = i32(y0);
-  var rows: array<vec3f, 4>;
-  for (var r = 0; r < 4; r++) {
-    rows[r] = add3(add3(add3(mul3(stackAt(o, ix - 1, iy - 1 + r), wx.x, z), mul3(stackAt(o, ix, iy - 1 + r), wx.y, z), z),
-      mul3(stackAt(o, ix + 1, iy - 1 + r), wx.z, z), z), mul3(stackAt(o, ix + 2, iy - 1 + r), wx.w, z), z);
+// torch's cubic convolution coefficients (A = -0.75) at t
+fn cubic(t: f32) -> vec4f {
+  let a = -0.75;
+  let x1 = t + 1.0;
+  let x2 = 1.0 - t;
+  let x3 = 2.0 - t;
+  return vec4f(((a * x1 - 5.0 * a) * x1 + 8.0 * a) * x1 - 4.0 * a, ((a + 2.0) * t - (a + 3.0)) * t * t + 1.0,
+    ((a + 2.0) * x2 - (a + 3.0)) * x2 * x2 + 1.0, ((a * x3 - 5.0 * a) * x3 + 8.0 * a) * x3 - 4.0 * a);
+}
+
+// grid_sample bicubic, border: four rows by the x coefficients, then the column by the y ones
+fn bicubic(o: u32, ix: f32, iy: f32) -> vec3f {
+  let x0 = floor(ix);
+  let y0 = floor(iy);
+  let wx = cubic(ix - x0);
+  let wy = cubic(iy - y0);
+  let px = i32(x0);
+  let py = i32(y0);
+  var r: array<vec3f, 4>;
+  for (var k = 0; k < 4; k++) {
+    r[k] = stackAt(o, px - 1, py - 1 + k) * wx.x + stackAt(o, px, py - 1 + k) * wx.y + stackAt(o, px + 1, py - 1 + k) * wx.z + stackAt(o, px + 2, py - 1 + k) * wx.w;
   }
-  return add3(add3(add3(mul3(rows[0], wy.x, z), mul3(rows[1], wy.y, z), z), mul3(rows[2], wy.z, z), z), mul3(rows[3], wy.w, z), z);
+  return r[0] * wy.x + r[1] * wy.y + r[2] * wy.z + r[3] * wy.w;
 }
 
 // a block of 1024 chosen points (8 an invocation, in order) for job wg.y: the upper triangle of the normal matrix
@@ -94,24 +99,24 @@ fn sums(@builtin(workgroup_id) wg0: vec3u, @builtin(local_invocation_index) li: 
       let yi = p / call.w;
       let weight = weightAt(job, xi, yi);
       if (weight == 0.0) { continue; }
-      let x = wholeP(xi, z);
-      let y = wholeP(yi, z);
-      let d = padd(padd(pmul(entryOf(job, 6u), x, z), pmul(entryOf(job, 7u), y, z), z), entryOf(job, 8u), z);
-      let sx = divCR(padd(padd(pmul(entryOf(job, 0u), x, z), pmul(entryOf(job, 1u), y, z), z), entryOf(job, 2u), z), d, z);
-      let sy = divCR(padd(padd(pmul(entryOf(job, 3u), x, z), pmul(entryOf(job, 4u), y, z), z), entryOf(job, 5u), z), d, z);
-      let gx = padd(pmul(pmul(sx, 2.0, z), call.inv1, z), -1.0, z);
-      let gy = padd(pmul(pmul(sy, 2.0, z), call.inv2, z), -1.0, z);
-      let ix = pmul(pmul(padd(gx, 1.0, z), 0.5, z), call.w1, z);
-      let iy = pmul(pmul(padd(gy, 1.0, z), 0.5, z), call.h1, z);
+      let x = f32(xi);
+      let y = f32(yi);
+      let d = (prod(entryOf(job, 6u), x, z) + prod(entryOf(job, 7u), y, z)) + entryOf(job, 8u);
+      let sx = div((prod(entryOf(job, 0u), x, z) + prod(entryOf(job, 1u), y, z)) + entryOf(job, 2u), d);
+      let sy = div((prod(entryOf(job, 3u), x, z) + prod(entryOf(job, 4u), y, z)) + entryOf(job, 5u), d);
+      let gx = prod(sx * 2.0, call.inv1, z) - 1.0;
+      let gy = prod(sy * 2.0, call.inv2, z) - 1.0;
+      let ix = prod((gx + 1.0) * 0.5, call.w1, z);
+      let iy = prod((gy + 1.0) * 0.5, call.h1, z);
       let b = bicubic(job.bOff, ix, iy);
       let valid = sx >= 0.0 && sx <= call.w1 && sy >= 0.0 && sy <= call.h1;
-      let r = padd(padd(b.x, job.m2.y, z), -la[job.aOff + p], z);
-      let q = pmul(r, job.m2.z, z);
-      let g = padd(1.0, pmul(q, q, z), z);
-      let wt = divCR(select(0.0, weight, valid), pmul(g, g, z), z);
+      let r = (b.x + job.m2.y) - la[job.aOff + p];
+      let q = prod(r, job.m2.z, z);
+      let g = 1.0 + prod(q, q, z);
+      let wt = div(select(0.0, weight, valid), prod(g, g, z));
       if (call.model == 1u) {
-        let up = pmul(padd(sx, -call.cx, z), call.invS, z);
-        let vp = pmul(padd(sy, -call.cy, z), call.invS, z);
+        let up = prod(sx - call.cx, call.invS, z);
+        let vp = prod(sy - call.cy, call.invS, z);
         addSimilarity(&mine, b.y, b.z, up, vp, wt, r, z);
       } else {
         addTranslation(&mine, b.y, b.z, wt, r, z);
@@ -204,50 +209,99 @@ fn listRows(@builtin(global_invocation_id) g: vec3u) {
 // back once (its matrices at the end), not once a step. The host's arithmetic in doubles (link2's: the workgroups'
 // sums added in order, the damping 1e-6 of the diagonal's mean plus 1e-12, Gaussian elimination with partial pivoting,
 // the step's matrix c d c^-1 times the matrix) made in double-float: f32 pairs of hi + lo, about 48 bits, each
-// operation rounded through the barrier in double.wgsl. The next step reads the matrix's high parts
-// and the offset rounded to f32 after adding the high part of the step.
+// difference whose rounding error the next operation reads passed through `opaque` (its bits XOR a uniform 0), as
+// link1's vote.wgsl does against the two drivers. The float32 matrix the next step reads is the hi of each entry (the
+// f32 nearest the double), its offset f32(offset + f32(step)).
 
-fn dfAbs(a: Two) -> Two {
+struct DF { hi: f32, lo: f32 }
+
+fn opaque(x: f32) -> f32 { return bitcast<f32>(bitcast<u32>(x) ^ bitcast<u32>(call.zero)); }
+fn twoSum(a: f32, b: f32) -> DF {
+  let s = opaque(a + b);
+  let v = opaque(s - a);
+  return DF(s, opaque(a - opaque(s - v)) + opaque(b - v));
+}
+fn fastTwoSum(a: f32, b: f32) -> DF {
+  let s = opaque(a + b);
+  return DF(s, b - opaque(s - a));
+}
+fn dfAdd(a: DF, b: DF) -> DF {
+  let s = twoSum(a.hi, b.hi);
+  let t = twoSum(a.lo, b.lo);
+  let u = fastTwoSum(s.hi, s.lo + t.hi);
+  return fastTwoSum(u.hi, u.lo + t.lo);
+}
+fn dfNeg(a: DF) -> DF { return DF(-a.hi, -a.lo); }
+fn dfSub(a: DF, b: DF) -> DF { return dfAdd(a, dfNeg(b)); }
+fn split(a: f32) -> DF {
+  let c = opaque(4097.0 * a);
+  let hi = opaque(c - opaque(c - a));
+  return DF(hi, opaque(a - hi));
+}
+fn twoProd(a: f32, b: f32) -> DF {
+  let p = opaque(prod(a, b, call.zero));
+  let x = split(a);
+  let y = split(b);
+  let e = opaque(opaque(opaque(opaque(x.hi * y.hi) - p) + opaque(x.hi * y.lo)) + opaque(x.lo * y.hi)) + opaque(x.lo * y.lo);
+  return DF(p, e);
+}
+fn dfMul(a: DF, b: DF) -> DF {
+  let t = twoProd(a.hi, b.hi);
+  return fastTwoSum(t.hi, opaque(t.lo + opaque(opaque(a.hi * b.lo) + opaque(a.lo * b.hi))));
+}
+fn dfMulF(a: DF, b: f32) -> DF {
+  let t = twoProd(a.hi, b);
+  return fastTwoSum(t.hi, opaque(t.lo + opaque(a.lo * b)));
+}
+fn dfDiv(a: DF, b: DF) -> DF {
+  let q1 = a.hi / b.hi;
+  let r1 = dfAdd(a, dfNeg(dfMulF(b, q1)));
+  let q2 = r1.hi / b.hi;
+  let r2 = dfAdd(r1, dfNeg(dfMulF(b, q2)));
+  let q3 = r2.hi / b.hi;
+  let q = dfAdd(fastTwoSum(q1, q2), DF(q3, 0.0));
+  let r3 = dfAdd(a, dfNeg(dfMul(b, q)));
+  return dfAdd(q, DF(r3.hi / b.hi, 0.0));
+}
+fn dfAbs(a: DF) -> DF {
   if (a.hi < 0.0 || (a.hi == 0.0 && a.lo < 0.0)) { return dfNeg(a); }
   return a;
 }
-fn dfGt(a: Two, b: Two) -> bool { return a.hi > b.hi || (a.hi == b.hi && a.lo > b.lo); }
+fn dfGt(a: DF, b: DF) -> bool { return a.hi > b.hi || (a.hi == b.hi && a.lo > b.lo); }
 
 struct Next { inv: f32, p0: f32, p1: f32, p2: f32 }   // the next step's f32(1 / c)
 @group(0) @binding(10) var<storage, read_write> jobsRW: array<Job>;
-@group(0) @binding(11) var<storage, read_write> state: array<f32>;   // 9 scaled hi, 9 scaled lo, brightness offset, inverse scale
+@group(0) @binding(11) var<storage, read_write> state: array<f32>;   // a job (20 floats): 9 hi, 9 lo, its offset, -
 @group(0) @binding(12) var<storage, read> consts: array<f32>;       // c, c^-1 (9 hi, 9 lo each), 1e-6, 1e-12 (hi, lo), s
 @group(0) @binding(13) var<uniform> next: Next;
 
-fn constant(at: u32, k: u32) -> Two { return Two(consts[at + k], consts[at + 9u + k]); }
-fn product3(a: array<Two, 9>, b: array<Two, 9>) -> array<Two, 9> {
-  let z = call.zero;
-  var r: array<Two, 9>;
+fn constant(at: u32, k: u32) -> DF { return DF(consts[at + k], consts[at + 9u + k]); }
+fn mul3(a: array<DF, 9>, b: array<DF, 9>) -> array<DF, 9> {
+  var r: array<DF, 9>;
   for (var i = 0u; i < 3u; i++) {
     for (var j = 0u; j < 3u; j++) {
-      r[3u * i + j] = dfAdd(dfAdd(dfMul(a[3u * i], b[j], z), dfMul(a[3u * i + 1u], b[3u + j], z), z), dfMul(a[3u * i + 2u], b[6u + j], z), z);
+      r[3u * i + j] = dfAdd(dfAdd(dfMul(a[3u * i], b[j]), dfMul(a[3u * i + 1u], b[3u + j])), dfMul(a[3u * i + 2u], b[6u + j]));
     }
   }
   return r;
 }
 
-var<workgroup> total: array<Two, 20>;
+var<workgroup> total: array<DF, 20>;
 
 // one workgroup a job (wg.x): the 128 workgroups' sums of its step added, the step solved, its matrix and offset
 // updated (state) and written for the next step's sums (jobsRW)
 @compute @workgroup_size(32)
 fn step(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
-  let z = call.zero;
   let j = wg.x;
   if (li < 20u) {
-    var s = Two(z, z);
-    for (var b = 0u; b < 128u; b++) { s = dfAdd(s, Two(partial[(j * 128u + b) * 20u + li], z), z); }
+    var s = DF(0.0, 0.0);
+    for (var b = 0u; b < 128u; b++) { s = dfAdd(s, DF(partial[(j * 128u + b) * 20u + li], 0.0)); }
     total[li] = s;
   }
   workgroupBarrier();
   if (li != 0u) { return; }
   let n = select(3u, 5u, call.model == 1u);
-  var a: array<array<Two, 6>, 5>;
+  var a: array<array<DF, 6>, 5>;
   var k = 0u;
   for (var r = 0u; r < n; r++) {
     for (var c = r; c < n; c++) {
@@ -257,11 +311,11 @@ fn step(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
     }
     a[r][n] = total[15u + r];
   }
-  var mean = Two(z, z);
-  for (var r = 0u; r < n; r++) { mean = dfAdd(mean, a[r][r], z); }
-  mean = dfDiv(mean, Two(wholeP(n, z), z), z);
-  let eps = dfAdd(dfMul(Two(consts[36], consts[37]), mean, z), Two(consts[38], consts[39]), z);
-  for (var r = 0u; r < n; r++) { a[r][r] = dfAdd(a[r][r], eps, z); }
+  var mean = DF(0.0, 0.0);
+  for (var r = 0u; r < n; r++) { mean = dfAdd(mean, a[r][r]); }
+  mean = dfDiv(mean, DF(f32(n), 0.0));
+  let eps = dfAdd(dfMul(DF(consts[36], consts[37]), mean), DF(consts[38], consts[39]));
+  for (var r = 0u; r < n; r++) { a[r][r] = dfAdd(a[r][r], eps); }
   // Gaussian elimination with partial pivoting (chains.ts `solve`, in doubles there)
   for (var c = 0u; c < n; c++) {
     var p = c;
@@ -270,46 +324,44 @@ fn step(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
     a[c] = a[p];
     a[p] = row;
     for (var r = c + 1u; r < n; r++) {
-      let f = dfDiv(a[r][c], a[c][c], z);
-      for (var q = c; q <= n; q++) { a[r][q] = dfSub(a[r][q], dfMul(f, a[c][q], z), z); }
+      let f = dfDiv(a[r][c], a[c][c]);
+      for (var q = c; q <= n; q++) { a[r][q] = dfSub(a[r][q], dfMul(f, a[c][q])); }
     }
   }
-  var x: array<Two, 5>;
+  var x: array<DF, 5>;
   for (var i = 0u; i < n; i++) {
     let r = n - 1u - i;
     var s = a[r][n];
-    for (var q = r + 1u; q < n; q++) { s = dfSub(s, dfMul(a[r][q], x[q], z), z); }
-    x[r] = dfDiv(s, a[r][r], z);
+    for (var q = r + 1u; q < n; q++) { s = dfSub(s, dfMul(a[r][q], x[q])); }
+    x[r] = dfDiv(s, a[r][r]);
   }
   // the step's matrix about the map's centre (tracks._update): d of v = -x / s, then c d c^-1
-  let sc = Two(consts[40], z);
-  var d: array<Two, 9>;
-  for (var i = 0u; i < 9u; i++) { d[i] = Two(select(z, 1.0, i == 0u || i == 4u || i == 8u), z); }
-  d[2] = dfDiv(dfNeg(x[0]), sc, z);
-  d[5] = dfDiv(dfNeg(x[1]), sc, z);
+  let sc = DF(consts[40], 0.0);
+  var d: array<DF, 9>;
+  for (var i = 0u; i < 9u; i++) { d[i] = DF(select(0.0, 1.0, i == 0u || i == 4u || i == 8u), 0.0); }
+  d[2] = dfDiv(dfNeg(x[0]), sc);
+  d[5] = dfDiv(dfNeg(x[1]), sc);
   if (n == 5u) {
-    let scale = dfDiv(dfNeg(x[2]), sc, z);
-    let t = dfDiv(dfNeg(x[3]), sc, z);
-    d[0] = dfAdd(Two(1.0, z), scale, z);
+    let z = dfDiv(dfNeg(x[2]), sc);
+    let t = dfDiv(dfNeg(x[3]), sc);
+    d[0] = dfAdd(DF(1.0, 0.0), z);
     d[4] = d[0];
     d[1] = dfNeg(t);
     d[3] = t;
   }
-  var cm: array<Two, 9>;
-  var ci: array<Two, 9>;
-  var m: array<Two, 9>;
+  var cm: array<DF, 9>;
+  var ci: array<DF, 9>;
+  var m: array<DF, 9>;
   for (var i = 0u; i < 9u; i++) {
     cm[i] = constant(0u, i);
     ci[i] = constant(18u, i);
-    m[i] = Two(state[20u * j + i], state[20u * j + 9u + i]);
+    m[i] = DF(state[20u * j + i], state[20u * j + 9u + i]);
   }
-  m = product3(product3(product3(cm, d), ci), m);
-  let restore = state[20u * j + 19u];
-  let off = padd(state[20u * j + 18u], -x[n - 1u].hi, z);
+  m = mul3(mul3(mul3(cm, d), ci), m);
+  let off = state[20u * j + 18u] + dfNeg(x[n - 1u]).hi;
   for (var i = 0u; i < 9u; i++) {
     state[20u * j + i] = m[i].hi;
     state[20u * j + 9u + i] = m[i].lo;
-    m[i].hi = pmul(m[i].hi, restore, z);
   }
   state[20u * j + 18u] = off;
   var job = jobsRW[j];

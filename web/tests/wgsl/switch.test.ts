@@ -79,16 +79,14 @@ describe('the switch of a fused step', () => {
     // not a fused step of the reference); the words: their fmaExact case, their control of the card's own fma (op 104)
     // and the bilinear's chain as maps.wgsl writes it. The other fma calls are arithmetic.wgsl's own (the fused steps the plan names, and pinned operations made by fma)
     expect(calls['arithmetic.wgsl mix4P']).toEqual({ fmaP: 3 })
-    expect(calls['vote.wgsl carry']).toEqual({ fmaP: 3 })
-    expect(calls['vote.wgsl arith']).toEqual({ fmaP: 1 })
     expect(calls['maps.wgsl bilinear']).toEqual({ fmaP: 3 })
     expect(calls['arithmetic.wgsl samplePositionP']).toEqual({ fmaExact: 1 })
     expect(calls['arithmetic.wgsl fmaP']).toEqual({ fma: 1, fmaExact: 1 })
-    expect(calls['words.wgsl pinnedWords']).toEqual({ fma: 1, fmaExact: 1, fmaP: 6 })
+    expect(calls['words.wgsl pinnedWords']).toEqual({ fma: 1, fmaExact: 1, fmaP: 3 })
     const exact = Object.entries(calls).filter(([, c]) => c.fmaExact).map(([f]) => f).sort()
     expect(exact).toEqual(['arithmetic.wgsl fmaP', 'arithmetic.wgsl samplePositionP', 'words.wgsl pinnedWords'])
     const fmaP = Object.entries(calls).filter(([, c]) => c.fmaP).map(([f]) => f).sort()
-    expect(fmaP).toEqual(['arithmetic.wgsl mix4P', 'maps.wgsl bilinear', 'vote.wgsl arith', 'vote.wgsl carry', 'words.wgsl pinnedWords'])
+    expect(fmaP).toEqual(['arithmetic.wgsl mix4P', 'maps.wgsl bilinear', 'words.wgsl pinnedWords'])
   })
 
   it('needs no mode in the model: a true fused step and fmaExact are the same number (the model\'s fmaExact)', () => {

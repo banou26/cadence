@@ -4,7 +4,7 @@ import type { Card } from '../src/link/card.ts'
 
 import { bind, dispatch, open, pipeline, read, storage, uniform } from '../src/device.ts'
 import { f16bits, H, positions, W } from '../src/host.ts'
-import { cardOn, identityGrid, matrixWords, voteBody, voteBytes } from '../src/link/card.ts'
+import { cardOn, matrixWords } from '../src/link/card.ts'
 import { chains, finer, follow, inverse, INVALID_MATRIX, rigidOf, shareOf } from '../src/link/chains.ts'
 import { exactOf } from '../src/link/exact.ts'
 import { feedOfMkv, urlBytes } from '../src/play/mkv.ts'
@@ -12,6 +12,7 @@ import { frameSource } from '../src/source/index.ts'
 import { scout } from '../src/scout/index.ts'
 import { IDENTITY_MATRIX } from '../src/seeds/host.ts'
 import { arithmetic } from '../src/wgsl/arithmetic.ts'
+import voteShader from '../src/wgsl/vote.wgsl?raw'
 
 // The chains' page of the harness (link1, slice 3): the tab's chains held to the reference's golden shots
 // (web/tools/analysis.py link, served from $CADENCE_GOLDEN/link/): every measurement fed the reference's inputs
@@ -618,7 +619,7 @@ const linkAxes = async (power: Power) => {
       if (p.inside != q.inside) { atomicAdd(&counts[2], 1u); }
       if (id.x == 0u && id.y == 0u) { atomicStore(&counts[3], pr.axes); }
     }`
-  const check = await pipeline(device, 'compare projected axes', [arithmetic(), voteBody, code].join('\n'), {}, 'compare')
+  const check = await pipeline(device, 'compare projected axes', [arithmetic(), voteShader, code].join('\n'), {}, 'compare')
   const card = await cardOn(g, [], 0.02, () => new Float32Array(CELLS))
   const counts = storage(device, 16)
   try {
@@ -678,7 +679,7 @@ const linkSamples = async (power: Power, full: boolean) => {
       }
       atomicAdd(&counts[0], 1u);
     }`
-  const pipe = await pipeline(device, 'compare vote samples', [arithmetic(), voteBody, code].join('\n'),
+  const pipe = await pipeline(device, 'compare vote samples', [arithmetic(), voteShader, code].join('\n'),
     full ? { FULL_LUMA: 1 } : {}, 'compare')
   let seed = 371
   const random = () => {
@@ -692,16 +693,13 @@ const linkSamples = async (power: Power, full: boolean) => {
   }
   const frame = storage(device, pixels)
   const matrix = storage(device, matrixWords([1, 0, 0, 0, 1, 0, 0, 0, 1]))
-  const u = uniform(device, voteBytes(0, {}))
-  const identity = uniform(device, identityGrid)
+  const u = uniform(device, new Uint32Array(12))
   const counts = storage(device, 16)
   try {
-    const resources = [u, frame, frame, matrix, undefined, undefined, counts]
-    resources[19] = identity
-    dispatch(device, pipe, bind(device, pipe, resources), [60, 2])
+    dispatch(device, pipe, bind(device, pipe, [u, frame, frame, matrix, undefined, undefined, counts]), [60, 2])
     return { counts: [...new Uint32Array(await read(device, counts, 16))], uncaptured: [...g.uncaptured] }
   } finally {
-    for (const b of [frame, matrix, u, counts, identity]) b.destroy()
+    for (const b of [frame, matrix, u, counts]) b.destroy()
   }
 }
 

@@ -3,18 +3,14 @@ import type { Gpu, Power } from '../src/device.ts'
 import { bind, open, pipeline, read, scoped, storage, uniform } from '../src/device.ts'
 import { f16bits, f32, H, POINTS, positions, W } from '../src/host.ts'
 import { WEIGHTS } from '../src/analyse/cuts.ts'
-import { identityGrid, matrixWords, voteBytes } from '../src/link/card.ts'
-import { operands } from '../src/link/exact.ts'
 import * as P from '../src/link/pinned.ts'
-import { measureCall, measureConstants, measureJob, putMeasureState } from '../src/link/measure.ts'
 import { lossInvs } from '../src/loss.ts'
 import { callData, iterData, LEVELS, type Level } from '../src/seeds/align.ts'
-import { hann, IDENTITY_MATRIX, pairBytes, pairNumbers, SCALES, WINDOWS } from '../src/seeds/host.ts'
+import { hann, pairBytes, pairNumbers, SCALES, WINDOWS } from '../src/seeds/host.ts'
 import { permutation, PLACES, SHAPES, twiddles, zoomPlaces } from '../src/seeds/transform.ts'
 import { BT709, lumaParams, UNIT } from '../src/source/host.ts'
 import alignWgsl from '../src/wgsl/align.wgsl?raw'
 import arithmeticWgsl from '../src/wgsl/arithmetic.wgsl?raw'
-import doubleWgsl from '../src/wgsl/double.wgsl?raw'
 import fftWgsl from '../src/wgsl/fft.wgsl?raw'
 import i420Wgsl from '../src/wgsl/i420.wgsl?raw'
 import yuvWgsl from '../src/wgsl/yuv.wgsl?raw'
@@ -22,16 +18,12 @@ import identityWgsl from '../src/wgsl/identity.wgsl?raw'
 import intervalWgsl from '../src/wgsl/interval.wgsl?raw'
 import luma32Wgsl from '../src/wgsl/luma32.wgsl?raw'
 import mapsWgsl from '../src/wgsl/maps.wgsl?raw'
-import measureWgsl from '../src/wgsl/measure.wgsl?raw'
 import normalWgsl from '../src/wgsl/normal.wgsl?raw'
 import pairsWgsl from '../src/wgsl/pairs.wgsl?raw'
 import peaksWgsl from '../src/wgsl/peaks.wgsl?raw'
 import smallWgsl from '../src/wgsl/small.wgsl?raw'
-import tracksWgsl from '../src/wgsl/tracks.wgsl?raw'
-import voteWgsl from '../src/wgsl/vote.wgsl?raw'
 import { arithmetic, fusedMode, type Fused } from '../src/wgsl/arithmetic.ts'
 import * as M from './kernel-model.ts'
-import * as L from './link-model.ts'
 
 // (pin1, step 3) The pinned kernels' words (tests/kernels.gpu.test.ts): each kernel as the library compiles it
 // (arithmetic.wgsl, a newline, the kernel's file, the library's constants: src/seeds/transform.ts, src/source/i420.ts,
@@ -46,7 +38,6 @@ const SOURCES: Record<string, string> = {
   'arithmetic.wgsl': arithmeticWgsl, 'fft.wgsl': fftWgsl, 'peaks.wgsl': peaksWgsl, 'maps.wgsl': mapsWgsl,
   'i420.wgsl': yuvWgsl + '\n' + i420Wgsl, 'luma32.wgsl': luma32Wgsl, 'small.wgsl': smallWgsl, 'normal.wgsl': normalWgsl, 'align.wgsl': alignWgsl,
   'pairs.wgsl': pairsWgsl, 'identity.wgsl': identityWgsl, 'interval.wgsl': intervalWgsl,
-  'double.wgsl': doubleWgsl, 'measure.wgsl': measureWgsl, 'vote.wgsl': voteWgsl, 'tracks.wgsl': tracksWgsl,
 }
 /** the text of a source, planted */
 const text = (file: string, plant?: Plant) => {
@@ -58,7 +49,6 @@ const text = (file: string, plant?: Plant) => {
 /** (pin1, step 5b) arithmetic.wgsl as the library joins it (src/wgsl/arithmetic.ts: the switch's line in `mode`, then
  * the file), planted or given */
 const lib = (mode: Fused, plant?: Plant, texts?: Record<string, string>) => arithmetic(mode, texts?.['arithmetic.wgsl'] ?? text('arithmetic.wgsl', plant))
-export { lib as kernelArithmetic }
 /** a kernel's module as the library joins it */
 const moduleOf = (file: string, mode: Fused, plant?: Plant, texts?: Record<string, string>) => lib(mode, plant, texts) + '\n' + (texts?.[file] ?? text(file, plant))
 /** align.wgsl's module as src/seeds/align.ts joins it: arithmetic.wgsl, normal.wgsl, align.wgsl */
@@ -112,11 +102,6 @@ const result = (g: Gpu, kernel: string, t: Tally, extra: Record<string, unknown>
 
 /** one pass of dispatches, submitted */
 type Dispatch = [GPUComputePipeline, (GPUBuffer | undefined)[], number, number?, number?]
-const resources = (bindings: Record<number, GPUBuffer>) => {
-  const list: (GPUBuffer | undefined)[] = []
-  for (const [index, buffer] of Object.entries(bindings)) list[Number(index)] = buffer
-  return list
-}
 const run = (device: GPUDevice, list: Dispatch[], query?: { set: GPUQuerySet, at: number }) => {
   const e = device.createCommandEncoder()
   const pass = e.beginComputePass(query ? { timestampWrites: { querySet: query.set, beginningOfPassWriteIndex: query.at, endOfPassWriteIndex: query.at + 1 } } : undefined)
@@ -745,7 +730,7 @@ const candsBytes = (cands: M.PairCand[], kept: number[], alive: number[]) => {
 
 /** a made-up pair of W x H frames of half precision luma (two a word): a texture of waves and blocks with drawn noise;
  * B is A moved by (dx, dy) pixels ((3.25, -1.5): one translation explains most points and the others do not) */
-export const framePair = (next: () => number, dx = 3.25, dy = -1.5) => {
+const framePair = (next: () => number, dx = 3.25, dy = -1.5) => {
   const blocks = Float32Array.from({ length: 240 * 135 }, () => (next() % 1000) / 1000 - 0.5)
   const tex = (x: number, y: number) => 0.45 + 0.15 * Math.sin(0.13 * x + 0.09 * y) + 0.1 * Math.cos(0.31 * y - 0.23 * x) +
     0.15 * blocks[Math.min(134, Math.max(0, Math.floor(y / 8))) * 240 + Math.min(239, Math.max(0, Math.floor(x / 8)))]!
@@ -1169,276 +1154,7 @@ const barrierWords = async (g: Gpu, mode: Fused, plant?: Plant) => {
   }
 }
 
-/** Run the actual point selection, two iterations of the sums and the double-float solve. Compare every
- * block, including those that have to overwrite earlier data with zero, then the state and next job. */
-const measureWords = async (g: Gpu, mode: Fused, plant?: Plant) => {
-  const { device } = g, out = tally()
-  const code = [lib(mode, plant), ...['double.wgsl', 'normal.wgsl', 'measure.wgsl'].map((f) => text(f, plant))].join('\n')
-  const make = (entry: string) => pipeline(device, `measure ${entry}`, code, {}, entry)
-  const [unite, rowCounts, rowScan, scan, listRows, sums, step] = await Promise.all(
-    (['unite', 'rowCounts', 'rowScan', 'scan', 'listRows', 'sums', 'step'] as const).map(make))
-  const buffers: GPUBuffer[] = []
-  const keep = (b: GPUBuffer) => { buffers.push(b); return b }
-  const store = (data: ArrayBufferView | number) => keep(storage(device, data))
-  const param = (data: ArrayBufferView) => keep(uniform(device, data))
-  const next = generator(0x5d6d)
-  const w = 113, h = 77, size = w * h
-  const { la, lb } = levelPair(next, w, h)
-  const matrices = [
-    [1, 0, 1.37223, 0, 1, -0.61113, 0, 0, 1],
-    [1.01135, -0.00217, 0.71246, 0.00217, 1.01135, -1.13273, 0.0000317, -0.0000293, 1.0000011],
-  ]
-  const weights = Float32Array.from({ length: 2 * size }, (_, i) =>
-    i % size % 11 === 0 ? 0.05 : next() % 4 === 0 ? 0 : Math.abs(drawn(next, -5, -1)))
-  const chosen = Uint32Array.from(Array.from({ length: size }, (_, i) => i)
-    .filter((i) => Math.max(weights[i]!, weights[i + size]!) > f32(0.05)))
-  const constants = measureConstants({ w, h })
-  try {
-    const a = store(la), b = store(lb), maps = store(weights), consts = store(constants)
-    const points = store(size * 4), header = store(16), marks = store(size * 4), rows = store(34 * h * 4)
-    const partial = store(new Float32Array(2 * 128 * 20).fill(41))
-    const part = param(new Uint32Array(4))
-    for (const model of ['translation', 'similarity'] as const) {
-      const u = param(measureCall({ w, h }, model, 2, 1))
-      let state: Float32Array = new Float32Array(40)
-      let jobs: Float32Array = new Float32Array(40)
-      matrices.forEach((m, j) => {
-        jobs.set(new Float32Array(measureJob(m, 0.00123, 17.25, j * size, w, 1, 0, 0).buffer), j * 20)
-        putMeasureState(state, 20 * j, m)
-        state[20 * j + 18] = jobs[20 * j + 9]!
-      })
-      const jobsB = store(jobs), stateB = store(state)
-      const segments = Math.ceil(h * 16 / 64)
-      run(device, [
-        [unite!, resources({ 0: u, 4: jobsB, 5: maps, 8: marks }), Math.ceil(w / 16), Math.ceil(h / 16)],
-        [rowCounts!, resources({ 0: u, 8: marks, 9: rows }), segments],
-        [rowScan!, resources({ 0: u, 9: rows }), Math.ceil(h / 64)],
-        [scan!, resources({ 0: u, 7: header, 9: rows }), 1],
-        [listRows!, resources({ 0: u, 3: points, 7: header, 8: marks, 9: rows }), segments],
-      ])
-      compare(out, model + ' header', await read(device, header, 12), new Uint32Array([chosen.length, 1, chosen.length]))
-      compare(out, model + ' chosen', await read(device, points, chosen.byteLength), chosen)
-      for (const inv of [40.5, 0]) {
-        const name = model + (inv ? ' first' : ' second')
-        const expected = L.measureSums(w, h, model === 'similarity', la, lb, chosen, jobs, weights)
-        run(device, [[sums!, resources({ 0: u, 1: a, 2: b, 3: points, 4: jobsB, 5: maps, 6: partial, 7: header, 14: part }), 128, 2]])
-        compare(out, name + ' sums', await read(device, partial, expected.byteLength), expected)
-        const nextInv = param(new Float32Array([inv, 0, 0, 0]))
-        run(device, [[step!, resources({ 0: u, 6: partial, 10: jobsB, 11: stateB, 12: consts, 13: nextInv }), 2]])
-        ;({ state, jobs } = L.measureStep(model === 'similarity', expected, state, jobs, constants, inv))
-        compare(out, name + ' state', await read(device, stateB, state.byteLength), state)
-        compare(out, name + ' jobs', await read(device, jobsB, jobs.byteLength), jobs)
-      }
-    }
-    // A tiny projective term times a short translation can have a normal high and low
-    // part even though the products used to recover the low part are subnormal.
-    const level = { w: W, h: H }
-    const tiny = [[1.1e-7, 1.2e-23], [1e-6, 2e-23], [1.27e-6, -2e-23]] as const
-    const small = new Float32Array(tiny.length * 128 * 20)
-    const start = new Float32Array(tiny.length * 20)
-    tiny.forEach(([dy, k], j) => {
-      const at = j * 128 * 20
-      small[at] = small[at + 3] = small[at + 5] = 1
-      small[at + 16] = dy
-      putMeasureState(start, 20 * j, [1, 0, 0, 0, 1, 0, k, 0, 1])
-    })
-    const constants2 = measureConstants(level)
-    const u = param(measureCall(level, 'translation', tiny.length, 8))
-    const jobs = new Float32Array(start.length), jobsB = store(jobs), stateB = store(start)
-    run(device, [[step!, resources({ 0: u, 6: store(small), 10: jobsB, 11: stateB, 12: store(constants2),
-      13: param(new Float32Array(4)) }), tiny.length]])
-    const expected = L.measureStep(false, small, start, jobs, constants2, 0)
-    compare(out, 'small projective update', await read(device, stateB, start.byteLength), expected.state)
-    compare(out, 'small projective jobs', await read(device, jobsB, jobs.byteLength), expected.jobs)
-    return result(g, 'measure', out)
-  } finally {
-    for (const buffer of buffers) buffer.destroy()
-  }
-}
-
-const voteModule = (mode: Fused, plant?: Plant) => [lib(mode, plant), text('double.wgsl', plant), text('vote.wgsl', plant)].join('\n')
-
-/** Keep the real frame width and dispatch a few rows of the independent workgroups. The reductions
- * still traverse the full grid. Unvisited parts are zero, as for groups with no weights. */
-const voteWords = async (g: Gpu, mode: Fused, plant?: Plant) => {
-  const { device } = g, out = tally(), next = generator(0x6a29)
-  const code = voteModule(mode, plant)
-  const pipe = (entry: string) => pipeline(device, entry, code, {}, entry)
-  const buffers: GPUBuffer[] = []
-  const keep = (b: GPUBuffer) => { buffers.push(b); return b }
-  const store = (data: ArrayBufferView | number) => keep(storage(device, data))
-  const tau = 0.011735
-  const param = (p: Parameters<typeof voteBytes>[1]) => keep(uniform(device, voteBytes(tau, p)))
-  const check = async (stage: string, b: GPUBuffer, expected: Float32Array | Uint32Array) =>
-    compare(out, stage, await read(device, b, expected.byteLength), expected)
-  const send = async (entry: string, bindings: Record<number, GPUBuffer>, x: number, y = 1) =>
-    run(device, [[await pipe(entry), resources(bindings), x, y]])
-  try {
-    const { fa, fb } = framePair(next)
-    const skew = [1.000235, 0.002718, 1.7531, -0.002718, 0.99987, -0.5119, 0.000021, -0.00007, 1.0000012]
-    const matrices = [IDENTITY_MATRIX, [1.00132, 0, 2.31117, 0, 0.999721, 0.4192, 0, 0, 1], skew].map((m) => matrixWords(m))
-    const mats = store(Float32Array.from(matrices.flatMap((v) => Array.from(v))))
-    const axes = store(2 * 960 * 16)
-    const cells = 240 * 135, rows = 3
-    const weights = Float32Array.from({ length: cells }, (_, i) => i < 4 || i % 17 === 0 ? 0 : Math.abs(drawn(next, -9, -1)))
-    const region = store(weights), counts = store(32), sums = store(32), parts = store(8100 * 7 * 4)
-    const base = { 1: store(fa), 2: store(fb), 3: mats, 18: axes }
-    const mask = { count: 3, axes: 3 }
-    const u = param(mask)
-    await send('prepareAxes', { 0: u, 3: mats, 18: axes }, 15, 2)
-    const prepared = new Float32Array(960 * 2 * 4)
-    for (let k = 0; k < 2; k++) for (let j = 0; j < 960; j++) {
-      const p = L.project(matrices[k]!, 2 * j, 2 * Math.min(539, j))
-      prepared.set([p.x, p.y, +p.insideX, +p.insideY], 4 * (960 * k + j))
-    }
-    await check('axes', axes, prepared)
-    const expected = L.votes(fa, fb, matrices, weights, tau, rows)
-    const grid = keep(uniform(device, identityGrid))
-    for (const hold of [0, 1]) {
-      const p = param({ ...mask, hold })
-      await send('zero', { 0: param({ count: 1 }), 6: counts }, 1)
-      await send('vote', { ...base, 0: p, 4: region, 5: parts, 6: counts, 19: grid }, 60, rows)
-      await check('vote sums ' + hold, parts, expected.parts)
-      await check('vote counts ' + hold, counts, expected.counts)
-      await send('reduce', { 0: p, 5: parts, 7: sums }, 1, 7)
-      await send('total', { 0: p, 4: region, 7: sums }, 1)
-      await check('reduce and total ' + hold, sums, expected.sums)
-      await send('zero', { 0: param({ count: 1 }), 6: counts }, 1)
-      await send('owned', { ...base, 0: p, 6: counts }, 60, rows)
-      await check('owned ' + hold, counts, expected.owned[hold]!)
-    }
-    const cellMatrix = matrices[2]!, cell = store(cellMatrix), dest = store(cells * 12)
-    await send('places', { 0: param({ hold: 1 }), 3: cell, 8: dest }, Math.ceil(cells / 256))
-    const places = new Float32Array(cells * 3)
-    for (let i = 0; i < cells; i++) {
-      const p = L.project(cellMatrix, i % 240, Math.floor(i / 240), 240, 135)
-      places.set([p.x, p.y, +(p.insideX && p.insideY)], i * 3)
-    }
-    await check('places', dest, places)
-    await send('carry', { 0: param({ p2: 1 }), 3: cell, 4: region, 8: dest }, 15, 9)
-    await check('carry', dest, L.carry(cellMatrix, weights, 1))
-    const packed = Uint32Array.from(weights, () => next() % 17)
-    const other = Float32Array.from(packed, (v) => v / 16), raw = store(packed)
-    const kept = weights.map((v, i) => Math.max(P.pmul(v, f32(0.9)), other[i]!))
-    await send('fromCounts', { 0: u, 1: raw, 8: dest }, Math.ceil(cells / 256))
-    await check('fromCounts', dest, other)
-    await send('keepCounts', { 0: u, 1: raw, 4: region, 8: dest }, Math.ceil(cells / 256))
-    await check('keepCounts', dest, kept)
-    await send('keep', { 0: u, 4: region, 8: dest, 9: store(other) }, Math.ceil(cells / 256))
-    await check('keep', dest, kept)
-    const pairs = operands(4096), words = new Float32Array(4096 * 8)
-    for (let i = 0; i < 4096; i++) {
-      const a = pairs[i * 3]!, b = pairs[i * 3 + 1]!
-      const s = P.twoSumP(a, b), p = P.dfMulF(P.df(a), b), q = P.dfDiv(P.df(a), P.df(b))
-      words.set([s.hi, s.lo, p.hi, p.lo, q.hi, q.lo, P.fmaExact(a, b, -pairs[3 * i + 2]!), P.twoProdP(a, b).lo], 8 * i)
-    }
-    await send('arith', { 0: param({ count: 4096 }), 4: store(pairs), 8: dest }, 64)
-    await check('arith', dest, words)
-    return result(g, 'vote', out)
-  } finally {
-    for (const buffer of buffers) buffer.destroy()
-  }
-}
-
-/** Compare track decisions on a strip of cells. Include packed mask rows across word boundaries,
- * partial coverage at the image edge and a one-point cost table that exposes individual quotients. */
-const tracksWords = async (g: Gpu, mode: Fused, plant?: Plant) => {
-  const { device } = g, out = tally(), next = generator(0x98647)
-  const code = voteModule(mode, plant) + '\n' + text('tracks.wgsl', plant)
-  const pipe = (entry: string) => pipeline(device, 'tracks ' + entry, code, {}, entry)
-  const buffers: GPUBuffer[] = []
-  const keep = (b: GPUBuffer) => { buffers.push(b); return b }
-  const store = (data: ArrayBufferView | number) => keep(storage(device, data))
-  const tau = 0.012713
-  const param = (p: Parameters<typeof voteBytes>[1]) => keep(uniform(device, voteBytes(tau, p)))
-  const check = async (stage: string, b: GPUBuffer, expected: Float32Array | Uint32Array) =>
-    compare(out, stage, await read(device, b, expected.byteLength), expected)
-  const send = async (entry: string, bindings: Record<number, GPUBuffer>, x: number, y = 1) =>
-    run(device, [[await pipe(entry), resources(bindings), x, y]])
-  try {
-    const { fa, fb } = framePair(next)
-    // Include low half-floats next to large ones so regrouping the 4 by 4 sum changes its last bits.
-    for (let k = 0; k < 12 * W; k += 5) fa[k] = (next() & 0x3ff) | 0x3b930000
-    const a = store(fa), b = store(fb), u = param({})
-    const dest = store(W * 32 * 4)
-    for (const scale of [1, 2, 4]) {
-      await send(scale === 4 ? 'quarter' : 'level', { 0: param({ hold: +(scale === 1) }), 1: a, 8: dest }, W / scale / 16, 2)
-      await check('level ' + scale, dest, L.pooled(fa, scale, 32))
-    }
-    const qa = L.pooled(fa, 4, 270), qb = L.pooled(fb, 4, 270)
-    const a4 = store(qa), b4 = store(qb)
-    const reach = 8, side = 2 * reach + 1, inv = f32(1 / (2 * tau))
-    for (const count of [1, 1591]) {
-      const pts = new Int32Array(4 * count)
-      for (let i = 0; i < count; i++) {
-        const x = next() % 480, y = next() % 270
-        pts.set([x, y, x + 2, y - 3], i * 4)
-      }
-      const win = keep(uniform(device, new Int32Array([reach, count, 0, 0])))
-      await send('cost', { 0: param({ p2: inv }), 11: a4, 12: b4, 13: store(pts), 14: dest, 15: win }, side, side)
-      await check('cost ' + count, dest, L.costs(qa, qb, pts, reach, inv))
-    }
-    const weights = Float32Array.from({ length: 32400 }, (_, i) => i % 17 ? Math.abs(drawn(next, -4, -1)) : 0)
-    const region = store(weights), other = weights.slice().reverse()
-    await send('times', { 0: u, 4: region, 8: dest, 9: store(other) }, Math.ceil(weights.length / 256))
-    await check('times', dest, weights.map((v, i) => P.pmul(v, other[i]!)))
-    const mat = (d: number) => matrixWords([1, 0, 3.25 + d, 0, 1, -1.5 + d, 0, 0, 1])
-    const axes = store(3 * 960 * 16)
-    const prepare = async (matrices: Float32Array[]) => {
-      const mats = store(Float32Array.from(matrices.flatMap((v) => Array.from(v))))
-      const bits = (1 << matrices.length) - 1
-      await send('prepareAxes', { 0: param({ axes: bits }), 3: mats, 18: axes }, 15, matrices.length)
-      return { 1: a, 2: b, 3: mats, 18: axes }
-    }
-    const diagonal = [-0.25, 0, 0.25].map(mat)
-    const strict = await prepare(diagonal)
-    await send('strict', { ...strict, 0: param({ keep: 0.1, axes: 7 }), 4: region, 5: dest }, 60, 4)
-    await check('strict', dest, L.strict(fa, fb, diagonal, weights, tau, 4))
-    const pair = [matrixWords(IDENTITY_MATRIX), mat(0)]
-    const base = await prepare(pair)
-    const free = L.free(fa, fb, pair, tau, 16)
-    await send('free', { ...base, 0: param({ axes: 3 }), 10: dest }, 60, 1)
-    await check('free', dest, free.mask)
-    const packed = store(POINTS / 8)
-    await send('packFree', { 4: region, 10: dest, 16: packed }, 4)
-    const bits = new Uint32Array(free.mask.length / 32), shares = new Float32Array(960)
-    const maps = new Float32Array(4 * POINTS)
-    const cuts = new Int32Array([0, 4659, 10045, 0])
-    for (let i = 0; i < free.mask.length; i++) {
-      const cell = Math.floor(i / (4 * 960)) * 240 + Math.floor((i % 960) / 4)
-      if (!free.mask[i] || weights[cell]! <= 0.5) continue
-      bits[i >> 5] = bits[i >> 5]! | (1 << (i & 31))
-      shares[cell] = shares[cell]! + 1 / 16
-      const third = i < cuts[1]! ? 1 : i < cuts[2]! ? 2 : 3
-      maps[i] = maps[third * POINTS + i] = 1
-    }
-    await check('packed free', packed, bits)
-    const split = store(maps.byteLength), fractions = store(32400 * 4)
-    await send('splitFree', { 0: u, 8: fractions, 15: keep(uniform(device, cuts)), 16: packed, 17: split }, 8)
-    await check('free weights', fractions, shares)
-    for (let i = 0; i < 4; i++) {
-      const want = maps.subarray(i * POINTS, i * POINTS + free.mask.length)
-      compare(out, 'free map ' + i, await read(device, split, want.byteLength, i * POINTS * 4), want)
-    }
-    // The second free pass gets the same frame pair with just the shifted transform.
-    await send('free', { ...base, 0: param({ hold: 1, count: 1, mats: 1 }), 10: dest }, 60, 1)
-    await check('free remaining', dest, free.remaining)
-    // Repeat with identical inputs to make the stationary track win some cells.
-    for (const [name, frame] of [['moving', fb], ['stationary', fa]] as const) {
-      const cells = 1024
-      await send('held', { ...base, 0: param({ axes: 3, p2: 1 / tau, p3: tau * tau }), 2: name === 'stationary' ? a : b, 8: dest }, cells / 64)
-      await check('held ' + name, dest, L.held(fa, frame, pair, tau, cells))
-    }
-    return result(g, 'tracks', out)
-  } finally {
-    for (const buffer of buffers) buffer.destroy()
-  }
-}
-
-const WORDS = {
-  fft: fftWords, peaks: peaksWords, maps: mapsWords, luma: lumaWords, align: alignWords, normal: normalWords,
-  pairs: pairsWords, identity: identityWords, barrier: barrierWords, measure: measureWords, vote: voteWords, tracks: tracksWords,
-}
+const WORDS = { fft: fftWords, peaks: peaksWords, maps: mapsWords, luma: lumaWords, align: alignWords, normal: normalWords, pairs: pairsWords, identity: identityWords, barrier: barrierWords }
 export type Kernel = keyof typeof WORDS
 
 /** a pinned kernel's words on `power`'s card against the model (a planted fault in one source, a test's question), its

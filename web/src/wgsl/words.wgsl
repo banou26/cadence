@@ -104,41 +104,6 @@ fn pinnedWords(@builtin(global_invocation_id) g: vec3u) {
       let s = pin4(vec4f(d, e, d, e) + pin4(vec4f(t, t, t, pmul(b, c, z)) * vec4f(a, b, 1.0, b), z), z);
       w = vec2u(wordOf(s.z), wordOf(s.x));
     }
-    // Alignment updates, projection, weighting, the vote's vector means and the region carry.
-    case 34u: {
-      let t = dfAdd(dfMul(Two(a, b), Two(c, d), z), Two(e, z), z);
-      w = vec2u(wordOf(t.hi), wordOf(t.lo));
-    }
-    case 35u: {
-      let t = dfDiv(Two(a, b), Two(c, d), z);
-      w = vec2u(wordOf(t.hi), wordOf(t.lo));
-    }
-    case 36u: {
-      let q = dfQuotient(dfMulF(Two(a, b), 2.0, z), Two(c, z), d, z);
-      let grid = dfAdd(q, Two(-1.0, z), z).hi;
-      w = vec2u(wordOf(grid), wordOf(pmul(pmul(padd(grid, 1.0, z), 0.5, z), c, z)));
-    }
-    case 37u: {
-      let r = padd(padd(a, b, z), -c, z);
-      let q = pmul(r, d, z);
-      let g2 = padd(1.0, pmul(q, q, z), z);
-      w = vec2u(wordOf(r), wordOf(divCR(e, pmul(g2, g2, z), z)));
-    }
-    case 38u: {
-      let v = vec4f(a, b, c, d);
-      var s = v;
-      for (var k = 0u; k < 8u; k++) { s = pin4(s + v.yzwx, z); }
-      w = vec2u(wordOf(divOdd(s.x, 9u)), wordOf(divOdd(s.z, 9u)));
-    }
-    case 39u: {
-      let west = padd(1.0, -a, z);
-      let north = padd(1.0, -b, z);
-      var v = pmul(c, pmul(north, west, z), z);
-      v = fmaP(d, pmul(north, a, z), v, z);
-      v = fmaP(e, pmul(b, west, z), v, z);
-      let se = pmul(b, a, z);
-      w = vec2u(wordOf(fmaP(c, se, v, z)), wordOf(se));
-    }
     // the controls, unpinned
     case 100u: { w.x = wordOf(a * b + c); }
     case 101u: { w.x = wordOf((a + b) - a); }

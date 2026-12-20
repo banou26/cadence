@@ -1328,26 +1328,16 @@ shot has no trustworthy output positions. Release its grids and frames,
 leave it original and continue at the next shot. A device error still
 takes precedence, even if the same shot also had an invalid matrix.
 
-Motion votes use the alignment solver's paired arithmetic to project a
-point. Both coordinates use the same reciprocal of the homogeneous
-denominator. Supply the four grid reciprocals as float32 values from the
-host. Keep both parts through normalization and round the normalized
-coordinate once before returning to pixel coordinates. For a vote against
-the identity, read the host's table of 1,920 columns and 1,080 rows.
-It must agree with the full projection of an explicit identity matrix.
-
-The startup check compares a fused multiply-add with the exact remainder of
-a product rounded on the host. Pass one operand through the uniform barrier
-before that operation so the compiler cannot reuse the separately rounded
-product tested by the same invocation. Check the actual interpolation and
-region updates against the host model on each adapter too.
+For a vote against the identity, use the shared sampling projection at
+zero displacement. Keep its correction to the normalized coordinate and
+its separate rounding on the return to pixel coordinates. The result
+must agree with the full projection of an explicit identity matrix.
 
 The four 3 by 3 neighbourhoods of a bilinear luma read share a 4 by 4
 patch in the interior. Add each neighbourhood in raster order, rounding
 after each addition. For a nonzero sum of half-precision luma values, divide
 its normalized significand by nine with integer rounding. A cropped patch
-uses the same integer rounding with its own count. The four weighted
-corners accumulate with three fused multiply-adds, as in motion search.
+retains its own pixel count and the general division.
 
 Four adjacent cells share a workgroup. When every weight is exactly zero, write
 all seven zero sums before returning. The next reduction also reads slots reused
@@ -1377,23 +1367,6 @@ and the right hand side starting at word 15. The five groups of four sums
 are independent. Round each product before adding it and combine the
 128 lanes at strides 64 through 1. Write all 20 words even for an empty
 block, since the next solve can read a reused buffer.
-
-Seed refinement and track alignment share the cubic weights and the
-normal equations in `normal.wgsl`. For track alignment use correctly
-rounded float32 quotients for the coordinates and loss weights. Carry
-the matrix update as pairs of float32 values. Each double-float division
-uses one reciprocal of the high part, three quotient terms from successive
-remainders, then one correction against the combined quotient. Preserve
-both parts between iterations and use only the high parts for sampling.
-
-For an initial matrix whose entries are at most 2^48 in magnitude, store
-both parts multiplied by 2^48. Leave larger matrices unscaled to allow
-room for splitting each product. A translation update can multiply a
-projective term near 1e-21 by a very small displacement. Its rounding
-error can otherwise enter the range that some GPUs flush to zero.
-Keep this scale through every matrix update. Restore the high part
-for sampling and the sum of both parts for the host. The brightness
-offset and the normal equations stay in their original units.
 
 Track alignment measures a quarter of a job at a time until the device can group them.
 Within one submission and iteration, independent quarters can share a dispatch. Each job

@@ -16,7 +16,7 @@
  * - `divide`, `root`, `count`, `place`: divCR (drawn, near midpoints, a zero numerator), pinSqrt, divOdd over the
  *   kernels' divisors (step 3: the transform's window counts too), samplePositionP over the kernels' ends, and (step 3)
  *   wholeP, a whole number made an f32 by its bits: each against its model to the bit;
- * - `fused`: fmaP in mix4P, the map's bilinear read and the region carry, on operands where a
+ * - `fused` (pin1, step 5b): fmaP as the kernels use it (mix4P's chain, maps.wgsl's bilinear chain), on operands where a
  *   product rounded before its sum gives another word than the fused step. In the mode 'card' (the default) fmaP is
  *   the card's own fma: a word apart here says that this card's own fused step is not a true one. In the mode 'exact'
  *   it is fmaExact: the family then holds the emulation's chains, and the kernels do not use the card's own fma (its
@@ -48,7 +48,6 @@ export const OP = {
   cubic: 18, rsqrtCR: 19, lossWeight: 20, mulAdd4: 21, mulAdd3: 22,
   bilinear: 23, energy: 24, placeSimilarity: 25, sumSquares: 26, halfP: 27, bilinearMap: 28,
   firstTwo: 29, loopFromZero: 30, timesOne: 31, minusZero: 32, normalLane: 33,
-  update: 34, pairedDivision: 35, coordinate: 36, weightedLoss: 37, patchMean: 38, carry: 39,
   plainMulAdd: 100, plainAddSub: 101, cardDiv: 102, cardSqrt: 103, cardFma: 104, prodAdd: 105,
 } as const
 
@@ -148,37 +147,13 @@ export const modelOf = (op: number, x: number[]): [number, number] => {
     case OP.lossWeight: { const g = P.padd(1, P.pmul(a, a)); return [P.divCR(1, P.pmul(g, g)), g] }
     case OP.mulAdd4: return [P.padd(b, P.pmul(e, b)), P.padd(d, P.pmul(e, d))]
     case OP.mulAdd3: return [P.padd(a, P.pmul(a, d)), P.padd(c, P.pmul(c, d))]
-    case OP.bilinear: case OP.carry: { const w = P.biP(a, b, 1920, 1080); return [P.mix4P(w, c, d, e, c), w.se] }
+    case OP.bilinear: { const w = P.biP(a, b, 1920, 1080); return [P.mix4P(w, c, d, e, c), w.se] }
     case OP.energy: { const q = P.pmul(a, b); return [P.divCR(P.pmul(a, a), P.padd(1, P.pmul(q, q))), q] }
     case OP.placeSimilarity: return placeSimilarity(bitsOf(a), b, c, d, e)
     case OP.sumSquares: { const dd = P.padd(a, -b); return [P.padd(c, P.pmul(dd, dd)), dd] }
     case OP.halfP: return [halfWord(a), 0]
     case OP.bilinearMap: return mapsChain(FUSED_STEP, a, b, c, d, e)
     case OP.firstTwo: case OP.loopFromZero: case OP.timesOne: case OP.minusZero: case OP.normalLane: return barrierShape(op, x)
-    case OP.update: {
-      const q = P.dfAdd(P.dfMul(P.df(a, b), P.df(c, d)), P.df(e))
-      return [q.hi, q.lo]
-    }
-    case OP.pairedDivision: {
-      const q = P.dfDiv(P.df(a, b), P.df(c, d))
-      return [q.hi, q.lo]
-    }
-    case OP.coordinate: {
-      const q = P.dfDiv(P.dfMulF(P.df(a, b), 2), P.df(c), d)
-      const grid = P.dfAdd(q, P.df(-1)).hi
-      return [grid, P.pmul(P.pmul(P.padd(grid, 1), 0.5), c)]
-    }
-    case OP.weightedLoss: {
-      const r = P.padd(P.padd(a, b), -c), q = P.pmul(r, d), g = P.padd(1, P.pmul(q, q))
-      return [r, P.divCR(e, P.pmul(g, g))]
-    }
-    case OP.patchMean: {
-      const mean = (s: number, v: number) => {
-        for (let i = 0; i < 8; i++) s = P.padd(s, v)
-        return P.divOdd(s, 9)
-      }
-      return [mean(a, b), mean(c, d)]
-    }
     case OP.plainMulAdd: return [P.padd(P.pmul(a, b), c), 0]
     case OP.plainAddSub: return [P.padd(P.padd(a, b), -a), 0]
     case OP.cardDiv: return [f(a / b), 0]
@@ -244,8 +219,9 @@ export const buildCases = (): Case[] => {
     const j = 1 + (next() % 361), s = (next() % 41) - 20, x = j * 2 ** -23
     add(OP.fmaExact, 'regroup', f(1 + x), f((1 - x) * P.twoTo(s)), ofBits((((s + 24 + 127) << 23) | ((next() & 0x7ffffe) | 1)) >>> 0))
   }
-  // Draw all 384 to preserve the other inputs. Reserve 20 slots for the barrier and 24 for the links.
-  for (let k = 0; k < 384; k++) { const a = r(-64, 63), b = r(-64, 63); if (k < 340) add(OP.divCR, 'divide', a, b) }
+  // divide (pin1, step 5c: the last 20 of the 384 drawn are drawn and dropped, to make room for the family `barrier`
+  // under the plan's 4,096, so that every other case is drawn as before)
+  for (let k = 0; k < 384; k++) { const a = r(-64, 63), b = r(-64, 63); if (k < 364) add(OP.divCR, 'divide', a, b) }
   // near a midpoint, as tools/pinned-proofs.ts makes them, here in doubles (every product under 2^48, exact): b odd,
   // a 2^24 = (2Q + 1) b + d with d = +-1, so a / b lies 1 / (2 b) ulp from a midpoint
   const M = 0x1000000
@@ -324,7 +300,7 @@ export const buildCases = (): Case[] => {
   // cases left under 4,096: the bilinear read biP and mix4P (a split fma, or a weight fused, gives other words; half
   // precision corners and full ones), the energy r^2 / (1 + q^2) (a card's own division or a fused 1 + q^2), the place
   // under a similarity (products fused with the sums after them), a sum of squares, and halfP (subnormal and normal halves)
-  // (pin1, step 5b) the first 8 cases of `fused`: fmaP as the kernels use it, mix4P's chain (4, op 23:
+  // (pin1, step 5b) these 8 cases are the family `fused` now: fmaP as the kernels use it, mix4P's chain (4, op 23:
   // pairs.wgsl and interval.wgsl) and maps.wgsl's bilinear chain (4, op 28), each drawn until a product rounded before
   // its sum gives another word than the fused step (so all 8 tell a split fma apart). They are drawn from a generator of
   // their own, and the 56 words the step 5 cases drew here are drawn and dropped, so that every case after them is
@@ -364,7 +340,7 @@ export const buildCases = (): Case[] => {
   }
   add(OP.halfP, 'round', ofBits((0x33000000 | (next() & 0x7fffff)) >>> 0))
   add(OP.halfP, 'round', r(-6, -1, false))
-  // (pin1, step 5c) the family `barrier`, from a generator of its own: 4 cases a shape, each drawn until a card
+  // (pin1, step 5c) the family `barrier`, last and from a generator of its own: 4 cases a shape, each drawn until a card
   // that passes the barrier there gives another first word than the model
   {
     const own = generator(20261236)
@@ -382,20 +358,6 @@ export const buildCases = (): Case[] => {
     for (const [op, make] of shapes) {
       for (let k = 0; k < 4; k++) add(op, 'barrier', ...until(make, (x) => barrierShape(op, x)[0] !== barrierShape(op, x, true)[0]))
     }
-  }
-  for (const last of [1919, 1079, 239, 134]) {
-    const a = r(-4, 6), b = P.pmul(a, r(-28, -26)), c = r(-2, 4), d = P.pmul(c, r(-28, -26))
-    add(OP.update, 'regroup', a, b, c, d, r(-4, 6))
-    add(OP.pairedDivision, 'divide', a, b, c, d)
-    const x = f(last * (0.5 + r(-4, -3)))
-    add(OP.coordinate, 'place', x, P.pmul(x, r(-28, -26)), last, f(1 / last))
-    add(OP.weightedLoss, 'divide', r(-2, -1, false), r(-11, -7), r(-2, -1, false), r(2, 6, false), r(-8, -1, false))
-    add(OP.patchMean, 'count', r(-1, -1, false), r(-24, -20, false), r(-16, -8, false), r(-2, -1, false))
-    // Fractions in [0, 1) make the carry's weights exactly those of biP at this position.
-    add(OP.carry, 'fused', ...until(() => Array.from({ length: 5 }, () => r(-4, -1, false)), (values) => {
-      const [x0, y0, nw, ne, sw] = values as [number, number, number, number, number]
-      return mix4Chain(FUSED_STEP, x0, y0, nw, ne, sw)[0] !== mix4Chain(SPLIT_STEP, x0, y0, nw, ne, sw)[0]
-    }))
   }
   return out
 }

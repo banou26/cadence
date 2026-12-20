@@ -116,10 +116,10 @@ export type DiagnosticAsk = { type: 'diagnostic-stages', on: boolean, power?: 'd
 /** A diagnostic: a stage of a shot's analysis, `seq` its order, `text` the canonical text of its value and `hash`
  * that text's SHA-256. */
 export type DiagnosticStage = { type: 'diagnostic-stage', seq: number, stage: string, hash: string, text: string, at: number }
-/** A diagnostic: one GPU submit of the link card, alignment or evidence, `ms` on the GPU's clock or the wall as `clock`
+/** A diagnostic: one GPU submit of the link card or of the evidence, `ms` on the GPU's clock or the wall as `clock`
  * says, `after` the last stage posted before it. */
 export type DiagnosticSubmit = {
-  type: 'diagnostic-submit', seq: number, after: number, at: number, where: 'card' | 'alignment' | 'evidence', kind: string,
+  type: 'diagnostic-submit', seq: number, after: number, at: number, where: 'card' | 'evidence', kind: string,
   size: Record<string, number>, ms: number, clock: 'gpu' | 'wall', est?: number,
 }
 export type Diagnostic = DiagnosticStage | DiagnosticSubmit

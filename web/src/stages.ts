@@ -1,7 +1,7 @@
 /** A DIAGNOSTIC, NOT A STABLE INTERFACE: the stage tap. Off unless the page sends a `DiagnosticAsk` with `on: true` to
  * the worker before the session's first message (src/stream/worker.ts); then every stage of a shot's analysis is posted
  * as it is made, by its name, its order, the canonical text of its value and that text's SHA-256, and every submit of
- * the link card, alignment and evidence with its kind, its size and its measured ms. Two machines that give the same text
+ * the link card and of the evidence with its kind, its size and its measured ms. Two machines that give the same text
  * at a stage computed the same value there. Off, nothing here builds a text, hashes, reads a buffer back, submits or
  * posts: every caller asks `tapOn()` first, and tests/stages.test.ts refuses a call outside that test. */
 

@@ -11,10 +11,7 @@ import { storage } from '../src/device.ts'
 import { BLOCK_DONE, callWordsAt, DETAIL, DONE, gateOn, RESULT_WORDS, RESULTS } from '../src/gate/card.ts'
 import { CALL_PASSES, CALL_RAN, DETAIL_ROWS, GROUP } from '../src/gate/drag.ts'
 import { H, POINTS, W } from '../src/host.ts'
-import { cardOn } from '../src/link/card.ts'
-import { exactOf } from '../src/link/exact.ts'
 import { alignOn as alignLinks } from '../src/link/measure.ts'
-import { tracksOn } from '../src/link/tracks.ts'
 import { alignOn as alignSeeds } from '../src/seeds/align.ts'
 import { IDENTITY_MATRIX, translation as translationOf } from '../src/seeds/host.ts'
 import { matrixOf } from '../src/record/track.ts'
@@ -34,7 +31,7 @@ import { encode, recorder } from './render/recorder.ts'
 // (pin1 step 3, the review's K3) The named functions take the zero from a uniform the host writes. The kernel words
 // (tests/kernels.gpu.test.ts) build their own uniforms, so they cannot see what the library writes: here every bind
 // group the library makes for a pinned kernel is read back, and the four bytes at the offset of the `zero` field of the
-// struct the module declares at that binding must be 0x00000000 (-0 sets the sign of every result the barrier gives).
+// struct the module declares at that binding must be 0x00000000 (-0 flips the sign of every result the barrier gives).
 
 const SIZES: Record<string, [number, number]> = { f32: [4, 4], u32: [4, 4], i32: [4, 4], vec2f: [8, 8], vec2u: [8, 8], vec3f: [12, 16],
   vec3u: [12, 16], vec4f: [16, 16], vec4u: [16, 16] }
@@ -205,54 +202,9 @@ it('the links\' alignments (measure.wgsl with normal.wgsl) are given the zero +0
   const level = { w: 16, h: 16, a: map, b: map }
   for (const model of ['translation', 'similarity'] as const) await al.align(level, [{ m: IDENTITY_MATRIX, map, width: 16, factor: 1, cells: 256 }], model, 0.02, 1)
   al.destroy()
-  expect(kinds(zeros)).toEqual(expect.arrayContaining(['measure sums', 'measure step']))
+  expect(kinds(zeros)).toEqual(expect.arrayContaining(['measure sums']))
   expect(zeros.length).toBeGreaterThan(1)
-  expect(zeros.filter((z) => z.bits !== 0 || !z.set)).toEqual([])
-})
-
-it('writes the vote zero for both startup entries, including the negative control', async () => {
-  const { g, zeros } = watched()
-  await exactOf(g, false, false)
-  await exactOf(g, true, false)
-  expect(kinds(zeros)).toEqual(['exact arith', 'exact places'])
-  expect(zeros).toHaveLength(4)
-  expect(zeros.filter((z) => z.bits !== 0 || !z.set)).toEqual([])
-})
-
-it('writes the vote zero for both projection grids and every region operation', async () => {
-  const { g, zeros } = watched({ timestamps: true })
-  const frame = storage(g.device, 16), pair = storage(g.device, 32400 * 4)
-  const card = await cardOn(g, [frame, frame], 0.02, (_, k) => k ? new Float32Array(32400) : { buffer: pair, support: 1 })
-  const tracks = await tracksOn(g, card, [frame, frame], () => frame, 0.02)
-  const m = IDENTITY_MATRIX
-  try {
-    const seen = card.decisive(0, 1)
-    card.keep(seen, 0, 0)
-    card.decisive(0, 0)
-    card.keep(card.carry(seen, m), 0, 1)
-    await card.ask(0, seen, [{ base: null, seen, ms: [m] }])
-    await card.owned([{ q: 0, own: m, others: [], hold: false }])
-    await card.places(m, true)
-    await card.arith(new Float32Array([0.1, 0.2, 0.02]))
-    await tracks.ops.holds(0, seen, m)
-    tracks.ops.times(seen, await tracks.ops.heldOf(0, m))
-    const flush = card.flush
-    card.flush = async (reads) => {
-      const data = await flush(reads)
-      if (data.byteLength === 30 * 540 * 4) new Uint32Array(data).fill(0xffffffff, 0, 64)
-      return data
-    }
-    await tracks.ops.search(0, m, seen, [], 'translation')
-    expect(kinds(zeros)).toEqual(expect.arrayContaining(['prepareAxes', 'vote', 'total',
-      'reduce', 'owned', 'carry', 'keep', 'keepCounts', 'fromCounts', 'places', 'zero', 'arith', 'tracks strict',
-      'tracks held', 'tracks times', 'tracks free', 'tracks quarter', 'tracks level', 'tracks cost', 'tracks splitFree']))
-    expect(zeros.filter((z) => z.bits !== 0 || !z.set)).toEqual([])
-  } finally {
-    tracks.destroy()
-    card.destroy()
-    frame.destroy()
-    pair.destroy()
-  }
+  expect(zeros.filter((z) => z.bits !== 0)).toEqual([])
 })
 
 // (pin1 step 4, step 3's verifier V1) the gate's drag compiles fft.wgsl and hands batch.zero to its pinned cmul

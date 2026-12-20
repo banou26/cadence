@@ -11,23 +11,6 @@ const PER = 8u;
 alias NormalSums = array<vec4f, 5>;
 var<workgroup> equations: array<NormalSums, LANES>;
 
-// torch's cubic convolution weights (A = -0.75), written once for the four: cubicFar at x in [1, 2],
-// ((A x - 5A) x + 8A) x - 4A, and cubicNear at x in [0, 1], ((A + 2) x - (A + 3)) x x + 1, each product and sum rounded
-// alone in that order. -5A = 3.75, 8A = -6, -4A = 3, A + 2 = 1.25 and -(A + 3) = -2.25 are exact, so subtracting them is
-// adding these. The study (machine2) found the AMD part's compiler fusing `prod(A, x, zero) + constant` here.
-fn cubicFar(x: f32, z: f32) -> f32 {
-  return padd(pmul(padd(pmul(padd(pmul(-0.75, x, z), 3.75, z), x, z), -6.0, z), x, z), 3.0, z);
-}
-fn cubicNear(x: f32, z: f32) -> f32 {
-  return padd(pmul(pmul(padd(pmul(1.25, x, z), -2.25, z), x, z), x, z), 1.0, z);
-}
-fn weights(t: f32, z: f32) -> vec4f {
-  return vec4f(cubicFar(padd(t, 1.0, z), z), cubicNear(t, z), cubicNear(padd(1.0, -t, z), z), cubicFar(padd(2.0, -t, z), z));
-}
-// a channel vector times a weight, and a sum of two, rounded alone
-fn mul3(a: vec3f, w: f32, z: f32) -> vec3f { return pin3(a * w, z); }
-fn add3(a: vec3f, b: vec3f, z: f32) -> vec3f { return pin3(a + b, z); }
-
 // The Jacobian for a translation is (x, y, 1).
 fn addTranslation(s: ptr<function, NormalSums>, x: f32, y: f32, w: f32, r: f32, z: f32) {
   let a = pmul(x, w, z);

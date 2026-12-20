@@ -60,7 +60,7 @@ describe('the words of exactOf, on the host', () => {
 
   it('a card that gives the model\'s words differs nowhere; zeros of either sign are the same word', () => {
     expect(wordsReport(cases, cardWords(() => undefined))).toEqual({ ran: true, cases: cases.length, differ: 0, subnormal: 0, controls: 0, families: {}, controlOps: {}, first: [],
-      fused: { mode: 'card', cases: 12, apart: 0, says: 'this card\'s own fused step is a true one on the 12 cases' },
+      fused: { mode: 'card', cases: 8, apart: 0, says: 'this card\'s own fused step is a true one on the 8 cases' },
       barrier: { cases: 20, apart: 0, says: 'no barrier was passed on the 20 cases where a compiler may fold an operation between two' } })
     const zeros = cardWords((c) => [c.want[0] === 0 ? -0 : c.want[0], c.want[1] === 0 ? -0 : c.want[1]])
     expect(wordsReport(cases, zeros).differ).toBe(0)
@@ -90,7 +90,7 @@ describe('the words of exactOf, on the host', () => {
       const x = c.op === OP.pmul ? a * b : a + b
       return isTie(x) ? [Math.abs(f(x)) > Math.abs(x) ? f(x) : ofBits(bitsOf(f(x)) + 1), 0] : undefined
     }],
-    ['takes a zero of -0 (the OR sets each sign bit)', 'zero', (c) => (c.family === 'zero' ? [-Math.abs(c.want[0]), -Math.abs(c.want[1])] : undefined)],
+    ['takes a zero of -0 (every pinned value gets the other sign)', 'zero', (c) => (c.family === 'zero' ? [-c.want[0], -c.want[1]] : undefined)],
     ['fuses a product with the sum after it', 'fuse', (c) => (c.op === OP.mulAdd ? [P.fmaRef(c.args[0]!, c.args[1]!, c.args[2]!), 0] : undefined)],
     ['fuses the Newton steps of prcp', 'fuse', (c) => {
       if (c.op !== OP.prcp) return undefined
@@ -166,60 +166,43 @@ describe('the words of exactOf, on the host', () => {
 
   // (pin1, step 5b) the family `fused`: fmaP as the kernels use it, mix4P's chain (op 23) and maps.wgsl's bilinear chain
   // (op 28), each case drawn so that a product rounded before its sum gives another word
-  it('checks the paired product and quotient and normalization on both axes of both grids', () => {
-    const link = (op: number) => cases.filter((c) => c.op === op)
-    for (const op of [OP.update, OP.pairedDivision, OP.weightedLoss, OP.patchMean, OP.carry]) expect(link(op)).toHaveLength(4)
-    for (const c of [...link(OP.update), ...link(OP.pairedDivision)]) {
-      const [a = 0, b = 0, x = 0, y = 0, z = 0] = c.args
-      const expected = c.op === OP.update ? (a + b) * (x + y) + z : (a + b) / (x + y)
-      expect(Math.abs((c.want[0] + c.want[1] - expected) / expected)).toBeLessThanOrEqual(2 ** -44)
-      expect(c.want[1]).not.toBe(0)
-    }
-    expect(link(OP.coordinate).map((c) => c.args[2])).toEqual([1919, 1079, 239, 134])
-    for (const c of link(OP.coordinate)) {
-      const [a = 0, b = 0, last = 0] = c.args
-      const grid = f((a + b) * 2 / last - 1)
-      expect(c.want).toEqual([grid, f(f(grid + 1) * 0.5 * last)])
-    }
-  })
-
   const fusedCases = cases.filter((c) => c.family === 'fused')
   const split = (c: Case): [number, number] | undefined => {
     const [a = 0, b = 0, cc = 0, d = 0, e = 0] = c.args
-    if (c.op === OP.bilinear || c.op === OP.carry) return mix4Chain(SPLIT_STEP, a, b, cc, d, e)
+    if (c.op === OP.bilinear) return mix4Chain(SPLIT_STEP, a, b, cc, d, e)
     if (c.op === OP.bilinearMap) return mapsChain(SPLIT_STEP, a, b, cc, d, e)
     // the control of the card's own fma, unpinned: a card that splits its fma splits it there too
     if (c.op === OP.cardFma) return [P.padd(P.pmul(a, b), cc), 0]
     return undefined
   }
 
-  it('the family fused: four cases of each bilinear, map and carry chain distinguish a split fma', () => {
-    expect(fusedCases.map((c) => c.op)).toEqual([OP.bilinear, OP.bilinearMap, OP.carry].flatMap((op) => [op, op, op, op]))
+  it('the family fused: 8 cases, 4 of mix4P\'s chain and 4 of maps.wgsl\'s, each telling a split fma apart', () => {
+    expect(fusedCases.map((c) => c.op)).toEqual([OP.bilinear, OP.bilinear, OP.bilinear, OP.bilinear, OP.bilinearMap, OP.bilinearMap, OP.bilinearMap, OP.bilinearMap])
     for (const c of fusedCases) {
       const [a = 0, b = 0, cc = 0, d = 0, e = 0] = c.args
       // the model's word is the chain of fused steps (for op 23, P.mix4P itself), and the split chain's first word another
-      expect(c.want).toEqual(c.op === OP.bilinear || c.op === OP.carry ? mix4Chain(FUSED_STEP, a, b, cc, d, e) : mapsChain(FUSED_STEP, a, b, cc, d, e))
+      expect(c.want).toEqual(c.op === OP.bilinear ? mix4Chain(FUSED_STEP, a, b, cc, d, e) : mapsChain(FUSED_STEP, a, b, cc, d, e))
       expect(split(c)![0]).not.toBe(c.want[0])
     }
     // no case outside the family runs fmaP: the old step 5 family of the bilinear read is this one now
-    expect(cases.filter((c) => c.family !== 'fused' && (c.op === OP.bilinear || c.op === OP.bilinearMap || c.op === OP.carry))).toEqual([])
+    expect(cases.filter((c) => c.family !== 'fused' && (c.op === OP.bilinear || c.op === OP.bilinearMap))).toEqual([])
   })
 
   it('a card that splits its own fma differs in the family fused and in no other held family (its control too)', () => {
     const r = wordsReport(cases, cardWords(split))
-    expect(r.families.fused).toBe(12)
+    expect(r.families.fused).toBe(8)
     expect(Object.keys(r.families).filter((f) => f !== 'control')).toEqual(['fused'])
     expect(Object.keys(r.controlOps)).toEqual(['cardFma'])
-    expect(r.fused).toEqual({ mode: 'card', cases: 12, apart: 12, says: 'this card\'s own fused step is not a true one (12 of 12 cases apart)' })
+    expect(r.fused).toEqual({ mode: 'card', cases: 8, apart: 8, says: 'this card\'s own fused step is not a true one (8 of 8 cases apart)' })
   })
 
   it('in the mode exact the family holds the emulation: the same card gives the model\'s words there', () => {
     // fmaP is fmaExact: no fma of the card in the family's chains; the card's own fma is seen by its control alone
     const r = wordsReport(cases, cardWords((c) => (c.op === OP.cardFma ? split(c) : undefined)), 'exact')
     expect([r.differ, r.families.fused]).toEqual([0, undefined])
-    expect(r.fused).toEqual({ mode: 'exact', cases: 12, apart: 0, says: 'the fused step is emulated (fmaExact): the kernels do not use the card\'s own fma (its control is reported apart)' })
+    expect(r.fused).toEqual({ mode: 'exact', cases: 8, apart: 0, says: 'the fused step is emulated (fmaExact): the kernels do not use the card\'s own fma (its control is reported apart)' })
     const wrong = wordsReport(cases, cardWords(split), 'exact')
-    expect(wrong.fused.says).toBe('the emulated fused step is not the model\'s (12 of 12 cases apart)')
+    expect(wrong.fused.says).toBe('the emulated fused step is not the model\'s (8 of 8 cases apart)')
   })
 
   // (pin1, step 5c) the family `barrier`: the shapes where a compiler may fold a pinned operation away, each case drawn so

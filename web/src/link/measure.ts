@@ -13,8 +13,6 @@ import { bind, pipeline, storage, uniform } from '../device.ts'
 import { f32 } from '../host.ts'
 import { lossInvs } from '../loss.ts'
 import { STEP } from '../pace.ts'
-import { tapOn, tapSubmit } from '../stages.ts'
-import double from '../wgsl/double.wgsl?raw'
 import normal from '../wgsl/normal.wgsl?raw'
 import { arithmetic } from '../wgsl/arithmetic.ts'
 import measureWgsl from '../wgsl/measure.wgsl?raw'
@@ -56,27 +54,6 @@ export const dfWords = (x: number): [number, number] => {
   const hi = f32(x)
   return [hi, f32(x - hi)]
 }
-
-// The fit to four corners can have projective terms near 1e-21 even on a translation.
-// Multiplying by a small update then puts the product error below the normal float32 range.
-// Carry the entire matrix in units of 2^-48 through the solve. A power of two preserves
-// both significands. Leave large inputs alone so splitting the scaled value cannot overflow.
-const LIFT = 2 ** 48
-
-/** Write both parts of the solver matrix and its inverse scale. Word 18 is the brightness offset. */
-export const putMeasureState = (out: Float32Array, at: number, m: Matrix) => {
-  const scale = m.every((v) => Math.abs(v) <= LIFT) ? LIFT : 1
-  for (let k = 0; k < 9; k++) {
-    const [hi, lo] = dfWords(m[k]! * scale)
-    out[at + k] = hi
-    out[at + 9 + k] = lo
-  }
-  out[at + 19] = 1 / scale
-}
-
-/** Restore the solver's coordinates in double precision, including the low part of tiny entries. */
-export const measureMatrix = (state: Float32Array, at: number): Matrix =>
-  Array.from({ length: 9 }, (_, k) => (state[at + k]! + state[at + 9 + k]!) * state[at + 19]!)
 
 /** ms a submit of alignments aims at (the AMD part's 100 ms rule, with room): the steps of a submit follow the
  * measured time of the ones before, as _owned's states do (src/link/card.ts). */
@@ -160,41 +137,12 @@ export const fullQuarter = (previous: number | undefined, points: number, ms: nu
 /** A single device's alignment timings. Only measurements survive the end of a shot. */
 export const alignmentTimes = () => ({ levels: new Map<number, { prep: number, step: number, quarter?: number }>(), packer: packerOf() })
 
-/** The level, normalization constants and uniform zero for one alignment call. */
-export const measureCall = (l: Level, model: string, jobs: number, cell: number) => {
-  const s = Math.max(l.w, l.h) / 2
-  const d = new DataView(new ArrayBuffer(64))
-  ;[l.w, l.h, model === 'similarity' ? 1 : 0, jobs].forEach((v, i) => d.setUint32(4 * i, v, true))
-  ;[(l.w - 1) / 2, (l.h - 1) / 2, f32(1 / s), 0, f32(1 / (l.w - 1)), f32(1 / (l.h - 1)), l.w - 1, l.h - 1].forEach((v, i) => d.setFloat32(16 + 4 * i, v, true))
-  d.setUint32(48, cell, true)
-  d.setUint32(52, l.w / cell, true)
-  return new Uint8Array(d.buffer)
-}
-/** c and c^-1 of the level (tracks._update's _scale), 1e-6 and 1e-12, s: what the step pass reads in double-float */
-export const measureConstants = (l: Level) => {
-  const s = Math.max(l.w, l.h) / 2
-  const c: Matrix = [s, 0, (l.w - 1) / 2, 0, s, (l.h - 1) / 2, 0, 0, 1]
-  const out = new Float32Array(44)
-  ;[c, inverse(c)].forEach((m, k) => m.forEach((v, i) => { const [hi, lo] = dfWords(v); out[18 * k + i] = hi; out[18 * k + 9 + i] = lo }))
-  out.set([...dfWords(1e-6), ...dfWords(1e-12), s], 36)
-  return out
-}
-/** The matrix and map addresses read by the sums and updated by the solve. */
-export const measureJob = (m: Matrix, offset: number, inv: number, wOff: number, wW: number, wF: number, aOff: number, bOff: number) => {
-  const d = new DataView(new ArrayBuffer(80))
-  m.forEach((v, i) => d.setFloat32(4 * i, f32(v), true))
-  d.setFloat32(36, offset, true)
-  d.setFloat32(40, inv, true)
-  ;[wOff, wW, wF, aOff, bOff, 0, 0, 0].forEach((v, i) => d.setUint32(48 + 4 * i, v, true))
-  return new Uint8Array(d.buffer)
-}
-
 /** Align jobs on this shot's maps, sharing the device's timings when its own clock is available.
  * A caller can supply weights in job order directly in `weights` for one chunk. Use its exact offsets.
  * The next alignment can overwrite the buffer. */
 export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof alignmentTimes>) => {
   const { device } = g
-  const code = [arithmetic(), double, normal, measureWgsl].join('\n')
+  const code = [arithmetic(), normal, measureWgsl].join('\n')
   const make = (e: string) => pipeline(device, `measure ${e}`, code, {}, e)
   const pipes = { sums: await make('sums'), unite: await make('unite'), rowCounts: await make('rowCounts'), scan: await make('scan'), rowScan: await make('rowScan'), listRows: await make('listRows'), step: await make('step') }
   const chosen = storage(device, 131072 * 4)
@@ -241,17 +189,10 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
     if (bytes) staging.unmap()
     stats.readBytes += bytes
     if (states) stats.reads++
-    const gpu = query && b! >= a!
-    const ms = gpu ? Number(b! - a!) / 1e6 : wall
-    if (tapOn()) {
-      const size = { prep: 0, sums: 0, step: 0 }
-      for (const unit of units) size[kind(unit)]++
-      const kinds = Object.entries(size).filter(([, n]) => n).map(([name]) => name)
-      tapSubmit({ where: 'alignment', kind: kinds.join('+'), size: { ...size, readBytes: bytes }, ms, clock: gpu ? 'gpu' : 'wall' })
-    }
-    stats.gpuMs += ms
-    if (!query) return { ms, states }
+    if (!query) { stats.gpuMs += wall; return { ms: wall, states } }
     stats.timed++
+    const ms = b! >= a! ? Number(b! - a!) / 1e6 : wall
+    stats.gpuMs += ms
     stats.longestGpu = Math.max(stats.longestGpu, ms)
     if (first[1] === -1) stats.longestFirst = Math.max(stats.longestFirst, ms)
     if (what) stats.longestOf[what] = Math.max(stats.longestOf[what], ms)
@@ -265,6 +206,32 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
   // the first job and block of a sums dispatch: job j, its quarter b (32 of its 128 workgroups) at parts[4 j + b]
   const parts = Array.from({ length: 4 * MOST }, (_, i) => uniform(device, new Uint32Array([i >> 2, 32 * (i & 3), 0, 0])))
 
+  const callUniform = (l: Level, model: string, jobs: number, cell: number) => {
+    const s = Math.max(l.w, l.h) / 2
+    const d = new DataView(new ArrayBuffer(64))
+    ;[l.w, l.h, model === 'similarity' ? 1 : 0, jobs].forEach((v, i) => d.setUint32(4 * i, v, true))
+    ;[(l.w - 1) / 2, (l.h - 1) / 2, f32(1 / s), 0, f32(1 / (l.w - 1)), f32(1 / (l.h - 1)), l.w - 1, l.h - 1].forEach((v, i) => d.setFloat32(16 + 4 * i, v, true))
+    d.setUint32(48, cell, true)
+    d.setUint32(52, l.w / cell, true)
+    return uniform(device, new Uint8Array(d.buffer))
+  }
+  /** c and c^-1 of the level (tracks._update's _scale), 1e-6 and 1e-12, s: what the step pass reads in double-float */
+  const constsOf = (l: Level) => {
+    const s = Math.max(l.w, l.h) / 2
+    const c: Matrix = [s, 0, (l.w - 1) / 2, 0, s, (l.h - 1) / 2, 0, 0, 1]
+    const out = new Float32Array(44)
+    ;[c, inverse(c)].forEach((m, k) => m.forEach((v, i) => { const [hi, lo] = dfWords(v); out[18 * k + i] = hi; out[18 * k + 9 + i] = lo }))
+    out.set([...dfWords(1e-6), ...dfWords(1e-12), s], 36)
+    return out
+  }
+  const jobWords = (m: Matrix, offset: number, inv: number, wOff: number, wW: number, wF: number, aOff: number, bOff: number) => {
+    const d = new DataView(new ArrayBuffer(80))
+    m.forEach((v, i) => d.setFloat32(4 * i, f32(v), true))
+    d.setFloat32(36, offset, true)
+    d.setFloat32(40, inv, true)
+    ;[wOff, wW, wF, aOff, bOff, 0, 0, 0].forEach((v, i) => d.setUint32(48 + 4 * i, v, true))
+    return new Uint8Array(d.buffer)
+  }
   const run = (pass: GPUComputePassEncoder, p: GPUComputePipeline, res: (GPUBuffer | GPUBindingResource | undefined)[], x: number, y = 1) => {
     pass.setPipeline(p)
     pass.setBindGroup(0, bind(device, p, res))
@@ -278,7 +245,7 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
    * size), and one read-back ends each group of CHUNKS chunks. At most MOST jobs a chunk. */
   const runChunks = async (level: Level, chunks: AlignJob[][], model: string, scale: number, iters: number, call: { made: GPUBuffer[], before?: Carried }): Promise<Matrix[][]> => {
     const { made } = call
-    const consts = storage(device, measureConstants(level))
+    const consts = storage(device, constsOf(level))
     made.push(consts)
     const invs = lossInvs(scale, iters)
     const nexts = invs.map((_, it) => { const u = uniform(device, new Float32Array([invs[it + 1] ?? 0, 0, 0, 0])); made.push(u); return u })
@@ -308,14 +275,14 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
         const factor = jobs[0]?.factor ?? 1
         const cell = [2, 4, 8].includes(factor) && level.h % factor === 0 &&
           jobs.every((j) => j.factor === factor && j.width * factor === level.w) ? factor : 1
-        const u = uniform(device, measureCall(level, model, jobs.length, cell))
+        const u = callUniform(level, model, jobs.length, cell)
         made.push(u)
         const words = new Uint8Array(80 * jobs.length), st = new Float32Array(20 * jobs.length), offs: number[] = []
         let at = 0
         jobs.forEach((j, i) => {
           offs.push(at)
-          words.set(measureJob(j.m, 0, invs[0]!, at, j.width, j.factor, frames.length ? frameAt(j.a!) : 0, frames.length ? frameAt(j.b!) : 0), 80 * i)
-          putMeasureState(st, 20 * i, j.m)
+          words.set(jobWords(j.m, 0, invs[0]!, at, j.width, j.factor, frames.length ? frameAt(j.a!) : 0, frames.length ? frameAt(j.b!) : 0), 80 * i)
+          j.m.forEach((v, k) => { const [hi, lo] = dfWords(v); st[20 * i + k] = hi; st[20 * i + 9 + k] = lo })
           at += j.cells
         })
         device.queue.writeBuffer(jobsBuf, 1024 * ci, words)
@@ -419,7 +386,7 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
           for (const k of new Set(these.map(kind))) learn(k, cost(k) * ms / sum)
           stats.corrected++
         }
-        if (states) prepared.forEach((c, ci) => out.push(c.jobs.map((_, i) => measureMatrix(states, 256 * ci + 20 * i))))
+        if (states) prepared.forEach((c, ci) => out.push(c.jobs.map((_, i) => Array.from({ length: 9 }, (_, k) => states[256 * ci + 20 * i + k]! + states[256 * ci + 20 * i + 9 + k]!))))
       }
     }
     return out

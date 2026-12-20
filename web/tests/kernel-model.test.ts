@@ -145,6 +145,64 @@ describe('the kernels\' model', () => {
     expect(Math.abs(jobs[6]! - want[2]!)).toBeLessThan(1e-6)
   })
 
+  // (pin1 step 5, step 4's review K4) the solve on dense similarity systems: a random symmetric positive definite H and g,
+  // the job updated by the model's solve, against a Cholesky in doubles and the same update in doubles
+  const denseCase = (rnd: () => number) => {
+    const A = Array.from({ length: 5 }, () => Array.from({ length: 5 }, () => rnd()))
+    const H = Array.from({ length: 5 }, (_, a) => Array.from({ length: 5 }, (_, c) => f(A.reduce((s, row) => s + row[a]! * row[c]!, 0) + (a === c ? 0.5 + 2 * (rnd() + 0.5) : 0))))
+    const g = Array.from({ length: 5 }, () => f(rnd()))
+    const partial = new Float32Array(20)
+    let k = 0
+    for (let a = 0; a < 5; a++) for (let c = a; c < 5; c++) partial[k++] = H[a]![c]!
+    partial.set(g, 15)
+    return { H, g, partial }
+  }
+  const denseSolve = (H: number[][], g: number[], job: Float32Array, invS: number) => {
+    const mean = (H[0]![0]! + H[1]![1]! + H[2]![2]! + H[3]![3]! + H[4]![4]!) / 5, add = 1e-6 * mean + 1e-12
+    const Hd = H.map((row, a) => row.map((v, c) => (a === c ? v + add : v)))
+    const L = Array.from({ length: 5 }, () => Array.from({ length: 5 }, () => 0))
+    for (let c = 0; c < 5; c++) {
+      L[c]![c] = Math.sqrt(Hd[c]![c]! - L[c]!.slice(0, c).reduce((s, v) => s + v * v, 0))
+      for (let a = c + 1; a < 5; a++) L[a]![c] = (Hd[a]![c]! - L[a]!.slice(0, c).reduce((s, v, e) => s + v * L[c]![e]!, 0)) / L[c]![c]!
+    }
+    const y = Array.from({ length: 5 }, () => 0), x = Array.from({ length: 5 }, () => 0)
+    for (let a = 0; a < 5; a++) y[a] = (g[a]! - L[a]!.slice(0, a).reduce((s, v, e) => s + v * y[e]!, 0)) / L[a]![a]!
+    for (let a = 4; a >= 0; a--) {
+      let v = y[a]!
+      for (let e = a + 1; e < 5; e++) v -= L[e]![a]! * x[e]!
+      x[a] = v / L[a]![a]!
+    }
+    const step = x.map((v) => -v)
+    const e = 1 + step[2]! * invS, r = step[3]! * invS, q0 = step[0]! * invS, q1 = step[1]! * invS
+    const [a, b, tx, c, d, ty, off] = Array.from(job)
+    return [e * a! - r * c!, e * b! - r * d!, e * tx! - r * ty! + q0, r * a! + e * c!, r * b! + e * d!, r * tx! + e * ty! + q1, off! + step[4]!]
+  }
+  const denseApart = () => {
+    const rnd = seeded(23)
+    const c: M.AlignCall = { w: 960, h: 540, model: 1, every: 0, weighted: true, blocks: 1, s: 480, cx: 479.5, cy: 269.5, invS: f(1 / 480), damp: f(1e-6), tiny: f(1e-12) }
+    let worst = 0
+    for (let n = 0; n < 50; n++) {
+      const { H, g, partial } = denseCase(rnd)
+      const start = Float32Array.from([1.01, 0.003, 0.0042, -0.002, 0.993, -0.0061, 0.1, 0].map(f))
+      const want = denseSolve(H, g, start, c.invS)
+      const jobs = start.slice()
+      M.alignSolve(c, jobs, 1, 1, partial)
+      want.forEach((v, i) => { worst = Math.max(worst, Math.abs(jobs[i]! - v) / (1 + Math.abs(v))) })
+    }
+    return worst
+  }
+
+  it('solves dense similarity systems as Cholesky does in doubles (the review\'s K4)', () => {
+    expect(denseApart()).toBeLessThan(1e-5)
+  })
+
+  it('sees, on the dense systems alone, a back substitution that reads the upper triangle of the scaled matrix', () => {
+    M.modelPlant.name = 'back-upper'
+    let worst: number
+    try { worst = denseApart() } finally { M.modelPlant.name = '' }
+    expect(worst).toBeGreaterThan(1e-5)
+  })
+
   it('sees a fused cubic weight in the zoom\'s sums on drawn places (the kernel words\' inputs), in the model', () => {
     const w = 96, h = 54, rnd = seeded(19)
     const la = Float32Array.from({ length: w * h }, () => f(0.5 + rnd())), lb = Float32Array.from({ length: w * h }, () => f(0.5 + rnd()))

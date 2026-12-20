@@ -386,7 +386,8 @@ const stackAt = (lb: Float32Array, w: number, h: number, x: number, y: number): 
   return [v, dx, dy]
 }
 /** a planted fault of the model alone (tests/kernel-model.test.ts): 'fused-weight' fuses the far weight's second product
- * and sum, as a compiler that fuses would; never set elsewhere */
+ * and sum, as a compiler that fuses would; 'back-upper' reads the back substitution's L^T from the scaled matrix's upper
+ * triangle (right only on a diagonal system); never set elsewhere */
 export const modelPlant = { name: '' }
 /** torch's cubic weights (A = -0.75), each product and sum rounded alone */
 const cubicFar = (x: number) => {
@@ -497,7 +498,7 @@ export const alignSolve = (c: AlignCall, jobs: Float32Array, count: number, it: 
     for (let ai = 0; ai < m; ai++) {
       const a = m - 1 - ai
       let v = y[a]!
-      for (let e = a + 1; e < m; e++) v = padd(v, -pmul(hs[e]![a]!, step[e]!))
+      for (let e = a + 1; e < m; e++) v = padd(v, -pmul(modelPlant.name === 'back-upper' ? hs[a]![e]! : hs[e]![a]!, step[e]!))
       step[a] = P.divCR(v, hs[a]![a]!)
     }
     for (let a = 0; a < m; a++) step[a] = -pmul(step[a]!, d[a]!)

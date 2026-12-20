@@ -157,6 +157,15 @@ describe.for(POWERS)('the pinned kernels\' words on %s', (power) => {
     // (pin1, step 5) mix4P is the model's on every card; the old mix4 equals it only where the card's fma is a true fma
     // (written, `apart`, not held)
     if ('mix4' in r) expect((r.mix4 as { cases: number, off: number }).off).toBe(0)
+    // (pin1, step 5b; step 5's verifier V1) the made-up means of decisive cover what they are for: every cell's sum
+    // drawn onto told, and enough cells where the reversed sum and the fused squares cross it (24,271 and 20,297 at
+    // 993a96d): with no draw, the sums are 0 and no plant of their order moves a word
+    if ('edge' in r) {
+      const edge = r.edge as { hit: number, reversed: number, fused: number }
+      expect(edge.hit).toBe(32_400)
+      expect(edge.reversed).toBeGreaterThan(12_000)
+      expect(edge.fused).toBeGreaterThan(12_000)
+    }
   })
 })
 

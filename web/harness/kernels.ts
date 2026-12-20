@@ -753,7 +753,7 @@ const makePairsModel = () => {
   }
   const ok = M.okKeys(rb, f32(3 * tau))
   return { fa, fb, fullB, cands, tau, xs, alive, kept, bandsOf, ranges, around, aroundFull, energy, table, counts, winners, mask, cells, gainCounts, rb, ok, ranks: M.ranks(ok.count),
-    edge: decisiveEdge(inputs, bandsOf, tau) }
+    edge: decisiveEdge(inputs, bandsOf) }
 }
 
 /** (pin1, step 5 repair, review K1) decisive on made-up inputs where every cell's sum of squares lies on told: two kept
@@ -764,16 +764,17 @@ const makePairsModel = () => {
  * order is told itself (no point kept: 0) or the f32 above it (16 points kept), alternately, and of a few draws the one
  * where the sum in reverse order and the sum with fused squares also cross told. So a reordered or a fused sum moves the
  * mask, the cells' counts and the counts. */
-const decisiveEdge = (base: (table: Uint32Array) => M.PairInputs, bandsOf: [number, number][], tau: number) => {
+const decisiveEdge = (base: (table: Uint32Array) => M.PairInputs, bandsOf: [number, number][]) => {
   const next = generator(20261233)
-  const told = f32((4 + 2 * 16 / 9) * (tau * tau))
+  const around = new Uint32Array(2 * W * H)
+  // told as the pair's own inputs hold it (the uniform pairData writes), not computed a second time
+  const own = base(around), told = own.told
   const forward = (d: number[]) => d.reduce((s, x) => P.padd(s, P.pmul(x, x)), 0)
   const reverse = (d: number[]) => d.reduceRight((s, x) => P.padd(s, P.pmul(x, x)), 0)
   const fused = (d: number[]) => d.reduce((s, x) => P.fmaExact(x, x, s), 0)
   const fa = new Uint32Array(W * H / 2)
   const xs = new Float32Array([...Array.from({ length: W }, (_, x) => Math.min(x + 1, W - 1)), ...Array.from({ length: H }, (_, y) => Math.min(y + 1, H - 1))])
   const cands: M.PairCand[] = [{ six: [1, 0, 0, 0, 1, 0], model: 0 }, { six: [1, 0, 0, 0, 1, 0], model: 1 }]
-  const around = new Uint32Array(2 * W * H)
   let hit = 0, reversed = 0, fusedOff = 0
   for (let cell = 0; cell < 32400; cell++) {
     const want = P.ofBits(P.bitsOf(told) + (cell % 2))
@@ -801,7 +802,7 @@ const decisiveEdge = (base: (table: Uint32Array) => M.PairInputs, bandsOf: [numb
   }
   const energy = new Float32Array(2 * 32400).fill(1, 0, 32400).fill(3, 32400)
   const alive = [0, 1], kept = [0, 1]
-  const inputs: M.PairInputs = { ...base(around), fa, xs, cands }
+  const inputs: M.PairInputs = { ...own, fa, xs, cands }
   const counts = new Uint32Array(16), mask = new Uint32Array(POINTS), cells = new Uint32Array(2 * 32400)
   let winners = 0
   for (const [r0, r1] of bandsOf) winners += M.decisive(inputs, alive, kept, r0, r1, energy, counts, mask, cells)

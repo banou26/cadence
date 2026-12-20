@@ -10782,3 +10782,169 @@ without the timing loop.
 
 The matrix calculations in measure.wgsl and vote.wgsl still use their earlier XOR barriers at this revision.
 The next step replaces both and checks the three adapters on the larger shot set.
+
+## Motion links and the startup check, 20 December 2026
+
+The alignment solver and the vote projection now share the paired float32
+operations in [double.wgsl](src/wgsl/double.wgsl). The alignment sums,
+projection coordinates, masks, motion votes, search costs and region carries
+are checked against [a separate host calculation](harness/link-model.ts).
+The startup check still uses the original product, quotient and cell placement
+tests. It rejects a nonfinite quotient even if an ordinary comparison with
+the tolerance would return false.
+
+The three sets of kernel tests compared every output word in both arithmetic
+modes on Apple, NVIDIA and AMD. The final counts at `6fe34b1` per adapter and
+mode were 34,966 for alignment, 380,696 for votes and 237,444 for track
+search and holds, with zero differing words. These tests do not assume that
+passing a short arithmetic check proves how a compiler built a larger kernel.
+
+### Two differences that survived the first implementation
+
+1. At `df75958`, eight of 80 Apple and NVIDIA shot records still differed
+   inside alignment. The input matrices can contain perspective terms near
+   1e-21 even on a translation. A small update can then produce an intermediate
+   product error in the subnormal range. Flushing those errors to zero in the
+   host model reproduced the discrepancy on a constructed example. Three
+   such examples each produced a different low word on both PC adapters.
+   Their high words agreed. The change at `2a725b3` keeps the matrix in units
+   of 2^-48 through the iterations and restores its units for sampling and
+   readback. In the host test, removing the scale gave a relative error of
+   3.60e-13 against the 2^-44 bound. Both PC adapters now match the complete
+   host calculation on those three examples.
+2. In the same build the AMD startup check failed before any of the 80 shots
+   could be judged. The separate tests of 12 fused examples passed. In the
+   startup shader the same invocation had already computed a separately
+   rounded product of the operands. Its fused remainder came back zero on
+   59 pairs where a nonzero value was required. The larger kernel test found
+   4,091 wrong remainders in 4,096 cases. Passing one input through the
+   uniform barrier before the fused operation fixed all of them. The host
+   still expects the exact remainder on every pair. The negative control is
+   `CADENCE_PLANT=vote-shared-product` with the filter `vote:` on AMD.
+
+The failed startup also exposed a gap in the measurement tool. An
+`original` message with no decision produced a file that a retry skipped.
+The runner now fails a missing decision, checks the build and engine before
+resuming and accepts a refusal only when the requested shot was judged.
+
+### Checks on shots and the limits of the evidence
+
+The step 6 build for the comparison is `6fe34b1`. The worker's SHA-256 is
+`497294cfc937667b623dc9937350c2d8d2c7a1ee42996407facfae69ea836fff`.
+Both 80-shot Chromium runs on Apple matched through every recorded stage
+apart from the deliberately timing-dependent grouping of speculative
+requests. WebKit matched on all 26 shared shots, including 18 decoded by
+a different route. The AMD run agreed with Apple through the motion plan
+on all 80. The first difference was in the colour noise estimate on five
+shots and in the support counts on 20. Only one reported percentage moved,
+from 0.6776379421% to 0.6776138209%. Neither the decision nor the held
+outputs changed.
+
+The slowest ownership submission before the new limits took 105.25 ms on
+AMD. After an inexpensive first state the old grouping could ask for 32
+states together. On the 80-shot AMD replay the longest vote-card submission
+took 47.32 ms and the longest alignment submission took 69.93 ms. The
+100 ms limit is unchanged. Use the normal paced shot records on the PC.
+`CADENCE_LINK_COST=1` runs the isolated link timing test only in the local
+Apple GPU project.
+
+One exact-mode replay on Apple differed at a single pair, frames 108 and
+112 in the second zoom pass of the 132-frame shot at 21:19.238 in Tongari
+Boushi 01. The candidate list and every subsequent stage were unchanged.
+The [private clip](README.md#replay-reported-scenes) records both zoom
+hashes and the 330 expected outputs. A separate Yani Neko clip records
+both refinement passes. These cases detect intermittent changes that a
+check of playback decisions alone would miss. Their cause remains open.
+
+### Worker size
+
+The 960, 540 and 256-point transforms supply the other four sizes.
+`tools/bake.ts` stores one quadrant plus the three remaining axes of each.
+A quarter turn needs only a swap and a sign change. Mirroring the rounded
+Hann windows instead would change values, so those stay whole.
+All 8,723 values across the five table families compared equal including
+signed zeros. At the same build settings the worker went from 788,371 to
+762,869 bytes, or from 261,692 to 250,781 bytes under `gzip -n -9`.
+
+### Results on the three adapters
+
+All three selected the same 15 shots of 80, including the same output
+indices to show unchanged. On NVIDIA all 80 reported independent motion
+percentages agreed with Apple, including absent readings. Of these shots
+71 matched at every stage. The first difference was the noise estimate on
+five and the support counts on four. The values still to reconcile are in
+the colour checks after motion estimation. The three comparisons require
+exact agreement through the motion plan, and agreement on holds and final
+decisions. The independent percentage is reported separately.
+
+| Adapter | Measured submissions | Longest vote or ownership call | Longest measured submission |
+| --- | ---: | ---: | ---: |
+| Apple, first run | 41,661 | 30.4 ms | 30.4 ms |
+| Apple, repeat | 41,731 | 42.4 ms | 42.4 ms |
+| NVIDIA RTX 5090 | 32,540 | 1.8 ms | 5.1 ms |
+| AMD integrated | 637,133 | 47.3 ms | 69.9 ms |
+
+The vote timings include the search and the checks for holds. The total
+counts come from `node tools/stages-submits.ts` over the saved records,
+including any submissions measured on the wall clock. Only the recorded
+stages are covered. Each adapter used its own batch sizes and pacing.
+The 80 shots have 7,239 source pictures and include the 26 shared shots
+and the four previously disputed decisions. They are a stress sample.
+
+### What the extra arithmetic costs
+
+Here each comparison uses the same 80 paused shots on one machine.
+The earlier build is `e706162` on Apple and `cda6fd7` on the PC. The
+latter includes the smaller ownership batches for the integrated GPU.
+Both precede the alignment and voting changes. The new build is
+`6fe34b1` throughout. All three comparisons have 80 matching decoder
+choices and 80 matching decisions about whether to interpolate.
+
+| Adapter | Earlier GPU time for votes and search | New GPU time | Median ratio of elapsed times per shot |
+| --- | ---: | ---: | ---: |
+| Apple | 18.434 s | 27.109 s | 1.114 |
+| NVIDIA RTX 5090 | 1.728 s | 1.898 s | 0.986 |
+| AMD integrated | 75.218 s | 91.063 s | 1.002 |
+
+The two GPU columns sum timestamped submissions marked `card` across
+the 80 shots. The integrated GPU took 21% longer on that work. The
+earlier estimate of 79% was for a prototype with a different division
+and different batching. The alignment stage has separate timing only
+in the newer build, so this table cannot give its change in cost.
+The last column includes opening a page, seeking, decoding and
+diagnostics. The machines were shared and the runs were at different
+times. Treat these elapsed times as observations on this set.
+
+On Apple, the isolated test with 54 samples per operation measured
+a median of 0.262 ms for a complete vote both before and after and
+1.507 to 1.573 ms for a complete alignment. The individual ownership
+pass went from 0.131 to 0.197 ms. The separate fused emulation took
+0.459 ms for a complete vote. All three versions ran in the same
+browser session. The default remains the card's fused operation.
+
+## Playing a long shot, 20 December 2026
+
+A 384-frame synthetic pan produces four sections and 960 outputs.
+The test compares every stage of the following short pan with long-shot
+analysis turned off. It also checks that there are three joins and that
+the output intervals touch. On the 18.018 s opening-credits clip the first
+section stays original. The other two contribute 300 and 355 outputs.
+
+The prototype lost 83 of the 655 pictures on WebKit. Reopening the decoder
+at the second join cost 1.68 s between deliveries. Keeping the same decoder
+and texture ring across adjacent sections delivered all 655. The portable
+decoder tracks the original packet numbers until its next reset. Tests
+compare reordered AVC and HEVC pictures with FFmpeg before and after
+advancing the packet window.
+
+Another replay on Chromium exposed the video for a single refresh at
+10.010 s. Both sections had been approved, but the first picture of the
+second had its own earliest time. A compositor report could retire the
+preceding drawing before the media clock reached that time. The fix at
+`556474c` preserves the presentation flags and clock limits of one
+uninterrupted pan. Tests compare all intervals across two successive
+joins, starting on both odd and even frames, with a source copy on
+either side. A real gap, hold at the boundary or disagreement between
+the two placements still prevents prediction across that boundary.
+Chromium and WebKit both replayed the clip with a single continuous
+overlay interval from the second section through the cut.

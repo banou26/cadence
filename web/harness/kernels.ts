@@ -996,7 +996,126 @@ const identityWords = async (g: Gpu, mode: Fused, plant?: Plant) => {
   }
 }
 
-const WORDS = { fft: fftWords, peaks: peaksWords, maps: mapsWords, luma: lumaWords, align: alignWords, normal: normalWords, pairs: pairsWords, identity: identityWords }
+// ---------------------------------------------------------------------------------------------------------------
+// (pin1, step 5c) the barrier's shapes (harness/kernel-model.ts barrierWords): each in an entry point of its own, written
+// with the library's named functions as the kernels write them, the zero the uniform's field. THIS TEXT IS NOT IN THE
+// LINT'S LIST (tests/wgsl/lint.test.ts reads src/wgsl/*.wgsl only), so it may hold the written pin of a pinned product
+// that the lint refuses in a kernel file (shape pin-of-pinned).
+
+const BARRIER_ENTRIES: Record<M.BarrierShape, string> = { 'first-two': 'barrierFirstTwo', loop16: 'barrierLoop', 'times-one': 'barrierTimesOne',
+  'minus-zero': 'barrierMinusZero', 'normal-lane': 'barrierNormalLane', 'pin-of-pinned': 'barrierPinOfPinned' }
+const BARRIER_WGSL = `
+struct BarrierParams { count: u32, p0: u32, p1: u32, p2: u32, zero: f32, q0: f32, q1: f32, q2: f32 }
+@group(0) @binding(0) var<uniform> bp: BarrierParams;
+@group(0) @binding(1) var<storage, read> barrierIn: array<f32>;
+@group(0) @binding(2) var<storage, read_write> barrierOut: array<u32>;
+fn barrierAt(i: u32, k: u32) -> f32 { return barrierIn[16u * i + k]; }
+fn barrierPut(i: u32, v: vec4f) {
+  barrierOut[4u * i] = bitcast<u32>(v.x);
+  barrierOut[4u * i + 1u] = bitcast<u32>(v.y);
+  barrierOut[4u * i + 2u] = bitcast<u32>(v.z);
+  barrierOut[4u * i + 3u] = bitcast<u32>(v.w);
+}
+// (a) a sum's two first steps from the literal 0.0
+@compute @workgroup_size(64)
+fn barrierFirstTwo(@builtin(global_invocation_id) g: vec3u) {
+  if (g.x >= bp.count) { return; }
+  let z = bp.zero;
+  let d0 = barrierAt(g.x, 0u);
+  let d1 = barrierAt(g.x, 1u);
+  barrierPut(g.x, vec4f(padd(padd(0.0, pmul(d0, d0, z), z), pmul(d1, d1, z), z), 0.0, 0.0, 0.0));
+}
+// (b) the same as pairs.wgsl decisive's loop of 16 from 0.0
+@compute @workgroup_size(64)
+fn barrierLoop(@builtin(global_invocation_id) g: vec3u) {
+  if (g.x >= bp.count) { return; }
+  let z = bp.zero;
+  var s = 0.0;
+  for (var p = 0u; p < 16u; p++) {
+    let d = barrierAt(g.x, p);
+    s = padd(s, pmul(d, d, z), z);
+  }
+  barrierPut(g.x, vec4f(s, 0.0, 0.0, 0.0));
+}
+// (c) a product times the literal 1.0, then a sum
+@compute @workgroup_size(64)
+fn barrierTimesOne(@builtin(global_invocation_id) g: vec3u) {
+  if (g.x >= bp.count) { return; }
+  let z = bp.zero;
+  let a = barrierAt(g.x, 0u);
+  let b = barrierAt(g.x, 1u);
+  let c = barrierAt(g.x, 2u);
+  barrierPut(g.x, vec4f(padd(pmul(pmul(a, b, z), 1.0, z), c, z), 0.0, 0.0, 0.0));
+}
+// (d) a product plus the literal -0.0, then a sum
+@compute @workgroup_size(64)
+fn barrierMinusZero(@builtin(global_invocation_id) g: vec3u) {
+  if (g.x >= bp.count) { return; }
+  let z = bp.zero;
+  let a = barrierAt(g.x, 0u);
+  let b = barrierAt(g.x, 1u);
+  let c = barrierAt(g.x, 2u);
+  barrierPut(g.x, vec4f(padd(padd(pmul(a, b, z), -0.0, z), c, z), 0.0, 0.0, 0.0));
+}
+// (e) normal.wgsl addTranslation's first line, as written there
+@compute @workgroup_size(64)
+fn barrierNormalLane(@builtin(global_invocation_id) g: vec3u) {
+  if (g.x >= bp.count) { return; }
+  let z = bp.zero;
+  let x = barrierAt(g.x, 0u);
+  let y = barrierAt(g.x, 1u);
+  let w = barrierAt(g.x, 2u);
+  let s = vec4f(barrierAt(g.x, 3u), barrierAt(g.x, 4u), barrierAt(g.x, 5u), barrierAt(g.x, 6u));
+  let a = pmul(x, w, z);
+  let b = pmul(y, w, z);
+  barrierPut(g.x, pin4(s + pin4(vec4f(a, a, a, b) * vec4f(x, y, 1.0, y), z), z));
+}
+// (f) a written pin of a pinned product, then a sum
+@compute @workgroup_size(64)
+fn barrierPinOfPinned(@builtin(global_invocation_id) g: vec3u) {
+  if (g.x >= bp.count) { return; }
+  let z = bp.zero;
+  let a = barrierAt(g.x, 0u);
+  let b = barrierAt(g.x, 1u);
+  let c = barrierAt(g.x, 2u);
+  barrierPut(g.x, vec4f(padd(pin(pmul(a, b, z), z), c, z), 0.0, 0.0, 0.0));
+}`
+/** the cases a shape, drawn once (the same on both adapters) */
+export const BARRIER_CASES = 16384
+let barrierModel: ReturnType<typeof M.barrierCases>[] | undefined
+
+/** the barrier's shapes, each in an entry point of its own on BARRIER_CASES drawn cases where the fused form is another
+ * f32 than the model's: every word against the model, and how many equal the fused form (`fused`: a count of this card,
+ * written, not held; where it is the cases, this card's compiler cancelled the two barriers and fused) */
+const barrierWords = async (g: Gpu, mode: Fused, plant?: Plant) => {
+  const { device } = g
+  const code = lib(mode, plant) + '\n' + BARRIER_WGSL
+  const cases = (barrierModel ??= M.BARRIER_SHAPES.map((shape, k) => M.barrierCases(shape, BARRIER_CASES, 20261240 + k)))
+  const out = tally()
+  const shapes: Record<string, { cases: number, apart: number, fused: number, draws: number }> = {}
+  const u = uniform(device, new Uint32Array([BARRIER_CASES, 0, 0, 0, 0, 0, 0, 0]))
+  const res = storage(device, 4 * M.BARRIER_WORDS * BARRIER_CASES)
+  try {
+    for (const c of cases) {
+      const pipe = await pipeline(device, `kernel words barrier ${c.shape}`, code, {}, BARRIER_ENTRIES[c.shape])
+      const inp = storage(device, c.inputs)
+      run(device, [[pipe, [u, inp, res], BARRIER_CASES / 64]])
+      const got = await readAll(device, res, 4 * M.BARRIER_WORDS * BARRIER_CASES)
+      inp.destroy()
+      compare(out, c.shape, got, c.model)
+      const words = new Uint32Array(got), fusedBits = new Uint32Array(c.fused.buffer), word = M.BARRIER_FUSED_WORD[c.shape]
+      let fused = 0
+      for (let i = 0; i < c.n; i++) if (words[i * M.BARRIER_WORDS + word] === fusedBits[i * M.BARRIER_WORDS + word]) fused++
+      shapes[c.shape] = { cases: c.n, apart: out.stages[c.shape]!.apart, fused, draws: c.draws }
+    }
+    return result(g, 'barrier', out, { shapes })
+  } finally {
+    u.destroy()
+    res.destroy()
+  }
+}
+
+const WORDS = { fft: fftWords, peaks: peaksWords, maps: mapsWords, luma: lumaWords, align: alignWords, normal: normalWords, pairs: pairsWords, identity: identityWords, barrier: barrierWords }
 export type Kernel = keyof typeof WORDS
 
 /** a pinned kernel's words on `power`'s card against the model (a planted fault in one source, a test's question), its

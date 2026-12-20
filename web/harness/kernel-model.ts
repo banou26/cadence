@@ -846,3 +846,86 @@ export const identityBound = (r0: Float32Array, tau: number, tau2: number, inv: 
   }
   return found
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// (pin1, step 5c) the barrier's shapes: where a compiler folds a pinned operation away (0 + x, x * 1, x - 0, an
+// accumulator started at the literal 0.0 in a loop of constant count, a written pin of a pinned value), the barriers
+// before and after it meet; an XOR with the same zero twice is no barrier, so the product before reaches the next sum
+// bare and may be fused with it (the pin1-5-amd study, 20 Dec 2026). harness/kernels.ts runs each shape in a kernel of
+// its own, written with the library's named functions as the kernels write them.
+
+/** the shapes, in the order of the brief: (a) a sum's two first steps from 0.0, (b) the same as decisive's loop of 16,
+ * (c) pmul(x, 1.0) between a product and a sum, (d) padd(x, -0.0) there, (e) normal.wgsl's lanes times 1.0, (f) a
+ * written pin of a pinned product before a sum */
+export const BARRIER_SHAPES = ['first-two', 'loop16', 'times-one', 'minus-zero', 'normal-lane', 'pin-of-pinned'] as const
+export type BarrierShape = typeof BARRIER_SHAPES[number]
+/** operands a case (the loop's 16 values; the others use the first few), words a case (normal-lane's four lanes) */
+export const BARRIER_STRIDE = 16
+export const BARRIER_WORDS = 4
+/** the word of a case where the fused form shows (normal-lane: the lane times 1.0, z) */
+export const BARRIER_FUSED_WORD: Record<BarrierShape, number> = { 'first-two': 0, loop16: 0, 'times-one': 0, 'minus-zero': 0, 'normal-lane': 2, 'pin-of-pinned': 0 }
+
+/** a shape's words on operands x: the model's (each operation rounded alone, in the kernel's order) and the fused form
+ * (the product before the folded operation fused into the sum after it, rounded once: a true fma) */
+export const barrierWords = (shape: BarrierShape, x: ArrayLike<number>): { model: number[], fused: number[] } => {
+  const at = (k: number) => x[k]!
+  switch (shape) {
+    case 'first-two': {
+      const d0 = at(0), d1 = at(1)
+      return { model: [padd(padd(0, pmul(d0, d0)), pmul(d1, d1)), 0, 0, 0], fused: [P.fmaExact(d0, d0, pmul(d1, d1)), 0, 0, 0] }
+    }
+    case 'loop16': {
+      let s = 0, t = P.fmaExact(at(0), at(0), pmul(at(1), at(1)))
+      for (let p = 0; p < 16; p++) s = padd(s, pmul(at(p), at(p)))
+      for (let p = 2; p < 16; p++) t = padd(t, pmul(at(p), at(p)))
+      return { model: [s, 0, 0, 0], fused: [t, 0, 0, 0] }
+    }
+    case 'times-one': return { model: [padd(pmul(pmul(at(0), at(1)), 1), at(2)), 0, 0, 0], fused: [P.fmaExact(at(0), at(1), at(2)), 0, 0, 0] }
+    case 'minus-zero': return { model: [padd(padd(pmul(at(0), at(1)), -0), at(2)), 0, 0, 0], fused: [P.fmaExact(at(0), at(1), at(2)), 0, 0, 0] }
+    case 'normal-lane': {
+      // normal.wgsl addTranslation's first line: s + (a, a, a, b) (x, y, 1, y), a = x w, b = y w
+      const [px, py, w, s0, s1, s2, s3] = [at(0), at(1), at(2), at(3), at(4), at(5), at(6)]
+      const a = pmul(px, w), b = pmul(py, w)
+      const model = [padd(s0, pmul(a, px)), padd(s1, pmul(a, py)), padd(s2, pmul(a, 1)), padd(s3, pmul(b, py))]
+      return { model, fused: [model[0]!, model[1]!, P.fmaExact(px, w, s2), model[3]!] }
+    }
+    case 'pin-of-pinned': return { model: [padd(P.pin(pmul(at(0), at(1))), at(2)), 0, 0, 0], fused: [P.fmaExact(at(0), at(1), at(2)), 0, 0, 0] }
+  }
+}
+
+/** n cases of a shape (operands, BARRIER_STRIDE a case; the model's words and the fused form's, BARRIER_WORDS a case),
+ * each drawn until the fused form gives another f32 than the model in the shape's fused word: so a card whose compiler
+ * passes the barrier there differs in every case */
+export const barrierCases = (shape: BarrierShape, n: number, seed: number) => {
+  let s = seed >>> 0 || 1
+  const next = () => { s ^= s << 13; s >>>= 0; s ^= s >>> 17; s ^= s << 5; s >>>= 0; return s }
+  /** an f32 of full significand in +-[2^lo, 2^(hi + 1)) (signed) */
+  const drawn = (lo: number, hi: number, signed = true) =>
+    P.ofBits((((signed ? next() & 0x80000000 : 0) | ((lo + (next() % (hi - lo + 1)) + 127) << 23) | (next() & 0x7fffff)) >>> 0))
+  const inputs = new Float32Array(n * BARRIER_STRIDE), model = new Float32Array(n * BARRIER_WORDS), fused = new Float32Array(n * BARRIER_WORDS)
+  const word = BARRIER_FUSED_WORD[shape]
+  let draws = 0
+  for (let i = 0; i < n; i++) {
+    const x = new Float32Array(BARRIER_STRIDE)
+    for (;;) {
+      draws++
+      if (shape === 'first-two' || shape === 'loop16') {
+        // decisive's differences of means: about 2^-8 to 2^-7 (the study's draws)
+        for (let k = 0; k < (shape === 'loop16' ? 16 : 2); k++) x[k] = drawn(-8, -7)
+      } else if (shape === 'normal-lane') {
+        // normal.wgsl's samples (harness/kernels.ts normalWords): x, y, the weight, then the partial sums of the lanes
+        x.set([drawn(-9, -3), drawn(-9, -3), drawn(-3, -1, false), drawn(-12, -4), drawn(-12, -4), drawn(-12, -4), drawn(-12, -4)])
+      } else {
+        const a = drawn(-4, 1), b = drawn(-4, 1)
+        x.set([a, b, P.ofBits((P.bitsOf(drawn(-2, 2)) & 0x807fffff | (((P.bitsOf(pmul(a, b)) >>> 23) & 0xff) << 23)) >>> 0)])
+      }
+      const w = barrierWords(shape, x)
+      if (P.bitsOf(w.model[word]!) === P.bitsOf(w.fused[word]!)) continue
+      inputs.set(x, i * BARRIER_STRIDE)
+      model.set(w.model, i * BARRIER_WORDS)
+      fused.set(w.fused, i * BARRIER_WORDS)
+      break
+    }
+  }
+  return { shape, n, inputs, model, fused, draws }
+}

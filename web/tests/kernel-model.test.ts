@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vite-plus/test'
 import * as M from '../harness/kernel-model.ts'
 import { permutation, twiddles } from '../src/seeds/transform.ts'
 import { hann } from '../src/seeds/host.ts'
+import { fmaRef } from '../src/link/pinned.ts'
 
 // (pin1, step 3) The host model of the pinned kernels (harness/kernel-model.ts), which tests/kernels.gpu.test.ts holds
 // the cards to word for word, against the mathematics in doubles: the transform a DFT, the cross power's inverse a peak
@@ -283,5 +284,33 @@ describe('the kernels\' model', () => {
     let fused: Float32Array
     try { fused = sums() } finally { M.modelPlant.name = '' }
     expect(plain.filter((v, i) => v !== fused[i]).length).toBeGreaterThan(plain.length / 4)
+  })
+})
+
+// (pin1, step 5c) the barrier's shapes (harness/kernel-model.ts barrierWords, barrierCases): the model rounds each
+// operation alone in the kernel's order (in doubles, Math.fround after each), the fused form is a true fma of the
+// product the folded operation leaves bare (BigInt, fmaRef), and every drawn case parts the two in the shape's word
+describe('the barrier\'s shapes', () => {
+  const r = Math.fround
+  it.for(M.BARRIER_SHAPES)('%s: the model each operation rounded alone, the fused form a true fma, every case apart', (shape) => {
+    const c = M.barrierCases(shape, 512, 7)
+    const word = M.BARRIER_FUSED_WORD[shape]
+    for (let i = 0; i < c.n; i++) {
+      const x = Array.from(c.inputs.subarray(i * M.BARRIER_STRIDE, (i + 1) * M.BARRIER_STRIDE))
+      const at = i * M.BARRIER_WORDS + word
+      expect(c.model[at], `${shape} ${i}: apart`).not.toBe(c.fused[at])
+      const [a, b, cc] = x as [number, number, number]
+      let model: number, fused: number
+      if (shape === 'first-two') { model = r(r(a * a) + r(b * b)); fused = fmaRef(a, a, r(b * b)) }
+      else if (shape === 'loop16') {
+        model = 0
+        for (const d of x) model = r(model + r(d * d))
+        fused = fmaRef(a, a, r(b * b))
+        for (const d of x.slice(2)) fused = r(fused + r(d * d))
+      } else if (shape === 'normal-lane') { model = r(x[5]! + r(x[0]! * x[2]!)); fused = fmaRef(x[0]!, x[2]!, x[5]!) }
+      else { model = r(r(a * b) + cc); fused = fmaRef(a, b, cc) }
+      expect([c.model[at], c.fused[at]], `${shape} ${i}`).toEqual([model, fused])
+    }
+    expect(c.draws).toBeGreaterThanOrEqual(c.n)
   })
 })

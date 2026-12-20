@@ -46,6 +46,11 @@ import { call, openHarness, writeResult } from './rig.ts'
 // (pin1, step 5b) Every kernel runs in both modes of arithmetic.wgsl's switch (fmaP: the card's own fma, or fmaExact),
 // against the one model. CADENCE_FUSED=exact (tests/rig.ts) sets the mode of the whole page's session (the other tests
 // of gpu-local, the seeds' total), not of this test's kernel words.
+// (pin1, step 5c) `barrier`: the barrier's shapes (harness/kernel-model.ts BARRIER_SHAPES), where a compiler folds a
+// pinned operation away (0 + x on a sum's first step from the literal 0.0, alone and in decisive's loop of 16; x * 1.0;
+// x - 0.0; normal.wgsl's lanes times 1.0; a written pin of a pinned product), each on 16,384 drawn cases where a fused
+// product and sum gives another f32 than the model: so a card that cancels two barriers there and fuses differs in
+// every case of the shape (each shape's `fused` count says how many equal the fused form: written, not held).
 
 type Plant = { file: string, from: string, to: string }
 const PLANTS: Record<string, { kernel: Kernel } & Plant> = {
@@ -132,15 +137,18 @@ const PLANTS: Record<string, { kernel: Kernel } & Plant> = {
   'fused-card-split': { kernel: 'maps', file: 'arithmetic.wgsl', from: 'if (FUSED_BY_CARD) { return pin(fma(a, b, c), z); }', to: 'if (FUSED_BY_CARD) { return padd(pmul(a, b, z), c, z); }' },
   'fused-exact-split': { kernel: 'maps', file: 'arithmetic.wgsl', from: '  return fmaExact(a, b, c, z);\n}', to: '  return padd(pmul(a, b, z), c, z);\n}' },
   'fused-exact-split-pairs': { kernel: 'pairs', file: 'arithmetic.wgsl', from: '  return fmaExact(a, b, c, z);\n}', to: '  return padd(pmul(a, b, z), c, z);\n}' },
+  // (pin1, step 5c) no barrier at all: pin returns x, so every shape is a plain product and sum, which this Mac's compiler
+  // fuses (step 5b): the shapes' cover on a card that fuses
+  'barrier-none': { kernel: 'barrier', file: 'arithmetic.wgsl', from: 'fn pin(x: f32, z: f32) -> f32 { return bitcast<f32>(bitcast<u32>(x) ^ bitcast<u32>(z)); }', to: 'fn pin(x: f32, z: f32) -> f32 { return x; }' },
 }
 
 const POWERS = ['default', 'low-power'] as const
 /** (pin1, step 5b) the two modes of arithmetic.wgsl's switch: every kernel's words are the model's in both */
 const MODES = ['card', 'exact'] as const
-const KERNELS = ['fft', 'peaks', 'maps', 'luma', 'align', 'normal', 'pairs', 'identity'] as const
+const KERNELS = ['fft', 'peaks', 'maps', 'luma', 'align', 'normal', 'pairs', 'identity', 'barrier'] as const
 type Kernel = typeof KERNELS[number]
 /** the least words a kernel writes (a run that compares fewer proves less than this test says) */
-const LEAST: Record<Kernel, number> = { fft: 1_000_000, peaks: 1000, maps: 1_000_000, luma: 1_000_000, align: 100_000, normal: 10_000, pairs: 5_000_000, identity: 1_000_000 }
+const LEAST: Record<Kernel, number> = { fft: 1_000_000, peaks: 1000, maps: 1_000_000, luma: 1_000_000, align: 100_000, normal: 10_000, pairs: 5_000_000, identity: 1_000_000, barrier: 300_000 }
 const planted = process.env.CADENCE_PLANT ? PLANTS[process.env.CADENCE_PLANT] : undefined
 if (process.env.CADENCE_PLANT && !planted) throw new Error(`no plant ${process.env.CADENCE_PLANT}: ${Object.keys(PLANTS).join(', ')}`)
 
@@ -177,6 +185,8 @@ describe.for(POWERS)('the pinned kernels\' words on %s', (power) => {
     // (pin1, step 5b; step 5's verifier V1) the made-up means of decisive cover what they are for: every cell's sum
     // drawn onto told, and enough cells where the reversed sum and the fused squares cross it (24,271 and 20,297 at
     // 993a96d): with no draw, the sums are 0 and no plant of their order moves a word
+    // (pin1, step 5c) every shape ran on all its cases
+    if ('shapes' in r) for (const v of Object.values(r.shapes as Record<string, { cases: number }>)) expect(v.cases).toBe(16_384)
     if ('edge' in r) {
       const edge = r.edge as { hit: number, reversed: number, fused: number }
       expect(edge.hit).toBe(32_400)

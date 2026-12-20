@@ -23,7 +23,7 @@ import pytest
 import torch
 import torch.nn.functional as F
 
-from cadence import cli, episode, evaluate, io, render, synth
+from cadence import cli, episode, evaluate, io, pinned, render, synth
 from cadence import geometry as g
 from cadence import layers as layers_
 from cadence import tracks as tracks_
@@ -1288,6 +1288,23 @@ def test_the_pieces_of_a_long_shot_partition_it_none_over_its_bound_with_its_mar
         assert all(episode.cores(more)[:len(parts) - 1] == parts[:-1] for more in range(count, count + 2 * piece))
 
 
+@pytest.mark.parametrize('count', [361, 503, 504, 1000])
+def test_each_piece_is_given_every_output_and_frame_a_check_of_its_cores_outputs_reaches(count):
+    """review G1, at the bounds as they are: for every output of a core, its piece is given every output of the shot
+    up to `evaluate.PERSIST` frames before it (`torn twice`) and every frame of the shot within `render.FAR` (the edge
+    fill) and `pinned.SPAN` (the still check) of it. A MARGIN one frame short loses, at a core's first output, those
+    of the frame PERSIST before the core."""
+    step, reach = FPS / io.FPS_OUT, max(render.FAR, pinned.SPAN)
+    assert episode.MARGIN >= reach
+    every = range(math.ceil((count - Fraction(1, 2)) / step))
+    for p in episode.cores(count):
+        given = set(episode._span(step, p.first, p.last, False))
+        for k in episode._span(step, p.core[0], p.core[1], False):
+            t = k * step
+            assert {j for j in every if 0 <= t - j * step <= evaluate.PERSIST} <= given, (p, float(t))
+            assert p.first <= max(0, math.ceil(t - reach)) and min(count - 1, math.floor(t + reach)) <= p.last
+
+
 def test_a_shot_of_shot_frames_is_converted_whole_as_before_and_one_frame_more_goes_in_pieces(pal, device, written,
                                                                                               monkeypatch, tmp_path):
     """The pan of 24 frames with SHOT at 24: one call of the converter with every frame and every output of the shot,
@@ -1317,19 +1334,26 @@ def test_a_shot_of_shot_frames_is_converted_whole_as_before_and_one_frame_more_g
 
 def test_a_long_shots_outputs_are_the_pass_throughs_instants_each_from_the_piece_whose_core_holds_its_nearest_frame(
         source, scanned, decoded, device, written, monkeypatch, tmp_path):
-    """The four shots, every one over SHOT: in the order the run joins its videos, every output instant once, none
-    lost, each written by the piece whose core holds its nearest frame (half that frame), its side by side the plain
-    frame beside it; each piece was given every output whose nearest frame lies in it, its margins' unwritten."""
-    small(monkeypatch, 10, 4, 2)
+    """The four shots, the second of SHOT frames or fewer and the others over (review G4: a short shot after a long
+    one): in the order the run joins its videos, every output instant of the range once, none lost, each written by
+    the shot of its nearest frame and, in a long shot, by the piece whose core holds it (half that frame), its side by
+    side the plain frame beside it; each piece, and the short shot whole, was given every output whose nearest frame
+    lies in it, a piece's margins' unwritten."""
+    small(monkeypatch, 15, 4, 2)
     pieced.calls = []
     monkeypatch.setattr(episode, 'convert_shot', pieced)
     reports = list(episode.shots(source, tmp_path, io.FPS_OUT, device, side=True))
     count = len(decoded)
     spans = list(zip(scanned.cuts, [*scanned.cuts[1:], count]))
-    assert [r['frames'] for r in reports] == [[a, b - 1] for a, b in spans] and all(b - a > 10 for a, b in spans)
+    long = [b - a > 15 for a, b in spans]
+    assert [r['frames'] for r in reports] == [[a, b - 1] for a, b in spans] and long == [True, False, True, True]
     times, k, given = render.times(count, FPS, io.FPS_OUT), 0, []
-    for r, (a, b) in zip(reports, spans):
-        assert r['mode'] == 'pieces' and r['why'][0] == f'{b - a} frames, over 10: in {len(r["pieces"])} pieces, {len(r["pieces"])} moved'
+    for r, (a, b), over in zip(reports, spans, long):
+        if not over:
+            assert r['mode'] == 'spy' and 'pieces' not in r
+            given.append((b - a, [t - a for t in times if a <= render.nearest(t, count) < b]))
+            continue
+        assert r['mode'] == 'pieces' and r['why'][0] == f'{b - a} frames, over 15: in {len(r["pieces"])} pieces, {len(r["pieces"])} moved'
         for p, part in zip(r['pieces'], episode.cores(b - a), strict=True):
             assert p['frames'] == [a + part.first, a + part.last] and p['core'] == [a + part.core[0], a + part.core[1]]
             near = [t for t in times if a + part.first <= render.nearest(t, count) <= a + part.last]
@@ -1342,10 +1366,14 @@ def test_a_long_shots_outputs_are_the_pass_throughs_instants_each_from_the_piece
         n = render.nearest(t, count)
         s = max(k for k, c in enumerate(scanned.cuts) if c <= n)
         a = scanned.cuts[s]
-        parts = episode.cores(spans[s][1] - a)
-        part = next(i for i, p in enumerate(parts) if p.core[0] <= n - a <= p.core[1])
-        beside = [i for i, p in enumerate(parts[1:]) if p.core[0] - 1 <= n - a <= p.core[0]]
-        assert name == (f'{s:03d}-j{beside[0]:02d}' if beside else f'{s:03d}-p{part:02d}')
+        beside = []
+        if long[s]:
+            parts = episode.cores(spans[s][1] - a)
+            part = next(i for i, p in enumerate(parts) if p.core[0] <= n - a <= p.core[1])
+            beside = [i for i, p in enumerate(parts[1:]) if p.core[0] - 1 <= n - a <= p.core[0]]
+            assert name == (f'{s:03d}-j{beside[0]:02d}' if beside else f'{s:03d}-p{part:02d}')
+        else:
+            assert name == f'{s:03d}'
         assert torch.equal(image, io.to_u16(io.to_float(decoded[n]) * 0.5))
         left, right = halves(both)
         assert torch.equal(left, io.to_u16(cli.burn(io.to_float(decoded[math.floor(t)]), label(s, 'plain repetition', device))))
@@ -1419,6 +1447,40 @@ def test_two_pieces_whose_leads_place_the_hand_over_2_px_apart_hold_its_outputs_
         assert source_frame == (t in first['held'] or t == math.floor(t)), t
 
 
+def stretched(device, stretches):
+    """`tracks.estimate` for the pieces of `rows`, in turn: the tilt, the picture also stretched across by each of
+    `stretches` a frame from its left edge (paint that changes down the frame only shows neither)."""
+    given = iter(stretches)
+
+    def estimate(f, candidates=None):
+        s = next(given)
+        m = torch.stack([g.translation(0.0, -3.0 * n) for n in range(len(f))])
+        m[:, 0, 0] = s ** torch.arange(len(f), dtype=torch.float64)
+        return [Track(m.to(device), 'translation' if s == 1 else 'homography', SIZE, 0.9)]
+    return estimate
+
+
+def test_two_pieces_whose_leads_meet_at_some_corners_and_part_over_1_px_at_another_hold_the_hand_over(
+        rows, device, written, monkeypatch, tmp_path):
+    """review G2: the tilt in three pieces, the later two told the picture also stretches across 1% a frame from its
+    left edge: at frame 40 the two leads place the hand-over's outputs together at the left corners and 0.95 to 1.91 px
+    apart at the right ones (0.2 and 0.4 of a frame at 1% of 479 px), so every one of them between source frames is
+    written as its nearest frame; at frame 80 both stretch alike and none is."""
+    source, frames = rows
+    small(monkeypatch, 60, 40, 8)
+    monkeypatch.setattr(tracks_, 'estimate', stretched(device, (1.0, 1.01, 1.01)))
+    report, = episode.shots(source, tmp_path, io.FPS_OUT, device)
+    assert [p['mode'] for p in report['pieces']] == ['moved'] * 3 and [j['frame'] for j in report['joints']] == [40, 80]
+    first, second = report['joints']
+    assert 1.5 < first['hand-over apart'] < 2.5 and first['held'] == [38.8, 39.2, 39.6, 40.4]
+    assert second['hand-over apart'] < 0.1 and second['held'] == []
+    times = render.times(100, FPS, io.FPS_OUT)
+    out = dict(zip(times, (image for name in episode.videos(report) for image in written[f'{name}.mp4']), strict=True))
+    for t in [t for t in times if 38.5 <= t < 40.5] + [t for t in times if 78.5 <= t < 80.5]:
+        source_frame = torch.equal(out[t], frames[render.nearest(t, 100)])
+        assert source_frame == (t in first['held'] or t == math.floor(t)), t
+
+
 @pytest.fixture(scope='module')
 def long_pan(tmp_path_factory, device):
     """The synthetic pan over 500 frames."""
@@ -1481,6 +1543,46 @@ def test_the_record_of_a_shot_in_pieces_has_each_piece_and_each_joint_and_its_vi
     plain = lambda n: io.yuv420(frames[n])[:SIZE[0] * SIZE[1]].view(SIZE).float().cpu().numpy()
     shown = {t: abs(out[k] - plain(render.nearest(t, 100))).mean() for k, t in enumerate(times)}
     assert max(shown[t] for t in (4.4, 38.8, 39.2, 39.6, 40.4)) < 1 < min(shown[t] for t in (18.8, 36.4, 76.4, 79.6))
+
+
+def test_every_piece_of_a_long_shot_is_converted_under_the_runs_policy(rows, device, written, monkeypatch, tmp_path):
+    """review G3: the tilt in three pieces, each holding one output of its core, 12.4 frames after its first (its own
+    check, stubbed): under DEFAULT every piece moves holding it; with the fallback at any output held (`held_share` 0)
+    every piece falls back to the original and the shot is 'repeat'."""
+    source, frames = rows
+    small(monkeypatch, 60, 40, 8)
+    monkeypatch.setattr(cli, '_held', lambda row, policy=None: 'stubbed' if abs(row['t'] - 12.4) < 1e-6 else None)
+    runs = []
+    for policy in (None, replace(cli.DEFAULT, held_share=0.0)):
+        monkeypatch.setattr(tracks_, 'estimate', across(device, (0.0, 0.0, 0.0)))
+        runs += episode.shots(source, tmp_path, io.FPS_OUT, device, policy=policy)
+    loose, strict = runs
+    assert [p['held'] for p in loose['pieces']] == [p['held'] for p in strict['pieces']] == [[12.4], [44.4], [84.4]]
+    assert loose['mode'] == 'pieces' and [(p['mode'], p['fell back']) for p in loose['pieces']] == [('moved', False)] * 3
+    assert strict['mode'] == 'repeat' and [(p['mode'], p['fell back']) for p in strict['pieces']] == [('repeat', True)] * 3
+    assert all(p['why'][-1].startswith('moved ruled out: ') for p in strict['pieces'])
+
+
+def test_a_piece_whose_move_is_ruled_out_after_it_wrote_it_writes_its_joints_outputs_as_its_source_frames(
+        rows, device, written, monkeypatch, tmp_path):
+    """review G5 (the ending of Yani Neko 01 at frame 33668): the tilt in three pieces, the second holding every output
+    but those it keeps for its two joints (of frames 40 and 79), so it falls back once its moved attempt has kept them:
+    every output of its core, those its joints write too, is its source frame to the bit; the pieces around it write
+    theirs moved."""
+    source, frames = rows
+    small(monkeypatch, 60, 40, 8)
+    tilt, piece = across(device, (0.0, 0.0, 0.0)), []
+    monkeypatch.setattr(tracks_, 'estimate', lambda f, candidates=None: piece.append(len(f)) or tilt(f, candidates))
+    kept = lambda t: render.nearest(32 + t, 100) in (40, 79)
+    monkeypatch.setattr(cli, '_held', lambda row, policy=None: 'stubbed' if len(piece) == 2 and not kept(row['t']) else None)
+    report, = episode.shots(source, tmp_path, io.FPS_OUT, device)
+    assert [(p['mode'], p['fell back']) for p in report['pieces']] == [('moved', False), ('repeat', True), ('moved', False)]
+    assert [j['modes'] for j in report['joints']] == [['moved', 'repeat'], ['repeat', 'moved']]
+    times = render.times(100, FPS, io.FPS_OUT)
+    out = dict(zip(times, (image for name in episode.videos(report) for image in written[f'{name}.mp4']), strict=True))
+    for t, image in out.items():
+        n = render.nearest(t, 100)
+        assert torch.equal(image, frames[n]) == (40 <= n <= 79 or t == math.floor(t)), t
 
 
 def test_the_host_holds_no_more_of_a_long_shot_than_its_pieces_still_to_come_read(pal, device, written, monkeypatch,

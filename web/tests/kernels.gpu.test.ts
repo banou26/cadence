@@ -34,7 +34,8 @@ import { call, openHarness, writeResult } from './rig.ts'
 // - a plain quotient or a fused 1 + q^2 in the energies and the bound: r > 0 at most points under four of the five
 //   candidates, and every cell's energy compared;
 // - a regrouped or plainly divided 3 x 3 mean: the means table of every pixel (counts 4, 6, 9);
-// - a fused place under a similarity: two similarities whose six numbers have full significands.
+// - a fused place under a similarity: two similarities whose six numbers have full significands;
+// - a reordered or fused sum of squares in decisive: made-up means whose every cell's sum lies on told or the f32 above.
 // CADENCE_PLANT=<name> plants one fault of PLANTS (one named call replaced by the plain operation, or an operand order
 // changed) into the module the card compiles: the test must then fail (the red runs of web/NOTES.md, 20 Dec 2026).
 // CADENCE_COST=1 also times the transform's, the peaks', the maps', the zoom's, the refinement's, the pairs' and the
@@ -107,8 +108,11 @@ const PLANTS: Record<string, { kernel: Kernel } & Plant> = {
     to: 's = vec2f(padd(s.x, padd(select(ad.x, 0.0, left), padd(bc.x, bc.y, z), z), z), padd(s.y, padd(bc.x, padd(bc.y, select(ad.y, 0.0, right), z), z), z));',
   },
   'pairs-place-fused': { kernel: 'pairs', file: 'pairs.wgsl', from: 'padd(padd(pmul(c.six0.x, u, z), pmul(c.six0.y, v, z), z), c.six0.z, z)', to: 'fma(c.six0.x, u, fma(c.six0.y, v, c.six0.z))' },
-  // (a fused square in decisive's sum, `s = fma(d, d, s)`, gave 0 words apart: that sum reaches a word only through its
-  // comparison with told in a cell a candidate wins, 360 cells here; exactOf's words hold the combination)
+  // (step 5 repair, review K1) decisive's sum of squares reaches a word only through its comparison with told in a cell a
+  // candidate wins: seen on the made-up means whose sums lie on told (harness/kernels.ts decisiveEdge), in reverse order
+  // and with fused squares
+  'pairs-sumsq-order': { kernel: 'pairs', file: 'pairs.wgsl', from: 'let d = padd(means[16u * c + p][lo], -means[16u * c + p][hi], z);', to: 'let d = padd(means[16u * c + 15u - p][lo], -means[16u * c + 15u - p][hi], z);' },
+  'pairs-sumsq-fused': { kernel: 'pairs', file: 'pairs.wgsl', from: 's = padd(s, pmul(d, d, z), z);', to: 's = fma(d, d, s);' },
   'pairs-halfp': { kernel: 'pairs', file: 'arithmetic.wgsl', from: 'return u32(round(pmul(x, 16777216.0, z)));', to: 'return u32(floor(pmul(x, 16777216.0, z)));' },
   'mix4-split': { kernel: 'pairs', file: 'arithmetic.wgsl', from: 'acc = fmaExact(ne, b.ne, acc, z);', to: 'acc = padd(pmul(ne, b.ne, z), acc, z);' },
   'mix4-split-identity': { kernel: 'identity', file: 'arithmetic.wgsl', from: 'acc = fmaExact(ne, b.ne, acc, z);', to: 'acc = padd(pmul(ne, b.ne, z), acc, z);' },

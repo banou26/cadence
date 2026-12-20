@@ -752,13 +752,67 @@ const makePairsModel = () => {
     M.rbest(inputs(ranges), r0, r1, rb)
   }
   const ok = M.okKeys(rb, f32(3 * tau))
-  return { fa, fb, fullB, cands, tau, xs, alive, kept, bandsOf, ranges, around, aroundFull, energy, table, counts, winners, mask, cells, gainCounts, rb, ok, ranks: M.ranks(ok.count) }
+  return { fa, fb, fullB, cands, tau, xs, alive, kept, bandsOf, ranges, around, aroundFull, energy, table, counts, winners, mask, cells, gainCounts, rb, ok, ranks: M.ranks(ok.count),
+    edge: decisiveEdge(inputs, bandsOf, tau) }
+}
+
+/** (pin1, step 5 repair, review K1) decisive on made-up inputs where every cell's sum of squares lies on told: two kept
+ * candidates, the identity (read at x + 1, y + 1 through made-up positions) and the translation by 0 (read at x, y),
+ * at whole places, so each reading is one corner of the means table; A's luma and B's ranges 0 (r = 0, no point
+ * decides alone); the energies given, 1 and 3, so the identity wins every cell. The identity's means are drawn
+ * differences d (the translation's are 0), the 16th of each cell chosen so that the cell's sum of the d^2 in point
+ * order is told itself (no point kept: 0) or the f32 above it (16 points kept), alternately, and of a few draws the one
+ * where the sum in reverse order and the sum with fused squares also cross told. So a reordered or a fused sum moves the
+ * mask, the cells' counts and the counts. */
+const decisiveEdge = (base: (table: Uint32Array) => M.PairInputs, bandsOf: [number, number][], tau: number) => {
+  const next = generator(20261233)
+  const told = f32((4 + 2 * 16 / 9) * (tau * tau))
+  const forward = (d: number[]) => d.reduce((s, x) => P.padd(s, P.pmul(x, x)), 0)
+  const reverse = (d: number[]) => d.reduceRight((s, x) => P.padd(s, P.pmul(x, x)), 0)
+  const fused = (d: number[]) => d.reduce((s, x) => P.fmaExact(x, x, s), 0)
+  const fa = new Uint32Array(W * H / 2)
+  const xs = new Float32Array([...Array.from({ length: W }, (_, x) => Math.min(x + 1, W - 1)), ...Array.from({ length: H }, (_, y) => Math.min(y + 1, H - 1))])
+  const cands: M.PairCand[] = [{ six: [1, 0, 0, 0, 1, 0], model: 0 }, { six: [1, 0, 0, 0, 1, 0], model: 1 }]
+  const around = new Uint32Array(2 * W * H)
+  let hit = 0, reversed = 0, fusedOff = 0
+  for (let cell = 0; cell < 32400; cell++) {
+    const want = P.ofBits(P.bitsOf(told) + (cell % 2))
+    let pick: { d: number[], score: number } | undefined
+    for (let tries = 0; tries < 8 && pick?.score !== 3; tries++) {
+      const d = Array.from({ length: 15 }, () => f32(Math.sqrt(told / 16) * (0.4 + 0.6 * (next() % 4096) / 4096) * (next() % 2 ? 1 : -1)))
+      const s15 = forward(d), guess = f32(Math.sqrt(Math.max(told - s15, 0)))
+      for (let k = -40; k <= 40 && pick?.score !== 3; k++) {
+        const x = P.ofBits(P.bitsOf(guess) + k)
+        if (P.padd(s15, P.pmul(x, x)) !== want) continue
+        const all = [...d, x], kept = want > told
+        const score = (reverse(all) > told !== kept ? 1 : 0) + (fused(all) > told !== kept ? 2 : 0)
+        if (!pick || score > pick.score) pick = { d: all, score }
+      }
+    }
+    if (!pick) continue
+    hit++
+    if (pick.score & 1) reversed++
+    if (pick.score & 2) fusedOff++
+    const cy = Math.floor(cell / 240), cx = cell % 240
+    pick.d.forEach((d, pt) => {
+      const i = 4 * cy + Math.floor(pt / 4), j = 4 * cx + pt % 4
+      around[W * H + (2 * i + 1) * W + 2 * j + 1] = P.bitsOf(d)
+    })
+  }
+  const energy = new Float32Array(2 * 32400).fill(1, 0, 32400).fill(3, 32400)
+  const alive = [0, 1], kept = [0, 1]
+  const inputs: M.PairInputs = { ...base(around), fa, xs, cands }
+  const counts = new Uint32Array(16), mask = new Uint32Array(POINTS), cells = new Uint32Array(2 * 32400)
+  let winners = 0
+  for (const [r0, r1] of bandsOf) winners += M.decisive(inputs, alive, kept, r0, r1, energy, counts, mask, cells)
+  return { fa, xs, cands, around, energy, alive, kept, counts, mask, cells, winners, hit, reversed, fused: fusedOff }
 }
 
 /** pairs.wgsl as src/seeds/index.ts compiles it (no constants: FULL_LUMA off) and dispatches it, on a made-up pair of
  * frames and five candidates (the identity, two translations, two similarities), tau 3/255: prepRange and prepAround (and
- * prepAround with FULL_LUMA on drawn f32 frames, halfP's two arms), energies and decisive (alive 0 to 4, kept 0, 1 and 3,
- * cells on) in the library's two bands of cell rows, gains and rbest in the same bands, okKeys and ranks. Every word
+ * prepAround with FULL_LUMA on drawn f32 frames, halfP's two arms), energies and decisive (alive 0 to 4, kept 0, 1 and 4,
+ * cells on) in the library's two bands of cell rows, decisive again on made-up means whose cells' sums of squares lie
+ * on told (decisiveEdge: a reordered or fused sum there), gains and rbest in the same bands, okKeys and ranks. Every word
  * written against harness/kernel-model.ts. What catches what: the drawn frames and places give every bilinear weight,
  * corner and product full significands (a split or fused fma, a regrouped sum moves words), r > 0 at most points (a
  * plain quotient in the energies), the 3 x 3 sums of halves (a regrouped mean or a plain quotient by 4, 6 or 9) */
@@ -799,6 +853,16 @@ const pairsWords = async (g: Gpu, plant?: Plant) => {
     compare(out, 'decisive counts', await readAll(device, sup, 64), m.counts)
     compare(out, 'decisive mask', await readAll(device, mask, POINTS * 4), m.mask)
     compare(out, 'decisive cells', await readAll(device, cells, 3 * 32400 * 4), m.cells)
+    // decisive on the made-up means whose cells' sums of squares lie on told (review K1)
+    const e = m.edge
+    const eFa = keep(storage(device, e.fa)), eXs = keep(storage(device, e.xs)), eCands = keep(storage(device, candsBytes(e.cands, e.kept, e.alive)))
+    const eAround = keep(storage(device, e.around)), eEnergy = keep(storage(device, e.energy))
+    const eSup = keep(storage(device, 64)), eMask = keep(storage(device, POINTS * 4)), eCells = keep(storage(device, 2 * 32400 * 4))
+    run(device, m.bandsOf.map((band): Dispatch => [decisiveP, [keep(uniform(device, pairData(m.tau, 2, 2, true, band))), eFa, undefined, eXs, eCands, eAround, eEnergy, eSup, eMask, eCells],
+      60, band[1] - band[0]]))
+    compare(out, 'decisive edge counts', await readAll(device, eSup, 64), e.counts)
+    compare(out, 'decisive edge mask', await readAll(device, eMask, POINTS * 4), e.mask)
+    compare(out, 'decisive edge cells', await readAll(device, eCells, 2 * 32400 * 4), e.cells)
     // the noise's gains and rbest in the bands, then okKeys and ranks
     const gainsB = keep(storage(device, 64)), rb = keep(storage(device, POINTS * 4))
     run(device, m.bandsOf.flatMap((band): Dispatch[] => {
@@ -816,6 +880,7 @@ const pairsWords = async (g: Gpu, plant?: Plant) => {
     const st = new Uint32Array(await readAll(device, state, 512))
     compare(out, 'ranks', Uint32Array.of(st[1]!, st[65]!).buffer, Uint32Array.from(m.ranks))
     return result(g, 'pairs', out, { decisive: Array.from(m.counts.subarray(0, 3)), winners: m.winners, gains: Array.from(m.gainCounts.subarray(0, 5)), ok: m.ok.count,
+      edge: { hit: e.hit, reversed: e.reversed, fused: e.fused, winners: e.winners, decisive: Array.from(e.counts.subarray(0, 2)) },
       mix4: await mix4Against(g, plant) })
   } finally {
     for (const b of made) b.destroy()

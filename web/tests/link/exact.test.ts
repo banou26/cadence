@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vite-plus/test'
 
 import { f32 } from '../../src/host.ts'
 import { finer, inverse } from '../../src/link/chains.ts'
-import { offOf, operands } from '../../src/link/exact.ts'
+import { offOf, operands, wordsCode } from '../../src/link/exact.ts'
+import { fusedLine } from '../../src/wgsl/arithmetic.ts'
 
 // The card's arithmetic check (src/link/exact.ts, link2): what the host calls exact. A card's answers made here as an
 // exact card would give them pass; one number off in any of them is caught and named.
@@ -82,5 +83,19 @@ describe('the card\'s arithmetic check', () => {
       p[3 * 7256 + 1] = beyond
       expect(offOf(pairs, exactWords(pairs), p, M)).toEqual(['1 places of 32400'])
     }
+  })
+})
+
+describe('the words\' text', () => {
+  it('is compiled in the mode it is given (pin1, step 5b): the switch\'s line of that mode, then arithmetic.wgsl', () => {
+    for (const mode of ['card', 'exact'] as const) {
+      for (const cold of [0, 12345]) {
+        const text = wordsCode(mode, cold)
+        expect(text.split('\n')[0], `${mode} ${cold}`).toBe(fusedLine(mode))
+        expect(text.match(/FUSED_BY_CARD: bool =/g), `${mode} ${cold}: one line`).toHaveLength(1)
+        expect(text.includes('fn pinnedWords('), `${mode} ${cold}`).toBe(true)
+      }
+    }
+    expect(wordsCode('card', 0).slice(fusedLine('card').length)).toBe(wordsCode('exact', 0).slice(fusedLine('exact').length))
   })
 })

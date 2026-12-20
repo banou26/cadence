@@ -18,7 +18,8 @@
  * - `fused` (pin1, step 5b): fmaP as the kernels use it (mix4P's chain, maps.wgsl's bilinear chain), on operands where a
  *   product rounded before its sum gives another word than the fused step. In the mode 'card' (the default) fmaP is
  *   the card's own fma: a word apart here says that this card's own fused step is not a true one. In the mode 'exact'
- *   it is fmaExact: the family then holds the emulation's chains, and the card's own fma is not asked;
+ *   it is fmaExact: the family then holds the emulation's chains, and the kernels do not use the card's own fma (its
+ *   control, cardFma, still runs and is reported apart);
  * - `subnormal` (its own count; WGSL 15.7.2 lets a card flush): pmul with a subnormal result, padd of subnormals, pin
  *   and pinSqrt of a subnormal;
  * - `control` (reported only, not held): a * b + c, (a + b) - a, a / b, sqrt, fma and prod(a, b) + c unpinned, against
@@ -326,7 +327,7 @@ export type WordsReport = {
 export const fusedSays = (mode: Fused, cases: number, apart: number) =>
   mode === 'card'
     ? apart === 0 ? `this card's own fused step is a true one on the ${cases} cases` : `this card's own fused step is not a true one (${apart} of ${cases} cases apart)`
-    : apart === 0 ? `the fused step is emulated (fmaExact): the card's own fma is not asked` : `the emulated fused step is not the model's (${apart} of ${cases} cases apart)`
+    : apart === 0 ? `the fused step is emulated (fmaExact): the kernels do not use the card's own fma (its control is reported apart)` : `the emulated fused step is not the model's (${apart} of ${cases} cases apart)`
 
 const sameWord = (got: number, want: number) => got === want || ((got & 0x7fffffff) === 0 && (want & 0x7fffffff) === 0)
 

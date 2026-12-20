@@ -109,13 +109,16 @@ const notRun = (why: string, mode: Fused = fusedMode()): WordsReport =>
  * scopes of its own, pushed and popped around that one call (no other scope can come between), so a driver that does
  * not take words.wgsl leaves no error on the device; that one entry is then reported as not run. */
 const wordsPipes = new WeakMap<GPUDevice, Map<Fused, Promise<GPUComputePipeline>>>()
+/** The words' text in a mode of the switch (`cold`: the check's salt, else 0). */
+export const wordsCode = (mode: Fused, cold: number) =>
+  arithmetic(mode) + '\n' + (cold ? salted(wordsWgsl, 'vec2u(0xffffffffu)', `vec2u(${cold}u)`) : wordsWgsl)
 const wordsPipeline = (device: GPUDevice, cold: number, mode: Fused) => {
   // (pin1, step 5b) one a device and mode of the switch: the words run in the mode the session's kernels use
   if (!wordsPipes.has(device)) wordsPipes.set(device, new Map())
   const pipes = wordsPipes.get(device)!
   const known = cold ? undefined : pipes.get(mode)
   if (known) return known
-  const code = arithmetic(mode) + '\n' + (cold ? salted(wordsWgsl, 'vec2u(0xffffffffu)', `vec2u(${cold}u)`) : wordsWgsl)
+  const code = wordsCode(mode, cold)
   device.pushErrorScope('internal')
   device.pushErrorScope('out-of-memory')
   device.pushErrorScope('validation')

@@ -199,7 +199,7 @@ describe('the words of exactOf, on the host', () => {
     // fmaP is fmaExact: no fma of the card in the family's chains; the card's own fma is seen by its control alone
     const r = wordsReport(cases, cardWords((c) => (c.op === OP.cardFma ? split(c) : undefined)), 'exact')
     expect([r.differ, r.families.fused]).toEqual([0, undefined])
-    expect(r.fused).toEqual({ mode: 'exact', cases: 8, apart: 0, says: 'the fused step is emulated (fmaExact): the card\'s own fma is not asked' })
+    expect(r.fused).toEqual({ mode: 'exact', cases: 8, apart: 0, says: 'the fused step is emulated (fmaExact): the kernels do not use the card\'s own fma (its control is reported apart)' })
     const wrong = wordsReport(cases, cardWords(split), 'exact')
     expect(wrong.fused.says).toBe('the emulated fused step is not the model\'s (8 of 8 cases apart)')
   })

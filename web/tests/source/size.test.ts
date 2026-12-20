@@ -1,0 +1,53 @@
+import { expect, it } from 'vite-plus/test'
+import { displaySize, i420Layout, rgbaPitch } from '../../src/source/size.ts'
+import { resizeTable } from '../../src/source/resize.ts'
+
+it('keeps native geometry through UHD and fits larger rasters within the default texture and storage limits', () => {
+  for (const [w, h] of [[640, 480], [641, 479], [1280, 720], [720, 1280], [3840, 2160], [7680, 4320], [16384, 640]] as const) {
+    const size = { width: w, height: h }
+    const { width, height } = displaySize({ codec: 'avc1', codedWidth: w, codedHeight: h })
+    if (w <= 3840) expect({ width, height }).toEqual(size)
+    expect(width * height * 16).toBeLessThanOrEqual(128 * 1024 * 1024)
+    expect(Math.max(width, height)).toBeLessThanOrEqual(8192)
+    expect(Math.abs(width * h - height * w)).toBeLessThanOrEqual(Math.max(w, h))
+    expect(rgbaPitch(width) * 8 % 256).toBe(0)
+    expect(rgbaPitch(width) - width).toBeLessThan(32)
+    const layout = i420Layout(size, 10)
+    expect(layout.bytes).toBe(2 * (w * h + 2 * Math.ceil(w / 2) * Math.ceil(h / 2)))
+  }
+  for (const width of [0, -1, 0.5, NaN, Infinity, 65536, 16000]) {
+    expect(() => i420Layout({ width, height: 4320 }, 10)).toThrow(/dimensions/)
+  }
+})
+
+it('normalizes every filter exactly, including extreme ratios and both partial chroma axes', () => {
+  for (const [w, h, u, v] of [[1, 1, 35, 55], [854, 478, 1920, 1080], [8192, 4320, 3, 5], [641, 479, 352, 721]] as const) {
+    const table = resizeTable({ width: w, height: h }, { width: u, height: v })
+    let at = 0, bad = 0
+    for (const [n, m] of [[w, u], [h, v], [Math.ceil(w / 2), Math.ceil(u / 2)], [Math.ceil(h / 2), Math.ceil(v / 2)]] as const) {
+      for (let i = 0; i < m; i++, at++) {
+        let sum = 0, last = -1
+        for (let k = table[at]!; k < table[at + 1]!; k++) {
+          const tap = table[k]!, pos = tap & 65535
+          if (pos <= last || pos >= n || !(tap >>> 16)) bad++
+          last = pos
+          sum += tap >>> 16
+        }
+        if (sum !== 2048) bad++
+      }
+    }
+    expect(bad).toBe(0)
+    expect(table[0]).toBe(at + 1)
+    expect(table[at]).toBe(table.length)
+  }
+})
+
+it('maps pixel centres when enlarging and integrates the entire footprint when shrinking', () => {
+  const horizontal = (n: number, m: number) => {
+    const table = resizeTable({ width: n, height: 1 }, { width: m, height: 1 })
+    return Array.from({ length: m }, (_, i) =>
+      Array.from(table.subarray(table[i], table[i + 1]), (p) => [p & 65535, p >>> 16]))
+  }
+  expect(horizontal(2, 4)).toEqual([[[0, 2048]], [[0, 1536], [1, 512]], [[0, 512], [1, 1536]], [[1, 2048]]])
+  expect(horizontal(5, 2)).toEqual([[[0, 819], [1, 819], [2, 410]], [[2, 410], [3, 819], [4, 819]]])
+})

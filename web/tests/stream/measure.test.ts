@@ -31,7 +31,7 @@ const state = vi.hoisted(() => ({
   pieces: false, peak: 0, heldDuringGate: [] as number[], luma: [] as number[][],
 }))
 vi.mock('../../src/source/decode.ts', async (load) => ({
-  ...await load<typeof import('../../src/source/decode.ts')>(), I420_BYTES: 8, frameReader: state.reader,
+  ...await load<typeof import('../../src/source/decode.ts')>(), frameReader: state.reader,
 }))
 vi.mock('../../src/link/exact.ts', () => ({ exactOf: async (...args: unknown[]) => { state.exactArgs.push(args); return { exact: state.exact, host: state.host } } }))
 vi.mock('../../src/analyse/cuts-gpu.ts', () => ({
@@ -69,14 +69,14 @@ vi.mock('../../src/source/index.ts', () => ({
         // that only a flush gives then refuses the range, and every luma copy is dropped.
         if (a === state.refuseFrom) {
           for (let n = a; n < a + state.verifiedBeforeRefusal; n++) {
-            o.into?.(n, new Uint8Array(8).fill(n))
+            o.into?.(n, new Uint8Array(6).fill(n))
             o.onCard(n, {}, { native: true })
           }
           return { verdict: 'refused', luma: [], flushed: [b] }
         }
         const luma = []
         for (let n = a; n <= b; n++) {
-          o.into?.(n, new Uint8Array(8).fill(n))
+          o.into?.(n, new Uint8Array(6).fill(n))
           o.onCard(n, {}, { native: true })
           state.live++
           state.peak = Math.max(state.peak, state.live)
@@ -133,7 +133,7 @@ vi.mock('../../src/analyse/shadow.ts', () => ({
   }),
 }))
 
-const track: VideoTrack = { id: 1, timescale: 90_000, config: { codec: 'avc1.640028' }, defaults: { flags: 0, size: 0, duration: 0 }, lengthSize: 4 }
+const track: VideoTrack = { id: 1, timescale: 90_000, config: { codec: 'avc1.640028', codedWidth: 2, codedHeight: 2 }, defaults: { flags: 0, size: 0, duration: 0 }, lengthSize: 4 }
 const group = (start: number, length: number) =>
   Array.from({ length }, (_, i) => ({ time: (start + i) / 24, key: i === 0, data: Uint8Array.of(i) }))
 
@@ -729,7 +729,7 @@ describe('a fresh analysis of the player’s stream', () => {
       close,
       range: async (first: number, last: number, take: (n: number, bytes: Uint8Array) => Promise<void>) => {
         prefixes.push([first, last])
-        for (let n = first; n <= last; n++) await take(n, new Uint8Array(8).fill(n))
+        for (let n = first; n <= last; n++) await take(n, new Uint8Array(6).fill(n))
         return { verdict: 'frames' }
       },
     })

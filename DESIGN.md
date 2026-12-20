@@ -1085,6 +1085,45 @@ The worker has no source URL, stored measurements, episode index or per-title de
 It can load an optional decoder supplied by the host.
 The video element owns time and sound. Falling behind cannot delay a media append.
 
+**Source, measurement and display dimensions.** Read the visible sample counts from the
+video sample entry. Validate the identity track matrix, pixel aspect and track display
+size separately. The decoder may pad coding blocks. Its visible frame must still have
+exactly the declared sample counts. Pack luma followed by two chroma planes, each
+rounded up independently in both axes. Verify all bytes, including a final partial
+word. The optional SIMD comparison is specific to its byte count. Use the same
+picture size for the portable decoder, scan window, background transfers, colour
+samples and every later read. Reject a picture larger than one 128 MiB storage
+binding before allocation. Charge actual bytes to the decoded windows.
+
+Keep the analysis raster at 1920 by 1080. This preserves the Fourier sizes, tile
+layout, distance thresholds and noise checks. Map the whole visible picture onto
+that grid without adding bars or cropping it. For a changed axis, interpolate
+between sample centres when enlarging and integrate the sample footprint when
+reducing. Round cumulative filter weights to 2048ths and round the two-dimensional
+sum once to a ten-bit code. Apply this to each plane before computing the reference
+RGB and either luma. Bypass resizing for a matching grid. The native readers always
+give the analyser the same reference matrix. Limited-range BT.601 is also valid
+input. The overlay can match the host's colour conversion.
+
+Render from the decoded samples. Square-pixel sources through UHD keep their native
+size. Expand the shorter axis of non-square pixels to give square display pixels.
+Fit larger outputs proportionally within the default 8192-pixel texture side and
+8,388,608 working pixels (16 bytes each). For each axis the mapping from analysis
+coordinate x to display coordinate is (x + 0.5) times the display-to-analysis size
+ratio, minus 0.5. Evaluate curves before the change of coordinates. Conjugate each
+matrix by this mapping, including the moves that choose and check border pixels.
+Compute clipping, coverage, sample positions and thin edge widths on the output
+grid. Resize the host canvas only when presenting a current picture.
+
+Above the reference pixel count keep the 25 drawings needed for the twelve
+neighbours on each side in compact form. Store each 2 by 2 luma block with its two
+chroma samples as six ten-bit codes in two words. Repeat edge samples to complete
+odd cells. Read the same vertical chroma filter and integer colour conversion on
+demand. A compact history must produce the same prepared pixels and moved output
+as the full RGBA16 history. For a fresh display raster different from the reference,
+exercise the first draw during preparation, without transferring it to the page.
+The actual output still requires a current clock, interval and display colour.
+
 Presentation order comes from decode time and composition offsets. A complete group ends at a random
 access point or the actual stream end. A fragment boundary alone proves neither a complete group nor a cut.
 An open HEVC group may require its predecessor to decode leading pictures. A seek into it discards any leading
@@ -1912,6 +1951,11 @@ compressed data but waits before further work. A visible pause lets it check buf
 search consults the player before each submission. It can queue four before waiting for the first,
 or 32 when the startup probe detects delayed completion notifications. Both decoders can prepare
 the display textures up to three seconds ahead, scaled up at faster playback rates.
+Above the reference pixel count allow five seconds and prepare the nearest
+approved upcoming shot during a visible pause when the player has data. A
+seek, a stall or a hidden tab cannot start this preparation. No picture
+leaves the worker until playback resumes. Count time spent preparing the
+first picture during playback towards the colour wait.
 The worker transfers ownership of each finished image bitmap to the page. The display
 consumes it with the bitmap renderer or closes it when it expires. The target lead of
 the picture queue is an integer from 100 to 1000 ms of video, initially 300 ms.

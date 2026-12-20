@@ -9,7 +9,7 @@ import type { Rect } from '../../src/render/host.ts'
 import { unnormalized } from '../../src/host.ts'
 import { parseShot } from '../../src/record/index.ts'
 import { instantsOf, stepOf } from '../../src/record/timeline.ts'
-import { FAR, innerOf, ownMask, planOf, positionsOf, rectOf, shotOf, sidesOf } from '../../src/render/host.ts'
+import { FAR, innerOf, ownMask, planOf, positionsOf, rectOf, shotOf, sidesOf, sourcePlan } from '../../src/render/host.ts'
 import { units16 } from '../../src/source/host.ts'
 import { bitsOf, caseOf, GOLDEN, haveCase, OWN_SHOTS, SHOTS, u8Of } from '../cases.ts'
 
@@ -21,6 +21,50 @@ import { bitsOf, caseOf, GOLDEN, haveCase, OWN_SHOTS, SHOTS, u8Of } from '../cas
 const W = 1920, H = 1080
 const area = (r: Rect) => (r[1] - r[0]) * (r[3] - r[2])
 const step = stepOf([24000, 1001], [60000, 1001])
+
+describe('display geometry of a checked shot', () => {
+  const shot = (model: 'translation' | 'similarity'): Shot => ({
+    first: 0, outputs: 10, frames: [0, 3], verdict: 'moved',
+    moved: { tau: 0.01, lead: 0, tracks: [{
+      model, size: [H, W], support: 1, frames: 4,
+      matrices: Float64Array.from([0, 1, 2, 3].flatMap((i) => {
+        const s = model === 'translation' ? 0 : i * 0.01
+        return [1 + s, -s, 9 * i, s, 1 + s, -6 * i, 0, 0, 1]
+      })),
+    }] },
+  })
+  const point = (m: number[], x: number, y: number) => {
+    const d = m[6]! * x + m[7]! * y + m[8]!
+    return [(m[0]! * x + m[1]! * y + m[2]!) / d, (m[3]! * x + m[4]! * y + m[5]!) / d]
+  }
+  it.for(['translation', 'similarity'] as const)('maps %s to the same pixel centres on a different raster', (model) => {
+    const original = shot(model)
+    const reference = planOf(shotOf(original, 'own'), 1.4)
+    for (const [width, height] of [[640, 480], [854, 478], [720, 1280], [3840, 2160]] as const) {
+      const p = planOf(shotOf(original, 'own', { width, height }), 1.4)
+      expect(p.n).toBe(reference.n)
+      const check = (a: number[], b: number[]) => {
+        for (const [x, y] of [[0, 0], [width - 1, 0], [0, height - 1], [width - 1, height - 1]] as const) {
+          const expected = point(b, (x + 0.5) * W / width - 0.5, (y + 0.5) * H / height - 0.5)
+          const got = point(a, x, y)
+          expect(got[0]).toBeCloseTo((expected[0]! + 0.5) * width / W - 0.5, 8)
+          expect(got[1]).toBeCloseTo((expected[1]! + 0.5) * height / H - 0.5, 8)
+        }
+      }
+      check(p.lead.r, reference.lead.r)
+      expect(p.candidates.length).toBeGreaterThan(0)
+      for (const c of p.candidates) {
+        const other = reference.candidates.find((v) => v.m === c.m)!
+        check(c.move.r, other.move.r)
+        check(c.judge.r, other.judge.r)
+        if (model === 'translation') expect(c.positions?.xs.length).toBe(width)
+      }
+      p.readings.forEach((r, i) => check(r.a, reference.readings[i]!.a))
+      expect(sourcePlan(1, { width, height }).rect).toEqual([0, width, 0, height])
+    }
+    expect(planOf(shotOf(original, 'own'), 1.4)).toEqual(reference)
+  })
+})
 
 // render._single's four maxima, visiting even the centre of the picture.
 const fullMask = (a: number[], [h, w]: [number, number]) => {

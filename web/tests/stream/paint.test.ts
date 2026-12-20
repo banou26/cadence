@@ -49,14 +49,14 @@ describe('the frames for a checked output', () => {
     expect(requiredRange(117, 120, 99)).toEqual({ first: 117 - FAR, last: 119 })
   })
 
-  it('can restart only where the whole lookback still lives in the current ring', () => {
-    const store = new Int32Array(LAYERS).fill(-1)
+  it.for([LAYERS, 2 * FAR + 1])('can restart only with a complete lookback in the %i-layer ring', (layers) => {
+    const store = new Int32Array(layers).fill(-1)
     expect(firstReusable(store, -1)).toBe(0)
     for (let n = 0; n < 128; n++) {
-      store[n % LAYERS] = n
-      expect(firstReusable(store, n)).toBe(n < LAYERS ? 0 : n + 1 - LAYERS + FAR)
+      store[n % layers] = n
+      expect(firstReusable(store, n)).toBe(n < layers ? 0 : n + 1 - layers + FAR)
     }
-    for (let n = 138; n <= 147; n++) store[n % LAYERS] = n
+    for (let n = 138; n <= 147; n++) store[n % layers] = n
     expect(firstReusable(store, 147)).toBe(138 + FAR)
   })
 
@@ -86,12 +86,14 @@ describe('the frames for a checked output', () => {
     }
   })
 
-  it.for(['display', 'close', 'error'])('waits once for a single upload and draw before %s', async (end) => {
+  it.for(['display', 'close', 'error', 'sd'])('waits once for a single upload and draw before %s', async (end) => {
     const events: string[] = []
     const { g, device, made } = recordingDisplay(events)
-    const s = windowOf({ id: 1, timescale: 90000, config: { codec: 'avc1' }, lengthSize: 4, defaults: { duration: 0, size: 0, flags: 0 } }, 0)
+    const size = end === 'sd' ? { width: 640, height: 480 } : { width: 1920, height: 1080 }
+    const config = { codec: 'avc1', codedWidth: size.width, codedHeight: size.height }
+    const s = windowOf({ id: 1, timescale: 90000, config, lengthSize: 4, defaults: { duration: 0, size: 0, flags: 0 } }, 0)
     append(s, Array.from({ length: 24 }, (_, n) => ({ time: n / 24, data: Uint8Array.of(n), key: !n })), true)
-    const bytes = new Uint8Array(I420_BYTES)
+    const bytes = new Uint8Array(size.width * size.height * 3 / 2)
     const { untilClosed, abort } = readerLife()
     s.planes = () => ({
       keyBefore: () => 0, untilClosed, close: abort,
@@ -102,7 +104,7 @@ describe('the frames for a checked output', () => {
         return { verdict: fail ? 'refused' : 'frames', rejected: [], failed: fail ? [a] : [], passes: 1, flushed: [] }
       },
     })
-    const painter = await paintOn(g)
+    const painter = await paintOn(g, size)
     try {
       const pan = (await painter.begin(s, {
         frames: [0, 23], first: 0, outputs: 60, verdict: 'moved',
@@ -111,7 +113,8 @@ describe('the frames for a checked output', () => {
       device.queue.onSubmittedWorkDone = async () => { events.push('wait') }
       await pan.prime(0)
       await pan.prime(2)
-      expect(events.splice(0)).toEqual(['0-12', 'wait', '13-13', 'wait'])
+      const warm = end === 'sd' ? ['draw', 'wait'] : []
+      expect(events.splice(0)).toEqual(['0-12', 'wait', ...warm, '13-13', 'wait'])
       const fence = Promise.withResolvers<undefined>()
       const started = Promise.withResolvers<void>()
       device.queue.onSubmittedWorkDone = () => {
@@ -128,7 +131,7 @@ describe('the frames for a checked output', () => {
       if (end === 'error') await expect(first).rejects.toThrow('device failed')
       else await first
       expect(pending).toEqual(['14-14', 'draw', 'wait'])
-      if (end === 'display') {
+      if (end === 'display' || end === 'sd') {
         expect(events.splice(0)).toEqual([...pending, 'transfer'])
         await pan.draw(6)
         expect(events.splice(0)).toEqual(['draw', 'wait', 'transfer'])

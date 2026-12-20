@@ -101,7 +101,7 @@ export const recorder = (o: { rate?: (label: string, groups: number) => number, 
     },
     createTexture: (d: GPUTextureDescriptor) => {
       const size = d.size as number[]
-      const per = d.format === 'rgba16uint' ? 8 : 4
+      const per = d.format === 'rgba16uint' || d.format === 'rg32uint' ? 8 : 4
       const t = object(`createTexture # ${size.join('x')} ${d.format} ${d.usage}`)
       const m: Made = { id: t.id, kind: 'texture', bytes: size[0]! * size[1]! * size[2]! * per, destroyed: false }
       made.push(m)

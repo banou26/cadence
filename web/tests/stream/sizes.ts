@@ -1,0 +1,50 @@
+/// <reference types="node" />
+import type { BrowserContext } from 'playwright'
+import { strict as assert } from 'node:assert'
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { replay } from './scenes.ts'
+
+const cases = [
+  { id: 'sd', size: [640, 480], sd: true },
+  { id: 'dvd', size: [720, 480], sd: true, anamorphic: true },
+  { id: 'unaligned', size: [854, 478] },
+  { id: 'hd', size: [1280, 720] },
+  { id: 'portrait', size: [720, 1280], portrait: true },
+  { id: 'wide', size: [1920, 800], hevc: true },
+  { id: 'uhd', size: [3840, 2160] },
+] as const
+
+/** Re-encode only the first pan of the synthetic live.mkv and its two still neighbours.
+ * Every variant must reach the canvas with all 150 pictures and the original aspect. */
+export const checkSizes = async (context: BrowserContext, origin: string, source: string, ids: string[]) => {
+  const directory = mkdtempSync(join(tmpdir(), 'cadence-sizes-'))
+  const file = join(directory, 'pan.mkv')
+  try {
+    for (const id of ids) assert(cases.some((c) => c.id === id), 'Unknown size ' + id)
+    for (const c of cases) {
+      if (ids.length && !ids.includes(c.id)) continue
+      const [w, h] = c.size
+      const scale = 'portrait' in c ? `${h}:${w}:flags=lanczos,transpose=clock` : `${w}:${h}:flags=lanczos`
+      const matrix = 'sd' in c ? 'smpte170m' : 'bt709'
+      const ratio = 'anamorphic' in c ? '8/9' : '1'
+      const codec = 'hevc' in c
+        ? ['-c:v', 'libx265', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p10le', '-x265-params', 'log-level=error:pools=1:frame-threads=2:open-gop=0:scenecut=0']
+        : ['-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-x264-params', 'open-gop=0:scenecut=0']
+      execFileSync('ffmpeg', ['-v', 'error', '-nostdin', '-y', '-threads', '2', '-ss', '14.014', '-i', source, '-t', '6.507',
+        '-filter_threads', '2', '-vf', `scale=${scale},setsar=${ratio}`, '-c:a', 'aac', ...codec, '-threads', '2',
+        '-crf', '16', '-g', '24', '-bf', '3', '-color_range', 'tv', '-colorspace', matrix, '-color_primaries', matrix, '-color_trc', matrix, file],
+      { timeout: 180_000 })
+      const page = await context.newPage()
+      try {
+        await replay(page, origin, file, {
+          id: c.id, start: 3003, end: 5506, mode: 'Auto', outputs: 150,
+        }, { from: 0 }, 'anamorphic' in c ? [720, 540] : c.size)
+      } catch (error) {
+        throw new Error(`${w} by ${h} playback failed`, { cause: error })
+      } finally { await page.close() }
+    }
+  } finally { rmSync(directory, { recursive: true, force: true }) }
+}

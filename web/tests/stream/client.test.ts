@@ -22,7 +22,7 @@ const rig = (supported = true, bufferMs?: number, longShots?: boolean) => {
     f?.(wall, { mediaTime, expectedDisplayTime } as VideoFrameCallbackMetadata)
     return !!f
   }
-  const canvas = { hidden: false, getContext: () => ({ transferFromImageBitmap: receive }) }
+  const canvas = { hidden: false, width: 300, height: 150, getContext: () => ({ transferFromImageBitmap: receive }) }
   const doc = Object.assign(new EventTarget(), { hidden: false, pictureInPictureElement: null })
   const video = Object.assign(new EventTarget(), {
     ownerDocument: doc, paused: false, seeking: false, ended: false, currentTime: 0, playbackRate: 1, readyState: 4,
@@ -57,7 +57,7 @@ const rig = (supported = true, bufferMs?: number, longShots?: boolean) => {
   const picture = (from: number, to: number, {
     epoch: id = epoch(), worker = workers.at(-1)!, edge, notBefore = 0, join = { shot: 0, pts: null, cut: from }, sourceOnly, holdEnd,
   }: Options = {}) => {
-    const image = { close: vi.fn() }
+    const image = { close: vi.fn(), width: 1920, height: 1080 }
     worker.onmessage({ data: { type: 'picture', epoch: id, from, to, notBefore, edge, join, sourceOnly, holdEnd, image: image as unknown as ImageBitmap } })
     return image
   }
@@ -78,6 +78,41 @@ const rig = (supported = true, bufferMs?: number, longShots?: boolean) => {
 }
 
 describe('Cadence attached to a host player', () => {
+  it('requests preparation during an ordinary pause only, never during a seek or a stall', () => {
+    const r = rig()
+    r.start()
+    const event = (name: string, paused: boolean) => {
+      r.video.dispatchEvent(new Event(name))
+      expect(r.inputs().at(-1)).toMatchObject({ type: 'clock', playing: false, paused })
+    }
+    r.video.paused = true
+    event('pause', true)
+    r.video.seeking = true
+    event('seeking', false)
+    r.video.seeking = false
+    event('waiting', false)
+    event('canplay', true)
+    r.c.destroy()
+  })
+
+  it('resizes the overlay only for a presented picture, including after changing videos', () => {
+    const r = rig()
+    r.start()
+    const old = r.workers[0]!
+    for (const [width, height] of [[640, 480], [720, 1280], [3840, 2160]] as const) {
+      r.start()
+      const before = [r.canvas.width, r.canvas.height]
+      const stale = r.picture(0, 0.02, { worker: old })
+      expect(stale.close).toHaveBeenCalledOnce()
+      Object.assign(r.picture(0, 0.02), { width, height })
+      expect([r.canvas.width, r.canvas.height]).toEqual(before)
+      r.tick(0)
+      expect([r.canvas.width, r.canvas.height]).toEqual([width, height])
+      expect(r.canvas.hidden).toBe(false)
+    }
+    r.c.destroy()
+  })
+
   it('analyses long shots by default and lets the host opt out from the first clock', () => {
     for (const value of [undefined, true, false]) {
       const r = rig(true, 300, value)

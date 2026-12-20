@@ -18,10 +18,12 @@
     "output.wgsl": {"-": 4, "/": 2, "+": 8, "f32 of int": 6, "fma": 10},
     "pairs.wgsl": {},
     "peaks.wgsl": {},
+    "resize.wgsl": {},
     "seam.wgsl": {"-": 14, "*": 32, "/": 9, "+": 17, "+=": 9, "call texel": 1, "dot": 4, "f32 of int": 13, "length": 2, "mix": 3, "normalize": 1},
     "small.wgsl": {"-": 17, "*": 24, "+": 45, "call div": 18, "call prod": 30, "exp2": 1, "f32 of int": 9, "fma": 3, "sqrt": 2},
     "tracks.wgsl": {},
-    "vote.wgsl": {}
+    "vote.wgsl": {},
+    "yuv.wgsl": {}
   },
   "unknown": {
   }

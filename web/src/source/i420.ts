@@ -4,41 +4,63 @@ import { bind, pipeline, storage, uniform } from '../device.ts'
 import { H, W } from '../host.ts'
 import { arithmetic } from '../wgsl/arithmetic.ts'
 import i420 from '../wgsl/i420.wgsl?raw'
-import { I420_BYTES } from './decode.ts'
+import yuv from '../wgsl/yuv.wgsl?raw'
 import { BT709, lumaParams } from './host.ts'
+import { resizeOn } from './resize.ts'
+import { cellSize, i420Layout, REFERENCE, rgbaPitch, type Size } from './size.ts'
 
-/** Convert a checked 1080p planar 4:2:0 frame to the renderer's RGBA16 words. Unless the caller supplies its own
+/** Convert a checked planar 4:2:0 frame to the renderer's RGBA16 words. Unless the caller supplies its own
  * destination the buffer is reused. Submit every read of it before the next conversion, in queue order.
  * With scan enabled, convert can also write the scout's packed half precision luma in the same pass.
- * The optional link pass writes only a full precision luma buffer using the same clipped colour codes. */
-export const i420On = async (g: Gpu, depth: 8 | 10 = 8, scan = false) => {
+ * The optional link pass writes only a full precision luma buffer using the same clipped colour codes.
+ * With compact display storage, preserve the original samples for conversion at the point of use. */
+export const i420On = async (g: Gpu, depth: 8 | 10 = 8, scan = false, source: Size = REFERENCE,
+  targetSize: Size = REFERENCE, compact = false) => {
   const { device } = g
-  const code = arithmetic() + '\n' + i420
-  const constants = { TEN: depth === 10 ? 1 : 0 }
-  const pipe = await pipeline(device, 'I420 to RGB', code, constants)
+  const { width, height } = targetSize
+  if (scan && (compact || width !== W || height !== H)) throw new Error('The scan needs the analysis grid.')
+  const scaled = source.width !== width || source.height !== height
+  const { bytes } = i420Layout(source, depth)
+  const code = [arithmetic(), yuv, i420].join('\n')
+  const constants = { TEN: depth === 10 || scaled ? 1 : 0, ...(width !== W || height !== H ? { W: width, H: height } : {}) }
+  const pipe = compact ? await pipeline(device, 'I420 cells', code, constants, 'pack420') : await pipeline(device, 'I420 to RGB', code, constants)
   const fused = scan ? await pipeline(device, 'I420 to RGB and luma', code, constants, 'scan') : undefined
   const row = fused && uniform(device, lumaParams(BT709, true))
-  const bytes = I420_BYTES * (depth === 10 ? 2 : 1)
-  const input = storage(device, bytes)
-  const rgba = storage(device, W * H * 8)
-  const group = bind(device, pipe, [input, rgba])
+  const input = storage(device, scaled ? i420Layout(targetSize, 10).bytes : bytes)
+  const resize = scaled ? await resizeOn(device, source, targetSize, depth, input).catch((error: unknown) => {
+    input.destroy()
+    row?.destroy()
+    throw error
+  }) : undefined
+  const upload = resize?.raw ?? input
+  const store = compact ? cellSize(targetSize) : targetSize
+  const picture = storage(device, rgbaPitch(store.width) * store.height * 8)
+  const group = bind(device, pipe, [input, picture])
+  const tail = new Uint8Array(4)
   const submit = (data: Uint8Array, kernel: GPUComputePipeline, bindings: GPUBindGroup) => {
     if (data.byteLength !== bytes) throw new Error('incomplete I420 frame')
-    device.queue.writeBuffer(input, 0, data.buffer, data.byteOffset, data.byteLength)
+    // WebGPU writes whole words. The last chroma row need not end on a word boundary.
+    const full = bytes - bytes % 4
+    if (full) device.queue.writeBuffer(upload, 0, data.buffer, data.byteOffset, full)
+    if (full < bytes) {
+      tail.set(data.subarray(full))
+      device.queue.writeBuffer(upload, full, tail)
+    }
     const encoder = device.createCommandEncoder()
     const pass = encoder.beginComputePass()
+    resize?.encode(pass)
     pass.setPipeline(kernel)
     pass.setBindGroup(0, bindings)
-    pass.dispatchWorkgroups(Math.ceil(W / 32), Math.ceil(H / 16))
+    pass.dispatchWorkgroups(Math.ceil(width / 32), Math.ceil(store.height / 16))
     pass.end()
     device.queue.submit([encoder.finish()])
   }
-  const convert = (data: Uint8Array, target = rgba, frame?: GPUBuffer) => {
-    if (target.size !== W * H * 8) throw new Error('incorrect RGBA16 buffer size')
+  const convert = (data: Uint8Array, target = picture, frame?: GPUBuffer) => {
+    if (target.size !== picture.size) throw new Error('incorrect RGBA16 buffer size')
     if (frame) {
       if (!fused || frame.size !== W * H * 2) throw new Error('invalid I420 scan destination')
       submit(data, fused, bind(device, fused, [input, target, row, frame]))
-    } else submit(data, pipe, target === rgba ? group : bind(device, pipe, [input, target]))
+    } else submit(data, pipe, target === picture ? group : bind(device, pipe, [input, target]))
     return target
   }
   const link = row && (async () => {
@@ -48,5 +70,5 @@ export const i420On = async (g: Gpu, depth: 8 | 10 = 8, scan = false) => {
       submit(data, kernel, bind(device, kernel, [input, undefined, row, frame]))
     }
   })
-  return { convert, link, destroy: () => { input.destroy(); rgba.destroy(); row?.destroy() } }
+  return { convert, link, destroy: () => { resize?.destroy(); input.destroy(); picture.destroy(); row?.destroy() } }
 }

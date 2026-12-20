@@ -99,7 +99,7 @@ cap=~/dev/agent/rigs/capped-run/capped.sh
 "$cap" -m 12 cadence-gpu-local env CADENCE_OUT="$out" npm run test:gpu-local
 ```
 
-The last command checks the analysis stages, arithmetic and kernel results in Playwright's headless Chromium.
+The last command checks the analysis stages, planar input, display pixels, arithmetic and kernel results in Playwright's headless Chromium.
 Use `CADENCE_ENGINE=webkit` for the local WebKit checks. For the generated clip, WebKit needs access to the
 player's WebAssembly decoder. Install the example player or set `CADENCE_DECODER` to the local decoder file.
 Set `CADENCE_TAP=1` on a GPU run to log each submission
@@ -127,6 +127,14 @@ The check opens the built app, supplies only the generated file, seeks beyond th
 checks the pictures, mode switches and playback buffer, revisits the buffered ending, and plays again without WebGPU.
 It rejects any request for video or analysis data. Only the checker knows when the synthetic pans start.
 Set `CADENCE_BUFFERED_END=0` only when checking an older host without buffered continuation.
+
+The installed check also generates short SD, anamorphic, unaligned-width, HD, portrait,
+widescreen and UHD versions of the synthetic pan. It verifies the output dimensions,
+aspect ratio, all 150 delivered pictures and one continuous visible interval. Temporary
+files are removed after the run. To run just these cases use
+`npm run test:sizes -- ../examples/media-player "$clip" chromium` under the same cap.
+Append one or more of `sd dvd unaligned hd portrait wide uhd` to select cases.
+They require FFmpeg with libx264 and libx265 and a current [decoder](decoder/README.md).
 
 [tools/golden.py](tools/golden.py) and [tools/record.py](tools/record.py) generate the reference data outside git. Use `record --readings` with a default run and its per-shot policy files to make a switchable record. The `case` command takes `--fill own` for the thin edge strips and defaults to `neighbour` for older comparisons. [tools/oracle.ts](tools/oracle.ts) adds the stages each shot reached in that run. [NOTES.md](NOTES.md) records the measurements.
 

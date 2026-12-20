@@ -17,6 +17,7 @@ import arithmeticWgsl from '../src/wgsl/arithmetic.wgsl?raw'
 import doubleWgsl from '../src/wgsl/double.wgsl?raw'
 import fftWgsl from '../src/wgsl/fft.wgsl?raw'
 import i420Wgsl from '../src/wgsl/i420.wgsl?raw'
+import yuvWgsl from '../src/wgsl/yuv.wgsl?raw'
 import identityWgsl from '../src/wgsl/identity.wgsl?raw'
 import intervalWgsl from '../src/wgsl/interval.wgsl?raw'
 import luma32Wgsl from '../src/wgsl/luma32.wgsl?raw'
@@ -43,7 +44,7 @@ import * as L from './link-model.ts'
 export type Plant = { file: string, from: string, to: string }
 const SOURCES: Record<string, string> = {
   'arithmetic.wgsl': arithmeticWgsl, 'fft.wgsl': fftWgsl, 'peaks.wgsl': peaksWgsl, 'maps.wgsl': mapsWgsl,
-  'i420.wgsl': i420Wgsl, 'luma32.wgsl': luma32Wgsl, 'small.wgsl': smallWgsl, 'normal.wgsl': normalWgsl, 'align.wgsl': alignWgsl,
+  'i420.wgsl': yuvWgsl + '\n' + i420Wgsl, 'luma32.wgsl': luma32Wgsl, 'small.wgsl': smallWgsl, 'normal.wgsl': normalWgsl, 'align.wgsl': alignWgsl,
   'pairs.wgsl': pairsWgsl, 'identity.wgsl': identityWgsl, 'interval.wgsl': intervalWgsl,
   'double.wgsl': doubleWgsl, 'measure.wgsl': measureWgsl, 'vote.wgsl': voteWgsl, 'tracks.wgsl': tracksWgsl,
 }

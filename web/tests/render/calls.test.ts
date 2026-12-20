@@ -4,7 +4,7 @@ import { H, W } from '../../src/host.ts'
 import type { Rect } from '../../src/render/host.ts'
 import { moveOf } from '../../src/render/host.ts'
 import { engine, engineBytes, writeMove } from '../../src/render/index.ts'
-import { repairOf } from '../../src/source/host.ts'
+import { repairOf, units16 } from '../../src/source/host.ts'
 import { still, translation, zoom } from './plans.ts'
 import { encode, recorder } from './recorder.ts'
 
@@ -13,6 +13,45 @@ import { encode, recorder } from './recorder.ts'
 // zoom table and low parts of the moves. tests/render.gpu.test.ts checks what the card computes from them.
 
 const frame = (n: number) => Uint8Array.from({ length: 64 }, (_, i) => (n * 7 + i) & 255)
+
+it('stores 25 UHD drawings in under 400 MiB without cropping the native raster', async () => {
+  const { g, made } = recorder()
+  const size = { width: 3840, height: 2160 }
+  const e = await engine(g, 'i420', units16(), 2, size)
+  try {
+    expect(e.bytes).toBe(engineBytes('i420', 2, size))
+    expect(e.bytes).toBe(made.reduce((s, x) => s + x.bytes, 0))
+    expect(e.sides.P.size).toBe(3840 * 2160 * 16)
+    expect(made.find((m) => m.kind === 'texture')!.bytes).toBe(25 * 1920 * 1080 * 8)
+    for (let n = 0; n < 60; n++) {
+      e.putFromCard(n, {} as GPUBuffer)
+      for (let k = Math.max(n - 24, 0); k <= n; k++) expect(e.layerOf(k)).toBe(k % 25)
+    }
+  } finally { e.destroy() }
+  expect(made.every((m) => m.destroyed)).toBe(true)
+})
+
+it('uses different pipeline constants, aligned uploads and native working buffers per display raster', async () => {
+  const { g, calls, made } = recorder()
+  for (const [width, height] of [[854, 478], [481, 641], [3840, 2160]] as const) {
+    const size = { width, height }
+    const start = calls.length
+    const display = await engine(g, 'reference', units16(), 2, size)
+    try {
+      expect(display.bytes).toBe(engineBytes('reference', 2, size))
+      expect(display.sides.P.size).toBe(width * height * 16)
+      const pitch = Math.ceil(width / 32) * 256
+      display.putFromCard(0, { size: pitch * height } as GPUBuffer)
+      const lines = calls.slice(start)
+      const layers = width === 3840 ? 25 : 32
+      expect(display.inStore.length).toBe(layers)
+      expect(lines.some((l) => l.includes(` ${width}x${height}x${layers} rgba16uint`))).toBe(true)
+      expect(lines.some((l) => l.includes(`"W":${width},"H":${height}`))).toBe(true)
+      expect(lines.find((l) => l.startsWith('copyBufferToTexture'))).toContain(` ${pitch} ${height} to `)
+    } finally { display.destroy() }
+  }
+  expect(made.every((m) => m.destroyed)).toBe(true)
+})
 
 it('a zoom carries the low parts of its displacements in the space for a translation’s row weights', () => {
   const f = new Float32Array(48)

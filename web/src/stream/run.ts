@@ -13,6 +13,7 @@ import { exactOf } from '../link/exact.ts'
 import { hostReport } from '../link/host-word.ts'
 import { tapOn, tapPower, tapStage } from '../stages.ts'
 import { nativeFeed } from '../source/decode.ts'
+import { displaySize, largePicture, sourceSize } from '../source/size.ts'
 import { decodeAhead } from './ahead.ts'
 import { decoderFrom, packetReaders } from './decoder.ts'
 import { measureOn, recheck } from './measure.ts'
@@ -112,6 +113,7 @@ const SWATCH_STEPS = [2, 3, 1, 3, 2, 1, 3, 1]
 
 // Leading pictures of an open group need the previous key, which may have been evicted.
 const firstReadable = (s: Window) => s.groups[0]?.samples[0]!.n ?? s.next
+const matrixOf = (s: Window) => s.track.config.colorSpace?.matrix === 'smpte170m' ? 'bt601' : 'bt709'
 
 // Restarting the portable decoder can mean reading seconds of video from the last keyframe.
 // During a pause or comparison with the original keep just the current pan. Only rejoin where the renderer
@@ -273,11 +275,13 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     }
     // Reading from the last key frame and filling a cold texture array can take seconds
     // with either decoder. Only the short display queue below can send pictures to the page.
-    const lead = displayLead(rate)
+    const lead = displayLead(rate, s.track)
     const away = clock.background || clock.ended
-    const plan = clock.playing && !away && mode !== 'original'
+    const prepare = clock.paused && largePicture(displaySize(s.track.config))
+    const next = (clock.playing || prepare) && !away && mode !== 'original'
       ? plans.find((x) => x.selected && x.sent !== epoch && x.first >= base && x.end > time && x.start < time + lead)
       : undefined
+    const plan = next && (clock.playing || next.start >= time) ? next : undefined
     if (current && (current.epoch !== epoch || current.plan !== plan)) {
       const before = current.plan
       const joined = current.epoch === epoch && before.sent === epoch && before.tail === 'draw' &&
@@ -343,7 +347,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       if (!painter) {
         display = await device()
         if (closed) return
-        painter = await paintOn(display)
+        painter = await paintOn(display, displaySize(s.track.config))
         if (closed) { painter.destroy(); return }
       }
       if (clock.epoch !== epoch) return
@@ -358,15 +362,16 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         plan.partial = undefined
         current = { plan, epoch, source, join: time > plan.start && (!plan.piece || clock.joined !== join), ...partial,
           k: Math.max(firstDue(s, shot, time), partial?.k ?? 0) }
-        if (clock.epoch === epoch && (plan.start > clock.time || current.join) && !await verified(current, source.prime(current.k))) return
+        if (clock.epoch === epoch && (plan.start > clock.time || current.join || prepare) && !await verified(current, source.prime(current.k))) return
         if (clock.epoch === epoch && current.join && !partial) {
           current.k = preparedWhole(s, plan, shot, clock, time)
         }
       }
+      if (!clock.playing || clock.epoch !== epoch) return
       // A short clip can start inside a checked pan. Give two samples a chance to agree
       // before committing to its colour. At slow speeds, cap the wait in playback time too.
       if (!current.colour && !clock.colour && clock.measuringColour) {
-        current.colourBy ??= clock.time + 0.8 * Math.min(1, clock.rate)
+        current.colourBy ??= time + 0.8 * Math.min(1, rate)
         if (clock.time < current.colourBy) return
       }
       while (current.k < until && !closed && clock.epoch === epoch) {
@@ -390,7 +395,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         }
         current.k++
         if (!slot || slot.to <= clock.time || (k >= tail && skipTail(plan, k))) continue
-        current.colour ??= clock.colour ?? 'bt709'
+        current.colour ??= clock.colour ?? matrixOf(s)
         const began = clock.time
         const read = await verified(current, current.source.draw(k, current.colour))
         if (!read) return
@@ -501,14 +506,14 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         head: () => clock,
         yield: () => hidden?.promise ?? urgent,
         sample: (time, bytes) => {
-          if (closed || clock.colour || time < sampleAt || time < clock.time + 0.1) return
+          if (closed || clock.colour || clock.sampleColour === false || time < sampleAt || time < clock.time + 0.1) return
           // Cover the initial three seconds of preparation and the colour
           // wait. At high speeds the browser can skip several source frames.
           const frames = SWATCH_STEPS[samples % SWATCH_STEPS.length]! + (samples < 48 ? 0 : 8)
           samples++
           sampleAt = time + (frames - 0.5) / 24
-          const sample = swatchOf(time, bytes, s.track.depth ?? 8)
-          if (sample) post(sample, [sample.codes.buffer])
+          const sample = swatchOf(time, bytes, s.track.depth ?? 8, sourceSize(s.track.config))
+          if (sample) post({ ...sample, matrix: matrixOf(s) }, [sample.codes.buffer])
         },
         decision: (d) => {
           const start = timeAt(s, d.first), last = timeAt(s, d.last)

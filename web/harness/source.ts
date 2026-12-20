@@ -7,9 +7,13 @@ import { shadowOn } from '../src/analyse/shadow.ts'
 import { f16bits, f32, H, W } from '../src/host.ts'
 import { feedOfMkv, urlBytes } from '../src/play/mkv.ts'
 import { scout, unreadable } from '../src/scout/index.ts'
-import { BT709, lumaOf, lumaParams } from '../src/source/host.ts'
+import { BT709, lumaOf, lumaParams, units16 } from '../src/source/host.ts'
+import { planOf, shotOf } from '../src/render/host.ts'
+import { engine } from '../src/render/index.ts'
 import { frameReader, I420_BYTES, stages } from '../src/source/decode.ts'
 import { frameSource } from '../src/source/index.ts'
+import { i420On } from '../src/source/i420.ts'
+import { i420Layout, rgbaPitch, type Size } from '../src/source/size.ts'
 import { videoSamples, videoTrack } from '../src/stream/mp4.ts'
 import { planeWindow } from '../src/stream/planes.ts'
 import { append, feedOf as streamFeed, ready, windowOf } from '../src/stream/window.ts'
@@ -148,6 +152,69 @@ const compareScans = async (g: Gpu, depth: 8 | 10, bytes: Uint8Array, benchmark:
     shadow.destroy()
     memory.clear()
   }
+}
+
+/** Compare packed display history to full RGBA16 on the same device, through preparation,
+ * fractional motion, border selection and final codes. */
+export const compareHistory = async (power: Power, size: Size, depth: 8 | 10) => {
+  const g = await open(power)
+  const { device } = g
+  const { width: w, height: h } = size
+  const shot = shotOf({
+    frames: [0, 3], first: 0, outputs: 10, verdict: 'moved',
+    moved: { lead: 0, tau: 0.01, tracks: [{
+      model: 'translation', frames: 4, size: [h, w], support: 1,
+      matrices: Float64Array.from([0, 1, 2, 3].flatMap((i) => [1, 0, 9 * i, 0, 1, -5 * i, 0, 0, 1])),
+    }] },
+  }, 'own')
+  const plan = planOf(shot, 1.4)
+  const render = async (compact: boolean) => {
+    const e = await engine(g, compact ? 'i420' : 'reference', units16(), 2, size)
+    const input = await i420On(g, depth, false, size, size, compact)
+    const output = storage(device, w * h * 4)
+    try {
+      const length = i420Layout(size, depth).bytes
+      const data = depth === 8 ? new Uint8Array(length) : new Uint16Array(length / 2)
+      for (let n = 0; n < 4; n++) {
+        for (let i = 0; i < data.length; i++) data[i] = ((i * 53 + n * 201) ^ (i >> 3) ^ (i >> 9)) & ((1 << depth) - 1)
+        e.putFromCard(n, input.convert(new Uint8Array(data.buffer)))
+      }
+      const encoder = device.createCommandEncoder()
+      const pass = encoder.beginComputePass()
+      for (const job of [e.prepare(1), e.output(plan, shot.tau, output)]) (typeof job === 'function' ? job : job[0])(pass)
+      pass.end()
+      device.queue.submit([encoder.finish()])
+      return { base: await hash(await read(device, e.sides.P, w * h * 16)), moved: await hash(await read(device, output, w * h * 4)) }
+    } finally {
+      output.destroy()
+      input.destroy()
+      e.destroy()
+    }
+  }
+  try {
+    return { full: await render(false), compact: await render(true), errors: [...g.uncaptured] }
+  } finally { device.destroy() }
+}
+
+/** Convert a greyscale test picture. Return the three channels without row padding so the
+ * host can check every pixel, including the last partial pair and the final Cr sample. */
+export const planeGrid = async (power: Power, source: Size, target: Size, depth: 8 | 10, input: number[]) => {
+  const g = await open(power)
+  try {
+    const converter = await i420On(g, depth, false, source, target)
+    try {
+      const bytes = new Uint8Array((depth === 10 ? Uint16Array.from(input) : Uint8Array.from(input)).buffer)
+      if (bytes.length !== i420Layout(source, depth).bytes) throw new Error('Incorrect test plane length')
+      const picture = converter.convert(bytes)
+      const codes = new Uint16Array(await read(g.device, picture, picture.size))
+      const rgb: number[] = []
+      for (let y = 0; y < target.height; y++) for (let x = 0; x < target.width; x++) {
+        const i = 4 * (y * rgbaPitch(target.width) + x)
+        rgb.push(codes[i]!, codes[i + 1]!, codes[i + 2]!)
+      }
+      return { rgb, errors: [...g.uncaptured] }
+    } finally { converter.destroy() }
+  } finally { g.device.destroy() }
 }
 
 /** Hash the native planes, converted RGBA16 and both lumas independently. The synthetic pattern

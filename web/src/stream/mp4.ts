@@ -1,7 +1,7 @@
 /** The clear video track in the fragmented MP4 that @banou/media-player appends to MediaSource.
  * A fragment can contain audio, several movie fragments and more than one run per track. */
 import type { Sample } from './messages.js'
-import { H, W } from '../host.ts'
+import { i420Layout } from '../source/size.ts'
 import { avcCodec, hvcc } from '../play/mkv.ts'
 
 type Box = { type: string, start: number, body: number, end: number }
@@ -55,17 +55,22 @@ const timedField = (v: DataView, b: Box) => {
   return v.getUint32(b.body + at)
 }
 
-// The overlay copies the decoded picture without applying container transforms or tone mapping.
-const checkDisplay = (v: DataView, header: Box, details: Box[]) => {
+// Pixel aspect applies to presentation only. A rotated or cropped track needs a different pixel mapping.
+const checkDisplay = (v: DataView, header: Box, details: Box[], width: number, height: number) => {
   const matrix = version(v, header) ? 52 : 40
   need(header, matrix + 44)
-  const expected = [65536, 0, 0, 0, 65536, 0, 0, 0, 1 << 30, W * 65536, H * 65536]
+  const expected = [65536, 0, 0, 0, 65536, 0, 0, 0, 1 << 30]
   if (expected.some((n, i) => v.getUint32(header.body + matrix + 4 * i) !== n)) fail('Unsupported video display transform.')
+  const dw = v.getUint32(header.body + matrix + 36) / 65536
+  const dh = v.getUint32(header.body + matrix + 40) / 65536
+  let aspect: number | undefined
+  let matrix601 = false
   for (const b of details) {
     if (b.type === 'pasp') {
       need(b, 8)
-      const w = v.getUint32(b.body)
-      if (!w || w !== v.getUint32(b.body + 4)) fail('Live conversion requires square pixels.')
+      const w = v.getUint32(b.body), h = v.getUint32(b.body + 4)
+      if (!w || !h || aspect !== undefined) fail('Invalid video pixel aspect ratio.')
+      aspect = w / h
     } else if (b.type === 'colr') {
       need(b, 10)
       const kind = text(v, b.body)
@@ -75,11 +80,25 @@ const checkDisplay = (v: DataView, header: Box, details: Box[]) => {
       } else if (kind !== 'nclc') fail('Unsupported video colour profile.')
       for (const offset of [4, 6, 8]) {
         const code = v.getUint16(b.body + offset)
-        if (code !== 1 && code !== 2) fail('Live conversion requires BT.709 colour.')
+        if (![1, 2, 5, 6].includes(code)) fail('Live conversion requires SDR BT.709 or BT.601 colour.')
+        if (offset === 8 && (code === 5 || code === 6)) matrix601 = true
       }
     } else if (['clap', 'sinf', 'dvcC', 'dvvC', 'mdcv', 'clli'].includes(b.type)) {
       fail(`Unsupported ${b.type} video metadata.`)
     }
+  }
+  if (!dw || !dh) fail('Invalid video display dimensions.')
+  // Some muxers store the unadjusted sample size in tkhd even with a non-square pasp.
+  const display = aspect === undefined ? dw * height / dh : width * aspect
+  if (display < 0.5 || display > 65535 || (aspect !== undefined && (dw !== width || dh !== height) &&
+    Math.abs(display - dw * height / dh) > 1)) fail('Inconsistent video display dimensions.')
+  // Expand the shorter axis for non-square pixels so no decoded samples are lost.
+  const displayAspectWidth = Math.max(width, Math.round(display))
+  const displayAspectHeight = Math.max(height, Math.round(height * width / display))
+  if (displayAspectHeight > 65535) fail('Invalid video display dimensions.')
+  return {
+    ...((displayAspectWidth !== width || displayAspectHeight !== height) && { displayAspectWidth, displayAspectHeight }),
+    ...(matrix601 && { colorSpace: { matrix: 'smpte170m' as const, fullRange: false } }),
   }
 }
 
@@ -108,9 +127,8 @@ export const videoTrack = (init: ArrayBuffer): VideoTrack => {
   const [entry] = entries
   if (!entry || !['avc1', 'hvc1', 'hev1'].includes(entry.type)) return fail('Live conversion requires H.264 or HEVC video.')
   need(entry, 78)
-  if (v.getUint16(entry.body + 24) !== W || v.getUint16(entry.body + 26) !== H) fail('Live conversion requires 1920 by 1080 video.')
+  const codedWidth = v.getUint16(entry.body + 24), codedHeight = v.getUint16(entry.body + 26)
   const details = boxes(v, entry, 78)
-  checkDisplay(v, display, details)
   const hevc = entry.type !== 'avc1'
   const header = one(details, hevc ? 'hvcC' : 'avcC')
   need(header, hevc ? 23 : 7)
@@ -119,7 +137,9 @@ export const videoTrack = (init: ArrayBuffer): VideoTrack => {
   if ((depth !== 8 && depth !== 10) || (hevc && (description[0] !== 1 || (description[16]! & 3) !== 1 ||
     (description[18]! & 7) + 8 !== depth))) return fail('Expected 8 or 10 bit 4:2:0 video.')
   const codec = hevc ? hvcc(description).codec : avcCodec(description)
-  const config = { codec, description, hardwareAcceleration: 'prefer-software', codedWidth: W, codedHeight: H } as const
+  try { i420Layout({ width: codedWidth, height: codedHeight }, depth) } catch (e) { return fail((e as Error).message) }
+  const config = { codec, description, hardwareAcceleration: 'prefer-software', codedWidth, codedHeight,
+    ...checkDisplay(v, display, details, codedWidth, codedHeight) } as const
   const lengthSize = (description[hevc ? 21 : 4]! & 3) + 1
   const trex = one(boxes(v, one(movie, 'mvex')).filter((b) => {
     if (b.type !== 'trex') return false

@@ -19,6 +19,7 @@ import { displayInterval, feedOf, frameOffset } from '../../src/stream/window.ts
 
 const mock = vi.hoisted(() => ({
   codec: 'avc1.640028',
+  size: {} as { codedWidth?: number, codedHeight?: number },
   pause: vi.fn(), release: vi.fn(), scan: vi.fn(), open: vi.fn(), begin: vi.fn(), close: vi.fn(), paint: vi.fn(),
   display: vi.fn(), destroyed: vi.fn(), draw: vi.fn(), device: vi.fn(), native: vi.fn(), prime: vi.fn(), resume: vi.fn(),
   recheck: vi.fn(), exact: vi.fn(), openKeys: [] as number[],
@@ -29,7 +30,7 @@ vi.mock('../../src/completion.ts', () => ({ checkCompletion: vi.fn() }))
 vi.mock('../../src/source/decode.ts', () => ({ nativeFeed: mock.native, LEAD: 48 }))
 vi.mock('../../src/stream/decoder.ts', () => ({ decoderFrom: async () => ({}), packetReaders: () => vi.fn() }))
 vi.mock('../../src/stream/mp4.ts', () => ({
-  videoTrack: () => ({ config: { codec: mock.codec }, timescale: 90000 }),
+  videoTrack: () => ({ config: { codec: mock.codec, ...mock.size }, timescale: 90000 }),
   videoSamples: (_t: unknown, data: ArrayBuffer, offset: number) => [...new Uint8Array(data)].map((n) => ({
     key: n % 24 === 0, time: 10 + n / 24 + offset, data: Uint8Array.of(n), ...(mock.openKeys.includes(n) && { open: true }),
   })),
@@ -53,6 +54,7 @@ const setup = (pts = start.pts, decoderUrl?: string) => {
 beforeEach(() => {
   vi.resetAllMocks()
   mock.codec = 'avc1.640028'
+  mock.size = {}
   mock.openKeys = []
   vi.stubGlobal('VideoDecoder', vi.fn())
   mock.native.mockResolvedValue(true)
@@ -910,6 +912,52 @@ it('prepares the source before a shot and withholds the pictures until their dis
   handle(clock(1, 0.70))
   await vi.waitFor(() => expect(mock.draw).toHaveBeenCalled())
   expect(mock.prime).toHaveBeenCalledOnce()
+})
+
+it('prepares a UHD pan during a visible pause without presenting it or reading twice on play', async () => {
+  mock.size = { codedWidth: 3840, codedHeight: 2160 }
+  const { handle, frames } = setup(-6)
+  handle({ ...clock(1, 0, false), paused: true })
+  handle(fragment(0, 73))
+  await vi.waitFor(() => expect(mock.prime).toHaveBeenCalledOnce())
+  expect(mock.paint.mock.calls[0]![1]).toEqual({ width: 3840, height: 2160 })
+  expect(mock.draw).not.toHaveBeenCalled()
+  expect(frames()).toHaveLength(0)
+  handle(clock(1, 0))
+  handle(clock(1, 3.8))
+  await vi.waitFor(() => expect(frames().length).toBeGreaterThan(0))
+  expect(mock.prime).toHaveBeenCalledOnce()
+  expect(frames()[0]!.join.cut).toBe(4)
+})
+
+it('never transfers a primed UHD picture during a pause or after backgrounding', async () => {
+  mock.size = { codedWidth: 3840, codedHeight: 2160 }
+  const { handle, frames } = setup(-9.8)
+  const ready = Promise.withResolvers<void>()
+  mock.prime.mockReturnValueOnce(ready.promise)
+  handle({ ...clock(1, 0, false), paused: true })
+  handle(fragment(0, 73))
+  await vi.waitFor(() => expect(mock.prime).toHaveBeenCalledOnce())
+  handle({ ...clock(2, 0, false), paused: true, background: true })
+  ready.resolve()
+  await vi.waitFor(() => expect(mock.display).toHaveBeenCalledOnce())
+  expect(mock.close).toHaveBeenCalledOnce()
+  expect(mock.draw).not.toHaveBeenCalled()
+  expect(frames()).toHaveLength(0)
+})
+
+it('counts elapsed playback during cold preparation towards the colour wait', async () => {
+  const { handle, frames } = setup(-9.15)
+  const ready = Promise.withResolvers<void>()
+  mock.prime.mockReturnValueOnce(ready.promise)
+  const tick = (t: number) => handle({ ...clock(1, t), measuringColour: true })
+  tick(0)
+  handle(fragment(0, 73))
+  await vi.waitFor(() => expect(mock.prime).toHaveBeenCalledOnce())
+  tick(0.81)
+  ready.resolve()
+  await vi.waitFor(() => expect(frames().length).toBeGreaterThan(0))
+  expect(frames()[0]!.join.cut).toBeCloseTo(0.85)
 })
 
 it('fills the selected buffer before an upcoming cut without relying on an entry confirmation', async () => {

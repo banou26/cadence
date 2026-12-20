@@ -5,7 +5,7 @@ import type { Role, Source } from './lint.ts'
  * interval.wgsl in step 5, audited and pinned (the scout's and the bound's interval residual). */
 export const PINNED = ['fft.wgsl', 'peaks.wgsl', 'maps.wgsl', 'align.wgsl', 'normal.wgsl', 'pairs.wgsl', 'identity.wgsl',
   'double.wgsl', 'measure.wgsl', 'vote.wgsl', 'tracks.wgsl', 'evidence.wgsl', 'drag.wgsl', 'gate.wgsl', 'holds.wgsl', 'small.wgsl',
-  'i420.wgsl', 'luma32.wgsl', 'interval.wgsl']
+  'i420.wgsl', 'yuv.wgsl', 'resize.wgsl', 'luma32.wgsl', 'interval.wgsl']
 
 /** The files the plan audits (steps 5 and 9): pinned where they decide, else moved to NOT_PINNED with the reason. */
 export const AUDITED = ['seam.wgsl', 'output.wgsl']
@@ -41,11 +41,12 @@ export const VIRTUAL: Source[] = [
 /** Every module the host compiles (the files joined in order), read from src: seeds, scout, link, gate, analyse,
  * render and source. A file's names resolve in the modules it is compiled in; a site counts if it counts in any. */
 export const MODULES: string[][] = [
-  ['arithmetic.wgsl', 'i420.wgsl'],
+  ['arithmetic.wgsl', 'yuv.wgsl', 'i420.wgsl'],
+  ['resize.wgsl'],
   ['arithmetic.wgsl', 'rgba.wgsl'],
-  ['arithmetic.wgsl', 'output.wgsl', 'ranges.wgsl', 'layout', 'render.wgsl'],
-  ['arithmetic.wgsl', 'output.wgsl', 'ranges.wgsl', 'layout', 'render.wgsl', 'gate.wgsl'],
-  ['arithmetic.wgsl', 'output.wgsl', 'ranges.wgsl', 'layout', 'render.wgsl', 'seam.wgsl'],
+  ['arithmetic.wgsl', 'output.wgsl', 'ranges.wgsl', 'layout', 'yuv.wgsl', 'render.wgsl'],
+  ['arithmetic.wgsl', 'output.wgsl', 'ranges.wgsl', 'layout', 'yuv.wgsl', 'render.wgsl', 'gate.wgsl'],
+  ['arithmetic.wgsl', 'output.wgsl', 'ranges.wgsl', 'layout', 'yuv.wgsl', 'render.wgsl', 'seam.wgsl'],
   ['colour.wgsl', 'draw.wgsl'],
   ['size', 'output.wgsl', 'colour.wgsl', 'live.wgsl'],
   ['arithmetic.wgsl', 'luma32.wgsl'],

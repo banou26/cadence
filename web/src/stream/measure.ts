@@ -19,8 +19,9 @@ import { pacer } from '../pace.ts'
 import { outputsIn } from '../record/index.ts'
 import { instantsOf } from '../record/timeline.ts'
 import { scout } from '../scout/index.ts'
-import { frameReader, I420_BYTES } from '../source/decode.ts'
+import { frameReader } from '../source/decode.ts'
 import { frameSource } from '../source/index.ts'
+import { i420Layout, sourceSize } from '../source/size.ts'
 import { tapForget, tapHashes, tapOn, tapSha, tapStage } from '../stages.ts'
 import { planeWindow } from './planes.ts'
 import { jointOf, MARGIN, outputSpan, PIECE, pieceAt, type Piece } from './pieces.ts'
@@ -78,7 +79,8 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
   const find = await cutScan({ ...g, timestamps: false }, false, hooks.yield)
   const sc = await scout(g, pacer(12, 'refine', 'zoom Q', 'zoom H'), hooks.yield).catch((error: unknown) => { find.destroy(); throw error })
   const readers = stream.planes ? 2 : 1
-  const saved = planeWindow(I420_BYTES * (stream.track.depth === 10 ? 2 : 1), readers * 640 * 1024 * 1024, readers * 120)
+  const { bytes } = i420Layout(sourceSize(stream.track.config), stream.track.depth)
+  const saved = planeWindow(bytes, readers * 640 * 1024 * 1024, readers * 120)
   const timing = timingFor()
   let next = -1
   let discardUntilCut = false
@@ -220,7 +222,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       late = shot ? overrun(done) : undefined
       // WebCodecs has one shared window. Only lend it to the renderer when uploads can
       // start now, so an early approval cannot evict the next shot's analysis frames.
-      const immediate = stream.planes || final || (done.playing && start < done.time + displayLead(done.rate))
+      const immediate = stream.planes || final || (done.playing && start < done.time + displayLead(done.rate, stream.track))
       return {
         first: a, last: b, reason: shot ? 'moved' : j.autoRefusal ?? j.gate?.why ?? j.reason, shot, checked, independentShare,
         take: !part && immediate ? () => saved.take(a, b) : undefined,

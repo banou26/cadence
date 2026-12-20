@@ -5,8 +5,9 @@
 import type { Policy, Shot } from '../record/index.ts'
 import type { Curve, Matrix, Track } from '../record/track.ts'
 
-import { f32, H, unnormalized, W, WHITE } from '../host.ts'
+import { f32, unnormalized, WHITE } from '../host.ts'
 import { UNIT } from '../source/host.ts'
+import { REFERENCE, type Size } from '../source/size.ts'
 import { bracketsOf, nearest } from '../record/timeline.ts'
 import { axisOf, curveOf, IDENTITY, inv3, isTranslation, matrixOf, mul, normalized, sample, stands, taps } from '../record/track.ts'
 
@@ -102,8 +103,8 @@ export const moveOf = (a: Matrix): Move => {
 
 /** Display the prepared source frame unchanged. Sampling the camera curve at n
  * can still move a drawing when the track steps on twos or threes. */
-export const sourcePlan = (n: number): Plan => ({
-  n, t: n, other: undefined, leadTrack: 0, lead: moveOf(IDENTITY), rect: [0, W, 0, H],
+export const sourcePlan = (n: number, size: Size = REFERENCE): Plan => ({
+  n, t: n, other: undefined, leadTrack: 0, lead: moveOf(IDENTITY), rect: [0, size.width, 0, size.height],
   own: 0, candidates: [], readings: [], samples: [IDENTITY],
 })
 
@@ -230,10 +231,25 @@ export const ownMask = (a: Matrix, [h, w]: [number, number]): number => {
   return far.reduce((bits, depth, i) => depth > eps && depth < strip ? bits | (1 << i) : bits, 0)
 }
 
-/** The shot's tracks, their curves and the requested treatment of thin strips, made once. */
-export const shotOf = (shot: Shot, fill?: Policy['fill']) => {
+// The motion checks work in the reference raster. Evaluate the curve there first,
+// then conjugate by the map from one set of pixel centres to the other.
+const displayGrid = ([h, w]: Track['size'], display?: Size) => {
+  if (!display || (display.width === w && display.height === h)) return
+  const x = display.width / w, y = display.height / h
+  const forward = [x, 0, (x - 1) / 2, 0, y, (y - 1) / 2, 0, 0, 1]
+  const back = inv3(forward)
+  const project = (m: Matrix) => m[8] === 1 && isTranslation(m, 0)
+    ? [1, 0, x * m[2]!, 0, 1, y * m[5]!, 0, 0, 1]
+    : mul(mul(forward, m), back)
+  return { size: [display.height, display.width] as Track['size'], project }
+}
+
+/** The shot's tracks, curves, treatment of thin strips and optional presentation raster, made once. */
+export const shotOf = (shot: Shot, fill?: Policy['fill'], display?: Size) => {
   const { tracks, lead, tau } = shot.moved!
-  return { tracks, lead, tau, curves: tracks.map((t) => curveOf(t)), count: shot.frames[1] - shot.frames[0] + 1, ...(fill && { fill }) }
+  const grid = display && displayGrid(tracks[lead]!.size, display)
+  return { tracks, lead, tau, curves: tracks.map((t) => curveOf(t)), count: shot.frames[1] - shot.frames[0] + 1,
+    ...(fill && { fill }), ...(grid && { grid }) }
 }
 export type Moved = ReturnType<typeof shotOf> & { measureEdge?: boolean }
 
@@ -245,14 +261,16 @@ const judgedOf = new WeakMap<Moved, { n: number, entries: Map<number, Judged>, i
 
 /** Everything the card needs of output at shot-local time `t`. */
 export const planOf = (s: Moved, t: number, keepAll = false): Plan => {
-  const { tracks, lead, curves, count } = s
-  const size = tracks[0]!.size
+  const { tracks, lead, curves, count, grid } = s
+  const size = grid?.size ?? tracks[0]!.size
   const n = nearest(t, count)
   const now = bracketsOf(t, count)
-  const samples = matrixAt(tracks, curves, t)
+  const at = matrixAt(tracks, curves, t)
+  const samples = grid ? at.map(grid.project) : at
+  const frameOf = grid ? (track: Track, index: number) => grid.project(matrixOf(track, index)) : matrixOf
   const leadTrack = tracks[lead]!
   const inverses = samples.map(inv3)
-  const source = matrixOf(leadTrack, n)
+  const source = frameOf(leadTrack, n)
   const a = mul(source, inverses[lead]!)
   const move = moveOf(a)
   const rect = separable(a) ? rectOf(a, size) : undefined
@@ -270,7 +288,7 @@ export const planOf = (s: Moved, t: number, keepAll = false): Plan => {
   }
   const candidates: Candidate[] = []
   for (const m of order) {
-    const frame = matrixOf(leadTrack, m)
+    const frame = frameOf(leadTrack, m)
     const am = mul(frame, inverses[lead]!)
     const rectM = separable(am) ? rectOf(am, size) : undefined
     const reach = s.measureEdge && rectM ? rectOf(am, size, 0.5) : undefined
@@ -295,7 +313,7 @@ export const planOf = (s: Moved, t: number, keepAll = false): Plan => {
   for (const f of now) {
     tracks.forEach((track, i) => {
       const primary = f === n && i === lead
-      const am = primary ? a : mul(matrixOf(track, f), inverses[i]!)
+      const am = primary ? a : mul(frameOf(track, f), inverses[i]!)
       const still = stands(am)
       let positions
       if (separable(am)) {

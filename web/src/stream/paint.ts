@@ -6,10 +6,10 @@ import type { DisplayColour } from './messages.ts'
 import type { PlaybackShot } from './selection.ts'
 
 import { gpuWait } from '../completion.ts'
-import { H, W } from '../host.ts'
+import { largePicture, REFERENCE, type Size } from '../source/size.ts'
 import { nearest, timeOf } from '../record/timeline.ts'
 import { FAR, planOf, shotOf, sourcePlan } from '../render/host.ts'
-import { directDrawer, engine, LAYERS } from '../render/index.ts'
+import { directDrawer, engine } from '../render/index.ts'
 import { units16 } from '../source/host.ts'
 import { frameSource } from '../source/index.ts'
 import { UnverifiedPictures } from './unverified.ts'
@@ -27,14 +27,16 @@ export const requiredRange = (n: number, count: number, through: number) => {
  * After a jump the final contiguous run can be shorter than the texture array. */
 export const firstReusable = (store: Int32Array, through: number) => {
   let first = through + 1
-  while (first > 0 && store[(first - 1) % LAYERS] === first - 1) first--
+  while (first > 0 && store[(first - 1) % store.length] === first - 1) first--
   return first === 0 ? 0 : first + FAR
 }
 
 /** Draw checked poses and unmodified source drawings without touching the video's clock or audio. */
-export const paintOn = async (g: Gpu) => {
-  const surface = new OffscreenCanvas(W, H)
-  const [d, e] = await Promise.all([directDrawer(g, surface), engine(g, 'reference', units16(), 2)])
+export const paintOn = async (g: Gpu, size: Size = REFERENCE) => {
+  const surface = new OffscreenCanvas(size.width, size.height)
+  const compact = largePicture(size)
+  const [d, e] = await Promise.all([directDrawer(g, surface, size), engine(g, compact ? 'i420' : 'reference', units16(), 2, size)])
+  let cold = size.width !== REFERENCE.width || size.height !== REFERENCE.height
   let src: FrameSource | undefined
   const close = () => {
     src?.close()
@@ -49,11 +51,11 @@ export const paintOn = async (g: Gpu) => {
     if (pixels) data.feed.planes = pixels(data.base)
     let base = data.base, shift = 0
     const first = origin + frameOffset(s)
-    let m = shotOf(shot, 'own')
+    let m = shotOf(shot, 'own', size)
     let held = new Set(shot.moved.held?.map((h) => h.k))
     let sourceHolds = shot.sourceHolds
     const read = await frameSource(g, data.feed, {
-      native: true, luma: false,
+      native: true, luma: false, display: { ...size, compact },
       onCard: (n, rgb, kind) => {
         // The decoder's output kind is the same for every shot of a run, so a mismatch ends the run.
         if (!kind.native || (kind.depth ?? 8) !== (s.track.depth ?? 8)) throw new Error('The renderer did not receive matching native colour.')
@@ -74,7 +76,7 @@ export const paintOn = async (g: Gpu) => {
       base = more.base
       shift = a - origin
       shot = next
-      m = shotOf(next, 'own')
+      m = shotOf(next, 'own', size)
       held = new Set(next.moved.held?.map((h) => h.k))
       sourceHolds = next.sourceHolds
       prepared = -1
@@ -98,20 +100,8 @@ export const paintOn = async (g: Gpu) => {
       if (result.verdict !== 'frames') throw new UnverifiedPictures('The player could not verify the pictures needed for this shot.')
       through = shift + next.last
     }
-    const prime = async (k: number) => {
-      if (read !== src || k < shot.first || k >= shot.first + shot.outputs) return
-      await supply(nearest(timeOf(k, [2, 5]) - (first + shift), m.count), false)
-    }
-    const draw = async (k: number, colour: DisplayColour = 'bt709') => {
-      if (read !== src || k <= previous || k < shot.first || k >= shot.first + shot.outputs) return
-      previous = k
-      const interval = displayInterval(s, k, shot.first, shot.outputs, held, sourceHolds, shot)
-      const t = timeOf(k, [2, 5]) - (first + shift)
-      const n = nearest(t, m.count)
-      if (!interval || interval.frame !== n + origin + shift) return
-      await supply(n, true)
-      if (read !== src) return
-      const plan = interval.sourceOnly ? sourcePlan(n) : planOf(m, t)
+    const render = async (plan: ReturnType<typeof planOf>, colour: DisplayColour) => {
+      const { n } = plan
       const prep = prepared === n ? undefined : e.prepare(n, shift)
       const out = e.outputDirect(plan, m.tau, shift)
       const encoder = g.device.createCommandEncoder()
@@ -126,8 +116,31 @@ export const paintOn = async (g: Gpu) => {
       d.encode(encoder, out, colour)
       g.device.queue.submit([encoder.finish()])
       await gpuWait(g.device, g.device.queue.onSubmittedWorkDone())
-      if (read !== src) return
+      cold = false
       if (g.uncaptured.length) throw new Error(g.uncaptured[0])
+    }
+    const at = (k: number) => timeOf(k, [2, 5]) - (first + shift)
+    const prime = async (k: number) => {
+      if (read !== src || k < shot.first || k >= shot.first + shot.outputs) return
+      const n = nearest(at(k), m.count)
+      await supply(n, false)
+      if (!cold || read !== src) return
+      // New raster pipelines and large buffers can stall the first draw well beyond
+      // the queue horizon. Exercise them before the cut, without posting a picture.
+      const next = k + 1 < shot.first + shot.outputs && nearest(at(k + 1), m.count) === n ? k + 1 : k
+      await render(planOf(m, at(next)), 'bt709')
+    }
+    const draw = async (k: number, colour: DisplayColour = 'bt709') => {
+      if (read !== src || k <= previous || k < shot.first || k >= shot.first + shot.outputs) return
+      previous = k
+      const interval = displayInterval(s, k, shot.first, shot.outputs, held, sourceHolds, shot)
+      const t = at(k)
+      const n = nearest(t, m.count)
+      if (!interval || interval.frame !== n + origin + shift) return
+      await supply(n, true)
+      if (read !== src) return
+      await render(interval.sourceOnly ? sourcePlan(n, size) : planOf(m, t), colour)
+      if (read !== src) return
       return { ...interval, image: surface.transferToImageBitmap() }
     }
     return { prime, draw, resume, follow, close: () => { if (read === src) close() } }

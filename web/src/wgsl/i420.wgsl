@@ -1,4 +1,4 @@
-// The reference's 8 or 10 bit BT.709 limited range to rgb48le at 1920 x 1080. Two adjacent pixels
+// The reference's 8 or 10 bit BT.709 limited range to rgb48le. Two adjacent pixels
 // share chroma. The vertical filter and colour coefficients are measured in web/NOTES.md.
 // (pin1, step 3) The colour is integers alone; the luma is arithmetic.wgsl's luma16P (the same rounded operations as
 // luma16), its zero `lumaRow.zero`, the uniform scan and linkLuma already bind (the host writes the bits 0x00000000).
@@ -16,8 +16,10 @@ fn sampleAt(i: u32) -> i32 {
 }
 
 fn uv(x: u32, row: i32) -> vec2i {
-  let i = W * H + u32(clamp(row, 0, i32(H / 2u) - 1)) * (W / 2u) + x;
-  return vec2i(sampleAt(i), sampleAt(i + W * H / 4u));
+  let stride = (W + 1u) / 2u;
+  let rows = (H + 1u) / 2u;
+  let i = W * H + u32(clamp(row, 0, i32(rows) - 1)) * stride + x;
+  return vec2i(sampleAt(i), sampleAt(i + stride * rows));
 }
 
 // The first two even lines have their own end weights. Both depths enter the matrix on the same scale.
@@ -28,25 +30,37 @@ fn chroma(x: u32, y: u32) -> vec2i {
   let b = uv(x, row);
   let c = uv(x, row + step);
   let d = uv(x, row + 2 * step);
-  var sum = -346 * a + 3572 * b + 985 * c - 115 * d;
-  if (y == 0u) { sum = 4432 * b - 336 * a; }
-  if (y == 2u) { sum = -336 * a + 3473 * b + 959 * c; }
-  return (sum >> vec2u(select(3u, 5u, TEN))) - vec2i(65536);
+  return filteredUV(a, b, c, d, y, TEN);
 }
 
-// Centering Y at 128 keeps the signed sum in i32 even outside the gamut. At neutral
-// chroma, Y=128 gives 33386.5, so adding the half unit for rounding leaves an integer.
 fn pixel(i: u32, colour: vec3i) -> vec2u {
-  let y = (sampleAt(i) - select(128, 512, TEN)) * (9539 * select(512, 128, TEN));
-  let scaled = ((vec3i(y) + colour) >> vec3u(14u)) + vec3i(33387);
-  let c = vec3u(clamp(scaled, vec3i(0), vec3i(65535)));
+  let c = rgbCodes(sampleAt(i) * select(4, 1, TEN), colour);
   return vec2u(c.r | (c.g << 16u), c.b | 0xffff0000u);
 }
 
 fn convertPair(g: vec3u, i: u32) -> vec4u {
   let pair = chroma(g.x, g.y);
-  let colour = vec3i(14686 * pair.y, -1747 * pair.x - 4366 * pair.y, 17305 * pair.x);
+  let colour = uvColour(pair);
   return vec4u(pixel(i, colour), pixel(i + 1u, colour));
+}
+
+// Preserve all six samples of a 2 by 2 cell in one rg32uint texel.
+fn packedRow(i: u32, last: u32, chromaCode: i32) -> u32 {
+  let scale = select(4u, 1u, TEN);
+  return (u32(sampleAt(i)) * scale) | ((u32(sampleAt(last)) * scale) << 10u) | ((u32(chromaCode) * scale) << 20u);
+}
+
+@compute @workgroup_size(16, 16)
+fn pack420(@builtin(global_invocation_id) g: vec3u) {
+  let x = 2u * g.x;
+  let y = 2u * g.y;
+  if (x >= W || y >= H) { return; }
+  let pair = uv(g.x, i32(g.y));
+  let next = select(0u, 1u, x + 1u < W);
+  let a = y * W + x;
+  let b = min(y + 1u, H - 1u) * W + x;
+  let pitch = ((W + 63u) / 64u) * 32u;
+  rgb[g.y * pitch + g.x] = vec2u(packedRow(a, a + next, pair.x), packedRow(b, b + next, pair.y));
 }
 
 fn storePair(i: u32, p: vec4u) {
@@ -56,9 +70,12 @@ fn storePair(i: u32, p: vec4u) {
 
 @compute @workgroup_size(16, 16)
 fn main(@builtin(global_invocation_id) g: vec3u) {
-  if (g.x >= W / 2u || g.y >= H) { return; }
+  if (2u * g.x >= W || g.y >= H) { return; }
   let i = g.y * W + 2u * g.x;
-  storePair(i, convertPair(g, i));
+  let at = g.y * ((W + 31u) & ~31u) + 2u * g.x;
+  let pair = convertPair(g, i);
+  rgb[at] = pair.xy;
+  if (2u * g.x + 1u < W) { rgb[at + 1u] = pair.zw; }
 }
 
 // Use the clipped RGB codes, including the chroma filter's rounding, exactly as rgba.wgsl reads them.

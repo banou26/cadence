@@ -6,6 +6,7 @@
 // texel(): the reference's frames (rgba16uint, through its to_float table or an exactly matching scale) or the tab's own bytes
 // (rgba8uint, through the repair of spec 5.2)
 override REFERENCE: bool = false;
+override PACKED_420: bool = false;
 const INF: f32 = 3.0e38;
 
 // a frame that may fill the border: mv moves it to the instant; judge reads frame n's pixels in it (M(m) M(n)^-1), from
@@ -44,9 +45,29 @@ struct Plan {
 fn cx(x: i32) -> i32 { return clamp(x, 0, i32(W) - 1); }
 fn cy(y: i32) -> i32 { return clamp(y, 0, i32(H) - 1); }
 
+fn cellAt(layer: u32, x: i32, y: i32) -> vec2u {
+  return textureLoad(store, vec2i(x, clamp(y, 0, i32((H - 1u) / 2u))), layer, 0).xy;
+}
+
+fn unpack420(layer: u32, x: i32, y: i32) -> vec3u {
+  let column = x / 2;
+  let row = y / 2;
+  let step = select(-1, 1, (y & 1) != 0);
+  let a = cellAt(layer, column, row - step);
+  let b = cellAt(layer, column, row);
+  let c = cellAt(layer, column, row + step);
+  let d = cellAt(layer, column, row + 2 * step);
+  let shift = vec2u(20u);
+  let uv = filteredUV(vec2i(a >> shift), vec2i(b >> shift), vec2i(c >> shift), vec2i(d >> shift), u32(y), true);
+  let code = (b[y & 1] >> (10u * u32(x & 1))) & 1023u;
+  return rgbCodes(i32(code), uvColour(uv));
+}
+
 // The working value of a frame's pixel, the edge repeated.
 fn texel(layer: u32, x: i32, y: i32) -> vec3f {
-  let p = textureLoad(store, vec2i(cx(x), cy(y)), layer, 0);
+  var p: vec3u;
+  if (PACKED_420) { p = unpack420(layer, cx(x), cy(y)); }
+  else { p = textureLoad(store, vec2i(cx(x), cy(y)), layer, 0).rgb; }
   if (REFERENCE) {
     if (colour.unit16 > 0.0) { return fma(vec3f(p.rgb), vec3f(colour.unit16), vec3f(colour.zero)); }
     return vec3f(table[p.r], table[p.g], table[p.b]);
@@ -440,9 +461,10 @@ fn reachOf(x: i32, y: i32, came: u32) {
   if (piece != last && u32(along) >= length - 64u) { reachPiece(at + last, depth); }
 }
 
-fn ringCount(s: u32) -> u32 { return select(u32(RING) * W, u32(RING) * H, s < 2u); }
+fn ringDepth(s: u32) -> u32 { return min(u32(RING), select(H, W, s < 2u)); }
+fn ringCount(s: u32) -> u32 { return ringDepth(s) * select(W, H, s < 2u); }
 fn ringPixel(s: u32, i: u32) -> vec2i {
-  let r = u32(RING);
+  let r = ringDepth(s);
   if (s == 0u) { return vec2i(i32(i % r), i32(i / r)); }
   if (s == 1u) { return vec2i(i32(W - r + i % r), i32(i / r)); }
   if (s == 2u) { return vec2i(i32(i % W), i32(i / W)); }

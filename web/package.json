@@ -12,6 +12,7 @@
     "check": "vp check --no-fmt",
     "test": "vp test run --project unit",
     "test:player": "node tests/stream/installed.ts",
+    "test:sizes": "node tests/stream/installed.ts --sizes",
     "check:scenes": "node tests/stream/scenes.ts",
     "test:scenes": "node tests/stream/installed.ts --scenes",
     "test:gpu": "rig/run.sh vp test run --project gpu",

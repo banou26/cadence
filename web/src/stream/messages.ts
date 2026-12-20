@@ -5,6 +5,7 @@ export type DisplayColour = 'bt709' | 'bt601' | 'bt601-truncated' | 'bt709-srgb'
 export type Swatch = {
   type: 'swatch', time: number, depth: 8 | 10, width: number, height: number,
   codes: Uint16Array<ArrayBuffer>, neutral?: boolean,
+  matrix?: 'bt709' | 'bt601',
 }
 
 /** A final range of this source that survived a backwards seek, on the media clock. */
@@ -72,6 +73,8 @@ export type Sample = { time: number, key: boolean, open?: boolean, data: Uint8Ar
 
 export type Clock = {
   type: 'clock', epoch: number, time: number, playing: boolean, rate: number, mode: CadenceMode,
+  /** A paused video ready for playback. A stall or seek cannot request preparation. */
+  paused?: boolean,
   /** Target lead for finished pictures, in milliseconds at normal speed. */
   bufferMs?: number,
   /** Enable overlapping analysis windows for complete shots longer than 360 frames. */
@@ -80,7 +83,7 @@ export type Clock = {
   joined?: number,
   /** The page needs continuous coverage again before resuming the joined shot. */
   recovering?: boolean,
-  colour?: DisplayColour, measuringColour?: boolean, revision: number, background?: boolean, ended?: boolean,
+  colour?: DisplayColour, measuringColour?: boolean, sampleColour?: boolean, revision: number, background?: boolean, ended?: boolean,
 }
 export type Input =
   | ({ type: 'give-end' } & BufferedEnd)

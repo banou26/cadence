@@ -14,6 +14,12 @@ The arrow beside the switch opens the profiles and checks. With **Anime** on, tr
 **Auto** first. Checked camera moves can become smoother while the original drawings
 keep their timing. **Anime** off selects FlyHigh for other video.
 
+Live analysis works across source sizes, including older 4:3 and anamorphic SD
+video. The overlay keeps the video's aspect ratio. It uses the original pixels
+through 4K UHD and scales larger pictures to fit the GPU working buffers.
+The [supported formats](./web/library/README.md#scope-of-this-alpha) describe
+the frame rates, colour and decoder requirements.
+
 If a pan briefly switches back to the original, try **Advanced → Playback buffer**
 with **Anime** on. You can change it while watching, from 100 to 1000 ms. The
 default is 300 ms. Try 500 ms first, then 700 ms for longer pauses in frame

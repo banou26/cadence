@@ -14,6 +14,44 @@ const decoder = process.env.CADENCE_DECODER
 const ffmpeg = (args: string[], input?: Uint8Array) =>
   execFileSync('ffmpeg', ['-v', 'error', '-nostdin', ...args], { input, maxBuffer: 120 << 20 })
 
+it.skipIf(!decoder).for([
+  [720, 480, false], [854, 478, false], [1280, 720, true], [3840, 2160, true],
+] as const)('decodes the complete portable picture at %j and checks its size against the track', { timeout: 60_000 }, async ([w, h, hevc]) => {
+  const format = hevc ? 'yuv420p10le' : 'yuv420p'
+  const matrix = h < 500 ? 'smpte170m' : 'bt709'
+  const data = ffmpeg([
+    '-f', 'lavfi', '-i', `testsrc2=s=${w}x${h}:r=24`, '-frames:v', '3', '-threads', '2', '-preset', 'ultrafast',
+    '-c:v', hevc ? 'libx265' : 'libx264', '-pix_fmt', format, '-colorspace', matrix, '-color_range', 'tv',
+    '-color_primaries', matrix, '-color_trc', matrix,
+    ...(hevc ? ['-x265-params', 'log-level=error:pools=1:frame-threads=2'] : []),
+    '-movflags', 'empty_moov+default_base_moof+frag_keyframe', '-f', 'mp4', '-',
+  ])
+  const bytes = new Uint8Array(data).buffer
+  const track = videoTrack(bytes)
+  const movie = windowOf(track, 0)
+  append(movie, videoSamples(track, bytes, 0), true)
+  const { feed } = feedOf(movie, 0, 2)!
+  const module = await WebAssembly.compile(new Uint8Array(readFileSync(decoder!)))
+  const factory = packetReaders(module, track.config.description as Uint8Array, hevc, track.depth)
+  const reference = ffmpeg(['-threads', '2', '-i', 'pipe:0', '-pix_fmt', format, '-f', 'rawvideo', '-'], data)
+  const length = w * h * (hevc ? 3 : 1.5)
+  expect(reference.length).toBe(3 * length)
+  const reader = factory(feed, {})
+  const seen: number[] = []
+  await reader.range(0, 2, async (n, picture) => {
+    expect(picture.byteLength).toBe(length)
+    expect(Buffer.compare(picture, reference.subarray(n * length, (n + 1) * length))).toBe(0)
+    seen.push(n)
+  })
+  reader.close()
+  expect(seen).toEqual([0, 1, 2])
+  const wrong = packetReaders(module, track.config.description as Uint8Array, hevc, track.depth)(
+    { ...feed, config: { ...feed.config, codedWidth: w + 2 } }, {})
+  try {
+    await expect(wrong.range(0, 0, async () => {})).rejects.toThrow(/dimension/)
+  } finally { wrong.close() }
+})
+
 it.skipIf(!decoder).for(['AVC', 'HEVC'] as const)('the portable %s decoder agrees with native FFmpeg across B frames, resets and seeks', { timeout: 60_000 }, async (name) => {
   const hevc = name === 'HEVC'
   const format = hevc ? 'yuv420p10le' : 'yuv420p'

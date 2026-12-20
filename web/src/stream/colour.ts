@@ -90,8 +90,9 @@ export const displayColour = ({ codes, depth, neutral }: Swatch, shown: Uint8Cla
 }
 
 /** Compare a few frames already presented by the video element. Nothing is uploaded or persisted.
- * Two agreeing reports are required. Unavailable or unreadable surfaces keep the reference colours. */
-export const matchVideo = (video: HTMLVideoElement, send: (value: DisplayColour) => void, probe?: (time: number) => boolean) => {
+ * Two agreeing reports are required. Unavailable or unreadable surfaces keep the declared matrix. */
+export const matchVideo = (video: HTMLVideoElement, send: (value: DisplayColour) => void, probe?: (time: number) => boolean,
+  fallback: Swatch['matrix'] = 'bt709') => {
   let context: OffscreenCanvasRenderingContext2D | null | undefined
   let candidate: DisplayColour | undefined
   let tries = 0, grey = 0, done = false
@@ -113,7 +114,7 @@ export const matchVideo = (video: HTMLVideoElement, send: (value: DisplayColour)
     if (result && result === candidate) return finish(result)
     if (usesTransfer(result) && usesTransfer(candidate)) return finish('bt709-srgb')
     candidate = result
-    if (++tries >= 8) finish('bt709')
+    if (++tries >= 8) finish(fallback)
   }
   const surface = (time: number, grid?: Uint8ClampedArray) => {
     if (!pending || time !== pending.sample.time) return
@@ -134,7 +135,7 @@ export const matchVideo = (video: HTMLVideoElement, send: (value: DisplayColour)
     const { width, height } = sample
     try {
       context ??= new OffscreenCanvas(width, height).getContext('2d', { willReadFrequently: true })
-      if (!context) return finish('bt709')
+      if (!context) return finish(fallback)
       context.imageSmoothingEnabled = false
       context.drawImage(video, 0, 0, width, height)
       const result = displayColour(sample, context.getImageData(0, 0, width, height).data)
@@ -142,7 +143,7 @@ export const matchVideo = (video: HTMLVideoElement, send: (value: DisplayColour)
       if ((!result || result === 'bt709') && probe?.(sample.time)) pending = { sample, result }
       else record(result)
     } catch {
-      finish('bt709')
+      finish(fallback)
     }
   }
   return { add, present, surface, waiting: () => pending !== undefined || queue.length > 0 }

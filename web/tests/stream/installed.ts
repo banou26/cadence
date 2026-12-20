@@ -9,9 +9,11 @@ import { homedir } from 'node:os'
 import { resolve } from 'node:path'
 import { chromium, webkit } from 'playwright'
 import { checkScenes } from './scenes.ts'
+import { checkSizes } from './sizes.ts'
 
 const scenesOnly = process.argv[2] === '--scenes'
-const [root, clip, engine = 'chromium', ...ids] = process.argv.slice(scenesOnly ? 3 : 2)
+const sizesOnly = process.argv[2] === '--sizes'
+const [root, clip, engine = 'chromium', ...ids] = process.argv.slice(scenesOnly || sizesOnly ? 3 : 2)
 if (!root || !clip) throw new Error('Pass the built example directory and ' + (scenesOnly ? 'the private scene directory.' : 'the synthetic live.mkv from clip.py.'))
 const cdp = process.env.CADENCE_RIG_CDP
 if (engine !== 'chromium' && engine !== 'webkit') throw new Error('Choose chromium or webkit.')
@@ -201,15 +203,16 @@ try {
     : engine === 'webkit' ? await webkit.launch({ headless: true })
     : await chromium.launch({ channel: 'chromium', headless: true, args: ['--mute-audio'] })
   const context = browser.contexts()[0] ?? await browser.newContext()
-  if (!scenesOnly) {
+  if (!scenesOnly && !sizesOnly) {
     for (const fallback of [false, true]) {
       const page = await context.newPage()
       try { await check(page, address, fallback) } finally { await page.close() }
     }
   }
+  if (!scenesOnly) await checkSizes(context, address, resolve(clip), sizesOnly ? ids : [])
   const local = resolve(homedir(), '.local/share/cadence/regressions')
   const directory = scenesOnly ? clip : process.env.CADENCE_CLIPS ?? (existsSync(local) ? local : undefined)
-  if (directory) await checkScenes(context, address, directory, ids)
+  if (!sizesOnly && directory) await checkScenes(context, address, directory, ids)
 } finally {
   server.kill()
   await stopped

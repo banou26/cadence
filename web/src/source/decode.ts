@@ -1,8 +1,8 @@
 import type { Row } from './host.ts'
 
-import { H, W } from '../host.ts'
 import comparison from './check.wasm?url&inline'
-import { FRAME_BYTES, rowOf } from './host.ts'
+import { BT709, FRAME_BYTES, rowOf } from './host.ts'
+import { i420Layout, REFERENCE, sourceSize } from './size.ts'
 
 /** A unit of the stream as the demuxer gives it, in decode order: the frame it shows (its presentation time in source
  * frames) and whether it is a key frame. */
@@ -67,7 +67,7 @@ export type Read = { verdict: 'frames' | 'refused', rejected: number[], failed: 
 
 const RGBA = { format: 'RGBA', colorSpace: 'srgb' } as VideoFrameCopyToOptions
 /** Bytes of the three tightly packed 8 bit planes at the size the converter reads. */
-export const I420_BYTES = W * H * 3 / 2
+export const I420_BYTES = i420Layout(REFERENCE).bytes
 
 let compiled: WebAssembly.Module | null | undefined
 
@@ -97,29 +97,37 @@ export const planeCheck = () => {
   }
 }
 
-const planes = [
-  { offset: 0, stride: W },
-  { offset: W * H, stride: W / 2 },
-  { offset: W * H * 5 / 4, stride: W / 2 },
-]
+const sdr = (tag?: string | null) => tag === 'bt709' || tag === 'smpte170m' || tag === 'bt470bg'
 
-const copyPlanes = async (frame: VideoFrame, bytes: Uint8Array<ArrayBuffer>) => {
-  const { matrix, fullRange, transfer, primaries } = frame.colorSpace
-  if (frame.format !== 'I420' || matrix !== 'bt709' || fullRange !== false ||
-    (transfer != null && transfer !== 'bt709') || (primaries != null && primaries !== 'bt709') ||
-    frame.displayWidth !== W || frame.displayHeight !== H ||
-    frame.visibleRect?.width !== W || frame.visibleRect.height !== H) throw new Error('expected 1080p limited range BT.709 I420')
-  const layout = await frame.copyTo(bytes, { layout: planes })
-  if (layout.length !== 3 || planes.some((p, i) => layout[i]?.offset !== p.offset || layout[i]?.stride !== p.stride)) {
-    throw new Error('unexpected I420 layout')
+const nativeCopy = (config: VideoDecoderConfig) => {
+  const { width, height } = sourceSize(config)
+  const { u, v, stride, bytes } = i420Layout({ width, height })
+  const planes = [{ offset: 0, stride: width }, { offset: u, stride }, { offset: v, stride }]
+  const copy = async (frame: VideoFrame, data: Uint8Array<ArrayBuffer>) => {
+    const { matrix, fullRange, transfer, primaries } = frame.colorSpace
+    if (frame.format !== 'I420' || !sdr(matrix) || fullRange !== false ||
+      (transfer != null && !sdr(transfer)) || (primaries != null && !sdr(primaries)) ||
+      frame.visibleRect?.width !== width || frame.visibleRect.height !== height ||
+      (frame.displayWidth !== width || frame.displayHeight !== height) &&
+      (!config.displayAspectWidth || !config.displayAspectHeight ||
+        Math.abs(frame.displayWidth - frame.displayHeight * config.displayAspectWidth / config.displayAspectHeight) > 1)) {
+      throw new Error('Expected limited range SDR I420 matching the video dimensions.')
+    }
+    const layout = await frame.copyTo(data, { layout: planes })
+    if (layout.length !== 3 || planes.some((p, i) => layout[i]?.offset !== p.offset || layout[i]?.stride !== p.stride)) {
+      throw new Error('unexpected I420 layout')
+    }
+    return layout
   }
-  return layout
+  return { bytes, copy }
 }
 
 // two reads of a frame, word by word
 const equal = (a: Uint8Array, b: Uint8Array) => {
+  if (a.byteLength !== b.byteLength) return false
   const x = new Uint32Array(a.buffer, a.byteOffset, a.byteLength >> 2), y = new Uint32Array(b.buffer, b.byteOffset, b.byteLength >> 2)
   for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return false
+  for (let i = x.length * 4; i < a.byteLength; i++) if (a[i] !== b[i]) return false
   return true
 }
 
@@ -212,9 +220,10 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}, layout: 'rgba
   const tries = options.tries ?? 3
   const unread = options.unread ?? 'close'
   const flushed = options.flushed ?? 'refuse'
-  const size = layout === 'i420' ? I420_BYTES : FRAME_BYTES
-  const copy = layout === 'i420' ? copyPlanes : (frame: VideoFrame, bytes: Uint8Array<ArrayBuffer>) => frame.copyTo(bytes, RGBA)
-  let verifier = options.simd && layout === 'i420' && check === 'again' && !options.observe ? planeCheck() : undefined
+  const native = layout === 'i420' ? nativeCopy(feed.config) : undefined
+  const size = native?.bytes ?? FRAME_BYTES
+  const copy = native?.copy ?? ((frame: VideoFrame, bytes: Uint8Array<ArrayBuffer>) => frame.copyTo(bytes, RGBA))
+  let verifier = options.simd && native && size === I420_BYTES && check === 'again' && !options.observe ? planeCheck() : undefined
   let second = verifier?.second ?? new Uint8Array(size)
   const spare: Uint8Array<ArrayBuffer>[] = []
   const fresh8 = () => spare.pop() ?? new Uint8Array(size)
@@ -362,8 +371,9 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}, layout: 'rgba
       }
       t.copy += performance.now() - c0
       t.reads++
-      const kind: Kind = { format: frame.format, matrix: frame.colorSpace.matrix, ...(layout === 'i420' && { native: true }) }
-      const pending: Pending = { frame, data: rgba, row: rowOf(frame.format, frame.colorSpace.matrix), n, kind }
+      // All native readers give the same unconverted planes to the reference BT.709 analysis.
+      const kind: Kind = { format: frame.format, matrix: native ? 'bt709' : frame.colorSpace.matrix, ...(native && { native: true }) }
+      const pending: Pending = { frame, data: rgba, row: native ? BT709 : rowOf(frame.format, frame.colorSpace.matrix), n, kind }
       // given by a flush: read once for whoever observes, never handed on, and not decoded again (a new decoder gives it
       // by a flush again)
       if (flushed === 'refuse' && byFlush.has(frame)) {
@@ -493,7 +503,7 @@ export type FrameReader = Omit<ReturnType<typeof frameReader>, 'slide'> & { slid
  * the colour range, format, visible size or layout of its frames. Leave the original feed usable on failure. */
 export const nativeFeed = async (feed: Feed, first: number, signal?: AbortSignal): Promise<Feed | undefined> => {
   signal?.throwIfAborted()
-  if (!feed.config.codec?.startsWith('avc1.') || feed.config.codedWidth !== W || feed.config.codedHeight !== H) return
+  if (!feed.config.codec?.startsWith('avc1.') || !feed.config.codedWidth || !feed.config.codedHeight) return
   const config: VideoDecoderConfig = { ...feed.config, hardwareAcceleration: 'prefer-software' }
   const candidate = { ...feed, config }
   let reader: FrameReader | undefined

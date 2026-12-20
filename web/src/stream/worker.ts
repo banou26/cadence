@@ -3,6 +3,7 @@ import type { Command, Decoded } from './ahead.ts'
 import type { Portable } from './decoder.ts'
 
 import { askTap } from '../stages.ts'
+import { i420Layout, REFERENCE } from '../source/size.ts'
 import { decodeGroup } from './ahead.ts'
 import { packetReaders } from './decoder.ts'
 import { session } from './run.ts'
@@ -28,10 +29,11 @@ initial.onmessage = ({ data }) => {
   if (data.type === 'diagnostic-stages') {
     askTap(data, (m) => initial.postMessage(m, []))
   } else if (data.type === 'decoder') {
-    const { module, description, hevc, depth } = data.decoder
+    const { module, description, hevc, depth, size } = data.decoder
     const scope = self as unknown as Scope<Command, Decoded>
-    const readers = packetReaders(module, description, hevc, depth, true)
-    const handle = decodeGroup(readers, (m, t) => scope.postMessage(m, t), depth === 10 ? 16 : 32)
+    const readers = packetReaders(module, description, hevc, depth, size)
+    const slots = Math.floor(32 * i420Layout(REFERENCE).bytes / i420Layout(size, depth).bytes)
+    const handle = decodeGroup(readers, (m, t) => scope.postMessage(m, t), Math.max(1, Math.min(32, slots)))
     scope.onmessage = (e) => handle(e.data)
   } else {
     const scope = self as unknown as Scope<Input, Output>

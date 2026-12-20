@@ -1,0 +1,64 @@
+import type { Page } from 'playwright'
+import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test'
+import { call, openHarness } from '../rig.ts'
+
+let page: Page, close: () => Promise<void>
+beforeAll(async () => { ({ page, close } = await openHarness()) })
+afterAll(async () => close?.())
+
+const channel = (luma10: number, colour = 0) =>
+  Math.max(0, Math.min(65535, (((luma10 - 512) * 9539 * 128 + colour) >> 14) + 33387))
+
+describe.for(['default', 'low-power'] as const)('picture dimensions on %s', (power) => {
+  it.for([8, 10] as const)('rebuilds every %i-bit input sample from compact history without changing the output', async (depth) => {
+    const result = await call(page, 'compareHistory', [power, { width: 321, height: 179 }, depth])
+    expect(result.errors).toEqual([])
+    expect(result.compact).toEqual(result.full)
+  })
+
+  it.for([8, 10] as const)('keeps every %i-bit pixel and the last chroma sample at an odd size', async (depth) => {
+    const size = { width: 35, height: 19 }
+    const scale = depth === 8 ? 1 : 4, y = 35 * 19, uv = 18 * 10
+    const input = Array.from({ length: y + 2 * uv }, (_, i) => i < y ? (64 + i % 96) * scale : 128 * scale)
+    input[input.length - 1] = 136 * scale
+    const { rgb, errors } = await call(page, 'planeGrid', [power, size, size, depth, input])
+    expect(errors).toEqual([])
+    const expected = input.slice(0, y).flatMap((value, i) => {
+      // The last sample contributes to the red and green of the last column
+      // through the four-tap vertical chroma filter, with repeated edge rows.
+      const weight = i % 35 === 34 ? [0, -115, -346, 870, 3226][Math.floor(i / 35) - 14] ?? 0 : 0
+      const luma = value * 4 / scale
+      return [channel(luma, 14686 * weight), channel(luma, -4366 * weight), channel(luma)]
+    })
+    expect(rgb).toEqual(expected)
+  })
+
+  it('averages every sample of a shrinking raster, including all four corners', async () => {
+    const source = { width: 136, height: 36 }, target = { width: 34, height: 18 }
+    const input = Array.from({ length: 136 * 36 * 1.5 }, (_, i) => i < 136 * 36 ? 16 + (i * 23) % 220 : 128)
+    const { rgb, errors } = await call(page, 'planeGrid', [power, source, target, 8, input])
+    const expected: number[] = []
+    for (let y = 0; y < 18; y++) for (let x = 0; x < 34; x++) {
+      let sum = 0
+      for (let j = 0; j < 2; j++) for (let i = 0; i < 4; i++) sum += input[(y * 2 + j) * 136 + 4 * x + i]!
+      const value = channel(Math.round(sum / 2))
+      expected.push(value, value, value)
+    }
+    expect(errors).toEqual([])
+    expect(rgb).toEqual(expected)
+  })
+
+  it('maps an enlargement by pixel centres and retains ten-bit precision', async () => {
+    const source = { width: 18, height: 10 }, target = { width: 36, height: 20 }
+    const input = Array.from({ length: 270 }, (_, i) => i < 180 ? 70 + i * 4 : 512)
+    const { rgb, errors } = await call(page, 'planeGrid', [power, source, target, 10, input])
+    const expected: number[] = []
+    for (let y = 0; y < 20; y++) for (let x = 0; x < 36; x++) {
+      const sx = Math.max(0, Math.min(17, x / 2 - 0.25)), sy = Math.max(0, Math.min(9, y / 2 - 0.25))
+      const value = channel(70 + 4 * (sy * 18 + sx))
+      expected.push(value, value, value)
+    }
+    expect(errors).toEqual([])
+    expect(rgb).toEqual(expected)
+  })
+})

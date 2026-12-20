@@ -10971,3 +10971,38 @@ coefficient on the second step fails it for each model. On the Mac all
 4,545,680 words per configuration matched in both Chromium and WebKit,
 on each adapter preference and both arithmetic settings. A test with no
 observed errors cannot rule out a rarer disagreement.
+
+## Live source sizes, 21 December 2026
+
+The MP4 reader used to stop at the dimensions in the sample entry, before
+opening a decoder. The old native reader, portable decoder, scan slots,
+colour probes and display also assumed a full HD picture. In the new path
+only the analysis grid has that shape (DESIGN.md, section 7).
+
+The installed player check makes seven versions of the same synthetic
+pan with still neighbours. The pan starts at 3.003 s and ends at 5.506 s.
+In Chromium and WebKit on the Mac, each variant sent all 150 outputs,
+in order, covering the interval. The canvas stayed visible continuously
+through the pan once shown. The two browsers reported the same aspect
+ratio for the DVD sample even though Chromium reported a 720 by 540 video
+and WebKit a 640 by 480 one.
+
+| Source in samples | Overlay in pixels | Input |
+| --- | --- | --- |
+| 640 by 480 | 640 by 480 | H.264, BT.601 |
+| 720 by 480 | 720 by 540 | H.264, BT.601, pixel aspect 8/9 |
+| 854 by 478 | 854 by 478 | H.264, partial upload word |
+| 1280 by 720 | 1280 by 720 | H.264 |
+| 720 by 1280 | 720 by 1280 | H.264, vertical pan |
+| 1920 by 800 | 1920 by 800 | 10-bit HEVC |
+| 3840 by 2160 | 3840 by 2160 | H.264 |
+
+The first draw alone took 367 ms in one WebKit UHD replay. Starting it
+only inside a 300 ms queue missed the cut. During two more replays under
+load the overlay covered just the end or just the start of the pan.
+Prepare the first draw before the presentation window. The 25 UHD frames
+in compact storage occupy 414,720,000 bytes. The same history in RGBA16
+would use 1,658,880,000. In both browsers and at both power preferences,
+the compact and expanded histories produced identical prepared float32
+pixels and final output codes on 8-bit and 10-bit patterns of 321 by 179.
+Under heavy load a checked pan can still start late.

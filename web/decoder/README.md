@@ -4,9 +4,14 @@ For 8 bit H.264, Cadence first requests I420 video through WebCodecs. Some brows
 picture even for software H.264. The host can supply a WebAssembly decoder to get the original planes from
 the same packets. The decoder also handles 8 and 10 bit HEVC. It has no file reader or audio path.
 
-The host must be able to play the original video. The decoder accepts 1920 by 1080, 4:2:0 SDR video. It uses
-limited range BT.709 when the colour information is absent, as the reference does for these HD sources.
-Explicitly incompatible colour metadata leaves the picture with the original player.
+The host must be able to play the original video. The decoder accepts limited-range
+4:2:0 SDR video at the track's resolution, including BT.601 and BT.709. The worker
+passes the visible dimensions before decoding. A mismatch or a change in dimensions
+ends the run. A decoded picture must fit in 128 MiB. The WebAssembly memory limit is
+1 GiB per decoder, including reference pictures. The module grows memory on demand.
+
+When upgrading the worker, rebuild and replace the decoder as well. An older binary
+without the `dimensions` export can only decode 1920 by 1080 for Cadence.
 
 ## Build
 

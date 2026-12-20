@@ -32,6 +32,22 @@ it('copies only a small bounded set of flat coloured samples from the correct pl
   expect(swatchOf(3, sharp, 8)).toBeUndefined()
 })
 
+it('finds the same swatch centres on SD, portrait and partial chroma rows', () => {
+  for (const [width, height] of [[720, 480], [481, 641], [854, 478]] as const) {
+    const stride = Math.ceil(width / 2), pixels = width * height, uv = stride * Math.ceil(height / 2)
+    const bytes = new Uint8Array(pixels + 2 * uv)
+    for (let y = 0; y < height; y++) bytes.fill(80 + y % 100, y * width, (y + 1) * width)
+    bytes.fill(64, pixels, pixels + uv)
+    bytes.fill(152, pixels + uv)
+    const swatch = swatchOf(1, bytes, 8, { width, height })!
+    expect(swatch.codes.length).toBe(128 * 4)
+    for (let i = 0; i < swatch.codes.length; i += 4) {
+      const row = Math.floor(swatch.codes[i]! / 64)
+      expect(Array.from(swatch.codes.slice(i + 1, i + 4))).toEqual([80 + Math.floor((row + 0.5) * height / 36) % 100, 64, 152])
+    }
+  }
+})
+
 it('can identify a transfer from grey levels without claiming a matrix', () => {
   const bytes = input(8)
   bytes.fill(128)
@@ -180,13 +196,13 @@ it('keeps the samples for an in-buffer seek while the player is paused', () => {
   expect(result).toHaveBeenCalledExactlyOnceWith('bt709-srgb')
 })
 
-it('keeps the original matrix when the video surface cannot be read', () => {
+it.for(['bt709', 'bt601'] as const)('keeps the original %s matrix when the video surface cannot be read', (matrix) => {
   vi.stubGlobal('OffscreenCanvas', function () { throw new Error('unavailable') })
   const result = vi.fn()
-  const match = matchVideo({} as HTMLVideoElement, result)
+  const match = matchVideo({} as HTMLVideoElement, result, undefined, matrix)
   match.add(swatchOf(1, input(8), 8)!)
   expect(() => match.present(1)).not.toThrow()
-  expect(result).toHaveBeenCalledExactlyOnceWith('bt709')
+  expect(result).toHaveBeenCalledExactlyOnceWith(matrix)
   expect(match.waiting()).toBe(false)
 })
 
@@ -225,6 +241,18 @@ it('reads only the 36 grid rows and samples the same pixel centres as the source
     ])
   }
   for (const release of [s.frame.close, s.texture.destroy, s.buffer.destroy]) expect(release).toHaveBeenCalledOnce()
+})
+
+it('reads a non-aligned surface at its own dimensions', async () => {
+  const s = surface()
+  s.frame.displayWidth = 854
+  s.frame.displayHeight = 478
+  const stride = 854 * 4
+  s.bytes.set([1, 2, 3, 255], 35 * stride + Math.floor(63.5 * 854 / 64) * 4)
+  expect((await s.read())?.slice(-4)).toEqual(Uint8ClampedArray.of(1, 2, 3, 255))
+  expect(s.encoder.copyTextureToBuffer.mock.calls.at(-1)).toEqual([
+    { texture: s.texture, origin: [0, Math.floor(35.5 * 478 / 36)] }, { buffer: s.buffer, offset: 35 * stride }, [854, 1],
+  ])
 })
 
 it('releases video and temporary GPU storage on a refused, failed or stalled read', async () => {

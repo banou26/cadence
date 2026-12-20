@@ -288,8 +288,9 @@ export const attachCadence = ({
   const clock = () => {
     ticked = performance.now()
     send({ type: 'clock', epoch, time: video.currentTime, playing: playing(), rate: video.playbackRate, mode, bufferMs, pieces: longShots,
+      paused: video.paused && !video.seeking && !stalled && video.readyState >= 2,
       joined, recovering: canvas.hidden && joined !== undefined, revision,
-      colour: canObserve ? colour : 'bt709', measuringColour: canObserve && match?.waiting(),
+      colour, sampleColour: canObserve, measuringColour: canObserve && match?.waiting(),
       background: background(), ended: video.ended })
   }
   let canObserve = typeof video.requestVideoFrameCallback === 'function'
@@ -547,7 +548,11 @@ export const attachCadence = ({
     }
     if (next && !conflict && raw >= next.notBefore && reached >= (next.holdEnd ?? next.notBefore) && ready(next) && due(next)) {
       const pic = queue.shift()!
-      try { context!.transferFromImageBitmap(pic.image) } catch {
+      try {
+        if (canvas.width !== pic.image.width) canvas.width = pic.image.width
+        if (canvas.height !== pic.image.height) canvas.height = pic.image.height
+        context!.transferFromImageBitmap(pic.image)
+      } catch {
         pic.image.close()
         totals.discarded++
         fallback('The browser could not display a Cadence frame.')
@@ -653,8 +658,6 @@ export const attachCadence = ({
     if (typeof OffscreenCanvas !== 'function' || typeof Worker !== 'function') {
       return fallback('This browser cannot render video on a worker canvas.')
     }
-    canvas.width = 1920
-    canvas.height = 1080
     context ??= canvas.getContext('bitmaprenderer')
     if (!context) return fallback('The browser cannot display transferred pictures.')
     const w = new Worker(workerUrl, { type: 'module', name: 'Cadence' })
@@ -707,7 +710,7 @@ export const attachCadence = ({
       }
       if (m.type === 'swatch') {
         if (!colour && canObserve) {
-          match ??= matchVideo(video, (c) => { colour = c; clock() }, (time) => probeSurface(video, w, time))
+          match ??= matchVideo(video, (c) => { colour = c; clock() }, (time) => probeSurface(video, w, time), m.matrix)
           const waiting = match.waiting()
           match.add(m)
           if (!waiting && match.waiting()) clock()

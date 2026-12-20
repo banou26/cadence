@@ -5,6 +5,7 @@ import type { PlaybackShot } from './selection.ts'
 
 import { FILM_PERIODS } from '../record/timeline.ts'
 import { LEAD } from '../source/decode.ts'
+import { displaySize, largePicture } from '../source/size.ts'
 
 /** One closed decode group. Samples remain in decode order, times are in presentation order. */
 export type Group = {
@@ -20,7 +21,7 @@ export type Window = {
 }
 
 /** How far before a selected shot the renderer can start preparing the source, in media seconds. */
-export const displayLead = (rate: number) => Math.max(1, rate) * 3
+export const displayLead = (rate: number, track: VideoTrack) => Math.max(1, rate) * (largePicture(displaySize(track.config)) ? 5 : 3)
 
 export const MAX_BYTES = 96 * 1024 * 1024
 const MAX_GROUP = 24 * 20

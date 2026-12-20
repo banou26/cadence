@@ -308,7 +308,7 @@ const App = () => {
           <h2>Drop a video here</h2>
           <p>Cadence checks motion locally as the video plays.</p>
           <button className="open" onClick={choose}>Choose a file</button>
-          <small>1080p SDR · 23.976 or 24 fps · H.264{decoderUrl && ' or HEVC'}</small>
+          <small>SDR · 23.976 or 24 fps · H.264{decoderUrl && ' or HEVC'}</small>
         </section>
       )}
     </main>

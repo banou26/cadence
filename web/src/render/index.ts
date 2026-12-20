@@ -7,26 +7,28 @@ import type { Move, Plan } from './host.ts'
 import type { Repair } from '../source/host.ts'
 
 import { moduleOf } from '../device.ts'
-import { H, W } from '../host.ts'
+import { cellSize, largePicture, REFERENCE, type Size } from '../source/size.ts'
 import { repairMatrix, scale16Of, UNIT } from '../source/host.ts'
-import { DISPLAY, GAIN, NEAR32 } from './host.ts'
+import { DISPLAY, FAR, GAIN, NEAR32 } from './host.ts'
 import { CANDIDATES, drawShader, liveShader, READINGS, renderShader } from './shaders.ts'
 import { ZOOM_WORDS, zoomWeights } from './weights.ts'
 
 /** Frames live on the card in a texture array of LAYERS layers, frame n in layer n mod LAYERS: an output reads frames
  * within FAR (12) of its time, so 25 are live. */
 export const LAYERS = 32
+// At UHD each extra slot costs another 63 MiB. Keep exactly the full lookback and lookahead.
+const layersOf = (size: Size) => largePicture(size) ? 2 * FAR + 1 : LAYERS
 export const MOVE_WORDS = 36
 const CANDIDATE_WORDS = 4 + 2 * MOVE_WORDS
 const PLAN_WORDS = 8 + MOVE_WORDS + CANDIDATES * CANDIDATE_WORDS + READINGS * (8 + MOVE_WORDS)
-/** One sample position per column and row, followed by the sides of a separable lead's bare pixels. */
-const POSITIONS = W + H
-const SIDES_AT = (READINGS + CANDIDATES) * POSITIONS
-const POSITION_WORDS = SIDES_AT + 3 * (W + H)
+// One sample position per column and row, followed by three words per side coordinate.
+const layoutOf = ({ width, height }: Size) => {
+  const POSITIONS = width + height
+  const SIDES_AT = (READINGS + CANDIDATES) * POSITIONS
+  return { POSITIONS, SIDES_AT, POSITION_WORDS: SIDES_AT + 3 * POSITIONS }
+}
 /** The border's judging (render.wgsl `tally`): 12 words, then 4 a frame's offset from n (25 of them) and side. */
 const TALLY_WORDS = 12 + 4 * 4 * 25
-/** The longest ring of a side (RING rows of W), in workgroups of 256. */
-const RING_GROUPS = Math.ceil((8 * W) / 256)
 /** Plans in flight by default (the player's): every job written before a submit needs its own slot, since writeBuffer
  * lands before the submit runs. */
 export const SLOTS = 32
@@ -57,13 +59,17 @@ export const writeMove = (u: Uint32Array, f: Float32Array, i: Int32Array, at: nu
 }
 
 export type Source = 'reference' | 'tab'
+type Store = Source | 'i420'
 
 /** The bytes `engine(g, source, table, slots)` allocates (its `bytes`), from the sizes alone, before anything is made:
  * the store's texture and every buffer it owns. */
-export const engineBytes = (source: Source, slots = SLOTS) => {
-  const reference = source === 'reference'
+export const engineBytes = (source: Store, slots = SLOTS, size: Size = REFERENCE) => {
+  const { width: W, height: H } = size
+  const { POSITION_WORDS } = layoutOf(size)
+  const reference = source !== 'tab'
+  const store = source === 'i420' ? cellSize(size) : size
   const sized = (bytes: number) => Math.max(16, Math.ceil(bytes / 16) * 16)
-  return W * H * LAYERS * (reference ? 8 : 4)
+  return store.width * store.height * layersOf(size) * (reference ? 8 : 4)
     + sized(((reference ? 65536 : 256) + ZOOM_WORDS) * 4) + 80 + 5 * sized(W * H * 16) + sized(TALLY_WORDS * 4) + 6 * 16
     + slots * sized((PLAN_WORDS + POSITION_WORDS) * 4)
 }
@@ -76,21 +82,24 @@ type Pipelines = { layout: GPUBindGroupLayout, pipes: Map<string, GPUComputePipe
  * device and source, kept for the device's life, so that an engine made per attempt costs its buffers only. Not
  * device.ts's `pipeline`: its pipelines have layout 'auto', these share one layout written out. A failed making is
  * forgotten, so the next engine tries again. */
-const made = new WeakMap<GPUDevice, Map<Source, Promise<Pipelines>>>()
+const made = new WeakMap<GPUDevice, Map<string, Promise<Pipelines>>>()
 
-const pipelinesOf = (device: GPUDevice, source: Source) => {
+const pipelinesOf = (device: GPUDevice, source: Store, size: Size) => {
   if (!made.has(device)) made.set(device, new Map())
   const kept = made.get(device)!
-  if (!kept.has(source)) {
-    const p = makePipelines(device, source)
-    p.catch(() => kept.delete(source))
-    kept.set(source, p)
+  const key = `${source} ${size.width}x${size.height}`
+  if (!kept.has(key)) {
+    const p = makePipelines(device, source, size)
+    p.catch(() => kept.delete(key))
+    kept.set(key, p)
   }
-  return kept.get(source)!
+  return kept.get(key)!
 }
 
-const makePipelines = async (device: GPUDevice, source: Source): Promise<Pipelines> => {
-  const reference = source === 'reference'
+const makePipelines = async (device: GPUDevice, source: Store, size: Size): Promise<Pipelines> => {
+  const reference = source !== 'tab'
+  const raster: Record<string, number> = size.width === REFERENCE.width && size.height === REFERENCE.height ? {} : { W: size.width, H: size.height }
+  if (source === 'i420') raster.PACKED_420 = 1
   const layout = device.createBindGroupLayout({
     entries: [
       { binding: 0, visibility: 4, texture: { sampleType: 'uint', viewDimension: '2d-array' } },
@@ -106,7 +115,7 @@ const makePipelines = async (device: GPUDevice, source: Source): Promise<Pipelin
   const make = async (entry: string, constants: Record<string, number> = {}) => {
     const pipe = await device.createComputePipelineAsync({
       label: entry, layout: common,
-      compute: { module, entryPoint: entry.split(':')[0]!, constants: { REFERENCE: reference ? 1 : 0, ...constants } },
+      compute: { module, entryPoint: entry.split(':')[0]!, constants: { REFERENCE: reference ? 1 : 0, ...raster, ...constants } },
     })
     pipes.set(entry, pipe)
   }
@@ -117,26 +126,32 @@ const makePipelines = async (device: GPUDevice, source: Source): Promise<Pipelin
 
 /** The engine on one device: its pipelines made once a device and source, its store and buffers its own. `source`
  * 'reference': frames are the reference's uint16 (rgba16uint, read through its own to_float table, given as `table`);
+ * 'i420': lossless 2 by 2 cells for large display pictures, read through the same colour filter and table.
  * 'tab': the bytes VideoFrame.copyTo gives (rgba8uint), put right by `repair`. `slots`: the jobs that may be written
  * before their submit (a job written past them is refused when it is encoded, never run on another job's plan).
  * `destroy` frees every buffer and the texture it made (`bytes` of them), but not the buffers `buffer` gives: those are
  * the caller's. After it, every call that would touch the card throws. */
-export const engine = async (g: Gpu, source: Source, table?: Float32Array, slots = SLOTS) => {
+export const engine = async (g: Gpu, source: Store, table?: Float32Array, slots = SLOTS, size: Size = REFERENCE) => {
   const { device } = g
-  const reference = source === 'reference'
+  const { width: W, height: H } = size
+  const { POSITIONS, SIDES_AT, POSITION_WORDS } = layoutOf(size)
+  const RING_GROUPS = Math.ceil(8 * Math.max(W, H) / 256)
+  const reference = source !== 'tab'
   if (!Number.isInteger(slots) || slots < 1) throw new Error(`render: ${slots} plan slots`)
   const values = reference ? table! : UNIT
   // (slice 6, step 8a) before anything is made: a throw after the store was made would leave it allocated
   if (values?.length !== (reference ? 65536 : 256)) throw new Error('render: the table of values has the wrong length')
-  const { layout, pipes } = await pipelinesOf(device, source)
+  const { layout, pipes } = await pipelinesOf(device, source, size)
 
   const per = reference ? 8 : 4
+  const layers = layersOf(size)
+  const { width, height } = source === 'i420' ? cellSize(size) : size
   const store = device.createTexture({
-    size: [W, H, LAYERS], format: reference ? 'rgba16uint' : 'rgba8uint',
+    size: [width, height, layers], format: source === 'i420' ? 'rg32uint' : reference ? 'rgba16uint' : 'rgba8uint',
     usage: 0x02 /* COPY_DST */ | 0x04 /* TEXTURE_BINDING */,
   })
   const view = store.createView({ dimension: '2d-array' })
-  const inStore = new Int32Array(LAYERS).fill(-1)
+  const inStore = new Int32Array(layers).fill(-1)
   const buffer = (size: number, usage = STORAGE | COPY_DST | COPY_SRC) => device.createBuffer({ size: Math.max(16, Math.ceil(size / 16) * 16), usage })
   const weights = zoomWeights()
   const unit16 = scale16Of(values)
@@ -154,7 +169,7 @@ export const engine = async (g: Gpu, source: Source, table?: Float32Array, slots
   let slot = 0, jobs = 0
   // (in the order the player's engine has always destroyed them: tests/render/calls.test.ts holds it)
   const owned = [tableBuffer, colour, P, tmp, movedBuffer, sideV, sideN, tally, ...dummies, ...plans.map((x) => x.plan)]
-  const bytes = W * H * LAYERS * per + owned.reduce((sum, b) => sum + b.size, 0)
+  const bytes = width * height * layers * per + owned.reduce((sum, b) => sum + b.size, 0)
   let destroyed = false
   const alive = () => {
     if (destroyed) throw new Error('render: the engine was destroyed')
@@ -173,27 +188,28 @@ export const engine = async (g: Gpu, source: Source, table?: Float32Array, slots
   }
   setColour(undefined)
 
-  /** Frame `n` into its layer: RGBA bytes (tab) or 4 uint16 a pixel (reference). */
+  /** Frame `n` into its layer, tightly packed in the store's format. */
   const put = (n: number, data: Uint8Array | Uint16Array) => {
     alive()
-    const layer = n % LAYERS
-    device.queue.writeTexture({ texture: store, origin: [0, 0, layer] }, data, { bytesPerRow: W * per, rowsPerImage: H }, [W, H, 1])
+    const layer = n % layers
+    device.queue.writeTexture({ texture: store, origin: [0, 0, layer] }, data, { bytesPerRow: width * per, rowsPerImage: height }, [width, height, 1])
     inStore[layer] = n
   }
   /** Frame `n` into its layer from a buffer on this device that holds it as `put` takes it (COPY_SRC), copied in a
    * submit of its own: in the queue's order with `put`'s writes and the jobs submitted after it. */
   const putFromCard = (n: number, from: GPUBuffer) => {
     alive()
-    const layer = n % LAYERS
+    const layer = n % layers
     const encoder = device.createCommandEncoder()
-    encoder.copyBufferToTexture({ buffer: from, bytesPerRow: W * per, rowsPerImage: H }, { texture: store, origin: [0, 0, layer] }, [W, H, 1])
+    const bytesPerRow = Math.ceil(width * per / 256) * 256
+    encoder.copyBufferToTexture({ buffer: from, bytesPerRow, rowsPerImage: height }, { texture: store, origin: [0, 0, layer] }, [width, height, 1])
     device.queue.submit([encoder.finish()])
     inStore[layer] = n
   }
   /** Nothing in the store any more: a new shot or range whose frames are numbered from 0 again. */
   const forget = () => inStore.fill(-1)
   const layerOf = (n: number) => {
-    const layer = n % LAYERS
+    const layer = n % layers
     if (inStore[layer] !== n) throw new Error(`render: frame ${n} is not in the store (layer ${layer} holds ${inStore[layer]})`)
     return layer
   }
@@ -423,13 +439,13 @@ export type Engine = Awaited<ReturnType<typeof engine>>
 const colours = { bt709: 0, bt601: 1, 'bt601-truncated': 2, 'bt709-srgb': 3, 'bt709-srgb-truncated': 4 }
 type Colour = keyof typeof colours
 
-const canvasOn = async (g: Gpu, canvas: HTMLCanvasElement | OffscreenCanvas, colorSpace: PredefinedColorSpace, live: boolean) => {
+const canvasOn = async (g: Gpu, canvas: HTMLCanvasElement | OffscreenCanvas, colorSpace: PredefinedColorSpace, live: boolean, size: Size = REFERENCE) => {
   const { device } = g
   const context = canvas.getContext('webgpu') as GPUCanvasContext
   const format = navigator.gpu.getPreferredCanvasFormat()
   const configure = () => context.configure({ device, format, colorSpace, alphaMode: 'opaque' })
   configure()
-  const code = live ? liveShader : drawShader
+  const code = live ? liveShader(size) : drawShader
   const module = await moduleOf(device, 'draw.wgsl', code)
   const pipe = await device.createRenderPipelineAsync({
     layout: 'auto', vertex: { module, entryPoint: 'vertex' }, fragment: { module, entryPoint: live ? 'live' : 'fragment', targets: [{ format }] },
@@ -443,7 +459,7 @@ const canvasOn = async (g: Gpu, canvas: HTMLCanvasElement | OffscreenCanvas, col
   const encode = (encoder: GPUCommandEncoder, group: GPUBindGroup, x0: number, y0: number, colour: Colour) => {
     // Firefox 161 clears the WebGPU configuration when an OffscreenCanvas transfers an ImageBitmap.
     if (context.getConfiguration?.() === null) configure()
-    device.queue.writeBuffer(view, 0, new Uint32Array([W, H, x0, y0, colours[colour]]))
+    device.queue.writeBuffer(view, 0, new Uint32Array([size.width, size.height, x0, y0, colours[colour]]))
     const pass = encoder.beginRenderPass({ colorAttachments: [{ view: context.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }] })
     pass.setPipeline(pipe)
     pass.setBindGroup(0, group)
@@ -471,8 +487,8 @@ export const drawer = async (g: Gpu, canvas: HTMLCanvasElement | OffscreenCanvas
 }
 
 /** Finish one output in the same encoder that moved it. Submit before writing another view. */
-export const directDrawer = async (g: Gpu, canvas: HTMLCanvasElement | OffscreenCanvas) => {
-  const d = await canvasOn(g, canvas, 'srgb', true)
+export const directDrawer = async (g: Gpu, canvas: HTMLCanvasElement | OffscreenCanvas, size: Size = REFERENCE) => {
+  const d = await canvasOn(g, canvas, 'srgb', true, size)
   const groups = new WeakMap<GPUBuffer, Map<GPUBuffer, GPUBindGroup>>()
   const encode = (encoder: GPUCommandEncoder, out: ReturnType<Engine['outputDirect']>, colour: Colour = 'bt709') => {
     out.current()

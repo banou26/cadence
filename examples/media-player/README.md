@@ -16,8 +16,9 @@ npm run dev
 If you already have a built trial kit, run `node start.mjs` in its directory instead.
 The local server serves only the built player. Press Ctrl+C to stop it.
 
-Open the loopback address Vite prints, choose a file and press Play. Try a 1920 by 1080, 23.976 or 24 fps
-H.264 MKV with a slow camera pan. The video stays on this computer. The browser needs WebGPU, and the player
+Open the loopback address Vite prints, choose a file and press Play. Try a 23.976 or 24 fps
+H.264 MKV with a slow camera pan. SD, HD, UHD and portrait video all use the same controls.
+The video stays on this computer. The browser needs WebGPU, and the player
 must be able to play the original file. To test the production build, use `npm run build` and `npm run preview`.
 
 A green segment on the strip marks a shot selected by the current settings. Grey marks one that stays original.

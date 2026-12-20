@@ -50,7 +50,9 @@ npm install ./banou-cadence-0.1.0-alpha.11.tgz
 ```
 
 When upgrading, replace both the package and its worker. Use `@banou/media-player`
-0.10.78 or later for the React example with buffered replay.
+0.10.78 or later for the React example with buffered replay. If the player bundles
+an older WebAssembly decoder, supply a rebuilt decoder for non-1080p HEVC and for
+browsers that need it for H.264.
 
 The package contains a browser ESM entry, TypeScript declarations and a bundled module worker. Serve the
 worker as a real JavaScript file on the page's origin, using HTTPS or localhost. In Vite, import it with
@@ -320,7 +322,8 @@ of playback or 0.8 seconds of video, whichever is shorter, then keeps one conver
 the pan.
 
 `displayColour` reports `bt709`, `bt601`, `bt601-truncated`, `bt709-srgb` or `bt709-srgb-truncated`
-once available. The default is BT.709. The `srgb` variants match a measured brightness curve.
+once available. Cadence uses the declared BT.601 matrix or defaults to BT.709
+until it can compare colours. The `srgb` variants match a measured brightness curve.
 The `truncated` variants compensate for a player dropping the low bits of ten-bit video.
 These adjustments affect display only. The motion checks always use the original source planes.
 
@@ -338,14 +341,22 @@ stops the worker, closes queued bitmaps, removes listeners and hides the canvas.
 
 ## Scope of this alpha
 
-- Clear 1920 by 1080 SDR video with square pixels, limited-range BT.709, 4:2:0 and a continuous 24 or
+- Clear SDR video at the source resolution, limited-range BT.709 or BT.601, 4:2:0 and a continuous 24 or
   24000/1001 fps timeline. Decimal 23.976 timestamps are also supported. The target is 2.5 output
   pictures per source frame, timed from the actual presentation timestamps.
+- The worker measures the complete picture on a 1920 by 1080 grid, then moves the
+  original drawing at its display size. It preserves the aspect ratio, including
+  anamorphic video. A square-pixel 4K UHD video gets a 3840 by 2160 overlay.
+  The overlay scales down proportionally above 8,388,608 pixels or 8192 pixels
+  on a side. The video element always keeps the original. One decoded picture
+  must fit in 128 MiB. Rotated, cropped or protected tracks stay original.
 - Requires a working WebGPU adapter, worker rendering and a host that can play the original video.
   The built-in path uses WebCodecs for 8-bit H.264 when the decoded I420 planes are accessible.
 - For 8-bit H.264 when the browser returns RGB, or 8/10-bit HEVC, supply the optional decoder with
   `decoderUrl: '/cadence-video.wasm'`. Host that asset yourself. It is separate from the npm archive and
-  loads only when needed. The module assumes limited-range BT.709 when the bitstream omits the colour tags.
+  loads only when needed. Replace older decoder files when upgrading. A decoder
+  without the `dimensions` export supports only 1920 by 1080. The module assumes
+  limited-range BT.709 when the bitstream omits the colour tags.
 - H.264 needs an IDR picture at least every 480 frames (20 seconds at 24 fps). Open-GOP H.264 (x264
   `--open-gop`), whose later random access points are not IDR pictures, therefore stays original. When
   480 frames arrive after an IDR picture without another one, the host gets `original` with the reason
@@ -382,5 +393,6 @@ stops the worker, closes queued bitmaps, removes listeners and hides the canvas.
   at the end of the video. Otherwise the scanner can reuse the space immediately. With
   portable decoding, analysis and display share up to 240 frames within 1,280 MiB. The presentation queue
   holds at most 24 images at the default setting and 66 at the largest setting, including six
-  slots for timing variation. GPU buffers and the decoders use additional memory. This is a desktop trial.
+  slots for timing variation. Each queued 4K UHD picture costs about 32 MiB.
+  GPU buffers and the decoders use additional memory. This is a desktop trial.
 - For a complete shutdown remove the layer or call `destroy()`. The Original comparison mode keeps doing work.

@@ -123,7 +123,13 @@ export const checkPlayback = (start: number, end: number, outputs: number, joine
   }
   if (!outputs) return
   const [first, last = end] = visible[0]!
-  assert(first! <= start + 0.5 && last >= end - 0.15, 'Incomplete pan ' + JSON.stringify(visible))
+  if (first! > start + 0.5 || last < end - 0.15) {
+    const late = during.filter((p) => p.at > p.to)
+    const waits = during.slice(1).map((p, i) => ({ at: p.at, ms: Math.round(p.received - during[i]!.received) }))
+    const slowest = waits.sort((a, b) => b.ms - a.ms).slice(0, 3)
+    assert.fail('Incomplete pan ' + JSON.stringify({ visible, delivered: during.length, late: late.length,
+      first: during[0], last: during.at(-1), slowest }))
+  }
   if (!joined) return
   assert(first! >= start - 0.05, 'Overlay began in the refused part of the shot')
   assert.equal(during.length, outputs, `Worker delivered ${during.length} of ${outputs} pictures across the join`)
@@ -145,8 +151,10 @@ if (import.meta.main) {
   }
 }
 
-const replay = async (page: Page, origin: string, file: string, scene: Scene) => {
-  const clip = clipFor(file, scene)
+/** Check the selected interval in the installed player. Synthetic inputs start at zero.
+ * Archived inputs use the saved timestamp of their first video picture. */
+export const replay = async (page: Page, origin: string, file: string, scene: Omit<Scene, 'sha256'>,
+  clip: { from: number }, raster?: readonly [number, number]) => {
   const start = (scene.start - clip.from) / 1000, end = (scene.end - clip.from) / 1000
   const errors: string[] = []
   page.on('pageerror', (e) => errors.push(e.message))
@@ -285,8 +293,16 @@ const replay = async (page: Page, origin: string, file: string, scene: Scene) =>
     } finally { watch.disconnect() }
     return spans.filter(([a, b = end]) => a! < end - 0.05 && b > start + 0.05)
   }, { start, end })
-  checkPlayback(start, end, scene.outputs, !!scene.cores, visible, await page.evaluate(() => window.scenePictures))
   assert.equal(await page.evaluate(() => window.sceneError), undefined)
+  checkPlayback(start, end, scene.outputs, !!scene.cores || !!raster, visible, await page.evaluate(() => window.scenePictures))
+  if (raster) {
+    const sizes = await video.evaluate((v: HTMLVideoElement) => {
+      const layer = document.querySelector<HTMLCanvasElement>('canvas[data-video-layer]')!
+      return { overlay: [layer.width, layer.height], aspect: v.videoWidth / v.videoHeight }
+    })
+    assert.deepEqual(sizes.overlay, raster)
+    assert(Math.abs(sizes.aspect - raster[0] / raster[1]) < 0.002, 'Overlay would stretch the video')
+  }
   assert.deepEqual(errors, [])
   console.log(scene.id, scene.afterAuto ? 'Auto to Keep' : scene.mode, reason, scene.outputs, 'outputs, overlay intervals', visible)
 }
@@ -297,7 +313,8 @@ export const checkScenes = async (context: BrowserContext, origin: string, direc
     for (const afterAuto of scene.afterAuto ? [false, true] : [false]) {
       const page = await context.newPage()
       try {
-        await replay(page, origin, resolve(directory, scene.id + '.mkv'), { ...scene, afterAuto })
+        const file = resolve(directory, scene.id + '.mkv')
+        await replay(page, origin, file, { ...scene, afterAuto }, clipFor(file, scene))
       } catch (error) {
         throw new Error(scene.id + ' failed', { cause: error })
       } finally { await page.close() }

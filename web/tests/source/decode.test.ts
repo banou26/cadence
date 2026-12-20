@@ -44,7 +44,8 @@ type World = {
   flush?: () => Promise<void>
   lateOutput?: boolean
   planes?: { matrix?: string, transfer?: string, primaries?: string, fullRange?: boolean, height?: number,
-    displayWidth?: number, badStride?: boolean, changeV?: boolean, changeOnce?: Set<number>,
+    width?: number, displayWidth?: number, badStride?: boolean, changeV?: boolean, changeOnce?: Set<number>,
+    layout?: (planes: PlaneLayout[]) => void,
     copied?: (bytes: Uint8Array) => void }
   // In a sliding feed the decoder carries microsecond timestamps across appends.
   live?: boolean
@@ -128,11 +129,12 @@ function FakeDecoder(this: unknown, init: Init) {
       Object.assign(f, {
         format: 'I420', colorSpace: { matrix: p.matrix ?? 'bt709', fullRange: p.fullRange ?? false,
           transfer: p.transfer ?? null, primaries: p.primaries ?? null },
-        displayWidth: p.displayWidth ?? 1920, displayHeight: 1080,
-        visibleRect: { x: 0, y: 0, width: 1920, height: p.height ?? 1080 },
+        displayWidth: p.displayWidth ?? p.width ?? 1920, displayHeight: p.height ?? 1080,
+        visibleRect: { x: 0, y: 0, width: p.width ?? 1920, height: p.height ?? 1080 },
       })
       let reads = 0
       f.copyTo = async (dest: Uint8Array, opts?: VideoFrameCopyToOptions) => {
+        if (opts?.layout) p.layout?.(opts.layout)
         dest.fill(content(world.live ? Math.round(n * 24 / 1e6) : n))
         p.copied?.(dest)
         if (world.throwOnce?.delete(n)) throw new DOMException('copyTo failed', 'OperationError')
@@ -268,8 +270,8 @@ describe('the native planes of an 8 bit frame', () => {
       expect(await nativeFeed(avc, 2)).toBeUndefined()
       expect(await nativeFeed({ ...avc, config: { ...avc.config, codec: 'hev1.2.4.L120' } }, 2)).toBeUndefined()
       expect(await nativeFeed({ ...avc, config: { ...avc.config, codedHeight: 720 } }, 2)).toBeUndefined()
-      expect(support).toHaveBeenCalledTimes(4)
-      expect(world.made).toBe(3)
+      expect(support).toHaveBeenCalledTimes(5)
+      expect(world.made).toBe(4)
     } finally {
       vi.unstubAllGlobals()
     }
@@ -306,6 +308,24 @@ describe('the native planes of an 8 bit frame', () => {
   it('copies a tightly packed I420 frame twice, through the last chroma sample', async () => {
     expect(await one({})).toEqual({ sizes: [3110400], verdict: 'frames' })
     expect(await one({ changeV: true })).toEqual({ sizes: [], verdict: 'refused' })
+  })
+  it('checks the last partial word of each variable-size frame and honours the actual plane strides', async () => {
+    for (const [w, h] of [[854, 478], [641, 479], [480, 640], [1280, 720]] as const) {
+      const stream = { ...avc, config: { ...avc.config, codedWidth: w, codedHeight: h } }
+      const y = w * h, stride = Math.ceil(w / 2), uv = stride * Math.ceil(h / 2)
+      for (const changeV of [false, true]) {
+        const layout = vi.fn()
+        world = fresh({ planes: { width: w, height: h, changeV, layout } })
+        const r = frameReader(stream, { simd: true }, 'i420')
+        const sizes: number[] = []
+        try {
+          const got = await r.range(2, 2, async (_, b) => { sizes.push(b.byteLength) })
+          expect(got.verdict).toBe(changeV ? 'refused' : 'frames')
+          expect(sizes).toEqual(changeV ? [] : [y + 2 * uv])
+          expect(layout).toHaveBeenCalledWith([{ offset: 0, stride: w }, { offset: y, stride }, { offset: y + uv, stride }])
+        } finally { r.close() }
+      }
+    }
   })
   it('compares every SIMD lane, the plane boundaries and the last block of an offset view', () => {
     const a = planeCheck()!, b = planeCheck()!
@@ -402,7 +422,8 @@ describe('the native planes of an 8 bit frame', () => {
     } finally { rejected.close() }
   })
   it('refuses an opaque frame, other colour or shape, or unexpected plane layout', async () => {
-    for (const p of [undefined, { matrix: 'smpte170m' }, { fullRange: true }, { height: 1078 }, { badStride: true },
+    expect((await one({ matrix: 'smpte170m', transfer: 'smpte170m', primaries: 'smpte170m' })).verdict).toBe('frames')
+    for (const p of [undefined, { matrix: 'bt2020-ncl' }, { fullRange: true }, { height: 1078 }, { badStride: true },
       { displayWidth: 1440 }, { transfer: 'pq' }, { primaries: 'bt2020' }]) {
       expect(await one(p)).toEqual({ sizes: [], verdict: 'refused' })
     }

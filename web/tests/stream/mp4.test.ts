@@ -12,14 +12,14 @@ const box = (name: string, ...parts: Uint8Array[]) =>
 const pad = (n: number) => new Uint8Array(n)
 
 const identity = u32(65536, 0, 0, 0, 65536, 0, 0, 0, 1 << 30)
-const init = (codec = 'avc1', width = 1920, extra = pad(0), matrix = identity, version = 0) => {
+const init = (codec = 'avc1', width = 1920, extra = pad(0), matrix = identity, version = 0, height = 1080, displayWidth = width) => {
   const avc = box('avcC', bytes(1, 100, 0, 40, 255, 225, 0, 1, 103, 1, 0, 1, 104))
-  const entry = box(codec, pad(24), u32((width << 16) + 1080), pad(50), avc, extra)
+  const entry = box(codec, pad(24), u32((width << 16) + height), pad(50), avc, extra)
   const table = box('stbl', box('stsd', u32(0, 1), entry))
   const handler = (kind: string) => box('hdlr', pad(8), ascii(kind))
   const media = box('mdia', box('mdhd', u32(0x1000000), pad(16), u32(90_000)), handler('vide'), box('minf', table))
   const video = box('trak', box('tkhd', u32(version << 24), pad(version ? 16 : 8), u32(3),
-    pad(version ? 28 : 24), matrix, u32(width << 16, 1080 << 16)), media)
+    pad(version ? 28 : 24), matrix, u32(displayWidth << 16, height << 16)), media)
   const audio = box('trak', box('mdia', handler('soun')))
   return box('moov', audio, video, box('mvex', box('trex', u32(0, 3, 1, 3750, 6, 0x1010000)))).buffer
 }
@@ -54,12 +54,30 @@ describe('the fragments passed to MediaSource', () => {
     }
   })
 
-  it('leaves rotated, cropped, stretched, protected and differently coloured pictures to the host', () => {
+  it('keeps the actual picture dimensions for either track header version', () => {
+    for (const [w, h] of [[640, 480], [854, 480], [1280, 720], [1440, 1080], [3840, 2160], [720, 1280], [641, 479]] as const) {
+      for (const v of [0, 1]) {
+        expect(videoTrack(init('avc1', w, pad(0), identity, v, h)).config).toMatchObject({ codedWidth: w, codedHeight: h })
+      }
+    }
+  })
+
+  it('distinguishes the storage and display of anamorphic BT.601 SD video', () => {
+    const tags = join(box('pasp', u32(8, 9)), box('colr', ascii('nclx'), bytes(0, 6, 0, 6, 0, 6, 0)))
+    for (const display of [640, 720]) {
+      const t = videoTrack(init('avc1', 720, tags, identity, 0, 480, display))
+      expect(t.config).toMatchObject({ codedWidth: 720, codedHeight: 480, displayAspectWidth: 720, displayAspectHeight: 540 })
+    }
+    expect(videoTrack(init('avc1', 720, box('pasp', u32(16, 15)), identity, 1, 576)).config)
+      .toMatchObject({ codedWidth: 720, codedHeight: 576, displayAspectWidth: 768, displayAspectHeight: 576 })
+  })
+
+  it('leaves rotated, cropped, invalid, protected and HDR pictures to the host', () => {
     const rotated = u32(0, 65536, 0, -65536, 0, 0, 1080 << 16, 0, 1 << 30)
     expect(() => videoTrack(init('avc1', 1920, pad(0), rotated))).toThrow()
     for (const detail of [
-      box('clap', pad(32)), box('pasp', u32(4, 3)), box('pasp', u32(0, 0)), box('sinf', pad(8)),
-      box('colr', ascii('nclx'), bytes(0, 1, 0, 1, 0, 1, 128)), box('colr', ascii('nclc'), bytes(0, 1, 0, 1, 0, 6)),
+      box('clap', pad(32)), box('pasp', u32(0, 0)), box('sinf', pad(8)),
+      box('colr', ascii('nclx'), bytes(0, 1, 0, 1, 0, 1, 128)), box('colr', ascii('nclc'), bytes(0, 1, 0, 1, 0, 9)),
       box('colr', ascii('nclx'), bytes(0, 9, 0, 16, 0, 9, 0)), box('colr', ascii('prof'), pad(20)),
     ]) expect(() => videoTrack(init('avc1', 1920, detail))).toThrow()
   })
@@ -86,7 +104,9 @@ describe('the fragments passed to MediaSource', () => {
 
   it('rejects another format, a partial box, and a run outside media data', () => {
     expect(() => videoTrack(init('encv'))).toThrow(/H.264/)
-    expect(() => videoTrack(init('avc1', 1280))).toThrow(/1920/)
+    expect(() => videoTrack(init('avc1', 0))).toThrow(/dimension/)
+    expect(() => videoTrack(init('avc1', 60000, pad(0), identity, 0, 60000))).toThrow(/dimension/)
+    expect(() => videoTrack(init('avc1', 720, box('pasp', u32(8, 9)), identity, 0, 480, 800))).toThrow(/display/)
     expect(() => videoTrack(init().slice(0, -1))).toThrow()
     const track = videoTrack(init())
     for (const data of [fragment(1), fragment(-1), fragment(0, 7000), u32(1, 0, 0xffffffff, 10)]) {

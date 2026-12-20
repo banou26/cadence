@@ -1,16 +1,18 @@
 import type { Feed, FrameReader, Read, ReadOptions, Stages } from '../source/decode.ts'
 
-import { checkSlide, I420_BYTES, keyIndex, readerLife, stages } from '../source/decode.ts'
+import { checkSlide, keyIndex, readerLife, stages } from '../source/decode.ts'
 import { BT709 } from '../source/host.ts'
+import { i420Layout, REFERENCE, sourceSize, type Size } from '../source/size.ts'
 
 type Decoder = {
   memory: WebAssembly.Memory, _initialize: () => void, description: (n: number, hevc: number, depth: number) => number, start: () => number,
+  dimensions?: (width: number, height: number) => number,
   input: (n: number) => number, send: (n: number, key: number) => number, receive: () => number,
   picture: () => number, reset: () => void,
 }
 
 // The decoder needs no filesystem, inherited environment or terminal. The WASI clock reports nanoseconds.
-const instance = (module: WebAssembly.Module, description: Uint8Array, hevc: boolean, depth: number) => {
+const instance = (module: WebAssembly.Module, description: Uint8Array, hevc: boolean, depth: number, { width, height }: Size) => {
   const closed = () => 8
   const env = {
     environ_get: () => 0,
@@ -33,6 +35,11 @@ const instance = (module: WebAssembly.Module, description: Uint8Array, hevc: boo
   const start = m.description(description.byteLength, Number(hevc), depth)
   if (!start) throw new Error('Invalid video configuration.')
   new Uint8Array(m.memory.buffer, start, description.byteLength).set(description)
+  if (m.dimensions) {
+    if (m.dimensions(width, height)) throw new Error('Could not allocate the decoded video picture.')
+  } else if (width !== REFERENCE.width || height !== REFERENCE.height) {
+    throw new Error('Update the Cadence video decoder to support this picture size.')
+  }
   if (m.start()) throw new Error('Could not start the video decoder.')
   return m
 }
@@ -42,13 +49,18 @@ const nextTask = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
 /** A reader of the same compressed samples as WebCodecs, for a browser that exposes only converted colour.
  * Each reader owns its instance until close. Its output is a private copy in module memory until the next
  * receive, including while the consumer awaits the GPU. */
-export const packetReaders = (module: WebAssembly.Module, description: Uint8Array, hevc = false, depth: 8 | 10 = 8, dedicated = false) => {
+export const packetReaders = (module: WebAssembly.Module, description: Uint8Array, hevc = false, depth: 8 | 10 = 8, dedicated?: Size) => {
   const pool: Decoder[] = []
+  let size = dedicated
   return (feed: Feed, options: ReadOptions): FrameReader => {
+    const next = dedicated ?? sourceSize(feed.config)
+    size ??= next
+    if (next.width !== size.width || next.height !== size.height) throw new Error('Video dimensions changed within the stream.')
+    const { bytes: frameBytes } = i420Layout(size, depth)
     let index = keyIndex(feed)
     const keyBefore = (n: number) => index.keyBefore(n)
     const { signal, abort, untilClosed } = readerLife()
-    const m = pool.pop() ?? instance(module, description, hevc, depth)
+    const m = pool.pop() ?? instance(module, description, hevc, depth, size)
     let at = -1, last = -1, flushed = false, busy = false, base = 0
     // The decoder can still hold reordered pictures numbered from the first window.
     // Keep numbering packets from there until a seek resets the decoder.
@@ -107,14 +119,16 @@ export const packetReaders = (module: WebAssembly.Module, description: Uint8Arra
             t.decode += performance.now() - start
             continue
           }
-          if (picture === -3) throw new Error('Live conversion requires 1080p limited range BT.709 4:2:0.')
+          if (picture === -3) throw new Error('Live conversion requires limited range SDR 4:2:0 video.')
+          if (picture === -6) throw new Error('Decoded video dimensions differ from the track.')
+          if (picture < 0) throw new Error('The video decoder rejected a picture.')
           const n = picture - base
           if (n !== last + 1 || n < 0) throw new Error('The video decoder did not return consecutive pictures.')
           last = n
           t.frames++
           t.decode += performance.now() - start
           if (n < first) continue
-          const b = new Uint8Array(m.memory.buffer, m.picture(), I420_BYTES * (depth === 10 ? 2 : 1))
+          const b = new Uint8Array(m.memory.buffer, m.picture(), frameBytes)
           t.reads++
           await untilClosed(take(n, b, BT709, { format: 'I420', matrix: 'bt709', native: true, depth }))
         }
@@ -138,12 +152,13 @@ export const packetReaders = (module: WebAssembly.Module, description: Uint8Arra
   }
 }
 
-export type Portable = { module: WebAssembly.Module, description: Uint8Array, hevc: boolean, depth: 8 | 10 }
+export type Portable = { module: WebAssembly.Module, description: Uint8Array, hevc: boolean, depth: 8 | 10, size: Size }
 
 /** Compile the optional decoder once for the session and its dedicated decoding workers. */
 export const decoderFrom = async (url: string, config: VideoDecoderConfig, depth: 8 | 10 = 8) => {
   if (!(config.description instanceof Uint8Array)) throw new Error('Missing video configuration.')
   const response = await fetch(url)
   if (!response.ok) throw new Error('Could not load the video decoder.')
-  return { module: await WebAssembly.compile(await response.arrayBuffer()), description: config.description, hevc: !config.codec.startsWith('avc1.'), depth }
+  return { module: await WebAssembly.compile(await response.arrayBuffer()), description: config.description,
+    hevc: !config.codec.startsWith('avc1.'), depth, size: sourceSize(config) }
 }

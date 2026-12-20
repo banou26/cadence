@@ -38,7 +38,10 @@ export const squarePixels = (width: number, height: number, aspect: number) => {
 export const displaySize = (config: VideoDecoderConfig): Size => {
   const source = sourceSize(config)
   const w = config.displayAspectWidth ?? source.width, h = config.displayAspectHeight ?? source.height
-  const scale = Math.min(1, 8192 / Math.max(w, h), Math.sqrt(8388608 / (w * h)))
+  // When a reduction is necessary, aim for the UHD pixel count. An 8K
+  // picture then has exact two-by-two footprints on all three planes.
+  const pixels = w * h
+  const scale = Math.min(8192 / Math.max(w, h), pixels <= 8388608 ? 1 : Math.sqrt(3840 * 2160 / pixels))
   return { width: Math.max(1, Math.floor(w * scale)), height: Math.max(1, Math.floor(h * scale)) }
 }
 

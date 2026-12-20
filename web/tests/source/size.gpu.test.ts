@@ -40,6 +40,25 @@ describe.for(['default', 'low-power'] as const)('picture dimensions on %s', (pow
     expect(rgb).toEqual(expected)
   })
 
+  it.for([8, 10] as const)('halves all three %i-bit planes before the colour conversion', async (depth) => {
+    const source = { width: 68, height: 36 }, target = { width: 34, height: 18 }
+    const input: number[] = [], expected: number[] = []
+    for (const [w, h] of [[68, 36], [34, 18], [34, 18]] as const) {
+      const base = input.length
+      const scale = depth === 8 ? 1 : 4
+      for (let i = 0; i < w * h; i++) input.push(64 * scale + ((base + i) * 59 + Math.floor(i / 7)) % (128 * scale))
+      for (let y = 0; y < h; y += 2) for (let x = 0; x < w; x += 2) {
+        const i = base + y * w + x
+        expected.push(Math.round((input[i]! + input[i + 1]! + input[i + w]! + input[i + w + 1]!) / scale))
+      }
+    }
+    const reference = await call(page, 'planeGrid', [power, target, target, 10, expected])
+    const reduced = await call(page, 'planeGrid', [power, source, target, depth, input])
+    expect(reference.errors).toEqual([])
+    expect(reference.rgb).toHaveLength(target.width * target.height * 3)
+    expect(reduced).toEqual(reference)
+  })
+
   it('averages every sample of a shrinking raster, including all four corners', async () => {
     const source = { width: 136, height: 36 }, target = { width: 34, height: 18 }
     const input = Array.from({ length: 136 * 36 * 1.5 }, (_, i) => i < 136 * 36 ? 16 + (i * 23) % 220 : 128)

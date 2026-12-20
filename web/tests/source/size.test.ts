@@ -2,6 +2,13 @@ import { expect, it } from 'vite-plus/test'
 import { displaySize, i420Layout, rgbaPitch } from '../../src/source/size.ts'
 import { resizeTable } from '../../src/source/resize.ts'
 
+it('fits 8K to an exact two-to-one grid and leaves a picture that fits the whole binding alone', () => {
+  const size = (codedWidth: number, codedHeight: number) => displaySize({ codec: 'avc1', codedWidth, codedHeight })
+  expect(size(7680, 4320)).toEqual({ width: 3840, height: 2160 })
+  expect(size(4320, 7680)).toEqual({ width: 2160, height: 3840 })
+  expect(size(4096, 2048)).toEqual({ width: 4096, height: 2048 })
+})
+
 it('keeps native geometry through UHD and fits larger rasters within the default texture and storage limits', () => {
   for (const [w, h] of [[640, 480], [641, 479], [1280, 720], [720, 1280], [3840, 2160], [7680, 4320], [16384, 640]] as const) {
     const size = { width: w, height: h }

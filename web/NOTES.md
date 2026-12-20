@@ -11007,7 +11007,7 @@ the compact and expanded histories produced identical prepared float32
 pixels and final output codes on 8-bit and 10-bit patterns of 321 by 179.
 Under heavy load a checked pan can still start late.
 
-The optional 8K case uses 7680 by 4320 H.264 input. The display fits
+The optional 8K case uses 7680 by 4320 H.264 input. The first version fit
 3861 by 2172 working pixels into a 128 MiB binding. On this Mac the
 Chromium WebCodecs decoder supplied I420. WebKit reported no decoder
 for that configuration and used the portable one. Running that decoder
@@ -11019,6 +11019,21 @@ WebKit delivered all 150 outputs on four consecutive passes. The installed
 8K test then passed on Chromium and WebKit. This is a timed pan after
 analysis while paused. It does not measure sustained 8K conversion of a
 whole film.
+
+Repeats of this check with the installed player on WebKit fell behind
+on both Player 0.10.83 and 0.10.84. With the first display size, three
+traced runs spent an average of 17.1, 17.5 and 17.6 ms per output from
+starting the draw through transferring the bitmap in the worker. Two
+runs exposed the original during the pan.
+
+When the input exceeds the area limit the display now fits it into
+the UHD pixel count. At 7680 by 4320 this means 3840 by 2160. Each
+of the three planes reduces by two in both directions, so the same
+filter averages exactly four samples per output. Two traced WebKit
+runs took 14.2 and 13.8 ms per output and delivered all 150 pictures
+continuously. A GPU test checks every pixel against a separate average
+of the three 8-bit or 10-bit planes before colour conversion. Pictures
+that fit the original GPU limits still use their full display size.
 
 ## Entering the short pan at 15:08, 21 December 2026
 

@@ -351,7 +351,8 @@ stops the worker, closes queued bitmaps, removes listeners and hides the canvas.
   original drawing at its display size. It preserves the aspect ratio, including
   anamorphic video. A square-pixel 4K UHD video gets a 3840 by 2160 overlay.
   The overlay scales down proportionally above 8,388,608 pixels or 8192 pixels
-  on a side. The video element always keeps the original. One decoded picture
+  on a side. A 7680 by 4320 input uses a 3840 by 2160 overlay.
+  The video element always keeps the original. One decoded picture
   must fit in 128 MiB. Rotated, cropped or protected tracks stay original.
 - Requires a working WebGPU adapter, worker rendering and a host that can play the original video.
   The built-in path uses WebCodecs for 8-bit H.264 when the decoded I420 planes are accessible.

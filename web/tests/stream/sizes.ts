@@ -17,7 +17,7 @@ const cases = [
   { id: 'portrait', size: [720, 1280], portrait: true },
   { id: 'wide', size: [1920, 800], hevc: true },
   { id: 'uhd', size: [3840, 2160] },
-  { id: '8k', size: [7680, 4320], overlay: [3861, 2172] },
+  { id: '8k', size: [7680, 4320], overlay: [3840, 2160] },
 ] as const
 
 /** Re-encode only the first pan of the synthetic live.mkv and its two still neighbours.

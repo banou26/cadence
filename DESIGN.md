@@ -1108,7 +1108,10 @@ input. The overlay can match the host's colour conversion.
 Render from the decoded samples. Square-pixel sources through UHD keep their native
 size. Expand the shorter axis of non-square pixels to give square display pixels.
 Fit larger outputs proportionally within the default 8192-pixel texture side and
-8,388,608 working pixels (16 bytes each). For each axis the mapping from analysis
+8,388,608 working pixels (16 bytes each). If the area exceeds the binding,
+scale to the UHD pixel count or smaller. This gives an 8K input exact
+two-by-two sample footprints on every display plane.
+For each axis the mapping from analysis
 coordinate x to display coordinate is (x + 0.5) times the display-to-analysis size
 ratio, minus 0.5. Evaluate curves before the change of coordinates. Conjugate each
 matrix by this mapping, including the moves that choose and check border pixels.

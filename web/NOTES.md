@@ -10854,7 +10854,8 @@ Boushi 01. The candidate list and every subsequent stage were unchanged.
 The [private clip](README.md#replay-reported-scenes) records both zoom
 hashes and the 330 expected outputs. A separate Yani Neko clip records
 both refinement passes. These cases detect intermittent changes that a
-check of playback decisions alone would miss. Their cause remains open.
+check of playback decisions alone would miss. The alignment update below
+reproduced the first difference in the zoom.
 
 ### Worker size
 
@@ -10948,3 +10949,25 @@ either side. A real gap, hold at the boundary or disagreement between
 the two placements still prevents prediction across that boundary.
 Chromium and WebKit both replayed the clip with a single continuous
 overlay interval from the second section through the cut.
+
+## Alignment updates on Apple, 21 December 2026
+
+In one replay of the zoom at 21:19.238, applying the raw brightness
+coefficient in place of the signed, scaled correction reproduced the
+next iteration from the saved sums. Separating the scale from the solve
+fixed that difference but exposed an intermittent missing horizontal
+correction in back substitution. A Chromium test on the Apple GPU
+submitted identical jobs in sets of 512, 2,097,152 jobs of each model.
+The old solver disagreed with the host on seven similarity updates and
+nine translations. Separate scaling alone disagreed on 96 and 94.
+With five back-substitution iterations and separate corrections, both
+counts were zero. Translation uses three coefficients and skips the
+two unused slots.
+
+The alignment test at `f6a2306` checks every result of 512 repetitions
+of each ill-conditioned batch on Apple. The ten-step brightness control
+also runs without an intermediate readback. Deliberately using the raw
+coefficient on the second step fails it for each model. On the Mac all
+4,545,680 words per configuration matched in both Chromium and WebKit,
+on each adapter preference and both arithmetic settings. A test with no
+observed errors cannot rule out a rarer disagreement.

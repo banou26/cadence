@@ -9,7 +9,7 @@
 //
 // (pin1, step 5) Pinned: every f32 + - * is one named function of arithmetic.wgsl, rounded alone behind the barrier in
 // the order written before: the places (pmul, padd; whole numbers by wholeP), the bilinear read by biP and mix4P (its
-// three fused multiply-adds by fmaExact: the reference's kernel fuses them), the residual, the energies' r^2 / (1 + q^2)
+// three fused multiply-adds by fmaP: the reference's kernel fuses them), the residual, the energies' r^2 / (1 + q^2)
 // by divCR (correctly rounded, as CUDA divides) and their sums, decisive's differences and sums of squares, rbest's
 // sums, and the means around a point by divOdd (a whole count of 4, 6 or 9: correctly rounded, in integers). The luma is
 // lumaP and halfP. The zero is `pair.zero` (binding 0, byte 40), written by the host as the bits of +0

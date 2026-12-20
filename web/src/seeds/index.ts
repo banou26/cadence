@@ -6,7 +6,7 @@ import type { Frame } from './transform.ts'
 import { bind, pipeline, storage, uniform } from '../device.ts'
 import { f32, H, LEAST, median, noisePicks, POINTS, positions, share, strideOf, W } from '../host.ts'
 import { h64, tapOn, tapRead, tapStage } from '../stages.ts'
-import arithmetic from '../wgsl/arithmetic.wgsl?raw'
+import { arithmetic } from '../wgsl/arithmetic.ts'
 import identityWgsl from '../wgsl/identity.wgsl?raw'
 import intervalWgsl from '../wgsl/interval.wgsl?raw'
 import pairsWgsl from '../wgsl/pairs.wgsl?raw'
@@ -51,7 +51,7 @@ export const seedsOn = async (g: Gpu) => {
   const { device } = g
   const t = await transformOn(device)
   const al = await alignOn(device)
-  const make = (code: string, entry: string) => pipeline(device, entry, arithmetic + '\n' + code, {}, entry)
+  const make = (code: string, entry: string) => pipeline(device, entry, arithmetic() + '\n' + code, {}, entry)
   const pipes = {
     prepRange: await make(pairsWgsl, 'prepRange'), prepAround: await make(pairsWgsl, 'prepAround'),
     energies: await make(pairsWgsl, 'energies'), decisive: await make(pairsWgsl, 'decisive'),

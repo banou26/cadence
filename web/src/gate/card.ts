@@ -28,7 +28,7 @@ import { f32, H, MOST_MOVING, W } from '../host.ts'
 import { PACK_UNIT } from '../link/measure.ts'
 import { STEP } from '../pace.ts'
 import { FAR } from '../render/host.ts'
-import arithmetic from '../wgsl/arithmetic.wgsl?raw'
+import { arithmetic } from '../wgsl/arithmetic.ts'
 import gateWgsl from '../wgsl/gate.wgsl?raw'
 import holdsWgsl from '../wgsl/holds.wgsl?raw'
 import { renderShader } from '../render/shaders.ts'
@@ -463,7 +463,7 @@ const makePipes = async (device: GPUDevice, reference: boolean): Promise<Pipes> 
 const DRAG_ENTRIES = ['dragRowsAB', 'dragRowsC', 'dragWithin', 'dragAcross', 'dragInverse', 'dragTops', 'dragMerge', 'dragSpan', 'dragDecide'] as const
 type DragEntry = typeof DRAG_ENTRIES[number]
 const dragPipes = async (device: GPUDevice) => {
-  const code = arithmetic + '\n' + fftWgsl + '\n' + dragWgsl
+  const code = arithmetic() + '\n' + fftWgsl + '\n' + dragWgsl
   const made = await Promise.all(DRAG_ENTRIES.map((e) => pipeline(device, `drag ${e}`, code, { N: TILE, GROUP }, e)))
   return Object.fromEntries(DRAG_ENTRIES.map((e, i) => [e, made[i]!])) as Record<DragEntry, GPUComputePipeline>
 }

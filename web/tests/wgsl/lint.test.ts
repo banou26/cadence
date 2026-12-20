@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vite-plus/test'
 
 import { differences, format, stored, type Counts } from '../ratchet.ts'
+import { fusedLine } from '../../src/wgsl/arithmetic.ts'
 import { lintWgsl, NAMED } from './lint.ts'
 import { AUDITED, LIBRARY, MODULES, NOT_PINNED, PINNED, ROLES, VIRTUAL } from './modules.ts'
 
@@ -35,6 +36,9 @@ const lint = (kernel: string, lib = LIB) => {
 }
 
 const f = (params: string, ret: string, body: string) => `fn f(${params}) -> ${ret} { ${body} }`
+/** (pin1, step 5b) fmaExact and fmaP as the pinned part of arithmetic.wgsl writes them, the switch a const */
+const FMA_EXACT = 'fn fmaExact(a: f32, b: f32, c: f32, z: f32) -> f32 { return padd(pmul(a, b, z), c, z); }\n'
+const FMA_P = 'const FUSED_BY_CARD: bool = true;\nfn fmaP(a: f32, b: f32, c: f32, z: f32) -> f32 {\n  if (FUSED_BY_CARD) { return pin(fma(a, b, c), z); }\n  return fmaExact(a, b, c, z);\n}\n'
 const ab = (body: string) => f('a: f32, b: f32, z: f32', 'f32', body)
 
 describe('the WGSL lint counts each refused construct (one fixture a kind)', () => {
@@ -148,6 +152,16 @@ describe('the WGSL lint counts each refused construct (one fixture a kind)', () 
       'fn g(a: f32, z: f32) -> f32 { return pmul(a, a, z); }\n' + f('a: f32', 'f32', 'return g(a, u.zero) + g(a, u.tiny);'), { '+': 1, 'zero not uniform': 1 }],
     ['the zero an element of a storage buffer', '@group(0) @binding(0) var<storage, read> zs: array<f32>;\n' +
       f('a: f32', 'f32', 'return pmul(a, a, zs[0]);'), { 'zero not uniform': 1 }],
+    // (pin1, step 5b) fma is allowed in a pinned text only as fmaP's one call, pin's first argument itself, beside
+    // fmaExact (the pinned part of arithmetic.wgsl): each way round it is counted
+    ['a bare fma in a kernel (beside fmaP)', FMA_EXACT + FMA_P + ab('return fma(a, b, z);'), { fma: 1 }],
+    ['fma in fmaP outside pin', FMA_EXACT + FMA_P.replace('return pin(fma(a, b, c), z);', 'return fma(a, b, c);'), { fma: 1 }],
+    ['a second function with fma in pin', FMA_EXACT + FMA_P + 'fn other(a: f32, b: f32, c: f32, z: f32) -> f32 { return pin(fma(a, b, c), z); }\n', { fma: 1 }],
+    ['a second fma in fmaP', FMA_EXACT + FMA_P.replace('return fmaExact(a, b, c, z);', 'return pin(fma(b, a, c), z);'), { fma: 1 }],
+    ['fmaP\'s fma kept in a let before pin', FMA_EXACT + FMA_P.replace('return pin(fma(a, b, c), z);', 'let t = fma(a, b, c); return pin(t, z);'), { fma: 1 }],
+    ['fmaP\'s fma negated inside pin', FMA_EXACT + FMA_P.replace('return pin(fma(a, b, c), z);', 'return pin(-fma(a, b, c), z);'), { fma: 1 }],
+    ['fmaP\'s fma in pin3', FMA_EXACT + FMA_P.replace('return pin(fma(a, b, c), z);', 'return pin3(fma(vec3f(a), vec3f(b), vec3f(c)), z).x;'), { fma: 1 }],
+    ['a kernel\'s own fmaP, with no fmaExact beside it', FMA_P, { fma: 1 }],
   ]
   for (const [name, text, counts] of refused) {
     it(name, () => expect(lint(text).counts).toEqual(counts))
@@ -194,6 +208,8 @@ describe('the WGSL lint lets the allowed constructs pass', () => {
       f('a: f32', 'f32', 'let z = u.zero; let q = u; return padd(g(a, z), a, q.zero);')],
     ['the zero read from a field of a storage buffer', 'struct U { zero: f32 }\n@group(0) @binding(0) var<storage, read> us: array<U>;\n' +
       f('a: f32', 'f32', 'return pmul(a, a, us[0].zero);')],
+    // (pin1, step 5b) fmaP's one fma, pin's first argument itself, beside fmaExact
+    ['fmaP\'s one fma in pin, beside fmaExact', FMA_EXACT + FMA_P],
   ]
   for (const [name, text] of allowed) {
     it(name, () => expect(lint(text)).toEqual({ counts: {}, unknown: [], lib: expect.anything() }))
@@ -291,7 +307,7 @@ describe('the real shaders', () => {
 
   it('knows the named functions of the plan', () => {
     expect([...NAMED]).toEqual(['pin', 'pmul', 'padd', 'pin3', 'pin4', 'twoSumP', 'twoProdP', 'prcp', 'divN', 'divCR', 'divOdd',
-      'pinSqrt', 'fmaExact', 'samplePositionP', 'wholeP', 'luma16P', 'biP', 'mix4P', 'halfP', 'lumaP'])
+      'pinSqrt', 'fmaExact', 'samplePositionP', 'wholeP', 'luma16P', 'biP', 'mix4P', 'halfP', 'lumaP', 'fmaP'])
   })
 })
 
@@ -321,9 +337,12 @@ const pinnedBodies = (text: string) => {
   const part = text.slice(at)
   // (pin1 step 5) the part before the marker beside it, as the library, so that the twins' names of the file (W, H,
   // FULL_LUMA, struct Bi) resolve; a call into an old function that hides arithmetic is still counted in the part
-  const r = lintWgsl([{ name: 'pinned-part', text: part }, { name: 'library-head', text: text.slice(0, at) }], [['library-head', 'pinned-part']],
-    { 'pinned-part': 'pinned', 'library-head': 'library' })['pinned-part']!
-  const code = part.replace(/\/\/[^\n]*/g, '')
+  // (pin1, step 5b) and the switch's line the host writes before the file (src/wgsl/arithmetic.ts), so that FUSED_BY_CARD
+  // resolves
+  const r = lintWgsl([{ name: 'pinned-part', text: part }, { name: 'library-head', text: text.slice(0, at) }, { name: 'switch', text: fusedLine('card') }],
+    [['switch', 'library-head', 'pinned-part']], { 'pinned-part': 'pinned', 'library-head': 'library', switch: 'library' })['pinned-part']!
+  // fmaP's one fma, pin's first argument itself, is the one fma allowed (the lint holds where it is): taken out once
+  const code = part.replace(/\/\/[^\n]*/g, '').replace('return pin(fma(a, b, c), z);', '')
   const lines = part.split('\n')
   return {
     marker: true,
@@ -354,7 +373,13 @@ describe('the bodies of the pinned functions in arithmetic.wgsl', () => {
     ['a card division', 'let h = divCR(r, end, z);', 'let h = r / end;'],
     ['the zero as an override', 'fn pin(x: f32, z: f32) -> f32 {', 'override ZERO: f32 = 0.0;\nfn pin(x: f32, z: f32) -> f32 {'],
     // (pin1 step 5) the twins: mix4P's fma the card's, biP's weight a plain product, lumaP calling the old half
-    ['mix4P with a true fma', 'acc = fmaExact(ne, b.ne, acc, z);', 'acc = fma(ne, b.ne, acc);'],
+    ['mix4P with a true fma', 'acc = fmaP(ne, b.ne, acc, z);', 'acc = fma(ne, b.ne, acc);'],
+    // (pin1, step 5b) the switch: fmaP's fma outside pin, as a plain product and sum (the kernel words' plant of the mode
+    // 'card'), a second function with an fma in pin, the switch made an override
+    ['fmaP\'s fma outside pin', 'if (FUSED_BY_CARD) { return pin(fma(a, b, c), z); }', 'if (FUSED_BY_CARD) { return fma(a, b, c); }'],
+    ['fmaP\'s fma as a plain product and sum', 'if (FUSED_BY_CARD) { return pin(fma(a, b, c), z); }', 'if (FUSED_BY_CARD) { return pin(a * b + c, z); }'],
+    ['a second function with an fma in pin', 'fn wholeP(n: u32, z: f32)', 'fn fmaQ(a: f32, b: f32, c: f32, z: f32) -> f32 { return pin(fma(a, b, c), z); }\nfn wholeP(n: u32, z: f32)'],
+    ['the switch an override', 'fn fmaP(a: f32', 'override FUSED_BY_CARD: bool = true;\nfn fmaP(a: f32'],
     ['biP with a plain product', 'pmul(west, north, z), pmul(east, north, z)', 'west * north, pmul(east, north, z)'],
     ['lumaP calling the old half', 'unpack2x16float(halfP(bitcast<f32>(word), z)).x', 'unpack2x16float(half(bitcast<f32>(word))).x'],
   ]

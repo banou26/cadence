@@ -21,6 +21,7 @@ import normalWgsl from '../src/wgsl/normal.wgsl?raw'
 import pairsWgsl from '../src/wgsl/pairs.wgsl?raw'
 import peaksWgsl from '../src/wgsl/peaks.wgsl?raw'
 import smallWgsl from '../src/wgsl/small.wgsl?raw'
+import { arithmetic, fusedMode, type Fused } from '../src/wgsl/arithmetic.ts'
 import * as M from './kernel-model.ts'
 
 // (pin1, step 3) The pinned kernels' words (tests/kernels.gpu.test.ts): each kernel as the library compiles it
@@ -44,11 +45,14 @@ const text = (file: string, plant?: Plant) => {
   if (!t.includes(plant.from)) throw new Error(`the plant's text is not in ${file}: ${plant.from}`)
   return t.replace(plant.from, plant.to)
 }
+/** (pin1, step 5b) arithmetic.wgsl as the library joins it (src/wgsl/arithmetic.ts: the switch's line in `mode`, then
+ * the file), planted or given */
+const lib = (mode: Fused, plant?: Plant, texts?: Record<string, string>) => arithmetic(mode, texts?.['arithmetic.wgsl'] ?? text('arithmetic.wgsl', plant))
 /** a kernel's module as the library joins it */
-const moduleOf = (file: string, plant?: Plant, texts?: Record<string, string>) => (texts?.['arithmetic.wgsl'] ?? text('arithmetic.wgsl', plant)) + '\n' + (texts?.[file] ?? text(file, plant))
+const moduleOf = (file: string, mode: Fused, plant?: Plant, texts?: Record<string, string>) => lib(mode, plant, texts) + '\n' + (texts?.[file] ?? text(file, plant))
 /** align.wgsl's module as src/seeds/align.ts joins it: arithmetic.wgsl, normal.wgsl, align.wgsl */
-const alignModule = (plant?: Plant, texts?: Record<string, string>) =>
-  [texts?.['arithmetic.wgsl'] ?? text('arithmetic.wgsl', plant), texts?.['normal.wgsl'] ?? text('normal.wgsl', plant), texts?.['align.wgsl'] ?? text('align.wgsl', plant)].join('\n')
+const alignModule = (mode: Fused, plant?: Plant, texts?: Record<string, string>) =>
+  [lib(mode, plant, texts), texts?.['normal.wgsl'] ?? text('normal.wgsl', plant), texts?.['align.wgsl'] ?? text('align.wgsl', plant)].join('\n')
 
 const gpus = new Map<Power, Promise<Gpu>>()
 const gpu = (power: Power) => {
@@ -152,10 +156,10 @@ const tablesOf = (n: number): M.Tables => ({ perm: permutation(n), tw: twiddles(
  * size: rows of 240 = 2^4 3 5 points, columns of 135 = 3^3 5, so every radix) in made-up maps; B is A moved by (5, -3)
  * pixels with a little noise, so that the surfaces have a peak; one window of each side is all zeros and one constant.
  * Then divOdd(s, n) against divCR(s, f32(n)) on 2^16 sums for the windows' counts and two with odd parts near 2^16. */
-const fftWords = async (g: Gpu, plant?: Plant) => {
+const fftWords = async (g: Gpu, mode: Fused, plant?: Plant) => {
   const { device } = g
   const h = 135, w = 240, bins = w / 2 + 1, mapW = 260, mapH = 150, K = 24
-  const code = moduleOf('fft.wgsl', plant)
+  const code = moduleOf('fft.wgsl', mode, plant)
   const pipe = (entry: string, n: number) => pipeline(device, `kernel words ${entry} ${n}`, code, { N: n }, entry)
   const means = await pipe('windowMeans', 960), rowsP = await pipe('rowsForward', w), colsP = await pipe('cols', h)
   const crossP = await pipe('crossCols', h), inverseP = await pipe('rowsInverse', w)
@@ -202,16 +206,16 @@ const fftWords = async (g: Gpu, plant?: Plant) => {
     const um = new Float32Array(K * h * w)
     M.rowsInverse(pairs, b, rows, cm, um, f32(1 / (h * w)))
     compare(out, 'rowsInverse', await readAll(device, surface, um.byteLength), um)
-    return result(g, 'fft', out, { odd: await oddAgainstCR(g, plant) })
+    return result(g, 'fft', out, { odd: await oddAgainstCR(g, mode, plant) })
   } finally {
     for (const x of all) x.destroy()
   }
 }
 
 /** divOdd(s, n) and divCR(s, f32(n)) on the card for the windows' counts n: both are the correctly rounded quotient */
-const oddAgainstCR = async (g: Gpu, plant?: Plant) => {
+const oddAgainstCR = async (g: Gpu, mode: Fused, plant?: Plant) => {
   const { device } = g
-  const code = moduleOf('fft.wgsl', plant) + `
+  const code = moduleOf('fft.wgsl', mode, plant) + `
 struct OddParams { count: u32, n: u32, p1: u32, p2: u32, zero: f32, q0: f32, q1: f32, q2: f32 }
 @group(0) @binding(0) var<uniform> op: OddParams;
 @group(0) @binding(1) var<storage, read> oddIn: array<f32>;
@@ -252,9 +256,9 @@ fn oddAgainst(@builtin(global_invocation_id) g: vec3u) {
  * and 4,096 drawn surfaces of 4 x 4 with count 4. A vertex's last bits reach a slot only where they cross a rounding of
  * x + vx + w/2, whose ulp is 2^8 or more times vx's on the library's sizes: at w = 4 it is a few times, so the
  * 32,768 vertices there show a quotient or a sum of the vertex done otherwise (a few on the large surfaces would not). */
-const peaksWords = async (g: Gpu, plant?: Plant) => {
+const peaksWords = async (g: Gpu, mode: Fused, plant?: Plant) => {
   const { device } = g
-  const code = moduleOf('peaks.wgsl', plant)
+  const code = moduleOf('peaks.wgsl', mode, plant)
   const tilesP = await pipeline(device, 'kernel words tiles', code, {}, 'tiles')
   const mergeP = await pipeline(device, 'kernel words merge', code, {}, 'merge')
   const next = generator(20261223)
@@ -307,9 +311,9 @@ const peaksWords = async (g: Gpu, plant?: Plant) => {
 
 /** maps.wgsl: halveFrame, halveMap, both highpasses, means and 5 of the 41 zoomed maps on a made-up frame of half
  * precision luma (W x H, values 0 to 1, zeros and subnormal halves among them, a flat block) */
-const mapsWords = async (g: Gpu, plant?: Plant) => {
+const mapsWords = async (g: Gpu, mode: Fused, plant?: Plant) => {
   const { device } = g
-  const code = moduleOf('maps.wgsl', plant)
+  const code = moduleOf('maps.wgsl', mode, plant)
   const entry = (e: string) => pipeline(device, `kernel words ${e}`, code, {}, e)
   const halveFrameP = await entry('halveFrame'), halveMapP = await entry('halveMap'), highpassP = await entry('highpass')
   const meansP = await entry('means'), zoomedP = await entry('zoomed')
@@ -357,7 +361,7 @@ const mapsWords = async (g: Gpu, plant?: Plant) => {
 /** luma16P where the luma is made: luma32.wgsl (16 bit words and bytes), i420.wgsl (linkLuma, and scan's half
  * precision), small.wgsl's lumaHalf (the cut finder's), each on a made-up frame; and luma16 against luma16P on 2^20
  * drawn words in one kernel */
-const lumaWords = async (g: Gpu, plant?: Plant) => {
+const lumaWords = async (g: Gpu, mode: Fused, plant?: Plant) => {
   const { device } = g
   const next = generator(20261225)
   const out = tally()
@@ -365,7 +369,7 @@ const lumaWords = async (g: Gpu, plant?: Plant) => {
   const w16 = [row16[0]!, row16[1]!, row16[2]!] as const
   // luma32.wgsl
   {
-    const pipe = await pipeline(device, 'kernel words luma32', moduleOf('luma32.wgsl', plant), {}, 'main')
+    const pipe = await pipeline(device, 'kernel words luma32', moduleOf('luma32.wgsl', mode, plant), {}, 'main')
     const words = new Uint32Array(2 * W * H).map(() => next())
     for (let i = 1; i < words.length; i += 2) words[i] = (words[i]! | 0xffff0000) >>> 0
     const bytes = new Uint32Array(W * H).map(() => next())
@@ -382,7 +386,7 @@ const lumaWords = async (g: Gpu, plant?: Plant) => {
   }
   // i420.wgsl
   {
-    const code = moduleOf('i420.wgsl', plant)
+    const code = moduleOf('i420.wgsl', mode, plant)
     const link = await pipeline(device, 'kernel words I420 link', code, { TEN: 0 }, 'linkLuma')
     const scan = await pipeline(device, 'kernel words I420 scan', code, { TEN: 0 }, 'scan')
     const planes = new Uint8Array(W * H * 3 / 2).map(() => next() & 0xff)
@@ -406,7 +410,7 @@ const lumaWords = async (g: Gpu, plant?: Plant) => {
   // small.wgsl's lumaHalf (src/analyse/cuts-gpu.ts paramsOf: the zero, then the weights)
   {
     const SH = 270, SW = 480, LH = 135, LW = 240, SMALL_WORDS = 194400
-    const pipe = await pipeline(device, 'kernel words lumaHalf', moduleOf('small.wgsl', plant), {}, 'lumaHalf')
+    const pipe = await pipeline(device, 'kernel words lumaHalf', moduleOf('small.wgsl', mode, plant), {}, 'lumaHalf')
     const small = new Uint32Array(SMALL_WORDS).map(() => next())
     const d = new DataView(new ArrayBuffer(128))
     ;[0, 0, 0, 0, ...WEIGHTS].forEach((v, i) => d.setFloat32(16 + 4 * i, v, true))
@@ -426,7 +430,7 @@ const lumaWords = async (g: Gpu, plant?: Plant) => {
     for (const x of [p, sb, thumb]) x.destroy()
   }
   // luma16 (the old function, kept for the renderer's files) against luma16P, one kernel, 2^20 drawn words
-  const code = moduleOf('luma32.wgsl', plant) + `
+  const code = moduleOf('luma32.wgsl', mode, plant) + `
 @group(0) @binding(4) var<storage, read> againstIn: array<u32>;
 @group(0) @binding(5) var<storage, read_write> againstOut: array<u32>;
 @compute @workgroup_size(64)
@@ -504,9 +508,9 @@ const solveInputs = (next: () => number, model: number, jobs: number, blocks: nu
  * harness/kernel-model.ts. What catches what: the drawn levels and places give every cubic weight, tap and product full
  * significands (a fused weight or a regrouped sum moves words); the loss weight 1 / g^2 at every point, and the
  * 4,096 + 300 solves' roots and quotients (a card's own division or root is not correctly rounded on some). */
-const alignWords = async (g: Gpu, plant?: Plant) => {
+const alignWords = async (g: Gpu, mode: Fused, plant?: Plant) => {
   const { device } = g
-  const code = alignModule(plant)
+  const code = alignModule(mode, plant)
   const pipe = (entry: string) => pipeline(device, `kernel words align ${entry}`, code, {}, entry)
   const sumsP = await pipe('sums'), solveP = await pipe('solve'), loadP = await pipe('load'), storeP = await pipe('store')
   const next = generator(20261227)
@@ -606,9 +610,9 @@ const alignWords = async (g: Gpu, plant?: Plant) => {
 
 /** normal.wgsl alone (addTranslation, addSimilarity, writeNormal) in a kernel of its own: 512 blocks of 1,024 drawn
  * samples (x, y, u, v, w, r) a model, every eleventh weight 0, the sums of each block against the model */
-const normalWords = async (g: Gpu, plant?: Plant) => {
+const normalWords = async (g: Gpu, mode: Fused, plant?: Plant) => {
   const { device } = g
-  const code = [text('arithmetic.wgsl', plant), text('normal.wgsl', plant), `
+  const code = [lib(mode, plant), text('normal.wgsl', plant), `
 struct NormalWords { blocks: u32, p0: u32, p1: u32, p2: u32, zero: f32, q0: f32, q1: f32, q2: f32 }
 @group(0) @binding(0) var<uniform> nw: NormalWords;
 @group(0) @binding(1) var<storage, read> samples: array<f32>;
@@ -817,10 +821,10 @@ const decisiveEdge = (base: (table: Uint32Array) => M.PairInputs, bandsOf: [numb
  * written against harness/kernel-model.ts. What catches what: the drawn frames and places give every bilinear weight,
  * corner and product full significands (a split or fused fma, a regrouped sum moves words), r > 0 at most points (a
  * plain quotient in the energies), the 3 x 3 sums of halves (a regrouped mean or a plain quotient by 4, 6 or 9) */
-const pairsWords = async (g: Gpu, plant?: Plant) => {
+const pairsWords = async (g: Gpu, mode: Fused, plant?: Plant) => {
   const { device } = g
   const m = (pairsModel ??= makePairsModel())
-  const code = moduleOf('pairs.wgsl', plant)
+  const code = moduleOf('pairs.wgsl', mode, plant)
   const entry = (e: string, constants: Record<string, number> = {}) => pipeline(device, `kernel words pairs ${e} ${JSON.stringify(constants)}`, code, constants, e)
   const prepRangeP = await entry('prepRange'), prepAroundP = await entry('prepAround'), prepFullP = await entry('prepAround', { FULL_LUMA: 1 })
   const energiesP = await entry('energies'), decisiveP = await entry('decisive'), gainsP = await entry('gains'), rbestP = await entry('rbest')
@@ -882,7 +886,7 @@ const pairsWords = async (g: Gpu, plant?: Plant) => {
     compare(out, 'ranks', Uint32Array.of(st[1]!, st[65]!).buffer, Uint32Array.from(m.ranks))
     return result(g, 'pairs', out, { decisive: Array.from(m.counts.subarray(0, 3)), winners: m.winners, gains: Array.from(m.gainCounts.subarray(0, 5)), ok: m.ok.count,
       edge: { hit: e.hit, reversed: e.reversed, fused: e.fused, winners: e.winners, decisive: Array.from(e.counts.subarray(0, 2)) },
-      mix4: await mix4Against(g, plant) })
+      mix4: await mix4Against(g, mode, plant) })
   } finally {
     for (const b of made) b.destroy()
   }
@@ -890,9 +894,9 @@ const pairsWords = async (g: Gpu, plant?: Plant) => {
 
 /** mix4 (the old function, its true fma, kept for the other callers) against mix4P in one kernel, on 2^20 drawn places and
  * corners: on a card whose fma is a true fma they are the same bits */
-const mix4Against = async (g: Gpu, plant?: Plant) => {
+const mix4Against = async (g: Gpu, mode: Fused, plant?: Plant) => {
   const { device } = g
-  const code = text('arithmetic.wgsl', plant) + `
+  const code = lib(mode, plant) + `
 struct AgainstParams { count: u32, p0: u32, p1: u32, p2: u32, zero: f32, q0: f32, q1: f32, q2: f32 }
 @group(0) @binding(0) var<uniform> ap: AgainstParams;
 @group(0) @binding(1) var<storage, read> againstIn: array<vec4f>;
@@ -972,10 +976,10 @@ const edgeCells = (tau: number) => {
   }
   return { r0, hit, bound: M.identityBound(r0, t, tt, inv) }
 }
-const identityWords = async (g: Gpu, plant?: Plant) => {
+const identityWords = async (g: Gpu, mode: Fused, plant?: Plant) => {
   const { device } = g
   const model = (identityModel ??= makeIdentityModel()), ms = model.pairs
-  const code = [text('arithmetic.wgsl', plant), text('interval.wgsl', plant), text('identity.wgsl', plant)].join('\n')
+  const code = [lib(mode, plant), text('interval.wgsl', plant), text('identity.wgsl', plant)].join('\n')
   const readingP = await pipeline(device, 'kernel words identity reading', code, {}, 'reading')
   const boundP = await pipeline(device, 'kernel words identity bound', code, {}, 'bound')
   const xs = storage(device, pairsModel!.xs), r0 = storage(device, POINTS * 4), fails = storage(device, 16), bs = storage(device, 16)
@@ -1003,10 +1007,11 @@ const identityWords = async (g: Gpu, plant?: Plant) => {
 const WORDS = { fft: fftWords, peaks: peaksWords, maps: mapsWords, luma: lumaWords, align: alignWords, normal: normalWords, pairs: pairsWords, identity: identityWords }
 export type Kernel = keyof typeof WORDS
 
-/** a pinned kernel's words on `power`'s card against the model (a planted fault in one source, a test's question) */
-export const kernelWords = async (power: Power, kernel: Kernel, plant?: Plant) => {
+/** a pinned kernel's words on `power`'s card against the model (a planted fault in one source, a test's question), its
+ * module joined in `mode` of arithmetic.wgsl's switch (the session's by default): the model is the same in both */
+export const kernelWords = async (power: Power, kernel: Kernel, plant?: Plant, mode: Fused = fusedMode()) => {
   const g = await gpu(power)
-  return scoped(g.device, `kernel words ${kernel}`, () => WORDS[kernel](g, plant))
+  return { mode, ...await scoped(g.device, `kernel words ${kernel} ${mode}`, () => WORDS[kernel](g, mode, plant)) }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1019,13 +1024,13 @@ export const kernelWords = async (power: Power, kernel: Kernel, plant?: Plant) =
  * GPU's ms of each kind once (a pass / REPS) in each run. Inputs are drawn values; the cost does not depend on them but
  * where a root's walk or a peak's neighbourhood does. */
 export const REPS = 8
-export const kernelCost = async (power: Power, runs: number, texts: Record<string, string> = {}) => {
+export const kernelCost = async (power: Power, runs: number, texts: Record<string, string> = {}, mode: Fused = fusedMode()) => {
   const g = await gpu(power)
   const { device } = g
   if (!g.timestamps) return { power, info: g.info, timestamps: false, kinds: {} as Record<string, number[]> }
   return scoped(device, 'kernel cost', async () => {
-    const fftCode = moduleOf('fft.wgsl', undefined, texts), mapsCode = moduleOf('maps.wgsl', undefined, texts), peaksCode = moduleOf('peaks.wgsl', undefined, texts)
-    const salt = `cost ${Object.keys(texts).length ? 'given' : 'library'}`
+    const fftCode = moduleOf('fft.wgsl', mode, undefined, texts), mapsCode = moduleOf('maps.wgsl', mode, undefined, texts), peaksCode = moduleOf('peaks.wgsl', mode, undefined, texts)
+    const salt = `cost ${Object.keys(texts).length ? 'given' : 'library'} ${mode}`
     const fft = (entry: string, n: number) => pipeline(device, `${salt} ${entry} ${n}`, fftCode, { N: n }, entry)
     const maps = (entry: string) => pipeline(device, `${salt} ${entry}`, mapsCode, {}, entry)
     const peak = (entry: string) => pipeline(device, `${salt} ${entry}`, peaksCode, {}, entry)
@@ -1086,7 +1091,7 @@ export const kernelCost = async (power: Power, runs: number, texts: Record<strin
     // (pin1, step 4) the zoom (one job: ten steps of sums and solve on every point of the quarter level, and on every 7th
     // of the half level) and a refinement (12 jobs, ten steps on 65,536 chosen points), as src/seeds/align.ts dispatches them
     {
-      const alignCode = alignModule(undefined, texts)
+      const alignCode = alignModule(mode, undefined, texts)
       const align = (entry: string) => pipeline(device, `${salt} align ${entry}`, alignCode, {}, entry)
       const sumsP = await align('sums'), solveP = await align('solve')
       const none = keep(storage(device, 16))
@@ -1115,9 +1120,9 @@ export const kernelCost = async (power: Power, runs: number, texts: Record<strin
     // (pin1, step 5) the pairs' kinds of one pair of five candidates (alive 0 to 4, decisive on three kept) in the library's
     // two bands, the noise's gains and rbest, and the bound's reading and bound, as src/seeds/index.ts dispatches them
     {
-      const pairsCode = moduleOf('pairs.wgsl', undefined, texts)
+      const pairsCode = moduleOf('pairs.wgsl', mode, undefined, texts)
       const pe = (e: string) => pipeline(device, `${salt} pairs ${e}`, pairsCode, {}, e)
-      const idCode = [texts['arithmetic.wgsl'] ?? arithmeticWgsl, texts['interval.wgsl'] ?? intervalWgsl, texts['identity.wgsl'] ?? identityWgsl].join('\n')
+      const idCode = [lib(mode, undefined, texts), texts['interval.wgsl'] ?? intervalWgsl, texts['identity.wgsl'] ?? identityWgsl].join('\n')
       const ie = (e: string) => pipeline(device, `${salt} identity ${e}`, idCode, {}, e)
       const pn = generator(20261229)
       const { fa, fb } = framePair(pn)

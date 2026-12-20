@@ -1,6 +1,6 @@
 import { H, MOST_TRACKS, W } from '../host.ts'
 import { FAR } from './host.ts'
-import arithmetic from '../wgsl/arithmetic.wgsl?raw'
+import { arithmetic } from '../wgsl/arithmetic.ts'
 import colour from '../wgsl/colour.wgsl?raw'
 import draw from '../wgsl/draw.wgsl?raw'
 import live from '../wgsl/live.wgsl?raw'
@@ -14,7 +14,7 @@ export const CANDIDATES = 2 * FAR
 const layout = `const READINGS: u32 = ${READINGS}u; const CANDIDATES: u32 = ${CANDIDATES}u;`
 
 /** The compute renderer shared by playback, the motion checks and their tests. */
-export const renderShader = [arithmetic, output, ranges, layout, render].join('\n')
+export const renderShader = [arithmetic(), output, ranges, layout, render].join('\n')
 
 /** Present an already packed picture. */
 export const drawShader = [colour, draw].join('\n')

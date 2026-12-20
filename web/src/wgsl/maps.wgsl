@@ -6,8 +6,8 @@
 //
 // (pin1, step 3) Pinned: every f32 + - * is one named function of arithmetic.wgsl (pmul, padd), each rounded alone
 // behind the barrier; the means of whole counts are divOdd (correctly rounded, in integers: the count stays a u32); the
-// bilinear read's three fused multiply-adds are fmaExact, the fma rounded once, emulated (the same bits as a true fma;
-// a card's fma may be split). The zero is `size.zero`, a field of the uniform at binding 3, written by the host as the
+// bilinear read's three fused multiply-adds are fmaP (step 5b; step 3 made them fmaExact): the card's own fma through
+// the barrier, or fmaExact, by arithmetic.wgsl's one switch. The zero is `size.zero`, a field of the uniform at binding 3, written by the host as the
 // bits 0x00000000 (src/seeds/transform.ts). halveFrame and means did not read that uniform before: the host now binds it
 // to them too (one more uniform in their bind groups, the buffer already made; nothing else is added).
 
@@ -90,7 +90,8 @@ fn means(@builtin(global_invocation_id) g: vec3u) {
 }
 
 // grid_sample's bilinear read (align_corners, border) of a map of w x h at a place already unnormalized and clipped:
-// one rounded product and three fused multiply-adds, as the kernel accumulates (fmaExact: the fma rounded once).
+// one rounded product and three fused multiply-adds, as the kernel accumulates (fmaP: arithmetic.wgsl's one switch,
+// the card's own fma through the barrier or fmaExact).
 fn bilinear(w: u32, h: u32, ix: f32, iy: f32, z: f32) -> f32 {
   let fx = floor(ix);
   let fy = floor(iy);
@@ -105,9 +106,9 @@ fn bilinear(w: u32, h: u32, ix: f32, iy: f32, z: f32) -> f32 {
   let north = padd(ey, -iy, z);
   let south = padd(iy, -fy, z);
   var acc = pmul(src[y0 * w + x0], pmul(west, north, z), z);
-  acc = fmaExact(src[y0 * w + x1], pmul(east, north, z), acc, z);
-  acc = fmaExact(src[y1 * w + x0], pmul(west, south, z), acc, z);
-  return fmaExact(src[y1 * w + x1], pmul(east, south, z), acc, z);
+  acc = fmaP(src[y0 * w + x1], pmul(east, north, z), acc, z);
+  acc = fmaP(src[y1 * w + x0], pmul(west, south, z), acc, z);
+  return fmaP(src[y1 * w + x1], pmul(east, south, z), acc, z);
 }
 
 // moved[j][y][x] = hb read at (places[j w + x], places[count w + j h + y]): the zoom of scale j about the centre

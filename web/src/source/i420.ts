@@ -2,7 +2,7 @@ import type { Gpu } from '../device.ts'
 
 import { bind, pipeline, storage, uniform } from '../device.ts'
 import { H, W } from '../host.ts'
-import arithmetic from '../wgsl/arithmetic.wgsl?raw'
+import { arithmetic } from '../wgsl/arithmetic.ts'
 import i420 from '../wgsl/i420.wgsl?raw'
 import { I420_BYTES } from './decode.ts'
 import { BT709, lumaParams } from './host.ts'
@@ -13,7 +13,7 @@ import { BT709, lumaParams } from './host.ts'
  * The optional link pass writes only a full precision luma buffer using the same clipped colour codes. */
 export const i420On = async (g: Gpu, depth: 8 | 10 = 8, scan = false) => {
   const { device } = g
-  const code = arithmetic + '\n' + i420
+  const code = arithmetic() + '\n' + i420
   const constants = { TEN: depth === 10 ? 1 : 0 }
   const pipe = await pipeline(device, 'I420 to RGB', code, constants)
   const fused = scan ? await pipeline(device, 'I420 to RGB and luma', code, constants, 'scan') : undefined

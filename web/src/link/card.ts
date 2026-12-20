@@ -13,7 +13,7 @@ import { f32 } from '../host.ts'
 import { STEP } from '../pace.ts'
 import { IDENTITY_MATRIX } from '../seeds/host.ts'
 import { tapDispatch, tapOn, tapSubmit, tapTakenDispatches } from '../stages.ts'
-import arithmetic from '../wgsl/arithmetic.wgsl?raw'
+import { arithmetic } from '../wgsl/arithmetic.ts'
 import voteWgsl from '../wgsl/vote.wgsl?raw'
 import { finer, inverse, INVALID_MATRIX } from './chains.ts'
 
@@ -114,7 +114,7 @@ export const cardOn = async (
   if (!Number.isFinite(retainBytes) || retainBytes < 0) throw new RangeError('Invalid region budget.')
   const capacity = Math.floor(retainBytes / REGION_BYTES)
   const { device } = g
-  const code = arithmetic + '\n' + voteWgsl
+  const code = arithmetic() + '\n' + voteWgsl
   const constants: Record<string, number> = fullLuma ? { FULL_LUMA: 1 } : {}
   const pipes = Object.fromEntries(await Promise.all(['prepareAxes', 'vote', 'reduce', 'total', 'owned', 'carry', 'keep', 'fromCounts', 'keepCounts', 'places', 'zero', 'arith'].map(async (e) => [e, await pipeline(device, e, code, constants, e)] as const))) as Record<string, GPUComputePipeline>
   const mats = storage(device, MATS * 72)

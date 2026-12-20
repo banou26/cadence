@@ -6,7 +6,7 @@ import { ended, H, lumaTable, W } from '../src/host.ts'
 import { pacer } from '../src/pace.ts'
 import { scout } from '../src/scout/index.ts'
 import { blocker, secondDevice } from './load.ts'
-import arithmetic from '../src/wgsl/arithmetic.wgsl?raw'
+import { arithmetic } from '../src/wgsl/arithmetic.ts'
 import levelsWgsl from '../src/wgsl/levels.wgsl?raw'
 
 // The scout against the reference's golden cases (its own luma, uploaded), and over the episode on the Y plane the dev
@@ -163,7 +163,7 @@ export const scoutCase = async (shot: number, power: Power, runs = 1, paced: Pac
 }
 
 const levelsFor = async (g: Gpu) => {
-  const pipe = await pipeline(g.device, 'levels', arithmetic + '\n' + levelsWgsl)
+  const pipe = await pipeline(g.device, 'levels', arithmetic() + '\n' + levelsWgsl)
   const table = storage(g.device, lumaTable(10))
   return { pipe, table }
 }

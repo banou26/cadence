@@ -16,7 +16,7 @@ import { zoomWeights } from '../src/render/weights.ts'
 import { repairMatrix, repairOf, units16 } from '../src/source/host.ts'
 import { frameSource } from '../src/source/index.ts'
 import { submitter, tally } from '../src/submit.ts'
-import arithmetic from '../src/wgsl/arithmetic.wgsl?raw'
+import { arithmetic } from '../src/wgsl/arithmetic.ts'
 import { renderShader } from '../src/render/shaders.ts'
 import { still, translation, zoom } from '../tests/render/plans.ts'
 import { feedOf } from './source.ts'
@@ -38,7 +38,7 @@ const gpuOf = (power: Power) => {
 export const renderPositions = async (power: Power) => {
   const g = await gpuOf(power)
   const { device } = g
-  const pipe = await pipeline(device, 'sample positions', arithmetic + `
+  const pipe = await pipeline(device, 'sample positions', arithmetic() + `
     @group(0) @binding(0) var<storage, read_write> values: array<f32>;
     @group(0) @binding(1) var<uniform> zero: f32;
     @compute @workgroup_size(256)

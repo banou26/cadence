@@ -17,6 +17,7 @@ import { seedsCost } from './seeds-cost.ts'
 import { stagesSession, takeSubmits, tapSubmits } from './stages.ts'
 import { fftLines, normalSums, peakEdges, refinementWeights, seedsAround, seedsMaps, seedsPass, seedsPeaks, seedsRanks, seedsShot, seedsSurfaces, seedsZooms, zoomOffset } from './seeds.ts'
 import trivialWgsl from './trivial.wgsl?raw'
+import { askFused as askSwitch, fusedMode, type Fused } from '../src/wgsl/arithmetic.ts'
 
 // The page the rig's Chrome opens. Every entry takes and returns JSON, so a test drives it with page.evaluate.
 
@@ -64,7 +65,11 @@ const trivial = async (power: Power, count = 1 << 20) => {
   })
 }
 
-const entries = { latencyRun, pauseHunt, soundJoins, soundProbe, soundRun, soundSamples, playRun, adapters, trivial, support, formats, rate, ways, scoutCase, scoutTable, tabLuma, normalSums, refinementWeights, seedsAround, seedsMaps, fftLines, peakEdges, seedsSurfaces, seedsPeaks, seedsZooms, zoomOffset, seedsShot, seedsPass, seedsRanks, pattern, planned, seekProbe, lastPictures, planeSamples, sourceLuma, sourceRun, sourceScout, renderCase, renderFrames, renderCanvas, renderDirect, renderPositions, renderZoom, renderTab, renderTally, renderOwn, renderTime, play, renderCapture, stagesSession, tapSubmits, takeSubmits, pinnedWords, pinnedTimes, pinnedAgainst, kernelWords, kernelCost, seedsCost }
+/** (pin1, step 5b) the mode of arithmetic.wgsl's switch for the rest of the page's session (tests/rig.ts asks it from
+ * CADENCE_FUSED before any test); undefined goes back to the default. Returns the mode now in force. */
+const askFused = (mode?: Fused) => { askSwitch(mode); return fusedMode() }
+
+const entries = { askFused, latencyRun, pauseHunt, soundJoins, soundProbe, soundRun, soundSamples, playRun, adapters, trivial, support, formats, rate, ways, scoutCase, scoutTable, tabLuma, normalSums, refinementWeights, seedsAround, seedsMaps, fftLines, peakEdges, seedsSurfaces, seedsPeaks, seedsZooms, zoomOffset, seedsShot, seedsPass, seedsRanks, pattern, planned, seekProbe, lastPictures, planeSamples, sourceLuma, sourceRun, sourceScout, renderCase, renderFrames, renderCanvas, renderDirect, renderPositions, renderZoom, renderTab, renderTally, renderOwn, renderTime, play, renderCapture, stagesSession, tapSubmits, takeSubmits, pinnedWords, pinnedTimes, pinnedAgainst, kernelWords, kernelCost, seedsCost }
 
 declare global {
   interface Window {

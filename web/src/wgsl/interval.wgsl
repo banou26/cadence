@@ -1,6 +1,6 @@
 // (pin1, step 5) Pinned. range3 has no rounded operation (the minimum and maximum of the luma read as it is). outside
 // reads the four corners' ranges bilinear by arithmetic.wgsl's twins: biP (each difference and weight rounded alone, as
-// bi) and mix4P (one product, then three fused multiply-adds by fmaExact: the reference's kernel fuses them), and the
+// bi) and mix4P (one product, then three fused multiply-adds by fmaP: the reference's kernel fuses them), and the
 // residual's differences and sum are padd. The luma is lumaP. The zero is the caller's (identity.wgsl's and
 // still.wgsl's `params.zero`).
 

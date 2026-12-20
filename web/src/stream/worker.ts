@@ -3,6 +3,7 @@ import type { Command, Decoded } from './ahead.ts'
 import type { Portable } from './decoder.ts'
 
 import { askTap } from '../stages.ts'
+import { askFused } from '../wgsl/arithmetic.ts'
 import { decodeGroup } from './ahead.ts'
 import { packetReaders } from './decoder.ts'
 import { session } from './run.ts'
@@ -27,6 +28,8 @@ const initial = self as unknown as Scope<Input | Boot | DiagnosticAsk, Output>
 initial.onmessage = ({ data }) => {
   if (data.type === 'diagnostic-stages') {
     askTap(data, (m) => initial.postMessage(m, []))
+    // (pin1, step 5b) the switch's mode, before the session makes its first module
+    if (data.fused === 'card' || data.fused === 'exact') askFused(data.fused)
   } else if (data.type === 'decoder') {
     const { module, description, hevc, depth } = data.decoder
     const scope = self as unknown as Scope<Command, Decoded>

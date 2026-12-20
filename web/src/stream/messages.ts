@@ -104,8 +104,9 @@ export type Picture = {
 }
 /** A DIAGNOSTIC, NOT A STABLE INTERFACE: it may change or go in any release. Sent to the worker before its first
  * message, it asks for the stage tap (src/stages.ts) and the adapter the analysis opens. Without it the worker
- * opens the default adapter and posts no diagnostic. */
-export type DiagnosticAsk = { type: 'diagnostic-stages', on: boolean, power?: 'default' | 'low-power' }
+ * opens the default adapter and posts no diagnostic. (pin1, step 5b) `fused`: the mode of arithmetic.wgsl's switch for
+ * the session (src/wgsl/arithmetic.ts), 'exact' for fmaExact in place of the card's own fma; absent, the default. */
+export type DiagnosticAsk = { type: 'diagnostic-stages', on: boolean, power?: 'default' | 'low-power', fused?: 'card' | 'exact' }
 /** A diagnostic: a stage of a shot's analysis, `seq` its order, `text` the canonical text of its value and `hash`
  * that text's SHA-256. */
 export type DiagnosticStage = { type: 'diagnostic-stage', seq: number, stage: string, hash: string, text: string, at: number }

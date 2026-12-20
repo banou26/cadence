@@ -6,7 +6,7 @@ import { EXPECTED } from '../src/link/host-word-data.ts'
 import { hostReport } from '../src/link/host-word.ts'
 import { buildCases } from '../src/link/words.ts'
 import * as P from '../src/link/pinned.ts'
-import arithmetic from '../src/wgsl/arithmetic.wgsl?raw'
+import { arithmetic } from '../src/wgsl/arithmetic.ts'
 import wordsWgsl from '../src/wgsl/words.wgsl?raw'
 
 // (pin1, step 2) The pinned functions of arithmetic.wgsl on the card (tests/pinned.gpu.test.ts): exactOf's words entry
@@ -74,8 +74,8 @@ export const pinnedTimes = async (power: Power, n: number) => {
     try {
       const t0 = performance.now()
       // a comment alone is dropped before the driver's compiler (its cache hit at 2.4 ms here): the default word changed
-      const code = `${arithmetic}\n${wordsWgsl}`.replace('vec2u(0xffffffffu)', `vec2u(${(Math.random() * 2 ** 32) >>> 0}u)`)
-      if (code === `${arithmetic}\n${wordsWgsl}`) throw new Error('the words text has no default word to change')
+      const code = `${arithmetic()}\n${wordsWgsl}`.replace('vec2u(0xffffffffu)', `vec2u(${(Math.random() * 2 ** 32) >>> 0}u)`)
+      if (code === `${arithmetic()}\n${wordsWgsl}`) throw new Error('the words text has no default word to change')
       const module = g.device.createShaderModule({ code })
       await module.getCompilationInfo()
       await g.device.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint: 'pinnedWords' } })
@@ -120,7 +120,7 @@ export const pinnedAgainst = async (power: Power, kind: 'div' | 'sqrt', code: st
   const g = await gpu(power)
   const { device } = g
   return scoped(device, `pinned ${entry}`, async () => {
-    const pipe = await pipeline(device, `pinned ${entry}`, arithmetic + '\n' + code, {}, entry)
+    const pipe = await pipeline(device, `pinned ${entry}`, arithmetic() + '\n' + code, {}, entry)
     const input = inputsOf(kind, n, seed)
     const u = uniform(device, new Uint32Array([n, 0, 0, 0, 0, 0, 0, 0]))
     const inp = storage(device, input), out = storage(device, input.byteLength)

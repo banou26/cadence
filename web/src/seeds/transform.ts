@@ -1,7 +1,7 @@
 import { bind, pipeline, storage, uniform } from '../device.ts'
 import { TWIDDLES } from '../baked.ts'
 import { f32, H, unnormalized, W } from '../host.ts'
-import arithmetic from '../wgsl/arithmetic.wgsl?raw'
+import { arithmetic } from '../wgsl/arithmetic.ts'
 import fftWgsl from '../wgsl/fft.wgsl?raw'
 import mapsWgsl from '../wgsl/maps.wgsl?raw'
 import peaksWgsl from '../wgsl/peaks.wgsl?raw'
@@ -84,9 +84,9 @@ const binsOf = (w: number) => w / 2 + 1
 /** The maps, the transform and the peaks on one device: pipelines and tables made once. */
 export const transformOn = async (device: GPUDevice) => {
   const zero = 0
-  const fft = (entry: string, n: number) => pipeline(device, `${entry} ${n}`, arithmetic + '\n' + fftWgsl, { N: n }, entry)
-  const maps = (entry: string) => pipeline(device, entry, arithmetic + '\n' + mapsWgsl, {}, entry)
-  const peak = (entry: string) => pipeline(device, entry, arithmetic + '\n' + peaksWgsl, {}, entry)
+  const fft = (entry: string, n: number) => pipeline(device, `${entry} ${n}`, arithmetic() + '\n' + fftWgsl, { N: n }, entry)
+  const maps = (entry: string) => pipeline(device, entry, arithmetic() + '\n' + mapsWgsl, {}, entry)
+  const peak = (entry: string) => pipeline(device, entry, arithmetic() + '\n' + peaksWgsl, {}, entry)
   const pipes = {
     halveFrame: await maps('halveFrame'), halveMap: await maps('halveMap'), highpass: await maps('highpass'), means: await maps('means'),
     zoomed: await maps('zoomed'), windowMeans: await fft('windowMeans', 960), tiles: await peak('tiles'), merge: await peak('merge'),

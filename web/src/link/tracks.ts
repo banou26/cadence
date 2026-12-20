@@ -11,7 +11,7 @@ import { f32 } from '../host.ts'
 import { STEP } from '../pace.ts'
 import { IDENTITY_MATRIX } from '../seeds/host.ts'
 import { tapDispatch, tapOn } from '../stages.ts'
-import arithmetic from '../wgsl/arithmetic.wgsl?raw'
+import { arithmetic } from '../wgsl/arithmetic.ts'
 import tracksWgsl from '../wgsl/tracks.wgsl?raw'
 import voteWgsl from '../wgsl/vote.wgsl?raw'
 import { type Card, quickReadings } from './card.ts'
@@ -36,7 +36,7 @@ export const roundEven = (x: number) => {
  * (the card's on its own). */
 export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: (q: number) => GPUBuffer, tau: number, pace?: Pace, times?: ReturnType<typeof alignmentTimes>) => {
   const { device } = g
-  const code = arithmetic + '\n' + voteWgsl + '\n' + tracksWgsl
+  const code = arithmetic() + '\n' + voteWgsl + '\n' + tracksWgsl
   const make = (e: string) => pipeline(device, `tracks ${e}`, code, card.fullLuma ? { FULL_LUMA: 1 } : {}, e)
   const pipes = {
     strict: await make('strict'), free: await make('free'), packFree: await make('packFree'), splitFree: await make('splitFree'),

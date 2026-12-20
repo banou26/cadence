@@ -10,10 +10,10 @@ export type Site = { file: string, line: number, kind: string }
 export type FileResult = { counts: Record<string, number>, unknown: string[], sites: Site[] }
 
 /** The named functions of the plan (arithmetic.wgsl, step 2; step 3 added wholeP and luma16P; step 5 the twins biP,
- * mix4P, halfP and lumaP of bi, mix4, half and luma). A value they return is pinned. Arithmetic inside their own bodies
+ * mix4P, halfP and lumaP of bi, mix4, half and luma; step 5b fmaP, the one switch of a fused step). A value they return is pinned. Arithmetic inside their own bodies
  * in the library is theirs and is not counted here: lint.test.ts walks those bodies as a pinned file. */
 export const NAMED = ['pin', 'pmul', 'padd', 'pin3', 'pin4', 'twoSumP', 'twoProdP', 'prcp', 'divN', 'divCR', 'divOdd',
-  'pinSqrt', 'fmaExact', 'samplePositionP', 'wholeP', 'luma16P', 'biP', 'mix4P', 'halfP', 'lumaP'] as const
+  'pinSqrt', 'fmaExact', 'samplePositionP', 'wholeP', 'luma16P', 'biP', 'mix4P', 'halfP', 'lumaP', 'fmaP'] as const
 /** The barriers themselves: one + - * written as their first argument is pinned there; a pinned first argument is
  * refused (the barrier is an XOR with zero: two of them cancel after inlining). */
 const BARRIERS = new Set(['pin', 'pin3', 'pin4'])
@@ -385,7 +385,7 @@ export const declarations = (file: string, text: string): FileDecls => {
  * (a field, an element, a let or a parameter that holds one), and `zf`: the field named `zero` of such a read (or a
  * let or a parameter that holds one), the only zero a named function may take. (pin1 step 4, step 3's verifier V2) The
  * lint cannot tell two fields apart by their values, so it holds the name: `batch.tiny` passed as the zero is refused. */
-type Val = { t: Ty, lit: boolean, pinned: boolean, one: boolean, top?: string, ref?: string, mem?: boolean, zf?: boolean }
+type Val = { t: Ty, lit: boolean, pinned: boolean, one: boolean, top?: string, ref?: string, mem?: boolean, zf?: boolean, fused?: string }
 /** a local; `key` names a var (its pinned flag is shared over passes), `ref` the var a let pointer or a pointer parameter
  * points to */
 type Local = { t: Ty, lit: boolean, pinned: boolean, one: boolean, key?: string, ref?: string, mem?: boolean, zf?: boolean }
@@ -530,6 +530,8 @@ class Walk {
   c: Cursor
   scopes: Map<string, Local>[] = []
   fn = ''
+  /** the fma calls walked in this function so far (fmaP may hold one) */
+  fmas = 0
   /** sites of this walk are recorded (false while typing another file's untyped global) */
   record = true
   readonly toks: Tok[]
@@ -658,6 +660,7 @@ class Walk {
     for (const f of d.fns.values()) {
       if (skip && (NAMED as readonly string[]).includes(f.name)) continue
       this.fn = f.name
+      this.fmas = 0
       this.scopes = [new Map()]
       f.params.forEach((p, i) => {
         const t = this.resolve(p.ty)
@@ -883,7 +886,7 @@ class Walk {
     if (v === '-' || v === '!' || v === '~') {
       c.next()
       const x = this.unary()
-      return { ...x, one: false, top: undefined, mem: false, zf: false }
+      return { ...x, one: false, top: undefined, mem: false, zf: false, fused: undefined }
     }
     if (v === '&') {
       c.next()
@@ -1004,6 +1007,8 @@ class Walk {
         const a = this.expr()
         if (args.length === 0 && BARRIERS.has(name)) {
           if (a.top) this.shared.sites.delete(a.top)
+          // (pin1, step 5b) fmaP's one fma, written as pin's first argument itself
+          if (name === 'pin' && a.fused) this.shared.sites.delete(a.fused)
           if (a.pinned) this.site('pin of pinned', line, at)
         }
         args.push(a)
@@ -1059,8 +1064,13 @@ class Walk {
     }
     const floaty = args.some((a) => a.t.k === 'u' || isFloat(elem(a.t)))
     if (name === 'fma') {
-      if (floaty) this.site(args[0]?.one || args[1]?.one ? 'fma one' : 'fma', line, at)
-      return val(concretizeLike(args))
+      if (!floaty) return val(concretizeLike(args))
+      const key = this.site(args[0]?.one || args[1]?.one ? 'fma one' : 'fma', line, at)
+      // (pin1, step 5b) the one fma a pinned text may hold: the first in fmaP, in the file that holds fmaExact (the pinned
+      // part of arithmetic.wgsl), and only where it is pin's first argument itself (the call above drops its site); any
+      // other fma, a second one in fmaP, or one wrapped or kept in a let first, is counted
+      const allowed = this.fn === 'fmaP' && this.fmas++ === 0 && this.lint.decls.get(this.file)!.fns.has('fmaExact')
+      return val(concretizeLike(args), { fused: allowed ? key : undefined })
     }
     if (name in BUILTIN_KIND) {
       if (floaty || name.startsWith('unpack') || name.startsWith('texture')) this.site(name, line, at)
@@ -1080,7 +1090,7 @@ class Walk {
 
 const NAMED_RETURNS: Record<string, Ty> = {
   pin: F32, pmul: F32, padd: F32, pin3: V(3, 'f32'), pin4: V(4, 'f32'), prcp: F32, divN: F32, divCR: F32, divOdd: F32,
-  pinSqrt: F32, fmaExact: F32, samplePositionP: F32, wholeP: F32, luma16P: F32, twoSumP: { k: 'named', name: 'Two' }, twoProdP: { k: 'named', name: 'Two' },
+  pinSqrt: F32, fmaExact: F32, fmaP: F32, samplePositionP: F32, wholeP: F32, luma16P: F32, twoSumP: { k: 'named', name: 'Two' }, twoProdP: { k: 'named', name: 'Two' },
   biP: { k: 'named', name: 'Bi' }, mix4P: F32, halfP: U32, lumaP: F32,
 }
 

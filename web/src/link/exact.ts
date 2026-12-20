@@ -14,7 +14,7 @@ import type { Matrix } from '../seeds/host.ts'
 import { gpuWait } from '../completion.ts'
 import { bind, pipeline, popScopes, storage, uniform } from '../device.ts'
 import { f32 } from '../host.ts'
-import arithmetic from '../wgsl/arithmetic.wgsl?raw'
+import { arithmetic } from '../wgsl/arithmetic.ts'
 import voteWgsl from '../wgsl/vote.wgsl?raw'
 import wordsWgsl from '../wgsl/words.wgsl?raw'
 import { finer, inverse } from './chains.ts'
@@ -111,7 +111,7 @@ const wordsPipes = new WeakMap<GPUDevice, Promise<GPUComputePipeline>>()
 const wordsPipeline = (device: GPUDevice, cold: number) => {
   const known = cold ? undefined : wordsPipes.get(device)
   if (known) return known
-  const code = arithmetic + '\n' + (cold ? salted(wordsWgsl, 'vec2u(0xffffffffu)', `vec2u(${cold}u)`) : wordsWgsl)
+  const code = arithmetic() + '\n' + (cold ? salted(wordsWgsl, 'vec2u(0xffffffffu)', `vec2u(${cold}u)`) : wordsWgsl)
   device.pushErrorScope('internal')
   device.pushErrorScope('out-of-memory')
   device.pushErrorScope('validation')
@@ -212,7 +212,7 @@ const wordsPass = async (g: Gpu, pipe: GPUComputePipeline, broken: boolean): Pro
 export const exactOf = async (g: Gpu, plain: boolean | 'broken' | 'fault' = false, withWords: boolean | 'broken' = true, cold = 0, host?: () => HostReport | Promise<HostReport>) => {
   const t0 = performance.now()
   const { device } = g
-  let code = arithmetic + '\n' + voteWgsl
+  let code = arithmetic() + '\n' + voteWgsl
   if (plain === true) code = code.replace(/fn opaque\(x: f32\) -> f32 \{[^}]*\}/, 'fn opaque(x: f32) -> f32 { return x; }')
   if (plain === 'broken') code += '\nfn broken( {'
   if (cold) {

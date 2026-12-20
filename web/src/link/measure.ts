@@ -14,7 +14,7 @@ import { f32 } from '../host.ts'
 import { lossInvs } from '../loss.ts'
 import { STEP } from '../pace.ts'
 import normal from '../wgsl/normal.wgsl?raw'
-import arithmetic from '../wgsl/arithmetic.wgsl?raw'
+import { arithmetic } from '../wgsl/arithmetic.ts'
 import measureWgsl from '../wgsl/measure.wgsl?raw'
 import { inverse, mul } from './chains.ts'
 
@@ -142,7 +142,7 @@ export const alignmentTimes = () => ({ levels: new Map<number, { prep: number, s
  * The next alignment can overwrite the buffer. */
 export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof alignmentTimes>) => {
   const { device } = g
-  const code = [arithmetic, normal, measureWgsl].join('\n')
+  const code = [arithmetic(), normal, measureWgsl].join('\n')
   const make = (e: string) => pipeline(device, `measure ${e}`, code, {}, e)
   const pipes = { sums: await make('sums'), unite: await make('unite'), rowCounts: await make('rowCounts'), scan: await make('scan'), rowScan: await make('rowScan'), listRows: await make('listRows'), step: await make('step') }
   const chosen = storage(device, 131072 * 4)

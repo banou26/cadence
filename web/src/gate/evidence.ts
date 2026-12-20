@@ -17,7 +17,7 @@ import { bind, pipeline, storage, uniform } from '../device.ts'
 import { f32, H, unnormalized, W } from '../host.ts'
 import { GAIN, repairMatrix, scale16Of, UNIT } from '../source/host.ts'
 import { axisOf, IDENTITY, isTranslation, mul, normalized, taps } from '../record/track.ts'
-import arithmetic from '../wgsl/arithmetic.wgsl?raw'
+import { arithmetic } from '../wgsl/arithmetic.ts'
 import evidenceWgsl from '../wgsl/evidence.wgsl?raw'
 import holdsWgsl from '../wgsl/holds.wgsl?raw'
 import ranges from '../wgsl/ranges.wgsl?raw'
@@ -28,7 +28,7 @@ import { AIM, CAP, learn, nextSubmit, packerFor, tell, wholeOf } from './submits
 import { kindsText, tapOn, tapSubmit } from '../stages.ts'
 
 /** Colour comparisons shared by the motion classifier and the stationary pixel test. */
-export const evidenceShader = [arithmetic, ranges, evidenceWgsl].join('\n')
+export const evidenceShader = [arithmetic(), ranges, evidenceWgsl].join('\n')
 
 /** every 7th of a frame's pixels at most: tau's list a pair */
 const LIST = Math.ceil((W * H) / 7)
@@ -154,8 +154,8 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
   const pipes = Object.fromEntries(await Promise.all(kinds.map(async (e) => [e, await pipeline(device, `evidence ${e}`, code, constants, e)] as const))) as Record<typeof kinds[number], GPUComputePipeline>
   const selection = opt.hostNoise ? undefined : await Promise.all([
     pipeline(device, 'evidence noiseRanks', code, {}, 'noiseRanks'),
-    pipeline(device, 'evidence histogram', arithmetic + '\n' + selectWgsl, {}, 'histogram'),
-    pipeline(device, 'evidence choose', arithmetic + '\n' + selectWgsl, {}, 'choose'),
+    pipeline(device, 'evidence histogram', arithmetic() + '\n' + selectWgsl, {}, 'histogram'),
+    pipeline(device, 'evidence choose', arithmetic() + '\n' + selectWgsl, {}, 'choose'),
   ])
   const tableBuf = storage(device, table)
   const tmp = storage(device, W * H * 16)

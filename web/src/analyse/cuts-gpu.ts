@@ -18,7 +18,7 @@ import { stamps } from '../pace.ts'
 import { hann } from '../seeds/host.ts'
 import { permutation, twiddles } from '../seeds/transform.ts'
 import { repairMatrix, UNIT } from '../source/host.ts'
-import arithmetic from '../wgsl/arithmetic.wgsl?raw'
+import { arithmetic } from '../wgsl/arithmetic.ts'
 import fftWgsl from '../wgsl/fft.wgsl?raw'
 import smallWgsl from '../wgsl/small.wgsl?raw'
 import { aloneOf, BLOCKS, f32, judgeOf, layoutOf, LH, LW, motionOf, placesOf, REF, round, shareOf, start, step, WEIGHTS } from './cuts.ts'
@@ -65,10 +65,10 @@ export type Stats = { frames: number, submits: number, reads: number, gpu: Recor
 /** The measurements on one device. `debug` keeps what the tests compare: the surfaces, scores and lumas. */
 export const cutsOn = async (g: Gpu, debug = false) => {
   const { device } = g
-  const code = arithmetic + '\n' + smallWgsl
+  const code = arithmetic() + '\n' + smallWgsl
   const names = ['smallFull', 'smallRgba', 'lumaHalf', 'highpass', 'textured', 'thumbCodes', 'layoutCells', 'cells', 'peaks', 'blockScores', 'two', 'zoomed', 'arith'] as const
   const pipes = Object.fromEntries(await Promise.all(names.map(async (n) => [n, await pipeline(device, `cuts ${n}`, code, {}, n)] as const))) as Record<typeof names[number], GPUComputePipeline>
-  const fft = (entry: string, n: number) => pipeline(device, `cuts ${entry} ${n}`, arithmetic + '\n' + fftWgsl, { N: n }, entry)
+  const fft = (entry: string, n: number) => pipeline(device, `cuts ${entry} ${n}`, arithmetic() + '\n' + fftWgsl, { N: n }, entry)
   const ff = { means: await fft('windowMeans', 240), rows: await fft('rowsForward', 240), cols: await fft('cols', 135), cross: await fft('crossCols', 135), inverse: await fft('rowsInverse', 240) }
 
   const buf = {

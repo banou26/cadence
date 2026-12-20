@@ -11,7 +11,7 @@ import { feedOfMkv, urlBytes } from '../src/play/mkv.ts'
 import { frameSource } from '../src/source/index.ts'
 import { scout } from '../src/scout/index.ts'
 import { IDENTITY_MATRIX } from '../src/seeds/host.ts'
-import arithmetic from '../src/wgsl/arithmetic.wgsl?raw'
+import { arithmetic } from '../src/wgsl/arithmetic.ts'
 import voteShader from '../src/wgsl/vote.wgsl?raw'
 
 // The chains' page of the harness (link1, slice 3): the tab's chains held to the reference's golden shots
@@ -619,7 +619,7 @@ const linkAxes = async (power: Power) => {
       if (p.inside != q.inside) { atomicAdd(&counts[2], 1u); }
       if (id.x == 0u && id.y == 0u) { atomicStore(&counts[3], pr.axes); }
     }`
-  const check = await pipeline(device, 'compare projected axes', [arithmetic, voteShader, code].join('\n'), {}, 'compare')
+  const check = await pipeline(device, 'compare projected axes', [arithmetic(), voteShader, code].join('\n'), {}, 'compare')
   const card = await cardOn(g, [], 0.02, () => new Float32Array(CELLS))
   const counts = storage(device, 16)
   try {
@@ -679,7 +679,7 @@ const linkSamples = async (power: Power, full: boolean) => {
       }
       atomicAdd(&counts[0], 1u);
     }`
-  const pipe = await pipeline(device, 'compare vote samples', [arithmetic, voteShader, code].join('\n'),
+  const pipe = await pipeline(device, 'compare vote samples', [arithmetic(), voteShader, code].join('\n'),
     full ? { FULL_LUMA: 1 } : {}, 'compare')
   let seed = 371
   const random = () => {

@@ -1,4 +1,4 @@
-import { expect, it } from 'vite-plus/test'
+import { afterAll, expect, it } from 'vite-plus/test'
 
 import type { Costs } from '../src/gate/card.ts'
 import type { Shot } from '../src/gate/follows.ts'
@@ -55,25 +55,46 @@ const zeroOffsets = (code: string) => {
   return out
 }
 
+// (pin1 step 5, step 4's review K3) A new buffer is zero-filled, so a zero the host never wrote reads +0 too. The bytes
+// of every ArrayBuffer set through a DataView setter are kept here, and a zero read at a bind group says whether its
+// four bytes were set so (`set`): a uniform the host makes as a DataView must set its zero, not leave it.
+const setThrough = new WeakMap<ArrayBufferLike, Uint8Array>()
+const SETTERS = { setFloat32: 4, setUint32: 4, setInt32: 4, setFloat64: 8, setUint16: 2, setInt16: 2, setUint8: 1, setInt8: 1, setBigUint64: 8, setBigInt64: 8 } as const
+const proto = DataView.prototype as unknown as Record<string, (this: DataView, at: number, ...rest: unknown[]) => void>
+const ownSetters = Object.fromEntries(Object.keys(SETTERS).map((k) => [k, proto[k]!]))
+for (const [name, n] of Object.entries(SETTERS)) {
+  proto[name] = function (this: DataView, at: number, ...rest: unknown[]) {
+    let mask = setThrough.get(this.buffer)
+    if (!mask) setThrough.set(this.buffer, mask = new Uint8Array(this.buffer.byteLength))
+    mask.fill(1, this.byteOffset + at, this.byteOffset + at + n)
+    return ownSetters[name]!.call(this, at, ...rest)
+  }
+}
+afterAll(() => { for (const [name, own] of Object.entries(ownSetters)) proto[name] = own })
+
 /** a made-up card that keeps the bytes written to each buffer and reads, at each bind group made, the zero the bound
- * pipeline's module declares */
+ * pipeline's module declares, and whether the host set it through a DataView */
 const watched = (o: Parameters<typeof recorder>[0] = {}) => {
   const r = recorder(o)
   const device = r.device as unknown as GPUDevice
   const bytes = new Map<unknown, Uint8Array>()
+  const setBytes = new Map<unknown, Uint8Array>()
   const codeOf = new Map<unknown, string>()
   const layoutOf = new Map<unknown, { label: string, code: string }>()
-  const zeros: { label: string, binding: number, bits: number }[] = []
+  const zeros: { label: string, binding: number, bits: number, set: boolean }[] = []
   const pipes: { code: string, constants: Record<string, GPUPipelineConstantValue> }[] = []
   const q = device.queue as unknown as { writeBuffer: (b: GPUBuffer, at: number, data: BufferSource, offset?: number, size?: number) => void }
   const write = q.writeBuffer
   q.writeBuffer = (b, at, data, offset = 0, size) => {
     const per = ArrayBuffer.isView(data) ? (data as unknown as { BYTES_PER_ELEMENT?: number }).BYTES_PER_ELEMENT ?? 1 : 1
-    const view = ArrayBuffer.isView(data)
-      ? new Uint8Array(data.buffer, data.byteOffset + offset * per, (size ?? data.byteLength / per - offset) * per)
-      : new Uint8Array(data, offset, size ?? data.byteLength - offset)
+    const source = ArrayBuffer.isView(data) ? data.buffer : data
+    const from = ArrayBuffer.isView(data) ? data.byteOffset + offset * per : offset
+    const length = ArrayBuffer.isView(data) ? (size ?? data.byteLength / per - offset) * per : size ?? data.byteLength - offset
     if (!bytes.has(b)) bytes.set(b, new Uint8Array(b.size))
-    bytes.get(b)!.set(view, at)
+    bytes.get(b)!.set(new Uint8Array(source, from, length), at)
+    if (!setBytes.has(b)) setBytes.set(b, new Uint8Array(b.size))
+    const mask = setThrough.get(source)
+    setBytes.get(b)!.set(mask ? mask.subarray(from, from + length) : new Uint8Array(length), at)
     write(b, at, data, offset, size)
   }
   const module = device.createShaderModule.bind(device)
@@ -105,7 +126,8 @@ const watched = (o: Parameters<typeof recorder>[0] = {}) => {
         const res = e.resource as GPUBufferBinding
         const b = bytes.get(res.buffer)
         const base = (res.offset ?? 0) + at
-        zeros.push({ label: info.label, binding: e.binding, bits: b ? new DataView(b.buffer).getUint32(base, true) : -1 })
+        const s = setBytes.get(res.buffer)
+        zeros.push({ label: info.label, binding: e.binding, bits: b ? new DataView(b.buffer).getUint32(base, true) : -1, set: s ? s.subarray(base, base + 4).every((x) => x === 1) : false })
       }
     }
     return group(d)
@@ -218,6 +240,8 @@ it('the gate\'s drag is given the zero +0 in the transform\'s batch at every bin
   expect(kinds(drag)).toEqual(['drag dragAcross', 'drag dragInverse', 'drag dragRowsAB', 'drag dragRowsC', 'drag dragWithin'])
   expect(drag.every((z) => z.binding === 0)).toBe(true)
   expect(zeros.filter((z) => z.bits !== 0)).toEqual([])
+  // (pin1 step 5, step 4's review K3) and written: card.ts makes the batch a DataView and sets its zero at offset 20
+  expect(drag.filter((z) => !z.set)).toEqual([])
 })
 
 it('the luma rows give i420 and luma32 the zero +0 at the offset their structs declare', () => {

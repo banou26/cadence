@@ -16,8 +16,8 @@ export const FUSED: Fused = 'card'
 let asked: Fused | undefined
 
 /** (diagnostic) The mode for the rest of the session, asked before the session's first module is made (the worker's
- * diagnostic ask, src/stream/worker.ts; the harness's `askFused`); undefined goes back to the default. Texts joined at
- * import (the renderer's and the evidence's, which call no fmaP) keep the default. */
+ * diagnostic ask, src/stream/worker.ts; the harness's `askFused`); undefined goes back to the default. No text of the
+ * library is joined at import, so every module of the session takes this mode (tests/wgsl/modes.test.ts). */
 export const askFused = (mode?: Fused) => { asked = mode }
 
 /** The session's mode: the one asked, else the default. */

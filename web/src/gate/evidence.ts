@@ -27,8 +27,9 @@ import { CH, CW, finished, frontOf, GRID, kth, noiseOf, OFF, rankOf } from './or
 import { AIM, CAP, learn, nextSubmit, packerFor, tell, wholeOf } from './submits.ts'
 import { kindsText, tapOn, tapSubmit } from '../stages.ts'
 
-/** Colour comparisons shared by the motion classifier and the stationary pixel test. */
-export const evidenceShader = [arithmetic(), ranges, evidenceWgsl].join('\n')
+/** Colour comparisons shared by the motion classifier and the stationary pixel test, joined when a module is made, so
+ * that it takes the session's mode of the fused step as every other module does (src/wgsl/arithmetic.ts). */
+export const evidenceShader = () => [arithmetic(), ranges, evidenceWgsl].join('\n')
 
 /** every 7th of a frame's pixels at most: tau's list a pair */
 const LIST = Math.ceil((W * H) / 7)
@@ -148,7 +149,7 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
   tab?: boolean, pace?: Pace, perRow?: Record<string, number>, packer?: Packer, hostNoise?: boolean, hostGrid?: boolean, readGrids?: boolean
 } = {}) => {
   const { device } = g
-  const code = evidenceShader
+  const code = evidenceShader()
   const kinds = ['warpRows', 'warpColumns', 'noiseDiff', 'rowCounts', 'rowScan', 'scanRows', 'listRows', 'lightDiff', 'cellMedians', 'pairBits', 'frontCounts'] as const
   const constants: Record<string, number> = opt.tab ? { TAB: 1 } : { UNIT16: scale16Of(table) }
   const pipes = Object.fromEntries(await Promise.all(kinds.map(async (e) => [e, await pipeline(device, `evidence ${e}`, code, constants, e)] as const))) as Record<typeof kinds[number], GPUComputePipeline>

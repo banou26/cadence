@@ -76,7 +76,7 @@ export const renderPositions = async (power: Power) => {
  * positions calculated directly from the original double precision matrix. */
 export const renderZoom = async (power: Power) => {
   const { device, uncaptured } = await gpuOf(power)
-  const pipe = await pipeline(device, 'zoom weights', renderShader + `
+  const pipe = await pipeline(device, 'zoom weights', renderShader() + `
     @compute @workgroup_size(256)
     fn main(@builtin(global_invocation_id) id: vec3u) {
       let i = (id.x * 64109u) % (W * H);

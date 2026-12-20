@@ -13,8 +13,9 @@ export const READINGS = 2 * MOST_TRACKS
 export const CANDIDATES = 2 * FAR
 const layout = `const READINGS: u32 = ${READINGS}u; const CANDIDATES: u32 = ${CANDIDATES}u;`
 
-/** The compute renderer shared by playback, the motion checks and their tests. */
-export const renderShader = [arithmetic(), output, ranges, layout, render].join('\n')
+/** The compute renderer shared by playback, the motion checks and their tests, joined when a module is made, so that it
+ * takes the session's mode of the fused step as every other module does (src/wgsl/arithmetic.ts). */
+export const renderShader = () => [arithmetic(), output, ranges, layout, render].join('\n')
 
 /** Present an already packed picture. */
 export const drawShader = [colour, draw].join('\n')

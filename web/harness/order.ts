@@ -185,7 +185,7 @@ const orderCase = async (power: Power, name: string, own = false, stamps = true)
 /** Count every pair of four-bit masks, then saturate each counter in a full group and a partial group. */
 export const frontCounts = async (power: Power) => {
   const g = await gpu(power), { device } = g
-  const pipe = await pipeline(device, 'front counts', evidenceShader, {}, 'frontCounts')
+  const pipe = await pipeline(device, 'front counts', evidenceShader(), {}, 'frontCounts')
   const pixels = new Uint32Array(W * H + W * 64).fill(15)
   for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) {
     pixels[y * W + x] = x
@@ -446,7 +446,7 @@ export const cellMedians = async (power: Power) => {
   const errors: string[] = []
   try {
     for (const slot of [0, 7]) {
-      const source = evidenceShader + (slot ? '' : '\n' + holds)
+      const source = evidenceShader() + (slot ? '' : '\n' + holds)
       const pipe = await pipeline(device, 'direct cell medians', source, slot ? {} : { HOLDS: 0, TAG: 0 }, 'cellMedians')
       const u = uniform(device, new Uint32Array(16).fill(slot, 7, 8))
       const cells = storage(device, GRID * 2 * 4)
@@ -478,7 +478,7 @@ export const cellMedians = async (power: Power) => {
 export const nativeChannels = async (power: Power) => {
   const g = await gpu(power)
   const { device } = g
-  const source = evidenceShader + `
+  const source = evidenceShader() + `
     @group(0) @binding(14) var<storage, read_write> channels: array<vec4f>;
     @compute @workgroup_size(128)
     fn ramp(@builtin(global_invocation_id) id: vec3u) {

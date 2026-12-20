@@ -14,7 +14,7 @@ const kernels = [0.7, 1.5, 3].map(gaussian)
 const weights = Float32Array.from({ length: 40 }, (_, i) => kernels[i % 4]?.[i >> 2] ?? 0)
 
 const make = async (device: GPUDevice, reference: boolean, search: boolean) => {
-  const module = device.createShaderModule({ label: 'seam', code: renderShader + '\n' + seam })
+  const module = device.createShaderModule({ label: 'seam', code: renderShader() + '\n' + seam })
   const messages = (await module.getCompilationInfo()).messages.filter((m) => m.type !== 'info')
   if (messages.length) throw new Error(`seam.wgsl: ${messages.map((m) => `${m.type} ${m.lineNum}:${m.linePos} ${m.message}`).join('; ')}`)
   const layout = device.createBindGroupLayout({

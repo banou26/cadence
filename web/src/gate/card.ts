@@ -422,7 +422,7 @@ type Pipes = { layout: GPUBindGroupLayout, pipes: Record<typeof ENTRIES[number],
 const made = new WeakMap<GPUDevice, Map<string, Promise<Pipes>>>()
 
 const makePipes = async (device: GPUDevice, reference: boolean): Promise<Pipes> => {
-  const code = renderShader + '\n' + gateWgsl
+  const code = renderShader() + '\n' + gateWgsl
   const s = (binding: number, type: GPUBufferBindingType) => ({ binding, visibility: 4, buffer: { type } })
   const layout = device.createBindGroupLayout({
     entries: [
@@ -474,7 +474,7 @@ const DRAG_BYTES = 48
  * entry binds what it reads, at most 7 storage buffers), through device.ts's cache. */
 const HOLD_ENTRIES: HoldKind[] = ['holdsFrame', 'warpRows', 'warpColumns', 'holdsLight', 'cellMedians', 'holdsGrid', 'pairBits', 'holdsTold', 'holdsBits']
 const holdPipes = async (device: GPUDevice, tab: boolean, unit16: number) => {
-  const code = evidenceShader + '\n' + holdsWgsl
+  const code = evidenceShader() + '\n' + holdsWgsl
   const made = await Promise.all(HOLD_ENTRIES.map((e) =>
     pipeline(device, `holds ${e}`, code, { TAB: tab ? 1 : 0, HOLDS, TAG, UNIT16: unit16 }, e === 'pairBits' ? 'holdsPair' : e)))
   return Object.fromEntries(HOLD_ENTRIES.map((e, i) => [e, made[i]!])) as Record<HoldKind, GPUComputePipeline>

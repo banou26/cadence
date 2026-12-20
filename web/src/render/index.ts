@@ -100,7 +100,7 @@ const makePipelines = async (device: GPUDevice, source: Source): Promise<Pipelin
       ...[5, 6, 7, 8, 9, 10].map((binding) => ({ binding, visibility: 4, buffer: { type: 'storage' as const } })),
     ],
   })
-  const module = await moduleOf(device, 'render.wgsl', renderShader)
+  const module = await moduleOf(device, 'render.wgsl', renderShader())
   const common = device.createPipelineLayout({ bindGroupLayouts: [layout] })
   const pipes = new Map<string, GPUComputePipeline>()
   const make = async (entry: string, constants: Record<string, number> = {}) => {

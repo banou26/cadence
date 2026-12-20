@@ -218,7 +218,9 @@ if (process.env.CADENCE_COST === '1') describe.for(POWERS)('the kinds\' cost on 
     // mode 'card' and in the mode 'exact', alternated with them, 3 rounds
     const revs = (process.env.CADENCE_COST_BEFORE ?? '3651ace,6470417').split(',')
     const web = join(import.meta.dirname, '..')
-    const files = ['fft.wgsl', 'peaks.wgsl', 'maps.wgsl', 'normal.wgsl', 'align.wgsl', 'pairs.wgsl', 'identity.wgsl', 'interval.wgsl']
+    // (pin1, step 5c) CADENCE_COST_ARITHMETIC=1: the revisions' own arithmetic.wgsl too (the barrier XOR or OR)
+    const files = ['fft.wgsl', 'peaks.wgsl', 'maps.wgsl', 'normal.wgsl', 'align.wgsl', 'pairs.wgsl', 'identity.wgsl', 'interval.wgsl',
+      ...(process.env.CADENCE_COST_ARITHMETIC === '1' ? ['arithmetic.wgsl'] : [])]
     const textsOf = (rev: string) => Object.fromEntries(files.map((f) => [f, execFileSync('git', ['-C', web, 'show', `${rev}:web/src/wgsl/${f}`], { encoding: 'utf8' })]))
     const sides: [string, Record<string, string>, 'card' | 'exact'][] = [...revs.map((rev): [string, Record<string, string>, 'card'] => [rev, textsOf(rev), 'card']), ['card', {}, 'card'], ['exact', {}, 'exact']]
     const runs = Number(process.env.CADENCE_COST_RUNS ?? 7)
@@ -236,7 +238,7 @@ if (process.env.CADENCE_COST === '1') describe.for(POWERS)('the kinds\' cost on 
       }
     }
     const kinds = Object.fromEntries(Object.keys(ms.card!).map((k) => [k, Object.fromEntries(sides.map(([name]) => [name, median(ms[name]![k]!)]))]))
-    writeResult(`kernel-cost-${power}${apart ? '' : '-together'}${reverse ? '-reverse' : ''}.json`, { power, revs, runs: 3 * runs, apart, reverse, kinds, ms })
+    writeResult(`kernel-cost-${power}${apart ? '' : '-together'}${reverse ? '-reverse' : ''}.json`, { power, revs, files, runs: 3 * runs, apart, reverse, kinds, ms })
   }, 3_600_000)
 })
 

@@ -112,7 +112,8 @@ const wordsPipes = new WeakMap<GPUDevice, Map<Fused, Promise<GPUComputePipeline>
 /** The words' text in a mode of the switch (`cold`: the check's salt, else 0). */
 export const wordsCode = (mode: Fused, cold: number) =>
   arithmetic(mode) + '\n' + (cold ? salted(wordsWgsl, 'vec2u(0xffffffffu)', `vec2u(${cold}u)`) : wordsWgsl)
-const wordsPipeline = (device: GPUDevice, cold: number, mode: Fused) => {
+/** (tests/link/exact.test.ts holds that the module is made of wordsCode in the mode given) */
+export const wordsPipeline = (device: GPUDevice, cold: number, mode: Fused) => {
   // (pin1, step 5b) one a device and mode of the switch: the words run in the mode the session's kernels use
   if (!wordsPipes.has(device)) wordsPipes.set(device, new Map())
   const pipes = wordsPipes.get(device)!

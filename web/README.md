@@ -209,6 +209,9 @@ ffprobe -v error -show_entries format_tags -of json "$CADENCE_CLIPS/some-pan.mkv
 
 The Matroska title is the full original release filename, including the extension. The other
 tags give the case ID and the source interval of the clip, including nearby key frames.
+Capture uses FFmpeg's `noise` bitstream filter with the noise amount set to zero. It drops
+only packets outside the selected interval. For an open group, the clip excludes pictures
+that would need a key frame outside that interval.
 For a report in the last group, the clip ends with the last video frame even if audio continues.
 The tool copies only the video, checks every packet and timestamp against the source, and refuses
 to replace a case, save the entire video or keep over 30 seconds. Add the printed SHA-256 and

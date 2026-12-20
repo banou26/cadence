@@ -53,6 +53,52 @@ it('detects missing pictures at a join even when the overlay stays visible', () 
 })
 
 const ffmpeg = spawnSync('ffmpeg', ['-hide_banner', '-encoders'], { encoding: 'utf8' })
+for (const codec of ['libx264', 'libx265']) {
+  it.skipIf(!ffmpeg.stdout?.includes(codec))(`keeps only decodable pictures at both ends of an open ${codec} group`, { timeout: 30_000 }, () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cadence-open-'))
+    try {
+      const source = join(dir, 'open.mkv')
+      const options = 'open-gop=1:scenecut=0:keyint=24:b-adapt=0'
+      execFileSync('ffmpeg', [
+        '-v', 'error', '-nostdin', '-f', 'lavfi', '-i', 'testsrc2=size=128x96:rate=24000/1001:duration=9',
+        '-threads', '1', '-c:v', codec, '-preset', 'veryfast', '-bf', '3',
+        ...(codec === 'libx265' ? ['-x265-params', options + ':log-level=error:pools=none:frame-threads=1'] : ['-x264-params', options]),
+        source,
+      ])
+      const clip = saveScene(dir, 'case', source, 2420, 4930)
+      expect(clip.from).toBe(2002)
+      expect(clip.to).toBeGreaterThanOrEqual(5180)
+      expect(clip.to).toBeLessThan(6006)
+      const decode = (path: string) => execFileSync('ffmpeg', [
+        '-v', 'error', '-nostdin', '-threads', '1', '-i', path, '-fps_mode', 'passthrough', '-f', 'rawvideo', '-',
+      ], { maxBuffer: 5 << 20 })
+      const bytes = 128 * 96 * 3 / 2
+      const pictures = decode(join(dir, 'case.mkv'))
+      expect(pictures.length).toBe(clip.frames * bytes)
+      expect(pictures.equals(decode(source).subarray(48 * bytes, (48 + clip.frames) * bytes))).toBe(true)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+}
+
+it.skipIf(!ffmpeg.stdout?.includes('libx264')).for([
+  [1, 1875, 55], [2, 1833, 56], [4, 1833, 56],
+] as const)('copies groups of %i without skipping the opening packets', { timeout: 30_000 }, ([group, from, frames]) => {
+  const dir = mkdtempSync(join(tmpdir(), 'cadence-keys-'))
+  try {
+    const source = join(dir, 'short.mkv')
+    execFileSync('ffmpeg', [
+      '-v', 'error', '-nostdin', '-f', 'lavfi', '-i', 'testsrc2=size=128x96:rate=24:duration=7',
+      '-threads', '1', '-c:v', 'libx264', '-bf', '3', '-x264-params', `scenecut=0:open-gop=0:keyint=${group}`, source,
+    ])
+    const clip = saveScene(dir, 'case', source, 2125, 3900)
+    expect(clip).toMatchObject({ from, to: 4167, frames, title: 'short.mkv' })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 it.skipIf(!ffmpeg.stdout?.includes('libx264'))('keeps just the requested groups and release name without the directory or extra tracks', () => {
   const dir = mkdtempSync(join(tmpdir(), 'cadence-test-'))
   try {

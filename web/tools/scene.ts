@@ -59,22 +59,33 @@ export const saveScene = (directory: string, id: string, source: string, start: 
   const input = probe(path, `${Math.max(0, start - 1000) / 1000}%${until / 1000}`)
   const { packets } = input
   const first = packets.findLastIndex((p) => key(p) && ms(p) <= Math.max(0, start - 250))
-  const after = packets.findIndex((p) => key(p) && ms(p) >= end + 250)
-  assert(first >= 0 && (after < 0 || after > first), 'Need a key frame before the scene')
+  assert(first >= 0, 'Need a key frame before the scene')
   const from = ms(packets[first]!)
-  const to = after < 0 ? tailOf(path, from, until, input) : ms(packets[after]!)
+  // In an open group, pictures decoded after the key can be shown before it.
+  // End before the first of those pictures, since they need the omitted key.
+  let earliest = Infinity, boundary: number | undefined
+  for (let i = packets.length - 1; i > first; i--) {
+    const p = packets[i]!
+    earliest = Math.min(earliest, ms(p))
+    if (earliest < end + 250) break
+    if (key(p)) boundary = earliest
+  }
+  const to = boundary ?? tailOf(path, from, until, input)
   assert(to >= end, 'Scene extends past the last video frame')
   assert(from >= 0 && to - from <= limit, 'Choose a shorter scene')
-  const expected = packets.slice(first, after < 0 ? undefined : after)
+  const expected = packets.slice(first).filter((p) => ms(p) >= from && ms(p) < to)
   const title = basename(path)
   mkdirSync(directory, { recursive: true, mode: 0o700 })
   const temp = mkdtempSync(join(directory, '.capture-'))
   const file = join(temp, id + '.mkv')
   try {
-    // Seek inside the group. At its exact start, B-frame preroll can select the preceding key frame.
+    // A seek can include preroll. A fixed offset into a group can overshoot the next key.
+    // Use the bitstream filter only to drop packets outside the probed millisecond interval.
+    const seek = Math.max(0, from - 1000)
+    const outside = `lt(pts*tb*1000,${from - 0.5})+gte(pts*tb*1000,${to - 0.5})`
     execFileSync('ffmpeg', [
-      '-v', 'error', '-nostdin', '-ss', String((from + 250) / 1000), '-copyts', '-i', path,
-      '-map', '0:v:0', '-c', 'copy', '-frames:v', String(expected.length), '-output_ts_offset', String(-from / 1000),
+      '-v', 'error', '-nostdin', '-ss', String(seek / 1000), '-t', String((to - seek + 1000) / 1000), '-copyts', '-i', path,
+      '-map', '0:v:0', '-c', 'copy', '-bsf:v', `noise=amount=0:drop='${outside}'`, '-output_ts_offset', String(-from / 1000),
       '-avoid_negative_ts', 'disabled', '-map_chapters', '-1', '-map_metadata', '-1', '-map_metadata:s', '-1',
       '-metadata', 'title=' + title, '-metadata', 'CADENCE_CASE=' + id,
       '-metadata', 'CADENCE_FROM_MS=' + from, '-metadata', 'CADENCE_TO_MS=' + to, file,

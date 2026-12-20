@@ -6,6 +6,16 @@ export type Kept = {
   plans: { run: number, decisions: { start: number, end: number, reason: string }[] } | null
 }
 
+export type Hashed = Pick<Kept, 'plans'> & { stages: (Kept['stages'][number] & { hash: string })[] }
+
+/** Each occurrence of a stage for one complete shot, in computation order even when the hashes arrived out of order. */
+export const hashesOf = (trace: Hashed, at: number, stage: string) => {
+  const span = spanOf(trace, at, 0)
+  if (!span || !('from' in span)) throw new Error('Missing stages for the requested shot')
+  return trace.stages.filter((s) => s.run === span.run && s.seq >= span.from && s.seq <= span.to && s.stage === stage)
+    .sort((a, b) => a.seq - b.seq).map((s) => s.hash)
+}
+
 /** The stages of the shot whose decision covers `at`: from its 'shot' stage to its 'decision' stage, once every stage up
  * to that one has arrived (false until then; `none` while no decision covers `at`). `count` in the answer: the shot's
  * frames as this build cut it. SELF-CONTAINED: the page runs its source text. */

@@ -152,6 +152,7 @@ On Linux put `rig/run.sh` immediately before `npm run test:scenes`. On Mac repla
 | `over-buffer` | 9:19 | Keep stays on the canvas with a 500 ms queue. |
 | `over-long` | 16:27 | The long pan reaches its last drawing. |
 | `over-pan` | 16:43 | Auto converts the pan, which the reference also converts: 357 outputs, none skipped. |
+| `refine-repeat` | 17:22 | Both motion refinements match the saved results. Auto produces 83 outputs and holds only output 20. |
 | `over-resume` | 18:58 | Auto stays on the canvas through a long shot. |
 | `over-holds` | 20:15 | Auto flags 124 pictures to stay at their source positions within the pan. |
 | `over-late` | 21:24 | The later pan still plays in Keep. |

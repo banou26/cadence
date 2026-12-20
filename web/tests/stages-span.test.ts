@@ -3,7 +3,7 @@ import type { Kept } from '../tools/stages-span.ts'
 
 import { runInNewContext } from 'node:vm'
 import { describe, expect, it } from 'vite-plus/test'
-import { spanOf } from '../tools/stages-span.ts'
+import { hashesOf, spanOf } from '../tools/stages-span.ts'
 
 const STEP = 1001 / 24000
 // a run of two shots, frames 10..39 and 40..89, as the worker's tap posts them; `start` the time of the first frame
@@ -22,6 +22,17 @@ const kept = (cut = 40, timed = true): Kept => {
 const AT = 5 + 60 * STEP
 
 describe('the stages of the shot a job asks for', () => {
+  it('checks both passes of the selected shot and worker even when their hashes arrive backwards', () => {
+    const s = kept()
+    const stages = s.stages.map((r) => ({ ...r, hash: 'hash' + r.seq }))
+    const first = stages[5]!
+    stages[6]!.seq++
+    stages.unshift({ ...first, seq: 7, hash: 'second' }, { ...first, run: 2, hash: 'stale' })
+    expect(hashesOf({ ...s, stages }, AT, 'scout')).toEqual(['hash6', 'second'])
+    stages.shift()
+    expect(() => hashesOf({ ...s, stages }, AT, 'scout')).toThrow('Missing stages')
+  })
+
   it('runs in the page from its source text alone', () => {
     const inPage = runInNewContext(`(${String(spanOf)})(s, ${AT}, 50)`, { s: kept() }) as unknown
     expect(JSON.stringify(inPage)).toBe(JSON.stringify(spanOf(kept(), AT, 50)))

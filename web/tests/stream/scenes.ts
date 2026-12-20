@@ -5,10 +5,12 @@ import type { Output } from '../../src/stream/messages.ts'
 import assert from 'node:assert/strict'
 import { resolve } from 'node:path'
 import { readScene } from '../../tools/scene.ts'
+import { hashesOf, spanOf, type Hashed } from '../../tools/stages-span.ts'
 
 type Scene = {
   id: string, sha256: string, start: number, end: number, mode: 'Keep' | 'Auto',
   outputs: number, held?: number, buffer?: number, afterAuto?: boolean, reason?: string,
+  check?: { stage: string, hashes: string[], heldOutputs: number[] },
 }
 
 // Original timestamps in ms. Only the test knows which shot to look for.
@@ -16,6 +18,12 @@ const cases: Scene[] = [
   { id: 'nia-camera', start: 78583, end: 88375, mode: 'Keep', outputs: 0, afterAuto: true,
     reason: 'stationary detail contradicts the camera motion',
     sha256: 'c989f6496ebec665194943c140d4c9c63496a7c7e0731c0f580f1818375ea17e' },
+  { id: 'refine-repeat', start: 1042708, end: 1044085, mode: 'Auto', outputs: 83, held: 1,
+    sha256: '87aa12d508268a2d6af1070a91a4dab82e21e9fc25294bce3d80a66e1837211e',
+    check: { stage: 'pairs.refine', heldOutputs: [20], hashes: [
+      '269bc3f1824d3cdc814be1009c89f49e622614bb475032801513835fd4b05877',
+      '19f9a2b4b1ff1ffce1e3dee0a823ae5e9261927eb18807ae1edcb3c05c1fa7ff',
+    ] } },
   { id: 'over-pan', start: 1003212, end: 1009176, mode: 'Auto', outputs: 357,
     sha256: '99bf2bfc380687947ea518ff0681e13c4bec12eb64ea31eebe79434c3ccf5b6b' },
   { id: 'over-holds', start: 1215132, end: 1222097, mode: 'Auto', outputs: 418, held: 124,
@@ -36,6 +44,7 @@ declare global {
   interface Window {
     scenePlans?: Extract<Output, { type: 'plans' }>
     sceneError?: string
+    sceneTrace?: Hashed
   }
 }
 
@@ -51,20 +60,32 @@ const replay = async (page: Page, origin: string, file: string, scene: Scene) =>
     errors.push('Unexpected request to ' + url.pathname)
     return route.abort()
   })
-  await page.addInitScript(() => {
+  await page.addInitScript((trace: boolean) => {
     window.Worker = new Proxy(Worker, {
       construct(target, args: ConstructorParameters<typeof Worker>) {
         const worker = new target(...args)
         if (args[1]?.name === 'Cadence') {
+          const kept: Hashed | undefined = trace ? { stages: [], plans: null } : undefined
+          if (kept) worker.postMessage({ type: 'diagnostic-stages', on: true })
           worker.addEventListener('message', ({ data }: MessageEvent<Output>) => {
             if (data.type === 'original') window.sceneError = data.reason
-            if (data.type === 'plans') window.scenePlans = data
+            if (kept && data.type === 'diagnostic-stage') {
+              const { seq, stage, text, hash } = data
+              kept.stages.push({ run: 1, seq, stage, hash, text: stage === 'shot' || stage === 'decision' ? text : '' })
+            }
+            if (data.type === 'plans') {
+              window.scenePlans = data
+              if (kept) {
+                kept.plans = { run: 1, decisions: [...data.decisions] }
+                window.sceneTrace = kept
+              }
+            }
           })
         }
         return worker
       },
     })
-  })
+  }, !!scene.check)
   await page.goto(origin)
   await page.locator('input[type=file]').first().setInputFiles(file)
   await page.waitForFunction(() => (document.querySelector('video')?.readyState ?? 0) >= 2)
@@ -98,6 +119,14 @@ const replay = async (page: Page, origin: string, file: string, scene: Scene) =>
   assert.equal(plan?.outputs ?? 0, scene.outputs)
   assert.equal(plan?.heldOutputs.length ?? 0, scene.held ?? 0)
   if (scene.reason) assert.equal(shot.reason, scene.reason)
+  if (scene.check) {
+    assert.deepEqual(plan?.heldOutputs, scene.check.heldOutputs)
+    // Hashes arrive asynchronously. Wait for the complete range belonging to this shot and this worker.
+    const at = (start + end) / 2
+    await page.waitForFunction(`window.sceneTrace && (${String(spanOf)})(window.sceneTrace, ${at}, 0)?.to`, null, { timeout: 10_000 })
+    const trace = await page.evaluate(() => window.sceneTrace!)
+    assert.deepEqual(hashesOf(trace, at, scene.check.stage), scene.check.hashes, scene.check.stage + ' changed')
+  }
 
   const visible = await video.evaluate(async (v: HTMLVideoElement, { start, end }) => {
     const layer = document.querySelector<HTMLCanvasElement>('canvas[data-video-layer]')!

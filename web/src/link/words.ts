@@ -15,18 +15,24 @@
  * - `divide`, `root`, `count`, `place`: divCR (drawn, near midpoints, a zero numerator), pinSqrt, divOdd over the
  *   kernels' divisors (step 3: the transform's window counts too), samplePositionP over the kernels' ends, and (step 3)
  *   wholeP, a whole number made an f32 by its bits: each against its model to the bit;
+ * - `fused` (pin1, step 5b): fmaP as the kernels use it (mix4P's chain, maps.wgsl's bilinear chain), on operands where a
+ *   product rounded before its sum gives another word than the fused step. In the mode 'card' (the default) fmaP is
+ *   the card's own fma: a word apart here says that this card's own fused step is not a true one. In the mode 'exact'
+ *   it is fmaExact: the family then holds the emulation's chains, and the card's own fma is not asked;
  * - `subnormal` (its own count; WGSL 15.7.2 lets a card flush): pmul with a subnormal result, padd of subnormals, pin
  *   and pinSqrt of a subnormal;
  * - `control` (reported only, not held): a * b + c, (a + b) - a, a / b, sqrt, fma and prod(a, b) + c unpinned, against
  *   each operation rounded alone (a / b and sqrt correctly rounded; fma rounded once).
  * No infinity or NaN is made or given (WGSL's finite math assumption); zeros are compared without their sign. */
 
+import type { Fused } from '../wgsl/arithmetic.ts'
+
 import * as P from './pinned.ts'
 
 const f = Math.fround
 const { bitsOf, ofBits } = P
 
-export type Family = 'round' | 'zero' | 'fuse' | 'regroup' | 'divide' | 'root' | 'count' | 'place' | 'subnormal' | 'control'
+export type Family = 'round' | 'zero' | 'fuse' | 'regroup' | 'divide' | 'root' | 'count' | 'place' | 'fused' | 'subnormal' | 'control'
 export type Case = { op: number, args: number[], family: Family, want: [number, number] }
 
 /** the op codes of src/wgsl/words.wgsl */
@@ -34,7 +40,7 @@ export const OP = {
   pmul: 0, padd: 1, pin: 2, pin3: 3, pin4: 4, twoSumP: 5, twoProdP: 6, prcp: 7, divN: 8, divCR: 9, divOdd: 10, pinSqrt: 11,
   fmaExact: 12, samplePositionP: 13, mulAdd: 14, addSub: 15, wholeP: 16, luma16P: 17,
   cubic: 18, rsqrtCR: 19, lossWeight: 20, mulAdd4: 21, mulAdd3: 22,
-  bilinear: 23, energy: 24, placeSimilarity: 25, sumSquares: 26, halfP: 27,
+  bilinear: 23, energy: 24, placeSimilarity: 25, sumSquares: 26, halfP: 27, bilinearMap: 28,
   plainMulAdd: 100, plainAddSub: 101, cardDiv: 102, cardSqrt: 103, cardFma: 104, prodAdd: 105,
 } as const
 
@@ -48,6 +54,27 @@ export const placeSimilarity = (x: number, a: number, b: number, tx: number, v: 
   const u = P.pmul(P.padd(P.wholeP(x), -959.5), INV960)
   return [P.padd(P.pmul(960, P.padd(P.padd(P.pmul(a, u), P.pmul(b, v)), tx)), 959.5), u] as [number, number]
 }
+/** (pin1, step 5b) a fused step: fmaP of arithmetic.wgsl as the model knows it (one rounding, fmaExact's value), or, for
+ * an imagined card that splits its fma, a product and a sum each rounded */
+export type Step = (a: number, b: number, c: number) => number
+export const FUSED_STEP: Step = P.fmaExact
+export const SPLIT_STEP: Step = (a, b, c) => P.padd(P.pmul(a, b), c)
+/** (pin1, step 5b) mix4P's chain (the first corner's product, then three fused steps) on biP's weights at (ix, iy) of a
+ * 1920 x 1080 frame, the fourth corner the first's value (words.wgsl op 23): its value and the south-east weight */
+export const mix4Chain = (step: Step, ix: number, iy: number, nw: number, ne: number, sw: number): [number, number] => {
+  const w = P.biP(ix, iy, 1920, 1080)
+  return [step(nw, w.se, step(sw, w.sw, step(ne, w.ne, P.pmul(nw, w.nw)))), w.se]
+}
+/** (pin1, step 5b) maps.wgsl's bilinear chain at (ix, iy), as maps.wgsl writes it (each weight a product of differences
+ * from the floors, the value times it, then three fused steps), the fourth corner minus the first (words.wgsl op 28):
+ * its value and the sum after the second fused step */
+export const mapsChain = (step: Step, ix: number, iy: number, v00: number, v01: number, v10: number): [number, number] => {
+  const fx = Math.floor(ix), fy = Math.floor(iy)
+  const west = P.padd(P.padd(fx, 1), -ix), east = P.padd(ix, -fx), north = P.padd(P.padd(fy, 1), -iy), south = P.padd(iy, -fy)
+  const two = step(v10, P.pmul(west, south), step(v01, P.pmul(east, north), P.pmul(v00, P.pmul(west, north))))
+  return [step(-v00, P.pmul(east, south), two), two]
+}
+
 const half16 = new DataView(new ArrayBuffer(2))
 /** (pin1, step 5) halfP: an f32 in [0, 65504] to half precision bits, to nearest even (as a word: an f32 of those bits) */
 export const halfWord = (x: number) => { half16.setFloat16(0, x); return P.ofBits(half16.getUint16(0)) }
@@ -86,6 +113,7 @@ export const modelOf = (op: number, x: number[]): [number, number] => {
     case OP.placeSimilarity: return placeSimilarity(bitsOf(a), b, c, d, e)
     case OP.sumSquares: { const dd = P.padd(a, -b); return [P.padd(c, P.pmul(dd, dd)), dd] }
     case OP.halfP: return [halfWord(a), 0]
+    case OP.bilinearMap: return mapsChain(FUSED_STEP, a, b, c, d, e)
     case OP.plainMulAdd: return [P.padd(P.pmul(a, b), c), 0]
     case OP.plainAddSub: return [P.padd(P.padd(a, b), -a), 0]
     case OP.cardDiv: return [f(a / b), 0]
@@ -231,14 +259,31 @@ export const buildCases = (): Case[] => {
   // cases left under 4,096: the bilinear read biP and mix4P (a split fma, or a weight fused, gives other words; half
   // precision corners and full ones), the energy r^2 / (1 + q^2) (a card's own division or a fused 1 + q^2), the place
   // under a similarity (products fused with the sums after them), a sum of squares, and halfP (subnormal and normal halves)
-  for (let k = 0; k < 8; k++) {
-    const at = (n: number) => f((next() % n) + (next() & 0xffffff) / 2 ** 24)
-    const corner = () => (k % 2 ? ofBits((0x3f000000 | (next() & 0x7fffff)) >>> 0) : f((next() % 0x3c01) * 2 ** -14))
-    add(OP.bilinear, 'fuse', at(959), at(539), corner(), corner(), corner())
+  // (pin1, step 5b) these 8 cases are the family `fused` now: fmaP as the kernels use it, mix4P's chain (4, op 23:
+  // pairs.wgsl and interval.wgsl) and maps.wgsl's bilinear chain (4, op 28), each drawn until a product rounded before
+  // its sum gives another word than the fused step (so all 8 tell a split fma apart). They are drawn from a generator of
+  // their own, and the 56 words the step 5 cases drew here are drawn and dropped, so that every case after them is
+  // drawn as before.
+  const until = (make: () => number[], apart: (x: number[]) => boolean) => { for (;;) { const x = make(); if (apart(x)) return x } }
+  {
+    const own = generator(20261235)
+    const at = (n: number) => f((own() % n) + (own() & 0xffffff) / 2 ** 24)
+    const draw = (step: (s: Step, x: number[]) => [number, number], make: () => number[]) =>
+      until(make, (x) => step(FUSED_STEP, x)[0] !== step(SPLIT_STEP, x)[0])
+    for (let k = 0; k < 4; k++) {
+      // half precision corners (a frame's luma) and full ones (the means of pairs.wgsl)
+      const corner = () => (k % 2 ? ofBits((0x3f000000 | (own() & 0x7fffff)) >>> 0) : f((own() % 0x3c01) * 2 ** -14))
+      add(OP.bilinear, 'fused', ...draw((st, [a = 0, b = 0, c = 0, d = 0, e = 0]) => mix4Chain(st, a, b, c, d, e), () => [at(959), at(539), corner(), corner(), corner()]))
+    }
+    for (let k = 0; k < 4; k++) {
+      // a high-passed map's values: signed, full significands (maps.wgsl's zoom reads one of 480 x 270)
+      const value = () => ofBits(((own() & 0x80000000) | ((115 + (own() % 11)) << 23) | (own() & 0x7fffff)) >>> 0)
+      add(OP.bilinearMap, 'fused', ...draw((st, [a = 0, b = 0, c = 0, d = 0, e = 0]) => mapsChain(st, a, b, c, d, e), () => [at(479), at(269), value(), value(), value()]))
+    }
+    for (let k = 0; k < 56; k++) next()
   }
   // the energy and the sum of squares drawn until the fused form gives another word (most draws do not: a fused 1 + q^2
   // or c + d^2 moves the last bit only where d^2's rounding crosses one of the sum's)
-  const until = (make: () => number[], apart: (x: number[]) => boolean) => { for (;;) { const x = make(); if (apart(x)) return x } }
   for (let k = 0; k < 6; k++) {
     add(OP.energy, 'divide', ...until(() => [r(-12, -3, false), r(5, 7, false)], ([a = 0, b = 0]) => {
       const q = P.pmul(a, b)
@@ -273,12 +318,20 @@ export type WordsReport = {
   ran: boolean, cases: number, differ: number, subnormal: number, controls: number, families: Partial<Record<Family, number>>,
   /** the controls that differ, by op */
   controlOps: Record<string, number>, first: string[], why?: string,
+  /** (pin1, step 5b) the family `fused` in the session's mode: its cases, how many differ, and what that says */
+  fused: { mode: Fused, cases: number, apart: number, says: string },
 }
+
+/** (pin1, step 5b) what the family `fused` says in a mode, `apart` of `cases` differing */
+export const fusedSays = (mode: Fused, cases: number, apart: number) =>
+  mode === 'card'
+    ? apart === 0 ? `this card's own fused step is a true one on the ${cases} cases` : `this card's own fused step is not a true one (${apart} of ${cases} cases apart)`
+    : apart === 0 ? `the fused step is emulated (fmaExact): the card's own fma is not asked` : `the emulated fused step is not the model's (${apart} of ${cases} cases apart)`
 
 const sameWord = (got: number, want: number) => got === want || ((got & 0x7fffffff) === 0 && (want & 0x7fffffff) === 0)
 
-/** the card's words (2 u32 a case) against the model */
-export const wordsReport = (cases: Case[], got: Uint32Array): WordsReport => {
+/** the card's words (2 u32 a case) against the model, in the mode of the switch the words were compiled in */
+export const wordsReport = (cases: Case[], got: Uint32Array, mode: Fused = 'card'): WordsReport => {
   let differ = 0, subnormal = 0, controls = 0
   const families: Partial<Record<Family, number>> = {}
   const controlOps: Record<string, number> = {}
@@ -299,5 +352,6 @@ export const wordsReport = (cases: Case[], got: Uint32Array): WordsReport => {
       first.push(`${c.family} ${NAMES[c.op]}(${c.args.map((v) => hex(bitsOf(v))).join(', ')}): ${hex(got[2 * i]!)} ${hex(got[2 * i + 1]!)}, not ${hex(w0)} ${hex(w1)}`)
     }
   })
-  return { ran: true, cases: cases.length, differ, subnormal, controls, families, controlOps, first }
+  const fusedCases = cases.filter((c) => c.family === 'fused').length, apart = families.fused ?? 0
+  return { ran: true, cases: cases.length, differ, subnormal, controls, families, controlOps, first, fused: { mode, cases: fusedCases, apart, says: fusedSays(mode, fusedCases, apart) } }
 }

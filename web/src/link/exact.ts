@@ -14,7 +14,7 @@ import type { Matrix } from '../seeds/host.ts'
 import { gpuWait } from '../completion.ts'
 import { bind, pipeline, popScopes, storage, uniform } from '../device.ts'
 import { f32 } from '../host.ts'
-import { arithmetic } from '../wgsl/arithmetic.ts'
+import { arithmetic, fusedMode, type Fused } from '../wgsl/arithmetic.ts'
 import voteWgsl from '../wgsl/vote.wgsl?raw'
 import wordsWgsl from '../wgsl/words.wgsl?raw'
 import { finer, inverse } from './chains.ts'
@@ -102,16 +102,20 @@ const hostOf = async (host?: () => HostReport | Promise<HostReport>): Promise<Ho
 }
 
 /** (pin1, step 2) what the words entry gives when it did not run: its reason */
-const notRun = (why: string): WordsReport => ({ ran: false, cases: 0, differ: 0, subnormal: 0, controls: 0, families: {}, controlOps: {}, first: [], why })
+const notRun = (why: string, mode: Fused = fusedMode()): WordsReport =>
+  ({ ran: false, cases: 0, differ: 0, subnormal: 0, controls: 0, families: {}, controlOps: {}, first: [], why, fused: { mode, cases: 0, apart: 0, says: 'not run' } })
 
 /** The words' pipeline, once a device, made apart from the device's other pipelines: its module is made inside error
  * scopes of its own, pushed and popped around that one call (no other scope can come between), so a driver that does
  * not take words.wgsl leaves no error on the device; that one entry is then reported as not run. */
-const wordsPipes = new WeakMap<GPUDevice, Promise<GPUComputePipeline>>()
-const wordsPipeline = (device: GPUDevice, cold: number) => {
-  const known = cold ? undefined : wordsPipes.get(device)
+const wordsPipes = new WeakMap<GPUDevice, Map<Fused, Promise<GPUComputePipeline>>>()
+const wordsPipeline = (device: GPUDevice, cold: number, mode: Fused) => {
+  // (pin1, step 5b) one a device and mode of the switch: the words run in the mode the session's kernels use
+  if (!wordsPipes.has(device)) wordsPipes.set(device, new Map())
+  const pipes = wordsPipes.get(device)!
+  const known = cold ? undefined : pipes.get(mode)
   if (known) return known
-  const code = arithmetic() + '\n' + (cold ? salted(wordsWgsl, 'vec2u(0xffffffffu)', `vec2u(${cold}u)`) : wordsWgsl)
+  const code = arithmetic(mode) + '\n' + (cold ? salted(wordsWgsl, 'vec2u(0xffffffffu)', `vec2u(${cold}u)`) : wordsWgsl)
   device.pushErrorScope('internal')
   device.pushErrorScope('out-of-memory')
   device.pushErrorScope('validation')
@@ -124,8 +128,8 @@ const wordsPipeline = (device: GPUDevice, cold: number) => {
     return device.createComputePipelineAsync({ label: 'exact words', layout: 'auto', compute: { module, entryPoint: 'pinnedWords' } })
   })()
   if (cold) return made
-  wordsPipes.set(device, made)
-  made.catch(() => wordsPipes.delete(device))
+  pipes.set(mode, made)
+  made.catch(() => pipes.delete(mode))
   return made
 }
 
@@ -140,7 +144,7 @@ const salted = (text: string, from: string, to: string) => {
  * so an error that the words alone raise (a refused bind group or submit, an out-of-memory on their buffers, an
  * internal error) is caught there, stays off the device's uncaught errors and is reported as `words.ran` false: the
  * check's verdict is made before and never reads it. `broken` (a test's question): the bind group lacks a binding. */
-const wordsPass = async (g: Gpu, pipe: GPUComputePipeline, broken: boolean): Promise<WordsReport> => {
+const wordsPass = async (g: Gpu, pipe: GPUComputePipeline, broken: boolean, mode: Fused): Promise<WordsReport> => {
   const { device } = g
   const cases = wordCases()
   const bytes = 8 * cases.length
@@ -185,7 +189,7 @@ const wordsPass = async (g: Gpu, pipe: GPUComputePipeline, broken: boolean): Pro
     if (late.length) return why(late[0])
     const got = new Uint32Array(staging!.getMappedRange().slice(0))
     staging!.unmap()
-    return wordsReport(cases, got)
+    return wordsReport(cases, got, mode)
   } catch (error) {
     return why(error)
   } finally {
@@ -221,7 +225,8 @@ export const exactOf = async (g: Gpu, plain: boolean | 'broken' | 'fault' = fals
     code = salted(code, 'let cells = pr.hold == 1u;', `let cells = (pr.hold | (pr.count & ${cold}u)) == 1u;`)
   }
   // asked first: its scopes are pushed and popped before the others' pipelines push theirs
-  const asked = withWords ? wordsPipeline(device, cold).catch((error: unknown) => error instanceof Error ? error : new Error(String(error))) : undefined
+  const mode = fusedMode()
+  const asked = withWords ? wordsPipeline(device, cold, mode).catch((error: unknown) => error instanceof Error ? error : new Error(String(error))) : undefined
   const [arith, places] = await Promise.all([pipeline(device, 'exact arith', code, {}, 'arith'), pipeline(device, 'exact places', code, {}, 'places')])
   const got = await asked
   const pairs = operands()
@@ -276,7 +281,7 @@ export const exactOf = async (g: Gpu, plain: boolean | 'broken' | 'fault' = fals
   const off = offOf(pairs, new Float32Array(data, 0, n * 8), new Float32Array(data, n * 32, CELLS * 3))
   const verdict = { exact: off.length === 0, ran: true, why: off.length ? `the card's arithmetic is not exact (${off.slice(0, 3).join('; ')}${off.length > 3 ? `; ${off.length - 3} more` : ''})` : undefined, off }
   const report = !withWords ? notRun('not asked') : got instanceof Error ? notRun(`its pipeline: ${got.message.split('\n')[0]}`)
-    : await wordsPass(g, got!, withWords === 'broken')
+    : await wordsPass(g, got!, withWords === 'broken', mode)
   // (pin1, step 1) the host word, in the engine at hand: reported beside the card's words, nothing refused
   const hosted = await hostOf(host)
   return { ...verdict, ms: performance.now() - t0, words: report, host: hosted }

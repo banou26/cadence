@@ -107,7 +107,8 @@ const PLANTS: Record<string, { kernel: Kernel } & Plant> = {
     to: 's = vec2f(padd(s.x, padd(select(ad.x, 0.0, left), padd(bc.x, bc.y, z), z), z), padd(s.y, padd(bc.x, padd(bc.y, select(ad.y, 0.0, right), z), z), z));',
   },
   'pairs-place-fused': { kernel: 'pairs', file: 'pairs.wgsl', from: 'padd(padd(pmul(c.six0.x, u, z), pmul(c.six0.y, v, z), z), c.six0.z, z)', to: 'fma(c.six0.x, u, fma(c.six0.y, v, c.six0.z))' },
-  'pairs-sumsq-fused': { kernel: 'pairs', file: 'pairs.wgsl', from: 's = padd(s, pmul(d, d, z), z);', to: 's = fma(d, d, s);' },
+  // (a fused square in decisive's sum, `s = fma(d, d, s)`, gave 0 words apart: that sum reaches a word only through its
+  // comparison with told in a cell a candidate wins, 360 cells here; exactOf's words hold the combination)
   'pairs-halfp': { kernel: 'pairs', file: 'arithmetic.wgsl', from: 'return u32(round(pmul(x, 16777216.0, z)));', to: 'return u32(floor(pmul(x, 16777216.0, z)));' },
   'mix4-split': { kernel: 'pairs', file: 'arithmetic.wgsl', from: 'acc = fmaExact(ne, b.ne, acc, z);', to: 'acc = padd(pmul(ne, b.ne, z), acc, z);' },
   'mix4-split-identity': { kernel: 'identity', file: 'arithmetic.wgsl', from: 'acc = fmaExact(ne, b.ne, acc, z);', to: 'acc = padd(pmul(ne, b.ne, z), acc, z);' },

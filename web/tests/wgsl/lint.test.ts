@@ -21,10 +21,10 @@ fn prod(a: f32, b: f32, zero: f32) -> f32 { return fma(a, b, zero); }
 fn div(a: f32, b: f32) -> f32 { return a / b; }
 fn hidden(x: f32) -> f32 { return x * 0.5; }
 fn plain(x: u32) -> u32 { return x + 1u; }
-fn pin(x: f32, z: f32) -> f32 { return bitcast<f32>(bitcast<u32>(x) ^ bitcast<u32>(z)); }
+fn pin(x: f32, z: f32) -> f32 { return bitcast<f32>(bitcast<u32>(x) | bitcast<u32>(z)); }
 fn pmul(a: f32, b: f32, z: f32) -> f32 { return pin(a * b, z); }
 fn padd(a: f32, b: f32, z: f32) -> f32 { return pin(a + b, z); }
-fn pin3(x: vec3f, z: f32) -> vec3f { return bitcast<vec3f>(bitcast<vec3u>(x) ^ vec3u(bitcast<u32>(z))); }
+fn pin3(x: vec3f, z: f32) -> vec3f { return bitcast<vec3f>(bitcast<vec3u>(x) | vec3u(bitcast<u32>(z))); }
 fn divCR(a: f32, b: f32, z: f32) -> f32 { return pin(a / b, z) * 1.0; }
 fn twoSumP(a: f32, b: f32, z: f32) -> DF { let s = padd(a, b, z); return DF(s, a - (s - b)); }
 `
@@ -135,7 +135,7 @@ describe('the WGSL lint counts each refused construct (one fixture a kind)', () 
     ['a local constant array of literals read at a runtime index', f('i: u32', 'f32', 'const B = array(2.0, 4.0); return B[i] / 3.0;'),
       { '/': 1 }],
     // (pin1 step 3, the review's K1) the zero a named function takes must be read from a uniform or storage buffer: a
-    // compiler that knows it folds the barrier's XOR, and the operation is plain again
+    // compiler that knows it folds the barrier's OR, and the operation is plain again
     ['the zero as an override', 'override Z: f32 = 0.0;\n' + ab('return pmul(a, b, Z);'), { 'zero not uniform': 1 }],
     ['the zero as an override through a let and a parameter', 'override Z: f32 = 0.0;\n' +
       'fn g(a: f32, z: f32) -> f32 { return pmul(a, a, z); }\n' + f('a: f32', 'f32', 'let z = Z; return g(a, z);'), { 'zero not uniform': 1 }],
@@ -236,7 +236,7 @@ describe('the WGSL lint lets the allowed constructs pass', () => {
 
   it('the pair of twoSumP and twoProdP is arithmetic.wgsl\'s struct Two, read where the call is not declared', () => {
     // (the review of 7a9e771, P7) a library with struct Two and neither function: their fields are f32, no type unknown
-    const lib = 'struct Two { hi: f32, lo: f32 }\nfn pin(x: f32, z: f32) -> f32 { return bitcast<f32>(bitcast<u32>(x) ^ bitcast<u32>(z)); }'
+    const lib = 'struct Two { hi: f32, lo: f32 }\nfn pin(x: f32, z: f32) -> f32 { return bitcast<f32>(bitcast<u32>(x) | bitcast<u32>(z)); }'
     expect(lint(ab('return twoSumP(a, b, z).hi * twoProdP(a, b, z).lo;'), lib)).toEqual({ counts: { '*': 1 }, unknown: [], lib: {} })
   })
 
@@ -332,16 +332,17 @@ describe('the real shaders', () => {
 // marker to the end) is walked as a PINNED file: each f32 + - * must sit as the first argument of a barrier (pmul and
 // padd are pin(a * b, z) and pin(a + b, z)), and no fma, no division, no root or other approximate built-in is left.
 // The one site kept: samplePositionP's f32(2 * i), exact for |i| under 2^23 (its domain). Then what the lint does not
-// count: no select (one arm must run, as written), no override (the zero is a uniform), and the barriers exactly the XOR.
+// count: no select (one arm must run, as written), no override (the zero is a uniform), and the barriers exactly the OR
+// (pin1, step 5c; an XOR before).
 
 const ARITHMETIC = readFileSync(join(SHADERS, 'arithmetic.wgsl'), 'utf8')
 const MARKER = '// (pin1, step 2) The pinned functions.'
 const BARRIER_LINES = [
-  'fn pin(x: f32, z: f32) -> f32 { return bitcast<f32>(bitcast<u32>(x) ^ bitcast<u32>(z)); }',
+  'fn pin(x: f32, z: f32) -> f32 { return bitcast<f32>(bitcast<u32>(x) | bitcast<u32>(z)); }',
   'fn pmul(a: f32, b: f32, z: f32) -> f32 { return pin(a * b, z); }',
   'fn padd(a: f32, b: f32, z: f32) -> f32 { return pin(a + b, z); }',
-  'fn pin3(x: vec3f, z: f32) -> vec3f { return bitcast<vec3f>(bitcast<vec3u>(x) ^ vec3u(bitcast<u32>(z))); }',
-  'fn pin4(x: vec4f, z: f32) -> vec4f { return bitcast<vec4f>(bitcast<vec4u>(x) ^ vec4u(bitcast<u32>(z))); }',
+  'fn pin3(x: vec3f, z: f32) -> vec3f { return bitcast<vec3f>(bitcast<vec3u>(x) | vec3u(bitcast<u32>(z))); }',
+  'fn pin4(x: vec4f, z: f32) -> vec4f { return bitcast<vec4f>(bitcast<vec4u>(x) | vec4u(bitcast<u32>(z))); }',
 ]
 
 /** what is wrong in the pinned part of an arithmetic.wgsl text: the lint's counts there, its unknown names, the refused
@@ -382,7 +383,10 @@ describe('the bodies of the pinned functions in arithmetic.wgsl', () => {
   const plants: [string, string, string][] = [
     ['prcp\'s Newton step unpinned (W1)', 'y = padd(y, pmul(y, padd(1.0, -pmul(m, y, z), z), z), z);', 'y = y + y * (1.0 - m * y);'],
     ['pmul without its barrier (W2)', 'fn pmul(a: f32, b: f32, z: f32) -> f32 { return pin(a * b, z); }', 'fn pmul(a: f32, b: f32, z: f32) -> f32 { return a * b; }'],
-    ['pin returning x (W4)', 'fn pin(x: f32, z: f32) -> f32 { return bitcast<f32>(bitcast<u32>(x) ^ bitcast<u32>(z)); }', 'fn pin(x: f32, z: f32) -> f32 { return x; }'],
+    ['pin returning x (W4)', 'fn pin(x: f32, z: f32) -> f32 { return bitcast<f32>(bitcast<u32>(x) | bitcast<u32>(z)); }', 'fn pin(x: f32, z: f32) -> f32 { return x; }'],
+    // (pin1, step 5c) the barrier an XOR again: two that meet where an operation is folded cancel
+    ['pin an XOR', 'return bitcast<f32>(bitcast<u32>(x) | bitcast<u32>(z)); }', 'return bitcast<f32>(bitcast<u32>(x) ^ bitcast<u32>(z)); }'],
+    ['pin4 an XOR', 'bitcast<vec4u>(x) | vec4u', 'bitcast<vec4u>(x) ^ vec4u'],
     ['fmaExact as a true fma (W5)', 'return padd(t.hi, roundOddP(t.lo, p.lo, z), z);', 'return fma(a, b, c);'],
     ['a select in place of if/else', 'if (r1 > h) { qf = qb + 1u; }', 'qf = select(qf, qb + 1u, r1 > h); if (false) { }'],
     ['a card division', 'let h = divCR(r, end, z);', 'let h = r / end;'],

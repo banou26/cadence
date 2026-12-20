@@ -29,7 +29,7 @@ export const bitsOf = (x: number) => { F[0] = x; return U[0]! }
 export const ofBits = (u: number) => { U[0] = u >>> 0; return F[0]! }
 
 const f = Math.fround
-/** pin: the barrier (an XOR with a uniform +0) is the identity on the value */
+/** pin: the barrier (an OR with a uniform +0; pin1, step 5c: an XOR before) is the identity on the value */
 export const pin = (x: number) => x
 export const pmul = (a: number, b: number) => f(a * b)
 export const padd = (a: number, b: number) => f(a + b)

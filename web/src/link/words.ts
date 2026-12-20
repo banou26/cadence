@@ -6,7 +6,8 @@
  * The cases, and what a card gives where it is not the model (each family's `why`):
  * - `round`: pmul and padd of drawn operands (round toward zero, up or down differ on about half of them) and of exact
  *   ties (1 + j 2^-12)(1 + k 2^-12) and 1 + 2^-24 + ... (ties away from zero, or to odd, differ there);
- * - `zero`: pin, pin3 and pin4 of nonzero values (a zero that is not +0, as -0, flips their sign bit);
+ * - `zero`: pin, pin3 and pin4 of nonzero values (a zero that is not +0, as -0, sets their sign bit: the barrier is an
+ *   OR, pin1 step 5c);
  * - `fuse`: padd(pmul(a, b), c) with c = -RN(a b) and near it (fused through the barrier: the product's error, not 0),
  *   and prcp, divN (a Newton step fused gives other bits, as they are not correctly rounded), and (step 3) luma16P (a
  *   channel's product fused with the sum after it);

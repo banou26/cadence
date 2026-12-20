@@ -15,7 +15,10 @@ export type FileResult = { counts: Record<string, number>, unknown: string[], si
 export const NAMED = ['pin', 'pmul', 'padd', 'pin3', 'pin4', 'twoSumP', 'twoProdP', 'prcp', 'divN', 'divCR', 'divOdd',
   'pinSqrt', 'fmaExact', 'samplePositionP', 'wholeP', 'luma16P', 'biP', 'mix4P', 'halfP', 'lumaP', 'fmaP'] as const
 /** The barriers themselves: one + - * written as their first argument is pinned there; a pinned first argument is
- * refused (the barrier is an XOR with zero: two of them cancel after inlining). */
+ * refused (it is no second barrier: an OR with zero twice is one OR; pin1, step 5c: with the XOR of before, two of them
+ * cancelled after inlining). The lint cannot see an operation a compiler folds away (padd(0.0, x) on an unrolled loop's
+ * first step, pmul(x, 1.0), padd(x, -0.0)), which puts two barriers next to each other: the OR keeps one of them
+ * (src/wgsl/arithmetic.wgsl's header; tests/kernels.gpu.test.ts, `barrier`). */
 const BARRIERS = new Set(['pin', 'pin3', 'pin4'])
 /** (pin1, step 5c) the name the pinned part of arithmetic.wgsl is walked under (tests/wgsl/lint.test.ts): the one text
  * where fmaP's fma is allowed */
@@ -1018,7 +1021,7 @@ class Walk {
         c.eat(',')
       }
       // (pin1 step 3, the review's K1) the zero, a named function's last argument, read from a uniform or storage buffer:
-      // a zero the compiler knows (an override, a constant, a literal, a private var) lets it fold the barrier's XOR;
+      // a zero the compiler knows (an override, a constant, a literal, a private var) lets it fold the barrier's OR;
       // (pin1 step 4) and it is the field named `zero` of that buffer: another field (the verifier's `batch.tiny`) is a
       // value the lint cannot tell from +0
       const zero = args[args.length - 1]

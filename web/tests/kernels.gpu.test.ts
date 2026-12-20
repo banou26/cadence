@@ -139,7 +139,22 @@ const PLANTS: Record<string, { kernel: Kernel } & Plant> = {
   'fused-exact-split-pairs': { kernel: 'pairs', file: 'arithmetic.wgsl', from: '  return fmaExact(a, b, c, z);\n}', to: '  return padd(pmul(a, b, z), c, z);\n}' },
   // (pin1, step 5c) no barrier at all: pin returns x, so every shape is a plain product and sum, which this Mac's compiler
   // fuses (step 5b): the shapes' cover on a card that fuses
-  'barrier-none': { kernel: 'barrier', file: 'arithmetic.wgsl', from: 'fn pin(x: f32, z: f32) -> f32 { return bitcast<f32>(bitcast<u32>(x) ^ bitcast<u32>(z)); }', to: 'fn pin(x: f32, z: f32) -> f32 { return x; }' },
+  'barrier-none': { kernel: 'barrier', file: 'arithmetic.wgsl', from: 'fn pin(x: f32, z: f32) -> f32 { return bitcast<f32>(bitcast<u32>(x) | bitcast<u32>(z)); }', to: 'fn pin(x: f32, z: f32) -> f32 { return x; }' },
+  // (pin1, step 5c) the barrier an XOR again, as before this step (pin, pin3 and pin4): the shapes where this card's
+  // compiler cancels two barriers and fuses are red (the test's red at the commit before the OR, at this commit)
+  'barrier-xor': {
+    kernel: 'barrier', file: 'arithmetic.wgsl',
+    from: `fn pin(x: f32, z: f32) -> f32 { return bitcast<f32>(bitcast<u32>(x) | bitcast<u32>(z)); }
+fn pmul(a: f32, b: f32, z: f32) -> f32 { return pin(a * b, z); }
+fn padd(a: f32, b: f32, z: f32) -> f32 { return pin(a + b, z); }
+fn pin3(x: vec3f, z: f32) -> vec3f { return bitcast<vec3f>(bitcast<vec3u>(x) | vec3u(bitcast<u32>(z))); }
+fn pin4(x: vec4f, z: f32) -> vec4f { return bitcast<vec4f>(bitcast<vec4u>(x) | vec4u(bitcast<u32>(z))); }`,
+    to: `fn pin(x: f32, z: f32) -> f32 { return bitcast<f32>(bitcast<u32>(x) ^ bitcast<u32>(z)); }
+fn pmul(a: f32, b: f32, z: f32) -> f32 { return pin(a * b, z); }
+fn padd(a: f32, b: f32, z: f32) -> f32 { return pin(a + b, z); }
+fn pin3(x: vec3f, z: f32) -> vec3f { return bitcast<vec3f>(bitcast<vec3u>(x) ^ vec3u(bitcast<u32>(z))); }
+fn pin4(x: vec4f, z: f32) -> vec4f { return bitcast<vec4f>(bitcast<vec4u>(x) ^ vec4u(bitcast<u32>(z))); }`,
+  },
 }
 
 const POWERS = ['default', 'low-power'] as const

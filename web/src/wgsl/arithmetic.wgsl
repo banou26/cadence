@@ -29,13 +29,20 @@
 // - Integers to f32, 15.7.6 "Floating Point Conversion": exact when the integer is an f32; else "WGSL does not specify
 //   whether the higher or lower representable value is chosen, and different instances of such a conversion may choose
 //   differently". samplePositionP converts 2 i only, exact for |i| under 2^23; the others convert none.
-// - The barrier, pin(x, z) = bitcast<f32>(bitcast<u32>(x) ^ bitcast<u32>(z)) with z a uniform +0 (bits 0x00000000):
-//   17.2.1 "bitcast" is "Reinterpretation of bits", and the XOR is u32 arithmetic, not a floating point operation, so
+// - The barrier, pin(x, z) = bitcast<f32>(bitcast<u32>(x) | bitcast<u32>(z)) with z a uniform +0 (bits 0x00000000):
+//   17.2.1 "bitcast" is "Reinterpretation of bits", and the OR is u32 arithmetic, not a floating point operation, so
 //   15.7.5 gives no leave to fuse or regroup float operations across it. It relies on the compiler not knowing z: a
 //   uniform buffer is written by the host after the pipeline is made, while an override is a pipeline constant (7.2: its
 //   value is fixed "at pipeline-creation time") that a compiler may fold, so the zero is NEVER an override.
 //   The specification promises nothing about what an optimizer can prove; the barrier rests on measurement (machine2:
 //   two Vulkan drivers; Metal), and the words check it on each card.
+// - (pin1, step 5c) WHY AN OR AND NOT AN XOR. A compiler may fold a pinned operation away: 0 + x to x (15.7.2 lets it
+//   ignore the sign of a zero; a sum started from the literal 0.0, on an unrolled loop's first step), x * 1.0 to x,
+//   x - 0.0 to x. The barriers before and after it then meet, and x ^ z ^ z is x by integer algebra alone, whatever z
+//   is: the two XORs cancel, the product before reaches the next sum bare, and a compiler may contract the two into one
+//   fma (seen on an integrated AMD adapter in pairs.wgsl decisive, and on this Mac's Metal in a kernel of these shapes:
+//   tests/kernels.gpu.test.ts, `barrier`). x | z | z is x | z: a folded operation leaves one barrier, never none. With
+//   z = +0 both give x's bits, so the model is the same.
 // The zero reaches every function as its last parameter `z`: a module-scope uniform here would take a binding in every
 // module that imports this file (15 files of src import it, each module with its own bindings), and an override is
 // refused above. The names of the helpers (struct Two, splitP, twoProdS, squareLimbs, roundOddP) are new in every module.
@@ -138,12 +145,13 @@ fn mix4(b: Bi, nw: f32, ne: f32, sw: f32, se: f32, zero: f32) -> f32 {
 // no card division, no card root. Their domain is written with each; signs and zeros are handled on the bits. The model,
 // operation by operation: src/link/pinned.ts; the proofs: tools/pinned-proofs.ts (web/NOTES.md, 20 Dec 2026).
 
-// the barrier: x's bits XOR a uniform +0 (vote.wgsl's `opaque`)
-fn pin(x: f32, z: f32) -> f32 { return bitcast<f32>(bitcast<u32>(x) ^ bitcast<u32>(z)); }
+// the barrier: x's bits OR a uniform +0. Not an XOR (vote.wgsl's and measure.wgsl's `opaque`): x ^ z ^ z is x, so two
+// barriers that meet where a compiler folds the operation between them cancel (the header above)
+fn pin(x: f32, z: f32) -> f32 { return bitcast<f32>(bitcast<u32>(x) | bitcast<u32>(z)); }
 fn pmul(a: f32, b: f32, z: f32) -> f32 { return pin(a * b, z); }
 fn padd(a: f32, b: f32, z: f32) -> f32 { return pin(a + b, z); }
-fn pin3(x: vec3f, z: f32) -> vec3f { return bitcast<vec3f>(bitcast<vec3u>(x) ^ vec3u(bitcast<u32>(z))); }
-fn pin4(x: vec4f, z: f32) -> vec4f { return bitcast<vec4f>(bitcast<vec4u>(x) ^ vec4u(bitcast<u32>(z))); }
+fn pin3(x: vec3f, z: f32) -> vec3f { return bitcast<vec3f>(bitcast<vec3u>(x) | vec3u(bitcast<u32>(z))); }
+fn pin4(x: vec4f, z: f32) -> vec4f { return bitcast<vec4f>(bitcast<vec4u>(x) | vec4u(bitcast<u32>(z))); }
 
 // hi + lo
 struct Two { hi: f32, lo: f32 }

@@ -3,6 +3,8 @@
 // (pin1, step 4) Every product and sum rounded alone through the barrier (arithmetic.wgsl's pmul, padd and pin4; the
 // zero `z` the caller's uniform `zero`). fma(a, b, z) with z the uniform +0 was a product rounded once: it is pmul
 // (pin4 of the vector product), and each `+=` a sum rounded alone, in the same order.
+// (pin1, step 5c) A lane that was a pinned value times the literal 1.0 is that value itself: the product folds, and its
+// barrier met the pinned value's (arithmetic.wgsl's header). The same words: x times 1.0 is x.
 const LANES = 128u;
 const PER = 8u;
 
@@ -13,7 +15,7 @@ var<workgroup> equations: array<NormalSums, LANES>;
 fn addTranslation(s: ptr<function, NormalSums>, x: f32, y: f32, w: f32, r: f32, z: f32) {
   let a = pmul(x, w, z);
   let b = pmul(y, w, z);
-  (*s)[0] = pin4((*s)[0] + pin4(vec4f(a, a, a, b) * vec4f(x, y, 1.0, y), z), z);
+  (*s)[0] = pin4((*s)[0] + vec4f(pmul(a, x, z), pmul(a, y, z), a, pmul(b, y, z)), z);
   (*s)[1] = pin4((*s)[1] + vec4f(b, w, 0.0, 0.0), z);
   (*s)[3].w = padd((*s)[3].w, pmul(a, r, z), z);
   (*s)[4] = pin4((*s)[4] + pin4(vec4f(b, w, 0.0, 0.0) * vec4f(r), z), z);
@@ -28,9 +30,9 @@ fn addSimilarity(s: ptr<function, NormalSums>, x: f32, y: f32, u: f32, v: f32, w
   let c = pmul(scale, w, z);
   let d = pmul(rotation, w, z);
   (*s)[0] = pin4((*s)[0] + pin4(vec4f(a) * vec4f(x, y, scale, rotation), z), z);
-  (*s)[1] = pin4((*s)[1] + pin4(vec4f(a, b, b, b) * vec4f(1.0, y, scale, rotation), z), z);
-  (*s)[2] = pin4((*s)[2] + pin4(vec4f(b, c, c, c) * vec4f(1.0, scale, rotation, 1.0), z), z);
-  (*s)[3] = pin4((*s)[3] + pin4(vec4f(d, d, w, a) * vec4f(rotation, 1.0, 1.0, r), z), z);
+  (*s)[1] = pin4((*s)[1] + vec4f(a, pin3(vec3f(b) * vec3f(y, scale, rotation), z)), z);
+  (*s)[2] = pin4((*s)[2] + vec4f(b, pmul(c, scale, z), pmul(c, rotation, z), c), z);
+  (*s)[3] = pin4((*s)[3] + vec4f(pmul(d, rotation, z), d, w, pmul(a, r, z)), z);
   (*s)[4] = pin4((*s)[4] + pin4(vec4f(b, c, d, w) * vec4f(r), z), z);
 }
 

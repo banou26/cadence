@@ -299,7 +299,9 @@ fn decisive(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) l
   if (q < n && pt < n && pt != q) {
     let lo = min(q, pt);
     let hi = max(q, pt);
-    var s = 0.0;
+    // (pin1, step 5c) the sum starts from the uniform zero, not the literal 0.0: padd(0.0, x) on the unrolled first step
+    // folds, and puts its barrier next to pmul's (arithmetic.wgsl's header)
+    var s = z;
     for (var p = 0u; p < 16u; p++) {
       let d = padd(means[16u * c + p][lo], -means[16u * c + p][hi], z);
       s = padd(s, pmul(d, d, z), z);

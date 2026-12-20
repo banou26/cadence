@@ -164,7 +164,8 @@ fn smallRgba(@builtin(global_invocation_id) g: vec3u) {
 fn lumaHalf(@builtin(global_invocation_id) g: vec3u) {
   if (g.x >= LW || g.y >= LH) { return; }
   let z = pr.zero;
-  var s = 0.0;
+  // (pin1, step 5c) from the uniform zero, not the literal 0.0 (pairs.wgsl decisive's sum, arithmetic.wgsl's header)
+  var s = z;
   for (var dy = 0u; dy < 2u; dy++) {
     for (var dx = 0u; dx < 2u; dx++) {
       let y = 2u * g.y + dy;

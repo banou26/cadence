@@ -80,11 +80,6 @@ declare global {
   }
 }
 
-const casesFor = (ids: string[]) => {
-  for (const id of ids) assert(cases.some((s) => s.id === id), 'Unknown scene ' + id)
-  return ids.length ? cases.filter((s) => ids.includes(s.id)) : cases
-}
-
 /** A capture only protects playback once a case actually replays it. Ignore unrelated files. */
 export const checkArchive = (ids: string[], files: string[]) => {
   const clips = new Set(files.filter((file) => /\.mkv$/i.test(file)))
@@ -99,6 +94,15 @@ export const checkArchive = (ids: string[], files: string[]) => {
   if (missing.length) problems.push('Missing clips ' + missing.join(', '))
   if (clips.size) problems.push('Unregistered clips ' + [...clips].join(', '))
   assert(!problems.length, problems.join('\n'))
+}
+
+const casesFor = (directory: string, ids: string[]) => {
+  if (!ids.length) {
+    checkArchive(cases.map((s) => s.id), readdirSync(directory))
+    return cases
+  }
+  for (const id of ids) assert(cases.some((s) => s.id === id), 'Unknown scene ' + id)
+  return cases.filter((s) => ids.includes(s.id))
 }
 
 const clipFor = (file: string, scene: Scene) => {
@@ -146,8 +150,7 @@ export const checkPlayback = (start: number, end: number, outputs: number, joine
 if (import.meta.main) {
   const dir = process.env.CADENCE_CLIPS ?? resolve(homedir(), '.local/share/cadence/regressions')
   const ids = process.argv.slice(2)
-  if (!ids.length) checkArchive(cases.map((s) => s.id), readdirSync(dir))
-  for (const scene of casesFor(ids)) {
+  for (const scene of casesFor(dir, ids)) {
     const { id, title, from, to, frames } = clipFor(resolve(dir, scene.id + '.mkv'), scene)
     console.log(`${id}\t${from}..${to} ms\t${frames} frames\t${JSON.stringify(title)}`)
   }
@@ -342,8 +345,8 @@ export const replay = async (page: Page, origin: string, file: string, scene: Om
 }
 
 /** Replay real reports serially in the installed example. A requested case can never silently skip. */
-export const checkScenes = async (context: BrowserContext, origin: string, directory: string, ids: string[]) => {
-  for (const scene of casesFor(ids)) {
+export const checkScenes = async (context: Pick<BrowserContext, 'newPage'>, origin: string, directory: string, ids: string[]) => {
+  for (const scene of casesFor(directory, ids)) {
     for (const afterAuto of scene.afterAuto ? [false, true] : [false]) {
       const page = await context.newPage()
       try {

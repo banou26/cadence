@@ -162,8 +162,10 @@ browser. It reports missing files, duplicate case IDs and any MKV that
 has no test. Append `-- nia-camera` to check only that case.
 
 When `~/.local/share/cadence/regressions` exists, `test:player` runs these clips automatically
-after the synthetic checks. Export `CADENCE_CLIPS` to use another directory. To run only
-the scenes, build the example with the code under test. From `web/` with the memory cap above, run
+after the synthetic checks. A full replay checks the inventory first so a newly saved
+clip without a test fails the run. An explicit list of case IDs needs only those clips.
+Export `CADENCE_CLIPS` to use another directory. To run only the scenes, build the
+example with the code under test. From `web/` with the memory cap above, run
 
 ```sh
 CADENCE_CLIPS="${CADENCE_CLIPS:-$HOME/.local/share/cadence/regressions}"

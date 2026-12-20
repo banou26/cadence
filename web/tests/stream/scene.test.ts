@@ -1,11 +1,11 @@
 /// <reference types="node" />
 import { execFileSync, spawnSync } from 'node:child_process'
-import { linkSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { linkSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vite-plus/test'
 import { readScene, saveScene } from '../../tools/scene.ts'
-import { checkArchive, checkPan, checkPlayback } from './scenes.ts'
+import { checkArchive, checkPan, checkPlayback, checkScenes } from './scenes.ts'
 
 it('checks the in-between as well as the total distance of the synthetic pan', () => {
   const pattern = (offset: number) => Array.from({ length: 800 * 18 }, (_, i) => ((i + offset) * 39) % 251)
@@ -23,6 +23,18 @@ it('notices an unregistered clip, a missing clip and a duplicate case without re
   expect(() => checkArchive(['pan'], ['pan.mkv', 'missed.mkv'])).toThrow(/unregistered.*missed\.mkv/i)
   expect(() => checkArchive(['pan', 'lost'], ['pan.mkv'])).toThrow(/missing.*lost\.mkv/i)
   expect(() => checkArchive(['pan', 'pan'], ['pan.mkv'])).toThrow(/duplicate.*pan/i)
+})
+
+it('checks the inventory before a full replay and allows an explicit subset', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cadence-scenes-'))
+  const context = { newPage: async () => { throw new Error('opening a page') } }
+  try {
+    writeFileSync(join(dir, 'new-report.mkv'), '')
+    await expect(checkScenes(context, '', dir, [])).rejects.toThrow(/Unregistered clips new-report\.mkv/)
+    await expect(checkScenes(context, '', dir, ['nia-camera'])).rejects.toThrow('opening a page')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 it('detects even a single generated picture in a stationary shot, before the overlay can show it', () => {

@@ -223,6 +223,28 @@ def test_a_still_line_at_the_edge_of_the_band_counts_only_the_visible_part_of_th
     assert pinned._most(mask.roll(12, 0)) == 15
 
 
+@pytest.mark.parametrize('size', [(17, 11), (67, 93), (128, 192)])
+def test_regions_match_the_full_zero_padded_windows_at_every_pixel(device, size):
+    """The region includes every square with at least 63 pins, even one clipped on two sides."""
+    generator = torch.Generator(device=device).manual_seed(246)
+    mask = torch.rand(size, device=device, generator=generator) < 0.016
+    field = mask[None, None].float()
+    hits = torch.nn.functional.avg_pool2d(field, 63, 1, 31) * (63 * 63) >= 63
+    expected = torch.nn.functional.max_pool2d(hits.float(), 63, 1, 31)[0, 0].bool()
+    assert torch.equal(pinned.region(mask), expected)
+
+
+def test_region_needs_all_63_pins_and_stops_at_the_last_qualifying_square(device):
+    line = torch.zeros((65, 127), dtype=torch.bool, device=device)
+    line[0, :62] = True
+    assert not pinned.region(line).any()
+    line[0, 62] = True
+    expected = torch.zeros_like(line)
+    expected[:63, :63] = True
+    for dims in ((), (0,), (1,), (0, 1)):
+        assert torch.equal(pinned.region(line.flip(dims)), expected.flip(dims))
+
+
 def test_a_speck_left_when_a_caption_disappears_counts_for_six_more_frames(device):
     """The dot is too small to mark a graphic by itself. The nearby caption last marked one on frame 7."""
     y, x = torch.meshgrid(torch.arange(SIZE[0], device=device), torch.arange(SIZE[1], device=device), indexing='ij')

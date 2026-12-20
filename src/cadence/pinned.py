@@ -141,8 +141,15 @@ def sharp(frame: Tensor) -> Tensor:
 
 def region(pin: Tensor) -> Tensor:
     """Bool (H x W): every BLOCK x BLOCK square that holds at least BLOCK of the pinned pixels `pin`."""
-    dense = F.avg_pool2d(pin[None, None].float(), BLOCK, 1, BLOCK // 2)[0, 0] * BLOCK * BLOCK >= BLOCK
-    return F.max_pool2d(dense[None, None].float(), BLOCK, 1, BLOCK // 2)[0, 0] > 0
+    def count(mask: Tensor) -> Tensor:
+        # One extra zero at the top and left makes the integral image half open, including at the frame edge.
+        r = BLOCK // 2
+        padded = F.pad(mask.int(), (r + 1, r, r + 1, r))
+        sums = padded.cumsum(0, dtype=torch.int32).cumsum(1, dtype=torch.int32)
+        rows = sums[BLOCK:] - sums[:-BLOCK]
+        return rows[:, BLOCK:] - rows[:, :-BLOCK]
+
+    return count(count(pin) >= BLOCK) > 0
 
 
 def _most(mask: Tensor) -> int:

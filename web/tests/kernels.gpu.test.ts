@@ -1,5 +1,6 @@
 /// <reference types="node" />
 import type { Page } from 'playwright'
+import type { LinkSources } from '../harness/link-cost.ts'
 
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
@@ -36,6 +37,8 @@ import { call, openHarness, writeResult } from './rig.ts'
 // - a regrouped or plainly divided 3 x 3 mean: the means table of every pixel (counts 4, 6, 9);
 // - a fused place under a similarity: two similarities whose six numbers have full significands;
 // - a reordered or fused sum of squares in decisive: made-up means whose every cell's sum lies on told or the f32 above.
+// The link tests compare the selected points, alignment sums, paired solve, coordinates, vote reductions,
+// ownership and region updates. The track strip also covers the motion search and the stationary points.
 // CADENCE_PLANT=<name> plants one fault of PLANTS (one named call replaced by the plain operation, or an operand order
 // changed) into the module the card compiles: the test must then fail (the red runs of web/NOTES.md, 20 Dec 2026).
 // CADENCE_COST=1 also times the transform's, the peaks', the maps', the zoom's, the refinement's, the pairs' and the
@@ -268,3 +271,44 @@ if (process.env.CADENCE_SEEDS_COST === '1') describe.for(POWERS)('the seeds\' to
     writeResult(`seeds-cost-${power}.json`, r)
   }, 1_800_000)
 })
+
+if (process.env.CADENCE_LINK_COST === '1') it('times the link kernels separately and as a pair on the Apple GPU', async () => {
+  if (process.platform !== 'darwin' || process.env.CADENCE_GPU_LOCAL !== '1') throw new Error('Use the local Apple GPU for link timings')
+  const web = join(import.meta.dirname, '..')
+  const before = process.env.CADENCE_COST_BEFORE ?? 'cda6fd7'
+  const sources = (old: boolean): LinkSources => {
+    const load = (name: string) => {
+      const path = `src/wgsl/${name}.wgsl`
+      return old ? execFileSync('git', ['-C', web, 'show', `${before}:web/${path}`], { encoding: 'utf8' })
+        : readFileSync(join(web, path), 'utf8')
+    }
+    return { normal: load('normal'), measure: load('measure'), vote: load('vote'), tracks: load('tracks'), double: old ? '' : load('double') }
+  }
+  const table = { before: sources(true), card: sources(false), exact: sources(false) }
+  const samples: Record<string, Record<string, number[]>> = {}
+  const runs = Number(process.env.CADENCE_COST_RUNS ?? 5)
+  const order = [['before', 'card', 'exact'], ['card', 'exact', 'before'], ['exact', 'before', 'card']] as const
+  for (const reverse of [false, true]) {
+    for (const group of order) {
+      for (const name of reverse ? [...group].reverse() : group) {
+        const r = await call(page, 'linkKernelCost', [table[name], name === 'exact' ? 'exact' : 'card', runs, reverse], 240_000)
+        expect(r.errors).toEqual([])
+        for (const [k, values] of Object.entries(r.samples)) {
+          expect(values).toHaveLength(runs)
+          const row = samples[k] ??= { before: [], card: [], exact: [] }
+          row[name]!.push(...values)
+        }
+      }
+    }
+  }
+  const median = (xs: number[]) => {
+    const sorted = [...xs].sort((a, b) => a - b)
+    expect(sorted.length).toBe(6 * runs)
+    return (sorted[3 * runs - 1]! + sorted[3 * runs]!) / 2
+  }
+  expect(Object.keys(samples)).toContain('one alignment')
+  expect(Object.keys(samples)).toContain('one vote')
+  const kinds = Object.fromEntries(Object.entries(samples).map(([k, row]) =>
+    [k, Object.fromEntries(Object.entries(row).map(([name, values]) => [name, median(values)]))]))
+  writeResult('link-cost.json', { before, runs: 6 * runs, kinds, samples })
+}, 1_800_000)

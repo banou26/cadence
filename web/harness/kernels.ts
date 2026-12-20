@@ -57,6 +57,7 @@ const text = (file: string, plant?: Plant) => {
 /** (pin1, step 5b) arithmetic.wgsl as the library joins it (src/wgsl/arithmetic.ts: the switch's line in `mode`, then
  * the file), planted or given */
 const lib = (mode: Fused, plant?: Plant, texts?: Record<string, string>) => arithmetic(mode, texts?.['arithmetic.wgsl'] ?? text('arithmetic.wgsl', plant))
+export { lib as kernelArithmetic }
 /** a kernel's module as the library joins it */
 const moduleOf = (file: string, mode: Fused, plant?: Plant, texts?: Record<string, string>) => lib(mode, plant, texts) + '\n' + (texts?.[file] ?? text(file, plant))
 /** align.wgsl's module as src/seeds/align.ts joins it: arithmetic.wgsl, normal.wgsl, align.wgsl */
@@ -705,7 +706,7 @@ const candsBytes = (cands: M.PairCand[], kept: number[], alive: number[]) => {
 
 /** a made-up pair of W x H frames of half precision luma (two a word): a texture of waves and blocks with drawn noise;
  * B is A moved by (dx, dy) pixels ((3.25, -1.5): one translation explains most points and the others do not) */
-const framePair = (next: () => number, dx = 3.25, dy = -1.5) => {
+export const framePair = (next: () => number, dx = 3.25, dy = -1.5) => {
   const blocks = Float32Array.from({ length: 240 * 135 }, () => (next() % 1000) / 1000 - 0.5)
   const tex = (x: number, y: number) => 0.45 + 0.15 * Math.sin(0.13 * x + 0.09 * y) + 0.1 * Math.cos(0.31 * y - 0.23 * x) +
     0.15 * blocks[Math.min(134, Math.max(0, Math.floor(y / 8))) * 240 + Math.min(239, Math.max(0, Math.floor(x / 8)))]!

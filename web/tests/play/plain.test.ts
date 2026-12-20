@@ -55,7 +55,7 @@ describe('an empty record for analysis from the file', () => {
     expect(acceptsNative(r, 'avc1.640028', true)).toBe(true)
     expect(acceptsNative(r, 'avc1.640028', false)).toBe(false)
     expect(acceptsNative(r, 'avc1.64001f', true)).toBe(false)
-    for (const commit of ['i420-v6', 'i420-v8', 'i420-v9', 'i420-v10']) {
+    for (const commit of ['i420-v6', 'i420-v8', 'i420-v9', 'i420-v10', 'i420-v11']) {
       const earlier = { ...r, made: { ...r.made, commit } }
       expect(acceptsNative(earlier, 'avc1.640028', true)).toBe(false)
     }
@@ -69,9 +69,17 @@ describe('an empty record for analysis from the file', () => {
     expect(nativeRecord(x, 'movie.mkv')).toBeUndefined()
   })
 
-  it('leaves other codecs, sizes, rates and untrustworthy timestamps at source timing', () => {
+  it('preserves the actual sample dimensions in a local record at different sizes', () => {
+    for (const [width, height] of [[640, 480], [1280, 720], [720, 1280], [3840, 2160]] as const) {
+      const r = nativeRecord({ ...file(), width, height }, 'movie.mkv')!
+      expect(r?.media.size).toEqual([height, width])
+      expect(parse(stringify(r))).toEqual(r)
+    }
+  })
+
+  it('leaves other codecs, invalid dimensions, rates and untrustworthy timestamps at source timing', () => {
     const x = file()
-    for (const index of [file(25), file(30), { ...x, width: 1280 }, { ...x, height: 720 }, { ...x, codec: 'V_MPEGH/ISO/HEVC' },
+    for (const index of [file(25), file(30), { ...x, width: 0 }, { ...x, height: NaN }, { ...x, codec: 'V_MPEGH/ISO/HEVC' },
       { ...x, priv: new Uint8Array(0) }, { ...x, blocks: [] }, { ...x, scale: 0 }]) {
       expect(nativeRecord(index, 'x')).toBeUndefined()
     }

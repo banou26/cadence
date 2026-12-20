@@ -1,7 +1,7 @@
 /** The clear video track in the fragmented MP4 that @banou/media-player appends to MediaSource.
  * A fragment can contain audio, several movie fragments and more than one run per track. */
 import type { Sample } from './messages.js'
-import { i420Layout } from '../source/size.ts'
+import { i420Layout, squarePixels } from '../source/size.ts'
 import { avcCodec, hvcc } from '../play/mkv.ts'
 
 type Box = { type: string, start: number, body: number, end: number }
@@ -92,12 +92,8 @@ const checkDisplay = (v: DataView, header: Box, details: Box[], width: number, h
   const display = aspect === undefined ? dw * height / dh : width * aspect
   if (display < 0.5 || display > 65535 || (aspect !== undefined && (dw !== width || dh !== height) &&
     Math.abs(display - dw * height / dh) > 1)) fail('Inconsistent video display dimensions.')
-  // Expand the shorter axis for non-square pixels so no decoded samples are lost.
-  const displayAspectWidth = Math.max(width, Math.round(display))
-  const displayAspectHeight = Math.max(height, Math.round(height * width / display))
-  if (displayAspectHeight > 65535) fail('Invalid video display dimensions.')
   return {
-    ...((displayAspectWidth !== width || displayAspectHeight !== height) && { displayAspectWidth, displayAspectHeight }),
+    ...squarePixels(width, height, display / height),
     ...(matrix601 && { colorSpace: { matrix: 'smpte170m' as const, fullRange: false } }),
   }
 }

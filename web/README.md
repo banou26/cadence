@@ -45,6 +45,11 @@ the Python reference. Its file and record selection are separate from the npm li
 
 The picture follows the audio clock. If Chrome cannot decode the audio, the video plays silently and the status names the codec. After losing the GPU the player tries to restart at the current time.
 
+The development player reads the dimensions and display aspect of each Matroska
+track. A locally measured record keeps the file's sample dimensions even when
+the motion is measured on the common grid. Reopening a record restores the
+same coordinates and projects the motion onto the output picture.
+
 ## Choose how to handle wrong frames
 
 The **Wrong frames** menu appears when the player has a record. With a record that includes measurements you can change the setting during playback or while paused. Cadence rebuilds the plan at the current time. It remembers the setting in this browser when local storage is available.

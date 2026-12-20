@@ -11,15 +11,13 @@ import rgbaWgsl from '../wgsl/rgba.wgsl?raw'
 import { frameReader, stages } from './decode.ts'
 import { FRAME_BYTES, lumaParams, UNIT } from './host.ts'
 import { i420On } from './i420.ts'
-import { sourceSize, type Size } from './size.ts'
+import { sourceSize } from './size.ts'
 
 export type { Check, Feed, Kind, Stages, Unit } from './decode.ts'
 
 export type Options = ReadOptions & {
   /** Read native I420 planes. The card consumer gets the converted RGBA16 buffer. */
   native?: boolean
-  /** Use the display raster for card-only reads. Analysis always uses the reference grid. */
-  display?: Size & { compact: boolean }
   /** Keep luma in a separate pass to measure it alone (timestamp queries, where the device has them). */
   timed?: boolean
   /** Checked bytes, RGBA or native I420. The reader may overwrite them on return unless the consumer replaces slot.data. */
@@ -58,6 +56,7 @@ export type Got = {
 export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0], options: Options = {}) => {
   const { device } = g
   const makeLuma = options.luma !== false
+  if (options.display && (makeLuma || !options.native && options.onCard)) throw new Error('Display reads cannot supply analysis buffers.')
   const fused = !!options.native && makeLuma && !options.timed
   const pipe = makeLuma && !fused ? await pipeline(device, 'rgba', arithmetic() + '\n' + rgbaWgsl) : undefined
   const web = options.native && feed.planes ? undefined : frameReader(feed, options, options.native ? 'i420' : 'rgba')

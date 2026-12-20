@@ -2,7 +2,7 @@ import type { Row } from './host.ts'
 
 import comparison from './check.wasm?url&inline'
 import { BT709, FRAME_BYTES, rowOf } from './host.ts'
-import { i420Layout, REFERENCE, sourceSize } from './size.ts'
+import { i420Layout, REFERENCE, sourceSize, type Size } from './size.ts'
 
 /** A unit of the stream as the demuxer gives it, in decode order: the frame it shows (its presentation time in source
  * frames) and whether it is a key frame. */
@@ -31,6 +31,8 @@ export type Feed = {
 export type Check = 'again' | 'none'
 
 export type ReadOptions = {
+  /** Output grid for the record player's display-only reads. */
+  display?: Size & { compact: boolean }
   check?: Check
   /** For a sequential consumer, retry the rest of the requested range after a gap. */
   ordered?: boolean
@@ -66,6 +68,35 @@ export const stages = (): Stages => ({ decode: 0, copy: 0, check: 0, luma: 0, lu
 export type Read = { verdict: 'frames' | 'refused', rejected: number[], failed: number[], passes: number, flushed: number[] }
 
 const RGBA = { format: 'RGBA', colorSpace: 'srgb' } as VideoFrameCopyToOptions
+
+// The record player can also play video for which the browser only exposes RGB.
+// A canvas read handles scaling and decoders that cannot copy as RGBA.
+const rgbaCopy = (config: VideoDecoderConfig, display?: Size) => {
+  const { width, height } = sourceSize(config)
+  if (!display) return (frame: VideoFrame, bytes: Uint8Array<ArrayBuffer>) => frame.copyTo(bytes, RGBA)
+  let ctx: OffscreenCanvasRenderingContext2D | null | undefined
+  let direct = display.width === width && display.height === height
+  return async (frame: VideoFrame, bytes: Uint8Array<ArrayBuffer>) => {
+    if (frame.visibleRect?.width !== width || frame.visibleRect.height !== height) throw new Error('Video dimensions changed.')
+    if (direct) {
+      const stride = width * 4
+      try {
+        const layout = await frame.copyTo(bytes, { ...RGBA, layout: [{ offset: 0, stride }] })
+        if (layout.length === 1 && layout[0]?.offset === 0 && layout[0].stride === stride) return
+      } catch {
+        // A decoder may only expose native planes to copyTo, even with an explicit format.
+      }
+      direct = false
+    }
+    ctx ??= new OffscreenCanvas(display.width, display.height).getContext('2d', { willReadFrequently: true })
+    if (!ctx) throw new Error('The video picture could not be resized.')
+    ctx.clearRect(0, 0, display.width, display.height)
+    ctx.drawImage(frame, 0, 0, display.width, display.height)
+    const pixels = ctx.getImageData(0, 0, display.width, display.height).data
+    if (pixels[3] !== 255 || pixels.at(-1) !== 255) throw new Error('The decoded picture was incomplete.')
+    bytes.set(pixels)
+  }
+}
 /** Bytes of the three tightly packed 8 bit planes at the size the converter reads. */
 export const I420_BYTES = i420Layout(REFERENCE).bytes
 
@@ -221,8 +252,9 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}, layout: 'rgba
   const unread = options.unread ?? 'close'
   const flushed = options.flushed ?? 'refuse'
   const native = layout === 'i420' ? nativeCopy(feed.config) : undefined
-  const size = native?.bytes ?? FRAME_BYTES
-  const copy = native?.copy ?? ((frame: VideoFrame, bytes: Uint8Array<ArrayBuffer>) => frame.copyTo(bytes, RGBA))
+  const size = native?.bytes ?? (options.display ? options.display.width * options.display.height * 4 : FRAME_BYTES)
+  const copy: (frame: VideoFrame, bytes: Uint8Array<ArrayBuffer>) => Promise<unknown> =
+    native?.copy ?? rgbaCopy(feed.config, options.display)
   let verifier = options.simd && native && size === I420_BYTES && check === 'again' && !options.observe ? planeCheck() : undefined
   let second = verifier?.second ?? new Uint8Array(size)
   const spare: Uint8Array<ArrayBuffer>[] = []

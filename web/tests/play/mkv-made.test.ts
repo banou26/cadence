@@ -15,9 +15,9 @@ const uint = (id: number[], v: number) => el(id, [(v >> 8) & 0xff, v & 0xff])
 const block = (rel: number, flags: number, data: number[]) => [0x81, (rel >> 8) & 0xff, rel & 0xff, flags, ...data]
 
 const AVCC = [1, 0x64, 0x00, 0x28, 0xff, 0xe1, 0, 0]
-const file = () => {
+const file = (width = 1920, height = 1080, display: number[] = []) => {
   const track = el([0xae], [...uint([0xd7], 1), ...uint([0x83], 1), ...el([0x86], [...new TextEncoder().encode('V_MPEG4/ISO/AVC')]),
-    ...el([0x63, 0xa2], AVCC), ...el([0xe0], [...uint([0xb0], 1920), ...uint([0xba], 1080)])])
+    ...el([0x63, 0xa2], AVCC), ...el([0xe0], [...uint([0xb0], width), ...uint([0xba], height), ...display])])
   const cluster = el([0x1f, 0x43, 0xb6, 0x75], [
     ...uint([0xe7], 1001),
     ...el([0xa3], block(0, 0x80, [1, 2, 3])),
@@ -30,6 +30,14 @@ const file = () => {
 const bytesOf = (b: Uint8Array): Bytes => ({ size: b.length, read: async (o, n) => b.slice(o, o + n) })
 
 describe('a Matroska file of the parts the reference episode lacks', () => {
+  it('preserves Matroska display aspect through an index passed to another reader', async () => {
+    const bytes = bytesOf(file(720, 480, [...uint([0x54, 0xb0], 4), ...uint([0x54, 0xba], 3)]))
+    const feed = await feedOfMkv(bytes, [24000, 1001], 'prefer-hardware')
+    expect(feed.index).toMatchObject({ width: 720, height: 480, aspect: 4 / 3 })
+    const again = await feedOfMkv(bytes, [24000, 1001], 'prefer-software', undefined, feed.index)
+    expect(again.config).toMatchObject({ codedWidth: 720, codedHeight: 480, displayAspectWidth: 720, displayAspectHeight: 540 })
+  })
+
   it('reads an H.264 track: a SimpleBlock, a BlockGroup without and with a ReferenceBlock, a time before the cluster\'s', async () => {
     const feed = await feedOfMkv(bytesOf(file()), [24000, 1001], 'prefer-hardware')
     expect(feed.config.codec).toBe('avc1.640028')

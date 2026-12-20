@@ -470,8 +470,8 @@ const canvasOn = async (g: Gpu, canvas: HTMLCanvasElement | OffscreenCanvas, col
 }
 
 /** Show an output's codes in a canvas at the frame size or a view from (x0, y0). */
-export const drawer = async (g: Gpu, canvas: HTMLCanvasElement | OffscreenCanvas, colorSpace: PredefinedColorSpace = 'srgb') => {
-  const d = await canvasOn(g, canvas, colorSpace, false)
+export const drawer = async (g: Gpu, canvas: HTMLCanvasElement | OffscreenCanvas, colorSpace: PredefinedColorSpace = 'srgb', size: Size = REFERENCE) => {
+  const d = await canvasOn(g, canvas, colorSpace, false, size)
   const groups = new WeakMap<GPUBuffer, GPUBindGroup>()
   const show = (codes: GPUBuffer, x0 = 0, y0 = 0, colour: Colour = 'bt709') => {
     let group = groups.get(codes)

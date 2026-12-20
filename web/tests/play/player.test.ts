@@ -37,7 +37,10 @@ vi.mock('../../src/device.ts', () => ({
 vi.mock('../../src/play/mkv.ts', async (original) => ({
   ...await original<typeof import('../../src/play/mkv.ts')>(),
   fileBytes: () => ({ size: 0 }),
-  feedOfMkv: async () => ({ config: { codec: 'avc1.640028' }, index: { audio: [] } }),
+  feedOfMkv: async (...args: unknown[]) => {
+    const { width, height } = (args[4] ?? {}) as { width?: number, height?: number }
+    return { config: { codec: 'avc1.640028', codedWidth: width, codedHeight: height }, index: { audio: [] } }
+  },
 }))
 vi.mock('../../src/render/index.ts', () => ({
   engine: async (_g: unknown, format: string, table?: Float32Array) => {
@@ -85,6 +88,26 @@ const refresh = async () => {
   await new Promise((resolve) => setTimeout(resolve, 0))
   tick()
 }
+
+it.for([true, false])('sizes the record player and restores the analysis grid on reload, native %s', async (native) => {
+  const record = parse(recordText('ep-readings'))
+  const index = {
+    codec: 'V_MPEG4/ISO/AVC', priv: Uint8Array.of(1, 100, 0, 40), scale: 1_000_000, width: 640, height: 480, audio: [],
+    blocks: Array.from({ length: record.media.frames }, (_, i) => ({ time: Math.round(i * 1001 / 24), key: !i, offset: i, size: 1 })),
+  }
+  const empty = nativeRecord(index, 'sd.mkv')!
+  expect(empty?.media.size).toEqual([480, 640])
+  const text = stringify(withShot(empty, record.shots.find((s) => s.moved)!))
+  expect(parse(text).shots[0]!.moved!.tracks[0]!.size).toEqual([1080, 1920])
+  if (native) probe.mockImplementationOnce(async (feed) => feed)
+  const canvas = { width: 1920, height: 1080 } as OffscreenCanvas
+  const p = await player({ canvas, bytes: { size: 0, read: async () => new Uint8Array() }, index, record: text })
+  try {
+    expect(p.local).toBe(native)
+    expect([canvas.width, canvas.height]).toEqual([640, 480])
+    expect(sourceOptions.mock.calls[0]![0]).toMatchObject({ display: { width: 640, height: 480 } })
+  } finally { await p.close() }
+})
 
 it.for(['native', 'decoder refused', 'store failed'] as const)('selects a working colour path when opening a video: %s', async (how) => {
   if (how !== 'decoder refused') probe.mockResolvedValueOnce({ config: { codec: 'avc1.640028' } })

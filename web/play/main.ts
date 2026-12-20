@@ -142,7 +142,10 @@ const start = async (files: File[]) => {
     if (current !== worker) return
     const m = event.data
     // the file's index, read by the player: the analyst walks no index of its own
-    if (m.type === 'index') analyst?.postMessage({ type: 'index', index: m.index } satisfies AIn)
+    if (m.type === 'index') {
+      fresh.style.aspectRatio = String(m.index.aspect ?? m.index.width / m.index.height)
+      analyst?.postMessage({ type: 'index', index: m.index } satisfies AIn)
+    }
     if (m.type === 'progress') numbers.textContent = `reading the file: ${Math.round(m.done * 100)}%`
     if (m.type === 'opened') {
       duration = m.duration

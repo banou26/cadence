@@ -1124,6 +1124,16 @@ as the full RGBA16 history. For a fresh display raster different from the refere
 exercise the first draw during preparation, without transferring it to the page.
 The actual output still requires a current clock, interval and display colour.
 
+The development player's Matroska index carries the coded size and any
+different display aspect to both readers. A local `i420-v12` record saves
+the source dimensions in `media` and the motions in analysis coordinates.
+Restore that grid when reading the record. Existing reference records
+keep their own coordinates. The bitmap queue, canvas, readbacks and drawing
+history all use the display raster. When the decoder cannot copy a complete
+RGBA layout for the record player, draw the frame to a private canvas and
+verify the two reads there. A change of visible size invalidates the read.
+This RGB fallback never supplies the live motion checks.
+
 Presentation order comes from decode time and composition offsets. A complete group ends at a random
 access point or the actual stream end. A fragment boundary alone proves neither a complete group nor a cut.
 An open HEVC group may require its predecessor to decode leading pictures. A seek into it discards any leading

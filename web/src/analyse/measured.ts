@@ -3,10 +3,10 @@ import type { Index } from '../play/mkv.ts'
 import type { Gated } from './shadow.ts'
 
 import { DEFAULT } from '../gate/policy.ts'
-import { H, W } from '../host.ts'
 import { avcCodec, plainOf } from '../play/mkv.ts'
-import { policyBack } from '../record/index.ts'
+import { NATIVE_ANALYSIS, policyBack } from '../record/index.ts'
 import { FILM_PERIODS } from '../record/timeline.ts'
+import { i420Layout } from '../source/size.ts'
 
 /** The tab's measured record, separate from the entries supplied by the reference. Only shots
  * the tab judged to the end are added. Gaps keep their source timing. */
@@ -16,14 +16,15 @@ export const measuredOf = ({ media, fpsIn, fpsOut }: Pick<Record, 'media' | 'fps
 })
 
 /** Version of decisions made locally on the native colour path. */
-export const NATIVE_ANALYSIS = 'i420-v11'
+export { NATIVE_ANALYSIS }
 const REPAIR = 'I420 limited BT.709 to RGB16'
 
-/** Start without any supplied decisions. Require 1080p AVC and a complete 24 fps timeline, including B frames
+/** Start without any supplied decisions. Require AVC and a complete 24 fps timeline, including B frames
  * in decode order. The player separately checks that the decoder actually provides the native planes. */
 export const nativeRecord = (index: Index, name: string): Record | undefined => {
   const { blocks, codec, priv, scale } = index
-  if (codec !== 'V_MPEG4/ISO/AVC' || priv.length < 4 || priv[0] !== 1 || index.width !== W || index.height !== H) return
+  if (codec !== 'V_MPEG4/ISO/AVC' || priv.length < 4 || priv[0] !== 1) return
+  try { i420Layout(index) } catch { return }
   if (!blocks.length || !blocks[0]!.key || !Number.isFinite(scale) || scale <= 0) return
   const film = measuredOf(plainOf(index, name))
   const [p, q] = film.fpsIn

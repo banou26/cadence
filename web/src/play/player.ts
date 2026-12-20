@@ -18,14 +18,14 @@ import type { Mode as YieldMode } from '../analyse/yield.ts'
 import type { Values } from './setting.ts'
 
 import { open } from '../device.ts'
-import { H, W } from '../host.ts'
 import { pacer } from '../pace.ts'
 import { parse } from '../record/index.ts'
-import { planOf, shotOf } from '../render/host.ts'
+import { FAR, planOf, shotOf } from '../render/host.ts'
 import { drawer, engine } from '../render/index.ts'
 import { nativeFeed, stages } from '../source/decode.ts'
 import { repairOf, units16 } from '../source/host.ts'
 import { frameSource } from '../source/index.ts'
+import { displaySize, largePicture, type Size } from '../source/size.ts'
 import { submitter, tally } from '../submit.ts'
 import { monotonic, soundClock } from './clock.ts'
 import { holdOf } from '../analyse/yield.ts'
@@ -74,9 +74,10 @@ export type Options = {
 const r3 = (x: number) => Math.round(x * 1000) / 1000
 
 /** The index of the video alone: what another reader of the file's pictures needs (its blocks, codec and size). */
-export const videoIndex = (x: Index): Index => ({ codec: x.codec, priv: x.priv, width: x.width, height: x.height, blocks: x.blocks, scale: x.scale, audio: [] })
+export const videoIndex = (x: Index): Index => ({ codec: x.codec, priv: x.priv, width: x.width, height: x.height,
+  ...(x.aspect !== undefined && { aspect: x.aspect }), blocks: x.blocks, scale: x.scale, audio: [] })
 
-const prepare = async (o: Options, feed: Feed, native: boolean, base: number, slots: number, uploaded: (k: Kind, ms: number) => void) => {
+const prepare = async (o: Options, feed: Feed, native: boolean, base: number, slots: number, size: Size, uploaded: (k: Kind, ms: number) => void) => {
   o.signal?.throwIfAborted()
   const g = await open(o.power ?? 'default')
   const { device } = g
@@ -89,21 +90,27 @@ const prepare = async (o: Options, feed: Feed, native: boolean, base: number, sl
   o.signal?.addEventListener('abort', release, { once: true })
   try {
     o.signal?.throwIfAborted()
-    const e = native ? await engine(g, 'reference', units16()) : await engine(g, 'tab')
+    const display = { ...size, compact: native && largePicture(size) }
+    const e = native ? await engine(g, display.compact ? 'i420' : 'reference', units16(), undefined, size)
+      : await engine(g, 'tab', undefined, undefined, size)
     o.signal?.throwIfAborted()
-    d = o.canvas ? await drawer(g, o.canvas) : undefined
+    if (o.canvas) {
+      o.canvas.width = size.width
+      o.canvas.height = size.height
+      d = await drawer(g, o.canvas, 'srgb', size)
+    }
     o.signal?.throwIfAborted()
     const sub = submitter(g, pacer())
-    const ring = Array.from({ length: slots }, () => e.buffer(W * H * 4))
+    const ring = Array.from({ length: slots }, () => e.buffer(size.width * size.height * 4))
     src = await frameSource(g, feed, native ? {
-      native: true, luma: false, observe: o.observe,
+      native: true, luma: false, observe: o.observe, display,
       onCard: (n, rgb, k) => {
         const u0 = performance.now()
         e.putFromCard(n - base, rgb)
         uploaded(k, performance.now() - u0)
       },
     } : {
-      luma: false, observe: o.observe,
+      luma: false, observe: o.observe, display,
       into: (n, rgba, _row, k) => {
         const u0 = performance.now()
         e.put(n - base, rgba)
@@ -142,6 +149,9 @@ export const player = async (o: Options) => {
   if (!planes) await check()
   o.signal?.throwIfAborted()
   const q: Queue = queueOf(t, o.tune)
+  const size = displaySize(feed.config)
+  if (largePicture(size)) q.tune.layers = Math.min(q.tune.layers, 2 * FAR + 1)
+  const pictureBytes = size.width * size.height * 4
   // a capture's clock runs at `rate` of real time (every picture read back before it is due); the queue's costs are
   // then its media time, so that it decides as in play
   const rate = o.rate ?? 1
@@ -166,10 +176,10 @@ export const player = async (o: Options) => {
     kind = k
     upload += ms
   }
-  const { g, device, e, d, src, sub, ring, native } = await prepare(o, planes ?? feed, !!planes, base, q.tune.slots, uploaded).catch(async (error: unknown) => {
+  const { g, device, e, d, src, sub, ring, native } = await prepare(o, planes ?? feed, !!planes, base, q.tune.slots, size, uploaded).catch(async (error: unknown) => {
     if (!planes || o.signal?.aborted) throw error
     await check()
-    return prepare(o, feed, false, base, q.tune.slots, uploaded)
+    return prepare(o, feed, false, base, q.tune.slots, size, uploaded)
   })
   const blocked = needsPlanes && !acceptsNative(record, feed.config.codec, native)
   const local = !!o.index && needsPlanes && !blocked
@@ -185,7 +195,7 @@ export const player = async (o: Options) => {
   // by the shot's first frame: a record that grows splits its gaps, and the timeline's indices after them move
   const movedOf = (i: number) => {
     const s = t.shots[i]!
-    if (!moved.has(s.a)) moved.set(s.a, shotOf(s.entry!, record.policy?.fill))
+    if (!moved.has(s.a)) moved.set(s.a, shotOf(s.entry!, record.policy?.fill, size))
     return moved.get(s.a)!
   }
   let prepared = -1
@@ -333,7 +343,7 @@ export const player = async (o: Options) => {
       if (o.capture && job.epoch === q.epoch && dueOf(t, p.k0) >= o.capture.from && dueOf(t, p.k0) < o.capture.to) {
         // read back before the slot can be given again (the device's queue is in order), handed over behind the play;
         // when 6 wait, the picture waits for them (its outputs then count late: the capture's, not the play's)
-        const codes = sub.readBack(tally(), [[target, W * H * 4]])
+        const codes = sub.readBack(tally(), [[target, pictureBytes]])
         capturing++
         captured = captured.then(async () => { await o.capture!.take(p, await codes); capturing-- })
         if (capturing > 6) await captured
@@ -464,7 +474,7 @@ export const player = async (o: Options) => {
       if (s && s.first === undefined) {
         s.first = performance.now() - s.at
         s.picture = { k0: p.k0, k1: p.k1, frame: p.frame, shot: p.shot }
-        if (peek) peek.codes = sub.readBack(tally(), [[ring[p.slot]!, W * H * 4]])
+        if (peek) peek.codes = sub.readBack(tally(), [[ring[p.slot]!, pictureBytes]])
       }
     }
     if (buffering && ready(q)) {

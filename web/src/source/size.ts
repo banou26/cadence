@@ -23,6 +23,16 @@ export const sourceSize = (config: VideoDecoderConfig): Size => ({
   width: config.codedWidth ?? W, height: config.codedHeight ?? H,
 })
 
+/** Expand the shorter axis for non-square pixels so no decoded samples are lost. */
+export const squarePixels = (width: number, height: number, aspect: number) => {
+  const displayAspectWidth = Math.max(width, Math.round(height * aspect))
+  const displayAspectHeight = Math.max(height, Math.round(width / aspect))
+  if (!(displayAspectWidth <= 65535 && displayAspectHeight <= 65535 && aspect > 0)) {
+    throw new Error('Invalid video display dimensions.')
+  }
+  return displayAspectWidth === width && displayAspectHeight === height ? {} : { displayAspectWidth, displayAspectHeight }
+}
+
 /** Keep the presentation aspect, bounded by a 16-byte working pixel in one default WebGPU
  * storage binding and by the maximum texture side. Ordinary pictures up to UHD stay native. */
 export const displaySize = (config: VideoDecoderConfig): Size => {

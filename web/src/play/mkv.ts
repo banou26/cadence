@@ -11,6 +11,7 @@ import type { Feed, Unit } from '../source/decode.ts'
 import type { Fraction } from '../record/timeline.ts'
 
 import { power } from '../host.ts'
+import { squarePixels } from '../source/size.ts'
 
 /** Bytes of a file, read where asked: a File in the tab, a ranged fetch in the rig, the disk in node. */
 export type Bytes = { size: number, read: (offset: number, length: number) => Promise<Uint8Array> }
@@ -53,13 +54,14 @@ const ID = {
   segment: 0x18538067, cluster: 0x1f43b675, tracks: 0x1654ae6b, trackEntry: 0xae, trackNumber: 0xd7, trackType: 0x83,
   codecId: 0x86, codecPrivate: 0x63a2, info: 0x1549a966, timecodeScale: 0x2ad7b1, timecode: 0xe7, simpleBlock: 0xa3,
   blockGroup: 0xa0, block: 0xa1, referenceBlock: 0xfb, video: 0xe0, pixelWidth: 0xb0, pixelHeight: 0xba,
+  displayWidth: 0x54b0, displayHeight: 0x54ba,
   audio: 0xe1, samplingFrequency: 0xb5, outputSamplingFrequency: 0x78b5, channels: 0x9f, bitDepth: 0x6264,
   codecDelay: 0x56aa, seekPreRoll: 0x56bb, flagDefault: 0x88, flagEnabled: 0xb9, language: 0x22b59c, languageBCP47: 0x22b59d,
   name: 0x536e, discardPadding: 0x75a2,
 }
 const MASTERS = new Set([ID.segment, ID.cluster, ID.tracks, ID.trackEntry, ID.info, ID.blockGroup, ID.video, ID.audio])
 const FIELDS = new Set([ID.timecode, ID.timecodeScale, ID.trackNumber, ID.trackType, ID.codecId, ID.codecPrivate, ID.pixelWidth,
-  ID.pixelHeight, ID.samplingFrequency, ID.outputSamplingFrequency, ID.channels, ID.bitDepth, ID.codecDelay, ID.seekPreRoll,
+  ID.pixelHeight, ID.displayWidth, ID.displayHeight, ID.samplingFrequency, ID.outputSamplingFrequency, ID.channels, ID.bitDepth, ID.codecDelay, ID.seekPreRoll,
   ID.flagDefault, ID.flagEnabled, ID.language, ID.languageBCP47, ID.name, ID.discardPadding])
 
 /** An EBML variable length integer at `at`: its value and length; `id` keeps the marker bit. */
@@ -152,6 +154,7 @@ export type Index = {
   priv: Uint8Array
   width: number
   height: number
+  aspect?: number
   blocks: { offset: number, size: number, time: number, key: boolean }[]
   scale: number
   audio: AudioTrack[]
@@ -163,7 +166,7 @@ const pickAudio = (tracks: AudioTrack[]) => tracks.find((x) => x.enabled && x.de
 /** The file read once in order, element headers only (and the payloads of the few small elements needed). */
 export const indexOf = async (b: Bytes, progress?: (done: number) => void): Promise<Index> => {
   const read = cached(b)
-  type Track = AudioTrack & { type: number, width: number, height: number }
+  type Track = AudioTrack & { type: number, width: number, height: number, displayWidth?: number, displayHeight?: number }
   const tracks: Track[] = []
   const blocks: Index['blocks'] = []
   const frames: NonNullable<Index['sound']>['frames'] = []
@@ -250,6 +253,8 @@ export const indexOf = async (b: Bytes, progress?: (done: number) => void): Prom
         if (track && parent === ID.video) {
           if (id.v === ID.pixelWidth) track.width = uint(p)
           if (id.v === ID.pixelHeight) track.height = uint(p)
+          if (id.v === ID.displayWidth) track.displayWidth = uint(p)
+          if (id.v === ID.displayHeight) track.displayHeight = uint(p)
         }
         if (track && parent === ID.audio) {
           if (id.v === ID.samplingFrequency) track.rate = float(p)
@@ -267,7 +272,9 @@ export const indexOf = async (b: Bytes, progress?: (done: number) => void): Prom
   progress?.(1)
   const audio = tracks.filter((x) => x.type === 2).map(({ type: _t, width: _w, height: _h, ...a }): AudioTrack => a)
   const played = audio.find((x) => x.number === sound)
-  return { codec: v.codec, priv: v.priv, width: v.width, height: v.height, blocks, scale, audio, sound: played && { track: played, frames } }
+  const aspect = (v.displayWidth ?? v.width) / (v.displayHeight ?? v.height)
+  return { codec: v.codec, priv: v.priv, width: v.width, height: v.height, ...(aspect !== v.width / v.height && { aspect }),
+    blocks, scale, audio, sound: played && { track: played, frames } }
 }
 
 /** hvcC's parameter set units as Annex B, and its NAL length size. */
@@ -339,11 +346,13 @@ export const feedOfMkv = async (b: Bytes, fpsIn: Fraction, accel: HardwareAccele
   const index = given ?? await indexOf(b, progress)
   const units: Unit[] = index.blocks.map((x) => ({ n: Math.round((x.time * index.scale * fpsIn[0]) / (fpsIn[1] * 1e9)), key: x.key }))
   const read = cached(b, 8 << 20)
+  const dimensions = { codedWidth: index.width, codedHeight: index.height,
+    ...(index.aspect !== undefined && squarePixels(index.width, index.height, index.aspect)) }
   if (index.codec === 'V_MPEGH/ISO/HEVC') {
     const h = hvcc(index.priv)
     return {
       index, units,
-      config: { codec: h.codec, hardwareAcceleration: accel, codedWidth: index.width, codedHeight: index.height },
+      config: { codec: h.codec, hardwareAcceleration: accel, ...dimensions },
       data: async (i) => annexB(await read(index.blocks[i]!.offset, index.blocks[i]!.size), h.extra, h.lengthSize),
     }
   }
@@ -352,7 +361,7 @@ export const feedOfMkv = async (b: Bytes, fpsIn: Fraction, accel: HardwareAccele
     const codec = avcCodec(p)
     return {
       index, units,
-      config: { codec, description: p, hardwareAcceleration: accel, codedWidth: index.width, codedHeight: index.height },
+      config: { codec, description: p, hardwareAcceleration: accel, ...dimensions },
       data: async (i) => (await read(index.blocks[i]!.offset, index.blocks[i]!.size)).slice(),
     }
   }

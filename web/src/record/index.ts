@@ -10,12 +10,16 @@ import type { Model, Track } from './track.ts'
 
 import { callsOf } from '../gate/drag.ts'
 import { decide } from '../gate/policy.ts'
+import { H, W } from '../host.ts'
 import { instantsOf, nearest, stepOf, timeOf } from './timeline.ts'
 import { moves } from './track.ts'
 
 export type { Track } from './track.ts'
 
 export type Verdict = 'moved' | 'layers' | 'repeat'
+
+/** This record format keeps the file dimensions in media and native analysis matrices on the reference grid. */
+export const NATIVE_ANALYSIS = 'i420-v12'
 
 /** An output of a moved shot that the reference's policy held (`cli.held_of`): shown as its nearest source frame,
  * unmoved, the picture a shot not converted shows there. `k`: the output's index in the shot (0 is its first, the
@@ -401,13 +405,14 @@ export const parse = (json: string, check = true): Record => {
   if (made.by !== 'reference' && made.by !== 'tab') fail(`made by ${String(made.by)}`)
   const media = object(r.media, 'media', ['name', 'first', 'frames', 'size'])
   const size = pair(media.size, 'media.size')
+  const grid: [number, number] = made.by === 'tab' && made.commit === NATIVE_ANALYSIS ? [H, W] : size
   const frames = integer(media.frames, 'media.frames')
   const fpsIn = pair(r.fpsIn, 'fpsIn'), fpsOut = pair(r.fpsOut, 'fpsOut')
   if (!Array.isArray(r.shots) || (version === 1 && !r.shots.length)) fail('no shots')
   const step = stepOf(fpsIn, fpsOut)
   let next = 0
   const shots = (r.shots as unknown[]).map((x, i): Shot => {
-    const shot = parseShot(x, i, size)
+    const shot = parseShot(x, i, grid)
     const [a, b] = shot.frames
     if ((version === 1 ? a !== next : a < next) || b < a || b >= frames) fail(`shot ${i} covers ${a} .. ${b} where ${next} was next`)
     next = b + 1

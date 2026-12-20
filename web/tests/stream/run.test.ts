@@ -132,7 +132,7 @@ const playback = async (from: number, rate: number, bufferMs: number, gap = fals
   return { client, canvas, video, shown, tick }
 }
 
-const eightSecondPan = (wait?: (k: number) => Promise<void> | undefined) => {
+const eightSecondPan = (wait?: (k: number) => Promise<void> | undefined, section = false) => {
   const first = 59, outputs = 480
   mock.open.mockImplementationOnce(async (_g: unknown, s: Window, hooks: { decision: (d: Decision) => void }) => ({
     destroy: mock.release, pause: mock.pause,
@@ -143,8 +143,13 @@ const eightSecondPan = (wait?: (k: number) => Promise<void> | undefined) => {
         if (wait) await wait(k)
         return { ...displayInterval(s, k, first, outputs, held), image: { k, close() {} } }
       })
-      hooks.decision({ first: 24, last: 215, reason: 'moved', shot: {
-        frames: [24, 215], first, outputs, verdict: 'moved', moved: { tracks: [], tau: 0.01, lead: 0 },
+      const piece = section ? { ...pieceAt(24, 0, 215, 'cut', 240)!, shotStart: 1 } : undefined
+      const tracks: NonNullable<Shot['moved']>['tracks'] = section ? [{
+        frames: 192, support: 1, size: [1080, 1920], model: 'translation',
+        matrices: Float64Array.from(Array.from({ length: 192 }, (_, n) => [1, 0, n, 0, 1, 0, 0, 0, 1]).flat()),
+      }] : []
+      hooks.decision({ first: 24, last: 215, reason: 'moved', piece, shot: {
+        frames: [24, 215], first, outputs, verdict: 'moved', moved: { tracks, tau: 0.01, lead: 0 },
       } })
     },
   }))
@@ -199,6 +204,31 @@ it('keeps a late pan on screen through a stall while filling the longer buffer',
   expect(changes[0]).toBeLessThan(40)
   expect(changes).toHaveLength(1)
   expect(client.stats().visible).toBe(true)
+  client.destroy()
+})
+
+it('covers a 315 ms GPU wait in a long section at the default buffer target', async () => {
+  const blocked = Promise.withResolvers<void>()
+  const hz = 200
+  let frame = 0, stopped = -1
+  eightSecondPan((k) => {
+    if (k !== 300) return
+    stopped = frame
+    return blocked.promise
+  }, true)
+  const { client, canvas, tick } = await playback(0, 1, 300)
+  let entries = 0, visible = false, peak = 0
+  for (; frame < 7 * hz; frame++) {
+    if (stopped >= 0 && frame === stopped + 63) blocked.resolve()
+    await tick(frame, hz)
+    if (!visible && !canvas.hidden) entries++
+    visible = !canvas.hidden
+    peak = Math.max(peak, client.stats().queued)
+  }
+  expect(stopped).toBeGreaterThan(4 * hz)
+  expect(entries).toBe(1)
+  expect(client.stats()).toMatchObject({ bufferMs: 300, visible: true, discarded: 0 })
+  expect(peak).toBeLessThanOrEqual(20)
   client.destroy()
 })
 
@@ -591,6 +621,68 @@ const twoCores = async (speed: number | undefined, delay: boolean, begin = 0) =>
   await vi.waitFor(() => expect(last()?.decisions).toHaveLength(delay ? 1 : 2))
   return { ...r, tick, last, ready }
 }
+
+it('keeps delivering a confirmed long pan at the selected lead while the GPU is busy', async () => {
+  const r = await twoCores(1.25, false)
+  await nextTurn()
+  const before = r.frames()
+  expect(before.at(-1)!.from).toBeLessThanOrEqual(1.81)
+  expect(mock.draw.mock.lastCall![0] - Math.round(before.at(-1)!.from * 60)).toBe(5)
+  const stalled = Promise.withResolvers<void>()
+  const drawing = mock.draw.getMockImplementation()!
+  mock.draw.mockImplementationOnce(async (...args) => { await stalled.promise; return drawing(...args) })
+  r.tick(1.53)
+  await nextTurn()
+  const submitted = mock.draw.mock.calls.length
+  const first = r.frames().length
+  expect(first).toBeGreaterThan(before.length)
+  expect(r.frames().at(-1)!.from).toBeLessThanOrEqual(1.84)
+  r.tick(1.6)
+  expect(mock.draw).toHaveBeenCalledTimes(submitted)
+  expect(r.frames().length).toBe(before.length + 5)
+  expect(r.frames().at(-1)!.to).toBeGreaterThan(1.85)
+  r.tick(1.84)
+  stalled.resolve()
+  await nextTurn()
+  const frames = r.frames()
+  expect(frames.every((p, i) => !i || frames[i - 1]!.to === p.from)).toBe(true)
+  expect(frames.at(-1)!.from).toBeLessThanOrEqual(2.15)
+  expect(frames.at(-1)!.to).toBeGreaterThan(2.13)
+})
+
+it.for(['epoch', 'expired', 'failed'] as const)('closes untransferred pictures in a long pan once on %s', async (stop) => {
+  const r = await twoCores(1.25, false)
+  await nextTurn()
+  const sent = r.frames()
+  const ready = (await Promise.all(mock.draw.mock.results.map((x) => x.value))).filter((p) => p.from > sent.at(-1)!.from)
+  expect(ready).toHaveLength(5)
+  if (stop === 'failed') r.fail('lost device')
+  else if (stop === 'expired') r.tick(3.5)
+  else r.tick(1.8, 2, false)
+  await nextTurn()
+  r.fail('stop')
+  expect(r.frames()).toEqual(sent)
+  for (const p of ready) expect(p.image.close).toHaveBeenCalledOnce()
+})
+
+it('applies buffer changes to finished work without drawing or delivering it twice', async () => {
+  const r = await twoCores(1.25, false)
+  await nextTurn()
+  const before = r.frames().length
+  const resize = (bufferMs: number) => r.handle({ ...clock(1, 1.55), pieces: true, joined: 0, bufferMs })
+  resize(100)
+  await nextTurn()
+  expect(r.frames()).toHaveLength(before)
+  resize(500)
+  expect(r.frames()).toHaveLength(before + 5)
+  await nextTurn()
+  const frames = r.frames()
+  expect(frames.at(-1)!.from).toBeLessThanOrEqual(2.06)
+  expect(frames.every((p, i) => !i || frames[i - 1]!.to === p.from)).toBe(true)
+  const calls = mock.draw.mock.calls.map(([k]) => k)
+  expect(new Set(calls).size).toBe(calls.length)
+  r.fail('stop')
+})
 
 it.for([true, false])('only draws the tail once a later decision confirms it, delayed %s', async (delay) => {
   const r = await twoCores(1.25, delay)

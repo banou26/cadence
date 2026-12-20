@@ -188,6 +188,9 @@ lookahead window. It fills the selected buffer before the shot starts. If playba
 reaches the shot before Cadence can join, it limits new work to 300 ms ahead
 until the first picture is on screen. Decreasing the target lets pictures
 already in flight play out. Increasing it never pauses playback to fill the queue.
+During a long pan already on screen, the worker can prepare up to five
+extra pictures in its timing reserve. It still transfers each picture
+only when it reaches the selected buffer window.
 `cadence.stats().bufferMs` reports the target and `queued` counts waiting pictures.
 
 At normal speed, 500 ms covers about 30 pictures at 60 fps, roughly 237 MiB

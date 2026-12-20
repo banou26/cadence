@@ -11071,3 +11071,14 @@ replay with a 317 ms gap between deliveries showed 53 stack samples in
 `wgpuBindGroupRelease` at a 4 ms sampling interval, including 35 in
 Metal buffer deallocation. The rendering worker received clock messages
 while it awaited the GPU. Storage reuse alone does not cover that pause.
+
+For the same shot, a temporary test worker delayed completion of output
+480 by 315 ms. With no reserve it sent 653 pictures. The page received
+nothing for 336 ms and exposed the original from 8.039 to 8.207 s. With
+four pictures prepared, two trials delivered all 655, with 6 and 10 ms
+of lead left at the lowest point. A full cycle fits in the existing
+timing allowance. With five prepared, two trials had 28 and 30 ms left,
+and the overlay stayed visible across the whole converted interval.
+All used the same 300 ms target. The permanent test holds a draw open
+while the playback clock advances 315 ms. A longer interruption can
+still exhaust the queue and expose the video.

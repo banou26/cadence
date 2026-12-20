@@ -2010,6 +2010,14 @@ The source video never waits for the queue to fill. A target change leaves the
 selected shots, mode and clock epoch alone. Preserve pictures already in flight
 on a decrease. Reserve at most six slots above the larger of the default and
 the largest target in the current epoch, rounded up to 60 Hz pictures.
+Once the page has joined a long pan, the worker can use up to five of
+those slots to draw one cycle past the current target. Scale this time
+down with slower playback. On each clock update transfer finished
+pictures that have reached the selected lead, even while another draw
+is waiting for the GPU. Never advance presentation. Stop preparing
+ahead during recovery. Wait for the last transfer before advancing to
+the next section. Close expired pictures and discard untransferred
+pictures on interruption, a refused read, a changed plan or shutdown.
 The renderer releases its GPU device in the
 background, when playback ends or when it has no active shot and the clock has moved a full
 preparation interval since its last use. A replay can use a new device and the checks still in the window.

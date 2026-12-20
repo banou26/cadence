@@ -1,6 +1,6 @@
 import type { Gpu } from '../device.ts'
 import type { Shot } from '../record/index.ts'
-import type { Clock, DisplayColour, Input, Output } from './messages.ts'
+import type { Clock, DisplayColour, Input, Output, Picture } from './messages.ts'
 import type { Window } from './window.ts'
 import type { Portable } from './decoder.ts'
 import type { Claim, Retained } from './planes.ts'
@@ -43,9 +43,12 @@ const tailStart = (p: Plan, shot: Shot, offset: number) =>
 // A pending decision reserves the whole drawing. Once a disagreement is known, only
 // in-between pictures need to stay original. A whole instant can be on either side.
 const skipTail = (p: Plan, k: number) => p.tail === 'wait' || (p.tail === 'cut' && k % 5 !== 0)
+// One cycle of five outputs fits in the six timing slots, leaving one for clock rounding.
+const CYCLE = 5
 type Current = {
   plan: Plan, epoch: number, k: number, join: boolean, colour?: DisplayColour, colourBy?: number, offeredUntil?: number,
   retryLead?: number,
+  prepared?: { start: number, picture: Picture }[],
   source: NonNullable<Awaited<ReturnType<Painter['begin']>>>,
 }
 
@@ -154,6 +157,20 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
   const devices = new Set<Gpu>()
   const plans: Plan[] = []
   let changed = false
+  // Reclaiming several sections' GPU resources can stall the next draw. The clock
+  // still runs during that wait. Send finished work only at the selected lead.
+  const deliver = (active: Current | undefined, discard = false) => {
+    const prepared = active?.prepared
+    if (!active || !prepared) return
+    while (prepared.length) {
+      const { start, picture } = prepared[0]!
+      const drop = discard || !clock.playing || clock.epoch !== picture.epoch || picture.to <= clock.time
+      if (!drop && start > clock.time + queueTime(clock, active.plan)) break
+      prepared.shift()
+      if (drop) picture.image.close()
+      else post(picture, [picture.image])
+    }
+  }
   const requested = (p: Plan) => {
     const limit = independentLimit(clock.mode)
     return p.deferred && limit !== undefined && Math.fround(p.deferred.share) <= Math.fround(limit)
@@ -193,6 +210,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
   }
   const dispose = () => {
     closed = true
+    deliver(current, true)
     hidden?.resolve()
     ahead?.close()
     analyst?.pause()
@@ -247,6 +265,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       return { value: await read }
     } catch (error) {
       if (!(error instanceof UnverifiedPictures)) throw error
+      deliver(active, true)
       active.source.close()
       if (current === active) current = undefined
       const { plan } = active
@@ -284,6 +303,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       : undefined
     const plan = next && (clock.playing || next.start >= time) ? next : undefined
     if (current && (current.epoch !== epoch || current.plan !== plan)) {
+      deliver(current, true)
       const before = current.plan
       const joined = current.epoch === epoch && before.sent === epoch && before.tail === 'draw' &&
         before.piece && plan?.piece && plan.selected && before.piece.shot === plan.piece.shot &&
@@ -378,7 +398,10 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       while (current.k < until && !closed && clock.epoch === epoch) {
         const k = current.k
         const slot = intervalOf(s, k)
-        if (slot && slot.from > clock.time + queueTime(clock, plan)) break
+        const target = clock.time + queueTime(clock, plan)
+        const early = slot && slot.from > target
+        if (early && (!plan.piece || clock.joined !== join || clock.recovering ||
+          (current.prepared?.length ?? 0) >= CYCLE || slot.from > target + CYCLE / 60 * Math.min(1, clock.rate))) break
         if (slot && clock.time > plan.start && clock.joined !== join &&
           (current.offeredUntil === undefined || clock.time >= current.offeredUntil)) {
           // The page still needs a whole picture. A late renderer can spend the rest of
@@ -407,8 +430,11 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
           current.offeredUntil = picture.to
           current.retryLead = picture.to <= clock.time ? Math.min(clock.time - began, queueTime(clock, plan)) : 0
         }
-        if (closed || clock.epoch !== epoch || picture.to <= clock.time) picture.image.close()
-        else post({
+        if (closed || clock.epoch !== epoch || picture.to <= clock.time) {
+          picture.image.close()
+          continue
+        }
+        const output: Picture = {
           type: 'picture', epoch, from: picture.from, to: picture.to,
           edge: picture.edge, notBefore: picture.notBefore, image: picture.image,
           sourceOnly: picture.sourceOnly, holdEnd: picture.holdEnd,
@@ -416,10 +442,13 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
             shot: join, pts: whole ? timeAt(s, slot.frame) ?? null : null,
             ...(!picture.sourceOnly && !current.join && slot.frame === join && { cut: plan.start }),
           },
-        }, [picture.image])
+        }
+        if (early && slot.from > clock.time + queueTime(clock, plan)) {
+          (current.prepared ??= []).push({ start: slot.from, picture: output })
+        } else post(output, [picture.image])
       }
       // The page already has the tail of this shot. Use the same lookahead to prepare the next one.
-      if (current.k >= until && plan.tail !== 'wait' && clock.epoch === epoch) {
+      if (current.k >= until && !current.prepared?.length && plan.tail !== 'wait' && clock.epoch === epoch) {
         plan.sent = epoch
         render()
       }
@@ -584,6 +613,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         const resume = !!hidden || clock.ended ||
           (message.epoch !== clock.epoch && independentLimit(message.mode) !== undefined && plans.some((p) => p.deferred))
         clock = message
+        deliver(current)
         if (clock.background && !clock.ended) {
           if (!hidden) analyst?.pause()
           hidden ??= Promise.withResolvers<void>()

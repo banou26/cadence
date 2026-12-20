@@ -197,17 +197,21 @@ if (process.env.CADENCE_COST === '1') describe.for(POWERS)('the kinds\' cost on 
     const textsOf = (rev: string) => Object.fromEntries(files.map((f) => [f, execFileSync('git', ['-C', web, 'show', `${rev}:web/src/wgsl/${f}`], { encoding: 'utf8' })]))
     const sides: [string, Record<string, string>, 'card' | 'exact'][] = [...revs.map((rev): [string, Record<string, string>, 'card'] => [rev, textsOf(rev), 'card']), ['card', {}, 'card'], ['exact', {}, 'exact']]
     const runs = Number(process.env.CADENCE_COST_RUNS ?? 7)
+    // (step 5b repair, review K4) each kind's submit awaited before the next (CADENCE_COST_APART=0: back to back, as
+    // step 5b first measured), in the kinds' order or the other (CADENCE_COST_ORDER=reverse)
+    const apart = process.env.CADENCE_COST_APART !== '0', reverse = process.env.CADENCE_COST_ORDER === 'reverse'
     const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)]!
     const ms: Record<string, Record<string, number[]>> = Object.fromEntries(sides.map(([name]) => [name, {}]))
     for (let round = 0; round < 3; round++) {
       for (const [name, texts, mode] of sides) {
-        const r = await call(page, 'kernelCost', [power, runs, texts, mode], 600_000)
+        const r = await call(page, 'kernelCost', [power, runs, texts, mode, apart, reverse], 600_000)
         expect(r.timestamps).toBe(true)
+        expect([r.apart, r.reverse]).toEqual([apart, reverse])
         for (const [k, xs] of Object.entries(r.kinds)) (ms[name]![k] ??= []).push(...xs)
       }
     }
     const kinds = Object.fromEntries(Object.keys(ms.card!).map((k) => [k, Object.fromEntries(sides.map(([name]) => [name, median(ms[name]![k]!)]))]))
-    writeResult(`kernel-cost-${power}.json`, { power, revs, runs: 3 * runs, kinds, ms })
+    writeResult(`kernel-cost-${power}${apart ? '' : '-together'}${reverse ? '-reverse' : ''}.json`, { power, revs, runs: 3 * runs, apart, reverse, kinds, ms })
   }, 3_600_000)
 })
 

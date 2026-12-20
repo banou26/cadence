@@ -669,12 +669,16 @@ fn normalWords(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_in
 // ---------------------------------------------------------------------------------------------------------------
 // (pin1, step 5) pairs.wgsl, identity.wgsl and interval.wgsl
 
+/** pairs.wgsl's numbers of a tau, as src/seeds/index.ts pairUniform writes them: ONE copy, which the uniform below and
+ * the model's inputs (pairsModel) both take */
+const pairNumbers = (tau: number) => ({ t1: f32(tau), t2: f32(2 * tau), tt: f32(tau * tau), inv: f32(1 / tau),
+  told: f32((4 + 2 * 16 / 9) * (tau * tau)), four: f32(4 / 255), t3: f32(3 * tau) })
 /** pairs.wgsl's Pair as src/seeds/index.ts pairUniform writes it (the zero at byte 40: +0) */
 const pairData = (tau: number, k: number, kept: number, cells: boolean, band: [number, number] = [0, 135]) => {
   const d = new DataView(new ArrayBuffer(64))
+  const n = pairNumbers(tau)
   ;[k, kept, cells ? 1 : 0, 0].forEach((v, i) => d.setUint32(4 * i, v, true))
-  ;[f32(tau), f32(2 * tau), f32(tau * tau), f32(1 / tau), f32((4 + 2 * 16 / 9) * (tau * tau)), f32(4 / 255), 0, 1, f32(3 * tau)]
-    .forEach((v, i) => d.setFloat32(16 + 4 * i, v, true))
+  ;[n.t1, n.t2, n.tt, n.inv, n.told, n.four, 0, 1, n.t3].forEach((v, i) => d.setFloat32(16 + 4 * i, v, true))
   d.setUint32(52, band[0], true)
   d.setUint32(56, band[1], true)
   return new Uint8Array(d.buffer)
@@ -741,8 +745,7 @@ const makePairsModel = () => {
   const tau = 3 / 255
   const xs = new Float32Array([...positions(W), ...positions(H)])
   const ranges = M.prepare(fb, W, H, false), around = M.prepare(fb, W, H, true), aroundFull = M.prepare(fullWords, W, H, true)
-  const inputs = (table: Uint32Array): M.PairInputs => ({ fa, xs, around: table, w: W, h: H, cands, t1: f32(tau), t2: f32(2 * tau), tt: f32(tau * tau),
-    inv: f32(1 / tau), told: f32((4 + 2 * 16 / 9) * (tau * tau)), four: f32(4 / 255), t3: f32(3 * tau) })
+  const inputs = (table: Uint32Array): M.PairInputs => ({ fa, xs, around: table, w: W, h: H, cands, ...pairNumbers(tau) })
   const alive = [0, 1, 2, 3, 4], kept = [0, 1, 4]
   const bandsOf: [number, number][] = [[0, 68], [68, 135]]
   const energy = new Float32Array(alive.length * 32400), table = new Uint32Array(1 << alive.length)
@@ -771,7 +774,7 @@ const makePairsModel = () => {
 const decisiveEdge = (base: (table: Uint32Array) => M.PairInputs, bandsOf: [number, number][]) => {
   const next = generator(20261233)
   const around = new Uint32Array(2 * W * H)
-  // told as the pair's own inputs hold it (the uniform pairData writes), not computed a second time
+  // told as the pair's own inputs hold it: pairNumbers, the one copy the uniform pairData writes takes too
   const own = base(around), told = own.told
   const forward = (d: number[]) => d.reduce((s, x) => P.padd(s, P.pmul(x, x)), 0)
   const reverse = (d: number[]) => d.reduceRight((s, x) => P.padd(s, P.pmul(x, x)), 0)
@@ -1020,14 +1023,17 @@ export const kernelWords = async (power: Power, kernel: Kernel, plant?: Plant, m
 /** The seeds' transform, peaks and maps kinds of one frame and one pair (src/seeds/transform.ts frame and pair, at the
  * library's sizes: the 24 windows by shape and the quarter, the 41 scales), each kind in a compute pass of its own with
  * timestamps, its dispatches REPS times over (Chrome quantizes a timestamp to about 0.1 ms, longer than one merge),
- * `runs` times; `texts` the kernel files' texts (the library's by default), arithmetic.wgsl the library's. Returns the
+ * `runs` times; `texts` the kernel files' texts (the library's by default), arithmetic.wgsl the library's. (pin1, step
+ * 5b repair, review K4) `apart` (the default): each kind's submit is awaited before the next kind's, so that no kind's
+ * stamps hold another's work (on this Mac's GPU, kinds submitted back to back overlap: NOTES.md); `reverse`: the kinds
+ * in the other order. Returns the
  * GPU's ms of each kind once (a pass / REPS) in each run. Inputs are drawn values; the cost does not depend on them but
  * where a root's walk or a peak's neighbourhood does. */
 export const REPS = 8
-export const kernelCost = async (power: Power, runs: number, texts: Record<string, string> = {}, mode: Fused = fusedMode()) => {
+export const kernelCost = async (power: Power, runs: number, texts: Record<string, string> = {}, mode: Fused = fusedMode(), apart = true, reverse = false) => {
   const g = await gpu(power)
   const { device } = g
-  if (!g.timestamps) return { power, info: g.info, timestamps: false, kinds: {} as Record<string, number[]> }
+  if (!g.timestamps) return { power, info: g.info, timestamps: false, apart, reverse, kinds: {} as Record<string, number[]> }
   return scoped(device, 'kernel cost', async () => {
     const fftCode = moduleOf('fft.wgsl', mode, undefined, texts), mapsCode = moduleOf('maps.wgsl', mode, undefined, texts), peaksCode = moduleOf('peaks.wgsl', mode, undefined, texts)
     const salt = `cost ${Object.keys(texts).length ? 'given' : 'library'} ${mode}`
@@ -1151,13 +1157,16 @@ export const kernelCost = async (power: Power, runs: number, texts: Record<strin
       kinds.reading!.push([await ie('reading'), [faB, fbB, p, xsB, r0, fails], 960 / 16, Math.ceil(540 / 16)])
       kinds.bound!.push([await ie('bound'), [undefined, undefined, p, undefined, r0, bs], 240 / 16, Math.ceil(135 / 16)])
     }
-    const names = Object.keys(kinds)
+    const names = reverse ? Object.keys(kinds).reverse() : Object.keys(kinds)
     const set = device.createQuerySet({ type: 'timestamp', count: 2 * names.length })
     const resolved = keep(device.createBuffer({ size: 16 * names.length, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC }))
     const ms: Record<string, number[]> = Object.fromEntries(names.map((n) => [n, []]))
     try {
       for (let r = 0; r < runs + 1; r++) {
-        names.forEach((name, k) => run(device, Array.from({ length: REPS }, () => kinds[name]!).flat(), { set, at: 2 * k }))
+        for (const [k, name] of names.entries()) {
+          run(device, Array.from({ length: REPS }, () => kinds[name]!).flat(), { set, at: 2 * k })
+          if (apart) await device.queue.onSubmittedWorkDone()
+        }
         const e = device.createCommandEncoder()
         e.resolveQuerySet(set, 0, 2 * names.length, resolved, 0)
         device.queue.submit([e.finish()])
@@ -1169,6 +1178,6 @@ export const kernelCost = async (power: Power, runs: number, texts: Record<strin
       set.destroy()
       for (const b of made) b.destroy()
     }
-    return { power, info: g.info, timestamps: true, kinds: ms, uncaptured: [...g.uncaptured] }
+    return { power, info: g.info, timestamps: true, apart, reverse, kinds: ms, uncaptured: [...g.uncaptured] }
   })
 }

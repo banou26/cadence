@@ -39,9 +39,13 @@ import { call, openHarness, writeResult } from './rig.ts'
 // CADENCE_PLANT=<name> plants one fault of PLANTS (one named call replaced by the plain operation, or an operand order
 // changed) into the module the card compiles: the test must then fail (the red runs of web/NOTES.md, 20 Dec 2026).
 // CADENCE_COST=1 also times the transform's, the peaks', the maps', the zoom's, the refinement's, the pairs' and the
-// bound's kinds against the kernel files of CADENCE_COST_BEFORE (a git revision; 3651ace by default, step 4's last: step 4
-// timed against 9c83a9b, step 3 against 6470417), and against the library's files with the old bi and mix4 in place of
-// the twins, written to results/kernel-cost-<power>.json, not held.
+// bound's kinds against the kernel files of CADENCE_COST_BEFORE (git revisions, a comma list; (pin1, step 5b) 3651ace,
+// step 4's last, and 6470417, before any pin, by default: step 5 timed against 3651ace and the twinless files, step 4
+// against 9c83a9b, step 3 against 6470417), the library's in both modes of the switch, written to
+// results/kernel-cost-<power>.json, not held.
+// (pin1, step 5b) Every kernel runs in both modes of arithmetic.wgsl's switch (fmaP: the card's own fma, or fmaExact),
+// against the one model. CADENCE_FUSED=exact (tests/rig.ts) sets the mode of the whole page's session (the other tests
+// of gpu-local, the seeds' total), not of this test's kernel words.
 
 type Plant = { file: string, from: string, to: string }
 const PLANTS: Record<string, { kernel: Kernel } & Plant> = {
@@ -118,9 +122,21 @@ const PLANTS: Record<string, { kernel: Kernel } & Plant> = {
   'mix4-split-identity': { kernel: 'identity', file: 'arithmetic.wgsl', from: 'acc = fmaP(ne, b.ne, acc, z);', to: 'acc = padd(pmul(ne, b.ne, z), acc, z);' },
   'identity-quotient': { kernel: 'identity', file: 'identity.wgsl', from: 'divCR(pmul(r, r, z), padd(1.0, pmul(q, q, z), z), z)', to: '(pmul(r, r, z) / padd(1.0, pmul(q, q, z), z))' },
   'identity-fused': { kernel: 'identity', file: 'identity.wgsl', from: 'divCR(pmul(r, r, z), padd(1.0, pmul(q, q, z), z), z)', to: 'divCR(pmul(r, r, z), fma(q, q, 1.0), z)' },
+  // (pin1, step 5b) the switch, a plant for each mode: in the mode 'card', fmaP's fma as a plain product and sum (which
+  // a card may fuse back into its fma, or not), and as a product rounded alone before the sum (a split fma); in the mode
+  // 'exact', fmaExact as a product and a sum. Each changes one arm of fmaP only: the other mode's words stay the model's.
+  // On this Mac's GPU the plain forms give 0 words apart (its compiler fuses a * b + c into a true fma): only the lint
+  // refuses them there (tests/wgsl/lint.test.ts, "fmaP's fma as a plain product and sum"); the splits are red
+  'fused-card-plain': { kernel: 'maps', file: 'arithmetic.wgsl', from: 'if (FUSED_BY_CARD) { return pin(fma(a, b, c), z); }', to: 'if (FUSED_BY_CARD) { return pin(a * b + c, z); }' },
+  'fused-card-plain-pairs': { kernel: 'pairs', file: 'arithmetic.wgsl', from: 'if (FUSED_BY_CARD) { return pin(fma(a, b, c), z); }', to: 'if (FUSED_BY_CARD) { return pin(a * b + c, z); }' },
+  'fused-card-split': { kernel: 'maps', file: 'arithmetic.wgsl', from: 'if (FUSED_BY_CARD) { return pin(fma(a, b, c), z); }', to: 'if (FUSED_BY_CARD) { return padd(pmul(a, b, z), c, z); }' },
+  'fused-exact-split': { kernel: 'maps', file: 'arithmetic.wgsl', from: '  return fmaExact(a, b, c, z);\n}', to: '  return padd(pmul(a, b, z), c, z);\n}' },
+  'fused-exact-split-pairs': { kernel: 'pairs', file: 'arithmetic.wgsl', from: '  return fmaExact(a, b, c, z);\n}', to: '  return padd(pmul(a, b, z), c, z);\n}' },
 }
 
 const POWERS = ['default', 'low-power'] as const
+/** (pin1, step 5b) the two modes of arithmetic.wgsl's switch: every kernel's words are the model's in both */
+const MODES = ['card', 'exact'] as const
 const KERNELS = ['fft', 'peaks', 'maps', 'luma', 'align', 'normal', 'pairs', 'identity'] as const
 type Kernel = typeof KERNELS[number]
 /** the least words a kernel writes (a run that compares fewer proves less than this test says) */
@@ -142,10 +158,11 @@ describe('the plants', () => {
 })
 
 describe.for(POWERS)('the pinned kernels\' words on %s', (power) => {
-  it.for(KERNELS)('%s: every word the model\'s', async (kernel) => {
+  describe.for(MODES)('with the switch on %s', (mode) => it.for(KERNELS)('%s: every word the model\'s', async (kernel) => {
     const plant = planted?.kernel === kernel ? planted : undefined
-    const r = await call(page, 'kernelWords', [power, kernel, plant], 240_000)
-    writeResult(`kernel-words-${kernel}-${power}${plant ? `-${process.env.CADENCE_PLANT}` : ''}.json`, r)
+    const r = await call(page, 'kernelWords', [power, kernel, plant, mode], 240_000)
+    writeResult(`kernel-words-${kernel}-${power}${mode === 'exact' ? '-exact' : ''}${plant ? `-${process.env.CADENCE_PLANT}` : ''}.json`, r)
+    expect(r.mode).toBe(mode)
     expect(r.uncaptured).toEqual([])
     expect(r.words).toBeGreaterThan(LEAST[kernel])
     expect({ apart: r.apart, first: r.first }).toEqual({ apart: 0, first: [] })
@@ -166,34 +183,32 @@ describe.for(POWERS)('the pinned kernels\' words on %s', (power) => {
       expect(edge.reversed).toBeGreaterThan(12_000)
       expect(edge.fused).toBeGreaterThan(12_000)
     }
-  })
+  }))
 })
 
 if (process.env.CADENCE_COST === '1') describe.for(POWERS)('the kinds\' cost on %s (written, not held)', (power) => {
-  it('the kernel files of the library against those of CADENCE_COST_BEFORE, in turn', async () => {
-    const rev = process.env.CADENCE_COST_BEFORE ?? '3651ace'
+  it('the kernel files of the library in both modes of the switch against those of CADENCE_COST_BEFORE, in turn', async () => {
+    // (pin1, step 5b) the revisions before, a comma list: step 4's last (3651ace) and the kernels before any pin (6470417)
+    // by default; their kernel files with the library's arithmetic.wgsl (which only grew). Then the library's own in the
+    // mode 'card' and in the mode 'exact', alternated with them, 3 rounds
+    const revs = (process.env.CADENCE_COST_BEFORE ?? '3651ace,6470417').split(',')
     const web = join(import.meta.dirname, '..')
     const files = ['fft.wgsl', 'peaks.wgsl', 'maps.wgsl', 'normal.wgsl', 'align.wgsl', 'pairs.wgsl', 'identity.wgsl', 'interval.wgsl']
-    const before = Object.fromEntries(files.map((f) => [f, execFileSync('git', ['-C', web, 'show', `${rev}:web/src/wgsl/${f}`], { encoding: 'utf8' })]))
-    // (pin1, step 5) and the library's pairs.wgsl and interval.wgsl with the old bi and mix4 (a true fma) in place of
-    // the twins: what the twins cost
-    const src = (f: string) => readFileSync(join(web, 'src', 'wgsl', f), 'utf8')
-    const oldMix = (t: string) => t.replaceAll('mix4P(', 'mix4(').replaceAll('biP(pl.sx, pl.sy, z)', 'bi(pl.sx, pl.sy)').replaceAll('biP(ix, iy, zero)', 'bi(ix, iy)')
-    const twinless = { 'pairs.wgsl': oldMix(src('pairs.wgsl')), 'interval.wgsl': oldMix(src('interval.wgsl')) }
+    const textsOf = (rev: string) => Object.fromEntries(files.map((f) => [f, execFileSync('git', ['-C', web, 'show', `${rev}:web/src/wgsl/${f}`], { encoding: 'utf8' })]))
+    const sides: [string, Record<string, string>, 'card' | 'exact'][] = [...revs.map((rev): [string, Record<string, string>, 'card'] => [rev, textsOf(rev), 'card']), ['card', {}, 'card'], ['exact', {}, 'exact']]
     const runs = Number(process.env.CADENCE_COST_RUNS ?? 7)
     const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)]!
-    const now: Record<string, number[]> = {}, then: Record<string, number[]> = {}, mixed: Record<string, number[]> = {}
+    const ms: Record<string, Record<string, number[]>> = Object.fromEntries(sides.map(([name]) => [name, {}]))
     for (let round = 0; round < 3; round++) {
-      for (const [texts, into] of [[before, then], [{}, now], [twinless, mixed]] as const) {
-        const r = await call(page, 'kernelCost', [power, runs, texts], 600_000)
+      for (const [name, texts, mode] of sides) {
+        const r = await call(page, 'kernelCost', [power, runs, texts, mode], 600_000)
         expect(r.timestamps).toBe(true)
-        for (const [k, ms] of Object.entries(r.kinds)) (into[k] ??= []).push(...ms)
+        for (const [k, xs] of Object.entries(r.kinds)) (ms[name]![k] ??= []).push(...xs)
       }
     }
-    const kinds = Object.fromEntries(Object.keys(now).map((k) => [k, { before: median(then[k]!), after: median(now[k]!), ratio: median(now[k]!) / median(then[k]!),
-      twinless: median(mixed[k]!), twins: median(now[k]!) / median(mixed[k]!), runs: now[k]!.length }]))
-    writeResult(`kernel-cost-${power}.json`, { power, rev, kinds, before: then, after: now, twinless: mixed })
-  }, 1_800_000)
+    const kinds = Object.fromEntries(Object.keys(ms.card!).map((k) => [k, Object.fromEntries(sides.map(([name]) => [name, median(ms[name]![k]!)]))]))
+    writeResult(`kernel-cost-${power}.json`, { power, revs, runs: 3 * runs, kinds, ms })
+  }, 3_600_000)
 })
 
 // (pin1, step 5 repair, review K2) CADENCE_SEEDS_COST=1: the seeds' total, the library's scout with its seeds on a

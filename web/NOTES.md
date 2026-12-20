@@ -9739,10 +9739,11 @@ normal.wgsl `-` 1, `+` 1, `+=` 10, `call prod` 11 and `fma` 7. The WGSL lint's t
 lint is unchanged (0 counts in 68 files).
 
 Which fma: normal.wgsl's seven are `fma(u, v, vec4f(z))` with z the uniform +0: each lane is an exact product plus
-+0, so it is the product rounded once (`pmul`). align.wgsl has no fma. No operation of the two files fuses in the
-reference: arithmetic.wgsl's `prod` exists so that the NVIDIA driver does not contract a product with the sum after it,
-and the study found the 5090's cubic weights equal to the model of each operation rounded alone. So none needs
-fmaExact.
++0, so it is the product rounded once (`pmul`). align.wgsl has no fma. The files' own comments say that the reference
+rounds these products alone: arithmetic.wgsl's `prod` exists so that the NVIDIA driver does not contract a product with
+the sum after it. The study found the 5090's cubic weights equal to the model of each operation rounded alone, but that
+is the library's WGSL on the 5090, not the reference's own kernel. Whether the reference's compiler contracts the cubic
+weights is the plan's step 7. So none uses fmaExact here. (Reworded in step 5, the review's K1.)
 
 ### The zero
 
@@ -9847,11 +9848,13 @@ tools/stages-compare.ts compared them with step 3's (`mac-pin3-on-26`):
 Against the machine2 study's fully pinned diagnostic (another build, whose pins are the study's: `mac-pinned-on`, this
 Mac, and `pc-5090-pinned-on`, the RTX 5090, which give the same counts here):
 - `seeds.zoom` is equal on 25 of 26, `seeds.list` on 26 of 26, `pairs.refine` on 17 of 26;
-- the zoom that differs is one pair of Re:Zero 1862's first call: 4 of its 220 numbers, up to 1.04e-4. Where the two
-  builds' zoom arithmetic is not the same: the study's pinDiv falls back to the card's `/` on a zero, subnormal or
-  infinite operand or result, where divCR gives a zero for a quotient under 2^-126, and the study's pinSqrt falls back
-  to the card's `sqrt` on a subnormal. Everything else is the same sequence of rounded operations. Which of these this
-  pair met was not located;
+- the zoom that differs is one pair of Re:Zero 1862's first call: 4 of its 220 numbers, up to 1.04e-4. CORRECTED in
+  step 5: this is the builder's single run. The lead ran the same build on that shot five more times, three in WebKit
+  and two in Chromium (records `mac-webkit-pin4-on-26`, `mac-webkit-pin4-again-a`, `mac-webkit-pin4-again-b`,
+  `mac-chromium-pin4-again-a`, `mac-chromium-pin4-again-b`), and each gave the diagnostic's zoom. So one run of one
+  build differed from five others on the same card. The difference between the builds' arithmetic (the study's pinDiv
+  and pinSqrt against divCR and pinSqrt) cannot explain it, and is not named as its cause any more. Why one run differs
+  from another is open (the lead is measuring how often it happens);
 - each of the 9 shots whose `pairs.refine` differs has a differing `pairs.pass` or noise round before it (pairs.wgsl,
   pinned by the study, here in step 5): the refinement's inputs differ there, not the refinement;
 - converted or not is the same on 26 of 26 (one refusal's number differs: Re:Zero 8586, 0.52% against 0.51%), and
@@ -9901,4 +9904,270 @@ CADENCE_OUT="$out" npm run test:gpu-local
 CADENCE_PLANT=align-root CADENCE_OUT="$out" npm run test:gpu-local -- tests/kernels.gpu.test.ts   # must fail
 CADENCE_COST=1 CADENCE_OUT="$out" npm run test:gpu-local -- tests/kernels.gpu.test.ts             # results/kernel-cost-<power>.json
 node tools/stages-compare.ts "$records/mac-pin3-on-26" "$records/mac-pin4-on-26" --require shot,cuts,planes,luma16,luma32,scout,seeds.fft
+```
+
+## The pairs and the identity bound pinned, 20 December 2026
+
+pin1, step 5. With step 4's build, the first stages where this Mac's Chromium and WebKit part, and where this Mac and
+the RTX 5090 part, are the pairs' (`pairs.pass`, the noise rounds). This step pins pairs.wgsl, identity.wgsl and
+interval.wgsl, adds pinned twins of four shared functions, and does what step 4's review left.
+
+### What step 4 left
+
+- K2, the solve's mean. The kernel words now also solve 2 x 512 jobs whose diagonals are 2^20 or more apart (one over
+  2^10 .. 2^14, one over 2^-11 .. 2^-10: harness/kernels.ts `solveInputs`, `wide`). There the damping, 1e-6 of the
+  diagonals' mean, is of the small diagonal's size, so the mean's last bit shows. The plant `align-mean-divn` (divOdd
+  as divN, a deterministic quotient that is not the exact one) gives 1,022 of 359,552 words apart on both adapters, all
+  in the 16,384 words of the new solves; the old inputs' words are still all equal under it.
+- K4, the model's solve. tests/kernel-model.test.ts solves 50 dense 5 x 5 similarity systems (H = A^T A plus a drawn
+  diagonal, g drawn) with the model and with a Cholesky in doubles, and updates the job both ways: at most 7.3e-8 apart
+  (relative to 1 + |value|), held under 1e-5. A planted fault of the model alone (`back-upper`: the back substitution
+  reads the scaled matrix's upper triangle, right only on a diagonal system) gives 6.9e-5 and fails it.
+- K3, the drag's zero. Chosen: the test sees the write. tests/pinned-zero.test.ts keeps, for every ArrayBuffer, the
+  bytes set through a DataView setter, and each zero read at a bind group says whether its four bytes were set so. The
+  drag's zeros must be set: with `batch.setFloat32(20, 0, true)` removed from src/gate/card.ts the test now fails. The
+  same check found that the scout's `reading` (the golden checks' r0) never wrote identity.wgsl's zero: it now sets it
+  (byte 16), and its test fails without that line.
+- K1 and the correction: step 4's section above is reworded ("Which fma") and corrected (Re:Zero 1862's zoom).
+
+### The twins in arithmetic.wgsl
+
+`bi`, `mix4`, `half` and `luma` stay as they are for the callers later steps pin (the picture path, vote.wgsl,
+tracks.wgsl, the evidence). Beside them, in the pinned part:
+- `biP`: the four differences from the floors and the four weights, each a `padd` or a `pmul`. The reference's kernel
+  rounds each product alone (no sum follows a product), so this is bi's sequence of rounded operations;
+- `mix4P`: the first corner's product (`pmul`), then three `fmaExact`. What the reference does there: arithmetic.wgsl's
+  comment on mix4 ("then three fused multiply-adds"), and tests/scout.gpu.test.ts, which holds the scout's residual map
+  to the reference to the bit and says the plain multiply-adds differ on the AMD part at 17,866 to 45,824 of 518,400
+  points while the NVIDIA driver fuses them by itself. So the reference fuses, and the twin is fused by emulation;
+- `halfP`: half's one product (`x * 2^24`, exact under 2^-14) as `pmul`;
+- `lumaP`: luma with `halfP` (and if/else in place of select).
+The lint knows them as named functions (tests/wgsl/lint.ts `NAMED`), and the test that walks the pinned part of
+arithmetic.wgsl as a pinned file now gives it the part before the marker as the library, so that W, H, FULL_LUMA and
+struct Bi resolve and a call into an old function from a twin is still counted. Three new plants there are refused:
+mix4P with a true fma, biP with a plain product, lumaP calling the old half. The model (src/link/pinned.ts `biP`,
+`mix4P`) equals the old bi and mix4 with mix4's true fma (BigInt) to the bit on 40,000 drawn reads
+(tests/link/pinned.test.ts). On this Mac's card, mix4 and mix4P in one kernel give the same bits on 2^20 drawn reads
+(0 apart, both adapters): this card's fma is a true fma there.
+
+### What changed, operation by operation
+
+[src/wgsl/pairs.wgsl](src/wgsl/pairs.wgsl):
+- `lumaA` and `wordB`: `luma` and `half` became `lumaP` and `halfP` (they take the zero);
+- `prepare`: the three `fma(vec2f(1.0), x, s)` became one `padd` a lane in the same order (left, middle, right of
+  each row; fma(1, x, s) is x + s rounded once); `div(s, f32(h * select(3u, 2u, left)))` became
+  `divOdd(s, h * select(3u, 2u, left))` (counts 4, 6 and 9, kept as u32);
+- `placeOf`: `f32(x)` and `f32(y)` became `wholeP`; under a translation `f32(x) + prod(960, tx)` became
+  `padd(wholeP(x), pmul(960, tx))`; under a similarity `(f32(x) - 959.5) * (1 / 960)`, the two products and two sums,
+  and `960 up + 959.5` became `pmul`, `padd` in the same order, with 1 / 960 the bits of Math.fround(1 / 960)
+  (0x3a888889) in place of the constant expression `1.0 / 960.0`; the bounds `f32(W - 1u)`, `f32(H - 1u)` became
+  `wholeP`;
+- `reading`: `bi` became `biP`, the three `mix4` (range low, range high, mean) `mix4P`, and
+  `max(lo - a, 0) + max(a - hi, 0)` became `padd(max(padd(lo, -a), 0), max(padd(a, -hi), 0))`;
+- `energies`: `prod(r, inv)`, `prod(r, r)`, `1 + prod(q, q)` became `pmul`, `pmul`, `padd(1, pmul)`, the quotient
+  `div` became `divCR`, the cell's sum and `s + tt` became `padd`; `2 least` became `pmul(2, least)` (exact);
+- `decisive`: the differences of means became `padd(a, -b)`, `2 energy` `pmul`, and the sum of squares
+  `s + prod(d, d)` `padd(s, pmul(d, d))`;
+- `gains`: no float operation of its own (its readings are `reading`'s);
+- `rbest`: the cell's sum `s + mine[p]` became `padd`;
+- `okKeys` and `ranks`: no float operation (comparisons, integers); not changed.
+
+[src/wgsl/identity.wgsl](src/wgsl/identity.wgsl): `reading` has no float operation of its own (interval.wgsl's
+`outside`); `bound`: `prod(r, inv)`, `prod(r, r)`, `1 + prod(q, q)` as above, `div` became `divCR`, `sum + e` and
+`sum + tau2` `padd`, `2 tau2` `pmul` (exact).
+
+[src/wgsl/interval.wgsl](src/wgsl/interval.wgsl): pinned. `range3` needs no pin (the minimum and maximum of the luma
+read as it is: no rounded operation); `outside`: `bi` became `biP`, both `mix4` `mix4P`, and the residual as in pairs.
+`lumaA` and `lumaB` are `lumaP` and take the zero, so still.wgsl (the scout's still test, not pinned) passes
+`params.zero` to them; its own difference `abs(lumaB - lumaA)` is unchanged. interval.wgsl moved from the audited list
+to the pinned list (tests/wgsl/modules.ts).
+
+The lint counts 0 for the three files (tests/wgsl/counts.json): pairs.wgsl had 60 (`-` 7, `*` 2, `+` 14, `call bi`
+1, `call div` 3, `call half` 2, `call luma` 1, `call mix4` 3, `call prod` 14, `f32 of int` 10, `fma one` 3),
+identity.wgsl 8 and interval.wgsl 8. The WGSL lint's total fell from 933 to 857; the host lint counts 0 in 68 files
+before and after. No rule was loosened.
+
+### The zero
+
+- pairs.wgsl: `pair.zero` (binding 0, struct Pair, byte 40), written by src/seeds/index.ts `pairUniform` as the bits of
+  +0. `prepRange` and `prepAround` did not bind that uniform before: `prepareB` now binds the pass's pair uniform to them
+  (no new buffer; harness/seeds.ts's `seedsAround` binds one of 64 zero bytes);
+- identity.wgsl: `params.zero` (binding 2, byte 16), written as +0 by the seeds' bounds and the scout's picks and bound,
+  and now by the scout's `reading` too;
+- interval.wgsl and still.wgsl: the caller's `params.zero` (still.wgsl's at byte 4, written by the scout).
+tests/pinned-zero.test.ts reads the four bytes at every bind group, and that they were set: the scout (samples, count,
+reading, bound: 4 kinds), the seeds' bound (reading, bound) and the pairs (prepRange, prepAround, energies, decisive,
+gains, rbest, okKeys), all 0x00000000 and set. Planted: -0 in pairUniform, the pair's uniform left out of prepareB,
+-0 in the scout's bound, -0 in the seeds' bounds, the scout's reading zero left unwritten: each fails it.
+
+### Where the pinned sequence is not the old one on a card that does not fuse
+
+The reference's hardware tests (tests/seeds.gpu.test.ts with its steps, keeps and prunes; tests/scout.gpu.test.ts,
+equal to the bit) should be read first at these places:
+- the energies' and the bound's quotient r^2 / (1 + q^2): `div` became divCR. `div` is correctly rounded only where
+  its fma is a true fma; with a true fma both give the same bits. Where r^2 is under 2^-126 (r under about 2^-63),
+  divCR gives +0 where the card's division gave a subnormal or a flushed zero;
+- the bilinear read of the ranges and means (pairs.wgsl `reading`, interval.wgsl `outside`, so the scout's r0, m4 and
+  bound too): mix4's true fma became fmaExact. The same bits on a card whose fma is a true fma (this Mac: 0 apart on
+  2^20), the reference's where a card splits it. fmaExact's domain: a product under about 2^-78 can lose its error
+  term (a weight under about 2^-54 against a luma of 2^-24, which needs a place within about 2^-27 of the left or top
+  border at both axes);
+- the means around a point: `div(s, f32(n))` became divOdd: the same where div is correctly rounded;
+- 1 / 960: a constant expression the compiler rounded became the bits of its f32 (Math.fround(1 / 960), which the
+  kernel words hold). The study's diagnostic kept `1.0 / 960.0`, and the pairs' stages of this build equal it on 26 of
+  26 shots (this Mac and the 5090), so those compilers rounded it so too;
+- a product that is exactly -0 (`pmul(960, tx)` with tx = -0): `prod(a, b, +0)` gave +0, `pmul` keeps -0. Added to
+  `wholeP(x)` (+0 or more) it gives the same sum. No output word of the kernel words is -0;
+- on cards that fold or fuse, everything that was folded or fused before: the study named pairs.wgsl's places, the
+  energies' 1 + q^2 and sums, decisive's sums of squares and the means' division, and identity.wgsl's 1 + q^2 (Tongari
+  18959's `bounds` on the AMD part).
+
+### The words
+
+exactOf's words have 4,096 cases (4,074 before): the 22 cases left under the plan's 4,096, at the end, for the
+combinations these kernels make of the named functions: the bilinear read biP with mix4P (8, `fuse`: half precision
+corners and full ones), the energy divCR(r^2, 1 + q^2) (6, `divide`), the place under a similarity (4, `fuse`), a sum
+of squares (2, `fuse`) and halfP (2, `round`: a subnormal and a normal half). The energy's and the square's cases are
+drawn until their fused form gives another word (most draws do not: a fused 1 + q^2 or c + d^2 moves the last bit only
+where the product's rounding crosses one of the sum's). Imagined cards that split mix4P's fma, fuse the energy's
+1 + q^2, fuse the place's or a square's products, or round halfP toward zero differ in the family named. On this Mac:
+0 differ on both adapters, the same 159 controls as before.
+
+### The kernel words (tests/kernels.gpu.test.ts)
+
+pairs.wgsl is compiled as src/seeds/index.ts compiles it (no constants), identity.wgsl with interval.wgsl as the seeds
+and the scout do. The uniforms are written as the seeds write them (harness/kernels.ts `pairData`, `boundData`;
+tests/pinned-zero.test.ts holds the library's own). The inputs: a made-up pair of frames of half precision luma
+(waves, blocks of 8 pixels, noise of full significand; B is A moved by (3.25, -1.5) pixels; a corner of zeros and
+subnormal halves, a flat block), five candidates (the identity, the translation that explains B, one a little off, two
+similarities whose six numbers have full significands), tau 3/255, the library's two bands of cell rows.
+
+| Kernel | What runs | Words |
+| --- | --- | --- |
+| pairs | prepRange, prepAround (and prepAround with FULL_LUMA on drawn f32 frames, halfP's two arms), energies (alive 0 to 4) and its table, decisive (kept 0, 1 and 4, cells on: 249,399 points decided, 360 cells won), gains and rbest, okKeys and ranks | 12,182,467 |
+| identity | reading (r0 and its count) on B moved by (3.25, -1.5) and by (0.375, -0.25), bound on both, and bound alone on a made-up r0 whose every cell's energy is 2 tau^2 or the f32 above it (32,012 of 32,400 cells exactly) | 1,036,805 |
+
+On this Mac every word is the model's on both adapters, and none is -0. tests/kernel-model.test.ts holds the model to
+the mathematics in doubles: the 3 x 3 ranges and means, the places under a similarity, the reading under a
+translation (B's ranges read bilinear), a band of energies, and the bound's count on a made-up r0.
+
+Which input catches what (planted with `CADENCE_PLANT`, each in turn; words apart, the same on both adapters):
+
+| Plant | What | Apart |
+| --- | --- | --- |
+| pairs-quotient | the energies' divCR as `/` | 15,078 (energies) |
+| pairs-energy-fused | the energies' 1 + q^2 as one fma | 3,126 (energies) |
+| pairs-mean | the means' divOdd as `/ f32(n)` | 231,025 (both means tables) |
+| pairs-order | the 3 x 3 sum regrouped (row first) | 2 (means) |
+| pairs-place-fused | the similarity's products fused with their sums | 24,514 (energies, rbest, okKeys) |
+| pairs-halfp | halfP's subnormal arm rounding down | 131,604 (the FULL_LUMA table) |
+| mix4-split | mix4P's second corner as a product and a sum | 11,407 (energies, rbest, okKeys) |
+| mix4-split-identity | the same in the identity's module | 8,868 (r0) |
+| identity-quotient | the bound's divCR as `/` | 1 (the made-up r0's count: 245,580 against 269,580) |
+| identity-fused | the bound's 1 + q^2 as one fma | 1 (the same count: 238,605) |
+
+The regrouped mean shows on 2 words only: the sum of nine halves is exact in f32 but where tiny and larger values meet
+(the dark corner). The bound's quotient reaches no word of the real frames: a cell's energy is not written, and it
+moves the count only where it crosses 2 tau^2; the made-up r0 puts every cell there. A fused square in decisive's sum
+(`s = fma(d, d, s)`) gave 0 words apart: that sum reaches a word only through its comparison with told, in the 360
+cells a candidate wins. It is not a plant; exactOf's words hold that combination.
+
+### The card's own answers before and after (this Mac, 26 shots, two runs and two engines)
+
+The example was built in a clone of d929e74 in scratch (the cadence worker 768,378 bytes, sha256 87df25b6...; build
+`pin5-d929e74`). The lead's script ran it twice in Chromium on the 26 shots of machine2's jobs (records
+`mac-pin5-on-26-a` and `mac-pin5-on-26-b`, 26 of 26 each, none failed), then once in Playwright's WebKit
+(`mac-webkit-pin5-on-26`).
+
+THE TWO RUNS FIRST. They are the same at every stage on 25 of 26 shots, and their decisions, shares and plans are the
+same on 26. On Tongari 27076, run a's first `seeds.zoom` (the noise picks' zoom) differs from run b's in 4 of 264
+numbers, by up to 1.2e-6; nothing after it differs (`seeds.list` is the same). Run b's zoom there is the one step 4's
+build gave in all three of its records of that shot (`mac-pin4-on-26`, `mac-pin4-on-80`, `mac-webkit-pin4-on-26`) and
+the study's diagnostic's (this Mac and the 5090); run a's was seen in no other record. This step changes nothing the
+zoom computes (align.wgsl, maps.wgsl and their inputs are as in step 4), so this is one run of one build differing
+from another on the same card, as step 4's Re:Zero 1862 was. It is a finding, not explained: the run to run difference
+is open. (The diagnostic stage `tracks.asked`, the card's measured grouping, also differs on 5 shots, as it may.)
+
+Against step 4 (`mac-pin4-on-80`, the same 26 shots), with tools/stages-compare.ts:
+- run b: `--require shot,cuts,planes,luma16,luma32,scout,seeds.fft,seeds.zoom` passed: every stage before the first
+  one these kernels write is unchanged on 26 of 26, the scout among them (it compiles identity.wgsl and interval.wgsl:
+  so its bilinear read by mix4P gave mix4's bits). Run a fails that gate on Tongari 27076's zoom only (above);
+- the first stage that differs: `noise.round1` on 5 shots, `noise.round2` on 4, `pairs.pass` on 9 (once its second
+  run), none on 8. `bounds` changed on 1 (Log Horizon 22944, after its noise rounds);
+- converted or not: the same on 26 of 26. One refusal's number moved: Re:Zero 8586 from 0.51% to 0.52% (its plan
+  stage changed with it, the only one). The share changed on 7 shots: Log Horizon 2107 (0.2222 to 0.2253) and 22944,
+  Re:Zero 21791, 24350 (0.5684 to 0.5678) and 8586 (0.5129 to 0.5168), Wistoria 27475, Youjo 4174 (0.2400 to 0.2409);
+  the others by under 0.0001 points. Each begins at the stage named first above, on that shot.
+
+Against the machine2 study's fully pinned diagnostic (another build, whose pins are the study's: `mac-pinned-on`, this
+Mac, and `pc-5090-pinned-on`, the RTX 5090, which give the same counts here), run b: `seeds.fft`, `seeds.zoom`,
+`seeds.list`, `noise.round1`, `noise.round2` (25 shots run them), `bounds`, `pairs.pass`, `pairs.refine`, `noise` and
+`candidates` are equal on 26 of 26, and `chains` too. So the study's pinDiv and this step's divCR gave the same pairs
+on these shots. The first stage apart is `tracks.votes` on 26 of 26 (vote.wgsl, measure.wgsl: step 6); converted or
+not is the same on 26 of 26, the share differs on 11.
+
+TWO ENGINES ON THIS GPU. Run b against WebKit: every stage through the candidates is equal on 26 of 26 (`--require`
+of all of them passed), and `chains`, `rigid`, `luma32`, `planes3` and `held` too. What still differs begins at
+`tracks.votes`, on 26 of 26 (step 6): the decisions are the same (converted or not), 4 shares differ. With step 4's
+build the two engines parted at `pairs.pass` or a noise round on 17 of 26.
+
+### Cost on this Mac
+
+`CADENCE_COST=1 npm run test:gpu-local -- tests/kernels.gpu.test.ts`, as steps 3 and 4 did, against the kernel files of
+3651ace (step 4's last, now the default of CADENCE_COST_BEFORE), and against the library's files with the old `bi` and
+`mix4` (mix4's true fma) put back in place of the twins in pairs.wgsl and interval.wgsl ("twinless": the pins and the
+exact quotient, without fmaExact in the bilinear read). The new kinds are one pair of five candidates in the library's
+two bands (decisive on three), the noise's gains and rbest, and one pair's bound. Each kind is a pass of its own with
+timestamps, 8 times over, 3 rounds of 7 runs alternating the three texts; medians of 21, ms a call:
+
+| Kind | Default before | after | ratio | twinless | after / twinless | Low-power before | after | ratio | twinless |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| prepRange | 0.0492 | 0.0492 | 1.000 | 0.0492 | 1.000 | 0.0492 | 0.0492 | 1.000 | 0.0492 |
+| prepAround | 0.1393 | 0.1556 | 1.118 | 0.1556 | 1.000 | 0.1393 | 0.1556 | 1.118 | 0.1556 |
+| energies | 0.2376 | 0.5734 | 2.414 | 0.2540 | 2.258 | 0.2458 | 0.5652 | 2.300 | 0.2458 |
+| decisive | 0.1966 | 0.4506 | 2.292 | 0.1966 | 2.292 | 0.1884 | 0.4669 | 2.478 | 0.2048 |
+| gains | 0.2949 | 0.8028 | 2.722 | 0.3031 | 2.649 | 0.2867 | 0.7946 | 2.771 | 0.3113 |
+| rbest | 0.1393 | 0.4178 | 3.000 | 0.1475 | 2.833 | 0.1393 | 0.4260 | 3.059 | 0.1475 |
+| reading | 0.2294 | 0.4997 | 2.179 | 0.2376 | 2.103 | 0.2294 | 0.4997 | 2.179 | 0.2376 |
+| bound | 0.0164 | 0.0246 | 1.500 | 0.0246 | 1.000 | 0.0164 | 0.0246 | 1.500 | 0.0246 |
+
+THE TWINS ARE HEAVY ON THIS GPU, THE EXACT QUOTIENT IS NOT. The energies with every pin and divCR but mix4's true fma
+cost 1.069 times step 4's on the default adapter (1.000 on low-power, the same GPU); the twin `mix4P` (three fmaExact,
+about 30 pinned operations each, in place of three fma) makes them 2.26 times that, 2.41 times step 4's: over the
+plan's stop line of 1.5 for the energies (a line set for the integrated AMD adapter). The other readings (decisive,
+gains, rbest, the identity's reading) go the same way, 2.1 to 3.0 times. So divNear, the plan's lighter quotient, was
+not built: the quotient is not what costs. The bound itself is 0.0164 to 0.0246 ms, two steps of Chrome's quantized
+clock (about 0.008 ms a call here), so its ratio says little. One of each kind together, the transform, maps, peaks,
+zoom and refinement kinds with them: 13.69 to 15.37 ms (1.123 times), twinless 13.75 (1.005 times); low-power 1.133
+and 1.010. The kinds whose text did not change read 0.976 to 1.175 (highpass), this measurement's noise. Where the
+pairs run, a pair's energies run in up to three passes and decisive in one or more prunings, so the seeds' total for a
+pair rises more than this sum says; the AMD part's numbers, and whether the twins stay, are the lead's.
+
+### What ran
+
+On this Mac:
+- the unit project, both lints and `npm run check` after every commit (the last: 2,170 passed and 84 skipped, 0
+  problems in 305 files). The WGSL lint's counts fell from 933 to 857; the host lint counts 0 in 68 files before and
+  after;
+- `npm run test:gpu-local`: 32 of 32 (42.5 s), and each planted fault above red on both adapters;
+- `npm run stage:alpha` in scratch: index.js and the three type files are the same bytes as at 94f42e4; the worker grew
+  from 760,106 to 768,378 bytes;
+- the 26 shots twice in Chromium and once in WebKit, and the cost above.
+
+Not run: anything on the PC. The reference's hardware tests (tests/seeds.gpu.test.ts with its steps, keeps and prunes;
+tests/scout.gpu.test.ts), the kernel words on the 5090 and the integrated AMD adapter, the 80 shots on three cards and
+the cost on the integrated adapter.
+
+### Commands
+
+From `web/`, on this Mac (the PC through `rig/run.sh`, `npm run test:gpu`):
+
+```sh
+CADENCE_OUT="$out" npm run test:gpu-local
+CADENCE_PLANT=pairs-quotient CADENCE_OUT="$out" npm run test:gpu-local -- tests/kernels.gpu.test.ts   # must fail
+CADENCE_COST=1 CADENCE_OUT="$out" npm run test:gpu-local -- tests/kernels.gpu.test.ts                 # results/kernel-cost-<power>.json
+# $pin4_26: a folder of links to the 26 shots' records of mac-pin4-on-80 (a shot on one side only fails --require)
+node tools/stages-compare.ts "$pin4_26" "$records/mac-pin5-on-26-b" --require shot,cuts,planes,luma16,luma32,scout,seeds.fft,seeds.zoom
+node tools/stages-compare.ts "$records/mac-pin5-on-26-a" "$records/mac-pin5-on-26-b"   # the two runs first
+node tools/stages-compare.ts "$records/mac-pin5-on-26-b" "$records/mac-webkit-pin5-on-26" --stages
 ```

@@ -1295,9 +1295,11 @@ def test_each_piece_is_given_every_output_and_frame_a_check_of_its_cores_outputs
     fill) and `pinned.SPAN` (the still check) of it. A MARGIN one frame short loses, at a core's first output, those
     of the frame PERSIST before the core."""
     step, reach = FPS / io.FPS_OUT, max(render.FAR, pinned.SPAN)
-    assert episode.MARGIN >= reach
+    assert episode.MARGIN == evaluate.PERSIST >= reach
     every = range(math.ceil((count - Fraction(1, 2)) / step))
     for p in episode.cores(count):
+        assert p.first == max(0, p.core[0] - evaluate.PERSIST)
+        assert p.last == min(count - 1, p.core[1] + evaluate.PERSIST)
         given = set(episode._span(step, p.first, p.last, False))
         for k in episode._span(step, p.core[0], p.core[1], False):
             t = k * step
@@ -1445,6 +1447,20 @@ def test_two_pieces_whose_leads_place_the_hand_over_2_px_apart_hold_its_outputs_
     for t in [t for t in times if 38.5 <= t < 40.5] + [t for t in times if 78.5 <= t < 80.5]:
         source_frame = torch.equal(out[t], frames[render.nearest(t, 100)])
         assert source_frame == (t in first['held'] or t == math.floor(t)), t
+
+
+@pytest.mark.parametrize('corner', range(4))
+def test_a_joint_checks_each_corner_even_when_the_other_three_agree(corner, device):
+    """Only one corner moves in track coordinates. At 0.4 of the step its displacement alone exceeds a pixel."""
+    corners = g.corners(SIZE, 'cpu').numpy()
+    shifted = corners.copy()
+    shifted[corner, 0] += 4
+    m = torch.eye(3, dtype=torch.float64, device=device).repeat(2, 1, 1)
+    fixed = Track(m, 'identity', SIZE, 0.1)
+    other = m.clone()
+    other[1] = torch.from_numpy(tracks_._from_corners(shifted, corners))
+    moving = Track(other, 'homography', SIZE, 0.9)
+    assert episode._apart(fixed, 0, moving, 0, 0.4, False) == pytest.approx(1.6)
 
 
 def stretched(device, stretches):

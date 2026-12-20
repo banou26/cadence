@@ -689,7 +689,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
       const lo = Math.min(...want), hi = Math.max(...want)
       const bytes = new Map<number, GPUBuffer>()
       const raw = new Map<number, Uint8Array | RetainedPlanes>()
-      const digests = tapOn() ? new Map<number, string>() : undefined
+      let digests: Map<number, string> | undefined
       const planes = (await source()).planes
       if (local && !planes) return out('unreadable', 'native colour is unavailable', { tracks: briefs })
       const drop = (keep?: ReadonlySet<number>) => {
@@ -717,7 +717,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
             const got = await planes.read(base + a + q, base + a + Math.min(hi, q + CHUNK - 1), async (n, data, _row, kd) => {
               const f = n - base - a
               if (!sample(f, kd)) return
-              digests?.set(f, h64(data))
+              if (tapOn()) (digests ??= new Map()).set(f, h64(data))
               const saved = feed.holds?.(n, data) ? data : planes.retain?.(data) ?? data.slice()
               const prior = raw.get(f)
               raw.set(f, saved)
@@ -741,7 +741,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
         frames.read3 = hi - lo + 1
         frames.kept = Math.max(frames.kept, want.size)
         ms.read3 = performance.now() - t0
-        if (digests) tapStage('planes3', { frames: [...digests].sort(([x], [y]) => x - y) })
+        if (tapOn()) tapStage('planes3', { frames: [...digests ?? []].sort(([x], [y]) => x - y) })
         if (!ok3 || (planes ? raw : bytes).size !== want.size) return out('unreadable', 'the third read was refused', { tracks: briefs })
         if (mixed) return out('unreadable', 'the shot\'s frames came in two kinds', { tracks: briefs })
 

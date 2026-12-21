@@ -35,6 +35,7 @@ import { runs } from '../record/track.ts'
 import { lumaParams, repairOf, rowOf, UNIT, units16 } from '../source/host.ts'
 import { sameKind, stages } from '../source/decode.ts'
 import { frameSource } from '../source/index.ts'
+import { sourceSize, type Size } from '../source/size.ts'
 import { packReadings } from '../record/readings.ts'
 import { attempt, attemptBytes, inputOf, kindOf } from '../gate/attempt.ts'
 import { extraAttempt, orderBanded } from '../gate/bands.ts'
@@ -333,13 +334,16 @@ const entryOf = (span: GateAsk['span'], shot: MovedShot, r: Attempt): Shot => {
  * back on every end. Never throws but what `ask` throws. `make` and `every`: tests. */
 export const gateShot = async (o: {
   g: Gpu, count: number, first: number, m: Linked, ask: GateAsk, wanted: () => boolean,
+  sourceSize?: Size,
   read: Parameters<typeof fourthRead>[0]['read'], abandon: () => void,
   pace?: () => Promise<void> | undefined, costs?: Costs, make?: Make, every?: number,
 }): Promise<Gated> => {
   const { m, ask, count } = o
   const shot: MovedShot = { tracks: m.tracks, lead: m.lead, tau: m.tau, count, instants: ask.instants }
   const k = kindOf(shot)
-  const d: Device = m.kind.native ? { g: o.g, source: 'reference', table: units16() } : { g: o.g, source: 'tab', repair: repairOf(m.kind) }
+  const d: Device = m.kind.native
+    ? { g: o.g, source: 'reference', table: units16(), sourceSize: o.sourceSize }
+    : { g: o.g, source: 'tab', repair: repairOf(m.kind) }
   const options = { fill: 'own' as const, policy: DEFAULT, submitMs: ask.submitMs, card: { readingsOnly: true } }
   const estimate = attemptBytes(d, shot, options).bytes
   const room = Math.ceil(estimate / F32_FRAME)
@@ -528,7 +532,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
   /** (slice 6, step 8b) The gate of a shot the order sent on, after its linking let go of everything it read: on the
    * shadow's frame source, closed on abandonment even while a read is blocked. */
   const gated = (a: number, b: number, base: number, m: Linked, ask: GateAsk, wanted: () => boolean) => gateShot({
-    g, count: b - a + 1, first: base + a, m, ask, wanted, pace: gate, costs,
+    g, count: b - a + 1, first: base + a, m, ask, wanted, pace: gate, costs, sourceSize: sourceSize(feed.config),
     read: async (first, last, each) => {
       const src = await source()
       sink = each

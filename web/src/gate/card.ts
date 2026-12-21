@@ -18,6 +18,7 @@ import type { Counts } from './moved.ts'
 import type { Shot } from './follows.ts'
 
 import type { Repair } from '../source/host.ts'
+import type { Size } from '../source/size.ts'
 import type { Hold } from './holds.ts'
 import type { Piece as EdgePiece } from './policy.ts'
 import type { Fill, Pair, Reading } from './seam.ts'
@@ -36,7 +37,7 @@ import dragWgsl from '../wgsl/drag.wgsl?raw'
 import fftWgsl from '../wgsl/fft.wgsl?raw'
 import { hann } from '../seeds/host.ts'
 import { permutation, twiddles } from '../seeds/transform.ts'
-import { CALL_PASSES, CALL_RAN, CALL_WORDS, closes, DETAIL_ROWS, DRAGGED_AT, GROUP, JUDGED_AT, MOST_CALLS, PEAK, RECORD, slotOf, SPECTRUM_BYTES, SURFACE_BYTES, TEXTURED, TILE, TILES } from './drag.ts'
+import { CALL_PASSES, CALL_RAN, CALL_WORDS, closes, DETAIL_ROWS, DRAGGED_AT, GROUP, JUDGED_AT, MOST_CALLS, PEAK, RECORD, slotOf, sourceBand, SPECTRUM_BYTES, SURFACE_BYTES, TEXTURED, TILE, TILES } from './drag.ts'
 import { evidenceShader, tabTable } from './evidence.ts'
 import { carryAt, frameAt, frameWords, HOLDS, identityWords, IDENT, movingOf, needsMotionCheck, outputAt, outputWords, TAG, wordsOf } from './follows.ts'
 import { carriedAt, carryWords, CELLS, holdsBefore, IDENTITY_AT, identityRecord, jobAt, jobRecords, leadReading, othersOf, plainSides, planWords, recordAt, sidesOf } from './holds.ts'
@@ -467,8 +468,8 @@ const dragPipes = async (device: GPUDevice) => {
   const made = await Promise.all(DRAG_ENTRIES.map((e) => pipeline(device, `drag ${e}`, code, { N: TILE, GROUP }, e)))
   return Object.fromEntries(DRAG_ENTRIES.map((e, i) => [e, made[i]!])) as Record<DragEntry, GPUComputePipeline>
 }
-/** drag.wgsl's Drag, one piece's entry: 12 words. */
-const DRAG_BYTES = 48
+/** drag.wgsl's Drag, one piece's entry with the source frequencies on the second pass. */
+const DRAG_BYTES = 64
 
 /** The proof's pipelines: the evidence's entries and holds.wgsl's, from one module, each on its own layout ('auto': each
  * entry binds what it reads, at most 7 storage buffers), through device.ts's cache. */
@@ -536,6 +537,8 @@ export const cardBytes = (o: { timestamps: boolean, moving: number, proof?: { ta
  * only, which give no `k`): no detail and no call, and no Read carries `drag`; an attempt never sets it. */
 export const gateOn = async (g: Gpu, e: Engine, opt: {
   costs?: Costs, pace?: Pace, submitMs?: number, band?: number, repair?: Repair, proofs?: boolean, drags?: boolean, seam?: 'full' | 'unsearched',
+  /** Decoded samples before resizing. Pixel aspect changes presentation only. */
+  sourceSize?: Size,
   /** Only the output readings are needed. Omit provably empty checks and unused diagnostic follow words and tile records. */
   readingsOnly?: boolean
 } = {}) => {
@@ -551,6 +554,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
   const tab = e.source === 'tab'
   const hp = await holdPipes(device, tab, e.sides.unit16)
   const drags = opt.drags !== false
+  const frequencies = sourceBand(opt.sourceSize)
   const dp = drags ? await dragPipes(device) : undefined
   const costs = opt.costs ?? {}
   if (opt.band !== undefined && !(Number.isInteger(opt.band) && opt.band >= 1)) throw new Error(`gate: a band of ${opt.band} rows`)
@@ -900,7 +904,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
       const mapOf = (m: number) => slotOf(m) * W * DETAIL_ROWS
       words.set([p.y0, p.rows, mapOf(k - 2), mapOf(k - 1), mapOf(k), c * TILES * RECORD, callWordsAt(c)], w)
       floats.set([f32(2 * candidates[u.output]!.tau), f32(PEAK), f32(TEXTURED)], w + 7)
-      words.set([0, 0], w + 10)
+      words.fill(0, w + 10, w + DRAG_BYTES / 4)
       const go = (name: DragEntry, x: number, y: number, z = 1) => {
         const key = `${name} ${d}`
         if (!dragBinds.has(key)) {
@@ -919,7 +923,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
           r[12] = { buffer: params, offset: d * ENTRY, size: DRAG_BYTES }
           if (name === 'dragRowsAB' || name === 'dragRowsC' || name === 'dragSpan') r[13] = b.ring
           if (name === 'dragInverse' || name === 'dragTops' || name === 'dragSpan' || name === 'dragDecide') r[15] = b.surfaces
-          if (name === 'dragTops' || name === 'dragMerge' || name === 'dragSpan' || name === 'dragDecide') r[16] = b.blocks
+          if (name === 'dragInverse' || name === 'dragTops' || name === 'dragMerge' || name === 'dragSpan' || name === 'dragDecide') r[16] = b.blocks
           if (name !== 'dragRowsAB' && name !== 'dragWithin' && name !== 'dragTops') r[17] = b.records
           r[18] = results
           dragBinds.set(key, bind(device, pipes2[name], r))
@@ -935,12 +939,17 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
       go('dragInverse', TILE / 2, n)
       go('dragTops', 16, 16, n)
       go('dragMerge', n, 1)
-      // Only the second correlation can skip empty tiles. Both correlations share dragInverse.
-      if (opt.readingsOnly) {
+      // Only the cross-drawing correlation can skip empty tiles or need a source-band check.
+      if (opt.readingsOnly || frequencies) {
         d = entry()
         const second = d * ENTRY / 4
         words.copyWithin(second, w, w + DRAG_BYTES / 4)
-        words[second + 10] = 1
+        words[second + 10] = opt.readingsOnly ? 1 : 0
+        if (frequencies) {
+          words[second + 11] = frequencies.x
+          words[second + 12] = frequencies.y
+          floats[second + 13] = frequencies.minimum
+        }
       }
       go('dragRowsC', TILE / 2, n)
       go('dragAcross', bins, n)

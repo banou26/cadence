@@ -9,6 +9,7 @@ import { replay } from './scenes.ts'
 
 const cases = [
   { id: 'qvga', size: [320, 240], sd: true },
+  { id: '240p', size: [426, 240], sd: true },
   { id: 'sd', size: [640, 480], sd: true },
   { id: 'dvd', size: [720, 480], sd: true, ratio: '8/9', overlay: [720, 540] },
   { id: 'pal', size: [720, 576], sd: true, ratio: '16/15', overlay: [768, 576] },

@@ -3,10 +3,11 @@ import { describe, expect, it } from 'vite-plus/test'
 import type { Costs } from '../../src/gate/card.ts'
 import type { Shot } from '../../src/gate/follows.ts'
 import type { Plan } from '../../src/render/host.ts'
+import type { Size } from '../../src/source/size.ts'
 import type { Image } from './drag-model.ts'
 
 import { batchOf, BLOCK_DONE, callWordsAt, DETAIL, DONE, DRAG_FIRST, estOf, gateOn, nextSubmit, RESULT_WORDS, RESULTS, spanOf, unitsOf } from '../../src/gate/card.ts'
-import { CALL_PASSES, CALL_RAN, callsOf, closes, DETAIL_ROWS, DRAGGED_AT, GROUP, gridOf, JUDGED_AT, PEAK, R, RECORD, slotOf, STRIDE, TEXTURED_PIXELS, TILE, TILE_COLS, TILE_ROWS, TILES } from '../../src/gate/drag.ts'
+import { CALL_PASSES, CALL_RAN, callsOf, closes, DETAIL_ROWS, DRAGGED_AT, GROUP, gridOf, JUDGED_AT, PEAK, R, RECORD, slotOf, sourceBand, STRIDE, TEXTURED_PIXELS, TILE, TILE_COLS, TILE_ROWS, TILES } from '../../src/gate/drag.ts'
 import { AIM, CAP, FIRST } from '../../src/gate/submits.ts'
 import { STEP } from '../../src/pace.ts'
 import { f32, H, W } from '../../src/host.ts'
@@ -24,6 +25,22 @@ import { caseOf, GATE_CASES } from './gate-golden.ts'
 // and its every bound (tests/gate/drag-model.ts, what src/wgsl/drag.wgsl is read against), the planner's new pieces,
 // the card's calls and results on a made-up card, and the comparison of a call's tiles the GPU test makes. What the card
 // computes is held by tests/gate/gate.gpu.test.ts.
+
+it('uses only the source frequencies available on each axis, counting the Nyquist bin once', () => {
+  for (const size of [undefined, { width: W, height: H }, { width: 3840, height: 2160 }, { width: 1, height: H }]) {
+    expect(sourceBand(size)).toBeUndefined()
+  }
+  for (const [width, height, x, y, bins] of [
+    [426, 240, 28, 28, 57 * 57],
+    [720, 480, 48, 56, 97 * 113],
+    [1080, 1920, 72, 128, 145 * 256],
+    [1920, 800, 128, 94, 256 * 189],
+  ] as const) {
+    const result = sourceBand({ width, height })
+    expect(result).toMatchObject({ x, y })
+    expect(result!.minimum).toBeCloseTo(PEAK * TILE * Math.sqrt(bins), 3)
+  }
+})
 
 describe('the tiles (ev:275): 256 px, half overlapping', () => {
   it('98 at 1,920 x 1,080: 7 rows by 14 columns, 128 px apart; the last column ends at the frame\'s edge, the last row at 1,024', () => {
@@ -245,7 +262,7 @@ const job = (n: number, k?: number) => {
   const plan: Plan = translation(n)
   return { plan: { ...plan, samples: [matrixOf(SHOT.tracks[0]!, plan.n), ...plan.samples.slice(1)] }, tau: 0.01, shot: SHOT, ...(k !== undefined && { k }) }
 }
-const card = async (costs: Costs = fast(), readingsOnly = false) => {
+const card = async (costs: Costs = fast(), readingsOnly = false, sourceSize?: Size) => {
   const passes: string[] = []
   const r = recorder({ timestamps: true, rate: (label) => {
     if (label.startsWith('drag ')) passes.push(label)
@@ -261,7 +278,7 @@ const card = async (costs: Costs = fast(), readingsOnly = false) => {
   const e = await engine(r.g, 'reference', new Float32Array(65536), 32)
   for (let n = 0; n < 12; n++) e.put(n, new Uint16Array(32))
   const before = buffers.length
-  const c = await gateOn(r.g, e, { costs, readingsOnly })
+  const c = await gateOn(r.g, e, { costs, readingsOnly, sourceSize })
   const words = new Uint32Array(buffers.slice(before).find((b) => b.size === RESULTS * 4)!.getMappedRange())
   return { ...r, e, c, words, passes }
 }
@@ -327,8 +344,8 @@ describe('the card\'s calls on a made-up device', () => {
     await expect(c.batch([job(5, 2)])).rejects.toThrow('output 2\'s dragged motions need output 0\'s detail, which is not on the card')
   })
 
-  it('allows an empty tile to skip work only after merging the three peaks and keeps every pass check', async () => {
-    const { c, words, device } = await card(fast(), true)
+  it.for([undefined, { width: 720, height: 480 }])('limits empty-tile and frequency checks to the second correlation at %j', async (size) => {
+    const { c, words, device } = await card(fast(), true, size)
     const entries: Uint32Array[] = []
     const write = device.queue.writeBuffer
     device.queue.writeBuffer = ((b: GPUBuffer, at: number, data: BufferSource, o?: number, size?: number) => {
@@ -341,16 +358,19 @@ describe('the card\'s calls on a made-up device', () => {
     }
     complete(words)
     expect((await c.batch(FOUR()))[3]!.drag).toEqual([0, 0])
-    const phases = entries.flatMap((e) => Array.from({ length: e.length / 64 }, (_, i) => e.subarray(64 * i, 64 * i + 12)))
+    const phases = entries.flatMap((e) => Array.from({ length: e.length / 64 }, (_, i) => e.subarray(64 * i, 64 * i + 14)))
       .filter((w) => w[6] === callWordsAt(0))
     expect(phases).toHaveLength(2 * TILES / GROUP)
     for (let k = 0; k < phases.length; k += 2) {
       const first = phases[k]!, second = phases[k + 1]!
       expect([first[0], first[1], first[10], second[10]]).toEqual([k / 2 * GROUP, GROUP, 0, 1])
       expect(first.subarray(0, 10)).toEqual(second.subarray(0, 10))
+      expect([...first.subarray(11)]).toEqual([0, 0, 0])
+      expect([...second.subarray(11, 13)]).toEqual(size ? [48, 56] : [0, 0])
+      expect(new Float32Array(second.buffer, second.byteOffset, 14)[13]).toBe(sourceBand(size)?.minimum ?? 0)
     }
     for (const [i, pass] of CALL_PASSES.entries()) {
-      const { c: card2, words: results } = await card(fast(), true)
+      const { c: card2, words: results } = await card(fast(), true, size)
       complete(results)
       results[callWordsAt(0) + i] = CALL_RAN[pass] - 1
       await expect(card2.batch(FOUR())).rejects.toThrow(`its ${pass} ran ${CALL_RAN[pass] - 1} of ${CALL_RAN[pass]}`)

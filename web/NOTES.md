@@ -11229,3 +11229,59 @@ and comparison fell from 10.38 to 3.12 ms. Mean total time per output
 fell from 14.98 to 13.85 ms. All four trials delivered 150 pictures before
 expiry. A separate WebCodecs check against FFmpeg matched all bytes on
 854 by 478 and 3840 by 2160 pictures before and after seeking back.
+
+## A pan at 426 by 240, 21 December 2026
+
+At `5866fa9` the installed player's synthetic pan moved six of 1920 columns
+per drawing. Re-encoding at 426 by 240 changes that to 1.33125 columns per
+drawing. Auto recorded seven reversals and held 28 of the 150 pictures.
+The worker delivered 25 of those holds as source copies on the canvas.
+The last three used the underlying video. Both Mac browsers made the same
+choices. The rest of the size tests had missed this failure.
+
+To check the actual motion, take the central 400 by 128 green samples of
+each incoming picture. Subtract the 7 by 7 local mean and apply a Hann
+window. Fit the horizontal peak of the phase correlation in steps of
+1/64 pixel using horizontal frequencies from 0.025 to 0.29 cycles per
+pixel and vertical frequencies up to 0.28. With Keep, the 149 steps went
+left by 0.438 to 0.656 pixels. The sum was 79.312 pixels against 79.343
+expected. Every displacement gave a smaller Fourier residual than the
+alternatives a quarter pixel either way. Both browsers gave the same
+displacements. In Auto, 19 of 146 steps on the canvas were under an
+eighth of a pixel and the largest was 1.469 pixels.
+
+The grid used to check motion is larger than the source. Normalizing
+the cross spectrum gives high frequencies introduced by enlargement
+as much weight as detail in the original. Discarding them outright
+broadened the peak enough to hide a real reversal. In a numerical test
+it missed 408 of 1,782 cases of texture held still under a moving track.
+Requiring the peak of that filtered surface to land in the 3 by 3
+neighbourhood caught all 1,782. Using that rule alone also increased
+the number of held pictures on real pans. In a 1280 by 720 version
+of the Overgeared pan at 16:43, one such trial refused the whole pan.
+The filter is therefore a second reading only on disputed single peaks.
+
+For the GPU comparison use a sampled random texture, a translation track
+and output times 0, 0.4 and 0.8 in source frames. Try horizontal and
+vertical travel, 15 source sizes and 17 speeds from 1.5 to 24 analysis
+pixels per drawing. Each of 510 combinations has 98 tiles. The table
+counts individual tiles where the check reported a reversal.
+
+| Texture relative to the camera | Full grid only | With the second reading |
+| --- | ---: | ---: |
+| All moving with it | 5,182 | 0 |
+| Stationary left half | 27,587 | 24,990 |
+| All stationary | 49,980 | 49,980 |
+| Moving in the opposite direction | 49,980 | 49,980 |
+
+On the continuous texture 54 of the original 510 comparisons crossed
+the 10% reversal bound. The second reading left all 510 below it.
+Both Chromium and WebKit on the Mac reproduced the counts in the last
+column. With Auto the 426 by 240 pan delivered all 150 pictures in one
+interval. In each browser, all 150 central green-channel crops and the
+display intervals matched that browser's earlier Keep run exactly.
+
+The 720p Overgeared controls still gave 357 pictures with none held at
+16:43 and 418 pictures with 133 held at 20:15. On an anamorphic 720 by
+480 version of the 16:43 pan both rules kept the original because 150
+of 286 in-betweens required holds. These encodes were temporary.

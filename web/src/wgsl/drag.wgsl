@@ -48,7 +48,11 @@ const SPANS: u32 = 16u;
 // t0: the piece's first tile; count: its tiles; mapA, mapB, mapC: the ring slots (offsets in floats) of the outputs
 // before, here and after; rec: the call's first record word; at: the call's first word in the results; thr2: 2 tau as
 // float32; peak: float32(PEAK); textured: float32(TEXTURED)
-struct Drag { t0: u32, count: u32, mapA: u32, mapB: u32, mapC: u32, rec: u32, at: u32, thr2: f32, peak: f32, textured: f32, skipEmpty: u32, p1: u32 }
+// bandX, bandY: highest source frequencies in bins, zero without a second reading.
+struct Drag {
+  t0: u32, count: u32, mapA: u32, mapB: u32, mapC: u32, rec: u32, at: u32,
+  thr2: f32, peak: f32, textured: f32, skipEmpty: u32, bandX: u32, bandY: u32, minimum: f32,
+}
 
 @group(0) @binding(12) var<uniform> drag: Drag;
 @group(0) @binding(13) var<storage, read> detail: array<f32>;
@@ -190,6 +194,22 @@ fn crossColumn(x: u32, j: u32, li: u32, across: bool) {
     let y = perm[i];
     sp[binAt(0u, j, y, x)] = line[y];
   }
+  // After the second correlation B is no longer needed. Reuse its columns for the
+  // part of that correlation below the Nyquist frequencies of the decoded picture.
+  if (across && drag.bandX != 0u && x <= drag.bandX) {
+    workgroupBarrier();
+    for (var k = 0u; k < 4u; k++) {
+      let i = li + k * LANES;
+      let y = perm[i];
+      line[i] = select(vec2f(0.0), bins[k], min(y, TS - y) <= drag.bandY);
+    }
+    workgroupBarrier();
+    transform256(li, true);
+    for (var i = li; i < N; i += LANES) {
+      let y = perm[i];
+      sp[binAt(1u, j, y, x)] = line[y];
+    }
+  }
 }
 
 @compute @workgroup_size(64)
@@ -212,33 +232,67 @@ fn dragAcross(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index)
   if (li == 0u && wg.x == 0u && groups.x == TB) { atomicAdd(&dres[drag.at + W_COLS], 1u); }
 }
 
-// bin k of row y of tile j's inverse columns (set 0) as irfft reads it: bins TILE / 2 + 1 .. TILE - 1 the conjugates of bins
+// bin k of row y of tile j's inverse columns as irfft reads it: bins TILE / 2 + 1 .. TILE - 1 the conjugates of bins
 // TILE / 2 - 1 .. 1, bins 0 and TILE / 2 real (their imaginary parts give an imaginary output alone)
-fn hermitian(j: u32, y: u32, k: u32) -> vec2f {
-  let v = sp[binAt(0u, j, y, select(N - k, k, k < TB))];
+fn hermitian(s: u32, j: u32, y: u32, k: u32) -> vec2f {
+  let x = select(N - k, k, k < TB);
+  if (s == 1u && x > drag.bandX) { return vec2f(0.0); }
+  let v = sp[binAt(s, j, y, x)];
   return select(vec2f(v.x, -v.y), v, k < TB) * select(vec2f(1.0, 1.0), vec2f(1.0, 0.0), k == 0u || k == STEP);
 }
 
-// the inverse's rows y and y + TILE / 2 of tile j's cross in one transform (X + i Y of two real outputs), each part times
-// 1 / TILE^2 (irfft2, fft.wgsl rowsInverse), into surf
+// One transform gives the two real rows y and y + TILE / 2 of the inverse.
+fn inverseRows(s: u32, j: u32, y: u32, li: u32) {
+  for (var i = li; i < N; i += LANES) {
+    let k = perm[i];
+    let a = hermitian(s, j, y, k);
+    let b = hermitian(s, j, y + STEP, k);
+    line[i] = vec2f(a.x - b.y, a.y + b.x);
+  }
+  workgroupBarrier();
+  transform256(li, true);
+}
+
+var<workgroup> bandMax: array<vec2f, 64>;
+
+// Each pair of rows keeps two maxima, outside and inside the same circular 3 by 3
+// as dragDecide. The first correlation has merged its blocks. dragSpan uses slot 0.
+fn bandRows(j: u32, y: u32, li: u32) {
+  workgroupBarrier();
+  inverseRows(1u, j, y, li);
+  let peak = rec[drag.rec + (drag.t0 + j) * RECW + 21u];
+  let row = (y + TS + 1u - peak / TS) % TS;
+  var best = vec2f(0.0);
+  for (var i = li; i < N; i += LANES) {
+    let near = (i + TS + 1u - peak % TS) % TS < 3u;
+    let a = vec2f(line[i].x, 0.0);
+    let b = vec2f(line[i].y, 0.0);
+    best = max(best, select(a, a.yx, near && row < 3u));
+    best = max(best, select(b, b.yx, near && row >= STEP && row < STEP + 3u));
+  }
+  bandMax[li] = best;
+  workgroupBarrier();
+  for (var s = LANES / 2u; s > 0u; s = s / 2u) {
+    if (li < s) { bandMax[li] = max(bandMax[li], bandMax[li + s]); }
+    workgroupBarrier();
+  }
+  if (li == 0u) {
+    blocks[(j * TS + y) * NPEAKS + 1u] = bitcast<vec2u>(bandMax[0]);
+  }
+}
+
 @compute @workgroup_size(64)
 fn dragInverse(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
   if (omitAcross(wg.y, li, wg.x, W_INVERSE)) { return; }
   let y = wg.x;
   let j = wg.y;
   let z = batch.zero;
-  for (var i = li; i < N; i += LANES) {
-    let k = perm[i];
-    let a = hermitian(j, y, k);
-    let b = hermitian(j, y + STEP, k);
-    line[i] = vec2f(a.x - b.y, a.y + b.x);
-  }
-  workgroupBarrier();
-  transform256(li, true);
+  inverseRows(0u, j, y, li);
   for (var i = li; i < N; i += LANES) {
     surf[(j * TS + y) * TS + i] = prod(line[i].x, batch.scale, z);
     surf[(j * TS + y + STEP) * TS + i] = prod(line[i].y, batch.scale, z);
   }
+  if (drag.bandX != 0u) { bandRows(j, y, li); }
   if (li == 0u && y == 0u) { atomicAdd(&dres[drag.at + W_INVERSE], 1u); }
 }
 
@@ -375,6 +429,15 @@ fn dragSpan(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) l
   }
 }
 
+// Filtering broadens the peak. A tie or a shoulder leaves the original verdict in place.
+fn continuedInBand(j: u32) -> bool {
+  var peaks = vec2f(0.0);
+  for (var y = 0u; y < STEP; y++) {
+    peaks = max(peaks, bitcast<vec2f>(blocks[(j * TS + y) * NPEAKS + 1u]));
+  }
+  return peaks.y > peaks.x && peaks.y >= drag.minimum;
+}
+
 @compute @workgroup_size(1)
 fn dragDecide(@builtin(workgroup_id) wg: vec3u) {
   if (omitAcross(wg.x, 0u, 0u, W_DECIDE)) { return; }
@@ -409,7 +472,9 @@ fn dragDecide(@builtin(workgroup_id) wg: vec3u) {
       }
     }
     let jd = textured && max(abs(x), abs(y)) >= 1 && v >= drag.peak;
-    let bd = jd && div(there, top) < div(0.5 * v, first);
+    let disputed = jd && div(there, top) < div(0.5 * v, first);
+    let single = q == 0u && bitcast<f32>(rec[at + 1u]) < drag.peak;
+    let bd = disputed && !(single && drag.bandX != 0u && continuedInBand(j));
     rec[at + 3u + q] = bitcast<u32>(there);
     rec[at + 6u + q] = bitcast<u32>(f32(x));
     rec[at + 9u + q] = bitcast<u32>(f32(y));

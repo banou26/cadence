@@ -10,8 +10,11 @@
  * points of `within` that no point of its circular 5 x 5 exceeds; per such peak `there`, the most of `across` in the
  * circular 3 x 3 at the same place. A peak is JUDGED when the tile is textured (at least TEXTURED of its `here` pixels
  * over 2 tau), it lies a pixel or more from the origin and it is PEAK high or more; it is DRAGGED when judged and
- * there / max(across) < 0.5 tops / tops[0] (the next frame does not continue the motion). A call gives (dragged, judged),
+ * there / max(across) < 0.5 tops / tops[0] (the next frame does not continue the motion). For enlarged input,
+ * a strong continuation in the source band can clear a reversal of a single peak. A call gives (dragged, judged),
  * the sums over its tiles' peaks; the scores sum the calls in order (ev:563, 618). */
+
+import type { Size } from '../source/size.ts'
 
 import { f32, H, W } from '../host.ts'
 
@@ -24,6 +27,19 @@ export const TEXTURED = 0.01
 export const STRIDE = TILE / 2
 /** The 9 x 9 mean's half side (avg_pool2d(y, 9, 1, 4), ev:274). */
 export const MEAN_HALF = 4
+
+/** Last Fourier bin supported by the decoded samples on each axis. Random phases
+ * add in power, so the minimum peak scales with the square root of the number
+ * of retained bins. The second inverse is unscaled. Count DC and Nyquist once. */
+export const sourceBand = (size?: Size) => {
+  if (!size) return
+  const half = TILE / 2
+  const x = Math.min(half, Math.floor(half * size.width / W))
+  const y = Math.min(half, Math.floor(half * size.height / H))
+  if (!x || !y || (x === half && y === half)) return
+  const bins = Math.min(TILE, 2 * x + 1) * Math.min(TILE, 2 * y + 1)
+  return { x, y, minimum: f32(f32(PEAK) * f32(Math.sqrt(bins)) * TILE) }
+}
 
 /** The tiles of a w x h map as unfold lays them out: rows of tiles, columns, and tile t's first column and row (row
  * major: t = row * cols + column). Frames smaller than a tile have none (the reference returns (0, 0), ev:303). */

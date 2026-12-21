@@ -33,6 +33,7 @@ import type { Moved, Plan } from '../render/host.ts'
 import type { Engine, Source } from '../render/index.ts'
 import type { Track } from '../record/track.ts'
 import type { Repair } from '../source/host.ts'
+import type { Size } from '../source/size.ts'
 import type { Costs, GateCard, Job, Read } from './card.ts'
 import type { Shot } from './follows.ts'
 import type { Decision, Output, Row, Rules } from './moved.ts'
@@ -70,7 +71,7 @@ export type Frames = { range: (from: number, to: number, store: Store) => Promis
 
 /** The device and how its engine reads frames: 'reference' (uint16, through `table`) or 'tab' (bytes, put right by
  * `repair`, which the proofs need too). */
-export type Device = { g: Gpu, source: Source, table?: Float32Array, repair?: Repair }
+export type Device = { g: Gpu, source: Source, table?: Float32Array, repair?: Repair, sourceSize?: Size }
 
 /** One output scored, in order: its place k among the attempt's outputs, its instant, its source frame, what the card
  * read, the (dragged, judged) of the call that closes there (where one does), and its row (an instant between source
@@ -275,7 +276,7 @@ export const attempt = async (d: Device, shot: MovedShot, frames: Frames, opt: O
       if (d.source === 'tab') e.setColour(d.repair)
       card = await make.card(d.g, e, {
         costs: opt.costs, submitMs: opt.submitMs, seam: moved.measureEdge ? opt.seam ?? 'full' : undefined,
-        band: opt.card?.band, proofs: opt.card?.proofs, readingsOnly: opt.card?.readingsOnly, repair: d.repair,
+        band: opt.card?.band, proofs: opt.card?.proofs, readingsOnly: opt.card?.readingsOnly, repair: d.repair, sourceSize: d.sourceSize,
         pace: async () => {
           ask()
           try {

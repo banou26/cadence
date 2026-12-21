@@ -1,5 +1,6 @@
 import type { Page } from 'playwright'
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test'
+import { TILES } from '../../src/gate/drag.ts'
 import { call, openHarness } from '../rig.ts'
 
 let page: Page, close: () => Promise<void>
@@ -10,6 +11,12 @@ const channel = (luma10: number, colour = 0) =>
   Math.max(0, Math.min(65535, (((luma10 - 512) * 9539 * 128 + colour) >> 14) + 33387))
 
 describe.for(['default', 'low-power'] as const)('picture dimensions on %s', (power) => {
+  it.for([{ dx: 2, dy: 0 }, { dx: -2, dy: 0 }, { dx: 0, dy: 7 }, { dx: 0, dy: -7 }])('distinguishes 240p motion from a reversal at $dx, $dy', async ({ dx, dy }) => {
+    const got = await call(page, 'sampledReversals', [power, { width: 426, height: 240 }, dx, dy])
+    expect(got.errors).toEqual([])
+    expect(got.results).toEqual([[0, TILES], [TILES / 2, TILES], [TILES, TILES], [TILES, TILES]])
+  })
+
   it.for([8, 10] as const)('retains the same %i-bit UHD colour evidence after decoder reuse', async (depth) => {
     const result = await call(page, 'retainedColours', [power, depth])
     expect(result.errors).toEqual([])

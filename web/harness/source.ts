@@ -4,6 +4,7 @@ import type { Row } from '../src/source/host.ts'
 
 import { open, read, storage } from '../src/device.ts'
 import { shadowOn } from '../src/analyse/shadow.ts'
+import { gateOn } from '../src/gate/card.ts'
 import { f16bits, f32, H, W } from '../src/host.ts'
 import { feedOfMkv, urlBytes } from '../src/play/mkv.ts'
 import { scout, unreadable } from '../src/scout/index.ts'
@@ -182,6 +183,58 @@ export const retainedColours = async (power: Power, depth: 8 | 10) => {
     } finally {
       target.destroy()
       convert.destroy()
+    }
+  } finally { g.device.destroy() }
+}
+
+/** Move a sampled texture with the proposed track, leave half or all of it
+ * still, or move it against the track. Measure the change to the next drawing. */
+export const sampledReversals = async (power: Power, size: Size, dx: number, dy: number) => {
+  const g = await open(power)
+  try {
+    const { width: w, height: h } = size
+    const random = lcg(73265)
+    const texture = Uint8Array.from({ length: w * h }, () => 16 + Math.floor(220 * random()))
+    const pixels = new Uint8Array(i420Layout(size).bytes).fill(128)
+    const count = 3, tau = 0.014
+    const shot = shotOf({
+      frames: [0, count - 1], first: 0, outputs: 8, verdict: 'moved',
+      moved: { lead: 0, tau, tracks: [{
+        model: 'translation', frames: count, size: [H, W], support: 1,
+        matrices: Float64Array.from([0, 1, 2].flatMap((n) => [1, 0, n * dx, 0, 1, n * dy, 0, 0, 1])),
+      }] },
+    }, 'own')
+    const input = await i420On(g, 8, false, size)
+    const e = await engine(g, 'reference', units16(), 4)
+    const card = await gateOn(g, e, { readingsOnly: true, sourceSize: size })
+    const results = []
+    try {
+      for (const motion of ['pan', 'half', 'still', 'reverse']) {
+        e.forget()
+        card.forget()
+        for (let n = 0; n < count; n++) {
+          const shift = n * (dx ? dx * w / W : dy * h / H) * (motion === 'reverse' ? -1 : 1)
+          const length = dx ? w : h
+          for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+            const still = motion === 'still' || (motion === 'half' && x < w / 2)
+            const at = (dx ? x : y) - (still ? 0 : shift)
+            const low = (Math.floor(at) + length) % length, high = (low + 1) % length
+            const a = texture[dx ? y * w + low : low * w + x]!
+            const b = texture[dx ? y * w + high : high * w + x]!
+            pixels[y * w + x] = Math.round(a + (b - a) * (at - Math.floor(at)))
+          }
+          e.putFromCard(n, input.convert(pixels))
+        }
+        for (const [k, t] of [0, 0.4, 0.8].entries()) {
+          const [row] = await card.batch([{ shot, k, plan: planOf(shot, t), tau }])
+          if (k === 2) results.push(row!.drag)
+        }
+      }
+      return { results, errors: g.uncaptured }
+    } finally {
+      card.destroy()
+      e.destroy()
+      input.destroy()
     }
   } finally { g.device.destroy() }
 }

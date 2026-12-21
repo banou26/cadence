@@ -1229,6 +1229,30 @@ zero to both counts regardless of the next drawing. Live checks can omit its sec
 correlation. Every pass still reports coverage, including the merge that proves
 the omission. A diagnostic read of the tile records runs the full comparison.
 
+Enlarging a decoded picture for analysis introduces frequencies that its samples
+cannot resolve. They can dominate the phase correlation between drawings. Keep
+the full-grid peaks, the texture test and the ordinary reversal decision. Only
+when a tile has a single peak at or above the threshold and the next drawing
+appears to take its motion back, accept a second proof of continuation.
+
+For this proof, restrict the normalized cross spectrum between drawings to the
+source Nyquist frequencies. The last bin on each axis is the integer part of
+128 times the ratio of decoded samples to analysis pixels, capped at 128.
+Use the decoded dimensions before any pixel aspect correction. Omit this proof
+when both axes have full support or one axis would have only the zero bin.
+Count both signs of each frequency, counting zero and the Nyquist bin once.
+With B bins in the resulting rectangle, the unscaled inverse must reach
+0.08 times 256 times the square root of B. This keeps the threshold proportional
+to the root mean square of a sum of independent random phases. The maximum
+inside the original circular 3 by 3 neighbourhood must strictly exceed every
+value outside it. A tie leaves the reversal in place.
+
+Reuse the middle drawing's spectrum after its last read. Each pair of inverse
+rows writes only the two maxima into the space left by the first peak merge.
+Keep the original heights in diagnostic records. Only the decision and count
+of reversals include this proof. The check can clear an existing flag and
+cannot add a new one.
+
 For the cut detector, round each weighted channel and add in RGB order in float32 before
 averaging the four lumas in row order. Regrouping the twelve terms can move a block across
 the motion threshold and split a shot differently on two GPUs.

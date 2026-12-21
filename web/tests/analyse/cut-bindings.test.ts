@@ -3,6 +3,7 @@ import { expect, it, vi } from 'vite-plus/test'
 import { cutScan, cutsOn } from '../../src/analyse/cuts-gpu.ts'
 import { storage } from '../../src/device.ts'
 import { I420_BYTES } from '../../src/source/decode.ts'
+import { repairOf } from '../../src/source/host.ts'
 import { measureOn } from '../../src/stream/measure.ts'
 import { planeWindow } from '../../src/stream/planes.ts'
 import { append, windowOf } from '../../src/stream/window.ts'
@@ -85,5 +86,43 @@ it('reuses scanner bindings by slot and pair while binding each new input buffer
   expect(create).toHaveBeenCalledTimes(22)
   expect(fresh.groups.some((group) => again.groups.includes(group))).toBe(false)
   next.destroy()
+  create.mockRestore()
+})
+
+it.for(['full', 'rgba', 'card'] as const)('makes the buffer of a whole frame only once such a frame is given, and releases it (%s)', async (kind) => {
+  const { g, calls, made } = recorder()
+  const whole = () => made.filter((m) => m.bytes === 3 * 1080 * 1920 * 2)
+  const scan = await cutsOn(g)
+  const create = vi.spyOn(g.device, 'createBindGroup')
+  const picture = storage(g.device, 16)
+  scan.send(0, { kind: 'rgba16', buffer: picture })
+  scan.send(1, { kind: 'rgba16', buffer: picture })
+  await scan.ops.frame(0)
+  await scan.ops.frame(1)
+  create.mockClear()
+  const from = calls.length
+  await scan.ops.cells(0, new Uint8Array(480).fill(1))
+  await scan.ops.cells(0, new Uint8Array(480))
+  expect(whole()).toHaveLength(0)
+  // One word a block for the shader, which reads 17 rows of 30. The second scene reuses the binding.
+  expect(create).toHaveBeenCalledOnce()
+  const bound = [...create.mock.calls[0]![0].entries].find((e) => e.binding === 4)!
+  const { buffer } = bound.resource as GPUBufferBinding
+  expect(buffer.size).toBe(17 * 30 * 4)
+  const written = calls.slice(from).filter((s) => s.startsWith('writeBuffer '))
+  expect(written).toHaveLength(2)
+  for (const s of written) expect(s).toContain(`#${(buffer as unknown as { id: number }).id} 0 ${480 * 4} `)
+
+  const repair = repairOf({ format: 'I420', matrix: 'bt709' })
+  const input = { full: { kind: 'full', data: new Uint16Array(4) }, rgba: { kind: 'rgba', bytes: new Uint8Array(4), repair },
+    card: { kind: 'card', buffer: picture, repair } } as const
+  for (const n of [2, 3]) {
+    scan.send(n, input[kind])
+    await scan.ops.frame(n)
+  }
+  expect(whole()).toHaveLength(1)
+  scan.destroy()
+  picture.destroy()
+  expect(made.filter((m) => !m.destroyed)).toEqual([])
   create.mockRestore()
 })

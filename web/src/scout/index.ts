@@ -83,8 +83,9 @@ export const scout = async (g: Gpu, pace: Pace = pacer(), before?: BeforeSubmit)
     bound: make(intervalWgsl + '\n' + identityWgsl, 'bound'),
   })
   const xs = storage(device, new Float32Array([...positions(W), ...positions(H)]))
-  const keys = storage(device, 8 * STILL_LEN * 4)
-  const hist = storage(device, 8 * 256 * 4)
+  // Live playback leaves out the still test, the only user of these two.
+  let still: { keys: GPUBuffer, hist: GPUBuffer } | undefined
+  const stillBuffers = () => (still ??= { keys: storage(device, 8 * STILL_LEN * 4), hist: storage(device, 8 * 256 * 4) })
   const state = storage(device, 8 * 16)
   const r0 = storage(device, POINTS * 4)
   const rounds = [24, 16, 8, 0].map((shift) => uniform(device, new Uint32Array([STILL_LEN, Math.floor(0.3 * STILL_LEN), shift, 0])))
@@ -123,12 +124,13 @@ export const scout = async (g: Gpu, pace: Pace = pacer(), before?: BeforeSubmit)
       // phase 1: the still test's eight 30th percentiles, and m4 of every threshold pick
       const sampleJobs: Job[] = stillPairs.map((k, pick) => (pass) => {
         pass.setPipeline(pipes.samples)
-        pass.setBindGroup(0, bind(device, pipes.samples, [frames[k]!, frames[k + 1]!, keep(params([0, zero], [pick, STILL_LEN])), keys]))
+        pass.setBindGroup(0, bind(device, pipes.samples, [frames[k]!, frames[k + 1]!, keep(params([0, zero], [pick, STILL_LEN])), stillBuffers().keys]))
         pass.dispatchWorkgroups(Math.min(65535, Math.ceil(STILL_LEN / 256)), Math.ceil(STILL_LEN / 256 / 65535))
       })
       // A kind's jobs cost alike: on the GPU's clock a group of a cheap pass alone would found a cost that a group of
       // costly ones then overruns (the bound's readings and counts as two kinds of job: 85 ms on the AMD part).
       const selectJobs: Job[] = rounds.map((u): Job => (pass) => {
+        const { keys, hist } = stillBuffers()
         pass.setPipeline(pipes.histogram)
         pass.setBindGroup(0, bind(device, pipes.histogram, [keys, u, hist, state]))
         pass.dispatchWorkgroups(64, 8)

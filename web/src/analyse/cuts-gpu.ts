@@ -78,7 +78,9 @@ export const cutsOn = async (g: Gpu, debug = false) => {
     small: storage(device, SLOTS * SMALL_WORDS * 4),
     lumas: storage(device, SLOTS * LUMA * 4),
     info: storage(device, SLOTS * INFO * 4),
-    input: storage(device, 3 * 1080 * 1920 * 2),
+    input: undefined as GPUBuffer | undefined,
+    // `cells` also reads the row of blocks past the scene, and ignores its value
+    scene: storage(device, 17 * 30 * 4),
     unit: storage(device, UNIT),
     thumb: storage(device, (LUMA + 3 * 54 * 96) * 4),
     surface: storage(device, LUMA * 4),
@@ -93,6 +95,8 @@ export const cutsOn = async (g: Gpu, debug = false) => {
     perm135: storage(device, permutation(135)), tw135: storage(device, twiddles(135)), hann135: storage(device, hann(135)),
     places: REF.ZOOMS.map((s) => storage(device, placesOf(s))),
   }
+  // The live scan binds its frames directly and never needs this buffer.
+  const inputBuffer = () => (buf.input ??= storage(device, 3 * 1080 * 1920 * 2))
   const clock = g.timestamps ? stamps(device) : undefined
   const stats: Stats = { frames: 0, submits: 0, reads: 0, gpu: {}, wall: {}, longestSubmit: 0, longestGpu: 0 }
   /** the most shifts and tops any measurement offered, how many were read, and how many offered more than the 28 of the
@@ -136,9 +140,11 @@ export const cutsOn = async (g: Gpu, debug = false) => {
     layoutCells: [3, 6], cells: [1, 4, 12], peaks: [7, 8], blockScores: [2, 8, 9, 10], two: [2, 12], zoomed: [2, 11], arith: [4, 10],
   }
   const entryOf = new Map<GPUComputePipeline, typeof names[number]>(names.map((n) => [pipes[n], n]))
-  const resources = (pipe: GPUComputePipeline, p: GPUBuffer, places?: GPUBuffer, pixels = buf.input) => {
-    const all = [p, buf.small, buf.lumas, buf.info, pixels, buf.unit, buf.thumb, buf.surface, buf.offered, buf.okBits, buf.scores, places, buf.out]
-    const used = new Set([0, ...USES[entryOf.get(pipe)!]])
+  const resources = (pipe: GPUComputePipeline, p: GPUBuffer, places?: GPUBuffer, pixels?: GPUBuffer) => {
+    const name = entryOf.get(pipe)!
+    const used = new Set([0, ...USES[name]])
+    const input = name === 'cells' ? buf.scene : used.has(4) ? pixels ?? inputBuffer() : undefined
+    const all = [p, buf.small, buf.lumas, buf.info, input, buf.unit, buf.thumb, buf.surface, buf.offered, buf.okBits, buf.scores, places, buf.out]
     return all.map((b, i) => (used.has(i) ? b : undefined))
   }
   const run = (pass: GPUComputePassEncoder, pipe: GPUComputePipeline, p: GPUBuffer, x: number, y = 1, places?: GPUBuffer, pixels?: GPUBuffer) => {
@@ -236,7 +242,7 @@ export const cutsOn = async (g: Gpu, debug = false) => {
       return data
     })
   }
-  /** A submit made at once and its answer awaited. No await may come between an op's writes (buf.input, buf.offered) and
+  /** A submit made at once and its answer awaited. No await may come between an op's writes (buf.scene, buf.offered) and
    * its submit: a frame pushed meanwhile would write over them first (wire1: waiting for a timestamp slot there let
    * frames given ahead change the cells' scene and the share's shifts on the 5090). A slot still being read leaves the
    * submit untimed. */
@@ -284,13 +290,13 @@ export const cutsOn = async (g: Gpu, debug = false) => {
     const s = free.pop()
     if (s === undefined) throw new Error('the cut finder holds too many frames')
     slotOf.set(n, s)
-    if (input.kind === 'rgba') device.queue.writeBuffer(buf.input, 0, input.bytes)
+    if (input.kind === 'rgba') device.queue.writeBuffer(inputBuffer(), 0, input.bytes)
     else if (input.kind === 'card') {
-      const copy = device.createCommandEncoder()
-      copy.copyBufferToBuffer(input.buffer, 0, buf.input, 0, Math.min(input.buffer.size, buf.input.size))
+      const copy = device.createCommandEncoder(), to = inputBuffer()
+      copy.copyBufferToBuffer(input.buffer, 0, to, 0, Math.min(input.buffer.size, to.size))
       device.queue.submit([copy.finish()])
     }
-    else if (input.kind === 'full') device.queue.writeBuffer(buf.input, 0, input.data)
+    else if (input.kind === 'full') device.queue.writeBuffer(inputBuffer(), 0, input.data)
     else if (input.kind === 'small') device.queue.writeBuffer(buf.small, s * SMALL_WORDS * 4, input.data)
     else if (input.kind === 'luma') device.queue.writeBuffer(buf.lumas, s * LUMA * 4, input.data)
     const rgba = input.kind === 'rgba' || input.kind === 'card'
@@ -410,7 +416,7 @@ export const cutsOn = async (g: Gpu, debug = false) => {
     },
     layout: async (a, b) => layoutOf(cellsOf.get(a)!, cellsOf.get(b)!),
     cells: async (a, scene) => {
-      device.queue.writeBuffer(buf.input, 0, Uint32Array.from(scene))
+      device.queue.writeBuffer(buf.scene, 0, Uint32Array.from(scene))
       const data = await submit('cells', (pass) => run(pass, pipes.cells, paramsOf(slotOf.get(a)!), 3), [[buf.out, 0, 192 * 4]])
       const v = new Float32Array(data)
       return { colours: v.slice(0, 144), weights: Uint8Array.from(v.subarray(144, 192), (x) => (x >= 0.5 ? 1 : 0)) }
@@ -439,7 +445,7 @@ export const cutsOn = async (g: Gpu, debug = false) => {
     /** sqrtRn(a), div(a, b) and div(a, 9) on the card for pairs (a, b) of float32 */
     arith: async (pairs: Float32Array) => {
       const count = pairs.length / 2
-      device.queue.writeBuffer(buf.input, 0, pairs)
+      device.queue.writeBuffer(inputBuffer(), 0, pairs)
       return new Float32Array(await submit('peek', (pass) => run(pass, pipes.arith, paramsOf(0, 0, 0, undefined, count), Math.ceil(count / 64)), [[buf.scores, 0, 3 * count * 4]]))
     },
     /** the peaks kernel alone on a surface given (LH x LW): its peaks, their tops and the shifts offered */
@@ -464,7 +470,7 @@ export const cutsOn = async (g: Gpu, debug = false) => {
   }
   const destroy = () => {
     groups.clear()
-    for (const b of Object.values(buf)) for (const x of Array.isArray(b) ? b : [b]) x.destroy()
+    for (const b of Object.values(buf)) for (const x of Array.isArray(b) ? b : [b]) x?.destroy()
     for (const b of [...params.values(), ...items.values(), forwardBatch, inverseBatch]) b.destroy()
   }
   return { ops, give, send: sendFrame, forget, destroy, stats, last, peek, largest }

@@ -4,7 +4,7 @@
  * and one for tau. The host decides what the reference decides in doubles
  * (src/gate/order.ts); the card's passes cover a band of rows whose height follows its kind's measured time (start
  * small: 64 rows), every band its own pass, timed on every card; the bands ride in submits as src/gate/submits.ts plans
- * them (one a submit on a card that may not pack, where a few of these share a wait), every submit awaited. */
+ * them (one a submit on a card that may not pack, where a few of these share a wait). */
 
 import type { Gpu, Pace } from '../device.ts'
 import type { Matrix } from '../record/track.ts'
@@ -140,12 +140,12 @@ export const tabTable = (repair: Repair) => {
  * (src/gate/submits.ts `packerFor`), kept by the caller across shots likewise (else each shot's first bands go alone).
  * `hostNoise` retains the full readback and CPU selection for comparisons on the same device.
  * `hostGrid` finishes lighting on the host for comparison. `readGrids` includes the device grids with the results.
- * `stats`: `submits` every submit (each paced, `paced`, and awaited); `reads` the calls' read-backs (one a call, riding
+ * `stats`: `submits` every submit (each paced, `paced`); `reads` the calls' read-backs (one a call, riding
  * in its last submit where the card has timestamps, else a submit of their own); `timed` the submits measured (all but
  * the reads' own); `bands` the passes; `gpuMs` and `longestGpu` the submits' card time (the GPU's clock from a submit's
  * first pass to its last's end, else the wall from submit to work done), summed and the longest; `long` the submits
  * over twice the aim (the stop rule of the packing's timing run); `longestOf` a kind's longest band; `perRow` its slowest ms a row; `over` the packs that ran over their estimate; `waitMs` the walls from
- * submit to the data mapped (one for the submits that share a wait); `readBytes` the bytes mapped. */
+ * submit to the data mapped (one for the submits that share a wait, with any hold of the pace between them); `readBytes` the bytes mapped. */
 export const orderOn = async (g: Gpu, table: Float32Array, opt: {
   tab?: boolean, pace?: Pace, perRow?: Record<string, number>, packer?: Packer, hostNoise?: boolean, hostGrid?: boolean, readGrids?: boolean
   /** For live playback, also test stationary detail that repeats at the exact camera step. */

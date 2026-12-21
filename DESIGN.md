@@ -1471,11 +1471,11 @@ Consult playback before each one and keep every timing pair. Use the
 slowest quarter for the rest of the chunk. Only quarters measured
 alone can qualify the device to combine work into a single submission.
 
-The order's evidence and the frame checks share waits within the same
-limits on a device that takes every piece alone. Price each piece from its own
-timestamps. A piece without a price goes alone. In the evidence only the
-first piece of a series counts towards combining work, since the others
-waited behind it.
+The order's evidence and the frame checks share waits within the same 16
+submissions and 12 ms on a device that takes every piece alone. Price each
+piece from its own timestamps. A piece without a price goes alone. In the
+evidence only the first piece of a series counts towards combining work,
+since the others waited behind it.
 
 When the point count is known, the remaining empty quarters of a job
 can finish with its last occupied quarter. They still write all their zero sums. A new

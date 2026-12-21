@@ -26,6 +26,9 @@ const own = (object: object) => {
 
 export const infoOf = (adapter: GPUAdapter): Info => own(adapter.info) as Info
 
+/** The adapter request completed without a device candidate. */
+export class NoAdapter extends Error {}
+
 /**
  * Opens the adapter a power preference gives ('default' asks nothing, which is the discrete card here) and a device
  * with `timestamp-query` when the adapter has it. Limits stay at WebGPU's defaults unless one is named in `limits`.
@@ -33,7 +36,7 @@ export const infoOf = (adapter: GPUAdapter): Info => own(adapter.info) as Info
  */
 export const open = async (power: Power, limits: string[] = []): Promise<Gpu> => {
   const adapter = await navigator.gpu.requestAdapter(power === 'default' ? {} : { powerPreference: power })
-  if (!adapter) throw new Error(`no adapter for ${power}`)
+  if (!adapter) throw new NoAdapter(`no adapter for ${power}`)
   const info = infoOf(adapter)
   if (info.isFallbackAdapter) throw new Error(`fallback adapter for ${power}: ${JSON.stringify(info)}`)
   const timestamps = adapter.features.has('timestamp-query')

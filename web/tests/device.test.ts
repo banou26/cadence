@@ -1,7 +1,21 @@
 import { readFileSync, readdirSync } from 'node:fs'
-import { describe, expect, it } from 'vite-plus/test'
+import { describe, expect, it, vi } from 'vite-plus/test'
 
-import { caught, pipeline, scoped } from '../src/device.ts'
+import { caught, NoAdapter, open, pipeline, scoped } from '../src/device.ts'
+
+it('distinguishes an absent adapter from a refused request or a fallback device', async () => {
+  const requestAdapter = vi.fn()
+    .mockResolvedValueOnce(null)
+    .mockRejectedValueOnce(new Error('permission refused'))
+    .mockResolvedValueOnce({ info: { isFallbackAdapter: true } })
+  vi.stubGlobal('navigator', { gpu: { requestAdapter } })
+  try {
+    await expect(open('default')).rejects.toBeInstanceOf(NoAdapter)
+    await expect(open('default')).rejects.toThrow('permission refused')
+    await expect(open('low-power')).rejects.toThrow('fallback adapter')
+    expect(requestAdapter.mock.calls).toEqual([[{}], [{}], [{ powerPreference: 'low-power' }]])
+  } finally { vi.unstubAllGlobals() }
+})
 
 it('shaders can be validated without unrestricted storage pointer parameters (Firefox)', () => {
   const dir = new URL('../src/wgsl/', import.meta.url)

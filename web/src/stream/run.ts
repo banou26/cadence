@@ -7,7 +7,7 @@ import type { Claim, Retained } from './planes.ts'
 import type { Checked, PlaybackShot } from './selection.ts'
 import type { Deferred } from './measure.ts'
 
-import { open } from '../device.ts'
+import { NoAdapter, open } from '../device.ts'
 import { checkCompletion } from '../completion.ts'
 import { exactOf } from '../link/exact.ts'
 import { hostReport } from '../link/host-word.ts'
@@ -535,7 +535,16 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
           ahead.advance(next)
         }
       }
-      scanning = await device()
+      try {
+        scanning = await device()
+      } catch (error) {
+        // Starting the original video can briefly leave the browser without
+        // an adapter. Only the initial scan has no GPU state to invalidate.
+        if (!(error instanceof NoAdapter)) throw error
+        await foreground()
+        if (closed || clock.ended) return
+        scanning = await device()
+      }
       analyst = await measureOn(scanning, s, {
         // Hosts that supply no WASM decoder can keep a JavaScript-only worker policy.
         simd: native && !!decoderUrl,

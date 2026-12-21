@@ -11426,3 +11426,20 @@ smallest lead at the page was 204 ms. In that same session the previous
 worker also passed four of four with a minimum lead of 146 ms. The
 earlier failure is intermittent. At 1.5x the new worker passed two
 of four WebKit runs. The source can still outrun the renderer.
+
+## A missing adapter at video startup, 21 December 2026
+
+In Chrome 158.0.8127.88 on Linux with the NVIDIA adapter, the 176 by 144
+AVC sample failed at the first adapter request in two installed-player
+runs and once in isolation. Chrome reported exit 133 for its GPU process.
+The exit also occurred with no Cadence worker, and with only a video
+element and a MediaSource fed fragmented MP4. A plain MP4 file played
+without that exit. The original MediaSource video resumed with the
+software decoder and zero drops in the short comparison.
+
+In an instrumented worker the first request returned no adapter while
+the video was loading. The very next request succeeded. With one retry
+at scan startup, the 176 by 144 case and the following 320 by 240,
+480 by 360 and DVD cases each delivered 150 pictures. Chrome still
+reported the GPU process exit. This recovery does not fix the browser
+or guarantee it will always have a replacement adapter.

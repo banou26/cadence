@@ -7,6 +7,7 @@ import type { Pictures } from '../../src/stream/planes.ts'
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test'
 import { setImmediate as nextTurn } from 'node:timers/promises'
 import { outputsIn } from '../../src/record/index.ts'
+import { NoAdapter } from '../../src/device.ts'
 import { attachCadence } from '../../src/stream/index.ts'
 import { matchVideo } from '../../src/stream/colour.ts'
 import { hostReport } from '../../src/link/host-word.ts'
@@ -25,7 +26,7 @@ const mock = vi.hoisted(() => ({
   recheck: vi.fn(), exact: vi.fn(), openKeys: [] as number[],
 }))
 
-vi.mock('../../src/device.ts', () => ({ open: mock.device }))
+vi.mock('../../src/device.ts', async (original) => ({ ...await original<typeof import('../../src/device.ts')>(), open: mock.device }))
 vi.mock('../../src/completion.ts', () => ({ checkCompletion: vi.fn() }))
 vi.mock('../../src/source/decode.ts', () => ({ nativeFeed: mock.native, LEAD: 48 }))
 vi.mock('../../src/stream/decoder.ts', () => ({ decoderFrom: async () => ({}), packetReaders: () => vi.fn() }))
@@ -2021,4 +2022,60 @@ it.for(['no ask', 'low-power'] as const)('opens the default adapter with no diag
   } finally {
     tapStop()
   }
+})
+
+it('can start analysis when the original video temporarily has no graphics adapter', async () => {
+  mock.device.mockRejectedValueOnce(new NoAdapter('no adapter for default'))
+  const { handle, sent } = setup()
+  handle(clock(1, 0, false))
+  handle(fragment(0, 73))
+  await nextTurn()
+  expect(mock.device.mock.calls).toEqual([['default'], ['default']])
+  expect(mock.open).toHaveBeenCalledOnce()
+  expect(sent.filter((m) => m.type === 'ready')).toHaveLength(1)
+  expect(sent.some((m) => m.type === 'original')).toBe(false)
+})
+
+it.for([true, false])('ends on a persistent graphics error, missing adapter: %s', async (missing) => {
+  const message = 'no adapter for default'
+  mock.device.mockRejectedValue(missing ? new NoAdapter(message) : new Error(message))
+  const { handle, sent } = setup()
+  handle(fragment(0, 73))
+  await nextTurn()
+  handle(fragment(73, 24))
+  await nextTurn()
+  expect(mock.device).toHaveBeenCalledTimes(missing ? 2 : 1)
+  expect(mock.open).not.toHaveBeenCalled()
+  expect(sent.filter((m) => m.type === 'original')).toEqual([{ type: 'original', reason: message }])
+})
+
+it('does not retry a missing display adapter after the scan started', async () => {
+  const { handle, sent } = setup()
+  handle(clock(1, 0, false))
+  handle(fragment(0, 73))
+  await nextTurn()
+  expect(mock.device).toHaveBeenCalledOnce()
+  mock.device.mockRejectedValueOnce(new NoAdapter('no display adapter'))
+  handle(clock(1, 0))
+  await nextTurn()
+  expect(mock.device).toHaveBeenCalledTimes(2)
+  expect(mock.begin).not.toHaveBeenCalled()
+  expect(sent.filter((m) => m.type === 'original')).toEqual([{ type: 'original', reason: 'no display adapter' }])
+})
+
+it.for(['stop', 'resume'] as const)('rechecks the clock before a second adapter request on %s', async (action) => {
+  const attempt = Promise.withResolvers<never>()
+  mock.device.mockReturnValueOnce(attempt.promise)
+  const { handle, fail } = setup()
+  handle(fragment(0, 73))
+  await nextTurn()
+  handle({ ...clock(2, 0, false), background: true })
+  attempt.reject(new NoAdapter('no adapter for default'))
+  await nextTurn()
+  expect(mock.device).toHaveBeenCalledOnce()
+  if (action === 'stop') fail('closed')
+  else handle(clock(3, 0, false))
+  await nextTurn()
+  expect(mock.device).toHaveBeenCalledTimes(action === 'stop' ? 1 : 2)
+  expect(mock.open).toHaveBeenCalledTimes(action === 'stop' ? 0 : 1)
 })

@@ -1085,6 +1085,12 @@ The worker has no source URL, stored measurements, episode index or per-title de
 It can load an optional decoder supplied by the host.
 The video element owns time and sound. Falling behind cannot delay a media append.
 
+If the initial scan finds no graphics adapter, make one more request
+while the session is active and visible. The video can start while the
+browser restores graphics service. A second absence, a rejected request,
+a fallback adapter or a lost device leaves the original video in control.
+Never repeat a display request or reuse results after a device loss.
+
 **Source, measurement and display dimensions.** Read the visible sample counts from the
 video sample entry. Validate the identity track matrix, pixel aspect and track display
 size separately. The decoder may pad coding blocks. Its visible frame must still have

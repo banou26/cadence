@@ -317,7 +317,8 @@ describe('the alignments on a recording card', () => {
       if (call.startsWith('mapAsync ')) { reads.push(submitted); submitted = 0 }
     }
     const probe = Array<number>(Math.ceil(points / 32768)).fill(1)
-    expect(reads).toEqual([1, ...probe, span, 1, span, span, 1])
+    // The first solve runs alone to learn its price. Then a whole step shares one wait.
+    expect(reads).toEqual([1, ...probe, span, 1, 2 * span + 1])
     expect(al.stats.timed).toBe(al.stats.submits)
     expect(al.stats.paced).toBe(al.stats.submits)
     expect(al.stats.gpuMs).toBeCloseTo(r.now(), 8)
@@ -360,8 +361,46 @@ describe('the alignments on a recording card', () => {
     expect(al.stats.longestGpu).toBeCloseTo(6.4)
     expect(al.stats.gpuMs).toBeCloseTo(r.now(), 8)
     expect(al.stats.submits).toBe(27)
-    // Only the four quarters containing the slowdown shared a readback.
-    expect(r.calls.filter((c) => c.startsWith('mapAsync '))).toHaveLength(24)
+    // Only the seven quarters up to the slowdown shared a readback.
+    expect(r.calls.filter((c) => c.startsWith('mapAsync '))).toHaveLength(21)
+  })
+
+  it.for([
+    // A quarter of 1.28 ms: the time ends a series. One of 0.32 ms: the number of submits does.
+    { ns: 40000, longest: 11 },
+    { ns: 10000, longest: 16 },
+  ])('shares a wait across steps within 12 ms and 16 submits at %o', async ({ ns, longest }) => {
+    const r = recorder({ timestamps: true, rate: (label) => label === 'measure sums' ? ns : 100 })
+    selectedPoints(r, 131071)
+    const times = alignmentTimes(12)
+    // A card this slow never packs, even when the quarters of one chunk are cheap.
+    for (let i = 0; i < 32; i++) times.packer.seen(1, 2, true)
+    const map = storage(r.g.device, 512 * 256 * 4)
+    const job = { m: IDENTITY_MATRIX, map, width: 512, factor: 1, cells: 512 * 256 }
+    const al = await alignOn(r.g, () => undefined, times)
+    const align = () => al.align({ w: 512, h: 256, a: map, b: map }, [job, job], 'translation', 0.02, 6)
+    await align()
+    const first = { ...al.stats }, from = r.calls.length
+    await align()
+    al.destroy()
+    map.destroy()
+    const series = []
+    let submits = 0
+    for (const call of r.calls.slice(from)) {
+      if (call.startsWith('submit ')) submits++
+      if (call.startsWith('mapAsync ')) { series.push(submits); submits = 0 }
+    }
+    // Each of the 6 steps still takes 8 quarters and a solve, after one preparation.
+    expect(series.reduce((a, b) => a + b)).toBe(1 + 6 * 9)
+    expect(al.stats.submits - first.submits).toBe(1 + 6 * 9)
+    expect(Math.max(...series)).toBe(longest)
+    // The preparation and the first job's quarters are measured alone. No later submit is.
+    expect(series.slice(0, 5)).toEqual([1, 1, 1, 1, 1])
+    expect(Math.min(...series.slice(5))).toBeGreaterThan(1)
+    expect(al.stats.steps).toBe(12)
+    expect(al.stats.timed).toBe(al.stats.submits)
+    expect(al.stats.gpuMs).toBeCloseTo(r.now(), 8)
+    expect(al.stats.reads).toBe(2)
   })
 
   it.for([true, false])('one wait per submit, including the last states of each group (timestamps %s)', async (timestamps) => {

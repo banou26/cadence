@@ -1023,6 +1023,91 @@ describe('Cadence attached to a host player', () => {
     },
   )
 
+  // The clock stands at 1 from 1000 ms. At 1070 ms the video reports the drawing at 1.083, and the overlay goes there.
+  const led = (opening = 0.98) => {
+    const r = rig()
+    const at = { surface: 1.083 }
+    vi.stubGlobal('VideoFrame', function () { return { timestamp: at.surface * 1e6, close: () => {} } })
+    const now = vi.spyOn(performance, 'now').mockReturnValue(1084)
+    r.start()
+    r.enter(opening)
+    const join = { shot: 0, pts: null }
+    r.picture(1, 1.02, { join })
+    r.picture(1.015, 1.042, { join })
+    r.picture(1.042, 1.07, { join })
+    r.picture(1.06, 1.083, { join })
+    const frame = r.picture(1.083, 1.103, { join, edge: { pts: 1.083, side: 'first' } })
+    r.picture(1.1, 1.125, { join, edge: { pts: 1.083, side: 'last' } })
+    for (const wall of [1000, 1016, 1033, 1050]) r.tick(1, wall)
+    expect(r.canvas.hidden).toBe(false)
+    r.present(1.083, 1070)
+    r.tick(1, 1084)
+    return { ...r, at, now, frame }
+  }
+
+  it('lets go of the last confirmed drawing when the video stalls as well', () => {
+    const r = led()
+    expect(r.receive).toHaveBeenLastCalledWith(r.frame)
+    r.tick(1, 1149)
+    expect(r.canvas.hidden).toBe(false)
+    r.tick(1, 1151)
+    expect(r.canvas.hidden).toBe(true)
+    r.c.destroy()
+    vi.restoreAllMocks()
+  })
+
+  it.for([16, 48, 90])('uncovers the next shot when the clock is late and the page misses %i ms at the cut', (gap) => {
+    const r = led()
+    const go = (wall: number) => {
+      r.now.mockReturnValue(wall)
+      r.tick(1.002 + (wall - 1117) / 1000, wall)
+    }
+    // The clock moves again 100 ms behind. The pan ends at 1.125 and the video waits on the next shot.
+    r.at.surface = 1.125
+    r.now.mockReturnValue(1117)
+    r.present(1.125, 1117, 1133)
+    go(1117)
+    for (let wall = 1117 + gap; wall < 1300; wall += 16) {
+      go(wall)
+      expect(r.canvas.hidden, `${wall} ms`).toBe(true)
+    }
+    r.c.destroy()
+    vi.restoreAllMocks()
+  })
+
+  it.for([16, 48, 90])('uncovers the next shot when the clock runs 100 ms late and the page misses %i ms at the cut', (gap) => {
+    const r = rig()
+    let surface = 1
+    vi.stubGlobal('VideoFrame', function () { return { timestamp: surface * 1e6, close: () => {} } })
+    const now = vi.spyOn(performance, 'now')
+    const go = (wall: number) => {
+      now.mockReturnValue(wall)
+      r.tick((wall - 100) / 1000, wall)
+    }
+    r.start()
+    r.enter(0.88)
+    const join = { shot: 0, pts: null }
+    for (let at = 0.9; at < 1.12; at += 0.02) r.picture(at, at + 0.02, { join })
+    for (let wall = 1000; wall <= 1100; wall += 16) go(wall)
+    expect(r.canvas.hidden).toBe(false)
+    // The clock never stops, so nothing leads the overlay. The pan ends at 1.12 in the video.
+    surface = 1.12
+    r.present(1.12, 1104, 1104)
+    for (let wall = 1104 + gap; wall < 1240; wall += 16) {
+      go(wall)
+      expect(r.canvas.hidden, `${wall} ms`).toBe(true)
+    }
+    r.c.destroy()
+    vi.restoreAllMocks()
+  })
+
+  it('needs a measured step of the clock before it leads the overlay', () => {
+    const r = led(0.8)
+    expect(r.receive).not.toHaveBeenCalledWith(r.frame)
+    r.c.destroy()
+    vi.restoreAllMocks()
+  })
+
   it('uses refresh time between coarse media clock readings and stops when the video stalls', () => {
     const r = rig()
     r.start()

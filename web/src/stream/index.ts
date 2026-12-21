@@ -376,6 +376,15 @@ export const attachCadence = ({
       frame?.close()
     }
   }
+  // Where the uninterrupted pictures of the pan on screen end.
+  const runEnd = () => {
+    let through = to
+    for (const p of queue) {
+      if (p.join.shot !== joined || p.notBefore !== lastStart || p.from > through) break
+      through = p.to
+    }
+    return through
+  }
   // A tiny change in currentTime need not be the full delay of a drawing.
   // Only a due presentation and the video together can confirm its boundary.
   // An undefined result means playback reached a gap, a cut or a video hold.
@@ -435,8 +444,8 @@ export const attachCadence = ({
     }
     const elapsed = (wall - changedAt) / 1000 * video.playbackRate
     const limit = raw + Math.min(2 * HALF_FRAME, step + HALF_FRAME) + 0.0011
-    const current = presented && presented.expected <= wall + 1 &&
-      (wall - presented.wall) * video.playbackRate <= 42 ? presented : undefined
+    const last = presented && presented.expected <= wall + 1 ? presented : undefined
+    const current = last && (wall - last.wall) * video.playbackRate <= 42 ? last : undefined
     // The surface can trail alternate reports. Check distinct drawings at
     // their display time, since a report may arrive one refresh early.
     if (disputed && current && (current.delayedUntil ?? current.expected) <= wall + 1 && current.pts > disputed.pts + 0.0011) {
@@ -449,7 +458,10 @@ export const attachCadence = ({
     const boundary = copyBoundary(raw, limit, wall, presented?.awaitingCopy ? presented : current)
     const awaitingCopy = presented?.awaitingCopy
     const reached = boundary ?? raw
-    const gap = boundary === undefined
+    // An old report cannot confirm a drawing. But the video only moves forward: while the clock
+    // is behind that report, it still proves that the video has left this pan.
+    const shown = current ?? (last && raw < last.pts ? last : undefined)
+    const gap = boundary === undefined || (!current && !!shown && !canvas.hidden && runEnd() <= shown.pts + 0.0011)
     // A due but disputed report can retire the old drawing. It cannot
     // authorize a new one or repeated handoffs between nearby holds.
     const conflict = presented?.conflict !== undefined && raw < presented.conflict
@@ -523,7 +535,7 @@ export const attachCadence = ({
     }
     // Retire the previous drawing at a gap, but let the new one use its
     // normal entry check on this refresh before exposing the video.
-    const passed = (end: number) => !awaitingCopy && current && end <= current.pts + 0.0011
+    const passed = (end: number) => !awaitingCopy && shown && end <= shown.pts + 0.0011
     const overtaken = (p: Queued) => (gap || p.sourceOnly || (canvas.hidden && p === afterCopy)) && passed(p.to)
     while (queue.length && (entry(queue[0]!) === null || overtaken(queue[0]!) ||
       (queue[0]!.to <= time && !matches(queue[0]!, 'last')))) {

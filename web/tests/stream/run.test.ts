@@ -16,7 +16,7 @@ import { session } from '../../src/stream/run.ts'
 import { UnverifiedPictures } from '../../src/stream/unverified.ts'
 import { outputSpan, pieceAt } from '../../src/stream/pieces.ts'
 import type { PlaybackShot } from '../../src/stream/selection.ts'
-import { displayInterval, feedOf, frameOffset } from '../../src/stream/window.ts'
+import { displayInterval, feedOf, frameOffset, MAX_BYTES } from '../../src/stream/window.ts'
 
 const mock = vi.hoisted(() => ({
   codec: 'avc1.640028',
@@ -449,8 +449,8 @@ it('probes a retained group when the decoder load outlasts the first group in th
   const loading = Promise.withResolvers<never>()
   mock.size = { codedWidth: 3840, codedHeight: 2160 }
   mock.portable.mockReturnValueOnce(loading.promise)
-  // Reuse the same payload to fill the 96 MiB packet budget without allocating it all.
-  mock.packet = new Uint8Array(1024 * 1024)
+  // Reuse one payload to overflow the packet budget without allocating it all.
+  mock.packet = new Uint8Array(Math.floor(MAX_BYTES / 96))
   const { handle, sent } = setup(-10, '/decoder.wasm')
   handle(fragment(0, 25))
   await vi.waitFor(() => expect(mock.portable).toHaveBeenCalledOnce())

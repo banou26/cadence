@@ -41,6 +41,7 @@ const optional = [
   { id: 'dvd-clock', size: [720, 480], sd: true, ratio: '8/9', overlay: [720, 540] },
   { id: 'hd-clock', size: [1280, 720] },
   { id: 'uhd-clock', size: [3840, 2160] },
+  { id: 'remux-clock', size: [1920, 1080], rate: '40M' },
 ] as const
 
 // A silent audio track still drives the media clock. Removing it, or waiting
@@ -123,11 +124,14 @@ export const checkSizes = async (context: BrowserContext, origin: string, source
       const codec = large ? ['-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-tune', 'zerolatency'] : 'hevc' in c
         ? ['-c:v', 'libx265', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p10le', '-x265-params', 'log-level=error:pools=1:frame-threads=2:open-gop=0:scenecut=0']
         : ['-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-x264-params', 'open-gop=0:scenecut=0']
+      // Filler data pads every second to the full rate, as large as a Blu-ray picture stream gets.
+      const quality = 'rate' in c ? ['-b:v', c.rate, '-minrate', c.rate, '-maxrate', c.rate, '-bufsize', c.rate, '-nal-hrd', 'cbr']
+        : ['-crf', large ? '20' : '16']
       const input = clock ? ['-i', source, '-t', '58.559', '-map', '0:v:0', '-map', '0:a:0']
         : ['-ss', '14.014', '-i', source, '-t', '6.507']
       execFileSync('ffmpeg', ['-v', 'error', '-nostdin', '-y', '-threads', '2', ...input,
         '-filter_threads', '2', '-vf', filters.join(','), '-c:a', clock ? 'copy' : 'aac', ...codec, '-threads', '2',
-        '-crf', large ? '20' : '16', '-g', large ? '12' : clock ? '48' : '24', '-bf', large ? '0' : '3',
+        ...quality, '-g', large ? '12' : clock ? '48' : '24', '-bf', large ? '0' : '3',
         '-color_range', 'tv', '-colorspace', matrix, '-color_primaries', matrix, '-color_trc', matrix, file],
       { timeout: 180_000 })
       const page = await context.newPage()

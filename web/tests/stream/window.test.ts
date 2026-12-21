@@ -258,6 +258,20 @@ describe('the rolling stream', () => {
     }
   })
 
+  // Drop a pan's first picture while it plays and the original returns until the next cut.
+  it.for([[8, 48], [24, 240], [40, 24], [50, 48]])('keeps the longest pan while it plays at %i Mb/s in groups of %i', ([rate, length]) => {
+    const s = windowOf(track, 0)
+    const second = rate! * 1e6 / 8
+    const data = new Uint8Array(Math.round(second * 1001 / 24000))
+    // The player loads 30 seconds ahead. Chrome holds about 150 MB of one video.
+    const ahead = Math.min(30, 150e6 / second)
+    let n = 0
+    for (let at = 0; at < 150; at++) {
+      for (; n * 1001 / 24000 < at + ahead; n++) append(s, [{ ...sample(n, n % length! === 0), data }])
+      expect(timeAt(s, Math.max(0, Math.floor(at * 24000 / 1001) - 359)), `${at} s`).toBeDefined()
+    }
+  })
+
   it('uses one WebCodecs reader across small ready groups with full lookahead', () => {
     const s = windowOf(track, 0)
     for (let n = 0; n < 240; n += 12) append(s, group(n, 12))
@@ -518,11 +532,11 @@ describe('the rolling stream', () => {
     })
 
   it('still ends a started run whose groups the byte budget released when a group with a lost picture follows', () => {
-    const packet = new Uint8Array(1024 * 1024)
+    const packet = new Uint8Array(Math.floor(MAX_BYTES / 96))
     const big = <T extends { data: Uint8Array }>(x: T) => ({ ...x, data: packet })
     const { s, next } = sought()
     append(s, next.map(big))
-    // The open key 10850 comes without 10851. Its 80 pictures of 1 MiB push the run's only group out of the budget.
+    // The open key 10850 comes without 10851. Its 80 pictures push the run's only group out of the budget.
     const holed = [{ ...sample(10850, true), open: true }, ...Array.from({ length: 79 }, (_, i) => sample(10852 + i))]
     append(s, holed.map(big))
     expect([s.groups, s.origin, s.next, s.pending.length, s.bytes]).toEqual([[], sample(10825).time, 25, 80, 80 * packet.byteLength])
@@ -568,7 +582,7 @@ describe('the rolling stream', () => {
     expect(timeAt(s, 1)).toBeUndefined()
     expect(await old.feed.data(1)).toEqual(Uint8Array.of(1))
     expect(s.bytes).toBeLessThanOrEqual(90 * 24)
-    const packet = new Uint8Array(1024 * 1024)
+    const packet = new Uint8Array(Math.floor(MAX_BYTES / 96))
     const big = windowOf(track, 0)
     append(big, group(0, 120).map((x, i) => ({ ...x, key: i % 20 === 0, data: packet })))
     expect(big.bytes).toBeLessThanOrEqual(MAX_BYTES)

@@ -149,9 +149,10 @@ original. In the first two, each camera step equals the spacing of the lines.
 For extra coverage, request `vcd palwide anamorphic-hd 360p 540p square portrait360 cinema qhd`.
 The first three exercise non-square pixels on 352 by 240, 720 by 576 and 1440 by 1080 sources.
 
-For a real-time check, append `dvd-clock hd-clock uhd-clock`. Each case starts
+For a real-time check, append `dvd-clock hd-clock uhd-clock remux-clock`. Each case starts
 playing as soon as the video is ready, with the silent AAC track driving the clock.
-The three inputs are anamorphic 720 by 480, 1280 by 720 and 3840 by 2160.
+The first three inputs are anamorphic 720 by 480, 1280 by 720 and 3840 by 2160.
+`remux-clock` is 1920 by 1080 at a constant 40 Mb/s, the top rate of a Blu-ray video.
 Each case requires the overlay at the correct display size on all three pans,
 all 150, 180 and 120 pictures respectively, and less than one second of
 drift over the 58.56-second video. The checks can miss deadlines on a busy

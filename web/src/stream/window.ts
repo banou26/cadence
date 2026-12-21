@@ -23,8 +23,8 @@ export type Window = {
 /** How far before a selected shot the renderer can start preparing the source, in media seconds. */
 export const displayLead = (rate: number, track: VideoTrack) => Math.max(1, rate) * (largePicture(displaySize(track.config)) ? 5 : 3)
 
-// The player loads 30 seconds ahead, up to the 150 MB Chrome holds of one video, and a pan
-// on screen can have begun 15 seconds ago. Both must fit at Blu-ray bitrates.
+// The player loads 30 seconds ahead, and a pan on screen can have begun 15 seconds ago.
+// Both fit up to 40 Mb/s, the top rate of a Blu-ray video.
 export const MAX_BYTES = 256 * 1024 * 1024
 const MAX_GROUP = 24 * 20
 const KEEP = 24 * 90

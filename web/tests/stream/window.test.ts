@@ -259,15 +259,14 @@ describe('the rolling stream', () => {
   })
 
   // Drop a pan's first picture while it plays and the original returns until the next cut.
-  it.for([[8, 48], [24, 240], [40, 24], [50, 48]])('keeps the longest pan while it plays at %i Mb/s in groups of %i', ([rate, length]) => {
+  it.for([[8, 48], [24, 240], [40, 24], [40, 48]])('keeps the longest pan while it plays at %i Mb/s in groups of %i', ([rate, length]) => {
     const s = windowOf(track, 0)
     const second = rate! * 1e6 / 8
     const data = new Uint8Array(Math.round(second * 1001 / 24000))
-    // The player loads 30 seconds ahead. Chrome holds about 150 MB of one video.
-    const ahead = Math.min(30, 150e6 / second)
     let n = 0
     for (let at = 0; at < 150; at++) {
-      for (; n * 1001 / 24000 < at + ahead; n++) append(s, [{ ...sample(n, n % length! === 0), data }])
+      // The player loads 30 seconds ahead.
+      for (; n * 1001 / 24000 < at + 30; n++) append(s, [{ ...sample(n, n % length! === 0), data }])
       expect(timeAt(s, Math.max(0, Math.floor(at * 24000 / 1001) - 359)), `${at} s`).toBeDefined()
     }
   })

@@ -153,6 +153,8 @@ For a real-time check, append `dvd-clock hd-clock uhd-clock remux-clock`. Each c
 playing as soon as the video is ready, with the silent AAC track driving the clock.
 The first three inputs are anamorphic 720 by 480, 1280 by 720 and 3840 by 2160.
 `remux-clock` is 1920 by 1080 at a constant 40 Mb/s, the top rate of a Blu-ray video.
+Run that one with `webkit`. Chrome refuses to hold more than about 150 MB of a video.
+The example player then restarts its stream, so in Chromium the first two pans stay original.
 Each case requires the overlay at the correct display size on all three pans,
 all 150, 180 and 120 pictures respectively, and less than one second of
 drift over the 58.56-second video. The checks can miss deadlines on a busy

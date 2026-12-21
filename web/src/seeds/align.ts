@@ -1,7 +1,7 @@
 import type { Six } from './host.ts'
 import type { Job } from './transform.ts'
 
-import { bind, pipeline, storage, uniform } from '../device.ts'
+import { allOf, bind, pipeline, storage, uniform } from '../device.ts'
 import { f32 } from '../host.ts'
 import { lossInvs } from '../loss.ts'
 import alignWgsl from '../wgsl/align.wgsl?raw'
@@ -47,14 +47,19 @@ export const iterData = (inv: number, it: number, first: number) => {
   return new Uint8Array(d.buffer)
 }
 
-/** tracks._align on the card (spec 4.5): ten steps, each a sums pass and a solve pass, one job of the pace a step. */
-export const alignOn = async (device: GPUDevice) => {
+/** What `alignOn` runs, asked for at once. A caller can wait for them with its own. */
+export const alignPipes = (device: GPUDevice) => {
   const code = [arithmetic(), normal, alignWgsl].join('\n')
   const make = (entry: string) => pipeline(device, entry, code, {}, entry)
-  const pipes = {
-    sums: await make('sums'), solve: await make('solve'), clearUnion: await make('clearUnion'), uniteJobs: await make('uniteJobs'),
-    rowCounts: await make('rowCounts'), scan: await make('scan'), listRows: await make('listRows'), load: await make('load'), store: await make('store'),
-  }
+  return allOf({
+    sums: make('sums'), solve: make('solve'), clearUnion: make('clearUnion'), uniteJobs: make('uniteJobs'),
+    rowCounts: make('rowCounts'), scan: make('scan'), listRows: make('listRows'), load: make('load'), store: make('store'),
+  })
+}
+
+/** tracks._align on the card (spec 4.5): ten steps, each a sums pass and a solve pass, one job of the pace a step. */
+export const alignOn = async (device: GPUDevice) => {
+  const pipes = await alignPipes(device)
   const partial = storage(device, MOST_JOBS * (CHOSEN / LANES) * 20 * 4)
   const none = storage(device, 16)
   const dispatch = (pass: GPUComputePassEncoder, pipe: GPUComputePipeline, resources: (GPUBuffer | undefined)[], x: number, y = 1) => {

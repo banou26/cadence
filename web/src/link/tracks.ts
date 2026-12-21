@@ -6,7 +6,7 @@ import type { Gpu, Pace } from '../device.ts'
 import type { Matrix } from '../seeds/host.ts'
 import type { StrictJob, TrackOps } from './solve.ts'
 
-import { bind, pipeline, storage, uniform } from '../device.ts'
+import { allOf, bind, pipeline, storage, uniform } from '../device.ts'
 import { f32 } from '../host.ts'
 import { STEP } from '../pace.ts'
 import { IDENTITY_MATRIX } from '../seeds/host.ts'
@@ -16,7 +16,7 @@ import tracksWgsl from '../wgsl/tracks.wgsl?raw'
 import voteWgsl from '../wgsl/vote.wgsl?raw'
 import { type Card, quickReadings } from './card.ts'
 import { finer, inverse, mul } from './chains.ts'
-import { type alignmentTimes, alignOn } from './measure.ts'
+import { type alignmentTimes, alignOn, alignPipes } from './measure.ts'
 
 const CELLS = 32400
 /** ms a band of _search's cost table aims at (as _owned's and the alignments' submits) */
@@ -38,10 +38,14 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
   const { device } = g
   const code = arithmetic() + '\n' + voteWgsl + '\n' + tracksWgsl
   const make = (e: string) => pipeline(device, `tracks ${e}`, code, card.fullLuma ? { FULL_LUMA: 1 } : {}, e)
-  const pipes = {
-    strict: await make('strict'), free: await make('free'), packFree: await make('packFree'), splitFree: await make('splitFree'),
-    quarter: await make('quarter'), level: await make('level'), cost: await make('cost'), held: await make('held'), times: await make('times'),
-  }
+  // alignOn finds its own made.
+  const { pipes } = await allOf({
+    pipes: allOf({
+      strict: make('strict'), free: make('free'), packFree: make('packFree'), splitFree: make('splitFree'),
+      quarter: make('quarter'), level: make('level'), cost: make('cost'), held: make('held'), times: make('times'),
+    }),
+    align: alignPipes(device),
+  })
   const al = await alignOn(g, pace, times)
   const parts: GPUBuffer[] = []
   const strictPace = quickReadings()

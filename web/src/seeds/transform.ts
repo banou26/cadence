@@ -1,4 +1,4 @@
-import { bind, pipeline, storage, uniform } from '../device.ts'
+import { allOf, bind, pipeline, storage, uniform } from '../device.ts'
 import { TWIDDLES } from '../baked.ts'
 import { f32, H, unnormalized, W } from '../host.ts'
 import { arithmetic } from '../wgsl/arithmetic.ts'
@@ -81,27 +81,25 @@ export type Surfaces = { surfaces: GPUBuffer[], zoom: GPUBuffer, slots: GPUBuffe
 
 const binsOf = (w: number) => w / 2 + 1
 
-/** The maps, the transform and the peaks on one device: pipelines and tables made once. */
-export const transformOn = async (device: GPUDevice) => {
-  const zero = 0
+/** What `transformOn` runs, asked for at once. A caller can wait for them with its own. */
+export const transformPipes = (device: GPUDevice) => {
   const fft = (entry: string, n: number) => pipeline(device, `${entry} ${n}`, arithmetic() + '\n' + fftWgsl, { N: n }, entry)
   const maps = (entry: string) => pipeline(device, entry, arithmetic() + '\n' + mapsWgsl, {}, entry)
   const peak = (entry: string) => pipeline(device, entry, arithmetic() + '\n' + peaksWgsl, {}, entry)
-  const pipes = {
-    halveFrame: await maps('halveFrame'), halveMap: await maps('halveMap'), highpass: await maps('highpass'), means: await maps('means'),
-    zoomed: await maps('zoomed'), windowMeans: await fft('windowMeans', 960), tiles: await peak('tiles'), merge: await peak('merge'),
-    rowsForward: new Map<number, GPUComputePipeline>(), cols: new Map<number, GPUComputePipeline>(),
-    crossCols: new Map<number, GPUComputePipeline>(), rowsInverse: new Map<number, GPUComputePipeline>(),
-  }
-  for (const n of LENGTHS) {
-    pipes.cols.set(n, await fft('cols', n))
-    if ([960, 240, 480].includes(n)) {
-      pipes.rowsForward.set(n, await fft('rowsForward', n))
-      pipes.rowsInverse.set(n, await fft('rowsInverse', n))
-    } else {
-      pipes.crossCols.set(n, await fft('crossCols', n))
-    }
-  }
+  const each = (entry: string, lengths: number[]) => allOf(Object.fromEntries(lengths.map((n) => [n, fft(entry, n)])))
+  const widths = [960, 480, 240], heights = [540, 270, 135]
+  return allOf({
+    halveFrame: maps('halveFrame'), halveMap: maps('halveMap'), highpass: maps('highpass'), means: maps('means'),
+    zoomed: maps('zoomed'), windowMeans: fft('windowMeans', 960), tiles: peak('tiles'), merge: peak('merge'),
+    rowsForward: each('rowsForward', widths), cols: each('cols', LENGTHS),
+    crossCols: each('crossCols', heights), rowsInverse: each('rowsInverse', widths),
+  })
+}
+
+/** The maps, the transform and the peaks on one device: pipelines and tables made once. */
+export const transformOn = async (device: GPUDevice) => {
+  const zero = 0
+  const pipes = await transformPipes(device)
   const tables = new Map(LENGTHS.map((n) => [n, { perm: storage(device, permutation(n)), tw: storage(device, twiddles(n)), hann: storage(device, hann(n)) }]))
   const size = (w: number, h: number, count = 0, first = 0) => {
     const d = new DataView(new ArrayBuffer(32))
@@ -208,8 +206,8 @@ export const transformOn = async (device: GPUDevice) => {
     const u = batch(h, w, mapW, false)
     return [
       (pass) => dispatch(pass, pipes.windowMeans, [u, list, undefined, undefined, map, undefined, undefined, undefined, undefined, undefined, undefined, means], n),
-      (pass) => dispatch(pass, pipes.rowsForward.get(w)!, [u, list, t.perm, t.tw, map, means, c.hann, t.hann, spec], h, n),
-      (pass) => dispatch(pass, pipes.cols.get(h)!, [u, list, c.perm, c.tw, undefined, undefined, undefined, undefined, spec], binsOf(w), n),
+      (pass) => dispatch(pass, pipes.rowsForward[w]!, [u, list, t.perm, t.tw, map, means, c.hann, t.hann, spec], h, n),
+      (pass) => dispatch(pass, pipes.cols[h]!, [u, list, c.perm, c.tw, undefined, undefined, undefined, undefined, spec], binsOf(w), n),
     ]
   }
 
@@ -232,8 +230,8 @@ export const transformOn = async (device: GPUDevice) => {
     const t = tables.get(w)!, c = tables.get(h)!
     const u = batch(h, w, w, true)
     return [
-      (pass) => dispatch(pass, pipes.crossCols.get(h)!, [u, list, c.perm, c.tw, undefined, undefined, undefined, undefined, cross, specA, specB], binsOf(w), n),
-      (pass) => dispatch(pass, pipes.rowsInverse.get(w)!, [u, list, t.perm, t.tw, undefined, undefined, undefined, undefined, cross, undefined, undefined, surface], h, n),
+      (pass) => dispatch(pass, pipes.crossCols[h]!, [u, list, c.perm, c.tw, undefined, undefined, undefined, undefined, cross, specA, specB], binsOf(w), n),
+      (pass) => dispatch(pass, pipes.rowsInverse[w]!, [u, list, t.perm, t.tw, undefined, undefined, undefined, undefined, cross, undefined, undefined, surface], h, n),
     ]
   }
 
@@ -323,7 +321,7 @@ export const transformOn = async (device: GPUDevice) => {
     ;[n, 2, 1, 0, inverse ? 1 : 0].forEach((v, i) => d.setUint32(4 * i, v, true))
     const u = uniform(device, new Uint8Array(d.buffer))
     const list = items(device, Array.from({ length: count }, (_, i) => ({ map: 0, r0: 0, c0: 0, mean: 0, a: 0, b: 0, out: i })))
-    return (pass) => dispatch(pass, pipes.cols.get(n)!, [u, list, t.perm, t.tw, undefined, undefined, undefined, undefined, data], 1, count)
+    return (pass) => dispatch(pass, pipes.cols[n]!, [u, list, t.perm, t.tw, undefined, undefined, undefined, undefined, data], 1, count)
   }
 
   /** Overwrite every level, mean and spectrum in order. The previous pair must already be submitted. */

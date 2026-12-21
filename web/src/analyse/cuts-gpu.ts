@@ -13,7 +13,7 @@ import type { Repair } from '../source/host.ts'
 import type { Cells, Mask, Measured, Motion, Ops, Pair, Shift, State, Zoomed } from './cuts.ts'
 
 import { gpuWait } from '../completion.ts'
-import { bind, pipeline, storage, uniform } from '../device.ts'
+import { allOf, bind, pipeline, storage, uniform } from '../device.ts'
 import { stamps } from '../pace.ts'
 import { hann } from '../seeds/host.ts'
 import { permutation, twiddles } from '../seeds/transform.ts'
@@ -67,9 +67,12 @@ export const cutsOn = async (g: Gpu, debug = false) => {
   const { device } = g
   const code = arithmetic() + '\n' + smallWgsl
   const names = ['smallFull', 'smallRgba', 'lumaHalf', 'highpass', 'textured', 'thumbCodes', 'layoutCells', 'cells', 'peaks', 'blockScores', 'two', 'zoomed', 'arith'] as const
-  const pipes = Object.fromEntries(await Promise.all(names.map(async (n) => [n, await pipeline(device, `cuts ${n}`, code, {}, n)] as const))) as Record<typeof names[number], GPUComputePipeline>
+  const small = Object.fromEntries(names.map((n) => [n, pipeline(device, `cuts ${n}`, code, {}, n)])) as Record<typeof names[number], Promise<GPUComputePipeline>>
   const fft = (entry: string, n: number) => pipeline(device, `cuts ${entry} ${n}`, arithmetic() + '\n' + fftWgsl, { N: n }, entry)
-  const ff = { means: await fft('windowMeans', 240), rows: await fft('rowsForward', 240), cols: await fft('cols', 135), cross: await fft('crossCols', 135), inverse: await fft('rowsInverse', 240) }
+  const { pipes, ff } = await allOf({
+    pipes: allOf(small),
+    ff: allOf({ means: fft('windowMeans', 240), rows: fft('rowsForward', 240), cols: fft('cols', 135), cross: fft('crossCols', 135), inverse: fft('rowsInverse', 240) }),
+  })
 
   const buf = {
     small: storage(device, SLOTS * SMALL_WORDS * 4),

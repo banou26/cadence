@@ -3,7 +3,7 @@ import type { Submitter, Tally, Weighted } from '../submit.ts'
 import type { Matrix, Model, Seed, Six, Slot } from './host.ts'
 import type { Frame } from './transform.ts'
 
-import { bind, pipeline, storage, uniform } from '../device.ts'
+import { allOf, bind, pipeline, storage, uniform } from '../device.ts'
 import { f32, H, LEAST, median, noisePicks, POINTS, positions, share, strideOf, W } from '../host.ts'
 import { h64, tapOn, tapRead, tapStage } from '../stages.ts'
 import { arithmetic } from '../wgsl/arithmetic.ts'
@@ -11,9 +11,9 @@ import identityWgsl from '../wgsl/identity.wgsl?raw'
 import intervalWgsl from '../wgsl/interval.wgsl?raw'
 import pairsWgsl from '../wgsl/pairs.wgsl?raw'
 import selectWgsl from '../wgsl/select.wgsl?raw'
-import { alignOn, jobData, sixOfJob } from './align.ts'
+import { alignOn, alignPipes, jobData, sixOfJob } from './align.ts'
 import { best, cover, IDENTITY_MATRIX, matrixOf, moves, pairBytes, quantile, reachOf, SCALES, seedsOf, sixOf, weakest, zoomStart } from './host.ts'
-import { transformOn } from './transform.ts'
+import { transformOn, transformPipes } from './transform.ts'
 
 /** What a shot's candidates hold for the slices that follow (spec 9): per linked pair its frames, whether the bound
  * skipped it (B under LEAST: the identity alone, by proof), its B, and its candidates (0 the identity) with their
@@ -49,16 +49,21 @@ const sixOfSeed = (s: Seed): Six => (s.model === 'identity' ? IDENTITY_SIX : six
 /** The seeds and the reach on one adapter: pipelines and tables made once. */
 export const seedsOn = async (g: Gpu) => {
   const { device } = g
+  const make = (code: string, entry: string) => pipeline(device, entry, arithmetic() + '\n' + code, {}, entry)
+  // The transform and the alignment find theirs made. If one fails, no buffer has been made yet.
+  const { pipes } = await allOf({
+    transform: transformPipes(device),
+    align: alignPipes(device),
+    pipes: allOf({
+      prepRange: make(pairsWgsl, 'prepRange'), prepAround: make(pairsWgsl, 'prepAround'),
+      energies: make(pairsWgsl, 'energies'), decisive: make(pairsWgsl, 'decisive'),
+      gains: make(pairsWgsl, 'gains'), rbest: make(pairsWgsl, 'rbest'), okKeys: make(pairsWgsl, 'okKeys'), ranks: make(pairsWgsl, 'ranks'),
+      histogram: make(selectWgsl, 'histogram'), choose: make(selectWgsl, 'choose'),
+      reading: make(intervalWgsl + '\n' + identityWgsl, 'reading'), bound: make(intervalWgsl + '\n' + identityWgsl, 'bound'),
+    }),
+  })
   const t = await transformOn(device)
   const al = await alignOn(device)
-  const make = (code: string, entry: string) => pipeline(device, entry, arithmetic() + '\n' + code, {}, entry)
-  const pipes = {
-    prepRange: await make(pairsWgsl, 'prepRange'), prepAround: await make(pairsWgsl, 'prepAround'),
-    energies: await make(pairsWgsl, 'energies'), decisive: await make(pairsWgsl, 'decisive'),
-    gains: await make(pairsWgsl, 'gains'), rbest: await make(pairsWgsl, 'rbest'), okKeys: await make(pairsWgsl, 'okKeys'), ranks: await make(pairsWgsl, 'ranks'),
-    histogram: await make(selectWgsl, 'histogram'), choose: await make(selectWgsl, 'choose'),
-    reading: await make(intervalWgsl + '\n' + identityWgsl, 'reading'), bound: await make(intervalWgsl + '\n' + identityWgsl, 'bound'),
-  }
   const xs = storage(device, new Float32Array([...positions(W), ...positions(H)]))
   const dummy = storage(device, 16)
   const r0 = storage(device, POINTS * 4)

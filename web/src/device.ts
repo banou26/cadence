@@ -163,6 +163,16 @@ export const pipeline = (
   return result
 }
 
+/** What a named set of promises gives, all of them waited for, or the first failure in the set's order.
+ * A compile in flight holds error scopes open on the device. Leaving at the first failure would let the caller
+ * pop those in place of its own. */
+export const allOf = async <T extends Record<string, Promise<unknown>>>(set: T) => {
+  await Promise.allSettled(Object.values(set))
+  const out: Record<string, unknown> = {}
+  for (const name in set) out[name] = await set[name]
+  return out as { [K in keyof T]: Awaited<T[K]> }
+}
+
 /** A bind group whose binding i is resources[i]; a hole is a binding the entry point does not use. */
 export const bind = (device: GPUDevice, pipe: GPUComputePipeline, resources: (GPUBuffer | GPUBindingResource | undefined)[], group = 0) =>
   device.createBindGroup({

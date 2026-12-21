@@ -9,7 +9,7 @@ import type { Gpu, Pace } from '../device.ts'
 import type { Matrix } from '../seeds/host.ts'
 
 import { gpuWait, mapForRead } from '../completion.ts'
-import { bind, pipeline, storage, uniform } from '../device.ts'
+import { allOf, bind, pipeline, storage, uniform } from '../device.ts'
 import { f32 } from '../host.ts'
 import { lossInvs } from '../loss.ts'
 import { STEP } from '../pace.ts'
@@ -146,14 +146,19 @@ export const fullQuarter = (previous: number | undefined, points: number, ms: nu
  * the limit on combined work while retaining the same stall detection. */
 export const alignmentTimes = (limit = ALIGN_AIM) => ({ limit, levels: new Map<number, { prep: number, step: number, quarter?: number }>(), packer: packerOf() })
 
+/** What `alignOn` runs, asked for at once. A caller can wait for them with its own. */
+export const alignPipes = (device: GPUDevice) => {
+  const code = [arithmetic(), normal, measureWgsl].join('\n')
+  const make = (e: string) => pipeline(device, `measure ${e}`, code, {}, e)
+  return allOf({ sums: make('sums'), unite: make('unite'), rowCounts: make('rowCounts'), scan: make('scan'), rowScan: make('rowScan'), listRows: make('listRows'), step: make('step') })
+}
+
 /** Align jobs on this shot's maps, sharing the device's timings when its own clock is available.
  * A caller can supply weights in job order directly in `weights` for one chunk. Use its exact offsets.
  * The next alignment can overwrite the buffer. */
 export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof alignmentTimes>) => {
   const { device } = g
-  const code = [arithmetic(), normal, measureWgsl].join('\n')
-  const make = (e: string) => pipeline(device, `measure ${e}`, code, {}, e)
-  const pipes = { sums: await make('sums'), unite: await make('unite'), rowCounts: await make('rowCounts'), scan: await make('scan'), rowScan: await make('rowScan'), listRows: await make('listRows'), step: await make('step') }
+  const pipes = await alignPipes(device)
   const chosen = storage(device, 131072 * 4)
   const partial = storage(device, MOST * 128 * 20 * 4)
   const head = storage(device, 16)

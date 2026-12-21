@@ -3,7 +3,7 @@ import type { Pace } from '../pace.ts'
 import type { Found, Linked, Noise } from '../seeds/index.ts'
 import type { Job } from '../submit.ts'
 
-import { bind, pipeline, scoped, storage, uniform } from '../device.ts'
+import { allOf, bind, pipeline, scoped, storage, uniform } from '../device.ts'
 import { clip, ended, f32, H, IDENTITY, LONGEST, median, MOVES, noisePicks, PIXELS, POINTS, positions, share, STOP_SEEDED, strideOf, SUPPORT, W, linspaceLong } from '../host.ts'
 import { pacer } from '../pace.ts'
 import { seedsOn } from '../seeds/index.ts'
@@ -74,14 +74,14 @@ export const scout = async (g: Gpu, pace: Pace = pacer(), before?: BeforeSubmit)
   const { device } = g
   const sub = submitter(g, pace, before)
   const make = (code: string, entry: string) => pipeline(device, entry, arithmetic() + '\n' + code, {}, entry)
-  const pipes = {
-    samples: await make(intervalWgsl + '\n' + stillWgsl, 'samples'),
-    count: await make(intervalWgsl + '\n' + stillWgsl, 'count'),
-    histogram: await make(selectWgsl, 'histogram'),
-    choose: await make(selectWgsl, 'choose'),
-    reading: await make(intervalWgsl + '\n' + identityWgsl, 'reading'),
-    bound: await make(intervalWgsl + '\n' + identityWgsl, 'bound'),
-  }
+  const pipes = await allOf({
+    samples: make(intervalWgsl + '\n' + stillWgsl, 'samples'),
+    count: make(intervalWgsl + '\n' + stillWgsl, 'count'),
+    histogram: make(selectWgsl, 'histogram'),
+    choose: make(selectWgsl, 'choose'),
+    reading: make(intervalWgsl + '\n' + identityWgsl, 'reading'),
+    bound: make(intervalWgsl + '\n' + identityWgsl, 'bound'),
+  })
   const xs = storage(device, new Float32Array([...positions(W), ...positions(H)]))
   const keys = storage(device, 8 * STILL_LEN * 4)
   const hist = storage(device, 8 * 256 * 4)

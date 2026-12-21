@@ -148,9 +148,15 @@ The `stripes`, `faint` and `fine` controls add fixed lines that must keep the sh
 original. In the first two, each camera step equals the spacing of the lines.
 For extra coverage, request `vcd palwide anamorphic-hd 360p 540p square portrait360 cinema qhd`.
 The first three exercise non-square pixels on 352 by 240, 720 by 576 and 1440 by 1080 sources.
-The optional `uhd-clock` case plays all three pans of the synthetic file in real time
-at 3840 by 2160 with the silent soundtrack. It requires a visible overlay on each pan
-and less than one second of drift between wall time and video time in 58 seconds.
+
+For a real-time check, append `dvd-clock hd-clock uhd-clock`. Each case starts
+playing as soon as the video is ready, with the silent AAC track driving the clock.
+The three inputs are anamorphic 720 by 480, 1280 by 720 and 3840 by 2160.
+Each case requires the overlay at the correct display size on all three pans,
+all 150, 180 and 120 pictures respectively, and less than one second of
+drift over the 58.56-second video. The checks can miss deadlines on a busy
+or slower GPU. The short pan tests above wait for analysis before playing.
+
 The tests require FFmpeg with libx264 and libx265 and a current [decoder](decoder/README.md).
 Request `8k` explicitly on a machine that plays 7680 by 4320 AVC. This case
 checks the GPU size limit and requires extra memory.

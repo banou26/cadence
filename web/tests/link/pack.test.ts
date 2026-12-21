@@ -17,6 +17,25 @@ describe('the alignments\' packs', () => {
     expect(packOf(() => slow!, 0, 8, 40).n).toBe(1)
   })
   const fast = (p: ReturnType<typeof packerOf>) => { for (let k = 0; k < 3; k++) p.seen(1, 0.2, true) }
+  it('shares a wait only for individually submitted quarters within the time budget', () => {
+    const p = packerOf()
+    expect(p.canShareWait(0.2)).toBe(false)
+    expect(p.canShareWait(1)).toBe(false)
+    expect(p.canShareWait(1.01)).toBe(true)
+    expect(p.canShareWait(3)).toBe(true)
+    expect(p.canShareWait(3.01)).toBe(false)
+    expect(p.canShareWait(Infinity)).toBe(false)
+    fast(p)
+    expect(p.canShareWait(0.2)).toBe(false)
+    p.seen(1, 2, true)
+    p.seen(1, 2, true)
+    expect(p.canShareWait(0.2)).toBe(true)
+    p.seen(1, 81, false)
+    expect(p.canShareWait(2)).toBe(false)
+    p.nextShot()
+    expect(p.canShareWait(2)).toBe(true)
+  })
+
   it('packs once three lone quarters are timed, and one slow lone quarter does not unpack the shot', () => {
     const p = packerOf(40, 1)
     p.seen(1, 0.2, true)

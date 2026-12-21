@@ -82,6 +82,9 @@ export const packerOf = (aim = ALIGN_AIM, unit = PACK_UNIT) => {
   const packs = () => !off && samples >= 3 && !(slow >= 2 && 4 * slow >= samples)
   return {
     packs,
+    // A slow device still submits each quarter separately. Once the price is
+    // known, four such submissions can share a wait within 12 ms of work.
+    canShareWait: (ms: number) => !off && ms <= 3 && (ms > unit || (samples >= 3 && !packs())),
     /** A stall ends packing for its shot. Start growth again on the next one, keeping the card's lone readings. */
     nextShot: () => { if (off) grown = 0; off = false },
     /** the most estimated ms the next submit may pack (0: one unit) */
@@ -134,8 +137,9 @@ const QUARTER_POINTS = 32 * 1024
 export const fullQuarter = (previous: number | undefined, points: number, ms: number) =>
   points < QUARTER_POINTS ? previous : Math.max(previous ?? 0, ms + STEP)
 
-/** A single device's alignment timings. Only measurements survive the end of a shot. */
-export const alignmentTimes = () => ({ levels: new Map<number, { prep: number, step: number, quarter?: number }>(), packer: packerOf() })
+/** Share one device's timing estimates across shots. A live player can lower
+ * the limit on combined work while retaining the same stall detection. */
+export const alignmentTimes = (limit = ALIGN_AIM) => ({ limit, levels: new Map<number, { prep: number, step: number, quarter?: number }>(), packer: packerOf() })
 
 /** Align jobs on this shot's maps, sharing the device's timings when its own clock is available.
  * A caller can supply weights in job order directly in `weights` for one chunk. Use its exact offsets.
@@ -159,24 +163,31 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
   const query = g.timestamps ? device.createQuerySet({ type: 'timestamp', count: 2 }) : undefined
   const resolved = query && device.createBuffer({ size: 16, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC })
   const staging = device.createBuffer({ size: CHUNKS * 1024 + 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
-  // One map waits for the submit. The final submit of a group returns the states and its timestamps together.
-  const timedSubmit = async (e: GPUCommandEncoder, stateBytes: number, units: Unit[], before: GPUCommandBuffer[] = []) => {
+  // Every submission gets its own timing pair. Independent quarters can
+  // wait on the last copy together without changing their command buffers.
+  const timedSubmit = async (commands: GPUCommandEncoder[], stateBytes: number, units: Unit[], before: GPUCommandBuffer[] = []) => {
     const first = units[0]!
-    const what = units.length === 1 ? kind(first) : undefined
+    const what = units.length === 1 || commands.length > 1 ? kind(first) : undefined
     const probe = query && units.length === 1 && first[1] === 0 && first[2] === 0
-    if (stateBytes) e.copyBufferToBuffer(stateBuf, 0, staging, 0, stateBytes)
-    if (query) { e.resolveQuerySet(query, 0, 2, resolved!, 0); e.copyBufferToBuffer(resolved!, 0, staging, stateBytes, 16) }
-    // A lone first quarter returns head[2] alongside the timestamps. A group's last unit is always a solve.
-    if (probe) e.copyBufferToBuffer(head, 8, staging, 16, 4)
-    const bytes = stateBytes + (query ? 16 : 0) + (probe ? 4 : 0)
-    if (pace) {
-      stats.paced++
-      const w = pace()
-      if (w) await w
+    let s0 = 0
+    for (const [index, e] of commands.entries()) {
+      if (stateBytes) e.copyBufferToBuffer(stateBuf, 0, staging, 0, stateBytes)
+      if (query) {
+        e.resolveQuerySet(query, 0, 2, resolved!, 0)
+        e.copyBufferToBuffer(resolved!, 0, staging, stateBytes + index * 16, 16)
+      }
+      // Only the first quarter of the first job returns the point count.
+      if (probe) e.copyBufferToBuffer(head, 8, staging, 16, 4)
+      if (pace) {
+        stats.paced++
+        const w = pace()
+        if (w) await w
+      }
+      if (!index) s0 = performance.now()
+      device.queue.submit(index ? [e.finish()] : [...before, e.finish()])
+      stats.submits++
     }
-    const s0 = performance.now()
-    device.queue.submit([...before, e.finish()])
-    stats.submits++
+    const bytes = stateBytes + (query ? 16 * commands.length : 0) + (probe ? 4 : 0)
     const reading = bytes ? await mapForRead(device, staging, pace, bytes) : undefined
     if (!reading) await gpuWait(device, device.queue.onSubmittedWorkDone())
     const wall = (reading?.ready ?? performance.now()) - s0
@@ -184,18 +195,25 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
     stats.waitMs += wall
     const mapped = reading?.data
     const states = stateBytes ? new Float32Array(mapped!.slice(0, stateBytes)) : undefined
-    const [a, b] = query ? new BigUint64Array(mapped!, stateBytes, 2) : []
     const points = probe ? new Uint32Array(mapped!, 16, 1)[0] : undefined
+    let ms = wall
+    if (query) {
+      const ticks = new BigUint64Array(mapped!, stateBytes, 2 * commands.length)
+      ms = 0
+      for (let i = 0; i < ticks.length; i += 2) {
+        const a = ticks[i]!, b = ticks[i + 1]!
+        const elapsed = b >= a ? Number(b - a) / 1e6 : wall
+        stats.gpuMs += elapsed
+        ms = Math.max(ms, elapsed)
+      }
+      stats.timed += commands.length
+      stats.longestGpu = Math.max(stats.longestGpu, ms)
+      if (first[1] === -1) stats.longestFirst = Math.max(stats.longestFirst, ms)
+      if (what) stats.longestOf[what] = Math.max(stats.longestOf[what], ms)
+    } else stats.gpuMs += wall
     if (bytes) staging.unmap()
     stats.readBytes += bytes
     if (states) stats.reads++
-    if (!query) { stats.gpuMs += wall; return { ms: wall, states } }
-    stats.timed++
-    const ms = b! >= a! ? Number(b! - a!) / 1e6 : wall
-    stats.gpuMs += ms
-    stats.longestGpu = Math.max(stats.longestGpu, ms)
-    if (first[1] === -1) stats.longestFirst = Math.max(stats.longestFirst, ms)
-    if (what) stats.longestOf[what] = Math.max(stats.longestOf[what], ms)
     return { ms, states, points }
   }
   // ms of the card's time a chunk's chosen points (prep) and a step take, as last measured on the GPU's clock (else
@@ -356,18 +374,31 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
         // Time the rest of a split first job before extrapolating to later jobs, even without timestamps.
         const probing = it === 0 && part > 0 && part < 4
         const stop = probing ? u0 + 4 - part : ends[ci]!
-        const { n, sum } = packOf((u) => cost(kind(units[u]!)), u0, stop, packer.room(cost('sums')))
+        const room = Math.min(times?.limit ?? ALIGN_AIM, packer.room(cost('sums')))
+        const { n, sum } = packOf((u) => cost(kind(units[u]!)), u0, stop, room)
+        // Share only within one job, after the first job's probe. No
+        // preparation, solve or final state read can enter this group.
+        const separate = query && n === 1 && it >= 0 && part >= 0 && part % 4 === 0 &&
+          (it !== 0 || part !== 0) && quarter !== undefined && packer.canShareWait(quarter)
+          ? Math.max(1, occupied ?? 4) : 1
+        const count = separate > 1 ? separate : n
         // Empty quarters still write zero sums. Finish them in the same dispatch as the last active one.
-        const last = units[u0 + n - 1]!
+        const last = units[u0 + count - 1]!
         const col = last[2] % 4
         const tail = kind(last) === 'sums' && occupied !== undefined && col + 1 >= occupied ? 3 - col : 0
-        const these = units.slice(u0, u0 + n + tail)
+        const these = units.slice(u0, u0 + count + tail)
         u0 += these.length
-        const e = device.createCommandEncoder()
-        encode(e, these)
+        const commands = []
+        for (let i = 0; i < separate; i++) {
+          const e = device.createCommandEncoder()
+          // The last command also writes any remaining empty quarters.
+          const end = i + 1 === separate ? these.length : i + 1
+          encode(e, separate === 1 ? these : these.slice(i, end))
+          commands.push(e)
+        }
         if (n > 1) stats.longestEstimate = Math.max(stats.longestEstimate, sum)
         const stateBytes = u0 === units.length ? 1024 * group.length : 0
-        const { ms, states, points } = await timedSubmit(e, stateBytes, these, call.before?.buffers)
+        const { ms, states, points } = await timedSubmit(commands, stateBytes, these, call.before?.buffers)
         if (points !== undefined) {
           occupied = Math.ceil(points / QUARTER_POINTS)
           est.quarter = fullQuarter(est.quarter, points, ms)
@@ -379,7 +410,8 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
         }
         call.before?.done()
         call.before = undefined
-        packer.seen(n, ms, n === 1 && kind(these[0]!) === 'sums', sum)
+        // Timing a series does not prove what a single quarter costs from idle.
+        packer.seen(n, ms, separate === 1 && n === 1 && kind(these[0]!) === 'sums', sum)
         stats.packs = packer.packs()
         if (n === 1) learn(kind(these[0]!), Math.max(STEP, ms))
         else if (ms > sum) {

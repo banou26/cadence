@@ -122,6 +122,26 @@ describe('the alignments on a recording card', () => {
     }
   })
 
+  it('limits a live alignment when warm estimates understate the cost of a packed job', async () => {
+    const r = recorder({ timestamps: true, rate: (label) => label === 'measure sums' ? 60000 : 100 })
+    selectedPoints(r, 131071)
+    const times = alignmentTimes(12)
+    for (let i = 0; i < 3; i++) times.packer.seen(1, 0.6, true)
+    times.packer.seen(40, 20, false, 20)
+    times.levels.set(1920, { prep: 0.25, step: 0.1, quarter: 0.6 })
+    const al = await alignOn(r.g, undefined, times)
+    const map = storage(r.g.device, 32400 * 4)
+    const job = { m: IDENTITY_MATRIX, map, width: 240, factor: 8, cells: 32400 }
+    await al.align({ w: 1920, h: 1080, a: map, b: map }, [job, job, job, job], 'translation', 0.02, 6)
+    al.destroy()
+    map.destroy()
+    expect(al.stats.steps).toBe(6)
+    expect(al.stats.timed).toBe(al.stats.submits)
+    expect(al.stats.gpuMs).toBeCloseTo(r.now(), 8)
+    expect(al.stats.longestGpu).toBeLessThan(100)
+    expect(al.stats.longestEstimate).toBeLessThanOrEqual(12)
+  })
+
   it('on a warm card, runs a chunk together and never replaces its shared maps mid-submit', async () => {
     const r = recorder({ timestamps: true, rate: (label) => label === 'measure sums' ? 5000 : 100 })
     const times = alignmentTimes()
@@ -270,6 +290,78 @@ describe('the alignments on a recording card', () => {
       expect(cold.submits).toBe(31)
       expect(warm.submits).toBe(31)
     }
+  })
+
+  it.for([
+    { points: 131071, span: 4 },
+    { points: 77000, span: 3 },
+    { points: 49000, span: 2 },
+  ])('reads adjacent timestamps together after probing the first job with $points points', async ({ points, span }) => {
+    let q = 0
+    const r = recorder({ timestamps: true, rate: (label, groups) => {
+      if (label !== 'measure sums') return 100
+      // Different timestamps expose a missing pair or a repeated read.
+      return (1100000 + 10000 * (q++ % 4)) / groups
+    } })
+    selectedPoints(r, points)
+    const al = await alignOn(r.g, () => undefined)
+    const map = storage(r.g.device, 512 * 256 * 4)
+    const job = { m: IDENTITY_MATRIX, map, width: 512, factor: 1, cells: 512 * 256 }
+    await al.align({ w: 512, h: 256, a: map, b: map }, [job, job], 'translation', 0.02, 2)
+    al.destroy()
+    map.destroy()
+    const reads = []
+    let submitted = 0
+    for (const call of r.calls) {
+      if (call.startsWith('resolveQuerySet ')) submitted++
+      if (call.startsWith('mapAsync ')) { reads.push(submitted); submitted = 0 }
+    }
+    const probe = Array<number>(Math.ceil(points / 32768)).fill(1)
+    expect(reads).toEqual([1, ...probe, span, 1, span, span, 1])
+    expect(al.stats.timed).toBe(al.stats.submits)
+    expect(al.stats.paced).toBe(al.stats.submits)
+    expect(al.stats.gpuMs).toBeCloseTo(r.now(), 8)
+    expect(al.stats.longestGpu).toBeCloseTo(1.13, 6)
+    expect(al.stats.reads).toBe(1)
+    expect(r.made.filter((b) => !b.destroyed)).toEqual([])
+  })
+
+  it('keeps checking for cancellation between quarters that share a readback', async () => {
+    const r = recorder({ timestamps: true, rate: (label) => label === 'measure sums' ? 50000 : 100 })
+    selectedPoints(r, 131071)
+    const al = await alignOn(r.g, () => {
+      if (r.calls.filter((c) => c.startsWith('submit ')).length === 6) throw new Error('film stopped')
+    })
+    const map = storage(r.g.device, 512 * 256 * 4)
+    const job = { m: IDENTITY_MATRIX, map, width: 512, factor: 1, cells: 512 * 256 }
+    await expect(al.align({ w: 512, h: 256, a: map, b: map }, [job, job], 'translation', 0.02, 2))
+      .rejects.toThrow('film stopped')
+    al.destroy()
+    map.destroy()
+    expect(al.stats.submits).toBe(6)
+    expect(al.stats.steps).toBe(0)
+    expect(r.calls.filter((c) => c.startsWith('mapAsync '))).toHaveLength(5)
+    expect(r.made.filter((b) => !b.destroyed)).toEqual([])
+  })
+
+  it('paces later work by the slowest quarter even when the last one was fast', async () => {
+    let q = 0
+    const r = recorder({ timestamps: true, rate: (label) => {
+      if (label !== 'measure sums') return 100
+      return q++ === 5 ? 200000 : 50000
+    } })
+    selectedPoints(r, 131071)
+    const al = await alignOn(r.g)
+    const map = storage(r.g.device, 512 * 256 * 4)
+    const job = { m: IDENTITY_MATRIX, map, width: 512, factor: 1, cells: 512 * 256 }
+    await al.align({ w: 512, h: 256, a: map, b: map }, [job, job, job], 'translation', 0.02, 2)
+    al.destroy()
+    map.destroy()
+    expect(al.stats.longestGpu).toBeCloseTo(6.4)
+    expect(al.stats.gpuMs).toBeCloseTo(r.now(), 8)
+    expect(al.stats.submits).toBe(27)
+    // Only the four quarters containing the slowdown shared a readback.
+    expect(r.calls.filter((c) => c.startsWith('mapAsync '))).toHaveLength(24)
   })
 
   it.for([true, false])('one wait per submit, including the last states of each group (timestamps %s)', async (timestamps) => {

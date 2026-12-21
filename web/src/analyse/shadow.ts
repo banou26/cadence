@@ -427,8 +427,8 @@ export type SectionBuffers = { luma: GPUBuffer[], colour: GPUBuffer[] }
 const LEFT = new Error('given up: the viewer sought away, or the analysis stopped')
 
 /** GPU work estimates for one device. They can outlive an individual shot's readers and buffers. */
-export const timingFor = () => ({
-  costs: {} as Costs, alignments: alignmentTimes(), perRow: {} as Record<string, number>, packer: packerFor(),
+export const timingFor = (alignmentMs?: number) => ({
+  costs: {} as Costs, alignments: alignmentTimes(alignmentMs), perRow: {} as Record<string, number>, packer: packerFor(),
 })
 
 /** Judge shots on the analyst's device, waiting on the player before reads. The survey rig can measure the

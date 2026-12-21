@@ -1453,9 +1453,23 @@ their cost for later jobs. A short final quarter must never
 lower the cost of an earlier one in the same chunk. Allow at least one
 timer tick per measured unit. Once the device qualifies for grouping,
 allow a first pair at the current cost even if the median is lower.
-A quarter over 1 ms still runs alone. When the point count is known,
-the remaining empty quarters of a job can finish with
-its last occupied quarter. They still write all their zero sums. A new
+In live analysis, limit the estimated work combined into one alignment
+submission to 12 ms, as for the scout and frame checks. Keep the
+ordinary limit for reference measurements. A single unmeasured or
+expensive unit can still take longer.
+
+A quarter over 1 ms still has its own submission. On a device with
+timestamp queries, independent quarters of one job can share the wait
+for their timing results. First measure the opening job of a new chunk
+as usual. Require a local estimate of at most 3 ms per quarter and no
+stop for a long submission. Queue at most four separate
+submissions. Consult playback before each one and keep every timing pair. Use the
+slowest quarter for the rest of the chunk. Only quarters measured
+alone can qualify the device to combine work into a single submission.
+Always wait before the next solve or a change of maps.
+
+When the point count is known, the remaining empty quarters of a job
+can finish with its last occupied quarter. They still write all their zero sums. A new
 chunk starts without a known point count or local timings. Only a full
 first quarter can establish a starting cost for another chunk at this
 level. The remaining occupied quarters of that first job can raise it.

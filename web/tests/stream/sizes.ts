@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { selectVideo } from '../../tools/select-video.ts'
-import { replay } from './scenes.ts'
+import { observePlayback, replay } from './scenes.ts'
 
 const cases = [
   { id: 'qcif', size: [176, 144], sd: true, ratio: '12/11', overlay: [192, 144] },
@@ -38,18 +38,19 @@ const optional = [
   { id: 'cinema', size: [2560, 1080] },
   { id: 'qhd', size: [2560, 1440] },
   { id: '8k', size: [7680, 4320], overlay: [3840, 2160] },
+  { id: 'dvd-clock', size: [720, 480], sd: true, ratio: '8/9', overlay: [720, 540] },
+  { id: 'hd-clock', size: [1280, 720] },
   { id: 'uhd-clock', size: [3840, 2160] },
 ] as const
 
 // A silent audio track still drives the media clock. Removing it, or waiting
 // for analysis before Play, hides the delays this case measures.
-const checkClock = async (page: Page, origin: string, file: string) => {
-  const errors: string[] = []
-  page.on('pageerror', (e) => errors.push(e.message))
+const checkClock = async (page: Page, origin: string, file: string, id: string, raster: readonly [number, number]) => {
+  const errors = await observePlayback(page, origin)
   await page.goto(origin)
   await selectVideo(page, file)
   await page.waitForFunction(() => (document.querySelector('video')?.readyState ?? 0) >= 2)
-  const result = await page.locator('video').first().evaluate(async (video: HTMLVideoElement) => {
+  const result = await page.locator('video').first().evaluate(async (video: HTMLVideoElement, [width, height]) => {
     video.muted = true
     const layer = document.querySelector<HTMLCanvasElement>('canvas[data-video-layer]')!
     const pans = [[17.017, 19.520], [35.536, 38.539], [54.555, 56.557]] as const
@@ -69,24 +70,30 @@ const checkClock = async (page: Page, origin: string, file: string) => {
           else resolve()
           return
         }
-        if (!layer.hidden && layer.width === 3840 && layer.height === 2160) {
+        if (!layer.hidden && layer.width === width && layer.height === height) {
           pans.forEach(([a, b], i) => { if (a + 0.5 < video.currentTime && video.currentTime < b - 0.1) seen[i] = true })
         }
         next = requestAnimationFrame(tick)
       }
       tick()
     })
-    return { elapsed: (performance.now() - wall) / 1000, media: video.currentTime - start, seen }
-  })
-  console.log('uhd-clock', result)
+    const elapsed = (performance.now() - wall) / 1000
+    // An overlay that first appears halfway through a pan still counts as
+    // visible. Require all planned pictures, including the opening ones.
+    const pictures = pans.map(([a, b]) => window.scenePictures.filter((p) => p.to > a + 0.002 && p.from < b - 0.002).length)
+    return { elapsed, media: video.currentTime - start, seen, pictures, error: window.sceneError }
+  }, raster)
+  console.log(id, result)
+  assert.equal(result.error, undefined)
   assert.deepEqual(errors, [])
   assert.deepEqual(result.seen, [true, true, true])
-  assert(result.media > 58 && Math.abs(result.elapsed - result.media) < 1, 'UHD playback lost a second on the media clock')
+  assert.deepEqual(result.pictures, [150, 180, 120])
+  assert(result.media > 58 && Math.abs(result.elapsed - result.media) < 1, 'Playback lost a second on the media clock')
 }
 
 /** Check the first synthetic pan and its neighbours at each selected size.
  * Fixed stripes must stay original even when their period equals the camera step.
- * The optional clock case plays the entire synthetic fixture with audio. */
+ * Each optional clock case plays the entire synthetic fixture with audio. */
 export const checkSizes = async (context: BrowserContext, origin: string, source: string, ids: string[]) => {
   const directory = mkdtempSync(join(tmpdir(), 'cadence-sizes-'))
   const file = join(directory, 'pan.mkv')
@@ -96,12 +103,13 @@ export const checkSizes = async (context: BrowserContext, origin: string, source
     for (const c of available) {
       if (ids.length && !ids.includes(c.id)) continue
       const large = c.id === '8k'
-      const clock = c.id === 'uhd-clock'
+      const clock = c.id.endsWith('-clock')
       const [w, h] = c.size
-      const scale = 'portrait' in c ? `${h}:${w}:flags=lanczos,transpose=clock` : `${w}:${h}:flags=${large || clock ? 'bilinear' : 'lanczos'}`
+      const scale = 'portrait' in c ? `${h}:${w}:flags=lanczos,transpose=clock` : `${w}:${h}:flags=${large || c.id === 'uhd-clock' ? 'bilinear' : 'lanczos'}`
       const matrix = 'sd' in c ? 'smpte170m' : 'bt709'
       const ratio = 'ratio' in c ? c.ratio : '1'
-      const filters = [`scale=${scale}`, `setsar=${ratio}`]
+      const colour = clock && matrix !== 'bt709' ? `:in_color_matrix=bt709:out_color_matrix=${matrix}` : ''
+      const filters = [`scale=${scale}${colour}`, `setsar=${ratio}`]
       const stripes = 'stripes' in c
       if (stripes) {
         const [dark, light] = c.stripes
@@ -125,7 +133,7 @@ export const checkSizes = async (context: BrowserContext, origin: string, source
       const page = await context.newPage()
       try {
         if (clock) {
-          await checkClock(page, origin, file)
+          await checkClock(page, origin, file, c.id, 'overlay' in c ? c.overlay : c.size)
           continue
         }
         await replay(page, origin, file, {

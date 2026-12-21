@@ -198,11 +198,9 @@ export const checkPan = (samples: number[][]) => {
   }
 }
 
-/** Check the selected interval in the installed player. Synthetic inputs start at zero.
- * Archived inputs use the saved timestamp of their first video picture. */
-export const replay = async (page: Page, origin: string, file: string, scene: Omit<Scene, 'sha256'>,
-  clip: { from: number }, raster?: readonly [number, number]) => {
-  const start = (scene.start - clip.from) / 1000, end = (scene.end - clip.from) / 1000
+/** Observe the installed worker from its first message. Only the example's own files may be requested. */
+export const observePlayback = async (page: Page, origin: string,
+  { trace = false, raster, timeline }: { trace?: boolean, raster?: readonly [number, number], timeline?: ReturnType<typeof sourceTimeline> } = {}) => {
   const errors: string[] = []
   page.on('pageerror', (e) => errors.push(e.message))
   await page.route('**/*', (route) => {
@@ -211,7 +209,6 @@ export const replay = async (page: Page, origin: string, file: string, scene: Om
     errors.push('Unexpected request to ' + url.pathname)
     return route.abort()
   })
-  const timeline = sourceTimeline(clip.from, scene.sourceOriginMs)
   await page.addInitScript(({ trace, sample, timeline }) => {
     window.scenePictures = []
     window.panSamples = []
@@ -266,7 +263,18 @@ export const replay = async (page: Page, origin: string, file: string, scene: Om
         return worker
       },
     })
-  }, { trace: !!scene.check, sample: raster && (raster[1] > raster[0] ? 'portrait' : 'landscape'), timeline })
+  }, { trace, sample: raster && (raster[1] > raster[0] ? 'portrait' : 'landscape'), timeline })
+  return errors
+}
+
+/** Check the selected interval in the installed player. Synthetic inputs start at zero.
+ * Archived inputs use the saved timestamp of their first video picture. */
+export const replay = async (page: Page, origin: string, file: string, scene: Omit<Scene, 'sha256'>,
+  clip: { from: number }, raster?: readonly [number, number]) => {
+  const start = (scene.start - clip.from) / 1000, end = (scene.end - clip.from) / 1000
+  const errors = await observePlayback(page, origin, {
+    trace: !!scene.check, raster, timeline: sourceTimeline(clip.from, scene.sourceOriginMs),
+  })
   await page.goto(origin)
   await selectVideo(page, file)
   await page.waitForFunction(() => (document.querySelector('video')?.readyState ?? 0) >= 2)

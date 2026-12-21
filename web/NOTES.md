@@ -11515,3 +11515,46 @@ within each browser. Chromium changed from WebCodecs to the portable reader.
 WebKit used the portable reader both times. In two more Chromium runs, with
 the previous decoder file and with the file missing, native reads still
 delivered all 150 pictures. That fallback can still lose time with audio.
+
+## Reading alignment timings on an integrated GPU, 21 December 2026
+
+In the installed player, a short replay can pass even when the same pan
+starts late in uninterrupted playback. The short replay waits for the
+motion decision. The clock tests start playback as soon as the video
+is ready. Each checks the display size and visible overlay on three
+pans, counts the 150, 180 and 120 pictures sent by the worker, and
+compares playback time with wall time over 58.56 seconds with audio.
+
+On a Radeon 890M the first DVD pan in a timed build took 9.97 seconds
+in tracking. The card reported 3.10 seconds of work across 3,651
+submissions. Many quarters of an alignment were too expensive to
+combine in a single submission. Each submission waited for the
+previous timing result, even for independent quarters.
+
+Keep the individual submissions and copy each timing pair before the
+next one. After the opening measurements, at most four quarters of one
+job share a read when the slowest local estimate is at most 3 ms.
+A shared read cannot qualify the device for larger submissions. The
+camera calculation, source checks and deadlines stay the same.
+
+Chrome used Vulkan on an isolated Linux display for this comparison.
+The browser's default configuration there returned no WebGPU adapter.
+The runs paired the two builds on HD, DVD, DVD and HD in that
+order, reversing the order of the builds between successive pairs.
+The machine was shared.
+
+At 720 by 480 with 8/9 pixel aspect, the earlier worker at `99d020e`
+sent 120 and 184 pictures. With shared timing reads it sent all 450
+both times. At 1280 by 720 it went from 120 both times to 270 both
+times. The middle pan still missed the deadline on that device.
+At 4K the original player could lose time even with Cadence disabled.
+On this hardware the video can reach a cut before analysis has finished.
+
+The same device can also underestimate combined work. In one 720p
+playback trial a submission of 46 units reached 83.3 ms on its GPU clock
+and the stall guard stopped grouping for the rest of that shot. A test
+with 0.6 ms estimates and 1.92 ms of simulated time for a full quarter
+reproduced a 124.87 ms submission. Live alignments now use the same
+12 ms limit as the scout. The test keeps each submission below 100 ms
+while preserving the six solves and individual timing pairs. The limit
+applies to estimated work. Actual times depend on the device and load.

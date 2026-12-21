@@ -28,6 +28,8 @@ import { jointOf, MARGIN, outputSpan, PIECE, pieceAt, type Piece } from './piece
 import { independentLimit, selectShot } from './selection.ts'
 import { displayLead, feedOf, frameOffset, timeAt } from './window.ts'
 
+const SUBMIT_MS = 12
+
 /** Only the shot geometry and colour evidence survive a refusal for independent motion. */
 export type Deferred = { span: GateAsk['span'], linked: Linked, share: number, reason: string }
 export type Decision = {
@@ -53,7 +55,7 @@ export const recheck = async (
   try {
     if (!wanted()) return
     const gate = await sh.gated(a, b, -source.base, linked, {
-      span, instants, submitMs: 12, inTime: wanted, due: wanted, room: () => () => {},
+      span, instants, submitMs: SUBMIT_MS, inTime: wanted, due: wanted, room: () => () => {},
     }, wanted)
     const entry = measuredEntry(gate, span, stream.track.depth)
     if (entry && wanted()) return { ...entry, independentShare: share, autoRefusal: reason }
@@ -77,11 +79,11 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
   if (!checked.exact) throw new Error(checked.why ?? 'The motion arithmetic check failed.')
   // Live cut decisions need the data readback only. The scout times its adaptive passes for pacing.
   const find = await cutScan({ ...g, timestamps: false }, false, hooks.yield)
-  const sc = await scout(g, pacer(12, 'refine', 'zoom Q', 'zoom H'), hooks.yield).catch((error: unknown) => { find.destroy(); throw error })
+  const sc = await scout(g, pacer(SUBMIT_MS, 'refine', 'zoom Q', 'zoom H'), hooks.yield).catch((error: unknown) => { find.destroy(); throw error })
   const readers = stream.planes ? 2 : 1
   const { bytes } = i420Layout(sourceSize(stream.track.config), stream.track.depth)
   const saved = planeWindow(bytes, readers * 640 * 1024 * 1024, readers * 120)
-  const timing = timingFor()
+  const timing = timingFor(SUBMIT_MS)
   let next = -1
   let discardUntilCut = false
   let late: { epoch: number, until: number, elapsed: number, count: number } | undefined
@@ -199,7 +201,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       const instants = instantsOf(a + offset, span.first, span.outputs, step)
       // Only a later section of this shot can reuse the full precision targets.
       const j = await sh.judge(a, b, -source.base, s, wanted, 'float32', {
-        span, instants, submitMs: 12, inTime: beginGate, due: wanted, room: () => () => {},
+        span, instants, submitMs: SUBMIT_MS, inTime: beginGate, due: wanted, room: () => () => {},
       })
       if (tapOn()) gateHeld = j.gate?.held
       if (j.stage === 'failed' || j.gate?.end === 'failed') throw new Error(j.gate?.why ?? j.reason)

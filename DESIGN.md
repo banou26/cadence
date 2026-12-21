@@ -1459,14 +1459,23 @@ ordinary limit for reference measurements. A single unmeasured or
 expensive unit can still take longer.
 
 A quarter over 1 ms still has its own submission. On a device with
-timestamp queries, independent quarters of one job can share the wait
-for their timing results. First measure the opening job of a new chunk
-as usual. Require a local estimate of at most 3 ms per quarter and no
-stop for a long submission. Queue at most four separate
-submissions. Consult playback before each one and keep every timing pair. Use the
+timestamp queries, a series of such submissions can share the wait for
+their timing results. A series can run through quarters, solves and the
+next iterations. Always wait before a change of maps. First measure the
+opening job of a new chunk as usual. The jobs of a chunk can cost very
+differently, so in the first iteration end a series at each job and at
+the solve. Require a local estimate of at most 3 ms per quarter and no
+stop for a long submission. Queue at most 16 separate submissions and an
+estimated 12 ms of work, since a picture drawn meanwhile waits behind them.
+Consult playback before each one and keep every timing pair. Use the
 slowest quarter for the rest of the chunk. Only quarters measured
 alone can qualify the device to combine work into a single submission.
-Always wait before the next solve or a change of maps.
+
+The order's evidence and the frame checks share waits within the same
+limits on a device that takes every piece alone. Price each piece from its own
+timestamps. A piece without a price goes alone. In the evidence only the
+first piece of a series counts towards combining work, since the others
+waited behind it.
 
 When the point count is known, the remaining empty quarters of a job
 can finish with its last occupied quarter. They still write all their zero sums. A new

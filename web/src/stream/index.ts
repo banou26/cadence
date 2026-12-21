@@ -518,14 +518,16 @@ export const attachCadence = ({
     const due = (p: Queued) => {
       const pts = entry(p)
       if (reached < (p.holdEnd ?? p.notBefore)) {
-        // A copied predecessor can be gone from the video before currentTime
-        // crosses its end. At a first entry only, require both surfaces to
-        // confirm that exact boundary. Never shorten a hold within a drawing.
+        // The video can already show this drawing before the clock leaves
+        // its predecessor. A hold inside this drawing can also be satisfied
+        // by the identical unwarped picture. Never show a moved pose early.
         const report = presented
-        if (!canvas.hidden || joined === p.join.shot || !p.continuous || p.sourceOnly ||
-          pts == null || pts !== p.holdEnd || pts <= p.notBefore || raw < pts - HALF_FRAME ||
+        if (!canvas.hidden || joined === p.join.shot || p.sourceOnly ||
+          pts == null || pts <= p.notBefore || raw < pts - HALF_FRAME ||
           !step || disputed || !report || report.delayedUntil !== undefined ||
           Math.abs(report.pts - pts) > 0.0011) return false
+        const same = p.join.unmoved && p.holdEnd === p.from && pts < p.from && p.from <= pts + HALF_FRAME
+        if (!same && (!p.continuous || pts !== p.holdEnd)) return false
         const now = Math.max(wall, performance.now())
         if ((now - report.wall) * video.playbackRate > 42) return false
         // A callback can announce this drawing one refresh early. By the next
@@ -577,7 +579,8 @@ export const attachCadence = ({
       const shot = plans.find(covers) ?? decisions.find(covers)
       const rate = video.playbackRate
       const start = Math.max(p.from, time - HALF_OUTPUT * Math.min(1, rate))
-      return !shot || bufferedRun(queue, start, rate, false, shot.end)
+      // Never enter during a copy without evidence of continuous coverage.
+      return shot ? bufferedRun(queue, start, rate, false, shot.end) : reached >= (p.holdEnd ?? p.notBefore)
     }
     if (next && !conflict && raw >= next.notBefore && ready(next) && due(next)) {
       const pic = queue.shift()!

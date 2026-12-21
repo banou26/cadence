@@ -26,6 +26,10 @@ const cases: Scene[] = [
   { id: 'nia-camera', start: 78583, end: 88375, mode: 'Keep', outputs: 0, afterAuto: true,
     reason: 'stationary detail contradicts the camera motion',
     sha256: 'c989f6496ebec665194943c140d4c9c63496a7c7e0731c0f580f1818375ea17e' },
+  { id: 'log-handoff', start: 221096, end: 225809, mode: 'Auto', outputs: 282,
+    held: [2, 7, 12, 14, 17, 22, 27, 29, 32, 34, 37, 39, 42, 44, 47, 52, 57, 59, 62, 64, 67, 69,
+      72, 74, 77, 79, 82, 84, 87, 89, 92, 94, 97, 99, 102, 104, 107, 109, 117, 119, 122, 124, 127, 142],
+    sha256: 'a8569f0f70917ef6b4970ee0b3ffd125de72fa3646e7629972dcad027f93af22' },
   { id: 'long-credits', start: 5005, end: 15933, mode: 'Auto', outputs: 655,
     cores: [[5005, 0], [10010, 300], [15933, 355]],
     sha256: '380dab784072839cd1a0f16b598459e332bfe0d20d5a9fb161e3b9846185be71' },
@@ -79,7 +83,8 @@ declare global {
     scenePlans?: Extract<Output, { type: 'plans' }>
     sceneError?: string
     sceneTrace?: Hashed
-    scenePictures: { from: number, to: number, at: number, received: number }[]
+    scenePictures: { from: number, to: number, at: number, received: number, shown?: number }[]
+    sceneImages: WeakMap<ImageBitmap, Window['scenePictures'][number]>
     panSamples: number[][]
   }
 }
@@ -133,11 +138,12 @@ export const checkPlayback = (start: number, end: number, outputs: number, joine
   }
   if (!outputs) return
   const [first, last = end] = visible[0]!
-  if (first! > start + 0.5 || last < end - 0.15) {
+  const entered = during.find((p) => p.shown !== undefined)?.shown
+  if (first! > start + 0.5 || entered === undefined || entered > start + 0.5 || last < end - 0.15) {
     const late = during.filter((p) => p.at > p.to)
     const waits = during.slice(1).map((p, i) => ({ at: p.at, ms: Math.round(p.received - during[i]!.received) }))
     const slowest = waits.sort((a, b) => b.ms - a.ms).slice(0, 3)
-    assert.fail('Incomplete pan ' + JSON.stringify({ visible, delivered: during.length, late: late.length,
+    assert.fail('Incomplete pan ' + JSON.stringify({ visible, entered, delivered: during.length, late: late.length,
       first: during[0], last: during.at(-1), slowest }))
   }
   if (!joined) return
@@ -196,6 +202,7 @@ export const replay = async (page: Page, origin: string, file: string, scene: Om
   await page.addInitScript(({ trace, sample }) => {
     window.scenePictures = []
     window.panSamples = []
+    window.sceneImages = new WeakMap()
     window.Worker = new Proxy(Worker, {
       construct(target, args: ConstructorParameters<typeof Worker>) {
         const worker = new target(...args)
@@ -205,7 +212,9 @@ export const replay = async (page: Page, origin: string, file: string, scene: Om
           worker.addEventListener('message', ({ data }: MessageEvent<Output>) => {
             if (data.type === 'picture') {
               const at = document.querySelector('video')!.currentTime
-              window.scenePictures.push({ from: data.from, to: data.to, at, received: performance.now() })
+              const picture = { from: data.from, to: data.to, at, received: performance.now() }
+              window.sceneImages.set(data.image, picture)
+              window.scenePictures.push(picture)
               if (sample && (window.panSamples.length === 1 ||
                 (data.join.pts !== null && [78, 118].includes(Math.round(data.join.pts * 24000 / 1001))))) {
                 const c = new OffscreenCanvas(800, 18).getContext('2d', { willReadFrequently: true })!
@@ -307,6 +316,14 @@ export const replay = async (page: Page, origin: string, file: string, scene: Om
 
   const visible = await video.evaluate(async (v: HTMLVideoElement, { start, end }) => {
     const layer = document.querySelector<HTMLCanvasElement>('canvas[data-video-layer]')!
+    // Visibility alone cannot identify the first picture after a cut between two pans.
+    const context = layer.getContext('bitmaprenderer')!
+    const transfer = context.transferFromImageBitmap.bind(context)
+    context.transferFromImageBitmap = (image) => {
+      transfer(image)
+      const picture = image && window.sceneImages.get(image)
+      if (picture) picture.shown = v.currentTime
+    }
     const spans: number[][] = []
     const observe = () => {
       const t = v.currentTime

@@ -1154,6 +1154,47 @@ describe('Cadence attached to a host player', () => {
       r.c.destroy()
     })
 
+  it.for(['same drawing', 'moved', 'other surface', 'other report', 'no report', 'early', 'stale', 'too far',
+    'opening hold', 'later slot', 'gap', 'caught up', 'no plan', 'already joined'] as const)(
+    'can hand over during a copy only to the identical checked drawing (%s)', (kind) => {
+      const r = rig()
+      const shot = 165, pts = 6.924, end = 6.9363
+      const notBefore = kind === 'opening hold' ? pts : 6.882
+      const now = 5150
+      vi.stubGlobal('performance', { now: () => now })
+      vi.stubGlobal('VideoFrame', function () {
+        return { timestamp: kind === 'other surface' ? 6_965_000 : 6_924_000, close: vi.fn() }
+      })
+      r.start()
+      const late = kind === 'gap' || kind === 'caught up' || kind === 'no plan'
+      if (kind !== 'no plan') r.workers[0]!.onmessage({ data: {
+        type: 'plans', revision: 0, plans: [{ start: 6.882, end: 11.595, outputs: 282, heldOutputs: [2] }], decisions: [],
+      } })
+      const opening = { shot, pts: null, cut: notBefore }
+      if (!late && kind !== 'opening hold') r.picture(notBefore, pts, { notBefore, join: opening })
+      if (!late) r.picture(pts, end, { notBefore, join: { shot, pts: null }, sourceOnly: true })
+      const join = { shot, pts, ...(kind !== 'moved' && { unmoved: true as const }) }
+      const whole = r.picture(kind === 'later slot' ? end + 0.002 : end, 6.9609, { notBefore, holdEnd: end, join })
+      const moved = r.picture(6.9486, 6.965, { notBefore, holdEnd: end, join: { shot, pts: null } })
+      if (kind === 'caught up') {
+        for (let i = 0; i < 4; i++) r.picture(6.965 + i / 60, 6.965 + (i + 1) / 60, { notBefore, join: { shot, pts: null } })
+      }
+      r.tick(kind === 'already joined' ? notBefore : 6.875, now - 30)
+      r.receive.mockClear()
+      const wall = kind === 'stale' ? now - 24 : now
+      if (kind !== 'no report') r.present(kind === 'other report' ? 6.965 : pts, wall, kind === 'early' ? now + 9 : wall)
+      r.tick(kind === 'too far' ? 6.902 : 6.922, now)
+      if (kind === 'same drawing' || kind === 'caught up') {
+        expect(r.receive).toHaveBeenCalledExactlyOnceWith(whole)
+        expect(r.inputs().at(-1)).toMatchObject({ type: 'clock', joined: shot })
+        r.tick(6.929, now + 7)
+        expect(r.receive).toHaveBeenCalledTimes(1)
+        r.tick(6.953, now + 31)
+        expect(r.receive).toHaveBeenLastCalledWith(moved)
+      } else expect(r.receive).not.toHaveBeenCalledWith(whole)
+      r.c.destroy()
+    })
+
   it('refuses a late start across a hold or without a readable timestamp', () => {
     const r = rig()
     const close = vi.fn()

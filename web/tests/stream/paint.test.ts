@@ -147,7 +147,7 @@ describe('the frames for a checked output', () => {
     expect(made.every((x) => x.destroyed)).toBe(true)
   })
 
-  it.for([59, 60])('primes motion on the first drawing without sending a picture from output %i', async (k) => {
+  it.for([[59, 1], [60, 1], [60, 2]] as const)('primes motion without sending output %i on a track stepping every %i frames', async ([k, step]) => {
     const events: string[] = []
     const { g, calls, made } = recordingDisplay(events)
     const size = { width: 640, height: 360 }
@@ -166,7 +166,7 @@ describe('the frames for a checked output', () => {
     })
     const painter = await paintOn(g, size)
     try {
-      const matrices = Float64Array.from(Array.from({ length: 24 }, (_, n) => [1, 0, 6 * n, 0, 1, 0, 0, 0, 1]).flat())
+      const matrices = Float64Array.from(Array.from({ length: 24 }, (_, n) => [1, 0, 6 * Math.floor(n / step), 0, 1, 0, 0, 0, 1]).flat())
       const pan = (await painter.begin(s, {
         frames: [24, 47], ...outputSpan([24, 47], 0, false), verdict: 'moved',
         moved: { tau: 0.01, lead: 0, tracks: [{ model: 'translation', size: [1080, 1920], matrices, support: 1, frames: 24 }],
@@ -177,7 +177,8 @@ describe('the frames for a checked output', () => {
       const columns = calls.find((c) => c.includes(' columns layout '))!.split(' ')[1]
       expect(calls).toContain(`  setPipeline ${columns}`)
       expect(events).toEqual(['draw'])
-      expect((await pan.draw(k))?.frame).toBe(24)
+      // A track stepping on twos passes the first drawing at t = 0.5, so even t = 0 needs a warp.
+      expect(await pan.draw(k)).toMatchObject({ frame: 24, unmoved: k === 60 && step === 1 })
       expect(events).toEqual(['draw', 'draw', 'transfer'])
       // Output 61 is a fractional pose of this same drawing. A source copy must bypass the warp.
       const before = calls.length

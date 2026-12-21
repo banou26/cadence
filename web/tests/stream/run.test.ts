@@ -1126,7 +1126,7 @@ it('marks only the first drawing as a possible cut and keeps handoff times on la
 
 it('never uses an on-canvas hold to enter a pan or confirm a handoff', async () => {
   mock.draw.mockImplementation(async (k: number) => ({
-    from: k / 60, to: (k + 1) / 60, notBefore: 0, sourceOnly: k === 0 || k === 5, image: { close: vi.fn() },
+    from: k / 60, to: (k + 1) / 60, notBefore: 0, sourceOnly: k === 0 || k === 5, unmoved: true, image: { close: vi.fn() },
   }))
   const { handle, frames } = setup()
   handle(clock(1, 0))
@@ -1134,7 +1134,9 @@ it('never uses an on-canvas hold to enter a pan or confirm a handoff', async () 
   await vi.waitFor(() => expect(frames().length).toBeGreaterThan(10))
   expect(frames()[0]!.join).toEqual({ shot: 0, pts: null })
   expect(frames()[5]!.join).toEqual({ shot: 0, pts: null })
+  expect(frames()[6]!.join).toEqual({ shot: 0, pts: null })
   expect(frames()[10]!.join.pts).toBeCloseTo(4 / 24, 9)
+  expect(frames()[10]!.join.unmoved).toBe(true)
 })
 
 it('still requires a matched entry when preparing the display overruns a cut', async () => {

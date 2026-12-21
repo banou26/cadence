@@ -440,6 +440,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
           sourceOnly: picture.sourceOnly, holdEnd: picture.holdEnd,
           join: {
             shot: join, pts: whole ? timeAt(s, slot.frame) ?? null : null,
+            ...(whole && picture.unmoved && { unmoved: true as const }),
             ...(!picture.sourceOnly && !current.join && slot.frame === join && { cut: plan.start }),
           },
         }

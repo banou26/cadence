@@ -105,8 +105,9 @@ export type Picture = {
   /** The unpredicted media clock must have reached the start of this uninterrupted run of checked pictures. */
   notBefore: number
   /** Only the opening drawing can arrive in time for a direct cut. Otherwise the page
-   * needs a matching whole source instant before it can show pictures from this shot. */
-  join: { shot: number, pts: number | null, cut?: number }
+   * needs a matching whole source instant. On a stepped track even a whole instant
+   * can move. Only an unmoved one can stand in for a copy of that same drawing. */
+  join: { shot: number, pts: number | null, cut?: number, unmoved?: true }
 }
 /** A DIAGNOSTIC, NOT A STABLE INTERFACE: it may change or go in any release. Sent to the worker before its first
  * message, it asks for the stage tap (src/stages.ts) and the adapter the analysis opens. Without it the worker

@@ -11285,3 +11285,34 @@ The 720p Overgeared controls still gave 357 pictures with none held at
 16:43 and 418 pictures with 133 held at 20:15. On an anamorphic 720 by
 480 version of the 16:43 pan both rules kept the original because 150
 of 286 in-betweens required holds. These encodes were temporary.
+
+## Entering the second of two pans, 21 December 2026
+
+In the private `log-handoff` clip the second pan starts at 6.882 s.
+The plan has 282 outputs and keeps 44 at their source positions. In six
+Chromium runs on the Mac at `1ffb873`, using the default 300 ms queue,
+all 282 pictures arrived each time. The first transfer of a picture from
+this pan came 55 to 56 ms after the cut three times and 1.857 to 1.865 s
+after it the other three times. The original kept playing throughout.
+
+The new drawing at 6.924 s first appears as a source copy until 6.9363 s.
+In one late run the compositor reported this drawing at a playback time of
+6.9195 s. By the first refresh past 6.9363 s, the video surface already
+reported 6.965 s. The same pattern can recur every two drawings.
+Scheduling a timer at the end of the hold still lost the match.
+
+On this pan the next checked whole instant shows the same drawing with no
+warp or border fill. Let it complete the hold when both surfaces confirm
+that drawing. If the queue has already lost the start of the pan, require
+continuous coverage ahead. Requiring the entire prefix instead still let
+the wait reach 1.862 s when the renderer was late. A track stepping on
+twos is a counterexample to assuming every whole instant is unmoved.
+
+In five further runs at 300 ms, the first transfer came 27 to 206 ms after
+the cut. The worker delivered 282 pictures three times, 274 once and 279
+once. At 100 ms the four waits were 278 to 370 ms, with 262 to 269 pictures
+delivered. All nine runs stayed on the canvas from that transfer to the end
+of the pan. These are observations on a shared machine. The installed test
+now checks the first actual bitmap transfer within the shot in addition to
+the visible intervals, so a canvas left visible across a cut cannot hide a
+missing handoff.

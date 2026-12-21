@@ -45,11 +45,23 @@ it('detects even a single generated picture in a stationary shot, before the ove
 })
 
 it('detects missing pictures at a join even when the overlay stays visible', () => {
-  const left = { from: 1, to: 1.02, at: 0.7, received: 123 }
-  const right = { from: 1.02, to: 1.04, at: 0.71, received: 130 }
+  const left = { from: 1, to: 1.02, at: 0.7, received: 123, shown: 1 }
+  const right = { from: 1.02, to: 1.04, at: 0.71, received: 130, shown: 1.02 }
   checkPlayback(1, 1.04, 2, true, [[1]], [left, right])
   expect(() => checkPlayback(1, 1.04, 2, true, [[1]], [left])).toThrow(/delivered/)
   expect(() => checkPlayback(1, 1.04, 2, true, [[1]], [left, { ...right, from: 1.03 }])).toThrow(/gap/)
+})
+
+it('rejects a late handoff even when every picture arrived before its deadline', () => {
+  const pictures = Array.from({ length: 282 }, (_, i) => ({
+    from: i / 60, to: (i + 1) / 60, at: i / 60 - 0.05, received: i * 1000 / 60,
+  }))
+  const handoff = (at: number) => pictures.map((p) => ({ ...p, shown: p.from >= at ? p.from : undefined }))
+  checkPlayback(0, 4.7, 282, false, [[0.03]], handoff(0.03))
+  expect(() => checkPlayback(0, 4.7, 282, false, [[1.86]], handoff(1.86))).toThrow(/Incomplete pan/)
+  // The previous shot can leave the canvas visible across a cut.
+  expect(() => checkPlayback(0, 4.7, 282, false, [[-1]], handoff(1.86))).toThrow(/Incomplete pan/)
+  expect(() => checkPlayback(0, 4.7, 282, false, [[-1]], pictures)).toThrow(/Incomplete pan/)
 })
 
 const ffmpeg = spawnSync('ffmpeg', ['-hide_banner', '-encoders'], { encoding: 'utf8' })

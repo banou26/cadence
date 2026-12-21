@@ -120,6 +120,8 @@ export const paintOn = async (g: Gpu, size: Size = REFERENCE, spawn?: () => Work
       await gpuWait(g.device, g.device.queue.onSubmittedWorkDone())
       cold = false
       if (g.uncaptured.length) throw new Error(g.uncaptured[0])
+      // Only the direct path without motion or border passes shows the prepared drawing itself.
+      return !out.compute
     }
     const at = (k: number) => timeOf(k, [2, 5]) - (first + shift)
     const prime = async (k: number) => {
@@ -142,9 +144,9 @@ export const paintOn = async (g: Gpu, size: Size = REFERENCE, spawn?: () => Work
       if (!interval || interval.frame !== n + origin + shift) return
       await supply(n, true)
       if (read !== src) return
-      await render(interval.sourceOnly ? sourcePlan(n, size) : planOf(m, t), colour)
+      const unmoved = await render(interval.sourceOnly ? sourcePlan(n, size) : planOf(m, t), colour)
       if (read !== src) return
-      return { ...interval, image: surface.transferToImageBitmap() }
+      return { ...interval, unmoved, image: surface.transferToImageBitmap() }
     }
     return { prime, draw, resume, follow, close: () => { if (read === src) close() } }
   }

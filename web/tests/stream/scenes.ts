@@ -1,6 +1,6 @@
 /// <reference types="node" />
 import type { BrowserContext, Page } from 'playwright'
-import type { Output } from '../../src/stream/messages.ts'
+import type { Input, Output } from '../../src/stream/messages.ts'
 
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -14,6 +14,7 @@ import { hashesOf, spanOf, type Hashed } from '../../tools/stages-span.ts'
 type Scene = {
   id: string, sha256: string, start: number, end: number, mode: 'Keep' | 'Auto',
   outputs: number, held?: number | number[], buffer?: number, afterAuto?: boolean, reason?: string | RegExp,
+  sourceOriginMs?: number,
   check?: { stage: string, hashes: string[] },
   cores?: [endMs: number, outputs: number][],
 }
@@ -26,6 +27,8 @@ const cases: Scene[] = [
   { id: 'nia-camera', start: 78583, end: 88375, mode: 'Keep', outputs: 0, afterAuto: true,
     reason: 'stationary detail contradicts the camera motion',
     sha256: 'c989f6496ebec665194943c140d4c9c63496a7c7e0731c0f580f1818375ea17e' },
+  { id: 'mushoku-cut', start: 225183, end: 230147, mode: 'Auto', outputs: 297, held: [44, 59], sourceOriginMs: 0,
+    sha256: '45dfb1cd383e411e2b2474ec3a7aad9415e34cfd4ce5ede1d30d03148c781fae' },
   { id: 'log-handoff', start: 221096, end: 225809, mode: 'Auto', outputs: 282,
     held: [2, 7, 12, 14, 17, 22, 27, 29, 32, 34, 37, 39, 42, 44, 47, 52, 57, 59, 62, 64, 67, 69,
       72, 74, 77, 79, 82, 84, 87, 89, 92, 94, 97, 99, 102, 104, 107, 109, 117, 119, 122, 124, 127, 142],
@@ -121,6 +124,15 @@ const clipFor = (file: string, scene: Scene) => {
   return clip
 }
 
+/** A clip starting on an odd drawing swaps the two- and three-picture slots.
+ * Model a seek into the source, expressing its first video timestamp on the clip's clock. */
+export const sourceTimeline = (fromMs: number, originMs?: number) => {
+  if (originMs === undefined || fromMs === originMs) return
+  assert(Number.isFinite(originMs) && originMs < fromMs, 'Invalid source origin')
+  const from = (fromMs - originMs) / 1000
+  return { from, zero: -from }
+}
+
 /** Check delivery and visible intervals separately from the plan the worker announced.
  * Clip boundaries and the player's remuxed timestamps can differ by a millisecond. */
 export const checkPlayback = (start: number, end: number, outputs: number, joined: boolean,
@@ -199,7 +211,8 @@ export const replay = async (page: Page, origin: string, file: string, scene: Om
     errors.push('Unexpected request to ' + url.pathname)
     return route.abort()
   })
-  await page.addInitScript(({ trace, sample }) => {
+  const timeline = sourceTimeline(clip.from, scene.sourceOriginMs)
+  await page.addInitScript(({ trace, sample, timeline }) => {
     window.scenePictures = []
     window.panSamples = []
     window.sceneImages = new WeakMap()
@@ -207,6 +220,16 @@ export const replay = async (page: Page, origin: string, file: string, scene: Om
       construct(target, args: ConstructorParameters<typeof Worker>) {
         const worker = new target(...args)
         if (args[1]?.name === 'Cadence') {
+          if (timeline) {
+            const post = worker.postMessage.bind(worker)
+            worker.postMessage = (message: Input, options?: Transferable[] | StructuredSerializeOptions) => {
+              if (message.type === 'start') {
+                worker.postMessage = post
+                message = { ...message, ...timeline }
+              }
+              post(message, Array.isArray(options) ? { transfer: options } : options)
+            }
+          }
           const kept: Hashed | undefined = trace ? { stages: [], plans: null } : undefined
           if (kept) worker.postMessage({ type: 'diagnostic-stages', on: true })
           worker.addEventListener('message', ({ data }: MessageEvent<Output>) => {
@@ -243,7 +266,7 @@ export const replay = async (page: Page, origin: string, file: string, scene: Om
         return worker
       },
     })
-  }, { trace: !!scene.check, sample: raster && (raster[1] > raster[0] ? 'portrait' : 'landscape') })
+  }, { trace: !!scene.check, sample: raster && (raster[1] > raster[0] ? 'portrait' : 'landscape'), timeline })
   await page.goto(origin)
   await selectVideo(page, file)
   await page.waitForFunction(() => (document.querySelector('video')?.readyState ?? 0) >= 2)

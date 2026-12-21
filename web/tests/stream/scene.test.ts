@@ -4,8 +4,34 @@ import { linkSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } f
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vite-plus/test'
+import { append, frameOffset, intervalOf, windowOf } from '../../src/stream/window.ts'
 import { readScene, saveScene } from '../../tools/scene.ts'
-import { checkArchive, checkPan, checkPlayback, checkScenes } from './scenes.ts'
+import { checkArchive, checkPan, checkPlayback, checkScenes, sourceTimeline } from './scenes.ts'
+
+it('keeps the source drawing times after a short clip is rebased to zero', () => {
+  const track = { id: 1, timescale: 90000, config: { codec: 'avc1' }, defaults: { flags: 0, size: 0, duration: 0 }, lengthSize: 4 }
+  const stamps = Array.from({ length: 120 }, (_, n) => 59 + Math.round(n * 1001 / 24))
+  const sample = (time: number, i: number) => ({ time: time / 1000, key: !i, data: Uint8Array.of(i) })
+  const full = windowOf(track, 0)
+  append(full, stamps.map(sample), true)
+  for (const first of [64, 65]) {
+    const start = stamps[first]!
+    const { from, zero } = sourceTimeline(start, stamps[0])!
+    const clip = windowOf(track, from, zero)
+    append(clip, stamps.slice(first).map((t, i) => sample(t - start, i)), true)
+    expect(frameOffset(clip)).toBe(first)
+    for (let k = 165; k < 298; k++) {
+      const expected = intervalOf(full, k)!
+      const actual = intervalOf(clip, k)!
+      expect(actual.frame).toBe(expected.frame - first)
+      expect(actual.from).toBeCloseTo(expected.from - start / 1000, 9)
+      expect(actual.to).toBeCloseTo(expected.to - start / 1000, 9)
+    }
+  }
+  expect(sourceTimeline(1000)).toBeUndefined()
+  expect(sourceTimeline(59, 59)).toBeUndefined()
+  expect(() => sourceTimeline(1, 2)).toThrow(/origin/)
+})
 
 it('checks the in-between as well as the total distance of the synthetic pan', () => {
   const pattern = (offset: number) => Array.from({ length: 800 * 18 }, (_, i) => ((i + offset) * 39) % 251)

@@ -185,6 +185,7 @@ On Linux put `rig/run.sh` immediately before `npm run test:scenes`. On Mac repla
 | Case | Source time | What must hold |
 | --- | --- | --- |
 | `nia-camera` | 1:20 | The worker sends no generated pictures and the overlay stays hidden, including when switching to Keep. Repeat the switch on a temporary anamorphic 720 by 480 encode of the same clip. |
+| `mushoku-cut` | 3:45.183 | The second pan starts within half a second of the cut on the original timeline. Only outputs 44 and 59 of 297 stay on their source drawings. |
 | `log-handoff` | 3:41.096 | The second pan starts within half a second of the cut and stays on the canvas. All 44 holds keep their positions among the 282 outputs. |
 | `refine-repeat` | 17:22.708 | Both refinement passes reproduce their fingerprints. Only output 20 of 83 is held. |
 | `zoom-repeat` | 21:19.238 | Both zoom estimates reproduce their fingerprints, including the pair 108 and 112 in the second pass. All 330 outputs stay approved. |
@@ -223,3 +224,11 @@ The tool copies only the video, checks every packet and timestamp against the so
 to replace a case, save the entire video or keep over 30 seconds. Add the printed SHA-256 and
 the expected result to the case list. Check the failure on the old build and the fix on the
 new one. Keep a synthetic test alongside the code so ordinary unit tests need no private media.
+
+When a clip starts on an odd source frame, treating it as frame zero swaps the
+two- and three-picture slots. To replay a cut on the original timeline, set
+`sourceOriginMs` to the timestamp of the original video's first picture in
+milliseconds. The test uses the clip's saved start time to simulate a seek.
+For `mushoku-cut`, capture both pans from 223181 to 230147 ms and use an
+origin of zero. The saved keyframe begins at 219177 ms, frame 5255.
+Without the offset, the second pan has 298 outputs and three holds.

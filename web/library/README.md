@@ -408,6 +408,8 @@ stops the worker, closes queued bitmaps, removes listeners and hides the canvas.
   GPU buffers and the decoders use additional memory. This is a desktop trial.
 - For large pictures Cadence can prepare a nearby checked pan while the video is
   paused and visible. An extra portable decoder can prepare its next drawing while
-  the GPU renders the current one. Playback stays on the original until the overlay
+  the GPU renders the current one. The renderer can prepare two consecutive
+  pictures on separate canvases. The extra canvas uses about 32 MiB for
+  a 4K UHD image. Playback stays on the original until the overlay
   has a matching picture. Slow decoding can still interrupt a pan.
 - For a complete shutdown remove the layer or call `destroy()`. The Original comparison mode keeps doing work.

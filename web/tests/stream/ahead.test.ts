@@ -36,7 +36,7 @@ const setup = () => {
       return { verdict: 'frames', rejected: [], failed: [], flushed: [], passes: 1 }
     },
   })
-  const workers: { terminate: ReturnType<typeof vi.fn> }[] = []
+  const workers: { terminate: ReturnType<typeof vi.fn>, worker: Worker }[] = []
   const spawn = () => {
     const terminate = vi.fn()
     const w = {
@@ -53,7 +53,7 @@ const setup = () => {
       if (copy.type === 'frame') sent.push(copy.n)
       queueMicrotask(() => w.onmessage?.(new MessageEvent('message', { data: copy })))
     }, 2)
-    workers.push({ terminate })
+    workers.push({ terminate, worker: w })
     return w
   }
   const ahead = decodeAhead(s, spawn, 2)
@@ -74,8 +74,12 @@ it('begins display at a seek, advances across an open group and recycles skipped
   const take = async (n: number, bytes: Uint8Array) => { got.push([n, bytes[0]!]) }
   expect(base).toBe(6)
   expect(workers).toHaveLength(0)
+  expect(view.buffered?.(2)).toBe(false)
   await view.range(2, 3, take)
   await vi.waitFor(() => expect(sent).toEqual([8, 9, 10, 11]))
+  expect(view.buffered?.(3)).toBe(false)
+  expect(view.buffered?.(4)).toBe(true)
+  expect(view.buffered?.(5)).toBe(false)
   await view.range(6, 9, take)
   expect(got).toEqual([[2, 8], [3, 9], [6, 12], [7, 13], [8, 14], [9, 15]])
   expect(returned).toHaveBeenCalledTimes(8)
@@ -83,6 +87,7 @@ it('begins display at a seek, advances across an open group and recycles skipped
   await expect(view.range(9, 9, take)).rejects.toThrow(/order/)
   view.close()
   view.close()
+  expect(view.buffered?.(10)).toBe(false)
   expect(workers[0]!.terminate).toHaveBeenCalledOnce()
   await expect(view.range(9, 9, take)).rejects.toMatchObject({ name: 'AbortError' })
 })
@@ -99,8 +104,25 @@ it('closes a pending display read and uses the direct reader when worker creatio
   expect(take).not.toHaveBeenCalled()
   const direct = displayReader(() => { throw new Error('blocked') }, base, samples, 15, readers)(feed, {})
   await direct.range(1, 2, take)
+  expect(direct.buffered?.(3)).toBe(false)
   expect(take).toHaveBeenCalledTimes(2)
   direct.close()
+})
+
+it('does not offer a queued display picture once a pause or a decode error can block it', async () => {
+  for (const gate of [undefined, () => undefined]) {
+    const { s, readers, sent, spawn, workers } = setup()
+    const { feed, base, samples } = feedOf(s, 7, 15)!
+    const view = displayReader(spawn, base, samples, 15, readers)(feed, { gate })
+    await view.range(2, 3, async () => {})
+    await vi.waitFor(() => expect(sent).toHaveLength(4))
+    expect(view.buffered?.(4)).toBe(!gate)
+    const { worker } = workers[0]!
+    worker.onmessage!(new MessageEvent('message', { data: { type: 'error', reason: 'decode stopped' } }))
+    expect(view.buffered?.(4)).toBe(false)
+    await expect(view.range(4, 4, async () => {})).rejects.toThrow(/decode stopped/)
+    view.close()
+  }
 })
 
 it('prepares two groups, recycles buffers after the consumer finishes and handles open groups in order', async () => {

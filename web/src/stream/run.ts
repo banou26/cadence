@@ -48,7 +48,7 @@ const CYCLE = 5
 type Current = {
   plan: Plan, epoch: number, k: number, join: boolean, colour?: DisplayColour, colourBy?: number, offeredUntil?: number,
   retryLead?: number,
-  prepared?: { start: number, picture: Picture }[],
+  prepared?: { k: number, start: number, picture: Picture }[],
   source: NonNullable<Awaited<ReturnType<Painter['begin']>>>,
 }
 
@@ -297,12 +297,14 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     // with either decoder. Only the short display queue below can send pictures to the page.
     const lead = displayLead(rate, s.track)
     const away = clock.background || clock.ended
-    const prepare = clock.paused && largePicture(displaySize(s.track.config))
+    const large = largePicture(displaySize(s.track.config))
+    const prepare = clock.paused && large
     const next = (clock.playing || prepare) && !away && mode !== 'original'
       ? plans.find((x) => x.selected && x.sent !== epoch && x.first >= base && x.end > time && x.start < time + lead)
       : undefined
     const plan = next && (clock.playing || next.start >= time) ? next : undefined
     if (current && (current.epoch !== epoch || current.plan !== plan)) {
+      const unsent = current.prepared?.[0]?.k ?? current.k
       deliver(current, true)
       const before = current.plan
       const joined = current.epoch === epoch && before.sent === epoch && before.tail === 'draw' &&
@@ -316,8 +318,8 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         // A recheck can make an earlier pan eligible. The page keeps the
         // pictures we already sent for the later pan while we draw this one.
         if (current.epoch === epoch && plan && plan.first < current.plan.first && current.colour) {
-          const { k, colour, offeredUntil } = current
-          current.plan.partial = { epoch, k, colour, offeredUntil }
+          const { colour, offeredUntil } = current
+          current.plan.partial = { epoch, k: unsent, colour, offeredUntil }
         }
         current.source.close()
         release(current.plan)
@@ -400,7 +402,10 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         const slot = intervalOf(s, k)
         const target = clock.time + queueTime(clock, plan)
         const early = slot && slot.from > target
-        if (early && (!plan.piece || clock.joined !== join || clock.recovering ||
+        // One cycle absorbs a slow upload without increasing the page's buffer.
+        // An entry within a pan must still wait for a confirmed drawing.
+        const reserve = plan.piece ? clock.joined === join : large && (clock.joined === join || (!current.join && clock.time <= plan.start))
+        if (early && (!reserve || clock.recovering ||
           (current.prepared?.length ?? 0) >= CYCLE || slot.from > target + CYCLE / 60 * Math.min(1, clock.rate))) break
         if (slot && clock.time > plan.start && clock.joined !== join &&
           (current.offeredUntil === undefined || clock.time >= current.offeredUntil)) {
@@ -445,7 +450,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
           },
         }
         if (early && slot.from > clock.time + queueTime(clock, plan)) {
-          (current.prepared ??= []).push({ start: slot.from, picture: output })
+          (current.prepared ??= []).push({ k, start: slot.from, picture: output })
         } else post(output, [picture.image])
       }
       // The page already has the tail of this shot. Use the same lookahead to prepare the next one.

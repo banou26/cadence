@@ -1682,6 +1682,17 @@ pixel selection and byte packing as the buffer renderer before applying the host
 A pure translation can omit an identity axis. A prepared drawing with
 no motion and no border needs only the render pass. Await completion before transferring the image.
 
+For a complete shot above the reference pixel count, submit consecutive
+poses in order to two separate canvases on the same GPU queue. Allow
+one pending pose. Use the existing texture history or advance it by one
+picture if the next required input is already at the head of the portable
+decoder queue. Never wait for decoding a future picture. Submit the last
+use of the oldest texture before its replacement and the new upload before
+the next draw. Do not cross a section boundary or replace a hold. Transfer
+the pose only on a request for that exact output index and display colour
+after its own GPU completion. Drop it on a new selection, an interruption
+or a jump past that output.
+
 When a single track translates by fractional amounts on both axes to both neighbours,
 adjacent pixels share seven of their eight vertical Lanczos sums in the motion check.
 A 16 by 16 workgroup prepares 23 columns per row for each neighbour. It clamps each tap
@@ -2059,8 +2070,12 @@ selected shots, mode and clock epoch alone. Preserve pictures already in flight
 on a decrease. Reserve at most six slots above the larger of the default and
 the largest target in the current epoch, rounded up to 60 Hz pictures.
 Once the page has joined a long pan, the worker can use up to five of
-those slots to draw one cycle past the current target. Scale this time
-down with slower playback. On each clock update transfer finished
+those slots to draw one cycle past the current target. For whole shots
+above the reference pixel count, allow this during the approach to a cut
+and after a confirmed entry. If an earlier shot interrupts preparation,
+restart at the first unsent output, including any discarded worker
+pictures. Scale the extra time down with slower playback. On each
+clock update transfer finished
 pictures that have reached the selected lead, even while another draw
 is waiting for the GPU. Never advance presentation. Stop preparing
 ahead during recovery. Wait for the last transfer before advancing to

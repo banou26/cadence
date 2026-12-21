@@ -1,6 +1,7 @@
 import type { Gpu } from '../../src/device.ts'
 
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
+import { setImmediate as nextTurn } from 'node:timers/promises'
 import { FAR } from '../../src/render/host.ts'
 import { directDrawer, drawer, LAYERS } from '../../src/render/index.ts'
 import { I420_BYTES, readerLife } from '../../src/source/decode.ts'
@@ -14,7 +15,7 @@ import { recorder } from '../render/recorder.ts'
 
 afterEach(() => vi.unstubAllGlobals())
 
-const recordingDisplay = (events: string[] = []) => {
+const recordingDisplay = (events: string[] = [], transfers: number[] = []) => {
   const r = recorder(), { device } = r
   const encoder = device.createCommandEncoder
   const pass = { setPipeline() {}, setBindGroup() {}, draw() { events.push('draw') }, end() {} }
@@ -22,8 +23,10 @@ const recordingDisplay = (events: string[] = []) => {
   r.g.device.createRenderPipelineAsync = async () => ({ getBindGroupLayout: vi.fn() }) as unknown as GPURenderPipeline
   const context = { configure() {}, unconfigure() {}, getCurrentTexture: () => ({ createView: vi.fn() }) }
   vi.stubGlobal('navigator', { gpu: { getPreferredCanvasFormat: () => 'bgra8unorm' } })
+  let canvases = 0
   vi.stubGlobal('OffscreenCanvas', function () {
-    return { getContext: () => context, transferToImageBitmap: () => events.push('transfer') }
+    const slot = canvases++
+    return { getContext: () => context, transferToImageBitmap: () => { transfers.push(slot); events.push('transfer') } }
   })
   return r
 }
@@ -147,6 +150,96 @@ describe('the frames for a checked output', () => {
     expect(made.every((x) => x.destroyed)).toBe(true)
   })
 
+  it.for(['pair', 'skip', 'colour', 'resume', 'close', 'error', 'buffered', 'refused'] as const)(
+    'queues a second large pose without transferring it early (%s)', async (action) => {
+      const events: string[] = [], transfers: number[] = []
+      const { g, device, made } = recordingDisplay(events, transfers)
+      const size = { width: 2048, height: 1080 }
+      const config = { codec: 'avc1', codedWidth: size.width, codedHeight: size.height }
+      const s = windowOf({ id: 1, timescale: 90000, config, lengthSize: 4, defaults: { duration: 0, size: 0, flags: 0 } }, 0)
+      append(s, Array.from({ length: 24 }, (_, n) => ({ time: n / 24, data: Uint8Array.of(n), key: !n })), true)
+      const bytes = new Uint8Array(size.width * size.height * 3 / 2)
+      const { untilClosed, abort } = readerLife()
+      const buffered = vi.fn((n: number) => (action === 'buffered' || action === 'refused') && n === 13)
+      s.planes = () => ({
+        keyBefore: () => 0, untilClosed, close: abort, buffered,
+        range: async (a, b, take) => {
+          events.push(`${a}-${b}`)
+          if (action === 'refused' && a === 13) return { verdict: 'refused', rejected: [], failed: [a], passes: 1, flushed: [] }
+          for (let i = a; i <= b; i++) await take(i, bytes, BT709, { native: true, format: 'I420', matrix: 'bt709' })
+          return { verdict: 'frames', rejected: [], failed: [], passes: 1, flushed: [] }
+        },
+      })
+      const painter = await paintOn(g, size)
+      try {
+        const matrices = Float64Array.from(Array.from({ length: 24 }, (_, n) => [1, 0, n * 6, 0, 1, 0, 0, 0, 1]).flat())
+        const shot: PlaybackShot = {
+          frames: [0, 23], first: 0, outputs: 60, verdict: 'moved',
+          moved: { tau: 0.01, lead: 0, tracks: [{ model: 'translation', size: [1080, 1920], matrices, support: 1, frames: 24 }],
+            held: [{ k: 1, t: 0.4, why: 'unverified camera motion' }, { k: 3, t: 1.2, why: 'edge' }] },
+          sourceHolds: new Set([1]),
+        }
+        const pan = (await painter.begin(s, shot))!
+        await pan.prime(0)
+        events.length = 0
+        const first = Promise.withResolvers<undefined>(), second = Promise.withResolvers<undefined>()
+        let waits = 0
+        device.queue.onSubmittedWorkDone = () => ++waits === 1 ? first.promise : second.promise
+        const drawing = pan.draw(0)
+        await nextTurn()
+        expect(events).toEqual(['draw', 'draw'])
+        expect(transfers).toEqual([])
+        if (action === 'close') pan.close()
+        first.resolve(undefined)
+        if (action === 'close') {
+          expect(await drawing).toBeUndefined()
+          second.resolve(undefined)
+          expect(transfers).toEqual([])
+          return
+        }
+        expect(await drawing).toMatchObject({ frame: 0, unmoved: true })
+        expect(transfers).toEqual([0])
+        if (action === 'resume') expect(pan.resume({ ...shot, sourceHolds: new Set() })).toBe(0)
+        events.length = 0
+        const next = pan.draw(action === 'skip' ? 2 : 1, action === 'colour' ? 'bt601' : 'bt709')
+        if (action === 'refused') {
+          const refused = expect(next).rejects.toBeInstanceOf(UnverifiedPictures)
+          second.resolve(undefined)
+          await refused
+          expect(transfers).toEqual([0])
+          return
+        }
+        await nextTurn()
+        expect(transfers).toEqual([0])
+        if (action === 'error') {
+          second.reject(new Error('lost device'))
+          await expect(next).rejects.toThrow('lost device')
+          expect(transfers).toEqual([0])
+          return
+        }
+        second.resolve(undefined)
+        if (action === 'resume') {
+          expect(await next).toBeUndefined()
+          expect(transfers).toEqual([0])
+        } else if (action === 'skip') {
+          expect(await next).toMatchObject({ frame: 1, unmoved: false })
+          expect(events).toEqual(['13-13', 'draw', 'transfer'])
+        } else if (action === 'buffered') {
+          expect(await next).toMatchObject({ frame: 0, sourceOnly: true, unmoved: true })
+          expect(buffered).toHaveBeenCalledWith(13)
+          expect(events.splice(0)).toEqual(['13-13', 'draw', 'transfer'])
+          expect(await pan.draw(2)).toMatchObject({ frame: 1, unmoved: false })
+          expect(events).toEqual(['transfer'])
+          expect(transfers).toEqual([0, 1, 0])
+        } else {
+          expect(await next).toMatchObject({ frame: 0, sourceOnly: true, unmoved: true })
+          expect(events).toEqual(action === 'colour' ? ['draw', 'transfer'] : ['transfer'])
+          if (action === 'pair') expect(transfers).toEqual([0, 1])
+        }
+      } finally { painter.destroy() }
+      expect(made.every((b) => b.destroyed)).toBe(true)
+    })
+
   it.for([[59, 1], [60, 1], [60, 2]] as const)('primes motion without sending output %i on a track stepping every %i frames', async ([k, step]) => {
     const events: string[] = []
     const { g, calls, made } = recordingDisplay(events)
@@ -191,9 +284,11 @@ describe('the frames for a checked output', () => {
 
   it('reads each drawing once as the decoder and texture ring cross three joins', async () => {
     const { g, made, calls } = recordingDisplay()
-    const s = windowOf({ id: 1, timescale: 90000, config: { codec: 'avc1' }, lengthSize: 4, defaults: { duration: 0, size: 0, flags: 0 } }, 0)
+    const size = { width: 320, height: 240 }
+    const config = { codec: 'avc1', codedWidth: size.width, codedHeight: size.height }
+    const s = windowOf({ id: 1, timescale: 90000, config, lengthSize: 4, defaults: { duration: 0, size: 0, flags: 0 } }, 0)
     append(s, Array.from({ length: 432 }, (_, n) => ({ time: n / 24, data: Uint8Array.of(n), key: n % 48 === 0 })), true)
-    const bytes = new Uint8Array(I420_BYTES)
+    const bytes = new Uint8Array(size.width * size.height * 3 / 2)
     const { untilClosed, abort } = readerLife()
     let base = 0
     const read: number[] = []
@@ -218,7 +313,7 @@ describe('the frames for a checked output', () => {
       return { frames, ...outputSpan(core, 0, false), verdict: 'moved',
         moved: { tau: 0.01, lead: 0, tracks: [{ model: 'identity', size: [1080, 1920], support: 1, frames: frames[1] - frames[0] + 1 }] } }
     }
-    const painter = await paintOn(g)
+    const painter = await paintOn(g, size)
     try {
       const pan = (await painter.begin(s, shot(0), undefined, true))!
       expect(pan.follow(shot(2))).toBe(false)

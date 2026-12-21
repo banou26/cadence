@@ -89,7 +89,8 @@ const jobFor = (worker: Worker, request: Extract<Command, { type: 'decode' }>, d
       }
       return { verdict: 'frames', rejected: [], failed: [], passes: 1, flushed: [] }
     }
-    return { range, keyBefore, untilClosed, close: abort }
+    const buffered = (n: number) => display && !gate && !signal.aborted && !failed && queue[0]?.n === n + base
+    return { range, keyBefore, untilClosed, close: abort, buffered }
   }
   // An interrupted final consumer may have taken its picture without returning a slot.
   return { reader, worker, abort, finished: () => returned === last - first + 1 && !failed }
@@ -122,7 +123,8 @@ export const displayReader = (spawn: () => Worker, base: number, packets: Packet
       reader?.close()
       worker?.terminate()
     }
-    return { range, close, keyBefore, untilClosed }
+    const buffered = (n: number) => !signal.aborted && !!reader?.buffered?.(n)
+    return { range, close, keyBefore, untilClosed, buffered }
   }
 
 /** Prepare at most two closed groups while the scan checks the previous shot. Cloning compressed packets

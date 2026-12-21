@@ -34,9 +34,12 @@ export const firstReusable = (store: Int32Array, through: number) => {
 
 /** Draw checked poses and unmodified source drawings without touching the video's clock or audio. */
 export const paintOn = async (g: Gpu, size: Size = REFERENCE, spawn?: () => Worker, simd = false) => {
-  const surface = new OffscreenCanvas(size.width, size.height)
   const compact = largePicture(size)
-  const [d, e] = await Promise.all([directDrawer(g, surface, size), engine(g, compact ? 'i420' : 'reference', units16(), 2, size)])
+  const surfaces = Array.from({ length: compact ? 2 : 1 }, () => new OffscreenCanvas(size.width, size.height))
+  const [drawers, e] = await Promise.all([
+    Promise.all(surfaces.map((surface) => directDrawer(g, surface, size))),
+    engine(g, compact ? 'i420' : 'reference', units16(), 2, size),
+  ])
   let cold = size.width !== REFERENCE.width || size.height !== REFERENCE.height
   let src: FrameSource | undefined
   const close = () => {
@@ -66,6 +69,8 @@ export const paintOn = async (g: Gpu, size: Size = REFERENCE, spawn?: () => Work
     })
     src = read
     let through = -1, prepared = -1, previous = -1
+    type Rendered = { unmoved: boolean } | { error: unknown }
+    let pending: { k: number, colour: DisplayColour, slot: number, ready: Promise<Rendered> } | undefined
     // The texture ring keeps its original numbering. Only the track and the compressed
     // window change origin. Adjacent cores share enough verified pictures for the full lookback.
     const follow = (next: PlaybackShot) => {
@@ -88,6 +93,7 @@ export const paintOn = async (g: Gpu, size: Size = REFERENCE, spawn?: () => Work
       if (read !== src || selection.moved?.tracks !== m.tracks || selection.first !== shot.first ||
         selection.outputs !== shot.outputs) return
       shot = selection
+      pending = undefined
       held = new Set(selection.moved.held?.map((h) => h.k))
       sourceHolds = selection.sourceHolds
       previous = prepared = -1
@@ -102,7 +108,7 @@ export const paintOn = async (g: Gpu, size: Size = REFERENCE, spawn?: () => Work
       if (result.verdict !== 'frames') throw new UnverifiedPictures('The player could not verify the pictures needed for this shot.')
       through = shift + next.last
     }
-    const render = async (plan: ReturnType<typeof planOf>, colour: DisplayColour) => {
+    const render = async (plan: ReturnType<typeof planOf>, colour: DisplayColour, slot = 0) => {
       const { n } = plan
       const prep = prepared === n ? undefined : e.prepare(n, shift)
       const out = e.outputDirect(plan, m.tau, shift)
@@ -115,7 +121,7 @@ export const paintOn = async (g: Gpu, size: Size = REFERENCE, spawn?: () => Work
         pass.end()
       }
       prepared = n
-      d.encode(encoder, out, colour)
+      drawers[slot]!.encode(encoder, out, colour)
       g.device.queue.submit([encoder.finish()])
       await gpuWait(g.device, g.device.queue.onSubmittedWorkDone())
       cold = false
@@ -124,6 +130,24 @@ export const paintOn = async (g: Gpu, size: Size = REFERENCE, spawn?: () => Work
       return !out.compute
     }
     const at = (k: number) => timeOf(k, [2, 5]) - (first + shift)
+    const issue = (k: number, n: number, copy: boolean, colour: DisplayColour, slot: number): Promise<Rendered> => {
+      const plan = copy ? sourcePlan(n, size) : planOf(m, at(k))
+      return render(plan, colour, slot).then((unmoved) => ({ unmoved }), (error: unknown) => ({ error }))
+    }
+    const prepareNext = async (k: number, colour: DisplayColour, slot: number) => {
+      const next = displayInterval(s, k, shot.first, shot.outputs, held, sourceHolds, shot)
+      const n = nearest(at(k), m.count)
+      if (!next || next.frame !== n + origin + shift) return
+      const input = requiredRange(n, m.count, through - shift)
+      if (input) {
+        // All reads of the oldest texture are already submitted. Overwrite it on
+        // that same queue only if the next drawing needs no wait for decoding.
+        if (input.first !== input.last || !read.buffered?.(origin + shift - base + input.first)) return
+        await supply(n, true)
+        if (read !== src) return
+      }
+      pending = { k, colour, slot, ready: issue(k, n, next.sourceOnly, colour, slot) }
+    }
     const prime = async (k: number) => {
       if (read !== src || k < shot.first || k >= shot.first + shot.outputs) return
       const n = nearest(at(k), m.count)
@@ -139,14 +163,20 @@ export const paintOn = async (g: Gpu, size: Size = REFERENCE, spawn?: () => Work
       if (read !== src || k <= previous || k < shot.first || k >= shot.first + shot.outputs) return
       previous = k
       const interval = displayInterval(s, k, shot.first, shot.outputs, held, sourceHolds, shot)
-      const t = at(k)
-      const n = nearest(t, m.count)
+      const n = nearest(at(k), m.count)
       if (!interval || interval.frame !== n + origin + shift) return
       await supply(n, true)
       if (read !== src) return
-      const unmoved = await render(interval.sourceOnly ? sourcePlan(n, size) : planOf(m, t), colour)
+      const cached = pending?.k === k && pending.colour === colour ? pending : undefined
+      pending = undefined
+      const slot = cached?.slot ?? 0
+      const ready = cached?.ready ?? issue(k, n, interval.sourceOnly, colour, slot)
+      // Use a second canvas while the first completes. Only a matching draw can transfer it.
+      if (compact && !pieces && k + 1 < shot.first + shot.outputs) await prepareNext(k + 1, colour, 1 - slot)
+      const result = await ready
+      if ('error' in result) throw result.error
       if (read !== src) return
-      return { ...interval, unmoved, image: surface.transferToImageBitmap() }
+      return { ...interval, unmoved: result.unmoved, image: surfaces[slot]!.transferToImageBitmap() }
     }
     return { prime, draw, resume, follow, close: () => { if (read === src) close() } }
   }
@@ -154,7 +184,7 @@ export const paintOn = async (g: Gpu, size: Size = REFERENCE, spawn?: () => Work
     begin,
     destroy: () => {
       close()
-      d.destroy()
+      for (const d of drawers) d.destroy()
       e.destroy()
     },
   }

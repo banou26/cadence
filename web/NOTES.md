@@ -10943,6 +10943,30 @@ in seed refinement, the smaller ownership batches and long shots stay in
 the release. The step 6 shaders, model and diagnostics remain available
 in the experiment at `ea3b7dc`.
 
+### Seven full plays of the step 6 experiment, 21 December 2026
+
+Chromium on the Mac and on NVIDIA found the same 5,444 shot boundaries.
+In Auto at 1x with the 300 ms buffer, both finished checking 5,420 of
+those shots in time. For each of these they agreed on whether to move
+the shot, the number of outputs and the complete list of hold indices.
+The independent-motion percentages differed on 45 shots, by at most
+2.5914 percentage points. Matching decisions do not imply identical
+measurements.
+
+We sought to the other 24 shots and paused on both machines. Their
+decisions, output counts and holds agreed in all 24. Four converted.
+One independent-motion percentage differed by 0.00005 points. Two
+Wistoria pans had converted on only one machine apiece in live playback.
+Both passed on both machines with time to finish, with 18 holds in 163
+outputs and 21 in 160. A paused comparison tests agreement, not whether
+the viewer got the same result during continuous playback.
+
+Repeating the five closest or largest percentage differences with stage
+diagnostics reproduced equal final percentages. Two showed different
+batching of vote requests and one a different intermediate share record.
+This leaves the original live measurement differences unexplained.
+Keep this trial separate from the worker that passed the reference zoom.
+
 ## Playing a long shot, 20 December 2026
 
 A 384-frame synthetic pan produces four sections and 960 outputs.
@@ -11369,3 +11393,36 @@ drawing both show the ambiguity. The test also covers a step of two
 periods on just one side, a moving competitor and a low contrast control.
 The installed player creates these patterns on demand. No recordings of
 the generated examples are needed.
+
+## Serving large pictures during a GPU wait, 21 December 2026
+
+The optional 8K AVC pan takes the portable decoder in WebKit on this
+Mac. At `6727f07` a run delivered 128 of 150 pictures. On another run
+all 150 arrived but the overlay disappeared for 1.13 seconds. The video
+kept playing. Delivery counts alone would miss that gap.
+
+The renderer now submits at most one extra pose into a second canvas.
+It can use the same drawing or the next one if all required pictures
+are already available. The oldest texture's last use precedes its
+replacement on the same queue. The second pose waits for its own
+completion before it can leave the worker. Neither a busy decoder nor
+a promise to decode counts as an available picture.
+
+In the simulated 315 ms stall a UHD pan at the default 300 ms target
+used to enter twice. With one cycle of finished pictures held in the
+worker it enters once. Changing the selection or rechecking a preceding
+shot discards the unsent images. A test checks every output after
+resumption, including the five that must be drawn again.
+
+For the same 8K input we also advanced the test clock with the pictures,
+copied each 3840 by 2160 bitmap to a canvas and compared SHA-256 over
+all RGBA bytes, along with the source timestamps and output intervals.
+All 150 matched the earlier renderer within each browser on both
+Chromium and WebKit. This pixel comparison does not test wall time.
+
+At normal speed with a 300 ms target, eight WebKit replays delivered all
+150 pictures each and kept the overlay visible through the pan. The
+smallest lead at the page was 204 ms. In that same session the previous
+worker also passed four of four with a minimum lead of 146 ms. The
+earlier failure is intermittent. At 1.5x the new worker passed two
+of four WebKit runs. The source can still outrun the renderer.

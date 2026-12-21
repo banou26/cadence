@@ -538,7 +538,11 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}, layout: 'rgba
 
   return { range, close, keyBefore, untilClosed, slide }
 }
-export type FrameReader = Omit<ReturnType<typeof frameReader>, 'slide'> & { slide?: ReturnType<typeof frameReader>['slide'] }
+export type FrameReader = Omit<ReturnType<typeof frameReader>, 'slide'> & {
+  slide?: ReturnType<typeof frameReader>['slide']
+  /** The next ordered read can use this picture without waiting for its decoder. */
+  buffered?: (n: number) => boolean
+}
 
 /** Try the native 8 bit path before reserving the renderer. Decoder support alone does not establish
  * the colour range, format, visible size or layout of its frames. Leave the original feed usable on failure. */

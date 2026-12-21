@@ -1,5 +1,5 @@
 import type { Gpu } from '../device.ts'
-import type { Kind, ReadOptions, Stages, WritableFrame } from './decode.ts'
+import type { FrameReader, Kind, ReadOptions, Stages, WritableFrame } from './decode.ts'
 import type { Row } from './host.ts'
 
 import { gpuWait } from '../completion.ts'
@@ -63,7 +63,7 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
   const fused = !!options.native && makeLuma && !options.timed
   const pipe = makeLuma && !fused ? await pipeline(device, 'rgba', arithmetic() + '\n' + rgbaWgsl) : undefined
   const web = options.native && feed.planes ? undefined : frameReader(feed, options, options.native ? 'i420' : 'rgba')
-  const reader = web ?? feed.planes!(feed, options)
+  const reader: FrameReader = web ?? feed.planes!(feed, options)
   const native = options.native ? await i420On(g, feed.depth, fused, sourceSize(feed.config), options.display, options.display?.compact)
     .catch((error: unknown) => { reader.close(); throw error }) : undefined
   const unit = pipe && storage(device, UNIT)
@@ -180,6 +180,6 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
   // The order samples a few frames per track. Keep checked planes on the host and expand only one set of
   // samples at a time. These reads share the same decoder as range and run between its calls.
   const planes = native && { read: reader.range, convert: native.convert, foreground: native.foreground, retain: native.retain }
-  return { range, close, keyBefore: reader.keyBefore, planes, slide: reader.slide }
+  return { range, close, keyBefore: reader.keyBefore, planes, slide: reader.slide, buffered: reader.buffered }
 }
 export type FrameSource = Awaited<ReturnType<typeof frameSource>>

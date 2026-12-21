@@ -207,7 +207,8 @@ it('keeps a late pan on screen through a stall while filling the longer buffer',
   client.destroy()
 })
 
-it('covers a 315 ms GPU wait in a long section at the default buffer target', async () => {
+it.for(['section', 'UHD'])('covers a 315 ms GPU wait at the default buffer target (%s)', async (kind) => {
+  if (kind === 'UHD') mock.size = { codedWidth: 3840, codedHeight: 2160 }
   const blocked = Promise.withResolvers<void>()
   const hz = 200
   let frame = 0, stopped = -1
@@ -215,7 +216,7 @@ it('covers a 315 ms GPU wait in a long section at the default buffer target', as
     if (k !== 300) return
     stopped = frame
     return blocked.promise
-  }, true)
+  }, kind === 'section')
   const { client, canvas, tick } = await playback(0, 1, 300)
   let entries = 0, visible = false, peak = 0
   for (; frame < 7 * hz; frame++) {
@@ -266,10 +267,12 @@ it.for([300, 500])('plays queued pictures during a 400 ms draw stall after resiz
 })
 
 it.for([
-  { ms: 500, restart: false },
-  { ms: 1000, restart: false },
-  { ms: 1000, restart: true },
-])('orders a rechecked pan before a queued shot at $ms ms, restarting: $restart', async ({ ms, restart }) => {
+  { ms: 500, restart: false, large: false },
+  { ms: 1000, restart: false, large: false },
+  { ms: 1000, restart: true, large: false },
+  { ms: 500, restart: false, large: true },
+])('orders a rechecked pan before a queued shot at $ms ms, restarting: $restart, large: $large', async ({ ms, restart, large }) => {
+  if (large) mock.size = { codedWidth: 3840, codedHeight: 2160 }
   const checked = (a: number, b: number): Shot => {
     const span = outputsIn(a, b, 240, [2, 5])
     const outputs = Array.from({ length: span.outputs }, (_, i): Reading =>
@@ -290,7 +293,7 @@ it.for([
       hooks.decision({ first: 30, last: 215, reason: 'moved', checked: later, shot: later })
       mock.draw.mockImplementation(async (k: number) => {
         const shot = k < later.first ? earlier : later
-        return { ...displayInterval(s, k, shot.first, shot.outputs, new Set()), image: { k, close() {} } }
+        return { ...displayInterval(s, k, shot.first, shot.outputs, new Set()), image: { k, close: vi.fn() } }
       })
     },
   }))
@@ -301,6 +304,8 @@ it.for([
   for (let i = 81; i <= 102; i++) await tick(i, 120)
   expect(mock.draw.mock.calls[0]![0]).toBe(later.first)
   expect(client.stats().queued).toBeGreaterThan(0)
+  const prepared = mock.draw.mock.results.slice(client.stats().received)
+  expect(prepared).toHaveLength(large ? 5 : 0)
   if (restart) client.setBufferMs(100)
   pending.resolve(earlier)
   await nextTurn()
@@ -312,7 +317,9 @@ it.for([
   const total = earlier.outputs + later.outputs
   expect(shown).toEqual(Array.from({ length: total }, (_, k) => earlier.first + k))
   expect(client.stats()).toMatchObject({ received: total + discarded, expired: 0, discarded })
-  expect(mock.draw).toHaveBeenCalledTimes(total + discarded)
+  // The worker closes and redraws only the unsent part of the later pan.
+  for (const { value } of prepared) expect((await value).image.close).toHaveBeenCalledOnce()
+  expect(mock.draw).toHaveBeenCalledTimes(total + discarded + prepared.length)
   client.destroy()
 })
 
@@ -1029,6 +1036,29 @@ it('prepares a UHD pan during a visible pause without presenting it or reading t
   await vi.waitFor(() => expect(frames().length).toBeGreaterThan(0))
   expect(mock.prime).toHaveBeenCalledOnce()
   expect(frames()[0]!.join.cut).toBe(4)
+})
+
+it('prepares one cycle before a large cut and sends it only within the selected lead', async () => {
+  mock.size = { codedWidth: 7680, codedHeight: 4320 }
+  eightSecondPan()
+  const { handle, frames, fail } = setup()
+  handle({ ...clock(1, 0.65), bufferMs: 300 })
+  handle(fragment(0, 240))
+  handle({ type: 'end' })
+  await nextTurn()
+  expect(mock.draw.mock.calls.map(([k]) => k)).toEqual([59, 60, 61])
+  expect(frames()).toHaveLength(0)
+  handle({ ...clock(1, 0.701), bufferMs: 300 })
+  expect(frames()).toHaveLength(1)
+  await nextTurn()
+  const ready = mock.draw.mock.calls.length - frames().length
+  expect(ready).toBeGreaterThan(0)
+  expect(ready).toBeLessThanOrEqual(5)
+  handle({ ...clock(1, 0.8), bufferMs: 300, recovering: true })
+  await nextTurn()
+  expect(frames().at(-1)!.from).toBeLessThanOrEqual(1.1)
+  expect(mock.draw.mock.calls.length).toBe(frames().length)
+  fail('stop')
 })
 
 it('never transfers a primed UHD picture during a pause or after backgrounding', async () => {

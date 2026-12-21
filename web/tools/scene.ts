@@ -83,8 +83,11 @@ export const saveScene = (directory: string, id: string, source: string, start: 
     // Use the bitstream filter only to drop packets outside the probed millisecond interval.
     const seek = Math.max(0, from - 1000)
     const outside = `lt(pts*tb*1000,${from - 0.5})+gte(pts*tb*1000,${to - 0.5})`
+    // Audio can fill the initial probe before the first picture. Without the
+    // video reorder depth FFmpeg can shift B-frame timestamps during stream copy.
     execFileSync('ffmpeg', [
-      '-v', 'error', '-nostdin', '-ss', String(seek / 1000), '-t', String((to - seek + 1000) / 1000), '-copyts', '-i', path,
+      '-v', 'error', '-nostdin', '-ss', String(seek / 1000), '-t', String((to - seek + 1000) / 1000),
+      '-copyts', '-analyzeduration', '60000000', '-i', path,
       '-map', '0:v:0', '-c', 'copy', '-bsf:v', `noise=amount=0:drop='${outside}'`, '-output_ts_offset', String(-from / 1000),
       '-avoid_negative_ts', 'disabled', '-map_chapters', '-1', '-map_metadata', '-1', '-map_metadata:s', '-1',
       '-metadata', 'title=' + title, '-metadata', 'CADENCE_CASE=' + id,

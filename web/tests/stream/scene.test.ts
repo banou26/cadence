@@ -137,6 +137,27 @@ it.skipIf(!ffmpeg.stdout?.includes('libx264')).for([
   }
 })
 
+it.skipIf(!ffmpeg.stdout?.includes('libx264'))('keeps B-frame timestamps when audio packets come before the video', { timeout: 30_000 }, () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cadence-interleave-'))
+  try {
+    const input = join(dir, 'input.mkv'), source = join(dir, 'late.mkv')
+    execFileSync('ffmpeg', [
+      '-v', 'error', '-nostdin', '-f', 'lavfi', '-i', 'testsrc2=size=128x96:rate=24:duration=10',
+      '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=mono', '-t', '10', '-threads', '1',
+      '-c:v', 'libx264', '-preset', 'ultrafast', '-c:a', 'aac', input,
+    ])
+    // Buffer the video while the muxer writes the silent audio.
+    execFileSync('ffmpeg', [
+      '-v', 'error', '-nostdin', '-threads', '1', '-i', input, '-filter_threads', '1', '-vf', 'reverse,reverse',
+      '-threads', '1', '-bf', '3', '-c:v', 'libx264', '-x264-params', 'scenecut=0:open-gop=0:keyint=48:b-adapt=0',
+      '-c:a', 'copy', '-max_interleave_delta', '1000', source,
+    ])
+    expect(saveScene(dir, 'late-video', source, 6250, 7450)).toMatchObject({ from: 6000, to: 8000, frames: 48 })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 it.skipIf(!ffmpeg.stdout?.includes('libx264'))('keeps just the requested groups and release name without the directory or extra tracks', () => {
   const dir = mkdtempSync(join(tmpdir(), 'cadence-test-'))
   try {

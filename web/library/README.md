@@ -375,8 +375,9 @@ stops the worker, closes queued bitmaps, removes listeners and hides the canvas.
   and starts at the next keyframe. No frame number or time comes from the dropped group. A missing picture
   anywhere else, or in a group that does not start at an open keyframe, still ends the run with `original`.
 - Supplying `decoderUrl` also enables an optional WebAssembly SIMD comparison inside the worker.
-  It compares the two reads of each native I420 scan frame without fetching the decoder. If SIMD is
-  unavailable the worker compares the same bytes in JavaScript. Hosts that disallow WebAssembly
+  It checks the two native I420 reads during analysis and display at the source resolution.
+  This check needs no download. If SIMD is unavailable or the browser rejects the private
+  buffers, the worker compares the same bytes in JavaScript. Hosts that disallow WebAssembly
   can omit `decoderUrl`.
 - The overlay is hidden during pause, buffering, seeking, a hidden tab and native video picture-in-picture.
   Analysis can run ahead during a visible pause. A pause or switch to Original can retain the current

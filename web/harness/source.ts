@@ -13,7 +13,7 @@ import { engine } from '../src/render/index.ts'
 import { frameReader, I420_BYTES, stages } from '../src/source/decode.ts'
 import { frameSource } from '../src/source/index.ts'
 import { i420On } from '../src/source/i420.ts'
-import { i420Layout, rgbaPitch, type Size } from '../src/source/size.ts'
+import { i420Layout, rgbaPitch, sourceSize, type Size } from '../src/source/size.ts'
 import { videoSamples, videoTrack } from '../src/stream/mp4.ts'
 import { planeWindow } from '../src/stream/planes.ts'
 import { append, feedOf as streamFeed, ready, windowOf } from '../src/stream/window.ts'
@@ -35,7 +35,7 @@ const hash = async (data: BufferSource) =>
 
 /** Read a fragmented MP4 and seek back into the last group. With a packet limit, first read
  * the closed groups using unfinished lookahead, then continue on that decoder once it closes. */
-export const lastPictures = async (base64: string, limit?: number, simd = false) => {
+export const lastPictures = async (base64: string, limit?: number, simd: boolean | 'display' = false) => {
   const data = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0)).buffer
   const track = videoTrack(data)
   const s = windowOf(track, 0)
@@ -44,7 +44,10 @@ export const lastPictures = async (base64: string, limit?: number, simd = false)
   if (!s.groups.length || !ready(s, s.groups.at(-1)!)) throw new Error('The last closed group is still waiting.')
   const last = s.next - 1
   const { feed } = streamFeed(s, 0, last, limit !== undefined)!
-  const reader = frameReader(feed, { ordered: simd, simd }, 'i420')
+  const reader = frameReader(feed, {
+    ordered: simd === true, simd: !!simd,
+    ...(simd === 'display' && { display: { ...sourceSize(feed.config), compact: false } }),
+  }, 'i420')
   const read = async (first: number, end = last, base = 0) => {
     const pictures: [number, string][] = []
     for (let i = first; i <= end; i += 6) {

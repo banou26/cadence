@@ -368,7 +368,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       if (!painter) {
         display = await device()
         if (closed) return
-        painter = await paintOn(display, displaySize(s.track.config), displayDecoder)
+        painter = await paintOn(display, displaySize(s.track.config), displayDecoder, !s.planes && !!decoderUrl)
         if (closed) { painter.destroy(); return }
       }
       if (clock.epoch !== epoch) return

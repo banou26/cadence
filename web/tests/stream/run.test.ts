@@ -1006,6 +1006,15 @@ it('prepares the source before a shot and withholds the pictures until their dis
   expect(mock.prime).toHaveBeenCalledOnce()
 })
 
+it.for([true, false])('honours the host WASM policy for native display reads at 8K (%s)', async (enabled) => {
+  mock.size = { codedWidth: 7680, codedHeight: 4320 }
+  const { handle } = setup(-6, enabled ? '/decoder.wasm' : undefined)
+  handle({ ...clock(1, 0, false), paused: true })
+  handle(fragment(0, 73))
+  await vi.waitFor(() => expect(mock.prime).toHaveBeenCalledOnce())
+  expect(mock.paint.mock.calls[0]![3]).toBe(enabled)
+})
+
 it('prepares a UHD pan during a visible pause without presenting it or reading twice on play', async () => {
   mock.size = { codedWidth: 3840, codedHeight: 2160 }
   const { handle, frames } = setup(-6)

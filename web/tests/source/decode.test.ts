@@ -343,6 +343,76 @@ describe('the native planes of an 8 bit frame', () => {
       }
     }
   })
+  it('checks complete SIMD blocks and every shorter final block without sharing picture bytes', () => {
+    world = fresh()
+    for (const bytes of [1, ...Array.from({ length: 65 }, (_, i) => i + 64), 641 * 479 + 2 * 321 * 240, 3840 * 2160 * 3 / 2]) {
+      const check = planeCheck(bytes)!
+      expect(check.first.byteLength).toBe(bytes)
+      expect(check.second.byteLength).toBe(bytes)
+      expect(check.second.byteOffset).toBe(Math.ceil(bytes / 64) * 64)
+      expect(check.first.buffer).toBe(check.second.buffer)
+      const frame = new Uint8Array(bytes + 1).subarray(1).fill(42)
+      check.second.set(frame)
+      expect(check.matches(frame)).toBe(true)
+      for (const i of [0, Math.max(0, bytes - 64), bytes - 1]) {
+        check.second[i] = 21
+        expect(check.matches(check.first)).toBe(false)
+        check.second[i] = 42
+      }
+      expect(check.matches(check.first)).toBe(true)
+      expect(check.matches(frame.subarray(1))).toBe(false)
+    }
+    for (const size of [0, -1, NaN, 1.5, Infinity, 128 * 1024 * 1024 + 1]) expect(planeCheck(size)).toBeUndefined()
+  })
+
+  it.for(['neither', 'first', 'second'] as const)('checks both display reads in one reusable buffer unless the decoder refuses %s', async (refusal) => {
+    const width = 641, height = 479
+    const dataSize = width * height + 2 * 321 * 240
+    const stream = { ...avc, config: { ...avc.config, codedWidth: width, codedHeight: height } }
+    const copies = new Map<ArrayBufferLike, Set<number>>()
+    let errors = 0
+    world = fresh({ planes: { width, height, copied: (bytes) => {
+      const destinations = copies.get(bytes.buffer) ?? new Set<number>()
+      copies.set(bytes.buffer, destinations.add(bytes.byteOffset))
+      const target = bytes.byteOffset === 0 ? 'first' : 'second'
+      if (bytes.buffer.byteLength > dataSize && target === refusal) {
+        errors++
+        throw new TypeError('Private storage not supported')
+      }
+    } } })
+    const reader = frameReader(stream, { simd: true, display: { width, height, compact: false } }, 'i420')
+    const seen: number[] = []
+    try {
+      const result = await reader.range(2, 4, async (n, data, _row, _kind, slot) => {
+        expect(data).toHaveLength(dataSize)
+        expect(data.at(-1)).toBe(content(n))
+        if (refusal === 'neither') {
+          expect(slot).toBeUndefined()
+          expect(data.buffer.byteLength).toBeGreaterThan(dataSize)
+          expect(copies.get(data.buffer)).toEqual(new Set([0, Math.ceil(dataSize / 64) * 64]))
+        } else expect(data.buffer.byteLength).toBe(dataSize)
+        seen.push(n)
+      })
+      expect(result.verdict).toBe('frames')
+      expect(result.rejected).toEqual(refusal === 'neither' ? [] : [2])
+      expect(errors).toBe(refusal === 'neither' ? 0 : 1)
+      expect(seen.toSorted((a, b) => a - b)).toEqual([2, 3, 4])
+      if (refusal === 'neither') expect(copies.size).toBe(1)
+    } finally { reader.close() }
+  })
+
+  it('retries a changed final chroma byte on a display read with private verification', async () => {
+    const width = 854, height = 478
+    const stream = { ...avc, config: { ...avc.config, codedWidth: width, codedHeight: height } }
+    world = fresh({ planes: { width, height, changeOnce: new Set([2]) } })
+    const reader = frameReader(stream, { simd: true, display: { width, height, compact: false } }, 'i420')
+    try {
+      const take = vi.fn(async () => {})
+      expect(await reader.range(2, 2, take)).toMatchObject({ verdict: 'frames', rejected: [2], passes: 2 })
+      expect(take).toHaveBeenCalledOnce()
+    } finally { reader.close() }
+  })
+
   it('compares every SIMD lane, the plane boundaries and the last block of an offset view', () => {
     const a = planeCheck()!, b = planeCheck()!
     expect(a.second.buffer).not.toBe(b.second.buffer)

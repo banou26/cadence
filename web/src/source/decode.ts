@@ -31,12 +31,12 @@ export type Feed = {
 export type Check = 'again' | 'none'
 
 export type ReadOptions = {
-  /** Output grid for the record player's display-only reads. */
+  /** Output grid for display-only reads. These reads cannot exchange buffers with the scan. */
   display?: Size & { compact: boolean }
   check?: Check
   /** For a sequential consumer, retry the rest of the requested range after a gap. */
   ordered?: boolean
-  /** Allow the live scanner to use the embedded SIMD check for its two native I420 reads. */
+  /** Allow the embedded SIMD check for two native I420 reads. */
   simd?: boolean
   /** decodes of a frame the check rejects before its range is given up */
   tries?: number
@@ -102,24 +102,30 @@ export const I420_BYTES = i420Layout(REFERENCE).bytes
 
 let compiled: WebAssembly.Module | null | undefined
 
-/** Private verification storage for one reader. The second read goes directly into the
- * upper half. The first stays transferable and can enter the scan window after comparison. */
-export const planeCheck = () => {
-  if (compiled === null || I420_BYTES !== 3_110_400) return
+/** Each reader owns two non-overlapping slots. Unused bytes of the final
+ * 64-byte blocks remain zero. Only a display reader can borrow the first slot
+ * directly, since a scan may transfer the first read into its rolling window. */
+export const planeCheck = (bytes = I420_BYTES) => {
+  if (compiled === null || !Number.isInteger(bytes) || bytes < 1 || bytes > 128 * 1024 * 1024) return
   try {
     if (!compiled) {
-      const bytes = Uint8Array.from(atob(comparison.split(',')[1]!), (c) => c.charCodeAt(0))
-      compiled = new WebAssembly.Module(bytes)
+      const code = Uint8Array.from(atob(comparison.split(',')[1]!), (c) => c.charCodeAt(0))
+      compiled = new WebAssembly.Module(code)
     }
-    const { memory, same } = new WebAssembly.Instance(compiled).exports as { memory: WebAssembly.Memory, same: () => number }
-    const first = new Uint8Array(memory.buffer, 0, I420_BYTES)
-    const second = new Uint8Array(memory.buffer, I420_BYTES, I420_BYTES)
+    const { memory, same } = new WebAssembly.Instance(compiled).exports as {
+      memory: WebAssembly.Memory, same: (stride: number) => number,
+    }
+    const stride = Math.ceil(bytes / 64) * 64
+    const pages = Math.ceil(2 * stride / 65536)
+    if (pages > 1) memory.grow(pages - 1)
+    const first = new Uint8Array(memory.buffer, 0, bytes)
+    const second = new Uint8Array(memory.buffer, stride, bytes)
     return {
-      second,
-      matches: (bytes: Uint8Array) => {
-        if (bytes.byteLength !== I420_BYTES) return false
-        first.set(bytes)
-        return same() === 1
+      first, second,
+      matches: (data: Uint8Array) => {
+        if (data.byteLength !== bytes) return false
+        if (data !== first) first.set(data)
+        return same(stride) === 1
       },
     }
   } catch {
@@ -172,7 +178,7 @@ export const sameKind = (a: Kind, b: Kind) =>
 /** When supplied to a frame consumer, the reader will reuse this slot after the callback.
  * Retain its bytes only by replacing them with an exclusive buffer of the same size. */
 export type WritableFrame = { data: Uint8Array<ArrayBuffer> }
-type Pending = WritableFrame & { frame: VideoFrame, row: Row, n: number, kind: Kind }
+type Pending = WritableFrame & { borrowed: boolean, frame: VideoFrame, row: Row, n: number, kind: Kind }
 
 /** How many units past the last wanted frame's own the decoder is fed before it is flushed for the frames it holds: the
  * reference episode's reorder reaches 12 frames ahead and 2 behind, the chunks waiting in the decoder 8. */
@@ -255,8 +261,12 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}, layout: 'rgba
   const size = native?.bytes ?? (options.display ? options.display.width * options.display.height * 4 : FRAME_BYTES)
   const copy: (frame: VideoFrame, bytes: Uint8Array<ArrayBuffer>) => Promise<unknown> =
     native?.copy ?? rgbaCopy(feed.config, options.display)
-  let verifier = options.simd && native && size === I420_BYTES && check === 'again' && !options.observe ? planeCheck() : undefined
+  let verifier = options.simd && native && check === 'again' && !options.observe ? planeCheck(size) : undefined
   let second = verifier?.second ?? new Uint8Array(size)
+  const useOrdinaryStorage = () => {
+    verifier = undefined
+    second = new Uint8Array(size)
+  }
   const spare: Uint8Array<ArrayBuffer>[] = []
   const fresh8 = () => spare.pop() ?? new Uint8Array(size)
 
@@ -357,10 +367,7 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}, layout: 'rgba
       } catch {
         // A decoder may refuse a non-detachable destination. Reject this picture as
         // usual and let the next decode try both reads again with ordinary storage.
-        if (verifier && !signal.aborted) {
-          verifier = undefined
-          second = new Uint8Array(size)
-        }
+        if (verifier && !signal.aborted) useOrdinaryStorage()
         passed = false
       } finally {
         h.frame.close()
@@ -373,7 +380,7 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}, layout: 'rgba
         await accept(h)
         delivered++
       } else reject(h.n)
-      spare.push(h.data)
+      if (!h.borrowed) spare.push(h.data)
     }
     const handle = async (frame: VideoFrame) => {
       const n = times && frame.timestamp !== WARM ? times.get(frame.timestamp) : frame.timestamp
@@ -391,13 +398,15 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}, layout: 'rgba
       wanted.delete(n)
       const g = options.gate?.()
       if (g) await untilClosed(g)
-      const rgba = fresh8()
+      const direct = options.display ? verifier?.first : undefined
+      const rgba = direct ?? fresh8()
       const c0 = performance.now()
       try {
         await untilClosed(copy(frame, rgba))
       } catch {
         signal.throwIfAborted()
-        spare.push(rgba)
+        if (direct) useOrdinaryStorage()
+        else spare.push(rgba)
         reject(n)
         return
       }
@@ -405,13 +414,13 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}, layout: 'rgba
       t.reads++
       // All native readers give the same unconverted planes to the reference BT.709 analysis.
       const kind: Kind = { format: frame.format, matrix: native ? 'bt709' : frame.colorSpace.matrix, ...(native && { native: true }) }
-      const pending: Pending = { frame, data: rgba, row: native ? BT709 : rowOf(frame.format, frame.colorSpace.matrix), n, kind }
+      const pending: Pending = { frame, borrowed: !!direct, data: rgba, row: native ? BT709 : rowOf(frame.format, frame.colorSpace.matrix), n, kind }
       // given by a flush: read once for whoever observes, never handed on, and not decoded again (a new decoder gives it
       // by a flush again)
       if (flushed === 'refuse' && byFlush.has(frame)) {
         const observed = options.observe?.(n, rgba, pending.row, false, undefined, true)
         if (observed) await untilClosed(observed)
-        spare.push(rgba)
+        if (!direct) spare.push(rgba)
         reject(n, true)
         return
       }
@@ -509,7 +518,7 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}, layout: 'rgba
       const failed: number[] = []
       passes++
       // a frame rejected is decoded again on a new decoder that reads every frame it gives
-      await decodePass(todo, attempt > 0, attempt > 0, (p) => take(p.n, p.data, p.row, p.kind, p), (n, last) => {
+      await decodePass(todo, attempt > 0, attempt > 0, (p) => take(p.n, p.data, p.row, p.kind, p.borrowed ? undefined : p), (n, last) => {
         failed.push(n)
         if (last) final.add(n)
       }, t)

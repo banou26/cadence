@@ -11188,3 +11188,44 @@ threshold. The live rule therefore keeps the whole disputed shot original.
 The six-second regression clip checks for zero generated pictures both
 in Keep and after switching from Auto. The SD variant of the Nia clip is
 regenerated at test time and removed afterwards.
+
+## Native picture verification at different sizes, 21 December 2026
+
+A 7680 by 4320 I420 frame occupies 49,766,400 bytes. The worker checks each
+native display read against a second copy after the decoder emits the next
+frame. At `10dd800`, only the 1080p scan could use SIMD. An 8K display read
+compared 12,441,600 words in JavaScript. The updated comparison rounds up
+each private slot to a multiple of 64 bytes. A display read can remain
+in private memory through upload. The scanner keeps its first read in an
+ordinary buffer for transfer. Both still compare every byte.
+
+On the first PC replay at `10dd800`, all 150 pictures arrived, but the player
+exposed the video for 83 ms. The next picture arrived 2.3 ms after the start
+of its display interval. Three repeats with arrival times recorded and two
+with worker timing had no gap. The original installed-player test passed
+on repeat. The trace of the failure cannot identify which operation was late.
+
+For a paired comparison on the RTX 5090, Chrome ran on a separate muted
+display, on four CPU cores at nice 19. The input was the 8K case from
+`test:sizes`. The order was two new, four previous, two new. The PC was
+shared. The last pair waited for CPU load to fall. Each replay measured
+47 new source pictures during the pan and 150 outputs, excluding warm-up.
+
+| Mean worker time | Previous | New |
+| --- | ---: | ---: |
+| Second copy and comparison per source picture | 9.59 ms | 5.48 ms |
+| Supplying a new picture including both reads and upload submission | 15.22 ms | 11.07 ms |
+| Drawing an output including any new supply, through bitmap creation | 15.12 ms | 13.65 ms |
+
+All eight replays delivered 150 pictures without exposing the video inside
+the pan. The minimum lead across the four replays was 106 ms before and
+172 ms after. The video element reported zero dropped source frames in
+the previous runs and one across the four new runs. These are short pans
+after analysis while paused. They cannot establish sustained 8K playback.
+
+In Chromium on the Mac, two trials of each build ran in the opposite order.
+With the same 47 new pictures per trial, mean time for the second copy
+and comparison fell from 10.38 to 3.12 ms. Mean total time per output
+fell from 14.98 to 13.85 ms. All four trials delivered 150 pictures before
+expiry. A separate WebCodecs check against FFmpeg matched all bytes on
+854 by 478 and 3840 by 2160 pictures before and after seeking back.

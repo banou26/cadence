@@ -33,7 +33,7 @@ export const firstReusable = (store: Int32Array, through: number) => {
 }
 
 /** Draw checked poses and unmodified source drawings without touching the video's clock or audio. */
-export const paintOn = async (g: Gpu, size: Size = REFERENCE, spawn?: () => Worker) => {
+export const paintOn = async (g: Gpu, size: Size = REFERENCE, spawn?: () => Worker, simd = false) => {
   const surface = new OffscreenCanvas(size.width, size.height)
   const compact = largePicture(size)
   const [d, e] = await Promise.all([directDrawer(g, surface, size), engine(g, compact ? 'i420' : 'reference', units16(), 2, size)])
@@ -57,7 +57,7 @@ export const paintOn = async (g: Gpu, size: Size = REFERENCE, spawn?: () => Work
     let held = new Set(shot.moved.held?.map((h) => h.k))
     let sourceHolds = shot.sourceHolds
     const read = await frameSource(g, data.feed, {
-      native: true, luma: false, display: { ...size, compact },
+      native: true, luma: false, simd, display: { ...size, compact },
       onCard: (n, rgb, kind) => {
         // The decoder's output kind is the same for every shot of a run, so a mismatch ends the run.
         if (!kind.native || (kind.depth ?? 8) !== (s.track.depth ?? 8)) throw new Error('The renderer did not receive matching native colour.')

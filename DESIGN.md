@@ -1172,12 +1172,17 @@ verification, retry from the first missing picture through the end of the curren
 of at most six. Never submit a later picture before the gap closes. Random access checks can
 still retry just the individual pictures that failed.
 
-On a native 1080p I420 scan, a host configured for WebAssembly decoding also permits
-the worker's embedded SIMD comparison. Copy the first read into private memory and
-write the second directly to the adjacent slot. Compare every byte, including chroma.
-Only the first read's original transferable buffer can enter the scan window. Keep
+A host configured for WebAssembly decoding also permits the embedded SIMD check
+on native I420 reads. Reserve two slots for the source picture, each rounded up to
+64 bytes. Expose only the packed bytes of each slot. The unused bytes stay zero.
+Compare all blocks, including the end of the second chroma plane. For a scan,
+copy the first read into the first slot and write the second read directly into
+the other. Only the first read's original transferable buffer can enter the scan
+window. A display reader can write directly into both slots because it uploads
+the verified picture before the next read and never exchanges a buffer. Keep
 ordinary buffers for observers and for hosts without WebAssembly. If the decoder
-refuses the private destination, reject that attempt and retry with ordinary buffers.
+refuses either private destination, reject that attempt and retry with ordinary
+buffers.
 
 At the true end of an AVC stream, WebCodecs can receive the last closed key picture again for decoder
 lookahead. Its private indices are outside the movie. These packets never reach the media element, the cut

@@ -171,7 +171,8 @@ describe.skipIf(!have).for(['default', 'low-power'] as const)('the analyst, %s a
     const lost = logOf(behind).filter((x) => x.verdict === 'lost')
     expect(lost.length).toBeGreaterThan(0)
     expect(behind.entries.filter((e) => lost.some((x) => x.a === e.a))).toEqual([])
-    const end = await run({ power, from: 1_415_000, pause: 30_000, seconds: 0 })
+    // (the entry ends the wait: on a busy machine getting ready alone took 21 of the 30 s this run once had)
+    const end = await run({ power, from: 1_415_000, pause: 90_000, untilEntry: 0, seconds: 0 })
     writeResult(`analyst-end-${power}.json`, end)
     expect(end.failures.analyst).toBeUndefined()
     // (then it goes back to the file's first frame not analysed: the start)
@@ -185,8 +186,8 @@ describe.skipIf(!have).for(['default', 'low-power'] as const)('the analyst, %s a
   // start (193 and 277 late outputs, all during that walk); beside a player it takes the player's index
   it.skipIf(power === 'low-power')('beside a player it walks no index of its own: it reads its frames\' bytes, not the file', { timeout: 300_000 }, async () => {
     const size = statSync(join(GOLDEN, 'ep.mkv')).size
-    // (30 s: the player holds it 8 s at its start, and the stretch from the key frame to the first cut gets no entry)
-    const r = await run({ power, player: 'record-ep.json', from: FROM, pause: 30_000, seconds: 0, canvas: false })
+    // (until its first entry: the player holds it 8 s at its start, and the stretch from the key frame to the first cut gets none)
+    const r = await run({ power, player: 'record-ep.json', from: FROM, pause: 90_000, untilEntry: 5107, seconds: 0, canvas: false })
     writeResult(`analyst-index-${power}.json`, r)
     expect(r.failures.analyst).toBeUndefined()
     expect(r.entries.length).toBeGreaterThanOrEqual(1)

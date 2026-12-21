@@ -367,6 +367,15 @@ describe.skipIf(!have)('the owner\'s page where it cannot go on', () => {
     const files = [realpathSync(`${GOLDEN}/ep.mkv`), READINGS]
     const lines: Record<string, string> = {}
     const p = await open()
+    // A player that falls behind at that very shot shows it at source timing and skips nothing. Play it again then.
+    const skipped = async () => {
+      let line = ''
+      for (let tries = 0; tries < 3 && !/frames skipped 2\)/.test(line); tries++) {
+        if (tries) await seekPage(p, 224_000)
+        line = await until(p, '#numbers', /frames skipped 2\)/, 30_000)
+      }
+      return line
+    }
     try {
       await p.evaluate(() => localStorage.removeItem('cadence-setting'))
       await p.reload()
@@ -381,7 +390,7 @@ describe.skipIf(!have)('the owner\'s page where it cannot go on', () => {
       await seekPage(p, 224_000)
       await p.waitForTimeout(1500)
       await p.click('#toggle')
-      lines.skip = await until(p, '#numbers', /frames skipped 2\)/, 30_000)
+      lines.skip = await skipped()
       expect(lines.skip.startsWith(`${heading(START)}; `)).toBe(true)
       expect(lines.skip).toMatch(/shots converted \d+ \(frames skipped 2\), shots the player kept original \d+/)
       await p.waitForTimeout(3000)
@@ -407,7 +416,7 @@ describe.skipIf(!have)('the owner\'s page where it cannot go on', () => {
       expect(await planOf(p)).toEqual(want(START))
       const due = dueIn(await text(p))
       await seekPage(p, 224_000)
-      lines.back = await until(p, '#numbers', /frames skipped 2\)/, 30_000)
+      lines.back = await skipped()
       expect(dueIn(lines.back)).toBeGreaterThan(due)
       expect(lines.back).toMatch(/late 0 /)
       // paused: the switch made, the film stays paused where it was

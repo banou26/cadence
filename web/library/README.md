@@ -360,6 +360,9 @@ stops the worker, closes queued bitmaps, removes listeners and hides the canvas.
   must fit in 128 MiB. Rotated, cropped or protected tracks stay original.
 - Requires a working WebGPU adapter, worker rendering and a host that can play the original video.
   The built-in path uses WebCodecs for 8-bit H.264 when the decoded I420 planes are accessible.
+  Above 2,073,600 source pixels, Cadence prefers the optional decoder to avoid slowing
+  the audio clock while reading large pictures. If the module cannot load or lacks
+  size support, Cadence can still use verified WebCodecs reads.
 - For 8-bit H.264 when the browser returns RGB, or 8/10-bit HEVC, supply the optional decoder with
   `decoderUrl: '/cadence-video.wasm'`. Host that asset yourself. It is separate from the npm archive and
   loads only when needed. Replace older decoder files when upgrading. A decoder

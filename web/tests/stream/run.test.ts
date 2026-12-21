@@ -21,19 +21,20 @@ import { displayInterval, feedOf, frameOffset } from '../../src/stream/window.ts
 const mock = vi.hoisted(() => ({
   codec: 'avc1.640028',
   size: {} as { codedWidth?: number, codedHeight?: number },
+  packet: undefined as Uint8Array | undefined,
   pause: vi.fn(), release: vi.fn(), scan: vi.fn(), open: vi.fn(), begin: vi.fn(), close: vi.fn(), paint: vi.fn(),
   display: vi.fn(), destroyed: vi.fn(), draw: vi.fn(), device: vi.fn(), native: vi.fn(), prime: vi.fn(), resume: vi.fn(),
-  recheck: vi.fn(), exact: vi.fn(), openKeys: [] as number[],
+  recheck: vi.fn(), exact: vi.fn(), portable: vi.fn(), openKeys: [] as number[],
 }))
 
 vi.mock('../../src/device.ts', async (original) => ({ ...await original<typeof import('../../src/device.ts')>(), open: mock.device }))
 vi.mock('../../src/completion.ts', () => ({ checkCompletion: vi.fn() }))
 vi.mock('../../src/source/decode.ts', () => ({ nativeFeed: mock.native, LEAD: 48 }))
-vi.mock('../../src/stream/decoder.ts', () => ({ decoderFrom: async () => ({}), packetReaders: () => vi.fn() }))
+vi.mock('../../src/stream/decoder.ts', () => ({ decoderFrom: mock.portable, packetReaders: () => vi.fn() }))
 vi.mock('../../src/stream/mp4.ts', () => ({
   videoTrack: () => ({ config: { codec: mock.codec, ...mock.size }, timescale: 90000 }),
   videoSamples: (_t: unknown, data: ArrayBuffer, offset: number) => [...new Uint8Array(data)].map((n) => ({
-    key: n % 24 === 0, time: 10 + n / 24 + offset, data: Uint8Array.of(n), ...(mock.openKeys.includes(n) && { open: true }),
+    key: n % 24 === 0, time: 10 + n / 24 + offset, data: mock.packet ?? Uint8Array.of(n), ...(mock.openKeys.includes(n) && { open: true }),
   })),
 }))
 vi.mock('../../src/stream/measure.ts', () => ({ measureOn: mock.open, recheck: mock.recheck }))
@@ -56,9 +57,11 @@ beforeEach(() => {
   vi.resetAllMocks()
   mock.codec = 'avc1.640028'
   mock.size = {}
+  mock.packet = undefined
   mock.openKeys = []
   vi.stubGlobal('VideoDecoder', vi.fn())
   mock.native.mockResolvedValue(true)
+  mock.portable.mockResolvedValue({})
   mock.exact.mockResolvedValue({ exact: true })
   mock.device.mockImplementation(() => {
     const lost = Promise.withResolvers<void>()
@@ -389,6 +392,102 @@ it.for([false, true])('only opts into SIMD on native scans when the host allows 
   await vi.waitFor(() => expect(mock.release).toHaveBeenCalledOnce())
   expect(sent).toContainEqual({ type: 'ready', decoder: 'webcodecs' })
   expect(mock.open.mock.calls[0]![2].simd).toBe(enabled)
+  expect(mock.portable).not.toHaveBeenCalled()
+})
+
+it.for([
+  [1920, 1080, 'webcodecs'], [1920, 800, 'webcodecs'], [720, 480, 'webcodecs'],
+  [2560, 1440, 'wasm'], [3840, 2160, 'wasm'], [2160, 3840, 'wasm'], [7680, 4320, 'wasm'],
+] as const)('chooses a decoder by the amount of H.264 video to read, %j', async ([codedWidth, codedHeight, decoder]) => {
+  mock.size = { codedWidth, codedHeight }
+  const { handle, sent } = setup(-10, '/decoder.wasm')
+  handle(fragment(0, 72))
+  handle({ type: 'end' })
+  await vi.waitFor(() => expect(mock.release).toHaveBeenCalledOnce())
+  expect(sent).toContainEqual({ type: 'ready', decoder })
+  expect(mock.portable).toHaveBeenCalledTimes(Number(decoder === 'wasm'))
+  expect(mock.native).toHaveBeenCalledTimes(Number(decoder === 'webcodecs'))
+  expect(mock.open.mock.calls[0]![2].simd).toBe(decoder === 'webcodecs')
+})
+
+it.for([false, true])('falls back from an unavailable optional decoder only after a verified native read (%s)', async (works) => {
+  mock.size = { codedWidth: 3840, codedHeight: 2160 }
+  mock.portable.mockRejectedValue(new Error('Decoder unavailable'))
+  mock.native.mockResolvedValue(works)
+  const { handle, sent } = setup(-10, '/decoder.wasm')
+  handle(fragment(0, 72))
+  handle({ type: 'end' })
+  await vi.waitFor(() => expect(sent.some((p) => p.type === 'ready' || p.type === 'original')).toBe(true))
+  expect(mock.portable).toHaveBeenCalledOnce()
+  expect(mock.native).toHaveBeenCalledOnce()
+  if (works) expect(sent).toContainEqual({ type: 'ready', decoder: 'webcodecs' })
+  else {
+    expect(sent).toContainEqual({ type: 'original', reason: 'Decoder unavailable' })
+    expect(mock.open).not.toHaveBeenCalled()
+  }
+})
+
+it('does not probe native pictures in a hidden tab after the preferred decoder fails to load', async () => {
+  const loading = Promise.withResolvers<never>()
+  mock.size = { codedWidth: 3840, codedHeight: 2160 }
+  mock.portable.mockReturnValueOnce(loading.promise)
+  const { handle } = setup(-10, '/decoder.wasm')
+  handle(clock(1, 0))
+  handle(fragment(0, 73))
+  await vi.waitFor(() => expect(mock.portable).toHaveBeenCalledOnce())
+  handle({ ...clock(2, 0, false), background: true })
+  loading.reject(new Error('Decoder unavailable'))
+  await nextTurn()
+  expect(mock.native).not.toHaveBeenCalled()
+  expect(mock.device).not.toHaveBeenCalled()
+  handle(clock(3, 0))
+  await vi.waitFor(() => expect(mock.scan).toHaveBeenCalledOnce())
+  expect(mock.native).toHaveBeenCalledOnce()
+})
+
+it('probes a retained group when the decoder load outlasts the first group in the window', async () => {
+  const loading = Promise.withResolvers<never>()
+  mock.size = { codedWidth: 3840, codedHeight: 2160 }
+  mock.portable.mockReturnValueOnce(loading.promise)
+  // Reuse the same payload to fill the 96 MiB packet budget without allocating it all.
+  mock.packet = new Uint8Array(1024 * 1024)
+  const { handle, sent } = setup(-10, '/decoder.wasm')
+  handle(fragment(0, 25))
+  await vi.waitFor(() => expect(mock.portable).toHaveBeenCalledOnce())
+  handle(fragment(25, 95))
+  loading.reject(new Error('Decoder unavailable'))
+  await nextTurn()
+  expect(sent.filter((m) => m.type === 'original')).toEqual([])
+  expect(sent).toContainEqual({ type: 'ready', decoder: 'webcodecs' })
+  expect(mock.native).toHaveBeenCalledOnce()
+  expect(mock.scan.mock.calls[0]?.[0]).toBe(24)
+})
+
+it('drains the first large AVC group without waiting for native decoder lookahead', async () => {
+  mock.size = { codedWidth: 3840, codedHeight: 2160 }
+  const { handle, sent } = setup(-10, '/decoder.wasm')
+  handle(fragment(0, 25))
+  await vi.waitFor(() => expect(mock.scan).toHaveBeenCalledOnce())
+  expect(mock.scan.mock.calls).toEqual([[0, 23]])
+  expect(mock.native).not.toHaveBeenCalled()
+  expect(sent).toContainEqual({ type: 'ready', decoder: 'wasm' })
+})
+
+it('remembers a failed decoder load while waiting for native AVC lookahead', async () => {
+  mock.size = { codedWidth: 3840, codedHeight: 2160 }
+  mock.portable.mockRejectedValue(new Error('Decoder unavailable'))
+  const { handle, sent } = setup(-10, '/decoder.wasm')
+  handle(fragment(0, 25))
+  await vi.waitFor(() => expect(mock.portable).toHaveBeenCalledOnce())
+  handle(fragment(25, 46))
+  await nextTurn()
+  expect(mock.native).not.toHaveBeenCalled()
+  expect(mock.device).not.toHaveBeenCalled()
+  handle(fragment(71, 1))
+  await vi.waitFor(() => expect(mock.scan).toHaveBeenCalledOnce())
+  expect(mock.portable).toHaveBeenCalledOnce()
+  expect(mock.native).toHaveBeenCalledOnce()
+  expect(sent).toContainEqual({ type: 'ready', decoder: 'webcodecs' })
 })
 
 it.for(['HEVC', 'AVC without WebCodecs'])('scans a closed portable group on the very next key for %s', async (codec) => {
@@ -1016,10 +1115,13 @@ it('prepares the source before a shot and withholds the pictures until their dis
 
 it.for([true, false])('honours the host WASM policy for native display reads at 8K (%s)', async (enabled) => {
   mock.size = { codedWidth: 7680, codedHeight: 4320 }
+  mock.portable.mockRejectedValue(new Error('Decoder unavailable'))
   const { handle } = setup(-6, enabled ? '/decoder.wasm' : undefined)
   handle({ ...clock(1, 0, false), paused: true })
   handle(fragment(0, 73))
   await vi.waitFor(() => expect(mock.prime).toHaveBeenCalledOnce())
+  expect(mock.portable).toHaveBeenCalledTimes(Number(enabled))
+  expect(mock.native).toHaveBeenCalledOnce()
   expect(mock.paint.mock.calls[0]![3]).toBe(enabled)
 })
 

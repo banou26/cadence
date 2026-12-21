@@ -13,8 +13,9 @@ export type CadenceOptions = {
   canvas: HTMLCanvasElement
   /** Same-origin URL of @banou/cadence/worker.js. */
   workerUrl: string | URL
-  /** URL of the optional WebAssembly decoder for HEVC or missing I420 planes. Supplying it also
-   * lets the worker try its embedded SIMD comparison on native WebCodecs reads. */
+  /** Optional WebAssembly decoder for HEVC and missing I420 planes. Preferred on H.264 pictures
+   * above 2,073,600 samples of luma to avoid delaying playback. Supplying this URL also enables
+   * the embedded SIMD comparison on native WebCodecs reads. */
   decoderUrl?: string | URL
   /** Initial display mode. Defaults to auto. */
   mode?: CadenceMode

@@ -1,8 +1,10 @@
 # Optional video decoder
 
-For 8 bit H.264, Cadence first requests I420 video through WebCodecs. Some browsers give the worker an RGB
-picture even for software H.264. The host can supply a WebAssembly decoder to get the original planes from
-the same packets. The decoder also handles 8 and 10 bit HEVC. It has no file reader or audio path.
+The host can supply a WebAssembly decoder to read the original colour planes of
+8-bit H.264 and 8-bit or 10-bit HEVC. It has no file reader or audio path.
+For H.264 through 2,073,600 pixels Cadence tries WebCodecs first. Larger
+pictures can slow audio playback when the browser decodes both streams,
+so Cadence prefers the separate decoder there when available.
 
 The host must be able to play the original video. The decoder accepts limited-range
 4:2:0 SDR video at the track's resolution, including BT.601 and BT.709. The worker
@@ -29,9 +31,9 @@ It verifies the source archive's SHA-256. Set `FFMPEG_TAR` to use a local copy o
 The test uses native `ffmpeg` with libx264 and libx265 to make synthetic videos with B frames, then compares their decoded
 planes byte for byte across reads, seeks and reuse.
 
-Host the result on your own origin and pass its URL as `decoderUrl` to `attachCadence`. The library loads it
-for HEVC or when the browser cannot supply the required H.264 planes. Omit it to keep the original video in
-those cases. The default npm pack contains no FFmpeg binary.
+Host the result on your own origin and pass its URL as `decoderUrl` to `attachCadence`.
+Without this URL, H.264 requires verified WebCodecs reads and HEVC stays original.
+The default npm pack contains no FFmpeg binary.
 
 The FFmpeg build reports LGPL 2.1 or later. The source archive includes its license and upstream notices.
 The build uses the unmodified archive with the flags in [build.sh](./build.sh) and the adapter in [packets.c](./packets.c).

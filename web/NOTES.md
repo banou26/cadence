@@ -11478,3 +11478,40 @@ neither the decisions nor the sampled green values within either
 browser. Six controls at CRF 18 gave the same result. They cover a
 real one-pair hold, drawings on twos and threes, a six-pair rest,
 regular repeats and a reversal already present in the source.
+
+## Playback time with large H.264 pictures and audio, 21 December 2026
+
+The first small clip tests wait for a decision before playing. To
+check playback while analysis is busy, play all of the synthetic
+`live.mkv` from the start with its silent AAC track. The three pans
+start at 17.017, 35.536 and 54.555 seconds. Measure wall time over
+the 58.559 seconds of video. Check the actual overlay during each pan.
+The optional `uhd-clock` test allows one second of difference.
+
+In Chromium on the Mac at `0c039c5`, two 3840 by 2160 trials with
+Cadence disabled took 58.606 and 58.607 seconds. Between those trials,
+two with native WebCodecs analysis took 60.442 and 60.141 seconds.
+Playback began within a millisecond. There was no waiting event and
+both runs delivered all 450 checked pictures before expiry. The video
+clock fell behind wall time in small steps, including in the first
+still scene while more than 30 seconds of video were already buffered.
+
+The same video packets without audio took 58.563 seconds. With audio
+and the portable decoder both trials took 58.605 seconds. Limiting
+the WebCodecs queue to one chunk still took 60.402 and 60.995 seconds.
+Requesting low latency took 62.640. These tests isolate the combination
+of native analysis and audio, without identifying which browser task
+delays the clock.
+
+On the new test the old worker took 60.551 seconds in Chromium.
+Preferring the portable decoder took 58.607 in Chromium and 58.871 in
+WebKit. Each showed all three pans. At 2560 by 1440 the time in Chromium
+went from 60.925 to 58.609 seconds. The second run reported one native
+frame dropped. Elapsed time and dropped frames are separate measurements.
+
+In a comparison at a controlled clock on the first UHD pan, the two workers
+returned the same 150 RGBA images, output intervals and source timestamps
+within each browser. Chromium changed from WebCodecs to the portable reader.
+WebKit used the portable reader both times. In two more Chromium runs, with
+the previous decoder file and with the file missing, native reads still
+delivered all 150 pictures. That fallback can still lose time with audio.

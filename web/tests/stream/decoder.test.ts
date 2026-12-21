@@ -2,15 +2,26 @@
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
-import { expect, it } from 'vite-plus/test'
+import { expect, it, vi } from 'vite-plus/test'
 
 import { I420_BYTES } from '../../src/source/decode.ts'
 import { decodeGroup } from '../../src/stream/ahead.ts'
-import { packetReaders } from '../../src/stream/decoder.ts'
+import { decoderFrom, packetReaders } from '../../src/stream/decoder.ts'
 import { videoSamples, videoTrack } from '../../src/stream/mp4.ts'
 import { append, feedOf, ready, windowOf } from '../../src/stream/window.ts'
 
 const decoder = process.env.CADENCE_DECODER
+
+it('detects a decoder without size support before choosing it for large pictures', async () => {
+  const empty = Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0)
+  vi.stubGlobal('fetch', async () => new Response(empty))
+  try {
+    const config = { codec: 'avc1.640033', description: new Uint8Array(8), codedWidth: 3840, codedHeight: 2160 }
+    await expect(decoderFrom('/old.wasm', config)).rejects.toThrow(/Update the Cadence video decoder/)
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
 const ffmpeg = (args: string[], input?: Uint8Array) =>
   execFileSync('ffmpeg', ['-v', 'error', '-nostdin', ...args], { input, maxBuffer: 120 << 20 })
 

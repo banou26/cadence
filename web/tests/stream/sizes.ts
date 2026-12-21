@@ -1,10 +1,11 @@
 /// <reference types="node" />
-import type { BrowserContext } from 'playwright'
+import type { BrowserContext, Page } from 'playwright'
 import { strict as assert } from 'node:assert'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { selectVideo } from '../../tools/select-video.ts'
 import { replay } from './scenes.ts'
 
 const cases = [
@@ -37,11 +38,55 @@ const optional = [
   { id: 'cinema', size: [2560, 1080] },
   { id: 'qhd', size: [2560, 1440] },
   { id: '8k', size: [7680, 4320], overlay: [3840, 2160] },
+  { id: 'uhd-clock', size: [3840, 2160] },
 ] as const
 
-/** Re-encode only the first pan of the synthetic live.mkv and its two still neighbours.
- * Check the aspect and all 150 pictures of each clear pan. A fixed striped patch
- * must keep the shot original even when its period equals the camera step. */
+// A silent audio track still drives the media clock. Removing it, or waiting
+// for analysis before Play, hides the delays this case measures.
+const checkClock = async (page: Page, origin: string, file: string) => {
+  const errors: string[] = []
+  page.on('pageerror', (e) => errors.push(e.message))
+  await page.goto(origin)
+  await selectVideo(page, file)
+  await page.waitForFunction(() => (document.querySelector('video')?.readyState ?? 0) >= 2)
+  const result = await page.locator('video').first().evaluate(async (video: HTMLVideoElement) => {
+    video.muted = true
+    const layer = document.querySelector<HTMLCanvasElement>('canvas[data-video-layer]')!
+    const pans = [[17.017, 19.520], [35.536, 38.539], [54.555, 56.557]] as const
+    const seen = pans.map(() => false)
+    await video.play()
+    const start = video.currentTime, wall = performance.now()
+    await new Promise<void>((resolve, reject) => {
+      let next = 0
+      const limit = setTimeout(() => {
+        cancelAnimationFrame(next)
+        reject(new Error('Playback stalled'))
+      }, 80_000)
+      const tick = () => {
+        if (video.error || video.ended) {
+          clearTimeout(limit)
+          if (video.error) reject(new Error(video.error.message))
+          else resolve()
+          return
+        }
+        if (!layer.hidden && layer.width === 3840 && layer.height === 2160) {
+          pans.forEach(([a, b], i) => { if (a + 0.5 < video.currentTime && video.currentTime < b - 0.1) seen[i] = true })
+        }
+        next = requestAnimationFrame(tick)
+      }
+      tick()
+    })
+    return { elapsed: (performance.now() - wall) / 1000, media: video.currentTime - start, seen }
+  })
+  console.log('uhd-clock', result)
+  assert.deepEqual(errors, [])
+  assert.deepEqual(result.seen, [true, true, true])
+  assert(result.media > 58 && Math.abs(result.elapsed - result.media) < 1, 'UHD playback lost a second on the media clock')
+}
+
+/** Check the first synthetic pan and its neighbours at each selected size.
+ * Fixed stripes must stay original even when their period equals the camera step.
+ * The optional clock case plays the entire synthetic fixture with audio. */
 export const checkSizes = async (context: BrowserContext, origin: string, source: string, ids: string[]) => {
   const directory = mkdtempSync(join(tmpdir(), 'cadence-sizes-'))
   const file = join(directory, 'pan.mkv')
@@ -51,8 +96,9 @@ export const checkSizes = async (context: BrowserContext, origin: string, source
     for (const c of available) {
       if (ids.length && !ids.includes(c.id)) continue
       const large = c.id === '8k'
+      const clock = c.id === 'uhd-clock'
       const [w, h] = c.size
-      const scale = 'portrait' in c ? `${h}:${w}:flags=lanczos,transpose=clock` : `${w}:${h}:flags=${large ? 'bilinear' : 'lanczos'}`
+      const scale = 'portrait' in c ? `${h}:${w}:flags=lanczos,transpose=clock` : `${w}:${h}:flags=${large || clock ? 'bilinear' : 'lanczos'}`
       const matrix = 'sd' in c ? 'smpte170m' : 'bt709'
       const ratio = 'ratio' in c ? c.ratio : '1'
       const filters = [`scale=${scale}`, `setsar=${ratio}`]
@@ -69,13 +115,19 @@ export const checkSizes = async (context: BrowserContext, origin: string, source
       const codec = large ? ['-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-tune', 'zerolatency'] : 'hevc' in c
         ? ['-c:v', 'libx265', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p10le', '-x265-params', 'log-level=error:pools=1:frame-threads=2:open-gop=0:scenecut=0']
         : ['-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-x264-params', 'open-gop=0:scenecut=0']
-      execFileSync('ffmpeg', ['-v', 'error', '-nostdin', '-y', '-threads', '2', '-ss', '14.014', '-i', source, '-t', '6.507',
-        '-filter_threads', '2', '-vf', filters.join(','), '-c:a', 'aac', ...codec, '-threads', '2',
-        '-crf', large ? '20' : '16', '-g', large ? '12' : '24', '-bf', large ? '0' : '3',
+      const input = clock ? ['-i', source, '-t', '58.559', '-map', '0:v:0', '-map', '0:a:0']
+        : ['-ss', '14.014', '-i', source, '-t', '6.507']
+      execFileSync('ffmpeg', ['-v', 'error', '-nostdin', '-y', '-threads', '2', ...input,
+        '-filter_threads', '2', '-vf', filters.join(','), '-c:a', clock ? 'copy' : 'aac', ...codec, '-threads', '2',
+        '-crf', large ? '20' : '16', '-g', large ? '12' : clock ? '48' : '24', '-bf', large ? '0' : '3',
         '-color_range', 'tv', '-colorspace', matrix, '-color_primaries', matrix, '-color_trc', matrix, file],
       { timeout: 180_000 })
       const page = await context.newPage()
       try {
+        if (clock) {
+          await checkClock(page, origin, file)
+          continue
+        }
         await replay(page, origin, file, {
           id: c.id, start: 3003, end: 5506, mode: 'Auto', outputs: stripes ? 0 : 150,
           reason: stripes ? /holds still over one moving track/ : undefined,

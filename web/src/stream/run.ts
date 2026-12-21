@@ -140,6 +140,7 @@ const resumePan = (s: Window, active: Current, next: Plan | undefined, clock: Cl
 export const session = (post: (m: Output, transfer?: Transferable[]) => void, spawn?: (decoder: Portable) => Worker) => {
   let stream: Window | undefined
   let decoderUrl: string | undefined
+  let preferredDecoder: Promise<Portable> | undefined
   let offset = 0, next = 0, closed = false, scanned = false
   let clock: Clock = { type: 'clock', epoch: 0, time: 0, playing: false, rate: 1, mode: 'auto', revision: 0 }
   let analyst: Awaited<ReturnType<typeof measureOn>> | undefined
@@ -515,23 +516,44 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       const initial = s.groups.find((g, i) => i > 0 || g.samples[0]!.n === g.first)
       if (!initial && s.complete) throw new Error('No complete video group was available.')
       if (!initial) return
-      let native = false
-      if (typeof VideoDecoder === 'function' && s.track.config.codec.startsWith('avc1.')) {
-        if (!ready(s, initial)) return
+      const { config, depth } = s.track
+      const large = largePicture(sourceSize(config))
+      const canTryNative = typeof VideoDecoder === 'function' && config.codec.startsWith('avc1.')
+      const preferred = canTryNative && large ? decoderUrl : undefined
+      if (canTryNative && !preferred && !ready(s, initial)) return
+      const checkNative = async () => {
         const { feed, base } = feedOf(s, initial.first, initial.last)!
-        native = !!await nativeFeed(feed, initial.first - base)
+        return !!await nativeFeed(feed, initial.first - base)
+      }
+      let portable: Portable | undefined
+      // Large H.264 reads through WebCodecs can slow the video's audio clock
+      // even with a full MediaSource buffer. Prefer independent decoding there.
+      if (preferred) {
+        try {
+          // A failed load must not be repeated for every fragment while
+          // WebCodecs waits for enough packets beyond the first group.
+          portable = await (preferredDecoder ??= decoderFrom(preferred, config, depth))
+        } catch (error) {
+          await foreground()
+          // An append may have evicted the initial group during the download.
+          // The append also scheduled another pass on the current window.
+          if (closed || clock.ended || !s.groups.includes(initial) || !ready(s, initial)) return
+          if (!await checkNative()) throw error
+        }
+      } else if (!canTryNative || !await checkNative()) {
+        await foreground()
+        if (closed || clock.ended) return
+        if (!decoderUrl) throw new Error('The original colour planes are unavailable. This video needs the optional decoder.')
+        portable = await decoderFrom(decoderUrl, config, depth)
       }
       await foreground()
       if (closed || clock.ended) return
-      if (!native) {
-        if (!decoderUrl) throw new Error('The original colour planes are unavailable. This video needs the optional decoder.')
-        const d = await decoderFrom(decoderUrl, s.track.config, s.track.depth)
-        await foreground()
-        if (closed || clock.ended) return
+      if (portable) {
+        const d = portable
         s.planes = packetReaders(d.module, d.description, d.hevc, d.depth)
         if (spawn) {
           ahead = decodeAhead(s, () => spawn(d), navigator.hardwareConcurrency >= 6 ? 2 : 1)
-          if (largePicture(sourceSize(s.track.config))) displayDecoder = () => spawn(d)
+          if (large) displayDecoder = () => spawn(d)
           ahead.advance(next)
         }
       }
@@ -547,7 +569,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       }
       analyst = await measureOn(scanning, s, {
         // Hosts that supply no WASM decoder can keep a JavaScript-only worker policy.
-        simd: native && !!decoderUrl,
+        simd: !portable && !!decoderUrl,
         active: () => !closed && !clock.ended,
         head: () => clock,
         yield: () => hidden?.promise ?? urgent,

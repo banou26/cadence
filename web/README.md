@@ -18,7 +18,8 @@ npm run pack:lib
 The [package README](./library/README.md) covers React, the existing engine callback, worker hosting,
 display modes and limits. The [Vite example](../examples/media-player/README.md) accepts local files.
 The [optional decoder](./decoder/README.md) supplies native planes for HEVC and for browsers that otherwise
-give the analyser only RGB. It is distributed separately.
+give the analyser only RGB. Cadence also prefers it for H.264 pictures above 2,073,600 pixels
+to keep large reads off the browser's playback path. It is distributed separately.
 
 ## Publish an alpha
 
@@ -147,6 +148,9 @@ The `stripes`, `faint` and `fine` controls add fixed lines that must keep the sh
 original. In the first two, each camera step equals the spacing of the lines.
 For extra coverage, request `vcd palwide anamorphic-hd 360p 540p square portrait360 cinema qhd`.
 The first three exercise non-square pixels on 352 by 240, 720 by 576 and 1440 by 1080 sources.
+The optional `uhd-clock` case plays all three pans of the synthetic file in real time
+at 3840 by 2160 with the silent soundtrack. It requires a visible overlay on each pan
+and less than one second of drift between wall time and video time in 58 seconds.
 The tests require FFmpeg with libx264 and libx265 and a current [decoder](decoder/README.md).
 Request `8k` explicitly on a machine that plays 7680 by 4320 AVC. This case
 checks the GPU size limit and requires extra memory.

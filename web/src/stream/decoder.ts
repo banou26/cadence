@@ -159,6 +159,11 @@ export const decoderFrom = async (url: string, config: VideoDecoderConfig, depth
   if (!(config.description instanceof Uint8Array)) throw new Error('Missing video configuration.')
   const response = await fetch(url)
   if (!response.ok) throw new Error('Could not load the video decoder.')
-  return { module: await WebAssembly.compile(await response.arrayBuffer()), description: config.description,
-    hevc: !config.codec.startsWith('avc1.'), depth, size: sourceSize(config) }
+  const module = await WebAssembly.compile(await response.arrayBuffer())
+  const size = sourceSize(config)
+  if ((size.width !== REFERENCE.width || size.height !== REFERENCE.height) &&
+    !WebAssembly.Module.exports(module).some((e) => e.name === 'dimensions' && e.kind === 'function')) {
+    throw new Error('Update the Cadence video decoder to support this picture size.')
+  }
+  return { module, description: config.description, hevc: !config.codec.startsWith('avc1.'), depth, size }
 }

@@ -1085,6 +1085,16 @@ The worker has no source URL, stored measurements, episode index or per-title de
 It can load an optional decoder supplied by the host.
 The video element owns time and sound. Falling behind cannot delay a media append.
 
+For live H.264, first try verified WebCodecs reads through 2,073,600
+source pixels. Above that size, prefer the host's portable decoder.
+Large reads through WebCodecs can slow the clock of a video with sound
+even while the player has a full buffer. If the optional module is
+missing, fails to load or lacks the dimensions entry point, a verified
+native read can still start the session. If the first group has been evicted
+during the download, probe the first usable group still in the window.
+Check the module before sending packets. Never switch readers to bypass a rejected picture. A host that
+omits the decoder URL keeps the native path at every size.
+
 If the initial scan finds no graphics adapter, make one more request
 while the session is active and visible. The video can start while the
 browser restores graphics service. A second absence, a rejected request,

@@ -1101,6 +1101,59 @@ describe('Cadence attached to a host player', () => {
     vi.restoreAllMocks()
   })
 
+  it('uncovers the next shot although a newer report has replaced that of the cut before its time', () => {
+    const r = rig()
+    let surface = 1
+    vi.stubGlobal('VideoFrame', function () { return { timestamp: surface * 1e6, close: () => {} } })
+    const now = vi.spyOn(performance, 'now')
+    const go = (wall: number) => {
+      now.mockReturnValue(wall)
+      r.tick((wall - 100) / 1000, wall)
+    }
+    r.start()
+    r.enter(0.88)
+    for (let at = 0.9; at < 1.12; at += 0.02) r.picture(at, at + 0.02, { join: { shot: 0, pts: null } })
+    for (let wall = 1000; wall <= 1100; wall += 16) go(wall)
+    expect(r.canvas.hidden).toBe(false)
+    // The page misses the refresh on which the cut appears. The next one first hears of the drawing after it.
+    r.present(1.12, 1104, 1120)
+    surface = 1.12
+    r.present(1.162, 1152, 1169)
+    go(1152)
+    expect(r.canvas.hidden).toBe(true)
+    r.c.destroy()
+    vi.restoreAllMocks()
+  })
+
+  it('keeps the end of a pan behind a hold off the next shot when the clock is late', () => {
+    const r = rig()
+    let surface = 0
+    vi.stubGlobal('VideoFrame', function () { return { timestamp: surface * 1e6, close: () => {} } })
+    const now = vi.spyOn(performance, 'now')
+    r.start()
+    r.enter(0.72)
+    const join = { shot: 0, pts: null }
+    for (let at = 0.74; at < 0.99; at += 0.02) r.picture(at, at + 0.02, { join })
+    // A hold from 1 to 1.042, three more drawings of the pan, and the cut at 1.168.
+    const edges = [1.042, 1.063, 1.084, 1.105, 1.126, 1.147, 1.168]
+    const tail = edges.slice(0, -1).map((at, i) => r.picture(at, edges[i + 1]!, { join, notBefore: 1.042 }))
+    const drawings = [0.875, 0.917, 0.958, 1, 1.042, 1.084, 1.126, 1.168, 1.21, 1.252, 1.294]
+    for (let wall = 912; wall < 1340; wall += 16) {
+      now.mockReturnValue(wall)
+      const seen = drawings.filter((at) => at * 1000 <= wall).at(-1)!
+      if (seen !== surface) {
+        surface = seen
+        r.present(seen, wall)
+      }
+      // The clock runs 170 ms late. It leaves the hold only after the video has cut to the next shot.
+      r.tick((wall - 170) / 1000, wall)
+      expect(r.canvas.hidden, `${wall} ms`).toBe(wall >= 1000)
+    }
+    for (const picture of tail) expect(r.receive).not.toHaveBeenCalledWith(picture)
+    r.c.destroy()
+    vi.restoreAllMocks()
+  })
+
   it('needs a measured step of the clock before it leads the overlay', () => {
     const r = led(0.8)
     expect(r.receive).not.toHaveBeenCalledWith(r.frame)

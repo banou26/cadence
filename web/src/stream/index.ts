@@ -238,6 +238,8 @@ export const attachCadence = ({
     entryCheck = undefined
   }
   let presented: Presentation | undefined
+  // The last report whose display time had come. Its successor counts only a refresh later.
+  let proven: Presentation | undefined
   const say = (event: CadenceEvent) => {
     try { onEvent?.(event) } catch { /* An observer cannot interrupt an append. */ }
   }
@@ -264,7 +266,7 @@ export const attachCadence = ({
     request = undefined
     if (frameRequest !== undefined) video.cancelVideoFrameCallback?.(frameRequest)
     frameRequest = undefined
-    presented = undefined
+    presented = proven = undefined
     totals.discarded += queue.length
     for (const p of queue) p.image.close()
     queue.length = 0
@@ -332,6 +334,7 @@ export const attachCadence = ({
         // A delayed presentation replaced before it was checked breaks
         // the sequence of matching drawings required to resume.
         if (disputed && presented?.delayedUntil !== undefined && presented.pts > disputed.pts + 0.0011) disputed.matches = 0
+        if (presented && presented.expected <= wall + 1) proven = presented
         presented = Number.isFinite(mediaTime) ? { pts: mediaTime, wall, expected, delayedUntil } : undefined
         if (presented) match?.present(mediaTime)
         if (disputed && (!presented || mediaTime <= disputed.pts + 0.0011)) disputed.matches = 0
@@ -376,11 +379,13 @@ export const attachCadence = ({
       frame?.close()
     }
   }
-  // Where the uninterrupted pictures of the pan on screen end.
+  // Where the uninterrupted pictures on screen end or, during a hold, the ones that follow it.
   const runEnd = () => {
-    let through = to
+    const next = canvas.hidden ? queue[0] : undefined
+    const start = next ? next.notBefore : lastStart
+    let through = next ? next.to : to
     for (const p of queue) {
-      if (p.join.shot !== joined || p.notBefore !== lastStart || p.from > through) break
+      if (p.join.shot !== joined || p.notBefore !== start || p.from > through) break
       through = p.to
     }
     return through
@@ -460,8 +465,10 @@ export const attachCadence = ({
     const reached = boundary ?? raw
     // An old report cannot confirm a drawing. But the video only moves forward: while the clock
     // is behind that report, it still proves that the video has left this pan.
-    const shown = current ?? (last && raw < last.pts ? last : undefined)
-    const gap = boundary === undefined || (!current && !!shown && !canvas.hidden && runEnd() <= shown.pts + 0.0011)
+    const left = last ?? proven
+    const shown = current ?? (left && raw < left.pts ? left : undefined)
+    const over = !!shown && (canvas.hidden ? queue[0]?.join.shot === joined : !current) && runEnd() <= shown.pts + 0.0011
+    const gap = boundary === undefined || over
     // A due but disputed report can retire the old drawing. It cannot
     // authorize a new one or repeated handoffs between nearby holds.
     const conflict = presented?.conflict !== undefined && raw < presented.conflict

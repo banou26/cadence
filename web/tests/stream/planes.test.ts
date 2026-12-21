@@ -212,6 +212,37 @@ it.for(['clear', 'trim', 'advance'] as const)('cannot claim a stale offer after 
   expect(cache.take(0, 3)).toBeDefined()
 })
 
+it.for(['trimSpare', 'trim'] as const)('shortens its spare list to one scan batch (%s) and hands over the offered pan unless the tab hides', async (end) => {
+  const cache = planeWindow(4, 4 * 120)
+  const producer = { data: new Uint8Array(4) }
+  const made = new Set<Uint8Array>([producer.data])
+  const write = (from: number, to: number) => {
+    let reused = 0
+    for (let n = from; n <= to; n++) {
+      cache.put(n, producer.data.fill(n), producer)
+      if (made.has(producer.data)) reused++
+      made.add(producer.data)
+    }
+    return reused
+  }
+  expect(write(0, 59)).toBe(0)
+  const claim = cache.offer(40, 59)!
+  cache.advance(60)
+  cache[end]()
+  cache[end]()
+  expect(write(60, 79)).toBe(12)
+  const pan = claim()
+  if (end === 'trim') return expect(pan).toBeUndefined()
+  if (!pan) throw new Error('The offered pan is gone.')
+  const seen: number[] = []
+  const reader = pan.pictures(40)(feed, {})
+  await reader.range(0, 19, async (_n, bytes) => { seen.push(bytes[0]!) })
+  expect(seen).toEqual(Array.from({ length: 20 }, (_, i) => i + 40))
+  reader.close()
+  pan.release()
+  expect(cache.source(feed, 60, 60, 79)).not.toBe(feed)
+})
+
 it.for(['replace', 'take', 'evict'])('revokes a paused pan when its slots change (%s)', (change) => {
   const cache = planeWindow(4, 8 * 4)
   const put = (n: number) => cache.put(n, new Uint8Array(4).fill(n))

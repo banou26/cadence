@@ -175,10 +175,12 @@ export const planeWindow = (frameBytes: number, budget = 640 * 1024 * 1024, limi
       spare.push(bytes)
     }
   }
+  /** Give back finished buffers beyond one scan batch, leaving an offered pan in place. */
+  const trimSpare = () => { if (spare.length > scan) spare.length = scan }
   const trim = () => {
     discardOffer()
-    if (spare.length > scan) spare.length = scan
+    trimSpare()
   }
   const clear = () => { offered = undefined; slots.clear(); spare.length = 0 }
-  return { put, source, take, offer, advance, trim, clear }
+  return { put, source, take, offer, advance, trim, trimSpare, clear }
 }

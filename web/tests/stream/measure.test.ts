@@ -812,7 +812,7 @@ describe('a fresh analysis of the player’s stream', () => {
     retained.release()
   })
 
-  it.for(['resume', 'continue', 'hide'])('offers a paused shot without pinning its source while the scan advances (%s)', async (action) => {
+  it.for(['resume', 'trim', 'continue', 'hide'])('offers a paused shot without pinning its source while the scan advances (%s)', async (action) => {
     let claim: (() => Retained | undefined) | undefined
     const { s, reader } = await setup(0, (d) => {
       if (d.first) return
@@ -827,8 +827,9 @@ describe('a fresh analysis of the player’s stream', () => {
     expect(claim).toBeTypeOf('function')
     if (action === 'continue') await reader.scan(s.groups[1]!)
     if (action === 'hide') reader.pause()
+    if (action === 'trim') reader.trimSpare()
     const held = claim!()
-    expect(!!held).toBe(action === 'resume')
+    expect(!!held).toBe(action === 'resume' || action === 'trim')
     expect(claim!()).toBeUndefined()
     if (held) {
       const { base, feed } = feedOf(s, 0, 47)!

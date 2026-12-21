@@ -624,7 +624,10 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       next = end + 1
     }
     if (!closed && (clock.ended || (s.complete && next === s.next))) await finishScan()
-    else if (!closed && !hidden) ahead?.advance(next)
+    else if (!closed && !hidden) {
+      ahead?.advance(next)
+      if (clock.paused) analyst.trimSpare()
+    }
   })
   const handle = (message: Input) => {
     if (message.type === 'surface') {
@@ -649,6 +652,8 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       } else if (message.type === 'clock') {
         const resume = !!hidden || clock.ended ||
           (message.epoch !== clock.epoch && independentLimit(message.mode) !== undefined && plans.some((p) => p.deferred))
+        // The scan may already be waiting for more video, with nothing else to wake it during the pause.
+        const pausing = !!analyst && !!message.paused && !clock.paused
         clock = message
         deliver(current)
         if (clock.background && !clock.ended) {
@@ -659,7 +664,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
           hidden = undefined
         }
         render()
-        if (resume || clock.ended) analyse()
+        if (resume || pausing || clock.ended) analyse()
       } else if (stream) {
         const starting = stream.origin === undefined
         if (message.type === 'restore-end') {

@@ -22,7 +22,7 @@ const mock = vi.hoisted(() => ({
   codec: 'avc1.640028',
   size: {} as { codedWidth?: number, codedHeight?: number },
   packet: undefined as Uint8Array | undefined,
-  pause: vi.fn(), release: vi.fn(), scan: vi.fn(), open: vi.fn(), begin: vi.fn(), close: vi.fn(), paint: vi.fn(),
+  pause: vi.fn(), trimSpare: vi.fn(), release: vi.fn(), scan: vi.fn(), open: vi.fn(), begin: vi.fn(), close: vi.fn(), paint: vi.fn(),
   display: vi.fn(), destroyed: vi.fn(), draw: vi.fn(), device: vi.fn(), native: vi.fn(), prime: vi.fn(), resume: vi.fn(),
   recheck: vi.fn(), exact: vi.fn(), portable: vi.fn(), openKeys: [] as number[],
 }))
@@ -71,7 +71,7 @@ beforeEach(() => {
     } })
   })
   mock.open.mockImplementation(async (_g: unknown, s: Window, hooks: { decision: (d: Decision) => void }) => ({
-    destroy: mock.release, pause: mock.pause,
+    destroy: mock.release, pause: mock.pause, trimSpare: mock.trimSpare,
     scan: async (g: Group, _prepared: unknown, end: number) => {
       await mock.scan(g.first, end)
       const { first, last } = g
@@ -1083,6 +1083,80 @@ it('holds the scan between submissions, wakes it on return and releases it at th
   expect(hooks.active()).toBe(false)
 })
 
+const pausedAt = (epoch: number, time: number): Clock => ({ ...clock(epoch, time, false), paused: true })
+
+it('gives back spare picture buffers once a pause finds the scan waiting for more video', async () => {
+  const { handle } = setup()
+  handle(clock(1, 0))
+  handle(fragment(0, 73))
+  await vi.waitFor(() => expect(mock.scan).toHaveBeenCalledOnce())
+  await nextTurn()
+  // A seek or a stall is not a pause.
+  handle(clock(2, 0.2, false))
+  await nextTurn()
+  expect(mock.trimSpare).not.toHaveBeenCalled()
+  for (let i = 0; i < 3; i++) handle(pausedAt(3, 0.2))
+  await nextTurn()
+  handle(pausedAt(4, 0.2))
+  await nextTurn()
+  expect(mock.trimSpare).toHaveBeenCalledOnce()
+  expect(mock.scan).toHaveBeenCalledOnce()
+  // Video that arrives during the pause is still scanned, and its spare buffers go afterwards.
+  handle(fragment(73, 24))
+  await nextTurn()
+  expect(mock.scan).toHaveBeenCalledTimes(2)
+  expect(mock.trimSpare).toHaveBeenCalledTimes(2)
+  expect(mock.trimSpare.mock.invocationCallOrder[1]).toBeGreaterThan(mock.scan.mock.invocationCallOrder[1]!)
+  handle(clock(5, 0.2))
+  handle(fragment(97, 24))
+  await nextTurn()
+  expect(mock.scan).toHaveBeenCalledTimes(3)
+  expect(mock.trimSpare).toHaveBeenCalledTimes(2)
+  handle(pausedAt(6, 0.4))
+  await nextTurn()
+  expect(mock.trimSpare).toHaveBeenCalledTimes(3)
+  expect(mock.pause).not.toHaveBeenCalled()
+})
+
+it.for([true, false])('waits for a scan under way before giving back spare buffers, still paused: %s', async (stays) => {
+  const scanning = Promise.withResolvers<void>()
+  mock.scan.mockReturnValueOnce(scanning.promise)
+  const { handle } = setup()
+  handle(clock(1, 0))
+  handle(fragment(0, 73))
+  await vi.waitFor(() => expect(mock.scan).toHaveBeenCalledOnce())
+  handle(fragment(73, 24))
+  handle(pausedAt(2, 0.2))
+  await nextTurn()
+  expect(mock.trimSpare).not.toHaveBeenCalled()
+  if (!stays) handle(clock(3, 0.2))
+  scanning.resolve()
+  await vi.waitFor(() => expect(mock.scan).toHaveBeenCalledTimes(2))
+  await nextTurn()
+  expect(mock.trimSpare.mock.calls.length > 0).toBe(stays)
+  if (stays) expect(mock.trimSpare.mock.invocationCallOrder[0]).toBeGreaterThan(mock.scan.mock.invocationCallOrder[1]!)
+})
+
+it('leaves the spare buffers to the release of the analysis at the end and in a hidden tab', async () => {
+  const { handle, sent } = setup()
+  handle(clock(1, 0))
+  handle(fragment(0, 73))
+  await vi.waitFor(() => expect(mock.scan).toHaveBeenCalledOnce())
+  handle({ ...pausedAt(2, 0.2), background: true })
+  await nextTurn()
+  expect(mock.pause).toHaveBeenCalledOnce()
+  expect(mock.trimSpare).not.toHaveBeenCalled()
+  handle({ type: 'end' })
+  handle(pausedAt(3, 0.2))
+  await vi.waitFor(() => expect(mock.release).toHaveBeenCalledOnce())
+  handle(clock(4, 0.2))
+  handle(pausedAt(5, 0.3))
+  await nextTurn()
+  expect(mock.trimSpare).not.toHaveBeenCalled()
+  expect(mock.release).toHaveBeenCalledOnce()
+  expect(sent.some((m) => m.type === 'original')).toBe(false)
+})
+
 it('waits to open the device when a tab hides while its decoder is being checked', async () => {
   const result = Promise.withResolvers<boolean>()
   mock.native.mockReturnValueOnce(result.promise)
@@ -1720,7 +1794,7 @@ const skippedMotion = (complete = true, scanning?: Promise<void>) => {
   const linked = { tracks: [], lead: 0, tau: 0.02, kind: { native: true, format: 'I420', matrix: 'bt709' } as const }
   const deferred = { span, linked, share, reason }
   mock.open.mockImplementationOnce(async (_g: unknown, _s: Window, hooks: { decision: (d: Decision) => void }) => ({
-    destroy: mock.release, pause: mock.pause,
+    destroy: mock.release, pause: mock.pause, trimSpare: mock.trimSpare,
     scan: async () => {
       mock.scan()
       hooks.decision({ first: 0, last: 23, reason, independentShare: share, deferred })
@@ -1831,6 +1905,21 @@ it('clears a queued check when playback overtakes the shot before the scanner is
   scanning.resolve()
   await vi.waitFor(() => expect(latest()?.decisions[0]?.reason).toBe('already playing'))
   expect(mock.recheck).not.toHaveBeenCalled()
+})
+
+it('finishes a check during a pause before giving back spare buffers', async () => {
+  const { checked, handle, latest } = skippedMotion(false)
+  const hold = Promise.withResolvers<unknown>()
+  mock.recheck.mockReturnValueOnce(hold.promise)
+  await vi.waitFor(() => expect(latest()?.decisions).toHaveLength(1))
+  handle({ ...clock(2, 0.05, false), paused: true, mode: 'keep' })
+  await vi.waitFor(() => expect(mock.recheck).toHaveBeenCalledOnce())
+  expect(mock.trimSpare).not.toHaveBeenCalled()
+  hold.resolve(checked)
+  await vi.waitFor(() => expect(mock.trimSpare).toHaveBeenCalled())
+  expect(latest()?.plans).toHaveLength(1)
+  expect(mock.recheck).toHaveBeenCalledOnce()
+  expect(mock.scan).toHaveBeenCalledOnce()
 })
 
 it('drops a pending plan if an open group loses the predecessor needed for its leading pictures', async () => {

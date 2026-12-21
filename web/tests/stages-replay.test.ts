@@ -1,4 +1,8 @@
 /// <reference types="node" />
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vite-plus/test'
 
 import type { Ask, Ops } from '../src/link/chains.ts'
@@ -75,6 +79,21 @@ const edited = (r: ShotRecord, stage: string, change: (v: unknown[]) => void): S
 })
 
 describe('the replay of a recorded shot', () => {
+  it('can replay a record in plain Node without the Vite asset loader', { timeout: 30_000 }, async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cadence-replay-'))
+    try {
+      writeFileSync(join(dir, 'made.json'), JSON.stringify(await recordOf()))
+      const out = join(dir, 'compared.json')
+      execFileSync(process.execPath, [join(import.meta.dirname, '../tools/stages-replay.ts'), dir, '--out', out], { timeout: 20_000 })
+      const result = JSON.parse(readFileSync(out, 'utf8')).shots.made
+      expect(result.compared).toBeGreaterThan(0)
+      expect(result.broken).toBeNull()
+      expect(result.apart).toEqual([])
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   it('decodes the canonical text back to its values', () => {
     const v = { m: new Map([[2, 'move'], [10, 'hold']]), s: new Set([3, 1]), z: -0, n: NaN, i: Infinity, u: undefined, f: Float32Array.of(1.5, -2) }
     const back = decode(JSON.parse(canonical(v))) as typeof v

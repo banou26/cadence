@@ -24,12 +24,30 @@ import type { ShotRecord } from './stages-compare.ts'
 
 import { f32 } from '../src/host.ts'
 import { join, merge, shareOf } from '../src/link/chains.ts'
-import { estimateOf, keptOf } from '../src/link/solve.ts'
 import { orderBanded } from '../src/gate/bands.ts'
 import { apartShare, leadOf, orderOf, sharesPlan, speedOf } from '../src/gate/order.ts'
 import { moves } from '../src/record/track.ts'
-import { askTap, canonical, tapForget, tapStage, tapStop, tapTaken, tapTrackOps, trackValue } from '../src/stages.ts'
 import { firstDifference, load, stagesOf } from './stages-compare.ts'
+
+if (import.meta.main) {
+  // Both the diagnostic recorder and the solver import shaders through the arithmetic mode.
+  registerHooks({
+    resolve(spec, ctx, nextResolve) {
+      const q = spec.indexOf('?')
+      if (q <= 0) return nextResolve(spec, ctx)
+      const r = nextResolve(spec.slice(0, q), ctx)
+      return { url: r.url + spec.slice(q), format: 'module', shortCircuit: true }
+    },
+    load(url, ctx, nextLoad) {
+      const q = url.indexOf('?')
+      if (q <= 0) return nextLoad(url, ctx)
+      const text = url.endsWith('?raw') ? readFileSync(fileURLToPath(url.slice(0, q)), 'utf8') : ''
+      return { format: 'module', source: `export default ${JSON.stringify(text)}`, shortCircuit: true }
+    },
+  })
+}
+const { askTap, canonical, tapForget, tapStage, tapStop, tapTaken, tapTrackOps, trackValue } = await import('../src/stages.ts')
+const { estimateOf, keptOf } = await import('../src/link/solve.ts')
 
 /** A value of the canonical text (src/stages.ts canonical) back as the value: the tagged numbers, undefined, bigints,
  * Maps and Sets, and the listed typed arrays. A typed array written as its length and hash stays that object. */
@@ -403,21 +421,6 @@ export const bitsOf = (v: unknown): unknown => {
 }
 
 if (import.meta.main) {
-  // the shadow's module imports shader text and a wasm file as Vite does (`?raw`, `?url&inline`): node is given them
-  registerHooks({
-    resolve(spec, ctx, nextResolve) {
-      const q = spec.indexOf('?')
-      if (q <= 0) return nextResolve(spec, ctx)
-      const r = nextResolve(spec.slice(0, q), ctx)
-      return { url: r.url + spec.slice(q), format: 'module', shortCircuit: true }
-    },
-    load(url, ctx, nextLoad) {
-      const q = url.indexOf('?')
-      if (q <= 0) return nextLoad(url, ctx)
-      const text = url.endsWith('?raw') ? readFileSync(fileURLToPath(url.slice(0, q)), 'utf8') : ''
-      return { format: 'module', source: `export default ${JSON.stringify(text)}`, shortCircuit: true }
-    },
-  })
   const args = process.argv.slice(2)
   const value = (name: string) => {
     const i = args.indexOf(name)

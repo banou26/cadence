@@ -6,25 +6,38 @@ import { chmodSync, linkSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
 
 type Packet = { pts_time: string, duration_time?: string, flags: string, data_hash: string }
-type Probe = { packets: Packet[], format: { duration: string, nb_streams: number, tags: Record<string, string> } }
+type Probe = {
+  packets: Packet[]
+  streams: { tags?: { DURATION?: string } }[]
+  format: { duration: string, nb_streams: number, tags: Record<string, string> }
+}
 const ms = (packet: Packet) => Math.round(1000 * Number(packet.pts_time))
 const key = (packet: Packet) => packet.flags.includes('K')
 const probe = (path: string, interval: string) => JSON.parse(execFileSync('ffprobe', [
   '-v', 'error', '-select_streams', 'v:0', '-read_intervals', interval, '-show_packets', '-show_data_hash', 'sha256',
-  '-show_entries', 'packet=pts_time,duration_time,flags,data_hash:format=duration,nb_streams:format_tags', '-of', 'json', path,
+  '-show_entries', 'packet=pts_time,duration_time,flags,data_hash:stream_tags=DURATION:format=duration,nb_streams:format_tags',
+  '-of', 'json', path,
 ], { encoding: 'utf8', maxBuffer: 4 << 20, timeout: 30_000 })) as Probe
 
 const limit = 30_000
 
+/** Resolve a millisecond of packet rounding against the Matroska video track's own end. */
+export const videoEnd = (packetEnd: number, duration?: string) => {
+  const match = duration?.match(/^(\d+):([0-5]\d):([0-5]\d(?:\.\d+)?)$/)
+  if (!match) return packetEnd
+  const end = Math.round((Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3])) * 1000)
+  return Math.abs(end - packetEnd) <= 1 ? end : packetEnd
+}
+
 // With no following key, prove that the probe reached the end and that at least
 // one group was left out. Reordered video can end before the soundtrack.
-const tailOf = (path: string, from: number, until: number, { packets, format }: Probe) => {
+const tailOf = (path: string, from: number, until: number, { packets, streams, format }: Probe) => {
   assert(Number(format.duration) * 1000 <= until, 'Need a key frame after the scene')
   const [opening] = probe(path, '%+#1').packets
   assert(opening && ms(opening) < from, 'Refusing to save the whole video')
   const last = packets.reduce((a, b) => ms(a) > ms(b) ? a : b)
   assert(Number(last.duration_time) > 0, 'Missing duration of the last video frame')
-  return ms(last) + Math.round(Number(last.duration_time) * 1000)
+  return videoEnd(ms(last) + Math.round(Number(last.duration_time) * 1000), streams[0]?.tags?.DURATION)
 }
 
 /** Verify the release name, source interval and compressed pictures without depending on the muxer's random ID. */

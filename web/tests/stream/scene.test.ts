@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vite-plus/test'
 import { append, frameOffset, intervalOf, windowOf } from '../../src/stream/window.ts'
-import { readScene, saveScene } from '../../tools/scene.ts'
+import { readScene, saveScene, videoEnd } from '../../tools/scene.ts'
 import { checkArchive, checkPan, checkPlayback, checkScenes, sourceTimeline } from './scenes.ts'
 
 it('keeps the source drawing times after a short clip is rebased to zero', () => {
@@ -90,6 +90,17 @@ it('rejects a late handoff even when every picture arrived before its deadline',
   expect(() => checkPlayback(0, 4.7, 282, false, [[-1]], pictures)).toThrow(/Incomplete pan/)
 })
 
+it('resolves the last packet rounding difference only with a matching video track end', () => {
+  const tag = '00:00:10.000000000'
+  expect(videoEnd(9958 + 41, tag)).toBe(10000)
+  expect(videoEnd(9958 + 42, tag)).toBe(10000)
+  expect(videoEnd(10001, tag)).toBe(10000)
+  expect(videoEnd(9999)).toBe(9999)
+  expect(videoEnd(9999, '00:00:12.021000000')).toBe(9999)
+  expect(videoEnd(9999, 'invalid')).toBe(9999)
+  expect(videoEnd(3_723_009, '01:02:03.010000000')).toBe(3_723_010)
+})
+
 const ffmpeg = spawnSync('ffmpeg', ['-hide_banner', '-encoders'], { encoding: 'utf8' })
 for (const codec of ['libx264', 'libx265']) {
   it.skipIf(!ffmpeg.stdout?.includes(codec))(`keeps only decodable pictures at both ends of an open ${codec} group`, { timeout: 30_000 }, () => {
@@ -146,9 +157,9 @@ it.skipIf(!ffmpeg.stdout?.includes('libx264'))('keeps B-frame timestamps when au
       '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=mono', '-t', '10', '-threads', '1',
       '-c:v', 'libx264', '-preset', 'ultrafast', '-c:a', 'aac', input,
     ])
-    // Buffer the video while the muxer writes the silent audio.
+    // Buffer video behind the audio and keep its first picture at zero across AAC priming conventions.
     execFileSync('ffmpeg', [
-      '-v', 'error', '-nostdin', '-threads', '1', '-i', input, '-filter_threads', '1', '-vf', 'reverse,reverse',
+      '-v', 'error', '-nostdin', '-threads', '1', '-i', input, '-filter_threads', '1', '-vf', 'reverse,reverse,setpts=PTS-STARTPTS',
       '-threads', '1', '-bf', '3', '-c:v', 'libx264', '-x264-params', 'scenecut=0:open-gop=0:keyint=48:b-adapt=0',
       '-c:a', 'copy', '-max_interleave_delta', '1000', source,
     ])
@@ -191,10 +202,11 @@ it.skipIf(!ffmpeg.stdout?.includes('libx264'))('keeps just the requested groups 
     expect(() => saveScene(clips, 'whole', source, 0, 10000)).toThrow()
     expect(() => saveScene(clips, 'all-groups', source, 400, 10000)).toThrow(/whole/)
     expect(() => saveScene(clips, 'past-end', source, 8300, 10500)).toThrow(/last video frame/)
+    expect(() => saveScene(clips, 'one-ms-past', source, 9550, 10001)).toThrow(/last video frame/)
     expect(() => saveScene(clips, '../escape', source, 2000, 3000)).toThrow()
     expect(readdirSync(clips)).toEqual(['steady.mkv'])
     const tail = saveScene(clips, 'ending', source, 9550, 10000)
-    expect(tail).toMatchObject({ id: 'ending', title, frames: 48 })
+    expect(tail).toMatchObject({ id: 'ending', title, frames: 48, to: 10000 })
     expect(tail.from).toBeCloseTo(8000, -2)
     expect(tail.to - tail.from).toBeCloseTo(2000, -1)
     const renamed = join(dir, 'different release.mkv')

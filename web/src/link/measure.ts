@@ -393,6 +393,9 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
         if (query && n === 1 && it >= 0 && !probe && quarter !== undefined && packer.canShareWait(quarter)) {
           let queued = 0
           for (let at = u0; at < ends[ci]! && series.length < SERIES;) {
+            // The jobs of a chunk can cost very differently. Measure each one before a series crosses them.
+            const [, step, piece] = units[at]!
+            if (series.length && step === 0 && (piece < 0 || piece % 4 === 0)) break
             queued += cost(kind(units[at]!))
             if (queued > SERIES_MS) break
             const end = upTo(at + 1)

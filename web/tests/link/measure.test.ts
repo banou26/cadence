@@ -361,8 +361,83 @@ describe('the alignments on a recording card', () => {
     expect(al.stats.longestGpu).toBeCloseTo(6.4)
     expect(al.stats.gpuMs).toBeCloseTo(r.now(), 8)
     expect(al.stats.submits).toBe(27)
-    // Only the seven quarters up to the slowdown shared a readback.
-    expect(r.calls.filter((c) => c.startsWith('mapAsync '))).toHaveLength(21)
+    // Only the four quarters containing the slowdown shared a readback.
+    expect(r.calls.filter((c) => c.startsWith('mapAsync '))).toHaveLength(24)
+  })
+
+  it.for([
+    { what: 'a light first job', ms: [0.1, 6.1, 6.1, 6.1] },
+    { what: 'a heavy last job of two', ms: [1.3, 6.1] },
+  ])('never queues unmeasured jobs together after $what', async ({ ms }) => {
+    let quarters = 0, before = 0, most = 0
+    const r = recorder({ timestamps: true, rate: (label, groups) =>
+      label === 'measure sums' ? ms[Math.floor(quarters++ / 4) % ms.length]! * 1e6 / groups : 100 })
+    selectedPoints(r, 131071)
+    const al = await alignOn(r.g, () => undefined)
+    const map = storage(r.g.device, 512 * 256 * 4)
+    const job = { m: IDENTITY_MATRIX, map, width: 512, factor: 1, cells: 512 * 256 }
+    const push = r.calls.push.bind(r.calls)
+    r.calls.push = (...lines) => {
+      for (const line of lines) if (line.startsWith('mapAsync ')) { most = Math.max(most, r.now() - before); before = r.now() }
+      return push(...lines)
+    }
+    // The second call knows what a solve costs, so a series could run on through it.
+    for (let i = 0; i < 2; i++) await al.align({ w: 512, h: 256, a: map, b: map }, ms.map(() => job), 'translation', 0.02, 3)
+    al.destroy()
+    map.destroy()
+    // One job of four quarters at the most, as when each job had its own wait.
+    expect(most).toBeLessThan(4 * 6.1 + 1)
+    expect(al.stats.steps).toBe(6)
+  })
+
+  it('reads the states once, after the last solve, and keeps every preparation and first job apart', async () => {
+    const r = recorder({ timestamps: true, rate: (label) => label === 'measure sums' ? 40000 : 100 })
+    selectedPoints(r, 131071)
+    const times = alignmentTimes(12)
+    for (let i = 0; i < 32; i++) times.packer.seen(1, 2, true)
+    const seen = vi.spyOn(times.packer, 'seen')
+    const map = storage(r.g.device, 512 * 256 * 4)
+    const job = { m: IDENTITY_MATRIX, map, width: 512, factor: 1, cells: 512 * 256 }
+    const device = r.device as unknown as {
+      createBuffer: (d: GPUBufferDescriptor) => { size: number, getMappedRange: () => ArrayBuffer }
+      queue: { submit: (buffers: GPUCommandBuffer[]) => void }
+    }
+    const create = device.createBuffer, submit = device.queue.submit
+    const words: ReturnType<typeof create>[] = []
+    device.createBuffer = (d) => {
+      const b = create(d)
+      if (d.size === 64 * 1024) words.push(b)
+      return b
+    }
+    const al = await alignOn(r.g, () => undefined, times)
+    const from = r.calls.length
+    // The card runs no shader here. Let every submit leave its number where the first job's state begins:
+    // the words of the jobs come first, then their states.
+    let submits = 0
+    device.queue.submit = (buffers) => {
+      new Float32Array(words[1]!.getMappedRange())[0] = ++submits
+      submit(buffers)
+    }
+    // As many chunks as one read-back holds, so the states and the stamps of a series fill the whole buffer.
+    const [first] = await al.alignMany({ w: 512, h: 256, a: map, b: map }, Array.from({ length: 64 }, () => [job, job]), 'translation', 0.02, 6)
+    expect(first![0]![0]).toBe(submits)
+    const lines = r.calls.slice(from)
+    const copies = lines.flatMap((c, i) => /^copyBufferToBuffer .* 65536$/.test(c) ? [i] : [])
+    expect(copies).toHaveLength(1)
+    expect(copies[0]!).toBeGreaterThan(lines.lastIndexOf('  end'))
+    expect(seen.mock.calls.filter(([n, , lone]) => n === 1 && lone)).toHaveLength(64 * 4)
+    // The passes behind each read, by their number of dispatches. A preparation has five.
+    const reads: number[][] = [[]]
+    for (const c of lines) {
+      if (c.startsWith('beginComputePass')) reads.at(-1)!.push(0)
+      if (c.startsWith('  dispatchWorkgroups')) reads.at(-1)![reads.at(-1)!.length - 1]!++
+      if (c.startsWith('mapAsync')) reads.push([])
+    }
+    const preparations = reads.filter((x) => x.includes(5))
+    expect(preparations).toHaveLength(64)
+    expect(preparations.every((x) => x.length === 1)).toBe(true)
+    al.destroy()
+    map.destroy()
   })
 
   it.for([

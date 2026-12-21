@@ -1486,6 +1486,36 @@ describe('the card on a made-up device', () => {
     else expect(Math.max(...got)).toBe(1)
   })
 
+  it('an unmeasured piece goes alone, and every piece of a series teaches its own kind', async () => {
+    const costs = alone(1.2)
+    delete costs.pan
+    const { c, words, calls } = await card(32, undefined, costs)
+    fill(words, [true])
+    const from = calls.length
+    await c.batch([job(translation(5))])
+    expect(waits(calls, from)).toEqual([1, 1, 7])
+    for (const kind of ['prepare', 'masks', 'windows', 'heldRows']) expect(costs[kind]!.told, kind).toHaveLength(2)
+  })
+
+  it('shares no wait on a card without timestamps', async () => {
+    const r = recorder({ timestamps: false, rate: () => 1 })
+    const buffers: { size: number, getMappedRange: () => ArrayBuffer }[] = []
+    const create = r.device.createBuffer
+    ;(r.device as unknown as { createBuffer: (d: GPUBufferDescriptor) => unknown }).createBuffer = (d) => {
+      const b = create(d)
+      buffers.push(b as unknown as typeof buffers[number])
+      return b
+    }
+    const e = await engine(r.g, 'reference', new Float32Array(65536), 32)
+    for (let n = 0; n < 12; n++) e.put(n, new Uint16Array(32))
+    const before = buffers.length
+    const c = await gateOn(r.g, e, { costs: alone(1.2), drags: false })
+    fill(new Uint32Array(buffers.slice(before).find((b) => b.size === resultsSize(false))!.getMappedRange()), [true])
+    const from = r.calls.length
+    await c.batch([job(translation(5))])
+    expect(Math.max(...waits(r.calls, from))).toBe(1)
+  })
+
   it('stops a shared wait at a cancelled submit and releases every buffer', async () => {
     const r = recorder({ timestamps: true, rate: () => 1 })
     const e = await engine(r.g, 'reference', new Float32Array(65536), 32)

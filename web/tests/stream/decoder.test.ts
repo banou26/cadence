@@ -64,6 +64,40 @@ it.skipIf(!decoder).for([
   } finally { wrong.close() }
 })
 
+it.skipIf(!decoder).for(['seek', 'reuse'] as const)('discards queued HEVC pictures on %s between reordered frames', { timeout: 30_000 }, async (reset) => {
+  const data = ffmpeg([
+    '-f', 'lavfi', '-i', 'testsrc2=s=352x240:r=24000/1001', '-frames:v', '10', '-threads', '1',
+    '-c:v', 'libx265', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p10le', '-bf', '3', '-g', '5',
+    '-x265-params', 'pools=none:frame-threads=1:open-gop=0:b-adapt=0:scenecut=0:log-level=error',
+    '-movflags', 'empty_moov+default_base_moof+frag_keyframe', '-f', 'mp4', '-',
+  ])
+  const reference = ffmpeg(['-threads', '1', '-i', 'pipe:0', '-fps_mode', 'passthrough', '-f', 'rawvideo', '-'], data)
+  const bytes = new Uint8Array(data).buffer
+  const track = videoTrack(bytes)
+  const movie = windowOf(track, 0)
+  append(movie, videoSamples(track, bytes, 0), true)
+  const { feed } = feedOf(movie, 0, 9)!
+  const factory = packetReaders(await WebAssembly.compile(new Uint8Array(readFileSync(decoder!))),
+    track.config.description as Uint8Array, true, track.depth)
+  const seen: number[] = []
+  const take = async (n: number, picture: Uint8Array) => {
+    const size = 352 * 240 * 3
+    expect(Buffer.compare(picture, reference.subarray(n * size, (n + 1) * size))).toBe(0)
+    seen.push(n)
+  }
+  // Decoding the second key releases pictures 3 and 4 together. Leave 4 unread.
+  let reader = factory(feed, {})
+  try {
+    await reader.range(0, 3, take)
+    if (reset === 'reuse') {
+      reader.close()
+      reader = factory(feed, {})
+    }
+    await reader.range(0, 1, take)
+    expect(seen).toEqual([0, 1, 2, 3, 0, 1])
+  } finally { reader.close() }
+})
+
 it.skipIf(!decoder).for(['AVC', 'HEVC'] as const)('the portable %s decoder agrees with native FFmpeg across B frames, resets and seeks', { timeout: 60_000 }, async (name) => {
   const hevc = name === 'HEVC'
   const format = hevc ? 'yuv420p10le' : 'yuv420p'

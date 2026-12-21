@@ -2035,7 +2035,10 @@ Wait before returning a separate preparation read, a multi-picture upload or a
 refusal. Never transfer an image after cancellation or a failed completion.
 If the portable decoder has sent the end of
 its input, forward reads continue receiving the remaining reordered pictures.
-A seek back starts decoding at a key frame as before.
+A seek back starts decoding at a key frame. Before a seek or reuse of a
+portable decoder, discard both its reference frames and any pictures
+already queued for output. A picture from the previous read can have a
+valid frame number in the new read.
 
 A visible pause or comparison with the original can retain
 the current portable reader within the same budget.

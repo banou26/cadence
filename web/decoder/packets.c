@@ -112,4 +112,10 @@ void reset(void) {
     avcodec_flush_buffers(video);
     av_frame_unref(frame);
     av_packet_unref(packet);
+    /* FFmpeg 7.1.3 flushes HEVC references but leaves pictures already
+     * queued for output. Discard them before reusing any frame numbers. */
+    if (video->codec_id == AV_CODEC_ID_HEVC) {
+        while (avcodec_receive_frame(video, frame) == 0)
+            av_frame_unref(frame);
+    }
 }

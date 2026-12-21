@@ -11558,3 +11558,21 @@ reproduced a 124.87 ms submission. Live alignments now use the same
 12 ms limit as the scout. The test keeps each submission below 100 ms
 while preserving the six solves and individual timing pairs. The limit
 applies to estimated work. Actual times depend on the device and load.
+
+## HEVC seeks between reordered pictures, 22 December 2026
+
+With two closed groups of five pictures, the portable decoder reads
+0, 4, 2, 1, 3, 5, 9, 7, 6, 8 in packet order. Packet 5 makes both
+3 and 4 available. Stop reading at 3 and seek back to 0. The next
+receive returned 4 before any new packet was submitted. Closing the
+reader at 3 and borrowing its decoder again had the same effect.
+Both cases failed the check for consecutive picture numbers at
+352 by 240 with 10-bit HEVC.
+
+In FFmpeg 7.1.3 the HEVC flush clears the decoded picture buffer.
+Pictures already in the output queue can still be read. The adapter
+now discards those pictures after flushing, before accepting new
+input. Both seeks then delivered the expected planes byte for byte.
+The original 7680 by 4320 test also agreed with native FFmpeg on all
+ten pictures, a backward read of two and a read of the last two after
+decoder reuse. This checks decoding only. The timed 8K pan uses AVC.

@@ -222,6 +222,7 @@ export const attachCadence = ({
   let sourceOnly = false
   let afterCopy: Queued | undefined
   let disputed: { pts: number, matches: number } | undefined
+  let surfaceAdvanced = -Infinity
   let lastTime = NaN, changedAt = 0, step = 0
   let lastTick = NaN, steady = 0, refresh = 0
   let shownAt = NaN, early = 0
@@ -242,6 +243,7 @@ export const attachCadence = ({
   }
   const hide = () => {
     if (!canvas.hidden) canvas.hidden = true
+    surfaceAdvanced = -Infinity
     from = to = 0
     sourceOnly = false
   }
@@ -429,6 +431,7 @@ export const attachCadence = ({
       if (!step) afterCopy = undefined
       lastTime = raw
       changedAt = wall
+      surfaceAdvanced = -Infinity
     }
     const elapsed = (wall - changedAt) / 1000 * video.playbackRate
     const limit = raw + Math.min(2 * HALF_FRAME, step + HALF_FRAME) + 0.0011
@@ -473,7 +476,25 @@ export const attachCadence = ({
       }
     }
     if (performance.now() - ticked >= 30) clock()
-    if (elapsed > 0.08 && wall - changedAt > 80) {
+    // A delayed media clock can repeat while the video keeps presenting new
+    // drawings. Advance only to a confirmed boundary in this uninterrupted pan.
+    if (elapsed >= 2 * HALF_FRAME && step && !canvas.hidden && !sourceOnly && !gap && !conflict && !disputed &&
+      !awaitingCopy && current && current.delayedUntil === undefined && current.wall >= changedAt &&
+      current.pts > time && current.pts <= raw + elapsed + HALF_FRAME) {
+      let through = to
+      for (const p of queue) {
+        if (p.join.shot !== joined || p.notBefore !== lastStart || p.sourceOnly || p.from > through) break
+        if (p.edge?.side === 'first' && p.edge.pts === p.from && Math.abs(p.from - current.pts) <= 0.0011) {
+          if (surfaceIs(p.from) && (Math.max(wall, performance.now()) - current.expected) * video.playbackRate <= 42) {
+            time = p.from
+            surfaceAdvanced = current.expected
+          }
+          break
+        }
+        through = p.to
+      }
+    }
+    if (elapsed > 0.08 && wall - changedAt > 80 && (wall - surfaceAdvanced) * video.playbackRate > 80) {
       afterCopy = undefined
       hide()
       wake()

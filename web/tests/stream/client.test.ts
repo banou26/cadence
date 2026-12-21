@@ -968,6 +968,61 @@ describe('Cadence attached to a host player', () => {
     r.c.destroy()
   })
 
+  it.for(['visible', 'stall', 'stale', 'future', 'wrong', 'missing', 'leap', 'cut', 'hold', 'gap', 'disjoint', 'paused', 'reset', 'late'] as const)(
+    'follows a drawing still advancing during a repeated clock only with proof (%s)', (kind) => {
+      const r = rig()
+      const close = vi.fn()
+      let surface = 1.083
+      if (kind !== 'missing') vi.stubGlobal('VideoFrame', function () { return { timestamp: surface * 1e6, close } })
+      const now = vi.spyOn(performance, 'now').mockReturnValue(1084)
+      r.start()
+      r.enter(0.98)
+      const join = { shot: 0, pts: null }
+      r.picture(1, 1.02, { join })
+      if (kind !== 'gap') r.picture(1.015, 1.042, { join, sourceOnly: kind === 'hold' })
+      r.picture(1.042, 1.07, { join })
+      r.picture(1.06, 1.083, { join })
+      const boundary = kind === 'leap' ? 1.16 : 1.083
+      const frame = r.picture(boundary, boundary + 0.02, {
+        join: kind === 'cut' ? { shot: 1, pts: boundary } : join, notBefore: kind === 'disjoint' ? 1.042 : 0,
+        edge: { pts: boundary, side: 'first' },
+      })
+      const next = r.picture(boundary + 0.01, boundary + 0.042, { join })
+      r.tick(1, 1000)
+      r.tick(1, 1016)
+      r.tick(1, 1033)
+      r.tick(1, 1050)
+      if (kind === 'wrong') surface = 1.042
+      if (kind === 'leap') surface = boundary
+      if (kind !== 'stall') r.present(boundary, kind === 'stale' ? 1020 : 1070, kind === 'future' ? 1090 : kind === 'stale' ? 1020 : 1070)
+      if (kind === 'paused') r.video.paused = true
+      if (kind === 'late') now.mockReturnValue(1120)
+      r.tick(1, 1084)
+      if (kind === 'visible' || kind === 'reset') {
+        expect(r.canvas.hidden).toBe(false)
+        expect(r.receive).toHaveBeenLastCalledWith(frame)
+        if (kind === 'reset') {
+          r.video.dispatchEvent(new Event('waiting'))
+          expect(r.canvas.hidden).toBe(true)
+          expect(next.close).toHaveBeenCalledOnce()
+        } else {
+          r.tick(1, 1100)
+          expect(r.canvas.hidden).toBe(false)
+          expect(r.receive).toHaveBeenLastCalledWith(frame)
+          r.tick(1.016, 1116)
+          expect(r.canvas.hidden).toBe(false)
+          r.tick(1.094, 1194)
+          expect(r.receive).toHaveBeenLastCalledWith(next)
+        }
+      } else {
+        expect(r.canvas.hidden).toBe(true)
+        expect(r.receive).not.toHaveBeenCalledWith(frame)
+      }
+      r.c.destroy()
+      vi.restoreAllMocks()
+    },
+  )
+
   it('uses refresh time between coarse media clock readings and stops when the video stalls', () => {
     const r = rig()
     r.start()

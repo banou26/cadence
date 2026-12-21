@@ -11443,3 +11443,38 @@ at scan startup, the 176 by 144 case and the following 320 by 240,
 480 by 360 and DVD cases each delivered 150 pictures. Chrome still
 reported the GPU process exit. This recovery does not fix the browser
 or guarantee it will always have a replacement adapter.
+
+## A false hold during a slow pan in a small picture, 21 December 2026
+
+The last pan of `tests/stream/clip.py` starts at drawing 1308. Each
+drawing moves four of 1920 columns to the left. Resize the entire file
+with Lanczos to 176 by 144, BT.709 to BT.601, pixel aspect 12/11.
+Encode as limited-range H.264 with x264 veryfast, CRF 18, two threads,
+three B frames, a closed group every 48 frames and scene cuts disabled.
+Keep the groups from 54.054 to 58.058 seconds. The pan itself has 48
+drawings and the overlay has 192 by 144 square pixels.
+
+At `d89db95`, Auto kept the pan original. In Keep, the lead assigned
+drawings 14 and 15 of the pan the same position. The corrections on
+either side sent the picture backwards by 0.133 and 0.023 display
+pixels. The source moved left on all 47 pairs. Starting an alignment
+at rest and starting it at the predicted step gave answers within
+0.003 analysis pixels at every corner. The measured step explained
+98.6% of the distinguishing pixels and stillness explained 79.5%.
+Only 11.2% of the pixels explained by either favoured stillness.
+
+Rechecking that pair on the lead removed both reversals in Chromium
+and WebKit on the Mac. On the central crop, excluding eight pixels per
+side, the horizontal phase correlation described above gave a mean of
+0.1584 pixels left per output. The intended speed is 0.16. All 119
+pairs favoured that pair's fitted step over zero and over a quarter
+pixel to either side. Of 3,317,760 samples from the green channel across
+all 120 pictures, 24 differed between the browsers, each by one code.
+Auto still left the pan original for independent motion. The check
+does not increase the 0.5% limit.
+
+On the same pan at CRF 8, 12, 16, 20 and 24 the correction changed
+neither the decisions nor the sampled green values within either
+browser. Six controls at CRF 18 gave the same result. They cover a
+real one-pair hold, drawings on twos and threes, a six-pair rest,
+regular repeats and a reversal already present in the source.

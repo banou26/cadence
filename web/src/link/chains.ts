@@ -212,6 +212,13 @@ const endOf = (q: number, n: number, misses: number, last: number) => {
   return ''
 }
 
+/** A speed change keeps at least a quarter of the travel along the prior step.
+ * Test the remaining displacement at every corner against the sideways tolerance. */
+export const followsDirection = (step: number[], prior: number[], tolerance: number) => {
+  const along = dot(step, prior) / Math.max(dot(prior, prior), 1e-9)
+  return along >= 0.25 && maxAbs(step.map((x, i) => x - along * prior[i]!)) < tolerance
+}
+
 const planOf = (pairs: LinkPair[], q: number, used: Set<string>, strict: boolean, moves: Map<number, number[]>, states: Map<number, State>) => {
   const { expected, ones } = fit(moves, q, states)
   // the move nearest q (no two at equal distance: each pass has moves on one side of q)
@@ -229,12 +236,7 @@ const planOf = (pairs: LinkPair[], q: number, used: Set<string>, strict: boolean
   for (const [c, v] of off) if (first < 0 || v < off.get(first)!) first = c
   const close = first >= 0 && off.get(first)! < (ones || strict ? tol : wide)
   // _speeds, made speculatively beside the votes it decides between (strict only, the nearest not close)
-  let speedsAsk = false
-  if (first >= 0 && !close && strict) {
-    const d = shift(cs[first]!)
-    const along = dot(d, nearest) / Math.max(dot(nearest, nearest), 1e-9)
-    if (!(along < 0.25 || maxAbs(d.map((x, i) => x - along * nearest[i]!)) >= tol)) speedsAsk = true
-  }
+  const speedsAsk = first >= 0 && !close && strict && followsDirection(shift(cs[first]!), nearest, tol)
   const back: number[] = []
   for (let c = 1; c < cs.length; c++) if (dot(shift(cs[c]!), expected) < -0.5 * dot(expected, expected)) back.push(c)
   const ms = [close || speedsAsk ? cs[first]! : expectedMotion, ...(speedsAsk ? [expectedMotion] : []), ...back.map((c) => cs[c]!)]

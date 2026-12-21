@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vite-plus/test'
 
 import type { TrackOps, VoteJob } from '../../src/link/solve.ts'
 
-import { agrees, alike, banded, CORNERS, heldPairs, joinAll, judgeOf, leastSquares, median, misses, motionsOf, npMean, ordered, pairwise, pchipAt, project, redrawnOf, solveOf, TRACKS, zoomedOf } from '../../src/link/solve.ts'
+import { agrees, alike, banded, CORNERS, estimateOf, heldPairs, joinAll, judgeOf, leastSquares, median, misses, motionsOf, npMean, ordered, pairwise, pchipAt, project, redrawnOf, solveOf, TRACKS, zoomedOf } from '../../src/link/solve.ts'
 import * as track from '../../src/record/track.ts'
 import { shift } from '../../src/seeds/host.ts'
 
@@ -79,6 +79,61 @@ describe('the strict readings of holds and redraws', () => {
       },
     }, Array.from({ length: 32 }, (_, i) => T(i)), new Map(qs.map((q) => [q, 'move'])), new Map(qs.map((q) => [q, q])))
     expect(got).toBe(15 / 32)
+  })
+})
+
+describe('an isolated hold on an enlarged picture', () => {
+  const grid = { width: 176, height: 144 }
+  const trial = async (input: typeof grid | undefined, { fromMotion = -3.1, fromStill = -3.1, vote = [0.79, 0.98, 0.11, 0.04],
+    holds = [4], step = -6.6, dy = 0, matches = 10, realign = true, accept = true } = {}) => {
+    const qs = Array.from({ length: 10 }, (_, q) => q)
+    const chain = {
+      states: new Map(qs.map((q) => [q, holds.includes(q) ? 'hold' as const : 'move' as const])),
+      picks: new Map(qs.filter((q) => !holds.includes(q)).map((q) => [q, 1])),
+      regions: new Map(qs.map((q) => [q, q + 10])),
+    }
+    const pairs = qs.map(() => ({ matrices: [T(0), T(step)], models: ['identity', 'translation'], supports: [0.02, 0.1] }))
+    let probes = 0
+    const ops: TrackOps<number> = {
+      ...unused,
+      measure: async (jobs) => {
+        if (jobs.length === 2 && jobs.every(({ q, span }) => q === 4 && span === 1)) {
+          probes++
+          expect(jobs.map(({ region }) => region)).toEqual([14, 14])
+          return jobs.map(({ init }) => T(init[2] ? fromMotion : fromStill, dy))
+        }
+        return jobs.map(({ q, span, init }) => span === 1 && (q >= matches || q === 4 && !realign) ? T(0) : init)
+      },
+      refined: async (_q, _r, m) => m,
+      vote: async () => vote,
+      redrawnShare: async () => probes && !accept ? 1 : 0,
+    }
+    const { kept } = await estimateOf(ops, pairs, [chain], [{ support: 0.1, rigid: true }], 1, 11, undefined, undefined, input)
+    expect(chain.states.get(4)).toBe('hold')
+    return { probes, solved: kept[0]!.solved }
+  }
+  it('restores a subpixel step only after the two adjacent pictures confirm movement', async () => {
+    const { probes, solved } = await trial(grid)
+    expect(probes).toBe(1)
+    expect(solved.aligned.has(4)).toBe(true)
+    expect(solved.matrices[5]![2]! - solved.matrices[4]![2]!).toBeCloseTo(-3.1, 6)
+  })
+  it.for([
+    { fromMotion: 0, fromStill: 0 }, { fromStill: 0 }, { fromMotion: 3, fromStill: 3 },
+    { fromMotion: -1.4, fromStill: -1.4 }, { fromMotion: -12, fromStill: -12 }, { dy: 2 },
+    { vote: [0.92, 0.9, 0.1, 0.04] }, { vote: [0.1, 0.9, 1 / 3, 0.04] }, { vote: [0.1, 0.5, 0.1, 0.04] },
+    { realign: false }, { accept: false },
+  ])('leaves an unconfirmed hold intact for %j', async (options) => {
+    const { solved } = await trial(grid, options)
+    expect(solved.matrices[4]).toEqual(solved.matrices[5])
+    expect(solved.aligned.has(4)).toBe(false)
+  })
+  it('leaves repeated holds, rests and native-scale motion alone', async () => {
+    expect((await trial(undefined)).probes).toBe(0)
+    expect((await trial(grid, { matches: 2 })).probes).toBe(0)
+    expect((await trial(grid, { holds: [2, 4] })).probes).toBe(0)
+    expect((await trial(grid, { holds: [4, 5] })).probes).toBe(0)
+    expect((await trial(grid, { step: 12 })).probes).toBe(0)
   })
 })
 

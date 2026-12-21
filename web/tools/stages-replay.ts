@@ -276,7 +276,8 @@ export const replayShot = async (r: ShotRecord, plant = false): Promise<Replayed
     let tracks: Track[]
     let secondary: Track[] = []
     try {
-      const est = await estimateOf(flushing, trackPairs, merged, rigid, stride, n, undefined, local ? mayJoin : undefined)
+      const fine = raw.has('fineSteps') ? get('fineSteps') : undefined
+      const est = await estimateOf(flushing, trackPairs, merged, rigid, stride, n, undefined, local ? mayJoin : undefined, fine)
       tracks = est.tracks
       await compareRun()
       const value = { tracks: tracks.map(trackValue), tests: est.kept.map((k) => k.tests), held: est.held, identity: est.identity }

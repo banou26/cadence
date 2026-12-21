@@ -4,13 +4,14 @@
  * contract, function by function: out/agents/link2/browser.md. Functions and plain data. */
 
 import type { Track } from '../record/track.ts'
+import type { Size } from '../source/size.ts'
 import type { Matrix } from '../seeds/host.ts'
 import type { Chain, State } from './chains.ts'
 
 import { fromCorners, knots, pchip, toTrack } from '../record/track.ts'
 import { tapNote, tapOn } from '../stages.ts'
-import { shift } from '../seeds/host.ts'
-import { fit, inverse, join, motionOf, mul, REF, supportOf } from './chains.ts'
+import { IDENTITY_MATRIX, shift } from '../seeds/host.ts'
+import { fit, followsDirection, inverse, join, motionOf, mul, REF, supportOf } from './chains.ts'
 
 /** The reference's constants of the tracks, by name (tracks.py and its functions' defaults at 2d1ec49). */
 export const TRACKS = { REST: 4, EQUAL: 1e-3, MISSES: 5.0, PRIOR: 0.1, REDRAWN: 0.24, ZOOMED: 0.01, BASELINES: [1, 2, 4], CHAIN: REF.CHAIN }
@@ -480,6 +481,10 @@ export type Solved<R> = Motions<R> & {
  * motions that fits the motions measured between frames 1, 2 and 4 apart on its region. */
 export const solveOf = async <R>(ops: TrackOps<R>, pairs: TrackPair[], chain: Chain<R>, stride: number, n: number, others: Matrix[][]): Promise<Solved<R>> => {
   const mo = await motionsOf(ops, pairs, chain, stride, n, others)
+  return solveMotions(ops, mo)
+}
+
+const solveMotions = async <R>(ops: TrackOps<R>, mo: Motions<R>): Promise<Solved<R>> => {
   const { motions, states, model, regions } = mo
   const count = motions.length + 1
   const run = [0]
@@ -552,6 +557,11 @@ export type Kept<R> = { chain: Chain<R>, matrices: Matrix[], track: Track, solve
  * not reproduce its content or it is a translation of a piece of a zoom (in that order). */
 export const keptOf = async <R>(ops: TrackOps<R>, pairs: TrackPair[], chain: Chain<R>, stride: number, n: number, done: Matrix[][], support: number) => {
   const solved = await solveOf(ops, pairs, chain, stride, n, done)
+  return checkedTrack(ops, chain, solved, support)
+}
+
+const checkedTrack = async <R>(ops: TrackOps<R>, chain: Chain<R>, solved: Solved<R>, support: number) => {
+  const n = solved.run.length
   const track: Track = { model: solved.model as Track['model'], support, size: [H, W], frames: n, matrices: Float64Array.from(solved.matrices.flat()) }
   const tests: Kept<R>['tests'] = { misses: misses(track) }
   let ok = tests.misses <= TRACKS.MISSES
@@ -560,15 +570,47 @@ export const keptOf = async <R>(ops: TrackOps<R>, pairs: TrackPair[], chain: Cha
   return { kept: ok ? { chain, matrices: solved.matrices, track, solved, tests } as Kept<R> : null, solved, tests }
 }
 
+// One false hold between fractional steps gives the adjacent drawings opposite
+// corrections. Require the same direct alignment from rest and from the pan.
+const recheckHold = async <R>(ops: TrackOps<R>, lead: Kept<R>, source: Size) => {
+  const { states, motions, regions, model } = lead.solved
+  if (lead.solved.aligned.size < TRACKS.CHAIN) return
+  const held = [...states].filter(([, s]) => s === HOLD)
+  if (held.length !== 1) return
+  const q = held[0]![0]
+  if (states.get(q - 1) !== MOVE || states.get(q + 1) !== MOVE || !regions.has(q)) return
+  const before = motions[q - 1]!, after = motions[q + 1]!
+  if (!agrees(before, after)) return
+  const fractional = (s: number[]) => maxAbs(s) >= 1 &&
+    s.every((v, i) => Math.abs(v) * (i % 2 ? source.height / H : source.width / W) < 1)
+  const next = shift(after)
+  const expected = shift(before).map((v, i) => (v + next[i]!) / 2)
+  if (!fractional(expected)) return
+  const region = regions.get(q)!
+  const [moving, still] = await ops.measure([motionOf(expected), IDENTITY_MATRIX].map((init) => ({ q, span: 1, region, init })), model)
+  const step = shift(moving!)
+  if (!fractional(step) || maxAbs(sub(step, shift(still!))) >= 0.25) return
+  if (!followsDirection(step, expected, 1 + 0.05 * maxAbs(expected))) return
+  const [fixed, follows, closer] = await ops.vote(q, region, moving!, null)
+  if (!(follows! >= 0.75 && follows! > fixed! && closer! < 1 / 3)) return
+  const changed = motions.slice()
+  changed[q] = moving!
+  const solved = await solveMotions(ops, { motions: changed, states: new Map(states).set(q, MOVE), regions, model })
+  if (!solved.aligned.has(q)) return
+  return (await checkedTrack(ops, lead.chain, solved, lead.track.support)).kept
+}
+
 /** tracks.estimate after the chains: each merged chain whose support reaches SUPPORT and that is rigid solved through
  * _kept after the tracks kept before it; then the join of two kept tracks that move alike (solved again after every
  * other); the identity's support less the pairs a moving track holds on its own region; the tracks by falling support
  * (a stable sort, the identity first among equals). A live judge can keep both tracks for a separate evidence
- * check even when the motion fit would allow them to join. */
+ * check even when the motion fit would allow them to join. On an enlarged live picture the source
+ * dimensions allow one disputed hold on the leading track to be measured again before the colour checks. */
 export const estimateOf = async <R>(
   ops: TrackOps<R>, pairs: TrackPair[], merged: Chain<R>[], rigid: { support: number, rigid: boolean }[], stride: number, n: number,
   log?: { kept: { chain: number | [number, number], ok: boolean, tests: Kept<R>['tests'] }[], alike: { i: number, j: number, alike: boolean }[] },
   mayJoin?: (a: Track, b: Track) => boolean,
+  source?: Size,
 ) => {
   const kept: Kept<R>[] = []
   for (const [i, chain] of merged.entries()) {
@@ -585,6 +627,11 @@ export const estimateOf = async <R>(
     log?.kept.push({ chain: [i, j], ok: !!r.kept, tests: r.tests })
     return r.kept
   }, log?.alike)
+  if (source && stride === 1 && kept.length) {
+    const lead = kept.reduce((a, b) => b.track.support > a.track.support ? b : a)
+    const fixed = await recheckHold(ops, lead, source)
+    if (fixed) kept[kept.indexOf(lead)] = fixed
+  }
   const held = heldPairs(kept, pairs.length, stride)
   const identity = npMean(pairs.map((p, q) => (held[q] ? 0.0 : p.supports[0]!)))
   const tracks = ordered<Track>([{ model: 'identity', support: identity, size: [H, W], frames: n }, ...kept.map((k) => k.track)])

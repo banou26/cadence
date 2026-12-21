@@ -650,7 +650,11 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
           const ops = tapOn() ? tapTrackOps(tr.ops, async () => h64((await tapRead(device, [tr.align.sums]))[0]!)) : tr.ops
           const SUB = ['tracks.votes', 'tracks.asked', 'tracks.refined', 'tracks.measure', 'tracks.search', 'tracks.solve.in', 'tracks.solve.out']
           try {
-            const est = await estimateOf(ops, trackPairs, merged, rigid, stride, count, undefined, local ? mayJoin : undefined)
+            const source = sourceSize(feed.config)
+            const fine = local && options.independentLimit && stride === 1 && !s.noise!.stepped && source.width <= W && source.height <= H &&
+              (source.width * 2 <= W || source.height * 2 <= H) ? source : undefined
+            if (fine && tapOn()) tapStage('fineSteps', fine)
+            const est = await estimateOf(ops, trackPairs, merged, rigid, stride, count, undefined, local ? mayJoin : undefined, fine)
             tracks = est.tracks
             if (tapOn()) {
               tapTaken(...SUB)

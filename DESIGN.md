@@ -1124,6 +1124,23 @@ Release the expanded samples before measuring noise on the ordinary grid
 for the colour and output checks. Keep the original sampling for cuts,
 tracking, reversals, all other output checks and rendering.
 
+On an enlarged live shot with no detected stepping, a fraction of a
+source pixel can look like a hold for one pair. Recheck only the
+leading track after the joins, with at least three direct alignments
+and exactly one hold between agreeing moves. Both the expected and
+measured steps must reach one analysis pixel and stay below one
+decoded sample on each axis. Use consecutive pairs only.
+
+Align the disputed pair on its own region twice, starting from rest and
+from the mean of the two adjacent steps. Require agreement within a
+quarter analysis pixel at every corner and the usual direction and speed
+test. Of the pixels that distinguish movement from stillness, the move
+must explain at least three quarters and more than the identity does.
+Of those explained by either, fewer than a third may favour stillness.
+Solve the track again with that move. Use it only if the disputed pair
+aligns directly and the track passes all the usual checks again.
+Keep the original supports, then measure independent motion as usual.
+
 Render from the decoded samples. Square-pixel sources through UHD keep their native
 size. Expand the shorter axis of non-square pixels to give square display pixels.
 Fit larger outputs proportionally within the default 8192-pixel texture side and

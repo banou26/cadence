@@ -133,15 +133,18 @@ checks the pictures, mode switches and playback buffer, revisits the buffered en
 It rejects any request for video or analysis data. Only the checker knows when the synthetic pans start.
 Set `CADENCE_BUFFERED_END=0` only when checking an older host without buffered continuation.
 
-The installed check also generates short versions of the synthetic pan from 320 by 240
+The installed check also generates short versions of the synthetic pan from 176 by 144
 through UHD, including both 480-line and 576-line anamorphic video. It verifies the
 output dimensions, aspect ratio, all 150 delivered pictures and one continuous visible
 interval. It measures the pan distance in the pixels of the first in-between after a
 known drawing and again 40 drawings later. Temporary
 files are removed after the run. To run just these cases use
 `npm run test:sizes -- ../examples/media-player "$clip" chromium` under the same cap.
-Append one or more of `qvga 240p sd dvd pal unaligned hd portrait wide uhd` to select cases.
+Append one or more of `qcif qvga 240p sd360 sd dvd pal unaligned hd portrait wide uhd` to select clear pans.
+The `qcif` and `sd360` cases catch moving edges that look stationary after enlargement.
 The 426 by 240 pan checks that enlarging a frame for analysis does not introduce false reversals.
+The `stripes`, `faint` and `fine` controls add fixed lines that must keep the shot
+original. In the first two, each camera step equals the spacing of the lines.
 For extra coverage, request `vcd palwide anamorphic-hd 360p 540p square portrait360 cinema qhd`.
 The first three exercise non-square pixels on 352 by 240, 720 by 576 and 1440 by 1080 sources.
 The tests require FFmpeg with libx264 and libx265 and a current [decoder](decoder/README.md).

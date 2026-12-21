@@ -11316,3 +11316,56 @@ of the pan. These are observations on a shared machine. The installed test
 now checks the first actual bitmap transfer within the shot in addition to
 the visible intervals, so a canvas left visible across a cut cannot hide a
 missing handoff.
+
+## Fractional movement in small pictures, 21 December 2026
+
+The synthetic pan in the installed player moves six of 1,920 columns per
+drawing. At 176 by 144 with pixel aspect 12/11, it moves 0.55 source
+pixels or 0.60 display pixels. At 480 by 360 it moves 1.50 pixels.
+At `987f8a5`, both Mac browsers gave 2.29% and 0.93% stationary detail
+on the two clear pans. The limit is 0.5%. Keep delivered 150 pictures
+for each pan in both browsers.
+
+For a separate motion check, subtract a 7 by 7 local mean and apply a
+Hann window to the source luma and to a central crop of the green channel
+of each output. Fit the horizontal peak of the phase correlation at 1/128
+pixel intervals. Use horizontal frequencies from 0.025 to 0.29 cycles per
+pixel and vertical frequencies through 0.28. On all 59 pairs of drawings
+and 149 pairs of outputs the Fourier residual was lower at the fitted
+step than at zero or a quarter pixel to either side. Mean travel to the
+left was 0.549 and 1.500 pixels per drawing and 0.239 and 0.601 per output.
+
+Linear enlargement leaves a moving edge sharper on one sampling phase
+than another. On these two shots, interpolating with Catmull-Rom or
+Lanczos still gave too many votes for the stationary layer. Applying a
+cubic B-spline everywhere made both pans pass but lost real reversals.
+In the 426 by 240 test of texture travelling against the camera at two
+analysis pixels per drawing, only 48 and 56 of the 98 tiles registered
+the reversal, depending on the direction.
+
+Reserve this expansion for comparing tracks in colour after direct
+alignment has confirmed the camera motion. Calibrate its noise on the
+same expansion. Keeping the ordinary noise estimate for the smoother
+comparison missed a stationary patch of alternating grey columns on
+about 2% of the frame. At 480 by 360 the comparison returned 0.40%.
+With matched sampling it returned 1.97%. The ordinary noise estimate
+and the original detail still apply to the output checks.
+
+## Repeating detail at the exact camera step, 21 December 2026
+
+Put a stationary rectangle of vertical stripes over the same synthetic
+pan. Make the spacing equal to the pan's step. The original drawings
+agree with both predictions, stationary and moving. Moving halfway swaps
+the bright and dark columns. On a 36 by 16 patch inside the rectangle,
+subtract the mean of the dark columns from the mean of the bright ones.
+In a 640 by 480 AVC encode, all 60 source luma differences were positive
+and above 205 codes. In Chromium on the Mac at `987f8a5`, 45 of 132
+actual bitmap transfers reversed the contrast in green. At 1280 by 720
+it was 52 of 142, at 1920 by 1080 it was 45 of 132.
+
+The live comparison now checks the halfway colour when both predictions
+match. It counts a stationary pixel only when the previous and the next
+drawing both show the ambiguity. The test also covers a step of two
+periods on just one side, a moving competitor and a low contrast control.
+The installed player creates these patterns on demand. No recordings of
+the generated examples are needed.

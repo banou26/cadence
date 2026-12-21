@@ -1105,6 +1105,19 @@ RGB and either luma. Bypass resizing for a matching grid. The native readers alw
 give the analyser the same reference matrix. Limited-range BT.601 is also valid
 input. The overlay can match the host's colour conversion.
 
+Linear enlargement can make a moving edge appear fixed when its position
+alternates between source samples and the spaces between them. For the
+live comparison of foreground motion only, use a cubic B-spline on an
+axis enlarged at least twice. Require no reduction on the other axis and
+three visible steps confirmed by alignment between adjacent drawings.
+A disputed camera move still faces the ordinary stationary check.
+Evaluate the four nonnegative weights at the same clamped sample centre.
+Fold outlying taps into the nearest edge pixel and round the cumulative
+weights to 2048ths. Measure the comparison's noise on these same pictures.
+Release the expanded samples before measuring noise on the ordinary grid
+for the colour and output checks. Keep the original sampling for cuts,
+tracking, reversals, all other output checks and rendering.
+
 Render from the decoded samples. Square-pixel sources through UHD keep their native
 size. Expand the shorter axis of non-square pixels to give square display pixels.
 Fit larger outputs proportionally within the default 8192-pixel texture side and
@@ -1554,6 +1567,18 @@ point whose two centre colours differ by strictly more than twice the
 noise threshold can favour either motion. At those points apply the
 lighting field and extend each centre to a range with the other eight
 quarter-pixel offsets. The stationary pixel test uses the same rule.
+
+In live playback, also protect detail that repeats at the camera step.
+The two centres can agree even when moving halfway would reverse the
+contrast. For the stationary track only, mark an otherwise undecided
+pixel if both centres match the source within the noise threshold and
+the colour halfway between them differs from the stationary centre by
+more than both twice that threshold and 24 codes. With the cubic filter
+use eight codes because the filter retains one third of the contrast
+between alternating samples at their centres. Count the pixel as
+stationary only when both neighbours report this ambiguity. It contributes
+once to the foreground share, never to the votes that confirm a camera
+move. Keep the usual share limit and the viewer's independent motion policy.
 
 In colour checks, a whole pass estimated above 1 ms runs alone. Halve
 that estimate after 32 consecutive isolated readings of the complete

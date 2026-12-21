@@ -13,7 +13,7 @@ import { hashesOf, spanOf, type Hashed } from '../../tools/stages-span.ts'
 
 type Scene = {
   id: string, sha256: string, start: number, end: number, mode: 'Keep' | 'Auto',
-  outputs: number, held?: number | number[], buffer?: number, afterAuto?: boolean, reason?: string,
+  outputs: number, held?: number | number[], buffer?: number, afterAuto?: boolean, reason?: string | RegExp,
   check?: { stage: string, hashes: string[] },
   cores?: [endMs: number, outputs: number][],
 }
@@ -304,7 +304,8 @@ export const replay = async (page: Page, origin: string, file: string, scene: Om
     assert.equal(plan?.outputs ?? 0, scene.outputs)
     if (Array.isArray(scene.held)) assert.deepEqual(plan?.heldOutputs, scene.held)
     else assert.equal(plan?.heldOutputs.length ?? 0, scene.held ?? 0)
-    if (scene.reason) assert.equal(shot.reason, scene.reason)
+    if (scene.reason instanceof RegExp) assert.match(shot.reason, scene.reason)
+    else if (scene.reason) assert.equal(shot.reason, scene.reason)
     if (scene.check) {
       // Hashes arrive asynchronously. Wait for the complete range belonging to this shot and this worker.
       const at = (start + end) / 2

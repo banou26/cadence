@@ -5,6 +5,7 @@ import type { Row } from '../src/source/host.ts'
 import { open, read, storage } from '../src/device.ts'
 import { shadowOn } from '../src/analyse/shadow.ts'
 import { gateOn } from '../src/gate/card.ts'
+import { orderOn } from '../src/gate/evidence.ts'
 import { f16bits, f32, H, W } from '../src/host.ts'
 import { feedOfMkv, urlBytes } from '../src/play/mkv.ts'
 import { scout, unreadable } from '../src/scout/index.ts'
@@ -183,6 +184,34 @@ export const retainedColours = async (power: Power, depth: 8 | 10) => {
     } finally {
       target.destroy()
       convert.destroy()
+    }
+  } finally { g.device.destroy() }
+}
+
+/** Identical striped drawings at a pan of one period, with only one ambiguous
+ * neighbour, a moving foreground, and contrast below the visible change limit. */
+export const repeatedDetail = async (power: Power) => {
+  const g = await open(power)
+  try {
+    const pattern = (high: number) => {
+      const row = new Uint16Array(4 * W)
+      for (let x = 0; x < W; x += 6) row.fill(high * 257, x * 4, (x + 3) * 4)
+      const pixels = new Uint16Array(4 * W * H)
+      for (let y = 0; y < H; y++) pixels.set(row, 4 * W * y)
+      return storage(g.device, pixels)
+    }
+    const order = await orderOn(g, units16(), { periodic: 'plain' })
+    const strong = pattern(200), faint = pattern(12)
+    const move = (x: number) => [1, 0, x, 0, 1, 0, 0, 0, 1]
+    try {
+      const rows = await order.fronts((n) => n >= 9 ? faint : strong,
+        [1, 4, 7, 10].map((n) => ({ n, moving: n === 7, step: () => move(0) })),
+        (n, m) => move(n === 4 && m === 5 ? 12 : 6 * (m - n)), 0.02)
+      return { counts: rows.map((r) => r.count), errors: g.uncaptured }
+    } finally {
+      strong.destroy()
+      faint.destroy()
+      order.destroy()
     }
   } finally { g.device.destroy() }
 }

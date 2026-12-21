@@ -11,6 +11,12 @@ const channel = (luma10: number, colour = 0) =>
   Math.max(0, Math.min(65535, (((luma10 - 512) * 9539 * 128 + colour) >> 14) + 33387))
 
 describe.for(['default', 'low-power'] as const)('picture dimensions on %s', (power) => {
+  it('protects repeating stationary detail only when both neighbours predict a visible reversal', async () => {
+    const got = await call(page, 'repeatedDetail', [power])
+    expect(got.errors).toEqual([])
+    expect(got.counts).toEqual([(1920 - 12) * 1080, 0, 0, 0])
+  })
+
   it.for([{ dx: 2, dy: 0 }, { dx: -2, dy: 0 }, { dx: 0, dy: 7 }, { dx: 0, dy: -7 }])('distinguishes 240p motion from a reversal at $dx, $dy', async ({ dx, dy }) => {
     const got = await call(page, 'sampledReversals', [power, { width: 426, height: 240 }, dx, dy])
     expect(got.errors).toEqual([])

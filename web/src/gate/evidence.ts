@@ -147,6 +147,8 @@ export const tabTable = (repair: Repair) => {
  * submit to the data mapped; `readBytes` the bytes mapped. */
 export const orderOn = async (g: Gpu, table: Float32Array, opt: {
   tab?: boolean, pace?: Pace, perRow?: Record<string, number>, packer?: Packer, hostNoise?: boolean, hostGrid?: boolean, readGrids?: boolean
+  /** For live playback, also test stationary detail that repeats at the exact camera step. */
+  periodic?: 'plain' | 'filtered'
 } = {}) => {
   const { device } = g
   const code = evidenceShader()
@@ -475,10 +477,11 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
       p.setBindGroup(0, bind(device, grid, resources))
       p.dispatchWorkgroups(3, r)
     } })
-    picks.forEach(({ n }, i) => {
+    picks.forEach(({ n, moving }, i) => {
+      const marked = moving || !opt.periodic ? 0 : opt.periodic === 'filtered' ? 2 : 1
       for (const side of [0, 1]) {
         const s = 2 * i + side, ob = 32 * 2 * s, of = ob + 32
-        units.push({ kind: 'pairBits', rows: H, encode: (p, y0, r) => run(p, 'pairBits', [params(made, { thr, y0, rows: r, back: ob, front: of, side, grid: s * GRID }), tableBuf, frame(n), frame(slots[s]!.m), plan, undefined, undefined, undefined, undefined, gridBuf, masks], W / 16, band(r)) })
+        units.push({ kind: 'pairBits', rows: H, encode: (p, y0, r) => run(p, 'pairBits', [params(made, { thr, y0, rows: r, back: ob, front: of, side, grid: s * GRID, marked }), tableBuf, frame(n), frame(slots[s]!.m), plan, undefined, undefined, undefined, undefined, gridBuf, masks], W / 16, band(r)) })
       }
       units.push({ kind: 'frontCounts', rows: H, encode: (p, y0, r) => run(p, 'frontCounts', [params(made, { y0, rows: r, at: start + 16 * i }), undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, masks, counts], W / 16, band(r)) })
     })

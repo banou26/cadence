@@ -41,7 +41,7 @@ import { attempt, attemptBytes, inputOf, kindOf } from '../gate/attempt.ts'
 import { extraAttempt, orderBanded } from '../gate/bands.ts'
 import { NO_GRID, NO_NOISE, orderOn, tabTable } from '../gate/evidence.ts'
 import { movingOf } from '../gate/follows.ts'
-import { apartOf, apartShare, colourMotion, leadOf, orderOf, SAMPLE, sharesOf, sharesPlan, speedOf } from '../gate/order.ts'
+import { apartOf, apartShare, colourMotion, leadOf, orderOf, SAMPLE, sharesOf, sharesPlan, speedOf, stepOf } from '../gate/order.ts'
 import { DEFAULT } from '../gate/policy.ts'
 import { moves } from '../record/track.ts'
 import { packerFor } from '../gate/submits.ts'
@@ -150,6 +150,12 @@ export const linkable = (frames: number, single = false) => frames <= (single ? 
  * them on at least as many steps as it takes to establish a track. */
 export const mayJoin = (a: Track, b: Track) => apartOf(a, b).apart.length < TRACKS.CHAIN
 
+const directlyAligned = (apart: readonly number[], aligned: ReadonlySet<number>) => {
+  let confirmed = 0
+  for (const n of apart) if (aligned.has(n) && ++confirmed >= TRACKS.CHAIN) return true
+  return false
+}
+
 /** When every sample favours stationary detail, a coarse move across redraws needs
  * as many direct, distinguishable matches as it takes to establish a motion track. */
 export const stationaryConflict = (
@@ -158,8 +164,7 @@ export const stationaryConflict = (
 ) => {
   const still = plan.others.find(({ track }) => tracks[track]!.model === 'identity')
   if (!still || still.picks.length < TRACKS.CHAIN) return false
-  let confirmed = 0
-  for (const n of still.apart) if (aligned.has(n) && ++confirmed >= TRACKS.CHAIN) return false
+  if (directlyAligned(still.apart, aligned)) return false
   const sample = fronts.find(({ track }) => track === still.track)
   return !!sample && sample.got.length === still.picks.length && sample.got.every(({ sides }) => {
     // apartOf selects the step from n to n + 1. The previous drawing may be a redraw or a rest.
@@ -769,24 +774,30 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
 
         await held()
         t0 = performance.now()
-        const o = await orderOn(g, planes ? units16() : tabTable(repairOf(kind!)), { tab: !planes, pace, perRow, packer })
+        const live = local && !!options.independentLimit
+        const still = plan.others.find(({ track }) => checked[track]!.model === 'identity')
+        // A disputed camera move must still face the full-detail stationary check.
+        const smooth = live && aligned && still && directlyAligned(still.apart, aligned) && planes?.foreground
+        const periodic = live ? (smooth ? 'filtered' : 'plain') : undefined
+        const o = await orderOn(g, planes ? units16() : tabTable(repairOf(kind!)), { tab: !planes, pace, perRow, packer, periodic })
         try {
+          let convert = smooth || planes?.convert
           const frame = (q: number) => {
-            if (planes && !bytes.has(q)) {
+            if (convert && !bytes.has(q)) {
               const target = options.spare?.colour.pop() ?? storage(device, W * H * 8)
               bytes.set(q, target)
               const saved = raw.get(q)!
-              if (saved instanceof Uint8Array) planes.convert(saved, target)
+              if (saved instanceof Uint8Array) convert(saved, target)
               else saved.convert(target)
             }
             return bytes.get(q)!
           }
           const pairs = new Set(plan.pairs.flatMap((n) => [n, n + 1]))
-          const { noise, shares, fronts } = await sharesOf(checked, plan, o, frame, (picks) => {
+          const { noise: sampled, shares, fronts } = await sharesOf(checked, plan, o, frame, (picks) => {
             if (planes) {
               const keep = new Set(picks.flatMap((n) => [n - 1, n, n + 1]))
               // Use spare slots for already expanded pictures needed by the final colour check.
-              if (local) for (const q of pairs) {
+              if (local && !smooth) for (const q of pairs) {
                 if (keep.size >= 3 * SAMPLE) break
                 if (bytes.has(q)) keep.add(q)
               }
@@ -794,9 +805,18 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
             }
             return held()
           })
+          // Measure each noise threshold on the pictures it judges. Changing
+          // filters invalidates the expanded pixels, but keeps the verified bytes.
+          let noise = sampled
+          if (smooth) {
+            drop()
+            convert = planes.convert
+            await held()
+            noise = await o.noise(frame, plan.pairs, plan.pairs.map((n) => stepOf(checked[plan.most]!, n)))
+          }
           if (tapOn()) {
             tapStage('tau', noise)
-            tapStage('shares', { shares, fronts })
+            tapStage('shares', { shares, fronts, ...(smooth && { sampled }) })
           }
           const done = orderOf(checked, () => shares)
           longestGpu = Math.max(longestGpu, o.stats.longestGpu)
@@ -812,7 +832,6 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
           const autoRefusal = banded.order[0] !== 'moved' ? banded.reason : undefined
           const declined = (deferred?: Linked) =>
             out(banded !== done ? 'band' : stageOf(done.order, done.reason), banded.reason, { ...details, deferred })
-          const live = local && !!options.independentLimit
           const defer = !!autoRefusal && !(live && extraAttempt(v, EXTRA_BAR, options.independentLimit?.()))
           if (defer && !live) return declined()
           if (defer && !extraAttempt(v, EXTRA_BAR, 1)) {

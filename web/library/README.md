@@ -385,8 +385,10 @@ stops the worker, closes queued bitmaps, removes listeners and hides the canvas.
   the last keyframe. In the background the worker accepts buffered input and suspends analysis between
   operations. The display device is released in the background and at the end.
   Returning to the tab or replaying can take a moment to prepare new pictures.
-- Auto leaves shots with independent motion original. The frame checks support up to eight moving
-  tracks plus the stationary track. Shots beyond that track limit and incomplete shots
+- Auto leaves shots with independent motion original. It also checks for fixed
+  patterns that could flicker when the camera moves by exactly one repeat.
+  The frame checks support up to eight moving tracks plus the stationary track.
+  Shots beyond that track limit and incomplete shots
   stay original. Checking resumes at the next shot. Unsupported formats stay original.
   Slow hardware can leave more shots original. WebGPU availability alone cannot guarantee 60 fps.
 - A shot whose independent motion reads within a fraction of a point of 0.5% on one graphics card can be

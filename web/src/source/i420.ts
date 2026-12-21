@@ -52,11 +52,11 @@ export const i420On = async (g: Gpu, depth: 8 | 10 = 8, scan = false, source: Si
       device.queue.writeBuffer(upload, full, tail)
     }
   }
-  const submit = (data: Uint8Array | undefined, kernel: GPUComputePipeline, bindings: GPUBindGroup) => {
+  const submit = (data: Uint8Array | undefined, kernel: GPUComputePipeline, bindings: GPUBindGroup, filter = resize?.encode) => {
     if (data) write(data)
     const encoder = device.createCommandEncoder()
     const pass = encoder.beginComputePass()
-    if (data) resize?.encode(pass)
+    if (data) filter?.(pass)
     pass.setPipeline(kernel)
     pass.setBindGroup(0, bindings)
     pass.dispatchWorkgroups(Math.ceil(width / 32), Math.ceil(store.height / 16))
@@ -86,6 +86,11 @@ export const i420On = async (g: Gpu, depth: 8 | 10 = 8, scan = false, source: Si
       throw error
     }
   } : undefined
+  const foreground = scan && resize?.foreground ? (data: Uint8Array, target = picture) => {
+    if (target.size !== picture.size) throw new Error('incorrect RGBA16 buffer size')
+    submit(data, pipe, bind(device, pipe, [input, target]), resize.foreground)
+    return target
+  } : undefined
   const convert = (data: Uint8Array, target = picture, frame?: GPUBuffer) => {
     if (target.size !== picture.size) throw new Error('incorrect RGBA16 buffer size')
     if (frame) {
@@ -101,5 +106,5 @@ export const i420On = async (g: Gpu, depth: 8 | 10 = 8, scan = false, source: Si
       submit(data, kernel, bind(device, kernel, [input, undefined, row, frame]))
     }
   })
-  return { convert, retain, link, destroy: () => { resize?.destroy(); input.destroy(); picture.destroy(); row?.destroy() } }
+  return { convert, foreground, retain, link, destroy: () => { resize?.destroy(); input.destroy(); picture.destroy(); row?.destroy() } }
 }

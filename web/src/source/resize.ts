@@ -6,8 +6,9 @@ import { i420Layout } from './size.ts'
 
 /** Consecutive tap lists for the columns and rows of Y, then those of U and V together.
  * Each tap packs a source coordinate and its weight in 2048ths. Rounding the cumulative
- * overlap keeps the sum exactly 2048 even for non-integral reductions. */
-export const resizeTable = (source: Size, target: Size) => {
+ * overlap keeps the sum exactly 2048 even for non-integral reductions. Only the foreground
+ * comparison can smooth detail at the source sampling limit. */
+export const resizeTable = (source: Size, target: Size, foreground = false) => {
   const input = i420Layout(source), output = i420Layout(target)
   const axes = [[source.width, target.width], [source.height, target.height],
     [input.stride, output.stride], [input.rows, output.rows]] as const
@@ -21,7 +22,20 @@ export const resizeTable = (source: Size, target: Size) => {
       table[at++] = table.length
       if (n <= m) {
         const x = Math.max(0, Math.min(n - 1, (i + 0.5) * n / m - 0.5))
-        const lo = Math.floor(x), fraction = Math.round((x - lo) * 2048)
+        const lo = Math.floor(x), t = x - lo
+        if (foreground && m >= 2 * n) {
+          // Linear enlargement of a fractional step can make moving edges look fixed.
+          // Cumulative cubic B-spline weights, with repeated edge taps folded into the end pixel.
+          const a = lo > 0 ? Math.round(2048 * (1 - t) * (1 - t) * (1 - t) / 6) : 0
+          const b = lo + 1 < n ? Math.round(2048 * (5 + t * (-3 + t * (-3 + 2 * t))) / 6) : 2048
+          const c = lo + 2 < n ? Math.round(2048 * t * t * t / 6) : 0
+          add(lo - 1, a)
+          add(lo, b - a)
+          add(lo + 1, 2048 - b - c)
+          add(lo + 2, c)
+          continue
+        }
+        const fraction = Math.round(t * 2048)
         add(lo, 2048 - fraction)
         add(lo + 1, fraction)
       } else {
@@ -39,7 +53,7 @@ export const resizeTable = (source: Size, target: Size) => {
   return Uint32Array.from(table)
 }
 
-/** Filter a complete packed source into 10-bit planes before the common colour conversion.
+/** Filter a complete packed source into 10-bit planes for analysis or the given display.
  * The caller owns the destination and must queue its use before the next frame. */
 export const resizeOn = async (device: GPUDevice, source: Size, target: Size, depth: 8 | 10, dest: GPUBuffer) => {
   const input = i420Layout(source, depth), output = i420Layout(target, 10)
@@ -49,10 +63,20 @@ export const resizeOn = async (device: GPUDevice, source: Size, target: Size, de
   const raw = storage(device, input.bytes)
   const taps = storage(device, resizeTable(source, target))
   const group = bind(device, kernel, [raw, taps, dest])
-  const encode = (pass: GPUComputePassEncoder, target = dest) => {
+  const filter = (pass: GPUComputePassEncoder, bindings: GPUBindGroup) => {
     pass.setPipeline(kernel)
-    pass.setBindGroup(0, target === dest ? group : bind(device, kernel, [raw, taps, target]))
+    pass.setBindGroup(0, bindings)
     pass.dispatchWorkgroups(Math.ceil(output.bytes / 4 / 256))
   }
-  return { raw, encode, destroy: () => { raw.destroy(); taps.destroy() } }
+  const encode = (pass: GPUComputePassEncoder, target = dest) =>
+    filter(pass, target === dest ? group : bind(device, kernel, [raw, taps, target]))
+  let smooth: GPUBuffer | undefined, comparison: GPUBindGroup | undefined
+  const enlarged = source.width <= target.width && source.height <= target.height &&
+    (2 * source.width <= target.width || 2 * source.height <= target.height)
+  const foreground = enlarged ? (pass: GPUComputePassEncoder) => {
+    smooth ??= storage(device, resizeTable(source, target, true))
+    comparison ??= bind(device, kernel, [raw, smooth, dest])
+    filter(pass, comparison)
+  } : undefined
+  return { raw, encode, foreground, destroy: () => { raw.destroy(); taps.destroy(); smooth?.destroy() } }
 }

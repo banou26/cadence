@@ -520,7 +520,19 @@ fn pairMask(g: vec3u, y: u32, withOff: bool) -> u32 {
   let behind = bilinear(pb);
   let ahead = bilinear(pf);
   let tells = amax3(abs(ahead - behind)) > u.thr2;
-  if (!tells) { return flags; }
+  if (!tells) {
+    // A pan by one period of a stationary pattern predicts its exact colours
+    // at both endpoints, yet can invert them halfway through the step.
+    let z = u.zero;
+    if (withOff && u.p0 != 0u && amax3(abs(pin3(a - ahead, z))) < u.thr && amax3(abs(pin3(a - behind, z))) < u.thr) {
+      let halfway = bilinear(Place(pmul(padd(pb.ix, pf.ix, z), 0.5, z), pmul(padd(pb.iy, pf.iy, z), 0.5, z), true));
+      // The cubic B-spline retains one third of alternating samples' contrast
+      // at their centres. The difference must still clear twice the measured noise.
+      let contrast = select(u.off, pmul(u.off, 1.0 / 3.0, z), u.p0 == 2u);
+      if (amax3(abs(pin3(halfway - ahead, z))) > max(u.thr2, contrast)) { return flags | 16u; }
+    }
+    return flags;
+  }
   let lit = a + field(u.grid, g.x, y);
   let b = ranged(u.back, x, i32(y), pb, behind);
   let f = ranged(u.front, x, i32(y), pf, ahead);
@@ -552,7 +564,8 @@ fn frontCounts(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocatio
     let i = y * W + g.x;
     let p = masks[i];
     let n = masks[W * H + i];
-    let ahead = (p & 1u) != 0u || (n & 1u) != 0u;
+    // A single neighbour cannot establish a repeating pattern.
+    let ahead = (p & 1u) != 0u || (n & 1u) != 0u || (p & n & 16u) != 0u;
     for (var k = 0u; k < 4u; k++) {
       let once = ((p & 2u) != 0u && (k & 1u) != 0u) || ((n & 2u) != 0u && (k & 2u) != 0u);
       c[k] = select(0u, 1u, ahead && !once);

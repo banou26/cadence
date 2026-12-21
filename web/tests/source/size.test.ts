@@ -45,9 +45,9 @@ it('keeps native geometry through UHD and fits larger rasters within the default
   }
 })
 
-it('normalizes every filter exactly, including extreme ratios and both partial chroma axes', () => {
+it.for([false, true])('normalizes every filter exactly, including partial chroma axes (foreground %s)', (foreground) => {
   for (const [w, h, u, v] of [[1, 1, 35, 55], [854, 478, 1920, 1080], [8192, 4320, 3, 5], [641, 479, 352, 721]] as const) {
-    const table = resizeTable({ width: w, height: h }, { width: u, height: v })
+    const table = resizeTable({ width: w, height: h }, { width: u, height: v }, foreground)
     let at = 0, bad = 0
     for (const [n, m] of [[w, u], [h, v], [Math.ceil(w / 2), Math.ceil(u / 2)], [Math.ceil(h / 2), Math.ceil(v / 2)]] as const) {
       for (let i = 0; i < m; i++, at++) {
@@ -75,4 +75,21 @@ it('maps pixel centres when enlarging and integrates the entire footprint when s
   }
   expect(horizontal(2, 4)).toEqual([[[0, 2048]], [[0, 1536], [1, 512]], [[0, 512], [1, 1536]], [[1, 2048]]])
   expect(horizontal(5, 2)).toEqual([[[0, 819], [1, 819], [2, 410]], [[2, 410], [3, 819], [4, 819]]])
+})
+
+it('smooths only foreground comparison axes enlarged at least twice', () => {
+  const hd = { width: 1920, height: 1080 }
+  const taps = (table: Uint32Array, i: number) =>
+    Array.from(table.subarray(table[i], table[i + 1]), (p) => [p & 65535, p >>> 16])
+  const size = { width: 960, height: 1080 }
+  const measured = resizeTable(size, hd, true)
+  expect(taps(measured, 0)).toEqual([[0, 1707], [1, 341]])
+  expect(taps(measured, 3)).toEqual([[0, 144], [1, 1253], [2, 646], [3, 5]])
+  expect(taps(measured, 4)).toEqual([[0, 5], [1, 646], [2, 1253], [3, 144]])
+  expect(taps(measured, 1919)).toEqual([[958, 341], [959, 1707]])
+  expect(taps(measured, 1920 + 3)).toEqual([[3, 2048]])
+  expect(taps(measured, 3000 + 3)).toEqual(taps(measured, 3))
+  expect(taps(resizeTable(size, hd), 3)).toEqual([[1, 1536], [2, 512]])
+  expect(taps(resizeTable({ width: 961, height: 540 }, hd, true), 3)).toHaveLength(2)
+  expect(taps(resizeTable({ width: 1, height: 1 }, hd, true), 3)).toEqual([[0, 2048]])
 })

@@ -179,7 +179,7 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
 
   // The order samples a few frames per track. Keep checked planes on the host and expand only one set of
   // samples at a time. These reads share the same decoder as range and run between its calls.
-  const planes = native && { read: reader.range, convert: native.convert, retain: native.retain }
+  const planes = native && { read: reader.range, convert: native.convert, foreground: native.foreground, retain: native.retain }
   return { range, close, keyBefore: reader.keyBefore, planes, slide: reader.slide }
 }
 export type FrameSource = Awaited<ReturnType<typeof frameSource>>

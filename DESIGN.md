@@ -1168,13 +1168,15 @@ matrix by this mapping, including the moves that choose and check border pixels.
 Compute clipping, coverage, sample positions and thin edge widths on the output
 grid. Resize the host canvas only when presenting a current picture.
 
-Above the reference pixel count keep the 25 drawings needed for the twelve
-neighbours on each side in compact form. Store each 2 by 2 luma block with its two
-chroma samples as six ten-bit codes in two words. Repeat edge samples to complete
-odd cells. Read the same vertical chroma filter and integer colour conversion on
-demand. A compact history must produce the same prepared pixels and moved output
-as the full RGBA16 history. For a fresh display raster different from the reference,
-exercise the first draw during preparation, without transferring it to the page.
+Keep the live display's history in compact form at every size: 32 drawings up to the
+reference pixel count, and above it the 25 needed for the twelve neighbours on each
+side. The record player uses this form only above the reference pixel count.
+Store each 2 by 2 luma block with its two chroma samples as six ten-bit codes in two
+words. Repeat edge samples to complete odd cells. Read the same vertical chroma filter
+and integer colour conversion on demand. A compact history must produce the same
+prepared pixels and moved output as the full RGBA16 history.
+No other stage of live playback draws from cells. Exercise the first draw of
+a display during preparation, without transferring it to the page.
 Prefer a fractional instant on that same drawing. A whole instant can skip
 the motion and border passes that the first visible picture needs.
 The actual output still requires a current clock, interval and display colour.

@@ -34,13 +34,14 @@ export const firstReusable = (store: Int32Array, through: number) => {
 
 /** Draw checked poses and unmodified source drawings without touching the video's clock or audio. */
 export const paintOn = async (g: Gpu, size: Size = REFERENCE, spawn?: () => Worker, simd = false) => {
-  const compact = largePicture(size)
-  const surfaces = Array.from({ length: compact ? 2 : 1 }, () => new OffscreenCanvas(size.width, size.height))
+  const large = largePicture(size)
+  const surfaces = Array.from({ length: large ? 2 : 1 }, () => new OffscreenCanvas(size.width, size.height))
   const [drawers, e] = await Promise.all([
     Promise.all(surfaces.map((surface) => directDrawer(g, surface, size))),
-    engine(g, compact ? 'i420' : 'reference', units16(), 2, size),
+    engine(g, 'i420', units16(), 2, size),
   ])
-  let cold = size.width !== REFERENCE.width || size.height !== REFERENCE.height
+  // No other stage of live playback draws from cells, so the first draw is also the first run of these pipelines.
+  let cold = true
   let src: FrameSource | undefined
   const close = () => {
     src?.close()
@@ -60,7 +61,7 @@ export const paintOn = async (g: Gpu, size: Size = REFERENCE, spawn?: () => Work
     let held = new Set(shot.moved.held?.map((h) => h.k))
     let sourceHolds = shot.sourceHolds
     const read = await frameSource(g, data.feed, {
-      native: true, luma: false, simd, display: { ...size, compact },
+      native: true, luma: false, simd, display: { ...size, compact: true },
       onCard: (n, rgb, kind) => {
         // The decoder's output kind is the same for every shot of a run, so a mismatch ends the run.
         if (!kind.native || (kind.depth ?? 8) !== (s.track.depth ?? 8)) throw new Error('The renderer did not receive matching native colour.')
@@ -172,7 +173,7 @@ export const paintOn = async (g: Gpu, size: Size = REFERENCE, spawn?: () => Work
       const slot = cached?.slot ?? 0
       const ready = cached?.ready ?? issue(k, n, interval.sourceOnly, colour, slot)
       // Use a second canvas while the first completes. Only a matching draw can transfer it.
-      if (compact && !pieces && k + 1 < shot.first + shot.outputs) await prepareNext(k + 1, colour, 1 - slot)
+      if (large && !pieces && k + 1 < shot.first + shot.outputs) await prepareNext(k + 1, colour, 1 - slot)
       const result = await ready
       if ('error' in result) throw result.error
       if (read !== src) return

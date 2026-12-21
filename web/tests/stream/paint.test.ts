@@ -6,6 +6,7 @@ import { FAR } from '../../src/render/host.ts'
 import { directDrawer, drawer, LAYERS } from '../../src/render/index.ts'
 import { I420_BYTES, readerLife } from '../../src/source/decode.ts'
 import { BT709 } from '../../src/source/host.ts'
+import { i420Layout } from '../../src/source/size.ts'
 import { firstReusable, paintOn, requiredRange } from '../../src/stream/paint.ts'
 import { outputSpan, pieceAt } from '../../src/stream/pieces.ts'
 import type { PlaybackShot } from '../../src/stream/selection.ts'
@@ -116,8 +117,8 @@ describe('the frames for a checked output', () => {
       device.queue.onSubmittedWorkDone = async () => { events.push('wait') }
       await pan.prime(0)
       await pan.prime(2)
-      const warm = end === 'sd' ? ['draw', 'wait'] : []
-      expect(events.splice(0)).toEqual(['0-12', 'wait', ...warm, '13-13', 'wait'])
+      // the first preparation also draws once, unseen
+      expect(events.splice(0)).toEqual(['0-12', 'wait', 'draw', 'wait', '13-13', 'wait'])
       const fence = Promise.withResolvers<undefined>()
       const started = Promise.withResolvers<void>()
       device.queue.onSubmittedWorkDone = () => {
@@ -239,6 +240,100 @@ describe('the frames for a checked output', () => {
       } finally { painter.destroy() }
       expect(made.every((b) => b.destroyed)).toBe(true)
     })
+
+  it.for([
+    { size: { width: 1920, height: 1080 }, coded: 1080, depth: 8, cells: '960x540', row: 7680, bytes: 132_710_400 },
+    { size: { width: 1920, height: 1080 }, coded: 1080, depth: 10, cells: '960x540', row: 7680, bytes: 132_710_400 },
+    { size: { width: 1279, height: 719 }, coded: 719, depth: 8, cells: '640x360', row: 5120, bytes: 58_982_400 },
+    { size: { width: 720, height: 540 }, coded: 480, depth: 8, cells: '360x270', row: 3072, bytes: 24_883_200 },
+    { size: { width: 720, height: 540 }, coded: 480, depth: 10, cells: '360x270', row: 3072, bytes: 24_883_200 },
+  ] as const)('stores 32 drawings of $size.width by $size.height at $depth bits as 2 by 2 cells', async ({ size, coded, depth, cells, row, bytes }) => {
+    const { g, calls, made } = recordingDisplay()
+    const { width, height } = size
+    const config = { codec: 'avc1', codedWidth: width, codedHeight: coded, displayAspectWidth: width, displayAspectHeight: height }
+    const s = windowOf({ id: 1, timescale: 90000, config, depth, lengthSize: 4, defaults: { duration: 0, size: 0, flags: 0 } }, 0)
+    append(s, Array.from({ length: 24 }, (_, n) => ({ time: n / 24, data: Uint8Array.of(n), key: !n })), true)
+    const picture = new Uint8Array(i420Layout({ width, height: coded }, depth).bytes)
+    const { untilClosed, abort } = readerLife()
+    s.planes = () => ({
+      keyBefore: () => 0, untilClosed, close: abort,
+      range: async (a, b, take) => {
+        for (let i = a; i <= b; i++) await take(i, picture, BT709, { native: true, format: 'I420', matrix: 'bt709', depth })
+        return { verdict: 'frames', rejected: [], failed: [], passes: 1, flushed: [] }
+      },
+    })
+    const painter = await paintOn(g, size)
+    try {
+      expect(made.filter((m) => m.kind === 'texture').map((m) => m.bytes)).toEqual([bytes])
+      expect(calls.find((c) => c.startsWith('createTexture'))).toContain(` ${cells}x${LAYERS} rg32uint `)
+      expect(calls.find((c) => c.includes(' prepare layout '))).toContain('"PACKED_420":1')
+      const pan = (await painter.begin(s, {
+        frames: [0, 23], first: 0, outputs: 60, verdict: 'moved',
+        moved: { tau: 0.01, lead: 0, tracks: [{ model: 'identity', size: [1080, 1920], support: 1, frames: 24 }] },
+      }))!
+      expect(calls.filter((c) => /^createComputePipelineAsync #\d+ I420/.test(c))).toEqual([expect.stringContaining(' pack420 ')])
+      await pan.prime(0)
+      const rows = cells.split('x')[1]
+      expect(calls.filter((c) => c.startsWith('copyBufferToTexture')).map((c) => c.replace(/#\d+/g, '#')))
+        .toEqual(Array.from({ length: FAR + 1 }, (_, n) => `copyBufferToTexture # 0 ${row} ${rows} to # [0,0,${n}] ${cells}x1`))
+    } finally { painter.destroy() }
+    expect(made.every((x) => x.destroyed)).toBe(true)
+  })
+
+  describe('the unseen first draw of a display', () => {
+    const open = async () => {
+      const events: string[] = []
+      const { g, device, calls } = recordingDisplay(events)
+      const config = { codec: 'avc1', codedWidth: 1920, codedHeight: 1080 }
+      const s = windowOf({ id: 1, timescale: 90000, config, lengthSize: 4, defaults: { duration: 0, size: 0, flags: 0 } }, 0)
+      append(s, Array.from({ length: 24 }, (_, n) => ({ time: n / 24, data: Uint8Array.of(n), key: !n })), true)
+      const picture = new Uint8Array(I420_BYTES)
+      const { untilClosed, abort } = readerLife()
+      s.planes = () => ({
+        keyBefore: () => 0, untilClosed, close: abort,
+        range: async (a, b, take) => {
+          for (let i = a; i <= b; i++) await take(i, picture, BT709, { native: true, format: 'I420', matrix: 'bt709' })
+          return { verdict: 'frames', rejected: [], failed: [], passes: 1, flushed: [] }
+        },
+      })
+      const painter = await paintOn(g)
+      const pan = (await painter.begin(s, {
+        frames: [0, 23], first: 0, outputs: 60, verdict: 'moved',
+        moved: { tau: 0.01, lead: 0, tracks: [{ model: 'identity', size: [1080, 1920], support: 1, frames: 24 }] },
+      }))!
+      const id = calls.find((c) => c.includes(' prepare layout '))!.split(' ')[1]
+      return { device, events, painter, pan, prepared: () => calls.filter((c) => c === `  setPipeline ${id}`).length }
+    }
+
+    it('leaves its drawing ready for the first output, and every other drawing is prepared once', async () => {
+      const { painter, pan, prepared } = await open()
+      try {
+        await pan.prime(0)
+        expect(prepared()).toBe(1)
+        // outputs 0 and 1 show drawing 0, output 2 drawing 1 and output 5 drawing 2
+        for (const [k, count] of [[0, 1], [1, 1], [2, 2], [5, 3]] as const) {
+          await pan.draw(k)
+          expect(prepared(), `output ${k}`).toBe(count)
+        }
+      } finally { painter.destroy() }
+    })
+
+    it('is waited for, and its error ends the preparation', async () => {
+      const { device, events, painter, pan } = await open()
+      const fence = Promise.withResolvers<undefined>()
+      device.queue.onSubmittedWorkDone = () => events.includes('draw') ? fence.promise : Promise.resolve(undefined)
+      const done = vi.fn()
+      const primed = pan.prime(0).finally(done)
+      const failed = expect(primed).rejects.toThrow('device failed')
+      while (!events.includes('draw')) await nextTurn()
+      await nextTurn()
+      expect(done).not.toHaveBeenCalled()
+      fence.reject(new Error('device failed'))
+      await failed
+      expect(events).not.toContain('transfer')
+      painter.destroy()
+    })
+  })
 
   it.for([[59, 1], [60, 1], [60, 2]] as const)('primes motion without sending output %i on a track stepping every %i frames', async ([k, step]) => {
     const events: string[] = []

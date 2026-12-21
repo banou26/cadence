@@ -51,5 +51,5 @@ export const rgbaPitch = (width: number) => Math.ceil(width / 32) * 32
 /** One two-word texel holds the luma and chroma of each 2 by 2 cell, including partial edge cells. */
 export const cellSize = (size: Size): Size => ({ width: Math.ceil(size.width / 2), height: Math.ceil(size.height / 2) })
 
-/** Larger rasters use compact history and a longer preparation window. */
+/** Larger rasters use a shorter history and a longer preparation window. */
 export const largePicture = (size: Size) => size.width * size.height > W * H

@@ -269,19 +269,22 @@ export const sampledReversals = async (power: Power, size: Size, dx: number, dy:
 }
 
 /** Compare packed display history to full RGBA16 on the same device, through preparation,
- * fractional motion, border selection and final codes. */
+ * fractional motion, border selection and final codes, for a pan and for a zoom out. */
 export const compareHistory = async (power: Power, size: Size, depth: 8 | 10, source: Size = size) => {
   const g = await open(power)
   const { device } = g
   const { width: w, height: h } = size
-  const shot = shotOf({
+  const moves = {
+    translation: (i: number) => [1, 0, 9 * i, 0, 1, -5 * i, 0, 0, 1],
+    // The drawings after it fill its border, each pixel from 64 samples.
+    similarity: (i: number) => { const s = 0.988 ** i; return [s, 0, (1 - s) * w / 2, 0, s, (1 - s) * h / 2, 0, 0, 1] },
+  }
+  const shots = (['translation', 'similarity'] as const).map((model) => shotOf({
     frames: [0, 3], first: 0, outputs: 10, verdict: 'moved',
     moved: { lead: 0, tau: 0.01, tracks: [{
-      model: 'translation', frames: 4, size: [h, w], support: 1,
-      matrices: Float64Array.from([0, 1, 2, 3].flatMap((i) => [1, 0, 9 * i, 0, 1, -5 * i, 0, 0, 1])),
+      model, frames: 4, size: [h, w], support: 1, matrices: Float64Array.from([0, 1, 2, 3].flatMap(moves[model])),
     }] },
-  }, 'own')
-  const plan = planOf(shot, 1.4)
+  }, 'own'))
   const render = async (compact: boolean) => {
     const e = await engine(g, compact ? 'i420' : 'reference', units16(), 2, size)
     const input = await i420On(g, depth, false, source, size, compact)
@@ -293,12 +296,16 @@ export const compareHistory = async (power: Power, size: Size, depth: 8 | 10, so
         for (let i = 0; i < data.length; i++) data[i] = ((i * 53 + n * 201) ^ (i >> 3) ^ (i >> 9)) & ((1 << depth) - 1)
         e.putFromCard(n, input.convert(new Uint8Array(data.buffer)))
       }
-      const encoder = device.createCommandEncoder()
-      const pass = encoder.beginComputePass()
-      for (const job of [e.prepare(1), e.output(plan, shot.tau, output)]) (typeof job === 'function' ? job : job[0])(pass)
-      pass.end()
-      device.queue.submit([encoder.finish()])
-      return { base: await hash(await read(device, e.sides.P, w * h * 16)), moved: await hash(await read(device, output, w * h * 4)) }
+      const moved: string[] = []
+      for (const shot of shots) {
+        const encoder = device.createCommandEncoder()
+        const pass = encoder.beginComputePass()
+        for (const job of [e.prepare(1), e.output(planOf(shot, 1.4), shot.tau, output)]) (typeof job === 'function' ? job : job[0])(pass)
+        pass.end()
+        device.queue.submit([encoder.finish()])
+        moved.push(await hash(await read(device, output, w * h * 4)))
+      }
+      return { base: await hash(await read(device, e.sides.P, w * h * 16)), moved }
     } finally {
       output.destroy()
       input.destroy()

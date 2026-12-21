@@ -16,7 +16,7 @@ import { ZOOM_WORDS, zoomWeights } from './weights.ts'
 /** Frames live on the card in a texture array of LAYERS layers, frame n in layer n mod LAYERS: an output reads frames
  * within FAR (12) of its time, so 25 are live. */
 export const LAYERS = 32
-// At UHD each extra slot costs another 63 MiB. Keep exactly the full lookback and lookahead.
+// At UHD each extra slot costs another 16 MiB. Keep exactly the full lookback and lookahead.
 const layersOf = (size: Size) => largePicture(size) ? 2 * FAR + 1 : LAYERS
 export const MOVE_WORDS = 36
 const CANDIDATE_WORDS = 4 + 2 * MOVE_WORDS
@@ -126,7 +126,7 @@ const makePipelines = async (device: GPUDevice, source: Store, size: Size): Prom
 
 /** The engine on one device: its pipelines made once a device and source, its store and buffers its own. `source`
  * 'reference': frames are the reference's uint16 (rgba16uint, read through its own to_float table, given as `table`);
- * 'i420': lossless 2 by 2 cells for large display pictures, read through the same colour filter and table.
+ * 'i420': lossless 2 by 2 cells for display pictures, read through the same colour filter and table.
  * 'tab': the bytes VideoFrame.copyTo gives (rgba8uint), put right by `repair`. `slots`: the jobs that may be written
  * before their submit (a job written past them is refused when it is encoded, never run on another job's plan).
  * `destroy` frees every buffer and the texture it made (`bytes` of them), but not the buffers `buffer` gives: those are

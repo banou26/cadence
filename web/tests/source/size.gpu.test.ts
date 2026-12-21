@@ -42,6 +42,17 @@ describe.for(['default', 'low-power'] as const)('picture dimensions on %s', (pow
     expect(result.compact).toEqual(result.full)
   })
 
+  it.for([
+    [8, { width: 1920, height: 1080 }, { width: 1920, height: 1080 }],
+    [10, { width: 1920, height: 1080 }, { width: 1920, height: 1080 }],
+    [8, { width: 720, height: 480 }, { width: 720, height: 540 }],
+    [10, { width: 720, height: 480 }, { width: 720, height: 540 }],
+  ] as const)('keeps every %i-bit pixel and the motion of %o shown at %o in compact history', async ([depth, source, size]) => {
+    const result = await call(page, 'compareHistory', [power, size, depth, source])
+    expect(result.errors).toEqual([])
+    expect(result.compact).toEqual(result.full)
+  })
+
   it.for([8, 10] as const)('keeps every %i-bit pixel and the last chroma sample at an odd size', async (depth) => {
     const size = { width: 35, height: 19 }
     const scale = depth === 8 ? 1 : 4, y = 35 * 19, uv = 18 * 10

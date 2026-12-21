@@ -653,7 +653,9 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
             const source = sourceSize(feed.config)
             const fine = local && options.independentLimit && stride === 1 && !s.noise!.stepped && source.width <= W && source.height <= H &&
               (source.width * 2 <= W || source.height * 2 <= H) ? source : undefined
-            if (fine && tapOn()) tapStage('fineSteps', fine)
+            if (fine) {
+              if (tapOn()) tapStage('fineSteps', fine)
+            }
             const est = await estimateOf(ops, trackPairs, merged, rigid, stride, count, undefined, local ? mayJoin : undefined, fine)
             tracks = est.tracks
             if (tapOn()) {

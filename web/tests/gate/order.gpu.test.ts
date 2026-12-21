@@ -170,7 +170,8 @@ describe.skipIf(!ORDER_CASES.length).for(['default', 'low-power'] as const)('the
     if (!nearOf(r.order.share, caseOf(name).size)) expect(r.order.mine.order).toEqual(r.order.ref.order)
     if (power === 'low-power') {
       expect(r.cost.longestGpu).toBeLessThan(100)
-      expect(r.cost.timed).toBe(r.cost.submits - r.cost.reads)
+      // the reads ride in a measured submit
+      expect(r.cost.timed).toBe(r.cost.submits)
       expect(r.cost.bands).toBe(r.cost.timed)
     }
   })

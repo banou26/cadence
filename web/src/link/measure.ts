@@ -79,12 +79,15 @@ export const PACK_UNIT = 1
 export const packerOf = (aim = ALIGN_AIM, unit = PACK_UNIT) => {
   const lone: number[] = []
   let samples = 0, slow = 0, grown = 0, off = false
-  const packs = () => !off && samples >= 3 && !(slow >= 2 && 4 * slow >= samples)
+  const alone = () => samples >= 3 && slow >= 2 && 4 * slow >= samples
+  const packs = () => !off && samples >= 3 && !alone()
   return {
     packs,
+    /** Whether the lone readings have shown that this card takes its work one unit a submit. A stall says nothing about that. */
+    alone,
     // A slow device still submits each quarter and solve separately. Once
     // their prices are known, a series of them can share a wait.
-    canShareWait: (ms: number) => !off && ms <= 3 && (ms > unit || (samples >= 3 && !packs())),
+    canShareWait: (ms: number) => !off && ms <= 3 && (ms > unit || alone()),
     /** A stall ends packing for its shot. Start growth again on the next one, keeping the card's lone readings. */
     nextShot: () => { if (off) grown = 0; off = false },
     /** the most estimated ms the next submit may pack (0: one unit) */

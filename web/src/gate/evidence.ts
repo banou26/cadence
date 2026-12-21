@@ -4,7 +4,7 @@
  * and one for tau. The host decides what the reference decides in doubles
  * (src/gate/order.ts); the card's passes cover a band of rows whose height follows its kind's measured time (start
  * small: 64 rows), every band its own pass, timed on every card; the bands ride in submits as src/gate/submits.ts plans
- * them (one a submit on a card that may not pack), every submit awaited. */
+ * them (one a submit on a card that may not pack, where a few of these share a wait), every submit awaited. */
 
 import type { Gpu, Pace } from '../device.ts'
 import type { Matrix } from '../record/track.ts'
@@ -23,6 +23,7 @@ import holdsWgsl from '../wgsl/holds.wgsl?raw'
 import ranges from '../wgsl/ranges.wgsl?raw'
 import selectWgsl from '../wgsl/select.wgsl?raw'
 import stillRgb from '../wgsl/still-rgb.wgsl?raw'
+import { SERIES, SERIES_MS } from '../link/measure.ts'
 import { CH, CW, finished, frontOf, GRID, kth, noiseOf, OFF, rankOf } from './order.ts'
 import { AIM, CAP, learn, nextSubmit, packerFor, tell, wholeOf } from './submits.ts'
 import { kindsText, tapOn, tapSubmit } from '../stages.ts'
@@ -140,11 +141,11 @@ export const tabTable = (repair: Repair) => {
  * `hostNoise` retains the full readback and CPU selection for comparisons on the same device.
  * `hostGrid` finishes lighting on the host for comparison. `readGrids` includes the device grids with the results.
  * `stats`: `submits` every submit (each paced, `paced`, and awaited); `reads` the calls' read-backs (one a call, riding
- * in its last submit where the card packs, else a submit of their own); `timed` the submits measured (all but the
- * reads' own); `bands` the passes; `gpuMs` and `longestGpu` the submits' card time (the GPU's clock from a submit's
+ * in its last submit where the card has timestamps, else a submit of their own); `timed` the submits measured (all but
+ * the reads' own); `bands` the passes; `gpuMs` and `longestGpu` the submits' card time (the GPU's clock from a submit's
  * first pass to its last's end, else the wall from submit to work done), summed and the longest; `long` the submits
  * over twice the aim (the stop rule of the packing's timing run); `longestOf` a kind's longest band; `perRow` its slowest ms a row; `over` the packs that ran over their estimate; `waitMs` the walls from
- * submit to the data mapped; `readBytes` the bytes mapped. */
+ * submit to the data mapped (one for the submits that share a wait); `readBytes` the bytes mapped. */
 export const orderOn = async (g: Gpu, table: Float32Array, opt: {
   tab?: boolean, pace?: Pace, perRow?: Record<string, number>, packer?: Packer, hostNoise?: boolean, hostGrid?: boolean, readGrids?: boolean
   /** For live playback, also test stationary detail that repeats at the exact camera step. */
@@ -168,11 +169,8 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
   const rows = storage(device, (2 * H * 16 + 2 * H + 16) * 4)
   const stats = { reads: 0, submits: 0, paced: 0, waitMs: 0, readBytes: 0, timed: 0, longestGpu: 0, gpuMs: 0, longestOf: {} as Record<string, number>, perRow: opt.perRow ?? {} as Record<string, number>, wall: 0, bands: 0, over: 0, long: 0 }
   const packer = opt.packer ?? packerFor()
-  const query = g.timestamps ? device.createQuerySet({ type: 'timestamp', count: 2 }) : undefined
-  const resolved = query && device.createBuffer({ size: 16, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC })
-  const stampRead = query && device.createBuffer({ size: 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
-  // the packs' stamps, made at the first pack: a card that never packs makes the calls of 4daadee
-  let wide: { query: GPUQuerySet, resolved: GPUBuffer } | undefined
+  const query = g.timestamps ? device.createQuerySet({ type: 'timestamp', count: 2 * CAP }) : undefined
+  const resolved = query && device.createBuffer({ size: 16 * CAP, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC })
 
   /** a dispatch's uniform (U of evidence.wgsl) */
   const params = (made: GPUBuffer[], p: Partial<Record<'thr' | 'y0' | 'rows' | 'slot' | 'back' | 'front' | 'side' | 'at' | 'move' | 'grid' | 'marked', number>>) => {
@@ -201,128 +199,107 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
   /** Units in order, every band of rows its own pass timed (the GPU's clock where the adapter has timestamps, else the
    * wall from its submit to its work done), its height from its kind's slowest measured ms a row (wire2: on every card,
    * never by the power asked for), in submits as src/gate/submits.ts plans them; then `reads` copied and read back
-   * once: in the last submit where the card packs, else in a submit of their own. */
+   * once: in the last submit where the card has timestamps, else in a submit of their own. */
   const runUnits = async (units: Unit[], reads: [GPUBuffer, number][]) => {
     // each kind's slowest whole unit on the card's clock, which the packs are estimated by (never told without timestamps)
     const whole = wholeOf(packer.units)
-    // a band alone, as 4daadee: its submit, its work done, then its two stamps mapped
-    const lone = async (band: Band) => {
-      const kind = units[band.unit]!.kind
-      const enc = device.createCommandEncoder()
-      const pass = enc.beginComputePass(query ? { timestampWrites: { querySet: query, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 } } : undefined)
-      units[band.unit]!.encode(pass, band.y0, band.rows)
-      pass.end()
-      if (query) { enc.resolveQuerySet(query, 0, 2, resolved!, 0); enc.copyBufferToBuffer(resolved!, 0, stampRead!, 0, 16) }
-      await paced()
-      const w0 = performance.now()
-      device.queue.submit([enc.finish()])
-      stats.submits++
-      await gpuWait(device, device.queue.onSubmittedWorkDone())
-      let ms = performance.now() - w0
-      let timed = false
-      if (query) {
-        await gpuWait(device, stampRead!.mapAsync(GPUMapMode.READ))
-        const [a, b] = new BigUint64Array(stampRead!.getMappedRange().slice(0))
-        stampRead!.unmap()
-        stats.readBytes += 16
-        stats.waitMs += performance.now() - w0
-        timed = b! >= a!
-        if (timed) ms = Number(b! - a!) / 1e6
-      } else stats.waitMs += ms
-      stats.timed++
-      stats.bands++
-      stats.gpuMs += ms
-      stats.longestGpu = Math.max(stats.longestGpu, ms)
-      if (ms > 2 * AIM) stats.long++
-      stats.longestOf[kind] = Math.max(stats.longestOf[kind] ?? 0, ms)
-      learn(stats.perRow, units, [band], [ms])
-      if (query) {
-        whole(units, [band], [ms], timed)
-        tell(packer, units, [band], [ms], ms, band.est)
+    const total = reads.reduce((s, [, n]) => s + n, 0)
+    // Submits that leave before one wait: every band its own pass and pair of stamps, all the stamps in one staging, and
+    // after them, with `ride`, the reads copied behind the last band. Without timestamps a band is measured by the wait
+    // for its work, and the reads come as a submit without bands.
+    const send = async (submits: { bands: Band[], sum: number }[], ride: boolean) => {
+      const stampBytes = query ? 16 * submits.reduce((s, { bands }) => s + bands.length, 0) : 0
+      const bytes = stampBytes + (ride ? total : 0)
+      let staging: GPUBuffer | undefined
+      let w0 = 0, off = 0
+      try {
+        for (const [i, { bands }] of submits.entries()) {
+          const n = bands.length
+          if (bytes) await paced()
+          const enc = device.createCommandEncoder()
+          bands.forEach((b, j) => {
+            const pass = enc.beginComputePass(query ? { timestampWrites: { querySet: query, beginningOfPassWriteIndex: 2 * j, endOfPassWriteIndex: 2 * j + 1 } } : undefined)
+            units[b.unit]!.encode(pass, b.y0, b.rows)
+            pass.end()
+          })
+          // a band measured by its wait is paced once it is encoded: only its submit follows
+          if (!bytes) await paced()
+          if (query) enc.resolveQuerySet(query, 0, 2 * n, resolved!, 0)
+          if (bytes) staging ??= device.createBuffer({ size: Math.max(16, bytes), usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
+          if (query) { enc.copyBufferToBuffer(resolved!, 0, staging!, off, 16 * n); off += 16 * n }
+          if (ride && i === submits.length - 1) for (const [b, k] of reads) { enc.copyBufferToBuffer(b, 0, staging!, off, k); off += k }
+          if (!i) w0 = performance.now()
+          device.queue.submit([enc.finish()])
+          stats.submits++
+        }
+        await gpuWait(device, staging ? staging.mapAsync(GPUMapMode.READ) : device.queue.onSubmittedWorkDone())
+        const wall = performance.now() - w0
+        stats.waitMs += wall
+        stats.readBytes += bytes
+        const mapped = staging?.getMappedRange()
+        const t = new BigUint64Array(mapped?.slice(0, stampBytes) ?? new ArrayBuffer(0))
+        const data = ride ? mapped!.slice(stampBytes, bytes) : undefined
+        staging?.unmap()
+        const between = (a: number, b: number) => (t[b]! >= t[a]! ? Number(t[b]! - t[a]!) / 1e6 : undefined)
+        let at = 0
+        for (const [i, { bands, sum }] of submits.entries()) {
+          const n = bands.length, first = at, last = at + 2 * n - 1
+          at += 2 * n
+          const readBytes = (query ? 16 * n : 0) + (ride && i === submits.length - 1 ? total : 0)
+          if (!n) {
+            if (tapOn()) tapSubmit({ where: 'evidence', kind: 'reads', size: { readBytes }, ms: wall, clock: 'wall' })
+            continue
+          }
+          // The wall of several submits times none of their bands: one without a reading keeps its kind's price.
+          const ms = bands.map((b, j) => between(first + 2 * j, first + 2 * j + 1) ??
+            (submits.length > 1 ? stats.perRow[units[b.unit]!.kind]! * b.rows : wall))
+          const took = n > 1 ? between(first, last) ?? wall : ms[0]!
+          stats.timed++
+          stats.bands += n
+          stats.gpuMs += took
+          stats.longestGpu = Math.max(stats.longestGpu, took)
+          if (took > 2 * AIM) stats.long++
+          bands.forEach((b, j) => { const k = units[b.unit]!.kind; stats.longestOf[k] = Math.max(stats.longestOf[k] ?? 0, ms[j]!) })
+          if (n > 1 && took > sum) stats.over++
+          learn(stats.perRow, units, bands, ms)
+          if (query) {
+            whole(units, bands, ms, between(first, first + 1) !== undefined)
+            // Only the first submit left an idle queue. What a band reads behind others does not say that the card may pack.
+            if (!i) tell(packer, units, bands, ms, took, sum)
+          }
+          if (tapOn()) {
+            tapSubmit({
+              where: 'evidence', kind: kindsText(bands.map((b) => units[b.unit]!.kind)), est: sum,
+              size: { bands: n, rows: bands.reduce((s, b) => s + b.rows, 0), y0: bands[0]!.y0, readBytes }, ms: took, clock: between(first, last) !== undefined ? 'gpu' : 'wall',
+            })
+          }
+        }
+        return data
+      } finally {
+        staging?.destroy()
       }
-      if (tapOn()) tapSubmit({ where: 'evidence', kind, size: { bands: 1, rows: band.rows, y0: band.y0 }, ms, clock: timed ? 'gpu' : 'wall' })
-    }
-    // bands packed (or one where it may not ride with others): each its own pass and pair of stamps, the stamps (and
-    // in the call's last submit the reads after them) copied to one staging, one map for all: no onSubmittedWorkDone.
-    // The pace first: a pace that throws (a seek) leaves no staging made
-    const packed = async (bands: Band[], sum: number, ride: boolean) => {
-      await paced()
-      wide ??= { query: device.createQuerySet({ type: 'timestamp', count: 2 * CAP }), resolved: device.createBuffer({ size: 16 * CAP, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC }) }
-      const n = bands.length
-      const enc = device.createCommandEncoder()
-      bands.forEach((b, i) => {
-        const pass = enc.beginComputePass({ timestampWrites: { querySet: wide!.query, beginningOfPassWriteIndex: 2 * i, endOfPassWriteIndex: 2 * i + 1 } })
-        units[b.unit]!.encode(pass, b.y0, b.rows)
-        pass.end()
-      })
-      enc.resolveQuerySet(wide.query, 0, 2 * n, wide.resolved, 0)
-      const total = ride ? reads.reduce((s, [, k]) => s + k, 0) : 0
-      const staging = device.createBuffer({ size: 16 * n + total, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
-      enc.copyBufferToBuffer(wide.resolved, 0, staging, 0, 16 * n)
-      let off = 16 * n
-      if (ride) for (const [b, k] of reads) { enc.copyBufferToBuffer(b, 0, staging, off, k); off += k }
-      const w0 = performance.now()
-      device.queue.submit([enc.finish()])
-      stats.submits++
-      await gpuWait(device, staging.mapAsync(GPUMapMode.READ))
-      const wall = performance.now() - w0
-      stats.waitMs += wall
-      stats.readBytes += 16 * n + total
-      const data = staging.getMappedRange().slice(0)
-      staging.unmap()
-      staging.destroy()
-      const t = new BigUint64Array(data, 0, 2 * n)
-      const between = (a: bigint, b: bigint) => (b >= a ? Number(b - a) / 1e6 : wall)
-      const ms = bands.map((_, i) => between(t[2 * i]!, t[2 * i + 1]!))
-      const took = between(t[0]!, t[2 * n - 1]!)
-      stats.timed++
-      stats.bands += n
-      stats.gpuMs += took
-      stats.longestGpu = Math.max(stats.longestGpu, took)
-      if (took > 2 * AIM) stats.long++
-      bands.forEach((b, i) => { const k = units[b.unit]!.kind; stats.longestOf[k] = Math.max(stats.longestOf[k] ?? 0, ms[i]!) })
-      if (n > 1 && took > sum) stats.over++
-      learn(stats.perRow, units, bands, ms)
-      whole(units, bands, ms, t[1]! >= t[0]!)
-      tell(packer, units, bands, ms, took, sum)
-      if (tapOn()) {
-        tapSubmit({
-          where: 'evidence', kind: kindsText(bands.map((b) => units[b.unit]!.kind)), est: sum,
-          size: { bands: n, rows: bands.reduce((s, b) => s + b.rows, 0), readBytes: 16 * n + total }, ms: took, clock: t[2 * n - 1]! >= t[0]! ? 'gpu' : 'wall',
-        })
-      }
-      return ride ? data.slice(16 * n) : undefined
     }
     let at: At = { unit: 0, y0: 0 }
     let rode: ArrayBuffer | undefined
     while (at.unit < units.length) {
       // a card without timestamps never packs: its measure is the wall of a submit, which a pack would blur
-      const room = query ? packer.room() : 0
-      const s = nextSubmit(units, stats.perRow, at, room, packer.units)
-      at = s.next
-      if (room) rode = await packed(s.bands, s.sum, s.ride)
-      else await lone(s.bands[0]!)
+      const submits = [nextSubmit(units, stats.perRow, at, query ? packer.room() : 0, packer.units)]
+      if (query && packer.alone()) {
+        // A kind without a whole unit read is estimated at Infinity: its band goes alone.
+        let queued = submits[0]!.sum
+        while (submits.length < SERIES && !submits.at(-1)!.last) {
+          const s = nextSubmit(units, stats.perRow, submits.at(-1)!.next, 0, packer.units)
+          queued += s.sum
+          if (queued > SERIES_MS) break
+          submits.push(s)
+        }
+      }
+      const { next, last } = submits.at(-1)!
+      at = next
+      rode = await send(submits, !!query && last)
     }
     stats.reads++
-    if (rode) return rode
-    await paced()
-    const enc = device.createCommandEncoder()
-    const total = reads.reduce((s, [, n]) => s + n, 0)
-    const staging = device.createBuffer({ size: Math.max(16, total), usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
-    let off = 0
-    for (const [b, n] of reads) { enc.copyBufferToBuffer(b, 0, staging, off, n); off += n }
-    const r0 = performance.now()
-    device.queue.submit([enc.finish()])
-    stats.submits++
-    await gpuWait(device, staging.mapAsync(GPUMapMode.READ))
-    const wall = performance.now() - r0
-    stats.waitMs += wall
-    stats.readBytes += total
-    if (tapOn()) tapSubmit({ where: 'evidence', kind: 'reads', size: { readBytes: total }, ms: wall, clock: 'wall' })
-    const data = staging.getMappedRange().slice(0, total)
-    staging.unmap()
-    staging.destroy()
-    return data
+    return rode ?? (await send([{ bands: [], sum: 0 }], true))!
   }
 
   const execute = async (units: Unit[], made: GPUBuffer[], reads: [GPUBuffer, number][]) => {
@@ -502,6 +479,6 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
     })
   }
 
-  const destroy = () => { for (const b of [tableBuf, tmp, warped, diff, masks, rows, resolved, stampRead, wide?.resolved]) b?.destroy(); query?.destroy(); wide?.query.destroy() }
+  const destroy = () => { for (const b of [tableBuf, tmp, warped, diff, masks, rows, resolved]) b?.destroy(); query?.destroy() }
   return { noise, fronts, outside, stats, destroy }
 }

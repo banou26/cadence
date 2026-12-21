@@ -16,9 +16,10 @@
  *    A lone band is told to the packer as its unit's ms only when its reading, give or take a step, says on which side
  *    of PACK_UNIT the unit lies.
  * 4. A card without timestamps, or whose lone units read over 1 ms (two, and a quarter of them), has no room: one band
- *    a submit and the reads in a submit of their own, the calls of 4daadee.
- * 5. With room, every submit is read by one map (its stamps, and in the call's last submit the reads after them), and
- *    holds CAP bands at most (the query set's 2 x CAP stamps): the rest go in the next. */
+ *    a submit. The first waits for each band's work, its measure, and has the reads in a submit of their own. The
+ *    second sends up to SERIES submits estimated at SERIES_MS together (src/link/measure.ts) before it waits.
+ * 5. With timestamps a wait is one map (the stamps, and at the call's end the reads after them). A submit holds CAP
+ *    bands at most (the query set's 2 x CAP stamps): the rest go in the next. */
 
 import { PACK_UNIT, packerOf, packOf } from '../link/measure.ts'
 import { STEP } from '../pace.ts'
@@ -48,7 +49,7 @@ export const spanOf = (u: Unit, y0: number, per: number | undefined) =>
   Math.min(u.rows - y0, u.kind === 'scan' ? u.rows : Math.max(1, per ? Math.floor(AIM / per) : Math.min(u.kind === 'cellMedians' ? 4 : FIRST, u.rows)))
 
 /** The next submit from `at`: its bands, their estimated ms (by `whole`, each kind's slowest unit, rule 2), where the
- * next starts, and whether the call's reads ride in it (its last, with room). `room` 0 gives one band, as 4daadee. */
+ * next starts, and whether it is the call's last. `room` 0 gives one band, as 4daadee. */
 export const nextSubmit = (units: Unit[], perRow: Record<string, number>, at: At, room: number, whole: Record<string, Whole> = {}) => {
   const bands: Band[] = []
   let { unit, y0 } = at
@@ -61,8 +62,7 @@ export const nextSubmit = (units: Unit[], perRow: Record<string, number>, at: At
   }
   const { n, sum } = packOf((i) => bands[i]!.est, 0, bands.length, room)
   const end = n < bands.length ? bands[n]! : { unit, y0 }
-  const last = end.unit >= units.length
-  return { bands: bands.slice(0, n), sum, next: { unit: end.unit, y0: end.y0 }, last, ride: last && room > 0 }
+  return { bands: bands.slice(0, n), sum, next: { unit: end.unit, y0: end.y0 }, last: end.unit >= units.length }
 }
 
 /** Each band's ms a row learnt: its kind's slowest seen (a cheap band must not grow the next one past the aim). */

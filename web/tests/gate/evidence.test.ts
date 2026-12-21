@@ -11,13 +11,14 @@ import { units16 } from '../../src/source/host.ts'
 import type { Packer } from '../../src/gate/submits.ts'
 
 import { AIM, packerFor } from '../../src/gate/submits.ts'
+import { STEP } from '../../src/pace.ts'
 import { recorder } from '../render/recorder.ts'
 
 // (speed-ev) The order's evidence on a made-up card that records every call (tests/render/recorder.ts). The records in
 // ./calls/evidence-*.txt follow 4daadee with updated shader hashes (149b4cb, and pin1 steps 2, 3, 5, 5b and 5c for arithmetic.wgsl; evidence-fast-step.txt with its src/gate/evidence.ts on
 // the clock of steps, after the review of 44821cc), before the evidence's bands were packed into submits: a card
-// that may not pack (slow, or without timestamps) makes them again call for call; a fast card makes the same passes
-// with the same parameters in the same order, the same reads after them, in fewer submits. What the card computes from
+// without timestamps makes them again call for call; a fast card and a slow one make the same passes with the same
+// parameters in the same order, the same reads after them, in fewer submits or fewer waits. What the card computes from
 // them is held by tests/gate/order.gpu.test.ts and tests/analyse/shadow.gpu.test.ts.
 
 // ns a workgroup: the fast card's units take 0.1 to 0.3 ms (the 5090's), the slow card's 150 times that (the
@@ -266,6 +267,8 @@ const run = async (card: { scale: number, timestamps: boolean, gap?: number, ste
 const CARDS = {
   fast: { scale: 1, timestamps: true },
   slow: { scale: 150, timestamps: true },
+  // units of 0.6 to 2.4 ms: over what may be packed, and several of them within the 12 ms that share a wait
+  middle: { scale: 10, timestamps: true },
   'no-stamps': { scale: 1, timestamps: false },
   // the fast card's stamps in steps of 65,536 ns, as Chrome gives them without --enable-webgpu-developer-features: a
   // first band of 64 rows (0.012 ms) reads 0 or one step
@@ -275,7 +278,7 @@ const CARDS = {
 const SHOTS = [1, 0, 1, 3]
 // The recordings predate shared modules. Fold only repeated compilations with the same source hash
 // in the recorded trace. Keep every pipeline and compare the new device's calls unchanged.
-const before = (name: keyof typeof CARDS) => {
+const before = (name: Exclude<keyof typeof CARDS, 'middle'>) => {
   const lines = readFileSync(new URL(`./calls/evidence-${name}.txt`, import.meta.url), 'utf8').trimEnd().split('\n')
   const modules = new Map<string, string>(), ids = new Map<string, string>()
   const calls: string[] = []
@@ -329,24 +332,35 @@ const shotsOf = (calls: string[]) => {
   return out
 }
 const count = (lines: string[], head: string) => lines.filter((l) => l.startsWith(head)).length
+/** How many submits left before each wait. */
+const waits = (calls: string[]) => {
+  const out: number[] = []
+  let sent = 0
+  for (const line of calls) {
+    if (line.startsWith('submit')) sent++
+    if (line.startsWith('mapAsync') || line === 'onSubmittedWorkDone') { out.push(sent); sent = 0 }
+  }
+  return out
+}
 
 describe('the evidence\'s calls', () => {
-  it.for(['slow', 'no-stamps'] as const)('a %s card: 4daadee\'s, call for call', async (name) => {
-    const { calls } = await run(CARDS[name], SHOTS)
-    expect(calls).toEqual(before(name))
+  it('a card without timestamps: 4daadee\'s, call for call', async () => {
+    const card = CARDS['no-stamps'], want = before('no-stamps')
+    expect((await run(card, SHOTS)).calls).toEqual(want)
     // and with a packer of its own each shot (as the harness's golden cases run)
-    expect((await run(CARDS[name], SHOTS, false)).calls).toEqual(before(name))
-    // without timestamps, even a packer a fast card's shots grew packs nothing: a wall from submit to work done would
-    // time the pack, not its bands
-    if (name === 'no-stamps') {
-      const grown = packerFor()
-      await run(CARDS.fast, SHOTS, grown)
-      expect(grown.room()).toBeGreaterThan(1)
-      expect((await run(CARDS[name], SHOTS, grown)).calls).toEqual(before(name))
-    }
+    expect((await run(card, SHOTS, false)).calls).toEqual(want)
   })
 
-  it.for([['fast', true], ['fast', false], ['fast-step', true], ['fast-step', false]] as const)('a %s card (its packer carried: %s): 4daadee\'s passes, parameters and reads, in that order', async ([name, carried]) => {
+  it.for(['fast', 'middle'] as const)('a card without timestamps, its packer taught by a %s card: 4daadee\'s, call for call', async (name) => {
+    // it neither packs nor shares a wait: a wall from submit to work done would time them all, not one band
+    const taught = packerFor()
+    await run(CARDS[name], [1, 0], taught)
+    if (name === 'fast') expect(taught.room()).toBeGreaterThan(1)
+    else expect(taught.alone()).toBe(true)
+    expect((await run(CARDS['no-stamps'], SHOTS, taught)).calls).toEqual(before('no-stamps'))
+  })
+
+  it.for([['slow', true], ['slow', false], ['fast', true], ['fast', false], ['fast-step', true], ['fast-step', false]] as const)('a %s card (its packer carried: %s): 4daadee\'s passes, parameters and reads, in that order', async ([name, carried]) => {
     const { calls } = await run(CARDS[name], SHOTS, carried && packerFor())
     expect(calls).not.toEqual(before(name))
     const want = work(before(name))
@@ -367,7 +381,7 @@ describe('the evidence\'s calls', () => {
       expect(count(s, 'mapAsync')).toBe(count(s, 'submit'))
     }
     // a pace before every submit, on every card
-    for (const c of [calls, before('slow'), before('no-stamps')]) {
+    for (const c of [calls, (await run(CARDS.slow, SHOTS)).calls, (await run(CARDS.middle, SHOTS)).calls, before('no-stamps')]) {
       const heads = c.filter((l) => l === 'pace' || l.startsWith('submit')).map((l) => l.split(' ')[0])
       expect(heads.join(' ')).toBe('pace submit '.repeat(heads.length / 2).trim())
     }
@@ -416,12 +430,117 @@ describe('the evidence\'s calls', () => {
     expect(stats.map((x) => x.long)).toEqual([0, 0, 0, 0])
   })
 
-  it('a pack over twice the aim is counted, and the card packs no more: 4daadee\'s submits', async () => {
+  it('a pack over twice the aim is counted, and the card packs no more: every band alone, its own wait', async () => {
     // 70 ms between two passes (the player's frames drawn inside a pack)
     const { calls, stats } = await run({ ...CARDS.fast, gap: 70_000_000 }, SHOTS)
     expect(stats[0]!.long).toBe(1)
     expect(stats.slice(1).map((x) => x.long)).toEqual([0, 0, 0])
-    expect(shotsOf(calls).slice(1).map((s) => count(s, 'submit'))).toEqual([32, 79, 167])
-    expect(shotsOf(calls).slice(1).map((s) => count(s, 'onSubmittedWorkDone'))).toEqual([31, 76, 160])
+    // 4daadee's bands, the reads of a call in its last band's submit
+    for (const [k, n] of [31, 76, 160].entries()) expect(waits(shotsOf(calls)[k + 1]!)).toEqual(Array(n).fill(1))
+    expect(work(calls)).toEqual(work(before('fast')))
+  })
+})
+
+describe('waits shared on a card that takes every band alone', () => {
+  it('the bands of a fast card\'s recording, each its own submit, up to 16 or 12 ms before a wait', async () => {
+    const { calls, stats } = await run(CARDS.middle, SHOTS)
+    // the rows of a band are the same at both speeds: a whole unit is within the aim
+    expect(work(calls)).toEqual(work(before('fast')))
+    const shots = shotsOf(calls)
+    // 4daadee waited 169, 63, 155 and 327 times: twice a band and once for each call's reads
+    expect(shots.map((s) => waits(s).reduce((a, b) => a + b))).toEqual([83, 31, 76, 160])
+    expect(shots.map((s) => waits(s).length)).toEqual([28, 4, 12, 28])
+    for (const s of shots) expect(count(s, 'onSubmittedWorkDone')).toBe(0)
+    expect(stats.map((s) => [s.bands, s.timed, s.submits, s.paced])).toEqual([83, 31, 76, 160].map((n) => [n, n, n, n]))
+    // a warp's two passes, the difference and the scan are 5.2 ms estimated: twice that, and not the next warp's 2.1
+    expect(waits(shots[1]!)).toEqual([8, 8, 8, 7])
+  })
+
+  it('a kind not timed yet goes alone, and a series holds 16 bands at most', async () => {
+    // units of 0.3 to 0.7 ms on a card already judged slow
+    const slow = packerFor()
+    for (let i = 0; i < 3; i++) slow.seen(1, 40, true)
+    const { calls } = await run({ scale: 3, timestamps: true }, [0, 0], slow)
+    const [cold, warm] = shotsOf(calls).map(waits)
+    // the first unit of each kind: 64 rows, then the rest
+    expect(cold!.slice(0, 7)).toEqual([1, 1, 1, 1, 1, 1, 1])
+    expect(cold!.slice(7)).toEqual([16, 11])
+    expect(warm).toEqual([16, 15])
+  })
+
+  it('learns each band\'s time from its own stamps and tells the packer the first of a series', async () => {
+    const p = packerFor(), seen = vi.spyOn(p, 'seen')
+    const { calls, stats } = await run(CARDS.middle, [1, 0], p)
+    // ten times the fast card's
+    const fast = (await run(CARDS.fast, [1, 0])).stats[1]!.perRow
+    for (const [kind, per] of Object.entries(fast)) expect(stats[1]!.perRow[kind], kind).toBeCloseTo(10 * per, 9)
+    expect(p.units.warpRows).toEqual({ per: expect.closeTo((2.04 + STEP) / 1080, 12), bands: 1 })
+    // every band of a series is priced, not only its first: by now each kind was read as one whole unit
+    for (const [kind, u] of Object.entries(p.units)) expect(u.bands, kind).toBe(1)
+    // a warm shot's four waits
+    const all = seen.mock.calls.length
+    const cold = packerFor(), told = vi.spyOn(cold, 'seen')
+    await run(CARDS.middle, [1], cold)
+    expect(waits(shotsOf(calls)[1]!)).toHaveLength(4)
+    expect(all - told.mock.calls.length).toBe(4)
+  })
+
+  it('packs again on a fast card whose first readings were slow', async () => {
+    const p = packerFor()
+    for (let i = 0; i < 3; i++) p.seen(1, 40, true)
+    const { calls } = await run(CARDS.fast, SHOTS, p)
+    expect(p.packs()).toBe(true)
+    expect(waits(shotsOf(calls)[3]!)).toEqual(Array(7).fill(1))
+    expect(work(calls)).toEqual(work(before('fast')))
+  })
+
+  // a warm shot of the middle card's, its pace or its device as `change` makes it
+  const warm = async (change: (r: ReturnType<typeof recorder>, act: { pace: () => void }) => void, sign = () => 1) => {
+    // the selection's pipelines have no rate
+    const r = recorder({ rate: (label) => sign() * (rateOf(CARDS.middle.scale)(label) || 0), timestamps: true })
+    vi.spyOn(performance, 'now').mockImplementation(r.now)
+    const act = { pace: () => {} }
+    const o = await orderOn(r.g, table, { tab: true, pace: () => { act.pace(); return undefined } })
+    const frame = r.g.device.createBuffer({ size: 16, usage: 128 })
+    const noise = () => o.noise(() => frame, [0, 2, 4, 6], Array.from({ length: 4 }, () => t(0.25, -0.5)))
+    // nothing fills the made-up card's results
+    await expect(noise()).rejects.toBe(NO_NOISE)
+    const from = r.calls.length
+    const perRow = structuredClone(o.stats.perRow)
+    change(r, act)
+    const end = () => { o.destroy(); frame.destroy(); expect(r.made.filter((b) => !b.destroyed)).toEqual([]) }
+    return { r, o, noise, perRow, end, calls: () => r.calls.slice(from) }
+  }
+
+  it('stops a series at a cancelled submit and releases every buffer', async () => {
+    const stop = new Error('seek')
+    const { noise, calls, end } = await warm((_, act) => {
+      let left = 3
+      act.pace = () => { if (!left--) throw stop }
+    })
+    await expect(noise()).rejects.toBe(stop)
+    expect(count(calls(), 'submit')).toBe(3)
+    expect(count(calls(), 'mapAsync')).toBe(0)
+    end()
+  })
+
+  it('releases every buffer when the device is lost behind a series', async () => {
+    const lost = new Error('lost')
+    const { noise, calls, end } = await warm((r) => {
+      const create = r.device.createBuffer
+      r.device.createBuffer = (d) => Object.assign(create(d), d.usage & 1 && { mapAsync: () => Promise.reject(lost) })
+    })
+    await expect(noise()).rejects.toBe(lost)
+    expect(count(calls(), 'submit')).toBeGreaterThan(1)
+    end()
+  })
+
+  it('a band whose stamps run backwards in a series does not learn the wait of the others', async () => {
+    let left = Infinity
+    const { noise, o, perRow, calls, end } = await warm(() => { left = 2 }, () => (left-- === 0 ? -1 : 1))
+    await expect(noise()).rejects.toBe(NO_NOISE)
+    expect(waits(calls())[0]).toBeGreaterThan(3)
+    for (const [kind, per] of Object.entries(perRow)) expect(o.stats.perRow[kind], kind).toBeCloseTo(per, 12)
+    end()
   })
 })

@@ -72,7 +72,7 @@ describe('the evidence\'s submits', () => {
         const want = today(units, {}, ms)
         // no timestamps: no room
         const a = drive(units, {}, undefined, ms)
-        expect(a.submits.every((s) => s.bands.length === 1 && !s.ride)).toBe(true)
+        expect(a.submits.every((s) => s.bands.length === 1)).toBe(true)
         expect(flat(a.submits)).toEqual(want)
         // timed but measured as nothing yet, then carried
         if (per === SLOW) {
@@ -84,7 +84,7 @@ describe('the evidence\'s submits', () => {
           today(units, perRow, ms)
           const wantWarm = today(units, { ...perRow }, ms)
           const c = drive(units, { ...perRow }, p, ms)
-          expect(c.submits.every((s) => s.bands.length === 1 && !s.ride)).toBe(true)
+          expect(c.submits.every((s) => s.bands.length === 1)).toBe(true)
           expect(flat(c.submits)).toEqual(wantWarm)
         }
       }
@@ -231,10 +231,8 @@ describe('the evidence\'s submits', () => {
     expect(ran.submits.length).toBe(19)
   })
 
-  it('the reads ride in the call\'s last submit only, and only where it may pack', () => {
-    const p = warm()
-    const s = drive([...fronts, ...noise], { ...FAST }, p, msOf(FAST)).submits
-    expect(s.map((x) => x.ride)).toEqual(s.map((_, k) => k === s.length - 1))
-    expect(drive(noise, { ...FAST }, undefined, msOf(FAST)).submits.some((x) => x.ride)).toBe(false)
+  it.for([true, false])('names the call\'s last submit only, which the reads may ride in, packing %s', (packs) => {
+    const s = drive([...fronts, ...noise], { ...FAST }, packs ? warm() : undefined, msOf(FAST)).submits
+    expect(s.map((x) => x.last)).toEqual(s.map((_, k) => k === s.length - 1))
   })
 })

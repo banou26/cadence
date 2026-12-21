@@ -127,10 +127,10 @@ export const sumGrid = (jobs: number, first: number, remaining: number) => {
 /** Chunks of jobs one read-back ends at most (their job words and states side by side, 1024 bytes each). */
 const CHUNKS = 64
 
-/** Submits of one chunk that can share a wait, and the ms of work they may queue together. A picture drawn
- * meanwhile waits behind them. */
-const SERIES = 16
-const SERIES_MS = 12
+/** On a card that takes each unit alone, the submits that can share a wait and the ms of work they may queue
+ * together. A picture drawn meanwhile waits behind them. */
+export const SERIES = 16
+export const SERIES_MS = 12
 
 // A chunk's prep (iteration -1), a quarter of a job's sums (4 j + b) or the step's solve (-2).
 type Unit = readonly [chunk: number, iteration: number, part: number]

@@ -1457,6 +1457,51 @@ describe('the card on a made-up device', () => {
     expect(maps() - mapped).toBe(1)
   })
 
+  // The integrated GPU's kind: a whole masks pass over PACK_UNIT, so every piece is a submit of its own.
+  const alone = (ms: number): Costs => Object.fromEntries(Object.entries({ ...fast(), rows: { rows: H, ms: 0 } })
+    .map(([kind, c]) => [kind, { ...c, ms }]))
+  const waits = (calls: string[], from: number) => {
+    const series: number[] = []
+    let sent = 0
+    for (const c of calls.slice(from)) {
+      if (c.startsWith('submit')) sent++
+      if (c.startsWith('mapAsync') && sent) { series.push(sent); sent = 0 }
+    }
+    return series
+  }
+
+  it.for([
+    // Nine pieces of an output: 12 ms hold four of 2.5 ms, all nine of 1.2 ms, none of 13 ms beside another.
+    { ms: 2.5, series: [4, 4, 1] },
+    { ms: 1.2, series: [9] },
+    { ms: 13, series: undefined },
+  ])('a card that takes each piece alone shares a wait within 12 ms of work, at %o', async ({ ms, series }) => {
+    const { c, words, calls } = await card(32, undefined, alone(ms))
+    fill(words, [true])
+    const from = calls.length
+    await expect(c.batch([job(translation(5))])).resolves.toHaveLength(1)
+    const got = waits(calls, from)
+    expect(got.reduce((a, b) => a + b)).toBe(c.stats.submits)
+    if (series) expect(got).toEqual(series)
+    else expect(Math.max(...got)).toBe(1)
+  })
+
+  it('stops a shared wait at a cancelled submit and releases every buffer', async () => {
+    const r = recorder({ timestamps: true, rate: () => 1 })
+    const e = await engine(r.g, 'reference', new Float32Array(65536), 32)
+    for (let n = 0; n < 12; n++) e.put(n, new Uint16Array(32))
+    let left = 3
+    const c = await gateOn(r.g, e, { costs: alone(1.2), drags: false, pace: () => { if (!left--) throw new Error('film stopped'); return undefined } })
+    const from = r.calls.length
+    await expect(c.batch([job(translation(5))])).rejects.toThrow('film stopped')
+    expect(c.stats.submits).toBe(3)
+    const usage = GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST
+    const read = r.calls.slice(from).flatMap((x) => /^createBuffer #(\d+) \d+ (\d+)$/.exec(x)?.slice(1) ?? [])
+    const waiting = read.filter((id, i) => i % 2 === 0 && Number(read[i + 1]) === usage)
+    expect(waiting).toHaveLength(3)
+    for (const id of waiting) expect(r.calls).toContain(`destroy #${id}`)
+  })
+
   it('an engine of 8 slots: a batch writes 8 jobs at most before its submit', async () => {
     const { c, words } = await card(8)
     fill(words, [true])

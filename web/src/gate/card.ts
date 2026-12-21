@@ -26,7 +26,7 @@ import type { Fill, Pair, Reading } from './seam.ts'
 import { mapForRead } from '../completion.ts'
 import { bind, pipeline, uniform } from '../device.ts'
 import { f32, H, MOST_MOVING, W } from '../host.ts'
-import { PACK_UNIT } from '../link/measure.ts'
+import { PACK_UNIT, SERIES, SERIES_MS } from '../link/measure.ts'
 import { STEP } from '../pace.ts'
 import { FAR } from '../render/host.ts'
 import { arithmetic } from '../wgsl/arithmetic.ts'
@@ -957,170 +957,187 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
       go('dragSpan', 16, n)
       go('dragDecide', n, 1)
     }
+    // On a card that takes every piece alone, a few submits leave before the first is waited for.
+    type Sent = { s: ReturnType<typeof nextSubmit>, staging: GPUBuffer, left: number, stampBytes: number, readBytes: number, end: boolean, measuring: boolean }
+    const shares = (sent: Sent[], queued: number) => {
+      if (!query || sent.at(-1)!.end || sent.length === SERIES || packs(costs)) return false
+      return queued + nextSubmit(units, at, costs, room).pieces[0]!.est <= SERIES_MS
+    }
     while (at.unit < units.length) {
-      const measuring = units[at.unit]!.kind === 'seam'
-      const bytes = 4 * (measuring ? pairs.length * BAND_WORDS : RESULTS + (seam ? count * REACH_WORDS : 0))
-      const cap = ENTRIES_MOST / (2 * BANDS_PER_PIECE)
-      const s = nextSubmit(units, at, costs, measuring ? { ...room, cap } : room)
-      const end = s.next.unit >= units.length
-      await opt.pace?.()
-      const enc = device.createCommandEncoder()
-      // the results, and the cells (a cell pass that did not run reads 0 there: cellsCheck)
-      if ((at.unit === 0 || measuring) && at.y0 === 0) enc.clearBuffer(results, 0, bytes)
-      if (pr && at.unit === 0 && at.y0 === 0) enc.clearBuffer(pr.cells)
-      let entries = 0
-      const entry = () => {
-        if (entries >= ENTRIES_MOST) throw new Error('gate: the uniform\'s entries ran out')
-        return entries++
-      }
-      s.pieces.forEach((p, i) => {
-        const u = units[p.unit]!
-        const o = outputs[u.output]!
-        const n = o.plan.n
-        stats.encoded[u.kind] = (stats.encoded[u.kind] ?? 0) + 1
-        const pass = enc.beginComputePass(query ? { timestampWrites: { querySet: query, beginningOfPassWriteIndex: 2 * i, endOfPassWriteIndex: 2 * i + 1 } } : undefined)
-        if (u.kind === 'seam') {
-          for (let j = p.y0; j < p.y0 + p.rows; j++) seam!(pass, pairs[j]!, j, shot.tracks[lead]!, o.tau, base, words, entry)
-        } else if (u.hold !== undefined) {
-          holdPass(pass, u, p, entry)
-        } else if (u.kind === 'drag') {
-          dragPass(pass, u, p, entry)
-        } else if (u.kind === 'detail') {
-          const m = madeOf[u.output]!
-          m.current()
-          const k = entry()
-          words.set([p.y0, p.rows, u.output * RESULT_WORDS, 0, 0, 0, 0, 0, 0, 0, 0, 0, slotOf(candidates[u.output]!.k!) * W * DETAIL_ROWS, 0, 0, 0], k * ENTRY / 4)
-          pass.setPipeline(detailPipe)
-          pass.setBindGroup(0, m.detailBind!, [k * ENTRY])
-          pass.dispatchWorkgroups(Math.ceil(W / 16), Math.ceil(p.rows / 16))
-        } else if (u.kind === 'prepare') {
-          run(e.prepare(n, o.base), pass)
-        } else if (u.job) {
-          const out = e.outputOn(o.plan, o.tau, 'gate', o.base, seam ? {
-            buffer: results, at: RESULTS + u.output * REACH_WORDS, counter: u.output * RESULT_WORDS + SEAM_REACH,
-          } : undefined)
-          run(out.job, pass)
-          const frames = o.plan.readings.map((r) => r.frame)
-          // this output's records, and its source frame's on the first output made from it (written before the submit
-          // that reads them: writeBuffer lands first)
-          const checks = work[u.output]!
-          if (checks.passes === 'all') {
-            const oa = outputAt(u.output, T)
-            device.queue.writeBuffer(buffer, oa * 4, outputWords(shot, moving, o.plan, oa))
-          }
-          let shareColumns = false
-          if (checks.follows) {
-            const fa = frameAt(u.output, T)
-            const steps = frameWords(shot, moving, n, fa)
-            device.queue.writeBuffer(buffer, fa * 4, steps.words)
-            shareColumns = steps.shareColumns
-          }
-          let carry = NONE
-          if (reading[u.output] !== NONE) {
-            const c = carryWords(leadReading(shot, o.plan))
-            if (c) {
-              carry = carryAt(u.output, T)
-              device.queue.writeBuffer(buffer, carry * 4, c)
-            }
-          }
-          const near = (m: number) => (m >= 0 && m < shot.count ? e.layerOf(base + m) : NONE)
-          madeOf[u.output] = {
-            ...(drags && {
-              detailBind: device.createBindGroup({
-                layout: detailLayout,
-                entries: [
-                  ...([[3, out.plan], [7, e.movedOf(o.plan)], [8, e.sides.v], [12, results], [16, dragBuffers!.ring]] as const).map(([binding, buffer]) => ({ binding, resource: { buffer } })),
-                  { binding: 14, resource: { buffer: params, size: GATE_BYTES } },
-                ],
-              }),
-            }),
-            bind: device.createBindGroup({
-              layout,
-              entries: [
-                { binding: 0, resource: e.sides.store },
-                ...([[1, e.sides.table], [2, e.sides.colour], [3, out.plan], [7, e.movedOf(o.plan)], [8, e.sides.v], [11, mask], [12, results], [13, sums], [15, buffer]] as const)
-                  .map(([binding, buffer]) => ({ binding, resource: { buffer } })),
-                { binding: 14, resource: { buffer: params, size: GATE_BYTES } },
-              ],
-            }),
-            current: out.current,
-            a: e.layerOf(base + Math.min(...frames)),
-            b: e.layerOf(base + Math.max(...frames)),
-            before: checks.prepare || checks.follows ? near(n - 1) : NONE,
-            after: checks.prepare || checks.follows ? near(n + 1) : NONE,
-            interior: n > 0 && n < shot.count - 1,
-            shareColumns,
-            carry,
-          }
-        } else {
-          const m = madeOf[u.output]!
-          m.current()
-          const records = FRAME_PASSES.includes(u.kind) ? frameAt(u.output, T) : outputAt(u.output, T)
-          const k = entry()
-          words.set([p.y0, p.rows, u.output * RESULT_WORDS, m.a, m.b, T, records, m.before, m.after, m.interior ? 1 : 0, reading[u.output]!, m.carry, 0, u.selective ? 1 : 0], k * ENTRY / 4)
-          const name = 'gate' + u.kind[0]!.toUpperCase() + u.kind.slice(1) as keyof Pipes['pipes']
-          const followPipe = u.selective ? pipes.gateFollowsSelected : m.shareColumns ? pipes.gateFollowsShift : pipes.gateFollows
-          pass.setPipeline(u.kind === 'follows' ? followPipe : pipes[name])
-          pass.setBindGroup(0, m.bind, [k * ENTRY])
-          pass.dispatchWorkgroups(Math.ceil(W / 16), Math.ceil(p.rows / 16))
-          if (u.kind === 'windows' && p.y0 + p.rows === H) {
-            pass.setPipeline(pipes.gateBlockDepth)
-            pass.dispatchWorkgroups(Math.ceil(W / 16), Math.ceil(H / 16))
-          }
-        }
-        pass.end()
-      })
-      if (entries) device.queue.writeBuffer(params, 0, words, 0, entries * ENTRY / 4)
-      const n = s.pieces.length
-      const stampBytes = query ? 16 * n : 0
-      const readBytes = end ? bytes : 0
-      const staging = device.createBuffer({ size: Math.max(16, stampBytes + readBytes), usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
-      if (query) {
-        enc.resolveQuerySet(query, 0, 2 * n, resolved!, 0)
-        enc.copyBufferToBuffer(resolved!, 0, staging, 0, stampBytes)
-      }
-      if (end) enc.copyBufferToBuffer(results, 0, staging, stampBytes, readBytes)
-      const w0 = performance.now()
-      device.queue.submit([enc.finish()])
-      stats.submits++
+      const sent: Sent[] = []
+      let queued = 0
       try {
-        const { data: got, ready } = await mapForRead(device, staging, opt.pace)
-        const wall = ready - w0
-        stats.waitMs += wall
-        stats.longestWall = Math.max(stats.longestWall, wall)
-        const t = query ? new BigUint64Array(got, 0, 2 * n) : undefined
-        const between = (i: number, j: number) => (t && t[j]! >= t[i]! ? Number(t[j]! - t[i]!) / 1e6 : undefined)
-        stats.longestGpu = Math.max(stats.longestGpu, between(0, 2 * n - 1) ?? wall)
-        s.pieces.forEach((p, i) => {
-          const u = units[p.unit]!, kind = u.kind
-          // without stamps only a lone piece is measured, by its submit's wall
-          const ms = t ? between(2 * i, 2 * i + 1) : n === 1 ? wall : undefined
-          if (ms === undefined) return
-          learn(costs, keyOf(u), p.rows, ms)
-          stats.ms[kind] = (stats.ms[kind] ?? 0) + ms
-          stats.pieces[kind] = (stats.pieces[kind] ?? 0) + 1
-          stats.longestOf[kind] = Math.max(stats.longestOf[kind] ?? 0, ms)
-        })
-        if (end && measuring) {
-          readings = [...previous, ...readBands(pairs, new Float32Array(got, stampBytes, readBytes / 4), search, opt.readingsOnly ? tau * 255 : 0)]
-        } else if (end) {
-          // Only the counts must survive unmapping while the seam checks run.
-          data = got.slice(stampBytes, stampBytes + 4 * RESULTS)
-          if (seam) {
-            const r = new Uint32Array(got, stampBytes, readBytes / 4)
-            const plans = candidates.slice(0, count).map((o) => o.plan)
-            fills = plans.map((plan, k) => {
-              const offset = RESULTS + k * REACH_WORDS
-              return filledPieces(plan, r.subarray(offset, offset + REACH_WORDS), r[k * RESULT_WORDS + SEAM_REACH]!)
-            })
-            pairs = bandsOf(plans, fills, previous)
-            if (pairs.length) units.push({ kind: 'seam', output: 0, job: false, rows: pairs.length, first: 1, most: BANDS_PER_PIECE })
+        do {
+          const measuring = units[at.unit]!.kind === 'seam'
+          const bytes = 4 * (measuring ? pairs.length * BAND_WORDS : RESULTS + (seam ? count * REACH_WORDS : 0))
+          const cap = ENTRIES_MOST / (2 * BANDS_PER_PIECE)
+          const s = nextSubmit(units, at, costs, measuring ? { ...room, cap } : room)
+          const end = s.next.unit >= units.length
+          await opt.pace?.()
+          const enc = device.createCommandEncoder()
+          // the results, and the cells (a cell pass that did not run reads 0 there: cellsCheck)
+          if ((at.unit === 0 || measuring) && at.y0 === 0) enc.clearBuffer(results, 0, bytes)
+          if (pr && at.unit === 0 && at.y0 === 0) enc.clearBuffer(pr.cells)
+          let entries = 0
+          const entry = () => {
+            if (entries >= ENTRIES_MOST) throw new Error('gate: the uniform\'s entries ran out')
+            return entries++
+          }
+          s.pieces.forEach((p, i) => {
+            const u = units[p.unit]!
+            const o = outputs[u.output]!
+            const n = o.plan.n
+            stats.encoded[u.kind] = (stats.encoded[u.kind] ?? 0) + 1
+            const pass = enc.beginComputePass(query ? { timestampWrites: { querySet: query, beginningOfPassWriteIndex: 2 * i, endOfPassWriteIndex: 2 * i + 1 } } : undefined)
+            if (u.kind === 'seam') {
+              for (let j = p.y0; j < p.y0 + p.rows; j++) seam!(pass, pairs[j]!, j, shot.tracks[lead]!, o.tau, base, words, entry)
+            } else if (u.hold !== undefined) {
+              holdPass(pass, u, p, entry)
+            } else if (u.kind === 'drag') {
+              dragPass(pass, u, p, entry)
+            } else if (u.kind === 'detail') {
+              const m = madeOf[u.output]!
+              m.current()
+              const k = entry()
+              words.set([p.y0, p.rows, u.output * RESULT_WORDS, 0, 0, 0, 0, 0, 0, 0, 0, 0, slotOf(candidates[u.output]!.k!) * W * DETAIL_ROWS, 0, 0, 0], k * ENTRY / 4)
+              pass.setPipeline(detailPipe)
+              pass.setBindGroup(0, m.detailBind!, [k * ENTRY])
+              pass.dispatchWorkgroups(Math.ceil(W / 16), Math.ceil(p.rows / 16))
+            } else if (u.kind === 'prepare') {
+              run(e.prepare(n, o.base), pass)
+            } else if (u.job) {
+              const out = e.outputOn(o.plan, o.tau, 'gate', o.base, seam ? {
+                buffer: results, at: RESULTS + u.output * REACH_WORDS, counter: u.output * RESULT_WORDS + SEAM_REACH,
+              } : undefined)
+              run(out.job, pass)
+              const frames = o.plan.readings.map((r) => r.frame)
+              // this output's records, and its source frame's on the first output made from it (written before the submit
+              // that reads them: writeBuffer lands first)
+              const checks = work[u.output]!
+              if (checks.passes === 'all') {
+                const oa = outputAt(u.output, T)
+                device.queue.writeBuffer(buffer, oa * 4, outputWords(shot, moving, o.plan, oa))
+              }
+              let shareColumns = false
+              if (checks.follows) {
+                const fa = frameAt(u.output, T)
+                const steps = frameWords(shot, moving, n, fa)
+                device.queue.writeBuffer(buffer, fa * 4, steps.words)
+                shareColumns = steps.shareColumns
+              }
+              let carry = NONE
+              if (reading[u.output] !== NONE) {
+                const c = carryWords(leadReading(shot, o.plan))
+                if (c) {
+                  carry = carryAt(u.output, T)
+                  device.queue.writeBuffer(buffer, carry * 4, c)
+                }
+              }
+              const near = (m: number) => (m >= 0 && m < shot.count ? e.layerOf(base + m) : NONE)
+              madeOf[u.output] = {
+                ...(drags && {
+                  detailBind: device.createBindGroup({
+                    layout: detailLayout,
+                    entries: [
+                      ...([[3, out.plan], [7, e.movedOf(o.plan)], [8, e.sides.v], [12, results], [16, dragBuffers!.ring]] as const).map(([binding, buffer]) => ({ binding, resource: { buffer } })),
+                      { binding: 14, resource: { buffer: params, size: GATE_BYTES } },
+                    ],
+                  }),
+                }),
+                bind: device.createBindGroup({
+                  layout,
+                  entries: [
+                    { binding: 0, resource: e.sides.store },
+                    ...([[1, e.sides.table], [2, e.sides.colour], [3, out.plan], [7, e.movedOf(o.plan)], [8, e.sides.v], [11, mask], [12, results], [13, sums], [15, buffer]] as const)
+                      .map(([binding, buffer]) => ({ binding, resource: { buffer } })),
+                    { binding: 14, resource: { buffer: params, size: GATE_BYTES } },
+                  ],
+                }),
+                current: out.current,
+                a: e.layerOf(base + Math.min(...frames)),
+                b: e.layerOf(base + Math.max(...frames)),
+                before: checks.prepare || checks.follows ? near(n - 1) : NONE,
+                after: checks.prepare || checks.follows ? near(n + 1) : NONE,
+                interior: n > 0 && n < shot.count - 1,
+                shareColumns,
+                carry,
+              }
+            } else {
+              const m = madeOf[u.output]!
+              m.current()
+              const records = FRAME_PASSES.includes(u.kind) ? frameAt(u.output, T) : outputAt(u.output, T)
+              const k = entry()
+              words.set([p.y0, p.rows, u.output * RESULT_WORDS, m.a, m.b, T, records, m.before, m.after, m.interior ? 1 : 0, reading[u.output]!, m.carry, 0, u.selective ? 1 : 0], k * ENTRY / 4)
+              const name = 'gate' + u.kind[0]!.toUpperCase() + u.kind.slice(1) as keyof Pipes['pipes']
+              const followPipe = u.selective ? pipes.gateFollowsSelected : m.shareColumns ? pipes.gateFollowsShift : pipes.gateFollows
+              pass.setPipeline(u.kind === 'follows' ? followPipe : pipes[name])
+              pass.setBindGroup(0, m.bind, [k * ENTRY])
+              pass.dispatchWorkgroups(Math.ceil(W / 16), Math.ceil(p.rows / 16))
+              if (u.kind === 'windows' && p.y0 + p.rows === H) {
+                pass.setPipeline(pipes.gateBlockDepth)
+                pass.dispatchWorkgroups(Math.ceil(W / 16), Math.ceil(H / 16))
+              }
+            }
+            pass.end()
+          })
+          if (entries) device.queue.writeBuffer(params, 0, words, 0, entries * ENTRY / 4)
+          const n = s.pieces.length
+          const stampBytes = query ? 16 * n : 0
+          const readBytes = end ? bytes : 0
+          const staging = device.createBuffer({ size: Math.max(16, stampBytes + readBytes), usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
+          if (query) {
+            enc.resolveQuerySet(query, 0, 2 * n, resolved!, 0)
+            enc.copyBufferToBuffer(resolved!, 0, staging, 0, stampBytes)
+          }
+          if (end) enc.copyBufferToBuffer(results, 0, staging, stampBytes, readBytes)
+          const left = performance.now()
+          device.queue.submit([enc.finish()])
+          stats.submits++
+          sent.push({ s, staging, left, stampBytes, readBytes, end, measuring })
+          queued += s.pieces.reduce((sum, p) => sum + p.est, 0)
+          at = s.next
+        } while (shares(sent, queued))
+        const reads = await Promise.all(sent.map((x) => mapForRead(device, x.staging, opt.pace)))
+        let back = 0
+        for (const [i, { s, left, stampBytes, readBytes, end, measuring }] of sent.entries()) {
+          const { data: got, ready } = reads[i]!, n = s.pieces.length
+          const wall = ready - Math.max(left, back)
+          back = ready
+          stats.waitMs += wall
+          stats.longestWall = Math.max(stats.longestWall, wall)
+          const t = query ? new BigUint64Array(got, 0, 2 * n) : undefined
+          const between = (i: number, j: number) => (t && t[j]! >= t[i]! ? Number(t[j]! - t[i]!) / 1e6 : undefined)
+          stats.longestGpu = Math.max(stats.longestGpu, between(0, 2 * n - 1) ?? wall)
+          s.pieces.forEach((p, i) => {
+            const u = units[p.unit]!, kind = u.kind
+            // without stamps only a lone piece is measured, by its submit's wall
+            const ms = t ? between(2 * i, 2 * i + 1) : n === 1 ? wall : undefined
+            if (ms === undefined) return
+            learn(costs, keyOf(u), p.rows, ms)
+            stats.ms[kind] = (stats.ms[kind] ?? 0) + ms
+            stats.pieces[kind] = (stats.pieces[kind] ?? 0) + 1
+            stats.longestOf[kind] = Math.max(stats.longestOf[kind] ?? 0, ms)
+          })
+          if (end && measuring) {
+            readings = [...previous, ...readBands(pairs, new Float32Array(got, stampBytes, readBytes / 4), search, opt.readingsOnly ? tau * 255 : 0)]
+          } else if (end) {
+            // Only the counts must survive unmapping while the seam checks run.
+            data = got.slice(stampBytes, stampBytes + 4 * RESULTS)
+            if (seam) {
+              const r = new Uint32Array(got, stampBytes, readBytes / 4)
+              const plans = candidates.slice(0, count).map((o) => o.plan)
+              fills = plans.map((plan, k) => {
+                const offset = RESULTS + k * REACH_WORDS
+                return filledPieces(plan, r.subarray(offset, offset + REACH_WORDS), r[k * RESULT_WORDS + SEAM_REACH]!)
+              })
+              pairs = bandsOf(plans, fills, previous)
+              if (pairs.length) units.push({ kind: 'seam', output: 0, job: false, rows: pairs.length, first: 1, most: BANDS_PER_PIECE })
+            }
           }
         }
       } finally {
-        staging.destroy()
+        for (const { staging } of sent) staging.destroy()
       }
-      at = s.next
     }
     const r = new Uint32Array(data!)
     const read: Read[] = []

@@ -64,6 +64,7 @@
     "src/stream/paint.ts": {},
     "src/stream/pieces.ts": {},
     "src/stream/planes.ts": {},
+    "src/stream/price.ts": {},
     "src/stream/run.ts": {},
     "src/stream/selection.ts": {},
     "src/stream/swatches.ts": {},

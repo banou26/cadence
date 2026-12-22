@@ -260,17 +260,19 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
     }
   }
   const tapShot = ([a, b]: [number, number], whole: boolean, part?: Piece) => {
-    if (!tapOn()) return
-    tapForget()
-    gateHeld = undefined
-    tapStage('shot', { a, b, count: b - a + 1, whole, start: timeAt(stream, part?.core[0] ?? a) ?? null,
-      ...(part && { piece: part }) })
-    tapStage('cuts', Array.from({ length: b - a + 2 }, (_, i) => verdicts.get(a + i) ?? null))
+    if (tapOn()) {
+      tapForget()
+      gateHeld = undefined
+      tapStage('shot', { a, b, count: b - a + 1, whole, start: timeAt(stream, part?.core[0] ?? a) ?? null,
+        ...(part && { piece: part }) })
+      tapStage('cuts', Array.from({ length: b - a + 2 }, (_, i) => verdicts.get(a + i) ?? null))
+    }
   }
   const tapDecision = (r: Decision) => {
-    if (!tapOn()) return
-    tapStage('held', { outputs: r.shot?.outputs ?? null, held: r.shot?.moved?.held ?? null, gate: gateHeld ?? null })
-    tapStage('decision', { first: r.first, last: r.last, reason: r.reason, independentShare: r.independentShare ?? null, converted: !!r.shot, held: r.shot?.moved?.held?.length ?? null })
+    if (tapOn()) {
+      tapStage('held', { outputs: r.shot?.outputs ?? null, held: r.shot?.moved?.held ?? null, gate: gateHeld ?? null })
+      tapStage('decision', { first: r.first, last: r.last, reason: r.reason, independentShare: r.independentShare ?? null, converted: !!r.shot, held: r.shot?.moved?.held?.length ?? null })
+    }
   }
   const finishRange = async (range: NonNullable<Verdict['finished']>, part?: Piece) => {
     tapShot(range.frames, range.whole, part)

@@ -219,9 +219,10 @@ export type Stage = 'none' | 'slow' | 'under' | 'layers' | 'moved' | 'band' | 's
  * outputs, and one shot the reference leaves original for its share converts (web/NOTES.md, 19 Dec 2026). */
 export const ORDER_BANDS: OrderBands = { share: 0, slow: 0, support: 0 }
 /** The bar of an extra attempt (src/gate/bands.ts `extraAttempt`): on a shot Auto refuses, Keep and a custom motion
- * limit try the frame checks only when the fastest track moves 0.6 px a frame, the lead carries 0.6% of the frame and
- * the share is 0.3% or more; Auto defers such a shot for a later mode on the same bar. Not measured; kept from 12 Dec. */
-export const EXTRA_BAR: OrderBands = { share: 0.002, slow: 0.1, support: 0.001 }
+ * limit try the frame checks only when the fastest track moves 0.6 px a frame and the lead carries 0.6% of the frame;
+ * Auto defers such a shot for a later mode on the same bar. Not measured; kept from 12 Dec. The share needs no least
+ * value: Auto refuses a shot for a graphic too, also where that shows for a part of the move and the share reads 0. */
+export const EXTRA_BAR: OrderBands = { slow: 0.1, support: 0.001 }
 /** The live linking's margin (src/link/chains.ts `chains`): a nearly tied seed within 0.1% of the frame may extend its
  * chain once. Not an order rule; kept from 12 Dec. */
 export const LINK_MARGIN = 0.001

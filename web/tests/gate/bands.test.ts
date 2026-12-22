@@ -115,10 +115,10 @@ describe("the order's bands", () => {
   const moved: Order = { order: ['moved', 'repeat'], reason: '0.30% of the frame holds still, under 0.5%: one moving image' }
   const fine = { fastest: 2, support: 0.2, share: 0.003 }
   it('only an explicit motion limit admits extra checks and never waives the other margins', () => {
-    const b = { share: 0.002, slow: 0.1, support: 0.001 }
+    const b = { slow: 0.1, support: 0.001 }
     expect(extraAttempt(fine, b)).toBe(false)
     expect(extraAttempt(fine, b, 0.003)).toBe(true)
-    expect(extraAttempt({ ...fine, share: 0.002 }, b, 0.03)).toBe(false)
+    expect(extraAttempt({ ...fine, share: 0 }, b, 0.03)).toBe(true)
     expect(extraAttempt({ ...fine, share: 0.0218 }, b, 0.03)).toBe(true)
     expect(extraAttempt({ ...fine, share: 0.03 }, b, 0.03)).toBe(true)
     expect(extraAttempt({ ...fine, share: 0.030001 }, b, 0.03)).toBe(false)
@@ -158,14 +158,13 @@ describe("the order's bands", () => {
       { ...fine, share: 0.0031 }, { ...fine, share: 0.0049 }, { ...fine, fastest: 0.51 }, { ...fine, support: 0.0052 },
     ]) expect(orderBanded(moved, v, ORDER_BANDS)).toBe(moved)
   })
-  it('the bar of an extra attempt: fastest 0.6 px a frame, support 0.6%, share 0.3%', () => {
-    expect(EXTRA_BAR).toEqual({ share: 0.002, slow: 0.1, support: 0.001 })
+  it('the bar of an extra attempt: fastest 0.6 px a frame, support 0.6%, any share', () => {
+    expect(EXTRA_BAR).toEqual({ slow: 0.1, support: 0.001 })
     const lead = { fastest: SLOW + 0.1, support: IDENTITY + 0.001, share: 0.0096 }
     expect(extraAttempt(lead, EXTRA_BAR, 1)).toBe(true)
     expect(extraAttempt({ ...lead, fastest: 0.55 }, EXTRA_BAR, 1)).toBe(false)
     expect(extraAttempt({ ...lead, support: 0.0055 }, EXTRA_BAR, 1)).toBe(false)
-    expect(extraAttempt({ ...lead, share: IDENTITY - 0.002 }, EXTRA_BAR, 1)).toBe(true)
-    expect(extraAttempt({ ...lead, share: next(IDENTITY - 0.002, -1) }, EXTRA_BAR, 1)).toBe(false)
+    expect(extraAttempt({ ...lead, share: 0 }, EXTRA_BAR, 1)).toBe(true)
   })
   it("in cli._order's order: speed, support, share", () => {
     const all = { fastest: SLOW, support: IDENTITY, share: IDENTITY - 0.001 }

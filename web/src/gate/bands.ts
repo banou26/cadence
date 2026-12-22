@@ -25,7 +25,7 @@ type Motion = { fastest: number, support: number, share: number }
  * the independent motion bound, including its margin. The colour and output checks follow. */
 export const extraAttempt = (v: Motion, bands: OrderBands, limit?: number) =>
   limit !== undefined && v.fastest >= SLOW + (bands.slow ?? 0) && v.support >= IDENTITY + (bands.support ?? 0) &&
-  v.share >= IDENTITY - (bands.share ?? 0) && Math.fround(v.share) <= Math.fround(limit)
+  Math.fround(v.share) <= Math.fround(limit)
 
 /** A share band as a percent (its digits as they are), a count or px band as it is. */
 const share = (band: number) => `${+(band * 100).toPrecision(6)}%`

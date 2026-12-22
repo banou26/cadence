@@ -371,7 +371,7 @@ describe('Auto\'s own limit on the live path', () => {
   it('a graphic that shows for a part of the move: original by its largest sample, where the share, their median, reads 0', async () => {
     const { result } = await at(1.5, { graphic: 257, partly: 3 })
     expect(result.order!.share).toBe(0)
-    expect(result).toMatchObject({ stage: 'still', reason: words })
+    expect(result).toMatchObject({ stage: 'still', reason: words, deferred: { lead: 0, tau: 0.02 } })
     expect((await at(0.5, { graphic: 257, partly: 1 })).result.stage).toBe('still')
     expect((await at(0.49, { graphic: 257, partly: 3 })).result.stage).toBe('moved')
     expect((await at(1.5, { graphic: 256, partly: 3 })).result.stage).toBe('moved')

@@ -8952,7 +8952,7 @@ compiler may fold.
 ### The functions
 
 The cost is in pinned operations (one f32 operation and one XOR each). The proofs are on the exact host model
-[src/link/pinned.ts](src/link/pinned.ts), with [tools/pinned-proofs.ts](tools/pinned-proofs.ts).
+[harness/pinned-model.ts](harness/pinned-model.ts), with [tools/pinned-proofs.ts](tools/pinned-proofs.ts).
 
 | Function | Cost | What it gives | Measured or proven |
 | --- | --- | --- | --- |
@@ -8984,7 +8984,7 @@ Choices that the plan left open:
 
 Read on 20 December 2026: the W3C Candidate Recommendation Draft of the WGSL specification of 28 November 2026
 (https://www.w3.org/TR/WGSL/) and the ECMA-262 draft of 17 December 2026 (https://tc39.es/ecma262/). The header of
-arithmetic.wgsl and the header of src/link/pinned.ts quote them.
+arithmetic.wgsl and the header of harness/pinned-model.ts quote them.
 - WGSL 15.7.4.1 "Accuracy of Concrete Floating Point Expressions": x + y, x - y and x * y of f32 are "correctly rounded".
   15.7.4 defines this as the exact value, or the smallest f32 above it, or the largest below it: either neighbour.
   15.7.2 "Differences from IEEE-754": "No rounding mode is specified". So round to nearest is an assumption of the
@@ -9033,12 +9033,12 @@ divCR without its last move (676 of 10^6 near a midpoint wrong, 0 of the drawn o
 divOdd truncating; pinSqrt without its walk; fmaExact rounding to nearest where it rounds to odd (200,339 wrong, all
 double rounding cases); two-sum's fast form; Dekker's product without its last term. A fault I first planted did not
 fail: a split by 4096 in place of 4097 still gives exact products, so it is not a fault and was replaced. The quick forms
-of the same checks, each with its planted fault, are in [tests/link/pinned.test.ts](tests/link/pinned.test.ts) (under
+of the same checks, each with its planted fault, are in [tests/pinned-model.test.ts](tests/pinned-model.test.ts) (under
 a second).
 
 ### The words of exactOf (REPORT mode)
 
-[src/link/words.ts](src/link/words.ts) and [src/wgsl/words.wgsl](src/wgsl/words.wgsl): 3,642 cases, one thread each,
+[harness/words.ts](harness/words.ts) and [harness/words.wgsl](harness/words.wgsl): 3,642 cases, one thread each,
 compiled from arithmetic.wgsl as the kernels import it, in a pass and a read-back of their own after the check's
 (the repair below; the build had them in the check's pass). Their words are compared with the model's. The result is `words` beside what exactOf returned before:
 `differ` (the held families), `subnormal`, `controls`, the count per family and the first six cases that differ.
@@ -9048,7 +9048,7 @@ words.wgsl, or a card that refuses the words' pass, leaves no error on the devic
 run, with its reason. The stage tap's `adapter` stage does not carry the words (it is posted
 before exactOf runs), so no stage word changes.
 
-Which family catches what, from imagined cards in [tests/link/words.test.ts](tests/link/words.test.ts) (the words
+Which family catches what, from imagined cards in [tests/words.test.ts](tests/words.test.ts) (the words
 that differ, of each family's cases):
 - `round` (512): rounding toward zero (233), ties away from zero (26);
 - `zero` (24): a zero of -0 flips every pinned sign (24);
@@ -9116,7 +9116,7 @@ The last line is for the PC (the rig: the 5090 and the integrated AMD adapter; s
   tests/render/calls/*.txt and tests/gate/calls/evidence-*.txt now hold the new module hashes. Nothing else in them
   changed.
 - words.wgsl is listed as not pinned in tests/wgsl/modules.ts: its controls are unpinned on purpose. The counts of
-  tests/wgsl/counts.json did not change; tests/host-counts.json lists src/link/pinned.ts and src/link/words.ts with no
+  tests/wgsl/counts.json did not change; tests/host-counts.json lists harness/pinned-model.ts and harness/words.ts with no
   count.
 - `gpu-local` now runs tests/pinned.gpu.test.ts too.
 
@@ -9299,14 +9299,14 @@ the tables. The replay's outputs did not change by one bit.
 
 ### The host word
 
-[src/link/host-word.ts](src/link/host-word.ts): a fixture of the host's decision arithmetic, its 165 results stored
-to the bit in [src/link/host-word-data.ts](src/link/host-word-data.ts) (made by [tools/host-word.ts](tools/host-word.ts);
+[harness/host-word.ts](harness/host-word.ts): a fixture of the host's decision arithmetic, its 165 results stored
+to the bit in [harness/host-word-data.ts](harness/host-word-data.ts) (made by [tools/host-word.ts](tools/host-word.ts);
 the fixture is a least squares of a recorded shot, numbers only). It runs the banded least squares and _project, a
 track's speed and the frames it lies a pixel apart from a slower one, the motion fit at two places, the loss scales,
 a zoom, a Hann window, twiddles, a blur, the taps of three fractions and Python's fixed digits. exactOf takes it as its
 fifth argument (REPORT mode: `host` beside `words`, nothing refused, its time in `ms`). The library's worker
 (src/stream/measure.ts, src/stream/run.ts) and the harness give it; the play page's analyst loads it with the shadow's
-modules, dynamically, so that the page's graph stays as it was. [tests/link/host-word.test.ts](tests/link/host-word.test.ts)
+modules, dynamically, so that the page's graph stays as it was. [tests/host-word.test.ts](tests/host-word.test.ts)
 holds it in the unit project (so the unit project on both machines proves arm64 and x86-64 alike), plants a result one
 bit off and a root one unit off, and holds the data to the tool's text. tests/pinned.gpu.test.ts reads it in `gpu` and
 `gpu-local`. `node tools/host-word.ts --check`: 165 results, 0 differ on node 26.13.1 arm64, 26.13.1 x86-64 and 26.14.0
@@ -9526,7 +9526,7 @@ adapters, and the same 159 controls as before.
 Each kernel is compiled as the library compiles it: arithmetic.wgsl, a newline, the kernel's file, and the library's
 constants. Each runs on made-up inputs with the uniforms the library writes. Every word it writes is compared with
 [harness/kernel-model.ts](harness/kernel-model.ts), the kernels written again operation by operation on
-src/link/pinned.ts ([harness/kernels.ts](harness/kernels.ts)). [tests/kernel-model.test.ts](tests/kernel-model.test.ts)
+harness/pinned-model.ts ([harness/kernels.ts](harness/kernels.ts)). [tests/kernel-model.test.ts](tests/kernel-model.test.ts)
 holds the model to the mathematics in doubles: the transform against the DFT for every length, a moved window found
 at its shift, the vertex, the bilinear read and the means.
 
@@ -9688,7 +9688,7 @@ refinements). This step pins align.wgsl and normal.wgsl, and does three things s
   equivalent mutant. It is not on divOdd's whole domain: where the odd part is 2^15 or more, the kept factor makes it
   2^16 or more, and the shifted remainder leaves 32 bits. The kernels' divisors (odd parts up to 2025) do not reach
   that. Now:
-  - tests/link/pinned.test.ts checks odd parts 40001, 49999 and 65535 times 2 to 2^4, and the model has the planted
+  - tests/pinned-model.test.ts checks odd parts 40001, 49999 and 65535 times 2 to 2^4, and the model has the planted
     fault `divodd-even-part`, which its check must fail;
   - the words have 64 more `count` cases (n = 131070, 262140, 799984, 80002); an imagined card with the fault differs
     in `count`;
@@ -9788,7 +9788,7 @@ sqrt is an ulp off differs in `root`. On this Mac: 0 differ on both adapters, th
 
 align.wgsl is compiled as src/seeds/align.ts compiles it (arithmetic.wgsl, normal.wgsl, align.wgsl) with the uniforms
 `callData` and `iterData` write. normal.wgsl also runs alone. The host model is in harness/kernel-model.ts, operation by
-operation on src/link/pinned.ts; tests/kernel-model.test.ts holds it to the mathematics in doubles (the weights and
+operation on harness/pinned-model.ts; tests/kernel-model.test.ts holds it to the mathematics in doubles (the weights and
 the bicubic read against the convolution, the sums, a solve).
 
 | Kernel | What runs | Words |
@@ -9945,9 +9945,9 @@ tracks.wgsl, the evidence). Beside them, in the pinned part:
 The lint knows them as named functions (tests/wgsl/lint.ts `NAMED`), and the test that walks the pinned part of
 arithmetic.wgsl as a pinned file now gives it the part before the marker as the library, so that W, H, FULL_LUMA and
 struct Bi resolve and a call into an old function from a twin is still counted. Three new plants there are refused:
-mix4P with a true fma, biP with a plain product, lumaP calling the old half. The model (src/link/pinned.ts `biP`,
+mix4P with a true fma, biP with a plain product, lumaP calling the old half. The model (harness/pinned-model.ts `biP`,
 `mix4P`) equals the old bi and mix4 with mix4's true fma (BigInt) to the bit on 40,000 drawn reads
-(tests/link/pinned.test.ts). On this Mac's card, mix4 and mix4P in one kernel give the same bits on 2^20 drawn reads
+(tests/pinned-model.test.ts). On this Mac's card, mix4 and mix4P in one kernel give the same bits on 2^20 drawn reads
 (0 apart, both adapters): this card's fma is a true fma there.
 
 ### What changed, operation by operation
@@ -10327,7 +10327,7 @@ faults into the text and joins it by `arithmetic(mode, text)`).
 - samplePositionP keeps fmaExact: its correction is not a fused step of the reference. The reference rounds the
   normalized coordinate once; samplePositionP reaches that one rounding by an exact remainder and a correction, which
   needs the fused value on every card. A card's split fma would move it, and the switch's default would then let it.
-- The host model (src/link/pinned.ts) did not change: a true fused step and fmaExact are the same number.
+- The host model (harness/pinned-model.ts) did not change: a true fused step and fmaExact are the same number.
   tests/wgsl/switch.test.ts holds that the model's fmaExact is the BigInt fma (fmaRef) on 20,000 drawn triples, among
   them more than 1,000 where a product rounded before its sum gives another f32, for either mode.
 
@@ -10366,12 +10366,12 @@ drawn until a product rounded before its sum gives another first word than the f
 (step 5's 8 told 4). They are drawn from a generator of their own, and the 56 words step 5's cases drew there are drawn
 and dropped: the other 4,088 cases are the same as before, word for word.
 
-The report (src/link/words.ts `WordsReport.fused`) says, in the session's mode:
+The report (harness/words.ts `WordsReport.fused`) says, in the session's mode:
 - 'card': "this card's own fused step is a true one on the 8 cases", or "this card's own fused step is not a true one
   (k of 8 cases apart)". The family counts in `differ` like the other held families;
 - 'exact': "the fused step is emulated (fmaExact): the kernels do not use the card's own fma (its control is reported
   apart)", or that the emulation's chains are not the model's.
-An imagined card that splits its fma (tests/link/words.test.ts) differs in `fused` (8) and in no other held family; its
+An imagined card that splits its fma (tests/words.test.ts) differs in `fused` (8) and in no other held family; its
 control of the card's own fma (`cardFma`) differs too, as a control. In the mode 'exact' the same card differs only in
 that control. The words' pipeline is made once a device and a mode (src/link/exact.ts).
 
@@ -10647,7 +10647,7 @@ only when written.
 
 `pin`, `pin3` and `pin4` (src/wgsl/arithmetic.wgsl) are `bitcast<f32>(bitcast<u32>(x) | bitcast<u32>(z))`. x | z | z is
 x | z: where an operation between two barriers folds, one barrier stays, so the product before is still not bare. With
-z = +0 (bits 0) both give x's bits, so the model (src/link/pinned.ts `pin`, the identity) and every word are the same.
+z = +0 (bits 0) both give x's bits, so the model (harness/pinned-model.ts `pin`, the identity) and every word are the same.
 fmaP's card arm, `pin(fma(a, b, c), z)`, is this `pin`. The header's paragraph on the barrier, the lint's comment and the
 lint test's BARRIER_LINES and its "pin returning x" plant follow; two new plants (pin and pin4 an XOR again) are
 refused by the bodies' test. A zero that is not +0 now SETS bits (-0 sets every sign) where the XOR flipped them: the
@@ -10689,7 +10689,7 @@ WITH THE OR (9ea9d8b and after): every shape 0 apart and 0 fused, in Chromium an
 modes. The plant `barrier-xor` (pin, pin3 and pin4 an XOR again) gives at the OR exactly the XOR's counts (81,920 apart
 in Chromium), so the lead can show the red on another card at any later commit.
 
-### The words' family `barrier` (src/link/words.ts, src/wgsl/words.wgsl ops 29 to 33)
+### The words' family `barrier` (harness/words.ts, harness/words.wgsl ops 29 to 33)
 
 20 cases, 4 a shape of (a) to (e), drawn from a generator of their own until a card that passes the barrier there gives
 another first word (`barrierShape(op, x, true)`: the fused value where the shape folds). To keep the plan's 4,096, the
@@ -10697,7 +10697,7 @@ last 20 of the 384 drawn divCR cases are drawn and dropped: every other case is 
 (a scratch check against the old buildCases: 20 divide lost, 20 barrier added, the rest equal in order). The report has
 `barrier: { cases, apart, says }`: "no barrier was passed on the 20 cases ..." or "this card's compiler passed the
 barrier where an operation between two is folded (k of 20 cases apart)"; the family counts in `differ` like the others.
-An imagined card that cancels and fuses (tests/link/words.test.ts) differs in `barrier` (20 of 20) and in no other
+An imagined card that cancels and fuses (tests/words.test.ts) differs in `barrier` (20 of 20) and in no other
 family. On this Mac with the OR: 0 apart on both power preferences, the same 159 controls. A one-off plant of the XOR in the main
 tree (restored after): 12 of 20 apart on both power preferences, the report saying so. The report names the first six in the
 cases' order: the four of (a), then two of (c), so none of (b)'s four; the other six are among (c), (d) and (e).
@@ -11957,8 +11957,8 @@ convert now:
 | --- | --- | ---: | ---: |
 | Log Horizon 01, 22:50.9 | song lyrics | 4, slowing down to 0 | 45 of 290 |
 | Wistoria S2 01, 1:46.1 | credits | 1.4 | 46 of 168 |
-| Tongari Boushi 01, 0:38.1 | credits | up to 19, in 72 of 228 frames | 74 of 570 |
-| Overgeared 12, 8:08.8 | a caption | 2.6 | 20 of 207 |
+| Tongari Boushi 01, 0:38.1 | credits | up to 19, in 72 of 228 frames | 79 of 570 |
+| Overgeared 12, 8:08.8 | a caption | 2.6 | 21 of 207 |
 
 Four stay original because over half of their pictures would be held: the
 credits of Re:Zero S3 04 at 0:06.8 (12 px a frame) and three pans under
@@ -11970,14 +11970,13 @@ light. Two are credits that leave before the camera stops (Overgeared 12 at
 Wistoria S2 01 at 1:07.8, so no rule tells them apart, and they are four
 seconds together.
 
-500 shown in-between pictures of the four scenes were drawn again and held
+503 shown in-between pictures of the four scenes were drawn again and held
 against the three nearest source frames. A pixel is known where two of
-the frames agree, in place or carried with the camera. The graphic
-moved in none of the pictures. In seven of them a window of 15 x 15
-pixels has 17 to 30 that contradict the frames by over 24 codes. Five of the
-seven show the caption while it builds itself up. The worst is a light patch
-beside a letter with a soft shadow: a neighbour lent the clean picture to
-a place that lies in the shadow.
+the frames agree, in place or carried with the camera. The text moved in none
+of the pictures. One of them has a window of 15 x 15 pixels with 30 that
+contradict the frames by over 24 codes: a light patch beside a letter
+with a soft shadow. A neighbour lent the clean picture to a place that lies in
+the shadow.
 
 What is hidden behind a graphic can only come from a frame that shows it. So
 more is held, the larger its strokes are and the faster the camera moves.
@@ -11994,18 +11993,46 @@ source frame and is full at 3 px. It grew with the part of the step at first.
 But an edge passes a pixel sooner than a long step ends: with a text of 28 px
 at 6 px a frame, 7 of 22 shown pictures were wrong.
 
+Two reviews found what the scenes above do not show:
+
+- A camera drawn on twos lies between two drawings at a whole instant too, and
+  nothing judged that picture. Over 16 doubted pixels in a window hold it now.
+- At the frame's side no neighbour shows what comes in. The picture stood still
+  there, and 81 and 90 of its pixels were off by over 8 codes. It moves now, with
+  22 and 33 off, against 12 without a graphic. What is the same in place still
+  stands. Without that, bars of 8 px beside a camera of 12 px a frame had 2,581
+  wrong pixels. They have 187.
+- A display of another size chose its neighbours on its own raster, so it could take
+  other frames than the checks had taken. Both choose on the track's raster now.
+- The eight samples of a long shot lie so far apart that they can miss a second
+  credit, which would shake beside the first. From 0.5 percent up a shot with a graphic
+  stays original when its camera moves for over 144 frames. A drawing that is
+  held for two or three frames counts in full.
+
+What is still missed: a text that fewer than two samples see, and the edge of a
+half transparent plate where it lies far from its text. The camera carries it.
+
 Tried and left out:
 
 - A margin of 4 codes before a pixel counts as still, and a question to the
-  other neighbour where both explanations fit. Without either of them the
+  other neighbour where both explanations fit. Without either of them nearly the
   same pictures are held in the real scenes, and the edges of bars are
   steadier.
 - Single pixels in place of the mean over 3 x 3. In the caption 44 pictures would be
-  held and not 19, because of the fine drawing behind it.
+  held and not 19, because of the fine drawing behind it. A single pixel only where
+  its evidence is clear (4, 8 or 16 codes) holds 24.
+- Every block of the picture, not only those near the graphic, so that a second
+  text would be kept as well. The credits of Wistoria at 1:46.1 would then hold 132
+  of 133 pictures and not 44.
+- The original for a shot in which anything outside those blocks is marked at a
+  single sample. In seven of eight scenes next to nothing is, but the birds of
+  Wistoria's credits fill 1,214 blocks.
 - Both neighbours must agree that a pixel stands. Soft shadows go wrong, in 12 of
   35 pictures.
 - Neighbours that lie 3 to 8 px further along. Nearly every picture is held.
-- Lending from a frame of another brightness. It gains nothing.
+- Lending from a frame of another brightness. In five made up fades and flickers 95
+  of 133 shown pictures would have a patch off by over 10 codes. With the rule it is
+  15 of 120.
 - Judging the lender by the frame beyond it. Thin outlined text would be held in 14
   percent of the pictures and not in 32, but 5 to 19 pictures with shadows
   and glows go wrong.
@@ -12013,3 +12040,16 @@ Tried and left out:
 - Keeping the source frame's pixel first where the place hardly changes, or
   refusing a lent pixel that differs from it by more than the source does in place.
   Neither gains anything in seven made up scenes.
+
+## The start without two reports, 23 December 2026
+
+Every session began with a check of the card's arithmetic, on which the linking
+rests, and with two reports that refused nothing: the pinned functions on
+the card against their exact model, and the host's own decision arithmetic
+against stored results. Nothing read either of them. They belonged to the plan
+to make every card choose exactly alike, which ended with its fifth step.
+
+`exactOf` is the check alone now. The package's worker went from 582,253 to 545,599
+bytes (205,510 to 193,255 with gzip), and a first visit saves about 7 ms on the Mac.
+The models moved to [harness](harness), and both comparisons are still made on
+every card by [tests/pinned.gpu.test.ts](tests/pinned.gpu.test.ts).

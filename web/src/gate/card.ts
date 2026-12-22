@@ -774,11 +774,11 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
       const selective = stuck && selectPixels
       const follows = stuck && (selective || !followed)
       followed = !selective && (followed || follows)
-      // Without stuck, torn, carried, a border or a kept graphic the only possible flag is
+      // Without stuck, torn, carried or a border the only possible flag is
       // apart. It has a count in masks, but is excluded from all window maxima.
       const r = o.plan.rect
       const full = r && r[0] === 0 && r[1] === W && r[2] === 0 && r[3] === H
-      const passes: keyof typeof BANDED = stuck ? 'all' : full && !o.plan.kept ? 'mask' : 'edge'
+      const passes: keyof typeof BANDED = stuck ? 'all' : full ? 'mask' : 'edge'
       last = n
       return { kind: kindOf(o.plan), prepare, follows, followed, selective, passes, holds: before[k], detail: drags, drag: callAt[k] }
     })

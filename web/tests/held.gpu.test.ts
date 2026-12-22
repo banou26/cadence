@@ -131,7 +131,10 @@ describe.skipIf(!have).for(POWERS)('a converted shot whose record holds outputs,
     expect(plain.final.totals.held).toBe(0)
     for (const r of [plain, held, source]) expect([r.final.totals.late, r.final.totals.dropped]).toEqual([0, 0])
     // on the integrated GPU every submit under 100 ms, by the card's own clock
-    if (power === 'low-power') for (const r of [plain, held, source]) expect(r.settled.longestGpu).toBeLessThan(100)
+    if (power === 'low-power') for (const r of [plain, held, source]) {
+      expect(r.settled.longestGpu).toBeGreaterThan(0)
+      expect(r.settled.longestGpu).toBeLessThan(100)
+    }
   })
 })
 

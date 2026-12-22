@@ -404,6 +404,20 @@ export const fftLines = async (power: Power, count = 4) => {
       await transform(true)
       const back = new Float32Array(await readBuffer(device, buffer))
       buffer.destroy()
+      // the same lines two by two: the second of a workgroup gives the first's bits
+      let pairedDifferent = 0
+      if (n !== 256) {
+        const place = (l: number, i: number) => 2 * (((l >> 1) * n + i) * 2 + (l & 1))
+        const paired = new Float32Array(data.length)
+        for (let l = 0; l < count; l++) for (let i = 0; i < n; i++) paired.set(data.subarray(2 * (l * n + i), 2 * (l * n + i) + 2), place(l, i))
+        const twos = storage(device, paired)
+        for (const [inverse, want] of [[false, forward], [true, back]] as const) {
+          await runJobs(device, [t.lines(n, count / 2, twos, inverse, 2)])
+          const got = new Uint32Array(await readBuffer(device, twos)), one = new Uint32Array(want.buffer)
+          for (let l = 0; l < count; l++) for (let i = 0; i < 2 * n; i++) if (got[place(l, i >> 1) + (i & 1)] !== one[2 * l * n + i]) pairedDifferent++
+        }
+        twos.destroy()
+      }
       let forwardError = 0, largest = 0, roundTrip = 0
       for (let l = 0; l < count; l++) {
         const re = Float64Array.from({ length: n }, (_, i) => data[2 * (l * n + i)]!)
@@ -415,7 +429,7 @@ export const fftLines = async (power: Power, count = 4) => {
           roundTrip = Math.max(roundTrip, Math.hypot(back[2 * (l * n + k)]! / n - re[k]!, back[2 * (l * n + k) + 1]! / n - im[k]!))
         }
       }
-      rows.push({ n, forward: forwardError / largest, roundTrip,
+      rows.push({ n, forward: forwardError / largest, roundTrip, pairedDifferent,
         forwardDifferent: differentBins(data, forward, n, false), inverseDifferent: differentBins(forward, back, n, true) })
     }
     return { power, info: g.info, rows, uncaptured: [...g.uncaptured] }

@@ -316,12 +316,12 @@ export const transformOn = async (device: GPUDevice) => {
     slots: storage(device, 112 * 16),
   })
 
-  /** Lines of n complex points transformed in place (`lines` of them, one after another), forward or inverse: for the
-   * transform's own test. */
-  const lines = (n: number, count: number, data: GPUBuffer, inverse: boolean): Job => {
+  /** Lines of n complex points transformed in place, forward or inverse: for the transform's own test. `count` lines one
+   * after another, or, with `bins` 2, `count` pairs of them point by point beside each other. */
+  const lines = (n: number, count: number, data: GPUBuffer, inverse: boolean, bins = 1): Job => {
     const t = tables.get(n)!
     const d = new DataView(new ArrayBuffer(32))
-    ;[n, 2, 1, 0, inverse ? 1 : 0].forEach((v, i) => d.setUint32(4 * i, v, true))
+    ;[n, 2, bins, 0, inverse ? 1 : 0].forEach((v, i) => d.setUint32(4 * i, v, true))
     const u = uniform(device, new Uint8Array(d.buffer))
     const list = items(device, Array.from({ length: count }, (_, i) => ({ map: 0, r0: 0, c0: 0, mean: 0, a: 0, b: 0, out: i })))
     return (pass) => dispatch(pass, pipes.cols[n]!, [u, list, t.perm, t.tw, undefined, undefined, undefined, undefined, data], 1, count)

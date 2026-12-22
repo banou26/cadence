@@ -1185,6 +1185,8 @@ export const kernelCost = async (power: Power, runs: number, texts: Record<strin
     const fftCode = moduleOf('fft.wgsl', mode, undefined, texts), mapsCode = moduleOf('maps.wgsl', mode, undefined, texts), peaksCode = moduleOf('peaks.wgsl', mode, undefined, texts)
     const salt = `cost ${Object.keys(texts).length ? 'given' : 'library'} ${mode}`
     const fft = (entry: string, n: number) => pipeline(device, `${salt} ${entry} ${n}`, fftCode, { N: n }, entry)
+    // a text from before 22 Dec 2026 transforms one line a workgroup
+    const lineGroups = (n: number) => fftCode.includes('var<workgroup> lines: array<vec4f, N>') ? linePairs(n) : n
     const maps = (entry: string) => pipeline(device, `${salt} ${entry}`, mapsCode, {}, entry)
     const peak = (entry: string) => pipeline(device, `${salt} ${entry}`, peaksCode, {}, entry)
     const next = generator(20261226)
@@ -1216,16 +1218,16 @@ export const kernelCost = async (power: Power, runs: number, texts: Record<strin
       const u = keep(uniform(device, batchData(h, w, mapW, false))), items = keep(storage(device, itemsData(list)))
       const spec = keep(storage(device, list.length * h * (w / 2 + 1) * 8))
       kinds.windowMeans!.push([await fft('windowMeans', 960), [u, items, undefined, undefined, map, undefined, undefined, undefined, undefined, undefined, undefined, meansB], list.length])
-      kinds.rowsForward!.push([await fft('rowsForward', w), [u, items, tab(w).perm, tab(w).tw, map, meansB, tab(h).hann, tab(w).hann, spec], linePairs(h), list.length])
-      kinds.cols!.push([await fft('cols', h), [u, items, tab(h).perm, tab(h).tw, undefined, undefined, undefined, undefined, spec], linePairs(w / 2 + 1), list.length])
+      kinds.rowsForward!.push([await fft('rowsForward', w), [u, items, tab(w).perm, tab(w).tw, map, meansB, tab(h).hann, tab(w).hann, spec], lineGroups(h), list.length])
+      kinds.cols!.push([await fft('cols', h), [u, items, tab(h).perm, tab(h).tw, undefined, undefined, undefined, undefined, spec], lineGroups(w / 2 + 1), list.length])
       return spec
     }
     const inverse = async (h: number, w: number, n: number, spec: GPUBuffer, count: number) => {
       const u = keep(uniform(device, batchData(h, w, w, true)))
       const items = keep(storage(device, itemsData(Array.from({ length: n }, (_, i) => ({ map: 0, r0: 0, c0: 0, mean: 0, a: i, b: i, out: i })))))
       const cross = keep(storage(device, n * h * (w / 2 + 1) * 8)), surface = keep(storage(device, n * h * w * 4))
-      kinds.crossCols!.push([await fft('crossCols', h), [u, items, tab(h).perm, tab(h).tw, undefined, undefined, undefined, undefined, cross, spec, spec], linePairs(w / 2 + 1), n])
-      kinds.rowsInverse!.push([await fft('rowsInverse', w), [u, items, tab(w).perm, tab(w).tw, undefined, undefined, undefined, undefined, cross, undefined, undefined, surface], linePairs(h), n])
+      kinds.crossCols!.push([await fft('crossCols', h), [u, items, tab(h).perm, tab(h).tw, undefined, undefined, undefined, undefined, cross, spec, spec], lineGroups(w / 2 + 1), n])
+      kinds.rowsInverse!.push([await fft('rowsInverse', w), [u, items, tab(w).perm, tab(w).tw, undefined, undefined, undefined, undefined, cross, undefined, undefined, surface], lineGroups(h), n])
       const tilesN = Math.ceil(h * w / 2048)
       const pu = keep(uniform(device, peaksData(h, w, count)))
       const pitems = keep(storage(device, new Uint32Array(Array.from({ length: n }, (_, i) => [i, i * count, 0, 0]).flat())))

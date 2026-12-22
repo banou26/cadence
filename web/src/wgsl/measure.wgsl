@@ -62,7 +62,8 @@ fn across(a: vec4f, b: vec4f, inside: vec4<bool>) -> vec4f { return select(vec4f
 // neighbours are 32 pixels, each loaded once and without a branch: a tap at a time they were 80 loads, and the
 // Radeon 890M took nearly twice as long. This kernel is not pinned: a compiler may fuse a sum in the order it likes, and
 // it chose by the shape of the loads. The rows' fused steps are named as Apple's and AMD's had chosen them, the column
-// is left as it was: the only one of 36 forms that repeats the bits on both (web/NOTES.md, 22 Dec 2026).
+// is left as it was: the only one of 36 forms that repeats the bits on both. On NVIDIA the last bits of a track moved,
+// and no decision of 26 real shots with them (web/NOTES.md, 22 Dec 2026).
 fn bicubic(o: u32, ix: f32, iy: f32) -> vec3f {
   let x0 = floor(ix);
   let y0 = floor(iy);

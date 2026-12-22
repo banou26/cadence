@@ -11605,6 +11605,12 @@ forms that leave the fusing to its compiler agree with each other there, so
 the old kernel is the odd one. The cards already differed from each other
 by as much at this stage.
 
+26 real shots went through alpha.12 and through this kernel on the RTX 5090
+(`tools/stages-shots.ts`, `tools/stages-compare.ts`). Every decision and
+every held output is the same, 12 of the shots converted in both. Four
+shares moved in their fifth digit, the nearest to the limit from 0.51688 to
+0.51690 percent.
+
 One alignment of four pictures with six steps at full size, medians, ms:
 
 | Card | The card's work, before | after | Elapsed, before | after |

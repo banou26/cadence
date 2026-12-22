@@ -77,27 +77,33 @@ it.for(['default', 'low-power'] as const)('counts inside and off even when the c
   ])
 })
 
-// the marked pixels on both sides of a bar's edge between two blocks
-const BAR = 2 * 67 * 16
+// the marked pixels on both sides of a bar's edge between two blocks, and the blocks near it
+const BAR = 2 * 67 * 16, BESIDE = 4 * 68
 it.for(['default', 'low-power'] as const)('counts what keeps its place over a moving picture at two samples on %s', async (power) => {
   // In-between pictures lie up to 0.4 of a step away, so 2.4 px a frame carry nothing by a whole pixel, and the three
   // samples are too few for half a one.
   const r = await page.evaluate((p) => (window.order.stillGraphic as typeof stillGraphic)(p, [16, 2.4, 2.6]), power)
   expect(r.uncaptured).toEqual([])
-  expect(r.results.slice(0, 2)).toEqual([[0, 24 * 28 + BAR], [0, 0]])
+  expect(r.results.slice(0, 2)).toEqual([[0, 24 * 28 + BAR, 24 * 9 + BESIDE], [0, 0, 0]])
   expect(r.results[2]![1]).toBeGreaterThan(0)
 })
 
 it.for(['default', 'low-power'] as const)('counts it at the only sample of a shot too short for two on %s', async (power) => {
   const r = await page.evaluate((p) => (window.order.stillGraphic as typeof stillGraphic)(p, [16], [[2, 3, 4]]), power)
-  expect(r).toEqual({ results: [[0, 25 * 28 + BAR]], uncaptured: [] })
+  expect(r).toEqual({ results: [[0, 25 * 28 + BAR, 25 * 9 + BESIDE]], uncaptured: [] })
+})
+
+it.for(['default', 'low-power'] as const)('keeps nothing in place that stands still at less than half of the samples on %s', async (power) => {
+  // Everything is gone after frame 13, so four of the six samples find nothing.
+  const r = await page.evaluate((p) => (window.order.stillGraphic as typeof stillGraphic)(p, [16], [[2, 6, 14, 18, 22, 26]]), power)
+  expect(r).toEqual({ results: [[0, 22 * 28 + BAR, 0]], uncaptured: [] })
 })
 
 it.for(['default', 'low-power'] as const)('counts two samples closer than three frames only for a fast camera on %s', async (power) => {
   // Nothing is left at frame 20. It makes a second sample, so one alone does not decide.
   const r = await page.evaluate((p) => (window.order.stillGraphic as typeof stillGraphic)(p, [7.4, 7.6], [[10, 12, 20]]), power)
   expect(r.uncaptured).toEqual([])
-  expect(r.results[0]).toEqual([0, 0])
+  expect(r.results[0]).toEqual([0, 0, 0])
   expect(r.results[1]![1]).toBeGreaterThan(0)
 })
 
@@ -107,9 +113,9 @@ it.for(['default', 'low-power'] as const)('counts what is carried by half a pixe
     return [await run(p, [1.2, 1.3], [[2, 5, 8, 11]]), await run(p, [1.3], [[2, 5, 8]])] as const
   }, power)
   expect([...four.uncaptured, ...three.uncaptured]).toEqual([])
-  expect(four.results[0]).toEqual([0, 0])
+  expect(four.results[0]).toEqual([0, 0, 0])
   expect(four.results[1]![1]).toBeGreaterThan(0)
-  expect(three.results).toEqual([[0, 0]])
+  expect(three.results).toEqual([[0, 0, 0]])
 })
 
 it.for(['default', 'low-power'] as const)('the stationary RGB test counts each changed pixel once on %s', async (power) => {

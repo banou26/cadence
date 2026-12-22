@@ -252,7 +252,8 @@ export const motionContrast = async (power: Power) => {
 
 /** What `graphic` counts of squares over a flat picture, for a camera step of so many px a frame. The still track is
  * sampled at frames 2 and 6, then at 10 and 12, another track at frame 9. Each square has a block of 16 x 16 for itself. On the
- * right a bar stands still whose edge lies between two blocks: 16 pixels in each of them, 8 in those the frame cuts. */
+ * right a bar stands still whose edge lies between two blocks: 16 pixels in each of them, 8 in those the frame cuts. For
+ * each step: the count before the first sample, the count after the last, and the blocks of the zone to keep in place. */
 export const stillGraphic = async (power: Power, steps: number[], batches = [[2, 6], [10, 12]]) => {
   const g = await gpu(power)
   const always = [1, 13] as const
@@ -296,11 +297,14 @@ export const stillGraphic = async (power: Power, steps: number[], batches = [[2,
     const still = () => [1, 0, 0, 0, 1, 0, 0, 0, 1]
     const camera = (n: number, m: number) => [1, 0, step * (m - n), 0, 1, 0, 0, 0, 1]
     try {
-      const before = await card.graphic()
+      const before = (await card.graphic()).pixels
       for (const batch of batches) {
         await card.fronts(frame, [...batch.map((n) => ({ n, step: still, moving: false })), { n: 9, step: still, moving: true }], camera, 0.02)
       }
-      results.push([before, await card.graphic()])
+      const { pixels, zone } = await card.graphic()
+      let blocks = 0
+      for (let i = 0; zone && i < zone.length * 32; i++) blocks += zone[i >> 5]! >>> (i & 31) & 1
+      results.push([before, pixels, blocks])
     } finally {
       card.destroy()
       for (const b of frames.values()) b.destroy()

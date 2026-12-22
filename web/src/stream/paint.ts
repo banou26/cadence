@@ -8,7 +8,7 @@ import type { PlaybackShot } from './selection.ts'
 import { gpuWait } from '../completion.ts'
 import { largePicture, REFERENCE, type Size } from '../source/size.ts'
 import { nearest, timeOf } from '../record/timeline.ts'
-import { FAR, planOf, shotOf, sourcePlan } from '../render/host.ts'
+import { FAR, keptOf, planOf, shotOf, sourcePlan } from '../render/host.ts'
 import { directDrawer, engine } from '../render/index.ts'
 import { units16 } from '../source/host.ts'
 import { frameSource } from '../source/index.ts'
@@ -111,7 +111,7 @@ export const paintOn = async (g: Gpu, size: Size = REFERENCE, spawn?: () => Work
     }
     const render = async (plan: ReturnType<typeof planOf>, colour: DisplayColour, slot = 0) => {
       const { n } = plan
-      const prep = prepared === n ? undefined : e.prepare(n, shift)
+      const prep = prepared === n ? undefined : e.prepare(n, shift, keptOf(m, n))
       const out = e.outputDirect(plan, m.tau, shift)
       const encoder = g.device.createCommandEncoder()
       if (prep || out.job) {

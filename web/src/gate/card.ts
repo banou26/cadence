@@ -86,12 +86,13 @@ const ENTRY = 256
 
 /** The rows the card gives of an output between source frames, as the reference rows them (ev:601-604): shares by
  * `meanOf`, blobs the window maxima. */
-export const OWN = ['made up', 'moved', 'blob', 'ghost', 'ghost blob', 'stuck', 'stuck blob', 'torn blob', 'carried blob'] as const
+export const OWN = ['made up', 'moved', 'blob', 'ghost', 'ghost blob', 'stuck', 'stuck blob', 'torn blob', 'carried blob', 'border blob'] as const
 export type Own = Pick<Counts, typeof OWN[number]>
-/** The rows a moved attempt has as zeros by construction: `border blob`, `held back` and `held back twice` need a front
- * layer (`front`), and a moved attempt has none (cli:407 passes front=None, then ev:587-590 make them 0). `repetition`
- * (ev:602) the reference computes and never bounds (design 1.2): the tab does not make it. */
-export const UNLAYERED = { 'border blob': 0, 'held back': 0, 'held back twice': 0 } as const
+/** The rows a moved attempt has as zeros by construction: `held back` and `held back twice` need a front layer (`front`),
+ * and a moved attempt has none (cli:407 passes front=None, then ev:587-590 make them 0). So has `border blob`, the pixels
+ * of a moving layer that no other frame shows, unless a graphic is kept in place: then they are the picture's behind it.
+ * `repetition` (ev:602) the reference computes and never bounds (design 1.2): the tab does not make it. */
+export const UNLAYERED = { 'held back': 0, 'held back twice': 0 } as const
 /** One output's counts as the card gave them; `drag` (step 7) the (dragged, judged) of the `dragged` call that closes
  * at this output, where one does (moved.ts `Output.drag`), from a call every pass of which ran whole. */
 export type Read = {
@@ -99,6 +100,8 @@ export type Read = {
   badMost: number, ghostMost: number, stuckMost: number, tornMost: number, carriedMost: number,
   /** cli._bare in reference order, most in one window, total count and block depth. */
   bare: readonly [number, number, number],
+  /** With a graphic to keep in place: most of the pixels in one window that render.wgsl's `keep` doubts. */
+  doubtMost?: number,
   pieces?: (Fill & EdgePiece)[],
   drag?: readonly [number, number],
 }
@@ -106,7 +109,7 @@ export type Read = {
 export const ownOf = (r: Read, pixels = W * H): Own => ({
   'made up': meanOf(r.bad, pixels), 'moved': meanOf(r.apart, pixels), 'blob': r.badMost, 'ghost': meanOf(r.ghost, pixels),
   'ghost blob': r.ghostMost, 'stuck': meanOf(r.stuck, pixels), 'stuck blob': r.stuckMost, 'torn blob': r.tornMost,
-  'carried blob': r.carriedMost,
+  'carried blob': r.carriedMost, 'border blob': r.doubtMost ?? 0,
 })
 
 /** A whole row's counts: the card's and the zeros of UNLAYERED, every value the card must make a number given by it: the
@@ -770,11 +773,11 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
       const selective = stuck && selectPixels
       const follows = stuck && (selective || !followed)
       followed = !selective && (followed || follows)
-      // Without stuck, torn, carried or a border the only possible flag is
+      // Without stuck, torn, carried, a border or a kept graphic the only possible flag is
       // apart. It has a count in masks, but is excluded from all window maxima.
       const r = o.plan.rect
       const full = r && r[0] === 0 && r[1] === W && r[2] === 0 && r[3] === H
-      const passes: keyof typeof BANDED = stuck ? 'all' : full ? 'mask' : 'edge'
+      const passes: keyof typeof BANDED = stuck ? 'all' : full && !o.plan.kept ? 'mask' : 'edge'
       last = n
       return { kind: kindOf(o.plan), prepare, follows, followed, selective, passes, holds: before[k], detail: drags, drag: callAt[k] }
     })
@@ -1024,7 +1027,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
           pass.setBindGroup(0, m.detailBind!, [k * ENTRY])
           pass.dispatchWorkgroups(Math.ceil(W / 16), Math.ceil(p.rows / 16))
         } else if (u.kind === 'prepare') {
-          run(e.prepare(n, o.base), pass)
+          run(e.prepare(n, o.base, o.plan.kept), pass)
         } else if (u.job) {
           const out = e.outputOn(o.plan, o.tau, 'gate', o.base, seam ? {
             buffer: results, at: RESULTS + u.output * REACH_WORDS, counter: u.output * RESULT_WORDS + SEAM_REACH,
@@ -1195,6 +1198,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
         bad: o[COUNT + MASK.bad]!, ghost: o[COUNT + MASK.ghost]!, apart: o[COUNT + MASK.apart]!, stuck: o[COUNT + MASK.stuck]!, torn: o[COUNT + MASK.torn]!, carried: o[COUNT + MASK.carried]!,
         badMost: o[MOST + MASK.bad]!, ghostMost: o[MOST + MASK.ghost]!, stuckMost: o[MOST + MASK.stuck]!, tornMost: o[MOST + MASK.torn]!, carriedMost: o[MOST + MASK.carried]!,
         bare: [o[MOST + MASK.bare]!, o[COUNT + MASK.bare]!, o[BLOCK_DEPTH]!],
+        ...(outputs[k]!.plan.kept && { doubtMost: o[MOST + MASK.ghost]! }),
         ...(seam && { pieces: fills[k]!.map((p) => matchOf(readings, outputs[k]!.plan.n, p)) }),
         ...(drag && { drag }),
       })

@@ -82,12 +82,12 @@ describe('each check at each value', () => {
       expect(shot.lines).toEqual([`moved ruled out: ${patch[check]}`, ...(check === 'carried' ? ['layers are switched off: the held drawing is not tried under layers'] : [])])
     })
   }
-  it('torn: twice over TORN and a front torn at the frame\'s edge, each its own words', () => {
+  it('torn: twice over TORN and a moving picture torn at its edge, each its own words', () => {
     const twice = run({ 4.4: { 'torn blob': 30 }, 6.4: { 'torn blob': 17 } }, only('torn', 'skip'))
     expect(held(twice)).toEqual([[6.4, 'torn', 'a tear of 17 pixels held in place though a frame shows them moving, in a 15 px window of this output and of one shown within 24 frames, over 16']])
     const border = run({ 4.4: { 'border blob': 17 } }, only('torn', 'skip'))
-    expect(held(border)).toEqual([[4.4, 'torn', 'a moving drawing torn at the frame\'s edge: 17 pixels in the rows its track brings in that the other frame does not show, in a 15 px window of this output, over 16']])
-    expect(run({ 4.4: { 'border blob': 17 } }, only('torn', 'shot')).why).toBe('refused: a moving drawing torn at the frame\'s edge: 17 pixels in the rows its track brings in that the other frame does not show, in a 15 px window, over 16')
+    expect(held(border)).toEqual([[4.4, 'torn', 'a moving picture torn at its edge: 17 pixels that no other frame shows, in a 15 px window of this output, over 16']])
+    expect(run({ 4.4: { 'border blob': 17 } }, only('torn', 'shot')).why).toBe('refused: a moving picture torn at its edge: 17 pixels that no other frame shows, in a 15 px window, over 16')
     // at the bounds: nothing
     expect(run({ 4.4: { 'torn blob': 64, 'border blob': 16 }, 6.4: { 'torn blob': 16 } }, only('torn', 'skip')).held).toEqual([])
   })

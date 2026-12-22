@@ -48,7 +48,7 @@ export const selectionOf = (entry: Checked, offset: number, mode: CadenceMode): 
   if (m?.tracks.some((t) => t.model === 'homography')) return { reason: 'unsupported transform' }
   const { frames, first, outputs } = entry
   if (!m?.readings || m.readings.outputs.length !== outputs || !outputs) return { reason: 'incomplete motion check' }
-  const { readings, tracks, lead, tau } = m
+  const { readings, tracks, lead, tau, zone } = m
   let held = entry.moved?.held
   if ((mode === 'auto' || mode === 'strict') && entry.verdict !== 'moved') return { reason: entry.why ?? 'shot refused' }
   if (mode === 'strict' && held?.length) return { reason: held[0]!.why }
@@ -59,7 +59,7 @@ export const selectionOf = (entry: Checked, offset: number, mode: CadenceMode): 
     if (decision.verdict !== 'moved') return { reason: decision.why }
     held = decision.held.map(({ k, t, why }) => ({ k, t, why }))
   }
-  return { reason: 'moved', shot: { frames, first, outputs, verdict: 'moved', moved: { tracks, lead, tau, held } } }
+  return { reason: 'moved', shot: { frames, first, outputs, verdict: 'moved', moved: { tracks, lead, tau, held, zone } } }
 }
 
 /** The compact rendering plan, without the measurements used to derive it. */

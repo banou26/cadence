@@ -1,5 +1,5 @@
 createBindGroupLayout #1 [{"binding":0,"visibility":4,"texture":{"sampleType":"uint","viewDimension":"2d-array"}},{"binding":1,"visibility":4,"buffer":{"type":"read-only-storage"}},{"binding":2,"visibility":4,"buffer":{"type":"uniform"}},{"binding":3,"visibility":4,"buffer":{"type":"read-only-storage"}},{"binding":5,"visibility":4,"buffer":{"type":"storage"}},{"binding":6,"visibility":4,"buffer":{"type":"storage"}},{"binding":7,"visibility":4,"buffer":{"type":"storage"}},{"binding":8,"visibility":4,"buffer":{"type":"storage"}},{"binding":9,"visibility":4,"buffer":{"type":"storage"}},{"binding":10,"visibility":4,"buffer":{"type":"storage"}}]
-createShaderModule #2 render.wgsl fb6687fb
+createShaderModule #2 render.wgsl ae4d7ca2
 getCompilationInfo #2
 createPipelineLayout #3 #1
 createComputePipelineAsync #4 prepare layout #3 module #2 prepare {"REFERENCE":1}
@@ -13,188 +13,188 @@ createComputePipelineAsync #11 judge layout #3 module #2 judge {"REFERENCE":1}
 createComputePipelineAsync #12 fill layout #3 module #2 fill {"REFERENCE":1}
 createComputePipelineAsync #13 borderA layout #3 module #2 borderA {"REFERENCE":1}
 createComputePipelineAsync #14 borderB layout #3 module #2 borderB {"REFERENCE":1}
-createComputePipelineAsync #15 codes layout #3 module #2 codes {"REFERENCE":1}
-createComputePipelineAsync #16 repeated layout #3 module #2 repeated {"REFERENCE":1}
-createComputePipelineAsync #17 u16s layout #3 module #2 u16s {"REFERENCE":1}
-createComputePipelineAsync #18 u16s:repeat layout #3 module #2 u16s {"REFERENCE":1,"REPEAT":1}
-createTexture #19 1920x1080x32 rgba16uint 6
-createView #20 of #19 {"dimension":"2d-array"}
-createBuffer #21 458752 140
-writeBuffer #21 0 262144 37246f48
-writeBuffer #21 262144 196608 e008c9e1
-createBuffer #22 80 72
-createBuffer #23 33177600 140
-createBuffer #24 33177600 140
-createBuffer #25 33177600 140
+createComputePipelineAsync #15 compare layout #3 module #2 compare {"REFERENCE":1}
+createComputePipelineAsync #16 label layout #3 module #2 label {"REFERENCE":1}
+createComputePipelineAsync #17 keep layout #3 module #2 keep {"REFERENCE":1}
+createComputePipelineAsync #18 codes layout #3 module #2 codes {"REFERENCE":1}
+createComputePipelineAsync #19 repeated layout #3 module #2 repeated {"REFERENCE":1}
+createComputePipelineAsync #20 u16s layout #3 module #2 u16s {"REFERENCE":1}
+createComputePipelineAsync #21 u16s:repeat layout #3 module #2 u16s {"REFERENCE":1,"REPEAT":1}
+createTexture #22 1920x1080x32 rgba16uint 6
+createView #23 of #22 {"dimension":"2d-array"}
+createBuffer #24 458752 140
+writeBuffer #24 0 262144 37246f48
+writeBuffer #24 262144 196608 e008c9e1
+createBuffer #25 80 72
 createBuffer #26 33177600 140
 createBuffer #27 33177600 140
-createBuffer #28 16 140
-createBuffer #29 16 140
-createBuffer #30 16 140
+createBuffer #28 33177600 140
+createBuffer #29 33177600 140
+createBuffer #30 33177600 140
 createBuffer #31 16 140
 createBuffer #32 16 140
 createBuffer #33 16 140
-createBuffer #34 550640 140
-createBuffer #35 550640 140
-createBuffer #36 550640 140
-createBuffer #37 550640 140
-createBuffer #38 550640 140
-createBuffer #39 550640 140
-createBuffer #40 550640 140
-createBuffer #41 550640 140
-createBuffer #42 550640 140
-createBuffer #43 550640 140
-createBuffer #44 550640 140
-createBuffer #45 550640 140
-createBuffer #46 550640 140
-createBuffer #47 550640 140
-createBuffer #48 550640 140
-createBuffer #49 550640 140
-createBuffer #50 550640 140
-createBuffer #51 550640 140
-createBuffer #52 550640 140
-createBuffer #53 550640 140
-createBuffer #54 550640 140
-createBuffer #55 550640 140
-createBuffer #56 550640 140
-createBuffer #57 550640 140
-createBuffer #58 550640 140
-createBuffer #59 550640 140
-createBuffer #60 550640 140
-createBuffer #61 550640 140
-createBuffer #62 550640 140
-createBuffer #63 550640 140
-createBuffer #64 550640 140
-createBuffer #65 550640 140
-createBuffer #66 1648 140
-writeBuffer #22 0 80 ef79697b
-createBuffer #67 8294400 140
-createBuffer #68 16588800 140
-writeTexture #19 [0,0,0] 64 a9e47645 15360 1080 1920x1080x1
-writeTexture #19 [0,0,1] 64 f0cfd5f5 15360 1080 1920x1080x1
-writeTexture #19 [0,0,2] 64 4cf4a705 15360 1080 1920x1080x1
-writeTexture #19 [0,0,3] 64 2077f005 15360 1080 1920x1080x1
-writeTexture #19 [0,0,4] 64 bf42d245 15360 1080 1920x1080x1
-writeTexture #19 [0,0,5] 64 8858e505 15360 1080 1920x1080x1
-writeTexture #19 [0,0,6] 64 07c46205 15360 1080 1920x1080x1
-writeTexture #19 [0,0,7] 64 c4791e45 15360 1080 1920x1080x1
-writeTexture #19 [0,0,8] 64 b24d7345 15360 1080 1920x1080x1
-writeTexture #19 [0,0,9] 64 7fbe78c5 15360 1080 1920x1080x1
-writeTexture #19 [0,0,10] 64 2ab84c05 15360 1080 1920x1080x1
-writeTexture #19 [0,0,11] 64 be3e3c5d 15360 1080 1920x1080x1
-writeBuffer #34 0 10640 fc519597
-createBindGroup #69 layout #1 0:#20 1:buffer #21 2:buffer #22 3:buffer #34 5:buffer #28 6:buffer #23 7:buffer #30 8:buffer #31 9:buffer #32 10:buffer #33
-createBindGroup #70 layout #1 0:#20 1:buffer #21 2:buffer #22 3:buffer #34 5:buffer #28 6:buffer #29 7:buffer #30 8:buffer #31 9:buffer #32 10:buffer #66
-createCommandEncoder #71
-beginComputePass of #71
+createBuffer #34 16 140
+createBuffer #35 16 140
+createBuffer #36 16 140
+createBuffer #37 552272 140
+createBuffer #38 552272 140
+createBuffer #39 552272 140
+createBuffer #40 552272 140
+createBuffer #41 552272 140
+createBuffer #42 552272 140
+createBuffer #43 552272 140
+createBuffer #44 552272 140
+createBuffer #45 552272 140
+createBuffer #46 552272 140
+createBuffer #47 552272 140
+createBuffer #48 552272 140
+createBuffer #49 552272 140
+createBuffer #50 552272 140
+createBuffer #51 552272 140
+createBuffer #52 552272 140
+createBuffer #53 552272 140
+createBuffer #54 552272 140
+createBuffer #55 552272 140
+createBuffer #56 552272 140
+createBuffer #57 552272 140
+createBuffer #58 552272 140
+createBuffer #59 552272 140
+createBuffer #60 552272 140
+createBuffer #61 552272 140
+createBuffer #62 552272 140
+createBuffer #63 552272 140
+createBuffer #64 552272 140
+createBuffer #65 552272 140
+createBuffer #66 552272 140
+createBuffer #67 552272 140
+createBuffer #68 552272 140
+createBuffer #69 1648 140
+writeBuffer #25 0 80 ef79697b
+createBuffer #70 8294400 140
+createBuffer #71 16588800 140
+writeTexture #22 [0,0,0] 64 a9e47645 15360 1080 1920x1080x1
+writeTexture #22 [0,0,1] 64 f0cfd5f5 15360 1080 1920x1080x1
+writeTexture #22 [0,0,2] 64 4cf4a705 15360 1080 1920x1080x1
+writeTexture #22 [0,0,3] 64 2077f005 15360 1080 1920x1080x1
+writeTexture #22 [0,0,4] 64 bf42d245 15360 1080 1920x1080x1
+writeTexture #22 [0,0,5] 64 8858e505 15360 1080 1920x1080x1
+writeTexture #22 [0,0,6] 64 07c46205 15360 1080 1920x1080x1
+writeTexture #22 [0,0,7] 64 c4791e45 15360 1080 1920x1080x1
+writeTexture #22 [0,0,8] 64 b24d7345 15360 1080 1920x1080x1
+writeTexture #22 [0,0,9] 64 7fbe78c5 15360 1080 1920x1080x1
+writeTexture #22 [0,0,10] 64 2ab84c05 15360 1080 1920x1080x1
+writeTexture #22 [0,0,11] 64 be3e3c5d 15360 1080 1920x1080x1
+writeBuffer #37 0 10640 fc519597
+createBindGroup #72 layout #1 0:#23 1:buffer #24 2:buffer #25 3:buffer #37 5:buffer #31 6:buffer #26 7:buffer #33 8:buffer #34 9:buffer #35 10:buffer #36
+createBindGroup #73 layout #1 0:#23 1:buffer #24 2:buffer #25 3:buffer #37 5:buffer #31 6:buffer #32 7:buffer #33 8:buffer #34 9:buffer #35 10:buffer #69
+createCommandEncoder #74
+beginComputePass of #74
   setPipeline #4
-  setBindGroup 0 #69
+  setBindGroup 0 #72
   dispatchWorkgroups 120 68
   setPipeline #8
-  setBindGroup 0 #70
+  setBindGroup 0 #73
   dispatchWorkgroups 2
   end
-finish #72 of #71
-submit #72
-writeBuffer #35 10640 36000 3257a296
-writeBuffer #35 226640 24000 771111a1
-writeBuffer #35 514640 36000 8fe2177a
-writeBuffer #35 0 10640 bf8fdb7b
-createBindGroup #73 layout #1 0:#20 1:buffer #21 2:buffer #22 3:buffer #35 5:buffer #23 6:buffer #24 7:buffer #30 8:buffer #31 9:buffer #32 10:buffer #33
-createBindGroup #74 layout #1 0:#20 1:buffer #21 2:buffer #22 3:buffer #35 5:buffer #24 6:buffer #25 7:buffer #30 8:buffer #31 9:buffer #32 10:buffer #33
-createBindGroup #75 layout #1 0:#20 1:buffer #21 2:buffer #22 3:buffer #35 5:buffer #28 6:buffer #29 7:buffer #25 8:buffer #26 9:buffer #27 10:buffer #66
-createBindGroup #76 layout #1 0:#20 1:buffer #21 2:buffer #22 3:buffer #35 5:buffer #28 6:buffer #29 7:buffer #25 8:buffer #26 9:buffer #27 10:buffer #67
-createCommandEncoder #77
-beginComputePass of #77
-  setPipeline #5
-  setBindGroup 0 #73
-  dispatchWorkgroups 120 68
-  setPipeline #6
-  setBindGroup 0 #74
-  dispatchWorkgroups 120 68
-  setPipeline #9
-  setBindGroup 0 #75
-  dispatchWorkgroups 1
-  setPipeline #10
-  setBindGroup 0 #75
-  dispatchWorkgroups 40
-  setPipeline #11
-  setBindGroup 0 #75
-  dispatchWorkgroups 60 96
-  setPipeline #12
-  setBindGroup 0 #75
-  dispatchWorkgroups 40
-  setPipeline #13
-  setBindGroup 0 #75
-  dispatchWorkgroups 40
-  setPipeline #14
-  setBindGroup 0 #75
-  dispatchWorkgroups 40
-  setPipeline #15
-  setBindGroup 0 #76
-  dispatchWorkgroups 120 68
-  end
-finish #78 of #77
-submit #78
-writeBuffer #36 10640 36000 3257a296
-writeBuffer #36 226640 24000 771111a1
-writeBuffer #36 514640 36000 8fe2177a
-writeBuffer #36 0 10640 bcb8e65f
-createBindGroup #79 layout #1 0:#20 1:buffer #21 2:buffer #22 3:buffer #36 5:buffer #28 6:buffer #29 7:buffer #25 8:buffer #26 9:buffer #27 10:buffer #68
+finish #75 of #74
+submit #75
+writeBuffer #38 12272 36000 3257a296
+writeBuffer #38 228272 24000 771111a1
+writeBuffer #38 516272 36000 8fe2177a
+writeBuffer #38 0 10640 bf8fdb7b
+createBindGroup #76 layout #1 0:#23 1:buffer #24 2:buffer #25 3:buffer #38 5:buffer #26 6:buffer #27 7:buffer #33 8:buffer #34 9:buffer #35 10:buffer #36
+createBindGroup #77 layout #1 0:#23 1:buffer #24 2:buffer #25 3:buffer #38 5:buffer #27 6:buffer #28 7:buffer #33 8:buffer #34 9:buffer #35 10:buffer #36
+createBindGroup #78 layout #1 0:#23 1:buffer #24 2:buffer #25 3:buffer #38 5:buffer #31 6:buffer #32 7:buffer #28 8:buffer #29 9:buffer #30 10:buffer #69
+createBindGroup #79 layout #1 0:#23 1:buffer #24 2:buffer #25 3:buffer #38 5:buffer #31 6:buffer #32 7:buffer #28 8:buffer #29 9:buffer #30 10:buffer #70
 createCommandEncoder #80
 beginComputePass of #80
-  setPipeline #17
+  setPipeline #5
+  setBindGroup 0 #76
+  dispatchWorkgroups 120 68
+  setPipeline #6
+  setBindGroup 0 #77
+  dispatchWorkgroups 120 68
+  setPipeline #9
+  setBindGroup 0 #78
+  dispatchWorkgroups 1
+  setPipeline #10
+  setBindGroup 0 #78
+  dispatchWorkgroups 40
+  setPipeline #11
+  setBindGroup 0 #78
+  dispatchWorkgroups 60 96
+  setPipeline #12
+  setBindGroup 0 #78
+  dispatchWorkgroups 40
+  setPipeline #13
+  setBindGroup 0 #78
+  dispatchWorkgroups 40
+  setPipeline #14
+  setBindGroup 0 #78
+  dispatchWorkgroups 40
+  setPipeline #18
   setBindGroup 0 #79
   dispatchWorkgroups 120 68
   end
 finish #81 of #80
 submit #81
-writeBuffer #37 10640 12000 f4077cf6
-writeBuffer #37 226640 12000 c813da21
-writeBuffer #37 0 10640 3684010a
-createBindGroup #82 layout #1 0:#20 1:buffer #21 2:buffer #22 3:buffer #37 5:buffer #23 6:buffer #25 7:buffer #30 8:buffer #31 9:buffer #32 10:buffer #33
-createBindGroup #83 layout #1 0:#20 1:buffer #21 2:buffer #22 3:buffer #37 5:buffer #28 6:buffer #29 7:buffer #25 8:buffer #26 9:buffer #27 10:buffer #66
-createBindGroup #84 layout #1 0:#20 1:buffer #21 2:buffer #22 3:buffer #37 5:buffer #28 6:buffer #29 7:buffer #25 8:buffer #26 9:buffer #27 10:buffer #67
-createCommandEncoder #85
-beginComputePass of #85
-  setPipeline #7
+writeBuffer #39 12272 36000 3257a296
+writeBuffer #39 228272 24000 771111a1
+writeBuffer #39 516272 36000 8fe2177a
+writeBuffer #39 0 10640 bcb8e65f
+createBindGroup #82 layout #1 0:#23 1:buffer #24 2:buffer #25 3:buffer #39 5:buffer #31 6:buffer #32 7:buffer #28 8:buffer #29 9:buffer #30 10:buffer #71
+createCommandEncoder #83
+beginComputePass of #83
+  setPipeline #20
   setBindGroup 0 #82
   dispatchWorkgroups 120 68
+  end
+finish #84 of #83
+submit #84
+writeBuffer #40 12272 12000 f4077cf6
+writeBuffer #40 228272 12000 c813da21
+writeBuffer #40 0 10640 3684010a
+createBindGroup #85 layout #1 0:#23 1:buffer #24 2:buffer #25 3:buffer #40 5:buffer #26 6:buffer #28 7:buffer #33 8:buffer #34 9:buffer #35 10:buffer #36
+createBindGroup #86 layout #1 0:#23 1:buffer #24 2:buffer #25 3:buffer #40 5:buffer #31 6:buffer #32 7:buffer #28 8:buffer #29 9:buffer #30 10:buffer #69
+createBindGroup #87 layout #1 0:#23 1:buffer #24 2:buffer #25 3:buffer #40 5:buffer #31 6:buffer #32 7:buffer #28 8:buffer #29 9:buffer #30 10:buffer #70
+createCommandEncoder #88
+beginComputePass of #88
+  setPipeline #7
+  setBindGroup 0 #85
+  dispatchWorkgroups 120 68
   setPipeline #9
-  setBindGroup 0 #83
+  setBindGroup 0 #86
   dispatchWorkgroups 1
   setPipeline #10
-  setBindGroup 0 #83
+  setBindGroup 0 #86
   dispatchWorkgroups 519
   setPipeline #11
-  setBindGroup 0 #83
+  setBindGroup 0 #86
   dispatchWorkgroups 60 96
   setPipeline #12
-  setBindGroup 0 #83
+  setBindGroup 0 #86
   dispatchWorkgroups 519
   setPipeline #13
-  setBindGroup 0 #83
+  setBindGroup 0 #86
   dispatchWorkgroups 519
   setPipeline #14
-  setBindGroup 0 #83
+  setBindGroup 0 #86
   dispatchWorkgroups 519
-  setPipeline #15
-  setBindGroup 0 #84
+  setPipeline #18
+  setBindGroup 0 #87
   dispatchWorkgroups 120 68
   end
-finish #86 of #85
-submit #86
-destroy #21
-destroy #22
-destroy #23
+finish #89 of #88
+submit #89
 destroy #24
 destroy #25
 destroy #26
 destroy #27
-destroy #66
 destroy #28
 destroy #29
 destroy #30
+destroy #69
 destroy #31
 destroy #32
 destroy #33
@@ -230,4 +230,7 @@ destroy #62
 destroy #63
 destroy #64
 destroy #65
-destroy #19
+destroy #66
+destroy #67
+destroy #68
+destroy #22

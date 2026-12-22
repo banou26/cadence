@@ -58,7 +58,7 @@ describe('the gate with bands', () => {
     expect(at({ 'torn blob': 60 }).verdict).toBe('moved')
     expect(at({ 'torn blob': 61 }).why).toMatch(/^refused: within 4 of 64: a tear of 61 .* of one output, over 64$/)
     expect(at({ 'border blob': 15 }).verdict).toBe('moved')
-    expect(at({ 'border blob': 16 }).why).toMatch(/^refused: within 1 of 16: a moving drawing torn/)
+    expect(at({ 'border blob': 16 }).why).toMatch(/^refused: within 1 of 16: a moving picture torn/)
     const twice = (v: number) => decide([out(0.5, { 'torn blob': 30 }), out(1.5, { 'torn blob': v })], banded(bands))
     expect(twice(14).verdict).toBe('moved')
     expect(twice(15)).toMatchObject({ stop: 1, why: expect.stringMatching(/^refused: within 2 of 16: a tear of 15 .* two outputs/) })

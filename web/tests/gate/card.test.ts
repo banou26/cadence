@@ -207,8 +207,10 @@ describe('the rows: shares by meanOf, and a row a later step must complete', () 
   it('a share is the count\'s float32 mean; the blobs the window maxima', () => {
     expect(ownOf(read)).toEqual({
       'made up': meanOf(1234, W * H), 'moved': meanOf(227057, W * H), 'blob': 101, 'ghost': meanOf(5, W * H), 'ghost blob': 3,
-      'stuck': meanOf(77, W * H), 'stuck blob': 40, 'torn blob': 2, 'carried blob': 7,
+      'stuck': meanOf(77, W * H), 'stuck blob': 40, 'torn blob': 2, 'carried blob': 7, 'border blob': 0,
     })
+    // with a graphic to keep in place: the pixels that no other frame shows behind it
+    expect(ownOf({ ...read, doubtMost: 18 })['border blob']).toBe(18)
   })
 
   it('(the review of step 4, b; step 6) the card\'s rows, carried blob among them, make a row; the rows a moved attempt has as 0 by construction are 0, repetition absent', () => {
@@ -216,11 +218,11 @@ describe('the rows: shares by meanOf, and a row a later step must complete', () 
     const c = countsOf(own)
     expect(c.moved).toBe(meanOf(9, W * H))
     expect([c['carried blob'], c['border blob'], c['held back'], c['held back twice']]).toEqual([7, 0, 0, 0])
-    expect(UNLAYERED).toEqual({ 'border blob': 0, 'held back': 0, 'held back twice': 0 })
+    expect(UNLAYERED).toEqual({ 'held back': 0, 'held back twice': 0 })
     expect('repetition' in c).toBe(false)
     // a row the card did not measure is never a zero
     expect(() => countsOf({ ...own, 'carried blob': Number.NaN })).toThrow('the row has no carried blob')
-    for (const k of ['stuck', 'stuck blob', 'torn blob', 'carried blob'] as const) {
+    for (const k of ['stuck', 'stuck blob', 'torn blob', 'carried blob', 'border blob'] as const) {
       const { [k]: _, ...less } = own
       expect(() => countsOf(less as typeof own)).toThrow(`the row has no ${k}`)
     }

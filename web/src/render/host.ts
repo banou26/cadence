@@ -72,6 +72,10 @@ export type Reading = {
   positions?: Positions
 }
 
+/** A graphic that keeps its place over the moving picture (render.wgsl `keep`): the blocks near it, and the frames that
+ * tell it from the picture: how frame n's pixels are read in each, and in an output's plan how it is moved to the instant. */
+export type Kept = { zone: Uint32Array, beside: { m: number, judge: Move, move?: Move }[] }
+
 export type Plan = {
   /** the lead's move, its index among the tracks, and what frame n shows under it where that is a rectangle */
   t: number, n: number, other: number | undefined, lead: Move, leadTrack: number, rect?: Rect
@@ -84,6 +88,7 @@ export type Plan = {
   /** where it is not (a zoom): output pixels it surely shows (`innerOf`), which the border's passes need not visit */
   inner?: Rect
   candidates: Candidate[], readings: Reading[]
+  kept?: Kept
   /** sample(track, t) of every track */
   samples: Matrix[]
 }
@@ -246,12 +251,40 @@ const displayGrid = ([h, w]: Track['size'], display?: Size) => {
 
 /** The shot's tracks, curves, treatment of thin strips and optional presentation raster, made once. */
 export const shotOf = (shot: Shot, fill?: Policy['fill'], display?: Size) => {
-  const { tracks, lead, tau } = shot.moved!
+  const { tracks, lead, tau, zone } = shot.moved!
   const grid = display && displayGrid(tracks[lead]!.size, display)
   return { tracks, lead, tau, curves: tracks.map((t) => curveOf(t)), count: shot.frames[1] - shot.frames[0] + 1,
-    ...(fill && { fill }), ...(grid && { grid }) }
+    ...(fill && { fill }), ...(grid && { grid }), ...(zone && { zone }) }
 }
 export type Moved = ReturnType<typeof shotOf> & { measureEdge?: boolean }
+
+const leadAt = ({ tracks, lead, grid }: Moved, n: number) => {
+  const m = matrixOf(tracks[lead]!, n)
+  return grid ? grid.project(m) : m
+}
+
+/** What frame n's pixels near a still graphic are judged by: on each side the nearest frame, of three, whose picture lies a
+ * pixel or more further along. Without one the camera is too slow for the graphic to be seen moving. */
+export const keptOf = (s: Moved, n: number): Kept | undefined => {
+  if (!s.zone) return
+  const [h, w] = s.grid?.size ?? s.tracks[s.lead]!.size
+  const back = inv3(leadAt(s, n))
+  const beside: Kept['beside'] = []
+  for (const side of [-1, 1]) {
+    for (let m = n + side; m >= 0 && m < s.count && Math.abs(m - n) <= 3; m += side) {
+      const a = mul(leadAt(s, m), back)
+      const far = Math.max(...[0, w - 1].flatMap((x) => [0, h - 1].map((y) => {
+        const z = a[6]! * x + a[7]! * y + a[8]!
+        const dx = (a[0]! * x + a[1]! * y + a[2]!) / z - x, dy = (a[3]! * x + a[4]! * y + a[5]!) / z - y
+        return dx * dx + dy * dy
+      })))
+      if (far < 1) continue
+      beside.push({ m, judge: moveOf(a) })
+      break
+    }
+  }
+  return beside.length ? { zone: s.zone, beside } : undefined
+}
 
 const matrixAt = (tracks: Track[], curves: Curve[], t: number) => tracks.map((track, i) => sample(track, t, curves[i]))
 
@@ -326,9 +359,16 @@ export const planOf = (s: Moved, t: number, keepAll = false): Plan => {
       })
     })
   }
+  // In every plan of frame n or in none, since what is prepared once a source frame depends on it.
+  const kept = keptOf(s, n)
+  if (kept) {
+    for (const b of kept.beside) b.move = moveOf(mul(leadAt(s, b.m), inverses[lead]!))
+    // the frame on the instant's side first
+    kept.beside.sort((p, q) => Math.sign(t - n) * (q.m - p.m))
+  }
   const inner = rect ? undefined : innerOf(a, size)
   const own = s.fill === 'own' ? ownMask(a, size) : 0
-  return { t, n, other: now.find((f) => f !== n), lead: move, leadTrack: lead, own, measureEdge: s.measureEdge, rect, ...(rect && { sides: sidesOf(a, size) }), ...(inner && { inner }), candidates, readings, samples }
+  return { t, n, other: now.find((f) => f !== n), lead: move, leadTrack: lead, own, measureEdge: s.measureEdge, rect, ...(rect && { sides: sidesOf(a, size) }), ...(inner && { inner }), candidates, readings, ...(kept && { kept }), samples }
 }
 
 /** The host's model of the card's texel() for the tab's own bytes (render.wgsl): each byte through UNIT, each product

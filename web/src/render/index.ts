@@ -3,7 +3,7 @@
 
 import type { Gpu } from '../device.ts'
 import type { Weighted } from '../submit.ts'
-import type { Move, Plan } from './host.ts'
+import type { Kept, Move, Plan } from './host.ts'
 import type { Repair } from '../source/host.ts'
 
 import { moduleOf } from '../device.ts'
@@ -20,7 +20,10 @@ export const LAYERS = 32
 const layersOf = (size: Size) => largePicture(size) ? 2 * FAR + 1 : LAYERS
 export const MOVE_WORDS = 36
 const CANDIDATE_WORDS = 4 + 2 * MOVE_WORDS
-const PLAN_WORDS = 8 + MOVE_WORDS + CANDIDATES * CANDIDATE_WORDS + READINGS * (8 + MOVE_WORDS)
+/** The plan's words up to those of a kept graphic (render.wgsl `beside`, `zone`), which only its own plans write. */
+const KEPT_AT = 8 + MOVE_WORDS + CANDIDATES * CANDIDATE_WORDS + READINGS * (8 + MOVE_WORDS)
+const ZONE_AT = KEPT_AT + 2 * CANDIDATE_WORDS
+const PLAN_WORDS = ZONE_AT + 256
 // One sample position per column and row, followed by three words per side coordinate.
 const layoutOf = ({ width, height }: Size) => {
   const POSITIONS = width + height
@@ -119,7 +122,7 @@ const makePipelines = async (device: GPUDevice, source: Store, size: Size): Prom
     })
     pipes.set(entry, pipe)
   }
-  await Promise.all(['prepare', 'rows', 'columns', 'zoom', 'clearTally', 'clearRefused', 'need', 'judge', 'fill', 'borderA', 'borderB', 'codes', 'repeated', 'u16s'].map((e) => make(e)))
+  await Promise.all(['prepare', 'rows', 'columns', 'zoom', 'clearTally', 'clearRefused', 'need', 'judge', 'fill', 'borderA', 'borderB', 'compare', 'label', 'keep', 'codes', 'repeated', 'u16s'].map((e) => make(e)))
   await make('u16s:repeat', { REPEAT: 1 })
   return { layout, pipes }
 }
@@ -216,17 +219,25 @@ export const engine = async (g: Gpu, source: Store, table?: Float32Array, slots 
 
   /** The plan's words, into the next slot; `n` the frame whose layer is `plan.layer`. A plan's frames are its shot's,
    * the store's are `base` + those. */
-  const writePlan = (n: number, plan?: Plan, tau = 0, base = 0, reach = 0, upload: 'complete' | 'border' | 'lead' = 'complete') => {
+  const writePlan = (n: number, plan?: Plan, tau = 0, base = 0, reach = 0, upload: 'complete' | 'border' | 'lead' = 'complete', kept = plan?.kept) => {
     alive()
     const s = plans[slot]!
     slot = (slot + 1) % slots
     s.job = ++jobs
-    const words = new ArrayBuffer((upload === 'lead' ? 8 + MOVE_WORDS : PLAN_WORDS) * 4)
+    const words = new ArrayBuffer((kept ? PLAN_WORDS : upload === 'lead' ? 8 + MOVE_WORDS : KEPT_AT) * 4)
     const u = new Uint32Array(words), f = new Float32Array(words), i = new Int32Array(words)
     f[0] = 0
     f[1] = tau
     f[2] = NEAR32
     u[3] = layerOf(base + n)
+    kept?.beside.forEach((b, k) => {
+      const at = KEPT_AT + k * CANDIDATE_WORDS
+      u[at] = layerOf(base + b.m)
+      i[at + 1] = b.m - n
+      if (b.move) writeMove(u, f, i, at + 4, b.move)
+      writeMove(u, f, i, at + 4 + MOVE_WORDS, b.judge)
+    })
+    if (kept) u.set(kept.zone, ZONE_AT)
     if (plan) {
       if (plan.candidates.length > CANDIDATES || plan.readings.length > READINGS) throw new Error('render: too many candidates or readings')
       u[4] = plan.candidates.length
@@ -309,15 +320,17 @@ export const engine = async (g: Gpu, source: Store, table?: Float32Array, slots 
   const frame16: [number, number] = [Math.ceil(W / 16), Math.ceil(H / 16)]
 
   /** The working values of frame n into P: once a source frame. The border's judging starts afresh with it (a frame's
-   * judging holds for every output of frame n, render.wgsl). */
-  const prepare = (n: number, base = 0): Weighted => {
-    const s = writePlan(n, undefined, 0, base)
+   * judging holds for every output of frame n, render.wgsl), and so do the marks of a graphic that keeps its place. */
+  const prepare = (n: number, base = 0, kept?: Kept): Weighted => {
+    const s = writePlan(n, undefined, 0, base, 0, 'complete', kept)
     const bindGroup = group(s, { dst: P })
     const clear = group(s, { out: tally })
+    const marks = kept ? group(s, { src: P, dst: tmp, out: tally }) : undefined
     return (pass) => {
       current(s)
       run(pass, 'prepare', bindGroup, frame16)
       run(pass, 'clearTally', clear, [Math.ceil(TALLY_WORDS / 256)])
+      if (marks) for (const entry of ['compare', 'label']) run(pass, entry, marks, frame16)
     }
   }
 
@@ -380,6 +393,7 @@ export const engine = async (g: Gpu, source: Store, table?: Float32Array, slots 
       passes.push(['borderA', b, groups])
       if (target !== 'gate') passes.push(['borderB', b, groups])
     }
+    if (plan.kept && moved !== P) passes.push(['keep', buffers('keep', { src: P, moved, out: tally }), frame16])
     if (packed) passes.push(['codes', group(s, { moved, v: sideV, n: sideN, out: target }), frame16])
     const job: Weighted = [(pass) => {
       current(s)

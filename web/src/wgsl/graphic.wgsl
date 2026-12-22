@@ -2,7 +2,8 @@
 // lyrics. A pan that carries the whole picture would shake it. At a sample of the still track markGraphic marks the
 // pixels that belong to one: sharp, shown in place by a neighbour, claimed by the camera's step in neither, and carried
 // by half a pixel or more. A drawing that moves or is redrawn is marked somewhere else at the next sample. countGraphic
-// sums the pixels marked often enough. Compiled after evidence.wgsl.
+// sums the pixels marked often enough. Compiled after evidence.wgsl. A pixel's word in `list` holds what its marks count
+// for in the low byte, and above it how many there were, whatever the carry.
 
 // Marked pixels that a block of 16 x 16 may hold as noise. A bar's edge along the block's side marks 16 (a 4:3 picture's side
 // bars are 240 px wide), and a few of those can be missing.
@@ -29,21 +30,36 @@ fn markGraphic(@builtin(global_invocation_id) g: vec3u) {
   if (((masks[i] | masks[W * H + i]) & 3u) != 1u) { return; }
   let at = vec2i(i32(g.x), i32(y));
   let far = max(carry(u.back, at.x, at.y), carry(u.front, at.x, at.y));
-  if (far == 0u) { return; }
   let r = joinedRange(joinedRange(twoRanges(0u, at.x, at.y - 1)[0], twoRanges(0u, at.x, at.y)[0]), twoRanges(0u, at.x, at.y + 1)[0]);
-  if (amax3(pin3(r.hi - r.lo, u.zero)) > u.off) { list[i] += far; }
+  if (amax3(pin3(r.hi - r.lo, u.zero)) > u.off) { list[i] += far + 256u; }
 }
 
+// The graphic's pixels, those of them with `marked` marks or more, then a bit for each block that holds some.
+var<workgroup> found: atomic<u32>;
 var<workgroup> lasting: atomic<u32>;
 @compute @workgroup_size(16, 16)
 fn countGraphic(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_index) li: u32) {
-  if (li == 0u) { atomicStore(&lasting, 0u); }
+  if (li == 0u) {
+    atomicStore(&found, 0u);
+    atomicStore(&lasting, 0u);
+  }
   workgroupBarrier();
   let y = g.y + u.y0;
-  if (g.x < W && y < H && list[y * W + g.x] >= u.at) { atomicAdd(&lasting, 1u); }
+  if (g.x < W && y < H) {
+    let word = list[y * W + g.x];
+    if ((word & 255u) >= u.at) {
+      atomicAdd(&found, 1u);
+      if ((word >> 8u) >= u.p0) { atomicAdd(&lasting, 1u); }
+    }
+  }
   workgroupBarrier();
   if (li == 0u) {
-    let pixels = atomicLoad(&lasting);
-    if (pixels > SPECKS) { atomicAdd(&counts[0], pixels); }
+    let pixels = atomicLoad(&found);
+    if (pixels > SPECKS) {
+      let block = y / 16u * (W / 16u) + g.x / 16u;
+      atomicAdd(&counts[0], pixels);
+      atomicAdd(&counts[1], atomicLoad(&lasting));
+      atomicOr(&counts[2u + (block >> 5u)], 1u << (block & 31u));
+    }
   }
 }

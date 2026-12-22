@@ -325,12 +325,15 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
     dueUntil?: number, wantedUntil?: number, cardThrows?: boolean, inTime?: boolean
     /** (the review of 8b) the call output whose dragged pair the card does not give back */
     noPair?: number, edge?: boolean, refuse?: boolean, submitMs?: number
+    /** the blocks near a graphic to keep in place */
+    zone?: Uint32Array
   }
   const calls = [...new Set(callsOf(instants.map((t) => nearest(t, COUNT))))]
   const run = async (o: Setup = {}) => {
     const r = recorder({ timestamps: true })
     const rgba = r.g.device.createBuffer({ size: 16, usage: 4 })
     const ranges: [number, number][] = [], puts: number[] = [], rooms: number[] = [], kinds: unknown[] = []
+    const zones = new Set<Uint32Array | undefined>()
     let given = 0, submits = 0, abandoned = 0
     let submitMs: number | undefined
     let late: ((n: number, b: GPUBuffer, k: Kind) => void) | undefined
@@ -357,6 +360,7 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
           submits++
           await opts?.pace?.()
           const taken = jobs.slice(0, 5)
+          for (const j of taken) zones.add(j.plan.kept?.zone)
           for (const j of taken) for (const m of [j.plan.n, ...j.plan.candidates.map((c) => c.m)]) e.layerOf(m)
           stats.batches++
           return taken.map((j) => ({
@@ -382,7 +386,7 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
       },
     }
     const g = await gateShot({
-      g: r.g, count: COUNT, first: FIRST, m: { tracks: [pan(COUNT)], lead: 0, tau: 0.01, kind: o.kind ?? KIND }, ask, make, every: 1,
+      g: r.g, count: COUNT, first: FIRST, m: { tracks: [pan(COUNT)], lead: 0, tau: 0.01, kind: o.kind ?? KIND, zone: o.zone }, ask, make, every: 1,
       wanted: () => !(hanging && o.onHang === 'left') && (o.wantedUntil === undefined || submits < o.wantedUntil),
       read: async (first, last, each) => {
         ranges.push([first, last])
@@ -400,7 +404,7 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
     // a frame of the range given up that comes after the end goes nowhere
     late?.(FIRST + (o.hangAt ?? 0), rgba, KIND)
     rgba.destroy()
-    return { g, r, ranges, puts, rooms, given, abandoned, kinds, order, atRoom, submitMs, alive: r.made.filter((x) => !x.destroyed) }
+    return { g, r, ranges, puts, rooms, given, abandoned, kinds, order, atRoom, submitMs, zones: [...zones], alive: r.made.filter((x) => !x.destroyed) }
   }
 
   it('passes the live player’s shorter submission target without changing the readings', async () => {
@@ -409,6 +413,17 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
     expect(reference.submitMs).toBeUndefined()
     expect(live.submitMs).toBe(12)
     expect(live.g.entry).toEqual(reference.g.entry)
+  })
+
+  it('judges every output with the graphic kept in place, and hands its blocks on, converted or refused', async () => {
+    const zone = new Uint32Array(256).fill(1)
+    const kept = await run({ zone }), refused = await run({ zone, refuse: true })
+    expect([kept.zones, refused.zones]).toEqual([[zone], [zone]])
+    expect(kept.g.entry!.moved!.zone).toBe(zone)
+    expect(refused.g.entry!.tried!.zone).toBe(zone)
+    const plain = await run()
+    expect(plain.zones).toEqual([undefined])
+    expect(plain.g.entry!.moved!.zone).toBeUndefined()
   })
 
   // (the review of 8b, 1) the room asked BEFORE the attempt allocates anything: at the room, only the test's own RGBA

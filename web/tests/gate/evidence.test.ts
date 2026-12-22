@@ -3,7 +3,7 @@ import type { Matrix } from '../../src/record/track.ts'
 import { readFileSync } from 'node:fs'
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
-import { NO_GRID, NO_NOISE, orderOn } from '../../src/gate/evidence.ts'
+import { around, NO_GRID, NO_NOISE, orderOn } from '../../src/gate/evidence.ts'
 import { gateOn } from '../../src/gate/card.ts'
 import { GRID, rankOf } from '../../src/gate/order.ts'
 import { engine } from '../../src/render/index.ts'
@@ -54,6 +54,16 @@ it('specializes both motion and hold checks only for an exactly scalable colour 
   await inspect(Math.fround(1 / 65535))
   values[65535] = 0.99
   await inspect(0)
+})
+
+it('a graphic\'s blocks and the eight about each, inside the picture', () => {
+  const at = (x: number, y: number) => y * 120 + x
+  const bits = (blocks: number[]) => blocks.reduce((words, b) => { words[b >> 5]! |= 1 << (b & 31); return words }, new Uint32Array(256))
+  const near = (...blocks: [number, number][]) => Array.from({ length: 256 * 32 }, (_, b) => b).filter((b) => around(bits(blocks.map(([x, y]) => at(x, y))))[b >> 5]! >>> (b & 31) & 1)
+  expect(near()).toEqual([])
+  expect(near([31, 5])).toEqual([4, 5, 6].flatMap((y) => [30, 31, 32].map((x) => at(x, y))))
+  expect(near([0, 0], [119, 67])).toEqual([at(0, 0), at(1, 0), at(0, 1), at(1, 1), at(118, 66), at(119, 66), at(118, 67), at(119, 67)])
+  expect(near([10, 10], [11, 10])).toHaveLength(12)
 })
 
 describe('the exact RGB noise selection', () => {

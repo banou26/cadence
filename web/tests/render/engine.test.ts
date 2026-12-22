@@ -75,16 +75,16 @@ it('the zoom table follows the normalized weights through the centre and both en
 })
 
 describe('the pipelines: made once a device and source', () => {
-  it('two engines on one device make the 15 pipelines once; another source makes its own 15', async () => {
+  it('two engines on one device make the 18 pipelines once; another source makes its own 18', async () => {
     const { g, calls } = recorder()
     await engine(g, 'tab')
-    expect(pipelines(calls)).toBe(15)
+    expect(pipelines(calls)).toBe(18)
     await engine(g, 'tab', undefined, 8)
-    expect(pipelines(calls)).toBe(15)
+    expect(pipelines(calls)).toBe(18)
     await engine(g, 'reference', table)
-    expect(pipelines(calls)).toBe(30)
+    expect(pipelines(calls)).toBe(36)
     await engine(g, 'reference', table)
-    expect(pipelines(calls)).toBe(30)
+    expect(pipelines(calls)).toBe(36)
   })
 
   it('a failed making is forgotten: the next engine on the device makes them and runs', async () => {
@@ -99,7 +99,7 @@ describe('the pipelines: made once a device and source', () => {
     await expect(engine(g, 'tab')).rejects.toThrow('render.wgsl: error 1:1 x')
     fail = false
     const e = await engine(g, 'tab')
-    expect(pipelines(calls)).toBe(15)
+    expect(pipelines(calls)).toBe(18)
     e.put(0, frame)
     encode(g, e.prepare(0))
     expect(calls.filter((c) => c.includes('dispatchWorkgroups'))).toHaveLength(2)
@@ -109,7 +109,7 @@ describe('the pipelines: made once a device and source', () => {
     const one = recorder(), two = recorder()
     await engine(one.g, 'tab')
     await engine(two.g, 'tab')
-    expect([pipelines(one.calls), pipelines(two.calls)]).toEqual([15, 15])
+    expect([pipelines(one.calls), pipelines(two.calls)]).toEqual([18, 18])
   })
 
   it('a second engine binds the first one\'s pipelines and layout', async () => {
@@ -170,15 +170,15 @@ describe('the bytes an engine holds', () => {
       const e = await engine(g, source, table, slots)
       expect(e.bytes).toBe(made.reduce((sum, m) => sum + m.bytes, 0))
     }
-    const store = W * H * LAYERS * 4, pictures = 5 * W * H * 16, slot = 550_640, small = 1024 + 196_608 + 80 + 6 * 16 + 1648
+    const store = W * H * LAYERS * 4, pictures = 5 * W * H * 16, slot = 552_272, small = 1024 + 196_608 + 80 + 6 * 16 + 1648
     expect(store).toBe(265_420_800)
     expect(pictures).toBe(165_888_000)
     const tab = await engine(recorder().g, 'tab')
     expect(tab.bytes).toBe(store + pictures + 32 * slot + small)
-    expect(tab.bytes).toBe(449_128_736)
+    expect(tab.bytes).toBe(449_180_960)
     const attempt = await engine(recorder().g, 'tab', undefined, 8)
     expect(attempt.bytes).toBe(store + pictures + 8 * slot + small)
-    expect(attempt.bytes).toBe(435_913_376)
+    expect(attempt.bytes).toBe(435_926_432)
   })
 })
 
@@ -220,10 +220,10 @@ describe('the plan slots and the store\'s layers at their bounds', () => {
     const { g, made } = recorder()
     const before = made.length
     const e = await engine(g, 'tab', undefined, 8)
-    expect(made.slice(before).filter((m) => m.bytes === 550_640)).toHaveLength(8)
+    expect(made.slice(before).filter((m) => m.bytes === 552_272)).toHaveLength(8)
     const player = recorder()
     await engine(player.g, 'tab')
-    expect(player.made.filter((m) => m.bytes === 550_640)).toHaveLength(32)
+    expect(player.made.filter((m) => m.bytes === 552_272)).toHaveLength(32)
     for (let n = 0; n < 12; n++) e.put(n, frame)
     const eight = Array.from({ length: 8 }, (_, n) => e.prepare(n))
     encode(g, ...eight)

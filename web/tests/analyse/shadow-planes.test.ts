@@ -43,10 +43,10 @@ vi.mock('../../src/gate/evidence.ts', () => ({ orderOn: mock.order, NO_NOISE: mo
  * track `step` / 2 px every frame; `limit` the shadow's independentLimit (the live player's: undefined in Auto, 1 in
  * Keep); `local` (default true); `bands` the shadow's option; (samplings1 repair) `weak`: one weak rigid chain (support
  * 0.0007, under REF.SUPPORT) that solves to a track moving `weak` px a frame, the one track whose fronts count `front`;
- * `graphic`: the pixels that keep their place over the moving picture. */
+ * `graphic`: the pixels that keep their place over the moving picture; `zone`: the blocks near them, of text or a logo. */
 type Bounds = {
   front?: number, support?: number, jump?: number, limit?: () => number | undefined, local?: boolean, bands?: OrderBands,
-  weak?: number, reuse?: boolean, aligned?: number[], filtered?: boolean, graphic?: number,
+  weak?: number, reuse?: boolean, aligned?: number[], filtered?: boolean, graphic?: number, zone?: Uint32Array,
 }
 
 const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 'defer' | 'still' | 'noise' | 'grid' | 'conflict' | 'force' = 'pass', extra = 0, stationary = false, o: Bounds = {}) => {
@@ -133,7 +133,7 @@ const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 
     expect(kinds.size).toBe(1)
     readings.push(kinds.has(true))
   }
-  const graphic = vi.fn(async () => o.graphic ?? 0)
+  const graphic = vi.fn(async () => ({ pixels: o.graphic ?? 0, zone: o.zone }))
   mock.order.mockResolvedValue({
     stats: mock.stats, destroy() {}, graphic,
     noise: async (frame: (n: number) => GPUBuffer, pairs: number[]) => {
@@ -327,7 +327,8 @@ describe('Auto\'s margins on the order at 0, on the live path', () => {
 })
 
 // The owner's answer of 22 Dec 2026: live Auto converts a shot of which less than 3% holds still or moves on its own.
-// From the reference's 0.5% up, a graphic that keeps its place over the moving picture leaves the shot original.
+// A graphic that keeps its place over the moving picture stays there when it is text, a logo or bars (`zone`). Anything
+// else that is marked as one leaves the shot original from the reference's 0.5% up.
 describe('Auto\'s own limit on the live path', () => {
   const words = 'a graphic keeps its place over the moving picture'
   // One pixel more: in the reference's 32 bit arithmetic 0.5% and 3% of the pixels lie just under those numbers.
@@ -341,10 +342,21 @@ describe('Auto\'s own limit on the live path', () => {
     expect(mock.order.mock.lastCall![2]).toMatchObject({ graphics: true })
   })
 
-  it('a share of 3 percent: refused as before, with nothing more to ask', async () => {
-    const { result, graphic } = await at(3)
+  it('a share of 3 percent: refused as before, and a later mode gets the graphic to keep in place', async () => {
+    const zone = new Uint32Array([3])
+    const { result } = await at(3, { graphic: 257, zone })
     expect(result).toMatchObject({ stage: 'layers', reason: 'layers are switched off: 3.00% of the frame holds still over one moving track' })
-    expect(graphic).not.toHaveBeenCalled()
+    expect(result.deferred!.zone).toBe(zone)
+    // no more pixels than noise makes: no graphic
+    expect((await at(3, { graphic: 256, zone })).result.deferred!.zone).toBeUndefined()
+    // a drawing: nothing to keep in place
+    expect((await at(3, { graphic: 257 })).result.deferred!.zone).toBeUndefined()
+  })
+
+  it.for([0.5, 2.99])('text over a share of %s percent: moved', async (p) => {
+    const { result } = await at(p, { graphic: 257, zone: new Uint32Array([3]) })
+    expect(result.stage).toBe('moved')
+    expect(result.autoRefusal).toBeUndefined()
   })
 
   it('a graphic of more than 256 pixels: original in Auto, and still tried in Keep', async () => {
@@ -362,10 +374,10 @@ describe('Auto\'s own limit on the live path', () => {
     expect(result.deferred).toBeUndefined()
   })
 
-  it('a share under 0.5 percent asks for no graphic, and so does a path without a limit of its own', async () => {
+  it('a drawing under 0.5 percent is too small to matter, and a path without a limit of its own asks for no graphic', async () => {
     const small = await at(0.49, { graphic: 9999 })
     expect(small.result.stage).toBe('moved')
-    expect(small.graphic).not.toHaveBeenCalled()
+    expect(small.result.autoRefusal).toBeUndefined()
     for (const o of [{ local: false }, { limit: undefined }]) {
       const { result, graphic } = await at(0.5, { graphic: 9999, ...o })
       expect(result).toMatchObject({ stage: 'layers', reason: 'layers are switched off: 0.50% of the frame holds still over one moving track' })

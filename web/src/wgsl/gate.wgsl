@@ -102,7 +102,13 @@ fn judged(i: u32, x: i32, y: i32, bits: u32, src: vec3f) -> vec3f {
   return imageOf(i, x, y);
 }
 
-// The mask word of rows [y0, y0 + rows) and the counts of bad, ghost, apart and bare.
+// How far the lead alone would change frame n's pixel, also where the output keeps a graphic in place (render.wgsl `keep`).
+fn leadChange(i: u32, src: vec3f) -> f32 {
+  if (abs(moved[i].a) >= 1.0) { return padd(abs(moved[i].a), -1.0, plan.zero); }
+  return most3(abs(moved[i].rgb - src));
+}
+
+// The mask word of rows [y0, y0 + rows) and the counts of bad, ghost, apart and bare. A pixel that `keep` doubts is a ghost.
 // apart (ev:580-582): over tau from both frames around t, floor(t) and floor(t) + 1 within the shot, in float32.
 @compute @workgroup_size(16, 16)
 fn gateMasks(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_index) l: u32, @builtin(workgroup_id) w: vec3u) {
@@ -119,7 +125,7 @@ fn gateMasks(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_
       if ((flags & BAD) != 0u) { bits |= M_BAD; }
       if ((flags & GHOST) != 0u) { bits |= M_GHOST; }
       if ((flags & BARE) != 0u) { bits |= M_BARE; atomicAdd(&gcount[3], 1u); }
-    }
+    } else if (moved[i].a <= -1.0) { bits |= M_GHOST; }
     let first = texel(gate.layerA, x, i32(y));
     let second = texel(gate.layerB, x, i32(y));
     let a = abs(image - first);
@@ -130,7 +136,7 @@ fn gateMasks(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_
       let src = select(first, second, gate.layerB == plan.layer);
       let error = most3(abs(image - src));
       let near = error <= plan.tau || (bits & (M_BAD | M_GHOST)) != 0u;
-      let change = most3(abs(moved[i].rgb - src));
+      let change = leadChange(i, src);
       let stuck = near && change > 2.0 * plan.tau;
       let torn = near && change > plan.near && shows(plan.lead, x, i32(y));
       sums[i] = select(0u, M_STUCK, stuck) | select(0u, M_TORN, torn);
@@ -407,8 +413,8 @@ fn gateStuck(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_
       for (var s = 0u; s < gate.moving && (stuck || torn); s++) {
         let o = gate.records + s * outputRecord();
         let m = moveAt(o + 4u);
-        var m3: vec3f;
-        if (follow[o] == 1u) { m3 = moved[i].rgb; } else { m3 = movedAt(plan.layer, m, x, yi); }
+        var change: f32;
+        if (follow[o] == 1u) { change = leadChange(i, src); } else { change = most3(abs(movedAt(plan.layer, m, x, yi) - src)); }
         var far: bool;
         if (follow[o + 1u] == 1u) {
           far = follow[follow[o + 2u] + g.x] >= follow[follow[o + 3u] + y];
@@ -416,7 +422,6 @@ fn gateStuck(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_
           let d = displaced(m.e, x, yi, z);
           far = prod(d.x, d.x, z) + prod(d.y, d.y, z) >= REACH2;
         }
-        let change = most3(abs(m3 - src));
         let may = ((fw >> (4u * s + 1u)) & 1u) != 0u;
         if (may && !(far && change > 2.0 * tau)) { stuck = false; }
         if (!(far && shows(m, x, yi) && change > plan.near)) { torn = false; }

@@ -86,10 +86,12 @@ it('crops in outputs without moving the tracks or carrying a margin hold into a 
   const first = span.first - x.first
   const hold = (k: number) => ({ k, t: timeOf(x.first + k, [2, 5]) - (p.frames[0] + offset), why: 'edge' })
   x.moved!.held = [first - 1, first, first + 12, first + span.outputs].map(hold)
+  x.moved!.zone = new Uint32Array([7])
   const y = coreOf(x, p, offset)!
   expect(y.moved!.held).toEqual([{ ...hold(first), k: 0 }, { ...hold(first + 12), k: 12 }])
   expect(y.frames).toBe(x.frames)
   expect(y.moved!.tracks).toBe(x.moved!.tracks)
+  expect(y.moved!.zone).toBe(x.moved!.zone)
   expect(x.moved!.held).toHaveLength(4)
   expect(coreOf({ ...x, first: x.first + 1 }, p, offset)).toBeUndefined()
   x.moved!.tracks[0]!.frames--

@@ -111,7 +111,7 @@ const HELD: readonly Bound[] = [
   { check: 'torn', key: 'torn blob', bound: TORN_ONCE, says: (v) => `a tear of ${v} pixels held in place though a frame shows them moving and nothing near them holds, in a ${WINDOW} px window of this output, over ${TORN_ONCE}` },
   { check: 'torn', key: 'torn twice', bound: TORN, says: (v) => `a tear of ${v} pixels held in place though a frame shows them moving, in a ${WINDOW} px window of this output and of one shown within ${PERSIST} frames, over ${TORN}` },
   { check: 'carried', key: 'carried blob', bound: CARRIED, says: (v) => `a drawing of ${v} pixels moved though the frames show it holding still, in a ${WINDOW} px window of this output, over ${CARRIED}` },
-  { check: 'torn', key: 'border blob', bound: BORDER, says: (v) => `a moving drawing torn at the frame's edge: ${v} pixels in the rows its track brings in that the other frame does not show, in a ${WINDOW} px window of this output, over ${BORDER}` },
+  { check: 'torn', key: 'border blob', bound: BORDER, says: (v) => `a moving picture torn at its edge: ${v} pixels that no other frame shows, in a ${WINDOW} px window of this output, over ${BORDER}` },
 ]
 const unsupported = (scope: string, share: number, limit: number) =>
   `${scope} has ${pyPercent(share, 2)} unsupported pixels, over ${limitText(limit)}`

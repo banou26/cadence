@@ -56,6 +56,19 @@ const selected = (data: ArrayBuffer, pairs: number) => {
   })
 }
 
+/** The blocks of 16 x 16 given, a bit each, row by row, and the eight about each. */
+export const around = (blocks: Uint32Array) => {
+  const wide = W / 16, high = Math.ceil(H / 16), near = new Uint32Array(256)
+  for (let y = 0; y < high; y++) for (let x = 0; x < wide; x++) {
+    const at = y * wide + x
+    if (!(blocks[at >> 5]! >>> (at & 31) & 1)) continue
+    for (let j = Math.max(0, y - 1); j <= Math.min(high - 1, y + 1); j++) {
+      for (let i = Math.max(0, x - 1); i <= Math.min(wide - 1, x + 1); i++) near[(j * wide + i) >> 5]! |= 1 << ((j * wide + i) & 31)
+    }
+  }
+  return near
+}
+
 const translation = (dx: number, dy: number): Matrix => [1, 0, dx, 0, 1, dy, 0, 0, 1]
 /** Whether a matrix's grid positions are separable: its entries 1, 3, 6, 7 exactly 0 (geometry.grid then adds 0). */
 export const separable = (m: Matrix) => m[1] === 0 && m[3] === 0 && m[6] === 0 && m[7] === 0
@@ -407,7 +420,7 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
 
   /** How often each pixel was marked. The samples lie at least three frames apart: a drawing that is held for no longer
    * than that is marked once. */
-  let noted: { times: GPUBuffer, last: number, taken: number } | undefined
+  let noted: { times: GPUBuffer, last: number, taken: number, samples: number } | undefined
 
   let tag = 1
   /** Count both neighbours of each sample. Only the lead motion is common to all samples. */
@@ -471,7 +484,8 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
       }
       units.push({ kind: 'frontCounts', rows: H, encode: (p, y0, r) => run(p, 'frontCounts', [params(made, { y0, rows: r, at: start + 16 * i }), undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, masks, counts], W / 16, band(r)) })
       if (!marks || moving) return
-      noted ??= { times: storage(device, W * H * 4), last: -Infinity, taken: 0 }
+      noted ??= { times: storage(device, W * H * 4), last: -Infinity, taken: 0, samples: 0 }
+      noted.samples++
       // A drawing shown for two or three frames stands still for that long. So a sample closer than that counts only where
       // the camera carries the pixel by 3 px.
       const close = n - noted.last < 3
@@ -505,20 +519,22 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
 
   /** The pixels of a graphic that keeps its place over the moving picture: carried by a pixel or more at two samples, by
    * half a pixel or more at four, by 3 px or more at two neighbouring ones, or by a pixel at the only sample of a shot too
-   * short for two. */
-  const graphic = async () => {
-    if (!noted) return 0
-    const { times, taken } = noted
+   * short for two. Text, a logo or black bars stand still at most samples, a drawing at a few in any one place: with over
+   * half of the pixels marked at half of the samples or more, `zone` has a bit for each block of 16 x 16 near it. */
+  const graphic = async (): Promise<{ pixels: number, zone?: Uint32Array }> => {
+    if (!noted) return { pixels: 0 }
+    const { times, taken, samples } = noted
     const pipe = await pipeline(device, 'evidence countGraphic', code + '\n' + graphicWgsl, constants, 'countGraphic')
-    const counts = storage(device, 4)
+    const counts = storage(device, 4 * (2 + 256))
     const made = [counts]
     // Blocks begin at a whole multiple of 16 rows, so the bands count rows of blocks.
     const units: Unit[] = [{ kind: 'countGraphic', rows: Math.ceil(H / 16), encode: (p, y0, r) => {
       p.setPipeline(pipe)
-      p.setBindGroup(0, bind(device, pipe, [params(made, { y0: 16 * y0, at: 2 * Math.min(2, taken) }), undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, counts, times]))
+      p.setBindGroup(0, bind(device, pipe, [params(made, { y0: 16 * y0, at: 2 * Math.min(2, taken), marked: Math.max(2, Math.ceil(samples / 2)) }), undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, counts, times]))
       p.dispatchWorkgroups(W / 16, r)
     } }]
-    return new Uint32Array(await execute(units, made, [[counts, 4]]))[0]!
+    const words = new Uint32Array(await execute(units, made, [[counts, counts.size]])), pixels = words[0]!
+    return { pixels, ...(2 * words[1]! > pixels && { zone: around(words.subarray(2)) }) }
   }
 
   const destroy = () => { for (const b of [tableBuf, tmp, warped, diff, masks, rows, resolved, noted?.times]) b?.destroy(); query?.destroy() }

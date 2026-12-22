@@ -264,8 +264,9 @@ export type GateAsk = {
   due: () => boolean
   room: (frames: number) => () => void
 }
-/** The shot as linked, for its gate: what the order judged (the very tracks, the lead, tau) and the third read's kind. */
-export type Linked = { tracks: Track[], lead: number, tau: number, kind: Kind }
+/** The shot as linked, for its gate: what the order judged (the very tracks, the lead, tau), the third read's kind, and the
+ * blocks near a graphic to keep in place. */
+export type Linked = { tracks: Track[], lead: number, tau: number, kind: Kind, zone?: Uint32Array }
 
 /** (slice 6, step 8b; tabgate1 design 2.2 (7)) The fourth read as the gate's frames (src/gate/attempt.ts `Frames`): a
  * range [from, to) of the shot is read on the shadow's frame source (`read` the file's frames first .. last, each frame
@@ -322,10 +323,10 @@ export const gatedOf = (r: Attempt, late: boolean): Pick<Gated, 'end' | 'verdict
 }
 
 const entryOf = (span: GateAsk['span'], shot: MovedShot, r: Attempt): Shot => {
-  const { count, tau, lead, tracks } = shot
+  const { count, tau, lead, tracks, zone } = shot
   if (r.outputs.length !== span.outputs) throw new Error(`gate: judged ${r.outputs.length} outputs of ${span.outputs}`)
   const readings = packReadings(count, tau * 255, r.outputs.map((o) => inputOf(o, true)))
-  const tried = { tau, lead, tracks, readings }
+  const tried = { tau, lead, tracks, readings, zone }
   const held = r.held!.map(({ k, t, why }) => ({ k, t, why }))
   return r.verdict === 'moved'
     ? { ...span, why: r.why, verdict: 'moved', moved: { ...tried, held } }
@@ -345,7 +346,7 @@ export const gateShot = async (o: {
   pace?: () => Promise<void> | undefined, costs?: Costs, make?: Make, every?: number,
 }): Promise<Gated> => {
   const { m, ask, count } = o
-  const shot: MovedShot = { tracks: m.tracks, lead: m.lead, tau: m.tau, count, instants: ask.instants }
+  const shot: MovedShot = { tracks: m.tracks, lead: m.lead, tau: m.tau, count, instants: ask.instants, zone: m.zone }
   const k = kindOf(shot)
   const d: Device = m.kind.native
     ? { g: o.g, source: 'reference', table: units16(), sourceSize: o.sourceSize }
@@ -837,14 +838,13 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
           }
           const banded = orderBanded(done, v, bands, limit)
           if (tapOn()) tapStage('order', { v, order: done.order, reason: done.reason, banded: { order: banded.order, reason: banded.reason } })
-          let graphic = false
-          // Under the reference's own bound a still part is too small to matter.
-          if (banded.order[0] === 'moved' && v.share >= IDENTITY) {
-            const pixels = await o.graphic()
-            longestGpu = Math.max(longestGpu, o.stats.longestGpu)
-            if (tapOn()) tapStage('graphic', pixels)
-            graphic = pixels > GRAPHIC
-          }
+          // A graphic over the picture is kept in place where it can be. Else the shot stays original, unless the part that
+          // is still lies under the reference's own bound: then it is too small to matter.
+          const seen = live ? await o.graphic() : { pixels: 0 }
+          longestGpu = Math.max(longestGpu, o.stats.longestGpu)
+          const zone = seen.pixels > GRAPHIC ? seen.zone : undefined
+          if (tapOn()) tapStage('graphic', { pixels: seen.pixels, kept: !!zone })
+          const graphic = seen.pixels > GRAPHIC && !zone && banded.order[0] === 'moved' && v.share >= IDENTITY
           const autoRefusal = graphic ? 'a graphic keeps its place over the moving picture' : banded.order[0] !== 'moved' ? banded.reason : undefined
           const declined = (deferred?: Linked) =>
             out(graphic ? 'still' : banded !== done ? 'band' : stageOf(done.order, done.reason), autoRefusal!, { ...details, deferred })
@@ -868,7 +868,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
             longestGpu = Math.max(longestGpu, o.stats.longestGpu)
             if (!motion) return out('still', 'the sampled colours show too little motion', details)
           }
-          const moved = { tracks, lead, tau: noise.tau, kind: kind! }
+          const moved = { tracks, lead, tau: noise.tau, kind: kind!, zone }
           if (defer) return declined(moved)
           return out('moved', done.reason, { ...details, autoRefusal, lead, kind: kind!, moved })
         } catch (error) {

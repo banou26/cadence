@@ -82,7 +82,7 @@ describe('the bounds at, under and over', () => {
   })
   it('border blob: over BORDER (16)', () => {
     expect(one({ 'border blob': 16 }).verdict).toBe('moved')
-    expect(one({ 'border blob': 17 }).why).toBe("refused: a moving drawing torn at the frame's edge: 17 pixels in the rows its track brings in that the other frame does not show, in a 15 px window, over 16")
+    expect(one({ 'border blob': 17 }).why).toBe('refused: a moving picture torn at its edge: 17 pixels that no other frame shows, in a 15 px window, over 16')
   })
   it('dragged: over DRAGGED (0.1) with at least JUDGED (50) judged', () => {
     expect(one({}, [5, 50]).verdict).toBe('moved')

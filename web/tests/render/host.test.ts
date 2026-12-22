@@ -9,7 +9,7 @@ import type { Rect } from '../../src/render/host.ts'
 import { unnormalized } from '../../src/host.ts'
 import { parseShot } from '../../src/record/index.ts'
 import { instantsOf, stepOf } from '../../src/record/timeline.ts'
-import { FAR, innerOf, ownMask, planOf, positionsOf, rectOf, shotOf, sidesOf, sourcePlan } from '../../src/render/host.ts'
+import { FAR, innerOf, keptOf, ownMask, planOf, positionsOf, rectOf, shotOf, sidesOf, sourcePlan } from '../../src/render/host.ts'
 import { units16 } from '../../src/source/host.ts'
 import { bitsOf, caseOf, GOLDEN, haveCase, OWN_SHOTS, SHOTS, u8Of } from '../cases.ts'
 
@@ -63,6 +63,62 @@ describe('display geometry of a checked shot', () => {
       expect(sourcePlan(1, { width, height }).rect).toEqual([0, width, 0, height])
     }
     expect(planOf(shotOf(original, 'own'), 1.4)).toEqual(reference)
+  })
+})
+
+describe('a graphic kept in place: the frames that tell it from the picture', () => {
+  const zone = new Uint32Array([5])
+  const shot = (at: (n: number) => number[]) => shotOf({
+    first: 0, outputs: 50, frames: [0, 19], verdict: 'moved',
+    moved: { tau: 0.01, lead: 0, zone, tracks: [{ model: 'similarity', size: [H, W], support: 1, frames: 20, matrices: Float64Array.from(Array.from({ length: 20 }, (_, n) => at(n)).flat()) }] },
+  }, 'own')
+  const pan = (step: number, every = 1) => shot((n) => [1, 0, step * every * Math.floor(n / every), 0, 1, 0, 0, 0, 1])
+  const besideOf = (s: ReturnType<typeof shot>, n: number) => keptOf(s, n)?.beside.map((b) => b.m)
+
+  it('takes on each side the nearest frame a pixel or more further along, within three', () => {
+    expect(besideOf(pan(1.01), 5)).toEqual([4, 6])
+    expect(besideOf(pan(0.99), 5)).toEqual([3, 7])
+    expect(besideOf(pan(0.34), 5)).toEqual([2, 8])
+    expect(besideOf(pan(0.33), 5)).toBeUndefined()
+    expect(besideOf(pan(0.34), 1)).toEqual([4])
+    expect(besideOf(pan(0.34), 18)).toEqual([15])
+    // a picture that moves every second frame: past the frame that shows it unmoved
+    expect(besideOf(pan(1.01, 2), 4)).toEqual([3, 6])
+    expect(besideOf(pan(1.01, 2), 5)).toEqual([3, 6])
+    // a zoom moves the corners alone
+    const zoom = shot((n) => { const s = 1 + 0.001 * n; return [s, 0, (1 - s) * W / 2, 0, s, (1 - s) * H / 2, 0, 0, 1] })
+    expect(besideOf(zoom, 5)).toEqual([4, 6])
+  })
+
+  it('reads frame n in each neighbour, and moves each to the instant, the one on its side first', () => {
+    const s = pan(2)
+    for (const [t, order] of [[5.4, [6, 4]], [5.6, [5, 7]], [6, [5, 7]]] as const) {
+      const { n, kept, lead } = planOf(s, t)
+      expect(kept!.zone).toBe(zone)
+      expect(kept!.beside.map((b) => b.m)).toEqual(order)
+      for (const b of kept!.beside) {
+        expect(b.judge.r[2]).toBeCloseTo(2 * (b.m - n), 9)
+        expect(b.move!.r[2]).toBeCloseTo(lead.r[2]! + 2 * (b.m - n), 9)
+      }
+    }
+  })
+
+  it('is in every plan of a source frame or in none, and only with a graphic', () => {
+    for (const s of [pan(0.34), pan(1.5), pan(0.2)]) {
+      for (let n = 0; n < 20; n++) {
+        const has = [-0.4, -0.2, 0, 0.2, 0.4].map((f) => !!planOf(s, n + f).kept)
+        expect(has, `frame ${n}`).toEqual(has.map(() => !!keptOf(s, n)))
+      }
+    }
+    expect(planOf({ ...pan(2), zone: undefined }, 5.4)).not.toHaveProperty('kept')
+  })
+
+  it('is measured on the raster shown', () => {
+    const s = pan(0.6), large = shotOf({
+      first: 0, outputs: 50, frames: [0, 19], verdict: 'moved', moved: { tau: 0.01, lead: 0, zone, tracks: s.tracks },
+    }, 'own', { width: 3840, height: 2160 })
+    expect(besideOf(s, 5)).toEqual([3, 7])
+    expect(besideOf(large, 5)).toEqual([4, 6])
   })
 })
 

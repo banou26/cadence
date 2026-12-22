@@ -56,6 +56,14 @@ it('keeps isolated holds on the canvas and leaves the opening and trailing holds
   expect(keep.moved!.held).toEqual([])
 })
 
+it('keeps a graphic in place in every mode that plays the shot, also in one that Auto refused', () => {
+  const zone = new Uint32Array([7]), shot = attempt([]), refused = attempt([], 0, true)
+  shot.moved!.zone = refused.tried!.zone = zone
+  for (const mode of ['auto', 'strict', 'keep'] as const) expect(selectShot(shot, 0, mode)!.moved!.zone).toBe(zone)
+  expect(selectShot(refused, 0, 'keep')!.moved!.zone).toBe(zone)
+  expect(playbackShot(selectShot(shot, 0, 'auto')!)!.moved!.zone).toBe(zone)
+})
+
 it('uses the very same checked instants across settings, including after a seek to an odd frame', () => {
   const offset = 26949
   const s = attempt([5, 9], offset)

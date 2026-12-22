@@ -59,7 +59,7 @@ export type Readings = {
 }
 /** A shot whose moved attempt its record's policy refused: that attempt's tracks and readings, so another policy can
  * convert it. */
-export type Tried = { tau: number, tracks: Track[], lead: number, readings: Readings }
+export type Tried = { tau: number, tracks: Track[], lead: number, readings: Readings, zone?: Uint32Array }
 
 export type Shot = {
   /** the shot's first and last frame, as indices of the range (inclusive) */
@@ -85,6 +85,8 @@ export type Shot = {
     held?: Held[]
     /** (flags1) the attempt's readings, in a record that counts its attempts */
     readings?: Readings
+    /** live only: a bit for each block of 16 x 16 of the analysis raster near a graphic that keeps its place */
+    zone?: Uint32Array
   }
   /** (flags1) on a shot not moved: its moved attempt, which the record's policy refused */
   tried?: Tried

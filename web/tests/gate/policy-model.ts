@@ -31,7 +31,7 @@ export const _patch = (made: Record<string, number>, policy: P | null): string |
   if (o('torn') && made['torn twice']! > TORN) return `a tear of ${made['torn twice']} pixels held in place though a frame shows them moving and nothing near them holds, in a ${WINDOW} px window of two outputs within ${PERSIST} frames, over ${TORN}`
   if (o('torn') && made['torn blob']! > TORN_ONCE) return `a tear of ${made['torn blob']} pixels held in place though a frame shows them moving and nothing near them holds, in a ${WINDOW} px window of one output, over ${TORN_ONCE}`
   if (o('carried') && made['carried lasting']! > CARRIED) return `a drawing of ${made['carried lasting']} pixels moved though the frames show it holding still, in a ${WINDOW} px window, over ${CARRIED} in two frame pairs or more`
-  if (o('torn') && made['border blob']! > BORDER) return `a moving drawing torn at the frame's edge: ${made['border blob']} pixels in the rows its track brings in that the other frame does not show, in a ${WINDOW} px window, over ${BORDER}`
+  if (o('torn') && made['border blob']! > BORDER) return `a moving picture torn at its edge: ${made['border blob']} pixels that no other frame shows, in a ${WINDOW} px window, over ${BORDER}`
   return null
 }
 // cli._held(row, policy)
@@ -42,7 +42,7 @@ export const _held = (row: Row, policy: P): string | null => {
   if (o('torn') && row['torn blob'] > TORN_ONCE) return `a tear of ${row['torn blob']} pixels held in place though a frame shows them moving and nothing near them holds, in a ${WINDOW} px window of this output, over ${TORN_ONCE}`
   if (o('torn') && row['torn twice'] > TORN) return `a tear of ${row['torn twice']} pixels held in place though a frame shows them moving, in a ${WINDOW} px window of this output and of one shown within ${PERSIST} frames, over ${TORN}`
   if (o('carried') && row['carried blob'] > CARRIED) return `a drawing of ${row['carried blob']} pixels moved though the frames show it holding still, in a ${WINDOW} px window of this output, over ${CARRIED}`
-  if (o('torn') && row['border blob'] > BORDER) return `a moving drawing torn at the frame's edge: ${row['border blob']} pixels in the rows its track brings in that the other frame does not show, in a ${WINDOW} px window of this output, over ${BORDER}`
+  if (o('torn') && row['border blob'] > BORDER) return `a moving picture torn at its edge: ${row['border blob']} pixels that no other frame shows, in a ${WINDOW} px window of this output, over ${BORDER}`
   return null
 }
 // cli._taken

@@ -158,6 +158,13 @@ const BLOB = 101
 const blobAt = (s: number) => (k: number) => (k === s ? { badMost: BLOB } : {})
 
 describe('the store: ranges in order, never over a frame an output still reads', () => {
+  it('an output reads the frames that tell a graphic from the picture, also where nothing else asks for them', () => {
+    // a slow pan: only the frames ahead can fill its edge, and the first one behind that lies a pixel back is the third
+    const tracks = [pan(20, 0.34)]
+    const lowest = (zone?: Uint32Array) => framesOf(planOf({ tracks, lead: 0, tau: 0.01, curves: tracks.map((t) => curveOf(t)), count: 20, zone }, 10.4), 20)[0]
+    expect([lowest(), lowest(new Uint32Array(256))]).toEqual([9, 7])
+  })
+
   it('lowOf bounds from below every frame an output at t or after reads', () => {
     const shot = shotOf(60)
     const moved = { tracks: shot.tracks, lead: 0, tau: shot.tau, curves: shot.tracks.map((t) => curveOf(t)), count: shot.count }

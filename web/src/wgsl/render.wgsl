@@ -1,7 +1,7 @@
 // One output of a moved shot (spec 6): the frame shown moved to the instant, the border filled from the frames that show
 // it, the last guard on the border only (it can change no pixel frame n shows, spec 1.5), and the last step to codes.
 // Every product the reference rounds alone is a prod (arithmetic.wgsl), every sum in the reference's order. A picture is
-// one vec4f a pixel (r, g, b, unused), row major.
+// one vec4f a pixel (r, g, b, and for a kept graphic its marks), row major.
 
 // texel(): the reference's frames (rgba16uint, through its to_float table or an exactly matching scale) or the tab's own bytes
 // (rgba8uint, through the repair of spec 5.2)
@@ -24,6 +24,10 @@ struct Plan {
   lead: Move,
   candidate: array<Candidate, CANDIDATES>,
   reading: array<Reading, READINGS>,
+  // A graphic that keeps its place (`keep`): the frames it is judged by, that on the instant's side first (m 0: none; judge
+  // reads frame n's pixels in it), and a bit for each block of 16 x 16 of the analysis raster near it.
+  beside: array<Candidate, 2>,
+  zone: array<u32, 256>,
   // At each separable reading's pos, columns then rows, with -1 for an outside sample.
   positions: array<f32>,
 }
@@ -278,6 +282,174 @@ fn movedAt(layer: u32, m: Move, x: i32, y: i32) -> vec3f {
   return acc;
 }
 
+// ---- a graphic that keeps its place over the moving picture: text, a logo, black bars
+// Two explanations compete for a pixel near one: it stands still, or it moves with the lead. A neighbour a pixel or more
+// further along decides, since what stands repeats there in place and what moves repeats a step on. `compare` takes both
+// differences and `label` weighs them, once a source frame, for frame n's pixels and for the neighbour's. `keep` then mends
+// each output: what stands stays, and what the graphic hid comes from a neighbour that shows it. A neighbour that differs
+// from frame n over an eighth of the zone, whichever way it is read, lends nothing: a fade, a flash, another drawing.
+// The marks lie in P's fourth value, four bits for the frame before n, then four for the one after: STANDS and UNSURE of
+// frame n's pixel by that neighbour, then of the neighbour's pixel by frame n. Divided by MARKS they stay under 1, which
+// `keep` never writes: with a lead at rest P itself is the moved picture.
+const STANDS: u32 = 1u;
+const UNSURE: u32 = 2u;
+const MARKS: f32 = 1024.0;
+
+fn inZone(x: i32, y: i32) -> bool {
+  if (x < 0 || y < 0 || x >= i32(W) || y >= i32(H)) { return false; }
+  let block = (2u * u32(y) + 1u) * 540u / H / 16u * 120u + (2u * u32(x) + 1u) * 960u / W / 16u;
+  return ((plan.zone[block >> 5u] >> (block & 31u)) & 1u) != 0u;
+}
+
+fn unlike(a: vec3f, b: vec3f) -> f32 {
+  let d = abs(a - b);
+  return max(max(d.r, d.g), d.b);
+}
+
+fn frameAt(layer: u32, x: i32, y: i32) -> vec3f {
+  if (layer == plan.layer) { return pic(x, y); }
+  return texel(layer, x, y);
+}
+
+// how unlike v is to a frame's picture at (x, y) + d, read between its pixels; 1 where that lies outside
+fn unlikeAt(v: vec3f, layer: u32, x: i32, y: i32, d: vec2f) -> f32 {
+  let at = vec2f(f32(x), f32(y)) + d;
+  if (at.x < 0.0 || at.y < 0.0 || at.x > f32(W - 1u) || at.y > f32(H - 1u)) { return 1.0; }
+  let whole = floor(d);
+  let f = d - whole;
+  let bx = x + i32(whole.x);
+  let by = y + i32(whole.y);
+  let above = mix(frameAt(layer, bx, by), frameAt(layer, bx + 1, by), f.x);
+  let below = mix(frameAt(layer, bx, by + 1), frameAt(layer, bx + 1, by + 1), f.x);
+  return unlike(v, mix(above, below, f.y));
+}
+
+// Two differences in one f32 word, to a thousandth each.
+fn pack2(a: f32, b: f32) -> f32 { return floor(min(a, 1.0) * 1000.0) * 1024.0 + floor(min(b, 1.0) * 1000.0); }
+
+@compute @workgroup_size(16, 16)
+fn compare(@builtin(global_invocation_id) g: vec3u) {
+  let x = i32(g.x);
+  let y = i32(g.y);
+  if (!inZone(x, y)) { return; }
+  let z = plan.zero;
+  let own = pic(x, y);
+  var v: vec4f;
+  for (var k = 0u; k < 2u; k++) {
+    let m = plan.beside[k].m;
+    if (m == 0) { continue; }
+    let layer = plan.beside[k].layer;
+    let other = texel(layer, x, y);
+    let on = displaced(plan.beside[k].judge.e, x, y, z);
+    let back = -displaced(plan.beside[k].judge.e, x - i32(round(on.x)), y - i32(round(on.y)), z);
+    let at = select(0u, 2u, m > 0);
+    v[at] = pack2(unlike(own, other), unlikeAt(own, layer, x, y, on));
+    v[at + 1u] = unlikeAt(other, plan.layer, x, y, back);
+  }
+  dst[g.y * W + g.x] = v;
+}
+
+@compute @workgroup_size(16, 16)
+fn label(@builtin(global_invocation_id) g: vec3u) {
+  let x = i32(g.x);
+  let y = i32(g.y);
+  if (!inZone(x, y)) { return; }
+  // in place, a step on, a step back: the pixel's own and the mean about it, for each neighbour
+  var here: array<vec3f, 2>;
+  var mean: array<vec3f, 2>;
+  var count = 0.0;
+  for (var j = -1; j <= 1; j++) {
+    for (var i = -1; i <= 1; i++) {
+      if (!inZone(x + i, y + j)) { continue; }
+      let v = dst[u32(y + j) * W + u32(x + i)];
+      count += 1.0;
+      for (var k = 0u; k < 2u; k++) {
+        let place = floor(v[2u * k] / 1024.0);
+        let d = vec3f(place / 1000.0, (v[2u * k] - place * 1024.0) / 1000.0, v[2u * k + 1u]);
+        mean[k] += d;
+        if (i == 0 && j == 0) { here[k] = d; }
+      }
+    }
+  }
+  var bits = 0u;
+  for (var k = 0u; k < 2u; k++) {
+    let d = mean[k] / count;
+    bits |= verdict(here[k].x, here[k].y, d.x, d.y) << (4u * k);
+    bits |= verdict(here[k].x, here[k].z, d.x, d.z) << (4u * k + 2u);
+    atomicAdd(&out[UNLIKE + k], bitcast<u32>(select(-1, 7, min(d.x, d.y) > 1.5 * LEVEL)));
+  }
+  src[g.y * W + g.x].a = f32(bits) / MARKS;
+}
+
+fn verdict(place: f32, step: f32, meanPlace: f32, meanStep: f32) -> u32 {
+  if (min(place, step) > plan.near) { return UNSURE; }
+  return select(0u, STANDS, meanPlace + LEVEL < meanStep);
+}
+
+fn marksAt(x: i32, y: i32, shift: u32) -> u32 {
+  if (x < 0 || y < 0 || x >= i32(W) || y >= i32(H)) { return 0u; }
+  return (u32(src[u32(y) * W + u32(x)].a * MARKS) >> shift) & 3u;
+}
+
+// The marks a read at (x, y) touches: those within one pixel.
+fn marksNear(x: i32, y: i32, shift: u32) -> u32 {
+  var found = 0u;
+  for (var j = -1; j <= 1; j++) {
+    for (var i = -1; i <= 1; i++) { found |= marksAt(x + i, y + j, shift); }
+  }
+  return found;
+}
+
+// Whether the graphic covers (x, y): a pixel that stands is there, or an unsure one with such a pixel within six. Further
+// off, what neither explains is a drawing that moves on its own.
+fn covered(x: i32, y: i32, shift: u32) -> bool {
+  let found = marksNear(x, y, shift);
+  if (found != UNSURE) { return found != 0u; }
+  for (var j = -6; j <= 6; j += 2) {
+    for (var i = -6; i <= 6; i += 2) {
+      if ((marksAt(x + i, y + j, shift) & STANDS) != 0u) { return true; }
+    }
+  }
+  return false;
+}
+
+// The moved picture's fourth value where this changed it: 1 + the change the lead alone would make, for the checks, and
+// negative where no frame shows what the graphic hides and the picture there would have changed by over 16 codes.
+@compute @workgroup_size(16, 16)
+fn keep(@builtin(global_invocation_id) g: vec3u) {
+  let x = i32(g.x);
+  let y = i32(g.y);
+  let near0 = plan.beside[0].m;
+  if (near0 == 0 || !inZone(x, y) || !shows(plan.lead, x, y)) { return; }
+  let z = plan.zero;
+  let i = g.y * W + g.x;
+  let own = src[i];
+  let shift = select(0u, 4u, near0 > 0);
+  let d = displaced(plan.lead.e, x, y, z);
+  var value = own.rgb;
+  var doubt = false;
+  if ((marksAt(x, y, shift) & STANDS) == 0u) {
+    if (!covered(x + i32(round(d.x)), y + i32(round(d.y)), shift)) { return; }
+    var found = false;
+    for (var k = 0u; k < 2u && !found; k++) {
+      let m = plan.beside[k].m;
+      if (m == 0 || bitcast<i32>(atomicLoad(&out[UNLIKE + u32(m > 0)])) > 0) { continue; }
+      let e = displaced(plan.beside[k].mv.e, x, y, z);
+      let bx = x + i32(round(e.x));
+      let by = y + i32(round(e.y));
+      if (bx < 0 || by < 0 || bx >= i32(W) || by >= i32(H) || marksNear(bx, by, select(2u, 6u, m > 0)) != 0u) { continue; }
+      value = movedAt(plan.beside[k].layer, plan.beside[k].mv, x, y);
+      found = true;
+    }
+    if (!found) {
+      let step = displaced(plan.beside[0].judge.e, x, y, z);
+      let part = min(1.0, length(d) / max(length(step), 0.001));
+      doubt = unlike(own.rgb, texel(plan.beside[0].layer, x, y)) * part > 4.0 * LEVEL;
+    }
+  }
+  moved[i] = vec4f(value, select(1.0, -1.0, doubt) * (1.0 + unlike(moved[i].rgb, own.rgb)));
+}
+
 // ---- the border
 
 // The border pixel of a linear index over the boxes; (-1, -1) past them.
@@ -347,7 +519,8 @@ fn missOf(r: Reading, v: vec3f, x: i32, y: i32) -> Miss {
 // (the tally is cleared when frame n is prepared) and kept for the outputs that show frame n.
 // The tally (in `out`), a frame by its offset o = m - n + 12 (0 to 24): [0, 4) the frames each side needs judged (bits
 // by o: a frame that shows a bare pixel of the side), 4 the frames refused where this output tried them, [5, 9) the
-// frames judged already for each side, then per o and side s at 12 + 4 (4 o + s): the ring's pixels inside the frame,
+// frames judged already for each side, [9, 11) whether the frame before n and the one after differ from it about a graphic
+// that keeps its place (above 0: they do), then per o and side s at 12 + 4 (4 o + s): the ring's pixels inside the frame,
 // those over OFF, and their lift summed in fixed point (FIXED a unit)
 const RING: i32 = 8;
 const OFF: f32 = 24.0 / 255.0;   // torch compares a float32 tensor with the Python float in float32
@@ -356,6 +529,7 @@ const FIXED: f32 = 16384.0;
 const LEFT_OPEN: u32 = 64u;
 const BARE: u32 = 128u;
 const OFFSETS: u32 = 25u;
+const UNLIKE: u32 = 9u;
 const TALLY: u32 = 12u + 4u * 4u * OFFSETS;
 
 fn tallyAt(o: u32, s: u32) -> u32 { return 12u + 4u * (4u * o + s); }

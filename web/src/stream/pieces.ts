@@ -48,7 +48,7 @@ export const coreOf = (shot: Shot, piece: Piece, offset: number): Shot | undefin
     const k = shot.first + h.k - first
     if (k >= 0 && k < outputs) held.push({ ...h, k })
   }
-  return { frames: shot.frames, first, outputs, verdict: 'moved', moved: { tracks: m.tracks, lead: m.lead, tau: m.tau, held } }
+  return { frames: shot.frames, first, outputs, verdict: 'moved', moved: { tracks: m.tracks, lead: m.lead, tau: m.tau, held, zone: m.zone } }
 }
 
 /** The outputs of the last frame of the core need the next piece's decision. */

@@ -81,7 +81,7 @@ export const PATCHES: readonly { key: PatchKey, bound: number, says: (v: number)
   { key: 'torn twice', bound: TORN, says: (v) => `a tear of ${v} pixels held in place though a frame shows them moving and nothing near them holds, in a ${WINDOW} px window of two outputs within ${PERSIST} frames, over ${TORN}` },
   { key: 'torn blob', bound: TORN_ONCE, says: (v) => `a tear of ${v} pixels held in place though a frame shows them moving and nothing near them holds, in a ${WINDOW} px window of one output, over ${TORN_ONCE}` },
   { key: 'carried lasting', bound: CARRIED, says: (v) => `a drawing of ${v} pixels moved though the frames show it holding still, in a ${WINDOW} px window, over ${CARRIED} in two frame pairs or more` },
-  { key: 'border blob', bound: BORDER, says: (v) => `a moving drawing torn at the frame's edge: ${v} pixels in the rows its track brings in that the other frame does not show, in a ${WINDOW} px window, over ${BORDER}` },
+  { key: 'border blob', bound: BORDER, says: (v) => `a moving picture torn at its edge: ${v} pixels that no other frame shows, in a ${WINDOW} px window, over ${BORDER}` },
 ]
 /** cli.problem's words after the patches, and `_attempt`'s nothing to gain (cli:350-351, 416-417). */
 export const draggedSays = (dragged: number, limit = DRAGGED) => `${pyPercent(dragged, 1)} of the motions are taken back by the next frame, over ${limitText(limit)}`

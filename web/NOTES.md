@@ -11802,6 +11802,25 @@ frame 1.35. The Radeon 890M and an Apple GPU agree on this within a fifth.
 The rule takes the place of three older ones for a late pan and for the
 sections of a long shot.
 
+The making of the programs is no part of a price. A worker makes them inside
+its first search, linking and checks, for 0.3 to 0.9 seconds each in a
+browser that never ran them. So the search is timed without that, and the
+first linking and checks are not counted. With them in the price, a card five
+times as fast as the laptop had 67 percent of the pans' seconds ready in the
+first minute after a start, and 83 without them, as before the rule (the same
+model, with a fresh start every minute).
+
+A shot left for lack of time is not lost. When the viewer pauses or jumps
+back, the loop reads it from its packets once more and judges it, the nearest
+first, each once a pause or jump (`again` in
+[measure.ts](src/stream/measure.ts), `secondChance` in
+[run.ts](src/stream/run.ts)). A pause inside a pan counts while a second of
+it is left. Before, a pan that playback had overtaken stayed original for as
+long as it was loaded, even when the viewer went back to it. The pictures of
+an unfinished shot stay with the scan, so a second reading waits until both
+fit into what one long shot takes. The sections of a long shot get no second
+chance yet, because each needs its neighbours.
+
 Share of the seconds of all 230 pans that are ready in time, in the model:
 
 | | Laptop at a load of 40 | At a load of 18 | 1.5 times that | Twice that |

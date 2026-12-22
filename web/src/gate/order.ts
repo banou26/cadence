@@ -16,6 +16,13 @@ export const SAMPLE = 8
 /** cli.AUTO_LAYERS, the owner's rule of 7 Dec 2026: off, 'auto' plays a shot that holds still in part as the original
  * (its reason prefixed `layers are switched off: `, the share kept). On gives back the order as it was. */
 export const AUTO_LAYERS = false
+/** The part of the frame that may hold still or move on a track of its own in a shot live Auto converts: the owner's
+ * answer of 22 Dec 2026, 3%. The reference's bound is IDENTITY. */
+export const AUTO_SHARE = 0.03
+/** Live Auto leaves a shot alone where more pixels than this belong to a graphic that keeps its place over the moving
+ * picture (src/gate/evidence.ts `graphic`). Of 97 shots of six episodes between IDENTITY and AUTO_SHARE, the ten with
+ * credits, a caption, a letterbox, a light or figures the camera follows had over 4,400, the others 79 at most. */
+export const GRAPHIC = 256
 
 const cornersOf = ([h, w]: [number, number]): [number, number][] => [[0, 0], [w - 1, 0], [0, h - 1], [w - 1, h - 1]]
 
@@ -120,8 +127,8 @@ const percent = (x: number, digits: number) => `${(x * 100).toFixed(digits)}%`
 export type Order = { order: string[], reason: string }
 
 /** cli._order in 'auto': the modes to try and the reason, the shares asked only where the reference asks them, and
- * asked with `layers` off too (the reason keeps the share). */
-export const orderOf = (tracks: Track[], carried: () => number[], layers = AUTO_LAYERS): Order => {
+ * asked with `layers` off too (the reason keeps the share). `limit` bounds the share (the reference's: IDENTITY). */
+export const orderOf = (tracks: Track[], carried: () => number[], layers = AUTO_LAYERS, limit = IDENTITY): Order => {
   const lead = leadOf(tracks)
   if (lead === undefined) return { order: ['repeat'], reason: 'no moving track was found' }
   const fastest = Math.max(...tracks.filter(moves).map(speedOf))
@@ -132,7 +139,7 @@ export const orderOf = (tracks: Track[], carried: () => number[], layers = AUTO_
     return { order: ['repeat'], reason: `no moving track carries ${percent(IDENTITY, 1)} of the frame (at most ${percent(tracks[lead]!.support, 2)})` }
   }
   const { share, does } = apartShare(carried(), tracks, lead)
-  if (share < IDENTITY) return { order: ['moved', 'repeat'], reason: `${percent(share, 2)} of the frame ${does}, under ${percent(IDENTITY, 1)}: one moving image` }
+  if (share < limit) return { order: ['moved', 'repeat'], reason: `${percent(share, 2)} of the frame ${does}, under ${percent(limit, 1)}: one moving image` }
   const held = `${percent(share, 2)} of the frame ${does} over one moving track`
   if (!layers) return { order: ['repeat'], reason: `layers are switched off: ${held}` }
   return { order: ['layers', 'repeat'], reason: held }

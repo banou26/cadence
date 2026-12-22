@@ -63,10 +63,10 @@ export const banded = (bands: GateBands = {}): Rules => ({
 
 /** The order's three bounds with their bands, on an order of the tab's own frames (`orderOf`): a 'moved' order becomes
  * 'repeat' where the fastest track lies under SLOW + band, the lead's support under IDENTITY + band, or the share at
- * or over IDENTITY - band, in cli._order's order and words (the share's are the order's own reason). Any other order
+ * or over its `limit` - band, in cli._order's order and words (the share's are the order's own reason). Any other order
  * is kept. The shadow (src/analyse/shadow.ts) calls it after `orderOf`, before the gate, with Auto's margins
  * (ORDER_BANDS, 0 since 19 Dec 2026) or a caller's own. */
-export const orderBanded = (o: Order, v: Motion, bands: OrderBands = {}): Order => {
+export const orderBanded = (o: Order, v: Motion, bands: OrderBands = {}, limit = IDENTITY): Order => {
   if (o.order[0] !== 'moved') return o
   const slow = bands.slow ?? 0, support = bands.support ?? 0, apart = bands.share ?? 0
   const refuse = (reason: string): Order => ({ order: ['repeat'], reason })
@@ -76,6 +76,6 @@ export const orderBanded = (o: Order, v: Motion, bands: OrderBands = {}): Order 
   if (v.support < IDENTITY + support) {
     return refuse(within(share(support), pyPercent(IDENTITY, 1), `no moving track carries ${pyPercent(IDENTITY, 1)} of the frame (at most ${pyPercent(v.support, 2)})`))
   }
-  if (v.share >= IDENTITY - apart) return refuse(within(share(apart), pyPercent(IDENTITY, 1), o.reason))
+  if (v.share >= limit - apart) return refuse(within(share(apart), pyPercent(limit, 1), o.reason))
   return o
 }

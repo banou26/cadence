@@ -135,6 +135,10 @@ describe("the order's bands", () => {
     expect(orderBanded(moved, { ...fine, share: IDENTITY - 0.002 }, b)).toEqual({ order: ['repeat'], reason: 'within 0.2% of 0.5%: 0.30% of the frame holds still, under 0.5%: one moving image' })
     expect(orderBanded(moved, { ...fine, share: next(IDENTITY - 0.002, -1) }, b)).toBe(moved)
   })
+  it("the share against live Auto's own limit", () => {
+    expect(orderBanded(moved, { ...fine, share: next(0.03, -1) }, {}, 0.03)).toBe(moved)
+    expect(orderBanded(moved, { ...fine, share: 0.029 }, { share: 0.002 }, 0.03).reason).toMatch(/^within 0.2% of 3.0%: /)
+  })
   it('the fastest track: at `SLOW + band` goes on (<), under it refuses', () => {
     const b = { slow: 0.1 }
     expect(orderBanded(moved, { ...fine, fastest: SLOW + 0.1 }, b)).toBe(moved)

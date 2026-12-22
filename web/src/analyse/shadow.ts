@@ -41,7 +41,7 @@ import { attempt, attemptBytes, inputOf, kindOf } from '../gate/attempt.ts'
 import { extraAttempt, orderBanded } from '../gate/bands.ts'
 import { NO_GRID, NO_NOISE, orderOn, tabTable } from '../gate/evidence.ts'
 import { movingOf } from '../gate/follows.ts'
-import { apartOf, apartShare, colourMotion, leadOf, orderOf, SAMPLE, sharesOf, sharesPlan, speedOf, stepOf } from '../gate/order.ts'
+import { apartOf, apartShare, AUTO_SHARE, colourMotion, GRAPHIC, leadOf, orderOf, SAMPLE, sharesOf, sharesPlan, speedOf, stepOf } from '../gate/order.ts'
 import { DEFAULT } from '../gate/policy.ts'
 import { moves } from '../record/track.ts'
 import { packerFor } from '../gate/submits.ts'
@@ -785,7 +785,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
         // A disputed camera move must still face the full-detail stationary check.
         const smooth = live && aligned && still && directlyAligned(still.apart, aligned) && planes?.foreground
         const periodic = live ? (smooth ? 'filtered' : 'plain') : undefined
-        const o = await orderOn(g, planes ? units16() : tabTable(repairOf(kind!)), { tab: !planes, pace, perRow, packer, periodic })
+        const o = await orderOn(g, planes ? units16() : tabTable(repairOf(kind!)), { tab: !planes, pace, perRow, packer, periodic, graphics: live })
         try {
           let convert = smooth || planes?.convert
           const frame = (q: number) => {
@@ -824,7 +824,8 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
             tapStage('tau', noise)
             tapStage('shares', { shares, fronts, ...(smooth && { sampled }) })
           }
-          const done = orderOf(checked, () => shares)
+          const limit = live ? AUTO_SHARE : IDENTITY
+          const done = orderOf(checked, () => shares, undefined, limit)
           longestGpu = Math.max(longestGpu, o.stats.longestGpu)
           // (step 8b) the order's bands (src/gate/bands.ts) on the tab's own numbers, then the gate
           const lead = leadOf(tracks)!
@@ -833,16 +834,24 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
             tracks: briefs, tau: noise.tau, shares: shares.slice(0, tracks.length), order: v,
             ...(secondary.length && { secondary: secondary.map((t, i) => ({ track: briefOf(t), share: shares[tracks.length + i]! })) }),
           }
-          const banded = orderBanded(done, v, bands)
+          const banded = orderBanded(done, v, bands, limit)
           if (tapOn()) tapStage('order', { v, order: done.order, reason: done.reason, banded: { order: banded.order, reason: banded.reason } })
-          const autoRefusal = banded.order[0] !== 'moved' ? banded.reason : undefined
+          let graphic = false
+          // Under the reference's own bound a still part is too small to matter.
+          if (live && banded.order[0] === 'moved' && v.share >= IDENTITY) {
+            const pixels = await o.graphic()
+            longestGpu = Math.max(longestGpu, o.stats.longestGpu)
+            if (tapOn()) tapStage('graphic', pixels)
+            graphic = pixels > GRAPHIC
+          }
+          const autoRefusal = graphic ? 'a graphic keeps its place over the moving picture' : banded.order[0] !== 'moved' ? banded.reason : undefined
           const declined = (deferred?: Linked) =>
-            out(banded !== done ? 'band' : stageOf(done.order, done.reason), banded.reason, { ...details, deferred })
+            out(graphic ? 'still' : banded !== done ? 'band' : stageOf(done.order, done.reason), autoRefusal!, { ...details, deferred })
           const defer = !!autoRefusal && !(live && extraAttempt(v, EXTRA_BAR, options.independentLimit?.()))
           if (defer && !live) return declined()
           if (defer && !extraAttempt(v, EXTRA_BAR, 1)) {
             // When both checks fail, raising the motion limit cannot recover a weak lead.
-            return out('band', done.order[0] === 'moved' ? banded.reason : 'camera motion too slow or weak to verify', details)
+            return done.order[0] === 'moved' ? declined() : out('band', 'camera motion too slow or weak to verify', details)
           }
           if (live && aligned && stationaryConflict(checked, plan, aligned, fronts)) {
             return out('still', 'stationary detail contradicts the camera motion', details)

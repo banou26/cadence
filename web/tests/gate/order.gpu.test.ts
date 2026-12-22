@@ -1,6 +1,6 @@
 /// <reference types="node" />
 import type { Browser, Page } from 'playwright'
-import type { cellMedians, colourStrips, frontCounts, lighting, motionContrast, nativeChannels, noiseRanks, shiftedLight } from '../../harness/order.ts'
+import type { cellMedians, colourStrips, frontCounts, lighting, motionContrast, nativeChannels, noiseRanks, shiftedLight, stillGraphic } from '../../harness/order.ts'
 
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
@@ -75,6 +75,14 @@ it.for(['default', 'low-power'] as const)('counts inside and off even when the c
     { ...undecided, proven: 16 * 1080 },
     { ...undecided, off: 960 * 1080 },
   ])
+})
+
+it.for(['default', 'low-power'] as const)('counts what keeps its place over a moving picture at two samples on %s', async (power) => {
+  // In-between pictures lie up to 0.4 of a step away, so 2.4 px a frame carry nothing by a whole pixel.
+  const r = await page.evaluate((p) => (window.order.stillGraphic as typeof stillGraphic)(p, [16, 2.4, 2.6]), power)
+  expect(r.uncaptured).toEqual([])
+  expect(r.results.slice(0, 2)).toEqual([[0, 22 * 28], [0, 0]])
+  expect(r.results[2]![1]).toBeGreaterThan(0)
 })
 
 it.for(['default', 'low-power'] as const)('the stationary RGB test counts each changed pixel once on %s', async (power) => {

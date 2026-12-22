@@ -250,6 +250,60 @@ export const motionContrast = async (power: Power) => {
   }
 }
 
+/** What `graphic` counts of squares over a flat picture, for a camera step of so many px a frame. The still track is
+ * sampled at frames 2 and 6, then at 10 and 12. Each square has a block of 16 x 16 for itself. */
+export const stillGraphic = async (power: Power, steps: number[]) => {
+  const g = await gpu(power)
+  const always = [1, 13] as const
+  const at = (column: number, row: number) => [16 * column + 4, 16 * row + 4] as const
+  type Square = { x: number, y: number, size?: number, level?: number, frames: readonly [number, number] }
+  const squares: Square[] = [
+    // 20 that stand still all the time, and 2 that do so at two samples: 28 pixels of outline each
+    ...Array.from({ length: 20 }, (_, i) => ({ x: at(4 + 4 * i, 40)[0], y: at(0, 40)[1], frames: always })),
+    ...[4, 8].map((c) => ({ x: at(c, 44)[0], y: at(0, 44)[1], frames: [1, 7] as const })),
+    // too small for their block, seen at one sample, and seen again only two frames later
+    ...Array.from({ length: 20 }, (_, i) => ({ x: at(4 + 4 * i, 48)[0], y: at(0, 48)[1], size: 4, frames: always })),
+    ...[4, 8].map((c) => ({ x: at(c, 52)[0], y: at(0, 52)[1], frames: [5, 7] as const })),
+    ...[4, 8].map((c) => ({ x: at(c, 56)[0], y: at(0, 56)[1], frames: [9, 13] as const })),
+    // as soft as 20 codes
+    ...Array.from({ length: 20 }, (_, i) => ({ x: at(4 + 4 * i, 60)[0], y: at(0, 60)[1], level: 20_000 + 20 * 257, frames: always })),
+    // redrawn at another place for each sample
+    ...[[1, 3], [5, 7], [9, 13]].map(([a, b], i) => ({ x: at(4 + 4 * i, 12)[0], y: at(0, 12)[1], frames: [a!, b!] as const })),
+  ]
+  const results = []
+  for (const step of steps) {
+    const card = await orderOn(g, units16(), { graphics: true })
+    const frames = new Map<number, GPUBuffer>()
+    const frame = (n: number) => {
+      const made = frames.get(n)
+      if (made) return made
+      const pixels = new Uint16Array(W * H * 4).fill(20_000)
+      // the last one moves with the camera
+      const camera: Square = { x: 200 + Math.round(step * n), y: at(0, 16)[1], frames: always }
+      for (const { x, y, size = 8, level = 50_000, frames: [a, b] } of [...squares, camera]) {
+        if (n < a || n > b) continue
+        for (let r = y; r < y + size; r++) pixels.fill(level, (r * W + x) * 4, (r * W + x + size) * 4)
+      }
+      const buffer = storage(g.device, pixels)
+      frames.set(n, buffer)
+      return buffer
+    }
+    const still = () => [1, 0, 0, 0, 1, 0, 0, 0, 1]
+    const camera = (n: number, m: number) => [1, 0, step * (m - n), 0, 1, 0, 0, 0, 1]
+    try {
+      const before = await card.graphic()
+      for (const batch of [[2, 6], [10, 12]]) {
+        await card.fronts(frame, [...batch.map((n) => ({ n, step: still, moving: false })), { n: 7, step: still, moving: true }], camera, 0.02)
+      }
+      results.push([before, await card.graphic()])
+    } finally {
+      card.destroy()
+      for (const b of frames.values()) b.destroy()
+    }
+  }
+  return { results, uncaptured: [...g.uncaptured] }
+}
+
 /** Stationary RGB test on three strips, including a colour change at equal luma and one just below the bound. */
 export const colourStrips = async (power: Power) => {
   const g = await gpu(power)
@@ -520,7 +574,7 @@ export const nativeChannels = async (power: Power) => {
 }
 
 declare global { interface Window { order: Record<string, (...a: never[]) => unknown> } }
-window.order = { orderCase, shiftedLight, colourStrips, noiseRanks, lighting, cellMedians, nativeChannels, frontCounts, motionContrast }
+window.order = { orderCase, shiftedLight, colourStrips, noiseRanks, lighting, cellMedians, nativeChannels, frontCounts, motionContrast, stillGraphic }
 const info = document.createElement('pre')
 info.textContent = 'order: window.order.orderCase(power, name)'
 document.body.append(info)

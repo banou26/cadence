@@ -91,6 +91,10 @@ describe('the order on made up tracks', () => {
     expect(orderOf([still(20), panning(20, 0.5, 0, 0.005)], () => { asked = true; return [0.0049, 1] })).toEqual({ order: ['moved', 'repeat'], reason: '0.49% of the frame holds still, under 0.5%: one moving image' })
     expect(asked).toBe(true)
     expect(orderOf([still(20), panning(20, 1), panning(20, 2, 0, 0.05)], () => [0.001, 1, 0.005], true)).toEqual({ order: ['layers', 'repeat'], reason: '0.50% of the frame moves on a track of its own over one moving track' })
+    // live Auto's own limit takes the bound's place, and nothing else's
+    expect(orderOf([still(20), panning(20, 1)], () => [0.0299, 1], false, 0.03)).toEqual({ order: ['moved', 'repeat'], reason: '2.99% of the frame holds still, under 3.0%: one moving image' })
+    expect(orderOf([still(20), panning(20, 1)], () => [0.03, 1], false, 0.03).order).toEqual(['repeat'])
+    expect(orderOf([still(20), panning(20, 1, 0, 0.0049)], () => [0, 1], false, 0.03).reason).toBe('no moving track carries 0.5% of the frame (at most 0.49%)')
     // the shares are not asked of a shot the speed or the support ends
     expect(orderOf([still(20), panning(20, 0.2)], () => { throw new Error('asked') }).order).toEqual(['repeat'])
   })

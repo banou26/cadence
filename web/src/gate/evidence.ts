@@ -19,6 +19,7 @@ import { GAIN, repairMatrix, scale16Of, UNIT } from '../source/host.ts'
 import { axisOf, IDENTITY, isTranslation, mul, normalized, taps } from '../record/track.ts'
 import { arithmetic } from '../wgsl/arithmetic.ts'
 import evidenceWgsl from '../wgsl/evidence.wgsl?raw'
+import graphicWgsl from '../wgsl/graphic.wgsl?raw'
 import holdsWgsl from '../wgsl/holds.wgsl?raw'
 import ranges from '../wgsl/ranges.wgsl?raw'
 import selectWgsl from '../wgsl/select.wgsl?raw'
@@ -112,7 +113,7 @@ const planOf = (moves: Matrix[]) => {
   return out
 }
 
-type Kind = 'warpRows' | 'warpColumns' | 'noiseDiff' | 'lightDiff' | 'cellMedians' | 'holdsGrid' | 'pairBits' | 'frontCounts' | 'scan' | 'noiseSelect' | 'stillCounts'
+type Kind = 'warpRows' | 'warpColumns' | 'noiseDiff' | 'lightDiff' | 'cellMedians' | 'holdsGrid' | 'pairBits' | 'frontCounts' | 'scan' | 'noiseSelect' | 'stillCounts' | 'markGraphic' | 'countGraphic'
 /** A unit of card work: its kind, how many rows (cell rows for the medians) it spans, and how it is encoded for a band. */
 type Unit = { kind: Kind, rows: number, encode: (pass: GPUComputePassEncoder, y0: number, rows: number) => void }
 
@@ -150,6 +151,8 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
   tab?: boolean, pace?: Pace, perRow?: Record<string, number>, packer?: Packer, hostNoise?: boolean, hostGrid?: boolean, readGrids?: boolean
   /** For live playback, also test stationary detail that repeats at the exact camera step. */
   periodic?: 'plain' | 'filtered'
+  /** For live playback, mark at the samples of the still track what may be a graphic over the picture (`graphic`). */
+  graphics?: boolean
 } = {}) => {
   const { device } = g
   const code = evidenceShader()
@@ -402,6 +405,10 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
     return { tau: noiseOf(lows.map((l) => l.low)), lows }
   }
 
+  /** How often each pixel was marked. The samples lie at least three frames apart: a drawing that is held for no longer
+   * than that is marked once. */
+  let noted: { times: GPUBuffer, last: number } | undefined
+
   let tag = 1
   /** Count both neighbours of each sample. Only the lead motion is common to all samples. */
   const fronts = async (frame: (q: number) => GPUBuffer, picks: FrontSample[], back: (n: number, m: number) => Matrix, thr: number) => {
@@ -415,6 +422,8 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
     const plan = storage(device, planOf(moves))
     const cells = storage(device, slots.length * GRID * 2 * 4)
     const units: Unit[] = []
+    const marks = opt.graphics && picks.some((p) => !p.moving)
+      ? await pipeline(device, 'evidence markGraphic', code + '\n' + graphicWgsl, constants, 'markGraphic') : undefined
     // Visit the same neighbour together. Only a new lead warp writes slot zero.
     // The grid and count offsets still refer to the original sample order.
     const sides = slots.map(({ n, m }, s) => ({ n, m, s })).sort((a, b) => a.n - b.n || a.m - b.m)
@@ -461,6 +470,16 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
         units.push({ kind: 'pairBits', rows: H, encode: (p, y0, r) => run(p, 'pairBits', [params(made, { thr, y0, rows: r, back: ob, front: of, side, grid: s * GRID, marked }), tableBuf, frame(n), frame(slots[s]!.m), plan, undefined, undefined, undefined, undefined, gridBuf, masks], W / 16, band(r)) })
       }
       units.push({ kind: 'frontCounts', rows: H, encode: (p, y0, r) => run(p, 'frontCounts', [params(made, { y0, rows: r, at: start + 16 * i }), undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, masks, counts], W / 16, band(r)) })
+      if (!marks || moving) return
+      noted ??= { times: storage(device, W * H * 4), last: -Infinity }
+      if (n - noted.last < 3) return
+      noted.last = n
+      const { times } = noted, before = 32 * 4 * i
+      units.push({ kind: 'markGraphic', rows: H, encode: (p, y0, r) => {
+        p.setPipeline(marks)
+        p.setBindGroup(0, bind(device, marks, [params(made, { y0, rows: r, back: before, front: before + 64 }), tableBuf, undefined, frame(n), plan, undefined, undefined, undefined, undefined, undefined, masks, undefined, times]))
+        p.dispatchWorkgroups(W / 16, band(r))
+      } })
     })
     const reads: [GPUBuffer, number][] = [[counts, counts.size]]
     if (grid && opt.readGrids) reads.push([gridBuf, gridBuf.size])
@@ -479,6 +498,22 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
     })
   }
 
-  const destroy = () => { for (const b of [tableBuf, tmp, warped, diff, masks, rows, resolved]) b?.destroy(); query?.destroy() }
-  return { noise, fronts, outside, stats, destroy }
+  /** The pixels of a graphic that keeps its place over the moving picture: those marked at two samples or more. */
+  const graphic = async () => {
+    if (!noted) return 0
+    const { times } = noted
+    const pipe = await pipeline(device, 'evidence countGraphic', code + '\n' + graphicWgsl, constants, 'countGraphic')
+    const counts = storage(device, 4)
+    const made = [counts]
+    // Blocks begin at a whole multiple of 16 rows, so the bands count rows of blocks.
+    const units: Unit[] = [{ kind: 'countGraphic', rows: Math.ceil(H / 16), encode: (p, y0, r) => {
+      p.setPipeline(pipe)
+      p.setBindGroup(0, bind(device, pipe, [params(made, { y0: 16 * y0 }), undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, counts, times]))
+      p.dispatchWorkgroups(W / 16, r)
+    } }]
+    return new Uint32Array(await execute(units, made, [[counts, 4]]))[0]!
+  }
+
+  const destroy = () => { for (const b of [tableBuf, tmp, warped, diff, masks, rows, resolved, noted?.times]) b?.destroy(); query?.destroy() }
+  return { noise, fronts, outside, graphic, stats, destroy }
 }

@@ -42,10 +42,11 @@ vi.mock('../../src/gate/evidence.ts', () => ({ orderOn: mock.order, NO_NOISE: mo
  * the lead moves that many px on the steps 1, 5, 9 ... and holds between (a speed of jump / 4 px a frame), the second
  * track `step` / 2 px every frame; `limit` the shadow's independentLimit (the live player's: undefined in Auto, 1 in
  * Keep); `local` (default true); `bands` the shadow's option; (samplings1 repair) `weak`: one weak rigid chain (support
- * 0.0007, under REF.SUPPORT) that solves to a track moving `weak` px a frame, the one track whose fronts count `front`. */
+ * 0.0007, under REF.SUPPORT) that solves to a track moving `weak` px a frame, the one track whose fronts count `front`;
+ * `graphic`: the pixels that keep their place over the moving picture. */
 type Bounds = {
   front?: number, support?: number, jump?: number, limit?: () => number | undefined, local?: boolean, bands?: OrderBands,
-  weak?: number, reuse?: boolean, aligned?: number[], filtered?: boolean,
+  weak?: number, reuse?: boolean, aligned?: number[], filtered?: boolean, graphic?: number,
 }
 
 const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 'defer' | 'still' | 'noise' | 'grid' | 'conflict' | 'force' = 'pass', extra = 0, stationary = false, o: Bounds = {}) => {
@@ -132,8 +133,9 @@ const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 
     expect(kinds.size).toBe(1)
     readings.push(kinds.has(true))
   }
+  const graphic = vi.fn(async () => o.graphic ?? 0)
   mock.order.mockResolvedValue({
-    stats: mock.stats, destroy() {},
+    stats: mock.stats, destroy() {}, graphic,
     noise: async (frame: (n: number) => GPUBuffer, pairs: number[]) => {
       check(frame, pairs, [0, 1])
       if (end === 'noise') throw mock.noNoise
@@ -144,7 +146,7 @@ const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 
       expect(tau).toBe(readings.at(-1) ? 0.012 : 0.02)
       asked.push(picks.map((p) => [p.n, p.moving]))
       if (end === 'grid') throw mock.noGrid
-      const count = o.front ?? (conflict || ['refuse', 'defer', 'still'].includes(end) ? 20_000 : 0)
+      const count = o.front ?? (conflict || ['refuse', 'defer', 'still'].includes(end) ? 80_000 : 0)
       return picks.map((p) => {
         const c = o.weak === undefined || Math.abs(p.step(p.n, p.n + 1)[2]! - o.weak) < 1e-9 ? count : 0
         return { count: c, sides: [{ proven: 0, follows: c }, { proven: c, follows: 0 }] }
@@ -179,7 +181,7 @@ const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 
       expect(mock.link).toHaveBeenCalledTimes(count * 2)
     }
     if (!conflict && !['still', 'noise', 'grid'].includes(end) && !extra && !Object.keys(o).length) expect(result.stage).toBe(['refuse', 'defer'].includes(end) ? 'layers' : 'moved')
-    return { groups, asked, uploads: [...uploads.values()], stored, result, readings }
+    return { groups, asked, uploads: [...uploads.values()], stored, result, readings, graphic }
   } finally {
     mock.rigid = []
     mock.kept = undefined
@@ -298,7 +300,7 @@ describe('Auto\'s margins on the order at 0, on the live path', () => {
   it.for([0.31, 0.49])('a share of %s percent on another track: moved, in the order\'s words', async (p) => {
     const { result } = await run(2, 0, 'pass', 0, false, { front: share(p), limit: auto })
     expect(result.order!.share).toBeCloseTo(p / 100, 6)
-    expect(result).toMatchObject({ stage: 'moved', reason: `${p.toFixed(2)}% of the frame holds still, under 0.5%: one moving image` })
+    expect(result).toMatchObject({ stage: 'moved', reason: `${p.toFixed(2)}% of the frame holds still, under 3.0%: one moving image` })
     expect(result.autoRefusal).toBeUndefined()
     expect(result.deferred).toBeUndefined()
   })
@@ -307,14 +309,14 @@ describe('Auto\'s margins on the order at 0, on the live path', () => {
     const { result } = await run(0.51, 0, 'pass', 0, false, { limit: auto })
     expect(result.order!.fastest).toBeGreaterThanOrEqual(0.5)
     expect(result.order!.fastest).toBeCloseTo(0.51, 6)
-    expect(result).toMatchObject({ stage: 'moved', reason: '0.00% of the frame holds still, under 0.5%: one moving image' })
+    expect(result).toMatchObject({ stage: 'moved', reason: '0.00% of the frame holds still, under 3.0%: one moving image' })
     expect(result.autoRefusal).toBeUndefined()
   })
 
   it('the lead\'s support at 0.52%: moved', async () => {
     const { result } = await run(2, 0, 'pass', 0, false, { support: 0.0052, limit: auto })
     expect(result.order!.support).toBe(0.0052)
-    expect(result).toMatchObject({ stage: 'moved', reason: '0.00% of the frame holds still, under 0.5%: one moving image' })
+    expect(result).toMatchObject({ stage: 'moved', reason: '0.00% of the frame holds still, under 3.0%: one moving image' })
     expect(result.autoRefusal).toBeUndefined()
   })
 
@@ -324,11 +326,60 @@ describe('Auto\'s margins on the order at 0, on the live path', () => {
   })
 })
 
+// The owner's answer of 22 Dec 2026: live Auto converts a shot of which less than 3% holds still or moves on its own.
+// From the reference's 0.5% up, a graphic that keeps its place over the moving picture leaves the shot original.
+describe('Auto\'s own limit on the live path', () => {
+  const words = 'a graphic keeps its place over the moving picture'
+  // One pixel more: in the reference's 32 bit arithmetic 0.5% and 3% of the pixels lie just under those numbers.
+  const at = (percent: number, o: Bounds = {}) => run(2, 0, 'pass', 0, false, { front: share(percent) + 1, limit: auto, ...o })
+
+  it.for([0.5, 2.99])('a share of %s percent: moved, once no graphic was found', async (p) => {
+    const { result, graphic } = await at(p, { graphic: 256 })
+    expect(result).toMatchObject({ stage: 'moved', reason: `${p.toFixed(2)}% of the frame holds still, under 3.0%: one moving image` })
+    expect(result.autoRefusal).toBeUndefined()
+    expect(graphic).toHaveBeenCalledOnce()
+    expect(mock.order.mock.lastCall![2]).toMatchObject({ graphics: true })
+  })
+
+  it('a share of 3 percent: refused as before, with nothing more to ask', async () => {
+    const { result, graphic } = await at(3)
+    expect(result).toMatchObject({ stage: 'layers', reason: 'layers are switched off: 3.00% of the frame holds still over one moving track' })
+    expect(graphic).not.toHaveBeenCalled()
+  })
+
+  it('a graphic of more than 256 pixels: original in Auto, and still tried in Keep', async () => {
+    const { result } = await at(0.5, { graphic: 257 })
+    expect(result).toMatchObject({ stage: 'still', reason: words, deferred: { lead: 0, tau: 0.02 } })
+    expect(result.gate).toBeUndefined()
+    const keep = (await at(0.5, { graphic: 257, limit: () => 1 })).result
+    expect(keep).toMatchObject({ stage: 'moved', autoRefusal: words })
+    expect(keep.deferred).toBeUndefined()
+  })
+
+  it('a graphic over a camera move that is too weak for a later mode: original, in its own words', async () => {
+    const { result } = await at(0.5, { graphic: 257, support: 0.0055 })
+    expect(result).toMatchObject({ stage: 'still', reason: words })
+    expect(result.deferred).toBeUndefined()
+  })
+
+  it('a share under 0.5 percent asks for no graphic, and so does a path without a limit of its own', async () => {
+    const small = await at(0.49, { graphic: 9999 })
+    expect(small.result.stage).toBe('moved')
+    expect(small.graphic).not.toHaveBeenCalled()
+    for (const o of [{ local: false }, { limit: undefined }]) {
+      const { result, graphic } = await at(0.5, { graphic: 9999, ...o })
+      expect(result).toMatchObject({ stage: 'layers', reason: 'layers are switched off: 0.50% of the frame holds still over one moving track' })
+      expect(graphic).not.toHaveBeenCalled()
+      expect(mock.order.mock.lastCall![2].graphics).toBeFalsy()
+    }
+  })
+})
+
 // (bands1) The bar of an extra attempt (shadow.ts EXTRA_BAR) keeps the numbers of 12 Dec 2026. A shot Auto refuses
-// for its share (a 'layers' order: 0.96% of the frame on other tracks) is offered for a later mode only when its fastest
+// for its share (a 'layers' order: 3.86% of the frame on other tracks) is offered for a later mode only when its fastest
 // track moves 0.6 px a frame and its lead carries 0.6% of the frame; below either, it ends as too slow or weak.
 describe('the bar of an extra attempt, unchanged', () => {
-  const layers = { front: 20_000 }
+  const layers = { front: 80_000 }
   it.for([
     ['the fastest track at 0.55 px a frame', { jump: 2.2 }],
     ['the lead\'s support at 0.55%', { support: 0.0055 }],
@@ -350,7 +401,7 @@ describe('the bar of an extra attempt, unchanged', () => {
     expect(result.order!.fastest).toBeGreaterThanOrEqual(0.6)
     expect(result.order!.support).toBeGreaterThanOrEqual(0.006)
     expect(result.stage).toBe('layers')
-    expect(result.reason).toMatch(/^layers are switched off: 0\.96% of the frame /)
+    expect(result.reason).toMatch(/^layers are switched off: 3\.86% of the frame /)
     expect(result.deferred).toMatchObject({ lead: 0, tau: 0.02 })
     const keep = (await run(step, 0, 'pass', 0, false, { ...layers, ...bounds, limit: () => 1 })).result
     expect(keep).toMatchObject({ stage: 'moved', autoRefusal: result.reason })
@@ -368,17 +419,17 @@ describe('the bar of an extra attempt, unchanged', () => {
       expect(result.deferred).toBeUndefined()
     }
   })
-  // (bands1 repair) A Custom limit is the share a shot may have: at 0.8% a shot Auto refuses at 0.96% is offered for a
-  // later mode, not tried; at 1% it goes on to the frame checks with Auto's refusal.
+  // (bands1 repair) A Custom limit is the share a shot may have: at 3.5% a shot Auto refuses at 3.86% is offered for a
+  // later mode, not tried; at 4% it goes on to the frame checks with Auto's refusal.
   it('a Custom limit under the share defers the shot, one over it sends it on', async () => {
     const custom = (limit: number) => run(0.4, 0, 'pass', 0, false, { ...layers, jump: 2.4, limit: () => limit })
-    const under = (await custom(0.008)).result
-    expect(under.order!.share).toBeGreaterThan(0.008)
+    const under = (await custom(0.035)).result
+    expect(under.order!.share).toBeGreaterThan(0.035)
     expect(under.stage).toBe('layers')
-    expect(under.reason).toMatch(/^layers are switched off: 0\.96% of the frame /)
+    expect(under.reason).toMatch(/^layers are switched off: 3\.86% of the frame /)
     expect(under.deferred).toMatchObject({ lead: 0, tau: 0.02 })
     expect(under.gate).toBeUndefined()
-    const over = (await custom(0.01)).result
+    const over = (await custom(0.04)).result
     expect(over).toMatchObject({ stage: 'moved', autoRefusal: under.reason })
     expect(over.deferred).toBeUndefined()
   })
@@ -439,19 +490,19 @@ describe('the live path\'s share, as the reference path reads it', () => {
 
 // (samplings1 repair, 19 Dec 2026) What stays of the extras of 13 Dec: the weak secondary tracks (shadow.ts
 // secondaryOf, `cbe746d`) are read in the share on the local path. Without them Tongari 01 at 23652 converts, which the
-// reference refuses (web/NOTES.md, 19 Dec 2026). Here only the weak track's fronts count: 0.72% of the frame.
+// reference refuses (web/NOTES.md, 19 Dec 2026). Here only the weak track's fronts count: 3.72% of the frame.
 describe('the weak secondary tracks, in the share', () => {
-  const words = 'layers are switched off: 0.72% of the frame moves on a track of its own over one moving track'
+  const words = 'layers are switched off: 3.72% of the frame moves on a track of its own over one moving track'
   it.for([
     ['in Auto (the player)', { limit: auto }],
     ['in Keep', { limit: () => 1 }],
     ['no limit', {}],
-  ] as [string, Bounds][])('local, %s: a weak track over 0.5% is the share Auto refuses', async ([what, o]) => {
-    const { result } = await run(2, 0, 'pass', 0, false, { ...o, weak: -7, front: share(0.72) })
+  ] as [string, Bounds][])('local, %s: a weak track over the limit is the share Auto refuses', async ([what, o]) => {
+    const { result } = await run(2, 0, 'pass', 0, false, { ...o, weak: -7, front: share(3.72) })
     expect(result.secondary).toHaveLength(1)
-    expect(result.secondary![0]!.share).toBeGreaterThan(0.005)
+    expect(result.secondary![0]!.share).toBeGreaterThan(0.03)
     expect(result.shares!.filter((x) => x < 1)).toEqual([0, 0])
-    expect(result.order!.share).toBeGreaterThan(0.005)
+    expect(result.order!.share).toBeGreaterThan(0.03)
     // Keep tries the frame checks on a shot Auto refuses for its share, Auto's words kept (src/gate/bands.ts)
     if (what === 'in Keep') expect(result).toMatchObject({ stage: 'moved', autoRefusal: words })
     else expect(result).toMatchObject({ stage: 'layers', reason: words })
@@ -459,7 +510,7 @@ describe('the weak secondary tracks, in the share', () => {
   })
 
   it('not local: no secondary track is looked for, and the same shot is moved', async () => {
-    const { result } = await run(2, 0, 'pass', 0, false, { local: false, weak: -7, front: share(0.72) })
+    const { result } = await run(2, 0, 'pass', 0, false, { local: false, weak: -7, front: share(3.72) })
     expect(result.secondary).toBeUndefined()
     expect(result.stage).toBe('moved')
   })

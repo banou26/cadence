@@ -37,6 +37,12 @@ describe.for(['default', 'low-power'] as const)('a graphic that keeps its place 
     }
   })
 
+  it('is told from a finely drawn picture with grain by more than single pixels, which would doubt 49', async () => {
+    const [o] = await outputsOf({ fine: 2, grain: 4 }, [2.4])
+    expect(o!.doubted).toBeLessThan(36)
+    expect(o!.wrong).toBeLessThanOrEqual(BORDER)
+  })
+
   it.for([1, 2 / 3])('shakes when the engine is not told of it, at %d of the size', async (size) => {
     const [o] = await outputsOf({ size }, [2.4], false)
     expect(o!.graphic).toBeGreaterThan(3500)

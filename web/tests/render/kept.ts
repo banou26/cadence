@@ -20,6 +20,8 @@ export type Scene = {
   size?: number
   /** Film grain, new in each frame: how many codes it adds or takes at most. */
   grain?: number
+  /** How many times as fine the waves are. */
+  fine?: number
 }
 export const FRAMES = 6
 const BAR = 128, ROWS = [{ top: 512, level: 0.95 }, { top: 600, level: 0.2 }], HIGH = 32, LEFT = 480, RIGHT = 1440, APART = 24
@@ -46,7 +48,7 @@ export const coverOf = ({ size = 1 }: Scene, column: number, row: number): reado
 
 /** The picture at an instant, four values of 16 bits a pixel, as bright as at `lit`; a source frame has its grain. */
 export const pictureAt = (scene: Scene, t: number, lit = t, grain = 0) => {
-  const { width, height } = sizeOf(scene), { size = 1 } = scene
+  const { width, height } = sizeOf(scene), { size = 1, fine = 1 } = scene
   const track = trackOf(scene), m = inv3(sample(track, t, curveOf(track))) as Matrix
   const out = new Uint16Array(width * height * 4), light = scene.dark?.includes(lit) ? 0.5 : 1
   let seed = 7919 * (t + 1)
@@ -54,7 +56,7 @@ export const pictureAt = (scene: Scene, t: number, lit = t, grain = 0) => {
     const [cover, level] = coverOf(scene, column, row), x = (column + 0.5) / size - 0.5, y = (row + 0.5) / size - 0.5
     // A shift's quarter pixels are exact again, so that all frames agree on them to the bit.
     const u = Math.round((m[0]! * x + m[2]!) * 4096) / 4096, v = Math.round((m[4]! * y + m[5]!) * 4096) / 4096
-    const wave = 0.12 * Math.sin(u / 3.4 + v / 7.1) + 0.08 * Math.sin(u / 6.3 - v / 3.3)
+    const wave = 0.12 * Math.sin(fine * (u / 3.4 + v / 7.1)) + 0.08 * Math.sin(fine * (u / 6.3 - v / 3.3))
     if (grain) seed = Math.imul(seed, 1664525) + 1013904223
     const speck = grain ? ((seed >>> 16) / 32768 - 1) * grain / 255 : 0
     const of = (value: number) => Math.round(65535 * Math.max(0, (1 - cover) * light * value + cover * level + speck))

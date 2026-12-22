@@ -472,13 +472,13 @@ export const renderDirect = async (power: Power) => {
  * what the gate counts in each output of the analysis raster's size. Of the picture, away from the frame's edge and what the
  * graphic covers in part: the graphic's pixels off by over 2 codes, the most pixels in one of the gate's windows off by
  * over 24 without a doubt (`wrong`), and how many pixels a neighbour lent, right within 2 codes where frame n's own are
- * off by over 4. */
+ * off by over 4. `misled`: mended pixels whose fourth value is not 1 + the change the camera alone would make. */
 export const renderKept = async (power: Power, scene: Scene, ts: number[], zone = true) => {
-  const g = await open(power)
+  const g = await gpuOf(power)
+  const size = sizeOf(scene), { width, height } = size, pixels = width * height
+  const e = await engine(g, 'reference', units16(), 2, size)
+  const card = pixels === W * H ? await gateOn(g, e) : undefined
   try {
-    const size = sizeOf(scene), { width, height } = size, pixels = width * height
-    const e = await engine(g, 'reference', units16(), 2, size)
-    const card = pixels === W * H ? await gateOn(g, e) : undefined
     const s = shotOf({ frames: [0, FRAMES - 1], first: 0, outputs: 0, verdict: 'moved',
       moved: { tracks: [trackOf(scene)], lead: 0, tau: 0.02, ...(zone && { zone: zoneOf() }) } }, undefined, size)
     const frames = Array.from({ length: FRAMES }, (_, n) => pictureAt(scene, n))
@@ -493,27 +493,31 @@ export const renderKept = async (power: Power, scene: Scene, ts: number[], zone 
       await sub.group('prepare', [e.prepare(plan.n, 0, plan.kept)], t)
       await sub.group('pan', [e.output(plan, s.tau, codes)], t)
       await sub.group('u16', [e.u16(plan, target)], t)
-      const back = await sub.readBack(t, [[target, pixels * 8], [e.movedOf(plan), pixels * 16]])
-      const got = new Uint16Array(back, 0, pixels * 4), told = new Float32Array(back, pixels * 8)
+      const back = await sub.readBack(t, [[target, pixels * 8], [e.movedOf(plan), pixels * 16], [e.sides.P, pixels * 16]])
+      const got = new Uint16Array(back, 0, pixels * 4), told = new Float32Array(back, pixels * 8, pixels * 4), source = new Float32Array(back, pixels * 24)
+      await sub.group('carried', [e.output(planOf({ ...s, zone: undefined }, at), s.tau, codes)], t)
+      const carried = new Float32Array(await sub.readBack(t, [[e.movedOf(plan), pixels * 16]]))
       const want = pictureAt(scene, at, plan.n), own = frames[plan.n]!
       const off = (of: Uint16Array, i: number) => Math.max(...[0, 1, 2].map((k) => Math.abs(of[4 * i + k]! - want[4 * i + k]!))) / 257
       const wrong = new Uint8Array(pixels), doubted = new Uint8Array(pixels)
-      let graphic = 0, lent = 0
+      let graphic = 0, lent = 0, misled = 0
       for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
         const i = y * width + x, a = told[4 * i + 3]!, [cover] = coverOf(scene, x, y)
         if (a <= -1) doubted[i] = 1
+        if (Math.abs(a) >= 1 && Math.abs(Math.abs(a) - 1 - Math.max(...[0, 1, 2].map((k) => Math.abs(carried[4 * i + k]! - source[4 * i + k]!)))) > 1e-6) misled++
         if (cover % 1 || Math.min(x, y, width - 1 - x, height - 1 - y) < 16) continue
         const d = off(got, i)
         if (a > -1 && d > 24) wrong[i] = 1
         if (cover && d > 2) graphic++
         if (!cover && Math.abs(a) >= 1 && d <= 2 && off(own, i) > 4) lent++
       }
-      outputs.push({ n: plan.n, graphic, wrong: windowMost(wrong, width, height), doubted: windowMost(doubted, width, height), lent, gate })
+      outputs.push({ n: plan.n, graphic, wrong: windowMost(wrong, width, height), doubted: windowMost(doubted, width, height), lent, misled, gate })
     }
     await sub.settle(t)
     return { outputs, uncaptured: [...g.uncaptured] }
   } finally {
-    g.device.destroy()
+    card?.destroy()
+    e.destroy()
   }
 }
 

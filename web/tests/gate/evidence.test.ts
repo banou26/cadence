@@ -139,6 +139,9 @@ describe('the exact RGB noise selection', () => {
 describe('lighting on the device', () => {
   const runGrid = async (readGrids = false, change?: (words: Uint32Array) => void, back = t(1, 0), front = t(0, 0), centres = [1, 3]) => {
     const r = recorder()
+    // Without timestamps the height of a band follows the wall clock, which a busy machine stretches.
+    let time = 0
+    vi.spyOn(performance, 'now').mockImplementation(() => time += 0.01)
     const create = r.device.createBuffer
     r.device.createBuffer = (d) => {
       const b = create(d)

@@ -4,7 +4,7 @@
 // offset; its weight at a point is 1 everywhere (the zoom) or its decisive points grown by one (a pair's refinement).
 // sums: the 3 x 3 or 5 x 5 normal matrix and the right side over a block of points, a workgroup a block and job;
 // solve: the blocks added in order, the damping, a float32 Cholesky after scaling by the diagonal, the update.
-// (pin1, step 4) Every f32 + - * is a named function of arithmetic.wgsl (pmul, padd, pin3), each rounded alone in the
+// (pin1, step 4) Every f32 + - * is a named function of arithmetic.wgsl (pmul, padd, pin4), each rounded alone in the
 // order written before; whole numbers by wholeP; the quotients by divCR (correctly rounded) and divOdd (the mean of the
 // diagonal, a count of 3 or 5); the roots by pinSqrt (correctly rounded); a halving by pmul(x, 0.5) (exact). The zero is
 // `call.zero` (binding 0, the host writes +0: src/seeds/align.ts callData).

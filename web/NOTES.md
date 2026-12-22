@@ -11628,3 +11628,99 @@ the result equal in each run, card ms:
 
 The whole scout of that pan went from about 6.2 to 4.0 seconds. The laptop
 was shared and under load, so read the elapsed times as observations.
+
+On the desktop's integrated AMD part the same shot, again with equal
+results: `refine` 4,303 to 832 ms, `zoom H` 2,395 to 317, `zoom Q` 360 to
+228, and the whole scout 28.9 to 9.9 seconds.
+
+## Big sums in pieces, 22 December 2026
+
+After that the Radeon 890M still took far longer over a level larger than
+its cache of about 2 MB. A dispatch starts all 128 workgroups of a job
+together, and they sweep two pictures of 8 MB each at full size. The same
+workgroups in smaller dispatches, one after another, touch a part of both
+pictures at a time. One alignment of four pictures, the card's ms on the
+Radeon by the workgroups of a dispatch:
+
+| Level | 8 | 16 | 32 | 64 | whole |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| full size, 6 steps | 26.1 | 23.2 | 38 | 38 | 36.4 |
+| half size, 10 steps | | | 14.0 | 27.5 | 25.0 |
+
+The scout's sums over two half size pictures behave alike. In pieces of 36
+blocks `refine` went from 667 to 302 ms and `zoom H` from 322 to 119. 27
+blocks were as good, 48 worse. The library sends 32.
+
+Apple's GPU is slower in pieces, by 20 to 75 percent. So a card tries both
+ways on its own clock and keeps the faster one: `fasterOf` in
+[pace.ts](src/pace.ts), eight readings each, the lower median. The tracks
+choose for each level, the scout for `zoom H` and for `refine`. Without
+timestamps everything goes whole. Each workgroup writes its own partial
+sums, and the solve adds them in the same order as before, so the way
+cannot change a bit. Every result was equal on both cards.
+
+A reading counts only where the ways differ. A quarter of a half size level,
+a small region or a short list is one piece either way, and eight such
+readings each would let noise settle the question for the session. The price
+of a unit the pace learned during the tries is forgotten when they end, since
+it holds both ways' work.
+
+The Radeon 890M takes pieces for everything. Apple's GPU and the RTX 5090
+keep it whole: there an alignment in pieces took 5.1 and 2.2 ms instead of 3.7
+and 0.5. The desktop's integrated AMD part finishes both ways alike.
+
+What the library chose and gained on the Radeon, card ms, medians of the
+later half of the rounds:
+
+| Work | whole | as chosen |
+| --- | ---: | ---: |
+| an alignment at full size | 34.7 | 22.3 |
+| an alignment at half size | 26.0 | 14.0 |
+| `refine` of a 48 picture pan | 673 | 339 |
+| `zoom H` of that pan | 305 | 151 |
+
+A dispatch more is not free. The scale search of a pair, eight stages over
+41 maps, took 14.4 ms whole and 27.1 ms one map at a time, although all its
+data then fitted the cache: about 40 us for each of the 320 dispatches more,
+in which the card runs dry. It stays whole.
+
+## Faster transforms, 22 December 2026
+
+A page that gives every dispatch of the seeds' transforms a pass of its own
+showed two losses.
+
+`windowMeans` adds up each row from left to right, which is part of the
+bits. It loaded one float a step, so the 11,000 rows of 41 windows moved on
+side by side, each on its own line of the cache, and pushed each other out.
+It now loads sixteen neighbours and then adds them one by one.
+
+A line of a transform had its own workgroup. Two neighbouring lines now
+share one, and with it the places and the factors of their points
+(`turn` in [fft.wgsl](src/wgsl/fft.wgsl)). Products by the factor 1 are left
+out. They could only change the sign of a zero, and did not.
+
+All 18 buffers of a pair, from the levels to the peaks, are equal to the
+bit on Apple and on the Radeon. ms for one pair and one new picture:
+
+| | Radeon, before | after | Apple, before | after |
+| --- | ---: | ---: | ---: | ---: |
+| the scale search in one pass | 19.7 | 14.7 | 3.9 | 2.8 |
+| of that `windowMeans` | 4.3 | 0.6 | | |
+| all stages timed apart | 35.4 | 28.5 | 19.6 | 15.0 |
+
+In one pass the scale search went from 42.3 to 26.4 ms on the integrated AMD
+part, whose whole scout of a 48 picture pan went from 6.3 to 5.1 seconds, and
+from 0.39 to 0.33 ms on the RTX 5090. There the scout's time is its waits.
+
+Two shortcuts in [arithmetic.wgsl](src/wgsl/arithmetic.wgsl) were tried and
+left out. With the card's own fused operation for its two remainders, `divCR`
+gives the same numbers in 19 operations instead of 49, but the scout gained
+only 3 to 4 percent. `pinSqrt` with a fused remainder in the place of its
+integer walk is right alone, for every significand and both parities of the
+exponent, on Apple and on the Radeon. In the scout's solve the Radeon's
+compiler makes something else of it: a quarter of the words of a similarity
+left the model, by one unit in the last place at the first step. So a
+function proven alone still needs the words of the kernels that call it.
+
+With the library's own root every kernel word equals the model on the Radeon
+890M too, the first time they ran on that card.

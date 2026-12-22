@@ -6,7 +6,7 @@
 // w/2 + 1 columns (h points); inverse, the columns, then every row with bins w/2 + 1 .. w - 1 the conjugates of bins
 // w/2 - 1 .. 1, its real part times 1 / (h w).
 //
-// (pin1, step 3) Pinned: every f32 + - * is one named function of arithmetic.wgsl (pmul, padd), each rounded alone
+// (pin1, step 3) Pinned: every f32 + - * is one named function of arithmetic.wgsl (pmul, padd, pin4), each rounded alone
 // behind the barrier, so no compiler can fuse a product into a sum or regroup a sum; the root is pinSqrt and the
 // quotients divCR and divOdd (correctly rounded, no card division or root). The zero they take is `batch.zero`, a field
 // of the uniform every entry point here already binds (binding 0), written by the host as the bits 0x00000000
@@ -235,7 +235,7 @@ fn rowsInverse(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index
 // 2025, 135 x 960 and 270 x 480 = 2^6 2025, 540 x 960 = 2^8 2025), inside divOdd's proof. divCR(s, f32(h w)) gives the
 // same bits (both are the correctly rounded quotient; tests/kernels.gpu.test.ts shows it on the card)
 // Sixteen neighbours are loaded together, then added one by one. With one load a step the rows of all the windows moved
-// on side by side, and each pushed the others' neighbours out of the Radeon 890M's cache: 4.7 ms for 41 windows, not 0.6.
+// on side by side, and each pushed the others' neighbours out of the Radeon 890M's cache: 4.3 ms for 41 windows, not 0.6.
 var<workgroup> rowSums: array<f32, 540>;
 
 fn four(i: u32) -> vec4f { return vec4f(maps[i], maps[i + 1u], maps[i + 2u], maps[i + 3u]); }

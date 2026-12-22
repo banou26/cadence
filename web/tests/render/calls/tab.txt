@@ -1,5 +1,5 @@
 createBindGroupLayout #1 [{"binding":0,"visibility":4,"texture":{"sampleType":"uint","viewDimension":"2d-array"}},{"binding":1,"visibility":4,"buffer":{"type":"read-only-storage"}},{"binding":2,"visibility":4,"buffer":{"type":"uniform"}},{"binding":3,"visibility":4,"buffer":{"type":"read-only-storage"}},{"binding":5,"visibility":4,"buffer":{"type":"storage"}},{"binding":6,"visibility":4,"buffer":{"type":"storage"}},{"binding":7,"visibility":4,"buffer":{"type":"storage"}},{"binding":8,"visibility":4,"buffer":{"type":"storage"}},{"binding":9,"visibility":4,"buffer":{"type":"storage"}},{"binding":10,"visibility":4,"buffer":{"type":"storage"}}]
-createShaderModule #2 render.wgsl 27927652
+createShaderModule #2 render.wgsl 8c40def8
 getCompilationInfo #2
 createPipelineLayout #3 #1
 createComputePipelineAsync #4 prepare layout #3 module #2 prepare {"REFERENCE":0}

@@ -5,6 +5,7 @@ import type { Weighted } from '../src/submit.ts'
 import type { Kind } from '../src/source/index.ts'
 
 import { bind, dispatch, open, pipeline, read, storage, uniform } from '../src/device.ts'
+import { gateOn, windowMost } from '../src/gate/card.ts'
 import { H, unnormalized, W } from '../src/host.ts'
 import { pacer } from '../src/pace.ts'
 import { parseShot } from '../src/record/index.ts'
@@ -18,6 +19,7 @@ import { frameSource } from '../src/source/index.ts'
 import { submitter, tally } from '../src/submit.ts'
 import { arithmetic } from '../src/wgsl/arithmetic.ts'
 import { renderShader } from '../src/render/shaders.ts'
+import { coverOf, FRAMES, pictureAt, trackOf, zoneOf, type Scene } from '../tests/render/kept.ts'
 import { still, translation, zoom } from '../tests/render/plans.ts'
 import { feedOf } from './source.ts'
 
@@ -411,6 +413,8 @@ export const renderDirect = async (power: Power) => {
         state = Math.imul(state, 1664525) + 1013904223
         data[j] = state >>> 16
       }
+      // a square that keeps its place
+      for (let y = 512; y < 560; y++) data.fill(40_000, 4 * (y * W + 704), 4 * (y * W + 736))
       e.put(n, data)
     }
     const compute = (enc: GPUCommandEncoder, ...jobs: Weighted[]) => {
@@ -432,14 +436,15 @@ export const renderDirect = async (power: Power) => {
     const plans = {
       whole: still(1), both: translation(1), x: translation(1, -4.25, 0), y: translation(1, 0, 2.75),
       zoom: zoom(1), held: sourcePlan(2), full: planOf(full, 1.4),
+      kept: planOf({ ...full, zone: new Uint32Array(256).fill(0xffffffff) }, 1.4),
     }
     const colours = ['bt709', 'bt601', 'bt601-truncated', 'bt709-srgb', 'bt709-srgb-truncated'] as const
     for (const [name, plan] of Object.entries(plans)) {
       const a = device.createCommandEncoder()
-      compute(a, e.prepare(plan.n), name === 'held' ? e.repeated(2, codes) : e.output(plan, 0.02, codes))
+      compute(a, e.prepare(plan.n, 0, plan.kept), name === 'held' ? e.repeated(2, codes) : e.output(plan, 0.02, codes))
       device.queue.submit([a.finish()])
       const b = device.createCommandEncoder()
-      const prep = e.prepare(plan.n)
+      const prep = e.prepare(plan.n, 0, plan.kept)
       const out = e.outputDirect(plan, 0.02)
       if (name === 'held' && out.job) wrong.push('held drawing was resampled')
       compute(b, prep, ...out.job ? [out.job] : [])
@@ -460,6 +465,53 @@ export const renderDirect = async (power: Power) => {
     return { wrong, unique: unique.size, uncaptured: [...g.uncaptured] }
   } finally {
     device.destroy()
+  }
+}
+
+/** A still graphic over a carried picture (tests/render/kept.ts), with the blocks near it given to the engine or not, and
+ * what the gate counts in each output. Of the picture, away from the frame's edge and the strokes' half covered sides: the
+ * graphic's pixels off by over 2 codes, the most pixels in one of the gate's windows off by over 24 without a doubt
+ * (`wrong`), and how many pixels a neighbour lent, right within 2 codes where frame n's own are off by over 4. */
+export const renderKept = async (power: Power, scene: Scene, ts: number[], zone = true) => {
+  const g = await open(power)
+  try {
+    const e = await engine(g, 'reference', units16(), 2)
+    const card = await gateOn(g, e)
+    const s = shotOf({ frames: [0, FRAMES - 1], first: 0, outputs: 0, verdict: 'moved',
+      moved: { tracks: [trackOf(scene)], lead: 0, tau: 0.02, ...(zone && { zone: zoneOf() }) } })
+    const frames = Array.from({ length: FRAMES }, (_, n) => pictureAt(scene, n))
+    frames.forEach((f, n) => e.put(n, f))
+    const sub = submitter(g, pacer()), t = tally()
+    const target = e.buffer(W * H * 8), codes = e.buffer(W * H * 4)
+    const outputs = []
+    for (const at of ts) {
+      const plan = planOf(s, at)
+      card.forget()
+      const [gate] = await card.batch([{ plan, tau: s.tau, shot: { tracks: s.tracks, count: FRAMES }, k: 0 }])
+      await sub.group('prepare', [e.prepare(plan.n, 0, plan.kept)], t)
+      await sub.group('pan', [e.output(plan, s.tau, codes)], t)
+      await sub.group('u16', [e.u16(plan, target)], t)
+      const back = await sub.readBack(t, [[target, W * H * 8], [e.movedOf(plan), W * H * 16]])
+      const got = hwc16(new Uint32Array(back, 0, W * H * 2)), told = new Float32Array(back, W * H * 8)
+      const want = pictureAt(scene, at, plan.n), own = frames[plan.n]!
+      const off = (value: (k: number) => number, i: number) => Math.max(...[0, 1, 2].map((k) => Math.abs(value(k) - want[4 * i + k]!))) / 257
+      const wrong = new Uint8Array(W * H), doubted = new Uint8Array(W * H)
+      let graphic = 0, lent = 0
+      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+        const i = y * W + x, a = told[4 * i + 3]!, [cover] = coverOf(x, y)
+        if (a <= -1) doubted[i] = 1
+        if (cover === 0.5 || Math.min(x, y, W - 1 - x, H - 1 - y) < 16) continue
+        const d = off((k) => got[3 * i + k]!, i)
+        if (a > -1 && d > 24) wrong[i] = 1
+        if (cover === 1 && d > 2) graphic++
+        if (cover === 0 && Math.abs(a) >= 1 && d <= 2 && off((k) => own[4 * i + k]!, i) > 4) lent++
+      }
+      outputs.push({ n: plan.n, graphic, wrong: windowMost(wrong, W, H), doubted: windowMost(doubted, W, H), lent, gate: gate! })
+    }
+    await sub.settle(t)
+    return { outputs, uncaptured: [...g.uncaptured] }
+  } finally {
+    g.device.destroy()
   }
 }
 

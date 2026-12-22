@@ -1,9 +1,11 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test'
 
 import type { Page } from 'playwright'
+import type { Scene } from './render/kept.ts'
 
 import { existsSync } from 'node:fs'
 
+import { BORDER } from '../src/gate/moved.ts'
 import { png } from './png.ts'
 import { caseOf, EDGE_SHOTS, haveCase, OWN_SHOTS } from './cases.ts'
 import { call, openHarness, writeResult } from './rig.ts'
@@ -28,7 +30,7 @@ afterAll(async () => close?.())
 describe.for(POWERS)('frames in, pictures out, on %s', (power) => {
   it('matches the gate’s output and canvas colour byte for byte in a single submit', async () => {
     const answer = await call(page, 'renderDirect', [power], 120_000)
-    expect(answer).toEqual({ wrong: [], unique: 35, uncaptured: [] })
+    expect(answer).toEqual({ wrong: [], unique: 40, uncaptured: [] })
   })
 
   it('reads bilinear positions to the same float as the host along both axes', async () => {
@@ -63,6 +65,50 @@ describe.for(POWERS)('frames in, pictures out, on %s', (power) => {
     expect(answer.uncaptured).toEqual([])
     expect(answer.rows.map((r) => r.verdict)).toEqual(['frames', 'frames', 'frames', 'frames'])
     expect(answer.rows.map((r) => r.differing)).toEqual([0, 0, 0, 0])
+  })
+})
+
+// A made-up scene whose right picture is known at every instant (render/kept.ts): text and black bars that keep their place
+// over a picture that a camera carries by 2.5 px a frame each way.
+describe.for(POWERS)('a graphic that keeps its place over the moving picture, on %s', (power) => {
+  const outputsOf = async (scene: Scene, ts: number[], zone = true) => {
+    const r = await call(page, 'renderKept', [power, scene, ts, zone], 120_000)
+    expect(r.uncaptured).toEqual([])
+    // the gate counts what the picture doubts, and takes nothing else about the graphic for a fault
+    for (const { doubted, gate } of r.outputs) {
+      expect(gate.doubtMost).toBe(zone ? doubted : undefined)
+      expect(Math.max(gate.stuckMost, gate.tornMost, gate.carriedMost)).toBeLessThanOrEqual(BORDER)
+    }
+    return r.outputs
+  }
+
+  it.for([[0, [2.2, 2.4, 2.6, 2.8]], [0.001, [2.2, 2.4, 2.8]]] as const)('stays, and a frame that shows it lends what it hid, with a zoom of %d a frame', async ([zoom, ts]) => {
+    for (const o of await outputsOf({ zoom }, [...ts])) {
+      expect(o.graphic).toBeLessThan(400)
+      expect(o.wrong).toBeLessThanOrEqual(BORDER)
+      expect(o.lent).toBeGreaterThan(5000)
+    }
+  })
+
+  it('shakes when the engine is not told of it', async () => {
+    const [o] = await outputsOf({}, [2.4], false)
+    expect(o!.graphic).toBeGreaterThan(4000)
+    expect(o!.wrong).toBeGreaterThan(BORDER)
+    expect(o!.lent).toBe(0)
+  })
+
+  it('takes nothing from a frame of another brightness', async () => {
+    // Frame 3 is dark. So frame 1 lends to frame 2, and nobody to frame 3.
+    const [near, half, dark] = await outputsOf({ dark: [3] }, [2.2, 2.4, 2.8])
+    for (const o of [near!, half!]) {
+      expect(o.wrong).toBeLessThanOrEqual(BORDER)
+      expect(o.lent).toBeGreaterThan(80_000)
+    }
+    expect(dark!.lent).toBe(0)
+    // With both dark, nobody lends to frame 2, and the output is doubted where the picture changes.
+    const [alone] = await outputsOf({ dark: [1, 3] }, [2.4])
+    expect(alone!.lent).toBe(0)
+    expect(alone!.doubted).toBeGreaterThan(BORDER)
   })
 })
 

@@ -9,7 +9,7 @@ import { play, renderCapture, renderOwn, renderTime } from './play.ts'
 import { playRun } from './player.ts'
 import { soundJoins, soundProbe, soundSamples } from './sound.ts'
 import { latencyRun, pauseHunt, soundRun } from './sound-check.ts'
-import { renderCanvas, renderDirect, renderCase, renderFrames, renderPositions, renderZoom, renderTab, renderTally } from './render.ts'
+import { renderCanvas, renderDirect, renderCase, renderFrames, renderKept, renderPositions, renderZoom, renderTab, renderTally } from './render.ts'
 import { scoutCase, scoutTable } from './scout.ts'
 import { pinnedAgainst, pinnedTimes, pinnedWords } from './pinned.ts'
 import { kernelCost, kernelWords } from './kernels.ts'
@@ -69,7 +69,7 @@ const trivial = async (power: Power, count = 1 << 20) => {
  * CADENCE_FUSED before any test); undefined goes back to the default. Returns the mode now in force. */
 const askFused = (mode?: Fused) => { askSwitch(mode); return fusedMode() }
 
-const entries = { askFused, latencyRun, pauseHunt, soundJoins, soundProbe, soundRun, soundSamples, playRun, adapters, trivial, support, formats, rate, ways, scoutCase, scoutTable, tabLuma, normalSums, refinementWeights, seedsAround, seedsMaps, fftLines, peakEdges, seedsSurfaces, seedsPeaks, seedsZooms, zoomOffset, seedsShot, seedsPass, seedsRanks, pattern, planned, seekProbe, repeatedDetail, sampledReversals, lastPictures, retainedColours, compareHistory, planeGrid, planeSamples, sourceLuma, sourceRun, sourceScout, renderCase, renderFrames, renderCanvas, renderDirect, renderPositions, renderZoom, renderTab, renderTally, renderOwn, renderTime, play, renderCapture, stagesSession, tapSubmits, takeSubmits, pinnedWords, pinnedTimes, pinnedAgainst, kernelWords, kernelCost, seedsCost }
+const entries = { askFused, latencyRun, pauseHunt, soundJoins, soundProbe, soundRun, soundSamples, playRun, adapters, trivial, support, formats, rate, ways, scoutCase, scoutTable, tabLuma, normalSums, refinementWeights, seedsAround, seedsMaps, fftLines, peakEdges, seedsSurfaces, seedsPeaks, seedsZooms, zoomOffset, seedsShot, seedsPass, seedsRanks, pattern, planned, seekProbe, repeatedDetail, sampledReversals, lastPictures, retainedColours, compareHistory, planeGrid, planeSamples, sourceLuma, sourceRun, sourceScout, renderCase, renderFrames, renderKept, renderCanvas, renderDirect, renderPositions, renderZoom, renderTab, renderTally, renderOwn, renderTime, play, renderCapture, stagesSession, tapSubmits, takeSubmits, pinnedWords, pinnedTimes, pinnedAgainst, kernelWords, kernelCost, seedsCost }
 
 declare global {
   interface Window {

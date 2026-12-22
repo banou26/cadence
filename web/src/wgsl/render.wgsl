@@ -372,12 +372,17 @@ fn label(@builtin(global_invocation_id) g: vec3u) {
     }
   }
   var bits = 0u;
+  var own: array<u32, 2>;
+  var either: array<bool, 2>;
   for (var k = 0u; k < 2u; k++) {
     let d = mean[k] / count;
-    bits |= verdict(here[k].x, here[k].y, d.x, d.y) << (4u * k);
+    own[k] = verdict(here[k].x, here[k].y, d.x, d.y);
+    either[k] = own[k] == 0u && abs(d.x - d.y) <= LEVEL;
     bits |= verdict(here[k].x, here[k].z, d.x, d.z) << (4u * k + 2u);
     atomicAdd(&out[UNLIKE + k], bitcast<u32>(select(-1, 7, min(d.x, d.y) > 1.5 * LEVEL)));
   }
+  // where both explanations fit by one neighbour, the other one decides: a bar's edge that the picture moves away from
+  for (var k = 0u; k < 2u; k++) { bits |= select(own[k], own[1u - k] & STANDS, either[k]) << (4u * k); }
   src[g.y * W + g.x].a = f32(bits) / MARKS;
 }
 

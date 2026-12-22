@@ -103,11 +103,7 @@ const PLANTS: Record<string, { kernel: Kernel } & Plant> = {
   // (pin1 step 5, step 4's review K2) a deterministic quotient that is not the exact one: seen only by the solves whose
   // diagonals are 2^20 or more apart (the damping 1e-6 of the mean is then of the small diagonal's size)
   'align-mean-divn': { kernel: 'align', file: 'align.wgsl', from: 'mean = divOdd(mean, m);', to: 'mean = divN(mean, wholeP(m, z), z);' },
-  'align-order': {
-    kernel: 'align', file: 'align.wgsl',
-    from: 'rows[r] = add3(add3(add3(mul3(stack(ix - 1, iy - 1 + r), wx.x, z), mul3(stack(ix, iy - 1 + r), wx.y, z), z),\n      mul3(stack(ix + 1, iy - 1 + r), wx.z, z), z), mul3(stack(ix + 2, iy - 1 + r), wx.w, z), z);',
-    to: 'rows[r] = add3(add3(mul3(stack(ix - 1, iy - 1 + r), wx.x, z), mul3(stack(ix, iy - 1 + r), wx.y, z), z),\n      add3(mul3(stack(ix + 1, iy - 1 + r), wx.z, z), mul3(stack(ix + 2, iy - 1 + r), wx.w, z), z), z);',
-  },
+  'align-order': { kernel: 'align', file: 'align.wgsl', from: 'return padd(padd(padd(q.x, q.y, z), q.z, z), q.w, z);', to: 'return padd(padd(q.x, q.y, z), padd(q.z, q.w, z), z);' },
   'align-blocks': { kernel: 'align', file: 'align.wgsl', from: 's = padd(s, partial[(j * call.blocks + b) * 20u + li], z);', to: 's = padd(s, partial[(j * call.blocks + call.blocks - 1u - b) * 20u + li], z);' },
   'normal-fused': { kernel: 'normal', file: 'normal.wgsl', from: '(*s)[4] = pin4((*s)[4] + pin4(vec4f(b, c, d, w) * vec4f(r), z), z);', to: '(*s)[4] = pin4(fma(vec4f(b, c, d, w), vec4f(r), (*s)[4]), z);' },
   'normal-order': {

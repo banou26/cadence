@@ -19,9 +19,6 @@ type Scene = {
   cores?: [endMs: number, outputs: number][],
 }
 
-const independent = (percent: number) =>
-  `layers are switched off: ${percent}% of the frame moves on a track of its own over one moving track`
-
 // Original timestamps in ms. Only the test knows which shot to look for.
 const cases: Scene[] = [
   { id: 'nia-camera', start: 78583, end: 88375, mode: 'Keep', outputs: 0, afterAuto: true,
@@ -67,15 +64,16 @@ const cases: Scene[] = [
     sha256: '59352cc652d220cbce7535626b13f968edc0a626ead73438ba1f86fa4e37ab12' },
   { id: 'yanineko-pan', start: 261553, end: 264306, mode: 'Auto', outputs: 165,
     sha256: 'ade10345cf5976f621e43c9ab05792383af415c25e3d557b93b26a4841860f69' },
-  { id: 'youjo-detail', start: 1369411, end: 1372623, mode: 'Auto', outputs: 0,
-    reason: independent(0.68),
+  { id: 'youjo-detail', start: 1369411, end: 1372623, mode: 'Auto', outputs: 192,
     sha256: 'd89af1ec52f052eb46c8dbb4a6786520412b83bf380c047c2d137320241191f7' },
-  { id: 'tongari-detail', start: 986486, end: 990741, mode: 'Auto', outputs: 0,
-    reason: independent(0.68),
+  { id: 'tongari-detail', start: 986486, end: 990741, mode: 'Auto', outputs: 255,
     sha256: '5355b38d600769876663e2920df700c3be740eb628861ec564cd9844c9127684' },
   { id: 'rezero-speck', start: 861403, end: 863614, mode: 'Auto', outputs: 0,
-    reason: independent(1.61),
+    reason: 'refused: it changes 0.33% of the picture, under 0.5%: nothing to gain',
     sha256: '24a8aaa66a91ce7f18b28afd2f85eb1038844e9af673345a250d977da8445807' },
+  { id: 'over-credits', start: 76827, end: 79037, mode: 'Auto', outputs: 0,
+    reason: 'a graphic keeps its place over the moving picture',
+    sha256: 'b195a384451f0f2c46390eb75505c9ee4c59cc437c6b2e0a50103936c175da49' },
   { id: 'rezero-pan', start: 908867, end: 910035, mode: 'Auto', outputs: 70,
     held: [0, 1, 2, 4, 5, 6, 7, 9, 10, 11, 12, 14, 15, 16, 17, 19, 20, 21, 22, 24, 25, 26],
     sha256: '77a766f4d463d4321b954f9cf1a1446e981a534f4a878138b258f0006a976519' },

@@ -270,10 +270,11 @@ shot average in force. Setting it to `'shot'` rejects the whole shot if any fram
 
 Independent motion is a separate measurement. Auto requires less than 3%. Credits, a caption, black bars
 or another graphic that stands still stays where it is while the picture moves behind it. From 0.5% up Auto
-leaves the shot original when it cannot tell such a graphic from a drawing, or when the camera moves for
-over six seconds.
-On a shot Auto leaves original for either reason, Keep and your own limit check the pictures only when
-the fastest motion is at least 0.6 pixel a frame and the camera move covers at least 0.6% of the picture.
+leaves a shot with such a graphic original when it cannot tell the graphic from a drawing, or when the camera
+moves for over six seconds.
+On a shot Auto leaves original for its independent motion or for a graphic, Keep and your own limit check
+the pictures only when the fastest motion is at least 0.6 pixel a frame and the camera move covers at least
+0.6% of the picture.
 If all sampled steps favor stationary detail on at least 0.5% of the picture,
 the proposed move needs three direct matches between adjacent source pictures.
 This check applies when there are at least three distinguishable steps to sample.

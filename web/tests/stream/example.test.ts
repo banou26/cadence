@@ -10,8 +10,8 @@ import { IDENTITY } from '../../src/host.ts'
 // (bands1, 19 Dec 2026) The example player tells the owner what Auto requires of the independent motion, and warns
 // when a Custom limit lets through more than Auto does. Both follow the library's bound: a shot Auto tries holds
 // under AUTO_SHARE - ORDER_BANDS.share of the frame still or on a track of its own (under 3% since 22 Dec 2026). A
-// Custom limit passes a share at or under it (src/stream/selection.ts), and lets a still graphic through, which Auto
-// looks for from IDENTITY up. So from there on a limit is looser than Auto in one way at least.
+// Custom limit passes a share at or under it (src/stream/selection.ts), and lets a still graphic through that cannot be
+// kept in place, which Auto refuses from IDENTITY up. So from there on a limit is looser than Auto in one way at least.
 const EXAMPLE = join(import.meta.dirname, '..', '..', '..', 'examples', 'media-player')
 const bound = +((AUTO_SHARE - (ORDER_BANDS.share ?? 0)) * 100).toPrecision(6)
 

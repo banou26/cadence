@@ -1979,8 +1979,8 @@ more, two neighbouring samples are enough. A shot too short for a second sample 
 Over 256 such pixels, in blocks of 16 x 16 that hold 14 or more, there is a graphic. Where most of them were found at
 two samples and at half of them or more, it is kept in place. Else the shot stays original, or below 0.5% converts as it
 is: in 248 such shots a slower check offline held 28 of 46,323 pictures for a still part (web/NOTES.md, 22 Dec 2026).
-From 0.5% up a shot also stays original when its camera moves for over six seconds. Its eight samples then lie so far
-apart that they can miss a second credit, which would shake beside the one kept in place.
+From 0.5% up a shot with a graphic also stays original when its camera moves for over six seconds. Its eight samples
+then lie so far apart that they can miss a second credit, which would shake beside the one kept in place.
 
 To keep a graphic in place, an output is first carried as a whole and then mended in the blocks near the graphic
 (render.wgsl `compare`, `label`, `keep`). Two explanations compete there for each pixel of the source frame: it stands
@@ -1993,8 +1993,8 @@ without a mark. A neighbour unlike the source frame over an eighth of these bloc
 flash, a new drawing, or dense text over a fast camera. Where no frame shows the place it keeps the source frame's pixel,
 which is doubted where the picture there would change by over 16 codes. More than 16 doubted pixels in one of the gate's
 windows hold the output, also at a whole instant, where a camera on twos lies between two drawings.
-So the graphic itself never moves, and what cannot be mended stays original. Large text, wide bars over a fast camera
-and a graphic that is half transparent as a whole end like that (web/NOTES.md, 23 Dec 2026). The edge of a half
+So the graphic itself never moves, and what cannot be mended stays original. Large text and wide bars over a fast camera
+end like that (web/NOTES.md, 23 Dec 2026), and so does a graphic that is half transparent as a whole. The edge of a half
 transparent plate can lie outside the blocks near its text. The camera still carries it there.
 
 Auto's margins of 12 Dec on the order's three bounds were estimates. Measured on 19 Dec over seven

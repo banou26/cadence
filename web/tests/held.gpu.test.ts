@@ -38,7 +38,7 @@ const hashes = (label: string) => readdirSync(join(rig().out, 'results', 'hash',
   return { k0: Number(k0), k1: Number(k1), kind: kind!, sha: readFileSync(join(rig().out, 'results', 'hash', label, f), 'utf8') }
 })
 
-type Run = { final: { errors: string[], totals: { late: number, dropped: number, held: number }, convertedAt: number[] }, settled: { longestSubmit: number, over100: number } }
+type Run = { final: { errors: string[], totals: { late: number, dropped: number, held: number }, convertedAt: number[] }, settled: { longestGpu: number } }
 
 // Reference pictures for the outputs the player holds. The other outputs have hashes in each case as converted.
 const display = Uint8Array.from({ length: 65536 }, (_, v) => roundEven(f32(Math.min(1, f32(f32(v * f32(1 / 65535)) * DISPLAY)) * 255)))
@@ -130,8 +130,8 @@ describe.skipIf(!have).for(POWERS)('a converted shot whose record holds outputs,
     expect(held.final.totals.held).toBe(6)
     expect(plain.final.totals.held).toBe(0)
     for (const r of [plain, held, source]) expect([r.final.totals.late, r.final.totals.dropped]).toEqual([0, 0])
-    // on the integrated GPU every submit under 100 ms
-    if (power === 'low-power') for (const r of [plain, held, source]) expect(r.settled.longestSubmit).toBeLessThan(100)
+    // on the integrated GPU every submit under 100 ms, by the card's own clock
+    if (power === 'low-power') for (const r of [plain, held, source]) expect(r.settled.longestGpu).toBeLessThan(100)
   })
 })
 

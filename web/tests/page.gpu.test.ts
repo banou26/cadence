@@ -538,7 +538,9 @@ describe.skipIf(!have).for(['default', 'low-power'] as const)('the pictures afte
       expect(r.final.switched, label).toBeGreaterThan(1)
       expect(r.shots, label).toEqual(want(value(label as 'skip' | 'keep' | 'whole')))
       expect([r.final.totals.late, r.final.totals.dropped], label).toEqual([0, 0])
-      if (power === 'low-power') expect(r.settled.longestSubmit, label).toBeLessThan(100)
+      // the card's own time: beside other jobs the page heard of 7 ms of work after 126
+      if (power === 'low-power') expect(r.settled.longestGpu, label).toBeLessThan(100)
+      expect(r.settled.longestGpu, label).toBeGreaterThan(0)
     }
     expect(out.keep!.final.convertedAt).toContain(A45)
     expect(out.skip!.final.convertedAt).toContain(A45)

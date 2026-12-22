@@ -19,6 +19,8 @@ export type Scene = {
   /** Frames whose picture, not the graphic, is darker, and how bright it is there: half unless given. */
   dark?: number[]
   light?: number
+  /** Black bars at the left and right side too, this many px wide. */
+  sides?: number
   /** The picture's size as a part of 1920 by 1080. */
   size?: number
   /** Film grain, new in each frame: how many codes it adds or takes at most. */
@@ -40,10 +42,10 @@ export const trackOf = ({ step = 2.5, zoom = 0, twos }: Scene): Track => ({
 })
 
 /** How much of a picture's pixel the graphic covers, and how bright the graphic is there. */
-export const coverOf = ({ size = 1 }: Scene, column: number, row: number): readonly [cover: number, level: number] => {
+export const coverOf = ({ size = 1, sides = 0 }: Scene, column: number, row: number): readonly [cover: number, level: number] => {
   const x = (column + 0.5) / size - 0.5, y = (row + 0.5) / size - 0.5, half = 0.5 / size
   const part = (at: number, from: number, to: number) => Math.max(0, Math.min(at + half, to) - Math.max(at - half, from)) / (2 * half)
-  const bar = part(y, -Infinity, BAR - 0.5) + part(y, H - BAR - 0.5, Infinity)
+  const bar = Math.max(part(y, -Infinity, BAR - 0.5) + part(y, H - BAR - 0.5, Infinity), part(x, -Infinity, sides - 0.5) + part(x, W - sides - 0.5, Infinity))
   if (bar) return [bar, 0]
   for (const { top, level } of ROWS) {
     const cover = x > LEFT && x < RIGHT ? part(y, top - 0.5, top + HIGH - 0.5) * part(x % APART, 2, 4) : 0
@@ -80,10 +82,11 @@ export const pictureAt = (scene: Scene, t: number, n: number) => {
 }
 
 /** The blocks near the strokes and the bars' inner edges, as the check hands them on. */
-export const zoneOf = () => {
+export const zoneOf = ({ sides }: Scene) => {
   const blocks = new Uint32Array(256)
   const mark = (x: number, y: number) => { const at = (y >> 4) * (W / 16) + (x >> 4); blocks[at >> 5]! |= 1 << (at & 31) }
   for (let x = 0; x < W; x++) for (const y of [BAR - 1, H - BAR]) mark(x, y)
+  if (sides) for (let y = 0; y < H; y++) for (const x of [sides - 1, W - sides]) mark(x, y)
   for (const { top } of ROWS) for (let y = top; y < top + HIGH; y++) for (let x = LEFT; x < RIGHT; x += APART) mark(x + 3, y)
   return around(blocks)
 }

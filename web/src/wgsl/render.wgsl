@@ -339,9 +339,9 @@ fn compare(@builtin(global_invocation_id) g: vec3u) {
     let on = displaced(plan.beside[k].judge.e, x, y, z);
     let back = -displaced(plan.beside[k].judge.e, x - i32(round(on.x)), y - i32(round(on.y)), z);
     let at = select(0u, 2u, m > 0);
-    // Past the frame's side nothing tells the two apart: frame n's pixel moves, as it would without a graphic, and the
-    // neighbour's lends nothing.
-    v[at] = pack2(unlike(own, other), unlikeAt(own, layer, x, y, on, 0.0));
+    // Past the frame's side nothing shows a step on. There frame n's pixel stands where it is the same in place, as a
+    // narrow bar is, and else it moves as it would without a graphic. The neighbour's lends nothing.
+    v[at] = pack2(unlike(own, other), unlikeAt(own, layer, x, y, on, LEVEL));
     v[at + 1u] = unlikeAt(other, plan.layer, x, y, back, 1.0);
   }
   dst[g.y * W + g.x] = v;

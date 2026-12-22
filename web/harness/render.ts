@@ -482,7 +482,7 @@ export const renderKept = async (power: Power, scene: Scene, ts: number[], zone 
   const card = pixels === W * H ? await gateOn(g, e, { readingsOnly: true }) : undefined
   try {
     const s = shotOf({ frames: [0, FRAMES - 1], first: 0, outputs: 0, verdict: 'moved',
-      moved: { tracks: [trackOf(scene)], lead: 0, tau: 0.02, ...(zone && { zone: zoneOf() }) } }, undefined, size)
+      moved: { tracks: [trackOf(scene)], lead: 0, tau: 0.02, ...(zone && { zone: zoneOf(scene) }) } }, undefined, size)
     const frames = Array.from({ length: FRAMES }, (_, n) => frameAt(scene, n))
     frames.forEach((f, n) => e.put(n, f))
     const sub = submitter(g, pacer()), t = tally()
@@ -509,9 +509,9 @@ export const renderKept = async (power: Power, scene: Scene, ts: number[], zone 
         if (Math.abs(a) >= 1 && Math.abs(Math.abs(a) - 1 - Math.max(...[0, 1, 2].map((k) => Math.abs(carried[4 * i + k]! - source[4 * i + k]!)))) > 1e-6) misled++
         const d = off(got, i)
         if (!cover && d > 8 && Math.min(x, width - 1 - x) < 5) side++
+        if (cover === 1 && d > 2 + 2 * (scene.grain ?? 0)) graphic++
         if (cover % 1 || Math.min(x, y, width - 1 - x, height - 1 - y) < 16) continue
         if (a > -1 && d > 24) wrong[i] = 1
-        if (cover && d > 2 + 2 * (scene.grain ?? 0)) graphic++
         if (!cover && Math.abs(a) >= 1 && d <= 2 && off(own, i) > 4) lent++
       }
       outputs.push({ n: plan.n, graphic, wrong: windowMost(wrong, width, height), doubted: windowMost(doubted, width, height), lent, side, misled, gate })

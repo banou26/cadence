@@ -1959,14 +1959,24 @@ limit replaces the local made up patch test. The shot average still includes eve
 as moved. Individual changes can be checked even where the shot passes its reversal limit.
 
 A separate independent motion limit can request the whole-picture checks on a shot that Auto
-would leave original for its measured share on another track. Auto requires below 0.5%. The custom
-limit replaces just this comparison. The speed and support bar of an extra attempt (the fastest
+would leave original for its measured share on another track, or for a still graphic. Auto requires below
+3%. The custom limit replaces just these two tests. The speed and support bar of an extra attempt (the fastest
 track at least 0.6 px a frame, the lead at least 0.6% of the frame), colour evidence and complete
 output checks still apply. A new selection must qualify again against the measured share.
 Live Keep accepts up to 100% independent motion and
 100% average unsupported pixels, in addition to keeping flagged outputs. It still requires
 verified source pictures and complete readings without faults. The separate percentage limits
 in Custom still apply when each check is set to keep. No mode enables the layered renderer.
+
+Auto's limit on that share is 3% by the owner's answer of 22 Dec 2026. Until then it was 0.5%, which stays
+the reference's. A part that keeps its place or moves on its own is then carried with the camera between two
+source frames, by up to 0.4 of a step. The frame checks hold the outputs where they see that on a drawing.
+They miss most of a graphic that keeps its place over the picture: letterbox bars, captions, credits, lyrics.
+So from 0.5% up, live Auto counts the pixels that belong to one: sharp, shown in place by a neighbouring
+frame, claimed by the camera's step in neither, carried by a pixel or more, and all that at two samples of
+the still track at least three frames apart. Over 256 such pixels, in blocks that hold more than 16, the shot
+stays original. Below 0.5% nothing is asked: in 248 such shots a slower check offline held 28 of 46,323
+pictures for a still part (web/NOTES.md, 22 Dec 2026).
 
 Auto's margins of 12 Dec on the order's three bounds were estimates. Measured on 19 Dec over seven
 episodes, they refused 41 of the 241 shots the reference converts. With them and the two extra samplings

@@ -71,14 +71,14 @@ Clear an input to return to its default. **Reset to Auto defaults** clears all o
 | --- | --- |
 | Frame error | Replaces the local patch test for **Invented detail** with the percentage of unsupported pixels on one frame. A small visible defect can pass. |
 | Shot error | Caps the average unsupported share across all in-between pictures, even skipped ones. Defaults to 1%. |
-| Independent motion | Allows a camera move to be checked when part of the picture holds still or moves separately. Auto requires below 0.5%. Raising this can move a drawing that should stay still. |
+| Independent motion | Allows a camera move to be checked when part of the picture holds still or moves separately. Auto requires below 3%. Raising this can move a drawing that should stay still. |
 | Reversed motion | Caps the share of measured motions that reverse at the next source frame. Defaults to 10%. With **Original frame**, you can check each change even if the shot average passes. |
 | Skipped frames | Keeps the shot original when more than this share of in-between pictures fail. Defaults to 50%. The checkbox turns this fallback off. |
 
 For example, enter **3** for both frame and shot error to allow up to 3% unsupported pixels.
 A pixel is unsupported if neither source frame accounts for its colour under the measured motion.
-Other checks still apply. To try a whole-picture move where 2.18% of the picture holds still,
-set **Independent motion** to 3. The worker can finish the checks on a previously declined camera move
+Other checks still apply. To try a whole-picture move where 4.5% of the picture holds still,
+set **Independent motion** to 5. The worker can finish the checks on a previously declined camera move
 if its video is still buffered. Pause to give those checks more time.
 
 ## Try a local build

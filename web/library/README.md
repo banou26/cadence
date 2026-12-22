@@ -259,7 +259,7 @@ export function chooseChecks(cadence: Cadence) {
 | `shotErrorPercent` | Maximum mean share of unsupported pixels over all in-between pictures, including skipped ones, default 1 |
 | `reversedPercent` | Maximum share of measured motions taken back at a change of source frame, default 10 |
 | `dragEverywhere` | With `dragged: 'skip'`, check individual changes even when the shot average passes, default false |
-| `independentPercent` | Maximum share of the picture that holds still or follows another motion during a camera move. Omit for Auto's test, which requires less than 0.5%. |
+| `independentPercent` | Maximum share of the picture that holds still or follows another motion during a camera move. Omit for Auto's test, which requires less than 3%. |
 
 All percentages take numbers from 0 to 100, including decimals. A value exactly at a custom limit
 passes that check. For example, to allow up to 3% unsupported pixels both on one frame and across the shot,
@@ -268,8 +268,10 @@ source frame accounts for its colour at that position under the measured motion.
 can fit within a small percentage. Other checks continue to apply. Setting `blob` to `'keep'` leaves the
 shot average in force. Setting it to `'shot'` rejects the whole shot if any frame crosses the frame limit.
 
-Independent motion is a separate measurement. Auto requires less than 0.5%.
-On a shot Auto leaves original for this share, Keep and a raised limit check the pictures only when
+Independent motion is a separate measurement. Auto requires less than 3%. From 0.5% up it also leaves
+a shot original when it finds a graphic that keeps its place over the moving picture, such as credits,
+a caption or black bars.
+On a shot Auto leaves original for either reason, Keep and your own limit check the pictures only when
 the fastest motion is at least 0.6 pixel a frame and the camera move covers at least 0.6% of the picture.
 If all sampled steps favor stationary detail on at least 0.5% of the picture,
 the proposed move needs three direct matches between adjacent source pictures.
@@ -277,8 +279,8 @@ This check applies when there are at least three distinguishable steps to sample
 If the motion fails this check, the whole shot stays original even in Keep.
 The Keep preset allows both independent motion and shot error up to 100%. Choosing `'keep'`
 for each individual check in Custom still respects Custom's separate percentage limits.
-For example, `cadence.setMode({ independentPercent: 3 })` lets Cadence check a whole-picture move
-even where 2.18% of the frame appears to hold still. This can move a drawing that should stay in place.
+For example, `cadence.setMode({ independentPercent: 5 })` lets Cadence check a whole-picture move
+even where 4.5% of the frame appears to hold still. This can move a drawing that should stay in place.
 It never enables the layered renderer. When you raise the limit or choose Keep, the worker can finish
 the frame checks for a buffered camera move it previously declined for independent motion. It reuses
 the measured tracks, reads the buffered packets again and verifies the pictures. Playback continues
@@ -388,15 +390,17 @@ stops the worker, closes queued bitmaps, removes listeners and hides the canvas.
   the last keyframe. In the background the worker accepts buffered input and suspends analysis between
   operations. The display device is released in the background and at the end.
   Returning to the tab or replaying can take a moment to prepare new pictures.
-- Auto leaves shots with independent motion original. It also checks for fixed
+- Auto leaves a shot original when 3% of the picture or more holds still or moves on its own, and
+  when it finds still credits or a caption over a moving picture. It also checks for fixed
   patterns that could flicker when the camera moves by exactly one repeat.
   The frame checks support up to eight moving tracks plus the stationary track.
   Shots beyond that track limit and incomplete shots
   stay original. Checking resumes at the next shot. Unsupported formats stay original.
   Slow hardware can leave more shots original. WebGPU availability alone cannot guarantee 60 fps.
-- A shot whose independent motion reads within a fraction of a point of 0.5% on one graphics card can be
-  decided differently on another. On seven measured episodes (5,444 shots), a Mac with an Apple GPU
-  and a PC with an RTX 5090 decided 4 shots differently, apart from shots given up for time.
+- A shot whose independent motion reads within a fraction of a point of Auto's limit on one graphics card
+  can be decided differently on another. When that limit was 0.5%, on seven measured episodes (5,444
+  shots), a Mac with an Apple GPU and a PC with an RTX 5090 decided 4 shots differently, apart from
+  shots given up for time.
 - Auto can convert a rare shot that the offline converter leaves original. There the conversion
   carries a small part of the picture that does not follow the camera out of place by up to about a
   pixel on the pictures between source frames. On the same episodes this happened for 2 shots on the

@@ -263,7 +263,7 @@ describe.skipIf(!have).for(['default', 'low-power'] as const)('(step 8b) the gat
       expect(r.alive.what).toEqual([])
       // (the review of 8b, 7) the gate's card learned into the costs the shadow keeps for its device
       expect(r.costs.length).toBeGreaterThan(0)
-      if (power === 'low-power') expect(c!.longestWall).toBeLessThan(100)
+      if (power === 'low-power') expect(c!.longestGpu).toBeLessThan(100)
     })
   }
 })

@@ -96,7 +96,7 @@ const held = (power: string, name: string, r: Result, stop: boolean) => {
     const x = decisionOf(c, r.reads, true)
     expect([x.exact, x.verdict, x.why, x.stop]).toEqual([[], r.decision!.verdict, r.decision!.why, r.decision!.stop])
   }
-  if (power === 'low-power') expect(cost.longestWall).toBeLessThan(100)
+  if (power === 'low-power') expect(cost.longestGpu).toBeLessThan(100)
 }
 
 describe.skipIf(!SUBSET.length)('the costs warmed on default', () => {

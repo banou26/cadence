@@ -1973,15 +1973,16 @@ the reference's. A part that keeps its place or moves on its own is then carried
 source frames, by up to 0.4 of a step. The frame checks hold the outputs where they see that on a drawing.
 They miss most of a graphic that keeps its place over the picture: letterbox bars, captions, credits, lyrics.
 So from 0.5% up, live Auto counts the pixels that belong to one: sharp, shown in place by a neighbouring
-frame, claimed by the camera's step in neither, carried by a pixel or more, and all that at two samples of
-the still track at least three frames apart. Over 256 such pixels, in blocks that hold more than 16, the shot
+frame, claimed by the camera's step in neither, and carried by a pixel or more at two samples of the still
+track at least three frames apart, or by half a pixel or more at four. A shot too short for a second sample is
+judged by its only one. Over 256 such pixels, in blocks that hold more than 16, the shot
 stays original. Below 0.5% nothing is asked: in 248 such shots a slower check offline held 28 of 46,323
 pictures for a still part (web/NOTES.md, 22 Dec 2026).
 
 Auto's margins of 12 Dec on the order's three bounds were estimates. Measured on 19 Dec over seven
-episodes, they refused 41 of the 241 shots the reference converts. With them and the two extra samplings
-of the share gone, whole plays of the same commit on two machines convert three shots the reference leaves
-original, each on one machine only. On the Mac (Chromium 151, Apple GPU): Tongari Boushi 01 at 16:26.5
+episodes, with the limit at 0.5%, they refused 41 of the 241 shots the reference converts. With them and the
+two extra samplings of the share gone, whole plays of the same commit on two machines converted three shots
+the reference leaves original, each on one machine only. On the Mac (Chromium 151, Apple GPU): Tongari Boushi 01 at 16:26.5
 (the Mac reads 0.35%, the PC 0.69%, the reference 0.67%) and Youjo Senki S2 01 at 22:49.4 (0.44%,
 0.74%, 0.73%). The reference leaves both original for their share; forced to try them, it converts
 both with nothing held. On the PC (Chrome 158, RTX 5090): Re:Zero S3 04 at 14:21.4 (the PC reads 0.38%
@@ -1990,8 +1991,8 @@ stays in place on the screen. The reference refuses it at its frame checks: its 
 outputs for motions taken back, and what is left changes 0.33% of the picture, nothing to gain. The
 old share margin, which refused from 0.3%, would refuse all three, and 35 shots the reference converts.
 
-A shot close to a bound can be decided differently by different graphics hardware. The same commit and
-worker file decided 4 of 5,444 shots differently on the two machines, apart from shots the PC gave up for
+A shot close to a bound can be decided differently by different graphics hardware. With the limit at 0.5% the
+same commit and worker file decided 4 of 5,444 shots differently on the two machines, apart from shots the PC gave up for
 time: the three above and Tongari Boushi 01 at 13:43.8, which the Mac converts at 0.4957% as the
 reference does and the PC leaves original (web/NOTES.md, 19 Dec 2026).
 
@@ -2007,7 +2008,7 @@ A slow stretch elsewhere in the same shot cannot verify a jump. With too few
 confirmations leave the shot original in every mode, including after a change
 of settings.
 
-For a live shot declined only for independent motion, finish the colour test on the
+For a live shot declined only for independent motion or a still graphic, finish the colour test on the
 samples already in hand. If it passes, keep its tracks, lead, noise threshold, source
 format, measured share and output interval in the rolling buffer. Keep no pixels for
 this purpose. When a new setting admits the shot, a fresh reader can finish the output

@@ -407,7 +407,7 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
 
   /** How often each pixel was marked. The samples lie at least three frames apart: a drawing that is held for no longer
    * than that is marked once. */
-  let noted: { times: GPUBuffer, last: number } | undefined
+  let noted: { times: GPUBuffer, last: number, taken: number } | undefined
 
   let tag = 1
   /** Count both neighbours of each sample. Only the lead motion is common to all samples. */
@@ -471,9 +471,10 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
       }
       units.push({ kind: 'frontCounts', rows: H, encode: (p, y0, r) => run(p, 'frontCounts', [params(made, { y0, rows: r, at: start + 16 * i }), undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, masks, counts], W / 16, band(r)) })
       if (!marks || moving) return
-      noted ??= { times: storage(device, W * H * 4), last: -Infinity }
+      noted ??= { times: storage(device, W * H * 4), last: -Infinity, taken: 0 }
       if (n - noted.last < 3) return
       noted.last = n
+      noted.taken++
       const { times } = noted, before = 32 * 4 * i
       units.push({ kind: 'markGraphic', rows: H, encode: (p, y0, r) => {
         p.setPipeline(marks)
@@ -498,17 +499,18 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
     })
   }
 
-  /** The pixels of a graphic that keeps its place over the moving picture: those marked at two samples or more. */
+  /** The pixels of a graphic that keeps its place over the moving picture: carried by a pixel or more at two samples, or
+   * at the only one of a shot too short for two, or by half a pixel or more at twice as many. */
   const graphic = async () => {
     if (!noted) return 0
-    const { times } = noted
+    const { times, taken } = noted
     const pipe = await pipeline(device, 'evidence countGraphic', code + '\n' + graphicWgsl, constants, 'countGraphic')
     const counts = storage(device, 4)
     const made = [counts]
     // Blocks begin at a whole multiple of 16 rows, so the bands count rows of blocks.
     const units: Unit[] = [{ kind: 'countGraphic', rows: Math.ceil(H / 16), encode: (p, y0, r) => {
       p.setPipeline(pipe)
-      p.setBindGroup(0, bind(device, pipe, [params(made, { y0: 16 * y0 }), undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, counts, times]))
+      p.setBindGroup(0, bind(device, pipe, [params(made, { y0: 16 * y0, at: 2 * Math.min(2, taken) }), undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, counts, times]))
       p.dispatchWorkgroups(W / 16, r)
     } }]
     return new Uint32Array(await execute(units, made, [[counts, 4]]))[0]!

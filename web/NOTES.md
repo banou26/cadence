@@ -11858,8 +11858,8 @@ support of a camera move and the limit of every path that is not the live
 one.
 
 Eight episodes hold 121 shots between the two limits, 403 seconds. In the
-player on a Radeon 890M 103 of them convert: 330 seconds, 19,773 pictures, of
-which 1,125 stay original. 11 are left alone for a still graphic (below), 5
+player on a Radeon 890M 101 of them convert: 327 seconds, 19,593 pictures, of
+which 1,125 stay original. 13 are left alone for a still graphic (below), 5
 because the player reads over 3%, one for its many tracks and one because
 most of its pictures failed.
 
@@ -11871,16 +11871,18 @@ itself, at the samples of the still track it already takes (`graphic` in
 [evidence.ts](src/gate/evidence.ts),
 [graphic.wgsl](src/wgsl/graphic.wgsl)). A pixel is marked where it is sharp,
 where a neighbouring frame shows it in place, where the camera's step
-explains it in neither, and where that step would carry it by a pixel or
-more. Pixels marked at two samples count, in blocks of 16 x 16 that hold more
-than 16 of them. Over 256 the shot stays original. Keep and a limit of the
-viewer's own can still convert it.
+explains it in neither, and where that step carries it by half a pixel or
+more. It counts once two samples carry it by a whole pixel or four by half a
+one, in blocks of 16 x 16 that hold more than 16 such pixels. Over 256 the
+shot stays original. Keep and a limit of the viewer's own can still convert
+it.
 
 | Shot | What keeps its place | Pixels |
 | --- | --- | ---: |
+| Overgeared 12, 1:16.8 | credits and a standing figure | 26,886 |
 | Log Horizon 01, 22:50.9 | song lyrics | 26,495 |
-| Overgeared 12, 1:16.8 | credits | 25,678 |
 | Tongari Boushi 01, 0:38.1 | credits | 19,999 |
+| Wistoria S2 01, 1:46.1 | credits, over a slow camera | 18,807 |
 | Re:Zero S3 04, 0:06.8 | credits | 17,972 |
 | Overgeared 12, 23:21.3 | credits | 15,218 |
 | Overgeared 12, 3:22.4 | a figure in free fall | 14,567 |
@@ -11888,18 +11890,30 @@ viewer's own can still convert it.
 | Overgeared 12, 8:08.8 | a caption | 6,921 |
 | Tongari Boushi 01, 12:04.4 | two boys the camera follows | 6,769 |
 | Wistoria S2 01, 1:07.8 | beams of light | 5,458 |
+| Yani Neko 01, 2:47.8 | black bars | 4,933 |
 | Yani Neko 01, 16:21.7 | black bars | 4,412 |
-| the most of the other 110 | | 79 |
+| the most of the other 108 | | 119 |
 
 The samples lie at least three frames apart, because a drawing that is shown
 for two or three frames stands still for that long. At one sample alone Log
 Horizon 01 at 21:27.3 has 18,191 such pixels, all of them drawings. Three
-samples would miss the credits of Overgeared 12 at 23:21.3.
+samples would miss the credits of Overgeared 12 at 1:16.8 and 23:21.3. Where
+the camera moves for less than four frames there is one sample, and it
+decides alone (Yani Neko 01 at 2:47.8). Counting half a pixel at two samples
+would leave 11 good shots original.
 
-One graphic is not found: the name plates of Log Horizon 01 at 20:10.7. The
-camera moves only in the last 20 frames, and there the plates dissolve within
-four. On about two pictures they lie 5 px away from their place. Samples
-closer together find them, and five good shots with held drawings as well.
+Three graphics are not found. The name plates of Log Horizon 01 at 20:10.7:
+the camera moves only in the last 20 frames, and there the plates dissolve
+within four. On about two pictures they lie 5 px away from their place.
+Samples closer together find them, and four good shots with held drawings as
+well. A small credit in Yani Neko 01 at 3:40.2, carried by up to 0.7 px in a
+shot of three samples. And a place name over a slow zoom in Youjo Senki S2 01
+at 12:39.7, carried by less than half a pixel.
+
+A graphic that shows for less time than two samples would be missed too. The
+samples can end up to seven frames before the camera stops, more in a long
+shot. A look at the last frames of 55 such shots found no graphic that came
+up there.
 
 Below 0.5% nothing is asked. In 248 shots there the slower check held 28 of
 46,323 pictures. The marks cost 1 to 7 ms a shot, of the 140 to 1,140 that

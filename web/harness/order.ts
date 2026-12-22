@@ -252,7 +252,7 @@ export const motionContrast = async (power: Power) => {
 
 /** What `graphic` counts of squares over a flat picture, for a camera step of so many px a frame. The still track is
  * sampled at frames 2 and 6, then at 10 and 12, another track at frame 9. Each square has a block of 16 x 16 for itself. */
-export const stillGraphic = async (power: Power, steps: number[]) => {
+export const stillGraphic = async (power: Power, steps: number[], batches = [[2, 6], [10, 12]]) => {
   const g = await gpu(power)
   const always = [1, 13] as const
   const at = (column: number, row: number) => [16 * column + 4, 16 * row + 4] as const
@@ -295,7 +295,7 @@ export const stillGraphic = async (power: Power, steps: number[]) => {
     const camera = (n: number, m: number) => [1, 0, step * (m - n), 0, 1, 0, 0, 0, 1]
     try {
       const before = await card.graphic()
-      for (const batch of [[2, 6], [10, 12]]) {
+      for (const batch of batches) {
         await card.fronts(frame, [...batch.map((n) => ({ n, step: still, moving: false })), { n: 9, step: still, moving: true }], camera, 0.02)
       }
       results.push([before, await card.graphic()])

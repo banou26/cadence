@@ -251,22 +251,25 @@ export const motionContrast = async (power: Power) => {
 }
 
 /** What `graphic` counts of squares over a flat picture, for a camera step of so many px a frame. The still track is
- * sampled at frames 2 and 6, then at 10 and 12. Each square has a block of 16 x 16 for itself. */
+ * sampled at frames 2 and 6, then at 10 and 12, another track at frame 9. Each square has a block of 16 x 16 for itself. */
 export const stillGraphic = async (power: Power, steps: number[]) => {
   const g = await gpu(power)
   const always = [1, 13] as const
   const at = (column: number, row: number) => [16 * column + 4, 16 * row + 4] as const
   type Square = { x: number, y: number, size?: number, level?: number, frames: readonly [number, number] }
   const squares: Square[] = [
-    // 20 that stand still all the time, and 2 that do so at two samples: 28 pixels of outline each
+    // 20 that stand still all the time, and 2 at the foot of the picture that do so at two samples: 28 pixels of outline each
     ...Array.from({ length: 20 }, (_, i) => ({ x: at(4 + 4 * i, 40)[0], y: at(0, 40)[1], frames: always })),
-    ...[4, 8].map((c) => ({ x: at(c, 44)[0], y: at(0, 44)[1], frames: [1, 7] as const })),
+    ...[4, 8].map((c) => ({ x: at(c, 66)[0], y: at(0, 66)[1], frames: [1, 7] as const })),
     // 16 pixels of outline, seen at one sample, and seen again only two frames later
     ...Array.from({ length: 20 }, (_, i) => ({ x: at(4 + 4 * i, 48)[0], y: at(0, 48)[1], size: 5, frames: always })),
     ...[4, 8].map((c) => ({ x: at(c, 52)[0], y: at(0, 52)[1], frames: [5, 7] as const })),
     ...[4, 8].map((c) => ({ x: at(c, 56)[0], y: at(0, 56)[1], frames: [9, 13] as const })),
     // as soft as 20 codes
     ...Array.from({ length: 20 }, (_, i) => ({ x: at(4 + 4 * i, 60)[0], y: at(0, 60)[1], level: 20_000 + 20 * 257, frames: always })),
+    // drawn on twos: in place since the frame before each sample, a camera step of 16 px further in the frame after it
+    ...[4, 12].flatMap((c) => [[1, 2, c], [3, 4, c + 1], [5, 6, c], [7, 8, c + 1]].map(([a, b, column]) =>
+      ({ x: at(column!, 20)[0], y: at(0, 20)[1], frames: [a!, b!] as const }))),
     // redrawn at another place for each sample
     ...[[1, 3], [5, 7], [9, 13]].map(([a, b], i) => ({ x: at(4 + 4 * i, 12)[0], y: at(0, 12)[1], frames: [a!, b!] as const })),
   ]
@@ -293,7 +296,7 @@ export const stillGraphic = async (power: Power, steps: number[]) => {
     try {
       const before = await card.graphic()
       for (const batch of [[2, 6], [10, 12]]) {
-        await card.fronts(frame, [...batch.map((n) => ({ n, step: still, moving: false })), { n: 7, step: still, moving: true }], camera, 0.02)
+        await card.fronts(frame, [...batch.map((n) => ({ n, step: still, moving: false })), { n: 9, step: still, moving: true }], camera, 0.02)
       }
       results.push([before, await card.graphic()])
     } finally {

@@ -838,7 +838,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
           if (tapOn()) tapStage('order', { v, order: done.order, reason: done.reason, banded: { order: banded.order, reason: banded.reason } })
           let graphic = false
           // Under the reference's own bound a still part is too small to matter.
-          if (live && banded.order[0] === 'moved' && v.share >= IDENTITY) {
+          if (banded.order[0] === 'moved' && v.share >= IDENTITY) {
             const pixels = await o.graphic()
             longestGpu = Math.max(longestGpu, o.stats.longestGpu)
             if (tapOn()) tapStage('graphic', pixels)

@@ -6,13 +6,14 @@
  * submit of chunks, the chunks of a submit by its measured time. The contract: out/agents/link2/browser.md. */
 
 import type { Gpu, Pace } from '../device.ts'
+import type { FasterOf } from '../pace.ts'
 import type { Matrix } from '../seeds/host.ts'
 
 import { gpuWait, mapForRead } from '../completion.ts'
 import { allOf, bind, pipeline, storage, uniform } from '../device.ts'
 import { f32 } from '../host.ts'
 import { lossInvs } from '../loss.ts'
-import { STEP } from '../pace.ts'
+import { fasterOf, STEP } from '../pace.ts'
 import normal from '../wgsl/normal.wgsl?raw'
 import { arithmetic } from '../wgsl/arithmetic.ts'
 import measureWgsl from '../wgsl/measure.wgsl?raw'
@@ -127,6 +128,12 @@ export const sumGrid = (jobs: number, first: number, remaining: number) => {
   return column === 0 && n >= 4 ? [4, Math.floor(n / 4)] as const : [Math.min(n, 4 - column), 1] as const
 }
 
+/** The workgroups of a job's 128 sent at once where a card is faster in pieces: together with both pictures under them
+ * 1 to 2 MB. The Radeon 890M started all 128 at once, which swept pictures far larger than its cache, and took up to
+ * 1.8 times as long as in pieces one after another. Apple's GPU is slower in pieces (web/NOTES.md, 22 Dec 2026).
+ * The smaller levels fit whole. */
+const pieceOf = (width: number) => width > 960 ? 16 : width > 480 ? 32 : 128
+
 /** Chunks of jobs one read-back ends at most (their job words and states side by side, 1024 bytes each). */
 const CHUNKS = 64
 
@@ -147,7 +154,11 @@ export const fullQuarter = (previous: number | undefined, points: number, ms: nu
 
 /** Share one device's timing estimates across shots. A live player can lower
  * the limit on combined work while retaining the same stall detection. */
-export const alignmentTimes = (limit = ALIGN_AIM) => ({ limit, levels: new Map<number, { prep: number, step: number, quarter?: number }>(), packer: packerOf() })
+export const alignmentTimes = (limit = ALIGN_AIM) => ({
+  limit, levels: new Map<number, { prep: number, step: number, quarter?: number }>(), packer: packerOf(),
+  /** whether a level's sums finish sooner whole or in pieces */
+  ways: new Map<number, FasterOf>(),
+})
 
 /** What `alignOn` runs, asked for at once. A caller can wait for them with its own. */
 export const alignPipes = (device: GPUDevice) => {
@@ -232,10 +243,15 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
   // ms of the card's time a chunk's chosen points (prep) and a step take, as last measured on the GPU's clock (else
   // the wall), a level's own. Pricing a whole frame by a small chunk once gave an 851 ms submit on the integrated
   // GPU. Until the card measures a full quarter at this level, each chunk's first quarter still goes alone.
-  const { levels: ests, packer } = g.timestamps && times ? times : alignmentTimes()
+  const { levels: ests, packer, ways } = g.timestamps && times ? times : alignmentTimes()
   packer.nextShot()
-  // the first job and block of a sums dispatch: job j, its quarter b (32 of its 128 workgroups) at parts[4 j + b]
-  const parts = Array.from({ length: 4 * MOST }, (_, i) => uniform(device, new Uint32Array([i >> 2, 32 * (i & 3), 0, 0])))
+  // where a sums dispatch begins: a job and one of its 128 workgroups
+  const starts = new Map<number, GPUBuffer>()
+  const startAt = (job: number, group: number) => {
+    const at = 128 * job + group
+    if (!starts.has(at)) starts.set(at, uniform(device, new Uint32Array([job, group, 0, 0])))
+    return starts.get(at)!
+  }
 
   const callUniform = (l: Level, model: string, jobs: number, cell: number) => {
     const s = Math.max(l.w, l.h) / 2
@@ -325,6 +341,9 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
       const units: Unit[] = []
       if (!ests.has(level.w)) ests.set(level.w, { prep: Infinity, step: Infinity })
       const est = ests.get(level.w)!
+      const piece = pieceOf(level.w)
+      if (!ways.has(level.w)) ways.set(level.w, fasterOf(!!query && piece < 128))
+      const wayOf = ways.get(level.w)!
       const ends = prepared.map((c, ci) => {
         units.push([ci, -1, 0])
         for (let it = 0; it < iters; it++) {
@@ -333,7 +352,7 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
         }
         return units.length
       })
-      const encode = (e: GPUCommandEncoder, these: Unit[]) => {
+      const encode = (e: GPUCommandEncoder, these: Unit[], pieces: boolean) => {
         const [ci, first] = these[0]!
         const c = prepared[ci]!
         if (first === -1) {
@@ -356,8 +375,12 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
           const [, it, j] = these[i]!
           if (it === -1) continue
           if (j >= 0) {
-            const [width, height] = sumGrid(c.jobs.length, j, these.length - i)
-            run(pass, pipes.sums, [c.u, c.maps.a, c.maps.b, chosen, c.slot, wmaps, partial, head, undefined, undefined, undefined, undefined, undefined, undefined, parts[j]], 32 * width, height)
+            // in pieces: the quarters of this job that follow each other
+            const [width, height] = pieces ? [Math.min(4 - j % 4, these.length - i), 1] as const : sumGrid(c.jobs.length, j, these.length - i)
+            const groups = 32 * width, most = pieces ? piece : groups
+            for (let at = 0; at < groups; at += most) {
+              run(pass, pipes.sums, [c.u, c.maps.a, c.maps.b, chosen, c.slot, wmaps, partial, head, undefined, undefined, undefined, undefined, undefined, undefined, startAt(j >> 2, 32 * (j % 4) + at)], Math.min(most, groups - at), height)
+            }
             i += width * height - 1
           } else {
             run(pass, pipes.step, [c.u, undefined, undefined, undefined, undefined, undefined, partial, undefined, undefined, undefined, c.slot, c.stateSlot, consts, nexts[it]], c.jobs.length)
@@ -414,9 +437,10 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
         if (series.length < 2) series.splice(0, 1, units.slice(u0, upTo(u0 + n)))
         const these = series.flat()
         u0 += these.length
-        const commands = series.map((part) => {
+        const tried = series.map(() => wayOf())
+        const commands = series.map((part, i) => {
           const e = device.createCommandEncoder()
-          encode(e, part)
+          encode(e, part, tried[i]!.pieces)
           return e
         })
         if (n > 1) stats.longestEstimate = Math.max(stats.longestEstimate, sum)
@@ -433,6 +457,10 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
         }
         call.before?.done()
         call.before = undefined
+        series.forEach((part, i) => {
+          const quarters = part.filter(([, it, p]) => it >= 0 && p >= 0 && p % 4 < (occupied ?? 4)).length
+          if (quarters) tried[i]!.took(each[i]! / quarters)
+        })
         // Timing a series does not prove what a single quarter costs from idle.
         packer.seen(n, ms, series.length === 1 && n === 1 && kind(these[0]!) === 'sums', sum)
         stats.packs = packer.packs()
@@ -460,7 +488,7 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
   }
   /** One chunk's alignment (tracks._align of `jobs` together). */
   const align = async (level: Level, jobs: AlignJob[], model: string, scale: number, iters: number, before?: Carried) => (await alignMany(level, [jobs], model, scale, iters, before))[0]!
-  const destroy = () => { for (const b of [chosen, partial, head, marks, rows, jobsBuf, stateBuf, wmaps, arena, resolved, staging]) b?.destroy(); for (const u of parts) u.destroy(); query?.destroy() }
+  const destroy = () => { for (const b of [chosen, partial, head, marks, rows, jobsBuf, stateBuf, wmaps, arena, resolved, staging]) b?.destroy(); for (const u of starts.values()) u.destroy(); query?.destroy() }
   /** `sums`: the last step's workgroup sums of the last call (what the stage tap reads back). */
   return { align, alignMany, stats, destroy, weights: wmaps, sums: partial }
 }

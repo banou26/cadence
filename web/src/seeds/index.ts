@@ -5,13 +5,14 @@ import type { Frame } from './transform.ts'
 
 import { allOf, bind, pipeline, storage, uniform } from '../device.ts'
 import { f32, H, LEAST, median, noisePicks, POINTS, positions, share, strideOf, W } from '../host.ts'
+import { fasterOf } from '../pace.ts'
 import { h64, tapOn, tapRead, tapStage } from '../stages.ts'
 import { arithmetic } from '../wgsl/arithmetic.ts'
 import identityWgsl from '../wgsl/identity.wgsl?raw'
 import intervalWgsl from '../wgsl/interval.wgsl?raw'
 import pairsWgsl from '../wgsl/pairs.wgsl?raw'
 import selectWgsl from '../wgsl/select.wgsl?raw'
-import { alignOn, alignPipes, jobData, sixOfJob } from './align.ts'
+import { alignOn, alignPipes, jobData, sixOfJob, SMALL } from './align.ts'
 import { best, cover, IDENTITY_MATRIX, matrixOf, moves, pairBytes, quantile, reachOf, SCALES, seedsOf, sixOf, weakest, zoomStart } from './host.ts'
 import { transformOn, transformPipes } from './transform.ts'
 
@@ -71,6 +72,8 @@ export const seedsOn = async (g: Gpu) => {
   const hist = storage(device, 256 * 4)
   const rounds = [24, 16, 8, 0].map((shift) => uniform(device, new Uint32Array([POINTS, 0, shift, 1])))
   const work = Array.from({ length: 2 }, () => ({ half: storage(device, POINTS * 4), quarter: storage(device, POINTS) }))
+  // the sums over two half lumas, whole or in pieces, whichever this card finishes sooner
+  const zoomWay = fasterOf(g.timestamps), refineWay = fasterOf(g.timestamps)
   // Only a run over the same immutable frames can reuse these slots. The preceding alignment
   // is already in the queue when a new pair overwrites the slot it no longer needs.
   const levelsFor = (frames: GPUBuffer[], sub: Submitter, tally: Tally, zoom: boolean) => {
@@ -161,7 +164,8 @@ export const seedsOn = async (g: Gpu) => {
       const one = { buffer: jobs, offset: i * JOB_STRIDE, size: 32 } as unknown as GPUBuffer
       const [left, right] = await levels(a, b)
       await sub.group('zoom Q', al.everywhere('Q', left.quarter, right.quarter, one, 1, 1, 2 / 255), tally)
-      await sub.group('zoom H', al.everywhere('H', left.half, right.half, one, 1, 7, 2 / 255), tally)
+      const way = zoomWay()
+      await sub.group('zoom H', al.everywhere('H', left.half, right.half, one, 1, 7, 2 / 255, way.pieces ? SMALL : undefined), tally, way.took)
     }
     const zooms = new Float32Array(await sub.readBack(tally, [[jobs, list.length * JOB_STRIDE]]))
     jobs.destroy()
@@ -445,7 +449,9 @@ export const seedsOn = async (g: Gpu) => {
             const whichBuf = storage(device, Uint32Array.from(jobs.map(({ k, i }) => k | (i << 16))))
             made.push(jobsBuf, whichBuf)
             const [left, right] = await levels(p.a, p.b)
-            const steps = al.chosen(model, left.half, right.half, lists, jobsBuf, jobs.length, scale, length, Math.max(8, Math.floor(0.75 * sub.fits('refine'))))
+            const way = refineWay()
+            const steps = al.chosen(model, left.half, right.half, lists, jobsBuf, jobs.length, scale, length,
+              Math.max(8, Math.floor(0.75 * sub.fits('refine'))), way.pieces ? SMALL : undefined)
             const load = al.loadJobs(p.cands, whichBuf, jobsBuf, jobs.length, p.mask, lists, length)
             const store = al.storeJobs(p.cands, whichBuf, jobsBuf, jobs.length)
             const units: Weighted[] = steps.flatMap((pieces, step) => pieces.map(([job, weight], i): Weighted => [(pass) => {
@@ -453,7 +459,7 @@ export const seedsOn = async (g: Gpu) => {
               job(pass)
               if (step === steps.length - 1 && i === pieces.length - 1) store(pass)
             }, weight]))
-            await sub.group('refine', units, tally)
+            await sub.group('refine', units, tally, way.took)
           }
           made.push(...Object.values(lists))
         }

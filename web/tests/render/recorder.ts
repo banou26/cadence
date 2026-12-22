@@ -173,6 +173,38 @@ export const recorder = (o: { rate?: (label: string, groups: number) => number, 
   return { g, device, calls, made, now }
 }
 
+/** Every dispatch that has a buffer at `binding`, from the `from`th call on: its pipeline's label, its workgroups across and
+ * down, and the words that buffer was last given before it was bound. To be asked for before the engine makes its own. */
+export const watch = ({ calls, device }: ReturnType<typeof recorder>, binding: number) => {
+  const words = new Map<unknown, Uint32Array>(), bound = new Map<number, Uint32Array>()
+  const write = device.queue.writeBuffer, make = device.createBindGroup
+  device.queue.writeBuffer = (b, at, data, offset, size) => {
+    if (!at) words.set(b, new Uint32Array(bytesOf(data, offset, size).slice(0, 16).buffer))
+    write(b, at, data, offset, size)
+  }
+  device.createBindGroup = (d) => {
+    const group = make(d)
+    const given = words.get(([...d.entries].find((e) => e.binding === binding)?.resource as GPUBufferBinding | undefined)?.buffer)
+    if (given) bound.set(group.id, given)
+    return group
+  }
+  return (from = 0) => {
+    const labels = new Map(calls.flatMap((line) => {
+      const [, id, label] = /^createComputePipelineAsync (#\d+) (.+) layout #/.exec(line) ?? []
+      return id ? [[id, label!] as const] : []
+    }))
+    const sent: { label: string, words: Uint32Array, across: number, down: number }[] = []
+    let group = 0, label = ''
+    for (const line of calls.slice(from)) {
+      const [what, a, b] = line.trim().split(' ')
+      if (what === 'setPipeline') label = labels.get(a!)!
+      if (what === 'setBindGroup') group = Number(b!.slice(1))
+      if (what === 'dispatchWorkgroups' && bound.has(group)) sent.push({ label, words: bound.get(group)!, across: Number(a), down: Number(b ?? 1) })
+    }
+    return sent
+  }
+}
+
 /** Jobs as src/submit.ts runs them: encoded into one compute pass of one submit, at once. */
 export const encode = (g: Gpu, ...jobs: Weighted[]) => {
   const encoder = g.device.createCommandEncoder()

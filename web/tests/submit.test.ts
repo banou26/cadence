@@ -3,6 +3,7 @@ import type { Gpu } from '../src/device.ts'
 import { expect, it, vi } from 'vite-plus/test'
 import { pacer } from '../src/pace.ts'
 import { submitter, tally } from '../src/submit.ts'
+import { recorder } from './render/recorder.ts'
 
 const rig = () => {
   const done: PromiseWithResolvers<void>[] = []
@@ -124,4 +125,22 @@ it('requires three consecutive positive wall readings per transform and keeps di
     for (const ms of [1, 1, 0, 1, 1, 4, 1, 1, 1]) expect(await run(ms)).toBe(2)
     expect(await run(1)).toBe(live ? 1 : 2)
   }
+})
+
+it.for([true, false])('tells a group what one unit of all its work took on the card, once (timestamps %s)', async (timestamps) => {
+  const r = recorder({ timestamps, rate: () => 1000 })
+  const [pipe, bound] = [{ label: 'sums' }, {}] as unknown as [GPUComputePipeline, GPUBindGroup]
+  const job = (groups: number) => (pass: GPUComputePassEncoder) => {
+    pass.setPipeline(pipe)
+    pass.setBindGroup(0, bound)
+    pass.dispatchWorkgroups(groups)
+  }
+  const sender = submitter(r.g, pacer())
+  const stats = tally()
+  const told: number[] = []
+  // 6,000 groups at 1 us each over 12 units, in as many submits as the pace asks for
+  await sender.group('sums', [[job(1000), 2], [job(2000), 4], [job(3000), 6]], stats, (ms) => told.push(ms))
+  const { submits } = await sender.settle(stats)
+  expect(submits).toBeGreaterThan(1)
+  expect(told).toEqual(timestamps ? [0.5] : [])
 })

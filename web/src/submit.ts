@@ -17,7 +17,8 @@ export const tally = (): Tally => ({ submits: [], gpu: [], awaited: 0, waits: 0 
  * them: the pace is told the pass's time on the GPU, not the page's. A submit with jobs of the group after it is awaited
  * (the measure the next size needs), the last one is not. A kind's jobs must cost alike per unit: on the GPU's clock a
  * group of one cheap job would found a cost that a group of costly ones then overruns (the scout's bound once mixed a
- * reading and a count as jobs of one kind: 85 ms on the AMD part). */
+ * reading and a count as jobs of one kind: 85 ms on the AMD part). A group's `took` gets the card's ms for one unit of
+ * all its work. */
 export const submitter = (g: Gpu, pace: Pace, before?: BeforeSubmit) => {
   const { device } = g
   const submit = clocked(device)
@@ -33,9 +34,10 @@ export const submitter = (g: Gpu, pace: Pace, before?: BeforeSubmit) => {
     if (wait) await wait
   }
 
-  const group = async (name: string, jobs: Weighted[], t: Tally) => {
+  const group = async (name: string, jobs: Weighted[], t: Tally, took?: (ms: number) => void) => {
     const list = jobs.map((j): [Job, number] => (typeof j === 'function' ? [j, 1] : j))
-    let left = list.reduce((s, [, w]) => s + w, 0)
+    const all = list.reduce((s, [, w]) => s + w, 0)
+    let left = all, read = 0, spent = 0
     for (let first = 0; first < list.length;) {
       if (before) await turn(t)
       const units = pace.size(name, left)
@@ -54,7 +56,12 @@ export const submitter = (g: Gpu, pace: Pace, before?: BeforeSubmit) => {
       const measured = Promise.all([wall, values]).then(([w, v]) => {
         const time = timeOf(v, w)
         if (time) pace.took(name, weight, time.ms, time.clean, time.gpu)
-        return v && v[1] >= v[0] ? { name, ms: Number(v[1] - v[0]) / 1e6, jobs: count } : undefined
+        if (!v || v[1] < v[0]) return
+        const ms = Number(v[1] - v[0]) / 1e6
+        spent += ms
+        read += count
+        if (read === list.length) took?.(spent / all)
+        return { name, ms, jobs: count }
       })
       t.submits.push(wall)
       t.gpu.push(measured)

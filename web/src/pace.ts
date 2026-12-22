@@ -1,4 +1,5 @@
 import { gpuWait } from './completion.ts'
+import { median } from './host.ts'
 
 /** How long a submit may take, in ms. An integrated GPU's kernel resets its ring on a long one (a 4 s submit did here,
  * 2026-11-24), and the same GPU often draws the screen; 25 ms is a quarter of the 100 ms the engine allows itself. */
@@ -64,6 +65,30 @@ export const pacer = (target = TARGET, ...recover: string[]): Pace => {
     },
   }
 }
+
+/** Whether a card finishes the same work sooner whole or in pieces, by its own clock. The result must not depend on it.
+ * Each call says how to send the next work (`pieces`) and takes the card's ms for one unit of it (`took`). Both ways are
+ * tried until each has `tries` readings, then the lower median stays, whole if they are alike. The order of the tries
+ * repeats no short pattern, since neighbouring parts of a picture can cost very differently. Without the card's clock
+ * (`timed`) the work always goes whole. */
+export const fasterOf = (timed: boolean, tries = 8) => {
+  const whole: number[] = [], small: number[] = []
+  let sent = 0, kept = timed ? undefined : false
+  return () => {
+    let odd = 0
+    if (kept === undefined) for (let n = sent++; n; n >>= 1) odd ^= n & 1
+    const pieces = kept ?? odd === 1
+    return {
+      pieces,
+      took: (ms: number) => {
+        if (kept !== undefined) return
+        ;(pieces ? small : whole).push(ms)
+        if (Math.min(whole.length, small.length) >= tries) kept = median(small) < median(whole)
+      },
+    }
+  }
+}
+export type FasterOf = ReturnType<typeof fasterOf>
 
 export type Timed = { ms: number, clean: boolean, gpu?: boolean }
 

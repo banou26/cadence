@@ -2,8 +2,8 @@ import { expect, it } from 'vite-plus/test'
 
 import { storage } from '../../src/device.ts'
 import { lossInvs } from '../../src/link/measure.ts'
-import { alignOn } from '../../src/seeds/align.ts'
-import { encode, fnv, recorder } from '../render/recorder.ts'
+import { alignOn, SMALL } from '../../src/seeds/align.ts'
+import { encode, fnv, recorder, watch } from '../render/recorder.ts'
 
 it('loads all job weights once per pair, including a partial last group or no points', async () => {
   const { g, calls, made } = recorder()
@@ -74,5 +74,52 @@ it('writes each zoom step\'s loss scale as the alignments read it: lossInvs of t
   })
   expect(writes).toHaveLength(11)
   expect(writes.slice(1)).toEqual(steps)
+  align.release()
+})
+
+it('in pieces, sends every block of a step once and in order, and solves after the last', async () => {
+  const r = recorder()
+  const sums = watch(r, 1)
+  const align = await alignOn(r.g.device)
+  const b = storage(r.g.device, 16)
+  const list = align.lists()
+  // The steps of one run: the blocks sent before each solve, the jobs of each dispatch and the most blocks at once.
+  const stepsOf = (run: () => void) => {
+    const from = r.calls.length
+    run()
+    const steps: { it: number, blocks: number[], jobs: number[], most: number }[] = []
+    let open = { blocks: [] as number[], jobs: [] as number[], most: 0 }
+    for (const { label, words, across, down } of sums(from)) {
+      const [, it, first] = words
+      if (label === 'solve') {
+        steps.push({ it: it!, ...open })
+        open = { blocks: [], jobs: [], most: 0 }
+      } else {
+        open.blocks.push(...Array.from({ length: across }, (_, x) => first! + x))
+        open.jobs.push(down)
+        open.most = Math.max(open.most, across)
+      }
+    }
+    expect(open.blocks).toEqual([])
+    return steps
+  }
+  const all = (n: number) => Array.from({ length: n }, (_, i) => i)
+  const zoom = (most?: number) => stepsOf(() => encode(r.g, ...align.everywhere('H', b, b, b, 1, 7, 2 / 255, most)))
+  const refine = (length: number, units: number, most?: number) =>
+    stepsOf(() => encode(r.g, ...align.chosen('similarity', b, b, list, b, 3, 2 / 255, length, units, most).flat()))
+  for (const [blocks, run] of [
+    [73, zoom],
+    // 131,071 points are 128 blocks: at once, and as the pace cuts them by 40 and by 5
+    [128, (most?: number) => refine(131071, 1000, most)],
+    [128, (most?: number) => refine(131071, 120, most)],
+    [128, (most?: number) => refine(131071, 15, most)],
+    [1, (most?: number) => refine(1, 1000, most)],
+  ] as const) {
+    const whole = run(), small = run(SMALL)
+    expect(small.map((s) => s.it)).toEqual(all(10))
+    for (const s of [...whole, ...small]) expect(s.blocks).toEqual(all(blocks))
+    for (const s of small) expect(s.most).toBeLessThanOrEqual(SMALL)
+    for (const s of small) expect(s.jobs.every((n) => n === whole[0]!.jobs[0])).toBe(true)
+  }
   align.release()
 })

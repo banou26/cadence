@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vite-plus/test'
 
 import type { Pace, Timed } from '../src/pace.ts'
 
-import { pacer, STEP, TARGET, timeOf } from '../src/pace.ts'
+import { fasterOf, pacer, STEP, TARGET, timeOf } from '../src/pace.ts'
 
 // The pace on simulated devices, driven as the scout drives it: a group's submits are awaited while passes of the group
 // remain, and each measures latency + count x cost. The integrated AMD part costs about 8 ms a full frame pass and
@@ -238,5 +238,40 @@ describe('the pace reads a pass\'s own time on the GPU\'s clock where the device
   it('a reading whose end lies before its begin tells nothing; without timestamps the page\'s clock stays', () => {
     expect(timeOf([10n, 9n], { ms: 3, clean: true })).toBeUndefined()
     expect(timeOf(undefined, { ms: 3, clean: false })).toEqual({ ms: 3, clean: false })
+  })
+})
+
+describe('the same work whole or in pieces, whichever the card finishes sooner', () => {
+  const drive = (timed: boolean, cost: (pieces: boolean, n: number) => number, sends: number) => {
+    const next = fasterOf(timed)
+    return Array.from({ length: sends }, (_, n) => {
+      const way = next()
+      way.took(cost(way.pieces, n))
+      return way.pieces
+    })
+  }
+
+  it.for([[2, 1, true], [1, 2, false], [1, 1, false]] as const)('whole at %d ms, in pieces at %d: in the end pieces %s', ([whole, small, kept]) => {
+    const ways = drive(true, (pieces) => pieces ? small : whole, 60)
+    // half of the tries each, then one way for good
+    expect(ways.slice(0, 16).filter(Boolean)).toHaveLength(8)
+    expect(ways.slice(16)).toEqual(Array(44).fill(kept))
+  })
+
+  it('is not misled by work whose cost comes in a pattern of two or four, nor by a few stalls', () => {
+    for (const every of [2, 4]) {
+      // pieces cost a tenth less on every kind of work, and one kind costs five times another
+      const ways = drive(true, (pieces, n) => (n % every ? 1 : 5) * (pieces ? 0.9 : 1) + (n === 3 || n === 6 ? 40 : 0), 60)
+      expect(ways.at(-1), `every ${every}`).toBe(true)
+    }
+  })
+
+  it('waits for its readings, however late they come, and goes whole where the card has no clock', () => {
+    const next = fasterOf(true)
+    const sent = Array.from({ length: 40 }, () => next())
+    expect(sent.filter((x) => x.pieces)).toHaveLength(20)
+    for (const x of sent) x.took(x.pieces ? 1 : 2)
+    expect(Array.from({ length: 8 }, () => next().pieces)).toEqual(Array(8).fill(true))
+    expect(drive(false, (pieces) => pieces ? 1 : 2, 20)).toEqual(Array(20).fill(false))
   })
 })

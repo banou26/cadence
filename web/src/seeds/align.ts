@@ -19,6 +19,13 @@ export const MOST_JOBS = 16
 const PIECE = 8   // blocks of jobs a piece while the pace knows nothing
 // the least a piece weighs: a few blocks fill too little of a GPU to cost less than this many (the AMD part)
 const FLOOR = 16
+/** Blocks sent at once where a card is faster in pieces (src/pace.ts fasterOf): the parts of both half lumas under them
+ * are 1 to 2 MB, about the cache of the Radeon 890M, which took up to 2.7 times as long over a whole step at once. */
+export const SMALL = 32
+
+/** `n` blocks from `first` on, at most `most` at once. */
+const cut = (n: number, most: number, first = 0) =>
+  Array.from({ length: Math.ceil(n / most) }, (_, i) => ({ first: first + i * most, n: Math.min(most, n - i * most) }))
 
 /** Jobs of a refinement as the card holds them: six numbers, the offset, the job's bit in its pair's decisive mask. */
 export const jobData = (jobs: { six: Six, bit?: number }[]) => {
@@ -90,13 +97,15 @@ export const alignOn = async (device: GPUDevice) => {
     return buffers
   }
 
-  /** Ten steps on every `every`-th point of the level (the zoom: weight 1 everywhere), jobs in `jobs`. */
-  const everywhere = (level: Level, a: GPUBuffer, b: GPUBuffer, jobs: GPUBuffer, count: number, every: number, scale: number): Job[] => {
+  /** Ten steps on every `every`-th point of the level (the zoom: weight 1 everywhere), jobs in `jobs`, the sums of at most
+   * `most` blocks at once. */
+  const everywhere = (level: Level, a: GPUBuffer, b: GPUBuffer, jobs: GPUBuffer, count: number, every: number, scale: number, most?: number): Job[] => {
     const l = LEVELS[level]
     const blocks = Math.ceil(Math.ceil(l.w * l.h / every) / LANES)
     const u = callUniform(level, 'similarity', every, false, count, blocks)
-    return iterations(scale).map((it): Job => (pass) => {
-      dispatch(pass, pipes.sums, [u, it, a, b, none, none, jobs, partial, none], blocks, count)
+    const parts = cut(blocks, most ?? blocks).map((p) => ({ n: p.n, its: iterations(scale, p.first) }))
+    return iterations(scale).map((it, i): Job => (pass) => {
+      for (const p of parts) dispatch(pass, pipes.sums, [u, p.its[i], a, b, none, none, jobs, partial, none], p.n, count)
       dispatch(pass, pipes.solve, [u, it, undefined, undefined, undefined, undefined, jobs, partial], count)
     })
   }
@@ -108,20 +117,21 @@ export const alignOn = async (device: GPUDevice) => {
   /** Ten steps on a chosen list with the weights prepared by loadJobs for this pair.
    * A step is cut into pieces of at most PIECE blocks of 1024 points (a job each, weighing
    * the points of its blocks times jobs, so that a short piece at a list's end founds no low cost), the solve with the
-   * last: one step of 12 jobs over 131,071 points went out as one job of 217 ms on the AMD part. */
+   * last: one step of 12 jobs over 131,071 points went out as one job of 217 ms on the AMD part. Each piece sends the
+   * sums of at most `most` blocks at once. */
   const chosen = (model: 'translation' | 'similarity', a: GPUBuffer, b: GPUBuffer, list: List, jobs: GPUBuffer,
-    count: number, scale: number, length: number, units = PIECE): [Job, number][][] => {
+    count: number, scale: number, length: number, units = PIECE, most?: number): [Job, number][][] => {
     // the partial sums of the blocks used only: the solve adds `blocks` of them, in order
     const used = Math.max(1, Math.ceil(length / LANES))
     const u = callUniform('H', model, 0, true, count, used)
     // `units` blocks of jobs a piece at most (the pace's fit; one block of 12 jobs is 12 of them), never under one block
     const size = Math.max(1, Math.floor(units / count))
-    const pieces = Array.from({ length: Math.ceil(used / size) }, (_, p) => ({ first: p * size, n: Math.min(size, used - p * size) }))
-    const its = pieces.map((p) => iterations(scale, p.first))
+    const pieces = cut(used, size).map((p) => ({ ...p, parts: cut(p.n, most ?? p.n, p.first).map((x) => ({ n: x.n, its: iterations(scale, x.first) })) }))
+    const its = iterations(scale)
     return Array.from({ length: 10 }, (_, it) => pieces.map((p, i): [Job, number] => [(pass) => {
-      dispatch(pass, pipes.sums, [u, its[i]![it], a, b, list.points, list.marks, jobs, partial, list.header], p.n, count)
+      for (const x of p.parts) dispatch(pass, pipes.sums, [u, x.its[it], a, b, list.points, list.marks, jobs, partial, list.header], x.n, count)
       if (i === pieces.length - 1) {
-        dispatch(pass, pipes.solve, [u, its[i]![it], undefined, undefined, undefined, undefined, jobs, partial], count)
+        dispatch(pass, pipes.solve, [u, its[it], undefined, undefined, undefined, undefined, jobs, partial], count)
       }
     }, Math.max(FLOOR, Math.min(p.n * LANES, length - p.first * LANES) / LANES * count)]))
   }

@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vite-plus/test'
 import { storage } from '../../src/device.ts'
 import { alignmentTimes, alignOn, sumGrid } from '../../src/link/measure.ts'
 import { IDENTITY_MATRIX } from '../../src/seeds/host.ts'
-import { recorder } from '../render/recorder.ts'
+import { recorder, watch } from '../render/recorder.ts'
 
 const selectedPoints = (r: ReturnType<typeof recorder>, count: number) => {
   const create = r.device.createBuffer
@@ -12,6 +12,12 @@ const selectedPoints = (r: ReturnType<typeof recorder>, count: number) => {
     if (desc.size === 16 && (desc.usage & GPUBufferUsage.STORAGE)) new Uint32Array(buf.getMappedRange())[2] = count
     return buf
   }
+}
+
+/** The sums of these levels always sent whole, or always in pieces, where the card would try both. */
+const always = (pieces: boolean, times = alignmentTimes()) => {
+  for (const w of [512, 960, 1920]) times.ways.set(w, () => ({ pieces, took: () => {} }))
+  return times
 }
 
 describe('the alignments on a recording card', () => {
@@ -122,6 +128,60 @@ describe('the alignments on a recording card', () => {
     }
   })
 
+  it.for([
+    { w: 1920, h: 1080, most: 16 },
+    { w: 960, h: 540, most: 32 },
+  ])('in pieces, sends each workgroup of every job once and in order at a width of $w', async ({ w, h, most }) => {
+    const run = async (pieces: boolean) => {
+      const r = recorder({ timestamps: true, rate: (label) => label === 'measure sums' ? 5000 : 100 })
+      selectedPoints(r, 131071)
+      const sums = watch(r, 14)
+      const al = await alignOn(r.g, undefined, always(pieces))
+      const map = storage(r.g.device, 32400 * 4)
+      const job = { m: IDENTITY_MATRIX, map, width: 240, factor: 8, cells: 32400 }
+      await al.align({ w, h, a: map, b: map }, [job, job, job], 'translation', 0.02, 4)
+      al.destroy()
+      map.destroy()
+      expect(r.made.filter((b) => !b.destroyed)).toEqual([])
+      const sent = sums()
+      return { sent, steps: al.stats.steps, groups: sent.flatMap(({ words: [job, first], across, down }) =>
+        Array.from({ length: down }, (_, y) => Array.from({ length: across }, (_, x) => 128 * (job! + y) + first! + x)).flat()) }
+    }
+    const whole = await run(false), small = await run(true)
+    expect(small.steps).toBe(4)
+    expect(small.groups).toEqual(Array.from({ length: 4 * 3 * 128 }, (_, i) => i % (3 * 128)))
+    expect([...whole.groups].sort((a, b) => a - b)).toEqual([...small.groups].sort((a, b) => a - b))
+    expect(small.sent.every((x) => x.across === most && x.down === 1)).toBe(true)
+    expect(Math.max(...whole.sent.map((x) => x.across))).toBe(128)
+  })
+
+  it.for([
+    { w: 1920, h: 1080, most: 16, better: true, timestamps: true },
+    { w: 1920, h: 1080, most: 16, better: false, timestamps: true },
+    { w: 1920, h: 1080, most: 16, better: true, timestamps: false },
+    { w: 480, h: 270, most: 127, better: true, timestamps: true },
+  ])('tries both ways, then keeps what this card finishes sooner: %o', async ({ w, h, most, better, timestamps }) => {
+    const r = recorder({ timestamps, rate: (label, groups) => label === 'measure sums' ? (groups <= most) === better ? 4000 : 9000 : 100 })
+    selectedPoints(r, 131071)
+    const sums = watch(r, 14)
+    const times = alignmentTimes()
+    const map = storage(r.g.device, 32400 * 4)
+    const job = { m: IDENTITY_MATRIX, map, width: 240, factor: 8, cells: 32400 }
+    // Two shots of one device. A fast card's submit holds a whole alignment, and each is one reading of 16.
+    const shot = async (turns: number) => {
+      const from = r.calls.length
+      const al = await alignOn(r.g, undefined, times)
+      for (let i = 0; i < turns; i++) await al.align({ w, h, a: map, b: map }, [job, job], 'translation', 0.02, 6)
+      al.destroy()
+      const pieces = sums(from).map((x) => x.across === most)
+      return { any: pieces.some(Boolean), all: pieces.every(Boolean) }
+    }
+    const tries = timestamps && w === 1920
+    expect(await shot(20)).toEqual({ any: tries, all: false })
+    expect(await shot(4)).toEqual({ any: tries && better, all: tries && better })
+    map.destroy()
+  })
+
   it('limits a live alignment when warm estimates understate the cost of a packed job', async () => {
     const r = recorder({ timestamps: true, rate: (label) => label === 'measure sums' ? 60000 : 100 })
     selectedPoints(r, 131071)
@@ -144,7 +204,7 @@ describe('the alignments on a recording card', () => {
 
   it('on a warm card, runs a chunk together and never replaces its shared maps mid-submit', async () => {
     const r = recorder({ timestamps: true, rate: (label) => label === 'measure sums' ? 5000 : 100 })
-    const times = alignmentTimes()
+    const times = always(false)
     for (let i = 0; i < 3; i++) times.packer.seen(1, 0.16, true)
     times.packer.seen(20, 20, false, 20)
     times.levels.set(960, { prep: 0.25, step: 0.1, quarter: 0.2 })
@@ -180,7 +240,7 @@ describe('the alignments on a recording card', () => {
       return cost / groups
     } })
     selectedPoints(r, count)
-    const times = alignmentTimes()
+    const times = always(false)
     for (let i = 0; i < 16; i++) times.packer.seen(1, 0.065536, true)
     times.packer.seen(20, 6, false, 6)
     times.levels.set(1920, { prep: 0.3, step: 0.07 })
@@ -212,7 +272,7 @@ describe('the alignments on a recording card', () => {
       return 200000
     } })
     selectedPoints(r, count)
-    const al = await alignOn(r.g)
+    const al = await alignOn(r.g, undefined, always(false))
     const map = storage(r.g.device, 512 * 256 * 4)
     const job = { m: IDENTITY_MATRIX, map, width: 512, factor: 1, cells: 512 * 256 }
     await al.align({ w: 512, h: 256, a: map, b: map }, [job, job], 'translation', 0.02, 2)
@@ -304,7 +364,7 @@ describe('the alignments on a recording card', () => {
       return (1100000 + 10000 * (q++ % 4)) / groups
     } })
     selectedPoints(r, points)
-    const al = await alignOn(r.g, () => undefined)
+    const al = await alignOn(r.g, () => undefined, always(false))
     const map = storage(r.g.device, 512 * 256 * 4)
     const job = { m: IDENTITY_MATRIX, map, width: 512, factor: 1, cells: 512 * 256 }
     await al.align({ w: 512, h: 256, a: map, b: map }, [job, job], 'translation', 0.02, 2)

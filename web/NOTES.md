@@ -11767,3 +11767,53 @@ Grouping the scout's transforms by the card's clock instead of the wall's
 (up to 4 ms a submission, a whole pair at once) took away a quarter of its
 submissions and at most 0.2 seconds a pan, less than the runs differ among
 themselves. It is not in.
+
+## Which shots a slow card should begin, 22 December 2026
+
+In the test video a still shot ends after 0.1 seconds, at the scout's bound.
+In seven real episodes (5,444 shots, 10,002 seconds) 45 percent of the
+screen time holds enough motion to go through the whole search and ends as
+`stopped`. Another 12 percent has no moving track, 14 percent a second
+layer, and 9 percent converts.
+
+The live loop played over these shots at the laptop's prices (search 33 ms
+a pair, linking 54 ms a frame, checks 46 ms a frame, reading 6.5 ms a frame)
+needs 1.1 times real time. It is always behind, and the pans, which need the
+longest lead, are the first to come too late. 29 percent of its work goes
+into shots that it begins and then abandons when playback reaches them.
+This is a model of the schedule, not a measurement. The prices come from the
+real player.
+
+So the loop now begins no shot that could not be ready in time if it were a
+pan ([price.ts](src/stream/price.ts)). The last three shots tell what a
+searched pair, a linked frame and a checked frame take, waits included. A
+reading counts for a minute, so that one bad stretch cannot stop the
+analysis for good. Before a pan was linked and checked, those two stages are
+priced by the search: a linked frame costs 1 searched pair and a checked
+frame 1.35. The Radeon 890M and an Apple GPU agree on this within a fifth.
+The rule takes the place of three older ones for a late pan and for the
+sections of a long shot.
+
+Share of the seconds of all 230 pans that are ready in time, in the model:
+
+| | Laptop beside other work | Quiet laptop | 1.5 times its speed | Twice its speed |
+| --- | ---: | ---: | ---: | ---: |
+| 30 s loaded ahead, before | 5% | 33% | 77% | 94% |
+| 30 s loaded ahead, with the rule | 28% | 53% | 83% | 93% |
+| 60 s loaded ahead, before | 8% | 45% | 88% | 99% |
+| 60 s loaded ahead, with the rule | 36% | 68% | 93% | 98% |
+
+With every price off by 40 to 60 percent the rule still gains 18 to 32
+points on the quiet laptop.
+
+Tried in the same model and left out:
+
+- A cheap first look at each shot. The bound at 8/3 codes is 6 percent for a
+  typical still shot and 52 for a pan that converts, and in a pan one shift
+  of the whole picture explains nearly everything the cut detector sees.
+  Together they gain 2 to 5 points on a slow card and lose 1 or 2 on a
+  faster one.
+- A second question after the search, on what its candidates allow. No gain.
+- The best set of the loaded pans, by an exact plan. As good as taking them in
+  order.
+- Beginning anyway when nothing else is loaded. No gain.

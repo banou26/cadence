@@ -27,6 +27,8 @@ export const GRAPHIC = 256
 /** Frames of camera move, six seconds, past which the SAMPLE samples can miss a second credit that is shown for a second and
  * a half: it would shake beside the one kept in place. */
 export const LONG = 18 * SAMPLE
+/** How many frames a move lasts that takes a step at each of these. A camera drawn on twos or threes moves in between too. */
+export const lasting = (steps: readonly number[]) => steps.reduce((sum, n, i) => sum + Math.min(3, n - (steps[i - 1] ?? n - 1)), 0)
 
 /** The step of a track from frame n to n + 1 (M(n + 1) M(n)^-1). */
 export const stepOf = (track: Track, n: number) => mul(matrixOf(track, n + 1), inv3(matrixOf(track, n)))

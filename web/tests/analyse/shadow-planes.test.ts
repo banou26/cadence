@@ -366,6 +366,8 @@ describe('Auto\'s own limit on the live path', () => {
     expect((await at(0.5, { ...o, count: 146 })).result.stage).toBe('moved')
     expect((await at(0.5, { ...o, count: 147 })).result).toMatchObject({ stage: 'still', reason: words, deferred: { zone: o.zone } })
     expect((await at(0.49, { ...o, count: 147 })).result.stage).toBe('moved')
+    // a camera that steps every fourth frame of ten seconds
+    expect((await at(0.5, { ...o, count: 240, jump: 8 })).result.stage).toBe('still')
   })
 
   it('a graphic of more than 256 pixels: original in Auto, and still tried in Keep', async () => {

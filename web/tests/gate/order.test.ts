@@ -4,7 +4,7 @@ import type { Track } from '../../src/record/track.ts'
 import { describe, expect, it } from 'vite-plus/test'
 
 import { IDENTITY, matrixOf } from '../../src/record/track.ts'
-import { apartOf, apartShare, AUTO_LAYERS, CH, colourMotion, CW, finished, frontOf, GRID, kth, leadOf, meanOf, noiseOf, noisePairs, orderOf, rankOf, shareOf, sharesOf, sharesPlan, speedOf, stepBetween, stepOf } from '../../src/gate/order.ts'
+import { apartOf, apartShare, AUTO_LAYERS, CH, colourMotion, CW, finished, frontOf, GRID, kth, lasting, leadOf, meanOf, noiseOf, noisePairs, orderOf, rankOf, shareOf, sharesOf, sharesPlan, speedOf, stepBetween, stepOf } from '../../src/gate/order.ts'
 import { caseOf, ORDER_CASES, pairsOf, tauOf, tracksOfCase } from './order-golden.ts'
 
 // The host of the order (src/gate/order.ts, the host's part of src/gate/evidence.ts): each rule at its edge on made up
@@ -71,6 +71,9 @@ describe('the order on made up tracks', () => {
     expect(picks).toEqual([1, 5, 9, 13, 17, 21, 25, 29])
     // under 8 frames apart: every one
     expect(apartOf(panning(6, 1), panning(6, 0)).picks).toEqual([1, 2, 3, 4])
+  })
+  it('a move lasts as many frames as it has steps, and through the drawings it holds for two or three', () => {
+    expect([[], [1, 2, 3, 4], [1, 3, 5, 7], [1, 4, 7, 10], [1, 2, 90, 91]].map(lasting)).toEqual([0, 4, 7, 10, 6])
   })
   it('the share: the median of the sampled means, the mean of the two middle ones', () => {
     expect(shareOf([0.001, 0.003, 0.002])).toBe(0.002)

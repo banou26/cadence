@@ -41,7 +41,7 @@ import { attempt, attemptBytes, inputOf, kindOf } from '../gate/attempt.ts'
 import { extraAttempt, orderBanded } from '../gate/bands.ts'
 import { NO_GRID, NO_NOISE, orderOn, tabTable } from '../gate/evidence.ts'
 import { movingOf } from '../gate/follows.ts'
-import { apartOf, apartShare, AUTO_SHARE, colourMotion, GRAPHIC, leadOf, LONG, orderOf, SAMPLE, sharesOf, sharesPlan, speedOf, stepOf } from '../gate/order.ts'
+import { apartOf, apartShare, AUTO_SHARE, colourMotion, GRAPHIC, lasting, leadOf, LONG, orderOf, SAMPLE, sharesOf, sharesPlan, speedOf, stepOf } from '../gate/order.ts'
 import { DEFAULT } from '../gate/policy.ts'
 import { moves } from '../record/track.ts'
 import { packerFor } from '../gate/submits.ts'
@@ -845,7 +845,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
           longestGpu = Math.max(longestGpu, o.stats.longestGpu)
           const zone = seen.pixels > GRAPHIC ? seen.zone : undefined
           if (tapOn()) tapStage('graphic', { pixels: seen.pixels, zone })
-          const graphic = seen.pixels > GRAPHIC && (!zone || still!.apart.length > LONG) && banded.order[0] === 'moved' && v.share >= IDENTITY
+          const graphic = seen.pixels > GRAPHIC && (!zone || lasting(still!.apart) > LONG) && banded.order[0] === 'moved' && v.share >= IDENTITY
           const autoRefusal = graphic ? 'a graphic keeps its place over the moving picture' : banded.order[0] !== 'moved' ? banded.reason : undefined
           const declined = (deferred?: Linked) =>
             out(graphic ? 'still' : banded !== done ? 'band' : stageOf(done.order, done.reason), autoRefusal!, { ...details, deferred })

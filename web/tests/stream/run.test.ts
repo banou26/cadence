@@ -2006,21 +2006,88 @@ it('takes missed shots before it scans on, and never waits for one that is not r
   expect(order).toEqual(['scan 0', 'again 72', 'again 0', 'again 24', 'again 48', 'scan 96', 'again 96', 'again 120'])
 })
 
-it('keeps the analysis while a missed shot is still to come, and ends it with the video', async () => {
+it('keeps the analysis while a missed shot could still be judged, and ends it with the video', async () => {
   const { again, ready, handle, latest } = missedShots({ count: 96, complete: true })
   await vi.waitFor(() => expect(latest()?.decisions).toHaveLength(4))
-  await nextTurn()
-  expect(mock.release).not.toHaveBeenCalled()
+  // Nothing is left to scan, so the pictures for the scan go back.
+  await vi.waitFor(() => expect(mock.trimSpare).toHaveBeenCalled())
   ready.mockReturnValue(true)
   handle(pausedAt(2, 2))
   await vi.waitFor(() => expect(again.mock.calls).toEqual([[48, 71], [72, 95]]))
-  // Every shot still ahead has its answer, so nothing keeps the analysis.
+  // The viewer can still jump back to the two shots behind.
+  await nextTurn()
+  expect(mock.release).not.toHaveBeenCalled()
+  handle(clock(3, 0))
+  await vi.waitFor(() => expect(again.mock.calls.slice(2)).toEqual([[0, 23], [24, 47]]))
+  // Every shot has its answer, so nothing keeps the analysis.
   await vi.waitFor(() => expect(mock.release).toHaveBeenCalledOnce())
   const other = missedShots({ count: 96, complete: true })
   await vi.waitFor(() => expect(other.latest()?.decisions).toHaveLength(4))
   other.handle({ ...clock(2, 4, false), ended: true })
   await vi.waitFor(() => expect(mock.release).toHaveBeenCalledTimes(2))
   expect(other.again).not.toHaveBeenCalled()
+})
+
+it('ends the analysis once the packets of every missed shot are gone', async () => {
+  const { again, ready, handle, latest } = missedShots({ count: 96, complete: true })
+  await vi.waitFor(() => expect(latest()?.decisions).toHaveLength(4))
+  await nextTurn()
+  expect(mock.release).not.toHaveBeenCalled()
+  const s: Window = mock.open.mock.calls[0]![1]
+  s.groups.length = 0
+  ready.mockReturnValue(true)
+  handle(clock(2, 0))
+  await vi.waitFor(() => expect(mock.release).toHaveBeenCalledOnce())
+  expect(again).not.toHaveBeenCalled()
+})
+
+it('keeps what a second chance found out for the other modes', async () => {
+  const { again, ready, handle, latest } = missedShots()
+  await vi.waitFor(() => expect(latest()?.decisions).toHaveLength(4))
+  const reason = '4.10% of the frame moves on a track of its own over one moving track', share = 0.041
+  const found = (first: number, last: number) => {
+    const span = { frames: [first, last] as [number, number], ...outputsIn(first, last, Infinity, [2, 5]) }
+    const outputs = Array.from({ length: span.outputs }, (_, k): Reading => [(span.first + k) % 5 ? [0.03, 0.3, 190, 0, 0, 0, 0] : 0])
+    const checked: NonNullable<Decision['checked']> = { ...span, verdict: 'repeat', autoRefusal: reason, independentShare: share,
+      tried: { tracks: [], lead: 0, tau: 0.02, readings: { tau: 5, outputs, changes: [] } } }
+    const linked = { tracks: [], lead: 0, tau: 0.02, kind: { native: true, format: 'I420', matrix: 'bt709' } as const }
+    return { checked, deferred: { span, linked, share, reason } }
+  }
+  // Auto refuses both. One was checked in full, the other is checked once a mode asks for it.
+  const whole = found(24, 47), open = found(48, 71)
+  again.mockImplementation(async (first, last) => {
+    if (first === 24) return { first, last, reason, independentShare: share, checked: whole.checked }
+    if (first === 48) return { first, last, reason, independentShare: share, deferred: open.deferred }
+    return undefined
+  })
+  mock.recheck.mockResolvedValue(open.checked)
+  ready.mockReturnValue(true)
+  handle(pausedAt(2, 0))
+  await vi.waitFor(() => expect(again).toHaveBeenCalledTimes(4))
+  await vi.waitFor(() => expect(latest()?.decisions.map((d) => [d.converted, d.reason])).toEqual([
+    [false, 'not enough time'], [false, reason], [false, reason], [false, 'not enough time'],
+  ]))
+  handle({ ...clock(3, 0, false), mode: 'keep' })
+  await vi.waitFor(() => expect(latest()?.decisions.map((d) => d.converted)).toEqual([false, true, true, false]))
+  expect(mock.recheck).toHaveBeenCalledOnce()
+  expect(mock.recheck.mock.calls[0]![2]).toBe(open.deferred)
+})
+
+it('drops the answer for a shot that left the window meanwhile', async () => {
+  const { again, moved, ready, handle, latest } = missedShots()
+  await vi.waitFor(() => expect(latest()?.decisions).toHaveLength(4))
+  const hold = Promise.withResolvers<Decision | undefined>()
+  again.mockReturnValueOnce(hold.promise)
+  ready.mockImplementation((first) => first === 0)
+  handle(pausedAt(2, 0))
+  await vi.waitFor(() => expect(again).toHaveBeenCalledOnce())
+  const s: Window = mock.open.mock.calls[0]![1]
+  s.groups.shift()
+  handle(fragment(145, 1))
+  hold.resolve(moved(0, 23))
+  await nextTurn()
+  await vi.waitFor(() => expect(latest()?.decisions.every((d) => !d.converted)).toBe(true))
+  expect(latest()?.plans).toEqual([])
 })
 
 it('gives the sections of a long shot no second chance, and none to a hidden page', async () => {

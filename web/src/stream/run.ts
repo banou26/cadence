@@ -648,12 +648,13 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       await analyst.scan(group, ahead?.forGroup(group), end)
       next = end + 1
     }
-    // While shots left for lack of time are still to come, a pause may need the analysis once more.
-    const waiting = () => plans.some((p) => p.missed && p.end > clock.time)
-    if (!closed && (clock.ended || (s.complete && next === s.next && !waiting()))) await finishScan()
+    // A pause or a jump back can still give a shot its time, for as long as its packets are there.
+    const waiting = () => plans.some((p) => p.missed && p.first >= firstReadable(s))
+    const through = s.complete && next === s.next
+    if (!closed && (clock.ended || (through && !waiting()))) await finishScan()
     else if (!closed && !hidden) {
       ahead?.advance(next)
-      if (clock.paused) analyst.trimSpare()
+      if (clock.paused || through) analyst.trimSpare()
     }
   })
   const handle = (message: Input) => {

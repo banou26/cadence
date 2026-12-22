@@ -10,7 +10,7 @@ import { planeWindow } from '../../src/stream/planes.ts'
 import { recorder } from '../render/recorder.ts'
 
 const mock = vi.hoisted(() => ({
-  estimate: vi.fn(), order: vi.fn(), convert: vi.fn(), link: vi.fn(), stats: { submits: 0, paced: 0, longestGpu: 0 },
+  estimate: vi.fn(), order: vi.fn(), attempt: vi.fn(), convert: vi.fn(), link: vi.fn(), stats: { submits: 0, paced: 0, longestGpu: 0 },
   foreground: undefined as undefined | ((data: Uint8Array, target: GPUBuffer) => void),
   retain: undefined as undefined | ((data: Uint8Array) => { convert: (target: GPUBuffer) => void, destroy: () => void }),
   noNoise: new Error('Incomplete RGB noise measurement.'),
@@ -36,6 +36,7 @@ vi.mock('../../src/source/i420.ts', () => ({ i420On: async () => ({
   convert: mock.convert, foreground: mock.foreground, retain: mock.retain, link: async () => mock.link, destroy() {},
 }) }))
 vi.mock('../../src/gate/evidence.ts', () => ({ orderOn: mock.order, NO_NOISE: mock.noNoise, NO_GRID: mock.noGrid }))
+vi.mock('../../src/gate/attempt.ts', async (load) => ({ ...await load<typeof import('../../src/gate/attempt.ts')>(), attempt: mock.attempt }))
 
 /** (bands1) What a test of the order's bounds sets: `front` the count every sampled front gives (the share of the
  * frame on the other tracks is meanOf(front, W * H)); `support` the lead's (the second track's is half of it); `jump`:
@@ -44,11 +45,12 @@ vi.mock('../../src/gate/evidence.ts', () => ({ orderOn: mock.order, NO_NOISE: mo
  * Keep); `local` (default true); `bands` the shadow's option; (samplings1 repair) `weak`: one weak rigid chain (support
  * 0.0007, under REF.SUPPORT) that solves to a track moving `weak` px a frame, the one track whose fronts count `front`;
  * `graphic`: the pixels that keep their place over the moving picture; `zone`: the blocks near them, of text or a logo;
- * `count`: the shot's frames, 40 unless given; `size`: the video's, 1080p unless given. */
+ * `partly`: only the first this many samples of what stands still count `front`, and nothing else does;
+ * `count`: the shot's frames, 40 unless given; `size`: the video's, 1080p unless given; `gate`: the picture checks run. */
 type Bounds = {
   front?: number, support?: number, jump?: number, limit?: () => number | undefined, local?: boolean, bands?: OrderBands,
   weak?: number, reuse?: boolean, aligned?: number[], filtered?: boolean, graphic?: number, zone?: Uint32Array, count?: number,
-  size?: readonly [number, number],
+  size?: readonly [number, number], partly?: number, gate?: boolean,
 }
 
 const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 'defer' | 'still' | 'noise' | 'grid' | 'conflict' | 'force' = 'pass', extra = 0, stationary = false, o: Bounds = {}) => {
@@ -113,6 +115,7 @@ const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 
   const groups: number[] = []
   // (samplings1) each batch of fronts asked: its centres, and whether each is on a moving track
   const asked: [number, boolean][][] = []
+  let still = 0
   const noiseFrames = new Set<number>()
   const noiseBuffers = new Set<number>()
   const check = (frame: (n: number) => GPUBuffer, indices: number[], offsets: number[]) => {
@@ -150,7 +153,7 @@ const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 
       if (end === 'grid') throw mock.noGrid
       const count = o.front ?? (conflict || ['refuse', 'defer', 'still'].includes(end) ? 80_000 : 0)
       return picks.map((p) => {
-        const c = o.weak === undefined || Math.abs(p.step(p.n, p.n + 1)[2]! - o.weak) < 1e-9 ? count : 0
+        const c = o.partly !== undefined ? (!p.moving && still++ < o.partly ? count : 0) : o.weak === undefined || Math.abs(p.step(p.n, p.n + 1)[2]! - o.weak) < 1e-9 ? count : 0
         return { count: c, sides: [{ proven: 0, follows: c }, { proven: c, follows: 0 }] }
       })
     },
@@ -170,7 +173,9 @@ const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 
     ms: { wall: 0, gpu: {} }, noise: { tau: 0.02, stepped: false, picks: [], moves: [], gains: [], rounds: [] },
   }
   try {
-    const judge = () => shadow.judge(base, base + count - 1, -base, scouted, undefined, spare ? 'float32' : { f16: kept, f32: kept })
+    mock.attempt.mockResolvedValue({ stage: 'left', why: '', outputs: [], cost: { bytes: 0 } })
+    const ask = o.gate ? { span: { frames: [0, count - 1] as [number, number], first: 0, outputs: 1 }, instants: [0.4], inTime: () => true, due: () => true, room: () => () => {} } : undefined
+    const judge = () => shadow.judge(base, base + count - 1, -base, scouted, undefined, spare ? 'float32' : { f16: kept, f32: kept }, ask)
     mock.link.mockClear()
     const result = await judge()
     if (spare) {
@@ -355,10 +360,21 @@ describe('Auto\'s own limit on the live path', () => {
     expect((await at(3, { graphic: 257 })).result.deferred!.zone).toBeUndefined()
   })
 
-  it.for([0.5, 2.99])('text over a share of %s percent: moved', async (p) => {
-    const { result } = await at(p, { graphic: 257, zone: new Uint32Array([3]) })
+  it.for([0.5, 2.99])('text over a share of %s percent: moved, and the picture checks get the blocks near it', async (p) => {
+    const zone = new Uint32Array([3])
+    const { result } = await at(p, { graphic: 257, zone, gate: true })
     expect(result.stage).toBe('moved')
     expect(result.autoRefusal).toBeUndefined()
+    expect(mock.attempt.mock.lastCall![1].zone).toBe(zone)
+  })
+
+  it('a graphic that shows for a part of the move: original by its largest sample, where the share, their median, reads 0', async () => {
+    const { result } = await at(1.5, { graphic: 257, partly: 3 })
+    expect(result.order!.share).toBe(0)
+    expect(result).toMatchObject({ stage: 'still', reason: words })
+    expect((await at(0.5, { graphic: 257, partly: 1 })).result.stage).toBe('still')
+    expect((await at(0.49, { graphic: 257, partly: 3 })).result.stage).toBe('moved')
+    expect((await at(1.5, { graphic: 256, partly: 3 })).result.stage).toBe('moved')
   })
 
   it('text over a camera move of more than six seconds: original from 0.5 percent up, where the samples can miss more of it', async () => {
@@ -386,7 +402,7 @@ describe('Auto\'s own limit on the live path', () => {
     expect(result.deferred).toBeUndefined()
   })
 
-  it.for([[960, 540], [720, 576], [854, 480]] as const)('a video of %s by %s: 0.5 percent as before, since a faint line is too soft there to be found', async (size) => {
+  it.for([[960, 540], [720, 576], [854, 480], [720, 1280]] as const)('a video of %s by %s: 0.5 percent as before, since a faint line is too soft there to be found', async (size) => {
     for (const filtered of [true, false]) {
       expect((await at(0.49, { size, filtered })).result).toMatchObject({ stage: 'moved', reason: '0.49% of the frame holds still, under 0.5%: one moving image' })
       expect((await at(0.5, { size, filtered })).result).toMatchObject({ stage: 'layers', reason: 'layers are switched off: 0.50% of the frame holds still over one moving track' })

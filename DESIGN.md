@@ -1977,8 +1977,10 @@ frame, claimed by the camera's step in neither, and carried by a pixel or more a
 track at least three frames apart, or by half a pixel or more at four. Where the camera carries it by 3 px or
 more, two neighbouring samples are enough. A shot too short for a second sample is judged by its only one.
 Over 256 such pixels, in blocks of 16 x 16 that hold 14 or more, there is a graphic. Where most of them were found at
-half of the samples or more, it is kept in place. Else the shot stays original, or below 0.5% converts as it is: in
-248 such shots a slower check offline held 28 of 46,323 pictures for a still part (web/NOTES.md, 22 Dec 2026).
+two samples and at half of them or more, it is kept in place. Else the shot stays original, or below 0.5% converts as it
+is: in 248 such shots a slower check offline held 28 of 46,323 pictures for a still part (web/NOTES.md, 22 Dec 2026).
+From 0.5% up a shot also stays original when its camera moves for over six seconds. Its eight samples then lie so far
+apart that they can miss a second credit, which would shake beside the one kept in place.
 
 To keep a graphic in place, an output is first carried as a whole and then mended in the blocks near the graphic
 (render.wgsl `compare`, `label`, `keep`). Two explanations compete there for each pixel of the source frame: it stands
@@ -1988,10 +1990,12 @@ unless the difference a step on, a mean over 3 x 3 pixels, is smaller than the o
 24 codes it is unsure. What stands keeps the source frame's pixel. A place that the camera's move would fill
 from under the graphic, or from something unsure within six pixels of it, takes the pixel of a neighbour that shows it
 without a mark. A neighbour unlike the source frame over an eighth of these blocks lends nothing: that is a fade, a
-flash or a new drawing. Where no frame shows the place it keeps the source frame's pixel, which is doubted where the
-picture there would change by over 16 codes. More than 16 doubted pixels in one of the gate's windows hold the output.
+flash, a new drawing, or dense text over a fast camera. Where no frame shows the place it keeps the source frame's pixel,
+which is doubted where the picture there would change by over 16 codes. More than 16 doubted pixels in one of the gate's
+windows hold the output, also at a whole instant, where a camera on twos lies between two drawings.
 So the graphic itself never moves, and what cannot be mended stays original. Large text, wide bars over a fast camera
-and graphics that are half transparent end like that (web/NOTES.md, 23 Dec 2026).
+and a graphic that is half transparent as a whole end like that (web/NOTES.md, 23 Dec 2026). The edge of a half
+transparent plate can lie outside the blocks near its text. The camera still carries it there.
 
 Auto's margins of 12 Dec on the order's three bounds were estimates. Measured on 19 Dec over seven
 episodes, with the limit at 0.5%, they refused 41 of the 241 shots the reference converts. With them and the

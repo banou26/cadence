@@ -259,7 +259,7 @@ export function chooseChecks(cadence: Cadence) {
 | `shotErrorPercent` | Maximum mean share of unsupported pixels over all in-between pictures, including skipped ones, default 1 |
 | `reversedPercent` | Maximum share of measured motions taken back at a change of source frame, default 10 |
 | `dragEverywhere` | With `dragged: 'skip'`, check individual changes even when the shot average passes, default false |
-| `independentPercent` | Maximum share of the picture that holds still or follows another motion during a camera move. Omit for Auto's test, which requires less than 3% and no still graphic such as credits. Any value replaces both. |
+| `independentPercent` | Maximum share of the picture that holds still or follows another motion during a camera move. Omit for Auto's test, which requires less than 3% and no still graphic that Cadence cannot keep in place. Any value replaces both. |
 
 All percentages take numbers from 0 to 100, including decimals. A value exactly at a custom limit
 passes that check. For example, to allow up to 3% unsupported pixels both on one frame and across the shot,
@@ -268,9 +268,10 @@ source frame accounts for its colour at that position under the measured motion.
 can fit within a small percentage. Other checks continue to apply. Setting `blob` to `'keep'` leaves the
 shot average in force. Setting it to `'shot'` rejects the whole shot if any frame crosses the frame limit.
 
-Independent motion is a separate measurement. Auto requires less than 3%. From 0.5% up it also leaves
-a shot original when it finds a graphic that keeps its place over the moving picture, such as credits,
-a caption or black bars.
+Independent motion is a separate measurement. Auto requires less than 3%. Credits, a caption, black bars
+or another graphic that stands still stays where it is while the picture moves behind it. From 0.5% up Auto
+leaves the shot original when it cannot tell such a graphic from a drawing, or when the camera moves for
+over six seconds.
 On a shot Auto leaves original for either reason, Keep and your own limit check the pictures only when
 the fastest motion is at least 0.6 pixel a frame and the camera move covers at least 0.6% of the picture.
 If all sampled steps favor stationary detail on at least 0.5% of the picture,
@@ -391,7 +392,8 @@ stops the worker, closes queued bitmaps, removes listeners and hides the canvas.
   operations. The display device is released in the background and at the end.
   Returning to the tab or replaying can take a moment to prepare new pictures.
 - Auto leaves a shot original when 3% of the picture or more holds still or moves on its own, and
-  when it finds still credits or a caption over a moving picture. It also checks for fixed
+  when it finds a still graphic that it cannot keep in place: large text, bars over a fast camera, or
+  one that shows only for a part of the move. It also checks for fixed
   patterns that could flicker when the camera moves by exactly one repeat.
   The frame checks support up to eight moving tracks plus the stationary track.
   Shots beyond that track limit and incomplete shots
@@ -403,9 +405,9 @@ stops the worker, closes queued bitmaps, removes listeners and hides the canvas.
   shots given up for time.
 - The offline converter allows less than 0.5% of independent motion, so Auto converts pans that it leaves
   original. The small part of the picture that does not follow the camera is then carried with it on the
-  pictures between source frames. In eight episodes about 100 shots convert this way. Auto leaves a shot
-  original when it finds text, bars or another graphic standing still over the moving picture. It can miss
-  a small one that the camera carries by less than a pixel.
+  pictures between source frames. In eight episodes about 100 shots convert this way. Text, bars or another
+  graphic standing still over the moving picture stays in place, or the shot stays original. Auto can miss
+  a small one that the camera carries by less than a pixel, and one that shows for under a second and a half.
 - The stream retains at most 90 seconds or 256 MiB of compressed video. Chrome itself refuses to hold more
   than about 150 MB of a video. `@banou/media-player` up to 0.10.85 then restarts its stream about once a
   second, so above about 25 Mb/s most shots stay original there. Later versions wait for room instead.

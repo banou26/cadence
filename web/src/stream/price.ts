@@ -9,9 +9,9 @@ const KEEP = 3
 const LIFE = 60_000
 // A search has a small fixed cost. Fewer pairs than this would carry too much of it.
 const TELLING = 12
-// Until a pan was linked and checked here, a frame of these stages is priced in searched pairs. A Radeon 890M and an
-// Apple GPU agree on both within a fifth, though one is four times as fast.
-const FROM_PAIR = { linked: 1, checked: 1.35 }
+// Until a pan was linked and checked here, a frame of these stages is priced in searched pairs. Both together took 2.24
+// on a Radeon 890M (the middle of 24 pans) and 2.42 on an Apple GPU (of 3). How they share it differs by device.
+const FROM_PAIR = { linked: 1.3, checked: 1.05 }
 
 /** The pairs a pan of `count` frames has searched: all it links, and the threshold's picks when the links skip frames. */
 const pairsIn = (count: number) => {
@@ -22,7 +22,7 @@ const pairsIn = (count: number) => {
 /** What the stages of a shot take on this device, waits and the display's turns included, as the last shots showed. */
 export const prices = (now: () => number) => {
   const readings: Record<Stage, { at: number, each: number }[]> = { pair: [], linked: [], checked: [] }
-  // The first linking and the first checks also make their programs. The search is timed without its own.
+  // The first whole linking and checks also make their programs. The search is timed without its own.
   const cold = new Set<Stage>(['linked', 'checked'])
   const each = (stage: Stage): number | undefined => {
     const fresh = readings[stage].filter((r) => now() - r.at < LIFE)
@@ -34,7 +34,7 @@ export const prices = (now: () => number) => {
   return {
     /** A stage took `ms` for `count` pairs or frames. One cut short (`whole` false) can only show that it costs more. */
     took: (stage: Stage, ms: number, count: number, whole = true) => {
-      if (count < (stage === 'pair' ? TELLING : 1) || !(ms > 0) || cold.delete(stage)) return
+      if (count < (stage === 'pair' ? TELLING : 1) || !(ms > 0) || (whole ? cold.delete(stage) : cold.has(stage))) return
       const reading = { at: now(), each: ms / count }
       if (whole || reading.each > (each(stage) ?? Infinity)) readings[stage] = [...readings[stage], reading].slice(-KEEP)
     },

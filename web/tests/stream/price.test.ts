@@ -20,16 +20,26 @@ describe('what a pan takes on this device', () => {
   it('prices linking and checking by the search until it has seen them', () => {
     const { price } = start()
     price.took('pair', 470, 47)
-    // 47 pairs at 10 ms, 48 frames at 10 and at 13.5
-    expect(price.pan(48)).toEqual({ linked: 470 + 480, checked: 470 + 480 + 648 })
+    // 47 pairs at 10 ms, 48 frames at 13 and at 10.5
+    expect(price.pan(48)).toEqual({ linked: 470 + 624, checked: 470 + 624 + 504 })
     // The first linking and the first checks also make their programs, so they do not count.
     price.took('linked', 48_000, 48)
     price.took('checked', 48_000, 48)
-    expect(price.pan(48)).toEqual({ linked: 470 + 480, checked: 470 + 480 + 648 })
+    expect(price.pan(48)).toEqual({ linked: 470 + 624, checked: 470 + 624 + 504 })
     price.took('linked', 960, 48)
-    expect(price.pan(48)).toEqual({ linked: 470 + 960, checked: 470 + 960 + 648 })
+    expect(price.pan(48)).toEqual({ linked: 470 + 960, checked: 470 + 960 + 504 })
     price.took('checked', 240, 48)
     expect(price.pan(48)).toEqual({ linked: 470 + 960, checked: 470 + 960 + 240 })
+  })
+
+  it('still leaves out the first whole linking after one that was cut short', () => {
+    const { price } = start()
+    price.took('pair', 470, 47)
+    price.took('linked', 48_000, 20, false)
+    price.took('linked', 48_000, 48)
+    expect(price.pan(48)!.linked).toBe(470 + 624)
+    price.took('linked', 960, 48)
+    expect(price.pan(48)!.linked).toBe(470 + 960)
   })
 
   it('counts the pairs a pan of any length has searched', () => {
@@ -42,8 +52,8 @@ describe('what a pan takes on this device', () => {
 
   it('takes the middle one of the last three readings', () => {
     const { price } = start()
-    // a frame's linking is priced as one pair here
-    const pair = () => price.pan(48)!.linked / (47 + 48)
+    // a frame's linking is priced as 1.3 pairs here
+    const pair = () => price.pan(48)!.linked / (47 + 48 * 1.3)
     for (const ms of [10, 100, 20]) price.took('pair', ms * 47, 47)
     expect(pair()).toBeCloseTo(20)
     price.took('pair', 5 * 47, 47)
@@ -77,7 +87,7 @@ describe('what a pan takes on this device', () => {
     price.took('pair', 470, 47)
     const checks = () => { const p = price.pan(48)!; return (p.checked - p.linked) / 48 }
     price.took('checked', 48, 48, false)
-    expect(checks()).toBeCloseTo(13.5)
+    expect(checks()).toBeCloseTo(10.5)
     price.took('checked', 48 * 40, 48, false)
     expect(checks()).toBeCloseTo(40)
   })

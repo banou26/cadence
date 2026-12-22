@@ -11797,15 +11797,16 @@ pan ([price.ts](src/stream/price.ts)). The last three shots tell what a
 searched pair, a linked frame and a checked frame take, waits included. A
 reading counts for a minute, so that one bad stretch cannot stop the
 analysis for good. Before a pan was linked and checked, those two stages are
-priced by the search: a linked frame costs 1 searched pair and a checked
-frame 1.35. The Radeon 890M and an Apple GPU agree on this within a fifth.
-The rule takes the place of three older ones for a late pan and for the
-sections of a long shot.
+priced by the search: a linked frame costs 1.3 searched pairs and a checked
+frame 1.05. Both together took 2.24 on the Radeon 890M (the middle of 24
+pans) and 2.42 on an Apple GPU (of 3 pans). How they share it differs: 1.3
+and 0.9 on the first, 0.8 and 1.65 on the second. The rule takes the place of
+three older ones for a late pan and for the sections of a long shot.
 
 The making of the programs is no part of a price. A worker makes them inside
 its first search, linking and checks, for 0.3 to 0.9 seconds each in a
 browser that never ran them. So the search is timed without that, and the
-first linking and checks are not counted. With them in the price, a card five
+first whole linking and checks are not counted. With them in the price, a card five
 times as fast as the laptop had 67 percent of the pans' seconds ready in the
 first minute after a start, and 83 without them, as before the rule (the same
 model, with a fresh start every minute).
@@ -11819,7 +11820,10 @@ it is left. Before, a pan that playback had overtaken stayed original for as
 long as it was loaded, even when the viewer went back to it. The pictures of
 an unfinished shot stay with the scan, so a second reading waits until both
 fit into what one long shot takes. The sections of a long shot get no second
-chance yet, because each needs its neighbours.
+chance yet, because each needs its neighbours. Once the whole video is
+scanned, the loop stays only as long as the packets of such a shot are there.
+What a second reading takes is no price for the next pan: all its pictures
+must be decoded again.
 
 Share of the seconds of all 230 pans that are ready in time, in the model:
 

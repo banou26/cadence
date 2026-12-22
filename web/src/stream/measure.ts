@@ -196,7 +196,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
     free()
     if (!wanted() || s.verdict !== 'goes on' || !s.pairs || !s.noise || !s.stride) {
       for (const cell of s.cells ?? []) cell?.destroy()
-      return wanted() ? original(s.verdict) : late('already playing')
+      return s.verdict === 'goes on' && !wanted() ? late('already playing') : original(s.verdict)
     }
     // On a long shot, read only the missing prefix again. All following pictures have
     // already passed the scan decoder’s checks and stay in the window until judgment ends.
@@ -220,12 +220,15 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       const j = await sh.judge(a, b, -source.base, s, wanted, 'float32', {
         span, instants, submitMs: SUBMIT_MS, inTime: beginGate, due: wanted, room: () => () => {},
       })
-      // An order reached, or a check begun, had the whole linking. Any other end but playback's came early.
       const done = performance.now()
-      if (checking !== undefined || j.order || j.stage === 'left') {
-        took('linked', (checking ?? done) - linking, count, j.stage !== 'left')
+      // A shot whose pictures must all be decoded again, as after a pause, does not show what the next one takes.
+      if (feed.holds) {
+        // An order reached, or a check begun, had the whole linking. Any other end but playback's came early.
+        if (checking !== undefined || j.order || j.stage === 'left') {
+          took('linked', (checking ?? done) - linking, count, j.stage !== 'left')
+        }
+        if (checking !== undefined) took('checked', done - checking, count, j.gate?.verdict === 'moved')
       }
-      if (checking !== undefined) took('checked', done - checking, count, j.gate?.verdict === 'moved')
       if (tapOn()) gateHeld = j.gate?.held
       if (j.stage === 'failed' || j.gate?.end === 'failed') throw new Error(j.gate?.why ?? j.reason)
       const entry = j.gate && measuredEntry(j.gate, span, stream.track.depth)

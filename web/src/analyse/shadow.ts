@@ -841,14 +841,12 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
           const banded = orderBanded(done, v, bands, limit)
           if (tapOn()) tapStage('order', { v, order: done.order, reason: done.reason, banded: { order: banded.order, reason: banded.reason } })
           // A graphic over the picture is kept in place where it can be, and where the samples lie close enough to have seen
-          // every other one. Else the shot stays original, unless what is still lies under the reference's own bound at every
-          // sample: then it is too small to matter. Their median, the share, can read 0 where it shows for a part of the move.
+          // every other one. Else the shot stays original.
           const seen = await o.graphic()
           longestGpu = Math.max(longestGpu, o.stats.longestGpu)
           const zone = seen.pixels > GRAPHIC ? seen.zone : undefined
           if (tapOn()) tapStage('graphic', { pixels: seen.pixels, zone })
-          const most = Math.max(0, ...fronts.find(({ track }) => track === still?.track)?.seen ?? [])
-          const graphic = seen.pixels > GRAPHIC && (!zone || lasting(still!.apart) > LONG) && banded.order[0] === 'moved' && most >= IDENTITY
+          const graphic = seen.pixels > GRAPHIC && (!zone || lasting(still!.apart) > LONG) && banded.order[0] === 'moved'
           const autoRefusal = graphic ? 'a graphic keeps its place over the moving picture' : banded.order[0] !== 'moved' ? banded.reason : undefined
           const declined = (deferred?: Linked) =>
             out(graphic ? 'still' : banded !== done ? 'band' : stageOf(done.order, done.reason), autoRefusal!, { ...details, deferred })

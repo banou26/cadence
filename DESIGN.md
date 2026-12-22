@@ -1977,11 +1977,10 @@ frame, claimed by the camera's step in neither, and carried by a pixel or more a
 track at least three frames apart, or by half a pixel or more at four. Where the camera carries it by 3 px or
 more, two neighbouring samples are enough. A shot too short for a second sample is judged by its only one.
 Over 256 such pixels, in blocks of 16 x 16 that hold 14 or more, there is a graphic. Where most of them were found at
-two samples and at half of them or more, it is kept in place. Else the shot stays original, or converts as it is where
-what stands still is below 0.5% at every sample (the share is their median, and reads 0 for credits that show for a part
-of the move): in 248 such shots a slower check offline held 28 of 46,323 pictures for a still part (web/NOTES.md, 22 Dec 2026).
-From 0.5% up a shot with a graphic also stays original when its camera moves for over six seconds. Its eight samples
-then lie so far apart that they can miss a second credit, which would shake beside the one kept in place.
+two samples and at half of them or more, it is kept in place. Else the shot stays original, however small its share (the
+median of the samples, which reads 0 for credits that show for a part of the move). A shot with a graphic also stays
+original when its camera moves for over six seconds. Its eight samples then lie so far apart that they can miss a
+second credit, which would shake beside the one kept in place.
 A video of up to 960 pixels wide or 540 high keeps the limit of 0.5%. It is enlarged to twice its size or more for the
 analysis, where an edge needs far more than 24 codes to count as sharp, and a faint caption would go unseen (web/NOTES.md,
 22 Dec 2026).

@@ -335,7 +335,7 @@ describe('Auto\'s margins on the order at 0, on the live path', () => {
 
 // The owner's answer of 22 Dec 2026: live Auto converts a shot of which less than 3% holds still or moves on its own.
 // A graphic that keeps its place over the moving picture stays there when it is text, a logo or bars (`zone`). Anything
-// else that is marked as one leaves the shot original from the reference's 0.5% up.
+// else that is marked as one leaves the shot original.
 describe('Auto\'s own limit on the live path', () => {
   const words = 'a graphic keeps its place over the moving picture'
   // One pixel more: in the reference's 32 bit arithmetic 0.5% and 3% of the pixels lie just under those numbers.
@@ -368,30 +368,27 @@ describe('Auto\'s own limit on the live path', () => {
     expect(mock.attempt.mock.lastCall![1].zone).toBe(zone)
   })
 
-  it('a graphic that shows for a part of the move: original by its largest sample, where the share, their median, reads 0', async () => {
+  it('a graphic that shows for a part of the move: original, where the share, the median of the samples, reads 0', async () => {
     const { result } = await at(1.5, { graphic: 257, partly: 3 })
     expect(result.order!.share).toBe(0)
     expect(result).toMatchObject({ stage: 'still', reason: words, deferred: { lead: 0, tau: 0.02 } })
-    expect((await at(0.5, { graphic: 257, partly: 1 })).result.stage).toBe('still')
-    expect((await at(0.49, { graphic: 257, partly: 3 })).result.stage).toBe('moved')
     expect((await at(1.5, { graphic: 256, partly: 3 })).result.stage).toBe('moved')
   })
 
-  it('text over a camera move of more than six seconds: original from 0.5 percent up, where the samples can miss more of it', async () => {
+  it('text over a camera move of more than six seconds: original, since the samples can miss more of it', async () => {
     const o = { graphic: 257, zone: new Uint32Array([3]) }
     // the first and the last frame have no step on one side
     expect((await at(0.5, { ...o, count: 146 })).result.stage).toBe('moved')
     expect((await at(0.5, { ...o, count: 147 })).result).toMatchObject({ stage: 'still', reason: words, deferred: { zone: o.zone } })
-    expect((await at(0.49, { ...o, count: 147 })).result.stage).toBe('moved')
     // a camera that steps every fourth frame of ten seconds
     expect((await at(0.5, { ...o, count: 240, jump: 8 })).result.stage).toBe('still')
   })
 
-  it('a graphic of more than 256 pixels: original in Auto, and still tried in Keep', async () => {
-    const { result } = await at(0.5, { graphic: 257 })
+  it.for([0.1, 0.5])('a graphic of more than 256 pixels, a share of %s percent: original in Auto, and still tried in Keep', async (p) => {
+    const { result } = await at(p, { graphic: 257 })
     expect(result).toMatchObject({ stage: 'still', reason: words, deferred: { lead: 0, tau: 0.02 } })
     expect(result.gate).toBeUndefined()
-    const keep = (await at(0.5, { graphic: 257, limit: () => 1 })).result
+    const keep = (await at(p, { graphic: 257, limit: () => 1 })).result
     expect(keep).toMatchObject({ stage: 'moved', autoRefusal: words })
     expect(keep.deferred).toBeUndefined()
   })
@@ -415,10 +412,7 @@ describe('Auto\'s own limit on the live path', () => {
     expect((await at(3, { size })).result.stage).toBe('layers')
   })
 
-  it('a drawing under 0.5 percent is too small to matter, and a path without a limit of its own asks for no graphic', async () => {
-    const small = await at(0.49, { graphic: 9999 })
-    expect(small.result.stage).toBe('moved')
-    expect(small.result.autoRefusal).toBeUndefined()
+  it('a path without a limit of its own asks for no graphic', async () => {
     for (const o of [{ local: false }, { limit: undefined }]) {
       const { result } = await at(0.5, { graphic: 9999, ...o })
       expect(result).toMatchObject({ stage: 'layers', reason: 'layers are switched off: 0.50% of the frame holds still over one moving track' })

@@ -270,9 +270,9 @@ shot average in force. Setting it to `'shot'` rejects the whole shot if any fram
 
 Independent motion is a separate measurement. Auto requires less than 3%, and less than 0.5% in a video of up
 to 960 pixels wide or 540 high, where thin lettering is too soft to be found. Credits, a caption, black bars
-or another graphic that stands still stays where it is while the picture moves behind it. From 0.5% up Auto
-leaves a shot with such a graphic original when it cannot tell the graphic from a drawing, or when the camera
-moves for over six seconds.
+or another graphic that stands still stays where it is while the picture moves behind it. Auto leaves a shot
+with such a graphic original when it cannot tell the graphic from a drawing, or when the camera moves for over
+six seconds.
 On a shot Auto leaves original for its independent motion or for a graphic, Keep and your own limit check
 the pictures only when the fastest motion is at least 0.6 pixel a frame and the camera move covers at least
 0.6% of the picture.
@@ -412,8 +412,7 @@ stops the worker, closes queued bitmaps, removes listeners and hides the canvas.
   original. The small part of the picture that does not follow the camera is then carried with it on the
   pictures between source frames. In eight episodes about 100 shots convert this way. Text, bars or another
   graphic standing still over the moving picture stays in place, or the shot stays original. Auto can miss
-  one that shows for under a second and a half, a small one that the camera carries by less than a pixel, and
-  one on less than 0.5% of the picture that shows for only a part of the move.
+  one that shows for under a second and a half, and a small one that the camera carries by less than a pixel.
 - The stream retains at most 90 seconds or 256 MiB of compressed video. Chrome itself refuses to hold more
   than about 150 MB of a video. `@banou/media-player` up to 0.10.85 then restarts its stream about once a
   second, so above about 25 Mb/s most shots stay original there. Later versions wait for room instead.

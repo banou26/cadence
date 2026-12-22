@@ -28,7 +28,7 @@ describe.for(['default', 'low-power'] as const)('a graphic that keeps its place 
 
   it.for([
     [{}, [2.2, 2.4, 2.6, 2.8], 5000], [{ step: 5 }, [2.2, 2.4, 2.8], 5000], [{ zoom: 0.001 }, [2.2, 2.4, 2.8], 5000],
-    [{ size: 2 / 3 }, [2.2, 2.4, 2.6, 2.8], 1500], [{ size: 2 }, [2.4], 15_000],
+    [{ size: 2 / 3 }, [2.2, 2.4, 2.6, 2.8], 1500], [{ size: 4 / 3 }, [2.4], 6000],
   ] as const)('stays, and a frame that shows it lends what it hid: %o', async ([scene, ts, lent]) => {
     for (const o of await outputsOf(scene, [...ts])) {
       expect(o.graphic).toBeLessThan(600)
@@ -57,6 +57,12 @@ describe.for(['default', 'low-power'] as const)('a graphic that keeps its place 
   it('is told from a finely drawn picture with grain by more than single pixels, which would doubt 49', async () => {
     const [o] = await outputsOf({ fine: 2, grain: 4 }, [2.4])
     expect(o!.doubted).toBeLessThan(36)
+    expect(o!.wrong).toBeLessThanOrEqual(BORDER)
+  })
+
+  it('lends in a large, grainy picture as in the smaller one that the gate judges', async () => {
+    const [o] = await outputsOf({ size: 4 / 3, grain: 10 }, [2.4])
+    expect(o!.lent).toBeGreaterThan(500)
     expect(o!.wrong).toBeLessThanOrEqual(BORDER)
   })
 

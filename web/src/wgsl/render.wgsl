@@ -302,13 +302,15 @@ fn inZone(x: i32, y: i32) -> bool {
   return ((plan.zone[block >> 5u] >> (block & 31u)) & 1u) != 0u;
 }
 
-fn unlike(a: vec3f, b: vec3f) -> f32 {
-  let d = abs(a - b);
-  return max(max(d.r, d.g), d.b);
+// how much a differs from b, in the channel that differs most
+fn change(a: vec3f, b: vec3f) -> f32 {
+  let d = a - b;
+  let most = select(d.r, d.g, abs(d.g) > abs(d.r));
+  return select(most, d.b, abs(d.b) > abs(most));
 }
 
-// how unlike v is to a frame's picture at (x, y) + d, read between its pixels; `beyond` where that lies outside
-fn unlikeAt(v: vec3f, layer: u32, x: i32, y: i32, d: vec2f, beyond: f32) -> f32 {
+// the same for v and a frame's picture at (x, y) + d, read between its pixels; `beyond` where that lies outside
+fn changeAt(v: vec3f, layer: u32, x: i32, y: i32, d: vec2f, beyond: f32) -> f32 {
   let at = vec2f(f32(x), f32(y)) + d;
   if (at.x < 0.0 || at.y < 0.0 || at.x > f32(W - 1u) || at.y > f32(H - 1u)) { return beyond; }
   let whole = floor(d);
@@ -317,11 +319,19 @@ fn unlikeAt(v: vec3f, layer: u32, x: i32, y: i32, d: vec2f, beyond: f32) -> f32 
   let by = y + i32(whole.y);
   let above = mix(texel(layer, bx, by), texel(layer, bx + 1, by), f.x);
   let below = mix(texel(layer, bx, by + 1), texel(layer, bx + 1, by + 1), f.x);
-  return unlike(v, mix(above, below, f.y));
+  return change(v, mix(above, below, f.y));
 }
 
-// Two differences in one f32 word, to a thousandth each.
-fn pack2(a: f32, b: f32) -> f32 { return floor(min(a, 1.0) * 1000.0) * 1024.0 + floor(min(b, 1.0) * 1000.0); }
+// Two differences in one f32 word, each a sign and thousandths.
+fn pack2(a: vec2f) -> f32 {
+  let part = floor(min(abs(a), vec2f(1.0)) * 1000.0) + select(vec2f(0.0), vec2f(1024.0), a < vec2f(0.0));
+  return part.x * 2048.0 + part.y;
+}
+fn unpack2(word: f32) -> vec2f {
+  let first = floor(word / 2048.0);
+  let part = vec2f(first, word - first * 2048.0);
+  return select(part, 1024.0 - part, part >= vec2f(1024.0)) / 1000.0;
+}
 
 @compute @workgroup_size(16, 16)
 fn compare(@builtin(global_invocation_id) g: vec3u) {
@@ -341,8 +351,8 @@ fn compare(@builtin(global_invocation_id) g: vec3u) {
     let at = select(0u, 2u, m > 0);
     // Past the frame's side nothing shows a step on. There frame n's pixel stands where it is the same in place, as a
     // narrow bar is, and else it moves as it would without a graphic. The neighbour's lends nothing.
-    v[at] = pack2(unlike(own, other), unlikeAt(own, layer, x, y, on, LEVEL));
-    v[at + 1u] = unlikeAt(other, plan.layer, x, y, back, 1.0);
+    v[at] = pack2(vec2f(change(own, other), changeAt(own, layer, x, y, on, LEVEL)));
+    v[at + 1u] = abs(changeAt(other, plan.layer, x, y, back, 1.0));
   }
   dst[g.y * W + g.x] = v;
 }
@@ -355,6 +365,7 @@ fn label(@builtin(global_invocation_id) g: vec3u) {
   // in place, a step on, a step back: the pixel's own and the mean about it, for each neighbour
   var here: array<vec3f, 2>;
   var mean: array<vec3f, 2>;
+  var signed: array<vec2f, 2>;
   var count = 0.0;
   for (var j = -1; j <= 1; j++) {
     for (var i = -1; i <= 1; i++) {
@@ -362,9 +373,10 @@ fn label(@builtin(global_invocation_id) g: vec3u) {
       let v = dst[u32(y + j) * W + u32(x + i)];
       count += 1.0;
       for (var k = 0u; k < 2u; k++) {
-        let place = floor(v[2u * k] / 1024.0);
-        let d = vec3f(place / 1000.0, (v[2u * k] - place * 1024.0) / 1000.0, v[2u * k + 1u]);
+        let both = unpack2(v[2u * k]);
+        let d = vec3f(abs(both), v[2u * k + 1u]);
         mean[k] += d;
+        signed[k] += both;
         if (i == 0 && j == 0) { here[k] = d; }
       }
     }
@@ -374,7 +386,10 @@ fn label(@builtin(global_invocation_id) g: vec3u) {
     let d = mean[k] / count;
     bits |= verdict(here[k].x, here[k].y, d.x, d.y) << (4u * k);
     bits |= verdict(here[k].x, here[k].z, d.x, d.z) << (4u * k + 2u);
-    atomicAdd(&out[UNLIKE + k], bitcast<u32>(select(-1, 7, min(d.x, d.y) > 1.5 * LEVEL)));
+    // The gate shrinks a larger picture to its own raster, which takes out most of the film grain. The signs do so here:
+    // else a neighbour lends nothing to an output that passed because it did.
+    let far = select(d.xy, abs(signed[k]) / count, W * H > 1920u * 1080u);
+    atomicAdd(&out[UNLIKE + k], bitcast<u32>(select(-1, 7, min(far.x, far.y) > 1.5 * LEVEL)));
   }
   src[g.y * W + g.x].a = f32(bits) / MARKS;
 }
@@ -444,10 +459,10 @@ fn keep(@builtin(global_invocation_id) g: vec3u) {
     if (!found) {
       let step = displaced(plan.beside[0].judge.e, x, y, z);
       let part = min(1.0, length(d) / clamp(length(step), 0.001, 3.0));
-      doubt = unlike(own.rgb, texel(plan.beside[0].layer, x, y)) * part > 4.0 * LEVEL;
+      doubt = abs(change(own.rgb, texel(plan.beside[0].layer, x, y))) * part > 4.0 * LEVEL;
     }
   }
-  moved[i] = vec4f(value, select(1.0, -1.0, doubt) * (1.0 + unlike(moved[i].rgb, own.rgb)));
+  moved[i] = vec4f(value, select(1.0, -1.0, doubt) * (1.0 + abs(change(moved[i].rgb, own.rgb))));
 }
 
 // ---- the border

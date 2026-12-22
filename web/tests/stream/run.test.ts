@@ -2084,10 +2084,12 @@ it('drops the answer for a shot that left the window meanwhile', async () => {
   const s: Window = mock.open.mock.calls[0]![1]
   s.groups.shift()
   handle(fragment(145, 1))
-  hold.resolve(moved(0, 23))
+  const take = vi.fn()
+  hold.resolve({ ...moved(0, 23), take })
   await nextTurn()
   await vi.waitFor(() => expect(latest()?.decisions.every((d) => !d.converted)).toBe(true))
   expect(latest()?.plans).toEqual([])
+  expect(take).not.toHaveBeenCalled()
 })
 
 it('gives the sections of a long shot no second chance, and none to a hidden page', async () => {

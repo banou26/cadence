@@ -97,6 +97,8 @@ export default defineConfig({
           name: 'unit',
           include: ['tests/**/*.test.ts'],
           exclude: ['tests/**/*.gpu.test.ts'],
+          // the slowest take up to two seconds alone, and over the default 5 on a loaded machine
+          testTimeout: 30_000,
         },
       },
       // Only inside rig/run.sh, which sets CADENCE_RIG_CDP: the runner by itself can never start a browser.

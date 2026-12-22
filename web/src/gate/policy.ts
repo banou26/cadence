@@ -75,8 +75,8 @@ export type Piece = { side: 0 | 1 | 2 | 3, depth: number, reading: number | null
  * pieces). An output without edge readings is never flagged. */
 export type Edge = { bare: readonly [number, number, number], pieces: readonly Piece[] }
 /** One output in order, as moved: moved.ts's Output with its edge readings, and a fault of its own (the card's
- * dragged pair missing where a call closes, or given where none does): a policy that holds outputs holds it for that,
- * with these words. Its pair, if any, is not read. */
+ * dragged pair missing where a call closes, or given where none does, or a whole instant over which a graphic could not be
+ * kept in place): a policy that holds outputs holds it for that, with these words. Its pair, if any, is not read. */
 export type Input = Output & { edge?: Edge, fault?: string }
 
 const SIDES = ['left', 'right', 'top', 'bottom'] as const
@@ -104,7 +104,7 @@ type Bound = { check: Check, key: (typeof PATCHES)[number]['key'] | 'carried blo
 const CHECK_OF: Record<(typeof PATCHES)[number]['key'], Check> = {
   'blob': 'blob', 'stuck blob': 'stuck', 'torn twice': 'torn', 'torn blob': 'torn', 'carried lasting': 'carried', 'border blob': 'torn',
 }
-/** cli._held's bounds of one output, in its order, with its words. */
+/** cli._held's bounds of one output, in its order, with its words (`border blob`: the tab's own). */
 const HELD: readonly Bound[] = [
   { check: 'blob', key: 'blob', bound: BLOB, says: (v) => `a patch of ${v} made up pixels in a ${WINDOW} px window of this output, over ${BLOB}` },
   { check: 'stuck', key: 'stuck blob', bound: BLOB, says: (v) => `a patch of ${v} pixels held in place though the frames show them moving, in a ${WINDOW} px window of this output, over ${BLOB}` },
@@ -150,7 +150,7 @@ export const takenSays = (taken: number, judged: number, limit = DRAGGED) =>
  * outputs between source frames. An output held at a whole instant is in neither number. */
 export const fallbackSays = (held: number, between: number, share: number) => `${held} of its ${between} outputs between source frames held, over ${limitText(share)}`
 
-/** Why an output is held. 'fault': the card's dragged pair was wrong there (`Input.fault`). */
+/** Why an output is held. 'fault': `Input.fault`. */
 export type Held = { k: number, t: number, check: Check | 'fault', why: string, row?: Row }
 export type Judged = Decision & {
   /** the place of the output the stop fired on */

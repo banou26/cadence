@@ -26,7 +26,8 @@
  * whole attempt's (`causal`). The result carries the held outputs, and each output its row as decided (its running
  * values those of the outputs shown) and why it is held. A dragged pair missing where a call closes, or given where none
  * does, is then a fault of that output: a policy that holds outputs holds it with those words (its pair unread) and
- * judges the shot; one that holds none (TODAY) fails the attempt as without a policy. */
+ * judges the shot; one that holds none (TODAY) fails the attempt as without a policy. A whole instant has no row. It is
+ * held in the same way when a graphic over it could not be kept in place: a camera on twos moves there too. */
 
 import type { Gpu, Pace } from '../device.ts'
 import type { Moved, Plan } from '../render/host.ts'
@@ -48,7 +49,7 @@ import { cardBytes, countsOf, gateOn, MOST_OUTPUTS, ownOf } from './card.ts'
 import { callsOf } from './drag.ts'
 import { movingOf } from './follows.ts'
 import { carries, othersOf } from './holds.ts'
-import { gateOf, REFERENCE } from './moved.ts'
+import { BORDER, gateOf, REFERENCE } from './moved.ts'
 import { causal, CHECKS, decide, skips } from './policy.ts'
 
 /** The frames a range holds at most (design 2.2 (7)): with frames up to L in the store's 32 layers, the outputs still
@@ -333,11 +334,11 @@ export const attempt = async (d: Device, shot: MovedShot, frames: Frames, opt: O
         for (const r of reads) {
           // The card returns the first part of its offer. Use the same position
           // for the instant, the motion pair and the compact record.
-          const j = scored.length, t = instants[j]!
+          const j = scored.length, t = instants[j]!, whole = t === Math.floor(t)
           const fault = closing.has(j) && !r.drag ? `gate: output ${j} (t ${t}): a dragged call closes there and the card gave no pair; it is never judged as (0, 0)`
-            : !closing.has(j) && r.drag ? `gate: output ${j} (t ${t}): the card gave a dragged pair where no call closes` : undefined
+            : !closing.has(j) && r.drag ? `gate: output ${j} (t ${t}): the card gave a dragged pair where no call closes`
+            : holds && whole && (r.doubtMost ?? 0) > BORDER ? `a moving picture torn at its edge: ${r.doubtMost} pixels that no other frame shows, in one window of a whole instant, over ${BORDER}` : undefined
           if (fault !== undefined && !holds) throw new Error(fault)
-          const whole = t === Math.floor(t)
           const output = { k: j, t, n: ns[j]!, read: r, ...(r.drag && { drag: r.drag }), ...(fault !== undefined && { fault }) }
           scored.push(output)
           rowOf.push(whole ? undefined : rows++)

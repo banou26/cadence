@@ -161,9 +161,12 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
     if (!at || !source) return original('outside the buffer')
     const { start, final, latest } = at
     let { deadline } = at
+    // Once playback has taken the shot back, a pause or a jump while its work still ends changes nothing: it is late.
+    let gone = false
     const wanted = () => {
       const { time, playing, pieces } = hooks.head()
-      return hooks.active() && (!part || !!pieces) && (!playing || time < deadline)
+      gone ||= !hooks.active() || !!part && !pieces || playing && time >= deadline
+      return !gone
     }
     let checking: number | undefined
     const beginGate = () => {

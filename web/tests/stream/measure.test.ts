@@ -532,6 +532,26 @@ describe('a fresh analysis of the player’s stream', () => {
       await reader.destroy()
     })
 
+    it.for([['linking', 'pauses'], ['linking', 'jumps back'], ['checks', 'pauses']] as const)('marks it too when the viewer, while its %s still ends, %s', async ([stage, then]) => {
+      const { s, reader, decisions } = await setup()
+      state.now = -1
+      state.cuts = new Set([48])
+      state.gate = (first, ask) => {
+        if (first) return
+        if (stage === 'checks') ask.inTime({ count: 48, moving: 1, proofs: 0 })
+        state.now = 1
+        expect(ask.due()).toBe(false)
+        if (stage === 'checks') state.end = 'left'
+        else state.stop = 'left'
+        if (then === 'pauses') state.playing = false
+        else state.now = -1
+      }
+      append(s, [...group(0, 48), ...group(48, 24)], true)
+      for (const g of s.groups.slice(0, 2)) await reader.scan(g)
+      expect(decisions[0]).toMatchObject({ first: 0, last: 47, reason: 'already playing', late: true })
+      await reader.destroy()
+    })
+
     it('takes the answer of a search that playback overtook', async () => {
       const { s, reader, decisions } = await setup()
       state.cuts = new Set([48])

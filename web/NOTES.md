@@ -11862,6 +11862,15 @@ player on a Radeon 890M 100 of them convert: 323 seconds, 19,323 pictures, of
 which 1,115 stay original. 15 are left alone for a still graphic (below), 5
 because the player reads over 3% and one for its many tracks.
 
+That list is the offline converter's. In the episodes played whole on 19
+December the player itself read 99 more shots between the two limits, 210
+seconds. Four of them convert, 22 seconds in which 93 of 1,322 pictures stay
+original: Mushoku Tensei S2 01 at 20:52.8, Log Horizon 01 at 20:56.3, Re:Zero
+S3 04 at 15:35.7 and Tongari Boushi 01 at 23:20.4. Looked at picture by
+picture, none shows anything out of place. 34 are left alone for a still
+graphic, 43 because over half of their pictures would be held, 14 because
+they hardly move, and four for other reasons.
+
 What keeps its place is carried with the camera, by up to 0.4 of its step.
 The frame checks see that on a drawing and miss it on a graphic. They held
 none of the 290 pictures of a shot with song lyrics, where a slower check

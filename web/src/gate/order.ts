@@ -7,7 +7,7 @@
 import type { Matrix, Track } from '../record/track.ts'
 
 import { clip, f32, H, IDENTITY, median, SUPPORT, W } from '../host.ts'
-import { IDENTITY as EYE, inv3, matrixOf, moves, mul } from '../record/track.ts'
+import { farthest, IDENTITY as EYE, inv3, matrixOf, moves, mul } from '../record/track.ts'
 
 /** cli.SLOW, cli.SPAN, evaluate.SAMPLE */
 export const SLOW = 0.5
@@ -19,8 +19,8 @@ export const AUTO_LAYERS = false
 /** The part of the frame that may hold still or move on a track of its own in a shot live Auto converts: the owner's
  * answer of 22 Dec 2026, 3%. The reference's bound is IDENTITY. */
 export const AUTO_SHARE = 0.03
-/** Live Auto leaves a shot alone where more pixels than this belong to a graphic that keeps its place over the moving
- * picture (src/gate/evidence.ts `graphic`). Of 121 shots of eight episodes between IDENTITY and AUTO_SHARE, the 15
+/** More pixels than this that keep their place over the moving picture are a graphic (src/gate/evidence.ts `graphic`): live
+ * Auto keeps it in place, or leaves the shot original where it cannot. Of 121 shots of eight episodes between IDENTITY and AUTO_SHARE, the 15
  * with credits, lyrics, a caption, name plates, black bars, lights or figures the camera follows had over 3,900, the others
  * 121 at most. */
 export const GRAPHIC = 256
@@ -40,19 +40,13 @@ export const stepOf = (track: Track, n: number) => mul(matrixOf(track, n + 1), i
  * frame. */
 export const speedOf = (track: Track) => {
   const k = Math.min(SPAN, track.frames - 1)
-  const corners = cornersOf(track.size)
   // (pin1) the largest square, then its root: the root is correctly rounded and so does not decrease, so the root of
   // the largest square is the largest root (ECMA-262 leaves Math.hypot implementation-approximated). Unlike Math.hypot,
   // a square overflows above about 1e154, and an infinite difference with a NaN gives NaN (hypot: Infinity); the
   // differences seen are a few px
   let fastest = -Infinity
   for (let n = 0; n + k < track.frames; n++) {
-    const step = mul(matrixOf(track, n + k), inv3(matrixOf(track, n)))
-    for (const c of corners) {
-      const [x, y] = apply(step, c)
-      const dx = x - c[0], dy = y - c[1]
-      fastest = Math.max(fastest, dx * dx + dy * dy)
-    }
+    fastest = Math.max(fastest, farthest(mul(matrixOf(track, n + k), inv3(matrixOf(track, n))), track.size))
   }
   return (fastest === -Infinity ? fastest : Math.sqrt(fastest)) / k
 }

@@ -113,12 +113,15 @@ describe('a graphic kept in place: the frames that tell it from the picture', ()
     expect(planOf({ ...pan(2), zone: undefined }, 5.4)).not.toHaveProperty('kept')
   })
 
-  it('is measured on the raster shown', () => {
-    const s = pan(0.6), large = shotOf({
-      first: 0, outputs: 50, frames: [0, 19], verdict: 'moved', moved: { tau: 0.01, lead: 0, zone, tracks: s.tracks },
-    }, 'own', { width: 3840, height: 2160 })
-    expect(besideOf(s, 5)).toEqual([3, 7])
-    expect(besideOf(large, 5)).toEqual([4, 6])
+  it('takes the frames that the checks took, whatever the size shown, and reads them on that raster', () => {
+    const s = pan(0.6)
+    for (const size of [{ width: 3840, height: 2160 }, { width: 1280, height: 720 }, { width: 854, height: 480 }]) {
+      const shown = keptOf(shotOf({
+        first: 0, outputs: 50, frames: [0, 19], verdict: 'moved', moved: { tau: 0.01, lead: 0, zone, tracks: s.tracks },
+      }, 'own', size), 5)!
+      expect(shown.beside.map((b) => b.m)).toEqual([3, 7])
+      for (const b of shown.beside) expect(b.judge.r[2]).toBeCloseTo(0.6 * (b.m - 5) * size.width / W, 6)
+    }
   })
 })
 

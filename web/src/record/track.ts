@@ -21,6 +21,13 @@ export const matrixOf = (track: Track, n: number): Matrix =>
 
 const corners = ([h, w]: [number, number]): [number, number][] => [[0, 0], [w - 1, 0], [0, h - 1], [w - 1, h - 1]]
 
+/** The farthest a matrix moves a corner of a picture of this size, px, squared. */
+export const farthest = (m: Matrix, size: [number, number]) => Math.max(...corners(size).map(([x, y]) => {
+  const d = m[6]! * x + m[7]! * y + m[8]!
+  const dx = (m[0]! * x + m[1]! * y + m[2]!) / d - x, dy = (m[3]! * x + m[4]! * y + m[5]!) / d - y
+  return dx * dx + dy * dy
+}))
+
 /** Gaussian elimination with partial pivoting (the first largest pivot), then back substitution. */
 export const solve = (a: number[][], b: number[]): number[] => {
   const n = b.length

@@ -9,7 +9,7 @@ import { f32, unnormalized, WHITE } from '../host.ts'
 import { UNIT } from '../source/host.ts'
 import { REFERENCE, type Size } from '../source/size.ts'
 import { bracketsOf, nearest } from '../record/timeline.ts'
-import { axisOf, curveOf, IDENTITY, inv3, isTranslation, matrixOf, mul, normalized, sample, stands, taps } from '../record/track.ts'
+import { axisOf, curveOf, farthest, IDENTITY, inv3, isTranslation, matrixOf, mul, normalized, sample, stands, taps } from '../record/track.ts'
 
 /** render.FAR: frames over 12 from t never fill a border pixel. */
 export const FAR = 12
@@ -258,32 +258,22 @@ export const shotOf = (shot: Shot, fill?: Policy['fill'], display?: Size) => {
 }
 export type Moved = ReturnType<typeof shotOf> & { measureEdge?: boolean }
 
-const leadAt = ({ tracks, lead, grid }: Moved, n: number) => {
-  const m = matrixOf(tracks[lead]!, n)
-  return grid ? grid.project(m) : m
-}
-
 /** What frame n's pixels near a still graphic are judged by: on each side the nearest frame, of three, whose picture lies a
- * pixel or more further along. Without one the camera is too slow for the graphic to be seen moving. */
-export const keptOf = (s: Moved, n: number): Kept | undefined => {
-  if (!s.zone) return
-  const [h, w] = s.grid?.size ?? s.tracks[s.lead]!.size
-  const back = inv3(leadAt(s, n))
+ * pixel or more further along. Without one the camera is too slow for the graphic to be seen moving. Measured on the
+ * track's own raster, so that a display of any size takes the frames that the checks took. */
+export const keptOf = ({ tracks, lead, count, grid, zone }: Moved, n: number): Kept | undefined => {
+  if (!zone) return
+  const track = tracks[lead]!, back = inv3(matrixOf(track, n))
   const beside: Kept['beside'] = []
   for (const side of [-1, 1]) {
-    for (let m = n + side; m >= 0 && m < s.count && Math.abs(m - n) <= 3; m += side) {
-      const a = mul(leadAt(s, m), back)
-      const far = Math.max(...[0, w - 1].flatMap((x) => [0, h - 1].map((y) => {
-        const z = a[6]! * x + a[7]! * y + a[8]!
-        const dx = (a[0]! * x + a[1]! * y + a[2]!) / z - x, dy = (a[3]! * x + a[4]! * y + a[5]!) / z - y
-        return dx * dx + dy * dy
-      })))
-      if (far < 1) continue
-      beside.push({ m, judge: moveOf(a) })
+    for (let m = n + side; m >= 0 && m < count && Math.abs(m - n) <= 3; m += side) {
+      const a = mul(matrixOf(track, m), back)
+      if (farthest(a, track.size) < 1) continue
+      beside.push({ m, judge: moveOf(grid ? grid.project(a) : a) })
       break
     }
   }
-  return beside.length ? { zone: s.zone, beside } : undefined
+  return beside.length ? { zone, beside } : undefined
 }
 
 const matrixAt = (tracks: Track[], curves: Curve[], t: number) => tracks.map((track, i) => sample(track, t, curves[i]))
@@ -362,9 +352,9 @@ export const planOf = (s: Moved, t: number, keepAll = false): Plan => {
   // In every plan of frame n or in none, since what is prepared once a source frame depends on it.
   const kept = keptOf(s, n)
   if (kept) {
-    for (const b of kept.beside) b.move = moveOf(mul(leadAt(s, b.m), inverses[lead]!))
+    for (const b of kept.beside) b.move = moveOf(mul(frameOf(leadTrack, b.m), inverses[lead]!))
     // the frame on the instant's side first
-    kept.beside.sort((p, q) => Math.sign(t - n) * (q.m - p.m))
+    if (t > n) kept.beside.reverse()
   }
   const inner = rect ? undefined : innerOf(a, size)
   const own = s.fill === 'own' ? ownMask(a, size) : 0

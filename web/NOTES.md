@@ -11939,3 +11939,77 @@ up there.
 Below 0.5% nothing is asked. In 248 shots there the slower check held 28 of
 46,323 pictures. The marks cost 1 to 7 ms a shot, of the 140 to 1,140 that
 the colour evidence takes on that card.
+
+## A still graphic kept in its place, 23 December 2026
+
+Until now a shot stayed original when Auto found a graphic over the moving
+picture (the section before this one). The renderer can now leave such a graphic
+where it is and move only the picture behind it (`compare`, `label` and
+`keep` in [render.wgsl](src/wgsl/render.wgsl), the rule in
+[DESIGN.md](../DESIGN.md)).
+
+Eighteen scenes went through the player on a Radeon 890M: the fifteen of
+the table above, and three in which something stands still that is no graphic.
+Those three convert as before, with nothing held. Of the fifteen, four
+convert now:
+
+| Shot | What keeps its place | Camera, px a frame | Pictures held |
+| --- | --- | ---: | ---: |
+| Log Horizon 01, 22:50.9 | song lyrics | 4, slowing down to 0 | 45 of 290 |
+| Wistoria S2 01, 1:46.1 | credits | 1.4 | 46 of 168 |
+| Tongari Boushi 01, 0:38.1 | credits | up to 19, in 72 of 228 frames | 74 of 570 |
+| Overgeared 12, 8:08.8 | a caption | 2.6 | 20 of 207 |
+
+Four stay original because over half of their pictures would be held: the
+credits of Re:Zero S3 04 at 0:06.8 (12 px a frame) and three pans under
+black bars (Yani Neko 01 at 2:47.8 and 16:21.7, Wistoria S2 01 at 18:45.2: 3, 6
+and 8 px). The other seven are left alone because their graphic was found
+at fewer than half of the samples. Five of them show drawings or
+light. Two are credits that leave before the camera stops (Overgeared 12 at
+1:16.8 and 23:21.3). Their marks look the same as those of the light beams in
+Wistoria S2 01 at 1:07.8, so no rule tells them apart, and they are four
+seconds together.
+
+500 shown in-between pictures of the four scenes were drawn again and held
+against the three nearest source frames. A pixel is known where two of
+the frames agree, in place or carried with the camera. The graphic
+moved in none of the pictures. In seven of them a window of 15 x 15
+pixels has 17 to 30 that contradict the frames by over 24 codes. Five of the
+seven show the caption while it builds itself up. The worst is a light patch
+beside a letter with a soft shadow: a neighbour lent the clean picture to
+a place that lies in the shadow.
+
+What is hidden behind a graphic can only come from a frame that shows it. So
+more is held, the larger its strokes are and the faster the camera moves.
+In 150 made up scenes (four Japanese fonts and a bold Latin one, 28, 40 and 54 px,
+plain and with an outline, 1.6 to 9 px a frame) the Japanese text of 28 px
+converts with nothing held up to 2.6 px a frame and with half of the pictures held
+at 4. The bold Latin one loses 16 to 32 percent there with an outline and
+over half without. At 40 px at least 45 percent is held, at 54 px everything, and
+from 6 px a frame everything at any size. Black bars are fine up to 3 px a
+frame, half held at 5 and original from 8.
+
+The doubt about a hidden place grows with how far the camera has moved since the
+source frame and is full at 3 px. It grew with the part of the step at first.
+But an edge passes a pixel sooner than a long step ends: with a text of 28 px
+at 6 px a frame, 7 of 22 shown pictures were wrong.
+
+Tried and left out:
+
+- A margin of 4 codes before a pixel counts as still, and a question to the
+  other neighbour where both explanations fit. Without either of them the
+  same pictures are held in the real scenes, and the edges of bars are
+  steadier.
+- Single pixels in place of the mean over 3 x 3. In the caption 44 pictures would be
+  held and not 19, because of the fine drawing behind it.
+- Both neighbours must agree that a pixel stands. Soft shadows go wrong, in 12 of
+  35 pictures.
+- Neighbours that lie 3 to 8 px further along. Nearly every picture is held.
+- Lending from a frame of another brightness. It gains nothing.
+- Judging the lender by the frame beyond it. Thin outlined text would be held in 14
+  percent of the pictures and not in 32, but 5 to 19 pictures with shadows
+  and glows go wrong.
+- No lending at all. 23 percent held and not 2, or 70 and not 32.
+- Keeping the source frame's pixel first where the place hardly changes, or
+  refusing a lent pixel that differs from it by more than the source does in place.
+  Neither gains anything in seven made up scenes.

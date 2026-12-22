@@ -1,6 +1,6 @@
 {
   "name": "@banou/cadence",
-  "version": "0.1.0-alpha.12",
+  "version": "0.1.0-alpha.13",
   "description": "Live motion analysis and checked video interpolation for a MediaSource player",
   "type": "module",
   "private": true,

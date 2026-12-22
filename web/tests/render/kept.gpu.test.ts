@@ -37,6 +37,19 @@ describe.for(['default', 'low-power'] as const)('a graphic that keeps its place 
     }
   })
 
+  it('leaves the picture moving up to the frame\'s side, past which no neighbour shows it', async () => {
+    for (const o of await outputsOf({}, [2.4, 2.6])) expect(o.side).toBeLessThan(45)
+  })
+
+  it('is judged by the gate against the camera\'s move, also where a pixel stands', async () => {
+    const [o] = await outputsOf({ step: 5 }, [2.4])
+    expect(o!.gate!.stuckMost).toBeGreaterThan(BORDER)
+  })
+
+  it('is doubted at a whole instant too, where a camera on twos lies between two drawings', async () => {
+    for (const o of await outputsOf({ twos: true }, [2, 3])) expect(o.doubted).toBeGreaterThan(BORDER)
+  })
+
   it('is told from a finely drawn picture with grain by more than single pixels, which would doubt 49', async () => {
     const [o] = await outputsOf({ fine: 2, grain: 4 }, [2.4])
     expect(o!.doubted).toBeLessThan(36)

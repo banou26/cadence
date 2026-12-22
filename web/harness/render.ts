@@ -19,7 +19,7 @@ import { frameSource } from '../src/source/index.ts'
 import { submitter, tally } from '../src/submit.ts'
 import { arithmetic } from '../src/wgsl/arithmetic.ts'
 import { renderShader } from '../src/render/shaders.ts'
-import { coverOf, FRAMES, pictureAt, sizeOf, trackOf, zoneOf, type Scene } from '../tests/render/kept.ts'
+import { coverOf, frameAt, FRAMES, pictureAt, sizeOf, trackOf, zoneOf, type Scene } from '../tests/render/kept.ts'
 import { still, translation, zoom } from '../tests/render/plans.ts'
 import { feedOf } from './source.ts'
 
@@ -469,19 +469,21 @@ export const renderDirect = async (power: Power) => {
 }
 
 /** A still graphic over a carried picture (tests/render/kept.ts), with the blocks near it given to the engine or not, and
- * what the gate counts in each output of the analysis raster's size. Of the picture, away from the frame's edge and what the
- * graphic covers in part: the graphic's pixels off by over 2 codes and twice the grain, the most pixels in one of the gate's windows off by
- * over 24 without a doubt (`wrong`), and how many pixels a neighbour lent, right within 2 codes where frame n's own are
- * off by over 4. `misled`: mended pixels whose fourth value is not 1 + the change the camera alone would make. */
+ * what the gate counts in each output of the analysis raster's size, as in live playback. Of the picture, away from the
+ * frame's edge and what the graphic covers in part: the graphic's pixels off by over 2 codes and twice the grain, the most
+ * pixels in one of the gate's windows off by over 24 without a doubt (`wrong`), and how many pixels a neighbour lent, right
+ * within 2 codes where frame n's own are off by over 4. `side`: the picture's pixels off by over 8 codes that lie within 5
+ * of the frame's left or right side. `misled`: mended pixels whose fourth value is not 1 + the change the camera alone would
+ * make. */
 export const renderKept = async (power: Power, scene: Scene, ts: number[], zone = true) => {
   const g = await gpuOf(power)
   const size = sizeOf(scene), { width, height } = size, pixels = width * height
   const e = await engine(g, 'reference', units16(), 2, size)
-  const card = pixels === W * H ? await gateOn(g, e) : undefined
+  const card = pixels === W * H ? await gateOn(g, e, { readingsOnly: true }) : undefined
   try {
     const s = shotOf({ frames: [0, FRAMES - 1], first: 0, outputs: 0, verdict: 'moved',
       moved: { tracks: [trackOf(scene)], lead: 0, tau: 0.02, ...(zone && { zone: zoneOf() }) } }, undefined, size)
-    const frames = Array.from({ length: FRAMES }, (_, n) => pictureAt(scene, n, n, scene.grain))
+    const frames = Array.from({ length: FRAMES }, (_, n) => frameAt(scene, n))
     frames.forEach((f, n) => e.put(n, f))
     const sub = submitter(g, pacer()), t = tally()
     const target = e.buffer(pixels * 8), codes = e.buffer(pixels * 4)
@@ -500,18 +502,19 @@ export const renderKept = async (power: Power, scene: Scene, ts: number[], zone 
       const want = pictureAt(scene, at, plan.n), own = frames[plan.n]!
       const off = (of: Uint16Array, i: number) => Math.max(...[0, 1, 2].map((k) => Math.abs(of[4 * i + k]! - want[4 * i + k]!))) / 257
       const wrong = new Uint8Array(pixels), doubted = new Uint8Array(pixels)
-      let graphic = 0, lent = 0, misled = 0
+      let graphic = 0, lent = 0, misled = 0, side = 0
       for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
         const i = y * width + x, a = told[4 * i + 3]!, [cover] = coverOf(scene, x, y)
         if (a <= -1) doubted[i] = 1
         if (Math.abs(a) >= 1 && Math.abs(Math.abs(a) - 1 - Math.max(...[0, 1, 2].map((k) => Math.abs(carried[4 * i + k]! - source[4 * i + k]!)))) > 1e-6) misled++
-        if (cover % 1 || Math.min(x, y, width - 1 - x, height - 1 - y) < 16) continue
         const d = off(got, i)
+        if (!cover && d > 8 && Math.min(x, width - 1 - x) < 5) side++
+        if (cover % 1 || Math.min(x, y, width - 1 - x, height - 1 - y) < 16) continue
         if (a > -1 && d > 24) wrong[i] = 1
         if (cover && d > 2 + 2 * (scene.grain ?? 0)) graphic++
         if (!cover && Math.abs(a) >= 1 && d <= 2 && off(own, i) > 4) lent++
       }
-      outputs.push({ n: plan.n, graphic, wrong: windowMost(wrong, width, height), doubted: windowMost(doubted, width, height), lent, misled, gate })
+      outputs.push({ n: plan.n, graphic, wrong: windowMost(wrong, width, height), doubted: windowMost(doubted, width, height), lent, side, misled, gate })
     }
     return { outputs, gpu: (await sub.settle(t)).gpu, uncaptured: [...g.uncaptured] }
   } finally {

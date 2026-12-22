@@ -288,7 +288,7 @@ fn movedAt(layer: u32, m: Move, x: i32, y: i32) -> vec3f {
 // stands: a bar's edge that the picture moves away from. `compare` takes both differences and `label` weighs them, once a
 // source frame, for frame n's pixels and for the neighbour's. `keep` then mends each output: what stands stays, and what
 // the graphic hid comes from a neighbour that shows it. A neighbour that differs from frame n over an eighth of the zone,
-// whichever way it is read, lends nothing: a fade, a flash, another drawing.
+// whichever way it is read, lends nothing: a fade, a flash, another drawing, dense text over a fast camera.
 // The marks lie in P's fourth value, four bits for the frame before n, then four for the one after: STANDS and UNSURE of
 // frame n's pixel by that neighbour, then of the neighbour's pixel by frame n. Divided by MARKS they stay under 1, which
 // `keep` never writes: with a lead at rest P itself is the moved picture.
@@ -307,21 +307,16 @@ fn unlike(a: vec3f, b: vec3f) -> f32 {
   return max(max(d.r, d.g), d.b);
 }
 
-fn frameAt(layer: u32, x: i32, y: i32) -> vec3f {
-  if (layer == plan.layer) { return pic(x, y); }
-  return texel(layer, x, y);
-}
-
-// how unlike v is to a frame's picture at (x, y) + d, read between its pixels; 1 where that lies outside
-fn unlikeAt(v: vec3f, layer: u32, x: i32, y: i32, d: vec2f) -> f32 {
+// how unlike v is to a frame's picture at (x, y) + d, read between its pixels; `beyond` where that lies outside
+fn unlikeAt(v: vec3f, layer: u32, x: i32, y: i32, d: vec2f, beyond: f32) -> f32 {
   let at = vec2f(f32(x), f32(y)) + d;
-  if (at.x < 0.0 || at.y < 0.0 || at.x > f32(W - 1u) || at.y > f32(H - 1u)) { return 1.0; }
+  if (at.x < 0.0 || at.y < 0.0 || at.x > f32(W - 1u) || at.y > f32(H - 1u)) { return beyond; }
   let whole = floor(d);
   let f = d - whole;
   let bx = x + i32(whole.x);
   let by = y + i32(whole.y);
-  let above = mix(frameAt(layer, bx, by), frameAt(layer, bx + 1, by), f.x);
-  let below = mix(frameAt(layer, bx, by + 1), frameAt(layer, bx + 1, by + 1), f.x);
+  let above = mix(texel(layer, bx, by), texel(layer, bx + 1, by), f.x);
+  let below = mix(texel(layer, bx, by + 1), texel(layer, bx + 1, by + 1), f.x);
   return unlike(v, mix(above, below, f.y));
 }
 
@@ -344,8 +339,10 @@ fn compare(@builtin(global_invocation_id) g: vec3u) {
     let on = displaced(plan.beside[k].judge.e, x, y, z);
     let back = -displaced(plan.beside[k].judge.e, x - i32(round(on.x)), y - i32(round(on.y)), z);
     let at = select(0u, 2u, m > 0);
-    v[at] = pack2(unlike(own, other), unlikeAt(own, layer, x, y, on));
-    v[at + 1u] = unlikeAt(other, plan.layer, x, y, back);
+    // Past the frame's side nothing tells the two apart: frame n's pixel moves, as it would without a graphic, and the
+    // neighbour's lends nothing.
+    v[at] = pack2(unlike(own, other), unlikeAt(own, layer, x, y, on, 0.0));
+    v[at + 1u] = unlikeAt(other, plan.layer, x, y, back, 1.0);
   }
   dst[g.y * W + g.x] = v;
 }

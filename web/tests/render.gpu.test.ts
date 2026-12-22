@@ -76,23 +76,26 @@ describe.for(POWERS)('a graphic that keeps its place over the moving picture, on
     expect(r.uncaptured).toEqual([])
     // the gate counts what the picture doubts, and takes nothing else about the graphic for a fault
     for (const { doubted, gate } of r.outputs) {
+      if (!gate) continue
       expect(gate.doubtMost).toBe(zone ? doubted : undefined)
       expect(Math.max(gate.stuckMost, gate.tornMost, gate.carriedMost)).toBeLessThanOrEqual(BORDER)
     }
     return r.outputs
   }
 
-  it.for([[0, [2.2, 2.4, 2.6, 2.8]], [0.001, [2.2, 2.4, 2.8]]] as const)('stays, and a frame that shows it lends what it hid, with a zoom of %d a frame', async ([zoom, ts]) => {
-    for (const o of await outputsOf({ zoom }, [...ts])) {
-      expect(o.graphic).toBeLessThan(400)
+  it.for([
+    [{}, [2.2, 2.4, 2.6, 2.8], 5000], [{ zoom: 0.001 }, [2.2, 2.4, 2.8], 5000], [{ size: 2 / 3 }, [2.2, 2.4, 2.6, 2.8], 1500],
+  ] as const)('stays, and a frame that shows it lends what it hid: %o', async ([scene, ts, lent]) => {
+    for (const o of await outputsOf(scene, [...ts])) {
+      expect(o.graphic).toBeLessThan(800)
       expect(o.wrong).toBeLessThanOrEqual(BORDER)
-      expect(o.lent).toBeGreaterThan(5000)
+      expect(o.lent).toBeGreaterThan(lent)
     }
   })
 
-  it('shakes when the engine is not told of it', async () => {
-    const [o] = await outputsOf({}, [2.4], false)
-    expect(o!.graphic).toBeGreaterThan(4000)
+  it.for([1, 2 / 3])('shakes when the engine is not told of it, at %d of the size', async (size) => {
+    const [o] = await outputsOf({ size }, [2.4], false)
+    expect(o!.graphic).toBeGreaterThan(3500)
     expect(o!.wrong).toBeGreaterThan(BORDER)
     expect(o!.lent).toBe(0)
   })

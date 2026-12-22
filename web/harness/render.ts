@@ -19,7 +19,7 @@ import { frameSource } from '../src/source/index.ts'
 import { submitter, tally } from '../src/submit.ts'
 import { arithmetic } from '../src/wgsl/arithmetic.ts'
 import { renderShader } from '../src/render/shaders.ts'
-import { coverOf, FRAMES, pictureAt, trackOf, zoneOf, type Scene } from '../tests/render/kept.ts'
+import { coverOf, FRAMES, pictureAt, sizeOf, trackOf, zoneOf, type Scene } from '../tests/render/kept.ts'
 import { still, translation, zoom } from '../tests/render/plans.ts'
 import { feedOf } from './source.ts'
 
@@ -469,44 +469,46 @@ export const renderDirect = async (power: Power) => {
 }
 
 /** A still graphic over a carried picture (tests/render/kept.ts), with the blocks near it given to the engine or not, and
- * what the gate counts in each output. Of the picture, away from the frame's edge and the strokes' half covered sides: the
- * graphic's pixels off by over 2 codes, the most pixels in one of the gate's windows off by over 24 without a doubt
- * (`wrong`), and how many pixels a neighbour lent, right within 2 codes where frame n's own are off by over 4. */
+ * what the gate counts in each output of the analysis raster's size. Of the picture, away from the frame's edge and what the
+ * graphic covers in part: the graphic's pixels off by over 2 codes, the most pixels in one of the gate's windows off by
+ * over 24 without a doubt (`wrong`), and how many pixels a neighbour lent, right within 2 codes where frame n's own are
+ * off by over 4. */
 export const renderKept = async (power: Power, scene: Scene, ts: number[], zone = true) => {
   const g = await open(power)
   try {
-    const e = await engine(g, 'reference', units16(), 2)
-    const card = await gateOn(g, e)
+    const size = sizeOf(scene), { width, height } = size, pixels = width * height
+    const e = await engine(g, 'reference', units16(), 2, size)
+    const card = pixels === W * H ? await gateOn(g, e) : undefined
     const s = shotOf({ frames: [0, FRAMES - 1], first: 0, outputs: 0, verdict: 'moved',
-      moved: { tracks: [trackOf(scene)], lead: 0, tau: 0.02, ...(zone && { zone: zoneOf() }) } })
+      moved: { tracks: [trackOf(scene)], lead: 0, tau: 0.02, ...(zone && { zone: zoneOf() }) } }, undefined, size)
     const frames = Array.from({ length: FRAMES }, (_, n) => pictureAt(scene, n))
     frames.forEach((f, n) => e.put(n, f))
     const sub = submitter(g, pacer()), t = tally()
-    const target = e.buffer(W * H * 8), codes = e.buffer(W * H * 4)
+    const target = e.buffer(pixels * 8), codes = e.buffer(pixels * 4)
     const outputs = []
     for (const at of ts) {
       const plan = planOf(s, at)
-      card.forget()
-      const [gate] = await card.batch([{ plan, tau: s.tau, shot: { tracks: s.tracks, count: FRAMES }, k: 0 }])
+      card?.forget()
+      const [gate] = await card?.batch([{ plan, tau: s.tau, shot: { tracks: s.tracks, count: FRAMES }, k: 0 }]) ?? []
       await sub.group('prepare', [e.prepare(plan.n, 0, plan.kept)], t)
       await sub.group('pan', [e.output(plan, s.tau, codes)], t)
       await sub.group('u16', [e.u16(plan, target)], t)
-      const back = await sub.readBack(t, [[target, W * H * 8], [e.movedOf(plan), W * H * 16]])
-      const got = hwc16(new Uint32Array(back, 0, W * H * 2)), told = new Float32Array(back, W * H * 8)
+      const back = await sub.readBack(t, [[target, pixels * 8], [e.movedOf(plan), pixels * 16]])
+      const got = new Uint16Array(back, 0, pixels * 4), told = new Float32Array(back, pixels * 8)
       const want = pictureAt(scene, at, plan.n), own = frames[plan.n]!
-      const off = (value: (k: number) => number, i: number) => Math.max(...[0, 1, 2].map((k) => Math.abs(value(k) - want[4 * i + k]!))) / 257
-      const wrong = new Uint8Array(W * H), doubted = new Uint8Array(W * H)
+      const off = (of: Uint16Array, i: number) => Math.max(...[0, 1, 2].map((k) => Math.abs(of[4 * i + k]! - want[4 * i + k]!))) / 257
+      const wrong = new Uint8Array(pixels), doubted = new Uint8Array(pixels)
       let graphic = 0, lent = 0
-      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-        const i = y * W + x, a = told[4 * i + 3]!, [cover] = coverOf(x, y)
+      for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+        const i = y * width + x, a = told[4 * i + 3]!, [cover] = coverOf(scene, x, y)
         if (a <= -1) doubted[i] = 1
-        if (cover === 0.5 || Math.min(x, y, W - 1 - x, H - 1 - y) < 16) continue
-        const d = off((k) => got[3 * i + k]!, i)
+        if (cover % 1 || Math.min(x, y, width - 1 - x, height - 1 - y) < 16) continue
+        const d = off(got, i)
         if (a > -1 && d > 24) wrong[i] = 1
-        if (cover === 1 && d > 2) graphic++
-        if (cover === 0 && Math.abs(a) >= 1 && d <= 2 && off((k) => own[4 * i + k]!, i) > 4) lent++
+        if (cover && d > 2) graphic++
+        if (!cover && Math.abs(a) >= 1 && d <= 2 && off(own, i) > 4) lent++
       }
-      outputs.push({ n: plan.n, graphic, wrong: windowMost(wrong, W, H), doubted: windowMost(doubted, W, H), lent, gate: gate! })
+      outputs.push({ n: plan.n, graphic, wrong: windowMost(wrong, width, height), doubted: windowMost(doubted, width, height), lent, gate })
     }
     await sub.settle(t)
     return { outputs, uncaptured: [...g.uncaptured] }

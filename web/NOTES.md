@@ -11576,3 +11576,55 @@ input. Both seeks then delivered the expected planes byte for byte.
 The original 7680 by 4320 test also agreed with native FFmpeg on all
 ten pictures, a backward read of two and a read of the last two after
 decoder reuse. This checks decoding only. The timed 8K pan uses AVC.
+
+## Loading each pixel of a bicubic read once, 22 December 2026
+
+A page ran the library's own scout with every pass timed, on the Apple
+GPU and on the Radeon 890M of the laptop. Most passes took about three
+times as long on the Radeon. `zoom H` and `refine` took 17 to 18 times as
+long. Both spend their time in `bicubic` of [align.wgsl](src/wgsl/align.wgsl),
+which the tracks have too, in [measure.wgsl](src/wgsl/measure.wgsl).
+
+A read uses 16 taps, and at each the value and its two central
+differences. A tap at a time that was five loads from a storage buffer
+behind two branches, 80 in all, for 32 different pixels. Now the 32 are
+loaded once, without a branch, clipped to the map. A tap on the map's edge
+or outside it still has no difference.
+
+The scout's kernel rounds every operation alone, so the same operations in
+the same order give the same bits. The tracks' kernel is not pinned. Its
+compiler chooses which product of a sum to fuse, and on Apple the choice
+followed the shape of the loads: with the new loads and the old sums the
+matrices differed by up to 7e-7. Of 36 written orders one repeated the old
+bits on Apple: the rows fused from the left, `fma(d, w3, fma(c, w2,
+fma(b, w1, a * w0)))`, and the column left to the compiler. It repeats
+them on the Radeon 890M and on the desktop's integrated AMD part as well.
+
+NVIDIA gives other bits than before, by up to 4.5e-7 in a matrix. All the
+forms that leave the fusing to its compiler agree with each other there, so
+the old kernel is the odd one. The cards already differed from each other
+by as much at this stage.
+
+One alignment of four pictures with six steps at full size, medians, ms:
+
+| Card | The card's work, before | after | Elapsed, before | after |
+| --- | ---: | ---: | ---: | ---: |
+| Radeon 890M | 60.8 | 34.7 | 151.9 | 66.5 |
+| Integrated AMD (RDNA 2) | 252.8 | 38.4 | 368.3 | 48.4 |
+| Apple | 8.0 | 5.1 | 12.2 | 8.7 |
+| RTX 5090 | 0.9 | 0.5 | 5.0 | 6.0 |
+
+On both AMD parts a quarter of a job now takes under 1 ms, so the packer
+may combine units: 79 submissions became 7 to 9.
+
+The scout of a made up shot of 48 pictures on the Radeon, every number of
+the result equal in each run, card ms:
+
+| Kind | before | after |
+| --- | ---: | ---: |
+| refine | 1,744 | 760 |
+| zoom H | 911 | 306 |
+| zoom Q | 246 | 104 |
+
+The whole scout of that pan went from about 6.2 to 4.0 seconds. The laptop
+was shared and under load, so read the elapsed times as observations.

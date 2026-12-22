@@ -205,8 +205,9 @@ export const RECENT = 16
 /** The submit's bounds: `aim` ms, `slots` engine jobs (the engine's plan slots: every job written before its submit
  * needs its own), `cap` pieces (the query set's stamps), and `band` the most rows of a pass's piece (H in play, where
  * the aim alone cuts a pass; a test cuts every pass at band edges with fewer, since a measured pass runs whole on both
- * adapters and only the first output's first bands would ever cross one). */
-export type Room = { aim: number, slots: number, cap: number, band?: number }
+ * adapters and only the first output's first bands would ever cross one). `lone`: the outputs of a batch at most where
+ * every piece goes alone: one without the card's clock, which sends nothing while a piece is on its way. */
+export type Room = { aim: number, slots: number, cap: number, band?: number, lone?: number }
 
 /** A proof's units, for output `output`: per side, the frames copied, the lead's warp of the neighbour (rows, then
  * columns when a translation), the lighting's differences, the cells, their grid, the evidence's bits and the told test;
@@ -363,10 +364,12 @@ export const batchOf = (units: Unit[], costs: Costs, room: Room) => {
   const outputs = units.length ? units.at(-1)!.output + 1 : 0
   if (!outputs) return 0
   if (!packs(costs)) {
-    let taken = 0
-    for (let ms = 0; taken < Math.min(outputs, LONE_OUTPUTS); taken++) {
-      ms += togetherOf(units.filter((u) => u.output === taken), costs).typical
-      if (taken && !(ms <= LONE_MS)) break
+    let ms = 0, jobs = 0, taken = 0
+    for (; taken < Math.min(outputs, room.lone ?? LONE_OUTPUTS); taken++) {
+      const mine = units.filter((u) => u.output === taken)
+      ms += togetherOf(mine, costs).typical
+      jobs += mine.filter((u) => u.job).length
+      if (taken && !(ms <= LONE_MS && jobs <= room.slots)) break
     }
     return taken
   }
@@ -572,7 +575,8 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
   if (opt.band !== undefined && !(Number.isInteger(opt.band) && opt.band >= 1)) throw new Error(`gate: a band of ${opt.band} rows`)
   const aim = Math.min(AIM, opt.submitMs ?? AIM)
   if (!(aim > 0)) throw new Error('Invalid GPU submission target.')
-  const room: Room = { aim, slots: e.slots, cap: PIECES, band: opt.band ?? H }
+  const lone = g.timestamps ? LONE_OUTPUTS : 1
+  const room: Room = { aim, slots: e.slots, cap: PIECES, band: opt.band ?? H, lone }
 
   const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST
   const mask = device.createBuffer({ size: W * H * 4, usage })
@@ -742,9 +746,9 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
     const callAt = candidates.map((_, i) => drags && closes(nOf, k0! + i))
     // Validate the full offer first, including the history needed by the next output.
     // Without packing only a few outputs can run, so leave the rest for the next batch.
-    if (candidates.length > LONE_OUTPUTS && !packs(costs)) {
-      candidates.length = LONE_OUTPUTS
-      reads.length = LONE_OUTPUTS
+    if (candidates.length > lone && !packs(costs)) {
+      candidates.length = lone
+      reads.length = lone
     }
     // each frame's proof, before the first output that reads it
     const list: HoldUnits[] = []
@@ -974,10 +978,13 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
     type Sent = { s: ReturnType<typeof nextSubmit>, staging: GPUBuffer, left: number, stampBytes: number, readBytes: number, end: boolean, measuring: boolean, est: number, back: ReturnType<typeof mapForRead> }
     const sent: Sent[] = []
     let came = 0
+    // The film's word against the attempt, or a failed read, can come with a later answer while the oldest still waits.
+    const failed = Promise.withResolvers<never>()
+    failed.promise.catch(() => {})
     const fits = () => {
       if (at.unit >= units.length) return false
       if (!sent.length) return true
-      if (!query || sent.at(-1)!.end || sent.length === SERIES || packs(costs)) return false
+      if (!query || sent.length === SERIES || packs(costs)) return false
       return sent.reduce((ms, x) => ms + x.est, 0) + nextSubmit(units, at, costs, room).pieces[0]!.est <= SERIES_MS
     }
     const send = async () => {
@@ -1108,12 +1115,12 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
       stats.submits++
       const est = s.pieces.reduce((sum, p) => sum + p.est, 0)
       const back = mapForRead(device, staging, opt.pace)
-      back.catch(() => {})
+      back.catch(failed.reject)
       sent.push({ s, staging, left, stampBytes, readBytes, end, measuring, est, back })
       at = s.next
     }
     const take = async ({ s, staging, left, stampBytes, readBytes, end, measuring, back }: Sent) => {
-      const { data: got, ready } = await back, n = s.pieces.length
+      const { data: got, ready } = await Promise.race([back, failed.promise]), n = s.pieces.length
       const wall = ready - Math.max(left, came)
       came = ready
       stats.waitMs += wall

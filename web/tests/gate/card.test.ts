@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vite-plus/test'
+import { describe, expect, it, vi } from 'vite-plus/test'
 
 import type { Costs, Unit } from '../../src/gate/card.ts'
 import type { Shot } from '../../src/gate/follows.ts'
@@ -12,7 +12,7 @@ import { CELLS } from '../../src/gate/holds.ts'
 import { CALL_WORDS, MOST_CALLS } from '../../src/gate/drag.ts'
 import { AIM, CAP, FIRST } from '../../src/gate/submits.ts'
 import { H, W } from '../../src/host.ts'
-import { PACK_UNIT } from '../../src/link/measure.ts'
+import { PACK_UNIT, SERIES } from '../../src/link/measure.ts'
 import { STEP } from '../../src/pace.ts'
 import { curveOf, matrixOf } from '../../src/record/track.ts'
 import { planOf } from '../../src/render/host.ts'
@@ -330,6 +330,15 @@ describe('the batch planner', () => {
     expect(batchOf(kinds(8), unknown, room)).toBe(1)
     const late = unitsOf([{ kind: 'pan', prepare: true }, { kind: 'zoom', prepare: false }, { kind: 'pan', prepare: false }])
     expect(batchOf(late, each(1.2), room)).toBe(1)
+    // the usual reading counts, not one stall among it
+    const stalled = Object.fromEntries(Object.entries(each(9)).map(([kind, c]) => [kind, { ...c!, seen: [1.2, 1.2, 1.2, 9] }]))
+    expect(packs(stalled)).toBe(false)
+    expect(batchOf(kinds(8), stalled, room)).toBe(4)
+    // the first output writes two of the engine's plans, the next ones one each, and none may be written over
+    for (const [slots, taken] of [[1, 1], [2, 1], [3, 2], [4, 3], [5, 3], [6, 4]] as const) {
+      expect(batchOf(kinds(8), each(1.2), { ...room, slots }), `${slots} slots`).toBe(taken)
+    }
+    expect(batchOf(kinds(8), each(1.2), { ...room, lone: 1 })).toBe(1)
   })
 
   it('a pass over the aim is cut in bands that each fit it: an output\'s, and a frame\'s', () => {
@@ -1479,7 +1488,7 @@ describe('the card on a made-up device', () => {
   const alone = (ms: number): Costs => Object.fromEntries(Object.entries({ ...fast(), rows: { rows: H, ms: 0 } })
     .map(([kind, c]) => [kind, { ...c, ms }]))
   /** A card whose answers come only when asked for, oldest first; `sent`: its submits so far. */
-  const patient = async (costs: Costs, o: { ms?: number, timestamps?: boolean, pace?: () => undefined } = {}) => {
+  const patient = async (costs: Costs, o: { ms?: number, timestamps?: boolean, pace?: () => undefined, submitMs?: number } = {}) => {
     const r = recorder({ timestamps: o.timestamps ?? true, rate: (label, groups) => label.includes('Masks') ? (o.ms ?? 0) * 1e6 / groups : 1 })
     const answers: (() => void)[] = []
     const buffers: { size: number, getMappedRange: () => ArrayBuffer }[] = []
@@ -1498,17 +1507,18 @@ describe('the card on a made-up device', () => {
     const e = await engine(r.g, 'reference', new Float32Array(65536), 32)
     for (let n = 0; n < 12; n++) e.put(n, new Uint16Array(32))
     const before = buffers.length
-    const c = await gateOn(r.g, e, { costs, drags: false, pace: o.pace })
+    const c = await gateOn(r.g, e, { costs, drags: false, pace: o.pace, submitMs: o.submitMs })
     const words = new Uint32Array(buffers.slice(before).find((b) => b.size === resultsSize(false))!.getMappedRange())
     holding = true
     const rest = () => new Promise((go) => setTimeout(go, 0))
-    /** The submits that have left once everything settled, before and after each answer. */
-    const watch = async (done: Promise<unknown>) => {
+    /** The submits that have left once everything settled, before and after each answer; `tick` runs before an answer. */
+    const watch = async (done: Promise<unknown>, tick?: () => void) => {
       const left = [], ended = done.then(() => true, () => true)
       for (;;) {
         await rest()
         left.push(c.stats.submits)
         if (!answers.length) break
+        tick?.()
         answers.shift()!()
       }
       expect(await ended).toBe(true)
@@ -1546,6 +1556,39 @@ describe('the card on a made-up device', () => {
     expect(calls.slice(from).filter((x) => x.startsWith('copyBufferToBuffer') && x.endsWith(` ${4 * RESULTS}`))).toHaveLength(1)
   })
 
+  it('keeps sixteen submits on their way at most, however short they are', async () => {
+    // the masks alone keep this card from packing
+    const costs: Costs = { ...alone(0.05), masks: { rows: H, ms: 1.2 } }
+    const { c, words, watch } = await patient(costs, { ms: 1.2 })
+    fill(words, [true, false, false, false])
+    const done = c.batch(Array.from({ length: 4 }, () => job(translation(5))))
+    const left = await watch(done)
+    await expect(done).resolves.toHaveLength(4)
+    expect([left[0], left.at(-1)]).toEqual([SERIES, 24])
+  })
+
+  it('a card that packs still has one submit on its way at a time', async () => {
+    // an output of two submits, short enough that both would fit the queue of a card that does not pack
+    const costs: Costs = { ...fast(), pan: { rows: 1, ms: 4 }, 'follows 1+0': { rows: H, ms: 4 } }
+    const { c, words, watch } = await patient(costs, { submitMs: 6 })
+    fill(words, [true])
+    const done = c.batch([job(translation(5))])
+    expect(await watch(done)).toEqual([1, 2, 2])
+    await done
+  })
+
+  it('counts a submit\'s wall from the answer before it, not from when it was sent', async () => {
+    let clock = 0
+    using _clock = vi.spyOn(performance, 'now').mockImplementation(() => clock)
+    const { c, words, watch } = await patient(alone(1.2), { ms: 1.2 })
+    fill(words, [true])
+    const done = c.batch([job(translation(5))])
+    // nine submits leave at once, and an answer comes every 10 ms
+    await watch(done, () => { clock += 10 })
+    await done
+    expect([c.stats.longestWall, c.stats.waitMs]).toEqual([10, 90])
+  })
+
   it('sends an unmeasured piece only to an idle card, and nothing behind it', async () => {
     const costs = alone(1.2)
     delete costs.pan
@@ -1558,12 +1601,33 @@ describe('the card on a made-up device', () => {
     for (const kind of ['prepare', 'masks', 'windows', 'heldRows']) expect(costs[kind]!.told, kind).toHaveLength(2)
   })
 
-  it('sends one piece at a time on a card without timestamps', async () => {
+  it('sends one piece at a time on a card without timestamps, one output a batch', async () => {
     const { c, words, watch } = await patient(alone(1.2), { timestamps: false })
     fill(words, [true])
-    const done = c.batch([job(translation(5))])
+    const done = c.batch(Array.from({ length: 6 }, () => job(translation(5))))
     expect(await watch(done)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 9])
-    await done
+    await expect(done).resolves.toHaveLength(1)
+  })
+
+  it('ends at once when a later answer brings the stop while the oldest still waits', async () => {
+    let stop = false
+    const { c, calls, answers, rest, words } = await patient(alone(1.2), { ms: 1.2, pace: () => { if (stop) throw new Error('film stopped'); return undefined } })
+    fill(words, [true])
+    const from = calls.length
+    const done = c.batch([job(translation(5))])
+    let ended = false
+    done.catch(() => { ended = true })
+    await rest()
+    expect([answers.length, ended]).toEqual([9, false])
+    stop = true
+    answers[4]!()
+    await rest()
+    expect(ended).toBe(true)
+    await expect(done).rejects.toThrow('film stopped')
+    const usage = GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST
+    const waiting = calls.slice(from).flatMap((x) => { const m = /^createBuffer #(\d+) \d+ (\d+)$/.exec(x); return m && Number(m[2]) === usage ? [m[1]!] : [] })
+    expect(waiting).toHaveLength(9)
+    for (const id of waiting) expect(calls).toContain(`destroy #${id}`)
   })
 
   it.for([

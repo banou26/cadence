@@ -43,7 +43,6 @@ describe.for(['default', 'low-power'] as const)('the scout on %s', (power) => {
     expect(answer.differences).toEqual([{}])
     expect(answer.r0?.differing).toBe(0)
     if (power === 'low-power') {
-      expect(answer.longestSubmit).toBeLessThan(100)
       expect(answer.longestStamped).toBeLessThan(100)
       expect(answer.longestGpu).toBeLessThan(60)
     }

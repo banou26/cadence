@@ -24,7 +24,7 @@ type Run = {
   opened?: { kept: number }
   ended?: { why: string, wall: number }
   playWall: number
-  analyst: { starts?: { reads: number[], gate: [number, boolean][] }, stats: { ready: number, against: { found: number, reference: number, both: number, missed: number, added: number }, counts: Record<string, number>, frames: Record<string, number>, spent: Record<string, number>, perFrame: Record<string, number>, longestSubmit: number, uncaptured: string[], probed?: string, ended?: string, info: Record<string, unknown>, bytes: number }, stored: number }
+  analyst: { starts?: { reads: number[], gate: [number, boolean][] }, stats: { ready: number, against: { found: number, reference: number, both: number, missed: number, added: number }, counts: Record<string, number>, frames: Record<string, number>, spent: Record<string, number>, perFrame: Record<string, number>, longestGpu: number, uncaptured: string[], probed?: string, ended?: string, info: Record<string, unknown>, bytes: number }, stored: number }
   failures: { analyst?: string }
   player?: { final: { convertedAt: number[], totals: { late: number, dropped: number } } }
 }
@@ -414,7 +414,8 @@ describe.skipIf(!have).for(['default', 'low-power'] as const)('the analyst, %s a
     expect(r.failures.analyst).toBeUndefined()
     expect(r.ended?.why).toMatch(/seeds cost/)
     expect(r.ended!.wall - r.playWall).toBeLessThan(10_000)
-    expect(r.analyst.stats.longestSubmit).toBeLessThan(100)
+    expect(r.analyst.stats.longestGpu).toBeGreaterThan(0)
+    expect(r.analyst.stats.longestGpu).toBeLessThan(100)
     expect(r.analyst.stats.uncaptured).toEqual([])
   })
 })

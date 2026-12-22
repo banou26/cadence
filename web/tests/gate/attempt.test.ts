@@ -637,13 +637,15 @@ describe('judged by a policy', () => {
   })
 
   it('a whole instant over which a graphic could not be kept in place: held as its fault, over 16 pixels in a window', async () => {
-    // Output 5 lies at t = 2. An output between two source frames has a row for that (`border blob`).
     const instants = Array.from({ length: 100 }, (_, k) => 2 * k / 5)
-    const doubted = (n: number, policy = DEFAULT) => run({ ...shotOf(40), instants }, { readOf: (k) => ({ apart: 2e5, ...(k === 5 && { doubtMost: n }) }) }, { policy })
+    // output 5 lies at t = 2
+    const doubted = (n: number, policy = DEFAULT, at = 5) => run({ ...shotOf(40), instants }, { readOf: (k) => ({ apart: 2e5, ...(k === at && { doubtMost: n }) }) }, { policy })
     const { a } = await doubted(17)
     expect(a.verdict).toBe('moved')
     expect(a.held!.map((h) => [h.k, h.t, h.check, h.why])).toEqual([[5, 2, 'fault', 'a moving picture torn at its edge: 17 pixels that no other frame shows, in one window of a whole instant, over 16']])
     expect((await doubted(16)).a.held).toEqual([])
+    // an output between two source frames has a row for that
+    expect((await doubted(17, DEFAULT, 6)).a.held!.map((h) => [h.k, h.check])).toEqual([[6, 'torn']])
     // a policy that holds nothing judges the shot as before
     expect((await doubted(17, TODAY)).a).toMatchObject({ stage: 'judged', held: [] })
   })

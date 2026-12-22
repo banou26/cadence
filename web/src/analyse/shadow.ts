@@ -843,7 +843,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
           const seen = live ? await o.graphic() : { pixels: 0 }
           longestGpu = Math.max(longestGpu, o.stats.longestGpu)
           const zone = seen.pixels > GRAPHIC ? seen.zone : undefined
-          if (tapOn()) tapStage('graphic', { pixels: seen.pixels, kept: !!zone })
+          if (tapOn()) tapStage('graphic', { pixels: seen.pixels, zone })
           const graphic = seen.pixels > GRAPHIC && !zone && banded.order[0] === 'moved' && v.share >= IDENTITY
           const autoRefusal = graphic ? 'a graphic keeps its place over the moving picture' : banded.order[0] !== 'moved' ? banded.reason : undefined
           const declined = (deferred?: Linked) =>

@@ -25,6 +25,7 @@ import { i420Layout, sourceSize } from '../source/size.ts'
 import { tapForget, tapHashes, tapOn, tapSha, tapStage } from '../stages.ts'
 import { planeWindow } from './planes.ts'
 import { jointOf, MARGIN, outputSpan, PIECE, pieceAt, type Piece } from './pieces.ts'
+import { prices } from './price.ts'
 import { independentLimit, selectShot } from './selection.ts'
 import { displayLead, feedOf, frameOffset, timeAt } from './window.ts'
 
@@ -84,13 +85,12 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
   const { bytes } = i420Layout(sourceSize(stream.track.config), stream.track.depth)
   const saved = planeWindow(bytes, readers * 640 * 1024 * 1024, readers * 120)
   const timing = timingFor(SUBMIT_MS)
+  const price = prices(() => performance.now())
   let next = -1
   let discardUntilCut = false
-  let late: { epoch: number, until: number, elapsed: number, count: number } | undefined
   let frames: GPUBuffer[] = []
   type Long = {
-    shot: number, shotStart: number, from: number, done: number, moved: number,
-    cost?: { epoch: number, seconds: number }, previous?: Shot,
+    shot: number, shotStart: number, from: number, done: number, moved: number, previous?: Shot,
   }
   let long: Long | undefined
   // Several sections can run back to back in one decode group. Some GPU processes
@@ -134,37 +134,31 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
     const final = part ? part.end : stream.complete && b === stream.next - 1
     const last = timeAt(stream, part?.core[1] ?? b)!
     let deadline = final ? Math.max(start, last - 1) : start
+    // Only the last stage can run into playback. Keep at least half the pan and a second
+    // of video for the handoff, and never spend over two extra seconds before the next shot.
+    const latest = final ? deadline : Math.max(start, Math.min(start + 2, (start + last) / 2, last - 1))
     const wanted = () => {
       const { time, playing, pieces } = hooks.head()
       return hooks.active() && (!part || !!pieces) && (!playing || time < deadline)
     }
-    // Only the last stage can run into playback. Keep at least half the pan and a second
-    // of video for the handoff, and never spend over two extra seconds before the next shot.
-    let checking = false
+    let checking: number | undefined
     const beginGate = () => {
       if (!wanted()) return false
-      checking = true
-      if (!final) deadline = Math.max(start, Math.min(start + 2, (start + last) / 2, last - 1))
+      checking = performance.now()
+      deadline = latest
       return true
     }
     if (!wanted()) return original('already playing')
     const began = hooks.head()
     const count = b - a + 1
-    const cost = part && long?.cost
-    if (cost && cost.epoch === began.epoch && began.playing && (deadline - began.time) / began.rate < cost.seconds) {
-      return original('not enough time')
-    }
-    // An overrun can leave every following check short of time. Spend the measurement
-    // once, on the same uninterrupted clock, and never project beyond the observed cost.
-    if (late && (began.epoch !== late.epoch || began.time >= late.until)) late = undefined
-    if (late && !final && began.playing && count > 3 && start - began.time < late.elapsed * Math.min(1, count / late.count)) {
-      late = undefined
-      return original('not enough time')
-    }
-    const overrun = (done: typeof began) => {
-      const elapsed = done.time - began.time
-      return !final && began.playing && done.playing && began.epoch === done.epoch && done.time >= start && elapsed > 0
-        ? { epoch: done.epoch, until: done.time + elapsed, elapsed, count } : undefined
+    // Work on a pan that playback reaches first is lost, and the pans behind it lose their time too.
+    // So begin no shot that could not be finished in time if it were a pan.
+    const pan = began.playing && count > 3 ? price.pan(count) : undefined
+    const before = (time: number) => (time - began.time) / began.rate * 1000
+    if (pan && (pan.linked > before(deadline) || pan.checked > before(latest))) return original('not enough time')
+    // A hidden tab can hold a stage up for minutes. The clock then changes its epoch.
+    const took = (...reading: Parameters<typeof price.took>) => {
+      if (hooks.head().epoch === began.epoch) price.took(...reading)
     }
     if (tapOn()) {
       const planes: string[] = []
@@ -172,7 +166,9 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       tapStage('planes', { frames: planes })
       tapStage('luma16', { frames: await tapHashes(g.device, luma) })
     }
+    const searching = performance.now()
     const s = await sc.run(luma, undefined, { seeds: true, keep: true, deferStill: true })
+    took('pair', performance.now() - searching, s.searched ?? 0)
     if (tapOn()) {
       tapStage('noise', s.noise ?? null)
       tapStage('candidates', { verdict: s.verdict, stride: s.stride ?? null, allows: s.allows ?? null, pairs: s.pairs ?? null })
@@ -184,6 +180,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
     }
     // On a long shot, read only the missing prefix again. All following pictures have
     // already passed the scan decoder’s checks and stay in the window until judgment ends.
+    const linking = performance.now()
     source.feed.planes ??= (feed, options) => frameReader(feed, options, 'i420')
     const feed = saved.source(source.feed, source.base, a, b)
     const sh = await shadowOn(g, feed, hooks.yield, {
@@ -203,23 +200,19 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       const j = await sh.judge(a, b, -source.base, s, wanted, 'float32', {
         span, instants, submitMs: SUBMIT_MS, inTime: beginGate, due: wanted, room: () => () => {},
       })
+      // An order reached, or a check begun, had the whole linking. Any other end but playback's came early.
+      const done = performance.now()
+      if (checking !== undefined || j.order || j.stage === 'left') {
+        took('linked', (checking ?? done) - linking, count, j.stage !== 'left')
+      }
+      if (checking !== undefined) took('checked', done - checking, count, j.gate?.verdict === 'moved')
       if (tapOn()) gateHeld = j.gate?.held
       if (j.stage === 'failed' || j.gate?.end === 'failed') throw new Error(j.gate?.why ?? j.reason)
       const entry = j.gate && measuredEntry(j.gate, span, stream.track.depth)
-      if (!wanted()) {
-        // A gate that used its full allowance can leave the next shot just as late as an approval.
-        if (checking && hooks.active()) late = overrun(hooks.head())
-        return original('already playing')
-      }
+      if (!wanted()) return original('already playing')
       const m = entry?.moved ?? entry?.tried
       const independentShare = j.order?.share
       if (!entry || !m) {
-        // A completed motion check can regain time even when it finds no pan.
-        // A refused read or an interrupted search says nothing about the pace.
-        if (late && ['none', 'slow', 'under', 'layers', 'band', 'still'].includes(j.stage)) {
-          const elapsed = hooks.head().time - began.time
-          if (elapsed > 0 && elapsed < last - start) late = undefined
-        }
         const reason = j.gate?.verdict === 'moved' ? 'incomplete motion check' : j.gate?.why ?? j.reason
         if (!part && j.deferred && independentShare !== undefined && !j.deferred.tracks.some((t) => t.model === 'homography')) {
           const deferred = { span, linked: j.deferred, share: independentShare, reason }
@@ -230,15 +223,14 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       if (m.tracks.some((t) => t.model === 'homography')) return original('unsupported transform')
       const checked = { ...entry, independentShare, autoRefusal: j.autoRefusal }
       const shot = selectShot(checked, offset, 'auto')
-      const done = hooks.head()
-      late = shot ? overrun(done) : undefined
+      const { playing, time, rate } = hooks.head()
       // WebCodecs has one shared window. Only lend it to the renderer when uploads can
       // start now, so an early approval cannot evict the next shot's analysis frames.
-      const immediate = stream.planes || final || (done.playing && start < done.time + displayLead(done.rate, stream.track))
+      const immediate = stream.planes || final || (playing && start < time + displayLead(rate, stream.track))
       return {
         first: a, last: b, reason: shot ? 'moved' : j.autoRefusal ?? j.gate?.why ?? j.reason, shot, checked, independentShare,
         take: !part && immediate ? () => saved.take(a, b) : undefined,
-        offer: !part && !immediate && !done.playing ? () => saved.offer(a, b) : undefined,
+        offer: !part && !immediate && !playing ? () => saved.offer(a, b) : undefined,
       }
     } finally {
       sh.destroy()
@@ -257,21 +249,11 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       const wait = hooks.yield()
       if (wait) await wait
       if (!hooks.active()) return
-      const epoch = part ? hooks.head().epoch : 0
-      const began = part ? performance.now() : 0
       const r = await judge(range, part)
       if (part && long) {
         r.first = part.core[0]
         r.last = part.core[1]
         r.piece = { ...part, shotStart: long.shotStart }
-        const seconds = (performance.now() - began) / 1000
-        // A hidden tab can suspend a measurement for minutes. Do not charge that wait
-        // to every remaining section when playback resumes.
-        if (epoch !== hooks.head().epoch) long.cost = undefined
-        else if (r.reason !== 'not enough time') {
-          const prior = long.cost?.epoch === epoch ? long.cost.seconds : 0
-          long.cost = { epoch, seconds: r.reason === 'already playing' ? Math.max(prior, seconds) : seconds }
-        }
         long.done++
         if (r.shot) long.moved++
         if (tapOn()) {

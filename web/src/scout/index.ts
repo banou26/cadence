@@ -38,8 +38,10 @@ export type Scouted = {
   noise?: Noise
   stride?: number
   pairs?: Linked[]
-  /** What the candidates allow (tracks.reach); absent on a shot ended before the seeds. */
+  /** What the candidates allow (tracks.reach), and how many pairs were searched for them; absent on a shot ended
+   * before the seeds. */
   allows?: number
+  searched?: number
   /** Only when asked (`keep`): the decisive count of each cell (0 .. 16), K x 135 x 240 u32 a pair; the caller destroys. */
   cells?: GPUBuffer[]
   waits: number
@@ -215,7 +217,7 @@ export const scout = async (g: Gpu, pace: Pace = pacer(), before?: BeforeSubmit)
         m4,
         free,
         bound: bound && { tau: bound.tau, stride: bound.stride, counts: bCounts, mean, source: bound.source },
-        ...(found && { noise: found.noise, stride: found.stride, pairs: found.pairs, allows: found.allows, cells: found.cells }),
+        ...(found && { noise: found.noise, stride: found.stride, pairs: found.pairs, allows: found.allows, searched: found.searched, cells: found.cells }),
         ms: { wall, gpu, longest: settled.longest },
         waits: settled.waits,
         submits: settled.submits,

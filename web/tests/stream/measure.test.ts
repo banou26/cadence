@@ -20,7 +20,7 @@ const state = vi.hoisted(() => ({
   reader: vi.fn(),
   exact: true, native: true, open: true, live: 0, fail: false, cuts: new Set<number>(),
   checked: [] as number[][], partial: false, end: 'judged', now: -1,
-  stop: undefined as 'under' | 'unreadable' | undefined,
+  stop: undefined as 'under' | 'unreadable' | 'left' | undefined,
   epoch: 0, playing: true, sources: 0, closed: 0, shifts: [] as number[],
   gate: undefined as ((first: number, ask: GateAsk) => void) | undefined,
   mode: 'auto' as CadenceMode, limits: [] as (number | undefined)[], extra: false,
@@ -30,6 +30,7 @@ const state = vi.hoisted(() => ({
   later: vi.fn(), dispose: vi.fn(), defer: false, refuseFrom: -1, verifiedBeforeRefusal: 1,
   host: undefined as unknown, exactArgs: [] as unknown[][],
   pieces: false, peak: 0, heldDuringGate: [] as number[], luma: [] as number[][],
+  search: undefined as ((frames: number) => number) | undefined,
 }))
 vi.mock('../../src/source/decode.ts', async (load) => ({
   ...await load<typeof import('../../src/source/decode.ts')>(), frameReader: state.reader,
@@ -100,7 +101,7 @@ vi.mock('../../src/scout/index.ts', () => ({ scout: async (_g: Gpu, pace: Pace) 
       for (let i = 0; i < 16; i++) pace.took(name, 16, 0.3, true, true)
     }
     state.batchSizes.push(stages.map((name) => pace.size(name, 120)))
-    return { verdict: 'goes on', pairs: [], noise: {}, stride: 1 }
+    return { verdict: 'goes on', pairs: [], noise: {}, stride: 1, searched: state.search?.((_frames as unknown[]).length) }
   },
 }) }))
 vi.mock('../../src/analyse/shadow.ts', () => ({
@@ -128,7 +129,7 @@ vi.mock('../../src/analyse/shadow.ts', () => ({
       }
       const outputs = Array.from({ length: span.outputs - Number(state.partial) }, () => [0])
       const entry = { ...span, verdict: 'moved', moved: { tracks: [], tau: 0.03, lead: 0, readings: { outputs } } }
-      return { ...extra, stage: 'moved', gate: { entry, end: state.end, verdict: 'moved', outputs: span.outputs, kind: { native: state.native, format: 'I420', matrix: 'bt709' } } }
+      return { ...extra, stage: 'moved', gate: { entry, end: state.end, verdict: state.end === 'judged' ? 'moved' : 'repeat', outputs: span.outputs, kind: { native: state.native, format: 'I420', matrix: 'bt709' } } }
     },
     gated: (...args: unknown[]) => state.later(feed, ...args),
     destroy: state.dispose,
@@ -155,6 +156,7 @@ beforeEach(() => {
   state.heldDuringGate = []
   state.luma = []
   state.gate = undefined
+  state.search = undefined
   state.stop = undefined
   state.inspect = undefined
   state.buffers.mockReset()
@@ -367,103 +369,117 @@ describe('a fresh analysis of the player’s stream', () => {
     }
   })
 
-  it.for(['same run', 'interrupted', 'seek', 'paused', 'shorter', 'expired', 'final'])(
-    'uses the cost of a late pan only for nearby work on the same clock (%s)', async (kind) => {
-      const { s, reader, decisions } = await setup()
-      state.now = kind === 'expired' ? 0.9 : 0.1
-      const count = kind === 'shorter' ? 24 : 72
-      state.cuts = new Set([24, 96, 96 + count])
-      state.gate = (a, ask) => {
-        if (a !== 24) return
-        expect(ask.inTime({ count: 72, moving: 1, proofs: 0 })).toBe(true)
-        if (kind === 'interrupted') state.epoch++
-        state.now = 2.35
+  describe('begins only what could be ready in time as a pan', () => {
+    // Two pans of 48 frames, at 0 and at 2 seconds. The first one shows what a pan costs: 47 searched pairs at 20 ms,
+    // then 48 frames linked at 50 ms and checked at 60 ms. That is 3.34 s to the last link and 6.22 s to the last
+    // picture. The second pan can be checked until 2.958 s, a second before its last frame.
+    const second = async (lead: number, o: {
+      link?: number, check?: number, rate?: number, final?: boolean, frames?: number,
+      searching?: () => void, between?: () => void,
+      /** What ends the first pan's linking or checks early, and after how many ms more. */
+      stopped?: (ask: GateAsk) => number | undefined,
+    } = {}) => {
+      let wall = 0
+      const clock = vi.spyOn(performance, 'now').mockImplementation(() => wall)
+      const { link = 50, check = 60, frames = 48 } = o
+      state.now = -20
+      state.cuts = new Set(o.final ? [48] : [48, 48 + frames])
+      state.search = (n) => {
+        wall += 20 * (n - 1)
+        o.searching?.()
+        return n - 1
       }
-      append(s, [...group(0, 96), ...group(96, count), ...(kind === 'final' ? [] : group(96 + count, 72))], true)
-      await reader.scan(s.groups[0]!)
-      await reader.scan(s.groups[1]!)
-      expect(decisions[1]?.shot?.frames).toEqual([24, 95])
-      if (kind === 'seek') state.epoch++
-      if (kind === 'paused') state.playing = false
-      if (kind === 'expired') state.now = 3.96
-      if (s.groups[2]) await reader.scan(s.groups[2])
-      if (kind === 'same run') {
-        expect(decisions[2]?.reason).toBe('not enough time')
-        expect(state.checked.map(([a]) => a)).toEqual([24, 168])
-      } else {
-        expect(decisions[2]?.shot?.frames).toEqual([96, 96 + count - 1])
-      }
-      await reader.destroy()
-      expect(state.live).toBe(0)
-    })
-
-  it('a late approval can pass over only one nearby shot, even when the next one also looks too expensive', async () => {
-    const { s, reader, decisions } = await setup()
-    state.now = 0.25
-    state.cuts = new Set([120, 192, 216, 264])
-    state.gate = (a, ask) => {
-      if (a !== 120) return
-      expect(ask.inTime({ count: 72, moving: 1, proofs: 0 })).toBe(true)
-      state.now = 6.3
-    }
-    append(s, group(0, 288), true)
-    await reader.scan(s.groups[0]!)
-    expect(decisions.map((d) => d.reason)).toEqual(['already playing', 'moved', 'not enough time', 'moved', 'moved'])
-    expect(state.checked.map(([a]) => a)).toEqual([120, 216, 264])
-    await reader.destroy()
-    expect(state.live).toBe(0)
-  })
-
-  it.for(['faster', 'slow', 'unreadable', 'unchanged clock'] as const)(
-    'reconsiders an overrun after another motion check (%s)', async (kind) => {
-      const { s, reader, decisions } = await setup()
-      state.now = 0.25
-      state.cuts = new Set([120, 240, 264, 336])
-      state.gate = (a, ask) => {
+      state.gate = (first, ask) => {
         state.stop = undefined
         state.end = 'judged'
-        if (a === 120) {
-          expect(ask.inTime({ count: 120, moving: 1, proofs: 0 })).toBe(true)
-          state.now = 7.01
-          state.end = 'left'
-          expect(ask.due()).toBe(false)
-        } else if (a === 240) {
-          state.now += kind === 'slow' ? 1.1 : kind === 'unchanged clock' ? 0 : 0.5
-          state.stop = kind === 'unreadable' ? 'unreadable' : 'under'
+        wall += link * 48
+        const more = first === 0 ? o.stopped?.(ask) : undefined
+        if (more !== undefined) {
+          wall += more
+          return
         }
+        expect(ask.inTime({ count: 48, moving: 1, proofs: 0 })).toBe(true)
+        wall += check * 48
       }
-      append(s, group(0, 372), true)
-      await reader.scan(s.groups[0]!)
-      expect(decisions[1]?.reason).toBe('already playing')
-      expect(decisions[2]?.reason).toBe(kind === 'unreadable' ? 'unreadable' : 'under')
-      expect(decisions[3]?.reason).toBe(kind === 'faster' ? 'moved' : 'not enough time')
-      expect(decisions[4]?.reason).toBe('moved')
-      await reader.destroy()
-      expect(state.live).toBe(0)
+      const { s, reader, decisions } = await setup(0, (d) => {
+        if (d.first !== 0) return
+        state.now = 2 - lead
+        o.between?.()
+      }, o.rate)
+      try {
+        append(s, [...group(0, 48), ...group(48, frames), ...(o.final ? [] : group(48 + frames, 24))], true)
+        for (const g of s.groups) await reader.scan(g)
+        expect(decisions[1]).toMatchObject({ first: 48, last: 47 + frames })
+        return decisions[1]!.reason
+      } finally {
+        clock.mockRestore()
+        await reader.destroy()
+        expect(state.live).toBe(0)
+      }
+    }
+
+    it.for([
+      { what: 'its pictures are checked just in time', lead: 5.27, reason: 'moved' },
+      { what: 'its pictures would be checked too late', lead: 5.25, reason: 'not enough time' },
+      { what: 'it is linked just before playback reaches it', lead: 3.35, check: 5, reason: 'moved' },
+      { what: 'playback would reach it before it is linked', lead: 3.33, check: 5, reason: 'not enough time' },
+      { what: 'at double speed there is just enough time', lead: 11.49, rate: 2, reason: 'moved' },
+      { what: 'at double speed there is too little', lead: 11.47, rate: 2, reason: 'not enough time' },
+      { what: 'the last shot is linked and checked within itself', lead: 5.27, final: true, reason: 'moved' },
+      { what: 'the last shot would run over its own end', lead: 5.25, final: true, reason: 'not enough time' },
+      // 96 frames until 5.958 s: 47 pairs and 24 more searched, 4.8 s of linking and 5.76 s of checks. The last shot has
+      // until a second before its end, any other one until the middle.
+      { what: 'a long last shot has until its last second', lead: 9.03, final: true, frames: 96, reason: 'moved' },
+      { what: 'a long last shot starts too late even for that', lead: 9.01, final: true, frames: 96, reason: 'not enough time' },
+      { what: 'a long shot before a cut has until its middle', lead: 10.01, frames: 96, reason: 'moved' },
+      { what: 'a long shot before a cut starts too late', lead: 9.99, frames: 96, reason: 'not enough time' },
+    ])('$what', async ({ lead, reason, ...o }) => {
+      expect(await second(lead, o)).toBe(reason)
     })
 
-  it.for(['expired check', 'expired search', 'interrupted', 'final'] as const)(
-    'can recover after the running check misses its deadline (%s)', async (kind) => {
-      const { s, reader, decisions } = await setup()
-      state.now = 1.2
-      state.cuts = new Set(kind === 'final' ? [132, 240] : [132, 240, 300, 390])
-      state.gate = (a, ask) => {
-        if (a !== 132) { state.end = 'judged'; return }
-        if (kind !== 'expired search') expect(ask.inTime({ count: 108, moving: 1, proofs: 0 })).toBe(true)
-        if (kind === 'interrupted') state.epoch++
-        state.now = 7.51
-        state.end = 'left'
-        expect(ask.due()).toBe(false)
-      }
-      append(s, group(0, kind === 'final' ? 300 : 420), true)
-      await reader.scan(s.groups[0]!)
-      expect(decisions[1]?.reason).toBe('already playing')
-      expect(decisions[1]?.shot).toBeUndefined()
-      expect(decisions[2]?.reason).toBe(kind === 'expired check' ? 'not enough time' : 'moved')
-      if (kind !== 'final') expect(decisions[3]?.shot?.frames).toEqual([300, 389])
-      await reader.destroy()
-      expect(state.live).toBe(0)
+    it('begins anything while the video is paused', async () => {
+      expect(await second(0.1, { between: () => { state.playing = false } })).toBe('moved')
     })
+
+    it('leaves three frames to the search, which needs no time for them', async () => {
+      expect(await second(0.1, { frames: 3 })).toBe('moved')
+    })
+
+    it('counts no stage that a hidden tab interrupted', async () => {
+      // Nothing is known after a search that was interrupted.
+      expect(await second(0.1, { searching: () => { state.epoch++ } })).toBe('moved')
+      // After a whole search the other stages are priced by it: 1.9 s to the last link, 3.196 s to the last picture.
+      const stopped = () => { state.epoch++; return undefined }
+      expect(await second(2.25, { stopped })).toBe('moved')
+      expect(await second(2.23, { stopped })).toBe('not enough time')
+    })
+
+    it('learns from a pan that playback reached while it was linked', async () => {
+      const stopped = () => {
+        state.now = 0
+        state.stop = 'left'
+        return 0
+      }
+      // 2.4 s of linking and no end: at least 50 ms a frame. The checks are priced by the search, at 27 ms.
+      expect(await second(3.69, { stopped })).toBe('moved')
+      expect(await second(3.67, { stopped })).toBe('not enough time')
+      // Cut short after 0.24 s it tells nothing. The search prices both stages: 3.196 s to the last picture.
+      expect(await second(2.25, { stopped, link: 5 })).toBe('moved')
+      expect(await second(2.23, { stopped, link: 5 })).toBe('not enough time')
+    })
+
+    it('learns nothing from checks that playback cut short early', async () => {
+      const stopped = (ask: GateAsk) => {
+        ask.inTime({ count: 48, moving: 1, proofs: 0 })
+        state.now = 1
+        state.end = 'left'
+        return 48
+      }
+      // the linking counts, at 50 ms a frame, and the search prices the checks
+      expect(await second(3.69, { stopped })).toBe('moved')
+      expect(await second(3.67, { stopped })).toBe('not enough time')
+    })
+  })
 
   it('measures identical instants when the remuxer seeks to a preceding odd frame', async () => {
     const { s, reader, decisions } = await setup(3)
@@ -560,31 +576,40 @@ describe('a fresh analysis of the player’s stream', () => {
     expect(state.live).toBe(0)
   })
 
-  it.for(['normal', 'fast', 'paused', 'changed during', 'changed after'] as const)(
-    'uses a long section’s measured wall time only on its uninterrupted clock (%s)', async (kind) => {
-      state.pieces = true
-      let time = 0
-      const wall = vi.spyOn(performance, 'now').mockImplementation(() => time)
-      const { s, reader, decisions } = await setup(0, (d) => {
-        if (d.first === 0 && kind === 'changed after') state.epoch++
-      }, kind === 'normal' ? 1 : 2)
-      state.gate = (a) => {
-        if (a !== 0) return
-        time += 4000
-        if (kind === 'changed during') state.epoch++
-        if (kind === 'paused') state.playing = false
-      }
-      try {
-        append(s, [...group(0, 360), ...group(360, 6), ...group(366, 48)])
-        for (const group of s.groups) await reader.scan(group)
-        // The second core is six media seconds ahead, three seconds at double speed.
-        expect(decisions.map((d) => d.reason)).toEqual(['moved', kind === 'fast' ? 'not enough time' : 'moved'])
-        expect(state.luma).toHaveLength(kind === 'fast' ? 1 : 2)
-      } finally {
-        wall.mockRestore()
-        await reader.destroy()
-      }
-    })
+  it.for([
+    // The second core starts six seconds ahead, three at double speed. Linking its 168 frames takes 3.7 s at the price
+    // of the first, and only 1.2 s at the price of the search.
+    { what: 'normal', reason: 'moved' }, { what: 'fast', reason: 'not enough time' }, { what: 'paused', reason: 'moved' },
+    { what: 'changed during', reason: 'moved' }, { what: 'changed after', reason: 'not enough time' },
+  ])('prices the sections of a long shot like any other shot ($what)', async ({ what, reason }) => {
+    state.pieces = true
+    let wall = 0
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => wall)
+    const { s, reader, decisions } = await setup(0, (d) => {
+      if (d.first === 0 && what === 'changed after') state.epoch++
+    }, what === 'normal' ? 1 : 2)
+    state.search = () => {
+      wall += 200
+      return 40
+    }
+    state.gate = (a, ask) => {
+      if (a !== 0) return
+      wall += 20 * 144
+      ask.inTime({ count: 144, moving: 1, proofs: 0 })
+      wall += 20 * 144
+      if (what === 'changed during') state.epoch++
+      if (what === 'paused') state.playing = false
+    }
+    try {
+      append(s, [...group(0, 360), ...group(360, 6), ...group(366, 48)])
+      for (const group of s.groups) await reader.scan(group)
+      expect(decisions.map((d) => d.reason)).toEqual(['moved', reason])
+      expect(state.luma).toHaveLength(reason === 'moved' ? 2 : 1)
+    } finally {
+      clock.mockRestore()
+      await reader.destroy()
+    }
+  })
 
   it.for([361, 383, 384, 385, 504, 2009])('uses the true end exactly once at %i frames', async (n) => {
     state.playing = false

@@ -26,7 +26,8 @@ export type Linked = { a: number, b: number, skipped: boolean, B: number, candid
 /** tracks._noise: the threshold, whether the shot steps, which picks move (undefined: cannot, m4 under MOVES), and tau
  * after each round. */
 export type Noise = { tau: number, stepped: boolean, picks: number[], moves: boolean[], gains: (number | undefined)[], rounds: number[] }
-export type Found = { noise: Noise, stride: number, pairs: Linked[], allows: number, cells?: GPUBuffer[] }
+/** `searched`: the pairs of frames whose moves were searched, the search's whole cost. */
+export type Found = { noise: Noise, stride: number, pairs: Linked[], allows: number, searched: number, cells?: GPUBuffer[] }
 
 const CELLS = 32400
 const SLOT_BYTES = 112 * 16
@@ -507,6 +508,7 @@ export const seedsOn = async (g: Gpu) => {
     const seeds: (Seed[] | undefined)[] = linked.map(([a], q) => (skipped[q] ? undefined : stride === 1 ? pickSeeds.get(a) : undefined))
     const todo = linked.map((_, q) => q).filter((q) => !skipped[q] && !seeds[q])
     const made = await seedsFor(frames, todo.map((q) => linked[q]!), sub, tally)
+    const searched = pickSeeds.size + todo.length
     todo.forEach((q, i) => { seeds[q] = made[i]!.seeds })
     const { result, cells } = await pairsPasses(frames, seeds.map((s) => s ?? []), linked, nz.tau, keep, sub, tally, debug)
     const pairs = linked.map(([a, b], q): Linked => ({
@@ -514,7 +516,7 @@ export const seedsOn = async (g: Gpu) => {
       candidates: result[q] ?? [{ model: 'identity', matrix: IDENTITY_MATRIX, support: POINTS - made0.fails[q]! }],
     }))
     const allows = reachOf(pairs.map((p) => (p.candidates.length > 1 ? Math.max(...p.candidates.slice(1).map((c) => c.support)) : undefined)))
-    return { noise: nz, stride, pairs, allows, cells }
+    return { noise: nz, stride, pairs, allows, searched, cells }
   }
 
   return { run, seedsFor, noise, bounds, pairsPasses }

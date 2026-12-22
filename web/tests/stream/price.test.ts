@@ -1,0 +1,78 @@
+import { describe, expect, it } from 'vite-plus/test'
+import { prices } from '../../src/stream/price.ts'
+
+const start = () => {
+  let time = 0
+  return { price: prices(() => time), at: (ms: number) => { time = ms } }
+}
+
+describe('what a pan takes on this device', () => {
+  it('knows nothing before a search was timed', () => {
+    const { price } = start()
+    expect(price.pan(48)).toBeUndefined()
+    price.took('linked', 100, 10)
+    price.took('checked', 100, 10)
+    expect(price.pan(48)).toBeUndefined()
+  })
+
+  it('prices linking and checking by the search until it has seen them', () => {
+    const { price } = start()
+    price.took('pair', 470, 47)
+    // 47 pairs at 10 ms, 48 frames at 10 and at 13.5
+    expect(price.pan(48)).toEqual({ linked: 470 + 480, checked: 470 + 480 + 648 })
+    price.took('linked', 960, 48)
+    expect(price.pan(48)).toEqual({ linked: 470 + 960, checked: 470 + 960 + 648 })
+    price.took('checked', 240, 48)
+    expect(price.pan(48)).toEqual({ linked: 470 + 960, checked: 470 + 960 + 240 })
+  })
+
+  it('counts the pairs a pan of any length has searched', () => {
+    const { price } = start()
+    for (const stage of ['pair', 'linked', 'checked'] as const) price.took(stage, 100, 100)
+    const pairs = (n: number) => price.pan(n)!.linked - n
+    // Up to 48 frames every pair of neighbours. Longer ones skip frames, and 24 neighbours set the threshold.
+    expect([4, 48, 49, 96, 97, 168, 360].map(pairs)).toEqual([3, 47, 24 + 24, 47 + 24, 24 + 24, 41 + 24, 44 + 24])
+  })
+
+  it('takes the middle one of the last three readings', () => {
+    const { price } = start()
+    // a frame's linking is priced as one pair here
+    const pair = () => price.pan(48)!.linked / (47 + 48)
+    for (const ms of [10, 100, 20]) price.took('pair', ms * 47, 47)
+    expect(pair()).toBeCloseTo(20)
+    price.took('pair', 5 * 47, 47)
+    expect(pair()).toBeCloseTo(20)
+    price.took('pair', 5 * 47, 47)
+    expect(pair()).toBeCloseTo(5)
+  })
+
+  it('forgets a reading after a minute, so one bad stretch cannot stop the analysis for good', () => {
+    const { price, at } = start()
+    price.took('pair', 47_000, 47)
+    at(59_999)
+    expect(price.pan(48)).toBeDefined()
+    price.took('checked', 48, 48)
+    at(60_000)
+    expect(price.pan(48)).toBeUndefined()
+  })
+
+  it('ignores a search too short to tell, and an empty one', () => {
+    const { price } = start()
+    price.took('pair', 500, 11)
+    price.took('pair', 500, 0)
+    price.took('pair', 0, 47)
+    expect(price.pan(48)).toBeUndefined()
+    price.took('pair', 120, 12)
+    expect(price.pan(48)).toBeDefined()
+  })
+
+  it('takes a stage cut short only as a price that is higher than the one it has', () => {
+    const { price } = start()
+    price.took('pair', 470, 47)
+    const checks = () => { const p = price.pan(48)!; return (p.checked - p.linked) / 48 }
+    price.took('checked', 48, 48, false)
+    expect(checks()).toBeCloseTo(13.5)
+    price.took('checked', 48 * 40, 48, false)
+    expect(checks()).toBeCloseTo(40)
+  })
+})

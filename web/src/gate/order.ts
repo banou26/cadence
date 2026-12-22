@@ -24,6 +24,9 @@ export const AUTO_SHARE = 0.03
  * with credits, lyrics, a caption, name plates, black bars, lights or figures the camera follows had over 3,900, the others
  * 121 at most. */
 export const GRAPHIC = 256
+/** Frames of camera move, six seconds, past which the SAMPLE samples can miss a second credit that is shown for a second and
+ * a half: it would shake beside the one kept in place. */
+export const LONG = 18 * SAMPLE
 
 const cornersOf = ([h, w]: [number, number]): [number, number][] => [[0, 0], [w - 1, 0], [0, h - 1], [w - 1, h - 1]]
 

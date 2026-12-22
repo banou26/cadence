@@ -43,14 +43,15 @@ vi.mock('../../src/gate/evidence.ts', () => ({ orderOn: mock.order, NO_NOISE: mo
  * track `step` / 2 px every frame; `limit` the shadow's independentLimit (the live player's: undefined in Auto, 1 in
  * Keep); `local` (default true); `bands` the shadow's option; (samplings1 repair) `weak`: one weak rigid chain (support
  * 0.0007, under REF.SUPPORT) that solves to a track moving `weak` px a frame, the one track whose fronts count `front`;
- * `graphic`: the pixels that keep their place over the moving picture; `zone`: the blocks near them, of text or a logo. */
+ * `graphic`: the pixels that keep their place over the moving picture; `zone`: the blocks near them, of text or a logo;
+ * `count`: the shot's frames, 40 unless given. */
 type Bounds = {
   front?: number, support?: number, jump?: number, limit?: () => number | undefined, local?: boolean, bands?: OrderBands,
-  weak?: number, reuse?: boolean, aligned?: number[], filtered?: boolean, graphic?: number, zone?: Uint32Array,
+  weak?: number, reuse?: boolean, aligned?: number[], filtered?: boolean, graphic?: number, zone?: Uint32Array, count?: number,
 }
 
 const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 'defer' | 'still' | 'noise' | 'grid' | 'conflict' | 'force' = 'pass', extra = 0, stationary = false, o: Bounds = {}) => {
-  const count = 40, base = 101
+  const count = o.count ?? 40, base = 101
   const r = recorder()
   Object.assign(r.device, { limits: { maxBufferSize: 1 << 26 } })
   const frames = planeWindow(4, 4 * (count - prefix))
@@ -357,6 +358,14 @@ describe('Auto\'s own limit on the live path', () => {
     const { result } = await at(p, { graphic: 257, zone: new Uint32Array([3]) })
     expect(result.stage).toBe('moved')
     expect(result.autoRefusal).toBeUndefined()
+  })
+
+  it('text over a camera move of more than six seconds: original from 0.5 percent up, where the samples can miss more of it', async () => {
+    const o = { graphic: 257, zone: new Uint32Array([3]) }
+    // the first and the last frame have no step on one side
+    expect((await at(0.5, { ...o, count: 146 })).result.stage).toBe('moved')
+    expect((await at(0.5, { ...o, count: 147 })).result).toMatchObject({ stage: 'still', reason: words, deferred: { zone: o.zone } })
+    expect((await at(0.49, { ...o, count: 147 })).result.stage).toBe('moved')
   })
 
   it('a graphic of more than 256 pixels: original in Auto, and still tried in Keep', async () => {

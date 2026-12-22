@@ -41,7 +41,7 @@ import { attempt, attemptBytes, inputOf, kindOf } from '../gate/attempt.ts'
 import { extraAttempt, orderBanded } from '../gate/bands.ts'
 import { NO_GRID, NO_NOISE, orderOn, tabTable } from '../gate/evidence.ts'
 import { movingOf } from '../gate/follows.ts'
-import { apartOf, apartShare, AUTO_SHARE, colourMotion, GRAPHIC, leadOf, orderOf, SAMPLE, sharesOf, sharesPlan, speedOf, stepOf } from '../gate/order.ts'
+import { apartOf, apartShare, AUTO_SHARE, colourMotion, GRAPHIC, leadOf, LONG, orderOf, SAMPLE, sharesOf, sharesPlan, speedOf, stepOf } from '../gate/order.ts'
 import { DEFAULT } from '../gate/policy.ts'
 import { moves } from '../record/track.ts'
 import { packerFor } from '../gate/submits.ts'
@@ -838,13 +838,14 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
           }
           const banded = orderBanded(done, v, bands, limit)
           if (tapOn()) tapStage('order', { v, order: done.order, reason: done.reason, banded: { order: banded.order, reason: banded.reason } })
-          // A graphic over the picture is kept in place where it can be. Else the shot stays original, unless the part that
-          // is still lies under the reference's own bound: then it is too small to matter.
+          // A graphic over the picture is kept in place where it can be, and where the samples lie close enough to have seen
+          // every other one. Else the shot stays original, unless the part that is still lies under the reference's own
+          // bound: then it is too small to matter.
           const seen = live ? await o.graphic() : { pixels: 0 }
           longestGpu = Math.max(longestGpu, o.stats.longestGpu)
           const zone = seen.pixels > GRAPHIC ? seen.zone : undefined
           if (tapOn()) tapStage('graphic', { pixels: seen.pixels, zone })
-          const graphic = seen.pixels > GRAPHIC && !zone && banded.order[0] === 'moved' && v.share >= IDENTITY
+          const graphic = seen.pixels > GRAPHIC && (!zone || still!.apart.length > LONG) && banded.order[0] === 'moved' && v.share >= IDENTITY
           const autoRefusal = graphic ? 'a graphic keeps its place over the moving picture' : banded.order[0] !== 'moved' ? banded.reason : undefined
           const declined = (deferred?: Linked) =>
             out(graphic ? 'still' : banded !== done ? 'band' : stageOf(done.order, done.reason), autoRefusal!, { ...details, deferred })

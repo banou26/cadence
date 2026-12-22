@@ -11730,3 +11730,40 @@ function proven alone still needs the words of the kernels that call it.
 
 With the library's own root every kernel word equals the model on the Radeon
 890M too, the first time they ran on that card.
+
+## Where a pan's time goes on the laptop, 22 December 2026
+
+The real player ran on the Radeon 890M with every timed piece of card work
+of a pan put on one clock: the scout, the chains and votes, the tracks, the
+order and the checks of the converted pictures. A pan of 48 to 72 pictures
+took about 10 seconds from its scout to its last check. The card worked on it
+for 53 to 64 percent of that. The film's own pictures take a part of the
+rest, and the remainder is spread over every stage:
+
+| Gap | Seconds a pan |
+| --- | ---: |
+| before the checks (first frames read, on a cold browser the programs too) | 0.2 to 0.9 |
+| inside the checks | 0.4 to 1.5 |
+| inside the scout, about 1 ms after most of its submissions | 0.4 to 1.0 |
+| around and between the alignments | 0.7 to 1.0 |
+| inside the order | 0.2 to 0.9 |
+
+A card that takes every piece alone used to check one output a batch, sent
+12 ms of work, waited for all of it and then sent more. It now waits for the
+oldest piece only, and a batch holds up to four outputs of 48 ms together
+(`fits`, `send` and `take` in [card.ts](src/gate/card.ts)). In six pans each
+way, in turns on the busy laptop, the card stood idle inside the checks for
+1.4 seconds a pan before and 0.7 after, and the checks took 25.0 and 20.5
+seconds in all. On an Apple card made to take every piece alone, all 39
+stages of three pans are the same, and so are the held outputs.
+
+The programs of the checks compile for 0.6 to 0.9 seconds before the first
+pan in a browser that never ran them. Compiling them beside the tracks would
+hide that, but a compile holds the device's error scopes open, and the
+stages beside it rely on theirs to refuse a failed read. The browser keeps
+compiled programs on disk, so it happens once.
+
+Grouping the scout's transforms by the card's clock instead of the wall's
+(up to 4 ms a submission, a whole pair at once) took away a quarter of its
+submissions and at most 0.2 seconds a pan, less than the runs differ among
+themselves. It is not in.

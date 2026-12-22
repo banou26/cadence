@@ -33,6 +33,7 @@ const state = vi.hoisted(() => ({
   search: undefined as ((frames: number) => { searched: number, searchMs: number }) | undefined,
   /** The most half precision pictures that may be left when a shot is linked: the scan's batch, or an open shot. */
   refuse: false, most: 6,
+  read: undefined as ((first: number) => void) | undefined,
 }))
 vi.mock('../../src/source/decode.ts', async (load) => ({
   ...await load<typeof import('../../src/source/decode.ts')>(), frameReader: state.reader,
@@ -68,6 +69,7 @@ vi.mock('../../src/source/index.ts', () => ({
     return {
       slide: (_feed: Feed, shift: number) => { state.shifts.push(shift) },
       range: async (a: number, b: number) => {
+        state.read?.(a)
         if (!state.open || state.refuse) return { verdict: 'refused', luma: [], flushed: [b] }
         // As src/source/index.ts does: a verified frame reaches `into` and `onCard` as it is decoded. A frame
         // that only a flush gives then refuses the range, and every luma copy is dropped.
@@ -161,6 +163,7 @@ beforeEach(() => {
   state.search = undefined
   state.refuse = false
   state.most = 6
+  state.read = undefined
   state.stop = undefined
   state.inspect = undefined
   state.buffers.mockReset()
@@ -577,6 +580,17 @@ describe('a fresh analysis of the player’s stream', () => {
         state.stop = 'left'
       }
       expect(await reader.again(24, 71)).toMatchObject({ reason: 'already playing', late: true })
+      // Playback goes on while the pictures are read. No more of them are read than the batch under way.
+      state.playing = false
+      const read: number[] = []
+      state.read = (first) => {
+        read.push(first)
+        if (read.length === 2) state.playing = true
+      }
+      expect(await reader.again(24, 71)).toBeUndefined()
+      expect(read).toHaveLength(2)
+      expect(state.live).toBe(24)
+      state.read = undefined
       expect(await reader.again(24, 71)).toBeUndefined()
       state.playing = false
       state.gate = undefined

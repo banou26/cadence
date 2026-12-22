@@ -518,13 +518,12 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     }
   }
   /** The next shot that was left for lack of time and could be ready now. A pause can come in the middle of one. */
-  const missed = (s: Window) => plans.find((p) => p.missed && p.missed.tried !== clock.epoch &&
-    (clock.playing ? p.start > clock.time : p.end - clock.time >= 1) &&
+  const missed = (s: Window) => plans.find((p) => p.missed && p.missed.tried !== clock.epoch && p.end - clock.time >= 1 &&
     p.first >= firstReadable(s) && analyst?.ready(p.first, p.missed.last))
   // A pause or a jump back can give such a shot its time after all. The nearest comes first, before the scan goes on.
   // Each gets one chance a pause or jump. The sections of a long shot depend on each other and get none.
   const secondChance = async (s: Window) => {
-    const p = clock.background ? undefined : missed(s)
+    const p = missed(s)
     if (!p?.missed || !analyst) return false
     p.missed.tried = clock.epoch
     const d = await analyst.again(p.first, p.missed.last)

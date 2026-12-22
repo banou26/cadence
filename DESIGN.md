@@ -1972,13 +1972,26 @@ Auto's limit on that share is 3% by the owner's answer of 22 Dec 2026. Until the
 the reference's. A part that keeps its place or moves on its own is then carried with the camera between two
 source frames, by up to 0.4 of a step. The frame checks hold the outputs where they see that on a drawing.
 They miss most of a graphic that keeps its place over the picture: letterbox bars, captions, credits, lyrics.
-So from 0.5% up, live Auto counts the pixels that belong to one: sharp, shown in place by a neighbouring
+So live Auto counts the pixels that belong to one: sharp, shown in place by a neighbouring
 frame, claimed by the camera's step in neither, and carried by a pixel or more at two samples of the still
 track at least three frames apart, or by half a pixel or more at four. Where the camera carries it by 3 px or
 more, two neighbouring samples are enough. A shot too short for a second sample is judged by its only one.
-Over 256 such pixels, in blocks of 16 x 16 that hold 14 or more, the shot stays original. Below 0.5% nothing is asked:
-in 248 such shots a slower check offline held 28 of 46,323 pictures for a still part (web/NOTES.md, 22 Dec
-2026).
+Over 256 such pixels, in blocks of 16 x 16 that hold 14 or more, there is a graphic. Where most of them were found at
+half of the samples or more, it is kept in place. Else the shot stays original, or below 0.5% converts as it is: in
+248 such shots a slower check offline held 28 of 46,323 pictures for a still part (web/NOTES.md, 22 Dec 2026).
+
+To keep a graphic in place, an output is first carried as a whole and then mended in the blocks near the graphic
+(render.wgsl `compare`, `label`, `keep`). Two explanations compete there for each pixel of the source frame: it stands
+still, or it moves with the camera. The nearest of three frames on each side whose picture lies a pixel or more further
+along tells them apart, since what stands repeats there in place and what moves repeats a step on. A pixel stands where
+the difference in place, a mean over 3 x 3 pixels, is over 4 codes less than the one a step on. Where neither lies
+within 24 codes it is unsure. What stands keeps the source frame's pixel. A place that the camera's move would fill
+from under the graphic, or from something unsure within six pixels of it, takes the pixel of a neighbour that shows it
+without a mark. A neighbour unlike the source frame over an eighth of these blocks lends nothing: that is a fade, a
+flash or a new drawing. Where no frame shows the place it keeps the source frame's pixel, which is doubted where the
+picture there would change by over 16 codes. More than 16 doubted pixels in one of the gate's windows hold the output.
+So the graphic itself never moves, and what cannot be mended stays original. Large text, wide bars over a fast camera
+and graphics that are half transparent end like that (web/NOTES.md, 23 Dec 2026).
 
 Auto's margins of 12 Dec on the order's three bounds were estimates. Measured on 19 Dec over seven
 episodes, with the limit at 0.5%, they refused 41 of the 241 shots the reference converts. With them and the

@@ -5,13 +5,11 @@ import { call, openHarness, writeResult } from './rig.ts'
 
 // (pin1, step 2) The pinned functions of src/wgsl/arithmetic.wgsl on the card it runs on (the `gpu` project: the rig's
 // default and low-power adapters; `gpu-local`: this Mac's GPU, through Playwright's Chromium):
-// - exactOf's words (src/link/words.ts) equal the exact host model (src/link/pinned.ts) in every held family, and its
-//   host word (src/link/host-word.ts, pin1 step 1) the stored results in the browser's own engine;
-// - divCR equal to the machine2 study's pinDiv on 2^20 pairs, and pinSqrt to the study's on 2^16 values (both also
+// - its words on made-up cases (harness/words.ts) equal the exact host model (harness/pinned-model.ts) in every held family,
+//   and the host word (harness/host-word.ts, pin1 step 1) the stored results in the browser's own engine;
+// - divCR is equal to the machine2 study's pinDiv on 2^20 pairs, and pinSqrt to the study's on 2^16 values (both also
 //   against the model and the host's Math.fround). The study's functions are in THIS file only (STUDY, from
-//   out/agents/lead/machine2/pins-only.diff, renamed): they use the card's own division and root and never enter src;
-// - exactOf's time with and without the words on fresh devices, and the words' pipeline made from a text no cache has
-//   seen, written to results/pinned-times-<power>.json.
+//   out/agents/lead/machine2/pins-only.diff, renamed): they use the card's own division and root and never enter src.
 
 /** the study's pinAgainst, pinSqrt, pinAgainstProduct and pinDiv (machine2's pinned build), renamed */
 const STUDY = `
@@ -147,12 +145,10 @@ beforeAll(async () => { ({ page, close } = await openHarness()) }, 180_000)
 afterAll(async () => { await close?.() })
 
 describe.for(POWERS)('the pinned functions on %s', (power) => {
-  it('exactOf\'s words equal the exact model in every held family; the check itself as before', async () => {
+  it('equal the exact model in every held family, and the host\'s own arithmetic its stored results', async () => {
     const r = await call(page, 'pinnedWords', [power], 120_000)
     writeResult(`pinned-words-${power}.json`, r)
     expect(r.uncaptured).toEqual([])
-    expect(r.exact).toBe(true)
-    expect(r.words.ran, r.words.why).toBe(true)
     expect(r.words.cases).toBeGreaterThan(3500)
     expect({ differ: r.words.differ, first: r.words.first }).toEqual({ differ: 0, first: r.words.subnormal ? expect.anything() : [] })
     // (pin1, step 5b) the family `fused` in the session's mode (CADENCE_FUSED, the default 'card'): in 'card' this card's
@@ -163,24 +159,6 @@ describe.for(POWERS)('the pinned functions on %s', (power) => {
     // (pin1, step 1) the host word in this browser's own engine: its fixture's results the stored ones, to the bit
     expect({ ran: r.host.ran, why: r.host.why, differ: r.host.differ, first: r.host.first }).toEqual({ ran: true, why: undefined, differ: 0, first: [] })
     expect(r.host.cases).toBeGreaterThan(150)
-  })
-
-  it('a host word that differs is reported only: the check\'s verdict, its words and its run as they are', async () => {
-    // (pin1-1, the repair) REPORT mode in exactOf itself: the stored word planted one bit off
-    const plain = await call(page, 'pinnedWords', [power], 120_000)
-    const r = await call(page, 'pinnedWords', [power, false, true], 120_000)
-    writeResult(`pinned-words-planted-${power}.json`, r)
-    expect({ exact: r.exact, ran: r.ran, why: r.why, off: r.off, uncaptured: r.uncaptured }).toEqual({ exact: true, ran: true, why: undefined, off: [], uncaptured: [] })
-    expect({ ran: r.words.ran, differ: r.words.differ }).toEqual({ ran: plain.words.ran, differ: plain.words.differ })
-    expect({ ran: r.host.ran, differ: r.host.differ, cases: r.host.cases }).toEqual({ ran: true, differ: 1, cases: plain.host.cases })
-  })
-
-  it('an error of the words\' pass alone leaves the check\'s verdict as it is: exact, run, and no error on the device', async () => {
-    const r = await call(page, 'pinnedWords', [power, true], 120_000)
-    writeResult(`pinned-words-broken-${power}.json`, r)
-    expect({ exact: r.exact, ran: r.ran, why: r.why, off: r.off, uncaptured: r.uncaptured }).toEqual({ exact: true, ran: true, why: undefined, off: [], uncaptured: [] })
-    expect(r.words.ran).toBe(false)
-    expect(r.words.why).toMatch(/^its pass: /)
   })
 
   it('divCR equals the study\'s pinDiv on 2^20 pairs, and both the host\'s Math.fround(a / b)', async () => {
@@ -195,22 +173,5 @@ describe.for(POWERS)('the pinned functions on %s', (power) => {
     writeResult(`pinned-sqrt-${power}.json`, r)
     expect(r.uncaptured).toEqual([])
     expect({ apart: r.apart, oursOff: r.oursOff, theirsOff: r.theirsOff, first: r.first }).toEqual({ apart: 0, oursOff: 0, theirsOff: 0, first: [] })
-  })
-
-  it('exactOf\'s time on fresh devices with and without the words, cold and cached (written, not held)', async () => {
-    const r = await call(page, 'pinnedTimes', [power, 5], 240_000)
-    const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)]!
-    // addedFirstVisit is the figure for the plan's 50 ms stop line (harness/pinned.ts, pinnedTimes)
-    const addedCold = median(r.coldWith) - median(r.coldWithout)
-    writeResult(`pinned-times-${power}.json`, {
-      ...r, medianColdWith: median(r.coldWith), medianColdWithout: median(r.coldWithout), addedCold, addedFirstVisit: addedCold + r.casesMs,
-      addedFirst: r.firstWith - r.firstWithout, medianWith: median(r.withWords), medianWithout: median(r.without), added: median(r.withWords) - median(r.without),
-      medianCold: median(r.cold),
-    })
-    expect(r.coldWith).toHaveLength(6)
-    expect(r.coldWithout).toHaveLength(6)
-    expect(r.withWords).toHaveLength(5)
-    expect(r.without).toHaveLength(5)
-    expect(r.cold).toHaveLength(5)
   })
 })

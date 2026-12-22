@@ -41,8 +41,8 @@ describe('the kernels of the package', () => {
   // The arithmetic check rewrites kernel text while it runs. A device without a card keeps the texts it is given.
   it('take the same changes at run time with and without comments', async () => {
     const texts = async () => {
-      const { exactOf, wordsCode } = await import('../src/link/exact.ts')
-      const codes = [wordsCode('exact', 0), wordsCode('exact', 12345)]
+      const { exactOf } = await import('../src/link/exact.ts')
+      const codes: string[] = []
       const device = {
         pushErrorScope: () => {},
         popErrorScope: async () => null,
@@ -50,9 +50,7 @@ describe('the kernels of the package', () => {
         createComputePipelineAsync: async () => { throw new Error('no card') },
       } as unknown as GPUDevice
       for (const plain of [false, true, 'broken'] as const) {
-        for (const cold of [0, 12345]) {
-          await expect(exactOf({ device, uncaptured: [] } as never, plain, true, cold)).rejects.toThrow('no card')
-        }
+        await expect(exactOf({ device, uncaptured: [] } as never, plain)).rejects.toThrow('no card')
       }
       return codes
     }
@@ -61,7 +59,7 @@ describe('the kernels of the package', () => {
     vi.resetModules()
     for (const { name, text } of kernels) vi.doMock(`../src/wgsl/${name}?raw`, () => ({ default: withoutComments(text, name) }))
     const bare = await texts()
-    expect(full.length).toBeGreaterThan(8)
+    expect(full.length).toBeGreaterThan(2)
     for (const code of full) expect(code).toContain('//')
     expect(bare).toEqual(full.map((code) => withoutComments(code, 'joined')))
   })

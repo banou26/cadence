@@ -10,7 +10,7 @@ import { call, openHarness, writeResult } from './rig.ts'
 // (pin1, step 3) The kernel words: each pinned kernel (src/wgsl/fft.wgsl's passes, crossCols and windowMeans; peaks.wgsl's
 // tiles, vertex and merge; maps.wgsl; luma16P in luma32.wgsl, i420.wgsl and small.wgsl), as the library compiles it, on
 // made-up inputs, every word it writes equal to the host model of harness/kernel-model.ts (operation by operation on
-// src/link/pinned.ts). The model is the same on every machine, so a card that passes gives the same words as every other
+// harness/pinned-model.ts). The model is the same on every machine, so a card that passes gives the same words as every other
 // card that passes. What the inputs catch (harness/kernels.ts):
 // - a product fused into the sum after it, or a sum regrouped: drawn values of full significand everywhere (the maps,
 //   the spectra, the surfaces, the channels), so most such words move;

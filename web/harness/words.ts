@@ -1,7 +1,6 @@
-/** (pin1, step 2) The `words` entry of exactOf (src/link/exact.ts), in REPORT mode: the pinned functions of
- * src/wgsl/arithmetic.wgsl run on the card from that very file (with src/wgsl/words.wgsl, one case a thread) on made-up
- * cases, their words compared with the host's exact model (src/link/pinned.ts). What differs is returned beside the
- * check's verdict; it changes nothing (a card whose words differ keeps its analysis; refusing is a later step).
+/** (pin1, step 2) The words of the pinned functions: those of src/wgsl/arithmetic.wgsl run on the card from that very
+ * file (with harness/words.wgsl, one case a thread) on made-up cases, their words compared with the host's exact model
+ * (harness/pinned-model.ts) by tests/pinned.gpu.test.ts.
  *
  * The cases, and what a card gives where it is not the model (each family's `why`):
  * - `round`: pmul and padd of drawn operands (round toward zero, up or down differ on about half of them) and of exact
@@ -31,9 +30,9 @@
  *   each operation rounded alone (a / b and sqrt correctly rounded; fma rounded once).
  * No infinity or NaN is made or given (WGSL's finite math assumption); zeros are compared without their sign. */
 
-import type { Fused } from '../wgsl/arithmetic.ts'
+import type { Fused } from '../src/wgsl/arithmetic.ts'
 
-import * as P from './pinned.ts'
+import * as P from './pinned-model.ts'
 
 const f = Math.fround
 const { bitsOf, ofBits } = P
@@ -41,7 +40,7 @@ const { bitsOf, ofBits } = P
 export type Family = 'round' | 'zero' | 'fuse' | 'regroup' | 'divide' | 'root' | 'count' | 'place' | 'fused' | 'barrier' | 'subnormal' | 'control'
 export type Case = { op: number, args: number[], family: Family, want: [number, number] }
 
-/** the op codes of src/wgsl/words.wgsl */
+/** the op codes of harness/words.wgsl */
 export const OP = {
   pmul: 0, padd: 1, pin: 2, pin3: 3, pin4: 4, twoSumP: 5, twoProdP: 6, prcp: 7, divN: 8, divCR: 9, divOdd: 10, pinSqrt: 11,
   fmaExact: 12, samplePositionP: 13, mulAdd: 14, addSub: 15, wholeP: 16, luma16P: 17,

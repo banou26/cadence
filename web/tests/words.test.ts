@@ -3,10 +3,10 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vite-plus/test'
 
-import * as P from '../../src/link/pinned.ts'
-import { barrierShape, caseWords, FUSED_STEP, mapsChain, mix4Chain, modelOf, OP, SPLIT_STEP, wordCases, wordsReport, type Case, type Family } from '../../src/link/words.ts'
+import * as P from '../harness/pinned-model.ts'
+import { barrierShape, caseWords, FUSED_STEP, mapsChain, mix4Chain, modelOf, OP, SPLIT_STEP, wordCases, wordsReport, type Case, type Family } from '../harness/words.ts'
 
-// (pin1, step 2) The words entry of exactOf (src/link/words.ts) on the host: the cases, their model words, and what
+// (pin1, step 2) The words of the pinned functions (harness/words.ts) on the host: the cases, their model words, and what
 // imagined cards that round, fuse, regroup, flush or take another zero give: each one differs in the family meant to
 // catch it.
 
@@ -37,7 +37,7 @@ const isTie = (x: number) => {
 }
 const subnormal = (x: number) => x !== 0 && Math.abs(x) < 2 ** -126
 
-describe('the words of exactOf, on the host', () => {
+describe('the words of the pinned functions, on the host', () => {
   it('about 4,096 cases in every family, the same on every call, as words.wgsl reads them', () => {
     expect(cases.length).toBeGreaterThan(3500)
     expect(cases.length).toBeLessThanOrEqual(4096)
@@ -52,7 +52,7 @@ describe('the words of exactOf, on the host', () => {
   })
 
   it('every op of words.wgsl is an op of the model, with the same code', () => {
-    const wgsl = readFileSync(join(import.meta.dirname, '..', '..', 'src', 'wgsl', 'words.wgsl'), 'utf8')
+    const wgsl = readFileSync(join(import.meta.dirname, '..', 'harness', 'words.wgsl'), 'utf8')
     const codes = [...wgsl.matchAll(/case (\d+)u:/g)].map((m) => Number(m[1])).sort((a, b) => a - b)
     expect(codes).toEqual(Object.values(OP).sort((a, b) => a - b))
     for (const c of cases) expect(modelOf(c.op, c.args)).toEqual(c.want)

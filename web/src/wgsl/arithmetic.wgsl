@@ -4,8 +4,8 @@
 // (pin1, step 2) The pinned functions at the end of this file (pin, pmul, padd, pin3, pin4, twoSumP, twoProdP, prcp,
 // divN, divCR, divOdd, pinSqrt, fmaExact, samplePositionP; step 3: wholeP, luma16P; step 5: biP, mix4P, halfP, lumaP;
 // step 5b: fmaP, the one switch of a fused step)
-// give the same bits on every card that rounds each f32 + - * alone to nearest. Their host model is src/link/pinned.ts;
-// the words of exactOf hold a card to it.
+// give the same bits on every card that rounds each f32 + - * alone to nearest. Their host model is
+// harness/pinned-model.ts; tests/pinned.gpu.test.ts holds a card to it.
 //
 // WHAT THE SPECIFICATION PROMISES, read on 20 Dec 2026 in the W3C Candidate Recommendation Draft of 28 November 2026
 // (https://www.w3.org/TR/WGSL/):
@@ -143,7 +143,7 @@ fn mix4(b: Bi, nw: f32, ne: f32, sw: f32, se: f32, zero: f32) -> f32 {
 // ---------------------------------------------------------------------------------------------------------------
 // (pin1, step 2) The pinned functions. Each f32 + - * is one operation whose result goes through the barrier; no fma,
 // no card division, no card root. Their domain is written with each; signs and zeros are handled on the bits. The model,
-// operation by operation: src/link/pinned.ts; the proofs: tools/pinned-proofs.ts (web/NOTES.md, 20 Dec 2026).
+// operation by operation: harness/pinned-model.ts; the proofs: tools/pinned-proofs.ts (web/NOTES.md, 20 Dec 2026).
 
 // the barrier: x's bits OR a uniform +0. Not an XOR (vote.wgsl's and measure.wgsl's `opaque`): x ^ z ^ z is x, so two
 // barriers that meet where a compiler folds the operation between them cancel (the header above)
@@ -383,8 +383,8 @@ fn fmaExact(a: f32, b: f32, c: f32, z: f32) -> f32 {
 // uniform, so that a compiler sees it and drops the other arm. The host writes its one line before this file wherever a
 // module is joined (src/wgsl/arithmetic.ts; the card's own fma by default):
 // - true: the card's own fma, its result through the barrier (1 operation). Where the card's fma is a true fma this is
-//   the fused step; WGSL (17.5.32) lets a card make it a product and a sum, and exactOf's words tell such a card apart
-//   (src/link/words.ts, the family `fused`);
+//   the fused step; WGSL (17.5.32) lets a card make it a product and a sum (the family `fused` of harness/words.ts tells
+//   such a card);
 // - false: fmaExact, the fused step by emulation on every card that rounds each + - * to nearest (30 pinned operations).
 // Both give the same number (the model's fmaExact) wherever the card's fma is a true fma. Domain: fmaExact's.
 fn fmaP(a: f32, b: f32, c: f32, z: f32) -> f32 {

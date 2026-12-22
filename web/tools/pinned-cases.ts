@@ -1,7 +1,7 @@
-// pin1, step 2: the cases of the proofs of the pinned functions (src/link/pinned.ts): seeded generators, the cases
+// pin1, step 2: the cases of the proofs of the pinned functions (harness/pinned-model.ts): seeded generators, the cases
 // made near a midpoint, the kernels' divisors, and the references the model is held to beside Math.fround. Used by
-// tools/pinned-proofs.ts (the whole proofs) and tests/link/pinned.test.ts (their quick forms).
-import * as P from '../src/link/pinned.ts'
+// tools/pinned-proofs.ts (the whole proofs) and tests/pinned-model.test.ts (their quick forms).
+import * as P from '../harness/pinned-model.ts'
 
 const f = Math.fround
 const { bitsOf, ofBits } = P

@@ -3,11 +3,11 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vite-plus/test'
 
-import * as P from '../../src/link/pinned.ts'
-import { DIVISORS, divExpected, nearMidpoint, randomF32, samplePositionRef, same, sameBits, ulpOf, words32 } from '../../tools/pinned-cases.ts'
+import * as P from '../harness/pinned-model.ts'
+import { DIVISORS, divExpected, nearMidpoint, randomF32, samplePositionRef, same, sameBits, ulpOf, words32 } from '../tools/pinned-cases.ts'
 
 // (pin1, step 2) The quick forms of the proofs of the pinned functions (src/wgsl/arithmetic.wgsl) on their exact host
-// model (src/link/pinned.ts): seconds here, the whole proofs in tools/pinned-proofs.ts (web/NOTES.md, 20 Dec 2026).
+// model (harness/pinned-model.ts): seconds here, the whole proofs in tools/pinned-proofs.ts (web/NOTES.md, 20 Dec 2026).
 // Each check is also run with a planted fault in its subject, and must then fail.
 
 const f = Math.fround
@@ -215,7 +215,7 @@ describe('the pinned functions on their model', () => {
   it('prcp\'s start: its constants are the f32 of 32/99, -144/99 and 210/99, in the model and in arithmetic.wgsl', () => {
     const want = [32 / 99, -144 / 99, 210 / 99].map((x) => bitsOf(f(x)))
     expect([P.C1, P.C2, P.C3].map(bitsOf)).toEqual(want)
-    const wgsl = readFileSync(join(import.meta.dirname, '..', '..', 'src', 'wgsl', 'arithmetic.wgsl'), 'utf8')
+    const wgsl = readFileSync(join(import.meta.dirname, '..', 'src', 'wgsl', 'arithmetic.wgsl'), 'utf8')
     const body = /\nfn prcp\(b: f32, z: f32\) -> f32 \{\n([\s\S]*?)\n\}\n/.exec(wgsl)?.[1]
     expect(body, 'prcp is not in arithmetic.wgsl').toBeDefined()
     expect([...body!.matchAll(/bitcast<f32>\((0x[0-9a-f]{8})u\)/g)].map((m) => Number(m[1]))).toEqual(want)

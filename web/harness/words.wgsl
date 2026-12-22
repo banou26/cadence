@@ -1,9 +1,8 @@
-// (pin1, step 2) The words of exactOf (src/link/exact.ts, src/link/words.ts): the pinned functions of arithmetic.wgsl,
+// (pin1, step 2) The words of the pinned functions (harness/words.ts): those of src/wgsl/arithmetic.wgsl,
 // compiled from that file as the kernels import it, on made-up cases whose words the host's exact model knows
-// (src/link/pinned.ts). One case a thread: an op and five operands as bits, two words out. The ops from CONTROL on are
+// (harness/pinned-model.ts). One case a thread: an op and five operands as bits, two words out. The ops from CONTROL on are
 // negative controls, unpinned on purpose: what the card does with a plain product and sum, a difference that a
-// compiler may fold, its own division, root and fma. They are reported, never held (the plan: "Negative controls are
-// reported, never a stop rule"). The lint lists this file as not pinned (tests/wgsl/modules.ts), so it counts none of it.
+// compiler may fold, its own division, root and fma. They are reported, never held.
 
 struct WordsParams { count: u32, p0: u32, p1: u32, p2: u32, zero: f32, q0: f32, q1: f32, q2: f32 }
 

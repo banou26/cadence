@@ -10,7 +10,6 @@ import { outputsIn } from '../../src/record/index.ts'
 import { NoAdapter } from '../../src/device.ts'
 import { attachCadence } from '../../src/stream/index.ts'
 import { matchVideo } from '../../src/stream/colour.ts'
-import { hostReport } from '../../src/link/host-word.ts'
 import { askTap, tapStop } from '../../src/stages.ts'
 import { session } from '../../src/stream/run.ts'
 import { UnverifiedPictures } from '../../src/stream/unverified.ts'
@@ -1814,8 +1813,6 @@ const skippedMotion = (complete = true, scanning?: Promise<void>) => {
 }
 
 it('checks buffered motion on a paused switch to Keep after scanning ends, without repeating the scan', async () => {
-  // (pin1-1, the repair) the check is given the host word, and a host word that differs is only reported
-  mock.exact.mockResolvedValue({ exact: true, host: { ran: true, cases: 211, differ: 3, first: [], ms: 1 } })
   const { deferred, handle, sent, latest, reason } = skippedMotion()
   await vi.waitFor(() => expect(mock.destroyed).toHaveBeenCalledOnce())
   expect(latest()?.decisions[0]).toMatchObject({ converted: false, reason })
@@ -1826,7 +1823,6 @@ it('checks buffered motion on a paused switch to Keep after scanning ends, witho
   await vi.waitFor(() => expect(latest()?.plans).toHaveLength(1))
   expect(mock.recheck.mock.calls[0]![2]).toBe(deferred)
   expect(mock.exact).toHaveBeenCalledOnce()
-  expect(mock.exact.mock.calls[0]![4]).toBe(hostReport)
   expect(mock.destroyed).toHaveBeenCalledTimes(2)
   expect(mock.open).toHaveBeenCalledOnce()
   expect(mock.begin).not.toHaveBeenCalled()

@@ -29,7 +29,6 @@ export const NOT_PINNED: Record<string, string> = {
   'select.wgsl': 'radix select on bit patterns (integer only)',
   'still.wgsl': 'the scout\'s still test; not in the plan\'s pinned list (the plan names it as missed)',
   'still-rgb.wgsl': 'the evidence\'s still count; not in the plan\'s pinned list',
-  'words.wgsl': 'the words of exactOf (pin1 step 2): the named functions on made-up cases, and negative controls unpinned on purpose',
 }
 
 /** Texts the host adds to a module (src/render/shaders.ts): only their names and types matter here. */
@@ -68,7 +67,6 @@ export const MODULES: string[][] = [
   ['arithmetic.wgsl', 'ranges.wgsl', 'evidence.wgsl', 'holds.wgsl'],
   ['arithmetic.wgsl', 'ranges.wgsl', 'evidence.wgsl', 'still-rgb.wgsl'],
   ['arithmetic.wgsl', 'ranges.wgsl', 'evidence.wgsl', 'graphic.wgsl'],
-  ['arithmetic.wgsl', 'words.wgsl'],
 ]
 
 export const ROLES: Record<string, Role> = {

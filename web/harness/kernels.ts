@@ -3,7 +3,7 @@ import type { Gpu, Power } from '../src/device.ts'
 import { bind, open, pipeline, read, scoped, storage, uniform } from '../src/device.ts'
 import { f16bits, f32, H, POINTS, positions, W } from '../src/host.ts'
 import { WEIGHTS } from '../src/analyse/cuts.ts'
-import * as P from '../src/link/pinned.ts'
+import * as P from './pinned-model.ts'
 import { lossInvs } from '../src/loss.ts'
 import { callData, iterData, LEVELS, type Level } from '../src/seeds/align.ts'
 import { hann, pairBytes, pairNumbers, SCALES, WINDOWS } from '../src/seeds/host.ts'
@@ -29,7 +29,7 @@ import * as M from './kernel-model.ts'
 // (arithmetic.wgsl, a newline, the kernel's file, the library's constants: src/seeds/transform.ts, src/source/i420.ts,
 // src/analyse/shadow.ts, src/analyse/cuts-gpu.ts) runs on made-up inputs with the uniforms the library writes (the zero
 // the bits 0x00000000), and EVERY word it writes is compared with the host model of harness/kernel-model.ts, which is
-// written operation by operation on src/link/pinned.ts. A planted fault replaces a text of one source file (a test's
+// written operation by operation on harness/pinned-model.ts. A planted fault replaces a text of one source file (a test's
 // question: the words must then differ). Also the kernels' cost by kind (kernelCost), for any texts of the kernel files.
 
 /** the sources a module is made of, by file name, and a planted fault: `from` replaced by `to` in `file` */

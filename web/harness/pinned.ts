@@ -1,17 +1,15 @@
 import type { Gpu, Power } from '../src/device.ts'
 
 import { bind, open, pipeline, read, scoped, storage, uniform } from '../src/device.ts'
-import { exactOf } from '../src/link/exact.ts'
-import { EXPECTED } from '../src/link/host-word-data.ts'
-import { hostReport } from '../src/link/host-word.ts'
-import { buildCases } from '../src/link/words.ts'
-import * as P from '../src/link/pinned.ts'
-import { arithmetic } from '../src/wgsl/arithmetic.ts'
-import wordsWgsl from '../src/wgsl/words.wgsl?raw'
+import { hostReport } from './host-word.ts'
+import * as P from './pinned-model.ts'
+import { caseWords, wordCases, wordsReport } from './words.ts'
+import { arithmetic, fusedMode } from '../src/wgsl/arithmetic.ts'
+import wordsWgsl from './words.wgsl?raw'
 
-// (pin1, step 2) The pinned functions of arithmetic.wgsl on the card (tests/pinned.gpu.test.ts): exactOf's words entry
-// against the exact host model, exactOf's time with and without it on fresh devices, and divCR and pinSqrt against
-// another implementation that a test gives as WGSL text (the study's pinDiv and pinSqrt live in the test only).
+// The pinned functions of arithmetic.wgsl on the card (tests/pinned.gpu.test.ts), against the exact host model, and
+// divCR and pinSqrt against another implementation that a test gives as WGSL text (the study's pinDiv and pinSqrt live
+// in the test only).
 
 const gpus = new Map<Power, Promise<Gpu>>()
 const gpu = (power: Power) => {
@@ -19,72 +17,28 @@ const gpu = (power: Power) => {
   return gpus.get(power)!
 }
 
-/** exactOf on the page's device for `power`, words and all. `broken` (a test's question): the words' bind group lacks
- * a binding, an error of the words' pass alone, on a fresh device of its own (closed after it). `planted` (pin1-1, the
- * repair): the host word held against a stored word with its first result one bit off, as another engine would give */
-export const pinnedWords = async (power: Power, broken = false, planted = false) => {
-  const g = broken ? await open(power) : await gpu(power)
-  const stored = planted ? EXPECTED.map(([n, b], i): readonly [string, string] => [n, i ? b : (BigInt(`0x${b}`) ^ 1n).toString(16).padStart(16, '0')]) : EXPECTED
-  try {
-    const r = await exactOf(g, false, broken ? 'broken' : true, 0, () => hostReport(stored))
-    return { power, info: g.info, userAgent: navigator.userAgent, exact: r.exact, ran: r.ran, why: r.why, off: r.off, ms: r.ms, words: r.words, host: r.host, uncaptured: [...g.uncaptured] }
-  } finally {
-    if (broken) g.device.destroy()
-  }
-}
-
-/** exactOf's ms on fresh devices (each closed after its check), with the words and without, in turn:
- * - `coldWith`, `coldWithout` (n + 1 each, first): exactOf with every text of the check and of the words new to every
- *   shader cache (exactOf's `cold`: a drawn word written in), as on a first visit. Their first pair is also given apart
- *   (`firstWith`, `firstWithout`): the first fresh devices of this timing, often slower for reasons not the words';
- * - `withWords`, `without` (n each): the same texts every time, so the browser's caches hold them (a later visit);
- * - `cold` (n): the words' module and pipeline alone made from a new text (step 2's first figure);
- * - `casesMs`: the host's time to make the cases once (a first visit's share, not in the times above but the first).
- * The words' cost on a first visit is median(coldWith) - median(coldWithout) + casesMs: that is the figure for the
- * plan's 50 ms stop line. */
-export const pinnedTimes = async (power: Power, n: number) => {
-  const withWords: number[] = [], without: number[] = [], cold: number[] = [], coldWith: number[] = [], coldWithout: number[] = []
-  let info: Gpu['info'] = {}
-  const c0 = performance.now()
-  buildCases()
-  const casesMs = performance.now() - c0
-  const fresh = async (words: boolean, salt: number) => {
-    const g = await open(power)
-    info = g.info
-    try {
-      const r = await exactOf(g, false, words, salt)
-      if (!r.exact) throw new Error(`the check failed on a fresh device: ${r.why}`)
-      if (words && !r.words.ran) throw new Error(`the words did not run on a fresh device: ${r.words.why}`)
-      return r.ms
-    } finally {
-      g.device.destroy()
-    }
-  }
-  const drawn = () => 1 + ((Math.random() * (2 ** 32 - 2)) >>> 0)
-  for (let k = 0; k < 2 * (n + 1); k++) {
-    const words = k % 2 === 0
-    ;(words ? coldWith : coldWithout).push(await fresh(words, drawn()))
-  }
-  for (let k = 0; k < 2 * n; k++) {
-    const words = k % 2 === 0
-    ;(words ? withWords : without).push(await fresh(words, 0))
-  }
-  for (let k = 0; k < n; k++) {
-    const g = await open(power)
-    try {
-      const t0 = performance.now()
-      // a comment alone is dropped before the driver's compiler (its cache hit at 2.4 ms here): the default word changed
-      const code = `${arithmetic()}\n${wordsWgsl}`.replace('vec2u(0xffffffffu)', `vec2u(${(Math.random() * 2 ** 32) >>> 0}u)`)
-      if (code === `${arithmetic()}\n${wordsWgsl}`) throw new Error('the words text has no default word to change')
-      const module = g.device.createShaderModule({ code })
-      await module.getCompilationInfo()
-      await g.device.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint: 'pinnedWords' } })
-      cold.push(performance.now() - t0)
-    } finally {
-      g.device.destroy()
-    }
-  }
-  return { power, info, casesMs, firstWith: coldWith[0]!, firstWithout: coldWithout[0]!, coldWith, coldWithout, withWords, without, cold }
+/** The words of harness/words.wgsl on the card against their exact model, one case a thread, and the host's own decision
+ * arithmetic in this browser's engine against its stored results. */
+export const pinnedWords = async (power: Power) => {
+  const g = await gpu(power)
+  const { device } = g
+  const words = await scoped(device, 'pinned words', async () => {
+    const pipe = await pipeline(device, 'pinned words', arithmetic() + '\n' + wordsWgsl, {}, 'pinnedWords')
+    const cases = wordCases(), bytes = 8 * cases.length
+    const u = uniform(device, new Uint32Array([cases.length, 0, 0, 0, 0, 0, 0, 0]))
+    const input = storage(device, caseWords(cases)), out = storage(device, bytes)
+    const e = device.createCommandEncoder()
+    const pass = e.beginComputePass()
+    pass.setPipeline(pipe)
+    pass.setBindGroup(0, bind(device, pipe, [u, input, out]))
+    pass.dispatchWorkgroups(Math.ceil(cases.length / 64))
+    pass.end()
+    device.queue.submit([e.finish()])
+    const got = new Uint32Array(await read(device, out, bytes))
+    for (const b of [u, input, out]) b.destroy()
+    return wordsReport(cases, got, fusedMode())
+  })
+  return { power, info: g.info, userAgent: navigator.userAgent, words, host: hostReport(), uncaptured: [...g.uncaptured] }
 }
 
 /** a seeded generator of u32 words (xorshift32) */

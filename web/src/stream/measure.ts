@@ -14,7 +14,6 @@ import { measuredEntry } from '../analyse/measured.ts'
 import { shadowOn, timingFor } from '../analyse/shadow.ts'
 import { LONGEST } from '../host.ts'
 import { exactOf } from '../link/exact.ts'
-import { hostReport } from '../link/host-word.ts'
 import { pacer } from '../pace.ts'
 import { outputsIn } from '../record/index.ts'
 import { instantsOf } from '../record/timeline.ts'
@@ -78,7 +77,7 @@ type Hooks = {
 /** Scan closed decode groups in order. A shot can cross any number of appends. Only the cut detector or
  * the true end of the input can close it. Long shots can read the compressed window again. */
 export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
-  const checked = await exactOf(g, false, true, 0, hostReport)
+  const checked = await exactOf(g)
   if (!checked.exact) throw new Error(checked.why ?? 'The motion arithmetic check failed.')
   // Live cut decisions need the data readback only. The scout times its adaptive passes for pacing.
   const find = await cutScan({ ...g, timestamps: false }, false, hooks.yield)

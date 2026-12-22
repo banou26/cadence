@@ -10,7 +10,6 @@ import type { Decision, Deferred } from './measure.ts'
 import { NoAdapter, open } from '../device.ts'
 import { checkCompletion } from '../completion.ts'
 import { exactOf } from '../link/exact.ts'
-import { hostReport } from '../link/host-word.ts'
 import { tapOn, tapPower, tapStage } from '../stages.ts'
 import { nativeFeed } from '../source/decode.ts'
 import { displaySize, largePicture, sourceSize } from '../source/size.ts'
@@ -482,7 +481,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     if (!pending.length) return
     const g = scanning ?? await device()
     try {
-      const exact = !!scanning || (await exactOf(g, false, true, 0, hostReport)).exact
+      const exact = !!scanning || (await exactOf(g)).exact
       for (const p of pending) {
         if (!valid(p)) continue
         p.tried = epoch

@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vite-plus/test'
 
-import * as P from '../../src/link/pinned.ts'
+import * as P from '../../harness/pinned-model.ts'
 import { arithmetic, askFused, FUSED, fusedLine, fusedMode } from '../../src/wgsl/arithmetic.ts'
 
 // (pin1, step 5b) THE SWITCH of a fused step (arithmetic.wgsl fmaP): one const, FUSED_BY_CARD, which the host writes in
@@ -76,17 +76,16 @@ describe('the switch of a fused step', () => {
       }
     }
     // mix4P and the bilinear: three fmaP each, no fmaExact, no fma; samplePositionP: its one fmaExact (its correction is
-    // not a fused step of the reference); the words: their fmaExact case, their control of the card's own fma (op 104)
-    // and the bilinear's chain as maps.wgsl writes it. The other fma calls are arithmetic.wgsl's own (the fused steps the plan names, and pinned operations made by fma)
+    // not a fused step of the reference). The other fma calls are arithmetic.wgsl's own (the fused steps the plan names,
+    // and pinned operations made by fma)
     expect(calls['arithmetic.wgsl mix4P']).toEqual({ fmaP: 3 })
     expect(calls['maps.wgsl bilinear']).toEqual({ fmaP: 3 })
     expect(calls['arithmetic.wgsl samplePositionP']).toEqual({ fmaExact: 1 })
     expect(calls['arithmetic.wgsl fmaP']).toEqual({ fma: 1, fmaExact: 1 })
-    expect(calls['words.wgsl pinnedWords']).toEqual({ fma: 1, fmaExact: 1, fmaP: 3 })
     const exact = Object.entries(calls).filter(([, c]) => c.fmaExact).map(([f]) => f).sort()
-    expect(exact).toEqual(['arithmetic.wgsl fmaP', 'arithmetic.wgsl samplePositionP', 'words.wgsl pinnedWords'])
+    expect(exact).toEqual(['arithmetic.wgsl fmaP', 'arithmetic.wgsl samplePositionP'])
     const fmaP = Object.entries(calls).filter(([, c]) => c.fmaP).map(([f]) => f).sort()
-    expect(fmaP).toEqual(['arithmetic.wgsl mix4P', 'maps.wgsl bilinear', 'words.wgsl pinnedWords'])
+    expect(fmaP).toEqual(['arithmetic.wgsl mix4P', 'maps.wgsl bilinear'])
   })
 
   it('needs no mode in the model: a true fused step and fmaExact are the same number (the model\'s fmaExact)', () => {

@@ -1,11 +1,11 @@
 /** (pin1, step 3) The host model of the pinned kernels, operation by operation, from the exact model of the pinned
- * functions (src/link/pinned.ts): src/wgsl/fft.wgsl (the transform's passes, crossCols, windowMeans), peaks.wgsl (tiles
+ * functions (harness/pinned-model.ts): src/wgsl/fft.wgsl (the transform's passes, crossCols, windowMeans), peaks.wgsl (tiles
  * and merge), maps.wgsl (halveFrame, halveMap, highpass, means, zoomed), and the luma makers' luma16P (luma32.wgsl,
  * i420.wgsl, small.wgsl's lumaHalf). Each function is written in the order its kernel computes, every f32 + - * as the
  * kernel's named call, so that a card whose words equal these equals every other such card. tests/kernels.gpu.test.ts
  * holds the cards to it (harness/kernels.ts); tests/kernel-model.test.ts holds the model to the mathematics. */
 
-import * as P from '../src/link/pinned.ts'
+import * as P from './pinned-model.ts'
 
 const { pmul, padd } = P
 type C = [number, number]

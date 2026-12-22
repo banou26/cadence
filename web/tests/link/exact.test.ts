@@ -2,8 +2,7 @@ import { describe, expect, it } from 'vite-plus/test'
 
 import { f32 } from '../../src/host.ts'
 import { finer, inverse } from '../../src/link/chains.ts'
-import { offOf, operands, wordsCode, wordsPipeline } from '../../src/link/exact.ts'
-import { fusedLine } from '../../src/wgsl/arithmetic.ts'
+import { offOf, operands } from '../../src/link/exact.ts'
 
 // The card's arithmetic check (src/link/exact.ts, link2): what the host calls exact. A card's answers made here as an
 // exact card would give them pass; one number off in any of them is caught and named.
@@ -87,38 +86,6 @@ describe('the card\'s arithmetic check', () => {
     for (const beyond of [ulps(both[1]!, 1), ulps(both[0]!, -1), ulps(both[0]!, 1)]) {
       p[3 * 7256 + 1] = beyond
       expect(offOf(pairs, exactWords(pairs), p, M)).toEqual(['1 places of 32400'])
-    }
-  })
-})
-
-describe('the words\' text', () => {
-  it('is compiled in the mode it is given (pin1, step 5b): the switch\'s line of that mode, then arithmetic.wgsl', () => {
-    for (const mode of ['card', 'exact'] as const) {
-      for (const cold of [0, 12345]) {
-        const text = wordsCode(mode, cold)
-        expect(text.split('\n')[0], `${mode} ${cold}`).toBe(fusedLine(mode))
-        expect(text.match(/FUSED_BY_CARD: bool =/g), `${mode} ${cold}: one line`).toHaveLength(1)
-        expect(text.includes('fn pinnedWords('), `${mode} ${cold}`).toBe(true)
-      }
-    }
-    expect(wordsCode('card', 0).slice(fusedLine('card').length)).toBe(wordsCode('exact', 0).slice(fusedLine('exact').length))
-  })
-
-  // (pin1, step 5c; step 5b's verifier V4) and the words' pipeline makes its module of that text in its own mode: a
-  // device that keeps the code it is given (no GPU), each mode and salt on a device of its own
-  it('is the module the words\' pipeline makes, in the mode the pipeline is given', async () => {
-    for (const mode of ['card', 'exact'] as const) {
-      for (const cold of [0, 12345]) {
-        const codes: string[] = []
-        const device = {
-          pushErrorScope: () => {},
-          popErrorScope: async () => null,
-          createShaderModule: ({ code }: { code: string }) => { codes.push(code); return { getCompilationInfo: async () => ({ messages: [] }) } },
-          createComputePipelineAsync: async () => ({}),
-        } as unknown as GPUDevice
-        await wordsPipeline(device, cold, mode)
-        expect(codes, `${mode} ${cold}`).toEqual([wordsCode(mode, cold)])
-      }
     }
   })
 })

@@ -7,8 +7,8 @@ import { describe, expect, it, vi } from 'vite-plus/test'
 // joined, and a session may ask the other mode before its first module (the worker's diagnostic ask, the harness's
 // askFused). A text joined when its file is imported would keep the mode in force at import, and that session would
 // compile it in the other mode than its neighbours. So no module of the library joins arithmetic.wgsl at import, and
-// no module names a mode of its own but the words' (src/link/exact.ts, which run in the mode they are given) and the
-// kernel words' harness (harness/kernels.ts, which runs every kernel in both modes).
+// no module names a mode of its own but the kernel words' harness (harness/kernels.ts, which runs every kernel in both
+// modes).
 
 const seen = vi.hoisted(() => ({ importing: true, at: [] as string[] }))
 
@@ -44,7 +44,7 @@ describe('one mode a session', () => {
     expect(seen.at).toEqual([])
   })
 
-  it('names a mode only in the words and in the kernel words\' harness', () => {
+  it('names a mode only in the kernel words\' harness', () => {
     const named: string[] = []
     let calls = 0
     for (const dir of ['src', 'harness']) {
@@ -58,6 +58,6 @@ describe('one mode a session', () => {
       }
     }
     expect(calls, 'the scan found no join, so it proves nothing').toBeGreaterThan(30)
-    expect([...new Set(named)].sort()).toEqual(['harness/kernels.ts', 'src/link/exact.ts'])
+    expect([...new Set(named)].sort()).toEqual(['harness/kernels.ts'])
   })
 })

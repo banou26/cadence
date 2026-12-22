@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vite-plus/test'
 import * as M from '../harness/kernel-model.ts'
 import { permutation, twiddles } from '../src/seeds/transform.ts'
 import { hann } from '../src/seeds/host.ts'
-import { fmaRef } from '../src/link/pinned.ts'
+import { fmaRef } from '../harness/pinned-model.ts'
 
 // (pin1, step 3) The host model of the pinned kernels (harness/kernel-model.ts), which tests/kernels.gpu.test.ts holds
 // the cards to word for word, against the mathematics in doubles: the transform a DFT, the cross power's inverse a peak

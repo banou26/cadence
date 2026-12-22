@@ -1,19 +1,19 @@
 /// <reference types="node" />
 // pin1, step 2: the proofs on the host of the pinned functions of src/wgsl/arithmetic.wgsl, through their exact model
-// (src/link/pinned.ts). Each proof is a list of chunks; a chunk's result is written to <out>/<proof>/<chunk>.json as
+// (harness/pinned-model.ts). Each proof is a list of chunks; a chunk's result is written to <out>/<proof>/<chunk>.json as
 // it ends, so a run stopped and started again goes on where it stopped. Every chunk ends with a line in <out>/log.txt
-// (its counts and its seconds). The quick forms of the same checks run in the unit project (tests/link/pinned.test.ts).
+// (its counts and its seconds). The quick forms of the same checks run in the unit project (tests/pinned-model.test.ts).
 //
 // usage: nice -n 19 node tools/pinned-proofs.ts <out> [--jobs <n, at most 4>] [--only <proof>,...] [--plant <fault>]
 //        [--chunks <n>]   (the first n chunks of each proof only: for a planted fault's red run)
-// A planted fault (src/link/pinned.ts `plant`) must make its proof red: prcp-one-step, divcr-no-move, divcr-no-down,
+// A planted fault (harness/pinned-model.ts `plant`) must make its proof red: prcp-one-step, divcr-no-move, divcr-no-down,
 // divcr-no-correction, divodd-truncate, sqrt-no-walk, fma-round-nearest, twosum-fast, twoprod-no-lolo.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { availableParallelism } from 'node:os'
 import { join } from 'node:path'
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads'
 
-import * as P from '../src/link/pinned.ts'
+import * as P from '../harness/pinned-model.ts'
 import { DIVISORS, divExpected, nearMidpoint, randomF32, samplePositionRef, same, sameBits, ulpOf, words32 } from './pinned-cases.ts'
 
 const f = Math.fround

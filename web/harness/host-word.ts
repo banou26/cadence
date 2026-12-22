@@ -1,26 +1,25 @@
 /** (pin1, step 1) The host word: a small fixed fixture of the host's decision arithmetic, run by the engine at hand
- * (the worker's, at exactOf), its results compared to the bit with the ones stored in src/link/host-word-data.ts
- * (made by tools/host-word.ts in node on the Mac). It exercises every operation pin1 step 1 changed or baked: the
+ * (node's, or a browser's in tests/pinned.gpu.test.ts), its results compared to the bit with the ones stored in
+ * harness/host-word-data.ts (made by tools/host-word.ts in node on the Mac). It exercises every operation pin1 step 1 changed or baked: the
  * tracks' banded least squares on a recorded system (its Givens roots), _project (the corners' least squares), the
  * motion fit (its powers by products), the order's speed and apart frames (squares and a root, and the squares
  * themselves), the baked tables (the loss scales, a zoom, a Hann window, twiddles, a blur), the taps' sinc (its
  * doubles at ten arguments, one fraction's taps before and after the float32 rounding) and Python's fixed digits. A
- * browser whose engine gives another bit anywhere here is seen (REPORT mode: nothing is refused). Functions and plain
- * data. */
+ * browser whose engine gives another bit anywhere here is seen. Functions and plain data. */
 
-import type { Matrix, Track } from '../record/track.ts'
+import type { Matrix, Track } from '../src/record/track.ts'
 
-import { gridOf } from '../analyse/cuts.ts'
-import { pyFixed } from '../gate/moved.ts'
-import { apartOf, farOf, speedOf } from '../gate/order.ts'
-import { gaussian } from '../gate/seam.ts'
-import { fromCorners, sinc, tapValues, taps } from '../record/track.ts'
-import { hann } from '../seeds/host.ts'
-import { twiddles } from '../seeds/transform.ts'
-import { fit } from './chains.ts'
+import { gridOf } from '../src/analyse/cuts.ts'
+import { pyFixed } from '../src/gate/moved.ts'
+import { apartOf, farOf, speedOf } from '../src/gate/order.ts'
+import { gaussian } from '../src/gate/seam.ts'
+import { fromCorners, sinc, tapValues, taps } from '../src/record/track.ts'
+import { hann } from '../src/seeds/host.ts'
+import { twiddles } from '../src/seeds/transform.ts'
+import { fit } from '../src/link/chains.ts'
 import { EXPECTED, FIXTURE } from './host-word-data.ts'
-import { lossInvs } from './measure.ts'
-import { banded, CORNERS, project } from './solve.ts'
+import { lossInvs } from '../src/link/measure.ts'
+import { banded, CORNERS, project } from '../src/link/solve.ts'
 
 /** The sinc's arguments the word holds: in (-4, 4), as the taps read it (frac - o and (frac - o) / 4). */
 export const SINC_AT = [0.125, 0.3, -0.7, 1.3, -1.875, 2.71875, -3.4, 0.075, -0.175, 0.325] as const
@@ -81,7 +80,7 @@ export const hostWords = () => hostResults().map(([name, v]) => [name, bits(v)] 
 
 export type HostReport = { ran: boolean, cases: number, differ: number, first: string[], ms: number, why?: string }
 
-/** The host word against the stored one (REPORT mode): how many results differ, the first six named. */
+/** The host word against the stored one: how many results differ, the first six named. */
 export const hostReport = (expected: readonly (readonly [string, string])[] = EXPECTED): HostReport => {
   const t0 = performance.now()
   try {

@@ -3,14 +3,14 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
-import { EXPECTED, FIXTURE } from '../../src/link/host-word-data.ts'
-import { hostReport, hostResults, hostWords, SINC_AT } from '../../src/link/host-word.ts'
-import { tapValues } from '../../src/record/track.ts'
-import { text, type Fixture } from '../../tools/host-word.ts'
+import { EXPECTED, FIXTURE } from '../harness/host-word-data.ts'
+import { hostReport, hostResults, hostWords, SINC_AT } from '../harness/host-word.ts'
+import { tapValues } from '../src/record/track.ts'
+import { text, type Fixture } from '../tools/host-word.ts'
 
 // (pin1, step 1) The host word: a fixture of the host's decision arithmetic whose results are stored to the bit. Here,
 // in the unit project, which runs on the Mac (arm64) and on the PC (x86-64): equal on both means the two processors'
-// engines compute the host's decisions alike. exactOf runs the same word in the browser's own engine (REPORT mode).
+// engines compute the host's decisions alike. tests/pinned.gpu.test.ts runs the same word in the browser's own engine.
 
 afterEach(() => { vi.restoreAllMocks() })
 
@@ -62,8 +62,8 @@ describe('the host word', () => {
     expect(off.first.some((f) => f.startsWith('solve.'))).toBe(true)
   })
 
-  it('src/link/host-word-data.ts is what tools/host-word.ts writes from its fixture', () => {
-    const file = readFileSync(join(import.meta.dirname, '..', '..', 'src', 'link', 'host-word-data.ts'), 'utf8')
+  it('harness/host-word-data.ts is what tools/host-word.ts writes from its fixture', () => {
+    const file = readFileSync(join(import.meta.dirname, '..', 'harness', 'host-word-data.ts'), 'utf8')
     const made = text(JSON.parse(JSON.stringify(FIXTURE)) as Fixture, hostWords()).replace(/\(node [^,]+, [^)]+\)/, file.match(/\(node [^,]+, [^)]+\)/)![0])
     expect(file === made, 'run node tools/host-word.ts --expect and commit the data').toBe(true)
   })

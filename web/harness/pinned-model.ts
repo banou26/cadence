@@ -1,6 +1,6 @@
 /** The exact host model of the pinned functions of src/wgsl/arithmetic.wgsl (pin1, step 2): each function written
  * again operation by operation, as a card that rounds every f32 + - * alone to nearest (ties to even) and keeps
- * subnormals computes it. It is what the cards are held to (src/link/words.ts, the `words` entry of exactOf).
+ * subnormals computes it. It is what the cards are held to (harness/words.ts).
  *
  * Why Math.fround after one double operation is the f32 result (ECMA-262, read 20 Dec 2026 in the draft of 17 Dec
  * 2026: 6.1.6.1 "the Number value for x" is roundTiesToEven to binary64; 6.1.6.1.4, .5 and .7 Number::multiply,

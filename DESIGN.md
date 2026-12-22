@@ -1976,7 +1976,7 @@ So from 0.5% up, live Auto counts the pixels that belong to one: sharp, shown in
 frame, claimed by the camera's step in neither, and carried by a pixel or more at two samples of the still
 track at least three frames apart, or by half a pixel or more at four. Where the camera carries it by 3 px or
 more, two neighbouring samples are enough. A shot too short for a second sample is judged by its only one.
-Over 256 such pixels, in blocks that hold more than 16, the shot stays original. Below 0.5% nothing is asked:
+Over 256 such pixels, in blocks of 16 x 16 that hold 14 or more, the shot stays original. Below 0.5% nothing is asked:
 in 248 such shots a slower check offline held 28 of 46,323 pictures for a still part (web/NOTES.md, 22 Dec
 2026).
 

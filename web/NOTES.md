@@ -11881,28 +11881,28 @@ itself, at the samples of the still track it already takes (`graphic` in
 where a neighbouring frame shows it in place, where the camera's step
 explains it in neither, and where that step carries it by half a pixel or
 more. It counts once two samples carry it by a whole pixel or four by half a
-one, in blocks of 16 x 16 that hold more than 16 such pixels. Over 256 the
+one, in blocks of 16 x 16 that hold 14 such pixels or more. Over 256 the
 shot stays original. Keep and a limit of the viewer's own can still convert
 it. The counts below are the card's rule on the marks this card recorded.
 
 | Shot | What keeps its place | Pixels |
 | --- | --- | ---: |
-| Overgeared 12, 1:16.8 | credits and a standing figure | 26,886 |
-| Log Horizon 01, 22:50.9 | song lyrics | 26,494 |
+| Overgeared 12, 1:16.8 | credits and a standing figure | 27,259 |
+| Log Horizon 01, 22:50.9 | song lyrics | 26,524 |
 | Tongari Boushi 01, 0:38.1 | credits | 19,999 |
-| Wistoria S2 01, 1:46.1 | credits, over a slow camera | 18,807 |
+| Wistoria S2 01, 1:46.1 | credits, over a slow camera | 18,868 |
 | Re:Zero S3 04, 0:06.8 | credits | 17,968 |
-| Overgeared 12, 23:21.3 | credits | 15,218 |
+| Overgeared 12, 23:21.3 | credits | 15,352 |
 | Overgeared 12, 3:22.4 | a figure in free fall | 14,567 |
 | Wistoria S2 01, 18:45.2 | black bars | 7,676 |
-| Overgeared 12, 8:08.8 | a caption | 6,921 |
-| Tongari Boushi 01, 12:04.4 | two boys the camera follows | 6,769 |
-| Wistoria S2 01, 1:07.8 | beams of light | 5,458 |
-| Yani Neko 01, 2:47.8 | black bars | 4,933 |
-| Log Horizon 01, 20:10.7 | name plates | 4,848 |
-| Yani Neko 01, 16:21.7 | black bars | 4,412 |
-| Log Horizon 01, 0:20.4 | legs behind lines of light | 3,927 |
-| the most of the other 106 | | 121 |
+| Overgeared 12, 8:08.8 | a caption | 6,966 |
+| Tongari Boushi 01, 12:04.4 | two boys the camera follows | 6,894 |
+| Wistoria S2 01, 1:07.8 | beams of light | 5,710 |
+| Log Horizon 01, 20:10.7 | name plates | 5,193 |
+| Yani Neko 01, 2:47.8 | black bars | 5,072 |
+| Log Horizon 01, 0:20.4 | legs behind lines of light | 4,650 |
+| Yani Neko 01, 16:21.7 | black bars | 4,428 |
+| the most of the other 106 | | 204 |
 
 The samples lie at least three frames apart, because a drawing that is shown
 for two or three frames stands still for that long. At one sample alone Log
@@ -11918,6 +11918,14 @@ within eight. On eight pictures they lay up to 5.5 px away from their place.
 So two neighbouring samples count too where the camera's step is 7.5 px or
 more, a carry of 3 px. That finds the plates and none of the good shots. From
 5 px on it would leave three of them original.
+
+A crisp bar edge marks one row or column on each side. Where the edge lies on a
+multiple of 16, that is exactly 16 pixels in each block. The check took so few
+for specks at first and counted only blocks with more. The side bars of a 4:3
+picture lie like that, 240 px wide. With such bars laid over four real pans of
+4 to 11 px a frame, three converted without a picture held, and the bars' edges
+moved by up to 4 px. Blocks of 14 pixels count now, and all four stay original.
+Of the good shots none has more than 204 such pixels.
 
 Two graphics are not found. A small credit in Yani Neko 01 at 3:40.2, carried
 by up to 0.7 px in a shot of three samples. And a place name over a slow zoom

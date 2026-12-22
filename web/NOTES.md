@@ -12049,6 +12049,12 @@ model up to 32 pixels in a window of 15 x 15 were off by over 24 codes, twice wh
 the checks allow. So a larger picture averages the differences with their signs,
 and grain cancels out (`label`). Up to 1080p nothing changed, to the bit.
 
+A small picture takes less from a neighbour than the one that is judged. At 2.5 px a
+frame the display takes nothing at 853 by 480, and thousands of pixels at 1080p. In
+the made up scene (strokes of 2 to 8 px, seven speeds from 1.5 to 5 px a frame)
+that does no harm. Wherever the checks let a picture through, a window had at most
+1 wrong pixel at 480p and 8 at 720p, and 16 are allowed.
+
 On a Radeon 890M such a graphic costs 2.11 ms and not 1.10 for each source picture
 in 1080p, and 4.85 ms and not 4.46 for each picture shown.
 

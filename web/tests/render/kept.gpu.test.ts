@@ -28,7 +28,7 @@ describe.for(['default', 'low-power'] as const)('a graphic that keeps its place 
 
   it.for([
     [{}, [2.2, 2.4, 2.6, 2.8], 5000], [{ step: 5 }, [2.2, 2.4, 2.8], 5000], [{ zoom: 0.001 }, [2.2, 2.4, 2.8], 5000],
-    [{ size: 2 / 3 }, [2.2, 2.4, 2.6, 2.8], 1500], [{ size: 4 / 3 }, [2.4], 6000],
+    [{ size: 2 / 3 }, [2.2, 2.4, 2.6, 2.8], 1500], [{ size: 4 / 9, step: 1.5 }, [2.2, 2.4, 2.6], 300], [{ size: 4 / 3 }, [2.4], 6000],
   ] as const)('stays, and a frame that shows it lends what it hid: %o', async ([scene, ts, lent]) => {
     for (const o of await outputsOf(scene, [...ts])) {
       expect(o.graphic).toBeLessThan(600)

@@ -38,10 +38,11 @@ export type Scouted = {
   noise?: Noise
   stride?: number
   pairs?: Linked[]
-  /** What the candidates allow (tracks.reach), and how many pairs were searched for them; absent on a shot ended
-   * before the seeds. */
+  /** What the candidates allow (tracks.reach); absent on a shot ended before the seeds. */
   allows?: number
+  /** The pairs searched for them, and the ms that took without the making of the search's programs. */
   searched?: number
+  searchMs?: number
   /** Only when asked (`keep`): the decisive count of each cell (0 .. 16), K x 135 x 240 u32 a pair; the caller destroys. */
   cells?: GPUBuffer[]
   waits: number
@@ -200,10 +201,12 @@ export const scout = async (g: Gpu, pace: Pace = pacer(), before?: BeforeSubmit)
       for (const b of made) b.destroy()
       let verdict: Verdict = isStill ? 'still' : ended(m4, mean) ? 'bound' : 'goes on'
       if (tapOn()) tapStage('scout', { n, verdict, picks, m4, free, tauS, still: stillCounts, bound: bound ? { tau: bound.tau, stride: bound.stride, counts: bCounts, mean, fails: failCounts } : null })
-      let found: Found | undefined
+      let found: Found | undefined, searchMs: number | undefined
       if (verdict === 'goes on' && options.seeds) {
         seeds ??= await seedsOn(g)
+        const began = performance.now()
         found = await seeds.run(frames, m4, free, free ? bCounts : undefined, sub, tally, options.keep, options.debug, free ? failCounts : undefined)
+        searchMs = performance.now() - began
         verdict = found.allows < (options.stop ?? STOP_SEEDED) ? 'stopped' : 'goes on'
       }
       const wall = performance.now() - t0
@@ -217,7 +220,8 @@ export const scout = async (g: Gpu, pace: Pace = pacer(), before?: BeforeSubmit)
         m4,
         free,
         bound: bound && { tau: bound.tau, stride: bound.stride, counts: bCounts, mean, source: bound.source },
-        ...(found && { noise: found.noise, stride: found.stride, pairs: found.pairs, allows: found.allows, searched: found.searched, cells: found.cells }),
+        ...found,
+        ...(found && { searchMs }),
         ms: { wall, gpu, longest: settled.longest },
         waits: settled.waits,
         submits: settled.submits,

@@ -1,7 +1,7 @@
-import { expect, it } from 'vite-plus/test'
+import { expect, it, vi } from 'vite-plus/test'
 
 import { storage } from '../src/device.ts'
-import { PIXELS } from '../src/host.ts'
+import { PIXELS, POINTS } from '../src/host.ts'
 import { scout } from '../src/scout/index.ts'
 import { recorder } from './render/recorder.ts'
 
@@ -16,4 +16,43 @@ it('makes the lists of the still test only for a run that tests stillness, and o
   expect((await s.run(frames)).verdict).toBe('still')
   expect(lists()).toHaveLength(2)
   expect(lists().some((m) => m.destroyed)).toBe(false)
+})
+
+// The live loop prices a pan by this count (src/stream/price.ts). Without it the loop would begin every shot again.
+it.for([
+  { what: 'every pair of neighbours', frames: 48, moves: true, searched: 47 },
+  { what: 'every second frame and 24 picks', frames: 96, moves: true, searched: 47 + 24 },
+  { what: 'every fourth frame and 24 picks', frames: 120, moves: true, searched: 29 + 24 },
+  { what: 'only the picks when no pair can move', frames: 48, moves: false, searched: 24 },
+])('counts the pairs it searched and times them without making their programs: $what', async ({ frames, moves, searched }) => {
+  const r = recorder(), device = r.device as unknown as GPUDevice
+  let wall = 0, reads = 0
+  using _clock = vi.spyOn(performance, 'now').mockImplementation(() => wall)
+  const pipeline = device.createComputePipelineAsync.bind(device), buffer = device.createBuffer.bind(device)
+  const submit = device.queue.submit.bind(device.queue)
+  device.createComputePipelineAsync = (d) => {
+    wall += 1_000_000
+    return pipeline(d)
+  }
+  device.queue.submit = (c) => {
+    wall += 1
+    submit(c)
+  }
+  // Every point moves in every pick. The picks take five reads, then the bound of the linked pairs is asked.
+  device.createBuffer = (d) => {
+    const b = buffer(d)
+    b.getMappedRange = () => {
+      reads++
+      return new Uint32Array(d.size / 4).fill(moves || reads < 6 ? POINTS : 0).buffer
+    }
+    return b
+  }
+  const s = await scout(r.g)
+  const found = await s.run(Array.from({ length: frames }, () => storage(device, 16)), undefined, { seeds: true, deferStill: true })
+  expect(found.searched).toBe(searched)
+  expect(found.pairs?.every((p) => p.skipped)).toBe(!moves)
+  // A submit takes 1 ms here and a program 1,000 seconds. The search makes 44 of them on its first shot.
+  expect(found.searchMs).toBeGreaterThan(searched)
+  expect(found.searchMs).toBeLessThan(1_000_000)
+  expect(wall).toBeGreaterThan(44_000_000)
 })

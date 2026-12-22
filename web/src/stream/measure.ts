@@ -38,6 +38,8 @@ export type Decision = {
   /** The decision owns the core, while the tracks and measurements cover both margins as well. */
   piece?: Piece & { shotStart: number }
   deferred?: Deferred
+  /** Left for lack of time alone. While it is still ahead of playback, `again` can judge it after all. */
+  late?: true
   take?: Claim
   offer?: () => Claim | undefined
 }
@@ -120,6 +122,28 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
     for (const f of frames.splice(0, keep - long.from)) f.destroy()
     long.from = keep
   }
+  /** When a shot starts and ends, and until when the last checks of its pictures may run. */
+  const limits = (a: number, b: number, part?: Piece) => {
+    const start = timeAt(stream, part?.core[0] ?? a), last = timeAt(stream, part?.core[1] ?? b)
+    if (start === undefined || last === undefined) return
+    // The last shot can already be on screen when the worker sees the end of the stream.
+    const final = part ? part.end : stream.complete && b === stream.next - 1
+    const deadline = final ? Math.max(start, last - 1) : start
+    // Only the last stage can run into playback. Keep at least half the pan and a second
+    // of video for the handoff, and never spend over two extra seconds before the next shot.
+    const latest = final ? deadline : Math.max(start, Math.min(start + 2, (start + last) / 2, last - 1))
+    return { start, last, final, deadline, latest }
+  }
+  // Work on a pan that playback reaches first is lost, and the pans behind it lose their time too.
+  // So begin no shot that could not be finished in time if it were a pan.
+  const fits = (a: number, b: number, part?: Piece) => {
+    const at = limits(a, b, part), { time, rate, playing } = hooks.head()
+    if (!at || (playing && time >= at.deadline)) return false
+    const count = b - a + 1
+    const pan = playing && count > 3 ? price.pan(count) : undefined
+    const before = (t: number) => (t - time) / rate * 1000
+    return !pan || (pan.linked <= before(at.deadline) && pan.checked <= before(at.latest))
+  }
   const judge = async ({ frames: [a, b], whole }: NonNullable<Verdict['finished']>, part?: Piece): Promise<Decision> => {
     const original = (reason: string) => ({ first: a, last: b, reason })
     if (!whole) return original('partial shot')
@@ -127,16 +151,17 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
     const at = part && long ? a - long.from : 0
     const luma = part ? frames.slice(at, at + b - a + 1) : frames
     if (at < 0 || luma.length !== b - a + 1) return original(part ? 'piece frames missing' : 'long shot')
-    const start = timeAt(stream, part?.core[0] ?? a)
+    return examine(a, b, luma, () => drop(part), part)
+  }
+  /** Search, link and check the shot of these pictures. `free` gives them back once the search has read them. */
+  const examine = async (a: number, b: number, luma: GPUBuffer[], free: () => void, part?: Piece): Promise<Decision> => {
+    const original = (reason: string) => ({ first: a, last: b, reason })
+    const late = (reason: string) => ({ ...original(reason), late: true as const })
+    const at = limits(a, b, part)
     const source = feedOf(stream, a, b)
-    if (start === undefined || !source) return original('outside the buffer')
-    // The last shot can already be on screen when the worker sees the end of the stream.
-    const final = part ? part.end : stream.complete && b === stream.next - 1
-    const last = timeAt(stream, part?.core[1] ?? b)!
-    let deadline = final ? Math.max(start, last - 1) : start
-    // Only the last stage can run into playback. Keep at least half the pan and a second
-    // of video for the handoff, and never spend over two extra seconds before the next shot.
-    const latest = final ? deadline : Math.max(start, Math.min(start + 2, (start + last) / 2, last - 1))
+    if (!at || !source) return original('outside the buffer')
+    const { start, final, latest } = at
+    let { deadline } = at
     const wanted = () => {
       const { time, playing, pieces } = hooks.head()
       return hooks.active() && (!part || !!pieces) && (!playing || time < deadline)
@@ -148,17 +173,13 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       deadline = latest
       return true
     }
-    if (!wanted()) return original('already playing')
-    const began = hooks.head()
+    if (!wanted()) return late('already playing')
+    if (!fits(a, b, part)) return late('not enough time')
+    const { epoch } = hooks.head()
     const count = b - a + 1
-    // Work on a pan that playback reaches first is lost, and the pans behind it lose their time too.
-    // So begin no shot that could not be finished in time if it were a pan.
-    const pan = began.playing && count > 3 ? price.pan(count) : undefined
-    const before = (time: number) => (time - began.time) / began.rate * 1000
-    if (pan && (pan.linked > before(deadline) || pan.checked > before(latest))) return original('not enough time')
     // A hidden tab can hold a stage up for minutes. The clock then changes its epoch.
     const took = (...reading: Parameters<typeof price.took>) => {
-      if (hooks.head().epoch === began.epoch) price.took(...reading)
+      if (hooks.head().epoch === epoch) price.took(...reading)
     }
     if (tapOn()) {
       const planes: string[] = []
@@ -166,17 +187,16 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       tapStage('planes', { frames: planes })
       tapStage('luma16', { frames: await tapHashes(g.device, luma) })
     }
-    const searching = performance.now()
     const s = await sc.run(luma, undefined, { seeds: true, keep: true, deferStill: true })
-    took('pair', performance.now() - searching, s.searched ?? 0)
+    took('pair', s.searchMs ?? 0, s.searched ?? 0)
     if (tapOn()) {
       tapStage('noise', s.noise ?? null)
       tapStage('candidates', { verdict: s.verdict, stride: s.stride ?? null, allows: s.allows ?? null, pairs: s.pairs ?? null })
     }
-    drop(part)
+    free()
     if (!wanted() || s.verdict !== 'goes on' || !s.pairs || !s.noise || !s.stride) {
       for (const cell of s.cells ?? []) cell?.destroy()
-      return original(wanted() ? s.verdict : 'already playing')
+      return wanted() ? original(s.verdict) : late('already playing')
     }
     // On a long shot, read only the missing prefix again. All following pictures have
     // already passed the scan decoder’s checks and stay in the window until judgment ends.
@@ -209,7 +229,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       if (tapOn()) gateHeld = j.gate?.held
       if (j.stage === 'failed' || j.gate?.end === 'failed') throw new Error(j.gate?.why ?? j.reason)
       const entry = j.gate && measuredEntry(j.gate, span, stream.track.depth)
-      if (!wanted()) return original('already playing')
+      if (!wanted()) return late('already playing')
       const m = entry?.moved ?? entry?.tried
       const independentShare = j.order?.share
       if (!entry || !m) {
@@ -236,15 +256,21 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       sh.destroy()
     }
   }
+  const tapShot = ([a, b]: [number, number], whole: boolean, part?: Piece) => {
+    if (!tapOn()) return
+    tapForget()
+    gateHeld = undefined
+    tapStage('shot', { a, b, count: b - a + 1, whole, start: timeAt(stream, part?.core[0] ?? a) ?? null,
+      ...(part && { piece: part }) })
+    tapStage('cuts', Array.from({ length: b - a + 2 }, (_, i) => verdicts.get(a + i) ?? null))
+  }
+  const tapDecision = (r: Decision) => {
+    if (!tapOn()) return
+    tapStage('held', { outputs: r.shot?.outputs ?? null, held: r.shot?.moved?.held ?? null, gate: gateHeld ?? null })
+    tapStage('decision', { first: r.first, last: r.last, reason: r.reason, independentShare: r.independentShare ?? null, converted: !!r.shot, held: r.shot?.moved?.held?.length ?? null })
+  }
   const finishRange = async (range: NonNullable<Verdict['finished']>, part?: Piece) => {
-    if (tapOn()) {
-      const [a, b] = range.frames
-      tapForget()
-      gateHeld = undefined
-      tapStage('shot', { a, b, count: b - a + 1, whole: range.whole, start: timeAt(stream, part?.core[0] ?? a) ?? null,
-        ...(part && { piece: part }) })
-      tapStage('cuts', Array.from({ length: b - a + 2 }, (_, i) => verdicts.get(a + i) ?? null))
-    }
+    tapShot(range.frames, range.whole, part)
     try {
       const wait = hooks.yield()
       if (wait) await wait
@@ -262,10 +288,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
           if (part.final) tapStage('long', { first: long.shot, last: r.last, pieces: long.done, moved: long.moved })
         }
       }
-      if (tapOn()) {
-        tapStage('held', { outputs: r.shot?.outputs ?? null, held: r.shot?.moved?.held ?? null, gate: gateHeld ?? null })
-        tapStage('decision', { first: r.first, last: r.last, reason: r.reason, independentShare: r.independentShare ?? null, converted: !!r.shot, held: r.shot?.moved?.held?.length ?? null })
-      }
+      tapDecision(r)
       if (hooks.active()) hooks.decision(r)
     } finally {
       drop(part)
@@ -424,6 +447,35 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       if (src !== idle) src.close()
     }
   }
+  /** Whether a whole shot can be read and judged now. The scan can hold the pictures of a shot that has not ended yet.
+   * Together they stay within what one long shot takes. */
+  const ready = (a: number, b: number) => hooks.active() && frames.length + b - a + 1 <= LONGEST && fits(a, b)
+  /** Judge a shot after all that was left for lack of time, from its packets. The scan's own pictures stay as they
+   * are, so it can go on from where it stopped. Undefined when time or the packets run out. */
+  const again = async (a: number, b: number): Promise<Decision | undefined> => {
+    const source = ready(a, b) ? feedOf(stream, a, b) : undefined
+    if (!source) return
+    tapShot([a, b], true)
+    const luma: GPUBuffer[] = []
+    const free = () => { for (const f of luma.splice(0)) f.destroy() }
+    try {
+      const src = await frameSource(g, source.feed, { native: true, ordered: true, simd: hooks.simd, gate: hooks.yield })
+      try {
+        for (let n = a; n <= b; n += AHEAD) {
+          const got = await src.range(n - source.base, Math.min(b, n + AHEAD - 1) - source.base)
+          luma.push(...got.luma)
+          if (got.verdict !== 'frames' || !ready(a, b)) return
+        }
+      } finally {
+        src.close()
+      }
+      const r = await examine(a, b, luma, free)
+      tapDecision(r)
+      return r
+    } finally {
+      free()
+    }
+  }
   const destroy = async () => {
     pause()
     await find.idle()
@@ -431,5 +483,5 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
     saved.clear()
     find.destroy()
   }
-  return { scan, pause, trimSpare: saved.trimSpare, destroy }
+  return { scan, ready, again, pause, trimSpare: saved.trimSpare, destroy }
 }

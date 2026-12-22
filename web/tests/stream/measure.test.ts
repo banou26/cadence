@@ -20,7 +20,7 @@ const state = vi.hoisted(() => ({
   reader: vi.fn(),
   exact: true, native: true, open: true, live: 0, fail: false, cuts: new Set<number>(),
   checked: [] as number[][], partial: false, end: 'judged', now: -1,
-  stop: undefined as 'under' | 'unreadable' | 'left' | undefined,
+  stop: undefined as 'none' | 'under' | 'layers' | 'unreadable' | 'left' | undefined,
   epoch: 0, playing: true, sources: 0, closed: 0, shifts: [] as number[],
   gate: undefined as ((first: number, ask: GateAsk) => void) | undefined,
   mode: 'auto' as CadenceMode, limits: [] as (number | undefined)[], extra: false,
@@ -30,7 +30,9 @@ const state = vi.hoisted(() => ({
   later: vi.fn(), dispose: vi.fn(), defer: false, refuseFrom: -1, verifiedBeforeRefusal: 1,
   host: undefined as unknown, exactArgs: [] as unknown[][],
   pieces: false, peak: 0, heldDuringGate: [] as number[], luma: [] as number[][],
-  search: undefined as ((frames: number) => number) | undefined,
+  search: undefined as ((frames: number) => { searched: number, searchMs: number }) | undefined,
+  /** The most half precision pictures that may be left when a shot is linked: the scan's batch, or an open shot. */
+  refuse: false, most: 6,
 }))
 vi.mock('../../src/source/decode.ts', async (load) => ({
   ...await load<typeof import('../../src/source/decode.ts')>(), frameReader: state.reader,
@@ -59,27 +61,27 @@ vi.mock('../../src/analyse/cuts-gpu.ts', () => ({
 vi.mock('../../src/source/index.ts', () => ({
   frameSource: async (_g: unknown, _f: unknown, o: {
     ordered?: boolean,
-    onCard: (n: number, b: unknown, kind: unknown) => void, into?: (n: number, b: Uint8Array) => void,
+    onCard?: (n: number, b: unknown, kind: unknown) => void, into?: (n: number, b: Uint8Array) => void,
   }) => {
     expect(o.ordered).toBe(true)
     state.sources++
     return {
       slide: (_feed: Feed, shift: number) => { state.shifts.push(shift) },
       range: async (a: number, b: number) => {
-        if (!state.open) return { verdict: 'refused', luma: [], flushed: [b] }
+        if (!state.open || state.refuse) return { verdict: 'refused', luma: [], flushed: [b] }
         // As src/source/index.ts does: a verified frame reaches `into` and `onCard` as it is decoded. A frame
         // that only a flush gives then refuses the range, and every luma copy is dropped.
         if (a === state.refuseFrom) {
           for (let n = a; n < a + state.verifiedBeforeRefusal; n++) {
             o.into?.(n, new Uint8Array(6).fill(n))
-            o.onCard(n, {}, { native: true })
+            o.onCard?.(n, {}, { native: true })
           }
           return { verdict: 'refused', luma: [], flushed: [b] }
         }
         const luma = []
         for (let n = a; n <= b; n++) {
           o.into?.(n, new Uint8Array(6).fill(n))
-          o.onCard(n, {}, { native: true })
+          o.onCard?.(n, {}, { native: true })
           state.live++
           state.peak = Math.max(state.peak, state.live)
           let alive = true
@@ -101,7 +103,7 @@ vi.mock('../../src/scout/index.ts', () => ({ scout: async (_g: Gpu, pace: Pace) 
       for (let i = 0; i < 16; i++) pace.took(name, 16, 0.3, true, true)
     }
     state.batchSizes.push(stages.map((name) => pace.size(name, 120)))
-    return { verdict: 'goes on', pairs: [], noise: {}, stride: 1, searched: state.search?.((_frames as unknown[]).length) }
+    return { verdict: 'goes on', pairs: [], noise: {}, stride: 1, ...state.search?.((_frames as unknown[]).length) }
   },
 }) }))
 vi.mock('../../src/analyse/shadow.ts', () => ({
@@ -119,10 +121,10 @@ vi.mock('../../src/analyse/shadow.ts', () => ({
       state.checked.push([a, b, offset])
       expect(kept).toBe('float32')
       state.heldDuringGate.push(state.live)
-      if (!state.pieces) expect(state.live).toBeLessThanOrEqual(6)
+      if (!state.pieces) expect(state.live).toBeLessThanOrEqual(state.most)
       const extra = state.extra ? { order: { share: 0.0218 }, autoRefusal: '2.18% of the frame holds still' } : {}
       state.gate?.(a, ask)
-      if (state.stop) return { stage: state.stop, reason: state.stop }
+      if (state.stop) return { stage: state.stop, reason: state.stop, ...(state.stop === 'layers' && { order: { share: 0.03 } }) }
       if (state.defer) return {
         stage: 'layers', reason: 'independent motion', order: { share: 0.0291 },
         deferred: { tracks: [], lead: 0, tau: 0.02, kind: { native: true, format: 'I420', matrix: 'bt709' } },
@@ -157,6 +159,8 @@ beforeEach(() => {
   state.luma = []
   state.gate = undefined
   state.search = undefined
+  state.refuse = false
+  state.most = 6
   state.stop = undefined
   state.inspect = undefined
   state.buffers.mockReset()
@@ -370,47 +374,55 @@ describe('a fresh analysis of the player’s stream', () => {
   })
 
   describe('begins only what could be ready in time as a pan', () => {
-    // Two pans of 48 frames, at 0 and at 2 seconds. The first one shows what a pan costs: 47 searched pairs at 20 ms,
+    // Three pans of 48 frames, at 0, 2 and 4 seconds. The first two show what a pan costs: 47 searched pairs at 20 ms,
     // then 48 frames linked at 50 ms and checked at 60 ms. That is 3.34 s to the last link and 6.22 s to the last
-    // picture. The second pan can be checked until 2.958 s, a second before its last frame.
-    const second = async (lead: number, o: {
-      link?: number, check?: number, rate?: number, final?: boolean, frames?: number,
+    // picture. The first linking and the first checks also make their programs, so only the second ones count. The
+    // third pan can be checked until 4.958 s, a second before its last frame.
+    type Case = {
+      link?: number, check?: number, rate?: number, final?: boolean, frames?: number, cold?: number
       searching?: () => void, between?: () => void,
-      /** What ends the first pan's linking or checks early, and after how many ms more. */
+      /** What ends the second pan's linking or checks early, and after how many ms more. */
       stopped?: (ask: GateAsk) => number | undefined,
-    } = {}) => {
+    }
+    const third = async (lead: number, o: Case = {}) => {
       let wall = 0
       const clock = vi.spyOn(performance, 'now').mockImplementation(() => wall)
-      const { link = 50, check = 60, frames = 48 } = o
+      const { link = 50, check = 60, frames = 48, cold = 3000 } = o
+      const end = 96 + frames
       state.now = -20
-      state.cuts = new Set(o.final ? [48] : [48, 48 + frames])
+      state.cuts = new Set(o.final ? [48, 96] : [48, 96, end])
       state.search = (n) => {
-        wall += 20 * (n - 1)
+        const searchMs = 20 * (n - 1)
+        // the search's own programs are made outside of its time
+        wall += searchMs + cold
         o.searching?.()
-        return n - 1
+        return { searched: n - 1, searchMs }
       }
       state.gate = (first, ask) => {
         state.stop = undefined
         state.end = 'judged'
-        wall += link * 48
-        const more = first === 0 ? o.stopped?.(ask) : undefined
+        wall += link * 48 + (first === 0 ? cold : 0)
+        const more = first === 48 ? o.stopped?.(ask) : undefined
         if (more !== undefined) {
           wall += more
           return
         }
         expect(ask.inTime({ count: 48, moving: 1, proofs: 0 })).toBe(true)
-        wall += check * 48
+        wall += check * 48 + (first === 0 ? cold : 0)
       }
       const { s, reader, decisions } = await setup(0, (d) => {
-        if (d.first !== 0) return
-        state.now = 2 - lead
+        if (d.first !== 48) return
+        state.now = 4 - lead
         o.between?.()
       }, o.rate)
       try {
-        append(s, [...group(0, 48), ...group(48, frames), ...(o.final ? [] : group(48 + frames, 24))], true)
+        append(s, [...group(0, 48), ...group(48, 48), ...group(96, frames), ...(o.final ? [] : group(end, 24))], true)
         for (const g of s.groups) await reader.scan(g)
-        expect(decisions[1]).toMatchObject({ first: 48, last: 47 + frames })
-        return decisions[1]!.reason
+        const d = decisions[2]!
+        expect(d).toMatchObject({ first: 96, last: end - 1 })
+        // Only what was left for lack of time can have another chance.
+        expect(d.late).toBe(d.reason === 'not enough time' ? true : undefined)
+        return d.reason
       } finally {
         clock.mockRestore()
         await reader.destroy()
@@ -427,57 +439,171 @@ describe('a fresh analysis of the player’s stream', () => {
       { what: 'at double speed there is too little', lead: 11.47, rate: 2, reason: 'not enough time' },
       { what: 'the last shot is linked and checked within itself', lead: 5.27, final: true, reason: 'moved' },
       { what: 'the last shot would run over its own end', lead: 5.25, final: true, reason: 'not enough time' },
-      // 96 frames until 5.958 s: 47 pairs and 24 more searched, 4.8 s of linking and 5.76 s of checks. The last shot has
+      // 24 frames until 4.958 s: 23 pairs, 1.2 s of linking and 1.44 s of checks. None of them may run into the shot.
+      { what: 'a shot of one second is ready before it starts', lead: 3.11, frames: 24, reason: 'moved' },
+      { what: 'a shot of one second would come too late', lead: 3.09, frames: 24, reason: 'not enough time' },
+      // 96 frames until 7.958 s: 47 pairs and 24 more searched, 4.8 s of linking and 5.76 s of checks. The last shot has
       // until a second before its end, any other one until the middle.
       { what: 'a long last shot has until its last second', lead: 9.03, final: true, frames: 96, reason: 'moved' },
       { what: 'a long last shot starts too late even for that', lead: 9.01, final: true, frames: 96, reason: 'not enough time' },
       { what: 'a long shot before a cut has until its middle', lead: 10.01, frames: 96, reason: 'moved' },
       { what: 'a long shot before a cut starts too late', lead: 9.99, frames: 96, reason: 'not enough time' },
     ])('$what', async ({ lead, reason, ...o }) => {
-      expect(await second(lead, o)).toBe(reason)
+      expect(await third(lead, o)).toBe(reason)
     })
 
     it('begins anything while the video is paused', async () => {
-      expect(await second(0.1, { between: () => { state.playing = false } })).toBe('moved')
+      expect(await third(0.1, { between: () => { state.playing = false } })).toBe('moved')
     })
 
     it('leaves three frames to the search, which needs no time for them', async () => {
-      expect(await second(0.1, { frames: 3 })).toBe('moved')
+      expect(await third(0.1, { frames: 3 })).toBe('moved')
     })
 
     it('counts no stage that a hidden tab interrupted', async () => {
-      // Nothing is known after a search that was interrupted.
-      expect(await second(0.1, { searching: () => { state.epoch++ } })).toBe('moved')
-      // After a whole search the other stages are priced by it: 1.9 s to the last link, 3.196 s to the last picture.
+      // Nothing is known after searches that were interrupted.
+      expect(await third(0.1, { searching: () => { state.epoch++ } })).toBe('moved')
+      // After whole searches the other stages are priced by them: 1.9 s to the last link, 3.196 s to the last picture.
       const stopped = () => { state.epoch++; return undefined }
-      expect(await second(2.25, { stopped })).toBe('moved')
-      expect(await second(2.23, { stopped })).toBe('not enough time')
+      expect(await third(2.25, { stopped })).toBe('moved')
+      expect(await third(2.23, { stopped })).toBe('not enough time')
     })
 
     it('learns from a pan that playback reached while it was linked', async () => {
       const stopped = () => {
-        state.now = 0
+        state.now = 2
         state.stop = 'left'
         return 0
       }
       // 2.4 s of linking and no end: at least 50 ms a frame. The checks are priced by the search, at 27 ms.
-      expect(await second(3.69, { stopped })).toBe('moved')
-      expect(await second(3.67, { stopped })).toBe('not enough time')
+      expect(await third(3.69, { stopped })).toBe('moved')
+      expect(await third(3.67, { stopped })).toBe('not enough time')
       // Cut short after 0.24 s it tells nothing. The search prices both stages: 3.196 s to the last picture.
-      expect(await second(2.25, { stopped, link: 5 })).toBe('moved')
-      expect(await second(2.23, { stopped, link: 5 })).toBe('not enough time')
+      expect(await third(2.25, { stopped, link: 5 })).toBe('moved')
+      expect(await third(2.23, { stopped, link: 5 })).toBe('not enough time')
     })
 
     it('learns nothing from checks that playback cut short early', async () => {
       const stopped = (ask: GateAsk) => {
         ask.inTime({ count: 48, moving: 1, proofs: 0 })
-        state.now = 1
+        state.now = 3
         state.end = 'left'
         return 48
       }
       // the linking counts, at 50 ms a frame, and the search prices the checks
-      expect(await second(3.69, { stopped })).toBe('moved')
-      expect(await second(3.67, { stopped })).toBe('not enough time')
+      expect(await third(3.69, { stopped })).toBe('moved')
+      expect(await third(3.67, { stopped })).toBe('not enough time')
+    })
+
+    it.for([
+      // The order comes last, so a layered shot had its whole linking. One without a track ended early and tells nothing.
+      { stop: 'layers' as const, enough: 3.69, short: 3.67 }, { stop: 'none' as const, enough: 2.25, short: 2.23 },
+    ])('learns the linking only from a shot that went through all of it ($stop)', async ({ stop, enough, short }) => {
+      const stopped = () => {
+        state.stop = stop
+        return 0
+      }
+      expect(await third(enough, { stopped })).toBe('moved')
+      expect(await third(short, { stopped })).toBe('not enough time')
+    })
+  })
+
+  describe('gives a shot that was left for lack of time another chance', () => {
+    // The second shot is left because playback is already inside it. The scan has gone on into the third.
+    const left = async () => {
+      const made = await setup(0, (d) => { if (d.first === 0) state.now = 1.2 })
+      state.now = -1
+      state.cuts = new Set([24, 72])
+      append(made.s, [...group(0, 24), ...group(24, 48), ...group(72, 24), ...group(96, 24)])
+      for (const g of made.s.groups) await made.reader.scan(g)
+      expect(made.decisions.map((d) => [d.first, d.last, d.reason, d.late])).toEqual([
+        [0, 23, 'moved', undefined], [24, 71, 'already playing', true],
+      ])
+      expect(state.live).toBe(24)
+      state.most = 24
+      return made
+    }
+
+    it.for(['before', 'search', 'linking', 'checks'] as const)('marks a shot that only lacked time (%s)', async (when) => {
+      const { s, reader, decisions } = await setup()
+      state.now = when === 'before' ? 0 : -1
+      state.cuts = new Set([48])
+      state.search = () => {
+        if (when === 'search') state.now = 0
+        return { searched: 47, searchMs: 1 }
+      }
+      state.gate = (_a, ask) => {
+        if (when === 'linking') state.now = 0
+        if (when === 'linking') state.stop = 'left'
+        if (when !== 'checks') return
+        ask.inTime({ count: 48, moving: 1, proofs: 0 })
+        state.now = 1
+        state.end = 'left'
+      }
+      append(s, [...group(0, 48), ...group(48, 24)], true)
+      for (const g of s.groups.slice(0, 2)) await reader.scan(g)
+      expect(decisions[0]).toMatchObject({ first: 0, last: 47, reason: 'already playing', late: true })
+      expect(decisions[0]!.shot).toBeUndefined()
+      await reader.destroy()
+    })
+
+    it('reads it again from its packets once the video is paused, and leaves the scan where it was', async () => {
+      const { s, reader, decisions } = await left()
+      expect(reader.ready(24, 71)).toBe(false)
+      state.playing = false
+      expect(reader.ready(24, 71)).toBe(true)
+      const sources = state.sources, closed = state.closed
+      const d = await reader.again(24, 71)
+      expect(d).toMatchObject({ first: 24, last: 71, reason: 'moved', shot: { frames: [24, 71], verdict: 'moved' } })
+      expect(d!.late).toBeUndefined()
+      expect(state.luma.at(-1)).toHaveLength(48)
+      expect([state.sources - sources, state.closed - closed]).toEqual([1, 1])
+      // Only the open shot's pictures are left, and the decision went to the caller alone.
+      expect(state.live).toBe(24)
+      expect(decisions).toHaveLength(2)
+      append(s, [], true)
+      await reader.scan(s.groups[3]!)
+      expect(decisions[2]).toMatchObject({ first: 72, last: 119, reason: 'moved' })
+      expect(state.luma.at(-1)).toHaveLength(48)
+      await reader.destroy()
+      expect(state.live).toBe(0)
+    })
+
+    it('stops when playback goes on, when the reader refuses, and when the packets are gone', async () => {
+      const { s, reader } = await left()
+      state.playing = false
+      state.gate = () => {
+        state.playing = true
+        state.stop = 'left'
+      }
+      expect(await reader.again(24, 71)).toMatchObject({ reason: 'already playing', late: true })
+      expect(await reader.again(24, 71)).toBeUndefined()
+      state.playing = false
+      state.gate = undefined
+      state.stop = undefined
+      state.refuse = true
+      expect(await reader.again(24, 71)).toBeUndefined()
+      state.refuse = false
+      expect(state.live).toBe(24)
+      s.groups.splice(0, 2)
+      expect(await reader.again(24, 71)).toBeUndefined()
+      expect(state.live).toBe(24)
+      await reader.destroy()
+    })
+
+    it('waits until both shots have room', async () => {
+      const { s, reader, decisions } = await setup()
+      state.now = 1
+      state.cuts = new Set([200])
+      append(s, [...group(0, 120), ...group(120, 120), ...group(240, 120), ...group(360, 24)])
+      for (const g of s.groups) await reader.scan(g)
+      expect(decisions.map((d) => [d.first, d.last, d.late])).toEqual([[0, 199, true]])
+      state.playing = false
+      // 160 pictures of the open shot and 200 of this one are just what one long shot takes.
+      expect(state.live).toBe(160)
+      expect(reader.ready(0, 199)).toBe(true)
+      expect(reader.ready(0, 200)).toBe(false)
+      await reader.destroy()
     })
   })
 
@@ -577,36 +703,27 @@ describe('a fresh analysis of the player’s stream', () => {
   })
 
   it.for([
-    // The second core starts six seconds ahead, three at double speed. Linking its 168 frames takes 3.7 s at the price
-    // of the first, and only 1.2 s at the price of the search.
+    // The second core starts six seconds ahead, three at double speed. With both margins it has 168 frames: 65 pairs
+    // searched at 10 ms, and by that price 1.68 s of linking and 2.27 s of checks. Its checks may run for two seconds
+    // into it, one at double speed. The 120 frames of the core alone would fit.
     { what: 'normal', reason: 'moved' }, { what: 'fast', reason: 'not enough time' }, { what: 'paused', reason: 'moved' },
     { what: 'changed during', reason: 'moved' }, { what: 'changed after', reason: 'not enough time' },
   ])('prices the sections of a long shot like any other shot ($what)', async ({ what, reason }) => {
     state.pieces = true
-    let wall = 0
-    const clock = vi.spyOn(performance, 'now').mockImplementation(() => wall)
     const { s, reader, decisions } = await setup(0, (d) => {
       if (d.first === 0 && what === 'changed after') state.epoch++
     }, what === 'normal' ? 1 : 2)
     state.search = () => {
-      wall += 200
-      return 40
-    }
-    state.gate = (a, ask) => {
-      if (a !== 0) return
-      wall += 20 * 144
-      ask.inTime({ count: 144, moving: 1, proofs: 0 })
-      wall += 20 * 144
       if (what === 'changed during') state.epoch++
-      if (what === 'paused') state.playing = false
+      return { searched: 40, searchMs: 400 }
     }
+    state.gate = (a) => { if (a === 0 && what === 'paused') state.playing = false }
     try {
       append(s, [...group(0, 360), ...group(360, 6), ...group(366, 48)])
       for (const group of s.groups) await reader.scan(group)
       expect(decisions.map((d) => d.reason)).toEqual(['moved', reason])
       expect(state.luma).toHaveLength(reason === 'moved' ? 2 : 1)
     } finally {
-      clock.mockRestore()
       await reader.destroy()
     }
   })

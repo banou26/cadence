@@ -22,6 +22,8 @@ const pairsIn = (count: number) => {
 /** What the stages of a shot take on this device, waits and the display's turns included, as the last shots showed. */
 export const prices = (now: () => number) => {
   const readings: Record<Stage, { at: number, each: number }[]> = { pair: [], linked: [], checked: [] }
+  // The first linking and the first checks also make their programs. The search is timed without its own.
+  const cold = new Set<Stage>(['linked', 'checked'])
   const each = (stage: Stage): number | undefined => {
     const fresh = readings[stage].filter((r) => now() - r.at < LIFE)
     if (fresh.length) return median(fresh.map((r) => r.each))
@@ -32,7 +34,7 @@ export const prices = (now: () => number) => {
   return {
     /** A stage took `ms` for `count` pairs or frames. One cut short (`whole` false) can only show that it costs more. */
     took: (stage: Stage, ms: number, count: number, whole = true) => {
-      if (count < (stage === 'pair' ? TELLING : 1) || !(ms > 0)) return
+      if (count < (stage === 'pair' ? TELLING : 1) || !(ms > 0) || cold.delete(stage)) return
       const reading = { at: now(), each: ms / count }
       if (whole || reading.each > (each(stage) ?? Infinity)) readings[stage] = [...readings[stage], reading].slice(-KEEP)
     },

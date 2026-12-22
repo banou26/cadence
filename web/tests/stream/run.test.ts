@@ -1907,6 +1907,139 @@ it('clears a queued check when playback overtakes the shot before the scanner is
   expect(mock.recheck).not.toHaveBeenCalled()
 })
 
+// Four shots of a second, one a group, that the analysis left because playback was too close.
+const missedShots = (o: { count?: number, complete?: boolean, piece?: boolean } = {}) => {
+  // The reader wants 48 pictures beyond a group before it reads it.
+  const { count = 145, complete = false } = o
+  const order: string[] = []
+  const moved = (first: number, last: number): Decision => ({
+    first, last, reason: 'moved', shot: { frames: [first, last], verdict: 'moved', ...outputsIn(first, last, Infinity, [2, 5]),
+      moved: { tracks: [], lead: 0, tau: 0.02 } },
+  })
+  const again = vi.fn(async (first: number, last: number): Promise<Decision | undefined> => {
+    order.push(`again ${first}`)
+    return moved(first, last)
+  })
+  const ready = vi.fn((_first: number, _last: number) => false)
+  mock.open.mockImplementationOnce(async (_g: unknown, _s: Window, hooks: { decision: (d: Decision) => void }) => ({
+    destroy: mock.release, pause: mock.pause, trimSpare: mock.trimSpare, again, ready,
+    scan: async (g: Group, _prepared: unknown, end: number) => {
+      order.push(`scan ${g.first}`)
+      for (let first = g.first; first <= end; first += 24) {
+        const last = first + 23, frames: [number, number] = [first, last]
+        const piece = { shot: 0, index: first / 24, frames, core: frames, final: last === 95, end: false, shotStart: 0 }
+        hooks.decision({ first, last, reason: 'not enough time', late: true, ...(o.piece && { piece }) })
+      }
+    },
+  }))
+  const { handle, sent } = setup()
+  const latest = () => sent.filter((m) => m.type === 'plans').at(-1)
+  handle(clock(1, 0.1))
+  handle(fragment(0, count))
+  if (complete) handle({ type: 'end' })
+  return { again, ready, moved, order, handle, sent, latest }
+}
+
+it('judges shots that came too late once the video is paused, the nearest first and each once a pause', async () => {
+  const { again, ready, moved, order, handle, sent, latest } = missedShots()
+  await vi.waitFor(() => expect(latest()?.decisions).toHaveLength(4))
+  // While the video plays they stay as they are, for as long as they could not be ready.
+  handle(clock(1, 0.2))
+  expect(again).not.toHaveBeenCalled()
+  ready.mockReturnValue(true)
+  again.mockImplementationOnce(async (first, last) => { order.push(`again ${first}`); return moved(first, last) })
+    .mockImplementationOnce(async (first, last) => { order.push(`again ${first}`); return { first, last, reason: 'already playing', late: true } })
+    .mockImplementationOnce(async (first) => { order.push(`again ${first}`); return undefined })
+  handle(pausedAt(2, 1))
+  await vi.waitFor(() => expect(again).toHaveBeenCalledTimes(3))
+  await vi.waitFor(() => expect(mock.trimSpare).toHaveBeenCalled())
+  expect(again.mock.calls).toEqual([[24, 47], [48, 71], [72, 95]])
+  expect(latest()?.decisions.map((d) => [d.converted, d.reason])).toEqual([
+    [false, 'not enough time'], [true, 'moved'], [false, 'already playing'], [false, 'not enough time'],
+  ])
+  expect(latest()?.plans).toHaveLength(1)
+  for (let i = 0; i < 20; i++) handle(pausedAt(2, 1))
+  await nextTurn()
+  expect(again).toHaveBeenCalledTimes(3)
+  // Another pause is another chance, for those still without an answer.
+  handle(clock(2, 1.1))
+  handle(pausedAt(3, 1.5))
+  await vi.waitFor(() => expect(again).toHaveBeenCalledTimes(5))
+  expect(again.mock.calls.slice(3)).toEqual([[48, 71], [72, 95]])
+  await vi.waitFor(() => expect(latest()?.decisions.map((d) => d.converted)).toEqual([false, true, true, true]))
+  // Hosts heard of each shot once. The plans and the decision list carry the change.
+  expect(sent.filter((m) => m.type === 'shot')).toHaveLength(4)
+  expect(order.slice(0, 2)).toEqual(['scan 0', 'again 24'])
+})
+
+it('judges a missed shot after a jump back, but none that has begun to play or is behind', async () => {
+  const { again, ready, handle, latest } = missedShots()
+  await vi.waitFor(() => expect(latest()?.decisions).toHaveLength(4))
+  handle(clock(2, 3.5))
+  ready.mockReturnValue(true)
+  handle(clock(3, 1.2))
+  await vi.waitFor(() => expect(again).toHaveBeenCalledTimes(2))
+  expect(again.mock.calls).toEqual([[48, 71], [72, 95]])
+  await vi.waitFor(() => expect(latest()?.decisions.map((d) => d.converted)).toEqual([false, false, true, true]))
+})
+
+it('gives a pan its chance when the viewer pauses inside it, while a second of it is left', async () => {
+  const { again, ready, handle, latest } = missedShots()
+  await vi.waitFor(() => expect(latest()?.decisions).toHaveLength(4))
+  ready.mockImplementation((first) => first === 0)
+  handle(pausedAt(2, 0.05))
+  await nextTurn()
+  expect(again).not.toHaveBeenCalled()
+  handle(pausedAt(3, 0))
+  await vi.waitFor(() => expect(again.mock.calls).toEqual([[0, 23]]))
+})
+
+it('takes missed shots before it scans on, and never waits for one that is not ready', async () => {
+  const { again, ready, order, handle, latest } = missedShots()
+  await vi.waitFor(() => expect(latest()?.decisions).toHaveLength(4))
+  ready.mockImplementation((first) => first === 72)
+  handle(pausedAt(2, 0))
+  await vi.waitFor(() => expect(again).toHaveBeenCalledTimes(1))
+  ready.mockImplementation((first) => first !== 72)
+  handle(fragment(145, 48))
+  await vi.waitFor(() => expect(again).toHaveBeenCalledTimes(6))
+  expect(order).toEqual(['scan 0', 'again 72', 'again 0', 'again 24', 'again 48', 'scan 96', 'again 96', 'again 120'])
+})
+
+it('keeps the analysis while a missed shot is still to come, and ends it with the video', async () => {
+  const { again, ready, handle, latest } = missedShots({ count: 96, complete: true })
+  await vi.waitFor(() => expect(latest()?.decisions).toHaveLength(4))
+  await nextTurn()
+  expect(mock.release).not.toHaveBeenCalled()
+  ready.mockReturnValue(true)
+  handle(pausedAt(2, 2))
+  await vi.waitFor(() => expect(again.mock.calls).toEqual([[48, 71], [72, 95]]))
+  // Every shot still ahead has its answer, so nothing keeps the analysis.
+  await vi.waitFor(() => expect(mock.release).toHaveBeenCalledOnce())
+  const other = missedShots({ count: 96, complete: true })
+  await vi.waitFor(() => expect(other.latest()?.decisions).toHaveLength(4))
+  other.handle({ ...clock(2, 4, false), ended: true })
+  await vi.waitFor(() => expect(mock.release).toHaveBeenCalledTimes(2))
+  expect(other.again).not.toHaveBeenCalled()
+})
+
+it('gives the sections of a long shot no second chance, and none to a hidden page', async () => {
+  const sections = missedShots({ piece: true })
+  await vi.waitFor(() => expect(sections.latest()?.decisions).toHaveLength(4))
+  sections.ready.mockReturnValue(true)
+  sections.handle(pausedAt(2, 0))
+  await vi.waitFor(() => expect(mock.trimSpare).toHaveBeenCalled())
+  expect(sections.again).not.toHaveBeenCalled()
+  const { again, ready, handle, latest } = missedShots()
+  await vi.waitFor(() => expect(latest()?.decisions).toHaveLength(4))
+  ready.mockReturnValue(true)
+  handle({ ...pausedAt(2, 0), background: true })
+  await nextTurn()
+  expect(again).not.toHaveBeenCalled()
+  handle(pausedAt(3, 0))
+  await vi.waitFor(() => expect(again).toHaveBeenCalledTimes(4))
+})
+
 it('finishes a check during a pause before giving back spare buffers', async () => {
   const { checked, handle, latest } = skippedMotion(false)
   const hold = Promise.withResolvers<unknown>()

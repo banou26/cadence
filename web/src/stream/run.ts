@@ -5,7 +5,7 @@ import type { Window } from './window.ts'
 import type { Portable } from './decoder.ts'
 import type { Claim, Retained } from './planes.ts'
 import type { Checked, PlaybackShot } from './selection.ts'
-import type { Deferred } from './measure.ts'
+import type { Decision, Deferred } from './measure.ts'
 
 import { NoAdapter, open } from '../device.ts'
 import { checkCompletion } from '../completion.ts'
@@ -32,6 +32,8 @@ type Plan = {
   autoReason: string, reason: string, independentShare?: number,
   selected?: PlaybackShot, revision?: number, pixels?: Retained, claim?: Claim, sent?: number,
   deferred?: Deferred, selectedEpoch?: number, tried?: number, lateEpoch?: number,
+  /** The last frame of a whole shot that was left for lack of time, and the epoch of its second chance. */
+  missed?: { last: number, tried?: number },
   partial?: Pick<Current, 'epoch' | 'k' | 'colour' | 'offeredUntil'>,
   /** The epoch in which the display could not verify this shot's pictures. */
   unverified?: number,
@@ -505,6 +507,34 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       if (!scanning) retire(g)
     }
   }
+  /** Choose what a decided shot shows, and keep the pictures it brings if the display can use them. */
+  const keep = (plan: Plan, s: Window, d: Decision) => {
+    // The render task selects a piece together with its predecessor, even if a decision came during a draw.
+    if (!plan.piece) select(plan, s)
+    if (plan.selected && plan.end > clock.time && !clock.background && !clock.ended) {
+      if (clock.playing && clock.time > plan.start) plan.lateEpoch = clock.epoch
+      plan.pixels = d.take?.()
+      plan.claim = d.offer?.()
+    }
+  }
+  /** The next shot that was left for lack of time and could be ready now. A pause can come in the middle of one. */
+  const missed = (s: Window) => plans.find((p) => p.missed && p.missed.tried !== clock.epoch &&
+    (clock.playing ? p.start > clock.time : p.end - clock.time >= 1) &&
+    p.first >= firstReadable(s) && analyst?.ready(p.first, p.missed.last))
+  // A pause or a jump back can give such a shot its time after all. The nearest comes first, before the scan goes on.
+  // Each gets one chance a pause or jump. The sections of a long shot depend on each other and get none.
+  const secondChance = async (s: Window) => {
+    const p = clock.background ? undefined : missed(s)
+    if (!p?.missed || !analyst) return false
+    p.missed.tried = clock.epoch
+    const d = await analyst.again(p.first, p.missed.last)
+    if (!d || closed || !plans.includes(p)) return true
+    if (!d.late) p.missed = undefined
+    Object.assign(p, { standard: d.shot, checked: d.checked, autoReason: d.reason, independentShare: d.independentShare, deferred: d.deferred })
+    keep(p, s, d)
+    render()
+    return true
+  }
   const analyse = task(async (s) => {
     if (hidden) return
     if (scanned) return checkBuffered(s)
@@ -598,13 +628,8 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
             first: d.piece?.frames[0] ?? d.first, piece: d.piece, standard: d.shot, checked: d.checked, start, end,
             autoReason: d.reason, reason: d.reason, independentShare: d.independentShare, deferred: d.deferred,
           }
-          // The render task selects a piece together with its predecessor, even if a decision came during a draw.
-          if (!plan.piece) select(plan, s)
-          if (plan.selected && end > clock.time && !clock.background && !clock.ended) {
-            if (clock.playing && clock.time > start) plan.lateEpoch = clock.epoch
-            plan.pixels = d.take?.()
-            plan.claim = d.offer?.()
-          }
+          if (d.late && !plan.piece) plan.missed = { last: d.last }
+          keep(plan, s, d)
           plans.push(plan)
           render()
         },
@@ -616,6 +641,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         await checkBuffered(s)
         if (closed || hidden || clock.ended) break
       }
+      if (await secondChance(s)) continue
       const group = s.groups.find((g) => g.first >= next)
       if (!group || !ready(s, group)) break
       ahead?.advance(next)
@@ -623,7 +649,9 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       await analyst.scan(group, ahead?.forGroup(group), end)
       next = end + 1
     }
-    if (!closed && (clock.ended || (s.complete && next === s.next))) await finishScan()
+    // While shots left for lack of time are still to come, a pause may need the analysis once more.
+    const waiting = () => plans.some((p) => p.missed && p.end > clock.time)
+    if (!closed && (clock.ended || (s.complete && next === s.next && !waiting()))) await finishScan()
     else if (!closed && !hidden) {
       ahead?.advance(next)
       if (clock.paused) analyst.trimSpare()
@@ -650,8 +678,8 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         dispose()
         post({ type: 'saved-end', samples }, samples.map((x) => x.data.buffer))
       } else if (message.type === 'clock') {
-        const resume = !!hidden || clock.ended ||
-          (message.epoch !== clock.epoch && independentLimit(message.mode) !== undefined && plans.some((p) => p.deferred))
+        const resume = !!hidden || clock.ended || (message.epoch !== clock.epoch &&
+          plans.some((p) => p.missed || (p.deferred && independentLimit(message.mode) !== undefined)))
         // The scan may already be waiting for more video, with nothing else to wake it during the pause.
         const pausing = !!analyst && !!message.paused && !clock.paused
         clock = message

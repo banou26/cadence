@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vite-plus/test'
 import { prices } from '../../src/stream/price.ts'
 
-const start = () => {
+const start = (cold = true) => {
   let time = 0
-  return { price: prices(() => time), at: (ms: number) => { time = ms } }
+  const price = prices(() => time)
+  if (!cold) for (const stage of ['linked', 'checked'] as const) price.took(stage, 1, 1)
+  return { price, at: (ms: number) => { time = ms } }
 }
 
 describe('what a pan takes on this device', () => {
@@ -20,6 +22,10 @@ describe('what a pan takes on this device', () => {
     price.took('pair', 470, 47)
     // 47 pairs at 10 ms, 48 frames at 10 and at 13.5
     expect(price.pan(48)).toEqual({ linked: 470 + 480, checked: 470 + 480 + 648 })
+    // The first linking and the first checks also make their programs, so they do not count.
+    price.took('linked', 48_000, 48)
+    price.took('checked', 48_000, 48)
+    expect(price.pan(48)).toEqual({ linked: 470 + 480, checked: 470 + 480 + 648 })
     price.took('linked', 960, 48)
     expect(price.pan(48)).toEqual({ linked: 470 + 960, checked: 470 + 960 + 648 })
     price.took('checked', 240, 48)
@@ -27,7 +33,7 @@ describe('what a pan takes on this device', () => {
   })
 
   it('counts the pairs a pan of any length has searched', () => {
-    const { price } = start()
+    const { price } = start(false)
     for (const stage of ['pair', 'linked', 'checked'] as const) price.took(stage, 100, 100)
     const pairs = (n: number) => price.pan(n)!.linked - n
     // Up to 48 frames every pair of neighbours. Longer ones skip frames, and 24 neighbours set the threshold.
@@ -67,7 +73,7 @@ describe('what a pan takes on this device', () => {
   })
 
   it('takes a stage cut short only as a price that is higher than the one it has', () => {
-    const { price } = start()
+    const { price } = start(false)
     price.took('pair', 470, 47)
     const checks = () => { const p = price.pan(48)!; return (p.checked - p.linked) / 48 }
     price.took('checked', 48, 48, false)

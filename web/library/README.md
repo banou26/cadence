@@ -9,10 +9,10 @@ starts with an empty timeline. Analysis looks ahead in buffered video. It needs 
 the stream to check a complete shot, so playback can reach a shot before it is ready.
 
 Cadence never pauses the video to catch up. Picture checks already running can finish up to two seconds
-into a pan if at least half the pan and a second of video remain. If the picture checks finish late or run
-out of time, Cadence can keep one nearby shot original when it expects too little time to check it. The final shot can
-start its checks during playback while at least a second remains. On a short clip, pausing can give the
-worker time to finish.
+into a pan if at least half the pan and a second of video remain. Cadence leaves a shot original when the
+last shots show that it could not be checked in time. Until the video ends, a pause or a jump back can give
+such a shot another chance. The final shot can start its checks during playback while at least a second
+remains. On a short clip, pausing can give the worker time to finish.
 
 When entering a pan already on screen, including after a pause, seek or mode change, the overlay waits
 for a whole source picture it can match to the video surface. This also applies when the pan passed
@@ -315,7 +315,9 @@ plan for holds added or released at a join.
 `cadence.stats()` returns a snapshot. `longShots` reports the setting and `pieces`
 counts section events. `shots` counts each parent once and `approved` counts it
 once if Auto approved any section. `held` counts Auto's flagged outputs.
-A shot judged again after a seek counts again. `received` counts active pictures delivered to the page, `shown`
+A shot analysed again in a new run counts again. A shot left for lack of time can still convert after a pause
+or a jump back. Only `plans()` and `decisions()` show that: its event and these counters stay as they were.
+`received` counts active pictures delivered to the page, `shown`
 counts transfers to the visible canvas including unmodified source copies, `queued` counts waiting pictures, `expired` counts late or excess
 pictures and pictures passed over while matching a late start, and `discarded` counts interruptions
 such as a seek. The browser's compositor and display can
@@ -410,7 +412,8 @@ stops the worker, closes queued bitmaps, removes listeners and hides the canvas.
   original. The small part of the picture that does not follow the camera is then carried with it on the
   pictures between source frames. In eight episodes about 100 shots convert this way. Text, bars or another
   graphic standing still over the moving picture stays in place, or the shot stays original. Auto can miss
-  a small one that the camera carries by less than a pixel, and one that shows for under a second and a half.
+  one that shows for under a second and a half, a small one that the camera carries by less than a pixel, and
+  one on less than 0.5% of the picture that shows for only a part of the move.
 - The stream retains at most 90 seconds or 256 MiB of compressed video. Chrome itself refuses to hold more
   than about 150 MB of a video. `@banou/media-player` up to 0.10.85 then restarts its stream about once a
   second, so above about 25 Mb/s most shots stay original there. Later versions wait for room instead.

@@ -13,7 +13,7 @@ const keys = Object.keys(checks) as CadenceCheck[]
 const limits = [
   ['frameErrorPercent', 'Frame error (%)', 'Patch test'],
   ['shotErrorPercent', 'Shot error (%)', '1'],
-  ['independentPercent', 'Independent motion (%)', 'Auto (below 3%)'],
+  ['independentPercent', 'Independent motion (%)', 'Auto'],
   ['reversedPercent', 'Reversed motion (%)', '10'],
   ['heldPercent', 'Skipped frames (%)', '50'],
 ] as const

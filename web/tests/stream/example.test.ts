@@ -18,7 +18,7 @@ const bound = +((AUTO_SHARE - (ORDER_BANDS.share ?? 0)) * 100).toPrecision(6)
 it('the example player states Auto\'s bound on independent motion and warns where a limit is looser', () => {
   expect(bound).toBe(3)
   const checks = readFileSync(join(EXAMPLE, 'checks.tsx'), 'utf8')
-  expect.soft(checks).toContain(`['independentPercent', 'Independent motion (%)', 'Auto (below ${bound}%)']`)
+  expect.soft(checks).toContain(`['independentPercent', 'Independent motion (%)', 'Auto']`)
   expect.soft(checks).toContain(`(options.independentPercent ?? 0) >= ${100 * IDENTITY} `)
   expect(checks.match(/independentPercent/g)).toHaveLength(2)
   const readme = readFileSync(join(EXAMPLE, 'README.md'), 'utf8')

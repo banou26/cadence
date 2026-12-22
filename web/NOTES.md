@@ -11823,7 +11823,8 @@ fit into what one long shot takes. The sections of a long shot get no second
 chance yet, because each needs its neighbours. Once the whole video is
 scanned, the loop stays only as long as the packets of such a shot are there.
 What a second reading takes is no price for the next pan: all its pictures
-must be decoded again.
+must be decoded again. The end of the video releases the analysis, so after it
+a late shot gets no second chance before a new run.
 
 Share of the seconds of all 230 pans that are ready in time, in the model:
 
@@ -12031,6 +12032,25 @@ Two reviews found what the scenes above do not show:
 
 What is still missed: a text that fewer than two samples see, and the edge of a
 half transparent plate where it lies far from its text. The camera carries it.
+
+A graphic that shows for only a part of the move is marked at fewer than half
+of the samples, so it cannot be kept. The share of what stands still is the
+median of the samples and can read 0 there: a credit on 1.5% of the picture, for
+two seconds of a pan of six, is seen by two or three samples of eight. The last
+review before the release found that such a shot converted, and that the credit
+would shake. The largest sample decides now, and from 0.5% up the shot stays
+original.
+
+A picture larger than 1080p is drawn at its own size, but judged at 1080p, where
+film grain is weaker. With a grain of 5 codes in each pixel of a 4K picture
+(standard deviation) a quarter of the zone counted as unlike the neighbour. The
+display then took nothing from it, though the picture that was judged had. In a
+model up to 32 pixels in a window of 15 x 15 were off by over 24 codes, twice what
+the checks allow. So a larger picture averages the differences with their signs,
+and grain cancels out (`label`). Up to 1080p nothing changed, to the bit.
+
+On a Radeon 890M such a graphic costs 2.11 ms and not 1.10 for each source picture
+in 1080p, and 4.85 ms and not 4.46 for each picture shown.
 
 Tried and left out:
 

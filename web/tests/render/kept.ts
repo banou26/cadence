@@ -16,8 +16,9 @@ export type Scene = {
   zoom?: number
   /** Drawn on twos: the camera moves by two steps every second frame. */
   twos?: boolean
-  /** Frames whose picture, not the graphic, is half as bright. */
+  /** Frames whose picture, not the graphic, is darker, and how bright it is there: half unless given. */
   dark?: number[]
+  light?: number
   /** The picture's size as a part of 1920 by 1080. */
   size?: number
   /** Film grain, new in each frame: how many codes it adds or takes at most. */
@@ -54,7 +55,7 @@ export const coverOf = ({ size = 1 }: Scene, column: number, row: number): reado
 /** The picture under a camera's matrix, four values of 16 bits a pixel, as bright as frame `n`. */
 const draw = (scene: Scene, camera: Matrix, n: number, grain = 0) => {
   const { width, height } = sizeOf(scene), { size = 1, fine = 1 } = scene, m = inv3(camera)
-  const out = new Uint16Array(width * height * 4), light = scene.dark?.includes(n) ? 0.5 : 1
+  const out = new Uint16Array(width * height * 4), light = scene.dark?.includes(n) ? scene.light ?? 0.5 : 1
   let seed = 7919 * (n + 1)
   for (let row = 0, i = 0; row < height; row++) for (let column = 0; column < width; column++, i += 4) {
     const [cover, level] = coverOf(scene, column, row), x = (column + 0.5) / size - 0.5, y = (row + 0.5) / size - 0.5

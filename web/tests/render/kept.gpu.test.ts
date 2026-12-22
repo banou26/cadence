@@ -75,5 +75,8 @@ describe.for(['default', 'low-power'] as const)('a graphic that keeps its place 
     const [alone] = await outputsOf({ dark: [1, 3] }, [2.4])
     expect(alone!.lent).toBe(0)
     expect(alone!.doubted).toBeGreaterThan(BORDER)
+    // In film grain a frame a little darker is told only over the whole zone: by single pixels it would lend 828.
+    const [faint] = await outputsOf({ dark: [1, 3], light: 0.94, grain: 4 }, [2.4])
+    expect(faint!.lent).toBe(0)
   })
 })

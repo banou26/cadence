@@ -495,8 +495,9 @@ export const renderKept = async (power: Power, scene: Scene, ts: number[], zone 
       await sub.group('prepare', [e.prepare(plan.n, 0, plan.kept)], t)
       await sub.group('pan', [e.output(plan, s.tau, codes)], t)
       await sub.group('u16', [e.u16(plan, target)], t)
-      const back = await sub.readBack(t, [[target, pixels * 8], [e.movedOf(plan), pixels * 16], [e.sides.P, pixels * 16]])
-      const got = new Uint16Array(back, 0, pixels * 4), told = new Float32Array(back, pixels * 8, pixels * 4), source = new Float32Array(back, pixels * 24)
+      // one after the other: in 4K the three together are over the largest buffer
+      const got = new Uint16Array(await sub.readBack(t, [[target, pixels * 8]]))
+      const told = new Float32Array(await sub.readBack(t, [[e.movedOf(plan), pixels * 16]])), source = new Float32Array(await sub.readBack(t, [[e.sides.P, pixels * 16]]))
       await sub.group('carried', [e.output(planOf({ ...s, zone: undefined }, at), s.tau, codes)], t)
       const carried = new Float32Array(await sub.readBack(t, [[e.movedOf(plan), pixels * 16]]))
       const want = pictureAt(scene, at, plan.n), own = frames[plan.n]!

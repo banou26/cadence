@@ -46,6 +46,8 @@ const dump = () => page.evaluate(() => (window as unknown as { cadence: { storeD
 
 // the play head held 208 s in, just before shot 40 (5107, moved), while the analyst reads ahead
 const FROM = 208_000
+// Play once the analysis is at work: it was ready 8 s after its start on a calm machine, 18 beside other jobs' builds
+const AT_WORK = { pause: 90_000, untilReady: true }
 
 it.skipIf(!have || !existsSync(join(GOLDEN, 'yn.mkv')))('from the video alone, an entry measured in the tab reaches playback and the next opening', { timeout: 200_000 }, async () => {
   const plan = { file: 'yn.mkv', local: true, player: 'grow', store: true, untilEntry: 132, pause: 60_000, seconds: 10, measured: true }
@@ -165,7 +167,7 @@ describe.skipIf(!have).for(['default', 'low-power'] as const)('the analyst, %s a
   it.skipIf(power === 'low-power')('behind a playing head it passes the shots due too soon; the last shot, its tail refused, unreadable', { timeout: 300_000 }, async () => {
     type Logged = { a: number, b: number, i: number, verdict: string }
     const logOf = (r: Run) => (r as unknown as { analyst: { log: Logged[] } }).analyst.log
-    const behind = await run({ power, from: FROM, pause: 0, seconds: 30, waits: { link: 30 } })
+    const behind = await run({ power, from: FROM, ...AT_WORK, seconds: 20, waits: { link: 30 } })
     writeResult(`analyst-behind-${power}.json`, behind)
     expect(behind.failures.analyst).toBeUndefined()
     const lost = logOf(behind).filter((x) => x.verdict === 'lost')
@@ -296,7 +298,7 @@ describe.skipIf(!have).for(['default', 'low-power'] as const)('the analyst, %s a
   // seek on a loaded machine), so with the wiring taken out it stayed green; here the play head says 5 late after 6 s of
   // play, plays 4 s more (paused there), then stops for 20 s: the analyst goes on in that pause
   it.skipIf(power === 'low-power')('rule 3 pauses it while the film plays, never while the film is paused', { timeout: 180_000 }, async () => {
-    const r = await run({ power, from: FROM, pause: 0, seconds: 10, lateAt: 6000, pausedFor: 20_000 })
+    const r = await run({ power, from: FROM, ...AT_WORK, seconds: 10, lateAt: 6000, pausedFor: 20_000 })
     writeResult(`analyst-rule3-${power}.json`, r)
     expect(r.failures.analyst).toBeUndefined()
     const at = (r as unknown as { pausedWall: number }).pausedWall
@@ -316,7 +318,7 @@ describe.skipIf(!have).for(['default', 'low-power'] as const)('the analyst, %s a
   // (the AMD part ends its analysis by the seeds' cost at its probe, before the check: card.gpu.test catches its plain
   // arithmetic)
   it.skipIf(power === 'low-power')('a card whose arithmetic is not exact keeps its analysis; the check\'s failure is said', { timeout: 180_000 }, async () => {
-    const r = await run({ power, from: FROM, pause: 0, seconds: 20, plain: true })
+    const r = await run({ power, from: FROM, ...AT_WORK, seconds: 12, plain: true })
     writeResult(`analyst-plain-${power}.json`, r)
     expect(r.failures.analyst).toBeUndefined()
     expect(r.ended).toBeUndefined()
@@ -348,7 +350,7 @@ describe.skipIf(!have).for(['default', 'low-power'] as const)('the analyst, %s a
   // link3 (the review of b9ab7d3): a check that THROWS (its module does not compile on the driver) is a check that
   // failed: the analysis goes on, the stats keep the compiler's words, and the check is said not to have run
   it.skipIf(power === 'low-power')('a check that cannot run keeps the analysis too; the stats say it did not run', { timeout: 180_000 }, async () => {
-    const r = await run({ power, from: FROM, pause: 0, seconds: 20, plain: 'broken' })
+    const r = await run({ power, from: FROM, ...AT_WORK, seconds: 12, plain: 'broken' })
     writeResult(`analyst-broken-${power}.json`, r)
     expect(r.failures.analyst).toBeUndefined()
     expect(r.ended).toBeUndefined()
@@ -361,7 +363,7 @@ describe.skipIf(!have).for(['default', 'low-power'] as const)('the analyst, %s a
   // (wire3, the review of 5c6c457, 1) a shadow that cannot start (here its float32 luma's module does not compile) is
   // off, its words kept: the oracle's analysis goes on and its entries come (it ended the whole analysis before)
   it.skipIf(power === 'low-power')('a shadow that cannot start keeps the analysis; the stats say why it is off', { timeout: 180_000 }, async () => {
-    const r = await run({ power, from: FROM, pause: 0, seconds: 20, shadow: 'broken' })
+    const r = await run({ power, from: FROM, ...AT_WORK, seconds: 12, shadow: 'broken' })
     writeResult(`analyst-shadow-broken-${power}.json`, r)
     expect(r.failures.analyst).toBeUndefined()
     expect(r.ended).toBeUndefined()
@@ -377,14 +379,14 @@ describe.skipIf(!have).for(['default', 'low-power'] as const)('the analyst, %s a
   // (`every`, the measures' question) the shadow gives none up
   it.skipIf(power === 'low-power')('with the shadow on, a shot due before its linking could end is not linked; its entry comes', { timeout: 300_000 }, async () => {
     type Sh = { a: number, b: number, stage?: string, frames?: { read2: number, kept: number }, gate?: { end: string, verdict: string } }
-    const r = await run({ power, from: FROM, pause: 0, seconds: 20, shadow: true })
+    const r = await run({ power, from: FROM, ...AT_WORK, seconds: 20, shadow: true })
     writeResult(`analyst-shadow-behind-${power}.json`, r)
     expect(r.failures.analyst).toBeUndefined()
     const shadowed = (r.analyst as unknown as { shadowed: Sh[] }).shadowed
     const behind = shadowed.filter((x) => x.stage === 'behind').map((x) => x.a)
     expect(behind.length).toBeGreaterThan(0)
     for (const a of behind) expect(r.entries.some((e) => e.a === a)).toBe(true)
-    const every = await run({ power, from: FROM, pause: 0, seconds: 40, shadow: 'every', measured: true })
+    const every = await run({ power, from: FROM, ...AT_WORK, seconds: 32, shadow: 'every', measured: true })
     writeResult(`analyst-shadow-every-${power}.json`, every)
     // (slice 6, step 8b) the tab's gates in shadow, printed: how each ended, the verdicts beside the record's, the room
     for (const [what, x] of [['on', r], ['every', every]] as const) {

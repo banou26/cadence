@@ -86,6 +86,9 @@ type Plan = {
   untilDone?: boolean
   /** End the wait when an entry for this shot start has arrived. */
   untilEntry?: number
+  /** End the wait once the analysis is at work. A loaded machine takes twice as long to get it ready, and the film
+   * would play past what the run is about. */
+  untilReady?: boolean
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -211,6 +214,10 @@ export const aheadRun = async (plan: Plan) => {
     if (plan.untilEntry !== undefined) {
       const end = epoch() + wait
       while (epoch() < end && !entries.some((e) => e.a === plan.untilEntry) && !aFailure && !ended) await sleep(100)
+    } else if (plan.untilReady) {
+      // (its first word of itself, a second after it is ready)
+      const end = epoch() + wait
+      while (epoch() < end && !astats.length && !aFailure && !ended) await sleep(50)
     } else if (plan.untilDone) {
       const end = epoch() + wait
       while (epoch() < end && !astats.at(-1)?.stats.complete && !aFailure && !ended) await sleep(1000)

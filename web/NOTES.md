@@ -11858,10 +11858,9 @@ support of a camera move and the limit of every path that is not the live
 one.
 
 Eight episodes hold 121 shots between the two limits, 403 seconds. In the
-player on a Radeon 890M 101 of them convert: 327 seconds, 19,593 pictures, of
-which 1,125 stay original. 13 are left alone for a still graphic (below), 5
-because the player reads over 3%, one for its many tracks and one because
-most of its pictures failed.
+player on a Radeon 890M 100 of them convert: 323 seconds, 19,323 pictures, of
+which 1,115 stay original. 15 are left alone for a still graphic (below), 5
+because the player reads over 3% and one for its many tracks.
 
 What keeps its place is carried with the camera, by up to 0.4 of its step.
 The frame checks see that on a drawing and miss it on a graphic. They held
@@ -11875,15 +11874,15 @@ explains it in neither, and where that step carries it by half a pixel or
 more. It counts once two samples carry it by a whole pixel or four by half a
 one, in blocks of 16 x 16 that hold more than 16 such pixels. Over 256 the
 shot stays original. Keep and a limit of the viewer's own can still convert
-it.
+it. The counts below are the card's rule on the marks this card recorded.
 
 | Shot | What keeps its place | Pixels |
 | --- | --- | ---: |
 | Overgeared 12, 1:16.8 | credits and a standing figure | 26,886 |
-| Log Horizon 01, 22:50.9 | song lyrics | 26,495 |
+| Log Horizon 01, 22:50.9 | song lyrics | 26,494 |
 | Tongari Boushi 01, 0:38.1 | credits | 19,999 |
 | Wistoria S2 01, 1:46.1 | credits, over a slow camera | 18,807 |
-| Re:Zero S3 04, 0:06.8 | credits | 17,972 |
+| Re:Zero S3 04, 0:06.8 | credits | 17,968 |
 | Overgeared 12, 23:21.3 | credits | 15,218 |
 | Overgeared 12, 3:22.4 | a figure in free fall | 14,567 |
 | Wistoria S2 01, 18:45.2 | black bars | 7,676 |
@@ -11891,8 +11890,10 @@ it.
 | Tongari Boushi 01, 12:04.4 | two boys the camera follows | 6,769 |
 | Wistoria S2 01, 1:07.8 | beams of light | 5,458 |
 | Yani Neko 01, 2:47.8 | black bars | 4,933 |
+| Log Horizon 01, 20:10.7 | name plates | 4,848 |
 | Yani Neko 01, 16:21.7 | black bars | 4,412 |
-| the most of the other 108 | | 119 |
+| Log Horizon 01, 0:20.4 | legs behind lines of light | 3,927 |
+| the most of the other 106 | | 121 |
 
 The samples lie at least three frames apart, because a drawing that is shown
 for two or three frames stands still for that long. At one sample alone Log
@@ -11902,13 +11903,16 @@ the camera moves for less than four frames there is one sample, and it
 decides alone (Yani Neko 01 at 2:47.8). Counting half a pixel at two samples
 would leave 11 good shots original.
 
-Three graphics are not found. The name plates of Log Horizon 01 at 20:10.7:
-the camera moves only in the last 20 frames, and there the plates dissolve
-within four. On about two pictures they lie 5 px away from their place.
-Samples closer together find them, and four good shots with held drawings as
-well. A small credit in Yani Neko 01 at 3:40.2, carried by up to 0.7 px in a
-shot of three samples. And a place name over a slow zoom in Youjo Senki S2 01
-at 12:39.7, carried by less than half a pixel.
+The name plates of Log Horizon 01 at 20:10.7 need closer samples. The camera
+moves only in the last 20 frames, and there the plates slide and are gone
+within eight. On eight pictures they lay up to 5.5 px away from their place.
+So two neighbouring samples count too where the camera's step is 7.5 px or
+more, a carry of 3 px. That finds the plates and none of the good shots. From
+5 px on it would leave three of them original.
+
+Two graphics are not found. A small credit in Yani Neko 01 at 3:40.2, carried
+by up to 0.7 px in a shot of three samples. And a place name over a slow zoom
+in Youjo Senki S2 01 at 12:39.7, carried by less than half a pixel.
 
 A graphic that shows for less time than two samples would be missed too. The
 samples can end up to seven frames before the camera stops, more in a long

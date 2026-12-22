@@ -403,8 +403,9 @@ stops the worker, closes queued bitmaps, removes listeners and hides the canvas.
   shots given up for time.
 - The offline converter allows less than 0.5% of independent motion, so Auto converts pans that it leaves
   original. The small part of the picture that does not follow the camera is then carried with it on the
-  pictures between source frames. In eight episodes 103 shots converted this way. In one of them, name
-  plates that dissolve during a fast camera move lie 5 pixels out of place on about two pictures.
+  pictures between source frames. In eight episodes about 100 shots convert this way. Auto leaves a shot
+  original when it finds text, bars or another graphic standing still over the moving picture. It can miss
+  a small one that the camera carries by less than a pixel.
 - The stream retains at most 90 seconds or 256 MiB of compressed video. Chrome itself refuses to hold more
   than about 150 MB of a video. `@banou/media-player` up to 0.10.85 then restarts its stream about once a
   second, so above about 25 Mb/s most shots stay original there. Later versions wait for room instead.

@@ -1974,10 +1974,11 @@ source frames, by up to 0.4 of a step. The frame checks hold the outputs where t
 They miss most of a graphic that keeps its place over the picture: letterbox bars, captions, credits, lyrics.
 So from 0.5% up, live Auto counts the pixels that belong to one: sharp, shown in place by a neighbouring
 frame, claimed by the camera's step in neither, and carried by a pixel or more at two samples of the still
-track at least three frames apart, or by half a pixel or more at four. A shot too short for a second sample is
-judged by its only one. Over 256 such pixels, in blocks that hold more than 16, the shot
-stays original. Below 0.5% nothing is asked: in 248 such shots a slower check offline held 28 of 46,323
-pictures for a still part (web/NOTES.md, 22 Dec 2026).
+track at least three frames apart, or by half a pixel or more at four. Where the camera carries it by 3 px or
+more, two neighbouring samples are enough. A shot too short for a second sample is judged by its only one.
+Over 256 such pixels, in blocks that hold more than 16, the shot stays original. Below 0.5% nothing is asked:
+in 248 such shots a slower check offline held 28 of 46,323 pictures for a still part (web/NOTES.md, 22 Dec
+2026).
 
 Auto's margins of 12 Dec on the order's three bounds were estimates. Measured on 19 Dec over seven
 episodes, with the limit at 0.5%, they refused 41 of the 241 shots the reference converts. With them and the

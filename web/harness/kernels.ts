@@ -7,7 +7,7 @@ import * as P from '../src/link/pinned.ts'
 import { lossInvs } from '../src/loss.ts'
 import { callData, iterData, LEVELS, type Level } from '../src/seeds/align.ts'
 import { hann, pairBytes, pairNumbers, SCALES, WINDOWS } from '../src/seeds/host.ts'
-import { permutation, PLACES, SHAPES, twiddles, zoomPlaces } from '../src/seeds/transform.ts'
+import { linePairs, permutation, PLACES, SHAPES, twiddles, zoomPlaces } from '../src/seeds/transform.ts'
 import { BT709, lumaParams, UNIT } from '../src/source/host.ts'
 import alignWgsl from '../src/wgsl/align.wgsl?raw'
 import arithmeticWgsl from '../src/wgsl/arithmetic.wgsl?raw'
@@ -195,18 +195,18 @@ const fftWords = async (g: Gpu, mode: Fused, plant?: Plant) => {
     run(device, [[means, [fb, items, undefined, undefined, mapsB, undefined, undefined, undefined, undefined, undefined, undefined, meansB], 2 * K]])
     M.windowMeans(maps, list, b, mm)
     compare(out, 'windowMeans', await readAll(device, meansB, 2 * K * 4), mm)
-    run(device, [[rowsP, [fb, items, t.rows.perm, t.rows.tw, mapsB, meansB, t.cols.hann, t.rows.hann, spec], h, 2 * K]])
+    run(device, [[rowsP, [fb, items, t.rows.perm, t.rows.tw, mapsB, meansB, t.cols.hann, t.rows.hann, spec], linePairs(h), 2 * K]])
     const sm = new Float32Array(2 * K * h * bins * 2)
     M.rowsForward(maps, mm, list, b, rows, cols, sm)
     compare(out, 'rowsForward', await readAll(device, spec, sm.byteLength), sm)
-    run(device, [[colsP, [fb, items, t.cols.perm, t.cols.tw, undefined, undefined, undefined, undefined, spec], bins, 2 * K]])
+    run(device, [[colsP, [fb, items, t.cols.perm, t.cols.tw, undefined, undefined, undefined, undefined, spec], linePairs(bins), 2 * K]])
     M.cols(list, b, cols, sm)
     compare(out, 'cols', await readAll(device, spec, sm.byteLength), sm)
-    run(device, [[crossP, [ib, pairItems, t.cols.perm, t.cols.tw, undefined, undefined, undefined, undefined, cross, spec, spec], bins, K]])
+    run(device, [[crossP, [ib, pairItems, t.cols.perm, t.cols.tw, undefined, undefined, undefined, undefined, cross, spec, spec], linePairs(bins), K]])
     const cm = new Float32Array(K * h * bins * 2)
     M.crossCols(pairs, b, cols, sm, sm, cm, f32(1e-12))
     compare(out, 'crossCols', await readAll(device, cross, cm.byteLength), cm)
-    run(device, [[inverseP, [ib, pairItems, t.rows.perm, t.rows.tw, undefined, undefined, undefined, undefined, cross, undefined, undefined, surface], h, K]])
+    run(device, [[inverseP, [ib, pairItems, t.rows.perm, t.rows.tw, undefined, undefined, undefined, undefined, cross, undefined, undefined, surface], linePairs(h), K]])
     const um = new Float32Array(K * h * w)
     M.rowsInverse(pairs, b, rows, cm, um, f32(1 / (h * w)))
     compare(out, 'rowsInverse', await readAll(device, surface, um.byteLength), um)
@@ -1216,16 +1216,16 @@ export const kernelCost = async (power: Power, runs: number, texts: Record<strin
       const u = keep(uniform(device, batchData(h, w, mapW, false))), items = keep(storage(device, itemsData(list)))
       const spec = keep(storage(device, list.length * h * (w / 2 + 1) * 8))
       kinds.windowMeans!.push([await fft('windowMeans', 960), [u, items, undefined, undefined, map, undefined, undefined, undefined, undefined, undefined, undefined, meansB], list.length])
-      kinds.rowsForward!.push([await fft('rowsForward', w), [u, items, tab(w).perm, tab(w).tw, map, meansB, tab(h).hann, tab(w).hann, spec], h, list.length])
-      kinds.cols!.push([await fft('cols', h), [u, items, tab(h).perm, tab(h).tw, undefined, undefined, undefined, undefined, spec], w / 2 + 1, list.length])
+      kinds.rowsForward!.push([await fft('rowsForward', w), [u, items, tab(w).perm, tab(w).tw, map, meansB, tab(h).hann, tab(w).hann, spec], linePairs(h), list.length])
+      kinds.cols!.push([await fft('cols', h), [u, items, tab(h).perm, tab(h).tw, undefined, undefined, undefined, undefined, spec], linePairs(w / 2 + 1), list.length])
       return spec
     }
     const inverse = async (h: number, w: number, n: number, spec: GPUBuffer, count: number) => {
       const u = keep(uniform(device, batchData(h, w, w, true)))
       const items = keep(storage(device, itemsData(Array.from({ length: n }, (_, i) => ({ map: 0, r0: 0, c0: 0, mean: 0, a: i, b: i, out: i })))))
       const cross = keep(storage(device, n * h * (w / 2 + 1) * 8)), surface = keep(storage(device, n * h * w * 4))
-      kinds.crossCols!.push([await fft('crossCols', h), [u, items, tab(h).perm, tab(h).tw, undefined, undefined, undefined, undefined, cross, spec, spec], w / 2 + 1, n])
-      kinds.rowsInverse!.push([await fft('rowsInverse', w), [u, items, tab(w).perm, tab(w).tw, undefined, undefined, undefined, undefined, cross, undefined, undefined, surface], h, n])
+      kinds.crossCols!.push([await fft('crossCols', h), [u, items, tab(h).perm, tab(h).tw, undefined, undefined, undefined, undefined, cross, spec, spec], linePairs(w / 2 + 1), n])
+      kinds.rowsInverse!.push([await fft('rowsInverse', w), [u, items, tab(w).perm, tab(w).tw, undefined, undefined, undefined, undefined, cross, undefined, undefined, surface], linePairs(h), n])
       const tilesN = Math.ceil(h * w / 2048)
       const pu = keep(uniform(device, peaksData(h, w, count)))
       const pitems = keep(storage(device, new Uint32Array(Array.from({ length: n }, (_, i) => [i, i * count, 0, 0]).flat())))

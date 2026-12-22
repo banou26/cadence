@@ -16,7 +16,7 @@ import { gpuWait } from '../completion.ts'
 import { allOf, bind, pipeline, storage, uniform } from '../device.ts'
 import { stamps } from '../pace.ts'
 import { hann } from '../seeds/host.ts'
-import { permutation, twiddles } from '../seeds/transform.ts'
+import { linePairs, permutation, twiddles } from '../seeds/transform.ts'
 import { repairMatrix, UNIT } from '../source/host.ts'
 import { arithmetic } from '../wgsl/arithmetic.ts'
 import fftWgsl from '../wgsl/fft.wgsl?raw'
@@ -183,16 +183,16 @@ export const cutsOn = async (g: Gpu, debug = false) => {
   const forward = (pass: GPUComputePassEncoder, s: number) => {
     const it = itemOf(s * LUMA, s, 0, 0, s)
     ffRun(pass, ff.means, [forwardBatch, it, undefined, undefined, buf.lumas, undefined, undefined, undefined, undefined, undefined, undefined, buf.means], 1)
-    ffRun(pass, ff.rows, [forwardBatch, it, buf.perm240, buf.tw240, buf.lumas, buf.means, buf.hann135, buf.hann240, buf.spec], LH)
-    ffRun(pass, ff.cols, [forwardBatch, it, buf.perm135, buf.tw135, undefined, undefined, undefined, undefined, buf.spec], BINS)
+    ffRun(pass, ff.rows, [forwardBatch, it, buf.perm240, buf.tw240, buf.lumas, buf.means, buf.hann135, buf.hann240, buf.spec], linePairs(LH))
+    ffRun(pass, ff.cols, [forwardBatch, it, buf.perm135, buf.tw135, undefined, undefined, undefined, undefined, buf.spec], linePairs(BINS))
   }
   /** a pair's surface, its peaks and offered shifts, and its block scores, as measurement m; or the scores of shifts
    * the host wrote into measurement m's offered list (`given`) */
   const measure = (pass: GPUComputePassEncoder, a: number, b: number, m: number, given = false) => {
     if (!given) {
       const it = itemOf(0, 0, a, b, 0)
-      ffRun(pass, ff.cross, [inverseBatch, it, buf.perm135, buf.tw135, undefined, undefined, undefined, undefined, buf.cross, buf.spec, buf.spec], BINS)
-      ffRun(pass, ff.inverse, [inverseBatch, it, buf.perm240, buf.tw240, undefined, undefined, undefined, undefined, buf.cross, undefined, undefined, buf.surface], LH)
+      ffRun(pass, ff.cross, [inverseBatch, it, buf.perm135, buf.tw135, undefined, undefined, undefined, undefined, buf.cross, buf.spec, buf.spec], linePairs(BINS))
+      ffRun(pass, ff.inverse, [inverseBatch, it, buf.perm240, buf.tw240, undefined, undefined, undefined, undefined, buf.cross, undefined, undefined, buf.surface], linePairs(LH))
       run(pass, pipes.peaks, paramsOf(0, 0, m), 1)
     }
     run(pass, pipes.blockScores, paramsOf(a, b, m), Math.ceil(BLOCKS / 64), MOST)

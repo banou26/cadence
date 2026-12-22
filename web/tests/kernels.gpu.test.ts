@@ -56,8 +56,8 @@ type Plant = { file: string, from: string, to: string }
 const PLANTS: Record<string, { kernel: Kernel } & Plant> = {
   'fft-root': { kernel: 'fft', file: 'fft.wgsl', from: 'pinSqrt(padd(pmul(c.x, c.x, z), pmul(c.y, c.y, z), z), z)', to: 'sqrt(padd(pmul(c.x, c.x, z), pmul(c.y, c.y, z), z))' },
   'fft-quotient': { kernel: 'fft', file: 'fft.wgsl', from: 'divCR(1.0, mag, z)', to: '(1.0 / mag)' },
-  'fft-fused': { kernel: 'fft', file: 'fft.wgsl', from: 'padd(pmul(a.x, b.x, z), -pmul(a.y, b.y, z), z)', to: 'fma(a.x, b.x, -pmul(a.y, b.y, z))' },
-  'fft-order': { kernel: 'fft', file: 'fft.wgsl', from: 'complexSum(complexSum(sumThree(a, b, c, z), d, z), e, z)', to: 'complexSum(a, complexSum(b, complexSum(c, complexSum(d, e, z), z), z), z)' },
+  'fft-fused': { kernel: 'fft', file: 'fft.wgsl', from: 'pin4(p + vec4f(-q.x, q.y, -q.z, q.w), z)', to: 'pin4(fma(a, vec4f(b.x), vec4f(-q.x, q.y, -q.z, q.w)), z)' },
+  'fft-order': { kernel: 'fft', file: 'fft.wgsl', from: 'sumTwo(sumTwo(sumThree(a, b, c, z), d, z), e, z)', to: 'sumTwo(a, sumTwo(b, sumTwo(c, sumTwo(d, e, z), z), z), z)' },
   // (pin1 step 4, step 3's verifier P7) one factor 2 left in divOdd's odd part
   'odd-even-part': { kernel: 'fft', file: 'arithmetic.wgsl', from: '  let k = countTrailingZeros(n);', to: '  let k = max(countTrailingZeros(n), 1u) - 1u;' },
   'fft-mean': { kernel: 'fft', file: 'fft.wgsl', from: 'divOdd(s, batch.h * batch.w)', to: '(s / f32(batch.h * batch.w))' },

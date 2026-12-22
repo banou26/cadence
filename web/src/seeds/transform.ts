@@ -51,6 +51,9 @@ export const PLACES = WINDOWS.map((w, i) => ({ shape: shapeOf(w.h, w.w), slot: W
 export const QUARTER_SLOT = 9
 const SLOTS_OF = [1, 7, 7, 10]
 
+/** The workgroups for `lines` rows or columns: fft.wgsl transforms two in each. */
+export const linePairs = (lines: number) => Math.ceil(lines / 2)
+
 const CX = 239.5, CY = 134.5
 /** Where the 41 zoomed maps of the scale search read the quarter frame's high pass: the columns of every scale, then the
  * rows, as tracks._sample places them (k x + (c - k c) in doubles, then grid_sample's own float32 steps). */
@@ -206,8 +209,8 @@ export const transformOn = async (device: GPUDevice) => {
     const u = batch(h, w, mapW, false)
     return [
       (pass) => dispatch(pass, pipes.windowMeans, [u, list, undefined, undefined, map, undefined, undefined, undefined, undefined, undefined, undefined, means], n),
-      (pass) => dispatch(pass, pipes.rowsForward[w]!, [u, list, t.perm, t.tw, map, means, c.hann, t.hann, spec], h, n),
-      (pass) => dispatch(pass, pipes.cols[h]!, [u, list, c.perm, c.tw, undefined, undefined, undefined, undefined, spec], binsOf(w), n),
+      (pass) => dispatch(pass, pipes.rowsForward[w]!, [u, list, t.perm, t.tw, map, means, c.hann, t.hann, spec], linePairs(h), n),
+      (pass) => dispatch(pass, pipes.cols[h]!, [u, list, c.perm, c.tw, undefined, undefined, undefined, undefined, spec], linePairs(binsOf(w)), n),
     ]
   }
 
@@ -230,8 +233,8 @@ export const transformOn = async (device: GPUDevice) => {
     const t = tables.get(w)!, c = tables.get(h)!
     const u = batch(h, w, w, true)
     return [
-      (pass) => dispatch(pass, pipes.crossCols[h]!, [u, list, c.perm, c.tw, undefined, undefined, undefined, undefined, cross, specA, specB], binsOf(w), n),
-      (pass) => dispatch(pass, pipes.rowsInverse[w]!, [u, list, t.perm, t.tw, undefined, undefined, undefined, undefined, cross, undefined, undefined, surface], h, n),
+      (pass) => dispatch(pass, pipes.crossCols[h]!, [u, list, c.perm, c.tw, undefined, undefined, undefined, undefined, cross, specA, specB], linePairs(binsOf(w)), n),
+      (pass) => dispatch(pass, pipes.rowsInverse[w]!, [u, list, t.perm, t.tw, undefined, undefined, undefined, undefined, cross, undefined, undefined, surface], linePairs(h), n),
     ]
   }
 

@@ -337,7 +337,7 @@ describe('the real shaders', () => {
   it.for<[string, string, string]>([
     ['pairs.wgsl', '    var s = z;\n    for (var p = 0u; p < 16u; p++) {', '    var s = 0.0;\n    for (var p = 0u; p < 16u; p++) {'],
     ['small.wgsl', '  var s = z;\n  for (var dy = 0u; dy < 2u; dy++) {', '  var s = 0.0;\n  for (var dy = 0u; dy < 2u; dy++) {'],
-    ['fft.wgsl', '    var s = z;\n    for (var x = 0u; x < batch.w; x++)', '    var s = 0.0;\n    for (var x = 0u; x < batch.w; x++)'],
+    ['fft.wgsl', '    var s = z;\n    for (var x = 0u; x < batch.w; x += 16u)', '    var s = 0.0;\n    for (var x = 0u; x < batch.w; x += 16u)'],
     ['pairs.wgsl', '  var s = vec2f(z);', '  var s = vec2f(0.0);'],
   ])('refuses a sum from 0.0 put back in %s', ([file, from, to]) => {
     const text = sources.find((s) => s.name === file)!.text

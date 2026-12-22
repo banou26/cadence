@@ -62,6 +62,8 @@ struct Drag {
 @group(0) @binding(17) var<storage, read_write> rec: array<u32>;
 @group(0) @binding(18) var<storage, read_write> dres: array<atomic<u32>>;
 
+var<workgroup> line: array<vec2f, N>;
+
 // where tile t starts in a detail map (W floats a row): unfold's order, row major
 fn tileAt(t: u32) -> u32 { return (t / TCOLS) * STEP * W + (t % TCOLS) * STEP; }
 // bin x of row y of tile j's spectrum in set s

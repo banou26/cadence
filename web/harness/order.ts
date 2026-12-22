@@ -261,8 +261,8 @@ export const stillGraphic = async (power: Power, steps: number[]) => {
     // 20 that stand still all the time, and 2 that do so at two samples: 28 pixels of outline each
     ...Array.from({ length: 20 }, (_, i) => ({ x: at(4 + 4 * i, 40)[0], y: at(0, 40)[1], frames: always })),
     ...[4, 8].map((c) => ({ x: at(c, 44)[0], y: at(0, 44)[1], frames: [1, 7] as const })),
-    // too small for their block, seen at one sample, and seen again only two frames later
-    ...Array.from({ length: 20 }, (_, i) => ({ x: at(4 + 4 * i, 48)[0], y: at(0, 48)[1], size: 4, frames: always })),
+    // 16 pixels of outline, seen at one sample, and seen again only two frames later
+    ...Array.from({ length: 20 }, (_, i) => ({ x: at(4 + 4 * i, 48)[0], y: at(0, 48)[1], size: 5, frames: always })),
     ...[4, 8].map((c) => ({ x: at(c, 52)[0], y: at(0, 52)[1], frames: [5, 7] as const })),
     ...[4, 8].map((c) => ({ x: at(c, 56)[0], y: at(0, 56)[1], frames: [9, 13] as const })),
     // as soft as 20 codes

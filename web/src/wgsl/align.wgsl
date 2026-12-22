@@ -35,22 +35,6 @@ fn current(j: u32) -> Job {
   return job;
 }
 
-// the three channels of the stack at a pixel already clipped: B, (B[x+1] - B[x-1]) / 2 and (B[y+1] - B[y-1]) / 2,
-// 0 on the first and last column (row)
-fn stack(x: i32, y: i32) -> vec3f {
-  let w = i32(call.w);
-  let h = i32(call.h);
-  let cx = clamp(x, 0, w - 1);
-  let cy = clamp(y, 0, h - 1);
-  let v = lb[u32(cy) * call.w + u32(cx)];
-  let z = call.zero;
-  var dx = 0.0;
-  if (cx > 0 && cx < w - 1) { dx = pmul(padd(lb[u32(cy) * call.w + u32(cx + 1)], -lb[u32(cy) * call.w + u32(cx - 1)], z), 0.5, z); }
-  var dy = 0.0;
-  if (cy > 0 && cy < h - 1) { dy = pmul(padd(lb[u32(cy + 1) * call.w + u32(cx)], -lb[u32(cy - 1) * call.w + u32(cx)], z), 0.5, z); }
-  return vec3f(v, dx, dy);
-}
-
 // torch's cubic convolution weights (A = -0.75), written once for the four: cubicFar at x in [1, 2],
 // ((A x - 5A) x + 8A) x - 4A, and cubicNear at x in [0, 1], ((A + 2) x - (A + 3)) x x + 1, each product and sum rounded
 // alone in that order. -5A = 3.75, 8A = -6, -4A = 3, A + 2 = 1.25 and -(A + 3) = -2.25 are exact, so subtracting them is
@@ -64,26 +48,57 @@ fn cubicNear(x: f32, z: f32) -> f32 {
 fn weights(t: f32, z: f32) -> vec4f {
   return vec4f(cubicFar(padd(t, 1.0, z), z), cubicNear(t, z), cubicNear(padd(1.0, -t, z), z), cubicFar(padd(2.0, -t, z), z));
 }
-// a channel vector times a weight, and a sum of two, rounded alone
-fn mul3(a: vec3f, w: f32, z: f32) -> vec3f { return pin3(a * w, z); }
-fn add3(a: vec3f, b: vec3f, z: f32) -> vec3f { return pin3(a + b, z); }
+// four taps by their weights, left to right
+fn line(taps: vec4f, w: vec4f, z: f32) -> f32 {
+  let q = pin4(taps * w, z);
+  return padd(padd(padd(q.x, q.y, z), q.z, z), q.w, z);
+}
 
-// the three channels read bicubic at (sx, sy): four rows first, then the column; taps clipped to the map; each sum
-// left to right as before
+// Three channels read bicubic at (sx, sy): B, (B[x+1] - B[x-1]) / 2 and (B[y+1] - B[y-1]) / 2, the differences 0 on the
+// first and last column (row), the taps clipped to the map. Four rows first, then the column. The 16 taps and their
+// neighbours are 32 pixels, each loaded once and without a branch: a tap at a time they were 80 loads, and the
+// Radeon 890M took two to three times as long (web/NOTES.md, 22 Dec 2026).
 fn bicubic(sx: f32, sy: f32) -> vec3f {
   let z = call.zero;
   let x0 = floor(sx);
   let y0 = floor(sy);
   let wx = weights(padd(sx, -x0, z), z);
   let wy = weights(padd(sy, -y0, z), z);
-  let ix = i32(x0);
-  let iy = i32(y0);
-  var rows: array<vec3f, 4>;
-  for (var r = 0; r < 4; r++) {
-    rows[r] = add3(add3(add3(mul3(stack(ix - 1, iy - 1 + r), wx.x, z), mul3(stack(ix, iy - 1 + r), wx.y, z), z),
-      mul3(stack(ix + 1, iy - 1 + r), wx.z, z), z), mul3(stack(ix + 2, iy - 1 + r), wx.w, z), z);
-  }
-  return add3(add3(add3(mul3(rows[0], wy.x, z), mul3(rows[1], wy.y, z), z), mul3(rows[2], wy.z, z), z), mul3(rows[3], wy.w, z), z);
+  let last = vec2i(i32(call.w), i32(call.h)) - 1;
+  let xs = i32(x0) + vec4i(-1, 0, 1, 2);
+  let ys = i32(y0) + vec4i(-1, 0, 1, 2);
+  let x = vec4u(clamp(xs, vec4i(0), vec4i(last.x)));
+  let y = vec4u(clamp(ys, vec4i(0), vec4i(last.y))) * call.w;
+  // the columns beside the taps, the rows above and below them
+  let beside = vec2u(clamp(xs.xw + vec2i(-1, 1), vec2i(0), vec2i(last.x)));
+  let around = vec2u(clamp(ys.xw + vec2i(-1, 1), vec2i(0), vec2i(last.y))) * call.w;
+  let above = vec4f(lb[around.x + x.x], lb[around.x + x.y], lb[around.x + x.z], lb[around.x + x.w]);
+  let r0 = vec4f(lb[y.x + x.x], lb[y.x + x.y], lb[y.x + x.z], lb[y.x + x.w]);
+  let r1 = vec4f(lb[y.y + x.x], lb[y.y + x.y], lb[y.y + x.z], lb[y.y + x.w]);
+  let r2 = vec4f(lb[y.z + x.x], lb[y.z + x.y], lb[y.z + x.z], lb[y.z + x.w]);
+  let r3 = vec4f(lb[y.w + x.x], lb[y.w + x.y], lb[y.w + x.z], lb[y.w + x.w]);
+  let below = vec4f(lb[around.y + x.x], lb[around.y + x.y], lb[around.y + x.z], lb[around.y + x.w]);
+  let left = vec4f(lb[y.x + beside.x], lb[y.y + beside.x], lb[y.z + beside.x], lb[y.w + beside.x]);
+  let right = vec4f(lb[y.x + beside.y], lb[y.y + beside.y], lb[y.z + beside.y], lb[y.w + beside.y]);
+  // a tap on the map's edge or outside it has no difference
+  let inX = (xs > vec4i(0)) & (xs < vec4i(last.x));
+  let inY = (ys > vec4i(0)) & (ys < vec4i(last.y));
+  let dx0 = across(vec4f(left.x, r0.xyz), vec4f(r0.yzw, right.x), inX, z);
+  let dx1 = across(vec4f(left.y, r1.xyz), vec4f(r1.yzw, right.y), inX, z);
+  let dx2 = across(vec4f(left.z, r2.xyz), vec4f(r2.yzw, right.z), inX, z);
+  let dx3 = across(vec4f(left.w, r3.xyz), vec4f(r3.yzw, right.w), inX, z);
+  let dy0 = across(above, r1, vec4<bool>(inY.x), z);
+  let dy1 = across(r0, r2, vec4<bool>(inY.y), z);
+  let dy2 = across(r1, r3, vec4<bool>(inY.z), z);
+  let dy3 = across(r2, below, vec4<bool>(inY.w), z);
+  return vec3f(
+    line(vec4f(line(r0, wx, z), line(r1, wx, z), line(r2, wx, z), line(r3, wx, z)), wy, z),
+    line(vec4f(line(dx0, wx, z), line(dx1, wx, z), line(dx2, wx, z), line(dx3, wx, z)), wy, z),
+    line(vec4f(line(dy0, wx, z), line(dy1, wx, z), line(dy2, wx, z), line(dy3, wx, z)), wy, z));
+}
+// half the difference of the pixels on either side, 0 where there is none
+fn across(a: vec4f, b: vec4f, inside: vec4<bool>, z: f32) -> vec4f {
+  return select(vec4f(0.0), pin4(pin4(b - a, z) * 0.5, z), inside);
 }
 
 fn nearby(x: i32, y: i32) -> u32 {

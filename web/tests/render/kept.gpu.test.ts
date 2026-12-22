@@ -11,26 +11,27 @@ beforeAll(async () => { ({ page, close } = await openHarness()) })
 afterAll(async () => close?.())
 
 // A made-up scene whose right picture is known at every instant (kept.ts): text and black bars that keep their place
-// over a picture that a camera carries by 2.5 px a frame each way.
+// over a picture that a camera carries by 2.5 px a frame each way, or by 5.
 describe.for(['default', 'low-power'] as const)('a graphic that keeps its place over the moving picture, on %s', (power) => {
   const outputsOf = async (scene: Scene, ts: number[], zone = true) => {
     const r = await call(page, 'renderKept', [power, scene, ts, zone], 120_000)
     expect(r.uncaptured).toEqual([])
-    // the gate counts what the picture doubts, and takes nothing else about the graphic for a fault
+    // the gate counts what the picture doubts, and in one it would show it takes nothing else for a fault
     for (const { doubted, misled, gate } of r.outputs) {
       expect(misled).toBe(0)
       if (!gate) continue
       expect(gate.doubtMost).toBe(zone ? doubted : undefined)
-      expect(Math.max(gate.stuckMost, gate.tornMost, gate.carriedMost)).toBeLessThanOrEqual(BORDER)
+      if (doubted <= BORDER) expect(Math.max(gate.stuckMost, gate.tornMost, gate.carriedMost)).toBeLessThanOrEqual(BORDER)
     }
     return r.outputs
   }
 
   it.for([
-    [{}, [2.2, 2.4, 2.6, 2.8], 5000], [{ zoom: 0.001 }, [2.2, 2.4, 2.8], 5000], [{ size: 2 / 3 }, [2.2, 2.4, 2.6, 2.8], 1500],
+    [{}, [2.2, 2.4, 2.6, 2.8], 5000], [{ step: 5 }, [2.2, 2.4, 2.8], 5000], [{ zoom: 0.001 }, [2.2, 2.4, 2.8], 5000],
+    [{ size: 2 / 3 }, [2.2, 2.4, 2.6, 2.8], 1500],
   ] as const)('stays, and a frame that shows it lends what it hid: %o', async ([scene, ts, lent]) => {
     for (const o of await outputsOf(scene, [...ts])) {
-      expect(o.graphic).toBeLessThan(800)
+      expect(o.graphic).toBeLessThan(600)
       expect(o.wrong).toBeLessThanOrEqual(BORDER)
       expect(o.lent).toBeGreaterThan(lent)
     }

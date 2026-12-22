@@ -10,21 +10,25 @@ import { curveOf, inv3, sample } from '../../src/record/track.ts'
 // Places are those of the analysis raster, whatever the size of the picture.
 
 export type Scene = {
-  /** How much the camera zooms a frame, beside its 2.5 px each way. */
+  /** How far the camera moves a frame, each way: 2.5 px unless given. */
+  step?: number
+  /** How much it zooms a frame. */
   zoom?: number
   /** Frames whose picture, not the graphic, is half as bright. */
   dark?: number[]
   /** The picture's size as a part of 1920 by 1080. */
   size?: number
+  /** Film grain, new in each frame: how many codes it adds or takes at most. */
+  grain?: number
 }
 export const FRAMES = 6
 const BAR = 128, ROWS = [{ top: 512, level: 0.95 }, { top: 600, level: 0.2 }], HIGH = 32, LEFT = 480, RIGHT = 1440, APART = 24
 
 export const sizeOf = ({ size = 1 }: Scene) => ({ width: Math.round(size * W), height: Math.round(size * H) })
 
-export const trackOf = ({ zoom = 0 }: Scene): Track => ({
+export const trackOf = ({ step = 2.5, zoom = 0 }: Scene): Track => ({
   model: zoom ? 'similarity' : 'translation', support: 1, size: [H, W], frames: FRAMES,
-  matrices: Float64Array.from(Array.from({ length: FRAMES }, (_, k) => [1 + zoom * k, 0, 2.5 * k, 0, 1 + zoom * k, 2.5 * k, 0, 0, 1]).flat()),
+  matrices: Float64Array.from(Array.from({ length: FRAMES }, (_, k) => [1 + zoom * k, 0, step * k, 0, 1 + zoom * k, step * k, 0, 0, 1]).flat()),
 })
 
 /** How much of a picture's pixel the graphic covers, and how bright the graphic is there. */
@@ -40,17 +44,20 @@ export const coverOf = ({ size = 1 }: Scene, column: number, row: number): reado
   return [0, 0]
 }
 
-/** The picture at an instant, four values of 16 bits a pixel, as bright as at `lit`. */
-export const pictureAt = (scene: Scene, t: number, lit = t) => {
+/** The picture at an instant, four values of 16 bits a pixel, as bright as at `lit`; a source frame has its grain. */
+export const pictureAt = (scene: Scene, t: number, lit = t, grain = 0) => {
   const { width, height } = sizeOf(scene), { size = 1 } = scene
   const track = trackOf(scene), m = inv3(sample(track, t, curveOf(track))) as Matrix
   const out = new Uint16Array(width * height * 4), light = scene.dark?.includes(lit) ? 0.5 : 1
+  let seed = 7919 * (t + 1)
   for (let row = 0, i = 0; row < height; row++) for (let column = 0; column < width; column++, i += 4) {
     const [cover, level] = coverOf(scene, column, row), x = (column + 0.5) / size - 0.5, y = (row + 0.5) / size - 0.5
     // A shift's quarter pixels are exact again, so that all frames agree on them to the bit.
     const u = Math.round((m[0]! * x + m[2]!) * 4096) / 4096, v = Math.round((m[4]! * y + m[5]!) * 4096) / 4096
     const wave = 0.12 * Math.sin(u / 3.4 + v / 7.1) + 0.08 * Math.sin(u / 6.3 - v / 3.3)
-    const of = (value: number) => Math.round(65535 * ((1 - cover) * light * value + cover * level))
+    if (grain) seed = Math.imul(seed, 1664525) + 1013904223
+    const speck = grain ? ((seed >>> 16) / 32768 - 1) * grain / 255 : 0
+    const of = (value: number) => Math.round(65535 * Math.max(0, (1 - cover) * light * value + cover * level + speck))
     out[i] = out[i + 1] = of(0.3 + wave)
     out[i + 2] = of(0.3 + wave / 2)
   }

@@ -284,10 +284,11 @@ fn movedAt(layer: u32, m: Move, x: i32, y: i32) -> vec3f {
 
 // ---- a graphic that keeps its place over the moving picture: text, a logo, black bars
 // Two explanations compete for a pixel near one: it stands still, or it moves with the lead. A neighbour a pixel or more
-// further along decides, since what stands repeats there in place and what moves repeats a step on. `compare` takes both
-// differences and `label` weighs them, once a source frame, for frame n's pixels and for the neighbour's. `keep` then mends
-// each output: what stands stays, and what the graphic hid comes from a neighbour that shows it. A neighbour that differs
-// from frame n over an eighth of the zone, whichever way it is read, lends nothing: a fade, a flash, another drawing.
+// further along decides, since what stands repeats there in place and what moves repeats a step on. Where both fit alike it
+// stands: a bar's edge that the picture moves away from. `compare` takes both differences and `label` weighs them, once a
+// source frame, for frame n's pixels and for the neighbour's. `keep` then mends each output: what stands stays, and what
+// the graphic hid comes from a neighbour that shows it. A neighbour that differs from frame n over an eighth of the zone,
+// whichever way it is read, lends nothing: a fade, a flash, another drawing.
 // The marks lie in P's fourth value, four bits for the frame before n, then four for the one after: STANDS and UNSURE of
 // frame n's pixel by that neighbour, then of the neighbour's pixel by frame n. Divided by MARKS they stay under 1, which
 // `keep` never writes: with a lead at rest P itself is the moved picture.
@@ -372,23 +373,18 @@ fn label(@builtin(global_invocation_id) g: vec3u) {
     }
   }
   var bits = 0u;
-  var own: array<u32, 2>;
-  var either: array<bool, 2>;
   for (var k = 0u; k < 2u; k++) {
     let d = mean[k] / count;
-    own[k] = verdict(here[k].x, here[k].y, d.x, d.y);
-    either[k] = own[k] == 0u && abs(d.x - d.y) <= LEVEL;
+    bits |= verdict(here[k].x, here[k].y, d.x, d.y) << (4u * k);
     bits |= verdict(here[k].x, here[k].z, d.x, d.z) << (4u * k + 2u);
     atomicAdd(&out[UNLIKE + k], bitcast<u32>(select(-1, 7, min(d.x, d.y) > 1.5 * LEVEL)));
   }
-  // where both explanations fit by one neighbour, the other one decides: a bar's edge that the picture moves away from
-  for (var k = 0u; k < 2u; k++) { bits |= select(own[k], own[1u - k] & STANDS, either[k]) << (4u * k); }
   src[g.y * W + g.x].a = f32(bits) / MARKS;
 }
 
 fn verdict(place: f32, step: f32, meanPlace: f32, meanStep: f32) -> u32 {
   if (min(place, step) > plan.near) { return UNSURE; }
-  return select(0u, STANDS, meanPlace + LEVEL < meanStep);
+  return select(0u, STANDS, meanPlace <= meanStep);
 }
 
 fn marksAt(x: i32, y: i32, shift: u32) -> u32 {

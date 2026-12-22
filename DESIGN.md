@@ -1983,9 +1983,9 @@ half of the samples or more, it is kept in place. Else the shot stays original, 
 To keep a graphic in place, an output is first carried as a whole and then mended in the blocks near the graphic
 (render.wgsl `compare`, `label`, `keep`). Two explanations compete there for each pixel of the source frame: it stands
 still, or it moves with the camera. The nearest of three frames on each side whose picture lies a pixel or more further
-along tells them apart, since what stands repeats there in place and what moves repeats a step on. A pixel stands where
-the difference in place, a mean over 3 x 3 pixels, is over 4 codes less than the one a step on. Where neither lies
-within 24 codes it is unsure. What stands keeps the source frame's pixel. A place that the camera's move would fill
+along tells them apart, since what stands repeats there in place and what moves repeats a step on. A pixel stands
+unless the difference a step on, a mean over 3 x 3 pixels, is smaller than the one in place. Where neither lies within
+24 codes it is unsure. What stands keeps the source frame's pixel. A place that the camera's move would fill
 from under the graphic, or from something unsure within six pixels of it, takes the pixel of a neighbour that shows it
 without a mark. A neighbour unlike the source frame over an eighth of these blocks lends nothing: that is a fade, a
 flash or a new drawing. Where no frame shows the place it keeps the source frame's pixel, which is doubted where the

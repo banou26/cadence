@@ -470,7 +470,7 @@ export const renderDirect = async (power: Power) => {
 
 /** A still graphic over a carried picture (tests/render/kept.ts), with the blocks near it given to the engine or not, and
  * what the gate counts in each output of the analysis raster's size. Of the picture, away from the frame's edge and what the
- * graphic covers in part: the graphic's pixels off by over 2 codes, the most pixels in one of the gate's windows off by
+ * graphic covers in part: the graphic's pixels off by over 2 codes and twice the grain, the most pixels in one of the gate's windows off by
  * over 24 without a doubt (`wrong`), and how many pixels a neighbour lent, right within 2 codes where frame n's own are
  * off by over 4. `misled`: mended pixels whose fourth value is not 1 + the change the camera alone would make. */
 export const renderKept = async (power: Power, scene: Scene, ts: number[], zone = true) => {
@@ -481,7 +481,7 @@ export const renderKept = async (power: Power, scene: Scene, ts: number[], zone 
   try {
     const s = shotOf({ frames: [0, FRAMES - 1], first: 0, outputs: 0, verdict: 'moved',
       moved: { tracks: [trackOf(scene)], lead: 0, tau: 0.02, ...(zone && { zone: zoneOf() }) } }, undefined, size)
-    const frames = Array.from({ length: FRAMES }, (_, n) => pictureAt(scene, n))
+    const frames = Array.from({ length: FRAMES }, (_, n) => pictureAt(scene, n, n, scene.grain))
     frames.forEach((f, n) => e.put(n, f))
     const sub = submitter(g, pacer()), t = tally()
     const target = e.buffer(pixels * 8), codes = e.buffer(pixels * 4)
@@ -508,13 +508,12 @@ export const renderKept = async (power: Power, scene: Scene, ts: number[], zone 
         if (cover % 1 || Math.min(x, y, width - 1 - x, height - 1 - y) < 16) continue
         const d = off(got, i)
         if (a > -1 && d > 24) wrong[i] = 1
-        if (cover && d > 2) graphic++
+        if (cover && d > 2 + 2 * (scene.grain ?? 0)) graphic++
         if (!cover && Math.abs(a) >= 1 && d <= 2 && off(own, i) > 4) lent++
       }
       outputs.push({ n: plan.n, graphic, wrong: windowMost(wrong, width, height), doubted: windowMost(doubted, width, height), lent, misled, gate })
     }
-    await sub.settle(t)
-    return { outputs, uncaptured: [...g.uncaptured] }
+    return { outputs, gpu: (await sub.settle(t)).gpu, uncaptured: [...g.uncaptured] }
   } finally {
     card?.destroy()
     e.destroy()

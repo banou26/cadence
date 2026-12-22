@@ -20,8 +20,9 @@ export const AUTO_LAYERS = false
  * answer of 22 Dec 2026, 3%. The reference's bound is IDENTITY. */
 export const AUTO_SHARE = 0.03
 /** Live Auto leaves a shot alone where more pixels than this belong to a graphic that keeps its place over the moving
- * picture (src/gate/evidence.ts `graphic`). Of 121 shots of eight episodes between IDENTITY and AUTO_SHARE, the 13
- * with credits, lyrics, a caption, black bars, a light or figures the camera follows had over 4,400, the others 119 at most. */
+ * picture (src/gate/evidence.ts `graphic`). Of 121 shots of eight episodes between IDENTITY and AUTO_SHARE, the 15
+ * with credits, lyrics, a caption, name plates, black bars, lights or figures the camera follows had over 3,900, the others
+ * 121 at most. */
 export const GRAPHIC = 256
 
 const cornersOf = ([h, w]: [number, number]): [number, number][] => [[0, 0], [w - 1, 0], [0, h - 1], [w - 1, h - 1]]

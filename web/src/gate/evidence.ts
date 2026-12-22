@@ -472,13 +472,17 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
       units.push({ kind: 'frontCounts', rows: H, encode: (p, y0, r) => run(p, 'frontCounts', [params(made, { y0, rows: r, at: start + 16 * i }), undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, masks, counts], W / 16, band(r)) })
       if (!marks || moving) return
       noted ??= { times: storage(device, W * H * 4), last: -Infinity, taken: 0 }
-      if (n - noted.last < 3) return
-      noted.last = n
-      noted.taken++
+      // A drawing shown for two or three frames stands still for that long. So a sample closer than that counts only where
+      // the camera carries the pixel by 3 px.
+      const close = n - noted.last < 3
+      if (!close) {
+        noted.last = n
+        noted.taken++
+      }
       const { times } = noted, before = 32 * 4 * i
       units.push({ kind: 'markGraphic', rows: H, encode: (p, y0, r) => {
         p.setPipeline(marks)
-        p.setBindGroup(0, bind(device, marks, [params(made, { y0, rows: r, back: before, front: before + 64 }), tableBuf, undefined, frame(n), plan, undefined, undefined, undefined, undefined, undefined, masks, undefined, times]))
+        p.setBindGroup(0, bind(device, marks, [params(made, { y0, rows: r, back: before, front: before + 64, at: close ? 1 : 0 }), tableBuf, undefined, frame(n), plan, undefined, undefined, undefined, undefined, undefined, masks, undefined, times]))
         p.dispatchWorkgroups(W / 16, band(r))
       } })
     })
@@ -499,8 +503,9 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
     })
   }
 
-  /** The pixels of a graphic that keeps its place over the moving picture: carried by a pixel or more at two samples, or
-   * at the only one of a shot too short for two, or by half a pixel or more at twice as many. */
+  /** The pixels of a graphic that keeps its place over the moving picture: carried by a pixel or more at two samples, by
+   * half a pixel or more at four, by 3 px or more at two neighbouring ones, or by a pixel at the only sample of a shot too
+   * short for two. */
   const graphic = async () => {
     if (!noted) return 0
     const { times, taken } = noted

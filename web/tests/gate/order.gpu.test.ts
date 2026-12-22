@@ -82,13 +82,21 @@ it.for(['default', 'low-power'] as const)('counts what keeps its place over a mo
   // samples are too few for half a one.
   const r = await page.evaluate((p) => (window.order.stillGraphic as typeof stillGraphic)(p, [16, 2.4, 2.6]), power)
   expect(r.uncaptured).toEqual([])
-  expect(r.results.slice(0, 2)).toEqual([[0, 22 * 28], [0, 0]])
+  expect(r.results.slice(0, 2)).toEqual([[0, 24 * 28], [0, 0]])
   expect(r.results[2]![1]).toBeGreaterThan(0)
 })
 
 it.for(['default', 'low-power'] as const)('counts it at the only sample of a shot too short for two on %s', async (power) => {
   const r = await page.evaluate((p) => (window.order.stillGraphic as typeof stillGraphic)(p, [16], [[2, 3, 4]]), power)
-  expect(r).toEqual({ results: [[0, 23 * 28]], uncaptured: [] })
+  expect(r).toEqual({ results: [[0, 25 * 28]], uncaptured: [] })
+})
+
+it.for(['default', 'low-power'] as const)('counts two samples closer than three frames only for a fast camera on %s', async (power) => {
+  // Nothing is left at frame 20. It makes a second sample, so one alone does not decide.
+  const r = await page.evaluate((p) => (window.order.stillGraphic as typeof stillGraphic)(p, [7.4, 7.6], [[10, 12, 20]]), power)
+  expect(r.uncaptured).toEqual([])
+  expect(r.results[0]).toEqual([0, 0])
+  expect(r.results[1]![1]).toBeGreaterThan(0)
 })
 
 it.for(['default', 'low-power'] as const)('counts what is carried by half a pixel at four samples, not at three, on %s', async (power) => {

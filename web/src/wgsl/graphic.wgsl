@@ -8,11 +8,13 @@
 const SPECKS: u32 = 16u;
 
 // What a sample counts for. An in-between picture lies at most 0.4 of a step from the frame it is made of, so a step of
-// 1.25 px carries the pixel by a half, which counts once, and one of 2.5 px by a whole pixel, which counts twice.
+// 1.25 px carries the pixel by a half, which counts once, and one of 2.5 px by a whole pixel, which counts twice. With
+// `at` set the sample lies close to the last one and counts only from 7.5 px, a carry of 3.
 fn carry(o: u32, x: i32, y: i32) -> u32 {
   let z = u.zero;
   let d = displaced(o, x, y);
   let far = padd(pmul(d.x, d.x, z), pmul(d.y, d.y, z), z);
+  if (u.at != 0u) { return select(0u, 2u, far >= 56.25); }
   return select(select(0u, 1u, far >= 1.5625), 2u, far >= 6.25);
 }
 

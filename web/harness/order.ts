@@ -261,7 +261,7 @@ export const stillGraphic = async (power: Power, steps: number[], batches = [[2,
     // 20 that stand still all the time, and 2 at the foot of the picture that do so at two samples: 28 pixels of outline each
     ...Array.from({ length: 20 }, (_, i) => ({ x: at(4 + 4 * i, 40)[0], y: at(0, 40)[1], frames: always })),
     ...[4, 8].map((c) => ({ x: at(c, 66)[0], y: at(0, 66)[1], frames: [1, 7] as const })),
-    // 16 pixels of outline, seen at one sample, and seen again only two frames later
+    // 16 pixels of outline, seen at one sample, and seen again only two frames later (from 7.5 px a step that is enough)
     ...Array.from({ length: 20 }, (_, i) => ({ x: at(4 + 4 * i, 48)[0], y: at(0, 48)[1], size: 5, frames: always })),
     ...[4, 8].map((c) => ({ x: at(c, 52)[0], y: at(0, 52)[1], frames: [5, 7] as const })),
     ...[4, 8].map((c) => ({ x: at(c, 56)[0], y: at(0, 56)[1], frames: [9, 13] as const })),
@@ -271,7 +271,7 @@ export const stillGraphic = async (power: Power, steps: number[], batches = [[2,
     ...[4, 12].flatMap((c) => [[1, 2, c], [3, 4, c + 1], [5, 6, c], [7, 8, c + 1]].map(([a, b, column]) =>
       ({ x: at(column!, 20)[0], y: at(0, 20)[1], frames: [a!, b!] as const }))),
     // redrawn at another place for each sample
-    ...[[1, 3], [5, 7], [9, 13]].map(([a, b], i) => ({ x: at(4 + 4 * i, 12)[0], y: at(0, 12)[1], frames: [a!, b!] as const })),
+    ...[[1, 3], [5, 7], [9, 11]].map(([a, b], i) => ({ x: at(4 + 4 * i, 12)[0], y: at(0, 12)[1], frames: [a!, b!] as const })),
   ]
   const results = []
   for (const step of steps) {

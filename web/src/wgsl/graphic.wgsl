@@ -4,8 +4,9 @@
 // by half a pixel or more. A drawing that moves or is redrawn is marked somewhere else at the next sample. countGraphic
 // sums the pixels marked often enough. Compiled after evidence.wgsl.
 
-// Marked pixels that a block of 16 x 16 may hold as noise.
-const SPECKS: u32 = 16u;
+// Marked pixels that a block of 16 x 16 may hold as noise. A bar's edge along the block's side marks 16 (a 4:3 picture's side
+// bars are 240 px wide), and a few of those can be missing.
+const SPECKS: u32 = 13u;
 
 // What a sample counts for. An in-between picture lies at most 0.4 of a step from the frame it is made of, so a step of
 // 1.25 px carries the pixel by a half, which counts once, and one of 2.5 px by a whole pixel, which counts twice. With

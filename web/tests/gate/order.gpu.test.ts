@@ -77,18 +77,20 @@ it.for(['default', 'low-power'] as const)('counts inside and off even when the c
   ])
 })
 
+// the marked pixels on both sides of a bar's edge between two blocks
+const BAR = 2 * 67 * 16
 it.for(['default', 'low-power'] as const)('counts what keeps its place over a moving picture at two samples on %s', async (power) => {
   // In-between pictures lie up to 0.4 of a step away, so 2.4 px a frame carry nothing by a whole pixel, and the three
   // samples are too few for half a one.
   const r = await page.evaluate((p) => (window.order.stillGraphic as typeof stillGraphic)(p, [16, 2.4, 2.6]), power)
   expect(r.uncaptured).toEqual([])
-  expect(r.results.slice(0, 2)).toEqual([[0, 24 * 28], [0, 0]])
+  expect(r.results.slice(0, 2)).toEqual([[0, 24 * 28 + BAR], [0, 0]])
   expect(r.results[2]![1]).toBeGreaterThan(0)
 })
 
 it.for(['default', 'low-power'] as const)('counts it at the only sample of a shot too short for two on %s', async (power) => {
   const r = await page.evaluate((p) => (window.order.stillGraphic as typeof stillGraphic)(p, [16], [[2, 3, 4]]), power)
-  expect(r).toEqual({ results: [[0, 25 * 28]], uncaptured: [] })
+  expect(r).toEqual({ results: [[0, 25 * 28 + BAR]], uncaptured: [] })
 })
 
 it.for(['default', 'low-power'] as const)('counts two samples closer than three frames only for a fast camera on %s', async (power) => {

@@ -251,7 +251,8 @@ export const motionContrast = async (power: Power) => {
 }
 
 /** What `graphic` counts of squares over a flat picture, for a camera step of so many px a frame. The still track is
- * sampled at frames 2 and 6, then at 10 and 12, another track at frame 9. Each square has a block of 16 x 16 for itself. */
+ * sampled at frames 2 and 6, then at 10 and 12, another track at frame 9. Each square has a block of 16 x 16 for itself. On the
+ * right a bar stands still whose edge lies between two blocks: 16 pixels in each of them, 8 in those the frame cuts. */
 export const stillGraphic = async (power: Power, steps: number[], batches = [[2, 6], [10, 12]]) => {
   const g = await gpu(power)
   const always = [1, 13] as const
@@ -261,8 +262,8 @@ export const stillGraphic = async (power: Power, steps: number[], batches = [[2,
     // 20 that stand still all the time, and 2 at the foot of the picture that do so at two samples: 28 pixels of outline each
     ...Array.from({ length: 20 }, (_, i) => ({ x: at(4 + 4 * i, 40)[0], y: at(0, 40)[1], frames: always })),
     ...[4, 8].map((c) => ({ x: at(c, 66)[0], y: at(0, 66)[1], frames: [1, 7] as const })),
-    // 16 pixels of outline, seen at one sample, and seen again only two frames later (from 7.5 px a step that is enough)
-    ...Array.from({ length: 20 }, (_, i) => ({ x: at(4 + 4 * i, 48)[0], y: at(0, 48)[1], size: 5, frames: always })),
+    // 12 pixels of outline, seen at one sample, and seen again only two frames later (from 7.5 px a step that is enough)
+    ...Array.from({ length: 20 }, (_, i) => ({ x: at(4 + 4 * i, 48)[0], y: at(0, 48)[1], size: 4, frames: always })),
     ...[4, 8].map((c) => ({ x: at(c, 52)[0], y: at(0, 52)[1], frames: [5, 7] as const })),
     ...[4, 8].map((c) => ({ x: at(c, 56)[0], y: at(0, 56)[1], frames: [9, 13] as const })),
     // as soft as 20 codes
@@ -287,6 +288,7 @@ export const stillGraphic = async (power: Power, steps: number[], batches = [[2,
         if (n < a || n > b) continue
         for (let r = y; r < y + size; r++) pixels.fill(level, (r * W + x) * 4, (r * W + x + size) * 4)
       }
+      if (n >= always[0] && n <= always[1]) for (let r = 0; r < H; r++) pixels.fill(50_000, (r * W + 16 * 105) * 4, (r + 1) * W * 4)
       const buffer = storage(g.device, pixels)
       frames.set(n, buffer)
       return buffer

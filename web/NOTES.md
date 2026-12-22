@@ -11848,3 +11848,59 @@ Tried in the same model and left out:
 - The best set of the loaded pans, by an exact plan. As good as taking them in
   order.
 - Beginning anyway when nothing else is loaded. No gain.
+
+## Pans of which up to 3% stands still, 22 December 2026
+
+Auto now converts a shot of which less than 3% holds still or moves on its
+own (`AUTO_SHARE` in [order.ts](src/gate/order.ts)), by the owner's answer on
+BAN-139. Until now it was 0.5%, which stays the reference's limit, the least
+support of a camera move and the limit of every path that is not the live
+one.
+
+Eight episodes hold 121 shots between the two limits, 403 seconds. In the
+player on a Radeon 890M 103 of them convert: 330 seconds, 19,773 pictures, of
+which 1,125 stay original. 11 are left alone for a still graphic (below), 5
+because the player reads over 3%, one for its many tracks and one because
+most of its pictures failed.
+
+What keeps its place is carried with the camera, by up to 0.4 of its step.
+The frame checks see that on a drawing and miss it on a graphic. They held
+none of the 290 pictures of a shot with song lyrics, where a slower check
+offline found the lyrics moved in 76 of 232. So live Auto looks for a graphic
+itself, at the samples of the still track it already takes (`graphic` in
+[evidence.ts](src/gate/evidence.ts),
+[graphic.wgsl](src/wgsl/graphic.wgsl)). A pixel is marked where it is sharp,
+where a neighbouring frame shows it in place, where the camera's step
+explains it in neither, and where that step would carry it by a pixel or
+more. Pixels marked at two samples count, in blocks of 16 x 16 that hold more
+than 16 of them. Over 256 the shot stays original. Keep and a limit of the
+viewer's own can still convert it.
+
+| Shot | What keeps its place | Pixels |
+| --- | --- | ---: |
+| Log Horizon 01, 22:50.9 | song lyrics | 26,495 |
+| Overgeared 12, 1:16.8 | credits | 25,678 |
+| Tongari Boushi 01, 0:38.1 | credits | 19,999 |
+| Re:Zero S3 04, 0:06.8 | credits | 17,972 |
+| Overgeared 12, 23:21.3 | credits | 15,218 |
+| Overgeared 12, 3:22.4 | a figure in free fall | 14,567 |
+| Wistoria S2 01, 18:45.2 | black bars | 7,676 |
+| Overgeared 12, 8:08.8 | a caption | 6,921 |
+| Tongari Boushi 01, 12:04.4 | two boys the camera follows | 6,769 |
+| Wistoria S2 01, 1:07.8 | beams of light | 5,458 |
+| Yani Neko 01, 16:21.7 | black bars | 4,412 |
+| the most of the other 110 | | 79 |
+
+The samples lie at least three frames apart, because a drawing that is shown
+for two or three frames stands still for that long. At one sample alone Log
+Horizon 01 at 21:27.3 has 18,191 such pixels, all of them drawings. Three
+samples would miss the credits of Overgeared 12 at 23:21.3.
+
+One graphic is not found: the name plates of Log Horizon 01 at 20:10.7. The
+camera moves only in the last 20 frames, and there the plates dissolve within
+four. On about two pictures they lie 5 px away from their place. Samples
+closer together find them, and five good shots with held drawings as well.
+
+Below 0.5% nothing is asked. In 248 shots there the slower check held 28 of
+46,323 pictures. The marks cost 1 to 7 ms a shot, of the 140 to 1,140 that
+the colour evidence takes on that card.

@@ -401,10 +401,10 @@ stops the worker, closes queued bitmaps, removes listeners and hides the canvas.
   can be decided differently on another. When that limit was 0.5%, on seven measured episodes (5,444
   shots), a Mac with an Apple GPU and a PC with an RTX 5090 decided 4 shots differently, apart from
   shots given up for time.
-- Auto can convert a rare shot that the offline converter leaves original. There the conversion
-  carries a small part of the picture that does not follow the camera out of place by up to about a
-  pixel on the pictures between source frames. On the same episodes this happened for 2 shots on the
-  Apple GPU and 1 on the RTX 5090.
+- The offline converter allows less than 0.5% of independent motion, so Auto converts pans that it leaves
+  original. The small part of the picture that does not follow the camera is then carried with it on the
+  pictures between source frames. In eight episodes 103 shots converted this way. In one of them, name
+  plates that dissolve during a fast camera move lie 5 pixels out of place on about two pictures.
 - The stream retains at most 90 seconds or 256 MiB of compressed video. Chrome itself refuses to hold more
   than about 150 MB of a video. `@banou/media-player` up to 0.10.85 then restarts its stream about once a
   second, so above about 25 Mb/s most shots stay original there. Later versions wait for room instead.

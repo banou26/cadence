@@ -11940,6 +11940,26 @@ Below 0.5% nothing is asked. In 248 shots there the slower check held 28 of
 46,323 pictures. The marks cost 1 to 7 ms a shot, of the 140 to 1,140 that
 the colour evidence takes on that card.
 
+All of these shots are 1080p. A smaller video is enlarged to that size for the
+analysis, and from twice its size on the comparison is smoothed (`resizeTable`
+in [resize.ts](src/source/resize.ts)). An edge then needs more contrast to count
+as sharp:
+
+| Video | Enlarged | Codes for an edge | Codes for a line of one pixel |
+| --- | ---: | ---: | ---: |
+| 1080p | 1 | 24 | 24 |
+| 1280 x 720 | 1.5 | 29 | 29 |
+| 1024 x 576 | 1.9 | 31 | 31 |
+| 960 x 540 | 2 | 39 | 44 |
+| 854 x 480 | 2.25 | 42 | 50 |
+| 640 x 360 | 3 | 53 | 59 |
+| 480 x 270 | 4 | 67 | 76 |
+
+The control `fine` of [sizes.ts](tests/stream/sizes.ts) showed it on 23
+December: fixed lines of one pixel, 40 codes apart, on 2% of a video of 480 x 360. At
+the limit of 3% they went unseen and the shot converted. So a picture enlarged
+to twice its size or more (`smallPicture`) keeps the limit of 0.5%.
+
 ## A still graphic kept in its place, 23 December 2026
 
 Until now a shot stayed original when Auto found a graphic over the moving

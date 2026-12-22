@@ -1,6 +1,6 @@
 import { expect, it } from 'vite-plus/test'
 import { i420On } from '../../src/source/i420.ts'
-import { displaySize, i420Layout, rgbaPitch } from '../../src/source/size.ts'
+import { displaySize, i420Layout, rgbaPitch, smallPicture } from '../../src/source/size.ts'
 import { resizeTable } from '../../src/source/resize.ts'
 import { recorder } from '../render/recorder.ts'
 
@@ -25,6 +25,13 @@ it('fits 8K to an exact two-to-one grid and leaves a picture that fits the whole
   expect(size(7680, 4320)).toEqual({ width: 3840, height: 2160 })
   expect(size(4320, 7680)).toEqual({ width: 2160, height: 3840 })
   expect(size(4096, 2048)).toEqual({ width: 4096, height: 2048 })
+})
+
+it('calls a picture small when a side at least doubles and neither shrinks', () => {
+  const small = (width: number, height: number) => smallPicture({ width, height })
+  for (const [w, h] of [[960, 540], [960, 1080], [1920, 540], [360, 640]] as const) expect(small(w, h)).toBe(true)
+  for (const [w, h] of [[961, 541], [1280, 720], [1920, 1080], [720, 1280], [3840, 540]] as const) expect(small(w, h)).toBe(false)
+  expect(smallPicture({ width: 1920, height: 1080 }, { width: 3840, height: 2160 })).toBe(true)
 })
 
 it('keeps native geometry through UHD and fits larger rasters within the default texture and storage limits', () => {

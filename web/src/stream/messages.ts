@@ -48,9 +48,9 @@ export type CadenceChecks = Readonly<Partial<Record<CadenceCheck, CadenceAction>
   reversedPercent?: number
   /** Check individual reversals even when the shot average passes. */
   dragEverywhere?: boolean
-  /** Allow a whole-image attempt despite this much independent motion, in percent. It replaces Auto's limit of 3%, and
-   * lets through a shot whose still graphic, such as credits, cannot be kept in place, also when it is lower. Raising
-   * this limit can trigger checks on buffered shots and move drawings that should stay still. */
+  /** Allow a whole-image attempt despite this much independent motion, in percent. It replaces Auto's limit (3%, or 0.5%
+   * in a small video), and lets through a shot whose still graphic, such as credits, cannot be kept in place, also when it
+   * is lower. Raising this limit can trigger checks on buffered shots and move drawings that should stay still. */
   independentPercent?: number
 }>
 

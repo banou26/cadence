@@ -2,7 +2,7 @@ import type { Size } from './size.ts'
 
 import { bind, pipeline, storage } from '../device.ts'
 import resize from '../wgsl/resize.wgsl?raw'
-import { i420Layout } from './size.ts'
+import { i420Layout, smallPicture } from './size.ts'
 
 /** Consecutive tap lists for the columns and rows of Y, then those of U and V together.
  * Each tap packs a source coordinate and its weight in 2048ths. Rounding the cumulative
@@ -71,9 +71,7 @@ export const resizeOn = async (device: GPUDevice, source: Size, target: Size, de
   const encode = (pass: GPUComputePassEncoder, target = dest) =>
     filter(pass, target === dest ? group : bind(device, kernel, [raw, taps, target]))
   let smooth: GPUBuffer | undefined, comparison: GPUBindGroup | undefined
-  const enlarged = source.width <= target.width && source.height <= target.height &&
-    (2 * source.width <= target.width || 2 * source.height <= target.height)
-  const foreground = enlarged ? (pass: GPUComputePassEncoder) => {
+  const foreground = smallPicture(source, target) ? (pass: GPUComputePassEncoder) => {
     smooth ??= storage(device, resizeTable(source, target, true))
     comparison ??= bind(device, kernel, [raw, smooth, dest])
     filter(pass, comparison)

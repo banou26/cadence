@@ -1960,9 +1960,9 @@ as moved. Individual changes can be checked even where the shot passes its rever
 
 A separate independent motion limit can request the whole-picture checks on a shot that Auto
 would leave original for its measured share on another track, or for a still graphic. Auto requires below
-3%. The custom limit replaces just these two tests. The speed and support bar of an extra attempt (the fastest
-track at least 0.6 px a frame, the lead at least 0.6% of the frame), colour evidence and complete
-output checks still apply. A new selection must qualify again against the measured share.
+3%, or 0.5% for a small picture. The custom limit replaces just these two tests. The speed and support bar of an
+extra attempt (the fastest track at least 0.6 px a frame, the lead at least 0.6% of the frame), colour evidence and
+complete output checks still apply. A new selection must qualify again against the measured share.
 Live Keep accepts up to 100% independent motion and
 100% average unsupported pixels, in addition to keeping flagged outputs. It still requires
 verified source pictures and complete readings without faults. The separate percentage limits
@@ -1981,6 +1981,9 @@ two samples and at half of them or more, it is kept in place. Else the shot stay
 is: in 248 such shots a slower check offline held 28 of 46,323 pictures for a still part (web/NOTES.md, 22 Dec 2026).
 From 0.5% up a shot with a graphic also stays original when its camera moves for over six seconds. Its eight samples
 then lie so far apart that they can miss a second credit, which would shake beside the one kept in place.
+A picture drawn at twice its size or more on the analysis grid (960 x 540 and below, size.ts `smallPicture`) keeps the
+limit of 0.5%. Its comparison is smoothed (resize.ts), so an edge needs 39 codes or more there to count as sharp, and a
+faint caption would go unseen (web/NOTES.md, 22 Dec 2026).
 
 To keep a graphic in place, an output is first carried as a whole and then mended in the blocks near the graphic
 (render.wgsl `compare`, `label`, `keep`). Two explanations compete there for each pixel of the source frame: it stands

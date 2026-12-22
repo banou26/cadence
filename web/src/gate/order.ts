@@ -17,7 +17,7 @@ export const SAMPLE = 8
  * (its reason prefixed `layers are switched off: `, the share kept). On gives back the order as it was. */
 export const AUTO_LAYERS = false
 /** The part of the frame that may hold still or move on a track of its own in a shot live Auto converts: the owner's
- * answer of 22 Dec 2026, 3%. The reference's bound is IDENTITY. */
+ * answer of 22 Dec 2026, 3%. The reference's bound is IDENTITY, and live Auto's too for a small picture. */
 export const AUTO_SHARE = 0.03
 /** More pixels than this that keep their place over the moving picture are a graphic (src/gate/evidence.ts `graphic`): live
  * Auto keeps it in place, or leaves the shot original where it cannot. Of 121 shots of eight episodes between IDENTITY and AUTO_SHARE, the 15

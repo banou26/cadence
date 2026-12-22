@@ -35,7 +35,7 @@ import { runs } from '../record/track.ts'
 import { lumaParams, repairOf, rowOf, UNIT, units16 } from '../source/host.ts'
 import { sameKind, stages } from '../source/decode.ts'
 import { frameSource } from '../source/index.ts'
-import { sourceSize, type Size } from '../source/size.ts'
+import { smallPicture, sourceSize, type Size } from '../source/size.ts'
 import { packReadings } from '../record/readings.ts'
 import { attempt, attemptBytes, inputOf, kindOf } from '../gate/attempt.ts'
 import { extraAttempt, orderBanded } from '../gate/bands.ts'
@@ -653,8 +653,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
           const SUB = ['tracks.votes', 'tracks.asked', 'tracks.refined', 'tracks.measure', 'tracks.search', 'tracks.solve.in', 'tracks.solve.out']
           try {
             const source = sourceSize(feed.config)
-            const fine = local && options.independentLimit && stride === 1 && !s.noise!.stepped && source.width <= W && source.height <= H &&
-              (source.width * 2 <= W || source.height * 2 <= H) ? source : undefined
+            const fine = local && options.independentLimit && stride === 1 && !s.noise!.stepped && smallPicture(source) ? source : undefined
             if (fine) {
               if (tapOn()) tapStage('fineSteps', fine)
             }
@@ -826,7 +825,8 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
             tapStage('tau', noise)
             tapStage('shares', { shares, fronts, ...(smooth && { sampled }) })
           }
-          const limit = live ? AUTO_SHARE : IDENTITY
+          // On a small picture a faint line is too soft for the check of still graphics below.
+          const limit = live && !smallPicture(sourceSize(feed.config)) ? AUTO_SHARE : IDENTITY
           const done = orderOf(checked, () => shares, undefined, limit)
           longestGpu = Math.max(longestGpu, o.stats.longestGpu)
           // (step 8b) the order's bands (src/gate/bands.ts) on the tab's own numbers, then the gate

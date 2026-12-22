@@ -44,10 +44,11 @@ vi.mock('../../src/gate/evidence.ts', () => ({ orderOn: mock.order, NO_NOISE: mo
  * Keep); `local` (default true); `bands` the shadow's option; (samplings1 repair) `weak`: one weak rigid chain (support
  * 0.0007, under REF.SUPPORT) that solves to a track moving `weak` px a frame, the one track whose fronts count `front`;
  * `graphic`: the pixels that keep their place over the moving picture; `zone`: the blocks near them, of text or a logo;
- * `count`: the shot's frames, 40 unless given. */
+ * `count`: the shot's frames, 40 unless given; `size`: the video's, 1080p unless given. */
 type Bounds = {
   front?: number, support?: number, jump?: number, limit?: () => number | undefined, local?: boolean, bands?: OrderBands,
   weak?: number, reuse?: boolean, aligned?: number[], filtered?: boolean, graphic?: number, zone?: Uint32Array, count?: number,
+  size?: readonly [number, number],
 }
 
 const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 'defer' | 'still' | 'noise' | 'grid' | 'conflict' | 'force' = 'pass', extra = 0, stationary = false, o: Bounds = {}) => {
@@ -59,7 +60,7 @@ const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 
   stored.forEach((data, n) => { if (n >= prefix) frames.put(base + n, data, { data }) })
   const decoder = new Uint8Array(4)
   const feed: Feed = {
-    config: { codec: '' }, units: stored.map((_, n) => ({ n, key: !n })), data: async () => decoder,
+    config: { codec: '', ...(o.size && { codedWidth: o.size[0], codedHeight: o.size[1] }) }, units: stored.map((_, n) => ({ n, key: !n })), data: async () => decoder,
     planes: () => ({
       close() {}, keyBefore: () => 0, untilClosed: (p) => p,
       range: async (first, last, take) => {
@@ -383,6 +384,19 @@ describe('Auto\'s own limit on the live path', () => {
     const { result } = await at(0.5, { graphic: 257, support: 0.0055 })
     expect(result).toMatchObject({ stage: 'still', reason: words })
     expect(result.deferred).toBeUndefined()
+  })
+
+  it.for([[960, 540], [720, 576], [854, 480]] as const)('a video of %s by %s: 0.5 percent as before, since a faint line is too soft there to be found', async (size) => {
+    for (const filtered of [true, false]) {
+      expect((await at(0.49, { size, filtered })).result).toMatchObject({ stage: 'moved', reason: '0.49% of the frame holds still, under 0.5%: one moving image' })
+      expect((await at(0.5, { size, filtered })).result).toMatchObject({ stage: 'layers', reason: 'layers are switched off: 0.50% of the frame holds still over one moving track' })
+      expect((await at(0.5, { size, filtered, limit: () => 1 })).result).toMatchObject({ stage: 'moved', autoRefusal: expect.stringContaining('0.50%') })
+    }
+  })
+
+  it.for([[962, 542], [1280, 720], [3840, 2160]] as const)('a video of %s by %s: 3 percent', async (size) => {
+    expect((await at(2.99, { size })).result.stage).toBe('moved')
+    expect((await at(3, { size })).result.stage).toBe('layers')
   })
 
   it('a drawing under 0.5 percent is too small to matter, and a path without a limit of its own asks for no graphic', async () => {

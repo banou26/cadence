@@ -259,7 +259,7 @@ export function chooseChecks(cadence: Cadence) {
 | `shotErrorPercent` | Maximum mean share of unsupported pixels over all in-between pictures, including skipped ones, default 1 |
 | `reversedPercent` | Maximum share of measured motions taken back at a change of source frame, default 10 |
 | `dragEverywhere` | With `dragged: 'skip'`, check individual changes even when the shot average passes, default false |
-| `independentPercent` | Maximum share of the picture that holds still or follows another motion during a camera move. Omit for Auto's test, which requires less than 3% and no still graphic that Cadence cannot keep in place. Any value replaces both. |
+| `independentPercent` | Maximum share of the picture that holds still or follows another motion during a camera move. Omit for Auto's test, which requires less than 3%, or 0.5% in a small video, and no still graphic that Cadence cannot keep in place. Any value replaces both. |
 
 All percentages take numbers from 0 to 100, including decimals. A value exactly at a custom limit
 passes that check. For example, to allow up to 3% unsupported pixels both on one frame and across the shot,
@@ -268,7 +268,8 @@ source frame accounts for its colour at that position under the measured motion.
 can fit within a small percentage. Other checks continue to apply. Setting `blob` to `'keep'` leaves the
 shot average in force. Setting it to `'shot'` rejects the whole shot if any frame crosses the frame limit.
 
-Independent motion is a separate measurement. Auto requires less than 3%. Credits, a caption, black bars
+Independent motion is a separate measurement. Auto requires less than 3%, and less than 0.5% in a video of up
+to 960 pixels wide or 540 high, where thin lettering is too soft to be found. Credits, a caption, black bars
 or another graphic that stands still stays where it is while the picture moves behind it. From 0.5% up Auto
 leaves a shot with such a graphic original when it cannot tell the graphic from a drawing, or when the camera
 moves for over six seconds.
@@ -392,9 +393,10 @@ stops the worker, closes queued bitmaps, removes listeners and hides the canvas.
   the last keyframe. In the background the worker accepts buffered input and suspends analysis between
   operations. The display device is released in the background and at the end.
   Returning to the tab or replaying can take a moment to prepare new pictures.
-- Auto leaves a shot original when 3% of the picture or more holds still or moves on its own, and
-  when it finds a still graphic that it cannot keep in place: large text, bars over a fast camera, or
-  one that shows only for a part of the move. It also checks for fixed
+- Auto leaves a shot original when 3% of the picture or more holds still or moves on its own (0.5% in
+  a video of up to 960 pixels wide or 540 high). It does so too when it finds a still graphic that it
+  cannot keep in place: large text, bars over a fast camera, or one that shows only for a part of the
+  move. It also checks for fixed
   patterns that could flicker when the camera moves by exactly one repeat.
   The frame checks support up to eight moving tracks plus the stationary track.
   Shots beyond that track limit and incomplete shots

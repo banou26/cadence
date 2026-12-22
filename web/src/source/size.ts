@@ -53,3 +53,7 @@ export const cellSize = (size: Size): Size => ({ width: Math.ceil(size.width / 2
 
 /** Larger rasters use a shorter history and a longer preparation window. */
 export const largePicture = (size: Size) => size.width * size.height > W * H
+
+/** A raster drawn at twice its size or more on the target. Its fine detail is soft there, and is compared as such. */
+export const smallPicture = (size: Size, target = REFERENCE) => size.width <= target.width && size.height <= target.height &&
+  (2 * size.width <= target.width || 2 * size.height <= target.height)

@@ -90,7 +90,7 @@ export const OWN = ['made up', 'moved', 'blob', 'ghost', 'ghost blob', 'stuck', 
 export type Own = Pick<Counts, typeof OWN[number]>
 /** The rows a moved attempt has as zeros by construction: `held back` and `held back twice` need a front layer (`front`),
  * and a moved attempt has none (cli:407 passes front=None, then ev:587-590 make them 0). So has `border blob`, the pixels
- * of a moving layer that no other frame shows, unless a graphic is kept in place: then they are the picture's behind it.
+ * of a moving layer that no other frame shows, unless a graphic is kept in place: then it is `doubtMost`.
  * `repetition` (ev:602) the reference computes and never bounds (design 1.2): the tab does not make it. */
 export const UNLAYERED = { 'held back': 0, 'held back twice': 0 } as const
 /** One output's counts as the card gave them; `drag` (step 7) the (dragged, judged) of the `dragged` call that closes
@@ -100,7 +100,8 @@ export type Read = {
   badMost: number, ghostMost: number, stuckMost: number, tornMost: number, carriedMost: number,
   /** cli._bare in reference order, most in one window, total count and block depth. */
   bare: readonly [number, number, number],
-  /** With a graphic to keep in place: most of the pixels in one window that render.wgsl's `keep` doubts. */
+  /** With a graphic to keep in place: most of the ghosts in one window, those that render.wgsl's `keep` doubts and those of
+   * the filled border. */
   doubtMost?: number,
   pieces?: (Fill & EdgePiece)[],
   drag?: readonly [number, number],

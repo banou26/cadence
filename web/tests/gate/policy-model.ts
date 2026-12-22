@@ -3,7 +3,8 @@
 // `taken` kept until the next change), cli-GE.py `_attempt` (problem, edged, the fallback, nothing to gain) and
 // `choose` (the first attempt with no change read alone, the second with `local` only when the first converts over the
 // share dragged). The words are copied from cli-GE.py by hand, not imported from policy.ts, so the model is
-// independent of the port. It equals the real default run (meta.json D) on 283 of 283
+// independent of the port. Only those of `border blob` are the tab's own: the reference counts it for a front layer, the
+// tab for a graphic kept in place. It equals the real default run (meta.json D) on 283 of 283
 // (policy-model.test.ts), where held_share 1.0 never fires. The fallback is cli._fallback with the lead's count (12 Dec
 // 2026), not the reference's: the outputs between source frames (at no whole instant) held, over `heldShare` of all of
 // them; an output held at a whole instant is in neither number (the reference counts every output in both), and the

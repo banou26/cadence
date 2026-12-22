@@ -1,9 +1,9 @@
 // A graphic that keeps its place on the screen while the picture behind it moves: letterbox bars, captions, credits,
 // lyrics. A pan that carries the whole picture would shake it. At a sample of the still track markGraphic marks the
-// pixels that belong to one: sharp, shown in place by a neighbour, claimed by the camera's step in neither, and carried
-// by half a pixel or more. A drawing that moves or is redrawn is marked somewhere else at the next sample. countGraphic
-// sums the pixels marked often enough. Compiled after evidence.wgsl. A pixel's word in `list` holds what its marks count
-// for in the low byte, and above it how many there were, whatever the carry.
+// pixels that belong to one: sharp, shown in place by a neighbour, and claimed by the camera's step in neither. A drawing
+// that moves or is redrawn is marked somewhere else at the next sample. A pixel's word in `list` holds what its marks count
+// for in the low byte (by how far the camera carries it), and above it how many there were. countGraphic sums the pixels
+// marked often enough. Compiled after evidence.wgsl.
 
 // Marked pixels that a block of 16 x 16 may hold as noise. A bar's edge along the block's side marks 16 (a 4:3 picture's side
 // bars are 240 px wide), and a few of those can be missing.

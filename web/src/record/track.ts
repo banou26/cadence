@@ -19,12 +19,17 @@ export const IDENTITY: Matrix = [1, 0, 0, 0, 1, 0, 0, 0, 1]
 export const matrixOf = (track: Track, n: number): Matrix =>
   track.matrices ? Array.from(track.matrices.subarray(9 * n, 9 * n + 9)) : [...IDENTITY]
 
-const corners = ([h, w]: [number, number]): [number, number][] => [[0, 0], [w - 1, 0], [0, h - 1], [w - 1, h - 1]]
+export const corners = ([h, w]: [number, number]): [number, number][] => [[0, 0], [w - 1, 0], [0, h - 1], [w - 1, h - 1]]
+
+/** geometry.apply of a matrix to a point. */
+export const apply = (m: Matrix, [x, y]: [number, number]): [number, number] => {
+  const d = m[6]! * x + m[7]! * y + m[8]!
+  return [(m[0]! * x + m[1]! * y + m[2]!) / d, (m[3]! * x + m[4]! * y + m[5]!) / d]
+}
 
 /** The farthest a matrix moves a corner of a picture of this size, px, squared. */
-export const farthest = (m: Matrix, size: [number, number]) => Math.max(...corners(size).map(([x, y]) => {
-  const d = m[6]! * x + m[7]! * y + m[8]!
-  const dx = (m[0]! * x + m[1]! * y + m[2]!) / d - x, dy = (m[3]! * x + m[4]! * y + m[5]!) / d - y
+export const farthest = (m: Matrix, size: [number, number]) => Math.max(...corners(size).map((c) => {
+  const [x, y] = apply(m, c), dx = x - c[0], dy = y - c[1]
   return dx * dx + dy * dy
 }))
 

@@ -841,7 +841,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
           // A graphic over the picture is kept in place where it can be, and where the samples lie close enough to have seen
           // every other one. Else the shot stays original, unless the part that is still lies under the reference's own
           // bound: then it is too small to matter.
-          const seen = live ? await o.graphic() : { pixels: 0 }
+          const seen = await o.graphic()
           longestGpu = Math.max(longestGpu, o.stats.longestGpu)
           const zone = seen.pixels > GRAPHIC ? seen.zone : undefined
           if (tapOn()) tapStage('graphic', { pixels: seen.pixels, zone })

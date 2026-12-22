@@ -388,9 +388,8 @@ describe('Auto\'s own limit on the live path', () => {
     expect(small.result.stage).toBe('moved')
     expect(small.result.autoRefusal).toBeUndefined()
     for (const o of [{ local: false }, { limit: undefined }]) {
-      const { result, graphic } = await at(0.5, { graphic: 9999, ...o })
+      const { result } = await at(0.5, { graphic: 9999, ...o })
       expect(result).toMatchObject({ stage: 'layers', reason: 'layers are switched off: 0.50% of the frame holds still over one moving track' })
-      expect(graphic).not.toHaveBeenCalled()
       expect(mock.order.mock.lastCall![2].graphics).toBeFalsy()
     }
   })

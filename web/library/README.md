@@ -259,7 +259,7 @@ export function chooseChecks(cadence: Cadence) {
 | `shotErrorPercent` | Maximum mean share of unsupported pixels over all in-between pictures, including skipped ones, default 1 |
 | `reversedPercent` | Maximum share of measured motions taken back at a change of source frame, default 10 |
 | `dragEverywhere` | With `dragged: 'skip'`, check individual changes even when the shot average passes, default false |
-| `independentPercent` | Maximum share of the picture that holds still or follows another motion during a camera move. Omit for Auto's test, which requires less than 3%. |
+| `independentPercent` | Maximum share of the picture that holds still or follows another motion during a camera move. Omit for Auto's test, which requires less than 3% and no still graphic such as credits. Any value replaces both. |
 
 All percentages take numbers from 0 to 100, including decimals. A value exactly at a custom limit
 passes that check. For example, to allow up to 3% unsupported pixels both on one frame and across the shot,
@@ -282,7 +282,7 @@ for each individual check in Custom still respects Custom's separate percentage 
 For example, `cadence.setMode({ independentPercent: 5 })` lets Cadence check a whole-picture move
 even where 4.5% of the frame appears to hold still. This can move a drawing that should stay in place.
 It never enables the layered renderer. When you raise the limit or choose Keep, the worker can finish
-the frame checks for a buffered camera move it previously declined for independent motion. It reuses
+the frame checks for a buffered camera move it previously declined for independent motion or a still graphic. It reuses
 the measured tracks, reads the buffered packets again and verifies the pictures. Playback continues
 on the original while the checks run. Pausing can give a current shot more time. Lowering or removing
 the limit immediately rechecks eligibility. Unverified pictures and incomplete checks stay original.

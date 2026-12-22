@@ -201,7 +201,8 @@ export const briefOf = (t: Track) => {
 }
 
 /** The stage that ends a shot by the tab's own account (spec 1.1): no moving track, too slow, too little support, the
- * shares over 0.5% (layers first: source timing in the tab), or on to the moved attempt; `unreadable` a refused read
+ * shares over the limit (AUTO_SHARE live, else IDENTITY; layers first: source timing in the tab), `still` a graphic or
+ * a drawing that contradicts the camera move, or on to the moved attempt; `unreadable` a refused read
  * or invalid motion evidence for this shot;
  * `failed` the card's work could not run (an error of the card, its words kept: never a result made of what it read
  * back then); (wire3) `left` given up: the viewer sought away, or the analysis stopped; `behind` not linked: its
@@ -385,9 +386,9 @@ export type Shadowed = {
   secondary?: { track: ReturnType<typeof briefOf>, share: number }[],
   /** The unrounded values the order checked, for comparing measured margins on the host. */
   order?: { fastest: number, support: number, share: number }
-  /** Auto's independent motion refusal when a live custom limit requested a full gate anyway. */
+  /** Auto's refusal for independent motion or a still graphic, when a live custom limit requested a full gate anyway. */
   autoRefusal?: string
-  /** A verified camera move declined only for independent motion. No pixels or GPU handles. */
+  /** A verified camera move declined only for independent motion or a still graphic. No pixels or GPU handles. */
   deferred?: Linked
   /** (slice 6, step 8b) for an order 'moved': the lead's index, the third read's kind, and the gate when it was asked */
   lead?: number, kind?: Kind, gate?: Gated,

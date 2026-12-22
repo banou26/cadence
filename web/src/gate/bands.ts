@@ -16,7 +16,7 @@ import { SLOW } from './order.ts'
 
 /** One band a score of the gate, by the reference's key; `judged` is the count's, the rest their score's. */
 export type GateBands = Partial<Record<PatchKey | 'dragged' | 'judged' | 'made up' | 'moved', number>>
-/** The order's three: the share held apart (under IDENTITY gives 'moved'), the fastest track's speed (px a frame,
+/** The order's three: the share held apart (under the caller's limit gives 'moved'), the fastest track's speed (px a frame,
  * against SLOW) and the lead's support (against IDENTITY). */
 export type OrderBands = { share?: number, slow?: number, support?: number }
 type Motion = { fastest: number, support: number, share: number }

@@ -204,10 +204,11 @@ On Linux put `rig/run.sh` immediately before `npm run test:scenes`. On Mac repla
 | `zoom-repeat` | 21:19.238 | Both zoom estimates reproduce their fingerprints, including the pair 108 and 112 in the second pass. All 330 outputs stay approved. |
 | `long-credits` | 0:00 | The opening section stays original. The next two deliver all 655 pictures in order and play continuously across the join after toggling long shots off and on. |
 | `yanineko-pan` | 4:21.553 | Auto accepts the same pan as the offline reference and keeps all 165 outputs. |
-| `youjo-detail` | 22:49.411 | Independent motion keeps the picture original. Earlier Apple and NVIDIA runs disagreed on this shot. |
-| `tongari-detail` | 16:26.486 | Auto detects the smaller independent track and keeps the original on both machines. |
-| `rezero-speck` | 14:21.403 | A slow pan past a stationary figure stays original, including on NVIDIA. |
+| `youjo-detail` | 22:49.411 | Auto converts the pan past a small still part: 192 outputs, none held. |
+| `tongari-detail` | 16:26.486 | Auto converts the pan with a small part on a track of its own: 255 outputs, none held. |
+| `rezero-speck` | 14:21.403 | A slow pan past a stationary figure stays original, because the outputs left to it would change too little. |
 | `rezero-pan` | 15:08.867 | A fast pan produces 70 outputs. The test checks the exact 22 positions that retain the source drawing. |
+| `over-credits` | 1:16.827 | Auto leaves the pan under still credits original. |
 | `over-short` | 5:36 | Auto declines the short pan for independent motion. Keep converts it, including when switching from Auto. |
 | `over-brief` | 5:55 | A short jump unsupported by the picture stays original in Keep and after switching from Auto. |
 | `over-buffer` | 9:19 | Keep stays on the canvas with a 500 ms queue. |

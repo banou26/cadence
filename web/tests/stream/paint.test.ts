@@ -281,7 +281,7 @@ describe('the frames for a checked output', () => {
   })
 
   describe('the unseen first draw of a display', () => {
-    const open = async () => {
+    const open = async (more: Partial<NonNullable<PlaybackShot['moved']>> = {}) => {
       const events: string[] = []
       const { g, device, calls } = recordingDisplay(events)
       const config = { codec: 'avc1', codedWidth: 1920, codedHeight: 1080 }
@@ -299,10 +299,13 @@ describe('the frames for a checked output', () => {
       const painter = await paintOn(g)
       const pan = (await painter.begin(s, {
         frames: [0, 23], first: 0, outputs: 60, verdict: 'moved',
-        moved: { tau: 0.01, lead: 0, tracks: [{ model: 'identity', size: [1080, 1920], support: 1, frames: 24 }] },
+        moved: { tau: 0.01, lead: 0, tracks: [{ model: 'identity', size: [1080, 1920], support: 1, frames: 24 }], ...more },
       }))!
-      const id = calls.find((c) => c.includes(' prepare layout '))!.split(' ')[1]
-      return { device, events, painter, pan, prepared: () => calls.filter((c) => c === `  setPipeline ${id}`).length }
+      const prepared = (entry = 'prepare') => {
+        const id = calls.find((c) => c.includes(` ${entry} layout `))!.split(' ')[1]
+        return calls.filter((c) => c === `  setPipeline ${id}`).length
+      }
+      return { device, events, painter, pan, prepared }
     }
 
     it('leaves its drawing ready for the first output, and every other drawing is prepared once', async () => {
@@ -315,6 +318,19 @@ describe('the frames for a checked output', () => {
           await pan.draw(k)
           expect(prepared(), `output ${k}`).toBe(count)
         }
+      } finally { painter.destroy() }
+    })
+
+    it('marks a graphic that keeps its place in every drawing it prepares, and mends the outputs between them', async () => {
+      const matrices = Float64Array.from(Array.from({ length: 24 }, (_, n) => [1, 0, 3 * n, 0, 1, 0, 0, 0, 1]).flat())
+      const { painter, pan, prepared } = await open({ zone: new Uint32Array(256),
+        tracks: [{ model: 'translation', size: [1080, 1920], matrices, support: 1, frames: 24 }] })
+      try {
+        await pan.prime(0)
+        expect(['prepare', 'compare', 'label', 'keep'].map(prepared)).toEqual([1, 1, 1, 1])
+        await pan.draw(0)
+        await pan.draw(2)
+        expect(['prepare', 'compare', 'label', 'keep'].map(prepared)).toEqual([2, 2, 2, 2])
       } finally { painter.destroy() }
     })
 

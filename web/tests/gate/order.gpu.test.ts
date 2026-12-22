@@ -93,10 +93,14 @@ it.for(['default', 'low-power'] as const)('counts it at the only sample of a sho
   expect(r).toEqual({ results: [[0, 25 * 28 + BAR, 25 * 9 + BESIDE]], uncaptured: [] })
 })
 
-it.for(['default', 'low-power'] as const)('keeps nothing in place that stands still at less than half of the samples on %s', async (power) => {
+it.for(['default', 'low-power'] as const)('keeps nothing in place that stands still at less than half of the samples, or at one, on %s', async (power) => {
   // Everything is gone after frame 13, so four of the six samples find nothing.
-  const r = await page.evaluate((p) => (window.order.stillGraphic as typeof stillGraphic)(p, [16], [[2, 6, 14, 18, 22, 26]]), power)
-  expect(r).toEqual({ results: [[0, 22 * 28 + BAR, 0]], uncaptured: [] })
+  const [few, one] = await page.evaluate(async (p) => {
+    const run = window.order.stillGraphic as typeof stillGraphic
+    return [await run(p, [16], [[2, 6, 14, 18, 22, 26]]), await run(p, [16], [[6]])] as const
+  }, power)
+  expect(few).toEqual({ results: [[0, 22 * 28 + BAR, 0]], uncaptured: [] })
+  expect(one).toEqual({ results: [[0, 25 * 28 + BAR, 0]], uncaptured: [] })
 })
 
 it.for(['default', 'low-power'] as const)('counts two samples closer than three frames only for a fast camera on %s', async (power) => {

@@ -89,12 +89,17 @@ it('in pieces, sends every block of a step once and in order, and solves after t
     run()
     const steps: { it: number, blocks: number[], jobs: number[], most: number }[] = []
     let open = { blocks: [] as number[], jobs: [] as number[], most: 0 }
+    let given: number[][] = []
     for (const { label, words, across, down } of sums(from)) {
-      const [, it, first] = words
+      const [scale, it, first] = words
       if (label === 'solve') {
+        // every piece read the loss scale and the number of the step it belongs to
+        expect(given).toEqual(given.map(() => [scale, it]))
         steps.push({ it: it!, ...open })
         open = { blocks: [], jobs: [], most: 0 }
+        given = []
       } else {
+        given.push([scale!, it!])
         open.blocks.push(...Array.from({ length: across }, (_, x) => first! + x))
         open.jobs.push(down)
         open.most = Math.max(open.most, across)
@@ -106,7 +111,7 @@ it('in pieces, sends every block of a step once and in order, and solves after t
   const all = (n: number) => Array.from({ length: n }, (_, i) => i)
   const zoom = (most?: number) => stepsOf(() => encode(r.g, ...align.everywhere('H', b, b, b, 1, 7, 2 / 255, most)))
   const refine = (length: number, units: number, most?: number) =>
-    stepsOf(() => encode(r.g, ...align.chosen('similarity', b, b, list, b, 3, 2 / 255, length, units, most).flat()))
+    stepsOf(() => encode(r.g, ...align.chosen('similarity', b, b, list, b, 3, 2 / 255, length, units, most).steps.flat()))
   for (const [blocks, run] of [
     [73, zoom],
     // 131,071 points are 128 blocks: at once, and as the pace cuts them by 40 and by 5
@@ -121,5 +126,9 @@ it('in pieces, sends every block of a step once and in order, and solves after t
     for (const s of small) expect(s.most).toBeLessThanOrEqual(SMALL)
     for (const s of small) expect(s.jobs.every((n) => n === whole[0]!.jobs[0])).toBe(true)
   }
+  // a piece of the pace no larger than ours is the same both ways, and says so
+  const largest = (length: number, units: number) => align.chosen('similarity', b, b, list, b, 3, 2 / 255, length, units, SMALL).largest
+  expect([largest(131071, 1000), largest(131071, 120), largest(131071, 96), largest(131071, 15), largest(32769, 1000), largest(32768, 1000), largest(1, 1000)])
+    .toEqual([128, 40, 32, 5, 33, 32, 1])
   align.release()
 })

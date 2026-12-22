@@ -16,7 +16,7 @@ const selectedPoints = (r: ReturnType<typeof recorder>, count: number) => {
 
 /** The sums of these levels always sent whole, or always in pieces, where the card would try both. */
 const always = (pieces: boolean, times = alignmentTimes()) => {
-  for (const w of [512, 960, 1920]) times.ways.set(w, () => ({ pieces, took: () => {} }))
+  for (const w of [512, 960, 1920]) times.ways.set(w, () => ({ pieces, took: () => false }))
   return times
 }
 
@@ -180,6 +180,100 @@ describe('the alignments on a recording card', () => {
     expect(await shot(20)).toEqual({ any: tries, all: false })
     expect(await shot(4)).toEqual({ any: tries && better, all: tries && better })
     map.destroy()
+  })
+
+  it('in pieces, sends the empty workgroups with the last piece that holds points', async () => {
+    for (const [points, sizes] of [[0, [128]], [16384, [128]], [16385, [16, 112]], [40000, [16, 16, 96]], [114688, [16, 16, 16, 16, 16, 16, 32]]] as const) {
+      // (slow enough that a quarter goes alone: a chunk sent at once does not know its points yet)
+      const r = recorder({ timestamps: true, rate: (label) => label === 'measure sums' ? 200000 : 100 })
+      selectedPoints(r, points)
+      const sums = watch(r, 14)
+      const al = await alignOn(r.g, undefined, always(true))
+      const map = storage(r.g.device, 32400 * 4)
+      const job = { m: IDENTITY_MATRIX, map, width: 240, factor: 8, cells: 32400 }
+      await al.align({ w: 1920, h: 1080, a: map, b: map }, [job, job], 'translation', 0.02, 3)
+      al.destroy()
+      // the chunk's first quarter brings the number of points: the steps after it know the empty rest
+      const last = sums().slice(-2 * sizes.length)
+      expect(last.map((x) => x.across), `${points} points`).toEqual([...sizes, ...sizes])
+      expect(last.map((x) => x.words[1]!)).toEqual([...sizes, ...sizes].map((_, i, all) => all.slice(i - i % sizes.length, i).reduce((a, b) => a + b, 0)))
+    }
+  })
+
+  it.for([
+    // A lone quarter of a half size level is one piece either way. So is a small region's whole job.
+    { w: 960, h: 540, points: 131071, ns: 200000, differ: false },
+    { w: 1920, h: 1080, points: 16384, ns: 5000, differ: false, jobs: 1 },
+    { w: 1920, h: 1080, points: 131071, ns: 200000, differ: true },
+    { w: 960, h: 540, points: 131071, ns: 5000, differ: true },
+  ])('takes a reading only where the two ways send different work: %o', async ({ w, h, points, ns, differ, jobs = 2 }) => {
+    const r = recorder({ timestamps: true, rate: (label) => label === 'measure sums' ? ns : 100 })
+    selectedPoints(r, points)
+    const times = alignmentTimes()
+    let told = 0
+    times.ways.set(w, () => ({ pieces: false, took: () => { told++; return false } }))
+    const al = await alignOn(r.g, undefined, times)
+    const map = storage(r.g.device, 32400 * 4)
+    const job = { m: IDENTITY_MATRIX, map, width: 240, factor: 8, cells: 32400 }
+    for (let i = 0; i < 4; i++) await al.align({ w, h, a: map, b: map }, Array.from({ length: jobs }, () => job), 'translation', 0.02, 4)
+    al.destroy()
+    if (differ) expect(told).toBeGreaterThan(3)
+    else expect(told).toBe(0)
+  })
+
+  it('tells a way what one workgroup with points took, whatever a submit holds', async () => {
+    const told: number[] = []
+    const run = async (rate: (group: number) => number, points: number, calls: number[]) => {
+      let sent = 0
+      const r = recorder({ timestamps: true, rate: (label, groups) => {
+        if (label !== 'measure sums') return 0
+        const ns = rate(sent)
+        sent += groups
+        return ns
+      } })
+      selectedPoints(r, points)
+      const times = alignmentTimes(12)
+      told.length = 0
+      times.ways.set(1920, () => ({ pieces: false, took: (ms) => { told.push(ms); return false } }))
+      const al = await alignOn(r.g, () => undefined, times)
+      const map = storage(r.g.device, 32400 * 4)
+      const job = { m: IDENTITY_MATRIX, map, width: 240, factor: 8, cells: 32400 }
+      for (const jobs of calls) await al.align({ w: 1920, h: 1080, a: map, b: map }, Array.from({ length: jobs }, () => job), 'translation', 0.02, 6)
+      al.destroy()
+      return al.stats
+    }
+    // a fast card: whole alignments of one, four and two jobs in a submit, always 5 us a workgroup
+    const fast = await run(() => 5000, 131071, [1, 4, 2, 4, 1])
+    expect(fast.packs).toBe(true)
+    expect(told.length).toBeGreaterThan(4)
+    for (const ms of told) expect(ms).toBeCloseTo(0.005, 9)
+    // a slower one: quarters that wait together, each at a price of its own
+    const price = (group: number) => 34000 + 300 * (Math.floor(group / 32) % 7)
+    const slow = await run(price, 131071, [2, 2])
+    expect(slow.packs).toBe(false)
+    expect(slow.submits).toBeGreaterThan(80)
+    expect(told).toHaveLength(2 * 6 * 8)
+    told.forEach((ms, quarter) => expect(ms, `quarter ${quarter}`).toBeCloseTo(price(32 * quarter) / 1e6, 9))
+  })
+
+  it('forgets the price of a quarter when the way is settled', async () => {
+    // whole quarters stay under the packer's 1 ms a unit, quarters in pieces do not
+    const r = recorder({ timestamps: true, rate: (label, groups) => label === 'measure sums' ? groups <= 16 ? 36000 : 24000 : 100 })
+    selectedPoints(r, 131071)
+    const map = storage(r.g.device, 32400 * 4)
+    const job = { m: IDENTITY_MATRIX, map, width: 240, factor: 8, cells: 32400 }
+    const last = async (times: ReturnType<typeof alignmentTimes>) => {
+      const al = await alignOn(r.g, undefined, times)
+      let submits = 0
+      for (let i = 0; i < 40; i++) {
+        const before = al.stats.submits
+        await al.align({ w: 1920, h: 1080, a: map, b: map }, [job, job], 'translation', 0.02, 6)
+        submits = al.stats.submits - before
+      }
+      al.destroy()
+      return submits
+    }
+    expect(await last(alignmentTimes(12))).toBe(await last(always(false, alignmentTimes(12))))
   })
 
   it('limits a live alignment when warm estimates understate the cost of a packed job', async () => {

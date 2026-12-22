@@ -118,9 +118,9 @@ export const alignOn = async (device: GPUDevice) => {
    * A step is cut into pieces of at most PIECE blocks of 1024 points (a job each, weighing
    * the points of its blocks times jobs, so that a short piece at a list's end founds no low cost), the solve with the
    * last: one step of 12 jobs over 131,071 points went out as one job of 217 ms on the AMD part. Each piece sends the
-   * sums of at most `most` blocks at once. */
+   * sums of at most `most` blocks at once. `largest`: the blocks of its largest piece. */
   const chosen = (model: 'translation' | 'similarity', a: GPUBuffer, b: GPUBuffer, list: List, jobs: GPUBuffer,
-    count: number, scale: number, length: number, units = PIECE, most?: number): [Job, number][][] => {
+    count: number, scale: number, length: number, units = PIECE, most?: number) => {
     // the partial sums of the blocks used only: the solve adds `blocks` of them, in order
     const used = Math.max(1, Math.ceil(length / LANES))
     const u = callUniform('H', model, 0, true, count, used)
@@ -128,12 +128,13 @@ export const alignOn = async (device: GPUDevice) => {
     const size = Math.max(1, Math.floor(units / count))
     const pieces = cut(used, size).map((p) => ({ ...p, parts: cut(p.n, most ?? p.n, p.first).map((x) => ({ n: x.n, its: iterations(scale, x.first) })) }))
     const its = iterations(scale)
-    return Array.from({ length: 10 }, (_, it) => pieces.map((p, i): [Job, number] => [(pass) => {
+    const steps = Array.from({ length: 10 }, (_, it) => pieces.map((p, i): [Job, number] => [(pass) => {
       for (const x of p.parts) dispatch(pass, pipes.sums, [u, x.its[it], a, b, list.points, list.marks, jobs, partial, list.header], x.n, count)
       if (i === pieces.length - 1) {
         dispatch(pass, pipes.solve, [u, its[it], undefined, undefined, undefined, undefined, jobs, partial], count)
       }
     }, Math.max(FLOOR, Math.min(p.n * LANES, length - p.first * LANES) / LANES * count)]))
+    return { steps, largest: pieces[0]!.n }
   }
 
   /** The chosen list of a call: the union of the jobs' grown decisive points over the pairs of a chunk (`masks` and the

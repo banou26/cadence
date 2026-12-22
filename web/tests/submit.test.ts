@@ -135,12 +135,25 @@ it.for([true, false])('tells a group what one unit of all its work took on the c
     pass.setBindGroup(0, bound)
     pass.dispatchWorkgroups(groups)
   }
-  const sender = submitter(r.g, pacer())
-  const stats = tally()
-  const told: number[] = []
-  // 6,000 groups at 1 us each over 12 units, in as many submits as the pace asks for
-  await sender.group('sums', [[job(1000), 2], [job(2000), 4], [job(3000), 6]], stats, (ms) => told.push(ms))
-  const { submits } = await sender.settle(stats)
-  expect(submits).toBeGreaterThan(1)
-  expect(told).toEqual(timestamps ? [0.5] : [])
+  const pace = pacer()
+  const sender = submitter(r.g, pace)
+  const run = async (settles: boolean) => {
+    const stats = tally()
+    const told: number[] = []
+    // 6,000 groups at 1 us each over 10 units, no two jobs at one price, in as many submits as the pace asks for
+    await sender.group('sums', [[job(1000), 5], [job(2000), 4], [job(3000), 1]], stats, { pieces: false, took: (ms) => { told.push(ms); return settles } })
+    const { submits } = await sender.settle(stats)
+    return { told, submits }
+  }
+  const first = await run(false)
+  expect(first.submits).toBeGreaterThan(1)
+  expect(first.told).toEqual(timestamps ? [0.6] : [])
+  if (!timestamps) return
+  // the price is kept while the ways are tried, and forgotten when the question is settled
+  const known = sender.fits('sums')
+  expect(known).toBeGreaterThan(1)
+  expect((await run(false)).told).toEqual([0.6])
+  expect(sender.fits('sums')).toBe(known)
+  await run(true)
+  expect(sender.fits('sums')).toBe(1)
 })

@@ -146,7 +146,8 @@ export const SERIES_MS = 12
 type Unit = readonly [chunk: number, iteration: number, part: number]
 const kind = (x: Unit) => (x[1] === -1 ? 'prep' : x[2] === -2 ? 'step' : 'sums')
 
-const QUARTER_POINTS = 32 * 1024
+const GROUP_POINTS = 1024
+const QUARTER_POINTS = 32 * GROUP_POINTS
 
 /** Only a full first quarter can price another chunk's sums. */
 export const fullQuarter = (previous: number | undefined, points: number, ms: number) =>
@@ -375,11 +376,13 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
           const [, it, j] = these[i]!
           if (it === -1) continue
           if (j >= 0) {
-            // in pieces: the quarters of this job that follow each other
+            // in pieces: the quarters of this job that follow each other, the last piece with points and the empty rest at once
             const [width, height] = pieces ? [Math.min(4 - j % 4, these.length - i), 1] as const : sumGrid(c.jobs.length, j, these.length - i)
-            const groups = 32 * width, most = pieces ? piece : groups
-            for (let at = 0; at < groups; at += most) {
-              run(pass, pipes.sums, [c.u, c.maps.a, c.maps.b, chosen, c.slot, wmaps, partial, head, undefined, undefined, undefined, undefined, undefined, undefined, startAt(j >> 2, 32 * (j % 4) + at)], Math.min(most, groups - at), height)
+            const from = 32 * (j % 4), to = from + 32 * width
+            for (let at = from; at < to;) {
+              const n = pieces && at + piece < (filled ?? 128) ? Math.min(piece, to - at) : to - at
+              run(pass, pipes.sums, [c.u, c.maps.a, c.maps.b, chosen, c.slot, wmaps, partial, head, undefined, undefined, undefined, undefined, undefined, undefined, startAt(j >> 2, at)], n, height)
+              at += n
             }
             i += width * height - 1
           } else {
@@ -392,6 +395,22 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
       // A chunk's last quarter can be empty even when its first two take 4 ms each.
       // Keep the slowest reading until the next chunk replaces the point list.
       let quarter: number | undefined, occupied: number | undefined
+      // The workgroups of each job's 128 that hold points, once the chunk's first quarter has read their number.
+      let filled: number | undefined
+      /** The workgroups with points in these units, and in the largest dispatch if they go whole. */
+      const loadOf = (part: Unit[]) => {
+        let all = 0, largest = 0
+        for (let i = 0; i < part.length; i++) {
+          const [ci, it, j] = part[i]!
+          if (it < 0 || j < 0) continue
+          const [width, height] = sumGrid(prepared[ci]!.jobs.length, j, part.length - i)
+          const here = height * Math.max(0, Math.min(32 * width, (filled ?? 128) - 32 * (j % 4)))
+          all += here
+          largest = Math.max(largest, here)
+          i += width * height - 1
+        }
+        return { all, largest }
+      }
       const cost = (k: ReturnType<typeof kind>) => k === 'sums' ? quarter ?? est.quarter ?? Infinity : est[k]
       const learn = (k: ReturnType<typeof kind>, ms: number) => {
         if (k === 'sums') quarter = Math.max(quarter ?? 0, ms)
@@ -406,6 +425,7 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
         if (it === -1) {
           quarter = undefined
           occupied = undefined
+          filled = undefined
         }
         // Time the rest of a split first job before extrapolating to later jobs, even without timestamps.
         const probing = it === 0 && part > 0 && part < 4
@@ -447,6 +467,7 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
         const stateBytes = u0 === units.length ? 1024 * group.length : 0
         const { ms, each, states, points } = await timedSubmit(commands, stateBytes, series, call.before?.buffers)
         if (points !== undefined) {
+          filled = Math.ceil(points / GROUP_POINTS)
           occupied = Math.ceil(points / QUARTER_POINTS)
           est.quarter = fullQuarter(est.quarter, points, ms)
         } else if (probing && occupied !== undefined && part < occupied) {
@@ -458,8 +479,9 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
         call.before?.done()
         call.before = undefined
         series.forEach((part, i) => {
-          const quarters = part.filter(([, it, p]) => it >= 0 && p >= 0 && p % 4 < (occupied ?? 4)).length
-          if (quarters) tried[i]!.took(each[i]! / quarters)
+          // Up to one piece, both ways do the same work at once.
+          const { all, largest } = loadOf(part)
+          if (largest > piece && tried[i]!.took(each[i]! / all)) est.quarter = undefined
         })
         // Timing a series does not prove what a single quarter costs from idle.
         packer.seen(n, ms, series.length === 1 && n === 1 && kind(these[0]!) === 'sums', sum)

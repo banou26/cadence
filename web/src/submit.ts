@@ -1,5 +1,5 @@
 import type { Gpu, Pace as BeforeSubmit } from './device.ts'
-import type { Pace, Timed } from './pace.ts'
+import type { Pace, Timed, Way } from './pace.ts'
 
 import { delayedReports, gpuWait } from './completion.ts'
 import { clocked, stamps, timeOf } from './pace.ts'
@@ -17,8 +17,8 @@ export const tally = (): Tally => ({ submits: [], gpu: [], awaited: 0, waits: 0 
  * them: the pace is told the pass's time on the GPU, not the page's. A submit with jobs of the group after it is awaited
  * (the measure the next size needs), the last one is not. A kind's jobs must cost alike per unit: on the GPU's clock a
  * group of one cheap job would found a cost that a group of costly ones then overruns (the scout's bound once mixed a
- * reading and a count as jobs of one kind: 85 ms on the AMD part). A group's `took` gets the card's ms for one unit of
- * all its work. */
+ * reading and a count as jobs of one kind: 85 ms on the AMD part). A group sent one of two ways tells its `way` the
+ * card's ms for one unit of all its work. */
 export const submitter = (g: Gpu, pace: Pace, before?: BeforeSubmit) => {
   const { device } = g
   const submit = clocked(device)
@@ -34,7 +34,7 @@ export const submitter = (g: Gpu, pace: Pace, before?: BeforeSubmit) => {
     if (wait) await wait
   }
 
-  const group = async (name: string, jobs: Weighted[], t: Tally, took?: (ms: number) => void) => {
+  const group = async (name: string, jobs: Weighted[], t: Tally, way?: Way) => {
     const list = jobs.map((j): [Job, number] => (typeof j === 'function' ? [j, 1] : j))
     const all = list.reduce((s, [, w]) => s + w, 0)
     let left = all, read = 0, spent = 0
@@ -60,7 +60,7 @@ export const submitter = (g: Gpu, pace: Pace, before?: BeforeSubmit) => {
         const ms = Number(v[1] - v[0]) / 1e6
         spent += ms
         read += count
-        if (read === list.length) took?.(spent / all)
+        if (read === list.length && way?.took(spent / all)) pace.forget(name)
         return { name, ms, jobs: count }
       })
       t.submits.push(wall)

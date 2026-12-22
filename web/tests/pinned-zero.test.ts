@@ -187,7 +187,7 @@ it('the zoom, the refinements and their lists are given the zero +0 in every bin
   const a = storage(g.device, 16), b = storage(g.device, 16), jobs = storage(g.device, 16), mask = storage(g.device, 16)
   const lists = al.lists()
   encode(g, ...al.everywhere('Q', a, b, jobs, 1, 1, 2 / 255), ...al.everywhere('H', a, b, jobs, 1, 7, 2 / 255))
-  for (const model of ['translation', 'similarity'] as const) encode(g, ...al.chosen(model, a, b, lists, jobs, 12, 2 / 255, 30000, 8).flat())
+  for (const model of ['translation', 'similarity'] as const) encode(g, ...al.chosen(model, a, b, lists, jobs, 12, 2 / 255, 30000, 8).steps.flat())
   encode(g, al.union([{ mask, bits: 3 }], lists.marks, lists.rows, lists.points, lists.header), al.loadJobs(a, b, jobs, 12, mask, lists, 30000), al.storeJobs(a, b, jobs, 12))
   al.release()
   expect(kinds(zeros)).toEqual(['clearUnion', 'listRows', 'load', 'rowCounts', 'scan', 'solve', 'store', 'sums', 'uniteJobs'])

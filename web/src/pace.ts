@@ -20,6 +20,8 @@ export type Pace = {
   /** A submit of `count` passes of kind `name` took `ms`, from an idle queue (`clean`) or behind other submits; `gpu`:
    * on the GPU's own clock. */
   took: (name: string, count: number, ms: number, clean: boolean, gpu?: boolean) => void
+  /** Kind `name` is measured afresh: its work is sent another way from now on. */
+  forget: (name: string) => void
 }
 
 // A kind's cost is a time a pass measured, latency included, so never under what a pass takes. A submit of at least as
@@ -63,14 +65,16 @@ export const pacer = (target = TARGET, ...recover: string[]): Pace => {
       } else if (count >= known.count && (clean || per > known.per)) cost.set(name, { per, count })
       else if (clean && per < known.per) cost.set(name, { per, count: known.count })
     },
+    forget: (name) => { cost.delete(name) },
   }
 }
 
 /** Whether a card finishes the same work sooner whole or in pieces, by its own clock. The result must not depend on it.
- * Each call says how to send the next work (`pieces`) and takes the card's ms for one unit of it (`took`). Both ways are
- * tried until each has `tries` readings, then the lower median stays, whole if they are alike. The order of the tries
- * repeats no short pattern, since neighbouring parts of a picture can cost very differently. Without the card's clock
- * (`timed`) the work always goes whole. */
+ * Each call says how to send the next work (`pieces`) and takes the card's ms for one unit of it (`took`). Tell it only of
+ * work that differs between the ways, else noise settles the question. Both ways are tried until each has `tries`
+ * readings, then the lower median stays, whole if they are alike, and that `took` says true: a price learned during the
+ * tries is of both ways and no longer holds. The order of the tries repeats no short pattern, since neighbouring parts of
+ * a picture can cost very differently. Without the card's clock (`timed`) the work always goes whole. */
 export const fasterOf = (timed: boolean, tries = 8) => {
   const whole: number[] = [], small: number[] = []
   let sent = 0, kept = timed ? undefined : false
@@ -81,14 +85,17 @@ export const fasterOf = (timed: boolean, tries = 8) => {
     return {
       pieces,
       took: (ms: number) => {
-        if (kept !== undefined) return
+        if (kept !== undefined) return false
         ;(pieces ? small : whole).push(ms)
-        if (Math.min(whole.length, small.length) >= tries) kept = median(small) < median(whole)
+        if (Math.min(whole.length, small.length) < tries) return false
+        kept = median(small) < median(whole)
+        return true
       },
     }
   }
 }
 export type FasterOf = ReturnType<typeof fasterOf>
+export type Way = ReturnType<FasterOf>
 
 export type Timed = { ms: number, clean: boolean, gpu?: boolean }
 

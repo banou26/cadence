@@ -241,6 +241,16 @@ describe('the pace reads a pass\'s own time on the GPU\'s clock where the device
   })
 })
 
+it('measures a forgotten kind afresh, and only that kind', () => {
+  const pace = pacer(12)
+  for (const name of ['refine', 'zoom H']) pace.took(name, 1, 6, true, true)
+  expect([pace.size('refine', 100), pace.size('zoom H', 100)]).toEqual([2, 2])
+  pace.forget('refine')
+  expect([pace.size('refine', 100), pace.size('zoom H', 100)]).toEqual([1, 2])
+  pace.took('refine', 1, 1, true, true)
+  expect(pace.size('refine', 100)).toBe(12)
+})
+
 describe('the same work whole or in pieces, whichever the card finishes sooner', () => {
   const drive = (timed: boolean, cost: (pieces: boolean, n: number) => number, sends: number) => {
     const next = fasterOf(timed)
@@ -258,12 +268,29 @@ describe('the same work whole or in pieces, whichever the card finishes sooner',
     expect(ways.slice(16)).toEqual(Array(44).fill(kept))
   })
 
-  it('is not misled by work whose cost comes in a pattern of two or four, nor by a few stalls', () => {
-    for (const every of [2, 4]) {
-      // pieces cost a tenth less on every kind of work, and one kind costs five times another
-      const ways = drive(true, (pieces, n) => (n % every ? 1 : 5) * (pieces ? 0.9 : 1) + (n === 3 || n === 6 ? 40 : 0), 60)
-      expect(ways.at(-1), `every ${every}`).toBe(true)
+  it('is not misled by work whose cost comes in a pattern of two or four, wherever it begins', () => {
+    for (const every of [2, 4]) for (let phase = 0; phase < every; phase++) for (const [small, kept] of [[0.9, true], [1.1, false]] as const) {
+      // one kind of work costs five times another
+      const ways = drive(true, (pieces, n) => ((n + phase) % every ? 1 : 5) * (pieces ? small : 1), 60)
+      expect(ways.at(-1), `every ${every} from ${phase}, in pieces at ${small}`).toBe(kept)
     }
+  })
+
+  it('is not misled by any three stalls during the tries of even work', () => {
+    for (let a = 0; a < 16; a++) for (let b = a + 1; b < 16; b++) for (let c = b + 1; c < 16; c++) {
+      for (const [small, kept] of [[0.9, true], [1.1, false]] as const) {
+        const ways = drive(true, (pieces, n) => (pieces ? small : 1) + ([a, b, c].includes(n) ? 40 : 0), 24)
+        expect(ways.at(-1), `stalls at ${a}, ${b}, ${c}, in pieces at ${small}`).toBe(kept)
+      }
+    }
+  })
+
+  it('says once that the question is settled, at the reading that settles it', () => {
+    const next = fasterOf(true)
+    const settled = Array.from({ length: 40 }, () => { const way = next(); return way.took(way.pieces ? 1 : 2) })
+    expect(settled.flatMap((x, n) => x ? [n] : [])).toEqual([15])
+    const never = fasterOf(false)
+    expect(Array.from({ length: 40 }, () => never().took(1)).some(Boolean)).toBe(false)
   })
 
   it('waits for its readings, however late they come, and goes whole where the card has no clock', () => {

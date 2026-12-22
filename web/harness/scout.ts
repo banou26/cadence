@@ -23,7 +23,7 @@ const ready = (power: Power, paced: Paced = 'measured') => {
   if (!gpus.has(key)) {
     gpus.set(key, (async () => {
       const g = await devices.get(power)!
-      return { g, s: await scout(g, paced === 'whole' ? { size: (_, left) => left, took: () => {} } : pacer()) }
+      return { g, s: await scout(g, paced === 'whole' ? { size: (_, left) => left, took: () => {}, forget: () => {} } : pacer()) }
     })())
   }
   return gpus.get(key)!

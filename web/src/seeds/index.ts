@@ -165,7 +165,7 @@ export const seedsOn = async (g: Gpu) => {
       const [left, right] = await levels(a, b)
       await sub.group('zoom Q', al.everywhere('Q', left.quarter, right.quarter, one, 1, 1, 2 / 255), tally)
       const way = zoomWay()
-      await sub.group('zoom H', al.everywhere('H', left.half, right.half, one, 1, 7, 2 / 255, way.pieces ? SMALL : undefined), tally, way.took)
+      await sub.group('zoom H', al.everywhere('H', left.half, right.half, one, 1, 7, 2 / 255, way.pieces ? SMALL : undefined), tally, way)
     }
     const zooms = new Float32Array(await sub.readBack(tally, [[jobs, list.length * JOB_STRIDE]]))
     jobs.destroy()
@@ -450,7 +450,7 @@ export const seedsOn = async (g: Gpu) => {
             made.push(jobsBuf, whichBuf)
             const [left, right] = await levels(p.a, p.b)
             const way = refineWay()
-            const steps = al.chosen(model, left.half, right.half, lists, jobsBuf, jobs.length, scale, length,
+            const { steps, largest } = al.chosen(model, left.half, right.half, lists, jobsBuf, jobs.length, scale, length,
               Math.max(8, Math.floor(0.75 * sub.fits('refine'))), way.pieces ? SMALL : undefined)
             const load = al.loadJobs(p.cands, whichBuf, jobsBuf, jobs.length, p.mask, lists, length)
             const store = al.storeJobs(p.cands, whichBuf, jobsBuf, jobs.length)
@@ -459,7 +459,7 @@ export const seedsOn = async (g: Gpu) => {
               job(pass)
               if (step === steps.length - 1 && i === pieces.length - 1) store(pass)
             }, weight]))
-            await sub.group('refine', units, tally, way.took)
+            await sub.group('refine', units, tally, largest > SMALL ? way : undefined)
           }
           made.push(...Object.values(lists))
         }

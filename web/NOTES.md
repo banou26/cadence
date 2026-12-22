@@ -11776,13 +11776,21 @@ screen time holds enough motion to go through the whole search and ends as
 `stopped`. Another 12 percent has no moving track, 14 percent a second
 layer, and 9 percent converts.
 
-The live loop played over these shots at the laptop's prices (search 33 ms
-a pair, linking 54 ms a frame, checks 46 ms a frame, reading 6.5 ms a frame)
-needs 1.1 times real time. It is always behind, and the pans, which need the
-longest lead, are the first to come too late. 29 percent of its work goes
-into shots that it begins and then abandons when playback reaches them.
-This is a model of the schedule, not a measurement. The prices come from the
-real player.
+The live loop played over these shots at the prices of the laptop beside
+other work (search 33 ms a pair, linking 54 ms a frame, checks 46 ms a frame,
+reading 6.5 ms a frame) needs 1.1 times real time. It is always behind, and
+the pans, which need the longest lead, are the first to come too late. 29
+percent of its work goes into shots that it begins and then abandons when
+playback reaches them. This is a model of the schedule, not a measurement.
+The prices come from the real player.
+
+The laptop was never idle in these runs. Its whole chip shares 25 W, and
+beside a build at a load of 18 its GPU ran at 700 to 820 MHz, at a load of 40
+at 610 to 640. Alone it runs at 2,300 to 2,700. The evening before, with
+older code, a searched pair took 36 ms at that clock and 62 below 1,300 MHz,
+and a linked frame 101 and 117. So an idle laptop should do about 1.5 times
+as well as the second column. That is an estimate until an episode has run
+on it alone.
 
 So the loop now begins no shot that could not be ready in time if it were a
 pan ([price.ts](src/stream/price.ts)). The last three shots tell what a
@@ -11796,7 +11804,7 @@ sections of a long shot.
 
 Share of the seconds of all 230 pans that are ready in time, in the model:
 
-| | Laptop beside other work | Quiet laptop | 1.5 times its speed | Twice its speed |
+| | Laptop at a load of 40 | At a load of 18 | 1.5 times that | Twice that |
 | --- | ---: | ---: | ---: | ---: |
 | 30 s loaded ahead, before | 5% | 33% | 77% | 94% |
 | 30 s loaded ahead, with the rule | 28% | 53% | 83% | 93% |
@@ -11804,15 +11812,15 @@ Share of the seconds of all 230 pans that are ready in time, in the model:
 | 60 s loaded ahead, with the rule | 36% | 68% | 93% | 98% |
 
 With every price off by 40 to 60 percent the rule still gains 18 to 32
-points on the quiet laptop.
+points in the second column.
 
 Tried in the same model and left out:
 
 - A cheap first look at each shot. The bound at 8/3 codes is 6 percent for a
   typical still shot and 52 for a pan that converts, and in a pan one shift
   of the whole picture explains nearly everything the cut detector sees.
-  Together they gain 2 to 5 points on a slow card and lose 1 or 2 on a
-  faster one.
+  Together they gain 2 to 5 points in the first two columns and lose 1 or 2 in
+  the others.
 - A second question after the search, on what its candidates allow. No gain.
 - The best set of the loaded pans, by an exact plan. As good as taking them in
   order.

@@ -39,20 +39,6 @@ fn weightAt(j: Job, x: u32, y: u32) -> f32 {
   return wmaps[j.wOff + (y / j.wF) * j.wW + x / j.wF];
 }
 
-// b and its central differences at a pixel already clipped: (B[x+1] - B[x-1]) / 2, 0 on the first and last column
-fn stackAt(o: u32, x: i32, y: i32) -> vec3f {
-  let w = i32(call.w);
-  let h = i32(call.h);
-  let cx = clamp(x, 0, w - 1);
-  let cy = clamp(y, 0, h - 1);
-  let v = lb[o + u32(cy) * call.w + u32(cx)];
-  var dx = 0.0;
-  if (cx > 0 && cx < w - 1) { dx = (lb[o + u32(cy) * call.w + u32(cx + 1)] - lb[o + u32(cy) * call.w + u32(cx - 1)]) * 0.5; }
-  var dy = 0.0;
-  if (cy > 0 && cy < h - 1) { dy = (lb[o + u32(cy + 1) * call.w + u32(cx)] - lb[o + u32(cy - 1) * call.w + u32(cx)]) * 0.5; }
-  return vec3f(v, dx, dy);
-}
-
 // torch's cubic convolution coefficients (A = -0.75) at t
 fn cubic(t: f32) -> vec4f {
   let a = -0.75;
@@ -63,19 +49,49 @@ fn cubic(t: f32) -> vec4f {
     ((a + 2.0) * x2 - (a + 3.0)) * x2 * x2 + 1.0, ((a * x3 - 5.0 * a) * x3 + 8.0 * a) * x3 - 4.0 * a);
 }
 
-// grid_sample bicubic, border: four rows by the x coefficients, then the column by the y ones
+// four taps (a value, its two differences) by the x coefficients, from the left, each product after the first fused
+fn rowOf(v: vec4f, dx: vec4f, dy: vec4f, w: vec4f) -> vec3f {
+  return fma(vec3f(v.w, dx.w, dy.w), vec3f(w.w), fma(vec3f(v.z, dx.z, dy.z), vec3f(w.z),
+    fma(vec3f(v.y, dx.y, dy.y), vec3f(w.y), vec3f(v.x, dx.x, dy.x) * w.x)));
+}
+// half the difference of the pixels on either side, 0 where there is none
+fn across(a: vec4f, b: vec4f, inside: vec4<bool>) -> vec4f { return select(vec4f(0.0), (b - a) * 0.5, inside); }
+
+// grid_sample bicubic, border, of b and its central differences ((B[x+1] - B[x-1]) / 2, 0 on the first and last column,
+// and the same down the rows): four rows by the x coefficients, then the column by the y ones. The 16 taps and their
+// neighbours are 32 pixels, each loaded once and without a branch: a tap at a time they were 80 loads, and the
+// Radeon 890M took nearly twice as long. This kernel is not pinned: a compiler may fuse a sum in the order it likes, and
+// it chose by the shape of the loads. The rows' fused steps are named as Apple's and AMD's had chosen them, the column
+// is left as it was: the only one of 36 forms that repeats the bits on both (web/NOTES.md, 22 Dec 2026).
 fn bicubic(o: u32, ix: f32, iy: f32) -> vec3f {
   let x0 = floor(ix);
   let y0 = floor(iy);
   let wx = cubic(ix - x0);
   let wy = cubic(iy - y0);
-  let px = i32(x0);
-  let py = i32(y0);
-  var r: array<vec3f, 4>;
-  for (var k = 0; k < 4; k++) {
-    r[k] = stackAt(o, px - 1, py - 1 + k) * wx.x + stackAt(o, px, py - 1 + k) * wx.y + stackAt(o, px + 1, py - 1 + k) * wx.z + stackAt(o, px + 2, py - 1 + k) * wx.w;
-  }
-  return r[0] * wy.x + r[1] * wy.y + r[2] * wy.z + r[3] * wy.w;
+  let last = vec2i(i32(call.w), i32(call.h)) - 1;
+  let xs = i32(x0) + vec4i(-1, 0, 1, 2);
+  let ys = i32(y0) + vec4i(-1, 0, 1, 2);
+  let x = vec4u(clamp(xs, vec4i(0), vec4i(last.x)));
+  let y = o + vec4u(clamp(ys, vec4i(0), vec4i(last.y))) * call.w;
+  // the columns beside the taps, the rows above and below them
+  let beside = vec2u(clamp(xs.xw + vec2i(-1, 1), vec2i(0), vec2i(last.x)));
+  let around = o + vec2u(clamp(ys.xw + vec2i(-1, 1), vec2i(0), vec2i(last.y))) * call.w;
+  let above = vec4f(lb[around.x + x.x], lb[around.x + x.y], lb[around.x + x.z], lb[around.x + x.w]);
+  let r0 = vec4f(lb[y.x + x.x], lb[y.x + x.y], lb[y.x + x.z], lb[y.x + x.w]);
+  let r1 = vec4f(lb[y.y + x.x], lb[y.y + x.y], lb[y.y + x.z], lb[y.y + x.w]);
+  let r2 = vec4f(lb[y.z + x.x], lb[y.z + x.y], lb[y.z + x.z], lb[y.z + x.w]);
+  let r3 = vec4f(lb[y.w + x.x], lb[y.w + x.y], lb[y.w + x.z], lb[y.w + x.w]);
+  let below = vec4f(lb[around.y + x.x], lb[around.y + x.y], lb[around.y + x.z], lb[around.y + x.w]);
+  let left = vec4f(lb[y.x + beside.x], lb[y.y + beside.x], lb[y.z + beside.x], lb[y.w + beside.x]);
+  let right = vec4f(lb[y.x + beside.y], lb[y.y + beside.y], lb[y.z + beside.y], lb[y.w + beside.y]);
+  // a tap on the map's edge or outside it has no difference
+  let inX = (xs > vec4i(0)) & (xs < vec4i(last.x));
+  let inY = (ys > vec4i(0)) & (ys < vec4i(last.y));
+  let a = rowOf(r0, across(vec4f(left.x, r0.xyz), vec4f(r0.yzw, right.x), inX), across(above, r1, vec4<bool>(inY.x)), wx);
+  let b = rowOf(r1, across(vec4f(left.y, r1.xyz), vec4f(r1.yzw, right.y), inX), across(r0, r2, vec4<bool>(inY.y)), wx);
+  let c = rowOf(r2, across(vec4f(left.z, r2.xyz), vec4f(r2.yzw, right.z), inX), across(r1, r3, vec4<bool>(inY.z)), wx);
+  let d = rowOf(r3, across(vec4f(left.w, r3.xyz), vec4f(r3.yzw, right.w), inX), across(r2, below, vec4<bool>(inY.w)), wx);
+  return a * wy.x + b * wy.y + c * wy.z + d * wy.w;
 }
 
 // a block of 1024 chosen points (8 an invocation, in order) for job wg.y: the upper triangle of the normal matrix

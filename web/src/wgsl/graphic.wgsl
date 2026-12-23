@@ -24,9 +24,9 @@ fn markGraphic(@builtin(global_invocation_id) g: vec3u) {
   let bx = pin3(texC(x + 1, y) - texC(x - 1, y), u.zero);
   let by = pin3(texC(x, y + 1) - texC(x, y - 1), u.zero);
   let edge = min(products(ax, ax, ay, ay), products(bx, bx, by, by)) > vec3f(pmul(u.off, u.off, u.zero));
-  // A text that fades keeps the direction of its edges, here within 18 degrees (a tangent of 1 / 3). One colour is enough: a red
+  // A text that fades keeps the direction of its edges, here within 14 degrees (a tangent of 1 / 4). One colour is enough: a red
   // text can be as light as the picture behind it.
-  let stands = pin3(3.0 * abs(products(ax, by, ay, -bx)), u.zero) <= products(ax, bx, ay, by);
+  let stands = pin3(4.0 * abs(products(ax, by, ay, -bx)), u.zero) <= products(ax, bx, ay, by);
   if (!any(edge & stands)) { return; }
   let own = texA(x, y);
   let there = placeOf(u.back, x, y, 0, 0);

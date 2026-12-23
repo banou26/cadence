@@ -314,13 +314,17 @@ export const displayInterval = (s: Window, k: number, first: number, count: numb
 }
 
 /** A checked join is an ordinary drawing boundary. Preserve its presentation flags on both sides
- * so a compositor report just ahead of the video clock cannot open a one-refresh gap. */
+ * so a compositor report just ahead of the video clock cannot open a one-refresh gap. The overlay is
+ * open there, so it also shows the source copies that the right section begins with. */
 export const connectDisplay = (s: Window, left: PlaybackShot, right: PlaybackShot) => {
-  if (left.first + left.outputs !== right.first || right.moved?.held?.[0]?.k === 0) return
+  if (left.first + left.outputs !== right.first) return
   const held = new Set(left.moved?.held?.map((h) => h.k))
   if (held.has(left.outputs - 1)) return
   const tail = displayInterval(s, right.first - 1, left.first, left.outputs, held, left.sourceHolds, left)
   if (!tail || tail.to !== intervalOf(s, right.first)?.from) return
-  left.continues = true
   right.continuation = { notBefore: tail.notBefore, holdEnd: tail.holdEnd }
+  let copies = 0
+  while (right.moved?.held?.[copies]?.k === copies) copies++
+  if (copies) right.sourceHolds = new Set([...Array(copies).keys(), ...right.sourceHolds ?? []])
+  else left.continues = true
 }

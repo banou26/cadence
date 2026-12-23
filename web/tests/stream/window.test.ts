@@ -15,13 +15,14 @@ describe('presentation across adjacent sections of one checked shot', () => {
     frames: [from, from + 119], ...outputsIn(from, from + 119, Infinity, [2, 5]), verdict: 'moved',
     moved: { tracks: [], lead: 0, tau: 0.01, held: holds.map((k) => ({ k, t: 0, why: 'edge' })) },
   })!
-  it.for([0, 1])('matches one uninterrupted display queue after a source copy, starting at %i', (from) => {
+  it.for([0, 1].flatMap((from) => [[], [0], [0, 1, 2], [0, 3]].map((opening) => ({ from, opening }))))(
+    'matches one uninterrupted display queue after a source copy, starting at $from, with a section that begins with the holds $opening', ({ from, opening }) => {
     const s = windowOf(track, 0)
     append(s, group(0, 400), true)
-    const a = section(from, [17]), b = section(from + 120), c = section(from + 240, [7])
+    const a = section(from, [17]), b = section(from + 120, opening), c = section(from + 240, [7])
     connectDisplay(s, a, b)
     connectDisplay(s, b, c)
-    const all = new Set([17, a.outputs + b.outputs + 7])
+    const all = new Set([17, ...opening.map((k) => a.outputs + k), a.outputs + b.outputs + 7])
     for (const part of [a, b, c]) {
       const flags = new Set(part.moved!.held!.map((h) => h.k))
       for (let k = part.first; k < part.first + part.outputs; k++) {
@@ -31,14 +32,16 @@ describe('presentation across adjacent sections of one checked shot', () => {
     }
   })
 
-  it.for(['gap', 'trailing hold', 'opening hold'])('does not predict past a %s', (kind) => {
+  it.for(['gap', 'trailing hold'])('does not predict past a %s', (kind) => {
     const s = windowOf(track, 0)
     append(s, group(0, 300), true)
     const a = section(0, kind === 'trailing hold' ? [298] : [])
-    const b = section(kind === 'gap' ? 121 : 120, kind === 'opening hold' ? [0] : [])
+    // no copy can open the overlay
+    const b = section(kind === 'gap' ? 121 : 120, [0])
     connectDisplay(s, a, b)
     expect(a.continues).toBeUndefined()
     expect(b.continuation).toBeUndefined()
+    expect(b.sourceHolds).toBeUndefined()
   })
 })
 

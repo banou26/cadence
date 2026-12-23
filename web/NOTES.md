@@ -12033,10 +12033,18 @@ What is still missed: a text that fewer than two samples see, and the edge of a
 half transparent plate where it lies far from its text. The camera carries it.
 In a move of ten seconds the samples lie 30 frames apart. A text that shows for two
 and a half seconds of it can be missed, and one that shows for five under a camera
-of 1.25 to 2.5 px a frame, which needs four samples. Of 468 pans studied in eight
-episodes 56 last over 144 frames, and ten of those show a text for a part of the
-shot. In three the camera carries it by half a pixel or more, and all three were
-found. In the other seven the camera takes 1.2 px a frame at most while it shows.
+of 1.25 to 2.5 px a frame, which needs four samples. In a shot of 17 frames or
+fewer the samples are neighbours and only three of them count, so under such a camera
+a text is not found there at all. In one of 24 frames the last sample is frame 15,
+and a text that comes at frame 6 is not found either. In made up scenes of 2 px a
+frame it then rides by 0.9 px.
+
+None of the eight episodes has such a case. Of 468 pans studied 56 last over 144
+frames, and ten of those show a text for a part of the shot. In three the camera
+carries it by half a pixel or more, and all three were found. In the other seven
+the camera takes 1.2 px a frame at most while it shows. Three pictures of each of the
+248 shots under 0.5% show a text that stands still in seven of them, with the camera
+no faster than that, and black bars in three, along which it moves.
 
 An inner section of a shot over 360 frames is judged in a window of 168. So
 under a steady graphic it is always over the limit of 144 frames, and only the first

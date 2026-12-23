@@ -12227,6 +12227,11 @@ Over 16 at every distance is too strict. A drawing that is carried farther cover
 In the reported pan of Log Horizon 01 at 3:41 the camera carries one by 3 to 9 px. 121 of its 226 pictures are over
 16 and 44 over 50, so the pan turned original, and so did the one of Overgeared 12 at 20:15.
 
+A video of up to 960 pixels wide or 540 high keeps the reference's 3 px. In the made up pan of
+[sizes.ts](tests/stream/sizes.ts) nothing stands still, and at 176 x 144 the closer look held 12 of its 150
+pictures, for 18 to 28 pixels in a window. That is half of one pixel of that video, which covers 56 of
+the analysis. From 320 x 240 up it held none.
+
 A picture is only held where a neighbour of its source frame shows the drawing in place, and that proof
 costs time on the card: 8 to 10 ms on an Apple GPU, 22 to 34 on a Radeon 890M. The reference needs it only
 where the camera moves by over 7.5 px a frame, live Auto from 1.25 px on. In four shots of 54 to 184 frames

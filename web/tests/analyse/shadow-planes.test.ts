@@ -374,7 +374,7 @@ describe('Auto\'s own limit on the live path', () => {
     const { result } = await at(3, { graphic: 257, zone })
     expect(result).toMatchObject({ stage: 'layers', reason: 'layers are switched off: 3.00% of the frame holds still over one moving track' })
     expect(result.deferred!.zone).toBe(zone)
-    expect(result.deferred!.live).toBe(true)
+    expect(result.deferred!.carry).toBe(AUTO_CARRY)
     expect((await at(3, { graphic: 256, zone })).result.deferred!.zone).toBeUndefined()
   })
 
@@ -391,16 +391,18 @@ describe('Auto\'s own limit on the live path', () => {
     expect(looked).toEqual([])
   })
 
-  it.for([[960, 540], [960, 720], [1280, 540], [720, 576], [854, 480], [720, 1280]] as const)('a video of %s by %s: 0.5 percent as before, since a faint line is too soft there to be found', async (size) => {
+  it.for([[960, 540], [960, 720], [1280, 540], [720, 576], [854, 480], [720, 1280], [176, 144]] as const)('a video of %s by %s: the reference\'s bounds, since a faint line is too soft there to be found and a pixel too large for the closer look', async (size) => {
     for (const filtered of [true, false]) {
-      expect((await at(0.49, { size, filtered })).result).toMatchObject({ stage: 'moved', reason: '0.49% of the frame holds still, under 0.5%: one moving image' })
+      expect((await at(0.49, { size, filtered, gate: true })).result).toMatchObject({ stage: 'moved', reason: '0.49% of the frame holds still, under 0.5%: one moving image' })
+      expect(mock.attempt.mock.lastCall![1].carry).toBeUndefined()
       expect((await at(0.5, { size, filtered })).result).toMatchObject({ stage: 'layers', reason: 'layers are switched off: 0.50% of the frame holds still over one moving track' })
       expect((await at(0.5, { size, filtered, limit: () => 1 })).result).toMatchObject({ stage: 'moved', autoRefusal: expect.stringContaining('0.50%') })
     }
   })
 
-  it.for([[962, 542], [1280, 720], [3840, 2160]] as const)('a video of %s by %s: 3 percent', async (size) => {
-    expect((await at(2.99, { size })).result.stage).toBe('moved')
+  it.for([[962, 542], [1280, 720], [3840, 2160]] as const)('a video of %s by %s: 3 percent, and the closer look', async (size) => {
+    expect((await at(2.99, { size, gate: true })).result.stage).toBe('moved')
+    expect(mock.attempt.mock.lastCall![1].carry).toBe(AUTO_CARRY)
     expect((await at(3, { size })).result.stage).toBe('layers')
   })
 

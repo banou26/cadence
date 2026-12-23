@@ -1997,9 +1997,9 @@ show it standing. In the middle of a move a text that shows for up to 0.6 second
 for up to 1.5, since two or three whole looks must fit into it. So can the letters that a zoom moves by less than a
 pixel a look. The outputs that would carry such a text by half a pixel or more are then held, but for a few while it is
 still faint.
-A video of up to 960 pixels wide or 540 high keeps the limit of 0.5%. It is enlarged to twice its size or more for the
-analysis, where an edge needs far more than 24 codes to count as sharp, and a faint caption would go unseen (web/NOTES.md,
-22 Dec 2026).
+A video of up to 960 pixels wide or 540 high keeps the reference's bounds, 0.5% of the picture and 3 px of carry. It is
+enlarged to twice its size or more for the analysis, where an edge needs far more than 24 codes to count as sharp, and a
+faint caption would go unseen (web/NOTES.md, 22 Dec 2026). One of its pixels can cover more than what the closer look counts.
 
 To keep a graphic in place, an output is first carried as a whole and then mended in the blocks near the graphic
 (render.wgsl `compare`, `label`, `keep`). Two explanations compete there for each pixel of the source frame: it stands

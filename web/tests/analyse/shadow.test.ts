@@ -328,8 +328,8 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
     noPair?: number, edge?: boolean, refuse?: boolean, submitMs?: number
     /** the blocks near a graphic to keep in place */
     zone?: Uint32Array
-    /** judged as live Auto's */
-    live?: boolean
+    /** from how many px on a held drawing that is carried counts */
+    carry?: number
   }
   const calls = [...new Set(callsOf(instants.map((t) => nearest(t, COUNT))))]
   const run = async (o: Setup = {}) => {
@@ -392,7 +392,7 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
       },
     }
     const g = await gateShot({
-      g: r.g, count: COUNT, first: FIRST, m: { tracks: [pan(COUNT)], lead: 0, tau: 0.01, kind: o.kind ?? KIND, zone: o.zone, live: o.live }, ask, make, every: 1,
+      g: r.g, count: COUNT, first: FIRST, m: { tracks: [pan(COUNT)], lead: 0, tau: 0.01, kind: o.kind ?? KIND, zone: o.zone, carry: o.carry }, ask, make, every: 1,
       wanted: () => !(hanging && o.onHang === 'left') && (o.wantedUntil === undefined || submits < o.wantedUntil),
       read: async (first, last, each) => {
         ranges.push([first, last])
@@ -421,8 +421,8 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
     expect(live.g.entry).toEqual(reference.g.entry)
   })
 
-  it('looks closer for a held drawing that is carried only in a live shot', async () => {
-    const live = await run({ live: true }), other = await run()
+  it('counts a held drawing that is carried from where the shot says', async () => {
+    const live = await run({ carry: AUTO_CARRY }), other = await run()
     expect([live.floors, other.floors]).toEqual([[AUTO_CARRY], [undefined]])
     // the lead takes 2 px a frame: every second frame has an output 0.4 of a frame away, 0.8 px, and reads a proof
     expect([live.kinds, other.kinds]).toEqual([[{ count: COUNT, moving: 1, proofs: COUNT / 2 }], [{ count: COUNT, moving: 1, proofs: 0 }]])

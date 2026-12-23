@@ -266,8 +266,8 @@ export type GateAsk = {
   room: (frames: number) => () => void
 }
 /** The shot as linked, for its gate: what the order judged (the very tracks, the lead, tau), the third read's kind, the blocks
- * near a graphic to keep in place, and `live`: judged as live Auto's, which looks closer for a held drawing that is carried. */
-export type Linked = { tracks: Track[], lead: number, tau: number, kind: Kind, zone?: Uint32Array, live?: boolean }
+ * near a graphic to keep in place, and from how many px on a held drawing that is carried counts (`MovedShot.carry`). */
+export type Linked = { tracks: Track[], lead: number, tau: number, kind: Kind, zone?: Uint32Array, carry?: number }
 
 /** (slice 6, step 8b; tabgate1 design 2.2 (7)) The fourth read as the gate's frames (src/gate/attempt.ts `Frames`): a
  * range [from, to) of the shot is read on the shadow's frame source (`read` the file's frames first .. last, each frame
@@ -347,7 +347,7 @@ export const gateShot = async (o: {
   pace?: () => Promise<void> | undefined, costs?: Costs, make?: Make, every?: number,
 }): Promise<Gated> => {
   const { m, ask, count } = o
-  const shot: MovedShot = { tracks: m.tracks, lead: m.lead, tau: m.tau, count, instants: ask.instants, zone: m.zone, carry: m.live ? AUTO_CARRY : undefined }
+  const shot: MovedShot = { tracks: m.tracks, lead: m.lead, tau: m.tau, count, instants: ask.instants, zone: m.zone, carry: m.carry }
   const k = kindOf(shot)
   const d: Device = m.kind.native
     ? { g: o.g, source: 'reference', table: units16(), sourceSize: o.sourceSize }
@@ -827,9 +827,10 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
             tapStage('tau', noise)
             tapStage('shares', { shares, fronts, ...(smooth && { sampled }) })
           }
-          // Enlarged to twice its size or more, a faint line is too soft for the check of still graphics below.
+          // Enlarged to twice its size or more, a faint line is too soft for the check of still graphics below, and a single
+          // pixel of the video covers what the closer look for a carried drawing counts. It keeps the reference's bounds.
           const { width, height } = sourceSize(feed.config)
-          const limit = live && 2 * width > W && 2 * height > H ? AUTO_SHARE : IDENTITY
+          const large = live && 2 * width > W && 2 * height > H, limit = large ? AUTO_SHARE : IDENTITY
           const done = orderOf(checked, () => shares, undefined, limit)
           longestGpu = Math.max(longestGpu, o.stats.longestGpu)
           // (step 8b) the order's bands (src/gate/bands.ts) on the tab's own numbers, then the gate
@@ -871,7 +872,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
           longestGpu = Math.max(longestGpu, o.stats.longestGpu)
           const zone = seen.pixels > GRAPHIC ? seen.zone : undefined
           if (tapOn()) tapStage('graphic', { looks, pixels: seen.pixels, zone })
-          const moved = { tracks, lead, tau: noise.tau, kind: kind!, zone, live }
+          const moved = { tracks, lead, tau: noise.tau, kind: kind!, zone, carry: large ? AUTO_CARRY : undefined }
           if (defer) return declined(moved)
           return out('moved', done.reason, { ...details, autoRefusal, lead, kind: kind!, moved })
         } catch (error) {

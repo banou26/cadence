@@ -81,7 +81,6 @@ const originalReason = (shot: CadenceDecision) => {
     const motion = share ? `${share[1]}% of the picture ${share[2]}.` : 'Different parts of the picture move independently.'
     return `${motion} The independent motion check kept this shot original. Try a higher limit or Keep.`
   }
-  if (why.startsWith('a graphic ')) return 'Still text or bars over the moving picture kept this shot original. Try Keep.'
   if (why.startsWith('within ')) return 'Motion is too close to a decision threshold. ' + why
   if (why === 'bound' || why === 'stopped' || why === 'still') return 'No single camera move passed the motion checks.'
   if (why === 'repeated frame holds') return 'Every picture in this shot was flagged.'

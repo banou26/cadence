@@ -35,7 +35,7 @@ export const Checks = ({ options, change }: { options: CadenceChecks, change: (c
   const same = keys.every((key) => action(key) === action('edge'))
   const chooseAll = (next: CadenceAction) => change({ ...options, ...Object.fromEntries(keys.map((k) => [k, next])) })
   const relaxed = keys.some((key) => action(key) === 'keep') || options.frameErrorPercent !== undefined
-    || (options.shotErrorPercent ?? 1) > 1 || options.independentPercent !== undefined || (options.reversedPercent ?? 10) > 10
+    || (options.shotErrorPercent ?? 1) > 1 || (options.independentPercent ?? 0) >= 0.5 || (options.reversedPercent ?? 10) > 10
   return (
     <section className="checks" aria-label="Frame checks">
       <div className="all">

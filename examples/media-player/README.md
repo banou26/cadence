@@ -71,7 +71,7 @@ Clear an input to return to its default. **Reset to Auto defaults** clears all o
 | --- | --- |
 | Frame error | Replaces the local patch test for **Invented detail** with the percentage of unsupported pixels on one frame. A small visible defect can pass. |
 | Shot error | Caps the average unsupported share across all in-between pictures, even skipped ones. Defaults to 1%. |
-| Independent motion | Allows a camera move to be checked when part of the picture holds still or moves separately. Auto requires below 3%. For a video of up to 960 pixels wide or 540 high that is 0.5%. Any value here also lets text or bars be moved that Cadence cannot keep in place. Raising it can move a drawing that should stay still. |
+| Independent motion | Allows a camera move to be checked when part of the picture holds still or moves separately. Auto requires below 3%. For a video of up to 960 pixels wide or 540 high that is 0.5%. Raising this can move a drawing that should stay still. |
 | Reversed motion | Caps the share of measured motions that reverse at the next source frame. Defaults to 10%. With **Original frame**, you can check each change even if the shot average passes. |
 | Skipped frames | Keeps the shot original when more than this share of in-between pictures fail. Defaults to 50%. The checkbox turns this fallback off. |
 

@@ -199,10 +199,10 @@ On Linux put `rig/run.sh` immediately before `npm run test:scenes`. On Mac repla
 | --- | --- | --- |
 | `nia-camera` | 1:20 | The worker sends no generated pictures and the overlay stays hidden, including when switching to Keep. Repeat the switch on a temporary anamorphic 720 by 480 encode of the same clip. |
 | `mushoku-cut` | 3:45.183 | The second pan starts within half a second of the cut on the original timeline. Only outputs 44 and 59 of 297 stay on their source drawings. |
-| `log-handoff` | 3:41.096 | The second pan starts within half a second of the cut and stays on the canvas. All 44 holds keep their positions among the 282 outputs. |
-| `refine-repeat` | 17:22.708 | Both refinement passes reproduce their fingerprints. Only output 20 of 83 is held. |
+| `log-handoff` | 3:41.096 | The second pan starts within half a second of the cut and stays on the canvas. All 45 holds keep their positions among the 282 outputs. |
+| `refine-repeat` | 17:22.708 | Both refinement passes reproduce their fingerprints. Only outputs 20, 23 and 24 of 83 are held. |
 | `zoom-repeat` | 21:19.238 | Both zoom estimates reproduce their fingerprints, including the pair 108 and 112 in the second pass. All 330 outputs stay approved. |
-| `long-credits` | 0:00 | The opening section stays original. The next two deliver all 655 pictures in order and play continuously across the join after toggling long shots off and on. |
+| `long-credits` | 0:00 | All three sections deliver their 954 pictures in order and play continuously across the joins after toggling long shots off and on. The credits keep their place, and 41 pictures stay on their source drawings for that. |
 | `yanineko-pan` | 4:21.553 | Auto accepts the same pan as the offline reference and keeps all 165 outputs. |
 | `youjo-detail` | 22:49.411 | Auto converts the pan past a small still part: 192 outputs, none held. |
 | `tongari-detail` | 16:26.486 | Auto converts the pan with a small part on a track of its own: 255 outputs, none held. |

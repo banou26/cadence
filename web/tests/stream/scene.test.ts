@@ -75,6 +75,9 @@ it('detects missing pictures at a join even when the overlay stays visible', () 
   const right = { from: 1.02, to: 1.04, at: 0.71, received: 130, shown: 1.02 }
   checkPlayback(1, 1.04, 2, true, [[1]], [left, right])
   expect(() => checkPlayback(1, 1.04, 2, true, [[1]], [left])).toThrow(/delivered/)
+  // an overlay that already runs before the section checked must belong to a section that converts
+  expect(() => checkPlayback(1, 1.04, 2, true, [[0.5]], [left, right])).toThrow(/refused part/)
+  checkPlayback(1, 1.04, 2, true, [[0.5]], [left, right], true)
   expect(() => checkPlayback(1, 1.04, 2, true, [[1]], [left, { ...right, from: 1.03 }])).toThrow(/gap/)
 })
 

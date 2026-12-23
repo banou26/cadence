@@ -16,7 +16,7 @@ type Scene = {
   outputs: number, held?: number | number[], buffer?: number, afterAuto?: boolean, reason?: string | RegExp,
   sourceOriginMs?: number,
   check?: { stage: string, hashes: string[] },
-  cores?: [endMs: number, outputs: number][],
+  cores?: [endMs: number, outputs: number, held?: number[]][],
 }
 
 // Original timestamps in ms. Only the test knows which shot to look for.
@@ -28,12 +28,14 @@ const cases: Scene[] = [
     sha256: '45dfb1cd383e411e2b2474ec3a7aad9415e34cfd4ce5ede1d30d03148c781fae' },
   { id: 'log-handoff', start: 221096, end: 225809, mode: 'Auto', outputs: 282,
     held: [2, 7, 12, 14, 17, 22, 27, 29, 32, 34, 37, 39, 42, 44, 47, 52, 57, 59, 62, 64, 67, 69,
-      72, 74, 77, 79, 82, 84, 87, 89, 92, 94, 97, 99, 102, 104, 107, 109, 117, 119, 122, 124, 127, 142],
+      72, 74, 77, 79, 82, 84, 87, 89, 92, 94, 97, 99, 102, 104, 107, 109, 117, 119, 122, 124, 127, 142, 222],
     sha256: 'a8569f0f70917ef6b4970ee0b3ffd125de72fa3646e7629972dcad027f93af22' },
   { id: 'long-credits', start: 5005, end: 15933, mode: 'Auto', outputs: 655,
-    cores: [[5005, 0], [10010, 300], [15933, 355]],
+    cores: [[5005, 299, [6, 9, 11, 64, 69, 74, 76, 79, 81, 96, 106, 111, 294, 296]],
+      [10010, 300, [70, 72, 75, 90, 92, 95, 102, 107, 120, 132, 135, 137, 140, 142, 145, 185, 187, 230, 250, 272]],
+      [15933, 355, [0, 42, 50, 52, 54, 55, 57]]],
     sha256: '380dab784072839cd1a0f16b598459e332bfe0d20d5a9fb161e3b9846185be71' },
-  { id: 'refine-repeat', start: 1042708, end: 1044085, mode: 'Auto', outputs: 83, held: [20],
+  { id: 'refine-repeat', start: 1042708, end: 1044085, mode: 'Auto', outputs: 83, held: [20, 23, 24],
     sha256: '87aa12d508268a2d6af1070a91a4dab82e21e9fc25294bce3d80a66e1837211e',
     check: { stage: 'pairs.refine', hashes: [
       '269bc3f1824d3cdc814be1009c89f49e622614bb475032801513835fd4b05877',
@@ -134,7 +136,7 @@ export const sourceTimeline = (fromMs: number, originMs?: number) => {
 /** Check delivery and visible intervals separately from the plan the worker announced.
  * Clip boundaries and the player's remuxed timestamps can differ by a millisecond. */
 export const checkPlayback = (start: number, end: number, outputs: number, joined: boolean,
-  visible: number[][], pictures: Window['scenePictures']) => {
+  visible: number[][], pictures: Window['scenePictures'], running = false) => {
   const during = pictures.filter((p) => p.to > start + 0.002 && p.from < end - 0.002)
   if (!outputs) assert.equal(during.length, 0, 'Worker sent pictures for a shot that should stay original')
   if (visible.length !== (outputs ? 1 : 0)) {
@@ -157,7 +159,7 @@ export const checkPlayback = (start: number, end: number, outputs: number, joine
       first: during[0], last: during.at(-1), slowest }))
   }
   if (!joined) return
-  assert(first! >= start - 0.05, 'Overlay began in the refused part of the shot')
+  assert(running || first! >= start - 0.05, 'Overlay began in the refused part of the shot')
   assert.equal(during.length, outputs, `Worker delivered ${during.length} of ${outputs} pictures across the join`)
   let through = start
   for (const p of during) {
@@ -308,13 +310,13 @@ export const replay = async (page: Page, origin: string, file: string, scene: Om
       let outputs = 0
       // Wait for the final decision first. Only then are both sides of each join known.
       for (let i = parts.length - 1; i >= 0; i--) {
-        const [to, count] = parts[i]!
+        const [to, count, held = []] = parts[i]!
         const from = i ? parts[i - 1]![0] : clip.from
         const { shot, plan } = await decision(revision, (from - clip.from) / 1000, (to - clip.from) / 1000)
         assert.equal(shot.piece, i)
         assert.equal(shot.converted, enabled && count > 0, JSON.stringify(shot))
         assert.equal(plan?.outputs ?? 0, enabled ? count : 0)
-        if (plan) { assert.equal(plan.piece, i); assert.deepEqual(plan.heldOutputs, []); outputs += plan.outputs }
+        if (plan) { assert.equal(plan.piece, i); assert.deepEqual(plan.heldOutputs, held); if (from >= scene.start) outputs += plan.outputs }
       }
       assert.equal(outputs, enabled ? scene.outputs : 0)
     }
@@ -381,7 +383,8 @@ export const replay = async (page: Page, origin: string, file: string, scene: Om
     return spans.filter(([a, b = end]) => a! < end - 0.05 && b > start + 0.05)
   }, { start, end })
   assert.equal(await page.evaluate(() => window.sceneError), undefined)
-  checkPlayback(start, end, scene.outputs, !!scene.cores || !!raster, visible, await page.evaluate(() => window.scenePictures))
+  const running = scene.cores?.some(([to, count]) => to === scene.start && count > 0)
+  checkPlayback(start, end, scene.outputs, !!scene.cores || !!raster, visible, await page.evaluate(() => window.scenePictures), running)
   if (raster) {
     checkPan(await page.evaluate(() => window.panSamples))
     const sizes = await video.evaluate((v: HTMLVideoElement) => {

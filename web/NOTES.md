@@ -12182,6 +12182,12 @@ camera three frames do not lie a pixel apart. A neighbour that far away can lend
 that was redrawn since, by up to 24 codes: in one made up scene 19 pixels of a
 window were off by over 8. In return a text rides by 0.02 px there and not 0.09.
 
+The reported opening of Youjo Senki S2 01 (`long-credits`, 15.9 s over a camera of 2 px a frame) converts as a
+whole now, its first five seconds too, of which 0.98 percent stands still. In alpha.12 the credits rode by up to
+0.8 px. Now no shown picture has over 3 wrong pixels in a window, and 41 of 954 are held. One of those is the
+first of a section. The canvas used to open only with a moved picture, so it was hidden for one refresh there. It
+stays open now and shows the copy (`connectDisplay` in [window.ts](src/stream/window.ts)).
+
 ## A figure that keeps its place, 24 December 2026
 
 Without the refusal for a graphic, Overgeared 12 at 3:22.4 converted: a figure in free
@@ -12191,10 +12197,10 @@ pictures, and nothing held them. The gate does count a held drawing that the cam
 only from 3 px on, as the reference does, and an output lies half a frame away at most. So below 6 px
 a frame nothing is ever counted.
 
-Live Auto counts from half a pixel on now (`AUTO_CARRY` in [holds.ts](src/gate/holds.ts)), and over 16
-such pixels in a window of 15 x 15 hold the picture, not over 50 (`AUTO` in
-[policy.ts](src/gate/policy.ts)). The readings of 81 real shots were taken once from
-half a pixel on and decided again with other numbers:
+Live Auto counts from half a pixel on now (`AUTO_CARRY` in [holds.ts](src/gate/holds.ts)). Where the camera
+carries by less than 3 px each such pixel counts three times (`weightAt`), so there over 16 in a window of
+15 x 15 hold the picture, and from 3 px on over 50, as in the reference. The readings of 81 real shots
+were taken once from half a pixel on and decided again with other numbers:
 
 | Counted from | Over, in a window | Shots that convert | Pictures held |
 | ---: | ---: | ---: | ---: |
@@ -12203,18 +12209,23 @@ half a pixel on and decided again with other numbers:
 | 0.5 px | 50 px | 53 | 790 of 10,450 |
 | 0.5 px | 25 px | 52 | 805 of 10,392 |
 | 0.5 px | 16 px | 52 | 824 of 10,392 |
+| 0.5 px | 16 px under 3 px, else 50 px | 52 | 820 of 10,392 |
 
 Two shots turn original, the falling figure's, where 160 of 162 pictures are over the bound, and Re:Zero S3
-04 at 15:18.2, which changes 0.03 percent of the picture once five are held. In all others 49 pictures
+04 at 15:18.2, which changes 0.03 percent of the picture once five are held. In all others 45 pictures
 more are held.
 
-The bound of 50 was too high for that. The small credit in Yani Neko 01 at 3:40.2, which the section of 22
+The bound of 50 is too high for a small carry. The small credit in Yani Neko 01 at 3:40.2, which the section of 22
 December names as not found, has letters that turn while they stand, so no look marks them. A carry of
 0.7 px shows only as thin lines, and its pictures read 19 to 74 such pixels. Over 50 held 3 of 40 pictures
 and left 10 of 22 shown ones wrong. Over 16 holds 12 and leaves none. In Tongari Boushi 01 at 12:04.4 four
 shown pictures were wrong with the reference's numbers, one with half a pixel and 50, and none is now. In
-Wistoria S2 01 at 1:07.8 they were two, one and none, and in Log Horizon 01 at 20:10.7 three of 197 are left,
-with outlines a pixel off.
+Wistoria S2 01 at 1:07.8 they were two, one and none, and in Log Horizon 01 at 20:10.7 five of 199 are left,
+with an outline off.
+
+Over 16 at every distance is too strict. A drawing that is carried farther covers more pixels of a window.
+In the reported pan of Log Horizon 01 at 3:41 the camera carries one by 3 to 9 px. 121 of its 226 pictures are over
+16 and 44 over 50, so the pan turned original, and so did the one of Overgeared 12 at 20:15.
 
 A picture is only held where a neighbour of its source frame shows the drawing in place, and that proof
 costs time on the card: 8 to 10 ms on an Apple GPU, 22 to 34 on a Radeon 890M. The reference needs it only
@@ -12229,7 +12240,7 @@ are off, at a quarter of its light. A thin ring rides by 0.6 px in 7 of its 20 p
 window. At 1.6 px a frame half of the pictures are held, and in the others the text rides by 0.38 px, under the
 floor. Of a text of five frames before a cut one picture is left, the last one, and not ten.
 
-In 71 shots of two episodes where nothing is marked, 599 of 12,692 pictures are held and not 388, and no
+In 71 shots of two episodes where nothing is marked, 543 of 12,692 pictures are held and not 388, and no
 shot turns original. In the shot with the most of them, 70 of 192, a seed drawn on threes drifts over a
 camera of 1.8 px a frame.
 

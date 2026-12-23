@@ -714,6 +714,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
     if (destroyed) throw new Error('gate: the card was destroyed')
     const shot = outputs[0]?.shot
     if (!shot || outputs.some((o) => o.shot !== shot)) throw new Error('gate: a batch is of one shot')
+    const floor = shot.carry ?? CARRY
     const moving = movingIn(shot)
     if (moving.length > MOST_MOVING) throw new Error(`gate: ${moving.length} moving tracks, over ${MOST_MOVING}`)
     const T = moving.length
@@ -1092,7 +1093,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
           const records = FRAME_PASSES.includes(u.kind) ? frameAt(u.output, T) : outputAt(u.output, T)
           const k = entry()
           words.set([p.y0, p.rows, u.output * RESULT_WORDS, m.a, m.b, T, records, m.before, m.after, m.interior ? 1 : 0, reading[u.output]!, m.carry, 0, u.selective ? 1 : 0], k * ENTRY / 4)
-          floats[k * ENTRY / 4 + 14] = (shot.carry ?? CARRY) ** 2
+          floats[k * ENTRY / 4 + 14] = floor * floor
           const name = 'gate' + u.kind[0]!.toUpperCase() + u.kind.slice(1) as keyof Pipes['pipes']
           const followPipe = u.selective ? pipes.gateFollowsSelected : m.shareColumns ? pipes.gateFollowsShift : pipes.gateFollows
           pass.setPipeline(u.kind === 'follows' ? followPipe : pipes[name])

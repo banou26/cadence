@@ -12013,7 +12013,7 @@ source frame and is full at 3 px. It grew with the part of the step at first.
 But an edge passes a pixel sooner than a long step ends: with a text of 28 px
 at 6 px a frame, 7 of 22 shown pictures were wrong.
 
-Two reviews found what the scenes above do not show:
+The reviews found what the scenes above do not show:
 
 - A camera drawn on twos lies between two drawings at a whole instant too, and
   nothing judged that picture. Over 16 doubted pixels in a window hold it now.
@@ -12024,6 +12024,10 @@ Two reviews found what the scenes above do not show:
   wrong pixels. They have 187.
 - A display of another size chose its neighbours on its own raster, so it could take
   other frames than the checks had taken. Both choose on the track's raster now.
+- Where a zoom fills the frame and moves by under 2 px, nothing but a doubted place can
+  be wrong, and the gate skipped its windows there. So it never saw the doubt: in a made up
+  zoom of 0.2% a frame about the corner 20 of 42 shown pictures had over 16 such pixels
+  in a window. With them that shot stays original.
 - The eight samples of a long shot lie so far apart that they can miss a second
   credit, which would shake beside the first. A shot with a graphic stays original
   when its camera moves for over 144 frames. A drawing that is held for two or
@@ -12063,13 +12067,15 @@ review before the release found that such a shot converted, and that the credit
 would shake. A graphic that cannot be kept now leaves the shot original whatever its
 share.
 
-Under 0.5% that finds no text, but costs little. Of 211 such shots of six episodes
-the player marked six. Two kept their marks in place: an armoured arm, where 37 of
+Under 0.5% that finds no text, but costs little. Of 248 such shots of eight episodes
+the player marked seven. Two kept their marks in place: an armoured arm, where 37 of
 110 pictures are held, 12 of them wrong until now, and caps of soldiers further
 off, where 36 of 160 are held for nothing. One gains nothing either way. Three stay
 original, 3.4 seconds together: a jolt of the camera, a pan of ten frames under
 flashing light, and a fast zoom over a crowd. That one alone would convert if a share
-of 0.5% at one sample were asked for.
+of 0.5% at one sample were asked for. The seventh stays original with good reason: in
+Mushoku Tensei S2 01 at 19:03 a still picture fades in while the camera moves by 3.8 px
+a frame, and its drawings would have shaken by up to 1.5 px.
 
 A zoom carries one side of a text less than the other. In Overgeared 12 at 1:16.8,
 as a video of 720p, a slow zoom carried the first three letters of a credit by half a

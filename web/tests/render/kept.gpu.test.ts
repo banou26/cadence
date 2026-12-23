@@ -54,6 +54,11 @@ describe.for(['default', 'low-power'] as const)('a graphic that keeps its place 
     for (const o of await outputsOf({ twos: true }, [2, 3])) expect(o.doubted).toBeGreaterThan(BORDER)
   })
 
+  it('is doubted under a zoom that fills the frame and moves too little for the other checks', async () => {
+    const [o] = await outputsOf({ step: 0, zoom: 0.002, dark: [1, 3] }, [2.4])
+    expect(o!.doubted).toBeGreaterThan(BORDER)
+  })
+
   it('is told from a finely drawn picture with grain by more than single pixels, which would doubt 49', async () => {
     const [o] = await outputsOf({ fine: 2, grain: 4 }, [2.4])
     expect(o!.doubted).toBeLessThan(36)

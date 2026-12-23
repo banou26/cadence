@@ -1199,6 +1199,18 @@ describe('the card on a made-up device', () => {
     words.fill(0)
     await expect(c.batch([move(5)])).rejects.toThrow('masks')
   })
+  it('reads the windows of a picture that fills the frame and hardly moves only where a graphic is kept, which can leave doubt in them', async () => {
+    const { c, words } = await card(32, undefined, fast(), false, false, true)
+    const { shot, tau, plan } = pan([1])(5)
+    const kept = { shot, tau, plan: planOf({ ...shot, lead: 0, tau, curves: shot.tracks.map(curveOf), zone: new Uint32Array(256).fill(1) }, 5) }
+    expect(kept.plan.kept).toBeDefined()
+    report(words, 0, false, false, false)
+    expect((await c.batch([{ shot, tau, plan }]))[0]).not.toHaveProperty('doubtMost')
+    await expect(c.batch([kept])).rejects.toThrow('row sums')
+    report(words, 0, true, false, false)
+    words[MOST + MASK.ghost] = 17
+    expect((await c.batch([kept]))[0]!.doubtMost).toBe(17)
+  })
   it('shares vertical sums only for one two-axis fractional translation to both neighbours', async () => {
     const { c, words, calls } = await card(32, 13, measured())
     const names = new Map([...ids(calls)].map(([name, id]) => [`  setPipeline #${id}`, name]))

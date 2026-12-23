@@ -9,8 +9,17 @@
 // bars are 240 px wide), and a few of those can be missing.
 const SPECKS: u32 = 13u;
 
-// a b + c d for each colour
-fn products(a: vec3f, b: vec3f, c: vec3f, d: vec3f) -> vec3f { return pin3(pin3(a * b, u.zero) + pin3(c * d, u.zero), u.zero); }
+// The shape of the picture at a pixel, for each colour: how it changes from the left neighbour to the right one and from the upper to the
+// lower, and how far the pixel lies from the mean of either two. A line of one pixel shows only in the last.
+fn shapeOf(own: vec3f, left: vec3f, right: vec3f, up: vec3f, down: vec3f) -> array<vec3f, 4> {
+  return array(pin3(right - left, u.zero), pin3(down - up, u.zero),
+    pin3(own - pin3(0.5 * pin3(left + right, u.zero), u.zero), u.zero), pin3(own - pin3(0.5 * pin3(up + down, u.zero), u.zero), u.zero));
+}
+fn products(a: array<vec3f, 4>, b: array<vec3f, 4>) -> vec3f {
+  var sum = vec3f(0.0);
+  for (var i = 0; i < 4; i++) { sum = pin3(sum + pin3(a[i] * b[i], u.zero), u.zero); }
+  return sum;
+}
 
 @compute @workgroup_size(16, 16)
 fn markGraphic(@builtin(global_invocation_id) g: vec3u) {
@@ -18,19 +27,20 @@ fn markGraphic(@builtin(global_invocation_id) g: vec3u) {
   if (g.x >= W || row >= H || g.y >= u.rows) { return; }
   let x = i32(g.x);
   let y = i32(row);
-  // How each colour changes over two pixels to the right and two down, in both frames.
-  let ax = pin3(texA(x + 1, y) - texA(x - 1, y), u.zero);
-  let ay = pin3(texA(x, y + 1) - texA(x, y - 1), u.zero);
-  let bx = pin3(texC(x + 1, y) - texC(x - 1, y), u.zero);
-  let by = pin3(texC(x, y + 1) - texC(x, y - 1), u.zero);
-  let edge = min(products(ax, ax, ay, ay), products(bx, bx, by, by)) > vec3f(pmul(u.off, u.off, u.zero));
-  // A text that fades keeps the direction of its edges, here within 14 degrees (a tangent of 1 / 4). One colour is enough: a red
-  // text can be as light as the picture behind it.
-  let stands = pin3(4.0 * abs(products(ax, by, ay, -bx)), u.zero) <= products(ax, bx, ay, by);
-  if (!any(edge & stands)) { return; }
   let own = texA(x, y);
+  let other = texC(x, y);
+  let a = shapeOf(own, texA(x - 1, y), texA(x + 1, y), texA(x, y - 1), texA(x, y + 1));
+  let b = shapeOf(other, texC(x - 1, y), texC(x + 1, y), texC(x, y - 1), texC(x, y + 1));
+  let aa = products(a, a);
+  let bb = products(b, b);
+  let ab = products(a, b);
+  let edge = min(aa, bb) > vec3f(pmul(u.off, u.off, u.zero));
+  // A text that fades keeps its shape: the angle between the four numbers of both frames is 18 degrees at most (0.9 is its cosine
+  // squared). One colour is enough: a red text can be as light as the picture behind it.
+  let stands = (ab > vec3f(0.0)) & (pin3(ab * ab, u.zero) >= pin3(0.9 * pin3(aa * bb, u.zero), u.zero));
+  if (!any(edge & stands)) { return; }
   let there = placeOf(u.back, x, y, 0, 0);
-  let apart = amax3(abs(pin3(own - texC(x, y), u.zero)));
+  let apart = amax3(abs(pin3(own - other, u.zero)));
   if (there.inside && padd(rough(there, own), -apart, u.zero) > u.off) { list[row * W + g.x] |= 1u << u.slot; }
 }
 

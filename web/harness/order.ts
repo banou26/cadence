@@ -269,6 +269,7 @@ export const stillGraphic = async (power: Power, runs: { step: number, looks?: n
     ...line(20, 29, { level: 20_000, tint: 60 * 257 }), // red, as light as the ground
     ...line(6, 50, { change: -80 * 257 }), ...line(20, 56, { change: -100 * 257 }), // they fade by 4 frames on, to 37 and 17 codes
     ...line(20, 23, { striped: true }), // redrawn 4 frames on, with edges in another direction
+    ...line(20, 34, { size: 28, wide: 1 }), // upright lines of one pixel
   ]
   const results = []
   for (const { step, looks = 3, zoom = 0, every = 10 } of runs) {

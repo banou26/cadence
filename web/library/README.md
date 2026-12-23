@@ -11,8 +11,8 @@ the stream to check a complete shot, so playback can reach a shot before it is r
 Cadence never pauses the video to catch up. Picture checks already running can finish up to two seconds
 into a pan if at least half the pan and a second of video remain. Cadence leaves a shot original when the
 last shots show that it could not be checked in time. Until the video ends, a pause or a jump back can give
-such a shot another chance. The final shot can start its checks during playback while at least a second
-remains. On a short clip, pausing can give the worker time to finish.
+such a shot another chance, if it has at most 360 frames. The final shot can start its checks during
+playback while at least a second remains. On a short clip, pausing can give the worker time to finish.
 
 When entering a pan already on screen, including after a pause, seek or mode change, the overlay waits
 for a whole source picture it can match to the video surface. This also applies when the pan passed
@@ -412,7 +412,8 @@ stops the worker, closes queued bitmaps, removes listeners and hides the canvas.
   original. The small part of the picture that does not follow the camera is then carried with it on the
   pictures between source frames. In eight episodes about 100 shots convert this way. Text, bars or another
   graphic standing still over the moving picture stays in place, or the shot stays original. Auto can miss
-  one that shows for under a second and a half, and a small one that the camera carries by less than a pixel.
+  one that shows for less than a third of the move, or half of it under a slow camera, and a small one that
+  the camera carries by less than a pixel.
 - The stream retains at most 90 seconds or 256 MiB of compressed video. Chrome itself refuses to hold more
   than about 150 MB of a video. `@banou/media-player` up to 0.10.85 then restarts its stream about once a
   second, so above about 25 Mb/s most shots stay original there. Later versions wait for room instead.

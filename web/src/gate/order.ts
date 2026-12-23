@@ -22,8 +22,8 @@ export const AUTO_LAYERS = false
 export const AUTO_SHARE = 0.03
 /** More pixels than this that keep their place over the moving picture are a graphic (src/gate/evidence.ts `graphic`): live
  * Auto keeps it in place, or leaves the shot original where it cannot. Of 121 shots of eight episodes between IDENTITY and AUTO_SHARE, the 15
- * with credits, lyrics, a caption, name plates, black bars, lights or figures the camera follows had over 3,900, the others
- * 121 at most. */
+ * with credits, lyrics, a caption, name plates, black bars, lights or figures the camera follows had over 4,400, the others
+ * 204 at most. */
 export const GRAPHIC = 256
 /** Frames of camera move, six seconds, past which the SAMPLE samples can miss a second credit that is shown for a second and
  * a half: it would shake beside the one kept in place. */

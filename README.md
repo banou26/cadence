@@ -29,7 +29,7 @@ pictures, using about 237 and 332 MiB of pixel data respectively.
 If a pan stays original throughout, read the status above the scene timeline.
 A bigger buffer only helps once Cadence has finished checking a shot. Pausing
 briefly gives it more time to analyse buffered video, and jumping back a few
-seconds gives a pan that came too late another chance. If **Auto** found
+seconds can give a pan that came too late another chance. If **Auto** found
 independent motion or a still graphic, try **Interpolation → Keep interpolation**. This lets
 Cadence move the whole picture, including drawings meant to hold still.
 Keep still requires a verified camera move. When every sample favors

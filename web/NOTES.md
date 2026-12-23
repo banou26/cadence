@@ -11957,8 +11957,8 @@ as sharp:
 
 The control `fine` of [sizes.ts](tests/stream/sizes.ts) showed it on 23
 December: fixed lines of one pixel, 40 codes apart, on 2% of a video of 480 x 360. At
-the limit of 3% they went unseen and the shot converted. So a picture enlarged
-to twice its size or more (`smallPicture`) keeps the limit of 0.5%.
+the limit of 3% they went unseen and the shot converted. So a video of up to 960
+pixels wide or 540 high keeps the limit of 0.5%.
 
 ## A still graphic kept in its place, 23 December 2026
 
@@ -11985,10 +11985,10 @@ credits of Re:Zero S3 04 at 0:06.8 (12 px a frame) and three pans under
 black bars (Yani Neko 01 at 2:47.8 and 16:21.7, Wistoria S2 01 at 18:45.2: 3, 6
 and 8 px). The other seven are left alone because their graphic was found
 at fewer than half of the samples. Five of them show drawings or
-light. Two are credits that leave before the camera stops (Overgeared 12 at
-1:16.8 and 23:21.3). Their marks look the same as those of the light beams in
-Wistoria S2 01 at 1:07.8, so no rule tells them apart, and they are four
-seconds together.
+light. Two are credits. Those of Overgeared 12 at 23:21.3 leave before the camera
+stops, and their marks look the same as those of the light beams in Wistoria S2 01
+at 1:07.8, so no rule tells them apart. At 1:16.8 of the same episode the camera is
+misread for nine frames.
 
 503 shown in-between pictures of the four scenes were drawn again and held
 against the three nearest source frames. A pixel is known where two of
@@ -12031,6 +12031,16 @@ Two reviews found what the scenes above do not show:
 
 What is still missed: a text that fewer than two samples see, and the edge of a
 half transparent plate where it lies far from its text. The camera carries it.
+In a move of ten seconds the samples lie 30 frames apart. A text that shows for two
+and a half seconds of it can be missed, and one that shows for five under a camera
+of 1.25 to 2.5 px a frame, which needs four samples. Of 468 pans studied in eight
+episodes 56 last over 144 frames, and ten of those show a text for a part of the
+shot. In three the camera carries it by half a pixel or more, and all three were
+found. In the other seven the camera takes 1.2 px a frame at most while it shows.
+
+An inner section of a shot over 360 frames is judged in a window of 168. So
+under a steady graphic it is always over the limit of 144 frames, and only the first
+section and a last one of up to 122 frames convert.
 
 A graphic that shows for only a part of the move is marked at fewer than half
 of the samples, so it cannot be kept. The share of what stands still is the
@@ -12053,8 +12063,7 @@ as a video of 720p, a slow zoom carried the first three letters of a credit by h
 pixel or more. They were kept in place, and the rest, just under that, rode the camera
 by up to 0.53 px each way. Once there is a graphic, every pixel that stands still
 at half of the samples belongs to it now, whatever the camera would do to it. In 70
-shown pictures the letters move by 0.001 px at most. At 1080p the shot is
-original: its camera is misread for nine frames.
+shown pictures the letters move by 0.001 px at most.
 
 A picture larger than 1080p is drawn at its own size, but judged at 1080p, where
 film grain is weaker. With a grain of 5 codes in each pixel of a 4K picture

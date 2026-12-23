@@ -1977,7 +1977,8 @@ frame, claimed by the camera's step in neither, and carried by a pixel or more a
 track at least three frames apart, or by half a pixel or more at four. Where the camera carries it by 3 px or
 more, two neighbouring samples are enough. A shot too short for a second sample is judged by its only one.
 Over 256 such pixels, in blocks of 16 x 16 that hold 14 or more, there is a graphic. Where most of them were found at
-two samples and at half of them or more, it is kept in place. Else the shot stays original, however small its share (the
+two samples and at half of them or more, it is kept in place, with every pixel marked as often that the camera carries
+by less: a zoom moves one side of a text less than the other. Else the shot stays original, however small its share (the
 median of the samples, which reads 0 for credits that show for a part of the move). A shot with a graphic also stays
 original when its camera moves for over six seconds. Its eight samples then lie so far apart that they can miss a
 second credit, which would shake beside the one kept in place.

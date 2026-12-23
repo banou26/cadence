@@ -521,7 +521,7 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
    * half a pixel or more at four, by 3 px or more at two neighbouring ones, or by a pixel at the only sample of a shot too
    * short for two. Text, a logo or black bars stand still at most samples, a drawing at a few in any one place: with over
    * half of the pixels marked at two samples and at half of them or more, `zone` has a bit for each block of 16 x 16 near
-   * it. */
+   * it, and near what is marked as often but carried by less. */
   const graphic = async (): Promise<{ pixels: number, zone?: Uint32Array }> => {
     if (!noted) return { pixels: 0 }
     const { times, taken, samples } = noted

@@ -90,7 +90,7 @@ it.for(['default', 'low-power'] as const)('counts what keeps its place over a mo
 
 it.for(['default', 'low-power'] as const)('counts it at the only sample of a shot too short for two on %s', async (power) => {
   const r = await page.evaluate((p) => (window.order.stillGraphic as typeof stillGraphic)(p, [16], [[2, 3, 4]]), power)
-  expect(r).toEqual({ results: [[0, 25 * 28 + BAR, 25 * 9 + BESIDE]], uncaptured: [] })
+  expect(r).toEqual({ results: [[0, 25 * 28 + BAR, 25 * 9 + BESIDE]], row: [20], uncaptured: [] })
 })
 
 it.for(['default', 'low-power'] as const)('keeps nothing in place that stands still at less than half of the samples, or at one, on %s', async (power) => {
@@ -99,8 +99,8 @@ it.for(['default', 'low-power'] as const)('keeps nothing in place that stands st
     const run = window.order.stillGraphic as typeof stillGraphic
     return [await run(p, [16], [[2, 6, 14, 18, 22, 26]]), await run(p, [16], [[6]])] as const
   }, power)
-  expect(few).toEqual({ results: [[0, 22 * 28 + BAR, 0]], uncaptured: [] })
-  expect(one).toEqual({ results: [[0, 25 * 28 + BAR, 0]], uncaptured: [] })
+  expect(few).toEqual({ results: [[0, 22 * 28 + BAR, 0]], row: [0], uncaptured: [] })
+  expect(one).toEqual({ results: [[0, 25 * 28 + BAR, 0]], row: [0], uncaptured: [] })
 })
 
 it.for(['default', 'low-power'] as const)('counts two samples closer than three frames only for a fast camera on %s', async (power) => {
@@ -120,6 +120,18 @@ it.for(['default', 'low-power'] as const)('counts what is carried by half a pixe
   expect(four.results[0]).toEqual([0, 0, 0])
   expect(four.results[1]![1]).toBeGreaterThan(0)
   expect(three.results).toEqual([[0, 0, 0]])
+})
+
+it.for(['default', 'low-power'] as const)('keeps the whole of a graphic under a zoom, which carries one side of it by less than half a pixel, on %s', async (power) => {
+  // The camera's step is 1.25 px at the column 567, left of which 8 of the row's 20 squares lie. The second zoom reaches
+  // that nowhere, and finds no graphic.
+  const [zoom, slow] = await page.evaluate(async (p) => {
+    const run = window.order.stillGraphic as typeof stillGraphic
+    return [await run(p, [0.4], [[2, 5, 8, 11]], 0.0015), await run(p, [0.4], [[2, 5, 8, 11]], 0.0004)] as const
+  }, power)
+  expect(zoom.row).toEqual([20])
+  expect(slow).toEqual({ results: [[0, 0, 0]], row: [0], uncaptured: zoom.uncaptured })
+  expect(zoom.uncaptured).toEqual([])
 })
 
 it.for(['default', 'low-power'] as const)('the stationary RGB test counts each changed pixel once on %s', async (power) => {

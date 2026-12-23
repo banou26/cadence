@@ -34,32 +34,36 @@ fn markGraphic(@builtin(global_invocation_id) g: vec3u) {
   if (amax3(pin3(r.hi - r.lo, u.zero)) > u.off) { list[i] += far + 256u; }
 }
 
-// The graphic's pixels, those of them with `marked` marks or more, then a bit for each block that holds some.
+// The graphic's pixels, those of them with `marked` marks or more, then a bit for each block to keep in place. That takes in
+// the pixels with as many marks that the camera hardly carries: a zoom moves one side of a text less than the other.
 var<workgroup> found: atomic<u32>;
 var<workgroup> lasting: atomic<u32>;
+var<workgroup> still: atomic<u32>;
 @compute @workgroup_size(16, 16)
 fn countGraphic(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_index) li: u32) {
   if (li == 0u) {
     atomicStore(&found, 0u);
     atomicStore(&lasting, 0u);
+    atomicStore(&still, 0u);
   }
   workgroupBarrier();
   let y = g.y + u.y0;
   if (g.x < W && y < H) {
     let word = list[y * W + g.x];
-    if ((word & 255u) >= u.at) {
-      atomicAdd(&found, 1u);
-      if ((word >> 8u) >= u.p0) { atomicAdd(&lasting, 1u); }
-    }
+    let carried = (word & 255u) >= u.at;
+    let often = (word >> 8u) >= u.p0;
+    if (carried) { atomicAdd(&found, 1u); }
+    if (carried && often) { atomicAdd(&lasting, 1u); }
+    if (carried || often) { atomicAdd(&still, 1u); }
   }
   workgroupBarrier();
   if (li == 0u) {
     let pixels = atomicLoad(&found);
     if (pixels > SPECKS) {
-      let block = y / 16u * (W / 16u) + g.x / 16u;
       atomicAdd(&counts[0], pixels);
       atomicAdd(&counts[1], atomicLoad(&lasting));
-      atomicOr(&counts[2u + (block >> 5u)], 1u << (block & 31u));
     }
+    let block = y / 16u * (W / 16u) + g.x / 16u;
+    if (atomicLoad(&still) > SPECKS) { atomicOr(&counts[2u + (block >> 5u)], 1u << (block & 31u)); }
   }
 }

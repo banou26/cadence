@@ -99,9 +99,12 @@ it.for(['default', 'low-power'] as const)('takes any mark at the only look of a 
   ], uncaptured: [] })
 })
 
-it.for(['default', 'low-power'] as const)('finds what stands at the last look of one batch and the first of the next on %s', async (power) => {
-  expect(await still(power, { step: 5, looks: 10 })).toEqual({ results: [
-    { pixels: 33 * 28 + BAR, blocks: 33 * 9 + BESIDE, row: 20, batches: [8, 2] },
+it.for(['default', 'low-power'] as const)('finds what stands for half a second, at the looks of two batches too, on %s', async (power) => {
+  // Ten looks, 10 frames apart: also the 7 squares at three looks in a row and the 5 at the last of one batch and the first of
+  // the next. 5 frames apart two looks cover 9 frames, which are too few but for the 2 squares at the start.
+  expect(await still(power, { step: 5, looks: 10 }, { step: 5, looks: 10, every: 5 })).toEqual({ results: [
+    { pixels: 40 * 28 + BAR, blocks: 40 * 9 + BESIDE, row: 20, batches: [8, 2] },
+    { pixels: 35 * 28 + BAR, blocks: 35 * 9 + BESIDE, row: 20, batches: [8, 2] },
   ], uncaptured: [] })
 })
 

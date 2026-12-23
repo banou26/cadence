@@ -25,7 +25,7 @@ import ranges from '../wgsl/ranges.wgsl?raw'
 import selectWgsl from '../wgsl/select.wgsl?raw'
 import stillRgb from '../wgsl/still-rgb.wgsl?raw'
 import { SERIES, SERIES_MS } from '../link/measure.ts'
-import { CH, CW, finished, frontOf, GRID, kth, noiseOf, OFF, rankOf, SAMPLE } from './order.ts'
+import { CH, CW, finished, frontOf, GRID, kth, lastingOf, noiseOf, OFF, rankOf, SAMPLE } from './order.ts'
 import { AIM, CAP, learn, nextSubmit, packerFor, tell, wholeOf } from './submits.ts'
 import { kindsText, tapOn, tapSubmit } from '../stages.ts'
 
@@ -500,6 +500,7 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
     frame: (q: number) => GPUBuffer, looks: readonly Look[], step: (n: number, m: number) => Matrix, held?: (looks: readonly Look[]) => Promise<void>,
   ): Promise<{ pixels: number, zone?: Uint32Array }> => {
     if (!looks.length) return { pixels: 0 }
+    const lasting = lastingOf(looks)
     const [mark, count] = await Promise.all((['markGraphic', 'countGraphic'] as const).map((e) =>
       pipeline(device, `evidence ${e}`, code + '\n' + graphicWgsl, constants, e)))
     const marks = storage(device, W * H * 4)
@@ -519,7 +520,7 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
         // The last count has every look. Blocks begin at a whole multiple of 16 rows, so the bands count rows of blocks.
         units.push({ kind: 'countGraphic', rows: Math.ceil(H / 16), encode: (p, y0, r) => {
           p.setPipeline(count!)
-          p.setBindGroup(0, bind(device, count!, [params(made, { y0: 16 * y0, at: looks.length }), ...Array<undefined>(10), counts, marks]))
+          p.setBindGroup(0, bind(device, count!, [params(made, { y0: 16 * y0, at: lasting }), ...Array<undefined>(10), counts, marks]))
           p.dispatchWorkgroups(W / 16, r)
         } })
         words = new Uint32Array(await execute(units, made, [[counts, counts.size]]))

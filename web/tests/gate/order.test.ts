@@ -4,7 +4,7 @@ import type { Track } from '../../src/record/track.ts'
 import { describe, expect, it } from 'vite-plus/test'
 
 import { IDENTITY, matrixOf } from '../../src/record/track.ts'
-import { apartOf, apartShare, AUTO_LAYERS, CH, colourMotion, CW, finished, frontOf, GRID, kth, leadOf, looksOf, meanOf, noiseOf, noisePairs, orderOf, rankOf, shareOf, sharesOf, sharesPlan, speedOf, stepBetween, stepOf } from '../../src/gate/order.ts'
+import { apartOf, apartShare, AUTO_LAYERS, CH, colourMotion, CW, finished, frontOf, GRID, kth, lastingOf, leadOf, looksOf, meanOf, noiseOf, noisePairs, orderOf, rankOf, shareOf, sharesOf, sharesPlan, speedOf, stepBetween, stepOf } from '../../src/gate/order.ts'
 import { caseOf, ORDER_CASES, pairsOf, tauOf, tracksOfCase } from './order-golden.ts'
 
 // The host of the order (src/gate/order.ts, the host's part of src/gate/evidence.ts): each rule at its edge on made up
@@ -94,6 +94,14 @@ describe('the order on made up tracks', () => {
     const stop = panning(40, 1)
     for (let k = 10; k < 40; k++) stop.matrices![9 * k + 2] = 10
     expect(looksOf(stop)).toEqual([[0, 4], [4, 8], [7, 39]])
+  })
+  it('two looks show a graphic where they cover half a second, or where the shot begins or ends', () => {
+    const pairs = (...looks: [number, number][]) => lastingOf(looks).toString(2)
+    expect(pairs([0, 4], [4, 8], [8, 12], [12, 16], [16, 20])).toBe('1001')
+    expect(pairs([0, 5], [5, 11], [11, 17], [17, 22], [22, 27])).toBe('1011')
+    expect(pairs([0, 4], [4, 8])).toBe('1')
+    expect(pairs([0, 4])).toBe('0')
+    expect(lastingOf(looksOf(panning(360, 1)))).toBe(2 ** (30 - 1) - 1)
   })
   it('the share: the median of the sampled means, the mean of the two middle ones', () => {
     expect(shareOf([0.001, 0.003, 0.002])).toBe(0.002)

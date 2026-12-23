@@ -251,23 +251,24 @@ export const motionContrast = async (power: Power) => {
 }
 
 /** What `graphic` counts of squares over a flat picture that the camera carries by `step` px a frame and `zoom` more for each
- * pixel to the right. Look k compares the frames 10 k and 10 k + 4, and a square is drawn in both at the looks `at`. Each has a
+ * pixel to the right. Look k compares the frames `every` k and 4 on, and a square is drawn in both at the looks `at`. Each has a
  * block of 16 x 16 for itself. On the right a bar stands still whose edge lies between two blocks: 16 pixels in each of them, 8 in those
  * the frame cuts. Gives the pixels, the blocks of the zone to keep in place, and `row`: how many of the 20 squares that always stand
  * still lie in it. */
-export const stillGraphic = async (power: Power, runs: { step: number, looks?: number, zoom?: number }[]) => {
+export const stillGraphic = async (power: Power, runs: { step: number, looks?: number, zoom?: number, every?: number }[]) => {
   const g = await gpu(power)
   type Square = { column: number, row: number, at?: readonly number[], size?: number, level?: number, change?: number }
   const line = (n: number, row: number, more: Omit<Square, 'column' | 'row'> = {}): Square[] => Array.from({ length: n }, (_, i) => ({ column: 4 + 4 * i, row, ...more }))
   const squares = [
     ...line(20, 8), // 28 pixels of outline each
+    ...line(7, 2, { at: [3, 4, 5] }),
     ...line(2, 14, { at: [0, 1] }), ...line(3, 20, { at: [0, 2] }), ...line(4, 26, { at: [1] }), ...line(5, 32, { at: [7, 8] }),
     ...line(20, 38, { size: 4 }), // 12 pixels of outline
     ...line(20, 44, { level: 20_000 + 20 * 257 }), // as soft as 20 codes
     ...line(6, 50, { change: 7 * 257 }), ...line(20, 56, { change: 9 * 257 }), // grain, or a light that changes
   ]
   const results = []
-  for (const { step, looks = 3, zoom = 0 } of runs) {
+  for (const { step, looks = 3, zoom = 0, every = 10 } of runs) {
     const card = await orderOn(g, units16())
     const frames = new Map<number, GPUBuffer>()
     const frame = (n: number) => {
@@ -278,7 +279,7 @@ export const stillGraphic = async (power: Power, runs: { step: number, looks?: n
         for (let r = y; r < y + size; r++) pixels.fill(level, (r * W + x) * 4, (r * W + x + size) * 4)
       }
       for (const { column, row, at, size = 8, level = 50_000, change = 0 } of squares) {
-        if (!at || at.includes(Math.floor(n / 10))) draw(16 * column + 4, 16 * row + 4, size, level + (n % 10 ? change : 0))
+        if (!at || at.includes(Math.floor(n / every))) draw(16 * column + 4, 16 * row + 4, size, level + (n % every ? change : 0))
       }
       draw(200 + Math.round(step * n), 16 * 62 + 4, 8, 50_000) // moves with the camera
       for (let r = 0; r < H; r++) pixels.fill(50_000, (r * W + 16 * 105) * 4, (r + 1) * W * 4)
@@ -288,7 +289,7 @@ export const stillGraphic = async (power: Power, runs: { step: number, looks?: n
     }
     const batches: number[] = []
     try {
-      const { pixels, zone } = await card.graphic(frame, Array.from({ length: looks }, (_, k) => [10 * k, 10 * k + 4] as const),
+      const { pixels, zone } = await card.graphic(frame, Array.from({ length: looks }, (_, k) => [every * k, every * k + 4] as const),
         (n, m) => [1 + zoom * (m - n), 0, step * (m - n), 0, 1, 0, 0, 0, 1], async (batch) => { batches.push(batch.length) })
       const kept = (i: number) => zone ? zone[i >> 5]! >>> (i & 31) & 1 : 0
       results.push({

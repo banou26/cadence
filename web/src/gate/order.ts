@@ -237,6 +237,12 @@ export const looksOf = (lead: Track) => {
   }
   return looks
 }
+/** A bit for the first of two successive looks that show a graphic without a third: they cover half a second, or they begin or
+ * end the shot, whose cut can hide the rest of a caption. Drawings often stand for a shorter time. 0 for a single look. */
+export const lastingOf = (looks: readonly Look[]) => looks.reduce((bits, [n], k) => {
+  const next = looks[k + 1]
+  return next && (next[1] - n >= 12 || k === 0 || k === looks.length - 2) ? bits | (1 << k) : bits
+}, 0)
 
 /** (wire3, Part B 4) cli.shares, one port for the shadow and the harness: what it reads (the plan: the lead, tau's
  * track (most support, the first of equals), tau's pairs, each other track's sampled frames, and the frames all of

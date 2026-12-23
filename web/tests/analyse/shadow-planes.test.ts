@@ -399,7 +399,7 @@ describe('Auto\'s own limit on the live path', () => {
     expect(result.deferred).toBeUndefined()
   })
 
-  it.for([[960, 540], [720, 576], [854, 480], [720, 1280]] as const)('a video of %s by %s: 0.5 percent as before, since a faint line is too soft there to be found', async (size) => {
+  it.for([[960, 540], [960, 720], [1280, 540], [720, 576], [854, 480], [720, 1280]] as const)('a video of %s by %s: 0.5 percent as before, since a faint line is too soft there to be found', async (size) => {
     for (const filtered of [true, false]) {
       expect((await at(0.49, { size, filtered })).result).toMatchObject({ stage: 'moved', reason: '0.49% of the frame holds still, under 0.5%: one moving image' })
       expect((await at(0.5, { size, filtered })).result).toMatchObject({ stage: 'layers', reason: 'layers are switched off: 0.50% of the frame holds still over one moving track' })

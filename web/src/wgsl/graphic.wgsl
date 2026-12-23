@@ -37,7 +37,7 @@ fn markGraphic(@builtin(global_invocation_id) g: vec3u) {
   let edge = min(aa, bb) > vec3f(pmul(u.off, u.off, u.zero));
   // A text that fades keeps its shape: the angle between the four numbers of both frames is 18 degrees at most (0.9 is its cosine
   // squared). One colour is enough: a red text can be as light as the picture behind it.
-  let stands = (ab > vec3f(0.0)) & (pin3(ab * ab, u.zero) >= pin3(0.9 * pin3(aa * bb, u.zero), u.zero));
+  let stands = pin3(ab * abs(ab), u.zero) >= pin3(0.9 * pin3(aa * bb, u.zero), u.zero);
   if (!any(edge & stands)) { return; }
   let there = placeOf(u.back, x, y, 0, 0);
   let apart = amax3(abs(pin3(own - other, u.zero)));

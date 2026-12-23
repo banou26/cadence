@@ -59,6 +59,12 @@ describe.for(['default', 'low-power'] as const)('a graphic that keeps its place 
     expect(o!.doubted).toBeGreaterThan(BORDER)
   })
 
+  it('is doubted where the camera moves by over 24 pixels between two drawings, too far to tell what stands', async () => {
+    const doubtAt = async (step: number) => (await outputsOf({ apart: 96, sideways: true, step }, [2.4]))[0]!.doubted
+    expect(await doubtAt(23)).toBeLessThanOrEqual(BORDER)
+    expect(await doubtAt(25)).toBeGreaterThan(BORDER)
+  })
+
   it('is told from a finely drawn picture with grain by more than single pixels, which would doubt 49', async () => {
     const [o] = await outputsOf({ fine: 2, grain: 4 }, [2.4])
     expect(o!.doubted).toBeLessThan(36)

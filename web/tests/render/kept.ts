@@ -12,6 +12,8 @@ import { curveOf, inv3, matrixOf, sample } from '../../src/record/track.ts'
 export type Scene = {
   /** How far the camera moves a frame, each way: 2.5 px unless given. */
   step?: number
+  /** It moves only sideways, along the bars. */
+  sideways?: boolean
   /** How much it zooms a frame. */
   zoom?: number
   /** Drawn on twos: the camera moves by two steps every second frame. */
@@ -19,6 +21,8 @@ export type Scene = {
   /** Frames whose picture, not the graphic, is darker, and how bright it is there: half unless given. */
   dark?: number[]
   light?: number
+  /** How far apart the strokes stand: 24 px unless given. */
+  apart?: number
   /** Black bars at the left and right side too, this many px wide. */
   sides?: number
   /** The picture's size as a part of 1920 by 1080, or its width's part and its height's. */
@@ -29,7 +33,7 @@ export type Scene = {
   fine?: number
 }
 export const FRAMES = 6
-const BAR = 128, ROWS = [{ top: 512, level: 0.95 }, { top: 600, level: 0.2 }], HIGH = 32, LEFT = 480, RIGHT = 1440, APART = 24
+const BAR = 128, ROWS = [{ top: 512, level: 0.95 }, { top: 600, level: 0.2 }], HIGH = 32, LEFT = 480, RIGHT = 1440
 
 const partsOf = ({ size = 1 }: Scene) => (typeof size === 'number' ? [size, size] as const : size)
 export const sizeOf = (scene: Scene) => {
@@ -37,17 +41,17 @@ export const sizeOf = (scene: Scene) => {
   return { width: Math.round(wide * W), height: Math.round(high * H) }
 }
 
-export const trackOf = ({ step = 2.5, zoom = 0, twos }: Scene): Track => ({
+export const trackOf = ({ step = 2.5, sideways, zoom = 0, twos }: Scene): Track => ({
   model: zoom ? 'similarity' : 'translation', support: 1, size: [H, W], frames: FRAMES,
   matrices: Float64Array.from(Array.from({ length: FRAMES }, (_, n) => {
     const k = twos ? n - n % 2 : n
-    return [1 + zoom * k, 0, step * k, 0, 1 + zoom * k, step * k, 0, 0, 1]
+    return [1 + zoom * k, 0, step * k, 0, 1 + zoom * k, sideways ? 0 : step * k, 0, 0, 1]
   }).flat()),
 })
 
 /** How much of a picture's pixel the graphic covers, and how bright the graphic is there. */
 export const coverOf = (scene: Scene, column: number, row: number): readonly [cover: number, level: number] => {
-  const [wide, high] = partsOf(scene), { sides = 0 } = scene
+  const [wide, high] = partsOf(scene), { sides = 0, apart = 24 } = scene
   const x = (column + 0.5) / wide - 0.5, y = (row + 0.5) / high - 0.5
   const part = (at: number, half: number, from: number, to: number) => Math.max(0, Math.min(at + half, to) - Math.max(at - half, from)) / (2 * half)
   const across = (at: number, from: number, to: number) => part(at, 0.5 / wide, from, to)
@@ -55,7 +59,7 @@ export const coverOf = (scene: Scene, column: number, row: number): readonly [co
   const bar = Math.max(down(-Infinity, BAR - 0.5) + down(H - BAR - 0.5, Infinity), across(x, -Infinity, sides - 0.5) + across(x, W - sides - 0.5, Infinity))
   if (bar) return [bar, 0]
   for (const { top, level } of ROWS) {
-    const cover = x > LEFT && x < RIGHT ? down(top - 0.5, top + HIGH - 0.5) * across(x % APART, 2, 4) : 0
+    const cover = x > LEFT && x < RIGHT ? down(top - 0.5, top + HIGH - 0.5) * across(x % apart, 2, 4) : 0
     if (cover) return [cover, level]
   }
   return [0, 0]
@@ -89,11 +93,11 @@ export const pictureAt = (scene: Scene, t: number, n: number) => {
 }
 
 /** The blocks near the strokes and the bars' inner edges, as the check hands them on. */
-export const zoneOf = ({ sides }: Scene) => {
+export const zoneOf = ({ sides, apart = 24 }: Scene) => {
   const blocks = new Uint32Array(256)
   const mark = (x: number, y: number) => { const at = (y >> 4) * (W / 16) + (x >> 4); blocks[at >> 5]! |= 1 << (at & 31) }
   for (let x = 0; x < W; x++) for (const y of [BAR - 1, H - BAR]) mark(x, y)
   if (sides) for (let y = 0; y < H; y++) for (const x of [sides - 1, W - sides]) mark(x, y)
-  for (const { top } of ROWS) for (let y = top; y < top + HIGH; y++) for (let x = LEFT; x < RIGHT; x += APART) mark(x + 3, y)
+  for (const { top } of ROWS) for (let y = top; y < top + HIGH; y++) for (let x = LEFT; x < RIGHT; x += apart) mark(x + 3, y)
   return around(blocks)
 }

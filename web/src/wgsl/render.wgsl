@@ -296,6 +296,10 @@ const STANDS: u32 = 1u;
 const UNSURE: u32 = 2u;
 const MARKS: f32 = 1024.0;
 
+// The farthest along that the neighbour on the instant's side may lie, in pixels. From further off, ground that looks alike in
+// place by chance counts as standing, and the lead moves the graphic past the zone.
+const FARTHEST: f32 = 24.0;
+
 fn inZone(x: i32, y: i32) -> bool {
   if (x < 0 || y < 0 || x >= i32(W) || y >= i32(H)) { return false; }
   let block = (2u * u32(y) + 1u) * 540u / H / 16u * 120u + (2u * u32(x) + 1u) * 960u / W / 16u;
@@ -429,7 +433,8 @@ fn covered(x: i32, y: i32, shift: u32) -> bool {
 // The moved picture's fourth value where this changed it: 1 + the change the lead alone would make, for the checks, and
 // negative where no frame shows what the graphic hides and the picture there would have changed by over 16 codes: what the
 // neighbour differs by in place, in the part of the step made. An edge passes a pixel sooner than a long step ends, so a
-// step counts as three pixels at most.
+// step counts as three pixels at most. Negative too where the lead alone would change the pixel by as much and the neighbour
+// lies too far along to tell.
 @compute @workgroup_size(16, 16)
 fn keep(@builtin(global_invocation_id) g: vec3u) {
   let x = i32(g.x);
@@ -441,8 +446,10 @@ fn keep(@builtin(global_invocation_id) g: vec3u) {
   let own = src[i];
   let shift = select(0u, 4u, near0 > 0);
   let d = displaced(plan.lead.e, x, y, z);
+  let step = length(displaced(plan.beside[0].judge.e, x, y, z));
+  let led = abs(change(moved[i].rgb, own.rgb));
   var value = own.rgb;
-  var doubt = false;
+  var doubt = step > FARTHEST && led > 4.0 * LEVEL;
   if ((marksAt(x, y, shift) & STANDS) == 0u) {
     if (!covered(x + i32(round(d.x)), y + i32(round(d.y)), shift)) { return; }
     var found = false;
@@ -457,12 +464,11 @@ fn keep(@builtin(global_invocation_id) g: vec3u) {
       found = true;
     }
     if (!found) {
-      let step = displaced(plan.beside[0].judge.e, x, y, z);
-      let part = min(1.0, length(d) / clamp(length(step), 0.001, 3.0));
-      doubt = abs(change(own.rgb, texel(plan.beside[0].layer, x, y))) * part > 4.0 * LEVEL;
+      let part = min(1.0, length(d) / clamp(step, 0.001, 3.0));
+      doubt = doubt || abs(change(own.rgb, texel(plan.beside[0].layer, x, y))) * part > 4.0 * LEVEL;
     }
   }
-  moved[i] = vec4f(value, select(1.0, -1.0, doubt) * (1.0 + abs(change(moved[i].rgb, own.rgb))));
+  moved[i] = vec4f(value, select(1.0, -1.0, doubt) * (1.0 + led));
 }
 
 // ---- the border

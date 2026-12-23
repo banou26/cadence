@@ -1998,6 +1998,9 @@ without a mark. A neighbour unlike the source frame over an eighth of these bloc
 flash, a new drawing, or dense text over a fast camera. Where no frame shows the place it keeps the source frame's pixel,
 which is doubted where the picture there would change by over 16 codes. More than 16 doubted pixels in one of the gate's
 windows hold the output, also at a whole instant, where a camera on twos lies between two drawings.
+Where the neighbour on the instant's side lies over 24 px further along, each pixel that the camera alone would change by as
+much is doubted: ground beside a text then looks alike in place by chance and stood still in patches, and the text was shown
+a second time past these blocks.
 So the graphic itself never moves, and what cannot be mended stays original. Large text and wide bars over a fast camera
 end like that (web/NOTES.md, 23 Dec 2026), and so does a graphic that is half transparent as a whole. The edge of a half
 transparent plate can lie outside the blocks near its text. The camera still carries it there.

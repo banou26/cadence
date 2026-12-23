@@ -12016,7 +12016,8 @@ at 6 px a frame, 7 of 22 shown pictures were wrong.
 The reviews found what the scenes above do not show:
 
 - A camera drawn on twos lies between two drawings at a whole instant too, and
-  nothing judged that picture. Over 16 doubted pixels in a window hold it now.
+  nothing judged that picture. Over 16 doubted pixels in a window hold it now. In Keep
+  such a picture refused the whole shot, which Auto converts. It is held there too.
 - At the frame's side no neighbour shows what comes in. The picture stood still
   there, and 81 and 90 of its pixels were off by over 8 codes. It moves now, with
   22 and 33 off, against 12 without a graphic. What is the same in place still
@@ -12032,6 +12033,15 @@ The reviews found what the scenes above do not show:
   credit, which would shake beside the first. A shot with a graphic stays original
   when its camera moves for over 144 frames. A drawing that is held for two or
   three frames counts in full.
+- Where the camera moves far between two drawings, chance decides what stands. Dark
+  ground beside a text can look alike in place while its step on hides behind the text.
+  It then stood still in patches. And from about 32 px a step the text was moved past
+  the blocks near it, and pieces of it were shown a second time, up to 31 px off. Nothing
+  doubted either. In made up scenes none of 483 shown pictures with steps of 8 to 32 px
+  had over 9 wrong pixels in a window, and with longer ones 99 of 415 had over
+  16, one of them 166. Over 24 px each pixel that the camera alone would change is
+  doubted now. Of the eighteen real scenes one has longer steps, and it stays original
+  either way.
 
 What is still missed: a text that fewer than two samples see, and the edge of a
 half transparent plate where it lies far from its text. The camera carries it.
@@ -12040,8 +12050,14 @@ and a half seconds of it can be missed, and one that shows for five under a came
 of 1.25 to 2.5 px a frame, which needs four samples. In a shot of 17 frames or
 fewer the samples are neighbours and only three of them count, so under such a camera
 a text is not found there at all. In one of 24 frames the last sample is frame 15,
-and a text that comes at frame 6 is not found either. In made up scenes of 2 px a
-frame it then rides by 0.9 px.
+and a text that comes at frame 6 is not found either. In one of 33 it is frame 22.
+Such a text rides by as much as the camera moves it: in made up scenes by 0.9 px at 2 px
+a frame, by 2.9 at 7 and by 5.9 at 14. A camera that slows to a stop moves by a pixel in
+few frames. From 2.4 px a frame to a stop at frame 24 the samples are frames 1 to 8, and
+only three of them count. A text that stands for the whole shot then rides by up to
+1 px, however long the shot is. Samples spread over the whole move found the text in all
+six such scenes tried. But they also decide the share, which is compared with the
+reference, so the check needs frames of its own.
 
 None of the eight episodes has such a case. Of 468 pans studied 56 last over 144
 frames, and ten of those show a text for a part of the shot. In three the camera

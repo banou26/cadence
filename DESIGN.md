@@ -1959,8 +1959,8 @@ limit replaces the local made up patch test. The shot average still includes eve
 as moved. Individual changes can be checked even where the shot passes its reversal limit.
 
 A separate independent motion limit can request the whole-picture checks on a shot that Auto
-would leave original for its measured share on another track, or for a still graphic. Auto requires below
-3%, or 0.5% for a small picture. The custom limit replaces just these two tests. The speed and support bar of an
+would leave original for its measured share on another track. Auto requires below
+3%, or 0.5% for a small picture. The custom limit replaces just this test. The speed and support bar of an
 extra attempt (the fastest track at least 0.6 px a frame, the lead at least 0.6% of the frame), colour evidence and
 complete output checks still apply. A new selection must qualify again against the measured share.
 Live Keep accepts up to 100% independent motion and
@@ -1973,30 +1973,31 @@ Auto's limit on that share is 3% by the owner's answer of 22 Dec 2026. Until the
 the reference's. A part that keeps its place or moves on its own is then carried with the camera between two
 source frames, by up to 0.4 of a step. The frame checks hold the outputs where they see that on a drawing.
 They miss most of a graphic that keeps its place over the picture: letterbox bars, captions, credits, lyrics.
-So live Auto counts the pixels that belong to one: sharp, shown in place by a neighbouring
-frame, claimed by the camera's step in neither, and carried by a pixel or more at two samples of the still
-track at least three frames apart, or by half a pixel or more at four. Where the camera carries it by 3 px or
-more, two neighbouring samples are enough. A shot too short for a second sample is judged by its only one.
-Over 256 such pixels, in blocks of 16 x 16 that hold 14 or more, there is a graphic. Where most of them were found at
-two samples and at half of them or more, it is kept in place, with every pixel marked as often that the camera carries
-by less: a zoom moves one side of a text less than the other. Else the shot stays original, however small its share (the
-median of the samples, which reads 0 for credits that show for a part of the move). A shot with a graphic also stays
-original when its camera moves for over six seconds. Its eight samples then lie so far apart that they can miss a
-second credit, which would shake beside the one kept in place.
+So live Auto looks for one itself (`looksOf` and `lastingOf` in order.ts, graphic.wgsl). A look compares two frames,
+four apart or more, between which the camera carried the corner that moves most by 2.5 px. The looks follow each other
+through the whole shot, 31 at most, and the last one ends with it. A pixel is marked where it lies on an edge of over 24
+codes, where the other frame shows the same in place within 8, and where it differs by over 24 from all that the other shows
+a step on, in the 3 x 3 pixels there. Each look goes both ways. What is marked at looks in a row that cover half a second
+(12 frames) keeps its place, and so does what is marked at the first two or the last two, since a cut can hide the rest of a
+text. Text is marked for as long as it shows, while a drawing that moves or is redrawn is marked somewhere else at the
+next look. Over 256 such pixels, in blocks of 16 x 16 that hold 14 or more, are a graphic, and it is kept in place. A
+drawing that stands for so long is kept too: the frames show it standing. A text that shows for less than half a
+second can be missed, and so can the letters that a zoom moves by less than a pixel a look.
 A video of up to 960 pixels wide or 540 high keeps the limit of 0.5%. It is enlarged to twice its size or more for the
 analysis, where an edge needs far more than 24 codes to count as sharp, and a faint caption would go unseen (web/NOTES.md,
 22 Dec 2026).
 
 To keep a graphic in place, an output is first carried as a whole and then mended in the blocks near the graphic
 (render.wgsl `compare`, `label`, `keep`). Two explanations compete there for each pixel of the source frame: it stands
-still, or it moves with the camera. The nearest of three frames on each side whose picture lies a pixel or more further
+still, or it moves with the camera. The nearest of six frames on each side whose picture lies a pixel or more further
 along tells them apart, since what stands repeats there in place and what moves repeats a step on. A pixel stands
 unless the difference a step on, a mean over 3 x 3 pixels, is smaller than the one in place. Where neither lies within
 24 codes it is unsure. What stands keeps the source frame's pixel. A place that the camera's move would fill
 from under the graphic, or from something unsure within six pixels of it, takes the pixel of a neighbour that shows it
 without a mark. A neighbour unlike the source frame over an eighth of these blocks lends nothing: that is a fade, a
 flash, a new drawing, or dense text over a fast camera. Where no frame shows the place it keeps the source frame's pixel,
-which is doubted where the picture there would change by over 16 codes. More than 16 doubted pixels in one of the gate's
+which is doubted where the picture there would move by half a pixel or more and change by over 16 codes. Below half a pixel
+no gap is to be seen, and a held output would show the same pixels there. More than 16 doubted pixels in one of the gate's
 windows hold the output, also at a whole instant, where a camera on twos lies between two drawings.
 Where the neighbour on the instant's side lies over 24 px further along, each pixel that the camera alone would change by as
 much is doubted: ground beside a text then looks alike in place by chance and stood still in patches, and the text was shown
@@ -2034,7 +2035,7 @@ A slow stretch elsewhere in the same shot cannot verify a jump. With too few
 confirmations leave the shot original in every mode, including after a change
 of settings.
 
-For a live shot declined only for independent motion or a still graphic, finish the colour test on the
+For a live shot declined only for independent motion, finish the colour test on the
 samples already in hand. If it passes, keep its tracks, lead, noise threshold, source
 format, measured share and output interval in the rolling buffer. Keep no pixels for
 this purpose. When a new setting admits the shot, a fresh reader can finish the output

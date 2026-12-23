@@ -96,10 +96,9 @@ it.for(['default', 'low-power'] as const)('finds what keeps its place over a mov
 })
 
 it.for(['default', 'low-power'] as const)('takes any mark at the only look of a short shot, and nothing without a look, on %s', async (power) => {
-  // Carried by 2 px, the square that moves with the camera would be marked if the step were taken the wrong way.
-  expect(await still(power, { step: 5, looks: 1 }, { step: 0.5, looks: 1 }, { step: 5, looks: 0 })).toEqual({ results: [
+  // The line that the camera carries would be marked here if the step were taken the wrong way.
+  expect(await still(power, { step: 5, looks: 1 }, { step: 5, looks: 0 })).toEqual({ results: [
     { pixels: 51 * 28 + 20 * 14 + BAR + HIDDEN, blocks: 71 * 9 + BESIDE, row: 20, batches: [1], early: 0 },
-    { pixels: 45 * 28 + 6 * 20 + BAR, blocks: 51 * 9 + BESIDE, row: 20, batches: [1], early: 0 },
     { pixels: 0, blocks: 0, row: 0, batches: [], early: 0 },
   ], uncaptured: [] })
 })

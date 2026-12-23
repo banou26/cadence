@@ -285,7 +285,8 @@ export const stillGraphic = async (power: Power, runs: { step: number, looks?: n
       for (const { column, row, at, size = 8, wide, level = 50_000, change = 0, striped } of squares) {
         if (!at || at.includes(Math.floor(n / every))) draw(16 * column + 4, 16 * row + 4, size, level + (later ? change : 0), wide, striped && later)
       }
-      draw(200 + Math.round(step * n), 16 * 62 + 4, 8, 50_000) // moves with the camera
+      // the camera carries a line along itself, whose light rises and falls: with the step taken the wrong way it seems to stand
+      for (let i = 0; i < 700; i++) draw(400 + Math.round(step * n) + i, 16 * 65 + 4, 4, (140 + 2 * Math.abs(i % 100 - 50)) * 257, 1)
       for (let r = 0; r < H; r++) pixels.fill(50_000, (r * W + 16 * 105) * 4, (r + 1) * W * 4)
       draw(0, H - 4, 4, later ? 50_000 - 60 * 257 : 50_000, W)
       const buffer = storage(g.device, pixels)

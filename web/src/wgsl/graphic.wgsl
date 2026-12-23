@@ -9,15 +9,8 @@
 // bars are 240 px wide), and a few of those can be missing.
 const SPECKS: u32 = 13u;
 
-fn light(d: vec3f) -> f32 { return padd(padd(d.r, d.b, u.zero), padd(d.g, d.g, u.zero), u.zero); }
-// How the light, R + 2 G + B, changes over two pixels to the right and two down.
-fn slopeA(x: i32, y: i32) -> vec2f {
-  return vec2f(light(pin3(texA(x + 1, y) - texA(x - 1, y), u.zero)), light(pin3(texA(x, y + 1) - texA(x, y - 1), u.zero)));
-}
-fn slopeC(x: i32, y: i32) -> vec2f {
-  return vec2f(light(pin3(texC(x + 1, y) - texC(x - 1, y), u.zero)), light(pin3(texC(x, y + 1) - texC(x, y - 1), u.zero)));
-}
-fn product(a: vec2f, b: vec2f) -> f32 { return padd(pmul(a.x, b.x, u.zero), pmul(a.y, b.y, u.zero), u.zero); }
+// a b + c d for each colour
+fn products(a: vec3f, b: vec3f, c: vec3f, d: vec3f) -> vec3f { return pin3(pin3(a * b, u.zero) + pin3(c * d, u.zero), u.zero); }
 
 @compute @workgroup_size(16, 16)
 fn markGraphic(@builtin(global_invocation_id) g: vec3u) {
@@ -25,12 +18,16 @@ fn markGraphic(@builtin(global_invocation_id) g: vec3u) {
   if (g.x >= W || row >= H || g.y >= u.rows) { return; }
   let x = i32(g.x);
   let y = i32(row);
-  let a = slopeA(x, y);
-  let b = slopeC(x, y);
-  let least = pmul(4.0, u.off, u.zero);
-  if (min(product(a, a), product(b, b)) <= pmul(least, least, u.zero)) { return; }
-  // A text that fades keeps the direction of its edges, here within 18 degrees (a tangent of 1 / 3).
-  if (pmul(3.0, abs(product(a, vec2f(-b.y, b.x))), u.zero) > product(a, b)) { return; }
+  // How each colour changes over two pixels to the right and two down, in both frames.
+  let ax = pin3(texA(x + 1, y) - texA(x - 1, y), u.zero);
+  let ay = pin3(texA(x, y + 1) - texA(x, y - 1), u.zero);
+  let bx = pin3(texC(x + 1, y) - texC(x - 1, y), u.zero);
+  let by = pin3(texC(x, y + 1) - texC(x, y - 1), u.zero);
+  let edge = min(products(ax, ax, ay, ay), products(bx, bx, by, by)) > vec3f(pmul(u.off, u.off, u.zero));
+  // A text that fades keeps the direction of its edges, here within 18 degrees (a tangent of 1 / 3). One colour is enough: a red
+  // text can be as light as the picture behind it.
+  let stands = pin3(3.0 * abs(products(ax, by, ay, -bx)), u.zero) <= products(ax, bx, ay, by);
+  if (!any(edge & stands)) { return; }
   let own = texA(x, y);
   let there = placeOf(u.back, x, y, 0, 0);
   let apart = amax3(abs(pin3(own - texC(x, y), u.zero)));

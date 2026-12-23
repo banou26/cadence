@@ -258,7 +258,7 @@ export const motionContrast = async (power: Power) => {
  * at them were announced. */
 export const stillGraphic = async (power: Power, runs: { step: number, looks?: number, zoom?: number, every?: number }[]) => {
   const g = await gpu(power)
-  type Square = { column: number, row: number, at?: readonly number[], size?: number, wide?: number, level?: number, change?: number, striped?: boolean }
+  type Square = { column: number, row: number, at?: readonly number[], size?: number, wide?: number, level?: number, change?: number, tint?: number, striped?: boolean }
   const line = (n: number, row: number, more: Omit<Square, 'column' | 'row'> = {}): Square[] => Array.from({ length: n }, (_, i) => ({ column: 4 + 4 * i, row, ...more }))
   const squares = [
     ...line(20, 8), // 28 pixels of outline each
@@ -266,6 +266,7 @@ export const stillGraphic = async (power: Power, runs: { step: number, looks?: n
     ...line(2, 14, { at: [0, 1] }), ...line(3, 20, { at: [0, 2] }), ...line(4, 26, { at: [1] }), ...line(5, 32, { at: [7, 8] }),
     ...line(20, 38, { size: 4 }), ...line(20, 11, { size: 4, wide: 5 }), // 12 and 14 pixels of outline
     ...line(20, 44, { level: 20_000 + 20 * 257 }), ...line(20, 17, { level: 20_000 + 28 * 257 }), // faint
+    ...line(20, 29, { level: 20_000, tint: 60 * 257 }), // red, as light as the ground
     ...line(6, 50, { change: -80 * 257 }), ...line(20, 56, { change: -100 * 257 }), // they fade by 4 frames on, to 37 and 17 codes
     ...line(20, 23, { striped: true }), // redrawn 4 frames on, with edges in another direction
   ]
@@ -279,11 +280,13 @@ export const stillGraphic = async (power: Power, runs: { step: number, looks?: n
       const made = frames.get(n)
       if (made) return made
       const pixels = new Uint16Array(W * H * 4).fill(20_000), later = n % every > 0
-      const draw = (x: number, y: number, size: number, level: number, wide = size, striped = false) => {
-        for (let r = 0; r < size; r++) if (!striped || r % 4 < 2) pixels.fill(level, ((y + r) * W + x) * 4, ((y + r) * W + x + wide) * 4)
+      const draw = (x: number, y: number, size: number, level: number, wide = size, tint = 0, striped = false) => {
+        for (let r = 0; r < size; r++) if (!striped || r % 4 < 2) for (let i = ((y + r) * W + x) * 4; i < ((y + r) * W + x + wide) * 4; i += 4) {
+          pixels.set([level + tint, level, level - tint], i)
+        }
       }
-      for (const { column, row, at, size = 8, wide, level = 50_000, change = 0, striped } of squares) {
-        if (!at || at.includes(Math.floor(n / every))) draw(16 * column + 4, 16 * row + 4, size, level + (later ? change : 0), wide, striped && later)
+      for (const { column, row, at, size = 8, wide, level = 50_000, change = 0, tint, striped } of squares) {
+        if (!at || at.includes(Math.floor(n / every))) draw(16 * column + 4, 16 * row + 4, size, level + (later ? change : 0), wide, tint, striped && later)
       }
       // the camera carries a line along itself, whose light rises and falls: with the step taken the wrong way it seems to stand
       for (let i = 0; i < 700; i++) draw(400 + Math.round(step * n) + i, 16 * 65 + 4, 4, (140 + 2 * Math.abs(i % 100 - 50)) * 257, 1)

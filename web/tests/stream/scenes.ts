@@ -72,7 +72,7 @@ const cases: Scene[] = [
     reason: 'refused: it changes 0.33% of the picture, under 0.5%: nothing to gain',
     sha256: '24a8aaa66a91ce7f18b28afd2f85eb1038844e9af673345a250d977da8445807' },
   { id: 'over-credits', start: 76827, end: 79037, mode: 'Auto', outputs: 0,
-    reason: 'a graphic keeps its place over the moving picture',
+    reason: /^refused: \d+ of its 106 outputs between source frames held, over 50%$/,
     sha256: 'b195a384451f0f2c46390eb75505c9ee4c59cc437c6b2e0a50103936c175da49' },
   { id: 'rezero-pan', start: 908867, end: 910035, mode: 'Auto', outputs: 70,
     held: [0, 1, 2, 4, 5, 6, 7, 9, 10, 11, 12, 14, 15, 16, 17, 19, 20, 21, 22, 24, 25, 26],

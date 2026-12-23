@@ -33,7 +33,7 @@ WESTON=${CADENCE_WESTON:-$(command -v weston || echo /nix/store/96yw9qnkghdnn9av
 [ -x "$WESTON" ] || { echo "rig: no weston (set CADENCE_WESTON)" >&2; exit 4; }
 
 log() { echo "$(date +%T.%N | cut -c1-12) $*" | tee -a "$res/rig.txt" >&2; }
-wpid='' spid='' cpid='' mpid='' xpid='' status=0 port=none
+wpid='' spid='' cpid='' mpid='' xpid='' wloop='' status=0 port=none
 developer=()
 [ "${CADENCE_DEVELOPER:-}" = 1 ] && developer=(--enable-webgpu-developer-features)
 
@@ -67,7 +67,7 @@ endCommand() {
 }
 
 cleanup() {
-  [ -n "$mpid" ] && kill "$mpid" 2>/dev/null
+  kill $mpid $wloop 2>/dev/null
   endCommand
   [ -n "$cpid" ] && { windows end; kill -TERM -- "-$cpid" 2>/dev/null; }
   for _ in $(seq 50); do pgrep -f -- "--user-data-dir=$prof" >/dev/null || break; sleep 0.1; done
@@ -90,7 +90,7 @@ cleanup() {
   exit "$status"
 }
 trap cleanup EXIT
-trap 'exit 130' INT TERM
+trap 'status=130; exit' INT TERM
 
 state before
 env -u WAYLAND_DISPLAY -u DISPLAY "$WESTON" --backend=headless --renderer=gl --socket="$sock" --width=1280 --height=800 \
@@ -154,5 +154,4 @@ xpid=$!
 echo "$xpid" > "$res/command.pgid"
 wait "$xpid"
 status=$?
-kill "$wloop" 2>/dev/null
 log "command exit $status: $*"

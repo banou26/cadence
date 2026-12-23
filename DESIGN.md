@@ -1977,23 +1977,25 @@ carried pixels of the gate count from half a pixel on here, not from the referen
 over 16 of them in a window hold the picture, not over 50 (`AUTO` in policy.ts). Otherwise a figure in free fall that the
 camera follows at 6 px a frame shook by up to 2.3 px in nearly every picture, and a small credit whose letters turn while
 they stand by 0.7 px (web/NOTES.md, 24 Dec 2026).
-They miss most of a graphic that keeps its place over the picture: letterbox bars, captions, credits, lyrics.
-So live Auto looks for one itself (`looksOf` and `lastingOf` in order.ts, graphic.wgsl). A look compares two frames, four
-apart or more, between which the camera carried the corner that moves most by 2.5 px. The looks follow each other through
-the whole move, 30 at most, and the last one ends a few frames into the rest after it, to see a text that comes just
-before the end and stays. In a zoom or a turn, which moves the picture less near its centre, a look goes back over four
-steps of the camera, 12 frames on threes. A pixel is marked where one of the three colours has the same shape in both
-frames, and where the camera's step explains it worse: it differs from all that the other frame shows a step on, in the
-3 x 3 pixels there, by over 24 codes more than from what it shows in place. The shape is four numbers: the change from
-the left neighbour to the right one and from the upper to the lower, and how far the pixel lies from the mean of either
-two, which alone shows a line of one pixel. Together they are over 24 codes in both frames, and at most 18 degrees
-apart. So a text is marked also while it fades. Each look goes both ways. What is marked at looks in a row that cover
-half a second (12 frames) keeps its place, and so does what is marked at two beside a cut or a rest of the camera, which
-can hide the rest of a text. Text is marked for as long as it shows, while a drawing that moves or is redrawn is marked
-somewhere else at the next look. Over 256 such pixels, in blocks of 16 x 16 that hold 14 or more, are a graphic, and it
-is kept in place. A drawing that stands for so long is kept too: the frames show it standing. In the middle of a move a
-text that shows for up to 0.6 seconds can be missed, in a shot of 15 seconds for up to 1.5, since two or three whole
-looks must fit into it. So can the letters that a zoom moves by less than a pixel a look.
+A graphic that keeps its place over the picture (letterbox bars, captions, credits, lyrics) would hold most of a shot
+that way. Live Auto looks for one itself, to keep it in place (`looksOf` and `lastingOf` in order.ts, graphic.wgsl). A
+look compares two frames, four apart or more, between which the camera carried the corner that moves most by 2.5 px. The
+looks follow each other through the whole move, 30 at most, and the last one ends a few frames into the rest after it,
+to see a text that comes just before the end and stays. In a zoom or a turn, which moves the picture less near its
+centre, a look goes back over four steps of the camera, 12 frames on threes. A pixel is marked where one of the three
+colours has the same shape in both frames, and where the camera's step explains it worse: it differs from all that the
+other frame shows a step on, in the 3 x 3 pixels there, by over 24 codes more than from what it shows in place. The
+shape is four numbers: the change from the left neighbour to the right one and from the upper to the lower, and how far
+the pixel lies from the mean of either two, which alone shows a line of one pixel. Together they are over 24 codes in
+both frames, and at most 18 degrees apart. So a text is marked also while it fades. Each look goes both ways. What is
+marked at looks in a row that cover half a second (12 frames) keeps its place, and so does what is marked at two beside
+a cut or a rest of the camera, which can hide the rest of a text. Text is marked for as long as it shows, while a
+drawing that moves or is redrawn is marked somewhere else at the next look. Over 256 such pixels, in blocks of 16 x 16
+that hold 14 or more, are a graphic, and it is kept in place. A drawing that stands for so long is kept too: the frames
+show it standing. In the middle of a move a text that shows for up to 0.6 seconds can be missed, in a shot of 15 seconds
+for up to 1.5, since two or three whole looks must fit into it. So can the letters that a zoom moves by less than a
+pixel a look. The outputs that would carry such a text by half a pixel or more are then held, but for a few while it is
+still faint.
 A video of up to 960 pixels wide or 540 high keeps the limit of 0.5%. It is enlarged to twice its size or more for the
 analysis, where an edge needs far more than 24 codes to count as sharp, and a faint caption would go unseen (web/NOTES.md,
 22 Dec 2026).

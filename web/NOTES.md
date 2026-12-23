@@ -12214,7 +12214,24 @@ December names as not found, has letters that turn while they stand, so no look 
 and left 10 of 22 shown ones wrong. Over 16 holds 12 and leaves none. In Tongari Boushi 01 at 12:04.4 four
 shown pictures were wrong with the reference's numbers, one with half a pixel and 50, and none is now. In
 Wistoria S2 01 at 1:07.8 they were two, one and none, and in Log Horizon 01 at 20:10.7 three of 197 are left,
-with outlines a pixel off. The gate took no measurable time more in 22 shots.
+with outlines a pixel off.
+
+A picture is only held where a neighbour of its source frame shows the drawing in place, and that proof
+costs time on the card: 8 to 10 ms on an Apple GPU, 22 to 34 on a Radeon 890M. The reference needs it only
+where the camera moves by over 7.5 px a frame, live Auto from 1.25 px on. In four shots of 54 to 184 frames
+the gate took 5 to 24 ms a frame more on the Mac, after 18 to 46 before, and 2 to 36 ms more of the
+Radeon's time. A pan of 60 frames, which takes that one about 9 s in all, can take 2 s longer.
+
+It also catches most of what the looks miss. In fourteen made up shots of 40 frames a graphic shows for 6, 10
+or 14 frames in the middle of the move, where no look can mark it. At 3 and 6 px a frame every picture that
+would carry a text is held, also with small letters or under a zoom. While a text fades in, three pictures
+are off, at a quarter of its light. A thin ring rides by 0.6 px in 7 of its 20 pictures, with 20 pixels off in a
+window. At 1.6 px a frame half of the pictures are held, and in the others the text rides by 0.38 px, under the
+floor. Of a text of five frames before a cut one picture is left, the last one, and not ten.
+
+In 71 shots of two episodes where nothing is marked, 599 of 12,692 pictures are held and not 388, and no
+shot turns original. In the shot with the most of them, 70 of 192, a seed drawn on threes drifts over a
+camera of 1.8 px a frame.
 
 ## The start without two reports, 23 December 2026
 

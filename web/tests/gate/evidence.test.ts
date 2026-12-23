@@ -66,6 +66,16 @@ it('a graphic\'s blocks and the eight about each, inside the picture', () => {
   expect(near([10, 10], [11, 10])).toHaveLength(12)
 })
 
+it('the looks for a graphic leave no buffer behind', async () => {
+  const { g, made } = recorder()
+  const card = await orderOn(g, units16()), before = made.filter((b) => !b.destroyed).length
+  const frame = g.device.createBuffer({ size: 16, usage: 128 })
+  await card.graphic(() => frame, [[0, 4], [4, 8]], () => t(5, 0))
+  frame.destroy()
+  expect(made.filter((b) => !b.destroyed)).toHaveLength(before)
+  card.destroy()
+})
+
 describe('the exact RGB noise selection', () => {
   it('the integer shader rank agrees at every possible sample count', () => {
     for (let n = 1; n <= Math.ceil(1920 * 1080 / 7); n++) {

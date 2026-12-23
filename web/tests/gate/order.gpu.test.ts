@@ -79,23 +79,28 @@ it.for(['default', 'low-power'] as const)('counts inside and off even when the c
 
 // the marked pixels on both sides of a bar's edge between two blocks, and the blocks near it
 const BAR = 2 * 67 * 16, BESIDE = 4 * 68
+// the ground above the line at the bottom that a step of 20 px brings behind the bar, and the bar's edge there
+const HIDDEN = 18
 const still = (power: 'default' | 'low-power', ...runs: Parameters<typeof stillGraphic>[1]) =>
   page.evaluate(([p, r]) => (window.order.stillGraphic as typeof stillGraphic)(p, r), [power, runs] as const)
 
 it.for(['default', 'low-power'] as const)('finds what keeps its place over a moving picture at two looks in a row on %s', async (power) => {
-  // The 20 squares that always stand, 2 for the first two looks, and 6 with grain. Carried by 2 px a look, a square shows its two
-  // sides beyond the camera's step, 16 pixels, and beside them 12 of the ground. By 1 px it shows nothing.
+  // The 20 squares that always stand and 20 faint ones, 2 for the first two looks, 6 that fade, and 20 small ones. Carried by 2 px a
+  // look, a square shows its two sides beyond the camera's step, 16 pixels, and beside them 12 of the ground, 4 where it fades. A small
+  // one shows too little then, and by 1 px none shows anything.
   expect(await still(power, { step: 5 }, { step: 0.5 }, { step: 0.25 })).toEqual({ results: [
-    { pixels: 28 * 28 + BAR, blocks: 28 * 9 + BESIDE, row: 20, batches: [3] },
-    { pixels: 28 * 28 + BAR, blocks: 28 * 9 + BESIDE, row: 20, batches: [3] },
-    { pixels: 0, blocks: 0, row: 0, batches: [3] },
+    { pixels: 48 * 28 + 20 * 14 + BAR + HIDDEN, blocks: 68 * 9 + BESIDE, row: 20, batches: [3], early: 0 },
+    { pixels: 42 * 28 + 6 * 20 + BAR, blocks: 48 * 9 + BESIDE, row: 20, batches: [3], early: 0 },
+    { pixels: 0, blocks: 0, row: 0, batches: [3], early: 0 },
   ], uncaptured: [] })
 })
 
 it.for(['default', 'low-power'] as const)('takes any mark at the only look of a short shot, and nothing without a look, on %s', async (power) => {
-  expect(await still(power, { step: 5, looks: 1 }, { step: 5, looks: 0 })).toEqual({ results: [
-    { pixels: 31 * 28 + BAR, blocks: 31 * 9 + BESIDE, row: 20, batches: [1] },
-    { pixels: 0, blocks: 0, row: 0, batches: [] },
+  // Carried by 2 px, the square that moves with the camera would be marked if the step were taken the wrong way.
+  expect(await still(power, { step: 5, looks: 1 }, { step: 0.5, looks: 1 }, { step: 5, looks: 0 })).toEqual({ results: [
+    { pixels: 51 * 28 + 20 * 14 + BAR + HIDDEN, blocks: 71 * 9 + BESIDE, row: 20, batches: [1], early: 0 },
+    { pixels: 45 * 28 + 6 * 20 + BAR, blocks: 51 * 9 + BESIDE, row: 20, batches: [1], early: 0 },
+    { pixels: 0, blocks: 0, row: 0, batches: [], early: 0 },
   ], uncaptured: [] })
 })
 
@@ -103,8 +108,8 @@ it.for(['default', 'low-power'] as const)('finds what stands for half a second, 
   // Ten looks, 10 frames apart: also the 7 squares at three looks in a row and the 5 at the last of one batch and the first of
   // the next. 5 frames apart two looks cover 9 frames, which are too few but for the 2 squares at the start.
   expect(await still(power, { step: 5, looks: 10 }, { step: 5, looks: 10, every: 5 })).toEqual({ results: [
-    { pixels: 40 * 28 + BAR, blocks: 40 * 9 + BESIDE, row: 20, batches: [8, 2] },
-    { pixels: 35 * 28 + BAR, blocks: 35 * 9 + BESIDE, row: 20, batches: [8, 2] },
+    { pixels: 60 * 28 + 20 * 14 + BAR + HIDDEN, blocks: 80 * 9 + BESIDE, row: 20, batches: [8, 2], early: 0 },
+    { pixels: 55 * 28 + 20 * 14 + BAR + HIDDEN, blocks: 75 * 9 + BESIDE, row: 20, batches: [8, 2], early: 0 },
   ], uncaptured: [] })
 })
 

@@ -1,6 +1,6 @@
 import type { Scouted } from '../../src/scout/index.ts'
 import type { OrderBands } from '../../src/gate/bands.ts'
-import type { FrontSample } from '../../src/gate/order.ts'
+import type { FrontSample, Look } from '../../src/gate/order.ts'
 import type { Feed } from '../../src/source/decode.ts'
 
 import { describe, expect, it, vi } from 'vite-plus/test'
@@ -44,13 +44,12 @@ vi.mock('../../src/gate/attempt.ts', async (load) => ({ ...await load<typeof imp
  * track `step` / 2 px every frame; `limit` the shadow's independentLimit (the live player's: undefined in Auto, 1 in
  * Keep); `local` (default true); `bands` the shadow's option; (samplings1 repair) `weak`: one weak rigid chain (support
  * 0.0007, under REF.SUPPORT) that solves to a track moving `weak` px a frame, the one track whose fronts count `front`;
- * `graphic`: the pixels that keep their place over the moving picture; `zone`: the blocks near them, of text or a logo;
- * `partly`: only the first this many samples of what stands still count `front`, and nothing else does;
+ * `graphic`: the pixels that keep their place over the moving picture; `zone`: the blocks near them;
  * `count`: the shot's frames, 40 unless given; `size`: the video's, 1080p unless given; `gate`: the picture checks run. */
 type Bounds = {
   front?: number, support?: number, jump?: number, limit?: () => number | undefined, local?: boolean, bands?: OrderBands,
   weak?: number, reuse?: boolean, aligned?: number[], filtered?: boolean, graphic?: number, zone?: Uint32Array, count?: number,
-  size?: readonly [number, number], partly?: number, gate?: boolean,
+  size?: readonly [number, number], gate?: boolean,
 }
 
 const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 'defer' | 'still' | 'noise' | 'grid' | 'conflict' | 'force' = 'pass', extra = 0, stationary = false, o: Bounds = {}) => {
@@ -115,7 +114,6 @@ const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 
   const groups: number[] = []
   // (samplings1) each batch of fronts asked: its centres, and whether each is on a moving track
   const asked: [number, boolean][][] = []
-  let still = 0
   const noiseFrames = new Set<number>()
   const noiseBuffers = new Set<number>()
   const check = (frame: (n: number) => GPUBuffer, indices: number[], offsets: number[]) => {
@@ -138,7 +136,20 @@ const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 
     expect(kinds.size).toBe(1)
     readings.push(kinds.has(true))
   }
-  const graphic = vi.fn(async () => ({ pixels: o.graphic ?? 0, zone: o.zone }))
+  const looked: Look[] = []
+  // the pictures converted before the looks for a graphic
+  let judged: Uint8Array[] = []
+  const graphic = async (frame: (n: number) => GPUBuffer, looks: Look[], step: (n: number, m: number) => number[], ready: (looks: Look[]) => Promise<void>) => {
+    judged = [...uploads.values()]
+    for (let i = 0; i < looks.length; i += 8) {
+      const batch = looks.slice(i, i + 8)
+      await ready(batch)
+      check(frame, batch.flat(), [0])
+      for (const [n, m] of batch) expect(step(n, m)[2]).toBeCloseTo(lead.matrices[9 * m + 2]! - lead.matrices[9 * n + 2]!, 9)
+    }
+    looked.push(...looks)
+    return { pixels: o.graphic ?? 0, zone: o.zone }
+  }
   mock.order.mockResolvedValue({
     stats: mock.stats, destroy() {}, graphic,
     noise: async (frame: (n: number) => GPUBuffer, pairs: number[]) => {
@@ -153,7 +164,7 @@ const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 
       if (end === 'grid') throw mock.noGrid
       const count = o.front ?? (conflict || ['refuse', 'defer', 'still'].includes(end) ? 80_000 : 0)
       return picks.map((p) => {
-        const c = o.partly !== undefined ? (!p.moving && still++ < o.partly ? count : 0) : o.weak === undefined || Math.abs(p.step(p.n, p.n + 1)[2]! - o.weak) < 1e-9 ? count : 0
+        const c = o.weak === undefined || Math.abs(p.step(p.n, p.n + 1)[2]! - o.weak) < 1e-9 ? count : 0
         return { count: c, sides: [{ proven: 0, follows: c }, { proven: c, follows: 0 }] }
       })
     },
@@ -188,7 +199,7 @@ const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 
       expect(mock.link).toHaveBeenCalledTimes(count * 2)
     }
     if (!conflict && !['still', 'noise', 'grid'].includes(end) && !extra && !Object.keys(o).length) expect(result.stage).toBe(['refuse', 'defer'].includes(end) ? 'layers' : 'moved')
-    return { groups, asked, uploads: [...uploads.values()], stored, result, readings, graphic }
+    return { groups, asked, uploads: [...uploads.values()], judged, stored, result, readings, looked }
   } finally {
     mock.rigid = []
     mock.kept = undefined
@@ -208,8 +219,8 @@ it('reuses the same targets for the next section without skipping any conversion
 
 it('measures noise for each filter and restores full detail before judging or saving a pan', async () => {
   const { result, readings } = await run(2, 0, 'defer', 0, false, { filtered: true, reuse: true })
-  // Each section uses one noise read and two foreground batches, then fresh noise and colour.
-  const one = [true, true, true, false, false]
+  // Each section uses one noise read and two foreground batches, then fresh noise, colour and two batches of looks.
+  const one = [true, true, true, false, false, false, false]
   expect(readings).toEqual([...one, ...one])
   expect(result.deferred?.tau).toBe(0.02)
   const regular = await run(2, 0, 'pass', 0, false, { filtered: true })
@@ -334,69 +345,36 @@ describe('Auto\'s margins on the order at 0, on the live path', () => {
 })
 
 // The owner's answer of 22 Dec 2026: live Auto converts a shot of which less than 3% holds still or moves on its own.
-// A graphic that keeps its place over the moving picture stays there when it is text, a logo or bars (`zone`). Anything
-// else that is marked as one leaves the shot original.
+// A graphic that keeps its place over the moving picture stays there (`zone`).
 describe('Auto\'s own limit on the live path', () => {
-  const words = 'a graphic keeps its place over the moving picture'
   // One pixel more: in the reference's 32 bit arithmetic 0.5% and 3% of the pixels lie just under those numbers.
   const at = (percent: number, o: Bounds = {}) => run(2, 0, 'pass', 0, false, { front: share(percent) + 1, limit: auto, ...o })
+  const zone = new Uint32Array([3])
 
-  it.for([0.5, 2.99])('a share of %s percent: moved, once no graphic was found', async (p) => {
-    const { result, graphic } = await at(p, { graphic: 256 })
+  it.for([0, 0.5, 2.99])('a share of %s percent: moved, and the picture checks get the blocks near a graphic', async (p) => {
+    const { result, looked } = await at(p, { graphic: 257, zone, gate: true })
     expect(result).toMatchObject({ stage: 'moved', reason: `${p.toFixed(2)}% of the frame holds still, under 3.0%: one moving image` })
     expect(result.autoRefusal).toBeUndefined()
-    expect(graphic).toHaveBeenCalledOnce()
-    expect(mock.order.mock.lastCall![2]).toMatchObject({ graphics: true })
+    expect(mock.attempt.mock.lastCall![1].zone).toBe(zone)
+    // all of the shot, looked at once
+    expect(looked).toEqual(Array.from({ length: 9 }, (_, k) => [4 * k, 4 * k + 4]))
+    // no more pixels than noise makes: no graphic
+    await at(p, { graphic: 256, zone, gate: true })
+    expect(mock.attempt.mock.lastCall![1].zone).toBeUndefined()
   })
 
   it('a share of 3 percent: refused as before, and a later mode gets the graphic to keep in place', async () => {
-    const zone = new Uint32Array([3])
     const { result } = await at(3, { graphic: 257, zone })
     expect(result).toMatchObject({ stage: 'layers', reason: 'layers are switched off: 3.00% of the frame holds still over one moving track' })
     expect(result.deferred!.zone).toBe(zone)
-    // no more pixels than noise makes: no graphic
     expect((await at(3, { graphic: 256, zone })).result.deferred!.zone).toBeUndefined()
-    // a drawing: nothing to keep in place
-    expect((await at(3, { graphic: 257 })).result.deferred!.zone).toBeUndefined()
   })
 
-  it.for([0.5, 2.99])('text over a share of %s percent: moved, and the picture checks get the blocks near it', async (p) => {
-    const zone = new Uint32Array([3])
-    const { result } = await at(p, { graphic: 257, zone, gate: true })
-    expect(result.stage).toBe('moved')
-    expect(result.autoRefusal).toBeUndefined()
-    expect(mock.attempt.mock.lastCall![1].zone).toBe(zone)
-  })
-
-  it('a graphic that shows for a part of the move: original, where the share, the median of the samples, reads 0', async () => {
-    const { result } = await at(1.5, { graphic: 257, partly: 3 })
-    expect(result.order!.share).toBe(0)
-    expect(result).toMatchObject({ stage: 'still', reason: words, deferred: { lead: 0, tau: 0.02 } })
-    expect((await at(1.5, { graphic: 256, partly: 3 })).result.stage).toBe('moved')
-  })
-
-  it('text over a camera move of more than six seconds: original, since the samples can miss more of it', async () => {
-    const o = { graphic: 257, zone: new Uint32Array([3]) }
-    // the first and the last frame have no step on one side
-    expect((await at(0.5, { ...o, count: 146 })).result.stage).toBe('moved')
-    expect((await at(0.5, { ...o, count: 147 })).result).toMatchObject({ stage: 'still', reason: words, deferred: { zone: o.zone } })
-    // a camera that steps every fourth frame of ten seconds
-    expect((await at(0.5, { ...o, count: 240, jump: 8 })).result.stage).toBe('still')
-  })
-
-  it.for([0.1, 0.5])('a graphic of more than 256 pixels, a share of %s percent: original in Auto, and still tried in Keep', async (p) => {
-    const { result } = await at(p, { graphic: 257 })
-    expect(result).toMatchObject({ stage: 'still', reason: words, deferred: { lead: 0, tau: 0.02 } })
-    expect(result.gate).toBeUndefined()
-    const keep = (await at(p, { graphic: 257, limit: () => 1 })).result
-    expect(keep).toMatchObject({ stage: 'moved', autoRefusal: words })
-    expect(keep.deferred).toBeUndefined()
-  })
-
-  it('a graphic over a camera move that is too weak for a later mode: original, in its own words', async () => {
-    const { result } = await at(0.5, { graphic: 257, support: 0.0055 })
-    expect(result).toMatchObject({ stage: 'still', reason: words })
+  it('looks for no graphic in a shot that no mode converts', async () => {
+    const { result, looked } = await at(3, { graphic: 257, zone, support: 0.0055 })
+    expect(result).toMatchObject({ stage: 'band', reason: 'camera motion too slow or weak to verify' })
     expect(result.deferred).toBeUndefined()
+    expect(looked).toEqual([])
   })
 
   it.for([[960, 540], [960, 720], [1280, 540], [720, 576], [854, 480], [720, 1280]] as const)('a video of %s by %s: 0.5 percent as before, since a faint line is too soft there to be found', async (size) => {
@@ -412,11 +390,12 @@ describe('Auto\'s own limit on the live path', () => {
     expect((await at(3, { size })).result.stage).toBe('layers')
   })
 
-  it('a path without a limit of its own asks for no graphic', async () => {
+  it('a path without a limit of its own looks for no graphic', async () => {
     for (const o of [{ local: false }, { limit: undefined }]) {
-      const { result } = await at(0.5, { graphic: 9999, ...o })
+      const { result } = await at(0.5, o)
       expect(result).toMatchObject({ stage: 'layers', reason: 'layers are switched off: 0.50% of the frame holds still over one moving track' })
-      expect(mock.order.mock.lastCall![2].graphics).toBeFalsy()
+      const { result: moved, looked } = await at(0.49, o)
+      expect([moved.stage, looked]).toEqual(['moved', []])
     }
   })
 })
@@ -512,8 +491,8 @@ describe('the linking\'s margin', () => {
 // fourth step and rests between, and the second track moves 1 px every frame: the shot those samplings were made for.
 describe('the live path\'s share, as the reference path reads it', () => {
   const read = async (o: Bounds) => {
-    const { uploads, asked, result } = await run(2, 0, 'pass', 0, false, { jump: 8, ...o })
-    const frames = [...new Set(uploads.map((b) => b[0]!))].sort((x, y) => x - y)
+    const { judged, asked, result } = await run(2, 0, 'pass', 0, false, { jump: 8, ...o })
+    const frames = [...new Set(judged.map((b) => b[0]!))].sort((x, y) => x - y)
     const fronts = asked.flat()
     return { frames, fronts, moving: fronts.filter(([, moving]) => moving).length, stage: result.stage, shares: result.shares, order: result.order }
   }

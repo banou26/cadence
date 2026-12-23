@@ -41,9 +41,9 @@ import { attempt, attemptBytes, inputOf, kindOf } from '../gate/attempt.ts'
 import { extraAttempt, orderBanded } from '../gate/bands.ts'
 import { NO_GRID, NO_NOISE, orderOn, tabTable } from '../gate/evidence.ts'
 import { movingOf } from '../gate/follows.ts'
-import { apartOf, apartShare, AUTO_SHARE, colourMotion, GRAPHIC, lasting, leadOf, LONG, orderOf, SAMPLE, sharesOf, sharesPlan, speedOf, stepOf } from '../gate/order.ts'
+import { apartOf, apartShare, AUTO_SHARE, colourMotion, GRAPHIC, leadOf, looksOf, orderOf, SAMPLE, sharesOf, sharesPlan, speedOf, stepBetween, stepOf } from '../gate/order.ts'
 import { DEFAULT } from '../gate/policy.ts'
-import { moves } from '../record/track.ts'
+import { matrixOf, moves } from '../record/track.ts'
 import { packerFor } from '../gate/submits.ts'
 import { chainsValue, h64, tapHashes, tapOn, tapRead, tapStage, tapTaken, tapTrackOps, trackValue } from '../stages.ts'
 import { arithmetic } from '../wgsl/arithmetic.ts'
@@ -201,8 +201,8 @@ export const briefOf = (t: Track) => {
 }
 
 /** The stage that ends a shot by the tab's own account (spec 1.1): no moving track, too slow, too little support, the
- * shares over the limit (AUTO_SHARE live, else IDENTITY; layers first: source timing in the tab), `still` a graphic or
- * a drawing that contradicts the camera move, or on to the moved attempt; `unreadable` a refused read
+ * shares over the limit (AUTO_SHARE live, else IDENTITY; layers first: source timing in the tab), `still` a drawing
+ * that contradicts the camera move, or on to the moved attempt; `unreadable` a refused read
  * or invalid motion evidence for this shot;
  * `failed` the card's work could not run (an error of the card, its words kept: never a result made of what it read
  * back then); (wire3) `left` given up: the viewer sought away, or the analysis stopped; `behind` not linked: its
@@ -220,8 +220,7 @@ export type Stage = 'none' | 'slow' | 'under' | 'layers' | 'moved' | 'band' | 's
 export const ORDER_BANDS: OrderBands = { share: 0, slow: 0, support: 0 }
 /** The bar of an extra attempt (src/gate/bands.ts `extraAttempt`): on a shot Auto refuses, Keep and a custom motion
  * limit try the frame checks only when the fastest track moves 0.6 px a frame and the lead carries 0.6% of the frame;
- * Auto defers such a shot for a later mode on the same bar. Not measured; kept from 12 Dec. The share needs no least
- * value: Auto refuses a shot for a graphic too, also where that shows for a part of the move and the share reads 0. */
+ * Auto defers such a shot for a later mode on the same bar. Not measured; kept from 12 Dec. */
 export const EXTRA_BAR: OrderBands = { slow: 0.1, support: 0.001 }
 /** The live linking's margin (src/link/chains.ts `chains`): a nearly tied seed within 0.1% of the frame may extend its
  * chain once. Not an order rule; kept from 12 Dec. */
@@ -388,9 +387,9 @@ export type Shadowed = {
   secondary?: { track: ReturnType<typeof briefOf>, share: number }[],
   /** The unrounded values the order checked, for comparing measured margins on the host. */
   order?: { fastest: number, support: number, share: number }
-  /** Auto's refusal for independent motion or a still graphic, when a live custom limit requested a full gate anyway. */
+  /** Auto's refusal for independent motion, when a live custom limit requested a full gate anyway. */
   autoRefusal?: string
-  /** A verified camera move declined only for independent motion or a still graphic. No pixels or GPU handles. */
+  /** A verified camera move declined only for independent motion. No pixels or GPU handles. */
   deferred?: Linked
   /** (slice 6, step 8b) for an order 'moved': the lead's index, the third read's kind, and the gate when it was asked */
   lead?: number, kind?: Kind, gate?: Gated,
@@ -718,6 +717,9 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
       // (wire3, Part B 4) cli.shares one port with the harness's (src/gate/order.ts): its plan says what to read
       const checked = tracks.concat(secondary)
       const plan = sharesPlan(checked, count)
+      const live = local && !!options.independentLimit, lead = leadOf(tracks)!
+      const looks = live ? looksOf(tracks[lead]!) : []
+      for (const n of looks.flat()) plan.frames.add(n)
       if (tapOn()) tapStage('plan', plan)
       const want = plan.frames
       const lo = Math.min(...want), hi = Math.max(...want)
@@ -782,12 +784,11 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
 
         await held()
         t0 = performance.now()
-        const live = local && !!options.independentLimit
         const still = plan.others.find(({ track }) => checked[track]!.model === 'identity')
         // A disputed camera move must still face the full-detail stationary check.
         const smooth = live && aligned && still && directlyAligned(still.apart, aligned) && planes?.foreground
         const periodic = live ? (smooth ? 'filtered' : 'plain') : undefined
-        const o = await orderOn(g, planes ? units16() : tabTable(repairOf(kind!)), { tab: !planes, pace, perRow, packer, periodic, graphics: live })
+        const o = await orderOn(g, planes ? units16() : tabTable(repairOf(kind!)), { tab: !planes, pace, perRow, packer, periodic })
         try {
           let convert = smooth || planes?.convert
           const frame = (q: number) => {
@@ -832,7 +833,6 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
           const done = orderOf(checked, () => shares, undefined, limit)
           longestGpu = Math.max(longestGpu, o.stats.longestGpu)
           // (step 8b) the order's bands (src/gate/bands.ts) on the tab's own numbers, then the gate
-          const lead = leadOf(tracks)!
           const v = { fastest: Math.max(...tracks.filter(moves).map(speedOf)), support: tracks[lead]!.support, share: apartShare(shares, checked, lead).share }
           const details = {
             tracks: briefs, tau: noise.tau, shares: shares.slice(0, tracks.length), order: v,
@@ -840,16 +840,9 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
           }
           const banded = orderBanded(done, v, bands, limit)
           if (tapOn()) tapStage('order', { v, order: done.order, reason: done.reason, banded: { order: banded.order, reason: banded.reason } })
-          // A graphic over the picture is kept in place where it can be, and where the samples lie close enough to have seen
-          // every other one. Else the shot stays original.
-          const seen = await o.graphic()
-          longestGpu = Math.max(longestGpu, o.stats.longestGpu)
-          const zone = seen.pixels > GRAPHIC ? seen.zone : undefined
-          if (tapOn()) tapStage('graphic', { pixels: seen.pixels, zone })
-          const graphic = seen.pixels > GRAPHIC && (!zone || lasting(still!.apart) > LONG) && banded.order[0] === 'moved'
-          const autoRefusal = graphic ? 'a graphic keeps its place over the moving picture' : banded.order[0] !== 'moved' ? banded.reason : undefined
+          const autoRefusal = banded.order[0] !== 'moved' ? banded.reason : undefined
           const declined = (deferred?: Linked) =>
-            out(graphic ? 'still' : banded !== done ? 'band' : stageOf(done.order, done.reason), autoRefusal!, { ...details, deferred })
+            out(banded !== done ? 'band' : stageOf(done.order, done.reason), autoRefusal!, { ...details, deferred })
           const defer = !!autoRefusal && !(live && extraAttempt(v, EXTRA_BAR, options.independentLimit?.()))
           if (defer && !live) return declined()
           if (defer && !extraAttempt(v, EXTRA_BAR, 1)) {
@@ -870,6 +863,14 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
             longestGpu = Math.max(longestGpu, o.stats.longestGpu)
             if (!motion) return out('still', 'the sampled colours show too little motion', details)
           }
+          // A graphic over the picture is kept in place.
+          const seen = await o.graphic(frame, looks, (n, m) => stepBetween((q) => matrixOf(tracks[lead]!, q), n, m), (batch) => {
+            drop(new Set(batch.flat()))
+            return held()
+          })
+          longestGpu = Math.max(longestGpu, o.stats.longestGpu)
+          const zone = seen.pixels > GRAPHIC ? seen.zone : undefined
+          if (tapOn()) tapStage('graphic', { pixels: seen.pixels, zone })
           const moved = { tracks, lead, tau: noise.tau, kind: kind!, zone }
           if (defer) return declined(moved)
           return out('moved', done.reason, { ...details, autoRefusal, lead, kind: kind!, moved })

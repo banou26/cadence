@@ -79,59 +79,37 @@ it.for(['default', 'low-power'] as const)('counts inside and off even when the c
 
 // the marked pixels on both sides of a bar's edge between two blocks, and the blocks near it
 const BAR = 2 * 67 * 16, BESIDE = 4 * 68
-it.for(['default', 'low-power'] as const)('counts what keeps its place over a moving picture at two samples on %s', async (power) => {
-  // In-between pictures lie up to 0.4 of a step away, so 2.4 px a frame carry nothing by a whole pixel, and the three
-  // samples are too few for half a one.
-  const r = await page.evaluate((p) => (window.order.stillGraphic as typeof stillGraphic)(p, [16, 2.4, 2.6]), power)
-  expect(r.uncaptured).toEqual([])
-  expect(r.results.slice(0, 2)).toEqual([[0, 24 * 28 + BAR, 24 * 9 + BESIDE], [0, 0, 0]])
-  expect(r.results[2]![1]).toBeGreaterThan(0)
+const still = (power: 'default' | 'low-power', ...runs: Parameters<typeof stillGraphic>[1]) =>
+  page.evaluate(([p, r]) => (window.order.stillGraphic as typeof stillGraphic)(p, r), [power, runs] as const)
+
+it.for(['default', 'low-power'] as const)('finds what keeps its place over a moving picture at two looks in a row on %s', async (power) => {
+  // The 20 squares that always stand, 2 for the first two looks, and 6 with grain. Carried by 2 px a look, a square shows its two
+  // sides beyond the camera's step, 16 pixels, and beside them 12 of the ground. By 1 px it shows nothing.
+  expect(await still(power, { step: 5 }, { step: 0.5 }, { step: 0.25 })).toEqual({ results: [
+    { pixels: 28 * 28 + BAR, blocks: 28 * 9 + BESIDE, row: 20, batches: [3] },
+    { pixels: 28 * 28 + BAR, blocks: 28 * 9 + BESIDE, row: 20, batches: [3] },
+    { pixels: 0, blocks: 0, row: 0, batches: [3] },
+  ], uncaptured: [] })
 })
 
-it.for(['default', 'low-power'] as const)('counts it at the only sample of a shot too short for two on %s', async (power) => {
-  const r = await page.evaluate((p) => (window.order.stillGraphic as typeof stillGraphic)(p, [16], [[2, 3, 4]]), power)
-  expect(r).toEqual({ results: [[0, 25 * 28 + BAR, 25 * 9 + BESIDE]], row: [20], uncaptured: [] })
+it.for(['default', 'low-power'] as const)('takes any mark at the only look of a short shot, and nothing without a look, on %s', async (power) => {
+  expect(await still(power, { step: 5, looks: 1 }, { step: 5, looks: 0 })).toEqual({ results: [
+    { pixels: 31 * 28 + BAR, blocks: 31 * 9 + BESIDE, row: 20, batches: [1] },
+    { pixels: 0, blocks: 0, row: 0, batches: [] },
+  ], uncaptured: [] })
 })
 
-it.for(['default', 'low-power'] as const)('keeps nothing in place that stands still at less than half of the samples, or at one, on %s', async (power) => {
-  // Everything is gone after frame 13, so four of the six samples find nothing.
-  const [few, one] = await page.evaluate(async (p) => {
-    const run = window.order.stillGraphic as typeof stillGraphic
-    return [await run(p, [16], [[2, 6, 14, 18, 22, 26]]), await run(p, [16], [[6]])] as const
-  }, power)
-  expect(few).toEqual({ results: [[0, 22 * 28 + BAR, 0]], row: [0], uncaptured: [] })
-  expect(one).toEqual({ results: [[0, 25 * 28 + BAR, 0]], row: [0], uncaptured: [] })
+it.for(['default', 'low-power'] as const)('finds what stands at the last look of one batch and the first of the next on %s', async (power) => {
+  expect(await still(power, { step: 5, looks: 10 })).toEqual({ results: [
+    { pixels: 33 * 28 + BAR, blocks: 33 * 9 + BESIDE, row: 20, batches: [8, 2] },
+  ], uncaptured: [] })
 })
 
-it.for(['default', 'low-power'] as const)('counts two samples closer than three frames only for a fast camera on %s', async (power) => {
-  // Nothing is left at frame 20. It makes a second sample, so one alone does not decide.
-  const r = await page.evaluate((p) => (window.order.stillGraphic as typeof stillGraphic)(p, [7.4, 7.6], [[10, 12, 20]]), power)
-  expect(r.uncaptured).toEqual([])
-  expect(r.results[0]).toEqual([0, 0, 0])
-  expect(r.results[1]![1]).toBeGreaterThan(0)
-})
-
-it.for(['default', 'low-power'] as const)('counts what is carried by half a pixel at four samples, not at three, on %s', async (power) => {
-  const [four, three] = await page.evaluate(async (p) => {
-    const run = window.order.stillGraphic as typeof stillGraphic
-    return [await run(p, [1.2, 1.3], [[2, 5, 8, 11]]), await run(p, [1.3], [[2, 5, 8]])] as const
-  }, power)
-  expect([...four.uncaptured, ...three.uncaptured]).toEqual([])
-  expect(four.results[0]).toEqual([0, 0, 0])
-  expect(four.results[1]![1]).toBeGreaterThan(0)
-  expect(three.results).toEqual([[0, 0, 0]])
-})
-
-it.for(['default', 'low-power'] as const)('keeps the whole of a graphic under a zoom, which carries one side of it by less than half a pixel, on %s', async (power) => {
-  // The camera's step is 1.25 px at the column 567, left of which 8 of the row's 20 squares lie. The second zoom reaches
-  // that nowhere, and finds no graphic.
-  const [zoom, slow] = await page.evaluate(async (p) => {
-    const run = window.order.stillGraphic as typeof stillGraphic
-    return [await run(p, [0.4], [[2, 5, 8, 11]], 0.0015), await run(p, [0.4], [[2, 5, 8, 11]], 0.0004)] as const
-  }, power)
-  expect(zoom.row).toEqual([20])
-  expect(slow).toEqual({ results: [[0, 0, 0]], row: [0], uncaptured: zoom.uncaptured })
-  expect(zoom.uncaptured).toEqual([])
+it.for(['default', 'low-power'] as const)('finds under a zoom what it carries by over a pixel a look on %s', async (power) => {
+  // 4 frames of 0.001 a pixel make 1.2 px at the column 300, left of which 4 of the row's 20 squares lie.
+  const { results, uncaptured } = await still(power, { step: 0, zoom: 0.001 })
+  expect(results[0]!.row).toBe(16)
+  expect(uncaptured).toEqual([])
 })
 
 it.for(['default', 'low-power'] as const)('the stationary RGB test counts each changed pixel once on %s', async (power) => {

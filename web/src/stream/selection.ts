@@ -8,7 +8,7 @@ import { decideShot } from '../play/setting.ts'
 import { inputsOf } from '../record/index.ts'
 import { instantsOf } from '../record/timeline.ts'
 
-/** Complete frame readings plus the test for independent motion and still graphics that Auto applied before them. */
+/** Complete frame readings plus the independent motion test that Auto applied before the frame checks. */
 export type Checked = Shot & { independentShare?: number, autoRefusal?: string }
 
 const share = (percent?: number) => percent === undefined ? undefined : percent / 100

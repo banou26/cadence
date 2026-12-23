@@ -258,7 +258,7 @@ export const shotOf = (shot: Shot, fill?: Policy['fill'], display?: Size) => {
 }
 export type Moved = ReturnType<typeof shotOf> & { measureEdge?: boolean }
 
-/** What frame n's pixels near a still graphic are judged by: on each side the nearest frame, of three, whose picture lies a
+/** What frame n's pixels near a still graphic are judged by: on each side the nearest frame, of six, whose picture lies a
  * pixel or more further along. Without one the camera is too slow for the graphic to be seen moving. Measured on the
  * track's own raster, so that a display of any size takes the frames that the checks took. */
 export const keptOf = ({ tracks, lead, count, grid, zone }: Moved, n: number): Kept | undefined => {
@@ -266,7 +266,7 @@ export const keptOf = ({ tracks, lead, count, grid, zone }: Moved, n: number): K
   const track = tracks[lead]!, back = inv3(matrixOf(track, n))
   const beside: Kept['beside'] = []
   for (const side of [-1, 1]) {
-    for (let m = n + side; m >= 0 && m < count && Math.abs(m - n) <= 3; m += side) {
+    for (let m = n + side; m >= 0 && m < count && Math.abs(m - n) <= 6; m += side) {
       const a = mul(matrixOf(track, m), back)
       if (farthest(a, track.size) < 1) continue
       beside.push({ m, judge: moveOf(grid ? grid.project(a) : a) })

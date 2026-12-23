@@ -10,7 +10,7 @@ import type { Gpu, Pace } from '../device.ts'
 import type { Matrix } from '../record/track.ts'
 import type { Repair } from '../source/host.ts'
 import type { At, Band, Packer } from './submits.ts'
-import type { FrontSample } from './order.ts'
+import type { FrontSample, Look } from './order.ts'
 
 import { gpuWait } from '../completion.ts'
 import { bind, pipeline, storage, uniform } from '../device.ts'
@@ -25,7 +25,7 @@ import ranges from '../wgsl/ranges.wgsl?raw'
 import selectWgsl from '../wgsl/select.wgsl?raw'
 import stillRgb from '../wgsl/still-rgb.wgsl?raw'
 import { SERIES, SERIES_MS } from '../link/measure.ts'
-import { CH, CW, finished, frontOf, GRID, kth, noiseOf, OFF, rankOf } from './order.ts'
+import { CH, CW, finished, frontOf, GRID, kth, noiseOf, OFF, rankOf, SAMPLE } from './order.ts'
 import { AIM, CAP, learn, nextSubmit, packerFor, tell, wholeOf } from './submits.ts'
 import { kindsText, tapOn, tapSubmit } from '../stages.ts'
 
@@ -164,8 +164,6 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
   tab?: boolean, pace?: Pace, perRow?: Record<string, number>, packer?: Packer, hostNoise?: boolean, hostGrid?: boolean, readGrids?: boolean
   /** For live playback, also test stationary detail that repeats at the exact camera step. */
   periodic?: 'plain' | 'filtered'
-  /** For live playback, mark at the samples of the still track what may be a graphic over the picture (`graphic`). */
-  graphics?: boolean
 } = {}) => {
   const { device } = g
   const code = evidenceShader()
@@ -418,10 +416,6 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
     return { tau: noiseOf(lows.map((l) => l.low)), lows }
   }
 
-  /** How often each pixel was marked. The samples lie at least three frames apart: a drawing that is held for no longer
-   * than that is marked once. */
-  let noted: { times: GPUBuffer, last: number, taken: number, samples: number } | undefined
-
   let tag = 1
   /** Count both neighbours of each sample. Only the lead motion is common to all samples. */
   const fronts = async (frame: (q: number) => GPUBuffer, picks: FrontSample[], back: (n: number, m: number) => Matrix, thr: number) => {
@@ -435,8 +429,6 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
     const plan = storage(device, planOf(moves))
     const cells = storage(device, slots.length * GRID * 2 * 4)
     const units: Unit[] = []
-    const marks = opt.graphics && picks.some((p) => !p.moving)
-      ? await pipeline(device, 'evidence markGraphic', code + '\n' + graphicWgsl, constants, 'markGraphic') : undefined
     // Visit the same neighbour together. Only a new lead warp writes slot zero.
     // The grid and count offsets still refer to the original sample order.
     const sides = slots.map(({ n, m }, s) => ({ n, m, s })).sort((a, b) => a.n - b.n || a.m - b.m)
@@ -483,22 +475,6 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
         units.push({ kind: 'pairBits', rows: H, encode: (p, y0, r) => run(p, 'pairBits', [params(made, { thr, y0, rows: r, back: ob, front: of, side, grid: s * GRID, marked }), tableBuf, frame(n), frame(slots[s]!.m), plan, undefined, undefined, undefined, undefined, gridBuf, masks], W / 16, band(r)) })
       }
       units.push({ kind: 'frontCounts', rows: H, encode: (p, y0, r) => run(p, 'frontCounts', [params(made, { y0, rows: r, at: start + 16 * i }), undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, masks, counts], W / 16, band(r)) })
-      if (!marks || moving) return
-      noted ??= { times: storage(device, W * H * 4), last: -Infinity, taken: 0, samples: 0 }
-      noted.samples++
-      // A drawing shown for two or three frames stands still for that long. So a sample closer than that counts only where
-      // the camera carries the pixel by 3 px.
-      const close = n - noted.last < 3
-      if (!close) {
-        noted.last = n
-        noted.taken++
-      }
-      const { times } = noted, before = 32 * 4 * i
-      units.push({ kind: 'markGraphic', rows: H, encode: (p, y0, r) => {
-        p.setPipeline(marks)
-        p.setBindGroup(0, bind(device, marks, [params(made, { y0, rows: r, back: before, front: before + 64, at: close ? 1 : 0 }), tableBuf, undefined, frame(n), plan, undefined, undefined, undefined, undefined, undefined, masks, undefined, times]))
-        p.dispatchWorkgroups(W / 16, band(r))
-      } })
     })
     const reads: [GPUBuffer, number][] = [[counts, counts.size]]
     if (grid && opt.readGrids) reads.push([gridBuf, gridBuf.size])
@@ -517,27 +493,44 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
     })
   }
 
-  /** The pixels of a graphic that keeps its place over the moving picture: carried by a pixel or more at two samples, by
-   * half a pixel or more at four, by 3 px or more at two neighbouring ones, or by a pixel at the only sample of a shot too
-   * short for two. Text, a logo or black bars stand still at most samples, a drawing at a few in any one place: with over
-   * half of the pixels marked at two samples and at half of them or more, `zone` has a bit for each block of 16 x 16 near
-   * it, and near what is marked as often but carried by less. */
-  const graphic = async (): Promise<{ pixels: number, zone?: Uint32Array }> => {
-    if (!noted) return { pixels: 0 }
-    const { times, taken, samples } = noted
-    const pipe = await pipeline(device, 'evidence countGraphic', code + '\n' + graphicWgsl, constants, 'countGraphic')
-    const counts = storage(device, 4 * (2 + 256))
-    const made = [counts]
-    // Blocks begin at a whole multiple of 16 rows, so the bands count rows of blocks.
-    const units: Unit[] = [{ kind: 'countGraphic', rows: Math.ceil(H / 16), encode: (p, y0, r) => {
-      p.setPipeline(pipe)
-      p.setBindGroup(0, bind(device, pipe, [params(made, { y0: 16 * y0, at: 2 * Math.min(2, taken), marked: Math.max(2, Math.ceil(samples / 2)) }), undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, counts, times]))
-      p.dispatchWorkgroups(W / 16, r)
-    } }]
-    const words = new Uint32Array(await execute(units, made, [[counts, counts.size]])), pixels = words[0]!
-    return { pixels, ...(2 * words[1]! > pixels && { zone: around(words.subarray(2)) }) }
+  /** The pixels of a graphic that keeps its place over the moving picture (src/wgsl/graphic.wgsl), and as `zone` a bit for each
+   * block of 16 x 16 near them. `looks` are the pairs of frames to compare (src/gate/order.ts `looksOf`), and `step(n, m)` is the lead's
+   * step from frame n to m. `held` is waited on before each eight looks. */
+  const graphic = async (
+    frame: (q: number) => GPUBuffer, looks: readonly Look[], step: (n: number, m: number) => Matrix, held?: (looks: readonly Look[]) => Promise<void>,
+  ): Promise<{ pixels: number, zone?: Uint32Array }> => {
+    if (!looks.length) return { pixels: 0 }
+    const [mark, count] = await Promise.all((['markGraphic', 'countGraphic'] as const).map((e) =>
+      pipeline(device, `evidence ${e}`, code + '\n' + graphicWgsl, constants, e)))
+    const marks = storage(device, W * H * 4)
+    let words = new Uint32Array(1)
+    try {
+      for (let i = 0; i < looks.length; i += SAMPLE) {
+        const batch = looks.slice(i, i + SAMPLE)
+        await held?.(batch)
+        const ways = batch.flatMap(([n, m], k) => [{ n, m, slot: i + k }, { n: m, m: n, slot: i + k }])
+        const plan = storage(device, planOf(ways.map(({ n, m }) => step(n, m)))), counts = storage(device, 4 * (1 + 256))
+        const made = [plan, counts]
+        const units: Unit[] = ways.map(({ n, m, slot }, k) => ({ kind: 'markGraphic', rows: H, encode: (p, y0, r) => {
+          p.setPipeline(mark!)
+          p.setBindGroup(0, bind(device, mark!, [params(made, { y0, rows: r, back: 32 * k, slot }), tableBuf, frame(n), frame(m), plan, ...Array<undefined>(7), marks]))
+          p.dispatchWorkgroups(W / 16, band(r))
+        } }))
+        // The last count has every look. Blocks begin at a whole multiple of 16 rows, so the bands count rows of blocks.
+        units.push({ kind: 'countGraphic', rows: Math.ceil(H / 16), encode: (p, y0, r) => {
+          p.setPipeline(count!)
+          p.setBindGroup(0, bind(device, count!, [params(made, { y0: 16 * y0, at: looks.length }), ...Array<undefined>(10), counts, marks]))
+          p.dispatchWorkgroups(W / 16, r)
+        } })
+        words = new Uint32Array(await execute(units, made, [[counts, counts.size]]))
+      }
+    } finally {
+      marks.destroy()
+    }
+    const pixels = words[0]!
+    return { pixels, ...(pixels && { zone: around(words.subarray(1)) }) }
   }
 
-  const destroy = () => { for (const b of [tableBuf, tmp, warped, diff, masks, rows, resolved, noted?.times]) b?.destroy(); query?.destroy() }
+  const destroy = () => { for (const b of [tableBuf, tmp, warped, diff, masks, rows, resolved]) b?.destroy(); query?.destroy() }
   return { noise, fronts, outside, graphic, stats, destroy }
 }

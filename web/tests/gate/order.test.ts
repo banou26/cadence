@@ -4,7 +4,7 @@ import type { Track } from '../../src/record/track.ts'
 import { describe, expect, it } from 'vite-plus/test'
 
 import { IDENTITY, matrixOf } from '../../src/record/track.ts'
-import { apartOf, apartShare, AUTO_LAYERS, CH, colourMotion, CW, finished, frontOf, GRID, kth, lasting, leadOf, meanOf, noiseOf, noisePairs, orderOf, rankOf, shareOf, sharesOf, sharesPlan, speedOf, stepBetween, stepOf } from '../../src/gate/order.ts'
+import { apartOf, apartShare, AUTO_LAYERS, CH, colourMotion, CW, finished, frontOf, GRID, kth, leadOf, looksOf, meanOf, noiseOf, noisePairs, orderOf, rankOf, shareOf, sharesOf, sharesPlan, speedOf, stepBetween, stepOf } from '../../src/gate/order.ts'
 import { caseOf, ORDER_CASES, pairsOf, tauOf, tracksOfCase } from './order-golden.ts'
 
 // The host of the order (src/gate/order.ts, the host's part of src/gate/evidence.ts): each rule at its edge on made up
@@ -72,8 +72,22 @@ describe('the order on made up tracks', () => {
     // under 8 frames apart: every one
     expect(apartOf(panning(6, 1), panning(6, 0)).picks).toEqual([1, 2, 3, 4])
   })
-  it('a move lasts as many frames as it has steps, and through the drawings it holds for two or three', () => {
-    expect([[], [1, 2, 3, 4], [1, 3, 5, 7], [1, 4, 7, 10], [1, 2, 90, 91]].map(lasting)).toEqual([0, 4, 7, 10, 6])
+  it('the looks for a graphic: a twelfth of the shot apart, 4 to 20 frames, and one at its end', () => {
+    expect(looksOf(panning(120, 1))).toEqual([...Array.from({ length: 12 }, (_, k) => [10 * k, 10 * k + 4]), [115, 119]])
+    expect(looksOf(panning(13, 1))).toEqual([[0, 4], [4, 8], [8, 12]])
+    expect(looksOf(panning(360, 1)).map(([n]) => n)).toEqual([...Array.from({ length: 18 }, (_, k) => 20 * k), 355])
+    // none at the end that would begin before the last one ended
+    expect(looksOf(panning(16, 1))).toEqual([[0, 4], [4, 8], [8, 12]])
+    expect(looksOf(panning(5, 1))).toEqual([[0, 4]])
+    expect(looksOf(panning(4, 9))).toEqual([])
+  })
+  it('a look for a graphic: four frames or more, twelve at most, by which the corner that moves most came 2.5 px', () => {
+    expect(looksOf(panning(60, 0.625))[1]).toEqual([5, 9])
+    expect(looksOf(panning(60, 0.62))[1]).toEqual([5, 10])
+    expect(looksOf(panning(60, 0.21)).slice(0, 3)).toEqual([[0, 12], [12, 24], [24, 36]])
+    expect(looksOf(panning(60, 0.2))).toEqual([])
+    // a camera that rests for 50 frames, then moves by 1 px a frame
+    expect(looksOf(panning(80, 1, 0, 0.1, 50))).toEqual([[41, 53], [53, 57], [60, 64], [67, 71], [74, 78]])
   })
   it('the share: the median of the sampled means, the mean of the two middle ones', () => {
     expect(shareOf([0.001, 0.003, 0.002])).toBe(0.002)

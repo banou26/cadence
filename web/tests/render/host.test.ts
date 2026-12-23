@@ -75,13 +75,13 @@ describe('a graphic kept in place: the frames that tell it from the picture', ()
   const pan = (step: number, every = 1) => shot((n) => [1, 0, step * every * Math.floor(n / every), 0, 1, 0, 0, 0, 1])
   const besideOf = (s: ReturnType<typeof shot>, n: number) => keptOf(s, n)?.beside.map((b) => b.m)
 
-  it('takes on each side the nearest frame a pixel or more further along, within three', () => {
+  it('takes on each side the nearest frame a pixel or more further along, within six', () => {
     expect(besideOf(pan(1.01), 5)).toEqual([4, 6])
     expect(besideOf(pan(0.99), 5)).toEqual([3, 7])
-    expect(besideOf(pan(0.34), 5)).toEqual([2, 8])
-    expect(besideOf(pan(0.33), 5)).toBeUndefined()
-    expect(besideOf(pan(0.34), 1)).toEqual([4])
-    expect(besideOf(pan(0.34), 18)).toEqual([15])
+    expect(besideOf(pan(0.17), 7)).toEqual([1, 13])
+    expect(besideOf(pan(0.16), 7)).toBeUndefined()
+    expect(besideOf(pan(0.17), 5)).toEqual([11])
+    expect(besideOf(pan(0.17), 14)).toEqual([8])
     // a picture that moves every second frame: past the frame that shows it unmoved
     expect(besideOf(pan(1.01, 2), 4)).toEqual([3, 6])
     expect(besideOf(pan(1.01, 2), 5)).toEqual([3, 6])
@@ -104,7 +104,7 @@ describe('a graphic kept in place: the frames that tell it from the picture', ()
   })
 
   it('is in every plan of a source frame or in none, and only with a graphic', () => {
-    for (const s of [pan(0.34), pan(1.5), pan(0.2)]) {
+    for (const s of [pan(0.17), pan(1.5), pan(0.1)]) {
       for (let n = 0; n < 20; n++) {
         const has = [-0.4, -0.2, 0, 0.2, 0.4].map((f) => !!planOf(s, n + f).kept)
         expect(has, `frame ${n}`).toEqual(has.map(() => !!keptOf(s, n)))

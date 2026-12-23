@@ -25,12 +25,6 @@ export const AUTO_SHARE = 0.03
  * with credits, lyrics, a caption, name plates, black bars, lights or figures the camera follows had over 4,400, the others
  * 204 at most. */
 export const GRAPHIC = 256
-/** Frames of camera move, six seconds, past which the SAMPLE samples can miss a second credit that is shown for a second and
- * a half: it would shake beside the one kept in place. */
-export const LONG = 18 * SAMPLE
-/** How many frames a move lasts that takes a step at each of these. A camera drawn on twos or threes moves in between too. */
-export const lasting = (steps: readonly number[]) => steps.reduce((sum, n, i) => sum + Math.min(3, n - (steps[i - 1] ?? n - 1)), 0)
-
 /** The step of a track from frame n to n + 1 (M(n + 1) M(n)^-1). */
 export const stepOf = (track: Track, n: number) => mul(matrixOf(track, n + 1), inv3(matrixOf(track, n)))
 
@@ -224,6 +218,30 @@ export const frontOf = (c: ArrayLike<number>, alone: boolean) => {
 
 /** M(m) M(n)^-1 of a track's matrices (a step from frame n to frame m). */
 export const stepBetween = (ms: (q: number) => Matrix, n: number, m: number): Matrix => mul(ms(m), inv3(ms(n)))
+
+/** Two frames of a shot that live Auto compares to find a graphic. */
+export type Look = readonly [number, number]
+/** The looks at a shot (src/gate/evidence.ts `graphic`): they begin a twelfth of it apart, 4 to 20 frames, and one more comes as
+ * late as it can, for a text that shows only at the end. A look ends 4 frames after it begins, since a drawing can be held for three, or
+ * up to 12, where the lead has carried the corner that moves most by 2.5 px. None begins before the last one ended. */
+export const looksOf = (lead: Track) => {
+  const every = clip(Math.ceil(lead.frames / 12), 4, 20)
+  const all: Look[] = []
+  for (let n = 0; n < lead.frames; n++) {
+    for (let m = n + 4; m < Math.min(lead.frames, n + 13); m++) {
+      if (farthest(stepBetween((q) => matrixOf(lead, q), n, m), lead.size) < 2.5 ** 2) continue
+      all.push([n, m])
+      break
+    }
+  }
+  let next = 0, ended = 0
+  return all.filter(([n, m], i) => {
+    if (n < (i === all.length - 1 ? ended : next)) return false
+    next = Math.max(m, n + every)
+    ended = m
+    return true
+  })
+}
 
 /** (wire3, Part B 4) cli.shares, one port for the shadow and the harness: what it reads (the plan: the lead, tau's
  * track (most support, the first of equals), tau's pairs, each other track's sampled frames, and the frames all of

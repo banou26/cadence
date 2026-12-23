@@ -30,7 +30,7 @@ import { displayLead, feedOf, frameOffset, timeAt } from './window.ts'
 
 const SUBMIT_MS = 12
 
-/** Only the shot geometry and colour evidence survive a refusal for independent motion or a still graphic. */
+/** Only the shot geometry and colour evidence survive a refusal for independent motion. */
 export type Deferred = { span: GateAsk['span'], linked: Linked, share: number, reason: string }
 export type Decision = {
   first: number, last: number, reason: string, shot?: Shot, checked?: Checked, independentShare?: number

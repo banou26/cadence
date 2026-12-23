@@ -250,69 +250,57 @@ export const motionContrast = async (power: Power) => {
   }
 }
 
-/** What `graphic` counts of squares over a flat picture, for a camera step of so many px a frame. The still track is
- * sampled at frames 2 and 6, then at 10 and 12, another track at frame 9. Each square has a block of 16 x 16 for itself. On the
- * right a bar stands still whose edge lies between two blocks: 16 pixels in each of them, 8 in those the frame cuts. With
- * `zoom` the camera's step also grows by that much a pixel to the right. For each step: the count before the first
- * sample, the count after the last, and the blocks of the zone to keep in place; `row`, how many of the 20 that always
- * stand still lie in it. */
-export const stillGraphic = async (power: Power, steps: number[], batches = [[2, 6], [10, 12]], zoom = 0) => {
+/** What `graphic` counts of squares over a flat picture that the camera carries by `step` px a frame and `zoom` more for each
+ * pixel to the right. Look k compares the frames 10 k and 10 k + 4, and a square is drawn in both at the looks `at`. Each has a
+ * block of 16 x 16 for itself. On the right a bar stands still whose edge lies between two blocks: 16 pixels in each of them, 8 in those
+ * the frame cuts. Gives the pixels, the blocks of the zone to keep in place, and `row`: how many of the 20 squares that always stand
+ * still lie in it. */
+export const stillGraphic = async (power: Power, runs: { step: number, looks?: number, zoom?: number }[]) => {
   const g = await gpu(power)
-  const always = [1, 13] as const
-  const at = (column: number, row: number) => [16 * column + 4, 16 * row + 4] as const
-  type Square = { x: number, y: number, size?: number, level?: number, frames: readonly [number, number] }
-  const squares: Square[] = [
-    // 20 that stand still all the time, and 2 at the foot of the picture that do so at two samples: 28 pixels of outline each
-    ...Array.from({ length: 20 }, (_, i) => ({ x: at(4 + 4 * i, 40)[0], y: at(0, 40)[1], frames: always })),
-    ...[4, 8].map((c) => ({ x: at(c, 66)[0], y: at(0, 66)[1], frames: [1, 7] as const })),
-    // 12 pixels of outline, seen at one sample, and seen again only two frames later (from 7.5 px a step that is enough)
-    ...Array.from({ length: 20 }, (_, i) => ({ x: at(4 + 4 * i, 48)[0], y: at(0, 48)[1], size: 4, frames: always })),
-    ...[4, 8].map((c) => ({ x: at(c, 52)[0], y: at(0, 52)[1], frames: [5, 7] as const })),
-    ...[4, 8].map((c) => ({ x: at(c, 56)[0], y: at(0, 56)[1], frames: [9, 13] as const })),
-    // as soft as 20 codes
-    ...Array.from({ length: 20 }, (_, i) => ({ x: at(4 + 4 * i, 60)[0], y: at(0, 60)[1], level: 20_000 + 20 * 257, frames: always })),
-    // drawn on twos: in place since the frame before each sample, a camera step of 16 px further in the frame after it
-    ...[4, 12].flatMap((c) => [[1, 2, c], [3, 4, c + 1], [5, 6, c], [7, 8, c + 1]].map(([a, b, column]) =>
-      ({ x: at(column!, 20)[0], y: at(0, 20)[1], frames: [a!, b!] as const }))),
-    // redrawn at another place for each sample
-    ...[[1, 3], [5, 7], [9, 11]].map(([a, b], i) => ({ x: at(4 + 4 * i, 12)[0], y: at(0, 12)[1], frames: [a!, b!] as const })),
+  type Square = { column: number, row: number, at?: readonly number[], size?: number, level?: number, change?: number }
+  const line = (n: number, row: number, more: Omit<Square, 'column' | 'row'> = {}): Square[] => Array.from({ length: n }, (_, i) => ({ column: 4 + 4 * i, row, ...more }))
+  const squares = [
+    ...line(20, 8), // 28 pixels of outline each
+    ...line(2, 14, { at: [0, 1] }), ...line(3, 20, { at: [0, 2] }), ...line(4, 26, { at: [1] }), ...line(5, 32, { at: [7, 8] }),
+    ...line(20, 38, { size: 4 }), // 12 pixels of outline
+    ...line(20, 44, { level: 20_000 + 20 * 257 }), // as soft as 20 codes
+    ...line(6, 50, { change: 7 * 257 }), ...line(20, 56, { change: 9 * 257 }), // grain, or a light that changes
   ]
-  const results = [], row: number[] = []
-  for (const step of steps) {
-    const card = await orderOn(g, units16(), { graphics: true })
+  const results = []
+  for (const { step, looks = 3, zoom = 0 } of runs) {
+    const card = await orderOn(g, units16())
     const frames = new Map<number, GPUBuffer>()
     const frame = (n: number) => {
       const made = frames.get(n)
       if (made) return made
       const pixels = new Uint16Array(W * H * 4).fill(20_000)
-      // the last one moves with the camera
-      const camera: Square = { x: 200 + Math.round(step * n), y: at(0, 16)[1], frames: always }
-      for (const { x, y, size = 8, level = 50_000, frames: [a, b] } of [...squares, camera]) {
-        if (n < a || n > b) continue
+      const draw = (x: number, y: number, size: number, level: number) => {
         for (let r = y; r < y + size; r++) pixels.fill(level, (r * W + x) * 4, (r * W + x + size) * 4)
       }
-      if (n >= always[0] && n <= always[1]) for (let r = 0; r < H; r++) pixels.fill(50_000, (r * W + 16 * 105) * 4, (r + 1) * W * 4)
+      for (const { column, row, at, size = 8, level = 50_000, change = 0 } of squares) {
+        if (!at || at.includes(Math.floor(n / 10))) draw(16 * column + 4, 16 * row + 4, size, level + (n % 10 ? change : 0))
+      }
+      draw(200 + Math.round(step * n), 16 * 62 + 4, 8, 50_000) // moves with the camera
+      for (let r = 0; r < H; r++) pixels.fill(50_000, (r * W + 16 * 105) * 4, (r + 1) * W * 4)
       const buffer = storage(g.device, pixels)
       frames.set(n, buffer)
       return buffer
     }
-    const still = () => [1, 0, 0, 0, 1, 0, 0, 0, 1]
-    const camera = (n: number, m: number) => [1 + zoom * (m - n), 0, step * (m - n), 0, 1, 0, 0, 0, 1]
+    const batches: number[] = []
     try {
-      const before = (await card.graphic()).pixels
-      for (const batch of batches) {
-        await card.fronts(frame, [...batch.map((n) => ({ n, step: still, moving: false })), { n: 9, step: still, moving: true }], camera, 0.02)
-      }
-      const { pixels, zone } = await card.graphic()
+      const { pixels, zone } = await card.graphic(frame, Array.from({ length: looks }, (_, k) => [10 * k, 10 * k + 4] as const),
+        (n, m) => [1 + zoom * (m - n), 0, step * (m - n), 0, 1, 0, 0, 0, 1], async (batch) => { batches.push(batch.length) })
       const kept = (i: number) => zone ? zone[i >> 5]! >>> (i & 31) & 1 : 0
-      results.push([before, pixels, Array.from({ length: 256 * 32 }, (_, i) => kept(i)).reduce((a, b) => a + b)])
-      row.push(squares.slice(0, 20).reduce((sum, { x, y }) => sum + kept((y >> 4) * (W / 16) + (x >> 4)), 0))
+      results.push({
+        pixels, blocks: Array.from({ length: 256 * 32 }, (_, i) => kept(i)).reduce((a, b) => a + b), batches,
+        row: squares.slice(0, 20).reduce((sum, { column, row }) => sum + kept(row * (W / 16) + column), 0),
+      })
     } finally {
       card.destroy()
       for (const b of frames.values()) b.destroy()
     }
   }
-  return { results, row, uncaptured: [...g.uncaptured] }
+  return { results, uncaptured: [...g.uncaptured] }
 }
 
 /** Stationary RGB test on three strips, including a colour change at equal luma and one just below the bound. */

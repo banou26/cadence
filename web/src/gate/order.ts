@@ -221,11 +221,12 @@ export const stepBetween = (ms: (q: number) => Matrix, n: number, m: number): Ma
 /** Two frames of a shot that live Auto compares to find a graphic. */
 export type Look = readonly [number, number]
 /** The looks at a shot (src/gate/evidence.ts `graphic`), 30 at most: each begins where the last one ended, or later when the camera
- * rested, and one more ends with the move. The two frames lie 4 apart or more, since a drawing can be held for three, or as far as a
- * shorter shot goes, and so far that the lead carried the corner that moves most by 2.5 px. */
+ * rested, and one more ends after the move, to see a text that comes just before the end and stays. The two frames lie 4 apart or more,
+ * since a drawing can be held for three, or as far as a shorter shot goes, and so far that the lead carried the corner that moves most
+ * by 2.5 px. */
 export const looksOf = (lead: Track) => {
   const held = runs(lead), looks: Look[] = []
-  const every = Math.min(Math.max(4, Math.ceil(lead.frames / 30)), lead.frames - 1), last = Math.max(every, held.at(-1)![0])
+  const every = Math.min(Math.max(4, Math.ceil(lead.frames / 30)), lead.frames - 1), last = Math.min(held.at(-1)![0] + every, lead.frames - 1)
   const far = (n: number, m: number) => farthest(stepBetween((q) => matrixOf(lead, q), n, m), lead.size) >= 2.5 ** 2
   for (let m = every, ended = 0; m <= last; m++) {
     if (m < last && (m < ended + every || !far(ended, m))) continue
@@ -236,7 +237,8 @@ export const looksOf = (lead: Track) => {
     ended = m
   }
   if (lead.model === 'translation') return looks
-  // Near its centre a zoom or a turn moves the picture less. A look then takes four steps of the lead, which on threes are 12 frames.
+  // Near its centre a zoom or a turn moves the picture less. A look then takes four steps of the lead, which on threes are 12 frames,
+  // also over a rest.
   const steps = (n: number, m: number) => held.filter(([first]) => first > n && first <= m).length
   return looks.map(([n, m], k): Look => {
     while (k > 0 && steps(n, m) < 4) n = looks[--k]![0]

@@ -73,7 +73,7 @@ describe('the order on made up tracks', () => {
     // under 8 frames apart: every one
     expect(apartOf(panning(6, 1), panning(6, 0)).picks).toEqual([1, 2, 3, 4])
   })
-  it('the looks for a graphic: each begins where the last one ended, and one ends with the move', () => {
+  it('the looks for a graphic: each begins where the last one ended, and one ends after the move', () => {
     const chain = (n: number, every: number) => Array.from({ length: n }, (_, k) => [every * k, every * (k + 1)])
     expect(looksOf(panning(24, 1))).toEqual([...chain(5, 4), [19, 23]])
     expect(looksOf(panning(25, 1))).toEqual(chain(6, 4))
@@ -93,17 +93,27 @@ describe('the order on made up tracks', () => {
     expect(looksOf(panning(60, 0.04))).toEqual([])
     // it rests for 50 frames, then moves by 1 px a frame
     expect(looksOf(panning(62, 1, 0, 0.1, 50))).toEqual([[49, 53], [53, 57], [57, 61]])
-    // it stops at frame 10
-    const stop = panning(40, 1)
-    for (let k = 10; k < 40; k++) stop.matrices![9 * k + 2] = 10
-    expect(looksOf(stop)).toEqual([[0, 4], [4, 8], [6, 10]])
+    // it stops at a frame: the last look ends in the rest, also where the move is shorter than a look, or the shot ends before
+    const stops = (frames: number, dx: number, at: number) => ({ ...panning(frames, dx), matrices: panning(frames, dx).matrices!.map((v, i) => i % 9 === 2 ? Math.min(v, dx * at) : v) })
+    expect(looksOf(stops(40, 1, 10))).toEqual([[0, 4], [4, 8], [7, 14]])
+    expect(looksOf(stops(40, 9, 2))).toEqual([[0, 4], [1, 6]])
+    expect(looksOf(stops(12, 1, 10))).toEqual([[0, 4], [4, 8], [7, 11]])
+    expect(looksOf(stops(240, 1, 100)).at(-1)).toEqual([97, 108])
+    // drawn on threes, also with fewer than four steps in a look
+    const threes = panning(17, 3)
+    expect(looksOf({ ...threes, matrices: threes.matrices!.map((v, i) => i % 9 === 2 ? v - v % 9 : v) })).toEqual([[0, 4], [4, 8], [8, 12], [12, 16]])
   })
   it('a look at a zoom takes four steps of the lead, and begins where an earlier one did', () => {
-    const zoom = (frames: number, every: number): Track => ({ ...panning(frames, 1), model: 'similarity',
-      matrices: Float64Array.from(Array.from({ length: frames }, (_, n) => [1 + 0.003 * (n - n % every), 0, 0, 0, 1 + 0.003 * (n - n % every), 0, 0, 0, 1]).flat()) })
-    expect(looksOf(zoom(17, 1))).toEqual([[0, 4], [4, 8], [8, 12], [12, 16]])
-    expect(looksOf(zoom(17, 2))).toEqual([[0, 4], [0, 8], [4, 12], [8, 16]])
-    expect(looksOf(zoom(28, 3))).toEqual([[0, 4], [0, 8], [0, 12], [4, 16], [8, 20], [12, 24], [16, 27]])
+    const zoom = (steps: number[], model: Track['model'] = 'similarity'): Track => ({ ...panning(steps.length, 1), model,
+      matrices: Float64Array.from(steps.flatMap((k) => [1 + 0.003 * k, 0, 0, 0, 1 + 0.003 * k, 0, 0, 0, 1])) })
+    const on = (frames: number, every: number) => Array.from({ length: frames }, (_, n) => n - n % every)
+    expect(looksOf(zoom(on(17, 1)))).toEqual([[0, 4], [4, 8], [8, 12], [12, 16]])
+    expect(looksOf(zoom(on(17, 2), 'homography'))).toEqual([[0, 4], [0, 8], [4, 12], [8, 16]])
+    expect(looksOf(zoom(on(28, 3)))).toEqual([[0, 4], [0, 8], [0, 12], [4, 16], [8, 20], [12, 24], [16, 27]])
+    // it rests for four frames first
+    expect(looksOf(zoom([0, 0, 0, 0, 1, 2, 3, 3, 4, 5, 6, 7, 8]))).toEqual([[0, 4], [0, 8], [8, 12]])
+    // also over a rest
+    expect(looksOf(zoom([0, 1, 2, 3, 4, 4, 4, 4, 4, 4, 4, 4, 5, 6, 7, 8]))).toEqual([[0, 4], [0, 12], [11, 15]])
   })
   it('two looks show a graphic where they cover half a second, or beside a cut or a rest of the camera', () => {
     const pairs = (...looks: [number, number][]) => lastingOf(looks).toString(2)

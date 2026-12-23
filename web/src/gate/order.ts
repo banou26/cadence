@@ -21,8 +21,8 @@ export const AUTO_LAYERS = false
  * analysis raster's width or height. */
 export const AUTO_SHARE = 0.03
 /** More pixels than this that keep their place over the moving picture are a graphic (src/gate/evidence.ts `graphic`), which live
- * Auto keeps in place. In 28 shots of eight episodes the credits, lyrics, captions, titles and black bars had 2,100 or more.
- * Parts of drawings that stand for half a second had 2,200 at most, and keeping them costs little. A small logo can have 300. */
+ * Auto keeps in place. In 28 shots of eight episodes the credits, lyrics, captions, titles and black bars had 2,200 or more.
+ * Parts of drawings that stand for half a second had 3,100 at most, and keeping them can hold pictures. A small logo can have 300. */
 export const GRAPHIC = 256
 /** The step of a track from frame n to n + 1 (M(n + 1) M(n)^-1). */
 export const stepOf = (track: Track, n: number) => mul(matrixOf(track, n + 1), inv3(matrixOf(track, n)))

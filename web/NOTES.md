@@ -11970,25 +11970,24 @@ where it is and move only the picture behind it (`compare`, `label` and
 
 Eighteen scenes went through the player on a Radeon 890M: the fifteen of
 the table above, and three in which something stands still that is no graphic.
-Those three convert as before, with nothing held. Of the fifteen, four
-convert now:
+Those three convert as before, with nothing held. Of the fifteen, these
+four convert with their text in place:
 
 | Shot | What keeps its place | Camera, px a frame | Pictures held |
 | --- | --- | ---: | ---: |
 | Log Horizon 01, 22:50.9 | song lyrics | 4, slowing down to 0 | 45 of 290 |
-| Wistoria S2 01, 1:46.1 | credits | 1.4 | 46 of 168 |
-| Tongari Boushi 01, 0:38.1 | credits | up to 19, in 72 of 228 frames | 79 of 570 |
+| Wistoria S2 01, 1:46.1 | credits | 1.4 | 51 of 168 |
+| Tongari Boushi 01, 0:38.1 | credits | up to 19, in 72 of 228 frames | 80 of 570 |
 | Overgeared 12, 8:08.8 | a caption | 2.6 | 21 of 207 |
 
-Four stay original because over half of their pictures would be held: the
-credits of Re:Zero S3 04 at 0:06.8 (12 px a frame) and three pans under
-black bars (Yani Neko 01 at 2:47.8 and 16:21.7, Wistoria S2 01 at 18:45.2: 3, 6
-and 8 px). The other seven are left alone because their graphic was found
-at fewer than half of the samples. Five of them show drawings or
-light. Two are credits. Those of Overgeared 12 at 23:21.3 leave before the camera
-stops, and their marks look the same as those of the light beams in Wistoria S2 01
-at 1:07.8, so no rule tells them apart. At 1:16.8 of the same episode the camera is
-misread for nine frames.
+Of the other eleven four convert too, with the looks and the count of the next two sections
+(on an Apple GPU): Yani Neko 01 at 2:47.8 under black bars with nothing held, the two boys of Tongari Boushi
+01 at 12:04.4 with 60 of 225 pictures held, the beams of light in Wistoria S2 01 at 1:07.8 with 4 of 135, and the
+name plates of Log Horizon 01 at 20:10.7 with 15 of 270. Five stay original because over half of their
+pictures would be held: the credits of Re:Zero S3 04 at 0:06.8 (12 px a frame) and of Overgeared 12 at
+1:16.8, the falling figure there at 3:22.4, and two pans under black bars (Yani Neko 01 at 16:21.7 and
+Wistoria S2 01 at 18:45.2, 6 and 8 px a frame). In Overgeared 12 at 23:21.3 the move changes too
+little to gain anything, and in Log Horizon 01 at 0:20.4 the player reads over 3 percent.
 
 503 shown in-between pictures of the four scenes were drawn again and held
 against the three nearest source frames. A pixel is known where two of
@@ -12029,10 +12028,6 @@ The reviews found what the scenes above do not show:
   be wrong, and the gate skipped its windows there. So it never saw the doubt: in a made up
   zoom of 0.2% a frame about the corner 20 of 42 shown pictures had over 16 such pixels
   in a window. With them that shot stays original.
-- The eight samples of a long shot lie so far apart that they can miss a second
-  credit, which would shake beside the first. A shot with a graphic stays original
-  when its camera moves for over 144 frames. A drawing that is held for two or
-  three frames counts in full.
 - Where the camera moves far between two drawings, chance decides what stands. Dark
   ground beside a text can look alike in place while its step on hides behind the text.
   It then stood still in patches. And from about 32 px a step the text was moved past
@@ -12043,62 +12038,8 @@ The reviews found what the scenes above do not show:
   doubted now. Of the eighteen real scenes one has longer steps, and it stays original
   either way.
 
-What is still missed: a text that fewer than two samples see, and the edge of a
-half transparent plate where it lies far from its text. The camera carries it.
-In a move of ten seconds the samples lie 30 frames apart. A text that shows for two
-and a half seconds of it can be missed, and one that shows for five under a camera
-of 1.25 to 2.5 px a frame, which needs four samples. In a shot of 17 frames or
-fewer the samples are neighbours and only three of them count, so under such a camera
-a text is not found there at all. In one of 24 frames the last sample is frame 15,
-and a text that comes at frame 6 is not found either. In one of 33 it is frame 22.
-Such a text rides by as much as the camera moves it: in made up scenes by 0.9 px at 2 px
-a frame, by 2.9 at 7 and by 5.9 at 14. A camera that slows to a stop moves by a pixel in
-few frames. From 2.4 px a frame to a stop at frame 24 the samples are frames 1 to 8, and
-only three of them count. A text that stands for the whole shot then rides by up to
-1 px, however long the shot is. Samples spread over the whole move found the text in all
-six such scenes tried. But they also decide the share, which is compared with the
-reference, so the check needs frames of its own.
-
-None of the eight episodes has such a case. Of 468 pans studied 56 last over 144
-frames, and ten of those show a text for a part of the shot. In three the camera
-carries it by half a pixel or more, and all three were found. In the other seven
-the camera takes 1.2 px a frame at most while it shows. Three pictures of each of the
-248 shots under 0.5% show a text that stands still in seven of them, with the camera
-no faster than that, and black bars in three, along which it moves.
-
-A kept text also rides at the end of a pan drawn on threes that slows to under a pixel in
-three frames: by up to 0.5 px in a made up one, by 0.05 px at most in twelve real
-scenes. No frame within three then lies a pixel further along, and nothing tells the
-text from the picture. Six frames would do (0.2 px).
-
-An inner section of a shot over 360 frames is judged in a window of 168. So
-under a steady graphic it is always over the limit of 144 frames, and only the first
-section and a last one of up to 122 frames convert.
-
-A graphic that shows for only a part of the move is marked at fewer than half
-of the samples, so it cannot be kept. The share of what stands still is the
-median of the samples and can read 0 there: a credit on 1.5% of the picture, for
-two seconds of a pan of six, is seen by two or three samples of eight. The last
-review before the release found that such a shot converted, and that the credit
-would shake. A graphic that cannot be kept now leaves the shot original whatever its
-share.
-
-Under 0.5% that finds no text, but costs little. Of 248 such shots of eight episodes
-the player marked seven. Two kept their marks in place: an armoured arm, where 37 of
-110 pictures are held, 12 of them wrong until now, and caps of soldiers further
-off, where 36 of 160 are held for nothing. One gains nothing either way. Three stay
-original, 3.4 seconds together: a jolt of the camera, a pan of ten frames under
-flashing light, and a fast zoom over a crowd. That one alone would convert if a share
-of 0.5% at one sample were asked for. The seventh stays original with good reason: in
-Mushoku Tensei S2 01 at 19:03 a still picture fades in while the camera moves by 3.8 px
-a frame, and its drawings would have shaken by up to 1.5 px.
-
-A zoom carries one side of a text less than the other. In Overgeared 12 at 1:16.8,
-as a video of 720p, a slow zoom carried the first three letters of a credit by half a
-pixel or more. They were kept in place, and the rest, just under that, rode the camera
-by up to 0.53 px each way. Once there is a graphic, every pixel that stands still
-at half of the samples belongs to it now, whatever the camera would do to it. In 70
-shown pictures the letters move by 0.001 px at most.
+What is still missed: the edge of a half transparent plate where it lies far from its text. The
+camera carries it.
 
 A picture wider than 1920 or higher than 1080 is drawn at its own size, but judged at
 1080p, where film grain is weaker. With a grain of 5 codes in each pixel of a 4K picture
@@ -12146,6 +12087,134 @@ Tried and left out:
 - Keeping the source frame's pixel first where the place hardly changes, or
   refusing a lent pixel that differs from it by more than the source does in place.
   Neither gains anything in seven made up scenes.
+
+## Still text at any time of a shot, 23 December 2026
+
+The check for a still graphic took what the eight samples of the independent share
+saw. So it missed a text that shows for a part of the move, one that comes after the
+last sample, and one that a slow camera carries by under a pixel between two frames (the
+section before this one). Seven converted shots of the eight episodes had such a text, which
+shook by 0.27 to 0.45 px. Now the check has looks of its own (`looksOf` and `lastingOf` in
+[order.ts](src/gate/order.ts), [graphic.wgsl](src/wgsl/graphic.wgsl), the rule in
+[DESIGN.md](../DESIGN.md)). They take 16 ms of an Apple GPU for a shot, 48 at most. What they
+find is always kept in place. The refusal for a graphic and the limit of 144 frames are
+gone: a picture that cannot be mended is held, and a shot of which over half is held
+stays original.
+
+How long a drawing stands decides what is text. Of 28 real shots with marks 14 have a text or
+black bars and 14 have none. A model in numpy that counts what the card counts gives:
+
+| Marked at | Of the 14 shots without a text, a drawing gets into the zone in |
+| --- | ---: |
+| any look | 13 |
+| two looks in a row | 9 |
+| looks in a row over 12 frames, or two beside a cut or a rest of the camera | 6 |
+
+Each of them finds all 14 texts. Two overlapping looks of twice the length mark a drawing in
+all 14 shots, and two of three frames in nine (both with the first form of the mark, below). Looks over
+5 px and not 2.5 find more of a faint title, and lose a magic circle that fades after 12
+frames.
+
+The first form of the mark asked for the same colour within 8 codes at both frames. A
+text that fades is another one four frames later. In a made up pan of 3 px a frame
+a text of 24 frames, 8 of them fading in and 8 out, was not found, and 37 of 99 pictures
+were wrong. An edge that fades keeps its shape. So the mark asks for that now, and that the
+camera's step explains the pixel worse than its own place does. A real case is Overgeared 12 at
+23:33.0, where the closing credits fade in before the camera stops: 15 pixels were marked
+with the first form and 12,801 are now.
+
+- Each colour is asked by itself. With the brightness of the three together (R + 2 G + B) a red
+  text that is as light as the picture behind it has no edge: of eight coloured texts over a grey
+  picture six were missed. One direction for the three together misses three of them, since the
+  picture behind the text turns it.
+- The shape is four numbers. The two slopes alone, from the left neighbour to the right one and from
+  the upper to the lower, do not see a line of one pixel, which rode by 0.59 px. In 1,944 cases (27
+  kinds of made up graphics over two grounds at three speeds, opaque, half clear and fading, clean,
+  compressed and with grain) the slopes find 67 percent of a graphic and the four numbers 77. They are
+  worse by over 10 points in 14 cases, all with heavy grain, and better in 309. To ask the slopes or the
+  two other numbers finds 80 percent, and twice as many chance marks in real shots.
+- Within 18 degrees. In real shots drawings get into the zone in 2 of the 14 with 8 degrees, in 5 with
+  14, in 6 with 18, in 7 with 26 and in 11 without the question. With 14 the four numbers lose
+  half clear letters after strong compression, and find 73 percent in the 1,944 cases.
+
+The last look first ended with the shot. A text that leaves while the camera rests after its move rode
+by 2 px in a made up scene, and 116 of the 465 studied pans end with a halt of four frames or
+more. Then it ended with the move, which missed a text that comes just before the end and stays:
+383 of 19,125 places in those pans. It ends a few frames into the rest now, which misses 170, and
+a rest counts like a cut. A look into every rest of the camera would miss 133.
+
+In a zoom drawn on threes a look of four frames spans a single step of the camera, and letters
+near the centre move by under a pixel in it. They rode by up to 0.84 px, and 20 of 75
+shown pictures were wrong. So in a zoom or a turn a look goes back over four steps. None of
+the 465 pans has a text over such a zoom.
+
+Two or three whole looks must fit into a text. So it can be missed in the middle of a
+move, and the longer the shot, the longer a text. In a pan:
+
+| Frames of the shot | Frames from which a text is always found |
+| ---: | ---: |
+| 120 | 16 |
+| 150 | 20 |
+| 240 | 24 |
+| 300 | 30 |
+| 360 | 36 |
+
+A zoom on threes needs up to 10 frames more. In a shot of 16 frames or fewer a text must show for
+nearly all of it, unless it touches a cut. A text of 20 frames would ride by over half a pixel at
+16,160 places of the 465 pans. 10 percent of them are missed now, against 57 with the eight samples (a
+model of both).
+
+A place that a text hides is doubted where no frame shows it and the picture there would
+change by over 16 codes, and over 16 such pixels in a window hold the picture. In 15
+real shots with a text 480 of 4,506 pictures are held for that. Tried, to hold
+fewer:
+
+- No doubt where the picture moves by under half a pixel. Over fine lines (1 px wide, 7 px
+  apart) 47 of 59 shown pictures had 53 to 63 wrong pixels in a window. The lines
+  break beside the letters.
+- 24 codes and not 16. It holds 220 of the 4,506, but over such lines a window still has 30
+  to 47 wrong pixels, also with a step that counts as two pixels at most and not three.
+
+With 16 codes no shown picture of those scenes has a wrong window.
+
+A frame's neighbours are looked for among six on each side and no longer three, since under a slow
+camera three frames do not lie a pixel apart. A neighbour that far away can lend a place
+that was redrawn since, by up to 24 codes: in one made up scene 19 pixels of a
+window were off by over 8. In return a text rides by 0.02 px there and not 0.09.
+
+## A figure that keeps its place, 24 December 2026
+
+Without the refusal for a graphic, Overgeared 12 at 3:22.4 converted: a figure in free
+fall that the camera follows, 0.7 percent of the frame. The figure is drawn anew every few
+frames, so the looks do not mark it. It rode with the background by up to 2.3 px in 78 of 79 shown
+pictures, and nothing held them. The gate does count a held drawing that the camera carried, but
+only from 3 px on, as the reference does, and an output lies half a frame away at most. So below 6 px
+a frame nothing is ever counted.
+
+Live Auto counts from half a pixel on now (`AUTO_CARRY` in [holds.ts](src/gate/holds.ts)), and over 16
+such pixels in a window of 15 x 15 hold the picture, not over 50 (`AUTO` in
+[policy.ts](src/gate/policy.ts)). The readings of 81 real shots were taken once from
+half a pixel on and decided again with other numbers:
+
+| Counted from | Over, in a window | Shots that convert | Pictures held |
+| ---: | ---: | ---: | ---: |
+| 3 px | 50 px | 54 | 845 of 10,612 |
+| 1 px | 50 px | 53 | 785 of 10,450 |
+| 0.5 px | 50 px | 53 | 790 of 10,450 |
+| 0.5 px | 25 px | 52 | 805 of 10,392 |
+| 0.5 px | 16 px | 52 | 824 of 10,392 |
+
+Two shots turn original, the falling figure's, where 160 of 162 pictures are over the bound, and Re:Zero S3
+04 at 15:18.2, which changes 0.03 percent of the picture once five are held. In all others 49 pictures
+more are held.
+
+The bound of 50 was too high for that. The small credit in Yani Neko 01 at 3:40.2, which the section of 22
+December names as not found, has letters that turn while they stand, so no look marks them. A carry of
+0.7 px shows only as thin lines, and its pictures read 19 to 74 such pixels. Over 50 held 3 of 40 pictures
+and left 10 of 22 shown ones wrong. Over 16 holds 12 and leaves none. In Tongari Boushi 01 at 12:04.4 four
+shown pictures were wrong with the reference's numbers, one with half a pixel and 50, and none is now. In
+Wistoria S2 01 at 1:07.8 they were two, one and none, and in Log Horizon 01 at 20:10.7 three of 197 are left,
+with outlines a pixel off. The gate took no measurable time more in 22 shots.
 
 ## The start without two reports, 23 December 2026
 

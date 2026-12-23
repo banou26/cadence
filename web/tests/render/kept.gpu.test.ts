@@ -59,6 +59,13 @@ describe.for(['default', 'low-power'] as const)('a graphic that keeps its place 
     expect(o!.doubted).toBeGreaterThan(BORDER)
   })
 
+  it('is not doubted where the camera moved the picture by under half a pixel, which leaves no gap to see', async () => {
+    // Both neighbours are dark, so nobody lends. The camera moves by 0.4 of 1.13 or of 1.41 px.
+    const doubtAt = async (step: number) => (await outputsOf({ dark: [1, 3], step }, [2.4]))[0]!.doubted
+    expect(await doubtAt(0.8)).toBe(0)
+    expect(await doubtAt(1)).toBeGreaterThan(BORDER)
+  })
+
   it('is doubted where the camera moves by over 24 pixels between two drawings, too far to tell what stands', async () => {
     const doubtAt = async (step: number) => (await outputsOf({ apart: 96, sideways: true, step }, [2.4]))[0]!.doubted
     expect(await doubtAt(23)).toBeLessThanOrEqual(BORDER)

@@ -41,6 +41,7 @@ import { attempt, attemptBytes, inputOf, kindOf } from '../gate/attempt.ts'
 import { extraAttempt, orderBanded } from '../gate/bands.ts'
 import { NO_GRID, NO_NOISE, orderOn, tabTable } from '../gate/evidence.ts'
 import { movingOf } from '../gate/follows.ts'
+import { AUTO_CARRY } from '../gate/holds.ts'
 import { apartOf, apartShare, AUTO_SHARE, colourMotion, GRAPHIC, leadOf, looksOf, orderOf, SAMPLE, sharesOf, sharesPlan, speedOf, stepBetween, stepOf } from '../gate/order.ts'
 import { DEFAULT } from '../gate/policy.ts'
 import { matrixOf, moves } from '../record/track.ts'
@@ -346,7 +347,7 @@ export const gateShot = async (o: {
   pace?: () => Promise<void> | undefined, costs?: Costs, make?: Make, every?: number,
 }): Promise<Gated> => {
   const { m, ask, count } = o
-  const shot: MovedShot = { tracks: m.tracks, lead: m.lead, tau: m.tau, count, instants: ask.instants, zone: m.zone }
+  const shot: MovedShot = { tracks: m.tracks, lead: m.lead, tau: m.tau, count, instants: ask.instants, zone: m.zone, carry: AUTO_CARRY }
   const k = kindOf(shot)
   const d: Device = m.kind.native
     ? { g: o.g, source: 'reference', table: units16(), sourceSize: o.sourceSize }

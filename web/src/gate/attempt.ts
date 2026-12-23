@@ -58,8 +58,8 @@ export const RANGE = 8
 
 /** The shot as the gate judges it: every track (the lead and every other moving one are read), the lead's index, tau,
  * the shot's frames and the instants of its outputs in order (shot-local times, whole ones and those past the ends
- * too: every output's place k counts), and the blocks near a graphic to keep in place. */
-export type MovedShot = { tracks: Track[], lead: number, tau: number, count: number, instants: readonly number[], zone?: Uint32Array }
+ * too: every output's place k counts), the blocks near a graphic to keep in place, and `carry` (src/gate/follows.ts). */
+export type MovedShot = { tracks: Track[], lead: number, tau: number, count: number, instants: readonly number[], zone?: Uint32Array, carry?: number }
 
 /** The engine's store as a provider fills it: frame n into layer n mod LAYERS, from host bytes (`put`) or from a buffer
  * on this device (`putFromCard`, in a submit of its own). */
@@ -188,7 +188,7 @@ export const kindOf = (shot: MovedShot) => {
     for (const t of shot.instants) {
       if (t === Math.floor(t) || !(t > 0 && t < shot.count - 1)) continue
       const n = nearest(t, shot.count)
-      if (!proofs.has(n) && carries(readingOf(lead, n, sample(lead, t, curve)))) proofs.add(n)
+      if (!proofs.has(n) && carries(readingOf(lead, n, sample(lead, t, curve)), shot.carry)) proofs.add(n)
     }
   }
   return { moving: moving.length, others: othersOf(shot.lead, moving).length, proofs: proofs.size }
@@ -258,7 +258,7 @@ export const attempt = async (d: Device, shot: MovedShot, frames: Frames, opt: O
     const ns = instants.map((t) => nearest(t, count))
     // the outputs a dragged call closes at (ev:561-562): each must come back with its pair, and no other
     const closing = new Set(callsOf(ns))
-    const g: Shot = { tracks: shot.tracks, count }
+    const g: Shot = { tracks: shot.tracks, count, carry: shot.carry }
     // the rules: `s` stops (the reference's verdict), `all` takes every row when nothing stops
     const policy = opt.policy
     const s = gateOf(count, rules)

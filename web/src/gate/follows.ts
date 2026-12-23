@@ -18,8 +18,9 @@ export const ALONE = 6
 /** Outputs and source frames a batch holds at most, each with its own records (card.ts MOST_OUTPUTS). */
 export const SLOTS = 64
 
-/** The shot as these passes need it: every track's matrices, and its length in frames. */
-export type Shot = { tracks: Track[], count: number }
+/** The shot as these passes need it: every track's matrices, its length in frames, and how far in px the lead must carry a held
+ * drawing for the gate to count it (evaluate.CARRY unless given). */
+export type Shot = { tracks: Track[], count: number, carry?: number }
 
 /** render.moves of every track: the indices of those whose matrices change over the shot (ev:336). */
 export const movingOf = (tracks: Track[]) => tracks.flatMap((t, i) => (moves(t) ? [i] : []))

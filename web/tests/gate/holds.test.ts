@@ -4,7 +4,7 @@ import type { Matrix, Track } from '../../src/record/track.ts'
 import type { Plan } from '../../src/render/host.ts'
 
 import { farAt } from '../../src/gate/follows.ts'
-import { CARRY, carriedAt, carries, carryWords, CELLS, holdsBefore, IDENTITY_AT, identityRecord, jobAt, jobRecords, jobWords, othersOf, plainSides, recordAt, sidesOf } from '../../src/gate/holds.ts'
+import { AUTO_CARRY, CARRY, carriedAt, carries, carryWords, CELLS, holdsBefore, IDENTITY_AT, identityRecord, jobAt, jobRecords, jobWords, othersOf, plainSides, recordAt, sidesOf } from '../../src/gate/holds.ts'
 import { CH, CW, finished, GRID } from '../../src/gate/order.ts'
 import { H, W } from '../../src/host.ts'
 import { NEAR32 } from '../../src/render/host.ts'
@@ -79,7 +79,7 @@ describe('the CARRY test (evaluate.carried\'s out.any(), ev:426-427)', () => {
       const z = i % 2 ? 1 : 2.5
       cases.push([z + random() * 0.1, 0, 5 * random() - 3, 0, z - random() * 0.1, 5 * random() - 2, 0, 0, z])
     }
-    for (const a of cases) expect(carries(a, [h, w]), String(a)).toBe(outOf(a, w, h).any)
+    for (const a of cases) expect(carries(a, undefined, [h, w]), String(a)).toBe(outOf(a, w, h).any)
   })
 
   it('a pan of exactly 3 px carries; a hair under (3 - 1e-9) does not; the card\'s integers are the reference\'s on every pixel', () => {
@@ -180,7 +180,7 @@ describe('the CARRY test (evaluate.carried\'s out.any(), ev:426-427)', () => {
       const angle = (random() - 0.5) * 0.2, scale = 1 + (random() - 0.5) * 0.3
       const c = scale * Math.cos(angle), s = scale * Math.sin(angle)
       const a: Matrix = [c, -s, (random() - 0.5) * 12, s, c, (random() - 0.5) * 12, 0, 0, 1]
-      const ref = outOf(a, 64, 36).any, mine = carries(a, [36, 64])
+      const ref = outOf(a, 64, 36).any, mine = carries(a, undefined, [36, 64])
       if (ref) expect(mine).toBe(true)
       yes += ref ? 1 : 0
       more += mine && !ref ? 1 : 0
@@ -200,6 +200,18 @@ describe('the CARRY test (evaluate.carried\'s out.any(), ev:426-427)', () => {
     // a whole instant whose reading would carry (a made-up sample 4 px off frame 2): still none, it makes no row
     expect(carriedAt(shot, { t: 2, n: 2, leadTrack: 0, samples: [[1, 0, 16, 0, 1, 0, 0, 0, 1]] } as unknown as Plan)).toBe(false)
     expect(carriedAt(shot, { t: 2.1, n: 2, leadTrack: 0, samples: [[1, 0, 16, 0, 1, 0, 0, 0, 1]] } as unknown as Plan)).toBe(true)
+  })
+  it('from the floor of the shot on: half a pixel for live Auto', () => {
+    const plan = (dx: number) => ({ t: 2.1, n: 2, leadTrack: 0, samples: [T(-dx, 0)] }) as unknown as Plan
+    const track: Track = { model: 'translation', support: 1, size: [H, W], frames: 5, matrices: Float64Array.from({ length: 45 }, (_, i) => (i % 9 % 4 ? 0 : 1)) }
+    const at = (carry?: number) => [0.499, 0.5, 2.999, 3].map((dx) => carriedAt({ tracks: [track], count: 5, carry }, plan(dx)))
+    expect(at(AUTO_CARRY)).toEqual([false, true, true, true])
+    expect(at()).toEqual([false, false, false, true])
+    const all = (dx: number, carry?: number) => { const c = carryWords(T(dx, 0), carry)!; return c[0]! >= c[W]! }
+    expect([all(0.5, AUTO_CARRY), all(0.499, AUTO_CARRY), all(0.5), all(3)]).toEqual([true, false, false, true])
+    // under a turn, by the corner that moves farthest
+    const turn = (px: number): Matrix => { const a = px / Math.hypot((W - 1) / 2, (H - 1) / 2), x = (W - 1) / 2, y = (H - 1) / 2; return [1, -a, a * y, a, 1, -a * x, 0, 0, 1] }
+    expect([carries(turn(0.6), AUTO_CARRY), carries(turn(0.4), AUTO_CARRY), carries(turn(0.6))]).toEqual([true, false, false])
   })
 })
 

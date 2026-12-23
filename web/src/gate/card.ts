@@ -40,7 +40,7 @@ import { permutation, twiddles } from '../seeds/transform.ts'
 import { CALL_PASSES, CALL_RAN, CALL_WORDS, closes, DETAIL_ROWS, DRAGGED_AT, GROUP, JUDGED_AT, MOST_CALLS, PEAK, RECORD, slotOf, sourceBand, SPECTRUM_BYTES, SURFACE_BYTES, TEXTURED, TILE, TILES } from './drag.ts'
 import { evidenceShader, tabTable } from './evidence.ts'
 import { carryAt, frameAt, frameWords, HOLDS, identityWords, IDENT, movingOf, needsMotionCheck, outputAt, outputWords, TAG, wordsOf } from './follows.ts'
-import { carriedAt, carryWords, CELLS, holdsBefore, IDENTITY_AT, identityRecord, jobAt, jobRecords, leadReading, othersOf, plainSides, planWords, recordAt, sidesOf } from './holds.ts'
+import { carriedAt, CARRY, carryWords, CELLS, holdsBefore, IDENTITY_AT, identityRecord, jobAt, jobRecords, leadReading, othersOf, plainSides, planWords, recordAt, sidesOf } from './holds.ts'
 import { CH, CW, GRID, meanOf, OFF } from './order.ts'
 import { bandsOf, BAND_WORDS, filledPieces, matchOf, readBands, REACH_WORDS } from './seam.ts'
 import { seamOn } from './seam-card.ts'
@@ -1051,7 +1051,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
           }
           let carry = NONE
           if (reading[u.output] !== NONE) {
-            const c = carryWords(leadReading(shot, o.plan))
+            const c = carryWords(leadReading(shot, o.plan), shot.carry)
             if (c) {
               carry = carryAt(u.output, T)
               device.queue.writeBuffer(buffer, carry * 4, c)
@@ -1092,6 +1092,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
           const records = FRAME_PASSES.includes(u.kind) ? frameAt(u.output, T) : outputAt(u.output, T)
           const k = entry()
           words.set([p.y0, p.rows, u.output * RESULT_WORDS, m.a, m.b, T, records, m.before, m.after, m.interior ? 1 : 0, reading[u.output]!, m.carry, 0, u.selective ? 1 : 0], k * ENTRY / 4)
+          floats[k * ENTRY / 4 + 14] = (shot.carry ?? CARRY) ** 2
           const name = 'gate' + u.kind[0]!.toUpperCase() + u.kind.slice(1) as keyof Pipes['pipes']
           const followPipe = u.selective ? pipes.gateFollowsSelected : m.shareColumns ? pipes.gateFollowsShift : pipes.gateFollows
           pass.setPipeline(u.kind === 'follows' ? followPipe : pipes[name])

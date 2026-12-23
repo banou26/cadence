@@ -17,6 +17,8 @@ import { GRID } from './order.ts'
 
 /** evaluate.CARRY */
 export const CARRY = 3
+/** Live Auto's: it converts shots of which up to 3% holds still, and a figure or a caption there shakes from about half a pixel on. */
+export const AUTO_CARRY = 0.5
 /** How far under CARRY ** 2 the corners of a move that is not separable must stay for the host to say no pixel is
  * carried: the reference's doubles are within 1e-12 of the true square, so this is wide; a shot nearer the bound gets a
  * proof it may not read, which changes nothing. */
@@ -61,26 +63,26 @@ const NEAR_AFFINE = 1e-6
  * move a position by q = (|a6| (w - 1) + |a7| (h - 1)) / |a8| under NEAR_AFFINE of itself is judged by its affine
  * part: a shown pixel's position lies within 2 (w + h) q / (1 - q) of the affine one, so the region is widened and the
  * bound lowered by that; else yes. Never no where the reference says yes. */
-export const carries = (a: Matrix, [h, w]: [number, number] = [H, W]) => {
-  if (separable(a)) return reaches(a, rectOf(a, [h, w]), CARRY * CARRY)
+export const carries = (a: Matrix, carry = CARRY, [h, w]: [number, number] = [H, W]) => {
+  if (separable(a)) return reaches(a, rectOf(a, [h, w]), carry * carry)
   const q = (Math.abs(a[6]!) * (w - 1) + Math.abs(a[7]!) * (h - 1)) / Math.abs(a[8]!)
   if (!(q < NEAR_AFFINE)) return true
   const off = 2 * (w + h) * q / (1 - q)
   const affine: Matrix = [a[0]!, a[1]!, a[2]!, a[3]!, a[4]!, a[5]!, 0, 0, a[8]!]
-  return shownRegion(affine, [h, w], off).some(([x, y]) => farAt(affine, x, y, (CARRY - off) * (CARRY - off) - MARGIN))
+  return shownRegion(affine, [h, w], off).some(([x, y]) => farAt(affine, x, y, (carry - off) * (carry - off) - MARGIN))
 }
 
 /** Whether the reference reads frame n's proof for this output (ev:592-593): an instant strictly between source frames
  * and strictly inside the shot (`0 < t < count - 1`: not past either end, where the frame is on both sides of t), whose
  * lead carries some pixel CARRY px or more (`carries`). Elsewhere `carried` is all false, proof or none. */
 export const carriedAt = (shot: Shot, plan: Plan) =>
-  plan.t !== Math.floor(plan.t) && plan.t > 0 && plan.t < shot.count - 1 && carries(leadReading(shot, plan))
+  plan.t !== Math.floor(plan.t) && plan.t > 0 && plan.t < shot.count - 1 && carries(leadReading(shot, plan), shot.carry)
 
 /** The lead's CARRY integers of an output (as `farOf` gives them: W columns, then H rows), or undefined when its reading
  * is not separable (the card then decides per pixel in float32, class 2). */
-export const carryWords = (a: Matrix) => {
+export const carryWords = (a: Matrix, carry = CARRY) => {
   if (!separable(a)) return undefined
-  const { cols, rows } = farOf(a, [H, W], CARRY * CARRY)
+  const { cols, rows } = farOf(a, [H, W], carry * carry)
   const out = new Uint32Array(W + H)
   out.set(cols, 0)
   out.set(rows, W)

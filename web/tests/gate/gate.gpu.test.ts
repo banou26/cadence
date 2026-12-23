@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test'
 
 import { DETAIL_ROWS, TILES } from '../../src/gate/drag.ts'
 import { countsOf, ownOf } from '../../src/gate/card.ts'
+import { AUTO_CARRY, CARRY } from '../../src/gate/holds.ts'
 import { DEFAULT, decide } from '../../src/gate/policy.ts'
 import { seamCutoff, startsOf } from '../../src/gate/seam.ts'
 import { H, W } from '../../src/host.ts'
@@ -104,6 +105,20 @@ it.for(['default', 'low-power'] as const)('proves stationary patches against eve
     { frame: 1, bits: [0, 0, 1, 0, 0, 0] },
     held,
   ])
+})
+
+it.for(['default', 'low-power'] as const)('counts a held drawing from the floor of its shot on, under a pan and a turn, on %s', { timeout: 120_000 }, async (power) => {
+  const { results: [pan, panRef, turn, turnRef], uncaptured } = await page.evaluate((p) => window.gate.carriedLines(p), power)
+  expect(uncaptured).toEqual([])
+  // 48 lines, of which 1.6 px change two columns
+  expect(pan!.pixels).toBe(48 * 2 * 1080)
+  expect(pan!.least).toBeCloseTo(1.6, 9)
+  expect(panRef!.pixels).toBe(0)
+  for (const [{ pixels, least }, floor] of [[turn!, AUTO_CARRY], [turnRef!, CARRY]] as const) {
+    expect(pixels).toBeGreaterThan(1000)
+    expect(least).toBeGreaterThanOrEqual(floor)
+    expect(least).toBeLessThan(floor + 0.2)
+  }
 })
 
 it.for(['default', 'low-power'] as const)('only tiles without a qualifying peak omit the second transform on %s', { timeout: 60_000 }, async (power) => {

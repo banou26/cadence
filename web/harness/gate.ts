@@ -18,6 +18,7 @@ import { HOLDS, movingOf } from '../src/gate/follows.ts'
 import { H, W } from '../src/host.ts'
 import { planOf } from '../src/render/host.ts'
 import { engine } from '../src/render/index.ts'
+import { AUTO_CARRY, leadReading } from '../src/gate/holds.ts'
 import { curveOf } from '../src/record/track.ts'
 import { parseShot } from '../src/record/index.ts'
 import { instantsOf, nearest, stepOf } from '../src/record/timeline.ts'
@@ -459,6 +460,45 @@ export const heldPatches = async (power: Power) => {
   }
 }
 
+/** Still lines that a pan of 4 px a frame and a turn of up to 9 carry: the pixels the gate counts and the least of their ways, with live
+ * Auto's floor and with the reference's. */
+export const carriedLines = async (power: Power) => {
+  const { g } = await onCard(power)
+  const { e, card } = await madeOn(power)
+  const rgba = new Uint16Array(W * H * 4)
+  for (let i = 0; i < W * H; i++) if (Math.abs(i % W % 40 - 20) < 2) rgba.fill(65535, 4 * i, 4 * i + 3)
+  const leadOf = (model: Track['model'], at: (n: number) => number[]): Track => ({ model, support: 0.5, size: [H, W], frames: 3, matrices: Float64Array.from([0, 1, 2].flatMap(at)) })
+  const x = (W - 1) / 2, y = (H - 1) / 2
+  const turn = (n: number) => {
+    const c = Math.cos(0.0082 * n), s = Math.sin(0.0082 * n)
+    return [c, -s, x - c * x + s * y, s, c, y - s * x - c * y, 0, 0, 1]
+  }
+  e.forget()
+  card.forget()
+  for (let n = 0; n < 3; n++) e.put(n, rgba)
+  const results = []
+  try {
+    const pan = leadOf('translation', (n) => [1, 0, 4 * n, 0, 1, 0, 0, 0, 1]), turned = leadOf('similarity', turn)
+    for (const [lead, t, carry] of [[pan, 1.4, AUTO_CARRY], [pan, 1.4], [turned, 1.2, AUTO_CARRY], [turned, 1.4]] as const) {
+      const shot = { tracks: [lead], count: 3, carry }
+      const plan = planOf({ ...shot, lead: 0, tau: 4 / 255, curves: [curveOf(lead)] }, t)
+      const [read] = await card.batch([{ plan, tau: 4 / 255, shot, k: 0 }])
+      const a = leadReading(shot, plan)
+      let least = Infinity
+      ;(await wordsOf(g.device, card.mask)).forEach((m, i) => {
+        const u = i % W, v = Math.floor(i / W)
+        if ((m >>> MASK.carried) & 1) least = Math.min(least, Math.hypot(a[0]! * u + a[1]! * v + a[2]! - u, a[3]! * u + a[4]! * v + a[5]! - v))
+      })
+      results.push({ pixels: read!.carried, least })
+      card.forget()
+    }
+    return { results, uncaptured: [...g.uncaptured] }
+  } finally {
+    e.forget()
+    card.forget()
+  }
+}
+
 /** Compare every live tile with full diagnostics on a mixed image or a diagonal pan.
  * The texture moves with the camera for continuous motion and stays put for a reversal. */
 export const mixedTiles = async (power: Power, kind: 'mixed' | 'continuous' | 'reversed' = 'mixed') => {
@@ -641,6 +681,6 @@ export const seamStrips = async (power: Power) => {
 }
 
 declare global {
-  interface Window { gate: { gateCase: typeof gateCase, attemptCase: typeof attemptCase, edgeCase: typeof edgeCase, madeUp: typeof madeUp, selectedMotion: typeof selectedMotion, heldPatches: typeof heldPatches, mixedTiles: typeof mixedTiles, bareStrips: typeof bareStrips, seamStrips: typeof seamStrips, seamPatterns: typeof seamPatterns } }
+  interface Window { gate: { gateCase: typeof gateCase, attemptCase: typeof attemptCase, edgeCase: typeof edgeCase, madeUp: typeof madeUp, selectedMotion: typeof selectedMotion, heldPatches: typeof heldPatches, carriedLines: typeof carriedLines, mixedTiles: typeof mixedTiles, bareStrips: typeof bareStrips, seamStrips: typeof seamStrips, seamPatterns: typeof seamPatterns } }
 }
-window.gate = { gateCase, attemptCase, edgeCase, madeUp, selectedMotion, heldPatches, mixedTiles, bareStrips, seamStrips, seamPatterns }
+window.gate = { gateCase, attemptCase, edgeCase, madeUp, selectedMotion, heldPatches, carriedLines, mixedTiles, bareStrips, seamStrips, seamPatterns }

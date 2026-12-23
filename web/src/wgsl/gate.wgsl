@@ -37,11 +37,11 @@
 // before, after: the layers of frames n - 1 and n + 1 (NONE past the shot); moving: the moving tracks; records: the
 // offset in `follow` of this frame's or this output's records; interior: 0 < n < count - 1; holds: the tag of the plane
 // this output's carried reads (NONE: the reference reads no proof here, carried is all false); carry: the offset of the
-// lead's CARRY integers (NONE: decided per pixel, the lead not separable); detail: the offset (floats) of the ring slot
-// gateDetail writes (step 7)
+// lead's CARRY integers (NONE: decided per pixel by carry2, CARRY ** 2, the lead not separable); detail: the offset
+// (floats) of the ring slot gateDetail writes (step 7)
 struct Gate {
   y0: u32, rows: u32, at: u32, layerA: u32, layerB: u32, moving: u32, records: u32, before: u32,
-  after: u32, interior: u32, holds: u32, carry: u32, detail: u32, selective: u32, p1: u32, p2: u32,
+  after: u32, interior: u32, holds: u32, carry: u32, detail: u32, selective: u32, carry2: f32, p2: u32,
 }
 
 @group(0) @binding(11) var<storage, read_write> mask: array<u32>;
@@ -66,10 +66,9 @@ const MOST: u32 = 8u;
 const DONE: u32 = 16u;
 const HALF: i32 = 7;
 const NONE: u32 = 0xffffffffu;
-// evaluate.ALONE, REACH ** 2, CARRY ** 2
+// evaluate.ALONE, REACH ** 2
 const ALONE: i32 = 6;
 const REACH2: f32 = 4.0;
-const CARRY2: f32 = 9.0;
 const STRICT_BITS: u32 = 0x11111111u;
 const ONE_BITS: u32 = 0x44444444u;
 const HELD_BITS: u32 = 0x88888888u;
@@ -384,7 +383,7 @@ fn isolated(x: i32, y: i32) -> bool {
 // (render.shows) and change it over NEAR. A track's moved frame n: the engine's moved picture for the lead, the store
 // read per pixel (movedAt) for another. far: the host's integers where separable, float32 per pixel else (class 2).
 // Carried (evaluate.carried, ev:423-433, on the same judged image): frame n's proof holds the pixel (the plane, tagged
-// gate.holds), the lead shows it and moved it CARRY px or more (the host's integers at gate.carry, else float32 per
+// gate.holds), the lead shows it and moved it CARRY px or more (3, or live Auto's: the host's integers at gate.carry, else float32 per
 // pixel), and the judged image lies over NEAR from frame n's pixel. gate.holds NONE: no proof is read, none carried.
 @compute @workgroup_size(16, 16)
 fn gateStuck(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_index) l: u32, @builtin(workgroup_id) w: vec3u) {
@@ -434,7 +433,7 @@ fn gateStuck(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_
           far = follow[gate.carry + g.x] >= follow[gate.carry + W + y];
         } else {
           let d = displaced(plan.lead.e, x, yi, z);
-          far = prod(d.x, d.x, z) + prod(d.y, d.y, z) >= CARRY2;
+          far = prod(d.x, d.x, z) + prod(d.y, d.y, z) >= gate.carry2;
         }
         carried = far && error > plan.near;
       }

@@ -20,6 +20,7 @@ import { instantsOf, nearest } from '../../src/record/timeline.ts'
 import { attemptOf, inputsOf, parse, stringify, withShot } from '../../src/record/index.ts'
 import { measuredOf } from '../../src/analyse/measured.ts'
 import { playOf, START } from '../../src/play/setting.ts'
+import { AUTO_CARRY } from '../../src/gate/holds.ts'
 import { decide, DEFAULT } from '../../src/gate/policy.ts'
 import { engine } from '../../src/render/index.ts'
 import { recorder } from '../render/recorder.ts'
@@ -333,7 +334,7 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
     const r = recorder({ timestamps: true })
     const rgba = r.g.device.createBuffer({ size: 16, usage: 4 })
     const ranges: [number, number][] = [], puts: number[] = [], rooms: number[] = [], kinds: unknown[] = []
-    const zones = new Set<Uint32Array | undefined>()
+    const zones = new Set<Uint32Array | undefined>(), floors = new Set<number | undefined>()
     let given = 0, submits = 0, abandoned = 0
     let submitMs: number | undefined
     let late: ((n: number, b: GPUBuffer, k: Kind) => void) | undefined
@@ -360,7 +361,10 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
           submits++
           await opts?.pace?.()
           const taken = jobs.slice(0, 5)
-          for (const j of taken) zones.add(j.plan.kept?.zone)
+          for (const j of taken) {
+            zones.add(j.plan.kept?.zone)
+            floors.add(j.shot.carry)
+          }
           for (const j of taken) for (const m of [j.plan.n, ...j.plan.candidates.map((c) => c.m)]) e.layerOf(m)
           stats.batches++
           return taken.map((j) => ({
@@ -404,7 +408,7 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
     // a frame of the range given up that comes after the end goes nowhere
     late?.(FIRST + (o.hangAt ?? 0), rgba, KIND)
     rgba.destroy()
-    return { g, r, ranges, puts, rooms, given, abandoned, kinds, order, atRoom, submitMs, zones: [...zones], alive: r.made.filter((x) => !x.destroyed) }
+    return { g, r, ranges, puts, rooms, given, abandoned, kinds, order, atRoom, submitMs, zones: [...zones], floors: [...floors], alive: r.made.filter((x) => !x.destroyed) }
   }
 
   it('passes the live player’s shorter submission target without changing the readings', async () => {
@@ -413,6 +417,10 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
     expect(reference.submitMs).toBeUndefined()
     expect(live.submitMs).toBe(12)
     expect(live.g.entry).toEqual(reference.g.entry)
+  })
+
+  it('counts a held drawing as carried from live Auto’s floor on', async () => {
+    expect((await run()).floors).toEqual([AUTO_CARRY])
   })
 
   it('judges every output with the graphic kept in place, and hands its blocks on, converted or refused', async () => {
@@ -488,7 +496,7 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
 
   it('native planes use the full 16 bit store and reserve its bytes', async () => {
     const x = await run({ kind: { format: 'I420', matrix: 'bt709', native: true } })
-    const shot = { tracks: [pan(COUNT)], lead: 0, tau: 0.01, count: COUNT, instants }
+    const shot = { tracks: [pan(COUNT)], lead: 0, tau: 0.01, count: COUNT, instants, carry: AUTO_CARRY }
     const bytes = attemptBytes({ g: x.r.g, source: 'reference' }, shot, { fill: 'own' }).bytes
     expect(x.g.end).toBe('judged')
     expect(x.g.bytes.estimate).toBe(bytes)
@@ -523,11 +531,12 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
     })
     expect(x.ranges.at(-1)![1]).toBe(FIRST + COUNT - 1)
     expect([...x.puts].sort((a, b) => a - b)).toEqual(Array.from({ length: COUNT }, (_, n) => n))
-    const shot = { tracks: [pan(COUNT)], lead: 0, tau: 0.01, count: COUNT, instants }
+    const shot = { tracks: [pan(COUNT)], lead: 0, tau: 0.01, count: COUNT, instants, carry: AUTO_CARRY }
     const bytes = attemptBytes({ g: x.r.g, source: 'tab' }, shot, { fill: 'own' }).bytes
     expect(x.rooms).toEqual([Math.ceil(bytes / F32_FRAME)])
     expect([x.g.room, x.g.bytes.estimate, x.given]).toEqual([x.rooms[0], bytes, 1])
-    expect(x.kinds).toEqual([{ count: COUNT, moving: 1, proofs: 0 }])
+    // 2 px a frame: every second frame has an output 0.4 of a frame away, which the lead carries by 0.8 px
+    expect(x.kinds).toEqual([{ count: COUNT, moving: 1, proofs: COUNT / 2 }])
     // every output scored (DEFAULT: dragged at skip), as counts
     expect([x.g.outputs, x.g.between, x.g.rows]).toEqual([instants.length, instants.filter((t) => t !== Math.floor(t)).length, instants.filter((t) => t !== Math.floor(t)).length])
     expect(x.g.kind).toEqual(KIND)

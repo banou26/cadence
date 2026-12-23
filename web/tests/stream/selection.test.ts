@@ -101,6 +101,13 @@ it('never uses an unverified output even with every check set to keep', () => {
   expect(selectShot(s, 0, { edge: 'keep' })?.moved?.held?.map((h) => h.k)).toEqual([5])
 })
 
+it('holds a whole instant over which a graphic could not be kept in place alone, also with every check set to keep', () => {
+  const s = attempt([], 0, true), readings = s.tried!.readings, k = readings.outputs.findIndex(([c], i) => i > 4 && c === 0)
+  readings.faults = [[k, 'torn']]
+  for (const mode of [{ fallback: false }, 'keep', keepChecks] as const) expect(selectShot(s, 0, mode)?.moved?.held?.map((h) => h.k)).toEqual([k])
+  expect(selectShot(s, 0, { ...keepChecks, torn: 'shot' })).toBeUndefined()
+})
+
 it('checks a percentage of unsupported pixels separately for one frame and the shot average', () => {
   const s = attempt([], 0, true)
   const readings = s.tried!.readings

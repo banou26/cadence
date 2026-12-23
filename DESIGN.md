@@ -1965,7 +1965,8 @@ extra attempt (the fastest track at least 0.6 px a frame, the lead at least 0.6%
 complete output checks still apply. A new selection must qualify again against the measured share.
 Live Keep accepts up to 100% independent motion and
 100% average unsupported pixels, in addition to keeping flagged outputs. It still requires
-verified source pictures and complete readings without faults. The separate percentage limits
+verified source pictures and complete readings without faults, but holds a source frame's own instant
+where a still graphic could not be kept in place there. The separate percentage limits
 in Custom still apply when each check is set to keep. No mode enables the layered renderer.
 
 Auto's limit on that share is 3% by the owner's answer of 22 Dec 2026. Until then it was 0.5%, which stays

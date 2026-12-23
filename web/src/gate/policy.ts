@@ -179,6 +179,10 @@ export const causal = (p: Policy) => p.dragged !== 'skip'
 
 const isWhole = (t: number) => t === Math.floor(t)
 
+/** Whether an output's fault refuses the shot: where a policy holds nothing. But a whole instant over which a graphic could not
+ * be kept in place spoils that picture alone, and is held also where tears are kept. */
+export const refuses = (o: Input, p: Policy) => o.fault !== undefined && !skips(p) && !(p.torn === 'keep' && isWhole(o.t) && !o.drag)
+
 /** The decision of one moved attempt under a policy, from its outputs in order as moved (every output, whatever is
  * held), as the reference decides it (evaluate-GE.py `made_up` with its hold, cli-GE.py `_attempt` and `choose`), with
  * its words:
@@ -244,8 +248,8 @@ const attemptOf = (count: number, tau: number, outputs: readonly Input[], p: Pol
     }
     const e = edgeOf(o.edge, tau, p.edgeDeep)
     if (e && p.edge === 'shot') edge ??= e
-    const fault = o.fault !== undefined && holds ? o.fault : undefined
-    if (o.fault !== undefined && !holds) throw new Error(`the output at ${t}: ${o.fault}`)
+    const { fault } = o
+    if (refuses(o, p)) throw new Error(`the output at ${t}: ${fault}`)
     if (isWhole(t)) {
       if (fault !== undefined) hold({ k, t, check: 'fault', why: fault })
       else if (e && p.edge === 'skip') hold({ k, t, check: 'edge', why: e })

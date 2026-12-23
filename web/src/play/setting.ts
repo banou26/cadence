@@ -6,7 +6,7 @@
 import type { Act, Check, Held as Holds, Input, Policy } from '../gate/policy.ts'
 import type { Record as Film, Shot } from '../record/index.ts'
 
-import { CHECKS, decide, DEFAULT, skips } from '../gate/policy.ts'
+import { CHECKS, decide, DEFAULT, refuses, skips } from '../gate/policy.ts'
 import { attemptOf, policyBack, policyOf, undecidable } from '../record/index.ts'
 import { policyLine } from './say.ts'
 
@@ -65,11 +65,11 @@ const same = (p: Policy, q: Policy) => {
 export type Attempt = { count: number, tau: number, inputs: readonly Input[] }
 export type Decided = { verdict: 'moved' | 'repeat', why: string, held: Holds[], fell: boolean }
 
-/** One attempt under a policy or `whole`, never throwing for a fault: where an input has a fault and the policy holds
- * nothing (keep, shot, a panel with no check at skip) the shot is refused with the fault's words (decide would throw);
- * a policy that skips holds that output, as decide does. `whole` is two decides: the shot converts only when shot on
- * every check converts it AND every check at skip, with no fallback, holds nothing; so it shows no output any check at
- * skip would hold (the reference's shot on every check can: its carried check reads two frame pairs). */
+/** One attempt under a policy or `whole`, never throwing for a fault: where an input's fault refuses the shot (policy.ts
+ * `refuses`) the shot is refused with the fault's words (decide would throw); any other fault holds that output alone, as
+ * decide does. `whole` is two decides: the shot converts only when shot on every check converts it AND every check at
+ * skip, with no fallback, holds nothing; so it shows no output any check at skip would hold (the reference's shot on
+ * every check can: its carried check reads two frame pairs). */
 export const decideShot = (a: Attempt, p: Policy | 'whole'): Decided => {
   if (p === 'whole') {
     const shot = decideShot(a, SHOT)
@@ -78,7 +78,7 @@ export const decideShot = (a: Attempt, p: Policy | 'whole'): Decided => {
     if (!held.length) return shot
     return { verdict: 'repeat', why: `refused: ${held.length === 1 ? 'an output' : `${held.length} outputs`} a check finds wrong, the first: ${held[0]!.why}`, held: [], fell: false }
   }
-  const fault = skips(p) ? undefined : a.inputs.find((o) => o.fault !== undefined)
+  const fault = a.inputs.find((o) => refuses(o, p))
   if (fault) return { verdict: 'repeat', why: `refused: the output at ${fault.t}: ${fault.fault}`, held: [], fell: false }
   const d = decide(a, a.inputs, p)
   return { verdict: d.verdict, why: d.why, held: d.held, fell: d.fell }

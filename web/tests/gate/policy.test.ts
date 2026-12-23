@@ -280,6 +280,11 @@ describe('a fault of one output (its dragged pair)', () => {
   it('a policy that holds nothing (TODAY): an error, as before', () => {
     expect(() => run({ 4.8: { fault: 'no pair' } }, TODAY)).toThrow('the output at 4.8: no pair')
   })
+  it('at a whole instant without a pair, where a graphic could not be kept in place: held alone, unless a tear refuses the shot', () => {
+    for (const p of [all('skip'), all('keep'), all('shot', { torn: 'keep' })]) expect(held(run({ 6: { fault: 'torn' } }, p))).toEqual([[6, 'fault', 'torn']])
+    for (const p of [all('shot'), only('torn', 'shot'), TODAY]) expect(() => run({ 6: { fault: 'torn' } }, p)).toThrow('the output at 6: torn')
+    expect(() => run({ 6: { drag: [1, 10], fault: 'stray' } }, all('keep'))).toThrow('the output at 6: stray')
+  })
 })
 
 describe('TODAY is gateOf(REFERENCE)', () => {

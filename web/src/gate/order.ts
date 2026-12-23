@@ -7,7 +7,7 @@
 import type { Matrix, Track } from '../record/track.ts'
 
 import { clip, f32, H, IDENTITY, median, SUPPORT, W } from '../host.ts'
-import { apply, corners, farthest, IDENTITY as EYE, inv3, matrixOf, moves, mul } from '../record/track.ts'
+import { apply, corners, farthest, IDENTITY as EYE, inv3, matrixOf, moves, mul, runs } from '../record/track.ts'
 
 /** cli.SLOW, cli.SPAN, evaluate.SAMPLE */
 export const SLOW = 0.5
@@ -20,10 +20,9 @@ export const AUTO_LAYERS = false
  * answer of 22 Dec 2026, 3%. The reference's bound is IDENTITY, and so is live Auto's for a video of up to half the
  * analysis raster's width or height. */
 export const AUTO_SHARE = 0.03
-/** More pixels than this that keep their place over the moving picture are a graphic (src/gate/evidence.ts `graphic`): live
- * Auto keeps it in place, or leaves the shot original where it cannot. Of 121 shots of eight episodes between IDENTITY and AUTO_SHARE, the 15
- * with credits, lyrics, a caption, name plates, black bars, lights or figures the camera follows had over 4,400, the others
- * 204 at most. */
+/** More pixels than this that keep their place over the moving picture are a graphic (src/gate/evidence.ts `graphic`), which live
+ * Auto keeps in place. In 28 shots of eight episodes the credits, lyrics, captions, titles and black bars had 2,100 or more.
+ * Parts of drawings that stand for half a second had 2,200 at most, and keeping them costs little. A small logo can have 300. */
 export const GRAPHIC = 256
 /** The step of a track from frame n to n + 1 (M(n + 1) M(n)^-1). */
 export const stepOf = (track: Track, n: number) => mul(matrixOf(track, n + 1), inv3(matrixOf(track, n)))
@@ -221,28 +220,38 @@ export const stepBetween = (ms: (q: number) => Matrix, n: number, m: number): Ma
 
 /** Two frames of a shot that live Auto compares to find a graphic. */
 export type Look = readonly [number, number]
-/** The looks at a shot (src/gate/evidence.ts `graphic`), 31 at most: each begins where the last one ended, or later when the camera
- * rested, and one more ends with the shot. The two frames lie 4 apart or more, since a drawing can be held for three, and so far that the lead
- * carried the corner that moves most by 2.5 px. */
+/** The looks at a shot (src/gate/evidence.ts `graphic`), 30 at most: each begins where the last one ended, or later when the camera
+ * rested, and one more ends with the move. The two frames lie 4 apart or more, since a drawing can be held for three, or as far as a
+ * shorter shot goes, and so far that the lead carried the corner that moves most by 2.5 px. */
 export const looksOf = (lead: Track) => {
-  const every = clip(Math.ceil(lead.frames / 30), 4, 12), looks: Look[] = []
+  const held = runs(lead), looks: Look[] = []
+  const every = Math.min(Math.max(4, Math.ceil(lead.frames / 30)), lead.frames - 1), last = Math.max(every, held.at(-1)![0])
   const far = (n: number, m: number) => farthest(stepBetween((q) => matrixOf(lead, q), n, m), lead.size) >= 2.5 ** 2
-  for (let m = every, ended = 0; m < lead.frames; m++) {
-    if (m < lead.frames - 1 && (m < ended + every || !far(ended, m))) continue
+  for (let m = every, ended = 0; m <= last; m++) {
+    if (m < last && (m < ended + every || !far(ended, m))) continue
     let n = m - every
     while (n >= 0 && !far(n, m)) n--
     if (n < 0) continue
     looks.push([n, m])
     ended = m
   }
-  return looks
+  if (lead.model === 'translation') return looks
+  // Near its centre a zoom or a turn moves the picture less. A look then takes four steps of the lead, which on threes are 12 frames.
+  const steps = (n: number, m: number) => held.filter(([first]) => first > n && first <= m).length
+  return looks.map(([n, m], k): Look => {
+    while (k > 0 && steps(n, m) < 4) n = looks[--k]![0]
+    return [n, m]
+  })
 }
-/** A bit for the first of two successive looks that show a graphic without a third: they cover half a second, or they begin or
- * end the shot, whose cut can hide the rest of a caption. Drawings often stand for a shorter time. 0 for a single look. */
-export const lastingOf = (looks: readonly Look[]) => looks.reduce((bits, [n], k) => {
-  const next = looks[k + 1]
-  return next && (next[1] - n >= 12 || k === 0 || k === looks.length - 2) ? bits | (1 << k) : bits
-}, 0)
+/** A bit for the first of two successive looks that show a graphic without a third: they cover half a second, or they lie beside a
+ * cut or a rest of the camera, which can hide the rest of a caption. Drawings often stand for a shorter time. 0 for a single look. */
+export const lastingOf = (looks: readonly Look[]) => {
+  const near = (a?: Look, b?: Look) => a && b && b[0] < a[1] + 4
+  return looks.reduce((bits, look, k) => {
+    const next = looks[k + 1]
+    return next && (next[1] - look[0] >= 12 || !near(looks[k - 1], look) || !near(next, looks[k + 2])) ? bits | (1 << k) : bits
+  }, 0)
+}
 
 /** (wire3, Part B 4) cli.shares, one port for the shadow and the harness: what it reads (the plan: the lead, tau's
  * track (most support, the first of equals), tau's pairs, each other track's sampled frames, and the frames all of

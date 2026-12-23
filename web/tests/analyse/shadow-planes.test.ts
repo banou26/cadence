@@ -5,6 +5,7 @@ import type { Feed } from '../../src/source/decode.ts'
 
 import { describe, expect, it, vi } from 'vite-plus/test'
 import { shadowOn, type SectionBuffers } from '../../src/analyse/shadow.ts'
+import { SAMPLE } from '../../src/gate/order.ts'
 import { H, W } from '../../src/host.ts'
 import { planeWindow } from '../../src/stream/planes.ts'
 import { recorder } from '../render/recorder.ts'
@@ -49,7 +50,7 @@ vi.mock('../../src/gate/attempt.ts', async (load) => ({ ...await load<typeof imp
 type Bounds = {
   front?: number, support?: number, jump?: number, limit?: () => number | undefined, local?: boolean, bands?: OrderBands,
   weak?: number, reuse?: boolean, aligned?: number[], filtered?: boolean, graphic?: number, zone?: Uint32Array, count?: number,
-  size?: readonly [number, number], gate?: boolean,
+  size?: readonly [number, number], gate?: boolean, behind?: boolean,
 }
 
 const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 'defer' | 'still' | 'noise' | 'grid' | 'conflict' | 'force' = 'pass', extra = 0, stationary = false, o: Bounds = {}) => {
@@ -93,7 +94,7 @@ const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 
   const solved = [second, lead, ...others].map((t) => ({
     track: t, matrices: t.matrices, solved: { aligned: new Set(t === lead ? confirmed : [1, 2, 3]) },
   }))
-  mock.estimate.mockResolvedValue({ kept: solved, tracks: [lead, { ...track, model: 'identity' }, second, ...others] })
+  mock.estimate.mockResolvedValue({ kept: solved, tracks: o.behind ? [{ ...track, model: 'identity' }, lead, second, ...others] : [lead, { ...track, model: 'identity' }, second, ...others] })
   const weak = o.weak === undefined ? undefined : { ...pan(o.weak), support: 0.0007 }
   mock.rigid = weak ? [{ support: weak.support, rigid: true }] : []
   mock.kept = weak && { track: weak, matrices: [] }
@@ -137,13 +138,16 @@ const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 
     readings.push(kinds.has(true))
   }
   const looked: Look[] = []
+  let waits = 0
   // the pictures converted before the looks for a graphic
   let judged: Uint8Array[] = []
   const graphic = async (frame: (n: number) => GPUBuffer, looks: Look[], step: (n: number, m: number) => number[], ready: (looks: Look[]) => Promise<void>) => {
     judged = [...uploads.values()]
-    for (let i = 0; i < looks.length; i += 8) {
-      const batch = looks.slice(i, i + 8)
+    for (let i = 0; i < looks.length; i += SAMPLE) {
+      const batch = looks.slice(i, i + SAMPLE)
+      const before = waits
       await ready(batch)
+      expect(waits).toBeGreaterThan(before)
       check(frame, batch.flat(), [0])
       for (const [n, m] of batch) expect(step(n, m)[2]).toBeCloseTo(lead.matrices[9 * m + 2]! - lead.matrices[9 * n + 2]!, 9)
     }
@@ -174,7 +178,7 @@ const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 
       return [end === 'still' ? 0 : 3000]
     },
   })
-  const shadow = await shadowOn(r.g, frames.source(feed, base, base, base + count - 1), () => undefined, {
+  const shadow = await shadowOn(r.g, frames.source(feed, base, base, base + count - 1), () => { waits++; return undefined }, {
     local: o.local ?? true, native: true, spare, ...((conflict || end === 'defer' || end === 'still') && { independentLimit: () => end === 'force' ? 1 : undefined }),
     ...(o.limit && { independentLimit: o.limit }), ...(o.bands && { bands: o.bands }),
   })
@@ -368,6 +372,12 @@ describe('Auto\'s own limit on the live path', () => {
     expect(result).toMatchObject({ stage: 'layers', reason: 'layers are switched off: 3.00% of the frame holds still over one moving track' })
     expect(result.deferred!.zone).toBe(zone)
     expect((await at(3, { graphic: 256, zone })).result.deferred!.zone).toBeUndefined()
+  })
+
+  it('looks along the lead, also where a still track comes first', async () => {
+    const { result, looked } = await at(0.5, { graphic: 257, zone, behind: true })
+    expect(result).toMatchObject({ stage: 'moved', lead: 1 })
+    expect(looked).toHaveLength(10)
   })
 
   it('looks for no graphic in a shot that no mode converts', async () => {

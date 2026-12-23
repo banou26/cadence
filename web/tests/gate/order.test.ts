@@ -3,6 +3,7 @@ import type { Track } from '../../src/record/track.ts'
 
 import { describe, expect, it } from 'vite-plus/test'
 
+import { LONGEST } from '../../src/host.ts'
 import { IDENTITY, matrixOf } from '../../src/record/track.ts'
 import { apartOf, apartShare, AUTO_LAYERS, CH, colourMotion, CW, finished, frontOf, GRID, kth, lastingOf, leadOf, looksOf, meanOf, noiseOf, noisePairs, orderOf, rankOf, shareOf, sharesOf, sharesPlan, speedOf, stepBetween, stepOf } from '../../src/gate/order.ts'
 import { caseOf, ORDER_CASES, pairsOf, tauOf, tracksOfCase } from './order-golden.ts'
@@ -72,16 +73,18 @@ describe('the order on made up tracks', () => {
     // under 8 frames apart: every one
     expect(apartOf(panning(6, 1), panning(6, 0)).picks).toEqual([1, 2, 3, 4])
   })
-  it('the looks for a graphic: each begins where the last one ended, and one ends with the shot', () => {
+  it('the looks for a graphic: each begins where the last one ended, and one ends with the move', () => {
     const chain = (n: number, every: number) => Array.from({ length: n }, (_, k) => [every * k, every * (k + 1)])
     expect(looksOf(panning(24, 1))).toEqual([...chain(5, 4), [19, 23]])
     expect(looksOf(panning(25, 1))).toEqual(chain(6, 4))
     expect(looksOf(panning(120, 1))).toEqual([...chain(29, 4), [115, 119]])
     expect(looksOf(panning(240, 1))).toEqual([...chain(29, 8), [231, 239]])
     expect(looksOf(panning(360, 1))).toEqual([...chain(29, 12), [347, 359]])
-    for (let n = 1; n <= 360; n++) expect(looksOf(panning(n, 3)).length).toBeLessThanOrEqual(31)
+    expect(looksOf(panning(121, 1))[0]).toEqual([0, 5])
+    for (let n = 1; n <= LONGEST; n++) expect(looksOf(panning(n, 3)).length).toBeLessThanOrEqual(30)
     expect(looksOf(panning(5, 1))).toEqual([[0, 4]])
-    expect(looksOf(panning(4, 9))).toEqual([])
+    expect(looksOf(panning(4, 9))).toEqual([[0, 3]])
+    expect(looksOf(panning(1, 9))).toEqual([])
   })
   it('a look for a graphic: the camera carried the corner that moves most by 2.5 px', () => {
     expect(looksOf(panning(60, 0.625)).slice(0, 2)).toEqual([[0, 4], [4, 8]])
@@ -93,14 +96,24 @@ describe('the order on made up tracks', () => {
     // it stops at frame 10
     const stop = panning(40, 1)
     for (let k = 10; k < 40; k++) stop.matrices![9 * k + 2] = 10
-    expect(looksOf(stop)).toEqual([[0, 4], [4, 8], [7, 39]])
+    expect(looksOf(stop)).toEqual([[0, 4], [4, 8], [6, 10]])
   })
-  it('two looks show a graphic where they cover half a second, or where the shot begins or ends', () => {
+  it('a look at a zoom takes four steps of the lead, and begins where an earlier one did', () => {
+    const zoom = (frames: number, every: number): Track => ({ ...panning(frames, 1), model: 'similarity',
+      matrices: Float64Array.from(Array.from({ length: frames }, (_, n) => [1 + 0.003 * (n - n % every), 0, 0, 0, 1 + 0.003 * (n - n % every), 0, 0, 0, 1]).flat()) })
+    expect(looksOf(zoom(17, 1))).toEqual([[0, 4], [4, 8], [8, 12], [12, 16]])
+    expect(looksOf(zoom(17, 2))).toEqual([[0, 4], [0, 8], [4, 12], [8, 16]])
+    expect(looksOf(zoom(28, 3))).toEqual([[0, 4], [0, 8], [0, 12], [4, 16], [8, 20], [12, 24], [16, 27]])
+  })
+  it('two looks show a graphic where they cover half a second, or beside a cut or a rest of the camera', () => {
     const pairs = (...looks: [number, number][]) => lastingOf(looks).toString(2)
     expect(pairs([0, 4], [4, 8], [8, 12], [12, 16], [16, 20])).toBe('1001')
     expect(pairs([0, 5], [5, 11], [11, 17], [17, 22], [22, 27])).toBe('1011')
     expect(pairs([0, 4], [4, 8])).toBe('1')
     expect(pairs([0, 4])).toBe('0')
+    // it rests from frame 16 on
+    expect(pairs([0, 4], [4, 8], [8, 12], [12, 16], [20, 24], [24, 28], [28, 32], [32, 36])).toBe('1011101')
+    expect(pairs([0, 4], [4, 8], [8, 12], [12, 16], [19, 23], [23, 27], [27, 31], [31, 35])).toBe('1000001')
     expect(lastingOf(looksOf(panning(360, 1)))).toBe(2 ** (30 - 1) - 1)
   })
   it('the share: the median of the sampled means, the mean of the two middle ones', () => {

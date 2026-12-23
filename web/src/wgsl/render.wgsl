@@ -300,10 +300,6 @@ const MARKS: f32 = 1024.0;
 // place by chance counts as standing, and the lead moves the graphic past the zone.
 const FARTHEST: f32 = 24.0;
 
-// The least move, in pixels, that leaves a gap one can see beside a place that stays behind. Under it nothing is gained by holding the
-// output, which would show the same pixels there and leave the rest of the picture behind too.
-const SEEN: f32 = 0.5;
-
 fn inZone(x: i32, y: i32) -> bool {
   if (x < 0 || y < 0 || x >= i32(W) || y >= i32(H)) { return false; }
   let block = (2u * u32(y) + 1u) * 540u / H / 16u * 120u + (2u * u32(x) + 1u) * 960u / W / 16u;
@@ -435,10 +431,10 @@ fn covered(x: i32, y: i32, shift: u32) -> bool {
 }
 
 // The moved picture's fourth value where this changed it: 1 + the change the lead alone would make, for the checks, and
-// negative where no frame shows what the graphic hides, and the picture there would have moved by half a pixel or more and
-// changed by over 16 codes: what the neighbour differs by in place, in the part of the step made. An edge passes a pixel
-// sooner than a long step ends, so a step counts as three pixels at most. Negative too where the lead alone would change the
-// pixel by as much and the neighbour lies too far along to tell.
+// negative where no frame shows what the graphic hides and the picture there would have changed by over 16 codes: what the
+// neighbour differs by in place, in the part of the step made. An edge passes a pixel sooner than a long step ends, so a
+// step counts as three pixels at most. Negative too where the lead alone would change the pixel by as much and the neighbour
+// lies too far along to tell.
 @compute @workgroup_size(16, 16)
 fn keep(@builtin(global_invocation_id) g: vec3u) {
   let x = i32(g.x);
@@ -467,9 +463,8 @@ fn keep(@builtin(global_invocation_id) g: vec3u) {
       value = movedAt(plan.beside[k].layer, plan.beside[k].mv, x, y);
       found = true;
     }
-    let far = length(d);
-    if (!found && far >= SEEN) {
-      let part = min(1.0, far / clamp(step, 0.001, 3.0));
+    if (!found) {
+      let part = min(1.0, length(d) / clamp(step, 0.001, 3.0));
       doubt = doubt || abs(change(own.rgb, texel(plan.beside[0].layer, x, y))) * part > 4.0 * LEVEL;
     }
   }

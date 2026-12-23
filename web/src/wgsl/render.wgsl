@@ -388,7 +388,7 @@ fn label(@builtin(global_invocation_id) g: vec3u) {
     bits |= verdict(here[k].x, here[k].z, d.x, d.z) << (4u * k + 2u);
     // The gate shrinks a larger picture to its own raster, which takes out most of the film grain. The signs do so here:
     // else a neighbour lends nothing to an output that passed because it did.
-    let far = select(d.xy, abs(signed[k]) / count, W * H > 1920u * 1080u);
+    let far = select(d.xy, abs(signed[k]) / count, W > 1920u || H > 1080u);
     atomicAdd(&out[UNLIKE + k], bitcast<u32>(select(-1, 7, min(far.x, far.y) > 1.5 * LEVEL)));
   }
   src[g.y * W + g.x].a = f32(bits) / MARKS;

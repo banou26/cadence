@@ -479,7 +479,7 @@ export const renderKept = async (power: Power, scene: Scene, ts: number[], zone 
   const g = await gpuOf(power)
   const size = sizeOf(scene), { width, height } = size, pixels = width * height
   const e = await engine(g, 'reference', units16(), 2, size)
-  const card = pixels === W * H ? await gateOn(g, e, { readingsOnly: true }) : undefined
+  const card = width === W && height === H ? await gateOn(g, e, { readingsOnly: true }) : undefined
   try {
     const s = shotOf({ frames: [0, FRAMES - 1], first: 0, outputs: 0, verdict: 'moved',
       moved: { tracks: [trackOf(scene)], lead: 0, tau: 0.02, ...(zone && { zone: zoneOf(scene) }) } }, undefined, size)

@@ -12046,6 +12046,11 @@ the camera takes 1.2 px a frame at most while it shows. Three pictures of each o
 248 shots under 0.5% show a text that stands still in seven of them, with the camera
 no faster than that, and black bars in three, along which it moves.
 
+A kept text also rides at the end of a pan drawn on threes that slows to under a pixel in
+three frames: by up to 0.5 px in a made up one, by 0.05 px at most in twelve real
+scenes. No frame within three then lies a pixel further along, and nothing tells the
+text from the picture. Six frames would do (0.2 px).
+
 An inner section of a shot over 360 frames is judged in a window of 168. So
 under a steady graphic it is always over the limit of 144 frames, and only the first
 section and a last one of up to 122 frames convert.
@@ -12073,13 +12078,14 @@ by up to 0.53 px each way. Once there is a graphic, every pixel that stands stil
 at half of the samples belongs to it now, whatever the camera would do to it. In 70
 shown pictures the letters move by 0.001 px at most.
 
-A picture larger than 1080p is drawn at its own size, but judged at 1080p, where
-film grain is weaker. With a grain of 5 codes in each pixel of a 4K picture
+A picture wider than 1920 or higher than 1080 is drawn at its own size, but judged at
+1080p, where film grain is weaker. With a grain of 5 codes in each pixel of a 4K picture
 (standard deviation) a quarter of the zone counted as unlike the neighbour. The
 display then took nothing from it, though the picture that was judged had. In a
 model up to 32 pixels in a window of 15 x 15 were off by over 24 codes, twice what
-the checks allow. So a larger picture averages the differences with their signs,
-and grain cancels out (`label`). Up to 1080p nothing changed, to the bit.
+the checks allow. So such a picture averages the differences with their signs,
+and grain cancels out (`label`). A smaller one is as before, to the bit. Asking for the
+number of pixels instead missed 1080 by 1920 and 2048 by 858.
 
 A small picture takes less from a neighbour than the one that is judged. At 2.5 px a
 frame the display takes nothing at 853 by 480, and thousands of pixels at 1080p. In

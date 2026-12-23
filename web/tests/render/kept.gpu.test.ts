@@ -60,8 +60,8 @@ describe.for(['default', 'low-power'] as const)('a graphic that keeps its place 
     expect(o!.wrong).toBeLessThanOrEqual(BORDER)
   })
 
-  it('lends in a large, grainy picture as in the smaller one that the gate judges', async () => {
-    const [o] = await outputsOf({ size: 4 / 3, grain: 10 }, [2.4])
+  it.for([{ size: 4 / 3 }, { size: [9 / 16, 16 / 9] }] as const)('lends in a grainy picture larger than 1920 by 1080 either way as in the smaller one that the gate judges: %o', async ({ size }) => {
+    const [o] = await outputsOf({ size, grain: 10 }, [2.4])
     expect(o!.lent).toBeGreaterThan(500)
     expect(o!.wrong).toBeLessThanOrEqual(BORDER)
   })

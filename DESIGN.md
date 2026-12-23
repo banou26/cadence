@@ -1973,16 +1973,20 @@ Auto's limit on that share is 3% by the owner's answer of 22 Dec 2026. Until the
 the reference's. A part that keeps its place or moves on its own is then carried with the camera between two
 source frames, by up to 0.4 of a step. The frame checks hold the outputs where they see that on a drawing.
 They miss most of a graphic that keeps its place over the picture: letterbox bars, captions, credits, lyrics.
-So live Auto looks for one itself (`looksOf` and `lastingOf` in order.ts, graphic.wgsl). A look compares two frames,
-four apart or more, between which the camera carried the corner that moves most by 2.5 px. The looks follow each other
-through the whole shot, 31 at most, and the last one ends with it. A pixel is marked where it lies on an edge of over 24
-codes, where the other frame shows the same in place within 8, and where it differs by over 24 from all that the other shows
-a step on, in the 3 x 3 pixels there. Each look goes both ways. What is marked at looks in a row that cover half a second
-(12 frames) keeps its place, and so does what is marked at the first two or the last two, since a cut can hide the rest of a
-text. Text is marked for as long as it shows, while a drawing that moves or is redrawn is marked somewhere else at the
-next look. Over 256 such pixels, in blocks of 16 x 16 that hold 14 or more, are a graphic, and it is kept in place. A
-drawing that stands for so long is kept too: the frames show it standing. A text that shows for less than half a
-second can be missed, and so can the letters that a zoom moves by less than a pixel a look.
+So live Auto looks for one itself (`looksOf` and `lastingOf` in order.ts, graphic.wgsl). A look compares two frames, four
+apart or more, between which the camera carried the corner that moves most by 2.5 px. The looks follow each other through
+the whole move, 30 at most, and the last one ends with it. In a zoom or a turn, which moves the picture less near its
+centre, a look goes back over four steps of the camera, 12 frames on threes. A pixel is marked where it lies on an edge
+of over 24 codes that the other frame shows in place too, in the same direction within 18 degrees, and where the camera's
+step explains it worse: it differs from all that the other frame shows a step on, in the 3 x 3 pixels there, by over 24
+codes more than from what it shows in place. So a text is marked also while it fades. Each look goes both ways. What is
+marked at looks in a row that cover half a second (12 frames) keeps its place, and so does what is marked at two beside a
+cut or a rest of the camera, which can hide the rest of a text. Text is marked for as long as it shows, while a drawing
+that moves or is redrawn is marked somewhere else at the next look. Over 256 such pixels, in blocks of 16 x 16 that hold
+14 or more, are a graphic, and it is kept in place. A drawing that stands for so long is kept too: the frames show it
+standing. In the middle of a move a text that shows for up to 0.6 seconds can be missed, in a shot of 15 seconds for up
+to 1.5, since two or three whole looks must fit into it. So can the letters that a zoom moves by less than a pixel a
+look.
 A video of up to 960 pixels wide or 540 high keeps the limit of 0.5%. It is enlarged to twice its size or more for the
 analysis, where an edge needs far more than 24 codes to count as sharp, and a faint caption would go unseen (web/NOTES.md,
 22 Dec 2026).
@@ -1996,8 +2000,7 @@ unless the difference a step on, a mean over 3 x 3 pixels, is smaller than the o
 from under the graphic, or from something unsure within six pixels of it, takes the pixel of a neighbour that shows it
 without a mark. A neighbour unlike the source frame over an eighth of these blocks lends nothing: that is a fade, a
 flash, a new drawing, or dense text over a fast camera. Where no frame shows the place it keeps the source frame's pixel,
-which is doubted where the picture there would move by half a pixel or more and change by over 16 codes. Below half a pixel
-no gap is to be seen, and a held output would show the same pixels there. More than 16 doubted pixels in one of the gate's
+which is doubted where the picture there would change by over 16 codes. More than 16 doubted pixels in one of the gate's
 windows hold the output, also at a whole instant, where a camera on twos lies between two drawings.
 Where the neighbour on the instant's side lies over 24 px further along, each pixel that the camera alone would change by as
 much is doubted: ground beside a text then looks alike in place by chance and stood still in patches, and the text was shown

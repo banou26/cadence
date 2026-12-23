@@ -271,8 +271,8 @@ shot average in force. Setting it to `'shot'` rejects the whole shot if any fram
 Independent motion is a separate measurement. Auto requires less than 3%, and less than 0.5% in a video of up
 to 960 pixels wide or 540 high, where thin lettering is too soft to be found. Credits, a caption, black bars
 or another graphic that stands still stays where it is while the picture moves behind it. An in-between picture is
-skipped where such a graphic hides ground that no neighbouring picture shows, so large text over a fast camera
-can leave most of a shot original.
+skipped where such a graphic hides ground that no neighbouring picture shows, so under a fast camera large text
+can leave the whole shot original.
 On a shot Auto leaves original for its independent motion, Keep and your own limit check
 the pictures only when the fastest motion is at least 0.6 pixel a frame and the camera move covers at least
 0.6% of the picture.
@@ -409,13 +409,15 @@ stops the worker, closes queued bitmaps, removes listeners and hides the canvas.
 - The offline converter allows less than 0.5% of independent motion, so Auto converts pans that it leaves
   original. The small part of the picture that does not follow the camera is then carried with it on the
   pictures between source frames. In eight episodes about 100 shots convert this way. Text, bars or another
-  graphic standing still over the moving picture stays in place, or the shot stays original. Auto can miss
-  one that shows for less than half a second, and one that the camera carries by less than a pixel or two while it shows.
+  graphic standing still over the moving picture stays in place, or the shot stays original. In the middle of a
+  move Auto can miss one that shows for up to 0.6 seconds, or up to 1.5 in a shot of 15 seconds. It can also miss
+  one that the camera carries by less than a pixel or two while it shows.
 - The stream retains at most 90 seconds or 256 MiB of compressed video. Chrome itself refuses to hold more
   than about 150 MB of a video. `@banou/media-player` up to 0.10.85 then restarts its stream about once a
   second, so above about 25 Mb/s most shots stay original there. Later versions wait for room instead.
   Input waiting for the worker is capped at 48 MiB. With WebCodecs, analysis and display share up to 120
-  decoded frames within 640 MiB. The display can take an entire checked shot when it is ready to start preparation, or
+  decoded frames within 640 MiB. Beside them the checks of a shot can keep copies of the frames they compare, up to
+  75 where one part stands still: 235 MB at 1080p and 470 MB at 10 bit or 4K. The display can take an entire checked shot when it is ready to start preparation, or
   at the end of the video. Otherwise the scanner can reuse the space immediately. With
   portable decoding, analysis and display share up to 240 frames within 1,280 MiB. The presentation queue
   holds at most 24 images at the default setting and 66 at the largest setting, including six

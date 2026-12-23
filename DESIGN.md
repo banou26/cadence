@@ -1972,9 +1972,10 @@ in Custom still apply when each check is set to keep. No mode enables the layere
 
 Auto's limit on that share is 3% by the owner's answer of 22 Dec 2026. Until then it was 0.5%, which stays
 the reference's. A part that keeps its place or moves on its own is then carried with the camera between two
-source frames, by up to 0.4 of a step. The frame checks hold the outputs where they see that on a drawing: the
-carried pixels of the gate count from half a pixel on here, not from the reference's 3 px (`AUTO_CARRY` in holds.ts), and
-over 16 of them in a window hold the picture, not over 50 (`AUTO` in policy.ts). Otherwise a figure in free fall that the
+source frames, by up to 0.4 of a step. The frame checks hold the outputs where they see that on a drawing.
+The reference counts a drawing's pixels from 3 px on, and over 50 of them in a window hold the picture. Here they count
+from half a pixel on (`AUTO_CARRY` in holds.ts). Where the camera carries by less than 3 px a drawing shows as thin lines
+only, so each pixel counts three times (`weightAt`), and over 16 hold the picture. Otherwise a figure in free fall that the
 camera follows at 6 px a frame shook by up to 2.3 px in nearly every picture, and a small credit whose letters turn while
 they stand by 0.7 px (web/NOTES.md, 24 Dec 2026).
 A graphic that keeps its place over the picture (letterbox bars, captions, credits, lyrics) would hold most of a shot

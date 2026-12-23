@@ -108,16 +108,6 @@ it('holds a whole instant over which a graphic could not be kept in place alone,
   expect(selectShot(s, 0, { ...keepChecks, torn: 'shot' })).toBeUndefined()
 })
 
-it('holds a drawing carried by over 16 pixels in every mode that asks, as Auto’s own checks do', () => {
-  const s = attempt([]), readings = s.moved!.readings!, at = [6, 16]
-  const carry = (n: number) => { readings.outputs = readings.outputs.map(([c], k): Reading => [c && [0, 0.3, 0, 0, 0, at.includes(k) ? n : 0, 0]]) }
-  const pick = (mode: CadenceMode) => selectShot(s, 0, mode)?.moved?.held?.map((h) => h.k)
-  carry(17)
-  expect([pick({}), pick('keep'), pick({ carried: 'keep' }), pick({ carried: 'shot' })]).toEqual([at, [], [], undefined])
-  carry(16)
-  expect([pick({}), pick({ carried: 'shot' })]).toEqual([[], []])
-})
-
 it('checks a percentage of unsupported pixels separately for one frame and the shot average', () => {
   const s = attempt([], 0, true)
   const readings = s.tried!.readings

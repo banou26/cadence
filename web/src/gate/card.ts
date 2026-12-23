@@ -40,7 +40,7 @@ import { permutation, twiddles } from '../seeds/transform.ts'
 import { CALL_PASSES, CALL_RAN, CALL_WORDS, closes, DETAIL_ROWS, DRAGGED_AT, GROUP, JUDGED_AT, MOST_CALLS, PEAK, RECORD, slotOf, sourceBand, SPECTRUM_BYTES, SURFACE_BYTES, TEXTURED, TILE, TILES } from './drag.ts'
 import { evidenceShader, tabTable } from './evidence.ts'
 import { carryAt, frameAt, frameWords, HOLDS, identityWords, IDENT, movingOf, needsMotionCheck, outputAt, outputWords, TAG, wordsOf } from './follows.ts'
-import { carriedAt, CARRY, carryWords, CELLS, holdsBefore, IDENTITY_AT, identityRecord, jobAt, jobRecords, leadReading, othersOf, plainSides, planWords, recordAt, sidesOf } from './holds.ts'
+import { carriedAt, CARRY, carryWords, CELLS, holdsBefore, IDENTITY_AT, identityRecord, jobAt, jobRecords, leadReading, othersOf, plainSides, planWords, recordAt, sidesOf, weightAt } from './holds.ts'
 import { CH, CW, GRID, meanOf, OFF } from './order.ts'
 import { bandsOf, BAND_WORDS, filledPieces, matchOf, readBands, REACH_WORDS } from './seam.ts'
 import { seamOn } from './seam-card.ts'
@@ -1199,7 +1199,8 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
       }
       read.push({
         bad: o[COUNT + MASK.bad]!, ghost: o[COUNT + MASK.ghost]!, apart: o[COUNT + MASK.apart]!, stuck: o[COUNT + MASK.stuck]!, torn: o[COUNT + MASK.torn]!, carried: o[COUNT + MASK.carried]!,
-        badMost: o[MOST + MASK.bad]!, ghostMost: o[MOST + MASK.ghost]!, stuckMost: o[MOST + MASK.stuck]!, tornMost: o[MOST + MASK.torn]!, carriedMost: o[MOST + MASK.carried]!,
+        badMost: o[MOST + MASK.bad]!, ghostMost: o[MOST + MASK.ghost]!, stuckMost: o[MOST + MASK.stuck]!, tornMost: o[MOST + MASK.torn]!,
+        carriedMost: o[MOST + MASK.carried]! * (reads[k]!.carried ? weightAt(shot, outputs[k]!.plan) : 1),
         bare: [o[MOST + MASK.bare]!, o[COUNT + MASK.bare]!, o[BLOCK_DEPTH]!],
         ...(outputs[k]!.plan.kept && { doubtMost: o[MOST + MASK.ghost]! }),
         ...(seam && { pieces: fills[k]!.map((p) => matchOf(readings, outputs[k]!.plan.n, p)) }),

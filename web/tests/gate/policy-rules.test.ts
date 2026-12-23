@@ -7,7 +7,7 @@ import type { Edge, Input, Judged, Policy } from '../../src/gate/policy.ts'
 
 import { describe, expect, it } from 'vite-plus/test'
 
-import { AUTO, causal, DEFAULT, decide } from '../../src/gate/policy.ts'
+import { causal, DEFAULT, decide } from '../../src/gate/policy.ts'
 import { chooseOf } from './policy-model.ts'
 
 const zero: Counts = {
@@ -136,28 +136,6 @@ describe('choose: the second attempt, at each bound', () => {
       'moved ruled out: a drawing of 55 pixels moved though the frames show it holding still, in a 15 px window, over 50 in two frame pairs or more',
       'layers are switched off: the held drawing is not tried under layers',
     ]])
-  })
-})
-
-describe('a bound of its own for a carried drawing (AUTO)', () => {
-  const carried = (n: number) => shot({ 3.6: { 'carried blob': n }, 10.4: { 'carried blob': n } })
-  const says = (n: number, over: number) => `a drawing of ${n} pixels moved though the frames show it holding still, in a 15 px window of this output, over ${over}`
-  it('holds each output over 16 pixels, where the reference allows 50', () => {
-    const ts = (n: number, p: Policy) => heldT(decide({ count: F }, carried(n), p))
-    expect([ts(16, AUTO), ts(17, AUTO), ts(50, DEFAULT), ts(51, DEFAULT)]).toEqual([[], [3.6, 10.4], [], [3.6, 10.4]])
-    expect(held(decide({ count: F }, carried(17), AUTO))[0]).toEqual([3.6, 'carried', says(17, 16)])
-    expect(held(decide({ count: F }, carried(51), DEFAULT))[0]).toEqual([3.6, 'carried', says(51, 50)])
-  })
-  it('refuses the shot from there on too, where the check is set to that', () => {
-    const lines = (n: number, p: Policy) => decide({ count: F }, carried(n), { ...p, carried: 'shot' }).lines
-    expect([lines(16, AUTO), lines(50, DEFAULT)]).toEqual([[], []])
-    expect(lines(17, AUTO)).toEqual(['moved ruled out: a drawing of 17 pixels moved though the frames show it holding still, in a 15 px window, over 16 in two frame pairs or more'])
-  })
-  it('leaves every other bound', () => {
-    for (const key of ['blob', 'stuck blob', 'torn blob', 'border blob'] as const) for (const n of [17, 65, 101]) {
-      const outs = shot({ 3.6: { [key]: n } })
-      expect(decide({ count: F }, outs, AUTO).held, `${key} ${n}`).toEqual(decide({ count: F }, outs, DEFAULT).held)
-    }
   })
 })
 

@@ -4,7 +4,8 @@ import type { Matrix, Track } from '../../src/record/track.ts'
 import type { Plan } from '../../src/render/host.ts'
 
 import { farAt } from '../../src/gate/follows.ts'
-import { AUTO_CARRY, CARRY, carriedAt, carries, carryWords, CELLS, holdsBefore, IDENTITY_AT, identityRecord, jobAt, jobRecords, jobWords, othersOf, plainSides, recordAt, sidesOf } from '../../src/gate/holds.ts'
+import { AUTO_CARRY, CARRY, carriedAt, carries, carryWords, CELLS, holdsBefore, IDENTITY_AT, identityRecord, jobAt, jobRecords, jobWords, othersOf, plainSides, recordAt, sidesOf, weightAt } from '../../src/gate/holds.ts'
+import { CARRIED } from '../../src/gate/moved.ts'
 import { CH, CW, finished, GRID } from '../../src/gate/order.ts'
 import { H, W } from '../../src/host.ts'
 import { NEAR32 } from '../../src/render/host.ts'
@@ -212,6 +213,12 @@ describe('the CARRY test (evaluate.carried\'s out.any(), ev:426-427)', () => {
     // under a turn, by the corner that moves farthest
     const turn = (px: number): Matrix => { const a = px / Math.hypot((W - 1) / 2, (H - 1) / 2), x = (W - 1) / 2, y = (H - 1) / 2; return [1, -a, a * y, a, 1, -a * x, 0, 0, 1] }
     expect([carries(turn(0.6), AUTO_CARRY), carries(turn(0.4), AUTO_CARRY), carries(turn(0.6))]).toEqual([true, false, false])
+  })
+  it('weighs thin lines, of a drawing carried by under 3 px, so that over 16 pixels of them are over the bound of 50', () => {
+    const plan = (dx: number) => ({ t: 2.1, n: 2, leadTrack: 0, samples: [T(-dx, 0)] }) as unknown as Plan
+    const shot = { tracks: [{ model: 'translation' as const, support: 1, size: [H, W] as [number, number], frames: 5, matrices: Float64Array.from({ length: 45 }, (_, i) => (i % 9 % 4 ? 0 : 1)) }], count: 5, carry: AUTO_CARRY }
+    expect([0.5, 2.999, 3, 8].map((dx) => weightAt(shot, plan(dx)))).toEqual([3, 3, 1, 1])
+    expect([16, 17].map((n) => n * weightAt(shot, plan(0.5)) > CARRIED)).toEqual([false, true])
   })
 })
 

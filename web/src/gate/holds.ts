@@ -78,6 +78,10 @@ export const carries = (a: Matrix, carry = CARRY, [h, w]: [number, number] = [H,
 export const carriedAt = (shot: Shot, plan: Plan) =>
   plan.t !== Math.floor(plan.t) && plan.t > 0 && plan.t < shot.count - 1 && carries(leadReading(shot, plan), shot.carry)
 
+/** What each pixel counts for in the window that holds the most of a carried drawing. Carried by less than CARRY px it shows as
+ * thin lines, of which the least damage of the other checks (over 16) is already seen: three times 17 is over CARRIED. */
+export const weightAt = (shot: Shot, plan: Plan) => carries(leadReading(shot, plan)) ? 1 : 3
+
 /** The lead's CARRY integers of an output (as `farOf` gives them: W columns, then H rows), or undefined when its reading
  * is not separable (the card then decides per pixel in float32, class 2). */
 export const carryWords = (a: Matrix, carry = CARRY) => {

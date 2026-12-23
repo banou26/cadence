@@ -8,7 +8,7 @@ import { batchOf, BLOCK_DEPTH, BLOCK_DONE, BOXED, callWordsAt, cardBytes, COUNT,
 import { wordsOf } from '../../src/gate/follows.ts'
 import { pairAt, REACH_WORDS } from '../../src/gate/seam.ts'
 import { meanOf } from '../../src/gate/order.ts'
-import { CELLS } from '../../src/gate/holds.ts'
+import { AUTO_CARRY, CELLS } from '../../src/gate/holds.ts'
 import { CALL_WORDS, MOST_CALLS } from '../../src/gate/drag.ts'
 import { AIM, CAP, FIRST } from '../../src/gate/submits.ts'
 import { H, W } from '../../src/host.ts'
@@ -1798,6 +1798,19 @@ const submitsOf = (calls: string[], from: number) => {
 }
 
 describe('(step 6) the proof on a made-up device', () => {
+  it('weighs the most of a carried drawing by how far the lead carries the picture', async () => {
+    const most = async (px: number, shot: Shot) => {
+      const { c, words } = await card(32, undefined, measured())
+      fill(words, [true])
+      fillHold(words, 0)
+      words[MOST + MASK.carried] = 17
+      const [read] = await c.batch([{ ...carrying(5), plan: { ...translation(5), samples: [[1, 0, 10 - px, 0, 1, 0, 0, 0, 1]] }, shot }])
+      return read!.carriedMost
+    }
+    const live = { ...SHOT, carry: AUTO_CARRY }
+    expect([await most(4, SHOT), await most(4, live), await most(1, live)]).toEqual([17, 17, 51])
+  })
+
   it('the units: per side the frames, the warp, the lighting, its cells and grid, the bits and the told test; the plane; then the outputs that read it', () => {
     const h = { n: 5, hold: 0, sides: [0, 1], plain: [true, false] }
     const units = unitsOf([{ kind: 'pan', prepare: true, holds: [h] }, { kind: 'pan', prepare: false }])

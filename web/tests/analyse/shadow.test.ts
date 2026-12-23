@@ -328,8 +328,8 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
     noPair?: number, edge?: boolean, refuse?: boolean, submitMs?: number
     /** the blocks near a graphic to keep in place */
     zone?: Uint32Array
-    /** judged as live Auto's; the carried pixels the card reads at output 6 */
-    live?: boolean, carried?: number
+    /** judged as live Auto's */
+    live?: boolean
   }
   const calls = [...new Set(callsOf(instants.map((t) => nearest(t, COUNT))))]
   const run = async (o: Setup = {}) => {
@@ -374,7 +374,6 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
             ...(o.edge && j.k === 0 && { bare: [16, 24, 8] as const }),
             ...(o.edge && j.k === 4 && { pieces: [{ m: 3, side: 0, start: 64, depth: 12, mismatch: 5, reading: 2, searched: true }] }),
             ...(o.refuse && { badMost: 120 }),
-            ...(o.carried && j.k === 6 && { carriedMost: o.carried }),
           }))
         }
         return { batch, destroy: () => own.destroy(), stats, costs: {}, get bytes() { return 64 } } as unknown as GateCard
@@ -423,11 +422,10 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
   })
 
   it('looks closer for a held drawing that is carried only in a live shot', async () => {
-    const live = await run({ live: true, carried: 17 }), other = await run({ carried: 17 })
+    const live = await run({ live: true }), other = await run()
     expect([live.floors, other.floors]).toEqual([[AUTO_CARRY], [undefined]])
     // the lead takes 2 px a frame: every second frame has an output 0.4 of a frame away, 0.8 px, and reads a proof
     expect([live.kinds, other.kinds]).toEqual([[{ count: COUNT, moving: 1, proofs: COUNT / 2 }], [{ count: COUNT, moving: 1, proofs: 0 }]])
-    expect([live.g.held.map((h) => [h.k, h.check]), other.g.held]).toEqual([[[6, 'carried']], []])
   })
 
   it('judges every output with the graphic kept in place, and hands its blocks on, converted or refused', async () => {

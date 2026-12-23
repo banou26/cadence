@@ -328,6 +328,8 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
     noPair?: number, edge?: boolean, refuse?: boolean, submitMs?: number
     /** the blocks near a graphic to keep in place */
     zone?: Uint32Array
+    /** judged as live Auto's; the carried pixels the card reads at output 6 */
+    live?: boolean, carried?: number
   }
   const calls = [...new Set(callsOf(instants.map((t) => nearest(t, COUNT))))]
   const run = async (o: Setup = {}) => {
@@ -372,6 +374,7 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
             ...(o.edge && j.k === 0 && { bare: [16, 24, 8] as const }),
             ...(o.edge && j.k === 4 && { pieces: [{ m: 3, side: 0, start: 64, depth: 12, mismatch: 5, reading: 2, searched: true }] }),
             ...(o.refuse && { badMost: 120 }),
+            ...(o.carried && j.k === 6 && { carriedMost: o.carried }),
           }))
         }
         return { batch, destroy: () => own.destroy(), stats, costs: {}, get bytes() { return 64 } } as unknown as GateCard
@@ -390,7 +393,7 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
       },
     }
     const g = await gateShot({
-      g: r.g, count: COUNT, first: FIRST, m: { tracks: [pan(COUNT)], lead: 0, tau: 0.01, kind: o.kind ?? KIND, zone: o.zone }, ask, make, every: 1,
+      g: r.g, count: COUNT, first: FIRST, m: { tracks: [pan(COUNT)], lead: 0, tau: 0.01, kind: o.kind ?? KIND, zone: o.zone, live: o.live }, ask, make, every: 1,
       wanted: () => !(hanging && o.onHang === 'left') && (o.wantedUntil === undefined || submits < o.wantedUntil),
       read: async (first, last, each) => {
         ranges.push([first, last])
@@ -419,8 +422,12 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
     expect(live.g.entry).toEqual(reference.g.entry)
   })
 
-  it('counts a held drawing as carried from live Auto’s floor on', async () => {
-    expect((await run()).floors).toEqual([AUTO_CARRY])
+  it('looks closer for a held drawing that is carried only in a live shot', async () => {
+    const live = await run({ live: true, carried: 17 }), other = await run({ carried: 17 })
+    expect([live.floors, other.floors]).toEqual([[AUTO_CARRY], [undefined]])
+    // the lead takes 2 px a frame: every second frame has an output 0.4 of a frame away, 0.8 px, and reads a proof
+    expect([live.kinds, other.kinds]).toEqual([[{ count: COUNT, moving: 1, proofs: COUNT / 2 }], [{ count: COUNT, moving: 1, proofs: 0 }]])
+    expect([live.g.held.map((h) => [h.k, h.check]), other.g.held]).toEqual([[[6, 'carried']], []])
   })
 
   it('judges every output with the graphic kept in place, and hands its blocks on, converted or refused', async () => {
@@ -496,7 +503,7 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
 
   it('native planes use the full 16 bit store and reserve its bytes', async () => {
     const x = await run({ kind: { format: 'I420', matrix: 'bt709', native: true } })
-    const shot = { tracks: [pan(COUNT)], lead: 0, tau: 0.01, count: COUNT, instants, carry: AUTO_CARRY }
+    const shot = { tracks: [pan(COUNT)], lead: 0, tau: 0.01, count: COUNT, instants }
     const bytes = attemptBytes({ g: x.r.g, source: 'reference' }, shot, { fill: 'own' }).bytes
     expect(x.g.end).toBe('judged')
     expect(x.g.bytes.estimate).toBe(bytes)
@@ -531,12 +538,11 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
     })
     expect(x.ranges.at(-1)![1]).toBe(FIRST + COUNT - 1)
     expect([...x.puts].sort((a, b) => a - b)).toEqual(Array.from({ length: COUNT }, (_, n) => n))
-    const shot = { tracks: [pan(COUNT)], lead: 0, tau: 0.01, count: COUNT, instants, carry: AUTO_CARRY }
+    const shot = { tracks: [pan(COUNT)], lead: 0, tau: 0.01, count: COUNT, instants }
     const bytes = attemptBytes({ g: x.r.g, source: 'tab' }, shot, { fill: 'own' }).bytes
     expect(x.rooms).toEqual([Math.ceil(bytes / F32_FRAME)])
     expect([x.g.room, x.g.bytes.estimate, x.given]).toEqual([x.rooms[0], bytes, 1])
-    // 2 px a frame: every second frame has an output 0.4 of a frame away, which the lead carries by 0.8 px
-    expect(x.kinds).toEqual([{ count: COUNT, moving: 1, proofs: COUNT / 2 }])
+    expect(x.kinds).toEqual([{ count: COUNT, moving: 1, proofs: 0 }])
     // every output scored (DEFAULT: dragged at skip), as counts
     expect([x.g.outputs, x.g.between, x.g.rows]).toEqual([instants.length, instants.filter((t) => t !== Math.floor(t)).length, instants.filter((t) => t !== Math.floor(t)).length])
     expect(x.g.kind).toEqual(KIND)

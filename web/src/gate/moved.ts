@@ -75,12 +75,12 @@ export const pySum = (xs: readonly number[]) => {
 export type PatchKey = 'blob' | 'stuck blob' | 'torn twice' | 'torn blob' | 'carried lasting' | 'border blob'
 /** The patch bounds of `_patch(row, False)` in its order (cli:299-318; `held back twice` needs layers, cli:314), each
  * with its bound and its words of a value. */
-export const PATCHES: readonly { key: PatchKey, bound: number, says: (v: number) => string }[] = [
+export const PATCHES: readonly { key: PatchKey, bound: number, says: (v: number, over?: number) => string }[] = [
   { key: 'blob', bound: BLOB, says: (v) => `a patch of ${v} made up pixels in a ${WINDOW} px window, over ${BLOB}` },
   { key: 'stuck blob', bound: BLOB, says: (v) => `a patch of ${v} pixels held in place though the frames show them moving, in a ${WINDOW} px window, over ${BLOB}` },
   { key: 'torn twice', bound: TORN, says: (v) => `a tear of ${v} pixels held in place though a frame shows them moving and nothing near them holds, in a ${WINDOW} px window of two outputs within ${PERSIST} frames, over ${TORN}` },
   { key: 'torn blob', bound: TORN_ONCE, says: (v) => `a tear of ${v} pixels held in place though a frame shows them moving and nothing near them holds, in a ${WINDOW} px window of one output, over ${TORN_ONCE}` },
-  { key: 'carried lasting', bound: CARRIED, says: (v) => `a drawing of ${v} pixels moved though the frames show it holding still, in a ${WINDOW} px window, over ${CARRIED} in two frame pairs or more` },
+  { key: 'carried lasting', bound: CARRIED, says: (v, over = CARRIED) => `a drawing of ${v} pixels moved though the frames show it holding still, in a ${WINDOW} px window, over ${over} in two frame pairs or more` },
   { key: 'border blob', bound: BORDER, says: (v) => `a moving picture torn at its edge: ${v} pixels that no other frame shows, in a ${WINDOW} px window, over ${BORDER}` },
 ]
 /** cli.problem's words after the patches, and `_attempt`'s nothing to gain (cli:350-351, 416-417). */

@@ -5,6 +5,7 @@ import type { Feed } from '../../src/source/decode.ts'
 
 import { describe, expect, it, vi } from 'vite-plus/test'
 import { shadowOn, type SectionBuffers } from '../../src/analyse/shadow.ts'
+import { AUTO_CARRY } from '../../src/gate/holds.ts'
 import { SAMPLE } from '../../src/gate/order.ts'
 import { H, W } from '../../src/host.ts'
 import { planeWindow } from '../../src/stream/planes.ts'
@@ -359,6 +360,8 @@ describe('Auto\'s own limit on the live path', () => {
     const { result, looked } = await at(p, { graphic: 257, zone, gate: true })
     expect(result).toMatchObject({ stage: 'moved', reason: `${p.toFixed(2)}% of the frame holds still, under 3.0%: one moving image` })
     expect(result.autoRefusal).toBeUndefined()
+    // and the closer look for a held drawing that is carried
+    expect(mock.attempt.mock.lastCall![1]).toMatchObject({ zone, carry: AUTO_CARRY })
     expect(mock.attempt.mock.lastCall![1].zone).toBe(zone)
     // all of the shot, looked at once
     expect(looked).toEqual([...Array.from({ length: 9 }, (_, k) => [4 * k, 4 * k + 4]), [35, 39]])
@@ -371,6 +374,7 @@ describe('Auto\'s own limit on the live path', () => {
     const { result } = await at(3, { graphic: 257, zone })
     expect(result).toMatchObject({ stage: 'layers', reason: 'layers are switched off: 3.00% of the frame holds still over one moving track' })
     expect(result.deferred!.zone).toBe(zone)
+    expect(result.deferred!.live).toBe(true)
     expect((await at(3, { graphic: 256, zone })).result.deferred!.zone).toBeUndefined()
   })
 
@@ -400,12 +404,13 @@ describe('Auto\'s own limit on the live path', () => {
     expect((await at(3, { size })).result.stage).toBe('layers')
   })
 
-  it('a path without a limit of its own looks for no graphic', async () => {
+  it('a path without a limit of its own looks for no graphic, and no closer than the reference', async () => {
     for (const o of [{ local: false }, { limit: undefined }]) {
       const { result } = await at(0.5, o)
       expect(result).toMatchObject({ stage: 'layers', reason: 'layers are switched off: 0.50% of the frame holds still over one moving track' })
-      const { result: moved, looked } = await at(0.49, o)
+      const { result: moved, looked } = await at(0.49, { ...o, gate: true })
       expect([moved.stage, looked]).toEqual(['moved', []])
+      expect(mock.attempt.mock.lastCall![1].carry).toBeUndefined()
     }
   })
 })

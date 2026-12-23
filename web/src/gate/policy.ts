@@ -42,10 +42,11 @@ export type Act = 'keep' | 'skip' | 'shot'
  * (cli `ends`) change PIXELS, not this decision: they are the renderer's and the track's (step 10), not read here.
  * The reference's `held_run` (a run of held outputs that falls back) is never on there and is not ported: `run` is
  * reported. For a custom display, `frameErrorShare` replaces the local blob count with the unsupported
- * share of one output. `shotErrorShare` and `reversedShare` replace the mean and motion limits independently. */
+ * share of one output. `shotErrorShare` and `reversedShare` replace the mean and motion limits independently.
+ * `carriedOver`: a held drawing counts as carried over this many pixels in a window, and not over CARRIED. */
 export type Policy = Readonly<Record<Check, Act> & {
   edgeDeep: number, heldShare: number, dragEverywhere: boolean,
-  frameErrorShare?: number, shotErrorShare?: number, reversedShare?: number,
+  frameErrorShare?: number, shotErrorShare?: number, reversedShare?: number, carriedOver?: number,
 }>
 
 /** The converter as before 11 Dec 2026, to the bit: the edge not read for a verdict, every other check refuses the
@@ -60,6 +61,10 @@ export const DEFAULT: Policy = {
   edge: 'skip', blob: 'skip', stuck: 'skip', torn: 'skip', carried: 'skip', dragged: 'skip', edgeDeep: 8,
   heldShare: 0.5, dragEverywhere: false,
 }
+
+/** Live Auto's: it counts a held drawing from half a pixel on (src/gate/holds.ts AUTO_CARRY), where a caption that shakes is
+ * no more than thin lines, so the least damage of the other checks holds a picture. */
+export const AUTO: Policy = { ...DEFAULT, carriedOver: BORDER }
 
 /** cli.Policy.skips: whether any check holds outputs (then the share made up and nothing to gain read every row). */
 export const skips = (p: Policy) => CHECKS.some((c) => p[c] === 'skip')
@@ -100,7 +105,7 @@ export const edgeOf = (e: Edge | undefined, tau: number, deep: number) => {
   return q && `a frame filled in at the ${SIDES[q.side]} edge, ${q.depth} px deep, sits ${pyFixed(q.reading!, 1)} px off the frame it continues at the seam, in one output, over ${pyFixed(OFF, 1)} px`
 }
 
-type Bound = { check: Check, key: (typeof PATCHES)[number]['key'] | 'carried blob', bound: number, says: (v: number) => string }
+type Bound = { check: Check, key: (typeof PATCHES)[number]['key'] | 'carried blob', bound: number, says: (v: number, over?: number) => string }
 const CHECK_OF: Record<(typeof PATCHES)[number]['key'], Check> = {
   'blob': 'blob', 'stuck blob': 'stuck', 'torn twice': 'torn', 'torn blob': 'torn', 'carried lasting': 'carried', 'border blob': 'torn',
 }
@@ -110,7 +115,7 @@ const HELD: readonly Bound[] = [
   { check: 'stuck', key: 'stuck blob', bound: BLOB, says: (v) => `a patch of ${v} pixels held in place though the frames show them moving, in a ${WINDOW} px window of this output, over ${BLOB}` },
   { check: 'torn', key: 'torn blob', bound: TORN_ONCE, says: (v) => `a tear of ${v} pixels held in place though a frame shows them moving and nothing near them holds, in a ${WINDOW} px window of this output, over ${TORN_ONCE}` },
   { check: 'torn', key: 'torn twice', bound: TORN, says: (v) => `a tear of ${v} pixels held in place though a frame shows them moving, in a ${WINDOW} px window of this output and of one shown within ${PERSIST} frames, over ${TORN}` },
-  { check: 'carried', key: 'carried blob', bound: CARRIED, says: (v) => `a drawing of ${v} pixels moved though the frames show it holding still, in a ${WINDOW} px window of this output, over ${CARRIED}` },
+  { check: 'carried', key: 'carried blob', bound: CARRIED, says: (v, over = CARRIED) => `a drawing of ${v} pixels moved though the frames show it holding still, in a ${WINDOW} px window of this output, over ${over}` },
   { check: 'torn', key: 'border blob', bound: BORDER, says: (v) => `a moving picture torn at its edge: ${v} pixels that no other frame shows, in a ${WINDOW} px window of this output, over ${BORDER}` },
 ]
 const unsupported = (scope: string, share: number, limit: number) =>
@@ -120,26 +125,30 @@ const unsupported = (scope: string, share: number, limit: number) =>
 const frameError = (row: Row, limit: number) => Math.fround(row['made up']) > Math.fround(limit)
   ? { check: 'blob' as const, why: unsupported('frame', row['made up'], limit) } : undefined
 
+/** The pixels a check allows in a window. */
+const overOf = (check: Check, bound: number, p: Policy) => check === 'carried' ? p.carriedOver ?? bound : bound
+
 /** cli._patch(row, False, policy): the first patch bound crossed among the checks the policy sets to 'shot'. */
 export const patchFor = (made: Row | Scores, p: Policy) => {
   for (const b of PATCHES) {
-    const check = CHECK_OF[b.key]
+    const check = CHECK_OF[b.key], over = overOf(check, b.bound, p)
     if (p[check] !== 'shot') continue
     if (check === 'blob' && p.frameErrorShare !== undefined) {
       const error = 't' in made && frameError(made, p.frameErrorShare)
       if (error) return error
-    } else if (made[b.key] > b.bound) return { check, why: b.says(made[b.key]) }
+    } else if (made[b.key] > over) return { check, why: b.says(made[b.key], over) }
   }
   return undefined
 }
 /** cli._held: the first bound of a check the policy sets to 'skip' that the row, as if shown, crosses. */
 export const heldFor = (row: Row, p: Policy) => {
   for (const b of HELD) {
+    const over = overOf(b.check, b.bound, p)
     if (p[b.check] !== 'skip') continue
     if (b.check === 'blob' && p.frameErrorShare !== undefined) {
       const error = frameError(row, p.frameErrorShare)
       if (error) return error
-    } else if (row[b.key] > b.bound) return { check: b.check, why: b.says(row[b.key]) }
+    } else if (row[b.key] > over) return { check: b.check, why: b.says(row[b.key], over) }
   }
   return undefined
 }

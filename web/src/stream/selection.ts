@@ -3,7 +3,7 @@ import type { Shot } from '../record/index.ts'
 import type { CadenceMode, Picture } from './messages.ts'
 
 import { limitText, pyPercent } from '../gate/moved.ts'
-import { DEFAULT } from '../gate/policy.ts'
+import { AUTO } from '../gate/policy.ts'
 import { decideShot } from '../play/setting.ts'
 import { inputsOf } from '../record/index.ts'
 import { instantsOf } from '../record/timeline.ts'
@@ -20,17 +20,18 @@ export const independentLimit = (mode: CadenceMode) =>
 const checks = (mode: Exclude<CadenceMode, 'original' | 'auto'>): Policy | 'whole' => {
   if (mode === 'strict') return 'whole'
   if (mode === 'keep') return {
-    ...DEFAULT, edge: 'keep', blob: 'keep', stuck: 'keep', torn: 'keep', carried: 'keep', dragged: 'keep',
+    ...AUTO, edge: 'keep', blob: 'keep', stuck: 'keep', torn: 'keep', carried: 'keep', dragged: 'keep',
     heldShare: Infinity, shotErrorShare: 1,
   }
   return {
-    edge: mode.edge ?? DEFAULT.edge, blob: mode.blob ?? DEFAULT.blob, stuck: mode.stuck ?? DEFAULT.stuck,
-    torn: mode.torn ?? DEFAULT.torn, carried: mode.carried ?? DEFAULT.carried, dragged: mode.dragged ?? DEFAULT.dragged,
-    edgeDeep: mode.edgeDepth ?? DEFAULT.edgeDeep,
-    heldShare: mode.fallback === false ? Infinity : share(mode.heldPercent) ?? DEFAULT.heldShare,
-    dragEverywhere: mode.dragEverywhere ?? DEFAULT.dragEverywhere,
+    edge: mode.edge ?? AUTO.edge, blob: mode.blob ?? AUTO.blob, stuck: mode.stuck ?? AUTO.stuck,
+    torn: mode.torn ?? AUTO.torn, carried: mode.carried ?? AUTO.carried, dragged: mode.dragged ?? AUTO.dragged,
+    edgeDeep: mode.edgeDepth ?? AUTO.edgeDeep,
+    heldShare: mode.fallback === false ? Infinity : share(mode.heldPercent) ?? AUTO.heldShare,
+    dragEverywhere: mode.dragEverywhere ?? AUTO.dragEverywhere,
     frameErrorShare: share(mode.frameErrorPercent), shotErrorShare: share(mode.shotErrorPercent),
     reversedShare: share(mode.reversedPercent),
+    carriedOver: AUTO.carriedOver,
   }
 }
 

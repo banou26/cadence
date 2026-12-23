@@ -357,7 +357,7 @@ describe('Auto\'s own limit on the live path', () => {
     expect(result.autoRefusal).toBeUndefined()
     expect(mock.attempt.mock.lastCall![1].zone).toBe(zone)
     // all of the shot, looked at once
-    expect(looked).toEqual(Array.from({ length: 9 }, (_, k) => [4 * k, 4 * k + 4]))
+    expect(looked).toEqual([...Array.from({ length: 9 }, (_, k) => [4 * k, 4 * k + 4]), [35, 39]])
     // no more pixels than noise makes: no graphic
     await at(p, { graphic: 256, zone, gate: true })
     expect(mock.attempt.mock.lastCall![1].zone).toBeUndefined()

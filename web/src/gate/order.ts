@@ -221,26 +221,21 @@ export const stepBetween = (ms: (q: number) => Matrix, n: number, m: number): Ma
 
 /** Two frames of a shot that live Auto compares to find a graphic. */
 export type Look = readonly [number, number]
-/** The looks at a shot (src/gate/evidence.ts `graphic`): they begin a twelfth of it apart, 4 to 20 frames, and one more comes as
- * late as it can, for a text that shows only at the end. A look ends 4 frames after it begins, since a drawing can be held for three, or
- * up to 12, where the lead has carried the corner that moves most by 2.5 px. None begins before the last one ended. */
+/** The looks at a shot (src/gate/evidence.ts `graphic`), 31 at most: each begins where the last one ended, or later when the camera
+ * rested, and one more ends with the shot. The two frames lie 4 apart or more, since a drawing can be held for three, and so far that the lead
+ * carried the corner that moves most by 2.5 px. */
 export const looksOf = (lead: Track) => {
-  const every = clip(Math.ceil(lead.frames / 12), 4, 20)
-  const all: Look[] = []
-  for (let n = 0; n < lead.frames; n++) {
-    for (let m = n + 4; m < Math.min(lead.frames, n + 13); m++) {
-      if (farthest(stepBetween((q) => matrixOf(lead, q), n, m), lead.size) < 2.5 ** 2) continue
-      all.push([n, m])
-      break
-    }
-  }
-  let next = 0, ended = 0
-  return all.filter(([n, m], i) => {
-    if (n < (i === all.length - 1 ? ended : next)) return false
-    next = Math.max(m, n + every)
+  const every = clip(Math.ceil(lead.frames / 30), 4, 12), looks: Look[] = []
+  const far = (n: number, m: number) => farthest(stepBetween((q) => matrixOf(lead, q), n, m), lead.size) >= 2.5 ** 2
+  for (let m = every, ended = 0; m < lead.frames; m++) {
+    if (m < lead.frames - 1 && (m < ended + every || !far(ended, m))) continue
+    let n = m - every
+    while (n >= 0 && !far(n, m)) n--
+    if (n < 0) continue
+    looks.push([n, m])
     ended = m
-    return true
-  })
+  }
+  return looks
 }
 
 /** (wire3, Part B 4) cli.shares, one port for the shadow and the harness: what it reads (the plan: the lead, tau's

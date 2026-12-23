@@ -72,22 +72,28 @@ describe('the order on made up tracks', () => {
     // under 8 frames apart: every one
     expect(apartOf(panning(6, 1), panning(6, 0)).picks).toEqual([1, 2, 3, 4])
   })
-  it('the looks for a graphic: a twelfth of the shot apart, 4 to 20 frames, and one at its end', () => {
-    expect(looksOf(panning(120, 1))).toEqual([...Array.from({ length: 12 }, (_, k) => [10 * k, 10 * k + 4]), [115, 119]])
-    expect(looksOf(panning(13, 1))).toEqual([[0, 4], [4, 8], [8, 12]])
-    expect(looksOf(panning(360, 1)).map(([n]) => n)).toEqual([...Array.from({ length: 18 }, (_, k) => 20 * k), 355])
-    // none at the end that would begin before the last one ended
-    expect(looksOf(panning(16, 1))).toEqual([[0, 4], [4, 8], [8, 12]])
+  it('the looks for a graphic: each begins where the last one ended, and one ends with the shot', () => {
+    const chain = (n: number, every: number) => Array.from({ length: n }, (_, k) => [every * k, every * (k + 1)])
+    expect(looksOf(panning(24, 1))).toEqual([...chain(5, 4), [19, 23]])
+    expect(looksOf(panning(25, 1))).toEqual(chain(6, 4))
+    expect(looksOf(panning(120, 1))).toEqual([...chain(29, 4), [115, 119]])
+    expect(looksOf(panning(240, 1))).toEqual([...chain(29, 8), [231, 239]])
+    expect(looksOf(panning(360, 1))).toEqual([...chain(29, 12), [347, 359]])
+    for (let n = 1; n <= 360; n++) expect(looksOf(panning(n, 3)).length).toBeLessThanOrEqual(31)
     expect(looksOf(panning(5, 1))).toEqual([[0, 4]])
     expect(looksOf(panning(4, 9))).toEqual([])
   })
-  it('a look for a graphic: four frames or more, twelve at most, by which the corner that moves most came 2.5 px', () => {
-    expect(looksOf(panning(60, 0.625))[1]).toEqual([5, 9])
-    expect(looksOf(panning(60, 0.62))[1]).toEqual([5, 10])
-    expect(looksOf(panning(60, 0.21)).slice(0, 3)).toEqual([[0, 12], [12, 24], [24, 36]])
-    expect(looksOf(panning(60, 0.2))).toEqual([])
-    // a camera that rests for 50 frames, then moves by 1 px a frame
-    expect(looksOf(panning(80, 1, 0, 0.1, 50))).toEqual([[41, 53], [53, 57], [60, 64], [67, 71], [74, 78]])
+  it('a look for a graphic: the camera carried the corner that moves most by 2.5 px', () => {
+    expect(looksOf(panning(60, 0.625)).slice(0, 2)).toEqual([[0, 4], [4, 8]])
+    expect(looksOf(panning(60, 0.62)).slice(0, 2)).toEqual([[0, 5], [5, 10]])
+    expect(looksOf(panning(60, 0.1))).toEqual([[0, 25], [25, 50], [34, 59]])
+    expect(looksOf(panning(60, 0.04))).toEqual([])
+    // it rests for 50 frames, then moves by 1 px a frame
+    expect(looksOf(panning(62, 1, 0, 0.1, 50))).toEqual([[49, 53], [53, 57], [57, 61]])
+    // it stops at frame 10
+    const stop = panning(40, 1)
+    for (let k = 10; k < 40; k++) stop.matrices![9 * k + 2] = 10
+    expect(looksOf(stop)).toEqual([[0, 4], [4, 8], [7, 39]])
   })
   it('the share: the median of the sampled means, the mean of the two middle ones', () => {
     expect(shareOf([0.001, 0.003, 0.002])).toBe(0.002)

@@ -717,11 +717,10 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
       // (wire3, Part B 4) cli.shares one port with the harness's (src/gate/order.ts): its plan says what to read
       const checked = tracks.concat(secondary)
       const plan = sharesPlan(checked, count)
+      if (tapOn()) tapStage('plan', plan)
       const live = local && !!options.independentLimit, lead = leadOf(tracks)!
       const looks = live ? looksOf(tracks[lead]!) : []
-      for (const n of looks.flat()) plan.frames.add(n)
-      if (tapOn()) tapStage('plan', plan)
-      const want = plan.frames
+      const want = new Set([...plan.frames, ...looks.flat()])
       const lo = Math.min(...want), hi = Math.max(...want)
       const bytes = new Map<number, GPUBuffer>()
       const raw = new Map<number, Uint8Array | RetainedPlanes>()
@@ -870,7 +869,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
           })
           longestGpu = Math.max(longestGpu, o.stats.longestGpu)
           const zone = seen.pixels > GRAPHIC ? seen.zone : undefined
-          if (tapOn()) tapStage('graphic', { pixels: seen.pixels, zone })
+          if (tapOn()) tapStage('graphic', { looks, pixels: seen.pixels, zone })
           const moved = { tracks, lead, tau: noise.tau, kind: kind!, zone }
           if (defer) return declined(moved)
           return out('moved', done.reason, { ...details, autoRefusal, lead, kind: kind!, moved })

@@ -11937,9 +11937,8 @@ samples can end up to seven frames before the camera stops, more in a long
 shot. A look at the last frames of 55 such shots found no graphic that came
 up there.
 
-Below 0.5% nothing is asked. In 248 shots there the slower check held 28 of
-46,323 pictures. The marks cost 1 to 7 ms a shot, of the 140 to 1,140 that
-the colour evidence takes on that card.
+In 248 shots below 0.5% the slower check held 28 of 46,323 pictures. The marks cost
+1 to 7 ms a shot, of the 140 to 1,140 that the colour evidence takes on that card.
 
 All of these shots are 1080p. A smaller video is enlarged to that size for the
 analysis, and from twice its size on the comparison is smoothed (`resizeTable`
@@ -12026,9 +12025,9 @@ Two reviews found what the scenes above do not show:
 - A display of another size chose its neighbours on its own raster, so it could take
   other frames than the checks had taken. Both choose on the track's raster now.
 - The eight samples of a long shot lie so far apart that they can miss a second
-  credit, which would shake beside the first. From 0.5 percent up a shot with a graphic
-  stays original when its camera moves for over 144 frames. A drawing that is
-  held for two or three frames counts in full.
+  credit, which would shake beside the first. A shot with a graphic stays original
+  when its camera moves for over 144 frames. A drawing that is held for two or
+  three frames counts in full.
 
 What is still missed: a text that fewer than two samples see, and the edge of a
 half transparent plate where it lies far from its text. The camera carries it.
@@ -12038,8 +12037,24 @@ of the samples, so it cannot be kept. The share of what stands still is the
 median of the samples and can read 0 there: a credit on 1.5% of the picture, for
 two seconds of a pan of six, is seen by two or three samples of eight. The last
 review before the release found that such a shot converted, and that the credit
-would shake. The largest sample decides now, and from 0.5% up the shot stays
-original.
+would shake. A graphic that cannot be kept now leaves the shot original whatever its
+share.
+
+Under 0.5% that finds no text, but costs little. Of 211 such shots of six episodes
+the player marked six. Two kept their marks in place: an armoured arm, where 37 of
+110 pictures are held, 12 of them wrong until now, and caps of soldiers further
+off, where 36 of 160 are held for nothing. One gains nothing either way. Three stay
+original, 3.4 seconds together: a jolt of the camera, a pan of ten frames under
+flashing light, and a fast zoom over a crowd. That one alone would convert if a share
+of 0.5% at one sample were asked for.
+
+A zoom carries one side of a text less than the other. In Overgeared 12 at 1:16.8,
+as a video of 720p, a slow zoom carried the first three letters of a credit by half a
+pixel or more. They were kept in place, and the rest, just under that, rode the camera
+by up to 0.53 px each way. Once there is a graphic, every pixel that stands still
+at half of the samples belongs to it now, whatever the camera would do to it. In 70
+shown pictures the letters move by 0.001 px at most. At 1080p the shot is
+original: its camera is misread for nine frames.
 
 A picture larger than 1080p is drawn at its own size, but judged at 1080p, where
 film grain is weaker. With a grain of 5 codes in each pixel of a 4K picture

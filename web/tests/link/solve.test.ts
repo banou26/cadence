@@ -84,18 +84,23 @@ describe('the strict readings of holds and redraws', () => {
 
 describe('a shot of many motions', () => {
   const qs = Array.from({ length: 10 }, (_, q) => q)
-  // chain i moves by speeds[i] a frame, and no motion of another chain follows its content
-  const found = async (speeds: number[], most?: number) => {
+  // chain i moves by speeds[i] a frame, its content shown over the pairs from spans[i][0] to before spans[i][1] (all of
+  // them unless given), and no motion of another chain follows it
+  const found = async (speeds: number[], most?: number, spans: [number, number][] = []) => {
     const pairs = qs.map(() => ({ matrices: [T(0), ...speeds.map((s) => T(s))], models: ['identity', ...speeds.map(() => 'translation')], supports: [0.02, ...speeds.map(() => 0.1)] }))
-    const chains = speeds.map((_, i) => ({ states: new Map(qs.map((q) => [q, 'move' as const])), picks: new Map(qs.map((q) => [q, i + 1])), regions: new Map(qs.map((q) => [q, i])) }))
+    const shown = speeds.map((_, i) => qs.slice(spans[i]?.[0], spans[i]?.[1]))
+    const chains = shown.map((on, i) => ({ states: new Map(on.map((q) => [q, 'move' as const])), picks: new Map(on.map((q) => [q, i + 1])), regions: new Map(on.map((q) => [q, i])) }))
     const solved = new Set<number>()
     const ops: TrackOps<number> = {
       ...unused,
       measure: async (jobs) => jobs.map(({ init, region }) => { solved.add(region); return init }),
       refined: async (_q, _r, m) => m,
-      vote: async () => [0, 1, 0, 1],
+      vote: async (q, region) => [0, shown[region]!.includes(q) ? 1 : 0, 0, 1],
+      search: async () => null,
       holds: async () => 1,
       redrawnShare: async () => 0,
+      heldOf: async () => 0,
+      carry: (region) => region,
       times: (a) => a,
     }
     const { tracks } = await estimateOf(ops, pairs, chains, speeds.map(() => ({ support: 0.1, rigid: true })), 1, 11, { most })
@@ -109,6 +114,13 @@ describe('a shot of many motions', () => {
   })
   it('goes on while the tracks over the limit can still join', async () => {
     expect(await found([...apart, 5.1, 9.1], 8)).toEqual({ solved: 10, tracks: 9 })
+  })
+  it('stays over the limit where joins would bring it back, the last chain unsolved', async () => {
+    // the first two meet on too few pairs to be alike: the third joins them
+    const speeds = [5, 5, 5, ...apart.slice(1), 37]
+    const spans: [number, number][] = [[5, 10], [0, 7], [3, 10]]
+    expect(await found(speeds, 8, spans)).toEqual({ solved: 10, tracks: 11 })
+    expect(await found(speeds.slice(0, -1), undefined, spans)).toEqual({ solved: 10, tracks: 9 })
   })
 })
 

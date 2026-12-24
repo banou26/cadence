@@ -319,7 +319,7 @@ const before = (name: Exclude<keyof typeof CARDS, 'middle'>) =>
 
 /** The calls that make the card's work and the reads, with nothing of how they are submitted, waited on or timed:
  * every object renamed by its first appearance here. Out: encoders and submits, the pace, waits and maps, the query
- * sets, and every buffer made to map or resolve (stagings and stamps) with their copies and destroys. In: the pipelines,
+ * sets, and every buffer made to map or resolve (stagings and stamps) with their copies and destroys. In:
  * every buffer the passes or the reads use (its size, usage and bytes written), every bind group, every pass's
  * pipeline, bind group and dispatch in order, and each read's copy (its buffer and bytes, wherever it lands). */
 const work = (calls: string[]) => {

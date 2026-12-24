@@ -606,7 +606,9 @@ const recheckHold = async <R>(ops: TrackOps<R>, lead: Kept<R>, source: Size) => 
  * (a stable sort, the identity first among equals). A live judge can keep both tracks for a separate evidence
  * check even when the motion fit would allow them to join. On an enlarged live picture the source
  * dimensions allow one disputed hold on the leading track to be measured again before the colour checks.
- * It stops once more than `most` tracks are kept that cannot join: a caller with no use for them needs no others. */
+ * Once more than `most` tracks move apart it ends and gives them unjoined, more than `most`, so that the caller refuses
+ * the shot by their number: the chains after the end were never solved. (A join solves a track again and can make it like
+ * a third, so joins could have brought a few of these shots back under the limit. They are refused all the same.) */
 export const estimateOf = async <R>(
   ops: TrackOps<R>, pairs: TrackPair[], merged: Chain<R>[], rigid: { support: number, rigid: boolean }[], stride: number, n: number,
   { log, mayJoin, source, most = Infinity }: {
@@ -618,14 +620,15 @@ export const estimateOf = async <R>(
 ) => {
   const same = (a: Kept<R>, b: Kept<R>) => alike(a.matrices, b.matrices) && (!mayJoin || mayJoin(a.track, b.track))
   const kept: Kept<R>[] = []
+  const over = () => kept.filter((b, j) => !kept.slice(0, j).some((a) => same(a, b))).length > most
   for (const [i, chain] of merged.entries()) {
     if (!(rigid[i]!.support >= REF.SUPPORT && rigid[i]!.rigid)) continue
     const r = await keptOf(ops, pairs, chain, stride, n, kept.map((k) => k.matrices), rigid[i]!.support)
     log?.kept.push({ chain: i, ok: !!r.kept, tests: r.tests })
     if (r.kept) kept.push(r.kept)
-    if (kept.filter((b, j) => !kept.slice(0, j).some((a) => same(a, b))).length > most) break
+    if (over()) break
   }
-  await joinAll(kept, same, async (i, j, rest) => {
+  if (!over()) await joinAll(kept, same, async (i, j, rest) => {
     const chain = join(kept[i]!.chain, kept[j]!.chain)
     // a joined track is not checked again for SUPPORT (its picks hold all of kept[i]'s, so its support is no less) or
     // _rigid: the reference's

@@ -22,7 +22,7 @@ import type { TrackOps, TrackPair } from '../src/link/solve.ts'
 import type { Matrix, Track } from '../src/record/track.ts'
 import type { ShotRecord } from './stages-compare.ts'
 
-import { f32, MOST_MOVING } from '../src/host.ts'
+import { f32, MOST_MOVING, MOST_TRACKS } from '../src/host.ts'
 import { join, merge, shareOf } from '../src/link/chains.ts'
 import { orderBanded } from '../src/gate/bands.ts'
 import { apartShare, leadOf, orderOf, sharesPlan, speedOf } from '../src/gate/order.ts'
@@ -176,7 +176,8 @@ export const replayShot = async (r: ShotRecord, plant = false): Promise<Replayed
   const trackPairs: TrackPair[] = cands.pairs.map((p, q) => ({ matrices: linkPairs[q]!.matrices, models: p.candidates.map((x) => x.model), supports: linkPairs[q]!.supports.map((v, k) => (k ? v : shareOf(p.candidates[0]!.support))) }))
   const merged = mergedOf(get('chains'), linkPairs)
   const rigid = get('rigid') as { support: number, rigid: boolean }[]
-  const local = raw.has('secondary')
+  // a live shot's record (one refused for its number of tracks ends there, without secondary ones)
+  const local = raw.has('secondary') || (raw.get('tracks') as { tracks: unknown[] }).tracks.length > MOST_TRACKS
 
   const { runs, legacy } = runsOf(r)
   let run = runs[0]!
@@ -283,7 +284,7 @@ export const replayShot = async (r: ShotRecord, plant = false): Promise<Replayed
       const value = { tracks: tracks.map(trackValue), tests: est.kept.map((k) => k.tests), held: est.held, identity: est.identity }
       out.outputs.tracks = value
       compare('tracks', 0, value, raw.get('tracks'))
-      if (local) {
+      if (raw.has('secondary')) {
         run = runs[1]!
         for (const s of SUB) next[s] = 0
         const done = est.kept.map((k) => k.matrices)

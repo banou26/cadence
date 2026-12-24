@@ -199,13 +199,9 @@ export const oncePerDevice = <A extends unknown[], T>(make: (device: GPUDevice, 
   }
 }
 
-/** What a named set of promises gives, all of them waited for, or the first failure in the set's order. */
-export const allOf = async <T extends Record<string, Promise<unknown>>>(set: T) => {
-  await Promise.allSettled(Object.values(set))
-  const out: Record<string, unknown> = {}
-  for (const name in set) out[name] = await set[name]
-  return out as { [K in keyof T]: Awaited<T[K]> }
-}
+/** What a named set of promises gives. */
+export const allOf = async <T extends Record<string, Promise<unknown>>>(set: T) =>
+  Object.fromEntries(await Promise.all(Object.entries(set).map(async ([name, made]) => [name, await made]))) as { [K in keyof T]: Awaited<T[K]> }
 
 /** What `make` gives for each name. */
 export const eachOf = <K extends string, T>(names: readonly K[], make: (name: K) => Promise<T>) =>

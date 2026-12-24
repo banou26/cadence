@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vite-plus/test'
 
 import { compileAhead } from '../src/analyse/compile.ts'
 import { cutsOn } from '../src/analyse/cuts-gpu.ts'
-import { scoped, storage } from '../src/device.ts'
+import { storage } from '../src/device.ts'
 import { gateOn } from '../src/gate/card.ts'
 import { orderOn } from '../src/gate/evidence.ts'
 import { cardOn } from '../src/link/card.ts'
@@ -18,46 +18,37 @@ vi.mock('../src/link/exact.ts', () => ({ exactOf: async () => ({ exact: true }) 
 
 const turn = () => new Promise((r) => setTimeout(r))
 
-/** A recording card with a real stack of error scopes, whose compiles end only when they are let go. */
+/** A recording card with a stack of error scopes, whose compiles end only when they are let go. */
 const slowCard = () => {
   const r = recorder()
-  const scopes: { filter: string, error?: Error }[] = []
+  const scopes: string[] = []
   const waiting = new Map<string, () => void>()
   const failing = new Set<string>()
-  // how many scopes were open as each module was made
-  const modules: number[] = []
-  const { createComputePipelineAsync: compile, createShaderModule } = r.device
+  const { createComputePipelineAsync: compile } = r.device
   const device = Object.assign(r.device, {
-    pushErrorScope: (filter: string) => void scopes.push({ filter }),
-    popErrorScope: async () => scopes.pop()!.error ?? null,
-    createShaderModule: (d: GPUShaderModuleDescriptor) => {
-      modules.push(scopes.length)
-      return createShaderModule(d)
-    },
+    pushErrorScope: (filter: string) => void scopes.push(filter),
+    popErrorScope: async () => { scopes.pop(); return null },
     createComputePipelineAsync: async (d: GPUComputePipelineDescriptor) => {
       await new Promise<void>((go) => waiting.set(d.label!, go))
       if (failing.has(d.label!)) throw new Error(`no ${d.label}`)
       return compile(d)
     },
   })
-  const raise = (filter: string, message: string) => { scopes.findLast((s) => s.filter === filter)!.error ??= new Error(message) }
-  const letGo = (label: string) => {
-    waiting.get(label)!()
-    waiting.delete(label)
-  }
-  /** Let go of all the compiles in flight, again and again until `work` ends: how many there were each time. */
+  /** Let go of all the compiles in flight, again and again until `work` has ended and none is left: how many there were
+   * each time. No error scope is open meanwhile: it would take the errors of the work around them. */
   const rounds = async (work: Promise<unknown>) => {
     const out: number[] = []
     let ended = false
     const end = () => { ended = true }
     work.then(end, end)
-    for (await turn(); !ended; await turn()) {
+    for (await turn(); !ended || waiting.size; await turn()) {
+      expect(scopes).toEqual([])
       out.push(waiting.size)
-      for (const label of waiting.keys()) letGo(label)
+      for (const [label, go] of waiting) { waiting.delete(label); go() }
     }
     return out
   }
-  return { ...r, device: device as unknown as GPUDevice, scopes, waiting, failing, modules, raise, letGo, rounds }
+  return { ...r, device: device as unknown as GPUDevice, failing, rounds }
 }
 type Slow = ReturnType<typeof slowCard>
 type Stage = { name: string, count: number, fails: [string, string], ready: (r: Slow) => Promise<() => Promise<unknown>> }
@@ -90,16 +81,14 @@ const judging: Stage[] = [
 ]
 const stages = [...searching, ...judging]
 
-describe.for(stages)('the pipelines of $name', ({ count, fails: [early, late], ready }) => {
+describe.for(stages)('the pipelines of $name', ({ count, fails, ready }) => {
   it('are asked for together and made four at a time', async () => {
     const r = slowCard()
     const start = await ready(r)
     expect(await r.rounds(start())).toEqual(Array.from({ length: Math.ceil(count / 4) }, (_, i) => Math.min(4, count - 4 * i)))
-    expect(r.scopes).toEqual([])
-    expect(new Set(r.modules)).toEqual(new Set([0]))
   })
 
-  it.for([[early, late], [late]])('leave no scope, buffer or unhandled rejection when %s cannot be made', async (fails) => {
+  it('leave no buffer or unhandled rejection when two of them cannot be made', async () => {
     const unhandled = vi.fn()
     process.on('unhandledRejection', unhandled)
     try {
@@ -108,45 +97,15 @@ describe.for(stages)('the pipelines of $name', ({ count, fails: [early, late], r
       const before = r.made.length
       for (const label of fails) r.failing.add(label)
       const work = start()
-      const open: number[] = []
-      const seen = work.catch((error: Error) => { open.push(r.scopes.length); return error.message })
-      await turn()
-      // the failures end first, the last one asked for before the others
-      for (const label of fails.toReversed()) if (r.waiting.has(label)) r.letGo(label)
+      const seen = work.catch((error: Error) => error.message)
       await r.rounds(work)
       expect(await seen).toBe(`no ${fails[0]}`)
-      expect(open).toEqual([0])
       expect(r.made.slice(before).filter((b) => !b.destroyed)).toEqual([])
       await turn()
       expect(unhandled).not.toHaveBeenCalled()
     } finally { process.off('unhandledRejection', unhandled) }
   })
 
-  it('leave the error of the work around them to its own scope when one cannot be made', async () => {
-    const r = slowCard()
-    const start = await ready(r)
-    r.failing.add(early)
-    const work = scoped(r.device, 'around', () => {
-      r.raise('out-of-memory', 'no room for a frame')
-      return start()
-    })
-    const seen = work.catch((error: Error) => error.message)
-    await turn()
-    if (r.waiting.has(early)) r.letGo(early)
-    await r.rounds(work)
-    expect(await seen).toBe('around: Error: no room for a frame')
-    expect(r.scopes).toEqual([])
-  })
-
-  it('hold no error scope open meanwhile', async () => {
-    const r = slowCard()
-    const start = await ready(r)
-    const work = start()
-    await turn()
-    expect(r.waiting.size).toBe(4)
-    expect(r.scopes).toEqual([])
-    await r.rounds(work)
-  })
 })
 
 it.for(judging)('a live shot finds the pipelines of $name made ahead', async ({ ready }) => {

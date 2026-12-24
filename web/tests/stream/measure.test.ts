@@ -258,7 +258,8 @@ describe('a fresh analysis of the player’s stream', () => {
     const { s, reader } = await setup()
     const order: string[] = []
     const verdicts = ['stopped', 'goes on', 'goes on']
-    state.compile.mockImplementation(async () => { order.push('compile') })
+    // the shot does not wait for them
+    state.compile.mockImplementation(() => { order.push('compile'); return new Promise(() => {}) })
     state.search = () => { order.push(verdicts[0]!); return { searched: 0, searchMs: 0, verdict: verdicts.shift() } }
     state.inspect = async () => { order.push('link') }
     for (const n of [8, 16]) state.cuts.add(n)

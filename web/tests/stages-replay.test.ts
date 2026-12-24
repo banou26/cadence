@@ -11,6 +11,8 @@ import type { TrackOps } from '../src/link/solve.ts'
 import type { Diagnostic } from '../src/stream/messages.ts'
 import type { ShotRecord } from '../tools/stages-compare.ts'
 
+import { mayJoin } from '../src/analyse/shadow.ts'
+import { MOST_MOVING } from '../src/host.ts'
 import { chains, REF, shareOf, supportOf } from '../src/link/chains.ts'
 import { estimateOf } from '../src/link/solve.ts'
 import { askTap, canonical, chainsValue, tapStage, tapStop, tapTaken, tapTrackOps, trackValue } from '../src/stages.ts'
@@ -23,11 +25,13 @@ import { bitsOf, decode, locate, replayShot, ulpUp } from '../tools/stages-repla
 const T = (x: number, y = 0) => [1, 0, x, 0, 1, y, 0, 0, 1]
 const SUB = ['tracks.votes', 'tracks.asked', 'tracks.refined', 'tracks.measure', 'tracks.search', 'tracks.solve.in', 'tracks.solve.out']
 
-/** A shot of 17 frames whose 16 pairs move by about 2 px, its chains and tracks made on scripted answers, recorded. */
-const recordOf = async (): Promise<ShotRecord> => {
+/** A shot of 17 frames whose 16 pairs move by about `steps` px, its chains and tracks made on scripted answers, recorded. */
+const recordOf = async (steps = [2], options: Parameters<typeof estimateOf>[6] = {}): Promise<ShotRecord> => {
   const n = 17
-  const counts = Array.from({ length: n - 1 }, (_, q) => [400000, 30000 + 7 * q])
-  const pairs = counts.map((c, q) => ({ candidates: [{ matrix: T(0), model: 'identity', support: c[0]! }, { matrix: T(2 + 0.01 * q, 0.003 * q), model: 'translation', support: c[1]! }] }))
+  const pairs = Array.from({ length: n - 1 }, (_, q) => ({ candidates: [
+    { matrix: T(0), model: 'identity', support: 400000 },
+    ...steps.map((x) => ({ matrix: T(x + 0.01 * q, 0.003 * q), model: 'translation', support: 30000 + 7 * q })),
+  ] }))
   const linkPairs = pairs.map((p) => ({ matrices: p.candidates.map((x) => x.matrix), supports: p.candidates.map((x, k) => (k ? shareOf(x.support) : NaN)) }))
   const trackPairs = pairs.map((p, q) => ({ matrices: linkPairs[q]!.matrices, models: p.candidates.map((x) => x.model), supports: linkPairs[q]!.supports.map((v, k) => (k ? v : shareOf(p.candidates[0]!.support))) }))
   const chainOps: Ops<number> = {
@@ -56,7 +60,7 @@ const recordOf = async (): Promise<ShotRecord> => {
       search: async () => null, carry: (r) => r, heldOf: async (q) => q, times: (_a, b) => b,
     }
     const merged: Chain<number>[] = ch.merged
-    const est = await estimateOf(tapTrackOps(ops, async () => '0123456789abcdef'), trackPairs, merged, rigid, 1, n)
+    const est = await estimateOf(tapTrackOps(ops, async () => '0123456789abcdef'), trackPairs, merged, rigid, 1, n, options)
     tapTaken(...SUB)
     tapStage('tracks', { tracks: est.tracks.map(trackValue), tests: est.kept.map((k) => k.tests), held: est.held, identity: est.identity })
     const stages = () => posted.filter((m) => m.type === 'diagnostic-stage')
@@ -122,6 +126,14 @@ describe('the replay of a recorded shot', () => {
     const planted = await replayShot(r, true)
     expect(planted.apart.map((a) => a.stage)).toContain('tracks.solve.in')
     expect(planted.apart.map((a) => a.stage)).toEqual(['tracks.measure', 'tracks.solve.in', 'tracks.solve.out'])
+  })
+
+  it('replays a live shot refused for its number of tracks', { timeout: 30_000 }, async () => {
+    const r = await recordOf(Array.from({ length: 11 }, (_, i) => 2 + 5 * i), { mayJoin, most: MOST_MOVING })
+    const got = await replayShot(r)
+    expect((got.outputs.tracks as { tracks: unknown[] }).tracks).toHaveLength(10)
+    expect(got.broken).toBeUndefined()
+    expect(got.apart).toEqual([])
   })
 
   it('locates where two records part in the host\'s order: the card\'s answer, or the host\'s question', { timeout: 30_000 }, async () => {

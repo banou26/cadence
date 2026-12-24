@@ -6,8 +6,8 @@ import { WEIGHTS } from '../src/analyse/cuts.ts'
 import * as P from './pinned-model.ts'
 import { lossInvs } from '../src/loss.ts'
 import { callData, iterData, LEVELS, type Level } from '../src/seeds/align.ts'
-import { hann, pairBytes, pairNumbers, SCALES, WINDOWS } from '../src/seeds/host.ts'
-import { linePairs, permutation, PLACES, SHAPES, twiddles, zoomPlaces } from '../src/seeds/transform.ts'
+import { hann, pairBytes, pairNumbers, SCALES } from '../src/seeds/host.ts'
+import { linePairs, permutation, twiddles, zoomPlaces } from '../src/seeds/transform.ts'
 import { BT709, lumaParams, UNIT } from '../src/source/host.ts'
 import alignWgsl from '../src/wgsl/align.wgsl?raw'
 import arithmeticWgsl from '../src/wgsl/arithmetic.wgsl?raw'
@@ -30,7 +30,7 @@ import * as M from './kernel-model.ts'
 // src/analyse/shadow.ts, src/analyse/cuts-gpu.ts) runs on made-up inputs with the uniforms the library writes (the zero
 // the bits 0x00000000), and EVERY word it writes is compared with the host model of harness/kernel-model.ts, which is
 // written operation by operation on harness/pinned-model.ts. A planted fault replaces a text of one source file (a test's
-// question: the words must then differ). Also the kernels' cost by kind (kernelCost), for any texts of the kernel files.
+// question: the words must then differ).
 
 /** the sources a module is made of, by file name, and a planted fault: `from` replaced by `to` in `file` */
 export type Plant = { file: string, from: string, to: string }
@@ -47,13 +47,12 @@ const text = (file: string, plant?: Plant) => {
   return t.replace(plant.from, plant.to)
 }
 /** (pin1, step 5b) arithmetic.wgsl as the library joins it (src/wgsl/arithmetic.ts: the switch's line in `mode`, then
- * the file), planted or given */
-const lib = (mode: Fused, plant?: Plant, texts?: Record<string, string>) => arithmetic(mode, texts?.['arithmetic.wgsl'] ?? text('arithmetic.wgsl', plant))
+ * the file), planted */
+const lib = (mode: Fused, plant?: Plant) => arithmetic(mode, text('arithmetic.wgsl', plant))
 /** a kernel's module as the library joins it */
-const moduleOf = (file: string, mode: Fused, plant?: Plant, texts?: Record<string, string>) => lib(mode, plant, texts) + '\n' + (texts?.[file] ?? text(file, plant))
+const moduleOf = (file: string, mode: Fused, plant?: Plant) => lib(mode, plant) + '\n' + text(file, plant)
 /** align.wgsl's module as src/seeds/align.ts joins it: arithmetic.wgsl, normal.wgsl, align.wgsl */
-const alignModule = (mode: Fused, plant?: Plant, texts?: Record<string, string>) =>
-  [lib(mode, plant, texts), texts?.['normal.wgsl'] ?? text('normal.wgsl', plant), texts?.['align.wgsl'] ?? text('align.wgsl', plant)].join('\n')
+const alignModule = (mode: Fused, plant?: Plant) => [lib(mode, plant), text('normal.wgsl', plant), text('align.wgsl', plant)].join('\n')
 
 const gpus = new Map<Power, Promise<Gpu>>()
 const gpu = (power: Power) => {
@@ -1162,171 +1161,4 @@ export type Kernel = keyof typeof WORDS
 export const kernelWords = async (power: Power, kernel: Kernel, plant?: Plant, mode: Fused = fusedMode()) => {
   const g = await gpu(power)
   return { mode, ...await scoped(g.device, `kernel words ${kernel} ${mode}`, () => WORDS[kernel](g, mode, plant)) }
-}
-
-// ---------------------------------------------------------------------------------------------------------------
-// the cost
-
-/** The seeds' transform, peaks and maps kinds of one frame and one pair (src/seeds/transform.ts frame and pair, at the
- * library's sizes: the 24 windows by shape and the quarter, the 41 scales), each kind in a compute pass of its own with
- * timestamps, its dispatches REPS times over (Chrome quantizes a timestamp to about 0.1 ms, longer than one merge),
- * `runs` times; `texts` the kernel files' texts (the library's by default), arithmetic.wgsl the library's. (pin1, step
- * 5b repair, review K4) `apart` (the default): each kind's submit is awaited before the next kind's, so that no kind's
- * stamps hold another's work (on this Mac's GPU, kinds submitted back to back overlap: NOTES.md); `reverse`: the kinds
- * in the other order. Returns the
- * GPU's ms of each kind once (a pass / REPS) in each run. Inputs are drawn values; the cost does not depend on them but
- * where a root's walk or a peak's neighbourhood does. */
-export const REPS = 8
-export const kernelCost = async (power: Power, runs: number, texts: Record<string, string> = {}, mode: Fused = fusedMode(), apart = true, reverse = false) => {
-  const g = await gpu(power)
-  const { device } = g
-  if (!g.timestamps) return { power, info: g.info, timestamps: false, apart, reverse, kinds: {} as Record<string, number[]> }
-  return scoped(device, 'kernel cost', async () => {
-    const fftCode = moduleOf('fft.wgsl', mode, undefined, texts), mapsCode = moduleOf('maps.wgsl', mode, undefined, texts), peaksCode = moduleOf('peaks.wgsl', mode, undefined, texts)
-    const salt = `cost ${Object.keys(texts).length ? 'given' : 'library'} ${mode}`
-    const fft = (entry: string, n: number) => pipeline(device, `${salt} ${entry} ${n}`, fftCode, { N: n }, entry)
-    // a text from before 22 Dec 2026 transforms one line a workgroup
-    const lineGroups = (n: number) => fftCode.includes('var<workgroup> lines: array<vec4f, N>') ? linePairs(n) : n
-    const maps = (entry: string) => pipeline(device, `${salt} ${entry}`, mapsCode, {}, entry)
-    const peak = (entry: string) => pipeline(device, `${salt} ${entry}`, peaksCode, {}, entry)
-    const next = generator(20261226)
-    const made: GPUBuffer[] = []
-    const keep = <T extends GPUBuffer>(b: T) => { made.push(b); return b }
-    const frame = keep(storage(device, new Uint32Array(W * H / 2).map(() => (next() % 0x3c01) | ((next() % 0x3c01) << 16))))
-    const half = keep(storage(device, 960 * 540 * 4)), quarter = keep(storage(device, 480 * 270 * 4))
-    const highH = keep(storage(device, Float32Array.from({ length: 960 * 540 }, () => drawn(next, -12, -2))))
-    const highQ = keep(storage(device, Float32Array.from({ length: 480 * 270 }, () => drawn(next, -12, -2))))
-    const sizes = { full: keep(uniform(device, sizeData(W, H))), half: keep(uniform(device, sizeData(960, 540))), quarter: keep(uniform(device, sizeData(480, 270))), zoom: keep(uniform(device, sizeData(480, 270, SCALES.length))) }
-    const places = keep(storage(device, zoomPlaces())), moved = keep(storage(device, SCALES.length * 129600 * 4))
-    const tables = new Map<number, { perm: GPUBuffer, tw: GPUBuffer, hann: GPUBuffer }>()
-    const tab = (n: number) => {
-      if (!tables.has(n)) tables.set(n, { perm: keep(storage(device, permutation(n))), tw: keep(storage(device, twiddles(n))), hann: keep(storage(device, hann(n))) })
-      return tables.get(n)!
-    }
-    const kinds: Record<string, Dispatch[]> = { halveFrame: [], halveMap: [], highpass: [], zoomed: [], windowMeans: [], rowsForward: [], cols: [], crossCols: [], rowsInverse: [], tiles: [], merge: [],
-      'zoom Q': [], 'zoom H': [], refine: [], prepRange: [], prepAround: [], energies: [], decisive: [], gains: [], rbest: [], reading: [], bound: [] }
-    // halveFrame reads the uniform at binding 3 only since step 3: an older text's layout has no binding there
-    const halveBody = /fn halveFrame[\s\S]*?\n}\n/.exec(mapsCode)?.[0] ?? ''
-    kinds.halveFrame!.push([await maps('halveFrame'), [frame, undefined, half, halveBody.includes('size.') ? sizes.full : undefined], 960 / 16, Math.ceil(540 / 16)])
-    kinds.halveMap!.push([await maps('halveMap'), [undefined, half, quarter, sizes.quarter], 480 / 16, Math.ceil(270 / 16)])
-    kinds.highpass!.push([await maps('highpass'), [undefined, half, keep(storage(device, 960 * 540 * 4)), sizes.half], 960 / 16, Math.ceil(540 / 16)])
-    kinds.highpass!.push([await maps('highpass'), [undefined, quarter, keep(storage(device, 480 * 270 * 4)), sizes.quarter], 480 / 16, Math.ceil(270 / 16)])
-    kinds.zoomed!.push([await maps('zoomed'), [undefined, highQ, moved, sizes.zoom, places], 480 / 16, Math.ceil(270 / 16), SCALES.length])
-    const means = keep(storage(device, 25 * 4)), movedMeans = keep(storage(device, SCALES.length * 4))
-    // the frame's windows by shape and the quarter, then the pair's 24 inverses, and the 41 scales
-    const forward = async (h: number, w: number, mapW: number, list: M.Item[], map: GPUBuffer, meansB: GPUBuffer) => {
-      const u = keep(uniform(device, batchData(h, w, mapW, false))), items = keep(storage(device, itemsData(list)))
-      const spec = keep(storage(device, list.length * h * (w / 2 + 1) * 8))
-      kinds.windowMeans!.push([await fft('windowMeans', 960), [u, items, undefined, undefined, map, undefined, undefined, undefined, undefined, undefined, undefined, meansB], list.length])
-      kinds.rowsForward!.push([await fft('rowsForward', w), [u, items, tab(w).perm, tab(w).tw, map, meansB, tab(h).hann, tab(w).hann, spec], lineGroups(h), list.length])
-      kinds.cols!.push([await fft('cols', h), [u, items, tab(h).perm, tab(h).tw, undefined, undefined, undefined, undefined, spec], lineGroups(w / 2 + 1), list.length])
-      return spec
-    }
-    const inverse = async (h: number, w: number, n: number, spec: GPUBuffer, count: number) => {
-      const u = keep(uniform(device, batchData(h, w, w, true)))
-      const items = keep(storage(device, itemsData(Array.from({ length: n }, (_, i) => ({ map: 0, r0: 0, c0: 0, mean: 0, a: i, b: i, out: i })))))
-      const cross = keep(storage(device, n * h * (w / 2 + 1) * 8)), surface = keep(storage(device, n * h * w * 4))
-      kinds.crossCols!.push([await fft('crossCols', h), [u, items, tab(h).perm, tab(h).tw, undefined, undefined, undefined, undefined, cross, spec, spec], lineGroups(w / 2 + 1), n])
-      kinds.rowsInverse!.push([await fft('rowsInverse', w), [u, items, tab(w).perm, tab(w).tw, undefined, undefined, undefined, undefined, cross, undefined, undefined, surface], lineGroups(h), n])
-      const tilesN = Math.ceil(h * w / 2048)
-      const pu = keep(uniform(device, peaksData(h, w, count)))
-      const pitems = keep(storage(device, new Uint32Array(Array.from({ length: n }, (_, i) => [i, i * count, 0, 0]).flat())))
-      const best = keep(storage(device, n * tilesN * 4 * 8)), slots = keep(storage(device, n * count * 16))
-      kinds.tiles!.push([await peak('tiles'), [pu, pitems, surface, best], tilesN, n])
-      kinds.merge!.push([await peak('merge'), [pu, pitems, surface, best, slots], n])
-    }
-    for (const [shape, s] of SHAPES.entries()) {
-      const list = WINDOWS.flatMap((w, i) => (PLACES[i]!.shape === shape ? [{ map: 0, r0: w.r0, c0: w.c0, mean: i, a: 0, b: 0, out: PLACES[i]!.slot }] : []))
-      const spec = await forward(s.h, s.w, 960, list, highH, means)
-      await inverse(s.h, s.w, list.length, spec, WINDOWS.find((_, i) => PLACES[i]!.shape === shape)!.count)
-    }
-    await forward(270, 480, 480, [{ map: 0, r0: 0, c0: 0, mean: 24, a: 0, b: 0, out: 0 }], highQ, means)
-    const zoomSpec = await forward(270, 480, 480, Array.from({ length: SCALES.length }, (_, j) => ({ map: j * 129600, r0: 0, c0: 0, mean: j, a: 0, b: 0, out: j })), moved, movedMeans)
-    await inverse(270, 480, SCALES.length, zoomSpec, 1)
-    // (pin1, step 4) the zoom (one job: ten steps of sums and solve on every point of the quarter level, and on every 7th
-    // of the half level) and a refinement (12 jobs, ten steps on 65,536 chosen points), as src/seeds/align.ts dispatches them
-    {
-      const alignCode = alignModule(mode, undefined, texts)
-      const align = (entry: string) => pipeline(device, `${salt} align ${entry}`, alignCode, {}, entry)
-      const sumsP = await align('sums'), solveP = await align('solve')
-      const none = keep(storage(device, 16))
-      const invs = lossInvs(2 / 255, 10)
-      const its = invs.map((inv, it) => keep(uniform(device, iterData(inv, it, 0))))
-      const tenSteps = (kind: string, level: Level, model: 'translation' | 'similarity', every: number, count: number, blocks: number, la: GPUBuffer, lb: GPUBuffer,
-        points: GPUBuffer, marks: GPUBuffer, header: GPUBuffer) => {
-        const u = keep(uniform(device, callData(level, model, every, every === 0, count, blocks)))
-        const jobs = keep(storage(device, Float32Array.from(Array.from({ length: count }, (_, j) => jobNear(next, model === 'similarity', j % 12)).flat())))
-        const partial = keep(storage(device, count * blocks * 20 * 4))
-        for (const it of its) {
-          kinds[kind]!.push([sumsP, [u, it, la, lb, points, marks, jobs, partial, header], blocks, count])
-          kinds[kind]!.push([solveP, [u, it, undefined, undefined, undefined, undefined, jobs, partial], count])
-        }
-      }
-      const q = levelPair(next, 480, 270), hh = levelPair(next, 960, 540)
-      const qa = keep(storage(device, q.la)), qb = keep(storage(device, q.lb)), ha = keep(storage(device, hh.la)), hb = keep(storage(device, hh.lb))
-      tenSteps('zoom Q', 'Q', 'similarity', 1, 1, Math.ceil(480 * 270 / 1024), qa, qb, none, none, none)
-      tenSteps('zoom H', 'H', 'similarity', 7, 1, Math.ceil(Math.ceil(960 * 540 / 7) / 1024), ha, hb, none, none, none)
-      const length = 65536
-      const points = keep(storage(device, Uint32Array.from({ length }, (_, i) => Math.floor(i * 960 * 540 / length))))
-      const marks = keep(storage(device, Uint32Array.from({ length }, () => next() & 0xfff)))
-      const header = keep(storage(device, Uint32Array.of(length, 1, length, 0)))
-      tenSteps('refine', 'H', 'similarity', 0, 12, length / 1024, ha, hb, points, marks, header)
-    }
-    // (pin1, step 5) the pairs' kinds of one pair of five candidates (alive 0 to 4, decisive on three kept) in the library's
-    // two bands, the noise's gains and rbest, and the bound's reading and bound, as src/seeds/index.ts dispatches them
-    {
-      const pairsCode = moduleOf('pairs.wgsl', mode, undefined, texts)
-      const pe = (e: string) => pipeline(device, `${salt} pairs ${e}`, pairsCode, {}, e)
-      const idCode = [lib(mode, undefined, texts), texts['interval.wgsl'] ?? intervalWgsl, texts['identity.wgsl'] ?? identityWgsl].join('\n')
-      const ie = (e: string) => pipeline(device, `${salt} identity ${e}`, idCode, {}, e)
-      const pn = generator(20261229)
-      const { fa, fb } = framePair(pn)
-      const cands = pairCands(pn)
-      const tau = 3 / 255, bandsOf: [number, number][] = [[0, 68], [68, 135]]
-      const faB = keep(storage(device, fa)), fbB = keep(storage(device, fb)), xsB = keep(storage(device, new Float32Array([...positions(W), ...positions(H)])))
-      const candsB = keep(storage(device, candsBytes(cands, [0, 1, 4], [0, 1, 2, 3, 4])))
-      const around = keep(storage(device, 2 * W * H * 4)), energy = keep(storage(device, 5 * 32400 * 4)), table = keep(storage(device, 4 << 5))
-      const sup = keep(storage(device, 64)), mask = keep(storage(device, POINTS * 4)), cellsB = keep(storage(device, 3 * 32400 * 4))
-      const gainsB = keep(storage(device, 64)), rb = keep(storage(device, POINTS * 4))
-      // prepare reads the pair's uniform only since step 5: an older text's layout has no binding there
-      const prepBody = /fn prepare[\s\S]*?\n}\n/.exec(pairsCode)?.[0] ?? ''
-      const u0 = keep(uniform(device, pairData(tau, 5, 0, false)))
-      const prepU = prepBody.includes('pair.') ? u0 : undefined
-      kinds.prepRange!.push([await pe('prepRange'), [prepU, undefined, fbB, undefined, undefined, around], W / 32, Math.ceil(H / 16)])
-      kinds.prepAround!.push([await pe('prepAround'), [prepU, undefined, fbB, undefined, undefined, around], W / 32, Math.ceil(H / 16)])
-      const energiesP = await pe('energies'), decisiveP = await pe('decisive'), gainsP = await pe('gains'), rbestP = await pe('rbest')
-      for (const band of bandsOf) {
-        const u = keep(uniform(device, pairData(tau, 5, 0, false, band))), u3 = keep(uniform(device, pairData(tau, 5, 3, true, band)))
-        kinds.energies!.push([energiesP, [u, faB, undefined, xsB, candsB, around, energy, table], Math.ceil((band[1] - band[0]) * 240 / Math.floor(256 / 5))])
-        kinds.decisive!.push([decisiveP, [u3, faB, undefined, xsB, candsB, around, energy, sup, mask, cellsB], 60, band[1] - band[0]])
-        kinds.gains!.push([gainsP, [u, faB, undefined, xsB, candsB, around, undefined, gainsB], 60, Math.ceil(4 * (band[1] - band[0]) / 16)])
-        kinds.rbest!.push([rbestP, [u, faB, undefined, xsB, candsB, around, undefined, undefined, rb], 15, Math.ceil((band[1] - band[0]) / 16)])
-      }
-      const p = keep(uniform(device, boundData(tau, 0))), r0 = keep(storage(device, POINTS * 4)), fails = keep(storage(device, 16)), bs = keep(storage(device, 16))
-      kinds.reading!.push([await ie('reading'), [faB, fbB, p, xsB, r0, fails], 960 / 16, Math.ceil(540 / 16)])
-      kinds.bound!.push([await ie('bound'), [undefined, undefined, p, undefined, r0, bs], 240 / 16, Math.ceil(135 / 16)])
-    }
-    const names = reverse ? Object.keys(kinds).reverse() : Object.keys(kinds)
-    const set = device.createQuerySet({ type: 'timestamp', count: 2 * names.length })
-    const resolved = keep(device.createBuffer({ size: 16 * names.length, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC }))
-    const ms: Record<string, number[]> = Object.fromEntries(names.map((n) => [n, []]))
-    try {
-      for (let r = 0; r < runs + 1; r++) {
-        for (const [k, name] of names.entries()) {
-          run(device, Array.from({ length: REPS }, () => kinds[name]!).flat(), { set, at: 2 * k })
-          if (apart) await device.queue.onSubmittedWorkDone()
-        }
-        const e = device.createCommandEncoder()
-        e.resolveQuerySet(set, 0, 2 * names.length, resolved, 0)
-        device.queue.submit([e.finish()])
-        const stamps = new BigUint64Array(await read(device, resolved, 16 * names.length))
-        // the first run warms the pipelines and caches: not kept
-        if (r > 0) names.forEach((name, k) => ms[name]!.push(Number(stamps[2 * k + 1]! - stamps[2 * k]!) / 1e6 / REPS))
-      }
-    } finally {
-      set.destroy()
-      for (const b of made) b.destroy()
-    }
-    return { power, info: g.info, timestamps: true, apart, reverse, kinds: ms, uncaptured: [...g.uncaptured] }
-  })
 }

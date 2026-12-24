@@ -73,7 +73,6 @@ On a Mac with WebGPU, append `webkit` after `"$clip"` to exercise the same flow 
 The check opens the built app, supplies only the generated file, seeks beyond the initial buffer and back,
 checks the pictures, mode switches and playback buffer, revisits the buffered ending, and plays again without WebGPU.
 It rejects any request for video or analysis data. Only the checker knows when the synthetic pans start.
-Set `CADENCE_BUFFERED_END=0` only when checking an older host without buffered continuation.
 
 The installed check also generates short versions of the synthetic pan from 176 by 144
 through UHD, including both 480-line and 576-line anamorphic video. It verifies the

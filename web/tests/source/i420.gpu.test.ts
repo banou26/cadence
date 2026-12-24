@@ -16,7 +16,7 @@ const samples = JSON.parse(readFileSync(join(import.meta.dirname, '../golden/i42
 
 onBoth('native colour', (power) => {
   const pattern = async (depth: 8 | 10) => {
-    const r = await call(page, 'planeSamples', [power, undefined, 0, 1, depth, process.env.CADENCE_I420_BENCH === '1'])
+    const r = await call(page, 'planeSamples', [power, undefined, 0, 1, depth])
     writeResult(`i420-${depth}-bit-${power}.json`, r)
     expect(r.uncaptured).toEqual([])
     expect(r.comparison!.fused).toEqual(r.comparison!.separate)

@@ -1,11 +1,10 @@
 /// <reference types="node" />
 import type { Page } from 'playwright'
 
-import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test'
-import { call, onBoth, openHarness, POWERS, writeResult } from './rig.ts'
+import { call, onBoth, openHarness, writeResult } from './rig.ts'
 
 // (pin1, step 3) The kernel words: each pinned kernel (src/wgsl/fft.wgsl's passes, crossCols and windowMeans; peaks.wgsl's
 // tiles, vertex and merge; maps.wgsl; luma16P in luma32.wgsl, i420.wgsl and small.wgsl), as the library compiles it, on
@@ -38,14 +37,9 @@ import { call, onBoth, openHarness, POWERS, writeResult } from './rig.ts'
 // - a reordered or fused sum of squares in decisive: made-up means whose every cell's sum lies on told or the f32 above.
 // CADENCE_PLANT=<name> plants one fault of PLANTS (one named call replaced by the plain operation, or an operand order
 // changed) into the module the card compiles: the test must then fail (the red runs of web/NOTES.md, 20 Dec 2026).
-// CADENCE_COST=1 also times the transform's, the peaks', the maps', the zoom's, the refinement's, the pairs' and the
-// bound's kinds against the kernel files of CADENCE_COST_BEFORE (git revisions, a comma list; (pin1, step 5b) 3651ace,
-// step 4's last, and 6470417, before any pin, by default: step 5 timed against 3651ace and the twinless files, step 4
-// against 9c83a9b, step 3 against 6470417), the library's in both modes of the switch, written to
-// results/kernel-cost-<power>.json, not held.
 // (pin1, step 5b) Every kernel runs in both modes of arithmetic.wgsl's switch (fmaP: the card's own fma, or fmaExact),
 // against the one model. CADENCE_FUSED=exact (tests/rig.ts) sets the mode of the whole page's session (the other tests
-// of gpu-local, the seeds' total), not of this test's kernel words.
+// of gpu-local), not of this test's kernel words.
 // (pin1, step 5c) `barrier`: the barrier's shapes (harness/kernel-model.ts BARRIER_SHAPES), where a compiler folds a
 // pinned operation away (0 + x on a sum's first step from the literal 0.0, alone and in decisive's loop of 16; x * 1.0;
 // x - 0.0; normal.wgsl's lanes times 1.0; a written pin of a pinned product), each on 16,384 drawn cases where a fused
@@ -219,47 +213,4 @@ onBoth('the pinned kernels\' words', (power) => {
       expect(edge.fused).toBeGreaterThan(12_000)
     }
   }))
-})
-
-if (process.env.CADENCE_COST === '1') describe.for(POWERS)('the kinds\' cost on %s (written, not held)', (power) => {
-  it('the kernel files of the library in both modes of the switch against those of CADENCE_COST_BEFORE, in turn', async () => {
-    // (pin1, step 5b) the revisions before, a comma list: step 4's last (3651ace) and the kernels before any pin (6470417)
-    // by default; their kernel files with the library's arithmetic.wgsl (which only grew). Then the library's own in the
-    // mode 'card' and in the mode 'exact', alternated with them, 3 rounds
-    const revs = (process.env.CADENCE_COST_BEFORE ?? '3651ace,6470417').split(',')
-    const web = join(import.meta.dirname, '..')
-    // (pin1, step 5c) CADENCE_COST_ARITHMETIC=1: the revisions' own arithmetic.wgsl too (the barrier XOR or OR)
-    const files = ['fft.wgsl', 'peaks.wgsl', 'maps.wgsl', 'normal.wgsl', 'align.wgsl', 'pairs.wgsl', 'identity.wgsl', 'interval.wgsl',
-      ...(process.env.CADENCE_COST_ARITHMETIC === '1' ? ['arithmetic.wgsl'] : [])]
-    const textsOf = (rev: string) => Object.fromEntries(files.map((f) => [f, execFileSync('git', ['-C', web, 'show', `${rev}:web/src/wgsl/${f}`], { encoding: 'utf8' })]))
-    const sides: [string, Record<string, string>, 'card' | 'exact'][] = [...revs.map((rev): [string, Record<string, string>, 'card'] => [rev, textsOf(rev), 'card']), ['card', {}, 'card'], ['exact', {}, 'exact']]
-    const runs = Number(process.env.CADENCE_COST_RUNS ?? 7)
-    // (step 5b repair, review K4) each kind's submit awaited before the next (CADENCE_COST_APART=0: back to back, as
-    // step 5b first measured), in the kinds' order or the other (CADENCE_COST_ORDER=reverse)
-    const apart = process.env.CADENCE_COST_APART !== '0', reverse = process.env.CADENCE_COST_ORDER === 'reverse'
-    const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)]!
-    const ms: Record<string, Record<string, number[]>> = Object.fromEntries(sides.map(([name]) => [name, {}]))
-    for (let round = 0; round < 3; round++) {
-      for (const [name, texts, mode] of sides) {
-        const r = await call(page, 'kernelCost', [power, runs, texts, mode, apart, reverse], 600_000)
-        expect(r.timestamps).toBe(true)
-        expect([r.apart, r.reverse]).toEqual([apart, reverse])
-        for (const [k, xs] of Object.entries(r.kinds)) (ms[name]![k] ??= []).push(...xs)
-      }
-    }
-    const kinds = Object.fromEntries(Object.keys(ms.card!).map((k) => [k, Object.fromEntries(sides.map(([name]) => [name, median(ms[name]![k]!)]))]))
-    writeResult(`kernel-cost-${power}${apart ? '' : '-together'}${reverse ? '-reverse' : ''}.json`, { power, revs, files, runs: 3 * runs, apart, reverse, kinds, ms })
-  }, 3_600_000)
-})
-
-// (pin1, step 5 repair, review K2) CADENCE_SEEDS_COST=1: the seeds' total, the library's scout with its seeds on a
-// made-up shot (harness/seeds-cost.ts), each kind's GPU time a run, written to results/seeds-cost-<power>.json, not
-// held. The same file and test run in a tree of an earlier commit give the total before (web/NOTES.md, step 5's cost).
-if (process.env.CADENCE_SEEDS_COST === '1') describe.for(POWERS)('the seeds\' total on %s (written, not held)', (power) => {
-  it('the scout with its seeds on a made-up shot', async () => {
-    const r = await call(page, 'seedsCost', [power, 24, Number(process.env.CADENCE_COST_RUNS ?? 7)], 1_200_000)
-    expect(r.uncaptured).toEqual([])
-    expect(r.timestamps).toBe(true)
-    writeResult(`seeds-cost-${power}.json`, r)
-  }, 1_800_000)
 })

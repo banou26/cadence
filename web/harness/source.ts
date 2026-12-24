@@ -73,13 +73,11 @@ export const lastPictures = async (base64: string, limit?: number, simd: boolean
 }
 
 // 'timed' keeps the original separate luma pass. Disable timestamps on both paths so only the
-// conversion differs. Each timed batch includes the six uploads and waits for the queue once.
-const compareScans = async (g: Gpu, depth: 8 | 10, bytes: Uint8Array, benchmark: boolean) => {
-  const batch = benchmark ? 6 : 1
+// conversion differs.
+const compareScans = async (g: Gpu, depth: 8 | 10, bytes: Uint8Array) => {
   const memory = planeWindow(bytes.length)
-  const units = Array.from({ length: batch }, (_, n) => ({ n, key: n === 0 }))
-  for (const { n } of units) memory.put(n, bytes)
-  const feed = memory.source({ config: { codec: 'avc1.640028' }, units, depth, data: async () => { throw new Error('Unexpected decode') } }, 0, 0, batch - 1)
+  memory.put(0, bytes)
+  const feed = memory.source({ config: { codec: 'avc1.640028' }, units: [{ n: 0, key: true }], depth, data: async () => { throw new Error('Unexpected decode') } }, 0, 0, 0)
   const shadow = await shadowOn(g, feed, () => undefined, { native: true })
   const full: GPUBuffer[] = []
   let rgb: GPUBuffer
@@ -112,17 +110,16 @@ const compareScans = async (g: Gpu, depth: 8 | 10, bytes: Uint8Array, benchmark:
     } finally { luma.destroy() }
   }
   const separate = await source(true), fused = await source(false)
-  const link = async (direct: boolean, n: number, verify: boolean) => {
+  const link = async (direct: boolean) => {
     linking = true
     try {
-      const got = await fused.range(0, n - 1, direct ? 'float32' : 'card')
+      const got = await fused.range(0, 0, direct ? 'float32' : 'card')
       full.push(...got.luma)
-      if (got.verdict !== 'frames' || full.length !== n) throw new Error('Incomplete link batch')
-      if (!verify) return { ms: got.ms.wall / n }
+      if (got.verdict !== 'frames' || full.length !== 1) throw new Error('Incomplete link batch')
       const values = new Float32Array(await read(g.device, full[0]!, W * H * 4))
       let wrong = 0
       for (let i = 0; i < values.length; i++) if (values[i] !== reference[i]) wrong++
-      return { ms: got.ms.wall / n, hash: await hash(values), wrong }
+      return { hash: await hash(values), wrong }
     } finally {
       linking = false
       for (const buffer of full.splice(0)) buffer.destroy()
@@ -130,25 +127,9 @@ const compareScans = async (g: Gpu, depth: 8 | 10, bytes: Uint8Array, benchmark:
   }
   try {
     const hashes = { separate: await sample(separate), fused: await sample(fused) }
-    const original = await link(false, 1, true), direct = await link(true, 1, true)
-    const linkHashes = { separate: original.hash!, fused: direct.hash!, reference: await hash(reference) }
-    const linkErrors = { separate: original.wrong!, fused: direct.wrong! }
-    const ms = { separate: [] as number[], fused: [] as number[] }
-    const linkMs = { separate: [] as number[], fused: [] as number[] }
-    if (benchmark) {
-      const order = ['separate', 'fused'] as const
-      for (let i = 0; i < 12; i++) {
-        const paths = i % 2 ? [...order].reverse() : order
-        for (const path of paths) {
-          const got = await (path === 'fused' ? fused : separate).range(0, batch - 1)
-          for (const frame of got.luma) frame.destroy()
-          if (got.luma.length !== batch) throw new Error('Incomplete timing batch')
-          ms[path].push(got.ms.wall / batch)
-        }
-        for (const path of paths) linkMs[path].push((await link(path === 'fused', batch, false)).ms)
-      }
-    }
-    return { ...hashes, msPerFrame: ms, linkHashes, linkErrors, linkMsPerFrame: linkMs }
+    const original = await link(false), direct = await link(true)
+    const linkHashes = { separate: original.hash, fused: direct.hash, reference: await hash(reference) }
+    return { ...hashes, linkHashes, linkErrors: { separate: original.wrong, fused: direct.wrong } }
   } finally {
     separate.close()
     fused.close()
@@ -337,8 +318,8 @@ export const planeGrid = async (power: Power, source: Size, target: Size, depth:
 }
 
 /** Hash the native planes, converted RGBA16 and both lumas independently. The synthetic pattern
- * also compares separate and combined conversions, optionally timing alternating batches. */
-export const planeSamples = async (power: Power, file?: string, first = 0, count = 1, depth: 8 | 10 = 8, benchmark = false) => {
+ * also compares separate and combined conversions. */
+export const planeSamples = async (power: Power, file?: string, first = 0, count = 1, depth: 8 | 10 = 8) => {
   const g = await open(power)
   try {
     const frames: [number, string, string, ...string[]][] = []
@@ -347,7 +328,7 @@ export const planeSamples = async (power: Power, file?: string, first = 0, count
     if (!file) {
       const pixels = depth === 10 ? new Uint16Array(I420_BYTES) : new Uint8Array(I420_BYTES)
       for (let i = 0; i < pixels.length; i++) pixels[i] = ((i * 53) ^ (i >> 2) ^ (i >> 9) ^ (i >> 17) ^ 121) & ((1 << depth) - 1)
-      comparison = await compareScans(g, depth, new Uint8Array(pixels.buffer), benchmark)
+      comparison = await compareScans(g, depth, new Uint8Array(pixels.buffer))
       frames.push([0, await hash(pixels), comparison.fused.rgb])
     } else {
       const feed = await feedOfMkv(await urlBytes(`/golden/${file}`), [24000, 1001], 'prefer-software')

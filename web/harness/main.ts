@@ -6,8 +6,7 @@ import { renderOwn, renderTime } from './play.ts'
 import { renderCanvas, renderDirect, renderCase, renderFrames, renderKept, renderPositions, renderZoom, renderTab, renderTally } from './render.ts'
 import { scoutCase } from './scout.ts'
 import { pinnedAgainst, pinnedWords } from './pinned.ts'
-import { kernelCost, kernelWords } from './kernels.ts'
-import { seedsCost } from './seeds-cost.ts'
+import { kernelWords } from './kernels.ts'
 import { stagesSession, takeSubmits, tapSubmits } from './stages.ts'
 import { fftLines, normalSums, peakEdges, refinementWeights, seedsAround, seedsMaps, seedsPass, seedsPeaks, seedsRanks, seedsShot, seedsSurfaces, seedsZooms, zoomOffset } from './seeds.ts'
 import trivialWgsl from './trivial.wgsl?raw'
@@ -63,7 +62,7 @@ const trivial = async (power: Power, count = 1 << 20) => {
  * CADENCE_FUSED before any test); undefined goes back to the default. Returns the mode now in force. */
 const askFused = (mode?: Fused) => { askSwitch(mode); return fusedMode() }
 
-const entries = { askFused, adapters, trivial, scoutCase, normalSums, refinementWeights, seedsAround, seedsMaps, fftLines, peakEdges, seedsSurfaces, seedsPeaks, seedsZooms, zoomOffset, seedsShot, seedsPass, seedsRanks, repeatedDetail, sampledReversals, lastPictures, retainedColours, compareHistory, planeGrid, planeSamples, sourceLuma, sourceRun, renderCase, renderFrames, renderKept, renderCanvas, renderDirect, renderPositions, renderZoom, renderTab, renderTally, renderOwn, renderTime, stagesSession, tapSubmits, takeSubmits, pinnedWords, pinnedAgainst, kernelWords, kernelCost, seedsCost }
+const entries = { askFused, adapters, trivial, scoutCase, normalSums, refinementWeights, seedsAround, seedsMaps, fftLines, peakEdges, seedsSurfaces, seedsPeaks, seedsZooms, zoomOffset, seedsShot, seedsPass, seedsRanks, repeatedDetail, sampledReversals, lastPictures, retainedColours, compareHistory, planeGrid, planeSamples, sourceLuma, sourceRun, renderCase, renderFrames, renderKept, renderCanvas, renderDirect, renderPositions, renderZoom, renderTab, renderTally, renderOwn, renderTime, stagesSession, tapSubmits, takeSubmits, pinnedWords, pinnedAgainst, kernelWords }
 
 declare global {
   interface Window {

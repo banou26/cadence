@@ -200,18 +200,21 @@ describe('thin strips that keep the moved frame’s edge', () => {
   })
 })
 
-// render._fill on rectangles: per candidate in order, the missing pixels it shows (a mask of the frame)
+// render._fill on rectangles: per candidate in order, how many missing pixels it shows. All pixels between two edges of the
+// rectangles are alike, so the frame is a few hundred pieces and not two million pixels.
 const replay = (rect: Rect, candidates: { m: number, rect?: Rect }[]) => {
-  const missing = new Uint8Array(W * H).fill(1)
-  for (let y = rect[2]; y < rect[3]; y++) missing.fill(0, y * W + rect[0], y * W + rect[1])
-  const fill: [number, number][] = []
-  for (const c of candidates) {
-    const [x0, x1, y0, y1] = c.rect!
-    let took = 0
-    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) if (missing[y * W + x]) { took++; missing[y * W + x] = 0 }
-    if (took) fill.push([c.m, took])
+  const rects: Rect[] = [[0, W, 0, H], rect, ...candidates.map((c) => c.rect!)]
+  const [xs, ys] = [0, 2].map((axis) => [...new Set(rects.flatMap((r) => r.slice(axis, axis + 2)))].sort((p, q) => p - q)) as [number[], number[]]
+  let missing = ys.slice(1).flatMap((bottom, j) => xs.slice(1).map((right, i) => ({ x: xs[i]!, y: ys[j]!, size: (right - xs[i]!) * (bottom - ys[j]!) })))
+  const sizeOf = (pieces: typeof missing) => pieces.reduce((sum, p) => sum + p.size, 0)
+  const take = ([x0, x1, y0, y1]: Rect) => {
+    const before = sizeOf(missing)
+    missing = missing.filter(({ x, y }) => x < x0 || x >= x1 || y < y0 || y >= y1)
+    return before - sizeOf(missing)
   }
-  return { fill, unfilled: missing.reduce((s, v) => s + v, 0) }
+  take(rect)
+  const fill = candidates.map((c): [number, number] => [c.m, take(c.rect!)]).filter(([, took]) => took)
+  return { fill, unfilled: sizeOf(missing) }
 }
 
 describe.skipIf(!OWN_SHOTS.some(([set, n]) => haveCase(set, n)))('the reference’s thin strips', () => {

@@ -220,19 +220,6 @@ onBoth('the order', (power) => {
     }
   })
 
-  // (wire2, H4) every band sized by its measured time on any card: without timestamp-query by the wall of its awaited
-  // submit; the counts the same
-  it.skipIf(!ORDER_CASES.includes('1878-21991'))('1878-21991 timed by the wall (no timestamps): every band measured, the same counts', { timeout: 600_000 }, async () => {
-    const r = await evaluate(power, '1878-21991', false, false) as Result
-    writeResult(`order-wall-1878-21991-${power}.json`, r)
-    expect(r.uncaptured).toEqual([])
-    expect(r.cost.timed).toBeGreaterThan(0)
-    expect(r.cost.timed).toBe(r.cost.submits - r.cost.reads)
-    for (const o of r.others) for (const [mine, ref] of o.counts) expect(Math.abs(mine - ref!)).toBeLessThanOrEqual(200)
-    expect(r.order.mine.order).toEqual(r.order.ref.order)
-    if (power === 'low-power') expect(r.cost.longestGpu).toBeLessThan(100)
-  })
-
   it.for(on(power, OWN, SLOW_OWN))('%s, the tab\'s own tracks: %s', { timeout: 1_800_000 }, async ([name]) => {
     const r = await evaluate(power, name, true) as Result & { others: { missing?: number[] }[] }
     writeResult(`order-own-${name}-${power}.json`, r)
@@ -242,3 +229,18 @@ onBoth('the order', (power) => {
     if (!nearOf(r.order.share, caseOf(name).size)) expect(r.order.mine.order).toEqual(r.order.ref.order)
   })
 }, ORDER_CASES.length > 0)
+
+// (wire2, H4) every band sized by its measured time on any card: without timestamp-query by the wall of its awaited
+// submit; the counts the same. One card after the other: the other's work in the page would count into that wall.
+describe.skipIf(!ORDER_CASES.includes('1878-21991'))('the order timed by the wall (no timestamps)', () => {
+  it.for(POWERS)('1878-21991 on %s: every band measured, the same counts', { timeout: 600_000 }, async (power) => {
+    const r = await evaluate(power, '1878-21991', false, false) as Result
+    writeResult(`order-wall-1878-21991-${power}.json`, r)
+    expect(r.uncaptured).toEqual([])
+    expect(r.cost.timed).toBeGreaterThan(0)
+    expect(r.cost.timed).toBe(r.cost.submits - r.cost.reads)
+    for (const o of r.others) for (const [mine, ref] of o.counts) expect(Math.abs(mine - ref!)).toBeLessThanOrEqual(200)
+    expect(r.order.mine.order).toEqual(r.order.ref.order)
+    if (power === 'low-power') expect(r.cost.longestGpu).toBeLessThan(100)
+  })
+})

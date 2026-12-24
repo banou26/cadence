@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vite-plus/test'
 
 import { f32 } from '../../src/host.ts'
 import { finer, inverse } from '../../src/link/chains.ts'
-import { offOf, operands } from '../../src/link/exact.ts'
+import { exactOf, offOf, operands } from '../../src/link/exact.ts'
+import { recorder } from '../render/recorder.ts'
 
 // The card's arithmetic check (src/link/exact.ts, link2): what the host calls exact. A card's answers made here as an
 // exact card would give them pass; one number off in any of them is caught and named.
@@ -87,5 +88,14 @@ describe('the card\'s arithmetic check', () => {
       p[3 * 7256 + 1] = beyond
       expect(offOf(pairs, exactWords(pairs), p, M)).toEqual(['1 places of 32400'])
     }
+  })
+  it('has not run where the device reports an error of its own meanwhile', async () => {
+    // the fake card's words are zeros: a check that ran calls it inexact
+    const { g } = recorder()
+    g.uncaptured.push('an earlier error')
+    expect(await exactOf(g)).toMatchObject({ exact: false, ran: true })
+    const { queue } = g.device, submit = queue.submit.bind(queue)
+    queue.submit = (buffers) => { submit(buffers); g.uncaptured.push('out of memory\nand its trace') }
+    expect(await exactOf(g)).toMatchObject({ exact: false, ran: false, why: 'a card error: out of memory' })
   })
 })

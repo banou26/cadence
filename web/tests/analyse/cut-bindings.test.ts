@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vite-plus/test'
 
-import { cutScan, cutsOn } from '../../src/analyse/cuts-gpu.ts'
+import { AHEAD, cutScan, cutsOn } from '../../src/analyse/cuts-gpu.ts'
 import { storage } from '../../src/device.ts'
 import { I420_BYTES } from '../../src/source/decode.ts'
 import { repairOf } from '../../src/source/host.ts'
@@ -62,6 +62,17 @@ it('starts afresh at every restart, and judges no frame while it is asked to wai
   expect(judged).not.toHaveBeenCalled()
   go()
   await last
+  scan.destroy()
+})
+
+it('refuses more frames ahead than it has places for, and a restart before their verdicts', async () => {
+  const { g } = recorder()
+  const scan = await cutScan(g, false, () => new Promise(() => {}))
+  const push = () => scan.push({ kind: 'luma', data: new Float32Array(135 * 240) })
+  scan.restart(0)
+  for (let i = 0; i < AHEAD; i++) void push()
+  expect(push).toThrow(/ahead/)
+  expect(() => scan.restart(9)).toThrow(/not answered/)
   scan.destroy()
 })
 

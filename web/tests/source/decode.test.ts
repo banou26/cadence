@@ -5,7 +5,7 @@ import type { Feed, ReadOptions } from '../../src/source/decode.ts'
 import type { VideoTrack } from '../../src/stream/mp4.ts'
 
 import { pipeline } from '../../src/device.ts'
-import { frameReader, I420_BYTES, nativeFeed, planeCheck } from '../../src/source/decode.ts'
+import { frameReader, I420_BYTES, keyIndex, nativeFeed, planeCheck } from '../../src/source/decode.ts'
 import { frameSource } from '../../src/source/index.ts'
 import { append, feedOf, windowOf } from '../../src/stream/window.ts'
 
@@ -44,7 +44,7 @@ type World = {
   flush?: () => Promise<void>
   lateOutput?: boolean
   planes?: { matrix?: string, transfer?: string, primaries?: string, fullRange?: boolean, height?: number,
-    width?: number, displayWidth?: number, badStride?: boolean, changeV?: boolean, changeOnce?: Set<number>,
+    width?: number, displayWidth?: number, visibleWidth?: number, badStride?: boolean, changeV?: boolean, changeOnce?: Set<number>,
     layout?: (planes: PlaneLayout[]) => void,
     copied?: (bytes: Uint8Array) => void }
   // In a sliding feed the decoder carries microsecond timestamps across appends.
@@ -130,7 +130,7 @@ function FakeDecoder(this: unknown, init: Init) {
         format: 'I420', colorSpace: { matrix: p.matrix ?? 'bt709', fullRange: p.fullRange ?? false,
           transfer: p.transfer ?? null, primaries: p.primaries ?? null },
         displayWidth: p.displayWidth ?? p.width ?? 1920, displayHeight: p.height ?? 1080,
-        visibleRect: { x: 0, y: 0, width: p.width ?? 1920, height: p.height ?? 1080 },
+        visibleRect: { x: 0, y: 0, width: p.visibleWidth ?? p.width ?? 1920, height: p.height ?? 1080 },
       })
       let reads = 0
       f.copyTo = async (dest: Uint8Array, opts?: VideoFrameCopyToOptions) => {
@@ -494,7 +494,7 @@ describe('the native planes of an 8 bit frame', () => {
   it('refuses an opaque frame, other colour or shape, or unexpected plane layout', async () => {
     expect((await one({ matrix: 'smpte170m', transfer: 'smpte170m', primaries: 'smpte170m' })).verdict).toBe('frames')
     for (const p of [undefined, { matrix: 'bt2020-ncl' }, { fullRange: true }, { height: 1078 }, { badStride: true },
-      { displayWidth: 1440 }, { transfer: 'pq' }, { primaries: 'bt2020' }]) {
+      { displayWidth: 1440 }, { displayWidth: 1920, visibleWidth: 1918 }, { transfer: 'pq' }, { primaries: 'bt2020' }]) {
       expect(await one(p)).toEqual({ sizes: [], verdict: 'refused' })
     }
   })
@@ -808,6 +808,12 @@ describe('one decoder and upload buffer across analysis passes', () => {
     } finally { src.close() }
     expect(card.live.size).toBe(0)
   })
+})
+
+it('reads a picture shown before its key frame, but decoded after it, from the group before', () => {
+  const units = [0, 1, 2, 5, 3, 4, 6].map((n) => ({ n, key: n === 0 || n === 5 }))
+  const { keyBefore } = keyIndex({ config: { codec: 'avc1.640028' }, units, data: async () => new Uint8Array() })
+  expect([0, 1, 2, 3, 4, 5, 6].map(keyBefore)).toEqual([0, 0, 0, 0, 0, 3, 3])
 })
 
 describe('the reader hands on no frame that failed the check', () => {

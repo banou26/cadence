@@ -34,6 +34,13 @@ const instants = [-0.4, 0, 0.4, 0.8, 1.2, 1.6, 2]
 const small = (more: Partial<Readings> = {}): Readings =>
   ({ tau: 3, outputs: instants.map((t) => [Number.isInteger(t) ? 0 : [1, 2, 3, 4, 5, 6, 7]]), changes: [[0, 12, 3]], ...more })
 
+it('leaves out a change in which nothing could be judged', () => {
+  const inputs = inputsOf(small(), instants, 3)
+  expect(packReadings(3, 3, inputs).changes).toEqual([[0, 12, 3]])
+  inputs[3]!.drag = [0, 0]
+  expect(packReadings(3, 3, inputs).changes).toEqual([])
+})
+
 it('gives each count its name, and a change to the output its call closes on', () => {
   const inputs = inputsOf(small(), instants, 3)
   expect(inputs.map((o) => o.t)).toEqual(instants)

@@ -68,6 +68,7 @@ it('uses the very same checked instants across settings, including after a seek 
   const pick = (mode: CadenceMode) => selectShot(s, offset, mode)
   expect(pick('auto')?.moved?.held?.map((h) => h.k)).toEqual([5, 9])
   expect(pick('strict')).toBeUndefined()
+  expect(selectionOf(s, offset, 'strict').reason).toBe('edge')
   expect(pick('original')).toBeUndefined()
   expect(pick({ edge: 'shot' })).toBeUndefined()
   expect(pick('keep')?.moved?.held).toEqual([])

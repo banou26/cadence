@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vite-plus/test'
 
-import { videoSamples, videoTrack } from '../../src/stream/mp4.ts'
+import { hevcCodec, videoSamples, videoTrack } from '../../src/stream/mp4.ts'
 import { append, windowOf } from '../../src/stream/window.ts'
 
 const bytes = (...values: number[]) => Uint8Array.from(values)
@@ -76,6 +76,7 @@ describe('the fragments passed to MediaSource', () => {
     const parts = [bytes(1, 2, 32, 0, 0, 0, 0x90, 0, 0, 0, 0, 0, 120, 240, 0, 252, 253, 250, 250, 0, 0, 15, 1), bytes(32, 0, 1, 0, 2, 64, 1)]
     const hevc = videoTrack(init('hvc1', 1920, pad(0), identity, 0, 1080, 1920, box('hvcC', ...parts)))
     expect(hevc).toMatchObject({ depth: 10, lengthSize: 4, config: { codec: 'hev1.2.4.L120.90' } })
+    expect(hevcCodec(bytes(1, 0x61, 0x60, 0, 0, 0, 0x90, 0, 0, 0, 0, 0, 93))).toBe('hev1.A1.6.H93.90')
     const kinds = (type: number) => videoSamples(hevc, fragment(0, 3, type).buffer, 0).map((s) => [s.key, s.open])
     expect(kinds(19)[0]).toEqual([true, undefined])
     expect(kinds(20)[0]).toEqual([true, undefined])

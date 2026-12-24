@@ -55,6 +55,9 @@ it('keeps native geometry through UHD and fits larger rasters within the default
   for (const width of [0, -1, 0.5, NaN, Infinity, 65536, 16000]) {
     expect(() => i420Layout({ width, height: 4320 }, 10)).toThrow(/dimensions/)
   }
+  // no side over 65535, however few bytes the picture has
+  for (const [width, height] of [[65536, 2], [2, 65536]] as const) expect(() => i420Layout({ width, height })).toThrow(/dimensions/)
+  expect(i420Layout({ width: 65535, height: 2 }).bytes).toBe(3 * 65535 + 1)
 })
 
 it.for([false, true])('normalizes every filter exactly, including partial chroma axes (foreground %s)', (foreground) => {

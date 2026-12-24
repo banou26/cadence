@@ -1,5 +1,6 @@
 {
   "counts": {
+    "src/analyse/compile.ts": {},
     "src/analyse/cuts-gpu.ts": {},
     "src/analyse/cuts.ts": {},
     "src/analyse/measured.ts": {},

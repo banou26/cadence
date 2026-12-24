@@ -31,21 +31,26 @@ export const roundEven = (x: number) => {
   return Math.abs(x % 1) === 0.5 && r % 2 !== 0 ? r - 1 : r
 }
 
-/** The ops over `frames` (the buffers used by `card`, read at half precision), their f32 luma (`_measure`'s, one buffer
- * a frame, 1920 x 1080), on `card` (link1's, made over the same frames); (wire3) the alignments' submits wait on `pace`
- * (the card's on its own). */
-export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: (q: number) => GPUBuffer, tau: number, pace?: Pace, times?: ReturnType<typeof alignmentTimes>) => {
-  const { device } = g
+/** What `tracksOn` runs, its alignments included. A caller can ask for it ahead of the first shot that needs it. */
+export const trackPipes = (device: GPUDevice, fullLuma: boolean) => {
   const code = arithmetic() + '\n' + voteWgsl + '\n' + tracksWgsl
-  const make = (e: string) => pipeline(device, `tracks ${e}`, code, card.fullLuma ? { FULL_LUMA: 1 } : {}, e)
-  // alignOn finds its own made.
-  const { pipes } = await allOf({
+  const make = (e: string) => pipeline(device, `tracks ${e}`, code, fullLuma ? { FULL_LUMA: 1 } : {}, e)
+  return allOf({
     pipes: allOf({
       strict: make('strict'), free: make('free'), packFree: make('packFree'), splitFree: make('splitFree'),
       quarter: make('quarter'), level: make('level'), cost: make('cost'), held: make('held'), times: make('times'),
     }),
     align: alignPipes(device),
   })
+}
+
+/** The ops over `frames` (the buffers used by `card`, read at half precision), their f32 luma (`_measure`'s, one buffer
+ * a frame, 1920 x 1080), on `card` (link1's, made over the same frames); (wire3) the alignments' submits wait on `pace`
+ * (the card's on its own). */
+export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: (q: number) => GPUBuffer, tau: number, pace?: Pace, times?: ReturnType<typeof alignmentTimes>) => {
+  const { device } = g
+  // alignOn finds its own made.
+  const { pipes } = await trackPipes(device, card.fullLuma)
   const al = await alignOn(g, pace, times)
   const parts: GPUBuffer[] = []
   const strictPace = quickReadings()

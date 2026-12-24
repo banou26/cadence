@@ -1,11 +1,16 @@
 import { describe, expect, it, vi } from 'vite-plus/test'
 
+import { compileAhead } from '../src/analyse/compile.ts'
 import { cutsOn } from '../src/analyse/cuts-gpu.ts'
 import { scoped, storage } from '../src/device.ts'
+import { gateOn } from '../src/gate/card.ts'
+import { orderOn } from '../src/gate/evidence.ts'
 import { cardOn } from '../src/link/card.ts'
 import { tracksOn } from '../src/link/tracks.ts'
+import { engine } from '../src/render/index.ts'
 import { scout } from '../src/scout/index.ts'
 import { seedsOn } from '../src/seeds/index.ts'
+import { units16 } from '../src/source/host.ts'
 import { measureOn } from '../src/stream/measure.ts'
 import { recorder } from './render/recorder.ts'
 
@@ -55,22 +60,35 @@ const slowCard = () => {
   return { ...r, device: device as unknown as GPUDevice, scopes, waiting, failing, modules, raise, letGo, rounds }
 }
 type Slow = ReturnType<typeof slowCard>
+type Stage = { name: string, count: number, fails: [string, string], ready: (r: Slow) => Promise<() => Promise<unknown>> }
 
-const stages: { name: string, count: number, fails: [string, string], ready: (r: Slow) => Promise<() => Promise<unknown>> }[] = [
+/** What `work` gives, all its compiles let go. */
+const done = async <T>(r: Slow, work: Promise<T>) => { await r.rounds(work); return work }
+const chains = (r: Slow, frame = storage(r.device, 16)) => cardOn(r.g, [frame, frame], 0.02, () => new Float32Array(32400), undefined, undefined, true)
+
+const searching: Stage[] = [
   { name: 'cuts', count: 18, fails: ['cuts cells', 'cuts cols 135'], ready: async (r) => () => cutsOn(r.g) },
   { name: 'scout', count: 6, fails: ['count', 'bound'], ready: async (r) => () => scout(r.g) },
   { name: 'seeds', count: 44, fails: ['cols 540', 'ranks'], ready: async (r) => () => seedsOn(r.g) },
+]
+// as a live shot asks for them
+const judging: Stage[] = [
+  { name: 'chains', count: 12, fails: ['vote', 'arith'], ready: async (r) => { const frame = storage(r.device, 16); return () => chains(r, frame) } },
   {
     name: 'tracks', count: 16, fails: ['tracks free', 'measure step'],
     ready: async (r) => {
-      const frame = storage(r.device, 16)
-      const making = cardOn(r.g, [frame, frame], 0.02, () => new Float32Array(32400))
-      await r.rounds(making)
-      const card = await making
+      const frame = storage(r.device, 16), card = await done(r, chains(r, frame))
       return () => tracksOn(r.g, card, [frame, frame], () => frame, 0.02)
     },
   },
+  { name: 'order', count: 18, fails: ['evidence warpRows', 'evidence countGraphic'], ready: async (r) => () => orderOn(r.g, units16()) },
+  { name: 'engine', count: 18, fails: ['prepare', 'u16s:repeat'], ready: async (r) => () => engine(r.g, 'reference', units16()) },
+  {
+    name: 'checks', count: 35, fails: ['gateMasks', 'seamRefine'],
+    ready: async (r) => { const e = await done(r, engine(r.g, 'reference', units16())); return () => gateOn(r.g, e, { seam: 'full' }) },
+  },
 ]
+const stages = [...searching, ...judging]
 
 describe.for(stages)('the pipelines of $name', ({ count, fails: [early, late], ready }) => {
   it('are all asked for at once', async () => {
@@ -120,17 +138,22 @@ describe.for(stages)('the pipelines of $name', ({ count, fails: [early, late], r
     expect(r.scopes).toEqual([])
   })
 
-  it('fail on an error the card raises while they are made', async () => {
+  it('hold no error scope open meanwhile', async () => {
     const r = slowCard()
     const start = await ready(r)
     const work = start()
-    const seen = work.catch((error: Error) => error.message)
     await turn()
-    r.raise('validation', 'invalid work')
-    await r.rounds(work)
-    expect(await seen).toMatch(/^.+: Error: invalid work$/)
+    expect(r.waiting.size).toBe(count)
     expect(r.scopes).toEqual([])
+    await r.rounds(work)
   })
+})
+
+it.for(judging)('a live shot finds the pipelines of $name made ahead', async ({ ready }) => {
+  const r = slowCard()
+  await r.rounds(compileAhead(r.device))
+  const start = await ready(r)
+  expect(await r.rounds(start())).toEqual([])
 })
 
 it('releases the cut finder when a pipeline of the scout cannot be made', async () => {

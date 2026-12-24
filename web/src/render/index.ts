@@ -6,7 +6,7 @@ import type { Weighted } from '../submit.ts'
 import type { Kept, Move, Plan } from './host.ts'
 import type { Repair } from '../source/host.ts'
 
-import { moduleOf } from '../device.ts'
+import { eachOf, moduleOf, oncePerDevice } from '../device.ts'
 import { cellSize, largePicture, REFERENCE, type Size } from '../source/size.ts'
 import { repairMatrix, scale16Of, UNIT } from '../source/host.ts'
 import { DISPLAY, FAR, GAIN, NEAR32 } from './host.ts'
@@ -79,27 +79,11 @@ export const engineBytes = (source: Store, slots = SLOTS, size: Size = REFERENCE
 
 const STORAGE = 0x80, COPY_DST = 0x08, COPY_SRC = 0x04, UNIFORM = 0x40
 
-type Pipelines = { layout: GPUBindGroupLayout, pipes: Map<string, GPUComputePipeline> }
+const PASSES = ['prepare', 'rows', 'columns', 'zoom', 'clearTally', 'clearRefused', 'need', 'judge', 'fill', 'borderA', 'borderB', 'compare', 'label', 'keep', 'codes', 'repeated', 'u16s', 'u16s:repeat'] as const
 
-/** The render's pipelines (and their one bind group layout) on each device, by source: made by the first engine of a
- * device and source, kept for the device's life, so that an engine made per attempt costs its buffers only. Not
- * device.ts's `pipeline`: its pipelines have layout 'auto', these share one layout written out. A failed making is
- * forgotten, so the next engine tries again. */
-const made = new WeakMap<GPUDevice, Map<string, Promise<Pipelines>>>()
-
-const pipelinesOf = (device: GPUDevice, source: Store, size: Size) => {
-  if (!made.has(device)) made.set(device, new Map())
-  const kept = made.get(device)!
-  const key = `${source} ${size.width}x${size.height}`
-  if (!kept.has(key)) {
-    const p = makePipelines(device, source, size)
-    p.catch(() => kept.delete(key))
-    kept.set(key, p)
-  }
-  return kept.get(key)!
-}
-
-const makePipelines = async (device: GPUDevice, source: Store, size: Size): Promise<Pipelines> => {
+/** What `engine` runs, and their one bind group layout: an engine made per attempt costs its buffers only. A caller can
+ * ask for it ahead of the first attempt. Not device.ts's `pipeline`: its pipelines have layout 'auto'. */
+export const enginePipes = oncePerDevice(async (device, source: Store, size: Size) => {
   const reference = source !== 'tab'
   const raster: Record<string, number> = size.width === REFERENCE.width && size.height === REFERENCE.height ? {} : { W: size.width, H: size.height }
   if (source === 'i420') raster.PACKED_420 = 1
@@ -114,18 +98,15 @@ const makePipelines = async (device: GPUDevice, source: Store, size: Size): Prom
   })
   const module = await moduleOf(device, 'render.wgsl', renderShader())
   const common = device.createPipelineLayout({ bindGroupLayouts: [layout] })
-  const pipes = new Map<string, GPUComputePipeline>()
-  const make = async (entry: string, constants: Record<string, number> = {}) => {
-    const pipe = await device.createComputePipelineAsync({
-      label: entry, layout: common,
-      compute: { module, entryPoint: entry.split(':')[0]!, constants: { REFERENCE: reference ? 1 : 0, ...raster, ...constants } },
+  const pipes = await eachOf(PASSES, (label) => {
+    const [entryPoint, repeat] = label.split(':')
+    return device.createComputePipelineAsync({
+      label, layout: common,
+      compute: { module, entryPoint, constants: { REFERENCE: reference ? 1 : 0, ...raster, ...(repeat && { REPEAT: 1 }) } },
     })
-    pipes.set(entry, pipe)
-  }
-  await Promise.all(['prepare', 'rows', 'columns', 'zoom', 'clearTally', 'clearRefused', 'need', 'judge', 'fill', 'borderA', 'borderB', 'compare', 'label', 'keep', 'codes', 'repeated', 'u16s'].map((e) => make(e)))
-  await make('u16s:repeat', { REPEAT: 1 })
+  })
   return { layout, pipes }
-}
+})
 
 /** The engine on one device: its pipelines made once a device and source, its store and buffers its own. `source`
  * 'reference': frames are the reference's uint16 (rgba16uint, read through its own to_float table, given as `table`);
@@ -144,7 +125,7 @@ export const engine = async (g: Gpu, source: Store, table?: Float32Array, slots 
   const values = reference ? table! : UNIT
   // (slice 6, step 8a) before anything is made: a throw after the store was made would leave it allocated
   if (values?.length !== (reference ? 65536 : 256)) throw new Error('render: the table of values has the wrong length')
-  const { layout, pipes } = await pipelinesOf(device, source, size)
+  const { layout, pipes } = await enginePipes(device, source, size)
 
   const per = reference ? 8 : 4
   const layers = layersOf(size)
@@ -312,8 +293,9 @@ export const engine = async (g: Gpu, source: Store, table?: Float32Array, slots 
         ...[b.src, b.dst, b.moved, b.v, b.n, b.out].map((x, k) => ({ binding: 5 + k, resource: { buffer: x ?? dummies[k]! } })),
       ],
     })
-  const run = (pass: GPUComputePassEncoder, entry: string, bindGroup: GPUBindGroup, groups: [number, number?]) => {
-    pass.setPipeline(pipes.get(entry)!)
+  type Entry = keyof typeof pipes
+  const run = (pass: GPUComputePassEncoder, entry: Entry, bindGroup: GPUBindGroup, groups: [number, number?]) => {
+    pass.setPipeline(pipes[entry])
     pass.setBindGroup(0, bindGroup)
     pass.dispatchWorkgroups(...groups)
   }
@@ -330,7 +312,7 @@ export const engine = async (g: Gpu, source: Store, table?: Float32Array, slots 
       current(s)
       run(pass, 'prepare', bindGroup, frame16)
       run(pass, 'clearTally', clear, [Math.ceil(TALLY_WORDS / 256)])
-      if (marks) for (const entry of ['compare', 'label']) run(pass, entry, marks, frame16)
+      if (marks) for (const entry of ['compare', 'label'] as const) run(pass, entry, marks, frame16)
     }
   }
 
@@ -373,7 +355,7 @@ export const engine = async (g: Gpu, source: Store, table?: Float32Array, slots 
       }
       return held
     }
-    const passes: [string, GPUBindGroup, [number, number?]][] = []
+    const passes: [Entry, GPUBindGroup, [number, number?]][] = []
     let moved = movedBuffer
     if (!plan.lead.translation) passes.push(['zoom', buffers('move', { src: P, dst: movedBuffer }), frame16])
     else if (still(plan)) moved = P

@@ -248,6 +248,21 @@ describe('lighting on the device', () => {
   })
 })
 
+/** The calls without the making of the programs, whose order says nothing about the work. Each pass names its program by
+ * its label, its source's hash, its entry and its constants. The other objects are numbered as they come up. */
+const named = (calls: string[]) => {
+  const names = new Map<string, string>(), sources = new Map<string, string>()
+  let next = 1
+  return calls.flatMap((line) => {
+    const module = /^createShaderModule (#\d+) .+ ([0-9a-f]{8})$/.exec(line)
+    const program = /^createComputePipelineAsync (#\d+) (.+) layout #- module (#\d+) (.+)$/.exec(line)
+    if (module) sources.set(module[1]!, module[2]!)
+    if (program) names.set(program[1]!, `${program[2]} of ${sources.get(program[3]!)} ${program[4]}`)
+    if (/^(createShaderModule|getCompilationInfo|createComputePipelineAsync|pushErrorScope|popErrorScope)\b/.test(line)) return []
+    return [line.replace(/#\d+/g, (id) => names.get(id) ?? names.set(id, `#${next++}`).get(id)!)]
+  })
+}
+
 /** Shots as the shadow runs them on one card (its `perRow` kept across them, and `packer`, a new one by default; false:
  * each shot its own, as the harness's golden cases run): tau's
  * eight pairs (one step a zoom), then the fronts of `tracks` other tracks of three sampled frames each (the second a
@@ -284,7 +299,7 @@ const run = async (card: { scale: number, timestamps: boolean, gap?: number, ste
     stats.push(structuredClone(o.stats))
     o.destroy()
   }
-  return { calls: r.calls, stats }
+  return { calls: named(r.calls), stats }
 }
 
 const CARDS = {
@@ -299,30 +314,8 @@ const CARDS = {
 } as const
 // a cold first shot with one other track, then warm shots with none, one and three
 const SHOTS = [1, 0, 1, 3]
-// The recordings predate shared modules. Fold only repeated compilations with the same source hash
-// in the recorded trace. Keep every pipeline and compare the new device's calls unchanged.
-const before = (name: Exclude<keyof typeof CARDS, 'middle'>) => {
-  const lines = readFileSync(new URL(`./calls/evidence-${name}.txt`, import.meta.url), 'utf8').trimEnd().split('\n')
-  const modules = new Map<string, string>(), ids = new Map<string, string>()
-  const calls: string[] = []
-  let next = 1
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i]!
-    const m = /^createShaderModule (#\d+) .+ ([0-9a-f]{8})$/.exec(line)
-    if (m) {
-      const id = m[1]!, hash = m[2]!
-      const first = modules.get(hash)
-      if (first) {
-        expect(lines[++i]).toBe(`getCompilationInfo ${id}`)
-        ids.set(id, first)
-        continue
-      }
-      modules.set(hash, `#${next}`)
-    }
-    calls.push(line.replace(/#\d+/g, (id) => ids.get(id) ?? ids.set(id, `#${next++}`).get(id)!))
-  }
-  return calls
-}
+const before = (name: Exclude<keyof typeof CARDS, 'middle'>) =>
+  named(readFileSync(new URL(`./calls/evidence-${name}.txt`, import.meta.url), 'utf8').trimEnd().split('\n'))
 
 /** The calls that make the card's work and the reads, with nothing of how they are submitted, waited on or timed:
  * every object renamed by its first appearance here. Out: encoders and submits, the pace, waits and maps, the query

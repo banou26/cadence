@@ -2,6 +2,7 @@ import type { Track } from '../record/track.ts'
 import type { Engine } from '../render/index.ts'
 import type { Area, Pair } from './seam.ts'
 
+import { moduleOf, oncePerDevice } from '../device.ts'
 import { matrixOf, readingOf } from '../record/track.ts'
 import { moveOf } from '../render/host.ts'
 import { renderShader } from '../render/shaders.ts'
@@ -13,10 +14,9 @@ const entries = ['seamAcross', 'seamDown', 'seamMismatch', 'seamSearch', 'seamRe
 const kernels = [0.7, 1.5, 3].map(gaussian)
 const weights = Float32Array.from({ length: 40 }, (_, i) => kernels[i % 4]?.[i >> 2] ?? 0)
 
-const make = async (device: GPUDevice, reference: boolean, search: boolean) => {
-  const module = device.createShaderModule({ label: 'seam', code: renderShader() + '\n' + seam })
-  const messages = (await module.getCompilationInfo()).messages.filter((m) => m.type !== 'info')
-  if (messages.length) throw new Error(`seam.wgsl: ${messages.map((m) => `${m.type} ${m.lineNum}:${m.linePos} ${m.message}`).join('; ')}`)
+/** What `seamOn` runs. A caller can ask for it ahead of the first attempt. */
+export const seamPipes = oncePerDevice(async (device, reference: boolean, search: boolean) => {
+  const module = await moduleOf(device, 'seam.wgsl', renderShader() + '\n' + seam)
   const layout = device.createBindGroupLayout({
     entries: [
       { binding: 0, visibility: 4, texture: { sampleType: 'uint', viewDimension: '2d-array' } },
@@ -31,21 +31,12 @@ const make = async (device: GPUDevice, reference: boolean, search: boolean) => {
     label: entryPoint, layout: common, compute: { module, entryPoint, constants: { REFERENCE: Number(reference), SEAM_RADIUS: search ? 9 : 3 } },
   })))
   return { layout, pipes }
-}
-const made = new WeakMap<GPUDevice, Map<string, ReturnType<typeof make>>>()
+})
 
 /** A seam pass borrows the engine's temporary pictures after the batch. The store, the frame prepared
  * for the next batch and the proof and detail buffers remain untouched. Two uniform entries per pair. */
 export const seamOn = async (device: GPUDevice, e: Engine, params: GPUBuffer, results: GPUBuffer, stride: number, search: boolean, readingsOnly = false) => {
-  if (!made.has(device)) made.set(device, new Map())
-  const kept = made.get(device)!
-  const key = `${e.source} ${search}`
-  if (!kept.has(key)) {
-    const p = make(device, e.source === 'reference', search)
-    p.catch(() => kept.delete(key))
-    kept.set(key, p)
-  }
-  const { layout, pipes } = await kept.get(key)!
+  const { layout, pipes } = await seamPipes(device, e.source === 'reference', search)
   const b = e.sides
   const group = device.createBindGroup({
     layout, entries: [

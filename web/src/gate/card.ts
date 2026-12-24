@@ -24,7 +24,7 @@ import type { Piece as EdgePiece } from './policy.ts'
 import type { Fill, Pair, Reading } from './seam.ts'
 
 import { mapForRead } from '../completion.ts'
-import { bind, pipeline, uniform } from '../device.ts'
+import { allOf, bind, eachOf, moduleOf, oncePerDevice, pipeline, uniform } from '../device.ts'
 import { f32, H, MOST_MOVING, W } from '../host.ts'
 import { PACK_UNIT, SERIES, SERIES_MS } from '../link/measure.ts'
 import { STEP } from '../pace.ts'
@@ -43,7 +43,7 @@ import { carryAt, frameAt, frameWords, HOLDS, identityWords, IDENT, movingOf, ne
 import { carriedAt, CARRY, carryWords, CELLS, holdsBefore, IDENTITY_AT, identityRecord, jobAt, jobRecords, leadReading, othersOf, plainSides, planWords, recordAt, sidesOf, weightAt } from './holds.ts'
 import { CH, CW, GRID, meanOf, OFF } from './order.ts'
 import { bandsOf, BAND_WORDS, filledPieces, matchOf, readBands, REACH_WORDS } from './seam.ts'
-import { seamOn } from './seam-card.ts'
+import { seamOn, seamPipes } from './seam-card.ts'
 import { AIM, FIRST } from './submits.ts'
 
 /** The mask word's bits (gate.wgsl); bit 7 is a block centre, 8 to 31 are free. */
@@ -438,11 +438,8 @@ export const learn = (costs: Costs, key: string, rows: number, ms: number) => {
 const run = (job: Weighted, pass: GPUComputePassEncoder) => (typeof job === 'function' ? job : job[0])(pass)
 
 const ENTRIES = ['gateMasks', 'gateFollows', 'gateFollowsShift', 'gateFollowsSelected', 'gateHeldRows', 'gateHeldColumns', 'gateStuck', 'gateRows', 'gateWindows', 'gateBlockDepth', 'gatePatches'] as const
-type Pipes = { layout: GPUBindGroupLayout, pipes: Record<typeof ENTRIES[number], GPUComputePipeline>, detailLayout: GPUBindGroupLayout, detail: GPUComputePipeline }
-const made = new WeakMap<GPUDevice, Map<string, Promise<Pipes>>>()
 
-const makePipes = async (device: GPUDevice, reference: boolean): Promise<Pipes> => {
-  const code = renderShader() + '\n' + gateWgsl
+const passPipes = oncePerDevice(async (device, reference: boolean) => {
   const s = (binding: number, type: GPUBufferBindingType) => ({ binding, visibility: 4, buffer: { type } })
   const layout = device.createBindGroupLayout({
     entries: [
@@ -453,12 +450,10 @@ const makePipes = async (device: GPUDevice, reference: boolean): Promise<Pipes> 
       s(15, 'storage'),
     ],
   })
-  const module = device.createShaderModule({ label: 'gate', code })
-  const messages = (await module.getCompilationInfo()).messages.filter((m) => m.type !== 'info')
-  if (messages.length) throw new Error(`gate.wgsl: ${messages.map((m) => `${m.type} ${m.lineNum}:${m.linePos} ${m.message}`).join('; ')}`)
-  const one = (entry: string) => device.createComputePipelineAsync({
-    label: entry, layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
-    compute: { module, entryPoint: entry, constants: { REFERENCE: reference ? 1 : 0, BOXED, HOLDS, TAG, IDENT } },
+  const module = await moduleOf(device, 'gate.wgsl', renderShader() + '\n' + gateWgsl)
+  const make = (entryPoint: string, on: GPUBindGroupLayout) => device.createComputePipelineAsync({
+    label: entryPoint, layout: device.createPipelineLayout({ bindGroupLayouts: [on] }),
+    compute: { module, entryPoint, constants: { REFERENCE: reference ? 1 : 0, BOXED, HOLDS, TAG, IDENT } },
   })
   // (step 7) the detail maps on a layout of their own: the gate's has no binding left for the ring
   const detailLayout = device.createBindGroupLayout({
@@ -468,24 +463,17 @@ const makePipes = async (device: GPUDevice, reference: boolean): Promise<Pipes> 
       s(16, 'storage'),
     ],
   })
-  const [made, detail] = await Promise.all([
-    Promise.all(ENTRIES.map(one)),
-    device.createComputePipelineAsync({
-      label: 'gateDetail', layout: device.createPipelineLayout({ bindGroupLayouts: [detailLayout] }),
-      compute: { module, entryPoint: 'gateDetail', constants: { REFERENCE: reference ? 1 : 0, BOXED, HOLDS, TAG, IDENT } },
-    }),
-  ])
-  return { layout, pipes: Object.fromEntries(ENTRIES.map((x, i) => [x, made[i]!])) as Pipes['pipes'], detailLayout, detail }
-}
+  const made = await allOf({ pipes: eachOf(ENTRIES, (e) => make(e, layout)), detailPipe: make('gateDetail', detailLayout) })
+  return { layout, detailLayout, ...made }
+})
 
 /** (step 7) `dragged`'s pipelines: drag.wgsl after arithmetic.wgsl and fft.wgsl (the seeds' transform, unchanged) at N =
  * TILE, each entry on its own layout ('auto'), through device.ts's cache. */
 const DRAG_ENTRIES = ['dragRowsAB', 'dragRowsC', 'dragWithin', 'dragAcross', 'dragInverse', 'dragTops', 'dragMerge', 'dragSpan', 'dragDecide'] as const
 type DragEntry = typeof DRAG_ENTRIES[number]
-const dragPipes = async (device: GPUDevice) => {
+const dragPipes = (device: GPUDevice) => {
   const code = arithmetic() + '\n' + fftWgsl + '\n' + dragWgsl
-  const made = await Promise.all(DRAG_ENTRIES.map((e) => pipeline(device, `drag ${e}`, code, { N: TILE, GROUP }, e)))
-  return Object.fromEntries(DRAG_ENTRIES.map((e, i) => [e, made[i]!])) as Record<DragEntry, GPUComputePipeline>
+  return eachOf(DRAG_ENTRIES, (e) => pipeline(device, `drag ${e}`, code, { N: TILE, GROUP }, e))
 }
 /** drag.wgsl's Drag, one piece's entry with the source frequencies on the second pass. */
 const DRAG_BYTES = 64
@@ -493,12 +481,20 @@ const DRAG_BYTES = 64
 /** The proof's pipelines: the evidence's entries and holds.wgsl's, from one module, each on its own layout ('auto': each
  * entry binds what it reads, at most 7 storage buffers), through device.ts's cache. */
 const HOLD_ENTRIES: HoldKind[] = ['holdsFrame', 'warpRows', 'warpColumns', 'holdsLight', 'cellMedians', 'holdsGrid', 'pairBits', 'holdsTold', 'holdsBits']
-const holdPipes = async (device: GPUDevice, tab: boolean, unit16: number) => {
+const holdPipes = (device: GPUDevice, tab: boolean, unit16: number) => {
   const code = evidenceShader() + '\n' + holdsWgsl
-  const made = await Promise.all(HOLD_ENTRIES.map((e) =>
-    pipeline(device, `holds ${e}`, code, { TAB: tab ? 1 : 0, HOLDS, TAG, UNIT16: unit16 }, e === 'pairBits' ? 'holdsPair' : e)))
-  return Object.fromEntries(HOLD_ENTRIES.map((e, i) => [e, made[i]!])) as Record<HoldKind, GPUComputePipeline>
+  return eachOf(HOLD_ENTRIES, (e) => pipeline(device, `holds ${e}`, code, { TAB: tab ? 1 : 0, HOLDS, TAG, UNIT16: unit16 }, e === 'pairBits' ? 'holdsPair' : e))
 }
+
+type Seam = 'full' | 'unsearched'
+/** What `gateOn` runs on an engine of `source` whose codes have the scale `unit16`. A caller can ask for it ahead of the
+ * first attempt. */
+export const gatePipes = (device: GPUDevice, source: Engine['source'], unit16: number, seam?: Seam, drags = true) => allOf({
+  passes: passPipes(device, source === 'reference'),
+  holds: holdPipes(device, source === 'tab', unit16),
+  drags: drags ? dragPipes(device) : Promise.resolve(undefined),
+  seam: seam ? seamPipes(device, source === 'reference', seam === 'full') : Promise.resolve(undefined),
+})
 
 /** gate.wgsl's Gate, one band's entry: 16 words. */
 const GATE_BYTES = 64
@@ -555,26 +551,18 @@ export const cardBytes = (o: { timestamps: boolean, moving: number, proof?: { ta
  * call did not run whole, the batch fails: a pair is never read as (0, 0). `drags` false (the tests of steps 4 to 6
  * only, which give no `k`): no detail and no call, and no Read carries `drag`; an attempt never sets it. */
 export const gateOn = async (g: Gpu, e: Engine, opt: {
-  costs?: Costs, pace?: Pace, submitMs?: number, band?: number, repair?: Repair, proofs?: boolean, drags?: boolean, seam?: 'full' | 'unsearched',
+  costs?: Costs, pace?: Pace, submitMs?: number, band?: number, repair?: Repair, proofs?: boolean, drags?: boolean, seam?: Seam,
   /** Decoded samples before resizing. Pixel aspect changes presentation only. */
   sourceSize?: Size,
   /** Only the output readings are needed. Omit provably empty checks and unused diagnostic follow words and tile records. */
   readingsOnly?: boolean
 } = {}) => {
   const { device } = g
-  if (!made.has(device)) made.set(device, new Map())
-  const kept = made.get(device)!
-  if (!kept.has(e.source)) {
-    const p = makePipes(device, e.source === 'reference')
-    p.catch(() => kept.delete(e.source))
-    kept.set(e.source, p)
-  }
-  const { layout, pipes, detailLayout, detail: detailPipe } = await kept.get(e.source)!
-  const tab = e.source === 'tab'
-  const hp = await holdPipes(device, tab, e.sides.unit16)
   const drags = opt.drags !== false
+  // The seams find theirs made.
+  const { passes: { layout, pipes, detailLayout, detailPipe }, holds: hp, drags: dp } = await gatePipes(device, e.source, e.sides.unit16, opt.seam, drags)
+  const tab = e.source === 'tab'
   const frequencies = sourceBand(opt.sourceSize)
-  const dp = drags ? await dragPipes(device) : undefined
   const costs = opt.costs ?? {}
   if (opt.band !== undefined && !(Number.isInteger(opt.band) && opt.band >= 1)) throw new Error(`gate: a band of ${opt.band} rows`)
   const aim = Math.min(AIM, opt.submitMs ?? AIM)
@@ -1094,7 +1082,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
           const k = entry()
           words.set([p.y0, p.rows, u.output * RESULT_WORDS, m.a, m.b, T, records, m.before, m.after, m.interior ? 1 : 0, reading[u.output]!, m.carry, 0, u.selective ? 1 : 0], k * ENTRY / 4)
           floats[k * ENTRY / 4 + 14] = floor * floor
-          const name = 'gate' + u.kind[0]!.toUpperCase() + u.kind.slice(1) as keyof Pipes['pipes']
+          const name = 'gate' + u.kind[0]!.toUpperCase() + u.kind.slice(1) as keyof typeof pipes
           const followPipe = u.selective ? pipes.gateFollowsSelected : m.shareColumns ? pipes.gateFollowsShift : pipes.gateFollows
           pass.setPipeline(u.kind === 'follows' ? followPipe : pipes[name])
           pass.setBindGroup(0, m.bind, [k * ENTRY])

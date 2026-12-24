@@ -8,7 +8,7 @@ import type { Answer, Ops, Question } from './chains.ts'
 import type { Dispatched } from '../stages.ts'
 
 import { gpuWait, mapForRead } from '../completion.ts'
-import { bind, pipeline, storage, uniform } from '../device.ts'
+import { bind, eachOf, pipeline, storage, uniform } from '../device.ts'
 import { f32 } from '../host.ts'
 import { STEP } from '../pace.ts'
 import { IDENTITY_MATRIX } from '../seeds/host.ts'
@@ -107,6 +107,14 @@ export type Card = Ops<number> & {
   destroy: () => void
 }
 
+const ENTRIES = ['prepareAxes', 'vote', 'reduce', 'total', 'owned', 'carry', 'keep', 'fromCounts', 'keepCounts', 'places', 'zero', 'arith'] as const
+
+/** What `cardOn` runs. A caller can ask for it ahead of the first shot that needs it. */
+export const cardPipes = (device: GPUDevice, fullLuma: boolean) => {
+  const code = arithmetic() + '\n' + voteWgsl
+  return eachOf(ENTRIES, (e) => pipeline(device, e, code, fullLuma ? { FULL_LUMA: 1 } : {}, e))
+}
+
 /** Measurements over packed half or full float luma. Each decisive input is either one candidate's weights
  * or the pair's borrowed u32 grids and that candidate's point count. Keep borrowed grids alive through the
  * final settle. Keep at most `retainBytes` of settled regions on the device and read back any overflow. */
@@ -118,9 +126,7 @@ export const cardOn = async (
   if (!Number.isFinite(retainBytes) || retainBytes < 0) throw new RangeError('Invalid region budget.')
   const capacity = Math.floor(retainBytes / REGION_BYTES)
   const { device } = g
-  const code = arithmetic() + '\n' + voteWgsl
-  const constants: Record<string, number> = fullLuma ? { FULL_LUMA: 1 } : {}
-  const pipes = Object.fromEntries(await Promise.all(['prepareAxes', 'vote', 'reduce', 'total', 'owned', 'carry', 'keep', 'fromCounts', 'keepCounts', 'places', 'zero', 'arith'].map(async (e) => [e, await pipeline(device, e, code, constants, e)] as const))) as Record<string, GPUComputePipeline>
+  const pipes = await cardPipes(device, fullLuma)
   const mats = storage(device, MATS * 72)
   const axes = storage(device, SLOTS * COLUMNS * 16)
   const parts = storage(device, SLOTS * GROUPS * 7 * 4)
@@ -170,11 +176,11 @@ export const cardOn = async (
     return u
   }
   const dispatched: Dispatched = new Map()
-  const run = (entry: string, resources: (GPUBuffer | undefined)[], x: number, y = 1, z = 1) => {
+  const run = (entry: typeof ENTRIES[number], resources: (GPUBuffer | undefined)[], x: number, y = 1, z = 1) => {
     if (tapOn()) tapDispatch(dispatched, entry, x * y * z)
     const p = passOf()
-    p.setPipeline(pipes[entry]!)
-    p.setBindGroup(0, bind(device, pipes[entry]!, resources))
+    p.setPipeline(pipes[entry])
+    p.setBindGroup(0, bind(device, pipes[entry], resources))
     p.dispatchWorkgroups(x, y, z)
   }
   const stats = { asks: 0, reads: 0, submits: 0, gpuMs: 0, longestGpu: 0, lastGpu: 0, ownedLongest: 0, lastWall: 0, longestWall: 0, timed: 0, awaited: 0, paced: 0, waitMs: 0, readBytes: 0 }

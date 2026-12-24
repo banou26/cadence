@@ -9,6 +9,7 @@ import type { Group, Window } from './window.ts'
 import type { Claim } from './planes.ts'
 import type { Checked } from './selection.ts'
 
+import { compileAhead } from '../analyse/compile.ts'
 import { AHEAD, cutScan } from '../analyse/cuts-gpu.ts'
 import { measuredEntry } from '../analyse/measured.ts'
 import { shadowOn, timingFor } from '../analyse/shadow.ts'
@@ -87,6 +88,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
   const saved = planeWindow(bytes, readers * 640 * 1024 * 1024, readers * 120)
   const timing = timingFor(SUBMIT_MS)
   const price = prices(() => performance.now())
+  let compiling: Promise<void> | undefined
   let next = -1
   let discardUntilCut = false
   let frames: GPUBuffer[] = []
@@ -200,6 +202,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       for (const cell of s.cells ?? []) cell?.destroy()
       return s.verdict === 'goes on' && !wanted() ? late('already playing') : original(s.verdict)
     }
+    compiling ??= compileAhead(g.device)
     // On a long shot, read only the missing prefix again. All following pictures have
     // already passed the scan decoder’s checks and stay in the window until judgment ends.
     const linking = performance.now()

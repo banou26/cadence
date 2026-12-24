@@ -33,11 +33,13 @@ const state = vi.hoisted(() => ({
   /** The most half precision pictures that may be left when a shot is linked: the scan's batch, or an open shot. */
   refuse: false, most: 6,
   read: undefined as ((first: number) => void) | undefined,
+  compile: vi.fn(async () => {}),
 }))
 vi.mock('../../src/source/decode.ts', async (load) => ({
   ...await load<typeof import('../../src/source/decode.ts')>(), frameReader: state.reader,
 }))
 vi.mock('../../src/link/exact.ts', () => ({ exactOf: async () => ({ exact: state.exact }) }))
+vi.mock('../../src/analyse/compile.ts', () => ({ compileAhead: state.compile }))
 vi.mock('../../src/analyse/cuts-gpu.ts', () => ({
   AHEAD: 6,
   cutScan: async () => {
@@ -167,6 +169,7 @@ beforeEach(() => {
   state.stop = undefined
   state.inspect = undefined
   state.buffers.mockReset()
+  state.compile.mockReset()
   state.epoch = 0
   state.playing = true
   state.shifts = []
@@ -251,6 +254,20 @@ describe('a fresh analysis of the player’s stream', () => {
     expect(decisions[1]?.shot).toBeDefined()
     await reader.destroy()
   })
+  it('asks for the programs of the later stages once, as the first shot that passes its search is linked', async () => {
+    const { s, reader } = await setup()
+    const order: string[] = []
+    const verdicts = ['stopped', 'goes on', 'goes on']
+    state.compile.mockImplementation(async () => { order.push('compile') })
+    state.search = () => { order.push(verdicts[0]!); return { searched: 0, searchMs: 0, verdict: verdicts.shift() } }
+    state.inspect = async () => { order.push('link') }
+    for (const n of [8, 16]) state.cuts.add(n)
+    append(s, group(0, 24), true)
+    await reader.scan(s.groups[0]!)
+    await reader.destroy()
+    expect(order).toEqual(['stopped', 'goes on', 'compile', 'link', 'goes on', 'link'])
+  })
+
   it('continues a pan across appends and closes it only at a cut, before end of file', async () => {
     const { s, reader, decisions } = await setup()
     state.cuts.add(14)

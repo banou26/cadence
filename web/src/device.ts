@@ -144,7 +144,8 @@ const shader = (device: GPUDevice, label: string, code: string) => {
 /** The checked module for a render pipeline or a compute pipeline with an explicit layout. */
 export const moduleOf = (device: GPUDevice, label: string, code: string) => shader(device, label, code).module
 
-/** A compute pipeline per device, source, entry point and set of override constants. */
+/** A compute pipeline per device, source, entry point and set of override constants. What goes wrong in making one
+ * comes with the promise, never to an error scope. So it needs none, and work beside it keeps its own errors. */
 export const pipeline = (
   device: GPUDevice,
   label: string,
@@ -156,22 +157,38 @@ export const pipeline = (
   const key = `${entryPoint} ${JSON.stringify(constants)}`
   const known = entries.get(key)
   if (known) return known
-  const result = module.then((m) => scoped(device, label, () =>
-    device.createComputePipelineAsync({ label, layout: 'auto', compute: { module: m, entryPoint, constants } })))
+  const result = module.then((m) => device.createComputePipelineAsync({ label, layout: 'auto', compute: { module: m, entryPoint, constants } }))
   entries.set(key, result)
   result.catch(() => entries.delete(key))
   return result
 }
 
-/** What a named set of promises gives, all of them waited for, or the first failure in the set's order.
- * A compile in flight holds error scopes open on the device. Leaving at the first failure would let the caller
- * pop those in place of its own. */
+/** `make`, once for each device and its other arguments. A failure is forgotten, so that the next caller tries again. */
+export const oncePerDevice = <A extends unknown[], T>(make: (device: GPUDevice, ...rest: A) => Promise<T>) => {
+  const made = new WeakMap<GPUDevice, Map<string, Promise<T>>>()
+  return (device: GPUDevice, ...rest: A) => {
+    const kept = made.get(device) ?? new Map<string, Promise<T>>(), key = JSON.stringify(rest)
+    made.set(device, kept)
+    const known = kept.get(key)
+    if (known) return known
+    const result = make(device, ...rest)
+    kept.set(key, result)
+    result.catch(() => kept.delete(key))
+    return result
+  }
+}
+
+/** What a named set of promises gives, all of them waited for, or the first failure in the set's order. */
 export const allOf = async <T extends Record<string, Promise<unknown>>>(set: T) => {
   await Promise.allSettled(Object.values(set))
   const out: Record<string, unknown> = {}
   for (const name in set) out[name] = await set[name]
   return out as { [K in keyof T]: Awaited<T[K]> }
 }
+
+/** What `make` gives for each name, all asked for at once. */
+export const eachOf = <K extends string, T>(names: readonly K[], make: (name: K) => Promise<T>) =>
+  allOf(Object.fromEntries(names.map((name) => [name, make(name)])) as Record<K, Promise<T>>)
 
 /** A bind group whose binding i is resources[i]; a hole is a binding the entry point does not use. */
 export const bind = (device: GPUDevice, pipe: GPUComputePipeline, resources: (GPUBuffer | GPUBindingResource | undefined)[], group = 0) =>

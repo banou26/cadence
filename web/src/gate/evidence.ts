@@ -13,7 +13,7 @@ import type { At, Band, Packer } from './submits.ts'
 import type { FrontSample, Look } from './order.ts'
 
 import { gpuWait } from '../completion.ts'
-import { bind, pipeline, storage, uniform } from '../device.ts'
+import { allOf, bind, eachOf, pipeline, storage, uniform } from '../device.ts'
 import { f32, H, unnormalized, W } from '../host.ts'
 import { GAIN, repairMatrix, scale16Of, UNIT } from '../source/host.ts'
 import { axisOf, IDENTITY, isTranslation, mul, normalized, taps } from '../record/track.ts'
@@ -147,6 +147,23 @@ export const tabTable = (repair: Repair) => {
   return Float32Array.from([...UNIT, ...m.flat(), ...o, GAIN])
 }
 
+const PASSES = ['warpRows', 'warpColumns', 'noiseDiff', 'rowCounts', 'rowScan', 'scanRows', 'listRows', 'lightDiff', 'cellMedians', 'pairBits', 'frontCounts'] as const
+
+/** What `orderOn` runs over frames of the reference (`unit16` the scale of their codes) or, without one, of the tab. A caller
+ * can ask for it ahead of the first shot that needs it. */
+export const orderPipes = (device: GPUDevice, unit16?: number) => {
+  const code = evidenceShader(), select = arithmetic() + '\n' + selectWgsl, graphic = code + '\n' + graphicWgsl
+  const make = (entry: string, source: string, constants: Record<string, number> = unit16 === undefined ? { TAB: 1 } : { UNIT16: unit16 }) =>
+    pipeline(device, `evidence ${entry}`, source, constants, entry)
+  return allOf({
+    passes: eachOf(PASSES, (e) => make(e, code)),
+    noiseRanks: make('noiseRanks', code, {}), histogram: make('histogram', select, {}), choose: make('choose', select, {}),
+    holdsGrid: make('holdsGrid', code + '\n' + holdsWgsl, { HOLDS: 0, TAG: 0 }),
+    stillCounts: make('stillCounts', code + '\n' + stillRgb),
+    markGraphic: make('markGraphic', graphic), countGraphic: make('countGraphic', graphic),
+  })
+}
+
 /** The order's card over frames of the reference (`table` its to_float of the 65,536 codes, frames as `frameWords`
  * makes them) or, `tab`, of the tab's own RGBA bytes (`table` from `tabTable`). */
 /** (wire3, cut 3) `perRow`: the slowest ms a row of each kind measured, kept by the caller across shots (else each
@@ -166,15 +183,7 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
   periodic?: 'plain' | 'filtered'
 } = {}) => {
   const { device } = g
-  const code = evidenceShader()
-  const kinds = ['warpRows', 'warpColumns', 'noiseDiff', 'rowCounts', 'rowScan', 'scanRows', 'listRows', 'lightDiff', 'cellMedians', 'pairBits', 'frontCounts'] as const
-  const constants: Record<string, number> = opt.tab ? { TAB: 1 } : { UNIT16: scale16Of(table) }
-  const pipes = Object.fromEntries(await Promise.all(kinds.map(async (e) => [e, await pipeline(device, `evidence ${e}`, code, constants, e)] as const))) as Record<typeof kinds[number], GPUComputePipeline>
-  const selection = opt.hostNoise ? undefined : await Promise.all([
-    pipeline(device, 'evidence noiseRanks', code, {}, 'noiseRanks'),
-    pipeline(device, 'evidence histogram', arithmetic() + '\n' + selectWgsl, {}, 'histogram'),
-    pipeline(device, 'evidence choose', arithmetic() + '\n' + selectWgsl, {}, 'choose'),
-  ])
+  const pipes = await orderPipes(device, opt.tab ? undefined : scale16Of(table))
   const tableBuf = storage(device, table)
   const tmp = storage(device, W * H * 16)
   const warped = storage(device, 2 * W * H * 16)
@@ -196,9 +205,9 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
     made.push(b)
     return b
   }
-  const run = (pass: GPUComputePassEncoder, e: typeof kinds[number], res: (GPUBuffer | undefined)[], x: number, y = 1) => {
-    pass.setPipeline(pipes[e])
-    pass.setBindGroup(0, bind(device, pipes[e], res))
+  const run = (pass: GPUComputePassEncoder, e: typeof PASSES[number], res: (GPUBuffer | undefined)[], x: number, y = 1) => {
+    pass.setPipeline(pipes.passes[e])
+    pass.setBindGroup(0, bind(device, pipes.passes[e], res))
     pass.dispatchWorkgroups(x, y)
   }
 
@@ -339,7 +348,7 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
   /** The RGB pixels that fail the interval test under the identity, one count per pair. */
   const outside = async (frame: (q: number) => GPUBuffer, pairs: number[], thr: number) => {
     if (!pairs.length) return []
-    const pipe = await pipeline(device, 'evidence stillCounts', code + '\n' + stillRgb, constants, 'stillCounts')
+    const pipe = pipes.stillCounts
     const plan = storage(device, planOf([IDENTITY]))
     const counts = storage(device, pairs.length * 4)
     const made = [plan, counts]
@@ -370,7 +379,7 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
       units.push({ kind: 'noiseDiff', rows: H, encode: (p, y0, r) => run(p, 'noiseDiff', [params(made, { y0, rows: r, move: o }), tableBuf, frame(n), undefined, plan, undefined, warped, diff], W / 16, band(r)) })
       units.push({
         kind: 'scan', rows: 1, encode: (p) => {
-          const u = params(made, { slot: k, at: k * LIST, marked: selection ? 1 : 0 })
+          const u = params(made, { slot: k, at: k * LIST, marked: opt.hostNoise ? 0 : 1 })
           run(p, 'rowCounts', [undefined, undefined, undefined, undefined, undefined, undefined, undefined, diff, undefined, undefined, undefined, undefined, undefined, rows], Math.ceil((H * 16) / 64))
           run(p, 'rowScan', [undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, rows], Math.ceil(H / 64))
           run(p, 'scanRows', [u, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, rows], 1)
@@ -379,8 +388,8 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
       })
     })
     let lows
-    if (selection) {
-      const [ranks, histogram, choose] = selection
+    if (!opt.hostNoise) {
+      const { noiseRanks: ranks, histogram, choose } = pipes
       const state = storage(device, pairs.length * 16)
       const hist = storage(device, pairs.length * 257 * 4)
       const rounds = [24, 16, 8, 0].map((shift) => uniform(device, new Uint32Array([LIST, 0, shift, 2])))
@@ -421,7 +430,7 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
   const fronts = async (frame: (q: number) => GPUBuffer, picks: FrontSample[], back: (n: number, m: number) => Matrix, thr: number) => {
     const t0 = performance.now()
     if (!picks.length) return []
-    const grid = opt.hostGrid ? undefined : await pipeline(device, 'evidence holdsGrid', code + '\n' + holdsWgsl, { HOLDS: 0, TAG: 0 }, 'holdsGrid')
+    const grid = opt.hostGrid ? undefined : pipes.holdsGrid
     const slots = picks.flatMap(({ n, step }) => [n - 1, n + 1].map((m) => ({ n, m, step })))
     // the lighting's cells of every sampled frame and neighbour
     let made: GPUBuffer[] = []
@@ -501,8 +510,7 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
   ): Promise<{ pixels: number, zone?: Uint32Array }> => {
     if (!looks.length) return { pixels: 0 }
     const lasting = lastingOf(looks)
-    const [mark, count] = await Promise.all((['markGraphic', 'countGraphic'] as const).map((e) =>
-      pipeline(device, `evidence ${e}`, code + '\n' + graphicWgsl, constants, e)))
+    const { markGraphic: mark, countGraphic: count } = pipes
     const marks = storage(device, W * H * 4)
     let words = new Uint32Array(1)
     try {
@@ -513,14 +521,14 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
         const plan = storage(device, planOf(ways.map(({ n, m }) => step(n, m)))), counts = storage(device, 4 * (1 + 256))
         const made = [plan, counts]
         const units: Unit[] = ways.map(({ n, m, slot }, k) => ({ kind: 'markGraphic', rows: H, encode: (p, y0, r) => {
-          p.setPipeline(mark!)
-          p.setBindGroup(0, bind(device, mark!, [params(made, { y0, rows: r, back: 32 * k, slot }), tableBuf, frame(n), frame(m), plan, ...Array<undefined>(7), marks]))
+          p.setPipeline(mark)
+          p.setBindGroup(0, bind(device, mark, [params(made, { y0, rows: r, back: 32 * k, slot }), tableBuf, frame(n), frame(m), plan, ...Array<undefined>(7), marks]))
           p.dispatchWorkgroups(W / 16, band(r))
         } }))
         // The last count has every look. Blocks begin at a whole multiple of 16 rows, so the bands count rows of blocks.
         units.push({ kind: 'countGraphic', rows: Math.ceil(H / 16), encode: (p, y0, r) => {
-          p.setPipeline(count!)
-          p.setBindGroup(0, bind(device, count!, [params(made, { y0: 16 * y0, at: lasting }), ...Array<undefined>(10), counts, marks]))
+          p.setPipeline(count)
+          p.setBindGroup(0, bind(device, count, [params(made, { y0: 16 * y0, at: lasting }), ...Array<undefined>(10), counts, marks]))
           p.dispatchWorkgroups(W / 16, r)
         } })
         words = new Uint32Array(await execute(units, made, [[counts, counts.size]]))

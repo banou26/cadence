@@ -499,7 +499,7 @@ export const renderKept = async (power: Power, scene: Scene, ts: number[], zone 
   try {
     const s = shotOf({ frames: [0, FRAMES - 1], first: 0, outputs: 0, verdict: 'moved',
       moved: { tracks: [trackOf(scene)], lead: 0, tau: 0.02, ...(zone && { zone: zoneOf(scene) }) } }, undefined, size)
-    const frames = Array.from({ length: FRAMES }, (_, n) => frameAt(scene, n))
+    const frames = Array.from({ length: FRAMES }, (_, n) => frameAt(scene, n)), { cover: covered } = coverOf(scene)
     frames.forEach((f, n) => e.put(n, f))
     const sub = submitter(g, pacer()), t = tally()
     const target = e.buffer(pixels * 8), codes = e.buffer(pixels * 4)
@@ -517,19 +517,20 @@ export const renderKept = async (power: Power, scene: Scene, ts: number[], zone 
       await sub.group('carried', [e.output(planOf({ ...s, zone: undefined }, at), s.tau, codes)], t)
       const carried = new Float32Array(await sub.readBack(t, [[e.movedOf(plan), pixels * 16]]))
       const want = pictureAt(scene, at, plan.n), own = frames[plan.n]!
-      const off = (of: Uint16Array, i: number) => Math.max(...[0, 1, 2].map((k) => Math.abs(of[4 * i + k]! - want[4 * i + k]!))) / 257
+      const most = (a: Uint16Array | Float32Array, b: Uint16Array | Float32Array, i: number) =>
+        Math.max(Math.abs(a[4 * i]! - b[4 * i]!), Math.abs(a[4 * i + 1]! - b[4 * i + 1]!), Math.abs(a[4 * i + 2]! - b[4 * i + 2]!))
       const wrong = new Uint8Array(pixels), doubted = new Uint8Array(pixels)
       let graphic = 0, lent = 0, misled = 0, side = 0
       for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
-        const i = y * width + x, a = told[4 * i + 3]!, [cover] = coverOf(scene, x, y)
+        const i = y * width + x, a = told[4 * i + 3]!, cover = covered[i]!
         if (a <= -1) doubted[i] = 1
-        if (Math.abs(a) >= 1 && Math.abs(Math.abs(a) - 1 - Math.max(...[0, 1, 2].map((k) => Math.abs(carried[4 * i + k]! - source[4 * i + k]!)))) > 1e-6) misled++
-        const d = off(got, i)
+        if (Math.abs(a) >= 1 && Math.abs(Math.abs(a) - 1 - most(carried, source, i)) > 1e-6) misled++
+        const d = most(got, want, i) / 257
         if (!cover && d > 8 && Math.min(x, width - 1 - x) < 5) side++
         if (cover === 1 && d > 2 + 2 * (scene.grain ?? 0)) graphic++
         if (cover % 1 || Math.min(x, y, width - 1 - x, height - 1 - y) < 16) continue
         if (a > -1 && d > 24) wrong[i] = 1
-        if (!cover && Math.abs(a) >= 1 && d <= 2 && off(own, i) > 4) lent++
+        if (!cover && Math.abs(a) >= 1 && d <= 2 && most(own, want, i) / 257 > 4) lent++
       }
       outputs.push({ n: plan.n, graphic, wrong: windowMost(wrong, width, height), doubted: windowMost(doubted, width, height), lent, side, misled, gate })
     }

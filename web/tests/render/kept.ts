@@ -49,37 +49,52 @@ export const trackOf = ({ step = 2.5, sideways, zoom = 0, twos }: Scene): Track 
   }).flat()),
 })
 
-/** How much of a picture's pixel the graphic covers, and how bright the graphic is there. */
-export const coverOf = (scene: Scene, column: number, row: number): readonly [cover: number, level: number] => {
-  const [wide, high] = partsOf(scene), { sides = 0, apart = 24 } = scene
-  const x = (column + 0.5) / wide - 0.5, y = (row + 0.5) / high - 0.5
+const covers = new WeakMap<Scene, { cover: Float64Array, level: Float64Array }>()
+/** How much of each of a picture's pixels the graphic covers, and how bright the graphic is there. */
+export const coverOf = (scene: Scene) => {
+  const known = covers.get(scene)
+  if (known) return known
+  const { width, height } = sizeOf(scene), [wide, high] = partsOf(scene), { sides = 0, apart = 24 } = scene
   const part = (at: number, half: number, from: number, to: number) => Math.max(0, Math.min(at + half, to) - Math.max(at - half, from)) / (2 * half)
-  const across = (at: number, from: number, to: number) => part(at, 0.5 / wide, from, to)
-  const down = (from: number, to: number) => part(y, 0.5 / high, from, to)
-  const bar = Math.max(down(-Infinity, BAR - 0.5) + down(H - BAR - 0.5, Infinity), across(x, -Infinity, sides - 0.5) + across(x, W - sides - 0.5, Infinity))
-  if (bar) return [bar, 0]
-  for (const { top, level } of ROWS) {
-    const cover = x > LEFT && x < RIGHT ? down(top - 0.5, top + HIGH - 0.5) * across(x % apart, 2, 4) : 0
-    if (cover) return [cover, level]
+  const columns = Array.from({ length: width }, (_, column) => {
+    const x = (column + 0.5) / wide - 0.5, across = (at: number, from: number, to: number) => part(at, 0.5 / wide, from, to)
+    return { bar: across(x, -Infinity, sides - 0.5) + across(x, W - sides - 0.5, Infinity), stroke: x > LEFT && x < RIGHT ? across(x % apart, 2, 4) : 0 }
+  })
+  const cover = new Float64Array(width * height), level = new Float64Array(width * height)
+  for (let row = 0, i = 0; row < height; row++) {
+    const y = (row + 0.5) / high - 0.5, down = (from: number, to: number) => part(y, 0.5 / high, from, to)
+    const bar = down(-Infinity, BAR - 0.5) + down(H - BAR - 0.5, Infinity)
+    const strokes = ROWS.map(({ top }) => down(top - 0.5, top + HIGH - 0.5)), at = strokes.findIndex((part) => part)
+    for (const column of columns) {
+      const black = Math.max(bar, column.bar)
+      cover[i] = black || (at < 0 ? 0 : strokes[at]! * column.stroke)
+      if (!black && at >= 0) level[i] = ROWS[at]!.level
+      i++
+    }
   }
-  return [0, 0]
+  const made = { cover, level }
+  covers.set(scene, made)
+  return made
 }
 
 /** The picture under a camera's matrix, four values of 16 bits a pixel, as bright as frame `n`. */
 const draw = (scene: Scene, camera: Matrix, n: number, grain = 0) => {
   const { width, height } = sizeOf(scene), [wide, high] = partsOf(scene), { fine = 1 } = scene, m = inv3(camera)
-  const out = new Uint16Array(width * height * 4), light = scene.dark?.includes(n) ? scene.light ?? 0.5 : 1
+  const out = new Uint16Array(width * height * 4), light = scene.dark?.includes(n) ? scene.light ?? 0.5 : 1, { cover, level } = coverOf(scene)
+  // A shift's quarter pixels are exact again, so that all frames agree on them to the bit.
+  const placed = (scale: number, at: number, shift: number) => Math.round((scale * at + shift) * 4096) / 4096
+  const us = Float64Array.from({ length: width }, (_, column) => placed(m[0]!, (column + 0.5) / wide - 0.5, m[2]!))
   let seed = 7919 * (n + 1)
-  for (let row = 0, i = 0; row < height; row++) for (let column = 0; column < width; column++, i += 4) {
-    const [cover, level] = coverOf(scene, column, row), x = (column + 0.5) / wide - 0.5, y = (row + 0.5) / high - 0.5
-    // A shift's quarter pixels are exact again, so that all frames agree on them to the bit.
-    const u = Math.round((m[0]! * x + m[2]!) * 4096) / 4096, v = Math.round((m[4]! * y + m[5]!) * 4096) / 4096
-    const wave = 0.12 * Math.sin(fine * (u / 3.4 + v / 7.1)) + 0.08 * Math.sin(fine * (u / 6.3 - v / 3.3))
-    if (grain) seed = Math.imul(seed, 1664525) + 1013904223
-    const speck = grain ? ((seed >>> 16) / 32768 - 1) * grain / 255 : 0
-    const of = (value: number) => Math.round(65535 * Math.max(0, (1 - cover) * light * value + cover * level + speck))
-    out[i] = out[i + 1] = of(0.3 + wave)
-    out[i + 2] = of(0.3 + wave / 2)
+  for (let row = 0, i = 0; row < height; row++) {
+    const v = placed(m[4]!, (row + 0.5) / high - 0.5, m[5]!)
+    for (let column = 0; column < width; column++, i++) {
+      const u = us[column]!, wave = 0.12 * Math.sin(fine * (u / 3.4 + v / 7.1)) + 0.08 * Math.sin(fine * (u / 6.3 - v / 3.3))
+      if (grain) seed = Math.imul(seed, 1664525) + 1013904223
+      const speck = grain ? ((seed >>> 16) / 32768 - 1) * grain / 255 : 0
+      const shown = (1 - cover[i]!) * light, graphic = cover[i]! * level[i]!
+      out[4 * i] = out[4 * i + 1] = Math.round(65535 * Math.max(0, shown * (0.3 + wave) + graphic + speck))
+      out[4 * i + 2] = Math.round(65535 * Math.max(0, shown * (0.3 + wave / 2) + graphic + speck))
+    }
   }
   return out
 }

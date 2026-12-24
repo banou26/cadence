@@ -5,7 +5,7 @@ import type { Weighted } from '../src/submit.ts'
 import type { Kind } from '../src/source/index.ts'
 
 import { bind, dispatch, open, pipeline, read, storage, uniform } from '../src/device.ts'
-import { gateOn, windowMost } from '../src/gate/card.ts'
+import { gateOn } from '../src/gate/card.ts'
 import { H, unnormalized, W } from '../src/host.ts'
 import { pacer } from '../src/pace.ts'
 import { instantsOf, stepOf } from '../src/record/timeline.ts'
@@ -21,8 +21,9 @@ import { renderShader } from '../src/render/shaders.ts'
 import { coverOf, frameAt, FRAMES, pictureAt, sizeOf, trackOf, zoneOf, type Scene } from '../tests/render/kept.ts'
 import { still, translation, zoom } from '../tests/render/plans.ts'
 import { parseShot } from './record.ts'
+import { windowMost } from './windows.ts'
 import { feedOf } from './source.ts'
-import { golden, goldenGz, goldenJson } from './golden.ts'
+import { golden, goldenGz, goldenJson, rgba16 } from './golden.ts'
 
 // The tab's first pictures held to the golden cases (tools/record.py case): a shot's frames as the reference read them
 // into the store, every output made and compared with the reference's by its hashes, the outputs stored whole value by
@@ -164,13 +165,7 @@ const loadShot = async (set: string, shot: number) => {
 /** frame n of a case as 4 uint16 a pixel (R, G, B, 0) for the store */
 const frameOf = async (set: string, shot: number, n: number) => {
   const raw = new Uint16Array(await golden(inCase(set, shot, 'frames.u16'), n * FRAME16, FRAME16))
-  const out = new Uint16Array(W * H * 4)
-  for (let i = 0, j = 0; i < W * H; i++, j += 3) {
-    out[4 * i] = raw[j]!
-    out[4 * i + 1] = raw[j + 1]!
-    out[4 * i + 2] = raw[j + 2]!
-  }
-  return { raw, rgba: out }
+  return { raw, rgba: rgba16(raw) }
 }
 
 // what the card wrote as uint16 (two words a pixel) and as codes (one word), row major R G B
@@ -183,6 +178,28 @@ const hwc16 = (words: Uint32Array) => {
   }
   return out
 }
+
+// An output as the reference hashes it: R G B of every pixel as uint16, then as codes, without gaps. The card packs it:
+// a loop over the pixels and copies of what is read back took half of the time here.
+const PACKED = `
+  @group(0) @binding(0) var<storage, read> wide: array<vec2u>;
+  @group(0) @binding(1) var<storage, read> codes: array<u32>;
+  @group(0) @binding(2) var<storage, read_write> packed: array<u32>;
+  @compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id: vec3u) {
+    let p = 4u * id.x;
+    for (var j = 0u; j < 4u; j += 2u) {
+      let a = wide[p + j];
+      let b = wide[p + j + 1u];
+      let at = (p + j) / 2u * 3u;
+      packed[at] = a.x;
+      packed[at + 1u] = (a.y & 0xffffu) | (b.x << 16u);
+      packed[at + 2u] = (b.x >> 16u) | (b.y << 16u);
+    }
+    let at = ${FRAME16 / 4}u + 3u * id.x;
+    packed[at] = (codes[p] & 0xffffffu) | (codes[p + 1u] << 24u);
+    packed[at + 1u] = ((codes[p + 1u] >> 8u) & 0xffffu) | (codes[p + 2u] << 16u);
+    packed[at + 2u] = ((codes[p + 2u] >> 16u) & 0xffu) | (codes[p + 3u] << 8u);
+  }`
 
 /** The frames a plan reads: n, the fill's candidates, the readings' frames. */
 const framesOf = (plan: Plan) => [...new Set([plan.n, ...plan.candidates.map((c) => c.m), ...plan.readings.map((r) => r.frame)])]
@@ -245,7 +262,9 @@ export const renderCase = async (power: Power, set: string, shot: number, detail
   const { c, s, ts } = await loadShot(set, shot)
   const sub = submitter(g, pacer())
   const t = tally()
-  const codesTarget = e.buffer(W * H * 4), u16Target = e.buffer(W * H * 8)
+  const codesTarget = e.buffer(W * H * 4), u16Target = e.buffer(W * H * 8), packed = e.buffer(W * H * 9)
+  const staging = device.createBuffer({ size: W * H * 9, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
+  const pack = await pipeline(device, 'pack an output', PACKED), given = bind(device, pack, [u16Target, codesTarget, packed])
   const own: number[] = []
   let prepared = -1
   const unequal: number[] = [], codesUnequal: number[] = [], details: Detail[] = []
@@ -270,19 +289,26 @@ export const renderCase = async (power: Power, set: string, shot: number, detail
     }
     await sub.group(plan.lead.translation ? 'pan' : 'zoom', [e.output(plan, s.tau, codesTarget)], t)
     await sub.group('u16', [e.u16(plan, u16Target)], t)
-    const back = await sub.readBack(t, [[u16Target, W * H * 8], [codesTarget, W * H * 4]])
-    const ours = hwc16(new Uint32Array(back, 0, W * H * 2))
-    const codes = rgbOf(new Uint32Array(back, W * H * 8, W * H))
+    const encoder = device.createCommandEncoder(), pass = encoder.beginComputePass()
+    pass.setPipeline(pack)
+    pass.setBindGroup(0, given)
+    pass.dispatchWorkgroups(W * H / 256)
+    pass.end()
+    encoder.copyBufferToBuffer(packed, 0, staging, 0, W * H * 9)
+    device.queue.submit([encoder.finish()])
+    await staging.mapAsync(GPUMapMode.READ)
+    const back = staging.getMappedRange()
+    const [u16, codes] = await Promise.all([sha(new Uint8Array(back, 0, FRAME16)), sha(new Uint8Array(back, FRAME16))])
     const want = c.outputs[k]!
-    if (await sha(new Uint8Array(ours.buffer)) !== want.u16) unequal.push(k)
-    if (await sha(codes) !== want.codes) codesUnequal.push(k)
+    if (u16 !== want.u16) unequal.push(k)
+    if (codes !== want.codes) codesUnequal.push(k)
     outputs++
-    if (stored) details.push(await compare(e, sub, t, set, shot, c, k, plan, ours))
+    if (stored) details.push(await compare(e, sub, t, set, shot, c, k, plan, new Uint16Array(back, 0, W * H * 3)))
+    staging.unmap()
   }
   const ms = performance.now() - t0
   const settled = await sub.settle(t)
-  codesTarget.destroy()
-  u16Target.destroy()
+  for (const b of [codesTarget, u16Target, packed, staging]) b.destroy()
   return {
     info: g.info, set, shot, outputs, zoom: c.zoom, own, unequal, codesUnequal, details, ms, longestSubmit: settled.longestSubmit,
     longestGpu: settled.longestGpu, uncaptured: [...g.uncaptured],

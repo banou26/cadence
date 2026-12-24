@@ -123,29 +123,6 @@ export const countsOf = (own: Own): Counts => {
   return c
 }
 
-/** evaluate._patch of a mask (one byte a pixel, row major, w x h): the most pixels in any WINDOW x WINDOW window centred
- * on a pixel of the frame, the window's part past the frame counted as 0 (avg_pool2d's zero padding). */
-export const windowMost = (mask: Uint8Array, w: number, h: number) => {
-  const half = WINDOW >> 1
-  const rows = new Uint16Array(w * h)
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      let s = 0
-      for (let dx = -half; dx <= half; dx++) if (x + dx >= 0 && x + dx < w) s += mask[y * w + x + dx]! ? 1 : 0
-      rows[y * w + x] = s
-    }
-  }
-  let most = 0
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      let s = 0
-      for (let dy = -half; dy <= half; dy++) if (y + dy >= 0 && y + dy < h) s += rows[(y + dy) * w + x]!
-      most = Math.max(most, s)
-    }
-  }
-  return most
-}
-
 // ---- the batch planner (pure)
 
 /** An output's kind of engine job: its cost differs (a zoom reads 64 texels a pixel; a still lead moves nothing). */

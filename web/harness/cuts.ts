@@ -11,8 +11,7 @@ import { golden, goldenJson, goldenText } from './golden.ts'
 
 // The cut finder's page of the harness (cuts1): the scan on the card against the reference's golden ranges
 // (web/tools/analysis.py cuts and scan, served from $CADENCE_GOLDEN/cuts/), on the tab's own frames of a whole file, and
-// its cost. Every entry takes and returns JSON. With ?show=<name> the page draws a file's bar with the reference's cuts
-// and the tab's (bar.ts).
+// its cost. Every entry takes and returns JSON.
 
 const gpus = new Map<Power, Promise<Gpu>>()
 const gpu = (power: Power) => {
@@ -30,7 +29,7 @@ const strip = (p: Logged): Pair => {
   const { n: _n, offered: _o, offset: _a, peaks: _p, tops: _t, ...rest } = p
   return rest
 }
-const f32bits = (x: number) => new Uint32Array(Float32Array.of(x).buffer)[0]!
+const bitsOf = (a: Float32Array) => new Uint32Array(a.buffer, a.byteOffset, a.length)
 const maskOf = (hex: string) => Uint8Array.from({ length: 480 }, (_, i) => (parseInt(hex.slice(2 * (i >> 3), 2 * (i >> 3) + 2), 16) >> (i & 7)) & 1)
 
 /** The scan on the card fed the reference's small frames of a golden range: every class of "equal" of spec 2.1 counted. */
@@ -65,13 +64,14 @@ const cutsGolden = async (range: string, power: Power, from = 0, count?: number)
       const n = k + j
       const v = await scan.push({ kind: 'small', data: new Uint16Array(smalls, j * SM, SM / 2) })
       out.frames++
-      const ref = lumas.subarray(j * 32400, (j + 1) * 32400)
-      scan.last.luma.forEach((x, i) => {
-        if (f32bits(x) !== f32bits(ref[i]!)) {
+      const { luma } = scan.last, ref = lumas.subarray(j * 32400, (j + 1) * 32400)
+      const mineBits = bitsOf(luma), refBits = bitsOf(ref)
+      for (let i = 0; i < 32400; i++) {
+        if (mineBits[i] !== refBits[i]) {
           out.lumaDiffering++
-          out.lumaLargest = Math.max(out.lumaLargest, Math.abs(x - ref[i]!))
+          out.lumaLargest = Math.max(out.lumaLargest, Math.abs(luma[i]! - ref[i]!))
         }
-      })
+      }
       const own = maskOf(frames[n]!.own)
       out.ownDiffering += scan.last.own.reduce((s, x, i) => s + (x !== own[i] ? 1 : 0), 0)
       if (n === from) continue

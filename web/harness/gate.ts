@@ -9,7 +9,7 @@ import type { Track } from '../src/record/track.ts'
 import { open, read } from '../src/device.ts'
 import { attempt } from '../src/gate/attempt.ts'
 import { DEFAULT } from '../src/gate/policy.ts'
-import { gateOn, MASK, windowMost } from '../src/gate/card.ts'
+import { gateOn, MASK } from '../src/gate/card.ts'
 import { BAND_WORDS, readBands } from '../src/gate/seam.ts'
 import { seamOn } from '../src/gate/seam-card.ts'
 import { repairOf } from '../src/source/host.ts'
@@ -25,7 +25,8 @@ import { MADE_UP, madeUpAt, madeUpTrack, TWO, twoAt, twoTracks } from '../tests/
 import { PEAK, RECORD, TILES } from '../src/gate/drag.ts'
 import { compareCall, GOLDEN_TILE } from '../tests/gate/drag-compare.ts'
 import { parseShot } from './record.ts'
-import { golden, goldenGz, goldenJson } from './golden.ts'
+import { windowMost } from './windows.ts'
+import { golden, goldenGz, goldenJson, rgba16 } from './golden.ts'
 
 // The gate's page of the harness (slice 6, steps 4 and 5): the rows of a moved attempt made on the card
 // (src/gate/card.ts) beside the engine's outputs, fed a golden case of the reference's gate (web/tools/analysis.py gate,
@@ -127,14 +128,7 @@ const shotOf = async (name: string) => {
 export const goldenFrames = (base: string): Frames => ({
   range: async (from, to, store) => {
     for (let m = from; m < to; m++) {
-      const raw = new Uint16Array(await golden(`${base}/frames.u16`, m * FRAME16, FRAME16))
-      const rgba = new Uint16Array(W * H * 4)
-      for (let i = 0, j = 0; i < W * H; i++, j += 3) {
-        rgba[4 * i] = raw[j]!
-        rgba[4 * i + 1] = raw[j + 1]!
-        rgba[4 * i + 2] = raw[j + 2]!
-      }
-      store.put(m, rgba)
+      store.put(m, rgba16(new Uint16Array(await golden(`${base}/frames.u16`, m * FRAME16, FRAME16))))
     }
     return undefined
   },
@@ -145,19 +139,28 @@ const hex = (b: ArrayBuffer) => Array.from(new Uint8Array(b), (x) => x.toString(
 const wordsOf = async (device: GPUDevice, buffer: GPUBuffer, size = W * H, offset = 0) =>
   new Uint32Array(await read(device, buffer, size * 4, offset * 4))
 /** Bit b of each word, as the case's masks are kept: one byte a pixel, row major. */
-const bitOf = (words: Uint32Array, b: number) => Uint8Array.from(words, (w) => (w >>> b) & 1)
+const bitOf = (words: Uint32Array, b: number) => {
+  const m = new Uint8Array(words.length)
+  for (let i = 0; i < m.length; i++) m[i] = (words[i]! >>> b) & 1
+  return m
+}
+/** A mask as the case keeps it: how many pixels are set, and the SHA-256 of its bytes. */
+const toldOf = async (m: Uint8Array<ArrayBuffer>): Promise<[number, string]> => {
+  let count = 0
+  for (let i = 0; i < m.length; i++) count += m[i]!
+  return [count, hex(await crypto.subtle.digest('SHA-256', m))]
+}
 /** The holds plane (one bit a pixel, pixel i at bit i % 32 of word i / 32) of the follow buffer: count and SHA-256 of its
  * bool bytes, as the case hashes `_holds`' mask. */
 const planeOf = async (device: GPUDevice, follow: GPUBuffer) => {
   const w = await wordsOf(device, follow, W * H / 32, HOLDS)
-  const m = Uint8Array.from({ length: W * H }, (_, i) => (w[i >>> 5]! >>> (i & 31)) & 1)
-  return [m.reduce((x, v) => x + v, 0), hex(await crypto.subtle.digest('SHA-256', m))] as [number, string]
+  const m = new Uint8Array(W * H)
+  for (let i = 0; i < m.length; i++) m[i] = (w[i >>> 5]! >>> (i & 31)) & 1
+  return toldOf(m)
 }
 /** Each moving track's strict, may and lone of the follows word, by the track's index: count and SHA-256. */
-const followsOf = async (words: Uint32Array, moving: number[]) => Object.fromEntries(await Promise.all(moving.map(async (i, s) => [String(i), Object.fromEntries(await Promise.all(BITS.map(async (name, b) => {
-  const m = bitOf(words, 4 * s + b)
-  return [name, [m.reduce((x, v) => x + v, 0), hex(await crypto.subtle.digest('SHA-256', m))]] as const
-})))] as const))) as Record<string, Record<typeof BITS[number], [number, string]>>
+const followsOf = async (words: Uint32Array, moving: number[]) => Object.fromEntries(await Promise.all(moving.map(async (i, s) => [String(i), Object.fromEntries(await Promise.all(BITS.map(async (name, b) =>
+  [name, await toldOf(bitOf(words, 4 * s + b))] as const)))] as const))) as Record<string, Record<typeof BITS[number], [number, string]>>
 
 type Stored = {
   k: number, t: number,

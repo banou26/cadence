@@ -71,7 +71,7 @@ it('rejects a collapsed motion without losing the next shot or retaining its gri
   let fault = false
   const shadow = await shadowOn(r.g, {
     config: { codec: '' }, units: [], data: async () => new Uint8Array(),
-    planes: () => ({ close() {}, keyBefore: () => 0, untilClosed: (p) => p, range: async () => { throw new Error('unexpected read') } }),
+    planes: () => ({ close() {}, untilClosed: (p) => p, range: async () => { throw new Error('unexpected read') } }),
   }, () => {
     if (fault) r.g.uncaptured.push('device error')
     fault = false

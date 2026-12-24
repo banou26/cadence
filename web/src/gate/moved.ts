@@ -72,7 +72,7 @@ export const pySum = (xs: readonly number[]) => {
   return c !== 0 && Number.isFinite(c) ? s + c : s
 }
 
-export type PatchKey = 'blob' | 'stuck blob' | 'torn twice' | 'torn blob' | 'carried lasting' | 'border blob'
+type PatchKey = 'blob' | 'stuck blob' | 'torn twice' | 'torn blob' | 'carried lasting' | 'border blob'
 /** The patch bounds of `_patch(row, False)` in its order (cli:299-318; `held back twice` needs layers, cli:314), each
  * with its bound and its words of a value. */
 export const PATCHES: readonly { key: PatchKey, bound: number, says: (v: number) => string }[] = [
@@ -95,15 +95,15 @@ export const patchOf = (made: Row | Scores) => {
   return undefined
 }
 /** cli.problem without classes: the patches, then `judged >= JUDGED and dragged > DRAGGED`, then `made up > WHOLE`. */
-export const problemOf = (s: Scores) => patchOf(s)
+const problemOf = (s: Scores) => patchOf(s)
   ?? (s.judged >= JUDGED && s.dragged > DRAGGED ? draggedSays(s.dragged) : undefined)
   ?? (s['made up'] > WHOLE ? wholeSays(s['made up']) : undefined)
 /** `_attempt`'s share of the picture changed, one piece: (0.0 + moved n) / n, as cli:414-415 takes it (no case
  * found where it is not the mean to the bit, but it is the reference's form). */
-export const changesOf = (s: Scores, rows: number) => (0 + s.moved * rows) / rows
+const changesOf = (s: Scores, rows: number) => (0 + s.moved * rows) / rows
 /** `_attempt`'s nothing to gain (cli:415-417, only after `problem` gave nothing): changes < IDENTITY; no rows, no
  * test (`moved[1] and ...`). */
-export const gainOf = (s: Scores, rows: number) => {
+const gainOf = (s: Scores, rows: number) => {
   if (!rows) return undefined
   const changes = changesOf(s, rows)
   return changes < IDENTITY ? gainSays(changes) : undefined

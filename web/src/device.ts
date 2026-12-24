@@ -1,6 +1,6 @@
 export type Power = 'default' | 'low-power'
 
-export type Info = Record<string, string | number | boolean | null>
+type Info = Record<string, string | number | boolean | null>
 
 /** An adapter and its device, with what the engine reports beside every number it measures. */
 export type Gpu = {

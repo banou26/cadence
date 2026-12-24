@@ -59,7 +59,7 @@ export type Got = {
 export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0], options: Options = {}) => {
   const { device } = g
   const makeLuma = options.luma !== false
-  if (options.display && (makeLuma || !options.native && options.onCard)) throw new Error('Display reads cannot supply analysis buffers.')
+  if (options.display && (makeLuma || !options.native)) throw new Error('Display reads cannot supply analysis buffers.')
   const fused = !!options.native && makeLuma && !options.timed
   const pipe = makeLuma && !fused ? await pipeline(device, 'rgba', arithmetic() + '\n' + rgbaWgsl) : undefined
   const web = options.native && feed.planes ? undefined : frameReader(feed, options, options.native ? 'i420' : 'rgba')
@@ -180,6 +180,6 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
   // The order samples a few frames per track. Keep checked planes on the host and expand only one set of
   // samples at a time. These reads share the same decoder as range and run between its calls.
   const planes = native && { read: reader.range, convert: native.convert, foreground: native.foreground, retain: native.retain }
-  return { range, close, keyBefore: reader.keyBefore, planes, slide: reader.slide, buffered: reader.buffered }
+  return { range, close, planes, slide: reader.slide, buffered: reader.buffered }
 }
 export type FrameSource = Awaited<ReturnType<typeof frameSource>>

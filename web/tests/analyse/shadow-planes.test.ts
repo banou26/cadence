@@ -64,7 +64,7 @@ const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 
   const feed: Feed = {
     config: { codec: '', ...(o.size && { codedWidth: o.size[0], codedHeight: o.size[1] }) }, units: stored.map((_, n) => ({ n, key: !n })), data: async () => decoder,
     planes: () => ({
-      close() {}, keyBefore: () => 0, untilClosed: (p) => p,
+      close() {}, untilClosed: (p) => p,
       range: async (first, last, take) => {
         for (let n = first; n <= last; n++) {
           await take(n, decoder.fill(n), [0, 0, 0], { native: true, format: 'I420', matrix: 'bt709' })

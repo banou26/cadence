@@ -106,7 +106,7 @@ describe('the frames for a checked output', () => {
     const bytes = new Uint8Array(size.width * size.height * 3 / 2)
     const { untilClosed, abort } = readerLife()
     s.planes = () => ({
-      keyBefore: () => 0, untilClosed, close: abort,
+      untilClosed, close: abort,
       range: async (a, b, take) => {
         events.push(`${a}-${b}`)
         const fail = a === 17
@@ -169,7 +169,7 @@ describe('the frames for a checked output', () => {
       const { untilClosed, abort } = readerLife()
       const buffered = vi.fn((n: number) => (action === 'buffered' || action === 'refused') && n === 13)
       s.planes = () => ({
-        keyBefore: () => 0, untilClosed, close: abort, buffered,
+        untilClosed, close: abort, buffered,
         range: async (a, b, take) => {
           events.push(`${a}-${b}`)
           if (action === 'refused' && a === 13) return { verdict: 'refused', rejected: [], failed: [a], passes: 1, flushed: [] }
@@ -262,7 +262,7 @@ describe('the frames for a checked output', () => {
     const picture = new Uint8Array(i420Layout({ width, height: coded }, depth).bytes)
     const { untilClosed, abort } = readerLife()
     s.planes = () => ({
-      keyBefore: () => 0, untilClosed, close: abort,
+      untilClosed, close: abort,
       range: async (a, b, take) => {
         for (let i = a; i <= b; i++) await take(i, picture, BT709, { native: true, format: 'I420', matrix: 'bt709', depth })
         return { verdict: 'frames', rejected: [], failed: [], passes: 1, flushed: [] }
@@ -296,7 +296,7 @@ describe('the frames for a checked output', () => {
       const picture = new Uint8Array(I420_BYTES)
       const { untilClosed, abort } = readerLife()
       s.planes = () => ({
-        keyBefore: () => 0, untilClosed, close: abort,
+        untilClosed, close: abort,
         range: async (a, b, take) => {
           for (let i = a; i <= b; i++) await take(i, picture, BT709, { native: true, format: 'I420', matrix: 'bt709' })
           return { verdict: 'frames', rejected: [], failed: [], passes: 1, flushed: [] }
@@ -379,7 +379,7 @@ describe('the frames for a checked output', () => {
     const bytes = new Uint8Array(size.width * size.height * 3 / 2)
     const { untilClosed, abort } = readerLife()
     s.planes = () => ({
-      keyBefore: () => 0, untilClosed, close: abort,
+      untilClosed, close: abort,
       range: async (a, b, take) => {
         expect(b - a).toBe(FAR)
         for (let i = a; i <= b; i++) await take(i, bytes, BT709, { native: true, format: 'I420', matrix: 'bt709' })
@@ -423,7 +423,7 @@ describe('the frames for a checked output', () => {
     const read: number[] = []
     const bases: number[] = []
     s.planes = () => ({
-      keyBefore: () => 0, untilClosed, close: abort,
+      untilClosed, close: abort,
       slide: (more, removed) => {
         base += removed
         bases.push(base)
@@ -475,7 +475,7 @@ describe('the frames for a checked output', () => {
     const bytes = new Uint8Array(I420_BYTES)
     const { untilClosed, abort } = readerLife()
     s.planes = () => ({
-      keyBefore: () => 0, untilClosed, close: abort,
+      untilClosed, close: abort,
       range: async (a, b, take) => {
         for (let i = a; i <= b; i++) await take(i, bytes, BT709, { native: true, format: 'I420', matrix: 'bt709', depth: 10 })
         return { verdict: 'frames', rejected: [], failed: [], passes: 1, flushed: [] }

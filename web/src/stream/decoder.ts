@@ -148,7 +148,7 @@ export const packetReaders = (module: WebAssembly.Module, description: Uint8Arra
         pool.push(m)
       }
     }
-    return { range, close, untilClosed, keyBefore, slide }
+    return { range, close, untilClosed, slide }
   }
 }
 

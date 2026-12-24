@@ -202,7 +202,7 @@ export const briefOf = (t: Track) => {
  * `failed` the card's work could not run (an error of the card, its words kept: never a result made of what it read
  * back then); (wire3) `left` given up: the viewer sought away, or the analysis stopped; `weak` a shot Auto refuses
  * whose lead is too slow or weak for an extra attempt in any mode (src/gate/order.ts `extraAttempt`). */
-export type Stage = 'none' | 'slow' | 'under' | 'layers' | 'moved' | 'weak' | 'still' | 'unreadable' | 'failed' | 'long' | 'left'
+type Stage = 'none' | 'slow' | 'under' | 'layers' | 'moved' | 'weak' | 'still' | 'unreadable' | 'failed' | 'long' | 'left'
 
 /** The live linking's margin (src/link/chains.ts `chains`): a nearly tied seed within 0.1% of the frame may extend its
  * chain once. Not an order rule; kept from 12 Dec. */
@@ -363,7 +363,7 @@ export const gateShot = async (o: {
   }
 }
 
-export type Shadowed = {
+type Shadowed = {
   a: number, b: number, stage: Stage, reason: string, tracks: ReturnType<typeof briefOf>[], tau?: number, shares?: number[],
   secondary?: { track: ReturnType<typeof briefOf>, share: number }[],
   /** The unrounded values the order checked, for comparing measured margins on the host. */

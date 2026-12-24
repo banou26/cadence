@@ -26,7 +26,7 @@ const setup = () => {
   const started: number[] = []
   const sent: number[] = []
   const readers = (f: Feed): FrameReader => ({
-    close: ended, untilClosed: (p) => p, keyBefore: () => 0,
+    close: ended, untilClosed: (p) => p,
     range: async (a, b, take) => {
       const packets = await Promise.all(f.units.map((_, i) => f.data(i)))
       const order = f.units.map((x, i) => [x.n, (packets[i] as Uint8Array)[0]!] as const).sort(([a], [b]) => a - b)

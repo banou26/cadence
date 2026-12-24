@@ -535,5 +535,5 @@ export const cutScan = async (g: Gpu, debug = false, hold?: () => Promise<void> 
   const idle = async () => { await chain.catch(() => undefined) }
   /** the shot open when the reading stops at frame `last` (the file's end): whole only if the file ends there */
   const end = (last: number): Verdict['finished'] => (open === undefined ? undefined : { frames: [open.at, last], whole: open.whole })
-  return { push, restart, idle, end, waiting: () => waiting, stats: on.stats, last: on.last, largest: on.largest, destroy: on.destroy, state: () => state }
+  return { push, restart, idle, end, waiting: () => waiting, stats: on.stats, last: on.last, largest: on.largest, destroy: on.destroy }
 }

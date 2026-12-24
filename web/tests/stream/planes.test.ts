@@ -63,7 +63,6 @@ it('keeps a private bounded copy of the scan for the other reads of that shot', 
   const source = frames.source(feed, 8, 11, 13)
   const gate = vi.fn(async () => {})
   const reader = source.planes!(source, { gate })
-  expect(reader.keyBefore(4)).toBe(0)
   const received: number[][] = []
   const take = async (n: number, b: Uint8Array) => { received.push([n, ...b]) }
   expect((await reader.range(3, 5, take)).verdict).toBe('frames')
@@ -299,7 +298,7 @@ it('decodes only the missing prefix of a portable shot longer than the plane win
   const portable: Feed = {
     ...feed,
     planes: () => ({
-      close, keyBefore: () => 0, untilClosed: (p) => p,
+      close, untilClosed: (p) => p,
       range: async (a, b, take) => {
         for (let n = a; n <= b; n++) {
           decoded.push(n)
@@ -341,7 +340,7 @@ it('evicts advanced frames for reuse without disturbing live frames or the combi
 
 const withDecoder = (range: FrameReader['range']): Feed => ({
   ...feed,
-  planes: () => ({ keyBefore: () => 0, close: () => {}, untilClosed: (p) => p, range }),
+  planes: () => ({ close: () => {}, untilClosed: (p) => p, range }),
 })
 
 const native = { native: true, format: 'I420', matrix: 'bt709' } as const

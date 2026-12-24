@@ -1,7 +1,7 @@
 import type { Feed, FrameReader } from '../source/decode.ts'
 import type { Group, Window } from './window.ts'
 
-import { keyIndex, readerLife } from '../source/decode.ts'
+import { readerLife } from '../source/decode.ts'
 import { BT709 } from '../source/host.ts'
 import { ready } from './window.ts'
 
@@ -70,7 +70,6 @@ const jobFor = (worker: Worker, request: Extract<Command, { type: 'decode' }>, d
   worker.onerror = worker.onmessageerror = () => fail('The background video decoder could not run.')
   worker.postMessage(request)
   const reader: Readers = (feed, { gate }) => {
-    const { keyBefore } = keyIndex(feed)
     const range: FrameReader['range'] = async (a, b, take) => {
       signal.throwIfAborted()
       if (a + base < next || (!display && a + base !== next) || b + base > last || b < a) throw new Error('Video pictures must be read in order.')
@@ -90,7 +89,7 @@ const jobFor = (worker: Worker, request: Extract<Command, { type: 'decode' }>, d
       return { verdict: 'frames', rejected: [], failed: [], passes: 1, flushed: [] }
     }
     const buffered = (n: number) => display && !gate && !signal.aborted && !failed && queue[0]?.n === n + base
-    return { range, keyBefore, untilClosed, close: abort, buffered }
+    return { range, untilClosed, close: abort, buffered }
   }
   // An interrupted final consumer may have taken its picture without returning a slot.
   return { reader, worker, abort, finished: () => returned === last - first + 1 && !failed }
@@ -100,7 +99,6 @@ const jobFor = (worker: Worker, request: Extract<Command, { type: 'decode' }>, d
  * A forward jump recycles each unused slot. Closing abandons the job and all its waits. */
 export const displayReader = (spawn: () => Worker, base: number, packets: Packet[], last: number, fallback: Readers): Readers =>
   (feed, options) => {
-    const { keyBefore } = keyIndex(feed)
     const { signal, abort, untilClosed } = readerLife()
     let worker: Worker | undefined, reader: FrameReader | undefined
     const range: FrameReader['range'] = async (a, b, take, t) => {
@@ -124,7 +122,7 @@ export const displayReader = (spawn: () => Worker, base: number, packets: Packet
       worker?.terminate()
     }
     const buffered = (n: number) => !signal.aborted && !!reader?.buffered?.(n)
-    return { range, close, keyBefore, untilClosed, buffered }
+    return { range, close, untilClosed, buffered }
   }
 
 /** Prepare at most two closed groups while the scan checks the previous shot. Cloning compressed packets

@@ -136,7 +136,7 @@ export const patchFor = (made: Row | Scores, p: Policy) => {
   return undefined
 }
 /** cli._held: the first bound of a check the policy sets to 'skip' that the row, as if shown, crosses. */
-export const heldFor = (row: Row, p: Policy) => {
+const heldFor = (row: Row, p: Policy) => {
   for (const b of HELD) {
     if (p[b.check] !== 'skip') continue
     if (b.check === 'blob' && p.frameErrorShare !== undefined) {

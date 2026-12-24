@@ -1,12 +1,12 @@
 /** One moved attempt of a shot on the gate's card (slice 6, step 8a; tabgate1 design 2.2 (6), (7), (12) to (15)): its
  * outputs made by the engine in order, each with its rows on the card (src/gate/card.ts), in batches; each batch's rows
- * fed in order to the host's rules (src/gate/moved.ts `gateOf`, the reference's by default), which alone decide: the
+ * fed in order to the host's rules (src/gate/moved.ts `gateOf`), which alone decide: the
  * stop, then the scores' words. This file holds no rule of its own.
  *
  * What goes in: the device and how its engine reads frames (`Device`: the engine and the card are made here for the
  * attempt, their pipelines once a device as before, and every buffer they make is destroyed before it returns, whatever
  * happened); the shot (its tracks, lead, tau, length and the instants of its outputs); the frames, from a provider asked
- * for ranges of the shot's frames in order (`Frames`); and the options: the rules, `stop`, `wanted` (asked before each
+ * for ranges of the shot's frames in order (`Frames`); and the options: `stop`, `wanted` (asked before each
  * range and each submit: false ends the attempt there as 'left'), `pace` (the player's word before each submit), the
  * costs (kept by the caller across attempts).
  *
@@ -37,7 +37,7 @@ import type { Repair } from '../source/host.ts'
 import type { Size } from '../source/size.ts'
 import type { Costs, GateCard, Job, Read } from './card.ts'
 import type { Shot } from './follows.ts'
-import type { Decision, Output, Row, Rules } from './moved.ts'
+import type { Decision, Output, Row } from './moved.ts'
 import type { Held, Input, Judged, Policy } from './policy.ts'
 
 import { caught } from '../device.ts'
@@ -131,12 +131,11 @@ export type Seen = { k0: number, reads: Read[], card: GateCard, engine: Engine }
 /** What the attempt makes its engine and card with (tests give made-up ones). */
 export type Make = { engine: typeof engine, card: typeof gateOn }
 export type Options = {
-  rules?: Rules
   /** How the renderer fills thin strips. Older measurements use the neighbouring frames. */
   fill?: Moved['fill']
   /** With own fill, run the whole search unless explicitly measuring the mismatch alone. */
   seam?: 'full' | 'unsearched'
-  /** judge by this policy (policy.ts `decide`) instead of `rules` */
+  /** judge by this policy (policy.ts `decide`) instead of the reference's rules */
   policy?: Policy
   /** false: every output scored (measurement; never in play). Under a policy the decision is still the stopped one: the
    * outputs after a 'shot' check's stop carry no row, and there is no `unstopped` */
@@ -236,7 +235,6 @@ const judgedBy = (d: Judged, scored: Scored[], stopping: boolean) => {
 export const attempt = async (d: Device, shot: MovedShot, frames: Frames, opt: Options = {}): Promise<Attempt> => {
   const t0 = performance.now()
   const make = opt.make ?? MAKE
-  const rules = opt.rules ?? REFERENCE
   const stopping = opt.stop !== false
   const wanted = opt.wanted ?? (() => true)
   const { count, instants, tau } = shot
@@ -261,8 +259,8 @@ export const attempt = async (d: Device, shot: MovedShot, frames: Frames, opt: O
     const g: Shot = { tracks: shot.tracks, count, carry: shot.carry }
     // the rules: `s` stops (the reference's verdict), `all` takes every row when nothing stops
     const policy = opt.policy
-    const s = gateOf(count, rules)
-    const all = stopping ? s : gateOf(count, { stop: () => undefined, end: rules.end })
+    const s = gateOf(count)
+    const all = stopping ? s : gateOf(count, { stop: () => undefined, end: REFERENCE.end })
     // under a policy: every output as moved, in order; asked after each batch only when a stop there is final
     const inputs: Input[] = []
     const holds = policy !== undefined && skips(policy)

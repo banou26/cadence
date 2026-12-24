@@ -40,9 +40,6 @@ export type ReadOptions = {
   simd?: boolean
   /** decodes of a frame the check rejects before its range is given up */
   tries?: number
-  /** the frames the decoder gives that are not asked for: read too (`read`: no frame is closed unread, which here never
-   * gave an earlier picture, at the cost of a copyTo a frame) or closed at once */
-  unread?: 'read' | 'close'
   /** a frame the decoder gives only while it is flushed: never handed on (`refuse`: the hardware H.264 decoder gave the
    * stream's last frames as pictures of the group before, the same to every read; decode1) or proven like any other */
   flushed?: 'refuse' | 'check'
@@ -227,7 +224,6 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}, layout: 'rgba
   const keyBefore = (n: number) => index.keyBefore(n)
   const check = options.check ?? 'again'
   const tries = options.tries ?? 3
-  const unread = options.unread ?? 'close'
   const flushed = options.flushed ?? 'refuse'
   const native = layout === 'i420' ? nativeCopy(feed.config) : undefined
   const size = native?.bytes ?? FRAME_BYTES
@@ -300,7 +296,7 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}, layout: 'rgba
 
   /** One pass of the decoder over frames `want` (ascending): from the key frame before the first, or carried on when
    * none of them is taken yet and the feed stands at or past that key (`force`: always from the key, on a new decoder).
-   * Frames out that are not wanted are read too (`unread` 'read', or `readAll`) or closed. Each wanted frame is read
+   * Frames out that are not wanted are read too (`readAll`) or closed. Each wanted frame is read
    * whole and proven; `accept` takes those that pass, `reject` the rest. */
   const decodePass = async (want: number[], force: boolean, readAll: boolean, accept: (p: Pending) => Promise<void>, reject: (n: number, final?: boolean) => void, t: Stages) => {
     const wanted = new Set(want)
@@ -364,7 +360,7 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}, layout: 'rgba
       signal.throwIfAborted()
       if (!wanted.has(n)) {
         // the warm picture is read too: a frame read right after one closed unread can be an earlier picture
-        if (unread === 'read' || readAll || n === WARM) await untilClosed(copy(frame, second).catch(() => undefined))
+        if (readAll || n === WARM) await untilClosed(copy(frame, second).catch(() => undefined))
         return
       }
       wanted.delete(n)
@@ -508,7 +504,7 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}, layout: 'rgba
     if (decoder.state !== 'closed') decoder.close()
   }
 
-  return { range, close, keyBefore, untilClosed, slide }
+  return { range, close, untilClosed, slide }
 }
 export type FrameReader = Omit<ReturnType<typeof frameReader>, 'slide'> & {
   slide?: ReturnType<typeof frameReader>['slide']

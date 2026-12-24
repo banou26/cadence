@@ -114,7 +114,7 @@ export const apartShare = (shares: number[], tracks: Track[], lead: number): { s
 const fixed = (x: number, digits: number) => x.toFixed(digits)
 const percent = (x: number, digits: number) => `${(x * 100).toFixed(digits)}%`
 
-export type Order = { order: string[], reason: string }
+type Order = { order: string[], reason: string }
 
 /** cli._order in 'auto': the modes to try and the reason, the shares asked only where the reference asks them, and
  * asked with `layers` off too (the reason keeps the share). `limit` bounds the share (the reference's: IDENTITY). */

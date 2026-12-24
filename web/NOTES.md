@@ -8750,7 +8750,7 @@ The stages of a judged shot, in the order they run (a stage that runs twice is `
 | `plan` | the shares' plan (what the third read reads) |
 | `planes3` | a 64-bit word of each frame's bytes in the third read |
 | `tau`, `shares` | the evidence noise, then every front count and share |
-| `order` | the order and the banded order (or the early order, with no shares) |
+| `order` | the order (or the early order, with no shares); in records made before 25 Dec 2026 also `banded` |
 | `held` | the plan's held outputs with their reasons, and the gate's own held list (check and reason) for a refused shot too |
 | `decision` | first, last, reason, independent share, converted, the count held |
 

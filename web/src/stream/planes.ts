@@ -1,6 +1,6 @@
 import type { Feed, FrameReader, WritableFrame } from '../source/decode.ts'
 
-import { keyIndex, readerLife } from '../source/decode.ts'
+import { readerLife } from '../source/decode.ts'
 import { BT709 } from '../source/host.ts'
 
 export type Pictures = (base: number) => NonNullable<Feed['planes']>
@@ -9,7 +9,6 @@ export type Claim = () => Retained | undefined
 
 const picturesOf = (a: number, b: number, get: (n: number) => Uint8Array | undefined, used?: (n: number) => void): Pictures =>
   (base) => (f, { gate }) => {
-    const { keyBefore } = keyIndex(f)
     const { signal, abort, untilClosed } = readerLife()
     const range: FrameReader['range'] = async (first, last, take) => {
       signal.throwIfAborted()
@@ -25,7 +24,7 @@ const picturesOf = (a: number, b: number, get: (n: number) => Uint8Array | undef
       }
       return { verdict: 'frames', rejected: [], failed: [], passes: 0, flushed: [] }
     }
-    return { range, close: abort, keyBefore, untilClosed }
+    return { range, close: abort, untilClosed }
   }
 
 /** The scan is the sole writer. Analysis borrows its pixels until the scan resumes. The display can

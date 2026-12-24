@@ -9,6 +9,8 @@ import { defineConfig } from 'vite-plus'
 const golden = process.env.CADENCE_GOLDEN
 const out = process.env.CADENCE_OUT
 const video = process.env.CADENCE_VIDEO
+// The pages read over 100 GB in a gate. In Node's own chunks of 64 KB that took twice the processor time (25 Dec 2026).
+const CHUNK = 1 << 20
 
 // GET /y/<first>/<count>: the Y plane of source frames first .. first + count - 1 (gray10le, one frame after another),
 // decoded in software and seeked as episode.decode seeks, for the luma no way Chrome offers keeps (spec 2.3, rule 3).
@@ -48,10 +50,10 @@ const rig = (): Plugin => ({
           const start = Number(range[1]), end = Math.min(size - 1, range[2] ? Number(range[2]) : size - 1)
           if (start > end) return void res.writeHead(416, { 'Content-Range': `bytes */${size}` }).end()
           res.writeHead(206, { 'Content-Type': 'application/octet-stream', 'Content-Length': end - start + 1, 'Content-Range': `bytes ${start}-${end}/${size}` })
-          return void createReadStream(file, { start, end }).pipe(res)
+          return void createReadStream(file, { start, end, highWaterMark: CHUNK }).pipe(res)
         }
         res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': size })
-        return void createReadStream(file).pipe(res)
+        return void createReadStream(file, { highWaterMark: CHUNK }).pipe(res)
       }
       const y = /^\/y\/(\d+)\/(\d+)$/.exec(url.pathname)
       if (req.method === 'GET' && y) {

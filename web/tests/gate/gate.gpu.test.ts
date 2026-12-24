@@ -13,7 +13,7 @@ import { seamCutoff, startsOf } from '../../src/gate/seam.ts'
 import { H, W } from '../../src/host.ts'
 import { NEAR32 } from '../../src/render/host.ts'
 import { nearest } from '../../src/record/timeline.ts'
-import { rig, writeResult } from '../rig.ts'
+import { onBoth, POWERS, rig, writeResult } from '../rig.ts'
 import { EDGE_SHOTS, haveCase } from '../cases.ts'
 import { fit, scenes } from './seam-fit.ts'
 import { REAL_GOLDEN, realInputs, realOf } from './policy-real.ts'
@@ -95,7 +95,7 @@ it.for([['default', BAND], ['low-power', undefined]] as const)('keeps every moti
   expect(r.live).toEqual(r.full)
 })
 
-it.for(['default', 'low-power'] as const)('proves stationary patches against every moving track on %s', { timeout: 120_000 }, async (power) => {
+it.for(POWERS)('proves stationary patches against every moving track on %s', { timeout: 120_000 }, async (power) => {
   const r = await page.evaluate((p) => window.gate.heldPatches(p), power)
   expect(r.uncaptured).toEqual([])
   const held = { frame: 1, bits: [0, 0, 1, 1, 1, 0] }
@@ -107,7 +107,7 @@ it.for(['default', 'low-power'] as const)('proves stationary patches against eve
   ])
 })
 
-it.for(['default', 'low-power'] as const)('counts a held drawing from the floor of its shot on, under a pan and a turn, on %s', { timeout: 120_000 }, async (power) => {
+it.for(POWERS)('counts a held drawing from the floor of its shot on, under a pan and a turn, on %s', { timeout: 120_000 }, async (power) => {
   const { results: [pan, panRef, turn, turnRef], uncaptured } = await page.evaluate((p) => window.gate.carriedLines(p), power)
   expect(uncaptured).toEqual([])
   // 48 lines, of which 1.6 px change two columns
@@ -121,7 +121,7 @@ it.for(['default', 'low-power'] as const)('counts a held drawing from the floor 
   }
 })
 
-it.for(['default', 'low-power'] as const)('only tiles without a qualifying peak omit the second transform on %s', { timeout: 60_000 }, async (power) => {
+it.for(POWERS)('only tiles without a qualifying peak omit the second transform on %s', { timeout: 60_000 }, async (power) => {
   const r = await page.evaluate((p) => window.gate.mixedTiles(p), power)
   expect(r.uncaptured).toEqual([])
   expect(r.errors).toBe(0)
@@ -131,7 +131,7 @@ it.for(['default', 'low-power'] as const)('only tiles without a qualifying peak 
   expect(r.live).toEqual(r.full)
 })
 
-it.for(['default', 'low-power'] as const)('distinguishes a diagonal step from its reversal in every tile on %s', { timeout: 60_000 }, async (power) => {
+it.for(POWERS)('distinguishes a diagonal step from its reversal in every tile on %s', { timeout: 60_000 }, async (power) => {
   for (const kind of ['continuous', 'reversed'] as const) {
     const r = await page.evaluate(([p, motion]) => window.gate.mixedTiles(p, motion), [power, kind] as const)
     expect(r.uncaptured).toEqual([])
@@ -142,7 +142,7 @@ it.for(['default', 'low-power'] as const)('distinguishes a diagonal step from it
   }
 })
 
-it.for(['default', 'low-power'] as const)('the half pixel gap on every side on %s', { timeout: 300_000 }, async (power) => {
+it.for(POWERS)('the half pixel gap on every side on %s', { timeout: 300_000 }, async (power) => {
   const r = await page.evaluate((p) => window.gate.bareStrips(p), power)
   writeResult(`bare-strips-${power}.json`, r)
   expect(r.uncaptured).toEqual([])
@@ -155,7 +155,7 @@ it.for(['default', 'low-power'] as const)('the half pixel gap on every side on %
   ])
 })
 
-it.for(['default', 'low-power'] as const)('a filled strip read once across batches on %s', { timeout: 300_000 }, async (power) => {
+it.for(POWERS)('a filled strip read once across batches on %s', { timeout: 300_000 }, async (power) => {
   const r = await page.evaluate((p) => window.gate.seamStrips(p), power)
   expect(r.uncaptured).toEqual([])
   expect(r.results.map((x) => x.pairs)).toEqual([0, 1, 1])
@@ -168,7 +168,7 @@ it.for(['default', 'low-power'] as const)('a filled strip read once across batch
   }
 })
 
-it.for(['default', 'low-power'] as const)('known shifts at the seam on %s', { timeout: 300_000 }, async (power) => {
+it.for(POWERS)('known shifts at the seam on %s', { timeout: 300_000 }, async (power) => {
   for (const source of ['reference', 'tab'] as const) {
     const r = await page.evaluate(([p, s]) => window.gate.seamPatterns(p, s), [power, source] as const)
     expect(r.uncaptured).toEqual([])
@@ -197,7 +197,7 @@ it.for(['default', 'low-power'] as const)('known shifts at the seam on %s', { ti
   }
 })
 
-describe.skipIf(!EDGE_SHOTS.some(([set, n]) => haveCase(set, n))).for(['default', 'low-power'] as const)('the open edge on %s', (power) => {
+onBoth('the open edge', (power) => {
   it.for(EDGE_SHOTS)('%s %i against %s, every gap and every hold at three depths', { timeout: 1_800_000 }, async ([set, shot, name]) => {
     const r = await page.evaluate(([p, s, n]) => window.gate.edgeCase(p, s, n), [power, set, shot] as const)
     writeResult(`gate-edge-${name}-${power}.json`, r)
@@ -259,7 +259,7 @@ describe.skipIf(!EDGE_SHOTS.some(([set, n]) => haveCase(set, n))).for(['default'
     // the card's own time: beside other jobs the page heard of 74 ms of work after 175
     if (power === 'low-power') expect(cost.longestGpu).toBeLessThan(100)
   })
-})
+}, EDGE_SHOTS.some(([set, n]) => haveCase(set, n)))
 
 const evaluate = async (power: string, name: string, compare = true, band?: number, bare = false) =>
   await page.evaluate(([p, n, c, b, x]) => (window as unknown as { gate: { gateCase: (p: string, n: string, o: undefined, c: boolean, b?: number, x?: boolean) => Promise<unknown> } }).gate.gateCase(p, n, undefined, c, b, x), [power, name, compare, band, bare] as const) as Result
@@ -362,16 +362,16 @@ const dragged = (power: string, name: string, r: Result, band?: number) => {
   expect(off.filter((x) => !EXPLAINED.has(`${name} ${x.k} ${x.card.join(' ')}`)).map((x) => `output ${x.k} (${x.card.join(', ')}) against (${x.golden.join(', ')})`)).toEqual([])
 }
 
-describe.skipIf(!SUBSET.length).for(['default', 'low-power'] as const)('the border and whole-frame rows on %s', (power) => {
+onBoth('the border and whole-frame rows', (power) => {
   it.for(on(power))('%s', { timeout: 1_800_000 }, async (name) => {
     const r = await evaluate(power, name)
     writeResult(`gate-${name}-${power}.json`, r)
     const cost = judged(power, name, r)
     if (power === 'low-power') expect(cost.longestGpu).toBeLessThan(100)
   })
-})
+}, SUBSET.length > 0)
 
-describe.skipIf(!SUBSET.length).for(['default', 'low-power'] as const)('the passes in bands of BAND rows on %s', (power) => {
+onBoth('the passes in bands of BAND rows', (power) => {
   it.for(BANDED.filter((n) => SUBSET.includes(n) && (power === 'default' || BANDED_LOW.includes(n))))('%s', { timeout: 1_800_000 }, async (name) => {
     const r = await evaluate(power, name, true, BAND)
     writeResult(`gate-${name}-${power}-bands.json`, r)
@@ -388,7 +388,7 @@ describe.skipIf(!SUBSET.length).for(['default', 'low-power'] as const)('the pass
     expect(cost.encoded.drag ?? 0).toBeGreaterThanOrEqual(cost.calls * Math.ceil(TILES / BAND))
     if (power === 'low-power') expect(cost.longestGpu).toBeLessThan(100)
   })
-})
+}, SUBSET.length > 0)
 
 /** The difference of two runs (with proofs, with none) moves with the machine's load: 0.17 to 0.29 a proof over three
  * runs of the same code, once -0.02. So it is printed as a measurement and held only to a coarse line: a proof with an
@@ -400,7 +400,7 @@ const PROOF_ALONE = 0.5
 // The batches as an attempt runs them (none cut at a stored output, the store's 32 layers the only other bound), after
 // the cases above warmed the card's costs: the awaited submits an output and the longest submit, and every row judged
 describe.skipIf(!SUBSET.includes('1901-288'))('the batches of an attempt', () => {
-  it.for(['default', 'low-power'] as const)('1901-288 (823 outputs) on %s: awaited submits an output', { timeout: 1_800_000 }, async (power) => {
+  it.for(POWERS)('1901-288 (823 outputs) on %s: awaited submits an output', { timeout: 1_800_000 }, async (power) => {
     if (power === 'low-power' && !ALL) return
     const r = await evaluate(power, '1901-288', false)
     writeResult(`gate-batches-1901-288-${power}.json`, { ...r, reads: undefined })

@@ -8,6 +8,7 @@ import { scout } from '../src/scout/index.ts'
 import { blocker, secondDevice } from './load.ts'
 import { arithmetic } from '../src/wgsl/arithmetic.ts'
 import levelsWgsl from '../src/wgsl/levels.wgsl?raw'
+import { golden, goldenJson } from './golden.ts'
 
 // The scout against the reference's golden cases (its own luma, uploaded), and over the episode on the Y plane the dev
 // server decodes with ffmpeg (spec 2.3, rule 3: no way Chrome offers for the HEVC Main 10 source keeps its 10 bits).
@@ -53,12 +54,6 @@ const stamped = (device: GPUDevice) => {
   }
 }
 
-const fetchBytes = async (url: string) => {
-  const response = await fetch(url)
-  if (!response.ok) throw new Error(`${url}: ${response.status} ${await response.text()}`)
-  return response.arrayBuffer()
-}
-
 type Case = Record<string, unknown> & { n: number, 'still pairs': number[], 'still lows': number[], 'still tau': number, 'still counts': number[],
   'luma still': boolean, picks: number[], m4: number[], free: boolean, 'B source'?: string, 'B tau'?: number, stride?: number, B?: number[], 'B mean'?: number }
 
@@ -102,17 +97,17 @@ export type Load = { blockMs?: number, idleMs?: number, busyMs?: number, fresh?:
 export const scoutCase = async (shot: number, power: Power, runs = 1, paced: Paced = 'measured', stamp = false, load: Load = {}) => {
   const { g, s: cached } = await ready(power, paced)
   const s = load.fresh ? await scout(g) : cached
-  const c = await (await fetch(`/golden/cases/${shot}/case.json`)).json() as Case
+  const c = await goldenJson<Case>(`cases/${shot}/case.json`)
   const frames: GPUBuffer[] = []
   const t0 = performance.now()
-  for (let i = 0; i < c.n; i++) frames.push(storage(g.device, new Uint16Array(await fetchBytes(`/golden/cases/${shot}/full-${i}.f16`))))
+  for (let i = 0; i < c.n; i++) frames.push(storage(g.device, new Uint16Array(await golden(`cases/${shot}/full-${i}.f16`))))
   await g.device.queue.onSubmittedWorkDone()
   const upload = performance.now() - t0
   const given = c['B source'] === 'reference' ? { tau: c['B tau']!, stride: c.stride! } : undefined
   const pick = c['r0 pick'] as number | undefined
   let r0: { pick: number, differing: number, largest: number, first: number } | undefined
   if (pick !== undefined) {
-    const want = new Float32Array(await fetchBytes(`/golden/cases/${shot}/r0-${pick}.f32`))
+    const want = new Float32Array(await golden(`cases/${shot}/r0-${pick}.f32`))
     const have = await s.reading(frames[pick]!, frames[pick + 1]!)
     const wantBits = new Uint32Array(want.buffer), haveBits = new Uint32Array(have.buffer)
     let differing = 0, largest = 0, first = -1

@@ -17,6 +17,7 @@ import recordEp from '../tests/golden/record-ep.json?raw'
 import recordYs from '../tests/golden/record-ys.json?raw'
 import { parse, parseShot } from './record.ts'
 import { feedOf } from './source.ts'
+import { golden, goldenGz, goldenJson } from './golden.ts'
 
 // Class 3 (spec 7): the tab's own frames, read by the frame source into the store and put right, through the engine,
 // against the reference's frames and written outputs of the golden cases; the times of the built path on both adapters
@@ -25,15 +26,6 @@ import { feedOf } from './source.ts'
 const FRAME16 = W * H * 3 * 2
 const STEP = stepOf([24000, 1001], [60000, 1001])
 const records = { ep: recordEp, ys: recordYs }
-
-const bytes = async (url: string, start?: number, length?: number) => {
-  const headers: Record<string, string> = start === undefined ? {} : { Range: `bytes=${start}-${start + length! - 1}` }
-  const r = await fetch(url, { headers })
-  if (!r.ok) throw new Error(`${url}: ${r.status}`)
-  return new Uint8Array(await r.arrayBuffer())
-}
-const gunzip = async (b: Uint8Array) =>
-  new Uint8Array(await new Response(new Blob([b as BlobPart]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer())
 
 /** Differences in 8 bit codes (the reference's u16 / 256), per channel: the mean of |d|, the mean of d, a histogram of
  * |d| in 1/64 of a code to 64 codes for the 99.9th percentile, the largest, and the pixels whose largest channel is over
@@ -154,7 +146,7 @@ const ownShot = async (power: Power, clip: string, accel: HardwareAcceleration, 
  * every pixel, and apart the pixels with no channel at 0 or 255 as delivered); its outputs stored whole against the
  * reference's written ones, with the border's guard pixels (bad or a ghost) of both. */
 export const renderOwn = async (power: Power, set: string, number: number, clip: string, accel: HardwareAcceleration) => {
-  const c = await (await fetch(`/golden/cases/${set}/${number}/case.json`)).json() as Case
+  const c = await goldenJson<Case>(`cases/${set}/${number}/case.json`)
   const record = parse(records[set as 'ep' | 'ys'])
   const first = record.media.first + c.frames[0]
   const frames = tallyOf(), unclipped = tallyOf(), outputs = tallyOf()
@@ -165,7 +157,7 @@ export const renderOwn = async (power: Power, set: string, number: number, clip:
     const r = repairOf(kind)
     repair = r
     const { m, o } = repairMatrix(r)
-    const ref = new Uint16Array((await bytes(`/golden/cases/${set}/${number}/frames.u16`, n * FRAME16, FRAME16)).buffer)
+    const ref = new Uint16Array(await golden(`cases/${set}/${number}/frames.u16`, n * FRAME16, FRAME16))
     const one = tallyOf()
     for (let i = 0; i < W * H; i++) {
       const v = texelOf(rgba, i, m, o)
@@ -181,8 +173,8 @@ export const renderOwn = async (power: Power, set: string, number: number, clip:
     if (!c.stored.includes(k)) return
     const back = await sub.readBack(t, [[u16, W * H * 8], [e.sides.v, W * H * 16]])
     const words = new Uint32Array(back, 0, W * H * 2), flags = new Uint32Array(back, W * H * 8, W * H * 4)
-    const want = new Uint16Array((await bytes(`/golden/cases/${set}/${number}/out/${k}.u16`)).buffer)
-    const map = await gunzip(await bytes(`/golden/cases/${set}/${number}/out/${k}.map.gz`))
+    const want = new Uint16Array(await golden(`cases/${set}/${number}/out/${k}.u16`))
+    const map = new Uint8Array(await goldenGz(`cases/${set}/${number}/out/${k}.map.gz`))
     let ours = 0, theirs = 0, differing = 0
     for (let i = 0; i < W * H; i++) {
       const w0 = words[2 * i]!, w1 = words[2 * i + 1]!
@@ -203,7 +195,7 @@ export const renderOwn = async (power: Power, set: string, number: number, clip:
  * output to codes; the GPU's own time of each kind of pass by timestamp queries, the wall from the first range asked to
  * the last output's codes, and the source's stages. Per source frame and per output. */
 export const renderTime = async (power: Power, set: string, number: number, clip: string, accel: HardwareAcceleration, repeat = false, awaited = false) => {
-  const c = await (await fetch(`/golden/cases/${set}/${number}/case.json`)).json() as Case
+  const c = await goldenJson<Case>(`cases/${set}/${number}/case.json`)
   const record = parse(records[set as 'ep' | 'ys'])
   const first = record.media.first + c.frames[0]
   const run = await ownShot(power, clip, accel, first, c, () => undefined, async () => undefined, () => false, repeat, awaited)

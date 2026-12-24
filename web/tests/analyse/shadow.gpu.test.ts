@@ -12,7 +12,7 @@ import { decide, DEFAULT } from '../../src/gate/policy.ts'
 import { inputsOf, outputsIn } from '../../src/record/index.ts'
 import { attemptOf, attemptsOf, stringify } from '../../harness/record.ts'
 import { recordOf } from '../cases.ts'
-import { rig, writeResult } from '../rig.ts'
+import { onBoth, rig, writeResult } from '../rig.ts'
 
 // (wire2) The tab's own analysis in shadow (src/analyse/shadow.ts) on a shot of the reference episode's own file
 // ($CADENCE_GOLDEN/ep.mkv) read through the frame source, on both adapters (harness/shadow.ts): every frame's float32
@@ -110,7 +110,7 @@ describe.skipIf(!have)('the shadow\'s longest shot, through its judge', () => {
   })
 })
 
-describe.skipIf(!have).for(['default', 'low-power'] as const)('the shadow on %s', (power) => {
+onBoth('the shadow', (power) => {
   it('shot 204: the float32 luma, the tracks, tau and the order: moved', { timeout: 600_000 }, async () => {
     const r = await shadowTab(power, 20782, 20795)
     writeResult(`shadow-204-${power}.json`, r)
@@ -195,7 +195,7 @@ describe.skipIf(!have).for(['default', 'low-power'] as const)('the shadow on %s'
     expect(r.judged.reason).toMatch(/^layers are switched off: \d+\.\d\d% of the frame holds still over one moving track$/)
     expect(r.judged.tracks.map((t) => t.model)).toEqual(['identity', 'translation'])
   })
-})
+}, have)
 
 // (slice 6, step 8b) The tab's own gate of a shot in the shadow (shadow.ts `gateShot`), as the analyst asks it, on two
 // golden shots of the reference episode (run 1898's gate cases, out/agents/wire3/golden/gate): 1898-40 (frames 5107 to
@@ -220,7 +220,7 @@ type GateResult = {
   room: { frames: number, before: number, dropped: number, alive: number, given: number, left?: string[] }[], alive: { before: number, peak: number, left: number, leftBytes: number, what: string[] },
   costs: string[],
 }
-describe.skipIf(!have).for(['default', 'low-power'] as const)('(step 8b) the gate in the shadow on %s', (power) => {
+onBoth('(step 8b) the gate in the shadow', (power) => {
   for (const [name, a, b] of GATED) {
     it(`${name}: judged, the invariants held, the verdict printed`, { timeout: 900_000 }, async () => {
       const r = await page.evaluate(([p, x, y]) => (window as unknown as { shadow: { shadowGate: (p: string, file: string, a: number, b: number, frames: number) => Promise<unknown> } }).shadow.shadowGate(p, 'ep.mkv', x, y, 34092), [power, a, b] as const) as GateResult
@@ -264,4 +264,4 @@ describe.skipIf(!have).for(['default', 'low-power'] as const)('(step 8b) the gat
       if (power === 'low-power') expect(c!.longestGpu).toBeLessThan(100)
     })
   }
-})
+}, have)

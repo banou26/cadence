@@ -6,13 +6,12 @@ import { existsSync } from 'node:fs'
 
 import { png } from './png.ts'
 import { caseOf, EDGE_SHOTS, haveCase, OWN_SHOTS } from './cases.ts'
-import { call, openHarness, writeResult } from './rig.ts'
+import { call, onBoth, openHarness, writeResult } from './rig.ts'
 
 // The tab's first pictures (src/render) held to the golden cases the reference writes (tools/record.py case), fed the
 // reference's own frames, on both adapters: frames through the store, the codes and the canvas (step 3).
 
 const GOLDEN = process.env.CADENCE_GOLDEN ?? ''
-const POWERS = ['default', 'low-power'] as const
 
 let page: Page
 let close: () => Promise<void>
@@ -25,7 +24,7 @@ beforeAll(async () => {
 })
 afterAll(async () => close?.())
 
-describe.for(POWERS)('frames in, pictures out, on %s', (power) => {
+onBoth('frames in, pictures out', (power) => {
   it('matches the gate’s output and canvas colour byte for byte in a single submit', async () => {
     const answer = await call(page, 'renderDirect', [power], 120_000)
     expect(answer).toEqual({ wrong: [], unique: 40, uncaptured: [] })
@@ -104,7 +103,7 @@ const run = (power: string, set: string, shot: number) => {
   return runs.get(key)!
 }
 
-describe.for(POWERS)('a moved shot fed the reference\'s frames, on %s', (power) => {
+onBoth('a moved shot fed the reference\'s frames', (power) => {
   it.for(TRANSLATIONS)('%s %i: where frame n shows the output, every stored value is the reference\'s, the moved picture to the bit', { timeout: 1_800_000 }, async ([set, shot]) => {
     const r = await run(power, set, shot)
     expect(r.uncaptured).toEqual([])
@@ -139,7 +138,7 @@ describe.for(POWERS)('a moved shot fed the reference\'s frames, on %s', (power) 
   })
 })
 
-describe.skipIf(!OWN_SHOTS.some(([set, n]) => haveCase(set, n))).for(POWERS)('the frame’s own edge, on %s', (power) => {
+onBoth('the frame’s own edge', (power) => {
   it.for(OWN_SHOTS)('%s %i keeps the reference’s thin sides and passes the same picture checks', { timeout: 1_800_000 }, async ([set, shot]) => {
     const c = caseOf(set, shot)
     const r = await run(power, set, shot)
@@ -164,12 +163,12 @@ describe.skipIf(!OWN_SHOTS.some(([set, n]) => haveCase(set, n))).for(POWERS)('th
       }
     }
   })
-})
+}, OWN_SHOTS.some(([set, n]) => haveCase(set, n)))
 
 // follow1: the border's judging counts the ring it should (RING outer pixels of frame n along each side, those inside
 // the frame tried): a ring of 7 left every case's outputs equal on the four cases tried, so its counts are held here, on
 // outputs of wi 826 that refuse frames, every frame judged on every side, against the host's count from its positions
-describe.for(POWERS)('the border\'s judging, on %s', (power) => {
+onBoth('the border\'s judging', (power) => {
   it.for([9, 21])('wi 826 output %i: per frame and side judged, the ring\'s pixels inside the frame as the host counts them', { timeout: 600_000 }, async (k) => {
     if (!existsSync(`${GOLDEN}/cases/wi/826/case.json`)) return
     const r = await call(page, 'renderTally', [power as 'default', 'wi', 826, k], 500_000)
@@ -187,7 +186,7 @@ describe.for(POWERS)('the border\'s judging, on %s', (power) => {
 // pixels, 0 values); against the reference's own frames the pixels that decide otherwise lie within the frames' own
 // difference of the guard's threshold, so their count follows how many guard pixels an output has (ep 342: 33 of 420,
 // 39 of 388, 44 and 59 of 1,267): at most 20 + 10% of the reference's guard pixels of the output.
-describe.for(POWERS)('the tab\'s own frames, on %s', (power) => {
+onBoth('the tab\'s own frames', (power) => {
   it('ep 342: frames and outputs within spec 7\'s colour bounds, the guard deciding otherwise on at most 20 + 10% of the reference\'s guard pixels', { timeout: 900_000 }, async () => {
     const answer = await call(page, 'renderOwn', [power, 'ep', 342, 'ep-all', 'prefer-hardware'], 890_000)
     writeResult(`render-own-ep-342-${power}.json`, answer)

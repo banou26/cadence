@@ -13,6 +13,7 @@ import { scout } from '../src/scout/index.ts'
 import { IDENTITY_MATRIX } from '../src/seeds/host.ts'
 import { arithmetic } from '../src/wgsl/arithmetic.ts'
 import voteShader from '../src/wgsl/vote.wgsl?raw'
+import { golden, goldenJson } from './golden.ts'
 
 // The chains' page of the harness (link1, slice 3): the tab's chains held to the reference's golden shots
 // (web/tools/analysis.py link, served from $CADENCE_GOLDEN/link/): every measurement fed the reference's inputs
@@ -26,16 +27,6 @@ const gpus = new Map<Power, Promise<Gpu>>()
 const gpu = (power: Power) => {
   if (!gpus.has(power)) gpus.set(power, open(power))
   return gpus.get(power)!
-}
-const json = async <T>(url: string) => {
-  const r = await fetch(url)
-  if (!r.ok) throw new Error(`${url}: ${r.status}`)
-  return r.json() as Promise<T>
-}
-const ranged = async (url: string, start: number, length: number) => {
-  const r = await fetch(url, { headers: { Range: `bytes=${start}-${start + length - 1}` } })
-  if (!r.ok) throw new Error(`${url}: ${r.status}`)
-  return r.arrayBuffer()
 }
 const post = async (name: string, body: string) => {
   const r = await fetch(`/out/${name}`, { method: 'POST', body })
@@ -56,12 +47,12 @@ type Case = {
 
 /** A golden shot loaded: its case, its arrays, every frame's luma on the card. */
 const load = async (g: Gpu, name: string, frames: 'linked' | 'all' = 'linked') => {
-  const base = `/golden/link/${name}`
-  const c = await json<Case>(`${base}/case.json`)
-  const arrays = new Float32Array(await (await fetch(`${base}/arrays.f32`)).arrayBuffer())
+  const base = `link/${name}`
+  const c = await goldenJson<Case>(`${base}/case.json`)
+  const arrays = new Float32Array(await golden(`${base}/arrays.f32`))
   const which = frames === 'all' ? Array.from({ length: c.n }, (_, k) => k) : Array.from({ length: c.linked }, (_, q) => q * c.stride)
   const lum: GPUBuffer[] = []
-  for (const k of which) lum.push(storage(g.device, new Uint8Array(await ranged(`${base}/luma.f16`, k * FRAME, FRAME))))
+  for (const k of which) lum.push(storage(g.device, new Uint8Array(await golden(`${base}/luma.f16`, k * FRAME, FRAME))))
   const decisive = (q: number, k: number) => arrays.subarray(c.pairs[q]!.decisive + k * CELLS, c.pairs[q]!.decisive + (k + 1) * CELLS)
   const pairs: LinkPair[] = c.pairs.map((p) => ({ matrices: p.matrices, supports: p.supports }))
   return { c, arrays, lum, decisive, pairs }
@@ -333,7 +324,7 @@ const linkTab = async (power: Power, file: string, a: number, b: number, name?: 
   if (got.verdict === 'refused') return { file, a, b, refused: true }
   const r = await chainsOfScout(g, got.luma)
   for (const x of got.luma) x.destroy()
-  const c = name ? await json<Case>(`/golden/link/${name}/case.json`) : undefined
+  const c = name ? await goldenJson<Case>(`link/${name}/case.json`) : undefined
   const out = { file, a, b, name, power, info: g.info, ...r.scouted, ...(r.got && c && { parting: parting(r.got, c) }), ...(r.got && { chains: r.got.merged.map((ch) => [Math.min(...ch.states.keys()), Math.max(...ch.states.keys()), ch.picks.size]), wall: r.wall, stats: r.stats }), uncaptured: g.uncaptured }
   await post(`link-tab-${file}-${a}-${power}.json`, JSON.stringify(out))
   return out
@@ -395,7 +386,7 @@ const draw = (title: string, rows: { label: string, chain: GChain }[], n: number
   document.body.append(box)
 }
 const show = async (which: string) => {
-  const names = which === 'all' ? await json<string[]>('/golden/link/index.json') : [which]
+  const names = which === 'all' ? await goldenJson<string[]>('link/index.json') : [which]
   const g = await gpu('default')
   for (const name of names) {
     const { c, lum, decisive, pairs } = await load(g, name)

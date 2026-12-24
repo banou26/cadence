@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { chromium } from 'playwright'
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test'
 
-import { rig, writeResult } from '../rig.ts'
+import { onBoth, rig, writeResult } from '../rig.ts'
 import { GOLDEN, TRACK_CASES } from './tracks-golden.ts'
 
 // The tracks on the card (src/link/tracks.ts, measure.ts, src/wgsl/measure.wgsl, tracks.wgsl) against the reference's
@@ -50,9 +50,13 @@ const boundsOf = (name: string, frames: number) => {
 const WHOLE = TRACK_CASES.map((name) => {
   const tracks = boundsOf(name, (JSON.parse(readFileSync(join(GOLDEN, 'link', name, 'case.json'), 'utf8')) as { n: number }).n)
   const frames = tracks.flatMap((t) => t.frames ?? []), steps = tracks.flatMap((t) => t.steps ?? [])
-  return { name, tracks, widest: Math.max(0.05, ...frames), widestStep: Math.max(0.25, ...steps), over: frames.filter((x) => x > 0.5).length, overSteps: steps.filter((x) => x > 0.5).length }
+  const over = (xs: number[]) => xs.filter((x) => x > 0.5).length
+  return {
+    name, tracks,
+    wide: `each frame within 0.05 px plus its own spread (widest ${Math.max(0.05, ...frames).toFixed(3)}, ${over(frames)} frames over 0.5)`,
+    wideStep: `within 0.25 px plus its own spread (widest ${Math.max(0.25, ...steps).toFixed(3)}, ${over(steps)} steps over 0.5)`,
+  }
 })
-const titled = WHOLE.map((w) => [w.name, `each frame within 0.05 px plus its own spread (widest ${w.widest.toFixed(3)}, ${w.over} frames over 0.5)`] as const)
 
 // (order1, the lead's budget of 2026-12-06: the file took 48 minutes of a gate, 2,830 s of them on the integrated GPU)
 // All 24 shots on the 5090 (306 s). On the integrated GPU a named subset (about 600 s), all of it with
@@ -62,8 +66,6 @@ const titled = WHOLE.map((w) => [w.name, `each frame within 0.05 px plus its own
 // true, solved again); every measurement and the tab's own chains on 27404 (its steps, the one shot over 0.25 px).
 const ALL = process.env.CADENCE_TRACKS_ALL === '1'
 const SLOW = { parts: ['1877-27404'], whole: ['1881-3745', '1877-27404', '1877-29984'], own: ['1877-27404'] }
-const on = <T extends string | readonly [string, string]>(power: string, kind: keyof typeof SLOW, cases: readonly T[]) =>
-  ALL || power === 'default' ? cases : cases.filter((c) => SLOW[kind].includes(typeof c === 'string' ? c : c[0]))
 
 let browser: Browser, page: Page
 beforeAll(async () => {
@@ -86,14 +88,14 @@ type Whole = {
   kept: [boolean[], boolean[]], alike: [boolean[], boolean[]], tests: Record<'misses' | 'redrawn' | 'zoomed', [number[], number[]]>, identity: [number, number], cost: Cost, uncaptured: string[]
 }
 
-describe.for(['default', 'low-power'] as const)('stationary cells on %s', (power) => {
+onBoth('stationary cells', (power) => {
   it.for([false, true])('keeps point votes separate from the 12-point rule with full luma %s', { timeout: 60_000 }, async (full) => {
     const r = await call('heldCells', power, full)
     expect(r).toEqual({ values: [1, 0, 0.5, 0, 1, 0, 1, 1, 15 / 16], uncaptured: [] })
   })
 })
 
-describe.for(['default', 'low-power'] as const)('the packed search mask on %s', (power) => {
+onBoth('the packed search mask', (power) => {
   it('chooses the same points from expanded, compressed and mixed weights', { timeout: 120_000 }, async () => {
     const r = await call<{ full: number[], results: number[][], uncaptured: string[] }>('alignCells', power)
     expect(r.uncaptured).toEqual([])
@@ -120,30 +122,87 @@ describe.skipIf(!TRACK_CASES.length)('the integrated GPU\'s subset', () => {
   })
 })
 
-describe.skipIf(!TRACK_CASES.length).for(['default', 'low-power'] as const)('the tracks on %s', (power) => {
-  it.for(on(power, 'parts', TRACK_CASES))('%s: every measurement fed the reference\'s inputs', { timeout: 1_800_000 }, async (name) => {
-    const r = await call<Parts>('tracksParts', power, name)
-    writeResult(`tracks-parts-${name}-${power}.json`, r)
-    expect(r.uncaptured).toEqual([])
-    expect(r.measureLargest).toBeLessThanOrEqual(0.02)
-    expect(r.refinedLargest).toBeLessThanOrEqual(0.02)
-    expect(r.voteLargest).toBeLessThanOrEqual(1e-4)
-    expect(r.heldOff).toBe(0)
-    // (wire2, T1) every _holds the tool recorded (holds.json: no shot of link3's 24 calls it; 1877-894 and 1877-3294 do,
-    // 2 and 18 times) the reference's within 1e-6 of itself: a float32 sum of 8,100 parts in another order (measured:
-    // 1.0e-7 at most)
-    expect(r.holdsRel).toBeLessThanOrEqual(1e-6)
-    // (wire3, the review of 5c6c457, 10) as many _holds as the tool recorded, and the two shots added for them have some
-    const recorded = existsSync(join(GOLDEN, 'link', name, 'holds.json')) ? (JSON.parse(readFileSync(join(GOLDEN, 'link', name, 'holds.json'), 'utf8')) as { holds: unknown[] }).holds.length : 0
-    expect(r.holds).toBe(recorded)
-    if (name === '1877-894' || name === '1877-3294') expect(r.holds).toBeGreaterThan(0)
-    expect(r.carryLargest).toBeLessThanOrEqual(1.2e-7)
-    expect(r.searchesSame).toBe(r.searches)
-    expect(r.searchLargest).toBeLessThanOrEqual(0.02)
-    // (order1) each search's free points the reference's, and the ones under `least` stopped there
-    expect(r.freeOff).toBe(0)
-    expect(r.leastOff).toBe(0)
-  })
+onBoth('the tracks', (power) => {
+  // shot by shot, so that the page reads its files once (harness/golden.ts)
+  for (const { name, tracks: bounds, wide, wideStep } of WHOLE) {
+    const runs = (kind: keyof typeof SLOW) => ALL || power === 'default' || SLOW[kind].includes(name)
+    if (runs('parts')) it(`${name}: every measurement fed the reference's inputs`, { timeout: 1_800_000 }, async () => {
+      const r = await call<Parts>('tracksParts', power, name)
+      writeResult(`tracks-parts-${name}-${power}.json`, r)
+      expect(r.uncaptured).toEqual([])
+      expect(r.measureLargest).toBeLessThanOrEqual(0.02)
+      expect(r.refinedLargest).toBeLessThanOrEqual(0.02)
+      expect(r.voteLargest).toBeLessThanOrEqual(1e-4)
+      expect(r.heldOff).toBe(0)
+      // (wire2, T1) every _holds the tool recorded (holds.json: no shot of link3's 24 calls it; 1877-894 and 1877-3294 do,
+      // 2 and 18 times) the reference's within 1e-6 of itself: a float32 sum of 8,100 parts in another order (measured:
+      // 1.0e-7 at most)
+      expect(r.holdsRel).toBeLessThanOrEqual(1e-6)
+      // (wire3, the review of 5c6c457, 10) as many _holds as the tool recorded, and the two shots added for them have some
+      const recorded = existsSync(join(GOLDEN, 'link', name, 'holds.json')) ? (JSON.parse(readFileSync(join(GOLDEN, 'link', name, 'holds.json'), 'utf8')) as { holds: unknown[] }).holds.length : 0
+      expect(r.holds).toBe(recorded)
+      if (name === '1877-894' || name === '1877-3294') expect(r.holds).toBeGreaterThan(0)
+      expect(r.carryLargest).toBeLessThanOrEqual(1.2e-7)
+      expect(r.searchesSame).toBe(r.searches)
+      expect(r.searchLargest).toBeLessThanOrEqual(0.02)
+      // (order1) each search's free points the reference's, and the ones under `least` stopped there
+      expect(r.freeOff).toBe(0)
+      expect(r.leastOff).toBe(0)
+    })
+
+    if (runs('whole')) it(`${name}: estimate after the chains fed the reference's chains, candidates and luma, its matrices ${wide}`, { timeout: 1_800_000 }, async () => {
+      const r = await call<Whole>('tracksWhole', power, name)
+      writeResult(`tracks-whole-${name}-${power}.json`, r)
+      expect(r.uncaptured).toEqual([])
+      expect(r.count[0]).toBe(r.count[1])
+      expect(r.kept[0]).toEqual(r.kept[1])
+      expect(r.alike[0]).toEqual(r.alike[1])
+      r.tracks.forEach((t, i) => {
+        expect(t.model[0]).toBe(t.model[1])
+        expect(t.support[0]).toBe(t.support[1])
+        if (t.frames === undefined) return
+        expect(t.heldSame).toBe(true)
+        t.frames.forEach((d, n) => expect(d).toBeLessThanOrEqual(bounds[i]?.frames?.[n] ?? 0.05))
+      })
+      // (wire2, H6) every submit of the card awaited, its queued work's too
+      expect(r.cost.card.awaited).toBe(r.cost.card.submits)
+      // the integrated GPU: every submit awaited, on its clock under 100 ms (the alignments' and the card's)
+      if (power === 'low-power') {
+        expect(r.cost.align.longestGpu).toBeLessThan(100)
+        expect(r.cost.card.longestGpu).toBeLessThan(100)
+      }
+      const [mine, ref] = [r.tests.misses[0], r.tests.misses[1]]
+      expect(mine.length).toBe(ref.length)
+      mine.forEach((v, i) => expect(Math.abs(v - ref[i]!)).toBeLessThanOrEqual(0.01))
+      for (const k of ['redrawn', 'zoomed'] as const) {
+        expect(r.tests[k][0].length).toBe(r.tests[k][1].length)
+        r.tests[k][0].forEach((v, i) => expect(Math.abs(v - r.tests[k][1][i]!)).toBeLessThanOrEqual(0.002))
+      }
+    })
+
+    // fed the tab's own chains (link1's, of the reference's candidates and luma): the same tracks found, every step
+    // within 0.25 px
+    if (runs('own')) it(`${name}: estimate after the tab's own chains: the same tracks, every step ${wideStep}`, { timeout: 1_800_000 }, async () => {
+      const r = await call<Whole & { chainsSame: boolean }>('tracksOwn', power, name)
+      writeResult(`tracks-own-${name}-${power}.json`, r)
+      expect(r.uncaptured).toEqual([])
+      expect(r.chainsSame).toBe(true)
+      expect(r.count[0]).toBe(r.count[1])
+      expect(r.kept[0]).toEqual(r.kept[1])
+      expect(r.alike[0]).toEqual(r.alike[1])
+      r.tracks.forEach((t, i) => {
+        expect(t.model[0]).toBe(t.model[1])
+        if (t.stepsEach === undefined) return
+        expect(t.heldSame).toBe(true)
+        t.stepsEach.forEach((d, k) => expect(d).toBeLessThanOrEqual(bounds[i]?.steps?.[k] ?? 0.25))
+      })
+      if (power === 'low-power') {
+        expect(r.cost.align.longestGpu).toBeLessThan(100)
+        expect(r.cost.card.longestGpu).toBeLessThan(100)
+        expect(r.cost.chains!.longestGpu).toBeLessThan(100)
+      }
+    })
+  }
 
   // (order1) the chosen points at their edge (no golden weight is ever exactly f32(0.05)): a weight of 0.05 is not
   // chosen, one ulp over it is
@@ -184,60 +243,4 @@ describe.skipIf(!TRACK_CASES.length).for(['default', 'low-power'] as const)('the
     expect(r.after.reads - r.before.reads).toBeGreaterThan(0)
     if (power === 'low-power') expect(r.after.longestGpu).toBeLessThan(100)
   })
-
-  it.for(on(power, 'whole', titled))('%s: estimate after the chains fed the reference\'s chains, candidates and luma, its matrices %s', { timeout: 1_800_000 }, async ([name]) => {
-    const { tracks: bounds } = WHOLE.find((w) => w.name === name)!
-    const r = await call<Whole>('tracksWhole', power, name)
-    writeResult(`tracks-whole-${name}-${power}.json`, r)
-    expect(r.uncaptured).toEqual([])
-    expect(r.count[0]).toBe(r.count[1])
-    expect(r.kept[0]).toEqual(r.kept[1])
-    expect(r.alike[0]).toEqual(r.alike[1])
-    r.tracks.forEach((t, i) => {
-      expect(t.model[0]).toBe(t.model[1])
-      expect(t.support[0]).toBe(t.support[1])
-      if (t.frames === undefined) return
-      expect(t.heldSame).toBe(true)
-      t.frames.forEach((d, n) => expect(d).toBeLessThanOrEqual(bounds[i]?.frames?.[n] ?? 0.05))
-    })
-    // (wire2, H6) every submit of the card awaited, its queued work's too
-    expect(r.cost.card.awaited).toBe(r.cost.card.submits)
-    // the integrated GPU: every submit awaited, on its clock under 100 ms (the alignments' and the card's)
-    if (power === 'low-power') {
-      expect(r.cost.align.longestGpu).toBeLessThan(100)
-      expect(r.cost.card.longestGpu).toBeLessThan(100)
-    }
-    const [mine, ref] = [r.tests.misses[0], r.tests.misses[1]]
-    expect(mine.length).toBe(ref.length)
-    mine.forEach((v, i) => expect(Math.abs(v - ref[i]!)).toBeLessThanOrEqual(0.01))
-    for (const k of ['redrawn', 'zoomed'] as const) {
-      expect(r.tests[k][0].length).toBe(r.tests[k][1].length)
-      r.tests[k][0].forEach((v, i) => expect(Math.abs(v - r.tests[k][1][i]!)).toBeLessThanOrEqual(0.002))
-    }
-  })
-
-  // (link3, slice 4 (b)) fed the tab's own chains (link1's, of the reference's candidates and luma): the same tracks
-  // found, every step within 0.25 px
-  const owned = WHOLE.map((w) => [w.name, `within 0.25 px plus its own spread (widest ${w.widestStep.toFixed(3)}, ${w.overSteps} steps over 0.5)`] as const)
-  it.for(on(power, 'own', owned))('%s: estimate after the tab\'s own chains: the same tracks, every step %s', { timeout: 1_800_000 }, async ([name]) => {
-    const { tracks: bounds } = WHOLE.find((w) => w.name === name)!
-    const r = await call<Whole & { chainsSame: boolean }>('tracksOwn', power, name)
-    writeResult(`tracks-own-${name}-${power}.json`, r)
-    expect(r.uncaptured).toEqual([])
-    expect(r.chainsSame).toBe(true)
-    expect(r.count[0]).toBe(r.count[1])
-    expect(r.kept[0]).toEqual(r.kept[1])
-    expect(r.alike[0]).toEqual(r.alike[1])
-    r.tracks.forEach((t, i) => {
-      expect(t.model[0]).toBe(t.model[1])
-      if (t.stepsEach === undefined) return
-      expect(t.heldSame).toBe(true)
-      t.stepsEach.forEach((d, k) => expect(d).toBeLessThanOrEqual(bounds[i]?.steps?.[k] ?? 0.25))
-    })
-    if (power === 'low-power') {
-      expect(r.cost.align.longestGpu).toBeLessThan(100)
-      expect(r.cost.card.longestGpu).toBeLessThan(100)
-      expect(r.cost.chains!.longestGpu).toBeLessThan(100)
-    }
-  })
-})
+}, TRACK_CASES.length > 0)

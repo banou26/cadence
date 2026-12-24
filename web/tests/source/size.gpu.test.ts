@@ -1,7 +1,7 @@
 import type { Page } from 'playwright'
-import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test'
+import { afterAll, beforeAll, expect, it } from 'vite-plus/test'
 import { TILES } from '../../src/gate/drag.ts'
-import { call, openHarness } from '../rig.ts'
+import { call, onBoth, openHarness } from '../rig.ts'
 
 let page: Page, close: () => Promise<void>
 beforeAll(async () => { ({ page, close } = await openHarness()) })
@@ -10,7 +10,7 @@ afterAll(async () => close?.())
 const channel = (luma10: number, colour = 0) =>
   Math.max(0, Math.min(65535, (((luma10 - 512) * 9539 * 128 + colour) >> 14) + 33387))
 
-describe.for(['default', 'low-power'] as const)('picture dimensions on %s', (power) => {
+onBoth('picture dimensions', (power) => {
   it('protects repeating stationary detail only when both neighbours predict a visible reversal', async () => {
     const got = await call(page, 'repeatedDetail', [power])
     expect(got.errors).toEqual([])

@@ -22,6 +22,7 @@ import { coverOf, frameAt, FRAMES, pictureAt, sizeOf, trackOf, zoneOf, type Scen
 import { still, translation, zoom } from '../tests/render/plans.ts'
 import { parseShot } from './record.ts'
 import { feedOf } from './source.ts'
+import { golden, goldenGz, goldenJson } from './golden.ts'
 
 // The tab's first pictures held to the golden cases (tools/record.py case): a shot's frames as the reference read them
 // into the store, every output made and compared with the reference's by its hashes, the outputs stored whole value by
@@ -130,14 +131,6 @@ export const renderZoom = async (power: Power) => {
   }
 }
 
-const bytes = async (url: string, start?: number, length?: number) => {
-  const headers: Record<string, string> = start === undefined ? {} : { Range: `bytes=${start}-${start + length! - 1}` }
-  const r = await fetch(url, { headers })
-  if (!r.ok) throw new Error(`${url}: ${r.status} ${await r.text()}`)
-  return new Uint8Array(await r.arrayBuffer())
-}
-const gunzip = async (b: Uint8Array) =>
-  new Uint8Array(await new Response(new Blob([b as BlobPart]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer())
 const hex = (b: ArrayBuffer) => Array.from(new Uint8Array(b), (x) => x.toString(16).padStart(2, '0')).join('')
 const sha = async (b: Uint8Array) => hex(await crypto.subtle.digest('SHA-256', b as BufferSource))
 
@@ -146,7 +139,7 @@ const referenceEngine = (power: Power) => {
   if (!engines.has(key)) {
     engines.set(key, (async () => {
       const g = await gpuOf(power)
-      const table = new Float32Array((await bytes('/golden/to_float.f32')).buffer)
+      const table = new Float32Array(await golden('to_float.f32'))
       return { g, e: await engine(g, 'reference', table), table }
     })())
   }
@@ -159,10 +152,10 @@ type Case = {
   record: unknown, outputs: { k: number, t: number, n: number, u16: string, codes: string, missing: number, translation: boolean }[]
 }
 
-const caseUrl = (set: string, shot: number, file: string) => `/golden/cases/${set}/${shot}/${file}`
+const inCase = (set: string, shot: number, file: string) => `cases/${set}/${shot}/${file}`
 
 const loadShot = async (set: string, shot: number) => {
-  const c = await (await fetch(caseUrl(set, shot, 'case.json'))).json() as Case
+  const c = await goldenJson<Case>(inCase(set, shot, 'case.json'))
   const record = parseShot(c.record)
   const ts = instantsOf(c.frames[0], record.first, record.outputs, stepOf([24000, 1001], [60000, 1001]))
   return { c, s: shotOf(record, c.fill), ts }
@@ -170,7 +163,7 @@ const loadShot = async (set: string, shot: number) => {
 
 /** frame n of a case as 4 uint16 a pixel (R, G, B, 0) for the store */
 const frameOf = async (set: string, shot: number, n: number) => {
-  const raw = new Uint16Array((await bytes(caseUrl(set, shot, 'frames.u16'), n * FRAME16, FRAME16)).buffer)
+  const raw = new Uint16Array(await golden(inCase(set, shot, 'frames.u16'), n * FRAME16, FRAME16))
   const out = new Uint16Array(W * H * 4)
   for (let i = 0, j = 0; i < W * H; i++, j += 3) {
     out[4 * i] = raw[j]!
@@ -297,9 +290,9 @@ export const renderCase = async (power: Power, set: string, shot: number, detail
 }
 
 const compare = async (e: Engine, sub: ReturnType<typeof submitter>, t: ReturnType<typeof tally>, set: string, shot: number, c: Case, k: number, plan: Plan, ours: Uint16Array): Promise<Detail> => {
-  const want = new Uint16Array((await bytes(caseUrl(set, shot, `out/${k}.u16`))).buffer)
-  const map = await gunzip(await bytes(caseUrl(set, shot, `out/${k}.map.gz`)))
-  const from = new Int8Array((await gunzip(await bytes(caseUrl(set, shot, `out/${k}.from.gz`)))).buffer)
+  const want = new Uint16Array(await golden(inCase(set, shot, `out/${k}.u16`)))
+  const map = new Uint8Array(await goldenGz(inCase(set, shot, `out/${k}.map.gz`)))
+  const from = new Int8Array(await goldenGz(inCase(set, shot, `out/${k}.from.gz`)))
   const back = await sub.readBack(t, [[e.sides.v, W * H * 16], [e.sides.n, W * H * 16]])
   const v = new Float32Array(back, 0, W * H * 4), vu = new Uint32Array(back, 0, W * H * 4)
   const nu = new Uint32Array(back, W * H * 16, W * H * 4)
@@ -330,8 +323,8 @@ const compare = async (e: Engine, sub: ReturnType<typeof submitter>, t: ReturnTy
     if (ourFrom !== from[i]) d.from++
   }
   if (c.floats.includes(k)) {
-    const movedWant = new Float32Array((await bytes(caseUrl(set, shot, `out/${k}.moved.f32`))).buffer)
-    const imageWant = new Float32Array((await bytes(caseUrl(set, shot, `out/${k}.image.f32`))).buffer)
+    const movedWant = new Float32Array(await golden(inCase(set, shot, `out/${k}.moved.f32`)))
+    const imageWant = new Float32Array(await golden(inCase(set, shot, `out/${k}.image.f32`)))
     const movedBack = new Float32Array(await sub.readBack(t, [[plan.lead.translation && plan.lead.x.whole && plan.lead.y.whole && !plan.lead.x.base && !plan.lead.y.base ? e.sides.P : e.sides.moved, W * H * 16]]))
     let moved = 0, image = 0
     for (let i = 0; i < W * H; i++) {
@@ -354,7 +347,7 @@ export const renderFrames = async (power: Power, set: string, shot: number, fram
   e.forget()
   const sub = submitter(g, pacer())
   const t = tally()
-  const c = await (await fetch(caseUrl(set, shot, 'case.json'))).json() as Case
+  const c = await goldenJson<Case>(inCase(set, shot, 'case.json'))
   const target = e.buffer(W * H * 8), codesTarget = e.buffer(W * H * 4)
   const rows = []
   for (const n of frames) {

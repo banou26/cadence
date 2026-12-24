@@ -5,7 +5,7 @@ import type { Page } from 'playwright'
 import { existsSync, readFileSync } from 'node:fs'
 
 import { rankInt } from '../src/seeds/host.ts'
-import { call, openHarness, writeResult } from './rig.ts'
+import { call, onBoth, openHarness, writeResult } from './rig.ts'
 
 // The seeds against the reference's golden cases (tools/golden.py seeds and smoke) on both GPUs, at the equality the
 // specification sets (out/agents/seeds1/spec.md, section 5): the maps to the bit (class 1), the transform and the
@@ -26,7 +26,7 @@ beforeAll(async () => {
 })
 afterAll(async () => close?.())
 
-describe.for(['default', 'low-power'] as const)('the seeds on %s', (power) => {
+onBoth('the seeds', (power) => {
   it('replaces every refinement weight when a shared point list changes pairs', async () => {
     expect(await call(page, 'refinementWeights', [power])).toEqual({ wrong: 0, uncaptured: [] })
   })
@@ -77,7 +77,7 @@ describe.for(['default', 'low-power'] as const)('the seeds on %s', (power) => {
 // the shots whose every pair the GPU test checks; the rest of the golden shots run in the measurements
 const SHOTS = [19, 343, 41, 303, 1, 42, 463, 231, 535, 233, 529]
 
-describe.for(['default', 'low-power'] as const)('the peaks on %s', (power) => {
+onBoth('the peaks', (power) => {
   it('keeps the top position across ties, wraparound, far peaks and suppressed negative points', async () => {
     const { one, two, uncaptured } = await call(page, 'peakEdges', [power])
     expect(uncaptured).toEqual([])
@@ -105,7 +105,7 @@ describe.for(['default', 'low-power'] as const)('the peaks on %s', (power) => {
   })
 })
 
-describe.for(['default', 'low-power'] as const)('the zoom seed on %s', (power) => {
+onBoth('the zoom seed', (power) => {
   it('starts with a fresh brightness fit at the finer level', async () => {
     const { results, uncaptured } = await call(page, 'zoomOffset', [power], 120_000)
     expect(uncaptured).toEqual([])
@@ -133,7 +133,7 @@ describe.for(['default', 'low-power'] as const)('the zoom seed on %s', (power) =
 const STOP = 0.0045
 const ATTEMPTED = ['converted', 'refused']
 
-describe.for(['default', 'low-power'] as const)('the seeds and the reach on %s', (power) => {
+onBoth('the seeds and the reach', (power) => {
   const strongest = { both: 0, within025: 0, within005: 0, oneSide: 0, support: 0, pairs: 0, tauExact: 0 }
   it.for(SHOTS)('shot %i: tau, the stride, every pair\'s candidates and the reach as the reference\'s', { timeout: 900_000 }, async (shot) => {
     const answer = await call(page, 'seedsShot', [shot, power], 890_000)
@@ -183,7 +183,7 @@ describe.for(['default', 'low-power'] as const)('the seeds and the reach on %s',
 // support by up to 128 points here, and the cover's least energy taken without the identity's a gain by up to 224.
 const FED = [343, 19, 303, 1, 529]
 
-describe.for(['default', 'low-power'] as const)('a pass of _pairs fed the reference\'s candidates on %s', (power) => {
+onBoth('a pass of _pairs fed the reference\'s candidates', (power) => {
   it.for(FED.flatMap((shot) => [0, 1, 2].map((pass): [number, number] => [shot, pass])))('shot %i, pass %i: the cover\'s steps, what it keeps and every pruning\'s supports', { timeout: 600_000 }, async ([shot, pass]) => {
     const answer = await call(page, 'seedsPass', [shot!, power, pass!], 590_000)
     writeResult(`seeds-pass-${shot}-${pass}-${power}.json`, answer)
@@ -202,7 +202,7 @@ describe.for(['default', 'low-power'] as const)('a pass of _pairs fed the refere
 // torch.quantile's two ranks of 0.995 among n values, made on the card in 32 bit integers (spec 4.10): for the count of
 // `ok` of every pick and round of the reference's own thresholds, the reference's ranks. A low rank one higher moved the
 // reference's tau by up to 9.6e-4 of itself and 678 of 1,761 supports on 16 golden shots; the chain's 1% hides it.
-describe.for(['default', 'low-power'] as const)('the quantile\'s ranks on %s', (power) => {
+onBoth('the quantile\'s ranks', (power) => {
   it('are the reference\'s for every count of its own rounds', async () => {
     const want: [number, number, number][] = []
     for (const shot of SHOTS) {
@@ -242,7 +242,7 @@ describe('a chunk of 8 linked pairs is refined in one call', () => {
 // --luma): the verdicts, tau, the stride and the reach to the same bands.
 const TAB = [19, 343, 41, 1, 463, 166, 483, 529, 231, 535, 233, 526]
 
-describe.for(['default', 'low-power'] as const)('the seeds on the tab\'s luma on %s', (power) => {
+onBoth('the seeds on the tab\'s luma', (power) => {
   it.for(TAB)('shot %i as the reference on the same luma', { timeout: 900_000 }, async (shot) => {
     if (!existsSync(`${process.env.CADENCE_GOLDEN}/tab/${shot}/case.json`)) throw new Error(`tab case ${shot} is missing: golden.py seeds --luma`)
     const answer = await call(page, 'seedsShot', [shot, power, 1, 'tab'], 890_000)

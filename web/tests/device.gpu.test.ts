@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test'
 
 import type { Page } from 'playwright'
 
-import { call, chromeCommandLine, openHarness, rig, writeResult } from './rig.ts'
+import { call, chromeCommandLine, openHarness, POWERS, rig, writeResult } from './rig.ts'
 
 // The rig's own proof, before any shader: both adapters of this machine are real hardware, the Chrome under test is
 // muted and on the nested compositor, and one compute pass gives exact integers on each.
@@ -45,7 +45,7 @@ describe('the adapters', () => {
     }
   })
 
-  it.for(['default', 'low-power'] as const)('one compute pass on %s gives every integer exactly', async (power) => {
+  it.for(POWERS)('one compute pass on %s gives every integer exactly', async (power) => {
     const answer = await call(page, 'trivial', [power])
     writeResult(`trivial-${power}.json`, answer)
     expect(answer.wrong).toBe(0)

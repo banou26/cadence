@@ -1,10 +1,10 @@
 import type { Page } from 'playwright'
 import type { Scene } from './kept.ts'
 
-import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test'
+import { afterAll, beforeAll, expect, it } from 'vite-plus/test'
 
 import { BORDER } from '../../src/gate/moved.ts'
-import { call, openHarness } from '../rig.ts'
+import { call, onBoth, openHarness } from '../rig.ts'
 
 let page: Page, close: () => Promise<void>
 beforeAll(async () => { ({ page, close } = await openHarness()) })
@@ -12,7 +12,7 @@ afterAll(async () => close?.())
 
 // A made-up scene whose right picture is known at every instant (kept.ts): text and black bars that keep their place
 // over a picture that a camera carries by 2.5 px a frame each way, or by 5.
-describe.for(['default', 'low-power'] as const)('a graphic that keeps its place over the moving picture, on %s', (power) => {
+onBoth('a graphic that keeps its place over the moving picture', (power) => {
   const outputsOf = async (scene: Scene, ts: number[], zone = true) => {
     const r = await call(page, 'renderKept', [power, scene, ts, zone], 120_000)
     expect(r.uncaptured).toEqual([])

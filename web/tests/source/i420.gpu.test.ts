@@ -3,9 +3,9 @@ import type { Page } from 'playwright'
 
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test'
+import { afterAll, beforeAll, expect, it } from 'vite-plus/test'
 
-import { call, openHarness, writeResult } from '../rig.ts'
+import { call, onBoth, openHarness, writeResult } from '../rig.ts'
 
 let page: Page, close: () => Promise<void>
 beforeAll(async () => { ({ page, close } = await openHarness()) })
@@ -14,7 +14,7 @@ afterAll(async () => close?.())
 // SHA-256 of packed I420, episode.COLOUR's rgb48le with a fourth channel of 65535 and both precisions of luma.
 const samples = JSON.parse(readFileSync(join(import.meta.dirname, '../golden/i420.json'), 'utf8')) as [string, number, string, string, string, string][]
 
-describe.for(['default', 'low-power'] as const)('native colour on %s', (power) => {
+onBoth('native colour', (power) => {
   const pattern = async (depth: 8 | 10) => {
     const r = await call(page, 'planeSamples', [power, undefined, 0, 1, depth, process.env.CADENCE_I420_BENCH === '1'])
     writeResult(`i420-${depth}-bit-${power}.json`, r)

@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { chromium } from 'playwright'
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test'
 
-import { rig, writeResult } from '../rig.ts'
+import { onBoth, POWERS, rig, writeResult } from '../rig.ts'
 import { caseOf, GOLDEN, ORDER_CASES } from './order-golden.ts'
 
 // The order of the modes on the card (src/gate/evidence.ts, src/wgsl/evidence.wgsl, src/gate/order.ts) against the
@@ -51,12 +51,12 @@ beforeAll(async () => {
 })
 afterAll(async () => { await page?.close(); await browser?.close() })
 
-it.for(['default', 'low-power'] as const)('native RGB channels match the full table on %s', async (power) => {
+it.for(POWERS)('native RGB channels match the full table on %s', async (power) => {
   const result = await page.evaluate((p) => (window.order.nativeChannels as typeof nativeChannels)(p), power)
   expect(result).toEqual({ errors: [0, 0], uncaptured: [] })
 })
 
-it.for(['default', 'low-power'] as const)('all 16 front counts stay independent through 256 and a partial group on %s', async (power) => {
+it.for(POWERS)('all 16 front counts stay independent through 256 and a partial group on %s', async (power) => {
   const r = await page.evaluate((p) => (window.order.frontCounts as typeof frontCounts)(p), power)
   expect(r.uncaptured).toEqual([])
   expect(r.counts).toEqual([
@@ -66,7 +66,7 @@ it.for(['default', 'low-power'] as const)('all 16 front counts stay independent 
   ])
 })
 
-it.for(['default', 'low-power'] as const)('counts inside and off even when the centre colours cannot decide on %s', async (power) => {
+it.for(POWERS)('counts inside and off even when the centre colours cannot decide on %s', async (power) => {
   const r = await page.evaluate((p) => (window.order.motionContrast as typeof motionContrast)(p), power)
   expect(r.uncaptured).toEqual([])
   const undecided = { inside: (1920 - 16) * 1080, proven: 0, follows: 0, off: 0 }
@@ -86,7 +86,7 @@ const LINES = 20 * 16
 const still = (power: 'default' | 'low-power', ...runs: Parameters<typeof stillGraphic>[1]) =>
   page.evaluate(([p, r]) => (window.order.stillGraphic as typeof stillGraphic)(p, r), [power, runs] as const)
 
-it.for(['default', 'low-power'] as const)('finds what keeps its place over a moving picture at two looks in a row on %s', async (power) => {
+it.for(POWERS)('finds what keeps its place over a moving picture at two looks in a row on %s', async (power) => {
   // 20 squares that always stand, 20 faint ones, 20 red ones and 20 under a faint pattern, 2 for the first two looks, 6 that fade, 20
   // small ones and 20 lines of one pixel. Carried by 2 px a look, a square shows its two sides beyond the camera's step, 16 pixels, and
   // beside them 12 of the ground, 4 where it fades. A small one shows too little then, and by 1 px none shows anything.
@@ -97,7 +97,7 @@ it.for(['default', 'low-power'] as const)('finds what keeps its place over a mov
   ], uncaptured: [] })
 })
 
-it.for(['default', 'low-power'] as const)('takes any mark at the only look of a short shot, and nothing without a look, on %s', async (power) => {
+it.for(POWERS)('takes any mark at the only look of a short shot, and nothing without a look, on %s', async (power) => {
   // The line that the camera carries would be marked here if the step were taken the wrong way.
   expect(await still(power, { step: 5, looks: 1 }, { step: 5, looks: 0 })).toEqual({ results: [
     { pixels: 91 * 28 + 20 * 14 + LINES + BAR + HIDDEN, blocks: 131 * 9 + BESIDE, row: 20, batches: [1], early: 0 },
@@ -105,7 +105,7 @@ it.for(['default', 'low-power'] as const)('takes any mark at the only look of a 
   ], uncaptured: [] })
 })
 
-it.for(['default', 'low-power'] as const)('finds what stands for half a second, at the looks of two batches too, on %s', async (power) => {
+it.for(POWERS)('finds what stands for half a second, at the looks of two batches too, on %s', async (power) => {
   // Ten looks, 10 frames apart: also the 7 squares at three looks in a row and the 5 at the last of one batch and the first of
   // the next. 5 frames apart two looks cover 9 frames, which are too few but for the 2 squares at the start.
   expect(await still(power, { step: 5, looks: 10 }, { step: 5, looks: 10, every: 5 })).toEqual({ results: [
@@ -114,36 +114,36 @@ it.for(['default', 'low-power'] as const)('finds what stands for half a second, 
   ], uncaptured: [] })
 })
 
-it.for(['default', 'low-power'] as const)('finds under a zoom what it carries by over a pixel a look on %s', async (power) => {
+it.for(POWERS)('finds under a zoom what it carries by over a pixel a look on %s', async (power) => {
   // 4 frames of 0.001 a pixel make 1.2 px at the column 300, left of which 4 of the row's 20 squares lie.
   const { results, uncaptured } = await still(power, { step: 0, zoom: 0.001 })
   expect(results[0]!.row).toBe(16)
   expect(uncaptured).toEqual([])
 })
 
-it.for(['default', 'low-power'] as const)('the stationary RGB test counts each changed pixel once on %s', async (power) => {
+it.for(POWERS)('the stationary RGB test counts each changed pixel once on %s', async (power) => {
   const r = await page.evaluate((p) => (window.order.colourStrips as typeof colourStrips)(p), power)
   expect(r).toEqual({ low: [3240, 0], high: [2160, 0], uncaptured: [] })
 })
 
-it.for(['default', 'low-power'] as const)('exact cell medians, signed zeros, counts and stale pixel rejection on %s', async (power) => {
+it.for(POWERS)('exact cell medians, signed zeros, counts and stale pixel rejection on %s', async (power) => {
   const r = await page.evaluate((p) => (window.order.cellMedians as typeof cellMedians)(p), power)
   expect(r).toEqual({ errors: [], uncaptured: [] })
 })
 
-it.for(['default', 'low-power'] as const)('reads whole shifts and shares a fractional lead across three fronts on %s', async (power) => {
+it.for(POWERS)('reads whole shifts and shares a fractional lead across three fronts on %s', async (power) => {
   const r = await page.evaluate((p) => (window.order.shiftedLight as typeof shiftedLight)(p), power)
   expect(r).toEqual({ errors: 0, sharedErrors: 0, length: 2 * 48 * 27 * 3, uncaptured: [] })
 })
 
-it.for(['default', 'low-power'] as const)('exact lighting grids with empty, 320-, 321- and 1600-pixel cells on %s', async (power) => {
+it.for(POWERS)('exact lighting grids with empty, 320-, 321- and 1600-pixel cells on %s', async (power) => {
   const r = await page.evaluate((p) => (window.order.lighting as typeof lighting)(p), power)
   expect(r.uncaptured).toEqual([])
   expect(r.host).toMatchObject({ errors: 0, reads: 2 })
   expect(r.device).toEqual({ errors: 0, reads: 1, counts: r.host.counts })
 })
 
-it.for(['default', 'low-power'] as const)('exact RGB noise ranks at crop, stride and percentile boundaries on %s', async (power) => {
+it.for(POWERS)('exact RGB noise ranks at crop, stride and percentile boundaries on %s', async (power) => {
   const r = await page.evaluate((p) => (window.order.noiseRanks as typeof noiseRanks)(p), power)
   expect(r.uncaptured).toEqual([])
   expect(r.host.lows).toEqual(r.expected)
@@ -172,7 +172,7 @@ describe.skipIf(!ORDER_CASES.includes('1877-30038'))('the integrated GPU\'s subs
   })
 })
 
-describe.skipIf(!ORDER_CASES.length).for(['default', 'low-power'] as const)('the order on %s', (power) => {
+onBoth('the order', (power) => {
   it.for(on(power, titled, SLOW))('%s: %s', { timeout: 1_800_000 }, async ([name]) => {
     const r = await evaluate(power, name, false) as Result
     writeResult(`order-${name}-${power}.json`, r)
@@ -241,4 +241,4 @@ describe.skipIf(!ORDER_CASES.length).for(['default', 'low-power'] as const)('the
     // (wire2, T4) named by the same 200 pixels' mean as the reference's tracks: the order held on every other shot
     if (!nearOf(r.order.share, caseOf(name).size)) expect(r.order.mine.order).toEqual(r.order.ref.order)
   })
-})
+}, ORDER_CASES.length > 0)

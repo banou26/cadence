@@ -6,7 +6,7 @@ import { chromium } from 'playwright'
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test'
 
 import { MOST_OUTPUTS } from '../../src/gate/card.ts'
-import { rig, writeResult } from '../rig.ts'
+import { onBoth, rig, writeResult } from '../rig.ts'
 import { caseOf, GATE_CASES } from './gate-golden.ts'
 import { allowed, ATTEMPTS, decisionAgainst, decisionOf, dragsOf, verdictOf, wordsOfCase } from './gate-verdict.ts'
 
@@ -107,7 +107,7 @@ describe.skipIf(!SUBSET.length)('the costs warmed on default', () => {
   })
 })
 
-describe.skipIf(!SUBSET.length).for(['default', 'low-power'] as const)('the attempt on %s', (power) => {
+onBoth('the attempt', (power) => {
   it.for(SUBSET.filter((n) => power === 'default' || LOW.includes(n)))('%s', { timeout: 1_800_000 }, async (name) => {
     const all = await evaluate(power, name, false)
     writeResult(`attempt-${name}-${power}.json`, { ...all, reads: undefined, rows: undefined })
@@ -120,4 +120,4 @@ describe.skipIf(!SUBSET.length).for(['default', 'low-power'] as const)('the atte
     if (c.stop === null) expect(stopped.cost.outputs).toBe(all.cost.outputs)
     else expect(stopped.cost.outputs - c['stopped outputs']).toBeLessThan(MOST_OUTPUTS)
   })
-})
+}, SUBSET.length > 0)

@@ -25,6 +25,7 @@ import { MADE_UP, madeUpAt, madeUpTrack, TWO, twoAt, twoTracks } from '../tests/
 import { PEAK, RECORD, TILES } from '../src/gate/drag.ts'
 import { compareCall, GOLDEN_TILE } from '../tests/gate/drag-compare.ts'
 import { parseShot } from './record.ts'
+import { golden, goldenGz, goldenJson } from './golden.ts'
 
 // The gate's page of the harness (slice 6, steps 4 and 5): the rows of a moved attempt made on the card
 // (src/gate/card.ts) beside the engine's outputs, fed a golden case of the reference's gate (web/tools/analysis.py gate,
@@ -48,19 +49,6 @@ type GateCase = {
   tracks: { model: string, support: number }[], masks: { outputs: number[], order: string[], bytes: number } | null,
   drags: { output: number, dragged: number, judged: number, tiles: number, offset: number }[],
 }
-
-const json = async <T>(url: string) => {
-  const r = await fetch(url)
-  if (!r.ok) throw new Error(`${url}: ${r.status}`)
-  return r.json() as Promise<T>
-}
-const bytes = async (url: string, start?: number, length?: number) => {
-  const r = await fetch(url, start === undefined ? {} : { headers: { Range: `bytes=${start}-${start + length! - 1}` } })
-  if (!r.ok) throw new Error(`${url}: ${r.status}`)
-  return new Uint8Array(await r.arrayBuffer())
-}
-const gunzip = async (b: Uint8Array) =>
-  new Uint8Array(await new Response(new Blob([b as BlobPart]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer())
 
 // per adapter: its device (its buffers, textures and query sets counted as they are made and destroyed: `ledger`), the
 // reference's table of values and the gate's measured costs, which carry from case to case as an analyst's would (the
@@ -103,7 +91,7 @@ const onCard = (power: Power) => {
     kept.set(power, (async () => {
       const g = await open(power)
       const ledger = counted(g)
-      const table = new Float32Array((await bytes('/golden/to_float.f32')).buffer)
+      const table = new Float32Array(await golden('to_float.f32'))
       return { g, table, costs: {} as Costs, ledger }
     })())
   }
@@ -124,10 +112,10 @@ const madeOn = (power: Power) => {
 
 /** A golden case's shot as the attempt takes it, and its case. */
 const shotOf = async (name: string) => {
-  const base = `/golden/gate/${name}`
-  const c = await json<GateCase>(`${base}/case.json`)
+  const base = `gate/${name}`
+  const c = await goldenJson<GateCase>(`${base}/case.json`)
   if (c.lead === null) throw new Error(`${name}: no lead`)
-  const f64 = new Float64Array((await bytes(`${base}/tracks.f64`)).buffer)
+  const f64 = new Float64Array(await golden(`${base}/tracks.f64`))
   const tracks: Track[] = c.tracks.map((t, i) => ({
     model: t.model as Track['model'], support: t.support, size: c.size, frames: c.count, matrices: f64.subarray(9 * c.count * i, 9 * c.count * (i + 1)),
   }))
@@ -139,7 +127,7 @@ const shotOf = async (name: string) => {
 export const goldenFrames = (base: string): Frames => ({
   range: async (from, to, store) => {
     for (let m = from; m < to; m++) {
-      const raw = new Uint16Array((await bytes(`${base}/frames.u16`, m * FRAME16, FRAME16)).buffer)
+      const raw = new Uint16Array(await golden(`${base}/frames.u16`, m * FRAME16, FRAME16))
       const rgba = new Uint16Array(W * H * 4)
       for (let i = 0, j = 0; i < W * H; i++, j += 3) {
         rgba[4 * i] = raw[j]!
@@ -203,9 +191,9 @@ export const gateCase = async (power: Power, name: string, only?: number, compar
   const moving = movingOf(shot.tracks)
   const ns = shot.instants.map((t) => nearest(t, c.count))
   const stored = new Set(compare ? c.masks?.outputs ?? [] : [])
-  const masks = c.masks ? await gunzip(await bytes(`${base}/masks.bits.gz`)) : undefined
+  const masks = c.masks ? new Uint8Array(await goldenGz(`${base}/masks.bits.gz`)) : undefined
   // (step 7) every call's tiles as the reference made them
-  const goldenTiles = compare && c.drags.length ? new Float32Array((await bytes(`${base}/drag.f32`)).buffer) : undefined
+  const goldenTiles = compare && c.drags.length ? new Float32Array(await golden(`${base}/drag.f32`)) : undefined
   const goldenOf = new Map(c.drags.map((d) => [d.output, d]))
 
   const compared: Stored[] = []
@@ -305,8 +293,8 @@ export const attemptCase = async (power: Power, name: string, stop: boolean) => 
  * whole instants, so the policy can be checked at several depths from the same run. */
 export const edgeCase = async (power: Power, set: string, number: number) => {
   const { g, table, costs, ledger } = await onCard(power)
-  const base = `/golden/cases/${set}/${number}`
-  const c = await json<{ record: unknown, fill: string, count: number }>(`${base}/case.json`)
+  const base = `cases/${set}/${number}`
+  const c = await goldenJson<{ record: unknown, fill: string, count: number }>(`${base}/case.json`)
   if (c.fill !== 'own') throw new Error(`${set} ${number}: the case needs the frame's own edge`)
   const record = parseShot(c.record)
   const { tracks, lead, tau } = record.moved!

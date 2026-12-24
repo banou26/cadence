@@ -4,7 +4,7 @@ import type { Browser, Page } from 'playwright'
 import { chromium } from 'playwright'
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test'
 
-import { rig, writeResult } from '../rig.ts'
+import { POWERS, rig, writeResult } from '../rig.ts'
 import { CASES } from './golden.ts'
 
 // (link2, Part A) The card under the chains, on both adapters: its arithmetic check of the analyst's start
@@ -41,7 +41,7 @@ describe('the card\'s arithmetic', () => {
   })
 
   // (wire2, H7) an error of the card during the check is a check that could not run, never one that failed
-  it.for(['default', 'low-power'] as const)('an error of the card during the check on %s: could not run, its words kept', { timeout: 60_000 }, async (power) => {
+  it.for(POWERS)('an error of the card during the check on %s: could not run, its words kept', { timeout: 60_000 }, async (power) => {
     const r = await call<Exact>('linkExact', power, 'fault')
     writeResult(`link-exact-fault-${power}.json`, r)
     expect(r.ran).toBe(false)
@@ -53,7 +53,7 @@ describe('the card\'s arithmetic', () => {
   })
 })
 
-describe.for(['default', 'low-power'] as const)('_vote on %s', (power) => {
+describe.for(POWERS)('_vote on %s', (power) => {
   it.for([false, true])('rejects a singular move only when the stripe votes for it, full luma %s', async (full) => {
     const steps = Array.from({ length: 3 }, () => ['hold', 1, 1, 1, 1])
     const r = await call('linkPrediction', power, full)

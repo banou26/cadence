@@ -1,7 +1,7 @@
 import type { Page } from 'playwright'
 
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test'
-import { call, openHarness, writeResult } from './rig.ts'
+import { call, openHarness, POWERS, writeResult } from './rig.ts'
 
 // (pin1, step 2) The pinned functions of src/wgsl/arithmetic.wgsl on the card it runs on (the `gpu` project: the rig's
 // default and low-power adapters; `gpu-local`: this Mac's GPU, through Playwright's Chromium):
@@ -138,7 +138,6 @@ fn againstSqrt(@builtin(global_invocation_id) g: vec3u) {
 }
 `
 
-const POWERS = ['default', 'low-power'] as const
 
 let page: Page, close: () => Promise<void>
 beforeAll(async () => { ({ page, close } = await openHarness()) }, 180_000)

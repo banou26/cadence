@@ -1,10 +1,10 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test'
+import { afterAll, beforeAll, expect, it } from 'vite-plus/test'
 
 import type { Page } from 'playwright'
 
 import { existsSync } from 'node:fs'
 
-import { call, openHarness, writeResult } from './rig.ts'
+import { call, onBoth, openHarness, writeResult } from './rig.ts'
 
 // The frame source (src/source) on the episodes, every frame it reads judged against the reference's own decode (the
 // thumbs of tools/clip.py, harness/frames.ts): the luma the card makes equals the host's to the bit, and over the
@@ -28,7 +28,7 @@ beforeAll(async () => {
 })
 afterAll(async () => close?.())
 
-describe.for(['default', 'low-power'] as const)('the source on %s', (power) => {
+onBoth('the source', (power) => {
   it.for([['ep-all', 'prefer-hardware'], ['h264-all', 'prefer-hardware'], ['h264-all', 'prefer-software']] as const)('%s %s: the luma made on the card equals the host\'s, every pixel, and the RGBA kept is the read', async ([clip, accel]) => {
     const answer = await call(page, 'sourceLuma', [clip, accel, power, [400, 401, 2000, 9001]], 120_000)
     writeResult(`source-luma-${clip}-${accel}-${power}.json`, answer)

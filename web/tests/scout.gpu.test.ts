@@ -4,7 +4,7 @@ import type { Page } from 'playwright'
 
 import { existsSync } from 'node:fs'
 
-import { call, chromeCommandLine, openHarness, writeResult } from './rig.ts'
+import { call, chromeCommandLine, onBoth, openHarness, writeResult } from './rig.ts'
 
 // The seed-free scout against the reference on its own luma: every number the card makes (the still test's percentiles,
 // threshold and counts, m4, freedom, the bound's counts, the identity's residual map) equal to the bit, on both GPUs.
@@ -34,7 +34,7 @@ beforeAll(async () => {
 })
 afterAll(async () => close?.())
 
-describe.for(['default', 'low-power'] as const)('the scout on %s', (power) => {
+onBoth('the scout', (power) => {
   it.for(CASES)('shot %i equals the reference', async (shot) => {
     const answer = await call(page, 'scoutCase', [shot, power, 1, 'measured', true], 300_000)
     writeResult(`scout-case-${shot}-${power}.json`, answer)

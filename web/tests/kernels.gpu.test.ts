@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test'
-import { call, openHarness, writeResult } from './rig.ts'
+import { call, onBoth, openHarness, POWERS, writeResult } from './rig.ts'
 
 // (pin1, step 3) The kernel words: each pinned kernel (src/wgsl/fft.wgsl's passes, crossCols and windowMeans; peaks.wgsl's
 // tiles, vertex and merge; maps.wgsl; luma16P in luma32.wgsl, i420.wgsl and small.wgsl), as the library compiles it, on
@@ -161,7 +161,6 @@ fn pin4(x: vec4f, z: f32) -> vec4f { return bitcast<vec4f>(bitcast<vec4u>(x) ^ v
   },
 }
 
-const POWERS = ['default', 'low-power'] as const
 /** (pin1, step 5b) the two modes of arithmetic.wgsl's switch: every kernel's words are the model's in both */
 const MODES = ['card', 'exact'] as const
 const KERNELS = ['fft', 'peaks', 'maps', 'luma', 'align', 'normal', 'pairs', 'identity', 'barrier'] as const
@@ -184,7 +183,7 @@ describe('the plants', () => {
   })
 })
 
-describe.for(POWERS)('the pinned kernels\' words on %s', (power) => {
+onBoth('the pinned kernels\' words', (power) => {
   describe.for(MODES)('with the switch on %s', (mode) => it.for(KERNELS)('%s: every word the model\'s', async (kernel) => {
     const plant = planted?.kernel === kernel ? planted : undefined
     const r = await call(page, 'kernelWords', [power, kernel, plant, mode], 240_000)

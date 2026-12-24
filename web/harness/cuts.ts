@@ -7,6 +7,7 @@ import { open, storage } from '../src/device.ts'
 import { feedOfMkv, urlBytes } from './mkv.ts'
 import { repairOf } from '../src/source/host.ts'
 import { frameSource } from '../src/source/index.ts'
+import { golden, goldenJson, goldenText } from './golden.ts'
 
 // The cut finder's page of the harness (cuts1): the scan on the card against the reference's golden ranges
 // (web/tools/analysis.py cuts and scan, served from $CADENCE_GOLDEN/cuts/), on the tab's own frames of a whole file, and
@@ -21,19 +22,7 @@ const gpu = (power: Power) => {
 
 const SM = 3 * 270 * 480 * 2, LUMA = 135 * 240 * 4
 
-const ranged = async (url: string, start: number, length: number) => {
-  const r = await fetch(url, { headers: { Range: `bytes=${start}-${start + length - 1}` } })
-  if (!r.ok) throw new Error(`${url}: ${r.status}`)
-  const b = await r.arrayBuffer()
-  if (b.byteLength !== length) throw new Error(`${url}: ${b.byteLength} bytes for ${length}`)
-  return b
-}
-const text = async (url: string) => {
-  const r = await fetch(url)
-  if (!r.ok) throw new Error(`${url}: ${r.status}`)
-  return r.text()
-}
-const lines = async <T>(url: string) => (await text(url)).split('\n').filter(Boolean).map((l) => JSON.parse(l) as T)
+const lines = async <T>(path: string) => (await goldenText(path)).split('\n').filter(Boolean).map((l) => JSON.parse(l) as T)
 
 type Logged = Pair & { n: number, offered?: Shift[], offset?: number, peaks?: Shift[], tops?: Shift[] }
 const NUMBERS = ['tells', 'unexplained', 'led', 'x', 'before', 'layout', 'lost', 'kept', 'cover'] as const
@@ -46,8 +35,8 @@ const maskOf = (hex: string) => Uint8Array.from({ length: 480 }, (_, i) => (pars
 
 /** The scan on the card fed the reference's small frames of a golden range: every class of "equal" of spec 2.1 counted. */
 const cutsGolden = async (range: string, power: Power, from = 0, count?: number) => {
-  const base = `/golden/cuts/${range}`
-  const meta = JSON.parse(await text(`${base}/range.json`)) as { first: number, count: number, cuts: number[] }
+  const base = `cuts/${range}`
+  const meta = await goldenJson<{ first: number, count: number, cuts: number[] }>(`${base}/range.json`)
   const pairs = await lines<Logged>(`${base}/pairs.jsonl`)
   const frames = await lines<{ n: number, own: string }>(`${base}/frames.jsonl`)
   const total = Math.min(count ?? meta.count, meta.count - from)
@@ -68,10 +57,10 @@ const cutsGolden = async (range: string, power: Power, from = 0, count?: number)
   // compared pair by pair (from > 0 compares the measurements alone)
   for (let k = from; k < from + total; k += CHUNK) {
     const m = Math.min(CHUNK, from + total - k)
-    const smalls = await ranged(`${base}/small.u16`, k * SM, m * SM)
-    const lumas = new Float32Array(await ranged(`${base}/luma.f32`, k * LUMA, m * LUMA))
+    const smalls = await golden(`${base}/small.u16`, k * SM, m * SM)
+    const lumas = new Float32Array(await golden(`${base}/luma.f32`, k * LUMA, m * LUMA))
     const lo = Math.max(k - 1, 0)
-    const surfaces = new Float32Array(await ranged(`${base}/surface.f32`, lo * LUMA, (k + m - 1 - lo) * LUMA))
+    const surfaces = new Float32Array(await golden(`${base}/surface.f32`, lo * LUMA, (k + m - 1 - lo) * LUMA))
     for (let j = 0; j < m; j++) {
       const n = k + j
       const v = await scan.push({ kind: 'small', data: new Uint16Array(smalls, j * SM, SM / 2) })
@@ -93,7 +82,7 @@ const cutsGolden = async (range: string, power: Power, from = 0, count?: number)
       // the peaks, their tops (41e39a5) and the shifts offered, each the reference's in its order
       if (JSON.stringify([meas.peaks, meas.tops, meas.offered]) !== JSON.stringify([p.peaks, p.tops, p.offered])) out.peaksOff.push({ n, mine: meas.peaks, ref: p.peaks!, tops: [meas.tops, p.tops!] })
       else {
-        const sc = new Float32Array(await ranged(`${base}/scores.f32`, p.offset! * 4, p.offered!.length * 480 * 4))
+        const sc = new Float32Array(await golden(`${base}/scores.f32`, p.offset! * 4, p.offered!.length * 480 * 4))
         for (let i = 0; i < sc.length; i++) {
           const d = Math.abs(scan.last.scores[i]! - sc[i]!)
           out.scoresLargest = Math.max(out.scoresLargest, d)
@@ -134,8 +123,8 @@ const cutsGolden = async (range: string, power: Power, from = 0, count?: number)
 /** `_small` of whole frames, `_two` and the four `_zoomed` maps of the golden range's chosen frames, against the
  * reference's, value by value. */
 const cutsUnits = async (range: string, power: Power) => {
-  const base = `/golden/cuts/${range}`
-  const meta = JSON.parse(await text(`${base}/range.json`)) as { fulls: number[], units: number[] }
+  const base = `cuts/${range}`
+  const meta = await goldenJson<{ fulls: number[], units: number[] }>(`${base}/range.json`)
   const g = await gpu(power)
   const on = await cutsOn(g, true)
   const differing = (a: ArrayLike<number>, b: ArrayLike<number>) => {
@@ -146,8 +135,8 @@ const cutsUnits = async (range: string, power: Power) => {
   const smalls = []
   for (const n of meta.fulls) {
     const pixels = 1080 * 1920
-    const data = new Uint16Array(await ranged(`${base}/full-${n}.u16`, 0, 3 * pixels * 2))
-    const want = new Uint16Array(await ranged(`${base}/small.u16`, n * SM, SM))
+    const data = new Uint16Array(await golden(`${base}/full-${n}.u16`, 0, 3 * pixels * 2))
+    const want = new Uint16Array(await golden(`${base}/small.u16`, n * SM, SM))
     on.give({ kind: 'full', data })
     await on.ops.frame(n)
     smalls.push({ n, source: 'full', ...differing(await on.peek.small(n), want) })
@@ -166,11 +155,11 @@ const cutsUnits = async (range: string, power: Power) => {
   }
   const units = []
   for (const n of meta.units) {
-    on.give({ kind: 'small', data: new Uint16Array(await ranged(`${base}/small.u16`, n * SM, SM)) })
+    on.give({ kind: 'small', data: new Uint16Array(await golden(`${base}/small.u16`, n * SM, SM)) })
     await on.ops.frame(n)
-    const two = differing(await on.peek.two(n), new Float32Array(await ranged(`${base}/units/two-${n}.f32`, 0, 480 * 4)))
+    const two = differing(await on.peek.two(n), new Float32Array(await golden(`${base}/units/two-${n}.f32`, 0, 480 * 4)))
     const zoomed = []
-    for (let j = 0; j < 4; j++) zoomed.push(differing(await on.peek.zoomed(n, j), new Float32Array(await ranged(`${base}/units/zoomed-${n}-${j}.f32`, 0, LUMA))))
+    for (let j = 0; j < 4; j++) zoomed.push(differing(await on.peek.zoomed(n, j), new Float32Array(await golden(`${base}/units/zoomed-${n}-${j}.f32`, 0, LUMA))))
     units.push({ n, two, zoomed })
     on.ops.keep([])
   }
@@ -182,14 +171,14 @@ const cutsUnits = async (range: string, power: Power) => {
  * each): each judged again on the card from those lumas, against the reference's own answer on the same lumas
  * (web/tools/analysis.py rejudge) and against the run's numbers (made from the lumas before their rounding). */
 const cutsStored = async (run: string, power: Power) => {
-  const base = `/golden/cuts/scan-${run}`
-  const doc = JSON.parse(await text(`${base}/pairs.json`)) as { columns: string[], rows: (number | null)[][], frames: number[] }
-  const again = JSON.parse(await text(`${base}/rejudged.json`)) as { rows: { n: number, back: number, tells: number, unexplained: number, led: number, lead: Shift | null, x: number, motion: unknown }[] }
+  const base = `cuts/scan-${run}`
+  const doc = await goldenJson<{ columns: string[], rows: (number | null)[][], frames: number[] }>(`${base}/pairs.json`)
+  const again = await goldenJson<{ rows: { n: number, back: number, tells: number, unexplained: number, led: number, lead: Shift | null, x: number, motion: unknown }[] }>(`${base}/rejudged.json`)
   const col = Object.fromEntries(doc.columns.map((c, i) => [c, i]))
   const at = new Map(doc.frames.map((f, i) => [f, i]))
   const g = await gpu(power)
   const on = await cutsOn(g)
-  const lumaOf = async (f: number) => Float32Array.from(new Float16Array(await ranged(`${base}/lumas.f16`, at.get(f)! * 32400 * 2, 32400 * 2)))
+  const lumaOf = async (f: number) => Float32Array.from(new Float16Array(await golden(`${base}/lumas.f16`, at.get(f)! * 32400 * 2, 32400 * 2)))
   const off: { n: number, field: string, mine: unknown, ref: unknown }[] = []
   const firstRule = (t: number, u: number) => t >= REF.TELLS && u >= REF.CUT
   let exact = 0, fromRun = 0

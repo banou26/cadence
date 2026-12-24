@@ -6,9 +6,9 @@ import type { PeaksOff } from './cuts-edge.ts'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { chromium } from 'playwright'
-import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test'
+import { afterAll, beforeAll, expect, it } from 'vite-plus/test'
 
-import { rig, writeResult } from '../rig.ts'
+import { onBoth, rig, writeResult } from '../rig.ts'
 import { offerOf } from '../../src/analyse/cuts.ts'
 import { onEdge } from './cuts-edge.ts'
 import { RANGES } from './cuts-golden.ts'
@@ -42,7 +42,7 @@ type Golden = {
   stats: { longestSubmit: number, longestGpu: number, gpu: Record<string, number> }, uncaptured: string[]
 }
 
-describe.for(['default', 'low-power'] as const)('the cut finder on %s', (power) => {
+onBoth('the cut finder', (power) => {
   it('sums the three channels of each pixel before pooling its luma', async () => {
     const result = await page.evaluate((adapter) => window.cuts.cutsLuma(adapter), power)
     expect(result).toEqual({ different: 0, values: 135 * 240, uncaptured: [] })

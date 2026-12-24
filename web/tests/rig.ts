@@ -1,12 +1,13 @@
 /// <reference types="node" />
 import type { Browser, Page } from 'playwright'
+import type { Power } from '../src/device.ts'
 
 import { spawn } from 'node:child_process'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { basename, dirname, join } from 'node:path'
 import { chromium, webkit } from 'playwright'
-import { expect } from 'vite-plus/test'
+import { describe, expect } from 'vite-plus/test'
 
 // What a gpu test needs: in the `gpu` project, from rig/run.sh, the Chrome it started (over CDP) and the dev server's
 // address; in the `gpu-local` project (CADENCE_GPU_LOCAL=1, a machine without the rig), a dev server and Playwright's
@@ -22,6 +23,15 @@ const need = (name: string) => {
 export const rig = () => ({ cdp: need('CADENCE_RIG_CDP'), url: need('CADENCE_RIG_URL'), pid: need('CADENCE_RIG_PID'), out: need('CADENCE_OUT') })
 /** Whether the harness is this process's own (the `gpu-local` project) rather than the rig's. */
 export const local = () => process.env.CADENCE_GPU_LOCAL === '1' && !process.env.CADENCE_RIG_CDP
+
+/** The graphics cards a check runs on: the rig's two, or the only one of a machine without the rig. */
+export const POWERS: readonly Power[] = local() ? ['default'] : ['default', 'low-power']
+/** A suite on both cards at once: each goes through the checks in turn, at its own pace. Skipped without `when`. */
+export const onBoth = (name: string, checks: (power: Power) => void, when = true) =>
+  // the outer suite keeps two such suites that follow each other apart, the inner one a card's checks
+  describe.skipIf(!when)(name, () => {
+    describe.concurrent.for(POWERS)('on %s', (power) => { describe.sequential('in turn', () => checks(power)) })
+  })
 
 // Chrome rewrites its own title, so /proc holds its arguments joined by spaces, not NULs
 export const chromeCommandLine = () => readFileSync(`/proc/${rig().pid}/cmdline`, 'utf8').split(/[\0 ]/).filter(Boolean)

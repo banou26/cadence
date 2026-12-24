@@ -12,6 +12,7 @@ import { matrixOf, moves } from '../src/record/track.ts'
 import { evidenceShader, frameWords, NO_NOISE, orderOn } from '../src/gate/evidence.ts'
 import { scale16Of, units16 } from '../src/source/host.ts'
 import { apartOf, finished, GRID, leadOf, meanOf, noisePairs, orderOf, shareOf, speedOf, stepBetween, stepOf } from '../src/gate/order.ts'
+import { golden, goldenJson } from './golden.ts'
 
 // The order's page of the harness (order1, slice 5): the order of the modes held to the reference's golden shots
 // (web/tools/analysis.py order, served from $CADENCE_GOLDEN/order/): tau and every sampled frame's front count made on
@@ -23,17 +24,6 @@ const gpu = (power: Power) => {
   if (!gpus.has(power)) gpus.set(power, open(power))
   return gpus.get(power)!
 }
-const json = async <T>(url: string) => {
-  const r = await fetch(url)
-  if (!r.ok) throw new Error(`${url}: ${r.status}`)
-  return r.json() as Promise<T>
-}
-const bytes = async (url: string, start?: number, length?: number) => {
-  const r = await fetch(url, start === undefined ? {} : { headers: { Range: `bytes=${start}-${start + length! - 1}` } })
-  if (!r.ok) throw new Error(`${url}: ${r.status}`)
-  return r.arrayBuffer()
-}
-
 /** A golden case of `analysis.py order`, as its case.json has it. */
 export type OrderCase = {
   run: string, shot: number, frames: [number, number], n: number, size: [number, number], lead: number | null, tau: number | null,
@@ -56,13 +46,13 @@ const largest = (a: Matrix, b: number[]) => Math.max(...a.map((v, i) => Math.abs
  * and luma): link1's chains and link3's tracks on the card, as harness/tracks.ts `tracksOwn` makes them. */
 const ownTracks = async (g: Gpu, name: string): Promise<Track[]> => {
   const CELLS = 32400, FRAME16 = W * H * 2, FRAME32 = W * H * 4
-  const base = `/golden/link/${name}`
+  const base = `link/${name}`
   type LinkCase = { n: number, stride: number, tau: number, strict: boolean, linked: number, pairs: { matrices: number[][], models: string[], supports: number[], decisive: number }[] }
-  const c = await json<LinkCase>(`${base}/case.json`)
+  const c = await goldenJson<LinkCase>(`${base}/case.json`)
   const frames: GPUBuffer[] = [], f32s: GPUBuffer[] = []
-  for (let k = 0; k < c.n; k++) frames.push(storage(g.device, new Uint8Array(await bytes(`${base}/luma.f16`, k * FRAME16, FRAME16))))
-  for (let k = 0; k < c.n; k++) f32s.push(storage(g.device, new Uint8Array(await bytes(`${base}/luma.f32`, k * FRAME32, FRAME32))))
-  const arrays = new Float32Array(await bytes(`${base}/arrays.f32`))
+  for (let k = 0; k < c.n; k++) frames.push(storage(g.device, new Uint8Array(await golden(`${base}/luma.f16`, k * FRAME16, FRAME16))))
+  for (let k = 0; k < c.n; k++) f32s.push(storage(g.device, new Uint8Array(await golden(`${base}/luma.f32`, k * FRAME32, FRAME32))))
+  const arrays = new Float32Array(await golden(`${base}/arrays.f32`))
   const decisive = (q: number, k: number) => arrays.subarray(c.pairs[q]!.decisive + k * CELLS, c.pairs[q]!.decisive + (k + 1) * CELLS)
   const pairs = c.pairs.map((p) => ({ matrices: p.matrices, supports: p.supports }))
   const chainCard = await cardOn(g, Array.from({ length: c.linked }, (_, q) => frames[q * c.stride]!), c.tau, decisive)
@@ -89,13 +79,13 @@ const ownTracks = async (g: Gpu, name: string): Promise<Track[]> => {
  * timestamp-query (wire2, H4: by the wall). */
 const orderCase = async (power: Power, name: string, own = false, stamps = true) => {
   const g = stamps ? await gpu(power) : { ...await gpu(power), timestamps: false }
-  const base = `/golden/order/${name}`
-  const c = await json<OrderCase>(`${base}/case.json`)
-  const tracks = own ? await ownTracks(g, name) : tracksOf(c, new Float64Array(await bytes(`${base}/tracks.f64`)))
-  const table = new Float32Array(await bytes('/golden/to_float.f32'))
+  const base = `order/${name}`
+  const c = await goldenJson<OrderCase>(`${base}/case.json`)
+  const tracks = own ? await ownTracks(g, name) : tracksOf(c, new Float64Array(await golden(`${base}/tracks.f64`)))
+  const table = new Float32Array(await golden('to_float.f32'))
   const t0 = performance.now()
   const buffers = new Map<number, GPUBuffer>()
-  for (const [i, q] of c.kept.entries()) buffers.set(q, storage(g.device, frameWords(new Uint16Array(await bytes(`${base}/frames.u16`, i * FRAME, FRAME)))))
+  for (const [i, q] of c.kept.entries()) buffers.set(q, storage(g.device, frameWords(new Uint16Array(await golden(`${base}/frames.u16`, i * FRAME, FRAME)))))
   const upload = performance.now() - t0
   const frame = (q: number) => {
     const b = buffers.get(q)

@@ -16,6 +16,7 @@ import { estimateOf, searchOf } from '../src/link/solve.ts'
 import { alignmentTimes, alignOn } from '../src/link/measure.ts'
 import { partsOf, tracksOn } from '../src/link/tracks.ts'
 import { IDENTITY_MATRIX, shift } from '../src/seeds/host.ts'
+import { golden, goldenJson } from './golden.ts'
 
 // The tracks' page of the harness (link2, slice 4): the tab's tracks held to the reference's golden shots (web/tools/
 // analysis.py tracks, served from $CADENCE_GOLDEN/link/): every card measurement fed the reference's inputs
@@ -28,16 +29,6 @@ const gpus = new Map<Power, Promise<Gpu>>()
 const gpu = (power: Power) => {
   if (!gpus.has(power)) gpus.set(power, open(power))
   return gpus.get(power)!
-}
-const json = async <T>(url: string) => {
-  const r = await fetch(url)
-  if (!r.ok) throw new Error(`${url}: ${r.status}`)
-  return r.json() as Promise<T>
-}
-const ranged = async (url: string, start: number, length: number) => {
-  const r = await fetch(url, { headers: { Range: `bytes=${start}-${start + length - 1}` } })
-  if (!r.ok) throw new Error(`${url}: ${r.status}`)
-  return r.arrayBuffer()
 }
 const post = async (name: string, body: string) => {
   const r = await fetch(`/out/${name}`, { method: 'POST', body })
@@ -67,16 +58,16 @@ const centre = (m: number[]) => { const d = m[6]! * 959.5 + m[7]! * 539.5 + m[8]
 /** A golden shot loaded: the reference's tracks and case, every frame's f16 luma on the card, the f32 luma a frame at a
  * time when asked (kept), the blobs. */
 const load = async (g: Gpu, name: string) => {
-  const base = `/golden/link/${name}`
-  const doc = await json<Doc>(`${base}/tracks.json`)
-  const c = await json<LinkCase>(`${base}/case.json`)
-  const blobs = new Float32Array(await (await fetch(`${base}/tracks.f32`)).arrayBuffer())
+  const base = `link/${name}`
+  const doc = await goldenJson<Doc>(`${base}/tracks.json`)
+  const c = await goldenJson<LinkCase>(`${base}/case.json`)
+  const blobs = new Float32Array(await golden(`${base}/tracks.f32`))
   const frames: GPUBuffer[] = []
-  for (let k = 0; k < doc.n; k++) frames.push(storage(g.device, new Uint8Array(await ranged(`${base}/luma.f16`, k * FRAME16, FRAME16))))
+  for (let k = 0; k < doc.n; k++) frames.push(storage(g.device, new Uint8Array(await golden(`${base}/luma.f16`, k * FRAME16, FRAME16))))
   const f32s = new Map<number, GPUBuffer>()
   const fetched = new Map<number, Promise<void>>()
   const want = async (q: number) => {
-    if (!fetched.has(q)) fetched.set(q, ranged(`${base}/luma.f32`, q * FRAME32, FRAME32).then((b) => { f32s.set(q, storage(g.device, new Uint8Array(b))) }))
+    if (!fetched.has(q)) fetched.set(q, golden(`${base}/luma.f32`, q * FRAME32, FRAME32).then((b) => { f32s.set(q, storage(g.device, new Uint8Array(b))) }))
     await fetched.get(q)
   }
   const pairs: TrackPair[] = c.pairs.map((p) => ({ matrices: p.matrices, models: p.models, supports: p.supports }))
@@ -154,7 +145,7 @@ const tracksParts = async (power: Power, name: string) => {
   if (!recorded.ok && (await fetch(`/golden/link/${name}/spread.json`)).ok) throw new Error(`${name}: spread.json without holds.json: web/tools/analysis.py spread writes both`)
   if (recorded.ok) {
     const hs = (await recorded.json() as { holds: { q: number, region: number, m: number[], out: number }[] }).holds
-    const hb = new Float32Array(await (await fetch(`/golden/link/${name}/holds.f32`)).arrayBuffer())
+    const hb = new Float32Array(await golden(`link/${name}/holds.f32`))
     for (const h of hs) {
       out.holds++
       const v = await tr.ops.holds(h.q, card.put(hb.slice(h.region, h.region + CELLS)), h.m)
@@ -230,7 +221,7 @@ const tracksOwn = async (power: Power, name: string) => {
   const g = await gpu(power)
   const L = await load(g, name)
   for (let q = 0; q < L.doc.n; q++) await L.want(q)
-  const arrays = new Float32Array(await (await fetch(`/golden/link/${name}/arrays.f32`)).arrayBuffer())
+  const arrays = new Float32Array(await golden(`link/${name}/arrays.f32`))
   const decisive = (q: number, k: number) => arrays.subarray(L.c.pairs[q]!.decisive + k * CELLS, L.c.pairs[q]!.decisive + (k + 1) * CELLS)
   // the chains on the linked frames (every stride-th), as link1's card reads them
   const linked = Array.from({ length: L.c.linked }, (_, q) => L.frames[q * L.c.stride]!)
@@ -357,7 +348,7 @@ const tracksTab = async (power: Power, file: string, a: number, b: number) => {
 // ?show=all or ?show=<case>: each golden shot's lead moving track, its path (the frame's centre under its matrices)
 // over the shot, the reference's in grey and the tab's in green (computed on the default adapter as the page opens)
 const show = async (which: string) => {
-  const names = which === 'all' ? await json<string[]>('/golden/link/tracks-index.json') : [which]
+  const names = which === 'all' ? await goldenJson<string[]>('link/tracks-index.json') : [which]
   for (const name of names) {
     const box = document.createElement('div')
     box.style.margin = '12px'
@@ -365,7 +356,7 @@ const show = async (which: string) => {
     box.append(h)
     document.body.append(box)
     const r = await tracksWhole('default', name)
-    const doc = await json<Doc>(`/golden/link/${name}/tracks.json`)
+    const doc = await goldenJson<Doc>(`link/${name}/tracks.json`)
     const lead = doc.tracks.findIndex((t) => t.model !== 'identity')
     h.textContent = `${name}: frames ${doc.frames[0]} to ${doc.frames[1]}, ${r.count[1]} tracks of the reference, ${r.count[0]} of the tab; lead ${lead < 0 ? 'none' : doc.tracks[lead]!.model}`
     if (lead < 0) continue

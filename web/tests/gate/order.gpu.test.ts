@@ -228,7 +228,7 @@ onBoth('the order', (power) => {
     // (wire2, T4) named by the same 200 pixels' mean as the reference's tracks: the order held on every other shot
     if (!nearOf(r.order.share, caseOf(name).size)) expect(r.order.mine.order).toEqual(r.order.ref.order)
   })
-}, ORDER_CASES.length > 0)
+})
 
 // (wire2, H4) every band sized by its measured time on any card: without timestamp-query by the wall of its awaited
 // submit; the counts the same. One card after the other: the other's work in the page would count into that wall.

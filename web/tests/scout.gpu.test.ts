@@ -42,10 +42,7 @@ onBoth('the scout', (power) => {
     expect(answer.verdict).toBe(VERDICTS[shot])
     expect(answer.differences).toEqual([{}])
     expect(answer.r0?.differing).toBe(0)
-    if (power === 'low-power') {
-      expect(answer.longestStamped).toBeLessThan(100)
-      expect(answer.longestGpu).toBeLessThan(60)
-    }
+    if (power === 'low-power') expect(answer.longestGpu).toBeLessThan(60)
   })
 })
 

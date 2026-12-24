@@ -243,4 +243,4 @@ onBoth('the tracks', (power) => {
     expect(r.after.reads - r.before.reads).toBeGreaterThan(0)
     if (power === 'low-power') expect(r.after.longestGpu).toBeLessThan(100)
   })
-}, TRACK_CASES.length > 0)
+})

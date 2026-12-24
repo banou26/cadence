@@ -195,7 +195,7 @@ onBoth('the shadow', (power) => {
     expect(r.judged.reason).toMatch(/^layers are switched off: \d+\.\d\d% of the frame holds still over one moving track$/)
     expect(r.judged.tracks.map((t) => t.model)).toEqual(['identity', 'translation'])
   })
-}, have)
+})
 
 // (slice 6, step 8b) The tab's own gate of a shot in the shadow (shadow.ts `gateShot`), as the analyst asks it, on two
 // golden shots of the reference episode (run 1898's gate cases, out/agents/wire3/golden/gate): 1898-40 (frames 5107 to
@@ -264,4 +264,4 @@ onBoth('(step 8b) the gate in the shadow', (power) => {
       if (power === 'low-power') expect(c!.longestGpu).toBeLessThan(100)
     })
   }
-}, have)
+})

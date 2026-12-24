@@ -26,11 +26,12 @@ export const local = () => process.env.CADENCE_GPU_LOCAL === '1' && !process.env
 
 /** The graphics cards a check runs on: the rig's two, or the only one of a machine without the rig. */
 export const POWERS: readonly Power[] = local() ? ['default'] : ['default', 'low-power']
-/** A suite on both cards at once: each goes through the checks in turn, at its own pace. Skipped without `when`. */
-export const onBoth = (name: string, checks: (power: Power) => void, when = true) =>
+/** A suite on both cards at once: each goes through the checks in turn, at its own pace. What it holds to the page's clock
+ * belongs in a plain suite: the other card's work in the page counts into that. */
+export const onBoth = (name: string, checks: (power: Power) => void) =>
   // The outer suite keeps two such suites that follow each other apart, the inner one a card's checks. Vitest 4.1 forgets
   // the flag of `describe.concurrent.for`, not the option.
-  describe.skipIf(!when)(name, () => {
+  describe(name, () => {
     describe.for(POWERS)('on %s', { concurrent: true }, (power) => { describe.sequential('in turn', () => checks(power)) })
   })
 

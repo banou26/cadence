@@ -5,7 +5,7 @@ import type { Page } from 'playwright'
 import { existsSync } from 'node:fs'
 
 import { png } from './png.ts'
-import { caseOf, EDGE_SHOTS, haveCase, OWN_SHOTS } from './cases.ts'
+import { caseOf, EDGE_SHOTS, OWN_SHOTS } from './cases.ts'
 import { call, onBoth, openHarness, writeResult } from './rig.ts'
 
 // The tab's first pictures (src/render) held to the golden cases the reference writes (tools/record.py case), fed the
@@ -163,7 +163,7 @@ onBoth('the frame’s own edge', (power) => {
       }
     }
   })
-}, OWN_SHOTS.some(([set, n]) => haveCase(set, n)))
+})
 
 // follow1: the border's judging counts the ring it should (RING outer pixels of frame n along each side, those inside
 // the frame tried): a ring of 7 left every case's outputs equal on the four cases tried, so its counts are held here, on

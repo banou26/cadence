@@ -120,4 +120,4 @@ onBoth('the attempt', (power) => {
     if (c.stop === null) expect(stopped.cost.outputs).toBe(all.cost.outputs)
     else expect(stopped.cost.outputs - c['stopped outputs']).toBeLessThan(MOST_OUTPUTS)
   })
-}, SUBSET.length > 0)
+})

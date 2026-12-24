@@ -17,9 +17,6 @@ onBoth('two checks', (power) => {
 onBoth('the next suite', (power) => {
   it('comes after both cards', () => { said.push(`next on ${power}`) })
 })
-onBoth('without what it needs', () => {
-  it('does not run', () => { said.push('never') })
-}, false)
 
 afterAll(() => {
   for (const power of POWERS) expect(said.filter((s) => s.startsWith(power))).toEqual([`${power} 1`, `${power} 1 done`, `${power} 2`])

@@ -14,7 +14,7 @@ import { H, W } from '../../src/host.ts'
 import { NEAR32 } from '../../src/render/host.ts'
 import { nearest } from '../../src/record/timeline.ts'
 import { onBoth, POWERS, rig, writeResult } from '../rig.ts'
-import { EDGE_SHOTS, haveCase } from '../cases.ts'
+import { EDGE_SHOTS } from '../cases.ts'
 import { fit, scenes } from './seam-fit.ts'
 import { REAL_GOLDEN, realInputs, realOf } from './policy-real.ts'
 import { DRAGGED, JUDGED } from '../../src/gate/moved.ts'
@@ -259,7 +259,7 @@ onBoth('the open edge', (power) => {
     // the card's own time: beside other jobs the page heard of 74 ms of work after 175
     if (power === 'low-power') expect(cost.longestGpu).toBeLessThan(100)
   })
-}, EDGE_SHOTS.some(([set, n]) => haveCase(set, n)))
+})
 
 const evaluate = async (power: string, name: string, compare = true, band?: number, bare = false) =>
   await page.evaluate(([p, n, c, b, x]) => (window as unknown as { gate: { gateCase: (p: string, n: string, o: undefined, c: boolean, b?: number, x?: boolean) => Promise<unknown> } }).gate.gateCase(p, n, undefined, c, b, x), [power, name, compare, band, bare] as const) as Result
@@ -369,7 +369,7 @@ onBoth('the border and whole-frame rows', (power) => {
     const cost = judged(power, name, r)
     if (power === 'low-power') expect(cost.longestGpu).toBeLessThan(100)
   })
-}, SUBSET.length > 0)
+})
 
 onBoth('the passes in bands of BAND rows', (power) => {
   it.for(BANDED.filter((n) => SUBSET.includes(n) && (power === 'default' || BANDED_LOW.includes(n))))('%s', { timeout: 1_800_000 }, async (name) => {
@@ -388,7 +388,7 @@ onBoth('the passes in bands of BAND rows', (power) => {
     expect(cost.encoded.drag ?? 0).toBeGreaterThanOrEqual(cost.calls * Math.ceil(TILES / BAND))
     if (power === 'low-power') expect(cost.longestGpu).toBeLessThan(100)
   })
-}, SUBSET.length > 0)
+})
 
 /** The difference of two runs (with proofs, with none) moves with the machine's load: 0.17 to 0.29 a proof over three
  * runs of the same code, once -0.02. So it is printed as a measurement and held only to a coarse line: a proof with an

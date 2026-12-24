@@ -483,8 +483,7 @@ No single score sees everything, so a change is judged on all of them together.
   reading found, `a part read in place on screen`. As every hold, a hold by `still` takes the output out of the running
   `torn twice` and `carried lasting` of the rows after it, which read only the outputs shown: an output another check
   would hold can be held by `still` instead (1908-s458: 12 holds said by `still`, 56 held with and without it), so the
-  holds `still` says are not the holds it adds. A record of a run whose policy sets `still` or `apart_share` is not read
-  by the browser's record yet (`web/src/record`'s `parsePolicy` refuses a field it does not know).
+  holds `still` says are not the holds it adds.
 - **Torn edges**: under held drawings, the rows a front on a moving track brings in from outside frame n that no
   reading of the other frame around the instant holds within 24 codes (`border blob`). Where no frame of its drawing
   shows them the render keeps the front's pixels there unmoved (4.4): s1-day-pan reads up to 225 (output 41: a band

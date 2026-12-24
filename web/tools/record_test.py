@@ -228,14 +228,6 @@ class Card(unittest.TestCase):
         self.assertEqual(got.stdout.strip(), 'expandable_segments:True', got.stderr)
 
 
-def browser_policy() -> list[str]:
-    """The names of web/src/record/index.ts POLICY, in order: its parsePolicy refuses any other (`has an unknown field`)."""
-    source = (Path(__file__).parent.parent / 'src' / 'record' / 'index.ts').read_text()
-    checks = source.split('export const CHECKS = [', 1)[1].split(']', 1)[0]
-    rest = source.split('const POLICY = [...CHECKS, ', 1)[1].split(']', 1)[0]
-    return [k.strip().strip("'") for k in (checks + ',' + rest).split(',') if k.strip()]
-
-
 class OlderSnapshot(unittest.TestCase):
     def test_a_snapshot_without_written_writes_every_field_and_one_without_a_policy_none(self):
         import dataclasses
@@ -252,8 +244,8 @@ class OlderSnapshot(unittest.TestCase):
 class TheReferencesDefault(unittest.TestCase):
     """The reference of this tree (src): since still1 (19 Dec) cli.Policy has 14 fields where a DEFAULT run writes 12
     (`cli.written`: `still` and `apart_share` only where they differ from DEFAULT). Read through `asdict`, --readings
-    refused every run, --regate wrote a policy the browser's parsePolicy refuses, and analysis.py `policy` wrote files
-    that policy-real.test.ts and file_differences refuse."""
+    refused every run, --regate wrote a policy with two fields more, and analysis.py `policy` wrote files that
+    policy-real.test.ts and file_differences refuse."""
 
     @classmethod
     def setUpClass(cls):
@@ -316,10 +308,6 @@ class TheReferencesDefault(unittest.TestCase):
         self.assertEqual(R.policy_document(cli, 'today', cli.TODAY)['edge'], 'keep')
         file = doc() | {'policy': R.policy_document(cli, 'default', cli.DEFAULT)}
         self.assertEqual(R.file_differences(file, shot(), RUN, '6ba9f99', [-0.4, 0.0, 0.4, 0.8], R.default_policy(cli)), [])
-
-    def test_a_regate_records_policy_has_exactly_the_browsers_twelve_names(self):
-        self.assertEqual(len(browser_policy()), 12)
-        self.assertEqual(list(R.default_policy(self.cli)), browser_policy())
 
 
 ROOT = os.environ.get('CADENCE_POLICY_GOLDEN')

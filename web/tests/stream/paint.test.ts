@@ -32,6 +32,12 @@ const recordingDisplay = (events: string[] = [], transfers: number[] = []) => {
   return r
 }
 
+/** A camera that moves a pixel to the left every frame. */
+const pan = (count: number) => Float64Array.from(Array.from({ length: count }, (_, n) => [1, 0, n, 0, 1, 0, 0, 0, 1]).flat())
+/** How many of the drawings written to the card keep a thin strip of their own at a side (tests/render/calls.test.ts). */
+const ownSides = (writes: [unknown, number, unknown, ...unknown[]][]) => writes.filter(([, at, data]) =>
+  at === 0 && data instanceof ArrayBuffer && (new Uint32Array(data)[8 + 11]! & 15) > 0).length
+
 describe('the frames for a checked output', () => {
   it('reads the exact lookahead for a fresh pan and advances it by one picture at a time', () => {
     let through = -1
@@ -321,6 +327,15 @@ describe('the frames for a checked output', () => {
       } finally { painter.destroy() }
     })
 
+    it('keeps the thin strip that a moved drawing leaves at the edge', async () => {
+      const { device, painter, pan: shown } = await open({ tracks: [{ model: 'translation', size: [1080, 1920], matrices: pan(24), support: 1, frames: 24 }] })
+      const writes = vi.spyOn(device.queue, 'writeBuffer')
+      try {
+        await shown.draw(1)
+        expect(ownSides(writes.mock.calls)).toBeGreaterThan(0)
+      } finally { painter.destroy() }
+    })
+
     it('marks a graphic that keeps its place in every drawing it prepares, and mends the outputs between them', async () => {
       const matrices = Float64Array.from(Array.from({ length: 24 }, (_, n) => [1, 0, 3 * n, 0, 1, 0, 0, 0, 1]).flat())
       // Output 2 is held: a copy of the source picture. Output 3 still needs the marks of their drawing.
@@ -424,21 +439,25 @@ describe('the frames for a checked output', () => {
     })
     const shot = (index: number): PlaybackShot => {
       const { frames, core } = pieceAt(13, index, 396, 'cut')!
+      const count = frames[1] - frames[0] + 1
       return { frames, ...outputSpan(core, 0, false), verdict: 'moved',
-        moved: { tau: 0.01, lead: 0, tracks: [{ model: 'identity', size: [1080, 1920], support: 1, frames: frames[1] - frames[0] + 1 }] } }
+        moved: { tau: 0.01, lead: 0, tracks: [{ model: 'translation', size: [1080, 1920], matrices: pan(count), support: 1, frames: count }] } }
     }
+    const writes = vi.spyOn(g.device.queue, 'writeBuffer')
     const painter = await paintOn(g, size)
     try {
-      const pan = (await painter.begin(s, shot(0), undefined, true))!
-      expect(pan.follow(shot(2))).toBe(false)
+      const shown = (await painter.begin(s, shot(0), undefined, true))!
+      expect(shown.follow(shot(2))).toBe(false)
       for (let i = 0; i < 4; i++) {
         const part = shot(i)
-        if (i) expect(pan.follow(part)).toBe(true)
+        if (i) expect(shown.follow(part)).toBe(true)
+        writes.mockClear()
         for (let k = part.first; k < part.first + part.outputs; k++) {
           if (k === part.first || k === part.first + part.outputs - 1) {
-            expect((await pan.draw(k))?.frame).toBe(Math.floor(k * 2 / 5 + 0.5))
-          } else await pan.prime(k)
+            expect((await shown.draw(k))?.frame).toBe(Math.floor(k * 2 / 5 + 0.5))
+          } else await shown.prime(k)
         }
+        expect(ownSides(writes.mock.calls), `section ${i}`).toBeGreaterThan(0)
       }
       expect(read).toEqual(Array.from({ length: 384 }, (_, i) => i + 13))
       expect(bases).toEqual([96, 192, 336])

@@ -969,6 +969,18 @@ it('converts a refused shot again after a seek and forgets the refusal there', a
   expect(sent.some((m) => m.type === 'original')).toBe(false)
 })
 
+it('returns to the original when the graphics device is lost', async () => {
+  const lost = Promise.withResolvers<void>()
+  mock.device.mockResolvedValueOnce({ device: { lost: lost.promise, addEventListener: vi.fn(), destroy: vi.fn() } })
+  const { handle, sent } = setup()
+  handle(fragment(0, 73))
+  await nextTurn()
+  expect(sent.some((m) => m.type === 'original')).toBe(false)
+  lost.resolve()
+  await nextTurn()
+  expect(sent.filter((m) => m.type === 'original')).toEqual([{ type: 'original', reason: 'The graphics device was lost.' }])
+})
+
 it.for(['prime', 'draw'] as const)('still ends the run on any other error from the display %s', async (step) => {
   mock[step].mockRejectedValue(new Error('device failed'))
   const { handle, sent, frames } = setup()

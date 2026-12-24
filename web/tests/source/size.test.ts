@@ -27,6 +27,11 @@ it('fits 8K to an exact two-to-one grid and leaves a picture that fits the whole
   expect(size(4096, 2048)).toEqual({ width: 4096, height: 2048 })
 })
 
+it('gives a picture whose pixels are not square the size it is shown at', () => {
+  expect(displaySize({ codec: 'avc1', codedWidth: 720, codedHeight: 480, displayAspectWidth: 720, displayAspectHeight: 540 }))
+    .toEqual({ width: 720, height: 540 })
+})
+
 it('calls a picture small when a side at least doubles and neither shrinks', () => {
   const small = (width: number, height: number) => smallPicture({ width, height })
   for (const [w, h] of [[960, 540], [960, 1080], [1920, 540], [360, 640]] as const) expect(small(w, h)).toBe(true)

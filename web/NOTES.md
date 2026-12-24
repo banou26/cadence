@@ -12261,3 +12261,35 @@ to make every card choose exactly alike, which ended with its fifth step.
 bytes (205,510 to 193,255 with gzip), and a first visit saves about 7 ms on the Mac.
 The models moved to [harness](harness), and both comparisons are still made on
 every card by [tests/pinned.gpu.test.ts](tests/pinned.gpu.test.ts).
+
+## What the first pan waits for, and shots of nine motions, 25 December 2026
+
+Sixty-seven real shots of five episodes were timed step by step on a full desktop with an RTX 5090, weighted by whole plays.
+The search of shots that stand still takes 29 percent of the analysis, the tracks 23 and the chains 17.5. The chains mostly
+wait: up to 1,270 questions to the card for one shot, 5 to 6 ms each, while the card works 2 percent of that time.
+
+Every start and every far jump has a new worker and a new device, so the first pan there also waits for its programs:
+3.0 of its 8.6 s, 2.4 of them in the stages after the search. Those are now made while its first stages run
+([compile.ts](src/analyse/compile.ts)). Made beside the scan, they slowed it down on a busy machine and cost the page
+refreshes of the screen, and most often no pan follows a scan.
+
+All 130 programs asked for at once cost the page 82 refreshes of the screen in the 2.5 s after a jump, although a worker asks
+and `createComputePipelineAsync` does not wait. The original video stutters visibly then. With at most four under way at a
+time it was 2 refreshes, and all were ready after 2.9 s, on 4 threads as on 8. The limit holds for every program the engine
+makes (`compute` in [device.ts](src/device.ts)).
+
+In 22 pairs of runs against alpha.13 the first pan's own work took 1.3 s less, its verdict came 0.9 s sooner, and the page
+lost 45 refreshes in place of 70.
+
+A shot of more than eight separate motions is refused by its number of tracks. It was still followed to its end, for up to 38 s,
+and the pans after it came too late. The solver now stops at the ninth motion that cannot join another. A join solves a
+track again and could have brought a few of these shots back under the limit, so they are refused all the same: seeing them
+through would cost every such shot the full time again.
+
+Forty-one real shots of five series gave the same decision and the same held pictures as alpha.13, and the same numbers at
+every stage, but for four of over eight motions. Those stay original in both, one of them with another reason.
+
+Looked at and left: several chains side by side (exact, but only a quarter fewer questions for much more code), tracks side by
+side (each depends on the ones before it), two shots at once, a cheap look that says which shots pan, and fewer tiles in the
+check of dragged detail (3 percent). A player that loads 60 s ahead in place of 30 would bring the most: by the laptop's
+times 62 percent of the seconds in pans are ready in time then, 48 today.

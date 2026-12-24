@@ -27,6 +27,11 @@ export const GRAPHIC = 256
 /** The step of a track from frame n to n + 1 (M(n + 1) M(n)^-1). */
 export const stepOf = (track: Track, n: number) => mul(matrixOf(track, n + 1), inv3(matrixOf(track, n)))
 
+/** Whether a shot that Auto leaves original may still have the frame checks, under a motion limit of Keep or the viewer's
+ * own: only with a lead clearly over the order's bounds, 0.6 px a frame and 0.6% of the frame. Not measured. */
+export const extraAttempt = (v: { fastest: number, support: number, share: number }, limit?: number) =>
+  limit !== undefined && v.fastest >= SLOW + 0.1 && v.support >= IDENTITY + 0.001 && Math.fround(v.share) <= Math.fround(limit)
+
 /** cli._speed: the track's fastest travel at the frame's corners over SPAN frames (the whole shot when shorter), px a
  * frame. */
 export const speedOf = (track: Track) => {

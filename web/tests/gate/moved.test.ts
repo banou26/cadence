@@ -6,7 +6,6 @@ import { join } from 'node:path'
 
 import { describe, expect, it } from 'vite-plus/test'
 
-import { whyOf } from '../../src/analyse/oracle.ts'
 import { DOOR, gateOf, patchOf, pyFixed, pyPercent, pySum, REFERENCE } from '../../src/gate/moved.ts'
 import type { GateCase } from './gate-golden.ts'
 import { caseOf, fullRows, GATE_CASES } from './gate-golden.ts'
@@ -203,8 +202,7 @@ describe('the reference words of every refusal in the seven runs', () => {
       : [out(0.4, { moved: r.moved! })]
     const d = decide(outputs)
     expect(d.lines).toEqual([r.words, ...(r['carried lasting'] !== undefined ? [DOOR] : [])])
-    // the tab's `why` is the oracle's reading of the reference's
-    expect(d.why).toBe(whyOf({ frames: [0, 1], mode: 'repeat', why: ['0.00% of the frame holds still, under 0.5%: one moving image', ...d.lines] }))
+    expect(d.why).toBe(r.words.replace('moved ruled out: ', 'refused: '))
   })
 })
 

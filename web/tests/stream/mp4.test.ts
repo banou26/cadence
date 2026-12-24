@@ -12,9 +12,9 @@ const box = (name: string, ...parts: Uint8Array[]) =>
 const pad = (n: number) => new Uint8Array(n)
 
 const identity = u32(65536, 0, 0, 0, 65536, 0, 0, 0, 1 << 30)
-const init = (codec = 'avc1', width = 1920, extra = pad(0), matrix = identity, version = 0, height = 1080, displayWidth = width) => {
-  const avc = box('avcC', bytes(1, 100, 0, 40, 255, 225, 0, 1, 103, 1, 0, 1, 104))
-  const entry = box(codec, pad(24), u32((width << 16) + height), pad(50), avc, extra)
+const init = (codec = 'avc1', width = 1920, extra = pad(0), matrix = identity, version = 0, height = 1080, displayWidth = width,
+  header = box('avcC', bytes(1, 100, 0, 40, 255, 225, 0, 1, 103, 1, 0, 1, 104))) => {
+  const entry = box(codec, pad(24), u32((width << 16) + height), pad(50), header, extra)
   const table = box('stbl', box('stsd', u32(0, 1), entry))
   const handler = (kind: string) => box('hdlr', pad(8), ascii(kind))
   const media = box('mdia', box('mdhd', u32(0x1000000), pad(16), u32(90_000)), handler('vide'), box('minf', table))
@@ -25,14 +25,14 @@ const init = (codec = 'avc1', width = 1920, extra = pad(0), matrix = identity, v
 }
 
 const sample = (kind: number, value: number) => bytes(0, 0, 0, 2, kind, value)
-const fragment = (offset = 0, count = 3) => {
+const fragment = (offset = 0, count = 3, hevc?: number) => {
   const header = box('tfhd', u32(0x20038, 3, 3750, 6, 0x1010000))
   const t = box('tfdt', u32(0x1000000, 0, 900000))
   const moof = (n: number) => box('moof',
     box('traf', box('tfhd', u32(0x20000, 2))),
     box('traf', header, t, box('trun', u32(0x1000805, count, n, 0x2000000, 0, 3750, -3750))),
   )
-  return join(moof(moof(0).length + 8 + offset), box('mdat', sample(101, 10), sample(65, 12), sample(1, 11)))
+  return join(moof(moof(0).length + 8 + offset), box('mdat', sample(hevc === undefined ? 101 : hevc << 1, 10), sample(65, 12), sample(1, 11)))
 }
 
 describe('the fragments passed to MediaSource', () => {
@@ -72,6 +72,17 @@ describe('the fragments passed to MediaSource', () => {
       .toMatchObject({ codedWidth: 720, codedHeight: 576, displayAspectWidth: 768, displayAspectHeight: 576 })
   })
 
+  it('reads the codec, depth and random access points of a 10 bit HEVC track', () => {
+    const parts = [bytes(1, 2, 32, 0, 0, 0, 0x90, 0, 0, 0, 0, 0, 120, 240, 0, 252, 253, 250, 250, 0, 0, 15, 1), bytes(32, 0, 1, 0, 2, 64, 1)]
+    const hevc = videoTrack(init('hvc1', 1920, pad(0), identity, 0, 1080, 1920, box('hvcC', ...parts)))
+    expect(hevc).toMatchObject({ depth: 10, lengthSize: 4, config: { codec: 'hev1.2.4.L120.90' } })
+    const kinds = (type: number) => videoSamples(hevc, fragment(0, 3, type).buffer, 0).map((s) => [s.key, s.open])
+    expect(kinds(19)[0]).toEqual([true, undefined])
+    expect(kinds(20)[0]).toEqual([true, undefined])
+    expect(kinds(21)[0]).toEqual([true, true])
+    expect(kinds(1)[0]).toEqual([false, undefined])
+  })
+
   it('leaves rotated, cropped, invalid, protected and HDR pictures to the host', () => {
     const rotated = u32(0, 65536, 0, -65536, 0, 0, 1080 << 16, 0, 1 << 30)
     expect(() => videoTrack(init('avc1', 1920, pad(0), rotated))).toThrow()
@@ -80,6 +91,8 @@ describe('the fragments passed to MediaSource', () => {
       box('colr', ascii('nclx'), bytes(0, 1, 0, 1, 0, 1, 128)), box('colr', ascii('nclc'), bytes(0, 1, 0, 1, 0, 9)),
       box('colr', ascii('nclx'), bytes(0, 9, 0, 16, 0, 9, 0)), box('colr', ascii('prof'), pad(20)),
     ]) expect(() => videoTrack(init('avc1', 1920, detail))).toThrow()
+    const later = box('avcC', bytes(2, 100, 0, 40, 255, 225, 0))
+    expect(() => videoTrack(init('avc1', 1920, pad(0), identity, 0, 1080, 1920, later))).toThrow(/unknown AVC configuration/)
   })
 
   it('keeps decode order, signed composition offsets, the player offset and independent bytes', () => {

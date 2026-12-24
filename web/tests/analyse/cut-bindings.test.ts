@@ -42,6 +42,29 @@ it('maps just the cut verdict in live playback, preserving scout and standalone 
   timed.destroy()
 })
 
+it('starts afresh at every restart, and judges no frame while it is asked to wait', async () => {
+  const { g } = recorder()
+  const wait = vi.fn((): Promise<void> | undefined => undefined)
+  const scan = await cutScan(g, false, wait)
+  const push = () => scan.push({ kind: 'luma', data: new Float32Array(135 * 240) })
+  // one restart more than the finder has places for frames
+  for (let at = 200; at >= 0; at -= 10) {
+    scan.restart(at, true)
+    expect(await push()).toMatchObject({ n: at, cut: true, found: false, pair: null })
+    expect(scan.end(at)).toEqual({ frames: [at, at], whole: true })
+  }
+  scan.restart(0)
+  let go = () => {}
+  wait.mockReturnValueOnce(new Promise<void>((r) => { go = r }))
+  const judged = vi.fn()
+  const last = push().then(judged)
+  await new Promise((r) => setTimeout(r, 20))
+  expect(judged).not.toHaveBeenCalled()
+  go()
+  await last
+  scan.destroy()
+})
+
 it('reuses scanner bindings by slot and pair while binding each new input buffer', async () => {
   const { g, calls } = recorder()
   const scanner = await cutsOn(g)

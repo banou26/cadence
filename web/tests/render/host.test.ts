@@ -7,10 +7,10 @@ import type { Shot } from '../../src/record/index.ts'
 import type { Rect } from '../../src/render/host.ts'
 
 import { unnormalized } from '../../src/host.ts'
-import { parseShot } from '../../src/record/index.ts'
 import { instantsOf, stepOf } from '../../src/record/timeline.ts'
 import { FAR, innerOf, keptOf, ownMask, planOf, positionsOf, rectOf, shotOf, sidesOf, sourcePlan } from '../../src/render/host.ts'
 import { units16 } from '../../src/source/host.ts'
+import { parseShot } from '../../harness/record.ts'
 import { bitsOf, caseOf, GOLDEN, haveCase, OWN_SHOTS, SHOTS, u8Of } from '../cases.ts'
 
 // What the host makes for an output, against the golden cases (tools/record.py case): what frame n shows of a
@@ -218,7 +218,7 @@ describe.skipIf(!OWN_SHOTS.some(([set, n]) => haveCase(set, n)))('the referenceâ
   it.for(OWN_SHOTS)('%s %i keeps exactly the sides render.at kept at every output', { timeout: 120_000 }, ([set, number]) => {
     const c = caseOf(set, number)
     expect(c.fill).toBe('own')
-    const s = shotOf(parseShot(c.record, 0, [H, W]), c.fill)
+    const s = shotOf(parseShot(c.record), c.fill)
     const ts = instantsOf(c.frames[0], c.record.first, c.record.outputs, step)
     expect(ts.map((t) => planOf(s, t).own)).toEqual(c.outputs.map((o) => o.own))
   })
@@ -227,7 +227,7 @@ describe.skipIf(!OWN_SHOTS.some(([set, n]) => haveCase(set, n)))('the referenceâ
 describe.skipIf(!GOLDEN)('the host\'s plan of every output of the golden shots', () => {
   it.for(SHOTS.filter(([set, shot]) => haveCase(set, shot)))('%s %i: what frame n shows, the fill\'s candidates, the readings', { timeout: 600_000 }, ([set, number]) => {
     const c = caseOf(set, number)
-    const shot = parseShot(c.record, 0, [H, W]) as Shot
+    const shot = parseShot(c.record)
     const s = shotOf(shot)
     const ts = instantsOf(c.frames[0], shot.first, shot.outputs, step)
     const stands = u8Of(set, number, 'stands.u8')
@@ -275,7 +275,7 @@ it('keeps every border candidate within reach in order, including exact ties and
   const s = shotOf(parseShot({
     frames: [0, frames - 1], first: 0, outputs: frames * 2.5, verdict: 'moved',
     moved: { tau: 0.01, lead: 0, tracks: [{ model: 'translation', support: 1, matrices }] },
-  }, 0, [H, W]))
+  }))
   for (const t of [-0.4, 0, 11.5, 12, 39.999999, 40, 40.000001, 40.5, 67, 79, 79.4]) {
     const plan = planOf(s, t, true)
     const all = Array.from({ length: frames }, (_, n) => n).filter((n) => n !== plan.n && Math.abs(n - t) <= FAR)
@@ -296,7 +296,7 @@ describe('a made-up shot of four tracks', () => {
         { model: 'translation', support: 0.05, matrices: translation(0.75, -2.5) },
       ],
     },
-  }, 0, [H, W])
+  })
   const s = shotOf(shot)
 
   it('a diagonal pan keeps the thin top strip only when the shot asks for own fill', () => {
@@ -311,7 +311,7 @@ describe('a made-up shot of four tracks', () => {
     const pan = shotOf(parseShot({
       frames: [0, 9], first: 0, outputs: 25, verdict: 'moved',
       moved: { tau: 0, lead: 0, tracks: [{ model: 'translation', support: 1, matrices }] },
-    }, 0, [H, W]), 'own')
+    }), 'own')
     const play = planOf(pan, 0.4), measure = planOf({ ...pan, measureEdge: true }, 0.4)
     expect(play.rect).toEqual([2, W, 0, H])
     expect(play.candidates.map((c) => c.m)).not.toContain(9)
@@ -368,7 +368,7 @@ describe('a made-up shot of four tracks', () => {
       expect(c.positions?.xs.length).toBe(W)
     }
     // a candidate inside an earlier one's rectangle is kept (that one may be refused); inside frame n's, dropped
-    const still = shotOf(parseShot({ frames: [0, 2], first: 0, outputs: 7, verdict: 'moved', moved: { tau: 0, lead: 0, tracks: [{ model: 'translation', support: 1, matrices: [1, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0, 2, 0, 1, 0, 0, 0, 1, 1, 0, 2.5, 0, 1, 0, 0, 0, 1].flat() }] } }, 0, [H, W]))
+    const still = shotOf(parseShot({ frames: [0, 2], first: 0, outputs: 7, verdict: 'moved', moved: { tau: 0, lead: 0, tracks: [{ model: 'translation', support: 1, matrices: [1, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0, 2, 0, 1, 0, 0, 0, 1, 1, 0, 2.5, 0, 1, 0, 0, 0, 1].flat() }] } }))
     expect(planOf(still, 0.4).candidates.map((c) => c.m)).toEqual([1, 2])
   })
 

@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vite-plus/test'
 
 import { LONGEST } from '../../src/host.ts'
 import { IDENTITY, matrixOf } from '../../src/record/track.ts'
-import { apartOf, apartShare, AUTO_LAYERS, CH, colourMotion, CW, finished, frontOf, GRID, kth, lastingOf, leadOf, looksOf, meanOf, noiseOf, noisePairs, orderOf, rankOf, shareOf, sharesOf, sharesPlan, speedOf, stepBetween, stepOf } from '../../src/gate/order.ts'
+import { apartOf, apartShare, AUTO_LAYERS, CH, colourMotion, CW, extraAttempt, finished, frontOf, GRID, kth, lastingOf, leadOf, looksOf, meanOf, noiseOf, noisePairs, orderOf, rankOf, shareOf, sharesOf, sharesPlan, speedOf, stepBetween, stepOf } from '../../src/gate/order.ts'
 import { caseOf, ORDER_CASES, pairsOf, tauOf, tracksOfCase } from './order-golden.ts'
 
 // The host of the order (src/gate/order.ts, the host's part of src/gate/evidence.ts): each rule at its edge on made up
@@ -208,6 +208,20 @@ describe('the order on made up tracks', () => {
 // numbers: every one red under the mutation the review named
 // (wire3, Part B 4) cli.shares as one port (the shadow's, the harness's): on made up tracks and a made up card that
 // counts what it is asked
+describe('an extra attempt', () => {
+  const lead = { fastest: 0.6, support: 0.006, share: 0.0096 }
+  it('needs a lead of 0.6 px a frame and 0.6% of the frame, whatever share is allowed', () => {
+    expect(extraAttempt(lead, 1)).toBe(true)
+    expect(extraAttempt({ ...lead, fastest: 0.59 }, 1)).toBe(false)
+    expect(extraAttempt({ ...lead, support: 0.0059 }, 1)).toBe(false)
+  })
+  it('is made only under a motion limit, for a share up to that limit', () => {
+    expect(extraAttempt(lead)).toBe(false)
+    expect(extraAttempt({ ...lead, share: 0.03 }, 0.03)).toBe(true)
+    expect(extraAttempt({ ...lead, share: 0.030001 }, 0.03)).toBe(false)
+  })
+})
+
 describe('cli.shares, one port', () => {
   it('reads overlapping centres once per track and restores each sample in its original order', async () => {
     const tracks = [panning(12, 2), still(12), panning(12, -3)]

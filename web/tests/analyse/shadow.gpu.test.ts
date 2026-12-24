@@ -9,12 +9,13 @@ import { chromium } from 'playwright'
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test'
 
 import { decide, DEFAULT } from '../../src/gate/policy.ts'
-import { attemptOf, inputsOf, outputsIn, parse, stringify } from '../../src/record/index.ts'
-import { replayInput } from './replay.ts'
+import { inputsOf, outputsIn } from '../../src/record/index.ts'
+import { attemptOf, attemptsOf, stringify } from '../../harness/record.ts'
+import { recordOf } from '../cases.ts'
 import { rig, writeResult } from '../rig.ts'
 
 // (wire2) The tab's own analysis in shadow (src/analyse/shadow.ts) on a shot of the reference episode's own file
-// ($CADENCE_GOLDEN/ep.mkv) read as the analyst reads it, on both adapters (harness/shadow.ts): every frame's float32
+// ($CADENCE_GOLDEN/ep.mkv) read through the frame source, on both adapters (harness/shadow.ts): every frame's float32
 // luma rounds to the half precision luma of the same read, bit for bit; the shot's chains, tracks and order end where
 // the reference's run 1877 ends it on its own frames. Shot 204 (frames 20782 to 20795: the identity 0.1153 and a
 // translation 0.0978 of 12 holds, "0.32% of the frame holds still, under 0.5%: one moving image", a moved attempt; on
@@ -46,7 +47,7 @@ describe.skipIf(!have)('independent native motion estimates', () => {
   for (const [tag, first] of [['ys', 4925], ['wi', 30417], ['yn', 6907], ['rz', 10249], ['rz', 28982], ['wi', 13104], ['wi', 29142], ['tg', 23652], ['tg', 27244]] as const) {
     const file = `${tag}.mkv`
     it.skipIf(!existsSync(join(GOLDEN, file)))(`${tag} from ${first}`, { timeout: 300_000 }, async () => {
-      const record = parse(readFileSync(join(import.meta.dirname, '../golden', `record-${tag}-readings.json`), 'utf8'))
+      const record = recordOf(`${tag}-readings`)
       const shot = record.shots.find((s) => s.frames[0] === first)!
       const r = await page.evaluate(([f, [a, b], n]) => (window.shadow.shadowGate as typeof shadowGate)('default', f, a, b, n, true), [file, shot.frames, record.media.frames] as const)
       writeResult(`local-motion-${tag}-${first}.json`, r)
@@ -61,14 +62,14 @@ describe.skipIf(!have)('independent native motion estimates', () => {
         expect(r.judged.order!.share).toBeGreaterThan(0.03)
         expect(r.judged.gate).toBeUndefined()
       } else if (tag === 'rz' && first === 28982) {
-        const attempt = attemptOf(record, shot)!
+        const attempt = attemptOf(record, shot)
         const expected = decide(attempt, attempt.inputs, DEFAULT)
         expect(shot.verdict).toBe('repeat')
         expect(expected.held).toHaveLength(98)
         expect(r.judged.gate).toMatchObject({ end: 'judged', verdict: 'repeat', why: expected.why, fell: true })
         expect(r.judged.gate!.held.map((h) => h.k)).toEqual(expected.held.map((h) => h.k))
       } else if (tag === 'tg') {
-        expect(['layers', 'band']).toContain(r.judged.stage)
+        expect(['layers', 'weak']).toContain(r.judged.stage)
         expect(r.judged.order!.share).toBeGreaterThanOrEqual(0.003)
         expect(r.judged.gate).toBeUndefined()
       } else {
@@ -81,17 +82,16 @@ describe.skipIf(!have)('independent native motion estimates', () => {
   }
 })
 
-describe.skipIf(!have)('the player and gate read the same native planes', () => {
+describe.skipIf(!have)('the renderer and gate read the same native planes', () => {
   for (const [tag, first] of [['ys', 11600], ['rz', 7741], ['wi', 0], ['yn', 132], ['tg', 17507]] as const) {
     const file = `${tag}.mkv`
     it.skipIf(!existsSync(join(GOLDEN, file)))(`every accepted frame of ${tag} from ${first}`, { timeout: 120_000 }, async () => {
-      const record = parse(readFileSync(join(import.meta.dirname, '../golden', `record-${tag}-readings.json`), 'utf8'))
-      const input = replayInput(record, [first])
-      const json = stringify(input)
+      const film = attemptsOf(recordOf(`${tag}-readings`), [first])
+      const json = stringify(film)
       const r = await page.evaluate(([f, text]) => (window.shadow.sameInputs as typeof sameInputs)(f, text), [file, json] as const)
       writeResult(`native-inputs-${tag}.json`, r)
-      const count = input.shots[0]!.frames[1] - first + 1
-      expect(r).toMatchObject({ gate: 'judged', native: true, seen: count, played: count, off: [], errors: [] })
+      const count = film.shots[0]!.frames[1] - first + 1
+      expect(r).toMatchObject({ gate: 'judged', native: true, seen: count, drawn: count, off: [], errors: [] })
     })
   }
 })
@@ -111,8 +111,6 @@ describe.skipIf(!have)('the shadow\'s longest shot, through its judge', () => {
 })
 
 describe.skipIf(!have).for(['default', 'low-power'] as const)('the shadow on %s', (power) => {
-  // (bands1, 19 Dec 2026) Auto's margins on the order are 0 (shadow.ts ORDER_BANDS): its share 0.31% on the tab's own
-  // numbers is under 0.5%, so the order is 'moved' in its own words, as the reference's
   it('shot 204: the float32 luma, the tracks, tau and the order: moved', { timeout: 600_000 }, async () => {
     const r = await shadowTab(power, 20782, 20795)
     writeResult(`shadow-204-${power}.json`, r)

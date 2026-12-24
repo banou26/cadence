@@ -1,6 +1,3 @@
-/// <reference types="node" />
-import { readFileSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
 import { describe, expect, it } from 'vite-plus/test'
 
 import type { GateAsk } from '../../src/analyse/shadow.ts'
@@ -9,6 +6,7 @@ import type { GateCard, Job, Read } from '../../src/gate/card.ts'
 import type { Track } from '../../src/record/track.ts'
 import type { Kind } from '../../src/source/index.ts'
 import type { Scouted } from '../../src/scout/index.ts'
+import type { CadenceMode } from '../../src/stream/messages.ts'
 
 import { ANOTHER_KIND, cellWeights, F32_FRAME, gateShot, linkable, LONGEST, mayJoin, piecesOf, release, scoutCells, secondaryOf, shadowOn, stageOf, stationaryConflict } from '../../src/analyse/shadow.ts'
 import { sharesPlan } from '../../src/gate/order.ts'
@@ -17,9 +15,8 @@ import { attemptBytes, RANGE } from '../../src/gate/attempt.ts'
 import { callsOf } from '../../src/gate/drag.ts'
 import { H, W } from '../../src/host.ts'
 import { instantsOf, nearest } from '../../src/record/timeline.ts'
-import { attemptOf, inputsOf, parse, stringify, withShot } from '../../src/record/index.ts'
-import { measuredOf } from '../../src/analyse/measured.ts'
-import { playOf, START } from '../../src/play/setting.ts'
+import { inputsOf } from '../../src/record/index.ts'
+import { selectShot } from '../../src/stream/selection.ts'
 import { AUTO_CARRY } from '../../src/gate/holds.ts'
 import { decide, DEFAULT } from '../../src/gate/policy.ts'
 import { engine } from '../../src/render/index.ts'
@@ -151,41 +148,6 @@ it('keeps two near pans for evidence when three steps diverge at a corner', () =
   expect(mayJoin(lead, lead)).toBe(true)
 })
 
-// (wire2) With the shadow off a viewer loads no module of it: the modules the owner's page and the analyst's worker
-// load by their static imports (a dynamic import is fetched only when it runs) hold none of the shadow's, which the
-// analyst reaches by one dynamic import, made only when its option `shadow` is on.
-
-const WEB = resolve(import.meta.dirname, '..', '..')
-const staticOf = (file: string) => {
-  const text = readFileSync(file, 'utf8')
-  return [...text.matchAll(/^import\s+(?!type\b)[^'"]*?from\s+'([^']+)'|^import\s+'([^']+)'/gm)].map((m) => m[1] ?? m[2]!)
-}
-const graph = (entry: string) => {
-  const seen = new Set<string>()
-  const walk = (file: string) => {
-    if (seen.has(file)) return
-    seen.add(file)
-    if (!file.endsWith('.ts')) return
-    for (const spec of staticOf(file)) if (spec.startsWith('.')) walk(join(dirname(file), spec.replace(/\?raw$/, '')))
-  }
-  walk(join(WEB, entry))
-  return new Set([...seen].map((f) => f.slice(WEB.length + 1)))
-}
-
-describe('the shadow, off', () => {
-  it('the page and the analyst\'s worker import none of its modules; the analyst imports it only dynamically', () => {
-    const shadow = graph('src/analyse/shadow.ts')
-    const own = ['src/analyse/shadow.ts', 'src/wgsl/luma32.wgsl', 'src/gate/evidence.ts', 'src/gate/order.ts', 'src/wgsl/evidence.wgsl', 'src/link/tracks.ts', 'src/link/solve.ts']
-    for (const f of own) expect(shadow.has(f)).toBe(true)
-    for (const entry of ['play/main.ts', 'src/analyse/worker-entry.ts', 'src/play/worker-entry.ts']) {
-      const loaded = graph(entry)
-      expect(loaded.size).toBeGreaterThan(10)
-      expect(own.filter((f) => loaded.has(f))).toEqual([])
-    }
-    expect(readFileSync(join(WEB, 'src/analyse/analyst.ts'), 'utf8')).toContain('await import(\'./shadow.ts\')')
-  })
-})
-
 // (layers switched off, cli.AUTO_LAYERS at e5e9bb3) a shot over one moving track is `layers` by its reason, as the
 // oracle's `layers first` is: its order is `repeat` with the switch off
 describe('the stage of the order', () => {
@@ -295,14 +257,6 @@ describe('the cells read back in pieces', () => {
     const pieces = piecesOf(sizes, 64 * 1024 * 1024)
     expect(pieces.flat()).toEqual(sizes.map((_, q) => q))
     for (const p of pieces) expect(p.length * 13 * 32400 * 4).toBeLessThanOrEqual(64 * 1024 * 1024)
-  })
-})
-
-// (wire3) the analyst's own copy of the shadow's longest shot (it does not import the shadow) is the shadow's
-describe('the analyst\'s copy of the shadow\'s longest shot', () => {
-  it('is LONGEST', async () => {
-    const { SHADOW_LONGEST } = await import('../../src/analyse/analyst.ts')
-    expect(SHADOW_LONGEST).toBe(LONGEST)
   })
 })
 
@@ -448,36 +402,32 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
     expect(x.order).toEqual(['room', 'engine', 'card', 'given'])
   })
 
-  const empty = () => measuredOf({
-    media: { name: 'made up', first: FIRST, frames: COUNT, size: [H, W] }, fpsIn: [24, 1], fpsOut: [60, 1],
-  })
-
-  it('the tab saves the judged counts, edges and changes, then switches without analysing the shot again', async () => {
+  it('the tab keeps the judged counts, edges and changes, then switches without analysing the shot again', async () => {
     const { g } = await run({ edge: true })
     expect(g.held.map((h) => [h.k, h.check])).toEqual([[0, 'edge'], [4, 'edge']])
-    const r = parse(stringify(withShot(empty(), g.entry!)))
-    const a = attemptOf(r, r.shots[0]!)!
-    const readings = r.shots[0]!.moved!.readings!
+    const entry = g.entry!, readings = entry.moved!.readings!
+    const inputs = inputsOf(readings, instants, COUNT)
     expect(readings.outputs[0]).toEqual([0, [16, 24, 8], []])
     expect(readings.outputs[4]!.slice(1)).toEqual([0, [[0, 12, 2, 5]]])
     expect(readings.changes).toEqual(calls.map((k) => [nearest(instants[k - 1]!, COUNT), 7, 0]))
-    expect(a.inputs.map((x) => x.t)).toEqual(instants)
-    expect(a.inputs[4]!.counts!.moved).toBe(Math.fround(2e5 / (W * H)))
-    const d = decide(a, a.inputs, DEFAULT)
+    expect(inputs[4]!.counts!.moved).toBe(Math.fround(2e5 / (W * H)))
+    const d = decide({ count: COUNT, tau: readings.tau! }, inputs, DEFAULT)
     expect([d.verdict, d.why, d.fell]).toEqual([g.verdict, g.why, g.fell])
-    expect(playOf(r, START).numbers).toEqual({ tried: 1, converted: 1, skipped: 2, fellBack: 0 })
-    expect(playOf(r, { ...START, value: 'whole' }).shots[0]!.verdict).toBe('repeat')
-    expect(playOf(r, { ...START, value: 'keep' }).numbers?.shown).toBe(2)
-    expect(playOf(r, { ...START, value: 'each', deep: 10 }).numbers?.skipped).toBe(1)
-    expect(playOf(r, { ...START, value: 'none' }).shots[0]!.verdict).toBe('repeat')
+    expect(readings.tau).toBe(0.01 * 255)
+    expect(entry.moved).toEqual({ tau: 0.01, lead: 0, tracks: [pan(COUNT)], readings, held: d.held.map(({ k, t, why }) => ({ k, t, why })) })
+    const held = (mode: CadenceMode) => selectShot(entry, 0, mode)?.moved!.held!.map((h) => h.k)
+    expect([held('auto'), held({})]).toEqual([[0, 4], [0, 4]])
+    expect([held('keep'), held({ edgeDepth: 10 })]).toEqual([[], [4]])
+    expect([held('strict'), held('original')]).toEqual([undefined, undefined])
   })
 
   it('a refused shot keeps the attempted tracks and readings, an incomplete run keeps neither', async () => {
     const { g } = await run({ refuse: true })
     expect([g.end, g.verdict, g.fell]).toEqual(['judged', 'repeat', true])
     expect(g.entry!.tried!.readings.outputs.length).toBe(instants.length)
-    const r = parse(stringify(withShot(empty(), g.entry!)))
-    expect(playOf(r, { ...START, value: 'keep' }).shots[0]!.verdict).toBe('moved')
+    expect(g.entry!.tried).toMatchObject({ tau: 0.01, lead: 0, tracks: [pan(COUNT)] })
+    expect(selectShot(g.entry!, 0, 'auto')).toBeUndefined()
+    expect(selectShot(g.entry!, 0, 'keep')?.verdict).toBe('moved')
     for (const o of [{ cardThrows: true }, { inTime: false }, { dueUntil: 2 }, { wantedUntil: 2 }, { refuseAt: 0 }]) {
       expect((await run(o)).g.entry).toBeUndefined()
     }
@@ -492,10 +442,7 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
     expect(x.g.outputs).toBe(instants.length)
     const reading = x.g.entry!.moved!.readings!
     expect(inputsOf(reading, instants, COUNT)[calls[2]!]!.fault).toBe(x.g.held[0]!.why)
-    const film = parse(stringify(withShot(empty(), x.g.entry!)))
-    for (const value of ['keep', 'whole', 'none'] as const) {
-      expect(playOf(film, { ...START, value }).shots[0]!.verdict).toBe('repeat')
-    }
+    for (const mode of ['keep', 'strict'] as const) expect(selectShot(x.g.entry!, 0, mode)).toBeUndefined()
     expect(x.alive).toEqual([])
   })
 

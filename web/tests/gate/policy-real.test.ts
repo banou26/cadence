@@ -4,9 +4,8 @@ import type { Real } from './policy-real.ts'
 
 import { describe, expect, it } from 'vite-plus/test'
 
-import { DEFAULT, decide } from '../../src/gate/policy.ts'
+import { allOf, decideShot, DEFAULT, decide } from '../../src/gate/policy.ts'
 import { IDENTITY } from '../../src/host.ts'
-import { decideShot, presetOf } from '../../src/play/setting.ts'
 import { chooseOf } from './policy-model.ts'
 import { REAL_GOLDEN, realCases, realInputs, realOf } from './policy-real.ts'
 
@@ -19,7 +18,7 @@ if (!NAMES.length) console.log('policy-real.test.ts: CADENCE_POLICY_GOLDEN is no
 
 it.skipIf(!NAMES.length)('checking only the seam mismatch loses no holds on the recorded attempts', { timeout: 120_000 }, () => {
   const policies: (Policy | 'whole')[] = [
-    DEFAULT, 'whole', { ...DEFAULT, ...presetOf('keep')!.acts, heldShare: Infinity },
+    DEFAULT, 'whole', allOf('keep'),
     ...[1, 4, 5, 12, 16].map((edgeDeep) => ({ ...DEFAULT, edgeDeep })),
   ]
   const totals = policies.map(() => ({ moved: 0, held: 0, fell: 0 }))
@@ -32,7 +31,7 @@ it.skipIf(!NAMES.length)('checking only the seam mismatch loses no holds on the 
     policies.forEach((policy, i) => {
       const full = decideShot(a, policy), simple = decideShot({ ...a, inputs }, policy)
       const t = totals[i]!
-      if (simple.fell) t.fell++
+      if (/ outputs between source frames held, /.test(simple.why)) t.fell++
       if (simple.verdict !== 'moved') return
       t.moved++
       t.held += simple.held.length

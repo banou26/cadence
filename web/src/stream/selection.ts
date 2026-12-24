@@ -3,8 +3,7 @@ import type { Shot } from '../record/index.ts'
 import type { CadenceMode, Picture } from './messages.ts'
 
 import { limitText, pyPercent } from '../gate/moved.ts'
-import { DEFAULT } from '../gate/policy.ts'
-import { decideShot } from '../play/setting.ts'
+import { allOf, decideShot, DEFAULT } from '../gate/policy.ts'
 import { inputsOf } from '../record/index.ts'
 import { instantsOf } from '../record/timeline.ts'
 
@@ -19,10 +18,7 @@ export const independentLimit = (mode: CadenceMode) =>
 
 const checks = (mode: Exclude<CadenceMode, 'original' | 'auto'>): Policy | 'whole' => {
   if (mode === 'strict') return 'whole'
-  if (mode === 'keep') return {
-    ...DEFAULT, edge: 'keep', blob: 'keep', stuck: 'keep', torn: 'keep', carried: 'keep', dragged: 'keep',
-    heldShare: Infinity, shotErrorShare: 1,
-  }
+  if (mode === 'keep') return { ...allOf('keep'), shotErrorShare: 1 }
   return {
     edge: mode.edge ?? DEFAULT.edge, blob: mode.blob ?? DEFAULT.blob, stuck: mode.stuck ?? DEFAULT.stuck,
     torn: mode.torn ?? DEFAULT.torn, carried: mode.carried ?? DEFAULT.carried, dragged: mode.dragged ?? DEFAULT.dragged,

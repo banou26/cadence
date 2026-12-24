@@ -109,14 +109,13 @@ export const gainOf = (s: Scores, rows: number) => {
   return changes < IDENTITY ? gainSays(changes) : undefined
 }
 
-/** What decides: the stop test of a row and the words of the end, or undefined. The reference's (`REFERENCE`) or the
- * tab's own with its bands (bands.ts `banded`). */
+/** What decides: the stop test of a row and the words of the end, or undefined. */
 export type Rules = { stop: (row: Row) => string | undefined, end: (s: Scores, rows: number) => string | undefined }
 export const REFERENCE: Rules = { stop: patchOf, end: (s, rows) => problemOf(s) ?? gainOf(s, rows) }
 
 export type Decision = {
   verdict: 'moved' | 'repeat'
-  /** 'moved', or `refused: <words>` (the form src/analyse/oracle.ts `whyOf` gives a refused attempt) */
+  /** 'moved', or `refused: <words>` */
   why: string
   /** What choose adds to the order's reason (cli:413, 457-464): `moved ruled out: <words>`, then, when the held
    * drawing ruled it out and layers are off (cli.AUTO_LAYERS), the line that says layers are not tried. */

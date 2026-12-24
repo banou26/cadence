@@ -1171,8 +1171,7 @@ grid. Resize the host canvas only when presenting a current picture.
 
 Keep the live display's history in compact form at every size: 32 drawings up to the
 reference pixel count, and above it the 25 needed for the twelve neighbours on each
-side. The record player uses this form only above the reference pixel count.
-Store each 2 by 2 luma block with its two chroma samples as six ten-bit codes in two
+side. Store each 2 by 2 luma block with its two chroma samples as six ten-bit codes in two
 words. Repeat edge samples to complete odd cells. Read the same vertical chroma filter
 and integer colour conversion on demand. A compact history must produce the same
 prepared pixels and moved output as the full RGBA16 history.
@@ -1181,16 +1180,6 @@ a display during preparation, without transferring it to the page.
 Prefer a fractional instant on that same drawing. A whole instant can skip
 the motion and border passes that the first visible picture needs.
 The actual output still requires a current clock, interval and display colour.
-
-The development player's Matroska index carries the coded size and any
-different display aspect to both readers. A local `i420-v12` record saves
-the source dimensions in `media` and the motions in analysis coordinates.
-Restore that grid when reading the record. Existing reference records
-keep their own coordinates. The bitmap queue, canvas, readbacks and drawing
-history all use the display raster. When the decoder cannot copy a complete
-RGBA layout for the record player, draw the frame to a private canvas and
-verify the two reads there. A change of visible size invalidates the read.
-This RGB fallback never supplies the live motion checks.
 
 Presentation order comes from decode time and composition offsets. A complete group ends at a random
 access point or the actual stream end. A fragment boundary alone proves neither a complete group nor a cut.
@@ -1949,7 +1938,7 @@ the readings, the whole-shot refusal rules and the Auto events unchanged.
 
 The worker retains the compact readings for complete whole-image attempts within the rolling window.
 The display can change the action of any check, the edge depth and the fallback. This applies
-the same policy function as the reference player, at the original instants. A mode change replaces the
+the same policy function at the original instants. A mode change replaces the
 list of eligible shots and invalidates every queued picture, including replies to earlier selections.
 The Auto decisions and counts remain available for comparison. The current decisions include each
 refusal and the independent motion share where measured. Nothing outside this window is saved.

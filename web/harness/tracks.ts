@@ -5,7 +5,7 @@ import type { Matrix } from '../src/seeds/host.ts'
 
 import { open, pipeline, storage } from '../src/device.ts'
 import { f16bits, f32 } from '../src/host.ts'
-import { feedOfMkv, urlBytes } from '../src/play/mkv.ts'
+import { feedOfMkv, urlBytes } from './mkv.ts'
 import { runs } from '../src/record/track.ts'
 import { scout } from '../src/scout/index.ts'
 import { GAIN, UNIT } from '../src/source/host.ts'

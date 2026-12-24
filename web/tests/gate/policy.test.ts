@@ -1,11 +1,11 @@
 /// <reference types="node" />
 import type { Counts, Output } from '../../src/gate/moved.ts'
-import type { Check, Edge, Input, Judged, Policy } from '../../src/gate/policy.ts'
+import type { Act, Check, Edge, Input, Judged, Policy } from '../../src/gate/policy.ts'
 
 import { describe, expect, it } from 'vite-plus/test'
 
 import { gateOf } from '../../src/gate/moved.ts'
-import { causal, DEFAULT, decide, edgeOf, TODAY } from '../../src/gate/policy.ts'
+import { allOf, causal, decide, decideShot, DEFAULT, edgeOf, TODAY } from '../../src/gate/policy.ts'
 import { IDENTITY } from '../../src/host.ts'
 import { caseOf as gateCaseOf, fullRows, GATE_CASES } from './gate-golden.ts'
 import { caseOf, derivedOf, inputsOf, metaOf, POLICIES, POLICY_GOLDEN, policyCases } from './policy-golden.ts'
@@ -45,8 +45,8 @@ const shot = (marks: Record<number, Mark> = {}): Input[] => T.map((t) => {
   return { t, ...(drag && { drag }), ...(edge && { edge }), ...(fault !== undefined && { fault }), ...(t !== Math.floor(t) && { counts: { ...zero, ...c } }) }
 })
 const run = (marks: Record<number, Mark>, p: Policy, tau = 0) => decide({ count: F, tau }, shot(marks), p)
-const all = (act: 'keep' | 'skip' | 'shot', more: Partial<Policy> = {}): Policy => ({ ...DEFAULT, edge: act, blob: act, stuck: act, torn: act, carried: act, dragged: act, heldShare: Infinity, ...more })
-const only = (check: Check, act: 'keep' | 'skip' | 'shot'): Policy => ({ ...all('keep'), [check]: act })
+const all = (act: Act, more: Partial<Policy> = {}): Policy => ({ ...allOf(act), ...more })
+const only = (check: Check, act: Act): Policy => ({ ...all('keep'), [check]: act })
 const held = (d: Judged) => d.held.map((h) => [h.t, h.check, h.why])
 const shown = (d: Judged) => d.rows.map((r) => r.t)
 
@@ -284,6 +284,26 @@ describe('a fault of one output (its dragged pair)', () => {
     for (const p of [all('skip'), all('keep'), all('shot', { torn: 'keep' })]) expect(held(run({ 6: { fault: 'torn' } }, p))).toEqual([[6, 'fault', 'torn']])
     for (const p of [all('shot'), only('torn', 'shot'), TODAY]) expect(() => run({ 6: { fault: 'torn' } }, p)).toThrow('the output at 6: torn')
     expect(() => run({ 6: { drag: [1, 10], fault: 'stray' } }, all('keep'))).toThrow('the output at 6: stray')
+  })
+})
+
+describe('decideShot', () => {
+  const of = (marks: Record<number, Mark>, p: Policy | 'whole') => {
+    const d = decideShot({ count: F, tau: 0, inputs: shot(marks) }, p)
+    return [d.verdict, d.why, d.held.map((h) => [h.t, h.why])]
+  }
+  it('refuses a shot with a fault in the fault\'s words where nothing is held, and holds that output elsewhere', () => {
+    const marks = { 4.8: { fault: 'the dragged pair is missing' } }
+    for (const p of [all('keep'), all('shot'), TODAY, 'whole'] as const) {
+      expect(of(marks, p)).toEqual(['repeat', 'refused: the output at 4.8: the dragged pair is missing', []])
+    }
+    expect(of(marks, DEFAULT)).toEqual(['moved', 'moved', [[4.8, 'the dragged pair is missing']]])
+  })
+  it('whole refuses a drawing carried once, which shot on every check converts', () => {
+    const once = { 4.4: { 'carried blob': 51 } }
+    expect(of(once, all('shot'))).toEqual(['moved', 'moved', []])
+    expect(of(once, 'whole')).toEqual(['repeat', 'refused: an output a check finds wrong, the first: a drawing of 51 pixels moved though the frames show it holding still, in a 15 px window of this output, over 50', []])
+    expect(of({}, 'whole')).toEqual(['moved', 'moved', []])
   })
 })
 

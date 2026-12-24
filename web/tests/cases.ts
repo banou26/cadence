@@ -2,6 +2,8 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
+import { parse } from '../harness/record.ts'
+
 // The golden cases of moved shots (tools/record.py case) in $CADENCE_GOLDEN/cases/<set>/<shot>/, for the node tests.
 // Without $CADENCE_GOLDEN the tests that need them are skipped, and say so.
 
@@ -52,7 +54,9 @@ export const f32Of = (set: string, shot: number, name: string) => {
 }
 export const u8Of = (set: string, shot: number, name: string) => new Uint8Array(readFileSync(join(folderOf(set, shot), name)))
 
-export const recordText = (set: string) => readFileSync(join(import.meta.dirname, 'golden', `record-${set}.json`), 'utf8')
+export const recordOf = (set: string) => parse(readFileSync(join(import.meta.dirname, 'golden', `record-${set}.json`), 'utf8'))
+/** What the reference decided on seven episodes, with the readings of its 283 attempts. */
+export const films = () => ['ep', 'lh', 'rz', 'tg', 'wi', 'yn', 'ys'].map((set) => recordOf(`${set}-readings`))
 
 /** a double from Python's float.hex() */
 export const fromHex = (h: string) => {

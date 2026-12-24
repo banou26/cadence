@@ -11,7 +11,6 @@ import type { Checked } from './selection.ts'
 
 import { compileAhead } from '../analyse/compile.ts'
 import { AHEAD, cutScan } from '../analyse/cuts-gpu.ts'
-import { measuredEntry } from '../analyse/measured.ts'
 import { shadowOn, timingFor } from '../analyse/shadow.ts'
 import { LONGEST } from '../host.ts'
 import { exactOf } from '../link/exact.ts'
@@ -42,6 +41,17 @@ export type Decision = {
   late?: true
   take?: Claim
   offer?: () => Claim | undefined
+}
+
+/** A complete local attempt may supply a decision, including a refusal with measurements for the other settings. */
+const measuredEntry = (gate: Gated, span: GateAsk['span'], depth: 8 | 10 = 8) => {
+  const { kind, entry } = gate
+  if (gate.end !== 'judged' || !entry || !kind.native || kind.format !== 'I420' || kind.matrix !== 'bt709') return
+  if ((kind.depth ?? 8) !== depth) return
+  if (entry.frames[0] !== span.frames[0] || entry.frames[1] !== span.frames[1] || entry.first !== span.first ||
+    entry.outputs !== span.outputs || gate.outputs !== span.outputs || gate.verdict !== entry.verdict) return
+  const readings = entry.verdict === 'moved' ? entry.moved?.readings : entry.tried?.readings
+  return readings?.outputs.length === span.outputs ? entry : undefined
 }
 
 /** Finish a buffered candidate from its original packets, with a fresh reader and the same output instants.

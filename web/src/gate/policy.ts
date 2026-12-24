@@ -61,6 +61,9 @@ export const DEFAULT: Policy = {
   heldShare: 0.5, dragEverywhere: false,
 }
 
+/** Every check with the same act, and no fallback. */
+export const allOf = (act: Act): Policy => ({ ...DEFAULT, ...(Object.fromEntries(CHECKS.map((c) => [c, act])) as Record<Check, Act>), heldShare: Infinity })
+
 /** cli.Policy.skips: whether any check holds outputs (then the share made up and nothing to gain read every row). */
 export const skips = (p: Policy) => CHECKS.some((c) => p[c] === 'skip')
 
@@ -314,4 +317,25 @@ const attemptOf = (count: number, tau: number, outputs: readonly Input[], p: Pol
   if (why === undefined) return { verdict: 'moved', why: 'moved', lines: [], ...base }
   const lines = [`moved ruled out: ${why}`, ...(scores['carried lasting'] > CARRIED ? [DOOR] : [])]
   return { verdict: 'repeat', why: `refused: ${why}`, lines, ...base }
+}
+
+const SHOT = allOf('shot'), SKIP = allOf('skip')
+
+/** One attempt under a policy or `whole`, never throwing for a fault: where an input's fault refuses the shot (`refuses`)
+ * the shot is refused with the fault's words (`decide` would throw); any other fault holds that output alone, as `decide`
+ * does. `whole` is two decisions: the shot converts only when shot on every check converts it AND every check at skip,
+ * with no fallback, holds nothing; so it shows no output any check at skip would hold (the reference's shot on every
+ * check can: its carried check reads two frame pairs). */
+export const decideShot = (shot: { count: number, tau: number, inputs: readonly Input[] }, p: Policy | 'whole'): Pick<Judged, 'verdict' | 'why' | 'held'> => {
+  if (p === 'whole') {
+    const all = decideShot(shot, SHOT)
+    if (all.verdict !== 'moved') return all
+    const { held } = decide(shot, shot.inputs, SKIP)
+    if (!held.length) return all
+    return { verdict: 'repeat', why: `refused: ${held.length === 1 ? 'an output' : `${held.length} outputs`} a check finds wrong, the first: ${held[0]!.why}`, held: [] }
+  }
+  const fault = shot.inputs.find((o) => refuses(o, p))
+  if (fault) return { verdict: 'repeat', why: `refused: the output at ${fault.t}: ${fault.fault}`, held: [] }
+  const { verdict, why, held } = decide(shot, shot.inputs, p)
+  return { verdict, why, held }
 }

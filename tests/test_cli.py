@@ -736,7 +736,7 @@ def test_with_layers_switched_off_a_shot_that_holds_still_in_part_plays_as_the_o
     monkeypatch.setattr(layers_, 'split', lambda f, tr: case.layers)
     on = cli.choose(case.frames, case.tracks)
     assert on.mode == 'layers' and on.why[0].endswith('% of the frame holds still over one moving track')
-    assert plan.why == [f'layers are switched off: {on.why[0]}']  # web/tools/oracle.ts reads the kind by its last words
+    assert plan.why == [f'layers are switched off: {on.why[0]}']  # stageOf in web/src/analyse/shadow.ts reads the kind by its last words
 
 
 def test_with_layers_switched_off_a_carried_drawing_ends_moved_in_repetition(monkeypatch, device):
@@ -746,7 +746,6 @@ def test_with_layers_switched_off_a_carried_drawing_ends_moved_in_repetition(mon
     sink, attempts = recorder()
     plan = cli.choose(case.frames, case.tracks, 'auto', None, sink)
     assert plan.mode == 'repeat' and list(plan.tried) == ['moved'] and [m for m, _ in attempts] == ['moved', 'repeat']
-    # web/tools/oracle.ts reads a refused moved attempt by these two reasons
     assert plan.why[0].endswith(': one moving image') and plan.why[1].startswith('moved ruled out: a drawing of ')
     assert plan.why[2:] == ['layers are switched off: the held drawing is not tried under layers']
 

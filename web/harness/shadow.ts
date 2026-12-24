@@ -6,17 +6,16 @@ import type { ReadOptions } from '../src/source/decode.ts'
 
 import { bind, open, pipeline, storage, uniform } from '../src/device.ts'
 import { f16bits, H, W } from '../src/host.ts'
-import { feedOfMkv, urlBytes } from '../src/play/mkv.ts'
-import { player } from '../src/play/player.ts'
+import { feedOfMkv, urlBytes } from './mkv.ts'
 import { scout } from '../src/scout/index.ts'
 import { GAIN, rowOf, UNIT } from '../src/source/host.ts'
 import { frameSource } from '../src/source/index.ts'
 import { gateShot, shadowOn } from '../src/analyse/shadow.ts'
-import { DEFAULT } from '../src/gate/policy.ts'
-import { outputsIn, parse, policyBack, stringify } from '../src/record/index.ts'
+import { outputsIn } from '../src/record/index.ts'
 import { instantsOf, stepOf } from '../src/record/timeline.ts'
 import { arithmetic } from '../src/wgsl/arithmetic.ts'
 import luma32Wgsl from '../src/wgsl/luma32.wgsl?raw'
+import { parse, stringify } from './record.ts'
 
 // The shadow's page of the harness (wire2): the tab's own chains, tracks and order of the modes (src/analyse/shadow.ts)
 // on a shot of a file under /golden/, its frames read as the analyst reads them (the frame source, the scout with its
@@ -178,8 +177,8 @@ export const shadowGate = async (power: Power, file: string, a: number, b: numbe
   }
 }
 
-/** Run the tab's gate on its own decode with the record's tracks and noise threshold held fixed. The input is a
- * version 2 record restricted to the attempts of interest. No result is published to the player. */
+/** Run the tab's gate on its own decode with the record's tracks and noise threshold held fixed. The input is a record
+ * restricted to the attempts of interest (`attemptsOf`). */
 export const recordGate = async (power: Power, file: string, json: string, native = false, observe?: ReadOptions['observe']) => {
   const record = parse(json)
   const step = stepOf(record.fpsIn, record.fpsOut)
@@ -224,42 +223,40 @@ export const recordGate = async (power: Power, file: string, json: string, nativ
     } finally {
       src.close()
     }
-    const made = { by: 'tab' as const, commit: 'harness', run: 'record tracks' }
-    const measured = stringify({ ...record, made, policy: policyBack(DEFAULT), attempts: shots.length, shots })
-    return { power, info: g.info, file, results, measured, uncaptured: [...g.uncaptured] }
+    return { power, info: g.info, file, results, measured: stringify({ ...record, shots }), uncaptured: [...g.uncaptured] }
   } finally {
     g.device.destroy()
   }
 }
 
-/** Compare every accepted I420 byte in a gate read and an independent play through the same range. */
+/** Compare every accepted I420 byte in a gate read and in the renderer's own read of the same range. */
 export const sameInputs = async (file: string, json: string) => {
   const record = parse(json)
   const [a, b] = record.shots[0]!.frames
-  const seen = new Map<number, string>(), played = new Set<number>()
+  const seen = new Map<number, string>(), drawn = new Set<number>()
   const off = new Set<number>()
-  const collect = (play: boolean): ReadOptions['observe'] => async (n, bytes, _row, ok) => {
+  const collect = (again: boolean): ReadOptions['observe'] => async (n, bytes, _row, ok) => {
     if (!ok || n < a || n > b) return
     const digest = await crypto.subtle.digest('SHA-256', bytes as BufferSource)
     const hash = Array.from(new Uint8Array(digest), (x) => x.toString(16).padStart(2, '0')).join('')
-    if ((play || seen.has(n)) && hash !== seen.get(n)) off.add(n)
-    if (play) played.add(n)
+    if ((again || seen.has(n)) && hash !== seen.get(n)) off.add(n)
+    if (again) drawn.add(n)
     else seen.set(n, hash)
   }
   const gate = await recordGate('default', file, json, true, collect(false))
-  const p = await player({ bytes: await urlBytes(`/golden/${file}`), record: json, native: true, observe: collect(true) })
+  const g = await open('default')
   try {
-    const ms = (n: number) => n * 1000 * record.fpsIn[1] / record.fpsIn[0]
-    if (a) p.seek(ms(Math.max(0, a - 12)))
-    p.play()
-    const until = performance.now() + 30_000
-    while (played.size < b - a + 1 && performance.now() < until && p.stats().media < ms(b + 2)) {
-      await new Promise((r) => setTimeout(r, 100))
-    }
-    const { native, errors } = p.stats()
-    return { file, first: a, last: b, gate: gate.results[0]!.end, native, seen: seen.size, played: played.size, off: [...off], errors: [...gate.uncaptured, ...errors] }
+    let native = true
+    const feed = await feedOfMkv(await urlBytes(`/golden/${file}`), record.fpsIn, 'prefer-software')
+    // as src/stream/paint.ts reads
+    const src = await frameSource(g, feed, {
+      native: true, luma: false, display: { width: W, height: H, compact: true }, observe: collect(true),
+      onCard: (_n, _rgb, kind) => { native &&= !!kind.native },
+    })
+    try { await src.range(a, b, 'card') } finally { src.close() }
+    return { file, first: a, last: b, gate: gate.results[0]!.end, native, seen: seen.size, drawn: drawn.size, off: [...off], errors: [...gate.uncaptured, ...g.uncaptured] }
   } finally {
-    await p.close()
+    g.device.destroy()
   }
 }
 
@@ -282,92 +279,8 @@ const shadowLong = async (power: Power, frames: number) => {
   }
 }
 
-/** (wire3, the profile) shots [a, b] of a file (its frame numbers) linked one after another on one device and one
- * shadow, as the analyst links them: the first read, the scout with its seeds and kept cells, then the shadow; per
- * shot the first read's and the scout's wall and the shadow's account with its cost by stage. Each result posted to
- * $CADENCE_OUT/results/<out> as it comes (a long run keeps what it made). */
-const shadowShots = async (power: Power, file: string, shots: [number, number][], out: string, keep = true) => {
-  const g = await open(power)
-  const done: unknown[] = []
-  try {
-    const feed = await feedOfMkv(await urlBytes(`/golden/${file}`), [24000, 1001], 'prefer-hardware')
-    const sc = await scout(g)
-    const sh = await shadowOn(g, feed, () => undefined)
-    // (wire3, cut 2) each frame's float32 luma from the first read, as the analyst makes it (`keep`)
-    const f32s = new Map<number, GPUBuffer>()
-    const src = await frameSource(g, feed, keep ? { onCard: (n, rgba, kind) => { f32s.get(n)?.destroy(); f32s.set(n, sh.luma32(rgba, kind)) } } : {})
-    const drop = () => { for (const x of f32s.values()) x.destroy(); f32s.clear() }
-    for (const [a, b] of shots) {
-      const t0 = performance.now()
-      const got = await src.range(a, b)
-      const t1 = performance.now()
-      if (got.verdict === 'refused') { drop(); done.push({ a, b, refused: true }); continue }
-      const s = await sc.run(got.luma, undefined, { seeds: true, keep: true })
-      const t2 = performance.now()
-      const free = () => { drop(); for (const l of got.luma) l.destroy() }
-      if (s.verdict !== 'goes on' || !s.pairs || !s.noise || !s.stride) {
-        free()
-        for (const c of s.cells ?? []) c?.destroy()
-        done.push({ a, b, verdict: s.verdict, read1: t1 - t0, scout: t2 - t1 })
-        continue
-      }
-      const judged = await sh.judge(a, b, 0, s, undefined, keep ? { f16: got.luma, f32: got.luma.map((_, k) => f32s.get(a + k)) } : undefined)
-      free()
-      done.push({ a, b, verdict: s.verdict, read1: t1 - t0, read1ms: got.ms, scout: t2 - t1, judged, shadow: performance.now() - t2 })
-      await fetch(`/out/${out}`, { method: 'POST', body: JSON.stringify({ power, info: g.info, file, done, uncaptured: [...g.uncaptured] }) })
-    }
-    sh.destroy()
-    src.close()
-    return { power, info: g.info, file, shots: done.length, uncaptured: [...g.uncaptured] }
-  } finally {
-    g.device.destroy()
-  }
-}
-
-/** (wire3, the profile) What an awaited submit costs the host when the card's work is tiny, by way of waiting, on
- * this browser and card: `n` times each, ms (median, 90th percentile): a submit of one small pass then
- * onSubmittedWorkDone; then a map of a 16-byte copy; then both one after the other (the alignments' pattern before
- * wire3: work done, then the timestamps mapped); and a map with nothing submitted before it. */
-const roundTrips = async (power: Power, n: number) => {
-  const g = await open(power)
-  try {
-    const { device } = g
-    const pipe = await pipeline(device, 'trivial', '@group(0) @binding(0) var<storage, read_write> o: array<u32>;\n@compute @workgroup_size(64) fn main(@builtin(global_invocation_id) i: vec3u) { o[i.x] = i.x; }')
-    const buf = storage(device, 4096 * 4)
-    const read = device.createBuffer({ size: 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
-    const work = (copy: boolean) => {
-      const e = device.createCommandEncoder()
-      const p = e.beginComputePass()
-      p.setPipeline(pipe)
-      p.setBindGroup(0, bind(device, pipe, [buf]))
-      p.dispatchWorkgroups(64)
-      p.end()
-      if (copy) e.copyBufferToBuffer(buf, 0, read, 0, 16)
-      device.queue.submit([e.finish()])
-    }
-    const ways: Record<string, () => Promise<void>> = {
-      done: async () => { work(false); await device.queue.onSubmittedWorkDone() },
-      map: async () => { work(true); await read.mapAsync(GPUMapMode.READ); read.unmap() },
-      'done then map': async () => { work(true); await device.queue.onSubmittedWorkDone(); await read.mapAsync(GPUMapMode.READ); read.unmap() },
-    }
-    const out: Record<string, [number, number]> = {}
-    for (const [k, f] of Object.entries(ways)) {
-      for (let i = 0; i < 5; i++) await f()
-      const t: number[] = []
-      for (let i = 0; i < n; i++) { const t0 = performance.now(); await f(); t.push(performance.now() - t0) }
-      t.sort((x, y) => x - y)
-      out[k] = [t[Math.floor(n / 2)]!, t[Math.floor(0.9 * n)]!]
-    }
-    buf.destroy()
-    read.destroy()
-    return { power, info: g.info, n, ms: out }
-  } finally {
-    g.device.destroy()
-  }
-}
-
 declare global { interface Window { shadow: Record<string, (...a: never[]) => unknown> } }
-window.shadow = { shadowTab, shadowLong, shadowShots, roundTrips, shadowGate, recordGate, sameInputs }
+window.shadow = { shadowTab, shadowLong, shadowGate, recordGate, sameInputs }
 const info = document.createElement('pre')
 info.textContent = 'shadow: window.shadow.shadowTab(power, file, a, b)'
 document.body.append(info)

@@ -2,7 +2,6 @@
  * A fragment can contain audio, several movie fragments and more than one run per track. */
 import type { Sample } from './messages.js'
 import { i420Layout, squarePixels } from '../source/size.ts'
-import { avcCodec, hvcc } from '../play/mkv.ts'
 
 type Box = { type: string, start: number, body: number, end: number }
 type Defaults = { duration: number, size: number, flags: number }
@@ -11,6 +10,24 @@ export type { Sample } from './messages.js'
 
 const fail = (why: string): never => { throw new Error(`Cadence cannot use this stream. ${why}`) }
 const text = (v: DataView, i: number) => String.fromCharCode(v.getUint8(i), v.getUint8(i + 1), v.getUint8(i + 2), v.getUint8(i + 3))
+
+/** WebCodecs' name for an HEVC configuration (hvcC): its profile, tier, level and constraints. */
+export const hevcCodec = (p: Uint8Array) => {
+  const space = ['', 'A', 'B', 'C'][p[1]! >> 6]!
+  const tier = (p[1]! >> 5) & 1 ? 'H' : 'L'
+  const profile = p[1]! & 0x1f
+  let compat = 0
+  for (let i = 0; i < 32; i++) if (p[2 + (i >> 3)]! & (0x80 >> (i & 7))) compat |= 1 << i
+  const constraints = Array.from(p.subarray(6, 12))
+  while (constraints.length > 1 && constraints.at(-1) === 0) constraints.pop()
+  return `hev1.${space}${profile}.${(compat >>> 0).toString(16).toUpperCase()}.${tier}${p[12]!}.${constraints.map((c) => c.toString(16).toUpperCase()).join('.')}`
+}
+/** WebCodecs' name for an AVC configuration (avcC). */
+export const avcCodec = (p: Uint8Array) => {
+  if (p.length < 4 || p[0] !== 1) fail('Incomplete or unknown AVC configuration.')
+  return `avc1.${[p[1]!, p[2]!, p[3]!].map((x) => x.toString(16).padStart(2, '0')).join('')}`
+}
+
 const wide = (v: DataView, i: number) => {
   const n = Number(v.getBigUint64(i))
   if (!Number.isSafeInteger(n)) fail('Invalid MP4 offset or time.')
@@ -132,7 +149,7 @@ export const videoTrack = (init: ArrayBuffer): VideoTrack => {
   const depth = hevc ? (description[17]! & 7) + 8 : 8
   if ((depth !== 8 && depth !== 10) || (hevc && (description[0] !== 1 || (description[16]! & 3) !== 1 ||
     (description[18]! & 7) + 8 !== depth))) return fail('Expected 8 or 10 bit 4:2:0 video.')
-  const codec = hevc ? hvcc(description).codec : avcCodec(description)
+  const codec = hevc ? hevcCodec(description) : avcCodec(description)
   try { i420Layout({ width: codedWidth, height: codedHeight }, depth) } catch (e) { return fail((e as Error).message) }
   const config = { codec, description, hardwareAcceleration: 'prefer-software', codedWidth, codedHeight,
     ...checkDisplay(v, display, details, codedWidth, codedHeight) } as const

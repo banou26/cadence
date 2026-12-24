@@ -2,12 +2,10 @@ import type { CadenceMode } from '../../src/stream/messages.ts'
 import type { Reading, Shot } from '../../src/record/index.ts'
 
 import { expect, it } from 'vite-plus/test'
-import { decidedShots, START } from '../../src/play/setting.ts'
-import { outputsIn, parse } from '../../src/record/index.ts'
+import { outputsIn } from '../../src/record/index.ts'
 import { instantsOf } from '../../src/record/timeline.ts'
-import { playbackShot, selectShot } from '../../src/stream/selection.ts'
-import { REAL_GOLDEN } from '../gate/policy-real.ts'
-import { recordsOf } from '../readings.ts'
+import { playbackShot, selectionOf, selectShot } from '../../src/stream/selection.ts'
+import { films } from '../cases.ts'
 
 const keepChecks = { edge: 'keep', blob: 'keep', stuck: 'keep', torn: 'keep', carried: 'keep', dragged: 'keep' } as const
 
@@ -174,57 +172,39 @@ it('never admits extra motion in Auto, Strict or default custom checks after a s
   expect(selectShot(normal, 0, { independentPercent: 0.1 })?.moved).toBeDefined()
 })
 
-const records = REAL_GOLDEN ? recordsOf(REAL_GOLDEN) : []
+it('leaves a shot with a homography on the video in every mode', () => {
+  const s = attempt([])
+  s.moved!.tracks = [{ model: 'homography', support: 1, size: [1080, 1920], frames: 20 }]
+  for (const mode of ['auto', 'strict', 'keep', {}] as const) expect(selectionOf(s, 0, mode)).toEqual({ reason: 'unsupported transform' })
+})
 
-it.skipIf(!records.length)('matches the reference player on all 283 attempts at their original instants', () => {
-  const custom = { edge: 'keep', stuck: 'shot', dragged: 'shot', torn: 'skip', blob: 'skip', carried: 'keep' } as const
-  const modes = [
-    ['auto', START],
-    ['strict', { ...START, value: 'whole' }],
-    [keepChecks, { ...START, value: 'keep' }],
-    ['original', { ...START, value: 'none' }],
-    [{ edgeDepth: 1 }, { ...START, value: 'each', deep: 1 }],
-    [{ ...custom, edgeDepth: 12, fallback: false }, { value: 'each', acts: custom, deep: 12, fallback: false }],
-  ] as const
-  const counts = modes.map((): [number, number] => [0, 0])
-  const display = { additional: 0, whole: 0 }
-  let attempts = 0
-  for (const record of records) {
-    const film = parse(record.json)
-    const comparisons = modes.map(([, values]) => decidedShots(film, values).shots)
-    for (const [j, s] of film.shots.entries()) {
-      if (!s.moved?.readings && !s.tried) continue
+it('refuses in Strict a shot taken back over all its changes, though no change alone is', () => {
+  const s = attempt([])
+  s.moved!.readings!.changes = [4, 5, 6, 7, 8, 9, 10].map((m) => [m, 8, 2])
+  expect(selectShot(s, 0, 'auto')?.moved?.held).toEqual([])
+  expect(selectShot(s, 0, 'strict')).toBeUndefined()
+})
+
+const records = films()
+const custom = { edge: 'keep', stuck: 'shot', dragged: 'shot', torn: 'skip', blob: 'skip', carried: 'keep', edgeDepth: 12, fallback: false } as const
+
+it.for([
+  ['auto', 241, 915], [{}, 241, 915], ['strict', 179, 0], ['keep', 266, 0], [keepChecks, 266, 0], ['original', 0, 0],
+  [{ edgeDepth: 1 }, 237, 1652], [custom, 202, 36],
+] as const)('decides the 283 attempts of seven episodes as the reference did, %j', ([mode, converted, skipped]) => {
+  let attempts = 0, moved = 0, held = 0
+  for (const film of records) {
+    for (const s of film.shots) {
+      if (!s.moved && !s.tried) continue
       attempts++
       const offset = s.frames[0] > 0 ? 1 : 0
-      const shifted: Shot = { ...s, frames: [s.frames[0] - offset, s.frames[1] - offset] }
-      // The offline player's Keep still applies the shot average. Live Keep also overrides that limit.
-      const kept = selectShot(shifted, offset, 'keep')
-      const explicit = selectShot(shifted, offset, { ...keepChecks, shotErrorPercent: 100, independentPercent: 100 })
-      expect(kept?.moved?.held ?? null).toEqual(explicit?.moved?.held ?? null)
-      for (const [i, [mode]] of modes.entries()) {
-        const reference = comparisons[i]![j]!.moved
-        const active = selectShot(shifted, offset, mode)
-        expect(active?.moved?.held ?? null).toEqual(reference?.held ?? null)
-        expect(!!active).toBe(!!reference)
-        if (active) {
-          counts[i]![0]++
-          counts[i]![1] += active.moved!.held?.length ?? 0
-          if (mode === 'auto') {
-            const planned = playbackShot(active)
-            const checked = active.moved!.held ?? []
-            if (!planned) display.whole++
-            else {
-              const holds = new Set(planned.moved!.held?.map((h) => h.k))
-              expect(planned.moved!.held).toEqual(active.moved!.held)
-              for (const k of planned.sourceHolds ?? []) expect(holds.has(k)).toBe(true)
-            }
-            display.additional += (planned ? planned.moved!.held?.length ?? 0 : active.outputs) - checked.length
-          }
-        }
-      }
+      const got = selectShot({ ...s, frames: [s.frames[0] - offset, s.frames[1] - offset] }, offset, mode)
+      // The reference made these records with the default policy. Its decisions, instants and words are in them.
+      if (typeof mode === 'object' && !Object.keys(mode).length) expect(got?.moved?.held).toEqual(s.moved?.held)
+      if (!got) continue
+      moved++
+      held += got.moved!.held!.length
     }
   }
-  expect(attempts).toBe(283)
-  expect(counts.slice(0, 4)).toEqual([[241, 915], [179, 0], [266, 0], [0, 0]])
-  expect(display).toEqual({ additional: 0, whole: 0 })
-}, 60_000)
+  expect([attempts, moved, held]).toEqual([283, converted, skipped])
+})

@@ -1,6 +1,6 @@
 /** The cut finder on the card (analysis1 spec 2.1, slice 2): the measurements of src/analyse/cuts.ts made by
  * src/wgsl/small.wgsl and the phase correlation at 135 x 240 by the seeds' transform (src/wgsl/fft.wgsl, the tables of
- * src/seeds/transform.ts), and the one plain entry the analyst's loop calls: frames in, in order; each frame's verdict
+ * src/seeds/transform.ts), and the one plain entry the scan calls: frames in, in order; each frame's verdict
  * out the moment it is certain (no later frame changes it), with the shot it finishes.
  *
  * A frame costs one submit and one read-back: its small frame, luma, textured blocks and layout cells, the forward
@@ -491,10 +491,8 @@ export const AHEAD = 6
  * the frame's submit before it returns (the bytes are the caller's again then) and answers once the frame is judged;
  * up to AHEAD frames may be pushed before the first of them is answered (wire1: the scan's wall was its read-back, a
  * frame at a time). The verdicts come in order and none changes after. A shot's first frame is a cut found by the
- * reference's rule, but for the frame of a `restart` (a seek, the analyst's jump, a refused range, the file's first
- * frame): the scan starts there as the reference starts a range, and that frame is a cut only by construction (unless
- * the caller knows it is one). `hold` is waited on before each frame is judged (the player's word,
- * src/analyse/yield.ts). */
+ * reference's rule, but for the frame of a `restart` (a seek, a refused range, the file's first frame): the scan starts there as the reference starts a range, and that frame is a cut only by construction (unless
+ * the caller knows it is one). `hold` is waited on before each frame is judged (the player's word). */
 export const cutScan = async (g: Gpu, debug = false, hold?: () => Promise<void> | undefined) => {
   const on = await cutsOn(g, debug)
   let state: State = start()
@@ -539,4 +537,3 @@ export const cutScan = async (g: Gpu, debug = false, hold?: () => Promise<void> 
   const end = (last: number): Verdict['finished'] => (open === undefined ? undefined : { frames: [open.at, last], whole: open.whole })
   return { push, restart, idle, end, waiting: () => waiting, stats: on.stats, last: on.last, largest: on.largest, destroy: on.destroy, state: () => state }
 }
-export type CutScan = Awaited<ReturnType<typeof cutScan>>

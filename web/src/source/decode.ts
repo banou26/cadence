@@ -8,7 +8,7 @@ import { i420Layout, REFERENCE, sourceSize, type Size } from './size.ts'
  * frames) and whether it is a key frame. */
 export type Unit = { n: number, key: boolean }
 
-/** What the source takes from whoever demuxes (the player, later): the decoder's configuration, every unit's frame and
+/** What the source takes from whoever demuxes: the decoder's configuration, every unit's frame and
  * key flag in decode order (a container's index; the frames run over 0 .. units.length - 1, each once), and a unit's
  * bytes on request. */
 export type Feed = {
@@ -49,8 +49,8 @@ export type ReadOptions = {
   /** every whole read, with whether it is handed on, the check's own second read where it made one, and whether it was
    * refused for coming from a flush: for measurements against a ground truth */
   observe?: (n: number, rgba: Uint8Array, row: Row, passed: boolean, again?: Uint8Array, flushed?: boolean) => void | Promise<void>
-  /** awaited before each whole read of a frame when it gives a promise (the analyst holding while the player is short:
-   * src/analyse/yield.ts); the frame stays open meanwhile */
+  /** awaited before each whole read of a frame when it gives a promise (the analysis holds while playback is short); the
+   * frame stays open meanwhile */
   gate?: () => Promise<void> | undefined
 }
 
@@ -69,34 +69,6 @@ export type Read = { verdict: 'frames' | 'refused', rejected: number[], failed: 
 
 const RGBA = { format: 'RGBA', colorSpace: 'srgb' } as VideoFrameCopyToOptions
 
-// The record player can also play video for which the browser only exposes RGB.
-// A canvas read handles scaling and decoders that cannot copy as RGBA.
-const rgbaCopy = (config: VideoDecoderConfig, display?: Size) => {
-  const { width, height } = sourceSize(config)
-  if (!display) return (frame: VideoFrame, bytes: Uint8Array<ArrayBuffer>) => frame.copyTo(bytes, RGBA)
-  let ctx: OffscreenCanvasRenderingContext2D | null | undefined
-  let direct = display.width === width && display.height === height
-  return async (frame: VideoFrame, bytes: Uint8Array<ArrayBuffer>) => {
-    if (frame.visibleRect?.width !== width || frame.visibleRect.height !== height) throw new Error('Video dimensions changed.')
-    if (direct) {
-      const stride = width * 4
-      try {
-        const layout = await frame.copyTo(bytes, { ...RGBA, layout: [{ offset: 0, stride }] })
-        if (layout.length === 1 && layout[0]?.offset === 0 && layout[0].stride === stride) return
-      } catch {
-        // A decoder may only expose native planes to copyTo, even with an explicit format.
-      }
-      direct = false
-    }
-    ctx ??= new OffscreenCanvas(display.width, display.height).getContext('2d', { willReadFrequently: true })
-    if (!ctx) throw new Error('The video picture could not be resized.')
-    ctx.clearRect(0, 0, display.width, display.height)
-    ctx.drawImage(frame, 0, 0, display.width, display.height)
-    const pixels = ctx.getImageData(0, 0, display.width, display.height).data
-    if (pixels[3] !== 255 || pixels.at(-1) !== 255) throw new Error('The decoded picture was incomplete.')
-    bytes.set(pixels)
-  }
-}
 /** Bytes of the three tightly packed 8 bit planes at the size the converter reads. */
 export const I420_BYTES = i420Layout(REFERENCE).bytes
 
@@ -245,8 +217,8 @@ const stampIndex = (feed: Feed) => {
 }
 
 /** The decoding half of the frame source, for one stream: `range` decodes frames first .. last in order from the key
- * frame before, reads each whole by VideoFrame.copyTo as RGBA (or native I420 when requested), proves it by the check, and hands each frame that passed
- * to `take` (its bytes are the reader's again once `take` resolves). Ranges asked in order carry the decode on; any
+ * frame before, reads each whole by VideoFrame.copyTo as RGBA (or native I420 when requested), proves it by the check,
+ * and hands each frame that passed to `take` (its bytes are the reader's again once `take` resolves). Ranges asked in order carry the decode on; any
  * other is a seek, made on a new decoder. Every VideoFrame is closed on every path, and a decoder replaced is closed.
  * `close` ends the reader for good, interrupting pending reads with AbortError even if the file or decoder stalls. */
 export const frameReader = (feed: Feed, options: ReadOptions = {}, layout: 'rgba' | 'i420' = 'rgba') => {
@@ -258,9 +230,9 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}, layout: 'rgba
   const unread = options.unread ?? 'close'
   const flushed = options.flushed ?? 'refuse'
   const native = layout === 'i420' ? nativeCopy(feed.config) : undefined
-  const size = native?.bytes ?? (options.display ? options.display.width * options.display.height * 4 : FRAME_BYTES)
+  const size = native?.bytes ?? FRAME_BYTES
   const copy: (frame: VideoFrame, bytes: Uint8Array<ArrayBuffer>) => Promise<unknown> =
-    native?.copy ?? rgbaCopy(feed.config, options.display)
+    native?.copy ?? ((frame, bytes) => frame.copyTo(bytes, RGBA))
   let verifier = options.simd && native && check === 'again' && !options.observe ? planeCheck(size) : undefined
   let second = verifier?.second ?? new Uint8Array(size)
   const useOrdinaryStorage = () => {

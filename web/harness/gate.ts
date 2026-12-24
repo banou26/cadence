@@ -20,11 +20,11 @@ import { planOf } from '../src/render/host.ts'
 import { engine } from '../src/render/index.ts'
 import { AUTO_CARRY, leadReading } from '../src/gate/holds.ts'
 import { curveOf } from '../src/record/track.ts'
-import { parseShot } from '../src/record/index.ts'
 import { instantsOf, nearest, stepOf } from '../src/record/timeline.ts'
 import { MADE_UP, madeUpAt, madeUpTrack, TWO, twoAt, twoTracks } from '../tests/gate/made-up.ts'
 import { PEAK, RECORD, TILES } from '../src/gate/drag.ts'
 import { compareCall, GOLDEN_TILE } from '../tests/gate/drag-compare.ts'
+import { parseShot } from './record.ts'
 
 // The gate's page of the harness (slice 6, steps 4 and 5): the rows of a moved attempt made on the card
 // (src/gate/card.ts) beside the engine's outputs, fed a golden case of the reference's gate (web/tools/analysis.py gate,
@@ -308,7 +308,7 @@ export const edgeCase = async (power: Power, set: string, number: number) => {
   const base = `/golden/cases/${set}/${number}`
   const c = await json<{ record: unknown, fill: string, count: number }>(`${base}/case.json`)
   if (c.fill !== 'own') throw new Error(`${set} ${number}: the case needs the frame's own edge`)
-  const record = parseShot(c.record, 0, [H, W])
+  const record = parseShot(c.record)
   const { tracks, lead, tau } = record.moved!
   const instants = instantsOf(record.frames[0], record.first, record.outputs, stepOf([24000, 1001], [60000, 1001]))
   const shot = { tracks, lead, tau, count: c.count, instants }

@@ -49,7 +49,7 @@ describe('the kernels of the package', () => {
         createShaderModule: ({ code }: { code: string }) => { codes.push(code); return { getCompilationInfo: async () => ({ messages: [] }) } },
         createComputePipelineAsync: async () => { throw new Error('no card') },
       } as unknown as GPUDevice
-      for (const plain of [false, true, 'broken'] as const) {
+      for (const plain of [false, true]) {
         await expect(exactOf({ device, uncaptured: [] } as never, plain)).rejects.toThrow('no card')
       }
       return codes
@@ -59,7 +59,7 @@ describe('the kernels of the package', () => {
     vi.resetModules()
     for (const { name, text } of kernels) vi.doMock(`../src/wgsl/${name}?raw`, () => ({ default: withoutComments(text, name) }))
     const bare = await texts()
-    expect(full.length).toBeGreaterThan(2)
+    expect(full).toHaveLength(2)
     for (const code of full) expect(code).toContain('//')
     expect(bare).toEqual(full.map((code) => withoutComments(code, 'joined')))
   })

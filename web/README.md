@@ -34,65 +34,6 @@ permissions. The job checks the archive before and after publishing. If npm dela
 rerunning the same revision can finish the tags without publishing a second version. The
 `latest` tag follows the alpha series only while it already points at that series.
 
-## Play an episode in the reference player
-
-The development player below still supports saved measurements for comparing the browser engine with
-the Python reference. Its file and record selection are separate from the npm library.
-
-1. In `web/`, run `npm ci --ignore-scripts` once and `npm run dev` to start the local player.
-2. Open [the player](http://127.0.0.1:4560/play/) in Chrome. Add `?power=low-power` to request the integrated GPU.
-3. Choose an `.mkv` file or drop it on the page. You can select its Cadence `.json` record at the same time. The name inside the record must match the video filename.
-4. Click **Play**. Drag the bar to seek. **Mute** and the volume slider control sound. Space toggles playback over the video or either slider. At the end, **Play** starts again. Use **Open another video** to switch files.
-
-The picture follows the audio clock. If Chrome cannot decode the audio, the video plays silently and the status names the codec. After losing the GPU the player tries to restart at the current time.
-
-The development player reads the dimensions and display aspect of each Matroska
-track. A locally measured record keeps the file's sample dimensions even when
-the motion is measured on the common grid. Reopening a record restores the
-same coordinates and projects the motion onto the output picture.
-
-## Choose how to handle wrong frames
-
-The **Wrong frames** menu appears when the player has a record. With a record that includes measurements you can change the setting during playback or while paused. Cadence rebuilds the plan at the current time. It remembers the setting in this browser when local storage is available.
-
-| Setting | What plays |
-| --- | --- |
-| Skip wrong frames (recommended) | A flagged frame uses the nearest source picture. The other frames of the shot can still be converted. If over half of the in-between frames would be skipped, the shot plays at its original timing. |
-| Whole shot original if a frame is wrong | The entire shot stays original if any of its frames would be skipped. |
-| Converted wherever it can be, wrong frames shown | Flagged frames stay converted and can show artifacts. Shots with too much missing picture or no useful movement still play at the original timing. |
-| No conversion | The entire video plays at the original timing. |
-| Each check | Choose **Skip**, **Show** or **Whole shot original** separately for each of six checks. Set the edge depth from 1 to 32 px (default 8) and turn the limit on skipped frames on or off. |
-
-The **Carried drawing** check under **Each check** needs two frame pairs to reject a whole shot. The **Whole shot original if a frame is wrong** preset also catches isolated frames that this check would skip.
-
-**The record's own** appears for a record made with a different combination of checks. A record without usable measurements offers only its saved decisions and **No conversion**. The player can still show the original pictures at the frames marked for skipping.
-
-### What the numbers mean
-
-The first counts describe the plan for the available shots. **Frames skipped** counts replacements with source pictures. **Wrong frames shown** counts flagged pictures the chosen checks allow through. **Shots over the skip limit** counts whole shots kept at their original timing because too many frames would have been skipped.
-
-The following counts describe playback since the last setting change. A seek keeps these counts. **Shots the player kept original** lists conversions the player could not deliver in time or could not read. The line also distinguishes pictures the display passed between refreshes from pictures that were late, reports the work per 41.7 ms of source video and ends with audio timing and underruns.
-
-### Where the decisions come from
-
-A matching record selected with the video takes priority. Cadence reads it without running the analyst. With the reference episode alone the analyst reads ahead, finds cuts and uses the reference measurements for shots whose boundaries agree. It saves those entries in IndexedDB on this device for seeks and later viewings. A shot that arrives too late keeps its original timing until the next seek or setting change. The bars above and below the seek control show reference cuts and cuts found by the analyst.
-
-The player can open the seven measured episodes without a separate JSON file. It checks the file size and a SHA-256 digest of the first and last MiB locally, then loads only the matching record and checks its video name. These are sample checks. They cannot detect changes confined to the middle of a file.
-
-The reference episode is Mushoku Tensei S2 episode 1. The other six start with their complete measurements. All seven support the frame settings.
-
-| Episode | Identifier in the filename | Reference run |
-| --- | --- | --- |
-| Mushoku Tensei S2, 1 | `3F5DD909` | 1908 |
-| Log Horizon, 1 | `7FAE9513` | 1909 |
-| Youjo Senki S2, 1 | `44FDA1B9` | 1910 |
-| Re Zero S3, 4 | `F0A4E05F` | 1911 |
-| Yani Neko, 1 | `5ABABDF1` | 1912 |
-| Wistoria S2, 1 | `38BA6DEF` | 1913 |
-| Tongari Boushi no Atelier, 1 | `D57DEB89` | 1914 |
-
-A file with no matching record or reference analysis plays as the original. The experimental `?shadow=1` mode compares the tab's own analysis with the reference. Its decisions do not change playback.
-
 ## Verification
 
 Run the following from `web/` on the development machines. The GPU tests use real Chrome in a separate headless compositor on Linux with the audio output disabled.
@@ -164,7 +105,7 @@ The tests require FFmpeg with libx264 and libx265 and a current [decoder](decode
 Request `8k` explicitly on a machine that plays 7680 by 4320 AVC. This case
 checks the GPU size limit and requires extra memory.
 
-[tools/golden.py](tools/golden.py) and [tools/record.py](tools/record.py) generate the reference data outside git. Use `record --readings` with a default run and its per-shot policy files to make a switchable record. The `case` command takes `--fill own` for the thin edge strips and defaults to `neighbour` for older comparisons. [tools/oracle.ts](tools/oracle.ts) adds the stages each shot reached in that run. [NOTES.md](NOTES.md) records the measurements.
+[tools/golden.py](tools/golden.py) and [tools/record.py](tools/record.py) generate the reference data outside git. Use `record --readings` with a default run and its per-shot policy files to include the readings of each attempt. The `case` command takes `--fill own` for the thin edge strips and defaults to `neighbour` for older comparisons. [NOTES.md](NOTES.md) records the measurements.
 
 ### Replay reported scenes
 

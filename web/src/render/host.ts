@@ -2,7 +2,7 @@
  * then rounded to float32 once. The lead's move and what frame n shows, the border fill's candidates, and every reading
  * of the last guard (evaluate._readings: each frame around t, each track in the record's order). */
 
-import type { Policy, Shot } from '../record/index.ts'
+import type { Shot } from '../record/index.ts'
 import type { Curve, Matrix, Track } from '../record/track.ts'
 
 import { f32, unnormalized, WHITE } from '../host.ts'
@@ -18,7 +18,6 @@ export const FAR = 12
  * OFF outside its 3 x 3, or when their mean lift is over LEVEL. */
 export const RING = 8
 export const OTHER = 0.2
-export const OFF32 = f32(24 / 255)
 export const LEVEL = 4 / 255
 /** evaluate.NEAR as the card compares it. */
 export const NEAR32 = f32(24 / 255)
@@ -250,7 +249,7 @@ const displayGrid = ([h, w]: Track['size'], display?: Size) => {
 }
 
 /** The shot's tracks, curves, treatment of thin strips and optional presentation raster, made once. */
-export const shotOf = (shot: Shot, fill?: Policy['fill'], display?: Size) => {
+export const shotOf = (shot: Shot, fill?: 'own' | 'neighbour', display?: Size) => {
   const { tracks, lead, tau, zone } = shot.moved!
   const grid = display && displayGrid(tracks[lead]!.size, display)
   return { tracks, lead, tau, curves: tracks.map((t) => curveOf(t)), count: shot.frames[1] - shot.frames[0] + 1,

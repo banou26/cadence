@@ -2,11 +2,10 @@
  * in double-float made of f32 (src/wgsl/vote.wgsl), held exact against two drivers by tricks (an integer XOR barrier,
  * Dekker's product, a four-term division; out/agents/link1/browser.md); the carry's reads need a fused multiply-add. A
  * card or a driver nobody here has tried may break one silently: wrong grid positions, wrong counts, chains that are
- * not the reference's. So at the analyst's start one pass and one read-back: made-up operands whose exact results the
- * host knows in doubles (a sum that cancels, a product, a quotient, a fused multiply-add) and the places of a carry's
- * 32,400 cells under a matrix of a golden shot. (link3) A card that is not exact, or on which the check cannot run,
- * keeps its analysis (the cuts, the scout, the oracle's entries need none of this): only the tab's own linking stays
- * off once a later slice wires it, and the page says why (src/analyse/analyst.ts). Functions and plain data. */
+ * not the reference's. So at the start one pass and one read-back: made-up operands whose exact results the host knows
+ * in doubles (a sum that cancels, a product, a quotient, a fused multiply-add) and the places of a carry's 32,400 cells
+ * under a matrix of a golden shot. On a card that is not exact, or on which the check cannot run, nothing is linked and
+ * the video plays as it is. Functions and plain data. */
 
 import type { Gpu } from '../device.ts'
 import type { Matrix } from '../seeds/host.ts'
@@ -90,15 +89,13 @@ export const offOf = (pairs: Float32Array, words: Float32Array, places: Float32A
 }
 
 /** The check on the card: one submit, one read-back. `plain` (a test's question) takes the XOR barrier out of the
- * double-float, as the shader was before link1 found the drivers simplifying through it; `broken` adds a line no
- * compiler takes (a driver that does not compile the module): the check then throws. Whatever it made on the device
+ * double-float, as the shader was before link1 found the drivers simplifying through it. Whatever it made on the device
  * is released whether it ends or throws. */
-export const exactOf = async (g: Gpu, plain: boolean | 'broken' | 'fault' = false) => {
+export const exactOf = async (g: Gpu, plain: boolean | 'fault' = false) => {
   const t0 = performance.now()
   const { device } = g
   let code = arithmetic() + '\n' + voteWgsl
   if (plain === true) code = code.replace(/fn opaque\(x: f32\) -> f32 \{[^}]*\}/, 'fn opaque(x: f32) -> f32 { return x; }')
-  if (plain === 'broken') code += '\nfn broken( {'
   const [arith, places] = await Promise.all([pipeline(device, 'exact arith', code, {}, 'arith'), pipeline(device, 'exact places', code, {}, 'places')])
   const pairs = operands()
   const n = pairs.length / 3

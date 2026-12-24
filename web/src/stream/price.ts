@@ -47,4 +47,3 @@ export const prices = (now: () => number) => {
     },
   }
 }
-export type Prices = ReturnType<typeof prices>

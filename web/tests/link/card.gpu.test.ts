@@ -47,7 +47,7 @@ describe('the card\'s arithmetic', () => {
     expect(r.ran).toBe(false)
     expect(r.exact).toBe(false)
     expect(r.off).toEqual([])
-    // (wire3) the card's error alone, the page's line saying "could not run" once (src/play/say.ts exactLine)
+    // the card's error alone
     expect(r.why).toMatch(/^a card error: .+$/)
     expect(r.uncaptured.length).toBeGreaterThan(0)
   })

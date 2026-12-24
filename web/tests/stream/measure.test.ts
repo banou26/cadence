@@ -18,7 +18,7 @@ const state = vi.hoisted(() => ({
   buffers: vi.fn<(spare?: SectionBuffers) => void>(),
   reader: vi.fn(),
   exact: true, native: true, open: true, live: 0, fail: false, cuts: new Set<number>(),
-  checked: [] as number[][], partial: false, end: 'judged', now: -1,
+  checked: [] as number[][], tracks: [] as { model: string }[], partial: false, end: 'judged', now: -1,
   stop: undefined as 'none' | 'under' | 'layers' | 'unreadable' | 'left' | undefined,
   epoch: 0, playing: true, sources: 0, closed: 0, shifts: [] as number[],
   gate: undefined as ((first: number, ask: GateAsk) => void) | undefined,
@@ -133,7 +133,7 @@ vi.mock('../../src/analyse/shadow.ts', () => ({
         deferred: { tracks: [], lead: 0, tau: 0.02, kind: { native: true, format: 'I420', matrix: 'bt709' } },
       }
       const outputs = Array.from({ length: span.outputs - Number(state.partial) }, () => [0])
-      const entry = { ...span, verdict: 'moved', moved: { tracks: [], tau: 0.03, lead: 0, readings: { outputs } } }
+      const entry = { ...span, verdict: 'moved', moved: { tracks: state.tracks, tau: 0.03, lead: 0, readings: { outputs } } }
       return { ...extra, stage: 'moved', gate: { entry, end: state.end, verdict: state.end === 'judged' ? 'moved' : 'repeat', outputs: span.outputs, kind: { native: state.native, format: 'I420', matrix: 'bt709' } } }
     },
     gated: (...args: unknown[]) => state.later(feed, ...args),
@@ -181,6 +181,7 @@ beforeEach(() => {
   state.mode = 'auto'
   state.extra = false
   state.defer = false
+  state.tracks = []
   state.later.mockReset()
   state.dispose.mockClear()
   state.instants = []
@@ -216,11 +217,18 @@ describe('a fresh analysis of the player’s stream', () => {
     expect(ask.instants).toEqual(state.instants[1])
     expect(state.dispose).toHaveBeenCalledTimes(before + 1)
     expect(state.checked).toHaveLength(2)
-    for (const invalid of [{ end: 'unreadable' }, { outputs: span.outputs - 1 }, { kind: { ...gate.kind, depth: 10 } }]) {
-      state.later.mockResolvedValueOnce({ ...gate, ...invalid })
-      expect(await recheck({} as Gpu, s, job, () => true, () => undefined)).toBeUndefined()
+    const kind = (k: object) => ({ kind: { ...gate.kind, ...k } }), entry = (e: object) => ({ entry: { ...gate.entry, ...e } })
+    const invalid = [
+      { end: 'unreadable' }, { entry: undefined }, { verdict: 'repeat' }, { outputs: span.outputs - 1 },
+      kind({ native: false }), kind({ format: 'NV12' }), kind({ matrix: 'smpte170m' }), kind({ depth: 10 }),
+      entry({ frames: [24, 47] }), entry({ frames: [25, 46] }), entry({ first: span.first + 1 }), entry({ outputs: span.outputs - 1 }),
+      entry({ moved: { ...moved, readings: { outputs: moved.readings.outputs.slice(1) } } }),
+    ]
+    for (const part of invalid) {
+      state.later.mockResolvedValueOnce({ ...gate, ...part })
+      expect(await recheck({} as Gpu, s, job, () => true, () => undefined), JSON.stringify(part)).toBeUndefined()
     }
-    expect(state.dispose).toHaveBeenCalledTimes(before + 4)
+    expect(state.dispose).toHaveBeenCalledTimes(before + 1 + invalid.length)
   })
 
   it('does not open a reader when an override is cancelled or its group has gone', async () => {
@@ -912,6 +920,15 @@ describe('a fresh analysis of the player’s stream', () => {
     expect(decisions[0]?.reason).not.toBe('moved')
     await reader.destroy()
     expect(state.live).toBe(0)
+  })
+
+  it('leaves a shot with a homography on the video', async () => {
+    state.tracks = [{ model: 'homography' }]
+    const { s, reader, decisions } = await setup()
+    append(s, group(0, 12), true)
+    await reader.scan(s.groups[0]!)
+    expect(decisions).toEqual([{ first: 0, last: 11, reason: 'unsupported transform' }])
+    await reader.destroy()
   })
 
   it('does not turn an unverified final decode into a complete shot', async () => {

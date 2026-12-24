@@ -8,7 +8,6 @@ import { bind, dispatch, open, pipeline, read, storage, uniform } from '../src/d
 import { gateOn, windowMost } from '../src/gate/card.ts'
 import { H, unnormalized, W } from '../src/host.ts'
 import { pacer } from '../src/pace.ts'
-import { parseShot } from '../src/record/index.ts'
 import { instantsOf, stepOf } from '../src/record/timeline.ts'
 import { taps } from '../src/record/track.ts'
 import { moveOf, planOf, rgbOf, RING, shotOf, sourcePlan, texelOf } from '../src/render/host.ts'
@@ -21,6 +20,7 @@ import { arithmetic } from '../src/wgsl/arithmetic.ts'
 import { renderShader } from '../src/render/shaders.ts'
 import { coverOf, frameAt, FRAMES, pictureAt, sizeOf, trackOf, zoneOf, type Scene } from '../tests/render/kept.ts'
 import { still, translation, zoom } from '../tests/render/plans.ts'
+import { parseShot } from './record.ts'
 import { feedOf } from './source.ts'
 
 // The tab's first pictures held to the golden cases (tools/record.py case): a shot's frames as the reference read them
@@ -163,7 +163,7 @@ const caseUrl = (set: string, shot: number, file: string) => `/golden/cases/${se
 
 const loadShot = async (set: string, shot: number) => {
   const c = await (await fetch(caseUrl(set, shot, 'case.json'))).json() as Case
-  const record = parseShot(c.record, 0, [H, W])
+  const record = parseShot(c.record)
   const ts = instantsOf(c.frames[0], record.first, record.outputs, stepOf([24000, 1001], [60000, 1001]))
   return { c, s: shotOf(record, c.fill), ts }
 }
@@ -432,7 +432,7 @@ export const renderDirect = async (power: Power) => {
     const full = shotOf(parseShot({
       frames: [0, 2], first: 0, outputs: 8, verdict: 'moved',
       moved: { tau: 0.02, lead: 7, tracks: [...tracks, { model: 'identity', support: 0.2 }] },
-    }, 0, [H, W]))
+    }))
     const plans = {
       whole: still(1), both: translation(1), x: translation(1, -4.25, 0), y: translation(1, 0, 2.75),
       zoom: zoom(1), held: sourcePlan(2), full: planOf(full, 1.4),

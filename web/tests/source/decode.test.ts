@@ -216,22 +216,6 @@ const feed: Feed = {
   data: async () => new Uint8Array(1),
 }
 
-it('sizes both colour reads to a non-reference display frame and refuses a change in visible dimensions', async () => {
-  for (const width of [640, 638]) {
-    const layout = vi.fn()
-    world = fresh({ planes: { width, height: 480, layout } })
-    const input = { ...feed, config: { ...feed.config, codedWidth: 640, codedHeight: 480 } }
-    const reader = frameReader(input, { display: { width: 640, height: 480, compact: false } })
-    const lengths: number[] = []
-    try {
-      const got = await reader.range(2, 2, async (_, data) => { lengths.push(data.length) })
-      expect(got.verdict).toBe(width === 640 ? 'frames' : 'refused')
-      expect(lengths).toEqual(width === 640 ? [640 * 480 * 4] : [])
-      if (width === 640) expect(layout).toHaveBeenCalledWith([{ offset: 0, stride: 640 * 4 }])
-    } finally { reader.close() }
-  }
-})
-
 // what a run hands on: frame -> the byte its every pixel was
 const run = async (ranges: [number, number][], options: ReadOptions = {}) => {
   const reader = frameReader(feed, options)
@@ -941,7 +925,7 @@ describe('what the check cannot see', () => {
   })
 })
 
-describe('a gate before each read (the analyst holding for the player, ahead2)', () => {
+describe('a gate before each read (the analysis holding for playback)', () => {
   it('awaited before every whole read, both of the check\'s; no read while it holds; every frame right, in order', async () => {
     world = fresh({ lateAfter: 2 })
     let gates = 0

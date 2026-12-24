@@ -24,7 +24,6 @@ import type { ShotRecord } from './stages-compare.ts'
 
 import { f32, MOST_MOVING, MOST_TRACKS } from '../src/host.ts'
 import { join, merge, shareOf } from '../src/link/chains.ts'
-import { orderBanded } from '../src/gate/bands.ts'
 import { apartShare, leadOf, orderOf, sharesPlan, speedOf } from '../src/gate/order.ts'
 import { moves } from '../src/record/track.ts'
 import { firstDifference, load, stagesOf } from './stages-compare.ts'
@@ -165,7 +164,7 @@ export const ulpUp = (x: number) => {
  * matrix answered one ulp off in its x translation, so that the host's later values must part from the record's. */
 export const replayShot = async (r: ShotRecord, plant = false): Promise<Replayed> => {
   // (dynamic: these import shader text, which node reads only once the hooks below are in place)
-  const { mayJoin, ORDER_BANDS, secondaryOf } = await import('../src/analyse/shadow.ts')
+  const { mayJoin, secondaryOf } = await import('../src/analyse/shadow.ts')
   const { lossInvs } = await import('../src/link/measure.ts')
   const raw = stagesByKey(r)
   const get = (k: string) => decode(raw.get(k)) as never
@@ -309,7 +308,7 @@ export const replayShot = async (r: ShotRecord, plant = false): Promise<Replayed
       out.outputs.plan = plan
       compare('plan', 0, plan, raw.get('plan'))
     }
-    // the order as src/analyse/shadow.ts makes it: early (no shares asked), or on the record's shares with its bands
+    // the order as src/analyse/shadow.ts makes it: early (no shares asked), or on the record's shares
     const recorded = raw.get('order') as { early?: boolean } | undefined
     if (recorded) {
       let order: unknown
@@ -321,8 +320,7 @@ export const replayShot = async (r: ShotRecord, plant = false): Promise<Replayed
         const done = orderOf(checked, () => shares)
         const lead = leadOf(tracks)!
         const v = { fastest: Math.max(...tracks.filter(moves).map(speedOf)), support: tracks[lead]!.support, share: apartShare(shares, checked, lead).share }
-        const banded = orderBanded(done, v, ORDER_BANDS)
-        order = { v, order: done.order, reason: done.reason, banded: { order: banded.order, reason: banded.reason } }
+        order = { v, order: done.order, reason: done.reason }
       }
       out.outputs.order = order
       compare('order', 0, order, recorded)

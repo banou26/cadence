@@ -43,7 +43,7 @@ restores its suggestion after a manual change.
 The [npm alpha](./web/library/README.md) analyses buffered video as it plays. It uses the fragmented
 MP4 already produced by `@banou/media-player`. No prior pass or sidecar file is needed. The
 [React example](./examples/media-player/README.md) includes a live shot timeline and a comparison with
-the original. See [the browser project](./web/README.md) for build instructions and the reference player.
+the original. See [the browser project](./web/README.md) for build instructions.
 
 For playback regressions, [save and replay a short scene](./web/README.md#replay-reported-scenes).
 Each private clip keeps the original release filename in its Matroska title. The installed-player

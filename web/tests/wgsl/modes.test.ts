@@ -27,10 +27,9 @@ vi.mock('../../src/wgsl/arithmetic.ts', async (original) => {
 })
 
 const WEB = join(import.meta.dirname, '..', '..')
-// every module of the library but the three workers' entries and the sound's worklet, which set their own scope's
-// handler when they are imported (they join no text: the scan below reads them)
-const modules = import.meta.glob(['../../src/**/*.ts', '!../../src/**/*.d.ts', '!../../src/stream/worker.ts',
-  '!../../src/analyse/worker-entry.ts', '!../../src/play/worker-entry.ts', '!../../src/play/worklet.ts'])
+// every module of the library but the worker's entry, which sets its own scope's handler when it is imported (it joins
+// no text: the scan below reads it)
+const modules = import.meta.glob(['../../src/**/*.ts', '!../../src/**/*.d.ts', '!../../src/stream/worker.ts'])
 
 /** the code of a file: comments and strings left out */
 const code = (text: string) => text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '').replace(/'(?:[^'\\\n]|\\.)*'/g, "''")
@@ -38,7 +37,7 @@ const code = (text: string) => text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/
 describe('one mode a session', () => {
   it('no module of the library joins arithmetic.wgsl when it is imported', async () => {
     const names = Object.keys(modules)
-    expect(names.length, 'the glob found no module, so it proves nothing').toBeGreaterThan(80)
+    expect(names.length, 'the glob found no module, so it proves nothing').toBeGreaterThan(60)
     for (const name of names) await modules[name]!()
     seen.importing = false
     expect(seen.at).toEqual([])
@@ -57,7 +56,7 @@ describe('one mode a session', () => {
         }
       }
     }
-    expect(calls, 'the scan found no join, so it proves nothing').toBeGreaterThan(30)
+    expect(calls, 'the scan found no join, so it proves nothing').toBeGreaterThan(15)
     expect([...new Set(named)].sort()).toEqual(['harness/kernels.ts'])
   })
 })

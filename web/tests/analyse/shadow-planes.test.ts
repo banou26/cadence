@@ -1,5 +1,4 @@
 import type { Scouted } from '../../src/scout/index.ts'
-import type { OrderBands } from '../../src/gate/bands.ts'
 import type { FrontSample, Look } from '../../src/gate/order.ts'
 import type { Feed } from '../../src/source/decode.ts'
 
@@ -44,12 +43,12 @@ vi.mock('../../src/gate/attempt.ts', async (load) => ({ ...await load<typeof imp
  * frame on the other tracks is meanOf(front, W * H)); `support` the lead's (the second track's is half of it); `jump`:
  * the lead moves that many px on the steps 1, 5, 9 ... and holds between (a speed of jump / 4 px a frame), the second
  * track `step` / 2 px every frame; `limit` the shadow's independentLimit (the live player's: undefined in Auto, 1 in
- * Keep); `local` (default true); `bands` the shadow's option; (samplings1 repair) `weak`: one weak rigid chain (support
+ * Keep); `local` (default true); (samplings1 repair) `weak`: one weak rigid chain (support
  * 0.0007, under REF.SUPPORT) that solves to a track moving `weak` px a frame, the one track whose fronts count `front`;
  * `graphic`: the pixels that keep their place over the moving picture; `zone`: the blocks near them;
  * `count`: the shot's frames, 40 unless given; `size`: the video's, 1080p unless given; `gate`: the picture checks run. */
 type Bounds = {
-  front?: number, support?: number, jump?: number, limit?: () => number | undefined, local?: boolean, bands?: OrderBands,
+  front?: number, support?: number, jump?: number, limit?: () => number | undefined, local?: boolean,
   weak?: number, reuse?: boolean, aligned?: number[], filtered?: boolean, graphic?: number, zone?: Uint32Array, count?: number,
   size?: readonly [number, number], gate?: boolean, behind?: boolean,
 }
@@ -180,7 +179,7 @@ const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 
   })
   const shadow = await shadowOn(r.g, frames.source(feed, base, base, base + count - 1), () => { waits++; return undefined }, {
     local: o.local ?? true, native: true, spare, ...((conflict || end === 'defer' || end === 'still') && { independentLimit: () => end === 'force' ? 1 : undefined }),
-    ...(o.limit && { independentLimit: o.limit }), ...(o.bands && { bands: o.bands }),
+    ...(o.limit && { independentLimit: o.limit }),
   })
   const kept = Array<GPUBuffer>(count).fill({} as GPUBuffer)
   const scouted: Scouted = {
@@ -316,13 +315,12 @@ it('keeps the final colour pairs in spare slots and releases them on every exit'
   await expect(run(2, 0, 'throw')).rejects.toThrow('colour interrupted')
 })
 
-// (bands1, 19 Dec 2026) Auto's margins on the order are 0 (src/analyse/shadow.ts ORDER_BANDS): on the live path (the
-// player's measure.ts: local, native, a motion limit asked for, none in Auto) a 'moved' order near one of its three
-// bounds goes on to the frame checks in the order's own words. Before, each was refused as stage 'band', "within ...".
+// On the live path (stream/measure.ts: local, native, a motion limit asked for, none in Auto) a 'moved' order near one
+// of its three bounds goes on to the frame checks.
 const share = (percent: number) => Math.round(percent / 100 * W * H)
 const auto = () => undefined
 
-describe('Auto\'s margins on the order at 0, on the live path', () => {
+describe('near a bound of the order, on the live path', () => {
   it.for([0.31, 0.49])('a share of %s percent on another track: moved, in the order\'s words', async (p) => {
     const { result } = await run(2, 0, 'pass', 0, { front: share(p), limit: auto })
     expect(result.order!.share).toBeCloseTo(p / 100, 6)
@@ -344,11 +342,6 @@ describe('Auto\'s margins on the order at 0, on the live path', () => {
     expect(result.order!.support).toBe(0.0052)
     expect(result).toMatchObject({ stage: 'moved', reason: '0.00% of the frame holds still, under 3.0%: one moving image' })
     expect(result.autoRefusal).toBeUndefined()
-  })
-
-  it('a margin a caller still sets refuses in its own words, stage band', async () => {
-    const { result } = await run(2, 0, 'pass', 0, { front: share(0.31), local: false, bands: { share: 0.002 } })
-    expect(result).toMatchObject({ stage: 'band', reason: 'within 0.2% of 0.5%: 0.31% of the frame holds still, under 0.5%: one moving image' })
   })
 })
 
@@ -389,7 +382,7 @@ describe('Auto\'s own limit on the live path', () => {
 
   it('looks for no graphic in a shot that no mode converts', async () => {
     const { result, looked } = await at(3, { graphic: 257, zone, support: 0.0055 })
-    expect(result).toMatchObject({ stage: 'band', reason: 'camera motion too slow or weak to verify' })
+    expect(result).toMatchObject({ stage: 'weak', reason: 'camera motion too slow or weak to verify' })
     expect(result.deferred).toBeUndefined()
     expect(looked).toEqual([])
   })
@@ -420,10 +413,10 @@ describe('Auto\'s own limit on the live path', () => {
   })
 })
 
-// (bands1) The bar of an extra attempt (shadow.ts EXTRA_BAR) keeps the numbers of 12 Dec 2026. A shot Auto refuses
+// The bar of an extra attempt (gate/order.ts extraAttempt). A shot Auto refuses
 // for its share (a 'layers' order: 3.86% of the frame on other tracks) is offered for a later mode only when its fastest
 // track moves 0.6 px a frame and its lead carries 0.6% of the frame; below either, it ends as too slow or weak.
-describe('the bar of an extra attempt, unchanged', () => {
+describe('the bar of an extra attempt', () => {
   const layers = { front: 80_000 }
   it.for([
     ['the fastest track at 0.55 px a frame', { jump: 2.2 }],
@@ -431,8 +424,7 @@ describe('the bar of an extra attempt, unchanged', () => {
   ] as [string, Bounds][])('%s: too slow or weak to verify, not deferred', async ([, bounds]) => {
     for (const limit of [auto, () => 1]) {
       const { result } = await run(bounds.jump ? 0.4 : 2, 0, 'pass', 0, { ...layers, ...bounds, limit })
-      expect(result.reason).not.toMatch(/^within/)
-      expect(result).toMatchObject({ stage: 'band', reason: 'camera motion too slow or weak to verify' })
+      expect(result).toMatchObject({ stage: 'weak', reason: 'camera motion too slow or weak to verify' })
       expect(result.deferred).toBeUndefined()
       expect(result.autoRefusal).toBeUndefined()
     }
@@ -452,19 +444,7 @@ describe('the bar of an extra attempt, unchanged', () => {
     expect(keep).toMatchObject({ stage: 'moved', autoRefusal: result.reason })
     expect(keep.deferred).toBeUndefined()
   })
-  // (bands1 repair) A caller's margins on the order do not move the bar: with none at all (`bands: {}`) or with the
-  // slow and support margins at 0, a lead at 0.55 px a frame or 0.55% still ends as too slow or weak in Keep.
-  it.for([
-    ['the fastest track at 0.55 px a frame', { jump: 2.2 }],
-    ['the lead\'s support at 0.55%', { support: 0.0055 }],
-  ] as [string, Bounds][])('%s with a caller\'s bands: the bar holds', async ([, bounds]) => {
-    for (const bands of [{}, { slow: 0, support: 0 }]) {
-      const { result } = await run(bounds.jump ? 0.4 : 2, 0, 'pass', 0, { ...layers, ...bounds, limit: () => 1, bands })
-      expect(result).toMatchObject({ stage: 'band', reason: 'camera motion too slow or weak to verify' })
-      expect(result.deferred).toBeUndefined()
-    }
-  })
-  // (bands1 repair) A Custom limit is the share a shot may have: at 3.5% a shot Auto refuses at 3.86% is offered for a
+  // A Custom limit is the share a shot may have: at 3.5% a shot Auto refuses at 3.86% is offered for a
   // later mode, not tried; at 4% it goes on to the frame checks with Auto's refusal.
   it('a Custom limit under the share defers the shot, one over it sends it on', async () => {
     const custom = (limit: number) => run(0.4, 0, 'pass', 0, { ...layers, jump: 2.4, limit: () => limit })
@@ -478,30 +458,16 @@ describe('the bar of an extra attempt, unchanged', () => {
     expect(over).toMatchObject({ stage: 'moved', autoRefusal: under.reason })
     expect(over.deferred).toBeUndefined()
   })
-  // (bands1 repair) Where a caller's margin refuses a 'moved' order with a lead too weak for the bar, the shot ends in
-  // the margin's own words, not as too slow or weak (no caller does this since 19 Dec 2026: ORDER_BANDS are 0).
-  it('a caller\'s margin refuses a moved order with a weak lead in its own words', async () => {
-    const { result } = await run(0.4, 0, 'pass', 0, { jump: 2.2, limit: () => 1, bands: { slow: 0.1 } })
-    expect(result.order!.share).toBe(0)
-    expect(result).toMatchObject({
-      stage: 'band',
-      reason: 'within 0.1 px a frame of 0.5: nothing moves faster than 0.55 px a frame, under 0.5: nothing to gain (under a quarter of a pixel between two outputs)',
-    })
-    expect(result.deferred).toBeUndefined()
-  })
 })
 
-// (bands1) The live linking's margin (shadow.ts LINK_MARGIN into src/link/chains.ts `chains`) is 0.001 on the live
-// path and 0 elsewhere, whatever margin a caller gives Auto's order.
+// The live linking's margin (shadow.ts LINK_MARGIN into src/link/chains.ts `chains`) is 0.001 on the live path and 0
+// elsewhere.
 describe('the linking\'s margin', () => {
-  it('0.001 when local, 0 when not, with or without a caller\'s bands', async () => {
+  it('0.001 when local, 0 when not', async () => {
     mock.margins.length = 0
     await run(2, 0, 'pass', 0, { limit: auto })
     await run(2, 0, 'pass', 0, { local: false })
-    await run(2, 0, 'pass', 0, { limit: auto, bands: { support: 0.004 } })
-    await run(2, 0, 'pass', 0, { local: false, bands: { support: 0.004 } })
-    await run(2, 0, 'pass', 0, { limit: auto, bands: {} })
-    expect(mock.margins).toEqual([0.001, 0, 0.001, 0, 0.001])
+    expect(mock.margins).toEqual([0.001, 0])
   })
 })
 
@@ -548,7 +514,7 @@ describe('the weak secondary tracks, in the share', () => {
     expect(result.secondary![0]!.share).toBeGreaterThan(0.03)
     expect(result.shares!.filter((x) => x < 1)).toEqual([0, 0])
     expect(result.order!.share).toBeGreaterThan(0.03)
-    // Keep tries the frame checks on a shot Auto refuses for its share, Auto's words kept (src/gate/bands.ts)
+    // Keep tries the frame checks on a shot Auto refuses for its share, Auto's words kept
     if (what === 'in Keep') expect(result).toMatchObject({ stage: 'moved', autoRefusal: words })
     else expect(result).toMatchObject({ stage: 'layers', reason: words })
     expect(result.gate).toBeUndefined()

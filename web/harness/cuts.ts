@@ -2,13 +2,11 @@ import type { Gpu, Power } from '../src/device.ts'
 import type { Pair, Shift } from '../src/analyse/cuts.ts'
 
 import { LH, LW, REF, WEIGHTS } from '../src/analyse/cuts.ts'
-import { showBar } from './bar.ts'
 import { cutScan, cutsOn } from '../src/analyse/cuts-gpu.ts'
 import { open, storage } from '../src/device.ts'
-import { feedOfMkv, urlBytes } from '../src/play/mkv.ts'
+import { feedOfMkv, urlBytes } from './mkv.ts'
 import { repairOf } from '../src/source/host.ts'
 import { frameSource } from '../src/source/index.ts'
-import { scout } from '../src/scout/index.ts'
 
 // The cut finder's page of the harness (cuts1): the scan on the card against the reference's golden ranges
 // (web/tools/analysis.py cuts and scan, served from $CADENCE_GOLDEN/cuts/), on the tab's own frames of a whole file, and
@@ -36,10 +34,6 @@ const text = async (url: string) => {
   return r.text()
 }
 const lines = async <T>(url: string) => (await text(url)).split('\n').filter(Boolean).map((l) => JSON.parse(l) as T)
-const post = async (name: string, body: BodyInit) => {
-  const r = await fetch(`/out/${name}`, { method: 'POST', body })
-  if (!r.ok) throw new Error(`/out/${name}: ${r.status}`)
-}
 
 type Logged = Pair & { n: number, offered?: Shift[], offset?: number, peaks?: Shift[], tops?: Shift[] }
 const NUMBERS = ['tells', 'unexplained', 'led', 'x', 'before', 'layout', 'lost', 'kept', 'cover'] as const
@@ -229,66 +223,6 @@ const cutsStored = async (run: string, power: Power) => {
 
 type Plan = { file: string, power?: Power, from?: number, to?: number, label?: string, accel?: HardwareAcceleration, chunk?: number, dump?: number[] }
 
-/** The scan on the tab's own frames: a file read through the frame source (both reads of its check), frame by frame
- * into the cut finder; every pair's numbers posted to /out/cuts-tab-<label>.json. */
-const cutsTab = async (plan: Plan) => {
-  const g = await gpu(plan.power ?? 'default')
-  const bytes = await urlBytes(`/golden/${plan.file}`)
-  const feed = await feedOfMkv(bytes, [24000, 1001], plan.accel ?? 'prefer-hardware')
-  const last = plan.to ?? feed.units.length - 1
-  const held: { n: number, rgba: Uint8Array, kind: Parameters<typeof repairOf>[0] }[] = []
-  const src = await frameSource(g, feed, { luma: false, into: (n, rgba, _row, kind) => { held.push({ n, rgba: rgba.slice(), kind }) } })
-  // link1: `dump` posts the luma of the frames it names (the scan in debug), cuts-tab-<label>-<n>.f32
-  const scan = await cutScan(g, (plan.dump?.length ?? 0) > 0)
-  const from = plan.from ?? 0
-  scan.restart(from)
-  const most: { shifts: number, tops: number, at: number[] } = { shifts: 0, tops: 0, at: [] }
-  const chunk = plan.chunk ?? 16
-  const rows: (number | boolean | null | number[])[][] = []
-  const refused: [number, number][] = []
-  const t0 = performance.now()
-  let read = 0, expect = from
-  for (let a = from; a <= last; a += chunk) {
-    const b = Math.min(a + chunk - 1, last)
-    const r0 = performance.now()
-    const got = await src.range(a, b)
-    read += performance.now() - r0
-    for (const x of got.luma) x.destroy()
-    if (got.verdict === 'refused') {
-      refused.push([a, b])
-      held.length = 0
-      scan.restart(b + 1)
-      expect = b + 1
-      continue
-    }
-    // a frame the check rejected comes in the reader's next pass, after later ones: the range in its order
-    for (const h of held.splice(0).sort((x, y) => x.n - y.n)) {
-      if (h.n !== expect) throw new Error(`frame ${h.n} came for ${expect}`)
-      const v = await scan.push({ kind: 'rgba', bytes: h.rgba, repair: repairOf(h.kind) })
-      const p = v.pair
-      rows.push([v.n, v.cut, p ? p.tells : null, p ? p.unexplained : null, p ? p.back : null, p?.alone ?? null, p?.x ?? null, p?.before ?? null,
-        p?.layout ?? null, p?.cover ?? null, p?.lost ?? null, p?.kept ?? null, v.rich])
-      if (scan.largest.shifts > most.shifts || scan.largest.tops > most.tops) {
-        most.shifts = scan.largest.shifts
-        most.tops = scan.largest.tops
-        most.at.push(v.n)
-      }
-      if (plan.dump?.includes(v.n)) await post(`cuts-tab-${plan.label ?? plan.file}-${v.n}.f32`, scan.last.luma.slice())
-      expect++
-    }
-  }
-  const wall = performance.now() - t0
-  const doc = {
-    file: plan.file, power: g.info, from, to: last, refused, wall, readMs: read, stats: scan.stats,
-    columns: ['n', 'cut', 'tells', 'unexplained', 'back', 'alone', 'x', 'before', 'layout', 'cover', 'lost', 'kept', 'rich'],
-    cuts: rows.filter((r) => r[1]).map((r) => r[0]), rows, uncaptured: g.uncaptured, largest: { ...scan.largest, at: most.at },
-  }
-  await post(`cuts-tab-${plan.label ?? plan.file}.json`, JSON.stringify(doc))
-  src.close()
-  scan.destroy()
-  return { file: plan.file, frames: rows.length, cuts: doc.cuts.length, refused, wall, readMs: read, stats: scan.stats, uncaptured: g.uncaptured }
-}
-
 /** The scan's cost by the wall beside the reads (wire1): frames [from, to] of a file read through the frame source as
  * the analyst reads them (CHUNK at a time, their luma made and let go), three ways in turn, `reps` times: the reads
  * alone (`none`); each frame's bytes copied and the scan awaited a frame at a time after its range (`serial`, cuts1's
@@ -377,83 +311,6 @@ const cutsBeside = async (plan: Plan & { reps?: number, ways?: ('none' | 'serial
   }
 }
 
-/** a look at the first frames' measurements (for the builder) */
-const cutsProbe = async (range: string, power: Power, count = 3) => {
-  const base = `/golden/cuts/${range}`
-  const g = await gpu(power)
-  const on = await cutsOn(g, true)
-  const out = []
-  for (let n = 0; n < count; n++) {
-    on.give({ kind: 'small', data: new Uint16Array(await ranged(`${base}/small.u16`, n * SM, SM)) })
-    const own = await on.ops.frame(n)
-    const s = on.last.surface, l = on.last.luma
-    out.push({ n, own: own.reduce((a, b) => a + b, 0), luma: [Math.min(...l), Math.max(...l), l[1000]], surface: s.length ? [Math.min(...s), Math.max(...s), s.indexOf(Math.max(...s))] : [], measured: on.last.measured && { peaks: on.last.measured.peaks, offered: on.last.measured.offered.length } })
-  }
-  return { out, uncaptured: g.uncaptured }
-}
-
-/** The cut scan's cost beside the scout's, in one run on the same frames: shots of the reference's cut list read through
- * the frame source (its luma made), each frame into the cut scan, then the shot to the scout with its seeds; both
- * timed on the GPU's clock (timestamps) and by the wall. */
-const cutsCost = async (plan: Plan & { run?: string, shots?: number }) => {
-  const g = await gpu(plan.power ?? 'default')
-  const bytes = await urlBytes(`/golden/${plan.file}`)
-  const feed = await feedOfMkv(bytes, [24000, 1001], plan.accel ?? 'prefer-hardware')
-  const doc = JSON.parse(await text(`/golden/cuts/scan-${plan.run ?? '1877'}/pairs.json`)) as { cuts: number[] }
-  const starts = [0, ...doc.cuts]
-  const held: { n: number, rgba: Uint8Array, kind: Parameters<typeof repairOf>[0] }[] = []
-  const src = await frameSource(g, feed, { into: (n, rgba, _row, kind) => { held.push({ n, rgba: rgba.slice(), kind }) } })
-  const scan = await cutScan(g)
-  const sc = await scout(g)
-  const from = plan.from ?? 0, to = plan.to ?? 2000
-  const shots = starts.map((a, i) => [a, (starts[i + 1] ?? feed.units.length) - 1] as [number, number]).filter(([a, b]) => a >= from && b <= to).slice(0, plan.shots ?? 1e9)
-  const sum = (r: Record<string, number>) => Object.values(r).reduce((x, y) => x + y, 0)
-  let frames = 0, scanWall = 0, scoutWall = 0, scoutGpu = 0, scouted = 0, longestScout = 0
-  const scanGpu0 = () => sum(scan.stats.gpu)
-  let expect = -1
-  for (const [a, b] of shots) {
-    const got = await src.range(a, b)
-    if (got.verdict === 'refused') { held.length = 0; continue }
-    if (a !== expect) scan.restart(a)
-    const g0 = performance.now()
-    for (const h of held.splice(0).sort((x, y) => x.n - y.n)) await scan.push({ kind: 'rgba', bytes: h.rgba, repair: repairOf(h.kind) })
-    scanWall += performance.now() - g0
-    expect = b + 1
-    frames += b - a + 1
-    const s0 = performance.now()
-    const r = await sc.run(got.luma, undefined, { seeds: true })
-    scoutWall += performance.now() - s0
-    scoutGpu += sum(r.ms.gpu)
-    longestScout = Math.max(longestScout, r.longestSubmit)
-    if (r.verdict !== 'short' && r.verdict !== 'one frame' && r.verdict !== 'passed') scouted += b - a + 1
-    for (const x of got.luma) x.destroy()
-  }
-  const out = {
-    file: plan.file, power: plan.power ?? 'default', info: g.info, timestamps: g.timestamps, shots: shots.length, frames, scouted,
-    scan: { gpuMs: scanGpu0() / frames, wallMs: scanWall / frames, byKind: scan.stats.gpu, longestSubmit: scan.stats.longestSubmit, submits: scan.stats.submits },
-    scout: { gpuMs: scoutGpu / frames, wallMs: scoutWall / frames, longestSubmit: longestScout },
-    ratioGpu: scanGpu0() / scoutGpu, ratioWall: scanWall / scoutWall, uncaptured: g.uncaptured,
-  }
-  src.close()
-  scan.destroy()
-  return out
-}
-
-/** a frame's layout cells and thumbnail codes (for the builder) */
-const cutsCells = async (range: string, power: Power, list: number[]) => {
-  const base = `/golden/cuts/${range}`
-  const g = await gpu(power)
-  const on = await cutsOn(g, true)
-  const out = []
-  for (const n of list) {
-    on.give({ kind: 'small', data: new Uint16Array(await ranged(`${base}/small.u16`, n * SM, SM)) })
-    await on.ops.frame(n)
-    out.push({ n, cells: [...on.peek.cells(n)], thumb: [...await on.peek.thumb()] })
-  }
-  on.destroy()
-  return { out, uncaptured: g.uncaptured }
-}
-
 /** the card's sqrtRn and div against the host's correctly rounded ones, on random float32 values */
 const cutsArith = async (power: Power, count = 20000) => {
   const g = await gpu(power)
@@ -536,7 +393,7 @@ const cutsOffer = async (power: Power, surfaces: { fill: number, points: [number
   return { power, info: g.info, out, uncaptured: g.uncaptured }
 }
 
-const entries = { cutsArith, cutsLuma, cutsOffer, cutsBeside, cutsCells, cutsCost, cutsProbe, cutsGolden, cutsUnits, cutsStored, cutsTab, showBar }
+const entries = { cutsArith, cutsLuma, cutsOffer, cutsBeside, cutsGolden, cutsUnits, cutsStored }
 
 declare global {
   interface Window {
@@ -544,7 +401,3 @@ declare global {
   }
 }
 window.cuts = entries
-
-// ?show=<name>&run=<run>: the bar of a file's cuts, the reference's and the tab's
-const shown = new URLSearchParams(location.search)
-if (shown.get('show')) void showBar(shown.get('show')!, shown.get('run') ?? '1877')

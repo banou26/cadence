@@ -1,18 +1,14 @@
-/** The tab's own chains, tracks and gate, after the arithmetic check. For a reference file the optional shadow
- * reports its measurements beside the supplied decisions. For a new file on the native colour path, this is the
- * analysis that supplies the decisions.
+/** The tab's own chains, tracks, order and gate of a shot, after the arithmetic check: the analysis that decides it.
  *
- * The reads, on a frame source of its own (its own decoder; the player's word holds them as it holds the analyst's):
- * - the analyst's first read keeps half precision luma for the scout and float32 for the alignments;
- * - a second read replaces missing luma. During full measurement a shot over 240 frames gives up the first read
- *   before the second makes the float32 luma alone. The chains and tracks read it rounded to half, and the alignments
- *   read it at full precision;
+ * The reads, on a frame source of its own (its own decoder, held by the player's word):
+ * - the scan's read, before this, gave the scout its half precision luma. A caller may keep it, with the float32 luma;
+ * - the second makes what is missing: live, the float32 luma alone. The chains and tracks read it rounded to half, and
+ *   the alignments read it at full precision;
  * - the third keeps only the frames the evidence needs. Native analysis retains their I420 bytes and expands up
  *   to 24 pictures at once, including the stationary RGB check. Otherwise it keeps their RGBA bytes. */
 
 import type { Gpu } from '../device.ts'
 import type { Attempt, Cost, Device, Frames, Make, MovedShot } from '../gate/attempt.ts'
-import type { OrderBands } from '../gate/bands.ts'
 import type { Costs } from '../gate/card.ts'
 import type { Check, Judged } from '../gate/policy.ts'
 import type { Feed, FrameSource, Kind } from '../source/index.ts'
@@ -38,10 +34,9 @@ import { frameSource } from '../source/index.ts'
 import { smallPicture, sourceSize, type Size } from '../source/size.ts'
 import { packReadings } from '../record/readings.ts'
 import { attempt, attemptBytes, inputOf, kindOf } from '../gate/attempt.ts'
-import { extraAttempt, orderBanded } from '../gate/bands.ts'
 import { NO_GRID, NO_NOISE, orderOn, tabTable } from '../gate/evidence.ts'
 import { AUTO_CARRY } from '../gate/holds.ts'
-import { apartOf, apartShare, AUTO_SHARE, colourMotion, GRAPHIC, leadOf, looksOf, orderOf, SAMPLE, sharesOf, sharesPlan, speedOf, stepBetween, stepOf } from '../gate/order.ts'
+import { apartOf, apartShare, AUTO_SHARE, colourMotion, extraAttempt, GRAPHIC, leadOf, looksOf, orderOf, SAMPLE, sharesOf, sharesPlan, speedOf, stepBetween, stepOf } from '../gate/order.ts'
 import { DEFAULT } from '../gate/policy.ts'
 import { matrixOf, moves } from '../record/track.ts'
 import { packerFor } from '../gate/submits.ts'
@@ -205,39 +200,26 @@ export const briefOf = (t: Track) => {
  * that contradicts the camera move, or on to the moved attempt; `unreadable` a refused read
  * or invalid motion evidence for this shot;
  * `failed` the card's work could not run (an error of the card, its words kept: never a result made of what it read
- * back then); (wire3) `left` given up: the viewer sought away, or the analysis stopped; `behind` not linked: its
- * linking would not have ended before the shot is due (src/analyse/loop.ts `linkIn`); `band` a shot Auto refuses
- * whose lead is too slow or weak for an extra attempt (EXTRA_BAR: "camera motion too slow or weak to verify"), or, only
- * when a caller gives `shadowOn` margins of its own (`bands`; ORDER_BANDS are 0), an order 'moved' on the tab's own
- * numbers that lies within a margin of one of its three bounds (src/gate/bands.ts `orderBanded`): refused before any
- * gate, in its own words. */
-export type Stage = 'none' | 'slow' | 'under' | 'layers' | 'moved' | 'band' | 'still' | 'unreadable' | 'failed' | 'long' | 'left' | 'behind'
+ * back then); (wire3) `left` given up: the viewer sought away, or the analysis stopped; `weak` a shot Auto refuses
+ * whose lead is too slow or weak for an extra attempt in any mode (src/gate/order.ts `extraAttempt`). */
+export type Stage = 'none' | 'slow' | 'under' | 'layers' | 'moved' | 'weak' | 'still' | 'unreadable' | 'failed' | 'long' | 'left'
 
-/** Auto's margins on the order's three bounds (src/gate/bands.ts `orderBanded`): 0 since 19 Dec 2026. The margins of
- * 12 Dec (share 0.2%, slow 0.1 px a frame, support 0.1%) were estimates. Measured on seven episodes against the
- * reference, they refused 41 of its 241 converted shots and guarded one; at 0 all 41 convert with the reference's held
- * outputs, and one shot the reference leaves original for its share converts (web/NOTES.md, 19 Dec 2026). */
-export const ORDER_BANDS: OrderBands = { share: 0, slow: 0, support: 0 }
-/** The bar of an extra attempt (src/gate/bands.ts `extraAttempt`): on a shot Auto refuses, Keep and a custom motion
- * limit try the frame checks only when the fastest track moves 0.6 px a frame and the lead carries 0.6% of the frame;
- * Auto defers such a shot for a later mode on the same bar. Not measured; kept from 12 Dec. */
-export const EXTRA_BAR: OrderBands = { slow: 0.1, support: 0.001 }
 /** The live linking's margin (src/link/chains.ts `chains`): a nearly tied seed within 0.1% of the frame may extend its
  * chain once. Not an order rule; kept from 12 Dec. */
 export const LINK_MARGIN = 0.001
-/** The bytes of one of the analyst's float32 luma frames (luma32's buffer): the unit of the gate's room. */
+/** The bytes of a float32 luma frame: the unit of the gate's room. */
 export const F32_FRAME = W * H * 4
 /** The words of a fourth read whose frames came in another kind than the third read's. */
 export const ANOTHER_KIND = 'the fourth read\'s frames came in another kind than the third read\'s'
 
 /** How the tab's gate of a shot ended (every end but `judged` plays the shot as the original, its words kept): `judged`
- * by the policy; `behind` not run, its estimated time would not end before the shot is due (loop.ts `gateIn`);
+ * by the policy; `behind` not run, since it would not end before the shot is due (`GateAsk.inTime`);
  * `deadline` the shot came due while it ran; `left` the viewer sought away or the analysis stopped; `failed` an error of
  * the card, the engine or the read; `unreadable` the fourth read refused or short; `kind` its frames in another kind. */
 export type GateEnd = 'judged' | 'behind' | 'deadline' | 'left' | 'failed' | 'unreadable' | 'kind'
-/** (slice 6, step 8b) The tab's own gate of a shot the order sent on, IN SHADOW (nothing a viewer sees changes): its
- * end, verdict and words (`why`: 'moved', `refused: <the reference's words>`, or `not judged: <words>`); under the
- * policy (src/gate/policy.ts DEFAULT) every output held with its instant, check and words, and whether it fell back;
+/** The tab's own gate of a shot the order sent on: its end, verdict and words (`why`: 'moved', `refused: <the
+ * reference's words>`, or `not judged: <words>`); under the policy (src/gate/policy.ts DEFAULT) every output held with
+ * its instant, check and words, and whether it fell back;
  * the outputs scored, those of them with a row (between source frames) and every output between source frames up to
  * the stop, as counts; the third read's kind (every frame of the fourth read was of it when `judged`: a frame of
  * another ends the gate as `kind`); its moving tracks and the source frames read with a proof; the
@@ -250,11 +232,10 @@ export type Gated = {
   outputs: number, rows: number, between: number,
   kind: Kind, moving: number, proofs: number, room: number, bytes: { estimate: number, reported: number }, cost?: Cost,
 }
-/** What the analyst gives the shadow for the gate of a shot: the instants of its outputs (shot-local, as the record's
- * timeline makes them); `inTime(kind)` whether its estimated time ends before the shot is due (loop.ts `gateIn`);
- * `due()` false once the shot is due (loop.ts `lostAt`: the deadline, asked before each range and submit); and
- * `room(frames)`, asked before the attempt allocates anything: the analyst makes room for that many float32 frames and
- * gives back the function that returns it, which the shadow calls on every end. */
+/** What the caller gives for the gate of a shot: the instants of its outputs (shot-local, `instantsOf`);
+ * `inTime(kind)` whether the gate would end before the shot is due; `due()` false once the shot is due (the deadline,
+ * asked before each range and submit); and `room(frames)`, asked before the attempt allocates anything: the caller makes
+ * room for that many float32 frames and gives back the function that returns it, called on every end. */
 export type GateAsk = {
   span: Pick<Shot, 'frames' | 'first' | 'outputs'>
   instants: readonly number[]
@@ -414,8 +395,8 @@ export const release = (...lists: ({ destroy: () => void } | undefined)[][]) => 
   }
 }
 
-/** The stage of the order's verdict. `layers` names the kind of shot, by its reason as tools/oracle.ts reads it
- * (`layers first`): with layers switched off (cli.AUTO_LAYERS) its order is `repeat` and its reason still ends so. */
+/** The stage of the order's verdict. `layers` names the kind of shot, by its reason: with layers switched off
+ * (cli.AUTO_LAYERS) its order is `repeat` and its reason still ends so. */
 export const stageOf = (order: string[], reason: string): Stage =>
   order[0] === 'moved' ? 'moved' : reason.endsWith(' over one moving track') ? 'layers' : reason.startsWith('no moving track was found') ? 'none' : reason.startsWith('nothing moves faster') ? 'slow' : 'under'
 
@@ -433,21 +414,19 @@ export const timingFor = (alignmentMs?: number) => ({
   costs: {} as Costs, alignments: alignmentTimes(alignmentMs), perRow: {} as Record<string, number>, packer: packerFor(),
 })
 
-/** Judge shots on the analyst's device, waiting on the player before reads. The survey rig can measure the
- * unmodified order. A local decision reads the share as cli.shares does, with no sampling of its own (samplings1, 19
+/** Judge shots on the caller's device, waiting on the player before reads. The harness can measure the unmodified
+ * order. A local decision reads the share as cli.shares does, with no sampling of its own (samplings1, 19
  * Dec 2026). What it adds: the linking's margin (LINK_MARGIN), the `mayJoin` test before two tracks join, the weak
  * secondary tracks in the share, native colour, at most MOST_TRACKS tracks for the frame checks, the colour check,
- * and, live (an `independentLimit` given), the check of stationary detail against the camera motion. `bands` are
- * Auto's margins on the order only (default ORDER_BANDS): the bar of an extra attempt (EXTRA_BAR) and the linking's
- * margin (LINK_MARGIN) do not follow them. */
+ * and, live (an `independentLimit` given), the check of stationary detail against the camera motion. */
 export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | undefined, options: {
-  broken?: boolean, bands?: OrderBands, native?: boolean, local?: boolean, timing?: ReturnType<typeof timingFor>
+  native?: boolean, local?: boolean, timing?: ReturnType<typeof timingFor>
   independentLimit?: () => number | undefined
   spare?: SectionBuffers
 } = {}) => {
-  const { broken, bands = ORDER_BANDS, native = false, local = false } = options
+  const { native = false, local = false } = options
   const { device } = g
-  const lumaPipe = await pipeline(device, 'luma32', arithmetic() + '\n' + luma32Wgsl + (broken ? '\nfn broken( {' : ''))
+  const lumaPipe = await pipeline(device, 'luma32', arithmetic() + '\n' + luma32Wgsl)
   const unit = storage(device, UNIT)
   const rows = new Map<string, GPUBuffer>()
   const rowBuffer = (kind: Kind) => {
@@ -518,8 +497,8 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
   /** The tab's own chains, tracks and order of the shot a .. b (`base` the file's first frame number) from its scout's
    * seeds (asked with `keep`: its cells are let go here), inside validation, out-of-memory and internal error scopes,
    * the device's uncaught errors watched meanwhile (src/device.ts `caught`): an error of the card there ends the shot's
-   * linking, its words kept (and added to the device's uncaptured errors: the scopes also catch what the analyst's
-   * other work on the device does meanwhile). (wire3) `wanted` is asked before each submit and read: once false, the
+   * linking, its words kept (and added to the device's uncaptured errors: the scopes also catch what other work on the
+   * device does meanwhile). (wire3) `wanted` is asked before each submit and read: once false, the
    * shot's linking ends there, `left` (a seek or a stop then waits for one submit, not for the shot); (wire3, cut 2)
    * `kept`: borrow both precisions from the first read. With 'float32' the caller has released that read and reserved
    * room for just the full precision frames. */
@@ -833,23 +812,18 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
           const large = live && 2 * width > W && 2 * height > H, limit = large ? AUTO_SHARE : IDENTITY
           const done = orderOf(checked, () => shares, undefined, limit)
           longestGpu = Math.max(longestGpu, o.stats.longestGpu)
-          // (step 8b) the order's bands (src/gate/bands.ts) on the tab's own numbers, then the gate
           const v = { fastest: Math.max(...tracks.filter(moves).map(speedOf)), support: tracks[lead]!.support, share: apartShare(shares, checked, lead).share }
           const details = {
             tracks: briefs, tau: noise.tau, shares: shares.slice(0, tracks.length), order: v,
             ...(secondary.length && { secondary: secondary.map((t, i) => ({ track: briefOf(t), share: shares[tracks.length + i]! })) }),
           }
-          const banded = orderBanded(done, v, bands, limit)
-          if (tapOn()) tapStage('order', { v, order: done.order, reason: done.reason, banded: { order: banded.order, reason: banded.reason } })
-          const autoRefusal = banded.order[0] !== 'moved' ? banded.reason : undefined
-          const declined = (deferred?: Linked) =>
-            out(banded !== done ? 'band' : stageOf(done.order, done.reason), autoRefusal!, { ...details, deferred })
-          const defer = !!autoRefusal && !(live && extraAttempt(v, EXTRA_BAR, options.independentLimit?.()))
+          if (tapOn()) tapStage('order', { v, order: done.order, reason: done.reason })
+          const autoRefusal = done.order[0] !== 'moved' ? done.reason : undefined
+          const declined = (deferred?: Linked) => out(stageOf(done.order, done.reason), done.reason, { ...details, deferred })
+          const defer = !!autoRefusal && !(live && extraAttempt(v, options.independentLimit?.()))
           if (defer && !live) return declined()
-          if (defer && !extraAttempt(v, EXTRA_BAR, 1)) {
-            // When both checks fail, raising the motion limit cannot recover a weak lead.
-            return done.order[0] === 'moved' ? declined() : out('band', 'camera motion too slow or weak to verify', details)
-          }
+          // no motion limit can recover a weak lead
+          if (defer && !extraAttempt(v, 1)) return out('weak', 'camera motion too slow or weak to verify', details)
           if (live && aligned && stationaryConflict(checked, plan, aligned, fronts)) {
             return out('still', 'stationary detail contradicts the camera motion', details)
           }
@@ -903,4 +877,3 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
   }
   return { judge, gated, luma32, destroy, costs }
 }
-export type Shadow = Awaited<ReturnType<typeof shadowOn>>

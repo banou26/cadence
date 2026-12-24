@@ -288,8 +288,8 @@ export const means3 = (frame: Uint32Array, W: number, H: number) => {
   return out
 }
 
-/** bilinear: a product, then three fused steps (the fused value, the model's fmaExact: maps.wgsl's fmaP gives it in
- * both modes of the switch on a card whose fma is a true fma), as grid_sample accumulates */
+/** bilinear: a product, then three fused steps (the fused value, the model's fmaExact: maps.wgsl's fmaP gives it on a
+ * card whose fma is a true fma), as grid_sample accumulates */
 export const bilinear = (src: Float32Array, w: number, h: number, ix: number, iy: number) => {
   const fx = Math.floor(ix), fy = Math.floor(iy)
   const x0 = fx, y0 = fy, x1 = Math.min(x0 + 1, w - 1), y1 = Math.min(y0 + 1, h - 1)

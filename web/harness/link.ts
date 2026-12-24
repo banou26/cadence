@@ -8,7 +8,7 @@ import { cardOn, matrixWords } from '../src/link/card.ts'
 import { chains, finer, follow, inverse, INVALID_MATRIX, rigidOf } from '../src/link/chains.ts'
 import { exactOf } from '../src/link/exact.ts'
 import { IDENTITY_MATRIX } from '../src/seeds/host.ts'
-import { arithmetic } from '../src/wgsl/arithmetic.ts'
+import arithmetic from '../src/wgsl/arithmetic.wgsl?raw'
 import voteShader from '../src/wgsl/vote.wgsl?raw'
 import { golden, goldenBytes, goldenJson } from './golden.ts'
 
@@ -253,13 +253,17 @@ const linkChains = async (power: Power, name: string) => {
  * products and sums each rounded, the grid rounded to f32, grid_sample's unnormalizing in f32): the points whose
  * f32 position or inside differs. `cells`: the 135 x 240 grid of _carry, else the readings' 540 x 960. */
 const linkPlaces = async (power: Power, ms: number[][], cells: boolean) => {
-  const g = await gpu(power)
-  const card = await cardOn(g, [], 0.01, () => new Float32Array(CELLS))
+  const g = await gpu(power), { device } = g
+  const pipe = await pipeline(device, 'places', arithmetic + '\n' + voteShader, {}, 'places')
   const [w, h, step, cols, rows] = cells ? [240, 135, 1, 240, 135] : [1920, 1080, 2, 960, 540]
+  const params = uniform(device, new Uint32Array([0, 0, cells ? 1 : 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]))
   const f = Math.fround
   const out = []
   for (const m of ms) {
-    const got = await card.places(m, cells)
+    const mats = storage(device, matrixWords(m)), places = storage(device, rows * cols * 12)
+    dispatch(device, pipe, bind(device, pipe, [params, undefined, undefined, mats, undefined, undefined, undefined, undefined, places]), [Math.ceil(rows * cols / 256)])
+    const got = new Float32Array(await read(device, places, rows * cols * 12))
+    for (const b of [mats, places]) b.destroy()
     let ix = 0, iy = 0, inside = 0
     for (let r = 0; r < rows; r++) {
       for (let c = 0; c < cols; c++) {
@@ -276,7 +280,7 @@ const linkPlaces = async (power: Power, ms: number[][], cells: boolean) => {
     }
     out.push({ ix, iy, inside, points: rows * cols })
   }
-  card.destroy()
+  params.destroy()
   return { power, info: g.info, out, uncaptured: g.uncaptured }
 }
 
@@ -393,7 +397,7 @@ const linkAxes = async (power: Power) => {
       if (p.inside != q.inside) { atomicAdd(&counts[2], 1u); }
       if (id.x == 0u && id.y == 0u) { atomicStore(&counts[3], pr.axes); }
     }`
-  const check = await pipeline(device, 'compare projected axes', [arithmetic(), voteShader, code].join('\n'), {}, 'compare')
+  const check = await pipeline(device, 'compare projected axes', [arithmetic, voteShader, code].join('\n'), {}, 'compare')
   const card = await cardOn(g, [], 0.02, () => new Float32Array(CELLS))
   const counts = storage(device, 16)
   try {
@@ -453,7 +457,7 @@ const linkSamples = async (power: Power, full: boolean) => {
       }
       atomicAdd(&counts[0], 1u);
     }`
-  const pipe = await pipeline(device, 'compare vote samples', [arithmetic(), voteShader, code].join('\n'),
+  const pipe = await pipeline(device, 'compare vote samples', [arithmetic, voteShader, code].join('\n'),
     full ? { FULL_LUMA: 1 } : {}, 'compare')
   let seed = 371
   const random = () => {

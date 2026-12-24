@@ -60,7 +60,7 @@ describe('the words of the pinned functions, on the host', () => {
 
   it('a card that gives the model\'s words differs nowhere; zeros of either sign are the same word', () => {
     expect(wordsReport(cases, cardWords(() => undefined))).toEqual({ ran: true, cases: cases.length, differ: 0, subnormal: 0, controls: 0, families: {}, controlOps: {}, first: [],
-      fused: { mode: 'card', cases: 8, apart: 0, says: 'this card\'s own fused step is a true one on the 8 cases' },
+      fused: { cases: 8, apart: 0, says: 'this card\'s own fused step is a true one on the 8 cases' },
       barrier: { cases: 20, apart: 0, says: 'no barrier was passed on the 20 cases where a compiler may fold an operation between two' } })
     const zeros = cardWords((c) => [c.want[0] === 0 ? -0 : c.want[0], c.want[1] === 0 ? -0 : c.want[1]])
     expect(wordsReport(cases, zeros).differ).toBe(0)
@@ -193,16 +193,7 @@ describe('the words of the pinned functions, on the host', () => {
     expect(r.families.fused).toBe(8)
     expect(Object.keys(r.families).filter((f) => f !== 'control')).toEqual(['fused'])
     expect(Object.keys(r.controlOps)).toEqual(['cardFma'])
-    expect(r.fused).toEqual({ mode: 'card', cases: 8, apart: 8, says: 'this card\'s own fused step is not a true one (8 of 8 cases apart)' })
-  })
-
-  it('in the mode exact the family holds the emulation: the same card gives the model\'s words there', () => {
-    // fmaP is fmaExact: no fma of the card in the family's chains; the card's own fma is seen by its control alone
-    const r = wordsReport(cases, cardWords((c) => (c.op === OP.cardFma ? split(c) : undefined)), 'exact')
-    expect([r.differ, r.families.fused]).toEqual([0, undefined])
-    expect(r.fused).toEqual({ mode: 'exact', cases: 8, apart: 0, says: 'the fused step is emulated (fmaExact): the kernels do not use the card\'s own fma (its control is reported apart)' })
-    const wrong = wordsReport(cases, cardWords(split), 'exact')
-    expect(wrong.fused.says).toBe('the emulated fused step is not the model\'s (8 of 8 cases apart)')
+    expect(r.fused).toEqual({ cases: 8, apart: 8, says: 'this card\'s own fused step is not a true one (8 of 8 cases apart)' })
   })
 
   // (pin1, step 5c) the family `barrier`: the shapes where a compiler may fold a pinned operation away, each case drawn so

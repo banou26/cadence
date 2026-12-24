@@ -37,9 +37,6 @@ import { call, onBoth, openHarness, writeResult } from './rig.ts'
 // - a reordered or fused sum of squares in decisive: made-up means whose every cell's sum lies on told or the f32 above.
 // CADENCE_PLANT=<name> plants one fault of PLANTS (one named call replaced by the plain operation, or an operand order
 // changed) into the module the card compiles: the test must then fail (the red runs of web/NOTES.md, 20 Dec 2026).
-// (pin1, step 5b) Every kernel runs in both modes of arithmetic.wgsl's switch (fmaP: the card's own fma, or fmaExact),
-// against the one model. CADENCE_FUSED=exact (tests/rig.ts) sets the mode of the whole page's session (the other tests
-// of gpu-local), not of this test's kernel words.
 // (pin1, step 5c) `barrier`: the barrier's shapes (harness/kernel-model.ts BARRIER_SHAPES), where a compiler folds a
 // pinned operation away (0 + x on a sum's first step from the literal 0.0, alone and in decisive's loop of 16; x * 1.0;
 // x - 0.0; normal.wgsl's lanes times 1.0; a written pin of a pinned product), each on 16,384 drawn cases where a fused
@@ -125,16 +122,13 @@ const PLANTS: Record<string, { kernel: Kernel } & Plant> = {
   'mix4-split-identity': { kernel: 'identity', file: 'arithmetic.wgsl', from: 'acc = fmaP(ne, b.ne, acc, z);', to: 'acc = padd(pmul(ne, b.ne, z), acc, z);' },
   'identity-quotient': { kernel: 'identity', file: 'identity.wgsl', from: 'divCR(pmul(r, r, z), padd(1.0, pmul(q, q, z), z), z)', to: '(pmul(r, r, z) / padd(1.0, pmul(q, q, z), z))' },
   'identity-fused': { kernel: 'identity', file: 'identity.wgsl', from: 'divCR(pmul(r, r, z), padd(1.0, pmul(q, q, z), z), z)', to: 'divCR(pmul(r, r, z), fma(q, q, 1.0), z)' },
-  // (pin1, step 5b) the switch, a plant for each mode: in the mode 'card', fmaP's fma as a plain product and sum (which
-  // a card may fuse back into its fma, or not), and as a product rounded alone before the sum (a split fma); in the mode
-  // 'exact', fmaExact as a product and a sum. Each changes one arm of fmaP only: the other mode's words stay the model's.
-  // On this Mac's GPU the plain forms give 0 words apart (its compiler fuses a * b + c into a true fma): only the lint
-  // refuses them there (tests/wgsl/lint.test.ts, "fmaP's fma as a plain product and sum"); the splits are red
-  'fused-card-plain': { kernel: 'maps', file: 'arithmetic.wgsl', from: 'if (FUSED_BY_CARD) { return pin(fma(a, b, c), z); }', to: 'if (FUSED_BY_CARD) { return pin(a * b + c, z); }' },
-  'fused-card-plain-pairs': { kernel: 'pairs', file: 'arithmetic.wgsl', from: 'if (FUSED_BY_CARD) { return pin(fma(a, b, c), z); }', to: 'if (FUSED_BY_CARD) { return pin(a * b + c, z); }' },
-  'fused-card-split': { kernel: 'maps', file: 'arithmetic.wgsl', from: 'if (FUSED_BY_CARD) { return pin(fma(a, b, c), z); }', to: 'if (FUSED_BY_CARD) { return padd(pmul(a, b, z), c, z); }' },
-  'fused-exact-split': { kernel: 'maps', file: 'arithmetic.wgsl', from: '  return fmaExact(a, b, c, z);\n}', to: '  return padd(pmul(a, b, z), c, z);\n}' },
-  'fused-exact-split-pairs': { kernel: 'pairs', file: 'arithmetic.wgsl', from: '  return fmaExact(a, b, c, z);\n}', to: '  return padd(pmul(a, b, z), c, z);\n}' },
+  // (pin1, step 5b) fmaP's fma as a plain product and sum (which a card may fuse back into its fma, or not), and as a
+  // product rounded alone before the sum (a split fma). On this Mac's GPU the plain forms give 0 words apart (its compiler
+  // fuses a * b + c into a true fma): only the lint refuses them there (tests/wgsl/lint.test.ts, "fmaP's fma as a plain
+  // product and sum"); the split is red
+  'fused-plain': { kernel: 'maps', file: 'arithmetic.wgsl', from: 'return pin(fma(a, b, c), z);', to: 'return pin(a * b + c, z);' },
+  'fused-plain-pairs': { kernel: 'pairs', file: 'arithmetic.wgsl', from: 'return pin(fma(a, b, c), z);', to: 'return pin(a * b + c, z);' },
+  'fused-split': { kernel: 'maps', file: 'arithmetic.wgsl', from: 'return pin(fma(a, b, c), z);', to: 'return padd(pmul(a, b, z), c, z);' },
   // (pin1, step 5c) no barrier at all: pin returns x, so every shape is a plain product and sum, which this Mac's compiler
   // fuses (step 5b): the shapes' cover on a card that fuses
   'barrier-none': { kernel: 'barrier', file: 'arithmetic.wgsl', from: 'fn pin(x: f32, z: f32) -> f32 { return bitcast<f32>(bitcast<u32>(x) | bitcast<u32>(z)); }', to: 'fn pin(x: f32, z: f32) -> f32 { return x; }' },
@@ -155,8 +149,6 @@ fn pin4(x: vec4f, z: f32) -> vec4f { return bitcast<vec4f>(bitcast<vec4u>(x) ^ v
   },
 }
 
-/** (pin1, step 5b) the two modes of arithmetic.wgsl's switch: every kernel's words are the model's in both */
-const MODES = ['card', 'exact'] as const
 const KERNELS = ['fft', 'peaks', 'maps', 'luma', 'align', 'normal', 'pairs', 'identity', 'barrier'] as const
 type Kernel = typeof KERNELS[number]
 /** the least words a kernel writes (a run that compares fewer proves less than this test says) */
@@ -178,11 +170,10 @@ describe('the plants', () => {
 })
 
 onBoth('the pinned kernels\' words', (power) => {
-  describe.for(MODES)('with the switch on %s', (mode) => it.for(KERNELS)('%s: every word the model\'s', async (kernel) => {
+  it.for(KERNELS)('%s: every word the model\'s', async (kernel) => {
     const plant = planted?.kernel === kernel ? planted : undefined
-    const r = await call(page, 'kernelWords', [power, kernel, plant, mode], 240_000)
-    writeResult(`kernel-words-${kernel}-${power}${mode === 'exact' ? '-exact' : ''}${plant ? `-${process.env.CADENCE_PLANT}` : ''}.json`, r)
-    expect(r.mode).toBe(mode)
+    const r = await call(page, 'kernelWords', [power, kernel, plant], 240_000)
+    writeResult(`kernel-words-${kernel}-${power}${plant ? `-${process.env.CADENCE_PLANT}` : ''}.json`, r)
     expect(r.uncaptured).toEqual([])
     expect(r.words).toBeGreaterThan(LEAST[kernel])
     expect({ apart: r.apart, first: r.first }).toEqual({ apart: 0, first: [] })
@@ -212,5 +203,5 @@ onBoth('the pinned kernels\' words', (power) => {
       expect(edge.reversed).toBeGreaterThan(12_000)
       expect(edge.fused).toBeGreaterThan(12_000)
     }
-  }))
+  })
 })

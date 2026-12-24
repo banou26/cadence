@@ -16,10 +16,8 @@
  *   kernels' divisors (step 3: the transform's window counts too), samplePositionP over the kernels' ends, and (step 3)
  *   wholeP, a whole number made an f32 by its bits: each against its model to the bit;
  * - `fused` (pin1, step 5b): fmaP as the kernels use it (mix4P's chain, maps.wgsl's bilinear chain), on operands where a
- *   product rounded before its sum gives another word than the fused step. In the mode 'card' (the default) fmaP is
- *   the card's own fma: a word apart here says that this card's own fused step is not a true one. In the mode 'exact'
- *   it is fmaExact: the family then holds the emulation's chains, and the kernels do not use the card's own fma (its
- *   control, cardFma, still runs and is reported apart);
+ *   product rounded before its sum gives another word than the fused step. fmaP is the card's own fma: a word apart
+ *   here says that this card's own fused step is not a true one;
  * - `barrier` (pin1, step 5c): the shapes where a compiler may fold a pinned operation away and so put two barriers next
  *   to each other (a sum's first steps from the literal 0.0, alone and in a loop of 16; x * 1.0; x - 0.0; normal.wgsl's
  *   lanes times 1.0), on operands where the product before, fused into the sum after, gives another word. With the
@@ -30,7 +28,6 @@
  *   each operation rounded alone (a / b and sqrt correctly rounded; fma rounded once).
  * No infinity or NaN is made or given (WGSL's finite math assumption); zeros are compared without their sign. */
 
-import type { Fused } from '../src/wgsl/arithmetic.ts'
 
 import * as P from './pinned-model.ts'
 
@@ -377,22 +374,21 @@ export type WordsReport = {
   ran: boolean, cases: number, differ: number, subnormal: number, controls: number, families: Partial<Record<Family, number>>,
   /** the controls that differ, by op */
   controlOps: Record<string, number>, first: string[], why?: string,
-  /** (pin1, step 5b) the family `fused` in the session's mode: its cases, how many differ, and what that says */
-  fused: { mode: Fused, cases: number, apart: number, says: string },
+  /** (pin1, step 5b) the family `fused`: its cases, how many differ, and what that says */
+  fused: { cases: number, apart: number, says: string },
   /** (pin1, step 5c) the family `barrier`: its cases, how many differ, and what that says */
   barrier: { cases: number, apart: number, says: string },
 }
 
-/** (pin1, step 5b) what the family `fused` says in a mode, `apart` of `cases` differing */
-export const fusedSays = (mode: Fused, cases: number, apart: number) =>
-  mode === 'card'
-    ? apart === 0 ? `this card's own fused step is a true one on the ${cases} cases` : `this card's own fused step is not a true one (${apart} of ${cases} cases apart)`
-    : apart === 0 ? `the fused step is emulated (fmaExact): the kernels do not use the card's own fma (its control is reported apart)` : `the emulated fused step is not the model's (${apart} of ${cases} cases apart)`
+/** (pin1, step 5b) what the family `fused` says, `apart` of `cases` differing */
+export const fusedSays = (cases: number, apart: number) => apart === 0
+  ? `this card's own fused step is a true one on the ${cases} cases`
+  : `this card's own fused step is not a true one (${apart} of ${cases} cases apart)`
 
 const sameWord = (got: number, want: number) => got === want || ((got & 0x7fffffff) === 0 && (want & 0x7fffffff) === 0)
 
-/** the card's words (2 u32 a case) against the model, in the mode of the switch the words were compiled in */
-export const wordsReport = (cases: Case[], got: Uint32Array, mode: Fused = 'card'): WordsReport => {
+/** the card's words (2 u32 a case) against the model */
+export const wordsReport = (cases: Case[], got: Uint32Array): WordsReport => {
   let differ = 0, subnormal = 0, controls = 0
   const families: Partial<Record<Family, number>> = {}
   const controlOps: Record<string, number> = {}
@@ -415,6 +411,6 @@ export const wordsReport = (cases: Case[], got: Uint32Array, mode: Fused = 'card
   })
   const fusedCases = cases.filter((c) => c.family === 'fused').length, apart = families.fused ?? 0
   const barrierCases = cases.filter((c) => c.family === 'barrier').length, passed = families.barrier ?? 0
-  return { ran: true, cases: cases.length, differ, subnormal, controls, families, controlOps, first, fused: { mode, cases: fusedCases, apart, says: fusedSays(mode, fusedCases, apart) },
+  return { ran: true, cases: cases.length, differ, subnormal, controls, families, controlOps, first, fused: { cases: fusedCases, apart, says: fusedSays(fusedCases, apart) },
     barrier: { cases: barrierCases, apart: passed, says: barrierSays(barrierCases, passed) } }
 }

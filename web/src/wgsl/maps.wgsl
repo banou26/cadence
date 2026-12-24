@@ -6,10 +6,8 @@
 //
 // (pin1, step 3) Pinned: every f32 + - * is one named function of arithmetic.wgsl (pmul, padd), each rounded alone
 // behind the barrier; the means of whole counts are divOdd (correctly rounded, in integers: the count stays a u32); the
-// bilinear read's three fused multiply-adds are fmaP (step 5b; step 3 made them fmaExact): the card's own fma through
-// the barrier, or fmaExact, by arithmetic.wgsl's one switch. The zero is `size.zero`, a field of the uniform at binding 3, written by the host as the
-// bits 0x00000000 (src/seeds/transform.ts). halveFrame and means did not read that uniform before: the host now binds it
-// to them too (one more uniform in their bind groups, the buffer already made; nothing else is added).
+// bilinear read's three fused multiply-adds are fmaP (step 5b): the card's own fma through the barrier. The zero is
+// `size.zero`, a field of the uniform at binding 3, written by the host as the bits 0x00000000 (src/seeds/transform.ts).
 
 struct Size { w: u32, h: u32, count: u32, zero: f32, first: u32, p0: u32, p1: u32, p2: u32 }   // zoomed: scales first + z
 
@@ -90,8 +88,7 @@ fn means(@builtin(global_invocation_id) g: vec3u) {
 }
 
 // grid_sample's bilinear read (align_corners, border) of a map of w x h at a place already unnormalized and clipped:
-// one rounded product and three fused multiply-adds, as the kernel accumulates (fmaP: arithmetic.wgsl's one switch,
-// the card's own fma through the barrier or fmaExact).
+// one rounded product and three fused multiply-adds, as the kernel accumulates.
 fn bilinear(w: u32, h: u32, ix: f32, iy: f32, z: f32) -> f32 {
   let fx = floor(ix);
   let fy = floor(iy);

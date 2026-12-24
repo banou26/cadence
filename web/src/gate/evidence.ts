@@ -17,7 +17,7 @@ import { allOf, bind, eachOf, pipeline, storage, uniform } from '../device.ts'
 import { f32, H, unnormalized, W } from '../host.ts'
 import { GAIN, repairMatrix, scale16Of, UNIT } from '../source/host.ts'
 import { axisOf, IDENTITY, isTranslation, mul, normalized, taps } from '../record/track.ts'
-import { arithmetic } from '../wgsl/arithmetic.ts'
+import arithmetic from '../wgsl/arithmetic.wgsl?raw'
 import evidenceWgsl from '../wgsl/evidence.wgsl?raw'
 import graphicWgsl from '../wgsl/graphic.wgsl?raw'
 import holdsWgsl from '../wgsl/holds.wgsl?raw'
@@ -29,9 +29,8 @@ import { CH, CW, finished, frontOf, GRID, kth, lastingOf, noiseOf, OFF, rankOf, 
 import { AIM, CAP, learn, nextSubmit, packerFor, tell, wholeOf } from './submits.ts'
 import { kindsText, tapOn, tapSubmit } from '../stages.ts'
 
-/** Colour comparisons shared by the motion classifier and the stationary pixel test, joined when a module is made, so
- * that it takes the session's mode of the fused step as every other module does (src/wgsl/arithmetic.ts). */
-export const evidenceShader = () => [arithmetic(), ranges, evidenceWgsl].join('\n')
+/** Colour comparisons shared by the motion classifier and the stationary pixel test. */
+export const evidenceShader = [arithmetic, ranges, evidenceWgsl].join('\n')
 
 /** every 7th of a frame's pixels at most: tau's list a pair */
 const LIST = Math.ceil((W * H) / 7)
@@ -152,7 +151,7 @@ const PASSES = ['warpRows', 'warpColumns', 'noiseDiff', 'rowCounts', 'rowScan', 
 /** What `orderOn` runs over frames of the reference (`unit16` the scale of their codes) or, without one, of the tab. A caller
  * can ask for it ahead of the first shot that needs it. */
 export const orderPipes = (device: GPUDevice, unit16?: number) => {
-  const code = evidenceShader(), select = arithmetic() + '\n' + selectWgsl, graphic = code + '\n' + graphicWgsl
+  const code = evidenceShader, select = arithmetic + '\n' + selectWgsl, graphic = code + '\n' + graphicWgsl
   const make = (entry: string, source: string, constants: Record<string, number> = unit16 === undefined ? { TAB: 1 } : { UNIT16: unit16 }) =>
     pipeline(device, `evidence ${entry}`, source, constants, entry)
   return allOf({

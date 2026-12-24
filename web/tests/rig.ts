@@ -92,13 +92,6 @@ export const openHarness = async (): Promise<{ browser: Browser, page: Page, clo
     await page.goto(`${url}/harness/`, { timeout: 30_000 })
     await page.waitForFunction(() => 'cadence' in window, undefined, { timeout: 30_000 })
     if (errors.length) throw new Error(`harness: ${errors.join('; ')}`)
-    // (pin1, step 5b) CADENCE_FUSED=exact (or card): the mode of arithmetic.wgsl's switch for the whole session
-    const fused = process.env.CADENCE_FUSED as 'exact' | 'card' | undefined
-    if (fused !== undefined && fused !== 'exact' && fused !== 'card') throw new Error(`CADENCE_FUSED is ${String(fused)}: exact or card`)
-    if (fused) {
-      const now = await page.evaluate((m) => window.cadence.askFused(m), fused)
-      if (now !== fused) throw new Error(`the harness took the mode ${now}, not ${fused}`)
-    }
     // CADENCE_TAP=1: the stage tap's per-submit log of every harness entry, written to results/submits/ on close
     const tapped = process.env.CADENCE_TAP === '1'
     if (tapped) await page.evaluate(() => window.cadence.tapSubmits(true))

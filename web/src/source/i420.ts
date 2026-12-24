@@ -2,7 +2,7 @@ import type { Gpu } from '../device.ts'
 
 import { bind, pipeline, storage, uniform } from '../device.ts'
 import { H, W } from '../host.ts'
-import { arithmetic } from '../wgsl/arithmetic.ts'
+import arithmetic from '../wgsl/arithmetic.wgsl?raw'
 import i420 from '../wgsl/i420.wgsl?raw'
 import yuv from '../wgsl/yuv.wgsl?raw'
 import { BT709, lumaParams } from './host.ts'
@@ -25,7 +25,7 @@ export const i420On = async (g: Gpu, depth: 8 | 10 = 8, scan = false, source: Si
   const halve = compact && source.width === 2 * width && source.height === 2 * height && width % 2 === 0 && height % 2 === 0
   const scaled = !halve && (source.width !== width || source.height !== height)
   const { bytes } = i420Layout(source, depth)
-  const code = [arithmetic(), yuv, i420].join('\n')
+  const code = [arithmetic, yuv, i420].join('\n')
   const constants = { TEN: depth === 10 || scaled ? 1 : 0, ...(width !== W || height !== H ? { W: width, H: height } : {}) }
   const pipe = compact ? await pipeline(device, 'I420 cells', code, constants, halve ? 'halfCells' : 'pack420')
     : await pipeline(device, 'I420 to RGB', code, constants)

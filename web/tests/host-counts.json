@@ -63,8 +63,7 @@
     "src/stream/unverified.ts": {},
     "src/stream/window.ts": {},
     "src/stream/worker.ts": {},
-    "src/submit.ts": {},
-    "src/wgsl/arithmetic.ts": {}
+    "src/submit.ts": {}
   },
   "unknown": {
   }

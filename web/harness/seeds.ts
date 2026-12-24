@@ -14,7 +14,7 @@ import { scout } from '../src/scout/index.ts'
 import type { Scouted } from '../src/scout/index.ts'
 import { submitter, tally as newTally } from '../src/submit.ts'
 import normal from '../src/wgsl/normal.wgsl?raw'
-import { arithmetic } from '../src/wgsl/arithmetic.ts'
+import arithmetic from '../src/wgsl/arithmetic.wgsl?raw'
 import pairsWgsl from '../src/wgsl/pairs.wgsl?raw'
 import fftWgsl from '../src/wgsl/fft.wgsl?raw'
 import dragWgsl from '../src/wgsl/drag.wgsl?raw'
@@ -104,7 +104,7 @@ const bitsDiffer = (want: Float32Array, have: Float32Array) => {
 export const normalSums = async (power: Power) => {
   const g = await gpu(power)
   const { device } = g
-  const code = [arithmetic(), normal, `
+  const code = [arithmetic, normal, `
 @group(0) @binding(0) var<storage, read> samples: array<f32>;
 @group(0) @binding(1) var<storage, read_write> partial: array<f32>;
 @group(0) @binding(2) var<uniform> z: f32;
@@ -246,7 +246,7 @@ export const seedsAround = async (power: Power) => {
     const frame = storage(device, full ? Float32Array.from(values) : bits)
     try {
       for (const entry of ['prepRange', 'prepAround']) {
-        const pipe = await pipeline(device, entry, arithmetic() + '\n' + pairsWgsl, { W, H, FULL_LUMA: Number(full) }, entry)
+        const pipe = await pipeline(device, entry, arithmetic + '\n' + pairsWgsl, { W, H, FULL_LUMA: Number(full) }, entry)
         const table = storage(device, n * (entry === 'prepRange' ? 4 : 8))
         try {
           dispatch(device, pipe, bind(device, pipe, [pair, undefined, frame, undefined, undefined, table]), [Math.ceil(W / 32), Math.ceil(H / 16)])
@@ -354,7 +354,7 @@ const differentBins = (input: Float32Array, actual: Float32Array, n: number, inv
 
 // The tile transform uses pairs of radix-2 stages. Run it on the same inputs as the independent model.
 const tileLines = async (device: GPUDevice, count: number, data: GPUBuffer, inverse: boolean) => {
-  const code = [arithmetic(), fftWgsl, dragWgsl, `
+  const code = [arithmetic, fftWgsl, dragWgsl, `
 @compute @workgroup_size(64)
 fn checkTile(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
   let base = wg.x * N;
@@ -833,7 +833,7 @@ export const seedsRanks = async (power: Power, counts: number[]) => {
   const g = await gpu(power)
   const { device } = g
   return scoped(device, 'seeds ranks', async () => {
-    const pipe = await pipeline(device, 'ranks', arithmetic() + '\n' + pairsWgsl, {}, 'ranks')
+    const pipe = await pipeline(device, 'ranks', arithmetic + '\n' + pairsWgsl, {}, 'ranks')
     const count = storage(device, 16)
     const state = storage(device, 512)
     const ranks: [number, number][] = []

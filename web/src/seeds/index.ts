@@ -7,7 +7,7 @@ import { allOf, bind, pipeline, storage, uniform } from '../device.ts'
 import { f32, H, LEAST, median, noisePicks, POINTS, positions, share, strideOf, W } from '../host.ts'
 import { fasterOf } from '../pace.ts'
 import { h64, tapOn, tapRead, tapStage } from '../stages.ts'
-import { arithmetic } from '../wgsl/arithmetic.ts'
+import arithmetic from '../wgsl/arithmetic.wgsl?raw'
 import identityWgsl from '../wgsl/identity.wgsl?raw'
 import intervalWgsl from '../wgsl/interval.wgsl?raw'
 import pairsWgsl from '../wgsl/pairs.wgsl?raw'
@@ -51,7 +51,7 @@ const sixOfSeed = (s: Seed): Six => (s.model === 'identity' ? IDENTITY_SIX : six
 /** The seeds and the reach on one adapter: pipelines and tables made once. */
 export const seedsOn = async (g: Gpu) => {
   const { device } = g
-  const make = (code: string, entry: string) => pipeline(device, entry, arithmetic() + '\n' + code, {}, entry)
+  const make = (code: string, entry: string) => pipeline(device, entry, arithmetic + '\n' + code, {}, entry)
   // The transform and the alignment find theirs made. If one fails, no buffer has been made yet.
   const { pipes } = await allOf({
     transform: transformPipes(device),

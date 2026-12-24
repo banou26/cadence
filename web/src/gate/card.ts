@@ -29,7 +29,7 @@ import { f32, H, MOST_MOVING, W } from '../host.ts'
 import { PACK_UNIT, SERIES, SERIES_MS } from '../link/measure.ts'
 import { STEP } from '../pace.ts'
 import { FAR } from '../render/host.ts'
-import { arithmetic } from '../wgsl/arithmetic.ts'
+import arithmetic from '../wgsl/arithmetic.wgsl?raw'
 import gateWgsl from '../wgsl/gate.wgsl?raw'
 import holdsWgsl from '../wgsl/holds.wgsl?raw'
 import { renderShader } from '../render/shaders.ts'
@@ -427,7 +427,7 @@ const passPipes = oncePerDevice(async (device, reference: boolean) => {
       s(15, 'storage'),
     ],
   })
-  const module = await moduleOf(device, 'gate.wgsl', renderShader() + '\n' + gateWgsl)
+  const module = await moduleOf(device, 'gate.wgsl', renderShader + '\n' + gateWgsl)
   const make = (entryPoint: string, on: GPUBindGroupLayout) => compute(device, {
     label: entryPoint, layout: device.createPipelineLayout({ bindGroupLayouts: [on] }),
     compute: { module, entryPoint, constants: { REFERENCE: reference ? 1 : 0, BOXED, HOLDS, TAG, IDENT } },
@@ -449,7 +449,7 @@ const passPipes = oncePerDevice(async (device, reference: boolean) => {
 const DRAG_ENTRIES = ['dragRowsAB', 'dragRowsC', 'dragWithin', 'dragAcross', 'dragInverse', 'dragTops', 'dragMerge', 'dragSpan', 'dragDecide'] as const
 type DragEntry = typeof DRAG_ENTRIES[number]
 const dragPipes = (device: GPUDevice) => {
-  const code = arithmetic() + '\n' + fftWgsl + '\n' + dragWgsl
+  const code = arithmetic + '\n' + fftWgsl + '\n' + dragWgsl
   return eachOf(DRAG_ENTRIES, (e) => pipeline(device, `drag ${e}`, code, { N: TILE, GROUP }, e))
 }
 /** drag.wgsl's Drag, one piece's entry with the source frequencies on the second pass. */
@@ -459,7 +459,7 @@ const DRAG_BYTES = 64
  * entry binds what it reads, at most 7 storage buffers), through device.ts's cache. */
 const HOLD_ENTRIES: HoldKind[] = ['holdsFrame', 'warpRows', 'warpColumns', 'holdsLight', 'cellMedians', 'holdsGrid', 'pairBits', 'holdsTold', 'holdsBits']
 const holdPipes = (device: GPUDevice, tab: boolean, unit16: number) => {
-  const code = evidenceShader() + '\n' + holdsWgsl
+  const code = evidenceShader + '\n' + holdsWgsl
   return eachOf(HOLD_ENTRIES, (e) => pipeline(device, `holds ${e}`, code, { TAB: tab ? 1 : 0, HOLDS, TAG, UNIT16: unit16 }, e === 'pairBits' ? 'holdsPair' : e))
 }
 

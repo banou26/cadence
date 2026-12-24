@@ -1,7 +1,7 @@
 import { allOf, bind, pipeline, storage, uniform } from '../device.ts'
 import { TWIDDLES } from '../baked.ts'
 import { f32, H, unnormalized, W } from '../host.ts'
-import { arithmetic } from '../wgsl/arithmetic.ts'
+import arithmetic from '../wgsl/arithmetic.wgsl?raw'
 import fftWgsl from '../wgsl/fft.wgsl?raw'
 import mapsWgsl from '../wgsl/maps.wgsl?raw'
 import peaksWgsl from '../wgsl/peaks.wgsl?raw'
@@ -86,9 +86,9 @@ const binsOf = (w: number) => w / 2 + 1
 
 /** What `transformOn` runs, asked for at once. A caller can wait for them with its own. */
 export const transformPipes = (device: GPUDevice) => {
-  const fft = (entry: string, n: number) => pipeline(device, `${entry} ${n}`, arithmetic() + '\n' + fftWgsl, { N: n }, entry)
-  const maps = (entry: string) => pipeline(device, entry, arithmetic() + '\n' + mapsWgsl, {}, entry)
-  const peak = (entry: string) => pipeline(device, entry, arithmetic() + '\n' + peaksWgsl, {}, entry)
+  const fft = (entry: string, n: number) => pipeline(device, `${entry} ${n}`, arithmetic + '\n' + fftWgsl, { N: n }, entry)
+  const maps = (entry: string) => pipeline(device, entry, arithmetic + '\n' + mapsWgsl, {}, entry)
+  const peak = (entry: string) => pipeline(device, entry, arithmetic + '\n' + peaksWgsl, {}, entry)
   const each = (entry: string, lengths: number[]) => allOf(Object.fromEntries(lengths.map((n) => [n, fft(entry, n)])))
   const widths = [960, 480, 240], heights = [540, 270, 135]
   return allOf({

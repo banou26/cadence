@@ -96,7 +96,7 @@ export const enginePipes = oncePerDevice(async (device, source: Store, size: Siz
       ...[5, 6, 7, 8, 9, 10].map((binding) => ({ binding, visibility: 4, buffer: { type: 'storage' as const } })),
     ],
   })
-  const module = await moduleOf(device, 'render.wgsl', renderShader())
+  const module = await moduleOf(device, 'render.wgsl', renderShader)
   const common = device.createPipelineLayout({ bindGroupLayouts: [layout] })
   const pipes = await eachOf(PASSES, (label) => {
     const [entryPoint, repeat] = label.split(':')

@@ -11,7 +11,7 @@ import { f32 } from '../host.ts'
 import { STEP } from '../pace.ts'
 import { IDENTITY_MATRIX } from '../seeds/host.ts'
 import { tapDispatch, tapOn } from '../stages.ts'
-import { arithmetic } from '../wgsl/arithmetic.ts'
+import arithmetic from '../wgsl/arithmetic.wgsl?raw'
 import tracksWgsl from '../wgsl/tracks.wgsl?raw'
 import voteWgsl from '../wgsl/vote.wgsl?raw'
 import { type Card, quickReadings } from './card.ts'
@@ -33,7 +33,7 @@ export const roundEven = (x: number) => {
 
 /** What `tracksOn` runs, its alignments included. A caller can ask for it ahead of the first shot that needs it. */
 export const trackPipes = (device: GPUDevice, fullLuma: boolean) => {
-  const code = arithmetic() + '\n' + voteWgsl + '\n' + tracksWgsl
+  const code = arithmetic + '\n' + voteWgsl + '\n' + tracksWgsl
   const make = (e: string) => pipeline(device, `tracks ${e}`, code, fullLuma ? { FULL_LUMA: 1 } : {}, e)
   return allOf({
     pipes: allOf({

@@ -58,13 +58,13 @@ const done = async <T>(r: Slow, work: Promise<T>) => { await r.rounds(work); ret
 const chains = (r: Slow, frame = storage(r.device, 16)) => cardOn(r.g, [frame, frame], 0.02, () => new Float32Array(32400), undefined, undefined, true)
 
 const searching: Stage[] = [
-  { name: 'cuts', count: 18, fails: ['cuts cells', 'cuts cols 135'], ready: async (r) => () => cutsOn(r.g) },
+  { name: 'cuts', count: 17, fails: ['cuts cells', 'cuts cols 135'], ready: async (r) => () => cutsOn(r.g) },
   { name: 'scout', count: 6, fails: ['count', 'bound'], ready: async (r) => () => scout(r.g) },
   { name: 'seeds', count: 44, fails: ['cols 540', 'ranks'], ready: async (r) => () => seedsOn(r.g) },
 ]
 // as a live shot asks for them
 const judging: Stage[] = [
-  { name: 'chains', count: 12, fails: ['vote', 'arith'], ready: async (r) => { const frame = storage(r.device, 16); return () => chains(r, frame) } },
+  { name: 'chains', count: 10, fails: ['vote', 'zero'], ready: async (r) => { const frame = storage(r.device, 16); return () => chains(r, frame) } },
   {
     name: 'tracks', count: 16, fails: ['tracks free', 'measure step'],
     ready: async (r) => {

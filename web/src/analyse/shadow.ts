@@ -41,7 +41,7 @@ import { DEFAULT } from '../gate/policy.ts'
 import { matrixOf, moves } from '../record/track.ts'
 import { packerFor } from '../gate/submits.ts'
 import { chainsValue, h64, tapHashes, tapOn, tapRead, tapStage, tapTaken, tapTrackOps, trackValue } from '../stages.ts'
-import { arithmetic } from '../wgsl/arithmetic.ts'
+import arithmetic from '../wgsl/arithmetic.wgsl?raw'
 import luma32Wgsl from '../wgsl/luma32.wgsl?raw'
 
 const CELLS = 32400
@@ -426,7 +426,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
 } = {}) => {
   const { native = false, local = false } = options
   const { device } = g
-  const lumaPipe = await pipeline(device, 'luma32', arithmetic() + '\n' + luma32Wgsl)
+  const lumaPipe = await pipeline(device, 'luma32', arithmetic + '\n' + luma32Wgsl)
   const unit = storage(device, UNIT)
   const rows = new Map<string, GPUBuffer>()
   const rowBuffer = (kind: Kind) => {

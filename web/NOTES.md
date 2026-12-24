@@ -10294,6 +10294,10 @@ with `peaksOff` typed) and the unit test above, which fails with the filter loos
 
 ## One switch for the fused step, 20 December 2026
 
+**The exact form was taken out on 2026-12-25; `fmaP` is the card's own fma alone.** It was kept for a card that does not
+truly fuse, but the check at the start of a session (`src/link/exact.ts`) refuses such a card, so nothing could use it.
+The tag `v0.1.0-alpha.14` still has it.
+
 pin1, step 5b. Steps 3 and 5 made every fused step of the reference (a b + c rounded once: mix4's three steps, the
 maps' bilinear read) by fmaExact, about thirty pinned operations for one. On this Mac that made the pairs' energies 2.41
 times step 4's time and the seeds' total 1.082 times (the plan's line is 1.05), and no card measured so far needed it:

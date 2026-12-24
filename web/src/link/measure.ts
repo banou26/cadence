@@ -15,7 +15,7 @@ import { f32 } from '../host.ts'
 import { lossInvs } from '../loss.ts'
 import { fasterOf, STEP } from '../pace.ts'
 import normal from '../wgsl/normal.wgsl?raw'
-import { arithmetic } from '../wgsl/arithmetic.ts'
+import arithmetic from '../wgsl/arithmetic.wgsl?raw'
 import measureWgsl from '../wgsl/measure.wgsl?raw'
 import { inverse, mul } from './chains.ts'
 
@@ -163,7 +163,7 @@ export const alignmentTimes = (limit = ALIGN_AIM) => ({
 
 /** What `alignOn` runs, asked for at once. A caller can wait for them with its own. */
 export const alignPipes = (device: GPUDevice) => {
-  const code = [arithmetic(), normal, measureWgsl].join('\n')
+  const code = [arithmetic, normal, measureWgsl].join('\n')
   const make = (e: string) => pipeline(device, `measure ${e}`, code, {}, e)
   return allOf({ sums: make('sums'), unite: make('unite'), rowCounts: make('rowCounts'), scan: make('scan'), rowScan: make('rowScan'), listRows: make('listRows'), step: make('step') })
 }

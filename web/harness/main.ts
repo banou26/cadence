@@ -10,7 +10,6 @@ import { kernelWords } from './kernels.ts'
 import { stagesSession, takeSubmits, tapSubmits } from './stages.ts'
 import { fftLines, normalSums, peakEdges, refinementWeights, seedsAround, seedsMaps, seedsPass, seedsPeaks, seedsRanks, seedsShot, seedsSurfaces, seedsZooms, zoomOffset } from './seeds.ts'
 import trivialWgsl from './trivial.wgsl?raw'
-import { askFused as askSwitch, fusedMode, type Fused } from '../src/wgsl/arithmetic.ts'
 
 // The page the rig's Chrome opens. Every entry takes and returns JSON, so a test drives it with page.evaluate.
 
@@ -58,11 +57,7 @@ const trivial = async (power: Power, count = 1 << 20) => {
   })
 }
 
-/** (pin1, step 5b) the mode of arithmetic.wgsl's switch for the rest of the page's session (tests/rig.ts asks it from
- * CADENCE_FUSED before any test); undefined goes back to the default. Returns the mode now in force. */
-const askFused = (mode?: Fused) => { askSwitch(mode); return fusedMode() }
-
-const entries = { askFused, adapters, trivial, scoutCase, normalSums, refinementWeights, seedsAround, seedsMaps, fftLines, peakEdges, seedsSurfaces, seedsPeaks, seedsZooms, zoomOffset, seedsShot, seedsPass, seedsRanks, repeatedDetail, sampledReversals, lastPictures, retainedColours, compareHistory, planeGrid, planeSamples, sourceLuma, sourceRun, renderCase, renderFrames, renderKept, renderCanvas, renderDirect, renderPositions, renderZoom, renderTab, renderTally, renderOwn, renderTime, stagesSession, tapSubmits, takeSubmits, pinnedWords, pinnedAgainst, kernelWords }
+const entries = { adapters, trivial, scoutCase, normalSums, refinementWeights, seedsAround, seedsMaps, fftLines, peakEdges, seedsSurfaces, seedsPeaks, seedsZooms, zoomOffset, seedsShot, seedsPass, seedsRanks, repeatedDetail, sampledReversals, lastPictures, retainedColours, compareHistory, planeGrid, planeSamples, sourceLuma, sourceRun, renderCase, renderFrames, renderKept, renderCanvas, renderDirect, renderPositions, renderZoom, renderTab, renderTally, renderOwn, renderTime, stagesSession, tapSubmits, takeSubmits, pinnedWords, pinnedAgainst, kernelWords }
 
 declare global {
   interface Window {

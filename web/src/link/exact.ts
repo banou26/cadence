@@ -13,7 +13,7 @@ import type { Matrix } from '../seeds/host.ts'
 import { gpuWait } from '../completion.ts'
 import { bind, pipeline, popScopes, storage, uniform } from '../device.ts'
 import { f32 } from '../host.ts'
-import { arithmetic } from '../wgsl/arithmetic.ts'
+import arithmetic from '../wgsl/arithmetic.wgsl?raw'
 import voteWgsl from '../wgsl/vote.wgsl?raw'
 import { finer, inverse } from './chains.ts'
 import { matrixWords } from './card.ts'
@@ -94,7 +94,7 @@ export const offOf = (pairs: Float32Array, words: Float32Array, places: Float32A
 export const exactOf = async (g: Gpu, plain: boolean | 'fault' = false) => {
   const t0 = performance.now()
   const { device } = g
-  let code = arithmetic() + '\n' + voteWgsl
+  let code = arithmetic + '\n' + voteWgsl
   if (plain === true) code = code.replace(/fn opaque\(x: f32\) -> f32 \{[^}]*\}/, 'fn opaque(x: f32) -> f32 { return x; }')
   const [arith, places] = await Promise.all([pipeline(device, 'exact arith', code, {}, 'arith'), pipeline(device, 'exact places', code, {}, 'places')])
   const pairs = operands()

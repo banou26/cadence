@@ -3,11 +3,13 @@ import type { Pair, Shift } from '../src/analyse/cuts.ts'
 
 import { LH, LW, REF, WEIGHTS } from '../src/analyse/cuts.ts'
 import { cutScan, cutsOn } from '../src/analyse/cuts-gpu.ts'
-import { open, storage } from '../src/device.ts'
+import { bind, dispatch, open, pipeline, read, storage, uniform } from '../src/device.ts'
 import { feedOfMkv, urlBytes } from './mkv.ts'
 import { repairOf } from '../src/source/host.ts'
 import { frameSource } from '../src/source/index.ts'
 import { golden, goldenJson, goldenText } from './golden.ts'
+import arithmetic from '../src/wgsl/arithmetic.wgsl?raw'
+import smallWgsl from '../src/wgsl/small.wgsl?raw'
 
 // The cut finder's page of the harness (cuts1): the scan on the card against the reference's golden ranges
 // (web/tools/analysis.py cuts and scan, served from $CADENCE_GOLDEN/cuts/), on the tab's own frames of a whole file, and
@@ -300,10 +302,24 @@ const cutsBeside = async (plan: Plan & { reps?: number, ways?: ('none' | 'serial
   }
 }
 
+// per pair (a, b) of `input` (float32 bits), sqrtRn(a), div(a, b), and div(a, 9) as the pools divide (the literal made a
+// value the compiler cannot fold), into `scores`
+const ARITH = `
+@compute @workgroup_size(64)
+fn arith(@builtin(global_invocation_id) g: vec3u) {
+  let i = g.x;
+  if (i >= pr.count) { return; }
+  let a = bitcast<f32>(input[2u * i]);
+  let b = bitcast<f32>(input[2u * i + 1u]);
+  scores[3u * i] = sqrtRn(a);
+  scores[3u * i + 1u] = div(a, b);
+  scores[3u * i + 2u] = div(a, 9.0 + pr.zero);
+}`
+
 /** the card's sqrtRn and div against the host's correctly rounded ones, on random float32 values */
 const cutsArith = async (power: Power, count = 20000) => {
-  const g = await gpu(power)
-  const on = await cutsOn(g)
+  const g = await gpu(power), { device } = g
+  const pipe = await pipeline(device, 'cuts arith', [arithmetic, smallWgsl, ARITH].join('\n'), {}, 'arith')
   let seed = 7
   const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648
   const pairs = new Float32Array(2 * count)
@@ -311,7 +327,12 @@ const cutsArith = async (power: Power, count = 20000) => {
     pairs[2 * i] = Math.fround(rnd() * 10 ** (rnd() * 12 - 8))
     pairs[2 * i + 1] = Math.fround(1 + rnd() * 2700)
   }
-  const got = await on.peek.arith(pairs)
+  const words = new Uint32Array(32)
+  words[3] = count
+  const params = uniform(device, words), input = storage(device, pairs), scores = storage(device, 3 * count * 4)
+  const none = undefined
+  dispatch(device, pipe, bind(device, pipe, [params, none, none, none, input, none, none, none, none, none, scores]), [Math.ceil(count / 64)])
+  const got = new Float32Array(await read(device, scores, 3 * count * 4))
   const f = Math.fround
   const off = { sqrt: 0, div: 0, div9: 0, examples: [] as unknown[] }
   for (let i = 0; i < count; i++) {
@@ -324,7 +345,7 @@ const cutsArith = async (power: Power, count = 20000) => {
       }
     })
   }
-  on.destroy()
+  for (const b of [params, input, scores]) b.destroy()
   return { power, info: g.info, count, off, uncaptured: g.uncaptured }
 }
 

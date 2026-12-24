@@ -3,7 +3,7 @@
 
 // (pin1, step 2) The pinned functions at the end of this file (pin, pmul, padd, pin3, pin4, twoSumP, twoProdP, prcp,
 // divN, divCR, divOdd, pinSqrt, fmaExact, samplePositionP; step 3: wholeP, luma16P; step 5: biP, mix4P, halfP, lumaP;
-// step 5b: fmaP, the one switch of a fused step)
+// step 5b: fmaP, a fused step)
 // give the same bits on every card that rounds each f32 + - * alone to nearest. Their host model is
 // harness/pinned-model.ts; tests/pinned.gpu.test.ts holds a card to it.
 //
@@ -378,28 +378,20 @@ fn fmaExact(a: f32, b: f32, c: f32, z: f32) -> f32 {
   return padd(t.hi, roundOddP(t.lo, p.lo, z), z);
 }
 
-// (pin1, step 5b) ONE SWITCH for a fused step of the reference (a b + c rounded once where the reference's kernel fuses:
-// mix4P's three steps, maps.wgsl's bilinear read). FUSED_BY_CARD is a const of the module's text, never an override or a
-// uniform, so that a compiler sees it and drops the other arm. The host writes its one line before this file wherever a
-// module is joined (src/wgsl/arithmetic.ts; the card's own fma by default):
-// - true: the card's own fma, its result through the barrier (1 operation). Where the card's fma is a true fma this is
-//   the fused step; WGSL (17.5.32) lets a card make it a product and a sum (the family `fused` of harness/words.ts tells
-//   such a card);
-// - false: fmaExact, the fused step by emulation on every card that rounds each + - * to nearest (30 pinned operations).
-// Both give the same number (the model's fmaExact) wherever the card's fma is a true fma. Domain: fmaExact's.
-fn fmaP(a: f32, b: f32, c: f32, z: f32) -> f32 {
-  if (FUSED_BY_CARD) { return pin(fma(a, b, c), z); }
-  return fmaExact(a, b, c, z);
-}
+// (pin1, step 5b) A fused step of the reference (a b + c rounded once where the reference's kernel fuses: mix4P's three
+// steps, maps.wgsl's bilinear read): the card's own fma, its result through the barrier (1 operation). WGSL (17.5.32) lets
+// a card make it a product and a sum; the family `fused` of harness/words.ts tells such a card. Where the card's fma is a
+// true fma this is the model's fmaExact.
+fn fmaP(a: f32, b: f32, c: f32, z: f32) -> f32 { return pin(fma(a, b, c), z); }
 
 // samplePosition above with every operation pinned (the old one stays for its callers, the renderer among them): the
 // quotients by divCR; 1 / end the host's f32 (`inv`); the remainders fma(-q, end, sum) and fma(-h, end, r) by Dekker's
 // product (exact: the remainder of a correctly rounded quotient is an f32, sum - p is exact by Sterbenz, and a clipped q
 // gives p = end with no error); fma(2.0, x, y) as (x + x) + y (2 x is exact); the last correction fma(1 / end, ., h) by
 // fmaExact; g + 1 and (end / 2) times it pinned. Domain: |i| under 2^23 (2 i is an f32), d and end as the kernels give.
-// (pin1, step 5b) The correction stays fmaExact whatever FUSED_BY_CARD says: it is not a fused step of the reference
-// (the reference rounds the normalized coordinate once; this function reaches that one rounding by an exact remainder and
-// a correction), so it needs the fused value on every card, and a card's split fma would move it.
+// (pin1, step 5b) The correction is fmaExact and not fmaP: it is not a fused step of the reference (the reference rounds
+// the normalized coordinate once; this function reaches that one rounding by an exact remainder and a correction), so it
+// needs the fused value on every card, and a card's split fma would move it.
 fn samplePositionP(i: i32, d: vec2f, end: f32, inv: f32, z: f32) -> f32 {
   let a = padd(f32(2 * i), -end, z);
   let sum = padd(padd(d.x, d.x, z), a, z);
@@ -449,9 +441,7 @@ fn biP(ix: f32, iy: f32, z: f32) -> Bi {
 // (pin1, step 5) mix4 above with every operation pinned (mix4 stays for its other callers): the first corner's product
 // rounded alone, then three fused multiply-adds, as the reference's kernel accumulates (nvcc contracts `acc += v * w`;
 // tests/scout.gpu.test.ts holds the fused read to the reference, and measured the plain one apart on the AMD part).
-// (pin1, step 5b) The three fused steps are fmaP: the card's own fma through the barrier by default (4 pinned operations;
-// mix4's bits where the card's fma is a true fma), or fmaExact (91 pinned operations; the fused value on every card).
-// Domain: fmaExact's (a product under about 2^-78 can lose its error term).
+// (pin1, step 5b) The three fused steps are fmaP (4 pinned operations; mix4's bits where the card's fma is a true fma).
 fn mix4P(b: Bi, nw: f32, ne: f32, sw: f32, se: f32, z: f32) -> f32 {
   var acc = pmul(nw, b.nw, z);
   acc = fmaP(ne, b.ne, acc, z);

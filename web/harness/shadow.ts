@@ -13,7 +13,7 @@ import { frameSource } from '../src/source/index.ts'
 import { gateShot, shadowOn } from '../src/analyse/shadow.ts'
 import { outputsIn } from '../src/record/index.ts'
 import { instantsOf, stepOf } from '../src/record/timeline.ts'
-import { arithmetic } from '../src/wgsl/arithmetic.ts'
+import arithmetic from '../src/wgsl/arithmetic.wgsl?raw'
 import luma32Wgsl from '../src/wgsl/luma32.wgsl?raw'
 import { parse, stringify } from './record.ts'
 
@@ -41,7 +41,7 @@ const shadowTab = async (power: Power, file: string, a: number, b: number, fault
   try {
     const feed = await feedOfMkv(await urlBytes(`/golden/${file}`), [24000, 1001], 'prefer-hardware')
     // the first read, as the analyst's, each frame's float32 luma made beside its half precision one
-    const pipe = await pipeline(g.device, 'luma32', arithmetic() + '\n' + luma32Wgsl)
+    const pipe = await pipeline(g.device, 'luma32', arithmetic + '\n' + luma32Wgsl)
     const unit = storage(g.device, UNIT)
     const f32s = new Map<number, GPUBuffer>()
     const src = await frameSource(g, feed, {

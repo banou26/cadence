@@ -9,7 +9,7 @@ import { pacer } from '../pace.ts'
 import { seedsOn } from '../seeds/index.ts'
 import { tapOn, tapStage } from '../stages.ts'
 import { submitter, tally as newTally } from '../submit.ts'
-import { arithmetic } from '../wgsl/arithmetic.ts'
+import arithmetic from '../wgsl/arithmetic.wgsl?raw'
 import identityWgsl from '../wgsl/identity.wgsl?raw'
 import intervalWgsl from '../wgsl/interval.wgsl?raw'
 import selectWgsl from '../wgsl/select.wgsl?raw'
@@ -76,7 +76,7 @@ const FOUR = f32(4 / 255)
 export const scout = async (g: Gpu, pace: Pace = pacer(), before?: BeforeSubmit) => {
   const { device } = g
   const sub = submitter(g, pace, before)
-  const make = (code: string, entry: string) => pipeline(device, entry, arithmetic() + '\n' + code, {}, entry)
+  const make = (code: string, entry: string) => pipeline(device, entry, arithmetic + '\n' + code, {}, entry)
   const pipes = await allOf({
     samples: make(intervalWgsl + '\n' + stillWgsl, 'samples'),
     count: make(intervalWgsl + '\n' + stillWgsl, 'count'),

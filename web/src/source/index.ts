@@ -6,7 +6,7 @@ import { gpuWait } from '../completion.ts'
 import { bind, pipeline, storage, uniform } from '../device.ts'
 import { stamps } from '../pace.ts'
 import { H, W } from '../host.ts'
-import { arithmetic } from '../wgsl/arithmetic.ts'
+import arithmetic from '../wgsl/arithmetic.wgsl?raw'
 import rgbaWgsl from '../wgsl/rgba.wgsl?raw'
 import { frameReader, stages } from './decode.ts'
 import { FRAME_BYTES, lumaParams, UNIT } from './host.ts'
@@ -61,7 +61,7 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
   const makeLuma = options.luma !== false
   if (options.display && (makeLuma || !options.native)) throw new Error('Display reads cannot supply analysis buffers.')
   const fused = !!options.native && makeLuma && !options.timed
-  const pipe = makeLuma && !fused ? await pipeline(device, 'rgba', arithmetic() + '\n' + rgbaWgsl) : undefined
+  const pipe = makeLuma && !fused ? await pipeline(device, 'rgba', arithmetic + '\n' + rgbaWgsl) : undefined
   const web = options.native && feed.planes ? undefined : frameReader(feed, options, options.native ? 'i420' : 'rgba')
   const reader: FrameReader = web ?? feed.planes!(feed, options)
   const native = options.native ? await i420On(g, feed.depth, fused, sourceSize(feed.config), options.display, options.display?.compact)

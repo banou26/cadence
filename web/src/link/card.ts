@@ -13,7 +13,7 @@ import { f32 } from '../host.ts'
 import { STEP } from '../pace.ts'
 import { IDENTITY_MATRIX } from '../seeds/host.ts'
 import { tapDispatch, tapOn, tapSubmit, tapTakenDispatches } from '../stages.ts'
-import { arithmetic } from '../wgsl/arithmetic.ts'
+import arithmetic from '../wgsl/arithmetic.wgsl?raw'
 import voteWgsl from '../wgsl/vote.wgsl?raw'
 import { finer, inverse, INVALID_MATRIX } from './chains.ts'
 
@@ -95,10 +95,6 @@ export type Card = Ops<number> & {
   votesPerSubmit: () => number
   /** The seven sums and counts by pair, and those of the last pair (what the tests compare). */
   last: { parts: Parts[][], groups: Parts[][][] }
-  /** (tests) the places of every point under m: ix, iy, inside; `cells` on the 135 x 240 grid of cells */
-  places: (m: Matrix, cells: boolean) => Promise<Float32Array>
-  /** (tests) two-sum, product and quotient of pairs (a, b) in double-float: (hi, lo) of each */
-  arith: (pairs: Float32Array) => Promise<Float32Array>
   /** (wire2) every submit awaited: `lastGpu` its GPU time where the adapter has timestamps (else -1), `lastWall` its wall
    * time from its submit to its work done */
   stats: { asks: number, reads: number, submits: number, gpuMs: number, longestGpu: number, lastGpu: number, ownedLongest: number, lastWall: number, longestWall: number, timed: number, awaited: number, paced: number, waitMs: number, readBytes: number }
@@ -107,11 +103,11 @@ export type Card = Ops<number> & {
   destroy: () => void
 }
 
-const ENTRIES = ['prepareAxes', 'vote', 'reduce', 'total', 'owned', 'carry', 'keep', 'fromCounts', 'keepCounts', 'places', 'zero', 'arith'] as const
+const ENTRIES = ['prepareAxes', 'vote', 'reduce', 'total', 'owned', 'carry', 'keep', 'fromCounts', 'keepCounts', 'zero'] as const
 
 /** What `cardOn` runs. A caller can ask for it ahead of the first shot that needs it. */
 export const cardPipes = (device: GPUDevice, fullLuma: boolean) => {
-  const code = arithmetic() + '\n' + voteWgsl
+  const code = arithmetic + '\n' + voteWgsl
   return eachOf(ENTRIES, (e) => pipeline(device, e, code, fullLuma ? { FULL_LUMA: 1 } : {}, e))
 }
 
@@ -484,21 +480,6 @@ export const cardOn = async (
     passOf,
     flush,
     last,
-    places: async (m, cells) => {
-      const n = cells ? CELLS : 518400
-      const out = storage(device, n * 12)
-      made.push(out)
-      const at = matrix(m)
-      run('places', [params({ mats: at, hold: cells ? 1 : 0 }), undefined, undefined, mats, undefined, undefined, undefined, undefined, out], Math.ceil(n / 256))
-      return new Float32Array(await flush([[out, 0, n * 12]]))
-    },
-    arith: async (pairs: Float32Array) => {
-      const n = pairs.length / 3
-      const input = storage(device, pairs), out = storage(device, n * 32)
-      made.push(input, out)
-      run('arith', [params({ count: n }), undefined, undefined, undefined, input, undefined, undefined, undefined, out], Math.ceil(n / 64))
-      return new Float32Array(await flush([[out, 0, n * 32]]))
-    },
     stats,
     dispatched,
     destroy: () => {

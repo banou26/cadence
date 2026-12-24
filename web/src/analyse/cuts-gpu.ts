@@ -18,7 +18,7 @@ import { stamps } from '../pace.ts'
 import { hann } from '../seeds/host.ts'
 import { linePairs, permutation, twiddles } from '../seeds/transform.ts'
 import { repairMatrix, UNIT } from '../source/host.ts'
-import { arithmetic } from '../wgsl/arithmetic.ts'
+import arithmetic from '../wgsl/arithmetic.wgsl?raw'
 import fftWgsl from '../wgsl/fft.wgsl?raw'
 import smallWgsl from '../wgsl/small.wgsl?raw'
 import { aloneOf, BLOCKS, f32, judgeOf, layoutOf, LH, LW, motionOf, placesOf, REF, round, shareOf, start, step, WEIGHTS } from './cuts.ts'
@@ -65,10 +65,10 @@ export type Stats = { frames: number, submits: number, reads: number, gpu: Recor
 /** The measurements on one device. `debug` keeps what the tests compare: the surfaces, scores and lumas. */
 export const cutsOn = async (g: Gpu, debug = false) => {
   const { device } = g
-  const code = arithmetic() + '\n' + smallWgsl
-  const names = ['smallFull', 'smallRgba', 'lumaHalf', 'highpass', 'textured', 'thumbCodes', 'layoutCells', 'cells', 'peaks', 'blockScores', 'two', 'zoomed', 'arith'] as const
+  const code = arithmetic + '\n' + smallWgsl
+  const names = ['smallFull', 'smallRgba', 'lumaHalf', 'highpass', 'textured', 'thumbCodes', 'layoutCells', 'cells', 'peaks', 'blockScores', 'two', 'zoomed'] as const
   const small = Object.fromEntries(names.map((n) => [n, pipeline(device, `cuts ${n}`, code, {}, n)])) as Record<typeof names[number], Promise<GPUComputePipeline>>
-  const fft = (entry: string, n: number) => pipeline(device, `cuts ${entry} ${n}`, arithmetic() + '\n' + fftWgsl, { N: n }, entry)
+  const fft = (entry: string, n: number) => pipeline(device, `cuts ${entry} ${n}`, arithmetic + '\n' + fftWgsl, { N: n }, entry)
   const { pipes, ff } = await allOf({
     pipes: allOf(small),
     ff: allOf({ means: fft('windowMeans', 240), rows: fft('rowsForward', 240), cols: fft('cols', 135), cross: fft('crossCols', 135), inverse: fft('rowsInverse', 240) }),
@@ -137,7 +137,7 @@ export const cutsOn = async (g: Gpu, debug = false) => {
   // the bindings each entry point reads (a layout made by the compiler holds those alone)
   const USES: Record<typeof names[number], number[]> = {
     smallFull: [1, 4], smallRgba: [1, 4, 5], lumaHalf: [1, 6], highpass: [2, 6], textured: [2, 3], thumbCodes: [1, 6],
-    layoutCells: [3, 6], cells: [1, 4, 12], peaks: [7, 8], blockScores: [2, 8, 9, 10], two: [2, 12], zoomed: [2, 11], arith: [4, 10],
+    layoutCells: [3, 6], cells: [1, 4, 12], peaks: [7, 8], blockScores: [2, 8, 9, 10], two: [2, 12], zoomed: [2, 11],
   }
   const entryOf = new Map<GPUComputePipeline, typeof names[number]>(names.map((n) => [pipes[n], n]))
   const resources = (pipe: GPUComputePipeline, p: GPUBuffer, places?: GPUBuffer, pixels?: GPUBuffer) => {
@@ -442,12 +442,6 @@ export const cutsOn = async (g: Gpu, debug = false) => {
   const peek = {
     cells: (n: number) => cellsOf.get(n)!,
     thumb: async () => new Float32Array(await submit('peek', () => undefined, [[buf.thumb, LUMA * 4, 3 * 54 * 96 * 4]])),
-    /** sqrtRn(a), div(a, b) and div(a, 9) on the card for pairs (a, b) of float32 */
-    arith: async (pairs: Float32Array) => {
-      const count = pairs.length / 2
-      device.queue.writeBuffer(inputBuffer(), 0, pairs)
-      return new Float32Array(await submit('peek', (pass) => run(pass, pipes.arith, paramsOf(0, 0, 0, undefined, count), Math.ceil(count / 64)), [[buf.scores, 0, 3 * count * 4]]))
-    },
     /** the peaks kernel alone on a surface given (LH x LW): its peaks, their tops and the shifts offered */
     offer: async (surface: Float32Array) => {
       device.queue.writeBuffer(buf.surface, 0, surface)

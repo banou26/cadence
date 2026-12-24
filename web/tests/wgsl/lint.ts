@@ -10,7 +10,7 @@ export type Site = { file: string, line: number, kind: string }
 export type FileResult = { counts: Record<string, number>, unknown: string[], sites: Site[] }
 
 /** The named functions of the plan (arithmetic.wgsl, step 2; step 3 added wholeP and luma16P; step 5 the twins biP,
- * mix4P, halfP and lumaP of bi, mix4, half and luma; step 5b fmaP, the one switch of a fused step). A value they return is pinned. Arithmetic inside their own bodies
+ * mix4P, halfP and lumaP of bi, mix4, half and luma; step 5b fmaP, a fused step). A value they return is pinned. Arithmetic inside their own bodies
  * in the library is theirs and is not counted here: lint.test.ts walks those bodies as a pinned file. */
 export const NAMED = ['pin', 'pmul', 'padd', 'pin3', 'pin4', 'twoSumP', 'twoProdP', 'prcp', 'divN', 'divCR', 'divOdd',
   'pinSqrt', 'fmaExact', 'samplePositionP', 'wholeP', 'luma16P', 'biP', 'mix4P', 'halfP', 'lumaP', 'fmaP'] as const
@@ -1094,11 +1094,10 @@ class Walk {
       if (!floaty) return val(concretizeLike(args))
       const key = this.site(args[0]?.one || args[1]?.one ? 'fma one' : 'fma', line, at)
       // (pin1, step 5b) the one fma a pinned text may hold: the first in fmaP, in the pinned part of arithmetic.wgsl (by
-      // its name, PINNED_PART; step 5c: a kernel file that declares its own fmaP and fmaExact is counted), and only where
+      // its name, PINNED_PART; step 5c: a kernel file that declares its own fmaP is counted), and only where
       // it is pin's first argument itself (the call above drops its site); any other fma, a second one in fmaP, or one
-      // wrapped or kept in a let first, is counted. The rule does not see which arm of FUSED_BY_CARD the fma is in, nor
-      // the range of an integer inside it: tests/wgsl/switch.test.ts fixes fmaP's whole text in arithmetic.wgsl, and that
-      // every fmaP, fmaExact and fma call of the kernels is where it is named
+      // wrapped or kept in a let first, is counted. tests/wgsl/fused.test.ts holds that every fmaP, fmaExact and fma call
+      // of the kernels is where it is named
       const allowed = this.fn === 'fmaP' && this.fmas++ === 0 && this.file === PINNED_PART
       return val(concretizeLike(args), { fused: allowed ? key : undefined })
     }

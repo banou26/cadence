@@ -1,20 +1,19 @@
 /// <reference types="node" />
 import type { TrackOps } from '../src/link/solve.ts'
-import type { Diagnostic, DiagnosticAsk } from '../src/stream/messages.ts'
+import type { Diagnostic } from '../src/stream/messages.ts'
 
 import { createHash } from 'node:crypto'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { afterEach, describe, expect, it } from 'vite-plus/test'
 import { judgeOf } from '../src/link/solve.ts'
-import { arithmetic, askFused, fusedLine, fusedMode } from '../src/wgsl/arithmetic.ts'
 import { askTap, canonical, h64, kindsText, tapDispatch, tapOn, tapPower, tapSha, tapStage, tapStop, tapSubmit, tapTaken, tapTakenDispatches, tapTrackOps } from '../src/stages.ts'
 
 const sha = (text: string) => createHash('sha256').update(text).digest('hex')
 const handle = (tag: string) => ({ [Symbol.toStringTag]: tag, label: String(Math.random()) })
 const settled = () => new Promise((resolve) => setTimeout(resolve, 20))
 
-afterEach(() => { tapStop(); askFused() })
+afterEach(tapStop)
 
 describe('the canonical text', () => {
   it('gives equal text for equal values, whatever the order of keys, of a Map or of a Set', () => {
@@ -117,36 +116,9 @@ describe('the tap off', () => {
     expect(posted).toEqual([])
   })
 
-  it('makes the fused step the mode asked for the whole session, and leaves it where none or another is asked', () => {
-    // (pin1, step 5b) the worker's one way to the other mode: its diagnostic ask, taken by askTap (src/stream/worker.ts)
-    expect(fusedMode()).toBe('card')
-    askTap({ type: 'diagnostic-stages', on: false, fused: 'exact' }, () => {})
-    expect(fusedMode()).toBe('exact')
-    expect(arithmetic().startsWith(fusedLine('exact') + '\n')).toBe(true)
-    askTap({ type: 'diagnostic-stages', on: true, fused: 'card' }, () => {})
-    expect(fusedMode()).toBe('card')
-    // (pin1, step 5c; step 5b's verifier V1) an ask without fused, another value, and tapStop leave the mode as asked
-    askTap({ type: 'diagnostic-stages', on: false, fused: 'exact' }, () => {})
-    askTap({ type: 'diagnostic-stages', on: false, power: 'low-power' }, () => {})
-    expect(fusedMode(), 'an ask without fused leaves the mode').toBe('exact')
-    askTap({ type: 'diagnostic-stages', on: false, fused: 'EXACT' } as unknown as DiagnosticAsk, () => {})
-    expect(fusedMode(), 'another value leaves the mode').toBe('exact')
-    tapStop()
-    expect(fusedMode(), 'tapStop leaves the mode').toBe('exact')
-    askTap({ type: 'diagnostic-stages', on: true, fused: 'card' }, () => {})
-    askTap({ type: 'diagnostic-stages', on: true }, () => {})
-    tapStop()
-    expect(fusedMode()).toBe('card')
-    // a worker's first ask without fused: the default
-    askFused()
-    askTap({ type: 'diagnostic-stages', on: true }, () => {})
-    expect(fusedMode(), 'no ask at all is the default').toBe('card')
-  })
-
   it('is what the worker does with its diagnostic ask, and the only thing', () => {
     const worker = readFileSync(join(import.meta.dirname, '..', 'src', 'stream', 'worker.ts'), 'utf8')
     expect(worker).toContain("if (data.type === 'diagnostic-stages') {\n    askTap(data, (m) => initial.postMessage(m, []))\n  } else")
-    expect(worker).not.toMatch(/askFused/)
   })
 })
 

@@ -6,7 +6,7 @@ import { f32 } from '../host.ts'
 import { lossInvs } from '../loss.ts'
 import alignWgsl from '../wgsl/align.wgsl?raw'
 import normal from '../wgsl/normal.wgsl?raw'
-import { arithmetic } from '../wgsl/arithmetic.ts'
+import arithmetic from '../wgsl/arithmetic.wgsl?raw'
 
 /** A level of a frame: half resolution (540 x 960) or quarter (270 x 480), with its centre and its unit (half its
  * width), the same six numbers serving both (spec 4.0). */
@@ -56,7 +56,7 @@ export const iterData = (inv: number, it: number, first: number) => {
 
 /** What `alignOn` runs, asked for at once. A caller can wait for them with its own. */
 export const alignPipes = (device: GPUDevice) => {
-  const code = [arithmetic(), normal, alignWgsl].join('\n')
+  const code = [arithmetic, normal, alignWgsl].join('\n')
   const make = (entry: string) => pipeline(device, entry, code, {}, entry)
   return allOf({
     sums: make('sums'), solve: make('solve'), clearUnion: make('clearUnion'), uniteJobs: make('uniteJobs'),

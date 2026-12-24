@@ -16,7 +16,7 @@ const weights = Float32Array.from({ length: 40 }, (_, i) => kernels[i % 4]?.[i >
 
 /** What `seamOn` runs. A caller can ask for it ahead of the first attempt. */
 export const seamPipes = oncePerDevice(async (device, reference: boolean, search: boolean) => {
-  const module = await moduleOf(device, 'seam.wgsl', renderShader() + '\n' + seam)
+  const module = await moduleOf(device, 'seam.wgsl', renderShader + '\n' + seam)
   const layout = device.createBindGroupLayout({
     entries: [
       { binding: 0, visibility: 4, texture: { sampleType: 'uint', viewDimension: '2d-array' } },

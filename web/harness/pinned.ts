@@ -4,7 +4,7 @@ import { bind, open, pipeline, read, scoped, storage, uniform } from '../src/dev
 import { hostReport } from './host-word.ts'
 import * as P from './pinned-model.ts'
 import { caseWords, wordCases, wordsReport } from './words.ts'
-import { arithmetic, fusedMode } from '../src/wgsl/arithmetic.ts'
+import arithmetic from '../src/wgsl/arithmetic.wgsl?raw'
 import wordsWgsl from './words.wgsl?raw'
 
 // The pinned functions of arithmetic.wgsl on the card (tests/pinned.gpu.test.ts), against the exact host model, and
@@ -23,7 +23,7 @@ export const pinnedWords = async (power: Power) => {
   const g = await gpu(power)
   const { device } = g
   const words = await scoped(device, 'pinned words', async () => {
-    const pipe = await pipeline(device, 'pinned words', arithmetic() + '\n' + wordsWgsl, {}, 'pinnedWords')
+    const pipe = await pipeline(device, 'pinned words', arithmetic + '\n' + wordsWgsl, {}, 'pinnedWords')
     const cases = wordCases(), bytes = 8 * cases.length
     const u = uniform(device, new Uint32Array([cases.length, 0, 0, 0, 0, 0, 0, 0]))
     const input = storage(device, caseWords(cases)), out = storage(device, bytes)
@@ -36,7 +36,7 @@ export const pinnedWords = async (power: Power) => {
     device.queue.submit([e.finish()])
     const got = new Uint32Array(await read(device, out, bytes))
     for (const b of [u, input, out]) b.destroy()
-    return wordsReport(cases, got, fusedMode())
+    return wordsReport(cases, got)
   })
   return { power, info: g.info, userAgent: navigator.userAgent, words, host: hostReport(), uncaptured: [...g.uncaptured] }
 }
@@ -74,7 +74,7 @@ export const pinnedAgainst = async (power: Power, kind: 'div' | 'sqrt', code: st
   const g = await gpu(power)
   const { device } = g
   return scoped(device, `pinned ${entry}`, async () => {
-    const pipe = await pipeline(device, `pinned ${entry}`, arithmetic() + '\n' + code, {}, entry)
+    const pipe = await pipeline(device, `pinned ${entry}`, arithmetic + '\n' + code, {}, entry)
     const input = inputsOf(kind, n, seed)
     const u = uniform(device, new Uint32Array([n, 0, 0, 0, 0, 0, 0, 0]))
     const inp = storage(device, input), out = storage(device, input.byteLength)

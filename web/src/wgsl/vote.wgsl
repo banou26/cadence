@@ -451,7 +451,7 @@ fn keepCounts(@builtin(global_invocation_id) g: vec3u) {
   out[g.x] = max(prod(region[g.x], pr.keep, pr.zero), cellWeight(g.x));
 }
 
-// (tests) the place of every point under matrix 0: ix, iy and inside (1 or 0); hold 1: the 135 x 240 cells
+// (src/link/exact.ts) the place of every point under matrix 0: ix, iy and inside (1 or 0); hold 1: the 135 x 240 cells
 @compute @workgroup_size(256)
 fn places(@builtin(global_invocation_id) g: vec3u) {
   let cells = pr.hold == 1u;
@@ -474,7 +474,7 @@ fn zero(@builtin(global_invocation_id) g: vec3u) {
   if (g.x < 8u * pr.count) { atomicStore(&counts[8u * pr.slot + g.x], 0u); }
 }
 
-// (tests) the double-float arithmetic on pairs given in `region` (a, b): per pair, two-sum's (hi, lo), the product's
+// (src/link/exact.ts) the double-float arithmetic on pairs given in `region` (a, b): per pair, two-sum's (hi, lo), the product's
 // (hi, lo), and the quotient's (hi, lo), into out
 @compute @workgroup_size(64)
 fn arith(@builtin(global_invocation_id) g: vec3u) {

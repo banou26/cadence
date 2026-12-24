@@ -16,7 +16,7 @@ import { zoomWeights } from '../src/render/weights.ts'
 import { repairMatrix, repairOf, units16 } from '../src/source/host.ts'
 import { frameSource } from '../src/source/index.ts'
 import { submitter, tally } from '../src/submit.ts'
-import { arithmetic } from '../src/wgsl/arithmetic.ts'
+import arithmetic from '../src/wgsl/arithmetic.wgsl?raw'
 import { renderShader } from '../src/render/shaders.ts'
 import { coverOf, frameAt, FRAMES, pictureAt, sizeOf, trackOf, zoneOf, type Scene } from '../tests/render/kept.ts'
 import { still, translation, zoom } from '../tests/render/plans.ts'
@@ -42,7 +42,7 @@ const gpuOf = (power: Power) => {
 export const renderPositions = async (power: Power) => {
   const g = await gpuOf(power)
   const { device } = g
-  const pipe = await pipeline(device, 'sample positions', arithmetic() + `
+  const pipe = await pipeline(device, 'sample positions', arithmetic + `
     @group(0) @binding(0) var<storage, read_write> values: array<f32>;
     @group(0) @binding(1) var<uniform> zero: f32;
     @compute @workgroup_size(256)
@@ -80,7 +80,7 @@ export const renderPositions = async (power: Power) => {
  * positions calculated directly from the original double precision matrix. */
 export const renderZoom = async (power: Power) => {
   const { device, uncaptured } = await gpuOf(power)
-  const pipe = await pipeline(device, 'zoom weights', renderShader() + `
+  const pipe = await pipeline(device, 'zoom weights', renderShader + `
     @compute @workgroup_size(256)
     fn main(@builtin(global_invocation_id) id: vec3u) {
       let i = (id.x * 64109u) % (W * H);

@@ -512,16 +512,3 @@ fn zoomed(@builtin(global_invocation_id) g: vec3u) {
   acc = fma(at(y1, x1), (ix - fx) * (iy - fy), acc);
   lumas[pr.out * LUMA + g.y * LW + g.x] = acc;
 }
-
-// the tests' check of the arithmetic itself: per pair (a, b) of `input` (float32 bits), sqrtRn(a), div(a, b), and
-// div(a, 9) as the pools divide (the literal made a value the compiler cannot fold), into `scores`
-@compute @workgroup_size(64)
-fn arith(@builtin(global_invocation_id) g: vec3u) {
-  let i = g.x;
-  if (i >= pr.count) { return; }
-  let a = bitcast<f32>(input[2u * i]);
-  let b = bitcast<f32>(input[2u * i + 1u]);
-  scores[3u * i] = sqrtRn(a);
-  scores[3u * i + 1u] = div(a, b);
-  scores[3u * i + 2u] = div(a, 9.0 + pr.zero);
-}

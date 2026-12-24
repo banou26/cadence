@@ -1,3 +1,5 @@
+import { H, W } from '../src/host.ts'
+
 /** The reference's files under $CADENCE_GOLDEN, which the dev server hands on (vite.config.ts), read in blocks and one
  * block ahead: a request for each picture took twice as long. The newest KEEP bytes stay in memory, since both graphics
  * cards go through the same shots at once, with the checks of one shot after each other. The largest shot takes 4.4 GB. */
@@ -33,9 +35,10 @@ const blockOf = (path: string, k: number) => {
   return one.block
 }
 
-/** `length` bytes of a file from `start`, or the whole file. */
-export const golden = async (path: string, start = 0, length = Infinity) => {
-  const parts: Uint8Array[] = []
+/** `length` bytes of a file from `start`, or the whole file. Nobody writes into them: where one block holds them all, they
+ * are what is kept. */
+export const goldenBytes = async (path: string, start = 0, length = Infinity) => {
+  const parts: Uint8Array<ArrayBuffer>[] = []
   let size = 0
   for (let k = Math.floor(start / BLOCK); size < length; k++) {
     const block = await blockOf(path, k), from = Math.max(0, start - k * BLOCK)
@@ -46,26 +49,31 @@ export const golden = async (path: string, start = 0, length = Infinity) => {
     if (block.byteLength < BLOCK) break
   }
   if (length !== Infinity && size !== length) throw new Error(`${path}: ${size} bytes for ${length}`)
+  if (parts.length === 1) return parts[0]!
   const bytes = new Uint8Array(size)
   let at = 0
   for (const part of parts) {
     bytes.set(part, at)
     at += part.length
   }
-  return bytes.buffer
+  return bytes
 }
-export const goldenText = async (path: string) => new TextDecoder().decode(await golden(path))
+/** The same bytes in a buffer of their own. */
+export const golden = async (path: string, start?: number, length?: number) => (await goldenBytes(path, start, length)).slice().buffer
+export const goldenText = async (path: string) => new TextDecoder().decode(await goldenBytes(path))
 export const goldenJson = async <T>(path: string) => JSON.parse(await goldenText(path)) as T
-/** A picture's R G B with room for a fourth value, as the renderer's store takes it. */
-export const rgba16 = (rgb: Uint16Array) => {
-  const out = new Uint16Array(rgb.length / 3 * 4)
-  for (let i = 0, j = 0; i < out.length; i += 4, j += 3) {
-    out[i] = rgb[j]!
-    out[i + 1] = rgb[j + 1]!
-    out[i + 2] = rgb[j + 2]!
+/** Picture `n` of a case's frames.u16 (R G B, uint16), and with room for a fourth value, as the renderer's store takes it. */
+export const goldenFrame = async (path: string, n: number) => {
+  const size = W * H * 3 * 2, bytes = await goldenBytes(path, n * size, size)
+  const rgb = new Uint16Array(bytes.buffer, bytes.byteOffset, W * H * 3)
+  const rgba = new Uint16Array(W * H * 4)
+  for (let i = 0, j = 0; i < rgba.length; i += 4, j += 3) {
+    rgba[i] = rgb[j]!
+    rgba[i + 1] = rgb[j + 1]!
+    rgba[i + 2] = rgb[j + 2]!
   }
-  return out
+  return { rgb, rgba }
 }
 /** A file that is stored compressed. */
 export const goldenGz = async (path: string) =>
-  new Response(new Blob([await golden(path)]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()
+  new Response(new Blob([await goldenBytes(path)]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()

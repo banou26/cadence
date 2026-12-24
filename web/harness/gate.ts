@@ -26,7 +26,7 @@ import { PEAK, RECORD, TILES } from '../src/gate/drag.ts'
 import { compareCall, GOLDEN_TILE } from '../tests/gate/drag-compare.ts'
 import { parseShot } from './record.ts'
 import { windowMost } from './windows.ts'
-import { golden, goldenGz, goldenJson, rgba16 } from './golden.ts'
+import { golden, goldenFrame, goldenGz, goldenJson } from './golden.ts'
 
 // The gate's page of the harness (slice 6, steps 4 and 5): the rows of a moved attempt made on the card
 // (src/gate/card.ts) beside the engine's outputs, fed a golden case of the reference's gate (web/tools/analysis.py gate,
@@ -41,7 +41,6 @@ import { golden, goldenGz, goldenJson, rgba16 } from './golden.ts'
 // reads between batches (the attempt's `seen`), and a comparing case cuts its batches at each source frame and stored
 // output (`cut`). `attemptCase`: an attempt as play runs it, stopped or not, and what it left on the device.
 
-const FRAME16 = W * H * 3 * 2
 const KEPT = ['bad', 'ghost', 'apart', 'stuck', 'torn', 'carried'] as const
 const BITS = ['strict', 'may', 'lone'] as const
 
@@ -127,9 +126,7 @@ const shotOf = async (name: string) => {
  * frame of a range fetched and put into the store as RGBA uint16. In play the shadow's fourth read takes its place. */
 export const goldenFrames = (base: string): Frames => ({
   range: async (from, to, store) => {
-    for (let m = from; m < to; m++) {
-      store.put(m, rgba16(new Uint16Array(await golden(`${base}/frames.u16`, m * FRAME16, FRAME16))))
-    }
+    for (let m = from; m < to; m++) store.put(m, (await goldenFrame(`${base}/frames.u16`, m)).rgba)
     return undefined
   },
 })

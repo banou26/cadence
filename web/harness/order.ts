@@ -12,7 +12,7 @@ import { matrixOf, moves } from '../src/record/track.ts'
 import { evidenceShader, frameWords, NO_NOISE, orderOn } from '../src/gate/evidence.ts'
 import { scale16Of, units16 } from '../src/source/host.ts'
 import { apartOf, finished, GRID, leadOf, meanOf, noisePairs, orderOf, shareOf, speedOf, stepBetween, stepOf } from '../src/gate/order.ts'
-import { golden, goldenJson } from './golden.ts'
+import { golden, goldenBytes, goldenJson } from './golden.ts'
 
 // The order's page of the harness (order1, slice 5): the order of the modes held to the reference's golden shots
 // (web/tools/analysis.py order, served from $CADENCE_GOLDEN/order/): tau and every sampled frame's front count made on
@@ -50,8 +50,8 @@ const ownTracks = async (g: Gpu, name: string): Promise<Track[]> => {
   type LinkCase = { n: number, stride: number, tau: number, strict: boolean, linked: number, pairs: { matrices: number[][], models: string[], supports: number[], decisive: number }[] }
   const c = await goldenJson<LinkCase>(`${base}/case.json`)
   const frames: GPUBuffer[] = [], f32s: GPUBuffer[] = []
-  for (let k = 0; k < c.n; k++) frames.push(storage(g.device, new Uint8Array(await golden(`${base}/luma.f16`, k * FRAME16, FRAME16))))
-  for (let k = 0; k < c.n; k++) f32s.push(storage(g.device, new Uint8Array(await golden(`${base}/luma.f32`, k * FRAME32, FRAME32))))
+  for (let k = 0; k < c.n; k++) frames.push(storage(g.device, await goldenBytes(`${base}/luma.f16`, k * FRAME16, FRAME16)))
+  for (let k = 0; k < c.n; k++) f32s.push(storage(g.device, await goldenBytes(`${base}/luma.f32`, k * FRAME32, FRAME32)))
   const arrays = new Float32Array(await golden(`${base}/arrays.f32`))
   const decisive = (q: number, k: number) => arrays.subarray(c.pairs[q]!.decisive + k * CELLS, c.pairs[q]!.decisive + (k + 1) * CELLS)
   const pairs = c.pairs.map((p) => ({ matrices: p.matrices, supports: p.supports }))

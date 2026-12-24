@@ -13,7 +13,7 @@ import { scout } from '../src/scout/index.ts'
 import { IDENTITY_MATRIX } from '../src/seeds/host.ts'
 import { arithmetic } from '../src/wgsl/arithmetic.ts'
 import voteShader from '../src/wgsl/vote.wgsl?raw'
-import { golden, goldenJson } from './golden.ts'
+import { golden, goldenBytes, goldenJson } from './golden.ts'
 
 // The chains' page of the harness (link1, slice 3): the tab's chains held to the reference's golden shots
 // (web/tools/analysis.py link, served from $CADENCE_GOLDEN/link/): every measurement fed the reference's inputs
@@ -52,7 +52,7 @@ const load = async (g: Gpu, name: string, frames: 'linked' | 'all' = 'linked') =
   const arrays = new Float32Array(await golden(`${base}/arrays.f32`))
   const which = frames === 'all' ? Array.from({ length: c.n }, (_, k) => k) : Array.from({ length: c.linked }, (_, q) => q * c.stride)
   const lum: GPUBuffer[] = []
-  for (const k of which) lum.push(storage(g.device, new Uint8Array(await golden(`${base}/luma.f16`, k * FRAME, FRAME))))
+  for (const k of which) lum.push(storage(g.device, await goldenBytes(`${base}/luma.f16`, k * FRAME, FRAME)))
   const decisive = (q: number, k: number) => arrays.subarray(c.pairs[q]!.decisive + k * CELLS, c.pairs[q]!.decisive + (k + 1) * CELLS)
   const pairs: LinkPair[] = c.pairs.map((p) => ({ matrices: p.matrices, supports: p.supports }))
   return { c, arrays, lum, decisive, pairs }

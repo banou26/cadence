@@ -8,7 +8,7 @@ import { scout } from '../src/scout/index.ts'
 import { blocker, secondDevice } from './load.ts'
 import { arithmetic } from '../src/wgsl/arithmetic.ts'
 import levelsWgsl from '../src/wgsl/levels.wgsl?raw'
-import { golden, goldenJson } from './golden.ts'
+import { golden, goldenBytes, goldenJson } from './golden.ts'
 
 // The scout against the reference's golden cases (its own luma, uploaded), and over the episode on the Y plane the dev
 // server decodes with ffmpeg (spec 2.3, rule 3: no way Chrome offers for the HEVC Main 10 source keeps its 10 bits).
@@ -100,7 +100,7 @@ export const scoutCase = async (shot: number, power: Power, runs = 1, paced: Pac
   const c = await goldenJson<Case>(`cases/${shot}/case.json`)
   const frames: GPUBuffer[] = []
   const t0 = performance.now()
-  for (let i = 0; i < c.n; i++) frames.push(storage(g.device, new Uint16Array(await golden(`cases/${shot}/full-${i}.f16`))))
+  for (let i = 0; i < c.n; i++) frames.push(storage(g.device, await goldenBytes(`cases/${shot}/full-${i}.f16`)))
   await g.device.queue.onSubmittedWorkDone()
   const upload = performance.now() - t0
   const given = c['B source'] === 'reference' ? { tau: c['B tau']!, stride: c.stride! } : undefined

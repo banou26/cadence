@@ -16,7 +16,7 @@ import { estimateOf, searchOf } from '../src/link/solve.ts'
 import { alignmentTimes, alignOn } from '../src/link/measure.ts'
 import { partsOf, tracksOn } from '../src/link/tracks.ts'
 import { IDENTITY_MATRIX, shift } from '../src/seeds/host.ts'
-import { golden, goldenJson } from './golden.ts'
+import { golden, goldenBytes, goldenJson } from './golden.ts'
 
 // The tracks' page of the harness (link2, slice 4): the tab's tracks held to the reference's golden shots (web/tools/
 // analysis.py tracks, served from $CADENCE_GOLDEN/link/): every card measurement fed the reference's inputs
@@ -63,11 +63,11 @@ const load = async (g: Gpu, name: string) => {
   const c = await goldenJson<LinkCase>(`${base}/case.json`)
   const blobs = new Float32Array(await golden(`${base}/tracks.f32`))
   const frames: GPUBuffer[] = []
-  for (let k = 0; k < doc.n; k++) frames.push(storage(g.device, new Uint8Array(await golden(`${base}/luma.f16`, k * FRAME16, FRAME16))))
+  for (let k = 0; k < doc.n; k++) frames.push(storage(g.device, await goldenBytes(`${base}/luma.f16`, k * FRAME16, FRAME16)))
   const f32s = new Map<number, GPUBuffer>()
   const fetched = new Map<number, Promise<void>>()
   const want = async (q: number) => {
-    if (!fetched.has(q)) fetched.set(q, golden(`${base}/luma.f32`, q * FRAME32, FRAME32).then((b) => { f32s.set(q, storage(g.device, new Uint8Array(b))) }))
+    if (!fetched.has(q)) fetched.set(q, goldenBytes(`${base}/luma.f32`, q * FRAME32, FRAME32).then((b) => { f32s.set(q, storage(g.device, b)) }))
     await fetched.get(q)
   }
   const pairs: TrackPair[] = c.pairs.map((p) => ({ matrices: p.matrices, models: p.models, supports: p.supports }))

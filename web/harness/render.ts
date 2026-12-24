@@ -23,7 +23,7 @@ import { still, translation, zoom } from '../tests/render/plans.ts'
 import { parseShot } from './record.ts'
 import { windowMost } from './windows.ts'
 import { feedOf } from './source.ts'
-import { golden, goldenGz, goldenJson, rgba16 } from './golden.ts'
+import { golden, goldenFrame, goldenGz, goldenJson } from './golden.ts'
 
 // The tab's first pictures held to the golden cases (tools/record.py case): a shot's frames as the reference read them
 // into the store, every output made and compared with the reference's by its hashes, the outputs stored whole value by
@@ -163,10 +163,7 @@ const loadShot = async (set: string, shot: number) => {
 }
 
 /** frame n of a case as 4 uint16 a pixel (R, G, B, 0) for the store */
-const frameOf = async (set: string, shot: number, n: number) => {
-  const raw = new Uint16Array(await golden(inCase(set, shot, 'frames.u16'), n * FRAME16, FRAME16))
-  return { raw, rgba: rgba16(raw) }
-}
+const frameOf = (set: string, shot: number, n: number) => goldenFrame(inCase(set, shot, 'frames.u16'), n)
 
 // what the card wrote as uint16 (two words a pixel) and as codes (one word), row major R G B
 const hwc16 = (words: Uint32Array) => {
@@ -383,12 +380,12 @@ export const renderFrames = async (power: Power, set: string, shot: number, fram
     // the working values: the reference's to_float of each value, to the bit
     const P = new Float32Array(await sub.readBack(t, [[e.sides.P, W * H * 16]]))
     let off = 0
-    for (let i = 0; i < W * H; i++) for (let ch = 0; ch < 3; ch++) if (!Object.is(P[4 * i + ch], table![f.raw[3 * i + ch]!])) off++
+    for (let i = 0; i < W * H; i++) for (let ch = 0; ch < 3; ch++) if (!Object.is(P[4 * i + ch], table![f.rgb[3 * i + ch]!])) off++
     await sub.group('repeat', [e.repeated(n, target, true), e.repeated(n, codesTarget)], t)
     const back = await sub.readBack(t, [[target, W * H * 8], [codesTarget, W * H * 4]])
     const ours = hwc16(new Uint32Array(back, 0, W * H * 2))
     let differing = 0
-    for (let i = 0; i < ours.length; i++) if (ours[i] !== f.raw[i]) differing++
+    for (let i = 0; i < ours.length; i++) if (ours[i] !== f.rgb[i]) differing++
     const codes = await sha(rgbOf(new Uint32Array(back, W * H * 8, W * H)))
     const values = await sha(new Uint8Array(ours.buffer))
     const still = c.outputs.filter((o) => o.n === n && o.t === Math.floor(o.t) && o.missing === 0)

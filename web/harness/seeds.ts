@@ -18,7 +18,7 @@ import { arithmetic } from '../src/wgsl/arithmetic.ts'
 import pairsWgsl from '../src/wgsl/pairs.wgsl?raw'
 import fftWgsl from '../src/wgsl/fft.wgsl?raw'
 import dragWgsl from '../src/wgsl/drag.wgsl?raw'
-import { golden, goldenJson } from './golden.ts'
+import { golden, goldenBytes, goldenJson } from './golden.ts'
 
 // The seeds against the reference's golden cases (tools/golden.py seeds and smoke), piece by piece: the maps to the bit,
 // the transform against one in doubles, the surfaces and the peaks within the specification's bounds (spec 5).
@@ -47,7 +47,7 @@ const array = async (shot: number, c: SeedCase, name: string) => {
   return new Float32Array(await golden(`seeds/${shot}/${a.file}`))
 }
 export const frameOf = async (g: Gpu, shot: number, k: number) =>
-  storage(g.device, new Uint16Array(await golden(`seeds/${shot}/full-${k}.f16`)))
+  storage(g.device, await goldenBytes(`seeds/${shot}/full-${k}.f16`))
 
 const longest = new Map<GPUDevice, number>()
 const clocks = new Map<GPUDevice, ReturnType<typeof stamps>>()
@@ -699,7 +699,7 @@ export const seedsShot = async (shot: number, power: Power, runs = 1, luma: 'see
   const { device } = g
   const c = await goldenCase(shot, luma) as GoldenSeeds
   const frames: GPUBuffer[] = []
-  for (let k = 0; k < c.n; k++) frames.push(storage(device, new Uint16Array(await golden(`${luma}/${shot}/full-${k}.f16`))))
+  for (let k = 0; k < c.n; k++) frames.push(storage(device, await goldenBytes(`${luma}/${shot}/full-${k}.f16`)))
   await device.queue.onSubmittedWorkDone()
   const results: Scouted[] = []
   const debug: Record<string, unknown>[] = []
@@ -773,7 +773,7 @@ export const seedsPass = async (shot: number, power: Power, pass: number) => {
   const sub = submitter(g, pacer())
   const c = await goldenCase(shot) as unknown as { n: number, tau: string, pairs: { a: number, b: number, seeds: [Model, number[]][], passes: GoldenPass[] }[] }
   const frames: GPUBuffer[] = []
-  for (let k = 0; k < c.n; k++) frames.push(storage(device, new Uint16Array(await golden(`seeds/${shot}/full-${k}.f16`))))
+  for (let k = 0; k < c.n; k++) frames.push(storage(device, await goldenBytes(`seeds/${shot}/full-${k}.f16`)))
   await device.queue.onSubmittedWorkDone()
   const into = c.pairs.map((p): Seed[] => {
     if (pass === 0) return p.seeds.map(([model, matrix]) => ({ model, matrix }))

@@ -57,8 +57,8 @@ windows() {
   [ "${on:-1}" = 0 ] || echo "$1 ${on:-?}" >> "$res/windows-seen"
 }
 
-# the command's process group: TERM, then KILL some seconds later if any of it is left (band1: a hold file stopped
-# Chrome and `node tools/ahead.ts pass2` hung on until it was ended by hand, 2026-11-30)
+# the command's process group: TERM, then KILL some seconds later if any of it is left (a hold file stopped Chrome and
+# a tool hung on until it was ended by hand, 2026-11-30)
 endCommand() {
   [ -n "$xpid" ] || return 0
   kill -TERM -- "-$xpid" 2>/dev/null || return 0
@@ -84,7 +84,7 @@ cleanup() {
   log "left behind: ${left:-none}"
   [ -z "$left" ] || status=12
   [ -e "$res/windows-seen" ] && { log "A WINDOW OF THIS RUN REACHED NIRI: $(cat "$res/windows-seen")"; status=10; }
-  # a hold the command saw first (tools/ahead.ts stops itself within 2 s) is a hold all the same
+  # a hold the command saw first is a hold all the same
   [ -e "$res/held" ] || { h=$(held) && echo "$h" > "$res/held"; }
   [ -e "$res/held" ] && { log "stopped: $(cat "$res/held") appeared"; status=13; }
   exit "$status"

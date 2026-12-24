@@ -3,7 +3,7 @@
  * (ev:598-600 `torn twice`, ev:469-472 and 596-597 `carried lasting`, ev:561-563 the dragged motions), the stop of a
  * moved attempt (cli:406, `_patch(row, False)`, cli:299-318), then `problem` (cli:346-351) and nothing to gain
  * (cli:414-417) on the scores (ev:615-631), with the reference's words. Pure: no card, no DOM. The card's counts become
- * a row's shares elsewhere (`meanOf`, order.ts); the bands of the tab's own frames are src/gate/bands.ts. */
+ * a row's shares elsewhere (`meanOf`, order.ts). */
 
 import { IDENTITY, power } from '../host.ts'
 import { nearest } from '../record/timeline.ts'

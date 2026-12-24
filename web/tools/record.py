@@ -31,7 +31,7 @@ the file's `tau` within 1e-9 codes where the file has one. A moved shot gets `mo
 {tau, tracks, lead, readings}; the readings are `packed`'s.
 
 pack: each policy file's readings as `record --readings` writes them, one JSON line {"name", "readings"} a file (a
-folder: its */policy-default.json; `-`: one file on standard input). No torch: what tests/readings.ts `packed` is held to.
+folder: its */policy-default.json; `-`: one file on standard input). No torch. tests/record-tool.test.ts holds it.
 
 case: one golden shot a <shot> (by the run's number) in <out dir>/<set>/<shot>/: its tracks from the RECORD, never
 tracked again (evaluate.noise on them must give the record's tau to the bit); the outputs by cli.choose in 'moved' (the

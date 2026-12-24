@@ -20,8 +20,8 @@ import { feedOf } from './source.ts'
 import { golden, goldenGz, goldenJson } from './golden.ts'
 
 // Class 3 (spec 7): the tab's own frames, read by the frame source into the store and put right, through the engine,
-// against the reference's frames and written outputs of the golden cases; the times of the built path on both adapters
-// by the engine's own timestamps; and the page that plays a range of an episode from its record on a canvas.
+// against the reference's frames and written outputs of the golden cases; and the times of the built path on both
+// adapters by the engine's own timestamps.
 
 const FRAME16 = W * H * 3 * 2
 const STEP = stepOf([24000, 1001], [60000, 1001])

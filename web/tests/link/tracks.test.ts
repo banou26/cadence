@@ -47,7 +47,7 @@ describe.skipIf(!TRACK_CASES.length).for(TRACK_CASES)('the golden shot %s, its t
       return k
     })
     const log = { kept: [] as { chain: number | [number, number], ok: boolean, tests: { misses: number, redrawn?: number, zoomed?: number } }[], alike: [] as { i: number, j: number, alike: boolean }[] }
-    const got = await estimateOf(ops, pairs, merged, c.rigid, doc.stride, doc.n, log)
+    const got = await estimateOf(ops, pairs, merged, c.rigid, doc.stride, doc.n, { log })
     expect(off).toEqual([])
     // the kept verdicts and the join's decisions, in order
     expect(log.kept.map((k) => k.ok)).toEqual(doc.events.filter((e) => e.fn === '_kept').map((e) => e.out))

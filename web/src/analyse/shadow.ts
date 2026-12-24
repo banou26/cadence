@@ -40,7 +40,6 @@ import { packReadings } from '../record/readings.ts'
 import { attempt, attemptBytes, inputOf, kindOf } from '../gate/attempt.ts'
 import { extraAttempt, orderBanded } from '../gate/bands.ts'
 import { NO_GRID, NO_NOISE, orderOn, tabTable } from '../gate/evidence.ts'
-import { movingOf } from '../gate/follows.ts'
 import { AUTO_CARRY } from '../gate/holds.ts'
 import { apartOf, apartShare, AUTO_SHARE, colourMotion, GRAPHIC, leadOf, looksOf, orderOf, SAMPLE, sharesOf, sharesPlan, speedOf, stepBetween, stepOf } from '../gate/order.ts'
 import { DEFAULT } from '../gate/policy.ts'
@@ -658,12 +657,13 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
             if (fine) {
               if (tapOn()) tapStage('fineSteps', fine)
             }
-            const est = await estimateOf(ops, trackPairs, merged, rigid, stride, count, undefined, local ? mayJoin : undefined, fine)
+            const est = await estimateOf(ops, trackPairs, merged, rigid, stride, count, local ? { mayJoin, source: fine, most: MOST_MOVING } : {})
             tracks = est.tracks
             if (tapOn()) {
               tapTaken(...SUB)
               tapStage('tracks', { tracks: tracks.map(trackValue), tests: est.kept.map((k) => k.tests), held: est.held, identity: est.identity })
             }
+            if (local && tracks.length > MOST_TRACKS) return out('long', 'too many tracks for the frame checks', { tracks: tracks.map(briefOf) })
             if (local) {
               const lead = leadOf(tracks)
               if (lead !== undefined) aligned = est.kept.find((k) => k.track === tracks[lead])!.solved.aligned
@@ -694,8 +694,8 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
         tally(chainCard.stats)
         add('chains', chainCard.stats, CARD)
         if (!released) chainCard.destroy()
+        ms.tracks = performance.now() - t0
       }
-      ms.tracks = performance.now() - t0
       free()
 
       // the order: the shares asked only where the reference asks them
@@ -852,9 +852,6 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
           }
           if (live && aligned && stationaryConflict(checked, plan, aligned, fronts)) {
             return out('still', 'stationary detail contradicts the camera motion', details)
-          }
-          if (local && tracks.length > MOST_MOVING && (tracks.length > MOST_TRACKS || movingOf(tracks).length > MOST_MOVING)) {
-            return out('long', 'too many tracks for the frame checks', details)
           }
           if (local) {
             drop(pairs)

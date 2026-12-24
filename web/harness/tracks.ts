@@ -191,7 +191,7 @@ const tracksWhole = async (power: Power, name: string) => {
   })
   const log = { kept: [] as { chain: number | [number, number], ok: boolean, tests: { misses: number, redrawn?: number, zoomed?: number } }[], alike: [] as { i: number, j: number, alike: boolean }[] }
   const t0 = performance.now()
-  const got = await estimateOf(tr.ops, L.pairs, merged, L.c.rigid, L.doc.stride, L.doc.n, log)
+  const got = await estimateOf(tr.ops, L.pairs, merged, L.c.rigid, L.doc.stride, L.doc.n, { log })
   const wall = performance.now() - t0
   const want = L.doc.tracks
   const heldOf = (ms: number[][]) => ms.slice(1).map((m, n) => m.every((v, j) => v === ms[n]![j]))
@@ -253,7 +253,7 @@ const tracksOwn = async (power: Power, name: string) => {
   const tr = await tracksOn(g, card, L.frames, (q) => L.f32s.get(q)!, L.doc.tau)
   const log = { kept: [] as { chain: number | [number, number], ok: boolean, tests: { misses: number, redrawn?: number, zoomed?: number } }[], alike: [] as { i: number, j: number, alike: boolean }[] }
   const t1 = performance.now()
-  const est = await estimateOf(tr.ops, L.pairs, merged, rigid, L.doc.stride, L.doc.n, log)
+  const est = await estimateOf(tr.ops, L.pairs, merged, rigid, L.doc.stride, L.doc.n, { log })
   const tracksWall = performance.now() - t1
   const want = L.doc.tracks
   const heldOf = (ms: number[][]) => ms.slice(1).map((m, n) => m.every((v, j) => v === ms[n]![j]))

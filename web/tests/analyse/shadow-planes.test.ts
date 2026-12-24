@@ -297,8 +297,12 @@ it('can recheck eight moving tracks and the identity after a mode change', async
   expect(result.deferred?.tracks).toHaveLength(9)
 })
 
-it.for([false, true])('declines only the shot beyond the track or reading budget (extra stationary track %s)', async (stationary) => {
+it.for([false, true])('declines only the shot beyond the track budget, before its order (extra stationary track %s)', async (stationary) => {
+  mock.order.mockClear()
   const { result } = await run(2, 0, 'defer', stationary ? 6 : 7, stationary)
+  expect(mock.estimate.mock.lastCall![6]).toMatchObject({ most: 8 })
+  expect(mock.order).not.toHaveBeenCalled()
+  expect(result.tracks).toHaveLength(10)
   expect(result.reason).toBe('too many tracks for the frame checks')
   expect(result.stage).toBe('long')
   expect(result.deferred).toBeUndefined()

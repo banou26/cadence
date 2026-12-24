@@ -22,7 +22,7 @@ import type { TrackOps, TrackPair } from '../src/link/solve.ts'
 import type { Matrix, Track } from '../src/record/track.ts'
 import type { ShotRecord } from './stages-compare.ts'
 
-import { f32 } from '../src/host.ts'
+import { f32, MOST_MOVING } from '../src/host.ts'
 import { join, merge, shareOf } from '../src/link/chains.ts'
 import { orderBanded } from '../src/gate/bands.ts'
 import { apartShare, leadOf, orderOf, sharesPlan, speedOf } from '../src/gate/order.ts'
@@ -277,7 +277,7 @@ export const replayShot = async (r: ShotRecord, plant = false): Promise<Replayed
     let secondary: Track[] = []
     try {
       const fine = raw.has('fineSteps') ? get('fineSteps') : undefined
-      const est = await estimateOf(flushing, trackPairs, merged, rigid, stride, n, undefined, local ? mayJoin : undefined, fine)
+      const est = await estimateOf(flushing, trackPairs, merged, rigid, stride, n, local ? { mayJoin, source: fine, most: MOST_MOVING } : {})
       tracks = est.tracks
       await compareRun()
       const value = { tracks: tracks.map(trackValue), tests: est.kept.map((k) => k.tests), held: est.held, identity: est.identity }

@@ -82,6 +82,36 @@ describe('the strict readings of holds and redraws', () => {
   })
 })
 
+describe('a shot of many motions', () => {
+  const qs = Array.from({ length: 10 }, (_, q) => q)
+  // chain i moves by speeds[i] a frame, and no motion of another chain follows its content
+  const found = async (speeds: number[], most?: number) => {
+    const pairs = qs.map(() => ({ matrices: [T(0), ...speeds.map((s) => T(s))], models: ['identity', ...speeds.map(() => 'translation')], supports: [0.02, ...speeds.map(() => 0.1)] }))
+    const chains = speeds.map((_, i) => ({ states: new Map(qs.map((q) => [q, 'move' as const])), picks: new Map(qs.map((q) => [q, i + 1])), regions: new Map(qs.map((q) => [q, i])) }))
+    const solved = new Set<number>()
+    const ops: TrackOps<number> = {
+      ...unused,
+      measure: async (jobs) => jobs.map(({ init, region }) => { solved.add(region); return init }),
+      refined: async (_q, _r, m) => m,
+      vote: async () => [0, 1, 0, 1],
+      holds: async () => 1,
+      redrawnShare: async () => 0,
+      times: (a) => a,
+    }
+    const { tracks } = await estimateOf(ops, pairs, chains, speeds.map(() => ({ support: 0.1, rigid: true })), 1, 11, { most })
+    return { solved: solved.size, tracks: tracks.length }
+  }
+  const apart = [5, 9, 13, 17, 21, 25, 29, 33]
+  it('ends at the ninth track that cannot join another, and at none without a limit', async () => {
+    const speeds = [...apart, 37, 41, 45, 49]
+    expect(await found(speeds, 8)).toEqual({ solved: 9, tracks: 10 })
+    expect(await found(speeds)).toEqual({ solved: 12, tracks: 13 })
+  })
+  it('goes on while the tracks over the limit can still join', async () => {
+    expect(await found([...apart, 5.1, 9.1], 8)).toEqual({ solved: 10, tracks: 9 })
+  })
+})
+
 describe('an isolated hold on an enlarged picture', () => {
   const grid = { width: 176, height: 144 }
   const trial = async (input: typeof grid | undefined, { fromMotion = -3.1, fromStill = -3.1, vote = [0.79, 0.98, 0.11, 0.04],
@@ -108,7 +138,7 @@ describe('an isolated hold on an enlarged picture', () => {
       vote: async () => vote,
       redrawnShare: async () => probes && !accept ? 1 : 0,
     }
-    const { kept } = await estimateOf(ops, pairs, [chain], [{ support: 0.1, rigid: true }], 1, 11, undefined, undefined, input)
+    const { kept } = await estimateOf(ops, pairs, [chain], [{ support: 0.1, rigid: true }], 1, 11, { source: input })
     expect(chain.states.get(4)).toBe('hold')
     return { probes, solved: kept[0]!.solved }
   }

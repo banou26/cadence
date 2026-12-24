@@ -28,9 +28,10 @@ export const local = () => process.env.CADENCE_GPU_LOCAL === '1' && !process.env
 export const POWERS: readonly Power[] = local() ? ['default'] : ['default', 'low-power']
 /** A suite on both cards at once: each goes through the checks in turn, at its own pace. Skipped without `when`. */
 export const onBoth = (name: string, checks: (power: Power) => void, when = true) =>
-  // the outer suite keeps two such suites that follow each other apart, the inner one a card's checks
+  // The outer suite keeps two such suites that follow each other apart, the inner one a card's checks. Vitest 4.1 forgets
+  // the flag of `describe.concurrent.for`, not the option.
   describe.skipIf(!when)(name, () => {
-    describe.concurrent.for(POWERS)('on %s', (power) => { describe.sequential('in turn', () => checks(power)) })
+    describe.for(POWERS)('on %s', { concurrent: true }, (power) => { describe.sequential('in turn', () => checks(power)) })
   })
 
 // Chrome rewrites its own title, so /proc holds its arguments joined by spaces, not NULs

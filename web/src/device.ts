@@ -144,8 +144,29 @@ const shader = (device: GPUDevice, label: string, code: string) => {
 /** The checked module for a render pipeline or a compute pipeline with an explicit layout. */
 export const moduleOf = (device: GPUDevice, label: string, code: string) => shader(device, label, code).module
 
-/** A compute pipeline per device, source, entry point and set of override constants. What goes wrong in making one
- * comes with the promise, never to an error scope. So it needs none, and work beside it keeps its own errors. */
+/** How many programs are made at once. Each keeps a thread of the processor busy that the page may need for its drawing.
+ * After a jump in the video, 130 programs asked for at once cost a busy PC 82 refreshes of the screen in 2.5 s, and
+ * 4 at a time cost it 2 in 2.9 s. On 8 threads and on 4 it was much the same. */
+const AT_ONCE = 4
+const turns = new WeakMap<GPUDevice, { free: number, waiting: (() => void)[] }>()
+
+/** The device's `createComputePipelineAsync`, a few at a time. What goes wrong in making one comes with the promise,
+ * never to an error scope. So it needs none, and work beside it keeps its own errors. */
+export const compute = async (device: GPUDevice, descriptor: GPUComputePipelineDescriptor) => {
+  const turn = turns.get(device) ?? { free: AT_ONCE, waiting: [] }
+  turns.set(device, turn)
+  if (turn.free) turn.free--
+  else await new Promise<void>((go) => turn.waiting.push(go))
+  try {
+    return await device.createComputePipelineAsync(descriptor)
+  } finally {
+    const next = turn.waiting.shift()
+    if (next) next()
+    else turn.free++
+  }
+}
+
+/** A compute pipeline per device, source, entry point and set of override constants. */
 export const pipeline = (
   device: GPUDevice,
   label: string,
@@ -157,7 +178,7 @@ export const pipeline = (
   const key = `${entryPoint} ${JSON.stringify(constants)}`
   const known = entries.get(key)
   if (known) return known
-  const result = module.then((m) => device.createComputePipelineAsync({ label, layout: 'auto', compute: { module: m, entryPoint, constants } }))
+  const result = module.then((m) => compute(device, { label, layout: 'auto', compute: { module: m, entryPoint, constants } }))
   entries.set(key, result)
   result.catch(() => entries.delete(key))
   return result
@@ -186,7 +207,7 @@ export const allOf = async <T extends Record<string, Promise<unknown>>>(set: T) 
   return out as { [K in keyof T]: Awaited<T[K]> }
 }
 
-/** What `make` gives for each name, all asked for at once. */
+/** What `make` gives for each name. */
 export const eachOf = <K extends string, T>(names: readonly K[], make: (name: K) => Promise<T>) =>
   allOf(Object.fromEntries(names.map((name) => [name, make(name)])) as Record<K, Promise<T>>)
 

@@ -91,10 +91,10 @@ const judging: Stage[] = [
 const stages = [...searching, ...judging]
 
 describe.for(stages)('the pipelines of $name', ({ count, fails: [early, late], ready }) => {
-  it('are all asked for at once', async () => {
+  it('are asked for together and made four at a time', async () => {
     const r = slowCard()
     const start = await ready(r)
-    expect(await r.rounds(start())).toEqual([count])
+    expect(await r.rounds(start())).toEqual(Array.from({ length: Math.ceil(count / 4) }, (_, i) => Math.min(4, count - 4 * i)))
     expect(r.scopes).toEqual([])
     expect(new Set(r.modules)).toEqual(new Set([0]))
   })
@@ -143,7 +143,7 @@ describe.for(stages)('the pipelines of $name', ({ count, fails: [early, late], r
     const start = await ready(r)
     const work = start()
     await turn()
-    expect(r.waiting.size).toBe(count)
+    expect(r.waiting.size).toBe(4)
     expect(r.scopes).toEqual([])
     await r.rounds(work)
   })

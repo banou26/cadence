@@ -6,7 +6,7 @@ import type { Weighted } from '../submit.ts'
 import type { Kept, Move, Plan } from './host.ts'
 import type { Repair } from '../source/host.ts'
 
-import { eachOf, moduleOf, oncePerDevice } from '../device.ts'
+import { compute, eachOf, moduleOf, oncePerDevice } from '../device.ts'
 import { cellSize, largePicture, REFERENCE, type Size } from '../source/size.ts'
 import { repairMatrix, scale16Of, UNIT } from '../source/host.ts'
 import { DISPLAY, FAR, GAIN, NEAR32 } from './host.ts'
@@ -100,7 +100,7 @@ export const enginePipes = oncePerDevice(async (device, source: Store, size: Siz
   const common = device.createPipelineLayout({ bindGroupLayouts: [layout] })
   const pipes = await eachOf(PASSES, (label) => {
     const [entryPoint, repeat] = label.split(':')
-    return device.createComputePipelineAsync({
+    return compute(device, {
       label, layout: common,
       compute: { module, entryPoint, constants: { REFERENCE: reference ? 1 : 0, ...raster, ...(repeat && { REPEAT: 1 }) } },
     })

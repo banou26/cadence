@@ -1,7 +1,7 @@
 import { readFileSync, readdirSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vite-plus/test'
 
-import { caught, NoAdapter, open, pipeline, scoped } from '../src/device.ts'
+import { caught, compute, NoAdapter, open, pipeline, scoped } from '../src/device.ts'
 
 it('distinguishes an absent adapter from a refused request or a fallback device', async () => {
   const requestAdapter = vi.fn()
@@ -122,4 +122,27 @@ it('shares one checked shader across entry points and constants, retrying only w
   await pipeline(d, 'another source', 'new')
   await pipeline(make(), 'another device', 'source')
   expect([count, attempts]).toEqual([4, 6])
+})
+
+it('makes four programs at a time in the order asked, and goes on after those that fail', async () => {
+  const turn = () => new Promise((r) => setTimeout(r)), asked: string[] = []
+  const ends: PromiseWithResolvers<string>[] = []
+  const device = { createComputePipelineAsync: ({ label }: { label: string }) => {
+    asked.push(label)
+    ends.push(Promise.withResolvers())
+    return ends.at(-1)!.promise
+  } } as unknown as GPUDevice
+  const made = Promise.allSettled('abcdefghij'.split('').map((label) => compute(device, { label } as GPUComputePipelineDescriptor)))
+  await turn()
+  expect(asked.join('')).toBe('abcd')
+  for (const e of ends.slice(0, 4)) e.reject(new Error('no'))
+  await turn()
+  expect(asked.join('')).toBe('abcdefgh')
+  ends[5]!.resolve('f')
+  await turn()
+  expect(asked.join('')).toBe('abcdefghi')
+  for (const e of ends) e.resolve('made')
+  await turn()
+  ends[9]!.resolve('j')
+  expect((await made).map((x) => x.status === 'fulfilled' ? x.value : 'failed')).toEqual(['failed', 'failed', 'failed', 'failed', 'made', 'f', 'made', 'made', 'made', 'j'])
 })

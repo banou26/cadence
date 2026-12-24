@@ -24,7 +24,7 @@ import type { Piece as EdgePiece } from './policy.ts'
 import type { Fill, Pair, Reading } from './seam.ts'
 
 import { mapForRead } from '../completion.ts'
-import { allOf, bind, eachOf, moduleOf, oncePerDevice, pipeline, uniform } from '../device.ts'
+import { allOf, bind, compute, eachOf, moduleOf, oncePerDevice, pipeline, uniform } from '../device.ts'
 import { f32, H, MOST_MOVING, W } from '../host.ts'
 import { PACK_UNIT, SERIES, SERIES_MS } from '../link/measure.ts'
 import { STEP } from '../pace.ts'
@@ -451,7 +451,7 @@ const passPipes = oncePerDevice(async (device, reference: boolean) => {
     ],
   })
   const module = await moduleOf(device, 'gate.wgsl', renderShader() + '\n' + gateWgsl)
-  const make = (entryPoint: string, on: GPUBindGroupLayout) => device.createComputePipelineAsync({
+  const make = (entryPoint: string, on: GPUBindGroupLayout) => compute(device, {
     label: entryPoint, layout: device.createPipelineLayout({ bindGroupLayouts: [on] }),
     compute: { module, entryPoint, constants: { REFERENCE: reference ? 1 : 0, BOXED, HOLDS, TAG, IDENT } },
   })

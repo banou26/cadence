@@ -2,7 +2,7 @@ import type { Track } from '../record/track.ts'
 import type { Engine } from '../render/index.ts'
 import type { Area, Pair } from './seam.ts'
 
-import { moduleOf, oncePerDevice } from '../device.ts'
+import { compute, moduleOf, oncePerDevice } from '../device.ts'
 import { matrixOf, readingOf } from '../record/track.ts'
 import { moveOf } from '../render/host.ts'
 import { renderShader } from '../render/shaders.ts'
@@ -27,7 +27,7 @@ export const seamPipes = oncePerDevice(async (device, reference: boolean, search
     ],
   })
   const common = device.createPipelineLayout({ bindGroupLayouts: [layout] })
-  const pipes = await Promise.all(entries.slice(0, search ? entries.length : 3).map((entryPoint) => device.createComputePipelineAsync({
+  const pipes = await Promise.all(entries.slice(0, search ? entries.length : 3).map((entryPoint) => compute(device, {
     label: entryPoint, layout: common, compute: { module, entryPoint, constants: { REFERENCE: Number(reference), SEAM_RADIUS: search ? 9 : 3 } },
   })))
   return { layout, pipes }

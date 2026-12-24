@@ -74,8 +74,7 @@ describe('the library build', () => {
     const comments = kernels.flatMap(({ text }) => text.match(/\/\/.{20,}/g) ?? [])
     expect(comments.length).toBeGreaterThan(500)
     expect(comments.filter((c) => worker.includes(c)).length).toBe(0)
-    // levels.wgsl is only for the harness.
-    expect(kernels.filter(({ name, text }) => !worker.includes(withoutComments(text, name))).map(({ name }) => name)).toEqual(['levels.wgsl'])
+    expect(kernels.filter(({ name, text }) => !worker.includes(withoutComments(text, name))).map(({ name }) => name)).toEqual([])
     expect(code('index.js').trim()).not.toContain('\n')
   })
 })

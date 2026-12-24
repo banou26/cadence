@@ -1,5 +1,5 @@
 import type { Gpu, Power } from '../src/device.ts'
-import type { Feed, FrameSource, Got, Options, Stages } from '../src/source/index.ts'
+import type { Feed, FrameSource, Got, Stages } from '../src/source/index.ts'
 import type { Row } from '../src/source/host.ts'
 
 import { open, read, storage } from '../src/device.ts'
@@ -8,7 +8,6 @@ import { gateOn } from '../src/gate/card.ts'
 import { orderOn } from '../src/gate/evidence.ts'
 import { f16bits, f32, H, W } from '../src/host.ts'
 import { feedOfMkv, urlBytes } from './mkv.ts'
-import { scout, unreadable } from '../src/scout/index.ts'
 import { BT709, lumaOf, lumaParams, units16 } from '../src/source/host.ts'
 import { planOf, shotOf } from '../src/render/host.ts'
 import { engine } from '../src/render/index.ts'
@@ -20,10 +19,9 @@ import { videoSamples, videoTrack } from '../src/stream/mp4.ts'
 import { planeWindow } from '../src/stream/planes.ts'
 import { append, feedOf as streamFeed, ready, windowOf } from '../src/stream/window.ts'
 import { clipOf, judge, lcg, lookBack, thumbOf, truthOf, verdictOf } from './frames.ts'
-import { seedsRow } from './scout.ts'
 
-// The frame source (src/source) driven as the engine will drive it, every read judged against the ground truth of
-// harness/frames.ts: the whole episode in order, the scout fed by it, seeks, and the patterns that gave wrong frames.
+// The frame source (src/source) driven as the engine drives it, every read judged against the ground truth of
+// harness/frames.ts: seeks, a stream's two ends, and the pattern that gave wrong frames.
 
 const post = async (name: string, body: string) => {
   const response = await fetch(`/out/${name}`, { method: 'POST', body })
@@ -497,48 +495,30 @@ export const sourceLuma = async (clip: string, accel: HardwareAcceleration, powe
   return { info: g.info, frames: out, uncaptured: [...g.uncaptured] }
 }
 
-type Plan = { first: number, last: number }[]
-
-const plans = async (clip: string, kind: string, seed = 1) => {
-  const index = (await clipOf(clip)).index
-  const total = index.units.length
-  if (kind === 'order') return Array.from({ length: Math.ceil(total / 96) }, (_, k) => ({ first: 96 * k, last: Math.min(total, 96 * k + 96) - 1 }))
-  if (kind.startsWith('skip')) {
-    // single frames after runs of 1 to 8 unread frames (skipS), or three after 10 to 185 (skipL): the frames' trigger
-    const [skips, reads] = kind === 'skipS' ? [[1, 2, 3, 4, 5, 6, 8], 1] : [[10, 20, 50, 100, 185, 13, 30], 3]
-    const out: Plan = []
-    let n = 0, c = 0
-    while (n < total) {
-      n += skips[c++ % skips.length]!
-      if (n + reads > total) break
-      out.push({ first: n, last: n + reads - 1 })
-      n += reads
-    }
-    return out
-  }
-  // the stream's first frames on a fresh decoder (the hardware H.264 decoder's first frame came out as garbage) and its
-  // last, which only a flush gives
+/** The ranges a run asks for: `skip`, single frames after runs of 1 to 8 frames closed unread; `ends`, the stream's first
+ * frames on a fresh decoder (the hardware H.264 decoder's first frame came out as garbage) and its last, which only a
+ * flush gives; `seek`, 40 random single frames. */
+const plans = (total: number, kind: 'skip' | 'ends' | 'seek') => {
+  const single = (n: number) => ({ first: n, last: n })
   if (kind === 'ends') return [{ first: 0, last: 23 }, { first: total - 24, last: total - 1 }]
-  if (kind.startsWith('seek')) {
-    const random = lcg(seed)
-    const count = Number(kind.slice(4) || 300)
-    return Array.from({ length: count }, () => {
-      const n = Math.floor(random() * (total - 1))
-      return { first: n, last: n }
-    })
+  if (kind === 'seek') {
+    const random = lcg(1)
+    return Array.from({ length: 40 }, () => single(Math.floor(random() * (total - 1))))
   }
-  throw new Error(`no plan ${kind}`)
+  const skips = [1, 2, 3, 4, 5, 6, 8]
+  const out = []
+  for (let n = skips[0]!, c = 1; n < total; n += 1 + skips[c++ % skips.length]!) out.push(single(n))
+  return out
 }
 
-/** The source over a plan of ranges (`order`: the episode in ranges of 96; `skipS`, `skipL`: the patterns that gave
- * wrong frames; `seek300`: random single frames; `ends`: the first and last 24 frames), every read judged unless `blind`
- * (then only timed). */
-export const sourceRun = async (clip: string, accel: HardwareAcceleration, power: Power, kind: string, options: Options = {}, label = kind, blind = false, limit = Infinity) => {
+/** The source over at most `limit` ranges of a plan, every read judged. */
+export const sourceRun = async (clip: string, accel: HardwareAcceleration, power: Power, kind: 'skip' | 'ends' | 'seek', label: string, limit = Infinity) => {
   const g = await open(power)
-  const obs = blind ? undefined : await observer(clip)
-  const src = await frameSource(g, await feedOf(clip, accel), { ...options, ...(obs && { observe: obs.observe }) })
+  const obs = await observer(clip)
+  const feed = await feedOf(clip, accel)
+  const src = await frameSource(g, feed, { observe: obs.observe })
   const t = stages()
-  const ranges = (await plans(clip, kind)).slice(0, limit)
+  const ranges = plans(feed.units.length, kind).slice(0, limit)
   let refused = 0, handed = 0, passes = 0, rejected = 0, flushed = 0
   const refusedRanges: Got['first'][] = []
   const t0 = performance.now()
@@ -554,50 +534,12 @@ export const sourceRun = async (clip: string, accel: HardwareAcceleration, power
   const seconds = (performance.now() - t0) / 1000
   src.close()
   const answer = {
-    clip, accel, power, kind, options, info: g.info, ranges: ranges.length, handed, refused, refusedRanges: refusedRanges.slice(0, 50), passes, rejected, flushed,
+    clip, accel, power, kind, info: g.info, ranges: ranges.length, handed, refused, refusedRanges: refusedRanges.slice(0, 50), passes, rejected, flushed,
     seconds, stages: t, perFrame: Object.fromEntries((['wall', 'decode', 'copy', 'check', 'luma', 'lumaGpu'] as const).map((k) => [k, t[k] / Math.max(1, t.reads)])),
-    ...(obs && { judged: obs.tally() }), uncaptured: [...g.uncaptured],
+    judged: obs.tally(), uncaptured: [...g.uncaptured],
   }
   await post(`source/${label}.json`, JSON.stringify(answer))
   g.device.destroy()
-  const { judged, ...summary } = answer as typeof answer & { judged?: ReturnType<NonNullable<typeof obs>['tally']> }
-  return { ...summary, judged: judged && { ...judged, wrongReads: judged.wrongReads.slice(0, 40), rejectedRight: judged.rejectedRight.slice(0, 40) } }
-}
-
-type Shot = { shot: number, first: number, n: number }
-
-/** The scout with its seeds over the episode, every shot's frames from the source (proof b): a shot the source refuses
- * gets the verdict `unreadable`. */
-export const sourceScout = async (clip: string, accel: HardwareAcceleration, shots: Shot[], label: string, seeds = true, judged = false) => {
-  const g = await open('default')
-  const s = await scout(g)
-  const obs = judged ? await observer(clip) : undefined
-  const src = await frameSource(g, await feedOf(clip, accel), obs ? { observe: obs.observe } : {})
-  const dummy = storage(g.device, 16)
-  const rows: Record<string, unknown>[] = []
-  const t = stages()
-  const t0 = performance.now()
-  for (const sh of shots) {
-    if (sh.n < 4 || sh.n > 360) {
-      const r = await s.run(Array.from({ length: sh.n }, () => dummy))
-      rows.push({ shot: sh.shot, n: sh.n, verdict: r.verdict })
-      continue
-    }
-    const got = await src.range(sh.first, sh.first + sh.n - 1)
-    add(t, got.ms)
-    if (got.verdict === 'refused') {
-      rows.push({ shot: sh.shot, n: sh.n, verdict: unreadable(sh.n).verdict, rejected: got.rejected, failed: got.failed, flushed: got.flushed })
-      continue
-    }
-    const r = await s.run(got.luma, undefined, { seeds })
-    for (const b of got.luma) b.destroy()
-    rows.push({ shot: sh.shot, n: sh.n, verdict: r.verdict, rejected: got.rejected, wall: r.ms.wall, stillTau: r.still?.tau, m4: r.m4, free: r.free, ...seedsRow(r) })
-    if (rows.length % 25 === 0) await post(`source/${label}-partial.json`, JSON.stringify({ rows }))
-  }
-  src.close()
-  dummy.destroy()
-  const answer = { clip, info: g.info, seconds: (performance.now() - t0) / 1000, stages: t, rows, ...(obs && { judged: obs.tally() }), uncaptured: [...g.uncaptured] }
-  await post(`source/${label}.json`, JSON.stringify(answer))
-  g.device.destroy()
-  return { seconds: answer.seconds, shots: rows.length, unreadable: rows.filter((r) => r.verdict === 'unreadable').length, judged: obs && { ...obs.tally(), wrongReads: [], rejectedRight: [] } }
+  const { judged } = answer
+  return { ...answer, judged: { ...judged, wrongReads: judged.wrongReads.slice(0, 40), rejectedRight: judged.rejectedRight.slice(0, 40) } }
 }

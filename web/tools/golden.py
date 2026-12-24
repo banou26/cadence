@@ -4,7 +4,7 @@ working tree), on the card, through ../run under the memory cap.
   golden.py table <shots.json> <snapshot src> <verifier log.jsonl> <out.jsonl> [--from <shot>]
   golden.py case <shots.json> <snapshot src> <verifier log.jsonl> <out dir> <shot> [<shot>...]
   golden.py time <shots.json> <snapshot src> <verifier log.jsonl> <out.json> <shot> [<shot>...]
-  golden.py seeds | smoke | seedtable | constants ...   the seeds' cases: SEEDS_DOC below
+  golden.py seeds | smoke | constants ...   the seeds' cases: SEEDS_DOC below
 
 table: one JSON line a shot, every shot of the run's shots.json: its kind as the run decided it, and the seed-free
 first stage the tab ports, as numbers the tab must give again: the luma still test (spec 3.2: episode.still with the
@@ -215,12 +215,11 @@ def main():
             print(number, row['kind'], row['n'], row.get('luma still'), row.get('free'), row.get('B mean'), flush=True)
 
 
-# ---- the seeds: decision level for golden shots, every intermediate of smoke pairs, a table, the constants ----
+# ---- the seeds: decision level for golden shots, every intermediate of smoke pairs, the constants ----
 
 SEEDS_DOC = """
   golden.py seeds <shots.json> <snapshot src> <out dir> [--luma <dir>] <shot> [<shot>...]
   golden.py smoke <shots.json> <snapshot src> <out dir> <shot>:<pair>[,<pair>...] [...]
-  golden.py seedtable <shots.json> <snapshot src> <verdicts.json> <out.jsonl> [--served <video>] [--from <shot>] [--shots a,b,...]
   golden.py constants <snapshot src> <seeds dir> <out.json>
 
 seeds: per shot, under <out dir>/seeds/<shot>/: its luma (full-<k>.f16, unless --luma names stored tab luma, read from
@@ -234,9 +233,6 @@ snapshot untouched first and asserts that its recording copies give the same Can
 smoke: as seeds, and for the named pairs (indices of linked pairs) every intermediate the tab's tests read: half and
 quarter of both frames, their high passes, the 3 x 3 mean of frame b, the 24 correlation surfaces as the card made them
 and in float64, the 41 moved maps and the 41 surfaces of the scale search, and the refinements step by step.
-seedtable: one line a shot that reaches the seeds: tau, stepped, the stride, the pairs, the reach, and per pair its
-largest moving support (a count). --served feeds the luma of the Y plane as the dev server serves it (ffmpeg, gray10le,
-host.lumaTable(10)).
 constants: the 41 scales, the six Hann windows as the card makes them, the windows, the first stage's constants, and
 100 cases of _dedupe from the seeds dumps.
 """
@@ -482,19 +478,6 @@ def shot_luma(episode, tracks, summary, shot: dict, luma_dir: str | None):
     return torch.cat([tracks._levels(frame[None])[0] for frame in episode.decode(source, 'cuda')])
 
 
-def served_luma(video: str, first: int, n: int) -> torch.Tensor:
-    """The luma of frames first .. first + n - 1 as the page builds it from the Y plane the dev server serves
-    (vite.config.ts: ffmpeg, gray10le, seeked as episode.decode seeks), through host.lumaTable(10)."""
-    import subprocess
-    t = max(0.0, (first - 0.5) * 1001 / 24000)
-    y = subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-threads', '4', '-ss', f'{t:.6f}', '-i', video, '-map', '0:v:0',
-                        '-frames:v', str(n), '-fps_mode', 'passthrough', '-enc_time_base', 'demux', '-vf', 'extractplanes=y',
-                        '-f', 'rawvideo', '-pix_fmt', 'gray10le', '-'], capture_output=True, check=True).stdout
-    codes = np.frombuffer(y, dtype='<u2').reshape(n, 1, 1080, 1920)
-    table = (65283 / 65535 * (np.arange(1024, dtype=np.float64) - 64) / 876).astype(np.float16)
-    return torch.from_numpy(table[codes]).cuda()
-
-
 def seeds_case(tracks, geometry, full: torch.Tensor, smoke: set[int] | None = None) -> tuple[dict, dict]:
     """The decision level of the first stage on `full` (N, 1, H, W) half precision luma, and the arrays of `smoke`."""
     luma = tracks._luma
@@ -635,8 +618,6 @@ def seeds_main(argv: list[str]):
     mode = argv[0]
     if mode == 'constants':
         return constants_main(argv[1:])
-    if mode == 'seedtable':
-        return seedtable_main(argv[1:])
     shots_json, src = argv[1], argv[2]
     out = Path(argv[3])
     rest = argv[4:]
@@ -668,53 +649,6 @@ def seeds_main(argv: list[str]):
         print(s['shot'], case['kind'], case['n'], 'tau', float(case['tau']) * 255, 'stride', case['stride'], 'stepped', case['stepped'],
               'reach', case['allows'], 'pairs', len(case['pairs']), flush=True)
         del full, case, arrays
-        torch.cuda.empty_cache()
-
-
-def reaches_seeds(r: dict) -> bool:
-    """Whether the tab's seed-free scout sends a shot of verdicts.json on to the seeds (not short, passed, still or bound)."""
-    if r['n'] <= 3 or r['n'] > 360 or r.get('lumaStill'):
-        return False
-    return not (r.get('Bsource') == 'free' and r['m4max'] <= 5080 and r['Bmean'] < 0.0045)
-
-
-def seedtable_main(argv: list[str]):
-    shots_json, src, verdicts_json, out_path = argv[:4]
-    served = argv[argv.index('--served') + 1] if '--served' in argv else None
-    start = int(argv[argv.index('--from') + 1]) if '--from' in argv else 0
-    chosen = {int(x) for x in argv[argv.index('--shots') + 1].split(',')} if '--shots' in argv else None
-    episode, geometry, tracks = load(src)
-    torch.cuda.set_per_process_memory_fraction(7.5 / (torch.cuda.get_device_properties(0).total_memory / 2 ** 30))
-    summary = json.loads(Path(shots_json).read_text())
-    rows = {r['shot']: r for r in json.loads(Path(verdicts_json).read_text())['shots']}
-    out = Path(out_path)
-    done = {json.loads(line)['shot'] for line in out.read_text().splitlines()} if out.exists() else set()
-    # the shot's own luma is made by the reference's _luma; only then is luma fed as frames whose luma is themselves
-    own, fed = tracks._luma, lambda frames: frames.float()
-    for s in summary['shots']:
-        r = rows[s['shot']]
-        if s['shot'] < start or s['shot'] in done or not reaches_seeds(r) or (chosen is not None and s['shot'] not in chosen):
-            continue
-        a, b = s['frames']
-        tracks._luma = own
-        full = served_luma(served, a, b - a + 1) if served else shot_luma(episode, tracks, summary, s, None)
-        tracks._luma = fed
-        first = tracks.candidates(full)
-        reach = tracks.reach(first)
-        lum = first.full[::first.stride]
-        least = tracks._energy(torch.zeros(1, tracks.CELL, tracks.CELL, device=full.device), first.tau)[0, 0, 0]
-        bounds = []
-        for p in range(len(lum) - 1):
-            r0 = tracks._readings(lum[p:p + 1], lum[p + 1:p + 2], EYE[None])[0][0]
-            bounds.append(int((~(r0 <= first.tau) | (tracks._energy(r0[None], first.tau)[0] > 2 * least)).sum()))
-        best = [max(counts(p.support[1:].tolist())) if len(p.support) > 1 else 0 for p in first.pairs]
-        row = {'shot': s['shot'], 'n': len(full), 'kind': r['kind'], 'luma': 'served' if served else 'reference', 'tau': repr(first.tau),
-               'stepped': first.stepped, 'stride': first.stride, 'pairs': len(first.pairs), 'B': bounds,
-               'skipped': sum(c < 1037 for c in bounds), 'reach': repr(reach), 'best': best}
-        with open(out, 'a') as f:
-            f.write(json.dumps(row) + '\n')
-        print(s['shot'], r['kind'], len(full), f'{reach:.5f}', r.get('reach'), flush=True)
-        del full, first
         torch.cuda.empty_cache()
 
 
@@ -754,7 +688,7 @@ def constants_main(argv: list[str]):
 
 
 if __name__ == '__main__':
-    if len(sys.argv) > 1 and sys.argv[1] in ('seeds', 'smoke', 'seedtable', 'constants'):
+    if len(sys.argv) > 1 and sys.argv[1] in ('seeds', 'smoke', 'constants'):
         seeds_main(sys.argv[1:])
     else:
         main()

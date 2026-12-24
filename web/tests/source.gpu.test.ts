@@ -41,11 +41,11 @@ onBoth('the source', (power) => {
   // single frames after runs of 1 to 8 frames closed unread: 13 of 1,000 such reads are an earlier picture here without
   // the check (findings, decode1); 400 ranges in, a dozen or so a run
   it.for(['ep-all', 'h264-all'])('%s, frames read after frames closed unread: no wrong frame handed on', { timeout: 600_000 }, async (clip) => {
-    const answer = await call(page, 'sourceRun', [clip, 'prefer-hardware', power, 'skipS', {}, `test-skipS-${clip}-${power}`, false, 400], 590_000)
+    const answer = await call(page, 'sourceRun', [clip, 'prefer-hardware', power, 'skip', `test-skip-${clip}-${power}`, 400], 590_000)
     writeResult(`source-skip-${clip}-${power}.json`, answer)
     expect(answer.uncaptured).toEqual([])
-    expect(answer.judged!.handedWrong).toBe(0)
-    expect(answer.judged!.handedRight + answer.judged!.handedHeld + answer.judged!.handedUndecided).toBe(answer.handed)
+    expect(answer.judged.handedWrong).toBe(0)
+    expect(answer.judged.handedRight + answer.judged.handedHeld + answer.judged.handedUndecided).toBe(answer.handed)
     expect(answer.refused).toBeLessThanOrEqual(2)
   })
 
@@ -53,10 +53,10 @@ onBoth('the source', (power) => {
   // frames it gives only when flushed as pictures of the group before, to every read: the stream's last frames come only
   // by a flush, so the last range is refused on every path
   it.for([['ep-all', 'prefer-hardware'], ['h264-all', 'prefer-hardware'], ['h264-all', 'prefer-software']] as const)('%s %s, the first frames of a fresh decoder and the last, by a flush: none wrong handed on', async ([clip, accel]) => {
-    const answer = await call(page, 'sourceRun', [clip, accel, power, 'ends', {}, `test-ends-${clip}-${accel}-${power}`], 300_000)
+    const answer = await call(page, 'sourceRun', [clip, accel, power, 'ends', `test-ends-${clip}-${accel}-${power}`], 300_000)
     writeResult(`source-ends-${clip}-${accel}-${power}.json`, answer)
     expect(answer.uncaptured).toEqual([])
-    expect(answer.judged!.handedWrong).toBe(0)
+    expect(answer.judged.handedWrong).toBe(0)
     expect(answer.handed + 24 * answer.refused).toBe(48)
     // the last range (its first frame is the stream's length less 24) is refused
     expect(answer.refusedRanges.at(-1)!).toBeGreaterThan(0)
@@ -64,10 +64,10 @@ onBoth('the source', (power) => {
   })
 
   it('random seeks: each hands on the right picture or none', { timeout: 600_000 }, async () => {
-    const answer = await call(page, 'sourceRun', ['ep-all', 'prefer-hardware', power, 'seek40', {}, `test-seek-${power}`], 590_000)
+    const answer = await call(page, 'sourceRun', ['ep-all', 'prefer-hardware', power, 'seek', `test-seek-${power}`], 590_000)
     writeResult(`source-seek-${power}.json`, answer)
     expect(answer.uncaptured).toEqual([])
-    expect(answer.judged!.handedWrong).toBe(0)
+    expect(answer.judged.handedWrong).toBe(0)
     expect(answer.handed + answer.refused).toBe(40)
   })
 })

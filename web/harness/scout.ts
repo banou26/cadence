@@ -1,17 +1,14 @@
 import type { Gpu, Power } from '../src/device.ts'
 import type { Scouted } from '../src/scout/index.ts'
 
-import { bind, open, pipeline, scoped, storage } from '../src/device.ts'
-import { ended, H, lumaTable, W } from '../src/host.ts'
+import { open, storage } from '../src/device.ts'
+import { ended } from '../src/host.ts'
 import { pacer } from '../src/pace.ts'
 import { scout } from '../src/scout/index.ts'
 import { blocker, secondDevice } from './load.ts'
-import { arithmetic } from '../src/wgsl/arithmetic.ts'
-import levelsWgsl from '../src/wgsl/levels.wgsl?raw'
 import { golden, goldenBytes, goldenJson } from './golden.ts'
 
-// The scout against the reference's golden cases (its own luma, uploaded), and over the episode on the Y plane the dev
-// server decodes with ffmpeg (spec 2.3, rule 3: no way Chrome offers for the HEVC Main 10 source keeps its 10 bits).
+// The scout against the reference's golden cases (its own luma, uploaded).
 
 // `whole` is the first pass's way on a card it did not know for integrated: every group of passes in one submit, never
 // awaited. It is kept to time the measured pace against, in the same page, on the same device.
@@ -155,86 +152,4 @@ export const scoutCase = async (shot: number, power: Power, runs = 1, paced: Pac
     busy,
     uncaptured: [...g.uncaptured],
   }
-}
-
-const levelsFor = async (g: Gpu) => {
-  const pipe = await pipeline(g.device, 'levels', arithmetic() + '\n' + levelsWgsl)
-  const table = storage(g.device, lumaTable(10))
-  return { pipe, table }
-}
-const levels = new Map<Power, ReturnType<typeof levelsFor>>()
-
-/** The scout on the episode's shots, on luma made on the card from the Y plane the dev server decodes. */
-export const scoutTable = async (shots: { shot: number, first: number, n: number }[], power: Power, seeds = false) => {
-  const { g, s } = await ready(power)
-  const { device } = g
-  if (!levels.has(power)) levels.set(power, levelsFor(g))
-  const { pipe, table } = await levels.get(power)!
-  const size = W * H * 2
-  const rows = []
-  for (const { shot, first, n } of shots) {
-    if (n <= 3 || n > 360) {
-      rows.push({ shot, n, verdict: (await s.run(Array.from({ length: n }, () => table))).verdict })
-      continue
-    }
-    const t0 = performance.now()
-    const frames = await scoped(device, 'levels', async () => {
-      const response = await fetch(`/y/${first}/${n}`)
-      if (!response.ok || !response.body) throw new Error(`/y/${first}/${n}: ${response.status}`)
-      const reader = response.body.getReader()
-      const out: GPUBuffer[] = []
-      const pending = new Uint8Array(size)
-      let filled = 0
-      while (out.length < n) {
-        const { done, value } = await reader.read()
-        if (done) break
-        let at = 0
-        while (at < value.length) {
-          const take = Math.min(size - filled, value.length - at)
-          pending.set(value.subarray(at, at + take), filled)
-          filled += take
-          at += take
-          if (filled === size) {
-            const codes = storage(device, pending)
-            const frame = storage(device, size)
-            const encoder = device.createCommandEncoder()
-            const pass = encoder.beginComputePass()
-            pass.setPipeline(pipe)
-            pass.setBindGroup(0, bind(device, pipe, [codes, table, frame]))
-            pass.dispatchWorkgroups(Math.min(65535, Math.ceil(size / 4 / 256)), Math.ceil(size / 4 / 256 / 65535))
-            pass.end()
-            device.queue.submit([encoder.finish()])
-            codes.destroy()
-            out.push(frame)
-            filled = 0
-          }
-        }
-      }
-      if (out.length !== n) throw new Error(`shot ${shot}: ${out.length} frames of ${n}`)
-      return out
-    })
-    await device.queue.onSubmittedWorkDone()
-    const decode = performance.now() - t0
-    const r = await s.run(frames, undefined, { seeds })
-    for (const f of frames) f.destroy()
-    rows.push({
-      shot, n, verdict: r.verdict, decode, wall: r.ms.wall, waits: r.waits, submits: r.submits, awaited: r.awaited, longestSubmit: r.longestSubmit,
-      longestGpu: r.longestGpu, gpu: r.ms.gpu,
-      stillTau: r.still?.tau, stillLows: r.still?.lows, stillCounts: r.still?.counts, picks: r.picks, m4: r.m4, free: r.free,
-      stride: r.stride ?? r.bound?.stride, B: r.bound?.counts, Bmean: r.bound?.mean,
-      ...seedsRow(r),
-    })
-  }
-  return { power, info: g.info, rows, uncaptured: [...g.uncaptured] }
-}
-
-/** What the seeds found for a shot, as a row of a table: tau, stepped, the reach, and per linked pair its B, whether it
- * was skipped, and its strongest moving support (a count) with that candidate's model. */
-export const seedsRow = (r: Scouted) => r.pairs && {
-  tau: r.noise?.tau, stepped: r.noise?.stepped, moves: r.noise?.moves, rounds: r.noise?.rounds, allows: r.allows,
-  linked: r.pairs.map((p) => {
-    const moving = p.candidates.slice(1)
-    const best = moving.length ? moving.reduce((b, c) => (c.support > b.support ? c : b)) : undefined
-    return { B: p.B, skipped: p.skipped, k: p.candidates.length, best: best?.support, model: best?.model }
-  }),
 }

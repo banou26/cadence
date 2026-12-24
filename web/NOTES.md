@@ -7,6 +7,9 @@ Read with `--enable-webgpu-developer-features`. Since the second pass the rig ru
 (`CADENCE_DEVELOPER=1` adds it): adapter.info then holds vendor and architecture only (nvidia, blackwell; amd, rdna-2),
 no type, device, description or driver; both adapters keep `timestamp-query`.
 
+The pages and tools of these first measurements (`harness/probe.ts`, `harness/luma.ts`, `tools/measure.ts`,
+`tools/cdp.ts`, `golden.py seedtable`) were taken out on 2026-12-25. The tag `v0.1.0-alpha.14` still has them.
+
 ## The source's frames in this Chrome (the probe, `harness/probe.ts`, `npm run measure -- probe`)
 
 Source: the reference episode, HEVC Main 10, level 4.0, 4:2:0 10 bit, limited range, BT.709, chroma sited left; its first

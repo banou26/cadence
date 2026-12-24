@@ -5,13 +5,8 @@ import type { Matrix } from '../src/seeds/host.ts'
 
 import { open, pipeline, storage } from '../src/device.ts'
 import { f16bits, f32 } from '../src/host.ts'
-import { feedOfMkv, urlBytes } from './mkv.ts'
-import { runs } from '../src/record/track.ts'
-import { scout } from '../src/scout/index.ts'
-import { GAIN, UNIT } from '../src/source/host.ts'
-import { frameSource } from '../src/source/index.ts'
 import { cardOn } from '../src/link/card.ts'
-import { chains, inverse, rigidOf, shareOf } from '../src/link/chains.ts'
+import { chains, rigidOf } from '../src/link/chains.ts'
 import { estimateOf, searchOf } from '../src/link/solve.ts'
 import { alignmentTimes, alignOn } from '../src/link/measure.ts'
 import { partsOf, tracksOn } from '../src/link/tracks.ts'
@@ -20,8 +15,8 @@ import { golden, goldenBytes, goldenJson } from './golden.ts'
 
 // The tracks' page of the harness (link2, slice 4): the tab's tracks held to the reference's golden shots (web/tools/
 // analysis.py tracks, served from $CADENCE_GOLDEN/link/): every card measurement fed the reference's inputs
-// (`tracksParts`), estimate after the chains fed the reference's chains, candidates and luma (`tracksWhole`), its cost
-// (`tracksCost`), and the drawing of each shot's lead track over the reference's (?show=all or ?show=<case>).
+// (`tracksParts`), and estimate after the chains fed the reference's chains, candidates and luma (`tracksWhole`) or its
+// candidates and luma alone (`tracksOwn`).
 
 const CELLS = 32400
 const FRAME16 = 1920 * 1080 * 2, FRAME32 = 1920 * 1080 * 4
@@ -51,9 +46,6 @@ const differences = (ms: number[][], want: number[][]) => {
   })
   return { matrices: Math.max(0, ...frames), steps: Math.max(0, ...stepsEach), frames, stepsEach }
 }
-
-/** Where a matrix puts the frame's centre: a track's path. */
-const centre = (m: number[]) => { const d = m[6]! * 959.5 + m[7]! * 539.5 + m[8]!; return [(m[0]! * 959.5 + m[1]! * 539.5 + m[2]!) / d, (m[3]! * 959.5 + m[4]! * 539.5 + m[5]!) / d] as [number, number] }
 
 /** A golden shot loaded: the reference's tracks and case, every frame's f16 luma on the card, the f32 luma a frame at a
  * time when asked (kept), the blobs. */
@@ -201,7 +193,6 @@ const tracksWhole = async (power: Power, name: string) => {
     tests: { misses: [log.kept.map((k) => k.tests.misses), misses], redrawn: [log.kept.flatMap((k) => (k.tests.redrawn === undefined ? [] : [k.tests.redrawn])), redrawn], zoomed: [log.kept.flatMap((k) => (k.tests.zoomed === undefined ? [] : [k.tests.zoomed])), zoomed] },
     // (diagnosis) each kept solve's states, motions' shifts, its measures and its corners, against the reference's
     solves: got.kept.map((k) => ({ states: [...k.solved.states], motions: k.solved.motions.map((m) => shift(m)), measures: k.solved.measures.map((m) => [m.n, m.e, m.w, shift(m.m)]), todo: k.solved.todo, x: k.solved.x, run: k.solved.run })),
-    paths: got.tracks.map((t) => (t.matrices ? Array.from({ length: t.frames }, (_, n) => centre(Array.from(t.matrices!.subarray(9 * n, 9 * n + 9)))) : null)),
     identity: [got.identity, (L.doc.events.find((e) => e.fn === 'estimate locals')!.locals as { identity: number }).identity],
     cost: { wall, frames: L.doc.n, stats: { ...tr.stats }, align: { ...tr.align.stats }, card: { ...card.stats } },
     uncaptured: g.uncaptured,
@@ -266,117 +257,6 @@ const tracksOwn = async (power: Power, name: string) => {
   L.destroy()
   await post(`tracks-own-${name}-${power}.json`, JSON.stringify(result))
   return result
-}
-
-/** episode._brief of a track: model, support (4 places), holds, the mean and largest step of the frame's centre in
- * the track's coordinates (px, 2 places), as the run's record keeps them. */
-const brief = (t: { model: string, support: number, frames: number, matrices?: Float64Array }) => {
-  const ms = t.matrices ? Array.from({ length: t.frames }, (_, n) => Array.from(t.matrices!.subarray(9 * n, 9 * n + 9))) : [[1, 0, 0, 0, 1, 0, 0, 0, 1]]
-  const seen = ms.map((m) => { const v = inverse(m), d = v[6]! * 959.5 + v[7]! * 539.5 + v[8]!; return [(v[0]! * 959.5 + v[1]! * 539.5 + v[2]!) / d, (v[3]! * 959.5 + v[4]! * 539.5 + v[5]!) / d] })
-  const steps = seen.length > 1 ? seen.slice(1).map((p, n) => Math.hypot(p[0]! - seen[n]![0]!, p[1]! - seen[n]![1]!)) : [0]
-  const r2 = (x: number) => Math.round(x * 100) / 100
-  return { model: t.model, support: Math.round(t.support * 1e4) / 1e4, holds: t.matrices ? runs(t as Parameters<typeof runs>[0]).length : 1, 'px per frame': r2(steps.reduce((a, b) => a + b, 0) / steps.length), 'largest step': r2(Math.max(...steps)) }
-}
-
-/** (link3, slice 4 (c)) The tab's own frames of a file's frames [a, b] (the frame source, as the analyst reads them;
- * the float32 luma before its half precision rounding made on the host from the same bytes), its scout and seeds, its
- * chains and its tracks, every track briefed as the run's record briefs the reference's (episode._brief). */
-const tracksTab = async (power: Power, file: string, a: number, b: number) => {
-  const g = await gpu(power)
-  const feed = await feedOfMkv(await urlBytes(`/golden/${file}`), [24000, 1001], 'prefer-hardware')
-  const f32s: GPUBuffer[] = []
-  const src = await frameSource(g, feed, {
-    into: (_n, rgba, row) => {
-      const r = f32(row[0]), gr = f32(row[1]), bl = f32(row[2])
-      const out = new Float32Array(1920 * 1080)
-      for (let i = 0; i < out.length; i++) out[i] = f32(GAIN * f32(f32(f32(r * UNIT[rgba[4 * i]!]!) + f32(gr * UNIT[rgba[4 * i + 1]!]!)) + f32(bl * UNIT[rgba[4 * i + 2]!]!)))
-      f32s.push(storage(g.device, out))
-    },
-  })
-  const got = await src.range(a, b)
-  src.close()
-  if (got.verdict === 'refused') return { file, a, b, refused: true }
-  const frames = got.luma
-  const t0 = performance.now()
-  const sc = await scout(g)
-  const s = await sc.run(frames, undefined, { seeds: true, keep: true })
-  const scoutWall = performance.now() - t0
-  const done = (more: Record<string, unknown>) => { for (const x of [...frames, ...f32s]) x.destroy(); return { file, a, b, power, info: g.info, verdict: s.verdict, allows: s.allows, scoutWall, ...more, uncaptured: g.uncaptured } }
-  if (s.verdict !== 'goes on' || !s.pairs || !s.noise || !s.stride) return done({})
-  const cells: Float32Array[][] = []
-  for (const [q, p] of s.pairs.entries()) {
-    const bf = s.cells?.[q]
-    if (!bf || p.candidates.length < 2) { cells.push([]); continue }
-    const staging = g.device.createBuffer({ size: p.candidates.length * CELLS * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
-    const e = g.device.createCommandEncoder()
-    e.copyBufferToBuffer(bf, 0, staging, 0, p.candidates.length * CELLS * 4)
-    g.device.queue.submit([e.finish()])
-    await staging.mapAsync(GPUMapMode.READ)
-    const words = new Uint32Array(staging.getMappedRange().slice(0))
-    staging.destroy()
-    cells.push(p.candidates.map((_, k) => Float32Array.from(words.subarray(k * CELLS, (k + 1) * CELLS), (v) => v / 16)))
-  }
-  for (const x of s.cells ?? []) x?.destroy()
-  const linkPairs = s.pairs.map((p) => ({ matrices: p.candidates.map((x) => x.matrix), supports: p.candidates.map((x, k) => (k ? shareOf(x.support) : NaN)) }))
-  const pairs: TrackPair[] = s.pairs.map((p, q) => ({ matrices: linkPairs[q]!.matrices, models: p.candidates.map((x) => x.model), supports: linkPairs[q]!.supports.map((v, k) => (k ? v : shareOf(p.candidates[0]!.support))) }))
-  const zero = new Float32Array(CELLS)
-  const linked = Array.from({ length: s.pairs.length + 1 }, (_, q) => frames[q * s.stride!]!)
-  const chainCard = await cardOn(g, linked, s.noise.tau, (q, k) => cells[q]?.[k] ?? zero)
-  const t1 = performance.now()
-  const ch = await chains(chainCard, linkPairs, s.stride === 1 && !s.noise.stepped)
-  const rigid = await rigidOf(chainCard, linkPairs, ch.merged)
-  const chainsWall = performance.now() - t1
-  const card = await cardOn(g, frames, s.noise.tau, () => zero)
-  const merged: Chain<number>[] = []
-  for (const c of ch.merged) {
-    const regions = new Map<number, number>()
-    for (const [q, r] of c.regions) regions.set(q, card.put(await chainCard.region(r)))
-    merged.push({ states: c.states, picks: c.picks, regions })
-  }
-  chainCard.destroy()
-  const tr = await tracksOn(g, card, frames, (q) => f32s[q]!, s.noise.tau)
-  const t2 = performance.now()
-  const est = await estimateOf(tr.ops, pairs, merged, rigid, s.stride, frames.length)
-  const tracksWall = performance.now() - t2
-  const result = done({ tau: s.noise.tau, stride: s.stride, stepped: s.noise.stepped, tracks: est.tracks.map(brief), cost: { scoutWall, chainsWall, tracksWall, frames: frames.length, align: { ...tr.align.stats }, card: { ...card.stats } } })
-  tr.destroy()
-  card.destroy()
-  await post(`tracks-tab-${file}-${a}-${power}.json`, JSON.stringify(result))
-  return result
-}
-
-// ?show=all or ?show=<case>: each golden shot's lead moving track, its path (the frame's centre under its matrices)
-// over the shot, the reference's in grey and the tab's in green (computed on the default adapter as the page opens)
-const show = async (which: string) => {
-  const names = which === 'all' ? await goldenJson<string[]>('link/tracks-index.json') : [which]
-  for (const name of names) {
-    const box = document.createElement('div')
-    box.style.margin = '12px'
-    const h = document.createElement('div')
-    box.append(h)
-    document.body.append(box)
-    const r = await tracksWhole('default', name)
-    const doc = await goldenJson<Doc>(`link/${name}/tracks.json`)
-    const lead = doc.tracks.findIndex((t) => t.model !== 'identity')
-    h.textContent = `${name}: frames ${doc.frames[0]} to ${doc.frames[1]}, ${r.count[1]} tracks of the reference, ${r.count[0]} of the tab; lead ${lead < 0 ? 'none' : doc.tracks[lead]!.model}`
-    if (lead < 0) continue
-    const canvas = document.createElement('canvas')
-    canvas.width = 960
-    canvas.height = 540
-    const x = canvas.getContext('2d')!
-    x.fillStyle = '#222'
-    x.fillRect(0, 0, 960, 540)
-    const draw = (p: [number, number][], colour: string) => {
-      x.strokeStyle = colour
-      x.beginPath()
-      p.forEach(([u, v], i) => (i ? x.lineTo(u / 2, v / 2) : x.moveTo(u / 2, v / 2)))
-      x.stroke()
-    }
-    draw(doc.tracks[lead]!.matrices.map(centre), '#aaa')
-    const mine = r.paths[lead]
-    if (mine) draw(mine, '#3c3')
-    box.append(canvas)
-  }
 }
 
 /** (order1) the chosen points at their edge: a weight of exactly f32(0.05) is not chosen (measure.wgsl `unite`: over
@@ -622,7 +502,7 @@ const heldCells = async (power: Power, full: boolean) => {
   }
 }
 
-const entries = { heldCells, alignCells, tracksParts, tracksWhole, tracksOwn, tracksTab, measureEdge, searchWide, searchMask, searchPartitions, alignStale }
+const entries = { heldCells, alignCells, tracksParts, tracksWhole, tracksOwn, measureEdge, searchWide, searchMask, searchPartitions, alignStale }
 
 declare global {
   interface Window {
@@ -630,6 +510,4 @@ declare global {
   }
 }
 window.tracks = entries
-const shown = new URLSearchParams(location.search).get('show')
-if (shown) void show(shown)
 

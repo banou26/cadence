@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vite-plus/test'
 
-import { ended, f16bits, IDENTITY, linspaceLong, lumaTable, MOVES, noisePicks, PIXELS, POINTS, power, share, strideOf, SUPPORT, unnormalized } from '../src/host.ts'
+import { ended, IDENTITY, linspaceLong, MOVES, noisePicks, PIXELS, POINTS, power, share, strideOf, SUPPORT, unnormalized } from '../src/host.ts'
 
 // The host's numbers decide what the card is asked: which pairs, which threshold, which count is over a bound. Each is
 // held here to the reference's own answer on every shot of the episode (tests/golden/verdicts.json, tools/golden.py).
@@ -85,7 +85,7 @@ describe('the pairs the scout reads are the reference\'s, on every shot of the e
   })
 })
 
-describe('positions and luma', () => {
+describe('positions', () => {
   it('grid_sample puts the identity\'s positions up to 1.2e-4 px off the pixel, never further', () => {
     let off = 0
     for (let x = 0; x < 1920; x++) {
@@ -94,18 +94,6 @@ describe('positions and luma', () => {
       if (d) off++
     }
     expect(off).toBe(544)
-  })
-
-  it('black is 0 and white is io.WHITE / 65535 (the reference\'s, 65283), rounded to half precision', () => {
-    const white = (JSON.parse(readFileSync(join(import.meta.dirname, 'golden', 'render-constants.json'), 'utf8')) as { WHITE: number }).WHITE
-    const t = lumaTable(10)
-    expect(t[64]).toBe(0)
-    expect(t[940]).toBe(f16bits(Math.f16round(white / 65535)))
-    expect(t[40]).toBe(f16bits(Math.f16round(white / 65535 * -24 / 876)))
-    // every code: at 65280 81 of the 1024 ten bit codes and 23 of the 256 eight bit ones round to another half
-    for (let y = 0; y < 1024; y++) expect(t[y]).toBe(f16bits(Math.f16round(white / 65535 * (y - 64) / 876)))
-    const t8 = lumaTable(8)
-    for (let y = 0; y < 256; y++) expect(t8[y]).toBe(f16bits(Math.f16round(white / 65535 * (y - 16) / 219)))
   })
 })
 

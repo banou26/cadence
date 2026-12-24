@@ -96,13 +96,6 @@ export const strideOf = (n: number) => Math.max(...STRIDES.filter((s) => s === 1
  * check-web1.) */
 export const WHITE = 65283
 
-/** The luma of a limited range Y code, as the reference's luma is: WHITE / 65535 of (Y - 64) / 876 at 10 bits, rounded
- * to half precision as tracks._levels stores it. One entry a code. */
-export const lumaTable = (bits: 8 | 10) => {
-  const top = bits === 10 ? 876 : 219, black = bits === 10 ? 64 : 16
-  return Uint16Array.from({ length: 1 << bits }, (_, y) => f16bits(Math.f16round(WHITE / 65535 * (y - black) / top)))
-}
-
 const scratch = new DataView(new ArrayBuffer(2))
 export const f16bits = (x: number) => {
   scratch.setFloat16(0, x, true)

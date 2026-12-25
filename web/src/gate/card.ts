@@ -37,7 +37,7 @@ import dragWgsl from '../wgsl/drag.wgsl?raw'
 import fftWgsl from '../wgsl/fft.wgsl?raw'
 import { hann } from '../seeds/host.ts'
 import { permutation, twiddles } from '../seeds/transform.ts'
-import { CALL_PASSES, CALL_RAN, CALL_WORDS, closes, DETAIL_ROWS, DRAGGED_AT, GROUP, JUDGED_AT, MOST_CALLS, noiseOf, PEAK, RECORD, slotOf, sourceBand, SPECTRUM_BYTES, SURFACE_BYTES, TEXTURED, TILE, TILES } from './drag.ts'
+import { CALL_PASSES, CALL_RAN, CALL_WORDS, closes, DETAIL_ROWS, DRAGGED_AT, GROUP, JUDGED_AT, MOST_CALLS, noiseOf, PEAK, RECORD, slotOf, sourceBand, SPECTRUM_BYTES, SURFACE_BYTES, TEXTURED, TEXTURED_PIXELS, TILE, TILES } from './drag.ts'
 import { evidenceShader, tabTable } from './evidence.ts'
 import { carryAt, frameAt, frameWords, HOLDS, identityWords, IDENT, movingOf, needsMotionCheck, outputAt, outputWords, TAG, wordsOf } from './follows.ts'
 import { carriedAt, CARRY, carryWords, CELLS, holdsBefore, IDENTITY_AT, identityRecord, jobAt, jobRecords, leadReading, othersOf, plainSides, planWords, recordAt, sidesOf, weightAt } from './holds.ts'
@@ -533,8 +533,9 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
   sourceSize?: Size,
   /** Only the output readings are needed. Omit provably empty checks and unused diagnostic follow words and tile records. */
   readingsOnly?: boolean
-  /** Weigh each frequency of `dragged` by its strength over the noise. The reference weighs all alike, and in flat areas a
-   * codec's faint blocks, which stick to the screen, then count for more than a thin line. */
+  /** Weigh each frequency of `dragged` by its strength over the noise, and each motion by the detail in its tile. The reference
+   * weighs all alike: a codec's faint blocks, which stick to the screen in flat areas, then count for more than a thin line,
+   * and a tile with a few specks of dust for as much as one full of detail. */
   byStrength?: boolean
 } = {}) => {
   const { device } = g
@@ -896,6 +897,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
       floats.set([f32(2 * tau), opt.byStrength && frequencies ? frequencies.minimum / (TILE * TILE) : f32(PEAK), f32(TEXTURED)], w + 7)
       words.fill(0, w + 10, w + DRAG_BYTES / 4)
       floats[w + 14] = opt.byStrength ? noiseOf(tau) : 1e-9
+      words[w + 15] = opt.byStrength ? TEXTURED_PIXELS : 0
       const go = (name: DragEntry, x: number, y: number, z = 1) => {
         const key = `${name} ${d}`
         if (!dragBinds.has(key)) {

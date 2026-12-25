@@ -250,18 +250,20 @@ export const sampledReversals = async (power: Power, size: Size, dx: number, dy:
   } finally { g.device.destroy() }
 }
 
-/** A clean pan of thin lines, one every 128 px, over faint blocks of 4 x 4 that stick to the screen, as a codec leaves them in flat areas.
- * How many motions the next drawing takes back, with all frequencies weighed alike and by their strength. */
-export const faintReversals = async (power: Power) => {
+/** A clean pan with something else in it, and how much of it the next drawing takes back, read as the reference does and as the live player does.
+ * blocks: thin lines, one every 128 px, over faint blocks of 4 x 4 that stick to the screen, as a codec leaves them in flat areas.
+ * dust: a fine texture in the middle, and at both sides flat paint with specks of 5 px that drift against the camera. */
+export const cleanPan = async (power: Power, kind: 'blocks' | 'dust') => {
   const g = await open(power)
   try {
-    const size = { width: W, height: H }, dx = 5, count = 3, tau = 0.02, random = lcg(4711)
+    const size = { width: W, height: H }, dx = 5, count = 3, tau = 0.02, random = lcg(4711), dust = kind === 'dust'
     const blocks = Uint8Array.from({ length: H * W / 16 }, () => 3 * random())
-    const lines = new Uint8Array(W * H)
-    for (let y = 0; y < H; y++) for (let i = 0; i < W / 128; i++) {
+    const drawn = dust ? Uint8Array.from({ length: W * H }, (_, i) => Math.abs(i % W - W / 2) < 500 ? 80 * random() : 0) : new Uint8Array(W * H)
+    if (!dust) for (let y = 0; y < H; y++) for (let i = 0; i < W / 128; i++) {
       const middle = 64 + 128 * i + 24 * Math.sin(y / (60 + 7 * i) + i)
-      for (let x = Math.ceil(middle - 2); x < middle + 2; x++) lines[y * W + x] = 40 * (2 - Math.abs(x - middle))
+      for (let x = Math.ceil(middle - 2); x < middle + 2; x++) drawn[y * W + x] = 40 * (2 - Math.abs(x - middle))
     }
+    const specks = Array.from({ length: dust ? 900 : 0 }, () => [Math.floor(W * random()), Math.floor(H * random())] as const).filter(([x]) => Math.abs(x - W / 2) > 560)
     const shot = shotOf({
       frames: [0, count - 1], first: 0, outputs: 8, verdict: 'moved',
       moved: { lead: 0, tau, tracks: [{
@@ -274,8 +276,9 @@ export const faintReversals = async (power: Power) => {
     try {
       for (let n = 0; n < count; n++) {
         for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-          pixels[y * W + x] = 150 - lines[y * W + (x - n * dx + W) % W]! + blocks[(y >> 2) * W / 4 + (x >> 2)]!
+          pixels[y * W + x] = 150 - drawn[y * W + (x - n * dx + W) % W]! + (dust ? 0 : blocks[(y >> 2) * W / 4 + (x >> 2)]!)
         }
+        for (const [x, y] of specks) for (let j = 0; j < 5; j++) for (let i = 0; i < 5; i++) pixels[(y + j + 7 * n) % H * W + (x + i - 4 * n + W) % W] = 60
         e.putFromCard(n, input.convert(pixels))
       }
       for (const byStrength of [false, true]) {

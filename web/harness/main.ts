@@ -1,7 +1,7 @@
 import type { Gpu, Power } from '../src/device.ts'
 
 import { bind, dispatch, open, pipeline, read, scoped, storage } from '../src/device.ts'
-import { faintReversals, repeatedDetail, sampledReversals, lastPictures, retainedColours, compareHistory, planeGrid, planeSamples, sourceLuma, sourceRun } from './source.ts'
+import { cleanPan, repeatedDetail, sampledReversals, lastPictures, retainedColours, compareHistory, planeGrid, planeSamples, sourceLuma, sourceRun } from './source.ts'
 import { renderOwn, renderTime } from './play.ts'
 import { renderCanvas, renderDirect, renderCase, renderFrames, renderKept, renderPositions, renderZoom, renderTab, renderTally } from './render.ts'
 import { scoutCase } from './scout.ts'
@@ -57,7 +57,7 @@ const trivial = async (power: Power, count = 1 << 20) => {
   })
 }
 
-const entries = { faintReversals, adapters, trivial, scoutCase, normalSums, refinementWeights, seedsAround, seedsMaps, fftLines, peakEdges, seedsSurfaces, seedsPeaks, seedsZooms, zoomOffset, seedsShot, seedsPass, seedsRanks, repeatedDetail, sampledReversals, lastPictures, retainedColours, compareHistory, planeGrid, planeSamples, sourceLuma, sourceRun, renderCase, renderFrames, renderKept, renderCanvas, renderDirect, renderPositions, renderZoom, renderTab, renderTally, renderOwn, renderTime, stagesSession, tapSubmits, takeSubmits, pinnedWords, pinnedAgainst, kernelWords }
+const entries = { cleanPan, adapters, trivial, scoutCase, normalSums, refinementWeights, seedsAround, seedsMaps, fftLines, peakEdges, seedsSurfaces, seedsPeaks, seedsZooms, zoomOffset, seedsShot, seedsPass, seedsRanks, repeatedDetail, sampledReversals, lastPictures, retainedColours, compareHistory, planeGrid, planeSamples, sourceLuma, sourceRun, renderCase, renderFrames, renderKept, renderCanvas, renderDirect, renderPositions, renderZoom, renderTab, renderTally, renderOwn, renderTime, stagesSession, tapSubmits, takeSubmits, pinnedWords, pinnedAgainst, kernelWords }
 
 declare global {
   interface Window {

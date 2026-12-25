@@ -11,9 +11,10 @@
  * circular 3 x 3 at the same place. A peak is JUDGED when the tile is textured (at least TEXTURED of its `here` pixels
  * over 2 tau), it lies a pixel or more from the origin and it is PEAK high or more; it is DRAGGED when judged and
  * there / max(across) < 0.5 tops / tops[0] (the next frame does not continue the motion). For enlarged input,
- * a strong continuation in the source band can clear a reversal of a single peak. The live player weighs each frequency by
- * its strength over the noise (`noiseOf`, card.ts `byStrength`). A call gives (dragged, judged), the sums over its tiles'
- * peaks; the scores sum the calls in order (ev:563, 618). */
+ * a strong continuation in the source band can clear a reversal of a single peak. A call gives (dragged, judged), the sums
+ * over its tiles' peaks; the scores sum the calls in order (ev:563, 618). The live player weighs each frequency by its
+ * strength over the noise (`noiseOf`), and counts a peak once for each TEXTURED_PIXELS of detail in its tile, so a few
+ * specks of dust in a tile do not weigh as much as a figure that fills it (card.ts `byStrength`). */
 
 import type { Size } from '../source/size.ts'
 

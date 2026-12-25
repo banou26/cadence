@@ -49,10 +49,12 @@ const SPANS: u32 = 16u;
 // before, here and after; rec: the call's first record word; at: the call's first word in the results; thr2: 2 tau as
 // float32; peak: float32(PEAK); textured: float32(TEXTURED)
 // bandX, bandY: highest source frequencies in bins, zero without a second reading. noise: what is added to the strength
-// of a frequency before it is divided out (1e-9, as the reference has it: all count alike).
+// of a frequency before it is divided out (1e-9, as the reference has it: all count alike). unit: the pixels of detail in
+// its tile for which a motion counts once (0, as the reference has it: each motion counts once).
 struct Drag {
   t0: u32, count: u32, mapA: u32, mapB: u32, mapC: u32, rec: u32, at: u32,
   thr2: f32, peak: f32, textured: f32, skipEmpty: u32, bandX: u32, bandY: u32, minimum: f32, noise: f32,
+  unit: u32,
 }
 
 @group(0) @binding(12) var<uniform> drag: Drag;
@@ -458,6 +460,7 @@ fn dragDecide(@builtin(workgroup_id) wg: vec3u) {
   let textured = f32(count) * (1.0 / f32(TS * TS)) >= drag.textured;
   let at = drag.rec + t * RECW;
   let first = bitcast<f32>(rec[at]);
+  let weight = select(1u, count / max(drag.unit, 1u), drag.unit != 0u);
   var judged = 0u;
   var dragged = 0u;
   for (var q = 0u; q < NPEAKS; q++) {
@@ -483,8 +486,8 @@ fn dragDecide(@builtin(workgroup_id) wg: vec3u) {
     rec[at + 9u + q] = bitcast<u32>(f32(y));
     rec[at + 12u + q] = bitcast<u32>(select(0.0, 1.0, jd));
     rec[at + 15u + q] = bitcast<u32>(select(0.0, 1.0, bd));
-    judged += select(0u, 1u, jd);
-    dragged += select(0u, 1u, bd);
+    judged += select(0u, weight, jd);
+    dragged += select(0u, weight, bd);
   }
   rec[at + 18u] = bitcast<u32>(select(0.0, 1.0, textured));
   rec[at + 19u] = bitcast<u32>(top);

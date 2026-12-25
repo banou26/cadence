@@ -22,15 +22,22 @@ onBoth('picture dimensions', (power) => {
   it.for([...steps(2, false), ...steps(4, true)])('distinguishes 240p motion from a reversal at $dx, $dy, weighed by strength: $byStrength', async ({ dx, dy, byStrength }) => {
     const got = await call(page, 'sampledReversals', [power, { width: 426, height: 240 }, dx, dy, byStrength])
     expect(got.errors).toEqual([])
-    expect(got.results).toEqual([[0, TILES], [TILES / 2, TILES], [TILES, TILES], [TILES, TILES]])
+    for (const [i, share] of [0, 0.5, 1, 1].entries()) {
+      const [back, judged] = got.results[i]!
+      // The live player counts a motion once for each 656 pixels of detail in its tile, a little over once here.
+      expect(back / judged).toBeCloseTo(share, byStrength ? 1 : 9)
+      if (byStrength) expect(judged).toBeGreaterThanOrEqual(TILES)
+      else expect(judged).toBe(TILES)
+    }
   })
 
-  // Weighed alike, the blocks win over a thin line in too many tiles, and the clean pan stays original.
-  it('takes no motion back in a clean pan over a codec\'s faint blocks, which stick to the screen', async () => {
-    const { back: [alike, byStrength], errors } = await call(page, 'faintReversals', [power])
+  // The reference lets the blocks win over a thin line in too many tiles, and counts a tile with a few specks like one full of lines:
+  // both clean pans would stay original.
+  it.for(['blocks', 'dust'] as const)('takes next to nothing back in a clean pan with a codec\'s blocks or with dust in it: %s', async (kind) => {
+    const { back: [reference, live], errors } = await call(page, 'cleanPan', [power, kind])
     expect(errors).toEqual([])
-    expect(alike![0]).toBeGreaterThan(TILES / 10)
-    expect(byStrength).toEqual([0, TILES])
+    expect(reference![0] / reference![1]).toBeGreaterThan(0.1)
+    expect(live![0] / live![1]).toBeLessThan(0.05)
   })
 
   it.for([8, 10] as const)('retains the same %i-bit UHD colour evidence after decoder reuse', async (depth) => {

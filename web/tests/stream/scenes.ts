@@ -14,6 +14,8 @@ import { hashesOf, spanOf, type Hashed } from '../../tools/stages-span.ts'
 type Scene = {
   id: string, sha256: string, start: number, end: number, mode: 'Keep' | 'Auto',
   outputs: number, held?: number | number[], buffer?: number, afterAuto?: boolean, reason?: string | RegExp,
+  /** Only the second search, from each picture to the next, finds the camera move. */
+  closer?: true,
   sourceOriginMs?: number,
   check?: { stage: string, hashes: string[] },
   cores?: [endMs: number, outputs: number, held?: number[]][],
@@ -79,6 +81,10 @@ const cases: Scene[] = [
   { id: 'rezero-pan', start: 908867, end: 910035, mode: 'Auto', outputs: 70,
     held: [0, 1, 2, 4, 5, 6, 7, 9, 10, 11, 12, 14, 15, 16, 17, 19, 20, 21],
     sha256: '77a766f4d463d4321b954f9cf1a1446e981a534f4a878138b258f0006a976519' },
+  { id: 'slime-ease', start: 301635, end: 307891, mode: 'Auto', outputs: 375, closer: true,
+    sha256: 'e312465f2cb9d62d0c34ec81265d9a3223f770225fdfb2bcd67350669416134d' },
+  { id: 'rezero-sway', start: 377794, end: 382758, mode: 'Auto', outputs: 298, closer: true,
+    sha256: 'c7120a05611812d8bb448828fd5b52b9bb8c790897bbe1e1f3f9c087730dc13d' },
 ]
 
 declare global {
@@ -286,11 +292,11 @@ export const replay = async (page: Page, origin: string, file: string, scene: Om
     await advanced.getByRole('slider', { name: 'Playback buffer' }).fill(String(scene.buffer))
   }
   const decision = async (revision: number, a = start, b = end) => {
-    await page.waitForFunction(({ at, revision }) => {
+    await page.waitForFunction(({ at, revision, closer }) => {
       const p = window.scenePlans
       return window.sceneError || (p?.revision === revision && p.decisions.some((d) =>
-        d.start <= at && at < d.end && d.reason !== 'checking buffered pictures'))
-    }, { at: (a + b) / 2, revision }, { timeout: 90_000 })
+        d.start <= at && at < d.end && d.reason !== 'checking buffered pictures' && (d.converted || !closer)))
+    }, { at: (a + b) / 2, revision, closer: scene.closer }, { timeout: 90_000 })
     const { plans, error } = await page.evaluate(() => ({ plans: window.scenePlans, error: window.sceneError }))
     assert(!error && plans, error ?? 'No worker decisions')
     const shot = plans.decisions.find((d) => Math.abs(d.start - a) < 0.002 && Math.abs(d.end - b) < 0.002)

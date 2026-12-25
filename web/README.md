@@ -148,6 +148,8 @@ On Linux put `rig/run.sh` immediately before `npm run test:scenes`. On Mac repla
 | `tongari-detail` | 16:26.486 | Auto converts the pan with a small part on a track of its own: 255 outputs, none held. |
 | `rezero-speck` | 14:21.403 | Auto converts a slow pan behind a figure that moves a little faster: 132 outputs, none held. |
 | `rezero-pan` | 15:08.867 | A fast pan produces 70 outputs. The test checks the exact positions that retain the source drawing. |
+| `slime-ease` | 5:01.635 | A pan that eases out and then rests converts on the second search: 375 outputs, none held. |
+| `rezero-sway` | 6:17.794 | A camera that sways converts on the second search: 298 outputs, none held. |
 | `over-credits` | 1:16.827 | Auto leaves the pan under still credits original. |
 | `over-short` | 5:36 | Auto declines the short pan for independent motion. Keep converts it, including when switching from Auto. |
 | `over-brief` | 5:55 | A short jump unsupported by the picture stays original in Keep and after switching from Auto. |

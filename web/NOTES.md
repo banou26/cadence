@@ -12410,3 +12410,42 @@ where the path is right. In the three such changes with a wrong path (Yani Neko 
 **Known limit.** Where a pan speeds up or brakes, the next drawing's step has another length, and the check takes "shorter" for
 "taken back": 65 of the 724 changes in a row in the 283 recorded attempts, about half a second an episode. The camera's path in every
 tile would tell them apart. That is more code than half a second is worth.
+
+## Dust in a clean pan, 26 December 2026
+
+Slime S4 07 has a pan of 8.5 s at 14:49: two figures, and specks of dust that drift the other way at both sides. It stayed original
+with alpha.17, for motions taken back alone: 4 to 21 of 46 to 72 at each change of drawing, 398 of 408 pictures held. The check gives
+each tile of 256 px the same say, once it has 656 pixels of detail. A few specks make that.
+
+The live player counts a motion once for each 656 pixels of detail in its tile now (`unit` in [drag.wgsl](src/wgsl/drag.wgsl)). In that pan at
+most 7.0 percent of the detail goes back at any change, and nothing is held. Compared with the film none of its 406 pictures between
+drawings is over the limit. The specks measure about 5 px, 0.04 percent of the picture, and are at most 1.8 px further off than
+in the original.
+
+Pictures held for motions taken back, alpha.17 and now, on the same clips:
+
+| | alpha.17 | now |
+| --- | ---: | ---: |
+| Slime S4 07, 14:49 | 398 | 0 |
+| Slime S4 07, 4:32 | 24 | 14 |
+| Re:Zero S4 09, 16:43 | 16 | 4 |
+| Re:Zero S4 09, 7:04 | 46 | 42 |
+| Re:Zero S4 09, 10:08, 10:15 and 12:50 | 6, 14, 12 | 6, 14, 12 |
+| `log-handoff` | 65 | 69 |
+| `over-holds` | 124 | 124 |
+
+The four new ones in `log-handoff` are outputs 70, 71, 75 and 76: birds shake by 4.2 px there, in up to 8 tiles.
+
+The reference keeps its count. Tried on the same numbers and not taken: the share of the whole picture that goes back (0.2, 0.5 and 1
+percent). At 0.5 percent it frees the dust and holds what `over-holds` needs, but it also holds 55 changes of `log-handoff` for its
+small birds, and not 21. A share of 5 percent of the detail holds 113 changes of the dust.
+
+## An earlier picture that two reads agreed on, 26 December 2026
+
+A frame that the hardware decoder gives right after frames closed unread can be an earlier picture. The check reads it a second time
+once the next frame is out, and the two have to be equal. On 25 December one frame passed that was the picture of 6 frames before in
+both reads (`source`, H.264 on the AMD chip, load 128): the first in 212 runs of the gate, 93,132 such frames, of which the check had
+caught 7,705. The place is nearly still, so nobody would have seen it.
+
+Every wrong frame ever measured came right after frames closed unread (or after a jump). So the reader now reads the frame before a
+wanted one too, and throws it away. The live player reads in order and pays one read more after a jump.

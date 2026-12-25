@@ -7,8 +7,10 @@ import { recorder } from './render/recorder.ts'
 
 const rig = () => {
   const done: PromiseWithResolvers<void>[] = []
+  // the submissions that hold work, not the empty ones of a wait
+  const submit = vi.fn()
   const queue = {
-    submit: vi.fn(),
+    submit: (list: GPUCommandBuffer[]) => { if (list.length) submit(list) },
     onSubmittedWorkDone: () => {
       const slot = Promise.withResolvers<void>()
       done.push(slot)
@@ -18,7 +20,7 @@ const rig = () => {
   const gpu = { timestamps: false, device: {
     queue, createCommandEncoder: () => ({ beginComputePass: () => ({ end: vi.fn() }), finish: vi.fn() }),
   } } as unknown as Gpu
-  return { gpu, done, submit: queue.submit }
+  return { gpu, done, submit }
 }
 
 it('honours the player between scout submissions even on a device without timestamps', async () => {

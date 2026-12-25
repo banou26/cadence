@@ -124,12 +124,14 @@ describe('making the browser look for finished work', () => {
   })
 
   it('leaves the end of the card to the answer itself', async () => {
-    const { ask, device } = card()
-    ask.mockRejectedValue(new Error('the graphics process ended'))
+    const { device } = card()
+    let asked = 0
+    // A plain function: a mock handles the refusals it returns, and one that nobody handles has to fail this run.
+    device.queue.onSubmittedWorkDone = () => { asked++; return Promise.reject(new Error('the graphics process ended')) }
     const work = Promise.withResolvers<void>()
     const wait = gpuWait(device, work.promise)
     await vi.advanceTimersByTimeAsync(2)
-    expect(ask).toHaveBeenCalledTimes(2)
+    expect(asked).toBe(2)
     work.reject(new Error('device lost'))
     await expect(wait).rejects.toThrow('device lost')
   })

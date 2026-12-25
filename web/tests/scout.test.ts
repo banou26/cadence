@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vite-plus/test'
 
 import { storage } from '../src/device.ts'
-import { PIXELS, POINTS } from '../src/host.ts'
+import { PIXELS, POINTS, noisePicks } from '../src/host.ts'
 import { scout } from '../src/scout/index.ts'
 import { recorder } from './render/recorder.ts'
 
@@ -18,13 +18,21 @@ it('makes the lists of the still test only for a run that tests stillness, and o
   expect(lists().some((m) => m.destroyed)).toBe(false)
 })
 
+// Pairs four pictures apart over a shot of 120. The first 20 are at rest, so 80 of its 119 steps are.
+const closer = Array.from({ length: 29 }, (_, q) => ({ a: 4 * q, b: 4 * q + 4, skipped: false, B: 0, candidates: [
+  { model: 'identity' as const, matrix: [], support: q < 20 ? POINTS : 0 },
+] }))
+const picksAtRest = noisePicks(120).picks.filter((p) => p < 80).length
+
 // The live loop prices a pan by this count (src/stream/price.ts). Without it the loop would begin every shot again.
 it.for([
   { what: 'every pair of neighbours', frames: 48, moves: true, searched: 47 },
   { what: 'every second frame and 24 picks', frames: 96, moves: true, searched: 47 + 24 },
   { what: 'every fourth frame and 24 picks', frames: 120, moves: true, searched: 29 + 24 },
   { what: 'only the picks when no pair can move', frames: 48, moves: false, searched: 24 },
-])('counts the pairs it searched and times them without making their programs: $what', async ({ frames, moves, searched }) => {
+  { what: 'the steps of a closer look that were not at rest, and the other picks', frames: 120, moves: true, searched: 39 + picksAtRest, closer },
+  { what: 'only those steps where no pick can move', frames: 120, moves: true, slow: true, searched: 39, closer },
+])('counts the pairs it searched and times them without making their programs: $what', async ({ frames, moves, slow, searched, closer }) => {
   const r = recorder(), device = r.device as unknown as GPUDevice
   let wall = 0, reads = 0
   using _clock = vi.spyOn(performance, 'now').mockImplementation(() => wall)
@@ -38,19 +46,19 @@ it.for([
     wall += 1
     submit(c)
   }
-  // Every point moves in every pick. The picks take five reads, then the bound of the linked pairs is asked.
+  // Every point moves in every pick (none does in a slow pan). The picks take five reads, then the bound of the linked pairs is asked.
   device.createBuffer = (d) => {
     const b = buffer(d)
     b.getMappedRange = () => {
       reads++
-      return new Uint32Array(d.size / 4).fill(moves || reads < 6 ? POINTS : 0).buffer
+      return new Uint32Array(d.size / 4).fill(slow && reads === 1 || !moves && reads > 5 ? 0 : POINTS).buffer
     }
     return b
   }
   const s = await scout(r.g)
-  const found = await s.run(Array.from({ length: frames }, () => storage(device, 16)), undefined, { seeds: true, deferStill: true })
+  const found = await s.run(Array.from({ length: frames }, () => storage(device, 16)), undefined, { seeds: true, deferStill: true, closer })
   expect(found.searched).toBe(searched)
-  expect(found.pairs?.every((p) => p.skipped)).toBe(!moves)
+  expect(found.pairs?.filter((p) => p.skipped)).toHaveLength(closer ? 80 : moves ? 0 : found.pairs!.length)
   // A submit takes 1 ms here and a program 1,000 seconds. The search makes 44 of them on its first shot.
   expect(found.searchMs).toBeGreaterThan(searched)
   expect(found.searchMs).toBeLessThan(1_000_000)

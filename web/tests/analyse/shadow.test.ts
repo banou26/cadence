@@ -18,7 +18,7 @@ import { instantsOf, nearest } from '../../src/record/timeline.ts'
 import { inputsOf } from '../../src/record/index.ts'
 import { selectShot } from '../../src/stream/selection.ts'
 import { AUTO_CARRY } from '../../src/gate/holds.ts'
-import { decide, DEFAULT } from '../../src/gate/policy.ts'
+import { AUTO, decide } from '../../src/gate/policy.ts'
 import { engine } from '../../src/render/index.ts'
 import { recorder } from '../render/recorder.ts'
 
@@ -416,7 +416,7 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
     expect(readings.outputs[4]!.slice(1)).toEqual([0, [[0, 12, 2, 5]]])
     expect(readings.changes).toEqual(calls.map((k) => [nearest(instants[k - 1]!, COUNT), 7, 0]))
     expect(inputs[4]!.counts!.moved).toBe(Math.fround(2e5 / (W * H)))
-    const d = decide({ count: COUNT, tau: readings.tau! }, inputs, DEFAULT)
+    const d = decide({ count: COUNT, tau: readings.tau! }, inputs, AUTO)
     expect([d.verdict, d.why, d.fell]).toEqual([g.verdict, g.why, g.fell])
     expect(readings.tau).toBe(0.01 * 255)
     expect(entry.moved).toEqual({ tau: 0.01, lead: 0, tracks: [pan(COUNT)], readings, held: d.held.map(({ k, t, why }) => ({ k, t, why })) })
@@ -438,9 +438,9 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
     }
   })
 
-  // (the review of 8b, 2) the attempt runs under DEFAULT: a dragged pair that did not come back is that output's fault,
+  // (the review of 8b, 2) the attempt runs under AUTO: a dragged pair that did not come back is that output's fault,
   // held, and every output is still scored (with no policy the attempt would fail on it)
-  it('under DEFAULT: a call output\'s dragged pair missing is held as its fault, every output scored, the shot judged', async () => {
+  it('under AUTO: a call output\'s dragged pair missing is held as its fault, every output scored, the shot judged', async () => {
     const x = await run({ noPair: calls[2] })
     expect([x.g.end, x.g.verdict]).toEqual(['judged', 'moved'])
     expect(x.g.held.map((h) => [h.k, h.check])).toEqual([[calls[2], 'fault']])
@@ -493,7 +493,7 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
     expect(x.rooms).toEqual([Math.ceil(bytes / F32_FRAME)])
     expect([x.g.room, x.g.bytes.estimate, x.given]).toEqual([x.rooms[0], bytes, 1])
     expect(x.kinds).toEqual([{ count: COUNT, moving: 1, proofs: 0 }])
-    // every output scored (DEFAULT: dragged at skip), as counts
+    // every output scored (AUTO: dragged at skip), as counts
     expect([x.g.outputs, x.g.between, x.g.rows]).toEqual([instants.length, instants.filter((t) => t !== Math.floor(t)).length, instants.filter((t) => t !== Math.floor(t)).length])
     expect(x.g.kind).toEqual(KIND)
     expect(x.alive).toEqual([])

@@ -139,15 +139,15 @@ On Linux put `rig/run.sh` immediately before `npm run test:scenes`. On Mac repla
 | --- | --- | --- |
 | `nia-camera` | 1:20 | The worker sends no generated pictures and the overlay stays hidden, including when switching to Keep. Repeat the switch on a temporary anamorphic 720 by 480 encode of the same clip. |
 | `mushoku-cut` | 3:45.183 | The second pan starts within half a second of the cut on the original timeline. Only outputs 44 and 59 of 297 stay on their source drawings. |
-| `log-handoff` | 3:41.096 | The second pan starts within half a second of the cut and stays on the canvas. All 45 holds keep their positions among the 282 outputs. |
-| `refine-repeat` | 17:22.708 | Both refinement passes reproduce their fingerprints. Only outputs 20, 23 and 24 of 83 are held. |
+| `log-handoff` | 3:41.096 | The second pan starts within half a second of the cut and stays on the canvas. Every hold keeps its position among the 282 outputs, most of them where a large bird flies against the camera. |
+| `refine-repeat` | 17:22.708 | Both refinement passes reproduce their fingerprints. Only six of 83 outputs are held, where the picture quakes. |
 | `zoom-repeat` | 21:19.238 | Both zoom estimates reproduce their fingerprints, including the pair 108 and 112 in the second pass. All 330 outputs stay approved. |
 | `long-credits` | 0:00 | All three sections deliver their 954 pictures in order and play continuously across the joins after toggling long shots off and on. The credits keep their place, and 41 pictures stay on their source drawings for that. |
 | `yanineko-pan` | 4:21.553 | Auto accepts the same pan as the offline reference and keeps all 165 outputs. |
 | `youjo-detail` | 22:49.411 | Auto converts the pan past a small still part: 192 outputs, none held. |
 | `tongari-detail` | 16:26.486 | Auto converts the pan with a small part on a track of its own: 255 outputs, none held. |
-| `rezero-speck` | 14:21.403 | A slow pan past a stationary figure stays original, because the outputs left to it would change too little. |
-| `rezero-pan` | 15:08.867 | A fast pan produces 70 outputs. The test checks the exact 22 positions that retain the source drawing. |
+| `rezero-speck` | 14:21.403 | Auto converts a slow pan behind a figure that moves a little faster: 132 outputs, none held. |
+| `rezero-pan` | 15:08.867 | A fast pan produces 70 outputs. The test checks the exact positions that retain the source drawing. |
 | `over-credits` | 1:16.827 | Auto leaves the pan under still credits original. |
 | `over-short` | 5:36 | Auto declines the short pan for independent motion. Keep converts it, including when switching from Auto. |
 | `over-brief` | 5:55 | A short jump unsupported by the picture stays original in Keep and after switching from Auto. |

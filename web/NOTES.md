@@ -8555,6 +8555,9 @@ carries the figure's outlines by half a step at most (0.6 px on
 average, 0.95 px at the largest step of 1.91 px) on the outputs it
 does not hold.
 
+(25 December: the figure does not stay in place. Read in tiles of 256 px, she and nearly all of the wall go by 1.7 to 2 px a drawing,
+from the first drawing to the last. The live player converts the shot with nothing held.)
+
 The two sides read these tracks. The reference has a translation at
 1.04 px a frame (0.0081) and the identity (0.0058). The library on the
 RTX 5090 (the harness's `shadowGate` with the live path's options, at
@@ -12367,6 +12370,10 @@ two drawings they say that nothing moved, and the motion of the line within its 
 The live player divides by the strength plus that of noise of half of tau now (`noiseOf` in [drag.ts](src/gate/drag.ts)). In the
 same pan one of 8,533 motions goes back. The reference keeps its own way, bit for bit, and the card tests compare with it as before.
 
+A small video is enlarged first and has next to nothing above its own frequencies, so even a perfect match peaks far under the bar of
+0.08: at 240p 13 of 98 tiles with soft detail were judged at all. The bar follows the frequencies that the video has (`sourceBand`),
+0.018 at 240p and 0.053 at 720p. Scaled down to 240p, 360p and 480p, four saved scenes hold what they hold at full size.
+
 By itself this let 47 pictures of `over-holds` through that shake: a banner swings against the camera there, and the share over
 the whole shot fell to 9.6 percent. That share decides whether single changes of drawing are looked at at all, and it errs both
 ways. It hides a short fault in a long shot, and a few changes hold a clean one. The live player reads every change alone now, and
@@ -12377,11 +12384,14 @@ Re:Zero 21:48 were such.
 | | alpha.16 | now |
 | --- | ---: | ---: |
 | Re:Zero S4 09, the whole episode: camera moves converted | 41, 149.4 s | 49, 168.0 s |
-| Its shown in-between pictures over the limit of the comparison with the film | 0 of 7,156 | 0 of 8,506 |
+| Its shown in-between pictures over the limit of the comparison with the film | 0 of 6,691 | 0 of 7,941 |
+| Slime S4 07, the whole episode: camera moves converted | 49, 212.8 s | 57, 222.2 s |
 | Re:Zero S4 09, 18:33, 7 s: pictures held | 290 of 334, so original | 0 |
 | Re:Zero S3 04, 20:08, 3.5 s | 98 of 166, so original | 0 |
 | Slime S4 07, 3:11, 3.4 s | 85 of 162, so original | 21 |
 | Log Horizon 01, 3:41: a large bird flies against the camera | 45 of 282 | 65 of 282 |
+
+Of Slime's 10,161 in-between pictures 6 are over that limit now, in one scene (9:37), and alpha.16 has the same marks there.
 
 The comparison with the film lays the drawings on each other by the camera's path, so it cannot see a wrong path. Measured apart, the
 step of every tile between two drawings in the film against the path's: in 3,281 pairs of Slime S4 07 (the first 13 minutes) no

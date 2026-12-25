@@ -12319,12 +12319,17 @@ can be measured. In Chrome 158 on banou-pc, the ways in turn within one page:
 | The same, processor time of the browser | 0.87 | 1.14 |
 | The chains of three real shots, a load of 40 | 0.56 | 0.76 |
 | Thirteen real shots of Youjo Senki, from the search to the picture checks, a load of 25 | 0.81 | |
+| Twelve of Re:Zero, the same way | 0.84 | |
 
 One look after a millisecond and no more gave 0.65 where every millisecond gave 0.56: each message also puts Chrome's own
 next look off by 2 ms. A first look at once, after a timer of 0 or after three turns of the event loop came to 0.59 to 0.62.
 
 Looking sooner than a millisecond would bring more on a strong card. The timeout of `Atomics.waitAsync` on a shared
 WebAssembly memory is the only sleep that short, also without cross-origin isolation. With looks after 0.3 and 0.6 ms the
-chains took 0.43 on a quiet RTX 5090 and the thirteen shots 0.72. On the AMD chip and on a full machine it brought nothing over
-the timer. Chrome on the Mac sleeps 1.5 ms however short the time asked, and Firefox not at all under a millisecond. The plain
-timer stays until strong cards miss pans on a quiet machine.
+chains took 0.43 on a quiet RTX 5090. Of the real shots, those of Youjo Senki took 0.72 and those of Re:Zero 0.90. On the AMD
+chip and on a full machine it brought nothing over the timer. Chrome on the Mac sleeps 1.5 ms however short the time asked,
+and Firefox not at all under a millisecond. The plain timer stays.
+
+In Firefox 161 a question takes 100 ms without any look, 2 to 6 ms with the rhythm of before (one look at once, then every
+2 ms) and 2 to 5 ms with this one. An empty submission on a card that is gone raises no error in Chrome, Firefox or Safari's
+engine.

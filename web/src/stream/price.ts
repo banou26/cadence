@@ -16,12 +16,10 @@ const TELLING = 12
 // on a Radeon 890M (the middle of 24 pans) and 2.42 on an Apple GPU (of 3). How they share it differs by device.
 const FROM_PAIR = { linked: 1.3, checked: 1.05 }
 
-/** The pairs a pan of `count` frames has searched: all it links, and the threshold's picks when the links skip frames.
- * A closer look has each step searched that was not at rest. */
-const pairsIn = (count: number, closer?: Linked[]) => {
+/** The pairs a pan of `count` frames has searched: all it links, and the threshold's picks when the links skip frames. */
+const pairsIn = (count: number) => {
   const stride = strideOf(count)
-  const linked = closer ? restingIn(closer).filter((rests) => !rests).length : Math.ceil(count / stride) - 1
-  return linked + (stride > 1 ? noisePicks(count).picks.length : 0)
+  return Math.ceil(count / stride) - 1 + (stride > 1 ? noisePicks(count).picks.length : 0)
 }
 
 /** What the stages of a shot take on this device, waits and the display's turns included, as the last shots showed. */
@@ -43,11 +41,14 @@ export const prices = (now: () => number) => {
       const reading = { at: now(), each: ms / count }
       if (whole || reading.each > (each(stage) ?? Infinity)) readings[stage] = [...readings[stage], reading].slice(-KEEP)
     },
-    /** The ms until a pan of `count` frames is linked, and until its pictures are checked; undefined while unknown. */
+    /** The ms until a pan of `count` frames is linked, and until its pictures are checked; undefined while unknown.
+     * `closer`: a second search of it, over each step within these pairs that was not at rest. The next pan must not lose
+     * its time to that, so one as long as this has to fit behind it. */
     pan: (count: number, closer?: Linked[]) => {
       const pair = each('pair'), frame = each('linked'), check = each('checked')
       if (pair === undefined || frame === undefined || check === undefined) return
-      const linked = pair * pairsIn(count, closer) + frame * count
+      const look = closer ? pair * restingIn(closer).filter((rests) => !rests).length + (frame + check) * count : 0
+      const linked = look + pair * pairsIn(count) + frame * count
       return { linked, checked: linked + check * count }
     },
   }

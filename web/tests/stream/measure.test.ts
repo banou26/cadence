@@ -704,7 +704,7 @@ describe('a fresh analysis of the player’s stream', () => {
       state.playing = false
       state.cuts = new Set([60])
       state.stop = 'none'
-      state.search ??= () => ({ searched: 49, searchMs: 490, stride: 2, pairs })
+      state.search ??= () => ({ searched: 49, searchMs: 245, stride: 2, pairs })
       append(made.s, [...group(0, 60), ...group(60, 60)], true)
       for (const g of made.s.groups) await made.reader.scan(g)
       return made
@@ -738,8 +738,8 @@ describe('a fresh analysis of the player’s stream', () => {
     it('begins none that could not be ready in time', async () => {
       const { reader } = await none()
       state.playing = true
-      // The second shot has to be ready 1.86 s from here. At 10 ms a pair the 60 pictures take 0.78 s of linking and
-      // 0.63 s of checks, 24 pairs for the threshold 0.24 s, and each step that moved 10 ms.
+      // The second shot has to be ready 1.86 s from here. At 5 ms a pair a pan of 60 pictures takes 0.97 s. The closer look
+      // takes 0.71 s for linking and checks and 5 ms for each step that moved, and such a pan has to fit behind it.
       state.now = 2.1
       expect(reader.ready(60, 119, pairs)).toBe(true)
       expect(reader.ready(60, 119, Array.from({ length: 30 }, (_, q) => pair(2 * q, false)))).toBe(false)

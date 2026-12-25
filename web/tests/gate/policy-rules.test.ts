@@ -4,6 +4,7 @@
 // below is worked out by hand from the Python, not from the model; each case is also checked against the model.
 import type { Counts } from '../../src/gate/moved.ts'
 import type { Edge, Input, Judged, Policy } from '../../src/gate/policy.ts'
+import type { Track } from '../../src/record/track.ts'
 
 import { describe, expect, it } from 'vite-plus/test'
 
@@ -107,6 +108,45 @@ describe('AUTO, the live player\'s: each change read alone, and taken back only 
     const outs = shot({ 4.8: { drag: [6, 50] }, 5.6: { drag: [6, 50] }, 8.8: { drag: [0, 900] }, 12.8: { drag: [40, 50] } })
     expect(heldT(decide({ count: F }, outs, AUTO))).toEqual([3.6, 4.4, 4.8, 5.2, 5.6, 6.4])
     expect(decide({ count: F }, outs, all()).held).toEqual([])
+  })
+})
+
+describe('AUTO, the live player\'s: no step back beside a held output', () => {
+  const blob = { blob: 101 }
+  const track = (of: (n: number) => number[]): Track => ({ model: 'similarity', support: 0.5, size: [1080, 1920], frames: F, matrices: Float64Array.from(Array.from({ length: F }, (_, n) => of(n)).flat()) })
+  // the camera steps on every `on`th frame, and its smooth way runs through the middle of each hold
+  const camera = (on: number, px = 4): Track => ({ ...track((n) => [1, 0, px * (n - n % on), 0, 1, 0, 0, 0, 1]), model: 'translation' })
+  const heldAt = (t: number, how: Track, p = AUTO) => heldT(decide({ count: F, tracks: [how], lead: 0 }, shot({ [t]: blob }), p))
+
+  it('holds the output before it that is further along than the held source frame, and the one after it that is not as far', () => {
+    expect([heldAt(5.2, camera(2)), heldAt(3.6, camera(2))]).toEqual([[4.8, 5.2], [3.6, 4]])
+    expect([heldAt(5.2, camera(2, -4)), heldAt(3.6, camera(2, -4))]).toEqual([[4.8, 5.2], [3.6, 4]])
+  })
+  it('goes on from the output held for it', () => {
+    expect([heldAt(5.2, camera(3)), heldAt(2.8, camera(3))]).toEqual([[4.4, 4.8, 5.2], [2.8, 3.2, 3.6]])
+  })
+  it('reads it at the corners: a zoom', () => {
+    const zoom = track((n) => { const s = 1 + 0.01 * (n - n % 2); return [s, 0, 959.5 * (1 - s), 0, s, 539.5 * (1 - s), 0, 0, 1] })
+    expect(heldAt(5.2, zoom)).toEqual([4.8, 5.2])
+  })
+  it('only over half a pixel', () => {
+    // 4.8 lies 0.3 of a frame past the middle of the hold
+    expect([heldAt(5.2, camera(2, 1.6)), heldAt(5.2, camera(2, 1.7))]).toEqual([[5.2], [4.8, 5.2]])
+  })
+  it('nothing more on a camera that moves at every frame or stands, or where the policy does not ask', () => {
+    expect([heldAt(5.2, camera(1)), heldAt(5.2, camera(2, 0)), heldAt(5.2, camera(2), { ...AUTO, noStepBack: false })]).toEqual([[5.2], [5.2], [5.2]])
+  })
+  it('sets its row aside, and the fallback counts it', () => {
+    const d = decide({ count: F, tracks: [camera(2)] }, shot({ 4.8: { 'torn blob': 8 }, 5.2: blob }), AUTO)
+    expect([d.verdict, d.scores['torn blob'], d.aside.map((r) => r.t), d.rows.some((r) => r.t === 4.8)]).toEqual(['moved', 0, [5.2, 4.8], false])
+    const half = Object.fromEntries([...T.filter((t) => t !== Math.floor(t)).slice(0, 19), 13.2].map((t) => [t, blob]))
+    const why = (on: number) => decide({ count: F, tracks: [camera(on)] }, shot(half), AUTO).why
+    expect([why(1), why(2)]).toEqual(['moved', 'refused: 21 of its 40 outputs between source frames held, over 50%'])
+  })
+  it('leaves an attempt alone that a check stopped', () => {
+    const outs = shot({ 5.2: blob, 8.4: { edge: { bare: [16, 40, 9], pieces: [] } } })
+    const d = decide({ count: F, tracks: [camera(2)] }, outs, { ...AUTO, edge: 'shot' })
+    expect([d.verdict, heldT(d), T[d.at!], d.rows[d.stop!]!.t]).toEqual(['repeat', [5.2], 8.4, 8.4])
   })
 })
 

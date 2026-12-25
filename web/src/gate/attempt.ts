@@ -262,7 +262,7 @@ export const attempt = async (d: Device, shot: MovedShot, frames: Frames, opt: O
     const s = gateOf(count)
     const all = stopping ? s : gateOf(count, { stop: () => undefined, end: REFERENCE.end })
     // under a policy: every output as moved, in order; asked after each batch only when a stop there is final
-    const inputs: Input[] = []
+    const inputs: Input[] = [], judging = { count, tau: tau * 255, tracks: shot.tracks, lead: shot.lead }
     const holds = policy !== undefined && skips(policy)
     const asks = policy !== undefined && stopping && causal(policy) && CHECKS.some((c) => policy[c] === 'shot')
     const scored: Scored[] = []
@@ -345,7 +345,7 @@ export const attempt = async (d: Device, shot: MovedShot, frames: Frames, opt: O
         let stopped = false
         if (policy) {
           inputs.push(...fed)
-          stopped = asks && decide({ count, tau: tau * 255 }, inputs, policy).at !== undefined
+          stopped = asks && decide(judging, inputs, policy).at !== undefined
         } else {
           stopped = s.feed(fed as Output[])
           if (all !== s) all.feed(fed as Output[])
@@ -354,7 +354,7 @@ export const attempt = async (d: Device, shot: MovedShot, frames: Frames, opt: O
         await opt.seen?.({ k0: k, reads, card, engine: e })
         if (stopped && stopping) break
       }
-      if (policy) return { stage: 'judged' as const, ...judgedBy(decide({ count, tau: tau * 255 }, inputs, policy), scored, stopping) }
+      if (policy) return { stage: 'judged' as const, ...judgedBy(decide(judging, inputs, policy), scored, stopping) }
       const decision = s.end()
       const unstopped = stopping ? undefined : all.end()
       // the stop's output: the one whose row the stop fired on

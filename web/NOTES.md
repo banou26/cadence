@@ -12547,3 +12547,23 @@ Tried, and not taken:
 - More neighbours that lend, up to six on each side. In the closing credits of Slime S4 07 the place is hidden in all of them, since the
   soft glow of the letters stands too.
 - What looks the same standing as moving goes along with the camera. It would free one or two of ten pictures there.
+
+## No step back beside a held picture, 26 December 2026
+
+A held picture shows its drawing where that stands. A camera on twos or threes gets a smooth way through the middle of its holds, so
+the smooth picture before the held one can already lie further along: the picture goes on, back, and on again within three
+refreshes. The study compares each picture alone with the film and cannot see that. It showed on the saved scene `over-credits`,
+which converts since the change above.
+
+Counted from the decisions, at the corners of the picture, against the way the smooth track takes from one output to the next:
+
+| Moves | Smooth | With held pictures | That step back by over half a pixel | Pictures held for it |
+| --- | ---: | ---: | --- | ---: |
+| Re:Zero S4 09 and Slime S4 07, alpha.17 | 116 | 38 | 10:08 (3.7 px), 10:16 (6.5 px), 3:43 (2.2 px) | 6 |
+| Mushoku Tensei S3 05 | 44 | 15 | none | 0 |
+| Seven reference episodes, their readings decided as the live player does | 254 | 73 | 3 moves | 4 |
+| `over-credits` | 1 | 1 | 5 times in its first 0.4 s (0.3 to 1.3 px) | 4 |
+
+What lies beside a held output is now held with it where the picture would step back by over half a pixel, and so on from there
+(`noStepBack` in [policy.ts](src/gate/policy.ts)). The fallback counts it too: at 10:16 of Re:Zero 17 of 28 pictures would be held, so
+that move of 1.4 seconds plays as the original.

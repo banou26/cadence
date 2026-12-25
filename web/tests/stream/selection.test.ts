@@ -205,8 +205,8 @@ it('decides the 283 attempts of seven episodes by the reference\'s policy as the
 })
 
 it.for([
-  ['auto', 241, 915], [{}, 254, 1215], ['strict', 179, 0], ['keep', 266, 0], [keepChecks, 266, 0], ['original', 0, 0],
-  [{ edgeDepth: 1 }, 250, 1920], [custom, 202, 36],
+  ['auto', 241, 915], [{}, 254, 1219], ['strict', 179, 0], ['keep', 266, 0], [keepChecks, 266, 0], ['original', 0, 0],
+  [{ edgeDepth: 1 }, 250, 1925], [custom, 202, 37],
 ] as const)('decides them again in another mode, %j', ([mode, converted, skipped]) => {
   let attempts = 0, moved = 0, held = 0
   for (const film of records) {

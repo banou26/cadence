@@ -10,7 +10,7 @@
 import type { Gpu } from '../device.ts'
 import type { Attempt, Cost, Device, Frames, Make, MovedShot } from '../gate/attempt.ts'
 import type { Costs } from '../gate/card.ts'
-import type { Check, Judged } from '../gate/policy.ts'
+import type { Held, Judged } from '../gate/policy.ts'
 import type { Feed, FrameSource, Kind } from '../source/index.ts'
 import type { RetainedPlanes } from '../source/i420.ts'
 import type { Scouted } from '../scout/index.ts'
@@ -228,7 +228,7 @@ export type Gated = {
   end: GateEnd, verdict: 'moved' | 'repeat', why: string,
   /** The tab's own tracks and readings, only after the whole attempt was judged. */
   entry?: Shot,
-  held: { k: number, t: number, check: Check | 'fault', why: string }[], fell: boolean,
+  held: Omit<Held, 'row'>[], fell: boolean,
   outputs: number, rows: number, between: number,
   kind: Kind, moving: number, proofs: number, room: number, bytes: { estimate: number, reported: number }, cost?: Cost,
 }

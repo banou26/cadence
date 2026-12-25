@@ -24,7 +24,7 @@ const checks = (mode: Exclude<CadenceMode, 'original' | 'auto'>): Policy | 'whol
     torn: mode.torn ?? AUTO.torn, carried: mode.carried ?? AUTO.carried, dragged: mode.dragged ?? AUTO.dragged,
     edgeDeep: mode.edgeDepth ?? AUTO.edgeDeep,
     heldShare: mode.fallback === false ? Infinity : share(mode.heldPercent) ?? AUTO.heldShare,
-    dragEverywhere: mode.dragEverywhere ?? AUTO.dragEverywhere, dragTwice: AUTO.dragTwice,
+    dragEverywhere: mode.dragEverywhere ?? AUTO.dragEverywhere, dragTwice: AUTO.dragTwice, noStepBack: AUTO.noStepBack,
     frameErrorShare: share(mode.frameErrorPercent), shotErrorShare: share(mode.shotErrorPercent),
     reversedShare: share(mode.reversedPercent),
   }
@@ -51,7 +51,7 @@ export const selectionOf = (entry: Checked, offset: number, mode: CadenceMode): 
   if (mode !== 'auto') {
     const count = frames[1] - frames[0] + 1
     const times = instantsOf(frames[0] + offset, first, outputs, [2, 5])
-    const decision = decideShot({ count, tau: readings.tau ?? 0, inputs: inputsOf(readings, times, count) }, checks(mode))
+    const decision = decideShot({ count, tau: readings.tau ?? 0, tracks, lead, inputs: inputsOf(readings, times, count) }, checks(mode))
     if (decision.verdict !== 'moved') return { reason: decision.why }
     held = decision.held.map(({ k, t, why }) => ({ k, t, why }))
   }

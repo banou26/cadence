@@ -242,11 +242,11 @@ onBoth('(step 8b) the gate in the shadow', (power) => {
       expect(gt!.between).toBe(r.instants.filter((t) => t !== Math.floor(t)).length)
       expect(gt!.rows).toBe(gt!.between)
       const entry = gt!.entry!
-      const saved = entry.moved?.readings ?? entry.tried!.readings
+      const { readings: saved, tracks, lead } = (entry.moved ?? entry.tried)!
       const span = outputsIn(a, b, 34092, [2, 5])
       expect([entry.frames, entry.first, entry.outputs, entry.verdict]).toEqual([[a, b], span.first, span.outputs, gt!.verdict])
       const count = b - a + 1
-      const replay = decide({ count, tau: saved.tau! }, inputsOf(saved, r.instants, count), AUTO)
+      const replay = decide({ count, tau: saved!.tau!, tracks, lead }, inputsOf(saved!, r.instants, count), AUTO)
       expect([replay.verdict, replay.why, replay.fell]).toEqual([gt!.verdict, gt!.why, gt!.fell])
       expect(replay.held.map(({ k, t, check, why }) => ({ k, t, check, why }))).toEqual(gt!.held)
       // the fourth read's frames of the third read's kind

@@ -1307,6 +1307,12 @@ or follows another motion, so it goes back at every change. A figure drawn on tw
 threes that moves with the camera between its poses goes back only where a new pose
 begins. The checks of the picture itself judge that output.
 
+What lies beside a held output is held with it where the picture would step back by over half
+a pixel between the two. A camera on twos or threes gets a smooth way through the middle of
+its holds, but a held output shows its drawing where that stands. The smooth output before it
+can already be further along, and the one after it not yet as far (web/NOTES.md, 26 Dec 2026).
+The fallback counts these outputs too.
+
 For the cut detector, round each weighted channel and add in RGB order in float32 before
 averaging the four lumas in row order. Regrouping the twelve terms can move a block across
 the motion threshold and split a shot differently on two GPUs.

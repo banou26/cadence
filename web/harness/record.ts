@@ -39,7 +39,7 @@ export const attemptsOf = (film: Film, starts?: number[]): Film => {
 
 /** A shot's attempt as `decide` takes it. */
 export const attemptOf = (film: Film, shot: Shot) => {
-  const { readings } = (shot.moved ?? shot.tried)!
+  const { readings, tracks, lead } = (shot.moved ?? shot.tried)!
   const count = shot.frames[1] - shot.frames[0] + 1
-  return { count, tau: readings!.tau ?? 0, inputs: inputsOf(readings!, instantsOf(shot.frames[0], shot.first, shot.outputs, stepOf(film.fpsIn, film.fpsOut)), count) }
+  return { count, tau: readings!.tau ?? 0, tracks, lead, inputs: inputsOf(readings!, instantsOf(shot.frames[0], shot.first, shot.outputs, stepOf(film.fpsIn, film.fpsOut)), count) }
 }

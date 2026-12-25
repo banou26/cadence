@@ -151,7 +151,7 @@ export type Options = {
   /** the engine's plan slots (32, the player's, by default) */
   slots?: number
   /** The card's work bands, proof instrumentation and whether the caller needs diagnostic buffers. */
-  card?: { band?: number, proofs?: boolean, readingsOnly?: boolean }
+  card?: { band?: number, proofs?: boolean, readingsOnly?: boolean, byStrength?: boolean }
   /** tests: output k does not ride in a batch whose first output is k0 */
   cut?: (k0: number, k: number) => boolean
   /** tests: after each batch came back, before the next range is read */
@@ -275,7 +275,7 @@ export const attempt = async (d: Device, shot: MovedShot, frames: Frames, opt: O
       if (d.source === 'tab') e.setColour(d.repair)
       card = await make.card(d.g, e, {
         costs: opt.costs, submitMs: opt.submitMs, seam: moved.measureEdge ? opt.seam ?? 'full' : undefined,
-        band: opt.card?.band, proofs: opt.card?.proofs, readingsOnly: opt.card?.readingsOnly, repair: d.repair, sourceSize: d.sourceSize,
+        band: opt.card?.band, proofs: opt.card?.proofs, readingsOnly: opt.card?.readingsOnly, byStrength: opt.card?.byStrength, repair: d.repair, sourceSize: d.sourceSize,
         pace: async () => {
           ask()
           try {

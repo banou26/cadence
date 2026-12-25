@@ -332,7 +332,7 @@ export const gateShot = async (o: {
   const d: Device = m.kind.native
     ? { g: o.g, source: 'reference', table: units16(), sourceSize: o.sourceSize }
     : { g: o.g, source: 'tab', repair: repairOf(m.kind) }
-  const options = { fill: 'own' as const, policy: DEFAULT, submitMs: ask.submitMs, card: { readingsOnly: true } }
+  const options = { fill: 'own' as const, policy: DEFAULT, submitMs: ask.submitMs, card: { readingsOnly: true, byStrength: true } }
   const estimate = attemptBytes(d, shot, options).bytes
   const room = Math.ceil(estimate / F32_FRAME)
   const kept = { kind: m.kind, moving: k.moving, proofs: k.proofs, room: 0, bytes: { estimate, reported: 0 } }

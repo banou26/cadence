@@ -247,6 +247,51 @@ export const sampledReversals = async (power: Power, size: Size, dx: number, dy:
   } finally { g.device.destroy() }
 }
 
+/** A clean pan of thin lines, one every 128 px, over faint blocks of 4 x 4 that stick to the screen, as a codec leaves them in flat areas.
+ * How many motions the next drawing takes back, with all frequencies weighed alike and by their strength. */
+export const faintReversals = async (power: Power) => {
+  const g = await open(power)
+  try {
+    const size = { width: W, height: H }, dx = 5, count = 3, tau = 0.02, random = lcg(4711)
+    const blocks = Uint8Array.from({ length: H * W / 16 }, () => 3 * random())
+    const lines = new Uint8Array(W * H)
+    for (let y = 0; y < H; y++) for (let i = 0; i < W / 128; i++) {
+      const middle = 64 + 128 * i + 24 * Math.sin(y / (60 + 7 * i) + i)
+      for (let x = Math.ceil(middle - 2); x < middle + 2; x++) lines[y * W + x] = 40 * (2 - Math.abs(x - middle))
+    }
+    const shot = shotOf({
+      frames: [0, count - 1], first: 0, outputs: 8, verdict: 'moved',
+      moved: { lead: 0, tau, tracks: [{
+        model: 'translation', frames: count, size: [H, W], support: 1,
+        matrices: Float64Array.from([0, 1, 2].flatMap((n) => [1, 0, n * dx, 0, 1, 0, 0, 0, 1])),
+      }] },
+    }, 'own')
+    const input = await i420On(g, 8, false, size), pixels = new Uint8Array(i420Layout(size).bytes).fill(128)
+    const e = await engine(g, 'reference', units16(), 4), back: (readonly [number, number] | undefined)[] = []
+    try {
+      for (let n = 0; n < count; n++) {
+        for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+          pixels[y * W + x] = 150 - lines[y * W + (x - n * dx + W) % W]! + blocks[(y >> 2) * W / 4 + (x >> 2)]!
+        }
+        e.putFromCard(n, input.convert(pixels))
+      }
+      for (const byStrength of [false, true]) {
+        const card = await gateOn(g, e, { readingsOnly: true, byStrength })
+        try {
+          for (const [k, t] of [0, 0.4, 0.8].entries()) {
+            const [row] = await card.batch([{ shot, k, plan: planOf(shot, t), tau }])
+            if (k === 2) back.push(row!.drag)
+          }
+        } finally { card.destroy() }
+      }
+      return { back, errors: g.uncaptured }
+    } finally {
+      e.destroy()
+      input.destroy()
+    }
+  } finally { g.device.destroy() }
+}
+
 /** Compare packed display history to full RGBA16 on the same device, through preparation,
  * fractional motion, border selection and final codes, for a pan and for a zoom out. */
 export const compareHistory = async (power: Power, size: Size, depth: 8 | 10, source: Size = size) => {

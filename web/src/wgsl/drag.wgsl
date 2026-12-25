@@ -1,5 +1,5 @@
 // `dragged` on the card (evaluate.dragged, ev:290-313; slice 6, step 7). Compiled after arithmetic.wgsl and fft.wgsl
-// with N = 256. Each tile uses the same permutation, twiddles, Hann table, inverse scale and 1e-9 as fft.wgsl.
+// with N = 256. Each tile uses the same permutation, twiddles, Hann table and inverse scale as fft.wgsl.
 // The forward and inverse column transforms share one workgroup. The detail maps (each output's channel mean
 // less its 9 x 9 mean, ev:273-274) are made by gate.wgsl `gateDetail` into a ring of three slots.
 //
@@ -48,10 +48,11 @@ const SPANS: u32 = 16u;
 // t0: the piece's first tile; count: its tiles; mapA, mapB, mapC: the ring slots (offsets in floats) of the outputs
 // before, here and after; rec: the call's first record word; at: the call's first word in the results; thr2: 2 tau as
 // float32; peak: float32(PEAK); textured: float32(TEXTURED)
-// bandX, bandY: highest source frequencies in bins, zero without a second reading.
+// bandX, bandY: highest source frequencies in bins, zero without a second reading. noise: what is added to the strength
+// of a frequency before it is divided out (1e-9, as the reference has it: all count alike).
 struct Drag {
   t0: u32, count: u32, mapA: u32, mapB: u32, mapC: u32, rec: u32, at: u32,
-  thr2: f32, peak: f32, textured: f32, skipEmpty: u32, bandX: u32, bandY: u32, minimum: f32,
+  thr2: f32, peak: f32, textured: f32, skipEmpty: u32, bandX: u32, bandY: u32, minimum: f32, noise: f32,
 }
 
 @group(0) @binding(12) var<uniform> drag: Drag;
@@ -184,7 +185,7 @@ fn crossColumn(x: u32, j: u32, li: u32, across: bool) {
     let fa = select(side, bins[k], across);
     let fb = select(bins[k], side, across);
     let c = cmul(fb, vec2f(fa.x, -fa.y), z);
-    let mag = sqrt(prod(c.x, c.x, z) + prod(c.y, c.y, z)) + batch.tiny;
+    let mag = sqrt(prod(c.x, c.x, z) + prod(c.y, c.y, z)) + drag.noise;
     let inv = div(1.0, mag);
     bins[k] = vec2f(prod(c.x, inv, z), prod(c.y, inv, z));
   }

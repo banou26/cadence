@@ -23,6 +23,14 @@ onBoth('picture dimensions', (power) => {
     expect(got.results).toEqual([[0, TILES], [TILES / 2, TILES], [TILES, TILES], [TILES, TILES]])
   })
 
+  // Weighed alike, the blocks win over a thin line in too many tiles, and the clean pan stays original.
+  it('takes no motion back in a clean pan over a codec\'s faint blocks, which stick to the screen', async () => {
+    const { back: [alike, byStrength], errors } = await call(page, 'faintReversals', [power])
+    expect(errors).toEqual([])
+    expect(alike![0]).toBeGreaterThan(TILES / 10)
+    expect(byStrength).toEqual([0, TILES])
+  })
+
   it.for([8, 10] as const)('retains the same %i-bit UHD colour evidence after decoder reuse', async (depth) => {
     const result = await call(page, 'retainedColours', [power, depth])
     expect(result.errors).toEqual([])

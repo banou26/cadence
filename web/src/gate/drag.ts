@@ -11,8 +11,9 @@
  * circular 3 x 3 at the same place. A peak is JUDGED when the tile is textured (at least TEXTURED of its `here` pixels
  * over 2 tau), it lies a pixel or more from the origin and it is PEAK high or more; it is DRAGGED when judged and
  * there / max(across) < 0.5 tops / tops[0] (the next frame does not continue the motion). For enlarged input,
- * a strong continuation in the source band can clear a reversal of a single peak. A call gives (dragged, judged),
- * the sums over its tiles' peaks; the scores sum the calls in order (ev:563, 618). */
+ * a strong continuation in the source band can clear a reversal of a single peak. The live player weighs each frequency by
+ * its strength over the noise (`noiseOf`, card.ts `byStrength`). A call gives (dragged, judged), the sums over its tiles'
+ * peaks; the scores sum the calls in order (ev:563, 618). */
 
 import type { Size } from '../source/size.ts'
 
@@ -40,6 +41,10 @@ export const sourceBand = (size?: Size) => {
   const bins = Math.min(TILE, 2 * x + 1) * Math.min(TILE, 2 * y + 1)
   return { x, y, minimum: f32(f32(PEAK) * f32(Math.sqrt(bins)) * TILE) }
 }
+
+/** The strength that noise of half of tau has at each frequency of two windowed tiles multiplied: its variance times the
+ * window's energy (3/8 of TILE - 1 on each axis). */
+export const noiseOf = (tau: number) => ((tau / 2) * 0.375 * (TILE - 1)) ** 2
 
 /** The tiles of a w x h map as unfold lays them out: rows of tiles, columns, and tile t's first column and row (row
  * major: t = row * cols + column). Frames smaller than a tile have none (the reference returns (0, 0), ev:303). */

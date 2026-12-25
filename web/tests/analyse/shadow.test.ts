@@ -292,7 +292,7 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
     const ranges: [number, number][] = [], puts: number[] = [], rooms: number[] = [], kinds: unknown[] = []
     const zones = new Set<Uint32Array | undefined>(), floors = new Set<number | undefined>()
     let given = 0, submits = 0, abandoned = 0
-    let submitMs: number | undefined
+    let submitMs: number | undefined, byStrength: boolean | undefined
     let late: ((n: number, b: GPUBuffer, k: Kind) => void) | undefined
     let hanging = false
     // (the review of 8b) the order of the room, the engine, the card and the room given back; at the room, the
@@ -310,6 +310,7 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
       card: async (g, e, opts) => {
         order.push('card')
         submitMs = opts?.submitMs
+        byStrength = opts?.byStrength
         if (o.cardThrows) throw new Error('made up: the card failed')
         const own = g.device.createBuffer({ size: 64, usage: 4 })
         const stats = { batches: 0, outputs: 0, submits: 0, waitMs: 0, longestGpu: 0, longestWall: 0, ms: {}, pieces: {}, encoded: {}, longestOf: {}, proofs: 0, calls: 0 }
@@ -364,7 +365,7 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
     // a frame of the range given up that comes after the end goes nowhere
     late?.(FIRST + (o.hangAt ?? 0), rgba, KIND)
     rgba.destroy()
-    return { g, r, ranges, puts, rooms, given, abandoned, kinds, order, atRoom, submitMs, zones: [...zones], floors: [...floors], alive: r.made.filter((x) => !x.destroyed) }
+    return { g, r, ranges, puts, rooms, given, abandoned, kinds, order, atRoom, submitMs, byStrength, zones: [...zones], floors: [...floors], alive: r.made.filter((x) => !x.destroyed) }
   }
 
   it('passes the live player’s shorter submission target without changing the readings', async () => {
@@ -373,6 +374,10 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
     expect(reference.submitMs).toBeUndefined()
     expect(live.submitMs).toBe(12)
     expect(live.g.entry).toEqual(reference.g.entry)
+  })
+
+  it('reads the motions taken back by their strength over the noise', async () => {
+    expect((await run()).byStrength).toBe(true)
   })
 
   it('counts a held drawing that is carried from where the shot says', async () => {

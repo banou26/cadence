@@ -12443,12 +12443,21 @@ small birds, and not 21. A share of 5 percent of the detail holds 113 changes of
 ## An earlier picture that two reads agreed on, 26 December 2026
 
 A frame that the hardware decoder gives right after frames closed unread can be an earlier picture. The check reads it a second time
-once the next frame is out, and the two have to be equal. On 25 December one frame passed that was the picture of 6 frames before in
-both reads (`source`, H.264 on the AMD chip, load 128): the first in 212 runs of the gate, 93,132 such frames, of which the check had
-caught 7,705. The place is nearly still, so nobody would have seen it.
+once the next frame is out, and the two have to be equal. Three of about 111,000 such frames passed although both reads gave the
+picture of 6, 7 or 8 frames before: the first on 25 December in the gate (`source`, H.264, load 128), after 212 runs of it, two more
+in the runs below. Two of the three places are nearly still.
 
-Every wrong frame ever measured came right after frames closed unread (or after a jump). So the reader now reads the frame before a
-wanted one too, and throws it away. The live player reads in order and pays one read more after a jump.
+Two ways to keep them out, against the reader as it is, in turn on banou-pc beside other work (load 27 to 58):
+
+| | Such frames read | The first read was an earlier picture | Both reads were |
+| --- | ---: | ---: | ---: |
+| As it is | 4,952 | 141 | 1 |
+| The frame before is read too, and thrown away | 8,034 | 30 | 0 |
+| The first read comes 5 ms later | 4,803 | 2 | 1 |
+
+Both make a wrong first read rarer. The check finds those anyway, at the price of a second decode. Neither is known to help
+against what passes the check, so the reader stays as it is. The live player reads in order and meets such a frame only right after a
+jump: one wrong picture in some 37,000 jumps.
 
 ## Camera moves lost between pictures some way apart, 26 December 2026
 

@@ -26,9 +26,8 @@ export type Feed = {
 /** How a frame is proven to be the picture its time names before it is handed on (web/NOTES.md, the frames).
  * `again`: the frame read whole is kept open until the decoder's next frame is out (or a flush has given every frame),
  * then read whole again, and the two reads must be equal to the byte. Here an earlier picture is handed over only to a
- * read made at once after frames closed unread, and is the right one a moment later (decode1). One of 93,132 such frames
- * was the earlier picture to both reads (AMD), so the frame before a wanted one is read too, whatever the check. `none`
- * hands on what was read (for measurements only). */
+ * read made at once, and is the right one a moment later (every wrong frame provoked, decode1). `none` hands on what was
+ * read (for measurements only). */
 export type Check = 'again' | 'none'
 
 export type ReadOptions = {
@@ -296,8 +295,8 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}, layout: 'rgba
 
   /** One pass of the decoder over frames `want` (ascending): from the key frame before the first, or carried on when
    * none of them is taken yet and the feed stands at or past that key (`force`: always from the key, on a new decoder).
-   * Frames out that are not wanted are closed, but for the one before a wanted frame, which is read (all of them with
-   * `readAll`). Each wanted frame is read whole and proven; `accept` takes those that pass, `reject` the rest. */
+   * Frames out that are not wanted are read too (`readAll`) or closed. Each wanted frame is read
+   * whole and proven; `accept` takes those that pass, `reject` the rest. */
   const decodePass = async (want: number[], force: boolean, readAll: boolean, accept: (p: Pending) => Promise<void>, reject: (n: number, final?: boolean) => void, t: Stages) => {
     const wanted = new Set(want)
     const key = keyBefore(want[0]!)
@@ -359,8 +358,8 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}, layout: 'rgba
       await settle()
       signal.throwIfAborted()
       if (!wanted.has(n)) {
-        // a frame read right after one closed unread can be an earlier picture, so the one before a wanted frame is read too
-        if (readAll || wanted.has(n + 1)) await untilClosed(copy(frame, second).catch(() => undefined))
+        // the warm picture is read too: a frame read right after one closed unread can be an earlier picture
+        if (readAll || n === WARM) await untilClosed(copy(frame, second).catch(() => undefined))
         return
       }
       wanted.delete(n)

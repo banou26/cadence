@@ -379,8 +379,7 @@ describe('the native planes of an 8 bit frame', () => {
       })
       expect(result.verdict).toBe('frames')
       expect(result.rejected).toEqual(refusal === 'neither' ? [] : [2])
-      // the frame before the range is read into the second place too
-      expect(errors).toBe({ neither: 0, first: 1, second: 2 }[refusal])
+      expect(errors).toBe(refusal === 'neither' ? 0 : 1)
       expect(seen.toSorted((a, b) => a - b)).toEqual([2, 3, 4])
       if (refusal === 'neither') expect(copies.size).toBe(1)
     } finally { reader.close() }
@@ -465,8 +464,7 @@ describe('the native planes of an 8 bit frame', () => {
     try {
       const read = await reader.range(2, 2, async () => {})
       expect(read).toMatchObject({ verdict: 'frames', rejected: [2], passes: 2 })
-      // the frame before the range, then the second read
-      expect(failures).toBe(2)
+      expect(failures).toBe(1)
     } finally { reader.close() }
   })
   it('reuses a replacement only after both native reads agree', async () => {
@@ -503,13 +501,13 @@ describe('the native planes of an 8 bit frame', () => {
 })
 
 describe('the fake decoder stands for this Chrome', () => {
-  it('gives every frame in order, and with no check hands on the pictures that come late', async () => {
-    world = fresh()
+  it('gives every frame in order, and with no check hands on earlier pictures after frames closed unread', async () => {
+    world = fresh({ lateAfter: 2 })
     const ordered = await run([[0, 40]], { check: 'none' })
     expect(ordered.wrong).toEqual([])
-    world = fresh({ late: new Set([9, 33]) })
-    const late = await run([[5, 5], [9, 9], [20, 20], [33, 33], [60, 61]], { check: 'none' })
-    expect(late.wrong).toEqual([9, 33])
+    world = fresh({ lateAfter: 2 })
+    const skipped = await run([[5, 5], [9, 9], [20, 20], [33, 33], [60, 61]], { check: 'none' })
+    expect(skipped.wrong.length).toBeGreaterThan(2)
   })
 })
 
@@ -827,13 +825,13 @@ describe('the reader hands on no frame that failed the check', () => {
     expect(r.reads.flatMap((x) => x.rejected)).toEqual([])
   })
 
-  it.for(['again', 'none'] as const)('single frames after frames closed unread: the one before each is read, so each is its own picture (check: %s)', async (check) => {
+  it('single frames after frames closed unread: the earlier pictures are rejected and decoded again, none handed on', async () => {
     world = fresh({ lateAfter: 2 })
     const ranges: [number, number][] = [[5, 5], [9, 9], [20, 20], [33, 33], [60, 61], [70, 70], [88, 89]]
-    const r = await run(ranges, { check })
+    const r = await run(ranges)
     expect(r.wrong).toEqual([])
     expect(r.reads.every((x) => x.verdict === 'frames')).toBe(true)
-    expect(r.reads.flatMap((x) => x.rejected)).toEqual([])
+    expect(r.reads.flatMap((x) => x.rejected).length).toBeGreaterThan(2)
   })
 
   it('ranges in order carry one decoder on: the frame after a range stays for the next', async () => {

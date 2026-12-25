@@ -12337,3 +12337,15 @@ real shots took no less time than the measurement's own spread.
 In Firefox 161 a question takes 100 ms without any look, 2 to 6 ms with the rhythm of before (one look at once, then every
 2 ms) and 2 to 5 ms with this one. An empty submission on a card that is gone raises no error in Chrome, Firefox or Safari's
 engine.
+
+**In Chrome an empty submission is the wrong message, found the same day while the ponyfill got its own version.** It stands in
+line behind the running work. At 64 of them on the Mac (Metal's limit for a queue), or 32 on Windows (`kMaxCommandAllocators` in
+Dawn's `d3d12/QueueD3D12.h`, read and not measured), the graphics process of the whole browser waits until that work is done, and
+pages of other sites stand still with it: for 0.44 s in Chromium 151 on the Mac, with a new wait every 40 ms behind a job of
+0.7 s. alpha.15 has this and reached no player. No test and no measurement of time showed it.
+
+Another `onSubmittedWorkDone()` is a message too and leaves nothing in line. Chrome gets that now, and only Firefox, which looks
+at a submission alone and allows 4,096, still gets the empty one. The looks go on until the answer comes, each a tenth of the
+time waited after the one before: 24 of them ended after some 85 ms, and longer work in Firefox was then as late as without any.
+The chains of three real shots, twelve rounds in turn on an RTX 5090 at a load of 50, against no looks: 0.81 of the time with
+either message, and 0.88 (empty submission) and 0.78 (question) of the processor time.

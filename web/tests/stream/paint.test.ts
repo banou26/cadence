@@ -23,7 +23,8 @@ const recordingDisplay = (events: string[] = [], transfers: number[] = []) => {
   device.createCommandEncoder = () => ({ ...encoder(), beginRenderPass: () => pass })
   r.g.device.createRenderPipelineAsync = async () => ({ getBindGroupLayout: vi.fn() }) as unknown as GPURenderPipeline
   const context = { configure() {}, unconfigure() {}, getCurrentTexture: () => ({ createView: vi.fn() }) }
-  vi.stubGlobal('navigator', { gpu: { getPreferredCanvasFormat: () => 'bgra8unorm' } })
+  // As in Firefox, so that no look for finished work takes one of the answers a test holds back.
+  vi.stubGlobal('navigator', { userAgent: 'Firefox/161.0', gpu: { getPreferredCanvasFormat: () => 'bgra8unorm' } })
   let canvases = 0
   vi.stubGlobal('OffscreenCanvas', function () {
     const slot = canvases++

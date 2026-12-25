@@ -130,6 +130,7 @@ describe('a browser whose reports are late', () => {
     // no look of ours may shorten the reads that are to show how late a report comes
     expect(submit.mock.calls.filter(([list]) => list.length)).toHaveLength(reads)
     expect(submit.mock.calls.slice(0, 3).every(([list]) => list.length === 1)).toBe(true)
+    expect(submit.mock.calls.some(([list]) => !list.length)).toBe(reads === 4)
     expect(buffer.destroy).toHaveBeenCalledOnce()
     expect(vi.getTimerCount()).toBe(0)
   })

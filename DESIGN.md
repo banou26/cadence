@@ -2023,9 +2023,10 @@ unless the difference a step on, a mean over 3 x 3 pixels, is smaller than the o
 24 codes it is unsure. What stands keeps the source frame's pixel. A place that the camera's move would fill
 from under the graphic, or from something unsure within six pixels of it, takes the pixel of a neighbour that shows it
 without a mark. A neighbour unlike the source frame over an eighth of these blocks lends nothing: that is a fade, a
-flash, a new drawing, or dense text over a fast camera. Where no frame shows the place it keeps the source frame's pixel,
-which is doubted where the picture there would change by over 16 codes. More than 16 doubted pixels in one of the gate's
-windows hold the output, also at a whole instant, where a camera on twos lies between two drawings.
+flash, a new drawing, or dense text over a fast camera. Where no frame shows the place it keeps the source frame's pixel.
+That pixel is doubted where the picture there would change by over 16 codes in the part of the instant's move beyond a pixel:
+nobody sees an edge that lies a pixel beside itself (web/NOTES.md, 26 Dec 2026). More than 16 doubted pixels in one of the
+gate's windows hold the output, also at a whole instant, where a camera on twos lies between two drawings.
 Where the neighbour on the instant's side lies over 24 px further along, each pixel that the camera alone would change by as
 much is doubted: ground beside a text then looks alike in place by chance and stood still in patches, and the text was shown
 a second time past these blocks.

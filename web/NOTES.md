@@ -12185,7 +12185,8 @@ fewer:
 - 24 codes and not 16. It holds 220 of the 4,506, but over such lines a window still has 30
   to 47 wrong pixels, also with a step that counts as two pixels at most and not three.
 
-With 16 codes no shown picture of those scenes has a wrong window.
+With 16 codes no shown picture of those scenes has a wrong window. (Since 26 December only the part of the move beyond a
+pixel counts, the last section.)
 
 A frame's neighbours are looked for among six on each side and no longer three, since under a slow
 camera three frames do not lie a pixel apart. A neighbour that far away can lend a place
@@ -12490,3 +12491,59 @@ What the first search says a shot allows at most does not tell which ones are wo
 had 0.45 percent, the least of all 18.
 
 The scenes `slime-ease` and `rezero-sway` keep two of the pans. They fail without the second search.
+
+## Pictures beside a credit that no frame shows, 26 December 2026
+
+In the three studied episodes 617 of 980 held pictures were held only for the place that a credit, or a figure that stands
+still, hides ("Still text at any time of a shot", above). Eight more shots of 0.5 to 3.2 seconds stayed original for it. Such a
+place keeps the source frame's pixel, so it shows the picture as far beside itself as the instant moves it: 0.4 of a step at
+most. The doubt counted all of that, also where it was half a pixel.
+
+Eight real camera moves got a graphic laid over them, so that the right picture is known at every instant. First the player
+showed every picture, without the doubt: small letters without an outline and with a soft one, and one large line. 3,063
+pictures, by how far the instant moves them:
+
+| Moved by up to | Pictures | Over 16 pixels in a window over 24 codes off | The same where an edge may lie a pixel beside itself |
+| ---: | ---: | ---: | ---: |
+| 0.75 px | 1,327 | 0 | 0 |
+| 1 px | 557 | 25 | 0 |
+| 1.5 px | 461 | 74 | 0 |
+| 2 px | 259 | 81 | 0 |
+| 2.5 px | 296 | 109 | 25 |
+| 4 px | 163 | 84 | 39 |
+
+Enlarged four times, nothing shows at 0.75 px. At 1 px there are a few specks in the hardest scene, thin dark lines on white
+behind white letters. At 1.5 px such lines are broken, and from 2 px on a halo shows around the letters.
+
+So nobody sees an edge that lies a pixel beside itself, and the doubt now counts only the part of the move beyond a pixel
+(`keep` in [render.wgsl](src/wgsl/render.wgsl)). A strong edge is still held from about 1.3 px on, a faint one later. A numpy model
+of the three passes, over nine of the moves with four kinds of text (small, outlined, with a wide soft glow, large):
+
+| Camera, a frame | Pictures | Held before | Held now |
+| ---: | ---: | ---: | ---: |
+| 1.7 to 2.4 px | 200 | 98 | 0 |
+| 4.9 to 5.3 px | 80 | 64 | 38 |
+| 6.8 to 8.9 px | 80 | 80 | 70 |
+
+Of the 252 pictures that are shown now 72 have over 16 pixels in a window over 24 codes off, at most 80. Where an edge may lie a
+pixel beside itself, none has over 8.
+
+The 26 moves of the three episodes in which such pictures were held, decided again:
+
+| Episode | Held beside what stands, in the moves that were smooth | Now | Moves that turned smooth |
+| --- | ---: | ---: | --- |
+| Mushoku Tensei S3 05 | 127 | 17 | 11:12 (2.0 s) |
+| Re:Zero S4 09 | 156 | 0 | 2:31 (3.2 s) |
+| Slime S4 07 | 334 | 57 | 1:43 (2.0 s), 1:47 (0.9 s), 3:25 (1.4 s) |
+
+None turned original, and five of Slime's stay original. The closing credits of Re:Zero, 144 of them held over one move of 7
+seconds, hold nothing now. 3,616 pictures of 25 moves were compared with the film as in the study: at most 16 pixels in a window
+are over 16 codes off, the limit there.
+
+Tried, and not taken:
+
+- No doubt up to a pixel right and down, and all of the move beyond that. It leaves 142 of the 360 pictures held and not 108. The
+  closing credits drift by about 3 px a frame, so every other picture of them lies 1.1 to 1.4 px beside itself.
+- More neighbours that lend, up to six on each side. In the closing credits of Slime S4 07 the place is hidden in all of them, since the
+  soft glow of the letters stands too.
+- What looks the same standing as moving goes along with the camera. It would free one or two of ten pictures there.

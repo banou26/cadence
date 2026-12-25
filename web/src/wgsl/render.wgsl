@@ -432,9 +432,9 @@ fn covered(x: i32, y: i32, shift: u32) -> bool {
 
 // The moved picture's fourth value where this changed it: 1 + the change the lead alone would make, for the checks, and
 // negative where no frame shows what the graphic hides and the picture there would have changed by over 16 codes: what the
-// neighbour differs by in place, in the part of the step made. An edge passes a pixel sooner than a long step ends, so a
-// step counts as three pixels at most. Negative too where the lead alone would change the pixel by as much and the neighbour
-// lies too far along to tell.
+// neighbour differs by in place, in the part of the step made beyond a pixel, since nobody sees an edge that lies a pixel
+// beside itself. An edge passes a pixel sooner than a long step ends, so a step counts as three pixels at most. Negative too
+// where the lead alone would change the pixel by as much and the neighbour lies too far along to tell.
 @compute @workgroup_size(16, 16)
 fn keep(@builtin(global_invocation_id) g: vec3u) {
   let x = i32(g.x);
@@ -464,7 +464,7 @@ fn keep(@builtin(global_invocation_id) g: vec3u) {
       found = true;
     }
     if (!found) {
-      let part = min(1.0, length(d) / clamp(step, 0.001, 3.0));
+      let part = min(1.0, (length(d) - 1.0) / clamp(step, 0.001, 3.0));
       doubt = doubt || abs(change(own.rgb, texel(plan.beside[0].layer, x, y))) * part > 4.0 * LEVEL;
     }
   }

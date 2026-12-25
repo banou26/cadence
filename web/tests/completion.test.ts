@@ -120,6 +120,8 @@ describe('making the browser look for finished work', () => {
 describe('a browser whose reports are late', () => {
   it.for([
     ['a single long first read', [100, 1, 1], 3, false],
+    ['three reads just quick enough', [29, 29, 29], 3, false],
+    ['one fast read of three', [1, 30, 30, 2], 4, true],
     ['a card that stays slow when the browser is made to look', [95, 100, 101, 88], 4, false],
     ['a report that comes once the browser looks', [55, 100, 100, 2], 4, true],
   ] as const)('%s', async ([, delays, reads, late]) => {

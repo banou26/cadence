@@ -44,7 +44,7 @@ type World = {
   flush?: () => Promise<void>
   lateOutput?: boolean
   planes?: { matrix?: string, transfer?: string, primaries?: string, fullRange?: boolean, height?: number,
-    width?: number, displayWidth?: number, visibleWidth?: number, badStride?: boolean, changeV?: boolean, changeOnce?: Set<number>,
+    width?: number, displayWidth?: number, visibleWidth?: number, visibleHeight?: number, badStride?: boolean, changeV?: boolean, changeOnce?: Set<number>,
     layout?: (planes: PlaneLayout[]) => void,
     copied?: (bytes: Uint8Array) => void }
   // In a sliding feed the decoder carries microsecond timestamps across appends.
@@ -130,7 +130,7 @@ function FakeDecoder(this: unknown, init: Init) {
         format: 'I420', colorSpace: { matrix: p.matrix ?? 'bt709', fullRange: p.fullRange ?? false,
           transfer: p.transfer ?? null, primaries: p.primaries ?? null },
         displayWidth: p.displayWidth ?? p.width ?? 1920, displayHeight: p.height ?? 1080,
-        visibleRect: { x: 0, y: 0, width: p.visibleWidth ?? p.width ?? 1920, height: p.height ?? 1080 },
+        visibleRect: { x: 0, y: 0, width: p.visibleWidth ?? p.width ?? 1920, height: p.visibleHeight ?? p.height ?? 1080 },
       })
       let reads = 0
       f.copyTo = async (dest: Uint8Array, opts?: VideoFrameCopyToOptions) => {
@@ -494,7 +494,7 @@ describe('the native planes of an 8 bit frame', () => {
   it('refuses an opaque frame, other colour or shape, or unexpected plane layout', async () => {
     expect((await one({ matrix: 'smpte170m', transfer: 'smpte170m', primaries: 'smpte170m' })).verdict).toBe('frames')
     for (const p of [undefined, { matrix: 'bt2020-ncl' }, { fullRange: true }, { height: 1078 }, { badStride: true },
-      { displayWidth: 1440 }, { displayWidth: 1920, visibleWidth: 1918 }, { transfer: 'pq' }, { primaries: 'bt2020' }]) {
+      { displayWidth: 1440 }, { displayWidth: 1920, visibleWidth: 1918 }, { visibleHeight: 1078 }, { transfer: 'pq' }, { primaries: 'bt2020' }]) {
       expect(await one(p)).toEqual({ sizes: [], verdict: 'refused' })
     }
   })
@@ -584,15 +584,15 @@ describe('one decoder and upload buffer across analysis passes', () => {
     expect([world.made, world.closed, world.open, card.live.size]).toEqual([2, 2, 0, 0])
   })
 
-  it.for([false, true])('converts both native outputs together except when timing luma alone (timed=%s)', async (timed) => {
+  it.for([false, true])('converts both native outputs together unless luma is to have a pass of its own (separate=%s)', async (separate) => {
     world = fresh({ planes: {} })
     const card = onCard()
     const seen: GPUBuffer[] = []
-    const src = await frameSource(card.gpu, feed, { native: true, timed, onCard: (_, rgb) => { seen.push(rgb) } })
+    const src = await frameSource(card.gpu, feed, { native: true, separate, onCard: (_, rgb) => { seen.push(rgb) } })
     try {
       const scan = await src.range(0, 2)
       for (const frame of scan.luma) frame.destroy()
-      const count = timed ? 6 : 3
+      const count = separate ? 6 : 3
       expect([new Set(scan.luma).size, card.submits(), card.dispatches()]).toEqual([3, count, count])
       const paint = await src.range(3, 3, 'card')
       expect([paint.luma, card.submits(), card.dispatches()]).toEqual([[], count + 1, count + 1])

@@ -4,7 +4,6 @@ import type { Row } from './host.ts'
 
 import { gpuWait } from '../completion.ts'
 import { bind, pipeline, storage, uniform } from '../device.ts'
-import { stamps } from '../pace.ts'
 import { H, W } from '../host.ts'
 import arithmetic from '../wgsl/arithmetic.wgsl?raw'
 import rgbaWgsl from '../wgsl/rgba.wgsl?raw'
@@ -21,8 +20,8 @@ export type Options = ReadOptions & {
   spareLuma32?: GPUBuffer[]
   /** Read native I420 planes. The card consumer gets the converted RGBA16 buffer. */
   native?: boolean
-  /** Keep luma in a separate pass to measure it alone (timestamp queries, where the device has them). */
-  timed?: boolean
+  /** Make native luma in a pass of its own, as for RGBA frames. Only the comparison of the two conversions asks for it. */
+  separate?: boolean
   /** Checked bytes, RGBA or native I420. The reader may overwrite them on return unless the consumer replaces slot.data. */
   into?: (n: number, bytes: Uint8Array, row: Row, kind: Kind, slot?: WritableFrame) => void
   /** each frame handed on, once its RGBA is in this source's buffer on the card: a caller on the same device may copy it
@@ -60,15 +59,13 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
   const { device } = g
   const makeLuma = options.luma !== false
   if (options.display && (makeLuma || !options.native)) throw new Error('Display reads cannot supply analysis buffers.')
-  const fused = !!options.native && makeLuma && !options.timed
+  const fused = !!options.native && makeLuma && !options.separate
   const pipe = makeLuma && !fused ? await pipeline(device, 'rgba', arithmetic + '\n' + rgbaWgsl) : undefined
   const web = options.native && feed.planes ? undefined : frameReader(feed, options, options.native ? 'i420' : 'rgba')
   const reader: FrameReader = web ?? feed.planes!(feed, options)
   const native = options.native ? await i420On(g, feed.depth, fused, sourceSize(feed.config), options.display, options.display?.compact)
     .catch((error: unknown) => { reader.close(); throw error }) : undefined
   const unit = pipe && storage(device, UNIT)
-  const clock = pipe && options.timed && g.timestamps ? stamps(device) : undefined
-  const timings: Promise<void>[] = []
   const input = !native && (pipe || options.onCard) ? storage(device, FRAME_BYTES) : undefined
   const rows = new Map<string, GPUBuffer>()
   const rowBuffer = (row: Row) => {
@@ -77,21 +74,14 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
     return rows.get(key)!
   }
 
-  const toLuma = pipe && (async (pixels: GPUBuffer, row: Row, luma: GPUBuffer, t: Stages) => {
-    const slot = clock && await reader.untilClosed(clock.take())
+  const toLuma = pipe && ((pixels: GPUBuffer, row: Row, luma: GPUBuffer) => {
     const encoder = device.createCommandEncoder()
-    const pass = encoder.beginComputePass(slot ? { timestampWrites: slot.writes } : undefined)
+    const pass = encoder.beginComputePass()
     pass.setPipeline(pipe)
     pass.setBindGroup(0, bind(device, pipe, [pixels, unit, rowBuffer(row), luma]))
     pass.dispatchWorkgroups(Math.min(65535, Math.ceil(W * H / 2 / 256)), Math.ceil(W * H / 2 / 256 / 65535))
     pass.end()
-    slot?.encode(encoder)
     device.queue.submit([encoder.finish()])
-    if (slot) {
-      const timing = slot.read().then(([a, b]) => { if (b >= a) t.lumaGpu += Number(b - a) / 1e6 })
-      void timing.catch(() => undefined)
-      timings.push(timing)
-    }
   })
 
   /** Frames first .. last. A function keeps selected RGBA textures beside the luma. With `card`, upload the
@@ -137,7 +127,7 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
         const pixels = native ? native.convert(bytes, undefined, fused ? frame : undefined) : input!
         if (!native) device.queue.writeBuffer(pixels, 0, bytes)
         if (typeof keep === 'function') {
-          if (toLuma) await toLuma(pixels, row, frame!, t)
+          toLuma?.(pixels, row, frame!)
           if (keep(n)) {
             const texture = device.createTexture({ size: [W, H], format: native ? 'rgba16uint' : 'rgba8unorm', usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC })
             rgba.set(n, texture)
@@ -153,11 +143,10 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
       }, t)
       if (mode !== 'draw' || read.verdict !== 'frames') {
         const l0 = performance.now()
-        await reader.untilClosed(Promise.all([gpuWait(device, device.queue.onSubmittedWorkDone()), ...timings.splice(0)]))
+        await reader.untilClosed(gpuWait(device, device.queue.onSubmittedWorkDone()))
         t.luma += performance.now() - l0
       }
     } catch (error) {
-      timings.length = 0
       drop()
       throw error
     }

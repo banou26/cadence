@@ -53,11 +53,10 @@ export type ReadOptions = {
 
 /** Where a range's time went, ms: waiting for the decoder, copyTo of whole frames, the check (the second read and the
  * comparison), the luma made on the card (the frame written and the pass submitted, and the range's work done at its
- * end; `lumaGpu` the passes on the GPU's clock, when timed), and the wall time; frames out of the decoder and whole
- * reads. */
-export type Stages = { decode: number, copy: number, check: number, luma: number, lumaGpu: number, wall: number, frames: number, reads: number }
+ * end), and the wall time; frames out of the decoder and whole reads. */
+export type Stages = { decode: number, copy: number, check: number, luma: number, wall: number, frames: number, reads: number }
 
-export const stages = (): Stages => ({ decode: 0, copy: 0, check: 0, luma: 0, lumaGpu: 0, wall: 0, frames: 0, reads: 0 })
+export const stages = (): Stages => ({ decode: 0, copy: 0, check: 0, luma: 0, wall: 0, frames: 0, reads: 0 })
 
 /** What a range came to: `frames` (every frame of it passed the check and was handed to `take`) or `refused` (some
  * frame could not be had right within the tries: the frames handed to `take` must then be dropped, and the range is not

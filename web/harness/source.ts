@@ -82,8 +82,8 @@ const compareScans = async (g: Gpu, depth: 8 | 10, bytes: Uint8Array) => {
   const full: GPUBuffer[] = []
   let rgb: GPUBuffer
   let linking = false
-  const source = (timed: boolean) => frameSource({ ...g, timestamps: false }, feed, {
-    native: true, timed, onCard: (_, buffer, kind) => {
+  const source = (separate: boolean) => frameSource(g, feed, {
+    native: true, separate, onCard: (_, buffer, kind) => {
       rgb = buffer
       if (linking) full.push(shadow.luma32(buffer, kind))
     },
@@ -516,7 +516,7 @@ export const sourceRun = async (clip: string, accel: HardwareAcceleration, power
   src.close()
   const answer = {
     clip, accel, power, kind, info: g.info, ranges: ranges.length, handed, refused, refusedRanges: refusedRanges.slice(0, 50), passes, rejected, flushed,
-    seconds, stages: t, perFrame: Object.fromEntries((['wall', 'decode', 'copy', 'check', 'luma', 'lumaGpu'] as const).map((k) => [k, t[k] / Math.max(1, t.reads)])),
+    seconds, stages: t, perFrame: Object.fromEntries((['wall', 'decode', 'copy', 'check', 'luma'] as const).map((k) => [k, t[k] / Math.max(1, t.reads)])),
     judged: obs.tally(), uncaptured: [...g.uncaptured],
   }
   await post(`source/${label}.json`, JSON.stringify(answer))

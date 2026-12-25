@@ -105,7 +105,7 @@ const ownShot = async (power: Power, clip: string, accel: HardwareAcceleration, 
       if (need >= read) {
         const got = await src.range(first + read, first + need)
         for (const b of got.luma) b.destroy()
-        for (const key of ['decode', 'copy', 'check', 'luma', 'lumaGpu', 'wall', 'frames', 'reads'] as const) ms[key] += got.ms[key]
+        for (const key of ['decode', 'copy', 'check', 'luma', 'wall', 'frames', 'reads'] as const) ms[key] += got.ms[key]
         if (got.verdict !== 'frames') refused++
         read = need + 1
         await Promise.all(pending.splice(0))
@@ -204,7 +204,7 @@ export const renderTime = async (power: Power, set: string, number: number, clip
   return {
     set, number, power, clip, accel, repeat, info: run.g.info, frames: run.frames, outputs: run.outputs, refused: run.refused,
     wallPerFrame: per(run.wall, run.frames), gpuPerOutput: gpu, gpuPerFrame: per(Object.values(run.settled.gpu).reduce((a, b) => a + b, 0), run.frames),
-    source: Object.fromEntries((['wall', 'decode', 'copy', 'check', 'luma', 'lumaGpu'] as const).map((k) => [k, per(run.source[k], run.frames)])),
+    source: Object.fromEntries((['wall', 'decode', 'copy', 'check', 'luma'] as const).map((k) => [k, per(run.source[k], run.frames)])),
     submits: run.settled.submits, awaited: run.settled.awaited, longestSubmit: run.settled.longestSubmit, longestGpu: run.settled.longestGpu,
     longestJob: run.settled.longestJob, uncaptured: [...run.g.uncaptured],
   }

@@ -125,9 +125,16 @@ describe('AUTO, the live player\'s: no step back beside a held output', () => {
   it('goes on from the output held for it', () => {
     expect([heldAt(5.2, camera(3)), heldAt(2.8, camera(3))]).toEqual([[4.4, 4.8, 5.2], [2.8, 3.2, 3.6]])
   })
-  it('reads it at the corners: a zoom', () => {
-    const zoom = track((n) => { const s = 1 + 0.01 * (n - n % 2); return [s, 0, 959.5 * (1 - s), 0, s, 539.5 * (1 - s), 0, 0, 1] })
-    expect(heldAt(5.2, zoom)).toEqual([4.8, 5.2])
+  it('reads it at every corner, and one is enough: a pan straight down, a zoom about the middle or about a corner that stays in place', () => {
+    const down = track((n) => [1, 0, 0, 0, 1, 4 * (n - n % 2), 0, 0, 1])
+    const zoom = (x: number, y: number) => track((n) => { const s = 1 + 0.01 * (n - n % 2); return [s, 0, x * (1 - s), 0, s, y * (1 - s), 0, 0, 1] })
+    for (const how of [down, zoom(959.5, 539.5), zoom(0, 0), zoom(1919, 1079)]) expect(heldAt(5.2, how)).toEqual([4.8, 5.2])
+  })
+  it('leaves the turn of a camera alone, before and after which its smooth way lies at the same place', () => {
+    for (const by of [-0.01, 0.01]) {
+      const turn = track((n) => { const s = 1.5 + by * (13 - Math.abs(n - 13)); return [s, 0, 959.5 * (1 - s), 0, s, 539.5 * (1 - s), 0, 0, 1] })
+      expect([heldAt(12.8, turn), heldAt(13.2, turn)]).toEqual([[12.8], [13.2]])
+    }
   })
   it('only over half a pixel', () => {
     // 4.8 lies 0.3 of a frame past the middle of the hold

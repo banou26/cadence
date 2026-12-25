@@ -236,7 +236,8 @@ const stepsBack = (track: Track, curve: Curve, from: number, to: number, held: n
   return toTrack(sample(track, from, curve), c).some((q, i) => {
     const [x, y] = c[i]!, [u, v] = apply(next, q), [r, s] = apply(stands, q)
     const [dx, dy] = held === from ? [u - r, v - s] : [r - x, s - y], along = dx * (u - x) + dy * (v - y)
-    return along < 0 && along * along > STEP_BACK * STEP_BACK * ((u - x) * (u - x) + (v - y) * (v - y))
+    // where the camera turns, the way between two outputs can be rounding alone, with any sign
+    return along < -1e-6 && along * along > STEP_BACK * STEP_BACK * ((u - x) * (u - x) + (v - y) * (v - y))
   })
 }
 

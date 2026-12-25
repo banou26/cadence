@@ -1311,7 +1311,9 @@ What lies beside a held output is held with it where the picture would step back
 a pixel between the two. A camera on twos or threes gets a smooth way through the middle of
 its holds, but a held output shows its drawing where that stands. The smooth output before it
 can already be further along, and the one after it not yet as far (web/NOTES.md, 26 Dec 2026).
-The fallback counts these outputs too.
+The fallback counts those of them that lie between two drawings. A section of a long pan that
+stays original beside a smooth one is not looked at: in three episodes that happened at two of
+13 joins, both on a camera that moves at every drawing.
 
 For the cut detector, round each weighted channel and add in RGB order in float32 before
 averaging the four lumas in row order. Regrouping the twelve terms can move a block across

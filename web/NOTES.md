@@ -12496,8 +12496,8 @@ The scenes `slime-ease` and `rezero-sway` keep two of the pans. They fail withou
 
 In the three studied episodes 617 of 980 held pictures were held only for the place that a credit, or a figure that stands
 still, hides ("Still text at any time of a shot", above). Eight more shots of 0.5 to 3.2 seconds stayed original for it. Such a
-place keeps the source frame's pixel, so it shows the picture as far beside itself as the instant moves it: 0.4 of a step at
-most. The doubt counted all of that, also where it was half a pixel.
+place keeps the source frame's pixel, so it shows the picture as far beside itself as the instant moves it: about 0.4 of a step, up
+to half of one on twos and threes. The doubt counted all of that, also where it was half a pixel.
 
 Eight real camera moves got a graphic laid over them, so that the right picture is known at every instant. First the player
 showed every picture, without the doubt: small letters without an outline and with a soft one, and one large line. 3,063
@@ -12538,7 +12538,7 @@ The 26 moves of the three episodes in which such pictures were held, decided aga
 
 None turned original, and five of Slime's stay original. The closing credits of Re:Zero, 144 of them held over one move of 7
 seconds, hold nothing now. 3,616 pictures of 25 moves were compared with the film as in the study: at most 16 pixels in a window
-are over 16 codes off, the limit there.
+are over 24 codes off, the limit there.
 
 Tried, and not taken:
 
@@ -12562,8 +12562,8 @@ Counted from the decisions, at the corners of the picture, against the way the s
 | Re:Zero S4 09 and Slime S4 07, alpha.17 | 116 | 38 | 10:08 (3.7 px), 10:16 (6.5 px), 3:43 (2.2 px) | 6 |
 | Mushoku Tensei S3 05 | 44 | 15 | none | 0 |
 | Seven reference episodes, their readings decided as the live player does | 254 | 73 | 3 moves | 4 |
-| `over-credits` | 1 | 1 | 5 times in its first 0.4 s (0.3 to 1.3 px) | 4 |
+| `over-credits` | 1 | 1 | 4 times in its first 0.4 s (up to 1.4 px) | 4 |
 
 What lies beside a held output is now held with it where the picture would step back by over half a pixel, and so on from there
-(`noStepBack` in [policy.ts](src/gate/policy.ts)). The fallback counts it too: at 10:16 of Re:Zero 17 of 28 pictures would be held, so
-that move of 1.4 seconds plays as the original.
+(`noStepBack` in [policy.ts](src/gate/policy.ts)). The fallback counts it too: at 10:16 of Re:Zero 16 of the 28 pictures between
+drawings would be held, so that move of 1.4 seconds plays as the original. Played again, none of these moves steps back.

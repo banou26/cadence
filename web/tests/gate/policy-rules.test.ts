@@ -7,7 +7,7 @@ import type { Edge, Input, Judged, Policy } from '../../src/gate/policy.ts'
 
 import { describe, expect, it } from 'vite-plus/test'
 
-import { causal, DEFAULT, decide } from '../../src/gate/policy.ts'
+import { AUTO, causal, DEFAULT, decide } from '../../src/gate/policy.ts'
 import { chooseOf } from './policy-model.ts'
 
 const zero: Counts = {
@@ -92,6 +92,21 @@ describe('made_up: the write delay and the hold after the fact', () => {
     expect(heldT(one)).toEqual([-0.3, 0.3])
     const two = same(5, shotAt(ts, { 1: { drag: [6, 50] }, 3: { drag: [6, 50] } }), all({ dragEverywhere: true }))
     expect(heldT(two)).toEqual([-0.3, 0.3, 1.7, 2.3])
+  })
+})
+
+describe('AUTO, the live player\'s: each change read alone, and taken back only next to another', () => {
+  it('leaves a new pose alone, also one at every second or third change', () => {
+    for (const at of [[4.8], [4.8, 6.8], [4.8, 7.6, 10.8]]) {
+      const outs = shot(Object.fromEntries(at.map((t) => [t, { drag: [40, 50] }])))
+      expect([at, heldT(decide({ count: F }, outs, AUTO))]).toEqual([at, []])
+      expect(heldT(decide({ count: F }, outs, all())).length).toBeGreaterThan(0)
+    }
+  })
+  it('holds what goes back twice in a row, however little of the shot that is', () => {
+    const outs = shot({ 4.8: { drag: [6, 50] }, 5.6: { drag: [6, 50] }, 8.8: { drag: [0, 900] }, 12.8: { drag: [40, 50] } })
+    expect(heldT(decide({ count: F }, outs, AUTO))).toEqual([3.6, 4.4, 4.8, 5.2, 5.6, 6.4])
+    expect(decide({ count: F }, outs, all()).held).toEqual([])
   })
 })
 

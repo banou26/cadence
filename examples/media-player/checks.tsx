@@ -69,7 +69,7 @@ export const Checks = ({ options, change }: { options: CadenceChecks, change: (c
           onChange={(e) => change({ ...options, fallback: e.currentTarget.checked })} />
           Keep the original shot above the skipped frame limit
         </label>
-        <label><input type="checkbox" checked={options.dragEverywhere ?? false} disabled={action('dragged') !== 'skip'}
+        <label><input type="checkbox" checked={options.dragEverywhere ?? true} disabled={action('dragged') !== 'skip'}
           onChange={(e) => change({ ...options, dragEverywhere: e.currentTarget.checked })} />
           Check reversals at every frame change
         </label>

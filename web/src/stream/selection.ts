@@ -3,7 +3,7 @@ import type { Shot } from '../record/index.ts'
 import type { CadenceMode, Picture } from './messages.ts'
 
 import { limitText, pyPercent } from '../gate/moved.ts'
-import { allOf, decideShot, DEFAULT } from '../gate/policy.ts'
+import { allOf, AUTO, decideShot } from '../gate/policy.ts'
 import { inputsOf } from '../record/index.ts'
 import { instantsOf } from '../record/timeline.ts'
 
@@ -20,11 +20,11 @@ const checks = (mode: Exclude<CadenceMode, 'original' | 'auto'>): Policy | 'whol
   if (mode === 'strict') return 'whole'
   if (mode === 'keep') return { ...allOf('keep'), shotErrorShare: 1 }
   return {
-    edge: mode.edge ?? DEFAULT.edge, blob: mode.blob ?? DEFAULT.blob, stuck: mode.stuck ?? DEFAULT.stuck,
-    torn: mode.torn ?? DEFAULT.torn, carried: mode.carried ?? DEFAULT.carried, dragged: mode.dragged ?? DEFAULT.dragged,
-    edgeDeep: mode.edgeDepth ?? DEFAULT.edgeDeep,
-    heldShare: mode.fallback === false ? Infinity : share(mode.heldPercent) ?? DEFAULT.heldShare,
-    dragEverywhere: mode.dragEverywhere ?? DEFAULT.dragEverywhere,
+    edge: mode.edge ?? AUTO.edge, blob: mode.blob ?? AUTO.blob, stuck: mode.stuck ?? AUTO.stuck,
+    torn: mode.torn ?? AUTO.torn, carried: mode.carried ?? AUTO.carried, dragged: mode.dragged ?? AUTO.dragged,
+    edgeDeep: mode.edgeDepth ?? AUTO.edgeDeep,
+    heldShare: mode.fallback === false ? Infinity : share(mode.heldPercent) ?? AUTO.heldShare,
+    dragEverywhere: mode.dragEverywhere ?? AUTO.dragEverywhere, dragTwice: AUTO.dragTwice,
     frameErrorShare: share(mode.frameErrorPercent), shotErrorShare: share(mode.shotErrorPercent),
     reversedShare: share(mode.reversedPercent),
   }

@@ -7,7 +7,7 @@ import { chromium } from 'playwright'
 import { expect, it } from 'vite-plus/test'
 
 import { attemptOf, attemptsOf, parse, stringify } from '../../harness/record.ts'
-import { decide, DEFAULT } from '../../src/gate/policy.ts'
+import { AUTO, decide } from '../../src/gate/policy.ts'
 import { recordOf } from '../cases.ts'
 import { rig, writeResult } from '../rig.ts'
 
@@ -47,7 +47,7 @@ it.skipIf(!have)('the tab gate with the record’s tracks and tau fixed, its rea
         if (native) expect(out.results[i]).toMatchObject({ kind: { format: 'I420', native: true } })
         if (!config) expect(s.verdict).toBe(ref.verdict)
         // the readings as they were packed give the gate's own decision
-        const again = attemptOf(measured, s), d = decide(again, again.inputs, DEFAULT)
+        const again = attemptOf(measured, s), d = decide(again, again.inputs, AUTO)
         expect(d.verdict).toBe(s.verdict)
         if (s.moved) expect(d.held.map(({ k, t, why }) => ({ k, t, why }))).toEqual(s.moved.held ?? [])
       }

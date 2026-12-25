@@ -2,7 +2,8 @@ import type { CadenceMode } from '../../src/stream/messages.ts'
 import type { Reading, Shot } from '../../src/record/index.ts'
 
 import { expect, it } from 'vite-plus/test'
-import { outputsIn } from '../../src/record/index.ts'
+import { decideShot, DEFAULT } from '../../src/gate/policy.ts'
+import { inputsOf, outputsIn } from '../../src/record/index.ts'
 import { instantsOf } from '../../src/record/timeline.ts'
 import { playbackShot, selectionOf, selectShot } from '../../src/stream/selection.ts'
 import { films } from '../cases.ts'
@@ -136,18 +137,18 @@ it('checks a percentage of unsupported pixels separately for one frame and the s
   expect(selectShot(s, 0, { ...custom, heldPercent: 0, fallback: false })?.moved?.held).toHaveLength(1)
 })
 
-it('allows exact reversal limits per shot and per change, with and without a second pass', () => {
+it('allows exact reversal limits per shot and per change, each change alone or only in a shot over the limit', () => {
   const s = attempt([])
   const r = s.moved!.readings!
-  r.changes = [[4, 100, 3]]
+  r.changes = [[4, 100, 3], [5, 100, 3]]
   expect(selectShot(s, 0, { reversedPercent: 3 })?.moved?.held).toEqual([])
-  expect(selectShot(s, 0, { reversedPercent: 2.99 })?.moved?.held).toHaveLength(4)
+  expect(selectShot(s, 0, { reversedPercent: 2.99 })?.moved?.held).toHaveLength(6)
   expect(selectShot(s, 0, { reversedPercent: 2.99, dragged: 'shot' })).toBeUndefined()
   expect(selectShot(s, 0, { reversedPercent: 2.99, dragged: 'keep' })?.moved?.held).toEqual([])
-  r.changes = [[4, 100, 29], [8, 200, 0]]
-  expect(selectShot(s, 0, {})?.moved?.held).toEqual([])
-  expect(selectShot(s, 0, { dragEverywhere: true })?.moved?.held).toHaveLength(4)
-  expect(selectShot(s, 0, { dragEverywhere: true, reversedPercent: 29 })?.moved?.held).toEqual([])
+  r.changes = [[4, 100, 29], [5, 100, 29], [8, 400, 0]]
+  expect(selectShot(s, 0, {})?.moved?.held).toHaveLength(6)
+  expect(selectShot(s, 0, { dragEverywhere: false })?.moved?.held).toEqual([])
+  expect(selectShot(s, 0, { reversedPercent: 29 })?.moved?.held).toEqual([])
 })
 
 it('keeps a checked pan despite both independent motion and unsupported pixels only on explicit override', () => {
@@ -190,10 +191,23 @@ it('refuses in Strict a shot taken back over all its changes, though no change a
 const records = films()
 const custom = { edge: 'keep', stuck: 'shot', dragged: 'shot', torn: 'skip', blob: 'skip', carried: 'keep', edgeDepth: 12, fallback: false } as const
 
+it('decides the 283 attempts of seven episodes by the reference\'s policy as the reference did', () => {
+  let attempts = 0
+  for (const s of records.flatMap((film) => film.shots)) {
+    const m = s.moved ?? s.tried
+    if (!m) continue
+    attempts++
+    const count = s.frames[1] - s.frames[0] + 1, inputs = inputsOf(m.readings!, instantsOf(s.frames[0], s.first, s.outputs, [2, 5]), count)
+    const got = decideShot({ count, tau: m.readings!.tau!, inputs }, DEFAULT)
+    expect(got.verdict === 'moved' ? got.held.map(({ k, t, why }) => ({ k, t, why })) : undefined).toEqual(s.moved?.held)
+  }
+  expect(attempts).toBe(283)
+})
+
 it.for([
-  ['auto', 241, 915], [{}, 241, 915], ['strict', 179, 0], ['keep', 266, 0], [keepChecks, 266, 0], ['original', 0, 0],
-  [{ edgeDepth: 1 }, 237, 1652], [custom, 202, 36],
-] as const)('decides the 283 attempts of seven episodes as the reference did, %j', ([mode, converted, skipped]) => {
+  ['auto', 241, 915], [{}, 254, 1215], ['strict', 179, 0], ['keep', 266, 0], [keepChecks, 266, 0], ['original', 0, 0],
+  [{ edgeDepth: 1 }, 250, 1920], [custom, 202, 36],
+] as const)('decides them again in another mode, %j', ([mode, converted, skipped]) => {
   let attempts = 0, moved = 0, held = 0
   for (const film of records) {
     for (const s of film.shots) {
@@ -201,8 +215,6 @@ it.for([
       attempts++
       const offset = s.frames[0] > 0 ? 1 : 0
       const got = selectShot({ ...s, frames: [s.frames[0] - offset, s.frames[1] - offset] }, offset, mode)
-      // The reference made these records with the default policy. Its decisions, instants and words are in them.
-      if (typeof mode === 'object' && !Object.keys(mode).length) expect(got?.moved?.held).toEqual(s.moved?.held)
       if (!got) continue
       moved++
       held += got.moved!.held!.length

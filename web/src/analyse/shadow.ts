@@ -37,7 +37,7 @@ import { attempt, attemptBytes, inputOf, kindOf } from '../gate/attempt.ts'
 import { NO_GRID, NO_NOISE, orderOn, tabTable } from '../gate/evidence.ts'
 import { AUTO_CARRY } from '../gate/holds.ts'
 import { apartOf, apartShare, AUTO_SHARE, colourMotion, extraAttempt, GRAPHIC, leadOf, looksOf, orderOf, SAMPLE, sharesOf, sharesPlan, speedOf, stepBetween, stepOf } from '../gate/order.ts'
-import { DEFAULT } from '../gate/policy.ts'
+import { AUTO } from '../gate/policy.ts'
 import { matrixOf, moves } from '../record/track.ts'
 import { packerFor } from '../gate/submits.ts'
 import { chainsValue, h64, tapHashes, tapOn, tapRead, tapStage, tapTaken, tapTrackOps, trackValue } from '../stages.ts'
@@ -218,7 +218,7 @@ export const ANOTHER_KIND = 'the fourth read\'s frames came in another kind than
  * the card, the engine or the read; `unreadable` the fourth read refused or short; `kind` its frames in another kind. */
 export type GateEnd = 'judged' | 'behind' | 'deadline' | 'left' | 'failed' | 'unreadable' | 'kind'
 /** The tab's own gate of a shot the order sent on: its end, verdict and words (`why`: 'moved', `refused: <the
- * reference's words>`, or `not judged: <words>`); under the policy (src/gate/policy.ts DEFAULT) every output held with
+ * reference's words>`, or `not judged: <words>`); under the policy (src/gate/policy.ts AUTO) every output held with
  * its instant, check and words, and whether it fell back;
  * the outputs scored, those of them with a row (between source frames) and every output between source frames up to
  * the stop, as counts; the third read's kind (every frame of the fourth read was of it when `judged`: a frame of
@@ -317,7 +317,7 @@ const entryOf = (span: GateAsk['span'], shot: MovedShot, r: Attempt): Shot => {
 /** (slice 6, step 8b) The tab's gate of one shot (`count` frames, the file's frame `first` its frame 0), as linked
  * (`m`), on `g`: the deadline and the time guard first (`ask.due`, `ask.inTime`: not run, nothing asked), then the room
  * asked (`ask.room`) for the bytes the attempt will allocate (src/gate/attempt.ts `attemptBytes`, over F32_FRAME,
- * rounded up), the attempt under the policy DEFAULT on the fourth read (`read`, `abandon`: `fourthRead`), `wanted`
+ * rounded up), the attempt under the policy AUTO on the fourth read (`read`, `abandon`: `fourthRead`), `wanted`
  * and the deadline asked before each range and submit, `pace` the player's word, `costs` the device's; the room given
  * back on every end. Never throws but what `ask` throws. `make` and `every`: tests. */
 export const gateShot = async (o: {
@@ -332,7 +332,7 @@ export const gateShot = async (o: {
   const d: Device = m.kind.native
     ? { g: o.g, source: 'reference', table: units16(), sourceSize: o.sourceSize }
     : { g: o.g, source: 'tab', repair: repairOf(m.kind) }
-  const options = { fill: 'own' as const, policy: DEFAULT, submitMs: ask.submitMs, card: { readingsOnly: true, byStrength: true } }
+  const options = { fill: 'own' as const, policy: AUTO, submitMs: ask.submitMs, card: { readingsOnly: true, byStrength: true } }
   const estimate = attemptBytes(d, shot, options).bytes
   const room = Math.ceil(estimate / F32_FRAME)
   const kept = { kind: m.kind, moving: k.moving, proofs: k.proofs, room: 0, bytes: { estimate, reported: 0 } }

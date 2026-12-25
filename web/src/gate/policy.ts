@@ -9,7 +9,7 @@ import type { Counts, Decision, Output, Row, Running, Scores } from './moved.ts'
 
 import { IDENTITY } from '../host.ts'
 import { nearest } from '../record/timeline.ts'
-import { closes } from './drag.ts'
+import { callsOf } from './drag.ts'
 import {
   BLOB, BORDER, CARRIED, DOOR, DRAGGED, draggedSays, gainSays, JUDGED, limitText, PATCHES, PERSIST, pyFixed, pyPercent, pySum, rowOf,
   scoresOf, shownOf, START, TORN, TORN_ONCE, WHOLE, wholeSays, WINDOW,
@@ -41,10 +41,12 @@ export type Act = 'keep' | 'skip' | 'shot'
  * The fill at the edge (cli `fill`: the frame's own edge or the neighbours') and the hold of the track at its end knots
  * (cli `ends`) change PIXELS, not this decision: they are the renderer's and the track's (step 10), not read here.
  * The reference's `held_run` (a run of held outputs that falls back) is never on there and is not ported: `run` is
- * reported. For a custom display, `frameErrorShare` replaces the local blob count with the unsupported
+ * reported. `dragTwice` (the live player): a change read alone counts only where the one before or after it is taken back
+ * too. What moves with the wrong track goes back at every change, a new pose of a figure on twos or threes only at its
+ * own. For a custom display, `frameErrorShare` replaces the local blob count with the unsupported
  * share of one output. `shotErrorShare` and `reversedShare` replace the mean and motion limits independently. */
 export type Policy = Readonly<Record<Check, Act> & {
-  edgeDeep: number, heldShare: number, dragEverywhere: boolean,
+  edgeDeep: number, heldShare: number, dragEverywhere: boolean, dragTwice?: boolean,
   frameErrorShare?: number, shotErrorShare?: number, reversedShare?: number,
 }>
 
@@ -60,6 +62,8 @@ export const DEFAULT: Policy = {
   edge: 'skip', blob: 'skip', stuck: 'skip', torn: 'skip', carried: 'skip', dragged: 'skip', edgeDeep: 8,
   heldShare: 0.5, dragEverywhere: false,
 }
+/** What the live player decides by: the reference's, with every change of source frame read alone. */
+export const AUTO: Policy = { ...DEFAULT, dragEverywhere: true, dragTwice: true }
 
 /** Every check with the same act, and no fallback. */
 export const allOf = (act: Act): Policy => ({ ...DEFAULT, ...(Object.fromEntries(CHECKS.map((c) => [c, act])) as Record<Check, Act>), heldShare: Infinity })
@@ -220,6 +224,13 @@ export const decide = (shot: { count: number, tau?: number }, outputs: readonly 
 const attemptOf = (count: number, tau: number, outputs: readonly Input[], p: Policy, local: boolean): Judged => {
   const holds = skips(p)
   const ns = outputs.map((o) => nearest(o.t, count))
+  // the changes read alone, by the output each closes at: the words of one taken back
+  const calls = local ? callsOf(ns) : []
+  const says = calls.map((k) => {
+    const { drag, fault } = outputs[k]!
+    return drag && !fault ? takenSays(drag[0], drag[1], p.reversedShare) : undefined
+  })
+  const back = new Map(calls.map((k, i) => [k, p.dragTwice && !says[i - 1] && !says[i + 1] ? undefined : says[i]]))
   const aside: Row[] = [], held: Held[] = []
   let rows: Row[] = [], state: Running = START, dragged = 0, judged = 0, edge: string | undefined, at: number | undefined
   let patch: ReturnType<typeof patchFor>
@@ -236,8 +247,8 @@ const attemptOf = (count: number, tau: number, outputs: readonly Input[], p: Pol
       dragged += o.drag[0]
       judged += o.drag[1]
     }
-    if (local && closes((j) => ns[j]!, k)) {
-      const why = o.drag && !o.fault ? takenSays(o.drag[0], o.drag[1], p.reversedShare) : undefined
+    if (back.has(k)) {
+      const why = back.get(k)
       const m = ns[k - 1]!
       taken = why === undefined ? undefined : { m, why }
       // made_up's `gone`, `put` and `unshow`: frame m's outputs shown so far are held now, in order

@@ -258,7 +258,7 @@ export function chooseChecks(cadence: Cadence) {
 | `frameErrorPercent` | Maximum share of unsupported pixels on an in-between picture. Overrides the `blob` test for a 15 by 15 pixel patch with more than 100 unsupported pixels. Omit to keep that test. |
 | `shotErrorPercent` | Maximum mean share of unsupported pixels over all in-between pictures, including skipped ones, default 1 |
 | `reversedPercent` | Maximum share of measured motions taken back at a change of source frame, default 10 |
-| `dragEverywhere` | With `dragged: 'skip'`, check individual changes even when the shot average passes, default false |
+| `dragEverywhere` | With `dragged: 'skip'`, check each change of source frame even when the shot average passes, default true. A change counts only when the one before or after it is taken back too. |
 | `independentPercent` | Maximum share of the picture that holds still or follows another motion during a camera move. Omit for Auto's test, which requires less than 3%, or 0.5% in a small video. |
 
 All percentages take numbers from 0 to 100, including decimals. A value exactly at a custom limit

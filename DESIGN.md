@@ -1290,6 +1290,18 @@ Keep the original heights in diagnostic records. Only the decision and count
 of reversals include this proof. The check can clear an existing flag and
 cannot add a new one.
 
+The live player divides each frequency of both correlations by its strength plus that
+of noise of half of tau in the window, (tau / 2 * 3/8 * 255) squared. Divided by its
+strength alone, as the reference does it, every frequency counts alike. A codec's faint
+4 by 4 blocks, which stick to the screen in flat areas, then outweigh a thin line, and a
+clean pan reads as taken back.
+
+It also reads every change of source frame alone, and holds one only when the change
+before or after it is taken back too. What moves with the wrong track stands on the screen
+or follows another motion, so it goes back at every change. A figure drawn on twos or
+threes that moves with the camera between its poses goes back only where a new pose
+begins. The checks of the picture itself judge that output.
+
 For the cut detector, round each weighted channel and add in RGB order in float32 before
 averaging the four lumas in row order. Regrouping the twelve terms can move a block across
 the motion threshold and split a shot differently on two GPUs.
@@ -1945,7 +1957,7 @@ refusal and the independent motion share where measured. Nothing outside this wi
 The live custom mode can set inclusive percentage limits for held outputs, reversed motions, the mean
 unsupported share across the shot and the unsupported share of one output. Only an explicit output
 limit replaces the local made up patch test. The shot average still includes every in-between output
-as moved. Individual changes can be checked even where the shot passes its reversal limit.
+as moved. Individual changes are checked even where the shot passes its reversal limit, unless the mode turns that off.
 
 A separate independent motion limit can request the whole-picture checks on a shot that Auto
 would leave original for its measured share on another track. Auto requires below

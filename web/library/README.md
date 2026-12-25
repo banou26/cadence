@@ -46,7 +46,7 @@ npm install --save-exact @banou/cadence@alpha
 For a private trial, install the archive supplied in the kit.
 
 ```sh
-npm install ./banou-cadence-0.1.0-alpha.15.tgz
+npm install ./banou-cadence-0.1.0-alpha.16.tgz
 ```
 
 When upgrading, replace both the package and its worker. Use `@banou/media-player`

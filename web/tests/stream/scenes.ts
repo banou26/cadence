@@ -87,6 +87,10 @@ const cases: Scene[] = [
     sha256: 'c7120a05611812d8bb448828fd5b52b9bb8c790897bbe1e1f3f9c087730dc13d' },
 ]
 
+/** On a machine full of other work the film can play slower. Every deadline then has more real time, and the same pictures
+ * still have to come at the same times of the film. */
+export const SPEED = Number(process.env.CADENCE_SPEED ?? 1)
+
 declare global {
   interface Window {
     scenePlans?: Extract<Output, { type: 'plans' }>
@@ -285,7 +289,7 @@ export const replay = async (page: Page, origin: string, file: string, scene: Om
   await selectVideo(page, file)
   await page.waitForFunction(() => (document.querySelector('video')?.readyState ?? 0) >= 2)
   const video = page.locator('video').first()
-  await video.evaluate((v: HTMLVideoElement) => { v.muted = true; v.pause() })
+  await video.evaluate((v: HTMLVideoElement, speed) => { v.muted = true; v.pause(); v.playbackRate = speed }, SPEED)
   if (scene.buffer) {
     const advanced = page.locator('details.advanced')
     await advanced.locator('summary').click()
@@ -352,7 +356,7 @@ export const replay = async (page: Page, origin: string, file: string, scene: Om
     }
   }
 
-  const visible = await video.evaluate(async (v: HTMLVideoElement, { start, end }) => {
+  const visible = await video.evaluate(async (v: HTMLVideoElement, { start, end, speed }) => {
     const layer = document.querySelector<HTMLCanvasElement>('canvas[data-video-layer]')!
     // Visibility alone cannot identify the first picture after a cut between two pans.
     const context = layer.getContext('bitmaprenderer')!
@@ -375,7 +379,7 @@ export const replay = async (page: Page, origin: string, file: string, scene: Om
       await v.play()
       observe()
       await new Promise<void>((done, fail) => {
-        const timer = setTimeout(() => fail(new Error('Playback stalled')), 45_000)
+        const timer = setTimeout(() => fail(new Error('Playback stalled')), 45_000 / speed)
         const check = () => {
           if (v.error) fail(new Error(v.error.message))
           else if (v.currentTime >= end) done()
@@ -387,7 +391,7 @@ export const replay = async (page: Page, origin: string, file: string, scene: Om
       })
     } finally { watch.disconnect() }
     return spans.filter(([a, b = end]) => a! < end - 0.05 && b > start + 0.05)
-  }, { start, end })
+  }, { start, end, speed: SPEED })
   assert.equal(await page.evaluate(() => window.sceneError), undefined)
   const running = scene.cores?.some(([to, count]) => to === scene.start && count > 0)
   checkPlayback(start, end, scene.outputs, !!scene.cores || !!raster, visible, await page.evaluate(() => window.scenePictures), running)

@@ -135,6 +135,10 @@ CADENCE_CLIPS="${CADENCE_CLIPS:-$HOME/.local/share/cadence/regressions}"
 On Linux put `rig/run.sh` immediately before `npm run test:scenes`. On Mac replace `chromium` with
 `webkit` to check the other decoder. Append case IDs to run a subset.
 
+On a machine full of other work these checks miss their deadlines. `CADENCE_SPEED=0.25` plays the scenes and the
+sizes at a quarter of the speed. Every deadline then has four times as long, and the same pictures still have to
+come at the same times of the film.
+
 | Case | Source time | What must hold |
 | --- | --- | --- |
 | `nia-camera` | 1:20 | The worker sends no generated pictures and the overlay stays hidden, including when switching to Keep. Repeat the switch on a temporary anamorphic 720 by 480 encode of the same clip. |

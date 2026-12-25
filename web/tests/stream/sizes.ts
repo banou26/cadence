@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { selectVideo } from '../../tools/select-video.ts'
-import { observePlayback, replay } from './scenes.ts'
+import { observePlayback, replay, SPEED } from './scenes.ts'
 
 const cases = [
   { id: 'qcif', size: [176, 144], sd: true, ratio: '12/11', overlay: [192, 144] },
@@ -51,8 +51,9 @@ const checkClock = async (page: Page, origin: string, file: string, id: string, 
   await page.goto(origin)
   await selectVideo(page, file)
   await page.waitForFunction(() => (document.querySelector('video')?.readyState ?? 0) >= 2)
-  const result = await page.locator('video').first().evaluate(async (video: HTMLVideoElement, [width, height]) => {
+  const result = await page.locator('video').first().evaluate(async (video: HTMLVideoElement, { width, height, speed }) => {
     video.muted = true
+    video.playbackRate = speed
     const layer = document.querySelector<HTMLCanvasElement>('canvas[data-video-layer]')!
     const pans = [[17.017, 19.520], [35.536, 38.539], [54.555, 56.557]] as const
     const seen = pans.map(() => false)
@@ -63,7 +64,7 @@ const checkClock = async (page: Page, origin: string, file: string, id: string, 
       const limit = setTimeout(() => {
         cancelAnimationFrame(next)
         reject(new Error('Playback stalled'))
-      }, 80_000)
+      }, 80_000 / speed)
       const tick = () => {
         if (video.error || video.ended) {
           clearTimeout(limit)
@@ -83,13 +84,13 @@ const checkClock = async (page: Page, origin: string, file: string, id: string, 
     // visible. Require all planned pictures, including the opening ones.
     const pictures = pans.map(([a, b]) => window.scenePictures.filter((p) => p.to > a + 0.002 && p.from < b - 0.002).length)
     return { elapsed, media: video.currentTime - start, seen, pictures, error: window.sceneError }
-  }, raster)
+  }, { width: raster[0], height: raster[1], speed: SPEED })
   console.log(id, result)
   assert.equal(result.error, undefined)
   assert.deepEqual(errors, [])
   assert.deepEqual(result.seen, [true, true, true])
   assert.deepEqual(result.pictures, [150, 180, 120])
-  assert(result.media > 58 && Math.abs(result.elapsed - result.media) < 1, 'Playback lost a second on the media clock')
+  assert(result.media > 58 && Math.abs(result.elapsed * SPEED - result.media) < 1, 'Playback lost a second on the media clock')
 }
 
 /** Check the first synthetic pan and its neighbours at each selected size.

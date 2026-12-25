@@ -218,7 +218,7 @@ const surface = () => {
   const device = {
     pushErrorScope: vi.fn(), popErrorScope: vi.fn(async (): Promise<GPUError | null> => null),
     createTexture: () => texture, createBuffer: vi.fn(() => buffer), createCommandEncoder: () => encoder,
-    queue: { copyExternalImageToTexture: vi.fn(), submit: vi.fn() },
+    queue: { copyExternalImageToTexture: vi.fn(), submit: vi.fn(), onSubmittedWorkDone: async () => {} },
   }
   const read = () => surfaceGrid(device as unknown as GPUDevice, frame as unknown as VideoFrame)
   return { frame, texture, bytes, buffer, encoder, device, read }
@@ -263,7 +263,8 @@ it('releases video and temporary GPU storage on a refused, failed or stalled rea
       if (reason === 'copy') s.device.queue.copyExternalImageToTexture.mockImplementation(() => { throw new Error('unsupported') })
       if (reason === 'validation') s.device.popErrorScope.mockResolvedValue({ message: 'invalid' })
       if (reason === 'map') s.buffer.mapAsync.mockRejectedValue(new Error('retired'))
-      if (reason === 'timeout') s.buffer.mapAsync.mockReturnValue(new Promise(() => {}))
+      // Destroying a buffer ends the wait for it, by the standard.
+      if (reason === 'timeout') s.buffer.mapAsync.mockReturnValue(new Promise((_, reject) => { s.buffer.destroy.mockImplementation(() => reject(new Error('destroyed'))) }))
       let settled = false
       const pending = s.read().finally(() => { settled = true })
       await vi.advanceTimersByTimeAsync(600)

@@ -460,7 +460,7 @@ fn dragDecide(@builtin(workgroup_id) wg: vec3u) {
   let textured = f32(count) * (1.0 / f32(TS * TS)) >= drag.textured;
   let at = drag.rec + t * RECW;
   let first = bitcast<f32>(rec[at]);
-  let weight = select(1u, count / max(drag.unit, 1u), drag.unit != 0u);
+  let weight = select(1u, (count + drag.unit / 2u) / max(drag.unit, 1u), drag.unit != 0u);
   var judged = 0u;
   var dragged = 0u;
   for (var q = 0u; q < NPEAKS; q++) {

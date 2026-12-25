@@ -12418,7 +12418,7 @@ with alpha.17, for motions taken back alone: 4 to 21 of 46 to 72 at each change 
 each tile of 256 px the same say, once it has 656 pixels of detail. A few specks make that.
 
 The live player counts a motion once for each 656 pixels of detail in its tile now (`unit` in [drag.wgsl](src/wgsl/drag.wgsl)). In that pan at
-most 7.0 percent of the detail goes back at any change, and nothing is held. Compared with the film none of its 406 pictures between
+most 8.4 percent of the detail goes back at any change, and nothing is held. Compared with the film none of its 406 pictures between
 drawings is over the limit. The specks measure about 5 px, 0.04 percent of the picture, and are at most 1.8 px further off than
 in the original.
 
@@ -12464,8 +12464,9 @@ one pair to the next:
 
 From each picture to the next the steps change little enough for the same rules. So the live player searches such a shot once more
 that way (`closer` in [measure.ts](src/stream/measure.ts) and [seeds](src/seeds/index.ts)). That costs a few times as much as the first
-search. It leaves out the steps within a pair at rest, and it waits until nothing is left to scan. A shot that converts already
-is not searched again, so nothing changes for it.
+search. It leaves out the steps within a pair at rest and waits until nothing is left to scan. It also has to leave time for a pan
+as long behind it ([price.ts](src/stream/price.ts)): on a slow laptop a look of 20 s would take that from the next pan. A shot that
+converts already is not searched again, so nothing changes for it.
 
 | | Searched again | Convert | Seconds that convert, before | now |
 | --- | ---: | ---: | ---: | ---: |

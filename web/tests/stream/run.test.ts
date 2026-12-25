@@ -2043,7 +2043,7 @@ it('looks closer at a shot without a move only once nothing is left to scan, and
 })
 
 it('keeps the analysis while a missed shot could still be judged, and ends it with the video', async () => {
-  const { again, asked, ready, handle, latest } = missedShots({ count: 96, complete: true })
+  const { asked, ready, handle, latest } = missedShots({ count: 96, complete: true })
   await vi.waitFor(() => expect(latest()?.decisions).toHaveLength(4))
   // Nothing is left to scan, so the pictures for the scan go back.
   await vi.waitFor(() => expect(mock.trimSpare).toHaveBeenCalled())

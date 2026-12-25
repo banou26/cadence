@@ -262,7 +262,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
           return { ...original(reason), independentShare, deferred }
         }
         // A pan that speeds up, eases out or sways changes too much between pictures some way apart to be followed.
-        return { ...original(reason), independentShare, ...(j.stage === 'none' && s.stride > 1 && !part && { closer: s.pairs }) }
+        return { ...original(reason), independentShare, ...(j.stage === 'none' && s.stride > 1 && { closer: s.pairs }) }
       }
       if (m.tracks.some((t) => t.model === 'homography')) return original('unsupported transform')
       const checked = { ...entry, independentShare, autoRefusal: j.autoRefusal }

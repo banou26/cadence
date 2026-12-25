@@ -4,7 +4,7 @@ import type { Shot } from '../src/record/index.ts'
 import type { Kind } from '../src/source/index.ts'
 import type { ReadOptions } from '../src/source/decode.ts'
 
-import { bind, open, pipeline, storage, uniform } from '../src/device.ts'
+import { bind, open, pipeline, read, storage, uniform } from '../src/device.ts'
 import { f16bits, H, W } from '../src/host.ts'
 import { feedOfMkv, urlBytes } from './mkv.ts'
 import { scout } from '../src/scout/index.ts'
@@ -20,17 +20,6 @@ import { parse, stringify } from './record.ts'
 // The shadow's page of the harness (wire2): the tab's own chains, tracks and order of the modes (src/analyse/shadow.ts)
 // on a shot of a file under /golden/, its frames read as the analyst reads them (the frame source, the scout with its
 // seeds); and every frame's float32 luma (src/wgsl/luma32.wgsl) held to the half precision luma of the same read.
-
-const read = async (device: GPUDevice, buffer: GPUBuffer, bytes: number) => {
-  const staging = device.createBuffer({ size: bytes, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
-  const e = device.createCommandEncoder()
-  e.copyBufferToBuffer(buffer, 0, staging, 0, bytes)
-  device.queue.submit([e.finish()])
-  await staging.mapAsync(GPUMapMode.READ)
-  const out = staging.getMappedRange().slice(0)
-  staging.destroy()
-  return out
-}
 
 /** `fault` (wire2, H2): one of the scout's cell buffers destroyed before the shadow reads it back, so the card's copy of
  * it is a validation error; (wire3) `uncaught`: an error the device records uncaught while the shot is linked (as an

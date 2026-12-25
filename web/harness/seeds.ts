@@ -1,7 +1,7 @@
 import type { Gpu, Power } from '../src/device.ts'
 import type { Job } from '../src/seeds/transform.ts'
 
-import { bind, dispatch, open, pipeline, scoped, storage, uniform } from '../src/device.ts'
+import { bind, dispatch, open, pipeline, read, scoped, storage, uniform } from '../src/device.ts'
 import type { Matrix, Model, Seed, Six, Slot } from '../src/seeds/host.ts'
 
 import { f32 } from '../src/host.ts'
@@ -72,18 +72,6 @@ export const longestJob = (device: GPUDevice) => {
   const ms = longest.get(device) ?? 0
   longest.set(device, 0)
   return ms
-}
-
-export const readBuffer = async (device: GPUDevice, buffer: GPUBuffer, size = buffer.size) => {
-  const staging = device.createBuffer({ size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
-  const encoder = device.createCommandEncoder()
-  encoder.copyBufferToBuffer(buffer, 0, staging, 0, size)
-  device.queue.submit([encoder.finish()])
-  await staging.mapAsync(GPUMapMode.READ)
-  const out = staging.getMappedRange().slice(0)
-  staging.unmap()
-  staging.destroy()
-  return out
 }
 
 const bitsDiffer = (want: Float32Array, have: Float32Array) => {
@@ -162,7 +150,7 @@ fn main(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) la
   const zero = uniform(device, new Float32Array(4))
   try {
     dispatch(device, pipe, bind(device, pipe, [values, out, zero]), [3, 2])
-    const have = new Float32Array(await readBuffer(device, out))
+    const have = new Float32Array(await read(device, out))
     return { ...bitsDiffer(expected, have), uncaptured: [...g.uncaptured] }
   } finally {
     values.destroy()
@@ -198,7 +186,7 @@ export const refinementWeights = async (power: Power) => {
       } else data.fill(phase === 'full' ? 0x1fff : 0)
       device.queue.writeBuffer(mask, 0, data)
       await runJobs(device, [al.loadJobs(cands, indices, jobs, 1, mask, lists, samples.length)])
-      const have = new Uint32Array(await readBuffer(device, lists.marks, samples.byteLength + 4))
+      const have = new Uint32Array(await read(device, lists.marks, samples.byteLength + 4))
       if (have[samples.length] !== 0xdeadbeef) wrong++
       for (const [i, p] of samples.entries()) {
         const x = p % width, y = Math.floor(p / width)
@@ -250,7 +238,7 @@ export const seedsAround = async (power: Power) => {
         const table = storage(device, n * (entry === 'prepRange' ? 4 : 8))
         try {
           dispatch(device, pipe, bind(device, pipe, [pair, undefined, frame, undefined, undefined, table]), [Math.ceil(W / 32), Math.ceil(H / 16)])
-          const raw = await readBuffer(device, table)
+          const raw = await read(device, table)
           const words = new Uint32Array(raw)
           for (let i = 0; i < n; i++) if (ranges[i] !== words[i]) wrong++
           if (entry === 'prepAround') wrong += bitsDiffer(means, new Float32Array(raw, 4 * n)).differing
@@ -279,7 +267,7 @@ export const seedsMaps = async (shot: number, q: number, power: Power) => {
     const moved = storage(device, 41 * 129600 * 4)
     await runJobs(device, [la.job, lb.job, t.means3(fb, mean), t.zoomed(lb.buffers.highQ, moved)])
     const out: Record<string, ReturnType<typeof bitsDiffer>> = {}
-    const check = async (name: string, buffer: GPUBuffer) => { out[name] = bitsDiffer(await array(shot, c, `${name}-${q}`), new Float32Array(await readBuffer(device, buffer))) }
+    const check = async (name: string, buffer: GPUBuffer) => { out[name] = bitsDiffer(await array(shot, c, `${name}-${q}`), new Float32Array(await read(device, buffer))) }
     await check('half-a', la.buffers.half)
     await check('half-b', lb.buffers.half)
     await check('quarter-a', la.buffers.quarter)
@@ -395,9 +383,9 @@ export const fftLines = async (power: Power, count = 4) => {
         ? tileLines(device, count, buffer, inverse)
         : runJobs(device, [t.lines(n, count, buffer, inverse)])
       await transform(false)
-      const forward = new Float32Array(await readBuffer(device, buffer))
+      const forward = new Float32Array(await read(device, buffer))
       await transform(true)
-      const back = new Float32Array(await readBuffer(device, buffer))
+      const back = new Float32Array(await read(device, buffer))
       buffer.destroy()
       // the same lines two by two: the second of a workgroup gives the first's bits
       let pairedDifferent = 0
@@ -408,7 +396,7 @@ export const fftLines = async (power: Power, count = 4) => {
         const twos = storage(device, paired)
         for (const [inverse, want] of [[false, forward], [true, back]] as const) {
           await runJobs(device, [t.lines(n, count / 2, twos, inverse, 2)])
-          const got = new Uint32Array(await readBuffer(device, twos)), one = new Uint32Array(want.buffer)
+          const got = new Uint32Array(await read(device, twos)), one = new Uint32Array(want.buffer)
           for (let l = 0; l < count; l++) for (let i = 0; i < 2 * n; i++) if (got[place(l, i >> 1) + (i & 1)] !== one[2 * l * n + i]) pairedDifferent++
         }
         twos.destroy()
@@ -452,13 +440,13 @@ export const peakEdges = async (power: Power) => {
   const list = storage(device, new Uint32Array(surfaces.flatMap((_, i) => [i, 2 * i, 0, 0])))
   const best = storage(device, n * Math.ceil(size / 2048) * 4 * 8)
   const slots = storage(device, n * 2 * 16)
-  const read = async (count: number) => {
+  const peaks = async (count: number) => {
     await runJobs(device, t.peakJobs(h, w, count, list, n, input, best, slots))
-    const values = new Float32Array(await readBuffer(device, slots))
+    const values = new Float32Array(await read(device, slots))
     return surfaces.map((_, i) => [...values.subarray(8 * i, 8 * i + 3)])
   }
   try {
-    return { one: await read(1), two: await read(2), uncaptured: [...g.uncaptured] }
+    return { one: await peaks(1), two: await peaks(2), uncaptured: [...g.uncaptured] }
   } finally {
     for (const b of [input, list, best, slots]) b.destroy()
   }
@@ -476,8 +464,8 @@ export const seedsSurfaces = async (shot: number, q: number, power: Power) => {
     const a = t.frame(fa), b = t.frame(fb)
     const s = t.surfaces()
     await runJobs(device, [...a.jobs, ...b.jobs, ...t.pair(a.frame, b.frame, s)])
-    const shapes = await Promise.all(s.surfaces.map(async (buf) => new Float32Array(await readBuffer(device, buf))))
-    const zoom = new Float32Array(await readBuffer(device, s.zoom))
+    const shapes = await Promise.all(s.surfaces.map(async (buf) => new Float32Array(await read(device, buf))))
+    const zoom = new Float32Array(await read(device, s.zoom))
     const windows = []
     for (let w = 0; w < WINDOWS.length; w++) {
       const { shape, slot } = PLACES[w]!
@@ -546,7 +534,7 @@ export const seedsPeaks = async (shot: number, power: Power, first = 0, count = 
           kept.delete(k)
         }
       }
-      const slots = new Float32Array(await readBuffer(device, s.slots))
+      const slots = new Float32Array(await read(device, s.slots))
       out.pairs++
       for (let k = 0; k < 64; k++) {
         const [dx, dy, h] = [slots[4 * k]!, slots[4 * k + 1]!, slots[4 * k + 2]!]
@@ -619,7 +607,7 @@ export const zoomOffset = async (power: Power) => {
       const results = []
       for (const part of [steps.slice(0, 1), steps.slice(1)]) {
         await runJobs(device, part)
-        const got = new Float32Array(await readBuffer(device, jobs))
+        const got = new Float32Array(await read(device, jobs))
         results.push({ clean: [...got.subarray(0, 7)], reused: [...got.subarray(8, 15)] })
       }
       return { results, uncaptured: [...g.uncaptured] }
@@ -654,9 +642,9 @@ export const seedsZooms = async (shot: number, power: Power, first = 0, count = 
       const la = t.levels(fa), lb = t.levels(fb)
       device.queue.writeBuffer(jobs, 0, jobData([{ six: sixOfQuarter(pair.start) }]))
       await runJobs(device, [la.job, lb.job, ...al.everywhere('Q', la.buffers.quarter, lb.buffers.quarter, jobs, 1, 1, 2 / 255)])
-      const quarter = matrixOf(sixOfJob(new Float32Array(await readBuffer(device, jobs)), 0))
+      const quarter = matrixOf(sixOfJob(new Float32Array(await read(device, jobs)), 0))
       if (!quarterOnly) await runJobs(device, al.everywhere('H', la.buffers.half, lb.buffers.half, jobs, 1, 7, 2 / 255))
-      const zoom = matrixOf(sixOfJob(new Float32Array(await readBuffer(device, jobs)), 0))
+      const zoom = matrixOf(sixOfJob(new Float32Array(await read(device, jobs)), 0))
       moves.push(apart(zoom, quarter))
       al.release()
       for (const x of [fa, fb, ...Object.values(la.buffers), ...Object.values(lb.buffers)]) x.destroy()
@@ -844,7 +832,7 @@ export const seedsRanks = async (power: Power, counts: number[]) => {
         pass.setBindGroup(0, bind(device, pipe, [undefined, undefined, undefined, undefined, undefined, undefined, undefined, count, undefined, undefined, undefined, state]))
         pass.dispatchWorkgroups(1)
       }])
-      const words = new Uint32Array(await readBuffer(device, state))
+      const words = new Uint32Array(await read(device, state))
       ranks.push([words[1]!, words[65]!])
     }
     for (const b of [count, state]) b.destroy()

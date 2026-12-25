@@ -1,3 +1,5 @@
+import { gpuWait } from './completion.ts'
+
 export type Power = 'default' | 'low-power'
 
 type Info = Record<string, string | number | boolean | null>
@@ -235,12 +237,12 @@ export const uniform = (device: GPUDevice, data: ArrayBufferView) => {
 }
 
 /** Copies `size` bytes of a buffer to the host and waits for them: one read-back the host waits for. */
-export const read = async (device: GPUDevice, buffer: GPUBuffer, size: number, offset = 0): Promise<ArrayBuffer> => {
+export const read = async (device: GPUDevice, buffer: GPUBuffer, size = buffer.size, offset = 0): Promise<ArrayBuffer> => {
   const staging = device.createBuffer({ size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
   const encoder = device.createCommandEncoder()
   encoder.copyBufferToBuffer(buffer, offset, staging, 0, size)
   device.queue.submit([encoder.finish()])
-  await staging.mapAsync(GPUMapMode.READ)
+  await gpuWait(device, staging.mapAsync(GPUMapMode.READ))
   const copy = staging.getMappedRange().slice(0)
   staging.unmap()
   staging.destroy()

@@ -360,7 +360,7 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}, layout: 'rgba
       signal.throwIfAborted()
       if (!wanted.has(n)) {
         // a frame read right after one closed unread can be an earlier picture, so the one before a wanted frame is read too
-        if (readAll || n === WARM || wanted.has(n + 1)) await untilClosed(copy(frame, second).catch(() => undefined))
+        if (readAll || wanted.has(n + 1)) await untilClosed(copy(frame, second).catch(() => undefined))
         return
       }
       wanted.delete(n)

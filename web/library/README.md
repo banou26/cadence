@@ -13,6 +13,8 @@ into a pan if at least half the pan and a second of video remain. Cadence leaves
 last shots show that it could not be checked in time. Until the video ends, a pause or a jump back can give
 such a shot another chance, if it has at most 360 frames. The final shot can start its checks during
 playback while at least a second remains. On a short clip, pausing can give the worker time to finish.
+A camera move that changes its speed or sways can escape the first search. When no other shot waits, Cadence
+searches a shot without a camera move once more, from each frame to the next.
 
 When entering a pan already on screen, including after a pause, seek or mode change, the overlay waits
 for a whole source picture it can match to the video surface. This also applies when the pan passed
@@ -316,7 +318,8 @@ plan for holds added or released at a join.
 counts section events. `shots` counts each parent once and `approved` counts it
 once if Auto approved any section. `held` counts Auto's flagged outputs.
 A shot analysed again in a new run counts again. A shot left for lack of time can still convert after a pause
-or a jump back. Only `plans()` and `decisions()` show that: its event and these counters stay as they were.
+or a jump back, and one without a camera move after a second search. Only `plans()` and `decisions()` show that:
+its event and these counters stay as they were.
 `received` counts active pictures delivered to the page, `shown`
 counts transfers to the visible canvas including unmodified source copies, `queued` counts waiting pictures, `expired` counts late or excess
 pictures and pictures passed over while matching a late start, and `discarded` counts interruptions

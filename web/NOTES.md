@@ -12449,3 +12449,34 @@ caught 7,705. The place is nearly still, so nobody would have seen it.
 
 Every wrong frame ever measured came right after frames closed unread (or after a jump). So the reader now reads the frame before a
 wanted one too, and throws it away. The live player reads in order and pays one read more after a jump.
+
+## Camera moves lost between pictures some way apart, 26 December 2026
+
+Some clear camera moves stayed original with "no moving track was found". A shot over 48 pictures is linked by pairs 2, 4 or 8
+pictures apart, and a chain follows its trend within 1 px plus 5 percent. The steps of these moves change by more than that from
+one pair to the next:
+
+| | Apart | Steps from pair to pair, px |
+| --- | ---: | --- |
+| Slime S4 07, 5:01, eases out and rests | 4 | 36.9, 37.0, 36.5, one not found, 34.0, 30.2, 23.9, 15.2, 7.1, 2.0, then rest for 108 pictures |
+| Slime S4 07, 18:47, a very quick one | 4 | 12.4, 78.2, 104.7, 77.6, 11.9, then rest |
+| Re:Zero S4 09, 6:17, the camera sways | 4 | 20 to 72 in changing directions |
+
+From each picture to the next the steps change little enough for the same rules. So the live player searches such a shot once more
+that way (`closer` in [measure.ts](src/stream/measure.ts) and [seeds](src/seeds/index.ts)). That costs a few times as much as the first
+search. It leaves out the steps within a pair at rest, and it waits until nothing is left to scan. A shot that converts already
+is not searched again, so nothing changes for it.
+
+| | Searched again | Convert | Seconds that convert, before | now |
+| --- | ---: | ---: | ---: | ---: |
+| Slime S4 07, the whole episode | 18 | 7 | 230.1 | 272.3 |
+| Re:Zero S4 09, the whole episode | 23 | 2 | 171.4 | 181.3 |
+
+Each of the 2,566 pictures between drawings that these nine new pans show was compared with the film. None is over the limit. Of
+the other 32 shots 15 end in the search, 12 have no track this way either, 3 want layers, and in 2 the track carries
+under 0.5 percent of the picture.
+
+What the first search says a shot allows at most does not tell which ones are worth it: the longest new pan (Slime, 21:13, 10.1 s)
+had 0.45 percent, the least of all 18.
+
+The scenes `slime-ease` and `rezero-sway` keep two of the pans. They fail without the second search.

@@ -118,7 +118,8 @@ In automatic mode layers and planes are not made: a shot is moved as one image o
    it, within 1 px plus 5% across it), the frames on the chain's region prefer it to the trend and a tenth of
    that region shows texture (s1-day-pan's tilt eases out by 24 px a frame over one pair); a drawing redrawn
    aside is no change of speed, nor is a stop (ep-a190's backdrop slides 100 px over two pairs while the rest
-   holds, then the whole frame drifts 2 px a frame), nor what a few pixels of soft ground prefer (ep-a381). There, a move whose neighbouring pairs move, over 1 px plus 5% off the curve through the moves on both sides and holding under half the cells its nearest move holds, is a redraw at the candidate within that tolerance holding the most cells, where one holds any (s1-day-pan's tilt at pair 28: -80.9, not -85.9), else at the curve. A chain ends where its region inside the frame is down to a tenth of its seed's (a
+   holds, then the whole frame drifts 2 px a frame), nor what a few pixels of soft ground prefer (ep-a381). The live
+   player links a longer shot on consecutive frames too, when it found no moving track in it and has time (section 7). On consecutive frames, a move whose neighbouring pairs move, over 1 px plus 5% off the curve through the moves on both sides and holding under half the cells its nearest move holds, is a redraw at the candidate within that tolerance holding the most cells, where one holds any (s1-day-pan's tilt at pair 28: -80.9, not -85.9), else at the curve. A chain ends where its region inside the frame is down to a tenth of its seed's (a
    sliver leaving the frame is not trusted). Past a chain's ends a track is extended frame by frame while the
    frames show it moving; each frame is measured from its trend refined first at half resolution, where grain
    fixed to the screen averages out, unless that moves it 2 px or more (from the trend at full resolution
@@ -1779,6 +1780,14 @@ Retire it also when a subsequent motion check finishes before its cut and rules 
 conversion in less playback time than the shot spans. Require a positive clock advance.
 A short cut without a motion check, a refused read or an interrupted search cannot
 establish recovery. The estimate never applies to the final shot.
+
+Pairs of frames 2 to 8 apart can lose a camera move whose steps change much from one pair to the next: a
+pan that eases out and then rests, a very quick one, a camera that sways. When the scan has nothing left to
+measure, take a whole shot that was linked this way and has no moving track, and link each of its frames to
+the next one. Leave out the steps within a pair at rest, where standing still explains at least nine tenths
+of the points. Price the look by the steps that are left and begin it only if the shot could still be ready
+in time. The result has to pass every later check as usual. A shot gets one closer look, and another after a
+pause or a jump if time ran out. The sections of a long shot get none.
 
 Only an output of the opening drawing that reaches the page by the cut can start a pan directly.
 The compositor may have presented that drawing even before the video clock reaches the cut. If

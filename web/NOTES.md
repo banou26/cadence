@@ -12352,3 +12352,51 @@ either message, and 0.88 (empty submission) and 0.78 (question) of the processor
 The longest wait of a page of another site for an answer of the graphics process (`requestAdapter`), while a page waits for jobs of
 0.7 s with a new `gpuWait` every 40 ms, five rounds in turn, Chromium 151 on the Mac (M6): 470 to 483 ms with alpha.15's, 2 to
 8 ms with this one, 4 to 9 ms without any look.
+
+## Clean pans held back by a codec's blocks, 25 December 2026
+
+Two whole episodes that Cadence had never met (Slime S4 07 and Re:Zero S4 09) left about ten slow pans of 2 to 8 s original.
+Most of them are flawless when they are drawn all the same. The check for motions taken back (`dragged`) had refused them.
+
+It compares tiles of 256 px, two outputs of one drawing and an output with one of the next drawing, by phase correlation, which
+divides each frequency by its strength. So every frequency counts alike. In a flat area a thin line is strong at some of them, and
+the 4 by 4 blocks that a codec leaves there, one or two codes high, are weak at all of them. The blocks stick to the screen. Between
+two drawings they say that nothing moved, and the motion of the line within its drawing counts as taken back. In a clean pan of 7 s
+(Re:Zero, 18:33) that was 12.6 percent of the motions, and the limit is 10.
+
+The live player divides by the strength plus that of noise of half of tau now (`noiseOf` in [drag.ts](src/gate/drag.ts)). In the
+same pan one of 8,533 motions goes back. The reference keeps its own way, bit for bit, and the card tests compare with it as before.
+
+By itself this let 47 pictures of `over-holds` through that shake: a banner swings against the camera there, and the share over
+the whole shot fell to 9.6 percent. That share decides whether single changes of drawing are looked at at all, and it errs both
+ways. It hides a short fault in a long shot, and a few changes hold a clean one. The live player reads every change alone now, and
+one counts when the change before or after it goes back too. What moves with the wrong track goes back at every change. A figure
+drawn on twos or threes that moves with the camera between its poses goes back at a new pose only: all 16 changes held in
+Re:Zero 21:48 were such.
+
+| | alpha.16 | now |
+| --- | ---: | ---: |
+| Re:Zero S4 09, the whole episode: camera moves converted | 41, 149.4 s | 49, 168.0 s |
+| Its shown in-between pictures over the limit of the comparison with the film | 0 of 7,156 | 0 of 8,506 |
+| Re:Zero S4 09, 18:33, 7 s: pictures held | 290 of 334, so original | 0 |
+| Re:Zero S3 04, 20:08, 3.5 s | 98 of 166, so original | 0 |
+| Slime S4 07, 3:11, 3.4 s | 85 of 162, so original | 21 |
+| Log Horizon 01, 3:41: a large bird flies against the camera | 45 of 282 | 65 of 282 |
+
+The comparison with the film lays the drawings on each other by the camera's path, so it cannot see a wrong path. Measured apart, the
+step of every tile between two drawings in the film against the path's: in 3,281 pairs of Slime S4 07 (the first 13 minutes) no
+picture was shown on a moving path that was off by 1.25 px or more. Where the path stands still and the film moves, the drawing itself
+is shown.
+
+Tried and worse: leaving out what is under 2 tau before the transform (it freed four pans, lost another, and held walking figures,
+since sparse detail has false side peaks and a figure's new pose is found nowhere in the next drawing), a quarter or all of
+tau's noise in place of half, asking both weighings to agree, and asking that the detail be found elsewhere in the next drawing.
+
+Also left out: that a single change counts where three quarters of the motions go back. It held a close-up on threes in `over-resume`,
+where the path is right. In the three such changes with a wrong path (Yani Neko 01 at 4:48, Log Horizon 01 at 23:27, Re:Zero S3 04 at
+16:11) the path goes the right way and too short, by 2.8 to 4.1 px. The pictures shown are off by 1.1 to 1.6 px there, the original by
+1.8 to 2.9.
+
+**Known limit.** Where a pan speeds up or brakes, the next drawing's step has another length, and the check takes "shorter" for
+"taken back": 65 of the 724 changes in a row in the 283 recorded attempts, about half a second an episode. The camera's path in every
+tile would tell them apart. That is more code than half a second is worth.

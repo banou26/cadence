@@ -567,7 +567,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
   }) : undefined
   // (step 7) `dragged`'s buffers: the detail ring (three outputs' maps, DETAIL_ROWS rows each), GROUP tiles' two
   // spectra sets and surfaces, each 16 x 16 block's tops, the tile records of MOST_CALLS calls, fft.wgsl's tables at
-  // TILE points and the shared batch uniform (inverse scale and 1e-9)
+  // TILE points and the shared batch uniform
   const dragBuffers = drags
     ? (() => {
         const size = dragSizes()
@@ -581,7 +581,6 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
         // the zero fft.wgsl's pinned cmul takes: the bits of +0, written (tests/pinned-zero.test.ts)
         batch.setFloat32(20, 0, true)
         batch.setFloat32(24, 1 / (TILE * TILE), true)
-        batch.setFloat32(28, 1e-9, true)
         return {
           ring: device.createBuffer({ size: size.ring, usage }),
           spectra: device.createBuffer({ size: size.spectra, usage }),
@@ -893,7 +892,8 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
       const mapOf = (m: number) => slotOf(m) * W * DETAIL_ROWS
       words.set([p.y0, p.rows, mapOf(k - 2), mapOf(k - 1), mapOf(k), c * TILES * RECORD, callWordsAt(c)], w)
       const { tau } = candidates[u.output]!
-      floats.set([f32(2 * tau), f32(PEAK), f32(TEXTURED)], w + 7)
+      // Weighed by strength, the frequencies that a small video lacks count for nothing, and a perfect match peaks lower.
+      floats.set([f32(2 * tau), opt.byStrength && frequencies ? frequencies.minimum / TILE ** 2 : f32(PEAK), f32(TEXTURED)], w + 7)
       words.fill(0, w + 10, w + DRAG_BYTES / 4)
       floats[w + 14] = opt.byStrength ? noiseOf(tau) : 1e-9
       const go = (name: DragEntry, x: number, y: number, z = 1) => {

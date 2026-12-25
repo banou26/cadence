@@ -196,13 +196,16 @@ export const repeatedDetail = async (power: Power) => {
 }
 
 /** Move a sampled texture with the proposed track, leave half or all of it
- * still, or move it against the track. Measure the change to the next drawing. */
-export const sampledReversals = async (power: Power, size: Size, dx: number, dy: number) => {
+ * still, or move it against the track. Measure the change to the next drawing.
+ * Weighed by strength, the texture is soft: drawings have far less in their fine frequencies than noise has. */
+export const sampledReversals = async (power: Power, size: Size, dx: number, dy: number, byStrength: boolean) => {
   const g = await open(power)
   try {
     const { width: w, height: h } = size
     const random = lcg(73265)
-    const texture = Uint8Array.from({ length: w * h }, () => 16 + Math.floor(220 * random()))
+    let texture = Float32Array.from({ length: w * h }, () => 16 + Math.floor(220 * random()))
+    const near = [-2, -1, 0, 1, 2]
+    if (byStrength) texture = texture.map((_, i) => near.reduce((sum, y) => sum + near.reduce((row, x) => row + texture[(Math.floor(i / w) + y + h) % h * w + (i % w + x + w) % w]!, 0), 0) / 25)
     const pixels = new Uint8Array(i420Layout(size).bytes).fill(128)
     const count = 3, tau = 0.014
     const shot = shotOf({
@@ -214,7 +217,7 @@ export const sampledReversals = async (power: Power, size: Size, dx: number, dy:
     }, 'own')
     const input = await i420On(g, 8, false, size)
     const e = await engine(g, 'reference', units16(), 4)
-    const card = await gateOn(g, e, { readingsOnly: true, sourceSize: size })
+    const card = await gateOn(g, e, { readingsOnly: true, sourceSize: size, byStrength })
     const results = []
     try {
       for (const motion of ['pan', 'half', 'still', 'reverse']) {

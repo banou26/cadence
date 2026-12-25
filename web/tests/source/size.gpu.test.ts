@@ -17,8 +17,10 @@ onBoth('picture dimensions', (power) => {
     expect(got.counts).toEqual([(1920 - 12) * 1080, 0, 0, 0])
   })
 
-  it.for([{ dx: 2, dy: 0 }, { dx: -2, dy: 0 }, { dx: 0, dy: 7 }, { dx: 0, dy: -7 }])('distinguishes 240p motion from a reversal at $dx, $dy', async ({ dx, dy }) => {
-    const got = await call(page, 'sampledReversals', [power, { width: 426, height: 240 }, dx, dy])
+  // A pixel of 240p is 4.5 here. Weighed by strength, soft detail shows a step from about there on.
+  const steps = (dx: number, byStrength: boolean) => [{ dx, dy: 0, byStrength }, { dx: -dx, dy: 0, byStrength }, { dx: 0, dy: 7, byStrength }, { dx: 0, dy: -7, byStrength }]
+  it.for([...steps(2, false), ...steps(4, true)])('distinguishes 240p motion from a reversal at $dx, $dy, weighed by strength: $byStrength', async ({ dx, dy, byStrength }) => {
+    const got = await call(page, 'sampledReversals', [power, { width: 426, height: 240 }, dx, dy, byStrength])
     expect(got.errors).toEqual([])
     expect(got.results).toEqual([[0, TILES], [TILES / 2, TILES], [TILES, TILES], [TILES, TILES]])
   })

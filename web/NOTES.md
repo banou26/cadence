@@ -12310,7 +12310,8 @@ an RTX 5090 0.09 ms was answered after 2.6 ms. Firefox looks at each submission,
 answer comes at once, in Chrome and in Safari.
 
 An empty submission is such a message. `gpuWait` now sends one a millisecond after the latest wait began, and then every
-millisecond, on every device. Before, it did so only in Firefox. The results do not change, and on the Mac it costs nothing that
+millisecond, on every device. Browsers stretch such a timer to 4 ms after about five turns, so its 24 looks reach 80 to 95 ms.
+Before, it did so only in Firefox, every 2 ms. The results do not change, and on the Mac it costs nothing that
 can be measured. In Chrome 158 on banou-pc, the ways in turn within one page:
 
 | Time against no empty submissions | RTX 5090 | AMD chip |
@@ -12329,6 +12330,9 @@ WebAssembly memory is the only sleep that short, also without cross-origin isola
 chains took 0.43 on a quiet RTX 5090. Of the real shots, those of Youjo Senki took 0.72 and those of Re:Zero 0.90. On the AMD
 chip and on a full machine it brought nothing over the timer. Chrome on the Mac sleeps 1.5 ms however short the time asked,
 and Firefox not at all under a millisecond. The plain timer stays.
+
+The search of still shots queues at most four submissions before it waits for the first. With 12 or 32 in place of four, six
+real shots took no less time than the measurement's own spread.
 
 In Firefox 161 a question takes 100 ms without any look, 2 to 6 ms with the rhythm of before (one look at once, then every
 2 ms) and 2 to 5 ms with this one. An empty submission on a card that is gone raises no error in Chrome, Firefox or Safari's

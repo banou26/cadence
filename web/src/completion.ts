@@ -9,7 +9,8 @@ const delayed = new WeakSet<GPUDevice>()
 export const delayedReports = (device: GPUDevice) => delayed.has(device)
 
 /** Await work of the card and make the browser look for its end every millisecond, without encoding or changing any work.
- * A wait follows a submission, so the latest one sets the time for all. One that gets no answer stops after 24 looks. */
+ * (After about five looks browsers stretch the timer to 4 ms.) A wait follows a submission, so the latest one sets the time
+ * for all. One that gets no answer stops after 24 looks, some 80 ms. */
 export const gpuWait = <T>(device: GPUDevice, work: Promise<T>): Promise<T> => {
   const waits = waiting.get(device) ?? { open: 0 }
   waiting.set(device, waits)

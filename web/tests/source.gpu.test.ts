@@ -38,8 +38,8 @@ onBoth('the source', (power) => {
     expect(answer.frames.map((f) => f.keptDiffering)).toEqual([0, 0, 0, 0])
   })
 
-  // single frames after runs of 1 to 8 frames closed unread: 13 of 1,000 such reads are an earlier picture here without
-  // the check (findings, decode1); 400 ranges in, a dozen or so a run
+  // single frames after runs of 1 to 8 frames closed unread: 13 of 1,000 are an earlier picture here where the frame before
+  // is not read either (findings, decode1); 400 ranges a run
   it.for(['ep-all', 'h264-all'])('%s, frames read after frames closed unread: no wrong frame handed on', { timeout: 600_000 }, async (clip) => {
     const answer = await call(page, 'sourceRun', [clip, 'prefer-hardware', power, 'skip', `test-skip-${clip}-${power}`, 400], 590_000)
     writeResult(`source-skip-${clip}-${power}.json`, answer)

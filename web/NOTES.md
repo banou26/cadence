@@ -8,7 +8,7 @@ Read with `--enable-webgpu-developer-features`. Since the second pass the rig ru
 no type, device, description or driver; both adapters keep `timestamp-query`.
 
 The pages and tools of these first measurements (`harness/probe.ts`, `harness/luma.ts`, `tools/measure.ts`,
-`tools/cdp.ts`, `golden.py seedtable`) were taken out on 2026-12-25. The tag `v0.1.0-alpha.14` still has them.
+`tools/cdp.ts`, `golden.py seedtable`, `clip.py refs` and `synth`) were taken out on 2026-12-25. The tag `v0.1.0-alpha.14` still has them.
 
 ## The source's frames in this Chrome (the probe, `harness/probe.ts`, `npm run measure -- probe`)
 

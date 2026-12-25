@@ -58,7 +58,7 @@ on the other engine. Give each combination of build, engine, adapter and stage s
 separate label. A worker that stops before judging a shot leaves a failed record for retry.
 [NOTES.md](NOTES.md) gives their commands.
 
-Set `CADENCE_OUT` to a fresh results directory for the GPU run. Set `CADENCE_VIDEO` to the reference video, `CADENCE_GOLDEN` to the reference arrays and `CADENCE_POLICY_GOLDEN` to the policy cases. Tests that need missing fixtures can be skipped. `CADENCE_HOLD` lists files that prevent a run, separated by `:`. The rig uses Chrome's normal WebGPU features unless `CADENCE_DEVELOPER=1` is set.
+Set `CADENCE_OUT` to a fresh results directory for the GPU run. Set `CADENCE_GOLDEN` to the reference arrays and `CADENCE_POLICY_GOLDEN` to the policy cases. Tests that need missing fixtures can be skipped. `CADENCE_HOLD` lists files that prevent a run, separated by `:`. The rig uses Chrome's normal WebGPU features unless `CADENCE_DEVELOPER=1` is set.
 
 To verify the actual installed packages, build the [example](../examples/media-player/README.md) and run
 the following from `web/`. Use the file path printed by the first command as `$clip`. On Linux run the

@@ -74,7 +74,7 @@ fn pinnedWords(@builtin(global_invocation_id) g: vec3u) {
     case 26u: { let dd = padd(a, -b, z); w = vec2u(wordOf(padd(c, pmul(dd, dd, z), z)), wordOf(dd)); }
     case 27u: { w.x = halfP(a, z); }
     // (pin1, step 5b) the family `fused`: op 23 (mix4P's chain, above) and maps.wgsl's bilinear chain as maps.wgsl writes
-    // it, the fourth corner minus the first: its value and the sum after the second fused step (fmaP, the switch)
+    // it, the fourth corner minus the first: its value and the sum after the second fused step (fmaP)
     case 28u: {
       let fx = floor(a);
       let fy = floor(b);

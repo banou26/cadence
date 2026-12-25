@@ -1305,7 +1305,7 @@ inside and within the noise threshold only when that candidate's energy is at mo
 
 For planar 8-bit and 10-bit input the live scan writes RGBA16 and packed half-precision
 luma in one pass. Compute luma from the same clipped and rounded RGB codes as a separate read.
-The timed probe keeps the separate luma pass so that it can still time that stage alone.
+The separate luma pass stays for RGBA frames, and for the comparison of both conversions.
 On the native second read for linking, compute float32 luma directly from the same clipped
 RGB codes. Round every weighted channel and both additions in RGB order. The linking read
 skips the intermediate RGBA buffer write and still observes decoder verification, cancellation

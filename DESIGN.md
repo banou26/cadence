@@ -2148,7 +2148,9 @@ in the remaining window.
 When the page is hidden or the video is in native picture-in-picture, the scanner accepts incoming
 compressed data but waits before further work. A visible pause lets it check buffered shots. Live motion
 search consults the player before each submission. It can queue four before waiting for the first,
-or 32 when the startup probe detects delayed completion notifications. Both decoders can prepare
+or 32 when the startup probe detects delayed completion notifications. While an answer of the card is
+awaited, an empty submission every millisecond makes the browser look for it, since Chrome on Linux
+and Firefox else report finished work late. Both decoders can prepare
 the display textures up to three seconds ahead, scaled up at faster playback rates.
 Above the reference pixel count allow five seconds and prepare the nearest
 approved upcoming shot during a visible pause when the player has data. A

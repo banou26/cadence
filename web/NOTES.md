@@ -12300,3 +12300,31 @@ Looked at and left: several chains side by side (exact, but only a quarter fewer
 side (each depends on the ones before it), two shots at once, a cheap look that says which shots pan, and fewer tiles in the
 check of dragged detail (3 percent). A player that loads 60 s ahead in place of 30 would bring the most: by the laptop's
 times 62 percent of the seconds in pans are ready in time then, 48 today.
+
+## How a browser learns that the card has finished, 25 December 2026
+
+The analysis asks the card thousands of short questions one after another, and it mostly waits for the answers. On Linux much
+of that wait is Chrome's own. It looks for finished work when a message for the card arrives, else 2 ms after the last
+message and then every millisecond (Chromium's `command_buffer_stub.cc` and `webgpu_decoder_impl.cc`). A question that takes
+an RTX 5090 0.09 ms was answered after 2.6 ms. Firefox looks at each submission, else ten times a second. On the Mac an
+answer comes at once, in Chrome and in Safari.
+
+An empty submission is such a message. `gpuWait` now sends one a millisecond after the latest wait began, and then every
+millisecond, on every device. Before, it did so only in Firefox. The results do not change, and on the Mac it costs nothing that
+can be measured. In Chrome 158 on banou-pc, the ways in turn within one page:
+
+| Time against no empty submissions | RTX 5090 | AMD chip |
+| --- | --- | --- |
+| The chains of three real shots, a quiet machine | 0.65 | 0.83 |
+| The same, processor time of the browser | 0.87 | 1.14 |
+| The chains of three real shots, a load of 40 | 0.56 | 0.76 |
+| Thirteen real shots of Youjo Senki, from the search to the picture checks, a load of 25 | 0.81 | |
+
+One look after a millisecond and no more gave 0.65 where every millisecond gave 0.56: each message also puts Chrome's own
+next look off by 2 ms. A first look at once, after a timer of 0 or after three turns of the event loop came to 0.59 to 0.62.
+
+Looking sooner than a millisecond would bring more on a strong card. The timeout of `Atomics.waitAsync` on a shared
+WebAssembly memory is the only sleep that short, also without cross-origin isolation. With looks after 0.3 and 0.6 ms the
+chains took 0.43 on a quiet RTX 5090 and the thirteen shots 0.72. On the AMD chip and on a full machine it brought nothing over
+the timer. Chrome on the Mac sleeps 1.5 ms however short the time asked, and Firefox not at all under a millisecond. The plain
+timer stays until strong cards miss pans on a quiet machine.

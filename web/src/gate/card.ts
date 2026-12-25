@@ -893,7 +893,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
       words.set([p.y0, p.rows, mapOf(k - 2), mapOf(k - 1), mapOf(k), c * TILES * RECORD, callWordsAt(c)], w)
       const { tau } = candidates[u.output]!
       // Weighed by strength, the frequencies that a small video lacks count for nothing, and a perfect match peaks lower.
-      floats.set([f32(2 * tau), opt.byStrength && frequencies ? frequencies.minimum / TILE ** 2 : f32(PEAK), f32(TEXTURED)], w + 7)
+      floats.set([f32(2 * tau), opt.byStrength && frequencies ? frequencies.minimum / (TILE * TILE) : f32(PEAK), f32(TEXTURED)], w + 7)
       words.fill(0, w + 10, w + DRAG_BYTES / 4)
       floats[w + 14] = opt.byStrength ? noiseOf(tau) : 1e-9
       const go = (name: DragEntry, x: number, y: number, z = 1) => {

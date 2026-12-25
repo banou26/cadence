@@ -44,7 +44,7 @@ export const sourceBand = (size?: Size) => {
 
 /** The strength that noise of half of tau has at each frequency of two windowed tiles multiplied: its variance times the
  * window's energy (3/8 of TILE - 1 on each axis). */
-export const noiseOf = (tau: number) => ((tau / 2) * 0.375 * (TILE - 1)) ** 2
+export const noiseOf = (tau: number) => { const side = (tau / 2) * 0.375 * (TILE - 1); return side * side }
 
 /** The tiles of a w x h map as unfold lays them out: rows of tiles, columns, and tile t's first column and row (row
  * major: t = row * cols + column). Frames smaller than a tile have none (the reference returns (0, 0), ev:303). */

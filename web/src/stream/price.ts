@@ -1,4 +1,7 @@
+import type { Linked } from '../seeds/index.ts'
+
 import { median, noisePicks, strideOf } from '../host.ts'
+import { restingIn } from '../seeds/index.ts'
 
 // The search costs by the pair of frames, linking and the checks of the pictures by the frame.
 type Stage = 'pair' | 'linked' | 'checked'
@@ -13,10 +16,12 @@ const TELLING = 12
 // on a Radeon 890M (the middle of 24 pans) and 2.42 on an Apple GPU (of 3). How they share it differs by device.
 const FROM_PAIR = { linked: 1.3, checked: 1.05 }
 
-/** The pairs a pan of `count` frames has searched: all it links, and the threshold's picks when the links skip frames. */
-const pairsIn = (count: number) => {
+/** The pairs a pan of `count` frames has searched: all it links, and the threshold's picks when the links skip frames.
+ * A closer look has each step searched that was not at rest. */
+const pairsIn = (count: number, closer?: Linked[]) => {
   const stride = strideOf(count)
-  return Math.ceil(count / stride) - 1 + (stride > 1 ? noisePicks(count).picks.length : 0)
+  const linked = closer ? restingIn(closer).filter((rests) => !rests).length : Math.ceil(count / stride) - 1
+  return linked + (stride > 1 ? noisePicks(count).picks.length : 0)
 }
 
 /** What the stages of a shot take on this device, waits and the display's turns included, as the last shots showed. */
@@ -39,10 +44,10 @@ export const prices = (now: () => number) => {
       if (whole || reading.each > (each(stage) ?? Infinity)) readings[stage] = [...readings[stage], reading].slice(-KEEP)
     },
     /** The ms until a pan of `count` frames is linked, and until its pictures are checked; undefined while unknown. */
-    pan: (count: number) => {
+    pan: (count: number, closer?: Linked[]) => {
       const pair = each('pair'), frame = each('linked'), check = each('checked')
       if (pair === undefined || frame === undefined || check === undefined) return
-      const linked = pair * pairsIn(count) + frame * count
+      const linked = pair * pairsIn(count, closer) + frame * count
       return { linked, checked: linked + check * count }
     },
   }

@@ -60,8 +60,9 @@ export type Scouted = {
 }
 
 /** `seeds`: go on past the seed-free part to the seeds and the reach; `stop` the reach under which a shot is stopped;
- * `keep` the decisive cells. `deferStill` leaves the stationary test to the RGB evidence before conversion. */
-export type Options = { seeds?: boolean, stop?: number, keep?: boolean, deferStill?: boolean, debug?: Record<string, unknown>[] }
+ * `keep` the decisive cells. `deferStill` leaves the stationary test to the RGB evidence before conversion. `closer`
+ * takes the pairs of an earlier scout of the shot and links every frame to the next one where the picture moves. */
+export type Options = { seeds?: boolean, stop?: number, keep?: boolean, deferStill?: boolean, debug?: Record<string, unknown>[], closer?: Linked[] }
 
 const STILL_LEN = Math.ceil(PIXELS / 7)
 const FOUR = f32(4 / 255)
@@ -200,7 +201,7 @@ export const scout = async (g: Gpu, pace: Pace = pacer(), before?: BeforeSubmit)
       if (verdict === 'goes on' && options.seeds) {
         seeds ??= await seedsOn(g)
         const began = performance.now()
-        found = await seeds.run(frames, m4, free, free ? bCounts : undefined, sub, tally, options.keep, options.debug, free ? failCounts : undefined)
+        found = await seeds.run(frames, m4, free, free ? bCounts : undefined, sub, tally, options.keep, options.debug, free ? failCounts : undefined, options.closer)
         searchMs = performance.now() - began
         verdict = found.allows < (options.stop ?? STOP_SEEDED) ? 'stopped' : 'goes on'
       }

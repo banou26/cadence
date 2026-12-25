@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vite-plus/test'
+import { POINTS } from '../../src/host.ts'
 import { prices } from '../../src/stream/price.ts'
 
 const start = (cold = true) => {
@@ -48,6 +49,16 @@ describe('what a pan takes on this device', () => {
     const pairs = (n: number) => price.pan(n)!.linked - n
     // Up to 48 frames every pair of neighbours. Longer ones skip frames, and 24 neighbours set the threshold.
     expect([4, 48, 49, 96, 97, 168, 360].map(pairs)).toEqual([3, 47, 24 + 24, 47 + 24, 24 + 24, 41 + 24, 44 + 24])
+  })
+
+  it('counts only the steps that moved when it looks closer', () => {
+    const { price } = start(false)
+    for (const stage of ['pair', 'linked', 'checked'] as const) price.took(stage, 100, 100)
+    const pairs = Array.from({ length: 37 }, (_, q) => ({ a: 4 * q, b: 4 * q + 4, skipped: false, B: 0, candidates: [
+      { model: 'identity' as const, matrix: [], support: q < 10 ? 0.89 * POINTS : 0.91 * POINTS },
+    ] }))
+    // Ten of the 37 pairs moved, four steps each, and 24 neighbours set the threshold.
+    expect(price.pan(150, pairs)!.linked - 150).toBe(40 + 24)
   })
 
   it('takes the middle one of the last three readings', () => {

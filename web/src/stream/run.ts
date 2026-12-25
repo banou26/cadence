@@ -5,7 +5,7 @@ import type { Window } from './window.ts'
 import type { Portable } from './decoder.ts'
 import type { Claim, Retained } from './planes.ts'
 import type { Checked, PlaybackShot } from './selection.ts'
-import type { Decision, Deferred } from './measure.ts'
+import type { Decision, Deferred, Links } from './measure.ts'
 
 import { NoAdapter, open } from '../device.ts'
 import { checkCompletion } from '../completion.ts'
@@ -31,8 +31,9 @@ type Plan = {
   autoReason: string, reason: string, independentShare?: number,
   selected?: PlaybackShot, revision?: number, pixels?: Retained, claim?: Claim, sent?: number,
   deferred?: Deferred, selectedEpoch?: number, tried?: number, lateEpoch?: number,
-  /** The last frame of a whole shot that was left for lack of time, and the epoch of its second chance. */
-  missed?: { last: number, tried?: number },
+  /** The last frame of a whole shot that was left for lack of time or wants a closer look, and the epoch of its second
+   * chance. */
+  missed?: { last: number, closer?: Links, tried?: number },
   partial?: Pick<Current, 'epoch' | 'k' | 'colour' | 'offeredUntil'>,
   /** The epoch in which the display could not verify this shot's pictures. */
   unverified?: number,
@@ -516,18 +517,20 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       plan.claim = d.offer?.()
     }
   }
-  /** The next shot that was left for lack of time and could be ready now. A pause can come in the middle of one. */
-  const missed = (s: Window) => plans.find((p) => p.missed && p.missed.tried !== clock.epoch && p.end - clock.time >= 1 &&
-    p.first >= firstReadable(s) && analyst?.ready(p.first, p.missed.last))
+  /** The next shot that was left for lack of time, or wants a closer look, and could be ready now. A pause can come in
+   * the middle of one. */
+  const missed = (s: Window, closer: boolean) => plans.find((p) => p.missed && !!p.missed.closer === closer && p.missed.tried !== clock.epoch &&
+    p.end - clock.time >= 1 && p.first >= firstReadable(s) && analyst?.ready(p.first, p.missed.last, p.missed.closer))
   // A pause or a jump back can give such a shot its time after all. The nearest comes first, before the scan goes on.
   // Each gets one chance a pause or jump. The sections of a long shot depend on each other and get none.
-  const secondChance = async (s: Window) => {
-    const p = missed(s)
+  const secondChance = async (s: Window, closer = false) => {
+    const p = missed(s, closer)
     if (!p?.missed || !analyst) return false
     p.missed.tried = clock.epoch
-    const d = await analyst.again(p.first, p.missed.last)
-    if (!d || closed || !plans.includes(p)) return true
-    if (!d.late) p.missed = undefined
+    const d = await analyst.again(p.first, p.missed.last, p.missed.closer)
+    // A closer look that came too late leaves what is known of the shot.
+    if (!d || closed || !plans.includes(p) || (closer && d.late)) return true
+    if (!d.late) p.missed = d.closer && { last: d.last, closer: d.closer }
     Object.assign(p, { standard: d.shot, checked: d.checked, autoReason: d.reason, independentShare: d.independentShare, deferred: d.deferred })
     keep(p, s, d)
     render()
@@ -626,7 +629,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
             first: d.piece?.frames[0] ?? d.first, piece: d.piece, standard: d.shot, checked: d.checked, start, end,
             autoReason: d.reason, reason: d.reason, independentShare: d.independentShare, deferred: d.deferred,
           }
-          if (d.late && !plan.piece) plan.missed = { last: d.last }
+          if ((d.late || d.closer) && !plan.piece) plan.missed = { last: d.last, closer: d.closer }
           keep(plan, s, d)
           plans.push(plan)
           render()
@@ -641,7 +644,11 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       }
       if (await secondChance(s)) continue
       const group = s.groups.find((g) => g.first >= next)
-      if (!group || !ready(s, group)) break
+      if (!group || !ready(s, group)) {
+        // The search from picture to picture costs a few times as much, so it takes only time that nothing else needs.
+        if (await secondChance(s, true)) continue
+        break
+      }
       ahead?.advance(next)
       const end = scanEnd(s, group)
       await analyst.scan(group, ahead?.forGroup(group), end)

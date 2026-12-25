@@ -2,12 +2,13 @@ import type { Gpu } from '../../src/device.ts'
 import type { Pace } from '../../src/pace.ts'
 import type { Feed } from '../../src/source/decode.ts'
 import type { GateAsk, SectionBuffers } from '../../src/analyse/shadow.ts'
-import type { Decision, Deferred } from '../../src/stream/measure.ts'
+import type { Decision, Deferred, Links } from '../../src/stream/measure.ts'
 import type { Retained } from '../../src/stream/planes.ts'
 import type { CadenceMode } from '../../src/stream/messages.ts'
 import type { VideoTrack } from '../../src/stream/mp4.ts'
 
 import { beforeEach, describe, expect, it, vi } from 'vite-plus/test'
+import { POINTS } from '../../src/host.ts'
 import { measureOn, recheck } from '../../src/stream/measure.ts'
 import { outputsIn } from '../../src/record/index.ts'
 import { instantsOf } from '../../src/record/timeline.ts'
@@ -29,7 +30,8 @@ const state = vi.hoisted(() => ({
   later: vi.fn(), dispose: vi.fn(), defer: false, refuseFrom: -1, verifiedBeforeRefusal: 1,
   pieces: false, peak: 0, heldDuringGate: [] as number[], luma: [] as number[][],
   active: true,
-  search: undefined as ((frames: number) => { searched: number, searchMs: number, verdict?: string }) | undefined,
+  search: undefined as ((frames: number) => { searched: number, searchMs: number, verdict?: string, stride?: number, pairs?: Links }) | undefined,
+  closer: [] as Links[],
   /** The most half precision pictures that may be left when a shot is linked: the scan's batch, or an open shot. */
   refuse: false, most: 6,
   read: undefined as ((first: number) => void) | undefined,
@@ -97,8 +99,9 @@ vi.mock('../../src/source/index.ts', () => ({
   },
 }))
 vi.mock('../../src/scout/index.ts', () => ({ scout: async (_g: Gpu, pace: Pace) => ({
-  run: async (_frames: unknown, _bound: unknown, o: { deferStill: boolean }) => {
+  run: async (_frames: unknown, _bound: unknown, o: { deferStill: boolean, closer?: Links }) => {
     expect(o.deferStill).toBe(true)
+    state.closer.push(o.closer)
     state.luma.push((_frames as { frame: number }[]).map((x) => x.frame))
     const stages = ['refine', 'zoom Q', 'zoom H', 'picks']
     for (const name of stages) {
@@ -163,6 +166,7 @@ beforeEach(() => {
   state.luma = []
   state.gate = undefined
   state.search = undefined
+  state.closer = []
   state.refuse = false
   state.most = 6
   state.read = undefined
@@ -688,6 +692,57 @@ describe('a fresh analysis of the player’s stream', () => {
       expect(state.live).toBe(160)
       expect(reader.ready(0, 199)).toBe(true)
       expect(reader.ready(0, 200)).toBe(false)
+      await reader.destroy()
+    })
+  })
+
+  describe('looks closer at a shot in which it found no camera move', () => {
+    const pair = (a: number, still: boolean) => ({ a, b: a + 2, skipped: false, B: 0, candidates: [{ model: 'identity' as const, matrix: [], support: still ? POINTS : 0 }] })
+    const pairs = Array.from({ length: 29 }, (_, q) => pair(2 * q, q >= 10))
+    const none = async () => {
+      const made = await setup()
+      state.playing = false
+      state.cuts = new Set([60])
+      state.stop = 'none'
+      state.search ??= () => ({ searched: 49, searchMs: 490, stride: 2, pairs })
+      append(made.s, [...group(0, 60), ...group(60, 60)], true)
+      for (const g of made.s.groups) await made.reader.scan(g)
+      return made
+    }
+
+    it('hands on the pairs it was linked by, and searches each step between them once it is asked', async () => {
+      const { reader, decisions } = await none()
+      expect(decisions[0]).toMatchObject({ first: 0, last: 59, reason: 'none' })
+      expect(decisions[0]!.closer).toBe(pairs)
+      expect(state.closer).toEqual([undefined, undefined])
+      state.search = undefined
+      state.stop = undefined
+      expect(await reader.again(0, 59, pairs)).toMatchObject({ first: 0, last: 59, reason: 'moved', shot: { frames: [0, 59], verdict: 'moved' } })
+      expect(state.closer.at(-1)).toBe(pairs)
+      // There is nothing closer than from each picture to the next.
+      state.stop = 'none'
+      expect((await reader.again(0, 59, pairs))!.closer).toBeUndefined()
+      await reader.destroy()
+    })
+
+    it.for([
+      ['each picture was linked to the next', () => { state.search = () => ({ searched: 59, searchMs: 590, stride: 1, pairs }) }],
+      ['a move was found', () => { state.gate = () => { state.stop = 'layers' } }],
+    ] as const)('asks for none where %s', async ([, change]) => {
+      change()
+      const { reader, decisions } = await none()
+      expect(decisions.map((d) => d.closer)).toEqual([undefined, undefined])
+      await reader.destroy()
+    })
+
+    it('begins none that could not be ready in time', async () => {
+      const { reader } = await none()
+      state.playing = true
+      // The second shot has to be ready 1.86 s from here. At 10 ms a pair the 60 pictures take 0.78 s of linking and
+      // 0.63 s of checks, 24 pairs for the threshold 0.24 s, and each step that moved 10 ms.
+      state.now = 2.1
+      expect(reader.ready(60, 119, pairs)).toBe(true)
+      expect(reader.ready(60, 119, Array.from({ length: 30 }, (_, q) => pair(2 * q, false)))).toBe(false)
       await reader.destroy()
     })
   })

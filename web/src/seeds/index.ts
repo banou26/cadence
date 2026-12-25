@@ -35,6 +35,12 @@ const JOB_STRIDE = 256
 const SEGMENT = 64
 const CHUNK = 8
 const MODEL: Record<Model, number> = { identity: 0, translation: 1, similarity: 2 }
+/** The share of its points that a pair at rest holds still. */
+const REST = 0.9
+/** Whether each step between two frames lies within a linked pair at rest: what stood still from the first to the last
+ * of a few pictures stood still between them. */
+export const restingIn = (pairs: Linked[]) =>
+  pairs.flatMap((p) => Array.from({ length: p.b - p.a }, () => share(p.candidates[0]!.support, POINTS) >= REST))
 
 // a pair's candidates as pairs.wgsl reads them: 13 (six numbers, model), then kept and alive, 16 each
 const candsData = (seeds: { model: Model, six: Six }[]) => {
@@ -491,20 +497,22 @@ export const seedsOn = async (g: Gpu) => {
 
   /** The seeds and the reach of a shot that goes on past the seed-free scout. `m4` are the scout's counts of its picks;
    * `free` whether every pick is under MOVES (tau is then 8/3 codes and the shot does not step); `B` the bound's counts
-   * when the scout made them (a free shot: at 8/3 codes and the frame count's stride). */
-  const run = async (frames: GPUBuffer[], m4: number[], free: boolean, B: number[] | undefined, sub: Submitter, tally: Tally, keep = false, debug?: Record<string, unknown>[], fails?: number[]): Promise<Found> => {
+   * when the scout made them (a free shot: at 8/3 codes and the frame count's stride). `closer`: the pairs of an earlier
+   * run over the same frames. Then each frame is linked to the next one, and what was at rest is not searched. */
+  const run = async (frames: GPUBuffer[], m4: number[], free: boolean, B: number[] | undefined, sub: Submitter, tally: Tally, keep = false, debug?: Record<string, unknown>[], fails?: number[], closer?: Linked[]): Promise<Found> => {
     const n = frames.length
     const pickSeeds = new Map<number, Seed[]>()
     const { picks } = noisePicks(n)
     const nz: Noise = free
       ? { tau: 8 / 3 / 255, stepped: false, picks, moves: picks.map(() => false), gains: picks.map(() => undefined), rounds: [8 / 3 / 255] }
       : await noise(frames, m4, sub, tally, pickSeeds)
-    const stride = nz.stepped ? 1 : strideOf(n)
+    const stride = nz.stepped || closer ? 1 : strideOf(n)
     const linked = Array.from({ length: Math.ceil(n / stride) - 1 }, (_, q): [number, number] => [q * stride, (q + 1) * stride])
-    const made0 = free && B && fails ? { bs: B, fails } : await bounds(frames, linked, nz.tau, sub, tally)
+    const made0 = free && !closer && B && fails ? { bs: B, fails } : await bounds(frames, linked, nz.tau, sub, tally)
     const bs = made0.bs
     if (tapOn()) tapStage('bounds', { tau: nz.tau, stride, bs, fails: made0.fails })
-    const skipped = bs.map((c) => share(c, POINTS) < LEAST)
+    const resting = closer && restingIn(closer)
+    const skipped = bs.map((c, q) => share(c, POINTS) < LEAST || !!resting?.[q])
     const seeds: (Seed[] | undefined)[] = linked.map(([a], q) => (skipped[q] ? undefined : stride === 1 ? pickSeeds.get(a) : undefined))
     const todo = linked.map((_, q) => q).filter((q) => !skipped[q] && !seeds[q])
     const made = await seedsFor(frames, todo.map((q) => linked[q]!), sub, tally)

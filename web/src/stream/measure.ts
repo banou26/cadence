@@ -4,6 +4,7 @@ import type { FrameSource } from '../source/index.ts'
 import type { Shot } from '../record/index.ts'
 import type { Verdict } from '../analyse/cuts-gpu.ts'
 import type { GateAsk, Gated, Linked, SectionBuffers } from '../analyse/shadow.ts'
+import type { Scouted } from '../scout/index.ts'
 import type { Clock } from './messages.ts'
 import type { Group, Window } from './window.ts'
 import type { Claim } from './planes.ts'
@@ -30,6 +31,8 @@ import { displayLead, feedOf, frameOffset, timeAt } from './window.ts'
 
 const SUBMIT_MS = 12
 
+/** The pairs of pictures that a shot was linked by. */
+export type Links = Scouted['pairs']
 /** Only the shot geometry and colour evidence survive a refusal for independent motion. */
 export type Deferred = { span: GateAsk['span'], linked: Linked, share: number, reason: string }
 export type Decision = {
@@ -39,6 +42,8 @@ export type Decision = {
   deferred?: Deferred
   /** Left for lack of time alone. While it is still ahead of playback, `again` can judge it after all. */
   late?: true
+  /** No camera move was found from picture to picture some way apart. With these pairs `again` looks at each step. */
+  closer?: Links
   take?: Claim
   offer?: () => Claim | undefined
 }
@@ -147,11 +152,11 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
   }
   // Work on a pan that playback reaches first is lost, and the pans behind it lose their time too.
   // So begin no shot that could not be finished in time if it were a pan.
-  const fits = (a: number, b: number, part?: Piece) => {
+  const fits = (a: number, b: number, part?: Piece, closer?: Links) => {
     const at = limits(a, b, part), { time, rate, playing } = hooks.head()
     if (!at || (playing && time >= at.deadline)) return false
     const count = b - a + 1
-    const pan = playing && count > 3 ? price.pan(count) : undefined
+    const pan = playing && count > 3 ? price.pan(count, closer) : undefined
     const before = (t: number) => (t - time) / rate * 1000
     return !pan || (pan.linked <= before(at.deadline) && pan.checked <= before(at.latest))
   }
@@ -165,7 +170,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
     return examine(a, b, luma, () => drop(part), part)
   }
   /** Search, link and check the shot of these pictures. `free` gives them back once the search has read them. */
-  const examine = async (a: number, b: number, luma: GPUBuffer[], free: () => void, part?: Piece): Promise<Decision> => {
+  const examine = async (a: number, b: number, luma: GPUBuffer[], free: () => void, part?: Piece, closer?: Links): Promise<Decision> => {
     const original = (reason: string) => ({ first: a, last: b, reason })
     const late = (reason: string) => ({ ...original(reason), late: true as const })
     const at = limits(a, b, part)
@@ -188,7 +193,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       return true
     }
     if (!wanted()) return late('already playing')
-    if (!fits(a, b, part)) return late('not enough time')
+    if (!fits(a, b, part, closer)) return late('not enough time')
     const { epoch } = hooks.head()
     const count = b - a + 1
     // A hidden tab can hold a stage up for minutes. The clock then changes its epoch.
@@ -201,7 +206,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       tapStage('planes', { frames: planes })
       tapStage('luma16', { frames: await tapHashes(g.device, luma) })
     }
-    const s = await sc.run(luma, undefined, { seeds: true, keep: true, deferStill: true })
+    const s = await sc.run(luma, undefined, { seeds: true, keep: true, deferStill: true, closer })
     took('pair', s.searchMs ?? 0, s.searched ?? 0)
     if (tapOn()) {
       tapStage('noise', s.noise ?? null)
@@ -256,7 +261,8 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
           const deferred = { span, linked: j.deferred, share: independentShare, reason }
           return { ...original(reason), independentShare, deferred }
         }
-        return { ...original(reason), independentShare }
+        // A pan that speeds up, eases out or sways changes too much between pictures some way apart to be followed.
+        return { ...original(reason), independentShare, ...(j.stage === 'none' && s.stride > 1 && !part && { closer: s.pairs }) }
       }
       if (m.tracks.some((t) => t.model === 'homography')) return original('unsupported transform')
       const checked = { ...entry, independentShare, autoRefusal: j.autoRefusal }
@@ -469,11 +475,11 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
   }
   /** Whether a whole shot can be read and judged now. The scan can hold the pictures of a shot that has not ended yet.
    * Together they stay within what one long shot takes. */
-  const ready = (a: number, b: number) => hooks.active() && frames.length + b - a + 1 <= LONGEST && fits(a, b)
-  /** Judge a shot after all that was left for lack of time, from its packets. The scan's own pictures stay as they
-   * are, so it can go on from where it stopped. Undefined when time or the packets run out. */
-  const again = async (a: number, b: number): Promise<Decision | undefined> => {
-    const source = ready(a, b) ? feedOf(stream, a, b) : undefined
+  const ready = (a: number, b: number, closer?: Links) => hooks.active() && frames.length + b - a + 1 <= LONGEST && fits(a, b, undefined, closer)
+  /** Judge a shot after all that was left for lack of time, or look closer at one, from its packets. The scan's own
+   * pictures stay as they are, so it can go on from where it stopped. Undefined when time or the packets run out. */
+  const again = async (a: number, b: number, closer?: Links): Promise<Decision | undefined> => {
+    const source = ready(a, b, closer) ? feedOf(stream, a, b) : undefined
     if (!source) return
     tapShot([a, b], true)
     const luma: GPUBuffer[] = []
@@ -484,12 +490,12 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
         for (let n = a; n <= b; n += AHEAD) {
           const got = await src.range(n - source.base, Math.min(b, n + AHEAD - 1) - source.base)
           luma.push(...got.luma)
-          if (got.verdict !== 'frames' || !ready(a, b)) return
+          if (got.verdict !== 'frames' || !ready(a, b, closer)) return
         }
       } finally {
         src.close()
       }
-      const r = await examine(a, b, luma, free)
+      const r = await examine(a, b, luma, free, undefined, closer)
       tapDecision(r)
       return r
     } finally {

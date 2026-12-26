@@ -613,6 +613,40 @@ type Timing = 'continuous' | 'stepped'
 const favoured = ([prior, follows, closer]: number[], minimum: number, limit: number) =>
   follows! >= minimum && follows! > prior! && closer! < limit
 
+const confirmedRests = async <R>(ops: TrackOps<R>, rests: VoteJob<R>[]) => {
+  const held = new Set<number>()
+  if (!rests.length || !ops.votes) return held
+  const found = await ops.measure(rests.map(({ q, region }) => ({ q, region, init: IDENTITY_MATRIX, span: 1 })), 'translation')
+  const answers = await ops.votes(rests, rests.length)
+  rests.forEach(({ q }, i) => {
+    if (favoured(answers[i]!, 0.5, 1 / 3) && maxAbs(shift(found[i]!)) < 0.25) held.add(q)
+  })
+  return held
+}
+
+// A coarse pair can agree with the last real step even when the
+// joined fit divides it into a larger step and a return during the rest.
+const losesStop = async <R>(ops: TrackOps<R>, before: Solved<R>, next: Kept<R>, pairs: TrackPair[], stride: number) => {
+  const joined = next.solved
+  if (before.model !== 'translation' || joined.model !== 'translation' || before.aligned.size < TRACKS.CHAIN) return false
+  const first = before.run.indexOf(1) - 1, last = before.run.indexOf(before.run.at(-1)!) - 1
+  const step = (s: Solved<R>, q: number) => mul(s.matrices[q + 1]!, inverse(s.matrices[q]!))
+  for (const q of [first, last]) {
+    if (!before.aligned.has(q) || joined.aligned.has(q)) continue
+    const c = Math.floor(q / stride), n = c * stride, e = n + stride
+    if (!pairs[c] || before.run[e] !== before.run[n]! + 1 || joined.run[e]! <= joined.run[n]! + 1) continue
+    const pick = dominant(pairs[c]!)
+    if (!pick || next.chain.picks.get(c) !== pick) continue
+    const measured = step(before, q)
+    if (!agrees(pairs[c]!.matrices[pick]!, measured) || agrees(step(joined, q), measured)) continue
+    const extra = Array.from({ length: stride }, (_, i) => n + i).filter((k) => k !== q && !agrees(step(joined, k), IDENTITY_MATRIX))
+    if (!extra.length || extra.some((k) => joined.aligned.has(k) || !joined.regions.has(k))) continue
+    const rests = extra.map((k) => ({ q: k, region: joined.regions.get(k)!, m: IDENTITY_MATRIX, base: step(joined, k) }))
+    if ((await confirmedRests(ops, rests)).size === extra.length) return true
+  }
+  return false
+}
+
 // During a fade many pixels fail both readings. Require consecutive
 // confirmations all the way to the cut before accepting a smaller majority.
 const confirmedEnds = (supported: Set<number>, count: number) => {
@@ -658,14 +692,7 @@ const recheckSteps = async <R>(ops: TrackOps<R>, lead: Kept<R>, pairs: TrackPair
 
   // Extending the curve past its measured moves can start a pan backwards
   // or keep it moving after it stops. Confirm rest on the lead itself.
-  const held = new Set<number>()
-  if (rests.length) {
-    const found = await ops.measure(rests.map(({ q, region, m }) => ({ q, region, init: m, span: 1 })), model)
-    const answers = await votes(rests, rests.length)
-    rests.forEach(({ q }, i) => {
-      if (favoured(answers[i]!, 0.5, 1 / 3) && maxAbs(shift(found[i]!)) < 0.25) held.add(q)
-    })
-  }
+  const held = await confirmedRests(ops, rests)
 
   // A guess can point the wrong way entirely. A turn must beat both the
   // guess and standing still on the lead's region, even if another track saw it.
@@ -798,7 +825,8 @@ const recheckZoom = async <R>(ops: TrackOps<R>, lead: Kept<R>, pairs: TrackPair[
  * check even when the motion fit would allow them to join. On an enlarged live picture the source
  * dimensions allow one disputed hold on the leading track to be measured again before the colour checks.
  * For a live zoom the whole frame can confirm the motion where the track ran out of measurements.
- * With live timing a dominant alternative can replace a guess on the same region. Reconsider a
+ * With live timing, keep coarse tracks separate if joining loses a measured stop.
+ * On consecutive pairs a dominant alternative can replace a guess on the same region. Reconsider a
  * picked step only beside a hold on a single surviving track.
  * Once more than `most` tracks move apart it ends and gives them unjoined, more than `most`, so that the caller refuses
  * the shot by their number: the chains after the end were never solved. (A join solves a track again and can make it like
@@ -829,8 +857,10 @@ export const estimateOf = async <R>(
     // a joined track is not checked again for SUPPORT (its picks hold all of kept[i]'s, so its support is no less) or
     // _rigid: the reference's
     const r = await keptOf(ops, pairs, chain, stride, n, rest.map((k) => k.matrices), supportOf(pairs, chain.picks))
-    log?.kept.push({ chain: [i, j], ok: !!r.kept, tests: r.tests })
-    return r.kept
+    const prior = kept[i]!.track.support >= kept[j]!.track.support ? kept[i]! : kept[j]!
+    const joined = timing && stride > 1 && r.kept && await losesStop(ops, prior.solved, r.kept, pairs, stride) ? null : r.kept
+    log?.kept.push({ chain: [i, j], ok: !!joined, tests: r.tests })
+    return joined
   }, log?.alike)
   if (kept.length && kept.length <= most && (source || fullFrame || timing)) {
     const lead = kept.reduce((a, b) => b.track.support > a.track.support ? b : a)

@@ -12944,3 +12944,24 @@ Of 77 usable tiles, 64 agreed on 2.54 right and 8.80 up. The guess went
 deep at the opening and all 382 motions reverse at one change. The first
 ten outputs now keep their original drawings as well. The other 33 holds
 are unchanged.
+
+## Two estimates of a tilt that stops, 27 December 2026
+
+In Megami 05 at 3:14.778 the stronger track has 41 measured steps and
+then rests. The last motion between drawings 40 and 41 is 1.48 px up.
+Phase correlation and alignment on the film put the residual at 1.37
+codes against 2.29 a quarter pixel away. The motion over all four pairs
+from 40 to 44 is also about 1.5 px up. The joined fit divided it into
+3.56 px up, two near-zero steps and 2.09 px down. Neither large step
+aligned directly. Of 81 clear tiles at pair 43, all 81 stand still.
+The residual was 0.06 codes, 2.20 a quarter pixel off and 7.55 at the
+joined step.
+
+A first trial kept the two estimates separate whenever the join lost
+a directly measured ending. That would also discard a real return when
+the first alignment started too far from it. Require the dominant motion
+over the coarse pair to confirm the measured step and check the return
+itself, starting from rest. On the joined region at pair 43 only 0.7% of
+the points either reading explains favour the return. Rest explains them
+all. Output 110 stays in place instead of moving 0.73 px up. The separate
+tracks add one edge hold at output 65. The other 14 stay unchanged.

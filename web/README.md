@@ -143,6 +143,7 @@ come at the same times of the film.
 
 | Case | Source time | What must hold |
 | --- | --- | --- |
+| `megami-stop` | 3:14.778 | A tilt moves up 1.48 px on pair 40, then rests. Check the final steps and all 15 edge holds. |
 | `rezero-return` | 7:06.927 | The second search follows the turn at pairs 102 to 108. Check the direction and all 295 outputs. |
 | `rezero-fade` | 13:31.270 | The first three steps follow the painting while it brightens. All 40 outputs stay approved. |
 | `megami-turn` | 3:21.785 | Follow the change of direction on pairs 2 and 7. Check all 43 held outputs, including the opening run. |

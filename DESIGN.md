@@ -1495,20 +1495,34 @@ Keep insertion order for equal distances. If replacing all missing shares
 by either extreme gives the same decision, use it without measuring them.
 A step exactly at either threshold passes the texture check.
 
+When joining translations in a live shot linked on pairs more than one
+frame apart, check the first and last steps of the stronger input. It
+must have at least three direct alignments. Where a coarse pair contains
+just one such step and otherwise holds, the dominant motion over the pair
+can confirm the stop. It must be the joined chain's pick, cover at least
+0.5% of the picture and explain more than twice as much as any alternative,
+including stillness.
+
+If the joined fit loses the direct match, disagrees with that step and
+divides the motion across more steps, check the extra steps of a pixel
+or more on the joined region. Keep the two tracks separate if there is
+at least one such step, none aligns directly and all confirm rest by the
+vote and quarter-pixel check below. A measured turn or an uncertain return
+keeps the join. Both separate tracks face the ordinary colour checks.
+
 On a live pan the chain can pick a small moving detail or mistake a turn
 for a redraw. Check the leading translation track on consecutive pairs
-after the joins, with at least three direct alignments. Keep the holds, direct measurements,
-regions and support. Look for a different candidate explaining at least 0.5%
-of the frame and more than twice as much as each alternative, including
-stillness. Its translation must agree with it at every corner within 1 px
-plus 5%, and disagree with the old step by at least that tolerance.
+after the joins, with at least three direct alignments. Keep the holds,
+direct measurements, regions and support. Look for a different candidate
+with the same dominance as above. Its translation must agree with it at
+every corner within 1 px plus 5%, and disagree with the old step by at
+least that tolerance. The same tolerance applies to the join check.
 
 On the lead's own region, the new step must explain at least three quarters
 of the distinguishable points and more than the old one. For a picked move,
 require stepping detected before linking, a single surviving track and
 a hold beside the move. The correction must be smaller than the new step.
-Fewer than half of the points explained
-by either may favour the old step.
+Fewer than half of the points explained by either may favour the old step.
 
 For a guess at a redraw, the direction can reverse. Fewer than a third
 may favour the guess. Compare the replacement with standing still too.
@@ -1546,11 +1560,10 @@ Keep the other guesses inside the move out of this test.
 Fit the confirmed holds and moves together. Each new move must align
 directly and the fitted step must still agree with the new translation.
 Use the fit only if it passes the usual track checks. The colour and
-output checks follow unchanged.
-On an enlarged video the check for an isolated fractional hold follows
-this fit. Diagnostic records store the detected stepping for live searches
-on consecutive pairs. A record without this field replays without the new
-search for turns.
+output checks follow unchanged. On an enlarged video the check for an
+isolated fractional hold follows this fit. Diagnostic records store the
+detected stepping for live searches at every stride. A record without
+this field replays without the new checks for stops and turns.
 
 A region that loses the painting during a zoom can carry its last speed through
 a long run of presumed redraws. In live analysis only, check the leading similarity

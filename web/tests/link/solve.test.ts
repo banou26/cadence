@@ -124,6 +124,79 @@ describe('a shot of many motions', () => {
   })
 })
 
+describe('a measured stop where two coarse tracks join', () => {
+  const trial = async ({ live = true, turn = false, reverse = false, speed = 8, uncertain = false, ambiguous = false } = {}) => {
+    const qs = Array.from({ length: 7 }, (_, i) => i)
+    const pair = (i: number) => reverse ? 6 - i : i
+    const direction = reverse ? -1 : 1
+    const pairs = qs.map((i) => ({
+      matrices: [T(0), T(direction * (pair(i) === 4 ? 1.5 : speed * 4))],
+      supports: [uncertain && pair(i) === 4 ? 0.125 : 0.001, 0.25], models: ['identity', 'translation'],
+    }))
+    const chains = [0, 1].map((region) => {
+      const seen = qs.filter((q) => pair(q) < 4 + region)
+      return {
+        states: new Map(seen.map((q) => [q, 'move' as const])),
+        picks: new Map(seen.map((q) => [q, 1])),
+        regions: new Map(seen.map((q) => [q, region])),
+      }
+    })
+    const step = (q: number, region: number) => {
+      const at = reverse ? 27 - q : q
+      if (at < 16) return direction * speed
+      if (turn && region === 1) return direction * ([3.5, 1, -0.5, -2.5][at - 16] ?? 0)
+      return at === 16 ? direction * 1.5 : 0
+    }
+    const follows = (q: number, region: number) => step(q, region) ? [0.04, 0.99, 0.1, 0.4] : [0.99, 0, 0.9, 0.4]
+    const ops: TrackOps<number> = {
+      ...unused, carry: (r) => r, heldOf: async () => 1, times: (r) => r,
+      measure: async (jobs) => jobs.map(({ q, span, region }) => {
+        return T(Array.from({ length: span }, (_, i) => step(q + i, region)).reduce((sum, x) => sum + x, 0))
+      }),
+      vote: async (q, region) => follows(q, region),
+      votes: async (jobs) => jobs.map(({ q, m, region, base }) => {
+        if (!base || m[2] !== 0) return follows(q, region)
+        return [0.35, 0.94, ambiguous ? 1 / 3 : 0.12, 0.4]
+      }),
+      refined: async (_q, _r, m) => m, redrawnShare: async () => 0, search: async () => null,
+    }
+    const { kept } = await estimateOf(ops, pairs, chains, [{ support: 0.25, rigid: true }, { support: 0.2, rigid: true }],
+      4, 29, live ? { timing: 'continuous', mayJoin: () => true } : {})
+    const { matrices } = kept[0]!
+    return { count: kept.length, at: (q: number) => direction * (matrices[q + 1]![2]! - matrices[q]![2]!) }
+  }
+
+  it('preserves a stop supported by both the last step and the four-frame interval', async () => {
+    const original = await trial({ live: false })
+    expect(original.count).toBe(1)
+    expect(original.at(16)).toBeGreaterThan(3)
+    expect(original.at(19)).toBeLessThan(-2)
+    const checked = await trial()
+    expect(checked.count).toBe(2)
+    expect(checked.at(16)).toBeCloseTo(1.5)
+    expect(checked.at(19)).toBe(0)
+  })
+
+  it('checks the same evidence at the beginning of a move', async () => {
+    const checked = await trial({ reverse: true })
+    expect(checked.count).toBe(2)
+    expect(checked.at(11)).toBeCloseTo(1.5)
+    expect(Math.abs(checked.at(8))).toBe(0)
+  })
+
+  it('keeps the join for a measured turn, close agreement or a disputed coarse step', async () => {
+    expect((await trial({ turn: true })).count).toBe(1)
+    expect((await trial({ turn: true, speed: 10 })).count).toBe(1)
+    expect((await trial({ speed: 5 })).count).toBe(1)
+    expect((await trial({ uncertain: true })).count).toBe(1)
+  })
+
+  it('asks the drawings about the return even when its initial alignment failed', async () => {
+    expect((await trial({ turn: true, speed: 12 })).count).toBe(1)
+    expect((await trial({ ambiguous: true })).count).toBe(1)
+  })
+})
+
 describe('a stepped pan with competing measurements', () => {
   const trial = async ({ stepped = true, stronger = 0.25, vote = 0.12, verified = true, follows = 0.98, prior = 0.7,
     sideways = 0.15, direct = false, scale = 1, other = false, inner = false, drift = false, redrawn = false } = {}) => {

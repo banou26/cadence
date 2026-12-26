@@ -24,6 +24,10 @@ type Scene = {
 
 // Original timestamps in ms. Only the test knows which shot to look for.
 const cases: Scene[] = [
+  { id: 'megami-stop', start: 194778, end: 199157, mode: 'Auto', outputs: 263, sourceOriginMs: 0,
+    held: [0, 7, 12, 14, 17, 22, 27, 29, 37, 42, 47, 52, 60, 65, 75],
+    sha256: 'f4406ad9b15cf0d5ef83c8bd1cd47b13fc7300415db5754c615d0754c3256717',
+    check: { steps: [[39, 0, -4.33], [40, 0, -1.48], [41, 0, 0], [43, 0, 0]] } },
   { id: 'rezero-return', start: 426927, end: 431848, mode: 'Auto', outputs: 295, closer: true, sourceOriginMs: 0,
     sha256: '91d17ac97d74a90fa76fe9c2a1b2ea663756e46dbaab8a2ef4e1d51e4da2450d',
     check: { steps: [[102, 0.03, 0.54], [103, -0.34, 0.98], [105, -0.84, 2.74], [107, -0.53, 2.95], [108, 0.65, 2.70]] } },

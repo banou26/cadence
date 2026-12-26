@@ -428,7 +428,9 @@ stops the worker, closes queued bitmaps, removes listeners and hides the canvas.
   same part of the picture, both for continuous pans and for pans that
   move every two or three drawings. At a fade it checks several steps
   together. If the film confirms a rest where the camera was expected
-  to start or finish moving, the drawing stays in place.
+  to start or finish moving, the drawing stays in place. Cadence keeps
+  two camera estimates separate when combining them would turn a
+  measured stop into a brief movement back.
 - When a zoom changes speed and the tracker loses the painting, Cadence can
   measure adjacent drawings again over the whole picture. This requires one
   clearly dominant zoom. The recovered move ends where the drawings no longer

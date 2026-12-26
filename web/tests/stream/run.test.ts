@@ -981,6 +981,16 @@ it('returns to the original when the graphics device is lost', async () => {
   expect(sent.filter((m) => m.type === 'original')).toEqual([{ type: 'original', reason: 'The graphics device was lost.' }])
 })
 
+it('returns to the original on an error of the graphics device, and says which', async () => {
+  const addEventListener = vi.fn()
+  mock.device.mockResolvedValueOnce({ device: { lost: new Promise(() => {}), addEventListener, destroy: vi.fn() } })
+  const { handle, sent } = setup()
+  handle(fragment(0, 73))
+  await nextTurn()
+  addEventListener.mock.calls.find(([type]) => type === 'uncapturederror')![1]({ error: { message: 'Out of memory\nat queue' } })
+  expect(sent.filter((m) => m.type === 'original')).toEqual([{ type: 'original', reason: 'The graphics device reported an error: Out of memory' }])
+})
+
 it.for(['prime', 'draw'] as const)('still ends the run on any other error from the display %s', async (step) => {
   mock[step].mockRejectedValue(new Error('device failed'))
   const { handle, sent, frames } = setup()

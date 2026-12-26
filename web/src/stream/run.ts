@@ -232,7 +232,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     if (closed) { g.device.destroy(); throw new Error('Closed') }
     devices.add(g)
     void g.device.lost.then(() => { if (devices.has(g)) fail('The graphics device was lost.') })
-    g.device.addEventListener('uncapturederror', () => { if (devices.has(g)) fail('The graphics device reported an error.') })
+    g.device.addEventListener('uncapturederror', ({ error }) => { if (devices.has(g)) fail(`The graphics device reported an error: ${error.message}`) })
     await checkCompletion(g.device)
     return g
   }

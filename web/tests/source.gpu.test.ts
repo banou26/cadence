@@ -39,14 +39,20 @@ onBoth('the source', (power) => {
   })
 
   // single frames after runs of 1 to 8 frames closed unread, 400 ranges a run: 13 to 80 of 1,000 such reads are an earlier
-  // picture here without the check. One in some 37,000 is that to both reads (web/NOTES.md, 26 December 2026).
-  it.for(['ep-all', 'h264-all'])('%s, frames read after frames closed unread: the earlier pictures are not handed on', { timeout: 600_000 }, async (clip) => {
-    const answer = await call(page, 'sourceRun', [clip, 'prefer-hardware', power, 'skip', `test-skip-${clip}-${power}`, 400], 590_000)
+  // picture here without the check. One in some 37,000 is that to both reads (web/NOTES.md, 26 December 2026). After such a
+  // one the same reads come again, and then none may be wrong: a fault of the reader would show at the same place.
+  it.for(['ep-all', 'h264-all'])('%s, frames read after frames closed unread: the earlier pictures are not handed on', { timeout: 1_200_000 }, async (clip) => {
+    const read = () => call(page, 'sourceRun', [clip, 'prefer-hardware', power, 'skip', `test-skip-${clip}-${power}`, 400], 590_000)
+    let answer = await read()
+    if (answer.judged.handedWrong === 1) {
+      writeResult(`source-skip-${clip}-${power}-before.json`, answer)
+      answer = await read()
+    }
     writeResult(`source-skip-${clip}-${power}.json`, answer)
     expect(answer.uncaptured).toEqual([])
     const { handedWrong, handedRight, handedHeld, handedUndecided } = answer.judged
-    expect(handedWrong).toBeLessThanOrEqual(1)
-    expect(handedWrong + handedRight + handedHeld + handedUndecided).toBe(answer.handed)
+    expect(handedWrong).toBe(0)
+    expect(handedRight + handedHeld + handedUndecided).toBe(answer.handed)
     expect(answer.refused).toBeLessThanOrEqual(2)
   })
 

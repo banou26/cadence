@@ -201,6 +201,82 @@ describe('a stepped pan with competing measurements', () => {
   })
 })
 
+describe('a stepped camera whose turn was inferred as a redraw', () => {
+  const trial = async ({ stepped = true, neighbour = false, doubt = '', other = false, support = 0.39 } = {}) => {
+    const qs = Array.from({ length: 15 }, (_, i) => i)
+    const guess = (q: number) => q === 5 || (neighbour && q === 6)
+    const lead = {
+      states: new Map(qs.map((q) => [q, guess(q) ? 'redraw' as const : q % 2 ? 'move' as const : 'hold' as const])),
+      picks: new Map(qs.filter((q) => q % 2 && !guess(q)).map((q) => [q, 1])),
+      regions: new Map(qs.map((q) => [q, 100 + q])),
+    }
+    const second = {
+      states: new Map(qs.map((q) => [q, [5, 9, 11].includes(q) ? 'move' as const : 'hold' as const])),
+      picks: new Map([[5, 1], [9, 1], [11, 1]]),
+      regions: new Map(qs.map((q) => [q, 200 + q])),
+    }
+    const pairs = qs.map((q) => ({
+      matrices: [T(0), T(0, q === 5 ? 2 : -4)], models: ['identity', 'translation'],
+      supports: [0.001, q === 5 ? support : q % 2 ? 0.25 : 0],
+    }))
+    const asks: VoteJob<number>[] = []
+    const ops: TrackOps<number> = {
+      ...unused,
+      measure: async (jobs) => jobs.map(({ q, span, region, init }) => {
+        if (q === 6 && span === 1 && init[5] === 0) return T(0, 0.6)
+        if (q === 5 && span === 1 && region === 105 && doubt === 'align') return T(0, -4)
+        return init
+      }),
+      votes: async (jobs) => {
+        asks.push(...jobs)
+        return jobs.map(({ q, base }) => {
+          if (q === 6 && doubt === 'neighbour') return [0.9, 0.6, 0.8, 0.5]
+          if (base) return [0.3, 0.96, doubt === 'guess' ? 1 / 3 : 0.12, 0.5]
+          const texture = q === 5 ? 0.034 : doubt === 'flat' ? 0.099 : 0.1
+          return [doubt === 'tie' ? 0.7 : 0.3, doubt === 'weak' ? 0.49 : 0.7, doubt === 'still' ? 0.5 : 0.12, texture]
+        })
+      },
+      redrawnShare: async () => 0, refined: async (_q, _r, m) => m,
+    }
+    const chains = other ? [lead, second] : [lead]
+    const { kept } = await estimateOf(ops, pairs, chains, chains.map((_, i) => ({ support: i ? 0.02 : 0.09, rigid: true })), 1, 16, { stepped, mayJoin: () => false })
+    const m = kept[0]!.matrices
+    return { asks, kept, at: (q: number) => m[q + 1]![5]! - m[q]![5]! }
+  }
+
+  it('confirms the turn on the lead even when a second track found it first', async () => {
+    const { asks, kept, at } = await trial({ other: true })
+    expect(at(5)).toBeCloseTo(2, 8)
+    expect(at(4)).toBe(0)
+    expect(at(6)).toBe(0)
+    expect(asks.map(({ q, region, base }) => [q, region, base === null])).toEqual([[5, 105, false], [5, 105, true]])
+    expect(kept.map((k) => k.track.support)).toEqual([0.09, 0.02])
+    expect(kept.every((k) => k.solved.aligned.has(5))).toBe(true)
+  })
+
+  it('requires a clear candidate, both votes and a new direct match', async () => {
+    const doubtful = ['guess', 'still', 'tie', 'weak', 'align'].map((doubt) => ({ doubt }))
+    for (const opts of [{ stepped: false }, { support: 0.0049 }, ...doubtful]) {
+      const { at, asks } = await trial(opts)
+      expect(at(5)).toBeCloseTo(-4, 8)
+      expect(asks.length).toBe('doubt' in opts ? 2 : 0)
+    }
+  })
+
+  it('measures an adjoining guess only with evidence for the turn and that guess', async () => {
+    const fixed = await trial({ neighbour: true })
+    expect(fixed.at(5)).toBeCloseTo(2, 8)
+    expect(fixed.at(6)).toBeCloseTo(0.6, 8)
+    expect(fixed.asks.map((j) => j.region)).toEqual([105, 105, 106, 106])
+    for (const doubt of ['neighbour', 'flat']) {
+      const weak = await trial({ neighbour: true, doubt })
+      expect(weak.at(5)).toBeCloseTo(2, 8)
+      expect(weak.at(6)).toBeCloseTo(-4, 8)
+    }
+    expect((await trial({ neighbour: true, doubt: 'guess' })).asks.map((j) => j.q)).toEqual([5, 5])
+  })
+})
+
 describe('a zoom whose track runs out before the painting stops', () => {
   const step = (dy: number) => S(0.996, 0, 3, dy + 2.16)
   const stride = 4

@@ -143,6 +143,9 @@ come at the same times of the film.
 
 | Case | Source time | What must hold |
 | --- | --- | --- |
+| `youjo-turn` | 8:50.322 | The camera turns down at pair 15 between two upward steps. Check all three against the film and deliver all 120 outputs. |
+| `wistoria-turn` | 4:22.012 | Follow two changes of direction, including the smaller steps on either side. Check six steps and all 338 outputs. |
+| `slime-turn` | 3:24.037 | Keep the quick change of direction at pair 5 between two different upward moves. All 35 outputs stay approved. |
 | `megami-tilt` | 6:26.261 | The camera must match the film within one pixel at the centre on four steps between holds. All 210 outputs stay approved. |
 | `mushoku-step` | 21:13.732 | A change of pose must leave outputs 111 and 112 on the source drawing. Check every hold in the 225 outputs. |
 | `tongari-start` | 10:05.397 | The first two outputs keep their drawings before the camera picks up speed. Check every hold in the 165 outputs. |

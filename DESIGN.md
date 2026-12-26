@@ -1495,21 +1495,35 @@ Keep insertion order for equal distances. If replacing all missing shares
 by either extreme gives the same decision, use it without measuring them.
 A step exactly at either threshold passes the texture check.
 
-On a live pan that steps between holds, the chain can pick a small moving detail
-at a change of drawing. Check only a single surviving translation track on
-consecutive pairs, after the joins, with at least three direct alignments and
-stepping detected before linking. Reconsider only a picked move beside a hold
-that failed direct alignment. Keep the holds, regions and support unchanged.
+On a live pan that steps between holds, the chain can pick a small moving
+detail or mistake a turn for a redraw. Check the leading translation track
+on consecutive pairs after the joins, with at least three direct alignments
+and stepping detected before linking. Keep the holds, direct measurements,
+regions and support. Look for a different candidate explaining at least 0.5%
+of the frame and more than twice as much as each alternative, including
+stillness. Its translation must agree with it at every corner within 1 px
+plus 5%, and disagree with the old step by at least that tolerance.
 
-Another candidate must explain at least 0.5% of the frame and more than twice
-as much as each alternative, including stillness. Its translation must agree
-with it at every corner within 1 px plus 5%, and disagree with the original
-step by at least that tolerance but less than the size of the new step.
-Compare the two on the track's own region. The new step must explain at least
-three quarters of the distinguishable points and more than the old one.
-Of the points either explains, fewer than half may favour the old one.
+On the lead's own region, the new step must explain at least three quarters
+of the distinguishable points and more than the old one. For a picked move,
+require a single surviving track and a hold beside the move. The correction
+must be smaller than the new step and fewer than half of the points explained
+by either may favour the old step.
 
-Fit all such changes together. Each must align directly and the fitted step
+For a guess at a redraw, the direction can reverse. Fewer than a third
+may favour the guess. Compare the replacement with standing still too.
+Require a match on at least half of the distinguishable points and more
+than stillness explains. Fewer than half of the points explained by either
+may favour stillness. A second track can suggest a step but cannot supply
+this proof.
+
+Check the guesses immediately beside a confirmed turn once. Where no
+movement dominates, align the original region from rest. Require texture
+on at least a tenth of that region as well as the same disagreement with
+the old step and both votes. Never extend the search from these additional
+measurements.
+
+Fit all such changes together as moves. Each must align directly and the fitted step
 must still agree with the new translation. Use the fit only if it also
 passes the usual track checks. The colour and output checks follow unchanged.
 

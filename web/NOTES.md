@@ -12841,3 +12841,40 @@ pictures at whole source instants. The largest patch was three pixels
 inside and five at the edge in a 15 by 15 window. The installed player
 checks the four steps at pairs 10, 47, 51 and 81. It caught the old
 error at pair 10 and passed on Chromium, WebKit and the RTX 5090.
+
+## A turn between two pieces of a track, 27 December 2026
+
+In Youjo Senki II 02 at 8:50.322, the camera moves up, down and up again.
+The leading chain guessed through the turn at pair 15. Another chain had
+measured it. All 98 quarter-size phase peaks agreed with a move down by
+2.09 px at the centre after alignment. Its residual was 1.75 codes against
+1.84 a quarter pixel off and 8.95 at the lead's guess of 4.30 px up.
+Of 45 full-size tiles, 44 confirmed the move with a median of 2.07 px down.
+All 326 measured motions went back at this one change of drawing.
+
+The candidate covered 39.30% of the frame against 0.05% for stillness.
+On the lead's region it explained 99.7% of the points where the two moves
+could be told apart. The guess explained 29.5%. With the new step confirmed
+by direct alignment and the track fitted again, the camera moves 2.07 px
+down. The displacement of the picture centre between outputs 39 and 40
+falls from 5.57 to 0.59 px. The 31 held pairs keep their timing.
+
+Wistoria S2 05 at 4:22.012 has guesses on both sides of a turn. Replacing
+only the dominant motions changed a sample of the check for still graphics.
+It took 572 pixels for a graphic and held 16 pictures in place of eight.
+At pair 87, 94 of 94 tiles preferred 0.47 px left and 0.54 down. The
+guess still went 1.61 px up. Starting from rest on the neighbouring
+guesses and checking each against the old step and stillness recovered
+this movement. All six disputed steps are within 0.2 px at the centre.
+The check for graphics finds no lasting patch and all 338 pictures play.
+
+The extra texture test on a neighbouring guess matters only where there
+is no dominant motion. Applying it to a dominant candidate as well lost
+the turn in Slime S4 07 at 3:24.037. At pair 5 only 3.4% of the region
+shows texture, but the candidate covers 34.49% of the frame. On that
+region it explains 98.9% against the guess's 23.2%. Alignment of the
+film gives 6.09 px left and 1.96 down, residual 2.82 codes against 2.90
+a quarter pixel off. The old path guessed 10.30 up. The new one gives
+6.02 left and 1.99 down. At pair 14 in Youjo Senki II 02 at 18:58,
+the guess is closer on 50.9% of the points either explains. The
+alternative fails the vote and the track stays as it was.

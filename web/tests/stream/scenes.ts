@@ -24,6 +24,15 @@ type Scene = {
 
 // Original timestamps in ms. Only the test knows which shot to look for.
 const cases: Scene[] = [
+  { id: 'youjo-turn', start: 530322, end: 532323, mode: 'Auto', outputs: 120, sourceOriginMs: 0,
+    sha256: '5cb93debba7b3c7a6940c43091cbfdf881c2b8be6cf6d6dda11ed6b4643b3b09',
+    check: { steps: [[13, -0.44, -4.50], [15, 0.20, 2.09], [18, -0.07, -1.04]] } },
+  { id: 'wistoria-turn', start: 262012, end: 267642, mode: 'Auto', outputs: 338, sourceOriginMs: 0,
+    sha256: '671e58efacad78cc6bd80f4e2d46f2f99fc98d6bdf75629eccffb321ccb6d427',
+    check: { steps: [[65, 0.87, 0.34], [66, 0.98, 0.01], [67, -0.01, -0.28], [85, -1.03, 1.51], [86, -1.19, 1.99], [87, -0.47, 0.54]] } },
+  { id: 'slime-turn', start: 204037, end: 204621, mode: 'Auto', outputs: 35, sourceOriginMs: 0,
+    sha256: 'fa866268e1942ca938f5a0d957d91c1434810a9c6a00ad92c4236c67ef903788',
+    check: { steps: [[4, -0.13, -10.93], [5, -6.09, 1.96], [7, -0.69, -4.16]] } },
   { id: 'megami-tilt', start: 386261, end: 389764, mode: 'Auto', outputs: 210, sourceOriginMs: 0,
     sha256: 'a4d101eb590436fc65d2b2f4d7972a12de80f6008017286e97785079f6839a2b',
     check: { steps: [[10, 1.38, 8.07], [47, 0.11, 8.74], [51, 0.18, 7.46], [81, -0.5, 10.4]] } },

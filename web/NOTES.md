@@ -12638,3 +12638,34 @@ Tried, and not taken:
 - A single change that counts from 90 percent on. It holds the picture that is left, and others in about five right moves where the
   camera starts or stops at once.
 - A repair where the track is put together. Three of these moves would get smooth, for a second way beside the reference's.
+
+## A tilt along window posts, 26 December 2026
+
+Yani Neko 05 has a tilt of 6.8 s at 21:10, 3.9 px a drawing: a girl seen from behind, who stands before a window. In the film every
+clear part of the picture follows it, and it stayed original all the same, for motions taken back alone: over 10% of them at 125 of 161
+changes of drawing, up to 39%, and 286 of 324 pictures held.
+
+What went back were the tiles along the window's posts. A post has 8,000 to 10,000 pixels of detail in a tile, so its tile counts for
+12 to 16 motions. But it looks the same further up, and says nothing about a tilt. What says something there is the blurred house
+behind the glass, a few codes high, and the codec leaves that where it was for a drawing or two.
+
+The live player counts the pixels that tell the motion now: those that change by over 2 tau once the tile moves on by a whole step of
+the camera (`dragSpan` in [drag.wgsl](src/wgsl/drag.wgsl)). In that tilt 1.4% goes back now at the median change, 7.7% at the worst, and
+nothing is held. Compared with the film, none of its 339 pictures has a wrong pixel.
+
+All 38 moves of Wistoria S2 05, Youjo Senki II 02, Yani Neko 05 and Mushoku Tensei S3 05 in which this check held pictures were
+decided again. In 28 of them as many pictures are held as before. The others:
+
+| Move | Held before | Now |
+| --- | ---: | ---: |
+| Yani Neko 05, 21:10, 6.8 s | 286 of 324, so original | 0 |
+| Yani Neko 05, 1:23 | 8 | 0 |
+| Wistoria S2 05, 17:53, a fade in from black | 24 | 18 |
+| Wistoria S2 05, 15:28 | 15 | 18 |
+| Wistoria S2 05, 10:19 | 44 | 46 |
+| Youjo Senki II 02, 22:04, a street on fire, no part of which follows another | 32 of 82 | 46, so original |
+| Four that stay original | 18, 42, 70 and 120 | 16, 62, 66 and 80 |
+
+Tried, and not taken: the pixels that change by the way between two outputs, 0.4 of a step. Soft paint changes by less than 2 tau
+there, though the eye would see it a whole step off. It held 15 pictures more in a zoom (Yani Neko 05, 17:38), and next to nothing
+was left to judge in a dark move of ten drawings (Youjo Senki II 02, 1:49).

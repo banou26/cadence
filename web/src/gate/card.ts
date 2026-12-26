@@ -533,9 +533,9 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
   sourceSize?: Size,
   /** Only the output readings are needed. Omit provably empty checks and unused diagnostic follow words and tile records. */
   readingsOnly?: boolean
-  /** Weigh each frequency of `dragged` by its strength over the noise, and each motion by the detail in its tile. The reference
-   * weighs all alike: a codec's faint blocks, which stick to the screen in flat areas, then count for more than a thin line,
-   * and a tile with a few specks of dust for as much as one full of detail. */
+  /** Weigh each frequency of `dragged` by its strength over the noise, and each motion by the detail in its tile that tells it.
+   * The reference weighs all alike: a codec's faint blocks, which stick to the screen in flat areas, then count for more than
+   * a thin line, and a tile with a few specks of dust or with lines along the way for as much as one full of detail. */
   byStrength?: boolean
 } = {}) => {
   const { device } = g

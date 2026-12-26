@@ -50,7 +50,7 @@ const cases: Scene[] = [
     ] } },
   { id: 'over-pan', start: 1003212, end: 1009176, mode: 'Auto', outputs: 357,
     sha256: '99bf2bfc380687947ea518ff0681e13c4bec12eb64ea31eebe79434c3ccf5b6b' },
-  { id: 'over-holds', start: 1215132, end: 1222097, mode: 'Auto', outputs: 418, held: 124,
+  { id: 'over-holds', start: 1215132, end: 1222097, mode: 'Auto', outputs: 418, held: 122,
     sha256: 'ddacee5663016b057dd3a95bb3f3c23d343d853cdd163e13f0601ac6e25557c4' },
   { id: 'over-short', start: 336336, end: 338547, mode: 'Keep', outputs: 133, afterAuto: true,
     sha256: 'e65c79bdfda8b8f5960652da53b0a29030888abb0b74e2575551fa43582d77ec' },

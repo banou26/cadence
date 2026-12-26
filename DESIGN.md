@@ -1303,9 +1303,13 @@ strength alone, as the reference does it, every frequency counts alike. A codec'
 4 by 4 blocks, which stick to the screen in flat areas, then outweigh a thin line, and a
 clean pan reads as taken back.
 
-A motion counts there once for each 656 pixels of detail in its tile, the least that a tile
-needs to be read at all. Counted once a tile, specks of dust that drift through a fifth of the
-tiles outweigh the figures between them, though they fill far less than 1% of the picture.
+A motion counts there once for each 656 pixels in its tile that tell it, the least that a tile
+needs to be read at all: those that change by over 2 tau once the tile moves on by a whole step
+of the camera. Counted once a tile, specks of dust that drift through a fifth of the tiles
+outweigh the figures between them, though they fill far less than 1% of the picture. Counted by
+all their detail, tiles full of posts outweigh them in a tilt. A post looks the same further up.
+Only the soft paint between the posts tells that motion, and a codec leaves it where it was for
+a drawing or two (web/NOTES.md, 26 Dec 2026).
 
 It also reads every change of source frame alone, and holds one only when the change
 before or after it is taken back too. What moves with the wrong track stands on the screen

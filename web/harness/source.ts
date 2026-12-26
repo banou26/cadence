@@ -252,14 +252,19 @@ export const sampledReversals = async (power: Power, size: Size, dx: number, dy:
 
 /** A clean pan with something else in it, and how much of it the next drawing takes back, read as the reference does and as the live player does.
  * blocks: thin lines, one every 128 px, over faint blocks of 4 x 4 that stick to the screen, as a codec leaves them in flat areas.
- * dust: a fine texture in the middle, and at both sides flat paint with specks of 5 px that drift against the camera. */
-export const cleanPan = async (power: Power, kind: 'blocks' | 'dust') => {
+ * dust: a fine texture in the middle, and at both sides flat paint with specks of 5 px that drift against the camera.
+ * lines: a fine texture above, and below it thick lines along the pan, which say nothing about it, over such blocks a few codes high. */
+export const cleanPan = async (power: Power, kind: 'blocks' | 'dust' | 'lines') => {
   const g = await open(power)
   try {
-    const size = { width: W, height: H }, dx = 5, count = 3, tau = 0.02, random = lcg(4711), dust = kind === 'dust'
-    const blocks = Uint8Array.from({ length: H * W / 16 }, () => 3 * random())
-    const drawn = dust ? Uint8Array.from({ length: W * H }, (_, i) => Math.abs(i % W - W / 2) < 500 ? 80 * random() : 0) : new Uint8Array(W * H)
-    if (!dust) for (let y = 0; y < H; y++) for (let i = 0; i < W / 128; i++) {
+    const size = { width: W, height: H }, dx = 5, count = 3, tau = 0.02, random = lcg(4711), dust = kind === 'dust', lines = kind === 'lines'
+    const blocks = Uint8Array.from({ length: H * W / 16 }, () => (lines ? 8 : 3) * random())
+    const drawn = Uint8Array.from({ length: W * H }, (_, i) => {
+      const y = Math.floor(i / W)
+      if (dust ? Math.abs(i % W - W / 2) < 500 : lines && y < H / 2) return 80 * random()
+      return lines && y % 64 < 4 ? 60 : 0
+    })
+    if (kind === 'blocks') for (let y = 0; y < H; y++) for (let i = 0; i < W / 128; i++) {
       const middle = 64 + 128 * i + 24 * Math.sin(y / (60 + 7 * i) + i)
       for (let x = Math.ceil(middle - 2); x < middle + 2; x++) drawn[y * W + x] = 40 * (2 - Math.abs(x - middle))
     }

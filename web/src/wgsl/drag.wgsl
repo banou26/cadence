@@ -49,8 +49,8 @@ const SPANS: u32 = 16u;
 // before, here and after; rec: the call's first record word; at: the call's first word in the results; thr2: 2 tau as
 // float32; peak: float32(PEAK); textured: float32(TEXTURED)
 // bandX, bandY: highest source frequencies in bins, zero without a second reading. noise: what is added to the strength
-// of a frequency before it is divided out (1e-9, as the reference has it: all count alike). unit: the pixels of detail in
-// its tile for which a motion counts once (0, as the reference has it: each motion counts once).
+// of a frequency before it is divided out (1e-9, as the reference has it: all count alike). unit: the pixels in its tile
+// that tell a motion for which it counts once (0, as the reference has it: each motion counts once).
 struct Drag {
   t0: u32, count: u32, mapA: u32, mapB: u32, mapC: u32, rec: u32, at: u32,
   thr2: f32, peak: f32, textured: f32, skipEmpty: u32, bandX: u32, bandY: u32, minimum: f32, noise: f32,
@@ -406,20 +406,31 @@ var<workgroup> textures: atomic<u32>;
 fn fold(v: u32) -> i32 { return i32((v + STEP) % TS) - i32(STEP); }
 
 // part wg.x of tile wg.y (rows 16 wg.x .. 16 wg.x + 15): the most of across (amax, ev:312) and the pixels of `here`'s
-// tile over 2 tau (ev:310), into blocks[(j 256 + part) NPEAKS] (a max is exact in any order, a count too)
+// tile over 2 tau (ev:310), into blocks[(j 256 + part) NPEAKS] (a max is exact in any order, a count too). With `unit` the
+// pixels that change by over 2 tau once the tile moves on by a whole step of the camera, 2.5 times the way between two
+// outputs: a post in a tilt is full of detail, and none of it tells that motion.
 @compute @workgroup_size(256)
 fn dragSpan(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
   if (omitAcross(wg.y, li, wg.x, W_SPAN)) { return; }
   let j = wg.y;
   let sb = j * TS * TS;
   let ob = drag.mapB + tileAt(drag.t0 + j);
+  var way = 0u;
+  for (var r = 0u; r < NPEAKS && drag.unit != 0u; r++) {
+    way = select(way, rec[drag.rec + (drag.t0 + j) * RECW + 21u + r], way == 0u);
+  }
+  let back = vec2u(i32(4u * TS) - vec2i(fold(way % TS), fold(way / TS)) * 5 / 2);
   if (li == 0u) { atomicStore(&textures, 0u); }
   workgroupBarrier();
   var m = -3.0e38;
   var c = 0u;
   for (var p = wg.x * 4096u + li; p < (wg.x + 1u) * 4096u; p += 256u) {
     m = max(m, surf[sb + p]);
-    if (abs(detail[ob + (p / TS) * W + p % TS]) > drag.thr2) { c += 1u; }
+    let x = p % TS;
+    let y = p / TS;
+    var d = detail[ob + y * W + x];
+    if (way != 0u) { d -= detail[ob + (y + back.y) % TS * W + (x + back.x) % TS]; }
+    if (abs(d) > drag.thr2) { c += 1u; }
   }
   most[li] = m;
   atomicAdd(&textures, c);

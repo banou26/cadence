@@ -31,9 +31,9 @@ onBoth('picture dimensions', (power) => {
     }
   })
 
-  // The reference lets the blocks win over a thin line in too many tiles, and counts a tile with a few specks like one full of lines:
-  // both clean pans would stay original.
-  it.for(['blocks', 'dust'] as const)('takes next to nothing back in a clean pan with a codec\'s blocks or with dust in it: %s', async (kind) => {
+  // The reference lets the blocks win over a thin line in too many tiles, counts a tile with a few specks like one full of lines, and
+  // takes lines along the pan for detail that tells it: all three clean pans would stay original.
+  it.for(['blocks', 'dust', 'lines'] as const)('takes next to nothing back in a clean pan with a codec\'s blocks, dust or lines along it: %s', async (kind) => {
     const { back: [reference, live], errors } = await call(page, 'cleanPan', [power, kind])
     expect(errors).toEqual([])
     expect(reference![0] / reference![1]).toBeGreaterThan(0.1)

@@ -24,7 +24,7 @@ onBoth('picture dimensions', (power) => {
     expect(got.errors).toEqual([])
     for (const [i, share] of [0, 0.5, 1, 1].entries()) {
       const [back, judged] = got.results[i]!
-      // The live player counts a motion once for each 656 pixels of detail in its tile, a little over once here.
+      // The live player counts a motion once for each 656 pixels of its tile that tell it, a little over once here.
       expect(back / judged).toBeCloseTo(share, byStrength ? 1 : 9)
       if (byStrength) expect(judged).toBeGreaterThanOrEqual(TILES)
       else expect(judged).toBe(TILES)
@@ -38,6 +38,13 @@ onBoth('picture dimensions', (power) => {
     expect(errors).toEqual([])
     expect(reference![0] / reference![1]).toBeGreaterThan(0.1)
     expect(live![0] / live![1]).toBeLessThan(0.05)
+  })
+
+  // Compared with the picture a step of 3 px back, a soft edge has changed too little to count, and nothing would hold this.
+  it('takes over a tenth back where soft paint goes against a slow pan', async () => {
+    const { back: [, live], errors } = await call(page, 'cleanPan', [power, 'against'])
+    expect(errors).toEqual([])
+    expect(live![0] / live![1]).toBeGreaterThan(0.1)
   })
 
   it.for([8, 10] as const)('retains the same %i-bit UHD colour evidence after decoder reuse', async (depth) => {

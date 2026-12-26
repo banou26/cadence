@@ -10,8 +10,8 @@
 //   dragTops, dragMerge    the PEAKS highest points of `within` no point of its circular 5 x 5 exceeds (ev:307)
 //   dragRowsC              forward rows of C (after) into set 0
 //   dragAcross, dragInverse  reuse B to compute normalized F(C) conj(F(B)) and its inverse into surf
-//   dragSpan               per 4,096 points of a tile: the most of `across` and the pixels of B over 2 tau (into
-//                          `blocks`, free once the tops are merged)
+//   dragSpan               per 4,096 points of a tile: the most of `across`, the pixels of B over 2 tau and those of
+//                          them that tell its motion (into `blocks`, free once the tops are merged)
 //   dragDecide             the most of `across`, each peak's `there` (its circular 3 x 3), `textured`, judged, dragged
 // In readings-only mode the five passes after dragMerge may omit the arithmetic for a tile
 // with no peak that can be judged. Each still confirms the tile before returning.
@@ -49,8 +49,8 @@ const SPANS: u32 = 16u;
 // before, here and after; rec: the call's first record word; at: the call's first word in the results; thr2: 2 tau as
 // float32; peak: float32(PEAK); textured: float32(TEXTURED)
 // bandX, bandY: highest source frequencies in bins, zero without a second reading. noise: what is added to the strength
-// of a frequency before it is divided out (1e-9, as the reference has it: all count alike). unit: the pixels in its tile
-// that tell a motion for which it counts once (0, as the reference has it: each motion counts once).
+// of a frequency before it is divided out (1e-9, as the reference has it: all count alike). unit: the pixels of its
+// tile that tell a motion for which it counts once (0, as the reference has it: each motion counts once).
 struct Drag {
   t0: u32, count: u32, mapA: u32, mapB: u32, mapC: u32, rec: u32, at: u32,
   thr2: f32, peak: f32, textured: f32, skipEmpty: u32, bandX: u32, bandY: u32, minimum: f32, noise: f32,
@@ -406,20 +406,22 @@ var<workgroup> textures: atomic<u32>;
 fn fold(v: u32) -> i32 { return i32((v + STEP) % TS) - i32(STEP); }
 
 // part wg.x of tile wg.y (rows 16 wg.x .. 16 wg.x + 15): the most of across (amax, ev:312) and the pixels of `here`'s
-// tile over 2 tau (ev:310), into blocks[(j 256 + part) NPEAKS] (a max is exact in any order, a count too). With `unit` the
-// pixels that change by over 2 tau once the tile moves on by a whole step of the camera, 2.5 times the way between two
-// outputs: a post in a tilt is full of detail, and none of it tells that motion.
+// tile over 2 tau (ev:310), into blocks[(j 256 + part) NPEAKS] (a max is exact in any order, a count too). In the upper half
+// of that word those of them that tell the tile's motion: whose detail differs by over half of it from the detail REACH px
+// back along that motion. A post is full of detail, but looks the same further up, so it says nothing about a tilt.
+const REACH: i32 = 8;
+
 @compute @workgroup_size(256)
 fn dragSpan(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
   if (omitAcross(wg.y, li, wg.x, W_SPAN)) { return; }
   let j = wg.y;
   let sb = j * TS * TS;
   let ob = drag.mapB + tileAt(drag.t0 + j);
+  // the tile's motion: its highest top off the origin
   var way = 0u;
-  for (var r = 0u; r < NPEAKS && drag.unit != 0u; r++) {
-    way = select(way, rec[drag.rec + (drag.t0 + j) * RECW + 21u + r], way == 0u);
-  }
-  let back = vec2u(i32(4u * TS) - vec2i(fold(way % TS), fold(way / TS)) * 5 / 2);
+  for (var r = 0u; r < NPEAKS; r++) { way = select(way, rec[drag.rec + (drag.t0 + j) * RECW + 21u + r], way == 0u); }
+  let v = vec2i(fold(way % TS), fold(way / TS));
+  let back = vec2u(i32(TS) - v * REACH / max(max(abs(v.x), abs(v.y)), 1));
   if (li == 0u) { atomicStore(&textures, 0u); }
   workgroupBarrier();
   var m = -3.0e38;
@@ -428,9 +430,9 @@ fn dragSpan(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) l
     m = max(m, surf[sb + p]);
     let x = p % TS;
     let y = p / TS;
-    var d = detail[ob + y * W + x];
-    if (way != 0u) { d -= detail[ob + (y + back.y) % TS * W + (x + back.x) % TS]; }
-    if (abs(d) > drag.thr2) { c += 1u; }
+    let d = detail[ob + y * W + x];
+    let before = detail[ob + (y + back.y) % TS * W + (x + back.x) % TS];
+    if (abs(d) > drag.thr2) { c += select(1u, 0x10001u, 2.0 * abs(d - before) > abs(d)); }
   }
   most[li] = m;
   atomicAdd(&textures, c);
@@ -462,16 +464,18 @@ fn dragDecide(@builtin(workgroup_id) wg: vec3u) {
   let sb = j * TS * TS;
   var top = -3.0e38;
   var count = 0u;
+  var tell = 0u;
   for (var b = 0u; b < SPANS; b++) {
     let v = blocks[(j * 256u + b) * NPEAKS];
     top = max(top, bitcast<f32>(v.x));
-    count += v.y;
+    count += v.y & 0xffffu;
+    tell += v.y >> 16u;
   }
   // the mean of a tile's 0s and 1s is exact in float32 (a sum under 2^24 times a power of two)
   let textured = f32(count) * (1.0 / f32(TS * TS)) >= drag.textured;
   let at = drag.rec + t * RECW;
   let first = bitcast<f32>(rec[at]);
-  let weight = select(1u, (count + drag.unit / 2u) / max(drag.unit, 1u), drag.unit != 0u);
+  let weight = select(1u, (tell + drag.unit / 2u) / max(drag.unit, 1u), drag.unit != 0u);
   var judged = 0u;
   var dragged = 0u;
   for (var q = 0u; q < NPEAKS; q++) {

@@ -12649,23 +12649,30 @@ What went back were the tiles along the window's posts. A post has 8,000 to 10,0
 12 to 16 motions. But it looks the same further up, and says nothing about a tilt. What says something there is the blurred house
 behind the glass, a few codes high, and the codec leaves that where it was for a drawing or two.
 
-The live player counts the pixels that tell the motion now: those that change by over 2 tau once the tile moves on by a whole step of
-the camera (`dragSpan` in [drag.wgsl](src/wgsl/drag.wgsl)). In that tilt 1.4% goes back now at the median change, 7.7% at the worst, and
-nothing is held. Compared with the film, none of its 339 pictures has a wrong pixel.
+The live player counts the pixels that tell the motion now: those whose detail differs by over half of it from the detail 8 px back
+along the way (`dragSpan` in [drag.wgsl](src/wgsl/drag.wgsl)). In that tilt 1.5% goes back now at the median change, 6.4% at the worst,
+and nothing is held. Compared with the film, none of its 339 pictures has a wrong pixel.
 
-All 38 moves of Wistoria S2 05, Youjo Senki II 02, Yani Neko 05 and Mushoku Tensei S3 05 in which this check held pictures were
-decided again. In 28 of them as many pictures are held as before. The others:
+62 clips of six episodes were decided again, among them every move of Wistoria S2 05, Youjo Senki II 02, Yani Neko 05 and Mushoku
+Tensei S3 05 in which this check held pictures. 62 of their 70 moves hold the very same pictures as before. The others:
 
 | Move | Held before | Now |
 | --- | ---: | ---: |
 | Yani Neko 05, 21:10, 6.8 s | 286 of 324, so original | 0 |
-| Yani Neko 05, 1:23 | 8 | 0 |
-| Wistoria S2 05, 17:53, a fade in from black | 24 | 18 |
-| Wistoria S2 05, 15:28 | 15 | 18 |
-| Wistoria S2 05, 10:19 | 44 | 46 |
-| Youjo Senki II 02, 22:04, a street on fire, no part of which follows another | 32 of 82 | 46, so original |
-| Four that stay original | 18, 42, 70 and 120 | 16, 62, 66 and 80 |
+| Youjo Senki II 02, 1:49, 0.4 s | all, so original | 0 |
+| Slime S4 07, 3:24, 0.6 s | 9, so original | 7 |
+| Slime S4 07, 3:43 | 14 | 12 |
+| Yani Neko 05, 3:23 | 102 | 98 |
+| Yani Neko 05, 1:23 | 8 | 8, two of them others |
+| Two that stay original | 42 and 70 | 50 and 66 |
 
-Tried, and not taken: the pixels that change by the way between two outputs, 0.4 of a step. Soft paint changes by less than 2 tau
-there, though the eye would see it a whole step off. It held 15 pictures more in a zoom (Yani Neko 05, 17:38), and next to nothing
-was left to judge in a dark move of ten drawings (Youjo Senki II 02, 1:49).
+None of the 949 pictures of the first six clips that were compared with the film is over the limit of 16 pixels, the worst has 12.
+
+Tried, and not taken:
+
+- The pixels that change after one step of the camera, or on the way between two outputs. In a slow move soft paint changes too
+  little for that. In a made-up one, most of which goes the other way, 2% went back in place of 11%. In Wistoria S2 05 at 17:53,
+  where the track follows 3.5 px a drawing of a whip tilt of 200, six pictures were shown that the check had held.
+- A change of over 2 tau in place of half of the pixel's own detail. Soft paint then tells less than strong lines do, and at 240p a tenth
+  of the tiles had nothing left to say.
+- Every pixel that changes, also one with no detail of its own. The dust in Slime S4 07 at 14:49 then takes up to 18 pictures again.

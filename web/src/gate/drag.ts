@@ -13,9 +13,9 @@
  * there / max(across) < 0.5 tops / tops[0] (the next frame does not continue the motion). For enlarged input,
  * a strong continuation in the source band can clear a reversal of a single peak. A call gives (dragged, judged), the sums
  * over its tiles' peaks; the scores sum the calls in order (ev:563, 618). The live player weighs each frequency by its
- * strength over the noise (`noiseOf`), and counts a peak once for each TEXTURED_PIXELS in its tile that tell the motion:
- * that change by over 2 tau once the tile moves on by a whole step. So a few specks of dust do not weigh as much as a
- * figure that fills the tile, and lines along the way weigh nothing (card.ts `byStrength`). */
+ * strength over the noise (`noiseOf`), and counts a peak once for each TEXTURED_PIXELS of its tile that tell the motion:
+ * whose detail differs by over half of it from the detail 8 px back along the way. So a few specks of dust do not weigh as
+ * much as a figure that fills the tile, and posts weigh nothing in a tilt (card.ts `byStrength`). */
 
 import type { Size } from '../source/size.ts'
 
@@ -74,8 +74,7 @@ export const SURFACE_BYTES = TILE * TILE * 4
 
 /** One tile's record on the card (drag.wgsl), 32-bit words: the golden's 20 floats in their order (gate-constants.json
  * `tile`: tops x 3, there x 3, x x 3, y x 3, judged x 3, dragged x 3, textured, the most of across), then the card's
- * own: [20] the count of the textured pixels, or of those that tell the motion (float), [21, 24) each top's flat index
- * (u32). */
+ * own: [20] the textured pixels' count (float), [21, 24) each top's flat index (u32). */
 export const RECORD = 24
 export const R = { tops: 0, there: 3, x: 6, y: 9, judged: 12, dragged: 15, textured: 18, across: 19, count: 20, index: 21 } as const
 

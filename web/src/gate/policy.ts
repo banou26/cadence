@@ -17,8 +17,8 @@ import {
   scoresOf, shownOf, START, TORN, TORN_ONCE, WHOLE, wholeSays, WINDOW,
 } from './moved.ts'
 
-/** cli.DRAG_JUDGED: a change of source frame is read alone once this many motions are judged there (live: as much detail as
- * so many tiles have at the least, drag.ts). */
+/** cli.DRAG_JUDGED: a change of source frame is read alone once this many motions are judged there (live: each weighs
+ * by the detail that tells it, drag.ts). */
 export const DRAG_JUDGED = 10
 /** cli.BARE, BARE_WINDOW, OFF; seam.SEEN */
 export const BARE = 15

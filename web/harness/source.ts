@@ -253,20 +253,30 @@ export const sampledReversals = async (power: Power, size: Size, dx: number, dy:
 /** A clean pan with something else in it, and how much of it the next drawing takes back, read as the reference does and as the live player does.
  * blocks: thin lines, one every 128 px, over faint blocks of 4 x 4 that stick to the screen, as a codec leaves them in flat areas.
  * dust: a fine texture in the middle, and at both sides flat paint with specks of 5 px that drift against the camera.
- * lines: a fine texture above, and below it thick lines along the pan, which say nothing about it, over such blocks a few codes high. */
-export const cleanPan = async (power: Power, kind: 'blocks' | 'dust' | 'lines') => {
+ * lines: a fine texture above, and below it thick lines along the pan, which say nothing about it, over such blocks a few codes high.
+ * against: not clean. A fine texture at the right, and beside it flat discs with soft edges that go the other way. */
+export const cleanPan = async (power: Power, kind: 'blocks' | 'dust' | 'lines' | 'against') => {
   const g = await open(power)
   try {
-    const size = { width: W, height: H }, dx = 5, count = 3, tau = 0.02, random = lcg(4711), dust = kind === 'dust', lines = kind === 'lines'
+    const against = kind === 'against', dust = kind === 'dust', lines = kind === 'lines'
+    const size = { width: W, height: H }, dx = against ? 3 : 5, count = 3, tau = against ? 0.012 : 0.02, random = lcg(4711)
     const blocks = Uint8Array.from({ length: H * W / 16 }, () => (lines ? 8 : 3) * random())
     const drawn = Uint8Array.from({ length: W * H }, (_, i) => {
       const y = Math.floor(i / W)
-      if (dust ? Math.abs(i % W - W / 2) < 500 : lines && y < H / 2) return 80 * random()
+      if (dust ? Math.abs(i % W - W / 2) < 500 : lines ? y < H / 2 : against && i % W > 0.8 * W) return 80 * random()
       return lines && y % 64 < 4 ? 60 : 0
     })
     if (kind === 'blocks') for (let y = 0; y < H; y++) for (let i = 0; i < W / 128; i++) {
       const middle = 64 + 128 * i + 24 * Math.sin(y / (60 + 7 * i) + i)
       for (let x = Math.ceil(middle - 2); x < middle + 2; x++) drawn[y * W + x] = 40 * (2 - Math.abs(x - middle))
+    }
+    const discs = new Float32Array(W * H)
+    for (let i = 0; i < (against ? 400 : 0); i++) {
+      const cx = W * random(), cy = H * random(), r = 30 + 90 * random(), level = 160 * random() - 80, far = Math.ceil(r + 6)
+      for (let y = Math.max(0, Math.ceil(cy - far)); y < Math.min(H, cy + far); y++) for (let x = Math.ceil(cx - far); x < cx + far; x++) {
+        const at = y * W + (x + W) % W
+        discs[at]! += (level - discs[at]!) * Math.max(0, Math.min(1, (r - Math.hypot(x - cx, y - cy)) / 12 + 0.5))
+      }
     }
     const specks = Array.from({ length: dust ? 900 : 0 }, () => [Math.floor(W * random()), Math.floor(H * random())] as const).filter(([x]) => Math.abs(x - W / 2) > 560)
     const shot = shotOf({
@@ -281,7 +291,8 @@ export const cleanPan = async (power: Power, kind: 'blocks' | 'dust' | 'lines') 
     try {
       for (let n = 0; n < count; n++) {
         for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-          pixels[y * W + x] = 150 - drawn[y * W + (x - n * dx + W) % W]! + (dust ? 0 : blocks[(y >> 2) * W / 4 + (x >> 2)]!)
+          pixels[y * W + x] = against && x < 0.8 * W ? 120 + discs[y * W + (x + n * dx) % W]!
+            : 150 - drawn[y * W + (x - n * dx + W) % W]! + (dust || against ? 0 : blocks[(y >> 2) * W / 4 + (x >> 2)]!)
         }
         for (const [x, y] of specks) for (let j = 0; j < 5; j++) for (let i = 0; i < 5; i++) pixels[(y + j + 7 * n) % H * W + (x + i - 4 * n + W) % W] = 60
         e.putFromCard(n, input.convert(pixels))

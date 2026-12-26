@@ -7,6 +7,7 @@ import { shadowOn, type SectionBuffers } from '../../src/analyse/shadow.ts'
 import { AUTO_CARRY } from '../../src/gate/holds.ts'
 import { SAMPLE } from '../../src/gate/order.ts'
 import { H, W } from '../../src/host.ts'
+import * as stages from '../../src/stages.ts'
 import { planeWindow } from '../../src/stream/planes.ts'
 import { recorder } from '../render/recorder.ts'
 
@@ -24,14 +25,14 @@ const mock = vi.hoisted(() => ({
 vi.mock('../../src/link/card.ts', () => ({ cardOn: async () => ({ stats: mock.stats, destroy() {} }) }))
 vi.mock('../../src/link/chains.ts', async (load) => ({
   ...await load<typeof import('../../src/link/chains.ts')>(),
-  chains: async (...args: unknown[]) => { mock.margins.push(args[4]); return { merged: [] } },
+  chains: async (...args: unknown[]) => { mock.margins.push(args[4]); return { kept: [], merged: [], follows: [] } },
   rigidOf: async () => mock.rigid,
 }))
 vi.mock('../../src/link/solve.ts', async (load) => ({
   ...await load<typeof import('../../src/link/solve.ts')>(), estimateOf: mock.estimate, keptOf: async () => ({ kept: mock.kept }),
 }))
 vi.mock('../../src/link/tracks.ts', () => ({
-  tracksOn: async () => ({ stats: { opsMs: {} }, align: { stats: mock.stats }, destroy() {} }),
+  tracksOn: async () => ({ ops: {}, stats: { opsMs: {} }, align: { stats: mock.stats }, destroy() {} }),
 }))
 vi.mock('../../src/source/i420.ts', () => ({ i420On: async () => ({
   convert: mock.convert, foreground: mock.foreground, retain: mock.retain, link: async () => mock.link, destroy() {},
@@ -51,6 +52,7 @@ type Bounds = {
   front?: number, support?: number, jump?: number, limit?: () => number | undefined, local?: boolean,
   weak?: number, reuse?: boolean, aligned?: number[], filtered?: boolean, graphic?: number, lasting?: number, zone?: Uint32Array, count?: number,
   size?: readonly [number, number], gate?: boolean, behind?: boolean,
+  wanted?: () => boolean,
 }
 
 const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 'defer' | 'still' | 'noise' | 'grid' | 'conflict' | 'force' = 'pass', extra = 0, o: Bounds = {}) => {
@@ -189,7 +191,7 @@ const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 
   try {
     mock.attempt.mockResolvedValue({ stage: 'left', why: '', outputs: [], cost: { bytes: 0 } })
     const ask = o.gate ? { span: { frames: [0, count - 1] as [number, number], first: 0, outputs: 1 }, instants: [0.4], inTime: () => true, due: () => true, room: () => () => {} } : undefined
-    const judge = () => shadow.judge(base, base + count - 1, -base, scouted, undefined, spare ? 'float32' : { f16: kept, f32: kept }, ask)
+    const judge = () => shadow.judge(base, base + count - 1, -base, scouted, o.wanted, spare ? 'float32' : { f16: kept, f32: kept }, ask)
     mock.link.mockClear()
     const result = await judge()
     if (spare) {
@@ -213,6 +215,26 @@ const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 
     for (const b of r.made) expect(r.calls.filter((c) => c === `destroy #${b.id}`)).toHaveLength(1)
   }
 }
+
+it('handles a queued seek before recording the next cached colour sample', async () => {
+  let wanted = true
+  const luma = vi.spyOn(stages, 'tapHashes').mockResolvedValue([])
+  const original = stages.h64
+  const record = vi.spyOn(stages, 'h64').mockImplementation((data) => {
+    setTimeout(() => { wanted = false }, 0)
+    return original(data)
+  })
+  stages.askTap({ type: 'diagnostic-stages', on: true }, () => {})
+  try {
+    const { result } = await run(2, 0, 'pass', 0, { wanted: () => wanted })
+    expect(result.stage).toBe('left')
+    expect(record).toHaveBeenCalledOnce()
+  } finally {
+    stages.tapStop()
+    record.mockRestore()
+    luma.mockRestore()
+  }
+})
 
 it('reuses the same targets for the next section without skipping any conversions', async () => {
   const { groups } = await run(2, 0, 'pass', 0, { reuse: true })

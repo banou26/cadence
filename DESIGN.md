@@ -1739,6 +1739,9 @@ When a copy would exceed a ten-bit picture on the analysis grid, run the same
 resize pass into a private GPU buffer and retain only those filtered planes.
 The diagnostic hash still describes the original samples. Release every retained
 buffer after the colour checks, including when a shot is refused or interrupted.
+With diagnostics enabled, yield to the worker's message queue after recording
+each sampled picture and recheck cancellation and display priority. Cached
+pictures can otherwise use up the full playback buffer in one task.
 Batch the sample triples by centre across tracks, at most eight per batch.
 Keep only expanded pictures needed by the next batch and, in any spare
 slots, pictures already available for the final colour pairs. Keep at most

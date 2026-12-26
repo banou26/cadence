@@ -739,11 +739,16 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
             const got = await planes.read(base + a + q, base + a + Math.min(hi, q + CHUNK - 1), async (n, data, _row, kd) => {
               const f = n - base - a
               if (!sample(f, kd)) return
-              if (tapOn()) (digests ??= new Map()).set(f, h64(data))
               const saved = feed.holds?.(n, data) ? data : planes.retain?.(data) ?? data.slice()
               const prior = raw.get(f)
               raw.set(f, saved)
               if (prior && !(prior instanceof Uint8Array)) prior.destroy()
+              if (tapOn()) {
+                // Cached pictures can all arrive in one task. Let queued playback messages run between fingerprints.
+                (digests ??= new Map()).set(f, h64(data))
+                await new Promise<void>((resolve) => setTimeout(resolve, 0))
+                await held()
+              }
             }, t)
             if (got.verdict !== 'frames') { ok3 = false; break }
           }

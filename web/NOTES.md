@@ -12993,3 +12993,25 @@ alignment give 25.96 px right and 6.10 up, residual 2.98 codes against
 give 11.69 right and 12.50 down, 2.33 against 2.71 and 8.38 respectively.
 The live steps are within 0.03 px at the centre. Check both steps as well
 as the fingerprints and all eight holds.
+
+## Recording a shot while another plays, 27 December 2026
+
+The saved Megami 05 clip at 3:14.778 checks the camera at the end of
+the tilt. This switches on diagnostic recording. In Chromium 151 on
+macOS the next shot could interrupt the tilt, even with the card nearly
+idle. The worker took 352 ms to fingerprint 42 pictures (261273600
+bytes) for the colour check, twice measured. The pictures were in the
+scan window. Waiting for each read continued in the same task, so
+playback messages waited too. The 300 ms display buffer ran out.
+Without recording, both controls delivered all 263 pictures. WebKit
+also missed a stretch with recording on.
+
+Awaiting a native digest per frame shortened two Chromium delivery
+gaps to 179 and 149 ms but still delayed the clock. Instead, keep the
+same fingerprint, give the worker a new task after each sampled frame,
+then check whether playback or a seek needs it. No new wait runs with
+diagnostics off. The comparison build missed six pictures during a
+417 ms gap. With the change, two plays each in Chromium and WebKit
+at normal speed delivered all 263 pictures. The longest waits were
+53, 60, 52 and 45 ms. The tilt's camera, all 50 colour fingerprints,
+noise, foreground shares, hold list and decision matched the control.

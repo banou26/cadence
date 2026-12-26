@@ -123,17 +123,18 @@ describe('AUTO, the live player\'s checks on each change of drawing', () => {
     expect(decide({ count: F }, outs, all()).held).toEqual([])
   })
 
-  // Made again at each of 120 such changes, they took about 200 ms in one piece on a pan of 360 drawings (web/NOTES.md, 27 December 2026).
-  it('makes the running values again once for a run of changes taken back, however long it is', () => {
-    const trial = (last: number) => {
-      const into = Array.from({ length: last - 8 }, (_, i) => 9 + i)
+  // Read again at every such change, they took up to 0.2 s in one piece on a pan of 360 drawings (web/NOTES.md, 27 December 2026).
+  it.for([1, 2, 3])('reads the pictures before a run of changes taken back no more often for a longer run: a step on every %i. drawing', (on) => {
+    const trial = (changes: number) => {
+      const into = Array.from({ length: changes }, (_, i) => 6 + on * i)
       const outs = shot(Object.fromEntries(into.map((n) => [n - (n % 2 ? 0.2 : 0.4), { drag: [40, 50] as [number, number] }])))
       let reads = 0
       outs[0] = { ...outs[0]!, counts: { ...zero, get 'carried blob'() { reads++; return 0 } } }
-      return { held: decide({ count: F }, outs, AUTO).held.length, reads }
+      // The check for a step back may read them once more at the end.
+      return { held: decide({ count: F, tracks: [camera(on)] }, outs, { ...AUTO, noStepBack: false }).held.length, reads }
     }
-    const [short, long] = [trial(10), trial(16)]
-    expect([short.held, long.held]).toEqual([6, 18])
+    const [short, long] = [trial(2), trial(5)]
+    expect(long.held).toBeGreaterThanOrEqual(short.held + 6)
     expect(long.reads).toBe(short.reads)
   })
 

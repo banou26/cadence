@@ -314,8 +314,9 @@ const attemptOf = ({ count, tau = 0, tracks, lead = 0 }: Judging, outputs: reado
   const aside: Row[] = [], held: Held[] = []
   let rows: Row[] = [], state: Running = START, dragged = 0, judged = 0, edge: string | undefined, at: number | undefined
   let patch: ReturnType<typeof patchFor>
-  // the outputs shown between source frames (made_up's `shown`), and the last change read: its frame m and words
-  let shown: { k: number, t: number, n: number, c: Counts, row: Row }[] = []
+  // the outputs shown between source frames (made_up's `shown`) with the running values from before each, and the last
+  // change read: its frame m and words
+  let shown: { k: number, t: number, n: number, c: Counts, row: Row, from: Running }[] = []
   let taken: { m: number, why: string } | undefined
   const hold = (h: Held) => {
     held.push(h)
@@ -323,12 +324,9 @@ const attemptOf = ({ count, tau = 0, tracks, lead = 0 }: Judging, outputs: reado
   }
   // made_up's `gone`, `put` and `unshow`: outputs shown so far are held now, in order
   const unshow = (gone: typeof shown, check: Held['check'], why: string) => {
-    // In a run of changes taken back only the first has anything to take away, and the values below cost 2 ms on a long shot.
-    if (!gone.length) return
     for (const x of gone) hold({ k: x.k, t: x.t, check, why, row: x.row })
     shown = shown.filter((x) => !gone.includes(x))
     rows = shown.map((x) => x.row)
-    state = shown.reduce((s, x) => shownOf(s, x.t, x.n, x.c), START)
   }
   for (let k = 0; k < outputs.length; k++) {
     const o = outputs[k]!, t = o.t, n = ns[k]!
@@ -340,7 +338,14 @@ const attemptOf = ({ count, tau = 0, tracks, lead = 0 }: Judging, outputs: reado
       const why = back.get(k)
       const m = ns[k - 1]!
       taken = why === undefined ? undefined : { m, why }
-      if (why !== undefined) unshow(shown.filter((x) => x.n === m), 'dragged', why)
+      if (why !== undefined) {
+        // They are the last ones shown. Making the values again from all others took up to 0.2 s in one piece on a long shot.
+        const gone = shown.filter((x) => x.n === m)
+        if (gone.length) {
+          unshow(gone, 'dragged', why)
+          state = gone[0]!.from
+        }
+      }
     }
     const e = edgeOf(o.edge, tau, p.edgeDeep)
     if (e && p.edge === 'shot') edge ??= e
@@ -372,8 +377,8 @@ const attemptOf = ({ count, tau = 0, tracks, lead = 0 }: Judging, outputs: reado
       continue
     }
     rows.push(row)
+    shown.push({ k, t, n, c, row, from: state })
     state = next
-    shown.push({ k, t, n, c, row })
   }
   if (p.noStepBack && track && at === undefined && (held.length || ends.length)) {
     const curve = curveOf(track), still = new Set(held.map((h) => h.k))
@@ -381,6 +386,7 @@ const attemptOf = ({ count, tau = 0, tracks, lead = 0 }: Judging, outputs: reado
       if (still.size === held.length) return
       const extra = [...still].slice(held.length)
       unshow(shown.filter((x) => extra.includes(x.k)), check, why)
+      state = shown.reduce((s, x) => shownOf(s, x.t, x.n, x.c), START)
       for (const k of extra) if (isWhole(outputs[k]!.t)) hold({ k, t: outputs[k]!.t, check, why })
     }
     // The end slope extends the adjacent step past the middle of a short hold, even across a whole source instant.

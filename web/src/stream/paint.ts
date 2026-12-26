@@ -5,7 +5,7 @@ import type { Pictures } from './planes.ts'
 import type { DisplayColour } from './messages.ts'
 import type { PlaybackShot } from './selection.ts'
 
-import { gpuWait } from '../completion.ts'
+import { onSubmittedWorkDone } from '@banou/ponyfill/webgpu'
 import { largePicture, REFERENCE, type Size } from '../source/size.ts'
 import { nearest, timeOf } from '../record/timeline.ts'
 import { FAR, keptOf, planOf, shotOf, sourcePlan } from '../render/host.ts'
@@ -124,7 +124,7 @@ export const paintOn = async (g: Gpu, size: Size = REFERENCE, spawn?: () => Work
       prepared = n
       drawers[slot]!.encode(encoder, out, colour)
       g.device.queue.submit([encoder.finish()])
-      await gpuWait(g.device, g.device.queue.onSubmittedWorkDone())
+      await onSubmittedWorkDone(g.device.queue)
       cold = false
       if (g.uncaptured.length) throw new Error(g.uncaptured[0])
       // Only the direct path without motion or border passes shows the prepared drawing itself.

@@ -1,6 +1,6 @@
 import type { Swatch } from './messages.ts'
 
-import { gpuWait } from '../completion.ts'
+import { mapAsync } from '@banou/ponyfill/webgpu'
 import { i420Layout, REFERENCE, type Size } from '../source/size.ts'
 
 const width = 64, height = 36
@@ -75,7 +75,7 @@ export const surfaceGrid = async (device: GPUDevice | undefined, frame: VideoFra
     } finally {
       valid = device.popErrorScope().then((error) => !error, () => false)
     }
-    const read = gpuWait(device, buffer.mapAsync(GPUMapMode.READ))
+    const read = mapAsync(buffer, device.queue, GPUMapMode.READ)
     const limit = new Promise<false>((resolve) => { timer = setTimeout(() => resolve(false), 500) })
     if (!await Promise.race([Promise.all([valid, read]).then(([ok]) => ok), limit])) return
     const rows = new Uint8Array(buffer.getMappedRange())

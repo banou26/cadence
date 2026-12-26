@@ -169,9 +169,12 @@ describe('the decision path from the worker', () => {
     expect(seen, 'the scan found no Math at all, so it proves nothing').toBeGreaterThan(100)
   })
 
-  it('resolves every import it names (no package, no missing file)', () => {
-    expect(path.external).toEqual([])
+  it('resolves every local import and checks the only package entry the worker uses', () => {
+    expect(path.external).toEqual(['@banou/ponyfill/webgpu'])
     expect(path.missing).toEqual([])
+    const waits = readFileSync(new URL(import.meta.resolve('@banou/ponyfill/webgpu')), 'utf8')
+    expect(specifiers(tokenize(waits))).toEqual([])
+    expect(count(waits)).toEqual({})
   })
 
   it('holds every file of the plan\'s host decision', () => {

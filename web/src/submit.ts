@@ -1,7 +1,8 @@
 import type { Gpu, Pace as BeforeSubmit } from './device.ts'
 import type { Pace, Timed, Way } from './pace.ts'
 
-import { delayedReports, gpuWait } from './completion.ts'
+import { mapAsync } from '@banou/ponyfill/webgpu'
+import { delayedReports } from './completion.ts'
 import { clocked, stamps, timeOf } from './pace.ts'
 
 /** A pass of work: dispatches encoded into the submit's one compute pass. */
@@ -120,7 +121,7 @@ export const submitter = (g: Gpu, pace: Pace, before?: BeforeSubmit) => {
     }
     t.submits.push(submit([encoder.finish()]))
     t.waits++
-    await gpuWait(device, staging.mapAsync(GPUMapMode.READ))
+    await mapAsync(staging, device.queue, GPUMapMode.READ)
     const out = staging.getMappedRange().slice(0)
     staging.unmap()
     staging.destroy()

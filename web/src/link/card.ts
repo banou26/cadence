@@ -7,7 +7,8 @@ import type { Matrix } from '../seeds/host.ts'
 import type { Answer, Ops, Question } from './chains.ts'
 import type { Dispatched } from '../stages.ts'
 
-import { gpuWait, mapForRead } from '../completion.ts'
+import { onSubmittedWorkDone } from '@banou/ponyfill/webgpu'
+import { mapForRead } from '../completion.ts'
 import { bind, eachOf, pipeline, storage, uniform } from '../device.ts'
 import { f32 } from '../host.ts'
 import { STEP } from '../pace.ts'
@@ -224,7 +225,7 @@ export const cardOn = async (
         data = read.slice(0, timed ? total - 16 : total)
         staging.unmap()
         if (asked.length) stats.reads++
-      } else await gpuWait(device, device.queue.onSubmittedWorkDone())
+      } else await onSubmittedWorkDone(device.queue)
     } finally {
       staging?.destroy()
       for (const b of held) b.destroy()

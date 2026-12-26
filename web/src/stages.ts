@@ -10,6 +10,8 @@ import type { TrackOps } from './link/solve.ts'
 import type { Chain, Chained } from './link/chains.ts'
 import type { Track } from './record/track.ts'
 
+import { mapAsync } from '@banou/ponyfill/webgpu'
+
 type Power = 'default' | 'low-power'
 type State = { on: boolean, power: Power, post: (m: Diagnostic) => void, stage: number, submit: number, notes: Map<string, unknown[]> }
 
@@ -159,7 +161,7 @@ export const tapRead = async (device: GPUDevice, buffers: GPUBuffer[], bytes?: n
     const e = device.createCommandEncoder()
     e.copyBufferToBuffer(buffer, 0, staging, 0, size)
     device.queue.submit([e.finish()])
-    await staging.mapAsync(GPUMapMode.READ)
+    await mapAsync(staging, device.queue, GPUMapMode.READ)
     out.push(staging.getMappedRange().slice(0))
     staging.unmap()
     staging.destroy()

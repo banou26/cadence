@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import type { Gpu } from '../src/device.ts'
-import { checkCompletion, delayedReports, gpuWait, mapForRead } from '../src/completion.ts'
-import { pacer } from '../src/pace.ts'
+import { checkCompletion, delayedReports, mapForRead } from '../src/completion.ts'
+import { clocked, pacer } from '../src/pace.ts'
 import { submitter, tally } from '../src/submit.ts'
 
 const FIREFOX = 'Mozilla/5.0 (X11; Linux x86_64; rv:161.0) Gecko/20100101 Firefox/161.0'
@@ -30,7 +30,7 @@ describe('reading a mapped analysis buffer', () => {
   const mapping = () => {
     const data = new ArrayBuffer(16)
     const buffer = { size: 32, mapAsync: vi.fn(async () => {}), getMappedRange: vi.fn(() => data), unmap: vi.fn() }
-    return { buffer, device: {} as GPUDevice, staging: buffer as unknown as GPUBuffer }
+    return { buffer, device: { queue: {} } as GPUDevice, staging: buffer as unknown as GPUBuffer }
   }
 
   it('keeps the mapping time separate from a pending display draw', async () => {
@@ -65,28 +65,34 @@ describe('making the browser look for finished work', () => {
     return { submit, ask, device: { queue: { submit, onSubmittedWorkDone: ask } } as unknown as GPUDevice }
   }
 
-  it('asks every millisecond until the last wait ends, whichever way', async () => {
+  const read = (device: GPUDevice, mapped: Promise<void>) => mapForRead(device, {
+    size: 4, mapAsync: () => mapped, getMappedRange: () => new ArrayBuffer(4),
+  } as unknown as GPUBuffer)
+
+  it('shares a single timer between a submission and a read until the last wait ends', async () => {
     const { ask, submit, device } = card()
-    const a = Promise.withResolvers<number>(), b = Promise.withResolvers<void>()
-    const first = gpuWait(device, a.promise), last = gpuWait(device, b.promise)
-    expect(ask).not.toHaveBeenCalled()
+    const a = Promise.withResolvers<void>(), b = Promise.withResolvers<void>()
+    const commands = [{} as GPUCommandBuffer]
+    ask.mockReturnValueOnce(a.promise)
+    const first = clocked(device)(commands), last = read(device, b.promise)
+    expect(ask).toHaveBeenCalledOnce()
+    expect(vi.getTimerCount()).toBe(1)
     await vi.advanceTimersByTimeAsync(3)
-    expect(ask).toHaveBeenCalledTimes(3)
-    a.resolve(3)
-    expect(await first).toBe(3)
+    expect(ask).toHaveBeenCalledTimes(4)
+    a.resolve()
+    expect(await first).toMatchObject({ ms: 3, clean: true })
     expect(vi.getTimerCount()).toBe(1)
     b.reject(new Error('device lost'))
     await expect(last).rejects.toThrow('device lost')
     expect(vi.getTimerCount()).toBe(0)
-    // these would stand in line behind the running work, until all graphics of the browser stop
-    expect(submit).not.toHaveBeenCalled()
+    expect(submit).toHaveBeenCalledExactlyOnceWith(commands)
   })
 
   it('submits nothing at all to make Firefox look, where a question does not help', async () => {
     vi.stubGlobal('navigator', { userAgent: FIREFOX })
     const { ask, submit, device } = card()
     const work = Promise.withResolvers<void>()
-    const wait = gpuWait(device, work.promise)
+    const wait = read(device, work.promise)
     await vi.advanceTimersByTimeAsync(3)
     work.resolve()
     await wait
@@ -96,7 +102,7 @@ describe('making the browser look for finished work', () => {
 
   it('sends nothing for an answer within the millisecond', async () => {
     const { ask, device } = card()
-    expect(await gpuWait(device, Promise.resolve(4))).toBe(4)
+    expect((await read(device, Promise.resolve())).data.byteLength).toBe(4)
     expect(vi.getTimerCount()).toBe(0)
     await vi.advanceTimersByTimeAsync(5)
     expect(ask).not.toHaveBeenCalled()
@@ -105,7 +111,7 @@ describe('making the browser look for finished work', () => {
   it('looks ever less often until the answer comes, and at once again for a new wait', async () => {
     const { ask, device } = card()
     const long = Promise.withResolvers<void>()
-    const first = gpuWait(device, long.promise)
+    const first = read(device, long.promise)
     await vi.advanceTimersByTimeAsync(1000)
     const looks = ask.mock.calls.length
     // a millisecond apart up to 10 ms, then a tenth of the time waited
@@ -114,7 +120,7 @@ describe('making the browser look for finished work', () => {
     await vi.advanceTimersByTimeAsync(1000)
     expect(ask.mock.calls.length - looks).toBeGreaterThan(5)
     expect(ask.mock.calls.length - looks).toBeLessThan(10)
-    const again = ask.mock.calls.length, second = gpuWait(device, long.promise)
+    const again = ask.mock.calls.length, second = read(device, long.promise)
     expect(vi.getTimerCount()).toBe(1)
     await vi.advanceTimersByTimeAsync(3)
     expect(ask).toHaveBeenCalledTimes(again + 3)
@@ -129,7 +135,7 @@ describe('making the browser look for finished work', () => {
     // A plain function: a mock handles the refusals it returns, and one that nobody handles has to fail this run.
     device.queue.onSubmittedWorkDone = () => { asked++; return Promise.reject(new Error('the graphics process ended')) }
     const work = Promise.withResolvers<void>()
-    const wait = gpuWait(device, work.promise)
+    const wait = read(device, work.promise)
     await vi.advanceTimersByTimeAsync(2)
     expect(asked).toBe(2)
     work.reject(new Error('device lost'))
@@ -139,8 +145,8 @@ describe('making the browser look for finished work', () => {
   it('looks on one card only for that card', async () => {
     const one = card(), other = card()
     const work = Promise.withResolvers<void>()
-    const wait = gpuWait(one.device, work.promise)
-    await gpuWait(other.device, Promise.resolve())
+    const wait = read(one.device, work.promise)
+    await read(other.device, Promise.resolve())
     await vi.advanceTimersByTimeAsync(2)
     expect(one.ask).toHaveBeenCalledTimes(2)
     expect(other.ask).not.toHaveBeenCalled()

@@ -71,6 +71,8 @@ describe('the library build', () => {
     const files = (Array.isArray(built) ? built : [built]).flatMap((b) => 'output' in b ? b.output : [])
     const code = (name: string) => files.flatMap((f) => f.type === 'chunk' && f.fileName === name ? [f.code] : []).join()
     const worker = code('worker.js')
+    const license = readFileSync(new URL('../LICENSE', import.meta.resolve('@banou/ponyfill/webgpu')), 'utf8')
+    expect(worker.includes(license.trim())).toBe(true)
     const comments = kernels.flatMap(({ text }) => text.match(/\/\/.{20,}/g) ?? [])
     expect(comments.length).toBeGreaterThan(500)
     expect(comments.filter((c) => worker.includes(c)).length).toBe(0)

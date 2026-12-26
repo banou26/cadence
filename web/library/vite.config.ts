@@ -20,12 +20,14 @@ export default defineConfig({
     },
   }, {
     name: 'standalone-cadence-worker',
-    generateBundle(_, files) {
+    async generateBundle(_, files) {
       // Consumers can copy just worker.js or import it as an asset URL.
       const worker = files['worker.js']
       if (worker?.type !== 'chunk' || worker.imports.length || worker.dynamicImports.length) {
         this.error('The Cadence worker must be one JavaScript file.')
       }
+      const license = await readFile(new URL('../LICENSE', import.meta.resolve('@banou/ponyfill/webgpu')), 'utf8')
+      worker.code = `/*! @banou/ponyfill\n${license}*/\n${worker.code}`
     },
   }],
   build: {

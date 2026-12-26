@@ -19,7 +19,7 @@ import type { Shot } from '../record/index.ts'
 import type { Chain } from '../link/chains.ts'
 import type { TrackPair } from '../link/solve.ts'
 
-import { gpuWait } from '../completion.ts'
+import { mapAsync } from '@banou/ponyfill/webgpu'
 import { bind, caught, pipeline, storage, uniform } from '../device.ts'
 import { H, IDENTITY, LONGEST as SCOUT_LONGEST, MOST_MOVING, MOST_TRACKS, W } from '../host.ts'
 import { cardOn } from '../link/card.ts'
@@ -111,7 +111,7 @@ export const scoutCells = async (
           at += sizes[q]!
         }
         device.queue.submit([e.finish()])
-        await gpuWait(device, staging.mapAsync(GPUMapMode.READ))
+        await mapAsync(staging, device.queue, GPUMapMode.READ)
         const words = new Uint32Array(staging.getMappedRange())
         at = 0
         for (const q of piece) {

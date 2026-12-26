@@ -2339,8 +2339,12 @@ search consults the player before each submission. It can queue four before wait
 or 32 when the startup probe detects delayed completion notifications. While an answer of the card is
 awaited, another question to its queue every few milliseconds makes the browser look for it, since Chrome
 on Linux and Firefox else report finished work late. Firefox alone gets an empty submission in its place.
-In Chrome these stand in line behind the running work, and too many stop the graphics of all pages. Both decoders can prepare
-the display textures up to three seconds ahead, scaled up at faster playback rates.
+In Chrome these stand in line behind the running work, and too many stop the graphics of all pages.
+The worker bundles the queue and mapping waits from `@banou/ponyfill/webgpu`.
+Use the same queue for both so their notifications stay in order. The first
+three probe reads use the browser alone to measure the delay.
+
+Both decoders can prepare the display textures up to three seconds ahead, scaled up at faster playback rates.
 Above the reference pixel count allow five seconds and prepare the nearest
 approved upcoming shot during a visible pause when the player has data. A
 seek, a stall or a hidden tab cannot start this preparation. No picture

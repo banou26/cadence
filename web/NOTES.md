@@ -13015,3 +13015,17 @@ diagnostics off. The comparison build missed six pictures during a
 at normal speed delivered all 263 pictures. The longest waits were
 53, 60, 52 and 45 ms. The tilt's camera, all 50 colour fingerprints,
 noise, foreground shares, hold list and decision matched the control.
+
+## Shared WebGPU waits, 27 December 2026
+
+The worker takes its mapping and queue completion waits from
+`@banou/ponyfill/webgpu` 0.0.21, including the diagnostic readback.
+The three initial timing reads still measure the browser alone. The
+fourth uses the shared helper if the first three suggest a delay.
+The arithmetic check covers the package entry and requires that it
+imports nothing else. The installed player still loads a single worker.
+
+The Mac, laptop and desktop builds agreed byte for byte. With the shared
+waits and diagnostics on, Chromium and WebKit delivered all 263 pictures
+of megami-stop, with gaps of at most 55 and 57 ms. The 50 fingerprints
+and the camera and hold decisions matched the previous recording.

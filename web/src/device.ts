@@ -1,4 +1,4 @@
-import { gpuWait } from './completion.ts'
+import { mapAsync } from '@banou/ponyfill/webgpu'
 
 export type Power = 'default' | 'low-power'
 
@@ -242,7 +242,7 @@ export const read = async (device: GPUDevice, buffer: GPUBuffer, size = buffer.s
   const encoder = device.createCommandEncoder()
   encoder.copyBufferToBuffer(buffer, offset, staging, 0, size)
   device.queue.submit([encoder.finish()])
-  await gpuWait(device, staging.mapAsync(GPUMapMode.READ))
+  await mapAsync(staging, device.queue, GPUMapMode.READ)
   const copy = staging.getMappedRange().slice(0)
   staging.unmap()
   staging.destroy()

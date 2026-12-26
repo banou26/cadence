@@ -9,7 +9,8 @@ import type { Gpu, Pace } from '../device.ts'
 import type { FasterOf } from '../pace.ts'
 import type { Matrix } from '../seeds/host.ts'
 
-import { gpuWait, mapForRead } from '../completion.ts'
+import { onSubmittedWorkDone } from '@banou/ponyfill/webgpu'
+import { mapForRead } from '../completion.ts'
 import { allOf, bind, pipeline, storage, uniform } from '../device.ts'
 import { f32 } from '../host.ts'
 import { lossInvs } from '../loss.ts'
@@ -213,7 +214,7 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
     }
     const bytes = stateBytes + (query ? 16 * commands.length : 0) + (probe ? 4 : 0)
     const reading = bytes ? await mapForRead(device, staging, pace, bytes) : undefined
-    if (!reading) await gpuWait(device, device.queue.onSubmittedWorkDone())
+    if (!reading) await onSubmittedWorkDone(device.queue)
     const wall = (reading?.ready ?? performance.now()) - s0
     stats.longestSubmit = Math.max(stats.longestSubmit, wall)
     stats.waitMs += wall

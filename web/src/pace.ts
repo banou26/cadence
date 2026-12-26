@@ -1,4 +1,4 @@
-import { gpuWait } from './completion.ts'
+import { mapAsync, onSubmittedWorkDone } from '@banou/ponyfill/webgpu'
 import { median } from './host.ts'
 
 /** How long a submit may take, in ms. An integrated GPU's kernel resets its ring on a long one (a 4 s submit did here,
@@ -122,7 +122,7 @@ export const clocked = (device: GPUDevice) => {
     running++
     const t0 = performance.now()
     device.queue.submit(buffers)
-    return gpuWait(device, device.queue.onSubmittedWorkDone()).then(() => {
+    return onSubmittedWorkDone(device.queue).then(() => {
       const t1 = performance.now()
       const ms = t1 - Math.max(t0, previous)
       previous = t1
@@ -163,7 +163,7 @@ export const stamps = (device: GPUDevice, slots = 64) => {
       },
       read: () => {
         reading[i] = true
-        const values = gpuWait(device, buffer.mapAsync(GPUMapMode.READ)).then((): [bigint, bigint] => {
+        const values = mapAsync(buffer, device.queue, GPUMapMode.READ).then((): [bigint, bigint] => {
           const [begin, end] = new BigUint64Array(buffer.getMappedRange())
           buffer.unmap()
           return [begin!, end!]

@@ -10,7 +10,7 @@
 import type { Gpu } from '../device.ts'
 import type { Matrix } from '../seeds/host.ts'
 
-import { gpuWait } from '../completion.ts'
+import { mapAsync } from '@banou/ponyfill/webgpu'
 import { bind, pipeline, popScopes, storage, uniform } from '../device.ts'
 import { f32 } from '../host.ts'
 import arithmetic from '../wgsl/arithmetic.wgsl?raw'
@@ -133,7 +133,7 @@ export const exactOf = async (g: Gpu, plain: boolean | 'fault' = false) => {
     e.copyBufferToBuffer(words, 0, staging, 0, n * 32)
     e.copyBufferToBuffer(at, 0, staging, n * 32, CELLS * 12)
     device.queue.submit([e.finish()])
-    await gpuWait(device, staging.mapAsync(GPUMapMode.READ))
+    await mapAsync(staging, device.queue, GPUMapMode.READ)
     data = staging.getMappedRange().slice(0)
     staging.unmap()
   } catch (error) {

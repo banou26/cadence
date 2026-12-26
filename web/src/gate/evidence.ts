@@ -12,7 +12,7 @@ import type { Repair } from '../source/host.ts'
 import type { At, Band, Packer } from './submits.ts'
 import type { FrontSample, Look } from './order.ts'
 
-import { gpuWait } from '../completion.ts'
+import { mapAsync, onSubmittedWorkDone } from '@banou/ponyfill/webgpu'
 import { allOf, bind, eachOf, pipeline, storage, uniform } from '../device.ts'
 import { f32, H, unnormalized, W } from '../host.ts'
 import { GAIN, repairMatrix, scale16Of, UNIT } from '../source/host.ts'
@@ -254,7 +254,7 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
           device.queue.submit([enc.finish()])
           stats.submits++
         }
-        await gpuWait(device, staging ? staging.mapAsync(GPUMapMode.READ) : device.queue.onSubmittedWorkDone())
+        await (staging ? mapAsync(staging, device.queue, GPUMapMode.READ) : onSubmittedWorkDone(device.queue))
         const wall = performance.now() - w0
         stats.waitMs += wall
         stats.readBytes += bytes

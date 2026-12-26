@@ -2,7 +2,7 @@ import type { Gpu } from '../device.ts'
 import type { FrameReader, Kind, ReadOptions, Stages, WritableFrame } from './decode.ts'
 import type { Row } from './host.ts'
 
-import { gpuWait } from '../completion.ts'
+import { onSubmittedWorkDone } from '@banou/ponyfill/webgpu'
 import { bind, pipeline, storage, uniform } from '../device.ts'
 import { H, W } from '../host.ts'
 import arithmetic from '../wgsl/arithmetic.wgsl?raw'
@@ -143,7 +143,7 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
       }, t)
       if (mode !== 'draw' || read.verdict !== 'frames') {
         const l0 = performance.now()
-        await reader.untilClosed(gpuWait(device, device.queue.onSubmittedWorkDone()))
+        await reader.untilClosed(onSubmittedWorkDone(device.queue))
         t.luma += performance.now() - l0
       }
     } catch (error) {

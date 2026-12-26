@@ -7,6 +7,8 @@ Cadence plays 24 fps anime at 60 fps with WebGPU and WebCodecs. It moves the pic
 `@banou/cadence` checks the fragments arriving from `@banou/media-player` during ordinary playback. It
 starts fresh on every remuxer run and loads no saved measurements. The host owns the video, sound,
 subtitles and controls. The worker draws checked pictures on a separate canvas.
+The build bundles the WebGPU waits from `@banou/ponyfill/webgpu` and their license in
+`worker.js`. The player can still serve that file alone.
 
 From `web/`, build the private archive with
 

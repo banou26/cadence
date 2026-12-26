@@ -36,7 +36,7 @@ import { packReadings } from '../record/readings.ts'
 import { attempt, attemptBytes, inputOf, kindOf } from '../gate/attempt.ts'
 import { NO_GRID, NO_NOISE, orderOn, tabTable } from '../gate/evidence.ts'
 import { AUTO_CARRY } from '../gate/holds.ts'
-import { apartOf, apartShare, AUTO_SHARE, colourMotion, extraAttempt, GRAPHIC, leadOf, looksOf, orderOf, SAMPLE, sharesOf, sharesPlan, speedOf, stepBetween, stepOf } from '../gate/order.ts'
+import { apartOf, apartShare, AUTO_SHARE, colourMotion, extraAttempt, isGraphic, leadOf, looksOf, orderOf, SAMPLE, sharesOf, sharesPlan, speedOf, stepBetween, stepOf } from '../gate/order.ts'
 import { AUTO } from '../gate/policy.ts'
 import { matrixOf, moves } from '../record/track.ts'
 import { packerFor } from '../gate/submits.ts'
@@ -841,8 +841,8 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
             return held()
           })
           longestGpu = Math.max(longestGpu, o.stats.longestGpu)
-          const zone = seen.pixels > GRAPHIC ? seen.zone : undefined
-          if (tapOn()) tapStage('graphic', { looks, pixels: seen.pixels, zone })
+          const zone = isGraphic(seen) ? seen.zone : undefined
+          if (tapOn()) tapStage('graphic', { looks, pixels: seen.pixels, lasting: seen.lasting, zone })
           const moved = { tracks, lead, tau: noise.tau, kind: kind!, zone, carry: large ? AUTO_CARRY : undefined }
           if (defer) return declined(moved)
           return out('moved', done.reason, { ...details, autoRefusal, lead, kind: kind!, moved })

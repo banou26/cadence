@@ -25,7 +25,7 @@ import ranges from '../wgsl/ranges.wgsl?raw'
 import selectWgsl from '../wgsl/select.wgsl?raw'
 import stillRgb from '../wgsl/still-rgb.wgsl?raw'
 import { SERIES, SERIES_MS } from '../link/measure.ts'
-import { CH, CW, finished, frontOf, GRID, kth, lastingOf, noiseOf, OFF, rankOf, SAMPLE } from './order.ts'
+import { CH, CW, finished, frontOf, GRID, kth, lastingOf, longOf, noiseOf, OFF, rankOf, SAMPLE } from './order.ts'
 import { AIM, CAP, learn, nextSubmit, packerFor, tell, wholeOf } from './submits.ts'
 import { kindsText, tapOn, tapSubmit } from '../stages.ts'
 
@@ -501,14 +501,14 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
     })
   }
 
-  /** The pixels of a graphic that keeps its place over the moving picture (src/wgsl/graphic.wgsl), and as `zone` a bit for each
-   * block of 16 x 16 near them. `looks` are the pairs of frames to compare (src/gate/order.ts `looksOf`), and `step(n, m)` is the lead's
-   * step from frame n to m. `held` is waited on before each eight looks. */
+  /** The pixels of a graphic that keeps its place over the moving picture (src/wgsl/graphic.wgsl), how many of them last (all of them in
+   * a shot too short to tell), and as `zone` a bit for each block of 16 x 16 near them. `looks` are the pairs of frames to compare
+   * (src/gate/order.ts `looksOf`), and `step(n, m)` is the lead's step from frame n to m. `held` is waited on before each eight looks. */
   const graphic = async (
     frame: (q: number) => GPUBuffer, looks: readonly Look[], step: (n: number, m: number) => Matrix, held?: (looks: readonly Look[]) => Promise<void>,
-  ): Promise<{ pixels: number, zone?: Uint32Array }> => {
-    if (!looks.length) return { pixels: 0 }
-    const lasting = lastingOf(looks)
+  ): Promise<{ pixels: number, lasting: number, zone?: Uint32Array }> => {
+    if (!looks.length) return { pixels: 0, lasting: 0 }
+    const [back, front, side] = longOf(looks)
     const { markGraphic: mark, countGraphic: count } = pipes
     const marks = storage(device, W * H * 4)
     let words = new Uint32Array(1)
@@ -517,7 +517,7 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
         const batch = looks.slice(i, i + SAMPLE)
         await held?.(batch)
         const ways = batch.flatMap(([n, m], k) => [{ n, m, slot: i + k }, { n: m, m: n, slot: i + k }])
-        const plan = storage(device, planOf(ways.map(({ n, m }) => step(n, m)))), counts = storage(device, 4 * (1 + 256))
+        const plan = storage(device, planOf(ways.map(({ n, m }) => step(n, m)))), counts = storage(device, 4 * (2 + 256))
         const made = [plan, counts]
         const units: Unit[] = ways.map(({ n, m, slot }, k) => ({ kind: 'markGraphic', rows: H, encode: (p, y0, r) => {
           p.setPipeline(mark)
@@ -527,7 +527,7 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
         // The last count has every look. Blocks begin at a whole multiple of 16 rows, so the bands count rows of blocks.
         units.push({ kind: 'countGraphic', rows: Math.ceil(H / 16), encode: (p, y0, r) => {
           p.setPipeline(count)
-          p.setBindGroup(0, bind(device, count, [params(made, { y0: 16 * y0, at: lasting }), ...Array<undefined>(10), counts, marks]))
+          p.setBindGroup(0, bind(device, count, [params(made, { y0: 16 * y0, at: lastingOf(looks), back, front, side }), ...Array<undefined>(10), counts, marks]))
           p.dispatchWorkgroups(W / 16, r)
         } })
         words = new Uint32Array(await execute(units, made, [[counts, counts.size]]))
@@ -536,7 +536,7 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
       marks.destroy()
     }
     const pixels = words[0]!
-    return { pixels, ...(pixels && { zone: around(words.subarray(1)) }) }
+    return { pixels, lasting: back || front || side ? words[1]! : pixels, ...(pixels && { zone: around(words.subarray(2)) }) }
   }
 
   const destroy = () => { for (const b of [tableBuf, tmp, warped, diff, masks, rows, resolved]) b?.destroy(); query?.destroy() }

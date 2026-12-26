@@ -2,8 +2,9 @@
 // lyrics. A pan that carries the whole picture would shake it. A look compares two frames between which the camera has come
 // some way. markGraphic goes over each look twice, once with either frame as its own, and marks the pixels on an edge that
 // both show in place, also while it fades, and that the camera's step explains worse. A pixel's word in `list` has a bit for each look.
-// countGraphic counts the pixels marked at three looks in a row, or at two that `lasting` allows (src/gate/order.ts): a drawing
-// that moves or is redrawn is marked somewhere else at the next one. Compiled after evidence.wgsl.
+// countGraphic counts the pixels marked at three looks in a row, or at two that `lastingOf` allows (src/gate/order.ts): a drawing
+// that moves or is redrawn is marked somewhere else at the next one. And it counts those that last longer (`longOf`), since a part of a
+// drawing can rest for a moment. Compiled after evidence.wgsl.
 
 // Marked pixels that a block of 16 x 16 may hold as noise. A bar's edge along the block's side marks 16 (a 4:3 picture's side
 // bars are 240 px wide), and a few of those can be missing.
@@ -44,17 +45,21 @@ fn markGraphic(@builtin(global_invocation_id) g: vec3u) {
   if (there.inside && padd(rough(there, own), -apart, u.zero) > u.off) { list[row * W + g.x] |= 1u << u.slot; }
 }
 
-// The graphic's pixels, then a bit for each block that holds some. `at` has the pairs of looks that do, 0 for a single look.
+// The graphic's pixels, those that last, then a bit for each block that holds some of the first. `at` has the pairs of looks that show a
+// graphic, 0 for a single look. `back`, `front` and `side` have the first of two, three and four looks in a row that last.
 var<workgroup> found: atomic<u32>;
+var<workgroup> lasting: atomic<u32>;
 @compute @workgroup_size(16, 16)
 fn countGraphic(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_index) li: u32) {
-  if (li == 0u) { atomicStore(&found, 0u); }
+  if (li == 0u) { atomicStore(&found, 0u); atomicStore(&lasting, 0u); }
   workgroupBarrier();
   let y = g.y + u.y0;
   if (g.x < W && y < H) {
     let word = list[y * W + g.x];
     let two = word & (word >> 1u);
-    if (select(two & (u.at | (two >> 1u)), word, u.at == 0u) != 0u) { atomicAdd(&found, 1u); }
+    let three = two & (two >> 1u);
+    if (select((two & u.at) | three, word, u.at == 0u) != 0u) { atomicAdd(&found, 1u); }
+    if (((two & u.back) | (three & u.front) | (three & (three >> 1u) & u.side)) != 0u) { atomicAdd(&lasting, 1u); }
   }
   workgroupBarrier();
   if (li == 0u) {
@@ -62,7 +67,9 @@ fn countGraphic(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocati
     if (pixels > SPECKS) {
       let block = y / 16u * (W / 16u) + g.x / 16u;
       atomicAdd(&counts[0], pixels);
-      atomicOr(&counts[1u + (block >> 5u)], 1u << (block & 31u));
+      atomicOr(&counts[2u + (block >> 5u)], 1u << (block & 31u));
     }
+    let long = atomicLoad(&lasting);
+    if (long > SPECKS) { atomicAdd(&counts[1], long); }
   }
 }

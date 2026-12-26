@@ -20,10 +20,11 @@ export const AUTO_LAYERS = false
  * answer of 22 Dec 2026, 3%. The reference's bound is IDENTITY, and so is live Auto's for a video of up to half the
  * analysis raster's width or height. */
 export const AUTO_SHARE = 0.03
-/** More pixels than this that keep their place over the moving picture are a graphic (src/gate/evidence.ts `graphic`), which live
- * Auto keeps in place. In 28 shots of eight episodes the credits, lyrics, captions, titles and black bars had 2,200 or more.
- * Parts of drawings that stand for half a second had 3,100 at most, and keeping them can hold pictures. A small logo can have 300. */
-export const GRAPHIC = 256
+/** Whether what keeps its place over the moving picture (src/gate/evidence.ts `graphic`) is a graphic, which live Auto keeps in
+ * place: over 2,000 pixels, or over 256 that stand for longer (`longOf`). In 28 shots of eight episodes the credits, lyrics, captions,
+ * titles and black bars had 2,200 or more, and a small logo can have 300. A sleeve or a cape that rests for a moment mostly has fewer
+ * and moves on sooner, and keeping it in place would tear its edge or hold pictures. */
+export const isGraphic = ({ pixels, lasting }: { pixels: number, lasting: number }) => pixels > 2000 || lasting > 256
 /** The step of a track from frame n to n + 1 (M(n + 1) M(n)^-1). */
 export const stepOf = (track: Track, n: number) => mul(matrixOf(track, n + 1), inv3(matrixOf(track, n)))
 
@@ -250,15 +251,20 @@ export const looksOf = (lead: Track) => {
     return [n, m]
   })
 }
+/** Whether no rest of the camera lies between two successive looks. */
+const near = (a?: Look, b?: Look) => a && b && b[0] < a[1] + 4
 /** A bit for the first of two successive looks that show a graphic without a third: they cover half a second, or they lie beside a
  * cut or a rest of the camera, which can hide the rest of a caption. Drawings often stand for a shorter time. 0 for a single look. */
-export const lastingOf = (looks: readonly Look[]) => {
-  const near = (a?: Look, b?: Look) => a && b && b[0] < a[1] + 4
-  return looks.reduce((bits, look, k) => {
-    const next = looks[k + 1]
-    return next && (next[1] - look[0] >= 12 || !near(looks[k - 1], look) || !near(next, looks[k + 2])) ? bits | (1 << k) : bits
-  }, 0)
-}
+export const lastingOf = (looks: readonly Look[]) => looks.reduce((bits, look, k) => {
+  const next = looks[k + 1]
+  return next && (next[1] - look[0] >= 12 || !near(looks[k - 1], look) || !near(next, looks[k + 2])) ? bits | (1 << k) : bits
+}, 0)
+/** For two, three and four looks in a row a bit for the first of them where they cover 16 frames, or 12 beside a cut or a rest: longer
+ * than a part of a drawing mostly stands for. All 0 in a shot too short for that. */
+export const longOf = (looks: readonly Look[]) => [2, 3, 4].map((count) => looks.reduce((bits, look, k) => {
+  const last = looks[k + count - 1]
+  return last && last[1] - look[0] >= (near(looks[k - 1], look) && near(last, looks[k + count]) ? 16 : 12) ? bits | (1 << k) : bits
+}, 0)) as [number, number, number]
 
 /** (wire3, Part B 4) cli.shares, one port for the shadow and the harness: what it reads (the plan: the lead, tau's
  * track (most support, the first of equals), tau's pairs, each other track's sampled frames, and the frames all of

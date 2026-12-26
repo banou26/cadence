@@ -2013,12 +2013,15 @@ the pixel lies from the mean of either two, which alone shows a line of one pixe
 both frames, and at most 18 degrees apart. So a text is marked also while it fades. Each look goes both ways. What is
 marked at looks in a row that cover half a second (12 frames) keeps its place, and so does what is marked at two beside
 a cut or a rest of the camera, which can hide the rest of a text. Text is marked for as long as it shows, while a
-drawing that moves or is redrawn is marked somewhere else at the next look. Over 256 such pixels, in blocks of 16 x 16
-that hold 14 or more, are a graphic, and it is kept in place. A drawing that stands for so long is kept too: the frames
-show it standing. In the middle of a move a text that shows for up to 0.6 seconds can be missed, in a shot of 15 seconds
-for up to 1.5, since two or three whole looks must fit into it. So can the letters that a zoom moves by less than a
-pixel a look. The outputs that would carry such a text by half a pixel or more are then held, but for a few while it is
-still faint.
+drawing that moves or is redrawn is marked somewhere else at the next look. Over 2,000 such pixels, in blocks of 16 x 16
+that hold 14 or more, are a graphic, and it is kept in place. So are over 256 for which two to four looks in a row cover 16
+frames, or 12 beside a cut or a rest (`longOf`, `isGraphic`): a sleeve, a cape or a lock of hair can rest for a moment, but it
+is small and soon moves on. Kept in place, single pixels of its edge would stick out, or the output would be held
+(web/NOTES.md, 26 Dec 2026). A drawing that stands for longer is kept: the frames show it standing. In the middle of a move
+of up to 5 seconds a text that shows for up to 0.6 seconds can be missed, a small one for up to 0.8, and one beside a cut for
+half as long, a small one for up to 0.6. The looks of longer shots are longer: at 8 seconds it is 0.8 and 1.1 in the middle,
+at 15 seconds 1.5 for both. The letters that a zoom moves by less than a pixel a look can be missed too. The outputs that
+would carry such a text by half a pixel or more are then held, but for a few while it is still faint.
 A video of up to 960 pixels wide or 540 high keeps the reference's bounds, 0.5% of the picture and 3 px of carry. It is
 enlarged to twice its size or more for the analysis, where an edge needs far more than 24 codes to count as sharp, and a
 faint caption would go unseen (web/NOTES.md, 22 Dec 2026). One of its pixels can cover more than what the closer look counts.

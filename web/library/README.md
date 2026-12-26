@@ -414,10 +414,10 @@ stops the worker, closes queued bitmaps, removes listeners and hides the canvas.
   original. The small part of the picture that does not follow the camera is then carried with it on the
   pictures between source frames. In eight episodes about 100 shots convert this way. Text, bars or another
   graphic standing still over the moving picture stays in place, or the shot stays original. In the middle of a
-  move Auto can miss one that shows for up to 0.6 seconds, or up to 1.5 in a shot of 15 seconds. It can also miss
-  one that the camera carries by less than a pixel or two while it shows. The pictures in which a missed one would
-  shake by half a pixel or more stay original, but for a few while it is still faint. In a video of up to 960 pixels
-  wide or 540 high they do only from 3 pixels of a 1080p picture on.
+  move Auto can miss one that shows for up to 0.6 seconds (a small one 0.8), or up to 1.5 in a shot of 15 seconds.
+  It can also miss one that the camera carries by less than a pixel or two while it shows. The pictures in which a
+  missed one would shake by half a pixel or more stay original, but for a few while it is still faint. In a video of
+  up to 960 pixels wide or 540 high they do only from 3 pixels of a 1080p picture on.
 - The stream retains at most 90 seconds or 256 MiB of compressed video. Chrome itself refuses to hold more
   than about 150 MB of a video. `@banou/media-player` up to 0.10.85 then restarts its stream about once a
   second, so above about 25 Mb/s most shots stay original there. Later versions wait for room instead.

@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vite-plus/test'
 
 import { LONGEST } from '../../src/host.ts'
 import { IDENTITY, matrixOf } from '../../src/record/track.ts'
-import { apartOf, apartShare, AUTO_LAYERS, CH, colourMotion, CW, extraAttempt, finished, frontOf, GRID, kth, lastingOf, leadOf, looksOf, meanOf, noiseOf, noisePairs, orderOf, rankOf, shareOf, sharesOf, sharesPlan, speedOf, stepBetween, stepOf } from '../../src/gate/order.ts'
+import { apartOf, apartShare, AUTO_LAYERS, CH, colourMotion, CW, extraAttempt, finished, frontOf, GRID, isGraphic, kth, lastingOf, longOf, leadOf, looksOf, meanOf, noiseOf, noisePairs, orderOf, rankOf, shareOf, sharesOf, sharesPlan, speedOf, stepBetween, stepOf } from '../../src/gate/order.ts'
 import { caseOf, ORDER_CASES, pairsOf, tauOf, tracksOfCase } from './order-golden.ts'
 
 // The host of the order (src/gate/order.ts, the host's part of src/gate/evidence.ts): each rule at its edge on made up
@@ -125,6 +125,23 @@ describe('the order on made up tracks', () => {
     expect(pairs([0, 4], [4, 8], [8, 12], [12, 16], [20, 24], [24, 28], [28, 32], [32, 36])).toBe('1011101')
     expect(pairs([0, 4], [4, 8], [8, 12], [12, 16], [19, 23], [23, 27], [27, 31], [31, 35])).toBe('1000001')
     expect(lastingOf(looksOf(panning(360, 1)))).toBe(2 ** (30 - 1) - 1)
+  })
+  it('two, three and four looks last where they cover 16 frames, or 12 beside a cut or a rest of the camera', () => {
+    const runs = (...looks: [number, number][]) => longOf(looks).map((bits) => bits.toString(2))
+    expect(runs([0, 4], [4, 8], [8, 12], [12, 16], [16, 20], [19, 23])).toEqual(['0', '1', '111'])
+    expect(runs([0, 5], [5, 10], [10, 15], [15, 20], [20, 25])).toEqual(['0', '101', '11'])
+    expect(runs([0, 6], [6, 12], [12, 18], [18, 24], [24, 30])).toEqual(['1001', '111', '11'])
+    expect(runs([0, 8], [8, 16], [16, 24], [23, 31])).toEqual(['111', '11', '1'])
+    // the last look may lie nearly on the one before
+    expect(runs([0, 4], [4, 8], [8, 12], [12, 16], [12, 17])).toEqual(['0', '1', '11'])
+    // it rests from frame 16 on
+    expect(runs([0, 4], [4, 8], [8, 12], [12, 16], [20, 24], [24, 28], [28, 32], [32, 36])).toEqual(['0', '111111', '11111'])
+    // too short to tell
+    expect(runs([0, 4], [4, 8], [7, 11])).toEqual(['0', '0', '0'])
+    expect(longOf([])).toEqual([0, 0, 0])
+  })
+  it('a graphic has many pixels, or some that stand for longer than a part of a drawing does', () => {
+    expect([[2001, 0], [2000, 256], [300, 257], [257, 0]].map(([pixels, lasting]) => isGraphic({ pixels: pixels!, lasting: lasting! }))).toEqual([true, false, true, false])
   })
   it('the share: the median of the sampled means, the mean of the two middle ones', () => {
     expect(shareOf([0.001, 0.003, 0.002])).toBe(0.002)

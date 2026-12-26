@@ -45,11 +45,11 @@ vi.mock('../../src/gate/attempt.ts', async (load) => ({ ...await load<typeof imp
  * track `step` / 2 px every frame; `limit` the shadow's independentLimit (the live player's: undefined in Auto, 1 in
  * Keep); `local` (default true); (samplings1 repair) `weak`: one weak rigid chain (support
  * 0.0007, under REF.SUPPORT) that solves to a track moving `weak` px a frame, the one track whose fronts count `front`;
- * `graphic`: the pixels that keep their place over the moving picture; `zone`: the blocks near them;
+ * `graphic`: the pixels that keep their place over the moving picture; `lasting`: those that do for long; `zone`: the blocks near them;
  * `count`: the shot's frames, 40 unless given; `size`: the video's, 1080p unless given; `gate`: the picture checks run. */
 type Bounds = {
   front?: number, support?: number, jump?: number, limit?: () => number | undefined, local?: boolean,
-  weak?: number, reuse?: boolean, aligned?: number[], filtered?: boolean, graphic?: number, zone?: Uint32Array, count?: number,
+  weak?: number, reuse?: boolean, aligned?: number[], filtered?: boolean, graphic?: number, lasting?: number, zone?: Uint32Array, count?: number,
   size?: readonly [number, number], gate?: boolean, behind?: boolean,
 }
 
@@ -151,7 +151,7 @@ const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 
       for (const [n, m] of batch) expect(step(n, m)[2]).toBeCloseTo(lead.matrices[9 * m + 2]! - lead.matrices[9 * n + 2]!, 9)
     }
     looked.push(...looks)
-    return { pixels: o.graphic ?? 0, zone: o.zone }
+    return { pixels: o.graphic ?? 0, lasting: o.lasting ?? o.graphic ?? 0, zone: o.zone }
   }
   mock.order.mockResolvedValue({
     stats: mock.stats, destroy() {}, graphic,
@@ -363,6 +363,9 @@ describe('Auto\'s own limit on the live path', () => {
     expect(looked).toEqual([...Array.from({ length: 9 }, (_, k) => [4 * k, 4 * k + 4]), [35, 39]])
     // no more pixels than noise makes: no graphic
     await at(p, { graphic: 256, zone, gate: true })
+    expect(mock.attempt.mock.lastCall![1].zone).toBeUndefined()
+    // a sleeve that rests for a moment
+    await at(p, { graphic: 1300, lasting: 200, zone, gate: true })
     expect(mock.attempt.mock.lastCall![1].zone).toBeUndefined()
   })
 

@@ -12572,3 +12572,38 @@ Counted from the decisions, at the corners of the picture, against the way the s
 What lies beside a held output is now held with it where the picture would step back by over half a pixel, and so on from there
 (`noStepBack` in [policy.ts](src/gate/policy.ts)). The fallback counts it too: at 10:16 of Re:Zero 16 of the 28 pictures between
 drawings would be held, so that move of 1.4 seconds plays as the original. Played again, none of these moves steps back.
+
+## Small parts of drawings that rest, 26 December 2026
+
+What live Auto finds to stand over a moving picture is kept in place. In the credits of the three studied episodes that is exactly
+the text. But in twelve moves without a text it was a small part of a drawing: a sleeve, the hem of a dress, a cape, petals or an arm
+that rests for a moment while the camera goes on. They had 264 to 1,430 pixels. The credits and the standing figures had 5,012 or
+more there, and 2,200 or more in the 28 shots that the bound of 256 pixels came from.
+
+Kept in place, such a part does harm. What it hides is doubted, and that held up to 54 pictures of a move. Where only some pixels of
+an edge rest, they stay behind like teeth (Mushoku Tensei S3 05 at 7:56, Slime S4 07 at 3:43).
+
+A part of a drawing rests for a shorter time than a text shows. So up to 2,000 pixels are a graphic only where over 256 of them are
+marked at looks in a row that cover 16 frames, or 12 beside a cut or a rest of the camera (`longOf` and `isGraphic` in
+[order.ts](src/gate/order.ts)). A small logo still is one.
+
+| Move | Pixels found | That last so long | Pictures held before | Now |
+| --- | ---: | ---: | ---: | ---: |
+| Mushoku Tensei S3 05, 7:56 | 1,278 | 0 | 0 | 0 |
+| 10:35 | 322 | 0 | 3 | 0 |
+| 11:12 | 284 | 0 | 22 | 0 |
+| 16:28 | 1,086 | 0 | 29 | 6 |
+| 19:54 | 1,430 | 0 | 1 | 1 |
+| Slime S4 07, 3:23, a move of 5 frames with a single look | 451 | 451 | 2 | 2 |
+| 3:25 | 1,082 | 204 | 15 | 0 |
+| 3:43 | 1,264 | 0 | 27 | 14 |
+| 7:51 | 264 | 0 | 0 | 0 |
+| 11:22 | 585 | 178 | 1 | 0 |
+| 19:07 | 949 | 340 | 26 | 26 |
+| 23:11 | 357 | 0 | original | 22 |
+
+The least that a text or a standing figure has at such looks is 1,109 pixels, and it has over 10,000 in all. Every shown picture of
+these twelve moves was compared with the film: at most 16 pixels in a window are over 24 codes off, and that is the limit.
+
+Tried, and not taken: that every find has to last for so long. A text of two seconds, placed at every moment of 160 real camera moves,
+would be missed at 18 percent of the places and not at 9.

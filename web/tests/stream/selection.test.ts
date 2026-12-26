@@ -63,6 +63,16 @@ it('keeps a graphic in place in every mode that plays the shot, also in one that
   expect(playbackShot(selectShot(shot, 0, 'auto')!)!.moved!.zone).toBe(zone)
 })
 
+it('counts an edge defect from 8 pixels in Strict and from 16 where Auto\'s numbers decide', () => {
+  const pick = (depth: number, mode: CadenceMode) => {
+    const s = attempt([]), readings = s.moved!.readings!
+    s.moved!.readings = { ...readings, outputs: readings.outputs.map((r, k): Reading => k === 5 ? [r[0], [17, 25, depth]] : r) }
+    return selectShot(s, 0, mode)?.moved?.held?.map((h) => h.k)
+  }
+  expect([7, 8, 15, 16].map((depth) => pick(depth, 'strict'))).toEqual([[], undefined, undefined, undefined])
+  expect([7, 8, 15, 16].map((depth) => pick(depth, {}))).toEqual([[], [], [], [5]])
+})
+
 it('uses the very same checked instants across settings, including after a seek to an odd frame', () => {
   const offset = 26949
   const s = attempt([5, 9], offset)

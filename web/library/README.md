@@ -230,7 +230,7 @@ Choose `mode` when attaching, or call `cadence.setMode(mode)` while playing.
 | Mode | Picture |
 | --- | --- |
 | `auto` (default) | Keep flagged frames original. Keep the whole shot original if more than half the in-between pictures fail. |
-| `strict` | Keep the whole shot original if even one picture is flagged. |
+| `strict` | Keep the whole shot original if even one picture is flagged. An edge defect counts from 8 pixels here, and from 16 in Auto. |
 | `original` | Hide all enhancement while continuing to analyse the stream. |
 | `keep` | Interpolate verified camera moves despite independent motion, frame errors and shot error. This can move drawings that should stay still or show other artifacts. |
 

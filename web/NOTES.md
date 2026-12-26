@@ -13029,3 +13029,19 @@ The Mac, laptop and desktop builds agreed byte for byte. With the shared
 waits and diagnostics on, Chromium and WebKit delivered all 263 pictures
 of megami-stop, with gaps of at most 55 and 57 ms. The 50 fingerprints
 and the camera and hold decisions matched the previous recording.
+
+## What the independent check of alpha.18 found, 27 December 2026
+
+**A run of changes taken back.** Once a change goes back, the pictures of the next drawing are held too, so at the next such
+change nothing is left to take away. The running values of all pictures shown before were made again all the same: 2 ms on a shot
+of 360 drawings. With its last 120 changes taken back the decision took about 200 ms in one piece on the Mac, and 5 ms in alpha.17,
+which passed over such a change. So does the player now (7 ms). On a slower computer it could have used up the 300 ms of pictures
+that the display keeps ready. On 16,000 made-up decisions with random holds and reversals the answers are the same.
+
+**The price of the closer look.** It counted the steps that moved within the linked pairs of the first search. The search also has
+the steps after the last pair, and the pairs that set the noise threshold wherever they lie: 55 pairs on the shot of 120 pictures
+in `tests/scout.test.ts`, priced as 36. The next pan could lose that time. The test now holds the price to the count.
+
+**The earlier picture that two reads agree on.** The check of the decoder allowed one such picture in 400 reads, so a fault that
+gives a wrong picture at one certain place would have passed too. After one, the same reads now come again, and then none may be
+wrong.

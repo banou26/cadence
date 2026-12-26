@@ -40,20 +40,23 @@ onBoth('the source', (power) => {
 
   // single frames after runs of 1 to 8 frames closed unread, 400 ranges a run: 13 to 80 of 1,000 such reads are an earlier
   // picture here without the check. One in some 37,000 is that to both reads (web/NOTES.md, 26 December 2026). After such a
-  // one the same reads come again, and then none may be wrong: a fault of the reader would show at the same place.
+  // one the same reads come again, and then none may be wrong: a fault tied to one place would show again.
   it.for(['ep-all', 'h264-all'])('%s, frames read after frames closed unread: the earlier pictures are not handed on', { timeout: 1_200_000 }, async (clip) => {
-    const read = () => call(page, 'sourceRun', [clip, 'prefer-hardware', power, 'skip', `test-skip-${clip}-${power}`, 400], 590_000)
-    let answer = await read()
-    if (answer.judged.handedWrong === 1) {
-      writeResult(`source-skip-${clip}-${power}-before.json`, answer)
-      answer = await read()
+    const wrongIn = async (name: string) => {
+      const answer = await call(page, 'sourceRun', [clip, 'prefer-hardware', power, 'skip', `test-skip-${clip}-${power}`, 400], 590_000)
+      writeResult(`source-skip-${clip}-${power}${name}.json`, answer)
+      expect(answer.uncaptured).toEqual([])
+      const { handedWrong, handedRight, handedHeld, handedUndecided } = answer.judged
+      expect(handedWrong + handedRight + handedHeld + handedUndecided).toBe(answer.handed)
+      expect(answer.refused).toBeLessThanOrEqual(2)
+      return handedWrong
     }
-    writeResult(`source-skip-${clip}-${power}.json`, answer)
-    expect(answer.uncaptured).toEqual([])
-    const { handedWrong, handedRight, handedHeld, handedUndecided } = answer.judged
-    expect(handedWrong).toBe(0)
-    expect(handedRight + handedHeld + handedUndecided).toBe(answer.handed)
-    expect(answer.refused).toBeLessThanOrEqual(2)
+    let wrong = await wrongIn('')
+    if (wrong === 1) {
+      console.log(`${clip}, ${power}: one earlier picture was handed on, so the same reads come again`)
+      wrong = await wrongIn('-again')
+    }
+    expect(wrong).toBe(0)
   })
 
   // the hardware H.264 decoder gives the stream's first frame as garbage to the first read of every fresh decoder, and the

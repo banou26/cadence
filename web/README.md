@@ -169,7 +169,7 @@ come at the same times of the film.
 | `log-handoff` | 3:41.096 | The second pan starts within half a second of the cut and stays on the canvas. Every hold keeps its position among the 282 outputs, most of them where a large bird flies against the camera. |
 | `refine-repeat` | 17:22.708 | Both refinement passes reproduce their fingerprints. Follow the turn on pairs 7 and 8 and keep eight of 83 outputs on the source drawing. |
 | `zoom-repeat` | 21:19.238 | Both zoom estimates reproduce their fingerprints, including the pair 108 and 112 in the second pass. All 330 outputs stay approved. |
-| `long-credits` | 0:00 | All three sections deliver their 954 pictures in order and play continuously across the joins after toggling long shots off and on. The credits keep their place, and no picture is held. |
+| `long-credits` | 0:00 | All three sections are planned without a held picture. The last two deliver their 655 pictures in order and play continuously across their join after toggling long shots off and on. The credits keep their place. |
 | `yanineko-pan` | 4:21.553 | Auto accepts the same pan as the offline reference and keeps all 165 outputs. |
 | `youjo-detail` | 22:49.411 | Auto converts the pan past a small still part: 192 outputs, none held. |
 | `tongari-detail` | 16:26.486 | Auto converts the pan with a small part on a track of its own: 255 outputs, none held. |

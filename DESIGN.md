@@ -686,7 +686,7 @@ conversion costs what it did before 11 Dec (review-ge measured TODAY at up to 1.
 block's most, count and depth; each fill piece's depth, reading and mismatch, at every depth), whatever the policy, so
 a level can be chosen without converting again; it changes no output and no verdict.
 
-The reference converter checks the edge from 8 px (`edge_deep`, `--edge-depth`). Live playback uses 16 px (section 7).
+The reference converter checks the edge from 8 px (`edge_deep`, `--edge-depth`). Live Auto and Custom use 16 px, Strict 8 (section 7).
 The owner, 11 Dec 2026 22:48, of three strips of 1 to 4 rows
 shown to them: "these are BARELY noticeable. Let's go back on the decision earlier and just keep the interpolation if
 the edge artifact isn't that bad"; the lead holds only what is far worse than those (at least 8 px deep: under
@@ -2122,6 +2122,7 @@ refusal and the independent motion share where measured. Nothing outside this wi
 
 Live Auto counts a missing block or a mismatched fill at the edge from 16 analysis pixels deep.
 The same threshold applies in Custom unless the viewer sets `edgeDepth` (1 to 32 pixels).
+Strict keeps the reference's 8, so it can leave a shot original in which Auto holds nothing.
 Keep the measurements at every depth so a viewer can change the threshold without a new scan.
 The fill itself and the other checks are unchanged. A thinner strip can show a slight break in
 an outline at the edge, but need not interrupt an otherwise smooth pan.

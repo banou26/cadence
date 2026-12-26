@@ -738,9 +738,10 @@ describe('a fresh analysis of the player’s stream', () => {
     it('begins none that could not be ready in time', async () => {
       const { reader } = await none()
       state.playing = true
-      // The second shot has to be ready 1.86 s from here. At 5 ms a pair a pan of 60 pictures takes 0.97 s. The closer look
-      // takes 0.71 s for linking and checks and 5 ms for each step that moved, and such a pan has to fit behind it.
-      state.now = 2.1
+      // The second shot has to be ready 1.91 s from here. At 5 ms a pair a pan of 60 pictures takes 0.97 s. The closer look
+      // takes 0.71 s for linking and checks and 5 ms for each step that moved, the last step and the threshold's picks at rest
+      // (36 in all, 59 where everything moved), and such a pan has to fit behind it.
+      state.now = 2.05
       expect(reader.ready(60, 119, pairs)).toBe(true)
       expect(reader.ready(60, 119, Array.from({ length: 30 }, (_, q) => pair(2 * q, false)))).toBe(false)
       await reader.destroy()

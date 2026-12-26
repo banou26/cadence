@@ -65,7 +65,8 @@ it.for([
   expect(found.searchMs).toBeLessThan(1_000_000)
   expect(wall).toBeGreaterThan(44_000_000)
 
-  // At 1 ms a pair and a frame, the live loop keeps enough time free for the whole search, and behind a closer look for the next pan.
+  // At 1 ms a pair and a frame, the live loop keeps enough time free for the whole search, and behind a closer look for the next
+  // pan. (One over 48 pictures that steps on twos or threes is searched from picture to picture and can cost more than its price.)
   const price = prices(() => 0)
   for (const stage of ['linked', 'checked'] as const) price.took(stage, 1, 1)
   for (const stage of ['pair', 'linked', 'checked'] as const) price.took(stage, 100, 100)

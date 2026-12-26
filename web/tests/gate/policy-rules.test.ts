@@ -28,6 +28,9 @@ const all = (more: Partial<Policy> = {}): Policy => ({ ...DEFAULT, heldShare: In
 const held = (d: Judged) => d.held.map((h) => [h.t, h.check, h.why])
 const heldT = (d: Judged) => d.held.map((h) => h.t)
 const W = (b: number, j: number) => `${b} of the ${j} motions at this change of frame are taken back by the next frame, over 10%`
+const track = (of: (n: number) => number[]): Track => ({ model: 'similarity', support: 0.5, size: [1080, 1920], frames: F, matrices: Float64Array.from(Array.from({ length: F }, (_, n) => of(n)).flat()) })
+/** a camera that steps on every `on`th frame; its smooth way runs through the middle of each hold */
+const camera = (on: number, px = 4): Track => ({ ...track((n) => [1, 0, px * (n - n % on), 0, 1, 0, 0, 0, 1]), model: 'translation' })
 /** decide equal to the model on everything both give */
 const same = (count: number, outs: Input[], p: Policy) => {
   const d = decide({ count }, outs, p), m = chooseOf(count, outs, p)
@@ -109,13 +112,33 @@ describe('AUTO, the live player\'s: each change read alone, and taken back only 
     expect(heldT(decide({ count: F }, outs, AUTO))).toEqual([3.6, 4.4, 4.8, 5.2, 5.6, 6.4])
     expect(decide({ count: F }, outs, all()).held).toEqual([])
   })
+
+  // the frames held on a camera that steps on every `on`th frame, by how much of 50 motions goes back at the change into each
+  const heldOn = (on: number | undefined, taken: Record<number, number>) => {
+    const outs = shot(Object.fromEntries(Object.entries(taken).map(([n, b]) => [Number(n) - (Number(n) % 2 ? 0.2 : 0.4), { drag: [b, 50] as [number, number] }])))
+    const { held } = decide({ count: F, ...(on && { tracks: [camera(1, 0), camera(on)], lead: 1 }) }, outs, { ...AUTO, noStepBack: false })
+    return [...new Set(held.map((h) => Math.floor(h.t + 0.5)))]
+  }
+  it('passes over the changes inside a hold of the camera: a path that took the steps of a figure on threes goes back at those alone', () => {
+    expect(heldOn(3, { 3: 40, 6: 40 })).toEqual([2, 3, 5, 6])
+    expect(heldOn(3, { 6: 40, 9: 40, 15: 40 })).toEqual([5, 6, 8, 9])
+    // a figure on threes before a camera that moves in between
+    expect([1, 2, undefined].map((on) => heldOn(on, { 3: 40, 6: 40, 9: 40 }))).toEqual([[], [], []])
+  })
+  it('there only where most of both goes back, so not for a figure that takes its new poses at the steps of the camera', () => {
+    expect([heldOn(2, { 4: 25, 6: 25, 8: 25 }), heldOn(2, { 4: 30, 6: 15 }), heldOn(2, { 4: 5, 6: 50 })]).toEqual([[], [], []])
+    expect([heldOn(2, { 4: 26, 6: 25 }), heldOn(2, { 4: 10, 6: 41 })]).toEqual([[3, 4, 5, 6], [3, 4, 5, 6]])
+  })
+  it('not over a hold of more than four frames, at both ends of which the way of the camera stops', () => {
+    expect([heldOn(4, { 4: 40, 8: 40 }), heldOn(5, { 5: 40, 10: 40 })]).toEqual([[3, 4, 7, 8], []])
+  })
+  it('nor over a change that goes back itself', () => {
+    expect(heldOn(3, { 3: 10, 4: 10 })).toEqual([2, 3, 4])
+  })
 })
 
 describe('AUTO, the live player\'s: no step back beside a held output', () => {
   const blob = { blob: 101 }
-  const track = (of: (n: number) => number[]): Track => ({ model: 'similarity', support: 0.5, size: [1080, 1920], frames: F, matrices: Float64Array.from(Array.from({ length: F }, (_, n) => of(n)).flat()) })
-  // the camera steps on every `on`th frame, and its smooth way runs through the middle of each hold
-  const camera = (on: number, px = 4): Track => ({ ...track((n) => [1, 0, px * (n - n % on), 0, 1, 0, 0, 0, 1]), model: 'translation' })
   const heldAt = (t: number, how: Track, p = AUTO) => heldT(decide({ count: F, tracks: [how], lead: 0 }, shot({ [t]: blob }), p))
 
   it('holds the output before it that is further along than the held source frame, and the one after it that is not as far', () => {

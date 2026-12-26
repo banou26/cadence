@@ -254,7 +254,7 @@ export function chooseChecks(cadence: Cadence) {
 | `stuck` | Moving detail left in place |
 | `torn` | A torn outline or moving drawing |
 | `carried` | Motion applied to a drawing that should stay still |
-| `dragged` | A change in motion that the interpolation reverses. `'skip'` acts only where the change before or after it is reversed too. |
+| `dragged` | A change in motion that the interpolation reverses. `'skip'` acts only where the change before or after it is reversed too. Between two steps of a camera on twos or threes, most of the motion at both has to be. |
 | `edgeDepth` | Minimum depth of an edge defect, an integer from 1 to 32 pixels, default 8 |
 | `fallback` | Keep the shot original when the skipped share exceeds `heldPercent`, default true |
 | `heldPercent` | Maximum share of skipped in-between pictures before fallback, default 50 |

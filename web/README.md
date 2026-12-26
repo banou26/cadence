@@ -154,7 +154,7 @@ come at the same times of the film.
 | `rezero-pan` | 15:08.867 | A fast pan produces 70 outputs. The test checks the exact positions that retain the source drawing. |
 | `slime-ease` | 5:01.635 | A pan that eases out and then rests converts on the second search: 375 outputs, none held. |
 | `rezero-sway` | 6:17.794 | A camera that sways converts on the second search: 298 outputs, none held. |
-| `over-credits` | 1:16.827 | Auto leaves the pan under still credits original. |
+| `over-credits` | 1:16.827 | Auto converts a slow zoom under still credits. The test checks the exact positions that retain the source drawing, all of them in its first half second. |
 | `over-short` | 5:36 | Auto declines the short pan for independent motion. Keep converts it, including when switching from Auto. |
 | `over-brief` | 5:55 | A short jump unsupported by the picture stays original in Keep and after switching from Auto. |
 | `over-buffer` | 9:19 | Keep stays on the canvas with a 500 ms queue. |

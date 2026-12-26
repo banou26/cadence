@@ -12607,3 +12607,34 @@ these twelve moves was compared with the film: at most 16 pixels in a window are
 
 Tried, and not taken: that every find has to last for so long. A text of two seconds, placed at every moment of 160 real camera moves,
 would be missed at 18 percent of the places and not at 9.
+
+## A track that follows a figure, 26 December 2026
+
+The study lays the drawings on each other along Cadence's own track, so it cannot see that a track is wrong. The motion of each part
+of the picture shows it: pictures in which 8 or more tiles lie 2 px or more beside their way. Five moves of the three studied
+episodes have such pictures. In two of them only figures go their own way, and that is fine. In the other three, and in the saved
+scene `over-credits`, most of the picture goes back at the steps of the track:
+
+| Move | What the track took for the camera's steps | Goes back there | Pictures that were off | Now |
+| --- | --- | --- | --- | --- |
+| Mushoku Tensei S3 05, 21:13 | 13 and 10 px of a girl who pulls back on threes; the room moves by 1 px a drawing | 74 and 77% | 8, by 2 to 6 px back and forth | 7 held |
+| Slime S4 07, 23:11 | 16 to 51 px of a figure on twos, at the end of a zoom | 99, 21, 100, 100 and 99% | 5, by 2 to 9 px | all held |
+| Slime S4 07, 2:33 | those of one of four figures at different depths, to which the camera moves in on twos | 50 to 92% | 6, by 3 px | plays as the original |
+| `over-credits` | 4 to 12 px on twos in the first 10 drawings; the picture behind the credits grows by 1 px a drawing | 82 to 97% | 6, by up to 1 px | all held |
+
+A change counted only where the one right before or after it goes back too, since a figure on twos or threes goes back at every new
+pose, also before a right track (22 to 53% at every third change in the pan at 21:04 of the same Mushoku Tensei episode). But a track
+that took such steps for the camera's holds still in between, and there nothing goes back. So a change inside a hold of up to four
+drawings is passed over now, and the two around it count where most of the motions at both together go back (`dragTwice` in
+[policy.ts](src/gate/policy.ts)). All 15 moves of the three episodes with such a hold between two steps were played again: nothing
+else changed. Nor does any of the 283 recorded decisions, but only 6 of those attempts have such a hold.
+
+The picture that is left at 21:13 is off by 3.6 px, at a single wrong step between two right ones.
+
+Tried, and not taken:
+
+- The same without asking for most of the motions. A right camera on threes would then play as the original behind every figure on
+  threes that has over 10% of the detail.
+- A single change that counts from 90 percent on. It holds the picture that is left, and others in about five right moves where the
+  camera starts or stops at once.
+- A repair where the track is put together. Three of these moves would get smooth, for a second way beside the reference's.

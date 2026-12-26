@@ -10,7 +10,7 @@ import type { Counts, Decision, Output, Row, Running, Scores } from './moved.ts'
 
 import { IDENTITY } from '../host.ts'
 import { nearest } from '../record/timeline.ts'
-import { apply, corners, curveOf, matrixOf, sample, toTrack } from '../record/track.ts'
+import { apply, corners, curveOf, matrixOf, REST, runs, sample, toTrack } from '../record/track.ts'
 import { callsOf } from './drag.ts'
 import {
   BLOB, BORDER, CARRIED, DOOR, DRAGGED, draggedSays, gainSays, JUDGED, limitText, PATCHES, PERSIST, pyFixed, pyPercent, pySum, rowOf,
@@ -48,9 +48,12 @@ export type Act = 'keep' | 'skip' | 'shot'
  * The reference's `held_run` (a run of held outputs that falls back) is never on there and is not ported: `run` is
  * reported. `dragTwice` (the live player): a change read alone counts only where the one before or after it is taken back
  * too. What moves with the wrong track goes back at every change, a new pose of a figure on twos or threes only at its
- * own. `noStepBack` (the live player): what lies beside a held output is held with it where the picture would step back by
- * over STEP_BACK px between the two, and so on from there. A camera on twos or threes gets a smooth way through its holds,
- * so a smooth picture can lie ahead of the source frame that the held one after it shows, or behind the one before it.
+ * own. A track that took the steps of such a figure for the camera's holds still in between, and there nothing goes back.
+ * So a change inside a hold of up to REST frames is passed over unless it goes back itself, and the two around it count
+ * where most of the motions at both together go back. `noStepBack` (the live player): what lies beside a held output is
+ * held with it where the picture would step back by over STEP_BACK px between the two, and so on from there. A camera on
+ * twos or threes gets a smooth way through its holds, so a smooth picture can lie ahead of the source frame that the held
+ * one after it shows, or behind the one before it.
  * For a custom display, `frameErrorShare` replaces the local blob count with the unsupported share of one output.
  * `shotErrorShare` and `reversedShare` replace the mean and motion limits independently. */
 export type Policy = Readonly<Record<Check, Act> & {
@@ -219,9 +222,9 @@ type Judging = { count: number, tau?: number, tracks?: readonly Track[], lead?: 
  * - choose: with a 'skip' dragged and no `dragEverywhere` the changes are first not read alone; only when that attempt
  *   converts (the fallback asked too) and the shot is over the share dragged is it decided again with them read alone.
  * `count`: the shot's frames; `tau`: its noise in CODES (0 to 255, the seam's; the edge pieces' mismatch is read
- * against it); `tracks` and `lead`: how it moves, for `noStepBack` alone. A shot with outputs but no row (every one at a whole instant) is 'moved' as the reference has it
- * (`moved[1] and ...`: no test): each output there is its source frame, so the shot shows the original either way,
- * and the verdicts stay the reference's. */
+ * against it); `tracks` and `lead`: how it moves, for `dragTwice` and `noStepBack`. A shot with outputs but no row (every
+ * one at a whole instant) is 'moved' as the reference has it (`moved[1] and ...`: no test): each output there is its
+ * source frame, so the shot shows the original either way, and the verdicts stay the reference's. */
 export const decide = (shot: Judging, outputs: readonly Input[], p: Policy): Judged => {
   const once = (local: boolean) => attemptOf(shot, outputs, p, local)
   if (p.dragged !== 'skip') return once(false)
@@ -244,15 +247,24 @@ const stepsBack = (track: Track, curve: Curve, from: number, to: number, held: n
 
 /** cli._attempt of one moved piece, with made_up's hold; `local`: each change taken back is read alone. */
 const attemptOf = ({ count, tau = 0, tracks, lead = 0 }: Judging, outputs: readonly Input[], p: Policy, local: boolean): Judged => {
-  const holds = skips(p), track = p.noStepBack && tracks?.[lead]
+  const holds = skips(p), track = tracks?.[lead]
   const ns = outputs.map((o) => nearest(o.t, count))
-  // the changes read alone, by the output each closes at: the words of one taken back
-  const calls = local ? callsOf(ns) : []
-  const says = calls.map((k) => {
+  // the changes read alone, by the output each closes at: the words of one taken back that counts
+  const back = new Map((local ? callsOf(ns) : []).map((k) => {
     const { drag, fault } = outputs[k]!
-    return drag && !fault ? takenSays(drag[0], drag[1], p.reversedShare) : undefined
-  })
-  const back = new Map(calls.map((k, i) => [k, p.dragTwice && !says[i - 1] && !says[i + 1] ? undefined : says[i]]))
+    return [k, drag && !fault ? takenSays(drag[0], drag[1], p.reversedShare) : undefined]
+  }))
+  if (p.dragTwice) {
+    const short = track ? runs(track).filter(([first, last]) => last - first < REST) : [], counts = new Set<number>()
+    const told = [...back.keys()].filter((k) => back.get(k) || !short.some(([first, last]) => first < ns[k]! && ns[k]! <= last))
+    told.forEach((b, i) => {
+      const a = told[i - 1]
+      if (a === undefined || !back.get(a) || !back.get(b)) return
+      const x = outputs[a]!.drag!, y = outputs[b]!.drag!
+      if (ns[b] === ns[a]! + 1 || 2 * (x[0] + y[0]) > x[1] + y[1]) counts.add(a).add(b)
+    })
+    for (const k of back.keys()) if (!counts.has(k)) back.set(k, undefined)
+  }
   const aside: Row[] = [], held: Held[] = []
   let rows: Row[] = [], state: Running = START, dragged = 0, judged = 0, edge: string | undefined, at: number | undefined
   let patch: ReturnType<typeof patchFor>
@@ -314,7 +326,7 @@ const attemptOf = ({ count, tau = 0, tracks, lead = 0 }: Judging, outputs: reado
     state = next
     shown.push({ k, t, n, c, row })
   }
-  if (track && at === undefined && held.length) {
+  if (p.noStepBack && track && at === undefined && held.length) {
     const curve = curveOf(track), still = new Set(held.map((h) => h.k)), why = 'the picture would step back between this output and a held one beside it'
     // a Set goes on over what is added meanwhile
     for (const k of still) {

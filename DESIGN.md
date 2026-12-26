@@ -1307,6 +1307,13 @@ or follows another motion, so it goes back at every change. A figure drawn on tw
 threes that moves with the camera between its poses goes back only where a new pose
 begins. The checks of the picture itself judge that output.
 
+A track can also take the steps of such a figure for the camera's. It then holds still between
+them, and the room behind goes back at every step but at none of the changes between. So a
+change inside a hold of up to four drawings is passed over unless it goes back itself, and the
+two around it count where most of the motions at both together go back. A figure in front of a
+right camera on twos or threes can take its new poses at the steps of that camera, but it rarely
+has most of the picture's detail (web/NOTES.md, 26 Dec 2026).
+
 What lies beside a held output is held with it where the picture would step back by over half
 a pixel between the two. A camera on twos or threes gets a smooth way through the middle of
 its holds, but a held output shows its drawing where that stands. The smooth output before it

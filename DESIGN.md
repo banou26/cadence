@@ -1101,6 +1101,11 @@ while the session is active and visible. The video can start while the
 browser restores graphics service. A second absence, a rejected request,
 a fallback adapter or a lost device leaves the original video in control.
 Never repeat a display request or reuse results after a device loss.
+Such a failure ends the worker. The page starts a new one ten seconds later, with
+the next fragment that arrives, and doubles that time after each failure until the
+next run. The new worker gets the header, the timestamp offset and the video's first
+timestamp, nothing else, and begins at the next keyframe, as after a seek.
+An error in the video itself is final: no worker can do better.
 
 **Source, measurement and display dimensions.** Read the visible sample counts from the
 video sample entry. Validate the identity track matrix, pixel aspect and track display

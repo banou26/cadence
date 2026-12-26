@@ -4,7 +4,7 @@ import { attachCadence, CADENCE_BUFFER_MS } from '../../src/stream/index.ts'
 import type { CadenceEvent, Input, Output, Picture } from '../../src/stream/messages.ts'
 import { append, displayInterval, intervalOf, timeAt, windowOf } from '../../src/stream/window.ts'
 
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
 const matchingPixels = () => {
   const pixels = new Uint8ClampedArray(320 * 540 * 4).fill(255)
@@ -1263,6 +1263,67 @@ describe('Cadence attached to a host player', () => {
     expect(r.workers[0]!.terminate).toHaveBeenCalledOnce()
     expect(r.c.stats()).toMatchObject({ received: 1, discarded: 1, queued: 0, visible: false })
     expect(r.events.at(-1)).toMatchObject({ type: 'original', reason: expect.stringMatching(/worker/) })
+    r.c.destroy()
+  })
+
+  it('starts afresh with the video that arrives after the graphics card failed, ever more rarely', () => {
+    let now = 5000
+    vi.spyOn(performance, 'now').mockImplementation(() => now)
+    const r = rig()
+    const init = r.start()
+    const arrive = () => { const data = new Uint8Array([7]).buffer; r.c.onOutput({ type: 'fragment', data }); return data }
+    const fail = () => r.workers.at(-1)!.onmessage({ data: { type: 'original', reason: 'Out of memory' } })
+    r.workers[0]!.onmessage({ data: { type: 'origin', time: 0.042 } })
+    r.picture(0, 0.02)
+    r.video.currentTime = 31
+    for (const [i, wait] of [10_000, 20_000, 40_000].entries()) {
+      fail()
+      expect(r.workers[i]!.terminate).toHaveBeenCalledOnce()
+      expect(r.c.stats()).toMatchObject({ queued: 0, visible: false })
+      const posted = r.workers[i]!.postMessage.mock.calls.length
+      now += wait - 1
+      arrive()
+      expect(r.workers, 'too soon').toHaveLength(i + 1)
+      expect(r.workers[i]!.postMessage).toHaveBeenCalledTimes(posted)
+      now += 1
+      const data = arrive()
+      expect(r.workers).toHaveLength(i + 2)
+      expect(r.inputs()[0]).toEqual({ type: 'start', init, pts: -10, from: 31, zero: 0.042 })
+      expect(r.inputs().at(-1)).toEqual({ type: 'fragment', data })
+      arrive()
+      expect(r.workers, 'one worker is enough').toHaveLength(i + 2)
+    }
+    expect(r.events).toEqual(Array(3).fill({ type: 'original', reason: 'Out of memory' }))
+    // A jump starts a worker at once and forgets the failures before it.
+    fail()
+    r.c.onOutput({ type: 'run', from: 90, pts: 80 })
+    expect(r.workers).toHaveLength(5)
+    fail()
+    now += 10_000
+    arrive()
+    expect(r.workers).toHaveLength(6)
+    expect(r.inputs()[0]).toMatchObject({ type: 'start', pts: 80 })
+    fail()
+    r.c.destroy()
+    now += 1e9
+    arrive()
+    expect(r.workers).toHaveLength(6)
+  })
+
+  it.for(['refused', 'too much waiting', 'emptied'])('leaves the original on screen for good when the video is %s', (why) => {
+    let now = 5000
+    vi.spyOn(performance, 'now').mockImplementation(() => now)
+    const r = rig()
+    r.start()
+    if (why === 'refused') r.workers[0]!.onmessage({ data: { type: 'original', reason: '30 frames a second', final: true } })
+    else if (why === 'emptied') {
+      r.workers[0]!.onmessage({ data: { type: 'original', reason: 'Out of memory' } })
+      r.video.dispatchEvent(new Event('emptied'))
+    } else r.c.onOutput({ type: 'fragment', data: new ArrayBuffer(49 * 1024 * 1024) })
+    expect(r.events).toHaveLength(1)
+    now += 1e9
+    r.c.onOutput({ type: 'fragment', data: new ArrayBuffer(1) })
+    expect(r.workers).toHaveLength(1)
     r.c.destroy()
   })
 

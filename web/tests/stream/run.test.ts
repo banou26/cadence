@@ -568,7 +568,7 @@ it('still ends the run when an open group after the start of the run has a lost 
   handle(packets(24, 25, ...span(27, 48)))
   handle(packets(48))
   await vi.waitFor(() => expect(sent.filter((m) => m.type === 'original')).toEqual([
-    { type: 'original', reason: 'The video does not have a continuous 24 fps timeline.' },
+    { type: 'original', reason: 'The video does not have a continuous 24 fps timeline.', final: true },
   ]))
   expect(sent.some((m) => m.type === 'shot' || m.type === 'picture')).toBe(false)
 })

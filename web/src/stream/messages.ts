@@ -125,6 +125,8 @@ export type DiagnosticSubmit = {
 export type Diagnostic = DiagnosticStage | DiagnosticSubmit
 
 export type Output = CadenceEvent | Picture | Swatch | { type: 'received', bytes: number } | { type: 'origin', time: number }
+  /** The video itself cannot be converted. After any other failure a new worker may do better. */
+  | { type: 'original', reason: string, final: true }
   | Diagnostic
   | { type: 'saved-end', samples: Sample[] }
   | { type: 'surface', time: number, grid?: Uint8ClampedArray<ArrayBuffer> }

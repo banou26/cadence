@@ -221,10 +221,11 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     painter?.destroy()
     for (const g of devices) g.device.destroy()
   }
-  const fail = (error: unknown) => {
+  const fail = (error: unknown, final?: true) => {
     if (closed) return
     dispose()
-    post({ type: 'original', reason: String(error instanceof Error ? error.message : error).split('\n')[0]!.slice(0, 240) })
+    const reason = String(error instanceof Error ? error.message : error).split('\n')[0]!.slice(0, 240)
+    post({ type: 'original', reason, ...(final && { final }) })
   }
   const device = async () => {
     const g = await open(tapPower())
@@ -716,7 +717,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         analyse()
       }
     } catch (error) {
-      fail(error)
+      fail(error, true)
     }
   }
   return { handle, fail }

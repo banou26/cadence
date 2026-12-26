@@ -66,6 +66,8 @@ type Presentation = {
 }
 
 const MAX_PENDING = 48 * 1024 * 1024
+/** The milliseconds until a new worker may start after the graphics card failed the first time. */
+const RESTART = 10_000
 const checkedLongShots = (value: boolean) => {
   if (typeof value !== 'boolean') throw new TypeError('longShots must be a boolean.')
   return value
@@ -228,6 +230,7 @@ export const attachCadence = ({
   let shownAt = NaN, early = 0
   let joined: number | undefined
   let lastStart = 0
+  let restartAt = Infinity, restartAfter = RESTART
   let comparing: number | undefined
   let comparisons = 0
   let request: number | undefined
@@ -274,6 +277,7 @@ export const attachCadence = ({
     hide()
   }
   const stop = () => {
+    restartAt = Infinity
     retained?.cancel()
     retained = undefined
     finishedAt = undefined
@@ -798,7 +802,15 @@ export const attachCadence = ({
       if (m.type === 'surface') { match?.surface(m.time, m.grid); return }
       if (m.type === 'origin') { zero = m.time; return }
       if (m.type === 'received') { pending -= m.bytes; return }
-      if (m.type === 'original') { fallback(m.reason); return }
+      if (m.type === 'original') {
+        fallback(m.reason)
+        // The card can be full for a moment, or gone while its driver starts again.
+        if (!('final' in m)) {
+          restartAt = performance.now() + restartAfter
+          restartAfter *= 2
+        }
+        return
+      }
       if (m.type === 'shot') {
         if (!m.piece || m.piece.index === 0) { totals.shots++; approved = false }
         if (m.piece) totals.pieces++
@@ -818,6 +830,9 @@ export const attachCadence = ({
     if (closed || protectedStream) return
     if (video.mediaKeys) return protect()
     try {
+      if (o.type === 'init' || o.type === 'run') restartAfter = RESTART
+      // A worker that joins a run on the way begins at the next keyframe, as after a seek.
+      else if (o.type === 'fragment' && performance.now() >= restartAt) start(offset, video.currentTime)
       if (o.type === 'init') {
         stop()
         init = undefined

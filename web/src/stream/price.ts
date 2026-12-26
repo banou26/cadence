@@ -22,6 +22,12 @@ const pairsIn = (count: number) => {
   return Math.ceil(count / stride) - 1 + (stride > 1 ? noisePicks(count).picks.length : 0)
 }
 
+/** The most pairs a second search of it has: every step that did not rest in the pairs of the first, and the threshold's picks. */
+const closerIn = (count: number, pairs: Linked[]) => {
+  const rests = restingIn(pairs), { picks } = noisePicks(count)
+  return Array.from({ length: count - 1 }, (_, q) => !rests[q] || picks.includes(q)).filter(Boolean).length
+}
+
 /** What the stages of a shot take on this device, waits and the display's turns included, as the last shots showed. */
 export const prices = (now: () => number) => {
   const readings: Record<Stage, { at: number, each: number }[]> = { pair: [], linked: [], checked: [] }
@@ -42,12 +48,12 @@ export const prices = (now: () => number) => {
       if (whole || reading.each > (each(stage) ?? Infinity)) readings[stage] = [...readings[stage], reading].slice(-KEEP)
     },
     /** The ms until a pan of `count` frames is linked, and until its pictures are checked; undefined while unknown.
-     * `closer`: a second search of it, over each step within these pairs that was not at rest. The next pan must not lose
+     * `closer`: a second search of it, from picture to picture, after these pairs of the first. The next pan must not lose
      * its time to that, so one as long as this has to fit behind it. */
     pan: (count: number, closer?: Linked[]) => {
       const pair = each('pair'), frame = each('linked'), check = each('checked')
       if (pair === undefined || frame === undefined || check === undefined) return
-      const look = closer ? pair * restingIn(closer).filter((rests) => !rests).length + (frame + check) * count : 0
+      const look = closer ? pair * closerIn(count, closer) + (frame + check) * count : 0
       const linked = look + pair * pairsIn(count) + frame * count
       return { linked, checked: linked + check * count }
     },

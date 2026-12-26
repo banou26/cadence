@@ -1937,10 +1937,10 @@ Pairs of frames 2 to 8 apart can lose a camera move whose steps change much from
 pan that eases out and then rests, a very quick one, a camera that sways. When the scan has nothing left to
 measure, take a whole shot that was linked this way and has no moving track, and link each of its frames to
 the next one. Leave out the steps within a pair at rest, where standing still explains at least nine tenths
-of the points. Price the look by the steps that are left. Begin it only if a pan as long could follow it and
-still be ready before the shot starts, so that the next pan does not lose its time. The result has to pass
-every later check as usual. A shot gets one closer look, and another after a pause or a jump if time ran out.
-The sections of a long shot get none.
+of the points. Price the look by the steps that are left and by the pairs that set the noise threshold, which
+are searched at rest too. Begin it only if a pan as long could follow it and still be ready before the shot
+starts, so that the next pan does not lose its time. The result has to pass every later check as usual. A shot
+gets one closer look, and another after a pause or a jump if time ran out. The sections of a long shot get none.
 
 Only an output of the opening drawing that reaches the page by the cut can start a pan directly.
 The compositor may have presented that drawing even before the video clock reaches the cut. If

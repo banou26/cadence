@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vite-plus/test'
-import { POINTS } from '../../src/host.ts'
+import { noisePicks, POINTS } from '../../src/host.ts'
 import { prices } from '../../src/stream/price.ts'
 
 const start = (cold = true) => {
@@ -51,14 +51,16 @@ describe('what a pan takes on this device', () => {
     expect([4, 48, 49, 96, 97, 168, 360].map(pairs)).toEqual([3, 47, 24 + 24, 47 + 24, 24 + 24, 41 + 24, 44 + 24])
   })
 
-  it('counts only the steps that moved in a closer look, and a pan as long behind it', () => {
+  it('counts the steps of a closer look that were not at rest, the threshold\'s picks, and a pan as long behind it', () => {
     const { price } = start(false)
     for (const stage of ['pair', 'linked', 'checked'] as const) price.took(stage, 100, 100)
     const pairs = Array.from({ length: 37 }, (_, q) => ({ a: 4 * q, b: 4 * q + 4, skipped: false, B: 0, candidates: [
       { model: 'identity' as const, matrix: [], support: q < 10 ? 0.89 * POINTS : 0.91 * POINTS },
     ] }))
-    // Ten of the 37 pairs moved, four steps each.
-    const look = 40 + 150 + 150, next = price.pan(150)!
+    // Ten of the 37 pairs moved, four steps each. The last step lies in no pair, and the picks are searched at rest too.
+    const atRest = noisePicks(150).picks.filter((p) => p >= 40 && p < 148).length
+    expect(atRest).toBeGreaterThan(0)
+    const look = 40 + 1 + atRest + 150 + 150, next = price.pan(150)!
     expect(price.pan(150, pairs)).toEqual({ linked: look + next.linked, checked: look + next.checked })
   })
 

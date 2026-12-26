@@ -3,6 +3,7 @@ import { expect, it, vi } from 'vite-plus/test'
 import { storage } from '../src/device.ts'
 import { PIXELS, POINTS, noisePicks } from '../src/host.ts'
 import { scout } from '../src/scout/index.ts'
+import { prices } from '../src/stream/price.ts'
 import { recorder } from './render/recorder.ts'
 
 it('makes the lists of the still test only for a run that tests stillness, and only once', async () => {
@@ -63,4 +64,11 @@ it.for([
   expect(found.searchMs).toBeGreaterThan(searched)
   expect(found.searchMs).toBeLessThan(1_000_000)
   expect(wall).toBeGreaterThan(44_000_000)
+
+  // At 1 ms a pair and a frame, the live loop keeps enough time free for the whole search, and behind a closer look for the next pan.
+  const price = prices(() => 0)
+  for (const stage of ['linked', 'checked'] as const) price.took(stage, 1, 1)
+  for (const stage of ['pair', 'linked', 'checked'] as const) price.took(stage, 100, 100)
+  const next = closer ? price.pan(frames)!.checked : 0
+  expect(price.pan(frames, closer)!.checked - next - 2 * frames).toBeGreaterThanOrEqual(searched)
 })

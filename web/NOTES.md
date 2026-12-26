@@ -13042,8 +13042,8 @@ before it, and they are put back: 5 to 9 ms in each of these. On 40,000 made-up 
 **The price of the closer look.** It counted the steps that moved within the linked pairs of the first search. The search also has
 the steps after the last pair, and the pairs that set the noise threshold wherever they lie: 55 pairs on the shot of 120 pictures
 in `tests/scout.test.ts`, priced as 36. The next pan could lose that time. The test now holds the price to the count for a pan that
-moves at every drawing. A longer one that steps on twos or threes is searched from picture to picture, and its price does not know
-that: 59 to 119 pairs on 120 pictures, priced as 53. That is older, and still so.
+moves at every drawing. One of over 48 pictures that steps on twos or threes is searched from picture to picture, and its price does
+not know that: on 120 pictures at least 59 pairs on twos and 39 on threes, at most 119, priced as 53. That is older, and still so.
 
 **The earlier picture that two reads agree on.** The check of the decoder allowed one such picture in 400 reads, so a fault that
 gives a wrong picture at one certain place would have passed too. After one, the same reads now come again, and then none may be

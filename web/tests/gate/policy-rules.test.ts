@@ -130,12 +130,13 @@ describe('AUTO, the live player\'s checks on each change of drawing', () => {
       const outs = shot(Object.fromEntries(into.map((n) => [n - (n % 2 ? 0.2 : 0.4), { drag: [40, 50] as [number, number] }])))
       let reads = 0
       outs[0] = { ...outs[0]!, counts: { ...zero, get 'carried blob'() { reads++; return 0 } } }
-      // The check for a step back may read them once more at the end.
+      // The checks at the end can read them again, up to twice.
       return { held: decide({ count: F, tracks: [camera(on)] }, outs, { ...AUTO, noStepBack: false }).held.length, reads }
     }
     const [short, long] = [trial(2), trial(5)]
     expect(long.held).toBeGreaterThanOrEqual(short.held + 6)
-    expect(long.reads).toBe(short.reads)
+    // for its row, and for the running values after it
+    expect([short.reads, long.reads]).toEqual([2, 2])
   })
 
   // the frames held on a camera that steps on every `on`th frame, by how much of 50 motions goes back at the change into each

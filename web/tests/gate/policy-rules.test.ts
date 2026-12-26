@@ -136,6 +136,57 @@ describe('AUTO, the live player\'s checks on each change of drawing', () => {
     expect(heldOn(3, { 3: 10, 4: 10 })).toEqual([2, 3, 4])
   })
 
+  it('keeps the entire opening step when a still drawing and a reversal agree at the cut', () => {
+    const pan = camera(1, 6)
+    const outs = shot({ 0.4: { 'carried blob': 51 }, 0.8: { drag: [50, 50] } })
+    const d = decide({ count: F, tracks: [pan] }, outs, AUTO)
+    expect(heldT(d)).toEqual([-0.4, 0.4, 0.8])
+    expect(d.held.map((h) => h.check)).toEqual(['dragged', 'carried', 'dragged'])
+    expect(d.aside.map((row) => row.t)).toEqual([-0.4, 0.4, 0.8])
+    expect(d.verdict).toBe('moved')
+  })
+
+  it('needs the patch on both drawings if some of the motion continues', () => {
+    const opening = (taken: number, left: number, right: number) => {
+      const outs = shot({ 0.4: { 'carried blob': left }, 0.8: { drag: [taken, 50], 'carried blob': right } })
+      return heldT(decide({ count: F, tracks: [camera(1)] }, outs, AUTO))
+    }
+    expect(opening(49, 109, 7)).toEqual([0.4])
+    expect(opening(49, 0, 51)).toEqual([0.8])
+    expect(opening(26, 51, 51)).toEqual([-0.4, 0.4, 0.8])
+    expect(opening(25, 51, 51)).toEqual([0.4, 0.8])
+    expect(opening(50, 0, 51)).toEqual([-0.4, 0.4, 0.8])
+  })
+
+  it('protects either end of a zoom on both output grids and leaves the other side of each drawing alone', () => {
+    const zoom = track((n) => [1 - n / 200, 0, 5 * n, 0, 1 - n / 200, 0, 0, 0, 1])
+    const times = T.map((t) => Math.round((t + 0.2) * 10) / 10)
+    const closing = shot({ 18.8: { 'carried blob': 147, drag: [50, 50] } })
+    const both = shotAt(times, {
+      0.2: { 'carried blob': 147 }, 0.6: { drag: [50, 50] },
+      18.2: { 'carried blob': 51 }, 18.6: { drag: [50, 50] },
+    })
+    expect(heldT(decide({ count: F, tracks: [zoom] }, closing, AUTO))).toEqual([18.4, 18.8, 19.2])
+    expect(heldT(decide({ count: F, tracks: [zoom] }, both, AUTO))).toEqual([-0.2, 0.2, 0.6, 18.2, 18.6, 19.4])
+  })
+
+  it('requires corroboration inside the same step and honours the two checks and their limits', () => {
+    const trial = (taken: number, patch = 51, p = AUTO, where = 0.4) => heldT(decide({ count: F, tracks: [camera(1)] },
+      shot({ [where]: { 'carried blob': patch }, 0.8: { drag: [taken, 50] } }), p))
+    expect(trial(25)).toEqual([0.4])
+    expect(trial(50, 50)).toEqual([])
+    expect(trial(50, 51, { ...AUTO, carried: 'keep' })).toEqual([])
+    expect(trial(50, 51, { ...AUTO, dragged: 'keep' })).toEqual([0.4])
+    expect(trial(50, 51, { ...AUTO, reversedShare: 1 })).toEqual([0.4])
+    expect(trial(50, 51, AUTO, 1.2)).toEqual([1.2])
+    expect(trial(50, 51, AUTO, -0.4)).toEqual([-0.4])
+    const stepped = decide({ count: F, tracks: [camera(2)] },
+      shot({ 0.4: { 'carried blob': 51 }, 0.8: { drag: [50, 50] } }), { ...AUTO, noStepBack: false })
+    expect(heldT(stepped)).toEqual([0.4])
+    expect(heldT(decide({ count: F, tracks: [camera(1)] },
+      shot({ 4.4: { 'carried blob': 51 }, 4.8: { drag: [50, 50] } }), AUTO))).toEqual([4.4])
+  })
+
   const detour = (before: number, step: number, after: number, reversed = 40, p = AUTO) => {
     const path = track((n) => {
       const y = n <= 4 ? n * before : 4 * before + step + (n - 5) * after

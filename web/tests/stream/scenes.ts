@@ -32,6 +32,8 @@ const cases: Scene[] = [
     sha256: '18358113d2179a2d8ec90395c95f503c85a29ff51a7808428d77e08fd2ae1ae8' },
   { id: 'youjo-end', start: 483817, end: 485861, mode: 'Auto', outputs: 123, held: [121, 122],
     sha256: '54289826184addc7a339c7e43489dc92a58eb225597bbc50d2f4cdb9fb1e94e1' },
+  { id: 'note-still', start: 510885, end: 519394, mode: 'Auto', outputs: 510, held: [0, 1, 2],
+    sha256: '65b06b345f74156b411ee72551f754976dc8a7560018ccbe8135af067a8335f3' },
   { id: 'note-zoom', start: 405614, end: 415457, mode: 'Auto', outputs: 590,
     sha256: 'a3d3a4df59976158c6c6664fe66d21cdccb6aeaf7a14509a88fcebf74518c08f',
     check: { steps: [[16, -2.79, 1.45], [118, -1.42, 5.25], [132, -1.32, -0.82], [166, -1.13, -0.16], [208, -0.93, -1.59]] } },

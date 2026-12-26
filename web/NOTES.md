@@ -12773,3 +12773,39 @@ outputs are required to stay on the video. On five full-speed Chromium runs
 the first visible overlay was 524 to 533 ms past the cut, with all 162 eligible
 pictures delivered on time. Start the clock after these three slots. Later
 holds add no time. No playback deadline changed.
+
+## A repeated drawing at a cut, 26 December 2026
+
+Death Note 09 at 8:30.885 repeats its first drawing before a zoom. All 45 full-size
+phase peaks and all 60 usable quarter-size tiles gave zero motion. On 1080p luma
+the fitted residual was 0.195 codes, 0.922 at the best of four quarter-pixel offsets
+and 7.858 at the track's step of 4.06 px right and 2.43 up at the centre. The next
+step measures 4.51 right and 2.68 up. Cadence correctly follows it.
+
+All 376 measured motions reversed at the first change. Output 1 carried a still
+patch above the limit. Output 2 measured 47 against 50, and output 0 lay before
+the first drawing, where only the extension applies. Of 62 tiles checked on output
+2, 41 went more than 2 px further off course than the source. Holding 0 and 2
+as well cleared the jump. Playing the original packets on the RTX 5090 gave
+the same camera and output positions before and after. All 405 remaining
+in-between pictures passed comparison with the source.
+
+A reversal alone also occurs when a figure changes pose at a cut. On Tempal
+08 at 16:43.003, 83 of 129 motions reversed. The track was right within
+0.02 px at the centre. Require a carried patch inside the same step.
+That alone would also hold one extra picture on Tempal at 15:40.399,
+where 516 of 572 motions reversed. Twelve clear tiles put the pan at 31 px
+left and refinement at 30.49, against the camera's 30.63. The carried patch
+was on only one drawing. When any motion continues, require the patch on both.
+
+Twelve clips were played again and the recorded readings judged under both
+rules. Nine extra outputs are held on five moves of Death Note 09.
+Four of the first pairs stand still within 0.01 px. The one at 13:29.183
+moves 0.29 px down where the camera said 3.02. No other output changed its
+status. The 283 reference attempts kept their decisions and holds.
+
+At 14:55.269 the source itself has two overlapping positions. On 9248 points
+of detail the first drawing fits a half share each of the next drawing in
+place and one step away at 3.70 codes, against 5.45 for the best single
+position along the step. The next pair prefers the full move. There is no
+evidence of a repeated drawing here and the rule leaves the shot alone.

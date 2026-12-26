@@ -272,10 +272,14 @@ can fit within a small percentage. Other checks continue to apply. Setting `blob
 shot average in force. Setting it to `'shot'` rejects the whole shot if any frame crosses the frame limit.
 
 With `dragged: 'skip'`, one step that reverses most of the moving detail and exceeds
-`reversedPercent` can also cause a skip in two cases.
+`reversedPercent` can also cause a skip in three cases.
 
 - During a pan, if that step runs more than a pixel backwards along both neighbouring steps,
   Cadence skips the pictures inside it. Both neighbours must move at least a pixel.
+- At the first or last step, a drawing that stays in place can confirm the reversal. If
+  `carried: 'skip'` catches it inside the step, Cadence also skips the other in-between
+  pictures of the step and its extension to the cut. If some motion continues,
+  this requires evidence on both drawings.
 - When the camera holds for two to four drawings at a cut, the smooth path passes through that
   position halfway through the hold. Beyond the first or last such position, Cadence skips
   pictures where extending the adjacent step would move a corner by more than half a pixel.

@@ -51,7 +51,8 @@ export type Act = 'keep' | 'skip' | 'shot'
  * own. A track that took the steps of such a figure for the camera's holds still in between, and there nothing goes back.
  * So a change inside a hold of up to REST frames is passed over unless it goes back itself, and the two around it count
  * where most of the motions at both together go back. A single reversal of most of the motion can also hold the
- * outputs inside a translation step that runs against both its neighbours. `noStepBack` (the live player): what lies beside
+ * outputs inside a translation step that runs against both its neighbours. At a cut a carried drawing inside
+ * the step confirms the reversal, including its extension up to the cut. `noStepBack` (the live player): what lies beside
  * a held output is held with it where the picture would step back by over STEP_BACK px between the two, and so on from there. A camera on
  * twos or threes gets a smooth way through its holds, so a smooth picture can lie ahead of the source frame that the held
  * one after it shows, or behind the one before it. At a short hold by a cut, a reversal of most of the moving detail
@@ -274,6 +275,17 @@ const attemptOf = ({ count, tau = 0, tracks, lead = 0 }: Judging, outputs: reado
     const [taken, judged] = outputs[k]!.drag!
     return 2 * taken > judged
   }
+  // A repeated drawing can reverse all the motion while only one output
+  // carries a patch. With any continuation, require evidence on both drawings.
+  const repeatedAtCut = (n: number, k: number) => {
+    if ((n !== 0 && n !== count - 2) || p.carried !== 'skip' || short.some(([a, b]) => a <= n && n < b)) return false
+    const drawings = new Set<number>()
+    outputs.forEach(({ t, counts, fault }, i) => {
+      if (n < t && t < n + 1 && fault === undefined && counts && counts['carried blob'] > CARRIED) drawings.add(ns[i]!)
+    })
+    const [taken, judged] = outputs[k]!.drag!
+    return drawings.size >= (taken === judged ? 1 : 2)
+  }
   // Beyond a cut's end knot there is no other step to confirm the extrapolation.
   const ends = short.filter(([a, b]) => {
     if (a !== 0 && b !== count - 1) return false
@@ -292,7 +304,10 @@ const attemptOf = ({ count, tau = 0, tracks, lead = 0 }: Judging, outputs: reado
     for (const [k, why] of back) {
       if (!why || counts.has(k)) continue
       const n = ns[k - 1]!
-      if (track && majority(k) && againstBoth(track, n)) single.set(n, why)
+      if (track && majority(k)) {
+        if (againstBoth(track, n)) single.set(n, why)
+        if (repeatedAtCut(n, k)) single.set(n, why).set(n === 0 ? -1 : count - 1, why)
+      }
       back.set(k, undefined)
     }
   }

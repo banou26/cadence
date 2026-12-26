@@ -1332,6 +1332,16 @@ two around it count where most of the motions at both together go back. A figure
 right camera on twos or threes can take its new poses at the steps of that camera, but it rarely
 has most of the picture's detail (web/NOTES.md, 26 Dec 2026).
 
+At the first or last step of a shot there is only one neighbour. A studio can
+repeat the opening drawing once, then move at every drawing. The track can assign
+the following speed to the repeat. Where a majority goes back above the reversal
+limit and a picture strictly inside that same step crosses the carried patch bound,
+hold the in-between pictures of the step and its extension to the cut. If any
+measured motion continues, require such a patch on each of the two drawings.
+Both checks must be set to skip. Do not use a failed reading, a patch outside that step or a
+change within a short hold as confirmation. Keep earlier reasons for holding an
+output. The other side of either drawing still follows the ordinary checks.
+
 A hold of two to four drawings at a cut puts the first or last knot in the middle of
 the hold. Beyond that knot the curve extends the velocity at the knot. There is no
 step on the far side to confirm it. If the step leaving the opening hold or entering

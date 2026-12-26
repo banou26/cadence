@@ -146,6 +146,7 @@ come at the same times of the film.
 | `mushoku-step` | 21:13.732 | A change of pose must leave outputs 111 and 112 on the source drawing. Check every hold in the 225 outputs. |
 | `tongari-start` | 10:05.397 | The first two outputs keep their drawings before the camera picks up speed. Check every hold in the 165 outputs. |
 | `youjo-end` | 8:03.817 | Only the last two outputs of the 123 stay on their drawings. |
+| `note-still` | 8:30.885 | The opening drawing repeats before a zoom. Only outputs 0, 1 and 2 of 510 stay on their drawings. |
 | `note-zoom` | 6:45.614 | All 590 outputs stay approved. The camera steps at five changes of drawing must match the film within one pixel at the centre. |
 | `nia-camera` | 1:20 | The worker sends no generated pictures and the overlay stays hidden, including when switching to Keep. Repeat the switch on a temporary anamorphic 720 by 480 encode of the same clip. |
 | `mushoku-cut` | 3:45.183 | The second pan starts within half a second of the cut on the original timeline. Only outputs 44 and 59 of 297 stay on their source drawings. |

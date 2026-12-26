@@ -143,6 +143,9 @@ come at the same times of the film.
 
 | Case | Source time | What must hold |
 | --- | --- | --- |
+| `rezero-return` | 7:06.927 | The second search follows the turn at pairs 102 to 108. Check the direction and all 295 outputs. |
+| `rezero-fade` | 13:31.270 | The first three steps follow the painting while it brightens. All 40 outputs stay approved. |
+| `megami-turn` | 3:21.785 | Follow the change of direction on pairs 2 and 7. Check all 43 held outputs, including the opening run. |
 | `wistoria-rest` | 4:06.872 | Keep the opening rest through pair 23. Start moving on pair 24 and keep the same six edge holds. |
 | `note-rest` | 8:15.537 | Keep the last drawing in place on pair 106 as the camera slows to a stop. All 270 outputs stay approved. |
 | `youjo-turn` | 8:50.322 | The camera turns down at pair 15 between two upward steps. Check all three against the film and deliver all 120 outputs. |
@@ -166,7 +169,7 @@ come at the same times of the film.
 | `rezero-speck` | 14:21.403 | Auto converts a slow pan behind a figure that moves a little faster: 132 outputs, none held. |
 | `rezero-pan` | 15:08.867 | A fast pan produces 70 outputs. The test checks the exact positions that retain the source drawing. |
 | `slime-ease` | 5:01.635 | A pan that eases out and then rests converts on the second search: 375 outputs, none held. |
-| `rezero-sway` | 6:17.794 | A camera that sways converts on the second search: 298 outputs, none held. |
+| `rezero-sway` | 6:17.794 | The second search follows the sway through pairs 68 to 71. All 298 outputs stay approved. |
 | `over-credits` | 1:16.827 | Auto converts a slow zoom under still credits. The test checks the exact positions that retain the source drawing, all of them in its first half second. |
 | `over-short` | 5:36 | Auto declines the short pan for independent motion. Keep converts it, including when switching from Auto. |
 | `over-brief` | 5:55 | A short jump unsupported by the picture stays original in Keep and after switching from Auto. |

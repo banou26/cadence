@@ -1495,10 +1495,9 @@ Keep insertion order for equal distances. If replacing all missing shares
 by either extreme gives the same decision, use it without measuring them.
 A step exactly at either threshold passes the texture check.
 
-On a live pan that steps between holds, the chain can pick a small moving
-detail or mistake a turn for a redraw. Check the leading translation track
-on consecutive pairs after the joins, with at least three direct alignments
-and stepping detected before linking. Keep the holds, direct measurements,
+On a live pan the chain can pick a small moving detail or mistake a turn
+for a redraw. Check the leading translation track on consecutive pairs
+after the joins, with at least three direct alignments. Keep the holds, direct measurements,
 regions and support. Look for a different candidate explaining at least 0.5%
 of the frame and more than twice as much as each alternative, including
 stillness. Its translation must agree with it at every corner within 1 px
@@ -1506,8 +1505,9 @@ plus 5%, and disagree with the old step by at least that tolerance.
 
 On the lead's own region, the new step must explain at least three quarters
 of the distinguishable points and more than the old one. For a picked move,
-require a single surviving track and a hold beside the move. The correction
-must be smaller than the new step and fewer than half of the points explained
+require stepping detected before linking, a single surviving track and
+a hold beside the move. The correction must be smaller than the new step.
+Fewer than half of the points explained
 by either may favour the old step.
 
 For a guess at a redraw, the direction can reverse. Fewer than a third
@@ -1516,6 +1516,17 @@ Require a match on at least half of the distinguishable points and more
 than stillness explains. Fewer than half of the points explained by either
 may favour stillness. A second track can suggest a step but cannot supply
 this proof.
+
+On a pan moving at every drawing, a fade can change the brightness too
+much for three quarters of the points to match. At either cut, require
+at least three consecutive guesses with dominant alternatives. Each
+alternative must win on the lead's region against both the guess and
+stillness. Against each, it must explain at least half the distinguishable
+points and more than its rival. Fewer than half of the points either
+explains may favour the rival. Stop counting at the first missing vote,
+measured move or hold. The smaller majority applies only to this run at
+the cut. A separate direct alignment and the final fit must still agree
+with every replacement.
 
 Check the guesses immediately beside a confirmed turn once. Where no
 movement dominates, align the original region from rest. Require texture
@@ -1536,6 +1547,10 @@ Fit the confirmed holds and moves together. Each new move must align
 directly and the fitted step must still agree with the new translation.
 Use the fit only if it passes the usual track checks. The colour and
 output checks follow unchanged.
+On an enlarged video the check for an isolated fractional hold follows
+this fit. Diagnostic records store the detected stepping for live searches
+on consecutive pairs. A record without this field replays without the new
+search for turns.
 
 A region that loses the painting during a zoom can carry its last speed through
 a long run of presumed redraws. In live analysis only, check the leading similarity

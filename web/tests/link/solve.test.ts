@@ -152,7 +152,7 @@ describe('a stepped pan with competing measurements', () => {
         return jobs.map(() => [prior, follows, vote, 0.25])
       },
     }
-    const options = { most: 8, stepped, mayJoin: () => false }
+    const options = { most: 8, timing: stepped ? 'stepped' as const : undefined, mayJoin: () => false }
     const chains = other ? [chain, chain] : [chain]
     const { kept } = await estimateOf(ops, pairs, chains, chains.map(() => ({ support: 0.14, rigid: true })), 1, 16, options)
     const { matrices, solved } = kept[0]!
@@ -239,7 +239,8 @@ describe('a stepped camera whose turn was inferred as a redraw', () => {
       redrawnShare: async () => 0, refined: async (_q, _r, m) => m,
     }
     const chains = other ? [lead, second] : [lead]
-    const { kept } = await estimateOf(ops, pairs, chains, chains.map((_, i) => ({ support: i ? 0.02 : 0.09, rigid: true })), 1, 16, { stepped, mayJoin: () => false })
+    const { kept } = await estimateOf(ops, pairs, chains, chains.map((_, i) => ({ support: i ? 0.02 : 0.09, rigid: true })), 1, 16,
+      { timing: stepped ? 'stepped' : undefined, mayJoin: () => false })
     const m = kept[0]!.matrices
     return { asks, kept, at: (q: number) => m[q + 1]![5]! - m[q]![5]! }
   }
@@ -277,6 +278,55 @@ describe('a stepped camera whose turn was inferred as a redraw', () => {
   })
 })
 
+describe('a pan on ones with missing measurements', () => {
+  const trial = async (missing: number[], { weak = false, lost = -1, measured = true } = {}) => {
+    const qs = Array.from({ length: 15 }, (_, i) => i)
+    const known = (q: number) => !missing.includes(q)
+    const chain = {
+      states: new Map(qs.map((q) => [q, known(q) ? 'move' as const : 'redraw' as const])),
+      picks: new Map(qs.filter(known).map((q) => [q, 1])),
+      regions: new Map(qs.map((q) => [q, q])),
+    }
+    const pairs = qs.map((q) => ({
+      matrices: [T(0), known(q) ? T(0, 13) : T(7, 9)],
+      models: ['identity', 'translation'], supports: [0.02, 0.06],
+    }))
+    const ops: TrackOps<number> = {
+      ...unused,
+      measure: async (jobs) => jobs.map(({ init }) => !measured && init[2] === 7 ? T(0, 13) : init),
+      vote: async () => [0.3, 0.65, 0.4, 0.05],
+      votes: async (jobs) => jobs.map(({ q, m }) => {
+        if (known(q) || m[2]! < 1) return [0.1, 0.9, 0.1, 1]
+        if (lost === q) return [0.55, 0.6, 0.5, 0.05]
+        return weak ? [0.49, 0.6, 0.47, 0.05] : [0.4, 0.9, 0.18, 0.4]
+      }),
+      refined: async (_q, _r, m) => m, redrawnShare: async () => 0, search: async () => null,
+    }
+    const { kept } = await estimateOf(ops, pairs, [chain], [{ support: 0.08, rigid: true }], 1, 16, { timing: 'continuous' })
+    const { matrices, solved } = kept[0]!
+    return missing.map((q) => [Math.round(matrices[q + 1]![2]! - matrices[q]![2]!), solved.aligned.has(q)])
+  }
+
+  it('checks a conflicting guess on a camera moving at every drawing', async () => {
+    expect(await trial([6])).toEqual([[7, true]])
+    expect(await trial([6], { measured: false })).toEqual([[0, false]])
+  })
+
+  it('can verify three consecutive steps at a fading end even when the brightness changes', async () => {
+    for (const missing of [[0, 1, 2], [12, 13, 14]]) {
+      expect(await trial(missing, { weak: true })).toEqual(missing.map(() => [7, true]))
+      expect(await trial(missing, { weak: true, lost: missing[1] })).toEqual(missing.map(() => [0, false]))
+    }
+  })
+
+  it('leaves shorter, interior and unconfirmed changes alone', async () => {
+    for (const missing of [[0, 1], [13, 14], [4, 5, 6]]) {
+      expect(await trial(missing, { weak: true })).toEqual(missing.map(() => [0, false]))
+    }
+    expect(await trial([0, 1, 2], { weak: true, measured: false })).toEqual([[0, false], [0, false], [0, false]])
+  })
+})
+
 describe('a resting drawing at either end of a camera move', () => {
   const trial = async ({ stepped = true, motion = 0.04, support = 0.3, prior = 0.56, still = 0.68, closer = 0.15 } = {}) => {
     const qs = Array.from({ length: 14 }, (_, q) => q)
@@ -308,7 +358,7 @@ describe('a resting drawing at either end of a camera move', () => {
       }),
       search: async () => null, redrawnShare: async () => 0, refined: async (_q, _r, m) => m,
     }
-    const { kept } = await estimateOf(ops, pairs, [chain], [{ support: 0.2, rigid: true }], 1, 15, { stepped })
+    const { kept } = await estimateOf(ops, pairs, [chain], [{ support: 0.2, rigid: true }], 1, 15, { timing: stepped ? 'stepped' : undefined })
     const { matrices, solved } = kept[0]!
     return { checked, solved, at: (q: number) => matrices[q + 1]![2]! - matrices[q]![2]! }
   }

@@ -12902,3 +12902,45 @@ All 31 usable tiles agreed on a stop at pair 106. Alignment gave
 explained all the distinguishable points, with 7% favouring the guess.
 Outputs 267 and 269 moved 1.08 and 1.16 px. Both now stay in place.
 The short step before the stop still moves. All 270 outputs stay approved.
+
+## Turns on a camera moving at every drawing, 27 December 2026
+
+The second search in Re:Zero S4 09 at 6:17.794 finds a camera that sways.
+It gave all 298 outputs the right timing but guessed through two changes
+of direction. On pair 70 all 57 usable tiles agree on a move 12.12 px
+right and 10.66 down after alignment. Its residual is 0.98 codes, 1.44 a
+quarter pixel away and 6.34 at the guess. Comparing the dominant
+alternatives on the same region brought the errors at the centre on
+pairs 69 and 70 from 2.52 and 1.98 px to 0.03 on each.
+
+At 7:06.927 seven guesses at pairs 102 to 108 carried the picture to
+the right as the camera turned down. The old step at pair 107 missed by
+7.34 px. The replacement steps miss by at most 0.24 px. All 29 or 30
+usable tiles on each pair agreed with the source fit and the residual
+rose on each of four quarter-pixel offsets. All 295 outputs now pass,
+including the 14 the reversal check used to hold.
+
+At 13:31.270 a dark shot brightens over the opening move. The estimate
+continued the fourth step back through the first three. Each pair had
+a clearly leading alternative, but it explained only 60%, 66% and 73%
+of the detail distinguishing it from the guess. Requiring 75% for each
+left the old errors. The smaller majority requires three consecutive
+confirmations reaching the cut. It cannot admit an isolated turn.
+
+On the first pair a fit on raw luma missed its quarter-pixel control
+(4.26 codes, 4.25 a quarter pixel away). Check the detail instead.
+Subtract the local 9 by 9 mean, start at the median displacement of the
+256 px phase peaks and fit a common gain as well as translation. On
+synthetic detail shifted by 8 and 9 px with a gain of 1.2 the fitted
+shift was exact. On the film, 15 of 15, 19 of 19 and 20 of 20 clear
+peaks agreed within 2.5 px of the median on the three pairs. The first
+step was 7.63 right and 9.52 down, residual 0.776 codes against 0.803 at
+the best quarter-pixel offset. The three errors at the centre went from
+8.89, 8.77 and 4.83 px to 0.37, 0.56 and 0.41 px.
+
+In Megami 05 at 3:21.785 the same comparison finds the step on pair 2.
+Of 77 usable tiles, 64 agreed on 2.54 right and 8.80 up. The guess went
+0.98 left and 1.37 down. The newly measured step reveals a strip 13 px
+deep at the opening and all 382 motions reverse at one change. The first
+ten outputs now keep their original drawings as well. The other 33 holds
+are unchanged.

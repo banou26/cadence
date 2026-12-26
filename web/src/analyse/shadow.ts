@@ -632,17 +632,17 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
           const SUB = ['tracks.votes', 'tracks.asked', 'tracks.refined', 'tracks.measure', 'tracks.search', 'tracks.solve.in', 'tracks.solve.out']
           try {
             const source = sourceSize(feed.config)
-            const stepped = local && !!options.independentLimit && s.noise!.stepped
-            const fine = local && options.independentLimit && stride === 1 && !s.noise!.stepped && smallPicture(source) ? source : undefined
+            const timing = local && options.independentLimit && stride === 1 ? (s.noise!.stepped ? 'stepped' : 'continuous') : undefined
+            const fine = timing === 'continuous' && smallPicture(source) ? source : undefined
             if (tapOn()) {
               if (fine) tapStage('fineSteps', fine)
-              if (stepped) tapStage('stepped', true)
+              if (timing) tapStage('stepped', timing === 'stepped')
             }
             const fullFrame = local && options.independentLimit && !s.noise!.stepped && stride > 1 ? () => {
               if (tapOn()) tapStage('zoomFrame', true)
               return card.put(new Float32Array(CELLS).fill(1))
             } : undefined
-            const est = await estimateOf(ops, trackPairs, merged, rigid, stride, count, local ? { mayJoin, source: fine, fullFrame, stepped, most: MOST_MOVING } : {})
+            const est = await estimateOf(ops, trackPairs, merged, rigid, stride, count, local ? { mayJoin, source: fine, fullFrame, timing, most: MOST_MOVING } : {})
             tracks = est.tracks
             if (tapOn()) {
               tapTaken(...SUB)

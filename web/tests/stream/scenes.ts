@@ -24,6 +24,17 @@ type Scene = {
 
 // Original timestamps in ms. Only the test knows which shot to look for.
 const cases: Scene[] = [
+  { id: 'rezero-return', start: 426927, end: 431848, mode: 'Auto', outputs: 295, closer: true, sourceOriginMs: 0,
+    sha256: '91d17ac97d74a90fa76fe9c2a1b2ea663756e46dbaab8a2ef4e1d51e4da2450d',
+    check: { steps: [[102, 0.03, 0.54], [103, -0.34, 0.98], [105, -0.84, 2.74], [107, -0.53, 2.95], [108, 0.65, 2.70]] } },
+  { id: 'rezero-fade', start: 811270, end: 811936, mode: 'Auto', outputs: 40, sourceOriginMs: 0,
+    sha256: 'eecf3bdbbc29f5e0361014557a381c8a56a27762878250d1d2e7b6109c3f45de',
+    check: { steps: [[0, 7.63, 9.52], [1, 7.43, 9.40], [2, 2.42, 9.55], [10, 3.49, 12.46]] } },
+  { id: 'megami-turn', start: 201785, end: 203620, mode: 'Auto', outputs: 110, sourceOriginMs: 0,
+    held: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 20, 22, 24, 25, 27, 30, 32, 50, 52, 55, 57, 60, 62, 65,
+      67, 70, 72, 75, 77, 80, 82, 85, 87, 90, 92, 95, 97, 100, 102, 105, 107],
+    sha256: 'd7667a96736a118be3ffbae1a9c9a1d54a3f8a488ab39e11d2b8191d627f1984',
+    check: { steps: [[2, 2.54, -8.80], [7, -1.54, 1.74]] } },
   { id: 'wistoria-rest', start: 246872, end: 248623, mode: 'Auto', outputs: 105, held: [72, 74, 77, 79, 82, 84], sourceOriginMs: 0,
     sha256: 'feb95c7f73f7f1e0faa295fd1f8b332fbceba1f357ea98089aec2fa1f286d965',
     check: { steps: [[23, 0, 0], [24, 2.42, -2.03]] } },
@@ -114,7 +125,8 @@ const cases: Scene[] = [
   { id: 'slime-ease', start: 301635, end: 307891, mode: 'Auto', outputs: 375, closer: true,
     sha256: 'e312465f2cb9d62d0c34ec81265d9a3223f770225fdfb2bcd67350669416134d' },
   { id: 'rezero-sway', start: 377794, end: 382758, mode: 'Auto', outputs: 298, closer: true,
-    sha256: 'c7120a05611812d8bb448828fd5b52b9bb8c790897bbe1e1f3f9c087730dc13d' },
+    sha256: 'c7120a05611812d8bb448828fd5b52b9bb8c790897bbe1e1f3f9c087730dc13d',
+    check: { steps: [[68, 16.17, 9.92], [69, 13.32, 10.89], [70, 12.12, 10.66], [71, 11.05, 7.91]] } },
 ]
 
 /** On a machine full of other work the film can play slower. Every deadline then has more real time, and the same pictures

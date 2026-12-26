@@ -56,7 +56,8 @@ paused can give Cadence enough time to check a pan.
   move can carry a drawing that should stay still. Incomplete or unverified shots stay original.
 - **Original** shows the source and keeps analysing so you can switch back immediately.
 - **Custom** lets you choose the original frame, the original shot or continued interpolation for each of
-  six checks. Keeping interpolation despite a warning can show artifacts. Edge depth defaults to 8 pixels.
+  six checks. Keeping interpolation despite a warning can show artifacts. By default the edge check
+  holds a picture when missing or mismatched detail reaches 16 pixels into the frame.
   Reset restores the Auto choices.
 
 Changing modes keeps the same media element, audio and buffered video. A new file starts a fresh analysis.

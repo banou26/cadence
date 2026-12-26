@@ -76,8 +76,8 @@ export const DEFAULT: Policy = {
   edge: 'skip', blob: 'skip', stuck: 'skip', torn: 'skip', carried: 'skip', dragged: 'skip', edgeDeep: 8,
   heldShare: 0.5, dragEverywhere: false,
 }
-/** What the live player decides by: the reference's, with every change of source frame read alone and no step back. */
-export const AUTO: Policy = { ...DEFAULT, dragEverywhere: true, dragTwice: true, noStepBack: true }
+/** Live playback checks edge defects from 16 px, every change of drawing for reversals and every hold for a step back. */
+export const AUTO: Policy = { ...DEFAULT, edgeDeep: 16, dragEverywhere: true, dragTwice: true, noStepBack: true }
 
 /** Every check with the same act, and no fallback. */
 export const allOf = (act: Act): Policy => ({ ...DEFAULT, ...(Object.fromEntries(CHECKS.map((c) => [c, act])) as Record<Check, Act>), heldShare: Infinity })

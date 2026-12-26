@@ -12,20 +12,20 @@ import { readScene } from '../../tools/scene.ts'
 import { selectVideo } from '../../tools/select-video.ts'
 import { hashesOf, spanOf, type Hashed } from '../../tools/stages-span.ts'
 
+type Steps = [pair: number, dx: number, dy: number][]
 type Scene = {
   id: string, sha256: string, start: number, end: number, mode: 'Keep' | 'Auto',
   outputs: number, held?: number | number[], buffer?: number, afterAuto?: boolean, reason?: string | RegExp,
   /** Only the second search, from each picture to the next, finds the camera move. */
   closer?: true,
   sourceOriginMs?: number,
-  check?: { stage: string, hashes: string[] } | { steps: [pair: number, dx: number, dy: number][] },
+  check?: { stage: string, hashes: string[], steps?: Steps } | { steps: Steps },
   cores?: [endMs: number, outputs: number, held?: number[]][],
 }
 
 // Original timestamps in ms. Only the test knows which shot to look for.
 const cases: Scene[] = [
   { id: 'megami-stop', start: 194778, end: 199157, mode: 'Auto', outputs: 263, sourceOriginMs: 0,
-    held: [0, 7, 12, 14, 17, 22, 27, 29, 37, 42, 47, 52, 60, 65, 75],
     sha256: 'f4406ad9b15cf0d5ef83c8bd1cd47b13fc7300415db5754c615d0754c3256717',
     check: { steps: [[39, 0, -4.33], [40, 0, -1.48], [41, 0, 0], [43, 0, 0]] } },
   { id: 'rezero-return', start: 426927, end: 431848, mode: 'Auto', outputs: 295, closer: true, sourceOriginMs: 0,
@@ -39,7 +39,7 @@ const cases: Scene[] = [
       67, 70, 72, 75, 77, 80, 82, 85, 87, 90, 92, 95, 97, 100, 102, 105, 107],
     sha256: 'd7667a96736a118be3ffbae1a9c9a1d54a3f8a488ab39e11d2b8191d627f1984',
     check: { steps: [[2, 2.54, -8.80], [7, -1.54, 1.74]] } },
-  { id: 'wistoria-rest', start: 246872, end: 248623, mode: 'Auto', outputs: 105, held: [72, 74, 77, 79, 82, 84], sourceOriginMs: 0,
+  { id: 'wistoria-rest', start: 246872, end: 248623, mode: 'Auto', outputs: 105, sourceOriginMs: 0,
     sha256: 'feb95c7f73f7f1e0faa295fd1f8b332fbceba1f357ea98089aec2fa1f286d965',
     check: { steps: [[23, 0, 0], [24, 2.42, -2.03]] } },
   { id: 'note-rest', start: 495537, end: 500041, mode: 'Auto', outputs: 270, sourceOriginMs: 0,
@@ -61,7 +61,7 @@ const cases: Scene[] = [
     held: [87, 88, 89, 90, 91, 92, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 109, 111, 112],
     sha256: '75296587af0d7d7b932bdbeb192034bdf20f08fa807880d4c8b4e9e2c155ffbf' },
   { id: 'tongari-start', start: 605397, end: 608150, mode: 'Auto', outputs: 165,
-    held: [0, 1, 2, 4, 5, 6, 7, 9, 10, 11, 12, 14, 15, 16, 17, 19, 20, 21, 22, 24, 25, 26, 27, 62, 72, 77, 87, 92],
+    held: [0, 1, 2, 4, 5, 6, 7, 9, 10, 11, 12, 14, 15, 16, 17, 19, 20, 21, 22, 24, 25, 26],
     sha256: '18358113d2179a2d8ec90395c95f503c85a29ff51a7808428d77e08fd2ae1ae8' },
   { id: 'youjo-end', start: 483817, end: 485861, mode: 'Auto', outputs: 123, held: [121, 122],
     sha256: '54289826184addc7a339c7e43489dc92a58eb225597bbc50d2f4cdb9fb1e94e1' },
@@ -73,19 +73,19 @@ const cases: Scene[] = [
   { id: 'nia-camera', start: 78583, end: 88375, mode: 'Keep', outputs: 0, afterAuto: true,
     reason: 'stationary detail contradicts the camera motion',
     sha256: 'c989f6496ebec665194943c140d4c9c63496a7c7e0731c0f580f1818375ea17e' },
-  { id: 'mushoku-cut', start: 225183, end: 230147, mode: 'Auto', outputs: 297, held: [44, 59], sourceOriginMs: 0,
+  { id: 'mushoku-cut', start: 225183, end: 230147, mode: 'Auto', outputs: 297, sourceOriginMs: 0,
     sha256: '45dfb1cd383e411e2b2474ec3a7aad9415e34cfd4ce5ede1d30d03148c781fae' },
   { id: 'log-handoff', start: 221096, end: 225809, mode: 'Auto', outputs: 282,
-    held: [2, 7, 12, 14, 17, 22, 27, 29, 32, 34, 37, 39, 42, 44, 47, 52, 57, 59, 62, 64, 67, 69, 70, 71, 72, 74, 75, 76,
+    held: [12, 14, 17, 22, 27, 29, 32, 34, 37, 39, 42, 44, 47, 52, 57, 59, 62, 64, 67, 69, 70, 71, 72, 74, 75, 76,
       77, 79, 80, 81, 82, 84, 85, 86, 87, 89, 90, 91, 92, 94, 95, 96, 97, 99, 100, 101, 102, 104, 105, 106, 107, 109,
       110, 111, 112, 114, 115, 116, 117, 119, 120, 121, 122, 124, 127, 142, 222],
     sha256: 'a8569f0f70917ef6b4970ee0b3ffd125de72fa3646e7629972dcad027f93af22' },
   { id: 'long-credits', start: 5005, end: 15933, mode: 'Auto', outputs: 655,
     cores: [[5005, 299], [10010, 300], [15933, 355]],
     sha256: '380dab784072839cd1a0f16b598459e332bfe0d20d5a9fb161e3b9846185be71' },
-  { id: 'refine-repeat', start: 1042708, end: 1044085, mode: 'Auto', outputs: 83, held: [18, 19, 20, 22, 23, 24],
+  { id: 'refine-repeat', start: 1042708, end: 1044085, mode: 'Auto', outputs: 83, held: [18, 19, 20, 22, 23, 24, 25, 27],
     sha256: '87aa12d508268a2d6af1070a91a4dab82e21e9fc25294bce3d80a66e1837211e',
-    check: { stage: 'pairs.refine', hashes: [
+    check: { steps: [[7, 25.96, -6.10], [8, 11.69, 12.50]], stage: 'pairs.refine', hashes: [
       '269bc3f1824d3cdc814be1009c89f49e622614bb475032801513835fd4b05877',
       '19f9a2b4b1ff1ffce1e3dee0a823ae5e9261927eb18807ae1edcb3c05c1fa7ff',
     ] } },
@@ -97,7 +97,7 @@ const cases: Scene[] = [
     ] } },
   { id: 'over-pan', start: 1003212, end: 1009176, mode: 'Auto', outputs: 357,
     sha256: '99bf2bfc380687947ea518ff0681e13c4bec12eb64ea31eebe79434c3ccf5b6b' },
-  { id: 'over-holds', start: 1215132, end: 1222097, mode: 'Auto', outputs: 418, held: 122,
+  { id: 'over-holds', start: 1215132, end: 1222097, mode: 'Auto', outputs: 418, held: 98,
     sha256: 'ddacee5663016b057dd3a95bb3f3c23d343d853cdd163e13f0601ac6e25557c4' },
   { id: 'over-short', start: 336336, end: 338547, mode: 'Keep', outputs: 133, afterAuto: true,
     sha256: 'e65c79bdfda8b8f5960652da53b0a29030888abb0b74e2575551fa43582d77ec' },
@@ -124,7 +124,7 @@ const cases: Scene[] = [
     held: [0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 27],
     sha256: 'b195a384451f0f2c46390eb75505c9ee4c59cc437c6b2e0a50103936c175da49' },
   { id: 'rezero-pan', start: 908867, end: 910035, mode: 'Auto', outputs: 70,
-    held: [0, 1, 2, 4, 5, 6, 7, 9, 10, 11, 12, 14, 15, 16, 17, 19, 20, 21],
+    held: [0, 1, 2, 4, 5, 6, 7, 9, 10, 11, 12, 14, 15, 16, 17, 19, 21],
     sha256: '77a766f4d463d4321b954f9cf1a1446e981a534f4a878138b258f0006a976519' },
   { id: 'slime-ease', start: 301635, end: 307891, mode: 'Auto', outputs: 375, closer: true,
     sha256: 'e312465f2cb9d62d0c34ec81265d9a3223f770225fdfb2bcd67350669416134d' },
@@ -259,7 +259,7 @@ export const checkPan = (samples: number[][]) => {
 }
 
 // A wrong path can pass every colour check, which uses that same path.
-const checkSteps = (trace: Hashed, at: number, steps: [number, number, number][]) => {
+const checkSteps = (trace: Hashed, at: number, steps: Steps) => {
   const span = spanOf(trace, at, 0)
   assert(span && 'from' in span)
   const read = (name: string) => {
@@ -419,8 +419,8 @@ export const replay = async (page: Page, origin: string, file: string, scene: Om
       const at = (start + end) / 2
       await page.waitForFunction(`window.sceneTrace && (${String(spanOf)})(window.sceneTrace, ${at}, 0)?.to`, null, { timeout: 10_000 })
       const trace = await page.evaluate(() => window.sceneTrace!)
-      if ('steps' in scene.check) checkSteps(trace, at, scene.check.steps)
-      else assert.deepEqual(hashesOf(trace, at, scene.check.stage), scene.check.hashes, scene.check.stage + ' changed')
+      if (scene.check.steps) checkSteps(trace, at, scene.check.steps)
+      if ('stage' in scene.check) assert.deepEqual(hashesOf(trace, at, scene.check.stage), scene.check.hashes, scene.check.stage + ' changed')
     }
   }
 

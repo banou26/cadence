@@ -59,7 +59,7 @@ export const Checks = ({ options, change }: { options: CadenceChecks, change: (c
           </label>
         ))}
         <label>Edge depth
-          <select value={options.edgeDepth ?? 8} onChange={(e) => change({ ...options, edgeDepth: Number(e.currentTarget.value) })}>
+          <select value={options.edgeDepth ?? 16} onChange={(e) => change({ ...options, edgeDepth: Number(e.currentTarget.value) })}>
             {Array.from({ length: 32 }, (_, i) => <option key={i} value={i + 1}>{i + 1} px</option>)}
           </select>
         </label>

@@ -34,7 +34,7 @@ export type CadenceEvent =
 export type CadenceCheck = 'edge' | 'blob' | 'stuck' | 'torn' | 'carried' | 'dragged'
 /** Skip just the flagged picture, leave the shot original, or keep the interpolation despite the warning. */
 export type CadenceAction = 'skip' | 'shot' | 'keep'
-/** Omitted checks use skip. Edge depth is in pixels, from 1 to 32. Percentages from 0 to 100
+/** Omitted checks use skip. Edge depth is in pixels, from 1 to 32, default 16. Percentages from 0 to 100
  * are inclusive. Omit them for the conservative defaults. */
 export type CadenceChecks = Readonly<Partial<Record<CadenceCheck, CadenceAction>> & {
   edgeDepth?: number, fallback?: boolean

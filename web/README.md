@@ -143,11 +143,11 @@ come at the same times of the film.
 
 | Case | Source time | What must hold |
 | --- | --- | --- |
-| `megami-stop` | 3:14.778 | A tilt moves up 1.48 px on pair 40, then rests. Check the final steps and all 15 edge holds. |
+| `megami-stop` | 3:14.778 | A tilt moves up 1.48 px on pair 40, then rests. Check the final steps. All 263 outputs stay approved. |
 | `rezero-return` | 7:06.927 | The second search follows the turn at pairs 102 to 108. Check the direction and all 295 outputs. |
 | `rezero-fade` | 13:31.270 | The first three steps follow the painting while it brightens. All 40 outputs stay approved. |
 | `megami-turn` | 3:21.785 | Follow the change of direction on pairs 2 and 7. Check all 43 held outputs, including the opening run. |
-| `wistoria-rest` | 4:06.872 | Keep the opening rest through pair 23. Start moving on pair 24 and keep the same six edge holds. |
+| `wistoria-rest` | 4:06.872 | Keep the opening rest through pair 23. Start moving on pair 24. All 105 outputs stay approved. |
 | `note-rest` | 8:15.537 | Keep the last drawing in place on pair 106 as the camera slows to a stop. All 270 outputs stay approved. |
 | `youjo-turn` | 8:50.322 | The camera turns down at pair 15 between two upward steps. Check all three against the film and deliver all 120 outputs. |
 | `wistoria-turn` | 4:22.012 | Follow two changes of direction, including the smaller steps on either side. Check six steps and all 338 outputs. |
@@ -159,9 +159,9 @@ come at the same times of the film.
 | `note-still` | 8:30.885 | The opening drawing repeats before a zoom. Only outputs 0, 1 and 2 of 510 stay on their drawings. |
 | `note-zoom` | 6:45.614 | All 590 outputs stay approved. The camera steps at five changes of drawing must match the film within one pixel at the centre. |
 | `nia-camera` | 1:20 | The worker sends no generated pictures and the overlay stays hidden, including when switching to Keep. Repeat the switch on a temporary anamorphic 720 by 480 encode of the same clip. |
-| `mushoku-cut` | 3:45.183 | The second pan starts within half a second of the cut on the original timeline. Only outputs 44 and 59 of 297 stay on their source drawings. |
+| `mushoku-cut` | 3:45.183 | The second pan starts within half a second of the cut on the original timeline. All 297 outputs stay approved. |
 | `log-handoff` | 3:41.096 | The second pan starts within half a second of the cut and stays on the canvas. Every hold keeps its position among the 282 outputs, most of them where a large bird flies against the camera. |
-| `refine-repeat` | 17:22.708 | Both refinement passes reproduce their fingerprints. Only six of 83 outputs are held, where the picture quakes. |
+| `refine-repeat` | 17:22.708 | Both refinement passes reproduce their fingerprints. Follow the turn on pairs 7 and 8 and keep eight of 83 outputs on the source drawing. |
 | `zoom-repeat` | 21:19.238 | Both zoom estimates reproduce their fingerprints, including the pair 108 and 112 in the second pass. All 330 outputs stay approved. |
 | `long-credits` | 0:00 | All three sections deliver their 954 pictures in order and play continuously across the joins after toggling long shots off and on. The credits keep their place, and 41 pictures stay on their source drawings for that. |
 | `yanineko-pan` | 4:21.553 | Auto accepts the same pan as the offline reference and keeps all 165 outputs. |
@@ -178,7 +178,7 @@ come at the same times of the film.
 | `over-long` | 16:27 | The long pan reaches its last drawing. |
 | `over-pan` | 16:43 | Auto converts the pan, which the reference also converts: 357 outputs, none skipped. |
 | `over-resume` | 18:58 | Auto stays on the canvas through a long shot. |
-| `over-holds` | 20:15 | Auto flags 124 pictures to stay at their source positions within the pan. |
+| `over-holds` | 20:15 | Auto flags 98 pictures to stay at their source positions within the pan. |
 | `over-late` | 21:24 | The later pan still plays in Keep. |
 
 ### Save a new report

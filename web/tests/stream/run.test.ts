@@ -1735,7 +1735,7 @@ it('switches a measured refusal on and off in the live buffer without rescanning
       scan()
       const outputs = Array.from({ length: 59 }, (_, k): Reading => {
         const counts = k % 5 ? [0, 0.3, 0, 0, 0, 0, 0] as const : 0
-        return k < 32 ? [counts, [17, 26, 9]] : [counts]
+        return k < 32 ? [counts, [17, 26, 16]] : [counts]
       })
       const checked: Shot = {
         frames: [0, 23], first: 0, outputs: 59, verdict: 'repeat',
@@ -2335,7 +2335,7 @@ const portablePan = () => {
   const pixels = { pictures: vi.fn() as unknown as Pictures, release: vi.fn() }
   const outputs = Array.from({ length: 179 }, (_, k): Reading => {
     const counts = k % 5 ? [0, 0.3, 0, 0, 0, 0, 0] as const : 0
-    return k === 20 ? [counts, [17, 26, 9]] : [counts]
+    return k === 20 ? [counts, [17, 26, 16]] : [counts]
   })
   const shot: Shot = {
     frames: [0, 71], verdict: 'moved', first: 0, outputs: 179, moved: {

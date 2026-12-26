@@ -99,6 +99,16 @@ describe('made_up: the write delay and the hold after the fact', () => {
   })
 })
 
+it('holds bare and mismatched edges from 16 pixels in Auto and from 8 in the reference', () => {
+  const bare = (depth: number): Mark => ({ edge: { bare: [16, 40, depth], pieces: [] } })
+  const filled = (depth: number): Mark => ({ edge: { bare: [0, 0, 0], pieces: [{ side: 0, depth, reading: 2, mismatch: 5 }] } })
+  for (const strip of [bare, filled]) {
+    const outs = shot({ 0.4: strip(7), 1.2: strip(8), 2.4: strip(15), 3.6: strip(16), 4.8: strip(17) })
+    expect(heldT(decide({ count: F, tau: 3 }, outs, AUTO))).toEqual([3.6, 4.8])
+    expect(heldT(decide({ count: F, tau: 3 }, outs, DEFAULT))).toEqual([1.2, 2.4, 3.6, 4.8])
+  }
+})
+
 describe('AUTO, the live player\'s checks on each change of drawing', () => {
   it('leaves a new pose alone, also one at every second or third change', () => {
     for (const at of [[4.8], [4.8, 6.8], [4.8, 7.6, 10.8]]) {
@@ -315,7 +325,7 @@ describe('AUTO, the live player\'s: no step back beside a held output', () => {
     expect([why(1), why(2)]).toEqual(['moved', 'refused: 21 of its 40 outputs between source frames held, over 50%'])
   })
   it('leaves an attempt alone that a check stopped', () => {
-    const outs = shot({ 5.2: blob, 8.4: { edge: { bare: [16, 40, 9], pieces: [] } } })
+    const outs = shot({ 5.2: blob, 8.4: { edge: { bare: [16, 40, 16], pieces: [] } } })
     const d = decide({ count: F, tracks: [camera(2)] }, outs, { ...AUTO, edge: 'shot' })
     expect([d.verdict, heldT(d), T[d.at!], d.rows[d.stop!]!.t]).toEqual(['repeat', [5.2], 8.4, 8.4])
   })

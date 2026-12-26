@@ -12965,3 +12965,31 @@ itself, starting from rest. On the joined region at pair 43 only 0.7% of
 the points either reading explains favour the return. Rest explains them
 all. Output 110 stays in place instead of moving 0.73 px up. The separate
 tracks add one edge hold at output 65. The other 14 stay unchanged.
+
+## A wider strip at the picture's edge, 27 December 2026
+
+The live edge check starts at 16 analysis pixels for both missing detail
+and a mismatched seam. The renderer still fills the same strips. A break
+in an outline can show at the edge when paused. The deepest example shown
+for the choice reached 15 rows at the bottom, with lines shifted sideways
+by about 17 px in three of 154 pictures. A Custom depth of 8 restores the
+previous threshold. The offline reference keeps 8.
+
+Reapplying both thresholds to the same 283 recorded attempts converted
+254 at either depth. In 26 of those moves, 83 holds for the edge went
+away, from 1221 holds to 1138 overall. No hold was added. In the saved
+player clips, changing only that setting on the same buffered readings
+released 15 pictures in megami-stop, 6 in wistoria-rest, 6 in tongari-start,
+2 each in mushoku-cut and log-handoff, 24 in over-holds and 1 in rezero-pan.
+Other checks can still hold a picture with a thin strip. In megami-turn
+the opening holds stayed in place at both depths.
+
+In refine-repeat (Yani Neko 01 at 17:22.708), two additional holds at
+outputs 25 and 27 predate the depth change. The corrected turn leaves
+1337 of 1542 motions reversed at the change. Both refinement fingerprints
+still agree. On pair 7, phase correlation of 43 of 43 clear tiles and
+alignment give 25.96 px right and 6.10 up, residual 2.98 codes against
+3.31 a quarter pixel away and 9.31 at the old step. On pair 8, 44 of 45
+give 11.69 right and 12.50 down, 2.33 against 2.71 and 8.38 respectively.
+The live steps are within 0.03 px at the centre. Check both steps as well
+as the fingerprints and all eight holds.

@@ -255,7 +255,7 @@ export function chooseChecks(cadence: Cadence) {
 | `torn` | A torn outline or moving drawing |
 | `carried` | Motion applied to a drawing that should stay still |
 | `dragged` | A change in motion that the interpolation reverses. Normally `'skip'` requires a reversal at a neighbouring change too. Across a short hold, most of the motion at the two steps together must reverse. |
-| `edgeDepth` | Minimum depth of an edge defect, an integer from 1 to 32 pixels, default 8 |
+| `edgeDepth` | Minimum depth at which an edge defect counts, an integer from 1 to 32 pixels, default 16 |
 | `fallback` | Keep the shot original when the skipped share exceeds `heldPercent`, default true |
 | `heldPercent` | Maximum share of skipped in-between pictures before fallback, default 50 |
 | `frameErrorPercent` | Maximum share of unsupported pixels on an in-between picture. Overrides the `blob` test for a 15 by 15 pixel patch with more than 100 unsupported pixels. Omit to keep that test. |

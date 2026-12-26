@@ -16,7 +16,7 @@ const attempt = (flags: number[], offset = 0, refused = false): Shot => {
   const times = instantsOf(frames[0] + offset, span.first, span.outputs, [2, 5])
   const outputs = times.map((t, k): Reading => {
     const c = Number.isInteger(t) ? 0 : [0, 0.3, 0, 0, 0, 0, 0] as const
-    return flags.includes(k) ? [c, [17, 25, 9]] : [c]
+    return flags.includes(k) ? [c, [17, 25, 16]] : [c]
   })
   const data = { tracks: [], lead: 0, tau: 0.02, readings: { tau: 5, outputs, changes: [] } }
   return refused ? { ...span, frames, verdict: 'repeat', tried: data }
@@ -74,8 +74,8 @@ it('uses the very same checked instants across settings, including after a seek 
   expect(pick('original')).toBeUndefined()
   expect(pick({ edge: 'shot' })).toBeUndefined()
   expect(pick('keep')?.moved?.held).toEqual([])
-  expect(pick({ edgeDepth: 10 })?.moved?.held).toEqual([])
-  expect(pick({ edgeDepth: 9 })?.moved?.held?.map(({ k, t }) => [k, t])).toEqual(s.moved!.held!.map(({ k, t }) => [k, t]))
+  expect(pick({ edgeDepth: 17 })?.moved?.held).toEqual([])
+  expect(pick({ edgeDepth: 16 })?.moved?.held?.map(({ k, t }) => [k, t])).toEqual(s.moved!.held!.map(({ k, t }) => [k, t]))
   expect(pick({ edge: 'keep' })?.moved?.tracks).toBe(s.moved!.tracks)
   expect(pick('auto')?.moved?.held).toHaveLength(2)
   expect(pick('auto')?.moved?.readings).toBeUndefined()
@@ -205,8 +205,8 @@ it('decides the 283 attempts of seven episodes by the reference\'s policy as the
 })
 
 it.for([
-  ['auto', 241, 915], [{}, 254, 1221], ['strict', 179, 0], ['keep', 266, 0], [keepChecks, 266, 0], ['original', 0, 0],
-  [{ edgeDepth: 1 }, 250, 1925], [custom, 202, 37],
+  ['auto', 241, 915], [{}, 254, 1138], ['strict', 179, 0], ['keep', 266, 0], [keepChecks, 266, 0], ['original', 0, 0],
+  [{ edgeDepth: 1 }, 250, 1925], [{ edgeDepth: 8 }, 254, 1221], [custom, 202, 37],
 ] as const)('decides them again in another mode, %j', ([mode, converted, skipped]) => {
   let attempts = 0, moved = 0, held = 0
   for (const film of records) {

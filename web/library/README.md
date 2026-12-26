@@ -254,7 +254,7 @@ export function chooseChecks(cadence: Cadence) {
 | `stuck` | Moving detail left in place |
 | `torn` | A torn outline or moving drawing |
 | `carried` | Motion applied to a drawing that should stay still |
-| `dragged` | A change in motion that the interpolation reverses. Between measured positions, `'skip'` requires a reversal at a neighbouring change too. Across a short hold, most of the motion at the two steps together must reverse. |
+| `dragged` | A change in motion that the interpolation reverses. Normally `'skip'` requires a reversal at a neighbouring change too. Across a short hold, most of the motion at the two steps together must reverse. |
 | `edgeDepth` | Minimum depth of an edge defect, an integer from 1 to 32 pixels, default 8 |
 | `fallback` | Keep the shot original when the skipped share exceeds `heldPercent`, default true |
 | `heldPercent` | Maximum share of skipped in-between pictures before fallback, default 50 |
@@ -271,11 +271,14 @@ source frame accounts for its colour at that position under the measured motion.
 can fit within a small percentage. Other checks continue to apply. Setting `blob` to `'keep'` leaves the
 shot average in force. Setting it to `'shot'` rejects the whole shot if any frame crosses the frame limit.
 
-When the camera holds for two to four drawings at a cut, the smooth path passes through that
-position halfway through the hold. Before the first such position or after the last, Cadence has
-only one side to measure. With `dragged: 'skip'`, if the adjacent step reverses most of the moving
-detail and exceeds `reversedPercent`, Cadence shows the source drawing wherever extending the
-step would move a corner by more than half a pixel.
+With `dragged: 'skip'`, one step that reverses most of the moving detail and exceeds
+`reversedPercent` can also cause a skip in two cases.
+
+- During a pan, if that step runs more than a pixel backwards along both neighbouring steps,
+  Cadence skips the pictures inside it. Both neighbours must move at least a pixel.
+- When the camera holds for two to four drawings at a cut, the smooth path passes through that
+  position halfway through the hold. Beyond the first or last such position, Cadence skips
+  pictures where extending the adjacent step would move a corner by more than half a pixel.
 
 Independent motion is a separate measurement. Auto requires less than 3%, and less than 0.5% in a video of up
 to 960 pixels wide or 540 high, where thin lettering is too soft to be found. Credits, a caption, black bars

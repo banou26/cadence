@@ -99,7 +99,7 @@ describe('made_up: the write delay and the hold after the fact', () => {
   })
 })
 
-describe('AUTO, the live player\'s: each change read alone, and taken back only next to another', () => {
+describe('AUTO, the live player\'s checks on each change of drawing', () => {
   it('leaves a new pose alone, also one at every second or third change', () => {
     for (const at of [[4.8], [4.8, 6.8], [4.8, 7.6, 10.8]]) {
       const outs = shot(Object.fromEntries(at.map((t) => [t, { drag: [40, 50] }])))
@@ -134,6 +134,43 @@ describe('AUTO, the live player\'s: each change read alone, and taken back only 
   })
   it('nor over a change that goes back itself', () => {
     expect(heldOn(3, { 3: 10, 4: 10 })).toEqual([2, 3, 4])
+  })
+
+  const detour = (before: number, step: number, after: number, reversed = 40, p = AUTO) => {
+    const path = track((n) => {
+      const y = n <= 4 ? n * before : 4 * before + step + (n - 5) * after
+      return [1, 0, n <= 4 ? 0 : -9, 0, 1, y, 0, 0, 1]
+    })
+    const pan: Track = { ...path, model: 'translation' }
+    return decide({ count: F, tracks: [pan] }, shot({ 4.8: { drag: [reversed, 50] } }), p)
+  }
+  it('holds only the two pictures inside a step that goes against both neighbouring moves', () => {
+    const d = detour(1.1, -5.5, 1.5)
+    expect(heldT(d)).toEqual([4.4, 4.8])
+    expect(d.aside.map((r) => r.t)).toEqual([4.4, 4.8])
+    expect(d.held.every((h) => h.check === 'dragged')).toBe(true)
+    expect(d.verdict).toBe('moved')
+    expect(heldT(detour(-1.1, 5.5, -1.5))).toEqual([4.4, 4.8])
+  })
+  it('keeps turns, redraws, steps beside a hold and shifts without a pixel of evidence', () => {
+    for (const [a, b, c] of [[1, -5, -1], [-1, -5, 1], [1, 5, 1], [0, -5, 1], [1, -5, 0], [0.9, -5, 1], [1, -5, 0.9], [1, -1, 1]] as const) {
+      expect(heldT(detour(a, b, c))).toEqual([])
+    }
+    expect(heldT(detour(1, -1.01, 1, 26))).toEqual([4.4, 4.8])
+    expect(heldT(detour(1, -5, 1, 25))).toEqual([])
+    expect(heldT(detour(1, -5, 1, 40, { ...AUTO, reversedShare: 0.8 }))).toEqual([])
+    expect(heldT(detour(1, -5, 1, 40, { ...AUTO, dragged: 'keep' }))).toEqual([])
+  })
+  it('checks the opposite cadence and does not treat the translation of one corner as a pan', () => {
+    const times = T.map((t) => Math.round((t + 0.2) * 10) / 10)
+    const outs = shotAt(times, { 4.6: { drag: [40, 50] } })
+    const how = track((n) => [1, 0, 2 * n - (n > 4 ? 12 : 0), 0, 1, 0, 0, 0, 1])
+    const heldFor = (t: Track) => heldT(decide({ count: F, tracks: [t] }, outs, AUTO))
+    expect(heldFor({ ...how, model: 'translation' })).toEqual([4.2, 4.6])
+    expect(heldFor(how)).toEqual([])
+    for (const t of [0.6, 18.6]) {
+      expect(heldT(decide({ count: F, tracks: [camera(1)] }, shotAt(times, { [t]: { drag: [40, 50] } }), AUTO))).toEqual([])
+    }
   })
 })
 

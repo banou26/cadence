@@ -12629,7 +12629,8 @@ drawings is passed over now, and the two around it count where most of the motio
 [policy.ts](src/gate/policy.ts)). All 15 moves of the three episodes with such a hold between two steps were played again: nothing
 else changed. Nor does any of the 283 recorded decisions, but only 6 of those attempts have such a hold.
 
-The picture that is left at 21:13 is off by 3.6 px, at a single wrong step between two right ones.
+The picture left at 21:13 was off by 3.6 px, at a single wrong step between two right ones.
+The later check for a single reversed step below covers it.
 
 Tried, and not taken:
 
@@ -12706,3 +12707,22 @@ One lies at a whole instant. The fallback counts the other one. No shot changed 
 Searching every adjacent pair in the Tongari clip also worked. Of 132 in-between outputs it showed 120,
 against 104 with the holds. That would mean 65 pairs in place of 32 for this shot. The check at the cut
 uses the measurements already in hand and leaves a good camera move available at the usual deadline.
+
+## A single reversed step, 26 December 2026
+
+In the move beginning at 21:13.732 in Mushoku Tensei S3 05 a figure changes pose. From drawing 44 to 45 the wall at the left and
+the hanging ornaments at the right both move 1.30 px down, within 0.14 px of vertical. This is the phase
+correlation of high-passed luma refined on the detail of each region. The wall's residual was 0.78 codes,
+0.81 at the best of four quarter-pixel offsets and 10.72 at Cadence's step. The steps down immediately
+before and after it measured 1.25 and 1.57 px on the wall.
+
+The track went 1.12 px down, then 9.33 px left and 5.46 up, then 1.45 down. In output 112 all 12 measurable
+tiles were further off than the source drawing by a median of 3.6 px. The live check saw 810 of 874 motions
+go back at that change. Neither adjacent change crossed the limit, as at an ordinary redraw.
+
+For a translation, project the disputed step on each neighbouring direction. When both projections are
+below -1 px, the neighbours both move at least 1 px and a majority goes back above the viewer's limit,
+keep the original just inside that step. This holds 111 and 112. Outputs 110 and 114 on the other sides of
+the same drawings still move. All 160 remaining in-between pictures in the clip passed the comparison with
+the film and the check for multiple displaced tiles. Reapplying both versions to the 283 recorded attempts
+gave identical decisions, held positions and readings.

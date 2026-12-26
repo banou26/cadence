@@ -5,7 +5,7 @@
  * from level-free rows (policy.py `derive`). Pure: no card, no DOM. The rules of TODAY are moved.ts's; this file only
  * adds the policy around them, and under `TODAY` gives `gateOf(count, REFERENCE)`'s decision. */
 
-import type { Curve, Track } from '../record/track.ts'
+import type { Curve, Matrix, Track } from '../record/track.ts'
 import type { Counts, Decision, Output, Row, Running, Scores } from './moved.ts'
 
 import { IDENTITY } from '../host.ts'
@@ -46,12 +46,13 @@ export type Act = 'keep' | 'skip' | 'shot'
  * The fill at the edge (cli `fill`: the frame's own edge or the neighbours') and the hold of the track at its end knots
  * (cli `ends`) change PIXELS, not this decision: they are the renderer's and the track's (step 10), not read here.
  * The reference's `held_run` (a run of held outputs that falls back) is never on there and is not ported: `run` is
- * reported. `dragTwice` (the live player): a change read alone counts only where the one before or after it is taken back
+ * reported. `dragTwice` (the live player): a change read alone normally counts where the one before or after it is taken back
  * too. What moves with the wrong track goes back at every change, a new pose of a figure on twos or threes only at its
  * own. A track that took the steps of such a figure for the camera's holds still in between, and there nothing goes back.
  * So a change inside a hold of up to REST frames is passed over unless it goes back itself, and the two around it count
- * where most of the motions at both together go back. `noStepBack` (the live player): what lies beside a held output is
- * held with it where the picture would step back by over STEP_BACK px between the two, and so on from there. A camera on
+ * where most of the motions at both together go back. A single reversal of most of the motion can also hold the
+ * outputs inside a translation step that runs against both its neighbours. `noStepBack` (the live player): what lies beside
+ * a held output is held with it where the picture would step back by over STEP_BACK px between the two, and so on from there. A camera on
  * twos or threes gets a smooth way through its holds, so a smooth picture can lie ahead of the source frame that the held
  * one after it shows, or behind the one before it. At a short hold by a cut, a reversal of most of the moving detail
  * alone rules out extending that step by over STEP_BACK px beyond the end knot.
@@ -246,6 +247,18 @@ const stepsBack = (track: Track, curve: Curve, from: number, to: number, held: n
   })
 }
 
+// Project onto each neighbour separately. A translation has the same direction everywhere in the picture.
+const againstBoth = (track: Track, n: number) => {
+  if (track.model !== 'translation' || n < 1 || n + 2 >= track.frames) return false
+  const a = matrixOf(track, n), b = matrixOf(track, n + 1)
+  const dx = b[2]! - a[2]!, dy = b[5]! - a[5]!
+  const against = (from: Matrix, to: Matrix) => {
+    const x = to[2]! - from[2]!, y = to[5]! - from[5]!, length = Math.sqrt(x * x + y * y)
+    return length >= OFF && dx * x + dy * y < -OFF * length
+  }
+  return against(matrixOf(track, n - 1), a) && against(b, matrixOf(track, n + 2))
+}
+
 /** cli._attempt of one moved piece, with made_up's hold; `local`: each change taken back is read alone. */
 const attemptOf = ({ count, tau = 0, tracks, lead = 0 }: Judging, outputs: readonly Input[], p: Policy, local: boolean): Judged => {
   const holds = skips(p), track = tracks?.[lead]
@@ -256,14 +269,17 @@ const attemptOf = ({ count, tau = 0, tracks, lead = 0 }: Judging, outputs: reado
     return [k, drag && !fault ? takenSays(drag[0], drag[1], p.reversedShare) : undefined]
   }))
   const short = track && (p.dragTwice || p.noStepBack) ? runs(track).filter(([a, b]) => a < b && b - a < REST) : []
-  // Beyond a cut's end knot there is no other step to confirm the extrapolation.
-  const ends = short.filter(([a, b]) => {
-    if (a !== 0 && b !== count - 1) return false
-    const k = ns.indexOf(a === 0 ? b + 1 : a)
+  const majority = (k: number) => {
     if (!back.get(k)) return false
     const [taken, judged] = outputs[k]!.drag!
     return 2 * taken > judged
+  }
+  // Beyond a cut's end knot there is no other step to confirm the extrapolation.
+  const ends = short.filter(([a, b]) => {
+    if (a !== 0 && b !== count - 1) return false
+    return majority(ns.indexOf(a === 0 ? b + 1 : a))
   })
+  const single = new Map<number, string>()
   if (p.dragTwice) {
     const counts = new Set<number>()
     const told = [...back.keys()].filter((k) => back.get(k) || !short.some(([first, last]) => first < ns[k]! && ns[k]! <= last))
@@ -273,7 +289,12 @@ const attemptOf = ({ count, tau = 0, tracks, lead = 0 }: Judging, outputs: reado
       const x = outputs[a]!.drag!, y = outputs[b]!.drag!
       if (ns[b] === ns[a]! + 1 || 2 * (x[0] + y[0]) > x[1] + y[1]) counts.add(a).add(b)
     })
-    for (const k of back.keys()) if (!counts.has(k)) back.set(k, undefined)
+    for (const [k, why] of back) {
+      if (!why || counts.has(k)) continue
+      const n = ns[k - 1]!
+      if (track && majority(k) && againstBoth(track, n)) single.set(n, why)
+      back.set(k, undefined)
+    }
   }
   const aside: Row[] = [], held: Held[] = []
   let rows: Row[] = [], state: Running = START, dragged = 0, judged = 0, edge: string | undefined, at: number | undefined
@@ -324,10 +345,11 @@ const attemptOf = ({ count, tau = 0, tracks, lead = 0 }: Judging, outputs: reado
       at = k
       break
     }
+    const reversed = taken && (n === taken.m || n === taken.m + 1) ? taken.why : single.get(Math.floor(t))
     const h: Omit<Held, 'k' | 't' | 'row'> | undefined = (fault !== undefined ? { check: 'fault', why: fault } : undefined)
       ?? (e && p.edge === 'skip' ? { check: 'edge', why: e } : undefined)
       ?? heldFor(row, p)
-      ?? (taken && (n === taken.m || n === taken.m + 1) ? { check: 'dragged', why: taken.why } : undefined)
+      ?? (reversed ? { check: 'dragged', why: reversed } : undefined)
     if (h) {
       hold({ k, t, ...h, row })
       continue

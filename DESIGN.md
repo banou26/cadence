@@ -1311,11 +1311,19 @@ Counted by all their detail, tiles full of posts outweigh them in a tilt. A post
 further up. Only the soft paint between the posts tells that motion, and a codec leaves it where
 it was for a drawing or two (web/NOTES.md, 26 Dec 2026).
 
-It also reads every change of source frame alone. Between knots it holds a change only
+It also reads every change of source frame alone. Between knots it normally holds a change
 when the one before or after it is taken back too. What moves with the wrong track stands on the screen
 or follows another motion, so it goes back at every change. A figure drawn on twos or
 threes that moves with the camera between its poses goes back only where a new pose
 begins. The checks of the picture itself judge that output.
+
+A translation can take a single wrong step at a redraw. If more than half of the measured
+motion goes back and the change crosses the reversal limit, compare the step with the
+translations immediately before and after it. Each neighbour must move at least one pixel.
+If the disputed step projects more than a pixel backwards along each neighbour, keep the
+source drawing strictly between the two instants of that step. Leave the other side of
+each drawing to the ordinary checks. A hold, an ordinary turn or a missing neighbour
+cannot supply this evidence.
 
 A track can also take the steps of such a figure for the camera's. It then holds still between
 them, and the room behind goes back at every step but at none of the changes between. So a

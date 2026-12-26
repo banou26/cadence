@@ -419,6 +419,10 @@ stops the worker, closes queued bitmaps, removes listeners and hides the canvas.
   Shots beyond that track limit and incomplete shots
   stay original. Checking resumes at the next shot. Unsupported formats stay original.
   Slow hardware can leave more shots original. WebGPU availability alone cannot guarantee 60 fps.
+- When a zoom changes speed and the tracker loses the painting, Cadence can
+  measure adjacent drawings again over the whole picture. This requires one
+  clearly dominant zoom. The recovered move ends where the drawings no longer
+  confirm it.
 - A shot whose independent motion reads within a fraction of a point of Auto's limit on one graphics card
   can be decided differently on another. When that limit was 0.5%, on seven measured episodes (5,444
   shots), a Mac with an Apple GPU and a PC with an RTX 5090 decided 4 shots differently, apart from

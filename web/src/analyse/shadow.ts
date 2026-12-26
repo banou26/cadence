@@ -636,7 +636,11 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
             if (fine) {
               if (tapOn()) tapStage('fineSteps', fine)
             }
-            const est = await estimateOf(ops, trackPairs, merged, rigid, stride, count, local ? { mayJoin, source: fine, most: MOST_MOVING } : {})
+            const fullFrame = local && options.independentLimit && !s.noise!.stepped && stride > 1 ? () => {
+              if (tapOn()) tapStage('zoomFrame', true)
+              return card.put(new Float32Array(CELLS).fill(1))
+            } : undefined
+            const est = await estimateOf(ops, trackPairs, merged, rigid, stride, count, local ? { mayJoin, source: fine, fullFrame, most: MOST_MOVING } : {})
             tracks = est.tracks
             if (tapOn()) {
               tapTaken(...SUB)
@@ -802,14 +806,14 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
             await held()
             noise = await o.noise(frame, plan.pairs, plan.pairs.map((n) => stepOf(checked[plan.most]!, n)))
           }
-          if (tapOn()) {
-            tapStage('tau', noise)
-            tapStage('shares', { shares, fronts, ...(smooth && { sampled }) })
-          }
           // Enlarged to twice its size or more, a faint line is too soft for the check of still graphics below, and a single
           // pixel of the video covers what the closer look for a carried drawing counts. It keeps the reference's bounds.
           const { width, height } = sourceSize(feed.config)
           const large = live && 2 * width > W && 2 * height > H, limit = large ? AUTO_SHARE : IDENTITY
+          if (tapOn()) {
+            tapStage('tau', noise)
+            tapStage('shares', { shares, fronts, ...(live && { limit }), ...(smooth && { sampled }) })
+          }
           const done = orderOf(checked, () => shares, undefined, limit)
           longestGpu = Math.max(longestGpu, o.stats.longestGpu)
           const v = { fastest: Math.max(...tracks.filter(moves).map(speedOf)), support: tracks[lead]!.support, share: apartShare(shares, checked, lead).share }

@@ -12726,3 +12726,50 @@ keep the original just inside that step. This holds 111 and 112. Outputs 110 and
 the same drawings still move. All 160 remaining in-between pictures in the clip passed the comparison with
 the film and the check for multiple displaced tiles. Reapplying both versions to the 283 recorded attempts
 gave identical decisions, held positions and readings.
+
+## A zoom that changed speed, 26 December 2026
+
+Death Note 09 at 6:45.614 has 236 drawings. Each of the 29 pairs eight drawings
+apart had one clear zoom. The tracker split it into three tracks. The strongest
+one predicted the same step from 1 to 30 and from 126 to 173. Then it stopped
+61 steps before the painting did. Linking the whole shot on adjacent frames
+exceeded the limit of eight moving tracks and lost the entire move.
+
+To measure the film independently, take the phase correlation of 98 overlapping
+256 px tiles. Fit translation, scale and rotation to their peaks and refine on
+the luma gradients. Require agreement from over half the informative tiles
+and a lower residual than at each of four offsets a quarter pixel away.
+230 of the 235 pairs passed. At pair 132 the centre moved 0.82 px up, with
+94 of 98 tiles in agreement. The residual on the source was 3.719 codes,
+3.743 at the closest offset and 6.638 at the predicted 5.51 px down.
+
+Rechecking the ends alone brought the median error at the centre on steps
+126 to 173 from 3.51 to 0.10 px. It left seven errors above a pixel in the
+middle, the largest 7.83 px at step 118. All seven were inferred. Measuring
+the inferred steps there too and fitting the whole track again gave these
+distances from the independent measurement.
+
+| Centre error in px on the 230 pairs | Before | After |
+| --- | ---: | ---: |
+| Median | 1.072 | 0.084 |
+| 90th percentile | 4.221 | 0.222 |
+| Maximum | 7.827 | 0.910 |
+| Pairs over a pixel | 121 | 0 |
+
+The strongest track retains its support of 2.76%. Its median error at a missing
+knot is 2.84 px (limit 5), its redraw share 6.34% (limit 24%). Pair 132 now
+moves 0.79 px up. All 590 pictures were delivered, including all 472 between
+drawings. None crossed the colour error limit. That comparison uses the same
+path to place the source, so it also passed on the old track. The saved clip
+checks five independently measured steps. It failed on the old player at pair 16.
+
+The diagnostic replay previously used 0.5% for every recording, including a live
+one made with 3%. This changed the reason on this clip and could change the
+verdict at 1%. With the limit saved, all 3710 recorded values matched. Changing
+the lowest bit of the first measured horizontal displacement affected 377 values.
+
+The Tongari opening test started its half second at the cut. The first three
+outputs are required to stay on the video. On five full-speed Chromium runs
+the first visible overlay was 524 to 533 ms past the cut, with all 162 eligible
+pictures delivered on time. Start the clock after these three slots. Later
+holds add no time. No playback deadline changed.

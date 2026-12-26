@@ -8,6 +8,7 @@ import type { Size } from '../source/size.ts'
 import type { Matrix } from '../seeds/host.ts'
 import type { Chain, State } from './chains.ts'
 
+import { IDENTITY } from '../host.ts'
 import { fromCorners, knots, pchip, toTrack } from '../record/track.ts'
 import { tapNote, tapOn } from '../stages.ts'
 import { IDENTITY_MATRIX, shift } from '../seeds/host.ts'
@@ -600,21 +601,94 @@ const recheckHold = async <R>(ops: TrackOps<R>, lead: Kept<R>, source: Size) => 
   return (await checkedTrack(ops, lead.chain, solved, lead.track.support)).kept
 }
 
+// A weak region can leave a zoom following its last step through many redraws.
+// Use a wider region only where the same zoom wins the entire shot and a full
+// interval of predictions disagrees with the motion measured across it.
+const recheckZoom = async <R>(ops: TrackOps<R>, lead: Kept<R>, pairs: TrackPair[], stride: number, fullFrame: () => R) => {
+  const { model, aligned, states, regions, motions } = lead.solved
+  if (model !== 'similarity' || aligned.size < TRACKS.CHAIN || !ops.votes) return
+  if ([...states.values()].includes(HOLD)) return
+  const moves = [...states].flatMap(([q, state]) => state === MOVE ? [q] : [])
+  const first = Math.min(...moves), end = Math.max(...moves) + 1
+  if (first < stride && motions.length - end < stride) return
+  const seeds: Matrix[] = []
+  let left = false, right = false
+  for (const [c, pair] of pairs.entries()) {
+    const best = Math.max(...pair.supports)
+    const k = pair.supports.indexOf(best)
+    if (pair.models[k] !== model || best < IDENTITY || pair.supports.some((v, j) => j !== k && v * 2 >= best)) return
+    if (lead.chain.picks.has(c) && lead.chain.picks.get(c) !== k) return
+    const m = pair.matrices[k]!
+    seeds.push(m.map((x, i) => IDENTITY_MATRIX[i]! + (x - IDENTITY_MATRIX[i]!) / stride))
+    const a = c * stride, b = a + stride
+    if (states.get(a) !== REDRAW || states.get(b - 1) !== REDRAW) continue
+    if (agrees(mul(lead.matrices[b]!, inverse(lead.matrices[a]!)), m)) continue
+    if (b <= first) left = true
+    if (a >= end) right = true
+  }
+  if (!left && !right) return
+
+  const region = fullFrame()
+  const before = left ? Array.from({ length: first }, (_, i) => first - 1 - i) : []
+  const after = right ? Array.from({ length: motions.length - end }, (_, i) => end + i) : []
+  const inside = [...states].flatMap(([q, state]) => state === REDRAW && first < q && q < end ? [q] : [])
+  const jobs = [...before, ...after, ...inside].map((q) => ({
+    q, span: 1, region, init: seeds[Math.min(Math.floor(q / stride), seeds.length - 1)]!,
+  }))
+  const found = await ops.measure(jobs, model)
+  const votes = await ops.votes(jobs.map(({ q }, i) => ({ q, region, m: found[i]!, base: null })), jobs.length)
+  const confirmed = new Map<number, Matrix>()
+  jobs.forEach(({ q, init }, i) => {
+    const m = found[i]!, expected = shift(init)
+    const [fixed, follows, closer] = votes[i]!
+    if (follows! >= 0.75 && follows! > fixed! && closer! < 0.5 &&
+      maxAbs(sub(shift(m), expected)) < maxAbs(expected)) confirmed.set(q, m)
+  })
+
+  // Walk outwards from the measured middle. A second fit can disqualify
+  // an alignment. Stop that end there and fit once more without it.
+  for (let pass = 0; pass < 2; pass++) {
+    const changed = { motions: motions.slice(), states: new Map(states), regions: new Map(regions), model }
+    for (const side of [before, after]) {
+      let stopped = false
+      for (const q of side) {
+        stopped ||= !confirmed.has(q)
+        if (!stopped) continue
+        confirmed.delete(q)
+        changed.motions[q] = IDENTITY_MATRIX
+        changed.states.delete(q)
+        changed.regions.delete(q)
+      }
+    }
+    for (const [q, m] of confirmed) {
+      changed.motions[q] = m
+      changed.states.set(q, MOVE)
+      changed.regions.set(q, region)
+    }
+    const solved = await solveMotions(ops, changed)
+    const missed = [...confirmed.keys()].filter((q) => !solved.aligned.has(q))
+    if (!missed.length) return (await checkedTrack(ops, lead.chain, solved, lead.track.support)).kept
+    for (const q of missed) confirmed.delete(q)
+  }
+}
+
 /** tracks.estimate after the chains: each merged chain whose support reaches SUPPORT and that is rigid solved through
  * _kept after the tracks kept before it; then the join of two kept tracks that move alike (solved again after every
  * other); the identity's support less the pairs a moving track holds on its own region; the tracks by falling support
  * (a stable sort, the identity first among equals). A live judge can keep both tracks for a separate evidence
  * check even when the motion fit would allow them to join. On an enlarged live picture the source
  * dimensions allow one disputed hold on the leading track to be measured again before the colour checks.
+ * For a live zoom the whole frame can confirm the motion where the track ran out of measurements.
  * Once more than `most` tracks move apart it ends and gives them unjoined, more than `most`, so that the caller refuses
  * the shot by their number: the chains after the end were never solved. (A join solves a track again and can make it like
  * a third, so joins could have brought a few of these shots back under the limit. They are refused all the same.) */
 export const estimateOf = async <R>(
   ops: TrackOps<R>, pairs: TrackPair[], merged: Chain<R>[], rigid: { support: number, rigid: boolean }[], stride: number, n: number,
-  { log, mayJoin, source, most = Infinity }: {
+  { log, mayJoin, source, fullFrame, most = Infinity }: {
     log?: { kept: { chain: number | [number, number], ok: boolean, tests: Kept<R>['tests'] }[], alike: { i: number, j: number, alike: boolean }[] },
     mayJoin?: (a: Track, b: Track) => boolean,
     source?: Size,
+    fullFrame?: () => R,
     most?: number,
   } = {},
 ) => {
@@ -636,9 +710,9 @@ export const estimateOf = async <R>(
     log?.kept.push({ chain: [i, j], ok: !!r.kept, tests: r.tests })
     return r.kept
   }, log?.alike)
-  if (source && stride === 1 && kept.length) {
+  if (kept.length && (stride === 1 ? source : fullFrame && !over())) {
     const lead = kept.reduce((a, b) => b.track.support > a.track.support ? b : a)
-    const fixed = await recheckHold(ops, lead, source)
+    const fixed = stride === 1 ? await recheckHold(ops, lead, source!) : await recheckZoom(ops, lead, pairs, stride, fullFrame!)
     if (fixed) kept[kept.indexOf(lead)] = fixed
   }
   const held = heldPairs(kept, pairs.length, stride)

@@ -93,6 +93,18 @@ it('rejects a late handoff even when every picture arrived before its deadline',
   expect(() => checkPlayback(0, 4.7, 282, false, [[-1]], pictures)).toThrow(/Incomplete pan/)
 })
 
+it('times the handoff from the first eligible picture, counting only consecutive opening holds', () => {
+  const handoff = (at: number, held: number[]) => {
+    const pictures = Array.from({ length: 120 }, (_, i) => ({
+      from: i / 60, to: (i + 1) / 60, at: i / 60 - 0.05, received: i * 1000 / 60, shown: i / 60 >= at ? i / 60 : undefined,
+    }))
+    checkPlayback(0, 2, 120, false, [[at]], pictures.slice(pictures.findIndex((_, i) => !held.includes(i))), false, held)
+  }
+  handoff(0.54, [0, 1, 2, 4])
+  expect(() => handoff(0.54, [0, 2, 3, 4])).toThrow(/Incomplete pan/)
+  expect(() => handoff(0.56, [0, 1, 2, 4])).toThrow(/Incomplete pan/)
+})
+
 it('resolves the last packet rounding difference only with a matching video track end', () => {
   const tag = '00:00:10.000000000'
   expect(videoEnd(9958 + 41, tag)).toBe(10000)

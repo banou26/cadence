@@ -277,7 +277,8 @@ export const replayShot = async (r: ShotRecord, plant = false): Promise<Replayed
     let secondary: Track[] = []
     try {
       const fine = raw.has('fineSteps') ? get('fineSteps') : undefined
-      const est = await estimateOf(flushing, trackPairs, merged, rigid, stride, n, local ? { mayJoin, source: fine, most: MOST_MOVING } : {})
+      const fullFrame = raw.has('zoomFrame') ? () => 'frame' : undefined
+      const est = await estimateOf(flushing, trackPairs, merged, rigid, stride, n, local ? { mayJoin, source: fine, fullFrame, most: MOST_MOVING } : {})
       tracks = est.tracks
       await compareRun()
       const value = { tracks: tracks.map(trackValue), tests: est.kept.map((k) => k.tests), held: est.held, identity: est.identity }
@@ -316,8 +317,8 @@ export const replayShot = async (r: ShotRecord, plant = false): Promise<Replayed
         const first = orderOf(tracks, () => { throw new Error('the record\'s order was early, the replay\'s asks the shares') })
         order = { early: true, order: first.order, reason: first.reason }
       } else {
-        const { shares } = get('shares') as { shares: number[] }
-        const done = orderOf(checked, () => shares)
+        const { shares, limit } = get('shares') as { shares: number[], limit?: number }
+        const done = orderOf(checked, () => shares, undefined, limit)
         const lead = leadOf(tracks)!
         const v = { fastest: Math.max(...tracks.filter(moves).map(speedOf)), support: tracks[lead]!.support, share: apartShare(shares, checked, lead).share }
         order = { v, order: done.order, reason: done.reason }

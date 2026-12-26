@@ -7,6 +7,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { resolve } from 'node:path'
+import { apply, inv3, mul } from '../../src/record/track.ts'
 import { readScene } from '../../tools/scene.ts'
 import { selectVideo } from '../../tools/select-video.ts'
 import { hashesOf, spanOf, type Hashed } from '../../tools/stages-span.ts'
@@ -17,12 +18,23 @@ type Scene = {
   /** Only the second search, from each picture to the next, finds the camera move. */
   closer?: true,
   sourceOriginMs?: number,
-  check?: { stage: string, hashes: string[] },
+  check?: { stage: string, hashes: string[] } | { steps: [pair: number, dx: number, dy: number][] },
   cores?: [endMs: number, outputs: number, held?: number[]][],
 }
 
 // Original timestamps in ms. Only the test knows which shot to look for.
 const cases: Scene[] = [
+  { id: 'mushoku-step', start: 1273732, end: 1277486, mode: 'Auto', outputs: 225,
+    held: [87, 88, 89, 90, 91, 92, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 109, 111, 112],
+    sha256: '75296587af0d7d7b932bdbeb192034bdf20f08fa807880d4c8b4e9e2c155ffbf' },
+  { id: 'tongari-start', start: 605397, end: 608150, mode: 'Auto', outputs: 165,
+    held: [0, 1, 2, 4, 5, 6, 7, 9, 10, 11, 12, 14, 15, 16, 17, 19, 20, 21, 22, 24, 25, 26, 27, 62, 72, 77, 87, 92],
+    sha256: '18358113d2179a2d8ec90395c95f503c85a29ff51a7808428d77e08fd2ae1ae8' },
+  { id: 'youjo-end', start: 483817, end: 485861, mode: 'Auto', outputs: 123, held: [121, 122],
+    sha256: '54289826184addc7a339c7e43489dc92a58eb225597bbc50d2f4cdb9fb1e94e1' },
+  { id: 'note-zoom', start: 405614, end: 415457, mode: 'Auto', outputs: 590,
+    sha256: 'a3d3a4df59976158c6c6664fe66d21cdccb6aeaf7a14509a88fcebf74518c08f',
+    check: { steps: [[16, -2.79, 1.45], [118, -1.42, 5.25], [132, -1.32, -0.82], [166, -1.13, -0.16], [208, -0.93, -1.59]] } },
   { id: 'nia-camera', start: 78583, end: 88375, mode: 'Keep', outputs: 0, afterAuto: true,
     reason: 'stationary detail contradicts the camera motion',
     sha256: 'c989f6496ebec665194943c140d4c9c63496a7c7e0731c0f580f1818375ea17e' },
@@ -142,9 +154,10 @@ export const sourceTimeline = (fromMs: number, originMs?: number) => {
 }
 
 /** Check delivery and visible intervals separately from the plan the worker announced.
- * Clip boundaries and the player's remuxed timestamps can differ by a millisecond. */
+ * Clip boundaries and the player's remuxed timestamps can differ by a millisecond.
+ * Opening holds must use the video element. Start the entry allowance at the first eligible output. */
 export const checkPlayback = (start: number, end: number, outputs: number, joined: boolean,
-  visible: number[][], pictures: Window['scenePictures'], running = false) => {
+  visible: number[][], pictures: Window['scenePictures'], running = false, held: readonly number[] = []) => {
   const during = pictures.filter((p) => p.to > start + 0.002 && p.from < end - 0.002)
   if (!outputs) assert.equal(during.length, 0, 'Worker sent pictures for a shot that should stay original')
   if (visible.length !== (outputs ? 1 : 0)) {
@@ -159,7 +172,10 @@ export const checkPlayback = (start: number, end: number, outputs: number, joine
   if (!outputs) return
   const [first, last = end] = visible[0]!
   const entered = during.find((p) => p.shown !== undefined)?.shown
-  if (first! > start + 0.5 || entered === undefined || entered > start + 0.5 || last < end - 0.15) {
+  let opening = 0
+  while (held[opening] === opening) opening++
+  const enterBy = start + opening * (end - start) / outputs + 0.5
+  if (first! > enterBy || entered === undefined || entered > enterBy || last < end - 0.15) {
     const late = during.filter((p) => p.at > p.to)
     const waits = during.slice(1).map((p, i) => ({ at: p.at, ms: Math.round(p.received - during[i]!.received) }))
     const slowest = waits.sort((a, b) => b.ms - a.ms).slice(0, 3)
@@ -203,6 +219,23 @@ export const checkPan = (samples: number[][]) => {
     const expected = error(shift)
     const other = Math.min(error(0), error(shift - 1), error(shift + 1))
     assert(expected < other * 0.8, `Incorrect pan distance or blank picture at ${shift} columns (residuals ${expected}, ${other})`)
+  }
+}
+
+// A wrong path can pass every colour check, which uses that same path.
+const checkSteps = (trace: Hashed, at: number, steps: [number, number, number][]) => {
+  const span = spanOf(trace, at, 0)
+  assert(span && 'from' in span)
+  const read = (name: string) => {
+    const stage = trace.stages.find((s) => s.run === span.run && s.seq >= span.from && s.seq <= span.to && s.stage === name)
+    assert(stage, 'Missing ' + name)
+    return JSON.parse(stage.text, (_, v) => v?.$n === '-0' ? 0 : v)
+  }
+  const { matrices } = read('tracks').tracks[read('plan').lead] as { matrices: number[] }
+  const frame = (q: number) => matrices.slice(9 * q, 9 * q + 9)
+  for (const [q, dx, dy] of steps) {
+    const [x, y] = apply(mul(frame(q + 1), inv3(frame(q))), [960, 540])
+    assert(Math.hypot(x - 960 - dx, y - 540 - dy) < 1, 'Wrong camera step at pair ' + q + ': ' + [x - 960, y - 540])
   }
 }
 
@@ -257,7 +290,7 @@ export const observePlayback = async (page: Page, origin: string,
             if (data.type === 'original') window.sceneError = data.reason
             if (kept && data.type === 'diagnostic-stage') {
               const { seq, stage, text, hash } = data
-              kept.stages.push({ run: 1, seq, stage, hash, text: stage === 'shot' || stage === 'decision' ? text : '' })
+              kept.stages.push({ run: 1, seq, stage, hash, text: ['shot', 'decision', 'tracks', 'plan'].includes(stage) ? text : '' })
             }
             if (data.type === 'plans') {
               window.scenePlans = data
@@ -350,7 +383,8 @@ export const replay = async (page: Page, origin: string, file: string, scene: Om
       const at = (start + end) / 2
       await page.waitForFunction(`window.sceneTrace && (${String(spanOf)})(window.sceneTrace, ${at}, 0)?.to`, null, { timeout: 10_000 })
       const trace = await page.evaluate(() => window.sceneTrace!)
-      assert.deepEqual(hashesOf(trace, at, scene.check.stage), scene.check.hashes, scene.check.stage + ' changed')
+      if ('steps' in scene.check) checkSteps(trace, at, scene.check.steps)
+      else assert.deepEqual(hashesOf(trace, at, scene.check.stage), scene.check.hashes, scene.check.stage + ' changed')
     }
   }
 
@@ -392,7 +426,8 @@ export const replay = async (page: Page, origin: string, file: string, scene: Om
   }, { start, end, speed: SPEED })
   assert.equal(await page.evaluate(() => window.sceneError), undefined)
   const running = scene.cores?.some(([to, count]) => to === scene.start && count > 0)
-  checkPlayback(start, end, scene.outputs, !!scene.cores || !!raster, visible, await page.evaluate(() => window.scenePictures), running)
+  checkPlayback(start, end, scene.outputs, !!scene.cores || !!raster, visible, await page.evaluate(() => window.scenePictures),
+    running, Array.isArray(scene.held) ? scene.held : [])
   if (raster) {
     checkPan(await page.evaluate(() => window.panSamples))
     const sizes = await video.evaluate((v: HTMLVideoElement) => {

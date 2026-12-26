@@ -1485,6 +1485,32 @@ Keep insertion order for equal distances. If replacing all missing shares
 by either extreme gives the same decision, use it without measuring them.
 A step exactly at either threshold passes the texture check.
 
+A region that loses the painting during a zoom can carry its last speed through
+a long run of presumed redraws. In live analysis only, check the leading similarity
+track after joining. It must have at least three direct matches, no detected stepping
+or explicit hold, and a stride above one. On every coarse pair a similarity must
+explain at least 0.5% of the frame and more than twice as much as each alternative,
+including stillness. Every pick of the lead must be this candidate.
+
+At either end, require a whole coarse pair of inferred steps outside the measured
+moves. If its solved motion misses that candidate by the ordinary alignment tolerance
+(1 px plus 5% at the corners), measure the adjacent drawings at that end over the
+whole frame. Include the part past the track and the inferred steps between measured
+moves. Start each alignment at the coarse displacement divided by the stride.
+Use the last coarse pair for any trailing partial interval.
+
+Require the measured motion to explain at least three quarters of the distinguishable
+points and more than stillness does. Fewer than half of those explained by either
+may favour stillness. The correction at the corners must be smaller than the
+starting displacement. From the measured middle, stop each disputed end at the
+first unsupported step. Keep ordinary redraw inference for an unconfirmed step
+inside. Solve again with the original support. If any new step fails direct alignment,
+withdraw it and fit once more. Accept a replacement only with every new step
+confirmed and the usual prediction and redraw checks passed. The colour and output
+checks still follow. A diagnostic record marks the use of the whole frame and
+records the live independent motion limit with the shares. Records without the
+limit replay with the reference bound.
+
 Both motion refinement and track alignment skip a point when its weight is
 zero. Keep its place in the list. Each lane still sums eight consecutive
 points in order. Store the upper triangle of the normal matrix in row order

@@ -26,7 +26,7 @@ const T = (x: number, y = 0) => [1, 0, x, 0, 1, y, 0, 0, 1]
 const SUB = ['tracks.votes', 'tracks.asked', 'tracks.refined', 'tracks.measure', 'tracks.search', 'tracks.solve.in', 'tracks.solve.out']
 
 /** A shot of 17 frames whose 16 pairs move by about `steps` px, its chains and tracks made on scripted answers, recorded. */
-const recordOf = async (steps = [2], options: Parameters<typeof estimateOf>[6] = {}): Promise<ShotRecord> => {
+const recordOf = async (steps = [2], options: Parameters<typeof estimateOf<number>>[6] = {}): Promise<ShotRecord> => {
   const n = 17
   const pairs = Array.from({ length: n - 1 }, (_, q) => ({ candidates: [
     { matrix: T(0), model: 'identity', support: 400000 },
@@ -126,6 +126,20 @@ describe('the replay of a recorded shot', () => {
     const planted = await replayShot(r, true)
     expect(planted.apart.map((a) => a.stage)).toContain('tracks.solve.in')
     expect(planted.apart.map((a) => a.stage)).toEqual(['tracks.measure', 'tracks.solve.in', 'tracks.solve.out'])
+  })
+
+  it('uses the recorded independent motion limit and keeps the reference default for older records', async () => {
+    const original = await recordOf()
+    const replay = async (limit?: number) => {
+      const stages = [...original.stages!]
+      stages.push({ seq: stages.length + 1, stage: 'shares', hash: '', text: JSON.stringify({ shares: [0.01, 1], limit }) })
+      stages.push({ seq: stages.length + 1, stage: 'order', hash: '', text: '{}' })
+      const r = await replayShot({ ...original, stages })
+      expect(r.broken).toBeUndefined()
+      return r.outputs.order
+    }
+    expect(await replay(0.03)).toMatchObject({ order: ['moved', 'repeat'], v: { share: 0.01 } })
+    expect(await replay()).toMatchObject({ order: ['repeat'], v: { share: 0.01 } })
   })
 
   it('replays a live shot refused for its number of tracks', { timeout: 30_000 }, async () => {

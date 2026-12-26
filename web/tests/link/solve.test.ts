@@ -124,6 +124,83 @@ describe('a shot of many motions', () => {
   })
 })
 
+describe('a zoom whose track runs out before the painting stops', () => {
+  const step = (dy: number) => S(0.996, 0, 3, dy + 2.16)
+  const stride = 4
+  const trial = async ({ live = true, steady = false, weak = -1, stop = -1, tied = false, gap = false, disagree = -1 } = {}) => {
+    const measuredAt = (q: number) => q >= 12 && q < 28 && !(gap && q >= 16 && q < 20)
+    const by = (q: number) => step(steady || measuredAt(q) ? 3.5 : -0.75)
+    const pairs = Array.from({ length: 10 }, (_, c) => {
+      let m = T(0)
+      for (let q = 0; q < stride; q++) m = track.mul(by(c * stride + q), m)
+      return { matrices: [T(0), m, T(2)], models: ['identity', 'similarity', 'translation'], supports: [0.01, 0.1, tied ? 0.1 : 0.02] }
+    })
+    const qs = [3, 4, 5, 6]
+    const chain = {
+      states: new Map(qs.map((q) => [q, measuredAt(q * stride) ? 'move' as const : 'redraw' as const])),
+      picks: new Map(qs.filter((q) => measuredAt(q * stride)).map((q) => [q, 1])),
+      regions: new Map(qs.map((q) => [q, 1])),
+    }
+    const measured: number[] = []
+    const vote = async (q: number, region: number) => {
+      if (region === 2) return q === weak ? [0.9, 0.9, 0.2, 1] : [0.5, 0.95, 0.2, 1]
+      if (q === stop) return [1, 0, 1, 0]
+      return [0.5, 0.95, 0.2, measuredAt(q) ? 1 : 0]
+    }
+    const ops: TrackOps<number> = {
+      ...unused, vote, votes: async (jobs) => Promise.all(jobs.map(({ q, region }) => vote(q, region))),
+      carry: (r) => r, times: (r) => r, heldOf: async () => 1, search: async () => null,
+      redrawnShare: async () => 0, refined: async (_q, _r, m) => m,
+      measure: async (jobs) => jobs.map(({ q, span, init, region }) => {
+        if (region !== 2 || span !== 1) return init
+        if (q === disagree && measured.includes(q)) return T(0)
+        measured.push(q)
+        return by(q)
+      }),
+    }
+    const options = { most: 8, fullFrame: live ? () => 2 : undefined }
+    const { kept } = await estimateOf(ops, pairs, [chain], [{ support: 0.08, rigid: true }], stride, 41, options)
+    const { solved, matrices } = kept[0]!
+    const at = (q: number) => track.mul(matrices[q + 1]!, track.inv3(matrices[q]!))
+    return { at, measured, solved, by }
+  }
+
+  it('recovers the two ends from direct measurements while keeping the measured middle', async () => {
+    const { at, solved, by } = await trial({ stop: 36 })
+    for (const q of [0, 7, 11, 28, 32, 35, 36, 39]) {
+      expect(solved.aligned.has(q)).toBe(true)
+      expect(at(q)[5]).toBeCloseTo(by(q)[5]!, 6)
+    }
+    expect(at(20)[5]).toBeGreaterThan(5)
+  })
+
+  it('also measures a guess between two reliable parts of the same zoom', async () => {
+    const { at, solved, by } = await trial({ gap: true })
+    for (let q = 16; q < 20; q++) {
+      expect(solved.aligned.has(q)).toBe(true)
+      expect(at(q)[5]).toBeCloseTo(by(q)[5]!, 6)
+    }
+  })
+
+  it.for([{ weak: 31 }, { disagree: 31 }])('stops that end at the first ambiguous pair %j', async (options) => {
+    const { at, solved } = await trial(options)
+    expect(solved.aligned.has(30)).toBe(true)
+    for (let q = 31; q < 40; q++) {
+      expect(solved.aligned.has(q)).toBe(false)
+      expect(at(q)[5]).toBeCloseTo(0, 8)
+    }
+    expect(solved.aligned.has(5)).toBe(true)
+  })
+
+  it('requires both an unsupported prediction and an unambiguous competing zoom in live playback', async () => {
+    for (const options of [{ live: false }, { steady: true }, { tied: true }]) {
+      const { at, measured } = await trial(options)
+      expect(measured).toEqual([])
+      expect(at(37)[5]).toBeGreaterThan(5)
+    }
+  })
+})
+
 describe('an isolated hold on an enlarged picture', () => {
   const grid = { width: 176, height: 144 }
   const trial = async (input: typeof grid | undefined, { fromMotion = -3.1, fromStill = -3.1, vote = [0.79, 0.98, 0.11, 0.04],

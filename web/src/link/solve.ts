@@ -604,17 +604,17 @@ const recheckHold = async <R>(ops: TrackOps<R>, lead: Kept<R>, source: Size) => 
 const dominant = (pair: TrackPair) => {
   const best = Math.max(...pair.supports)
   const k = pair.supports.indexOf(best)
-  if (k <= 0 || best < IDENTITY || pair.supports.some((v, j) => j !== k && v * 2 >= best)) return
+  if (k < 0 || best < IDENTITY || pair.supports.some((v, j) => j !== k && v * 2 >= best)) return
   return k
 }
 
 // The longer alignments can hide a wrong pick on one step and move the
 // error to its neighbour when fitted again. Test the pick itself.
 const recheckSteps = async <R>(ops: TrackOps<R>, lead: Kept<R>, pairs: TrackPair[], single: boolean) => {
-  const { model, states, regions, aligned, motions } = lead.solved
+  const { model, states, regions, aligned, motions, run } = lead.solved
   const { votes } = ops
   if (model !== 'translation' || aligned.size < TRACKS.CHAIN || !votes) return
-  const jobs: VoteJob<R>[] = []
+  const jobs: VoteJob<R>[] = [], rests: VoteJob<R>[] = []
   for (const [q, state] of states) {
     if (state === HOLD || aligned.has(q) || !regions.has(q)) continue
     const pick = lead.chain.picks.get(q)
@@ -622,13 +622,31 @@ const recheckSteps = async <R>(ops: TrackOps<R>, lead: Kept<R>, pairs: TrackPair
     const pair = pairs[q]!, k = dominant(pair)
     if (k === undefined || k === pick) continue
     const base = motions[q]!
+    if (k === 0) {
+      if (state === REDRAW && (run[q] === 0 || run[q + 1] === run.at(-1)) && !agrees(base, IDENTITY_MATRIX)) {
+        rests.push({ q, region: regions.get(q)!, m: IDENTITY_MATRIX, base })
+      }
+      continue
+    }
     const candidate = pair.matrices[k]!, m = project(candidate, model)
     if (!agrees(m, candidate) || agrees(base, m)) continue
     const step = shift(m)
     if (state === MOVE && maxAbs(sub(shift(base), step)) >= maxAbs(step)) continue
     jobs.push({ q, region: regions.get(q)!, m, base })
   }
-  if (!jobs.length) return
+  if (!jobs.length && !rests.length) return
+
+  // Extending the curve past its measured moves can start a pan backwards
+  // or keep it moving after it stops. Confirm rest on the lead itself.
+  const held = new Set<number>()
+  if (rests.length) {
+    const found = await ops.measure(rests.map(({ q, region, m }) => ({ q, region, init: m, span: 1 })), model)
+    const answers = await votes(rests, rests.length)
+    rests.forEach(({ q }, i) => {
+      const [prior, still, closer] = answers[i]!
+      if (still! >= 0.5 && still! > prior! && closer! < 1 / 3 && maxAbs(shift(found[i]!)) < 0.25) held.add(q)
+    })
+  }
 
   // A guess can point the wrong way entirely. A turn must beat both the
   // guess and standing still on the lead's region, even if another track saw it.
@@ -646,14 +664,14 @@ const recheckSteps = async <R>(ops: TrackOps<R>, lead: Kept<R>, pairs: TrackPair
         (states.get(job.q) === MOVE ? closer! < 0.5 : moving.has(job) && closer! < 1 / 3)
     })
   }
-  const chosen = await choose(jobs, 0)
-  if (!chosen.length) return
+  const chosen = jobs.length ? await choose(jobs, 0) : []
+  if (!chosen.length && !held.size) return
 
   // The same extrapolation can also miss a small step on either side of a turn.
   const beside = new Set<number>()
   for (const { q } of chosen) if (states.get(q) === REDRAW) {
     for (const i of [q - 1, q + 1]) {
-      if (states.get(i) === REDRAW && regions.has(i) && dominant(pairs[i]!) === undefined) beside.add(i)
+      if (states.get(i) === REDRAW && !held.has(i) && regions.has(i) && !dominant(pairs[i]!)) beside.add(i)
     }
   }
   if (beside.size) {
@@ -667,6 +685,10 @@ const recheckSteps = async <R>(ops: TrackOps<R>, lead: Kept<R>, pairs: TrackPair
     if (next.length) chosen.push(...await choose(next, 0.1))
   }
   const changed = motions.slice(), checked = new Map(states)
+  for (const q of held) {
+    changed[q] = IDENTITY_MATRIX
+    checked.set(q, HOLD)
+  }
   for (const { q, m } of chosen) {
     changed[q] = m
     checked.set(q, MOVE)
@@ -692,7 +714,7 @@ const recheckZoom = async <R>(ops: TrackOps<R>, lead: Kept<R>, pairs: TrackPair[
   let left = false, right = false
   for (const [c, pair] of pairs.entries()) {
     const k = dominant(pair)
-    if (k === undefined || pair.models[k] !== model) return
+    if (!k || pair.models[k] !== model) return
     if (lead.chain.picks.has(c) && lead.chain.picks.get(c) !== k) return
     const m = pair.matrices[k]!
     seeds.push(m.map((x, i) => IDENTITY_MATRIX[i]! + (x - IDENTITY_MATRIX[i]!) / stride))

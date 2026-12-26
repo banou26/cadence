@@ -12878,3 +12878,27 @@ a quarter pixel off. The old path guessed 10.30 up. The new one gives
 6.02 left and 1.99 down. At pair 14 in Youjo Senki II 02 at 18:58,
 the guess is closer on 50.9% of the points either explains. The
 alternative fails the vote and the track stays as it was.
+
+## A guessed step at the end of a rest, 27 December 2026
+
+In Wistoria S2 05 at 4:06.872, the curve through the first measured
+steps extended backwards into a rest. It predicted 2.51 px left and
+2.07 down at pair 23, just before a move in the other direction.
+Phase correlation on 59 of 82 tiles and alignment put the painting
+within 0.01 px of rest at the centre. The residual was 5.53 codes,
+5.99 at the best quarter-pixel offset and 9.40 at the guessed step.
+On the track's region, rest explained 67.6% of the distinguishable
+points and the guess 56.2%. Only 14.7% of the points either explained
+favoured the guess. The raw share alone misses this rest at 75%.
+At the next step the film moves 2.42 right and 2.03 up. The player
+keeps this move. Outputs 59 and 60 now have zero displacement in place
+of 1.14 and 0.34 px. The six holds for the edge stay where they were.
+
+Death Note 09 at 8:15.537 had the same error at the other end.
+All 31 usable tiles agreed on a stop at pair 106. Alignment gave
+0.01 px left and 0.04 down, with a residual of 0.98 codes against
+1.18 a quarter pixel off and 6.15 for the guess of 1.21 right and
+1.80 down. There was no reversal reading at this change. Stillness
+explained all the distinguishable points, with 7% favouring the guess.
+Outputs 267 and 269 moved 1.08 and 1.16 px. Both now stay in place.
+The short step before the stop still moves. All 270 outputs stay approved.

@@ -277,6 +277,62 @@ describe('a stepped camera whose turn was inferred as a redraw', () => {
   })
 })
 
+describe('a resting drawing at either end of a camera move', () => {
+  const trial = async ({ stepped = true, motion = 0.04, support = 0.3, prior = 0.56, still = 0.68, closer = 0.15 } = {}) => {
+    const qs = Array.from({ length: 14 }, (_, q) => q)
+    const guess = (q: number) => q === 4 || q === 8 || q === 13
+    const chain = {
+      states: new Map(qs.map((q) => [q, q < 4 ? 'hold' as const : guess(q) ? 'redraw' as const : 'move' as const])),
+      picks: new Map(qs.filter((q) => q >= 4 && !guess(q)).map((q) => [q, 1])),
+      regions: new Map(qs.map((q) => [q, 40 + q])),
+    }
+    const pairs = qs.map((q) => ({
+      matrices: [T(0), T(4)], models: ['identity', 'translation'], supports: guess(q) ? [support, 0.02] : [0, 0.3],
+    }))
+    const checked: number[] = []
+    const ops: TrackOps<number> = {
+      ...unused,
+      measure: async (jobs) => jobs.map(({ q, region, init }) => {
+        if (init[2] !== 0) return init
+        expect(region).toBe(40 + q)
+        return T(motion)
+      }),
+      vote: async () => [0, 1, 0, 0.05],
+      votes: async (jobs) => jobs.map(({ q, m, base, region }) => {
+        if (!base) return [0, 1, 0, 1]
+        checked.push(q)
+        expect(region).toBe(40 + q)
+        expect(m).toEqual(T(0))
+        expect(base[2]).toBeCloseTo(4)
+        return [prior, still, closer, 0.12]
+      }),
+      search: async () => null, redrawnShare: async () => 0, refined: async (_q, _r, m) => m,
+    }
+    const { kept } = await estimateOf(ops, pairs, [chain], [{ support: 0.2, rigid: true }], 1, 15, { stepped })
+    const { matrices, solved } = kept[0]!
+    return { checked, solved, at: (q: number) => matrices[q + 1]![2]! - matrices[q]![2]! }
+  }
+
+  it('restores only the first and last guesses, including one beyond a long rest', async () => {
+    const { checked, solved, at } = await trial()
+    expect(checked).toEqual([4, 13])
+    for (const q of [4, 13]) {
+      expect(at(q)).toBe(0)
+      expect(solved.states.get(q)).toBe('hold')
+    }
+    for (const q of [5, 8, 12]) expect(at(q)).toBeCloseTo(4)
+    expect(solved.states.get(8)).toBe('redraw')
+  })
+
+  it('requires a dominant identity, a regional vote and a direct match within a quarter pixel', async () => {
+    for (const opts of [{ stepped: false }, { support: 0.04 }, { prior: 0.68 }, { still: 0.49, prior: 0.2 }, { closer: 1 / 3 }, { motion: 0.25 }]) {
+      const { at, checked } = await trial(opts)
+      expect(checked).toEqual('stepped' in opts || 'support' in opts ? [] : [4, 13])
+      for (const q of [4, 8, 13]) expect(at(q)).toBeCloseTo(4)
+    }
+  })
+})
+
 describe('a zoom whose track runs out before the painting stops', () => {
   const step = (dy: number) => S(0.996, 0, 3, dy + 2.16)
   const stride = 4

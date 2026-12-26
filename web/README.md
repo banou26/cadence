@@ -143,6 +143,8 @@ come at the same times of the film.
 
 | Case | Source time | What must hold |
 | --- | --- | --- |
+| `wistoria-rest` | 4:06.872 | Keep the opening rest through pair 23. Start moving on pair 24 and keep the same six edge holds. |
+| `note-rest` | 8:15.537 | Keep the last drawing in place on pair 106 as the camera slows to a stop. All 270 outputs stay approved. |
 | `youjo-turn` | 8:50.322 | The camera turns down at pair 15 between two upward steps. Check all three against the film and deliver all 120 outputs. |
 | `wistoria-turn` | 4:22.012 | Follow two changes of direction, including the smaller steps on either side. Check six steps and all 338 outputs. |
 | `slime-turn` | 3:24.037 | Keep the quick change of direction at pair 5 between two different upward moves. All 35 outputs stay approved. |

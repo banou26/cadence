@@ -24,6 +24,12 @@ type Scene = {
 
 // Original timestamps in ms. Only the test knows which shot to look for.
 const cases: Scene[] = [
+  { id: 'wistoria-rest', start: 246872, end: 248623, mode: 'Auto', outputs: 105, held: [72, 74, 77, 79, 82, 84], sourceOriginMs: 0,
+    sha256: 'feb95c7f73f7f1e0faa295fd1f8b332fbceba1f357ea98089aec2fa1f286d965',
+    check: { steps: [[23, 0, 0], [24, 2.42, -2.03]] } },
+  { id: 'note-rest', start: 495537, end: 500041, mode: 'Auto', outputs: 270, sourceOriginMs: 0,
+    sha256: '65a5921ffc3ba8ea3b4029c1aa9ebfbff9c642a67e0c17bd391912553badd83f',
+    check: { steps: [[104, 1.15, 1.70], [106, 0, 0]] } },
   { id: 'youjo-turn', start: 530322, end: 532323, mode: 'Auto', outputs: 120, sourceOriginMs: 0,
     sha256: '5cb93debba7b3c7a6940c43091cbfdf881c2b8be6cf6d6dda11ed6b4643b3b09',
     check: { steps: [[13, -0.44, -4.50], [15, 0.20, 2.09], [18, -0.07, -1.04]] } },

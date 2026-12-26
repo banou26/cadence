@@ -1523,9 +1523,19 @@ on at least a tenth of that region as well as the same disagreement with
 the old step and both votes. Never extend the search from these additional
 measurements.
 
-Fit all such changes together as moves. Each must align directly and the fitted step
-must still agree with the new translation. Use the fit only if it also
-passes the usual track checks. The colour and output checks follow unchanged.
+Stillness can also dominate a guess at the first or last step of the
+track, including after an opening rest or before a closing one. Require
+the same margin over all candidates, a guess of at least one pixel and
+direct alignment from rest within a quarter pixel on both axes. On the
+lead's region, stillness must explain at least half the distinguishable
+points and more than the guess does. Of those explained by either,
+fewer than a third may favour the guess. Restore the hold before fitting.
+Keep the other guesses inside the move out of this test.
+
+Fit the confirmed holds and moves together. Each new move must align
+directly and the fitted step must still agree with the new translation.
+Use the fit only if it passes the usual track checks. The colour and
+output checks follow unchanged.
 
 A region that loses the painting during a zoom can carry its last speed through
 a long run of presumed redraws. In live analysis only, check the leading similarity

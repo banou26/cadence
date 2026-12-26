@@ -426,7 +426,9 @@ stops the worker, closes queued bitmaps, removes listeners and hides the canvas.
 - In a pan that moves every two or three drawings, a change of pose can
   pull the camera sideways. A change of direction can also look like a
   new pose. Cadence rechecks doubtful steps on the same part of the
-  picture and keeps each drawing on its original timing.
+  picture and keeps each drawing on its original timing. If the film
+  confirms a rest where the camera was expected to start or finish
+  moving, the drawing stays in place.
 - When a zoom changes speed and the tracker loses the painting, Cadence can
   measure adjacent drawings again over the whole picture. This requires one
   clearly dominant zoom. The recovered move ends where the drawings no longer

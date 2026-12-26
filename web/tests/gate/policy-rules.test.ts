@@ -123,6 +123,20 @@ describe('AUTO, the live player\'s checks on each change of drawing', () => {
     expect(decide({ count: F }, outs, all()).held).toEqual([])
   })
 
+  // Made again at each of 120 such changes, they took about 200 ms in one piece on a pan of 360 drawings (web/NOTES.md, 27 December 2026).
+  it('makes the running values again once for a run of changes taken back, however long it is', () => {
+    const trial = (last: number) => {
+      const into = Array.from({ length: last - 8 }, (_, i) => 9 + i)
+      const outs = shot(Object.fromEntries(into.map((n) => [n - (n % 2 ? 0.2 : 0.4), { drag: [40, 50] as [number, number] }])))
+      let reads = 0
+      outs[0] = { ...outs[0]!, counts: { ...zero, get 'carried blob'() { reads++; return 0 } } }
+      return { held: decide({ count: F }, outs, AUTO).held.length, reads }
+    }
+    const [short, long] = [trial(10), trial(16)]
+    expect([short.held, long.held]).toEqual([6, 18])
+    expect(long.reads).toBe(short.reads)
+  })
+
   // the frames held on a camera that steps on every `on`th frame, by how much of 50 motions goes back at the change into each
   const heldOn = (on: number | undefined, taken: Record<number, number>) => {
     const outs = shot(Object.fromEntries(Object.entries(taken).map(([n, b]) => [Number(n) - (Number(n) % 2 ? 0.2 : 0.4), { drag: [b, 50] as [number, number] }])))

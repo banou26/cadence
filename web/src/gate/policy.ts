@@ -323,6 +323,8 @@ const attemptOf = ({ count, tau = 0, tracks, lead = 0 }: Judging, outputs: reado
   }
   // made_up's `gone`, `put` and `unshow`: outputs shown so far are held now, in order
   const unshow = (gone: typeof shown, check: Held['check'], why: string) => {
+    // In a run of changes taken back only the first has anything to take away, and the values below cost 2 ms on a long shot.
+    if (!gone.length) return
     for (const x of gone) hold({ k: x.k, t: x.t, check, why, row: x.row })
     shown = shown.filter((x) => !gone.includes(x))
     rows = shown.map((x) => x.row)

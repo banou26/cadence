@@ -137,6 +137,21 @@ const cases: Scene[] = [
  * still have to come at the same times of the film. */
 export const SPEED = Number(process.env.CADENCE_SPEED ?? 1)
 
+/** Select suites for an installed player. An empty list runs every default case, undefined skips that suite. */
+export const installedChecks = (args: string[]) => {
+  const only = args[0]?.startsWith('--') ? args[0] : undefined
+  if (only && !['--player', '--sizes', '--scenes'].includes(only)) throw new Error('Unknown check ' + only)
+  const [root, clip, engine = 'chromium', ...ids] = args.slice(only ? 1 : 0)
+  if (!root || !clip) throw new Error('Pass the built example directory and ' + (only === '--scenes' ? 'the private scene directory.' : 'the synthetic live.mkv from clip.py.'))
+  if (engine !== 'chromium' && engine !== 'webkit') throw new Error('Choose chromium or webkit.')
+  if (only === '--player' && ids.length) throw new Error('The player check takes no case IDs.')
+  return {
+    root, clip, engine, player: !only || only === '--player',
+    sizes: only === '--sizes' ? ids : only ? undefined : [],
+    scenes: !only || only === '--scenes' ? ids : undefined,
+  }
+}
+
 declare global {
   interface Window {
     scenePlans?: Extract<Output, { type: 'plans' }>

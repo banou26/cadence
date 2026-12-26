@@ -76,6 +76,10 @@ The check opens the built app, supplies only the generated file, seeks beyond th
 checks the pictures, mode switches and playback buffer, revisits the buffered ending, and plays again without WebGPU.
 It rejects any request for video or analysis data. Only the checker knows when the synthetic pans start.
 
+To run just this player check, use `npm run test:player -- --player ../examples/media-player "$clip"`
+under the same cap. This exits after the live and fallback checks. Run the sizes and saved scenes
+separately with `test:sizes` and `test:scenes` when distributing them across machines.
+
 The installed check also generates short versions of the synthetic pan from 176 by 144
 through UHD, including both 480-line and 576-line anamorphic video. It verifies the
 output dimensions, aspect ratio, all 150 delivered pictures and one continuous visible

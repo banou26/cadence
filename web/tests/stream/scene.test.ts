@@ -6,7 +6,22 @@ import { join } from 'node:path'
 import { expect, it } from 'vite-plus/test'
 import { append, frameOffset, intervalOf, windowOf } from '../../src/stream/window.ts'
 import { readScene, saveScene, videoEnd } from '../../tools/scene.ts'
-import { checkArchive, checkPan, checkPlayback, checkScenes, sourceTimeline } from './scenes.ts'
+import { checkArchive, checkPan, checkPlayback, checkScenes, installedChecks, sourceTimeline } from './scenes.ts'
+
+it('can run the player alone without starting the size or private clip checks', () => {
+  const args = ['app', 'live.mkv', 'chromium']
+  expect(installedChecks(['--player', ...args])).toEqual({
+    root: 'app', clip: 'live.mkv', engine: 'chromium', player: true, sizes: undefined, scenes: undefined,
+  })
+  expect(installedChecks(['app', 'live.mkv'])).toMatchObject({ engine: 'chromium', player: true, sizes: [], scenes: [] })
+  expect(installedChecks([...args, 'pan'])).toMatchObject({ player: true, sizes: [], scenes: ['pan'] })
+  expect(installedChecks(['--sizes', ...args, 'hd'])).toMatchObject({ player: false, sizes: ['hd'], scenes: undefined })
+  expect(installedChecks(['--scenes', 'app', 'clips', 'webkit', 'pan'])).toMatchObject({
+    player: false, clip: 'clips', engine: 'webkit', sizes: undefined, scenes: ['pan'],
+  })
+  expect(() => installedChecks(['--player', ...args, 'pan'])).toThrow(/case/)
+  expect(() => installedChecks(['--unknown', ...args])).toThrow(/Unknown/)
+})
 
 it('keeps the source drawing times after a short clip is rebased to zero', () => {
   const track = { id: 1, timescale: 90000, config: { codec: 'avc1' }, defaults: { flags: 0, size: 0, duration: 0 }, lengthSize: 4 }

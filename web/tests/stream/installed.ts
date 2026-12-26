@@ -9,15 +9,11 @@ import { homedir } from 'node:os'
 import { resolve } from 'node:path'
 import { chromium, webkit } from 'playwright'
 import { selectVideo } from '../../tools/select-video.ts'
-import { checkScenes } from './scenes.ts'
+import { checkScenes, installedChecks } from './scenes.ts'
 import { checkSizes } from './sizes.ts'
 
-const scenesOnly = process.argv[2] === '--scenes'
-const sizesOnly = process.argv[2] === '--sizes'
-const [root, clip, engine = 'chromium', ...ids] = process.argv.slice(scenesOnly || sizesOnly ? 3 : 2)
-if (!root || !clip) throw new Error('Pass the built example directory and ' + (scenesOnly ? 'the private scene directory.' : 'the synthetic live.mkv from clip.py.'))
+const { root, clip, engine, player, sizes, scenes } = installedChecks(process.argv.slice(2))
 const cdp = process.env.CADENCE_RIG_CDP
-if (engine !== 'chromium' && engine !== 'webkit') throw new Error('Choose chromium or webkit.')
 if (cdp && engine !== 'chromium') throw new Error('The desktop rig provides Chromium only.')
 if (process.platform === 'linux' && !cdp) throw new Error('On Linux run the check through rig/run.sh.')
 
@@ -204,16 +200,18 @@ try {
     : engine === 'webkit' ? await webkit.launch({ headless: true })
     : await chromium.launch({ channel: 'chromium', headless: true, args: ['--mute-audio'] })
   const context = browser.contexts()[0] ?? await browser.newContext()
-  if (!scenesOnly && !sizesOnly) {
+  if (player) {
     for (const fallback of [false, true]) {
       const page = await context.newPage()
       try { await check(page, address, fallback) } finally { await page.close() }
     }
   }
-  if (!scenesOnly) await checkSizes(context, address, resolve(clip), sizesOnly ? ids : [])
-  const local = resolve(homedir(), '.local/share/cadence/regressions')
-  const directory = scenesOnly ? clip : process.env.CADENCE_CLIPS ?? (existsSync(local) ? local : undefined)
-  if (!sizesOnly && directory) await checkScenes(context, address, directory, ids)
+  if (sizes) await checkSizes(context, address, resolve(clip), sizes)
+  if (scenes) {
+    const local = resolve(homedir(), '.local/share/cadence/regressions')
+    const directory = player ? process.env.CADENCE_CLIPS ?? (existsSync(local) ? local : undefined) : clip
+    if (directory) await checkScenes(context, address, directory, scenes)
+  }
 } finally {
   server.kill()
   await stopped

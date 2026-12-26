@@ -124,6 +124,83 @@ describe('a shot of many motions', () => {
   })
 })
 
+describe('a stepped pan with competing measurements', () => {
+  const trial = async ({ stepped = true, stronger = 0.25, vote = 0.12, verified = true, follows = 0.98, prior = 0.7,
+    sideways = 0.15, direct = false, scale = 1, other = false, inner = false, drift = false, redrawn = false } = {}) => {
+    const qs = Array.from({ length: 15 }, (_, i) => i)
+    const moves = (q: number) => inner || q % 2 === 1
+    const chain = {
+      states: new Map(qs.map((q) => [q, moves(q) ? 'move' as const : 'hold' as const])),
+      picks: new Map(qs.filter(moves).map((q) => [q, 1])),
+      regions: new Map(qs.map((q) => [q, q + 21])),
+    }
+    const alternative = S(scale, 0, sideways + 959.5 * (1 - scale), 8 + 539.5 * (1 - scale))
+    const pairs = qs.map((q) => ({ matrices: [T(0), T(q === 5 ? 3.5 : 0, 8), alternative],
+      models: ['identity', 'translation', scale === 1 ? 'translation' : 'similarity'],
+      supports: [0.01, q === 5 ? 0.02 : 0.2, q === 5 ? stronger : 0.01] }))
+    const votes: VoteJob<number>[] = []
+    const ops: TrackOps<number> = {
+      ...unused,
+      measure: async (jobs) => jobs.map(({ q, span, init }) => {
+        if (drift && votes.length && q <= 5 && q + span > 5) return T(init[2]! + 0.99 + 0.05 * init[5]!, init[5])
+        if (span !== 1 || q !== 5 || direct) return init
+        return verified || !votes.length ? T(0.15, 8) : T(4, 8)
+      }),
+      holds: async () => 1, refined: async (_q, _r, m) => m, redrawnShare: async () => redrawn && votes.length ? 0.25 : 0,
+      votes: async (jobs) => {
+        votes.push(...jobs)
+        return jobs.map(() => [prior, follows, vote, 0.25])
+      },
+    }
+    const options = { most: 8, stepped, mayJoin: () => false }
+    const chains = other ? [chain, chain] : [chain]
+    const { kept } = await estimateOf(ops, pairs, chains, chains.map(() => ({ support: 0.14, rigid: true })), 1, 16, options)
+    const { matrices, solved } = kept[0]!
+    return { step: matrices[6]![2]! - matrices[5]![2]!, votes, aligned: solved.aligned.has(5), holds: track.runs(kept[0]!.track) }
+  }
+
+  it('measures the dominant candidate on the same region and preserves every hold', async () => {
+    const original = await trial({ stepped: false })
+    expect(original.step).toBeCloseTo(3.5, 6)
+    expect(original.votes).toEqual([])
+    for (const scale of [1, 0.9995]) {
+      const { step, votes, aligned, holds } = await trial({ scale, vote: 0.36, follows: 0.75 })
+      expect(step).toBeCloseTo(0.15, 6)
+      expect(aligned).toBe(true)
+      expect(holds).toEqual(original.holds)
+      expect(votes).toHaveLength(1)
+      expect(votes[0]).toMatchObject({ q: 5, region: 26 })
+      expect(votes[0]!.base![2]).toBeCloseTo(3.5, 6)
+      expect(votes[0]!.m[2]).toBeCloseTo(0.15, 6)
+    }
+  })
+
+  it('keeps a directly measured turn and declines a tie, a different direction or a pan without holds', async () => {
+    for (const options of [{ direct: true }, { stronger: 0.04 }, { sideways: -9 }, { scale: 0.98 }, { inner: true }, { other: true }]) {
+      const { step, votes } = await trial(options)
+      expect(step).toBeCloseTo(3.5, 6)
+      expect(votes).toEqual([])
+    }
+  })
+
+  it('requires the region to favour the change and the new direct alignment to agree', async () => {
+    for (const options of [{ vote: 0.5 }, { verified: false }, { follows: 0.749 }, { prior: 0.98 }]) {
+      const { step, votes } = await trial(options)
+      expect(votes).toHaveLength(1)
+      expect(step).toBeCloseTo(3.5, 6)
+    }
+  })
+
+  it('keeps the original track if the joint fit moves too far or the redraw check fails', async () => {
+    for (const options of [{ drift: true }, { redrawn: true }]) {
+      const { step, votes, aligned } = await trial(options)
+      expect(votes).toHaveLength(1)
+      expect(step).toBeCloseTo(3.5, 6)
+      expect(aligned).toBe(false)
+    }
+  })
+})
+
 describe('a zoom whose track runs out before the painting stops', () => {
   const step = (dy: number) => S(0.996, 0, 3, dy + 2.16)
   const stride = 4

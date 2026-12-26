@@ -1495,6 +1495,24 @@ Keep insertion order for equal distances. If replacing all missing shares
 by either extreme gives the same decision, use it without measuring them.
 A step exactly at either threshold passes the texture check.
 
+On a live pan that steps between holds, the chain can pick a small moving detail
+at a change of drawing. Check only a single surviving translation track on
+consecutive pairs, after the joins, with at least three direct alignments and
+stepping detected before linking. Reconsider only a picked move beside a hold
+that failed direct alignment. Keep the holds, regions and support unchanged.
+
+Another candidate must explain at least 0.5% of the frame and more than twice
+as much as each alternative, including stillness. Its translation must agree
+with it at every corner within 1 px plus 5%, and disagree with the original
+step by at least that tolerance but less than the size of the new step.
+Compare the two on the track's own region. The new step must explain at least
+three quarters of the distinguishable points and more than the old one.
+Of the points either explains, fewer than half may favour the old one.
+
+Fit all such changes together. Each must align directly and the fitted step
+must still agree with the new translation. Use the fit only if it also
+passes the usual track checks. The colour and output checks follow unchanged.
+
 A region that loses the painting during a zoom can carry its last speed through
 a long run of presumed redraws. In live analysis only, check the leading similarity
 track after joining. It must have at least three direct matches, no detected stepping

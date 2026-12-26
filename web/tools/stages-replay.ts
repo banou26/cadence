@@ -278,7 +278,7 @@ export const replayShot = async (r: ShotRecord, plant = false): Promise<Replayed
     try {
       const fine = raw.has('fineSteps') ? get('fineSteps') : undefined
       const fullFrame = raw.has('zoomFrame') ? () => 'frame' : undefined
-      const est = await estimateOf(flushing, trackPairs, merged, rigid, stride, n, local ? { mayJoin, source: fine, fullFrame, most: MOST_MOVING } : {})
+      const est = await estimateOf(flushing, trackPairs, merged, rigid, stride, n, local ? { mayJoin, source: fine, fullFrame, stepped: raw.has('stepped'), most: MOST_MOVING } : {})
       tracks = est.tracks
       await compareRun()
       const value = { tracks: tracks.map(trackValue), tests: est.kept.map((k) => k.tests), held: est.held, identity: est.identity }

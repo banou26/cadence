@@ -601,6 +601,47 @@ const recheckHold = async <R>(ops: TrackOps<R>, lead: Kept<R>, source: Size) => 
   return (await checkedTrack(ops, lead.chain, solved, lead.track.support)).kept
 }
 
+const dominant = (pair: TrackPair) => {
+  const best = Math.max(...pair.supports)
+  const k = pair.supports.indexOf(best)
+  if (k <= 0 || best < IDENTITY || pair.supports.some((v, j) => j !== k && v * 2 >= best)) return
+  return k
+}
+
+// The longer alignments can hide a wrong pick on one step and move the
+// error to its neighbour when fitted again. Test the pick itself.
+const recheckSteps = async <R>(ops: TrackOps<R>, lead: Kept<R>, pairs: TrackPair[]) => {
+  const { model, states, regions, aligned, motions } = lead.solved
+  if (model !== 'translation' || aligned.size < TRACKS.CHAIN || !ops.votes) return
+  const jobs: VoteJob<R>[] = []
+  for (const [q, pick] of lead.chain.picks) {
+    if (states.get(q) !== MOVE || aligned.has(q) || !regions.has(q)) continue
+    if (states.get(q - 1) !== HOLD && states.get(q + 1) !== HOLD) continue
+    const pair = pairs[q]!, k = dominant(pair)
+    if (k === undefined || k === pick) continue
+    const base = motions[q]!
+    const candidate = pair.matrices[k]!, m = project(candidate, model)
+    if (!agrees(m, candidate) || agrees(base, m)) continue
+    const step = shift(m)
+    if (maxAbs(sub(shift(base), step)) >= maxAbs(step)) continue
+    jobs.push({ q, region: regions.get(q)!, m, base })
+  }
+  if (!jobs.length) return
+  const votes = await ops.votes(jobs, jobs.length)
+  const chosen = jobs.filter((_, i) => {
+    const [prior, follows, closer] = votes[i]!
+    return follows! >= 0.75 && follows! > prior! && closer! < 0.5
+  })
+  if (!chosen.length) return
+  const changed = motions.slice()
+  for (const { q, m } of chosen) changed[q] = m
+  const solved = await solveMotions(ops, { motions: changed, states, regions, model })
+  for (const { q, m } of chosen) {
+    if (!solved.aligned.has(q) || !agrees(mul(solved.matrices[q + 1]!, inverse(solved.matrices[q]!)), m)) return
+  }
+  return (await checkedTrack(ops, lead.chain, solved, lead.track.support)).kept
+}
+
 // A weak region can leave a zoom following its last step through many redraws.
 // Use a wider region only where the same zoom wins the entire shot and a full
 // interval of predictions disagrees with the motion measured across it.
@@ -614,9 +655,8 @@ const recheckZoom = async <R>(ops: TrackOps<R>, lead: Kept<R>, pairs: TrackPair[
   const seeds: Matrix[] = []
   let left = false, right = false
   for (const [c, pair] of pairs.entries()) {
-    const best = Math.max(...pair.supports)
-    const k = pair.supports.indexOf(best)
-    if (pair.models[k] !== model || best < IDENTITY || pair.supports.some((v, j) => j !== k && v * 2 >= best)) return
+    const k = dominant(pair)
+    if (k === undefined || pair.models[k] !== model) return
     if (lead.chain.picks.has(c) && lead.chain.picks.get(c) !== k) return
     const m = pair.matrices[k]!
     seeds.push(m.map((x, i) => IDENTITY_MATRIX[i]! + (x - IDENTITY_MATRIX[i]!) / stride))
@@ -679,16 +719,18 @@ const recheckZoom = async <R>(ops: TrackOps<R>, lead: Kept<R>, pairs: TrackPair[
  * check even when the motion fit would allow them to join. On an enlarged live picture the source
  * dimensions allow one disputed hold on the leading track to be measured again before the colour checks.
  * For a live zoom the whole frame can confirm the motion where the track ran out of measurements.
+ * For a single stepped pan a dominant alternative can replace an unconfirmed step on the same region.
  * Once more than `most` tracks move apart it ends and gives them unjoined, more than `most`, so that the caller refuses
  * the shot by their number: the chains after the end were never solved. (A join solves a track again and can make it like
  * a third, so joins could have brought a few of these shots back under the limit. They are refused all the same.) */
 export const estimateOf = async <R>(
   ops: TrackOps<R>, pairs: TrackPair[], merged: Chain<R>[], rigid: { support: number, rigid: boolean }[], stride: number, n: number,
-  { log, mayJoin, source, fullFrame, most = Infinity }: {
+  { log, mayJoin, source, fullFrame, stepped, most = Infinity }: {
     log?: { kept: { chain: number | [number, number], ok: boolean, tests: Kept<R>['tests'] }[], alike: { i: number, j: number, alike: boolean }[] },
     mayJoin?: (a: Track, b: Track) => boolean,
     source?: Size,
     fullFrame?: () => R,
+    stepped?: boolean,
     most?: number,
   } = {},
 ) => {
@@ -710,9 +752,12 @@ export const estimateOf = async <R>(
     log?.kept.push({ chain: [i, j], ok: !!r.kept, tests: r.tests })
     return r.kept
   }, log?.alike)
-  if (kept.length && (stride === 1 ? source : fullFrame && !over())) {
+  if (kept.length && kept.length <= most && (source || fullFrame || stepped)) {
     const lead = kept.reduce((a, b) => b.track.support > a.track.support ? b : a)
-    const fixed = stride === 1 ? await recheckHold(ops, lead, source!) : await recheckZoom(ops, lead, pairs, stride, fullFrame!)
+    let fixed
+    if (stride > 1 && fullFrame) fixed = await recheckZoom(ops, lead, pairs, stride, fullFrame)
+    else if (stride === 1 && stepped && kept.length === 1) fixed = await recheckSteps(ops, lead, pairs)
+    else if (stride === 1 && source) fixed = await recheckHold(ops, lead, source)
     if (fixed) kept[kept.indexOf(lead)] = fixed
   }
   const held = heldPairs(kept, pairs.length, stride)

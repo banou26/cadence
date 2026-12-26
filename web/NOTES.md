@@ -12809,3 +12809,35 @@ of detail the first drawing fits a half share each of the next drawing in
 place and one step away at 3.70 codes, against 5.45 for the best single
 position along the step. The next pair prefers the full move. There is no
 evidence of a repeated drawing here and the rule leaves the shot alone.
+
+## A vertical pan that stepped sideways, 27 December 2026
+
+In Megami 05 at 6:26.261 the painting moves on 38 of 83 pairs. The other
+45 repeat a drawing. At pair 51 the chain picked a motion supported by
+1.14% of the frame. The strongest candidate had 34.06%. Direct alignment
+rejected the pick, but the fit across several drawings still put the step
+4.05 px right and 6.90 down. Between outputs 129 and 130 the painting
+jumped 2.94 px left.
+
+Phase correlation on tiles and direct alignment of the source put the
+centre 0.18 px right and 7.46 down. 81 of 98 tiles agreed. The residual
+was 3.02 codes, 3.20 at the best quarter-pixel offset and 8.32 at the
+old step. The left, middle and right thirds also agreed on a horizontal
+step under a quarter pixel at the median. All 84 decoded pictures of the
+saved clip matched the episode. Its first frame is 9169, so replay needs
+the film's original time origin.
+
+Checking the fitted path alone missed a bad pick whose error moved to
+a neighbouring step when the track was fitted again. Comparing the picks
+on the original regions gave seven changes, all confirmed directly.
+At pair 51 the fitted step is now 0.15 px right and 7.39 down. Across
+the 38 steps, four errors over one pixel at the centre became none.
+The largest error fell from 3.92 to 0.20 px. The largest sideways step
+between displayed pictures at these changes fell from 2.98 to 0.19 px.
+
+The same 45 pairs hold. All 210 outputs were approved. The comparison
+with the film covered all 168 in-between pictures and all 39 moved
+pictures at whole source instants. The largest patch was three pixels
+inside and five at the edge in a 15 by 15 window. The installed player
+checks the four steps at pairs 10, 47, 51 and 81. It caught the old
+error at pair 10 and passed on Chromium, WebKit and the RTX 5090.

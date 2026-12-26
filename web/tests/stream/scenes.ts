@@ -24,6 +24,9 @@ type Scene = {
 
 // Original timestamps in ms. Only the test knows which shot to look for.
 const cases: Scene[] = [
+  { id: 'megami-tilt', start: 386261, end: 389764, mode: 'Auto', outputs: 210, sourceOriginMs: 0,
+    sha256: 'a4d101eb590436fc65d2b2f4d7972a12de80f6008017286e97785079f6839a2b',
+    check: { steps: [[10, 1.38, 8.07], [47, 0.11, 8.74], [51, 0.18, 7.46], [81, -0.5, 10.4]] } },
   { id: 'mushoku-step', start: 1273732, end: 1277486, mode: 'Auto', outputs: 225,
     held: [87, 88, 89, 90, 91, 92, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 109, 111, 112],
     sha256: '75296587af0d7d7b932bdbeb192034bdf20f08fa807880d4c8b4e9e2c155ffbf' },

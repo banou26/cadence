@@ -143,6 +143,7 @@ come at the same times of the film.
 
 | Case | Source time | What must hold |
 | --- | --- | --- |
+| `megami-tilt` | 6:26.261 | The camera must match the film within one pixel at the centre on four steps between holds. All 210 outputs stay approved. |
 | `mushoku-step` | 21:13.732 | A change of pose must leave outputs 111 and 112 on the source drawing. Check every hold in the 225 outputs. |
 | `tongari-start` | 10:05.397 | The first two outputs keep their drawings before the camera picks up speed. Check every hold in the 165 outputs. |
 | `youjo-end` | 8:03.817 | Only the last two outputs of the 123 stay on their drawings. |

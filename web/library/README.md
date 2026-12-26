@@ -423,6 +423,9 @@ stops the worker, closes queued bitmaps, removes listeners and hides the canvas.
   Shots beyond that track limit and incomplete shots
   stay original. Checking resumes at the next shot. Unsupported formats stay original.
   Slow hardware can leave more shots original. WebGPU availability alone cannot guarantee 60 fps.
+- In a pan that moves every two or three drawings, a change of pose can
+  pull the camera sideways. Cadence can remeasure the step on the same
+  part of the picture, keeping each drawing on its original timing.
 - When a zoom changes speed and the tracker loses the painting, Cadence can
   measure adjacent drawings again over the whole picture. This requires one
   clearly dominant zoom. The recovered move ends where the drawings no longer

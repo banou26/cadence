@@ -351,10 +351,11 @@ pixels. It can compare a 160 by 90 grid from the video and the checked picture u
 per pan between interruptions. These samples also stay local and are discarded immediately.
 
 `onEvent` reports `ready` with the decoder, `shot` with the interval in seconds and default decision,
-or `original` with a fallback reason. When the graphics card failed, for example because other programs
-filled its memory, Cadence starts afresh ten seconds later with the next fragment that arrives, and
-reports `ready` again. Each further failure doubles that time until the next `run`. What the video itself
-rules out stays original. A positive decision can refer to a future shot. For each shot
+or `original` with a fallback reason, which holds until the next `ready`. When the graphics card failed,
+for example because other programs filled its memory, Cadence starts afresh ten seconds later with the
+next fragment that arrives. What was buffered by then stays original. Each further failure doubles that
+time until the next `run`. Packets that Cadence cannot convert, for example at another frame rate, keep
+the original until then. A positive decision can refer to a future shot. For each shot
 `outputs` is the number of planned pictures, `held` is the number kept original and `heldOutputs`
 gives their zero-based positions within that shot. Shots without an Auto plan have zero outputs. Changing
 settings leaves these events and the Auto counters unchanged. `cadence.destroy()`

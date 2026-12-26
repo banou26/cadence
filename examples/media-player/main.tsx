@@ -209,7 +209,10 @@ const Playback = ({ source }: { source: RemuxerInput }) => {
       cadence: attachCadence({
         video, canvas, workerUrl, decoderUrl, ...settings,
         onEvent(event) {
-          if (event.type === 'ready') state.decoder = event.decoder === 'wasm' ? 'WebAssembly' : 'WebCodecs'
+          if (event.type === 'ready') {
+            state.decoder = event.decoder === 'wasm' ? 'WebAssembly' : 'WebCodecs'
+            state.reason = undefined
+          }
           if (event.type === 'original') state.reason = event.reason
         },
       }),

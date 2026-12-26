@@ -1310,6 +1310,20 @@ describe('Cadence attached to a host player', () => {
     expect(r.workers).toHaveLength(6)
   })
 
+  it('keeps the worker of a run that the host starts on hearing of the failure', () => {
+    let now = 5000
+    vi.spyOn(performance, 'now').mockImplementation(() => now)
+    const r = rig()
+    r.start()
+    vi.spyOn(r.events, 'push').mockImplementationOnce(() => { r.c.onOutput({ type: 'run', from: 90, pts: 80 }); return 0 })
+    r.workers[0]!.onmessage({ data: { type: 'original', reason: 'Out of memory' } })
+    expect(r.workers).toHaveLength(2)
+    now += 1e9
+    r.c.onOutput({ type: 'fragment', data: new ArrayBuffer(1) })
+    expect(r.workers).toHaveLength(2)
+    r.c.destroy()
+  })
+
   it.for(['refused', 'too much waiting', 'emptied'])('leaves the original on screen for good when the video is %s', (why) => {
     let now = 5000
     vi.spyOn(performance, 'now').mockImplementation(() => now)

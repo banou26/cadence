@@ -289,8 +289,12 @@ export const attachCadence = ({
     worker = undefined
     pending = 0
   }
-  const fallback = (reason: string) => {
+  const fallback = (reason: string, again = false) => {
     stop()
+    if (again) {
+      restartAt = performance.now() + restartAfter
+      restartAfter *= 2
+    }
     if (!closed) say({ type: 'original', reason })
   }
   const send = (m: Input, transfer: Transferable[] = []) => {
@@ -802,15 +806,8 @@ export const attachCadence = ({
       if (m.type === 'surface') { match?.surface(m.time, m.grid); return }
       if (m.type === 'origin') { zero = m.time; return }
       if (m.type === 'received') { pending -= m.bytes; return }
-      if (m.type === 'original') {
-        fallback(m.reason)
-        // The card can be full for a moment, or gone while its driver starts again.
-        if (!('final' in m)) {
-          restartAt = performance.now() + restartAfter
-          restartAfter *= 2
-        }
-        return
-      }
+      // The card can be full for a moment, or gone while its driver starts again.
+      if (m.type === 'original') { fallback(m.reason, !('final' in m)); return }
       if (m.type === 'shot') {
         if (!m.piece || m.piece.index === 0) { totals.shots++; approved = false }
         if (m.piece) totals.pieces++
@@ -830,9 +827,8 @@ export const attachCadence = ({
     if (closed || protectedStream) return
     if (video.mediaKeys) return protect()
     try {
-      if (o.type === 'init' || o.type === 'run') restartAfter = RESTART
       // A worker that joins a run on the way begins at the next keyframe, as after a seek.
-      else if (o.type === 'fragment' && performance.now() >= restartAt) start(offset, video.currentTime)
+      if (o.type === 'fragment' && performance.now() >= restartAt) start(offset, video.currentTime)
       if (o.type === 'init') {
         stop()
         init = undefined
@@ -840,8 +836,10 @@ export const attachCadence = ({
         colour = undefined
         if (o.data.byteLength > MAX_PENDING) return fallback('The video header is too large.')
         init = o.data.slice(0)
-      } else if (o.type === 'run') start(o.pts, o.from, o.bufferedEnd)
-      else if (worker && o.type === 'buffered-end') retained?.confirm(o)
+      } else if (o.type === 'run') {
+        restartAfter = RESTART
+        start(o.pts, o.from, o.bufferedEnd)
+      } else if (worker && o.type === 'buffered-end') retained?.confirm(o)
       else if (worker && o.type === 'fragment') {
         if (o.data.byteLength + pending > MAX_PENDING) return fallback('Analysis could not keep up with incoming video.')
         if (retained && o.data.byteLength + pending + retained.bytes() > MAX_PENDING) retained.cancel()

@@ -1103,9 +1103,10 @@ a fallback adapter or a lost device leaves the original video in control.
 Never repeat a display request or reuse results after a device loss.
 Such a failure ends the worker. The page starts a new one ten seconds later, with
 the next fragment that arrives, and doubles that time after each failure until the
-next run. The new worker gets the header, the timestamp offset and the video's first
-timestamp, nothing else, and begins at the next keyframe, as after a seek.
-An error in the video itself is final: no worker can do better.
+next run. The new worker begins at the next keyframe, as after a seek. It gets no
+packets from before, so what was buffered by then stays original.
+An error found while reading the packets, such as another frame rate, is final until
+the next run. Any other failure is tried again.
 
 **Source, measurement and display dimensions.** Read the visible sample counts from the
 video sample entry. Validate the identity track matrix, pixel aspect and track display

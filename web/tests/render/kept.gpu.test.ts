@@ -51,25 +51,26 @@ onBoth('a graphic that keeps its place over the moving picture', (power) => {
   })
 
   it('is doubted at a whole instant too, where a camera on twos lies between two drawings', async () => {
-    for (const o of await outputsOf({ twos: true, step: 4 }, [2, 3])) expect(o.doubted).toBeGreaterThan(BORDER)
+    for (const o of await outputsOf({ twos: true }, [2, 3])) expect(o.doubted).toBeGreaterThan(BORDER)
   })
 
   it('is doubted under a zoom that fills the frame and moves too little for the other checks', async () => {
-    const [o] = await outputsOf({ step: 0, zoom: 0.004, dark: [1, 3] }, [2.4])
+    const [o] = await outputsOf({ step: 0, zoom: 0.002, dark: [1, 3] }, [2.4])
     expect(o!.doubted).toBeGreaterThan(BORDER)
   })
 
   it('is doubted where the place it hides would change by over 16 codes', async () => {
-    // Both neighbours are darker, so nobody lends, and they differ by up to 31 or 82 codes. Of a step of 6 px 2.4 are made.
-    const doubtAt = async (light: number) => (await outputsOf({ dark: [1, 3], step: 6, sideways: true, fine: 0.25, light }, [2.4]))[0]!.doubted
-    expect(await doubtAt(0.9)).toBe(0)
-    expect(await doubtAt(0.5)).toBeGreaterThan(BORDER)
+    // Both neighbours are darker, so nobody lends, and they differ there by up to 30 or 34 codes. Half of that counts: 2 px of a step
+    // of 5 are made, 1.5 of them beyond half a pixel, and a step counts as 3.
+    const doubtAt = async (light: number) => (await outputsOf({ dark: [1, 3], step: 5, sideways: true, fine: 0.25, light }, [2.4]))[0]!.doubted
+    expect(await doubtAt(0.82)).toBe(0)
+    expect(await doubtAt(0.78)).toBeGreaterThan(BORDER)
   })
 
-  it('is doubted only for the part of the move beyond a pixel, up to which nobody sees an edge beside itself', async () => {
+  it('is doubted only for the part of the move beyond half a pixel, up to which an edge beside itself does not show', async () => {
     const doubtAt = async (step: number) => (await outputsOf({ dark: [1, 3], step, sideways: true }, [2.4]))[0]!.doubted
-    expect(await doubtAt(3)).toBe(0)
-    expect(await doubtAt(5)).toBeGreaterThan(BORDER)
+    expect(await doubtAt(1.2)).toBe(0)
+    expect(await doubtAt(3.5)).toBeGreaterThan(BORDER)
   })
 
   it('is doubted where the camera moves by over 24 pixels between two drawings, too far to tell what stands', async () => {
@@ -78,10 +79,11 @@ onBoth('a graphic that keeps its place over the moving picture', (power) => {
     expect(await doubtAt(25)).toBeGreaterThan(BORDER)
   })
 
-  it('is told from a finely drawn picture with grain by more than single pixels, which would doubt 49', async () => {
-    const [o] = await outputsOf({ fine: 2, grain: 4 }, [2.4])
-    expect(o!.doubted).toBeLessThan(36)
-    expect(o!.wrong).toBeLessThanOrEqual(BORDER)
+  it('is told from a finely drawn picture with grain by more than single pixels, which would doubt 93', async () => {
+    const [o] = await outputsOf({ fine: 2, grain: 6, step: 4.5, sideways: true }, [2.4])
+    expect(o!.doubted).toBeLessThan(50)
+    const [less] = await outputsOf({ fine: 2, grain: 4 }, [2.4])
+    expect(less!.wrong).toBeLessThanOrEqual(BORDER)
   })
 
   it.for([{ size: 4 / 3 }, { size: [9 / 16, 16 / 9] }] as const)('lends in a grainy picture larger than 1920 by 1080 either way as in the smaller one that the gate judges: %o', async ({ size }) => {
@@ -106,7 +108,7 @@ onBoth('a graphic that keeps its place over the moving picture', (power) => {
     }
     expect(dark!.lent).toBe(0)
     // With both dark, nobody lends to frame 2, and the output is doubted where the picture changes.
-    const [alone] = await outputsOf({ dark: [1, 3], step: 5 }, [2.4])
+    const [alone] = await outputsOf({ dark: [1, 3] }, [2.4])
     expect(alone!.lent).toBe(0)
     expect(alone!.doubted).toBeGreaterThan(BORDER)
     // In film grain a frame a little darker is told only over the whole zone: by single pixels it would lend 828.

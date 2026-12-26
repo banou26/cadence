@@ -235,7 +235,8 @@ Choose `mode` when attaching, or call `cadence.setMode(mode)` while playing.
 | `keep` | Interpolate verified camera moves despite independent motion, frame errors and shot error. This can move drawings that should stay still or show other artifacts. |
 
 You can also give `mode` or `setMode` an object. Each check accepts `'skip'` (original frame), `'shot'`
-(original shot) or `'keep'` (interpolate despite the warning). Omitted checks use `'skip'`. For example,
+(original shot) or `'keep'` (interpolate despite the warning). Omitted checks use `'skip'`. A picture beside a skipped one
+is skipped too where the picture would step back between them. For example,
 this keeps the original shot if it would tear a drawing and uses a more sensitive edge check.
 
 ```ts
@@ -272,9 +273,9 @@ shot average in force. Setting it to `'shot'` rejects the whole shot if any fram
 
 Independent motion is a separate measurement. Auto requires less than 3%, and less than 0.5% in a video of up
 to 960 pixels wide or 540 high, where thin lettering is too soft to be found. Credits, a caption, black bars
-or another graphic that stands still stays where it is while the picture moves behind it. An in-between picture is
-skipped where such a graphic hides ground that no neighbouring picture shows, so under a fast camera large text
-can leave the whole shot original.
+or another graphic that stands still stays where it is while the picture moves behind it. Such a graphic can hide
+ground that no neighbouring picture shows. An in-between picture is skipped where that ground would show more than half
+a pixel off, so under a fast camera large text can leave the whole shot original.
 On a shot Auto leaves original for its independent motion, Keep and your own limit check
 the pictures only when the fastest motion is at least 0.6 pixel a frame and the camera move covers at least
 0.6% of the picture.

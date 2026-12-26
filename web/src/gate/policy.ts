@@ -50,8 +50,9 @@ export type Act = 'keep' | 'skip' | 'shot'
  * too. What moves with the wrong track goes back at every change, a new pose of a figure on twos or threes only at its
  * own. `noStepBack` (the live player): what lies beside a held output is held with it where the picture would step back by
  * over STEP_BACK px between the two, and so on from there. A camera on twos or threes gets a smooth way through its holds,
- * so a smooth picture can lie ahead of the source frame that the held one after it shows, or behind the one before it. For a custom display, `frameErrorShare` replaces the local blob count with the unsupported
- * share of one output. `shotErrorShare` and `reversedShare` replace the mean and motion limits independently. */
+ * so a smooth picture can lie ahead of the source frame that the held one after it shows, or behind the one before it.
+ * For a custom display, `frameErrorShare` replaces the local blob count with the unsupported share of one output.
+ * `shotErrorShare` and `reversedShare` replace the mean and motion limits independently. */
 export type Policy = Readonly<Record<Check, Act> & {
   edgeDeep: number, heldShare: number, dragEverywhere: boolean, dragTwice?: boolean, noStepBack?: boolean,
   frameErrorShare?: number, shotErrorShare?: number, reversedShare?: number,

@@ -74,7 +74,7 @@ const cases: Scene[] = [
   { id: 'rezero-speck', start: 861403, end: 863614, mode: 'Auto', outputs: 132,
     sha256: '24a8aaa66a91ce7f18b28afd2f85eb1038844e9af673345a250d977da8445807' },
   { id: 'over-credits', start: 76827, end: 79037, mode: 'Auto', outputs: 133,
-    held: [0, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 18, 19, 20, 21, 23, 24],
+    held: [0, 2, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 18, 19, 20, 21, 23, 24],
     sha256: 'b195a384451f0f2c46390eb75505c9ee4c59cc437c6b2e0a50103936c175da49' },
   { id: 'rezero-pan', start: 908867, end: 910035, mode: 'Auto', outputs: 70,
     held: [0, 1, 2, 4, 5, 6, 7, 9, 10, 11, 12, 14, 15, 16, 17, 19, 20, 21],

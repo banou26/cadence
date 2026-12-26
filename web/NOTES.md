@@ -12185,8 +12185,9 @@ fewer:
 - 24 codes and not 16. It holds 220 of the 4,506, but over such lines a window still has 30
   to 47 wrong pixels, also with a step that counts as two pixels at most and not three.
 
-With 16 codes no shown picture of those scenes has a wrong window. (Since 26 December only the part of the move beyond a
-pixel counts, the last section.)
+With 16 codes no shown picture of those scenes has a wrong window. (Since 26 December the first half pixel of the move does not
+count after all. Those lines are made up, and over real pictures nothing shows at that distance: "Pictures beside a credit that no
+frame shows", below.)
 
 A frame's neighbours are looked for among six on each side and no longer three, since under a slow
 camera three frames do not lie a pixel apart. A neighbour that far away can lend a place
@@ -12494,7 +12495,7 @@ The scenes `slime-ease` and `rezero-sway` keep two of the pans. They fail withou
 
 ## Pictures beside a credit that no frame shows, 26 December 2026
 
-In the three studied episodes 617 of 980 held pictures were held only for the place that a credit, or a figure that stands
+In the three studied episodes 642 of 1,057 held pictures were held only for the place that a credit, or a figure that stands
 still, hides ("Still text at any time of a shot", above). Eight more shots of 0.5 to 3.2 seconds stayed original for it. Such a
 place keeps the source frame's pixel, so it shows the picture as far beside itself as the instant moves it: about 0.4 of a step, up
 to half of one on twos and threes. The doubt counted all of that, also where it was half a pixel.
@@ -12505,44 +12506,48 @@ pictures, by how far the instant moves them:
 
 | Moved by up to | Pictures | Over 16 pixels in a window over 24 codes off | The same where an edge may lie a pixel beside itself |
 | ---: | ---: | ---: | ---: |
-| 0.75 px | 1,327 | 0 | 0 |
-| 1 px | 557 | 25 | 0 |
-| 1.5 px | 461 | 74 | 0 |
-| 2 px | 259 | 81 | 0 |
-| 2.5 px | 296 | 109 | 25 |
-| 4 px | 163 | 84 | 39 |
+| 0.75 px | 1,327 | 3 | 0 |
+| 1 px | 557 | 68 | 0 |
+| 1.5 px | 461 | 135 | 0 |
+| 2 px | 259 | 97 | 0 |
+| 2.5 px | 296 | 189 | 53 |
+| 4 px | 163 | 103 | 51 |
 
 Enlarged four times, nothing shows at 0.75 px. At 1 px there are a few specks in the hardest scene, thin dark lines on white
 behind white letters. At 1.5 px such lines are broken, and from 2 px on a halo shows around the letters.
 
-So nobody sees an edge that lies a pixel beside itself, and the doubt now counts only the part of the move beyond a pixel
-(`keep` in [render.wgsl](src/wgsl/render.wgsl)). A strong edge is still held from about 1.3 px on, a faint one later. A numpy model
-of the three passes, over nine of the moves with four kinds of text (small, outlined, with a wide soft glow, large):
+So an edge that lies half a pixel beside itself does not show, and the doubt now counts only the part of the move beyond that
+(`keep` in [render.wgsl](src/wgsl/render.wgsl)). Under a camera of 3 px a frame or more an edge of 230 codes is held from 0.71 px on,
+one of 100 codes from 0.98 px, one of 50 from 1.46 px. A numpy model of the three passes, over nine of the moves with four kinds of
+text (small, outlined, with a wide soft glow, large):
 
 | Camera, a frame | Pictures | Held before | Held now |
 | ---: | ---: | ---: | ---: |
-| 1.7 to 2.4 px | 200 | 98 | 0 |
-| 4.9 to 5.3 px | 80 | 64 | 38 |
-| 6.8 to 8.9 px | 80 | 80 | 70 |
+| 1.7 to 2.4 px | 200 | 98 | 8 |
+| 4.9 to 5.3 px | 80 | 64 | 56 |
+| 6.8 to 8.9 px | 80 | 80 | 80 |
 
-Of the 252 pictures that are shown now 72 have over 16 pixels in a window over 24 codes off, at most 80. Where an edge may lie a
-pixel beside itself, none has over 8.
+Of the 216 pictures that are shown now 38 have over 16 pixels in a window over 24 codes off, at most 45. Where an edge may lie a
+pixel beside itself, none has any.
 
-The 26 moves of the three episodes in which such pictures were held, decided again:
+The 27 moves of the three episodes in which such pictures were held, decided again:
 
 | Episode | Held beside what stands, in the moves that were smooth | Now | Moves that turned smooth |
 | --- | ---: | ---: | --- |
-| Mushoku Tensei S3 05 | 127 | 17 | 11:12 (2.0 s) |
-| Re:Zero S4 09 | 156 | 0 | 2:31 (3.2 s) |
-| Slime S4 07 | 334 | 57 | 1:43 (2.0 s), 1:47 (0.9 s), 3:25 (1.4 s) |
+| Mushoku Tensei S3 05 | 127 | 20 | 11:12 (2.0 s) |
+| Re:Zero S4 09 | 156 | 57 | 2:31 (3.2 s) |
+| Slime S4 07 | 359 | 137 | 1:43 (2.0 s), 1:47 (0.9 s), 3:25 (1.4 s) |
 
-None turned original, and five of Slime's stay original. The closing credits of Re:Zero, 144 of them held over one move of 7
-seconds, hold nothing now. 3,616 pictures of 25 moves were compared with the film as in the study: at most 16 pixels in a window
-are over 24 codes off, the limit there.
+None turned original, and five of Slime's stay original. The closing credits of Re:Zero held 144 pictures of one move of 7 seconds,
+and hold 51 now. 3,119 pictures of the 22 smooth moves were compared with the film as in the study: at most 12 pixels in a window are
+over 24 codes off, where 16 are the limit. Enlarged four times, the picture behind the credits shows single specks at most.
 
 Tried, and not taken:
 
-- No doubt up to a pixel right and down, and all of the move beyond that. It leaves 142 of the 360 pictures held and not 108. The
+- A whole pixel in place of half of one. It holds 108 of the 360 pictures and not 144, and about a third as many in the three
+  episodes. But over fine strong lines it shows pictures up to 1.2 px beside themselves, with up to 80 pixels in a window over 24
+  codes off. Enlarged, real pictures had toothed edges from 0.86 px on: Mushoku Tensei at 11:12, Slime at 1:47 and 3:43.
+- No doubt up to a pixel right and down, and all of the move beyond that. It leaves 142 of the 360 pictures held. The
   closing credits drift by about 3 px a frame, so every other picture of them lies 1.1 to 1.4 px beside itself.
 - More neighbours that lend, up to six on each side. In the closing credits of Slime S4 07 the place is hidden in all of them, since the
   soft glow of the letters stands too.

@@ -1311,8 +1311,8 @@ Counted by all their detail, tiles full of posts outweigh them in a tilt. A post
 further up. Only the soft paint between the posts tells that motion, and a codec leaves it where
 it was for a drawing or two (web/NOTES.md, 26 Dec 2026).
 
-It also reads every change of source frame alone, and holds one only when the change
-before or after it is taken back too. What moves with the wrong track stands on the screen
+It also reads every change of source frame alone. Between knots it holds a change only
+when the one before or after it is taken back too. What moves with the wrong track stands on the screen
 or follows another motion, so it goes back at every change. A figure drawn on twos or
 threes that moves with the camera between its poses goes back only where a new pose
 begins. The checks of the picture itself judge that output.
@@ -1323,6 +1323,15 @@ change inside a hold of up to four drawings is passed over unless it goes back i
 two around it count where most of the motions at both together go back. A figure in front of a
 right camera on twos or threes can take its new poses at the steps of that camera, but it rarely
 has most of the picture's detail (web/NOTES.md, 26 Dec 2026).
+
+A hold of two to four drawings at a cut puts the first or last knot in the middle of
+the hold. Beyond that knot the curve extends the velocity at the knot. There is no
+step on the far side to confirm it. If the step leaving the opening hold or entering
+the closing hold exceeds the reversal limit and more than half its measured motion
+goes back, that step alone suffices beyond the knot. Keep the original wherever
+the extension would move a corner by over half a pixel, including at whole source
+instants. Do this before checking for a step back and keep the reason for any
+earlier hold.
 
 What lies beside a held output is held with it where the picture would step back by over half
 a pixel between the two. A camera on twos or threes gets a smooth way through the middle of

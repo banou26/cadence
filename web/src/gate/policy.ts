@@ -10,7 +10,7 @@ import type { Counts, Decision, Output, Row, Running, Scores } from './moved.ts'
 
 import { IDENTITY } from '../host.ts'
 import { nearest } from '../record/timeline.ts'
-import { apply, corners, curveOf, matrixOf, REST, runs, sample, toTrack } from '../record/track.ts'
+import { apply, corners, curveOf, farthest, matrixOf, readingOf, REST, runs, sample, toTrack } from '../record/track.ts'
 import { callsOf } from './drag.ts'
 import {
   BLOB, BORDER, CARRIED, DOOR, DRAGGED, draggedSays, gainSays, JUDGED, limitText, PATCHES, PERSIST, pyFixed, pyPercent, pySum, rowOf,
@@ -53,7 +53,8 @@ export type Act = 'keep' | 'skip' | 'shot'
  * where most of the motions at both together go back. `noStepBack` (the live player): what lies beside a held output is
  * held with it where the picture would step back by over STEP_BACK px between the two, and so on from there. A camera on
  * twos or threes gets a smooth way through its holds, so a smooth picture can lie ahead of the source frame that the held
- * one after it shows, or behind the one before it.
+ * one after it shows, or behind the one before it. At a short hold by a cut, a reversal of most of the moving detail
+ * alone rules out extending that step by over STEP_BACK px beyond the end knot.
  * For a custom display, `frameErrorShare` replaces the local blob count with the unsupported share of one output.
  * `shotErrorShare` and `reversedShare` replace the mean and motion limits independently. */
 export type Policy = Readonly<Record<Check, Act> & {
@@ -254,8 +255,17 @@ const attemptOf = ({ count, tau = 0, tracks, lead = 0 }: Judging, outputs: reado
     const { drag, fault } = outputs[k]!
     return [k, drag && !fault ? takenSays(drag[0], drag[1], p.reversedShare) : undefined]
   }))
+  const short = track && (p.dragTwice || p.noStepBack) ? runs(track).filter(([a, b]) => a < b && b - a < REST) : []
+  // Beyond a cut's end knot there is no other step to confirm the extrapolation.
+  const ends = short.filter(([a, b]) => {
+    if (a !== 0 && b !== count - 1) return false
+    const k = ns.indexOf(a === 0 ? b + 1 : a)
+    if (!back.get(k)) return false
+    const [taken, judged] = outputs[k]!.drag!
+    return 2 * taken > judged
+  })
   if (p.dragTwice) {
-    const short = track ? runs(track).filter(([first, last]) => last - first < REST) : [], counts = new Set<number>()
+    const counts = new Set<number>()
     const told = [...back.keys()].filter((k) => back.get(k) || !short.some(([first, last]) => first < ns[k]! && ns[k]! <= last))
     told.forEach((b, i) => {
       const a = told[i - 1]
@@ -326,8 +336,24 @@ const attemptOf = ({ count, tau = 0, tracks, lead = 0 }: Judging, outputs: reado
     state = next
     shown.push({ k, t, n, c, row })
   }
-  if (p.noStepBack && track && at === undefined && held.length) {
-    const curve = curveOf(track), still = new Set(held.map((h) => h.k)), why = 'the picture would step back between this output and a held one beside it'
+  if (p.noStepBack && track && at === undefined && (held.length || ends.length)) {
+    const curve = curveOf(track), still = new Set(held.map((h) => h.k))
+    const holdNew = (check: 'back' | 'dragged', why: string) => {
+      if (still.size === held.length) return
+      const extra = [...still].slice(held.length)
+      unshow(shown.filter((x) => extra.includes(x.k)), check, why)
+      for (const k of extra) if (isWhole(outputs[k]!.t)) hold({ k, t: outputs[k]!.t, check, why })
+    }
+    // The end slope extends the adjacent step past the middle of a short hold, even across a whole source instant.
+    for (const [a, b] of ends) {
+      const opening = a === 0, knot = (a + b) / 2
+      outputs.forEach(({ t }, k) => {
+        if (still.has(k) || (opening ? t >= knot : t <= knot)) return
+        const map = readingOf(track, ns[k]!, sample(track, t, curve))
+        if (farthest(map, track.size) > STEP_BACK * STEP_BACK) still.add(k)
+      })
+    }
+    holdNew('dragged', 'the picture would extend a step that most of the moving detail reverses')
     // a Set goes on over what is added meanwhile
     for (const k of still) {
       for (const j of [k - 1, k + 1]) {
@@ -335,9 +361,7 @@ const attemptOf = ({ count, tau = 0, tracks, lead = 0 }: Judging, outputs: reado
         if (from && to && !still.has(j) && stepsBack(track, curve, from.t, to.t, outputs[k]!.t)) still.add(j)
       }
     }
-    const beside = [...still].slice(held.length)
-    unshow(shown.filter((x) => beside.includes(x.k)), 'back', why)
-    for (const k of beside) if (isWhole(outputs[k]!.t)) hold({ k, t: outputs[k]!.t, check: 'back', why })
+    holdNew('back', 'the picture would step back between this output and a held one beside it')
   }
   // made_up lists the held instants in order (a whole instant of frame m held before frame m's outputs held for a change)
   held.sort((a, b) => a.t - b.t)

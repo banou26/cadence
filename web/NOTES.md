@@ -12676,3 +12676,33 @@ Tried, and not taken:
 - A change of over 2 tau in place of half of the pixel's own detail. Soft paint then tells less than strong lines do, and at 240p a tenth
   of the tiles had nothing left to say.
 - Every pixel that changes, also one with no detail of its own. The dust in Slime S4 07 at 14:49 then takes up to 18 pictures again.
+
+## Extending a step at a cut, 26 December 2026
+
+When the camera appears to hold for two to four drawings at a cut, its first or last measured position lies in
+the middle of that hold. The curve goes on past it at the end velocity. A bad step several drawings away can
+therefore shift even an output at a whole source instant.
+
+| Move | What the film shows | What the track did | Extra outputs held |
+| --- | --- | --- | --- |
+| Tongari Boushi 07, 10:05.397 | 2.05 then 5.48 px left | Held for three drawings, then jumped. The top left corner started 5.0 px to the right. | 0, 1 |
+| Youjo Senki II 01, 8:03.817 | Last step 1.53 px down | Held for the last two drawings. The extension moved the picture 1.16 and 2.09 px. | 121, 122 |
+
+These steps are medians of phase correlations of high-passed luma in 256 px squares, refined by alignment.
+Moving the best fit a quarter pixel in any of four directions made its residual worse. For the opening pair,
+16 squares agreed, with a median error of 0.77 codes against 1.06 at the best offset. For the last pair,
+28 agreed, 0.92 against 1.31. The clips keep the original compressed video. The output numbers start at
+zero in each shot.
+
+Past an end knot, a single change above the reversal limit with more than half of its detail going back
+is enough to hold an output displaced by over half a pixel at a corner. Only the step touching the hold
+counts. In the live Youjo Senki clip 237 of 246 motions went back, but only 4 of 243 at the change before
+it. Waiting for two in a row missed both outputs. The saved readings had 27 of 46 at the earlier change,
+which is why replaying those readings alone would have missed this difference.
+
+Of 283 recorded attempts, 17 had a short hold at a cut. Only the two outputs of Youjo Senki changed.
+One lies at a whole instant. The fallback counts the other one. No shot changed its verdict.
+
+Searching every adjacent pair in the Tongari clip also worked. Of 132 in-between outputs it showed 120,
+against 104 with the holds. That would mean 65 pairs in place of 32 for this shot. The check at the cut
+uses the measurements already in hand and leaves a good camera move available at the usual deadline.

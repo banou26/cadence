@@ -254,7 +254,7 @@ export function chooseChecks(cadence: Cadence) {
 | `stuck` | Moving detail left in place |
 | `torn` | A torn outline or moving drawing |
 | `carried` | Motion applied to a drawing that should stay still |
-| `dragged` | A change in motion that the interpolation reverses. `'skip'` acts only where the change before or after it is reversed too. Between two steps of a camera on twos or threes, most of the motion at both has to be. |
+| `dragged` | A change in motion that the interpolation reverses. Between measured positions, `'skip'` requires a reversal at a neighbouring change too. Across a short hold, most of the motion at the two steps together must reverse. |
 | `edgeDepth` | Minimum depth of an edge defect, an integer from 1 to 32 pixels, default 8 |
 | `fallback` | Keep the shot original when the skipped share exceeds `heldPercent`, default true |
 | `heldPercent` | Maximum share of skipped in-between pictures before fallback, default 50 |
@@ -270,6 +270,12 @@ call `cadence.setMode({ frameErrorPercent: 3, shotErrorPercent: 3 })`. A pixel i
 source frame accounts for its colour at that position under the measured motion. A compact visible defect
 can fit within a small percentage. Other checks continue to apply. Setting `blob` to `'keep'` leaves the
 shot average in force. Setting it to `'shot'` rejects the whole shot if any frame crosses the frame limit.
+
+When the camera holds for two to four drawings at a cut, the smooth path passes through that
+position halfway through the hold. Before the first such position or after the last, Cadence has
+only one side to measure. With `dragged: 'skip'`, if the adjacent step reverses most of the moving
+detail and exceeds `reversedPercent`, Cadence shows the source drawing wherever extending the
+step would move a corner by more than half a pixel.
 
 Independent motion is a separate measurement. Auto requires less than 3%, and less than 0.5% in a video of up
 to 960 pixels wide or 540 high, where thin lettering is too soft to be found. Credits, a caption, black bars

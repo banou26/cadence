@@ -141,6 +141,59 @@ describe('AUTO, the live player\'s: no step back beside a held output', () => {
   const blob = { blob: 101 }
   const heldAt = (t: number, how: Track, p = AUTO) => heldT(decide({ count: F, tracks: [how], lead: 0 }, shot({ [t]: blob }), p))
 
+  const atCut = (start: number, end: number, changes: number[], policy = AUTO) => {
+    const how = track((n) => [1, 0, 18 * Math.min(Math.max(n, start), end), 0, 1, 0, 0, 0, 1])
+    const outs = shot(Object.fromEntries(changes.map((t) => [t, { drag: [40, 50] }])))
+    return decide({ count: F, tracks: [how] }, outs, policy)
+  }
+  it('does not extend a rejected step before the first knot of a short hold', () => {
+    const opening = atCut(2, 19, [2.8, 3.6])
+    expect(heldT(opening).filter((t) => t < 1)).toEqual([-0.4, 0, 0.4, 0.8])
+    expect(opening.held.filter((h) => h.t < 1).every((h) => h.check === 'dragged')).toBe(true)
+    expect(opening.aside.filter((r) => r.t < 1).map((r) => r.t)).toEqual([-0.4, 0.4, 0.8])
+    expect(opening.rows.some((r) => r.t < 1)).toBe(false)
+    expect(new Set(heldT(opening)).size).toBe(opening.held.length)
+    expect(opening.verdict).toBe('moved')
+  })
+  it('also protects a closing hold, leaving its middle in place', () => {
+    const closing = atCut(0, 17, [15.6, 16.8])
+    expect(heldT(closing).filter((t) => t > 18)).toEqual([18.4, 18.8, 19.2])
+    expect(heldT(closing)).not.toContain(18)
+    expect(closing.verdict).toBe('moved')
+  })
+  it('only holds an extension beyond half a pixel, including a whole instant on a stepped camera', () => {
+    const outs = shot({ 1.6: { drag: [40, 50] }, 3.6: { drag: [40, 50] } })
+    const start = (by: number) => heldT(decide({ count: F, tracks: [camera(2, by)] }, outs, AUTO)).filter((t) => t < 0.5)
+    expect(start(1)).toEqual([-0.4])
+    expect(start(-1.01)).toEqual([-0.4, 0])
+  })
+  it('measures a rejected zoom at the corners even when the centre stays in place', () => {
+    const zoom = track((n) => {
+      const scale = 1 + 0.01 * (n - n % 2)
+      return [scale, 0, 959.5 * (1 - scale), 0, scale, 539.5 * (1 - scale), 0, 0, 1]
+    })
+    const outs = shot({ 1.6: { drag: [40, 50] }, 3.6: { drag: [40, 50] } })
+    expect(heldT(decide({ count: F, tracks: [zoom] }, outs, AUTO)).filter((t) => t < 0.5)).toEqual([-0.4, 0, 0.4])
+  })
+  it('needs a majority for extrapolation alone and leaves the pictures between knots alone', () => {
+    const end = (bad: number, total: number, policy = AUTO) => {
+      const how = track((n) => [1, 0, 0, 0, 1, 5 * Math.min(n, 18), 0, 0, 1])
+      return heldT(decide({ count: F, tracks: [how] }, shot({ 17.6: { drag: [bad, total] } }), policy))
+    }
+    expect(end(6, 10)).toEqual([18.8, 19.2])
+    expect(end(5, 10)).toEqual([])
+    expect(end(9, 9)).toEqual([])
+    expect(end(6, 10, { ...AUTO, reversedShare: 0.6 })).toEqual([])
+    expect(heldT(atCut(2, 19, [2.8]))).toEqual([-0.4, 0, 0.4, 0.8])
+  })
+  it('keeps the opening on a clean step, a later reversal, a flat end slope or a long rest', () => {
+    for (const d of [atCut(2, 19, []), atCut(2, 19, [3.6, 4.8]), atCut(4, 19, [4.8, 5.6]),
+      atCut(3, 19, [3.6, 4.8]), atCut(2, 19, [2.8, 3.6], { ...AUTO, dragged: 'keep' }),
+      atCut(2, 19, [2.8, 3.6], { ...AUTO, noStepBack: false })]) {
+      expect(heldT(d).filter((t) => t < 1)).toEqual([])
+    }
+  })
+
   it('holds the output before it that is further along than the held source frame, and the one after it that is not as far', () => {
     expect([heldAt(5.2, camera(2)), heldAt(3.6, camera(2))]).toEqual([[4.8, 5.2], [3.6, 4]])
     expect([heldAt(5.2, camera(2, -4)), heldAt(3.6, camera(2, -4))]).toEqual([[4.8, 5.2], [3.6, 4]])

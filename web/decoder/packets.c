@@ -12,7 +12,10 @@
 static AVCodecContext *video;
 static AVPacket *packet;
 static AVFrame *frame;
-static uint8_t *image;
+/* The output lies in `image`, or in the decoder's own planes when those have no gaps. `shown` keeps them from being reused. */
+static AVFrame *shown;
+static AVBufferPool *planes;
+static uint8_t *image, *output;
 static int width, height, bytes_per_sample;
 
 EXPORT("description")
@@ -40,11 +43,32 @@ int dimensions(int w, int h) {
     int64_t samples = (int64_t)w * h + 2LL * ((w + 1) / 2) * ((h + 1) / 2);
     int64_t bytes = samples * bytes_per_sample;
     if (bytes > 128 * 1024 * 1024) return -1;
-    image = av_malloc(bytes);
+    output = image = av_malloc(bytes);
     if (!image) return -1;
     width = w;
     height = h;
     video->max_pixels = (int64_t)((w + 127) & ~63) * ((h + 127) & ~63);
+    return 0;
+}
+
+static int row(int plane) { return bytes_per_sample * (plane ? (width + 1) / 2 : width); }
+static int rows(int plane) { return plane ? (height + 1) / 2 : height; }
+static int pixels(void) { return bytes_per_sample == 2 ? AV_PIX_FMT_YUV420P10LE : AV_PIX_FMT_YUV420P; }
+
+/* A picture that the decoder codes at the shown size gets planes laid out as in `image`. Some filters read a line past the
+ * last plane. */
+static int get_planes(AVCodecContext *context, AVFrame *f, int flags) {
+    if (f->width != width || f->height != height || f->format != pixels()) return avcodec_default_get_buffer2(context, f, flags);
+    if (!planes) planes = av_buffer_pool_init(row(0) * rows(0) + 2 * row(1) * rows(1) + row(0) + AV_INPUT_BUFFER_PADDING_SIZE, NULL);
+    f->buf[0] = planes ? av_buffer_pool_get(planes) : NULL;
+    if (!f->buf[0]) return AVERROR(ENOMEM);
+    uint8_t *at = f->buf[0]->data;
+    for (int n = 0; n < 3; n++) {
+        f->data[n] = at;
+        f->linesize[n] = row(n);
+        at += row(n) * rows(n);
+    }
+    f->extended_data = f->data;
     return 0;
 }
 
@@ -53,8 +77,10 @@ int start(void) {
     if (!video || !video->extradata || frame || packet) return -1;
     if (!image && dimensions(1920, 1080)) return -1;  /* Older hosts. */
     frame = av_frame_alloc();
+    shown = av_frame_alloc();
     packet = av_packet_alloc();
-    if (!frame || !packet) return -1;
+    if (!frame || !shown || !packet) return -1;
+    video->get_buffer2 = get_planes;
     return avcodec_open2(video, NULL, NULL);
 }
 
@@ -79,9 +105,8 @@ int receive_frame(void) {
     int r = avcodec_receive_frame(video, frame);
     if (r == AVERROR(EAGAIN) || r == AVERROR_EOF) return -1;
     if (r < 0 || (frame->flags & AV_FRAME_FLAG_CORRUPT) || frame->decode_error_flags) return -2;
-    const int expected = bytes_per_sample == 2 ? AV_PIX_FMT_YUV420P10LE : AV_PIX_FMT_YUV420P;
     if (frame->width != width || frame->height != height) return -6;
-    if (frame->format != expected ||
+    if (frame->format != pixels() ||
         (frame->colorspace != AVCOL_SPC_BT709 && frame->colorspace != AVCOL_SPC_UNSPECIFIED &&
          frame->colorspace != AVCOL_SPC_BT470BG && frame->colorspace != AVCOL_SPC_SMPTE170M) ||
         (frame->color_primaries != AVCOL_PRI_BT709 && frame->color_primaries != AVCOL_PRI_UNSPECIFIED &&
@@ -90,21 +115,28 @@ int receive_frame(void) {
          frame->color_trc != AVCOL_TRC_GAMMA28 && frame->color_trc != AVCOL_TRC_SMPTE170M) ||
         (frame->color_range != AVCOL_RANGE_MPEG && frame->color_range != AVCOL_RANGE_UNSPECIFIED)) return -3;
     if (frame->pts < 0 || frame->pts > INT32_MAX) return -4;
-    uint8_t *out = image;
+    const int pts = (int)frame->pts;
+    uint8_t *to = image;
+    int gaps = 0;
     for (int n = 0; n < 3; n++) {
-        int w = bytes_per_sample * (n ? (width + 1) / 2 : width), h = n ? (height + 1) / 2 : height;
-        if (!frame->data[n] || frame->linesize[n] < w) return -5;
-        for (int y = 0; y < h; y++) {
-            memcpy(out, frame->data[n] + y * frame->linesize[n], w);
-            out += w;
-        }
+        if (!frame->data[n] || frame->linesize[n] < row(n)) return -5;
+        gaps |= frame->linesize[n] != row(n) || (n && frame->data[n] != frame->data[n - 1] + row(n - 1) * rows(n - 1));
     }
-    return (int)frame->pts;
+    av_frame_unref(shown);
+    if (!gaps) {
+        av_frame_move_ref(shown, frame);
+        output = shown->data[0];
+        return pts;
+    }
+    for (int n = 0; n < 3; n++) for (int y = 0; y < rows(n); y++, to += row(n))
+        memcpy(to, frame->data[n] + y * frame->linesize[n], row(n));
+    output = image;
+    return pts;
 }
 
 EXPORT("picture")
 uint8_t *picture(void) {
-    return image;
+    return output;
 }
 
 EXPORT("reset")

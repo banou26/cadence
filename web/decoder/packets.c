@@ -30,6 +30,8 @@ uint8_t *description(int n, int hevc, int depth) {
     if (!video) return NULL;
     video->thread_count = 1;
     video->err_recognition = AV_EF_EXPLODE;
+    /* An HEVC picture that lacks a reference is no error. A film joined at an open group has some. */
+    if (hevc) video->flags |= AV_CODEC_FLAG_OUTPUT_CORRUPT;
     video->extradata_size = n;
     video->extradata = av_mallocz(n + AV_INPUT_BUFFER_PADDING_SIZE);
     return video->extradata;
@@ -104,7 +106,7 @@ EXPORT("receive")
 int receive_frame(void) {
     int r = avcodec_receive_frame(video, frame);
     if (r == AVERROR(EAGAIN) || r == AVERROR_EOF) return -1;
-    if (r < 0 || (frame->flags & AV_FRAME_FLAG_CORRUPT) || frame->decode_error_flags) return -2;
+    if (r < 0 || frame->decode_error_flags) return -2;
     if (frame->width != width || frame->height != height) return -6;
     if (frame->format != pixels() ||
         (frame->colorspace != AVCOL_SPC_BT709 && frame->colorspace != AVCOL_SPC_UNSPECIFIED &&

@@ -98,6 +98,30 @@ it.skipIf(!decoder).for(['seek', 'reuse'] as const)('discards queued HEVC pictur
   } finally { reader.close() }
 })
 
+it.skipIf(!decoder)('keeps decoding HEVC pictures that lack a reference', { timeout: 30_000 }, async () => {
+  const data = ffmpeg([
+    '-f', 'lavfi', '-i', 'testsrc2=s=352x240:r=24000/1001', '-frames:v', '8', '-threads', '1',
+    '-c:v', 'libx265', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p10le', '-bf', '0', '-g', '8',
+    '-x265-params', 'pools=none:frame-threads=1:scenecut=0:log-level=error',
+    '-movflags', 'empty_moov+default_base_moof+frag_keyframe', '-f', 'mp4', '-',
+  ])
+  const reference = ffmpeg(['-threads', '1', '-i', 'pipe:0', '-fps_mode', 'passthrough', '-f', 'rawvideo', '-'], data)
+  const bytes = new Uint8Array(data).buffer
+  const track = videoTrack(bytes)
+  const packets = videoSamples(track, bytes, 0).filter((_, i) => i !== 3)
+  const feed = { config: track.config, units: packets.map(({ key }, n) => ({ n, key })), data: async (i: number) => packets[i]!.data }
+  const reader = packetReaders(await WebAssembly.compile(new Uint8Array(readFileSync(decoder!))),
+    track.config.description as Uint8Array, true, track.depth)(feed, {})
+  const right: boolean[] = []
+  try {
+    await reader.range(0, 6, async (n, picture) => {
+      right[n] = Buffer.compare(picture, reference.subarray(n * picture.length, (n + 1) * picture.length)) === 0
+    })
+  } finally { reader.close() }
+  expect(right).toHaveLength(7)
+  expect(right.slice(0, 3)).toEqual([true, true, true])
+})
+
 it.skipIf(!decoder).for(['AVC', 'HEVC'] as const)('the portable %s decoder agrees with native FFmpeg across B frames, resets and seeks', { timeout: 60_000 }, async (name) => {
   const hevc = name === 'HEVC'
   const format = hevc ? 'yuv420p10le' : 'yuv420p'

@@ -416,7 +416,7 @@ describe('the bodies of the pinned functions in arithmetic.wgsl', () => {
     ['pin an XOR', 'return bitcast<f32>(bitcast<u32>(x) | bitcast<u32>(z)); }', 'return bitcast<f32>(bitcast<u32>(x) ^ bitcast<u32>(z)); }'],
     ['pin4 an XOR', 'bitcast<vec4u>(x) | vec4u', 'bitcast<vec4u>(x) ^ vec4u'],
     ['fmaExact as a true fma (W5)', 'return padd(t.hi, roundOddP(t.lo, p.lo, z), z);', 'return fma(a, b, c);'],
-    ['a select in place of if/else', 'if (r1 > h) { qf = qb + 1u; }', 'qf = select(qf, qb + 1u, r1 > h); if (false) { }'],
+    ['a select in place of if/else', 'if (ex >= 255) { out = sign | 0x7f800000u; }', 'out = select(out, sign | 0x7f800000u, ex >= 255); if (false) { }'],
     ['a card division', 'let h = divCR(r, end, z);', 'let h = r / end;'],
     ['the zero as an override', 'fn pin(x: f32, z: f32) -> f32 {', 'override ZERO: f32 = 0.0;\nfn pin(x: f32, z: f32) -> f32 {'],
     // (pin1 step 5) the twins: mix4P's fma the card's, biP's weight a plain product, lumaP calling the old half

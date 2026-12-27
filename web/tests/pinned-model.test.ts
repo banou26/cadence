@@ -15,9 +15,10 @@ const { bitsOf, ofBits } = P
 
 afterEach(() => { P.plant.name = '' })
 
-/** divCR pairs whose q1 lies an ulp above the quotient (the downward move): the two that tools/pinned-proofs.ts's
- * divcr-midpoints found in 10^7 (the review of 7a9e771), as the bits of a and b */
-const DOWN = [[0xb94be14f, 0x315529cb], [0xcba2fa37, 0xc831f4db]].map(([a, b]) => [ofBits(a!), ofBits(b!)] as const)
+/** divCR pairs whose start lies two units under the quotient (two pairs), and two over it, as the bits of a and b */
+const TWO_AWAY = [[0xc31f717e, 0xc02ed808], [0xbfe59403, 0x3d688891], [0x42df7fe9, 0xbe7529bd], [0x3d5c7c5f, 0x43773d72]].map(([a, b]) => [ofBits(a!), ofBits(b!)] as const)
+/** the significands of b whose inverse lies furthest from its own (tools/pinned-proofs.ts, `divcr-start`) */
+const FURTHEST = [1.9972560405731201, 1.9541820287704468]
 
 /** odd parts near divOdd's bound (2^16) */
 const LARGE_ODD = [40001, 49999, 65535]
@@ -32,6 +33,12 @@ const checks = {
     }
     return worst > 1.2 ? 1 : 0
   },
+  start: () => {
+    let furthest = 0
+    for (let k = 0; k < 1 << 23; k += 97) furthest = Math.max(furthest, Math.abs(P.inverseOf(ofBits(0x3f800000 | k)) * ofBits(0x3f800000 | k) - 1))
+    for (const m of FURTHEST) furthest = Math.max(furthest, Math.abs(P.inverseOf(m) * m - 1))
+    return furthest < 2 ** -23 ? 0 : 1
+  },
   divCR: () => {
     const next = words32(1)
     let off = 0
@@ -45,8 +52,6 @@ const checks = {
       k++
       if (!sameBits(P.divCR(pair[0], pair[1]), f(pair[0] / pair[1]))) off++
     }
-    // the review of 7a9e771 (P3): the only pairs of 10^7 near a midpoint that need the downward move (q1 an ulp above)
-    for (const [a, b] of DOWN) if (!sameBits(P.divCR(a, b), f(a / b))) off++
     return off
   },
   divOdd: () => {
@@ -116,6 +121,7 @@ const checks = {
 
 describe('the pinned functions on their model', () => {
   it('prcp: within 1.2 ulp over a 97th of all mantissas', () => expect(checks.prcp()).toBe(0))
+  it('divCR\'s start: m times its inverse within 2^-23 of 1, so within two units of every quotient', () => expect(checks.start()).toBe(0))
   it('divCR: Math.fround(a / b) on 100,000 drawn pairs and 20,000 pairs near a midpoint', () => expect(checks.divCR()).toBe(0))
   it('divOdd: correctly rounded for every divisor of the kernels', () => expect(checks.divOdd()).toBe(0))
   it('pinSqrt: Math.fround(Math.sqrt(x)) at both parities, the extreme exponents and subnormals', () => expect(checks.pinSqrt()).toBe(0))
@@ -125,8 +131,8 @@ describe('the pinned functions on their model', () => {
     expect(checks.twoProdP()).toBe(0)
   })
 
-  const plants: [string, keyof typeof checks][] = [['prcp-one-step', 'prcp'], ['divcr-no-move', 'divCR'], ['divcr-no-down', 'divCR'], ['divcr-no-correction', 'divCR'],
-    ['divodd-truncate', 'divOdd'], ['divodd-even-part', 'divOdd'], ['sqrt-no-walk', 'pinSqrt'], ['fma-round-nearest', 'fmaExact'], ['twosum-fast', 'twoSumP'],
+  const plants: [string, keyof typeof checks][] = [['prcp-one-step', 'prcp'], ['prcp-one-step', 'start'], ['divcr-no-move', 'divCR'], ['divcr-no-down', 'divCR'], ['divcr-one-move', 'divCR'],
+    ['divodd-truncate', 'divOdd'], ['divodd-even-part', 'divOdd'], ['sqrt-no-move', 'pinSqrt'], ['fma-round-nearest', 'fmaExact'], ['twosum-fast', 'twoSumP'],
     ['twoprod-no-lolo', 'twoProdP']]
   it.for(plants)('a planted fault (%s) makes its check fail', ([plant, check]) => {
     P.plant.name = plant
@@ -206,18 +212,18 @@ describe('the pinned functions on their model', () => {
     expect(P.pinSqrt(Infinity)).toBe(Infinity)
   })
 
-  it('divCR needs its downward move on the two fixed pairs alone (without it the quick check sees only them)', () => {
-    for (const [a, b] of DOWN) expect(sameBits(P.divCR(a, b), f(a / b)), `${a} / ${b}`).toBe(true)
-    P.plant.name = 'divcr-no-down'
-    for (const [a, b] of DOWN) expect(sameBits(P.divCR(a, b), f(a / b)), `${a} / ${b}`).toBe(false)
+  it('divCR needs its second move, up and down, on the four fixed pairs', () => {
+    for (const [a, b] of TWO_AWAY) expect(sameBits(P.divCR(a, b), f(a / b)), `${a} / ${b}`).toBe(true)
+    P.plant.name = 'divcr-one-move'
+    for (const [a, b] of TWO_AWAY) expect(sameBits(P.divCR(a, b), f(a / b)), `${a} / ${b}`).toBe(false)
   })
 
   it('prcp\'s start: its constants are the f32 of 32/99, -144/99 and 210/99, in the model and in arithmetic.wgsl', () => {
     const want = [32 / 99, -144 / 99, 210 / 99].map((x) => bitsOf(f(x)))
     expect([P.C1, P.C2, P.C3].map(bitsOf)).toEqual(want)
     const wgsl = readFileSync(join(import.meta.dirname, '..', 'src', 'wgsl', 'arithmetic.wgsl'), 'utf8')
-    const body = /\nfn prcp\(b: f32, z: f32\) -> f32 \{\n([\s\S]*?)\n\}\n/.exec(wgsl)?.[1]
-    expect(body, 'prcp is not in arithmetic.wgsl').toBeDefined()
+    const body = /\nfn inverseOf\(m: f32, z: f32\) -> f32 \{\n([\s\S]*?)\n\}\n/.exec(wgsl)?.[1]
+    expect(body, 'inverseOf is not in arithmetic.wgsl').toBeDefined()
     expect([...body!.matchAll(/bitcast<f32>\((0x[0-9a-f]{8})u\)/g)].map((m) => Number(m[1]))).toEqual(want)
   })
 

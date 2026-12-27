@@ -45,7 +45,7 @@
 //   z = +0 both give x's bits, so the model is the same.
 // The zero reaches every function as its last parameter `z`: a module-scope uniform here would take a binding in every
 // module that imports this file (15 files of src import it, each module with its own bindings), and an override is
-// refused above. The names of the helpers (struct Two, splitP, twoProdS, squareLimbs, roundOddP) are new in every module.
+// refused above. The names of the helpers (struct Two, splitP, twoProdS, inverseOf, roundOddP) are new in every module.
 
 override W: u32 = 1920u;
 override H: u32 = 1080u;
@@ -183,18 +183,22 @@ fn twoProdS(a: f32, b: f32, sb: Two, z: f32) -> Two {
 // 2^115), and the error term not under 2^-126 (the product at least about 2^-78)
 fn twoProdP(a: f32, b: f32, z: f32) -> Two { return twoProdS(a, b, splitP(b, z), z); }
 
-// A reciprocal, deterministic, NOT correctly rounded (at most 1.15 ulp: web/NOTES.md). b = m 2^(e - 127), m in [1, 2):
-// a start (32 m^2 - 144 m + 210) / 99, whose error 1 - m y is -T3(2m - 3) / 99, two Newton steps, then the exponent by
-// bits (12 pinned operations). Zero or subnormal b: an infinity of its sign; an infinite b: a zero; NaN: NaN; |b| over
-// about 2^126 (a result under 2^-126): a zero, flushed by bits. The constants are the f32 of 32/99, -144/99, 210/99.
+// 1 / m for m in [1, 2), deterministic, NOT correctly rounded (at most 1.15 ulp: web/NOTES.md): a start (32 m^2 - 144 m
+// + 210) / 99, whose error 1 - m y is -T3(2m - 3) / 99, and two Newton steps (12 pinned operations). The constants are
+// the f32 of 32/99, -144/99, 210/99.
+fn inverseOf(m: f32, z: f32) -> f32 {
+  var y = padd(pmul(padd(pmul(bitcast<f32>(0x3ea57eb5u), m, z), bitcast<f32>(0xbfba2e8cu), z), m, z), bitcast<f32>(0x4007c1f0u), z);
+  y = padd(y, pmul(y, padd(1.0, -pmul(m, y, z), z), z), z);
+  return padd(y, pmul(y, padd(1.0, -pmul(m, y, z), z), z), z);
+}
+
+// A reciprocal, deterministic, NOT correctly rounded: b = m 2^(e - 127), m in [1, 2), 1 / m by inverseOf, the exponent by
+// bits. Zero or subnormal b: an infinity of its sign; an infinite b: a zero; NaN: NaN; |b| over about 2^126 (a result
+// under 2^-126): a zero, flushed by bits.
 fn prcp(b: f32, z: f32) -> f32 {
   let u = bitcast<u32>(b);
   let e = (u >> 23u) & 0xffu;
-  let m = bitcast<f32>((u & 0x7fffffu) | 0x3f800000u);
-  var y = padd(pmul(padd(pmul(bitcast<f32>(0x3ea57eb5u), m, z), bitcast<f32>(0xbfba2e8cu), z), m, z), bitcast<f32>(0x4007c1f0u), z);
-  y = padd(y, pmul(y, padd(1.0, -pmul(m, y, z), z), z), z);
-  y = padd(y, pmul(y, padd(1.0, -pmul(m, y, z), z), z), z);
-  let yb = bitcast<u32>(y);
+  let yb = bitcast<u32>(inverseOf(bitcast<f32>((u & 0x7fffffu) | 0x3f800000u), z));
   let ex = i32(yb >> 23u) - (i32(e) - 127);
   let sign = u & 0x80000000u;
   var out = sign | (u32(ex) << 23u) | (yb & 0x7fffffu);
@@ -211,58 +215,51 @@ fn prcp(b: f32, z: f32) -> f32 {
 // a / b deterministic, NOT correctly rounded: a prcp(b) (13 pinned operations)
 fn divN(a: f32, b: f32, z: f32) -> f32 { return pmul(a, prcp(b, z), z); }
 
-// a / b correctly rounded to nearest (no tie can occur), with no card division (49 pinned operations, branch-free on its
-// domain). On the significands ma, mb in [1, 2): y = prcp(mb), q = ma y, the remainder by Dekker's product, q1 = q + r y
-// (within an ulp), then q1's exact remainder r1 = ma - q1 mb (exact: q1 mb is Dekker's pair and ma - hi is exact by
-// Sterbenz) against the midpoints q1 +- ulp/2, which lie at r1 = -+ mb ulp / 2 (h, made by bits; below a power of two
-// half of it); q1 moved one ulp on its bits; then the exponent by bits. Domain: a and b normal, the quotient normal.
-// Outside it: a zero or subnormal a gives a zero (a subnormal is flushed by bits), a quotient under 2^-126 a zero, at or
-// over 2^128 an infinity; an infinity or a NaN as IEEE gives them (0/0 and inf/inf NaN). Signs by bits.
+// a / b correctly rounded to nearest (no tie can occur), with no card division: a start in 13 pinned operations, an exact
+// end in integers. A and B are the significands as whole numbers and `under` is 1 where A < B, so the quotient's
+// significand is A 2^(23 + under) / B rounded. Q, A 2^under times inverseOf(mb), lies at most two from it for every pair
+// (tools/pinned-proofs.ts, `divcr-start`). So the remainder R = A 2^(23 + under) - Q B is under 3 B: it is exact though
+// both terms wrap, and it tells how far Q has to move. Domain: a and b normal, the quotient normal. Outside it: a zero or
+// subnormal a gives a zero (a subnormal is flushed by bits), a quotient under 2^-126 a zero, at or over 2^128 an
+// infinity; an infinity or a NaN as IEEE gives them (0/0 and inf/inf NaN).
 fn divCR(a: f32, b: f32, z: f32) -> f32 {
   let ua = bitcast<u32>(a);
   let ub = bitcast<u32>(b);
+  let A = (ua & 0x7fffffu) | 0x800000u;
+  let B = (ub & 0x7fffffu) | 0x800000u;
+  let under = u32(A < B);
+  let mb = bitcast<f32>(B | 0x3f800000u);
+  var Q = u32(pmul(bitcast<f32>(((150u + under) << 23u) | (ua & 0x7fffffu)), inverseOf(mb, z), z));
+  let R = i32((A << (23u + under)) - Q * B);
+  let half = i32(B >> 1u);
+  let more = half + i32(B);
+  Q = Q + u32(R > half) + u32(R > more) - u32(R < -half) - u32(R < -more);
   let ea = (ua >> 23u) & 0xffu;
   let eb = (ub >> 23u) & 0xffu;
   let sign = (ua ^ ub) & 0x80000000u;
-  let ma = bitcast<f32>((ua & 0x7fffffu) | 0x3f800000u);
-  let mb = bitcast<f32>((ub & 0x7fffffu) | 0x3f800000u);
-  let sb = splitP(mb, z);
-  let y = prcp(mb, z);
-  let q = pmul(ma, y, z);
-  let t = twoProdS(q, mb, sb, z);
-  let r = padd(padd(ma, -t.hi, z), -t.lo, z);
-  let q1 = padd(q, pmul(r, y, z), z);
-  let t1 = twoProdS(q1, mb, sb, z);
-  let r1 = padd(padd(ma, -t1.hi, z), -t1.lo, z);
-  let qb = bitcast<u32>(q1);
-  let eq = (qb >> 23u) & 0xffu;
-  let h = bitcast<f32>(((eq - 24u) << 23u) | (ub & 0x7fffffu));
-  var hLow = h;
-  if ((qb & 0x7fffffu) == 0u) { hLow = bitcast<f32>(((eq - 25u) << 23u) | (ub & 0x7fffffu)); }
-  var qf = qb;
-  if (r1 > h) { qf = qb + 1u; } else if (r1 < -hLow) { qf = qb - 1u; }
-  let ex = i32((qf >> 23u) & 0xffu) + i32(ea) - i32(eb);
-  var out = sign | (u32(ex) << 23u) | (qf & 0x7fffffu);
+  let ex = i32(ea) - i32(eb) + 127 - i32(under);
+  var out = sign | ((u32(ex - 1) << 23u) + Q);
   if (ex >= 255) { out = sign | 0x7f800000u; } else if (ex <= 0) { out = sign; }
-  let aNaN = ea == 255u && (ua & 0x7fffffu) != 0u;
-  let bNaN = eb == 255u && (ub & 0x7fffffu) != 0u;
-  let aInf = ea == 255u && !aNaN;
-  let bInf = eb == 255u && !bNaN;
-  if (aNaN || bNaN || (aInf && bInf) || (ea == 0u && eb == 0u)) {
-    out = 0x7fc00000u;
-  } else if (aInf || (eb == 0u && ea != 0u)) {
-    out = sign | 0x7f800000u;
-  } else if (bInf || ea == 0u) {
-    out = sign;
+  if (ea == 0u || ea == 255u || eb == 0u || eb == 255u) {
+    let aNaN = ea == 255u && (ua & 0x7fffffu) != 0u;
+    let bNaN = eb == 255u && (ub & 0x7fffffu) != 0u;
+    if (aNaN || bNaN || (ea == 255u && eb == 255u) || (ea == 0u && eb == 0u)) {
+      out = 0x7fc00000u;
+    } else if (ea == 255u || eb == 0u) {
+      out = sign | 0x7f800000u;
+    } else {
+      out = sign;
+    }
   }
   return bitcast<f32>(out);
 }
 
 // s / n for a whole count n whose odd part o is under 2^16, correctly rounded, in integers alone (vote.wgsl's `ninth`
 // made general; no f32 operation, so no zero is needed): n = o 2^k; s's significand shifted by sh so that the quotient
-// has 24 bits, divided by o in two u32 steps (the first remainder under o, shifted by sh <= 16 bits, stays under 2^32),
-// rounded to nearest (o odd: no tie), then 2^k taken from the exponent. A zero or subnormal s: a zero of its sign (a
-// subnormal flushed by bits); a quotient under 2^-126: a zero; an infinite or NaN s: s; n = 0: s / 0 as IEEE gives it.
+// has 24 bits, divided by o in one u32 step where the shifted significand fits (o under 2^8), else in two (the first
+// remainder under o, shifted by sh <= 16 bits, stays under 2^32), rounded to nearest (o odd: no tie), then 2^k taken from
+// the exponent. A zero or subnormal s: a zero of its sign (a subnormal flushed by bits); a quotient under 2^-126: a zero;
+// an infinite or NaN s: s; n = 0: s / 0 as IEEE gives it.
 fn divOdd(s: f32, n: u32) -> f32 {
   let b = bitcast<u32>(s);
   let e = (b >> 23u) & 0xffu;
@@ -273,11 +270,13 @@ fn divOdd(s: f32, n: u32) -> f32 {
   let m = (b & 0x7fffffu) | 0x800000u;
   var sh = L;
   if (m >= (o << (24u - L))) { sh = L - 1u; }
-  let qa = m / o;
-  let rb = (m % o) << sh;
-  let q0 = (qa << sh) + rb / o;
-  var q = q0;
-  if (2u * (rb % o) > o) { q = q0 + 1u; }
+  var q: u32;
+  if (o < 256u) {
+    q = ((m << sh) + (o >> 1u)) / o;
+  } else {
+    let rb = (m % o) << sh;
+    q = ((m / o) << sh) + rb / o + u32(2u * (rb % o) > o);
+  }
   let ex = i32(e) - i32(sh) - i32(k) - 1 + i32(q >> 23u);
   var out = sign | (u32(ex) << 23u) | (q & 0x7fffffu);
   if (ex <= 0 || e == 0u) { out = sign; }
@@ -288,27 +287,12 @@ fn divOdd(s: f32, n: u32) -> f32 {
   return bitcast<f32>(out);
 }
 
-// q^2 for q < 2^26 as two u32 limbs (hi, lo), from 13 bit halves (small.wgsl's againstSquare)
-fn squareLimbs(q: u32) -> vec2u {
-  let qh = q >> 13u;
-  let ql = q & 0x1fffu;
-  let hh = qh * qh;
-  let mid = 2u * qh * ql;
-  let ll = ql * ql;
-  let lo1 = ll + ((mid & 0x7ffffu) << 13u);
-  let lo = lo1 + ((hh & 0x3fu) << 26u);
-  var hi = (hh >> 6u) + (mid >> 19u);
-  if (lo1 < ll) { hi = hi + 1u; }
-  if (lo < lo1) { hi = hi + 1u; }
-  return vec2u(hi, lo);
-}
-
-// The square root correctly rounded, the card's root never used (19 pinned operations and the walk). x = mx 2^(2h) with
-// mx in [1, 4) (a subnormal x normalized by its leading zeros first, so its root is exact too): a start of three pinned
-// Newton steps for 1/sqrt(mx) from the integer seed 0x5f375a86, s = mx y with one correction, then small.wgsl's walk in
-// integers alone: the root's significand C (C 2^-23 in [1, 2)) moved while mx 2^48 lies past (2C + 1)^2 or under
-// (2C - 1)^2, squared exactly in limbs; an odd square never equals mx 2^48, so no midpoint is a root. The walk ends in
-// at most one move over every f32 (tools/pinned-proofs.ts); its bound is 4. Zero: x; a negative x: NaN; an infinity or
+// The square root correctly rounded, the card's root never used: a start in 15 pinned operations, an exact end in
+// integers. x = mx 2^(2h) with mx in [1, 4) (a subnormal x normalized by its leading zeros first, so its root is exact
+// too): two Newton steps for 1/sqrt(mx) from the integer seed 0x5f375a86, s = mx y with one correction. C, the
+// significand of s, lies at most one from the root's for every x (tools/pinned-proofs.ts, `sqrt`). So the remainder
+// R = mx 2^46 - C^2 is under 2^26: it is exact though both terms wrap, and C is right when -C < R <= C, that is when the
+// root lies within a half of it (never on one: an odd square is no mx 2^48). Zero: x; a negative x: NaN; an infinity or
 // a NaN: x.
 fn pinSqrt(x: f32, z: f32) -> f32 {
   let b = bitcast<u32>(x);
@@ -322,31 +306,15 @@ fn pinSqrt(x: f32, z: f32) -> f32 {
     E = -126 - i32(lz);
   }
   let p = u32(E & 1);
-  let X2 = X << p;
   let mx = bitcast<f32>(((127u + p) << 23u) | (X & 0x7fffffu));
   var y = bitcast<f32>(0x5f375a86u - (bitcast<u32>(mx) >> 1u));
   let hx = pmul(0.5, mx, z);
-  for (var k = 0; k < 3; k++) { y = pmul(y, padd(1.5, -pmul(hx, pmul(y, y, z), z), z), z); }
+  for (var k = 0; k < 2; k++) { y = pmul(y, padd(1.5, -pmul(hx, pmul(y, y, z), z), z), z); }
   let s0 = pmul(mx, y, z);
   let s = padd(s0, pmul(pmul(0.5, y, z), padd(mx, -pmul(s0, s0, z), z), z), z);
   var C = (clamp(bitcast<u32>(s), 0x3f800000u, 0x3fffffffu) & 0x7fffffu) | 0x800000u;
-  let xh = X2 >> 7u;
-  let xl = X2 << 25u;
-  for (var k = 0; k < 4; k++) {
-    let up = squareLimbs(2u * C + 1u);
-    if (xh > up.x || (xh == up.x && xl > up.y)) {
-      C = C + 1u;
-      continue;
-    }
-    if (C > 0x800000u) {
-      let dn = squareLimbs(2u * C - 1u);
-      if (xh < dn.x || (xh == dn.x && xl < dn.y)) {
-        C = C - 1u;
-        continue;
-      }
-    }
-    break;
-  }
+  let R = i32((X << (23u + p)) - C * C);
+  C = C + u32(R > i32(C)) - u32(R <= -i32(C));
   var out = (u32(127 + (E >> 1u)) << 23u) | (C & 0x7fffffu);
   if ((b & 0x7fffffffu) == 0u) {
     out = b;

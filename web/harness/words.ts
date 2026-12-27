@@ -231,8 +231,8 @@ export const buildCases = (): Case[] => {
     const a = (q2 * b + d) / M
     if (Number.isInteger(a) && a >= 2 ** 23 && a < 2 ** 24) add(OP.divCR, 'divide', (k % 4 < 2 ? 1 : -1) * a * 2 ** -20, b * 2 ** -23)
   }
-  // the two pairs of 10^7 near a midpoint whose q1 lies an ulp above (divCR's downward move; the review of 7a9e771)
-  for (const [a, b] of [[0xb94be14f, 0x315529cb], [0xcba2fa37, 0xc831f4db]]) add(OP.divCR, 'divide', ofBits(a!), ofBits(b!))
+  // a pair whose start lies two units under the quotient, and one two units over it (one of 1,000 drawn pairs is so)
+  for (const [a, b] of [[0xc31f717e, 0xc02ed808], [0x42df7fe9, 0xbe7529bd]]) add(OP.divCR, 'divide', ofBits(a!), ofBits(b!))
   for (const b of [1, -3, f(0.1), 2 ** -126, f(2 ** 126 * 1.5)]) add(OP.divCR, 'divide', 0, b)
   // count: divOdd over the kernels' divisors (their odd parts and some powers of two)
   for (const n of [1, 2, 3, 4, 6, 9, 5, 12, 25, 45, 60, 81, 257, 32400, 63, 49]) {

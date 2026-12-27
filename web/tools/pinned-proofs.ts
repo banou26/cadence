@@ -7,7 +7,7 @@
 // usage: nice -n 19 node tools/pinned-proofs.ts <out> [--jobs <n, at most 4>] [--only <proof>,...] [--plant <fault>]
 //        [--chunks <n>]   (the first n chunks of each proof only: for a planted fault's red run)
 // A planted fault (harness/pinned-model.ts `plant`) must make its proof red: prcp-one-step, divcr-no-move, divcr-no-down,
-// divcr-no-correction, divodd-truncate, sqrt-no-walk, fma-round-nearest, twosum-fast, twoprod-no-lolo.
+// divcr-one-move, divodd-truncate, sqrt-no-move, fma-round-nearest, twosum-fast, twoprod-no-lolo.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { availableParallelism } from 'node:os'
 import { join } from 'node:path'
@@ -59,6 +59,22 @@ export const PROOFS: Record<string, Proof> = {
     merge: (all) => {
       const best = all.reduce((x, y) => ((y.maxUlp as number) > (x.maxUlp as number) ? y : x))
       return { cases: all.reduce((s, c) => s + (c.cases as number), 0), maxUlp: best.maxUlp!, at: best.at!, over1: all.reduce((s, c) => s + (c.over1 as number), 0) }
+    },
+  },
+  // the start of divCR over ALL 2^23 mantissas m of b: the largest |m y - 1| in units of 2^-24, y = inverseOf(m). The
+  // start Q lies within that (the quotient's significand is under 2^24) and the rounding of one product, 0.5, of the exact
+  // quotient, whose rounding is within 0.5 of it: under 2 units, Q is at most two from the answer
+  'divcr-start': {
+    chunks: 8,
+    run: (chunk) => {
+      let off = 0, maxUnits = 0
+      for (let k = chunk << 20; k < (chunk + 1) << 20; k++) {
+        const m = ofBits(0x3f800000 | k)
+        const units = Math.abs(P.inverseOf(m) * m - 1) * 2 ** 24
+        maxUnits = Math.max(maxUnits, units)
+        if (!(units < 2)) off++
+      }
+      return { cases: 1 << 20, off, maxUnits }
     },
   },
   // every b mantissa with 64 a mantissas (8 fixed, 56 drawn), the exponents drawn in [-8, 8], signs drawn
@@ -185,13 +201,11 @@ export const PROOFS: Record<string, Proof> = {
   sqrt: {
     chunks: 4,
     run: (chunk) => {
-      let cases = 0, off = 0, maxMoves = 0
+      let cases = 0, off = 0
       const first: string[] = []
       const check = (x: number) => {
         cases++
-        const [got, moves] = P.pinSqrtWalk(x)
-        maxMoves = Math.max(maxMoves, moves)
-        const want = f(Math.sqrt(x))
+        const got = P.pinSqrt(x), want = f(Math.sqrt(x))
         if (!sameBits(got, want)) { off++; note(first, () => `sqrt ${x}: ${got}, not ${want}`) }
       }
       if (chunk < 2) for (let m = 0; m < 1 << 23; m++) check(ofBits((((127 + chunk) << 23) | m) >>> 0))
@@ -200,7 +214,7 @@ export const PROOFS: Record<string, Proof> = {
         const next = words32(5_000_000)
         for (let e = 1; e < 255; e++) for (let j = 0; j < 1 << 12; j++) check(ofBits(((e << 23) | (j === 0 ? 0 : j === 1 ? 0x7fffff : next() & 0x7fffff)) >>> 0))
       }
-      return { cases, off, maxMoves, first }
+      return { cases, off, first }
     },
   },
   // 10^7 random triples (a, b in 2^[-30, 30], c within 2^30 of a b's size) against the true fma in BigInt rationals;

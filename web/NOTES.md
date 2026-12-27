@@ -13265,7 +13265,7 @@ lies far apart, and each pushes the others' neighbours out of the cache.
 - The check of which track a pixel follows made the neighbour moved by each track's step, 64 reads a pixel, before it asked whether that
   picture could still change the answer.
 - A chain counts only with three moves, and a quarter of all steps were taken for chains that could no longer come to three: no pair in
-  reach had a free candidate near the expected motion. A follow now ends there. On the 75 shots 30,964 steps became 23,021 and 104,000
+  reach had a free candidate near the expected motion. A follow now ends there. On the 75 shots 30,964 steps became 23,021 and 104,600
   waits for the card 100,000. The records of refused chains are shorter, and `tools/stages-compare.ts` leaves out what they no longer
   hold.
 - The ownership of a chain under half of the least support was measured, though no such chain is ever solved: 6,448 readings became 4,003.

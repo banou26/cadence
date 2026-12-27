@@ -17,7 +17,6 @@ import normal from '../src/wgsl/normal.wgsl?raw'
 import arithmetic from '../src/wgsl/arithmetic.wgsl?raw'
 import pairsWgsl from '../src/wgsl/pairs.wgsl?raw'
 import fftWgsl from '../src/wgsl/fft.wgsl?raw'
-import dragWgsl from '../src/wgsl/drag.wgsl?raw'
 import { golden, goldenBytes, goldenJson } from './golden.ts'
 
 // The seeds against the reference's golden cases (tools/golden.py seeds and smoke), piece by piece: the maps to the bit,
@@ -340,31 +339,16 @@ const differentBins = (input: Float32Array, actual: Float32Array, n: number, inv
   return different
 }
 
-// The tile transform uses pairs of radix-2 stages. Run it on the same inputs as the independent model.
+// The drag check's lines of 256 points, for which the search has neither a pipeline nor tables: laid as `lines` takes them.
 const tileLines = async (device: GPUDevice, count: number, data: GPUBuffer, inverse: boolean) => {
-  const code = [arithmetic, fftWgsl, dragWgsl, `
-@group(0) @binding(8) var<storage, read_write> points: array<vec2f>;
-@compute @workgroup_size(64)
-fn checkTile(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
-  let base = wg.x * N;
-  for (var i = li; i < N; i += LANES) { line[i] = points[base + perm[i]]; }
-  workgroupBarrier();
-  transform256(li, batch.inverse != 0u);
-  for (var i = li; i < N; i += LANES) { points[base + i] = line[i]; }
-}`].join('\n')
-  const p = await pipeline(device, 'tile transform', code, { N: 256 }, 'checkTile')
-  const u = uniform(device, new Uint32Array([256, 2, 1, 0, Number(inverse), 0, 0, 0]))
+  const p = await pipeline(device, 'cols 256', arithmetic + '\n' + fftWgsl, { N: 256 }, 'cols')
+  const u = uniform(device, new Uint32Array([256, 2, 2, 0, Number(inverse), 0, 0, 0]))
+  const list = storage(device, new Uint32Array(Array.from({ length: count }, (_, i) => [0, 0, 0, 0, 0, 0, i, 0]).flat()))
   const perm = storage(device, permutation(256)), tw = storage(device, twiddles(256))
   try {
-    await runJobs(device, [(pass) => {
-      pass.setPipeline(p)
-      pass.setBindGroup(0, bind(device, p, [u, undefined, perm, tw, undefined, undefined, undefined, undefined, data]))
-      pass.dispatchWorkgroups(count)
-    }])
+    dispatch(device, p, bind(device, p, [u, list, perm, tw, undefined, undefined, undefined, undefined, data]), [1, count])
   } finally {
-    u.destroy()
-    perm.destroy()
-    tw.destroy()
+    for (const b of [u, list, perm, tw]) b.destroy()
   }
 }
 
@@ -379,13 +363,13 @@ export const fftLines = async (power: Power, count = 4) => {
     const rnd = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff - 0.5
     for (const n of [960, 540, 480, 270, 240, 135, 256]) {
       const data = new Float32Array(2 * n * count).map(() => rnd())
-      // fft.wgsl takes the lines two by two, point by point beside each other; the gate's tiles are one after another
-      const place = (l: number, i: number) => (n === 256 ? 2 * (l * n + i) : 2 * (((l >> 1) * n + i) * 2 + (l & 1)))
+      // fft.wgsl takes the lines two by two, point by point beside each other
+      const place = (l: number, i: number) => 2 * (((l >> 1) * n + i) * 2 + (l & 1))
       const laid = new Float32Array(data.length)
       for (let l = 0; l < count; l++) for (let i = 0; i < n; i++) laid.set(data.subarray(2 * (l * n + i), 2 * (l * n + i) + 2), place(l, i))
       const buffer = storage(device, laid)
       const transformed = async (inverse: boolean) => {
-        await (n === 256 ? tileLines(device, count, buffer, inverse) : runJobs(device, [t.lines(n, count / 2, buffer, inverse)]))
+        await (n === 256 ? tileLines(device, count / 2, buffer, inverse) : runJobs(device, [t.lines(n, count / 2, buffer, inverse)]))
         const got = new Float32Array(await read(device, buffer)), out = new Float32Array(data.length)
         for (let l = 0; l < count; l++) for (let i = 0; i < n; i++) out.set(got.subarray(place(l, i), place(l, i) + 2), 2 * (l * n + i))
         return out

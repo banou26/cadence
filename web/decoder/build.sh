@@ -40,8 +40,8 @@ link() {
     -lwasi-emulated-signal -lwasi-emulated-process-clocks -lm \
     -Wl,--lto-O3 -Wl,--gc-sections -Wl,--strip-all -Wl,--max-memory=1073741824 -Wl,-z,stack-size=2097152 -o "$1"
 }
-for name in packets hevc; do compile "$here/$name.c" "$name.o"; done
-link "$dest" packets.o hevc.o
+for name in packets hevc residual; do compile "$here/$name.c" "$name.o"; done
+link "$dest" packets.o hevc.o residual.o
 if [[ -n "$kernels" ]]; then
   compile "$here/../tests/stream/kernels.c" kernels.o
   link "$kernels" kernels.o

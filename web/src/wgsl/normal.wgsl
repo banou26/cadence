@@ -13,7 +13,7 @@ alias NormalSums = array<vec4f, 5>;
 // A block's terms, a point each: B's two differences, its weight (under 0: the job leaves the point out) and residual. Then
 // the lanes' sums: 16 KB, WebGPU's least limit, hold one or the other. A lane sums eight points in a row, but reading them
 // so, each lane of a SIMD group misses the cache on lines of its own: with the terms made first, neighbours together, the
-// sums took a quarter to a half of the time on the small AMD chip and two thirds on Apple (web/NOTES.md, 27 Dec 2026).
+// sums took 0.6 of the time on the small AMD chip and about as long as before on Apple (web/NOTES.md, 27 Dec 2026).
 var<workgroup> cells: array<vec4f, BLOCK>;
 const LEFT_OUT = vec4f(0.0, 0.0, -1.0, 0.0);
 

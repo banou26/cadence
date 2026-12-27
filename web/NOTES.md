@@ -13224,3 +13224,76 @@ search chained on the card, 0.8 percent. Quick readings kept from shot to shot, 
 one another, 1.3 percent on the Mac, and nearly half of those that shared the queue held it over 12 ms. The waits for an empty
 queue bound the uploaded pictures and stay (1.2 to 1.5 percent). What is left is mostly the picture checks: every batch waits
 to be judged before the next one leaves.
+
+## Card time over an episode's whole mix, 27 December 2026
+
+On a laptop's graphics chip a pan costs about three times its own length, and most of what the card computes for an episode leads to no
+pan: in ten episodes (14,257 s) 47% of the seconds are shots that end as `stopped`, and 10% have no moving track. So the whole mix was
+measured. 75 shots of three episodes ran with the card's clock read around every dispatch, weighted by how the shots of the ten episodes
+end. Before is alpha.18. Milliseconds of card time a picture of the film, the same shots before and after in turns:
+
+| | Apple M6, before | after | small AMD chip, before | after |
+| --- | ---: | ---: | ---: | ---: |
+| search, linking, tracks, checks | 20.9 | 19.0 | 137.6 | 101.4 |
+| cut finder and colours | 1.7 | 1.0 | 3.8 | 2.4 |
+| together | 22.5 | 20.0 | 141.4 | 103.8 |
+| a `stopped` shot | 8.8 | 8.1 | 60 | 43 |
+| a converted shot | 44 | 42 | 279 | 218 |
+| no moving track | 21 | 16 | 97 | 68 |
+
+The AMD chip is the two unit Radeon of the desktop's processor, with 25 of the shots. Both machines had other work (load 10 to 33 and 19
+to 77), and neither card has a fixed clock. The passes that nobody touched took 1.07 times as long in the turns after the change on Apple
+and 0.95 on AMD. By their clock the work itself went to 0.83 and 0.78 of what it was. Three such mixes on Apple gave 0.80, 0.87 and 0.81.
+
+Every changed pass gives the same bits as before. Three kinds of work went.
+
+**Reads far apart.** The lanes of a group run in step. Where each walks along a row or a column of its own, what they read at one moment
+lies far apart, and each pushes the others' neighbours out of the cache.
+
+- An alignment made a point's terms and added them in one loop, eight points in a row a lane. Now a block of 1,024 points is read first,
+  neighbours at one moment, and the lanes then add their eight in the old order: 0.6 of the time on AMD, no difference on Apple.
+- The high pass, the peaks of the surfaces and the drag check's tops take four points of a row at once and share what their windows have
+  in common: 0.2 to 0.9 of the time. The carry of a region does so with its places: 0.3 on AMD and 0.5 on Apple.
+- A workgroup transforms two neighbouring rows or columns, which share their places and factors. The columns of a window's spectrum lie
+  end to end: their transforms take half the time on AMD. In the drag check that layout cost more in the rows than it gained in the
+  columns (the inverse 2.6 to 3.3 times as long, the whole check 1.09), so there, and in the cross powers, a spectrum lies row after row.
+- The cut finder read each picture three times, once a channel and one value at a time. One pass reads two pixels at a time and makes all
+  three channels: 0.4 of the time.
+
+**Answers that nobody reads.**
+
+- The check of which track a pixel follows made the neighbour moved by each track's step, 64 reads a pixel, before it asked whether that
+  picture could still change the answer.
+- A chain counts only with three moves, and a quarter of all steps were taken for chains that could no longer come to three: no pair in
+  reach had a free candidate near the expected motion. A follow now ends there. On the 75 shots 30,964 steps became 23,021 and 104,000
+  waits for the card 100,000. The records of refused chains are shorter, and `tools/stages-compare.ts` leaves out what they no longer
+  hold.
+- The ownership of a chain under half of the least support was measured, though no such chain is ever solved: 6,448 readings became 4,003.
+
+**Exact ends in floats.** The correctly rounded quotient and root ended by weighing candidates in pairs of floats or of words. Their start
+lies at most two units of the last place from the quotient and one from the root, for every pair of significands and every root
+(`tools/pinned-proofs.ts`). So the remainder fits 32 bits although both of its terms wrap, and it says how far to move.
+
+**What to know before the next change of this kind.** Metal regroups ordinary additions of vectors: a detail pass with four pixels a lane
+gave other bits in 1,237,130 of 1,966,080 words until each sum was pinned. AMD's compiler fused the column's sum of an alignment in
+another order when the residual and the weight were made after the block's memory, so they are made beside the reading. A pass that is
+faster alone on Apple can gain nothing in the player, and one run says little there: the same shot took 0.6 to 1.35 times as long from one
+turn to the next.
+
+**The proof.** Each stage of real shots gives what it gives with alpha.18, every decision, matrix, count and held output: 75 shots in
+Chromium on the Mac, 16 of them converted, 14 in WebKit, 25 on the small AMD chip and 4 on the RTX 5090. Only the lists of refused chains
+are shorter. One of the 75 counts its pictures from 96 further on in some runs, with either version, and is the same once that is taken
+off. In a copy whose transforms add two terms in another order, the same comparison refused four shots of four. The kernels' tests, which
+hold each pass against the same arithmetic in doubles, agree on all three cards and in WebKit.
+
+**Left out,** with the share of the mix it could save, or its time against the old one:
+
+- the detail pass with four pixels a lane: 1.28 on AMD once it is exact, 0.66 to 1.01 on Apple;
+- the vote's base picture read once for four points: 1.2% on Apple and 0.5% on AMD, its 3 by 3 ranges by rows 2.5% and 1.3%;
+- shared reads in the warps of the renderer and the checks: at most a third of 5.3% and of 2.8%;
+- the votes that a follow asks for ahead and never reads, 40% of all: 3 to 4% on Apple, for twice the waits;
+- empty tiles first in the drag check (22% of the tiles): 0.7%;
+- the last stage of a transform making only what is read: 1.3% and 2%;
+- transforms in stages of 6, 8, 9 or 15 points: 0.94;
+- an end of the search once the open pairs cannot reach the 0.5% of a moving track: almost never, since the bound allows about 6% a pair;
+- an early end of the alignments or of the scale search: not exact.

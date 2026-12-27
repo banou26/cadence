@@ -1240,6 +1240,11 @@ then 5. Each complex product rounds the four real products separately to float32
 butterfly adds its terms in input order with a float32 rounding after every addition. The direct DFT
 in doubles checks accuracy. A separate float32 calculation checks the order in both directions.
 
+Transform two neighbouring lines in each workgroup, which share their places and factors. Leave out a product by the
+factor that is exactly 1. In float32 the factors of 2/3, of 3/5 and of 4/5 of a circle are the conjugates of those of
+1/3, 2/5 and 1/5, so a butterfly of 3 or 5 shares their products. Keep the spectrum of a window with its columns end to
+end, and that of a cross power row after row.
+
 Keep the first quadrant and all four axis values of the 960, 540 and
 256-point twiddle tables. Reconstruct the remaining quadrants with swaps
 and sign changes. Copy every second or fourth pair for the smaller transforms.
@@ -1247,9 +1252,9 @@ Check every float32 bit against the original formulas, including negative
 zero. Keep the complete Hann windows because their rounded angles break
 reflection symmetry.
 
-For the 256-point tile transform, one lane can compute two consecutive radix-2 stages
-between barriers. Preserve both complex products and sums at each stage, including the
-stored half-turn twiddle. A scale search that asks for one peak can take the global maximum
+One lane can compute two consecutive radix-2 stages between barriers. Preserve the
+sums and the remaining products of each stage, including those by the stored sine of
+a half turn, which is not zero. A scale search that asks for one peak can take the global maximum
 directly above the -1 sentinel. Keep the lower index on ties and apply the distance limit
 only after fitting the winning peak. The other searches still compare local neighbourhoods.
 
@@ -1258,13 +1263,14 @@ The reversal check subtracts the local mean of the channel average. Read the
 already supplies zeros outside the picture. Include these in the sum, then
 divide by the number of samples inside the picture, even on a partial band.
 
-For a reversal check, one workgroup owns a column of a tile. Keep the middle
+For a reversal check, one workgroup owns two neighbouring columns of a tile,
+whose bins lie row after row. Keep the middle
 picture's spectrum for both correlations. Combine the other forward column
 transform, the normalized cross power and the inverse column transform without
 an intermediate dispatch. Each lane replaces only its own four permuted input
 rows, after reading them. Finish all reads of the shared line before replacing
-it. Count the forward transforms only for a complete width of 129 columns,
-including the Nyquist frequency.
+it. Count the forward transforms only for a complete width of 65 pairs of
+columns, the last of which holds the Nyquist frequency.
 
 For a drag check, merge the three strongest peaks of each half of a block as sorted
 triples. Order equal heights by the lower flat index. Keep the origin in this order,
@@ -1292,8 +1298,8 @@ to the root mean square of a sum of independent random phases. The maximum
 inside the original circular 3 by 3 neighbourhood must strictly exceed every
 value outside it. A tie leaves the reversal in place.
 
-Reuse the middle drawing's spectrum after its last read. Each pair of inverse
-rows writes only the two maxima into the space left by the first peak merge.
+Reuse the middle drawing's spectrum after its last read. Each workgroup of four
+inverse rows writes only the two maxima into the space left by the first peak merge.
 Keep the original heights in diagnostic records. Only the decision and count
 of reversals include this proof. The check can clear an existing flag and
 cannot add a new one.
@@ -1458,6 +1464,14 @@ worker has nothing else to do, each chain's in a submission of its own, and
 share a wait within the limits below. A region that a leaving read still
 needs goes back to the pool after it has left. Keep the counts of the search
 until the last regions made of them have been submitted.
+
+A chain counts only with its least number of moves, usually three. End a follow
+once it has fewer and no pair still in reach, on either side, has a free candidate
+that the expected motion would let it move with. A hold or a redraw does not change
+the expected motion, so this needs no reading. The chain is refused either way.
+
+A chain under half of the least support is never solved, also not beside the leading
+track. Do not measure its ownership, and count it as not rigid.
 
 When measuring ownership, send the first state alone. Budget later groups
 at 40 ms using the highest time per projection so far, allowing one clock

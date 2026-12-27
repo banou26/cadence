@@ -13281,7 +13281,7 @@ faster alone on Apple can gain nothing in the player, and one run says little th
 turn to the next.
 
 **The proof.** Each stage of real shots gives what it gives with alpha.18, every decision, matrix, count and held output: 75 shots in
-Chromium on the Mac, 16 of them converted, 14 in WebKit, 25 on the small AMD chip and 4 on the RTX 5090. Only the lists of refused chains
+Chromium on the Mac, 16 of them converted, 14 in WebKit, 25 on the small AMD chip and 14 on the RTX 5090. Only the lists of refused chains
 are shorter. One of the 75 counts its pictures from 96 further on in some runs, with either version, and is the same once that is taken
 off. In a copy whose transforms add two terms in another order, the same comparison refused four shots of four. The kernels' tests, which
 hold each pass against the same arithmetic in doubles, agree on all three cards and in WebKit.

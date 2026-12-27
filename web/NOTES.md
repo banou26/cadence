@@ -13082,3 +13082,61 @@ A version whose pictures are due with their own drawing and may only come late k
 camera's steps above 60 Hz as they were. It has the same gain at 60 Hz with a steady clock, and 89% of it over all displays and
 clocks. A 60 Hz display shows a drawing for two or three refreshes either way. With 120 pictures a second every drawing would have
 five, and both would be even.
+
+## When reading falls behind playback, 28 December 2026
+
+A HEVC film in 10 bits took 48 ms a picture on a desktop PC that was busy with other work. It plays at 41.7. The scan read every
+picture in turn, so after half a minute each camera move was found when it had already begun, and that never changed again.
+
+**When to leave pictures out.** The real session, scan, prices, picture window and background decoders ran on a clock of their
+own, with stand-ins for the decoder and the card and the shots of ten films. Percent of the time of all camera moves whose move
+was ready before it began, in whole films (2,175 s of moves) and in the first 40 s after 240 jumps (1,425 s):
+
+| ms a picture takes one of the two decoders / a searched pair | 20/10 | 30/10 | 49/3 | 60/5 | 80/5 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| whole films, released | 95.7 | 88.7 | 60.0 | 0 | 0 |
+| with buffers lent to the decoders | 96.1 | 90.6 | 86.8 | 52.1 | 0 |
+| and pictures left out | 96.1 | 90.5 | 86.1 | 73.3 | 40.9 |
+| after a jump, released | 65.6 | 41.9 | 3.5 | 0.2 | 0 |
+| with buffers lent to the decoders | 70.9 | 57.9 | 23.4 | 4.0 | 0 |
+| and pictures left out | 70.9 | 60.2 | 47.0 | 35.0 | 17.7 |
+
+The first rule left pictures out too eagerly. It priced a search that nobody had timed yet like a read picture, and after a jump
+the first group is read by one decoder alone. So a computer of 30 ms a picture had 36% of its moves in time after a jump, less than
+without any of this. Now only the reading counts until a search was timed.
+
+A jump leaves the time for a move of 168 pictures, seven seconds. With 240 it was better only where nothing can keep up (44% of
+whole films at 80/5, but 57 after a jump at 30/10 and 40 at 49/3), with 96 and 72 worse there and hardly better elsewhere. Worse as
+well: going on only once playback has reached the reading (50 in place of 64 at 60/10), going on where the least film is lost, and
+waiting for a timed search (none is ever timed at 80 ms, so nothing is left out). Near the end of a film a jump used to land inside
+the last move and lost it. Reading what was left out again in a pause is not built: the pause goes to what comes next.
+
+**Two decoders that took turns.** Each of the two background decoders may hold 16 finished pictures at 1080p in 10 bits. The key frame
+groups of this film have 135 pictures on average, and at most 250. So one decoder worked while the other waited with its 16. With
+the real key frames of two films and the shots of ten, for a decoder that takes 49 ms a picture (25 in brackets), a picture took:
+
+| buffers lent to each decoder | 0 | 16 | 32 | 48 | 64 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| ms a picture | 43.2 (23.9) | 37.7 (20.5) | 34.5 (18.7) | 32.6 (17.7) | 31.6 (17.2) |
+
+32 are lent, or 192 MiB of larger ones. That is also how far the window can stand over its limit, for as long as it reads from one
+decoder while the other has a loan. At first the start of a long shot that was read again and finished buffers came on top, up to
+64 of them. Keeping those within the limit costs two points in whole films at 60 ms a picture, one at 49 and none elsewhere. Giving every decoder a
+fixed share of a smaller window would take the direct way to the display from camera moves of 140 to 203 pictures, a fifth of the
+time of all moves. Passing a used buffer on to the decoder that works further ahead saves 4% more, and a third decoder 4 to 7%:
+neither was taken. Two decoders on one group do not help either: 41% of the pictures of this film are needed to decode others, they
+take 55% of the time, and both decoders would have to make them all.
+
+**The browser's own pictures for a first look.** HEVC in WebCodecs is decoded by the graphics card and comes back converted, in 8 bits. That
+is not good enough to show, but a search on it gave the same answers on a whole episode (above, P6). From the packet to the
+brightness on the card, a picture of the same film took:
+
+| | straight to the card | through `copyTo` | through a canvas |
+| --- | ---: | ---: | ---: |
+| WebKit, Apple M6 | 1.0 ms | 2.6 ms | |
+| Chromium, Apple M6 | 1.1 ms | refused | |
+| Chrome 158, Linux, RTX 5090, load 60 to 80 | 8.5 ms, and keeps 10 MB of the card for each picture | 16.0 ms | 22.8 ms |
+
+Every picture was the right one, in order (629 on the Mac, 600 on the PC). Reading such a film exactly only where the look finds a
+possible camera move would spare half of the exact reads, or two thirds if the linking also ran on it. On the PC, where only
+`copyTo` can be used for a whole film, a faster decoder brings the same with less code. It stays an idea for small computers.

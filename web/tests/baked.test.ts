@@ -56,6 +56,22 @@ describe('the baked tables', () => {
     }
   })
 
+  it('hold the factors a butterfly shares: half a circle has the cosine -1, thirds and fifths are conjugates', () => {
+    const shared: string[] = []
+    for (const n of LENGTHS) {
+      const t = TWIDDLES[n]!
+      if (n % 2 === 0) expect(t[n], `${n}`).toBe(-1)
+      for (const p of [3, 5]) {
+        for (let k = 1; n % p === 0 && k < p / 2; k++) {
+          const on = 2 * k * n / p, back = 2 * (p - k) * n / p
+          expect([t[on], t[on + 1]], `${n}: ${k} of ${p}`).toEqual([t[back], -t[back + 1]!])
+          shared.push(`${n} ${k}/${p}`)
+        }
+      }
+    }
+    expect(shared).toHaveLength(18)
+  })
+
   it('are what the library reads: twiddles, Hann windows, loss scales, zooms and blurs', () => {
     for (const n of LENGTHS) {
       expect(twiddles(n)).toEqual(TWIDDLES[n])

@@ -1,7 +1,7 @@
 // The Fourier transform of the seeds (spec 6.2; out/agents/seeds1/fft_ref.py is its model in numpy): a complex
 // transform of a line of N = 2^a 3^b 5^c points in place in workgroup memory, decimation in time, one stage a radix
-// (every 2, then every 3, then every 5), float32. Two neighbouring lines a workgroup of 64, which share the places and
-// the factors of their points. Never padded: a window keeps its own length, whose heights are thresholded. A window of
+// (every 2, then every 3, then every 5), float32. Two neighbouring lines a workgroup, which share the places and the
+// factors of their points. Never padded: a window keeps its own length, whose heights are thresholded. A window of
 // h x w real points: forward, every row (w points, imaginary part 0, bins 0 .. w/2 kept), then every one of the
 // w/2 + 1 columns (h points); inverse, the columns, then every row with bins w/2 + 1 .. w - 1 the conjugates of bins
 // w/2 - 1 .. 1, its real part times 1 / (h w).
@@ -14,7 +14,9 @@
 // calls cmul and binds the same uniform.
 
 override N: u32 = 960u;
-const LANES: u32 = 64u;
+// The lines of a workgroup take 32 N bytes of the card's workgroup memory, which holds few groups of long lines at once:
+// those get more lanes.
+override LANES: u32 = 64u;
 
 struct Batch { h: u32, w: u32, bins: u32, mapW: u32, inverse: u32, zero: f32, scale: f32, tiny: f32 }
 // a window of the batch: where it lies in its map (an offset in floats, its first row and column), its mean, and the
@@ -29,13 +31,18 @@ struct Item { map: u32, r0: u32, c0: u32, mean: u32, a: u32, b: u32, out: u32, p
 @group(0) @binding(5) var<storage, read> means: array<f32>;     // rowsForward
 @group(0) @binding(6) var<storage, read> hannH: array<f32>;     // rowsForward: h
 @group(0) @binding(7) var<storage, read> hannW: array<f32>;     // rowsForward: w
-@group(0) @binding(8) var<storage, read_write> spec: array<vec2f>;  // slot s, row y, bin x at (s h + y) bins + x
-@group(0) @binding(9) var<storage, read> specA: array<vec2f>;   // crossCols
-@group(0) @binding(10) var<storage, read> specB: array<vec2f>;  // crossCols
+// Spectra hold two neighbouring bins of a row a vector, x and x + 1, for every pair x / 2 of the pairs() of slot s. A
+// window's: pair after pair, its rows at (s pairs + x / 2) h + y, so that the columns are read and written end to end. A
+// cross power's: row after row, at (s h + y) pairs + x / 2. The bin past w / 2 fills the last pair, and no surface has it.
+@group(0) @binding(8) var<storage, read_write> spec: array<vec4f>;
+@group(0) @binding(9) var<storage, read> specA: array<vec4f>;   // crossCols
+@group(0) @binding(10) var<storage, read> specB: array<vec4f>;  // crossCols
 @group(0) @binding(11) var<storage, read_write> surface: array<f32>;  // rowsInverse: slot s at s h w
 
 // two lines side by side: a point of the first in xy, of the second in zw
 var<workgroup> lines: array<vec4f, N>;
+
+fn pairs() -> u32 { return (batch.bins + 1u) / 2u; }
 
 // a b: each product rounded alone, then the difference and the sum (the same rounded operations as prod - prod and
 // prod + prod; only an exact zero product differs, -0 here where fma(a, b, +0) gave +0)
@@ -43,12 +50,16 @@ fn cmul(a: vec2f, b: vec2f, z: f32) -> vec2f {
   return vec2f(padd(pmul(a.x, b.x, z), -pmul(a.y, b.y, z), z), padd(pmul(a.x, b.y, z), pmul(a.y, b.x, z), z));
 }
 
-// cmul of both lines' points by one factor
-fn turn(a: vec4f, b: vec2f, z: f32) -> vec4f {
-  let p = pin4(a * b.x, z);
+// The products of both lines' points with the cosine and the sine of a factor: their sum is the points turned by it, their
+// difference the points turned by its conjugate.
+struct Products { p: vec4f, q: vec4f }
+fn products(a: vec4f, b: vec2f, z: f32) -> Products {
   let q = pin4(a.yxwz * b.y, z);
-  return pin4(p + vec4f(-q.x, q.y, -q.z, q.w), z);
+  return Products(pin4(a * b.x, z), vec4f(-q.x, q.y, -q.z, q.w));
 }
+fn on(a: Products, z: f32) -> vec4f { return pin4(a.p + a.q, z); }
+fn back(a: Products, z: f32) -> vec4f { return pin4(a.p - a.q, z); }
+fn turn(a: vec4f, b: vec2f, z: f32) -> vec4f { return on(products(a, b, z), z); }
 
 fn twiddle(k: u32) -> vec2f {
   let t = tw[k];
@@ -64,23 +75,59 @@ fn sumFive(a: vec4f, b: vec4f, c: vec4f, d: vec4f, e: vec4f, z: f32) -> vec4f {
   return sumTwo(sumTwo(sumThree(a, b, c, z), d, z), e, z);
 }
 
+// A butterfly of 2: a + b, and a + b turned by half a circle, whose cosine is -1 and whose float32 sine, `half`, is not 0.
+struct Halves { a: vec4f, b: vec4f }
+fn halves(a: vec4f, b: vec4f, half: f32, z: f32) -> Halves {
+  let q = pin4(b.yxwz * half, z);
+  return Halves(sumTwo(a, b, z), sumTwo(a, sumTwo(-b, vec4f(-q.x, q.y, -q.z, q.w), z), z));
+}
+
 // Each stage uses a fixed radix so its inputs stay in registers. At a butterfly of width p,
 // rest is N / (p * m) and g = group * m + j. Its first input is group * p * m + j. A product by twiddle 0, exactly 1,
-// is left out.
+// is left out: every first input's, and the first stage's of 2. In float32 the factors of 2/3 and of 3/5 and 4/5 of a
+// circle are the conjugates of those of 1/3, 2/5 and 1/5 (tests/baked.test.ts), so a butterfly shares their products.
 fn transform(li: u32) {
   let z = batch.zero;
+  let half = twiddle(N / 2u).y;
   var rest = N;
   var m = 1u;
-  while (rest > 1u && rest % 2u == 0u) {
+  // two stages of 2 between two barriers, while there are two
+  while (rest % 4u == 0u) {
+    rest /= 4u;
+    for (var g = li; g < N / 4u; g += LANES) {
+      let j = g & (m - 1u);
+      let at = 4u * g - 3u * j;
+      var b = lines[at + m];
+      var d = lines[at + 3u * m];
+      if (m > 1u) {
+        let w = twiddle(2u * j * rest);
+        b = turn(b, w, z);
+        d = turn(d, w, z);
+      }
+      let u = halves(lines[at], b, half, z);
+      let v = halves(lines[at + 2u * m], d, half, z);
+      var c = v.a;
+      if (m > 1u) { c = turn(c, twiddle(j * rest), z); }
+      let x = halves(u.a, c, half, z);
+      let y = halves(u.b, turn(v.b, twiddle(j * rest + N / 4u), z), half, z);
+      lines[at] = x.a;
+      lines[at + m] = y.a;
+      lines[at + 2u * m] = x.b;
+      lines[at + 3u * m] = y.b;
+    }
+    workgroupBarrier();
+    m *= 4u;
+  }
+  if (rest % 2u == 0u) {
     rest /= 2u;
-    let w1 = twiddle(N / 2u);
     for (var g = li; g < N / 2u; g += LANES) {
       let j = g & (m - 1u);
       let at = 2u * g - j;
-      let a = lines[at];
-      let b = turn(lines[at + m], twiddle(j * rest), z);
-      lines[at] = sumTwo(a, b, z);
-      lines[at + m] = sumTwo(a, turn(b, w1, z), z);
+      var b = lines[at + m];
+      if (m > 1u) { b = turn(b, twiddle(j * rest), z); }
+      let x = halves(lines[at], b, half, z);
+      lines[at] = x.a;
+      lines[at + m] = x.b;
     }
     workgroupBarrier();
     m *= 2u;
@@ -88,16 +135,17 @@ fn transform(li: u32) {
   while (rest > 1u && rest % 3u == 0u) {
     rest /= 3u;
     let w1 = twiddle(N / 3u);
-    let w2 = twiddle(2u * (N / 3u));
     for (var g = li; g < N / 3u; g += LANES) {
       let j = g % m;
       let at = 3u * g - 2u * j;
       let a = lines[at];
       let b = turn(lines[at + m], twiddle(j * rest), z);
       let c = turn(lines[at + 2u * m], twiddle(2u * j * rest), z);
+      let b1 = products(b, w1, z);
+      let c1 = products(c, w1, z);
       lines[at] = sumThree(a, b, c, z);
-      lines[at + m] = sumThree(a, turn(b, w1, z), turn(c, w2, z), z);
-      lines[at + 2u * m] = sumThree(a, turn(b, w2, z), turn(c, w1, z), z);
+      lines[at + m] = sumThree(a, on(b1, z), back(c1, z), z);
+      lines[at + 2u * m] = sumThree(a, back(b1, z), on(c1, z), z);
     }
     workgroupBarrier();
     m *= 3u;
@@ -106,8 +154,6 @@ fn transform(li: u32) {
     rest /= 5u;
     let w1 = twiddle(N / 5u);
     let w2 = twiddle(2u * (N / 5u));
-    let w3 = twiddle(3u * (N / 5u));
-    let w4 = twiddle(4u * (N / 5u));
     for (var g = li; g < N / 5u; g += LANES) {
       let j = g % m;
       let at = 5u * g - 4u * j;
@@ -116,11 +162,19 @@ fn transform(li: u32) {
       let c = turn(lines[at + 2u * m], twiddle(2u * j * rest), z);
       let d = turn(lines[at + 3u * m], twiddle(3u * j * rest), z);
       let e = turn(lines[at + 4u * m], twiddle(4u * j * rest), z);
+      let b1 = products(b, w1, z);
+      let b2 = products(b, w2, z);
+      let c1 = products(c, w1, z);
+      let c2 = products(c, w2, z);
+      let d1 = products(d, w1, z);
+      let d2 = products(d, w2, z);
+      let e1 = products(e, w1, z);
+      let e2 = products(e, w2, z);
       lines[at] = sumFive(a, b, c, d, e, z);
-      lines[at + m] = sumFive(a, turn(b, w1, z), turn(c, w2, z), turn(d, w3, z), turn(e, w4, z), z);
-      lines[at + 2u * m] = sumFive(a, turn(b, w2, z), turn(c, w4, z), turn(d, w1, z), turn(e, w3, z), z);
-      lines[at + 3u * m] = sumFive(a, turn(b, w3, z), turn(c, w1, z), turn(d, w4, z), turn(e, w2, z), z);
-      lines[at + 4u * m] = sumFive(a, turn(b, w4, z), turn(c, w3, z), turn(d, w2, z), turn(e, w1, z), z);
+      lines[at + m] = sumFive(a, on(b1, z), on(c2, z), back(d2, z), back(e1, z), z);
+      lines[at + 2u * m] = sumFive(a, on(b2, z), back(c1, z), on(d1, z), back(e2, z), z);
+      lines[at + 3u * m] = sumFive(a, back(b2, z), on(c1, z), back(d1, z), on(e2, z), z);
+      lines[at + 4u * m] = sumFive(a, back(b1, z), back(c2, z), on(d2, z), on(e1, z), z);
     }
     workgroupBarrier();
     m *= 5u;
@@ -129,7 +183,7 @@ fn transform(li: u32) {
 
 // Two rows of a window, windowed: (a - mean) * (hann_h[y] * hann_w[x]), each product rounded; bins 0 .. w/2 kept. The
 // last row of an odd height goes beside itself.
-@compute @workgroup_size(64)
+@compute @workgroup_size(LANES)
 fn rowsForward(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
   let y = 2u * wg.x;
   let next = min(y + 1u, batch.h - 1u) - y;
@@ -146,36 +200,25 @@ fn rowsForward(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index
   }
   workgroupBarrier();
   transform(li);
-  let base = (it.out * batch.h + y) * batch.bins;
-  for (var i = li; i < batch.bins; i += LANES) {
-    spec[base + i] = lines[i].xy;
-    if (next == 1u) { spec[base + batch.bins + i] = lines[i].zw; }
+  let first = it.out * pairs() * batch.h + y;
+  for (var i = li; i < 2u * pairs(); i += LANES) {
+    let at = first + (i / 2u) * batch.h;
+    if (i % 2u == 0u) {
+      spec[at] = vec4f(lines[i].xy, lines[i + 1u].xy);
+    } else if (next == 1u) {
+      spec[at + 1u] = vec4f(lines[i - 1u].zw, lines[i].zw);
+    }
   }
 }
 
-// the two columns written at bins x and x + next of the item's own spectrum
-fn writeCols(it: Item, x: u32, next: u32, li: u32) {
-  for (var i = li; i < N; i += LANES) {
-    let at = (it.out * batch.h + i) * batch.bins + x;
-    spec[at] = lines[i].xy;
-    if (next == 1u) { spec[at + 1u] = lines[i].zw; }
-  }
-}
-
-// Two columns of a spectrum, in place: forward, or inverse with conjugate twiddles and no scale. The last of an odd
-// number goes beside itself.
-@compute @workgroup_size(64)
+// Two columns of a spectrum, in place: forward, or inverse with conjugate twiddles and no scale.
+@compute @workgroup_size(LANES)
 fn cols(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
-  let x = 2u * wg.x;
-  let next = min(x + 1u, batch.bins - 1u) - x;
-  let it = items[wg.y];
-  for (var i = li; i < N; i += LANES) {
-    let at = (it.out * batch.h + perm[i]) * batch.bins + x;
-    lines[i] = vec4f(spec[at], spec[at + next]);
-  }
+  let first = (items[wg.y].out * pairs() + wg.x) * batch.h;
+  for (var i = li; i < N; i += LANES) { lines[i] = spec[first + perm[i]]; }
   workgroupBarrier();
   transform(li);
-  writeCols(it, x, next, li);
+  for (var i = li; i < N; i += LANES) { spec[first + i] = lines[i]; }
 }
 
 // the normalized cross power of a point of two spectra: c = fb conj(fa), then c / (|c| + 1e-12) as torch divides a
@@ -189,35 +232,37 @@ fn cross(fa: vec2f, fb: vec2f, z: f32) -> vec2f {
 }
 
 // the inverse's columns, loaded as the cross power of two spectra
-@compute @workgroup_size(64)
+@compute @workgroup_size(LANES)
 fn crossCols(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
-  let x = 2u * wg.x;
-  let next = min(x + 1u, batch.bins - 1u) - x;
   let it = items[wg.y];
   let z = batch.zero;
+  let firstA = (it.a * pairs() + wg.x) * batch.h;
+  let firstB = (it.b * pairs() + wg.x) * batch.h;
   for (var i = li; i < N; i += LANES) {
-    let a = (it.a * batch.h + perm[i]) * batch.bins + x;
-    let b = (it.b * batch.h + perm[i]) * batch.bins + x;
-    lines[i] = vec4f(cross(specA[a], specB[b], z), cross(specA[a + next], specB[b + next], z));
+    let a = specA[firstA + perm[i]];
+    let b = specB[firstB + perm[i]];
+    lines[i] = vec4f(cross(a.xy, b.xy, z), cross(a.zw, b.zw, z));
   }
   workgroupBarrier();
   transform(li);
-  writeCols(it, x, next, li);
+  for (var i = li; i < N; i += LANES) { spec[(it.out * batch.h + i) * pairs() + wg.x] = lines[i]; }
 }
 
 // the inverse's rows: bins w/2 + 1 .. w - 1 the conjugates of bins w/2 - 1 .. 1, the real part times 1 / (h w)
-@compute @workgroup_size(64)
+@compute @workgroup_size(LANES)
 fn rowsInverse(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
   let y = 2u * wg.x;
   let next = min(y + 1u, batch.h - 1u) - y;
   let it = items[wg.y];
   let z = batch.zero;
-  let base = (it.out * batch.h + y) * batch.bins;
+  let row = (it.out * batch.h + y) * pairs();
   for (var i = li; i < N; i += LANES) {
     let k = perm[i];
     let mirrored = k >= batch.bins;
-    let at = base + select(k, N - k, mirrored);
-    let v = vec4f(spec[at], spec[at + next * batch.bins]);
+    let x = select(k, N - k, mirrored);
+    let a = spec[row + x / 2u];
+    let b = spec[row + next * pairs() + x / 2u];
+    let v = select(vec4f(a.xy, b.xy), vec4f(a.zw, b.zw), x % 2u == 1u);
     lines[i] = select(v, vec4f(v.x, -v.y, v.z, -v.w), mirrored);
   }
   workgroupBarrier();

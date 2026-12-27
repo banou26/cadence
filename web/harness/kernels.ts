@@ -160,7 +160,7 @@ const tablesOf = (n: number): M.Tables => ({ perm: permutation(n), tw: twiddles(
  * Then divOdd(s, n) against divCR(s, f32(n)) on 2^16 sums for the windows' counts and two with odd parts near 2^16. */
 const fftWords = async (g: Gpu, plant?: Plant) => {
   const { device } = g
-  const h = 135, w = 240, bins = w / 2 + 1, mapW = 260, mapH = 150, K = 24
+  const h = 135, w = 240, bins = M.binsOf(w), mapW = 260, mapH = 150, K = 24
   const code = moduleOf('fft.wgsl', plant)
   const pipe = (entry: string, n: number) => pipeline(device, `kernel words ${entry} ${n}`, code, { N: n }, entry)
   const means = await pipe('windowMeans', 960), rowsP = await pipe('rowsForward', w), colsP = await pipe('cols', h)

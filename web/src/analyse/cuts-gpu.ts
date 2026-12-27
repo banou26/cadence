@@ -16,7 +16,7 @@ import { mapAsync, onSubmittedWorkDone } from '@banou/ponyfill/webgpu'
 import { allOf, bind, pipeline, storage, uniform } from '../device.ts'
 import { stamps } from '../pace.ts'
 import { hann } from '../seeds/host.ts'
-import { linePairs, permutation, twiddles } from '../seeds/transform.ts'
+import { linePairs, permutation, spectrumBytes, twiddles } from '../seeds/transform.ts'
 import { repairMatrix, UNIT } from '../source/host.ts'
 import arithmetic from '../wgsl/arithmetic.wgsl?raw'
 import fftWgsl from '../wgsl/fft.wgsl?raw'
@@ -88,8 +88,8 @@ export const cutsOn = async (g: Gpu, debug = false) => {
     okBits: storage(device, MEASURES * MOST * 15 * 4),
     scores: storage(device, MEASURES * MOST * BLOCKS * 4),
     out: storage(device, 1024 * 4),
-    spec: storage(device, SLOTS * LH * BINS * 8),
-    cross: storage(device, LH * BINS * 8),
+    spec: storage(device, SLOTS * spectrumBytes(LH, LW)),
+    cross: storage(device, spectrumBytes(LH, LW)),
     means: storage(device, SLOTS * 4),
     perm240: storage(device, permutation(240)), tw240: storage(device, twiddles(240)), hann240: storage(device, hann(240)),
     perm135: storage(device, permutation(135)), tw135: storage(device, twiddles(135)), hann135: storage(device, hann(135)),

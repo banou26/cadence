@@ -53,6 +53,9 @@ const SLOTS_OF = [1, 7, 7, 10]
 
 /** The workgroups for `lines` rows or columns: fft.wgsl transforms two in each. */
 export const linePairs = (lines: number) => Math.ceil(lines / 2)
+const binsOf = (w: number) => w / 2 + 1
+/** The bytes of a window's spectrum: its rows of pairs of bins (fft.wgsl). */
+export const spectrumBytes = (h: number, w: number) => h * linePairs(binsOf(w)) * 16
 
 const CX = 239.5, CY = 134.5
 /** Where the 41 zoomed maps of the scale search read the quarter frame's high pass: the columns of every scale, then the
@@ -82,11 +85,9 @@ export type Frame = { half: GPUBuffer, quarter: GPUBuffer, highH: GPUBuffer, hig
  * then 41, (dx, dy, height, 0) each. */
 export type Surfaces = { surfaces: GPUBuffer[], zoom: GPUBuffer, slots: GPUBuffer }
 
-const binsOf = (w: number) => w / 2 + 1
-
 /** What `transformOn` runs, asked for at once. A caller can wait for them with its own. */
 export const transformPipes = (device: GPUDevice) => {
-  const fft = (entry: string, n: number) => pipeline(device, `${entry} ${n}`, arithmetic + '\n' + fftWgsl, { N: n }, entry)
+  const fft = (entry: string, n: number) => pipeline(device, `${entry} ${n}`, arithmetic + '\n' + fftWgsl, { N: n, LANES: n < 540 ? 64 : 128 }, entry)
   const maps = (entry: string) => pipeline(device, entry, arithmetic + '\n' + mapsWgsl, {}, entry)
   const peak = (entry: string) => pipeline(device, entry, arithmetic + '\n' + peaksWgsl, {}, entry)
   const each = (entry: string, lengths: number[]) => allOf(Object.fromEntries(lengths.map((n) => [n, fft(entry, n)])))
@@ -180,7 +181,7 @@ export const transformOn = async (device: GPUDevice) => {
   })
   const frameBuffers = (): Frame => ({
     ...levelBuffers(),
-    specs: SHAPES.map((s, shape) => storage(device, SLOTS_OF[shape]! * s.h * binsOf(s.w) * 8)),
+    specs: SHAPES.map((s, shape) => storage(device, SLOTS_OF[shape]! * spectrumBytes(s.h, s.w))),
     means: storage(device, 25 * 4),
   })
 
@@ -249,11 +250,11 @@ export const transformOn = async (device: GPUDevice) => {
 
   // what one pair needs while it is made: reused pair after pair
   const work = {
-    cross: SHAPES.map((s, shape) => storage(device, (SLOTS_OF[shape]! - (shape === 3 ? 1 : 0)) * s.h * binsOf(s.w) * 8)),
+    cross: SHAPES.map((s, shape) => storage(device, (SLOTS_OF[shape]! - (shape === 3 ? 1 : 0)) * spectrumBytes(s.h, s.w))),
     moved: storage(device, SCALES.length * 129600 * 4),
     movedMeans: storage(device, SCALES.length * 4),
-    movedSpec: storage(device, SCALES.length * 270 * 241 * 8),
-    zoomCross: storage(device, SCALES.length * 270 * 241 * 8),
+    movedSpec: storage(device, SCALES.length * spectrumBytes(270, 480)),
+    zoomCross: storage(device, SCALES.length * spectrumBytes(270, 480)),
     best: storage(device, 41 * 254 * 4 * 8),
   }
 
@@ -316,13 +317,11 @@ export const transformOn = async (device: GPUDevice) => {
     slots: storage(device, 112 * 16),
   })
 
-  /** Lines of n complex points transformed in place, forward or inverse: for the transform's own test. `count` lines one
-   * after another, or, with `bins` 2, `count` pairs of them point by point beside each other. */
-  const lines = (n: number, count: number, data: GPUBuffer, inverse: boolean, bins = 1): Job => {
+  /** Lines of n complex points transformed in place, forward or inverse: for the transform's own test. `count` pairs of
+   * them, one after another, a pair's lines point by point beside each other. */
+  const lines = (n: number, count: number, data: GPUBuffer, inverse: boolean): Job => {
     const t = tables.get(n)!
-    const d = new DataView(new ArrayBuffer(32))
-    ;[n, 2, bins, 0, inverse ? 1 : 0].forEach((v, i) => d.setUint32(4 * i, v, true))
-    const u = uniform(device, new Uint8Array(d.buffer))
+    const u = batch(n, 2, 0, inverse)
     const list = items(device, Array.from({ length: count }, (_, i) => ({ map: 0, r0: 0, c0: 0, mean: 0, a: 0, b: 0, out: i })))
     return (pass) => dispatch(pass, pipes.cols[n]!, [u, list, t.perm, t.tw, undefined, undefined, undefined, undefined, data], 1, count)
   }

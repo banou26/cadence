@@ -57,7 +57,6 @@ onBoth('the seeds', (power) => {
     for (const r of answer.rows) {
       expect(r.forwardDifferent, `forward rounding ${r.n}`).toBe(0)
       expect(r.inverseDifferent, `inverse rounding ${r.n}`).toBe(0)
-      expect(r.pairedDifferent, `two lines at once ${r.n}`).toBe(0)
       expect(r.forward, `forward ${r.n}`).toBeLessThan(1.5e-6)
       expect(r.roundTrip, `round trip ${r.n}`).toBeLessThan(3e-6)
     }

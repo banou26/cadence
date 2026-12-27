@@ -38,7 +38,7 @@ describe('the kernels\' model', () => {
   })
 
   it('finds a window moved by (5, -3) at its shift: windowMeans, rows, columns, the cross power and its inverse', () => {
-    const h = 135, w = 240, bins = w / 2 + 1, rnd = seeded(11)
+    const h = 135, w = 240, bins = M.binsOf(w), rnd = seeded(11)
     const a = Float32Array.from({ length: h * w }, () => f(rnd()))
     const b = new Float32Array(2 * h * w)
     b.set(a)

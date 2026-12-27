@@ -20,19 +20,19 @@ const sum3 = (a: C, b: C, c: C) => csum(csum(a, b), c)
 const sum5 = (a: C, b: C, c: C, d: C, e: C) => csum(csum(sum3(a, b, c), d), e)
 
 /** transform(): a line of n points in place (after the permutation), every 2, then 3, then 5; tw the baked twiddles
- * (cos, -sin) of length n, conjugated for the inverse */
+ * (cos, -sin) of length n, conjugated for the inverse. A product by twiddle 0, exactly 1, is left out as in the shader:
+ * it would only turn a -0 into +0. */
 export const transform = (line: C[], tw: Float32Array, inverse: boolean) => {
   const n = line.length
   const twiddle = (k: number): C => [tw[2 * k]!, inverse ? -tw[2 * k + 1]! : tw[2 * k + 1]!]
-  const w0 = twiddle(0)
   let rest = n, m = 1
   while (rest > 1 && rest % 2 === 0) {
     rest /= 2
     const w1 = twiddle(n / 2)
     for (let g = 0; g < n / 2; g++) {
       const j = g & (m - 1), at = 2 * g - j
-      const a = cmul(line[at]!, w0), b = cmul(line[at + m]!, twiddle(j * rest))
-      line[at] = csum(a, cmul(b, w0))
+      const a = line[at]!, b = m === 1 ? line[at + m]! : cmul(line[at + m]!, twiddle(j * rest))
+      line[at] = csum(a, b)
       line[at + m] = csum(a, cmul(b, w1))
     }
     m *= 2
@@ -42,8 +42,8 @@ export const transform = (line: C[], tw: Float32Array, inverse: boolean) => {
     const w1 = twiddle(n / 3), w2 = twiddle(2 * (n / 3))
     for (let g = 0; g < n / 3; g++) {
       const j = g % m, at = 3 * g - 2 * j
-      const a = cmul(line[at]!, w0), b = cmul(line[at + m]!, twiddle(j * rest)), c = cmul(line[at + 2 * m]!, twiddle(2 * j * rest))
-      line[at] = sum3(a, cmul(b, w0), cmul(c, w0))
+      const a = line[at]!, b = cmul(line[at + m]!, twiddle(j * rest)), c = cmul(line[at + 2 * m]!, twiddle(2 * j * rest))
+      line[at] = sum3(a, b, c)
       line[at + m] = sum3(a, cmul(b, w1), cmul(c, w2))
       line[at + 2 * m] = sum3(a, cmul(b, w2), cmul(c, w1))
     }
@@ -54,9 +54,9 @@ export const transform = (line: C[], tw: Float32Array, inverse: boolean) => {
     const w1 = twiddle(n / 5), w2 = twiddle(2 * (n / 5)), w3 = twiddle(3 * (n / 5)), w4 = twiddle(4 * (n / 5))
     for (let g = 0; g < n / 5; g++) {
       const j = g % m, at = 5 * g - 4 * j
-      const a = cmul(line[at]!, w0), b = cmul(line[at + m]!, twiddle(j * rest)), c = cmul(line[at + 2 * m]!, twiddle(2 * j * rest))
+      const a = line[at]!, b = cmul(line[at + m]!, twiddle(j * rest)), c = cmul(line[at + 2 * m]!, twiddle(2 * j * rest))
       const d = cmul(line[at + 3 * m]!, twiddle(3 * j * rest)), e = cmul(line[at + 4 * m]!, twiddle(4 * j * rest))
-      line[at] = sum5(a, cmul(b, w0), cmul(c, w0), cmul(d, w0), cmul(e, w0))
+      line[at] = sum5(a, b, c, d, e)
       line[at + m] = sum5(a, cmul(b, w1), cmul(c, w2), cmul(d, w3), cmul(e, w4))
       line[at + 2 * m] = sum5(a, cmul(b, w2), cmul(c, w4), cmul(d, w1), cmul(e, w3))
       line[at + 3 * m] = sum5(a, cmul(b, w3), cmul(c, w1), cmul(d, w4), cmul(e, w2))
@@ -73,6 +73,13 @@ export type Item = { map: number, r0: number, c0: number, mean: number, a: numbe
 export type Tables = { perm: Uint32Array, tw: Float32Array, hann: Float32Array }
 export type Batch = { h: number, w: number, mapW: number }
 
+/** the bins a spectrum holds of each row: 0 .. w/2 and the one that fills the last pair */
+export const binsOf = (w: number) => 2 * Math.ceil((w / 2 + 1) / 2)
+/** where slot s keeps bin x of row y (2 floats a bin): a window's spectrum pair of bins after pair, a cross power's row
+ * after row */
+const byPairs = (b: Batch, s: number, y: number, x: number) => 2 * ((s * binsOf(b.w) + (x & ~1)) * b.h + 2 * y + (x & 1))
+const byRows = (b: Batch, s: number, y: number, x: number) => 2 * ((s * b.h + y) * binsOf(b.w) + x)
+
 /** windowMeans: each row added in order, the rows in order, divOdd by h w; written at `means[it.mean]` */
 export const windowMeans = (maps: Float32Array, items: Item[], b: Batch, means: Float32Array) => {
   for (const it of items) {
@@ -87,9 +94,8 @@ export const windowMeans = (maps: Float32Array, items: Item[], b: Batch, means: 
   }
 }
 
-/** rowsForward: every row of every window, (a - mean) (hann_h[y] hann_w[x]), transformed; bins 0 .. w/2 into spec */
+/** rowsForward: every row of every window, (a - mean) (hann_h[y] hann_w[x]), transformed; its bins into spec */
 export const rowsForward = (maps: Float32Array, means: Float32Array, items: Item[], b: Batch, rows: Tables, cols: Tables, spec: Float32Array) => {
-  const bins = b.w / 2 + 1
   for (const it of items) {
     const mean = means[it.mean]!
     for (let y = 0; y < b.h; y++) {
@@ -100,58 +106,45 @@ export const rowsForward = (maps: Float32Array, means: Float32Array, items: Item
         return [pmul(padd(maps[row + x]!, -mean), pmul(hy, rows.hann[x]!)), 0]
       })
       transform(line, rows.tw, false)
-      for (let i = 0; i < bins; i++) {
-        spec[2 * ((it.out * b.h + y) * bins + i)] = line[i]![0]
-        spec[2 * ((it.out * b.h + y) * bins + i) + 1] = line[i]![1]
-      }
+      for (let i = 0; i < binsOf(b.w); i++) spec.set(line[i]!, byPairs(b, it.out, y, i))
     }
   }
 }
 
 /** cols: every column of every window's spectrum in place (forward) */
 export const cols = (items: Item[], b: Batch, t: Tables, spec: Float32Array, inverse = false) => {
-  const bins = b.w / 2 + 1
   for (const it of items) {
-    for (let x = 0; x < bins; x++) {
-      const at = (y: number) => 2 * ((it.out * b.h + y) * bins + x)
-      const line: C[] = Array.from({ length: b.h }, (_, i) => [spec[at(t.perm[i]!)]!, spec[at(t.perm[i]!) + 1]!])
-      transform(line, t.tw, inverse)
-      for (let i = 0; i < b.h; i++) { spec[at(i)] = line[i]![0]; spec[at(i) + 1] = line[i]![1] }
+    for (let x = 0; x < binsOf(b.w); x++) {
+      const line: C[] = Array.from(t.perm, (y) => [spec[byPairs(b, it.out, y, x)]!, spec[byPairs(b, it.out, y, x) + 1]!])
+      transform(line, t.tw, inverse).forEach((c, y) => spec.set(c, byPairs(b, it.out, y, x)))
     }
   }
 }
 
 /** crossCols: c = fb conj(fa), |c| by pinSqrt plus tiny, 1 / |c| by divCR, c times it; the column's inverse into `out` */
 export const crossCols = (items: Item[], b: Batch, t: Tables, specA: Float32Array, specB: Float32Array, out: Float32Array, tiny: number) => {
-  const bins = b.w / 2 + 1
   for (const it of items) {
-    for (let x = 0; x < bins; x++) {
-      const line: C[] = Array.from({ length: b.h }, (_, i) => {
-        const y = t.perm[i]!
-        const ia = 2 * ((it.a * b.h + y) * bins + x), ib = 2 * ((it.b * b.h + y) * bins + x)
+    for (let x = 0; x < binsOf(b.w); x++) {
+      const line: C[] = Array.from(t.perm, (y) => {
+        const ia = byPairs(b, it.a, y, x), ib = byPairs(b, it.b, y, x)
         const c = cmul([specB[ib]!, specB[ib + 1]!], [specA[ia]!, -specA[ia + 1]!])
         const mag = padd(P.pinSqrt(padd(pmul(c[0], c[0]), pmul(c[1], c[1]))), tiny)
         const inv = P.divCR(1, mag)
         return [pmul(c[0], inv), pmul(c[1], inv)]
       })
-      transform(line, t.tw, true)
-      for (let i = 0; i < b.h; i++) {
-        out[2 * ((it.out * b.h + i) * bins + x)] = line[i]![0]
-        out[2 * ((it.out * b.h + i) * bins + x) + 1] = line[i]![1]
-      }
+      transform(line, t.tw, true).forEach((c, y) => out.set(c, byRows(b, it.out, y, x)))
     }
   }
 }
 
 /** rowsInverse: bins w/2 + 1 .. w - 1 the conjugates of w/2 - 1 .. 1, the inverse, the real part times `scale` */
 export const rowsInverse = (items: Item[], b: Batch, t: Tables, spec: Float32Array, surface: Float32Array, scale: number) => {
-  const bins = b.w / 2 + 1
   for (const it of items) {
     for (let y = 0; y < b.h; y++) {
-      const base = (it.out * b.h + y) * bins
-      const line: C[] = Array.from({ length: b.w }, (_, i) => {
-        const k = t.perm[i]!
-        return k < bins ? [spec[2 * (base + k)]!, spec[2 * (base + k) + 1]!] : [spec[2 * (base + b.w - k)]!, -spec[2 * (base + b.w - k) + 1]!]
+      const line: C[] = Array.from(t.perm, (k) => {
+        const mirrored = k > b.w / 2
+        const at = byRows(b, it.out, y, mirrored ? b.w - k : k)
+        return [spec[at]!, mirrored ? -spec[at + 1]! : spec[at + 1]!]
       })
       transform(line, t.tw, true)
       for (let i = 0; i < b.w; i++) surface[(it.out * b.h + y) * b.w + i] = pmul(line[i]![0], scale)

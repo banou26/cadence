@@ -343,13 +343,14 @@ const differentBins = (input: Float32Array, actual: Float32Array, n: number, inv
 // The tile transform uses pairs of radix-2 stages. Run it on the same inputs as the independent model.
 const tileLines = async (device: GPUDevice, count: number, data: GPUBuffer, inverse: boolean) => {
   const code = [arithmetic, fftWgsl, dragWgsl, `
+@group(0) @binding(8) var<storage, read_write> points: array<vec2f>;
 @compute @workgroup_size(64)
 fn checkTile(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
   let base = wg.x * N;
-  for (var i = li; i < N; i += LANES) { line[i] = spec[base + perm[i]]; }
+  for (var i = li; i < N; i += LANES) { line[i] = points[base + perm[i]]; }
   workgroupBarrier();
   transform256(li, batch.inverse != 0u);
-  for (var i = li; i < N; i += LANES) { spec[base + i] = line[i]; }
+  for (var i = li; i < N; i += LANES) { points[base + i] = line[i]; }
 }`].join('\n')
   const p = await pipeline(device, 'tile transform', code, { N: 256 }, 'checkTile')
   const u = uniform(device, new Uint32Array([256, 2, 1, 0, Number(inverse), 0, 0, 0]))
@@ -378,29 +379,20 @@ export const fftLines = async (power: Power, count = 4) => {
     const rnd = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff - 0.5
     for (const n of [960, 540, 480, 270, 240, 135, 256]) {
       const data = new Float32Array(2 * n * count).map(() => rnd())
-      const buffer = storage(device, data)
-      const transform = (inverse: boolean) => n === 256
-        ? tileLines(device, count, buffer, inverse)
-        : runJobs(device, [t.lines(n, count, buffer, inverse)])
-      await transform(false)
-      const forward = new Float32Array(await read(device, buffer))
-      await transform(true)
-      const back = new Float32Array(await read(device, buffer))
-      buffer.destroy()
-      // the same lines two by two: the second of a workgroup gives the first's bits
-      let pairedDifferent = 0
-      if (n !== 256) {
-        const place = (l: number, i: number) => 2 * (((l >> 1) * n + i) * 2 + (l & 1))
-        const paired = new Float32Array(data.length)
-        for (let l = 0; l < count; l++) for (let i = 0; i < n; i++) paired.set(data.subarray(2 * (l * n + i), 2 * (l * n + i) + 2), place(l, i))
-        const twos = storage(device, paired)
-        for (const [inverse, want] of [[false, forward], [true, back]] as const) {
-          await runJobs(device, [t.lines(n, count / 2, twos, inverse, 2)])
-          const got = new Uint32Array(await read(device, twos)), one = new Uint32Array(want.buffer)
-          for (let l = 0; l < count; l++) for (let i = 0; i < 2 * n; i++) if (got[place(l, i >> 1) + (i & 1)] !== one[2 * l * n + i]) pairedDifferent++
-        }
-        twos.destroy()
+      // fft.wgsl takes the lines two by two, point by point beside each other; the gate's tiles are one after another
+      const place = (l: number, i: number) => (n === 256 ? 2 * (l * n + i) : 2 * (((l >> 1) * n + i) * 2 + (l & 1)))
+      const laid = new Float32Array(data.length)
+      for (let l = 0; l < count; l++) for (let i = 0; i < n; i++) laid.set(data.subarray(2 * (l * n + i), 2 * (l * n + i) + 2), place(l, i))
+      const buffer = storage(device, laid)
+      const transformed = async (inverse: boolean) => {
+        await (n === 256 ? tileLines(device, count, buffer, inverse) : runJobs(device, [t.lines(n, count / 2, buffer, inverse)]))
+        const got = new Float32Array(await read(device, buffer)), out = new Float32Array(data.length)
+        for (let l = 0; l < count; l++) for (let i = 0; i < n; i++) out.set(got.subarray(place(l, i), place(l, i) + 2), 2 * (l * n + i))
+        return out
       }
+      const forward = await transformed(false)
+      const back = await transformed(true)
+      buffer.destroy()
       let forwardError = 0, largest = 0, roundTrip = 0
       for (let l = 0; l < count; l++) {
         const re = Float64Array.from({ length: n }, (_, i) => data[2 * (l * n + i)]!)
@@ -412,7 +404,7 @@ export const fftLines = async (power: Power, count = 4) => {
           roundTrip = Math.max(roundTrip, Math.hypot(back[2 * (l * n + k)]! / n - re[k]!, back[2 * (l * n + k) + 1]! / n - im[k]!))
         }
       }
-      rows.push({ n, forward: forwardError / largest, roundTrip, pairedDifferent,
+      rows.push({ n, forward: forwardError / largest, roundTrip,
         forwardDifferent: differentBins(data, forward, n, false), inverseDifferent: differentBins(forward, back, n, true) })
     }
     return { power, info: g.info, rows, uncaptured: [...g.uncaptured] }

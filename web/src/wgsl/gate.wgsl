@@ -278,6 +278,8 @@ fn gateFollowsShift(@builtin(global_invocation_id) g: vec3u, @builtin(local_invo
 // `here` and `inside` under the identity, then per moving track its step's `there`, `valid` and `tells` (frame m moved
 // by the step against itself, over 2 tau), `sure`; strict and may hold where every neighbour says so, one, deny and held
 // where any does (ev:330-345). The lone bit is one and not deny; ALONE's dilation of held takes it off after.
+// `tells` costs 64 reads, so it is asked only where it can count: the step alone explains the pixel by either neighbour
+// (else nothing is sure, and deny takes nothing away), or the pixel alone holds still by this one.
 fn followsCore(g: vec3u, l: u32, w: vec3u, shifted: bool, prev: vec3f, next: vec3f) {
   let y = gate.y0 + g.y;
   if (g.x < W && g.y < gate.rows) {
@@ -285,38 +287,49 @@ fn followsCore(g: vec3u, l: u32, w: vec3u, shifted: bool, prev: vec3f, next: vec
     let yi = i32(y);
     let tau = plan.tau;
     let a = texel(plan.layer, x, yi);
+    let layers = vec2u(gate.before, gate.after);
+    // a bit a track, by neighbour: the step's place lies inside, the step alone explains, stillness alone, the step leaves
+    var valid = vec2u(0u);
+    var fits = vec2u(0u);
+    var stays = vec2u(0u);
+    var leaves = vec2u(0u);
+    var none: Move;
+    for (var j = 0u; j < 2u; j++) {
+      if (layers[j] == NONE) { continue; }
+      let id = residualOf(layers[j], true, IDENT, none, x, yi, a);
+      for (var s = 0u; s < gate.moving; s++) {
+        let o = gate.records + (j * gate.moving + s) * frameRecord();
+        let r = residualOf(layers[j], follow[o + 1u] == 1u, follow[o + 2u], moveAt(o + 4u), x, yi, a);
+        let bit = 1u << s;
+        let changed = id.valid && id.off > tau;
+        if (r.valid) { valid[j] |= bit; }
+        if (r.valid && changed && r.off <= tau) { fits[j] |= bit; }
+        if (r.valid && id.valid && id.off <= tau && r.off > tau) { stays[j] |= bit; }
+        if (!r.valid && changed) { leaves[j] |= bit; }
+      }
+    }
     var strict = 0xffffffffu;
     var may = 0xffffffffu;
     var one = 0u;
     var deny = 0u;
     var held = 0u;
-    var none: Move;
     for (var j = 0u; j < 2u; j++) {
-      let layer = select(gate.after, gate.before, j == 0u);
-      if (layer == NONE) { continue; }
-      let b0 = texel(layer, x, yi);
-      let id = residualOf(layer, true, IDENT, none, x, yi, a);
-      let here = id.off;
-      let inside = id.valid;
+      if (layers[j] == NONE) { continue; }
+      let ask = valid[j] & (fits.x | fits.y | stays[j]);
+      var tells = 0u;
       for (var s = 0u; s < gate.moving; s++) {
-        let o = gate.records + (j * gate.moving + s) * frameRecord();
-        let m = moveAt(o + 4u);
-        let r = residualOf(layer, follow[o + 1u] == 1u, follow[o + 2u], m, x, yi, a);
-        var tells = false;
-        if (r.valid) {
-          var movedPixel: vec3f;
-          if (shifted) { movedPixel = select(next, prev, j == 0u); }
-          else { movedPixel = movedAt(layer, m, x, yi); }
-          tells = most3(abs(movedPixel - b0)) > 2.0 * tau;
-        }
-        let sure = inside && here > tau && r.off <= tau && tells;
-        let bit = 1u << s;
-        if (!sure) { strict &= ~bit; }
-        if (!(inside && here > tau && (sure || !r.valid))) { may &= ~bit; }
-        if (sure) { one |= bit; }
-        if (tells && !sure) { deny |= bit; }
-        if (tells && inside && here <= tau && r.off > tau) { held |= bit; }
+        if (((ask >> s) & 1u) == 0u) { continue; }
+        var movedPixel: vec3f;
+        if (shifted) { movedPixel = select(next, prev, j == 0u); }
+        else { movedPixel = movedAt(layers[j], moveAt(gate.records + (j * gate.moving + s) * frameRecord() + 4u), x, yi); }
+        if (most3(abs(movedPixel - texel(layers[j], x, yi))) > 2.0 * tau) { tells |= 1u << s; }
       }
+      let sure = fits[j] & tells;
+      strict &= sure;
+      may &= sure | leaves[j];
+      one |= sure;
+      deny |= tells & ~sure;
+      held |= stays[j] & tells;
     }
     if (gate.interior == 0u) {
       strict = 0u;

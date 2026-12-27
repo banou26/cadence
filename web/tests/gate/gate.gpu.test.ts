@@ -95,6 +95,17 @@ it.for([['default', BAND], ['low-power', undefined]] as const)('keeps every moti
   expect(r.live).toEqual(r.full)
 })
 
+it.for(POWERS)('makes a moved neighbour only where its answer counts, on %s', { timeout: 120_000 }, async (power) => {
+  const r = await page.evaluate((p) => window.gate.followReads(p), power)
+  expect(r.uncaptured).toEqual([])
+  expect(r.told).toBeGreaterThan(0)
+  expect(r.stuck).toBeGreaterThan(0)
+  expect(r.torn).toBeGreaterThan(0)
+  expect(r.made).toBeGreaterThan(r.told)
+  // all but a pattern of 30 rows stands still under both explanations
+  expect(r.made).toBeLessThan(r.pixels / 100)
+})
+
 it.for(POWERS)('proves stationary patches against every moving track on %s', { timeout: 120_000 }, async (power) => {
   const r = await page.evaluate((p) => window.gate.heldPatches(p), power)
   expect(r.uncaptured).toEqual([])

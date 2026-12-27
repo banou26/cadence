@@ -395,6 +395,45 @@ export const selectedMotion = async (power: Power, band?: number) => {
   }
 }
 
+/** How many pixels of the made-up case's middle frame the follows pass makes a moved neighbour for, 64 reads each: the
+ * module is changed so that `movedAt` counts its calls in two bits of the word that a single track leaves alone. */
+export const followReads = async (power: Power) => {
+  const { table } = await onCard(power)
+  const g = await open(power)
+  const make = g.device.createShaderModule.bind(g.device)
+  const change = (code: string, from: string, to: string) => {
+    if (code.split(from).length !== 2) throw new Error(`not once in the module: ${from}`)
+    return code.replace(from, to)
+  }
+  g.device.createShaderModule = (d) => make(!d.code.includes('fn followsCore(') ? d : { ...d, code: change(change(d.code,
+    'fn movedAt(', 'var<private> made: u32;\nfn movedAt(layer: u32, m: Move, x: i32, y: i32) -> vec3f { made++; return readMoved(layer, m, x, y); }\nfn readMoved('),
+  'follow[y * W + g.x] = word;', 'follow[y * W + g.x] = word | (made << 16u);') })
+  const e = await engine(g, 'reference', table)
+  const card = await gateOn(g, e, { drags: false })
+  try {
+    const track = { ...madeUpTrack(W, H), model: 'similarity' as const }
+    track.matrices = track.matrices!.map((v, i) => i % 9 === 0 || i % 9 === 4 ? v + Math.floor(i / 9) / 100000 : v)
+    const shot = { tracks: [track], count: MADE_UP.count }
+    for (let n = 0; n < shot.count; n++) {
+      const rgba = new Uint16Array(W * H * 4)
+      for (let i = 0; i < W * H; i++) rgba.fill(madeUpAt(n, i % W, Math.floor(i / W)) * 65535, 4 * i, 4 * i + 3)
+      e.put(n, rgba)
+    }
+    const [seen] = await card.batch([{ plan: planOf({ ...shot, lead: 0, curves: [curveOf(track)], tau: MADE_UP.tau }, 1.4), shot, tau: MADE_UP.tau }])
+    const words = await wordsOf(g.device, card.follow!, W * H)
+    let made = 0, told = 0
+    for (const w of words) {
+      made += (w >>> 16) & 3
+      if (w & 15) told++
+    }
+    return { made, told, pixels: W * H, stuck: seen!.stuck, torn: seen!.torn, uncaptured: [...g.uncaptured] }
+  } finally {
+    card.destroy()
+    e.destroy()
+    g.device.destroy()
+  }
+}
+
 /** A stationary patch is held only if neither the lead nor any other moving
  * track explains it. Exercise either neighbour and both sides of the noise limit. */
 export const heldPatches = async (power: Power) => {
@@ -669,6 +708,6 @@ export const seamStrips = async (power: Power) => {
 }
 
 declare global {
-  interface Window { gate: { gateCase: typeof gateCase, attemptCase: typeof attemptCase, edgeCase: typeof edgeCase, madeUp: typeof madeUp, selectedMotion: typeof selectedMotion, heldPatches: typeof heldPatches, carriedLines: typeof carriedLines, mixedTiles: typeof mixedTiles, bareStrips: typeof bareStrips, seamStrips: typeof seamStrips, seamPatterns: typeof seamPatterns } }
+  interface Window { gate: { gateCase: typeof gateCase, attemptCase: typeof attemptCase, edgeCase: typeof edgeCase, madeUp: typeof madeUp, selectedMotion: typeof selectedMotion, followReads: typeof followReads, heldPatches: typeof heldPatches, carriedLines: typeof carriedLines, mixedTiles: typeof mixedTiles, bareStrips: typeof bareStrips, seamStrips: typeof seamStrips, seamPatterns: typeof seamPatterns } }
 }
-window.gate = { gateCase, attemptCase, edgeCase, madeUp, selectedMotion, heldPatches, carriedLines, mixedTiles, bareStrips, seamStrips, seamPatterns }
+window.gate = { gateCase, attemptCase, edgeCase, madeUp, selectedMotion, followReads, heldPatches, carriedLines, mixedTiles, bareStrips, seamStrips, seamPatterns }

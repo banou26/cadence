@@ -19,12 +19,13 @@
 // of which did not run whole; dragDecide adds the call's dragged and judged peaks.
 //
 // Bindings past fft.wgsl's (0 to 11): 12 drag (uniform, a piece's entry), 13 detail (the ring), 14 sp (two spectra
-// sets of GROUP tiles, 0 for A then C and each cross, 1 for B), 15 surf (GROUP surfaces), 16 blocks (each 16 x 16 block's tops),
+// sets of GROUP tiles, 0 for A then C and each cross, 1 for B), 15 surf (GROUP surfaces), 16 blocks (each 32 x 32 block's tops),
 // 17 rec (each call's tile records, drag.ts RECORD), 18 dres (the gate's results).
 
 override GROUP: u32 = 14u;
 const TS: u32 = 256u;       // evaluate.TILE
 const TB: u32 = 129u;       // TILE / 2 + 1 bins a row
+const PAIRS: u32 = 65u;     // the pairs of bins of a row
 const TCOLS: u32 = 14u;     // tiles a row of tiles
 const STEP: u32 = 128u;     // TILE / 2
 const RECW: u32 = 24u;      // drag.ts RECORD
@@ -59,51 +60,18 @@ struct Drag {
 
 @group(0) @binding(12) var<uniform> drag: Drag;
 @group(0) @binding(13) var<storage, read> detail: array<f32>;
-@group(0) @binding(14) var<storage, read_write> sp: array<vec2f>;
+@group(0) @binding(14) var<storage, read_write> sp: array<vec4f>;
 @group(0) @binding(15) var<storage, read_write> surf: array<f32>;
+@group(0) @binding(15) var<storage, read_write> fours: array<vec4f>;  // the same, four points of a row a vector (dragTops)
 @group(0) @binding(16) var<storage, read_write> blocks: array<vec2u>;
 @group(0) @binding(17) var<storage, read_write> rec: array<u32>;
 @group(0) @binding(18) var<storage, read_write> dres: array<atomic<u32>>;
 
-var<workgroup> line: array<vec2f, N>;
-
 // where tile t starts in a detail map (W floats a row): unfold's order, row major
 fn tileAt(t: u32) -> u32 { return (t / TCOLS) * STEP * W + (t % TCOLS) * STEP; }
-// bin x of row y of tile j's spectrum in set s
-fn binAt(s: u32, j: u32, y: u32, x: u32) -> u32 { return ((s * GROUP + j) * TS + y) * TB + x; }
-
-// The transform direction changes inside a single column dispatch.
-fn phase256(k: u32, inverse: bool) -> vec2f {
-  let t = tw[k];
-  return select(t, vec2f(t.x, -t.y), inverse);
-}
-
-// Same complex products and sums as the radix-2 stages in fft.wgsl at N = 256.
-fn transform256(li: u32, inverse: bool) {
-  let z = batch.zero;
-  let half = phase256(N / 2u, inverse);
-  // Two radix-2 stages per barrier. One lane owns all four intermediate values.
-  for (var s = 0u; s < 8u; s += 2u) {
-    let m = 1u << s;
-    let j = li & (m - 1u);
-    let at = 4u * li - 3u * j;
-    let phase = j * (N >> (s + 2u));
-    let root = phase256(2u * phase, inverse);
-    let a = line[at];
-    let b = cmul(line[at + m], root, z);
-    let c = line[at + 2u * m];
-    let d = cmul(line[at + 3u * m], root, z);
-    let u = a + b;
-    let v = a + cmul(b, half, z);
-    let x = cmul(c + d, phase256(phase, inverse), z);
-    let y = cmul(c + cmul(d, half, z), phase256(phase + N / 4u, inverse), z);
-    line[at] = u + x;
-    line[at + m] = v + y;
-    line[at + 2u * m] = u + cmul(x, half, z);
-    line[at + 3u * m] = v + cmul(y, half, z);
-    workgroupBarrier();
-  }
-}
+// row y of the bins 2 pair and 2 pair + 1 of tile j's spectrum in set s, row after row: with the columns end to end, as
+// fft.wgsl has a window's, the small AMD chip lost more in the rows than it gained in the columns
+fn pairAt(s: u32, j: u32, pair: u32, y: u32) -> u32 { return ((s * GROUP + j) * TS + y) * PAIRS + pair; }
 
 // a row of tile j of the map at `map`, windowed (b * win, win = hann[:, None] * hann, each product rounded, ev:280-282)
 fn windowed(map: u32, y: u32, j: u32, x: u32) -> f32 {
@@ -112,26 +80,32 @@ fn windowed(map: u32, y: u32, j: u32, x: u32) -> f32 {
 }
 
 // two real rows in one transform: row y0 of `map0` as the real part, row y1 of `map1` as the imaginary; bins 0 .. TILE / 2
-// of each (Z[k] + conj Z[-k]) / 2 and (Z[k] - conj Z[-k]) / 2i, into sets s0 and s1 (half the transforms of a row each)
+// of each (Z[k] + conj Z[-k]) / 2 and (Z[k] - conj Z[-k]) / 2i, into sets s0 and s1 (half the transforms of a row each).
+// The second line holds the rows y0 + 1 and y1 + 1.
 fn rowsOf(map0: u32, s0: u32, y0: u32, map1: u32, s1: u32, y1: u32, j: u32, li: u32) {
+  let z = batch.zero;
   for (var i = li; i < N; i += LANES) {
     let x = perm[i];
-    line[i] = vec2f(windowed(map0, y0, j, x), windowed(map1, y1, j, x));
+    lines[i] = vec4f(windowed(map0, y0, j, x), windowed(map1, y1, j, x), windowed(map0, y0 + 1u, j, x), windowed(map1, y1 + 1u, j, x));
   }
   workgroupBarrier();
-  transform256(li, false);
-  for (var k = li; k < TB; k += LANES) {
-    let a = line[k];
-    let b = line[(N - k) % N];
-    sp[binAt(s0, j, y0, k)] = vec2f(a.x + b.x, a.y - b.y) * 0.5;
-    sp[binAt(s1, j, y1, k)] = vec2f(a.y + b.y, b.x - a.x) * 0.5;
+  transform(li, false);
+  for (var i = li; i < 2u * PAIRS; i += LANES) {
+    let below = i % 2u;
+    let k = i - below;
+    let near = mat2x4f(lines[k], lines[k + 1u]);
+    let far = mat2x4f(lines[(N - k) % N], lines[N - k - 1u]);
+    let a = select(vec4f(near[0].xy, near[1].xy), vec4f(near[0].zw, near[1].zw), below == 1u);
+    let b = select(vec4f(far[0].xy, far[1].xy), vec4f(far[0].zw, far[1].zw), below == 1u);
+    sp[pairAt(s0, j, k / 2u, y0 + below)] = pin4(a + vec4f(b.x, -b.y, b.z, -b.w), z) * 0.5;
+    sp[pairAt(s1, j, k / 2u, y1 + below)] = pin4(b.yxwz + vec4f(a.y, -a.x, a.w, -a.z), z) * 0.5;
   }
 }
 
-// row y of A (into set 0) and of B (into set 1)
+// two rows of A (into set 0) and of B (into set 1)
 @compute @workgroup_size(64)
 fn dragRowsAB(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
-  rowsOf(drag.mapA, 0u, wg.x, drag.mapB, 1u, wg.x, wg.y, li);
+  rowsOf(drag.mapA, 0u, 2u * wg.x, drag.mapB, 1u, 2u * wg.x, wg.y, li);
   if (li == 0u && wg.x == 0u) { atomicAdd(&dres[drag.at + W_ROWS_AB], 1u); }
 }
 
@@ -148,71 +122,76 @@ fn omitAcross(j: u32, li: u32, x: u32, counter: u32) -> bool {
   return empty;
 }
 
-// rows y and y + TILE / 2 of C, into set 0
+// two rows of C and those TILE / 2 below them, into set 0
 @compute @workgroup_size(64)
 fn dragRowsC(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
   if (omitAcross(wg.y, li, wg.x, W_ROWS_C)) { return; }
-  rowsOf(drag.mapC, 0u, wg.x, drag.mapC, 0u, wg.x + STEP, wg.y, li);
+  rowsOf(drag.mapC, 0u, 2u * wg.x, drag.mapC, 0u, 2u * wg.x + STEP, wg.y, li);
   if (li == 0u && wg.x == 0u) { atomicAdd(&dres[drag.at + W_ROWS_C], 1u); }
 }
 
 // A lane owns the same four permuted storage rows throughout. No other lane can
-// read a replaced row. Barriers protect the workgroup line shared by the FFTs.
-fn column256(s: u32, x: u32, j: u32, li: u32) {
-  for (var i = li; i < N; i += LANES) { line[i] = sp[binAt(s, j, perm[i], x)]; }
+// read a replaced row. Barriers protect the workgroup lines shared by the FFTs.
+fn columns(s: u32, pair: u32, j: u32, li: u32) {
+  for (var i = li; i < N; i += LANES) { lines[i] = sp[pairAt(s, j, pair, perm[i])]; }
   workgroupBarrier();
-  transform256(li, false);
+  transform(li, false);
 }
 
-fn crossColumn(x: u32, j: u32, li: u32, across: bool) {
+// a frequency of F(fb) conj(F(fa)) over its strength
+fn normalized(fa: vec2f, fb: vec2f, z: f32) -> vec2f {
+  let c = cmul(fb, vec2f(fa.x, -fa.y), z);
+  let mag = sqrt(prod(c.x, c.x, z) + prod(c.y, c.y, z)) + drag.noise;
+  let inv = div(1.0, mag);
+  return vec2f(prod(c.x, inv, z), prod(c.y, inv, z));
+}
+
+fn crossColumns(pair: u32, j: u32, li: u32, across: bool) {
   let z = batch.zero;
   // Keep B locally for the first correlation and in set 1 for the second.
-  var bins: array<vec2f, 4>;
+  var bins: array<vec4f, 4>;
   if (!across) {
-    column256(1u, x, j, li);
+    columns(1u, pair, j, li);
     for (var k = 0u; k < 4u; k++) {
       let y = perm[li + k * LANES];
-      bins[k] = line[y];
-      sp[binAt(1u, j, y, x)] = bins[k];
+      bins[k] = lines[y];
+      sp[pairAt(1u, j, pair, y)] = bins[k];
     }
     workgroupBarrier();
   }
   // Set 0 supplies A on the first call and C on the second. Normalization
   // also puts the four products in the order needed for the inverse.
-  column256(0u, x, j, li);
+  columns(0u, pair, j, li);
   for (var k = 0u; k < 4u; k++) {
     let y = perm[li + k * LANES];
-    if (across) { bins[k] = sp[binAt(1u, j, y, x)]; }
-    let side = line[y];
+    if (across) { bins[k] = sp[pairAt(1u, j, pair, y)]; }
+    let side = lines[y];
     let fa = select(side, bins[k], across);
     let fb = select(bins[k], side, across);
-    let c = cmul(fb, vec2f(fa.x, -fa.y), z);
-    let mag = sqrt(prod(c.x, c.x, z) + prod(c.y, c.y, z)) + drag.noise;
-    let inv = div(1.0, mag);
-    bins[k] = vec2f(prod(c.x, inv, z), prod(c.y, inv, z));
+    bins[k] = vec4f(normalized(fa.xy, fb.xy, z), normalized(fa.zw, fb.zw, z));
   }
   workgroupBarrier();
-  for (var k = 0u; k < 4u; k++) { line[li + k * LANES] = bins[k]; }
+  for (var k = 0u; k < 4u; k++) { lines[li + k * LANES] = bins[k]; }
   workgroupBarrier();
-  transform256(li, true);
+  transform(li, true);
   for (var i = li; i < N; i += LANES) {
     let y = perm[i];
-    sp[binAt(0u, j, y, x)] = line[y];
+    sp[pairAt(0u, j, pair, y)] = lines[y];
   }
   // After the second correlation B is no longer needed. Reuse its columns for the
   // part of that correlation below the Nyquist frequencies of the decoded picture.
-  if (across && drag.bandX != 0u && x <= drag.bandX) {
+  if (across && drag.bandX != 0u && 2u * pair <= drag.bandX) {
     workgroupBarrier();
     for (var k = 0u; k < 4u; k++) {
       let i = li + k * LANES;
       let y = perm[i];
-      line[i] = select(vec2f(0.0), bins[k], min(y, TS - y) <= drag.bandY);
+      lines[i] = select(vec4f(0.0), bins[k], min(y, TS - y) <= drag.bandY);
     }
     workgroupBarrier();
-    transform256(li, true);
+    transform(li, true);
     for (var i = li; i < N; i += LANES) {
       let y = perm[i];
-      sp[binAt(1u, j, y, x)] = line[y];
+      sp[pairAt(1u, j, pair, y)] = lines[y];
     }
   }
 }
@@ -220,9 +199,9 @@ fn crossColumn(x: u32, j: u32, li: u32, across: bool) {
 @compute @workgroup_size(64)
 fn dragWithin(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32,
               @builtin(num_workgroups) groups: vec3u) {
-  crossColumn(wg.x, wg.y, li, false);
+  crossColumns(wg.x, wg.y, li, false);
   if (li == 0u && wg.x == 0u) {
-    if (groups.x == TB) { atomicAdd(&dres[drag.at + W_COLS], 2u); }
+    if (groups.x == PAIRS) { atomicAdd(&dres[drag.at + W_COLS], 2u); }
     atomicAdd(&dres[drag.at + W_WITHIN], 1u);
   }
 }
@@ -231,10 +210,10 @@ fn dragWithin(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index)
 fn dragAcross(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32,
               @builtin(num_workgroups) groups: vec3u) {
   if (!omitAcross(wg.y, li, wg.x, W_ACROSS)) {
-    crossColumn(wg.x, wg.y, li, true);
+    crossColumns(wg.x, wg.y, li, true);
     if (li == 0u && wg.x == 0u) { atomicAdd(&dres[drag.at + W_ACROSS], 1u); }
   }
-  if (li == 0u && wg.x == 0u && groups.x == TB) { atomicAdd(&dres[drag.at + W_COLS], 1u); }
+  if (li == 0u && wg.x == 0u && groups.x == PAIRS) { atomicAdd(&dres[drag.at + W_COLS], 1u); }
 }
 
 // bin k of row y of tile j's inverse columns as irfft reads it: bins TILE / 2 + 1 .. TILE - 1 the conjugates of bins
@@ -242,38 +221,44 @@ fn dragAcross(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index)
 fn hermitian(s: u32, j: u32, y: u32, k: u32) -> vec2f {
   let x = select(N - k, k, k < TB);
   if (s == 1u && x > drag.bandX) { return vec2f(0.0); }
-  let v = sp[binAt(s, j, y, x)];
+  let two = sp[pairAt(s, j, x / 2u, y)];
+  let v = select(two.xy, two.zw, x % 2u == 1u);
   return select(vec2f(v.x, -v.y), v, k < TB) * select(vec2f(1.0, 1.0), vec2f(1.0, 0.0), k == 0u || k == STEP);
 }
 
-// One transform gives the two real rows y and y + TILE / 2 of the inverse.
+// the rows that the components of inverseRows' lines hold
+fn fourRows(y: u32) -> vec4u { return vec4u(y, y + STEP, y + 1u, y + 1u + STEP); }
+
+// One transform gives the two real rows y and y + TILE / 2 of the inverse, the second line's the two below them.
 fn inverseRows(s: u32, j: u32, y: u32, li: u32) {
   for (var i = li; i < N; i += LANES) {
     let k = perm[i];
     let a = hermitian(s, j, y, k);
     let b = hermitian(s, j, y + STEP, k);
-    line[i] = vec2f(a.x - b.y, a.y + b.x);
+    let c = hermitian(s, j, y + 1u, k);
+    let d = hermitian(s, j, y + 1u + STEP, k);
+    lines[i] = pin4(vec4f(a, c) + vec4f(-b.y, b.x, -d.y, d.x), batch.zero);
   }
   workgroupBarrier();
-  transform256(li, true);
+  transform(li, true);
 }
 
 var<workgroup> bandMax: array<vec2f, 64>;
 
-// Each pair of rows keeps two maxima, outside and inside the same circular 3 by 3
+// Each workgroup's four rows keep two maxima, outside and inside the same circular 3 by 3
 // as dragDecide. The first correlation has merged its blocks. dragSpan uses slot 0.
 fn bandRows(j: u32, y: u32, li: u32) {
   workgroupBarrier();
   inverseRows(1u, j, y, li);
   let peak = rec[drag.rec + (drag.t0 + j) * RECW + 21u];
-  let row = (y + TS + 1u - peak / TS) % TS;
+  let rows = (fourRows(y) + TS + 1u - peak / TS) % TS;
   var best = vec2f(0.0);
   for (var i = li; i < N; i += LANES) {
     let near = (i + TS + 1u - peak % TS) % TS < 3u;
-    let a = vec2f(line[i].x, 0.0);
-    let b = vec2f(line[i].y, 0.0);
-    best = max(best, select(a, a.yx, near && row < 3u));
-    best = max(best, select(b, b.yx, near && row >= STEP && row < STEP + 3u));
+    for (var e = 0u; e < 4u; e++) {
+      let v = vec2f(lines[i][e], 0.0);
+      best = max(best, select(v, v.yx, near && rows[e] < 3u));
+    }
   }
   bandMax[li] = best;
   workgroupBarrier();
@@ -289,13 +274,12 @@ fn bandRows(j: u32, y: u32, li: u32) {
 @compute @workgroup_size(64)
 fn dragInverse(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
   if (omitAcross(wg.y, li, wg.x, W_INVERSE)) { return; }
-  let y = wg.x;
+  let y = 2u * wg.x;
   let j = wg.y;
-  let z = batch.zero;
   inverseRows(0u, j, y, li);
+  let rows = j * TS + fourRows(y);
   for (var i = li; i < N; i += LANES) {
-    surf[(j * TS + y) * TS + i] = prod(line[i].x, batch.scale, z);
-    surf[(j * TS + y + STEP) * TS + i] = prod(line[i].y, batch.scale, z);
+    for (var e = 0u; e < 4u; e++) { surf[rows[e] * TS + i] = prod(lines[i][e], batch.scale, batch.zero); }
   }
   if (drag.bandX != 0u) { bandRows(j, y, li); }
   if (li == 0u && y == 0u) { atomicAdd(&dres[drag.at + W_INVERSE], 1u); }
@@ -304,7 +288,8 @@ fn dragInverse(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index
 // ---- the tops of `within` (ev:307): a point is a top when no point of its circular 5 x 5 exceeds it (it equals
 // _pool(within, 2)); the PEAKS highest, a point that is no top counting as -1, equal heights the lower flat index first
 
-var<workgroup> halo: array<f32, 400>;
+// a block of 32 x 32 points with two rows and a vector around it
+var<workgroup> halo: array<vec4f, 360>;
 var<workgroup> picks: array<vec2u, 768>;
 
 fn above(a: vec2u, b: vec2u) -> bool {
@@ -314,9 +299,9 @@ fn above(a: vec2u, b: vec2u) -> bool {
 }
 
 // Both triples are sorted. Each winner exposes the next member of its own triple.
-fn gather(li: u32) {
+fn gather(li: u32, lanes: u32) {
   let a = li * NPEAKS;
-  for (var s = 128u; s > 0u; s = s / 2u) {
+  for (var s = lanes / 2u; s > 0u; s = s / 2u) {
     if (li < s) {
       let b = (li + s) * NPEAKS;
       let a0 = picks[a];
@@ -341,49 +326,58 @@ fn gather(li: u32) {
   }
 }
 
-// one 16 x 16 block of tile j's surface a workgroup (16 x 16 blocks a tile): its tops' NPEAKS best into `blocks`
-@compute @workgroup_size(16, 16)
+// one 32 x 32 block of tile j's surface a workgroup (8 x 8 blocks a tile), four points of a row a lane: its tops' NPEAKS
+// best into `blocks`
+@compute @workgroup_size(8, 32)
 fn dragTops(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_id) lid: vec3u, @builtin(local_invocation_index) li: u32) {
   let j = wg.z;
-  let sb = j * TS * TS;
-  let bx = wg.x * 16u;
-  let by = wg.y * 16u;
-  for (var k = li; k < 400u; k += 256u) {
-    let x = (bx + k % 20u + TS - 2u) % TS;
-    let y = (by + k / 20u + TS - 2u) % TS;
-    halo[k] = surf[sb + y * TS + x];
+  let bx = wg.x * 8u;
+  let by = wg.y * 32u;
+  for (var k = li; k < 360u; k += 256u) {
+    let y = (by + k / 10u + TS - 2u) % TS;
+    halo[k] = fours[((j * TS + y) * TS + 4u * ((bx + k % 10u + TS / 4u - 1u) % (TS / 4u))) / 4u];
   }
   workgroupBarrier();
-  let v = halo[(lid.y + 2u) * 20u + lid.x + 2u];
-  var top = true;
+  // the most of the five rows in each column, then of each point's five columns
+  var a = vec4f(-3.0e38);
+  var b = a;
+  var c = a;
   for (var dy = 0u; dy < 5u; dy++) {
-    for (var dx = 0u; dx < 5u; dx++) {
-      if (halo[(lid.y + dy) * 20u + lid.x + dx] > v) { top = false; }
-    }
+    let at = (lid.y + dy) * 10u + lid.x;
+    a = max(a, halo[at]);
+    b = max(b, halo[at + 1u]);
+    c = max(c, halo[at + 2u]);
   }
-  let base = li * NPEAKS;
-  let empty = vec2u(bitcast<u32>(-3.0e38f), 0xffffffffu);
-  picks[base] = vec2u(bitcast<u32>(select(-1.0, v, top)), (by + lid.y) * TS + bx + lid.x);
-  picks[base + 1u] = empty;
-  picks[base + 2u] = empty;
+  let near = max(max(max(vec4f(a.zw, b.xy), vec4f(a.w, b.xyz)), b), max(vec4f(b.yzw, c.x), vec4f(b.zw, c.xy)));
+  let own = halo[(lid.y + 2u) * 10u + lid.x + 1u];
+  let heights = select(own, vec4f(-1.0), own < near);
+  var best = array<vec2u, 3>();
+  for (var r = 0u; r < NPEAKS; r++) { best[r] = vec2u(bitcast<u32>(-3.0e38f), 0xffffffffu); }
+  for (var e = 0u; e < 4u; e++) {
+    let v = vec2u(bitcast<u32>(heights[e]), (by + lid.y) * TS + 4u * (bx + lid.x) + e);
+    if (above(v, best[2])) { best[2] = v; }
+    if (above(best[2], best[1])) { best = array<vec2u, 3>(best[0], best[2], best[1]); }
+    if (above(best[1], best[0])) { best = array<vec2u, 3>(best[1], best[0], best[2]); }
+  }
+  for (var r = 0u; r < NPEAKS; r++) { picks[li * NPEAKS + r] = best[r]; }
   workgroupBarrier();
-  gather(li);
+  gather(li, 256u);
   if (li == 0u) {
-    let at = (j * 256u + wg.y * 16u + wg.x) * NPEAKS;
+    let at = (j * 256u + wg.y * 8u + wg.x) * NPEAKS;
     for (var r = 0u; r < NPEAKS; r++) { blocks[at + r] = picks[r]; }
     if (wg.x == 0u && wg.y == 0u) { atomicAdd(&dres[drag.at + W_TOPS], 1u); }
   }
 }
 
-// one tile a workgroup: the 256 blocks' bests merged; the tops and their flat indices into the tile's record
-@compute @workgroup_size(256)
+// one tile a workgroup: the 64 blocks' bests merged; the tops and their flat indices into the tile's record
+@compute @workgroup_size(64)
 fn dragMerge(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
   let j = wg.x;
   for (var r = 0u; r < NPEAKS; r++) {
     picks[li * NPEAKS + r] = blocks[(j * 256u + li) * NPEAKS + r];
   }
   workgroupBarrier();
-  gather(li);
+  gather(li, 64u);
   if (li == 0u) {
     let at = drag.rec + (drag.t0 + j) * RECW;
     var possible = false;
@@ -450,7 +444,7 @@ fn dragSpan(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) l
 // Filtering broadens the peak. A tie or a shoulder leaves the original verdict in place.
 fn continuedInBand(j: u32) -> bool {
   var peaks = vec2f(0.0);
-  for (var y = 0u; y < STEP; y++) {
+  for (var y = 0u; y < STEP; y += 2u) {
     peaks = max(peaks, bitcast<vec2f>(blocks[(j * TS + y) * NPEAKS + 1u]));
   }
   return peaks.y > peaks.x && peaks.y >= drag.minimum;

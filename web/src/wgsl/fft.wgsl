@@ -11,7 +11,7 @@
 // quotients divCR and divOdd (correctly rounded, no card division or root). The zero they take is `batch.zero`, a field
 // of the uniform every entry point here already binds (binding 0), written by the host as the bits 0x00000000
 // (src/seeds/transform.ts, src/analyse/cuts-gpu.ts): no new binding, no new buffer. drag.wgsl, compiled with this file,
-// calls cmul and binds the same uniform.
+// calls cmul and transform and binds the same uniform.
 
 override N: u32 = 960u;
 // The lines of a workgroup take 32 N bytes of the card's workgroup memory, which holds few groups of long lines at once:
@@ -61,9 +61,9 @@ fn on(a: Products, z: f32) -> vec4f { return pin4(a.p + a.q, z); }
 fn back(a: Products, z: f32) -> vec4f { return pin4(a.p - a.q, z); }
 fn turn(a: vec4f, b: vec2f, z: f32) -> vec4f { return on(products(a, b, z), z); }
 
-fn twiddle(k: u32) -> vec2f {
+fn twiddle(k: u32, inverse: bool) -> vec2f {
   let t = tw[k];
-  return select(t, vec2f(t.x, -t.y), batch.inverse == 1u);
+  return select(t, vec2f(t.x, -t.y), inverse);
 }
 
 // Each lane's sum rounded alone. Metal reassociates a sequence of ordinary additions when a butterfly is unrolled.
@@ -86,9 +86,9 @@ fn halves(a: vec4f, b: vec4f, half: f32, z: f32) -> Halves {
 // rest is N / (p * m) and g = group * m + j. Its first input is group * p * m + j. A product by twiddle 0, exactly 1,
 // is left out: every first input's, and the first stage's of 2. In float32 the factors of 2/3 and of 3/5 and 4/5 of a
 // circle are the conjugates of those of 1/3, 2/5 and 1/5 (tests/baked.test.ts), so a butterfly shares their products.
-fn transform(li: u32) {
+fn transform(li: u32, inverse: bool) {
   let z = batch.zero;
-  let half = twiddle(N / 2u).y;
+  let half = twiddle(N / 2u, inverse).y;
   var rest = N;
   var m = 1u;
   // two stages of 2 between two barriers, while there are two
@@ -100,16 +100,16 @@ fn transform(li: u32) {
       var b = lines[at + m];
       var d = lines[at + 3u * m];
       if (m > 1u) {
-        let w = twiddle(2u * j * rest);
+        let w = twiddle(2u * j * rest, inverse);
         b = turn(b, w, z);
         d = turn(d, w, z);
       }
       let u = halves(lines[at], b, half, z);
       let v = halves(lines[at + 2u * m], d, half, z);
       var c = v.a;
-      if (m > 1u) { c = turn(c, twiddle(j * rest), z); }
+      if (m > 1u) { c = turn(c, twiddle(j * rest, inverse), z); }
       let x = halves(u.a, c, half, z);
-      let y = halves(u.b, turn(v.b, twiddle(j * rest + N / 4u), z), half, z);
+      let y = halves(u.b, turn(v.b, twiddle(j * rest + N / 4u, inverse), z), half, z);
       lines[at] = x.a;
       lines[at + m] = y.a;
       lines[at + 2u * m] = x.b;
@@ -124,7 +124,7 @@ fn transform(li: u32) {
       let j = g & (m - 1u);
       let at = 2u * g - j;
       var b = lines[at + m];
-      if (m > 1u) { b = turn(b, twiddle(j * rest), z); }
+      if (m > 1u) { b = turn(b, twiddle(j * rest, inverse), z); }
       let x = halves(lines[at], b, half, z);
       lines[at] = x.a;
       lines[at + m] = x.b;
@@ -134,13 +134,13 @@ fn transform(li: u32) {
   }
   while (rest > 1u && rest % 3u == 0u) {
     rest /= 3u;
-    let w1 = twiddle(N / 3u);
+    let w1 = twiddle(N / 3u, inverse);
     for (var g = li; g < N / 3u; g += LANES) {
       let j = g % m;
       let at = 3u * g - 2u * j;
       let a = lines[at];
-      let b = turn(lines[at + m], twiddle(j * rest), z);
-      let c = turn(lines[at + 2u * m], twiddle(2u * j * rest), z);
+      let b = turn(lines[at + m], twiddle(j * rest, inverse), z);
+      let c = turn(lines[at + 2u * m], twiddle(2u * j * rest, inverse), z);
       let b1 = products(b, w1, z);
       let c1 = products(c, w1, z);
       lines[at] = sumThree(a, b, c, z);
@@ -152,16 +152,16 @@ fn transform(li: u32) {
   }
   while (rest > 1u) {
     rest /= 5u;
-    let w1 = twiddle(N / 5u);
-    let w2 = twiddle(2u * (N / 5u));
+    let w1 = twiddle(N / 5u, inverse);
+    let w2 = twiddle(2u * (N / 5u), inverse);
     for (var g = li; g < N / 5u; g += LANES) {
       let j = g % m;
       let at = 5u * g - 4u * j;
       let a = lines[at];
-      let b = turn(lines[at + m], twiddle(j * rest), z);
-      let c = turn(lines[at + 2u * m], twiddle(2u * j * rest), z);
-      let d = turn(lines[at + 3u * m], twiddle(3u * j * rest), z);
-      let e = turn(lines[at + 4u * m], twiddle(4u * j * rest), z);
+      let b = turn(lines[at + m], twiddle(j * rest, inverse), z);
+      let c = turn(lines[at + 2u * m], twiddle(2u * j * rest, inverse), z);
+      let d = turn(lines[at + 3u * m], twiddle(3u * j * rest, inverse), z);
+      let e = turn(lines[at + 4u * m], twiddle(4u * j * rest, inverse), z);
       let b1 = products(b, w1, z);
       let b2 = products(b, w2, z);
       let c1 = products(c, w1, z);
@@ -199,7 +199,7 @@ fn rowsForward(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index
       pmul(padd(maps[row + next * batch.mapW + x], -mean, z), pmul(hy.y, hw, z), z), 0.0);
   }
   workgroupBarrier();
-  transform(li);
+  transform(li, batch.inverse == 1u);
   let first = it.out * pairs() * batch.h + y;
   for (var i = li; i < 2u * pairs(); i += LANES) {
     let at = first + (i / 2u) * batch.h;
@@ -217,7 +217,7 @@ fn cols(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
   let first = (items[wg.y].out * pairs() + wg.x) * batch.h;
   for (var i = li; i < N; i += LANES) { lines[i] = spec[first + perm[i]]; }
   workgroupBarrier();
-  transform(li);
+  transform(li, batch.inverse == 1u);
   for (var i = li; i < N; i += LANES) { spec[first + i] = lines[i]; }
 }
 
@@ -244,7 +244,7 @@ fn crossCols(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) 
     lines[i] = vec4f(cross(a.xy, b.xy, z), cross(a.zw, b.zw, z));
   }
   workgroupBarrier();
-  transform(li);
+  transform(li, batch.inverse == 1u);
   for (var i = li; i < N; i += LANES) { spec[(it.out * batch.h + i) * pairs() + wg.x] = lines[i]; }
 }
 
@@ -266,7 +266,7 @@ fn rowsInverse(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index
     lines[i] = select(v, vec4f(v.x, -v.y, v.z, -v.w), mirrored);
   }
   workgroupBarrier();
-  transform(li);
+  transform(li, batch.inverse == 1u);
   let out = (it.out * batch.h + y) * N;
   for (var i = li; i < N; i += LANES) {
     surface[out + i] = pmul(lines[i].x, batch.scale, z);

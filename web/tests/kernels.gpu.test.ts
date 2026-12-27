@@ -222,6 +222,8 @@ onBoth('the pinned kernels\' words', (power) => {
     expect(r.small).toBe(16 / 2)
     // five rows of three vectors and the middle one for four points
     expect(r.peaks).toBeLessThan(16.1 / 4)
+    // the vectors of a block of 32 x 32 points and those around it, not 400 points for 256
+    expect(r.tops).toBe(360 / 1024)
     // sixteen places for the rows and columns of 256 cells
     expect(r.apart).toBe(135 * 16 / 32400)
     expect(r.turned).toBe(135 * 256 / 32400)

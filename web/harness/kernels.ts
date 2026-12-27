@@ -3,6 +3,7 @@ import type { Gpu, Power } from '../src/device.ts'
 import { bind, open, pipeline, read, scoped, storage, uniform } from '../src/device.ts'
 import { f16bits, f32, H, POINTS, positions, W } from '../src/host.ts'
 import { WEIGHTS } from '../src/analyse/cuts.ts'
+import { GROUP, TILE } from '../src/gate/drag.ts'
 import * as P from './pinned-model.ts'
 import { matrixWords } from '../src/link/card.ts'
 import { lossInvs } from '../src/loss.ts'
@@ -12,6 +13,7 @@ import { linePairs, permutation, twiddles, zoomPlaces } from '../src/seeds/trans
 import { BT709, lumaParams, UNIT } from '../src/source/host.ts'
 import alignWgsl from '../src/wgsl/align.wgsl?raw'
 import arithmeticWgsl from '../src/wgsl/arithmetic.wgsl?raw'
+import dragWgsl from '../src/wgsl/drag.wgsl?raw'
 import fftWgsl from '../src/wgsl/fft.wgsl?raw'
 import i420Wgsl from '../src/wgsl/i420.wgsl?raw'
 import yuvWgsl from '../src/wgsl/yuv.wgsl?raw'
@@ -40,6 +42,7 @@ const SOURCES: Record<string, string> = {
   'arithmetic.wgsl': arithmeticWgsl, 'fft.wgsl': fftWgsl, 'peaks.wgsl': peaksWgsl, 'maps.wgsl': mapsWgsl,
   'i420.wgsl': yuvWgsl + '\n' + i420Wgsl, 'luma32.wgsl': luma32Wgsl, 'small.wgsl': smallWgsl, 'normal.wgsl': normalWgsl, 'align.wgsl': alignWgsl, 'measure.wgsl': measureWgsl,
   'pairs.wgsl': pairsWgsl, 'identity.wgsl': identityWgsl, 'interval.wgsl': intervalWgsl, 'vote.wgsl': voteWgsl,
+  'drag.wgsl': dragWgsl,
 }
 /** the text of a source, planted */
 const text = (file: string, plant?: Plant) => {
@@ -1238,17 +1241,17 @@ fn counted(i: u32) -> u32 { atomicAdd(&tallied, 1u); return i; }`
 
 /** How often some kernels go to memory, or make a place, for each point of their output: the high pass of a half
  * frame, the greatest points of four peaks and of one, a region carried by a matrix that keeps rows and columns apart
- * and by one that does not, and the cut finder's small frame and peaks. */
+ * and by one that does not, the cut finder's small frame and peaks, and the tops of a tile of the drag check. */
 export const kernelReads = async (power: Power) => {
   const g = await gpu(power)
   const { device } = g
   return scoped(device, 'kernel reads', async () => {
     const made: GPUBuffer[] = []
     const keep = (b: GPUBuffer) => { made.push(b); return b }
-    const count = async (code: string, entry: string, resources: (GPUBuffer | undefined)[], points: number, x: number, y: number) => {
+    const count = async (code: string, entry: string, resources: (GPUBuffer | undefined)[], points: number, x: number, y: number, constants: Record<string, number> = {}) => {
       const tallied = keep(storage(device, 4)), all = [...resources]
       all[19] = tallied
-      run(device, [[await pipeline(device, `kernel reads ${entry}`, code, {}, entry), all, x, y]])
+      run(device, [[await pipeline(device, `kernel reads ${entry}`, code, constants, entry), all, x, y]])
       return new Uint32Array(await readAll(device, tallied, 4))[0]! / points
     }
     try {
@@ -1264,9 +1267,12 @@ export const kernelReads = async (power: Power) => {
           [keep(uniform(device, new Uint8Array(params.buffer))), undefined, undefined, keep(storage(device, matrixWords(m))), map, undefined, undefined, undefined, out], 32400, 15, 9)
       }
       const cuts = counting(moduleOf('small.wgsl'), ['pairs', 'surface']), none = keep(uniform(device, new Uint8Array(128)))
+      const drag = counting([moduleOf('fft.wgsl'), text('drag.wgsl')].join('\n'), ['fours'])
+      const tops = await count(drag, 'dragTops', [undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+        keep(uniform(device, new Uint8Array(64))), undefined, undefined, map, keep(storage(device, GROUP * 256 * 3 * 8)), undefined, keep(storage(device, 48))], TILE * TILE, 8, 8, { N: TILE, GROUP })
       const small = await count(cuts, 'smallFull', [none, keep(storage(device, 194400 * 4)), undefined, undefined, keep(storage(device, 1920 * 1080 * 8))], 480 * 270, 15, 17)
       const offered = [none, undefined, undefined, undefined, undefined, undefined, undefined, map, keep(storage(device, 456 * 4))]
-      return { highpass, small, peaks: await count(cuts, 'peaks', offered, 240 * 135, 1, 1), four: await tiles(135, 960, 4), one: await tiles(270, 480, 1),
+      return { highpass, small, tops, peaks: await count(cuts, 'peaks', offered, 240 * 135, 1, 1), four: await tiles(135, 960, 4), one: await tiles(270, 480, 1),
         apart: await carried([1.01, 0, -0.4, 0, 1.01, 0.3, 0, 0, 1]), turned: await carried([1, 0.01, -0.4, -0.01, 1, 0.3, 0, 0, 1]), uncaptured: [...g.uncaptured] }
     } finally {
       for (const b of made) b.destroy()

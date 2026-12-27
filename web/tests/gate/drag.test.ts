@@ -437,7 +437,7 @@ describe('the card\'s calls on a made-up device', () => {
   it('the bytes `dragged` adds, by buffer, and their sum', async () => {
     const { c } = await card()
     expect(c.dragBytes).toEqual({
-      ring: 3 * W * DETAIL_ROWS * 4, spectra: 2 * GROUP * TILE * (TILE / 2 + 1) * 8, surfaces: GROUP * TILE * TILE * 4, blocks: GROUP * 256 * 3 * 8,
+      ring: 3 * W * DETAIL_ROWS * 4, spectra: 2 * GROUP * TILE * (TILE / 2 + 2) * 8, surfaces: GROUP * TILE * TILE * 4, blocks: GROUP * 256 * 3 * 8,
       records: 32 * TILES * RECORD * 4, perm: TILE * 4, tw: TILE * 8, hann: TILE * 4, batch: 32,
     })
     const sum = Object.values(c.dragBytes).reduce((s, b) => s + b, 0)

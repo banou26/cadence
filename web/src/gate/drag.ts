@@ -20,6 +20,7 @@
 import type { Size } from '../source/size.ts'
 
 import { f32, H, W } from '../host.ts'
+import { linePairs, spectrumBytes } from '../seeds/transform.ts'
 
 /** evaluate.TILE, PEAKS, PEAK, TEXTURED */
 export const TILE = 256
@@ -67,9 +68,10 @@ export const DETAIL_ROWS = (TILE_ROWS - 1) * STRIDE + TILE
 /** The tiles whose spectra the card holds at once (one row of tiles): the chain of a tile runs whole inside a piece,
  * and pieces reuse these slots in order. Two spectra per tile suffice because each inverse column replaces its input. */
 export const GROUP = TILE_COLS
-/** A tile's spectrum (rfft2: TILE rows of TILE / 2 + 1 complex bins, float32) and its surface. */
-export const BINS = TILE / 2 + 1
-export const SPECTRUM_BYTES = TILE * BINS * 8
+/** A tile's spectrum (rfft2: TILE rows of TILE / 2 + 1 complex bins, float32, two neighbouring bins side by side) and its
+ * surface. */
+export const PAIRS = linePairs(TILE / 2 + 1)
+export const SPECTRUM_BYTES = spectrumBytes(TILE, TILE)
 export const SURFACE_BYTES = TILE * TILE * 4
 
 /** One tile's record on the card (drag.wgsl), 32-bit words: the golden's 20 floats in their order (gate-constants.json

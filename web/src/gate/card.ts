@@ -37,7 +37,7 @@ import dragWgsl from '../wgsl/drag.wgsl?raw'
 import fftWgsl from '../wgsl/fft.wgsl?raw'
 import { hann } from '../seeds/host.ts'
 import { permutation, twiddles } from '../seeds/transform.ts'
-import { CALL_PASSES, CALL_RAN, CALL_WORDS, closes, DETAIL_ROWS, DRAGGED_AT, GROUP, JUDGED_AT, MOST_CALLS, noiseOf, PEAK, RECORD, slotOf, sourceBand, SPECTRUM_BYTES, SURFACE_BYTES, TEXTURED, TEXTURED_PIXELS, TILE, TILES } from './drag.ts'
+import { CALL_PASSES, CALL_RAN, CALL_WORDS, closes, DETAIL_ROWS, DRAGGED_AT, GROUP, JUDGED_AT, MOST_CALLS, noiseOf, PAIRS, PEAK, RECORD, slotOf, sourceBand, SPECTRUM_BYTES, SURFACE_BYTES, TEXTURED, TEXTURED_PIXELS, TILE, TILES } from './drag.ts'
 import { evidenceShader, tabTable } from './evidence.ts'
 import { carryAt, frameAt, frameWords, HOLDS, identityWords, IDENT, movingOf, needsMotionCheck, outputAt, outputWords, TAG, wordsOf } from './follows.ts'
 import { carriedAt, CARRY, carryWords, CELLS, holdsBefore, IDENTITY_AT, identityRecord, jobAt, jobRecords, leadReading, othersOf, plainSides, planWords, recordAt, sidesOf, weightAt } from './holds.ts'
@@ -931,12 +931,12 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
         pass.setBindGroup(0, dragBinds.get(key)!)
         pass.dispatchWorkgroups(x, y, z)
       }
-      const n = p.rows, bins = TILE / 2 + 1
-      // the rows' transforms two real rows each (A's with B's, C's two halves, the inverses' two halves)
-      go('dragRowsAB', TILE, n)
-      go('dragWithin', bins, n)
-      go('dragInverse', TILE / 2, n)
-      go('dragTops', 16, 16, n)
+      const n = p.rows
+      // the rows' transforms two real rows each (A's with B's, C's two halves, the inverses' two halves), two a workgroup
+      go('dragRowsAB', TILE / 2, n)
+      go('dragWithin', PAIRS, n)
+      go('dragInverse', TILE / 4, n)
+      go('dragTops', 8, 8, n)
       go('dragMerge', n, 1)
       // Only the cross-drawing correlation can skip empty tiles or need a source-band check.
       if (opt.readingsOnly || frequencies) {
@@ -950,9 +950,9 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
           floats[second + 13] = frequencies.minimum
         }
       }
-      go('dragRowsC', TILE / 2, n)
-      go('dragAcross', bins, n)
-      go('dragInverse', TILE / 2, n)
+      go('dragRowsC', TILE / 4, n)
+      go('dragAcross', PAIRS, n)
+      go('dragInverse', TILE / 4, n)
       go('dragSpan', 16, n)
       go('dragDecide', n, 1)
     }

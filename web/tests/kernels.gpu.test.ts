@@ -25,6 +25,8 @@ import { call, onBoth, openHarness, writeResult } from './rig.ts'
 // - a plain quotient or root: the loss weight 1 / g^2 at every point, and the solves' 1 / sqrt, Cholesky and
 //   substitutions over 4,396 solves (4,096 of made-up sums, half of them with diagonals 2^20 or more apart, where the
 //   diagonals' mean by divOdd shows: step 4's review K2).
+// - a point of a block left out or made twice by the order of its terms: every sum of the tracks' alignments (measure.wgsl)
+//   against the same shader in the list's own order, over seven lists.
 // (pin1, step 5) pairs.wgsl (prepRange, prepAround also with FULL_LUMA, energies, decisive, gains, rbest, okKeys, ranks)
 // and identity.wgsl with interval.wgsl (reading, bound), on a made-up pair of frames (B is A moved by 3.25, -1.5 pixels)
 // and five candidates:
@@ -102,6 +104,8 @@ const PLANTS: Record<string, { kernel: Kernel } & Plant> = {
     from: 'for (var stride = LANES / 2u; stride > 0u; stride /= 2u) {\n    if (lane < stride) {',
     to: 'for (var stride = 1u; stride < LANES; stride *= 2u) {\n    if (lane % (2u * stride) == 0u) {',
   },
+  // the tracks' sums, unpinned, against their own words with the terms made in the list's order
+  'measure-short': { kernel: 'measure', file: 'measure.wgsl', from: 'let down = (count + across - 1u) / across;', to: 'let down = count / across;' },
   // (pin1, step 5) pairs.wgsl, identity.wgsl and interval.wgsl, and the twins in arithmetic.wgsl
   'pairs-quotient': { kernel: 'pairs', file: 'pairs.wgsl', from: 'divCR(pmul(r, r, z), padd(1.0, pmul(q, q, z), z), z)', to: '(pmul(r, r, z) / padd(1.0, pmul(q, q, z), z))' },
   'pairs-energy-fused': { kernel: 'pairs', file: 'pairs.wgsl', from: 'divCR(pmul(r, r, z), padd(1.0, pmul(q, q, z), z), z)', to: 'divCR(pmul(r, r, z), fma(q, q, 1.0), z)' },
@@ -149,10 +153,10 @@ fn pin4(x: vec4f, z: f32) -> vec4f { return bitcast<vec4f>(bitcast<vec4u>(x) ^ v
   },
 }
 
-const KERNELS = ['fft', 'peaks', 'maps', 'luma', 'align', 'normal', 'pairs', 'identity', 'barrier'] as const
+const KERNELS = ['fft', 'peaks', 'maps', 'luma', 'align', 'normal', 'measure', 'pairs', 'identity', 'barrier'] as const
 type Kernel = typeof KERNELS[number]
 /** the least words a kernel writes (a run that compares fewer proves less than this test says) */
-const LEAST: Record<Kernel, number> = { fft: 1_000_000, peaks: 1000, maps: 1_000_000, luma: 1_000_000, align: 100_000, normal: 10_000, pairs: 5_000_000, identity: 1_000_000, barrier: 300_000 }
+const LEAST: Record<Kernel, number> = { fft: 1_000_000, peaks: 1000, maps: 1_000_000, luma: 1_000_000, align: 100_000, normal: 10_000, measure: 30_000, pairs: 5_000_000, identity: 1_000_000, barrier: 300_000 }
 const planted = process.env.CADENCE_PLANT ? PLANTS[process.env.CADENCE_PLANT] : undefined
 if (process.env.CADENCE_PLANT && !planted) throw new Error(`no plant ${process.env.CADENCE_PLANT}: ${Object.keys(PLANTS).join(', ')}`)
 

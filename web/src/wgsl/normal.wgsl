@@ -7,9 +7,15 @@
 // barrier met the pinned value's (arithmetic.wgsl's header). The same words: x times 1.0 is x.
 const LANES = 128u;
 const PER = 8u;
+const BLOCK = LANES * PER;
 
 alias NormalSums = array<vec4f, 5>;
-var<workgroup> equations: array<NormalSums, LANES>;
+// A block's terms, a point each: B's two differences, its weight (under 0: the job leaves the point out) and residual. Then
+// the lanes' sums: 16 KB, WebGPU's least limit, hold one or the other. A lane sums eight points in a row, but reading them
+// so, each lane of a SIMD group misses the cache on lines of its own: with the terms made first, neighbours together, the
+// sums took a quarter to a half of the time on the small AMD chip and two thirds on Apple (web/NOTES.md, 27 Dec 2026).
+var<workgroup> cells: array<vec4f, BLOCK>;
+const LEFT_OUT = vec4f(0.0, 0.0, -1.0, 0.0);
 
 // The Jacobian for a translation is (x, y, 1).
 fn addTranslation(s: ptr<function, NormalSums>, x: f32, y: f32, w: f32, r: f32, z: f32) {
@@ -37,13 +43,14 @@ fn addSimilarity(s: ptr<function, NormalSums>, x: f32, y: f32, u: f32, v: f32, w
 }
 
 fn writeNormal(s: NormalSums, lane: u32, offset: u32, z: f32) {
-  equations[lane] = s;
+  workgroupBarrier();
+  for (var k = 0u; k < 5u; k++) { cells[5u * lane + k] = s[k]; }
   workgroupBarrier();
   for (var stride = LANES / 2u; stride > 0u; stride /= 2u) {
     if (lane < stride) {
-      for (var k = 0u; k < 5u; k++) { equations[lane][k] = pin4(equations[lane][k] + equations[lane + stride][k], z); }
+      for (var k = 5u * lane; k < 5u * lane + 5u; k++) { cells[k] = pin4(cells[k] + cells[5u * stride + k], z); }
     }
     workgroupBarrier();
   }
-  if (lane < 20u) { partial[offset + lane] = equations[0][lane / 4u][lane % 4u]; }
+  if (lane < 20u) { partial[offset + lane] = cells[lane / 4u][lane % 4u]; }
 }

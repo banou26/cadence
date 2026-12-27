@@ -101,43 +101,59 @@ fn bicubic(o: u32, ix: f32, iy: f32) -> vec3f {
 // (the AMD part: up to 96 ms a job at full size)
 @group(0) @binding(14) var<uniform> part: vec4u;
 
+// where the job places a point
+fn placeOf(job: Job, p: u32, z: f32) -> vec2f {
+  let x = f32(p % call.w);
+  let y = f32(p / call.w);
+  let d = (prod(entryOf(job, 6u), x, z) + prod(entryOf(job, 7u), y, z)) + entryOf(job, 8u);
+  return vec2f(div((prod(entryOf(job, 0u), x, z) + prod(entryOf(job, 1u), y, z)) + entryOf(job, 2u), d),
+    div((prod(entryOf(job, 3u), x, z) + prod(entryOf(job, 4u), y, z)) + entryOf(job, 5u), d));
+}
+// The residual and the weight are finished here, beside the reading: made after the block's memory, AMD's compiler fused
+// the column's sum in another order.
+fn termOf(job: Job, p: u32, z: f32) -> vec4f {
+  let weight = weightAt(job, p % call.w, p / call.w);
+  if (weight == 0.0) { return LEFT_OUT; }
+  let s = placeOf(job, p, z);
+  let gx = prod(s.x * 2.0, call.inv1, z) - 1.0;
+  let gy = prod(s.y * 2.0, call.inv2, z) - 1.0;
+  let ix = prod((gx + 1.0) * 0.5, call.w1, z);
+  let iy = prod((gy + 1.0) * 0.5, call.h1, z);
+  let b = bicubic(job.bOff, ix, iy);
+  let valid = s.x >= 0.0 && s.x <= call.w1 && s.y >= 0.0 && s.y <= call.h1;
+  let r = (b.x + job.m2.y) - la[job.aOff + p];
+  let q = prod(r, job.m2.z, z);
+  let g = 1.0 + prod(q, q, z);
+  return vec4f(b.yz, div(select(0.0, weight, valid), prod(g, g, z)), r);
+}
+
 @compute @workgroup_size(128)
 fn sums(@builtin(workgroup_id) wg0: vec3u, @builtin(local_invocation_index) li: u32) {
   let wg = vec3u(wg0.x + part.y, wg0.y + part.x, wg0.z);
   let job = jobs[wg.y];
   let z = call.zero;
-  let n = head[2];
+  let first = wg.x * BLOCK;
+  let count = min(BLOCK, head[2] - min(first, head[2]));
+  // At full size the points of a row lie 31 pixels apart, but about one under each other: down the block's rows, then.
+  if (count > 0u) {
+    let span = max(1u, chosen[first + count - 1u] - chosen[first]);
+    let across = clamp((count * call.w + span / 2u) / span, 1u, count);
+    let down = (count + across - 1u) / across;
+    for (var j = li; j < across * down; j += LANES) {
+      let k = (j % down) * across + j / down;
+      if (k < count) { cells[k] = termOf(job, chosen[first + k], z); }
+    }
+  }
+  workgroupBarrier();
   var mine: NormalSums;
-  for (var e = 0u; e < PER; e++) {
-    let i = (wg.x * LANES + li) * PER + e;
-    if (i < n) {
-      let p = chosen[i];
-      let xi = p % call.w;
-      let yi = p / call.w;
-      let weight = weightAt(job, xi, yi);
-      if (weight == 0.0) { continue; }
-      let x = f32(xi);
-      let y = f32(yi);
-      let d = (prod(entryOf(job, 6u), x, z) + prod(entryOf(job, 7u), y, z)) + entryOf(job, 8u);
-      let sx = div((prod(entryOf(job, 0u), x, z) + prod(entryOf(job, 1u), y, z)) + entryOf(job, 2u), d);
-      let sy = div((prod(entryOf(job, 3u), x, z) + prod(entryOf(job, 4u), y, z)) + entryOf(job, 5u), d);
-      let gx = prod(sx * 2.0, call.inv1, z) - 1.0;
-      let gy = prod(sy * 2.0, call.inv2, z) - 1.0;
-      let ix = prod((gx + 1.0) * 0.5, call.w1, z);
-      let iy = prod((gy + 1.0) * 0.5, call.h1, z);
-      let b = bicubic(job.bOff, ix, iy);
-      let valid = sx >= 0.0 && sx <= call.w1 && sy >= 0.0 && sy <= call.h1;
-      let r = (b.x + job.m2.y) - la[job.aOff + p];
-      let q = prod(r, job.m2.z, z);
-      let g = 1.0 + prod(q, q, z);
-      let wt = div(select(0.0, weight, valid), prod(g, g, z));
-      if (call.model == 1u) {
-        let up = prod(sx - call.cx, call.invS, z);
-        let vp = prod(sy - call.cy, call.invS, z);
-        addSimilarity(&mine, b.y, b.z, up, vp, wt, r, z);
-      } else {
-        addTranslation(&mine, b.y, b.z, wt, r, z);
-      }
+  for (var k = li * PER; k < min(count, li * PER + PER); k++) {
+    let t = cells[k];
+    if (t.z < 0.0) { continue; }
+    if (call.model == 1u) {
+      let s = placeOf(job, chosen[first + k], z);
+      addSimilarity(&mine, t.x, t.y, prod(s.x - call.cx, call.invS, z), prod(s.y - call.cy, call.invS, z), t.z, t.w, z);
+    } else {
+      addTranslation(&mine, t.x, t.y, t.z, t.w, z);
     }
   }
   writeNormal(mine, li, (wg.y * 128u + wg.x) * 20u, z);

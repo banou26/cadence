@@ -18,6 +18,7 @@ import identityWgsl from '../src/wgsl/identity.wgsl?raw'
 import intervalWgsl from '../src/wgsl/interval.wgsl?raw'
 import luma32Wgsl from '../src/wgsl/luma32.wgsl?raw'
 import mapsWgsl from '../src/wgsl/maps.wgsl?raw'
+import measureWgsl from '../src/wgsl/measure.wgsl?raw'
 import normalWgsl from '../src/wgsl/normal.wgsl?raw'
 import pairsWgsl from '../src/wgsl/pairs.wgsl?raw'
 import peaksWgsl from '../src/wgsl/peaks.wgsl?raw'
@@ -35,7 +36,7 @@ import * as M from './kernel-model.ts'
 export type Plant = { file: string, from: string, to: string }
 const SOURCES: Record<string, string> = {
   'arithmetic.wgsl': arithmeticWgsl, 'fft.wgsl': fftWgsl, 'peaks.wgsl': peaksWgsl, 'maps.wgsl': mapsWgsl,
-  'i420.wgsl': yuvWgsl + '\n' + i420Wgsl, 'luma32.wgsl': luma32Wgsl, 'small.wgsl': smallWgsl, 'normal.wgsl': normalWgsl, 'align.wgsl': alignWgsl,
+  'i420.wgsl': yuvWgsl + '\n' + i420Wgsl, 'luma32.wgsl': luma32Wgsl, 'small.wgsl': smallWgsl, 'normal.wgsl': normalWgsl, 'align.wgsl': alignWgsl, 'measure.wgsl': measureWgsl,
   'pairs.wgsl': pairsWgsl, 'identity.wgsl': identityWgsl, 'interval.wgsl': intervalWgsl,
 }
 /** the text of a source, planted */
@@ -642,6 +643,59 @@ const alignWords = async (g: Gpu, plant?: Plant) => {
   }
 }
 
+/** measure.wgsl's sums, which are not pinned, against the same shader with a block's terms made in the list's order: the
+ * order down the block's rows has to reach every point of any list. The lists: every 31st pixel (its last block is not
+ * full), two bands of columns, a row, a column, a block whose last point lies far below the others, one point, none. */
+const measureWords = async (g: Gpu, plant?: Plant) => {
+  const { device } = g
+  const code = [text('arithmetic.wgsl', plant), text('normal.wgsl', plant), text('measure.wgsl', plant)].join('\n')
+  const from = code.indexOf('  if (count > 0u) {'), to = code.indexOf('  workgroupBarrier();\n  var mine: NormalSums;', from)
+  if (from < 0 || to < 0) throw new Error('measure.wgsl: no order of the terms to replace')
+  const plain = `${code.slice(0, from)}  for (var k = li; k < count; k += LANES) { cells[k] = termOf(job, chosen[first + k], z); }\n${code.slice(to)}`
+  const pipes = [await pipeline(device, 'kernel words measure', code, {}, 'sums'), await pipeline(device, 'kernel words measure plain', plain, {}, 'sums')] as const
+  const w = 960, h = 540, n = w * h
+  const next = generator(20261233)
+  const { la, lb } = levelPair(next, w, h)
+  const all = Array.from({ length: n }, (_, p) => p)
+  const lists: Record<string, number[]> = {
+    every: all.filter((p) => p % 31 === 0),
+    bands: all.filter((p) => p % 3 === 0 && (p % w > 700 || (p % w) % 480 < 90)),
+    row: all.slice(w * 200, w * 201),
+    column: all.filter((p) => p % w === 77),
+    far: [...all.slice(5000, 5900), n - 1],
+    one: [4321],
+    none: [],
+  }
+  const made: GPUBuffer[] = []
+  const keep = (b: GPUBuffer) => { made.push(b); return b }
+  const out = tally()
+  try {
+    const a = keep(storage(device, la)), b = keep(storage(device, lb))
+    const weights = keep(storage(device, Float32Array.from({ length: 240 * 135 }, () => next() % 5 === 0 ? 0 : f32((next() % 1000) / 1000))))
+    const job = new DataView(new ArrayBuffer(80))
+    ;[1.0007, 0.0004, 1.73, -0.0004, 1.0007, 0.61, 0, 0, 1, 0.001, 90].forEach((v, i) => job.setFloat32(4 * i, v, true))
+    ;[0, 240, 4].forEach((v, i) => job.setUint32(48 + 4 * i, v, true))
+    const jobs = keep(storage(device, new Uint8Array(job.buffer))), part = keep(uniform(device, new Uint32Array(4)))
+    for (const [name, list] of Object.entries(lists)) {
+      const chosen = keep(storage(device, Uint32Array.from(list.length ? list : [0]))), head = keep(storage(device, Uint32Array.of(list.length, 1, list.length, 0)))
+      for (const model of [0, 1]) {
+        const call = new DataView(new ArrayBuffer(64))
+        ;[w, h, model, 1].forEach((v, i) => call.setUint32(4 * i, v, true))
+        ;[(w - 1) / 2, (h - 1) / 2, 2 / w, 0, 1 / (w - 1), 1 / (h - 1), w - 1, h - 1].forEach((v, i) => call.setFloat32(16 + 4 * i, v, true))
+        const u = keep(uniform(device, new Uint8Array(call.buffer)))
+        const sums = pipes.map(() => keep(storage(device, 128 * 20 * 4)))
+        run(device, pipes.map((pipe, i): Dispatch => [pipe, [u, a, b, chosen, jobs, weights, sums[i], head, undefined, undefined, undefined, undefined, undefined, undefined, part], 128]))
+        const want = new Float32Array(await readAll(device, sums[1]!, 128 * 20 * 4))
+        if (want.some((v) => v !== 0) !== list.length > 0) throw new Error(`${name}: the plain sums are not those of ${list.length} points`)
+        compare(out, `${name} ${model ? 'similarity' : 'translation'}`, await readAll(device, sums[0]!, 128 * 20 * 4), want)
+      }
+    }
+    return result(g, 'measure', out)
+  } finally {
+    for (const x of made) x.destroy()
+  }
+}
+
 /** normal.wgsl alone (addTranslation, addSimilarity, writeNormal) in a kernel of its own: 512 blocks of 1,024 drawn
  * samples (x, y, u, v, w, r) a model, every eleventh weight 0, the sums of each block against the model */
 const normalWords = async (g: Gpu, plant?: Plant) => {
@@ -1149,7 +1203,7 @@ const barrierWords = async (g: Gpu, plant?: Plant) => {
   }
 }
 
-const WORDS = { fft: fftWords, peaks: peaksWords, maps: mapsWords, luma: lumaWords, align: alignWords, normal: normalWords, pairs: pairsWords, identity: identityWords, barrier: barrierWords }
+const WORDS = { fft: fftWords, peaks: peaksWords, maps: mapsWords, luma: lumaWords, align: alignWords, normal: normalWords, measure: measureWords, pairs: pairsWords, identity: identityWords, barrier: barrierWords }
 export type Kernel = keyof typeof WORDS
 
 /** a pinned kernel's words on `power`'s card against the model (a planted fault in one source, a test's question) */

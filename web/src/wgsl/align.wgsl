@@ -115,38 +115,52 @@ fn nearby(x: i32, y: i32) -> u32 {
   return bits;
 }
 
+// the call's i-th point, a flat index
+fn pointAt(i: u32) -> u32 {
+  if (call.weighted != 0u) { return points[i]; }
+  return i * call.every;
+}
+// where the job places a point, about the centre in units of s
+fn placeOf(job: Job, p: u32, z: f32) -> vec2f {
+  let x = wholeP(p % call.w, z);
+  let y = wholeP(p / call.w, z);
+  let u = pmul(padd(x, -call.cx, z), call.invS, z);
+  let v = pmul(padd(y, -call.cy, z), call.invS, z);
+  return vec2f(padd(padd(pmul(job.six0.x, u, z), pmul(job.six0.y, v, z), z), job.six0.z, z),
+    padd(padd(pmul(job.six0.w, u, z), pmul(job.six1.x, v, z), z), job.six1.y, z));
+}
+fn termOf(job: Job, i: u32, z: f32) -> vec4f {
+  if (call.weighted != 0u && ((mask[i] >> u32(job.six1.w)) & 1u) == 0u) { return LEFT_OUT; }
+  let p = pointAt(i);
+  let at = placeOf(job, p, z);
+  let sx = padd(pmul(call.s, at.x, z), call.cx, z);
+  let sy = padd(pmul(call.s, at.y, z), call.cy, z);
+  let valid = sx >= 0.0 && sx <= wholeP(call.w - 1u, z) && sy >= 0.0 && sy <= wholeP(call.h - 1u, z);
+  let b = bicubic(sx, sy);
+  let r = padd(padd(b.x, job.six1.z, z), -la[p], z);
+  let q = pmul(r, iter.inv, z);
+  let g = padd(1.0, pmul(q, q, z), z);
+  return vec4f(b.yz, divCR(select(0.0, 1.0, valid), pmul(g, g, z), z), r);
+}
+
 @compute @workgroup_size(128)
 fn sums(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
   let job = current(wg.y);
   let z = call.zero;
   let n = select(header[2], (call.w * call.h + call.every - 1u) / call.every, call.every > 0u);
+  let first = (wg.x + iter.first) * BLOCK;
+  let count = min(BLOCK, n - min(first, n));
+  for (var k = li; k < count; k += LANES) { cells[k] = termOf(job, first + k, z); }
+  workgroupBarrier();
   var mine: NormalSums;
-  for (var e = 0u; e < PER; e++) {
-    let i = ((wg.x + iter.first) * LANES + li) * PER + e;
-    if (i >= n) { break; }
-    var p = i * call.every;
-    if (call.weighted != 0u) {
-      if (((mask[i] >> u32(job.six1.w)) & 1u) == 0u) { continue; }
-      p = points[i];
-    }
-    let x = wholeP(p % call.w, z);
-    let y = wholeP(p / call.w, z);
-    let u = pmul(padd(x, -call.cx, z), call.invS, z);
-    let v = pmul(padd(y, -call.cy, z), call.invS, z);
-    let up = padd(padd(pmul(job.six0.x, u, z), pmul(job.six0.y, v, z), z), job.six0.z, z);
-    let vp = padd(padd(pmul(job.six0.w, u, z), pmul(job.six1.x, v, z), z), job.six1.y, z);
-    let sx = padd(pmul(call.s, up, z), call.cx, z);
-    let sy = padd(pmul(call.s, vp, z), call.cy, z);
-    let valid = sx >= 0.0 && sx <= wholeP(call.w - 1u, z) && sy >= 0.0 && sy <= wholeP(call.h - 1u, z);
-    let b = bicubic(sx, sy);
-    let r = padd(padd(b.x, job.six1.z, z), -la[p], z);
-    let q = pmul(r, iter.inv, z);
-    let g = padd(1.0, pmul(q, q, z), z);
-    let wt = divCR(select(0.0, 1.0, valid), pmul(g, g, z), z);
+  for (var k = li * PER; k < min(count, li * PER + PER); k++) {
+    let t = cells[k];
+    if (t.z < 0.0) { continue; }
     if (call.model == 1u) {
-      addSimilarity(&mine, b.y, b.z, up, vp, wt, r, z);
+      let at = placeOf(job, pointAt(first + k), z);
+      addSimilarity(&mine, t.x, t.y, at.x, at.y, t.z, t.w, z);
     } else {
-      addTranslation(&mine, b.y, b.z, wt, r, z);
+      addTranslation(&mine, t.x, t.y, t.z, t.w, z);
     }
   }
   writeNormal(mine, li, (wg.y * call.blocks + wg.x + iter.first) * 20u, z);

@@ -22,18 +22,29 @@ Install the [WASI SDK](https://github.com/WebAssembly/wasi-sdk/releases/tag/wasi
 
 ```sh
 mkdir -p ../out/decoder
-bash decoder/build.sh ../out/decoder/cadence-video.wasm
-CADENCE_DECODER="$PWD/../out/decoder/cadence-video.wasm" npm test -- tests/stream/decoder.test.ts --no-file-parallelism
+bash decoder/build.sh ../out/decoder/cadence-video.wasm ../out/decoder/kernels.wasm
+CADENCE_DECODER="$PWD/../out/decoder/cadence-video.wasm" CADENCE_KERNELS="$PWD/../out/decoder/kernels.wasm" \
+  npm test -- tests/stream/decoder.test.ts tests/stream/kernels.test.ts --no-file-parallelism
 ```
 
-The script builds the H.264 and HEVC decoders from [FFmpeg 7.1.3](https://ffmpeg.org/releases/ffmpeg-7.1.3.tar.xz).
+The script builds the H.264 and HEVC decoders from [FFmpeg 9.1](https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz).
 It verifies the source archive's SHA-256. Set `FFMPEG_TAR` to use a local copy of that same archive.
-The test uses native `ffmpeg` with libx264 and libx265 to make synthetic videos with B frames, then compares their decoded
-planes byte for byte across reads, seeks and reuse.
+The first test uses native `ffmpeg` with libx264 and libx265 to make synthetic videos with B frames, then compares their decoded
+planes byte for byte across reads, seeks and reuse. The second one compares each vector function with FFmpeg's C function.
 
 Host the result on your own origin and pass its URL as `decoderUrl` to `attachCadence`.
 Without this URL, H.264 requires verified WebCodecs reads and HEVC stays original.
 The default npm pack contains no FFmpeg binary.
 
-The FFmpeg build reports LGPL 2.1 or later. The source archive includes its license and upstream notices.
-The build uses the unmodified archive with the flags in [build.sh](./build.sh) and the adapter in [packets.c](./packets.c).
+## Sources
+
+| File | Contents |
+| --- | --- |
+| [packets.c](./packets.c) | What a worker calls: packets in, planes out. |
+| [hevc.c](./hevc.c) | Vector code for HEVC with 8 and 10 bits: motion compensation, inverse transforms, deblocking of luma, sample offsets. |
+
+FFmpeg's archive stays unmodified. `hevc.c` defines the function with which FFmpeg fills in its table for this processor, so
+the linker takes it instead of the archive's.
+
+The FFmpeg build reports LGPL 2.1 or later, and so does `hevc.c`. The source archive includes its license and
+upstream notices.

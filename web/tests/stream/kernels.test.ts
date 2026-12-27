@@ -1,0 +1,42 @@
+/// <reference types="node" />
+import { readFileSync } from 'node:fs'
+import { describe, expect, it } from 'vite-plus/test'
+
+const file = process.env.CADENCE_KERNELS
+
+type Kernels = {
+  _initialize: () => void, detail: (n: number) => number,
+  motion: (bits: number, chroma: number, kind: number, seed: number) => number,
+  transforms: (bits: number, seed: number) => number, loops: (bits: number, seed: number) => number, compare: (seed: number) => number,
+}
+
+/** The vector code of the decoder against FFmpeg's C code. decoder/build.sh makes the module. */
+describe.skipIf(!file)('the vector code writes the same bytes as the C code', () => {
+  const seeds = [1, 2]
+  const module = file ? new WebAssembly.Module(readFileSync(file)) : undefined!
+  const nothing = new Proxy({}, { get: () => () => 8 })
+  const kernels = () => {
+    const imports = Object.fromEntries(WebAssembly.Module.imports(module).map((i) => [i.module, nothing]))
+    const m = new WebAssembly.Instance(module, imports).exports as unknown as Kernels
+    m._initialize()
+    return m
+  }
+  const check = (run: (m: Kernels, seed: number) => number, least: number) => {
+    const m = kernels()
+    for (const seed of seeds) {
+      const count = run(m, seed)
+      const where = count < 0 ? Array.from({ length: 8 }, (_, n) => m.detail(n)).join(' ') : ''
+      expect(where, `seed ${seed}`).toBe('')
+      expect(count).toBeGreaterThanOrEqual(least)
+    }
+  }
+  describe.for([8, 10])('at %i bits', (bits) => {
+    it.for(['put', 'uni', 'bi', 'uni_w', 'bi_w'].flatMap((name, kind) => [['luma', name, kind], ['chroma', name, kind]] as const))(
+      'moves %s blocks, %s', { timeout: 60_000 }, ([plane, , kind]) => {
+        check((m, seed) => m.motion(bits, plane === 'chroma' ? 1 : 0, kind, seed), plane === 'chroma' ? 7680 : 1536)
+      })
+    it('transforms coefficients and adds them', { timeout: 60_000 }, () => check((m, seed) => m.transforms(bits, seed), 6080))
+    it('filters edges and adds offsets', { timeout: 60_000 }, () => check((m, seed) => m.loops(bits, seed), 42_304))
+  })
+  it('compares memory', () => check((m, seed) => m.compare(seed), 20_100))
+})

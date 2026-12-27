@@ -6,6 +6,7 @@ import { renderOwn, renderTime } from './play.ts'
 import { renderCanvas, renderDirect, renderCase, renderFrames, renderKept, renderPositions, renderZoom, renderTab, renderTally } from './render.ts'
 import { scoutCase } from './scout.ts'
 import { pinnedAgainst, pinnedWords } from './pinned.ts'
+import { judgedStep, judgedSums, judgedWords } from './judged.ts'
 import { kernelWords } from './kernels.ts'
 import { stagesSession, takeSubmits, tapSubmits } from './stages.ts'
 import { fftLines, normalSums, peakEdges, refinementWeights, seedsAround, seedsMaps, seedsPass, seedsPeaks, seedsRanks, seedsShot, seedsSurfaces, seedsZooms, zoomOffset } from './seeds.ts'
@@ -57,7 +58,7 @@ const trivial = async (power: Power, count = 1 << 20) => {
   })
 }
 
-const entries = { cleanPan, adapters, trivial, scoutCase, normalSums, refinementWeights, seedsAround, seedsMaps, fftLines, peakEdges, seedsSurfaces, seedsPeaks, seedsZooms, zoomOffset, seedsShot, seedsPass, seedsRanks, repeatedDetail, sampledReversals, lastPictures, retainedColours, compareHistory, planeGrid, planeSamples, sourceLuma, sourceRun, renderCase, renderFrames, renderKept, renderCanvas, renderDirect, renderPositions, renderZoom, renderTab, renderTally, renderOwn, renderTime, stagesSession, tapSubmits, takeSubmits, pinnedWords, pinnedAgainst, kernelWords }
+const entries = { cleanPan, adapters, trivial, scoutCase, normalSums, refinementWeights, seedsAround, seedsMaps, fftLines, peakEdges, seedsSurfaces, seedsPeaks, seedsZooms, zoomOffset, seedsShot, seedsPass, seedsRanks, repeatedDetail, sampledReversals, lastPictures, retainedColours, compareHistory, planeGrid, planeSamples, sourceLuma, sourceRun, renderCase, renderFrames, renderKept, renderCanvas, renderDirect, renderPositions, renderZoom, renderTab, renderTally, renderOwn, renderTime, stagesSession, tapSubmits, takeSubmits, pinnedWords, pinnedAgainst, kernelWords, judgedSums, judgedWords, judgedStep }
 
 declare global {
   interface Window {

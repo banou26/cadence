@@ -4,7 +4,7 @@
 
 import type { Gpu, Pace } from '../device.ts'
 import type { Matrix } from '../seeds/host.ts'
-import type { StrictJob, TrackOps } from './solve.ts'
+import type { Judged, StrictJob, TrackOps, VoteJob } from './solve.ts'
 
 import { allOf, bind, pipeline, storage, uniform } from '../device.ts'
 import { f32 } from '../host.ts'
@@ -12,9 +12,10 @@ import { STEP } from '../pace.ts'
 import { IDENTITY_MATRIX } from '../seeds/host.ts'
 import { tapDispatch, tapOn } from '../stages.ts'
 import arithmetic from '../wgsl/arithmetic.wgsl?raw'
+import judgedWgsl from '../wgsl/judged.wgsl?raw'
 import tracksWgsl from '../wgsl/tracks.wgsl?raw'
 import voteWgsl from '../wgsl/vote.wgsl?raw'
-import { type Card, quickReadings } from './card.ts'
+import { type Card, matrixWords, quickReadings } from './card.ts'
 import { finer, inverse, mul } from './chains.ts'
 import { type alignmentTimes, alignOn, alignPipes } from './measure.ts'
 
@@ -24,6 +25,10 @@ const SEARCH_AIM = 40
 const PW = 960, PH = 540
 const WORDS_PER_ROW = PW / 32, MASK_WORDS = PH * WORDS_PER_ROW
 const translation = (dx: number, dy: number): Matrix => [1, 0, dx, 0, 1, dy, 0, 0, 1]
+/** Holds the place of a matrix the card writes. Not one that `project` would take the short way for. */
+const LATER: Matrix = [1, 1, 0, 0, 1, 0, 0, 0, 1]
+/** The same numbers to the bit, the sign of a zero included. */
+const same = (a: ArrayLike<number>, b: ArrayLike<number>) => a.length === b.length && Array.from(a).every((x, i) => Object.is(x, b[i]))
 
 /** torch.round: half to even. */
 export const roundEven = (x: number) => {
@@ -39,6 +44,7 @@ export const trackPipes = (device: GPUDevice, fullLuma: boolean) => {
     pipes: allOf({
       strict: make('strict'), free: make('free'), packFree: make('packFree'), splitFree: make('splitFree'),
       quarter: make('quarter'), level: make('level'), cost: make('cost'), held: make('held'), times: make('times'),
+      enlarge: pipeline(device, 'tracks enlarge', judgedWgsl, {}, 'enlarge'), found: pipeline(device, 'tracks found', judgedWgsl, {}, 'found'),
     }),
     align: alignPipes(device),
   })
@@ -56,14 +62,13 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
   const strictPace = quickReadings()
   const mask = storage(device, PW * PH * 4)
   let packed: GPUBuffer | undefined
-  const maps = { a: storage(device, 1920 * 1080 * 4), b: storage(device, 1920 * 1080 * 4) }
   const q4 = { a: storage(device, 480 * 270 * 4), b: storage(device, 480 * 270 * 4) }
   const stats = { holds: 0, strict: 0, refined: 0, measures: 0, searches: 0, held: 0, reads: 0, least: 0, free: [] as number[], costLongest: 0, opsMs: {} as Record<string, number> }
   // the slowest ms one shift's cost took a point, of the bands measured (_search's table: wire2)
   let costRow = Infinity
   const made: GPUBuffer[] = []
   const { params, project } = card
-  const run = (entry: keyof typeof pipes, res: (GPUBuffer | undefined)[], x: number, y = 1) => {
+  const run = (entry: keyof typeof pipes, res: (GPUBuffer | GPUBufferBinding | undefined)[], x: number, y = 1) => {
     if (tapOn()) tapDispatch(card.dispatched, `tracks ${entry}`, x * y)
     const p = card.passOf()
     p.setPipeline(pipes[entry])
@@ -103,14 +108,94 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
     return out
   }
 
-  const levelOf = (frame: GPUBuffer, out: GPUBuffer, full: boolean) => {
-    run('level', [params({ hold: full ? 1 : 0 }), frame, undefined, undefined, undefined, undefined, undefined, undefined, out], full ? 120 : 60, full ? 68 : 34)
+  /** Queue the pictures of pair q at the full size or the half one, as the `i`th pair of that size. */
+  const levelOf = (q: number, full: boolean, i = 0) => {
+    const [w, h] = full ? [1920, 1080] as const : [PW, PH] as const
+    const [a, b] = [0, 1].map((side) => {
+      const out = { buffer: al.pictures, offset: 4 * w * h * (2 * i + side), size: 4 * w * h }
+      run('level', [params({ hold: full ? 1 : 0 }), frames[q + side], undefined, undefined, undefined, undefined, undefined, undefined, out], w / 16, Math.ceil(h / 16))
+      return out
+    })
+    return { w, h, a, b }
+  }
+
+  /** Queue the search for free points of `region` at pair q and give back where their mask lies: textured and not explained
+   * by the identity to q + 1, nor by another track to a neighbour (_free). */
+  const markFree = (q: number, region: number, others: Matrix[][]): [GPUBuffer, number, number] => {
+    const free = (e: number, steps: Matrix[], hold: number) => {
+      const inputs = project(steps, { hold }, frames[q], frames[e])
+      inputs[10] = mask
+      run('free', inputs, 60, 34)
+    }
+    free(q + 1, [IDENTITY_MATRIX], 0)
+    for (const e of [q - 1, q + 1]) {
+      if (!others.length || e < 0 || e >= frames.length) continue
+      free(e, others.map((o) => mul(o[e]!, inverse(o[q]!))), 1)
+    }
+    packed ??= storage(device, MASK_WORDS * 4)
+    const inputs: (GPUBuffer | undefined)[] = []
+    inputs[4] = card.bufferOf(region)
+    inputs[10] = mask
+    inputs[16] = packed
+    run('packFree', inputs, Math.ceil(MASK_WORDS / 128))
+    // The quarter frames depend only on the two source frames. Make them while finding the free points.
+    run('quarter', [undefined, frames[q], undefined, undefined, undefined, undefined, undefined, undefined, q4.a], 30, 17)
+    run('quarter', [undefined, frames[q + 1], undefined, undefined, undefined, undefined, undefined, undefined, q4.b], 30, 17)
+    return [packed, 0, MASK_WORDS * 4]
+  }
+
+  const halfJob = ({ m, region }: StrictJob<number>) => ({ m: finer(m, 0.5), map: card.bufferOf(region), width: 240, factor: 4, cells: CELLS })
+  const fullJob = (q: number, span: number, m: Matrix, region: number) => ({ a: luma32(q), b: luma32(q + span), m, map: card.bufferOf(region), width: 240, factor: 8, cells: CELLS })
+
+  /** All that one read told of a step: its answers, by the words the card had for each question. */
+  const judged = async ({ q, region, init, expected, refine, model, wide, others }: Judged<number>) => {
+    const whole = al.whole([...(refine ? [[PW, 10] as [number, number]] : []), [1920, 6]])
+    if (card.votesPerSubmit() < 2 || !whole.fits()) return
+    // the votes' matrices follow this one
+    const at = card.matrix(IDENTITY_MATRIX) + 1
+    const u = uniform(device, new Uint32Array([...new Uint32Array(Float32Array.from(expected).buffer), at, 0, 0, 0]))
+    made.push(u)
+    const glue = (entry: 'enlarge' | 'found') => {
+      const inputs: (GPUBuffer | undefined)[] = [u]
+      if (entry === 'found') inputs[3] = card.matsBuffer
+      else inputs[10] = al.jobs
+      inputs[11] = al.states
+      run(entry, inputs, 1)
+    }
+    if (refine) {
+      const level = levelOf(q, false)
+      al.queue(card.passOf(), 0, level, halfJob({ q, m: init, region }), model, tau / 2, 10, made)
+      glue('enlarge')
+    }
+    al.queue(card.passOf(), 1, { w: 1920, h: 1080 }, fullJob(q, 1, init, region), model, tau, 6, made)
+    glue('found')
+    const votes = card.queue([null, init].map((base) => ({ q, region, asks: [{ seen: region, base, ms: [LATER] }] })))
+    const free = markFree(q, wide, others)
+    const reads: [GPUBuffer, number, number][] = [[al.states, 0, 72], [al.states, 1024, 72], [al.states, 2048, 72], [card.matsBuffer, 72 * (at + 1), 72], ...votes.reads, free]
+    const data = await card.flush(reads)
+    settle()
+    if (card.stats.lastGpu >= 0) whole.took(card.stats.lastGpu)
+    const words = (i: number) => new Float32Array(data, 72 * i, 18)
+    const matrixAt = (i: number): Matrix => Array.from({ length: 9 }, (_, k) => words(i)[k]! + words(i)[9 + k]!)
+    return {
+      q, region, model, init, wide, others,
+      refined: refine ? matrixAt(0) : undefined, start: refine ? words(2) : matrixWords(init), measured: matrixAt(1), motion: words(3),
+      votes: votes.answers(data, 4 * 72).map((a) => a.answers[0]![0]!), free: data.slice(-free[2]),
+    }
+  }
+  let told: Awaited<ReturnType<typeof judged>>
+  const toldVote = ({ q, region, m, base }: VoteJob<number>) => {
+    if (told?.q !== q || told.region !== region || !same(matrixWords(m), told.motion)) return undefined
+    return base === null ? told.votes[0] : same(base, told.init) ? told.votes[1] : undefined
   }
 
   const ops: TrackOps<number> = {
-    vote: async (q, region, m, base) => (await card.ask(q, region, [{ seen: region, base, ms: [m] }])).answers[0]![0]!,
+    judge: async (step) => { told = await judged(step) },
+    vote: async (q, region, m, base) => toldVote({ q, region, m, base }) ?? (await card.ask(q, region, [{ seen: region, base, ms: [m] }])).answers[0]![0]!,
     votes: async (jobs, required) => {
       if (required > jobs.length) throw new RangeError('more votes required than supplied')
+      const known = jobs.map(toldVote)
+      if (known.every((x) => x !== undefined)) return known
       const votes: number[][] = []
       while (votes.length < required) {
         const group = jobs.slice(votes.length, votes.length + card.votesPerSubmit())
@@ -122,46 +207,35 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
     strict,
     holds: async (q, region, m) => (await strict([{ q, m, region }], 1, 'held'))[0]!,
     redrawnShare: async (q, m, region) => (await strict([{ q, m, region }], 1, 'share'))[0]!,
-    refined: async (q, region, m, model) => {
-      stats.refined++
-      levelOf(frames[q]!, maps.a, false)
-      levelOf(frames[q + 1]!, maps.b, false)
-      // (wire3, cut 1) the levels carried by the alignment's first submit
-      const [r] = await al.align({ w: PW, h: PH, a: maps.a, b: maps.b }, [{ m: finer(m, 0.5), map: card.bufferOf(region), width: 240, factor: 4, cells: CELLS }], model, tau / 2, 10, card.take())
-      return finer(r!, 2.0)
+    refined: async (jobs, model) => {
+      stats.refined += jobs.length
+      const [one] = jobs, out: Matrix[] = []
+      if (jobs.length === 1 && told?.refined && told.q === one!.q && told.region === one!.region && told.model === model && same(told.init, one!.m)) return [finer(told.refined, 2.0)]
+      // as many pairs of half the size as the room for pictures holds
+      while (out.length < jobs.length) {
+        const chunks = jobs.slice(out.length, out.length + 16).map((job, i) => [{ ...halfJob(job), ...levelOf(job.q, false, i) }])
+        // (wire3, cut 1) the levels carried by the alignment's first submit
+        const found = await al.alignMany({ w: PW, h: PH }, chunks, model, tau / 2, 10, card.take())
+        out.push(...found.map(([m]) => finer(m!, 2.0)))
+      }
+      return out
     },
     measure: async (jobs, model) => {
       // the reference's chunks of 4 (each chunk's chosen points its jobs' union), every chunk in as few submits as the
       // card's measured time allows (link3; link2 read back each step of each chunk)
       const chunks = []
-      for (let i = 0; i < jobs.length; i += 4) chunks.push(jobs.slice(i, i + 4).map((j) => ({ a: luma32(j.q), b: luma32(j.q + j.span), m: j.init, map: card.bufferOf(j.region), width: 240, factor: 8, cells: CELLS })))
+      for (let i = 0; i < jobs.length; i += 4) chunks.push(jobs.slice(i, i + 4).map((j) => fullJob(j.q, j.span, j.init, j.region)))
       stats.measures += chunks.length
+      const [one] = jobs
+      if (jobs.length === 1 && told?.q === one!.q && one!.span === 1 && told.region === one!.region && told.model === model && same(matrixWords(one!.init), told.start)) return [told.measured]
       return (await al.alignMany({ w: 1920, h: 1080 }, chunks, model, tau, 6, card.take())).flat()
     },
     search: async (q, start, region, others, model) => {
       stats.searches++
-      // _free: textured and not explained by the identity to q + 1, nor by another track to a neighbour
-      const free = (e: number, steps: Matrix[], hold: number) => {
-        const inputs = project(steps, { hold }, frames[q], frames[e])
-        inputs[10] = mask
-        run('free', inputs, 60, 34)
-      }
-      free(q + 1, [IDENTITY_MATRIX], 0)
-      for (const e of [q - 1, q + 1]) {
-        if (!others.length || e < 0 || e >= frames.length) continue
-        free(e, others.map((o) => mul(o[e]!, inverse(o[q]!))), 1)
-      }
-      packed ??= storage(device, MASK_WORDS * 4)
-      const inputs: (GPUBuffer | undefined)[] = []
-      inputs[4] = card.bufferOf(region)
-      inputs[10] = mask
-      inputs[16] = packed
-      run('packFree', inputs, Math.ceil(MASK_WORDS / 128))
-      // The quarter frames depend only on the two source frames. Make them while finding the free points.
-      run('quarter', [undefined, frames[q], undefined, undefined, undefined, undefined, undefined, undefined, q4.a], 30, 17)
-      run('quarter', [undefined, frames[q + 1], undefined, undefined, undefined, undefined, undefined, undefined, q4.b], 30, 17)
-      const data = await card.flush([[packed, 0, MASK_WORDS * 4]])
-      stats.reads++
+      const known = told?.q === q && told.wide === region && told.others === others ? told.free : undefined
+      told = undefined
+      if (!known) stats.reads++
+      const data = known ?? await card.flush([markFree(q, region, others)])
       settle()
       const { ys, xs } = freePoints(new Uint32Array(data))
       // (order1) every search's free points, and the ones under `least` counted: what the reference's locals record
@@ -207,9 +281,8 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
       run('splitFree', split, Math.ceil(CELLS / 128))
       let ms: Matrix[] = Array.from({ length: 4 }, () => mul(translation(4 * grid[0], 4 * grid[1]), s))
       for (const f of [2, 1]) {
-        if (f === 2) { levelOf(frames[q]!, maps.a, false); levelOf(frames[q + 1]!, maps.b, false) } else { levelOf(frames[q]!, maps.a, true); levelOf(frames[q + 1]!, maps.b, true) }
-        const lv = f === 2 ? { w: PW, h: PH } : { w: 1920, h: 1080 }
-        const got = await al.align({ ...lv, a: maps.a, b: maps.b }, ms.map((m, i) => ({ m: finer(m, 1 / f), map: al.weights, at: i * PW * PH, width: PW, factor: f === 2 ? 1 : 2, cells: PW * PH })), model, tau / f, 10, card.take())
+        const level = levelOf(q, f === 1)
+        const got = await al.align(level, ms.map((m, i) => ({ m: finer(m, 1 / f), map: al.weights, at: i * PW * PH, width: PW, factor: f === 2 ? 1 : 2, cells: PW * PH })), model, tau / f, 10, card.take())
         ms = got.map((m) => finer(m, f))
       }
       settle()
@@ -242,7 +315,7 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
   const destroy = () => {
     settle()
     packed?.destroy()
-    for (const b of [...parts, mask, maps.a, maps.b, q4.a, q4.b]) b.destroy()
+    for (const b of [...parts, mask, q4.a, q4.b]) b.destroy()
     al.destroy()
   }
   return { ops: timedOps, stats, align: al, destroy }

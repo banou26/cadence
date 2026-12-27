@@ -94,7 +94,7 @@ describe('a shot of many motions', () => {
     const ops: TrackOps<number> = {
       ...unused,
       measure: async (jobs) => jobs.map(({ init, region }) => { solved.add(region); return init }),
-      refined: async (_q, _r, m) => m,
+      refined: async (jobs) => jobs.map((j) => j.m),
       vote: async (q, region) => [0, shown[region]!.includes(q) ? 1 : 0, 0, 1],
       search: async () => null,
       holds: async () => 1,
@@ -158,7 +158,7 @@ describe('a measured stop where two coarse tracks join', () => {
         if (!base || m[2] !== 0) return follows(q, region)
         return [0.35, 0.94, ambiguous ? 1 / 3 : 0.12, 0.4]
       }),
-      refined: async (_q, _r, m) => m, redrawnShare: async () => 0, search: async () => null,
+      refined: async (jobs) => jobs.map((j) => j.m), redrawnShare: async () => 0, search: async () => null,
     }
     const { kept } = await estimateOf(ops, pairs, chains, [{ support: 0.25, rigid: true }, { support: 0.2, rigid: true }],
       4, 29, live ? { timing: 'continuous', mayJoin: () => true } : {})
@@ -219,7 +219,7 @@ describe('a stepped pan with competing measurements', () => {
         if (span !== 1 || q !== 5 || direct) return init
         return verified || !votes.length ? T(0.15, 8) : T(4, 8)
       }),
-      holds: async () => 1, refined: async (_q, _r, m) => m, redrawnShare: async () => redrawn && votes.length ? 0.25 : 0,
+      holds: async () => 1, refined: async (jobs) => jobs.map((j) => j.m), redrawnShare: async () => redrawn && votes.length ? 0.25 : 0,
       votes: async (jobs) => {
         votes.push(...jobs)
         return jobs.map(() => [prior, follows, vote, 0.25])
@@ -309,7 +309,7 @@ describe('a stepped camera whose turn was inferred as a redraw', () => {
           return [doubt === 'tie' ? 0.7 : 0.3, doubt === 'weak' ? 0.49 : 0.7, doubt === 'still' ? 0.5 : 0.12, texture]
         })
       },
-      redrawnShare: async () => 0, refined: async (_q, _r, m) => m,
+      redrawnShare: async () => 0, refined: async (jobs) => jobs.map((j) => j.m),
     }
     const chains = other ? [lead, second] : [lead]
     const { kept } = await estimateOf(ops, pairs, chains, chains.map((_, i) => ({ support: i ? 0.02 : 0.09, rigid: true })), 1, 16,
@@ -373,7 +373,7 @@ describe('a pan on ones with missing measurements', () => {
         if (lost === q) return [0.55, 0.6, 0.5, 0.05]
         return weak ? [0.49, 0.6, 0.47, 0.05] : [0.4, 0.9, 0.18, 0.4]
       }),
-      refined: async (_q, _r, m) => m, redrawnShare: async () => 0, search: async () => null,
+      refined: async (jobs) => jobs.map((j) => j.m), redrawnShare: async () => 0, search: async () => null,
     }
     const { kept } = await estimateOf(ops, pairs, [chain], [{ support: 0.08, rigid: true }], 1, 16, { timing: 'continuous' })
     const { matrices, solved } = kept[0]!
@@ -429,7 +429,7 @@ describe('a resting drawing at either end of a camera move', () => {
         expect(base[2]).toBeCloseTo(4)
         return [prior, still, closer, 0.12]
       }),
-      search: async () => null, redrawnShare: async () => 0, refined: async (_q, _r, m) => m,
+      search: async () => null, redrawnShare: async () => 0, refined: async (jobs) => jobs.map((j) => j.m),
     }
     const { kept } = await estimateOf(ops, pairs, [chain], [{ support: 0.2, rigid: true }], 1, 15, { timing: stepped ? 'stepped' : undefined })
     const { matrices, solved } = kept[0]!
@@ -482,7 +482,7 @@ describe('a zoom whose track runs out before the painting stops', () => {
     const ops: TrackOps<number> = {
       ...unused, vote, votes: async (jobs) => Promise.all(jobs.map(({ q, region }) => vote(q, region))),
       carry: (r) => r, times: (r) => r, heldOf: async () => 1, search: async () => null,
-      redrawnShare: async () => 0, refined: async (_q, _r, m) => m,
+      redrawnShare: async () => 0, refined: async (jobs) => jobs.map((j) => j.m),
       measure: async (jobs) => jobs.map(({ q, span, init, region }) => {
         if (region !== 2 || span !== 1) return init
         if (q === disagree && measured.includes(q)) return T(0)
@@ -555,7 +555,7 @@ describe('an isolated hold on an enlarged picture', () => {
         }
         return jobs.map(({ q, span, init }) => span === 1 && (q >= matches || q === 4 && !realign) ? T(0) : init)
       },
-      refined: async (_q, _r, m) => m,
+      refined: async (jobs) => jobs.map((j) => j.m),
       vote: async () => vote,
       redrawnShare: async () => probes && !accept ? 1 : 0,
     }
@@ -634,7 +634,7 @@ describe('votes taken together', () => {
       }
       const ops: TrackOps<number> = {
         ...unused, vote, votes: batch ? async (jobs) => Promise.all(jobs.map(({ q }) => vote(q))) : undefined,
-        measure: async (jobs) => jobs.map(({ init }) => init), refined: async (_, _r, m) => m, search: async () => null,
+        measure: async (jobs) => jobs.map(({ init }) => init), refined: async (jobs) => jobs.map((j) => j.m), search: async () => null,
         heldOf: async (q) => q, carry: (r) => r, times: (_, b) => b,
       }
       const mo = await motionsOf(ops, pairs, chain, 1, 21, [])
@@ -776,12 +776,12 @@ describe('the tracks\' host at its edges', () => {
     const eye = (n: number) => Array.from({ length: n + 1 }, () => T(0))
     const ops = {
       redrawnShare: async (q: number) => q,
-      refined: async (q: number) => S(1 + 0.01 * q, 0, 0, 0),
+      refined: async (jobs: { q: number }[]) => jobs.map(({ q }) => S(1 + 0.01 * q, 0, 0, 0)),
     } as unknown as TrackOps<number>
     // 20 moves, at most 16: every one (floor 1.25), the median of 0 .. 19
     expect(await redrawnOf(ops, eye(20), moves(20), regions(20))).toBe(9.5)
-    // 17 moves, at most 8: every second (floor 2.125): 0, 2, .. 16, the median 8
-    expect(await zoomedOf(ops, eye(17), moves(17), regions(17))).toBeCloseTo(0.08, 12)
+    // 18 moves, at most 8: every second (floor 2.25): 0, 2, .. 16, the median 8
+    expect(await zoomedOf(ops, eye(18), moves(18), regions(18))).toBeCloseTo(0.08, 12)
   })
   it('the join: i from the last down, j from the last down to i + 1; the joined one takes i\'s place', async () => {
     const same = new Set(['B|D', 'B+D|C'])

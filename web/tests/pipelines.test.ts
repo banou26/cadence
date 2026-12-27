@@ -66,7 +66,7 @@ const searching: Stage[] = [
 const judging: Stage[] = [
   { name: 'chains', count: 10, fails: ['vote', 'zero'], ready: async (r) => { const frame = storage(r.device, 16); return () => chains(r, frame) } },
   {
-    name: 'tracks', count: 16, fails: ['tracks free', 'measure step'],
+    name: 'tracks', count: 18, fails: ['tracks free', 'measure step'],
     ready: async (r) => {
       const frame = storage(r.device, 16), card = await done(r, chains(r, frame))
       return () => tracksOn(r.g, card, [frame, frame], () => frame, 0.02)

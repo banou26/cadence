@@ -168,7 +168,7 @@ describe('the tracks\' notes', () => {
     strict: async (jobs, required, kind) => jobs.slice(0, Math.max(required, Math.min(group, jobs.length))).map((j) => (kind === 'held' ? held(j) : j.q / 16)),
     holds: async (q, _r, m) => held({ q, m }),
     redrawnShare: async (q) => q / 16,
-    refined: async (_q, _r, m) => m, measure: async (jobs) => jobs.map((j) => j.init), search: async () => null,
+    refined: async (jobs) => jobs.map((j) => j.m), measure: async (jobs) => jobs.map((j) => j.init), search: async () => null,
     carry: (r) => r, heldOf: async (q) => q, times: (_a, b) => b,
   })
   /** The host's reads of one step: judgeOf (src/link/solve.ts) off its expected place, then motionsOf's held readings

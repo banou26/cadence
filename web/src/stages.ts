@@ -258,7 +258,11 @@ export const tapTrackOps = <R>(ops: TrackOps<R>, sums?: () => Promise<string>): 
     }),
     holds: kept('tracks.asked', ops.holds, ([q, , m], out) => (strictRead('held', q, m, out), { op: 'holds', q, m, out })),
     redrawnShare: kept('tracks.asked', ops.redrawnShare, ([q, m], out) => (strictRead('share', q, m, out), { op: 'redrawnShare', q, m, out })),
-    refined: kept('tracks.refined', ops.refined, ([q, , m, model], out) => ({ q, m, model, out })),
+    refined: async (jobs, model) => {
+      const out = await ops.refined(jobs, model)
+      jobs.forEach(({ q, m }, i) => tapNote('tracks.refined', { q, m, model, out: out[i] }))
+      return out
+    },
     measure: async (jobs, model) => {
       const out = await ops.measure(jobs, model)
       tapNote('tracks.measure', { jobs: jobs.map(({ q, span, init }) => ({ q, span, init })), model, out, sums: sums ? await sums() : null })

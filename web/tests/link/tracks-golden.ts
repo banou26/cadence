@@ -71,10 +71,10 @@ export const replayOf = (doc: TracksDoc, blobs: Float32Array) => {
       const e = take('_holds', (x) => x.q === q && near(m9(x.m), m) && regionIs(region, x.region), `q ${q}`)
       return e ? e.out as number : NaN
     },
-    refined: async (q, region, m, model) => {
+    refined: async (jobs, model) => jobs.map(({ q, region, m }) => {
       const e = take('_refined', (x) => x.q === q && x.model === model && near(m9(x.m), m) && regionIs(region, x.region), `q ${q}`)
       return e ? m9(e.out) : [NaN, 0, 0, 0, NaN, 0, 0, 0, 1]
-    },
+    }),
     measure: async (jobs, model) => {
       const e = take('_measure', (x) => {
         const qs = x.qs as number[], span = (x.span as number[] | null) ?? qs.map(() => 1), init = x.init as number[][], regs = x.regions as number[]

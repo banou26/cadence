@@ -93,7 +93,7 @@ const tracksParts = async (power: Power, name: string) => {
       })
     } else if (e.fn === '_refined') {
       out.refined++
-      out.refinedLargest = Math.max(out.refinedLargest, apart(await tr.ops.refined(e.q as number, region(e.region as number), e.m as number[], e.model as string), e.out as number[]))
+      out.refinedLargest = Math.max(out.refinedLargest, apart((await tr.ops.refined([{ q: e.q as number, region: region(e.region as number), m: e.m as number[] }], e.model as string))[0]!, e.out as number[]))
     } else if (e.fn === '_vote') {
       out.votes++
       const v = await tr.ops.vote(e.q as number, region(e.region as number), e.m as number[], (e.base as number[] | null) ?? null)

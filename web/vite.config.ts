@@ -106,7 +106,7 @@ export default defineConfig({
           test: {
             name: 'gpu-local',
             include: ['tests/stages.gpu.test.ts', 'tests/pinned.gpu.test.ts', 'tests/kernels.gpu.test.ts',
-              'tests/source/i420.gpu.test.ts', 'tests/source/size.gpu.test.ts', 'tests/render/kept.gpu.test.ts'],
+              'tests/source/i420.gpu.test.ts', 'tests/source/size.gpu.test.ts', 'tests/render/kept.gpu.test.ts', 'tests/link/judged.gpu.test.ts'],
             fileParallelism: false,
             maxWorkers: 1,
             testTimeout: 300_000,

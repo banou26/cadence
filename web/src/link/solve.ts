@@ -259,10 +259,16 @@ export type TrackPair = { matrices: Matrix[], models: string[], supports: number
 
 export type StrictJob<R> = { q: number, region: R, m: Matrix }
 export type VoteJob<R> = StrictJob<R> & { base: Matrix | null }
+/** A step about to be judged: the motion expected of it, as a matrix (`init`) and as the shifts of the corners, whether
+ * that is refined first, and the region and the other tracks of a search. */
+export type Judged<R> = { q: number, region: R, init: Matrix, expected: number[], refine: boolean, model: string, wide: R, others: Matrix[][] }
 
 /** What the card measures for the tracks on every frame of the shot. Each region is a card buffer or the
  * reference's own in a replay. */
 export type TrackOps<R> = {
+  /** Measure a whole step in one read where the card is quick. The questions that follow are asked as without it, and each
+   * finds its answer there if what was measured is exactly what it asks for. */
+  judge?: (step: Judged<R>) => Promise<void>
   /** tracks._vote of frames q, q + 1 on `region`: m against base (the identity when null) */
   vote: (q: number, region: R, m: Matrix, base: Matrix | null) => Promise<number[]>
   /** The first required votes in order. Optional trailing votes may ride with the last of them. */
@@ -271,8 +277,8 @@ export type TrackOps<R> = {
   holds: (q: number, region: R, m: Matrix) => Promise<number>
   /** The first required hold counts or redraw shares in order, with any trailing candidates that fit. */
   strict?: (jobs: StrictJob<R>[], required: number, kind: 'held' | 'share') => Promise<number[]>
-  /** tracks._refined */
-  refined: (q: number, region: R, m: Matrix, model: string) => Promise<Matrix>
+  /** tracks._refined of every job in order, each alone */
+  refined: (jobs: StrictJob<R>[], model: string) => Promise<Matrix[]>
   /** tracks._measure of every job in order (the reference's chunks of 4: the chosen points a chunk's union) */
   measure: (jobs: { q: number, span: number, init: Matrix, region: R }[], model: string) => Promise<Matrix[]>
   /** tracks._search's measurements: null under its least of free points; else the window, the least's shift, the
@@ -381,12 +387,14 @@ export const motionsOf = async <R>(ops: TrackOps<R>, pairs: TrackPair[], chain: 
     const expected = fit(moves, q, undefined, 4).expected
     const init = motionOf(expected)
     const [a, b] = span()
-    const near = a < q && q < b ? init : await ops.refined(q, region, init, model)
+    const moving = others.filter((o) => o[q]!.some((v, i) => v !== o[q + 1]![i]))
+    const refine = !(a < q && q < b)
+    await ops.judge?.({ q, region, init, expected, refine, model, wide: wide.get(q) ?? region, others: moving })
+    const near = refine ? (await ops.refined([{ q, region, m: init }], model))[0]! : init
     const m = (await ops.measure([{ q, span: 1, init: maxAbs(sub(shift(near), expected)) <= 2 ? near : init, region }], model))[0]!
     const state = await judgeOf(ops, q, region, m, expected, every, belowNearby)
     const move = shift(m)
     if (state === MOVE && maxAbs(sub(move, expected)) <= 1) return { state, move, expected, region }
-    const moving = others.filter((o) => o[q]!.some((v, i) => v !== o[q + 1]![i]))
     const found = await searchOf(ops, q, motionOf(expected), wide.get(q) ?? region, moving, model)
     return found ? { state: MOVE, move: found.shift, expected, region: found.cells } : { state, move, expected, region }
   }
@@ -526,13 +534,18 @@ const solveMotions = async <R>(ops: TrackOps<R>, mo: Motions<R>): Promise<Solved
   return { ...mo, matrices, run, measures, todo, guess, x, aligned }
 }
 
-/** tracks._redrawn: the median over sampled moves (in states' order) of the share of the region's textured
- * points that pass the interval test and lie off what the next frame shows. */
-export const redrawnOf = async <R>(ops: TrackOps<R>, matrices: Matrix[], states: Map<number, State>, regions: Map<number, R>, most = 16) => {
+/** Every floor(n / most)-th of the moves that have a region, in the states' order, with the step the track takes there. */
+const sampledOf = <R>(matrices: Matrix[], states: Map<number, State>, regions: Map<number, R>, most: number): StrictJob<R>[] => {
   const qs = [...states].filter(([q, s]) => s === MOVE && regions.has(q)).map(([q]) => q)
   const k = Math.max(1, Math.floor(qs.length / most))
-  if (!qs.length) return 0
-  const jobs = qs.filter((_, i) => i % k === 0).map((q) => ({ q, m: mul(matrices[q + 1]!, inverse(matrices[q]!)), region: regions.get(q)! }))
+  return qs.filter((_, i) => i % k === 0).map((q) => ({ q, m: mul(matrices[q + 1]!, inverse(matrices[q]!)), region: regions.get(q)! }))
+}
+
+/** tracks._redrawn: the median over sampled moves of the share of the region's textured points that pass the interval
+ * test and lie off what the next frame shows. */
+export const redrawnOf = async <R>(ops: TrackOps<R>, matrices: Matrix[], states: Map<number, State>, regions: Map<number, R>, most = 16) => {
+  const jobs = sampledOf(matrices, states, regions, most)
+  if (!jobs.length) return 0
   if (ops.strict) return median(await ops.strict(jobs, jobs.length, 'share'))
   const shares: number[] = []
   for (const { q, m, region } of jobs) shares.push(await ops.redrawnShare(q, m, region))
@@ -542,14 +555,8 @@ export const redrawnOf = async <R>(ops: TrackOps<R>, matrices: Matrix[], states:
 /** tracks._zoomed: the median over up to 8 measured moves of how far from 1 a similarity refined on the region from
  * the step scales. */
 export const zoomedOf = async <R>(ops: TrackOps<R>, matrices: Matrix[], states: Map<number, State>, regions: Map<number, R>, most = 8) => {
-  const qs = [...states].filter(([q, s]) => s === MOVE && regions.has(q)).map(([q]) => q)
-  const k = Math.max(1, Math.floor(qs.length / most))
-  const out: number[] = []
-  for (let i = 0; i < qs.length; i += k) {
-    const m = await ops.refined(qs[i]!, regions.get(qs[i]!)!, mul(matrices[qs[i]! + 1]!, inverse(matrices[qs[i]!]!)), 'similarity')
-    out.push(Math.abs(Math.sqrt(m[0]! * m[4]! - m[1]! * m[3]!) - 1))
-  }
-  return out.length ? median(out) : 0
+  const jobs = sampledOf(matrices, states, regions, most)
+  return jobs.length ? median((await ops.refined(jobs, 'similarity')).map((m) => Math.abs(Math.sqrt(m[0]! * m[4]! - m[1]! * m[3]!) - 1))) : 0
 }
 
 export type Kept<R> = { chain: Chain<R>, matrices: Matrix[], track: Track, solved: Solved<R>, tests: { misses: number, redrawn?: number, zoomed?: number } }

@@ -55,7 +55,7 @@ const recordOf = async (steps = [2], options: Parameters<typeof estimateOf<numbe
       vote, holds: async () => 1, redrawnShare: async () => 0.1,
       votes: async (jobs) => Promise.all(jobs.map((j) => vote(j.q))),
       strict: async (jobs, _required, kind) => jobs.map((j) => (kind === 'held' ? 1 : 0.1 + j.q / 1000)),
-      refined: async (_q, _r, m) => m.map((v, i) => (i === 2 ? v + 1e-3 : v)),
+      refined: async (jobs) => jobs.map(({ m }) => m.map((v, i) => (i === 2 ? v + 1e-3 : v))),
       measure: async (jobs) => jobs.map(({ q, span, init }) => init.map((v, i) => (i === 2 ? v + 0.01 * ((q * 7 + span) % 5) : i === 5 ? v - 0.002 * span : v))),
       search: async () => null, carry: (r) => r, heldOf: async (q) => q, times: (_a, b) => b,
     }

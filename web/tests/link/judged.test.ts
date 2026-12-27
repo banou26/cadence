@@ -1,0 +1,237 @@
+import { describe, expect, it } from 'vite-plus/test'
+
+import type { Judged, TrackOps } from '../../src/link/solve.ts'
+import type { Matrix } from '../../src/seeds/host.ts'
+
+import { storage } from '../../src/device.ts'
+import { cardOn, matrixWords } from '../../src/link/card.ts'
+import { finer } from '../../src/link/chains.ts'
+import { alignmentTimes } from '../../src/link/measure.ts'
+import { motionsOf } from '../../src/link/solve.ts'
+import { tracksOn } from '../../src/link/tracks.ts'
+import { IDENTITY_MATRIX, shift, translation } from '../../src/seeds/host.ts'
+import { recorder, selectedPoints } from '../render/recorder.ts'
+
+const cells = () => new Float32Array(32400)
+const bytesOf = (b: GPUBuffer) => new Float32Array((b as unknown as { getMappedRange: () => ArrayBuffer }).getMappedRange())
+
+/** The tracks on a recording card that is known to be quick. */
+const quick = async (known = { votes: 3, quarters: 3, price: 0.1 }, rate = () => 10) => {
+  const r = recorder({ timestamps: true, rate })
+  selectedPoints(r, 131071)
+  const frames = Array.from({ length: 24 }, () => storage(r.g.device, 16))
+  const card = await cardOn(r.g, frames, 0.02, cells)
+  const region = card.put(cells()), other = card.put(cells())
+  for (let i = 0; i < known.votes; i++) await card.ask(0, region, [{ seen: region, base: null, ms: [IDENTITY_MATRIX] }])
+  const times = alignmentTimes()
+  for (let i = 0; i < known.quarters; i++) times.packer.seen(1, 0.1, true)
+  if (known.price) {
+    for (const w of [960, 1920]) times.levels.set(w, { prep: 0.1, step: 0.1, quarter: 0.1 })
+    times.flight.landed([{ n: 2, sum: 10 }], [10 * known.price])
+  }
+  const tr = await tracksOn(r.g, card, frames, (q) => frames[q]!, 0.02, undefined, times)
+  const submits = () => r.calls.filter((c) => c.startsWith('submit')).length
+  const end = () => {
+    tr.destroy()
+    card.destroy()
+    for (const b of frames) b.destroy()
+    expect(r.made.filter((b) => !b.destroyed)).toEqual([])
+  }
+  return { r, card, tr, region, other, submits, end }
+}
+
+describe('a step measured in one read', () => {
+  const init = translation(6.5, -2), expected = shift(init), half = translation(3.3125, -1.125), measured = translation(6.75, -2.25)
+  const start = finer(half, 2)
+  const others = [Array.from({ length: 24 }, () => IDENTITY_MATRIX)]
+  /** `quick`, with the words the card would have made of that step. */
+  const judged = async () => {
+    const all = await quick()
+    const states = bytesOf(all.tr.align.states)
+    states.set(matrixWords(half), 0)
+    states.set(matrixWords(measured), 256)
+    states.set(matrixWords(start), 512)
+    // the identity, then twice a base and the motion
+    bytesOf(all.card.matsBuffer).set(matrixWords(measured), 2 * 18)
+    const step: Judged<number> = { q: 3, region: all.region, init, expected, refine: true, model: 'translation', wide: all.other, others }
+    const { ops } = all.tr
+    return { ...all, step, ops, judge: () => ops.judge!(step) }
+  }
+
+  it('answers the questions of that step and asks the card for nothing more', async () => {
+    const { ops, step: { q, region, wide }, judge, submits, end } = await judged()
+    const before = submits()
+    await judge()
+    expect(submits() - before).toBe(1)
+    expect(await ops.refined([{ q, region, m: init }], 'translation')).toEqual([start])
+    expect(await ops.measure([{ q, span: 1, init: start, region }], 'translation')).toEqual([measured])
+    expect(await ops.votes!([{ q, region, m: measured, base: null }, { q, region, m: measured, base: [...init] }], 1)).toHaveLength(2)
+    expect(await ops.vote(q, region, measured, null)).toHaveLength(4)
+    // nothing is free in the recording card's mask
+    expect(await ops.search(q, init, wide, others, 'translation')).toBeNull()
+    expect(submits() - before).toBe(1)
+    end()
+  })
+
+  const next = (m: Matrix) => { const u = new Uint32Array(Float32Array.from(m).buffer); u[2]!++; return [...m.slice(0, 2), new Float32Array(u.buffer)[2]!, ...m.slice(3)] }
+  it.for<[string, (ops: TrackOps<number>, step: Judged<number>, other: number) => Promise<unknown>]>([
+    ['a start one digit off', (ops, { q, region }) => ops.measure([{ q, span: 1, init: next(start), region }], 'translation')],
+    ['a start with the other zero', (ops, { q, region }) => ops.measure([{ q, span: 1, init: [1, -0, ...start.slice(2)], region }], 'translation')],
+    ['another pair', (ops, { region }) => ops.measure([{ q: 4, span: 1, init: start, region }], 'translation')],
+    ['a longer step', (ops, { q, region }) => ops.measure([{ q, span: 2, init: start, region }], 'translation')],
+    ['another model', (ops, { q, region }) => ops.measure([{ q, span: 1, init: start, region }], 'similarity')],
+    ['another region', (ops, { q }, other) => ops.measure([{ q, span: 1, init: start, region: other }], 'translation')],
+    ['two motions together', (ops, { q, region }) => ops.measure([start, start].map((init) => ({ q, span: 1, init, region })), 'translation')],
+    ['another motion to refine', (ops, { q, region }) => ops.refined([{ q, region, m: next(init) }], 'translation')],
+    ['a refined motion of another model', (ops, { q, region }) => ops.refined([{ q, region, m: init }], 'similarity')],
+    ['another motion to vote on', (ops, { q, region }) => ops.vote(q, region, next(measured), null)],
+    ['a vote against another base', (ops, { q, region }) => ops.vote(q, region, measured, next(init))],
+    ['a vote on another region', (ops, { q }, other) => ops.vote(q, other, measured, null)],
+    ['a vote on another pair', (ops, { region }) => ops.vote(4, region, measured, null)],
+    ['two votes of which it knows one', (ops, { q, region }) => ops.votes!([{ q, region, m: measured, base: null }, { q: 4, region, m: measured, base: null }], 2)],
+    ['a motion to refine at another pair', (ops, { region }) => ops.refined([{ q: 4, region, m: init }], 'translation')],
+    ['a motion to refine on another region', (ops, { q }, other) => ops.refined([{ q, region: other, m: init }], 'translation')],
+    ['a search at another pair', (ops, { wide }) => ops.search(4, init, wide, others, 'translation')],
+    ['a search beside other tracks', (ops, { q, wide }) => ops.search(q, init, wide, [...others], 'translation')],
+    ['a search on another region', (ops, { q, region }) => ops.search(q, init, region, others, 'translation')],
+  ])('asks the card again for %s', async ([, ask]) => {
+    const { ops, step, region, other, judge, submits, end } = await judged()
+    await judge()
+    const before = submits()
+    await ask(ops, step, step.region === region ? other : region)
+    expect(submits()).toBeGreaterThan(before)
+    end()
+  })
+
+  it('makes the pictures of a search again after another one', async () => {
+    const { ops, step: { q, wide }, judge, submits, end } = await judged()
+    await judge()
+    const before = submits()
+    for (const pair of [q, 4, q]) await ops.search(pair, init, wide, others, 'translation')
+    expect(submits() - before).toBe(2)
+    end()
+  })
+
+  it.for([
+    { why: 'whose votes are not timed yet', votes: 0, quarters: 3, price: 0.1 },
+    { why: 'that takes every quarter alone', votes: 3, quarters: 0, price: 0.1 },
+    { why: 'whose alignments have no price', votes: 3, quarters: 3, price: 0 },
+  ])('is left to its questions on a card $why', async (known) => {
+    const { tr, region, submits, end } = await quick(known)
+    const before = submits()
+    await tr.ops.judge!({ q: 3, region, init, expected, refine: true, model: 'translation', wide: region, others })
+    expect(submits()).toBe(before)
+    end()
+  })
+
+  it('is left to its questions where both alignments do not fit 12 ms', async () => {
+    // 3.1 ms estimated for the full size, 5.1 for the half one
+    const { tr, region, submits, end } = await quick({ votes: 3, quarters: 3, price: 2 })
+    for (const refine of [true, false]) {
+      const before = submits()
+      await tr.ops.judge!({ q: 3, region, init, expected, refine, model: 'translation', wide: region, others })
+      expect(submits() - before).toBe(refine ? 0 : 1)
+    }
+    end()
+  })
+
+  it('is left to its questions once one took over 12 ms', async () => {
+    let ns = 10
+    const { tr, region, submits, end } = await quick(undefined, () => ns)
+    const judge = async () => {
+      const before = submits()
+      await tr.ops.judge!({ q: 3, region, init, expected, refine: true, model: 'translation', wide: region, others })
+      return submits() - before
+    }
+    expect(await judge()).toBe(1)
+    // some 50,000 workgroups
+    ns = 400
+    expect(await judge()).toBe(1)
+    expect(await judge()).toBe(0)
+    end()
+  })
+
+  it('learns from the alignments asked alone what a step will take', async () => {
+    const { tr, region, submits, end } = await quick({ votes: 3, quarters: 3, price: 0 })
+    const jobs = Array.from({ length: 4 }, (_, q) => ({ q, span: 1, region, init, m: init }))
+    const step = { q: 3, region, init, expected, refine: true, model: 'translation', wide: region, others }
+    const judge = async () => {
+      const before = submits()
+      await tr.ops.judge!(step)
+      return submits() - before
+    }
+    await tr.ops.refined(jobs, 'translation')
+    expect(await judge()).toBe(0)
+    await tr.ops.measure(jobs, 'translation')
+    expect(await judge()).toBe(1)
+    end()
+  })
+})
+
+it('refines the motions of many pairs in one call, each between pictures of its own', async () => {
+  const { r, tr, region, end } = await quick()
+  const levels: number[] = [], sums: number[][] = []
+  const make = r.device.createBindGroup
+  let label = ''
+  const labels = new Map(r.calls.flatMap((line) => {
+    const [, id, name] = /^createComputePipelineAsync (#\d+) (.+) layout #/.exec(line) ?? []
+    return id ? [[id, name!] as const] : []
+  }))
+  r.device.createBindGroup = (d) => {
+    label = labels.get(`#${(d as unknown as { pipeline?: { id: number } }).pipeline?.id}`) ?? label
+    const at = (binding: number) => ([...d.entries].find((e) => e.binding === binding)?.resource as GPUBufferBinding | undefined)
+    const [out, a, b] = [at(8), at(1), at(2)]
+    if (out?.buffer === tr.align.pictures) levels.push(out.offset!)
+    if (a?.buffer === tr.align.pictures && b?.buffer === tr.align.pictures) sums.push([a.offset!, b.offset!])
+    return make(d)
+  }
+  const jobs = Array.from({ length: 17 }, (_, q) => ({ q, region, m: translation(q, 0) }))
+  expect(await tr.ops.refined(jobs, 'similarity')).toHaveLength(17)
+  const size = 960 * 540 * 4
+  // sixteen pairs fill the room for pictures, the last one starts at its beginning again
+  expect(levels).toEqual([...Array.from({ length: 32 }, (_, i) => i * size), 0, size])
+  expect(new Set(sums.map(String))).toEqual(new Set(Array.from({ length: 16 }, (_, i) => String([2 * i * size, (2 * i + 1) * size]))))
+  end()
+})
+
+it('announces each step with the very questions it then asks', async () => {
+  const n = 16, count = n - 1
+  const moves = [5, 6, 7, 9, 10], states = new Map([...moves.map((q) => [q, 'move'] as const), [8, 'redraw'] as const].sort((a, b) => a[0] - b[0]))
+  const chain = { states, picks: new Map(moves.map((q) => [q, 1])), regions: new Map([...states.keys()].map((q) => [q, q])) }
+  const pairs = Array.from({ length: count }, () => ({ matrices: [IDENTITY_MATRIX, translation(5, 0)], models: ['identity', 'translation'], supports: [0, 0.1] }))
+  const others = [Array.from({ length: n }, (_, i) => translation(i, 0)), Array.from({ length: n }, () => IDENTITY_MATRIX)]
+  let step: Judged<number> | undefined, next = 100
+  const judged: number[] = [], refined: number[] = [], searched: number[] = []
+  const ops: TrackOps<number> = {
+    judge: async (x) => { step = x; judged.push(x.q) },
+    refined: async (jobs) => jobs.map(({ q, region, m }) => {
+      expect([q, region, m === step!.init, step!.refine]).toEqual([step!.q, step!.region, true, true])
+      refined.push(q)
+      return m
+    }),
+    measure: async (jobs) => jobs.map(({ q, region, span, init }) => {
+      expect([q, region, span, init === step!.init]).toEqual([step!.q, step!.region, 1, true])
+      expect(shift(init)).toEqual(step!.expected.map((x) => expect.closeTo(x, 9)))
+      return translation(init[2]! + 1.5, 0)
+    }),
+    votes: async (jobs, required) => {
+      expect(jobs.map((j) => j.base)).toEqual(jobs.length === 2 && jobs[1]!.base ? [null, step!.init] : jobs.map(() => null))
+      return jobs.slice(0, Math.max(required, jobs.length)).map(() => [0, 0.9, 0.2, 1])
+    },
+    vote: async () => [0, 0.9, 0.2, 1],
+    search: async (q, _start, region, with_) => {
+      expect([q, region, with_ === step!.others]).toEqual([step!.q, step!.wide, true])
+      expect(with_).toEqual([others[0]])
+      searched.push(q)
+      return null
+    },
+    holds: async () => 1, redrawnShare: async () => 0,
+    carry: () => next++, heldOf: async () => next++, times: () => next++,
+  }
+  const { states: got } = await motionsOf(ops, pairs, chain, 1, n, others)
+  // the redraw between the moves starts from the curve, the steps beyond them from a refined motion
+  expect(judged).toEqual([4, 3, 2, 1, 0, 11, 12, 13, 14])
+  expect(refined).toEqual(judged)
+  expect(searched).toEqual(judged)
+  expect([...got.values()].filter((s) => s === 'move')).toHaveLength(count - 1)
+})

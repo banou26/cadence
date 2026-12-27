@@ -211,7 +211,7 @@ export const replayShot = async (r: ShotRecord, plant = false): Promise<Replayed
     strict: async () => take('tracks.asked', 'strict').out as number[],
     holds: async () => take('tracks.asked', 'holds').out as number,
     redrawnShare: async () => take('tracks.asked', 'redrawnShare').out as number,
-    refined: async () => take('tracks.refined').out as Matrix,
+    refined: async (jobs) => jobs.map(() => take('tracks.refined').out as Matrix),
     measure: async () => {
       const e = take('tracks.measure')
       sums = e.sums ?? ''

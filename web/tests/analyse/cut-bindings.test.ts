@@ -123,9 +123,9 @@ it('reuses scanner bindings by slot and pair while binding each new input buffer
   create.mockRestore()
 })
 
-it.for(['full', 'rgba', 'card'] as const)('makes the buffer of a whole frame only once such a frame is given, and releases it (%s)', async (kind) => {
+it.for(['rgba', 'card'] as const)('makes the buffer of a whole frame only once such a frame is given, and releases it (%s)', async (kind) => {
   const { g, calls, made } = recorder()
-  const whole = () => made.filter((m) => m.bytes === 3 * 1080 * 1920 * 2)
+  const whole = () => made.filter((m) => m.bytes === 1080 * 1920 * 4)
   const scan = await cutsOn(g)
   const create = vi.spyOn(g.device, 'createBindGroup')
   const picture = storage(g.device, 16)
@@ -148,8 +148,7 @@ it.for(['full', 'rgba', 'card'] as const)('makes the buffer of a whole frame onl
   for (const s of written) expect(s).toContain(`#${(buffer as unknown as { id: number }).id} 0 ${480 * 4} `)
 
   const repair = repairOf({ format: 'I420', matrix: 'bt709' })
-  const input = { full: { kind: 'full', data: new Uint16Array(4) }, rgba: { kind: 'rgba', bytes: new Uint8Array(4), repair },
-    card: { kind: 'card', buffer: picture, repair } } as const
+  const input = { rgba: { kind: 'rgba', bytes: new Uint8Array(4), repair }, card: { kind: 'card', buffer: picture, repair } } as const
   for (const n of [2, 3]) {
     scan.send(n, input[kind])
     await scan.ops.frame(n)

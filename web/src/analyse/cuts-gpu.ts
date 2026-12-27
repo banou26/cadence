@@ -23,9 +23,9 @@ import fftWgsl from '../wgsl/fft.wgsl?raw'
 import smallWgsl from '../wgsl/small.wgsl?raw'
 import { aloneOf, BLOCKS, f32, judgeOf, layoutOf, LH, LW, motionOf, placesOf, REF, round, shareOf, start, step, WEIGHTS } from './cuts.ts'
 
-/** A frame as the scan takes it: the reference's small frame (uint16, 3 x 270 x 480), a whole uint16 frame (3 x 1080 x
- * 1920), or the tab's RGBA bytes with the repair of its kind (one pixel a word, as VideoFrame.copyTo gives them). */
-export type Input = { kind: 'small', data: Uint16Array } | { kind: 'full', data: Uint16Array } | { kind: 'rgba', bytes: Uint8Array, repair: Repair }
+/** A frame as the scan takes it: the reference's small frame (uint16, 3 x 270 x 480), or the tab's RGBA bytes with the
+ * repair of its kind (one pixel a word, as VideoFrame.copyTo gives them). */
+export type Input = { kind: 'small', data: Uint16Array } | { kind: 'rgba', bytes: Uint8Array, repair: Repair }
   /** the tab's RGBA bytes already on this device (a frame source's buffer, src/source/index.ts `onCard`): copied on the
    * card in the frame's submit, in the queue's order, so that the bytes cross to the GPU process once (wire1) */
   | { kind: 'card', buffer: GPUBuffer, repair: Repair }
@@ -96,7 +96,7 @@ export const cutsOn = async (g: Gpu, debug = false) => {
     places: REF.ZOOMS.map((s) => storage(device, placesOf(s))),
   }
   // The live scan binds its frames directly and never needs this buffer.
-  const inputBuffer = () => (buf.input ??= storage(device, 3 * 1080 * 1920 * 2))
+  const inputBuffer = () => (buf.input ??= storage(device, 1080 * 1920 * 4))
   const clock = g.timestamps ? stamps(device) : undefined
   const stats: Stats = { frames: 0, submits: 0, reads: 0, gpu: {}, wall: {}, longestSubmit: 0, longestGpu: 0 }
   /** the most shifts and tops any measurement offered, how many were read, and how many offered more than the 28 of the
@@ -119,18 +119,18 @@ export const cutsOn = async (g: Gpu, debug = false) => {
 
   // the uniforms of small.wgsl: one a (slot, other, out, repair) used
   const params = new Map<string, GPUBuffer>()
-  const paramsOf = (slot: number, other = 0, out = 0, repair?: Repair, count = 0) => {
-    const key = `${slot} ${other} ${out} ${repair ? JSON.stringify(repair) : ''} ${count}`
+  const paramsOf = (slot: number, other = 0, out = 0, repair?: Repair) => {
+    const key = `${slot} ${other} ${out} ${repair ? JSON.stringify(repair) : ''}`
     if (!params.has(key)) {
       const d = new DataView(new ArrayBuffer(128))
-      ;[slot, other, out, count].forEach((v, i) => d.setUint32(4 * i, v, true))
+      ;[slot, other, out].forEach((v, i) => d.setUint32(4 * i, v, true))
       ;[0, f32(REF.FLAT * REF.FLAT), f32(REF.MATCH), f32(REF.TWO), ...WEIGHTS, f32(65283 / 65535)].forEach((v, i) => d.setFloat32(16 + 4 * i, v, true))
       d.setInt32(48, REF.FAR, true)
       const { m, o } = repair ? repairMatrix(repair) : { m: [[0, 0, 0], [0, 0, 0], [0, 0, 0]], o: [0, 0, 0] }
       ;[...m[0]!, 0, ...m[1]!, 0, ...m[2]!, 0, ...o, 0].forEach((v, i) => d.setFloat32(64 + 4 * i, v, true))
       const p = uniform(device, new Uint8Array(d.buffer))
       params.set(key, p)
-      if (!repair && (count === 0 || count === 4)) groups.set(p, new Map())
+      if (!repair) groups.set(p, new Map())
     }
     return params.get(key)!
   }
@@ -296,19 +296,16 @@ export const cutsOn = async (g: Gpu, debug = false) => {
       copy.copyBufferToBuffer(input.buffer, 0, to, 0, Math.min(input.buffer.size, to.size))
       device.queue.submit([copy.finish()])
     }
-    else if (input.kind === 'full') device.queue.writeBuffer(inputBuffer(), 0, input.data)
     else if (input.kind === 'small') device.queue.writeBuffer(buf.small, s * SMALL_WORDS * 4, input.data)
     else if (input.kind === 'luma') device.queue.writeBuffer(buf.lumas, s * LUMA * 4, input.data)
     const rgba = input.kind === 'rgba' || input.kind === 'card'
-    const p = paramsOf(s, 0, 0, rgba ? input.repair : undefined, input.kind === 'rgba16' ? 4 : 0)
+    const p = paramsOf(s, 0, 0, rgba ? input.repair : undefined)
     const before = slotOf.get(n - 1)
     const reads: [GPUBuffer, number, number][] = [[buf.info, s * INFO * 4, INFO * 4], ...resultReads()]
     if (debug) reads.push([buf.lumas, s * LUMA * 4, LUMA * 4], [buf.surface, 0, LUMA * 4], [buf.scores, 0, MOST * BLOCKS * 4])
     sent.set(n, { paired: before !== undefined, answer: send('frame', (pass) => {
       if (rgba) run(pass, pipes.smallRgba, p, 240 / 16, Math.ceil(270 / 16))
-      if (input.kind === 'full' || input.kind === 'rgba16') {
-        run(pass, pipes.smallFull, p, 240 / 16, Math.ceil(3 * 270 / 16), undefined, input.kind === 'rgba16' ? input.buffer : undefined)
-      }
+      if (input.kind === 'rgba16') run(pass, pipes.smallFull, p, 240 / 16, Math.ceil(270 / 16), undefined, input.buffer)
       if (input.kind !== 'luma') {
         run(pass, pipes.lumaHalf, p, LW / 16, Math.ceil(LH / 16))
         run(pass, pipes.highpass, p, LW / 16, Math.ceil(LH / 16))

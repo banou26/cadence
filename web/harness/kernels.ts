@@ -1237,8 +1237,8 @@ fn counted(i: u32) -> u32 { atomicAdd(&tallied, 1u); return i; }`
 }
 
 /** How often some kernels go to memory, or make a place, for each point of their output: the high pass of a half
- * frame, the greatest points of four peaks and of one, and a region carried by a matrix that keeps rows and columns apart
- * and by one that does not. */
+ * frame, the greatest points of four peaks and of one, a region carried by a matrix that keeps rows and columns apart
+ * and by one that does not, and the cut finder's small frame and peaks. */
 export const kernelReads = async (power: Power) => {
   const g = await gpu(power)
   const { device } = g
@@ -1263,7 +1263,10 @@ export const kernelReads = async (power: Power) => {
         return count(counting(moduleOf('vote.wgsl'), [], 'project'), 'carry',
           [keep(uniform(device, new Uint8Array(params.buffer))), undefined, undefined, keep(storage(device, matrixWords(m))), map, undefined, undefined, undefined, out], 32400, 15, 9)
       }
-      return { highpass, four: await tiles(135, 960, 4), one: await tiles(270, 480, 1),
+      const cuts = counting(moduleOf('small.wgsl'), ['pairs', 'surface']), none = keep(uniform(device, new Uint8Array(128)))
+      const small = await count(cuts, 'smallFull', [none, keep(storage(device, 194400 * 4)), undefined, undefined, keep(storage(device, 1920 * 1080 * 8))], 480 * 270, 15, 17)
+      const offered = [none, undefined, undefined, undefined, undefined, undefined, undefined, map, keep(storage(device, 456 * 4))]
+      return { highpass, small, peaks: await count(cuts, 'peaks', offered, 240 * 135, 1, 1), four: await tiles(135, 960, 4), one: await tiles(270, 480, 1),
         apart: await carried([1.01, 0, -0.4, 0, 1.01, 0.3, 0, 0, 1]), turned: await carried([1, 0.01, -0.4, -0.01, 1, 0.3, 0, 0, 1]), uncaptured: [...g.uncaptured] }
     } finally {
       for (const b of made) b.destroy()

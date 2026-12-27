@@ -218,6 +218,10 @@ onBoth('the pinned kernels\' words', (power) => {
     // five rows of four vectors for eight points, not 26 reads a point; the two of the points alone where one peak is asked
     expect(r.four).toBe(20 / 8)
     expect(r.one).toBe(2 / 8)
+    // one read of the picture for the three channels of two small pixels, not three
+    expect(r.small).toBe(16 / 2)
+    // five rows of three vectors and the middle one for four points
+    expect(r.peaks).toBeLessThan(16.1 / 4)
     // sixteen places for the rows and columns of 256 cells
     expect(r.apart).toBe(135 * 16 / 32400)
     expect(r.turned).toBe(135 * 256 / 32400)

@@ -40,9 +40,10 @@ struct Params {
 @group(0) @binding(2) var<storage, read_write> lumas: array<f32>;     // slots of LUMA
 @group(0) @binding(3) var<storage, read_write> info: array<u32>;      // per slot: 480 textured, then 144 cells (f32 bits)
 @group(0) @binding(4) var<storage, read> input: array<u32>;           // a frame as uploaded
+@group(0) @binding(4) var<storage, read> pairs: array<vec4u>;         // a converted picture, 16 bit RGBA, two pixels a vector
 @group(0) @binding(5) var<storage, read> unit: array<f32>;            // a byte's value c / 255
 @group(0) @binding(6) var<storage, read_write> thumb: array<f32>;     // the luma before its high pass, then 3 x 54 x 96 codes
-@group(0) @binding(7) var<storage, read> surface: array<f32>;         // a pair's phase correlation, LH x LW
+@group(0) @binding(7) var<storage, read> surface: array<vec4f>;       // a pair's phase correlation, LH x LW, four points a vector
 @group(0) @binding(8) var<storage, read_write> offered: array<i32>;   // per measurement OFFER: count, peaks count, 3 peaks, MOST shifts, tops
 @group(0) @binding(9) var<storage, read_write> okBits: array<atomic<u32>>;  // per measurement MOST x 15 words: blocks at MATCH
 @group(0) @binding(10) var<storage, read_write> scores: array<f32>;   // per measurement MOST x BLOCKS
@@ -103,28 +104,21 @@ fn smallCode(slot: u32, ch: u32, y: u32, x: u32) -> u32 {
 
 fn smallAt(slot: u32, ch: u32, y: u32, x: u32) -> f32 { return f32(smallCode(slot, ch, y, x)); }
 
-// _small of a whole uint16 frame. With four channels the data are interleaved RGBA, otherwise planar RGB.
+// _small of a whole converted picture, two small pixels of a row an invocation: each channel's 4 x 4 codes added (under
+// 2^24, so whole numbers and floats give one sum), then their mean rounded
 @compute @workgroup_size(16, 16)
 fn smallFull(@builtin(global_invocation_id) g: vec3u) {
-  let x2 = g.x;  // a word: columns 2 x2, 2 x2 + 1
-  if (x2 >= SW / 2u || g.y >= SH * 3u) { return; }
-  let ch = g.y / SH;
-  let y = g.y % SH;
-  var word = 0u;
-  for (var h = 0u; h < 2u; h++) {
-    let x = 2u * x2 + h;
-    var s = 0.0;
-    for (var dy = 0u; dy < 4u; dy++) {
-      for (var dx = 0u; dx < 4u; dx++) {
-        let pixel = (4u * y + dy) * 1920u + 4u * x + dx;
-        let i = select(ch * 1080u * 1920u + pixel, 4u * pixel + ch, pr.count == 4u);
-        let w = input[i >> 1u];
-        s = s + f32(select(w & 0xffffu, w >> 16u, (i & 1u) == 1u));
-      }
-    }
-    word = word | (u32(round(s * 0.0625)) << (16u * h));
+  if (g.x >= SW / 2u || g.y >= SH) { return; }
+  var sums = array<vec3u, 2>();
+  for (var k = 0u; k < 16u; k++) {
+    let p = pairs[(4u * g.y + k / 4u) * 960u + 4u * g.x + k % 4u];
+    sums[(k >> 1u) & 1u] += vec3u(p.x & 0xffffu, p.x >> 16u, p.y & 0xffffu) + vec3u(p.z & 0xffffu, p.z >> 16u, p.w & 0xffffu);
   }
-  small[pr.slot * SMALL_WORDS + (ch * SH + y) * (SW / 2u) + x2] = word;
+  var words = vec3u(0u);
+  for (var h = 0u; h < 2u; h++) { words |= vec3u(round(vec3f(sums[h]) * 0.0625)) << vec3u(16u * h); }
+  for (var ch = 0u; ch < 3u; ch++) {
+    small[pr.slot * SMALL_WORDS + (ch * SH + g.y) * (SW / 2u) + g.x] = words[ch];
+  }
 }
 
 // the tab's small frame from VideoFrame.copyTo's RGBA bytes (one pixel a word): each pixel put right as the renderer's
@@ -300,31 +294,40 @@ fn better(v: f32, i: i32, w: f32, j: i32) -> bool {
   return v > w || (v == w && i < j);
 }
 
+fn heightAt(i: u32) -> f32 { return surface[i / 4u][i % 4u]; }
+
 @compute @workgroup_size(256)
 fn peaks(@builtin(local_invocation_index) li: u32) {
   var v = array<f32, 3>(-3.0e38, -3.0e38, -3.0e38);
   var k = array<i32, 3>(0x7fffffff, 0x7fffffff, 0x7fffffff);
   for (var w = li; w < 237u; w += 256u) { seen[w] = 0u; }
-  for (var p = li; p < LUMA; p += 256u) {
-    let y = i32(p / LW);
-    let x = i32(p % LW);
-    let r = surface[p];
-    var top = true;
-    for (var dy = -2; dy <= 2; dy++) {
-      for (var dx = -2; dx <= 2; dx++) {
-        let yy = y + dy;
-        let xx = x + dx;
-        if (yy >= 0 && yy < i32(LH) && xx >= 0 && xx < i32(LW) && surface[u32(yy) * LW + u32(xx)] > r) { top = false; }
-      }
+  let stride = LW / 4u;
+  for (var p = li; p < LUMA / 4u; p += 256u) {
+    let row = p / stride;
+    let col = p % stride;
+    // the most of the five rows in each column of the vector and the two beside it, then of each point's five columns
+    var a = vec4f(-3.0e38);
+    var b = a;
+    var c = a;
+    for (var r = max(row, 2u) - 2u; r <= min(row + 2u, LH - 1u); r++) {
+      let at = r * stride + col;
+      if (col > 0u) { a = max(a, surface[at - 1u]); }
+      b = max(b, surface[at]);
+      if (col + 1u < stride) { c = max(c, surface[at + 1u]); }
     }
-    let h = select(-1.0, r, top);
-    let i = i32(p);
-    if (better(h, i, v[2], k[2])) {
-      v[2] = h; k[2] = i;
-      if (better(v[2], k[2], v[1], k[1])) {
-        let tv = v[1]; let tk = k[1]; v[1] = v[2]; k[1] = k[2]; v[2] = tv; k[2] = tk;
-        if (better(v[1], k[1], v[0], k[0])) {
-          let uv = v[0]; let uk = k[0]; v[0] = v[1]; k[0] = k[1]; v[1] = uv; k[1] = uk;
+    let most = max(max(max(vec4f(a.zw, b.xy), vec4f(a.w, b.xyz)), b), max(vec4f(b.yzw, c.x), vec4f(b.zw, c.xy)));
+    let own = surface[p];
+    let heights = select(own, vec4f(-1.0), own < most);
+    for (var e = 0u; e < 4u; e++) {
+      let h = heights[e];
+      let i = i32(4u * p + e);
+      if (better(h, i, v[2], k[2])) {
+        v[2] = h; k[2] = i;
+        if (better(v[2], k[2], v[1], k[1])) {
+          let tv = v[1]; let tk = k[1]; v[1] = v[2]; k[1] = k[2]; v[2] = tv; k[2] = tk;
+          if (better(v[1], k[1], v[0], k[0])) {
+            let uv = v[0]; let uk = k[0]; v[0] = v[1]; k[0] = k[1]; v[1] = uv; k[1] = uk;
+          }
         }
       }
     }
@@ -371,12 +374,12 @@ fn peaks(@builtin(local_invocation_index) li: u32) {
       offered[o + 3 + 2 * found] = dx;
       found++;
       // its tops, row major: TOP times its height as torch makes it (a float32 product), the surface's own value at it
-      let least = TOP * surface[u32(i)];
+      let least = TOP * heightAt(u32(i));
       for (var u = -2; u <= 2; u++) {
         for (var w = -2; w <= 2; w++) {
           let yy = (py + u + i32(LH)) % i32(LH);
           let xx = (px + w + i32(LW)) % i32(LW);
-          if (surface[u32(yy) * LW + u32(xx)] >= least) {
+          if (heightAt(u32(yy) * LW + u32(xx)) >= least) {
             offered[t0 + 2 * tops] = dy + u;
             offered[t0 + 1 + 2 * tops] = dx + w;
             tops++;

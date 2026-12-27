@@ -48,6 +48,23 @@ onBoth('the cut finder', (power) => {
     expect(result).toEqual({ different: 0, values: 135 * 240, uncaptured: [] })
   })
 
+  it('makes each small code the rounded mean of 16 codes of its channel', async () => {
+    const { ties, ...result } = await page.evaluate((adapter) => window.cuts.cutsSmall(adapter), power)
+    expect(result).toEqual({ different: 0, values: 3 * 270 * 480, uncaptured: [] })
+    expect(ties).toBeGreaterThan(20_000)
+  })
+
+  it('finds the three highest peaks of drawn surfaces, at the edges and among equal heights too', async () => {
+    const result = await page.evaluate(([adapter, seeds]) => window.cuts.cutsDrawn(adapter, seeds), [power, Array.from({ length: 24 }, (_, i) => i + 1)] as const)
+    expect(result.uncaptured).toEqual([])
+    expect(result.different).toEqual([])
+    // some lie past FAR
+    expect(result.found).toBeGreaterThan(48)
+    expect(result.found).toBeLessThan(72)
+    expect(result.edges).toBeGreaterThan(2)
+    expect(result.equal).toBeGreaterThan(2)
+  })
+
   it('sqrtRn and div correctly rounded on 20,000 values (the AMD part\'s compiler splits fma)', async () => {
     const r = await call<{ off: { sqrt: number, div: number, div9: number }, uncaptured: string[] }>('cutsArith', power)
     writeResult(`cuts-arith-${power}.json`, r)

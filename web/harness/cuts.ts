@@ -139,17 +139,13 @@ const cutsUnits = async (range: string, power: Power) => {
     const pixels = 1080 * 1920
     const data = new Uint16Array(await golden(`${base}/full-${n}.u16`, 0, 3 * pixels * 2))
     const want = new Uint16Array(await golden(`${base}/small.u16`, n * SM, SM))
-    on.give({ kind: 'full', data })
-    await on.ops.frame(n)
-    smalls.push({ n, source: 'full', ...differing(await on.peek.small(n), want) })
-    on.ops.keep([])
     const words = new Uint16Array(4 * pixels).fill(65535)
     for (let i = 0; i < pixels; i++) for (let c = 0; c < 3; c++) words[4 * i + c] = data[c * pixels + i]!
     const buffer = storage(g.device, words)
     try {
       on.give({ kind: 'rgba16', buffer })
       await on.ops.frame(n)
-      smalls.push({ n, source: 'rgba16', ...differing(await on.peek.small(n), want) })
+      smalls.push({ n, ...differing(await on.peek.small(n), want) })
       on.ops.keep([])
     } finally {
       buffer.destroy()
@@ -389,6 +385,72 @@ const cutsLuma = async (power: Power) => {
   }
 }
 
+/** A made-up converted picture's small frame against the mean of every 4 x 4 codes of a channel, a tie to the even code. */
+const cutsSmall = async (power: Power) => {
+  const g = await gpu(power)
+  const on = await cutsOn(g)
+  const picture = Uint16Array.from({ length: 4 * 1080 * 1920 }, (_, i) => Math.imul(i ^ (i >>> 11), 2654435761) >>> 16)
+  const buffer = storage(g.device, picture)
+  try {
+    on.give({ kind: 'rgba16', buffer })
+    await on.ops.frame(0)
+    const small = await on.peek.small(0)
+    let different = 0, ties = 0
+    for (let i = 0; i < small.length; i++) {
+      const channel = Math.floor(i / (270 * 480)), y = Math.floor(i / 480) % 270, x = i % 480
+      let sum = 0
+      for (let k = 0; k < 16; k++) sum += picture[4 * ((4 * y + (k >> 2)) * 1920 + 4 * x + (k & 3)) + channel]!
+      const low = sum >> 4, over = sum & 15
+      if (over === 8) ties++
+      if (small[i] !== low + Number(over > 8 || (over === 8 && low % 2 === 1))) different++
+    }
+    return { different, values: small.length, ties, uncaptured: g.uncaptured }
+  } finally {
+    buffer.destroy()
+    on.destroy()
+  }
+}
+
+/** The peaks kernel on drawn surfaces of few heights, so that many points of a window are equal, against the rule made
+ * here: the points no point of their 5 x 5 inside the map exceeds, the three highest, of equal heights the first; then
+ * the higher first, of equal heights the last, those within FAR, and the points of each one's wrapped 5 x 5 at TOP of it. */
+const cutsDrawn = async (power: Power, seeds: number[]) => {
+  const g = await gpu(power)
+  const on = await cutsOn(g)
+  const fold = (v: number, n: number) => (v + (n >> 1)) % n - (n >> 1)
+  const around = [-2, -1, 0, 1, 2].flatMap((dy) => [-2, -1, 0, 1, 2].map((dx) => [dy, dx] as const))
+  const out = { different: [] as unknown[], found: 0, edges: 0, equal: 0, uncaptured: g.uncaptured }
+  for (const seed of seeds) {
+    let state = seed
+    const next = () => (state = (state * 1103515245 + 12345) % 2147483648) / 2147483648
+    const r = Float32Array.from({ length: LH * LW }, (_, i) => {
+      const near = Math.max(Math.abs(fold(Math.floor(i / LW), LH)), Math.abs(fold(i % LW, LW))) <= REF.FAR
+      return Math.floor(next() ** 6 * 24) / (near ? 32 : 32 + seed % 3)
+    })
+    const at = (y: number, x: number) => r[y * LW + x]!
+    const tops = [...r.keys()].filter((i) => around.every(([dy, dx]) => {
+      const y = Math.floor(i / LW) + dy, x = i % LW + dx
+      return y < 0 || y >= LH || x < 0 || x >= LW || at(y, x) <= r[i]!
+    }))
+    const best = tops.sort((a, b) => r[b]! - r[a]! || a - b).slice(0, 3).sort((a, b) => r[b]! - r[a]! || b - a)
+    if (r[best[0]!] === r[best[1]!]) out.equal++
+    const want = { peaks: [] as Shift[], tops: [] as Shift[] }
+    for (const i of best) {
+      const row = Math.floor(i / LW), col = i % LW, y = fold(row, LH), x = fold(col, LW)
+      if (Math.max(Math.abs(y), Math.abs(x)) > REF.FAR) continue
+      want.peaks.push([y, x])
+      if (row === 0 || row === LH - 1 || col === 0 || col === LW - 1) out.edges++
+      const least = Math.fround(Math.fround(REF.TOP) * r[i]!)
+      for (const [dy, dx] of around) if (at((row + dy + LH) % LH, (col + dx + LW) % LW) >= least) want.tops.push([y + dy, x + dx])
+    }
+    out.found += want.peaks.length
+    const { peaks, tops: windows } = await on.peek.offer(r)
+    if (JSON.stringify({ peaks, tops: windows }) !== JSON.stringify(want)) out.different.push({ seed, peaks, want: want.peaks })
+  }
+  on.destroy()
+  return out
+}
+
 // follow2: the peaks kernel alone on made-up surfaces, each a fill and its points [row, column, value]
 const cutsOffer = async (power: Power, surfaces: { fill: number, points: [number, number, number][] }[]) => {
   const g = await gpu(power)
@@ -403,7 +465,7 @@ const cutsOffer = async (power: Power, surfaces: { fill: number, points: [number
   return { power, info: g.info, out, uncaptured: g.uncaptured }
 }
 
-const entries = { cutsArith, cutsLuma, cutsOffer, cutsBeside, cutsGolden, cutsUnits, cutsStored }
+const entries = { cutsArith, cutsLuma, cutsSmall, cutsDrawn, cutsOffer, cutsBeside, cutsGolden, cutsUnits, cutsStored }
 
 declare global {
   interface Window {

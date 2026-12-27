@@ -230,9 +230,10 @@ onBoth('the open edge', (power) => {
         worst = Math.max(worst, difference)
       })
     }
-    // Most bands are foreseen from the motion. A few of them no output is filled from.
+    // Most bands are foreseen from the motion, also those of a frame that the card then refuses at the edge: 50 of the 248
+    // of 1903-0.
     expect(r.pairs).toBeGreaterThanOrEqual(pairs.size)
-    expect(r.pairs).toBeLessThanOrEqual(1.1 * pairs.size + 4)
+    expect(r.pairs).toBeLessThanOrEqual(1.3 * pairs.size)
     const measured = reads.map(({ t, read }) => ({
       t, drag: read.drag, ...(t !== Math.floor(t) && { counts: countsOf(ownOf(read)) }),
       edge: { bare: read.bare, pieces: [] },

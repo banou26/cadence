@@ -25,6 +25,7 @@ export const REF = {
 
 export type State = 'hold' | 'move' | 'redraw'
 export const HOLD: State = 'hold', MOVE: State = 'move', REDRAW: State = 'redraw'
+const STATES: State[] = [HOLD, REDRAW, MOVE]
 
 /** A track followed from one seed: per pair its state, the candidate of each move, the region of the pair's first
  * frame (an `R` of the ops: a card buffer, or the host's array). Maps keep the reference's insertion order. */
@@ -53,6 +54,9 @@ export type Ops<R> = {
   /** On a fast card, answer the current question and the possible next ones in the same read. Regions made
    * inside predict are temporary. Only the numerical answers survive the read. */
   ahead?: { room: () => number, ask: (now: Question<R>, predict: () => Question<R>[]) => Promise<Answer[]> }
+  /** Ops for one more follow beside those that run, `most` of them at once. Their questions share reads. What a follow
+   * makes on its own ops goes with their `settle`, which ends the follow too if it still runs. */
+  beside?: { most: () => number, open: () => Ops<R> }
   /** _owned's counts in order, with the card choosing its batch size. */
   owned: (asks: { q: number, own: Matrix, others: Matrix[], hold: boolean }[]) => Promise<[number, number][]>
   /** Keep only these regions after a follow. The implementation owns their storage until transfer or disposal. */
@@ -219,7 +223,10 @@ export const followsDirection = (step: number[], prior: number[], tolerance: num
   return along >= 0.25 && maxAbs(step.map((x, i) => x - along * prior[i]!)) < tolerance
 }
 
-const planOf = (pairs: LinkPair[], q: number, used: Set<string>, strict: boolean, moves: Map<number, number[]>, states: Map<number, State>) => {
+/** The candidates that belong to a chain. */
+type Used = { has: (key: string) => boolean }
+
+const planOf = (pairs: LinkPair[], q: number, used: Used, strict: boolean, moves: Map<number, number[]>, states: Map<number, State>) => {
   const { expected, ones } = fit(moves, q, states)
   // the move nearest q (no two at equal distance: each pass has moves on one side of q)
   let nk = -1
@@ -243,7 +250,25 @@ const planOf = (pairs: LinkPair[], q: number, used: Set<string>, strict: boolean
   return { q, expected, ones, tol, wide, off, cs, first, close, speedsAsk, expectedMotion, back, ms, slots: 1 + ms.length + Number(speedsAsk) }
 }
 type Plan = ReturnType<typeof planOf>
-type Reading = { plan: Plan, answer: Answer, next?: Map<State, Reading> }
+type Reading = { plan: Plan, answer: Answer, next: Map<State, Reading> }
+
+/** A step that may have to be read: where the pass stands then, and how it came there. */
+type Row<R> = {
+  plan: Plan, moves: Map<number, number[]>, states: Map<number, State>, misses: number, last: number, chance: number,
+  from?: Row<R>, state?: State, region?: R, reading?: Reading,
+}
+
+/** How often each state has followed the same two states in this shot, with and without a candidate near by. */
+export type Odds = Map<string, Record<State, number>>
+const oddsOf = (odds: Odds, plan: Plan, states: Map<number, State>, step: 1 | -1) => {
+  const key = [plan.close, plan.speedsAsk, states.get(plan.q - step), states.get(plan.q - 2 * step)].join()
+  let found = odds.get(key)
+  if (!found) odds.set(key, found = { hold: 1, move: 1, redraw: 1 })
+  return found
+}
+/** A read takes the steps this likely along: 0.2 asks the card for no more than single paths of four did, and 0.1 for a
+ * quarter more to save a tenth of the reads (41 shots of five episodes, web/NOTES.md). */
+const LIKELY = 0.2
 
 // An optional branch can collapse even when the move actually measured is sound.
 // Leave the next pair to the ordinary read if this branch is ever selected.
@@ -269,9 +294,11 @@ const advance = <R>(ops: Ops<R>, step: 1 | -1, region: R, q: number, motion: Mat
   return { here: region, next: step === 1 ? ops.carry(region, motion) : region }
 }
 
+const motionFor = (plan: Plan, state: State) => state === HOLD ? IDENTITY_MATRIX : state === MOVE ? plan.cs[plan.first]! : plan.expectedMotion
+
 /** tracks._follow: the chain from candidate k0 of pair p0, forwards then backwards.
  * A retry at an existing end follows only its outward direction. */
-export const follow = async <R>(ops: Ops<R>, pairs: LinkPair[], p0: number, k0: number, used: Set<string>, strict: boolean, outward?: 1 | -1): Promise<Followed<R>> => {
+export const follow = async <R>(ops: Ops<R>, pairs: LinkPair[], p0: number, k0: number, used: Used, strict: boolean, outward?: 1 | -1, odds: Odds = new Map()): Promise<Followed<R>> => {
   const moves = new Map<number, number[]>([[p0, shift(pairs[p0]!.matrices[k0]!)]])
   const states = new Map<number, State>([[p0, MOVE]]), picks = new Map<number, number>([[p0, k0]])
   const regions = new Map<number, R>([[p0, ops.decisive(p0, k0)]])
@@ -284,64 +311,53 @@ export const follow = async <R>(ops: Ops<R>, pairs: LinkPair[], p0: number, k0: 
     let q = p0 + step, misses = 0, last = p0
     let why = ''
     let pending: Reading | undefined
+    /** The step after `from` if it comes to `state`. */
+    const after = (from: Row<R>, state: State, chance: number): Row<R> | undefined => {
+      const at = from.plan.q, q = at + step
+      const misses = state === REDRAW ? from.misses + 1 : 0, last = state === MOVE ? at : from.last
+      if (endOf(q, pairs.length, misses, last)) return undefined
+      const moves = state === MOVE ? new Map(from.moves).set(at, shift(motionFor(from.plan, state))) : from.moves
+      const states = new Map(from.states).set(at, state)
+      const plan = predicted(() => planOf(pairs, q, used, strict, moves, states))
+      if (!plan || plan.ms.some((m) => m.some((x) => !Number.isFinite(f32(x))))) return undefined
+      return { plan, moves, states, misses, last, chance, from, state }
+    }
     const read = async (): Promise<Reading> => {
       const plan = planOf(pairs, q, used, strict, moves, states)
       const now = questionOf(ops, step, region, plan)
       const room = ops.ahead?.room() ?? 0
-      const alone = async () => ({ plan, answer: await ops.ask(q, region, now.asks) })
-      if (!ops.ahead || room < plan.slots + 2) return alone()
-
-      // Spend the three optional questions on one path after two matching steps.
-      // At a possible change, test the alternatives for just the next pair.
-      const previous = states.get(q - step)
-      const canMove = plan.close || plan.speedsAsk
-      const repeats = previous === states.get(q - 2 * step) &&
-        ((previous === MOVE && plan.close) || (previous === HOLD && !canMove))
-      // Index zero is the current pair. Each prediction gets the same index for
-      // its temporary region and for the answer that can use it.
-      const branches: { parent: number, state: State, plan: Plan, motion: Matrix, pick?: number }[] = []
+      // The likeliest steps from here share the read, whatever path they lie on.
+      const rows: Row<R>[] = [{ plan, moves, states, misses, last, chance: 1, region }]
+      const open: { from: Row<R>, state: State, chance: number }[] = []
       let slots = plan.slots
-      for (const state of [HOLD, REDRAW, MOVE] as const) {
-        if (repeats && state !== previous) continue
-        if (state === MOVE && !canMove) continue
-        let here = plan, path = moves, history = states
-        let parent = 0
-        const limit = repeats ? 3 : 1
-        for (let n = 0; n < limit; n++) {
-          const at = here.q
-          if (endOf(at + step, pairs.length, state === REDRAW ? misses + 1 : 0, state === MOVE ? at : last)) break
-          const pick = state === MOVE ? here.first : undefined
-          const motion = state === HOLD ? IDENTITY_MATRIX : state === MOVE ? here.cs[here.first]! : here.expectedMotion
-          if (state === MOVE) path = new Map(path).set(at, shift(motion))
-          history = new Map(history).set(at, state)
-          const next = predicted(() => planOf(pairs, at + step, used, strict, path, history))
-          if (!next || next.ms.some((m) => m.some((x) => !Number.isFinite(f32(x))))) break
-          if (slots + next.slots > room) break
-          slots += next.slots
-          parent = branches.push({ parent, state, plan: next, motion, pick })
-          if (state === MOVE ? !next.close : next.close || next.speedsAsk) break
-          here = next
+      for (let from = rows[0]; from && slots < room;) {
+        const seen = oddsOf(odds, from.plan, from.states, step), canMove = from.plan.close || from.plan.speedsAsk
+        const all = seen.hold + seen.redraw + (canMove ? seen.move : 0)
+        for (const state of STATES) {
+          const chance = from.chance * seen[state] / all
+          if (chance >= LIKELY && (state !== MOVE || canMove)) open.push({ from, state, chance })
+        }
+        from = undefined
+        while (!from && open.length) {
+          const next = open.splice(open.reduce((best, x, i) => x.chance > open[best]!.chance ? i : best, 0), 1)[0]!
+          const row = after(next.from, next.state, next.chance)
+          if (!row || slots + row.plan.slots > room) continue
+          slots += row.plan.slots
+          rows.push(row)
+          from = row
         }
       }
-      if (!branches.length) return alone()
-      const answers = await ops.ahead.ask(now, () => predicted(() => {
-        const inputs = [region]
-        return branches.map((b) => {
-          const r = advance(ops, step, inputs[b.parent]!, b.plan.q - step, b.motion, b.pick)
-          inputs.push(r.next)
-          return questionOf(ops, step, r.next, b.plan)
-        })
-      }) ?? [])
-      const rows: Reading[] = [{ plan, answer: answers[0]! }]
-      for (let i = 1; i < answers.length; i++) {
-        const b = branches[i - 1]!
-        const row = { plan: b.plan, answer: answers[i]! }
-        const parent = rows[b.parent]!
-        parent.next ??= new Map()
-        parent.next.set(b.state, row)
-        rows.push(row)
-      }
-      return rows[0]!
+      const answers = rows.length === 1 ? [await ops.ask(q, region, now.asks)] : await ops.ahead!.ask(now, () => predicted(() => rows.slice(1).map((row) => {
+        const { plan, region } = row.from!
+        row.region = advance(ops, step, region!, plan.q, motionFor(plan, row.state!), row.state === MOVE ? plan.first : undefined).next
+        return questionOf(ops, step, row.region, row.plan)
+      })) ?? [])
+      answers.forEach((answer, i) => {
+        const row = rows[i]!
+        row.reading = { plan: row.plan, answer, next: new Map() }
+        row.from?.reading!.next.set(row.state!, row.reading)
+      })
+      return rows[0]!.reading!
     }
     for (;;) {
       why = endOf(q, pairs.length, misses, last)
@@ -389,7 +405,8 @@ export const follow = async <R>(ops: Ops<R>, pairs: LinkPair[], p0: number, k0: 
         misses++
       }
       rec.state = states.get(q)!
-      pending = current.next?.get(rec.state)
+      oddsOf(odds, current.plan, states, step)[rec.state]++
+      pending = current.next.get(rec.state)
       const r = advance(ops, step, region, q, motion, picks.get(q))
       regions.set(q, r.here)
       region = r.next
@@ -461,42 +478,91 @@ export const seedsOf = (pairs: LinkPair[]) => {
 
 export type Chained<R> = { kept: Chain<R>[], merged: Chain<R>[], follows: (Followed<R> & { p0: number, k0: number, kept: boolean })[], agrees: { i: number, j: number, agree: boolean }[] }
 
+/** The candidates in use as one follow sees them. It remembers those it has asked about, since one of them taken
+ * afterwards makes the follow worthless. */
+const viewOf = (taken: Iterable<string>) => {
+  const keys = new Set(taken), asked = new Set<string>()
+  return {
+    has: (key: string) => { asked.add(key); return keys.has(key) },
+    /** Take more of them. False: the follow has asked about one of these. */
+    take: (more: string[]) => {
+      if (more.some((key) => asked.has(key) && !keys.has(key))) return false
+      for (const key of more) keys.add(key)
+      return true
+    },
+  }
+}
+
 /** tracks._chains: strongest seeds first. A chain needs CHAIN moves and more moves than redraws.
- * With a support margin a nearly tied seed at a broken end can extend its own chain once. */
+ * With a support margin a nearly tied seed at a broken end can extend its own chain once.
+ * Four of five seeds lead to no chain and leave only themselves behind, so where the card allows it the next ones run
+ * beside a follow as if it were one of those. A chain that is kept starts those again that looked at its candidates. */
 export const chains = async <R>(ops: Ops<R>, pairs: LinkPair[], strict: boolean, moves = REF.CHAIN, margin = 0): Promise<Chained<R>> => {
   const used = new Set<string>()
   const kept: Chain<R>[] = []
   const ends = new Map<string, { index: number, step: 1 | -1 }>()
   const follows: Chained<R>['follows'] = []
-  for (const [support, p, k] of seedsOf(pairs)) {
-    const key = keyOf(p, k)
-    const end = ends.get(key)
-    if (used.has(key) && !end) continue
-    const f = await follow(ops, pairs, p, k, used, strict, end?.step)
-    used.add(key)
-    const redraws = [...f.chain.states.values()].filter((s) => s === REDRAW).length
-    const ok = f.chain.picks.size >= moves && f.chain.picks.size > redraws
-    if (ok) {
-      for (const [q, c] of f.chain.picks) used.add(keyOf(q, c))
-      if (end) kept[end.index] = join(kept[end.index]!, f.chain)
-      else {
-        // Small changes in support can give the first pick to a seed whose trend loses the
-        // track. Only retry a run of redraws. A sliver, stop or reversal still ends the chain.
-        if (margin > 0) {
-          const steps = [...f.chain.states.keys()]
-          for (const step of [-1, 1] as const) {
-            if ((step < 0 ? f.ends.backward : f.ends.forward) !== 'redraws') continue
-            const q = step < 0 ? Math.min(...steps) : Math.max(...steps)
-            const c = f.chain.picks.get(q)
-            if (q === p || !pairs[q + step] || c === undefined) continue
-            if (support - pairs[q]!.supports[c]! <= margin) ends.set(keyOf(q, c), { index: kept.length, step })
-          }
-        }
-        kept.push(f.chain)
-      }
+  const odds: Odds = new Map()
+  const seeds = seedsOf(pairs)
+  const start = (p: number, k: number, taken: Iterable<string>, outward?: 1 | -1) => {
+    const own = ops.beside?.open() ?? ops, view = viewOf(taken)
+    const done = follow(own, pairs, p, k, view, strict, outward, odds)
+    // Nobody waits for one that is given up.
+    done.catch(() => {})
+    return { own, view, done }
+  }
+  const early = new Map<string, ReturnType<typeof start>>()
+  const drop = async (key: string) => {
+    await early.get(key)?.own.settle([])
+    early.delete(key)
+  }
+  /** Start the seeds from the `i`th on that are not running yet, each as if all before it were followed in vain. */
+  const startFrom = (i: number) => {
+    const most = ops.beside?.most() ?? 1, taken = new Set(used)
+    for (let j = i; j < seeds.length && early.size + 1 < most; j++) {
+      const [, p, k] = seeds[j]!, key = keyOf(p, k)
+      if (!used.has(key) && !early.has(key)) early.set(key, start(p, k, taken))
+      taken.add(key)
     }
-    await ops.settle(ok ? [...f.chain.regions.values()] : [])
-    follows.push({ ...f, p0: p, k0: k, kept: ok })
+  }
+  try {
+    for (const [i, [support, p, k]] of seeds.entries()) {
+      const key = keyOf(p, k)
+      const end = ends.get(key)
+      if (used.has(key) && !end) continue
+      const run = early.get(key) ?? start(p, k, used, end?.step)
+      early.delete(key)
+      used.add(key)
+      startFrom(i + 1)
+      const f = await run.done
+      const redraws = [...f.chain.states.values()].filter((s) => s === REDRAW).length
+      const ok = f.chain.picks.size >= moves && f.chain.picks.size > redraws
+      if (ok) {
+        const taken = [...f.chain.picks].map(([q, c]) => keyOf(q, c))
+        for (const x of taken) used.add(x)
+        for (const [x, other] of early) if (used.has(x) || !other.view.take(taken)) await drop(x)
+        if (end) kept[end.index] = join(kept[end.index]!, f.chain)
+        else {
+          // Small changes in support can give the first pick to a seed whose trend loses the
+          // track. Only retry a run of redraws. A sliver, stop or reversal still ends the chain.
+          if (margin > 0) {
+            const steps = [...f.chain.states.keys()]
+            for (const step of [-1, 1] as const) {
+              if ((step < 0 ? f.ends.backward : f.ends.forward) !== 'redraws') continue
+              const q = step < 0 ? Math.min(...steps) : Math.max(...steps)
+              const c = f.chain.picks.get(q)
+              if (q === p || !pairs[q + step] || c === undefined) continue
+              if (support - pairs[q]!.supports[c]! <= margin) ends.set(keyOf(q, c), { index: kept.length, step })
+            }
+          }
+          kept.push(f.chain)
+        }
+      }
+      await run.own.settle(ok ? [...f.chain.regions.values()] : [])
+      follows.push({ ...f, p0: p, k0: k, kept: ok })
+    }
+  } finally {
+    for (const key of early.keys()) await drop(key)
   }
   const agrees: Chained<R>['agrees'] = []
   return { kept, merged: merge(kept, pairs, agrees), follows, agrees }

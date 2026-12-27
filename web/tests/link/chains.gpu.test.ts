@@ -83,7 +83,8 @@ onBoth('the chains', (power) => {
         expect(x.support[0]).toBe(x.support[1])
       }
       expect(r.cost.readsPair).toBeLessThanOrEqual(1.5)
-      expect(r.cost.awaited).toBe(r.cost.submits)
+      // follows that run at once share a wait, and what a follow leaves queued goes with the next read
+      expect(r.cost.awaited).toBeLessThanOrEqual(r.cost.submits)
       if (power === 'low-power') expect(r.cost.longestGpu).toBeLessThan(100)
     })
   }

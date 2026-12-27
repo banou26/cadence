@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vite-plus/test'
 import type { Answer, LinkPair, Ops, Question } from '../../src/link/chains.ts'
 import type { GFollow } from './golden.ts'
 
+import { nextTask } from '../../src/completion.ts'
 import { matrixWords } from '../../src/link/card.ts'
 import { chains, follow, inverse, INVALID_MATRIX, REF } from '../../src/link/chains.ts'
 import { CASES, caseOf, pairsOf } from './golden.ts'
@@ -34,9 +35,9 @@ const recorded = ({ q, asks }: Question<number>, f: GFollow): Answer => {
   return { sum: s.sum, answers }
 }
 
-const play = async (pairs: LinkPair[], strict: boolean, room: number, follows?: GFollow[], respond = scripted) => {
+const play = async (pairs: LinkPair[], strict: boolean, room: number, follows?: GFollow[], respond = scripted, most = 1, margin = 0) => {
   let current: GFollow | undefined
-  let submits = 0, batches = 0, peak = 0, carries = 0
+  let submits = 0, batches = 0, peak = 0, carries = 0, opened = 0, running = 0, together = 0
   const answer = (query: Question<number>) => current ? recorded(query, current) : respond(query)
   const ops: Ops<number> = {
     decisive: (q, k) => hash([q, k]),
@@ -55,7 +56,7 @@ const play = async (pairs: LinkPair[], strict: boolean, room: number, follows?: 
       ask: async (now, predict) => {
         const start = carries
         const queries = [now, ...predict()]
-        if (carries - start > 6 || queries.length > 4) throw new Error('exceeded the prediction budget')
+        if (carries - start > 2 * (queries.length - 1)) throw new Error('exceeded the prediction budget')
         const slots = queries.reduce((n, x) => n + 1 + x.asks.reduce((v, a) => v + a.ms.length, 0), 0)
         if (slots > room) throw new Error(`${slots} slots against ${room}`)
         peak = Math.max(peak, queries.length)
@@ -65,8 +66,31 @@ const play = async (pairs: LinkPair[], strict: boolean, room: number, follows?: 
       },
     } : undefined,
   }
-  const result = await chains(ops, pairs, strict)
-  return { result, submits, batches, peak }
+  // Follows side by side: what they ask before the page is idle is one read, and none is answered once it is settled.
+  const waiting: (() => void)[] = []
+  let reads = 0
+  const open = (): Ops<number> => {
+    opened++
+    together = Math.max(together, ++running)
+    let over = false
+    const later = <T>(answer: () => Promise<T>) => new Promise<T>((resolve, reject) => {
+      if (!waiting.length) void nextTask().then(() => { reads++; for (const x of waiting.splice(0)) x() })
+      waiting.push(() => over ? reject(new Error('settled')) : resolve(answer()))
+    })
+    return {
+      ...ops,
+      ask: (...a) => later(() => ops.ask(...a)),
+      ahead: ops.ahead && { room: ops.ahead.room, ask: (now, predict) => later(() => ops.ahead!.ask(now, predict)) },
+      settle: async () => { over = true; running-- },
+    }
+  }
+  const result = await chains(most > 1 ? { ...ops, beside: { most: () => most, open } } : ops, pairs, strict, REF.CHAIN, margin).catch((error: unknown) => {
+    // none goes on beside the one that failed
+    expect(running).toBe(1)
+    throw error
+  })
+  expect(running).toBe(0)
+  return { result, submits, batches, peak, reads, opened, together }
 }
 
 const motion = (dx: number) => [1, 0, dx, 0, 1, 0, 0, 0, 1]
@@ -133,7 +157,8 @@ describe('reading ahead inside a follow', () => {
       const packed = await play(pairs, true, 32, undefined, answer)
       expect(plain.submits).toBe(32)
       expect(packed.result).toEqual(plain.result)
-      if (!change) expect(packed.submits).toBe(9)
+      // One path of four pictures a read took nine. The shot teaches that a move follows a move.
+      if (!change) expect(packed.submits).toBe(5)
       for (const room of [3, 4, 7, 8]) {
         expect((await play(pairs, true, room, undefined, answer)).result).toEqual(plain.result)
       }
@@ -163,10 +188,68 @@ describe('reading ahead inside a follow', () => {
     const plain = await play(pairs, strict, 0)
     const packed = await play(pairs, strict, 32)
     expect(packed.result).toEqual(plain.result)
-    expect(packed.peak).toBe(4)
+    expect(packed.peak).toBeGreaterThan(4)
     expect(packed.submits).toBeLessThan(0.7 * plain.submits)
     const small = await play(pairs, strict, 2)
     expect(small).toEqual(plain)
+  })
+
+  it('takes the likeliest step where there is no room for all', async () => {
+    // Holds follow each other in pairs or in threes. So what comes after two of them is open, a hold twice as often.
+    const holds = [2, 3, 3], pattern: ('move' | 'hold')[] = []
+    for (let i = 0; pattern.length < 60; i++) pattern.push('move', ...Array.from({ length: holds[i % 3]! }, () => 'hold' as const))
+    const pairs = pattern.map((_, q) => ({ matrices: [motion(0), motion(2)], supports: [0, q ? 0.001 : 0.6] }))
+    const answer = ({ q, asks }: Question<number>): Answer => ({
+      sum: 50, answers: asks.map((a) => a.ms.map(() => pattern[q] === 'hold' ? [1, 0, 1, 1] : [0, 1, 0, 1])),
+    })
+    const plain = await play(pairs, false, 0, undefined, answer), packed = await play(pairs, false, 8, undefined, answer)
+    expect(packed.result).toEqual(plain.result)
+    expect([plain.submits, packed.submits]).toEqual([61, 23])
+  })
+
+  it('settles the follows beside one that fails', async () => {
+    const pairs = Array.from({ length: 12 }, () => ({ matrices: [motion(0), motion(2), motion(-3)], supports: [0, 0.2, 0.1] }))
+    const lost = new Error('lost device')
+    let asked = 0
+    const answer = (query: Question<number>) => {
+      if (++asked > 6) throw lost
+      return scripted(query)
+    }
+    await expect(play(pairs, true, 0, undefined, answer, 4)).rejects.toBe(lost)
+  })
+
+  it.for([[true, 0], [false, 0], [true, 1], [false, 1]] as const)('keeps all of it with follows side by side, whatever they saw of a track kept meanwhile (strict %s, margin %d)', async ([strict, margin]) => {
+    let again = 0, kept = 0, extended = 0
+    for (let shot = 0; shot < 24; shot++) {
+      const some = (q: number, k: number, n: number) => hash([shot, q, k]) % n
+      const pairs = Array.from({ length: 12 + some(0, 0, 20) }, (_, q) => {
+        const pan = 2 + some(0, 1, 5)
+        return {
+          matrices: [motion(0), motion(pan), motion(-pan), motion(pan + some(q, 3, 3)), motion(some(q, 4, 9) - 4)],
+          supports: [0, 0.1 + some(q, 5, 9) / 10, some(q, 6, 3) / 100, some(q, 7, 4) / 100, some(q, 8, 5) / 200],
+        }
+      })
+      // Most of the seeds end soon. The pan's own candidates hold on, so its track is kept while others look at them.
+      const answer = (query: Question<number>): Answer => {
+        const { sum, answers } = scripted(query), pan = pairs[query.q]!.matrices[1]!
+        return { sum, answers: answers.map((list, i) => list.map((v, j) => query.asks[i]!.ms[j] === pan && hash([shot, query.q]) % 5 ? [0, 0.9, 0.2, 0.9] : v)) }
+      }
+      const plain = await play(pairs, strict, 0, undefined, answer, 1, margin)
+      for (const room of [0, 32]) {
+        const beside = await play(pairs, strict, room, undefined, answer, 4, margin)
+        expect(beside.result).toEqual(plain.result)
+        expect(beside.reads).toBeLessThan(0.7 * plain.submits)
+        expect(beside.together).toBe(4)
+        again += beside.opened - plain.result.follows.length
+      }
+      kept += plain.result.follows.filter((f) => f.kept).length
+      extended += plain.result.follows.filter((f) => f.ends.forward === '' || f.ends.backward === '').length
+    }
+    expect(kept).toBeGreaterThan(24)
+    // with a margin a seed at a broken end follows it outward alone
+    expect(extended > 0).toBe(margin > 0)
+    // some follows were started again after a track took what they had looked at
+    expect(again).toBeGreaterThan(24)
   })
 })
 

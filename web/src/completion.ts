@@ -23,6 +23,13 @@ export const mapForRead = async (device: GPUDevice, buffer: GPUBuffer, pace?: Pa
   }
 }
 
+/** Resolves once the page has done everything it can do at once. */
+export const nextTask = () => new Promise<void>((resolve) => {
+  const { port1, port2 } = new MessageChannel()
+  port1.onmessage = () => { port1.close(); resolve() }
+  port2.postMessage(0)
+})
+
 /** Measure a four-byte read at startup. Reports are late after two slow reads of three and one that takes less than half
  * as long once the browser is made to look. The times decide it, not a name of the browser or the adapter. */
 export const checkCompletion = async (device: GPUDevice) => {

@@ -305,7 +305,7 @@ describe('motion votes in one read', () => {
       expect(collapsed).toBe(1)
       expect(card.bufferOf(seed)).toBeDefined()
       await ask()
-      expect(card.stats).toMatchObject({ submits: 5, reads: 5, asks: 5 })
+      expect(card.stats).toMatchObject({ awaited: 5, reads: 5, asks: 5 })
     } finally {
       card.destroy()
       frame.destroy()
@@ -366,6 +366,176 @@ describe('motion votes in one read', () => {
   })
 })
 
+describe('follows side by side', () => {
+  const bytes = 32400 * 4
+  /** A card that has answered three quick questions, so that follows may share its reads. */
+  const warm = async (rate = () => 10, pace = () => {}) => {
+    const r = recorder({ timestamps: true, rate: (label) => label === 'vote' ? rate() : 10 })
+    const frame = storage(r.g.device, 16)
+    const card = await cardOn(r.g, [frame, frame], 0.02, cells, undefined, () => { pace(); return undefined })
+    const region = card.put(cells())
+    expect(card.beside!.most()).toBe(1)
+    for (let i = 0; i < 3; i++) await card.ask(0, region, asksOf(region, 1))
+    expect(card.beside!.most()).toBe(4)
+    const end = () => {
+      card.destroy()
+      frame.destroy()
+      expect(r.made.filter((b) => !b.destroyed)).toEqual([])
+    }
+    return { r, card, end }
+  }
+  const asksOf = (seen: number, n: number) => [{ seen, base: null, ms: Array.from({ length: n }, () => IDENTITY_MATRIX) }]
+  /** One follow that asks `n` motions on a region of its own. */
+  const start = (card: Awaited<ReturnType<typeof warm>>['card'], n: number) => {
+    const own = card.beside!.open(), seed = own.decisive(0, 1)
+    return { own, seed, answer: own.ask(0, seed, asksOf(seed, n)) }
+  }
+
+  it('answers each its own questions in one wait, a submit each', async () => {
+    const { r, card, end } = await warm()
+    const before = { ...card.stats }, from = r.calls.length
+    const answers = await Promise.all([1, 5, 30].map((n) => start(card, n).answer))
+    expect(answers.map((a) => a.answers.map((x) => x.length))).toEqual([[1], [5], [30]])
+    expect([card.stats.submits - before.submits, card.stats.paced - before.paced]).toEqual([3, 3])
+    expect([card.stats.awaited - before.awaited, card.stats.reads - before.reads]).toEqual([1, 1])
+    expect(card.stats.timed - before.timed).toBe(3)
+    expect(r.calls.slice(from).filter((c) => c.startsWith('mapAsync'))).toHaveLength(1)
+    end()
+  })
+
+  it('waits for the one that asks after some steps of its own', async () => {
+    const { card, end } = await warm()
+    const before = card.stats.awaited
+    const later = async () => {
+      for (let i = 0; i < 40; i++) await Promise.resolve()
+      return start(card, 1).answer
+    }
+    await Promise.all([start(card, 1).answer, later()])
+    expect(card.stats.awaited - before).toBe(1)
+    end()
+  })
+
+  it('reads each answer and each time from its own submit', async () => {
+    let ns = 10
+    const { r, card, end } = await warm(() => ns)
+    const make = r.device.createBuffer
+    // Every number read is its own place, but for the times.
+    r.device.createBuffer = (d) => {
+      const buffer = make(d), told = buffer.getMappedRange
+      if (d.usage & GPUBufferUsage.MAP_READ) buffer.getMappedRange = () => {
+        const words = new Float32Array(told()), stamps = [2 * 64, 2 * 64 + 16 + 3 * 64].map((at) => words.slice(at / 4, at / 4 + 4))
+        words.forEach((_, i) => { words[i] = i })
+        stamps.forEach((w, i) => words.set(w, [2 * 64, 2 * 64 + 16 + 3 * 64][i]! / 4))
+        return words.buffer
+      }
+      return buffer
+    }
+    const gpu = card.stats.gpuMs, from = r.now()
+    // 1 ms for the first, 2 for the second: too slow for predictions, whichever of them says so
+    const submit = r.device.queue.submit
+    r.device.queue.submit = (c) => { submit(c); ns = 200 }
+    const [one, two] = await Promise.all([1, 2].map((n) => start(card, n).answer))
+    // the first submit has two slots and its times, 144 bytes
+    expect([one!.sum, two!.sum]).toEqual([7, 36 + 7])
+    expect(card.stats.gpuMs - gpu).toBeCloseTo(r.now() - from, 9)
+    expect(card.stats.longestGpu).toBeGreaterThan(3)
+    expect(card.beside!.most()).toBe(1)
+    end()
+  })
+
+  it('lets no more leave together than fit 12 ms at the last price', async () => {
+    let slow = 10
+    const { card, end } = await warm(() => slow)
+    // 8,100 groups at 617 ns: 5 ms a motion
+    slow = 617
+    const waits = async (n: number) => {
+      const before = card.stats.awaited
+      await Promise.all(Array.from({ length: n }, () => start(card, 1).answer))
+      return card.stats.awaited - before
+    }
+    // The first read is priced by the quick ones. The next hold two of 5 ms.
+    expect(await waits(4)).toBe(1)
+    expect(await waits(4)).toBe(2)
+    expect(card.beside!.most()).toBe(1)
+    end()
+  })
+
+  it('ends one that waits for its read, and asks nothing for it', async () => {
+    const { card, end } = await warm()
+    const before = card.stats.asks
+    const one = start(card, 1), two = start(card, 1)
+    const refused = expect(two.answer).rejects.toThrow('over')
+    await two.own.settle([])
+    await refused
+    await one.answer
+    expect(card.stats.asks - before).toBe(1)
+    expect(() => two.own.carry(two.seed, IDENTITY_MATRIX)).toThrow('over')
+    expect(card.bufferOf(two.seed)).toBeUndefined()
+    expect(card.bufferOf(one.seed)).toBeDefined()
+    end()
+  })
+
+  it('makes the regions of a prediction once and gives them back, read or not', async () => {
+    let slow = 10
+    const { card, end } = await warm(() => slow)
+    slow = 617
+    await start(card, 1).answer
+    const made: number[][] = [[], [], []]
+    // each 10 ms at that price, so that each needs a read of its own
+    const [one, two, three] = made.map((ids) => {
+      const own = card.beside!.open(), seed = own.decisive(0, 1)
+      const now = { q: 0, region: seed, asks: asksOf(seed, 1) }
+      const answer = own.ahead!.ask(now, () => {
+        ids.push(own.carry(seed, IDENTITY_MATRIX))
+        return [{ ...now, region: ids.at(-1)! }]
+      })
+      return { own, answer }
+    })
+    const over = expect(three!.answer).rejects.toThrow('over')
+    expect(await one!.answer).toHaveLength(2)
+    expect(await two!.answer).toHaveLength(2)
+    expect(made.map((ids) => ids.length)).toEqual([1, 1, 1])
+    const there = () => made.map(([id]) => card.bufferOf(id!) !== undefined)
+    expect(there()).toEqual([false, false, true])
+    await three!.own.settle([])
+    await over
+    expect(there()).toEqual([false, false, false])
+    end()
+  })
+
+  it('keeps the regions of one that ends while its read leaves until it has left', async () => {
+    let turn = () => {}
+    const { r, card, end } = await warm(undefined, () => turn())
+    const one = start(card, 1), two = start(card, 1)
+    const buffer = card.bufferOf(two.seed)
+    let paces = 0, still: unknown
+    // before the second submit of the read
+    turn = () => {
+      if (++paces !== 2) return
+      void two.own.settle([])
+      still = card.bufferOf(two.seed)
+    }
+    await Promise.all([one.answer, two.answer])
+    expect(still).toBe(buffer)
+    expect(card.bufferOf(two.seed)).toBeUndefined()
+    const allocated = r.made.filter((b) => b.bytes === bytes).length
+    // the next region takes the buffer back
+    expect(card.bufferOf(card.beside!.open().decisive(0, 2))).toBe(buffer)
+    expect(r.made.filter((b) => b.bytes === bytes)).toHaveLength(allocated)
+    end()
+  })
+
+  it('answers the others when one cannot make its questions', async () => {
+    const { card, end } = await warm()
+    const own = card.beside!.open(), seed = own.decisive(0, 1)
+    const lost = new Error('lost')
+    const failed = expect(own.ahead!.ask({ q: 0, region: seed, asks: asksOf(seed, 1) }, () => { throw lost })).rejects.toBe(lost)
+    expect((await start(card, 2).answer).answers[0]).toHaveLength(2)
+    await failed
+    end()
+  })
+})
+
 describe('the regions of a follow', () => {
   const bytes = 32400 * 4
 
@@ -383,7 +553,8 @@ describe('the regions of a follow', () => {
       expect(card.bufferOf(grown)).toBeUndefined()
     }
     expect(made.filter((b) => b.bytes === bytes)).toHaveLength(3)
-    expect(card.stats.submits).toBe(0)
+    // nobody waits for the work of a rejected follow
+    expect(card.stats.awaited).toBe(0)
     card.destroy()
     expect(made.filter((b) => !b.destroyed)).toEqual([])
   })
@@ -437,7 +608,7 @@ describe('the regions of a follow', () => {
     expect(made.filter((b) => !b.destroyed)).toEqual([])
   })
 
-  it('submits the final carry, pins only whole regions across follows and transfers each once', async () => {
+  it('pins only whole regions across follows without a wait, submits their work with the next read and transfers each once', async () => {
     const { g, calls, made } = recorder()
     const pair = storage(g.device, 3 * bytes)
     const card = await cardOn(g, [], 0.02, () => ({ buffer: pair, support: 16 }), undefined, () => undefined, false, 3 * bytes - 1)
@@ -446,13 +617,13 @@ describe('the regions of a follow', () => {
     const first = card.carry(seed, IDENTITY_MATRIX)
     const saved = card.bufferOf(first)
     await card.settle([first, first])
-    expect(card.stats).toMatchObject({ submits: 1, paced: 1, reads: 0, readBytes: 0 })
+    expect(card.stats).toMatchObject({ submits: 0, paced: 0, reads: 0, readBytes: 0 })
     const second = card.decisive(0, 2)
     const last = card.keep(second, 0, 1)
     const secondBuffer = card.bufferOf(second)
     expect(secondBuffer).not.toBe(saved)
     await card.settle([first, second, last, last])
-    expect(card.stats).toMatchObject({ submits: 2, paced: 2, reads: 1, readBytes: bytes })
+    expect(card.stats).toMatchObject({ submits: 1, paced: 1, reads: 1, readBytes: bytes })
     await card.settle([])
     const before = calls.length
     const one = card.transferTo(first, next)
@@ -500,7 +671,8 @@ describe('the regions of a follow', () => {
   it('leaves a cancelled follow with no transferable region or ownership of the borrowed counts', async () => {
     const { g, made } = recorder()
     const pair = storage(g.device, 2 * bytes)
-    const card = await cardOn(g, [], 0.02, () => ({ buffer: pair, support: 16 }), undefined, () => { throw new Error('left') }, false, bytes)
+    // no room for a region on the card: a settle reads it back
+    const card = await cardOn(g, [], 0.02, () => ({ buffer: pair, support: 16 }), undefined, () => { throw new Error('left') }, false, bytes - 1)
     const next = await cardOn(g, [], 0.02, cells)
     const seed = card.decisive(0, 1)
     await expect(card.settle([seed])).rejects.toThrow('left')
@@ -527,7 +699,24 @@ describe('the regions of a follow', () => {
     expect(r.made.filter((b) => !b.destroyed)).toEqual([])
   })
 
-  it('drops the unobserved carry of a rejected chain before its buffer is reused', async () => {
+  it('submits what makes a region before another card gets it', async () => {
+    const { g, calls, made } = recorder()
+    const card = await cardOn(g, [], 0.02, cells, undefined, undefined, false, bytes)
+    const next = await cardOn(g, [], 0.02, cells)
+    const carried = card.carry(card.decisive(0, 1), IDENTITY_MATRIX)
+    await card.settle([carried])
+    expect(card.stats.submits).toBe(0)
+    const id = next.carry(card.transferTo(carried, next), IDENTITY_MATRIX)
+    expect(card.stats.submits).toBe(1)
+    const from = calls.length
+    await next.region(id)
+    expect(calls.slice(from).filter((c) => c.startsWith('submit'))).toHaveLength(1)
+    card.destroy()
+    next.destroy()
+    expect(made.filter((b) => !b.destroyed)).toEqual([])
+  })
+
+  it('submits the unobserved carry of a rejected chain before its buffer is written again', async () => {
     const r = recorder({ timestamps: true })
     const card = await cardOn(r.g, [], 0.02, cells, undefined, () => undefined)
     const seed = card.decisive(0, 1)
@@ -539,12 +728,15 @@ describe('the regions of a follow', () => {
     expect(card.stats.submits).toBe(0)
     expect(card.stats.paced).toBe(0)
     const next = card.put(cells())
+    // the write would otherwise come before the carry
+    expect(r.calls.slice(before).filter((s) => /^(submit|writeBuffer .* 129600 )/.test(s)).map((s) => s.split(' ')[0])).toEqual(['submit', 'writeBuffer'])
     expect(card.bufferOf(next)).toBe(buffer)
     expect(card.bufferOf(seed)).not.toBe(buffer)
     await card.settle([next])
     expect(await card.region(next)).toHaveLength(32400)
-    expect(card.stats.submits).toBe(1)
+    expect(card.stats.submits).toBe(2)
     expect(card.stats.reads).toBe(1)
+    expect(card.stats.awaited).toBe(1)
     expect(card.stats.timed).toBe(0)
     card.destroy()
     expect(r.made.filter((b) => !b.destroyed)).toEqual([])

@@ -603,9 +603,10 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
       let secondary: Track[] = []
       try {
         const ch = await chains(chainCard, linkPairs, stride === 1 && !s.noise!.stepped, REF.CHAIN, local ? LINK_MARGIN : 0)
-        cells.destroy()
         if (tapOn()) tapStage('chains', chainsValue(ch))
         const rigid = await rigidOf(chainCard, linkPairs, ch.merged)
+        // The regions kept last were still queued when the chains were known.
+        cells.destroy()
         if (tapOn()) tapStage('rigid', rigid)
         ms.chains = performance.now() - t0
         longestGpu = Math.max(longestGpu, chainCard.stats.longestGpu)

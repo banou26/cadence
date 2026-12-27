@@ -65,34 +65,37 @@ it('requires stationary evidence on at least three distinct steps', () => {
   expect(stationaryConflict(tracks, plan, new Set(), [{ track: 1, got }])).toBe(false)
 })
 
+/** A film nothing reads from. */
+const unread: Parameters<typeof shadowOn>[1] = {
+  config: { codec: '' }, units: [], data: async () => new Uint8Array(),
+  planes: () => ({ close() {}, untilClosed: (p) => p, range: async () => { throw new Error('unexpected read') } }),
+}
+/** Four pictures the search found moving by `matrix` a step. */
+const found = (r: ReturnType<typeof recorder>, matrix: number[]): Scouted => ({
+  n: 4, stride: 1, verdict: 'goes on', waits: 0, submits: 0, awaited: 0, longestSubmit: 0,
+  ms: { wall: 0, gpu: {} }, noise: { tau: 0.02, stepped: false, picks: [], moves: [], gains: [], rounds: [] },
+  pairs: [0, 1, 2].map((q) => ({
+    a: q, b: q + 1, skipped: false, B: 50000,
+    candidates: [
+      { model: 'identity', support: 20000, matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1] },
+      { model: 'similarity', support: 40000, matrix },
+    ],
+  })),
+  cells: [0, 1, 2].map(() => storage(r.g.device, 2 * 32400 * 4)),
+})
+
 it('rejects a collapsed motion without losing the next shot or retaining its grids', async () => {
   const r = recorder({ timestamps: true })
   Object.assign(r.device, { limits: { maxBufferSize: 1 << 26 } })
   let fault = false
-  const shadow = await shadowOn(r.g, {
-    config: { codec: '' }, units: [], data: async () => new Uint8Array(),
-    planes: () => ({ close() {}, untilClosed: (p) => p, range: async () => { throw new Error('unexpected read') } }),
-  }, () => {
+  const shadow = await shadowOn(r.g, unread, () => {
     if (fault) r.g.uncaptured.push('device error')
     fault = false
     return undefined
   }, { native: true, local: true })
   const frames = Array.from({ length: 4 }, () => storage(r.g.device, 16))
-  const read = (a: number, scale: number, x = 4) => {
-    const shot: Scouted = {
-      n: 4, stride: 1, verdict: 'goes on', waits: 0, submits: 0, awaited: 0, longestSubmit: 0,
-      ms: { wall: 0, gpu: {} }, noise: { tau: 0.02, stepped: false, picks: [], moves: [], gains: [], rounds: [] },
-      pairs: [0, 1, 2].map((q) => ({
-        a: q, b: q + 1, skipped: false, B: 50000,
-        candidates: [
-          { model: 'identity', support: 20000, matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1] },
-          { model: 'similarity', support: 40000, matrix: [scale, 0, x, 0, scale, 0, 0, 0, 1] },
-        ],
-      })),
-      cells: [0, 1, 2].map(() => storage(r.g.device, 2 * 32400 * 4)),
-    }
-    return shadow.judge(a, a + 3, 0, shot, undefined, { f16: frames, f32: frames })
-  }
+  const read = (a: number, scale: number, x = 4) =>
+    shadow.judge(a, a + 3, 0, found(r, [scale, 0, x, 0, scale, 0, 0, 0, 1]), undefined, { f16: frames, f32: frames })
   try {
     for (const bad of [await read(0, 0), await read(4, 1, NaN), await read(8, 1, Number.MAX_VALUE)]) {
       expect(bad).toMatchObject({ stage: 'unreadable', tracks: [] })
@@ -109,6 +112,37 @@ it('rejects a collapsed motion without losing the next shot or retaining its gri
     frames.forEach((f) => f.destroy())
   }
   expect(r.made.filter((b) => !b.destroyed)).toEqual([])
+})
+
+it('keeps the grids of the search until the work that reads them has left', async () => {
+  const r = recorder({ timestamps: true })
+  Object.assign(r.device, { limits: { maxBufferSize: 1 << 26 } })
+  // Every vote says that the region is there and moves, so that a chain takes its last step to the edge of the shot and
+  // leaves the regions of that step queued.
+  const make = r.device.createBuffer
+  r.device.createBuffer = (d) => {
+    const buffer = make(d), told = buffer.getMappedRange
+    if (d.usage & GPUBufferUsage.MAP_READ && d.size % 64 === 16) buffer.getMappedRange = () => {
+      const data = told()
+      const sums = new Float32Array(data, 0, (d.size - 16) / 8)
+      for (let i = 0; i < sums.length; i += 8) sums.set([1, 0, 1, 0, 0, 0, 1, 1e6], i)
+      return data
+    }
+    return buffer
+  }
+  const shadow = await shadowOn(r.g, unread, () => undefined, { native: true, local: true })
+  const frames = Array.from({ length: 4 }, () => storage(r.g.device, 16))
+  const shot = found(r, [1, 0, 4, 0, 1, 0, 0, 0, 1])
+  const grids = shot.cells!.map((b) => (b as unknown as { id: number }).id)
+  try {
+    // The track is found, so the shadow goes on to its pictures.
+    await expect(shadow.judge(0, 3, 0, shot, undefined, { f16: frames, f32: frames })).rejects.toThrow('unexpected read')
+  } finally {
+    shadow.destroy()
+    frames.forEach((f) => f.destroy())
+  }
+  for (const id of grids) expect(r.calls).toContain(`destroy #${id}`)
+  expect(r.stale).toEqual([])
 })
 
 it('a weak motion can challenge an established pan but cannot start a conversion', async () => {

@@ -13140,3 +13140,87 @@ brightness on the card, a picture of the same film took:
 Every picture was the right one, in order (629 on the Mac, 600 on the PC). Reading such a film exactly only where the look finds a
 possible camera move would spare half of the exact reads, or two thirds if the linking also ran on it. On the PC, where only
 `copyTo` can be used for a whole film, a faster decoder brings the same with less code. It stays an idea for small computers.
+
+## Half the waits between the search and the decision, 28 December 2026
+
+After the search of a shot the worker asks the card one short question after another, and each time waits to hear of it. The 37
+clips of `tests/stream/scenes.ts` were decided by alpha.18 and by this version in turns, every submission and every wait counted.
+A trip is a submission made while nothing sent before was open: the card stood idle until the worker had heard and answered.
+
+| | Mac, 37 clips | now | RTX 5090, 12 clips | now | small AMD chip, 6 clips | now |
+| --- | --- | --- | --- | --- | --- | --- |
+| chains | 12,182 | 3,073 | 4,474 | 961 | 2,560 | 2,246 |
+| which pixels a chain owns | 164 | 158 | 42 | 42 | 80 | 80 |
+| tracks | 21,228 | 7,672 | 2,987 | 1,074 | 4,656 | 3,723 |
+| secondary tracks | 3,583 | 1,380 | 253 | 73 | 43 | 36 |
+| order | 5,157 | 2,455 | 933 | 620 | 946 | 949 |
+| picture checks | 15,367 | 12,004 | 842 | 809 | 5,158 | 5,175 |
+| pictures read again | 198 | 198 | 34 | 34 | 12 | 12 |
+| all waits | 57,880 | 26,941 | 9,566 | 3,614 | 13,455 | 12,221 |
+| trips | 56,894 | 26,796 | 9,566 | 3,596 | 9,481 | 8,063 |
+| submissions | 75,308 | 60,696 | 11,770 | 9,901 | 20,590 | 18,709 |
+| seconds, search to decision | 210 | 186 | 64 | 45 | 83 | 82 |
+
+The Mac ran Chromium at a load of 11 to 26, banou-pc Chrome at 84 to 135 on the RTX 5090 and at 51 to 80 on the small chip.
+Every clip starts a new page, which sends its first pieces one by one to price them: a third of what the picture checks still
+wait for on the RTX 5090.
+
+The small chip takes every piece of work by itself. Most of its waits hold the queue to 12 ms, its time goes into the work,
+and 9 percent fewer waits save nothing there. A Radeon 890M that other work kept busy waited 16 percent less often on two
+clips. Of the 43,096 waits of alpha.18 on the RTX 5090 in 36 clips, 27,465 brought an answer that the next question depends
+on, 14,861 only the time a submission took, to price the next one, and 770 the word that the queue was empty.
+
+**Submissions behind one another.** The estimate of a combined submission counts a step of Chrome's clock (0.066 ms) for each
+piece, up to 20 times what the work takes on a fast card. By the estimates alone no two of them fit into the 12 ms that a
+drawn picture may wait. So they are priced by what the last ones took of their estimates (`flightOf` in
+[measure.ts](src/link/measure.ts)). A piece on its own counts in full, since it is estimated at the most it took.
+
+**Chains.** A read of 32 slots took the pairs of up to four paths along, and most of them went elsewhere. Now it counts how
+often each state followed the two before it in this shot and takes the likeliest steps first, on whatever path they lie. Four
+of five seeds lead to no chain, so the next three are followed beside the current one. Whatever a kept chain would have
+changed for them starts again. The answers of 41 real shots of five episodes, 2,167 follows with 25,185 steps, played back:
+
+| A read takes along | Reads | Slots |
+| --- | --- | --- |
+| up to four single paths, as before | 13,011 | 112,587 |
+| steps of at least 20 percent | 7,403 | 110,941 |
+| of at least 15 percent | 7,015 | |
+| of at least 10 percent | 6,677 | 142,049 |
+| 20 percent, two seeds at once | 4,417 | |
+| 20 percent, four at once | 2,917 | 130,602 |
+| 20 percent, eight at once | 2,169 | 147,237 |
+
+One table of odds for all shots, in place of counting in each, needs 5,348 reads where the counting needs 4,721. Seeds side by
+side in one submission had saved only a quarter (25 December). With a submission each and one wait it is three fifths.
+
+**A step of a track in one read.** Outside its measured moves a track asks for up to two alignments, two votes and a search for
+each pair, each after the answer before it: 3.5 waits a step. The one decision between them is whether the motion of the
+half-size pictures starts the full-size alignment: at most 2 px off the prediction at every corner. The card now takes it as
+well ([judged.wgsl](src/wgsl/judged.wgsl)), in whole numbers on the bits of the doubles, since WGSL has no doubles. 65,536
+sums and 2,048 steps were exact to the last bit in Chromium and WebKit on the Mac and on both cards of banou-pc. The worker
+takes every decision itself, and uses an answer only for the very words it was measured for.
+
+**The bands at the edges.** After a batch of picture checks the worker knew which sides were filled from which frame, and
+asked for the bands to compare there. The motion says it before, at the corners and the middle of each side, so they ride
+along with the batch. On nine clips 26 of 981 second trips are left, with 63 of 1,849 bands measured for nothing. It is more
+where the card refuses a frame at the edge: 50 of 248 on the reference shot 1903-0, 1 percent of its card time. The bands of
+the batch before foretell nothing, those of the four before leave a quarter of the trips at three times the bands.
+
+**The same results.** All 37 clips give the same words at every stage, and the same decisions, shares and held pictures, in
+Chromium and WebKit on the Mac and in Chrome on both cards of banou-pc. The stages do not hold what each output of the
+picture checks read, so that was compared by itself on the Mac: 8,696 outputs with 73,861 edge pieces in Chromium and 1,809
+with 29,378 in WebKit, all the same. The comparison does see a difference: with one vote answered from the other one's words
+3 of 6 clips differed from that very stage on, with a follow that kept what it had asked about a candidate taken meanwhile 4
+of 6, and each time one of them was decided otherwise.
+
+**The queue.** The limit of 12 ms is one of prices, as before. In the chains, the tracks and the order the card really held
+more than that at once in 201 of 12,988 waits on the Mac (alpha.18: 15 of 40,504), in 8 of 900 on the RTX 5090 beside much
+other work (1 of 3,087), and in 166 of 5,641 on the small chip (236 of 8,205). It was over 24 ms in 4 (2), 1 (0) and 5 (2) of
+them.
+
+**Looked at and left.** Eight seeds at once save another 1.3 percent of the old waits on the Mac and 2.3 on the RTX 5090, for
+twice the regions in memory. Both ways of a follow at once save 4 percent of the chains' reads. The two alignments of a found
+search chained on the card, 0.8 percent. Quick readings kept from shot to shot, under 1 percent. Combined picture checks behind
+one another, 1.3 percent on the Mac, and nearly half of those that shared the queue held it over 12 ms. The waits for an empty
+queue bound the uploaded pictures and stay (1.2 to 1.5 percent). What is left is mostly the picture checks: every batch waits
+to be judged before the next one leaves.

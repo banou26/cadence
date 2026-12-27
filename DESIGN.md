@@ -1439,15 +1439,25 @@ only with the immediately following dispatch. Each matrix has its own slot.
 Use the full calculation per point for any cross term, any last row other than
 `[0, 0, 1]` and matrices beyond the first 32 in that dispatch.
 
-When the device can group votes, test the current pair and up to three
-possible continuations in one submission. After two moves with a close
-candidate, follow that path while candidates stay close. After two holds,
-follow holds while no candidate can be picked. Otherwise check the possible
-outcomes of the current step over just the next pair. Never cross the
-ordinary stopping limits. Each prediction can use two region carries.
+When the device can group votes, test later pairs of a chain in the same
+submission as the current one. Count how often each state has followed the
+same two states in this shot, apart by whether a candidate lies close. From
+where the chain stands, take the likeliest step first, on whatever path it
+lies, until the 32 slots are full or the next one is under 20% likely. Never
+cross the ordinary stopping limits. Each prediction can use two region carries.
 Use a result only after every preceding vote chose the predicted state.
 An invalid fit or carry on a possible continuation invalidates only the
 prediction. Check the actual path normally. Device errors still stop the run.
+
+Four of five seeds lead to no chain. On such a device follow the next three
+beside the current one, each as if all seeds before it had led nowhere. Take
+the results in the order of the seeds. A chain that is kept takes its
+candidates, and whatever had asked about one of them starts again. So the
+chains are those of one seed after the other. Their questions leave once the
+worker has nothing else to do, each chain's in a submission of its own, and
+share a wait within the limits below. A region that a leaving read still
+needs goes back to the pool after it has left. Keep the counts of the search
+until the last regions made of them have been submitted.
 
 When measuring ownership, send the first state alone. Budget later groups
 at 40 ms using the highest time per projection so far, allowing one clock
@@ -1633,6 +1643,35 @@ submissions and 12 ms on a device that takes every piece alone. Price each
 piece from its own timestamps. A piece without a price goes alone. In the
 evidence only the first piece of a series counts towards combining work,
 since the others waited behind it.
+
+Combined submissions share waits too, in the evidence, in the alignments
+across the chunks of a call and in the questions of the chains. Their
+estimates count a tick per piece, up to 20 times what the work takes on a
+fast device. So correct them by what the last submissions took of their
+estimates: the worst of those, or half of the correction before if that is
+more. Wait for the first one. A piece on its own always counts at least its
+estimate, the most it took. Without timestamps wait for every one.
+
+Which bands of other frames an output's edge check compares follows from the
+filled pixels that the device counts. Most can be told from the motion: at
+each corner and at the middle of each side, take the frames in the order of
+the fill while each shows more than those before it. Measure these bands
+behind the outputs of the batch, in the same submission if there is room, and
+read both together. Ask afterwards for the bands that were not foreseen, and
+take no word of those that no output was filled from.
+
+Outside its measured moves a track is followed pair by pair, with up to two
+alignments, two votes and a search for the free points. Where the device
+combines work and the last such submission says that all of it takes at most
+12 ms, make one submission of it and read it once. Between the alignments
+stands a decision: the motion of the half-size pictures starts the full-size
+one only if it moves no corner more than 2 px off the prediction. The device
+repeats it, and the doubling of that motion, in integer arithmetic on the
+bits of the doubles, and gives the measured motion to the votes. The host
+still takes every decision itself. It uses an answer only if that was measured
+for the very words it now asks about: the pair, the region, the model, the
+matrices to the sign of a zero, and for a search the other tracks. For
+anything else it asks as without it. The step cannot change a result.
 
 When the point count is known, the remaining empty quarters of a job
 can finish with its last occupied quarter. They still write all their zero sums. A new

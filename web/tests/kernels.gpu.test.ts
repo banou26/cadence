@@ -70,7 +70,7 @@ const PLANTS: Record<string, { kernel: Kernel } & Plant> = {
   },
   'peaks-quotient': { kernel: 'peaks', file: 'peaks.wgsl', from: 'divCR(padd(lo, -hi, z), min(pmul(2.0, d, z), peaks.tiny), z)', to: '(padd(lo, -hi, z) / min(pmul(2.0, d, z), peaks.tiny))' },
   'peaks-order': { kernel: 'peaks', file: 'peaks.wgsl', from: 'padd(padd(lo, -pmul(2.0, mid, z), z), hi, z)', to: 'padd(lo, padd(-pmul(2.0, mid, z), hi, z), z)' },
-  'maps-mean': { kernel: 'maps', file: 'maps.wgsl', from: 'divOdd(s, u32((r1 - r0 + 1) * (c1 - c0 + 1)));\n  dst', to: '(s / f32((r1 - r0 + 1) * (c1 - c0 + 1)));\n  dst' },
+  'maps-mean': { kernel: 'maps', file: 'maps.wgsl', from: '-divOdd(s[k], (r1 - r0 + 1u) * cols)', to: '-(s[k] / f32((r1 - r0 + 1u) * cols))' },
   'maps-unfused': { kernel: 'maps', file: 'maps.wgsl', from: 'acc = fmaP(src[y0 * w + x1], pmul(east, north, z), acc, z);', to: 'acc = padd(pmul(src[y0 * w + x1], pmul(east, north, z), z), acc, z);' },
   'maps-order': { kernel: 'maps', file: 'maps.wgsl', from: 'padd(padd(padd(frameAt(x, y), frameAt(x + 1u, y), z), frameAt(x, y + 1u), z), frameAt(x + 1u, y + 1u), z)', to: 'padd(padd(frameAt(x, y), frameAt(x + 1u, y), z), padd(frameAt(x, y + 1u), frameAt(x + 1u, y + 1u), z), z)' },
   'luma-order': { kernel: 'luma', file: 'arithmetic.wgsl', from: 'return padd(padd(red, green, z), blue, z);', to: 'return padd(red, padd(green, blue, z), z);' },
@@ -207,5 +207,19 @@ onBoth('the pinned kernels\' words', (power) => {
       expect(edge.reversed).toBeGreaterThan(12_000)
       expect(edge.fused).toBeGreaterThan(12_000)
     }
+  })
+
+  // A read costs the small cards more than the sums made of it, and a double float place 400 steps.
+  it('neighbouring points share their reads and their places', async () => {
+    const r = await call(page, 'kernelReads', [power], 120_000)
+    expect(r.uncaptured).toEqual([])
+    // nine rows of three vectors and the middle one for four points, not 81 reads a point
+    expect(r.highpass).toBeLessThan(28 / 4)
+    // five rows of four vectors for eight points, not 26 reads a point; the two of the points alone where one peak is asked
+    expect(r.four).toBe(20 / 8)
+    expect(r.one).toBe(2 / 8)
+    // sixteen places for the rows and columns of 256 cells
+    expect(r.apart).toBe(135 * 16 / 32400)
+    expect(r.turned).toBe(135 * 256 / 32400)
   })
 })

@@ -12,6 +12,7 @@
 
 const TILE: u32 = 2048u;
 const LANES: u32 = 256u;
+const RUN: u32 = TILE / LANES;
 const MOST: u32 = 4u;
 
 // halves and thirds of the sizes come from the host, exact (a division on the card may not be)
@@ -22,6 +23,7 @@ struct Item { surface: u32, slot: u32, p0: u32, p1: u32 }
 @group(0) @binding(0) var<uniform> peaks: Peaks;
 @group(0) @binding(1) var<storage, read> items: array<Item>;
 @group(0) @binding(2) var<storage, read> surface: array<f32>;
+@group(0) @binding(2) var<storage, read> fours: array<vec4f>;        // the same, four points of a row a vector (tiles)
 @group(0) @binding(3) var<storage, read_write> best: array<vec2u>;   // (height bits, index) per item, tile and rank
 @group(0) @binding(4) var<storage, read_write> slots: array<vec4f>;  // (dx, dy, height, 0)
 
@@ -32,20 +34,21 @@ fn better(v: f32, i: u32, u: f32, j: u32) -> bool {
   return v > u || (v == u && i < j);
 }
 
-// inserts (v, i) into lane `l`'s list of `count` in workgroup memory
+// inserts (v, i) into lane `l`'s list of `count` in workgroup memory, from its end: most points come after the last
 fn insert(l: u32, v: f32, i: u32) {
   let base = l * MOST;
-  var at = peaks.count;
-  for (var r = 0u; r < peaks.count; r++) {
-    if (better(v, i, heights[base + r], indices[base + r])) { at = r; break; }
+  var at = base + peaks.count;
+  while (at > base && better(v, i, heights[at - 1u], indices[at - 1u])) {
+    at--;
+    if (at + 1u < base + peaks.count) {
+      heights[at + 1u] = heights[at];
+      indices[at + 1u] = indices[at];
+    }
   }
-  if (at == peaks.count) { return; }
-  for (var r = peaks.count - 1u; r > at; r--) {
-    heights[base + r] = heights[base + r - 1u];
-    indices[base + r] = indices[base + r - 1u];
+  if (at < base + peaks.count) {
+    heights[at] = v;
+    indices[at] = i;
   }
-  heights[base + at] = v;
-  indices[base + at] = i;
 }
 
 fn reduce(li: u32) {
@@ -62,37 +65,52 @@ fn reduce(li: u32) {
 fn at(base: u32, y: i32, x: i32) -> f32 {
   let h = i32(peaks.h);
   let w = i32(peaks.w);
-  // The 5 by 5 neighbourhood and the vertex fit reach at most two points past an edge.
   let row = select(select(y, y + h, y < 0), y - h, y >= h);
   let col = select(select(x, x + w, x < 0), x - w, x >= w);
   return surface[base + u32(row) * peaks.w + u32(col)];
+}
+
+// for each point of b the greatest of the five around it in its row, a and c the vectors beside b
+fn widest(a: vec4f, b: vec4f, c: vec4f) -> vec4f {
+  return max(max(max(vec4f(a.zw, b.xy), vec4f(a.w, b.xyz)), b), max(vec4f(b.yzw, c.x), vec4f(b.zw, c.xy)));
 }
 
 @compute @workgroup_size(256)
 fn tiles(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
   let it = items[wg.y];
   let size = peaks.h * peaks.w;
-  let base = it.surface * size;
   for (var r = 0u; r < MOST; r++) {
     heights[li * MOST + r] = -3.0e38;
     indices[li * MOST + r] = 0xffffffffu;
   }
-  let first = wg.x * TILE + li * (TILE / LANES);
-  for (var p = first; p < min(first + TILE / LANES, size); p++) {
-    let v = surface[base + p];
-    var top = true;
-    // A single global maximum always wins its neighbourhood. Preserve the -1 sentinel
-    // for surfaces whose greatest value does not beat it.
-    if (peaks.count != 1u || v <= -1.0) {
-      let y = i32(p / peaks.w);
-      let x = i32(p % peaks.w);
-      for (var dy = -2; dy <= 2; dy++) {
-        for (var dx = -2; dx <= 2; dx++) {
-          if (at(base, y + dy, x + dx) > v) { top = false; }
-        }
+  // Every width is a multiple of eight, so a lane's points lie in one row.
+  let first = wg.x * TILE + li * RUN;
+  if (first < size) {
+    let y = first / peaks.w;
+    let x = first % peaks.w;
+    let stride = peaks.w / 4u;
+    let base = it.surface * (size / 4u);
+    let row = base + y * stride;
+    let cols = vec4u(select(x, peaks.w, x == 0u) - 4u, x, x + 4u, select(x + 8u, 0u, x + 8u == peaks.w)) / 4u;
+    let own = array<vec4f, 2>(fours[row + cols.y], fours[row + cols.z]);
+    let hi = max(own[0], own[1]);
+    let v = max(max(hi.x, hi.y), max(hi.z, hi.w));
+    if (peaks.count == 1u && v > -1.0) {
+      // The surface's greatest point always wins its neighbourhood, and only a run's first greatest can be that point.
+      let same = dot(vec4u(own[0] == vec4f(v)), vec4u(1u, 2u, 4u, 8u)) + dot(vec4u(own[1] == vec4f(v)), vec4u(16u, 32u, 64u, 128u));
+      insert(li, v, first + firstTrailingBit(same));
+    } else {
+      // the greatest of the five rows in each column, then of five columns
+      var m = array<vec4f, 4>(fours[row + cols.x], own[0], own[1], fours[row + cols.w]);
+      for (var d = 1u; d < 5u; d++) {
+        let near = base + ((y + select(d, peaks.h + d - 5u, d > 2u)) % peaks.h) * stride;
+        for (var c = 0u; c < 4u; c++) { m[c] = max(m[c], fours[near + cols[c]]); }
+      }
+      for (var k = 0u; k < 2u; k++) {
+        let height = select(own[k], vec4f(-1.0), own[k] < widest(m[k], m[k + 1u], m[k + 2u]));
+        for (var e = 0u; e < 4u; e++) { insert(li, height[e], first + 4u * k + e); }
       }
     }
-    insert(li, select(-1.0, v, top), p);
   }
   workgroupBarrier();
   reduce(li);

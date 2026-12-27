@@ -13,6 +13,7 @@ struct Size { w: u32, h: u32, count: u32, zero: f32, first: u32, p0: u32, p1: u3
 
 @group(0) @binding(0) var<storage, read> frame: array<u32>;   // full resolution luma, two half precision values a word
 @group(0) @binding(1) var<storage, read> src: array<f32>;     // size.w x size.h, or (2 size.w) x (2 size.h) for halveMap
+@group(0) @binding(1) var<storage, read> fours: array<vec4f>; // the same, four points of a row a vector (highpass)
 @group(0) @binding(2) var<storage, read_write> dst: array<f32>;
 @group(0) @binding(3) var<uniform> size: Size;
 @group(0) @binding(4) var<storage, read> places: array<f32>;  // zoomed: the columns of every scale, then the rows
@@ -47,23 +48,40 @@ fn halveMap(@builtin(global_invocation_id) g: vec3u) {
   dst[g.y * size.w + g.x] = pmul(s, 0.25, z);
 }
 
-// y - avg_pool2d(y, 9, 1, 4, count_include_pad=False)
-@compute @workgroup_size(16, 16)
+// y - avg_pool2d(y, 9, 1, 4, count_include_pad=False), four points of a row an invocation: each adds its own window in
+// raster order, a column past the map as 0, which leaves its sum as it is
+@compute @workgroup_size(4, 16)
 fn highpass(@builtin(global_invocation_id) g: vec3u) {
-  if (g.x >= size.w || g.y >= size.h) { return; }
+  let stride = size.w / 4u;
+  if (g.x >= stride || g.y >= size.h) { return; }
   let z = size.zero;
-  let r0 = max(i32(g.y) - 4, 0);
-  let r1 = min(i32(g.y) + 4, i32(size.h) - 1);
-  let c0 = max(i32(g.x) - 4, 0);
-  let c1 = min(i32(g.x) + 4, i32(size.w) - 1);
-  var s = z;
+  let r0 = max(g.y, 4u) - 4u;
+  let r1 = min(g.y + 4u, size.h - 1u);
+  var s = vec4f(z);
   for (var r = r0; r <= r1; r++) {
-    for (var c = c0; c <= c1; c++) {
-      s = padd(s, src[u32(r) * size.w + u32(c)], z);
-    }
+    let i = r * stride + g.x;
+    var a = vec4f(0.0);
+    var c = vec4f(0.0);
+    if (g.x > 0u) { a = fours[i - 1u]; }
+    let b = fours[i];
+    if (g.x + 1u < stride) { c = fours[i + 1u]; }
+    s = pin4(s + a, z);
+    s = pin4(s + vec4f(a.yzw, b.x), z);
+    s = pin4(s + vec4f(a.zw, b.xy), z);
+    s = pin4(s + vec4f(a.w, b.xyz), z);
+    s = pin4(s + b, z);
+    s = pin4(s + vec4f(b.yzw, c.x), z);
+    s = pin4(s + vec4f(b.zw, c.xy), z);
+    s = pin4(s + vec4f(b.w, c.xyz), z);
+    s = pin4(s + c, z);
   }
-  let mean = divOdd(s, u32((r1 - r0 + 1) * (c1 - c0 + 1)));
-  dst[g.y * size.w + g.x] = padd(src[g.y * size.w + g.x], -mean, z);
+  let i = g.y * stride + g.x;
+  let own = fours[i];
+  for (var k = 0u; k < 4u; k++) {
+    let x = 4u * g.x + k;
+    let cols = min(x + 4u, size.w - 1u) - (max(x, 4u) - 4u) + 1u;
+    dst[4u * i + k] = padd(own[k], -divOdd(s[k], (r1 - r0 + 1u) * cols), z);
+  }
 }
 
 // The 3 x 3 mean of a frame around a pixel over the pixels inside (avg_pool2d(b, 3, 1, 1, count_include_pad=False)).

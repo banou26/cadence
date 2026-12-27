@@ -396,13 +396,26 @@ fn owned(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: 
   }
 }
 
+// a group's sixteen columns and rows projected, where the matrix keeps them apart
+var<workgroup> apart: array<vec4f, 16>;
+
 // tracks._carry: the region read at matrix 0 (finer(inv(m), 1 / 8), made on the host) at every cell, bilinear as the
 // CPU reads (w = x - floor x), border; 0 where the place is not inside
 @compute @workgroup_size(16, 16)
-fn carry(@builtin(global_invocation_id) g: vec3u) {
+fn carry(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_id) l: vec3u) {
+  let m = 18u * pr.mats;
+  let separable = all(vec4f(mats[m + 1u], mats[m + 3u], mats[m + 6u], mats[m + 7u]) == vec4f(0.0))
+    && all(vec4f(mats[m + 10u], mats[m + 12u], mats[m + 15u], mats[m + 16u]) == vec4f(0.0));
+  var at = vec4f(0.0);
+  if (!separable || l.y == 0u) {
+    at = project(pr.mats, f32(g.x), f32(g.y + select(0u, l.x, separable)), f32(CW - 1u), f32(CH - 1u));
+  }
+  if (l.y == 0u) { apart[l.x] = at; }
+  workgroupBarrier();
+  if (separable) { at = vec4f(apart[l.x].x, apart[l.y].y, apart[l.x].z, apart[l.y].w); }
   if (g.x >= CW || g.y >= CH) { return; }
   let z = pr.zero;
-  let p = place(pr.mats, f32(g.x), f32(g.y), f32(CW - 1u), f32(CH - 1u));
+  let p = Place(at.x, at.y, at.z == 1.0 && at.w == 1.0);
   // (link2) `enter` where the place is not inside: 0 for the chains, 1 for _motions' wide region
   var v = pr.p2;
   if (p.inside) {

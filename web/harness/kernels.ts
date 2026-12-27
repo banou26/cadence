@@ -4,6 +4,7 @@ import { bind, open, pipeline, read, scoped, storage, uniform } from '../src/dev
 import { f16bits, f32, H, POINTS, positions, W } from '../src/host.ts'
 import { WEIGHTS } from '../src/analyse/cuts.ts'
 import * as P from './pinned-model.ts'
+import { matrixWords } from '../src/link/card.ts'
 import { lossInvs } from '../src/loss.ts'
 import { callData, iterData, LEVELS, type Level } from '../src/seeds/align.ts'
 import { hann, pairBytes, pairNumbers, SCALES } from '../src/seeds/host.ts'
@@ -23,6 +24,7 @@ import normalWgsl from '../src/wgsl/normal.wgsl?raw'
 import pairsWgsl from '../src/wgsl/pairs.wgsl?raw'
 import peaksWgsl from '../src/wgsl/peaks.wgsl?raw'
 import smallWgsl from '../src/wgsl/small.wgsl?raw'
+import voteWgsl from '../src/wgsl/vote.wgsl?raw'
 import * as M from './kernel-model.ts'
 
 // (pin1, step 3) The pinned kernels' words (tests/kernels.gpu.test.ts): each kernel as the library compiles it
@@ -37,7 +39,7 @@ export type Plant = { file: string, from: string, to: string }
 const SOURCES: Record<string, string> = {
   'arithmetic.wgsl': arithmeticWgsl, 'fft.wgsl': fftWgsl, 'peaks.wgsl': peaksWgsl, 'maps.wgsl': mapsWgsl,
   'i420.wgsl': yuvWgsl + '\n' + i420Wgsl, 'luma32.wgsl': luma32Wgsl, 'small.wgsl': smallWgsl, 'normal.wgsl': normalWgsl, 'align.wgsl': alignWgsl, 'measure.wgsl': measureWgsl,
-  'pairs.wgsl': pairsWgsl, 'identity.wgsl': identityWgsl, 'interval.wgsl': intervalWgsl,
+  'pairs.wgsl': pairsWgsl, 'identity.wgsl': identityWgsl, 'interval.wgsl': intervalWgsl, 'vote.wgsl': voteWgsl,
 }
 /** the text of a source, planted */
 const text = (file: string, plant?: Plant) => {
@@ -253,9 +255,10 @@ fn oddAgainst(@builtin(global_invocation_id) g: vec3u) {
 /** peaks.wgsl: tiles and merge on made-up surfaces: smooth bumps at fractional centres (so every vertex has low bits)
  * over noise, a peak by each edge and corner (the shift folded past w and h), one past a third (far), equal heights, a
  * flat zero surface and one under -1; 8 of 135 x 240 with count 4 and 3 of 270 x 480 with count 1 (the scale search);
- * and 4,096 drawn surfaces of 4 x 4 with count 4. A vertex's last bits reach a slot only where they cross a rounding of
- * x + vx + w/2, whose ulp is 2^8 or more times vx's on the library's sizes: at w = 4 it is a few times, so the
- * 32,768 vertices there show a quotient or a sum of the vertex done otherwise (a few on the large surfaces would not). */
+ * and 4,096 drawn surfaces of 4 x 8 with count 4 (tiles wants widths that are multiples of 8). A vertex's last bits reach
+ * a slot only where they cross a rounding of x + vx + w/2, whose ulp is 2^8 or more times vx's on the library's sizes: at
+ * a side of 4 it is a few times, so the 32,768 vertices there show a quotient or a sum of the vertex done otherwise (a few
+ * on the large surfaces would not). */
 const peaksWords = async (g: Gpu, plant?: Plant) => {
   const { device } = g
   const code = moduleOf('peaks.wgsl', plant)
@@ -282,7 +285,7 @@ const peaksWords = async (g: Gpu, plant?: Plant) => {
     return s
   }
   const out = tally()
-  for (const [h, w, count, kinds] of [[135, 240, 4, [0, 1, 2, 3, 4, 5, 6, 7]], [270, 480, 1, [0, 3, 7]], [4, 4, 4, Array<number>(4096).fill(8)]] as const) {
+  for (const [h, w, count, kinds] of [[135, 240, 4, [0, 1, 2, 3, 4, 5, 6, 7]], [270, 480, 1, [0, 3, 7]], [4, 8, 4, Array<number>(4096).fill(8)]] as const) {
     const n = kinds.length, size = h * w, tiles = Math.ceil(size / 2048)
     const surfaces = new Float32Array(n * size)
     kinds.forEach((k, i) => surfaces.set(surfaceOf(h, w, k), i * size))
@@ -1210,4 +1213,60 @@ export type Kernel = keyof typeof WORDS
 export const kernelWords = async (power: Power, kernel: Kernel, plant?: Plant) => {
   const g = await gpu(power)
   return scoped(g.device, `kernel words ${kernel}`, () => WORDS[kernel](g, plant))
+}
+
+/** a module in which every read of the storage arrays `arrays` and every call of the function `called` adds one to a counter */
+const counting = (code: string, arrays: string[], called?: string) => {
+  const reads = (text: string, name: string) => {
+    let out = '', at = 0
+    for (const m of text.matchAll(new RegExp(`\\b${name}\\[`, 'g'))) {
+      const from = m.index + m[0].length
+      let to = from
+      for (let depth = 1; depth; to++) depth += text[to] === '[' ? 1 : text[to] === ']' ? -1 : 0
+      out += `${text.slice(at, from)}counted(${text.slice(from, to - 1)})]`
+      at = to
+    }
+    return out + text.slice(at)
+  }
+  const patched = arrays.reduce(reads, code)
+  const body = called && new RegExp(`fn ${called}\\([^)]*\\) -> \\w+ \\{`)
+  if (body && !body.test(patched)) throw new Error(`no function ${called}`)
+  return `${body ? patched.replace(body, (head) => `${head} atomicAdd(&tallied, 1u);`) : patched}
+@group(0) @binding(19) var<storage, read_write> tallied: atomic<u32>;
+fn counted(i: u32) -> u32 { atomicAdd(&tallied, 1u); return i; }`
+}
+
+/** How often some kernels go to memory, or make a place, for each point of their output: the high pass of a half
+ * frame, the greatest points of four peaks and of one, and a region carried by a matrix that keeps rows and columns apart
+ * and by one that does not. */
+export const kernelReads = async (power: Power) => {
+  const g = await gpu(power)
+  const { device } = g
+  return scoped(device, 'kernel reads', async () => {
+    const made: GPUBuffer[] = []
+    const keep = (b: GPUBuffer) => { made.push(b); return b }
+    const count = async (code: string, entry: string, resources: (GPUBuffer | undefined)[], points: number, x: number, y: number) => {
+      const tallied = keep(storage(device, 4)), all = [...resources]
+      all[19] = tallied
+      run(device, [[await pipeline(device, `kernel reads ${entry}`, code, {}, entry), all, x, y]])
+      return new Uint32Array(await readAll(device, tallied, 4))[0]! / points
+    }
+    try {
+      const next = generator(20261228)
+      const map = keep(storage(device, Float32Array.from({ length: 540 * 960 }, () => drawn(next, -12, -2)))), out = keep(storage(device, 540 * 960 * 4))
+      const maps = counting(moduleOf('maps.wgsl'), ['src', 'fours']), peaks = counting(moduleOf('peaks.wgsl'), ['surface', 'fours'])
+      const highpass = await count(maps, 'highpass', [undefined, map, out, keep(uniform(device, sizeData(960, 540)))], 540 * 960, 60, 34)
+      const item = keep(storage(device, new Uint32Array(4))), best = keep(storage(device, 254 * 4 * 8))
+      const tiles = (h: number, w: number, n: number) => count(peaks, 'tiles', [keep(uniform(device, peaksData(h, w, n))), item, map, best], h * w, Math.ceil(h * w / 2048), 1)
+      const carried = (m: number[]) => {
+        const params = new DataView(new ArrayBuffer(48))
+        return count(counting(moduleOf('vote.wgsl'), [], 'project'), 'carry',
+          [keep(uniform(device, new Uint8Array(params.buffer))), undefined, undefined, keep(storage(device, matrixWords(m))), map, undefined, undefined, undefined, out], 32400, 15, 9)
+      }
+      return { highpass, four: await tiles(135, 960, 4), one: await tiles(270, 480, 1),
+        apart: await carried([1.01, 0, -0.4, 0, 1.01, 0.3, 0, 0, 1]), turned: await carried([1, 0.01, -0.4, -0.01, 1, 0.3, 0, 0, 1]), uncaptured: [...g.uncaptured] }
+    } finally {
+      for (const b of made) b.destroy()
+    }
+  })
 }

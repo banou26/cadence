@@ -53,12 +53,12 @@ const rig = (supported = true, bufferMs?: number, longShots?: boolean) => {
     c.onOutput({ type: 'run', from: 0, pts: -10 })
     return init
   }
-  type Options = Partial<Pick<Picture, 'epoch' | 'at' | 'until' | 'opens' | 'notBefore' | 'join' | 'sourceOnly' | 'holdEnd'>> & { worker?: typeof workers[number] }
+  type Options = Partial<Pick<Picture, 'epoch' | 'at' | 'until' | 'notBefore' | 'join' | 'sourceOnly' | 'holdEnd'>> & { worker?: typeof workers[number] }
   const picture = (from: number, to: number, {
-    epoch: id = epoch(), worker = workers.at(-1)!, at = from, until = to, opens, notBefore = 0, join = { shot: 0, pts: null, cut: from }, sourceOnly, holdEnd,
+    epoch: id = epoch(), worker = workers.at(-1)!, at = from, until = to, notBefore = 0, join = { shot: 0, pts: null, cut: from }, sourceOnly, holdEnd,
   }: Options = {}) => {
     const image = { close: vi.fn(), width: 1920, height: 1080 }
-    worker.onmessage({ data: { type: 'picture', epoch: id, from, to, at, until, opens, notBefore, join, sourceOnly, holdEnd, image: image as unknown as ImageBitmap } })
+    worker.onmessage({ data: { type: 'picture', epoch: id, from, to, at, until, notBefore, join, sourceOnly, holdEnd, image: image as unknown as ImageBitmap } })
     return image
   }
   const tick = (time: number, wall = performance.now()) => {
@@ -794,9 +794,7 @@ describe('Cadence attached to a host player', () => {
     r.start()
     r.picture(22 / 24, 23 / 24)
     r.tick(0.943, 943)
-    const a = r.picture(23 / 24, 23.7 / 24, {
-      join: { shot: 0, pts: null }, opens: 23 / 24,
-    })
+    const a = r.picture(23 / 24, 23.7 / 24, { join: { shot: 0, pts: null } })
     const b = r.picture(23.4 / 24, 1, { join: { shot: 0, pts: null } })
     r.picture(1, 1 + 0.5 / 24, { join: { cut: 1, shot: 24, pts: null }, notBefore: 1 })
     const opening = r.picture(1 + 0.2 / 24, 1 + 0.9 / 24, { join: { cut: 1, shot: 24, pts: 1 }, notBefore: 1 })
@@ -1009,7 +1007,8 @@ describe('Cadence attached to a host player', () => {
       const boundary = kind === 'leap' ? 1.16 : 1.083
       const frame = r.picture(boundary, boundary + 0.02, {
         join: kind === 'cut' ? { shot: 1, pts: boundary } : join, notBefore: kind === 'disjoint' ? 1.042 : 0,
-        opens: boundary,
+        // The first of two pictures of a drawing is due a little after the drawing itself.
+        at: boundary + 0.004,
       })
       const next = r.picture(boundary + 0.01, boundary + 0.042, { join })
       r.tick(1, 1000)
@@ -1060,7 +1059,7 @@ describe('Cadence attached to a host player', () => {
     r.picture(1.015, 1.042, { join })
     r.picture(1.042, 1.07, { join })
     r.picture(1.06, 1.083, { join })
-    const frame = r.picture(1.083, 1.103, { join, opens: 1.083 })
+    const frame = r.picture(1.083, 1.103, { join })
     r.picture(1.1, 1.125, { join })
     for (const wall of [1000, 1016, 1033, 1050]) r.tick(1, wall)
     expect(r.canvas.hidden).toBe(false)
@@ -1277,11 +1276,12 @@ describe('Cadence attached to a host player', () => {
     r.c.destroy()
   })
 
-  it('falls back if a cached worker lacks the handoff information', () => {
+  it.for([undefined, { shot: 24, pts: 1, cut: 1 }])('falls back if a cached worker of another build sends the pictures (join %j)', (join) => {
     const r = rig()
     r.start()
     const image = { close: vi.fn() }
-    const stale = { type: 'picture', epoch: r.epoch(), from: 1, to: 1.02, notBefore: 1, image }
+    // Until alpha.18 a picture said nothing of how long it may stay.
+    const stale = { type: 'picture', epoch: r.epoch(), from: 1, to: 1.02, notBefore: 1, join, image }
     r.workers[0]!.onmessage({ data: stale as unknown as Picture })
     expect(image.close).toHaveBeenCalledOnce()
     expect(r.workers[0]!.terminate).toHaveBeenCalledOnce()
@@ -1756,7 +1756,7 @@ describe('Cadence attached to a host player', () => {
     r.start()
     r.enter()
     const last = r.picture(0.025, 0.042, { until: 0.054 })
-    const first = r.picture(0.042, 0.069, { at: 0.046, until: 0.075, opens: 0.042 })
+    const first = r.picture(0.042, 0.069, { at: 0.046, until: 0.075 })
     r.tick(0.03, 30)
     r.present(0.042, 42)
     r.tick(0.044, 44)
@@ -1825,7 +1825,7 @@ describe('Cadence attached to a host player', () => {
         const t = Math.max(0, Math.floor((wall + phase) / 40) * 40 - phase) * rate / 1000
         while (shots[next] && shots[next]!.from <= t + 0.2) {
           const p = shots[next++]!
-          r.picture(p.from, p.to, { at: p.at, until: p.until, opens: p.opens, notBefore: p.notBefore })
+          r.picture(p.from, p.to, { at: p.at, until: p.until, notBefore: p.notBefore })
         }
         if (smooth >= (timeAt(s, frame + 1) ?? Infinity)) {
           while (smooth >= (timeAt(s, frame + 1) ?? Infinity)) frame++

@@ -251,8 +251,8 @@ export const frameOffset = (s: Window) => {
 
 /** Centre each output on its sample time. When the nearest drawing changes, use the browser's actual
  * presentation timestamp as the boundary so an output never covers another drawing or a cut. `at` and `until` are its
- * even place without that boundary: a 60th of a second after the output before it, and up to 0.3 of a drawing late,
- * which never outlasts the next output's own interval. */
+ * even place without that boundary: a 60th of a second after the output before it, and until 0.3 of a drawing after the
+ * next one is due. */
 export const intervalOf = (s: Window, k: number) => {
   if (k < 0) return
   const offset = frameOffset(s)
@@ -304,8 +304,9 @@ export const displayInterval = (s: Window, k: number, first: number, count: numb
   const resume = afterHold === start ? clear : intervalOf(s, first + afterHold)
   if (!clear || !resume) return
   const prior = start === 0 ? links?.continuation : undefined
-  return { from, to, frame, at: before ? slot.at : from, until: after ? slot.until : to,
-    opens: before && from === timeAt(s, frame) ? from : undefined, notBefore: prior?.notBefore ?? clear.from, sourceOnly,
+  // Only the outputs of a film's last drawing are so short that a late picture could outlast the next one.
+  const until = after ? Math.min(slot.until, intervalOf(s, k + 1)?.to ?? to) : to
+  return { from, to, frame, at: before ? slot.at : from, until, notBefore: prior?.notBefore ?? clear.from, sourceOnly,
     holdEnd: afterHold === start ? prior?.holdEnd : resume.from }
 }
 

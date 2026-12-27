@@ -499,7 +499,7 @@ export const attachCadence = ({
       let through = to
       for (const p of queue) {
         if (p.join.shot !== joined || p.notBefore !== lastStart || p.sourceOnly || p.from > through) break
-        if (p.opens !== undefined && Math.abs(p.opens - current.pts) <= 0.0011) {
+        if (Math.abs(p.from - current.pts) <= 0.0011) {
           if (surfaceIs(p.from) && (Math.max(wall, performance.now()) - current.expected) * video.playbackRate <= 42) {
             time = Math.max(p.from, p.at)
             surfaceAdvanced = current.expected
@@ -713,7 +713,7 @@ export const attachCadence = ({
       if (m.type === 'picture') {
         if (worker !== w || m.epoch !== epoch) { m.image.close(); return }
         totals.received++
-        if (!m.join) {
+        if (!m.join || m.until === undefined) {
           m.image.close()
           totals.discarded++
           fallback('Load the Cadence worker from the same build as the library.')

@@ -167,7 +167,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     if (!active || !prepared) return
     while (prepared.length) {
       const { start, picture } = prepared[0]!
-      const drop = discard || !clock.playing || clock.epoch !== picture.epoch || picture.to <= clock.time
+      const drop = discard || !clock.playing || clock.epoch !== picture.epoch || picture.until <= clock.time
       if (!drop && start > clock.time + queueTime(clock, active.plan)) break
       prepared.shift()
       if (drop) picture.image.close()
@@ -434,6 +434,8 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         if (!read) return
         const picture = read.value
         if (!picture) continue
+        // The painter does not know that the outputs of a disputed tail are held.
+        if (k + 1 >= tail && skipTail(plan, k + 1)) picture.until = picture.to
         const whole = !picture.sourceOnly && k % 5 === 0
         if (whole) {
           current.offeredUntil = picture.until
@@ -445,7 +447,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         }
         const output: Picture = {
           type: 'picture', epoch, from: picture.from, to: picture.to, at: picture.at, until: picture.until,
-          opens: picture.opens, notBefore: picture.notBefore, image: picture.image,
+          notBefore: picture.notBefore, image: picture.image,
           sourceOnly: picture.sourceOnly, holdEnd: picture.holdEnd,
           join: {
             shot: join, pts: whole ? timeAt(s, slot.frame) ?? null : null,

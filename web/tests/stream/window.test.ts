@@ -315,8 +315,8 @@ describe('the rolling stream', () => {
     expect(read(5)).toBeUndefined()
     expect(read(4)!.to).toBe(intervalOf(s, 5)!.from)
     expect(read(6)!.from).toBe(intervalOf(s, 5)!.to)
-    // The first drawing has only its second half.
-    for (let k = 3; k < 117; k++) {
+    // The first drawing has only its second half, and the pictures of the last one are shorter.
+    for (let k = 3; k < 116; k++) {
       const d = read(k)
       if (!d) continue
       const { from, to, frame } = intervalOf(s, k)!
@@ -334,6 +334,20 @@ describe('the rolling stream', () => {
     }
   })
 
+  it.for([46, 47, 48, 49, 50])('lets no picture outlast the next one, also in the last drawings of a film of %i', (n) => {
+    const s = windowOf(track, 0)
+    append(s, group(0, n), true)
+    const { first, outputs } = outputsIn(0, n - 1, n, [2, 5])
+    for (let k = first; k < first + outputs; k++) {
+      const { to, until } = displayInterval(s, k, first, outputs, new Set())!, next = intervalOf(s, k + 1)
+      if (k === first + outputs - 1) expect(until).toBe(to)
+      else {
+        expect(until).toBeGreaterThan(to)
+        expect(until).toBeLessThanOrEqual(next!.to)
+      }
+    }
+  })
+
   it('reserves a held drawing for its exact source interval, even between consecutive holds', () => {
     const s = windowOf(track, 0)
     append(s, group(0, 48), true)
@@ -346,7 +360,7 @@ describe('the rolling stream', () => {
       const picture = read(k)!
       const { from, to, frame } = intervalOf(s, k)!
       expect(picture).toMatchObject({ from, to, frame, sourceOnly: true })
-      expect(picture).toMatchObject({ at: picture.from, until: picture.to, opens: undefined })
+      expect(picture).toMatchObject({ at: picture.from, until: picture.to })
       expect(read(k - 1)!.to).toBe(picture.from)
       expect(read(k + 1)!.from).toBe(picture.to)
       expect(read(k + 1)!.notBefore).toBe(read(0)!.from)
@@ -370,13 +384,10 @@ describe('the rolling stream', () => {
     expect(displayInterval(s, 11, 5, 6, h)).toBeUndefined()
   })
 
-  it('identifies only unbroken boundaries between drawings of the same shot', () => {
+  it('begins a new run of pictures only after a skipped one', () => {
     const s = windowOf(track, 0)
     append(s, group(0, 8), true)
     const read = (k: number, held: number[] = []) => displayInterval(s, k, 2, 7, new Set(held))
-    expect(Array.from({ length: 7 }, (_, i) => read(i + 2)!.opens)).toEqual([
-      undefined, undefined, sample(2).time, undefined, undefined, sample(3).time, undefined])
-    expect(read(4, [1])!.opens).toBeUndefined()
     expect(read(4)?.notBefore).toBe(intervalOf(s, 2)!.from)
     expect(read(7, [1, 3])?.notBefore).toBe(intervalOf(s, 6)!.from)
   })

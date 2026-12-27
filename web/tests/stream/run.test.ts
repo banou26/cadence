@@ -844,10 +844,16 @@ it('carries the verified display reader across adjacent sections of a pan', asyn
 })
 
 it.for([true, false])('keeps the source at a two-pixel disagreement, delayed %s', async (delay) => {
+  mock.draw.mockImplementation(async (k: number) => ({
+    from: k / 60, to: (k + 1) / 60, at: k / 60, until: (k + 1.75) / 60, notBefore: 0, image: { close: vi.fn() },
+  }))
   const r = await twoCores(5, delay)
+  await vi.waitFor(() => expect(mock.draw).toHaveBeenCalledWith(96, 'bt709'))
   r.ready.resolve()
   await vi.waitFor(() => expect(mock.begin).toHaveBeenCalledTimes(2))
   expect(mock.draw.mock.calls.some(([k]) => k === 97 || k === 98)).toBe(false)
+  // The last picture before the held ones is gone when their time begins.
+  expect(r.frames().filter((p) => p.from >= 94 / 60 && p.from < 97 / 60).map((p) => Math.round((p.until - p.to) * 6000) / 100)).toEqual([0.75, 0.75, 0])
   expect(r.last()?.plans.map((p) => p.heldOutputs)).toEqual([[97, 98], [0, 2]])
   const right = mock.begin.mock.calls[1]![1] as Shot
   expect(right.moved?.held?.map((v) => v.k)).toEqual([0, 2])
@@ -879,6 +885,22 @@ it('releases the first core unchanged if the second cannot convert', async () =>
   expect(r.last()?.plans).toHaveLength(1)
   expect(r.last()?.plans[0]?.heldOutputs).toEqual([])
   expect(mock.begin).toHaveBeenCalledOnce()
+})
+
+it('sends a picture that was drawn late for as long as the page can still show it, and goes on with the next', async () => {
+  const late = Promise.withResolvers<void>()
+  mock.draw.mockImplementation(async (k: number) => {
+    if (k === 15) await late.promise
+    return { from: k / 60, to: (k + 1) / 60, at: k / 60, until: (k + 1.75) / 60, notBefore: 0, image: { close: vi.fn() } }
+  })
+  const { handle, frames } = setup()
+  handle(clock(1, 0.1))
+  handle(fragment(0, 73))
+  await vi.waitFor(() => expect(mock.draw).toHaveBeenCalledWith(15, 'bt709'))
+  // Its own time is over, and the page would still show it.
+  handle(clock(1, 16.5 / 60))
+  late.resolve()
+  await vi.waitFor(() => expect(frames().map((p) => Math.round(p.from * 60)).slice(0, 2)).toEqual([15, 16]))
 })
 
 // Two approved pans in a row: source frames 0 to 23 (0 s to 1 s) and 24 to 47 (1 s to 2 s).

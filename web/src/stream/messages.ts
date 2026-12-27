@@ -99,9 +99,6 @@ export type Picture = {
   type: 'picture', epoch: number, from: number, to: number, image: ImageBitmap
   /** The page shows it from `at` on, once its turn comes, and drops it at `until`. */
   at: number, until: number
-  /** The timestamp of the drawing it opens right after a checked picture of the drawing before. The video's
-   * presentation report may stand in for a clock that repeats only there. */
-  opens?: number
   /** A verified drawing shown unmoved during a planned hold. */
   sourceOnly?: boolean
   /** The last on-canvas hold must have ended on the video clock or its confirmed surface. */

@@ -13048,3 +13048,37 @@ not know that: on 120 pictures at least 59 pairs on twos and 39 on threes, at mo
 **The earlier picture that two reads agree on.** The check of the decoder allowed one such picture in 400 reads, so a fault that
 gives a wrong picture at one certain place would have passed too. After one, the same reads now come again, and then none may be
 wrong. At the rate above that says red without a fault once in some 1,400 runs of the group.
+
+## Every picture of a pan on a 60 Hz display, 28 December 2026
+
+A drawing has two or three pictures. Each was shown only within the time of its own drawing, so in turn they had 12.5, 16.7, 12.5,
+20.8 and 20.8 ms. A 60 Hz display refreshes every 16.7 ms, and a picture without a refresh in its time was passed over. Now each
+picture is due a 60th of a second after the one before it, and may still come until 12.5 ms after the next one is due.
+
+**Simulated displays,** a steady clock at every phase, pictures passed over: at 59.94 and 60 Hz 4.1 to 10% before and none now,
+0.5% where the display loses 3% of its refreshes. At 50 Hz one in six has to go: 18.3% before, 16.5% now. On faster displays none
+was lost, but few lasted equally long. Exactly two refreshes at 120 Hz: 60% before, 97.8% now. Exactly four at 240 Hz: 21% and 95.7%.
+
+**Real plays** of two clips, eight each, without the refreshes that the computer lost: WebKit on the Mac 9.1 and 4.3% before, none
+now. Chromium there 6.3 and 6.9%, now 0.1%. Chrome on the desktop PC at 60 Hz and a load of 60 to 85 was not steady enough to tell:
+6.7 and 6.0%, now 6.0 and 3.2%.
+
+**What the independent check found.** In 3,000 simulated plays at 60 Hz with unsteady clocks, lost refreshes and missing pictures,
+22,287 pictures were passed over before and 6,771 now. The last picture before a disputed join of two sections stayed on the display
+in the time of a held one, in 16 of 16 phases at 60, 120, 144 and 240 Hz: the worker leaves those outputs out by itself, and the
+painter did not know them. None now. An older worker beside a newer page sent pictures without an end, and one of them could stand
+still over the video for seconds. The page now asks for the matching worker.
+
+**The price above 60 Hz.** The drawings no longer last equally long. How far a drawing's time lies from an even 41.7 ms, and how far
+the camera's steps lie from even ones, both as root mean squares:
+
+| display | drawings before | now | camera steps before | now |
+| --- | ---: | ---: | ---: | ---: |
+| 120 Hz | 1.9 ms | 8.5 ms | 5.3 ms | 1.2 ms |
+| 144 Hz | 1.7 ms | 8.7 ms | 3.6 ms | 3.4 ms |
+| 240 Hz | 1.3 ms | 8.4 ms | 3.8 ms | 0.9 ms |
+
+A version whose pictures are due with their own drawing and may only come late keeps the rhythm of the drawings and leaves the
+camera's steps above 60 Hz as they were. It has the same gain at 60 Hz with a steady clock, and 89% of it over all displays and
+clocks. A 60 Hz display shows a drawing for two or three refreshes either way. With 120 pictures a second every drawing would have
+five, and both would be even.

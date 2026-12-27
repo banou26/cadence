@@ -2042,11 +2042,17 @@ clamped corner both reads on the same pixel use its full range, including its in
 Between checked neighbours a picture is due a 60th of a second after the one before it, also where the
 drawing changes. A drawing has two or three outputs, so a time clipped to the drawing can be as short as
 12.5 ms. A 60 Hz display then passed over up to every fifth picture, depending on where its refreshes fell, and
-a faster one showed neighbours for one refresh and for four. A picture may come up to 12.5 ms late. That is
-the longest delay that never outlasts the next output's own part of its drawing, so it cannot reach a hold or
-a cut. The overlay and the video beneath it can change drawings one refresh apart, and the drawings keep their
-rhythm. Beside a held output, a gap or a cut, and for a source copy, the time is clipped to the drawing's actual
-presentation interval.
+a faster one showed neighbours for one refresh and for four. A picture may still come until 12.5 ms after the
+next one is due. That is the longest delay that never outlasts the next output's own part of its drawing, so it
+cannot reach a hold or a cut. Beside a held output, a known gap or a cut, and for a source copy, the time is
+clipped to the drawing's actual presentation interval. Where the picture after it never arrives, the last one
+stays up to 17 ms longer.
+
+On a display faster than 60 Hz this gives the even steps to the camera and not to the drawings. At 120 Hz every
+picture stays two refreshes, and the drawings change after six and four of them in turn, as on any 60 Hz display.
+Clipped to the drawing, those would change after five, and the pictures of the camera move would stay one to three
+refreshes. In a pan the camera carries the whole picture, and only small parts of it change with the drawing.
+
 When the media clock repeats inside an unbroken run of checked pictures, a fresh presentation report and the
 video's own surface can together place the player at the picture that opens the reported drawing.
 This never applies at a cut or a held output. After either one,
@@ -2307,8 +2313,8 @@ Keep the ordinary decision at a whole instant. If a decision arrives late,
 never replace pictures whose presentation intervals have already passed.
 
 Successive approved sections of the same pan share one display identity.
-When the outputs touch and neither side has a hold, use the same drawing
-boundary flags and earliest presentation times as a single continuous pan.
+When the outputs touch and neither side has a hold, use the same even
+places and earliest presentation times as a single continuous pan.
 Carry forward the end time of the last source copy. A gap, a hold at either
 end or a disagreement at the join keeps the two presentation intervals separate.
 Advance the compressed window only if every overlapping submitted packet

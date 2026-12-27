@@ -748,6 +748,34 @@ describe('a fresh analysis of the player’s stream', () => {
     })
   })
 
+  it.for(['reads', 'waits for a hidden page'])('tells what it takes to read on once the shot being read comes too late (%s)', async (what) => {
+    let wall = 0
+    const timer = vi.spyOn(performance, 'now').mockImplementation(() => wall)
+    try {
+      const { s, reader, decisions } = await setup()
+      expect(reader.lead()).toBeUndefined()
+      state.cuts.add(20)
+      // A batch of six pictures takes 180 ms. The time of the checks between them is not the reading's.
+      state.read = () => {
+        wall += 180
+        if (what !== 'reads') state.epoch++
+      }
+      state.gate = () => { wall += 5000 }
+      append(s, [...group(0, 48), ...group(48, 48)])
+      await reader.scan(s.groups[0]!)
+      expect(decisions.map((d) => [d.first, d.last])).toEqual([[0, 19]])
+      // The shot since frame 20 begins at 0.83 s.
+      state.now = 0.8
+      expect(reader.lead()).toBeUndefined()
+      state.now = 0.84
+      if (what === 'reads') expect(reader.lead()).toEqual({ read: 30, pan: expect.any(Number) })
+      else expect(reader.lead()).toBeUndefined()
+      await reader.destroy()
+    } finally {
+      timer.mockRestore()
+    }
+  })
+
   it('measures identical instants when the remuxer seeks to a preceding odd frame', async () => {
     const { s, reader, decisions } = await setup(3)
     state.cuts.add(7)

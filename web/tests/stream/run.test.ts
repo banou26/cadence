@@ -23,7 +23,7 @@ const mock = vi.hoisted(() => ({
   packet: undefined as Uint8Array | undefined,
   pause: vi.fn(), trimSpare: vi.fn(), release: vi.fn(), scan: vi.fn(), open: vi.fn(), begin: vi.fn(), close: vi.fn(), paint: vi.fn(),
   display: vi.fn(), destroyed: vi.fn(), draw: vi.fn(), device: vi.fn(), native: vi.fn(), prime: vi.fn(), resume: vi.fn(),
-  recheck: vi.fn(), exact: vi.fn(), portable: vi.fn(), openKeys: [] as number[],
+  recheck: vi.fn(), exact: vi.fn(), portable: vi.fn(), lead: vi.fn(), openKeys: [] as number[],
 }))
 
 vi.mock('../../src/device.ts', async (original) => ({ ...await original<typeof import('../../src/device.ts')>(), open: mock.device }))
@@ -70,7 +70,7 @@ beforeEach(() => {
     } })
   })
   mock.open.mockImplementation(async (_g: unknown, s: Window, hooks: { decision: (d: Decision) => void }) => ({
-    destroy: mock.release, pause: mock.pause, trimSpare: mock.trimSpare,
+    destroy: mock.release, pause: mock.pause, lead: mock.lead, trimSpare: mock.trimSpare,
     scan: async (g: Group, _prepared: unknown, end: number) => {
       await mock.scan(g.first, end)
       const { first, last } = g
@@ -138,7 +138,7 @@ const playback = async (from: number, rate: number, bufferMs: number, gap = fals
 const eightSecondPan = (wait?: (k: number) => Promise<void> | undefined, section = false) => {
   const first = 59, outputs = 480
   mock.open.mockImplementationOnce(async (_g: unknown, s: Window, hooks: { decision: (d: Decision) => void }) => ({
-    destroy: mock.release, pause: mock.pause,
+    destroy: mock.release, pause: mock.pause, lead: mock.lead,
     scan: async ({ first: at }: Group) => {
       if (at) return
       const held = new Set<number>()
@@ -287,7 +287,7 @@ it.for([
   const pending = Promise.withResolvers<Shot>()
   mock.recheck.mockReturnValue(pending.promise)
   mock.open.mockImplementationOnce(async (_g: unknown, s: Window, hooks: { decision: (d: Decision) => void }) => ({
-    destroy: mock.release, pause: mock.pause,
+    destroy: mock.release, pause: mock.pause, lead: mock.lead,
     scan: async (group: Group) => {
       if (group.first) return
       const reason = 'independent motion', share = 0.03
@@ -711,7 +711,7 @@ const twoCores = async (speed: number | undefined, delay: boolean, begin = 0) =>
       reason: dx === undefined ? 'still' : 'moved' }
   }
   mock.open.mockImplementationOnce(async (_g: unknown, _s: Window, hooks: { decision: (d: Decision) => void }) => ({
-    destroy: mock.release, pause: mock.pause,
+    destroy: mock.release, pause: mock.pause, lead: mock.lead,
     scan: async (g: Group) => {
       if (g.first) return
       hooks.decision(add(0, 0))
@@ -907,7 +907,7 @@ it('sends a picture that was drawn late for as long as the page can still show i
 const twoPans = (take?: Decision['take']) => {
   const firsts: number[] = []
   mock.open.mockImplementationOnce(async (_g: unknown, s: Window, hooks: { decision: (d: Decision) => void }) => ({
-    destroy: mock.release, pause: mock.pause,
+    destroy: mock.release, pause: mock.pause, lead: mock.lead,
     scan: async (g: Group) => {
       if (g.first) return
       const base = frameOffset(s)
@@ -1543,7 +1543,7 @@ it.for([
   const share = 0.0291
   const linked = { tracks: [], lead: 0, tau: 0.02, kind: { native: true, format: 'I420', matrix: 'bt709' } as const }
   mock.open.mockImplementationOnce(async (_g: unknown, _s: Window, hooks: { decision: (d: Decision) => void }) => ({
-    destroy: mock.release, pause: mock.pause,
+    destroy: mock.release, pause: mock.pause, lead: mock.lead,
     scan: async (g: Group) => {
       if (!g.first) hooks.decision({ first: 0, last: 71, reason, independentShare: share, deferred: { span, linked, share, reason } })
     },
@@ -1578,7 +1578,7 @@ it('joins a playing final pan on an unheld whole source instant after preparing 
   const ready = Promise.withResolvers<void>()
   mock.prime.mockReturnValueOnce(ready.promise)
   mock.open.mockImplementationOnce(async (_g: unknown, _s: Window, hooks: { decision: (d: Decision) => void }) => ({
-    destroy: mock.release, pause: mock.pause,
+    destroy: mock.release, pause: mock.pause, lead: mock.lead,
     scan: async () => hooks.decision({
       first: 0, last: 71, reason: 'moved',
       shot: { frames: [0, 71], verdict: 'moved', first: 0, outputs: 180, moved: {
@@ -1606,7 +1606,7 @@ it('keeps the earlier handoff when the next cycle would run into trailing holds'
   mock.prime.mockReturnValueOnce(ready.promise)
   const held = Array.from({ length: 13 }, (_, i) => ({ k: 46 + i, t: (46 + i) * 0.4, why: 'edge' }))
   mock.open.mockImplementationOnce(async (_g: unknown, _s: Window, hooks: { decision: (d: Decision) => void }) => ({
-    destroy: mock.release, pause: mock.pause,
+    destroy: mock.release, pause: mock.pause, lead: mock.lead,
     scan: async () => hooks.decision({
       first: 0, last: 23, reason: 'moved',
       shot: { frames: [0, 23], verdict: 'moved', first: 0, outputs: 59, moved: { tracks: [], lead: 0, tau: 0.02, held } },
@@ -1629,7 +1629,7 @@ it.for([1 / 24, 1001 / 24000, 1 / 23.976])('matches sparse reports across the fu
   bytes.fill(168, pixels * 5 / 4)
   const time = (n: number) => Math.round(n * period * 1000) / 1000
   mock.open.mockImplementationOnce(async (_g: unknown, _s: Window, hooks: { sample: (time: number, bytes: Uint8Array) => void }) => ({
-    destroy: mock.release, pause: mock.pause,
+    destroy: mock.release, pause: mock.pause, lead: mock.lead,
     scan: async () => {
       for (let n = 0; n < 90 * 24; n++) hooks.sample(time(n), bytes)
     },
@@ -1719,7 +1719,7 @@ it('reports missing input or native planes without allocating a graphics device'
 it('reports exactly the measured holds and uses the overlay through isolated and repeated holds', async () => {
   const held = [4, 6, 8, 9, 24, 40].map((k) => ({ k, t: k * 0.4, why: 'edge' }))
   mock.open.mockImplementationOnce(async (_g: unknown, _s: Window, hooks: { decision: (d: Decision) => void }) => ({
-    destroy: mock.release, pause: mock.pause,
+    destroy: mock.release, pause: mock.pause, lead: mock.lead,
     scan: async () => hooks.decision({ first: 0, last: 23, reason: 'moved', shot: {
       frames: [0, 23], first: 0, outputs: 59, verdict: 'moved', moved: { tracks: [], tau: 0.02, lead: 0, held },
     } }),
@@ -1752,7 +1752,7 @@ it('shows the whole original shot in strict mode if a single output is held', as
 it('switches a measured refusal on and off in the live buffer without rescanning it', async () => {
   const scan = vi.fn()
   mock.open.mockImplementationOnce(async (_g: unknown, _s: Window, hooks: { decision: (d: Decision) => void }) => ({
-    destroy: mock.release, pause: mock.pause,
+    destroy: mock.release, pause: mock.pause, lead: mock.lead,
     scan: async () => {
       scan()
       const outputs = Array.from({ length: 59 }, (_, k): Reading => {
@@ -1795,7 +1795,7 @@ it('reports the active limit separately from Auto, including shots without frame
   const reason = 'layers are switched off: 2.18% of the frame holds still over one moving track'
   const independentShare = 0.0218
   mock.open.mockImplementationOnce(async (_g: unknown, _s: Window, hooks: { decision: (d: Decision) => void }) => ({
-    destroy: mock.release, pause: mock.pause,
+    destroy: mock.release, pause: mock.pause, lead: mock.lead,
     scan: async () => {
       const outputs = Array.from({ length: 59 }, (_, k): Reading => [k % 5 ? [0, 0.3, 0, 0, 0, 0, 0] : 0])
       hooks.decision({ first: 0, last: 23, reason, independentShare, checked: {
@@ -1837,7 +1837,7 @@ const skippedMotion = (complete = true, scanning?: Promise<void>) => {
   const linked = { tracks: [], lead: 0, tau: 0.02, kind: { native: true, format: 'I420', matrix: 'bt709' } as const }
   const deferred = { span, linked, share, reason }
   mock.open.mockImplementationOnce(async (_g: unknown, _s: Window, hooks: { decision: (d: Decision) => void }) => ({
-    destroy: mock.release, pause: mock.pause, trimSpare: mock.trimSpare,
+    destroy: mock.release, pause: mock.pause, lead: mock.lead, trimSpare: mock.trimSpare,
     scan: async () => {
       mock.scan()
       hooks.decision({ first: 0, last: 23, reason, independentShare: share, deferred })
@@ -1962,7 +1962,7 @@ const missedShots = (o: { count?: number, complete?: boolean, piece?: boolean, c
   })
   const ready = vi.fn((_first: number, _last: number) => false)
   mock.open.mockImplementationOnce(async (_g: unknown, _s: Window, hooks: { decision: (d: Decision) => void }) => ({
-    destroy: mock.release, pause: mock.pause, trimSpare: mock.trimSpare, again, ready,
+    destroy: mock.release, pause: mock.pause, lead: mock.lead, trimSpare: mock.trimSpare, again, ready,
     scan: async (g: Group, _prepared: unknown, end: number) => {
       order.push(`scan ${g.first}`)
       for (let first = g.first; first <= end; first += 24) {
@@ -2072,6 +2072,58 @@ it('looks closer at a shot without a move only once nothing is left to scan, and
   late.handle(pausedAt(2, 0))
   await vi.waitFor(() => expect(late.latest()?.decisions.map((d) => d.converted)).toEqual([false, false, true, false]))
   expect(late.again.mock.calls).toEqual([[48, 71, undefined], [48, 71, closer]])
+})
+
+/** A scan that has read its first second when playback is at `at`. A picture takes `read` ms to read there, and a long camera
+ * move `pan` ms until it is linked. */
+const slowScan = async (lead: { read: number, pan: number } | undefined, at: number, change: Partial<Clock> = {}, seconds = 10) => {
+  mock.codec = 'hvc1.2.4.L120.B0'
+  const groups: number[] = [], reading = Promise.withResolvers<void>()
+  mock.scan.mockImplementation(async (first: number) => {
+    groups.push(first)
+    if (!first) await reading.promise
+  })
+  const { handle, sent } = setup(start.pts, '/decoder.js')
+  handle(clock(1, 0))
+  handle(fragment(0, 24 * seconds + 1))
+  await vi.waitFor(() => expect(groups).toEqual([0]))
+  mock.lead.mockReturnValue(lead)
+  handle({ ...clock(1, at), ...change })
+  reading.resolve()
+  await vi.waitFor(() => expect(groups.at(-1)).toBe(24 * (seconds - 1)))
+  return { handle, groups, decisions: () => sent.filter((m) => m.type === 'plans').at(-1)!.decisions.map((d) => [d.start, d.end, d.reason]) }
+}
+
+it.for([
+  { what: 'behind playback', at: 3, lead: { read: 50, pan: 4000 }, to: 168 },
+  { what: 'ahead of playback with too little time', at: 0.3, lead: { read: 50, pan: 1000 }, to: 48 },
+  // It would win six seconds back only after more than six seconds of film.
+  { what: 'behind although it reads faster', at: 2, lead: { read: 500 / 24, pan: 5100 }, to: 192 },
+  { what: 'behind at double speed', at: 3, rate: 2, lead: { read: 25, pan: 2000 }, to: 168 },
+])('skips ahead to where a long camera move has its time ($what)', async ({ at, rate = 1, lead, to }) => {
+  const { groups, decisions } = await slowScan(lead, at, { rate })
+  // What follows has its time as well, so it leaves out no more.
+  expect(groups).toEqual([0, ...Array.from({ length: 10 - to / 24 }, (_, i) => to + 24 * i)])
+  expect(decisions()).toEqual([[0, 1, 'moved'], [1, to / 24, 'skipped to keep up']])
+})
+
+it.for([
+  { what: 'the video is paused', at: 3, lead: { read: 50, pan: 4000 }, change: { playing: false, paused: true } },
+  { what: 'nearly all of its time is left', at: 0.15, lead: { read: 50, pan: 1000 } },
+  { what: 'reading soon wins the time back', at: 2, lead: { read: 500 / 24, pan: 4900 } },
+  { what: 'the shot being read could still be ready', at: 3, lead: undefined },
+])('leaves nothing out while $what', async ({ at, lead, change }) => {
+  const { groups, decisions } = await slowScan(lead, at, change)
+  expect(groups).toEqual(Array.from({ length: 10 }, (_, i) => 24 * i))
+  expect(decisions()).toEqual([[0, 1, 'moved']])
+})
+
+it('skips to the last loaded second where even that comes too early, and on from there as more is loaded', async () => {
+  const { handle, groups, decisions } = await slowScan({ read: 50, pan: 30_000 }, 3, {}, 5)
+  expect(groups).toEqual([0, 96])
+  handle(fragment(121, 120))
+  await vi.waitFor(() => expect(groups).toEqual([0, 96, 216]))
+  expect(decisions()).toEqual([[0, 1, 'moved'], [1, 4, 'skipped to keep up'], [4, 9, 'skipped to keep up']])
 })
 
 it('keeps the analysis while a missed shot could still be judged, and ends it with the video', async () => {
@@ -2215,7 +2267,7 @@ it('can retain two adjacent shots, releases each after display and seeks back by
   const b = { pictures: vi.fn() as unknown as Pictures, release: vi.fn() }
   const take = vi.fn().mockReturnValueOnce(a).mockReturnValueOnce(b)
   mock.open.mockImplementationOnce(async (_g: unknown, _s: unknown, hooks: { decision: (d: Decision) => void }) => ({
-    destroy: mock.release, pause: mock.pause,
+    destroy: mock.release, pause: mock.pause, lead: mock.lead,
     scan: async () => {
       for (const first of [0, 12]) {
         hooks.decision({
@@ -2246,7 +2298,7 @@ it('can retain two adjacent shots, releases each after display and seeks back by
 
 it('queues the start of the next pan before the cut without replaying the previous pan', async () => {
   mock.open.mockImplementationOnce(async (_g: unknown, _s: Window, hooks: { decision: (d: Decision) => void }) => ({
-    destroy: mock.release, pause: mock.pause,
+    destroy: mock.release, pause: mock.pause, lead: mock.lead,
     scan: async () => {
       for (const first of [0, 12]) {
         hooks.decision({
@@ -2276,7 +2328,7 @@ it.for([true, false])('tries a paused pan only when its display starts, pictures
   const claim = vi.fn(() => available ? retained : undefined)
   const offer = vi.fn(() => claim)
   mock.open.mockImplementationOnce(async (_g: unknown, _s: Window, hooks: { decision: (d: Decision) => void }) => ({
-    destroy: mock.release, pause: mock.pause,
+    destroy: mock.release, pause: mock.pause, lead: mock.lead,
     scan: async () => hooks.decision({
       first: 0, last: 23, reason: 'moved', offer,
       shot: { frames: [0, 23], first: 0, outputs: 59, verdict: 'moved' },
@@ -2309,7 +2361,7 @@ it('keeps the offer if playback pauses during renderer startup', async () => {
   const held = { pictures: vi.fn() as unknown as Pictures, release: vi.fn() }
   const claim = vi.fn(() => held)
   mock.open.mockImplementationOnce(async (_g: unknown, _s: Window, hooks: { decision: (d: Decision) => void }) => ({
-    destroy: mock.release, pause: mock.pause,
+    destroy: mock.release, pause: mock.pause, lead: mock.lead,
     scan: async () => hooks.decision({
       first: 0, last: 23, reason: 'moved', offer: () => claim,
       shot: { frames: [0, 23], first: 0, outputs: 59, verdict: 'moved' },
@@ -2335,7 +2387,7 @@ it('keeps the offer if playback pauses during renderer startup', async () => {
 it('opens a fresh decoder when a paused shot has already given up its first pictures', async () => {
   const pixels = { pictures: vi.fn() as unknown as Pictures, release: vi.fn() }
   mock.open.mockImplementationOnce(async (_g: unknown, _s: Window, hooks: { decision: (d: Decision) => void }) => ({
-    destroy: mock.release, pause: mock.pause,
+    destroy: mock.release, pause: mock.pause, lead: mock.lead,
     scan: async () => hooks.decision({
       first: 0, last: 23, reason: 'moved', take: () => pixels,
       shot: { frames: [0, 23], verdict: 'moved', first: 0, outputs: 59 },
@@ -2367,7 +2419,7 @@ const portablePan = () => {
   mock.open.mockImplementationOnce(async (_g: unknown, s: Window, hooks: { decision: (d: Decision) => void }) => {
     s.planes = vi.fn()
     return {
-      destroy: mock.release, pause: mock.pause,
+      destroy: mock.release, pause: mock.pause, lead: mock.lead,
       scan: async (group: Group) => {
         if (!group.first) hooks.decision({ first: 0, last: 71, reason: 'moved', take: () => pixels, shot, checked: shot })
       },
@@ -2439,7 +2491,7 @@ it('waits for the renderer to close before freeing an evicted shot', async () =>
   const pictures = vi.fn() as unknown as Pictures
   mock.draw.mockReturnValueOnce(pending.promise)
   mock.open.mockImplementationOnce(async (_g: unknown, _s: Window, hooks: { decision: (d: Decision) => void }) => ({
-    destroy: mock.release, pause: mock.pause,
+    destroy: mock.release, pause: mock.pause, lead: mock.lead,
     scan: async (g: Group) => {
       if (!g.first) hooks.decision({
         first: 0, last: 23, reason: 'moved', take: () => ({ pictures, release }),

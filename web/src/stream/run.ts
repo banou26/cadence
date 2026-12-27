@@ -109,8 +109,12 @@ const preparedWhole = (s: Window, plan: Plan, shot: Shot, clock: Clock, began: n
   return next
 }
 
+// Go on without a jump where reading wins the lost time back within this many seconds of film.
+const PATIENCE = 6
+
 const CHECKING = 'checking buffered pictures'
 const UNVERIFIED = 'unverified pictures'
+const SKIPPED = 'skipped to keep up'
 
 // The cumulative positions 0, 2, 5, 6, 9, 11, 12, 15 hit every residue
 // modulo eight. A fixed even stride can miss every reported drawing.
@@ -539,6 +543,26 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     render()
     return true
   }
+  /** The next group to read. On a slow computer the scan falls behind playback, and then every camera move is found too
+   * late. With too little time left for one, leave pictures out and go on as far ahead as a long one needs. */
+  const following = (s: Window) => {
+    const group = s.groups.find((g) => g.first >= next)
+    const { time, rate, playing } = clock
+    const lead = group && playing ? analyst?.lead() : undefined
+    if (!group || !lead) return group
+    const start = group.times[0]!, needed = lead.pan / 1000 * rate, missing = time + needed - start
+    // Reading spends this much of each second of film, and wins the rest.
+    const pace = lead.read / 1000 / s.steps[0]! * rate
+    // Reading on after a jump uses some of its lead up. A fifth less must not cause the next one.
+    if (missing <= needed / 5 || missing * pace <= PATIENCE * (1 - pace)) return group
+    const later = s.groups.filter((g) => g.first > group.first && ready(s, g))
+    const landing = later.find((g) => g.times[0]! >= time + needed) ?? later.at(-1)
+    if (!landing) return group
+    plans.push({ first: group.first, start: plans.at(-1)?.end ?? start, end: landing.times[0]!, autoReason: SKIPPED, reason: SKIPPED })
+    render()
+    next = landing.first
+    return landing
+  }
   const analyse = task(async (s) => {
     if (hidden) return
     if (scanned) return checkBuffered(s)
@@ -646,7 +670,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         if (closed || hidden || clock.ended) break
       }
       if (await secondChance(s)) continue
-      const group = s.groups.find((g) => g.first >= next)
+      const group = following(s)
       if (!group || !ready(s, group)) {
         // The search from picture to picture costs a few times as much, so it takes only time that nothing else needs.
         if (await secondChance(s, true)) continue

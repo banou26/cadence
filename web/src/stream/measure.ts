@@ -30,6 +30,8 @@ import { independentLimit, selectShot } from './selection.ts'
 import { displayLead, feedOf, frameOffset, timeAt } from './window.ts'
 
 const SUBMIT_MS = 12
+// Nine camera moves in ten last under seven seconds. A jump that leaves time for ten brought the most of them over whole films.
+const LONG_PAN = 240
 
 /** The pairs of pictures that a shot was linked by. */
 export type Links = Scouted['pairs']
@@ -409,6 +411,8 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       if (tapOn()) { verdicts.clear(); planeHashes.clear() }
     }
     const src = idle ?? await open(source.feed)
+    const { epoch } = hooks.head(), from = next
+    let reading = 0
     try {
       if (idle) {
         idle = undefined
@@ -419,6 +423,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
         const first = next
         const last = Math.min(end, first + AHEAD - 1)
         pending = []
+        const began = performance.now()
         const got = await src.range(first - base, last - base)
         if (got.verdict !== 'frames') {
           const settled = await Promise.allSettled(pending)
@@ -440,6 +445,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
         try {
           const results = await Promise.all(pending)
           if (results.length !== got.luma.length || next !== last + 1) throw new Error('Incomplete cut scan.')
+          reading += performance.now() - began
           for (const v of results) {
             if (tapOn()) verdicts.set(v.n, v)
             if (v.finished) await finish(v.finished)
@@ -464,6 +470,8 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
           for (const f of got.luma.slice(taken)) f.destroy()
         }
       }
+      // A hidden tab can hold the reads up. The clock then changes its epoch.
+      if (hooks.head().epoch === epoch) price.took('read', reading, next - from)
       if (stream.complete && next === stream.next && hooks.active()) {
         const final = find.end(next - 1)
         if (final) await finish(final)
@@ -473,6 +481,8 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       if (src !== idle) src.close()
     }
   }
+  /** What a picture and a long camera move take, once the shot being read can no longer be ready in time. */
+  const lead = () => frames.length && fits(next - frames.length, next - 1) ? undefined : price.lead(LONG_PAN)
   /** Whether a whole shot can be read and judged now. The scan can hold the pictures of a shot that has not ended yet.
    * Together they stay within what one long shot takes. */
   const ready = (a: number, b: number, closer?: Links) => hooks.active() && frames.length + b - a + 1 <= LONGEST && fits(a, b, undefined, closer)
@@ -509,5 +519,5 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
     saved.clear()
     find.destroy()
   }
-  return { scan, ready, again, pause, trimSpare: saved.trimSpare, destroy }
+  return { scan, lead, ready, again, pause, trimSpare: saved.trimSpare, destroy }
 }

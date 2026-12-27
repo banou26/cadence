@@ -64,6 +64,23 @@ describe('what a pan takes on this device', () => {
     expect(price.pan(150, pairs)).toEqual({ linked: look + next.linked, checked: look + next.checked })
   })
 
+  it('prices a pan from its first read until it is linked, once it has seen pictures read', () => {
+    const { price, at } = start()
+    price.took('pair', 470, 47)
+    price.took('read', 5000, 11)
+    expect(price.lead(48)).toBeUndefined()
+    price.took('read', 960, 48)
+    // 48 frames read at 20 ms and linked at 13, 47 pairs at 10
+    expect(price.lead(48)).toEqual({ read: 20, pan: 960 + 624 + 470 })
+    price.took('linked', 48_000, 48)
+    price.took('linked', 960, 48)
+    expect(price.lead(48)).toEqual({ read: 20, pan: 960 + 960 + 470 })
+    at(60_000)
+    price.took('read', 480, 48)
+    // Without a search to go by, a pair costs what a read picture does.
+    expect(price.lead(48)).toEqual({ read: 10, pan: 480 + 624 + 470 })
+  })
+
   it('takes the middle one of the last three readings', () => {
     const { price } = start()
     // a frame's linking is priced as 1.3 pairs here

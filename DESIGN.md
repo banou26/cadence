@@ -1923,15 +1923,18 @@ span and at least one second of video remain. Measure this span from the first t
 timestamp. After a true end the final shot can start its checks during playback with at least a
 second remaining. There is no subsequent shot to delay.
 
-After a late approval or a full picture check that ran out of time, use the elapsed
-playback time to estimate whether a nearby shot can finish before its start. A search
-that never reached the picture checks cannot supply this estimate. Scale down for a shorter shot by the ratio of source frame counts.
-At most one shot with insufficient time can be left original on this estimate. It expires after
-another interval of the same length or a change of the playback clock such as a pause or seek.
-Retire it also when a subsequent motion check finishes before its cut and rules out
-conversion in less playback time than the shot spans. Require a positive clock advance.
-A short cut without a motion check, a refused read or an interrupted search cannot
-establish recovery. The estimate never applies to the final shot.
+Begin no shot that could not be ready in time if it were a pan. Its price is what the last three shots took on this
+computer, waits included: a search costs by the pair of frames, linking and the picture checks by the frame. A price ends
+after a minute, because nothing is measured while everything looks too expensive. A stage that was cut short only counts
+if it shows a higher price. A shot left for lack of time gets another chance after a pause or a jump.
+
+On a slow computer, reading the frames can take longer than playing them. A scan that reads every frame in order then
+falls behind for good, and every camera move is found too late. So time the reads of each group as well. Once the shot
+being read can no longer be ready, compare the lead over playback with what a camera move of 240 frames takes from its
+first read until it is linked. With less than four fifths of that, leave frames out and go on at the first group that
+begins at least that far ahead, or at the last complete one. The fifth keeps the groups after a skip from causing the
+next one. Skip nothing during a pause, nor where reading on wins the time back within six seconds of film. The first
+shot after a skip is partial, as after a seek. What was left out stays original and gets no second chance.
 
 Pairs of frames 2 to 8 apart can lose a camera move whose steps change much from one pair to the next: a
 pan that eases out and then rests, a very quick one, a camera that sways. When the scan has nothing left to

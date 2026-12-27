@@ -11,8 +11,10 @@ the stream to check a complete shot, so playback can reach a shot before it is r
 Cadence never pauses the video to catch up. Picture checks already running can finish up to two seconds
 into a pan if at least half the pan and a second of video remain. Cadence leaves a shot original when the
 last shots show that it could not be checked in time. Until the video ends, a pause or a jump back can give
-such a shot another chance, if it has at most 360 frames. The final shot can start its checks during
-playback while at least a second remains. On a short clip, pausing can give the worker time to finish.
+such a shot another chance, if it has at most 360 frames. On a computer that cannot read the video as fast as it
+plays, Cadence skips ahead to where it has time again, and the part it leaves out stays original. The final shot
+can start its checks during playback while at least a second remains. On a short clip, pausing can give the worker
+time to finish.
 A camera move that changes its speed or sways can escape the first search. When no other shot waits, Cadence
 searches a shot without a camera move once more, from each frame to the next.
 

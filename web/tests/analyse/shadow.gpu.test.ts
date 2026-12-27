@@ -138,8 +138,8 @@ onBoth('the shadow', (power) => {
     if (power === 'low-power') expect(j.longestGpu).toBeLessThan(100)
   })
 
-  // (wire2, H2) an error of the card while a shot is linked ends that shot's linking, its words kept: here a buffer the
-  // card copies from is destroyed (a validation error), so its read-back would have been zeros
+  // (wire2, H2) an error of the card while a shot is linked ends that shot's linking, its words kept: here the buffers the
+  // card copies from are destroyed (a validation error), so what it read would have been zeros
   it('an error of the card ends the shot\'s linking: "could not run", never a result made of zeros', { timeout: 600_000 }, async () => {
     const r = await shadowTab(power, 20782, 20795, true)
     writeResult(`shadow-fault-${power}.json`, r)

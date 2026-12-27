@@ -21,8 +21,8 @@ import { parse, stringify } from './record.ts'
 // on a shot of a file under /golden/, its frames read as the analyst reads them (the frame source, the scout with its
 // seeds); and every frame's float32 luma (src/wgsl/luma32.wgsl) held to the half precision luma of the same read.
 
-/** `fault` (wire2, H2): one of the scout's cell buffers destroyed before the shadow reads it back, so the card's copy of
- * it is a validation error; (wire3) `uncaught`: an error the device records uncaught while the shot is linked (as an
+/** `fault` (wire2, H2): the scout's cell buffers destroyed before the shadow reads them, so the card's copy of the first
+ * it asks for is a validation error; (wire3) `uncaught`: an error the device records uncaught while the shot is linked (as an
  * earlier submit's error delivered late), told at the shadow's first pass of the player's word; `gone` (wire3): the shot
  * no longer wanted (a seek, a stop) from the shadow's 30th pass of the player's word on. */
 const shadowTab = async (power: Power, file: string, a: number, b: number, fault: boolean | 'uncaught' | 'gone' | 'reread' | 'float32' = false) => {
@@ -63,7 +63,7 @@ const shadowTab = async (power: Power, file: string, a: number, b: number, fault
     // (wire3, cut 2) the first read's half and float32 luma kept for the shadow, as the analyst keeps them
     const free = () => { for (const x of f32s.values()) x.destroy(); for (const l of got.luma) l.destroy() }
     if (s.verdict !== 'goes on' || !s.pairs) { free(); return { verdict: s.verdict, lumaOff } }
-    if (fault === true) s.cells![s.pairs.findIndex((p, q) => s.cells?.[q] && p.candidates.length >= 2)]!.destroy()
+    if (fault === true) for (const c of s.cells!) c?.destroy()
     const t0 = performance.now()
     let told = false, passes = 0
     const sh = await shadowOn(g, feed, () => {

@@ -557,8 +557,9 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     if (missing <= needed / 5 || missing * pace <= PATIENCE * (1 - pace)) return group
     const later = s.groups.filter((g) => g.first > group.first && ready(s, g))
     const landing = later.find((g) => g.times[0]! >= time + needed) ?? later.at(-1)
-    if (!landing) return group
-    plans.push({ first: group.first, start: plans.at(-1)?.end ?? start, end: landing.times[0]!, autoReason: SKIPPED, reason: SKIPPED })
+    // The first shot after a jump is partial. So near the end of the video it would only lose what is left.
+    if (!landing || (s.complete && s.groups.at(-1)!.times.at(-1)! - landing.times[0]! < needed)) return group
+    plans.push({ first: group.first, start: plans.at(-1)?.end ?? s.groups[0]!.times[0]!, end: landing.times[0]!, autoReason: SKIPPED, reason: SKIPPED })
     render()
     next = landing.first
     return landing

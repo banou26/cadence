@@ -73,7 +73,8 @@ const originalReason = (shot: CadenceDecision) => {
   const why = shot.reason
   if (why === 'already playing') return 'Playback reached this shot before the checks finished.'
   if (why === 'not enough time') return 'Too little time to check this shot before playback.'
-  if (why === 'partial shot') return 'The player joined partway through this shot.'
+  if (why === 'skipped to keep up') return 'Left out to have the next scenes ready in time.'
+  if (why === 'partial shot') return 'Cadence saw only a part of this shot.'
   if (why === 'long shot') return 'This shot exceeds the 360-frame limit.'
   if (why === 'short' || why === 'one frame') return 'This shot is too short to measure motion.'
   if (why.startsWith('layers')) {

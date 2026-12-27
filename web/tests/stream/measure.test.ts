@@ -768,7 +768,7 @@ describe('a fresh analysis of the player’s stream', () => {
       state.now = 0.8
       expect(reader.lead()).toBeUndefined()
       state.now = 0.84
-      if (what === 'reads') expect(reader.lead()).toEqual({ read: 30, pan: expect.any(Number) })
+      if (what === 'reads') expect(reader.lead()).toEqual({ read: 30, pan: 168 * 30 })
       else expect(reader.lead()).toBeUndefined()
       await reader.destroy()
     } finally {

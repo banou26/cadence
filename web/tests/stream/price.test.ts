@@ -77,8 +77,8 @@ describe('what a pan takes on this device', () => {
     expect(price.lead(48)).toEqual({ read: 20, pan: 960 + 960 + 470 })
     at(60_000)
     price.took('read', 480, 48)
-    // Without a search to go by, a pair costs what a read picture does.
-    expect(price.lead(48)).toEqual({ read: 10, pan: 480 + 624 + 470 })
+    // Without a search to go by, only the reading counts.
+    expect(price.lead(48)).toEqual({ read: 10, pan: 480 })
   })
 
   it('takes the middle one of the last three readings', () => {

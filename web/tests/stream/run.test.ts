@@ -2078,21 +2078,29 @@ it('looks closer at a shot without a move only once nothing is left to scan, and
 
 /** A scan that has read its first second when playback is at `at`. A picture takes `read` ms to read there, and a long camera
  * move `pan` ms until it is linked. */
-const slowScan = async (lead: { read: number, pan: number } | undefined, at: number, change: Partial<Clock> = {}, seconds = 10) => {
-  mock.codec = 'hvc1.2.4.L120.B0'
+const slowScan = async (lead: { read: number, pan: number } | undefined, at: number, o: {
+  change?: Partial<Clock>, seconds?: number, codec?: string, ended?: boolean, undecided?: boolean, through?: number,
+} = {}) => {
+  const { change, seconds = 10, codec = 'hvc1.2.4.L120.B0', through = 24 * (seconds - 1) } = o
+  mock.codec = codec
   const groups: number[] = [], reading = Promise.withResolvers<void>()
-  mock.scan.mockImplementation(async (first: number) => {
+  const scan = async (first: number) => {
     groups.push(first)
     if (!first) await reading.promise
-  })
+  }
+  mock.scan.mockImplementation(scan)
+  if (o.undecided) mock.open.mockImplementationOnce(async () => ({ destroy: mock.release, pause: mock.pause, lead: mock.lead, scan: (g: Group) => scan(g.first) }))
   const { handle, sent } = setup(start.pts, '/decoder.js')
   handle(clock(1, 0))
-  handle(fragment(0, 24 * seconds + 1))
+  // WebCodecs wants 48 pictures beyond a group before it reads it.
+  handle(fragment(0, 73))
   await vi.waitFor(() => expect(groups).toEqual([0]))
+  handle(fragment(73, 24 * seconds - 72))
+  if (o.ended) handle({ type: 'end' })
   mock.lead.mockReturnValue(lead)
   handle({ ...clock(1, at), ...change })
   reading.resolve()
-  await vi.waitFor(() => expect(groups.at(-1)).toBe(24 * (seconds - 1)))
+  await vi.waitFor(() => expect(groups.at(-1)).toBe(through))
   return { handle, groups, decisions: () => sent.filter((m) => m.type === 'plans').at(-1)!.decisions.map((d) => [d.start, d.end, d.reason]) }
 }
 
@@ -2102,33 +2110,54 @@ it.for([
   // It would win six seconds back only after more than six seconds of film.
   { what: 'behind although it reads faster', at: 2, lead: { read: 500 / 24, pan: 5100 }, to: 192 },
   { what: 'behind at double speed', at: 3, rate: 2, lead: { read: 15, pan: 2000 }, to: 168 },
-])('skips ahead to where a long camera move has its time ($what)', async ({ at, rate = 1, lead, to }) => {
-  const { groups, decisions } = await slowScan(lead, at, { rate })
+  { what: 'behind with enough of the video left', at: 3, lead: { read: 50, pan: 3000 }, ended: true, to: 144 },
+])('skips ahead to where a long camera move has its time ($what)', async ({ at, rate = 1, lead, ended, to }) => {
+  const through = ended ? 240 : 216
+  const { groups, decisions } = await slowScan(lead, at, { change: { rate }, ended, through })
   // What follows has its time as well, so it leaves out no more.
-  expect(groups).toEqual([0, ...Array.from({ length: 10 - to / 24 }, (_, i) => to + 24 * i)])
+  expect(groups).toEqual([0, ...Array.from({ length: (through - to) / 24 + 1 }, (_, i) => to + 24 * i)])
   expect(decisions()).toEqual([[0, 1, 'moved'], [1, to / 24, 'skipped to keep up']])
 })
 
 it.for([
   { what: 'the video is paused', at: 3, lead: { read: 50, pan: 4000 }, change: { playing: false, paused: true } },
+  { what: 'the viewer seeks', at: 3, lead: { read: 50, pan: 4000 }, change: { playing: false } },
   { what: 'nearly all of its time is left', at: 0.15, lead: { read: 50, pan: 1000 } },
   { what: 'reading soon wins the time back', at: 2, lead: { read: 500 / 24, pan: 4900 } },
   { what: 'the shot being read could still be ready', at: 3, lead: undefined },
-])('leaves nothing out while $what', async ({ at, lead, change }) => {
-  const { groups, decisions } = await slowScan(lead, at, change)
-  expect(groups).toEqual(Array.from({ length: 10 }, (_, i) => 24 * i))
+  { what: 'less of the video would be left than a long camera move needs', at: 3, lead: { read: 50, pan: 4000 }, ended: true },
+])('leaves nothing out while $what', async ({ at, lead, change, ended }) => {
+  const through = ended ? 240 : 216
+  const { groups, decisions } = await slowScan(lead, at, { change, ended, through })
+  expect(groups).toEqual(Array.from({ length: through / 24 + 1 }, (_, i) => 24 * i))
   expect(decisions()).toEqual([[0, 1, 'moved']])
 })
 
 it('skips to the last loaded second where even that comes too early, and on from there as more is loaded', async () => {
-  const { handle, groups, decisions } = await slowScan({ read: 50, pan: 30_000 }, 3, {}, 5)
+  const { handle, groups, decisions } = await slowScan({ read: 50, pan: 30_000 }, 3, { seconds: 5 })
   expect(groups).toEqual([0, 96])
   handle(fragment(121, 120))
   await vi.waitFor(() => expect(groups).toEqual([0, 96, 216]))
   expect(decisions()).toEqual([[0, 1, 'moved'], [1, 4, 'skipped to keep up'], [4, 9, 'skipped to keep up']])
+  // What was left out goes with the packets of its first picture, as a shot does.
+  const s: Window = mock.open.mock.calls[0]![1]
+  s.groups.splice(0, 2)
+  handle(fragment(241, 1))
+  await vi.waitFor(() => expect(decisions()).toEqual([[4, 9, 'skipped to keep up']]))
 })
 
-it('lets the decoders in the background read further ahead with the buffers of the scan, and closes the idle ones in a pause', async () => {
+it('skips no further than to what the browser can decode by now', async () => {
+  const { groups } = await slowScan({ read: 50, pan: 30_000 }, 3, { codec: 'avc1.640028', seconds: 8, through: 120 })
+  expect(groups).toEqual([0, 120])
+})
+
+it('names all that it left out where no shot had an answer before', async () => {
+  const { decisions } = await slowScan({ read: 50, pan: 4000 }, 3, { undecided: true })
+  expect(decisions()).toEqual([[0, 7, 'skipped to keep up']])
+})
+
+/** Decoders in the background that finish a group at once, and a scan that reads each group from them alone. */
+const inBackground = (then: (g: Group, decision: (d: Decision) => void) => Promise<void> | void) => {
   mock.codec = 'hvc1.2.4.L120.B0'
   const workers: { posted: Command[], terminate: ReturnType<typeof vi.fn> }[] = []
   const spawn = () => {
@@ -2141,26 +2170,55 @@ it('lets the decoders in the background read further ahead with the buffers of t
     return w as unknown as Worker
   }
   const loans = { lend: vi.fn(() => [new Uint8Array(3)]), lost: vi.fn() }
-  mock.open.mockImplementationOnce(async () => ({
-    destroy: mock.release, pause: mock.pause, lead: mock.lead, trimSpare: mock.trimSpare, loans,
+  mock.open.mockImplementationOnce(async (_g: unknown, _s: Window, hooks: { decision: (d: Decision) => void }) => ({
+    destroy: mock.release, pause: mock.pause, lead: mock.lead, trimSpare: mock.trimSpare, loans, ready: () => false,
     scan: async (g: Group, prepared: NonNullable<Feed['planes']>) => {
       const r = prepared({ config: { codec: '' }, units: [], data: async () => new Uint8Array() }, {})
       await r.range(0, g.last - g.first, async () => {})
       r.close()
+      await then(g, hooks.decision)
     },
   }))
   const { handle } = session(() => {}, spawn)
   handle({ ...start, decoderUrl: '/decoder.js' })
-  handle({ ...clock(1, 0, false), paused: true })
-  handle(fragment(0, 97))
-  await vi.waitFor(() => expect(workers.flatMap((w) => w.posted).filter((m) => m.type === 'decode').map((m) => m.first)).toEqual([0, 48, 24, 72]))
+  return { handle, workers, loans, begun: () => workers.flatMap((w) => w.posted).filter((m) => m.type === 'decode').map((m) => m.first) }
+}
+
+it.for(['in a pause', 'at the end of the video'])('lets the decoders in the background read further ahead with the buffers of the scan, and closes the idle ones %s', async (when) => {
+  const ended = when !== 'in a pause'
+  // A shot that came too late keeps the analysis, for a jump back.
+  const { handle, workers, loans, begun } = inBackground((g, decision) => {
+    if (!g.first) decision({ first: 0, last: 23, reason: 'not enough time', late: true })
+  })
+  handle(ended ? clock(1, 0) : { ...clock(1, 0, false), paused: true })
+  handle(fragment(0, ended ? 96 : 97))
+  if (ended) handle({ type: 'end' })
+  await vi.waitFor(() => expect(begun()).toEqual([0, 48, 24, 72]))
   await vi.waitFor(() => expect(mock.trimSpare).toHaveBeenCalled())
+  expect(mock.release).not.toHaveBeenCalled()
   expect(workers).toHaveLength(2)
   for (const w of workers) {
     expect(w.posted.some((m) => m.type === 'return' && m.data.length === 3)).toBe(true)
     expect(w.terminate).toHaveBeenCalledOnce()
   }
   expect(loans.lost).toHaveBeenCalledTimes(2)
+})
+
+it('prepares the groups after a skip in the background, and none that it left out', async () => {
+  const reading = Promise.withResolvers<void>(), read: number[] = []
+  const { handle, begun } = inBackground(async (g) => {
+    read.push(g.first)
+    if (!g.first) await reading.promise
+  })
+  handle(clock(1, 0))
+  handle(fragment(0, 241))
+  await vi.waitFor(() => expect(read).toEqual([0]))
+  mock.lead.mockReturnValue({ read: 50, pan: 4000 })
+  handle(clock(1, 3))
+  reading.resolve()
+  await vi.waitFor(() => expect(read).toEqual([0, 168, 192, 216]))
+  // The group after the first was begun before the skip.
+  expect(begun().sort((a, b) => a - b)).toEqual([0, 24, 168, 192, 216])
 })
 
 it('keeps the analysis while a missed shot could still be judged, and ends it with the video', async () => {

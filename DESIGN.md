@@ -1930,11 +1930,13 @@ if it shows a higher price. A shot left for lack of time gets another chance aft
 
 On a slow computer, reading the frames can take longer than playing them. A scan that reads every frame in order then
 falls behind for good, and every camera move is found too late. So time the reads of each group as well. Once the shot
-being read can no longer be ready, compare the lead over playback with what a camera move of 240 frames takes from its
-first read until it is linked. With less than four fifths of that, leave frames out and go on at the first group that
-begins at least that far ahead, or at the last complete one. The fifth keeps the groups after a skip from causing the
-next one. Skip nothing during a pause, nor where reading on wins the time back within six seconds of film. The first
-shot after a skip is partial, as after a seek. What was left out stays original and gets no second chance.
+being read can no longer be ready, compare the lead over playback with what a camera move of 168 frames takes from its
+first read until it is linked. Until a search was timed here, count its reading alone: a guess that is too high skips
+on a computer that would have caught up. With less than four fifths of that lead, leave frames out and go on at the
+first group that begins at least that far ahead, or at the last complete one. The fifth makes another skip right after
+the first less likely. Skip nothing during a pause or a seek, nor where reading on wins the time back within six
+seconds of film. The first shot after a skip is partial, as after a seek. So skip nothing either where less of the
+video is left behind the landing than such a move needs. What was left out stays original and gets no second chance.
 
 Pairs of frames 2 to 8 apart can lose a camera move whose steps change much from one pair to the next: a
 pan that eases out and then rests, a very quick one, a camera that sways. When the scan has nothing left to
@@ -2248,7 +2250,7 @@ The worker bounds its compressed window by both duration and bytes. When a verif
 scan picture occupies an exclusive decoder buffer, the scan can keep it by returning a
 writable slot of the same size. WebCodecs still verifies both reads before the exchange.
 A portable worker receives the replacement by transfer after upload. Reuse that worker
-only when every slot has returned, including the final picture of its group. A borrowed view of
+only when every picture was taken, including the final one of its group. A borrowed view of
 decoder memory must be copied. No slot held for display can enter the writable pool.
 The scan reuses recent verified planes while checking a shot. When only the end of the shot
 fits, both decoders can reread the missing prefix and use the verified pictures for the rest.
@@ -2258,18 +2260,19 @@ room. A refused or interrupted read contributes no pictures. A finished shot ret
 storage for reuse.
 The background decoders prepare two key frame groups while the scan checks a shot. Each holds only a few finished
 pictures, 16 at 1080p in 10 bits, and groups are often longer. So the second decoder waits most of the time. For as long
-as the current shot leaves the window room, lend each decoder up to 32 more of its buffers. As the room runs out, a
-decoder pays one back with each picture that the window keeps without a buffer in exchange. Another decoder's loan takes
-no picture from the shot being read: until that decoder is read in turn, the total can stand at most one loan over the
-window's limit. A decoder that is closed takes its loan with it. Close the idle ones when a pause has nothing left to
-read, so that no large pictures stay behind.
+as the current shot leaves the window room, lend each decoder up to 32 more of its buffers, or 192 MiB of larger ones.
+As the room runs out, a decoder pays one back with each picture that the window keeps without a buffer in exchange.
+Another decoder's loan takes no picture from the shot being read: until that decoder is read in turn, the total can
+stand at most one loan over the window's limit. Nothing else may go beyond it, neither finished buffers kept for reuse
+nor the start of a shot that is read again. A decoder that is closed takes its loan with it. Close the idle ones once
+a pause or the end of the video leaves nothing to read, so that no large pictures stay behind.
 When long-shot analysis is off, an overlong shot releases each picture as soon as the cut
 detector has judged it. A cut inside a scan batch starts a complete shot at that same picture.
 The portable decoder can give the renderer complete checked shots, removing those buffers from
 its own writable window. A WebCodecs scan can also do this for the final shot or while playing
 when the renderer can already prepare the approved shot. An early approval leaves the scan
 window free for subsequent analysis. The scan always keeps room for its next two batches.
-Both readers share one fixed budget. The renderer returns each buffer as soon as its picture
+Both readers and the loans share this one budget. The renderer returns each buffer as soon as its picture
 is uploaded. During a visible pause, a selected WebCodecs pan can stay in the ordinary
 scan slots until the next cut. On an overwrite or a competing read taking ownership,
 revoke the entire offer. When space runs out, recycle its remaining slots before

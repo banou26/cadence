@@ -30,9 +30,9 @@ If a pan stays original throughout, read the status above the scene timeline.
 A bigger buffer only helps once Cadence has finished checking a shot. Pausing
 briefly gives it more time to analyse buffered video, and jumping back a few
 seconds can give a pan that came too late another chance. A computer that cannot
-keep up skips parts of the video, to have the scenes after them ready in time. If **Auto** found
-independent motion, try **Interpolation → Keep interpolation**. This lets
-Cadence move the whole picture, including drawings meant to hold still.
+keep up skips parts of the video, to have the scenes after them ready in time.
+If **Auto** found independent motion, try **Interpolation → Keep interpolation**.
+This lets Cadence move the whole picture, including drawings meant to hold still.
 Keep still requires a verified camera move. When every sample favors
 stationary detail, Cadence looks for three visible steps confirmed by
 adjacent drawings. With fewer matches the shot stays original.

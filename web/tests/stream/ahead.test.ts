@@ -198,8 +198,16 @@ it('decodes further ahead while the scan has buffers to lend, and keeps no more 
   ahead.advance(16, frames)
   for (const w of workers) expect(w.terminate).toHaveBeenCalledOnce()
   // With the decoders gone, all the buffers can be lent again.
-  expect(frames.lend({ loan: 0 }, 9)).toHaveLength(8)
+  expect(frames.lend({ loan: 0 })).toHaveLength(8)
   expect(s.groups).toHaveLength(3)
+  ahead.close()
+})
+
+it('lends to the decoder of the group after the one being read as well', async () => {
+  const { ahead, sent } = setup()
+  ahead.advance(0, planeWindow(1, 36))
+  // 32 go to the first decoder. The other four and its own two hold the whole second group.
+  await vi.waitFor(() => expect(sent).toHaveLength(12))
   ahead.close()
 })
 

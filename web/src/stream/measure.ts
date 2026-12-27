@@ -30,8 +30,8 @@ import { independentLimit, selectShot } from './selection.ts'
 import { displayLead, feedOf, frameOffset, timeAt } from './window.ts'
 
 const SUBMIT_MS = 12
-// Nine camera moves in ten last under seven seconds. A jump that leaves time for ten brought the most of them over whole films.
-const LONG_PAN = 240
+// Seven seconds. Nine camera moves in ten are shorter.
+const LONG_PAN = 168
 
 /** The pairs of pictures that a shot was linked by. */
 export type Links = Scouted['pairs']

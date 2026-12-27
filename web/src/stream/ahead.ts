@@ -52,9 +52,6 @@ export const decodeGroup = (readers: Readers, send: (m: Decoded, transfer: Trans
   }
 }
 
-// Besides its own buffers a decoder can have this many on loan. With twice as many the reading was hardly faster.
-const LOAN = 32
-
 const jobFor = (decoder: Decoder, request: Extract<Command, { type: 'decode' }>, display = false) => {
   const { worker } = decoder
   const { signal, abort, untilClosed } = readerLife()
@@ -171,7 +168,7 @@ export const decodeAhead = (s: Window, spawn: () => Worker, count: number) => {
         break
       }
     }
-    for (const { decoder } of jobs.values()) for (const data of loans?.lend(decoder, LOAN) ?? []) {
+    for (const { decoder } of jobs.values()) for (const data of loans?.lend(decoder) ?? []) {
       decoder.worker.postMessage({ type: 'return', data } satisfies Command, [data.buffer])
     }
   }

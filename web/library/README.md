@@ -11,10 +11,9 @@ the stream to check a complete shot, so playback can reach a shot before it is r
 Cadence never pauses the video to catch up. Picture checks already running can finish up to two seconds
 into a pan if at least half the pan and a second of video remain. Cadence leaves a shot original when the
 last shots show that it could not be checked in time. Until the video ends, a pause or a jump back can give
-such a shot another chance, if it has at most 360 frames. On a computer that cannot read the video as fast as it
-plays, Cadence skips ahead to where it has time again, and the part it leaves out stays original. The final shot
-can start its checks during playback while at least a second remains. On a short clip, pausing can give the worker
-time to finish.
+such a shot another chance, if it has at most 360 frames. Where the analysis would stay behind playback, Cadence
+skips ahead to where it has time again, and the part it leaves out stays original. The final shot can start its
+checks during playback while at least a second remains. On a short clip, pausing can give the worker time to finish.
 A camera move that changes its speed or sways can escape the first search. When no other shot waits, Cadence
 searches a shot without a camera move once more, from each frame to the next.
 
@@ -319,7 +318,8 @@ surfaces for every flagged picture. Leading and trailing holds use the video ele
 `heldOutputs` lists the original pictures for your current settings. The `shot`
 event and `stats().held` report Auto's flags.
 
-`cadence.decisions()` includes both selected and declined shots under the current settings. Each entry
+`cadence.decisions()` includes both selected and declined shots under the current settings. A part that was
+`skipped to keep up` is one entry, whatever shots it holds, and has no `shot` event. Each entry
 has `start`, `end`, `converted`, `reason` and, where measured, `independentPercent`. Match the video clock
 against `start <= video.currentTime && video.currentTime < end`. Check `cadence.stats().visible` for
 whether the overlay is actually shown. A mode change or new run clears decisions until the worker replies.
@@ -457,8 +457,8 @@ stops the worker, closes queued bitmaps, removes listeners and hides the canvas.
   86 where one part stands still, 267 MB at 1080p and 535 MB at 10 bit or 4K, and about 105 where another part moves on
   its own. The display can take an entire checked shot when it is ready to start preparation, or
   at the end of the video. Otherwise the scanner can reuse the space immediately. With
-  portable decoding, analysis and display share up to 240 frames within 1,280 MiB. The background decoders
-  can hold up to 64 of these while the analysis has room for them. The presentation queue
+  portable decoding, analysis and display share up to 240 frames within 1,280 MiB. Each of the two background
+  decoders can have up to 32 of these on loan. For a while one loan, at most 192 MiB, can come on top. The presentation queue
   holds at most 24 images at the default setting and 66 at the largest setting, including six
   slots for timing variation. Each queued 4K UHD picture costs about 32 MiB.
   GPU buffers and the decoders use additional memory. This is a desktop trial.

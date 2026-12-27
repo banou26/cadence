@@ -211,11 +211,11 @@ it.for(['clear', 'trim', 'advance'] as const)('cannot claim a stale offer after 
   expect(cache.take(0, 3)).toBeDefined()
 })
 
-it.for(['trimSpare', 'trim'] as const)('shortens its spare list to one scan batch (%s) and hands over the offered pan unless the tab hides', async (end) => {
-  const cache = planeWindow(4, 4 * 120)
+/** Writes pictures and counts how many of the buffers that it gets for them were its own before. */
+const writer = (cache: ReturnType<typeof planeWindow>) => {
   const producer = { data: new Uint8Array(4) }
   const made = new Set<Uint8Array>([producer.data])
-  const write = (from: number, to: number) => {
+  return (from: number, to: number) => {
     let reused = 0
     for (let n = from; n <= to; n++) {
       cache.put(n, producer.data.fill(n), producer)
@@ -224,6 +224,11 @@ it.for(['trimSpare', 'trim'] as const)('shortens its spare list to one scan batc
     }
     return reused
   }
+}
+
+it.for(['trimSpare', 'trim'] as const)('shortens its spare list to one scan batch (%s) and hands over the offered pan unless the tab hides', async (end) => {
+  const cache = planeWindow(4, 4 * 120)
+  const write = writer(cache)
   expect(write(0, 59)).toBe(0)
   const claim = cache.offer(40, 59)!
   cache.advance(60)
@@ -489,28 +494,83 @@ it('waits for room for the entire prefix and protects the next scan batch', asyn
 })
 
 it('lends what no shot needs, and takes a picture for each buffer once its own room runs out', () => {
-  const frames = planeWindow(1, 8)
+  const frames = planeWindow(1, 40)
   const decoder = { loan: 0 }, other = { loan: 0 }
-  // How many bytes the decoder gets back for its picture.
-  const put = (n: number, from = decoder) => {
-    const owner = { data: Uint8Array.of(n), decoder: from }
-    frames.put(n, owner.data, owner)
+  // How many bytes the decoder gets back for each of its pictures.
+  const put = (first: number, count: number, from = decoder) => Array.from({ length: count }, (_, i) => {
+    const owner = { data: Uint8Array.of(first + i), decoder: from }
+    frames.put(first + i, owner.data, owner)
     return owner.data.length
-  }
-  expect(frames.lend(decoder, 5)).toHaveLength(5)
-  expect(frames.lend(decoder, 5)).toEqual([])
-  expect([0, 1, 2, 3, 4, 5].map((n) => put(n))).toEqual([1, 1, 1, 0, 0, 0])
+  })
+  expect(frames.lend(decoder)).toHaveLength(32)
+  expect(frames.lend(decoder)).toEqual([])
+  expect(put(0, 8)).toEqual(Array(8).fill(1))
+  expect(put(8, 30)).toEqual(Array(30).fill(0))
   expect(decoder.loan).toBe(2)
   // Nothing is left to lend. A picture of a decoder without a loan is exchanged as ever.
-  expect(frames.lend(other, 5)).toEqual([])
-  expect(put(6, other)).toBe(1)
-  expect(put(7, other)).toBe(1)
+  expect(frames.lend(other)).toEqual([])
+  expect(put(38, 2, other)).toEqual([1, 1])
   // The loan of another decoder takes no picture from a shot.
-  const kept = frames.take(0, 5)!
+  const kept = frames.take(0, 27)!
   expect(kept).toBeDefined()
   kept.release()
-  frames.advance(8)
+  frames.advance(40)
   frames.lost(decoder)
   expect(decoder.loan).toBe(0)
-  expect(frames.lend(other, 99)).toHaveLength(8)
+  expect(frames.lend(other)).toHaveLength(32)
+  expect(frames.lend(decoder)).toHaveLength(8)
+})
+
+it('lends the buffers it has before new ones, and none that the display or another decoder still holds', () => {
+  const frames = planeWindow(1, 12)
+  const first = { loan: 0 }, second = { loan: 0 }
+  for (let n = 0; n < 8; n++) frames.put(n, Uint8Array.of(n + 1))
+  const shown = frames.take(0, 4)!
+  frames.advance(8)
+  expect(frames.lend(first).map((x) => x[0])).toEqual([8, 7, 6, 0, 0, 0, 0])
+  // After a seek the decoder still has them.
+  frames.clear()
+  expect(frames.lend(second)).toEqual([])
+  shown.release()
+  expect(frames.lend(second)).toHaveLength(5)
+})
+
+it('keeps no finished buffer beyond its limit while a decoder has others on loan', () => {
+  const frames = planeWindow(4, 4 * 40), write = writer(frames)
+  expect(frames.lend({ loan: 0 })).toHaveLength(32)
+  expect(write(0, 39)).toBe(0)
+  frames.advance(40)
+  expect(write(40, 79)).toBe(8)
+})
+
+it('lends a decoder at most 192 MiB of large pictures', () => {
+  const frames = planeWindow(3840 * 2160 * 3, 1280 * 1024 * 1024, 240)
+  expect(frames.lend({ loan: 0 })).toHaveLength(8)
+})
+
+it('keeps the start of a shot that it reads again only in room that no decoder has on loan', async () => {
+  const frames = planeWindow(4, 4 * 8), decoder = { loan: 0 }
+  for (const n of [1, 4, 5, 6, 7]) frames.put(n, new Uint8Array(4).fill(n))
+  const source = frames.source(withDecoder(async (a, b, take) => {
+    for (let n = a; n <= b; n++) await take(n, new Uint8Array(4).fill(n), [0, 0, 0], native)
+    return successfulRead()
+  }), 0, 2, 7)
+  const reader = source.planes!(source, {})
+  const read = (a: number, b: number) => reader.range(a, b, async () => {})
+  const held = () => [2, 3].filter((n) => frames.source(feed, 0, n, n) !== feed)
+  // With picture 1 gone there is room for one of the two that are missing.
+  expect(frames.lend(decoder)).toHaveLength(3)
+  frames.advance(2)
+  await read(2, 7)
+  expect(held()).toEqual([])
+  frames.lost(decoder)
+  await read(2, 2)
+  expect(held()).toEqual([2])
+  expect(frames.lend(decoder)).toHaveLength(3)
+  await read(2, 7)
+  expect(held()).toEqual([2])
+  frames.lost(decoder)
+  await read(2, 7)
+  expect(held()).toEqual([2, 3])
+  reader.close()
 })

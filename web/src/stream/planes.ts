@@ -27,21 +27,25 @@ const picturesOf = (a: number, b: number, get: (n: number) => Uint8Array | undef
     return { range, close: abort, untilClosed }
   }
 
+// A decoder has at most 32 buffers on loan, and no more than this. In a simulation twice as many read 8% faster.
+const LOAN = 192 * 1024 * 1024
+
 /** The scan is the sole writer. Analysis borrows its pixels until the scan resumes. The display can
  * take complete shots for one forward read. Each picture counts against the same limit until uploaded. */
 export const planeWindow = (frameBytes: number, budget = 640 * 1024 * 1024, limit = 120) => {
   const count = Math.min(limit, Math.floor(budget / frameBytes))
   if (count < 1) throw new Error('No room for a decoded picture.')
   const scan = Math.max(1, Math.min(12, Math.floor(count / 4)))
+  const loan = Math.min(32, Math.floor(LOAN / frameBytes))
   const slots = new Map<number, Uint8Array<ArrayBuffer>>()
   const spare: Uint8Array<ArrayBuffer>[] = []
   let retained = 0, lent = 0
-  const room = () => slots.size + retained + lent < count
-  /** Give a decoder buffers that no shot needs, until it has `most` of them. It pays them back as the room here runs out,
+  const room = (pictures = 1) => slots.size + retained + lent + pictures <= count
+  /** Give a decoder buffers that no shot needs, besides those of its own. It pays them back as the room here runs out,
    * each with a picture that takes no buffer in exchange. */
-  const lend = (decoder: Borrower, most: number) => {
+  const lend = (decoder: Borrower) => {
     const out: Uint8Array<ArrayBuffer>[] = []
-    for (; decoder.loan < most && room(); decoder.loan++, lent++) out.push(spare.pop() ?? new Uint8Array(frameBytes))
+    for (; decoder.loan < loan && room(); decoder.loan++, lent++) out.push(spare.pop() ?? new Uint8Array(frameBytes))
     return out
   }
   /** This decoder is gone, and the buffers with it. */
@@ -119,12 +123,12 @@ export const planeWindow = (frameBytes: number, budget = 640 * 1024 * 1024, limi
       const range: FrameReader['range'] = async (first, last, read, stages) => {
         if (first + base >= split) return suffix.range(first, last, read, stages)
         const boundary = split - base
-        refill ||= slots.size + retained + split - a <= count
+        refill ||= room(split - a)
         const pending = new Map<number, Uint8Array<ArrayBuffer>>()
         const got = await prefix.range(first, Math.min(last, boundary - 1), !refill ? read : async (n, bytes, row, kind, owner) => {
           await read(n, bytes, row, kind)
           const i = n + base
-          if (i >= a && i < split && !get(i) && slots.size + retained + pending.size < count) {
+          if (i >= a && i < split && !get(i) && room(pending.size + 1)) {
             pending.set(i, capture(bytes, owner))
           }
         }, stages)
@@ -184,13 +188,13 @@ export const planeWindow = (frameBytes: number, budget = 640 * 1024 * 1024, limi
       return pixels
     }
   }
-  // Reuse finished pictures before allocating. A retained picture stays outside this pool until display reads it.
+  // Reuse finished pictures before allocating, as far as the limit goes. A retained picture stays outside this pool until display reads it.
   const advance = (first: number) => {
     if (offered?.end !== first) offered = undefined
     const keepFrom = offered?.first ?? first
     for (const [n, bytes] of slots) if (n < keepFrom) {
       slots.delete(n)
-      spare.push(bytes)
+      if (room(spare.length + 1)) spare.push(bytes)
     }
   }
   /** Give back finished buffers beyond one scan batch, leaving an offered pan in place. */

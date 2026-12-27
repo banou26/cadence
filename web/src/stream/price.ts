@@ -57,12 +57,12 @@ export const prices = (now: () => number) => {
       const linked = look + pair * pairsIn(count) + frame * count
       return { linked, checked: linked + check * count }
     },
-    /** The ms a picture takes to read, and a pan of `count` frames from its first read until it is linked. A pair of
-     * frames is priced like a read picture until a search was timed. */
+    /** The ms a picture takes to read, and a pan of `count` frames from its first read until it is linked. The search
+     * counts for nothing until one was timed: a guess that is too high leaves film out for no reason. */
     lead: (count: number) => {
       const read = each('read')
       if (read === undefined) return
-      const pair = each('pair') ?? read, frame = each('linked') ?? pair * FROM_PAIR.linked
+      const pair = each('pair') ?? 0, frame = each('linked') ?? pair * FROM_PAIR.linked
       return { read, pan: (read + frame) * count + pair * pairsIn(count) }
     },
   }

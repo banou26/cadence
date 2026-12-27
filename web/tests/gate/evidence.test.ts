@@ -384,18 +384,16 @@ describe('the evidence\'s calls', () => {
     expect(work(calls)).toEqual(want)
   })
 
-  it('every submit paced and awaited by one map on a fast card once it packs: a shot with shares 1 + 2 T', async () => {
+  it('every submit paced and every call awaited by one map on a fast card once it packs: a shot with shares 1 + 2 T', async () => {
     const { calls } = await run(CARDS.fast, SHOTS)
     const after = shotsOf(calls), was = shotsOf(before('fast'))
     // 4daadee: every band its own submit and every call's reads one more (31 + 1 for tau, 47 + 1 + 9 + 1 or 41 + 1 + 9 +
     // 1 a track); now the cold shot's first bands go alone, then each call is one submit
     expect(was.map((s) => count(s, 'submit'))).toEqual([86, 32, 79, 167])
-    // (the review of 44821cc) a kind packs once a unit of it has run whole: the cold shot's first unit of each kind alone
-    expect(after.map((s) => count(s, 'submit'))).toEqual([27, 1, 3, 7])
-    for (const s of after.slice(1)) {
-      expect(count(s, 'onSubmittedWorkDone')).toBe(0)
-      expect(count(s, 'mapAsync')).toBe(count(s, 'submit'))
-    }
+    // (the review of 44821cc) a kind packs once a unit of it has run whole: the cold shot's first unit of each kind alone.
+    // What follows shares its wait, where the cold shot had 27.
+    expect(after.map((s) => waits(s).length)).toEqual([23, 1, 3, 7])
+    for (const s of after.slice(1)) expect(count(s, 'onSubmittedWorkDone')).toBe(0)
     // a pace before every submit, on every card
     for (const c of [calls, (await run(CARDS.slow, SHOTS)).calls, (await run(CARDS.middle, SHOTS)).calls, before('no-stamps')]) {
       const heads = c.filter((l) => l === 'pace' || l.startsWith('submit')).map((l) => l.split(' ')[0])
@@ -409,7 +407,7 @@ describe('the evidence\'s calls', () => {
     // 4daadee: 103, 32, 79, 167; the packing reading a band of 64 rows read as one step as its unit's 1.1 ms: 100, 31, 76,
     // 160
     expect(shotsOf(before('fast-step')).map((s) => count(s, 'submit'))).toEqual([103, 32, 79, 167])
-    expect(shotsOf(calls).map((s) => count(s, 'submit')).slice(1)).toEqual([1, 3, 7])
+    expect(shotsOf(calls).map((s) => waits(s).length).slice(1)).toEqual([1, 3, 7])
     expect(p.room()).toBeGreaterThan(10)
     // each 1080-row kind's unit as at most 0.4 ms (the 5090's 0.1 to 0.3, a step a band more)
     for (const k of ['warpRows', 'warpColumns', 'noiseDiff', 'lightDiff', 'pairBits', 'frontCounts']) expect(1080 * p.units[k]!.per).toBeLessThan(0.4)
@@ -446,13 +444,13 @@ describe('the evidence\'s calls', () => {
     expect(stats.map((x) => x.long)).toEqual([0, 0, 0, 0])
   })
 
-  it('a pack over twice the aim is counted, and the card packs no more: every band alone, its own wait', async () => {
+  it('a pack over twice the aim is counted, and the card packs no more: every band in its own submit', async () => {
     // 70 ms between two passes (the player's frames drawn inside a pack)
     const { calls, stats } = await run({ ...CARDS.fast, gap: 70_000_000 }, SHOTS)
     expect(stats[0]!.long).toBe(1)
     expect(stats.slice(1).map((x) => x.long)).toEqual([0, 0, 0])
     // 4daadee's bands, the reads of a call in its last band's submit
-    for (const [k, n] of [31, 76, 160].entries()) expect(waits(shotsOf(calls)[k + 1]!)).toEqual(Array(n).fill(1))
+    for (const [k, n] of [31, 76, 160].entries()) expect(count(shotsOf(calls)[k + 1]!, 'submit')).toBe(n)
     expect(work(calls)).toEqual(work(before('fast')))
   })
 })
@@ -478,9 +476,9 @@ describe('waits shared on a card that takes every band alone', () => {
     for (let i = 0; i < 3; i++) slow.seen(1, 40, true)
     const { calls } = await run({ scale: 3, timestamps: true }, [0, 0], slow)
     const [cold, warm] = shotsOf(calls).map(waits)
-    // the first unit of each kind: 64 rows, then the rest
-    expect(cold!.slice(0, 7)).toEqual([1, 1, 1, 1, 1, 1, 1])
-    expect(cold!.slice(7)).toEqual([16, 11])
+    // the first unit of each kind: 64 rows, then the rest. The first band with an estimate gives the price of the next.
+    expect(cold!.slice(0, 8)).toEqual([1, 1, 1, 1, 1, 1, 1, 1])
+    expect(cold!.slice(8)).toEqual([16, 10])
     expect(warm).toEqual([16, 15])
   })
 
@@ -499,6 +497,14 @@ describe('waits shared on a card that takes every band alone', () => {
     await run(CARDS.middle, [1], cold)
     expect(waits(shotsOf(calls)[1]!)).toHaveLength(4)
     expect(all - told.mock.calls.length).toBe(4)
+  })
+
+  it('tells the packer of every pack, those behind another too', async () => {
+    const p = packerFor(), seen = vi.spyOn(p, 'seen')
+    const { calls } = await run(CARDS.fast, SHOTS, p)
+    const packs = calls.join('\n').split('\nsubmit ').filter((s) => s.split('\nbeginComputePass ').length > 2).length
+    expect(packs).toBeGreaterThan(calls.join('\n').split('\nmapAsync ').filter((s) => s.split('\nbeginComputePass ').length > 2).length)
+    expect(seen.mock.calls.filter(([n]) => n > 1)).toHaveLength(packs)
   })
 
   it('packs again on a fast card whose first readings were slow', async () => {

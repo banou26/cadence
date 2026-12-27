@@ -4,6 +4,7 @@ import type { Weighted } from '../../src/submit.ts'
 // A made-up card for the engine's unit tests: every call the engine makes on the device, its queue and its encoders, one
 // line each in order, objects by the number of their creation, the bytes written by a hash. It keeps what was made and
 // what was destroyed, by number, and fails nothing: the card's own checks are the browser's (tests/render.gpu.test.ts).
+// `stale` names the submits that still used a destroyed buffer, which a real card refuses.
 // (speed-ev) It also plays what the order's evidence needs (src/gate/evidence.ts): a submit runs its encoders' copies,
 // timestamps and query resolves on a made-up clock (`rate`: ns a workgroup of a pipeline, by its label; `gap`: ns between
 // two passes, outside their stamps), a buffer maps to its bytes, and `timestamps` says whether the adapter has them.
@@ -38,6 +39,7 @@ type Op = () => void
 export const recorder = (o: { rate?: (label: string, groups: number) => number, gap?: number, timestamps?: boolean, step?: number } = {}) => {
   const calls: string[] = []
   const made: Made[] = []
+  const stale: string[] = []
   let ids = 0
   // the made-up card's clock, ns
   let ns = 0
@@ -57,7 +59,9 @@ export const recorder = (o: { rate?: (label: string, groups: number) => number, 
     return { id, ...extra }
   }
 
-  const pass = (ops: Op[], writes?: GPUComputePassTimestampWrites) => {
+  // the buffers of each bind group
+  const buffers = new Map<unknown, unknown[]>()
+  const pass = (ops: Op[], uses: unknown[], writes?: GPUComputePassTimestampWrites) => {
     type Q = { values: BigUint64Array }
     const stamp = (i: number | undefined) => { if (writes && i !== undefined) ops.push(() => { (writes.querySet as unknown as Q).values[i] = BigInt(o.step ? Math.floor(ns / o.step) * o.step : Math.round(ns)) }) }
     ops.push(() => { ns += o.gap ?? 0 })
@@ -68,7 +72,10 @@ export const recorder = (o: { rate?: (label: string, groups: number) => number, 
         calls.push(`  setPipeline #${idOf(p)}`)
         ops.push(() => { label = (p as { label?: string }).label ?? '' })
       },
-      setBindGroup: (i: number, b: unknown) => void calls.push(`  setBindGroup ${i} #${idOf(b)}`),
+      setBindGroup: (i: number, b: unknown) => {
+        calls.push(`  setBindGroup ${i} #${idOf(b)}`)
+        uses.push(...buffers.get(b) ?? [])
+      },
       dispatchWorkgroups: (...g: number[]) => {
         calls.push(`  dispatchWorkgroups ${g.join(' ')}`)
         const groups = g.reduce((s, x) => s * x, 1)
@@ -124,17 +131,20 @@ export const recorder = (o: { rate?: (label: string, groups: number) => number, 
       }
       return buffer
     },
-    createBindGroup: (d: GPUBindGroupDescriptor) =>
-      object(`createBindGroup # layout #${idOf(d.layout)} ${[...d.entries].map((e) => `${e.binding}:${resource(e.resource)}`).join(' ')}`),
+    createBindGroup: (d: GPUBindGroupDescriptor) => {
+      const group = object(`createBindGroup # layout #${idOf(d.layout)} ${[...d.entries].map((e) => `${e.binding}:${resource(e.resource)}`).join(' ')}`)
+      buffers.set(group, [...d.entries].map((e) => (e.resource as Partial<GPUBufferBinding>).buffer))
+      return group
+    },
     createCommandEncoder: () => {
       const e = object('createCommandEncoder #')
-      const ops: Op[] = []
+      const ops: Op[] = [], uses: unknown[] = []
       return {
         ...e,
         beginComputePass: (d?: GPUComputePassDescriptor) => {
           const w = d?.timestampWrites
           calls.push(`beginComputePass of #${e.id}${w ? ` stamps #${idOf(w.querySet)} ${w.beginningOfPassWriteIndex ?? '-'} ${w.endOfPassWriteIndex ?? '-'}` : ''}`)
-          return pass(ops, w)
+          return pass(ops, uses, w)
         },
         // recorded only: a test may have put words in the buffer's bytes that its copies should carry (the gate's)
         clearBuffer: (b: { id: number }, at = 0, size?: number) => void calls.push(`clearBuffer #${b.id} ${at} ${size ?? '-'}`),
@@ -142,13 +152,14 @@ export const recorder = (o: { rate?: (label: string, groups: number) => number, 
           void calls.push(`copyBufferToTexture #${idOf(s.buffer)} ${s.offset ?? 0} ${s.bytesPerRow} ${s.rowsPerImage} to #${idOf(d.texture)} ${JSON.stringify(d.origin)} ${size.join('x')}`),
         copyBufferToBuffer: (s: { id: number, size: number }, so: number, d: { id: number, size: number }, to: number, size: number) => {
           calls.push(`copyBufferToBuffer #${s.id} ${so} to #${d.id} ${to} ${size}`)
+          uses.push(s, d)
           ops.push(() => bytesFor(d).set(bytesFor(s).subarray(so, so + size), to))
         },
         resolveQuerySet: (q: { id: number, values: BigUint64Array }, first: number, count: number, d: { id: number, size: number }, at: number) => {
           calls.push(`resolveQuerySet #${q.id} ${first} ${count} to #${d.id} ${at}`)
           ops.push(() => bytesFor(d).set(new Uint8Array(q.values.slice(first, first + count).buffer), at))
         },
-        finish: () => object(`finish # of #${e.id}`, { ops }),
+        finish: () => object(`finish # of #${e.id}`, { ops, uses }),
       }
     },
     queue: {
@@ -162,7 +173,11 @@ export const recorder = (o: { rate?: (label: string, groups: number) => number, 
       },
       submit: (c: unknown[]) => {
         calls.push(`submit ${c.map((x) => `#${idOf(x)}`).join(' ')}`)
-        for (const x of c) for (const op of (x as { ops?: Op[] }).ops ?? []) op()
+        const gone = new Set(made.filter((m) => m.destroyed).map((m) => m.id))
+        for (const x of c as { ops?: Op[], uses?: unknown[] }[]) {
+          for (const id of new Set(x.uses?.map(idOf))) if (gone.has(id as number)) stale.push(`submit #${idOf(x)}: #${id}`)
+          for (const op of x.ops ?? []) op()
+        }
       },
       onSubmittedWorkDone: async () => void calls.push('onSubmittedWorkDone'),
     },
@@ -170,7 +185,17 @@ export const recorder = (o: { rate?: (label: string, groups: number) => number, 
   const g = { device, uncaptured: [] as string[], timestamps: o.timestamps ?? false } as unknown as Gpu
   /** the made-up card's clock in ms, for a test's performance.now */
   const now = () => ns / 1e6
-  return { g, device, calls, made, now }
+  return { g, device, calls, made, stale, now }
+}
+
+/** Let every chunk of alignments (src/link/measure.ts) choose `count` points. To be asked for before `alignOn`. */
+export const selectedPoints = (r: ReturnType<typeof recorder>, count: number) => {
+  const create = r.device.createBuffer
+  r.device.createBuffer = (desc) => {
+    const buf = create(desc)
+    if (desc.size === 16 && (desc.usage & GPUBufferUsage.STORAGE)) new Uint32Array(buf.getMappedRange())[2] = count
+    return buf
+  }
 }
 
 /** Every dispatch that has a buffer at `binding`, from the `from`th call on: its pipeline's label, its workgroups across and

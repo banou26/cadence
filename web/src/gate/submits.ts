@@ -16,12 +16,13 @@
  *    A lone band is told to the packer as its unit's ms only when its reading, give or take a step, says on which side
  *    of PACK_UNIT the unit lies.
  * 4. A card without timestamps, or whose lone units read over 1 ms (two, and a quarter of them), has no room: one band
- *    a submit. The first waits for each band's work, its measure, and has the reads in a submit of their own. The
- *    second sends up to SERIES submits estimated at SERIES_MS together (src/link/measure.ts) before it waits.
- * 5. With timestamps a wait is one map (the stamps, and at the call's end the reads after them). A submit holds CAP
- *    bands at most (the query set's 2 x CAP stamps): the rest go in the next. */
+ *    a submit. The first waits for each band's work, its measure, and has the reads in a submit of their own.
+ * 5. With timestamps the submits that follow share a wait, packs and lone bands alike, while what the last ones took of
+ *    their estimates says that they fit SERIES_MS (src/link/measure.ts `flightOf`). A wait is one map: the stamps, and at
+ *    the call's end the reads after them. A submit holds CAP bands at most (the query set's 2 x CAP stamps): the rest
+ *    go in the next. */
 
-import { PACK_UNIT, packerOf, packOf } from '../link/measure.ts'
+import { flightOf, PACK_UNIT, packerOf, packOf } from '../link/measure.ts'
 import { STEP } from '../pace.ts'
 
 /** ms a submit aims at (the integrated GPU's 100 ms rule, with room) */
@@ -34,9 +35,9 @@ export const CAP = 256
 /** A kind's whole unit on the card's clock (rule 2): the most ms a row it can have taken, and in how many bands it was
  * read. */
 export type Whole = { per: number, bands: number, quick?: number }
-/** The evidence's packer, under AIM, and `units`: each kind's slowest whole unit read on the card's clock (rule 2). The
- * shadow keeps one for its life, as it keeps `perRow`. */
-export const packerFor = () => ({ ...packerOf(AIM), units: {} as Record<string, Whole> })
+/** The evidence's packer, under AIM, and `units`: each kind's slowest whole unit read on the card's clock (rule 2), and
+ * `flight`, the submits that share a wait (rule 5). The shadow keeps one for its life, as it keeps `perRow`. */
+export const packerFor = () => ({ ...packerOf(AIM), units: {} as Record<string, Whole>, flight: flightOf() })
 export type Packer = ReturnType<typeof packerFor>
 /** A unit of card work: its kind and its rows (cell rows for the medians). */
 export type Unit = { kind: string, rows: number }
@@ -62,7 +63,7 @@ export const nextSubmit = (units: Unit[], perRow: Record<string, number>, at: At
   }
   const { n, sum } = packOf((i) => bands[i]!.est, 0, bands.length, room)
   const end = n < bands.length ? bands[n]! : { unit, y0 }
-  return { bands: bands.slice(0, n), sum, next: { unit: end.unit, y0: end.y0 }, last: end.unit >= units.length }
+  return { bands: bands.slice(0, n), n, sum, next: { unit: end.unit, y0: end.y0 }, last: end.unit >= units.length }
 }
 
 /** Each band's ms a row learnt: its kind's slowest seen (a cheap band must not grow the next one past the aim). */

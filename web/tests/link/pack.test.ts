@@ -1,7 +1,38 @@
 import { describe, expect, it } from 'vite-plus/test'
 
-import { fullQuarter, packerOf, packOf } from '../../src/link/measure.ts'
+import { flightOf, fullQuarter, packerOf, packOf } from '../../src/link/measure.ts'
 import { STEP } from '../../src/pace.ts'
+
+describe('the submits that share a wait', () => {
+  const unit = (sum: number) => ({ n: 1, sum }), pack = (sum: number) => ({ n: 3, sum })
+  it('lets the first of a kind and one without an estimate go alone', () => {
+    const flight = flightOf()
+    expect(flight.fits([], pack(0.1))).toBe(false)
+    flight.landed([pack(1), unit(Infinity)], [1, 1])
+    expect(flight.fits([pack(1)], pack(1))).toBe(true)
+    // what packs take says nothing of single units
+    expect(flight.fits([pack(1)], unit(1))).toBe(false)
+    flight.landed([unit(4)], [1])
+    expect(flight.fits([pack(1)], unit(1))).toBe(true)
+    expect(flight.fits([pack(1)], unit(Infinity))).toBe(false)
+    expect(flight.fits([unit(Infinity)], pack(1))).toBe(false)
+  })
+  it('prices a submit at the worst of the last ones, or half of the price before, within 12 ms and 16 of them', () => {
+    const flight = flightOf()
+    const most = () => [0.1, 0.2, 0.4, 0.8].find((price) => flight.fits([pack(5 / price)], pack(6.9 / price)) && !flight.fits([pack(5 / price)], pack(7.1 / price)))
+    flight.landed([pack(10), pack(10), pack(10)], [1, 8 - STEP, 2])
+    expect(most()).toBe(0.8)
+    flight.landed([pack(10)], [1])
+    expect(most()).toBe(0.4)
+    flight.landed([pack(10)], [2 - STEP])
+    expect(most()).toBe(0.2)
+    // a step of the clock is part of what a submit took
+    flight.landed([pack(1)], [0.8 - STEP])
+    expect(most()).toBe(0.8)
+    expect(flight.fits(Array(15).fill(pack(0.1)), pack(0.1))).toBe(true)
+    expect(flight.fits(Array(16).fill(pack(0.1)), pack(0.1))).toBe(false)
+  })
+})
 
 // (wire3, the review of 5c6c457, 4) how much a submit of alignments packs
 describe('the alignments\' packs', () => {

@@ -3,15 +3,17 @@ import { describe, expect, it, vi } from 'vite-plus/test'
 import { storage } from '../../src/device.ts'
 import { alignmentTimes, alignOn, sumGrid } from '../../src/link/measure.ts'
 import { IDENTITY_MATRIX } from '../../src/seeds/host.ts'
-import { recorder, watch } from '../render/recorder.ts'
+import { recorder, selectedPoints, watch } from '../render/recorder.ts'
 
-const selectedPoints = (r: ReturnType<typeof recorder>, count: number) => {
-  const create = r.device.createBuffer
-  r.device.createBuffer = (desc) => {
-    const buf = create(desc)
-    if (desc.size === 16 && (desc.usage & GPUBufferUsage.STORAGE)) new Uint32Array(buf.getMappedRange())[2] = count
-    return buf
+/** How many submits left before each wait. */
+const waitsOf = (calls: string[]) => {
+  const out: number[] = []
+  let sent = 0
+  for (const call of calls) {
+    if (call.startsWith('submit ')) sent++
+    if (call.startsWith('mapAsync ')) { out.push(sent); sent = 0 }
   }
+  return out
 }
 
 /** The sums of these levels always sent whole, or always in pieces, where the card would try both. */
@@ -393,7 +395,86 @@ describe('the alignments on a recording card', () => {
     al.destroy()
     map.destroy()
     expect(al.stats.steps).toBe(6)
-    expect(al.stats.submits).toBeLessThan(20)
+    expect(waitsOf(r.calls).length).toBeLessThanOrEqual(10)
+  })
+
+  it.for([
+    // chunks of 0.4 and 1.6 ms, a pack each
+    { ns: 500, waits: [1, 16, 16, 7] },
+    { ns: 2000, waits: [1, 7, 7, 7, 7, 7, 4] },
+  ])('lets packs follow each other across chunks behind one wait, 16 of them or 12 ms, the first alone ($ns ns)', async ({ ns, waits }) => {
+    const r = recorder({ timestamps: true, rate: (label) => label === 'measure sums' ? ns : 100 })
+    selectedPoints(r, 32768)
+    const times = always(false, alignmentTimes(12))
+    for (let i = 0; i < 3; i++) times.packer.seen(1, 0.16, true)
+    times.packer.seen(20, 20, false, 20)
+    const al = await alignOn(r.g, () => undefined, times)
+    const map = storage(r.g.device, 512 * 256 * 4)
+    const job = { m: IDENTITY_MATRIX, map, width: 512, factor: 1, cells: 512 * 256 }
+    const align = () => al.alignMany({ w: 512, h: 256, a: map, b: map }, Array.from({ length: 40 }, () => [job]), 'translation', 0.02, 6)
+    await align()
+    const from = r.calls.length
+    const results = await align()
+    al.destroy()
+    map.destroy()
+    expect(results).toHaveLength(40)
+    expect(al.stats.steps).toBe(2 * 40 * 6)
+    expect(al.stats.paced).toBe(al.stats.submits)
+    expect(al.stats.timed).toBe(al.stats.submits)
+    expect(waitsOf(r.calls.slice(from))).toEqual(waits)
+  })
+
+  it('waits for every pack without GPU timestamps', async () => {
+    const r = recorder({ rate: (label) => label === 'measure sums' ? 500 : 100 })
+    using _clock = vi.spyOn(performance, 'now').mockImplementation(r.now)
+    const al = await alignOn(r.g)
+    const map = storage(r.g.device, 512 * 256 * 4)
+    const job = { m: IDENTITY_MATRIX, map, width: 512, factor: 1, cells: 512 * 256 }
+    await al.align({ w: 512, h: 256, a: map, b: map }, [job, job, job, job], 'translation', 0.02, 6)
+    al.destroy()
+    map.destroy()
+    const passes = r.calls.filter((c) => c.startsWith('beginComputePass')).length
+    expect(passes).toBeLessThan((1 + 6 * 17) / 4)
+    expect(r.calls.filter((c) => c.startsWith('onSubmittedWorkDone') || c.startsWith('mapAsync'))).toHaveLength(passes)
+  })
+
+  it('lets nothing follow the rest of a job before its busier quarters are timed', async () => {
+    // The first job is small: it prices a pack and no quarter of another job. The first quarter of the second is cheap.
+    let job = 0, quarters = 0, before = 0, most = 0
+    const points = [1000, 131071]
+    const r = recorder({ timestamps: true, rate: (label, groups) => {
+      if (label === 'measure unite') {
+        quarters = 0
+        head[2] = points[job++]!
+      }
+      if (label !== 'measure sums') return 100
+      const from = quarters
+      quarters += groups / 32
+      return job === 2 && from ? 4e6 / 32 : 3000
+    } })
+    const create = r.device.createBuffer
+    let head: Uint32Array = new Uint32Array(4)
+    r.device.createBuffer = (d) => {
+      const buffer = create(d)
+      if (d.size === 16 && d.usage & GPUBufferUsage.STORAGE) head = new Uint32Array(buffer.getMappedRange())
+      return buffer
+    }
+    const times = always(false)
+    for (let i = 0; i < 3; i++) times.packer.seen(1, 0.1, true)
+    const al = await alignOn(r.g, undefined, times)
+    const map = storage(r.g.device, 512 * 256 * 4)
+    const push = r.calls.push.bind(r.calls)
+    r.calls.push = (...lines) => {
+      for (const line of lines) if (line.startsWith('mapAsync ')) { most = Math.max(most, r.now() - before); before = r.now() }
+      return push(...lines)
+    }
+    const one = { m: IDENTITY_MATRIX, map, width: 512, factor: 1, cells: 512 * 256 }
+    await al.alignMany({ w: 512, h: 256, a: map, b: map }, [[one], [one]], 'translation', 0.02, 6)
+    al.destroy()
+    map.destroy()
+    expect(al.stats.steps).toBe(12)
+    // the other three quarters of that job
+    expect(most).toBeCloseTo(12, 6)
   })
 
   it('measures the rest of a new job after a cheap first quarter without GPU timestamps', async () => {

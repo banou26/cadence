@@ -24,7 +24,6 @@ import holdsWgsl from '../wgsl/holds.wgsl?raw'
 import ranges from '../wgsl/ranges.wgsl?raw'
 import selectWgsl from '../wgsl/select.wgsl?raw'
 import stillRgb from '../wgsl/still-rgb.wgsl?raw'
-import { SERIES, SERIES_MS } from '../link/measure.ts'
 import { CH, CW, finished, frontOf, GRID, kth, lastingOf, longOf, noiseOf, OFF, rankOf, SAMPLE } from './order.ts'
 import { AIM, CAP, learn, nextSubmit, packerFor, tell, wholeOf } from './submits.ts'
 import { kindsText, tapOn, tapSubmit } from '../stages.ts'
@@ -229,14 +228,13 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
     // Submits that leave before one wait: every band its own pass and pair of stamps, all the stamps in one staging, and
     // after them, with `ride`, the reads copied behind the last band. Without timestamps a band is measured by the wait
     // for its work, and the reads come as a submit without bands.
-    const send = async (submits: { bands: Band[], sum: number }[], ride: boolean) => {
+    const send = async (submits: { bands: Band[], n: number, sum: number }[], ride: boolean) => {
       const stampBytes = query ? 16 * submits.reduce((s, { bands }) => s + bands.length, 0) : 0
       const bytes = stampBytes + (ride ? total : 0)
       let staging: GPUBuffer | undefined
       let w0 = 0, off = 0
       try {
-        for (const [i, { bands }] of submits.entries()) {
-          const n = bands.length
+        for (const [i, { bands, n }] of submits.entries()) {
           if (bytes) await paced()
           const enc = device.createCommandEncoder()
           bands.forEach((b, j) => {
@@ -264,8 +262,9 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
         staging?.unmap()
         const between = (a: number, b: number) => (t[b]! >= t[a]! ? Number(t[b]! - t[a]!) / 1e6 : undefined)
         let at = 0
-        for (const [i, { bands, sum }] of submits.entries()) {
-          const n = bands.length, first = at, last = at + 2 * n - 1
+        const times: number[] = []
+        for (const [i, { bands, n, sum }] of submits.entries()) {
+          const first = at, last = at + 2 * n - 1
           at += 2 * n
           const readBytes = (query ? 16 * n : 0) + (ride && i === submits.length - 1 ? total : 0)
           if (!n) {
@@ -276,6 +275,7 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
           const ms = bands.map((b, j) => between(first + 2 * j, first + 2 * j + 1) ??
             (submits.length > 1 ? stats.perRow[units[b.unit]!.kind]! * b.rows : wall))
           const took = n > 1 ? between(first, last) ?? wall : ms[0]!
+          times.push(took)
           stats.timed++
           stats.bands += n
           stats.gpuMs += took
@@ -286,8 +286,8 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
           learn(stats.perRow, units, bands, ms)
           if (query) {
             whole(units, bands, ms, between(first, first + 1) !== undefined)
-            // Only the first submit left an idle queue. What a band reads behind others does not say that the card may pack.
-            if (!i) tell(packer, units, bands, ms, took, sum)
+            // Only the first submit left an idle queue. What a lone band reads behind others does not say that the card may pack.
+            if (!i || n > 1) tell(packer, units, bands, ms, took, sum)
           }
           if (tapOn()) {
             tapSubmit({
@@ -296,6 +296,7 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
             })
           }
         }
+        if (query) packer.flight.landed(submits, times)
         return data
       } finally {
         staging?.destroy()
@@ -305,23 +306,19 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
     let rode: ArrayBuffer | undefined
     while (at.unit < units.length) {
       // a card without timestamps never packs: its measure is the wall of a submit, which a pack would blur
-      const submits = [nextSubmit(units, stats.perRow, at, query ? packer.room() : 0, packer.units)]
-      if (query && packer.alone()) {
-        // A kind without a whole unit read is estimated at Infinity: its band goes alone.
-        let queued = submits[0]!.sum
-        while (submits.length < SERIES && !submits.at(-1)!.last) {
-          const s = nextSubmit(units, stats.perRow, submits.at(-1)!.next, 0, packer.units)
-          queued += s.sum
-          if (queued > SERIES_MS) break
-          submits.push(s)
-        }
+      const room = query ? packer.room() : 0
+      const submits = [nextSubmit(units, stats.perRow, at, room, packer.units)]
+      while (query && !submits.at(-1)!.last) {
+        const s = nextSubmit(units, stats.perRow, submits.at(-1)!.next, room, packer.units)
+        if (!packer.flight.fits(submits, s)) break
+        submits.push(s)
       }
       const { next, last } = submits.at(-1)!
       at = next
       rode = await send(submits, !!query && last)
     }
     stats.reads++
-    return rode ?? (await send([{ bands: [], sum: 0 }], true))!
+    return rode ?? (await send([{ bands: [], n: 0, sum: 0 }], true))!
   }
 
   const execute = async (units: Unit[], made: GPUBuffer[], reads: [GPUBuffer, number][]) => {

@@ -4,11 +4,11 @@
  * lighting's grids finished on the card, the plane of one bit a pixel); for each output, beside the engine's output of
  * it, the mask word (bad, ghost, apart, stuck, torn, carried, bare), the masks' counts, each maximum in a 15 x 15
  * window except apart, and the bare block's depth (cli._bare). The outputs go in batches, each read back by
- * one mapped read of the counts and optional reach in its last submit. For the sides actually filled,
- * a second pass measures the seams once per frame. Every row an output has on the card is `Own`;
- * `countsOf` makes moved.ts `Counts` of it. (Step 7) Each output's detail map into a ring of three, and at each change of
- * source frame the `dragged` call of the last three outputs (src/wgsl/drag.wgsl, src/gate/drag.ts): its (dragged, judged)
- * comes back with the output it closes on. */
+ * one mapped read of the counts and optional reach in its last submit. The edge bands of the sides that the motion says
+ * will be filled ride along, once per frame, and those of any other side that was filled follow. Every row an output has
+ * on the card is `Own`; `countsOf` makes moved.ts `Counts` of it. (Step 7) Each output's detail map into a ring of
+ * three, and at each change of source frame the `dragged` call of the last three outputs (src/wgsl/drag.wgsl,
+ * src/gate/drag.ts): its (dragged, judged) comes back with the output it closes on. */
 
 import type { Gpu, Pace } from '../device.ts'
 import type { Engine } from '../render/index.ts'
@@ -42,7 +42,7 @@ import { evidenceShader, tabTable } from './evidence.ts'
 import { carryAt, frameAt, frameWords, HOLDS, identityWords, IDENT, movingOf, needsMotionCheck, outputAt, outputWords, TAG, wordsOf } from './follows.ts'
 import { carriedAt, CARRY, carryWords, CELLS, holdsBefore, IDENTITY_AT, identityRecord, jobAt, jobRecords, leadReading, othersOf, plainSides, planWords, recordAt, sidesOf, weightAt } from './holds.ts'
 import { CH, CW, GRID, meanOf, OFF } from './order.ts'
-import { bandsOf, BAND_WORDS, filledPieces, matchOf, readBands, REACH_WORDS } from './seam.ts'
+import { bandsOf, BAND_WORDS, filledPieces, foreseen, matchOf, readBands, REACH_WORDS } from './seam.ts'
 import { seamOn, seamPipes } from './seam-card.ts'
 import { AIM, FIRST } from './submits.ts'
 
@@ -72,13 +72,12 @@ export const holdWordsAt = (job: number) => MOST_OUTPUTS * RESULT_WORDS + job * 
  * results. */
 export const callWordsAt = (call: number) => holdWordsAt(MOST_HOLDS) + call * CALL_WORDS
 export const RESULTS = callWordsAt(MOST_CALLS)
-/** Shared storage in bytes for the output counts and reach, then up to four sides of every neighbouring frame. */
-export const resultsSize = (seam = false) => 4 * (seam
-  ? Math.max(RESULTS + MOST_OUTPUTS * REACH_WORDS, MOST_OUTPUTS * 2 * FAR * 4 * BAND_WORDS)
-  : RESULTS)
+/** The bytes of the outputs' counts and reach, and of the edge bands: up to four sides of every neighbouring frame. */
+export const resultsSize = (seam = false) => 4 * (RESULTS + (seam ? MOST_OUTPUTS * REACH_WORDS : 0))
+export const bandsSize = 4 * MOST_OUTPUTS * 2 * FAR * 4 * BAND_WORDS
 const BANDS_PER_PIECE = 8
 /** The pieces one submit holds at most (the query set's 2 x PIECES stamps), and the uniform's entries (a piece may take
- * two for a proof's frame copies or the phases of a drag check). */
+ * two for a proof's frame copies or the phases of a drag check; an edge band takes two). */
 export const PIECES = 512
 const ENTRIES_MOST = 2 * PIECES
 /** One band's entry of the gate's uniform, at a dynamic offset (WebGPU's default alignment). */
@@ -149,10 +148,10 @@ export type Moving = readonly [number, number]
  * the shot's moving tracks for a pass of BY_TRACKS. A proof's unit (before the output it serves): `hold` its index in
  * the batch's proofs, `side` its neighbour (0 n - 1, 1 n + 1), `first` its band while unmeasured (the cells: 4 cell rows
  * of 40). (Step 7) The detail of an output: DETAIL_ROWS rows; a `dragged` call: its TILES tiles as rows, `most` of them a
- * piece (the tiles whose spectra the card holds at once). */
+ * piece (the tiles whose spectra the card holds at once). Edge bands: `pairs`, one a row. */
 export type Unit = {
   kind: Kind, output: number, rows: number, job: boolean, moving?: Moving, selective?: boolean
-  hold?: number, side?: number, first?: number, most?: number
+  hold?: number, side?: number, first?: number, most?: number, pairs?: Pair[]
 }
 /** A proof as the planner lays it out: its index in the batch, its present sides (sidesOf), whether the lead's step to
  * each is a translation (plainSides: warpColumns then follows warpRows). */
@@ -184,10 +183,11 @@ export const keyOf = (u: Pick<Unit, 'kind' | 'moving' | 'selective'>) =>
  * the 5090 where the next read under 1, and as the slowest ever it held every later batch to one output. */
 export const RECENT = 16
 /** The submit's bounds: `aim` ms, `slots` engine jobs (the engine's plan slots: every job written before its submit
- * needs its own), `cap` pieces (the query set's stamps), and `band` the most rows of a pass's piece (H in play, where
- * the aim alone cuts a pass; a test cuts every pass at band edges with fewer, since a measured pass runs whole on both
- * adapters and only the first output's first bands would ever cross one). `lone`: the outputs of a batch at most where
- * every piece goes alone: one without the card's clock, which sends nothing while a piece is on its way. */
+ * needs its own), `cap` pieces (the query set's stamps, and the uniform's entries: each edge band counts as one), and
+ * `band` the most rows of a pass's piece (H in play, where the aim alone cuts a pass; a test cuts every pass at band
+ * edges with fewer, since a measured pass runs whole on both adapters and only the first output's first bands would ever
+ * cross one). `lone`: the outputs of a batch at most where every piece goes alone: one without the card's clock, which
+ * sends nothing while a piece is on its way. */
 export type Room = { aim: number, slots: number, cap: number, band?: number, lone?: number }
 
 /** A proof's units, for output `output`: per side, the frames copied, the lead's warp of the neighbour (rows, then
@@ -310,11 +310,12 @@ export const nextSubmit = (units: Unit[], at: At, costs: Costs, room: Room) => {
   const together = packs(costs)
   const pieces: Piece[] = []
   const pack = packOf()
-  let { unit, y0 } = at, jobs = 0
+  let { unit, y0 } = at, jobs = 0, held = 0
   while (unit < units.length) {
     const u = units[unit]!
     const rows = spanOf(u, y0, costs, room.aim, room.band), est = estOf(u, rows, costs)
-    if (pieces.length && (!together || pack.with(est) > room.aim || jobs + (u.job ? 1 : 0) > room.slots || pieces.length >= room.cap)) break
+    held += u.kind === 'seam' ? rows : 1
+    if (pieces.length && (!together || pack.with(est) > room.aim || jobs + (u.job ? 1 : 0) > room.slots || held > room.cap)) break
     pieces.push({ unit, y0, rows, est: est.most })
     pack.add(est)
     jobs += u.job ? 1 : 0
@@ -506,7 +507,7 @@ const proofSizes = (tab: boolean, others: number) => {
  * `gateOn`'s (an attempt's card always makes them). */
 export const cardBytes = (o: { timestamps: boolean, moving: number, proof?: { tab: boolean, others: number }, drags?: boolean, seam?: boolean }) => {
   const sum = (x: Record<string, number>) => Object.values(x).reduce((s, v) => s + v, 0)
-  return 2 * W * H * 4 + resultsSize(o.seam) + ENTRIES_MOST * ENTRY + (o.timestamps ? 16 * PIECES : 0)
+  return 2 * W * H * 4 + resultsSize(o.seam) + (o.seam ? bandsSize : 0) + ENTRIES_MOST * ENTRY + (o.timestamps ? 16 * PIECES : 0)
     + wordsOf(Math.max(1, o.moving)) * 4 + (o.proof ? sum(proofSizes(o.proof.tab, o.proof.others)) : 0) + (o.drags === false ? 0 : sum(dragSizes()))
 }
 
@@ -556,12 +557,13 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
   // also the dilation's rows between a frame's follows and its outputs
   const sums = device.createBuffer({ size: W * H * 4, usage })
   const results = device.createBuffer({ size: resultsSize(opt.seam !== undefined), usage })
+  const bands = opt.seam && device.createBuffer({ size: bandsSize, usage })
   const params = device.createBuffer({ size: ENTRIES_MOST * ENTRY, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const query = g.timestamps ? device.createQuerySet({ type: 'timestamp', count: 2 * PIECES }) : undefined
   const resolved = query && device.createBuffer({ size: 16 * PIECES, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC })
-  const owned = [mask, sums, results, params, ...(resolved ? [resolved] : [])]
+  const owned = [mask, sums, results, params, ...(bands ? [bands] : []), ...(resolved ? [resolved] : [])]
   const search = opt.seam === 'full'
-  const seam = opt.seam ? await seamOn(device, e, params, results, ENTRY, search, opt.readingsOnly).catch((err) => {
+  const seam = bands ? await seamOn(device, e, params, bands, ENTRY, search, opt.readingsOnly).catch((err) => {
     owned.forEach((b) => b.destroy())
     query?.destroy()
     throw err
@@ -791,7 +793,11 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
     let data: ArrayBuffer | undefined
     const previous = was?.shot === shot && was.n === base + outputs[0]!.plan.n
       && was.lead === lead && was.base === base && was.tau === tau ? was.bands : []
-    let fills: Fill[][] = [], pairs: Pair[] = [], readings = previous
+    let fills: Fill[][] = [], readings = previous
+    const plans = candidates.slice(0, count).map((o) => o.plan)
+    const measure = (pairs: Pair[]) => { if (pairs.length) units.push({ kind: 'seam', output: 0, job: false, rows: pairs.length, first: 1, most: BANDS_PER_PIECE, pairs }) }
+    // Most bands are known before the outputs' reach is.
+    if (seam) measure(bandsOf(plans, plans.map(foreseen), previous))
     const holdTable = () => pr!.table ?? e.sides.table
     // a proof's pass: its uniform (evidence.wgsl U) at `entries`, its bind group, its dispatch
     const holdPass = (pass: GPUComputePassEncoder, u: Unit, p: Piece, entry: () => number) => {
@@ -952,7 +958,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
     }
     // On a card that takes every piece alone, a few submits are on their way at once, and only the oldest is waited for:
     // the card has work while the browser reports.
-    type Sent = { s: ReturnType<typeof nextSubmit>, staging: GPUBuffer, left: number, stampBytes: number, readBytes: number, end: boolean, measuring: boolean, est: number, back: ReturnType<typeof mapForRead> }
+    type Sent = { s: ReturnType<typeof nextSubmit>, staging: GPUBuffer, left: number, stampBytes: number, end: boolean, est: number, back: ReturnType<typeof mapForRead> }
     const sent: Sent[] = []
     let came = 0
     // The film's word against the attempt, or a failed read, can come with a later answer while the oldest still waits.
@@ -964,16 +970,15 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
       if (!query || sent.length === SERIES || packs(costs)) return false
       return sent.reduce((ms, x) => ms + x.est, 0) + nextSubmit(units, at, costs, room).pieces[0]!.est <= SERIES_MS
     }
+    // what the last submit reads: the outputs' words, and those of the bands after them
+    const bytes = 4 * (RESULTS + (seam ? count * REACH_WORDS : 0))
     const send = async () => {
-      const measuring = units[at.unit]!.kind === 'seam'
-      const bytes = 4 * (measuring ? pairs.length * BAND_WORDS : RESULTS + (seam ? count * REACH_WORDS : 0))
-      const cap = ENTRIES_MOST / (2 * BANDS_PER_PIECE)
-      const s = nextSubmit(units, at, costs, measuring ? { ...room, cap } : room)
+      const s = nextSubmit(units, at, costs, room)
       const end = s.next.unit >= units.length
       await opt.pace?.()
       const enc = device.createCommandEncoder()
       // the results, and the cells (a cell pass that did not run reads 0 there: cellsCheck)
-      if ((at.unit === 0 || measuring) && at.y0 === 0) enc.clearBuffer(results, 0, bytes)
+      if (at.unit === 0 && at.y0 === 0) enc.clearBuffer(results, 0, bytes)
       if (pr && at.unit === 0 && at.y0 === 0) enc.clearBuffer(pr.cells)
       let entries = 0
       const entry = () => {
@@ -985,9 +990,10 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
         const o = outputs[u.output]!
         const n = o.plan.n
         stats.encoded[u.kind] = (stats.encoded[u.kind] ?? 0) + 1
+        if (u.pairs && !p.y0) enc.clearBuffer(bands!, 0, 4 * u.rows * BAND_WORDS)
         const pass = enc.beginComputePass(query ? { timestampWrites: { querySet: query, beginningOfPassWriteIndex: 2 * i, endOfPassWriteIndex: 2 * i + 1 } } : undefined)
-        if (u.kind === 'seam') {
-          for (let j = p.y0; j < p.y0 + p.rows; j++) seam!(pass, pairs[j]!, j, shot.tracks[lead]!, o.tau, base, words, entry)
+        if (u.pairs) {
+          for (let j = p.y0; j < p.y0 + p.rows; j++) seam!(pass, u.pairs[j]!, j, shot.tracks[lead]!, o.tau, base, words, entry)
         } else if (u.hold !== undefined) {
           holdPass(pass, u, p, entry)
         } else if (u.kind === 'drag') {
@@ -1081,23 +1087,25 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
       if (entries) device.queue.writeBuffer(params, 0, words, 0, entries * ENTRY / 4)
       const n = s.pieces.length
       const stampBytes = query ? 16 * n : 0
-      const readBytes = end ? bytes : 0
+      const pairs = end && units.at(-1)!.pairs || []
+      const readBytes = end ? bytes + 4 * pairs.length * BAND_WORDS : 0
       const staging = device.createBuffer({ size: Math.max(16, stampBytes + readBytes), usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
       if (query) {
         enc.resolveQuerySet(query, 0, 2 * n, resolved!, 0)
         enc.copyBufferToBuffer(resolved!, 0, staging, 0, stampBytes)
       }
-      if (end) enc.copyBufferToBuffer(results, 0, staging, stampBytes, readBytes)
+      if (end) enc.copyBufferToBuffer(results, 0, staging, stampBytes, bytes)
+      if (pairs.length) enc.copyBufferToBuffer(bands!, 0, staging, stampBytes + bytes, readBytes - bytes)
       const left = performance.now()
       device.queue.submit([enc.finish()])
       stats.submits++
       const est = s.pieces.reduce((sum, p) => sum + p.est, 0)
       const back = mapForRead(device, staging, opt.pace)
       back.catch(failed.reject)
-      sent.push({ s, staging, left, stampBytes, readBytes, end, measuring, est, back })
+      sent.push({ s, staging, left, stampBytes, end, est, back })
       at = s.next
     }
-    const take = async ({ s, staging, left, stampBytes, readBytes, end, measuring, back }: Sent) => {
+    const take = async ({ s, staging, left, stampBytes, end, back }: Sent) => {
       const { data: got, ready } = await Promise.race([back, failed.promise]), n = s.pieces.length
       const wall = ready - Math.max(left, came)
       came = ready
@@ -1116,20 +1124,17 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
         stats.pieces[kind] = (stats.pieces[kind] ?? 0) + 1
         stats.longestOf[kind] = Math.max(stats.longestOf[kind] ?? 0, ms)
       })
-      if (end && measuring) {
-        readings = [...previous, ...readBands(pairs, new Float32Array(got, stampBytes, readBytes / 4), search, opt.readingsOnly ? tau * 255 : 0)]
-      } else if (end) {
+      if (end) {
         // Only the counts must survive unmapping while the seam checks run.
         data = got.slice(stampBytes, stampBytes + 4 * RESULTS)
         if (seam) {
-          const r = new Uint32Array(got, stampBytes, readBytes / 4)
-          const plans = candidates.slice(0, count).map((o) => o.plan)
+          const r = new Uint32Array(got, stampBytes, bytes / 4)
           fills = plans.map((plan, k) => {
             const offset = RESULTS + k * REACH_WORDS
             return filledPieces(plan, r.subarray(offset, offset + REACH_WORDS), r[k * RESULT_WORDS + SEAM_REACH]!)
           })
-          pairs = bandsOf(plans, fills, previous)
-          if (pairs.length) units.push({ kind: 'seam', output: 0, job: false, rows: pairs.length, first: 1, most: BANDS_PER_PIECE })
+          readings = [...readings, ...readBands(units.at(-1)!.pairs ?? [], new Float32Array(got, stampBytes + bytes), search, opt.readingsOnly ? tau * 255 : 0, bandsOf(plans, fills))]
+          measure(bandsOf(plans, fills, readings))
         }
       }
       staging.destroy()
@@ -1204,7 +1209,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
     }
     lastCalls = calls.map((i, c) => ({ output: i, call: c }))
     stats.calls += calls.length
-    stats.seams += pairs.length
+    stats.seams += units.reduce((sum, u) => sum + (u.pairs?.length ?? 0), 0)
     stats.proofs += jobs.length
     stats.batches++
     stats.outputs += count

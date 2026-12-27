@@ -1,4 +1,4 @@
-import type { Plan } from '../render/host.ts'
+import type { Move, Plan } from '../render/host.ts'
 import type { Matrix } from '../record/track.ts'
 import type { Piece } from './policy.ts'
 
@@ -47,17 +47,42 @@ export const filledPieces = (plan: Plan, reach: Uint32Array, expected: number): 
   return pieces
 }
 
+/** What the card will most likely fill an output's border from: at each corner and the middle of each side, from the
+ * picture outwards, the first frame in order that shows more than those before it, unless that side keeps its own edge.
+ * The card can still refuse a frame, and the last pixels of a side can need another one. Only the reach it counts says. */
+export const foreseen = ({ lead, own, candidates }: Plan): Pick<Fill, 'm' | 'side'>[] => {
+  const pastOf = ({ r }: Move, x: number, y: number) => {
+    const z = r[6]! * x + r[7]! * y + r[8]!, sx = (r[0]! * x + r[1]! * y + r[2]!) / z, sy = (r[3]! * x + r[4]! * y + r[5]!) / z
+    return [-sx, sx - (W - 1), -sy, sy - (H - 1)].map((v) => v - 1e-6)
+  }
+  const out: Pick<Fill, 'm' | 'side'>[] = []
+  for (const x of [0, W >> 1, W - 1]) for (const y of [0, H >> 1, H - 1]) {
+    const past = pastOf(lead, x, y), side = SIDES.reduce((best, s) => past[s]! > past[best]! ? s : best)
+    // whole pixels still bare from the edge on
+    let bare = own >> side & 1 ? 0 : Math.ceil(past[side]!)
+    for (const { m, move } of candidates) {
+      if (bare <= 0) break
+      const other = pastOf(move, x, y)
+      if (Math.ceil(other[side]!) >= bare || other.some((v, s) => v > 0 && s >> 1 !== side >> 1)) continue
+      bare = Math.ceil(other[side]!)
+      out.push({ m, side })
+    }
+  }
+  return out
+}
+
+const keyOf = (p: Pair) => p.n * REACH_WORDS + pairAt(p.n, p.m, p.side)
+
 /** A side of frame m placed against n has the same reading at every instant. Request it only once,
  * even when another output of the same frame was in the previous batch. */
-export const bandsOf = (plans: readonly Plan[], fills: readonly Fill[][], kept: readonly Pair[] = []): Pair[] => {
-  const key = (p: Pair) => p.n * REACH_WORDS + pairAt(p.n, p.m, p.side)
-  const seen = new Set(kept.map(key))
+export const bandsOf = (plans: readonly Plan[], fills: readonly Pick<Fill, 'm' | 'side'>[][], kept: readonly Pair[] = []): Pair[] => {
+  const seen = new Set(kept.map(keyOf))
   const pairs: Pair[] = []
   fills.forEach((pieces, i) => {
     for (const { m, side } of pieces) {
       const p = { n: plans[i]!.n, m, side }
-      if (seen.has(key(p))) continue
-      seen.add(key(p))
+      if (seen.has(keyOf(p))) continue
+      seen.add(keyOf(p))
       pairs.push(p)
     }
   })
@@ -108,10 +133,12 @@ export const seamCutoff = (tau: number) => f32(SEEN * tau - 0.001)
 export const BAND_WORDS = 4 * PIECES_PER_SIDE
 export type Reading = Pair & { pieces: Pick<Piece, 'mismatch' | 'reading' | 'searched'>[] }
 
-/** A live search can omit a fit only when its rounded mismatch cannot affect any setting.
- * Diagnostics omit the noise limit in codes and require a full result for each piece. */
-export const readBands = (pairs: readonly Pair[], words: Float32Array, searched: boolean, tau = 0): Reading[] =>
-  pairs.map((pair, i) => {
+/** The readings of those of `pairs` that are `wanted`. A live search can omit a fit only when its rounded mismatch
+ * cannot affect any setting. Diagnostics omit the noise limit in codes and require a full result for each piece. */
+export const readBands = (pairs: readonly Pair[], words: Float32Array, searched: boolean, tau = 0, wanted = pairs): Reading[] => {
+  const keys = new Set(wanted.map(keyOf))
+  return pairs.flatMap((pair, i) => {
+    if (!keys.has(keyOf(pair))) return []
     const pieces = startsOf(pair.side).map((_, j) => {
       const index = i * PIECES_PER_SIDE + j, at = 4 * index
       if (words[at + 3] !== index + 1) throw new Error(`gate: seam piece ${index} unwritten`)
@@ -125,8 +152,9 @@ export const readBands = (pairs: readonly Pair[], words: Float32Array, searched:
       }
       return { mismatch, reading: shift < 0 ? null : Number(pyFixed(shift, 4)), searched }
     })
-    return { ...pair, pieces }
+    return [{ ...pair, pieces }]
   })
+}
 
 /** Join the depth of one output's fill with the reading shared by every output of frame n. */
 export const matchOf = (readings: readonly Reading[], n: number, p: Fill): Fill & Piece => {

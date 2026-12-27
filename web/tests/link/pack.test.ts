@@ -5,17 +5,27 @@ import { STEP } from '../../src/pace.ts'
 
 describe('the submits that share a wait', () => {
   const unit = (sum: number) => ({ n: 1, sum }), pack = (sum: number) => ({ n: 3, sum })
-  it('lets the first of a kind and one without an estimate go alone', () => {
+  it('lets the first pack and a submit without an estimate go alone', () => {
     const flight = flightOf()
     expect(flight.fits([], pack(0.1))).toBe(false)
-    flight.landed([pack(1), unit(Infinity)], [1, 1])
+    // what single units take says nothing of packs
+    flight.landed([unit(4), unit(Infinity)], [1, 1])
+    expect(flight.fits([unit(1)], pack(1))).toBe(false)
+    flight.landed([pack(1), pack(Infinity)], [1, 1])
     expect(flight.fits([pack(1)], pack(1))).toBe(true)
-    // what packs take says nothing of single units
-    expect(flight.fits([pack(1)], unit(1))).toBe(false)
-    flight.landed([unit(4)], [1])
     expect(flight.fits([pack(1)], unit(1))).toBe(true)
     expect(flight.fits([pack(1)], unit(Infinity))).toBe(false)
     expect(flight.fits([unit(Infinity)], pack(1))).toBe(false)
+  })
+  it('counts a single unit at its estimate from the first one on, and at more where the last ones took more', () => {
+    const flight = flightOf()
+    const fit = (ms: number) => flight.fits([unit(ms / 2)], unit(ms / 2))
+    expect([fit(12), fit(12.1)]).toEqual([true, false])
+    // short ones do not make room for another kind's long ones
+    flight.landed([unit(5), unit(5)], [0.1, 0.1])
+    expect([fit(12), fit(12.1)]).toEqual([true, false])
+    flight.landed([unit(5), unit(5)], [10 - STEP, 0.1])
+    expect([fit(6), fit(6.1)]).toEqual([true, false])
   })
   it('prices a submit at the worst of the last ones, or half of the price before, within 12 ms and 16 of them', () => {
     const flight = flightOf()

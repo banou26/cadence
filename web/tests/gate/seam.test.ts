@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vite-plus/test'
 
+import type { Matrix } from '../../src/record/track.ts'
+
 import { H, W } from '../../src/host.ts'
 import { edgeOf } from '../../src/gate/policy.ts'
-import { areasOf, bandsOf, filledPieces, gaussian, matchOf, pairAt, REACH_WORDS, readBands, startsOf } from '../../src/gate/seam.ts'
+import { areasOf, bandsOf, filledPieces, foreseen, gaussian, matchOf, pairAt, REACH_WORDS, readBands, startsOf } from '../../src/gate/seam.ts'
 import { packReadings } from '../../src/record/readings.ts'
+import { moveOf } from '../../src/render/host.ts'
 import { translation } from '../render/plans.ts'
 
 describe('the pieces of frame n that a fill reaches', () => {
@@ -57,6 +60,40 @@ describe('the pieces of frame n that a fill reaches', () => {
   })
 })
 
+describe('the bands that a plan will need', () => {
+  const by = (dx: number, dy: number): Matrix => [1, 0, dx, 0, 1, dy, 0, 0, 1]
+  /** The [frame, side] pairs foreseen for a lead read through `a` and the frames around it, in their order. */
+  const pairs = (a: Matrix, others: [m: number, a: Matrix][], own = 0) => {
+    const plan = { ...translation(6), own, lead: moveOf(a), candidates: others.map(([m, b]) => ({ m, move: moveOf(b), judge: moveOf(b) })) }
+    return bandsOf([plan], [foreseen(plan)]).map(({ m, side }) => [m, side]).toSorted(([m, side], [n, other]) => side! - other! || m! - n!)
+  }
+
+  it('takes frame after frame while each shows more of a side, up to one that shows it all', () => {
+    for (const [side, move] of [(d: number) => by(-d, 0), (d: number) => by(d, 0), (d: number) => by(0, -d), (d: number) => by(0, d)].entries()) {
+      expect(pairs(move(20), [[7, move(12)], [5, move(28)], [8, move(12)], [9, move(4)], [10, move(-4)], [11, move(-12)]])).toEqual([[7, side], [9, side], [10, side]])
+    }
+    expect(pairs(by(3.25, -2.5), [[7, by(1.5, 0)], [5, by(-4, -2)]])).toEqual([[5, 1], [7, 1], [7, 2]])
+  })
+
+  it('needs none where the picture covers the output, give or take its rounding, or the side keeps its own edge', () => {
+    expect(pairs(by(0, 0), [[7, by(-3, 0)]])).toEqual([])
+    expect(pairs(by(1e-9, -1e-9), [[7, by(0, 0)]])).toEqual([])
+    expect(pairs(by(20, -8), [[7, by(0, 0)]])).toEqual([[7, 1], [7, 2]])
+    expect(pairs(by(20, -8), [[7, by(0, 0)]], 1 << 1)).toEqual([[7, 2]])
+  })
+
+  it('follows the corners of a turned picture, each to a frame that has that place', () => {
+    const lean = 0.02, turned: Matrix = [1, lean, -lean * H / 2, 0, 1, 0, 0, 0, 1]
+    // the lower right corner lies below frame 7
+    expect(pairs(turned, [[7, by(0, 3)], [8, by(0, 0)]])).toEqual([[7, 0], [8, 1]])
+  })
+
+  it('finds a frame that shows only the middle of a side', () => {
+    const near: Matrix = [1.01, 0, -0.01 * (W - 1), 0, 1.01, -0.01 * (H - 1) / 2, 0, 0, 1]
+    expect(pairs(by(30, 0), [[7, near], [8, by(0, 0)]])).toEqual([[7, 1], [8, 1]])
+  })
+})
+
 describe('the side of m placed against n', () => {
   it('blur covers the band, its bilinear neighbours and the outer sample of the last step, before a perspective turn', () => {
     const a = [1.06, 0.09, 24, 0.02, 0.96, 7, 0.00001, 0.00002, 1]
@@ -90,7 +127,7 @@ describe('the side of m placed against n', () => {
 
   it('a full search must finish every piece and can only return a shift with half the piece covered', () => {
     const p = [{ n: 4, m: 3, side: 1 as const }]
-    const words = new Float32Array(30 * 4)
+    const words = new Float32Array(60 * 4)
     for (let j = 0; j < 17; j++) words.set([3.7894, 1.07896, 512, j + 1], 4 * j)
     expect(readBands(p, words, true)[0]!.pieces[0]).toEqual({ reading: 1.079, mismatch: 3.789, searched: true })
     expect(() => readBands(p, words, false)).toThrow('reading')
@@ -100,6 +137,10 @@ describe('the side of m placed against n', () => {
     expect(readBands(p, words, true)[0]!.pieces[0]!.reading).toBeNull()
     words[4 * 16 + 3] = -17
     expect(() => readBands(p, words, true)).toThrow('piece 16 unwritten')
+    // a band that nothing asks for is not read, and does not move the others
+    const other = { ...p[0]!, m: 5 }
+    for (let j = 30; j < 47; j++) words.set([2.5, -1, 1024, j + 1], 4 * j)
+    expect(readBands([...p, other], words, true, 0, [other]).map(({ m, pieces }) => [m, pieces.length, pieces[0]!.mismatch])).toEqual([[5, 17, 2.5]])
   })
 
   it('omits only shifts below the noise margin in a live search, at every edge depth', () => {

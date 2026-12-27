@@ -4,7 +4,7 @@ import type { Costs, Unit } from '../../src/gate/card.ts'
 import type { Shot } from '../../src/gate/follows.ts'
 import type { Plan } from '../../src/render/host.ts'
 
-import { batchOf, BLOCK_DEPTH, BLOCK_DONE, BOXED, callWordsAt, cardBytes, COUNT, countsOf, DETAIL, DONE, estOf, gateOn, HOLD_WORDS, holdWordsAt, keyOf, learn, MASK, MOST, MOST_HOLDS, LONE_OUTPUTS, MOST_OUTPUTS, nextSubmit, ownOf, packs, PASSES, PIECES, pricedAt, RECENT, RESULT_WORDS, RESULTS, resultsSize, SEAM_REACH, spanOf, TAGGED, UNLAYERED, unitsOf } from '../../src/gate/card.ts'
+import { bandsSize, batchOf, BLOCK_DEPTH, BLOCK_DONE, BOXED, callWordsAt, cardBytes, COUNT, countsOf, DETAIL, DONE, estOf, gateOn, HOLD_WORDS, holdWordsAt, keyOf, learn, MASK, MOST, MOST_HOLDS, LONE_OUTPUTS, MOST_OUTPUTS, nextSubmit, ownOf, packs, PASSES, PIECES, pricedAt, RECENT, RESULT_WORDS, RESULTS, resultsSize, SEAM_REACH, spanOf, TAGGED, UNLAYERED, unitsOf } from '../../src/gate/card.ts'
 import { windowMost } from '../../harness/windows.ts'
 import { wordsOf } from '../../src/gate/follows.ts'
 import { pairAt, REACH_WORDS } from '../../src/gate/seam.ts'
@@ -302,6 +302,9 @@ describe('the batch planner', () => {
     // five pieces an output: its job and its four passes
     expect(batchOf(units, tiny, { ...room, cap: 20 })).toBe(4)
     expect(batchOf(units, tiny, { aim: 1000, slots: 1000, cap: 1000 })).toBe(MOST_OUTPUTS)
+    // an edge band takes as many of the uniform's entries as a piece
+    const bands: Unit = { kind: 'seam', output: 0, job: false, rows: 100, first: 1, most: 8 }
+    expect(nextSubmit([...units.slice(0, 5), bands], { unit: 0, y0: 0 }, { ...tiny, seam: { rows: 8, ms: 0 } }, { ...room, cap: 29 }).next).toEqual({ unit: 5, y0: 24 })
   })
 
   it('a card that does not pack (a whole masks pass over PACK_UNIT): one output a batch, one piece a submit', () => {
@@ -1111,7 +1114,8 @@ const card = async (slots = 32, band?: number, costs?: Costs, drags = false, sea
   const c = await gateOn(r.g, e, { band, ...(costs && { costs }), drags, seam: seam ? 'unsearched' : undefined, readingsOnly })
   const results = buffers.slice(before).find((b) => b.size === resultsSize(seam))!
   const words = new Uint32Array(results.getMappedRange())
-  return { ...r, e, c, words }
+  const bands = new Float32Array(buffers.slice(before).find((b) => b.size === bandsSize)?.getMappedRange() ?? new ArrayBuffer(0))
+  return { ...r, e, c, words, bands }
 }
 
 describe('the card on a made-up device', () => {
@@ -1350,62 +1354,104 @@ describe('the card on a made-up device', () => {
     expect(tables.size).toBe(1)
   })
 
-  it('only asks for filled pairs and reuses the band across batches of the same frame', async () => {
-    const { c, words, device, calls } = await card(32, undefined, measured(), false, true)
-    const submit = device.queue.submit.bind(device.queue)
-    let last = calls.length, seams = 0
-    const label = `  setPipeline #${ids(calls).get('seamMismatch')}`
-    device.queue.submit = (commands) => {
-      const count = calls.slice(last).filter((x) => x === label).length
-      last = calls.length
-      if (count) {
-        seams += count
-        words.fill(0)
-        const values = new Float32Array(words.buffer)
-        for (let i = 0; i < count * 30; i++) values.set([5.125, -1, 1024, i + 1], 4 * i)
-      }
-      submit(commands)
+  /** A card that measures edges, and the bands it was asked for so far. Every reading a submit brings back is `miss`. */
+  const edged = async () => {
+    const r = await card(32, undefined, { ...measured(), seam: { rows: 8, ms: 0.5 } }, false, true)
+    const label = `  setPipeline #${ids(r.calls).get('seamMismatch')}`
+    const answer = (miss: number) => { for (let i = 0; i < 8 * 30; i++) r.bands.set([miss, -1, 1024, i + 1], 4 * i) }
+    answer(5.125)
+    const [, own] = r.calls.find((x) => x.startsWith('createBuffer ') && x.split(' ')[2] === String(bandsSize))!.split(' ')
+    return {
+      ...r, answer, asked: () => r.calls.filter((x) => x === label).length,
+      /** The bytes cleared for each unit of bands. */
+      cleared: () => r.calls.filter((x) => x.startsWith(`clearBuffer ${own} 0 `)).map((x) => Number(x.split(' ')[3])),
+      /** The pairs the outputs of frame 5 were filled from, each at its side's piece 16. */
+      set: (fresh: boolean[], pairs: [m: number, side: 0 | 1 | 2 | 3][]) => {
+        r.words.fill(0)
+        fill(r.words, fresh)
+        fresh.forEach((_, i) => {
+          r.words[SEAM_REACH + i * RESULT_WORDS] = pairs.length
+          for (const [m, side] of pairs) r.words[RESULTS + i * REACH_WORDS + pairAt(5, m, side) + 16] = 8 + i
+        })
+      },
     }
-    const set = (fresh: boolean[], take: boolean) => {
-      words.fill(0)
-      fill(words, fresh)
-      if (take) fresh.forEach((_, i) => {
-        words[SEAM_REACH + i * RESULT_WORDS] = 1
-        words[RESULTS + i * REACH_WORDS + pairAt(5, 6, 1) + 16] = 8 + i
-      })
-    }
-    const first = job(translation(5))
-    set([true, false], true)
-    const got = await c.batch([first, first])
-    const want = { m: 6, side: 1, start: 1016, depth: 8, reading: null, mismatch: 5.125, searched: false }
-    expect(got.map((o) => o.pieces)).toEqual([[want], [{ ...want, depth: 9 }]])
-    expect([seams, c.stats.submits, c.stats.seams]).toEqual([1, 2, 1])
-    set([false], true)
-    expect((await c.batch([first]))[0]!.pieces).toEqual([want])
-    expect([seams, c.stats.submits]).toEqual([1, 3])
+  }
+  const want = { m: 6, side: 1, start: 1016, depth: 8, reading: null, mismatch: 5.125, searched: false }
+
+  it('measures the bands that a move will need in the outputs\' own submit, once for all batches of a frame', async () => {
+    const { c, set, asked } = await edged()
+    const first = job(translation(5)), both: [number, 1 | 2][] = [[6, 1], [6, 2]]
+    set([true, false], both)
+    const pieces = (depth: number) => [{ ...want, depth }, { ...want, side: 2, start: 1024, depth }]
+    expect((await c.batch([first, first])).map((o) => o.pieces)).toEqual([pieces(8), pieces(9)])
+    expect([asked(), c.stats.submits, c.stats.seams]).toEqual([2, 1, 2])
+    set([false], both)
+    expect((await c.batch([first]))[0]!.pieces).toEqual(pieces(8))
+    expect([asked(), c.stats.submits, c.stats.seams]).toEqual([2, 2, 2])
     c.forget()
-    set([true], true)
+    set([true], both)
     await c.batch([first])
-    expect(seams).toBe(2)
-    set([true], true)
+    expect(asked()).toBe(4)
+    set([true], both)
     await c.batch([{ ...first, shot: { ...first.shot } }])
-    expect(seams).toBe(3)
-    set([true], true)
+    expect(asked()).toBe(6)
+    set([true], both)
     await c.batch([first])
     // The source is unchanged but the noise threshold used to compute follows has changed.
     const prepared = c.stats.encoded.prepare
     const followed = c.stats.encoded.follows!
-    set([true], true)
+    set([true], both)
     await c.batch([{ ...first, tau: 0.02 }])
     expect(c.stats.encoded.prepare).toBe(prepared)
     expect(c.stats.encoded.follows).toBeGreaterThan(followed)
-    expect(seams).toBe(5)
-    set([true], false)
-    expect((await c.batch([first]))[0]!.pieces).toEqual([])
-    expect(seams).toBe(5)
+    expect([asked(), c.stats.submits]).toEqual([10, 6])
     await expect(c.batch([first, { ...first, tau: 0.02 }])).rejects.toThrow('one lead, base and noise level')
     expect(c.bytes).toBe(cardBytes({ timestamps: true, moving: 1, drags: false, seam: true }))
-    expect(resultsSize(true)).toBeLessThan(3 * 1024 * 1024)
+    expect(resultsSize(true) + bandsSize).toBeLessThan(4 * 1024 * 1024)
+  })
+
+  it('asks after the outputs for a band that was not foreseen, and keeps both', async () => {
+    const { c, device, set, asked, answer, cleared } = await edged()
+    const submit = device.queue.submit.bind(device.queue)
+    device.queue.submit = (commands) => {
+      submit(commands)
+      answer(6.25)
+    }
+    const other = { ...want, m: 4, side: 0, mismatch: 6.25 }
+    set([true], [[6, 1], [4, 0]])
+    expect((await c.batch([job(translation(5))]))[0]!.pieces).toEqual([other, want])
+    expect([asked(), c.stats.submits, c.stats.seams]).toEqual([3, 2, 3])
+    // only the band above the picture is still unread
+    set([false], [[6, 1], [4, 0]])
+    expect((await c.batch([job(translation(5))]))[0]!.pieces).toEqual([other, want])
+    expect([asked(), c.stats.submits]).toEqual([4, 3])
+    expect(cleared()).toEqual([960, 480, 480])
+  })
+
+  it('clears the words of a batch\'s bands once, however many pieces measure them', async () => {
+    const { c, words, asked, cleared } = await edged()
+    fill(words, [true, true, true, true, true])
+    await c.batch([2, 3, 4, 5, 6].map((n) => job(translation(n))))
+    expect([asked(), c.stats.encoded.seam, cleared()]).toEqual([10, 2, [4800]])
+  })
+
+  it('takes no word of a foreseen band that no output was filled from', async () => {
+    const { c, set, answer, bands } = await edged()
+    // the band above the picture, the first of the two
+    const spoil = () => bands.fill(NaN, 0, 4 * 30)
+    spoil()
+    set([true], [[6, 1]])
+    expect((await c.batch([job(translation(5))]))[0]!.pieces).toEqual([want])
+    set([false], [[6, 1], [6, 2]])
+    answer(5.125)
+    expect((await c.batch([job(translation(5))]))[0]!.pieces).toHaveLength(2)
+    c.forget()
+    spoil()
+    set([true], [])
+    expect((await c.batch([job(translation(5))]))[0]!.pieces).toEqual([])
+    c.forget()
+    set([true], [[6, 1], [6, 2]])
+    await expect(c.batch([job(translation(5))])).rejects.toThrow('unwritten')
   })
 
   it('refuses a missing reach or seam result, including the last piece of a side', async () => {

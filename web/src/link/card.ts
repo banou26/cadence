@@ -312,7 +312,7 @@ export const cardOn = async (
   /** The answers to each group of questions. A group is one submit, and one wait serves them all. `sent` runs once they have left. */
   const askGroups = async (groups: Question<number>[][], sent?: () => void): Promise<Answer[][]> => {
     let matrices = cursor
-    const sizes = groups.map((questions) => ({ n: 1, sum: slotsOf(questions) }))
+    const sizes = groups.map((questions) => { const n = slotsOf(questions); return { n, sum: n } })
     const bytes = groups.map((questions, i) => {
       const slots = sizes[i]!.sum
       matrices += questions.reduce((n, { asks }) => asks.reduce((m, a) => m + 1 + a.ms.length, n), 0)
@@ -363,7 +363,7 @@ export const cardOn = async (
       for (let x = waiting[0]; x; x = waiting[0]) {
         try {
           x.questions ??= x.make()
-          const next = { x, questions: x.questions, n: 1, sum: slotsOf(x.questions) }
+          const n = slotsOf(x.questions), next = { x, questions: x.questions, n, sum: n }
           if (now.length && !flight.fits(now, next)) break
           now.push(next)
         } catch (error) {

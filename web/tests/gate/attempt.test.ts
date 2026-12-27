@@ -5,7 +5,7 @@ import type { Costs, GateCard, Job, Read } from '../../src/gate/card.ts'
 import type { Track } from '../../src/record/track.ts'
 
 import { attempt, attemptBytes, framesOf, inputOf, kindOf, lowOf, RANGE } from '../../src/gate/attempt.ts'
-import { BLOCK_DONE, callWordsAt, cardBytes, DETAIL, DONE, gateOn, holdWordsAt, MOST_HOLDS, MOST_OUTPUTS, RESULT_WORDS, resultsSize } from '../../src/gate/card.ts'
+import { bandsSize, BLOCK_DONE, callWordsAt, cardBytes, DETAIL, DONE, gateOn, holdWordsAt, MOST_HOLDS, MOST_OUTPUTS, RESULT_WORDS, resultsSize } from '../../src/gate/card.ts'
 import { carriedAt } from '../../src/gate/holds.ts'
 import { CALL_PASSES, CALL_RAN, callsOf, DETAIL_ROWS, MOST_CALLS } from '../../src/gate/drag.ts'
 import { PATCHES } from '../../src/gate/moved.ts'
@@ -788,7 +788,7 @@ describe('(step 8b) the bytes of an attempt before it runs', () => {
     expect([a.stage, a.outputs.length]).toEqual(['judged', shot.instants.length])
     expect(a.outputs.every((o) => o.read.pieces?.length === 0)).toBe(true)
     expect(a.cost.bytes).toBe(estimate.bytes)
-    expect(a.cost.bytes - attemptBytes(d, shot).bytes).toBe(resultsSize(true) - resultsSize(false))
+    expect(a.cost.bytes - attemptBytes(d, shot).bytes).toBe(resultsSize(true) - resultsSize(false) + bandsSize)
     expect(alive).toEqual([])
   })
 

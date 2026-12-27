@@ -392,7 +392,7 @@ describe('the evidence\'s calls', () => {
     expect(was.map((s) => count(s, 'submit'))).toEqual([86, 32, 79, 167])
     // (the review of 44821cc) a kind packs once a unit of it has run whole: the cold shot's first unit of each kind alone.
     // What follows shares its wait, where the cold shot had 27.
-    expect(after.map((s) => waits(s).length)).toEqual([23, 1, 3, 7])
+    expect(after.map((s) => waits(s).length)).toEqual([22, 1, 3, 7])
     for (const s of after.slice(1)) expect(count(s, 'onSubmittedWorkDone')).toBe(0)
     // a pace before every submit, on every card
     for (const c of [calls, (await run(CARDS.slow, SHOTS)).calls, (await run(CARDS.middle, SHOTS)).calls, before('no-stamps')]) {
@@ -476,9 +476,8 @@ describe('waits shared on a card that takes every band alone', () => {
     for (let i = 0; i < 3; i++) slow.seen(1, 40, true)
     const { calls } = await run({ scale: 3, timestamps: true }, [0, 0], slow)
     const [cold, warm] = shotsOf(calls).map(waits)
-    // the first unit of each kind: 64 rows, then the rest. The first band with an estimate gives the price of the next.
-    expect(cold!.slice(0, 8)).toEqual([1, 1, 1, 1, 1, 1, 1, 1])
-    expect(cold!.slice(8)).toEqual([16, 10])
+    // the first unit of each kind: 64 rows, then the rest
+    expect(cold).toEqual([1, 1, 1, 1, 1, 1, 1, 16, 11])
     expect(warm).toEqual([16, 15])
   })
 

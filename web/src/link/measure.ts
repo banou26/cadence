@@ -144,14 +144,15 @@ const CHUNKS = 64
 export const SERIES = 16
 export const SERIES_MS = 12
 
-/** A submit of `n` units estimated at `sum` ms. */
+/** A submit of `n` units estimated at `sum`, in ms or in any other measure of their work. */
 type Sent = { n: number, sum: number }
-/** The submits that may leave before one wait. An estimate counts a step of the clock for each unit, up to 20 times what
- * a pack takes on a fast card, and a pack can also take far more on a slow one. So single units and packs each have a
- * price: the worst of what the last ones took of their estimates, or half of the price before where that is more. The
- * first of each goes alone, and so does a submit without an estimate. */
+/** The submits that may leave before one wait. A single unit is estimated at the most it took, so it counts in full. The
+ * estimate of a pack counts a step of the clock for each unit, up to 20 times what the pack takes on a fast card, and on
+ * a slow one it can take far more: it has a price, what the last ones took of their estimates. Both prices are the worst
+ * of the last ones, or half of the price before where that is more. The first pack goes alone, and so does a submit
+ * without an estimate. */
 export const flightOf = () => {
-  const price = { unit: Infinity, pack: Infinity }
+  const least = { unit: 1, pack: 0 }, price = { unit: 1, pack: Infinity }
   const kindOf = (x: Sent) => x.n > 1 ? 'pack' : 'unit'
   const msOf = (x: Sent) => price[kindOf(x)] * x.sum
   return {
@@ -160,7 +161,7 @@ export const flightOf = () => {
     landed: (sent: Sent[], ms: number[]) => {
       for (const kind of ['unit', 'pack'] as const) {
         const seen = sent.flatMap((x, i) => kindOf(x) === kind && x.sum < Infinity ? [(ms[i]! + STEP) / x.sum] : [])
-        if (seen.length) price[kind] = Math.max(price[kind] < Infinity ? price[kind] / 2 : 0, ...seen)
+        if (seen.length) price[kind] = Math.max(least[kind], price[kind] < Infinity ? price[kind] / 2 : 0, ...seen)
       }
     },
   }

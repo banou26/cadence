@@ -1,4 +1,5 @@
-import type { Feed, FrameReader } from '../source/decode.ts'
+import type { Borrower, Feed, FrameReader, WritableFrame } from '../source/decode.ts'
+import type { planeWindow } from './planes.ts'
 import type { Group, Window } from './window.ts'
 
 import { readerLife } from '../source/decode.ts'
@@ -7,7 +8,9 @@ import { ready } from './window.ts'
 
 type Packet = { n: number, key: boolean, data: Uint8Array<ArrayBuffer> }
 type Readers = NonNullable<Feed['planes']>
-type Frame = { type: 'frame', n: number, data: Uint8Array<ArrayBuffer> }
+type Frame = WritableFrame & { type: 'frame', n: number }
+type Decoder = Borrower & { worker: Worker }
+type Loans = Pick<ReturnType<typeof planeWindow>, 'lend' | 'lost'>
 export type Decoded = Frame | { type: 'error', reason: string }
 export type Command =
   | { type: 'decode', first: number, last: number, base: number, packets: Packet[] }
@@ -49,7 +52,11 @@ export const decodeGroup = (readers: Readers, send: (m: Decoded, transfer: Trans
   }
 }
 
-const jobFor = (worker: Worker, request: Extract<Command, { type: 'decode' }>, display = false) => {
+// Besides its own buffers a decoder can have this many on loan. With twice as many the reading was hardly faster.
+const LOAN = 32
+
+const jobFor = (decoder: Decoder, request: Extract<Command, { type: 'decode' }>, display = false) => {
+  const { worker } = decoder
   const { signal, abort, untilClosed } = readerLife()
   const { first, last, base } = request
   const queue: Frame[] = []
@@ -64,7 +71,7 @@ const jobFor = (worker: Worker, request: Extract<Command, { type: 'decode' }>, d
   worker.onmessage = ({ data }: MessageEvent<Decoded>) => {
     if (data.type === 'error') return fail(data.reason)
     if (data.n !== next + queue.length || data.n > last) return fail('Unexpected decoded frame.')
-    queue.push(data)
+    queue.push({ ...data, decoder })
     notify()
   }
   worker.onerror = worker.onmessageerror = () => fail('The background video decoder could not run.')
@@ -83,7 +90,7 @@ const jobFor = (worker: Worker, request: Extract<Command, { type: 'decode' }>, d
         next++
         if (i >= a) await untilClosed(take(i, frame.data, BT709, { native: true, format: 'I420', matrix: 'bt709', depth: feed.depth }, frame))
         const { data } = frame
-        worker.postMessage({ type: 'return', data } satisfies Command, [data.buffer])
+        if (data.length) worker.postMessage({ type: 'return', data } satisfies Command, [data.buffer])
         returned++
       }
       return { verdict: 'frames', rejected: [], failed: [], passes: 1, flushed: [] }
@@ -92,7 +99,7 @@ const jobFor = (worker: Worker, request: Extract<Command, { type: 'decode' }>, d
     return { range, untilClosed, close: abort, buffered }
   }
   // An interrupted final consumer may have taken its picture without returning a slot.
-  return { reader, worker, abort, finished: () => returned === last - first + 1 && !failed }
+  return { reader, decoder, abort, finished: () => returned === last - first + 1 && !failed }
 }
 
 /** Overlap a large portable decode with drawing. Start at the first requested picture.
@@ -106,7 +113,7 @@ export const displayReader = (spawn: () => Worker, base: number, packets: Packet
       if (!reader) {
         try {
           worker = spawn()
-          reader = jobFor(worker, { type: 'decode', base, packets, first: a + base, last }, true).reader(feed, options)
+          reader = jobFor({ worker, loan: 0 }, { type: 'decode', base, packets, first: a + base, last }, true).reader(feed, options)
         } catch {
           worker?.terminate()
           worker = undefined
@@ -126,17 +133,23 @@ export const displayReader = (spawn: () => Worker, base: number, packets: Packet
   }
 
 /** Prepare at most two closed groups while the scan checks the previous shot. Cloning compressed packets
- * keeps the window usable for seeks and rendering. A skipped group abandons its worker and every wait. */
+ * keeps the window usable for seeks and rendering. A skipped group abandons its worker and every wait.
+ * A key frame group is often longer than the pictures a worker may hold. So while the scan has buffers left, `loans`
+ * lets the workers go on for longer. */
 export const decodeAhead = (s: Window, spawn: () => Worker, count: number) => {
-  const pool: Worker[] = []
+  const pool: Decoder[] = []
   const jobs = new Map<Group, ReturnType<typeof jobFor>>()
   let disabled = false
-  const advance = (next: number) => {
+  const drop = (decoder: Decoder, loans?: Loans) => {
+    decoder.worker.terminate()
+    loans?.lost(decoder)
+  }
+  const advance = (next: number, loans?: Loans) => {
     for (const [group, job] of jobs) {
       if (group.first >= next && s.groups.includes(group)) continue
       job.abort()
-      if (job.finished()) pool.push(job.worker)
-      else job.worker.terminate()
+      if (job.finished()) pool.push(job.decoder)
+      else drop(job.decoder, loans)
       jobs.delete(group)
     }
     if (disabled) return
@@ -145,25 +158,30 @@ export const decodeAhead = (s: Window, spawn: () => Worker, count: number) => {
       if (group.first < next || jobs.has(group)) continue
       const leading = group.samples[0]!.n > group.first
       if (leading && !i) continue
-      let worker: Worker | undefined
+      let decoder: Decoder | undefined
       try {
-        worker = pool.pop() ?? spawn()
+        decoder = pool.pop() ?? { worker: spawn(), loan: 0 }
         const previous = leading ? s.groups[i - 1] : undefined
         const packets = previous ? previous.samples.concat(group.samples) : group.samples
-        jobs.set(group, jobFor(worker, { type: 'decode', first: group.first, last: group.last,
+        jobs.set(group, jobFor(decoder, { type: 'decode', first: group.first, last: group.last,
           base: previous?.first ?? group.first, packets }))
       } catch {
-        worker?.terminate()
+        if (decoder) drop(decoder, loans)
         disabled = true
         break
       }
     }
+    for (const { decoder } of jobs.values()) for (const data of loans?.lend(decoder, LOAN) ?? []) {
+      decoder.worker.postMessage({ type: 'return', data } satisfies Command, [data.buffer])
+    }
   }
+  /** Close the workers that have nothing to do, and with them their buffers. */
+  const rest = (loans: Loans) => { for (const decoder of pool.splice(0)) drop(decoder, loans) }
   const close = () => {
     disabled = true
-    for (const job of jobs.values()) { job.abort(); job.worker.terminate() }
+    for (const job of jobs.values()) { job.abort(); drop(job.decoder) }
     jobs.clear()
-    for (const worker of pool.splice(0)) worker.terminate()
+    for (const decoder of pool.splice(0)) drop(decoder)
   }
-  return { advance, close, forGroup: (g: Group) => jobs.get(g)?.reader }
+  return { advance, rest, close, forGroup: (g: Group) => jobs.get(g)?.reader }
 }

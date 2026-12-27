@@ -143,9 +143,12 @@ export type Kind = { format: VideoPixelFormat | null, matrix: VideoMatrixCoeffic
 export const sameKind = (a: Kind, b: Kind) =>
   a.format === b.format && a.matrix === b.matrix && a.native === b.native && (a.depth ?? 8) === (b.depth ?? 8)
 
+/** A decoder in the background, and how many buffers of the frame consumer it has on loan to decode further ahead. */
+export type Borrower = { loan: number }
 /** When supplied to a frame consumer, the reader will reuse this slot after the callback.
- * Retain its bytes only by replacing them with an exclusive buffer of the same size. */
-export type WritableFrame = { data: Uint8Array<ArrayBuffer> }
+ * Retain its bytes only by replacing them with an exclusive buffer of the same size, or with an empty one for a buffer
+ * that `decoder` had on loan. */
+export type WritableFrame = { data: Uint8Array<ArrayBuffer>, decoder?: Borrower }
 type Pending = WritableFrame & { borrowed: boolean, frame: VideoFrame, row: Row, n: number, kind: Kind }
 
 /** How many units past the last wanted frame's own the decoder is fed before it is flushed for the frames it holds: the

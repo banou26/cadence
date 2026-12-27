@@ -519,5 +519,5 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
     saved.clear()
     find.destroy()
   }
-  return { scan, lead, ready, again, pause, trimSpare: saved.trimSpare, destroy }
+  return { scan, lead, ready, again, pause, trimSpare: saved.trimSpare, loans: saved, destroy }
 }

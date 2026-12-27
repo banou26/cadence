@@ -676,7 +676,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         if (await secondChance(s, true)) continue
         break
       }
-      ahead?.advance(next)
+      ahead?.advance(next, analyst.loans)
       const end = scanEnd(s, group)
       await analyst.scan(group, ahead?.forGroup(group), end)
       next = end + 1
@@ -686,8 +686,11 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     const through = s.complete && next === s.next
     if (!closed && (clock.ended || (through && !waiting()))) await finishScan()
     else if (!closed && !hidden) {
-      ahead?.advance(next)
-      if (clock.paused || through) analyst.trimSpare()
+      ahead?.advance(next, analyst.loans)
+      if (clock.paused || through) {
+        analyst.trimSpare()
+        ahead?.rest(analyst.loans)
+      }
     }
   })
   const handle = (message: Input) => {

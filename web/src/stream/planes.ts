@@ -1,4 +1,4 @@
-import type { Feed, FrameReader, WritableFrame } from '../source/decode.ts'
+import type { Borrower, Feed, FrameReader, WritableFrame } from '../source/decode.ts'
 
 import { readerLife } from '../source/decode.ts'
 import { BT709 } from '../source/host.ts'
@@ -35,7 +35,20 @@ export const planeWindow = (frameBytes: number, budget = 640 * 1024 * 1024, limi
   const scan = Math.max(1, Math.min(12, Math.floor(count / 4)))
   const slots = new Map<number, Uint8Array<ArrayBuffer>>()
   const spare: Uint8Array<ArrayBuffer>[] = []
-  let retained = 0
+  let retained = 0, lent = 0
+  const room = () => slots.size + retained + lent < count
+  /** Give a decoder buffers that no shot needs, until it has `most` of them. It pays them back as the room here runs out,
+   * each with a picture that takes no buffer in exchange. */
+  const lend = (decoder: Borrower, most: number) => {
+    const out: Uint8Array<ArrayBuffer>[] = []
+    for (; decoder.loan < most && room(); decoder.loan++, lent++) out.push(spare.pop() ?? new Uint8Array(frameBytes))
+    return out
+  }
+  /** This decoder is gone, and the buffers with it. */
+  const lost = (decoder: Borrower) => {
+    lent -= decoder.loan
+    decoder.loan = 0
+  }
   let offered: { first: number, end: number } | undefined
   const overlaps = (first: number, last = first) => offered && first < offered.end && last >= offered.first
   const discardOffer = () => {
@@ -54,7 +67,13 @@ export const planeWindow = (frameBytes: number, budget = 640 * 1024 * 1024, limi
     if (owner && (owner.data !== bytes || bytes.buffer.byteLength !== frameBytes)) {
       throw new Error('Expected an exclusive frame buffer.')
     }
-    const slot = recycled ?? spare.pop() ?? new Uint8Array(frameBytes)
+    const free = recycled ?? spare.pop()
+    const repaid = !free && !room() && owner?.decoder?.loan ? owner.decoder : undefined
+    if (repaid) {
+      repaid.loan--
+      lent--
+    }
+    const slot = free ?? new Uint8Array(repaid ? 0 : frameBytes)
     if (owner) {
       const picture = owner.data
       owner.data = slot
@@ -181,5 +200,5 @@ export const planeWindow = (frameBytes: number, budget = 640 * 1024 * 1024, limi
     trimSpare()
   }
   const clear = () => { offered = undefined; slots.clear(); spare.length = 0 }
-  return { put, source, take, offer, advance, trim, trimSpare, clear }
+  return { put, source, take, offer, advance, trim, trimSpare, clear, lend, lost }
 }

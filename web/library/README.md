@@ -457,7 +457,8 @@ stops the worker, closes queued bitmaps, removes listeners and hides the canvas.
   86 where one part stands still, 267 MB at 1080p and 535 MB at 10 bit or 4K, and about 105 where another part moves on
   its own. The display can take an entire checked shot when it is ready to start preparation, or
   at the end of the video. Otherwise the scanner can reuse the space immediately. With
-  portable decoding, analysis and display share up to 240 frames within 1,280 MiB. The presentation queue
+  portable decoding, analysis and display share up to 240 frames within 1,280 MiB. The background decoders
+  can hold up to 64 of these while the analysis has room for them. The presentation queue
   holds at most 24 images at the default setting and 66 at the largest setting, including six
   slots for timing variation. Each queued 4K UHD picture costs about 32 MiB.
   GPU buffers and the decoders use additional memory. This is a desktop trial.

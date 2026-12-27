@@ -487,3 +487,30 @@ it('waits for room for the entire prefix and protects the next scan batch', asyn
   reader.close()
   display.release()
 })
+
+it('lends what no shot needs, and takes a picture for each buffer once its own room runs out', () => {
+  const frames = planeWindow(1, 8)
+  const decoder = { loan: 0 }, other = { loan: 0 }
+  // How many bytes the decoder gets back for its picture.
+  const put = (n: number, from = decoder) => {
+    const owner = { data: Uint8Array.of(n), decoder: from }
+    frames.put(n, owner.data, owner)
+    return owner.data.length
+  }
+  expect(frames.lend(decoder, 5)).toHaveLength(5)
+  expect(frames.lend(decoder, 5)).toEqual([])
+  expect([0, 1, 2, 3, 4, 5].map((n) => put(n))).toEqual([1, 1, 1, 0, 0, 0])
+  expect(decoder.loan).toBe(2)
+  // Nothing is left to lend. A picture of a decoder without a loan is exchanged as ever.
+  expect(frames.lend(other, 5)).toEqual([])
+  expect(put(6, other)).toBe(1)
+  expect(put(7, other)).toBe(1)
+  // The loan of another decoder takes no picture from a shot.
+  const kept = frames.take(0, 5)!
+  expect(kept).toBeDefined()
+  kept.release()
+  frames.advance(8)
+  frames.lost(decoder)
+  expect(decoder.loan).toBe(0)
+  expect(frames.lend(other, 99)).toHaveLength(8)
+})

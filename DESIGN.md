@@ -2256,6 +2256,13 @@ If display uploads free enough slots for the entire prefix, keep the verified pi
 each successful read for later passes. Never evict the suffix or the next scan batch to make
 room. A refused or interrupted read contributes no pictures. A finished shot returns its
 storage for reuse.
+The background decoders prepare two key frame groups while the scan checks a shot. Each holds only a few finished
+pictures, 16 at 1080p in 10 bits, and groups are often longer. So the second decoder waits most of the time. For as long
+as the current shot leaves the window room, lend each decoder up to 32 more of its buffers. As the room runs out, a
+decoder pays one back with each picture that the window keeps without a buffer in exchange. Another decoder's loan takes
+no picture from the shot being read: until that decoder is read in turn, the total can stand at most one loan over the
+window's limit. A decoder that is closed takes its loan with it. Close the idle ones when a pause has nothing left to
+read, so that no large pictures stay behind.
 When long-shot analysis is off, an overlong shot releases each picture as soon as the cut
 detector has judged it. A cut inside a scan batch starts a complete shot at that same picture.
 The portable decoder can give the renderer complete checked shots, removing those buffers from

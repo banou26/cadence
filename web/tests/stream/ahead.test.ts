@@ -178,6 +178,51 @@ it('returns replacement buffers to the portable worker and leaves the checked pi
   ahead.close()
 })
 
+it('decodes further ahead while the scan has buffers to lend, and keeps no more pictures than before once it needs them', async () => {
+  const { s, ahead, at, sent, returned, workers } = setup()
+  const frames = planeWindow(1, 8)
+  ahead.advance(0, frames)
+  // Each decoder has two buffers of its own. The first of them has the whole loan.
+  await vi.waitFor(() => expect(sent).toHaveLength(8))
+  expect([...sent].sort((a, b) => a - b)).toEqual([0, 1, 2, 3, 4, 5, 6, 7])
+  expect(returned).toHaveBeenCalledTimes(8)
+  const { r, a, b } = at(0)
+  await r.range(a, b, async (n, bytes, _row, _kind, owner) => { frames.put(n, bytes, owner) })
+  r.close()
+  // Six pictures stay in the window in place of six lent buffers, so nothing more went back.
+  expect(returned).toHaveBeenCalledTimes(8)
+  frames.advance(6)
+  ahead.advance(6, frames)
+  // The first decoder still has two of them and its own two, enough for the four pictures of the third group.
+  await vi.waitFor(() => expect(sent).toHaveLength(16))
+  ahead.advance(16, frames)
+  for (const w of workers) expect(w.terminate).toHaveBeenCalledOnce()
+  // With the decoders gone, all the buffers can be lent again.
+  expect(frames.lend({ loan: 0 }, 9)).toHaveLength(8)
+  expect(s.groups).toHaveLength(3)
+  ahead.close()
+})
+
+it('closes the decoders without work, and starts others for the next group', async () => {
+  const { ahead, at, workers } = setup()
+  const frames = planeWindow(1, 8)
+  ahead.advance(0, frames)
+  const { r, a, b } = at(0)
+  await r.range(a, b, async () => {})
+  r.close()
+  // The first decoder goes on to the third group, and the second one has the group in between.
+  ahead.advance(6, frames)
+  ahead.rest(frames)
+  expect(workers.map((w) => w.terminate.mock.calls.length)).toEqual([0, 0])
+  const second = at(1)
+  await second.r.range(second.a, second.b, async () => {})
+  second.r.close()
+  ahead.advance(12, frames)
+  ahead.rest(frames)
+  expect(workers.map((w) => w.terminate.mock.calls.length)).toEqual([0, 1])
+  ahead.close()
+})
+
 it('does not pool a decoder whose last replacement is still with the consumer', async () => {
   const { ahead, at, workers, returned } = setup()
   const entered = Promise.withResolvers<void>()

@@ -2,6 +2,8 @@ import type { Clock, Input, Output } from '../../src/stream/messages.ts'
 import type { Decision, Links } from '../../src/stream/measure.ts'
 import type { Group, Window } from '../../src/stream/window.ts'
 import type { Reading, Shot } from '../../src/record/index.ts'
+import type { Feed } from '../../src/source/decode.ts'
+import type { Command } from '../../src/stream/ahead.ts'
 import type { Pictures } from '../../src/stream/planes.ts'
 
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test'
@@ -28,7 +30,7 @@ const mock = vi.hoisted(() => ({
 
 vi.mock('../../src/device.ts', async (original) => ({ ...await original<typeof import('../../src/device.ts')>(), open: mock.device }))
 vi.mock('../../src/completion.ts', () => ({ checkCompletion: vi.fn() }))
-vi.mock('../../src/source/decode.ts', () => ({ nativeFeed: mock.native, LEAD: 48 }))
+vi.mock('../../src/source/decode.ts', async (original) => ({ ...await original<typeof import('../../src/source/decode.ts')>(), nativeFeed: mock.native }))
 vi.mock('../../src/stream/decoder.ts', () => ({ decoderFrom: mock.portable, packetReaders: () => vi.fn() }))
 vi.mock('../../src/stream/mp4.ts', () => ({
   videoTrack: () => ({ config: { codec: mock.codec, ...mock.size }, timescale: 90000 }),
@@ -2099,7 +2101,7 @@ it.for([
   { what: 'ahead of playback with too little time', at: 0.3, lead: { read: 50, pan: 1000 }, to: 48 },
   // It would win six seconds back only after more than six seconds of film.
   { what: 'behind although it reads faster', at: 2, lead: { read: 500 / 24, pan: 5100 }, to: 192 },
-  { what: 'behind at double speed', at: 3, rate: 2, lead: { read: 25, pan: 2000 }, to: 168 },
+  { what: 'behind at double speed', at: 3, rate: 2, lead: { read: 15, pan: 2000 }, to: 168 },
 ])('skips ahead to where a long camera move has its time ($what)', async ({ at, rate = 1, lead, to }) => {
   const { groups, decisions } = await slowScan(lead, at, { rate })
   // What follows has its time as well, so it leaves out no more.
@@ -2124,6 +2126,41 @@ it('skips to the last loaded second where even that comes too early, and on from
   handle(fragment(121, 120))
   await vi.waitFor(() => expect(groups).toEqual([0, 96, 216]))
   expect(decisions()).toEqual([[0, 1, 'moved'], [1, 4, 'skipped to keep up'], [4, 9, 'skipped to keep up']])
+})
+
+it('lets the decoders in the background read further ahead with the buffers of the scan, and closes the idle ones in a pause', async () => {
+  mock.codec = 'hvc1.2.4.L120.B0'
+  const workers: { posted: Command[], terminate: ReturnType<typeof vi.fn> }[] = []
+  const spawn = () => {
+    const posted: Command[] = [], terminate = vi.fn()
+    const w = { onmessage: (_e: unknown) => {}, terminate, postMessage: (m: Command) => {
+      posted.push(m)
+      if (m.type === 'decode') for (let n = m.first; n <= m.last; n++) w.onmessage({ data: { type: 'frame', n, data: new Uint8Array(1) } })
+    } }
+    workers.push({ posted, terminate })
+    return w as unknown as Worker
+  }
+  const loans = { lend: vi.fn(() => [new Uint8Array(3)]), lost: vi.fn() }
+  mock.open.mockImplementationOnce(async () => ({
+    destroy: mock.release, pause: mock.pause, lead: mock.lead, trimSpare: mock.trimSpare, loans,
+    scan: async (g: Group, prepared: NonNullable<Feed['planes']>) => {
+      const r = prepared({ config: { codec: '' }, units: [], data: async () => new Uint8Array() }, {})
+      await r.range(0, g.last - g.first, async () => {})
+      r.close()
+    },
+  }))
+  const { handle } = session(() => {}, spawn)
+  handle({ ...start, decoderUrl: '/decoder.js' })
+  handle({ ...clock(1, 0, false), paused: true })
+  handle(fragment(0, 97))
+  await vi.waitFor(() => expect(workers.flatMap((w) => w.posted).filter((m) => m.type === 'decode').map((m) => m.first)).toEqual([0, 48, 24, 72]))
+  await vi.waitFor(() => expect(mock.trimSpare).toHaveBeenCalled())
+  expect(workers).toHaveLength(2)
+  for (const w of workers) {
+    expect(w.posted.some((m) => m.type === 'return' && m.data.length === 3)).toBe(true)
+    expect(w.terminate).toHaveBeenCalledOnce()
+  }
+  expect(loans.lost).toHaveBeenCalledTimes(2)
 })
 
 it('keeps the analysis while a missed shot could still be judged, and ends it with the video', async () => {

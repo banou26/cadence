@@ -2039,19 +2039,16 @@ every float32 entry of the supplied table. The four
 3 by 3 ranges around a bilinear position share their horizontal and vertical extrema. At a
 clamped corner both reads on the same pixel use its full range, including its inside neighbour.
 
-The timing of every approved picture is clipped to its own drawing's actual presentation interval.
-On a fast display, transferring every picture at the start of its allowed window can
-show one pose for a single refresh and its neighbour for four. After half a second
-of video with at least four regular refreshes per drawing, divide the remaining
-time between pictures of the same drawing. Use only the overlap of their allowed
-windows. Keep two refreshes in reserve before expiry. An early first picture can
-bring the end estimate forward by the same amount. A missed refresh restarts
-observation. Retain the original transfer timing on a repeated or irregular
-media clock, a lagging presentation, a new entry, a source copy or a gap.
-At a boundary between two checked drawings, the video compositor and the media clock can disagree.
-Within half an output of that boundary the player can use a fresh presentation report that positively
-identifies the picture's own drawing. When the media clock repeats, elapsed refresh time can place
-the player at this boundary only within its last measured clock step, capped at one source frame.
+Between checked neighbours a picture is due a 60th of a second after the one before it, also where the
+drawing changes. A drawing has two or three outputs, so a time clipped to the drawing can be as short as
+12.5 ms. A 60 Hz display then passed over up to every fifth picture, depending on where its refreshes fell, and
+a faster one showed neighbours for one refresh and for four. A picture may come up to 12.5 ms late. That is
+the longest delay that never outlasts the next output's own part of its drawing, so it cannot reach a hold or
+a cut. The overlay and the video beneath it can change drawings one refresh apart, and the drawings keep their
+rhythm. Beside a held output, a gap or a cut, and for a source copy, the time is clipped to the drawing's actual
+presentation interval.
+When the media clock repeats inside an unbroken run of checked pictures, a fresh presentation report and the
+video's own surface can together place the player at the picture that opens the reported drawing.
 This never applies at a cut or a held output. After either one,
 even a coarse clock must actually advance past the boundary before any prediction can be used. The page
 shows the original in gaps. A pause, seek, stall, mode change or new run immediately hides the canvas and invalidates pictures

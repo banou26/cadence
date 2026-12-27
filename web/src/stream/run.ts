@@ -436,16 +436,16 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         if (!picture) continue
         const whole = !picture.sourceOnly && k % 5 === 0
         if (whole) {
-          current.offeredUntil = picture.to
-          current.retryLead = picture.to <= clock.time ? Math.min(clock.time - began, queueTime(clock, plan)) : 0
+          current.offeredUntil = picture.until
+          current.retryLead = picture.until <= clock.time ? Math.min(clock.time - began, queueTime(clock, plan)) : 0
         }
-        if (closed || clock.epoch !== epoch || picture.to <= clock.time) {
+        if (closed || clock.epoch !== epoch || picture.until <= clock.time) {
           picture.image.close()
           continue
         }
         const output: Picture = {
-          type: 'picture', epoch, from: picture.from, to: picture.to,
-          edge: picture.edge, notBefore: picture.notBefore, image: picture.image,
+          type: 'picture', epoch, from: picture.from, to: picture.to, at: picture.at, until: picture.until,
+          opens: picture.opens, notBefore: picture.notBefore, image: picture.image,
           sourceOnly: picture.sourceOnly, holdEnd: picture.holdEnd,
           join: {
             shot: join, pts: whole ? timeAt(s, slot.frame) ?? null : null,

@@ -307,7 +307,7 @@ describe('the rolling stream', () => {
     expect(intervalOf(s, 602)?.frame).toBe(0)
   })
 
-  it('can show a waiting picture at a nearby refresh without crossing a drawing or a skipped interval', () => {
+  it('spaces the pictures evenly across drawings, and keeps them to their own interval beside a skipped one', () => {
     const s = windowOf(track, 0)
     append(s, group(0, 48), true)
     const held = new Set([5, 12])
@@ -315,16 +315,21 @@ describe('the rolling stream', () => {
     expect(read(5)).toBeUndefined()
     expect(read(4)!.to).toBe(intervalOf(s, 5)!.from)
     expect(read(6)!.from).toBe(intervalOf(s, 5)!.to)
-    expect(read(9)!.to).toBeGreaterThan(intervalOf(s, 9)!.to)
-    expect(read(10)!.from).toBeLessThan(intervalOf(s, 10)!.from)
-    for (let k = 1; k < 117; k++) {
+    // The first drawing has only its second half.
+    for (let k = 3; k < 117; k++) {
       const d = read(k)
       if (!d) continue
-      expect(d.from).toBeGreaterThanOrEqual(timeAt(s, d.frame)!)
-      expect(d.to).toBeLessThanOrEqual(timeAt(s, d.frame + 1)!)
+      const { from, to, frame } = intervalOf(s, k)!
+      expect(d).toMatchObject({ from, to, frame })
+      const before = !held.has(k - 1), after = !held.has(k + 1)
+      // The timestamps are whole milliseconds.
+      if (before) expect(Math.abs(d.at - (0.4 * k + 0.3) * 1001 / 24000)).toBeLessThan(0.0008)
+      else expect(d.at).toBe(d.from)
+      if (after) expect(Math.abs(d.until - (0.4 * k + 1) * 1001 / 24000)).toBeLessThan(0.0008)
+      else expect(d.until).toBe(d.to)
       for (const n of held) {
         const stop = intervalOf(s, n)!
-        expect(d.to <= stop.from || stop.to <= d.from).toBe(true)
+        expect(d.until <= stop.from || stop.to <= d.at).toBe(true)
       }
     }
   })
@@ -339,8 +344,9 @@ describe('the rolling stream', () => {
     expect(read(4)!.to).toBe(intervalOf(s, 5)!.from)
     for (const k of copies) {
       const picture = read(k)!
-      expect(picture).toMatchObject({ ...intervalOf(s, k), sourceOnly: true })
-      expect(picture.edge).toBeUndefined()
+      const { from, to, frame } = intervalOf(s, k)!
+      expect(picture).toMatchObject({ from, to, frame, sourceOnly: true })
+      expect(picture).toMatchObject({ at: picture.from, until: picture.to, opens: undefined })
       expect(read(k - 1)!.to).toBe(picture.from)
       expect(read(k + 1)!.from).toBe(picture.to)
       expect(read(k + 1)!.notBefore).toBe(read(0)!.from)
@@ -358,8 +364,8 @@ describe('the rolling stream', () => {
     const s = windowOf(track, 0)
     append(s, group(0, 48), true)
     const h = new Set<number>()
-    expect(displayInterval(s, 5, 5, 6, h)!.from).toBe(intervalOf(s, 5)!.from)
-    expect(displayInterval(s, 10, 5, 6, h)!.to).toBe(intervalOf(s, 10)!.to)
+    expect(displayInterval(s, 5, 5, 6, h)!.at).toBe(intervalOf(s, 5)!.from)
+    expect(displayInterval(s, 10, 5, 6, h)!.until).toBe(intervalOf(s, 10)!.to)
     expect(displayInterval(s, 4, 5, 6, h)).toBeUndefined()
     expect(displayInterval(s, 11, 5, 6, h)).toBeUndefined()
   })
@@ -368,13 +374,9 @@ describe('the rolling stream', () => {
     const s = windowOf(track, 0)
     append(s, group(0, 8), true)
     const read = (k: number, held: number[] = []) => displayInterval(s, k, 2, 7, new Set(held))
-    expect(read(2)?.edge).toBeUndefined()
-    expect(read(3)?.edge).toEqual({ side: 'last', pts: sample(1).time })
-    expect(read(4)?.edge).toEqual({ side: 'first', pts: sample(2).time })
-    expect(read(5)?.edge).toBeUndefined()
-    expect(read(8)?.edge).toBeUndefined()
-    expect(read(3, [2])?.edge).toBeUndefined()
-    expect(read(4, [1])?.edge).toBeUndefined()
+    expect(Array.from({ length: 7 }, (_, i) => read(i + 2)!.opens)).toEqual([
+      undefined, undefined, sample(2).time, undefined, undefined, sample(3).time, undefined])
+    expect(read(4, [1])!.opens).toBeUndefined()
     expect(read(4)?.notBefore).toBe(intervalOf(s, 2)!.from)
     expect(read(7, [1, 3])?.notBefore).toBe(intervalOf(s, 6)!.from)
   })

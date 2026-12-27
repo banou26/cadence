@@ -1,4 +1,4 @@
-import type { BufferedEnd, CadenceChecks, CadenceDecision, CadenceEvent, CadenceMode, CadencePlan, DisplayColour, Edge, Input, Output, Picture, PlaybackOutput, Sample } from './messages.js'
+import type { BufferedEnd, CadenceChecks, CadenceDecision, CadenceEvent, CadenceMode, CadencePlan, DisplayColour, Input, Output, Picture, PlaybackOutput, Sample } from './messages.js'
 import { matchVideo, sameDrawing } from './colour.js'
 
 export type { CadenceAction, CadenceCheck, CadenceChecks, CadenceDecision, CadenceEvent, CadenceMode, CadencePlan, DisplayColour, PlaybackOutput } from './messages.js'
@@ -220,14 +220,12 @@ export const attachCadence = ({
   let context: ImageBitmapRenderingContext | null = null
   let pending = 0, epoch = 0, closed = false, stalled = false
   let protectedStream = false
-  let from = 0, to = 0, ticked = -Infinity
+  let from = 0, to = 0, until = 0, ticked = -Infinity
   let sourceOnly = false
   let afterCopy: Queued | undefined
   let disputed: { pts: number, matches: number } | undefined
   let surfaceAdvanced = -Infinity
   let lastTime = NaN, changedAt = 0, step = 0
-  let lastTick = NaN, steady = 0, refresh = 0
-  let shownAt = NaN, early = 0
   let joined: number | undefined
   let lastStart = 0
   let restartAt = Infinity, restartAfter = RESTART
@@ -249,7 +247,7 @@ export const attachCadence = ({
   const hide = () => {
     if (!canvas.hidden) canvas.hidden = true
     surfaceAdvanced = -Infinity
-    from = to = 0
+    from = to = until = 0
     sourceOnly = false
   }
   hide()
@@ -258,8 +256,6 @@ export const attachCadence = ({
     cancelEntryCheck()
     disputed = undefined
     afterCopy = undefined
-    lastTick = shownAt = NaN
-    steady = early = 0
     lastTime = NaN
     step = 0
     joined = undefined
@@ -438,14 +434,6 @@ export const attachCadence = ({
     if (!worker || !playing() || mode === 'original') { afterCopy = undefined; hide(); return }
     const raw = video.currentTime
     const delta = raw - lastTime
-    const interval = (wall - lastTick) * video.playbackRate / 1000
-    lastTick = wall
-    // Only pace pictures with at least four refreshes per drawing. A missed
-    // refresh restarts the half-second observation window.
-    if (interval > 0 && interval < HALF_FRAME / 2 && (!steady || interval < refresh * 1.5)) {
-      refresh = steady ? refresh + (interval - refresh) / 4 : interval
-      steady += interval
-    } else steady = 0
     // Firefox can report one unchanged currentTime for two or three refreshes. Advance between readings
     // only after observing movement, by at most the last step and never farther than one source frame.
     if (lastTime !== raw) {
@@ -511,9 +499,9 @@ export const attachCadence = ({
       let through = to
       for (const p of queue) {
         if (p.join.shot !== joined || p.notBefore !== lastStart || p.sourceOnly || p.from > through) break
-        if (p.edge?.side === 'first' && p.edge.pts === p.from && Math.abs(p.from - current.pts) <= 0.0011) {
+        if (p.opens !== undefined && Math.abs(p.opens - current.pts) <= 0.0011) {
           if (surfaceIs(p.from) && (Math.max(wall, performance.now()) - current.expected) * video.playbackRate <= 42) {
-            time = p.from
+            time = Math.max(p.from, p.at)
             surfaceAdvanced = current.expected
           }
           break
@@ -526,18 +514,6 @@ export const attachCadence = ({
       hide()
       wake()
       return
-    }
-    // The compositor and currentTime can change drawings on different refreshes. Near a boundary
-    // trust the compositor only if it positively identifies this picture's own source timestamp.
-    const matches = (p: Picture, side: Edge['side']) => {
-      if (awaitingCopy || !presented || p.edge?.side !== side || Math.abs(p.edge.pts - presented.pts) > 0.0011) return false
-      const age = wall - presented.wall
-      const boundary = side === 'first' ? p.from : p.to
-      // The unchanged media clock can be a full tick behind the picture the compositor just
-      // presented. Only use the measured tick, and still require the refresh to be at the edge.
-      const repeated = time > raw && raw < boundary && boundary <= raw + step
-      return age >= -1 && age * video.playbackRate <= 42 &&
-        (repeated || Math.abs(raw - boundary) <= HALF_OUTPUT) && Math.abs(time - boundary) <= HALF_OUTPUT
     }
     const entry = (p: Queued) => {
       // An intended hold ends on a known boundary. After an unexpected underrun
@@ -552,8 +528,7 @@ export const attachCadence = ({
     // normal entry check on this refresh before exposing the video.
     const passed = (end: number) => !awaitingCopy && shown && end <= shown.pts + 0.0011
     const overtaken = (p: Queued) => (gap || p.sourceOnly || (canvas.hidden && p === afterCopy)) && passed(p.to)
-    while (queue.length && (entry(queue[0]!) === null || overtaken(queue[0]!) ||
-      (queue[0]!.to <= time && !matches(queue[0]!, 'last')))) {
+    while (queue.length && (entry(queue[0]!) === null || overtaken(queue[0]!) || queue[0]!.until <= time)) {
       const missed = queue.shift()!
       if (missed === afterCopy) {
         const following = queue[0]
@@ -601,21 +576,7 @@ export const attachCadence = ({
         }
         return raw >= pts - HALF_FRAME && onSurface(pts, p.image, wall, time)
       }
-      if (p.from > time) return matches(p, 'first')
-      // Only the windows inside one drawing overlap. Keep the earliest
-      // transfer for slow or irregular clocks, holds and late deliveries.
-      if (steady < 0.5 || delta < interval / 2 || delta > 1.5 * interval || canvas.hidden ||
-        sourceOnly || p.sourceOnly || awaitingCopy || p.join.shot !== joined || p.notBefore !== lastStart ||
-        time >= to || time + 2 * Math.max(refresh, interval) >= p.to) return true
-      if (presented) {
-        const lag = raw - presented.pts - Math.max(0, wall - presented.wall) * video.playbackRate / 1000
-        if (lag > 2 * (HALF_FRAME + HALF_OUTPUT)) return true
-      }
-      // Divide the remaining time between two or three pictures. Before
-      // a whole instant, the current window ends halfway into the drawing.
-      const target = p.edge?.side === 'last' ? (shownAt + p.to - early) / 2
-        : p.join.pts !== null ? shownAt + (2 * to - p.join.pts - shownAt - early) / 3 : p.from
-      return time + refresh / 3 >= target
+      return p.at <= time
     }
     const ready = (p: Queued) => {
       if (p.join.shot === joined) return !canvas.hidden || bufferedRun(queue, time, video.playbackRate, !!disputed)
@@ -647,20 +608,17 @@ export const attachCadence = ({
       afterCopy = undefined
       const entering = joined !== pic.join.shot
       if (entering) disputed = undefined
-      shownAt = time
-      if (pic.edge?.side === 'first' || canvas.hidden || entering || pic.sourceOnly || pic.notBefore !== lastStart) {
-        early = Math.max(0, pic.from - time)
-      }
       joined = pic.join.shot
       lastStart = pic.notBefore
-      // On a high refresh display the next tick may still precede the nominal start of a picture
-      // confirmed by the video. Do not switch back to the original between those ticks.
+      // A picture can be due before its own part of the drawing begins. Do not switch back to the
+      // original between those ticks.
       from = Math.max(pic.notBefore, Math.min(raw, pic.from))
       to = pic.to
+      until = pic.until
       sourceOnly = !!pic.sourceOnly
       if (canvas.hidden) canvas.hidden = false
       if (entering) clock()
-    } else if (time < from || time >= to || ((gap || sourceOnly) && passed(to))) hide()
+    } else if (time < from || time >= until || ((gap || sourceOnly) && passed(to))) hide()
     if (worker) request = requestAnimationFrame(draw)
   }
   const wake = () => {
@@ -762,7 +720,7 @@ export const attachCadence = ({
           return
         }
         const time = video.currentTime
-        if (queue.length >= maxPictures || m.to <= time) {
+        if (queue.length >= maxPictures || m.until <= time) {
           m.image.close()
           totals.expired++
           return

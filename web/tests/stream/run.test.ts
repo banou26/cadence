@@ -86,7 +86,7 @@ beforeEach(() => {
   mock.paint.mockImplementation(async () => ({ begin: mock.begin, destroy: mock.display }))
   mock.begin.mockImplementation(async () => ({ close: mock.close, draw: mock.draw, prime: mock.prime, resume: mock.resume, follow: () => false }))
   mock.draw.mockImplementation(async (k: number) => ({
-    from: k / 60, to: (k + 1) / 60, notBefore: 0, image: { close: vi.fn() },
+    from: k / 60, to: (k + 1) / 60, at: k / 60, until: (k + 1) / 60, notBefore: 0, image: { close: vi.fn() },
   }))
 })
 afterEach(() => vi.unstubAllGlobals())
@@ -332,7 +332,7 @@ it('transfers ownership of each picture ahead of playback, including source copi
     if (m.type === 'picture') pictures.push({ image: m.image, transfer, sourceOnly: m.sourceOnly })
   })
   mock.draw.mockImplementation(async (k: number) => ({
-    from: k / 60, to: (k + 1) / 60, notBefore: 0, image: { close: vi.fn() }, sourceOnly: k === 7,
+    from: k / 60, to: (k + 1) / 60, at: k / 60, until: (k + 1) / 60, notBefore: 0, image: { close: vi.fn() }, sourceOnly: k === 7,
   }))
   handle(start)
   handle(clock(1, 0))
@@ -684,7 +684,7 @@ it('closes an image that finished drawing after a seek and silences late errors 
   await vi.waitFor(() => expect(mock.draw).toHaveBeenCalled())
   handle(clock(2, 2))
   const image = { close: vi.fn() }
-  pending.resolve({ from: 0, to: 1 / 60, image })
+  pending.resolve({ from: 0, to: 1 / 60, at: 0, until: 1 / 60, image })
   await vi.waitFor(() => expect(image.close).toHaveBeenCalledOnce())
   expect(frames()).toEqual([])
   fail(new Error('primary error\ninternal details'))
@@ -910,7 +910,7 @@ it.for(['prime', 'draw'] as const)('keeps converting the next pan after a refuse
   })
   mock.draw.mockImplementation(async (k: number) => {
     if (step === 'draw' && earlier(k)) throw new UnverifiedPictures(REFUSED)
-    return { from: k / 60, to: (k + 1) / 60, notBefore: 0, image: { close: vi.fn() } }
+    return { from: k / 60, to: (k + 1) / 60, at: k / 60, until: (k + 1) / 60, notBefore: 0, image: { close: vi.fn() } }
   })
   const { handle, sent, frames } = setup()
   const latest = () => sent.filter((m) => m.type === 'plans').at(-1)
@@ -949,7 +949,7 @@ it('converts a refused shot again after a seek and forgets the refusal there', a
   let refused = 0
   mock.draw.mockImplementation(async (k: number) => {
     if (k < firsts[1]! && !refused++) throw new UnverifiedPictures(REFUSED)
-    return { from: k / 60, to: (k + 1) / 60, notBefore: 0, image: { close: vi.fn() } }
+    return { from: k / 60, to: (k + 1) / 60, at: k / 60, until: (k + 1) / 60, notBefore: 0, image: { close: vi.fn() } }
   })
   const { handle, sent, frames } = setup()
   const plans = () => sent.filter((m) => m.type === 'plans')
@@ -1354,7 +1354,7 @@ it('marks only the first drawing as a possible cut and keeps handoff times on la
 
 it('never uses an on-canvas hold to enter a pan or confirm a handoff', async () => {
   mock.draw.mockImplementation(async (k: number) => ({
-    from: k / 60, to: (k + 1) / 60, notBefore: 0, sourceOnly: k === 0 || k === 5, unmoved: true, image: { close: vi.fn() },
+    from: k / 60, to: (k + 1) / 60, at: k / 60, until: (k + 1) / 60, notBefore: 0, sourceOnly: k === 0 || k === 5, unmoved: true, image: { close: vi.fn() },
   }))
   const { handle, frames } = setup()
   handle(clock(1, 0))
@@ -1400,7 +1400,7 @@ it('does not jump over a whole drawing that the page still has time to accept', 
   const pending = Promise.withResolvers<void>()
   mock.draw.mockImplementation(async (k: number) => {
     if (k === 5) await pending.promise
-    return { from: k / 60, to: (k + 1) / 60, notBefore: 0, image: { close: vi.fn() } }
+    return { from: k / 60, to: (k + 1) / 60, at: k / 60, until: (k + 1) / 60, notBefore: 0, image: { close: vi.fn() } }
   })
   handle(clock(1, 0))
   handle(fragment(0, 73))
@@ -1420,7 +1420,7 @@ it('allows for the last missed drawing when repeated slow reads would miss every
       time += 0.22
       handle(clock(1, time))
     }
-    return { from: k / 60, to: (k + 1) / 60, notBefore: 0, image: { close: expired } }
+    return { from: k / 60, to: (k + 1) / 60, at: k / 60, until: (k + 1) / 60, notBefore: 0, image: { close: expired } }
   })
   handle(clock(1, 0))
   handle(fragment(0, 73))
@@ -1442,7 +1442,7 @@ it.for([1, 2])('keeps the retry inside the queue after a stall longer than the q
   const stale = { close: vi.fn() }
   mock.draw.mockImplementationOnce(async () => {
     await pending.promise
-    return { from: 0, to: 1 / 60, notBefore: 0, image: stale }
+    return { from: 0, to: 1 / 60, at: 0, until: 1 / 60, notBefore: 0, image: stale }
   })
   tick(0)
   handle(fragment(0, 73))

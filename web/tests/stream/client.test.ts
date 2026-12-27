@@ -53,12 +53,12 @@ const rig = (supported = true, bufferMs?: number, longShots?: boolean) => {
     c.onOutput({ type: 'run', from: 0, pts: -10 })
     return init
   }
-  type Options = Partial<Pick<Picture, 'epoch' | 'edge' | 'notBefore' | 'join' | 'sourceOnly' | 'holdEnd'>> & { worker?: typeof workers[number] }
+  type Options = Partial<Pick<Picture, 'epoch' | 'at' | 'until' | 'opens' | 'notBefore' | 'join' | 'sourceOnly' | 'holdEnd'>> & { worker?: typeof workers[number] }
   const picture = (from: number, to: number, {
-    epoch: id = epoch(), worker = workers.at(-1)!, edge, notBefore = 0, join = { shot: 0, pts: null, cut: from }, sourceOnly, holdEnd,
+    epoch: id = epoch(), worker = workers.at(-1)!, at = from, until = to, opens, notBefore = 0, join = { shot: 0, pts: null, cut: from }, sourceOnly, holdEnd,
   }: Options = {}) => {
     const image = { close: vi.fn(), width: 1920, height: 1080 }
-    worker.onmessage({ data: { type: 'picture', epoch: id, from, to, notBefore, edge, join, sourceOnly, holdEnd, image: image as unknown as ImageBitmap } })
+    worker.onmessage({ data: { type: 'picture', epoch: id, from, to, at, until, opens, notBefore, join, sourceOnly, holdEnd, image: image as unknown as ImageBitmap } })
     return image
   }
   const tick = (time: number, wall = performance.now()) => {
@@ -321,7 +321,35 @@ describe('Cadence attached to a host player', () => {
     r.c.destroy()
   })
 
-  it.for(['steady', 'missed refresh', 'lagging video', '2x'])('spaces pictures inside each drawing at 144 Hz (%s)', (caseName) => {
+  it.for([[60, 1], [120, 2], [240, 4]] as const)('shows every picture of a pan at %i Hz for %i refreshes, whatever the phase', ([hz, each]) => {
+    const s = windowOf({
+      id: 1, timescale: 90_000, lengthSize: 4, defaults: { duration: 0, size: 0, flags: 0 }, config: { codec: 'avc1.640028' },
+    }, 0)
+    append(s, Array.from({ length: 36 }, (_, n) => ({ key: !n, time: n / 24, data: Uint8Array.of(n) })), true)
+    const { first, outputs } = outputsIn(4, 29, s.next, [2, 5])
+    const slots = Array.from({ length: outputs }, (_, i) => displayInterval(s, first + i, first, outputs, new Set())!)
+    for (let phase = 1 / 16; phase < 1; phase += 1 / 8) {
+      const r = rig()
+      r.start()
+      const images: unknown[] = [], refreshes = slots.map(() => 0)
+      for (let tick = 0; ; tick++) {
+        const time = slots[0]!.from + (tick + phase) / hz
+        if (time >= slots.at(-1)!.to) break
+        while (slots[images.length] && slots[images.length]!.from <= time + 0.2) {
+          const p = slots[images.length]!
+          images.push(r.picture(p.from, p.to, { ...p, join: { shot: 4, pts: null, ...(!images.length && { cut: p.from }) } }))
+        }
+        r.tick(time, time * 1000)
+        expect(r.canvas.hidden).toBe(false)
+        refreshes[images.indexOf(r.receive.mock.lastCall![0])]!++
+      }
+      // The first picture starts with its drawing, and the last one ends with it.
+      expect(refreshes.slice(1, -1)).toEqual(Array(outputs - 2).fill(each))
+      r.c.destroy()
+    }
+  })
+
+  it.for(['steady', 'lagging video', '2x'])('spaces the pictures evenly at 144 Hz, across drawings too (%s)', (caseName) => {
     const s = windowOf({
       id: 1, timescale: 90_000, lengthSize: 4, defaults: { duration: 0, size: 0, flags: 0 }, config: { codec: 'avc1.640028' },
     }, 0)
@@ -335,9 +363,7 @@ describe('Cadence attached to a host player', () => {
       const time = 1.004 + i / 144
       r.tick(time, time * 1000 / rate)
     }
-    for (let i = -90; i < 0; i += rate) {
-      if (caseName !== 'missed refresh' || i !== -3) tick(i)
-    }
+    for (let i = -6; i < 0; i += rate) tick(i)
     const pictures = Array.from({ length: outputs }, (_, i) => {
       const k = first + i
       const p = displayInterval(s, k, first, outputs, new Set())!
@@ -355,11 +381,9 @@ describe('Cadence attached to a host player', () => {
       expect(r.canvas.hidden).toBe(false)
       if (r.receive.mock.calls.length > shown.length) shown.push(i)
     }
-    expect(r.receive.mock.calls.map(([image]) => image)).toEqual(pictures.slice(0, 10))
-    if (caseName === 'steady') {
-      // Six refreshes per drawing, divided between three pictures and then two.
-      expect(shown).toEqual([0, 2, 4, 6, 9, 12, 14, 16, 18, 21])
-    } else if (rate === 1) expect(shown[1]).toBe(1)
+    expect(r.receive.mock.calls.map(([image]) => image)).toEqual(pictures.slice(0, shown.length))
+    // A picture is due every 2.4 refreshes.
+    expect(shown).toEqual(rate === 1 ? [0, 2, 4, 7, 9, 11, 14, 16, 19, 21, 23] : [0, 2, 4, 8, 10, 12, 14, 16, 20, 22])
     r.c.destroy()
   })
 
@@ -771,7 +795,7 @@ describe('Cadence attached to a host player', () => {
     r.picture(22 / 24, 23 / 24)
     r.tick(0.943, 943)
     const a = r.picture(23 / 24, 23.7 / 24, {
-      join: { shot: 0, pts: null }, edge: { side: 'first', pts: 23 / 24 },
+      join: { shot: 0, pts: null }, opens: 23 / 24,
     })
     const b = r.picture(23.4 / 24, 1, { join: { shot: 0, pts: null } })
     r.picture(1, 1 + 0.5 / 24, { join: { cut: 1, shot: 24, pts: null }, notBefore: 1 })
@@ -985,7 +1009,7 @@ describe('Cadence attached to a host player', () => {
       const boundary = kind === 'leap' ? 1.16 : 1.083
       const frame = r.picture(boundary, boundary + 0.02, {
         join: kind === 'cut' ? { shot: 1, pts: boundary } : join, notBefore: kind === 'disjoint' ? 1.042 : 0,
-        edge: { pts: boundary, side: 'first' },
+        opens: boundary,
       })
       const next = r.picture(boundary + 0.01, boundary + 0.042, { join })
       r.tick(1, 1000)
@@ -1036,8 +1060,8 @@ describe('Cadence attached to a host player', () => {
     r.picture(1.015, 1.042, { join })
     r.picture(1.042, 1.07, { join })
     r.picture(1.06, 1.083, { join })
-    const frame = r.picture(1.083, 1.103, { join, edge: { pts: 1.083, side: 'first' } })
-    r.picture(1.1, 1.125, { join, edge: { pts: 1.083, side: 'last' } })
+    const frame = r.picture(1.083, 1.103, { join, opens: 1.083 })
+    r.picture(1.1, 1.125, { join })
     for (const wall of [1000, 1016, 1033, 1050]) r.tick(1, wall)
     expect(r.canvas.hidden).toBe(false)
     r.present(1.083, 1070)
@@ -1727,72 +1751,45 @@ describe('Cadence attached to a host player', () => {
     r.c.destroy()
   })
 
-  it('uses the drawing actually presented at an internal boundary up to half a refresh either side', () => {
+  it('shows each picture at its own even time where the drawing changes, whatever the video reports', () => {
     const r = rig()
     r.start()
     r.enter()
-    const last = r.picture(0.025, 0.042, { edge: { pts: 0, side: 'last' } })
-    const first = r.picture(0.042, 0.069, { edge: { pts: 0.042, side: 'first' } })
-    r.present(0, 100)
-    r.tick(0.047, 136)
+    const last = r.picture(0.025, 0.042, { until: 0.054 })
+    const first = r.picture(0.042, 0.069, { at: 0.046, until: 0.075, opens: 0.042 })
+    r.tick(0.03, 30)
+    r.present(0.042, 42)
+    r.tick(0.044, 44)
     expect(r.receive).toHaveBeenLastCalledWith(last)
-    expect(last.close).not.toHaveBeenCalled()
-    r.present(0.042, 145)
-    r.tick(0.063, 152)
+    r.tick(0.047, 47)
     expect(r.receive).toHaveBeenLastCalledWith(first)
-    const next = r.picture(0.083, 0.101, { edge: { pts: 0.083, side: 'first' } })
-    r.present(0.083, 168)
-    r.tick(0.080, 168)
-    expect(r.receive).toHaveBeenLastCalledWith(next)
     r.c.destroy()
-    expect(r.present(0.125, 210)).toBe(false)
   })
 
-  it('rejects stale, mismatched and distant frame reports and gives no slack at a cut or hold', () => {
-    for (const [time, pts, age, allow] of [
-      [0.047, 0, 90, true], [0.047, 0.042, 10, true], [0.054, 0, 36, true], [0.047, 0, 36, false],
-    ] as const) {
+  it('still shows a picture whose drawing has just ended, but not beside a hold', () => {
+    for (const until of [0.054, 0.042]) {
       const r = rig()
       r.start()
       r.enter()
-      const last = r.picture(0.025, 0.042, { edge: allow ? { pts: 0, side: 'last' } : undefined })
-      r.present(pts, 100)
-      r.tick(time, 100 + age)
-      expect(last.close).toHaveBeenCalledOnce()
-      expect(r.receive).not.toHaveBeenCalled()
+      const last = r.picture(0.025, 0.042, { until })
+      const first = r.picture(0.042, 0.069, { at: 0.046, until: 0.075 })
+      r.tick(0.048, 48)
+      expect(r.receive).toHaveBeenLastCalledWith(until === 0.054 ? last : first)
+      if (until === 0.042) expect(last.close).toHaveBeenCalledOnce()
+      r.tick(0.064, 64)
+      expect(r.receive).toHaveBeenLastCalledWith(first)
+      expect(r.c.stats()).toMatchObject({ shown: until === 0.054 ? 3 : 2, expired: until === 0.054 ? 0 : 1 })
       r.c.destroy()
     }
   })
 
-  it('lets a fresh presentation resolve a repeated clock reading inside a checked shot', () => {
-    for (const side of ['first', 'last'] as const) {
-      const r = rig()
-      r.start()
-      r.enter(0.004)
-      // Stay inside the pan. An empty queue at this tick would now require a new handoff.
-      r.picture(0.04, 0.062, { join: { shot: 0, pts: null } })
-      r.tick(0.044, 40)
-      expect(r.canvas.hidden).toBe(false)
-      r.receive.mockClear()
-      const first = side === 'first'
-      const pts = first ? 0.082 : 0.04
-      const pic = r.picture(first ? 0.082 : 0.063, first ? 0.101 : 0.082, { edge: { pts, side } })
-      r.present(pts, first ? 73 : 46)
-      r.tick(0.044, first ? 74 : 80)
-      expect(r.receive).toHaveBeenCalledExactlyOnceWith(pic)
-      expect(pic.close).not.toHaveBeenCalled()
-      r.c.destroy()
-    }
-  })
-
-  it('keeps a compositor-confirmed early picture visible until its successor at slow playback', () => {
+  it('keeps a picture that is due before its drawing visible until its successor at slow playback', () => {
     const r = rig()
     r.video.playbackRate = 0.25
     r.start()
     r.enter(0.042)
-    const shown = r.picture(0.082, 0.110, { edge: { side: 'first', pts: 0.082 }, notBefore: 0.042 })
+    const shown = r.picture(0.079, 0.110, { at: 0.075, notBefore: 0.042 })
     const following = r.picture(0.099, 0.123, { notBefore: 0.042 })
-    r.present(0.082, 100)
     for (let i = 0; i < 12; i++) {
       r.tick(0.075 + 0.002 * i, 100 + 8 * i)
       expect(r.canvas.hidden).toBe(false)
@@ -1803,28 +1800,6 @@ describe('Cadence attached to a host player', () => {
     r.tick(0.125, 300)
     expect(r.canvas.hidden).toBe(true)
     r.c.destroy()
-  })
-
-  it('still requires the observed step, its own drawing and the raw time of the last cut or hold', () => {
-    for (const [previous, boundary, report, wall, notBefore] of [
-      [0.032, 0.060, 0.060, 54, 0],
-      [0.004, 0.082, 0.040, 74, 0],
-      [0.004, 0.082, 0.082, 58, 0],
-      [0.004, 0.082, 0.082, 74, 0.082],
-    ] as const) {
-      const r = rig()
-      r.start()
-      r.enter(previous)
-      r.picture(0.04, 0.062, { join: { shot: 0, pts: null } })
-      r.tick(0.044, 40)
-      expect(r.canvas.hidden).toBe(false)
-      r.receive.mockClear()
-      r.picture(boundary, boundary + 0.015, { edge: { pts: boundary, side: 'first' }, notBefore })
-      r.present(report, wall)
-      r.tick(0.044, wall)
-      expect(r.receive).not.toHaveBeenCalled()
-      r.c.destroy()
-    }
   })
 
   it('never covers a held interval or a cut across display rates and coarse clock phases', () => {
@@ -1850,7 +1825,7 @@ describe('Cadence attached to a host player', () => {
         const t = Math.max(0, Math.floor((wall + phase) / 40) * 40 - phase) * rate / 1000
         while (shots[next] && shots[next]!.from <= t + 0.2) {
           const p = shots[next++]!
-          r.picture(p.from, p.to, { edge: p.edge, notBefore: p.notBefore })
+          r.picture(p.from, p.to, { at: p.at, until: p.until, opens: p.opens, notBefore: p.notBefore })
         }
         if (smooth >= (timeAt(s, frame + 1) ?? Infinity)) {
           while (smooth >= (timeAt(s, frame + 1) ?? Infinity)) frame++
@@ -1861,7 +1836,7 @@ describe('Cadence attached to a host player', () => {
           expect(r.canvas.hidden).toBe(true)
         }
       }
-      expect(r.c.stats().shown).toBeGreaterThan(24)
+      expect(r.c.stats().shown).toBeGreaterThan(17)
       r.c.destroy()
     }
   })

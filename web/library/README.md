@@ -27,8 +27,8 @@ Analysis, WebGPU commands and rendering run in a dedicated worker. The page copi
 player's compressed fragment once and transfers that copy. Inside the worker, the scanner
 keeps verified frames by exchanging reusable buffers with the decoder where possible.
 The worker transfers finished pictures as image bitmaps. The page follows the video clock
-and displays each picture only during its checked interval. Other programs can still
-compete for CPU time, GPU time and memory.
+and shows the pictures of a move a 60th of a second apart, none of them during a held output or
+after a cut. Other programs can still compete for CPU time, GPU time and memory.
 
 ## Install Cadence
 

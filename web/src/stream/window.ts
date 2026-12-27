@@ -1,5 +1,5 @@
 import type { Feed } from '../source/decode.ts'
-import type { BufferedEnd, Edge } from './messages.ts'
+import type { BufferedEnd } from './messages.ts'
 import type { Sample, VideoTrack } from './mp4.ts'
 import type { PlaybackShot } from './selection.ts'
 
@@ -250,7 +250,9 @@ export const frameOffset = (s: Window) => {
 }
 
 /** Centre each output on its sample time. When the nearest drawing changes, use the browser's actual
- * presentation timestamp as the boundary so an output never covers another drawing or a cut. */
+ * presentation timestamp as the boundary so an output never covers another drawing or a cut. `at` and `until` are its
+ * even place without that boundary: a 60th of a second after the output before it, and up to 0.3 of a drawing late,
+ * which never outlasts the next output's own interval. */
 export const intervalOf = (s: Window, k: number) => {
   if (k < 0) return
   const offset = frameOffset(s)
@@ -268,17 +270,17 @@ export const intervalOf = (s: Window, k: number) => {
     const first = Math.max(0, Math.ceil((10 * absolute - 5) / 4))
     const last = Math.ceil((10 * (absolute + 1) - (s.complete && absolute === stop - 1 ? 0 : 5)) / 4)
     const at = (i: number) => i === last ? end : t + (i - first) / (last - first) * (end - t)
-    return { from: at(k), to: at(k + 1), frame }
+    return { from: at(k), to: at(k + 1), frame, at: at(k), until: at(k + 1) + 0.3 * (end - t) }
   }
   const centre = 4 * k + 5 - 10 * absolute
-  const from = centre < 4 ? t : t + (centre - 2) / 10 * (end - t)
-  const to = centre >= 6 ? end : t + (centre + 2) / 10 * (end - t)
-  return { from, to, frame }
+  const beside = (tenths: number) => t + (centre + tenths) / 10 * (end - t)
+  const at = beside(-2)
+  return { from: centre < 4 ? t : at, to: centre >= 6 ? end : beside(2), frame, at, until: beside(5) }
 }
 
-/** An irregular display can miss a short interval entirely. Allow an unshown picture a quarter of an
- * output early and half an output late, clipped to its own source drawing and any neighbouring hold.
- * An on-canvas hold gets exactly its source slot. Never extend a moved picture into it. */
+/** A drawing has two or three outputs. Shown only inside their own drawing, up to every fifth of them found no refresh
+ * of a 60 Hz display. So between checked neighbours a picture keeps its even place, also across drawings. Beside a hold,
+ * a gap or a cut it keeps to its own interval, and an on-canvas hold gets exactly its source slot. */
 export const displayInterval = (s: Window, k: number, first: number, count: number, held: ReadonlySet<number>,
   sourceHolds?: ReadonlySet<number>, links?: Pick<PlaybackShot, 'continuation' | 'continues'>) => {
   const i = k - first
@@ -287,13 +289,9 @@ export const displayInterval = (s: Window, k: number, first: number, count: numb
   if (sourceOnly && !sourceHolds?.has(i)) return
   const slot = intervalOf(s, k)
   if (!slot) return
-  const { frame } = slot
-  const t = timeAt(s, frame)!
-  const end = timeAt(s, frame + 1) ?? t + s.steps[0]!
+  const { from, to, frame } = slot
   const before = !sourceOnly && (i > 0 ? !held.has(i - 1) : !!links?.continuation)
   const after = !sourceOnly && (i + 1 < count ? !held.has(i + 1) : !!links?.continues)
-  const from = before ? Math.max(t, slot.from - (end - t) / 10) : slot.from
-  const to = after ? Math.min(end, slot.to + (end - t) / 5) : slot.to
   // A source copy keeps the overlay continuous. Its ending still has to be
   // respected when the media clock repeats or the copy fails to arrive.
   let start = 0, afterHold = 0
@@ -305,17 +303,14 @@ export const displayInterval = (s: Window, k: number, first: number, count: numb
   const clear = intervalOf(s, first + start)
   const resume = afterHold === start ? clear : intervalOf(s, first + afterHold)
   if (!clear || !resume) return
-  let edge: Edge | undefined
-  if (before && from === t) edge = { pts: t, side: 'first' }
-  if (after && to === end) edge = { pts: t, side: 'last' }
   const prior = start === 0 ? links?.continuation : undefined
-  return { from, to, frame, edge, notBefore: prior?.notBefore ?? clear.from, sourceOnly,
+  return { from, to, frame, at: before ? slot.at : from, until: after ? slot.until : to,
+    opens: before && from === timeAt(s, frame) ? from : undefined, notBefore: prior?.notBefore ?? clear.from, sourceOnly,
     holdEnd: afterHold === start ? prior?.holdEnd : resume.from }
 }
 
-/** A checked join is an ordinary drawing boundary. Preserve its presentation flags on both sides
- * so a compositor report just ahead of the video clock cannot open a one-refresh gap. The overlay is
- * open there, so it also shows the source copies that the right section begins with. */
+/** A checked join is an ordinary drawing boundary, so the pictures on both sides keep their even places. The overlay
+ * is open there, so it also shows the source copies that the right section begins with. */
 export const connectDisplay = (s: Window, left: PlaybackShot, right: PlaybackShot) => {
   if (left.first + left.outputs !== right.first) return
   const held = new Set(left.moved?.held?.map((h) => h.k))

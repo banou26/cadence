@@ -166,11 +166,73 @@ describe('a follow\'s rules on made-up pairs', () => {
     expect(result.map((x) => x.rigid)).toEqual([false, true])
     expect(result.map((x) => x.owned.map((o) => o.counts[0]))).toEqual([[6, 8], [7, 7, 8]])
   })
+  it('_rigid asks nothing of a chain too weak to be solved', async () => {
+    const pairs = [0, 1].map(() => ({ matrices: [T(0), T(5), T(9)], supports: [1, 0.0002, 0.01] }))
+    const chain = (k: number) => ({ states: new Map<number, State>([[0, 'move'], [1, 'move']]), picks: new Map([[0, k], [1, k]]), regions: new Map<number, number>() })
+    const calls: number[] = []
+    const ops: Ops<number> = { ...scripted(50, () => []), owned: async (asks) => { calls.push(asks.length); return asks.map(() => [3, 4]) } }
+    const got = await rigidOf(ops, pairs, [chain(1), chain(2)])
+    expect(calls).toEqual([2])
+    expect(got.map((x) => [x.rigid, x.owned.length])).toEqual([[false, 0], [true, 2]])
+  })
   it('_agree: chains that move together on 80% of their common pairs follow one track, on 75% not', () => {
     const pairs = Array.from({ length: 5 }, () => ({ matrices: [T(0), T(5), T(9)], supports: [1, 0.01, 0.01] }))
     const ch = (ks: number[]) => ({ states: new Map(ks.map((_, q): [number, State] => [q, 'move'])), picks: new Map(ks.map((k, q): [number, number] => [q, k])), regions: new Map<number, number>() })
     expect(agree(ch([1, 1, 1, 1, 1]), ch([1, 1, 1, 1, 2]), pairs)).toBe(true)
     expect(agree(ch([1, 1, 1, 1]), ch([1, 1, 1, 2]), pairs.slice(0, 4))).toBe(false)
+  })
+})
+
+describe('a follow that cannot come to three moves', () => {
+  const HOLDS = [1, 0, 1, 1]
+  /** the readings asked for a seed at pair 12 of 30 whose own motion is a candidate at the pairs `at` alone, on holds */
+  const asked = async (at: number[]) => {
+    const pairs = Array.from({ length: 30 }, (_, q) => ({ matrices: [T(0), T(q === 12 || at.includes(q) ? 4 : 400)], supports: [1, q === 12 ? 0.05 : 0.001] }))
+    let n = 0
+    const got = await chains(scripted(50, (_q, asks) => { n++; return asks.map((a) => a.ms.map(() => HOLDS)) }), pairs, false)
+    expect(got.follows.map((f) => f.kept)).toEqual([false])
+    return n
+  }
+  it('asks nothing where no pair in reach has a candidate to move with', async () => {
+    expect(await asked([])).toBe(0)
+    expect(await asked([12 + REF.STILL + 1, 12 - REF.STILL - 1])).toBe(0)
+  })
+  it('goes on while one pair in reach has a candidate, of this pass or the one to come', async () => {
+    expect(await asked([12 + REF.STILL])).toBe(REF.STILL)
+    expect(await asked([12 - REF.STILL])).toBe(2 * REF.STILL)
+    expect(await asked([13])).toBe(1)
+  })
+  it.for([false, true])('is dropped when followed to its end too, and no other follow ends early (strict %s)', async (strict) => {
+    const roll = (...of: number[]) => of.reduce((h, x) => Math.imul(h ^ Math.round(x * 64), 0x9e3779b1) ^ (h >>> 15), 0x811c9dc5) >>> 0
+    const chance = (...of: number[]) => (roll(...of, 7) >>> 8) / 2 ** 24
+    let whole = 0, read = 0, kept = 0
+    for (let shot = 0; shot < 60; shot++) {
+      const pairs = Array.from({ length: 24 }, (_, q) => {
+        const trend = 6 + shot % 5 * 0.2 * q, xs = [trend + chance(shot, q, 1) - 0.5, 24 * chance(shot, q, 2) - 12, 24 * chance(shot, q, 3) - 12]
+        const list = xs.filter((_, k) => chance(shot, q, 4, k) < 0.5)
+        return { matrices: [T(0), ...list.map(T)], supports: [1, ...list.map((_, k) => 0.02 * chance(shot, q, 5, k))] }
+      })
+      const ops = scripted(50, (q, asks) => asks.map((a, i) => a.ms.map((m) => {
+        const x = chance(shot, q, m[2]!, i)
+        return x < 0.3 ? HOLDS : x < 0.8 ? MOVES : [0, 0, 1, 1]
+      })))
+      const used = new Set<string>()
+      for (const [, p, k] of seedsOf(pairs)) {
+        if (used.has(`${p} ${k}`)) continue
+        const all = await follow(ops, pairs, p, k, used, strict), got = await follow(ops, pairs, p, k, used, strict, undefined, REF.CHAIN)
+        const chain = all.chain.picks.size >= REF.CHAIN
+        if (chain) expect(got).toEqual(all)
+        expect(got.steps).toEqual(all.steps.slice(0, got.steps.length))
+        expect(got.chain.picks).toEqual(all.chain.picks)
+        whole += all.steps.length
+        read += got.steps.length
+        kept += Number(chain)
+        used.add(`${p} ${k}`)
+        if (chain) for (const [q, c] of all.chain.picks) used.add(`${q} ${c}`)
+      }
+    }
+    expect(kept).toBeGreaterThan(50)
+    expect(read).toBeLessThan(0.9 * whole)
   })
 })
 
@@ -187,9 +249,12 @@ describe.skipIf(!CASES.length).for(CASES)('the golden shot %s, replayed', (name)
     expect(got.follows.map((f) => [f.p0, f.k0, f.kept])).toEqual(want.map((f) => [f.p0, f.k0, f.kept]))
     got.follows.forEach((f, i) => {
       const w = want[i]!
-      expect(asG(f.chain), `follow ${i}`).toEqual(w.chain)
-      expect([f.ends.forward, f.ends.backward], `follow ${i} ends`).toEqual([w.ends!.forward!.why, w.ends!.backward!.why])
-      expect(f.steps.map((s) => [s.q, s.state, s.cands]), `follow ${i} steps`).toEqual(w.steps!.map((s) => [s.q, s.state, s.cands]))
+      if (f.kept) {
+        expect(asG(f.chain), `follow ${i}`).toEqual(w.chain)
+        expect([f.ends.forward, f.ends.backward], `follow ${i} ends`).toEqual([w.ends!.forward!.why, w.ends!.backward!.why])
+      } else expect(asG(f.chain).picks, `follow ${i}`).toEqual(w.chain!.picks)
+      // one that is dropped may end before the reference's
+      expect(f.steps.map((s) => [s.q, s.state, s.cands]), `follow ${i} steps`).toEqual(w.steps!.slice(0, f.kept ? undefined : f.steps.length).map((s) => [s.q, s.state, s.cands]))
       f.steps.forEach((s, k) => {
         const r = w.steps![k]!
         expect(s.ones).toBe(r.ones)
@@ -205,10 +270,11 @@ describe.skipIf(!CASES.length).for(CASES)('the golden shot %s, replayed', (name)
     expect(got.agrees).toEqual(c.agrees)
     const rigid = await rigidOf(ops, pairs, got.merged)
     expect(off).toEqual([])
-    expect(rigid.map((r) => r.rigid)).toEqual(c.rigid.map((r) => r.rigid))
     rigid.forEach((r, i) => {
-      expect(Math.abs(r.support - c.rigid[i]!.support)).toBeLessThanOrEqual(1e-15)
-      expect(r.owned.map((o) => o.value)).toEqual(c.rigid[i]!.owned.map((o) => o.value))
+      const w = c.rigid[i]!, weak = w.support < REF.WEAK
+      expect(Math.abs(r.support - w.support)).toBeLessThanOrEqual(1e-15)
+      expect(r.rigid).toBe(!weak && w.rigid)
+      expect(r.owned.map((o) => o.value)).toEqual(weak ? [] : w.owned.map((o) => o.value))
     })
   })
 })

@@ -177,7 +177,7 @@ export const secondaryOf = async (
   if (orderOf(tracks, () => []).order[0] !== 'moved') return secondary
   const lead = tracks[leadOf(tracks)!]!
   for (const [i, c] of rigid.entries()) {
-    if (!c.rigid || c.support < REF.SUPPORT / 2 || c.support >= REF.SUPPORT) continue
+    if (!c.rigid || c.support < REF.WEAK || c.support >= REF.SUPPORT) continue
     const t = await solve(i)
     if (t && moves(t) && !mayJoin(lead, t)) secondary.push(t)
   }

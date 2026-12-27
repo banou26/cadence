@@ -14,6 +14,7 @@ export const REF = {
   SEED: 0.004,
   CHAIN: 3,
   SUPPORT: 0.001,
+  WEAK: 0.0005, // under it a chain is never solved, not even beside a track (src/analyse/shadow.ts `secondaryOf`)
   GAP: 4, // _follow's gap: redraws in a row
   STILL: 8, // _follow's still: pairs without a move
   AGREE_GAP: 10, // _agree's gap
@@ -226,7 +227,8 @@ export const followsDirection = (step: number[], prior: number[], tolerance: num
 /** The candidates that belong to a chain. */
 type Used = { has: (key: string) => boolean }
 
-const planOf = (pairs: LinkPair[], q: number, used: Used, strict: boolean, moves: Map<number, number[]>, states: Map<number, State>) => {
+/** The motion expected at pair q and the free candidate nearest it: what a step can move with, before any reading. */
+const nearestOf = (pairs: LinkPair[], q: number, used: Used, strict: boolean, moves: Map<number, number[]>, states: Map<number, State>) => {
   const { expected, ones } = fit(moves, q, states)
   // the move nearest q (no two at equal distance: each pass has moves on one side of q)
   let nk = -1
@@ -234,7 +236,6 @@ const planOf = (pairs: LinkPair[], q: number, used: Used, strict: boolean, moves
   const nearest = moves.get(nk)!
   const big = maxAbs(expected)
   const tol = 1 + 0.05 * big, wide = 2 + big
-  const expectedMotion = motionOf(expected)
   const cs = pairs[q]!.matrices
   const off = new Map<number, number>()
   for (let c = 1; c < cs.length; c++) if (!used.has(keyOf(q, c))) off.set(c, maxAbs(sub(shift(cs[c]!), expected)))
@@ -244,10 +245,17 @@ const planOf = (pairs: LinkPair[], q: number, used: Used, strict: boolean, moves
   const close = first >= 0 && off.get(first)! < (ones || strict ? tol : wide)
   // _speeds, made speculatively beside the votes it decides between (strict only, the nearest not close)
   const speedsAsk = first >= 0 && !close && strict && followsDirection(shift(cs[first]!), nearest, tol)
+  return { expected, ones, tol, wide, off, cs, first, close, speedsAsk }
+}
+
+const planOf = (pairs: LinkPair[], q: number, used: Used, strict: boolean, moves: Map<number, number[]>, states: Map<number, State>) => {
+  const near = nearestOf(pairs, q, used, strict, moves, states)
+  const { expected, cs, first, close, speedsAsk } = near
+  const expectedMotion = motionOf(expected)
   const back: number[] = []
   for (let c = 1; c < cs.length; c++) if (dot(shift(cs[c]!), expected) < -0.5 * dot(expected, expected)) back.push(c)
   const ms = [close || speedsAsk ? cs[first]! : expectedMotion, ...(speedsAsk ? [expectedMotion] : []), ...back.map((c) => cs[c]!)]
-  return { q, expected, ones, tol, wide, off, cs, first, close, speedsAsk, expectedMotion, back, ms, slots: 1 + ms.length + Number(speedsAsk) }
+  return { ...near, q, expectedMotion, back, ms, slots: 1 + ms.length + Number(speedsAsk) }
 }
 type Plan = ReturnType<typeof planOf>
 type Reading = { plan: Plan, answer: Answer, next: Map<State, Reading> }
@@ -297,14 +305,23 @@ const advance = <R>(ops: Ops<R>, step: 1 | -1, region: R, q: number, motion: Mat
 const motionFor = (plan: Plan, state: State) => state === HOLD ? IDENTITY_MATRIX : state === MOVE ? plan.cs[plan.first]! : plan.expectedMotion
 
 /** tracks._follow: the chain from candidate k0 of pair p0, forwards then backwards.
- * A retry at an existing end follows only its outward direction. */
-export const follow = async <R>(ops: Ops<R>, pairs: LinkPair[], p0: number, k0: number, used: Used, strict: boolean, outward?: 1 | -1, odds: Odds = new Map()): Promise<Followed<R>> => {
+ * A retry at an existing end follows only its outward direction. A chain is worth following only if it comes to
+ * `needed` moves: once no pair in reach has a candidate to move with and it has fewer, the follow ends where it is. */
+export const follow = async <R>(ops: Ops<R>, pairs: LinkPair[], p0: number, k0: number, used: Used, strict: boolean, outward?: 1 | -1, needed = 0, odds: Odds = new Map()): Promise<Followed<R>> => {
   const moves = new Map<number, number[]>([[p0, shift(pairs[p0]!.matrices[k0]!)]])
   const states = new Map<number, State>([[p0, MOVE]]), picks = new Map<number, number>([[p0, k0]])
   const regions = new Map<number, R>([[p0, ops.decisive(p0, k0)]])
   const least = Math.max(1.0, REF.SLIVER * ops.decisiveSum(p0, k0))
   const steps: Step[] = []
   const ends = { forward: '', backward: '' }
+  // A step without a move leaves these answers as they are: the motion expected later rests on the moves alone.
+  const mayMove = (q: number, step: 1 | -1, last: number) => {
+    for (; !endOf(q, pairs.length, 0, last); q += step) {
+      const { close, speedsAsk } = nearestOf(pairs, q, used, strict, moves, states)
+      if (close || speedsAsk) return true
+    }
+    return false
+  }
   for (const step of [1, -1] as const) {
     if (outward && outward !== step) continue
     let region = step === 1 ? ops.carry(ops.decisive(p0, k0), pairs[p0]!.matrices[k0]!) : ops.decisive(p0, k0)
@@ -361,6 +378,7 @@ export const follow = async <R>(ops: Ops<R>, pairs: LinkPair[], p0: number, k0: 
     }
     for (;;) {
       why = endOf(q, pairs.length, misses, last)
+      if (!why && picks.size < needed && !mayMove(q, step, last) && (step === -1 || outward || !mayMove(p0 - 1, -1, p0))) why = 'short'
       if (why) break
       const current: Reading = pending ?? await read()
       const { expected, ones, tol, wide, off, cs, first, close, speedsAsk, expectedMotion, back } = current.plan
@@ -506,7 +524,7 @@ export const chains = async <R>(ops: Ops<R>, pairs: LinkPair[], strict: boolean,
   const seeds = seedsOf(pairs)
   const start = (p: number, k: number, taken: Iterable<string>, outward?: 1 | -1) => {
     const own = ops.beside?.open() ?? ops, view = viewOf(taken)
-    const done = follow(own, pairs, p, k, view, strict, outward, odds)
+    const done = follow(own, pairs, p, k, view, strict, outward, moves, odds)
     // Nobody waits for one that is given up.
     done.catch(() => {})
     return { own, view, done }
@@ -615,11 +633,14 @@ const medianOf = (xs: number[]) => {
   return s.length % 2 ? s[h]! : (s[h - 1]! + s[h]!) / 2
 }
 
-/** What estimate asks of a merged chain before it solves it: its support and, when that reaches SUPPORT, _rigid:
- * the median of _owned over its steps at least RATIO times the median over its holds (rigid when it never holds).
+/** What estimate asks of a merged chain before it solves it: its support and _rigid: the median of _owned over its
+ * steps at least RATIO times the median over its holds (rigid when it never holds). A chain under WEAK is never solved,
+ * so it is not asked and counts as not rigid.
  * `others[q]`: the picks at q of the other chains, in their order. All chains share one run of timed batches. */
 export const rigidOf = async <R>(ops: Ops<R>, pairs: LinkPair[], merged: Chain<R>[]) => {
-  const asks = merged.flatMap((chain) => {
+  const supports = merged.map((chain) => supportOf(pairs, chain.picks))
+  const asks = merged.flatMap((chain, i) => {
+    if (supports[i]! < REF.WEAK) return []
     const others = (q: number) => merged.filter((c) => c !== chain && c.picks.has(q)).map((c) => pairs[q]!.matrices[c.picks.get(q)!]!)
     const moves = new Map([...chain.picks].map(([q, k]) => [q, shift(pairs[q]!.matrices[k]!)]))
     return [...chain.states].map(([q, state]) => {
@@ -629,14 +650,16 @@ export const rigidOf = async <R>(ops: Ops<R>, pairs: LinkPair[], merged: Chain<R
   })
   const counts = asks.length ? await ops.owned(asks) : []
   let next = 0
-  return merged.map((chain) => {
+  return merged.map((chain, i) => {
+    const support = supports[i]!
+    if (support < REF.WEAK) return { support, rigid: false, owned: [] }
     const owned = [...chain.states.keys()].map((q) => {
       const pair = counts[next++]!
       return { q, value: f32(pair[0] / Math.max(pair[1], 1)), counts: pair }
     })
     const held = owned.filter((o) => chain.states.get(o.q) === HOLD).map((o) => o.value)
     const steps = owned.filter((o) => chain.states.get(o.q) !== HOLD).map((o) => o.value)
-    return { support: supportOf(pairs, chain.picks), rigid: !held.length || medianOf(steps) >= REF.RATIO * medianOf(held), owned }
+    return { support, rigid: !held.length || medianOf(steps) >= REF.RATIO * medianOf(held), owned }
   })
 }
 

@@ -13,6 +13,7 @@
 // a function of the shot) is listed with --stages but never the first stage apart, and refused by --require.
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { REF } from '../src/link/chains.ts'
 
 export type Stage = { seq: number, stage: string, hash: string, text: string }
 /** What tools/stages-compare.ts reads of a record of tools/stages-shots.ts. */
@@ -39,6 +40,19 @@ export const stagesOf = (r: ShotRecord) => {
     return { key: k === 1 ? s.stage : `${s.stage}#${k}`, name: s.stage, hash: s.hash, text: s.text }
   })
 }
+
+type Named = ReturnType<typeof stagesOf>[number]
+/** What no verdict reads, and one build may measure less of than another: how a dropped follow went, and whether a chain
+ * too weak to be solved is rigid. It counts for nothing here. */
+const UNREAD: Record<string, (text: string) => string> = {
+  chains: (text) => {
+    const v = JSON.parse(text) as { follows: { kept: boolean, [more: string]: unknown }[] }
+    return JSON.stringify({ ...v, follows: v.follows.map((f) => (f.kept ? f : { p0: f.p0, k0: f.k0, kept: false })) })
+  },
+  rigid: (text) => JSON.stringify((JSON.parse(text) as { support: number }[]).map((c) => (c.support < REF.WEAK ? { support: c.support } : c))),
+}
+const readOf = (s: Named) => UNREAD[s.name]?.(s.text) ?? s.text
+const agree = (a: Named, b: Named) => a.hash === b.hash || (a.name in UNREAD && readOf(a) === readOf(b))
 
 const short = (x: unknown) => {
   const t = JSON.stringify(x)
@@ -121,7 +135,7 @@ export const compareShot = (a: ShotRecord, b: ShotRecord, require: string[] = []
       if (DIAGNOSTIC.has(s.name)) continue
       const o = kb.get(s.key)
       if (!o) { first = s.key; how = 'only in A'; break }
-      if (o.hash !== s.hash) { first = s.key; how = describe(s.text, o.text); break }
+      if (!agree(s, o)) { first = s.key; how = describe(readOf(s), readOf(o)); break }
     }
     if (first === 'none') {
       const extra = sb.find((s) => !DIAGNOSTIC.has(s.name) && !sa.some((x) => x.key === s.key))
@@ -152,7 +166,7 @@ export const compareShot = (a: ShotRecord, b: ShotRecord, require: string[] = []
     if (!ra.length && rb.length) failed.push(`${name} missing in A`)
     for (const s of ra) {
       const o = kb.get(s.key)
-      if (o && o.hash !== s.hash) failed.push(`${s.key} differs`)
+      if (o && !agree(s, o)) failed.push(`${s.key} differs`)
     }
     if (ra.length && rb.length && ra.length !== rb.length) failed.push(`${name} runs ${ra.length} times in A, ${rb.length} in B`)
   }
@@ -227,8 +241,11 @@ if (import.meta.main) {
     console.log(`   A: ${row['converted A']} ${row['share A %']} ${row['reason A']}${row['error A'] ? ` FAILED ${row['error A']}` : ''}`)
     console.log(`   B: ${row['converted B']} ${row['share B %']} ${row['reason B']}${row['error B'] ? ` FAILED ${row['error B']}` : ''}`)
     if (all) {
-      const kb = new Map(sb.map((s) => [s.key, s.hash]))
-      for (const s of sa) console.log(`     ${s.key.padEnd(20)} ${s.hash.slice(0, 16)} ${kb.get(s.key) === s.hash ? '=' : kb.get(s.key)?.slice(0, 16) ?? 'MISSING'}`)
+      const kb = new Map(sb.map((s) => [s.key, s]))
+      for (const s of sa) {
+        const o = kb.get(s.key)
+        console.log(`     ${s.key.padEnd(20)} ${s.hash.slice(0, 16)} ${o ? agree(s, o) ? '=' : o.hash.slice(0, 16) : 'MISSING'}`)
+      }
     }
   }
   if (tsv && rows.length) {

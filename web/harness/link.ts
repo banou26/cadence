@@ -5,7 +5,7 @@ import type { Card } from '../src/link/card.ts'
 import { bind, dispatch, open, pipeline, read, storage, uniform } from '../src/device.ts'
 import { f16bits, H, positions, W } from '../src/host.ts'
 import { cardOn, matrixWords } from '../src/link/card.ts'
-import { chains, finer, follow, inverse, INVALID_MATRIX, rigidOf } from '../src/link/chains.ts'
+import { chains, finer, follow, inverse, INVALID_MATRIX, REF, rigidOf } from '../src/link/chains.ts'
 import { exactOf } from '../src/link/exact.ts'
 import { IDENTITY_MATRIX } from '../src/seeds/host.ts'
 import arithmetic from '../src/wgsl/arithmetic.wgsl?raw'
@@ -200,8 +200,8 @@ const asG = (ch: Chain<number>): GChain => ({
 })
 const statesOf = (ch: GChain) => JSON.stringify([ch.states, ch.picks])
 
-/** The chains on the card fed the reference's candidates and luma, against the reference's: every follow, its states
- * and picks, the chains kept and merged with their regions, every _agree, the support and _rigid; and the cost: the
+/** The chains on the card fed the reference's candidates and luma, against the reference's: every follow, its picks and,
+ * where it is kept, its states (one that is dropped ends before the reference's), the chains kept and merged with their regions, every _agree, the support and _rigid; and the cost: the
  * wall and the GPU's clock, read-backs, a pair. */
 const linkChains = async (power: Power, name: string) => {
   const g = await gpu(power)
@@ -217,7 +217,7 @@ const linkChains = async (power: Power, name: string) => {
   const followsOff = got.follows.flatMap((f, i): Record<string, unknown>[] => {
     const w = want[i]
     if (!w) return [{ i, p0: f.p0, k0: f.k0, missing: true }]
-    const mine = statesOf(asG(f.chain)), theirs = statesOf(w.chain!)
+    const [mine, theirs] = [asG(f.chain), w.chain!].map((x) => (w.kept ? statesOf(x) : JSON.stringify(x.picks)))
     if (f.p0 === w.p0 && f.k0 === w.k0 && f.kept === w.kept && mine === theirs) return []
     const firstStep = f.steps.findIndex((s, k) => !w.steps![k] || s.q !== w.steps![k]!.q || s.state !== w.steps![k]!.state)
     return [{ i, p0: f.p0, k0: f.k0, kept: [f.kept, w.kept], firstStep, mine: f.steps[firstStep], theirs: w.steps![firstStep] && { q: w.steps![firstStep]!.q, state: w.steps![firstStep]!.state, vote: w.steps![firstStep]!.v.vote } }]
@@ -239,7 +239,7 @@ const linkChains = async (power: Power, name: string) => {
     name, power, info: g.info, pairs: c.pairs.length, follows: [got.follows.length, want.length], followsOff,
     kept: got.kept.map(asG).map(statesOf).join() === c.kept.map(statesOf).join(), merged: got.merged.map(asG).map(statesOf).join() === c.merged.map(statesOf).join(),
     mergedCount: [got.merged.length, c.merged.length], agrees: JSON.stringify(got.agrees) === JSON.stringify(c.agrees), regionsOff,
-    rigid: rigid.map((r, i) => ({ rigid: [r.rigid, c.rigid[i]?.rigid], support: [r.support, c.rigid[i]?.support], ownedOff: r.owned.filter((o, k) => o.counts[0] !== c.rigid[i]?.owned[k]?.counts[0] || o.counts[1] !== c.rigid[i]?.owned[k]?.counts[1]).length })),
+    rigid: rigid.map((r, i) => ({ rigid: [r.rigid, r.support >= REF.WEAK && c.rigid[i]?.rigid], support: [r.support, c.rigid[i]?.support], ownedOff: r.owned.filter((o, k) => o.counts[0] !== c.rigid[i]?.owned[k]?.counts[0] || o.counts[1] !== c.rigid[i]?.owned[k]?.counts[1]).length })),
     cost: { wall, steps, asks: stats.asks, reads: stats.reads, submits: stats.submits, awaited: stats.awaited, gpuMs: stats.gpuMs, longestGpu: stats.longestGpu, msPair: wall / Math.max(steps, 1), gpuPair: stats.gpuMs / Math.max(steps, 1), readsPair: stats.reads / Math.max(steps, 1) },
     uncaptured: g.uncaptured,
   }

@@ -109,23 +109,6 @@ fn placeOf(job: Job, p: u32, z: f32) -> vec2f {
   return vec2f(div((prod(entryOf(job, 0u), x, z) + prod(entryOf(job, 1u), y, z)) + entryOf(job, 2u), d),
     div((prod(entryOf(job, 3u), x, z) + prod(entryOf(job, 4u), y, z)) + entryOf(job, 5u), d));
 }
-// The residual and the weight are finished here, beside the reading: made after the block's memory, AMD's compiler fused
-// the column's sum in another order.
-fn termOf(job: Job, p: u32, z: f32) -> vec4f {
-  let weight = weightAt(job, p % call.w, p / call.w);
-  if (weight == 0.0) { return LEFT_OUT; }
-  let s = placeOf(job, p, z);
-  let gx = prod(s.x * 2.0, call.inv1, z) - 1.0;
-  let gy = prod(s.y * 2.0, call.inv2, z) - 1.0;
-  let ix = prod((gx + 1.0) * 0.5, call.w1, z);
-  let iy = prod((gy + 1.0) * 0.5, call.h1, z);
-  let b = bicubic(job.bOff, ix, iy);
-  let valid = s.x >= 0.0 && s.x <= call.w1 && s.y >= 0.0 && s.y <= call.h1;
-  let r = (b.x + job.m2.y) - la[job.aOff + p];
-  let q = prod(r, job.m2.z, z);
-  let g = 1.0 + prod(q, q, z);
-  return vec4f(b.yz, div(select(0.0, weight, valid), prod(g, g, z)), r);
-}
 
 @compute @workgroup_size(128)
 fn sums(@builtin(workgroup_id) wg0: vec3u, @builtin(local_invocation_index) li: u32) {
@@ -141,7 +124,23 @@ fn sums(@builtin(workgroup_id) wg0: vec3u, @builtin(local_invocation_index) li: 
     let down = (count + across - 1u) / across;
     for (var j = li; j < across * down; j += LANES) {
       let k = (j % down) * across + j / down;
-      if (k < count) { cells[k] = termOf(job, chosen[first + k], z); }
+      if (k >= count) { continue; }
+      let p = chosen[first + k];
+      let weight = weightAt(job, p % call.w, p / call.w);
+      if (weight == 0.0) { cells[k] = LEFT_OUT; continue; }
+      // The whole term is made here, for the column's sum to be fused as in one loop with the additions: finished after the
+      // block's memory, AMD's compiler took another order, and in a function of its own Firefox's did on a Mac.
+      let s = placeOf(job, p, z);
+      let gx = prod(s.x * 2.0, call.inv1, z) - 1.0;
+      let gy = prod(s.y * 2.0, call.inv2, z) - 1.0;
+      let ix = prod((gx + 1.0) * 0.5, call.w1, z);
+      let iy = prod((gy + 1.0) * 0.5, call.h1, z);
+      let b = bicubic(job.bOff, ix, iy);
+      let valid = s.x >= 0.0 && s.x <= call.w1 && s.y >= 0.0 && s.y <= call.h1;
+      let r = (b.x + job.m2.y) - la[job.aOff + p];
+      let q = prod(r, job.m2.z, z);
+      let g = 1.0 + prod(q, q, z);
+      cells[k] = vec4f(b.yz, div(select(0.0, weight, valid), prod(g, g, z)), r);
     }
   }
   workgroupBarrier();

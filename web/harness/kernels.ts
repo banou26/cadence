@@ -649,15 +649,22 @@ const alignWords = async (g: Gpu, plant?: Plant) => {
   }
 }
 
-/** measure.wgsl's sums, which are not pinned, against the same shader with a block's terms made in the list's order: the
- * order down the block's rows has to reach every point of any list. The lists: every 31st pixel (its last block is not
- * full), two bands of columns, a row, a column, a block whose last point lies far below the others, one point, none. */
+/** measure.wgsl's sums, which are not pinned, against the same shader with each term added as soon as it is made, a lane's
+ * points in the list's order: the order down the block's rows has to reach every point of any list, and the memory
+ * between a term and its addition may not change how a compiler fuses them. The lists: every 31st pixel (its last block
+ * is not full), two bands of columns, a row, a column, a block whose last point lies far below the others, one, none. */
 const measureWords = async (g: Gpu, plant?: Plant) => {
   const { device } = g
   const code = [text('arithmetic.wgsl', plant), text('normal.wgsl', plant), text('measure.wgsl', plant)].join('\n')
-  const from = code.indexOf('  if (count > 0u) {'), to = code.indexOf('  workgroupBarrier();\n  var mine: NormalSums;', from)
-  if (from < 0 || to < 0) throw new Error('measure.wgsl: no order of the terms to replace')
-  const plain = `${code.slice(0, from)}  for (var k = li; k < count; k += LANES) { cells[k] = termOf(job, chosen[first + k], z); }\n${code.slice(to)}`
+  const cut = (text: string, at: string) => {
+    const i = text.indexOf(at)
+    if (i < 0) throw new Error(`measure.wgsl: no ${at}`)
+    return [text.slice(0, i), text.slice(i)] as const
+  }
+  const [before, block] = cut(code, '  if (count > 0u) {'), [terms, additions] = cut(block, '  workgroupBarrier();\n')
+  const term = cut(terms, '      let p = chosen[first + k];')[1].replace('cells[k] = LEFT_OUT; ', '').replace('cells[k] =', 'let t =').replace('    }\n  }\n', '')
+  const [open, add] = cut(additions, '    let t = cells[k];\n')
+  const plain = before + open + term + add.slice(add.indexOf('\n') + 1)
   const pipes = [await pipeline(device, 'kernel words measure', code, {}, 'sums'), await pipeline(device, 'kernel words measure plain', plain, {}, 'sums')] as const
   const w = 960, h = 540, n = w * h
   const next = generator(20261233)

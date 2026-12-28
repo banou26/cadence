@@ -1,17 +1,18 @@
 /// <reference types="node" />
-import type { Browser, Page } from 'playwright'
+import type { BrowserContext, Page } from 'playwright'
 import type { Power } from '../src/device.ts'
 
 import { spawn } from 'node:child_process'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
+import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
-import { chromium, webkit } from 'playwright'
+import { chromium, firefox, webkit } from 'playwright'
 import { describe, expect } from 'vite-plus/test'
 
 // What a gpu test needs: in the `gpu` project, from rig/run.sh, the Chrome it started (over CDP) and the dev server's
 // address; in the `gpu-local` project (CADENCE_GPU_LOCAL=1, a machine without the rig), a dev server and Playwright's
-// own Chromium or WebKit, headless and muted, started here for each harness opened. Both: where results go (CADENCE_OUT).
+// own Chromium, WebKit or Firefox, headless and muted, started here for each harness opened. Both: where results go (CADENCE_OUT).
 // Every call into the page carries a deadline, so a page that never answers fails the test instead of hanging it.
 
 const need = (name: string) => {
@@ -70,17 +71,31 @@ const devServer = async () => {
   }
 }
 
-export const openHarness = async (): Promise<{ browser: Browser, page: Page, close: () => Promise<void> }> => {
+/** Playwright's Firefox gives its pages a card only by what its profile says from the start. */
+const openFirefox = async () => {
+  const profile = mkdtempSync(join(tmpdir(), 'cadence-firefox-'))
+  const prefs = { 'dom.webgpu.enabled': true, 'dom.webgpu.allow-in-parent': true, 'gfx.webgpu.ignore-blocklist': true, 'media.volume_scale': '0.0' }
+  writeFileSync(join(profile, 'user.js'), Object.entries(prefs).map((x) => `user_pref(${x.map((v) => JSON.stringify(v)).join()});\n`).join(''))
+  const context = await firefox.launchPersistentContext(profile, { headless: true })
+  return { context, close: async () => { await context.close(); rmSync(profile, { recursive: true, force: true, maxRetries: 9 }) } }
+}
+
+export const openHarness = async (): Promise<{ page: Page, close: () => Promise<void> }> => {
   const engine = process.env.CADENCE_ENGINE ?? 'chromium'
-  if (engine !== 'chromium' && !(local() && engine === 'webkit')) throw new Error('Choose chromium, or webkit with gpu-local.')
+  if (engine !== 'chromium' && !(local() && ['webkit', 'firefox'].includes(engine))) throw new Error('Choose chromium, or webkit or firefox with gpu-local.')
   const own = local() ? await devServer() : undefined
   const url = own?.url ?? rig().url
-  let browser: Browser | undefined
+  let opened: { close: () => Promise<void> } | undefined
   try {
-    browser = !own ? await deadline('connectOverCDP', 20_000, chromium.connectOverCDP(rig().cdp, { timeout: 20_000 }))
-      : engine === 'webkit' ? await webkit.launch({ headless: true })
-      : await chromium.launch({ channel: 'chromium', headless: true, args: ['--mute-audio'] })
-    const context = browser.contexts()[0] ?? await browser.newContext()
+    let context: BrowserContext
+    if (engine === 'firefox') ({ context } = opened = await openFirefox())
+    else {
+      const browser = !own ? await deadline('connectOverCDP', 20_000, chromium.connectOverCDP(rig().cdp, { timeout: 20_000 }))
+        : engine === 'webkit' ? await webkit.launch({ headless: true })
+        : await chromium.launch({ channel: 'chromium', headless: true, args: ['--mute-audio'] })
+      opened = browser
+      context = browser.contexts()[0] ?? await browser.newContext()
+    }
     const page = await context.newPage()
     if (engine === 'webkit') await page.addInitScript(() => {
       document.addEventListener('play', (e) => {
@@ -95,7 +110,6 @@ export const openHarness = async (): Promise<{ browser: Browser, page: Page, clo
     // CADENCE_TAP=1: the stage tap's per-submit log of every harness entry, written to results/submits/ on close
     const tapped = process.env.CADENCE_TAP === '1'
     if (tapped) await page.evaluate(() => window.cadence.tapSubmits(true))
-    const opened = browser
     // the dev server is detached in a group of its own: a throw before its stop would leave it running after vitest
     const close = async () => {
       try {
@@ -105,16 +119,16 @@ export const openHarness = async (): Promise<{ browser: Browser, page: Page, clo
           await page.close()
         } finally {
           try {
-            await opened.close()
+            await opened?.close()
           } finally {
             await own?.stop()
           }
         }
       }
     }
-    return { browser: opened, page, close }
+    return { page, close }
   } catch (error) {
-    await browser?.close().catch(() => {})
+    await opened?.close().catch(() => {})
     await own?.stop()
     throw error
   }

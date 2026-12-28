@@ -25,8 +25,9 @@ import { call, onBoth, openHarness, writeResult } from './rig.ts'
 // - a plain quotient or root: the loss weight 1 / g^2 at every point, and the solves' 1 / sqrt, Cholesky and
 //   substitutions over 4,396 solves (4,096 of made-up sums, half of them with diagonals 2^20 or more apart, where the
 //   diagonals' mean by divOdd shows: step 4's review K2).
-// - a point of a block left out or made twice by the order of its terms: every sum of the tracks' alignments (measure.wgsl)
-//   against the same shader in the list's own order, over seven lists.
+// - a point of a block left out or made twice by the order of its terms, and a term that a compiler fuses otherwise since
+//   it goes through the block's memory (Firefox on a Mac): every sum of the tracks' alignments (measure.wgsl) against the
+//   same shader with each term added as soon as it is made, over seven lists.
 // (pin1, step 5) pairs.wgsl (prepRange, prepAround also with FULL_LUMA, energies, decisive, gains, rbest, okKeys, ranks)
 // and identity.wgsl with interval.wgsl (reading, bound), on a made-up pair of frames (B is A moved by 3.25, -1.5 pixels)
 // and five candidates:

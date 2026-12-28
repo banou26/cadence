@@ -49,7 +49,8 @@ cap=~/dev/agent/rigs/capped-run/capped.sh
 ```
 
 The last command checks the analysis stages, planar input, display pixels, arithmetic and kernel results in Playwright's headless Chromium.
-Use `CADENCE_ENGINE=webkit` for the local WebKit checks. For the generated clip, WebKit needs access to the
+Use `CADENCE_ENGINE=webkit` for the local WebKit checks, and `CADENCE_ENGINE=firefox` with `tests/kernels.gpu.test.ts`
+after a change to a shader: `measure.wgsl` rests on what each browser's compiler makes of it. For the generated clip, WebKit needs access to the
 player's WebAssembly decoder. Install the example player or set `CADENCE_DECODER` to the local decoder file.
 Set `CADENCE_TAP=1` on a GPU run to log each submission
 for motion votes, alignment and colour evidence to

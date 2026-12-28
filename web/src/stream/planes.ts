@@ -39,8 +39,10 @@ export const planeWindow = (frameBytes: number, budget = 640 * 1024 * 1024, limi
   const loan = Math.min(32, Math.floor(LOAN / frameBytes))
   const slots = new Map<number, Uint8Array<ArrayBuffer>>()
   const spare: Uint8Array<ArrayBuffer>[] = []
-  let retained = 0, lent = 0
-  const room = (pictures = 1) => slots.size + retained + lent + pictures <= count
+  // A second look ends before the next scan. Charge its pictures to the
+  // window, but leave the display's two-batch reserve based on lasting claims.
+  let retained = 0, lent = 0, temporary = 0
+  const room = (pictures = 1) => slots.size + retained + lent + temporary + pictures <= count
   /** Give a decoder buffers that no shot needs, besides those of its own. It pays them back as the room here runs out,
    * each with a picture that takes no buffer in exchange. */
   const lend = (decoder: Borrower) => {
@@ -109,14 +111,14 @@ export const planeWindow = (frameBytes: number, budget = 640 * 1024 * 1024, limi
     const put = (n: number, bytes: Uint8Array, owner?: WritableFrame) => {
       if (n !== a + frames.length || n > b || !room()) throw new Error('Unexpected picture on a second look.')
       frames.push(capture(bytes, owner))
-      retained++
+      temporary++
     }
     const source = (feed: Feed, base: number): Feed => {
       if (frames.length !== b - a + 1) throw new Error('Incomplete pictures on a second look.')
       return { ...feed, holds: (n, bytes) => get(n + base) === bytes, planes: picturesOf(a, b, get)(base) }
     }
     const release = () => {
-      retained -= frames.length
+      temporary -= frames.length
       while (frames.length && spare.length < scan) spare.push(frames.pop()!)
       frames.length = 0
     }

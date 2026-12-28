@@ -45,6 +45,21 @@ it('borrows only free slots for a second look, exchanges exclusive buffers and c
   expect(cache.lend({ loan: 0 })).toHaveLength(2)
 })
 
+it('can claim a paused pan during a second look that ends before scanning resumes', () => {
+  const cache = planeWindow(4, 4 * 8)
+  for (let n = 0; n < 5; n++) cache.put(n, new Uint8Array(4).fill(n))
+  const claim = cache.offer(0, 4)!
+  cache.advance(5)
+  const retry = cache.revisit(10, 12)!
+  for (let n = 10; n <= 12; n++) retry.put(n, new Uint8Array(4).fill(n))
+  const display = claim()
+  expect(display).toBeDefined()
+  expect(cache.lend({ loan: 0 })).toHaveLength(0)
+  retry.release()
+  expect(cache.lend({ loan: 0 })).toHaveLength(3)
+  display!.release()
+})
+
 it('exchanges exclusive buffers within the limit and never gives back a picture held by the renderer', async () => {
   const window = planeWindow(4, 12)
   const producer = { data: new Uint8Array(4) }

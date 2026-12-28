@@ -408,27 +408,33 @@ fn rbestCell(gid: vec3u) {
 
 // _noise's ok: a point whose 5 x 5 around, clipped to the grid, has rbest <= 3 tau everywhere; its key for the
 // select (rbest's bits; outside ok the largest key, so the order statistics of ok come first), and the count of ok
-@group(0) @binding(10) var<storage, read_write> keys: array<u32>;
-@group(0) @binding(11) var<storage, read_write> select_: array<vec4u>;   // per list: prefix, rank (select.wgsl's state)
+@group(0) @binding(8) var<storage, read_write> residual: array<vec4f>;
+@group(0) @binding(10) var<storage, read_write> keys: array<vec4u>;
+@group(0) @binding(11) var<storage, read_write> select_: array<vec4u>;
 
 @compute @workgroup_size(16, 16)
 fn okKeys(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_index) li: u32) {
   if (li == 0u) { atomicStore(&found[0], 0u); }
   workgroupBarrier();
-  if (g.x < PW && g.y < PH) {
-    var ok = true;
-    for (var dy = -2; dy <= 2; dy++) {
-      for (var dx = -2; dx <= 2; dx++) {
-        let px = i32(g.x) + dx;
-        let py = i32(g.y) + dy;
-        if (px >= 0 && px < i32(PW) && py >= 0 && py < i32(PH)) {
-          if (!(bitcast<f32>(mask[u32(py) * PW + u32(px)]) <= pair.t3)) { ok = false; }
-        }
-      }
+  if (g.x < CW && g.y < PH) {
+    // Four adjacent centres share two columns of their 5 by 5 neighbourhoods.
+    // First reduce the columns over the clipped rows. Residuals are nonnegative.
+    var l = vec2f(0.0);
+    var c = vec4f(0.0);
+    var r = vec2f(0.0);
+    for (var y = max(g.y, 2u) - 2u; y <= min(g.y + 2u, PH - 1u); y++) {
+      let i = y * CW + g.x;
+      if (g.x > 0u) { l = max(l, residual[i - 1u].zw); }
+      c = max(c, residual[i]);
+      if (g.x + 1u < CW) { r = max(r, residual[i + 1u].xy); }
     }
-    let p = g.y * PW + g.x;
-    keys[p] = select(0xffffffffu, mask[p], ok);
-    if (ok) { atomicAdd(&found[0], 1u); }
+    let a = max(l.y, c.x);
+    let b = max(c.w, r.x);
+    let extra = vec4f(max(l.x, a), max(a, c.w), max(c.x, b), max(b, r.y));
+    let ok = max(extra, vec4f(max(c.y, c.z))) <= vec4f(pair.t3);
+    let i = g.y * CW + g.x;
+    keys[i] = select(vec4u(0xffffffffu), bitcast<vec4u>(residual[i]), ok);
+    if (any(ok)) { atomicAdd(&found[0], dot(vec4u(ok), vec4u(1u))); }
   }
   workgroupBarrier();
   if (li == 0u) {
@@ -438,7 +444,7 @@ fn okKeys(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_ind
 }
 
 // torch.quantile's ranks of 0.995 among n = counts[0]: f32(0.995) (n - 1) exactly in 32 bit integers (16693330 = 4075
-// 4096 + 2130); the low rank into select_[0], the high into select_[16], for two selects
+// 4096 + 2130); the low rank into select_[0], the high into select_[1]
 @compute @workgroup_size(1)
 fn ranks() {
   let n = atomicLoad(&counts[0]);
@@ -453,5 +459,5 @@ fn ranks() {
     hi = select(lo + 1u, lo, (t & 4095u) == 0u && ((2130u * k0) & 4095u) == 0u);
   }
   select_[0] = vec4u(0u, lo, 0u, 0u);
-  select_[16] = vec4u(0u, hi, 0u, 0u);   // at byte 256: a binding of its own
+  select_[1] = vec4u(0u, hi, 0u, 0u);
 }

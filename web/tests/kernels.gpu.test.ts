@@ -112,6 +112,8 @@ const PLANTS: Record<string, { kernel: Kernel } & Plant> = {
   // the tracks' sums, unpinned, against their own words with the terms made in the list's order
   'measure-short': { kernel: 'measure', file: 'measure.wgsl', from: 'let down = (count + across - 1u) / across;', to: 'let down = count / across;' },
   // (pin1, step 5) pairs.wgsl, identity.wgsl and interval.wgsl, and the twins in arithmetic.wgsl
+  'quantile-prefix': { kernel: 'pairs', file: 'select.wgsl', from: 'paired && state[0].prefix == state[1].prefix', to: 'paired' },
+  'noise-radius': { kernel: 'pairs', file: 'pairs.wgsl', from: 'max(g.y, 2u) - 2u', to: 'max(g.y, 1u) - 1u' },
   'noise-gains': { kernel: 'pairs', file: 'pairs.wgsl', from: 'countOneBits(missed & fits)', to: 'countOneBits(fits)' },
   'pairs-quotient': { kernel: 'pairs', file: 'pairs.wgsl', from: 'divCR(pmul(r, r, z), padd(1.0, pmul(q, q, z), z), z)', to: '(pmul(r, r, z) / padd(1.0, pmul(q, q, z), z))' },
   'pairs-energy-fused': { kernel: 'pairs', file: 'pairs.wgsl', from: 'divCR(pmul(r, r, z), padd(1.0, pmul(q, q, z), z), z)', to: 'divCR(pmul(r, r, z), fma(q, q, 1.0), z)' },
@@ -190,7 +192,10 @@ onBoth('the pinned kernels\' words', (power) => {
     expect(r.uncaptured).toEqual([])
     expect(r.words).toBeGreaterThan(LEAST[kernel])
     expect({ apart: r.apart, first: r.first }).toEqual({ apart: 0, first: [] })
-    if (kernel === 'pairs') expect(r.stages['matches before pruning']).toMatchObject({ words: 960 * 540, apart: 0 })
+    if (kernel === 'pairs') {
+      expect(r.stages['matches before pruning']).toMatchObject({ words: 960 * 540, apart: 0 })
+      expect(r.stages.quantile).toMatchObject({ words: 10, apart: 0 })
+    }
     if (kernel === 'fft') {
       for (const w of [480, 960]) {
         expect(r.stages[`rowsForward ${w}`]).toMatchObject({ words: 3 * (w + 4), apart: 0 })

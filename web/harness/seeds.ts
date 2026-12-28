@@ -803,7 +803,7 @@ export const seedsRanks = async (power: Power, counts: number[]) => {
   return scoped(device, 'seeds ranks', async () => {
     const pipe = await pipeline(device, 'ranks', arithmetic + '\n' + pairsWgsl, {}, 'ranks')
     const count = storage(device, 16)
-    const state = storage(device, 512)
+    const state = storage(device, 32)
     const ranks: [number, number][] = []
     for (const n of counts) {
       device.queue.writeBuffer(count, 0, new Uint32Array([n, 0, 0, 0]))
@@ -813,7 +813,7 @@ export const seedsRanks = async (power: Power, counts: number[]) => {
         pass.dispatchWorkgroups(1)
       }])
       const words = new Uint32Array(await read(device, state))
-      ranks.push([words[1]!, words[65]!])
+      ranks.push([words[1]!, words[5]!])
     }
     for (const b of [count, state]) b.destroy()
     return { power, info: g.info, ranks, uncaptured: [...g.uncaptured] }

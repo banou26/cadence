@@ -78,7 +78,7 @@ export const seedsOn = async (g: Gpu) => {
   const dummy = storage(device, 16)
   const r0 = storage(device, POINTS * 4)
   const keys = storage(device, POINTS * 4)
-  const hist = storage(device, 256 * 4)
+  const hist = storage(device, 2 * 256 * 4)
   const rounds = [24, 16, 8, 0].map((shift) => uniform(device, new Uint32Array([POINTS, 0, shift, 1])))
   const work = Array.from({ length: 2 }, () => ({ half: storage(device, POINTS * 4), quarter: storage(device, POINTS) }))
   // the sums over two half lumas, whole or in pieces, whichever this card finishes sooner
@@ -218,7 +218,7 @@ export const seedsOn = async (g: Gpu) => {
       const seeds = pickSeeds.get(p)!
       const c = candsData(seeds.map((s) => ({ model: s.model, six: sixOfSeed(s) })))
       return { p, k: seeds.length, cands: storage(device, new Uint8Array(c.data)), gains: storage(device, 64), rbest: storage(device, POINTS * 4),
-        count: storage(device, 16), state: storage(device, 512) }
+        count: storage(device, 16), state: storage(device, 32) }
     })
     const aroundB = storage(device, W * H * 4)
     const uniforms: GPUBuffer[] = []
@@ -235,24 +235,21 @@ export const seedsOn = async (g: Gpu) => {
       for (const x of list) device.queue.writeBuffer(x.count, 0, cleared, 0, 4)
       await sub.group('quantile', list.map((x): Weighted => {
         const u = uni(tau, x.k, 0, false)
-        const lo = { buffer: x.state, offset: 0, size: 16 }, hi = { buffer: x.state, offset: 256, size: 16 }
         return (pass) => {
-          dispatch(pass, pipes.okKeys, [u, undefined, undefined, undefined, undefined, undefined, undefined, x.count, x.rbest, undefined, keys], 60, 34)
+          dispatch(pass, pipes.okKeys, [u, undefined, undefined, undefined, undefined, undefined, undefined, x.count, x.rbest, undefined, keys], 15, 34)
           dispatch(pass, pipes.ranks, [undefined, undefined, undefined, undefined, undefined, undefined, undefined, x.count, undefined, undefined, undefined, x.state], 1)
-          for (const state of [lo, hi]) {
-            for (const r of rounds) {
-              dispatch(pass, pipes.histogram, [keys, r, hist, state], 64, 1)
-              dispatch(pass, pipes.choose, [undefined, r, hist, state], 1)
-            }
+          for (const r of rounds) {
+            dispatch(pass, pipes.histogram, [keys, r, hist, x.state], 64, 2)
+            dispatch(pass, pipes.choose, [undefined, r, hist, x.state], 2)
           }
         }
       }), tally)
-      const raw = new Uint32Array(await sub.readBack(tally, list.flatMap((x): [GPUBuffer, number][] => [[x.gains, 64], [x.count, 16], [x.state, 512]])))
+      const raw = new Uint32Array(await sub.readBack(tally, list.flatMap((x): [GPUBuffer, number][] => [[x.gains, 64], [x.count, 16], [x.state, 32]])))
       return list.map((x, i) => {
-        const at = i * (16 + 4 + 128)
+        const at = i * (16 + 4 + 8)
         const n = raw[at + 16]!
         const fl = (bits: number) => new Float32Array(new Uint32Array([bits]).buffer)[0]!
-        return { gain: Math.max(0, ...Array.from(raw.subarray(at + 1, at + x.k))), n, q: n ? quantile(n, fl(raw[at + 20]!), fl(raw[at + 20 + 64]!)) : 3 * tau }
+        return { gain: Math.max(0, ...Array.from(raw.subarray(at + 1, at + x.k))), n, q: n ? quantile(n, fl(raw[at + 20]!), fl(raw[at + 24]!)) : 3 * tau }
       })
     }
     const first = await round(tau0, per)

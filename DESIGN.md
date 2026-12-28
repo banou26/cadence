@@ -1326,6 +1326,12 @@ The reversal check subtracts the local mean of the channel average. Read the
 already supplies zeros outside the picture. Include these in the sum, then
 divide by the number of samples inside the picture, even on a partial band.
 
+Before a live reversal check, count the middle picture's pixels whose absolute
+detail exceeds twice the noise threshold. Fewer than 656 in a 256 by 256 tile
+means no peak can be judged. Omit both correlations for that tile. Overwrite
+every marker before reuse and require separate coverage of this count and
+every subsequent pass. Diagnostic reads still compute all tile records.
+
 For a reversal check, one workgroup owns two neighbouring columns of a tile,
 whose bins lie row after row. Keep the middle
 picture's spectrum for both correlations. Combine the other forward column
@@ -1440,6 +1446,10 @@ clipped 3 by 3 range for coincident centres.
 While computing the residual of the best candidate per cell for the
 noise estimate, also count each candidate's matches within four codes
 on points the identity missed. Count all 16 positions independently.
+Four consecutive residuals share the columns of their clipped 5 by 5
+maxima. For the noise quantile, select the two adjacent ranks together.
+Share the histogram only while both ranks have the same prefix. After
+each byte, reset every bin before the next round or the next pair.
 The order of nonnegative half-precision luma values is the order of their unsigned bits.
 When comparing the candidates' means, add each valid tap in raster order with a float32 rounding
 after each addition. At the edge divide by the number of samples inside the picture.

@@ -22,7 +22,7 @@ import { AUTO_CARRY, leadReading } from '../src/gate/holds.ts'
 import { curveOf } from '../src/record/track.ts'
 import { instantsOf, nearest, stepOf } from '../src/record/timeline.ts'
 import { MADE_UP, madeUpAt, madeUpTrack, TWO, twoAt, twoTracks } from '../tests/gate/made-up.ts'
-import { PEAK, RECORD, TILES } from '../src/gate/drag.ts'
+import { PEAK, RECORD, TEXTURED_PIXELS, TILES } from '../src/gate/drag.ts'
 import { compareCall, GOLDEN_TILE } from '../tests/gate/drag-compare.ts'
 import { parseShot } from './record.ts'
 import { windowMost } from './windows.ts'
@@ -555,7 +555,10 @@ export const mixedTiles = async (power: Power, kind: 'mixed' | 'continuous' | 'r
   const { g, table } = await onCard(power)
   const track = madeUpTrack(W, H)
   const dy = kind === 'mixed' ? 0 : -4
-  for (let n = 0; n < track.frames; n++) track.matrices![9 * n + 5] = dy * n
+  for (let n = 0; n < track.frames; n++) {
+    track.matrices![9 * n + 5] = dy * n
+    if (kind === 'mixed') track.matrices![9 * n + 2] = 5 * n
+  }
   const tracks = [track]
   const shot = { tracks, count: MADE_UP.count }
   const moved = { ...shot, lead: 0, tau: MADE_UP.tau, curves: tracks.map(curveOf) }
@@ -567,7 +570,20 @@ export const mixedTiles = async (power: Power, kind: 'mixed' | 'continuous' | 'r
       for (let k = 0; k < shot.count; k++) {
         let seed = 23
         const step = kind === 'continuous' ? k : 0
-        const start = kind === 'mixed' ? W / 2 : 0
+        // A two-pixel shift at t = 0.4. Each isolated dot is the only
+        // point over 2 tau in its 9 by 9 neighbourhood.
+        if (kind === 'mixed') {
+          for (const [x, count] of [[0, 655], [384, 656]] as const) {
+            for (let j = 0; j < count; j++) {
+              const i = 4 * ((12 + 9 * Math.floor(j / 26)) * W + x + 12 + 9 * (j % 26))
+              data.fill(65535, i, i + 3)
+            }
+          }
+        }
+        const start = kind === 'mixed' ? 1088 : 0
+        if (kind === 'mixed') {
+          for (let y = 0; y < H; y++) data.fill(y % 2 * 65535, (y * W + 704) * 4, (y * W + start) * 4)
+        }
         for (let y = 0; y < H; y++) for (let x = start; x < W; x++) {
           seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
           const i = 4 * (((y + dy * step + H) % H) * W + (x + MADE_UP.speed * step) % W)
@@ -587,18 +603,25 @@ export const mixedTiles = async (power: Power, kind: 'mixed' | 'continuous' | 'r
   }
   const full = await run(false), live = await run(true)
   const values = new Float32Array(full.words.buffer)
-  let omitted = 0, errors = 0
+  let omitted = 0, errors = 0, noPeak = 0
   for (let at = 0; at < full.words.length; at += RECORD) {
     const possible = [0, 1, 2].some((p) => full.words[at + 21 + p] !== 0 && values[at + p]! >= Math.fround(PEAK))
     const skipped = live.words[at + 20] === 0xffffffff
     if (skipped) omitted++
-    if (skipped === possible) errors++
+    const textured = values[at + 20]! >= TEXTURED_PIXELS
+    if (skipped === (textured && possible)) errors++
+    if (!textured) continue
+    if (skipped) noPeak++
     for (let i = 0; i < RECORD; i++) {
       if (skipped && i >= 3 && i < 21) continue
       if (full.words[at + i] !== live.words[at + i]) errors++
     }
   }
-  return { full: full.rows, live: live.rows, errors, omitted, uncaptured: g.uncaptured }
+  const edge = [0, 3].map((tile) => {
+    const at = tile * RECORD
+    return { count: values[at + 20], peak: values[at], skipped: live.words[at + 20] === 0xffffffff }
+  })
+  return { full: full.rows, live: live.rows, errors, omitted, noPeak, edge, uncaptured: g.uncaptured }
 }
 
 /** A solid black frame pans past the edge. A white neighbour is refused, a black one accepted.

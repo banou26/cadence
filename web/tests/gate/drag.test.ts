@@ -7,7 +7,7 @@ import type { Size } from '../../src/source/size.ts'
 import type { Image } from './drag-model.ts'
 
 import { batchOf, BLOCK_DONE, callWordsAt, DETAIL, DONE, DRAG_FIRST, estOf, gateOn, nextSubmit, RESULT_WORDS, RESULTS, spanOf, unitsOf } from '../../src/gate/card.ts'
-import { CALL_PASSES, CALL_RAN, callsOf, closes, DETAIL_ROWS, DRAGGED_AT, GROUP, gridOf, JUDGED_AT, PEAK, R, RECORD, slotOf, sourceBand, STRIDE, TEXTURED_PIXELS, TILE, TILE_COLS, TILE_ROWS, TILES } from '../../src/gate/drag.ts'
+import { CALL_PASSES, CALL_RAN, callsOf, closes, DETAIL_ROWS, DRAGGED_AT, GROUP, gridOf, JUDGED_AT, PEAK, R, RECORD, slotOf, sourceBand, STRIDE, TEXTURED_PIXELS, TEXTURE_AT, TILE, TILE_COLS, TILE_ROWS, TILES } from '../../src/gate/drag.ts'
 import { AIM, CAP, FIRST } from '../../src/gate/submits.ts'
 import { STEP } from '../../src/pace.ts'
 import { f32, H, W } from '../../src/host.ts'
@@ -344,8 +344,8 @@ describe('the card\'s calls on a made-up device', () => {
     await expect(c.batch([job(5, 2)])).rejects.toThrow('output 2\'s dragged motions need output 0\'s detail, which is not on the card')
   })
 
-  it.for([undefined, { width: 720, height: 480 }])('limits empty-tile and frequency checks to the second correlation at %j', async (size) => {
-    const { c, words, device } = await card(fast(), true, size)
+  it.for([undefined, { width: 720, height: 480 }])('checks texture before both correlations and source frequencies only on the second at %j', async (size) => {
+    const { c, words, device, passes } = await card(fast(), true, size)
     const entries: Uint32Array[] = []
     const write = device.queue.writeBuffer
     device.queue.writeBuffer = ((b: GPUBuffer, at: number, data: BufferSource, o?: number, size?: number) => {
@@ -354,21 +354,29 @@ describe('the card\'s calls on a made-up device', () => {
     }) as typeof device.queue.writeBuffer
     const complete = (w: Uint32Array) => {
       fill(w, [false, false, false, false], 1)
+      w[callWordsAt(0) + TEXTURE_AT] = TILES
       for (let k = 0; k < 4; k++) w[k * RESULT_WORDS + DONE + 3] = 0
     }
     complete(words)
     expect((await c.batch(FOUR()))[3]!.drag).toEqual([0, 0])
     const phases = entries.flatMap((e) => Array.from({ length: e.length / 64 }, (_, i) => e.subarray(64 * i, 64 * i + 14)))
       .filter((w) => w[6] === callWordsAt(0))
-    expect(phases).toHaveLength(2 * TILES / GROUP)
-    for (let k = 0; k < phases.length; k += 2) {
-      const first = phases[k]!, second = phases[k + 1]!
-      expect([first[0], first[1], first[10], second[10]]).toEqual([k / 2 * GROUP, GROUP, 0, 1])
+    const steps = size ? 2 : 1
+    expect(phases).toHaveLength(steps * TILES / GROUP)
+    expect(passes.filter((p) => p === 'drag dragTexture' || p === 'drag dragRowsAB')).toEqual(
+      Array.from({ length: TILES / GROUP }, () => ['drag dragTexture', 'drag dragRowsAB']).flat())
+    for (let k = 0; k < phases.length; k += steps) {
+      const first = phases[k]!, second = phases[k + steps - 1]!
+      expect([first[0], first[1], first[10], second[10]]).toEqual([k / steps * GROUP, GROUP, 1, 1])
       expect(first.subarray(0, 10)).toEqual(second.subarray(0, 10))
       expect([...first.subarray(11)]).toEqual([0, 0, 0])
       expect([...second.subarray(11, 13)]).toEqual(size ? [48, 56] : [0, 0])
       expect(new Float32Array(second.buffer, second.byteOffset, 14)[13]).toBe(sourceBand(size)?.minimum ?? 0)
     }
+    const { c: short, words: missing } = await card(fast(), true, size)
+    complete(missing)
+    missing[callWordsAt(0) + TEXTURE_AT] = TILES - 1
+    await expect(short.batch(FOUR())).rejects.toThrow('its texture ran 97 of 98')
     for (const [i, pass] of CALL_PASSES.entries()) {
       const { c: card2, words: results } = await card(fast(), true, size)
       complete(results)

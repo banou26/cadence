@@ -5,7 +5,7 @@ import type { Submitter } from '../../src/submit.ts'
 
 import { storage } from '../../src/device.ts'
 import { pacer } from '../../src/pace.ts'
-import { IDENTITY_MATRIX, translation } from '../../src/seeds/host.ts'
+import { IDENTITY_MATRIX, quantile, translation } from '../../src/seeds/host.ts'
 import { seedsOn } from '../../src/seeds/index.ts'
 import { SHAPES } from '../../src/seeds/transform.ts'
 import { submitter, tally } from '../../src/submit.ts'
@@ -166,4 +166,33 @@ it('reuses transform bindings through one pair list only, keeping inputs and pea
   const first = await run()
   expect(await run()).toEqual(first)
   expect(stale).toEqual([])
+})
+
+it('reads both ranks of each noise pick in each round from adjacent states', async () => {
+  const { g } = recorder()
+  const engine = await seedsOn(g)
+  const frames = Array.from({ length: 4 }, () => storage(g.device, 16))
+  let round = 0
+  const sub: Submitter = {
+    ...submitter(g, pacer()),
+    readBack: async (_t, entries) => {
+      const buffer = new ArrayBuffer(entries.reduce((n, [, bytes]) => n + bytes, 0))
+      if (entries.length === 1) return buffer
+      expect(entries.map(([, bytes]) => bytes)).toEqual([64, 16, 32, 64, 16, 32])
+      const u = new Uint32Array(buffer), f = new Float32Array(buffer)
+      round++
+      for (const i of [0, 1]) {
+        const at = 28 * i
+        u[at + 1] = 9000 + i
+        u[at + 16] = 101
+        f[at + 20] = (round + i) / 128
+        f[at + 24] = (round + i + 1) / 128
+      }
+      return buffer
+    },
+  }
+  const result = await engine.noise(frames, [20000, 0, 20000], sub, tally(), new Map())
+  const value = (i: number) => quantile(101, i / 128, (i + 1) / 128)
+  expect(result.gains).toEqual([9000, undefined, 9001])
+  expect(result.rounds).toEqual([8 / 3 / 255, (value(1) + value(2)) / 2, (value(2) + value(3)) / 2])
 })

@@ -81,12 +81,13 @@ export const RECORD = 24
 export const R = { tops: 0, there: 3, x: 6, y: 9, judged: 12, dragged: 15, textured: 18, across: 19, count: 20, index: 21 } as const
 
 /** The words of one call in the gate's results (drag.wgsl): each pass's workgroups counted where the pass begins a
- * line or a tile (CALL_PASSES, in order), then the call's dragged and judged peaks. A pass that did not run whole leaves
+ * line or a tile (CALL_PASSES, in order), then the call's dragged and judged peaks and the live texture check. A pass that did not run whole leaves
  * its word short and the call is refused (never read as (0, 0)). */
 export const CALL_PASSES = ['rowsAB', 'cols', 'within', 'inverse', 'tops', 'merge', 'rowsC', 'across', 'decide', 'span'] as const
-export const CALL_WORDS = 12
+export const CALL_WORDS = 13
 export const DRAGGED_AT = 10
 export const JUDGED_AT = 11
+export const TEXTURE_AT = 12
 /** Each tile counts three forward column transforms and two inverse row passes.
  * Every other pass counts it once. The forward rows of A and B share one transform. */
 export const CALL_RAN: Record<typeof CALL_PASSES[number], number> = {

@@ -5,6 +5,7 @@
 //
 // A call's 98 tiles go in pieces of at most GROUP tiles (src/gate/drag.ts); a tile's whole chain runs inside its piece,
 // tile j of the piece in slot j of `sp` and `surf`, in this order (one dispatch each):
+//   dragTexture            readings only: mark tiles with too few pixels of B over 2 tau
 //   dragRowsAB             forward rows of A (before) and B (here) into sets 0 and 1
 //   dragWithin, dragInverse  columns, normalized F(B) conj(F(A)), inverse columns then rows into surf (ev:282-283)
 //   dragTops, dragMerge    the PEAKS highest points of `within` no point of its circular 5 x 5 exceeds (ev:307)
@@ -13,8 +14,8 @@
 //   dragSpan               per 4,096 points of a tile: the most of `across`, the pixels of B over 2 tau and those of
 //                          them that tell its motion (into `blocks`, free once the tops are merged)
 //   dragDecide             the most of `across`, each peak's `there` (its circular 3 x 3), `textured`, judged, dragged
-// In readings-only mode the five passes after dragMerge may omit the arithmetic for a tile
-// with no peak that can be judged. Each still confirms the tile before returning.
+// In readings-only mode omit both correlations for a tile without enough texture,
+// or the second alone if the first found no peak that can be judged. Each pass confirms every tile.
 // Each pass counts its workgroups into the call's words (drag.ts CALL_PASSES) so that the host refuses a call any pass
 // of which did not run whole; dragDecide adds the call's dragged and judged peaks.
 //
@@ -43,6 +44,7 @@ const W_DECIDE: u32 = 8u;
 const W_SPAN: u32 = 9u;
 const W_DRAGGED: u32 = 10u;
 const W_JUDGED: u32 = 11u;
+const W_TEXTURE: u32 = 12u;
 // the parts of a tile dragSpan reads, of 4,096 points each
 const SPANS: u32 = 16u;
 
@@ -60,6 +62,7 @@ struct Drag {
 
 @group(0) @binding(12) var<uniform> drag: Drag;
 @group(0) @binding(13) var<storage, read> detail: array<f32>;
+@group(0) @binding(13) var<storage, read> detail4: array<vec4f>;
 @group(0) @binding(14) var<storage, read_write> sp: array<vec4f>;
 @group(0) @binding(15) var<storage, read_write> surf: array<f32>;
 @group(0) @binding(15) var<storage, read_write> fours: array<vec4f>;  // the same, four points of a row a vector (dragTops)
@@ -102,19 +105,12 @@ fn rowsOf(map0: u32, s0: u32, y0: u32, map1: u32, s1: u32, y1: u32, j: u32, li: 
   }
 }
 
-// two rows of A (into set 0) and of B (into set 1)
-@compute @workgroup_size(64)
-fn dragRowsAB(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
-  rowsOf(drag.mapA, 0u, 2u * wg.x, drag.mapB, 1u, 2u * wg.x, wg.y, li);
-  if (li == 0u && wg.x == 0u) { atomicAdd(&dres[drag.at + W_ROWS_AB], 1u); }
-}
-
-// Word 20 holds the texture count after dragDecide. Until then only dragMerge
-// can mark a tile empty. A missing merge still fails the call's coverage check.
+// A fresh marker replaces the previous call's count before any transform.
+// A surviving tile is checked again after the first peak merge.
 const NO_PEAK: u32 = 0xffffffffu;
 var<workgroup> marker: u32;
 
-fn omitAcross(j: u32, li: u32, x: u32, counter: u32) -> bool {
+fn omit(j: u32, li: u32, x: u32, counter: u32) -> bool {
   if (drag.skipEmpty == 0u) { return false; }
   if (li == 0u) { marker = rec[drag.rec + (drag.t0 + j) * RECW + 20u]; }
   let empty = workgroupUniformLoad(&marker) == NO_PEAK;
@@ -122,10 +118,43 @@ fn omitAcross(j: u32, li: u32, x: u32, counter: u32) -> bool {
   return empty;
 }
 
+// The count divided by the tile area is exact in float32.
+fn texturedTile(count: u32) -> bool {
+  return f32(count) * (1.0 / f32(TS * TS)) >= drag.textured;
+}
+
+var<workgroup> textures: atomic<u32>;
+
+// Four rows at a time, four adjacent pixels per lane. Advancing W vectors moves down four rows.
+@compute @workgroup_size(256)
+fn dragTexture(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
+  let t = drag.t0 + wg.x;
+  let base = (drag.mapB + tileAt(t) + (li / 64u) * W) / 4u + li % 64u;
+  var count = vec4u(0u);
+  for (var y = 0u; y < TS / 4u; y++) {
+    count += select(vec4u(0u), vec4u(1u), abs(detail4[base + y * W]) > vec4f(drag.thr2));
+  }
+  let total = count.x + count.y + count.z + count.w;
+  if (total != 0u) { atomicAdd(&textures, total); }
+  workgroupBarrier();
+  if (li == 0u) {
+    rec[drag.rec + t * RECW + 20u] = select(NO_PEAK, 0u, texturedTile(atomicLoad(&textures)));
+    atomicAdd(&dres[drag.at + W_TEXTURE], 1u);
+  }
+}
+
+// two rows of A (into set 0) and of B (into set 1)
+@compute @workgroup_size(64)
+fn dragRowsAB(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
+  if (omit(wg.y, li, wg.x, W_ROWS_AB)) { return; }
+  rowsOf(drag.mapA, 0u, 2u * wg.x, drag.mapB, 1u, 2u * wg.x, wg.y, li);
+  if (li == 0u && wg.x == 0u) { atomicAdd(&dres[drag.at + W_ROWS_AB], 1u); }
+}
+
 // two rows of C and those TILE / 2 below them, into set 0
 @compute @workgroup_size(64)
 fn dragRowsC(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
-  if (omitAcross(wg.y, li, wg.x, W_ROWS_C)) { return; }
+  if (omit(wg.y, li, wg.x, W_ROWS_C)) { return; }
   rowsOf(drag.mapC, 0u, 2u * wg.x, drag.mapC, 0u, 2u * wg.x + STEP, wg.y, li);
   if (li == 0u && wg.x == 0u) { atomicAdd(&dres[drag.at + W_ROWS_C], 1u); }
 }
@@ -199,17 +228,17 @@ fn crossColumns(pair: u32, j: u32, li: u32, across: bool) {
 @compute @workgroup_size(64)
 fn dragWithin(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32,
               @builtin(num_workgroups) groups: vec3u) {
-  crossColumns(wg.x, wg.y, li, false);
-  if (li == 0u && wg.x == 0u) {
-    if (groups.x == PAIRS) { atomicAdd(&dres[drag.at + W_COLS], 2u); }
-    atomicAdd(&dres[drag.at + W_WITHIN], 1u);
+  if (!omit(wg.y, li, wg.x, W_WITHIN)) {
+    crossColumns(wg.x, wg.y, li, false);
+    if (li == 0u && wg.x == 0u) { atomicAdd(&dres[drag.at + W_WITHIN], 1u); }
   }
+  if (li == 0u && wg.x == 0u && groups.x == PAIRS) { atomicAdd(&dres[drag.at + W_COLS], 2u); }
 }
 
 @compute @workgroup_size(64)
 fn dragAcross(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32,
               @builtin(num_workgroups) groups: vec3u) {
-  if (!omitAcross(wg.y, li, wg.x, W_ACROSS)) {
+  if (!omit(wg.y, li, wg.x, W_ACROSS)) {
     crossColumns(wg.x, wg.y, li, true);
     if (li == 0u && wg.x == 0u) { atomicAdd(&dres[drag.at + W_ACROSS], 1u); }
   }
@@ -273,7 +302,7 @@ fn bandRows(j: u32, y: u32, li: u32) {
 
 @compute @workgroup_size(64)
 fn dragInverse(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
-  if (omitAcross(wg.y, li, wg.x, W_INVERSE)) { return; }
+  if (omit(wg.y, li, wg.x, W_INVERSE)) { return; }
   let y = 2u * wg.x;
   let j = wg.y;
   inverseRows(0u, j, y, li);
@@ -330,6 +359,7 @@ fn gather(li: u32, lanes: u32) {
 // best into `blocks`
 @compute @workgroup_size(8, 32)
 fn dragTops(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_id) lid: vec3u, @builtin(local_invocation_index) li: u32) {
+  if (omit(wg.z, li, wg.x | wg.y, W_TOPS)) { return; }
   let j = wg.z;
   let bx = wg.x * 8u;
   let by = wg.y * 32u;
@@ -372,6 +402,7 @@ fn dragTops(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_id) lid:
 // one tile a workgroup: the 64 blocks' bests merged; the tops and their flat indices into the tile's record
 @compute @workgroup_size(64)
 fn dragMerge(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
+  if (omit(wg.x, li, 0u, W_MERGE)) { return; }
   let j = wg.x;
   for (var r = 0u; r < NPEAKS; r++) {
     picks[li * NPEAKS + r] = blocks[(j * 256u + li) * NPEAKS + r];
@@ -394,7 +425,6 @@ fn dragMerge(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) 
 // ---- the decisions of a tile (ev:308-313), on `across` in surf and the tops in its record
 
 var<workgroup> most: array<f32, 256>;
-var<workgroup> textures: atomic<u32>;
 
 // a flat index's column or row folded into [-TILE / 2, TILE / 2) (ev:308)
 fn fold(v: u32) -> i32 { return i32((v + STEP) % TS) - i32(STEP); }
@@ -407,7 +437,7 @@ const REACH: i32 = 8;
 
 @compute @workgroup_size(256)
 fn dragSpan(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
-  if (omitAcross(wg.y, li, wg.x, W_SPAN)) { return; }
+  if (omit(wg.y, li, wg.x, W_SPAN)) { return; }
   let j = wg.y;
   let sb = j * TS * TS;
   let ob = drag.mapB + tileAt(drag.t0 + j);
@@ -452,7 +482,7 @@ fn continuedInBand(j: u32) -> bool {
 
 @compute @workgroup_size(1)
 fn dragDecide(@builtin(workgroup_id) wg: vec3u) {
-  if (omitAcross(wg.x, 0u, 0u, W_DECIDE)) { return; }
+  if (omit(wg.x, 0u, 0u, W_DECIDE)) { return; }
   let j = wg.x;
   let t = drag.t0 + j;
   let sb = j * TS * TS;
@@ -465,8 +495,7 @@ fn dragDecide(@builtin(workgroup_id) wg: vec3u) {
     count += v.y & 0xffffu;
     tell += v.y >> 16u;
   }
-  // the mean of a tile's 0s and 1s is exact in float32 (a sum under 2^24 times a power of two)
-  let textured = f32(count) * (1.0 / f32(TS * TS)) >= drag.textured;
+  let textured = texturedTile(count);
   let at = drag.rec + t * RECW;
   let first = bitcast<f32>(rec[at]);
   let weight = select(1u, (tell + drag.unit / 2u) / max(drag.unit, 1u), drag.unit != 0u);

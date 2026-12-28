@@ -13734,3 +13734,28 @@ the Radeon, adding that batch to the reused reader saved a paired median
 of 15 ms on the scan (ten wins). We dropped the extra batch and its
 buffer loans. Reusing the reader alone saved a paired median 28 ms on
 the first six pictures in that test (thirteen wins).
+
+## Shared noise and reversal checks, 29 December 2026
+
+Four neighbouring residuals share a clipped maximum. The two ranks
+used for the 99.5th percentile share histogram reads until their chosen
+bytes differ. Each round takes ten dispatches instead of eighteen.
+Reading both ranks takes 32 bytes instead of 512. For a random input
+on the Radeon 890M this step took 1.145 to 0.463 ms, and on the M6
+0.574 to 0.321 ms. All 342 and 296 paired trials respectively improved
+over the inputs tested, which included matching ranks, all four possible
+prefix splits, a constant input and no accepted samples.
+
+The reversal check can omit the transforms of a tile whose middle
+picture fails the same texture test it already needed for a judgment.
+The live path counts the checked tiles separately. A missing count
+was rejected, and two high peaks with 655 and 656 qualifying pixels
+exercised both sides of the threshold.
+
+On the M6 in Chromium 151, seven paired runs over ten excerpts gave
+209 to 163 ms of GPU time on reversals. All checks took 1218 to 1172 ms
+elapsed, with 200 masks, 69 stationary planes, 40 lighting grids, 3200
+readings and every hold unchanged. In WebKit 26.5 five excerpts took
+650 to 615 ms. On the Radeon 890M reversal GPU time went from 583 to
+486 ms on five synthetic patterns. The dense fast pattern alone took
+8.3% longer. The optimisation saves work on tiles with little texture.

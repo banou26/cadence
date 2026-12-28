@@ -36,7 +36,7 @@ import dragWgsl from '../wgsl/drag.wgsl?raw'
 import fftWgsl from '../wgsl/fft.wgsl?raw'
 import { hann } from '../seeds/host.ts'
 import { permutation, twiddles } from '../seeds/transform.ts'
-import { CALL_PASSES, CALL_RAN, CALL_WORDS, closes, DETAIL_ROWS, DRAGGED_AT, GROUP, JUDGED_AT, MOST_CALLS, noiseOf, PAIRS, PEAK, RECORD, slotOf, sourceBand, SPECTRUM_BYTES, SURFACE_BYTES, TEXTURED, TEXTURED_PIXELS, TILE, TILES } from './drag.ts'
+import { CALL_PASSES, CALL_RAN, CALL_WORDS, closes, DETAIL_ROWS, DRAGGED_AT, GROUP, JUDGED_AT, MOST_CALLS, noiseOf, PAIRS, PEAK, RECORD, slotOf, sourceBand, SPECTRUM_BYTES, SURFACE_BYTES, TEXTURED, TEXTURED_PIXELS, TEXTURE_AT, TILE, TILES } from './drag.ts'
 import { holdsShader, tabTable } from './evidence.ts'
 import { carryAt, frameAt, frameWords, HOLDS, identityWords, IDENT, motionChecks, movingOf, outputAt, outputWords, TAG, wordsOf } from './follows.ts'
 import { carriedAt, CARRY, carryWords, CELLS, holdsBefore, IDENTITY_AT, identityRecord, jobAt, jobRecords, leadReading, othersOf, plainSides, planWords, recordAt, sidesOf, weightAt } from './holds.ts'
@@ -447,7 +447,7 @@ const passPipes = oncePerDevice(async (device, reference: boolean) => {
 
 /** (step 7) `dragged`'s pipelines: drag.wgsl after arithmetic.wgsl and fft.wgsl (the seeds' transform, unchanged) at N =
  * TILE, each entry on its own layout ('auto'), through device.ts's cache. */
-const DRAG_ENTRIES = ['dragRowsAB', 'dragRowsC', 'dragWithin', 'dragAcross', 'dragInverse', 'dragTops', 'dragMerge', 'dragSpan', 'dragDecide'] as const
+const DRAG_ENTRIES = ['dragTexture', 'dragRowsAB', 'dragRowsC', 'dragWithin', 'dragAcross', 'dragInverse', 'dragTops', 'dragMerge', 'dragSpan', 'dragDecide'] as const
 type DragEntry = typeof DRAG_ENTRIES[number]
 const dragPipes = (device: GPUDevice) => {
   const code = arithmetic + '\n' + fftWgsl + '\n' + dragWgsl
@@ -904,10 +904,10 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
             r[7] = b.hann
           }
           r[12] = { buffer: params, offset: d * ENTRY, size: DRAG_BYTES }
-          if (name === 'dragRowsAB' || name === 'dragRowsC' || name === 'dragSpan') r[13] = b.ring
+          if (name === 'dragTexture' || name === 'dragRowsAB' || name === 'dragRowsC' || name === 'dragSpan') r[13] = b.ring
           if (name === 'dragInverse' || name === 'dragTops' || name === 'dragSpan' || name === 'dragDecide') r[15] = b.surfaces
           if (name === 'dragInverse' || name === 'dragTops' || name === 'dragMerge' || name === 'dragSpan' || name === 'dragDecide') r[16] = b.blocks
-          if (name !== 'dragRowsAB' && name !== 'dragWithin' && name !== 'dragTops') r[17] = b.records
+          r[17] = b.records
           r[18] = results
           dragBinds.set(key, bind(device, pipes2[name], r))
         }
@@ -916,23 +916,24 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
         pass.dispatchWorkgroups(x, y, z)
       }
       const n = p.rows
+      if (opt.readingsOnly) {
+        words[w + 10] = 1
+        go('dragTexture', n, 1)
+      }
       // the rows' transforms two real rows each (A's with B's, C's two halves, the inverses' two halves), two a workgroup
       go('dragRowsAB', TILE / 2, n)
       go('dragWithin', PAIRS, n)
       go('dragInverse', TILE / 4, n)
       go('dragTops', 8, 8, n)
       go('dragMerge', n, 1)
-      // Only the cross-drawing correlation can skip empty tiles or need a source-band check.
-      if (opt.readingsOnly || frequencies) {
+      // Only the cross-drawing correlation needs a source-band check.
+      if (frequencies) {
         d = entry()
         const second = d * ENTRY / 4
         words.copyWithin(second, w, w + DRAG_BYTES / 4)
-        words[second + 10] = opt.readingsOnly ? 1 : 0
-        if (frequencies) {
-          words[second + 11] = frequencies.x
-          words[second + 12] = frequencies.y
-          floats[second + 13] = frequencies.minimum
-        }
+        words[second + 11] = frequencies.x
+        words[second + 12] = frequencies.y
+        floats[second + 13] = frequencies.minimum
       }
       go('dragRowsC', TILE / 4, n)
       go('dragAcross', PAIRS, n)
@@ -1160,6 +1161,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
         CALL_PASSES.forEach((pass, i) => {
           if (w[i] !== CALL_RAN[pass]) throw new Error(`gate: the dragged call of output ${k} of the batch: its ${pass} ran ${w[i]} of ${CALL_RAN[pass]}`)
         })
+        if (opt.readingsOnly && w[TEXTURE_AT] !== TILES) throw new Error(`gate: the dragged call of output ${k} of the batch: its texture ran ${w[TEXTURE_AT]} of ${TILES}`)
         drag = [w[DRAGGED_AT]!, w[JUDGED_AT]!]
       }
       read.push({

@@ -25,6 +25,7 @@ import measureWgsl from '../src/wgsl/measure.wgsl?raw'
 import normalWgsl from '../src/wgsl/normal.wgsl?raw'
 import pairsWgsl from '../src/wgsl/pairs.wgsl?raw'
 import peaksWgsl from '../src/wgsl/peaks.wgsl?raw'
+import selectWgsl from '../src/wgsl/select.wgsl?raw'
 import smallWgsl from '../src/wgsl/small.wgsl?raw'
 import voteWgsl from '../src/wgsl/vote.wgsl?raw'
 import * as M from './kernel-model.ts'
@@ -42,7 +43,7 @@ const SOURCES: Record<string, string> = {
   'arithmetic.wgsl': arithmeticWgsl, 'fft.wgsl': fftWgsl, 'peaks.wgsl': peaksWgsl, 'maps.wgsl': mapsWgsl,
   'i420.wgsl': yuvWgsl + '\n' + i420Wgsl, 'luma32.wgsl': luma32Wgsl, 'small.wgsl': smallWgsl, 'normal.wgsl': normalWgsl, 'align.wgsl': alignWgsl, 'measure.wgsl': measureWgsl,
   'pairs.wgsl': pairsWgsl, 'identity.wgsl': identityWgsl, 'interval.wgsl': intervalWgsl, 'vote.wgsl': voteWgsl,
-  'drag.wgsl': dragWgsl,
+  'drag.wgsl': dragWgsl, 'select.wgsl': selectWgsl,
 }
 /** the text of a source, planted */
 const text = (file: string, plant?: Plant) => {
@@ -1032,18 +1033,44 @@ const pairsWords = async (g: Gpu, plant?: Plant) => {
     }))
     compare(out, 'gains', await readAll(device, gainsB, 64), m.gainCounts)
     compare(out, 'rbest', await readAll(device, rb, POINTS * 4), m.rb)
-    const count = keep(storage(device, 16)), keys = keep(storage(device, POINTS * 4)), state = keep(storage(device, 512))
-    run(device, [[okKeysP, [u0, undefined, undefined, undefined, undefined, undefined, undefined, count, rb, undefined, keys], 60, 34],
+    const count = keep(storage(device, 16)), keys = keep(storage(device, POINTS * 4)), state = keep(storage(device, 32))
+    run(device, [[okKeysP, [u0, undefined, undefined, undefined, undefined, undefined, undefined, count, rb, undefined, keys], 15, 34],
       [ranksP, [undefined, undefined, undefined, undefined, undefined, undefined, undefined, count, undefined, undefined, undefined, state], 1]])
     compare(out, 'okKeys', await readAll(device, keys, POINTS * 4), m.ok.keys)
     compare(out, 'okKeys count', await readAll(device, count, 4), Uint32Array.of(m.ok.count))
-    const st = new Uint32Array(await readAll(device, state, 512))
-    compare(out, 'ranks', Uint32Array.of(st[1]!, st[65]!).buffer, Uint32Array.from(m.ranks))
+    const st = new Uint32Array(await readAll(device, state, 32))
+    compare(out, 'ranks', Uint32Array.of(st[1]!, st[5]!).buffer, Uint32Array.from(m.ranks))
+    await quantileWords(device, out, moduleOf('select.wgsl', plant), ranksP)
     return result(g, 'pairs', out, { decisive: Array.from(m.counts.subarray(0, 3)), winners: m.winners, gains: Array.from(m.gainCounts.subarray(0, 5)), ok: m.ok.count,
       edge: { hit: e.hit, reversed: e.reversed, fused: e.fused, winners: e.winners, decisive: Array.from(e.counts.subarray(0, 2)) },
       mix4: await mix4Against(g, plant) })
   } finally {
     for (const b of made) b.destroy()
+  }
+}
+
+// 0.995f * 400 is just above 398. Force ranks 398 and 399 to split at
+// each byte, then tie. Reuse the histograms between lists as playback does.
+const quantileWords = async (device: GPUDevice, out: Tally, code: string, ranks: GPUComputePipeline) => {
+  const histogram = await pipeline(device, 'paired histogram', code, {}, 'histogram')
+  const choose = await pipeline(device, 'paired choice', code, {}, 'choose')
+  const values = new Uint32Array(401).fill(0x3a800000)
+  const count = storage(device, Uint32Array.of(values.length, 0, 0, 0))
+  const keys = storage(device, values.byteLength), hist = storage(device, 2 * 256 * 4), state = storage(device, 32)
+  const rounds = [24, 16, 8, 0].map((shift) => uniform(device, Uint32Array.of(values.length, 0, shift, 1)))
+  try {
+    for (const high of [0x3c9c42a1, 0x3b841837, 0x3b800153, 0x3b800001, 0x3b800000]) {
+      values.set([0x3b800000, high, 0x3cc00000], 398)
+      device.queue.writeBuffer(keys, 0, values)
+      run(device, [
+        [ranks, [undefined, undefined, undefined, undefined, undefined, undefined, undefined, count, undefined, undefined, undefined, state], 1],
+        ...rounds.flatMap((r): Dispatch[] => [[histogram, [keys, r, hist, state], 64, 2], [choose, [undefined, r, hist, state], 2]]),
+      ])
+      const words = new Uint32Array(await readAll(device, state, 32))
+      compare(out, 'quantile', Uint32Array.of(words[0]!, words[4]!).buffer, values.subarray(398, 400))
+    }
+  } finally {
+    for (const b of [count, keys, hist, state, ...rounds]) b.destroy()
   }
 }
 

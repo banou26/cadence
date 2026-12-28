@@ -304,7 +304,7 @@ const ARITH = `
 @compute @workgroup_size(64)
 fn arith(@builtin(global_invocation_id) g: vec3u) {
   let i = g.x;
-  if (i >= pr.count) { return; }
+  if (2u * i >= arrayLength(&input)) { return; }
   let a = bitcast<f32>(input[2u * i]);
   let b = bitcast<f32>(input[2u * i + 1u]);
   scores[3u * i] = sqrtRn(a);
@@ -323,9 +323,7 @@ const cutsArith = async (power: Power, count = 20000) => {
     pairs[2 * i] = Math.fround(rnd() * 10 ** (rnd() * 12 - 8))
     pairs[2 * i + 1] = Math.fround(1 + rnd() * 2700)
   }
-  const words = new Uint32Array(32)
-  words[3] = count
-  const params = uniform(device, words), input = storage(device, pairs), scores = storage(device, 3 * count * 4)
+  const params = uniform(device, new Uint32Array(32)), input = storage(device, pairs), scores = storage(device, 3 * count * 4)
   const none = undefined
   dispatch(device, pipe, bind(device, pipe, [params, none, none, none, input, none, none, none, none, none, scores]), [Math.ceil(count / 64)])
   const got = new Float32Array(await read(device, scores, 3 * count * 4))

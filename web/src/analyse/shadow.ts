@@ -421,13 +421,14 @@ export const timingFor = (alignmentMs?: number) => ({
  * and, live (an `independentLimit` given), the check of stationary detail against the camera motion. */
 export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | undefined, options: {
   native?: boolean, local?: boolean, timing?: ReturnType<typeof timingFor>
+  /** Link through the native float32 pass and read colour only on request. */
+  direct?: boolean
   independentLimit?: () => number | undefined
   spare?: SectionBuffers
 } = {}) => {
   const { native = false, local = false } = options
   const { device } = g
-  const lumaPipe = await pipeline(device, 'luma32', arithmetic + '\n' + luma32Wgsl)
-  const unit = storage(device, UNIT)
+  const lumaPipe = options.direct ? undefined : await pipeline(device, 'luma32', arithmetic + '\n' + luma32Wgsl)
   const rows = new Map<string, GPUBuffer>()
   const rowBuffer = (kind: Kind) => {
     const row = rowOf(kind.format, kind.matrix)
@@ -442,7 +443,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
   const openSource = async () => {
     const me = {} as { src: FrameSource }
     me.src = await frameSource(g, feed, {
-      gate, native, spareLuma32: options.spare?.luma,
+      gate, native, luma: options.direct ? 'float32' : undefined, spareLuma32: options.spare?.luma,
       onCard: (n, rgba, kind) => { if (live === me) sink?.(n, rgba, kind) },
     })
     live = me
@@ -450,6 +451,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
   }
   const source = async () => live?.src ?? await openSource()
   await openSource()
+  const unit = lumaPipe && storage(device, UNIT)
   const { costs, alignments, perRow, packer } = options.timing ?? timingFor()
   let longestGpu = 0
   // (wire3, the review of 5c6c457, 7 and 9) what every submit of the cards waits on: the player's word; and the
@@ -464,6 +466,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
   /** (wire3, cut 2) a frame's float32 luma (`_measure`'s, src/wgsl/luma32.wgsl) from its RGBA on the card, in a submit
    * of its own made at once (the source writes its next frame over `rgba` after) */
   const luma32 = (rgba: GPUBuffer, kind: Kind) => {
+    if (!lumaPipe || !unit) throw new Error('Direct linking does not convert RGBA luma.')
     const l = storage(device, W * H * 4)
     const enc = device.createCommandEncoder()
     const pass = enc.beginComputePass()
@@ -886,7 +889,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
   const destroy = () => {
     live?.src.close()
     live = undefined
-    unit.destroy()
+    unit?.destroy()
     for (const r of rows.values()) r.destroy()
   }
   return { judge, gated, luma32, destroy, costs }

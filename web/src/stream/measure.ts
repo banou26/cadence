@@ -75,7 +75,7 @@ export const recheck = async (
   if (!source || !wanted()) return
   if (simd) source.feed.planes ??= nativeReader(true)
   const instants = instantsOf(a + frameOffset(stream), span.first, span.outputs, [2, 5])
-  const sh = await shadowOn(g, source.feed, pace, { native: true, local: true })
+  const sh = await shadowOn(g, source.feed, pace, { native: true, local: true, direct: true })
   try {
     if (!wanted()) return
     const gate = await sh.gated(a, b, -source.base, linked, {
@@ -234,7 +234,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
     source.feed.planes ??= nativeReader(hooks.simd)
     const feed = revisit?.source(source.feed, source.base) ?? saved.source(source.feed, source.base, a, b)
     const sh = await shadowOn(g, feed, hooks.yield, {
-      native: true, local: true, timing, spare: part ? spare : undefined,
+      native: true, local: true, direct: true, timing, spare: part ? spare : undefined,
       independentLimit: () => independentLimit(hooks.head().mode),
     }).catch((error: unknown) => {
       for (const cell of s.cells ?? []) cell?.destroy()

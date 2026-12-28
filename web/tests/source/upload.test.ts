@@ -129,3 +129,36 @@ it.for([8, 10] as const)('converts %i-bit planes in the cut submission without a
   expect(stale).toEqual([])
   expect(made.every(b => b.destroyed)).toBe(true)
 })
+
+it.for([8, 10] as const)('links %i-bit planes before allocating one reusable colour target', async (depth) => {
+  const { g, calls, made, stale } = recorder()
+  const bytes = i420Layout(REFERENCE, depth).bytes
+  const cache = planeWindow(bytes)
+  cache.put(0, new Uint8Array(bytes))
+  const feed = cache.source({ config: { codec: 'avc1.640028' }, units: [{ n: 0, key: true }], depth,
+    data: async () => { throw new Error('Unexpected decode') } }, 0, 0, 0)
+  const colour = vi.fn()
+  const pictures = () => made.filter(b => b.bytes === REFERENCE.width * REFERENCE.height * 8)
+  const reader = await frameSource(g, feed, { native: true, luma: 'float32', onCard: colour })
+  try {
+    await expect(reader.range(0, 0)).rejects.toThrow('scout luma')
+    const result = await reader.range(0, 0, 'float32')
+    try {
+      expect(result.verdict).toBe('frames')
+      expect(result.luma.map(b => b.size)).toEqual([REFERENCE.width * REFERENCE.height * 4])
+      expect(pictures()).toHaveLength(0)
+      expect(colour).not.toHaveBeenCalled()
+    } finally { result.luma.forEach(b => b.destroy()) }
+    await reader.range(0, 0, 'card')
+    await reader.range(0, 0, 'card')
+    expect(colour).toHaveBeenCalledTimes(2)
+    expect(colour.mock.calls[0]![1]).toBe(colour.mock.calls[1]![1])
+    expect(pictures()).toHaveLength(1)
+    expect(calls.filter(c => c.startsWith('createComputePipelineAsync '))).toHaveLength(2)
+  } finally {
+    reader.close()
+    cache.clear()
+  }
+  expect(stale).toEqual([])
+  expect(made.every(b => b.destroyed)).toBe(true)
+})

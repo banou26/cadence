@@ -70,6 +70,17 @@ const unread: Parameters<typeof shadowOn>[1] = {
   config: { codec: '' }, units: [], data: async () => new Uint8Array(),
   planes: () => ({ close() {}, untilClosed: (p) => p, range: async () => { throw new Error('unexpected read') } }),
 }
+
+it('prepares only native colour and full precision luma for live linking', async () => {
+  const r = recorder()
+  const shadow = await shadowOn(r.g, unread, () => undefined, { native: true, local: true, direct: true })
+  try {
+    const names = r.calls.flatMap((line) => /^createComputePipelineAsync #\d+ (.+) layout /.exec(line)?.[1] ?? [])
+    expect(names.sort()).toEqual(['I420 to RGB', 'I420 to float32 luma'])
+    expect(r.made.some((b) => b.bytes === 1920 * 1080 * 8)).toBe(false)
+  } finally { shadow.destroy() }
+  expect(r.made.filter((b) => !b.destroyed)).toEqual([])
+})
 type Move = { support: number, matrix: number[] }
 /** Pictures the search found moving: the motion of each pair, where it found one beside standing still. */
 const found = (r: ReturnType<typeof recorder>, moves: (Move | undefined)[]): Scouted => ({

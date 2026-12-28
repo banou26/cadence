@@ -1469,6 +1469,10 @@ On the native second read for linking, compute float32 luma directly from the sa
 RGB codes. Round every weighted channel and both additions in RGB order. The linking read
 skips the intermediate RGBA buffer write and still observes decoder verification, cancellation
 and completion for each chunk.
+Prepare the live colour and float32 luma pipelines together. The
+linking reader never requests scout luma or the separate conversion
+from RGBA. Allocate its reusable RGBA16 target only when a colour
+read actually needs one. A caller supplying a target keeps ownership.
 
 The live cut scan converts native planes in the same GPU submission
 that judges the cut. After any resize, each 64 by 8 tile writes the

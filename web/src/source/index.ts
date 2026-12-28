@@ -32,8 +32,9 @@ export type Options = ReadOptions & {
   /** each frame handed on, once its RGBA is in this source's buffer on the card: a caller on the same device may copy it
    * in a submit of its own made before this returns (the next frame is written over it after) */
   onCard?: (n: number, rgba: GPUBuffer, kind: Kind) => void
-  /** make each frame's luma (the scout's; default true): a page that plays from a record needs none */
-  luma?: boolean
+  /** Make the scout's luma by default. A live linking read needs only full
+   * precision luma and colour. A page that plays a record needs neither luma. */
+  luma?: boolean | 'float32'
 }
 
 /** A range of frames as the source gives it: each frame's luma (W x H half precision, two pixels a word, as the scout
@@ -68,6 +69,8 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
   if (display && options.onCard) throw new Error('A display frame needs one destination.')
   const fused = !!options.native && makeLuma && !options.separate
   const { onCut } = options
+  const direct = options.luma === 'float32'
+  if (direct && (!fused || onCut)) throw new Error('Direct linking needs a native colour source.')
   if (onCut && (!fused || options.onCard)) throw new Error('A cut reader needs native luma alone.')
   const pipe = makeLuma && !fused ? await pipeline(device, 'rgba', arithmetic + '\n' + rgbaWgsl) : undefined
   const web = options.native && feed.planes ? undefined : frameReader(feed, options, options.native ? 'i420' : 'rgba')
@@ -76,7 +79,7 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
   const cells = display ? await cellsOn(g, feed.depth, sourceSize(feed.config), display).catch(closeOnError) : undefined
   const cuts = onCut ? await cutInput(g, feed.depth, sourceSize(feed.config)).catch(closeOnError) : undefined
   const native = options.native && !cells && !cuts
-    ? await i420On(g, feed.depth, fused, sourceSize(feed.config)).catch(closeOnError)
+    ? await i420On(g, feed.depth, direct ? 'float32' : fused, sourceSize(feed.config)).catch(closeOnError)
     : undefined
   const unit = pipe && storage(device, UNIT)
   const input = !native && (pipe || options.onCard) ? storage(device, FRAME_BYTES) : undefined
@@ -103,6 +106,7 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
    * `float32` on a native scan returns only the linking luma and skips the RGBA callback.
    * Discard all copies on refusal. */
   const range = async (first: number, last: number, mode?: 'card' | 'draw' | 'float32' | ((n: number) => boolean)): Promise<Got> => {
+    if (direct && mode !== 'float32' && mode !== 'card') throw new Error('Direct linking cannot read scout luma.')
     if (onCut && mode !== undefined) throw new Error('A cut reader cannot retain full frames.')
     if (mode === 'draw' && (first !== last || !options.native || makeLuma)) throw new Error('draw needs one native display frame')
     const keep = mode === 'draw' ? 'card' : mode ?? (() => false)

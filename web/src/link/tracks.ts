@@ -68,9 +68,9 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
   let costRow = Infinity
   const made: GPUBuffer[] = []
   const { params, project } = card
-  const run = (entry: keyof typeof pipes, res: (GPUBuffer | GPUBufferBinding | undefined)[], x: number, y = 1) => {
-    if (tapOn()) tapDispatch(card.dispatched, `tracks ${entry}`, x * y)
-    const p = card.passOf()
+  const run = (entry: keyof typeof pipes, res: (GPUBuffer | GPUBufferBinding | undefined)[], x: number, y = 1, pass?: GPUComputePassEncoder) => {
+    if (!pass && tapOn()) tapDispatch(card.dispatched, `tracks ${entry}`, x * y)
+    const p = pass ?? card.passOf()
     p.setPipeline(pipes[entry])
     p.setBindGroup(0, bind(device, pipes[entry], res))
     p.dispatchWorkgroups(x, y)
@@ -108,15 +108,19 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
     return out
   }
 
-  /** Queue the pictures of pair q at the full size or the half one, as the `i`th pair of that size. */
+  /** Give each pair its own slots. Convert its pictures only when its alignment starts. */
   const levelOf = (q: number, full: boolean, i = 0) => {
     const [w, h] = full ? [1920, 1080] as const : [PW, PH] as const
-    const [a, b] = [0, 1].map((side) => {
-      const out = { buffer: al.pictures, offset: 4 * w * h * (2 * i + side), size: 4 * w * h }
-      run('level', [params({ hold: full ? 1 : 0 }), frames[q + side], undefined, undefined, undefined, undefined, undefined, undefined, out], w / 16, Math.ceil(h / 16))
-      return out
-    })
-    return { w, h, a, b }
+    const size = 4 * w * h
+    const slot = (side: number) => ({ buffer: al.pictures, offset: size * (2 * i + side), size })
+    const a = slot(0), b = slot(1)
+    const prepare = (pass?: GPUComputePassEncoder) => {
+      const u = params({ hold: full ? 1 : 0 })
+      for (const [side, out] of [a, b].entries()) {
+        run('level', [u, frames[q + side], undefined, undefined, undefined, undefined, undefined, undefined, out], w / 16, Math.ceil(h / 16), pass)
+      }
+    }
+    return { w, h, a, b, prepare }
   }
 
   /** Queue the search for free points of `region` at pair q and give back where their mask lies: textured and not explained
@@ -171,7 +175,8 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
       run(entry, inputs, 1)
     }
     if (refine) {
-      const level = levelOf(q, false)
+      const { prepare, ...level } = levelOf(q, false)
+      prepare()
       al.queue(card.passOf(), 0, level, halfJob({ q, m: init, region }), model, tau / 2, 10)
       glue('enlarge')
     }
@@ -228,7 +233,6 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
       // as many pairs of half the size as the room for pictures holds
       while (out.length < jobs.length) {
         const chunks = jobs.slice(out.length, out.length + 16).map((job, i) => [{ ...halfJob(job), ...levelOf(job.q, false, i) }])
-        // (wire3, cut 1) the levels carried by the alignment's first submit
         const found = await al.alignMany({ w: PW, h: PH }, chunks, model, tau / 2, 10, card.take())
         out.push(...found.map(([m]) => finer(m!, 2.0)))
       }

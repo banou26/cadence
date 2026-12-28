@@ -7,10 +7,10 @@ import { storage } from '../../src/device.ts'
 import { cardOn, matrixWords } from '../../src/link/card.ts'
 import { finer } from '../../src/link/chains.ts'
 import { alignmentTimes } from '../../src/link/measure.ts'
-import { motionsOf } from '../../src/link/solve.ts'
+import { motionsOf, zoomedOf } from '../../src/link/solve.ts'
 import { tracksOn } from '../../src/link/tracks.ts'
 import { IDENTITY_MATRIX, shift, translation } from '../../src/seeds/host.ts'
-import { recorder, selectedPoints } from '../render/recorder.ts'
+import { queuedMs, recorder, selectedPoints } from '../render/recorder.ts'
 
 const cells = () => new Float32Array(32400)
 const bytesOf = (b: GPUBuffer) => new Float32Array((b as unknown as { getMappedRange: () => ArrayBuffer }).getMappedRange())
@@ -257,4 +257,53 @@ it('announces each step with the very questions it then asks', async () => {
   expect(refined).toEqual(judged)
   expect(searched).toEqual(judged)
   expect([...got.values()].filter((s) => s === 'move')).toHaveLength(count - 1)
+})
+
+const refinementRun = async (timestamps: boolean, pace: () => Promise<void> | undefined) => {
+  const r = recorder({ timestamps, rate: (label, groups) => label === 'tracks level' ? 1_000_000 / groups : 0 })
+  selectedPoints(r, 131071)
+  const frames = Array.from({ length: 16 }, () => storage(r.g.device, 16))
+  const card = await cardOn(r.g, frames, 0.02, cells, undefined, pace)
+  const region = card.put(cells())
+  const tr = await tracksOn(r.g, card, frames, (q) => frames[q]!, 0.02, pace, alignmentTimes(12))
+  // With fifteen moves the zoom sample takes every floor(15 / 8) = 1 step.
+  const pairs = Array.from({ length: 15 }, (_, q) => q)
+  const refine = () => zoomedOf(tr.ops, frames.map((_, q) => translation(q, 0)),
+    new Map(pairs.map((q) => [q, 'move' as const])), new Map(pairs.map((q) => [q, region])))
+  const end = () => {
+    tr.destroy()
+    card.destroy()
+    for (const b of frames) b.destroy()
+    expect(r.stale).toEqual([])
+    expect(r.made.filter((b) => !b.destroyed)).toEqual([])
+  }
+  return { r, tr, refine, end }
+}
+
+it.for([true, false])('charges the levels of each zoom pair to its alignment with timestamps %s', async (timestamps) => {
+  const { r, tr, refine, end } = await refinementRun(timestamps, () => undefined)
+  const queued = queuedMs(r)
+  try {
+    await refine()
+    expect(tr.stats.refined).toBe(15)
+    expect(r.now()).toBeCloseTo(30)
+    expect(Math.max(...queued)).toBeLessThanOrEqual(12)
+    if (timestamps) expect(tr.align.stats.gpuMs).toBeCloseTo(r.now())
+  } finally {
+    end()
+  }
+})
+
+it('drops refinements cancelled while waiting for playback', async () => {
+  let cancelled = false
+  const { r, refine, end } = await refinementRun(true, () => {
+    if (cancelled) throw new Error('film stopped')
+    return Promise.resolve().then(() => { cancelled = true })
+  })
+  try {
+    await expect(refine()).rejects.toThrow('film stopped')
+    expect(r.calls.filter((line) => line.startsWith('submit '))).toEqual([])
+  } finally {
+    end()
+  }
 })

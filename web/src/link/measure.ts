@@ -20,7 +20,11 @@ import arithmetic from '../wgsl/arithmetic.wgsl?raw'
 import measureWgsl from '../wgsl/measure.wgsl?raw'
 import { inverse, mul } from './chains.ts'
 
-type Pictures = { a?: GPUBuffer | GPUBufferBinding, b?: GPUBuffer | GPUBufferBinding }
+type Pictures = {
+  a?: GPUBuffer | GPUBufferBinding, b?: GPUBuffer | GPUBufferBinding
+  /** Build the pair in the same timed preparation pass as its point list. */
+  prepare?: (pass: GPUComputePassEncoder) => void
+}
 /** A level of the alignment: its size and its two maps (float32, w x h) on the card. */
 export type Level = Pictures & { w: number, h: number }
 /** A job: its start (double), its weight map on the card (`map` floats from `at`, `width` wide, a value covering
@@ -236,8 +240,7 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
       if (probe) e.copyBufferToBuffer(head, 8, staging, 16, 4)
       if (pace) {
         stats.paced++
-        const w = pace()
-        if (w) await w
+        for (let wait = pace(); wait; wait = pace()) await wait
       }
       if (!index) s0 = performance.now()
       device.queue.submit(index ? [e.finish()] : [...before, e.finish()])
@@ -375,6 +378,7 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
     for (let i = 0; i < these.length; i++) {
       const [, it, j] = these[i]!
       if (it === -1) {
+        c.maps.prepare?.(pass)
         run(pass, pipes.unite, [c.u, undefined, undefined, undefined, c.slot, c.weights, undefined, undefined, marks], Math.ceil(level.w / (16 * c.cell)), Math.ceil(level.h / (16 * c.cell)))
         run(pass, pipes.rowCounts, [c.u, undefined, undefined, undefined, undefined, undefined, undefined, undefined, marks, rows], Math.ceil(level.h * 16 / 64), 1, c.prep, 0)
         run(pass, pipes.rowScan, [c.u, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, rows], Math.ceil(level.h / 64), 1, c.prep, 1)
@@ -477,7 +481,7 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
         else if (chunk === here.chunk) here.quarter = Math.max(here.quarter ?? 0, ms)
       }
       let u0 = 0
-      // (wire3, cut 1) the group's first submit carries what the caller queued before it (the card's levels), its last
+      // (wire3, cut 1) the group's first submit carries what the caller queued before it, its last
       // the copy of the group's states for the read-back: two awaited submits fewer a group, the same work in order
       while (u0 < units.length) {
         // Metal rejected a submit spanning the reload of the shared maps even at 64 passes. End at the chunk.

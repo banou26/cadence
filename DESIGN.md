@@ -1745,6 +1745,10 @@ the median is lower. In live analysis, limit the estimated work combined into
 one alignment submission to 12 ms, as for the scout and frame checks. Keep the
 ordinary limit for reference measurements. A single unmeasured or expensive
 unit can still take longer.
+Build each pair's two image levels inside the measured preparation of
+that pair. Include the conversions in its cost even when several pairs
+fit in the same submission. After waiting for display, check again for
+cancellation or another display request before submitting queued work.
 
 A quarter over 1 ms still has its own submission. On a device with
 timestamp queries, a series of such submissions can share the wait for

@@ -908,9 +908,9 @@ describe('(the verification of the second repair of step 8a) the costs', () => {
   })
 
   it('each kind priced by its rows of work: the gate\'s passes, the detail and the proof\'s passes over rows by 16 rows; cells, tiles and jobs by their rows', () => {
-    const by16 = ['follows 1+0', 'heldRows', 'heldColumns', 'masks', 'stuck 1+0', 'rows', 'windows', 'detail', 'warpRows 1+0', 'warpColumns 1+0', 'holdsLight 1+0', 'pairBits 1+0', 'holdsTold 1+0', 'holdsBits 1+0']
+    const by16 = ['follows 1+0', 'heldRows', 'heldColumns', 'masks', 'stuck 1+0', 'rows', 'windows', 'detail', 'warpRows 1+0', 'warpColumns 1+0', 'holdsLight 1+0', 'pairBits 1+0', 'holdsBits 1+0']
     for (const key of by16) expect(pricedAt(key, 176, 26, 193)).toBeCloseTo((26 + STEP) * 208 / 176 - STEP, 12)
-    for (const key of ['cellMedians 1+0', 'drag', 'pan', 'holdsFrame 1+0', 'holdsGrid']) expect(pricedAt(key, 176, 26, 193)).toBeCloseTo((26 + STEP) * 193 / 176 - STEP, 12)
+    for (const key of ['cellMedians 1+0', 'drag', 'pan', 'holdsGrid']) expect(pricedAt(key, 176, 26, 193)).toBeCloseTo((26 + STEP) * 193 / 176 - STEP, 12)
   })
 
   // the rule above the others: a card that does not pack (the integrated GPU) never gets a band longer than f9e6436's
@@ -1849,10 +1849,10 @@ const fillHold = (words: Uint32Array, j: number) => {
   words.fill(0, at, at + HOLD_WORDS)
   words.set([H, 0, H, 0, H, H, H, 0, 0, 0, 0, 3, 0, 0, 0, 3], at)
 }
-const HOLD_KINDS = ['holdsFrame', 'warpRows', 'warpColumns', 'holdsLight', 'cellMedians', 'holdsGrid', 'pairBits', 'holdsTold', 'holdsBits'] as const
+const HOLD_KINDS = ['warpRows', 'warpColumns', 'holdsLight', 'cellMedians', 'holdsGrid', 'pairBits', 'holdsBits'] as const
 // a 5090-like card that has read every proof's kind
 const measured = (): Costs => ({
-  ...fast(), ...Object.fromEntries(HOLD_KINDS.map((k) => [k === 'holdsGrid' ? k : `${k} 1+0`, { rows: k === 'holdsFrame' || k === 'holdsGrid' ? 1 : k === 'cellMedians' ? 27 : H, ms: 0 }])),
+  ...fast(), ...Object.fromEntries(HOLD_KINDS.map((k) => [k === 'holdsGrid' ? k : `${k} 1+0`, { rows: k === 'holdsGrid' ? 1 : k === 'cellMedians' ? 27 : H, ms: 0 }])),
 })
 /** each pipeline's id by its label, from the calls */
 const ids = (calls: string[]) => new Map(calls.flatMap((c) => {
@@ -1883,20 +1883,20 @@ describe('(step 6) the proof on a made-up device', () => {
     expect([await most(4, SHOT), await most(4, live), await most(1, live)]).toEqual([17, 17, 51])
   })
 
-  it('the units: per side the frames, the warp, the lighting, its cells and grid, the bits and the told test; the plane; then the outputs that read it', () => {
+  it('the units: per side the warp, the lighting, its cells and grid, the bits and the told test; the plane; then the outputs that read it', () => {
     const h = { n: 5, hold: 0, sides: [0, 1], plain: [true, false] }
     const units = unitsOf([{ kind: 'pan', prepare: true, holds: [h] }, { kind: 'pan', prepare: false }])
-    expect(units.slice(0, 19).map((u) => [u.kind, u.side ?? '-', u.hold])).toEqual([
-      ['holdsFrame', 0, 0], ['warpRows', 0, 0], ['warpColumns', 0, 0], ['holdsLight', 0, 0], ['cellMedians', 0, 0], ['holdsGrid', 0, 0], ['pairBits', 0, 0], ['holdsTold', 0, 0],
-      ['holdsFrame', 1, 0], ['warpRows', 1, 0], ['holdsLight', 1, 0], ['cellMedians', 1, 0], ['holdsGrid', 1, 0], ['pairBits', 1, 0], ['holdsTold', 1, 0],
+    expect(units.slice(0, 15).map((u) => [u.kind, u.side ?? '-', u.hold])).toEqual([
+      ['warpRows', 0, 0], ['warpColumns', 0, 0], ['holdsLight', 0, 0], ['cellMedians', 0, 0], ['holdsGrid', 0, 0], ['pairBits', 0, 0],
+      ['warpRows', 1, 0], ['holdsLight', 1, 0], ['cellMedians', 1, 0], ['holdsGrid', 1, 0], ['pairBits', 1, 0],
       ['holdsBits', '-', 0], ['prepare', '-', undefined], ['pan', '-', undefined], ['follows', '-', undefined],
     ])
     // the grid's cost is not the tracks': it reads the cells alone
-    expect([keyOf(units[5]!), keyOf(units[6]!)]).toEqual(['holdsGrid', 'pairBits 1+0'])
+    expect([keyOf(units[4]!), keyOf(units[5]!)]).toEqual(['holdsGrid', 'pairBits 1+0'])
     // measured, the proof and both outputs in one submit
     expect(nextSubmit(units, { unit: 0, y0: 0 }, measured(), room).next.unit).toBe(units.length)
     // the cells: 4 cell rows while unmeasured
-    expect(spanOf(units[4]!, 0, {}, AIM)).toBe(4)
+    expect(spanOf(units[3]!, 0, {}, AIM)).toBe(4)
   })
 
   it('cold: the proof, its grid made on the card from its cells (nothing of them read back), then the output reading it (its tag the proof\'s), one submit', async () => {
@@ -1948,6 +1948,8 @@ describe('(step 6) the proof on a made-up device', () => {
     for (const side of [0, 1]) {
       const marked = tags.filter((x) => x[6] === H && x[8]! > 0 && x[10] === side && x[7] === 4 * stuck[10]! + 2 * side)
       expect(marked).toHaveLength(2)
+      const neighbour = side === 0 ? 4 : 6
+      expect(marked.map((w) => w[11])).toEqual([5 | (neighbour << 8), 5 | (neighbour << 8)])
     }
     expect(c.plane).toEqual({ n: 5, tag: stuck[10] })
   })
@@ -2023,7 +2025,10 @@ describe('(step 6) the proof on a made-up device', () => {
     words[holdWordsAt(0) + 6] = 0
     await expect(c.batch([carrying(5)])).rejects.toThrow('the plane covered 0 rows')
     expect(c.plane).toBeUndefined()
-    const sent = () => calls.filter((x) => / \d+ 16588800 /.test(x) && x.startsWith('writeBuffer')).length
+    const id = '#' + (c.mask as unknown as { id: number }).id
+    const sent = () => calls.filter((x) => x === `clearBuffer ${id} 0 -`).length
+    expect(sent()).toBe(1)
+    expect(calls.some((x) => x.startsWith(`writeBuffer ${id} `))).toBe(false)
     const was = { light: c.stats.encoded.holdsLight!, sent: sent() }
     fillHold(words, 0)
     await c.batch([carrying(5)])
@@ -2063,12 +2068,13 @@ describe('(step 6) the proof on a made-up device', () => {
     fillHold(words, 0)
     await c.batch([carrying(6)])
     const p = c.proofBytes as Record<string, number>
-    // the reference's frames two words a pixel; two sides' masks; the cells, grids and records of MOST_HOLDS proofs
-    expect([p.a, p.c, p.masks, p.cells, p.grid]).toEqual([2 * W * H * 4, 2 * W * H * 4, 2 * W * H * 4, MOST_HOLDS * 2 * 2 * 3 * 27 * 48 * 4, MOST_HOLDS * 2 * 3 * 27 * 48 * 4])
+    // The proof samples the texture directly. The output mask holds both neighbours.
+    expect(Object.keys(p).sort()).toEqual(['cells', 'grid', 'plan'])
+    expect([p.cells, p.grid]).toEqual([MOST_HOLDS * 2 * 2 * 3 * 27 * 48 * 4, MOST_HOLDS * 2 * 3 * 27 * 48 * 4])
     expect(c.bytes - fixed - wordsOf(1) * 4).toBe(Object.values(p).reduce((s, x) => s + x, 0))
     const live = made.filter((m) => !m.destroyed).length
     c.destroy()
-    expect(made.filter((m) => !m.destroyed).length).toBe(live - 6 - 6)
+    expect(made.filter((m) => !m.destroyed).length).toBe(live - 6 - 3)
   })
 })
 
@@ -2098,7 +2104,7 @@ describe('(step 8b) the card\'s bytes from the sizes alone', () => {
     expect(plain.bytes).toBe(cardBytes({ timestamps: false, moving: 1 }) - wordsOf(1) * 4)
   })
 
-  it('with a proof: the reference\'s frames, then a tab engine\'s (half the words, its table)', async () => {
+  it('with a proof: the reference\'s frames, then a tab engine\'s (its own table)', async () => {
     const { c, words } = await card(32, undefined, measured())
     fill(words, [true])
     fillHold(words, 0)
@@ -2121,6 +2127,7 @@ describe('(step 8b) the card\'s bytes from the sizes alone', () => {
     fillHold(tw, 0)
     await t.batch([carrying(5)])
     expect(t.stats.proofs).toBe(1)
+    expect(Object.keys(t.proofBytes).sort()).toEqual(['cells', 'grid', 'plan', 'table'])
     expect(t.bytes).toBe(cardBytes({ timestamps: true, moving: 1, proof: { tab: true, others: 0 }, drags: false }))
     // a proof's records grow with the other moving tracks
     expect(cardBytes({ timestamps: true, moving: 3, proof: { tab: true, others: 2 } }) - cardBytes({ timestamps: true, moving: 3, proof: { tab: true, others: 0 } })).toBeGreaterThan(0)

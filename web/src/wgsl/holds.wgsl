@@ -1,52 +1,43 @@
 // The holds proof of a source frame n (slice 6, step 6; evaluate._holds, ev:397-408): the front of layers.evidence with no
 // front track (what holds still while the lead moves, ev:403), kept where neither neighbour shows the pixel under the
-// lead's step nor under any other moving track's (ev:404-407). Compiled after arithmetic.wgsl and evidence.wgsl, whose
-// entries warpRows, warpColumns and cellMedians run unchanged (their order goldens hold them to the bit) on
-// frames this file copies from the engine's store into fa and fc. Per neighbour m: holdsFrame (n into fa, m into fc), the
-// lead's warp of m, holdsLight, cellMedians, holdsGrid (the cells finished on the card), holdsPair, holdsTold; then
+// lead's step nor under any other moving track's (ev:404-407). Compiled after arithmetic.wgsl and evidence.wgsl, using
+// the engine's texture for the drawing and its neighbour. Per neighbour m: the
+// lead's warp of m, holdsLight, cellMedians, holdsGrid (the cells finished on the card), holdsPair, then
 // holdsBits over both neighbours into the holds plane. Nothing goes to the host between them.
 //
-// Each side starts with SENT. holdsPair replaces it with the lead residual flag and the evidence
-// bits. holdsTold checks the remaining tracks and marks completion with TOLD_RAN. holdsBits
-// requires that mark and resets both sides to SENT. Missing writes fail the batch.
+// Each side starts with SENT. holdsPair checks every moving track and writes TOLD_RAN for a valid
+// lighting tag. holdsBits requires that mark and resets both sides to SENT. Missing writes fail the batch.
 
 // The results, from u.p1 in the gate's results (card.ts HOLD_WORDS): [2 s] holdsLight's rows of side s, [2 s + 1] the
-// pixels it counted for the lighting, [4 + s] holdsTold's rows, [6] holdsBits' rows, [7] the faults above, [8 + 4 s + c]
+// pixels it counted for the lighting, [4 + s] holdsPair's rows, [6] holdsBits' rows, [7] the faults above, [8 + 4 s + c]
 // the pixels side s's cells count in channel c (each must be [2 s + 1]: a cell cellMedians did not reach counts 0, the
 // cells being cleared first), [8 + 4 s + 3] holdsGrid's workgroups that ran on side s (3).
 
 @group(0) @binding(14) var<storage, read_write> hold: array<u32>;          // the gate's `follow`: the plane at HOLDS, its tag at TAG
-@group(0) @binding(15) var<storage, read_write> copied: array<u32>;        // a frame as fa and fc read it
 @group(0) @binding(16) var hstore: texture_2d_array<u32>;                  // the engine's store
 @group(0) @binding(17) var<storage, read_write> hres: array<atomic<u32>>;  // the gate's results
 
 override HOLDS: u32;
 override TAG: u32;
 
-const SENT: u32 = 0x80000000u;
-const TOLD_RAN: u32 = 0x40000000u;
+const SENT: u32 = 0u;
+const TOLD_RAN: u32 = 32u;
 const TOLD: u32 = 16u;
 
-// frame u.slot of the store as fa and fc read it (evidence.wgsl codeOf): the reference's uint16 in two words a pixel
-// (r | g << 16, b), the tab's bytes in one (r | g << 8 | b << 16)
-@compute @workgroup_size(16, 16)
-fn holdsFrame(@builtin(global_invocation_id) g: vec3u) {
-  if (g.x >= W || g.y >= H) { return; }
-  let p = textureLoad(hstore, vec2i(i32(g.x), i32(g.y)), u.slot, 0);
-  let i = g.y * W + g.x;
-  if (TAB) {
-    copied[i] = p.r | (p.g << 8u) | (p.b << 16u);
-  } else {
-    copied[2u * i] = p.r | (p.g << 16u);
-    copied[2u * i + 1u] = p.b;
-  }
+// In passes reading the store, u.at packs the layers of the drawing and its neighbour.
+fn stored(layer: u32, x: u32, y: u32) -> vec3f {
+  let p = textureLoad(hstore, vec2i(i32(x), i32(y)), layer, 0);
+  if (TAB) { return codeOf(p.r | (p.g << 8u) | (p.b << 16u), 0u); }
+  return codeOf(p.r | (p.g << 16u), p.b);
 }
+fn codeA(x: u32, y: u32) -> vec3f { return stored(u.at & 255u, x, y); }
+fn codeC(x: u32, y: u32) -> vec3f { return stored(u.at >> 8u, x, y); }
 
 var<workgroup> hcount: atomic<u32>;
 
 // lightDiff with the identity as the front (layers._pair, front None): the identity's warp of the neighbour is the
 // neighbour itself (geometry.warp of a whole translation copies, evidence's warpRows and warpColumns likewise), so it is
-// read from fc and needs no second warped slot. The pixels the lighting reads are counted for the cells' check.
+// read directly and needs no second warped slot. The pixels the lighting reads are counted for the cells' check.
 @compute @workgroup_size(16, 16)
 fn holdsLight(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_index) l: u32, @builtin(workgroup_id) w: vec3u) {
   if (l == 0u) { atomicStore(&hcount, 0u); }
@@ -186,44 +177,34 @@ fn holdsGrid(@builtin(workgroup_id) w: vec3u, @builtin(local_invocation_index) l
   }
 }
 
-// One neighbour explained by the lead rules out a stationary pixel whatever the other side says.
-// Leave unknown tags unwritten so holdsTold detects the missing result.
+// Both neighbours must disagree with every moving track, and neither may
+// follow the lead. A failed tag leaves SENT in place for holdsBits to reject.
 @compute @workgroup_size(16, 16)
 fn holdsPair(@builtin(global_invocation_id) g: vec3u) {
   let y = g.y + u.y0;
   if (g.x >= W || y >= H || g.y >= u.rows) { return; }
+  if (g.x == 0u && g.y == 0u) { atomicAdd(&hres[u.p1 + 4u + u.side], u.rows); }
   let i = y * W + g.x;
   let tag = abs(diff[i].w);
-  if (tag == f32(u.slot)) { masks[u.side * W * H + i] = 0u; }
-  if (tag == f32(u.slot + 1u)) { masks[u.side * W * H + i] = TOLD | pairMask(g, y, false); }
-}
-
-// A pixel unexplained by the lead must also disagree with every other moving track.
-@compute @workgroup_size(16, 16)
-fn holdsTold(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_index) l: u32, @builtin(workgroup_id) w: vec3u) {
-  if (l == 0u) { atomicStore(&hcount, 0u); }
-  workgroupBarrier();
-  let y = g.y + u.y0;
-  if (g.x < W && y < H && g.y < u.rows) {
+  var told = tag == f32(u.slot + 1u);
+  if (!told && tag != f32(u.slot)) { return; }
+  // Only the low byte holds output flags. Each neighbour uses one of the next two bytes.
+  // All bands of the first finish before the second starts.
+  var first = 0u;
+  if (u.side == 1u) {
+    first = (masks[i] >> 8u) & 255u;
+    if ((first & TOLD_RAN) != 0u && ((first & TOLD) == 0u || (first & 2u) != 0u)) { told = false; }
+  }
+  if (told && u.p0 > 0u) {
     let x = i32(g.x);
-    let i = u.side * W * H + y * W + g.x;
-    let word = masks[i];
-    var told = (word & TOLD) != 0u;
-    if (told && u.p0 > 0u) {
-      let a = texA(x, i32(y));
-      for (var k = 0u; k < u.p0; k++) {
-        if (!(rough(placeOf(u.mv + 32u * k, x, i32(y), 0, 0), a) > u.thr)) { told = false; break; }
-      }
+    let a = texA(x, i32(y));
+    for (var k = 0u; k < u.p0; k++) {
+      if (!(rough(placeOf(u.mv + 32u * k, x, i32(y), 0, 0), a) > u.thr)) { told = false; break; }
     }
-    if ((word & SENT) != 0u) { atomicAdd(&hcount, 1u); }
-    masks[i] = (word & 15u) | select(0u, TOLD, told) | TOLD_RAN;
   }
-  workgroupBarrier();
-  if (l == 0u) {
-    let c = atomicLoad(&hcount);
-    if (c != 0u) { atomicAdd(&hres[u.p1 + 7u], c); }
-    if (w.x == 0u && w.y == 0u) { atomicAdd(&hres[u.p1 + 4u + u.side], u.rows); }
-  }
+  var word = TOLD_RAN;
+  if (told) { word |= TOLD | pairMask(g, y, false); }
+  masks[i] = (first | (word << (8u * u.side))) << 8u;
 }
 
 // A workgroup covers 16 rows of one word each. Consecutive lanes read
@@ -244,16 +225,16 @@ fn holdsBits(@builtin(local_invocation_index) l: u32, @builtin(workgroup_id) w: 
     let i = (u.y0 + y) * W + x;
     var both = TOLD;
     var either = 0u;
+    let pair = masks[i] >> 8u;
     for (var s = 0u; s < 2u; s++) {
-      let j = s * W * H + i;
       if (((u.side >> s) & 1u) != 0u) {
-        let m = masks[j];
+        let m = pair >> (8u * s);
         if ((m & TOLD_RAN) == 0u) { atomicAdd(&hcount, 1u); }
         both &= m;
         either |= m;
       }
-      masks[j] = SENT;
     }
+    masks[i] = SENT;
     if ((either & 3u) == 1u && both != 0u) { atomicOr(&keptWords[row], 1u << b); }
   }
   workgroupBarrier();

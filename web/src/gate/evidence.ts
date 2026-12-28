@@ -18,6 +18,7 @@ import { f32, H, unnormalized, W } from '../host.ts'
 import { GAIN, repairMatrix, scale16Of, UNIT } from '../source/host.ts'
 import { axisOf, IDENTITY, isTranslation, mul, normalized, taps } from '../record/track.ts'
 import arithmetic from '../wgsl/arithmetic.wgsl?raw'
+import colourBuffer from '../wgsl/colour-buffer.wgsl?raw'
 import evidenceWgsl from '../wgsl/evidence.wgsl?raw'
 import graphicWgsl from '../wgsl/graphic.wgsl?raw'
 import holdsWgsl from '../wgsl/holds.wgsl?raw'
@@ -28,8 +29,11 @@ import { CH, CW, finished, frontOf, GRID, kth, lastingOf, longOf, noiseOf, OFF, 
 import { AIM, CAP, learn, nextSubmit, packerFor, tell, wholeOf } from './submits.ts'
 import { kindsText, tapOn, tapSubmit } from '../stages.ts'
 
-/** Colour comparisons shared by the motion classifier and the stationary pixel test. */
-export const evidenceShader = [arithmetic, ranges, evidenceWgsl].join('\n')
+const comparison = [arithmetic, ranges, evidenceWgsl].join('\n')
+/** Colour checks read packed buffers during the motion comparison. */
+export const evidenceShader = comparison + '\n' + colourBuffer
+/** The stationary proof reads the same samples from the renderer's texture. */
+export const holdsShader = comparison + '\n' + holdsWgsl
 
 /** every 7th of a frame's pixels at most: tau's list a pair */
 const LIST = Math.ceil((W * H) / 7)
@@ -156,7 +160,7 @@ export const orderPipes = (device: GPUDevice, unit16?: number) => {
   return allOf({
     passes: eachOf(PASSES, (e) => make(e, code)),
     noiseRanks: make('noiseRanks', code, {}), histogram: make('histogram', select, {}), choose: make('choose', select, {}),
-    holdsGrid: make('holdsGrid', code + '\n' + holdsWgsl, { HOLDS: 0, TAG: 0 }),
+    holdsGrid: make('holdsGrid', holdsShader, { HOLDS: 0, TAG: 0 }),
     stillCounts: make('stillCounts', code + '\n' + stillRgb),
     markGraphic: make('markGraphic', graphic), countGraphic: make('countGraphic', graphic),
   })

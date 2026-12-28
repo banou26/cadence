@@ -13549,7 +13549,7 @@ the same. Across 283 archived attempts with one to six pictures already
 read past the cut, the number with a missing prefix drops from 71 to 73
 at 120 slots to 25 to 27 at 180, assuming no competing display claim.
 
-For a synthetic 140-picture 1080p pan in Chromium 151 on the laptop,
+For a synthetic 140-picture 1080p AVC clip in Chromium 151 on the laptop,
 scanning and three passes over verified frames took 1238 and 829 ms
 in the median of four alternating pairs. Each of the three passes needed
 20 fewer pictures decoded. All 560 output plane hashes agreed across
@@ -13585,3 +13585,20 @@ Radeon 890M the existing rounded division with a literal nine reduced
 preparation of the neighbourhood from 0.61 to 0.64 ms to 0.48 to
 0.51 ms across four candidate counts. It won 146 of 148 pairs in
 that pass. The larger sequence of passes had no clear timing gain.
+
+## Read stationary evidence from the texture, 29 December 2026
+
+Read each neighbour from the renderer's existing texture and compare
+other tracks in the same pass. Each side writes a completion flag into a
+separate spare byte of the output mask. Stale or missing flags still fail
+the batch. Reuse these bytes only between outputs. This removes two
+full-colour working buffers and two full-size mask planes, 49766400 bytes
+at 1080p for a native shot with a proof. Peak renderer and gate allocations
+fell from 846699424 to 796933024 bytes over the 12 synthetic cases.
+
+Compared with the original stationary checks, medians of seven pairs on
+the M6 in Chromium 151 were 1599 to 1330 ms of elapsed time and 1521
+to 1266 ms of GPU time. All 240 output masks, 88 stationary planes,
+48 lighting comparisons and 3840 packed readings matched. WebKit agreed
+on a second set. This times the gate alone. A separate test of caching
+more bind groups cut their count but did not reduce wall time.

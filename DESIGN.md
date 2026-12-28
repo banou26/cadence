@@ -1938,21 +1938,32 @@ Otherwise select the lower middle value a byte at a time in float32 order.
 When a sample is negative zero, preserve the bitonic sort's tie order. An empty
 cell reports the sentinel so it is distinguishable from an unwritten cell.
 
+Read each drawing and its neighbour directly from the stored texture during
+the stationary proof. Use the same working values as the packed colour buffers
+of the motion comparison. Each band carries the two layer indices for that
+side. A missing drawing or neighbour still fails the attempt.
+
 While testing for stationary pixels, the lighting pass already measures whether
 the lead motion explains a pixel in each neighbour. Keep the strict comparison
 against the noise limit in the magnitude of the lighting tag, with the proof
 number and side. Its sign still tells the median which samples count. A zero
 residual for the lead wins every tie. A pixel explained by the lead on either
 side cannot pass the stationary test. Skip its extra colour samples on that
-side, and check other motion tracks only for the remaining pixels. A missing
+side. Check the other tracks and read the pair evidence together for the
+remaining pixels. When the first neighbour alone rules out a hold, verify
+the second lighting tag without repeating those comparisons. A missing
 or stale tag fails the batch. Reuse a finished mask only for the same frame,
 shot, lead, source offset and noise limit.
 
-When packing that mask, consecutive invocations check consecutive pixels of
-a row. Emit a bit only for evidence in front on at least one side, following
+Between outputs the stationary proof borrows two bytes above the low
+byte of each output mask word. Each neighbour writes its own completion bit.
+The second preserves the first byte, after every band of the first has run.
+When packing the final mask, consecutive invocations check consecutive pixels
+of a row. Emit a bit only for evidence in front on at least one side, following
 the background on neither and unexplained by every present neighbour.
-Verify completion on both present sides and reset both slots, even on the
-partial last band.
+Verify completion on both present sides and reset both slots to zero, even on
+the partial last band. Clear them on the device before first use and after
+an interrupted proof.
 
 During the output checks, measure carried details in the mask pass. It already reads
 the output colour and both bracketing drawings, including the nearest one.

@@ -63,16 +63,6 @@ fn codeOf(rg: u32, ba: u32) -> vec3f {
   }
   return vec3f(table[rg & 0xffffu], table[rg >> 16u], table[ba & 0xffffu]);
 }
-fn codeA(x: u32, y: u32) -> vec3f {
-  let i = y * W + x;
-  if (TAB) { return codeOf(fa[i], 0u); }
-  return codeOf(fa[2u * i], fa[2u * i + 1u]);
-}
-fn codeC(x: u32, y: u32) -> vec3f {
-  let i = y * W + x;
-  if (TAB) { return codeOf(fc[i], 0u); }
-  return codeOf(fc[2u * i], fc[2u * i + 1u]);
-}
 fn texA(x: i32, y: i32) -> vec3f { return codeA(cxi(x), cyi(y)); }
 fn texC(x: i32, y: i32) -> vec3f { return codeC(cxi(x), cyi(y)); }
 

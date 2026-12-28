@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vite-plus/test'
 import { storage } from '../../src/device.ts'
 import { alignmentTimes, alignOn, sumGrid } from '../../src/link/measure.ts'
 import { IDENTITY_MATRIX } from '../../src/seeds/host.ts'
-import { recorder, selectedPoints, watch } from '../render/recorder.ts'
+import { queuedMs, recorder, selectedPoints, watch } from '../render/recorder.ts'
 
 /** How many submits left before each wait. */
 const waitsOf = (calls: string[]) => {
@@ -400,9 +400,9 @@ describe('the alignments on a recording card', () => {
 
   it.for([
     // chunks of 0.4 and 1.6 ms, a pack each
-    { ns: 500, waits: [1, 16, 16, 7] },
-    { ns: 2000, waits: [1, 7, 7, 7, 7, 7, 4] },
-  ])('lets packs follow each other across chunks behind one wait, 16 of them or 12 ms, the first alone ($ns ns)', async ({ ns, waits }) => {
+    { ns: 500, waits: [16, 16, 8] },
+    { ns: 2000, waits: [7, 7, 7, 7, 7, 5] },
+  ])('lets packs follow each other across chunks behind one wait, 16 of them or 12 ms, priced by the call before ($ns ns)', async ({ ns, waits }) => {
     const r = recorder({ timestamps: true, rate: (label) => label === 'measure sums' ? ns : 100 })
     selectedPoints(r, 32768)
     const times = always(false, alignmentTimes(12))
@@ -424,6 +424,31 @@ describe('the alignments on a recording card', () => {
     expect(waitsOf(r.calls.slice(from))).toEqual(waits)
   })
 
+  it('queues no more than 48 ms behind packs over few points, though the next hold all of them', async () => {
+    // a full quarter of a job takes 0.6 ms, one of the first chunks' a thirtieth
+    let chunk = 0, few = 0
+    const r = recorder({ timestamps: true, rate: (label) => {
+      if (label === 'measure unite') points(chunk++ < few ? 1000 : 131072)
+      return label === 'measure sums' ? (chunk > few ? 600_000 : 20_000) / 32 : 100
+    } })
+    const points = selectedPoints(r), ms = queuedMs(r)
+    const al = await alignOn(r.g, undefined, always(false, alignmentTimes(12)))
+    const map = storage(r.g.device, 512 * 256 * 4)
+    const job = { m: IDENTITY_MATRIX, map, width: 512, factor: 1, cells: 512 * 256 }
+    const most = async (chunks: number) => {
+      chunk = ms.length = 0
+      await al.alignMany({ w: 512, h: 256, a: map, b: map }, Array.from({ length: chunks }, () => [job, job, job, job]), 'translation', 0.02, 6)
+      return Math.max(...ms)
+    }
+    expect(await most(6)).toBeLessThan(12)
+    const behind = []
+    for (few = 1; few <= 6; few++) behind.push(await most(few + 6))
+    al.destroy()
+    map.destroy()
+    expect(Math.max(...behind)).toBeGreaterThan(24)
+    expect(Math.max(...behind)).toBeLessThan(48)
+  })
+
   it('waits for every pack without GPU timestamps', async () => {
     const r = recorder({ rate: (label) => label === 'measure sums' ? 500 : 100 })
     using _clock = vi.spyOn(performance, 'now').mockImplementation(r.now)
@@ -440,41 +465,29 @@ describe('the alignments on a recording card', () => {
 
   it('lets nothing follow the rest of a job before its busier quarters are timed', async () => {
     // The first job is small: it prices a pack and no quarter of another job. The first quarter of the second is cheap.
-    let job = 0, quarters = 0, before = 0, most = 0
-    const points = [1000, 131071]
+    let job = 0, quarters = 0
     const r = recorder({ timestamps: true, rate: (label, groups) => {
       if (label === 'measure unite') {
         quarters = 0
-        head[2] = points[job++]!
+        points([1000, 131071][job++]!)
       }
       if (label !== 'measure sums') return 100
       const from = quarters
       quarters += groups / 32
       return job === 2 && from ? 4e6 / 32 : 3000
     } })
-    const create = r.device.createBuffer
-    let head: Uint32Array = new Uint32Array(4)
-    r.device.createBuffer = (d) => {
-      const buffer = create(d)
-      if (d.size === 16 && d.usage & GPUBufferUsage.STORAGE) head = new Uint32Array(buffer.getMappedRange())
-      return buffer
-    }
+    const points = selectedPoints(r), ms = queuedMs(r)
     const times = always(false)
     for (let i = 0; i < 3; i++) times.packer.seen(1, 0.1, true)
     const al = await alignOn(r.g, undefined, times)
     const map = storage(r.g.device, 512 * 256 * 4)
-    const push = r.calls.push.bind(r.calls)
-    r.calls.push = (...lines) => {
-      for (const line of lines) if (line.startsWith('mapAsync ')) { most = Math.max(most, r.now() - before); before = r.now() }
-      return push(...lines)
-    }
     const one = { m: IDENTITY_MATRIX, map, width: 512, factor: 1, cells: 512 * 256 }
     await al.alignMany({ w: 512, h: 256, a: map, b: map }, [[one], [one]], 'translation', 0.02, 6)
     al.destroy()
     map.destroy()
     expect(al.stats.steps).toBe(12)
     // the other three quarters of that job
-    expect(most).toBeCloseTo(12, 6)
+    expect(Math.max(...ms)).toBeCloseTo(12, 6)
   })
 
   it('measures the rest of a new job after a cheap first quarter without GPU timestamps', async () => {

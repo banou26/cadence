@@ -270,7 +270,7 @@ export const cardOn = async (
   const decisiveSums = new Map<string, number>()
   const last: Card['last'] = { parts: [], groups: [] }
 
-  const votes = quickReadings(), flight = flightOf()
+  const votes = quickReadings(), flight = flightOf(Infinity)
   const slotsOf = (questions: Question<number>[]) => questions.reduce((n, { asks }) => asks.reduce((m, a) => m + a.ms.length, n + 1), 0)
   /** Queue the questions. Gives back what to read of them and what that says. */
   const queue = (questions: Question<number>[]) => {

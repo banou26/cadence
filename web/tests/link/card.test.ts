@@ -395,8 +395,8 @@ describe('follows side by side', () => {
   it('answers each its own questions in one wait, a submit each', async () => {
     const { r, card, end } = await warm()
     const before = { ...card.stats }, from = r.calls.length
-    const answers = await Promise.all([1, 5, 30].map((n) => start(card, n).answer))
-    expect(answers.map((a) => a.answers.map((x) => x.length))).toEqual([[1], [5], [30]])
+    const answers = await Promise.all([1, 20, 30].map((n) => start(card, n).answer))
+    expect(answers.map((a) => a.answers.map((x) => x.length))).toEqual([[1], [20], [30]])
     expect([card.stats.submits - before.submits, card.stats.paced - before.paced]).toEqual([3, 3])
     expect([card.stats.awaited - before.awaited, card.stats.reads - before.reads]).toEqual([1, 1])
     expect(card.stats.timed - before.timed).toBe(3)

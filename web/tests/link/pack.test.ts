@@ -28,7 +28,7 @@ describe('the submits that share a wait', () => {
     expect([fit(6), fit(6.1)]).toEqual([true, false])
   })
   it('prices a submit at the worst of the last ones, or half of the price before, within 12 ms and 16 of them', () => {
-    const flight = flightOf()
+    const flight = flightOf(Infinity)
     const most = () => [0.1, 0.2, 0.4, 0.8].find((price) => flight.fits([pack(5 / price)], pack(6.9 / price)) && !flight.fits([pack(5 / price)], pack(7.1 / price)))
     flight.landed([pack(10), pack(10), pack(10)], [1, 8 - STEP, 2])
     expect(most()).toBe(0.8)
@@ -41,6 +41,15 @@ describe('the submits that share a wait', () => {
     expect(most()).toBe(0.8)
     expect(flight.fits(Array(15).fill(pack(0.1)), pack(0.1))).toBe(true)
     expect(flight.fits(Array(16).fill(pack(0.1)), pack(0.1))).toBe(false)
+  })
+  it('holds packs to 48 ms by their estimates, however little the last ones took of theirs', () => {
+    const flight = flightOf(), reads = flightOf(Infinity)
+    for (const x of [flight, reads]) x.landed([pack(100)], [0.1])
+    expect(flight.fits([pack(12), pack(12), pack(12)], pack(12))).toBe(true)
+    expect(flight.fits([pack(12), pack(12), pack(12)], pack(12.1))).toBe(false)
+    expect(flight.fits([], pack(48.1))).toBe(false)
+    // another measure of their work has no such limit
+    expect(reads.fits([pack(30), pack(30), pack(30)], pack(30))).toBe(true)
   })
 })
 

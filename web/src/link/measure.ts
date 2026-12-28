@@ -150,14 +150,18 @@ type Sent = { n: number, sum: number }
  * estimate of a pack counts a step of the clock for each unit, up to 20 times what the pack takes on a fast card, and on
  * a slow one it can take far more: it has a price, what the last ones took of their estimates. Both prices are the worst
  * of the last ones, or half of the price before where that is more. The first pack goes alone, and so does a submit
- * without an estimate. */
-export const flightOf = () => {
+ * without an estimate. A price learnt on packs over few points is too low for the next ones, which can hold a hundred
+ * times as many: whatever the prices, the estimates themselves stay within `most` together. */
+export const flightOf = (most = 4 * SERIES_MS) => {
   const least = { unit: 1, pack: 0 }, price = { unit: 1, pack: Infinity }
   const kindOf = (x: Sent) => x.n > 1 ? 'pack' : 'unit'
   const msOf = (x: Sent) => price[kindOf(x)] * x.sum
   return {
     /** Whether `next` may follow the ones of `sent` without a wait. */
-    fits: (sent: Sent[], next: Sent) => sent.length < SERIES && sent.reduce((ms, x) => ms + msOf(x), msOf(next)) <= SERIES_MS,
+    fits: (sent: Sent[], next: Sent) => {
+      const total = (of: (x: Sent) => number) => sent.reduce((sum, x) => sum + of(x), of(next))
+      return sent.length < SERIES && total(msOf) <= SERIES_MS && total((x) => x.sum) <= most
+    },
     landed: (sent: Sent[], ms: number[]) => {
       for (const kind of ['unit', 'pack'] as const) {
         const seen = sent.flatMap((x, i) => kindOf(x) === kind && x.sum < Infinity ? [(ms[i]! + STEP) / x.sum] : [])
@@ -271,7 +275,7 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
   // ms of the card's time a chunk's chosen points (prep) and a step take, as last measured on the GPU's clock (else
   // the wall), a level's own. Pricing a whole frame by a small chunk once gave an 851 ms submit on the integrated
   // GPU. Until the card measures a full quarter at this level, each chunk's first quarter still goes alone.
-  const { levels: ests, packer, ways, flight: wholes } = g.timestamps && times ? times : alignmentTimes()
+  const { levels: ests, packer, ways, flight } = g.timestamps && times ? times : alignmentTimes()
   packer.nextShot()
   // where a sums dispatch begins: a job and one of its 128 workgroups
   const starts = new Map<number, GPUBuffer>()
@@ -391,8 +395,6 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
     const size = level.w * level.h
     const resident: GPUBuffer[] = []
     const out: Matrix[][] = []
-    // Counted afresh in each call: the regions of another track can hold many times as many points.
-    const flight = flightOf()
     for (let g0 = 0; g0 < chunks.length; g0 += CHUNKS) {
       const group = chunks.slice(g0, g0 + CHUNKS)
       // each chunk's words are written before the group's first submit
@@ -525,7 +527,7 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
         }
         carried.before?.done()
         carried.before = undefined
-        if (n > 1) for (const x of [flight, wholes]) x.landed(series, each)
+        if (n > 1) flight.landed(series, each)
         // Timing a series does not prove what a single quarter costs from idle.
         else packer.seen(1, ms, series.length === 1 && kind(series[0]!.units[0]!) === 'sums')
         series.forEach(({ units, n, sum }, i) => {
@@ -571,7 +573,7 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
       const { prep, step, quarter } = ests.get(w) ?? {}
       return ms + (prep! + iters * (step! + 4 * quarter!) || Infinity)
     }, 0)
-    return { fits: () => packer.packs() && wholes.fits([], { n: 2, sum }), took: (ms: number) => wholes.landed([{ n: 2, sum }], [ms]) }
+    return { fits: () => packer.packs() && flight.fits([], { n: 2, sum }), took: (ms: number) => flight.landed([{ n: 2, sum }], [ms]) }
   }
   const destroy = () => { for (const b of [chosen, partial, head, marks, rows, jobsBuf, stateBuf, wmaps, arena, resolved, staging]) b?.destroy(); for (const u of starts.values()) u.destroy(); query?.destroy() }
   /** `pictures`: room for eight full pictures, the caller's between calls and while no chunk has jobs with maps of their

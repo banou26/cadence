@@ -12,7 +12,7 @@ import type { Packer } from '../../src/gate/submits.ts'
 
 import { AIM, packerFor } from '../../src/gate/submits.ts'
 import { STEP } from '../../src/pace.ts'
-import { recorder } from '../render/recorder.ts'
+import { queuedMs, recorder } from '../render/recorder.ts'
 
 // (speed-ev) The order's evidence on a made-up card that records every call (tests/render/recorder.ts). The records in
 // ./calls/evidence-*.txt follow 4daadee with updated shader hashes (149b4cb, and pin1 steps 2, 3, 5, 5b and 5c for arithmetic.wgsl; evidence-fast-step.txt with its src/gate/evidence.ts on
@@ -283,6 +283,7 @@ const run = async (card: { scale: number, timestamps: boolean, gap?: number, ste
   const frames = Array.from({ length: 40 }, () => r.device.createBuffer({ size: 16, usage: 128 }) as unknown as GPUBuffer)
   const frame = (q: number) => frames[q]!
   const pace = () => { r.calls.push('pace'); return undefined }
+  const queued = queuedMs(r)
   const perRow: Record<string, number> = {}
   const stats: Awaited<ReturnType<typeof orderOn>>['stats'][] = []
   for (const [k, others] of shots.entries()) {
@@ -299,7 +300,7 @@ const run = async (card: { scale: number, timestamps: boolean, gap?: number, ste
     stats.push(structuredClone(o.stats))
     o.destroy()
   }
-  return { calls: named(r.calls), stats }
+  return { calls: named(r.calls), stats, queued }
 }
 
 const CARDS = {
@@ -496,6 +497,13 @@ describe('waits shared on a card that takes every band alone', () => {
     await run(CARDS.middle, [1], cold)
     expect(waits(shotsOf(calls)[1]!)).toHaveLength(4)
     expect(all - told.mock.calls.length).toBe(4)
+  })
+
+  it('queues 12 ms at most by what the last packs took', async () => {
+    // units of 0.24 to 0.96 ms
+    const { calls, queued } = await run({ scale: 4, timestamps: true }, SHOTS)
+    const sent = waits(calls)
+    expect(Math.max(...queued.filter((_, i) => sent[i]! > 1))).toBeCloseTo(12, 0)
   })
 
   it('tells the packer of every pack, those behind another too', async () => {

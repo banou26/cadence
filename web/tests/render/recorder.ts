@@ -188,14 +188,32 @@ export const recorder = (o: { rate?: (label: string, groups: number) => number, 
   return { g, device, calls, made, stale, now }
 }
 
-/** Let every chunk of alignments (src/link/measure.ts) choose `count` points. To be asked for before `alignOn`. */
-export const selectedPoints = (r: ReturnType<typeof recorder>, count: number) => {
+/** The ms of work that each wait from now on found queued. */
+export const queuedMs = ({ calls, now }: ReturnType<typeof recorder>) => {
+  const out: number[] = [], push = calls.push.bind(calls)
+  let from = now()
+  calls.push = (...lines) => {
+    for (const line of lines) if (/^(mapAsync|onSubmittedWorkDone)/.test(line)) { out.push(now() - from); from = now() }
+    return push(...lines)
+  }
+  return out
+}
+
+/** Let every chunk of alignments (src/link/measure.ts) choose `count` points, or as many as what it gives back was last
+ * told. To be asked for before `alignOn`. */
+export const selectedPoints = (r: ReturnType<typeof recorder>, count = 0) => {
   const create = r.device.createBuffer
+  let head: Uint32Array = new Uint32Array(4)
+  const choose = (points: number) => { head[2] = points }
   r.device.createBuffer = (desc) => {
     const buf = create(desc)
-    if (desc.size === 16 && (desc.usage & GPUBufferUsage.STORAGE)) new Uint32Array(buf.getMappedRange())[2] = count
+    if (desc.size === 16 && (desc.usage & GPUBufferUsage.STORAGE)) {
+      head = new Uint32Array(buf.getMappedRange())
+      choose(count)
+    }
     return buf
   }
+  return choose
 }
 
 /** Every dispatch that has a buffer at `binding`, from the `from`th call on: its pipeline's label, its workgroups across and

@@ -13538,3 +13538,35 @@ of chains preserved every support and rigidity decision and checked 3826
 matrices without asking the card for the counts. In the same replay the
 directly indexed matrix inverse and product reduced 49570 carry
 calculations from 251.6 to 55.5 ms in Node 26, medians of nine paired runs.
+
+## Longer active reads and cheaper verification, 29 December 2026
+
+With six pictures of lookahead a 140-frame pan in WebCodecs lost its
+opening frames from the 120 slots used for all later passes. Allow up to
+180 for active use. At 1080p in 8 bits this raises the most decoded storage
+from 356 to 534 MiB. The byte budget and the limit on a paused offer stay
+the same. Across 283 archived attempts with one to six pictures already
+read past the cut, the number with a missing prefix drops from 71 to 73
+at 120 slots to 25 to 27 at 180, assuming no competing display claim.
+
+For a synthetic 140-picture 1080p pan in Chromium 151 on the laptop,
+scanning and three passes over verified frames took 1238 and 829 ms
+in the median of four alternating pairs. Each of the three passes needed
+20 fewer pictures decoded. All 560 output plane hashes agreed across
+readers. This comparison excludes GPU work.
+
+The fallback native reader can write both copies directly into the private
+SIMD slots. At 1080p the second copy and verification took 0.79 instead
+of 1.37 ms per frame on the same machine over five pairs. The total for
+72 frames was 291 instead of 283 ms under load. There is no clear gain
+across the entire decode in that test. Decoder refusal still switches
+to ordinary buffers, which the main scan also uses for exchange.
+
+The portable reader on the analysis worker lets messages through after
+8 ms of work. Long chains of zero-delay timers incur a 4 ms delay.
+Alternating them with a message reduced the median of five 72-picture AVC
+reads from 1253 to 875 ms, with 299 and 22 ms outside decoding. The
+page still delivered messages at 66 to 67 Hz. The dedicated decoders
+already ran without these timers. For a fixed group including a predecessor
+a following group of 240 packets was sent to a worker and never used.
+Keep the 72 requested packets in that case.

@@ -349,7 +349,8 @@ describe('the native planes of an 8 bit frame', () => {
     for (const size of [0, -1, NaN, 1.5, Infinity, 128 * 1024 * 1024 + 1]) expect(planeCheck(size)).toBeUndefined()
   })
 
-  it.for(['neither', 'first', 'second'] as const)('checks both display reads in one reusable buffer unless the decoder refuses %s', async (refusal) => {
+  const borrowed = ['neither', 'first', 'second'].flatMap((refusal) => [true, false].map((display) => ({ refusal, display })))
+  it.for(borrowed)('checks both reads in one private buffer unless the decoder refuses $refusal (display=$display)', async ({ refusal, display }) => {
     const width = 641, height = 479
     const dataSize = width * height + 2 * 321 * 240
     const stream = { ...avc, config: { ...avc.config, codedWidth: width, codedHeight: height } }
@@ -364,7 +365,7 @@ describe('the native planes of an 8 bit frame', () => {
         throw new TypeError('Private storage not supported')
       }
     } } })
-    const reader = frameReader(stream, { simd: true, display: { width, height } }, 'i420')
+    const reader = frameReader(stream, { simd: true, ...(display ? { display: { width, height } } : { borrow: true }) }, 'i420')
     const seen: number[] = []
     try {
       const result = await reader.range(2, 4, async (n, data, _row, _kind, slot) => {

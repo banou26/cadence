@@ -44,7 +44,21 @@ const instance = (module: WebAssembly.Module, description: Uint8Array, hevc: boo
   return m
 }
 
-const nextTask = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
+// Nested timers cost at least 4 ms after five turns. Alternate with a
+// message so playback gets a turn and pending timers keep running too.
+const nextTask = (message: boolean) => new Promise<void>((resolve) => {
+  if (!message || typeof MessageChannel === 'undefined') {
+    setTimeout(resolve, 0)
+    return
+  }
+  const { port1, port2 } = new MessageChannel()
+  port1.onmessage = () => {
+    port1.close()
+    port2.close()
+    resolve()
+  }
+  port2.postMessage(0)
+})
 
 /** A reader of the same compressed samples as WebCodecs, for a browser that exposes only converted colour.
  * Each reader owns its instance until close. Its output stays in module memory until the next receive, including while
@@ -62,6 +76,7 @@ export const packetReaders = (module: WebAssembly.Module, description: Uint8Arra
     const { signal, abort, untilClosed } = readerLife()
     const m = pool.pop() ?? instance(module, description, hevc, depth, size)
     let at = -1, last = -1, flushed = false, busy = false, base = 0
+    let message = false
     // The decoder can still hold reordered pictures numbered from the first window.
     // Keep numbering packets from there until a seek resets the decoder.
     const slide = (more: Feed, removed: number) => {
@@ -93,7 +108,8 @@ export const packetReaders = (module: WebAssembly.Module, description: Uint8Arra
       try {
         while (last < end) {
           if (!dedicated && performance.now() - yielded > 8) {
-            await untilClosed(nextTask())
+            await untilClosed(nextTask(message))
+            message = !message
             yielded = performance.now()
           }
           const wait = options.gate?.()

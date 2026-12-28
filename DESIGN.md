@@ -1221,7 +1221,12 @@ A layer joining after the first fragments uses the media timeline until the begi
 claim the first keyframe it sees as a cut or as the origin of the movie.
 
 The portable decoder can drain a closed group immediately, including an open HEVC group with its
-required predecessor. WebCodecs still needs 48 packets of lookahead. After a verified AVC IDR the
+required predecessor. A fixed read through this decoder ends with the
+last required group. A rolling read can still take the next group for its
+queue. While reading directly in the analysis worker, yield after 8 ms
+of decoding, alternating timer and message tasks to avoid the delay of
+nested timers. Dedicated decoder workers do not need these turns.
+WebCodecs still needs 48 packets of lookahead. After a verified AVC IDR the
 worker can borrow real packets from the unfinished group for this purpose. Borrowing a packet never
 advances the timeline. Its provisional index is private to that read. For consecutive closed groups
 the scan can keep the decoder and its queued pictures. Every submitted packet in the overlap must
@@ -1241,8 +1246,10 @@ on native I420 reads. Reserve two slots for the source picture, each rounded up 
 Compare all blocks, including the end of the second chroma plane. For a scan,
 copy the first read into the first slot and write the second read directly into
 the other. Only the first read's original transferable buffer can enter the scan
-window. A display reader can write directly into both slots because it uploads
-the verified picture before the next read and never exchanges a buffer. Keep
+window. A display reader and a native reader for a missing prefix or
+a later check may use both private slots directly. Before the next read
+they must upload the verified picture or copy it into ordinary storage.
+They never exchange one of these private buffers. Keep
 ordinary buffers for observers and for hosts without WebAssembly. If the decoder
 refuses either private destination, reject that attempt and retry with ordinary
 buffers.
@@ -2358,6 +2365,12 @@ writable slot of the same size. WebCodecs still verifies both reads before the e
 A portable worker receives the replacement by transfer after upload. Reuse that worker
 only when every picture was taken, including the final one of its group. A borrowed view of
 decoder memory must be copied. No slot held for display can enter the writable pool.
+WebCodecs keeps at most 180 working pictures within the existing 640 MiB.
+This covers a 168-frame section and two six-frame scan batches in 8-bit
+1080p. Retain at most 120 spare slots and limit paused offers to the
+earlier 120-picture window, including the scan reserve and existing
+claims. A portable scan still has two 120-picture shares, each limited
+to 640 MiB. All limits use actual decoded bytes.
 The scan reuses recent verified planes while checking a shot. When only the end of the shot
 fits, both decoders can reread the missing prefix and use the verified pictures for the rest.
 If display uploads free enough slots for the entire prefix, keep the verified pictures from

@@ -133,6 +133,21 @@ describe('the rolling stream', () => {
     expect(feedOf(s, 42, 44)!.feed.units).toHaveLength(51)
   })
 
+  it('ends a non-rolling portable read at the last required group and still includes the open group predecessor', () => {
+    const s = windowOf({ ...track, config: { codec: 'hvc1.2.4.L120.B0' } }, 0)
+    append(s, [...group(0, 24), { ...sample(26, true), open: true }, sample(24), sample(25),
+      ...group(27, 45).map((x) => ({ ...x, key: false })), ...group(72, 240)], true)
+    expect(feedOf(s, 24, 71)!.samples).toHaveLength(312)
+    s.planes = () => { throw new Error('portable reader') }
+    expect(feedOf(s, 0, 23)!.samples).toHaveLength(24)
+    const { base, feed, samples } = feedOf(s, 24, 71)!
+    expect(base).toBe(0)
+    expect(samples).toHaveLength(72)
+    expect(feed.units.map((u) => u.n)).toEqual(samples.map((p) => p.n))
+    expect(feedOf(s, 26, 71)!.samples).toHaveLength(48)
+    expect(feedOf(s, 24, 71, true)!.samples).toHaveLength(312)
+  })
+
   it('uses real packets after an AVC IDR only for reordering until their own group closes', async () => {
     const s = windowOf(track, 0)
     const future = [sample(72, true), sample(75), sample(73), sample(74), ...group(76, 52).map((x) => ({ ...x, key: false }))]

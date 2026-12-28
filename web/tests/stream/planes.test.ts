@@ -346,6 +346,33 @@ it('keeps a 192-frame 10-bit pan and six scan lookahead pictures inside the comb
   pan.release()
 })
 
+it('keeps the longer working window only for active reads or immediate display', () => {
+  const cache = planeWindow(4, 4 * 180, 120, 180)
+  const write = writer(cache)
+  expect(write(0, 179)).toBe(0)
+  expect(cache.source(feed, 0, 0, 179)).not.toBe(feed)
+  expect(cache.offer(0, 108)).toBeUndefined()
+  expect(cache.offer(0, 107)).toBeDefined()
+  cache.advance(180)
+  expect(write(180, 359)).toBe(120)
+  expect(cache.take(180, 348)).toBeUndefined()
+  const pan = cache.take(180, 347)!
+  expect(pan).toBeDefined()
+  write(360, 371)
+  expect(cache.source(feed, 360, 360, 371)).not.toBe(feed)
+  expect(cache.source(feed, 359, 359, 371)).toBe(feed)
+  pan.release()
+})
+
+it('bounds the longer working window by the bytes of the actual picture', () => {
+  const cache = planeWindow(8, 8 * 132 - 1, 120, 180)
+  for (let n = 0; n < 180; n++) cache.put(n, new Uint8Array(8))
+  expect(cache.source(feed, 49, 49, 179)).not.toBe(feed)
+  expect(cache.source(feed, 48, 48, 179)).toBe(feed)
+  expect(cache.take(49, 168)).toBeUndefined()
+  expect(cache.take(49, 167)).toBeDefined()
+})
+
 it('decodes only the missing prefix of a portable shot longer than the plane window', async () => {
   const frames = planeWindow(4, 12)
   for (let n = 10; n <= 14; n++) frames.put(n, new Uint8Array(4).fill(n))

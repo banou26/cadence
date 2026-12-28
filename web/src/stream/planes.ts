@@ -31,9 +31,9 @@ const picturesOf = (a: number, b: number, get: (n: number) => Uint8Array | undef
 const LOAN = 192 * 1024 * 1024
 
 /** The scan is the sole writer. Analysis borrows its pixels until the scan resumes. The display can
- * take complete shots for one forward read. Each picture counts against the same limit until uploaded. */
-export const planeWindow = (frameBytes: number, budget = 640 * 1024 * 1024, limit = 120) => {
-  const count = Math.min(limit, Math.floor(budget / frameBytes))
+ * take complete shots for one forward read. Only active work can use slots above the idle limit. */
+export const planeWindow = (frameBytes: number, budget = 640 * 1024 * 1024, idle = 120, active = idle) => {
+  const count = Math.min(active, Math.floor(budget / frameBytes))
   if (count < 1) throw new Error('No room for a decoded picture.')
   const scan = Math.max(1, Math.min(12, Math.floor(count / 4)))
   const loan = Math.min(32, Math.floor(LOAN / frameBytes))
@@ -171,7 +171,7 @@ export const planeWindow = (frameBytes: number, budget = 640 * 1024 * 1024, limi
     }
     return { ...feed, holds, planes }
   }
-  const canTake = (a: number, b: number) => retained + b - a + 1 <= count - scan && complete(a, b)
+  const canTake = (a: number, b: number, limit = count) => retained + b - a + 1 <= limit - scan && complete(a, b)
   const take = (a: number, b: number): Retained | undefined => {
     if (!canTake(a, b)) return
     const frames = new Map<number, Uint8Array<ArrayBuffer>>()
@@ -202,7 +202,7 @@ export const planeWindow = (frameBytes: number, budget = 640 * 1024 * 1024, limi
   // On a visible pause, leave one pan in the scan slots. New pictures
   // can still evict it. Take ownership only when the display needs it.
   const offer = (first: number, last: number): Claim | undefined => {
-    if (!canTake(first, last)) return
+    if (!canTake(first, last, Math.min(idle, count))) return
     const shot = { first, end: last + 1 }
     offered = shot
     return () => {
@@ -218,7 +218,7 @@ export const planeWindow = (frameBytes: number, budget = 640 * 1024 * 1024, limi
     const keepFrom = offered?.first ?? first
     for (const [n, bytes] of slots) if (n < keepFrom) {
       slots.delete(n)
-      if (room(spare.length + 1)) spare.push(bytes)
+      if (spare.length < idle && room(spare.length + 1)) spare.push(bytes)
     }
   }
   /** Give back finished buffers beyond one scan batch, leaving an offered pan in place. */

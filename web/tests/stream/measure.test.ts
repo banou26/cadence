@@ -148,11 +148,11 @@ const track: VideoTrack = { id: 1, timescale: 90_000, config: { codec: 'avc1.640
 const group = (start: number, length: number) =>
   Array.from({ length }, (_, i) => ({ time: (start + i) / 24, key: i === 0, data: Uint8Array.of(i) }))
 
-const setup = async (from = 0, receive?: (d: Decision) => void, rate = 1) => {
+const setup = async (from = 0, receive?: (d: Decision) => void, rate = 1, simd = false) => {
   const s = windowOf(track, from)
   const decisions: Decision[] = []
   const reader = await measureOn({} as Gpu, s, {
-    active: () => state.active, yield: () => undefined, decision: (d) => { decisions.push(d); receive?.(d) },
+    simd, active: () => state.active, yield: () => undefined, decision: (d) => { decisions.push(d); receive?.(d) },
     head: () => ({ rate, epoch: state.epoch, time: state.now, playing: state.playing, mode: state.mode, pieces: state.pieces }),
   })
   return { s, reader, decisions }
@@ -172,6 +172,7 @@ beforeEach(() => {
   state.read = undefined
   state.stop = undefined
   state.inspect = undefined
+  state.reader.mockReset()
   state.buffers.mockReset()
   state.compile.mockReset()
   state.epoch = 0
@@ -233,6 +234,11 @@ describe('a fresh analysis of the player’s stream', () => {
       expect(await recheck({} as Gpu, s, job, () => true, () => undefined), JSON.stringify(part)).toBeUndefined()
     }
     expect(state.dispose).toHaveBeenCalledTimes(before + 1 + invalid.length)
+    state.later.mockResolvedValueOnce(gate)
+    await recheck({} as Gpu, s, job, () => true, () => undefined, true)
+    const [verified] = state.later.mock.calls.at(-1)!
+    verified.planes(verified, {})
+    expect(state.reader).toHaveBeenCalledWith(verified, { simd: true, borrow: true }, 'i420')
   })
 
   it('does not open a reader when an override is cancelled or its group has gone', async () => {
@@ -624,7 +630,7 @@ describe('a fresh analysis of the player’s stream', () => {
       const src = retained!.planes!(retained!, {})
       await expect(src.range(0, 0, async () => {})).rejects.toThrow(/expired/)
       src.close()
-      expect(Array.from({ length: 4 }, () => reader.loans.lend({ loan: 0 }).length)).toEqual([32, 32, 32, 0])
+      expect(Array.from({ length: 6 }, () => reader.loans.lend({ loan: 0 }).length)).toEqual([32, 32, 32, 32, 28, 0])
       await reader.destroy()
     })
 
@@ -634,8 +640,8 @@ describe('a fresh analysis of the player’s stream', () => {
       state.refuseFrom = 12
       expect(await reader.again(24, 71)).toBeUndefined()
       state.refuseFrom = -1
-      const loans = Array.from({ length: 3 }, () => ({ loan: 0 }))
-      expect(loans.map((d) => reader.loans.lend(d).length)).toEqual([32, 32, 32])
+      const loans = Array.from({ length: 5 }, () => ({ loan: 0 }))
+      expect(loans.map((d) => reader.loans.lend(d).length)).toEqual([32, 32, 32, 32, 28])
       state.inspect = async (feed) => { expect(feed.holds).toBeUndefined() }
       expect(await reader.again(24, 71)).toMatchObject({ reason: 'moved' })
       for (const d of loans) reader.loans.lost(d)
@@ -1127,8 +1133,8 @@ describe('a fresh analysis of the player’s stream', () => {
     expect(state.live).toBe(0)
   })
 
-  it('decodes only the missing prefix of a WebCodecs shot across repeated analysis reads', async () => {
-    const { s, reader } = await setup()
+  it.for([true, false])('decodes only the missing prefix of a WebCodecs shot with the scan verification option (%s)', async (simd) => {
+    const { s, reader } = await setup(0, undefined, 1, simd)
     const close = vi.fn()
     const prefixes: number[][] = []
     state.reader.mockReturnValue({
@@ -1144,14 +1150,16 @@ describe('a fresh analysis of the player’s stream', () => {
       const seen: number[] = []
       const take = async (_n: number, bytes: Uint8Array) => { seen.push(bytes[0]!) }
       await planes.range(21, 26, take)
-      await planes.range(140, 143, take)
+      await planes.range(200, 203, take)
       await planes.range(0, 1, take)
-      expect(seen).toEqual([21, 22, 23, 24, 25, 26, 140, 141, 142, 143, 0, 1])
+      expect(seen).toEqual([21, 22, 23, 24, 25, 26, 200, 201, 202, 203, 0, 1])
       planes.close()
     }
-    append(s, group(0, 144), true)
+    append(s, group(0, 204), true)
     await reader.scan(s.groups[0]!)
     expect(prefixes).toEqual([[21, 23], [0, 1]])
+    expect(!!state.reader.mock.calls[0]![1].simd).toBe(simd)
+    expect(state.reader.mock.calls[0]![1].borrow).toBe(true)
     expect(close).toHaveBeenCalledOnce()
     await reader.destroy()
   })
@@ -1213,13 +1221,29 @@ describe('a fresh analysis of the player’s stream', () => {
     await reader.destroy()
   })
 
-  it('leaves room for the scanner when an imminent WebCodecs pan fills its window', async () => {
-    const take = vi.fn()
-    const { s, reader } = await setup(0, (d) => { if (!d.first) take(d.take?.()) })
-    state.cuts.add(109)
-    append(s, group(0, 120), true)
+  it.for([140, 168, 169])('reuses every verified picture of a %i-frame WebCodecs pan while reserving two scan batches', async (length) => {
+    let held: Retained | undefined
+    const { s, reader } = await setup(0, (d) => { if (!d.first) held = d.take?.() })
+    state.cuts.add(length)
+    state.reader.mockImplementation(() => { throw new Error('unexpected prefix read') })
+    state.inspect = async (feed) => {
+      if (held) return
+      const planes = feed.planes!(feed, {})
+      const seen: number[] = []
+      for (let pass = 0; pass < 3; pass++) {
+        seen.length = 0
+        await planes.range(0, length - 1, async (n, bytes) => {
+          expect(feed.holds?.(n, bytes)).toBe(true)
+          seen.push(bytes[0]!)
+        })
+        expect(seen).toEqual(Array.from({ length }, (_, n) => n))
+      }
+      planes.close()
+    }
+    append(s, [...group(0, 180), ...group(180, 24)])
     await reader.scan(s.groups[0]!)
-    expect(take).toHaveBeenCalledWith(undefined)
+    expect(!!held).toBe(length <= 168)
+    held?.release()
     await reader.destroy()
   })
 

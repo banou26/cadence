@@ -170,6 +170,27 @@ it.skipIf(!decoder).for(['AVC', 'HEVC'] as const)('the portable %s decoder agree
   await first.range(8, 15, take)
   await first.range(2, 3, take)
   first.close()
+  // Simulate one slow receive per picture. Every turn must still let work
+  // through, and no run of nested timers should build up.
+  const turns = factory(feed, {})
+  let now = 0, timer = 0, posted = 0
+  const clock = vi.spyOn(performance, 'now').mockImplementation(() => now)
+  const Channel = MessageChannel
+  vi.stubGlobal('MessageChannel', function () { posted++; return new Channel() })
+  const schedule = setTimeout
+  vi.stubGlobal('setTimeout', (callback: () => void, delay: number) => {
+    if (delay === 0) timer++
+    return schedule(callback, delay)
+  })
+  try {
+    await turns.range(0, 15, async () => { now += 9 })
+    expect(timer + posted).toBe(15)
+    expect(posted).toBe(7)
+  } finally {
+    turns.close()
+    vi.unstubAllGlobals()
+    clock.mockRestore()
+  }
   const again = factory(feed, {})
   await again.range(11, 12, take)
   again.close()

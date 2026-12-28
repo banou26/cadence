@@ -181,7 +181,8 @@ export const scanEnd = (s: Window, g: Group) => {
   return end
 }
 
-/** The closed groups covering a requested interval plus the decoder's full lookahead where available.
+/** The groups covering a requested interval, including open-group dependencies.
+ * Also supply lookahead for WebCodecs or a rolling reader.
  * Returned buffers remain valid while the input window advances. */
 export const feedOf = (s: Window, first: number, last: number, rolling = false) => {
   let start = s.groups.findIndex((x) => x.first <= first && first <= x.last)
@@ -191,7 +192,11 @@ export const feedOf = (s: Window, first: number, last: number, rolling = false) 
   if (start < 0) return
   const base = s.groups[start]!.first
   let end = stop
-  while (end + 1 < s.groups.length && s.groups[end]!.last < last + LEAD) end++
+  // A fixed portable read drains at a closed boundary. Only a sliding
+  // reader can need its queued pictures in a following section.
+  if (rolling || !s.planes) {
+    while (end + 1 < s.groups.length && s.groups[end]!.last < last + LEAD) end++
+  }
   const groups = s.groups.slice(start, end + 1)
   const samples = groups.flatMap((g) => g.samples)
   // Lookahead has provisional indices in this feed. Do not use them in the next one,

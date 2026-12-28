@@ -61,15 +61,19 @@ const measuredEntry = (gate: Gated, span: GateAsk['span'], depth: 8 | 10 = 8) =>
   return readings?.outputs.length === span.outputs ? entry : undefined
 }
 
+const nativeReader = (simd?: boolean): NonNullable<Feed['planes']> =>
+  (feed, options) => frameReader(feed, { ...options, simd, borrow: true }, 'i420')
+
 /** Finish a buffered candidate from its original packets, with a fresh reader and the same output instants.
  * No decoder, borrowed frame or analysis buffer from the earlier scan can be used here. */
 export const recheck = async (
   g: Gpu, stream: Window, { span, linked, share, reason }: Deferred,
-  wanted: () => boolean, pace: Hooks['yield'],
+  wanted: () => boolean, pace: Hooks['yield'], simd = false,
 ): Promise<Checked | undefined> => {
   const [a, b] = span.frames
   const source = feedOf(stream, a, b)
   if (!source || !wanted()) return
+  if (simd) source.feed.planes ??= nativeReader(true)
   const instants = instantsOf(a + frameOffset(stream), span.first, span.outputs, [2, 5])
   const sh = await shadowOn(g, source.feed, pace, { native: true, local: true })
   try {
@@ -102,7 +106,9 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
   const sc = await scout(g, pacer(SUBMIT_MS, 'refine', 'zoom Q', 'zoom H'), hooks.yield).catch((error: unknown) => { find.destroy(); throw error })
   const readers = stream.planes ? 2 : 1
   const { bytes } = i420Layout(sourceSize(stream.track.config), stream.track.depth)
-  const saved = planeWindow(bytes, readers * 640 * 1024 * 1024, readers * 120)
+  // Keep one long pan and two scan batches while working. Idle slots
+  // and paused display offers stay within the usual window.
+  const saved = planeWindow(bytes, readers * 640 * 1024 * 1024, readers * 120, stream.planes ? undefined : LONG_PAN + 2 * AHEAD)
   const timing = timingFor(SUBMIT_MS)
   const price = prices(() => performance.now())
   let compiling: Promise<void> | undefined
@@ -224,7 +230,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
     // On a long shot, read only the missing prefix again. All following pictures have
     // already passed the scan decoder’s checks and stay in the window until judgment ends.
     const linking = performance.now()
-    source.feed.planes ??= (feed, options) => frameReader(feed, options, 'i420')
+    source.feed.planes ??= nativeReader(hooks.simd)
     const feed = revisit?.source(source.feed, source.base) ?? saved.source(source.feed, source.base, a, b)
     const sh = await shadowOn(g, feed, hooks.yield, {
       native: true, local: true, timing, spare: part ? spare : undefined,

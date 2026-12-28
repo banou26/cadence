@@ -33,6 +33,8 @@ export type Check = 'again' | 'none'
 export type ReadOptions = {
   /** Output grid for display-only reads. These reads cannot exchange buffers with the scan. */
   display?: Size
+  /** Allow a private first read. The consumer can use it until its callback returns, never transfer it. */
+  borrow?: boolean
   check?: Check
   /** For a sequential consumer, retry the rest of the requested range after a gap. */
   ordered?: boolean
@@ -71,8 +73,8 @@ export const I420_BYTES = i420Layout(REFERENCE).bytes
 let compiled: WebAssembly.Module | null | undefined
 
 /** Each reader owns two non-overlapping slots. Unused bytes of the final
- * 64-byte blocks remain zero. Only a display reader can borrow the first slot
- * directly, since a scan may transfer the first read into its rolling window. */
+ * 64-byte blocks remain zero. A scan keeps its first read transferable
+ * for the rolling window. Other readers can borrow both slots directly. */
 export const planeCheck = (bytes = I420_BYTES) => {
   if (compiled === null || !Number.isInteger(bytes) || bytes < 1 || bytes > 128 * 1024 * 1024) return
   try {
@@ -368,7 +370,7 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}, layout: 'rgba
       wanted.delete(n)
       const g = options.gate?.()
       if (g) await untilClosed(g)
-      const direct = options.display ? verifier?.first : undefined
+      const direct = options.display || options.borrow ? verifier?.first : undefined
       const rgba = direct ?? fresh8()
       const c0 = performance.now()
       try {
@@ -465,7 +467,7 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}, layout: 'rgba
       // a frame still held (an exception on the way) is closed unread
       if (held) {
         held.frame.close()
-        spare.push(held.data)
+        if (!held.borrowed) spare.push(held.data)
         reject(held.n)
         held = undefined
       }

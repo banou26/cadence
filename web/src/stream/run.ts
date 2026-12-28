@@ -495,7 +495,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         p.tried = epoch
         const current = () => valid(p) && p.end > clock.time && (!clock.playing || p.start > clock.time || p.end - clock.time >= 1)
         const checked = exact && current()
-          ? await recheck(g, s, p.deferred!, current, () => hidden?.promise ?? urgent)
+          ? await recheck(g, s, p.deferred!, current, () => hidden?.promise ?? urgent, !s.planes && !!decoderUrl)
           : undefined
         if (!valid(p)) continue
         if (checked && current()) {

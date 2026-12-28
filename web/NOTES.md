@@ -13515,3 +13515,17 @@ GPU, 16 alternating pairs after warm-up. All 497664000 mask words matched,
 as did counts, borders and reversals in both schedules. The slow pan and
 the four-track move benefited most. A fast secondary track still requires
 the full comparison.
+
+## Reuse the first binding layout, 29 December 2026
+
+A 140-frame tilt on the desktop made about 40000 calls to
+getBindGroupLayout in one worker. Its result for group zero is constant
+for each pipeline. Keep it in a weak map and collect the binding entries in
+one loop, retaining binding numbers even across empty slots. Keep no
+resources or bind groups in this cache.
+
+On the M6 in Chromium 159 the host prepared 1800 sparse eight-buffer
+groups in 3.70 ms before, 3.25 with the loop and 3.00 with both changes.
+Including GPU completion took 5.45, 5.00 and 4.45 ms. Medians across
+24 rounds rotating which runs first, after three warm-ups. Each round
+also ran the bindings in a shader and the final sum matched.

@@ -1,7 +1,7 @@
 import { readFileSync, readdirSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vite-plus/test'
 
-import { caught, compute, NoAdapter, open, pipeline, scoped } from '../src/device.ts'
+import { bind, caught, compute, NoAdapter, open, pipeline, scoped } from '../src/device.ts'
 
 it('distinguishes an absent adapter from a refused request or a fallback device', async () => {
   const requestAdapter = vi.fn()
@@ -145,4 +145,34 @@ it('makes four programs at a time in the order asked, and goes on after those th
   await turn()
   ends[9]!.resolve('j')
   expect((await made).map((x) => x.status === 'fulfilled' ? x.value : 'failed')).toEqual(['failed', 'failed', 'failed', 'failed', 'made', 'f', 'made', 'made', 'made', 'j'])
+})
+
+it('reuses the default layout per pipeline and keeps the caller’s binding numbers and ranges', () => {
+  class TestBuffer {}
+  vi.stubGlobal('GPUBuffer', TestBuffer)
+  try {
+    const layout = vi.fn((group: number) => ({ group }))
+    const a = { getBindGroupLayout: layout } as unknown as GPUComputePipeline
+    const b = { getBindGroupLayout: layout } as unknown as GPUComputePipeline
+    const createBindGroup = vi.fn((group: GPUBindGroupDescriptor) => group)
+    const device = { createBindGroup } as unknown as GPUDevice
+    const buffer = new TestBuffer() as GPUBuffer
+    const range = { buffer, offset: 256, size: 16 }
+    const view = {} as GPUTextureView
+    bind(device, a, [buffer, undefined, range, view])
+    bind(device, a, [undefined, undefined, buffer])
+    bind(device, b, [buffer])
+    bind(device, a, [range], 1)
+    bind(device, a, [view])
+    expect(layout.mock.calls).toEqual([[0], [0], [1]])
+    expect(createBindGroup).toHaveBeenCalledTimes(5)
+    const made = createBindGroup.mock.calls.map(([group]) => group)
+    expect(made[0]!.layout).toBe(made[4]!.layout)
+    expect(made[2]!.layout).not.toBe(made[0]!.layout)
+    expect(made[3]!.layout).toEqual({ group: 1 })
+    expect(made[0]!.entries).toEqual([
+      { binding: 0, resource: { buffer } }, { binding: 2, resource: range }, { binding: 3, resource: view },
+    ])
+    expect(made[1]!.entries).toEqual([{ binding: 2, resource: { buffer } }])
+  } finally { vi.unstubAllGlobals() }
 })

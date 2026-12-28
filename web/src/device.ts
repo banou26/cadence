@@ -209,13 +209,23 @@ export const allOf = async <T extends Record<string, Promise<unknown>>>(set: T) 
 export const eachOf = <K extends string, T>(names: readonly K[], make: (name: K) => Promise<T>) =>
   allOf(Object.fromEntries(names.map((name) => [name, make(name)])) as Record<K, Promise<T>>)
 
-/** A bind group whose binding i is resources[i]; a hole is a binding the entry point does not use. */
-export const bind = (device: GPUDevice, pipe: GPUComputePipeline, resources: (GPUBuffer | GPUBindingResource | undefined)[], group = 0) =>
-  device.createBindGroup({
-    layout: pipe.getBindGroupLayout(group),
-    entries: resources.flatMap((resource, binding) =>
-      resource === undefined ? [] : [{ binding, resource: resource instanceof GPUBuffer ? { buffer: resource } : resource }]),
-  })
+const firstLayouts = new WeakMap<GPUComputePipeline, GPUBindGroupLayout>()
+
+/** Bind the given resources by index. Only the first layout, fixed for the
+ * lifetime of its pipeline, is shared across calls. */
+export const bind = (device: GPUDevice, pipe: GPUComputePipeline, resources: (GPUBuffer | GPUBindingResource | undefined)[], group = 0) => {
+  let layout = group === 0 ? firstLayouts.get(pipe) : undefined
+  if (!layout) {
+    layout = pipe.getBindGroupLayout(group)
+    if (group === 0) firstLayouts.set(pipe, layout)
+  }
+  const entries: GPUBindGroupEntry[] = []
+  for (let binding = 0; binding < resources.length; binding++) {
+    const resource = resources[binding]
+    if (resource !== undefined) entries.push({ binding, resource: resource instanceof GPUBuffer ? { buffer: resource } : resource })
+  }
+  return device.createBindGroup({ layout, entries })
+}
 
 export const storage = (device: GPUDevice, data: ArrayBufferView | number, usage = 0) => {
   const bytes = typeof data === 'number' ? data : data.byteLength

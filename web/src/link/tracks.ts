@@ -62,7 +62,7 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
   const strictPace = quickReadings()
   const mask = storage(device, PW * PH * 4)
   let packed: GPUBuffer | undefined
-  const q4 = { a: storage(device, 480 * 270 * 4), b: storage(device, 480 * 270 * 4) }
+  let q4: { a: GPUBuffer, b: GPUBuffer } | undefined
   const stats = { holds: 0, strict: 0, refined: 0, measures: 0, searches: 0, held: 0, reads: 0, least: 0, free: [] as number[], costLongest: 0, opsMs: {} as Record<string, number> }
   // the slowest ms one shift's cost took a point, of the bands measured (_search's table: wire2)
   let costRow = Infinity
@@ -124,6 +124,7 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
   const markFree = (q: number, region: number, others: Matrix[][]): [GPUBuffer, number, number] => {
     const free = (e: number, steps: Matrix[], hold: number) => {
       const inputs = project(steps, { hold }, frames[q], frames[e])
+      inputs[4] = card.bufferOf(region)
       inputs[10] = mask
       run('free', inputs, 60, 34)
     }
@@ -138,9 +139,6 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
     inputs[10] = mask
     inputs[16] = packed
     run('packFree', inputs, Math.ceil(MASK_WORDS / 128))
-    // The quarter frames depend only on the two source frames. Make them while finding the free points.
-    run('quarter', [undefined, frames[q], undefined, undefined, undefined, undefined, undefined, undefined, q4.a], 30, 17)
-    run('quarter', [undefined, frames[q + 1], undefined, undefined, undefined, undefined, undefined, undefined, q4.b], 30, 17)
     return [packed, 0, MASK_WORDS * 4]
   }
 
@@ -164,10 +162,10 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
     }
     if (refine) {
       const level = levelOf(q, false)
-      al.queue(card.passOf(), 0, level, halfJob({ q, m: init, region }), model, tau / 2, 10, made)
+      al.queue(card.passOf(), 0, level, halfJob({ q, m: init, region }), model, tau / 2, 10)
       glue('enlarge')
     }
-    al.queue(card.passOf(), 1, { w: 1920, h: 1080 }, fullJob(q, 1, init, region), model, tau, 6, made)
+    al.queue(card.passOf(), 1, { w: 1920, h: 1080 }, fullJob(q, 1, init, region), model, tau, 6)
     glue('found')
     const votes = card.queue([null, init].map((base) => ({ q, region, asks: [{ seen: region, base, ms: [LATER] }] })))
     const free = markFree(q, wide, others)
@@ -249,6 +247,11 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
       // (wire2) the window's rows in bands, each band its own submit, awaited and timed: its height by the slowest ms a
       // shift row seen so far (the first band about 4,096 shifts); a window wider than a dispatch can hold is refused
       if (side > 65535) throw new Error(`_search's window of ${side} shifts a row: over the card's 65,535 workgroups`)
+      // An unused prediction or a mask below LEAST needs no cost table.
+      // Read these levels only after the host confirms a search.
+      q4 ??= { a: storage(device, 480 * 270 * 4), b: storage(device, 480 * 270 * 4) }
+      run('quarter', [undefined, frames[q], undefined, undefined, undefined, undefined, undefined, undefined, q4.a], 30, 17)
+      run('quarter', [undefined, frames[q + 1], undefined, undefined, undefined, undefined, undefined, undefined, q4.b], 30, 17)
       const ptsBuf = storage(device, new Int32Array(pts)), costs = storage(device, side * side * 8)
       made.push(ptsBuf, costs)
       const p2 = f32(1 / (2 * tau))
@@ -315,7 +318,9 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
   const destroy = () => {
     settle()
     packed?.destroy()
-    for (const b of [...parts, mask, q4.a, q4.b]) b.destroy()
+    q4?.a.destroy()
+    q4?.b.destroy()
+    for (const b of [...parts, mask]) b.destroy()
     al.destroy()
   }
   return { ops: timedOps, stats, align: al, destroy }

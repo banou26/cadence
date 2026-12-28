@@ -23,7 +23,7 @@ struct Job { six0: vec4f, six1: vec4f }   // (a, b, tx, c), (d, ty, offset, bit 
 @group(0) @binding(2) var<storage, read> la: array<f32>;      // A, w x h
 @group(0) @binding(3) var<storage, read> lb: array<f32>;      // B, w x h
 @group(0) @binding(4) var<storage, read> points: array<u32>;  // the chosen points, flat indices of the grid
-@group(0) @binding(5) var<storage, read> mask: array<u32>;    // raw bits by pixel in uniteJobs and load, grown bits by list index in sums
+@group(0) @binding(5) var<storage, read> mask: array<u32>;    // packed point results in uniteJobs and load, grown bits by list index in sums
 @group(0) @binding(6) var<storage, read_write> jobs: array<Job>;
 @group(0) @binding(7) var<storage, read_write> partial: array<f32>;  // job, block, 20 sums
 @group(0) @binding(8) var<storage, read> header: array<u32>;        // the chosen list's union, stride, length
@@ -108,7 +108,8 @@ fn nearby(x: i32, y: i32) -> u32 {
       let px = x + dx;
       let py = y + dy;
       if (px >= 0 && px < i32(call.w) && py >= 0 && py < i32(call.h)) {
-        bits |= mask[u32(py) * call.w + u32(px)];
+        let chosen = mask[u32(py) * call.w + u32(px)] >> 28u;
+        bits |= (1u << chosen) >> 1u;
       }
     }
   }

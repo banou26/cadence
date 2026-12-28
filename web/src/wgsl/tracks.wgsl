@@ -110,6 +110,10 @@ fn free(@builtin(global_invocation_id) g: vec3u) {
   if (g.x >= PW || g.y >= PH) { return; }
   let at = g.y * PW + g.x;
   if (pr.hold == 0u) {
+    if (!(region[(g.y / 4u) * CW + g.x / 4u] > 0.5)) {
+      mask[at] = 0u;
+      return;
+    }
     let rd = reading(pr.mats, g.y, g.x);
     mask[at] = select(0u, 1u, textured(g.y, g.x) && !(rd.r <= pr.t1 && rd.inside));
     return;

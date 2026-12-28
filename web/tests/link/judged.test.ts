@@ -59,7 +59,7 @@ describe('a step measured in one read', () => {
   }
 
   it('answers the questions of that step and asks the card for nothing more', async () => {
-    const { ops, step: { q, region, wide }, judge, submits, end } = await judged()
+    const { r, ops, step: { q, region, wide }, judge, submits, end } = await judged()
     const before = submits()
     await judge()
     expect(submits() - before).toBe(1)
@@ -69,6 +69,7 @@ describe('a step measured in one read', () => {
     expect(await ops.vote(q, region, measured, null)).toHaveLength(4)
     // nothing is free in the recording card's mask
     expect(await ops.search(q, init, wide, others, 'translation')).toBeNull()
+    expect(r.made.filter((b) => b.bytes === 480 * 270 * 4)).toEqual([])
     expect(submits() - before).toBe(1)
     end()
   })
@@ -144,8 +145,8 @@ describe('a step measured in one read', () => {
       return submits() - before
     }
     expect(await judge()).toBe(1)
-    // some 50,000 workgroups
-    ns = 400
+    // The two votes alone have 16200 groups. One microsecond each exceeds 12 ms.
+    ns = 1000
     expect(await judge()).toBe(1)
     expect(await judge()).toBe(0)
     end()

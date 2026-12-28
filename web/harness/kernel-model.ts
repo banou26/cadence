@@ -617,7 +617,7 @@ const lumaOfA = (p: PairInputs, px: number, py: number) => lumaAt(p.fa, p.w, 2 *
 
 /** energies: each alive candidate's Geman-McClure energy of every cell of cell rows [r0, r1), and the count of the
  * points of every pattern of the candidates within tau, inside and of an energy at most twice the cell's least */
-export const energies = (p: PairInputs, alive: number[], r0: number, r1: number, energy: Float32Array, table: Uint32Array) => {
+export const energies = (p: PairInputs, alive: number[], r0: number, r1: number, energy: Float32Array, table: Uint32Array, proof?: Uint32Array) => {
   const k = alive.length
   for (let cell = r0 * CW; cell < r1 * CW; cell++) {
     const e: number[] = [], bits: number[] = []
@@ -629,6 +629,10 @@ export const energies = (p: PairInputs, alive: number[], r0: number, r1: number,
           const py = 4 * Math.floor(cell / CW) + dy, px = 4 * (cell % CW) + dx
           const rd = pairReading(p, c, py, px, lumaOfA(p, px, py), false)
           if (rd.r <= p.t1 && rd.valid) m |= 1 << (4 * dy + dx)
+          if (proof && rd.valid) {
+            proof[py * PW + px]! |= 1 << (13 + slot)
+            if (rd.r <= p.t1) proof[py * PW + px]! |= 1 << slot
+          }
           if (rd.r > 0) {
             const q = pmul(rd.r, p.inv)
             s = padd(s, P.divCR(pmul(rd.r, rd.r), padd(1, pmul(q, q))))

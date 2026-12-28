@@ -311,27 +311,39 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
     ;[wOff, wW, wF, aOff, bOff, 0, 0, 0].forEach((v, i) => d.setUint32(48 + 4 * i, v, true))
     return new Uint8Array(d.buffer)
   }
-  const run = (pass: GPUComputePassEncoder, p: GPUComputePipeline, res: (GPUBuffer | GPUBindingResource | undefined)[], x: number, y = 1) => {
+  const run = (pass: GPUComputePassEncoder, p: GPUComputePipeline, res: (GPUBuffer | GPUBindingResource | undefined)[],
+    x: number, y = 1, groups?: GPUBindGroup[], key = 0) => {
     pass.setPipeline(p)
-    pass.setBindGroup(0, bind(device, p, res))
+    pass.setBindGroup(0, groups ? groups[key] ??= bind(device, p, res) : bind(device, p, res))
     pass.dispatchWorkgroups(x, y)
   }
 
-  /** What the chunks of a call share: the level's constants and the loss scale of each step, falling from 8 times. */
-  const callOf = (level: Level, model: string, scale: number, iters: number, made: GPUBuffer[]) => {
-    const invs = lossInvs(scale, iters), consts = storage(device, constsOf(level))
-    const nexts = invs.map((_, it) => uniform(device, new Float32Array([invs[it + 1] ?? 0, 0, 0, 0])))
-    made.push(consts, ...nexts)
-    return { level, model, iters, inv: invs[0]!, consts, nexts, made }
+  // The loss schedule, sampling grids and solver slots are fixed for this
+  // shot. Only a chunk may keep a binding to its pictures and region.
+  type Layout = { u: GPUBuffer, prep: GPUBindGroup[], steps: GPUBindGroup[][] }
+  type Schedule = { inv: number, consts: GPUBuffer, nexts: GPUBuffer[], layouts: Map<string, Layout> }
+  const schedules = new Map<string, Schedule>()
+  const callOf = (level: Level, model: string, scale: number, iters: number) => {
+    const key = [level.w, level.h, scale, iters].join()
+    let schedule = schedules.get(key)
+    if (!schedule) {
+      const invs = lossInvs(scale, iters), consts = storage(device, constsOf(level))
+      const nexts = invs.map((_, it) => uniform(device, new Float32Array([invs[it + 1] ?? 0, 0, 0, 0])))
+      schedules.set(key, schedule = { inv: invs[0]!, consts, nexts, layouts: new Map() })
+    }
+    return { level, model, iters, ...schedule }
   }
   type Call = ReturnType<typeof callOf>
   /** A chunk's job words and states, written to its own 1024 bytes, and what its passes bind. */
-  const chunkOf = ({ level, model, inv, made }: Call, jobs: AlignJob[], ci: number, maps: Pictures, frames: (readonly [number, number])[] = []) => {
+  const chunkOf = ({ level, model, inv, layouts }: Call, jobs: AlignJob[], ci: number, maps: Pictures, frames: (readonly [number, number])[] = []) => {
     const factor = jobs[0]?.factor ?? 1
     const cell = [2, 4, 8].includes(factor) && level.h % factor === 0 &&
       jobs.every((j) => j.factor === factor && j.width * factor === level.w) ? factor : 1
-    const u = callUniform(level, model, jobs.length, cell)
-    made.push(u)
+    const key = [model, jobs.length, cell].join()
+    let layout = layouts.get(key)
+    if (!layout) layouts.set(key, layout = { u: callUniform(level, model, jobs.length, cell), prep: [], steps: [] })
+    const { u, prep } = layout
+    const steps = layout.steps[ci] ??= []
     const words = new Uint8Array(80 * jobs.length), st = new Float32Array(20 * jobs.length), offs: number[] = []
     let at = 0
     jobs.forEach((j, i) => {
@@ -346,7 +358,7 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
     const stateSlot = { buffer: stateBuf, offset: 1024 * ci, size: 80 * jobs.length }
     // a single map is read where it lies
     const weights = jobs.length === 1 && !jobs[0]!.at ? jobs[0]!.map : wmaps
-    return { jobs, u, cell, offs, slot, stateSlot, maps, weights }
+    return { jobs, u, cell, offs, slot, stateSlot, maps, weights, prep, steps, sums: [] as GPUBindGroup[] }
   }
   type Chunk = ReturnType<typeof chunkOf>
   const unitsOf = (ci: number, jobs: number, iters: number) => {
@@ -364,22 +376,22 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
       const [, it, j] = these[i]!
       if (it === -1) {
         run(pass, pipes.unite, [c.u, undefined, undefined, undefined, c.slot, c.weights, undefined, undefined, marks], Math.ceil(level.w / (16 * c.cell)), Math.ceil(level.h / (16 * c.cell)))
-        run(pass, pipes.rowCounts, [c.u, undefined, undefined, undefined, undefined, undefined, undefined, undefined, marks, rows], Math.ceil(level.h * 16 / 64))
-        run(pass, pipes.rowScan, [c.u, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, rows], Math.ceil(level.h / 64))
-        run(pass, pipes.scan, [c.u, undefined, undefined, undefined, undefined, undefined, undefined, head, undefined, rows], 1)
-        run(pass, pipes.listRows, [c.u, undefined, undefined, chosen, undefined, undefined, undefined, head, marks, rows], Math.ceil(level.h * 16 / 64))
+        run(pass, pipes.rowCounts, [c.u, undefined, undefined, undefined, undefined, undefined, undefined, undefined, marks, rows], Math.ceil(level.h * 16 / 64), 1, c.prep, 0)
+        run(pass, pipes.rowScan, [c.u, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, rows], Math.ceil(level.h / 64), 1, c.prep, 1)
+        run(pass, pipes.scan, [c.u, undefined, undefined, undefined, undefined, undefined, undefined, head, undefined, rows], 1, 1, c.prep, 2)
+        run(pass, pipes.listRows, [c.u, undefined, undefined, chosen, undefined, undefined, undefined, head, marks, rows], Math.ceil(level.h * 16 / 64), 1, c.prep, 3)
       } else if (j >= 0) {
         // in pieces: the quarters of this job that follow each other, the last piece with points and the empty rest at once
         const [width, height] = pieces ? [Math.min(4 - j % 4, these.length - i), 1] as const : sumGrid(c.jobs.length, j, these.length - i)
         const from = 32 * (j % 4), to = from + 32 * width
         for (let at = from; at < to;) {
           const n = pieces && at + piece < filled ? Math.min(piece, to - at) : to - at
-          run(pass, pipes.sums, [c.u, c.maps.a, c.maps.b, chosen, c.slot, c.weights, partial, head, undefined, undefined, undefined, undefined, undefined, undefined, startAt(j >> 2, at)], n, height)
+          run(pass, pipes.sums, [c.u, c.maps.a, c.maps.b, chosen, c.slot, c.weights, partial, head, undefined, undefined, undefined, undefined, undefined, undefined, startAt(j >> 2, at)], n, height, c.sums, (j >> 2) * 128 + at)
           at += n
         }
         i += width * height - 1
       } else {
-        run(pass, pipes.step, [c.u, undefined, undefined, undefined, undefined, undefined, partial, undefined, undefined, undefined, c.slot, c.stateSlot, consts, nexts[it]], c.jobs.length)
+        run(pass, pipes.step, [c.u, undefined, undefined, undefined, undefined, undefined, partial, undefined, undefined, undefined, c.slot, c.stateSlot, consts, nexts[it]], c.jobs.length, 1, c.steps, it)
         stats.steps++
       }
     }
@@ -390,8 +402,8 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
    * order, a chunk's steps after its chosen points; the steps a submit follow the measured time of a step (the first
    * submit one step, timed alone; the AMD part takes about 50 ms a step of four jobs at full size), and one read-back
    * ends each group of CHUNKS chunks. At most MOST jobs a chunk. */
-  const runChunks = async (level: Level, chunks: AlignJob[][], model: string, scale: number, iters: number, made: GPUBuffer[], carried: { before?: Carried }): Promise<Matrix[][]> => {
-    const call = callOf(level, model, scale, iters, made)
+  const runChunks = async (level: Level, chunks: AlignJob[][], model: string, scale: number, iters: number, carried: { before?: Carried }): Promise<Matrix[][]> => {
+    const call = callOf(level, model, scale, iters)
     const size = level.w * level.h
     const resident: GPUBuffer[] = []
     const out: Matrix[][] = []
@@ -550,11 +562,10 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
   const alignMany = async (level: Level, chunks: AlignJob[][], model: string, scale: number, iters: number, before?: Carried) => {
     const t0 = performance.now()
     stats.calls++
-    const made: GPUBuffer[] = [], carried = { before }
+    const carried = { before }
     try {
-      return await runChunks(level, chunks, model, scale, iters, made, carried)
+      return await runChunks(level, chunks, model, scale, iters, carried)
     } finally {
-      for (const b of made) b.destroy()
       carried.before?.done()
       stats.wall += performance.now() - t0
     }
@@ -562,9 +573,9 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
   /** One chunk's alignment (tracks._align of `jobs` together). */
   const align = async (level: Level, jobs: AlignJob[], model: string, scale: number, iters: number, before?: Carried) => (await alignMany(level, [jobs], model, scale, iters, before))[0]!
   /** One job's alignment queued whole in a pass of the caller's, its words and its state in place `ci` (1024 bytes each).
-   * Nothing else may be aligned until that pass has run, which `made` has to outlive. */
-  const queue = (pass: GPUComputePassEncoder, ci: number, level: Level, job: AlignJob, model: string, scale: number, iters: number, made: GPUBuffer[]) => {
-    const call = callOf(level, model, scale, iters, made)
+   * Nothing else may be aligned until that pass has run. */
+  const queue = (pass: GPUComputePassEncoder, ci: number, level: Level, job: AlignJob, model: string, scale: number, iters: number) => {
+    const call = callOf(level, model, scale, iters)
     write(pass, call, chunkOf(call, [job], ci, job.a ? job : level), unitsOf(ci, 1, iters), ways.get(level.w)?.().pieces ?? false)
   }
   /** Whole alignments of one job queued together: whether the card is known to take them within SERIES_MS, and what they took. */
@@ -575,7 +586,17 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
     }, 0)
     return { fits: () => packer.packs() && flight.fits([], { n: 2, sum }), took: (ms: number) => flight.landed([{ n: 2, sum }], [ms]) }
   }
-  const destroy = () => { for (const b of [chosen, partial, head, marks, rows, jobsBuf, stateBuf, wmaps, arena, resolved, staging]) b?.destroy(); for (const u of starts.values()) u.destroy(); query?.destroy() }
+  const destroy = () => {
+    for (const b of [chosen, partial, head, marks, rows, jobsBuf, stateBuf, wmaps, arena, resolved, staging]) b?.destroy()
+    for (const u of starts.values()) u.destroy()
+    for (const { consts, nexts, layouts } of schedules.values()) {
+      consts.destroy()
+      for (const u of nexts) u.destroy()
+      for (const layout of layouts.values()) layout.u.destroy()
+    }
+    schedules.clear()
+    query?.destroy()
+  }
   /** `pictures`: room for eight full pictures, the caller's between calls and while no chunk has jobs with maps of their
    * own. `sums`: the last step's workgroup sums of the last call (what the stage tap reads back). */
   return { align, alignMany, queue, whole, jobs: jobsBuf, states: stateBuf, stats, destroy, weights: wmaps, pictures: arena, sums: partial }

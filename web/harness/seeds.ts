@@ -182,8 +182,11 @@ export const refinementWeights = async (power: Power) => {
         for (let j = 0; j < length; j += 23) data[j] = 1 << (j % 13)
         data[width - 2] = 1 << 12
         data[length - 1] = 1 << 12
-      } else data.fill(phase === 'full' ? 0x1fff : 0)
-      device.queue.writeBuffer(mask, 0, data)
+      } else if (phase === 'full') {
+        for (let i = 0; i < length; i++) data[i] = 1 << (i % 13)
+      } else data.fill(0)
+      const packed = data.map((v, i) => ((32 - Math.clz32(v)) << 28) | (i & 0x03ffffff))
+      device.queue.writeBuffer(mask, 0, packed)
       await runJobs(device, [al.loadJobs(cands, indices, jobs, 1, mask, lists, samples.length)])
       const have = new Uint32Array(await read(device, lists.marks, samples.byteLength + 4))
       if (have[samples.length] !== 0xdeadbeef) wrong++
@@ -234,13 +237,14 @@ export const seedsAround = async (power: Power) => {
     try {
       for (const entry of ['prepRange', 'prepAround']) {
         const pipe = await pipeline(device, entry, arithmetic + '\n' + pairsWgsl, { W, H, FULL_LUMA: Number(full) }, entry)
-        const table = storage(device, n * (entry === 'prepRange' ? 4 : 8))
+        const table = storage(device, n * 4)
         try {
           dispatch(device, pipe, bind(device, pipe, [pair, undefined, frame, undefined, undefined, table]), [Math.ceil(W / 32), Math.ceil(H / 16)])
           const raw = await read(device, table)
-          const words = new Uint32Array(raw)
-          for (let i = 0; i < n; i++) if (ranges[i] !== words[i]) wrong++
-          if (entry === 'prepAround') wrong += bitsDiffer(means, new Float32Array(raw, 4 * n)).differing
+          if (entry === 'prepRange') {
+            const words = new Uint32Array(raw)
+            for (let i = 0; i < n; i++) if (ranges[i] !== words[i]) wrong++
+          } else wrong += bitsDiffer(means, new Float32Array(raw)).differing
         } finally {
           table.destroy()
         }

@@ -37,6 +37,32 @@ describe('the alignments on a recording card', () => {
     expect(r.made.filter((b) => !b.destroyed)).toEqual([])
   })
 
+  it('keeps fixed bindings while consecutive calls replace pictures and regions', async () => {
+    const r = recorder({ timestamps: true, rate: () => 100 })
+    selectedPoints(r, 131071)
+    const al = await alignOn(r.g, undefined, always(false))
+    const maps = Array.from({ length: 6 }, () => storage(r.g.device, 32400 * 4))
+    const run = async (i: number, model: string, scale: number, steps: number) => {
+      const start = r.calls.length
+      const job = { m: IDENTITY_MATRIX, map: maps[i]!, width: 240, factor: 8, cells: 32400 }
+      await al.align({ w: 1920, h: 1080, a: maps[i + 1], b: maps[i + 2] }, [job], model, scale, steps)
+      const calls = r.calls.slice(start)
+      return { writes: calls.filter((x) => x.startsWith('writeBuffer ')).length, groups: calls.filter((x) => x.startsWith('createBindGroup ')).length }
+    }
+    const first = await run(0, 'translation', 0.02, 6)
+    const repeated = await run(3, 'translation', 0.02, 6)
+    expect(repeated.writes).toBe(2)
+    expect(repeated.groups).toBeLessThanOrEqual(5)
+    expect(first.groups).toBeGreaterThan(repeated.groups)
+    expect((await run(0, 'similarity', 0.02, 6)).writes).toBeGreaterThan(2)
+    expect((await run(0, 'translation', 0.04, 6)).writes).toBeGreaterThan(2)
+    expect((await run(0, 'translation', 0.02, 10)).writes).toBeGreaterThan(2)
+    expect(r.stale).toEqual([])
+    al.destroy()
+    for (const map of maps) map.destroy()
+    expect(r.made.filter((b) => !b.destroyed)).toEqual([])
+  })
+
   it('requires resident alignment maps to match the offsets of their jobs', async () => {
     const r = recorder()
     const al = await alignOn(r.g)

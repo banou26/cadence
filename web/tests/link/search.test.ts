@@ -40,6 +40,8 @@ describe('the search reads', () => {
     expect(work.filter((line) => line.startsWith('copyBufferToBuffer ') && line.endsWith(' 2073600'))).toEqual([])
     const split = r.calls.find((line) => line.startsWith('createComputePipelineAsync ') && line.includes(' tracks splitFree '))?.split(' ')[1]
     const events = work.filter((line) => line.startsWith('  setPipeline') || line.startsWith('  dispatchWorkgroups'))
+    const quarter = r.calls.find((line) => line.startsWith('createComputePipelineAsync ') && line.includes(' tracks quarter '))?.split(' ')[1]
+    expect(events.filter((line) => line === `  setPipeline ${quarter}`)).toHaveLength(count >= 2000 ? 2 : 0)
     const partitions = events.flatMap((line, i) => line === `  setPipeline ${split}` ? [events[i + 1]] : [])
     expect(partitions).toEqual(dx ? ['  dispatchWorkgroups 254 1'] : [])
     expect(reads[0]).toEqual([words * 4])
@@ -82,7 +84,7 @@ it('reuses a single packed buffer and dispatches after both neighbour checks, in
     const use = /^  setPipeline (#\d+)$/.exec(line)
     if (use) passes.push(labels.get(use[1]!)!)
   }
-  const order = ['prepareAxes', 'free', 'prepareAxes', 'free', 'prepareAxes', 'free', 'packFree', 'quarter', 'quarter']
+  const order = ['prepareAxes', 'free', 'prepareAxes', 'free', 'prepareAxes', 'free', 'packFree']
   expect(passes).toEqual([...order, ...order])
   cancel = true
   await expect(search()).rejects.toThrow('cancelled')

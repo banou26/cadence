@@ -320,7 +320,7 @@ export const seedsOn = async (g: Gpu) => {
       else segments.push([q])
     }
     if (!segments.length) return { result, cells: keep ? cellsOut : undefined }
-    const aroundB = storage(device, 2 * W * H * 4)
+    const aroundB = storage(device, W * H * 4)
     const levels = levelsFor(frames, sub, tally, false)
     for (const segment of segments) {
       const active: Active[] = segment.map((q) => {
@@ -361,7 +361,7 @@ export const seedsOn = async (g: Gpu) => {
             // All candidates for the cell must fit in the same group to share the minimum.
             const span = Math.floor(256 / p.alive.length)
             const cells = (band[1] - band[0]) * (W / 8)
-            dispatch(pass, pipes.energies, [u, frames[p.a]!, undefined, xs, p.cands, aroundB, p.energy, p.table], Math.ceil(cells / span))
+            dispatch(pass, pipes.energies, [u, frames[p.a]!, undefined, xs, p.cands, aroundB, p.energy, p.table, p.mask], Math.ceil(cells / span))
           }, weight + (bi === 0 ? 1 : 0)]
         })), tally)
         const tables = await sub.readBack(tally, live.map((p): [GPUBuffer, number] => [p.table, 4 << p.alive.length]))
@@ -395,7 +395,7 @@ export const seedsOn = async (g: Gpu) => {
               const prep = bi === 0 && needPrep
               return [(pass) => {
                 if (prep) prepareB(pass, u, frames[p.b]!, aroundB, true)
-                dispatch(pass, pipes.decisive, [u, frames[p.a]!, undefined, xs, p.cands, aroundB, p.energy, p.sup, p.mask, p.cells ?? dummy], 60, band[1] - band[0])
+                dispatch(pass, pipes.decisive, [u, undefined, undefined, xs, p.cands, aroundB, p.energy, p.sup, p.mask, p.cells ?? dummy], 60, band[1] - band[0])
               }, weight + (prep ? 1 : 0)]
             })
           }), tally)

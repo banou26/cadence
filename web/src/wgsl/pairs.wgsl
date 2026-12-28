@@ -37,10 +37,10 @@ struct Cands { list: array<Cand, 13>, kept: array<u32, 16>, alive: array<u32, 16
 @group(0) @binding(2) var<storage, read> fb: array<u32>;
 @group(0) @binding(3) var<storage, read> xs: array<f32>;             // the identity's positions, columns then rows
 @group(0) @binding(4) var<storage, read> cands: Cands;              // the pair's candidates, and those kept (decisive)
-@group(0) @binding(5) var<storage, read_write> aroundB: array<u32>; // [0..W*H): packed f16 (lo, hi); [W*H..2*W*H): f32 mean bits
+@group(0) @binding(5) var<storage, read_write> aroundB: array<u32>; // packed f16 (lo, hi) or, for decisive only, f32 mean bits
 @group(0) @binding(6) var<storage, read_write> energy: array<f32>;   // candidate, cell
 @group(0) @binding(7) var<storage, read_write> counts: array<atomic<u32>>;   // energies: 2^k; decisive and gains: one a candidate
-@group(0) @binding(8) var<storage, read_write> mask: array<u32>;     // decisive: bits of the kept candidates a point; rbest: the map
+@group(0) @binding(8) var<storage, read_write> mask: array<u32>;     // energies and decisive: packed matches and winner per point. rbest: the map
 @group(0) @binding(9) var<storage, read_write> cells: array<u32>;    // decisive: candidate, cell: points decisive (0 .. 16)
 
 fn lumaA(x: u32, y: u32, z: f32) -> f32 {
@@ -88,19 +88,20 @@ fn prepare(g: vec3u, mean: bool) {
     }
   }
   let i = g.y * W + 2u * g.x;
-  let ranges = lo | (hi << vec2u(16u));
-  aroundB[i] = ranges.x;
-  aroundB[i + 1u] = ranges.y;
-  if (mean) {
+  if (!mean) {
+    let ranges = lo | (hi << vec2u(16u));
+    aroundB[i] = ranges.x;
+    aroundB[i + 1u] = ranges.y;
+  } else {
     let h = last - first + 1u;
     // Only the outer rows and columns need a variable divisor.
     if (h == 3u && !left && !right) {
-      aroundB[W * H + i] = bitcast<u32>(divOdd(s.x, 9u));
-      aroundB[W * H + i + 1u] = bitcast<u32>(divOdd(s.y, 9u));
+      aroundB[i] = bitcast<u32>(divOdd(s.x, 9u));
+      aroundB[i + 1u] = bitcast<u32>(divOdd(s.y, 9u));
       return;
     }
-    aroundB[W * H + i] = bitcast<u32>(divOdd(s.x, h * select(3u, 2u, left)));
-    aroundB[W * H + i + 1u] = bitcast<u32>(divOdd(s.y, h * select(3u, 2u, right)));
+    aroundB[i] = bitcast<u32>(divOdd(s.x, h * select(3u, 2u, left)));
+    aroundB[i + 1u] = bitcast<u32>(divOdd(s.y, h * select(3u, 2u, right)));
   }
 }
 
@@ -111,7 +112,7 @@ fn prepRange(@builtin(global_invocation_id) g: vec3u) { prepare(g, false); }
 fn prepAround(@builtin(global_invocation_id) g: vec3u) { prepare(g, true); }
 
 struct Place { sx: f32, sy: f32, valid: bool }
-struct Reading { r: f32, mean: f32, valid: bool }
+struct Reading { r: f32, valid: bool }
 
 fn placeOf(k: u32, x: u32, y: u32) -> Place {
   let c = cands.list[k];
@@ -146,7 +147,7 @@ fn placeOf(k: u32, x: u32, y: u32) -> Place {
   return Place(sx, sy, valid);
 }
 
-fn reading(k: u32, i: u32, j: u32, a: f32, full: bool) -> Reading {
+fn reading(k: u32, i: u32, j: u32, a: f32) -> Reading {
   let z = pair.zero;
   let pl = placeOf(k, 2u * j, 2u * i);
   let b = biP(pl.sx, pl.sy, z);
@@ -160,19 +161,15 @@ fn reading(k: u32, i: u32, j: u32, a: f32, full: bool) -> Reading {
   let se = unpack2x16float(aroundB[i11]);
   let lo = mix4P(b, nw.x, ne.x, sw.x, se.x, z);
   let hi = mix4P(b, nw.y, ne.y, sw.y, se.y, z);
-  var mean = 0.0;
-  if (full) {
-    mean = mix4P(b, bitcast<f32>(aroundB[W * H + i00]), bitcast<f32>(aroundB[W * H + i10]),
-      bitcast<f32>(aroundB[W * H + i01]), bitcast<f32>(aroundB[W * H + i11]), z);
-  }
   // at most one of the two terms is not 0 (lo <= hi), so the sum is exact
-  return Reading(padd(max(padd(lo, -a, z), 0.0), max(padd(a, -hi, z), 0.0), z), mean, pl.valid);
+  return Reading(padd(max(padd(lo, -a, z), 0.0), max(padd(a, -hi, z), 0.0), z), pl.valid);
 }
 
 // Each group takes as many whole cells as fit, one lane per candidate and cell.
 // Keep the 16 inside-and-within-tau bits alongside the energy until the cell's minimum is known.
 var<workgroup> costs: array<f32, 256>;
 var<workgroup> matches: array<u32, 256>;
+var<workgroup> unfiltered: array<u32, 256>;
 var<workgroup> table: array<atomic<u32>, 512>;
 
 @compute @workgroup_size(256)
@@ -192,13 +189,15 @@ fn energies(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) l
     let z = pair.zero;
     var s = z;
     var bits = 0u;
+    var valid = 0u;
     for (var dy = 0u; dy < 4u; dy++) {
       for (var dx = 0u; dx < 4u; dx++) {
         let py = 4u * (cell / CW) + dy;
         let px = 4u * (cell % CW) + dx;
-        let rd = reading(k, py, px, lumaA(2u * px, 2u * py, z), false);
+        let rd = reading(k, py, px, lumaA(2u * px, 2u * py, z));
         let r = rd.r;
         if (r <= pair.t1 && rd.valid) { bits |= 1u << (4u * dy + dx); }
+        if (rd.valid) { valid |= 1u << (4u * dy + dx); }
         if (r > 0.0) {
           let q = pmul(r, pair.inv, z);
           s = padd(s, divCR(pmul(r, r, z), padd(1.0, pmul(q, q, z), z), z), z);
@@ -209,6 +208,7 @@ fn energies(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) l
     energy[slot * CELLS + cell] = e;
     costs[li] = e;
     matches[li] = bits;
+    unfiltered[li] = bits | (valid << 16u);
   }
   workgroupBarrier();
   if (li < size) {
@@ -222,9 +222,18 @@ fn energies(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) l
   workgroupBarrier();
   for (var p = li; p < 16u * size; p += 256u) {
     var bits = 0u;
+    var proof = 0u;
     for (var k = 0u; k < pair.k; k++) {
-      bits |= ((matches[k * span + p / 16u] >> (p % 16u)) & 1u) << k;
+      let idx = k * span + p / 16u;
+      bits |= ((matches[idx] >> (p % 16u)) & 1u) << k;
+      proof |= ((unfiltered[idx] >> (p % 16u)) & 0x10001u) << k;
     }
+    let cell = start + p / 16u;
+    let i = 4u * (cell / CW) + (p % 16u) / 4u;
+    let j = 4u * (cell % CW) + p % 4u;
+    // Keep the matches before the energy test. Each pass and every pruning
+    // retry uses these same 13 match bits and 13 inside bits in alive order.
+    mask[i * PW + j] = (proof & 0xffffu) | ((proof >> 16u) << 13u);
     if (small) { atomicAdd(&table[bits], 1u); } else { atomicAdd(&counts[bits], 1u); }
   }
   workgroupBarrier();
@@ -255,14 +264,19 @@ fn decisive(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) l
   let i = 4u * cy + pt / 4u;
   let j = 4u * cx + pt % 4u;
   if (li < 13u) { atomicStore(&found[li], 0u); }
-  let a = lumaA(2u * j, 2u * i, z);
+  let proof = mask[i * PW + j] & 0x03ffffffu;
   var e = 0u;
   var v = 0u;
   for (var q = 0u; q < n; q++) {
-    let rd = reading(cands.alive[cands.kept[q]], i, j, a, true);
-    means[li][q] = rd.mean;
-    if (rd.valid) { v = v | (1u << q); }
-    if (rd.r <= pair.t1 && rd.valid) { e = e | (1u << q); }
+    let slot = cands.kept[q];
+    let pl = placeOf(cands.alive[slot], 2u * j, 2u * i);
+    let b = biP(pl.sx, pl.sy, z);
+    let i00 = b.y0 * W;
+    let i01 = b.y1 * W;
+    means[li][q] = mix4P(b, bitcast<f32>(aroundB[i00 + b.x0]), bitcast<f32>(aroundB[i00 + b.x1]),
+      bitcast<f32>(aroundB[i01 + b.x0]), bitcast<f32>(aroundB[i01 + b.x1]), z);
+    e |= ((proof >> slot) & 1u) << q;
+    v |= ((proof >> (13u + slot)) & 1u) << q;
   }
   let allValid = (1u << n) - 1u;
   var pk = 0u;
@@ -325,7 +339,10 @@ fn decisive(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) l
     }
   }
   if (bits != 0u) { atomicAdd(&found[firstTrailingBit(bits)], 1u); }
-  mask[i * PW + j] = bits;
+  // The upper four bits belong to this pruning turn alone. Slot plus one,
+  // zero for no winner. align.wgsl expands this to the original bit.
+  let chosen = select(firstTrailingBit(bits) + 1u, 0u, bits == 0u);
+  mask[i * PW + j] = proof | (chosen << 28u);
   points[li] = bits;
   workgroupBarrier();
   if (li < n) {
@@ -348,10 +365,10 @@ fn gains(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocation_in
   workgroupBarrier();
   if (g.x < PW && g.y < 4u * pair.r1) {
     let a = lumaA(2u * g.x, 2u * g.y, pair.zero);
-    let r0 = reading(0u, g.y, g.x, a, false).r;
+    let r0 = reading(0u, g.y, g.x, a).r;
     if (!(r0 <= pair.four)) {
       for (var k = 1u; k < pair.k; k++) {
-        let rd = reading(k, g.y, g.x, a, false);
+        let rd = reading(k, g.y, g.x, a);
         let r = select(pair.one, rd.r, rd.valid);
         if (r <= pair.four) { atomicAdd(&found[k], 1u); }
       }
@@ -381,7 +398,7 @@ fn rbest(@builtin(global_invocation_id) gid: vec3u) {
     var s = z;
     var mine: array<f32, 16>;
     for (var p = 0u; p < 16u; p++) {
-      let rd = reading(k, 4u * g.y + p / 4u, 4u * g.x + p % 4u, la[p], false);
+      let rd = reading(k, 4u * g.y + p / 4u, 4u * g.x + p % 4u, la[p]);
       mine[p] = select(pair.one, rd.r, rd.valid);
       s = padd(s, mine[p], z);
     }

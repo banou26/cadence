@@ -602,7 +602,8 @@ const alignWords = async (g: Gpu, plant?: Plant) => {
       const which = Uint32Array.from({ length: K }, (_, k) => ((K - 1 - k) | (k << 16)) >>> 0)
       const bufs = { la: keep(storage(device, maps.la)), lb: keep(storage(device, maps.lb)), points: keep(storage(device, points)), marks: keep(storage(device, 4 * length)),
         header: keep(storage(device, Uint32Array.of(length, 1, length, 0))) }
-      const maskB = keep(storage(device, mask)), candsB = keep(storage(device, cands)), whichB = keep(storage(device, which)), jobsB = keep(storage(device, 8 * 4 * K))
+      const packed = mask.map((v, i) => ((32 - Math.clz32(v)) << 28) | (i & 0x03ffffff))
+      const maskB = keep(storage(device, packed)), candsB = keep(storage(device, cands)), whichB = keep(storage(device, which)), jobsB = keep(storage(device, 8 * 4 * K))
       const blocks = Math.ceil(length / 1024)
       const c = callOf('H', model, 0, true, K, blocks)
       const lu = keep(uniform(device, callData('H', 'translation', 0, true, K, 0)))
@@ -864,7 +865,8 @@ const makePairsModel = () => {
   const alive = [0, 1, 2, 3, 4], kept = [0, 1, 4]
   const bandsOf: [number, number][] = [[0, 68], [68, 135]]
   const energy = new Float32Array(alive.length * 32400), table = new Uint32Array(1 << alive.length)
-  for (const [r0, r1] of bandsOf) M.energies(inputs(ranges), alive, r0, r1, energy, table)
+  const proof = new Uint32Array(POINTS)
+  for (const [r0, r1] of bandsOf) M.energies(inputs(ranges), alive, r0, r1, energy, table, proof)
   const counts = new Uint32Array(16), mask = new Uint32Array(POINTS), cells = new Uint32Array(kept.length * 32400)
   let winners = 0
   for (const [r0, r1] of bandsOf) winners += M.decisive(inputs(around), alive, kept, r0, r1, energy, counts, mask, cells)
@@ -874,7 +876,7 @@ const makePairsModel = () => {
     M.rbest(inputs(ranges), r0, r1, rb)
   }
   const ok = M.okKeys(rb, f32(3 * tau))
-  return { fa, fb, fullB, cands, tau, xs, alive, kept, bandsOf, ranges, around, aroundFull, energy, table, counts, winners, mask, cells, gainCounts, rb, ok, ranks: M.ranks(ok.count),
+  return { fa, fb, fullB, cands, tau, xs, alive, kept, bandsOf, ranges, around, aroundFull, energy, table, proof, counts, winners, mask, cells, gainCounts, rb, ok, ranks: M.ranks(ok.count),
     edge: decisiveEdge(inputs, bandsOf) }
 }
 
@@ -953,38 +955,40 @@ const pairsWords = async (g: Gpu, plant?: Plant) => {
   try {
     const faB = keep(storage(device, m.fa)), fbB = keep(storage(device, m.fb)), fullB = keep(storage(device, m.fullB)), xsB = keep(storage(device, m.xs))
     const u0 = keep(uniform(device, pairData(m.tau, 5, 0, false)))
-    const ranges = keep(storage(device, 2 * W * H * 4)), around = keep(storage(device, 2 * W * H * 4)), aroundFull = keep(storage(device, 2 * W * H * 4))
+    const ranges = keep(storage(device, W * H * 4)), around = keep(storage(device, W * H * 4)), aroundFull = keep(storage(device, W * H * 4))
     run(device, [
       [prepRangeP, [u0, undefined, fbB, undefined, undefined, ranges], W / 32, Math.ceil(H / 16)],
       [prepAroundP, [u0, undefined, fbB, undefined, undefined, around], W / 32, Math.ceil(H / 16)],
       [prepFullP, [u0, undefined, fullB, undefined, undefined, aroundFull], W / 32, Math.ceil(H / 16)],
     ])
     compare(out, 'prepRange', await readAll(device, ranges, W * H * 4), m.ranges)
-    compare(out, 'prepAround', await readAll(device, around, 2 * W * H * 4), m.around)
-    compare(out, 'prepAround full', await readAll(device, aroundFull, 2 * W * H * 4), m.aroundFull)
+    compare(out, 'prepAround', await readAll(device, around, W * H * 4), m.around.subarray(W * H))
+    compare(out, 'prepAround full', await readAll(device, aroundFull, W * H * 4), m.aroundFull.subarray(W * H))
     // energies and decisive, in the two bands
     const candsB = keep(storage(device, candsBytes(m.cands, m.kept, m.alive)))
     const energy = keep(storage(device, 5 * 32400 * 4)), table = keep(storage(device, 4 << 5))
+    const mask = keep(storage(device, new Uint32Array(POINTS).fill(0xffffffff)))
     const span = Math.floor(256 / 5)
-    run(device, m.bandsOf.map((band): Dispatch => [energiesP, [keep(uniform(device, pairData(m.tau, 5, 0, false, band))), faB, undefined, xsB, candsB, ranges, energy, table],
+    run(device, m.bandsOf.map((band): Dispatch => [energiesP, [keep(uniform(device, pairData(m.tau, 5, 0, false, band))), faB, undefined, xsB, candsB, ranges, energy, table, mask],
       Math.ceil((band[1] - band[0]) * 240 / span)]))
     compare(out, 'energies', await readAll(device, energy, 5 * 32400 * 4), m.energy)
     compare(out, 'energies table', await readAll(device, table, 4 << 5), m.table)
-    const sup = keep(storage(device, 64)), mask = keep(storage(device, POINTS * 4)), cells = keep(storage(device, 3 * 32400 * 4))
-    run(device, m.bandsOf.map((band): Dispatch => [decisiveP, [keep(uniform(device, pairData(m.tau, 5, 3, true, band))), faB, undefined, xsB, candsB, around, energy, sup, mask, cells],
+    compare(out, 'matches before pruning', await readAll(device, mask, POINTS * 4), m.proof)
+    const sup = keep(storage(device, 64)), cells = keep(storage(device, 3 * 32400 * 4))
+    run(device, m.bandsOf.map((band): Dispatch => [decisiveP, [keep(uniform(device, pairData(m.tau, 5, 3, true, band))), undefined, undefined, xsB, candsB, around, energy, sup, mask, cells],
       60, band[1] - band[0]]))
     compare(out, 'decisive counts', await readAll(device, sup, 64), m.counts)
-    compare(out, 'decisive mask', await readAll(device, mask, POINTS * 4), m.mask)
+    compare(out, 'decisive mask', await readAll(device, mask, POINTS * 4), m.mask.map((v, i) => m.proof[i]! | ((32 - Math.clz32(v)) << 28)))
     compare(out, 'decisive cells', await readAll(device, cells, 3 * 32400 * 4), m.cells)
     // decisive on the made-up means whose cells' sums of squares lie on told (review K1)
     const e = m.edge
-    const eFa = keep(storage(device, e.fa)), eXs = keep(storage(device, e.xs)), eCands = keep(storage(device, candsBytes(e.cands, e.kept, e.alive)))
-    const eAround = keep(storage(device, e.around)), eEnergy = keep(storage(device, e.energy))
-    const eSup = keep(storage(device, 64)), eMask = keep(storage(device, POINTS * 4)), eCells = keep(storage(device, 2 * 32400 * 4))
-    run(device, m.bandsOf.map((band): Dispatch => [decisiveP, [keep(uniform(device, pairData(m.tau, 2, 2, true, band))), eFa, undefined, eXs, eCands, eAround, eEnergy, eSup, eMask, eCells],
+    const eXs = keep(storage(device, e.xs)), eCands = keep(storage(device, candsBytes(e.cands, e.kept, e.alive)))
+    const eAround = keep(storage(device, e.around.subarray(W * H))), eEnergy = keep(storage(device, e.energy))
+    const eSup = keep(storage(device, 64)), eMask = keep(storage(device, new Uint32Array(POINTS).fill(3 | (3 << 13)))), eCells = keep(storage(device, 2 * 32400 * 4))
+    run(device, m.bandsOf.map((band): Dispatch => [decisiveP, [keep(uniform(device, pairData(m.tau, 2, 2, true, band))), undefined, undefined, eXs, eCands, eAround, eEnergy, eSup, eMask, eCells],
       60, band[1] - band[0]]))
     compare(out, 'decisive edge counts', await readAll(device, eSup, 64), e.counts)
-    compare(out, 'decisive edge mask', await readAll(device, eMask, POINTS * 4), e.mask)
+    compare(out, 'decisive edge mask', await readAll(device, eMask, POINTS * 4), e.mask.map((v) => 3 | (3 << 13) | ((32 - Math.clz32(v)) << 28)))
     compare(out, 'decisive edge cells', await readAll(device, eCells, 2 * 32400 * 4), e.cells)
     // the noise's gains and rbest in the bands, then okKeys and ranks
     const gainsB = keep(storage(device, 64)), rb = keep(storage(device, POINTS * 4))

@@ -111,6 +111,7 @@ const PLANTS: Record<string, { kernel: Kernel } & Plant> = {
   // (pin1, step 5) pairs.wgsl, identity.wgsl and interval.wgsl, and the twins in arithmetic.wgsl
   'pairs-quotient': { kernel: 'pairs', file: 'pairs.wgsl', from: 'divCR(pmul(r, r, z), padd(1.0, pmul(q, q, z), z), z)', to: '(pmul(r, r, z) / padd(1.0, pmul(q, q, z), z))' },
   'pairs-energy-fused': { kernel: 'pairs', file: 'pairs.wgsl', from: 'divCR(pmul(r, r, z), padd(1.0, pmul(q, q, z), z), z)', to: 'divCR(pmul(r, r, z), fma(q, q, 1.0), z)' },
+  'pairs-inside': { kernel: 'pairs', file: 'pairs.wgsl', from: 'proof >> (13u + slot)', to: 'proof >> (14u + slot)' },
   'pairs-interior-mean': { kernel: 'pairs', file: 'pairs.wgsl', from: 'divOdd(s.x, 9u)', to: 'divOdd(s.x, 8u)' },
   'pairs-mean': { kernel: 'pairs', file: 'pairs.wgsl', from: 'divOdd(s.x, h * select(3u, 2u, left))', to: '(s.x / f32(h * select(3u, 2u, left)))' },
   'pairs-order': {
@@ -184,6 +185,7 @@ onBoth('the pinned kernels\' words', (power) => {
     expect(r.uncaptured).toEqual([])
     expect(r.words).toBeGreaterThan(LEAST[kernel])
     expect({ apart: r.apart, first: r.first }).toEqual({ apart: 0, first: [] })
+    if (kernel === 'pairs') expect(r.stages['matches before pruning']).toMatchObject({ words: 960 * 540, apart: 0 })
     if (kernel === 'fft') expect(r.stages.scaleColumns).toMatchObject({ words: 2 * 270 * 18 * 2, apart: 0 })
     if (kernel === 'align') {
       for (const model of ['translation', 'similarity']) {

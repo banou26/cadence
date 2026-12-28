@@ -2432,6 +2432,11 @@ these verified planes only when the read is complete. Release all of them
 on every exit. Preserve the normal packet path when the interval does not
 fit. A second search cannot set the price of an ordinary shot.
 
+Each background decode receives one transferable copy of the compressed
+bytes in its job. Preserve packet order, key flags and the exact visible
+range of each packet, including any leading pictures. The original packets
+remain available in the input window for seeks, display and later checks.
+
 The background decoders prepare two key frame groups while the scan checks a shot. Each holds only a few finished
 pictures, 16 at 1080p in 10 bits, and groups are often longer. So the second decoder waits most of the time. For as long
 as the current shot leaves the window room, lend each decoder up to 32 more of its buffers, or 192 MiB of larger ones.

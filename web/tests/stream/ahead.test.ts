@@ -352,3 +352,36 @@ it('can use the direct decoder if the browser cannot start nested workers', () =
   expect(start).toHaveBeenCalledOnce()
   ahead.close()
 })
+
+it('transfers an exact packed copy to each decoder without detaching packets shared across an open group', () => {
+  const s = init()
+  const samples = s.groups.flatMap((g) => g.samples)
+  for (const p of samples) p.data = Uint8Array.of(99, p.n, 17, 29, 88).subarray(1, 2 + p.n % 3)
+  const before = samples.map((p) => [...p.data])
+  type Packet = Extract<Command, { type: 'decode' }>['packets'][number]
+  const jobs: { packets: Packet[], buffers: Transferable[], detached: boolean }[] = []
+  const spawn = () => ({
+    terminate() {},
+    postMessage(message: Command, buffers: Transferable[] = []) {
+      const copy = structuredClone(message, { transfer: buffers })
+      if (message.type !== 'decode' || copy.type !== 'decode') return
+      const detached = message.packets.every((p) => !p.data.buffer.byteLength)
+      jobs.push({ packets: copy.packets, buffers, detached })
+    },
+  }) as unknown as Worker
+  const ahead = decodeAhead(s, spawn, 2)
+  try {
+    ahead.advance(6)
+    expect(jobs).toHaveLength(2)
+    for (const [i, { packets, buffers, detached }] of jobs.entries()) {
+      const required = samples.slice(6, i === 0 ? 12 : 16)
+      expect(buffers).toHaveLength(1)
+      expect(detached).toBe(true)
+      expect(new Set(packets.map((p) => p.data.buffer)).size).toBe(1)
+      expect(packets[0]!.data.buffer.byteLength).toBe(required.reduce((n, p) => n + p.data.length, 0))
+      const words = (p: Packet) => [p.n, p.key, ...p.data]
+      expect(packets.map(words)).toEqual(required.map(words))
+    }
+    expect(samples.map((p) => [...p.data])).toEqual(before)
+  } finally { ahead.close() }
+})

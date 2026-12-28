@@ -145,7 +145,17 @@ const jobFor = (decoder: Decoder, request: Extract<Command, { type: 'decode' }>,
     notify()
   }
   worker.onerror = worker.onmessageerror = () => fail('The background video decoder could not run.')
-  worker.postMessage(request)
+  // The window keeps the original packets. Transfer their payload once
+  // so the recipient can read every packet as a view of the same buffer.
+  const packed = new Uint8Array(request.packets.reduce((n, p) => n + p.data.byteLength, 0))
+  let offset = 0
+  const packets = request.packets.map(({ n, key, data }) => {
+    const copy = new Uint8Array(packed.buffer, offset, data.byteLength)
+    copy.set(data)
+    offset += data.byteLength
+    return { n, key, data: copy }
+  })
+  worker.postMessage({ ...request, packets }, [packed.buffer])
   const reader: Readers = (feed, { gate }) => {
     const range: FrameReader['range'] = async (a, b, take) => {
       signal.throwIfAborted()

@@ -1461,9 +1461,14 @@ the results in the order of the seeds. A chain that is kept takes its
 candidates, and whatever had asked about one of them starts again. So the
 chains are those of one seed after the other. Their questions leave once the
 worker has nothing else to do, each chain's in a submission of its own, and
-share a wait within the limits below. A region that a leaving read still
-needs goes back to the pool after it has left. Keep the counts of the search
-until the last regions made of them have been submitted.
+share a wait within the limits below. Consult playback before each submission,
+and again each time that it held one back. Send nothing for chains that ended
+meanwhile: the shot can have been given up, and its buffers with it. A region
+that a leaving read still needs goes back to the pool after it has left. Write
+a grid of the host only into a buffer that no queued pass reads. What the
+chains queue without a question leaves with the next one, or at 128 matrices.
+Keep the counts of the search until the last regions made of them have been
+submitted.
 
 A chain counts only with its least number of moves, usually three. End a follow
 once it has fewer and no pair still in reach, on either side, has a free candidate
@@ -1629,15 +1634,16 @@ Within one submission and iteration, independent quarters can share a dispatch. 
 keeps its own row of 128 partial sums. The solve reads every block in the same order,
 including when the submission ends partway through that row.
 
-If the first job's sums span submissions, finish them before using
-their cost for later jobs. A short final quarter must never
-lower the cost of an earlier one in the same chunk. Allow at least one
-timer tick per measured unit. Once the device qualifies for grouping,
-allow a first pair at the current cost even if the median is lower.
-In live analysis, limit the estimated work combined into one alignment
-submission to 12 ms, as for the scout and frame checks. Keep the
-ordinary limit for reference measurements. A single unmeasured or
-expensive unit can still take longer.
+If the first job's sums span submissions, finish them before using their cost
+for later jobs of the chunk. Submissions that share a wait can run on into
+later chunks. There every quarter counts as the slowest full one measured at
+this level. A short final quarter must never lower the cost of an earlier one
+in the same chunk. Allow at least one timer tick per measured unit. Once the
+device qualifies for grouping, allow a first pair at the current cost even if
+the median is lower. In live analysis, limit the estimated work combined into
+one alignment submission to 12 ms, as for the scout and frame checks. Keep the
+ordinary limit for reference measurements. A single unmeasured or expensive
+unit can still take longer.
 
 A quarter over 1 ms still has its own submission. On a device with
 timestamp queries, a series of such submissions can share the wait for
@@ -1660,11 +1666,19 @@ since the others waited behind it.
 
 Combined submissions share waits too, in the evidence, in the alignments
 across the chunks of a call and in the questions of the chains. Their
-estimates count a tick per piece, up to 20 times what the work takes on a
-fast device. So correct them by what the last submissions took of their
-estimates: the worst of those, or half of the correction before if that is
-more. Wait for the first one. A piece on its own always counts at least its
-estimate, the most it took. Without timestamps wait for every one.
+estimates count a tick per piece, up to 20 times what the work takes on a fast
+device. So price them by what the last submissions took of their estimates:
+the worst of those, or half of the price before if that is more. Wait for the
+first one. The alignments keep their price from call to call. A piece on its
+own always counts at least its estimate, the most it took. Without timestamps
+wait for every one.
+
+By these prices 12 ms is no bound. A price learnt on few points is too low
+for the next submissions, which can hold a hundred times as many. So their
+estimates may not come to more than 48 ms together, whatever the price. More
+waits in the queue only where pieces take longer than they were measured to,
+beside other work on the device. The chains' questions have no estimate in
+milliseconds, only a price for each slot. At most four of them share a wait.
 
 Which bands of other frames an output's edge check compares follows from the
 filled pixels that the device counts. Most can be told from the motion: at
@@ -1676,16 +1690,17 @@ take no word of those that no output was filled from.
 
 Outside its measured moves a track is followed pair by pair, with up to two
 alignments, two votes and a search for the free points. Where the device
-combines work and the last such submission says that all of it takes at most
-12 ms, make one submission of it and read it once. Between the alignments
-stands a decision: the motion of the half-size pictures starts the full-size
-one only if it moves no corner more than 2 px off the prediction. The device
-repeats it, and the doubling of that motion, in integer arithmetic on the
-bits of the doubles, and gives the measured motion to the votes. The host
-still takes every decision itself. It uses an answer only if that was measured
-for the very words it now asks about: the pair, the region, the model, the
-matrices to the sign of a zero, and for a search the other tracks. For
-anything else it asks as without it. The step cannot change a result.
+combines work, make one submission of it and read it once, if the last such
+submission says that all of it takes at most 12 ms and the alignments are
+estimated at 48 ms at most. Between the alignments stands a decision: the
+motion of the half-size pictures starts the full-size one only if it moves no
+corner more than 2 px off the prediction. The device repeats it, and the
+doubling of that motion, in integer arithmetic on the bits of the doubles, and
+gives the measured motion to the votes. The host still takes every decision
+itself. It uses an answer only if that was measured for the very words it now
+asks about: the pair, the region, the model, the matrices to the sign of a
+zero, and for a search the other tracks. For anything else it asks as without
+it. The step cannot change a result.
 
 When the point count is known, the remaining empty quarters of a job
 can finish with its last occupied quarter. They still write all their zero sums. A new

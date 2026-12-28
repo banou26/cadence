@@ -13143,27 +13143,33 @@ possible camera move would spare half of the exact reads, or two thirds if the l
 
 ## Half the waits between the search and the decision, 28 December 2026
 
-After the search of a shot the worker asks the card one short question after another, and each time waits to hear of it. The 37
-clips of `tests/stream/scenes.ts` were decided by alpha.18 and by this version in turns, every submission and every wait counted.
-A trip is a submission made while nothing sent before was open: the card stood idle until the worker had heard and answered.
+After the search of a shot the worker asks the card one short question after another, and each time waits to hear of it. The
+37 clips of `tests/stream/scenes.ts` were decided by alpha.18 and by this version in turns, every submission and every wait
+counted. 36 of them count: `long-credits` ends before its chains. A trip is a submission made while nothing sent before was
+open: the card stood idle until the worker had heard and answered.
 
-| | Mac, 37 clips | now | RTX 5090, 12 clips | now | small AMD chip, 6 clips | now |
+| | Mac, 36 clips | now | RTX 5090, 12 clips | now | small AMD chip, 6 clips | now |
 | --- | --- | --- | --- | --- | --- | --- |
-| chains | 12,182 | 3,073 | 4,474 | 961 | 2,560 | 2,246 |
-| which pixels a chain owns | 164 | 158 | 42 | 42 | 80 | 80 |
-| tracks | 21,228 | 7,672 | 2,987 | 1,074 | 4,656 | 3,723 |
-| secondary tracks | 3,583 | 1,380 | 253 | 73 | 43 | 36 |
-| order | 5,157 | 2,455 | 933 | 620 | 946 | 949 |
-| picture checks | 15,367 | 12,004 | 842 | 809 | 5,158 | 5,175 |
+| chains | 12,118 | 2,585 | 4,474 | 961 | 2,560 | 2,246 |
+| which pixels a chain owns | 152 | 146 | 42 | 42 | 80 | 80 |
+| tracks | 22,242 | 7,819 | 2,987 | 1,074 | 4,656 | 3,723 |
+| secondary tracks | 3,503 | 1,426 | 253 | 73 | 43 | 36 |
+| order | 3,939 | 2,293 | 933 | 620 | 946 | 949 |
+| picture checks | 15,822 | 12,779 | 842 | 809 | 5,158 | 5,175 |
 | pictures read again | 198 | 198 | 34 | 34 | 12 | 12 |
-| all waits | 57,880 | 26,941 | 9,566 | 3,614 | 13,455 | 12,221 |
-| trips | 56,894 | 26,796 | 9,566 | 3,596 | 9,481 | 8,063 |
-| submissions | 75,308 | 60,696 | 11,770 | 9,901 | 20,590 | 18,709 |
-| seconds, search to decision | 210 | 186 | 64 | 45 | 83 | 82 |
+| all waits | 57,975 | 27,247 | 9,566 | 3,614 | 13,455 | 12,221 |
+| trips | 57,790 | 26,134 | 9,566 | 3,596 | 9,481 | 8,063 |
+| submissions | 76,701 | 60,016 | 11,770 | 9,901 | 20,590 | 18,709 |
+| seconds, search to decision | 216 | 172 | 64 | 45 | 83 | 82 |
 
-The Mac ran Chromium at a load of 11 to 26, banou-pc Chrome at 84 to 135 on the RTX 5090 and at 51 to 80 on the small chip.
-Every clip starts a new page, which sends its first pieces one by one to price them: a third of what the picture checks still
-wait for on the RTX 5090.
+The Mac ran Chromium at a load of 4 to 18, banou-pc Chrome at 84 to 135 on the RTX 5090 and at 51 to 80 on the small chip.
+The columns of banou-pc were counted before the second limit of the queue (below). By a replay of 15 clips it costs 1.6
+percent more waits on the RTX 5090. Every clip starts a new page, which sends its first pieces one by one to price them: a
+third of what the picture checks still wait for on the RTX 5090.
+
+The half is one of the total. 15 of the 36 clips keep more than half of their waits on the Mac, `zoom-repeat` 73 percent.
+After a stall of the card the picture checks go piece by piece for a while, as before: `slime-ease` once had 1,433 waits for
+alpha.18's 892, and in four more turns 397 to 444 for 817 to 986.
 
 The small chip takes every piece of work by itself. Most of its waits hold the queue to 12 ms, its time goes into the work,
 and 9 percent fewer waits save nothing there. A Radeon 890M that other work kept busy waited 16 percent less often on two
@@ -13173,7 +13179,9 @@ on, 14,861 only the time a submission took, to price the next one, and 770 the w
 **Submissions behind one another.** The estimate of a combined submission counts a step of Chrome's clock (0.066 ms) for each
 piece, up to 20 times what the work takes on a fast card. By the estimates alone no two of them fit into the 12 ms that a
 drawn picture may wait. So they are priced by what the last ones took of their estimates (`flightOf` in
-[measure.ts](src/link/measure.ts)). A piece on its own counts in full, since it is estimated at the most it took.
+[measure.ts](src/link/measure.ts)). A piece on its own counts in full, since it is estimated at the most it took. A price can
+be wrong: pairs in which the motion covers little have 1,000 points, and the next ones 130 times as many. So the estimates of
+what waits together stay within 48 ms as well, whatever the price: four submissions at the limit of a single one.
 
 **Chains.** A read of 32 slots took the pairs of up to four paths along, and most of them went elsewhere. Now it counts how
 often each state followed the two before it in this shot and takes the likeliest steps first, on whatever path they lie. Four
@@ -13206,17 +13214,33 @@ along with the batch. On nine clips 26 of 981 second trips are left, with 63 of 
 where the card refuses a frame at the edge: 50 of 248 on the reference shot 1903-0, 1 percent of its card time. The bands of
 the batch before foretell nothing, those of the four before leave a quarter of the trips at three times the bands.
 
-**The same results.** All 37 clips give the same words at every stage, and the same decisions, shares and held pictures, in
+**The same results.** All clips give the same words at every stage, and the same decisions, shares and held pictures, in
 Chromium and WebKit on the Mac and in Chrome on both cards of banou-pc. The stages do not hold what each output of the
 picture checks read, so that was compared by itself on the Mac: 8,696 outputs with 73,861 edge pieces in Chromium and 1,809
 with 29,378 in WebKit, all the same. The comparison does see a difference: with one vote answered from the other one's words
 3 of 6 clips differed from that very stage on, with a follow that kept what it had asked about a candidate taken meanwhile 4
 of 6, and each time one of them was decided otherwise.
 
-**The queue.** The limit of 12 ms is one of prices, as before. In the chains, the tracks and the order the card really held
-more than that at once in 201 of 12,988 waits on the Mac (alpha.18: 15 of 40,504), in 8 of 900 on the RTX 5090 beside much
-other work (1 of 3,087), and in 166 of 5,641 on the small chip (236 of 8,205). It was over 24 ms in 4 (2), 1 (0) and 5 (2) of
-them.
+**The queue.** 12 ms is a limit of prices, not a bound. With it alone a made-up card on which the first chunks of a call hold
+1,000 points and the others all of them had 74 to 110 ms of work in its queue, in 16 submissions behind a cheap one
+(alpha.18: 7 to 10), and a real clip 47 ms. With the second limit it is 19 to 38 ms there. What it bounds is the estimate,
+each piece at what it was measured to take and a step of the clock, so more waits only where pieces take longer than
+measured, beside other programs on the card. In the 36 clips the card held over 12 ms in 94 of 12,165 waits of the chains,
+the tracks and the order (alpha.18: 10 of 40,407), over 24 ms in 2 (0). The most were 24 ms in the tracks and 28 in the
+order, where seven submissions took twice their estimate. By a replay of 15 clips the limit costs half a percent more waits
+on the Mac. With one of 36 ms 204 of 2,370 steps of a track could no longer leave as one, and one of 24 ms costs 7 percent
+more waits. The chains' questions have only the price of their slots, and at most four of them share a wait: 24 ms at most,
+in two of which one took 21.
+
+**A shot given up meanwhile.** A shared read of the chains can wait for a picture to be drawn while a chain beside it reads
+its regions. When the shot is given up then, that chain hears of it first, all of them end, and the card's buffers go. The
+read left all the same, on buffers that were gone, which the page takes for a broken card: it showed the original video and
+tried again after 10 seconds. With the moment chosen in a real player that happened on 5 of 5 clips. Now the player is asked
+again after such a wait, and nothing leaves once the chains of a read are over: 18 shots given up at that moment on the same
+clips, no error. On a made-up card none of 157 used a buffer after its end, before the repair 129 of 157. A region that the
+host fills now takes a buffer that no queued pass reads. Until then it first sent what was queued, without asking, up to 20
+times in a row. And what the chains queue without a question leaves at 128 matrices: 1,024 candidates in a row that led
+nowhere had filled the buffer and ended the analysis.
 
 **Looked at and left.** Eight seeds at once save another 1.3 percent of the old waits on the Mac and 2.3 on the RTX 5090, for
 twice the regions in memory. Both ways of a follow at once save 4 percent of the chains' reads. The two alignments of a found
@@ -13241,11 +13265,14 @@ end. Before is alpha.18. Milliseconds of card time a picture of the film, the sa
 | a converted shot | 44 | 42 | 279 | 218 |
 | no moving track | 21 | 16 | 97 | 68 |
 
-The AMD chip is the two unit Radeon of the desktop's processor, with 25 of the shots. Both machines had other work (load 10 to 33 and 19
-to 77), and neither card has a fixed clock. The passes that nobody touched took 1.07 times as long in the turns after the change on Apple
-and 0.95 on AMD. By their clock the work itself went to 0.83 and 0.78 of what it was. Three such mixes on Apple gave 0.80, 0.87 and 0.81.
+The AMD chip is the two unit Radeon of the desktop's processor, with 25 of the shots. Both machines had other work (load 10 to 33 and 19 to
+77), and neither card has a fixed clock. The passes that nobody touched took 1.07 times as long in the turns after the change on Apple and
+0.95 on AMD. By their clock the work itself went to 0.83 and 0.78 of what it was. Three such mixes on Apple gave 0.80, 0.87 and 0.81. AMD's
+0.73 in the table says too much: each shot ran once a side there, alpha.18 at loads of 58 to 77 and this version at 19 to 55. Eleven shots
+in four turns (old, new, new, old, load 49 to 97) gave 0.77, and 0.75 by the untouched passes.
 
-Every changed pass gives the same bits as before. Three kinds of work went.
+Every changed pass gives the same bits as before, on each card and in each browser that it ran in. The sums of an alignment did so in
+Firefox on a Mac only after a repair (below). Three kinds of work went.
 
 **Reads far apart.** The lanes of a group run in step. Where each walks along a row or a column of its own, what they read at one moment
 lies far apart, and each pushes the others' neighbours out of the cache.
@@ -13266,8 +13293,8 @@ lies far apart, and each pushes the others' neighbours out of the cache.
   picture could still change the answer.
 - A chain counts only with three moves, and a quarter of all steps were taken for chains that could no longer come to three: no pair in
   reach had a free candidate near the expected motion. A follow now ends there. On the 75 shots 30,964 steps became 23,021 and 104,600
-  waits for the card 100,000. The records of refused chains are shorter, and `tools/stages-compare.ts` leaves out what they no longer
-  hold.
+  waits for the card 100,000. The records of refused chains are shorter: `tools/stages-compare.ts` holds them to the steps that both
+  versions took.
 - The ownership of a chain under half of the least support was measured, though no such chain is ever solved: 6,448 readings became 4,003.
 
 **Exact ends in floats.** The correctly rounded quotient and root ended by weighing candidates in pairs of floats or of words. Their start
@@ -13275,16 +13302,29 @@ lies at most two units of the last place from the quotient and one from the root
 (`tools/pinned-proofs.ts`). So the remainder fits 32 bits although both of its terms wrap, and it says how far to move.
 
 **What to know before the next change of this kind.** Metal regroups ordinary additions of vectors: a detail pass with four pixels a lane
-gave other bits in 1,237,130 of 1,966,080 words until each sum was pinned. AMD's compiler fused the column's sum of an alignment in
-another order when the residual and the weight were made after the block's memory, so they are made beside the reading. A pass that is
-faster alone on Apple can gain nothing in the player, and one run says little there: the same shot took 0.6 to 1.35 times as long from one
-turn to the next.
+gave other bits in 1,237,130 of 1,966,080 words until each sum was pinned. A pass that is faster alone on Apple can gain nothing in the
+player, and one run says little there: the same shot took 0.6 to 1.35 times as long from one turn to the next.
+
+The sums of an alignment are not pinned, so their last bits are those of the order in which a compiler fuses them, and that depends on the
+form of the shader. AMD's compiler took another one when the residual and the weight were made after the block's memory. Firefox on a Mac
+did when the terms were made in a function of their own, and nobody had looked there: 15,113 of 16,704 words were not alpha.18's, the
+tracks of every shot came out a little different, and `wistoria-turn` went another way. With each term made beside its reading, inside the
+entry point, all words are alpha.18's in Firefox, Chromium and WebKit on the Mac and in Chrome on both cards of banou-pc, in the same time
+(four alignments on AMD 35.1 ms before, 17.4 with the function, 17.2 now). The kernels' test holds the shader to the form that adds each
+term as soon as it is made, and runs in that Firefox as well (`CADENCE_ENGINE=firefox`). Run it there after every change of a shader that
+is not pinned.
 
 **The proof.** Each stage of real shots gives what it gives with alpha.18, every decision, matrix, count and held output: 75 shots in
 Chromium on the Mac, 16 of them converted, 14 in WebKit, 25 on the small AMD chip and 14 on the RTX 5090. Only the lists of refused chains
 are shorter. One of the 75 counts its pictures from 96 further on in some runs, with either version, and is the same once that is taken
 off. In a copy whose transforms add two terms in another order, the same comparison refused four shots of four. The kernels' tests, which
-hold each pass against the same arithmetic in doubles, agree on all three cards and in WebKit.
+hold each pass against the same arithmetic in doubles, agree on all three cards, in WebKit and in Firefox on the Mac.
+
+**Both changes together.** With the repairs of both, the 37 clips of `tests/stream/scenes.ts` give what they give with alpha.18 at every
+stage in Chromium on the Mac (1,642 values, 30 of the clips converted), and so do 32 of them in Firefox there (1,422 values, 26 converted).
+Each refused chain is a beginning of the old one, step by step with its votes. The comparison can fail: it names every one of 36 records in
+which one vote of a refused chain was changed by 0.001, and a player that kept what a follow had asked about a candidate taken meanwhile on
+4 of 6 clips. The tests against the reference's recorded cases pass on the RTX 5090.
 
 **Left out,** with the share of the mix it could save, or its time against the old one:
 

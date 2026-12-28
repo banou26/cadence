@@ -436,6 +436,15 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
     if (!rows.has(key)) rows.set(key, uniform(device, lumaParams(row, kind.native)))
     return rows.get(key)!
   }
+  // The next wait may belong to a newer display request. Check the shot again
+  // after each wait, including waits inside a cached range.
+  let linking: (() => boolean) | undefined
+  const pace = (): Promise<void> | undefined => {
+    if (!linking) return gate()
+    if (!linking()) throw LEFT
+    return gate()?.then(pace)
+  }
+  const held = () => pace() ?? Promise.resolve()
   // what the source's frame on the card is wanted for: its float32 luma (second read), its bytes (third)
   let sink: ((n: number, rgba: GPUBuffer, kind: Kind) => void) | undefined
   // A fourth read given up closes its source at once. The next read opens another.
@@ -443,7 +452,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
   const openSource = async () => {
     const me = {} as { src: FrameSource }
     me.src = await frameSource(g, feed, {
-      gate, native, luma: options.direct ? 'float32' : undefined, spareLuma32: options.spare?.luma,
+      gate: pace, native, luma: options.direct ? 'float32' : undefined, spareLuma32: options.spare?.luma,
       onCard: (n, rgba, kind) => { if (live === me) sink?.(n, rgba, kind) },
     })
     live = me
@@ -454,14 +463,6 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
   const unit = lumaPipe && storage(device, UNIT)
   const { costs, alignments, perRow, packer } = options.timing ?? timingFor()
   let longestGpu = 0
-  // (wire3, the review of 5c6c457, 7 and 9) what every submit of the cards waits on: the player's word; and the
-  // shot's `gone`, asked there and before each read: true ends its linking at once
-  let gone: () => boolean = () => false
-  const pace = () => {
-    if (gone()) throw LEFT
-    return gate()
-  }
-  const held = () => pace() ?? Promise.resolve()
 
   /** (wire3, cut 2) a frame's float32 luma (`_measure`'s, src/wgsl/luma32.wgsl) from its RGBA on the card, in a submit
    * of its own made at once (the source writes its next frame over `rgba` after) */
@@ -484,9 +485,10 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
     const mode = each === 'float32' ? 'float32' : luma ? undefined : 'card'
     sink = each === 'float32' ? undefined : (n, rgba, kind) => each(n - a, rgba, kind)
     try {
+      const reader = await source()
       for (let x = a; x <= b; x += CHUNK) {
         await held()
-        const got = await (await source()).range(x, Math.min(b, x + CHUNK - 1), mode)
+        const got = await reader.range(x, Math.min(b, x + CHUNK - 1), mode)
         took?.(got.ms)
         if (got.verdict === 'refused') return false
         luma?.push(...got.luma)
@@ -506,8 +508,8 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
    * `kept`: borrow both precisions from the first read. With 'float32' the caller has released that read and reserved
    * room for just the full precision frames. */
   const judge = async (a: number, b: number, base: number, s: Scouted, wanted: () => boolean = () => true, kept?: Kept | 'float32', ask?: GateAsk): Promise<Shadowed> => {
-    gone = () => !wanted()
-    const { value: got, thrown, errors } = await caught(g, () => linked(a, b, base, s, kept)).finally(() => { gone = () => false })
+    linking = wanted
+    const { value: got, thrown, errors } = await caught(g, () => linked(a, b, base, s, kept)).finally(() => { linking = undefined })
     if (errors.length) {
       return { a, b, stage: 'failed', reason: `could not run: ${errors[0]!.split('\n')[0]}`, tracks: [], ms: got?.ms ?? { cells: 0, read2: 0, chains: 0, tracks: 0, read3: 0, order: 0 }, frames: got?.frames ?? { read2: 0, read3: 0, kept: 0 }, longestGpu, paced: got?.paced ?? { submits: 0, paced: 0 } }
     }

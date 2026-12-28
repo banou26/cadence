@@ -292,9 +292,8 @@ export const cutsOn = async (g: Gpu, debug = false, source?: 'planes') => {
    * its small frame, luma, textured blocks, layout cells, transform and the pair it makes with frame n - 1. */
   const sendFrame = (n: number, input: Input) => {
     if (source && input.kind !== source) throw new Error('Expected a native cut writer.')
-    const s = free.pop()
+    const s = free.at(-1)
     if (s === undefined) throw new Error('the cut finder holds too many frames')
-    slotOf.set(n, s)
     if (input.kind === 'rgba') device.queue.writeBuffer(inputBuffer(), 0, input.bytes)
     else if (input.kind === 'card') {
       const copy = device.createCommandEncoder(), to = inputBuffer()
@@ -308,7 +307,7 @@ export const cutsOn = async (g: Gpu, debug = false, source?: 'planes') => {
     const before = slotOf.get(n - 1)
     const reads: [GPUBuffer, number, number][] = [[buf.info, s * INFO * 4, INFO * 4], ...resultReads()]
     if (debug) reads.push([buf.lumas, s * LUMA * 4, LUMA * 4], [buf.surface, 0, LUMA * 4], [buf.scores, 0, MOST * BLOCKS * 4])
-    sent.set(n, { paired: before !== undefined, answer: send('frame', (pass) => {
+    const answer = send('frame', (pass) => {
       if (input.kind === 'planes') input.encode(pass, buf.small, p)
       if (rgba) run(pass, pipes.smallRgba, p, 240 / 16, Math.ceil(270 / 16))
       if (input.kind === 'rgba16') run(pass, pipes.smallFull, p, 240 / 16, Math.ceil(270 / 16), undefined, input.buffer)
@@ -323,7 +322,11 @@ export const cutsOn = async (g: Gpu, debug = false, source?: 'planes') => {
       }
       forward(pass, s)
       if (before !== undefined) measure(pass, before, s, 0)
-    }, reads) })
+    }, reads)
+    // A native writer can throw synchronously. Only a submitted frame owns a slot.
+    free.pop()
+    slotOf.set(n, s)
+    sent.set(n, { paired: before !== undefined, answer })
   }
 
   const frame = async (n: number): Promise<Mask> => {

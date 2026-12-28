@@ -29,6 +29,29 @@ it('omits the RGBA table for native scans and rejects other inputs before taking
   writes.mockRestore()
 })
 
+it('keeps the slot and preceding frame when a native cut writer throws', async () => {
+  const { g, made } = recorder()
+  const scan = await cutsOn(g, false, 'planes')
+  const slots = new Set<GPUBuffer>()
+  const retry = () => scan.send(1, { kind: 'planes', encode: (_pass, _small, slot) => {
+    slots.add(slot)
+    throw new Error('interrupted upload')
+  } })
+  try {
+    scan.send(0, { kind: 'planes', encode: () => {} })
+    await scan.ops.frame(0)
+    for (let i = 0; i < 24; i++) expect(retry).toThrow('interrupted upload')
+    expect(scan.stats.submits).toBe(1)
+    scan.send(1, { kind: 'planes', encode: (_pass, _small, slot) => { slots.add(slot) } })
+    await scan.ops.frame(1)
+    expect(scan.last.measured).toBeDefined()
+    expect(slots.size).toBe(1)
+  } finally {
+    scan.destroy()
+  }
+  expect(made.filter((b) => !b.destroyed)).toEqual([])
+})
+
 it('takes the probe reader for the first native cut scan and closes it at the end', async () => {
   const { g } = recorder()
   const source = windowOf({

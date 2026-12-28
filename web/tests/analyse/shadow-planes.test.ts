@@ -217,6 +217,43 @@ const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 
   }
 }
 
+it.for([7, 24])('stops after %i linking pictures when playback takes the shot during a wait', async (stop) => {
+  const r = recorder()
+  Object.assign(r.device, { limits: { maxBufferSize: 1 << 26 } })
+  const count = 48, frames = planeWindow(4, 4 * count)
+  for (let i = 0; i < count; i++) frames.put(i, new Uint8Array(4).fill(i))
+  const feed = frames.source({ config: { codec: '' }, units: [], data: async () => new Uint8Array() }, 0, 0, count - 1)
+  const ranges: number[][] = []
+  const open = feed.planes!
+  feed.planes = (f, options) => {
+    const reader = open(f, options)
+    return { ...reader, range: (first, last, take, t) => {
+      ranges.push([first, last])
+      return reader.range(first, last, take, t)
+    } }
+  }
+  const shot: Scouted = {
+    n: count, verdict: 'goes on', pairs: [], stride: 1, waits: 0, submits: 0, awaited: 0, longestSubmit: 0,
+    ms: { wall: 0, gpu: {} }, noise: { tau: 0.02, stepped: false, picks: [], moves: [], gains: [], rounds: [] },
+  }
+  let wanted = true, waits = 0
+  mock.link.mockClear()
+  const shadow = await shadowOn(r.g, feed, () => {
+    if (mock.link.mock.calls.length < stop || waits === 2) return
+    return Promise.resolve().then(() => { if (++waits === 2) wanted = false })
+  }, { native: true, local: true, direct: true })
+  try {
+    const result = await shadow.judge(0, count - 1, 0, shot, () => wanted, 'float32')
+    expect(result.stage).toBe('left')
+    expect(waits).toBe(2)
+    expect(ranges).toEqual([[0, 23]])
+    expect(mock.link).toHaveBeenCalledTimes(stop)
+  } finally {
+    shadow.destroy()
+  }
+  expect(r.made.filter((b) => !b.destroyed)).toEqual([])
+})
+
 it('handles a queued seek before recording the next cached colour sample', async () => {
   let wanted = true
   const luma = vi.spyOn(stages, 'tapHashes').mockResolvedValue([])

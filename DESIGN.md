@@ -1109,6 +1109,13 @@ committed packets from that key and no uncertainty about 24 fps after
 a seek. These packets cover both 48-packet limits of the first read.
 Keep the normal lookahead requirement for scanning the group itself.
 
+Through 1080p the first scan may take the verified probe picture and
+continue with the same decoder. The group, configuration and timestamps
+of all submitted packets must still match. A reader can be claimed once.
+Release it on a different group, eviction, backgrounding, end or disposal.
+Keep the ordinary double read during the probe. Apply the scan's display
+priority and optional SIMD comparison only after the format is accepted.
+
 If the initial scan finds no graphics adapter, make one more request
 while the session is active and visible. The video can start while the
 browser restores graphics service. A second absence, a rejected request,
@@ -2459,15 +2466,6 @@ This covers a 168-frame section and two six-frame scan batches in 8-bit
 earlier 120-picture window, including the scan reserve and existing
 claims. A portable scan still has two 120-picture shares, each limited
 to 640 MiB. All limits use actual decoded bytes.
-
-While the cut detector finishes a batch, the sequential WebCodecs reader
-may verify up to six more pictures in the same scan range. Borrow space
-only if the whole next batch fits. Publish nothing to the scan or the
-display until requested, then deliver the verified prefix in order and
-return any unused slots immediately. Honour display priority before both
-reads and before handing over a waiting picture. A retry starts at the
-first missing picture. A closed reader discards all pending work.
-
 The scan reuses recent verified planes while checking a shot. When only the end of the shot
 fits, both decoders can reread the missing prefix and use the verified pictures for the rest.
 If display uploads free enough slots for the entire prefix, keep the verified pictures from

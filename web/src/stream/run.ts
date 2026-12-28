@@ -1,7 +1,8 @@
 import type { Gpu } from '../device.ts'
 import type { Shot } from '../record/index.ts'
 import type { Clock, DisplayColour, Input, Output, Picture } from './messages.ts'
-import type { Window } from './window.ts'
+import type { Group, Window } from './window.ts'
+import type { Feed, FrameReader } from '../source/decode.ts'
 import type { Portable } from './decoder.ts'
 import type { Claim, Retained } from './planes.ts'
 import type { Checked, PlaybackShot } from './selection.ts'
@@ -154,6 +155,25 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
   let display: Gpu | undefined
   let sampleAt = 0, samples = 0
   let ahead: ReturnType<typeof decodeAhead> | undefined
+  const opening = new AbortController()
+  let probed: { group: Group, reader: FrameReader } | undefined
+  const dropProbe = () => {
+    probed?.reader.close()
+    probed = undefined
+  }
+  const takeProbe = (group: Group, feed: Feed) => {
+    if (!probed) return
+    if (probed.group !== group) { dropProbe(); return }
+    try {
+      probed.reader.slide!(feed, 0)
+      const { reader } = probed
+      probed = undefined
+      return reader
+    } catch (error) {
+      dropProbe()
+      throw error
+    }
+  }
   let displayDecoder: (() => Worker) | undefined
   let painter: Painter | undefined
   let lastDisplay = 0
@@ -217,6 +237,8 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
   }
   const dispose = () => {
     closed = true
+    opening.abort()
+    dropProbe()
     deliver(current, true)
     hidden?.resolve()
     ahead?.close()
@@ -589,8 +611,14 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       }
       if (canTryNative && !preferred && !probeReady(s, initial)) return
       const checkNative = async () => {
-        const { feed, base } = feedOf(s, initial.first, initial.last)!
-        return !!await nativeFeed(feed, initial.first - base)
+        const { feed, base } = feedOf(s, initial.first, initial.last, !large)!
+        return !!await nativeFeed(feed, initial.first - base, opening.signal, large ? undefined : {
+          simd: !!decoderUrl, gate: () => hidden?.promise ?? urgent,
+          keep: (reader) => {
+            if (closed || hidden || clock.ended || !s.groups.includes(initial)) reader.close()
+            else probed = { group: initial, reader }
+          },
+        })
       }
       let portable: Portable | undefined
       // Large H.264 reads through WebCodecs can slow the video's audio clock
@@ -637,6 +665,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       analyst = await measureOn(scanning, s, {
         // Hosts that supply no WASM decoder can keep a JavaScript-only worker policy.
         simd: !portable && !!decoderUrl,
+        probe: takeProbe,
         active: () => !closed && !clock.ended,
         head: () => clock,
         yield: () => hidden?.promise ?? urgent,
@@ -728,6 +757,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         // The scan may already be waiting for more video, with nothing else to wake it during the pause.
         const pausing = !!analyst && !!message.paused && !clock.paused
         clock = message
+        if (clock.background || clock.ended) dropProbe()
         deliver(current)
         if (clock.background && !clock.ended) {
           if (!hidden) analyst?.pause()
@@ -750,6 +780,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
           append(stream, samples, message.type === 'end')
           if (message.type === 'fragment') post({ type: 'received', bytes: message.data.byteLength })
         }
+        if (probed && !stream.groups.includes(probed.group)) dropProbe()
         if (starting && stream.fromStart && stream.origin !== undefined) post({ type: 'origin', time: stream.origin })
         if (plans.length && plans[0]!.first < firstReadable(stream)) render()
         analyse()

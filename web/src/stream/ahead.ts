@@ -1,9 +1,8 @@
-import type { Borrower, Feed, FrameReader, Kind, ReadOptions, WritableFrame } from '../source/decode.ts'
-import type { Row } from '../source/host.ts'
+import type { Borrower, Feed, FrameReader, WritableFrame } from '../source/decode.ts'
 import type { planeWindow } from './planes.ts'
 import type { Group, Window } from './window.ts'
 
-import { readerLife, stages } from '../source/decode.ts'
+import { readerLife } from '../source/decode.ts'
 import { BT709 } from '../source/host.ts'
 import { ready } from './window.ts'
 
@@ -12,78 +11,6 @@ type Readers = NonNullable<Feed['planes']>
 type Frame = WritableFrame & { type: 'frame', n: number }
 type Decoder = Borrower & { worker: Worker }
 type Loans = Pick<ReturnType<typeof planeWindow>, 'lend' | 'lost'>
-
-/** Verify one native batch while the card finishes the preceding one. Only
- * the requested range can reach the cut finder, always in presentation order. */
-export const nativeAhead = (reader: FrameReader, through: () => number, count: number, loans: Loans,
-  gate?: ReadOptions['gate']): FrameReader => {
-  type Picture = WritableFrame & { n: number, row: Row, kind: Kind }
-  const decoder = { loan: 0 }
-  const spare: Uint8Array<ArrayBuffer>[] = []
-  let closed = false
-  const release = () => {
-    if (!decoder.loan) return
-    loans.lost(decoder, spare)
-    spare.length = 0
-  }
-  const prepare = (first: number) => {
-    const last = Math.min(first + count - 1, through())
-    if (last < first) return
-    const length = last - first + 1
-    spare.push(...loans.lend(decoder, length))
-    if (spare.length < length) return
-    const queue: Picture[] = []
-    const cost = stages()
-    let next = first, direct: Parameters<FrameReader['range']>[2] | undefined
-    const done = reader.range(first, last, async (n, bytes, row, kind, owner) => {
-      if (closed) return
-      if (n !== next++) throw new Error('Unexpected native scan picture.')
-      if (direct) return direct(n, bytes, row, kind, owner)
-      const data = spare.pop()
-      if (!data || bytes.length !== data.length || owner?.data !== bytes) throw new Error('Expected an exclusive frame buffer.')
-      queue.push({ n, row, kind, decoder, data: owner.data })
-      owner.data = data
-    }, cost)
-    // The next request observes a failure. A closed scan discards it.
-    void done.catch(() => {})
-    const finish: FrameReader['range'] = async (a, b, take, timing) => {
-      if (a !== first || b !== last) throw new Error('Native scan jumped over a pending batch.')
-      // Pictures can still arrive during a display wait. After the last
-      // one, return the loan and resume the reader's ordinary handoff.
-      while (queue.length) {
-        const picture = queue.shift()!
-        const wait = gate?.()
-        if (wait) await reader.untilClosed(wait)
-        if (closed) break
-        await reader.untilClosed(take(picture.n, picture.data, picture.row, picture.kind, picture))
-        if (picture.data.length) spare.push(picture.data)
-      }
-      direct = take
-      release()
-      const result = await reader.untilClosed(done)
-      if (timing) for (const key of ['decode', 'copy', 'check', 'frames', 'reads'] as const) timing[key] += cost[key]
-      return result
-    }
-    return finish
-  }
-  let pending: FrameReader['range'] | undefined
-  const range: FrameReader['range'] = async (first, last, take, timing) => {
-    const read = pending ?? reader.range
-    pending = undefined
-    const result = await read(first, last, take, timing)
-    if (!closed && result.verdict === 'frames') pending = prepare(last + 1)
-    if (!pending) release()
-    return result
-  }
-  const close = () => {
-    closed = true
-    reader.close()
-    pending = undefined
-    release()
-  }
-  return { ...reader, range, close }
-}
-
 export type Decoded = Frame | { type: 'error', reason: string }
 export type Command =
   | { type: 'decode', first: number, last: number, base: number, packets: Packet[] }

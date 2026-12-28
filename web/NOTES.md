@@ -13715,3 +13715,22 @@ to 19122016 bytes. Sharing the display buffer saves 33177600 bytes at
 1080p and 132710400 at UHD. Display bytes and 16-bit colour values
 matched for all 180 outputs, another 105 at 853 by 479 and 20 at UHD.
 These measurements exclude analysis, decoding and the upload to history.
+
+## Use the first verified picture in the scan, 29 December 2026
+
+A native reader opened for the format check used to close without
+contributing a picture. On a 168-picture AVC fixture in Chromium 151,
+keeping this reader took one decoder and 182 packet submissions instead
+of two and 197. The upload was intercepted. All 168 pictures still
+matched. Hiding the page before the scan released the reader. A second
+read that differed forced a retry. Stopping or refusing the probe
+delivered no unverified picture.
+
+An extra batch of six verified pictures in advance of the cut detector
+did not show a consistent gain for complete decisions on either machine.
+Over 24 paired runs per machine the median saving on the M6 was 0.28%,
+and the busy desktop took 2.53% longer. In sixteen balanced trials on
+the Radeon, adding that batch to the reused reader saved a paired median
+of 15 ms on the scan (ten wins). We dropped the extra batch and its
+buffer loans. Reusing the reader alone saved a paired median 28 ms on
+the first six pictures in that test (thirteen wins).

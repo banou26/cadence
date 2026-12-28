@@ -217,12 +217,7 @@ const stampIndex = (feed: Feed) => {
   return index
 }
 
-/** The decoding half of the frame source, for one stream: `range` decodes frames first .. last in order from the key
- * frame before, reads each whole by VideoFrame.copyTo as RGBA (or native I420 when requested), proves it by the check,
- * and hands each frame that passed to `take` (its bytes are the reader's again once `take` resolves). Ranges asked in order carry the decode on; any
- * other is a seek, made on a new decoder. Every VideoFrame is closed on every path, and a decoder replaced is closed.
- * `close` ends the reader for good, interrupting pending reads with AbortError even if the file or decoder stalls. */
-export const frameReader = (feed: Feed, options: ReadOptions = {}, layout: 'rgba' | 'i420' = 'rgba') => {
+const makeReader = (feed: Feed, options: ReadOptions = {}, layout: 'rgba' | 'i420' = 'rgba') => {
   const { signal, untilClosed, abort } = readerLife()
   let index = keyIndex(feed), times = stampIndex(feed)
   const keyBefore = (n: number) => index.keyBefore(n)
@@ -240,6 +235,7 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}, layout: 'rgba
     second = new Uint8Array(size)
   }
   const spare: Uint8Array<ArrayBuffer>[] = []
+  let probed: Pending | undefined
   const fresh8 = () => spare.pop() ?? new Uint8Array(size)
 
   // the decoder, its queue of frames out, and where its feed stands
@@ -289,6 +285,7 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}, layout: 'rgba
   /** Continue between ranges on the same stream. Both windows start at a group boundary. */
   const slide = (more: Feed, removed: number) => {
     signal.throwIfAborted()
+    if (probed && removed) throw new Error('The verified first picture left the window.')
     checkSlide(feed, more, removed, next)
     index = keyIndex(more)
     times = stampIndex(more)
@@ -352,7 +349,7 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}, layout: 'rgba
         await accept(h)
         delivered++
       } else reject(h.n)
-      if (!h.borrowed) spare.push(h.data)
+      if (!h.borrowed && probed !== h) spare.push(h.data)
     }
     const handle = async (frame: VideoFrame) => {
       const n = times && frame.timestamp !== WARM ? times.get(frame.timestamp) : frame.timestamp
@@ -478,9 +475,38 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}, layout: 'rgba
     for (const n of wanted) reject(n)
   }
 
+  // The format probe gets one attempt with ordinary destinations. Only
+  // after it passes can the live scan use its own gate and SIMD slots.
+  const probe = async (first: number, live?: Pick<ReadOptions, 'gate' | 'simd'>) => {
+    signal.throwIfAborted()
+    if (used || probed) throw new Error('Cannot probe an active decoder.')
+    await decodePass([first], false, false, async (p) => { probed = p }, () => {}, stages())
+    signal.throwIfAborted()
+    if (!probed) return false
+    if (live) {
+      options = { ...options, gate: live.gate }
+      if (live.simd) {
+        verifier = planeCheck(size)
+        second = verifier?.second ?? second
+      }
+    }
+    return true
+  }
+
   /** Frames first .. last, each that passed handed to `take` in order of its retries (frame order within a pass). */
   const range = async (first: number, last: number, take: (n: number, rgba: Uint8Array, row: Row, kind: Kind, slot?: WritableFrame) => Promise<void>, t: Stages = stages()): Promise<Read> => {
     signal.throwIfAborted()
+    if (probed) {
+      const p = probed
+      if (first !== p.n || first > last) throw new Error('Unexpected start of a verified scan.')
+      const wait = options.gate?.()
+      if (wait) await untilClosed(wait)
+      signal.throwIfAborted()
+      probed = undefined
+      await untilClosed(take(first, p.data, p.row, p.kind, p))
+      first++
+      spare.push(p.data)
+    }
     const rejected: number[] = []
     const final = new Set<number>()
     let todo = Array.from({ length: last - first + 1 }, (_, k) => first + k)
@@ -502,12 +528,23 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}, layout: 'rgba
   }
 
   const close = () => {
+    probed = undefined
     abort()
     poke()
     for (const f of queue.splice(0)) f.close()
     if (decoder.state !== 'closed') decoder.close()
   }
 
+  return { range, close, untilClosed, slide, probe }
+}
+
+/** The decoding half of the frame source, for one stream: `range` decodes frames first .. last in order from the key
+ * frame before, reads each whole by VideoFrame.copyTo as RGBA (or native I420 when requested), proves it by the check,
+ * and hands each frame that passed to `take` (its bytes are the reader's again once `take` resolves). Ranges asked in order carry the decode on; any
+ * other is a seek, made on a new decoder. Every VideoFrame is closed on every path, and a decoder replaced is closed.
+ * `close` ends the reader for good, interrupting pending reads with AbortError even if the file or decoder stalls. */
+export const frameReader = (...args: Parameters<typeof makeReader>) => {
+  const { range, close, untilClosed, slide } = makeReader(...args)
   return { range, close, untilClosed, slide }
 }
 export type FrameReader = Omit<ReturnType<typeof frameReader>, 'slide'> & {
@@ -517,11 +554,14 @@ export type FrameReader = Omit<ReturnType<typeof frameReader>, 'slide'> & {
 }
 
 /** Try the native 8 bit path before reserving the renderer. Decoder support alone does not establish
- * the colour range, format, visible size or layout of its frames. Leave the original feed usable on failure. */
-export const nativeFeed = async (feed: Feed, first: number, signal?: AbortSignal): Promise<Feed | undefined> => {
+ * the colour range, format, visible size or layout of its frames. Leave the original feed usable on failure.
+ * A live scan can take ownership of the verified first picture and its decoder. */
+export const nativeFeed = async (feed: Feed, first: number, signal?: AbortSignal,
+  live?: Pick<ReadOptions, 'gate' | 'simd'> & { keep: (reader: FrameReader) => void }): Promise<Feed | undefined> => {
   signal?.throwIfAborted()
   if (!feed.config.codec?.startsWith('avc1.') || !feed.config.codedWidth || !feed.config.codedHeight) return
-  const config: VideoDecoderConfig = { ...feed.config, hardwareAcceleration: 'prefer-software' }
+  const config: VideoDecoderConfig = feed.config.hardwareAcceleration === 'prefer-software' ? feed.config
+    : { ...feed.config, hardwareAcceleration: 'prefer-software' }
   const candidate = { ...feed, config }
   let reader: FrameReader | undefined
   const close = () => reader?.close()
@@ -529,10 +569,16 @@ export const nativeFeed = async (feed: Feed, first: number, signal?: AbortSignal
     const supported = await VideoDecoder.isConfigSupported(config)
     signal?.throwIfAborted()
     if (!supported.supported) return
-    reader = frameReader(candidate, { tries: 1 }, 'i420')
+    const raw = makeReader(candidate, { ordered: true }, 'i420')
+    reader = raw
     signal?.addEventListener('abort', close, { once: true })
-    const read = await reader.range(first, first, async () => {})
-    return read.verdict === 'frames' ? candidate : undefined
+    const shared = first === 0 && feed.stamps && config === feed.config ? live : undefined
+    if (!await raw.probe(first, shared)) return
+    if (shared) {
+      shared.keep(raw)
+      reader = undefined
+    }
+    return candidate
   } catch {
     signal?.throwIfAborted()
     return undefined

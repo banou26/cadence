@@ -1,5 +1,5 @@
 import type { Gpu } from '../device.ts'
-import type { Feed } from '../source/decode.ts'
+import type { Feed, FrameReader } from '../source/decode.ts'
 import type { FrameSource } from '../source/index.ts'
 import type { Shot } from '../record/index.ts'
 import type { Verdict } from '../analyse/cuts-gpu.ts'
@@ -23,7 +23,6 @@ import { frameReader } from '../source/decode.ts'
 import { frameSource } from '../source/index.ts'
 import { i420Layout, sourceSize } from '../source/size.ts'
 import { tapForget, tapHashes, tapOn, tapSha, tapStage } from '../stages.ts'
-import { nativeAhead } from './ahead.ts'
 import { planeWindow } from './planes.ts'
 import { jointOf, MARGIN, outputSpan, PIECE, pieceAt, type Piece } from './pieces.ts'
 import { prices } from './price.ts'
@@ -90,6 +89,7 @@ export const recheck = async (
 }
 type Hooks = {
   simd?: boolean,
+  probe?: (group: Group, feed: Feed) => FrameReader | undefined,
   active: () => boolean,
   head: () => Pick<Clock, 'time' | 'playing' | 'epoch' | 'mode' | 'rate' | 'pieces'>,
   yield: () => Promise<void> | undefined,
@@ -372,7 +372,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
     }
   }
 
-  let base = 0, scanThrough = -1
+  let base = 0
   let pending: Promise<Verdict>[] = []
   let idle: FrameSource | undefined
   let paused = false
@@ -418,11 +418,8 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       discardUntilCut = !whole
       if (tapOn()) { verdicts.clear(); planeHashes.clear() }
     }
-    scanThrough = end - source.base
-    if (rolling && !idle) {
-      source.feed.planes = (feed, options) => nativeAhead(frameReader(feed, options, 'i420'),
-        () => !paused && hooks.active() ? scanThrough : -1, AHEAD, saved, hooks.yield)
-    }
+    const reader = rolling && !idle && hooks.probe?.(group, source.feed)
+    if (reader) source.feed.planes = () => reader
     const src = idle ?? await open(source.feed)
     const { epoch } = hooks.head(), from = next
     let reading = 0

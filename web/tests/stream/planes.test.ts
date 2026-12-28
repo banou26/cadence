@@ -626,27 +626,6 @@ it('lends a decoder at most 192 MiB of large pictures', () => {
   expect(frames.lend({ loan: 0 })).toHaveLength(8)
 })
 
-it('lends a native batch in full or leaves every slot in place, including across a display claim', () => {
-  const cache = planeWindow(4, 4 * 18)
-  for (let n = 0; n < 13; n++) cache.put(n, new Uint8Array(4).fill(n))
-  const claim = cache.offer(0, 9)!
-  cache.advance(10)
-  const decoder = { loan: 0 }
-  expect(cache.lend(decoder, 6)).toHaveLength(0)
-  expect(decoder.loan).toBe(0)
-  const display = claim()!
-  expect(display).toBeDefined()
-  display.release()
-  const slots = cache.lend(decoder, 6)
-  expect(slots).toHaveLength(6)
-  expect(cache.lend(decoder, 4)).toHaveLength(0)
-  expect(decoder.loan).toBe(6)
-  cache.lost(decoder, slots)
-  const next = cache.lend(decoder, 6)
-  expect(next.every((slot) => slots.includes(slot))).toBe(true)
-  expect(decoder.loan).toBe(6)
-})
-
 it('keeps the start of a shot that it reads again only in room that no decoder has on loan', async () => {
   const frames = planeWindow(4, 4 * 8), decoder = { loan: 0 }
   for (const n of [1, 4, 5, 6, 7]) frames.put(n, new Uint8Array(4).fill(n))

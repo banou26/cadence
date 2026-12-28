@@ -11,6 +11,41 @@ import { recorder } from '../render/recorder.ts'
 
 vi.mock('../../src/link/exact.ts', () => ({ exactOf: async () => ({ exact: true }) }))
 
+it('takes the probe reader for the first native cut scan and closes it at the end', async () => {
+  const { g } = recorder()
+  const source = windowOf({
+    id: 1, timescale: 90_000, config: { codec: 'avc1.640028' },
+    defaults: { flags: 0, size: 0, duration: 0 }, lengthSize: 4,
+  }, 0)
+  const saved = planeWindow(I420_BYTES)
+  saved.put(0, new Uint8Array(I420_BYTES).fill(93))
+  const retained = saved.take(0, 0)!
+  const close = vi.fn()
+  const probe = vi.fn<NonNullable<Parameters<typeof measureOn>[2]['probe']>>((group, feed) => {
+    expect(group).toBe(source.groups[0])
+    expect(feed.stamps?.[0]).toBe(0)
+    const reader = retained.pictures(0)(feed, {})
+    return { ...reader, close: () => { reader.close(); close() } }
+  })
+  const sample = vi.fn()
+  const decision = vi.fn()
+  append(source, [{ time: 0, key: true, data: Uint8Array.of(0) }], true)
+  const scanner = await measureOn(g, source, {
+    probe, sample, decision, active: () => true, yield: () => undefined,
+    head: () => ({ time: 0, playing: false, epoch: 1, mode: 'auto', rate: 1 }),
+  })
+  try {
+    await scanner.scan(source.groups[0]!)
+    expect(probe).toHaveBeenCalledOnce()
+    expect(close).toHaveBeenCalledOnce()
+    expect(sample.mock.calls[0]![1].at(-1)).toBe(93)
+    expect(decision).toHaveBeenCalledWith({ first: 0, last: 0, reason: 'one frame' })
+  } finally {
+    await scanner.destroy()
+    retained.release()
+  }
+})
+
 it('maps just the cut verdict in live playback, preserving scout and standalone timings', async () => {
   const { g, calls } = recorder({ timestamps: true, rate: () => 100 })
   const source = windowOf({

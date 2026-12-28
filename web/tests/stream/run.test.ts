@@ -417,6 +417,37 @@ it.for([95, 96, 120])('probes a closed AVC group of %i before the scan, never us
   expect(mock.device).toHaveBeenCalledOnce()
 })
 
+it.for(['scan', 'hidden', 'ended', 'evicted', 'stopped', 'other', 'changed'])('transfers the verified native decoder once to its own group or closes it (%s)', async (action) => {
+  const reader = { slide: vi.fn(), close: vi.fn() }
+  if (action === 'evicted') mock.packet = new Uint8Array(Math.floor(MAX_BYTES / 96))
+  mock.native.mockImplementation(async (_feed, _first, _signal, options) => {
+    options?.keep(reader)
+    return true
+  })
+  const { handle, fail } = setup(-10, '/decoder.wasm')
+  handle(fragment(0, 73))
+  await vi.waitFor(() => expect(mock.scan).toHaveBeenCalledOnce())
+  const [, s, hooks] = mock.open.mock.calls[0]!
+  const group = s.groups[0]
+  const source = feedOf(s, 0, 23, true)!.feed
+  expect(mock.native.mock.calls[0]![0].stamps).toEqual(source.stamps)
+  expect(reader.close).not.toHaveBeenCalled()
+  if (action === 'hidden') handle({ ...clock(2, 0, false), background: true })
+  if (action === 'ended') handle({ ...clock(2, 1, false), ended: true })
+  if (action === 'evicted') handle(fragment(73, 48))
+  if (action === 'stopped') fail('stop')
+  if (action === 'changed') {
+    reader.slide.mockImplementationOnce(() => { throw new Error('changed timestamp') })
+    expect(() => hooks.probe(group, source)).toThrow('changed timestamp')
+  } else if (action === 'scan') {
+    expect(hooks.probe(group, source)).toBe(reader)
+    expect(reader.slide).toHaveBeenCalledWith(source, 0)
+  } else if (action === 'other') expect(hooks.probe(s.groups[1], source)).toBeUndefined()
+  expect(hooks.probe(group, source)).toBeUndefined()
+  fail('close')
+  expect(reader.close).toHaveBeenCalledTimes(Number(action !== 'scan'))
+})
+
 it.for([false, true])('only opts into SIMD on native scans when the host allows WASM (%s)', async (enabled) => {
   const { handle, sent } = setup(-10, enabled ? '/decoder.wasm' : undefined)
   handle(fragment(0, 72))

@@ -280,7 +280,7 @@ onBoth('the open edge', (power) => {
 
 const evaluate = async (power: string, name: string, compare = true, band?: number, bare = false) =>
   await page.evaluate(([p, n, c, b, x]) => (window as unknown as { gate: { gateCase: (p: string, n: string, o: undefined, c: boolean, b?: number, x?: boolean) => Promise<unknown> } }).gate.gateCase(p, n, undefined, c, b, x), [power, name, compare, band, bare] as const) as Result
-const HOLD_KINDS = ['warpRows', 'warpColumns', 'holdsLight', 'cellMedians', 'holdsGrid', 'pairBits', 'holdsBits']
+const HOLD_KINDS = ['warpRows', 'holdsLight', 'cellMedians', 'holdsGrid', 'pairBits', 'holdsBits']
 /** The proofs' ms a proof made, on the card's clock. */
 const proofMs = (cost: Result['cost']) => HOLD_KINDS.reduce((s, k) => s + (cost.ms[k] ?? 0), 0) / Math.max(1, cost.proofs)
 /** The verdict from the card's own rows (decisionOf), printed; on a lead whose moving tracks are all translations every

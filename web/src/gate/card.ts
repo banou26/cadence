@@ -126,7 +126,7 @@ export const countsOf = (own: Own): Counts => {
 /** An output's kind of engine job: its cost differs (a zoom reads 64 texels a pixel; a still lead moves nothing). */
 export type OutputKind = 'pan' | 'zoom' | 'still'
 /** A proof's kinds (holds.wgsl, and the evidence's entries it runs unchanged). */
-export type HoldKind = 'warpRows' | 'warpColumns' | 'holdsLight' | 'cellMedians' | 'holdsGrid' | 'pairBits' | 'holdsBits'
+export type HoldKind = 'warpRows' | 'holdsLight' | 'cellMedians' | 'holdsGrid' | 'pairBits' | 'holdsBits'
 export type Kind = 'prepare' | OutputKind | 'follows' | 'heldRows' | 'heldColumns' | 'masks' | 'stuck' | 'rows' | 'windows' | 'patches' | HoldKind | 'detail' | 'drag' | 'seam'
 /** A source frame's passes (on the first output made from it): its follows, then ALONE's dilation in two halves. */
 const FRAME_PASSES: Kind[] = ['follows', 'heldRows', 'heldColumns']
@@ -140,7 +140,7 @@ const BANDED: Record<'all' | 'edge' | 'mask', Kind[]> = {
 /** The passes whose work grows with each moving track: they read every track's records, and a track that is not a
  * translation per pixel (on the integrated GPU follows took 156 ms a frame with one translation, 188 with a
  * similarity, 267 with two translations). */
-const BY_TRACKS: Kind[] = ['follows', 'stuck', 'warpRows', 'warpColumns', 'holdsLight', 'cellMedians', 'pairBits', 'holdsBits']
+const BY_TRACKS: Kind[] = ['follows', 'stuck', 'warpRows', 'holdsLight', 'cellMedians', 'pairBits', 'holdsBits']
 /** A shot's moving tracks as the costs tell them apart: [translations, others]. */
 export type Moving = readonly [number, number]
 /** A unit of one output's work in order: an engine job (one plan slot, never cut) or a gate pass of H rows; `moving`
@@ -153,7 +153,7 @@ export type Unit = {
   hold?: number, side?: number, first?: number, most?: number, pairs?: Pair[]
 }
 /** A proof as the planner lays it out: its index in the batch, its present sides (sidesOf), whether the lead's step to
- * each is a translation (plainSides: warpColumns then follows warpRows). */
+ * each is a translation (plainSides: warpRows leaves the other axis for lighting). */
 export type HoldUnits = Hold & { hold: number, sides: number[], plain: boolean[] }
 /** Rows [y0, y0 + rows) of unit `unit`, estimated at `est` ms at its kind's slowest (Infinity: no reading yet). */
 export type Piece = { unit: number, y0: number, rows: number, est: number }
@@ -190,7 +190,7 @@ export const RECENT = 16
 export type Room = { aim: number, slots: number, cap: number, band?: number, lone?: number }
 
 /** A proof's units, for output `output`: per side, the lead's warp of the neighbour (rows, then
- * columns when a translation), the lighting's differences, the cells, their grid, the evidence's bits and the told test;
+ * columns during lighting for a translation), the lighting's differences, the cells, their grid, the evidence's bits and the told test;
  * then the plane. */
 export const holdUnitsOf = (h: HoldUnits, output: number, moving: Moving): Unit[] => {
   const unit = (kind: HoldKind, side: number | undefined, rows: number): Unit => ({
@@ -198,7 +198,7 @@ export const holdUnitsOf = (h: HoldUnits, output: number, moving: Moving): Unit[
   })
   return [
     ...h.sides.flatMap((s) => [
-      unit('warpRows', s, H), ...(h.plain[s] ? [unit('warpColumns', s, H)] : []), unit('holdsLight', s, H), unit('cellMedians', s, CH),
+      unit('warpRows', s, H), unit('holdsLight', s, H), unit('cellMedians', s, CH),
       unit('holdsGrid', s, 1), unit('pairBits', s, H),
     ]),
     unit('holdsBits', undefined, H),
@@ -378,7 +378,7 @@ export const batchOf = (units: Unit[], costs: Costs, room: Room) => {
  * run 16 x 16 workgroups, ceil(rows / 16) of them in y, the invocations past the piece's rows idle (gate.wgsl,
  * holds.wgsl, evidence.wgsl; gateDetail still loads its whole tile). The proof's cells (CW workgroups a cell row) and a
  * dragged call's tiles grow one by one; an engine job and a grid are one piece of one row. */
-const BY_16: Kind[] = ['follows', 'heldRows', 'heldColumns', 'masks', 'stuck', 'rows', 'windows', 'patches', 'detail', 'warpRows', 'warpColumns', 'holdsLight', 'pairBits', 'holdsBits']
+const BY_16: Kind[] = ['follows', 'heldRows', 'heldColumns', 'masks', 'stuck', 'rows', 'windows', 'patches', 'detail', 'warpRows', 'holdsLight', 'pairBits', 'holdsBits']
 const workOf = (key: string, rows: number) => (BY_16.includes(key.split(' ')[0] as Kind) ? 16 * Math.ceil(rows / 16) : rows)
 /** A reading of `rows` rows priced at `to` rows or more: (ms + STEP) x to's rows of work / rows - STEP. An upper bound
  * of what `to` rows take when a piece's time is a fixed part and a part that grows with its rows of work, whether the
@@ -457,7 +457,7 @@ const DRAG_BYTES = 64
 
 /** The proof's pipelines: the evidence's entries and holds.wgsl's, from one module, each on its own layout ('auto': each
  * entry binds what it reads, at most 7 storage buffers), through device.ts's cache. */
-const HOLD_ENTRIES: HoldKind[] = ['warpRows', 'warpColumns', 'holdsLight', 'cellMedians', 'holdsGrid', 'pairBits', 'holdsBits']
+const HOLD_ENTRIES: HoldKind[] = ['warpRows', 'holdsLight', 'cellMedians', 'holdsGrid', 'pairBits', 'holdsBits']
 const holdPipes = (device: GPUDevice, tab: boolean, unit16: number) => {
   return eachOf(HOLD_ENTRIES, (e) => pipeline(device, `holds ${e}`, holdsShader, { TAB: tab ? 1 : 0, HOLDS, TAG, UNIT16: unit16 }, e === 'pairBits' ? 'holdsPair' : e))
 }
@@ -820,16 +820,15 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
       const layers = () => e.layerOf(base + h.n) | (e.layerOf(base + m) << 8)
       switch (u.kind) {
         case 'warpRows': {
-          const r: (GPUBuffer | GPUBindingResource | undefined)[] = [uniform({ y0: p.y0, rows: p.rows, mv: lead0, at: layers() }), holdTable(), undefined, undefined, pr!.plan, e.sides.n, e.sides.moved]
+          // Lighting reads moved in both cases. A translation leaves its vertical sums there.
+          const { moved, n } = e.sides
+          const r: (GPUBuffer | GPUBindingResource | undefined)[] = [uniform({ y0: p.y0, rows: p.rows, mv: lead0, at: layers() }), holdTable(), undefined, undefined, pr!.plan, h.plain[s] ? moved : n, h.plain[s] ? n : moved]
           r[16] = e.sides.store
           go('warpRows', r, W / 16, rows16)
           return
         }
-        case 'warpColumns':
-          go('warpColumns', [uniform({ y0: p.y0, rows: p.rows, mv: lead0, slot: 0 }), undefined, undefined, undefined, pr!.plan, e.sides.n, e.sides.moved], W / 16, rows16)
-          return
         case 'holdsLight': {
-          const r: (GPUBuffer | GPUBindingResource | undefined)[] = [uniform({ y0: p.y0, rows: p.rows, at: layers(), back: lead0, front: IDENTITY_AT, side: s, slot: stamp, p1: res }), holdTable(), undefined, undefined, pr!.plan, undefined, e.sides.moved, e.sides.n]
+          const r: (GPUBuffer | GPUBindingResource | undefined)[] = [uniform({ y0: p.y0, rows: p.rows, at: layers(), back: lead0, front: IDENTITY_AT, side: s, slot: stamp, p1: res }), holdTable(), undefined, undefined, pr!.plan, e.sides.moved, undefined, e.sides.n]
           r[16] = e.sides.store
           r[17] = results
           go('holdsLight', r, W / 16, rows16)

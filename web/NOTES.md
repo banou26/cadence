@@ -13631,3 +13631,13 @@ triggers an additional comparison on every pair, the 10-bit one does not.
 The first and last six luminance images and every returned cut decision
 matched. Chromium's 60 pictures needed 119 submissions instead of 179 in
 8 bits and 60 instead of 120 in 10 bits.
+
+## Finish the second axis in the lighting check, 29 December 2026
+
+For a translated neighbour the lighting comparison reads the vertical
+sums and finishes its horizontal filter only where that neighbour supplies
+a value. It no longer writes an intermediate full image. Over the first
+eight drawings from six saved scenes on Chromium 151 on the M6, medians
+of twelve alternating pairs were 748 to 718 ms elapsed and 667 to 638 ms
+on the GPU. Eleven pairs were quicker. All 120 masks, 37 stationary
+planes, 24 lighting checks and 3120 packed readings matched.

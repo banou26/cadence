@@ -195,14 +195,10 @@ fn warpRows(@builtin(global_invocation_id) g: vec3u) {
   tmp[y * W + g.x] = vec4f(acc, 0.0);
 }
 
-// columns: the slot's (x, y) from tmp along x
-@compute @workgroup_size(16, 16)
-fn warpColumns(@builtin(global_invocation_id) g: vec3u) {
-  let y = g.y + u.y0;
-  if (g.x >= W || y >= H || g.y >= u.rows) { return; }
-  let o = u.mv;
+// A translation's second axis. The stationary proof reads this value directly during lighting.
+fn shiftedColumn(o: u32, x: u32, y: u32) -> vec3f {
   let z = u.zero;
-  let base = i32(g.x) + iword(o + 4u);
+  let base = i32(x) + iword(o + 4u);
   var acc: vec3f;
   if (word(o + 2u) == 1u) {
     acc = tmp[y * W + cxi(base)].rgb;
@@ -210,7 +206,14 @@ fn warpColumns(@builtin(global_invocation_id) g: vec3u) {
     acc = prod3(tmp[y * W + cxi(base - 3)].rgb, plan[o + 13u], z);
     for (var k = 1; k < 8; k++) { acc = acc + prod3(tmp[y * W + cxi(base + k - 3)].rgb, plan[o + 13u + u32(k)], z); }
   }
-  warped[u.slot * W * H + y * W + g.x] = vec4f(acc, 0.0);
+  return acc;
+}
+
+@compute @workgroup_size(16, 16)
+fn warpColumns(@builtin(global_invocation_id) g: vec3u) {
+  let y = g.y + u.y0;
+  if (g.x >= W || y >= H || g.y >= u.rows) { return; }
+  warped[u.slot * W * H + y * W + g.x] = vec4f(shiftedColumn(u.mv, g.x, y), 0.0);
 }
 
 // Whole translations use the same clamped source coordinates as the two copy passes.

@@ -1949,7 +1949,10 @@ cell reports the sentinel so it is distinguishable from an unwritten cell.
 Read each drawing and its neighbour directly from the stored texture during
 the stationary proof. Use the same working values as the packed colour buffers
 of the motion comparison. Each band carries the two layer indices for that
-side. A missing drawing or neighbour still fails the attempt.
+side. A missing drawing or neighbour still fails the attempt. For a translation,
+finish the horizontal filter in the lighting pass, only where that neighbour
+supplies the value of a contributing cell. Preserve the order and rounding
+of its taps. Other moves have already finished both axes.
 
 While testing for stationary pixels, the lighting pass already measures whether
 the lead motion explains a pixel in each neighbour. Keep the strict comparison

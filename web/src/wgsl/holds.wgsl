@@ -53,8 +53,13 @@ fn holdsLight(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation
     var rf = 0.0;
     if (rb > 0.0) { rf = rough(pf, a); }
     let i = y * W + g.x;
-    let nearer = select(warped[i].rgb, texC(x, i32(y)), rf < rb);
     let ok = min(rb, rf) < u.thr4 && pb.inside && pf.inside;
+    var nearer = a;
+    if (ok) {
+      if (rf < rb) { nearer = texC(x, i32(y)); }
+      else if (kindOf(u.back) == 0u) { nearer = shiftedColumn(u.back, g.x, y); }
+      else { nearer = tmp[i].rgb; }
+    }
     // The sign still selects pixels for the median. Save the lead comparison even outside that set.
     let tag = f32(u.slot + select(0u, 1u, rb > u.thr));
     diff[i] = vec4f(nearer - a, select(-tag, tag, ok));

@@ -75,7 +75,7 @@ const judging: Stage[] = [
   { name: 'order', count: 18, fails: ['evidence warpRows', 'evidence countGraphic'], ready: async (r) => () => orderOn(r.g, units16()) },
   { name: 'engine', count: 18, fails: ['prepare', 'u16s:repeat'], ready: async (r) => () => engine(r.g, 'reference', units16()) },
   {
-    name: 'checks', count: 33, fails: ['gateMasks', 'seamRefine'],
+    name: 'checks', count: 32, fails: ['gateMasks', 'seamRefine'],
     ready: async (r) => { const e = await done(r, engine(r.g, 'reference', units16())); return () => gateOn(r.g, e, { seam: 'full' }) },
   },
 ]

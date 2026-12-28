@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vite-plus/test'
 
-import { blank, goes, gridOf, judgeOf, offerOf, overlayOf, REF, setOrder, start, step, WEIGHTS } from '../../src/analyse/cuts.ts'
+import { aloneOf, blank, BLOCKS, goes, gridOf, judgeOf, offerOf, overlayOf, REF, setOrder, start, step, WEIGHTS } from '../../src/analyse/cuts.ts'
 import { callsOf, f32File, framesOf, have, hexOf, maskOf, pairsOf, RANGES, rangeOf, replay, stepOf } from './cuts-golden.ts'
 
 // The cut finder's host rules (src/analyse/cuts.ts) against the reference at the golden cases' commit: its constants,
@@ -43,6 +43,23 @@ describe('CPython\'s set order', () => {
   it('the order of 400 sets of shifts as CPython iterates them', () => {
     for (const s of constants.sets) expect(setOrder(s.items), JSON.stringify(s.items)).toEqual(s.order)
   })
+})
+
+it('combines every offered shift without changing masks, even at unaligned offsets', () => {
+  const own = new Uint8Array(BLOCKS).fill(1)
+  const backing = new Uint8Array(9 * (BLOCKS + 1)).fill(255)
+  const ok = Array.from({ length: 9 }, (_, i) => {
+    const at = i * (BLOCKS + 1)
+    const mask = backing.subarray(at, at + BLOCKS).fill(0)
+    mask[i] = 1
+    mask[BLOCKS - 1] = 1
+    return mask
+  })
+  const original = backing.slice()
+  expect(aloneOf(own, [])).toBe(1)
+  expect(aloneOf(own, ok)).toBe((BLOCKS - 10) / BLOCKS)
+  expect(backing).toEqual(original)
+  expect(own).toEqual(new Uint8Array(BLOCKS).fill(1))
 })
 
 describe.for(RANGES)('the golden range %s', (range) => {

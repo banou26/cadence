@@ -13660,3 +13660,27 @@ this download before checking WebCodecs.
 
 The live scout now asks for two initial pipelines instead of six. The
 four programs for luma stillness are still available on request.
+
+## Combining cut masks on the host, 29 December 2026
+
+For each possible shift the scan has 480 block flags. Accumulate their
+union in one output, four bytes at a time. Copy a view only if its start
+is unaligned. This keeps the masks for the individual shifts intact.
+All 13993 consecutive pairs in seven reference ranges matched, as did
+the replay of the state, calls and cuts.
+
+On the laptop, judging 420 synthetic pairs with both aligned and offset
+views took 137 to 17 ms in Chromium 151, 230 to 18 ms in WebKit 26.5 and
+150 to 27 ms in Firefox 153. Medians of twelve alternating pairs, all
+twelve faster on each engine. These times only measure host work.
+
+On the M6, sixty 1080p pictures per run in batches of six, including
+uploads, GPU work and waiting for the cut decisions, gave these median
+times per picture. The 8-bit pattern needs an extra comparison on every
+pair. All decisions and the first and last six luma buffers matched.
+
+| Input | Before (ms) | After (ms) | Faster pairs |
+| --- | ---: | ---: | ---: |
+| Chromium 159, 8 bits | 2.512 | 1.748 | 19 of 19 |
+| Chromium 159, 10 bits | 1.143 | 1.103 | 17 of 19 |
+| WebKit 26.5, 8 bits | 3.250 | 2.267 | 12 of 13 |

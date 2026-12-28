@@ -120,10 +120,16 @@ export const count = (m: Mask) => {
   for (let i = 0; i < m.length; i++) s += m[i]!
   return s
 }
-const and = (a: Mask, b: Mask) => a.map((v, i) => v & b[i]!)
-const not = (a: Mask) => a.map((v) => 1 - v)
-const or = (a: Mask, b: Mask) => a.map((v, i) => v | b[i]!)
-const none = () => new Uint8Array(BLOCKS)
+const and = (a: Mask, b: Mask) => {
+  const out = new Uint8Array(BLOCKS)
+  for (let i = 0; i < BLOCKS; i++) out[i] = a[i]! & b[i]!
+  return out
+}
+const not = (a: Mask) => {
+  const out = new Uint8Array(BLOCKS)
+  for (let i = 0; i < BLOCKS; i++) out[i] = 1 - a[i]!
+  return out
+}
 const same = (p: Shift, q: Shift) => p[0] === q[0] && p[1] === q[1]
 
 /** `_round`: the nine shifts within a pixel of a peak, rows outer. */
@@ -138,7 +144,17 @@ export const offerOf = (peaks: Shift[], tops: Shift[]): Shift[] => {
 }
 
 const indexOf = (offered: Shift[], s: Shift) => offered.findIndex((o) => same(o, s))
-const any = (masks: Mask[]) => masks.reduce(or, none())
+// OR four block flags at a time. The result has the same byte order as
+// the input even on a big-endian host. Only sliced masks can be unaligned.
+const any = (masks: Mask[]) => {
+  const words = new Uint32Array(BLOCKS / 4)
+  for (const mask of masks) {
+    const bytes = mask.byteOffset % 4 === 0 ? mask : new Uint8Array(mask)
+    const src = new Uint32Array(bytes.buffer, bytes.byteOffset, words.length)
+    for (let i = 0; i < words.length; i++) words[i]! |= src[i]!
+  }
+  return new Uint8Array(words.buffer)
+}
 
 /** `_judge`: a pair's numbers and its step from its measurements. */
 export const judgeOf = (m: Measured, back = 1): { pair: Pair, step: Step } => {
@@ -192,7 +208,7 @@ export const motionOf = (tells: Mask, two: Mask, zooms: Zoomed[]): { x: number, 
   })
   const moves = wholes.slice(1).map((w) => count(and(w, moving)))
   const zoom = wholes[1 + moves.indexOf(Math.max(...moves))]!
-  const x = count(and(or(wholes[0]!, zoom), good)) / Math.max(count(moving), 1)
+  const x = count(and(any([wholes[0]!, zoom]), good)) / Math.max(count(moving), 1)
   return { x, motion: counts.length ? motions[counts.indexOf(Math.max(...counts))]! : null }
 }
 

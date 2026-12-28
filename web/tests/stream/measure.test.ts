@@ -65,7 +65,7 @@ vi.mock('../../src/analyse/cuts-gpu.ts', () => ({
 vi.mock('../../src/source/index.ts', () => ({
   frameSource: async (_g: unknown, _f: unknown, o: {
     ordered?: boolean,
-    onCard?: (n: number, b: unknown, kind: unknown) => void, into?: (n: number, b: Uint8Array) => void,
+    onCut?: (n: number, b: unknown, kind: unknown) => void, into?: (n: number, b: Uint8Array) => void,
   }) => {
     expect(o.ordered).toBe(true)
     state.sources++
@@ -74,19 +74,19 @@ vi.mock('../../src/source/index.ts', () => ({
       range: async (a: number, b: number) => {
         state.read?.(a)
         if (!state.open || state.refuse) return { verdict: 'refused', luma: [], flushed: [b] }
-        // As src/source/index.ts does: a verified frame reaches `into` and `onCard` as it is decoded. A frame
+        // As src/source/index.ts does: a verified frame reaches `into` and `onCut` as it is decoded. A frame
         // that only a flush gives then refuses the range, and every luma copy is dropped.
         if (a === state.refuseFrom) {
           for (let n = a; n < a + state.verifiedBeforeRefusal; n++) {
             o.into?.(n, new Uint8Array(6).fill(n))
-            o.onCard?.(n, {}, { native: true })
+            o.onCut?.(n, {}, { native: true })
           }
           return { verdict: 'refused', luma: [], flushed: [b] }
         }
         const luma = []
         for (let n = a; n <= b; n++) {
           o.into?.(n, new Uint8Array(6).fill(n))
-          o.onCard?.(n, {}, { native: true })
+          o.onCut?.(n, {}, { native: true })
           state.live++
           state.peak = Math.max(state.peak, state.live)
           let alive = true

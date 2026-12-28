@@ -15,7 +15,7 @@ export type RetainedPlanes = { convert: (target: GPUBuffer) => void, destroy: ()
 
 const code = [arithmetic, yuv, i420].join('\n')
 
-const inputOn = async (device: GPUDevice, depth: 8 | 10, source: Size, targetSize: Size, output: 'cells' | 'scan' | 'rgb') => {
+const inputOn = async (device: GPUDevice, depth: 8 | 10, source: Size, targetSize: Size, output: 'cells' | 'scan' | 'cuts' | 'rgb') => {
   const { width, height } = targetSize
   const compact = output === 'cells'
   const halve = compact && source.width === 2 * width && source.height === 2 * height && width % 2 === 0 && height % 2 === 0
@@ -23,10 +23,12 @@ const inputOn = async (device: GPUDevice, depth: 8 | 10, source: Size, targetSiz
   const { bytes } = i420Layout(source, depth)
   const constants = { TEN: depth === 10 || scaled ? 1 : 0, ...(width !== W || height !== H ? { W: width, H: height } : {}) }
   const pipe = compact ? await pipeline(device, 'I420 cells', code, constants, halve ? 'halfCells' : 'pack420')
+    : output === 'cuts' ? await pipeline(device, 'I420 cuts and luma', code, constants, 'cutScan')
     : await pipeline(device, 'I420 to RGB', code, constants)
   const fused = output === 'scan' ? await pipeline(device, 'I420 to RGB and luma', code, constants, 'scan') : undefined
-  const row = fused && uniform(device, lumaParams(BT709, true))
-  const { buffer, write } = planeInput(device, bytes, output === 'scan' && !scaled)
+  const analysis = output === 'scan' || output === 'cuts'
+  const row = analysis ? uniform(device, lumaParams(BT709, true)) : undefined
+  const { buffer, write } = planeInput(device, bytes, analysis && !scaled)
   const input = scaled ? storage(device, i420Layout(targetSize, 10).bytes) : buffer
   const release = () => {
     if (scaled) input.destroy()
@@ -51,6 +53,24 @@ const inputOn = async (device: GPUDevice, depth: 8 | 10, source: Size, targetSiz
   }
   const destroy = () => { resize?.destroy(); release() }
   return { pipe, fused, row, constants, input, bytes, resize, write, submit, destroy }
+}
+
+export type CutWriter = (pass: GPUComputePassEncoder, small: GPUBuffer, slot: GPUBuffer) => void
+
+/** Upload verified planes and encode both the small picture and the scout's
+ * luma in the cut detector's pass. Submit it before the next upload. */
+export const cutInput = async (g: Gpu, depth: 8 | 10 = 8, size: Size) => {
+  const { pipe, input, row, resize, write, destroy } = await inputOn(g.device, depth, size, REFERENCE, 'cuts')
+  const prepare = (data: Uint8Array, luma: GPUBuffer): CutWriter => {
+    write(data)
+    return (pass, small, slot) => {
+      resize?.encode(pass)
+      pass.setPipeline(pipe)
+      pass.setBindGroup(0, bind(g.device, pipe, [input, small, row, luma, slot]))
+      pass.dispatchWorkgroups(W / 64, H / 8)
+    }
+  }
+  return { prepare, destroy }
 }
 
 /** Pack the verified planes directly into one writable layer of the display history. */

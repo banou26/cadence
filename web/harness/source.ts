@@ -3,6 +3,7 @@ import type { Feed, FrameSource, Got, Stages } from '../src/source/index.ts'
 import type { Row } from '../src/source/host.ts'
 
 import { open, read, storage } from '../src/device.ts'
+import { cutsOn } from '../src/analyse/cuts-gpu.ts'
 import { shadowOn } from '../src/analyse/shadow.ts'
 import { gateOn } from '../src/gate/card.ts'
 import { orderOn } from '../src/gate/evidence.ts'
@@ -135,6 +136,44 @@ const compareScans = async (g: Gpu, depth: 8 | 10, bytes: Uint8Array) => {
     fused.close()
     shadow.destroy()
     memory.clear()
+  }
+}
+
+/** Compare every cut sample and half luma against the full-colour path,
+ * including slot offsets and the partially covered chroma cells of a resize. */
+export const compareCutInput = async (power: Power, depth: 8 | 10, size: Size) => {
+  const g = await open(power)
+  const cut = await cutsOn(g)
+  const bytes = i420Layout(size, depth).bytes
+  const cache = planeWindow(bytes)
+  const data = depth === 8 ? new Uint8Array(bytes) : new Uint16Array(bytes / 2)
+  for (let i = 0; i < data.length; i++) data[i] = (i * 53 ^ i >> 9 ^ i >> 17 ^ 121) & ((1 << depth) - 1)
+  cache.put(0, new Uint8Array(data.buffer))
+  const feed = cache.source({
+    config: { codec: 'avc1.640028', codedWidth: size.width, codedHeight: size.height }, depth,
+    units: [{ n: 0, key: true }], data: async () => { throw new Error('Unexpected decode') },
+  }, 0, 0, 0)
+  const run = async (direct: boolean) => {
+    const n = Number(direct)
+    const src = await frameSource(g, feed, direct
+      ? { native: true, onCut: (_, encode) => cut.send(n, { kind: 'planes', encode }) }
+      : { native: true, onCard: (_, buffer) => cut.send(n, { kind: 'rgba16', buffer }) })
+    try {
+      const got = await src.range(0, 0)
+      try {
+        if (got.verdict !== 'frames' || got.luma.length !== 1) throw new Error('Missing luma')
+        await cut.ops.frame(n)
+        return { small: await hash(await cut.peek.small(n)), luma: await hash(await read(g.device, got.luma[0]!, W * H * 2)) }
+      } finally { for (const frame of got.luma) frame.destroy() }
+    } finally { src.close() }
+  }
+  try {
+    const full = await run(false), direct = await run(true)
+    return { full, direct, original: await hash(await cut.peek.small(0)), errors: [...g.uncaptured] }
+  } finally {
+    cache.clear()
+    cut.destroy()
+    g.device.destroy()
   }
 }
 

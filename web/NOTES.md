@@ -13602,3 +13602,32 @@ to 1266 ms of GPU time. All 240 output masks, 88 stationary planes,
 48 lighting comparisons and 3840 packed readings matched. WebKit agreed
 on a second set. This times the gate alone. A separate test of caching
 more bind groups cut their count but did not reduce wall time.
+
+## The small frame and luma together, 29 December 2026
+
+The full cut scan used to write 16588800 bytes per frame as RGBA16 and
+read them all back on the GPU for the 480 by 270 image. Each invocation
+now makes one 2 by 2 sum. One lane in eight adds these to two 4 by 4 means
+and writes each pair to the cut slot. This saves a full working buffer
+and one submission for each picture. It keeps every luma bit and RGB mean
+on 8-bit and 10-bit patterns, including odd source sizes and the preceding
+picture's unchanged slot. Check with `tests/source/i420.gpu.test.ts`.
+
+On a 1080p synthetic pattern, GPU time for the conversion and reduction
+in ms per picture fell from 0.243 to 0.061 for 8-bit and 0.309 to 0.084 for
+10-bit on the Apple M6 in Chromium 159. The Radeon 890M in Chrome 158
+with Vulkan gave 1.167 to 0.328 and 1.212 to 0.321 ms. These are medians
+of 47 and 25 rounds respectively with 14 and 10 conversions in each pass.
+Timing the whole cut detector in the same worker with decoded input,
+six pictures a batch, yielded these medians per picture. The 8-bit pattern
+triggers an additional comparison on every pair, the 10-bit one does not.
+
+| 1080p, Apple M6 | Before (ms) | After (ms) | Faster pairs |
+| --- | ---: | ---: | ---: |
+| Chromium 159, 8 bits | 2.837 | 2.650 | 10 of 15 |
+| Chromium 159, 10 bits | 0.873 | 0.652 | 15 of 15 |
+| WebKit 26.5, 8 bits | 3.458 | 3.000 | 10 of 13 |
+
+The first and last six luminance images and every returned cut decision
+matched. Chromium's 60 pictures needed 119 submissions instead of 179 in
+8 bits and 60 instead of 120 in 10 bits.

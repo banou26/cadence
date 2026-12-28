@@ -98,6 +98,12 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
   if (2u * g.x + 1u < W) { rgb[at + 1u] = pair.zw; }
 }
 
+fn storeLuma(i: u32, p: vec4u) {
+  let a = half(luma16P(p.x, p.y, lumaRow.weights, lumaRow.zero));
+  let b = half(luma16P(p.z, p.w, lumaRow.weights, lumaRow.zero));
+  frame[i >> 1u] = a | (b << 16u);
+}
+
 // Use the clipped RGB codes, including the chroma filter's rounding, exactly as rgba.wgsl reads them.
 @compute @workgroup_size(16, 16)
 fn scan(@builtin(global_invocation_id) g: vec3u) {
@@ -105,9 +111,40 @@ fn scan(@builtin(global_invocation_id) g: vec3u) {
   let i = g.y * W + 2u * g.x;
   let p = convertPair(g, i);
   storePair(i, p);
-  let a = half(luma16P(p.x, p.y, lumaRow.weights, lumaRow.zero));
-  let b = half(luma16P(p.z, p.w, lumaRow.weights, lumaRow.zero));
-  frame[i >> 1u] = a | (b << 16u);
+  storeLuma(i, p);
+}
+
+@group(0) @binding(1) var<storage, read_write> small: array<u32>;
+@group(0) @binding(4) var<uniform> cutSlot: u32;
+
+fn cutPair(x: u32, y: u32) -> vec3u {
+  let i = y * W + 2u * x;
+  let p = convertPair(vec3u(x, y, 0u), i);
+  storeLuma(i, p);
+  return vec3u(p.x & 65535u, p.x >> 16u, p.y & 65535u) + vec3u(p.z & 65535u, p.z >> 16u, p.w & 65535u);
+}
+
+// The 4 by 4 mean rounds to nearest even, including a sum exactly halfway between codes.
+fn mean16(s: vec3u) -> vec3u {
+  return (s + vec3u(7u) + ((s >> vec3u(4u)) & vec3u(1u))) >> vec3u(4u);
+}
+
+// The fixed analysis raster is a whole number of 64 by 8 tiles. Each lane
+// makes a 2 by 2 sum. The upper left lane of each 8 by 4 block packs two means.
+var<workgroup> sums: array<vec3u, 128>;
+@compute @workgroup_size(32, 4)
+fn cutScan(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_index) i: u32) {
+  sums[i] = cutPair(g.x, 2u * g.y) + cutPair(g.x, 2u * g.y + 1u);
+  workgroupBarrier();
+  if (g.x % 4u != 0u || g.y % 2u != 0u) { return; }
+  let a = sums[i] + sums[i + 1u] + sums[i + 32u] + sums[i + 33u];
+  let b = sums[i + 2u] + sums[i + 3u] + sums[i + 34u] + sums[i + 35u];
+  let v = mean16(a) | (mean16(b) << vec3u(16u));
+  let plane = (W / 8u) * (H / 4u);
+  let at = cutSlot * 3u * plane + (g.y / 2u) * (W / 8u) + g.x / 4u;
+  small[at] = v.x;
+  small[at + plane] = v.y;
+  small[at + 2u * plane] = v.z;
 }
 
 // For linking only. Keep both sums in full precision, with no RGBA surface or half conversion.

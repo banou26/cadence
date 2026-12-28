@@ -1425,6 +1425,14 @@ RGB codes. Round every weighted channel and both additions in RGB order. The lin
 skips the intermediate RGBA buffer write and still observes decoder verification, cancellation
 and completion for each chunk.
 
+The live cut scan converts native planes in the same GPU submission
+that judges the cut. After any resize, each 64 by 8 tile writes the
+scout's half luma and the small frame of RGB means. Compute both from
+the same clipped codes. Accumulate 4 by 4 sums in integers and round
+ties to even. Pack adjacent means in one word of the cut slot. No full
+RGB image is needed. The full conversion stays available to readers
+that request colour.
+
 A live cut scan reads the decision without collecting GPU timestamps. In live motion
 search, the initial frame levels, window transforms and scale search stages
 start separately. After three consecutive positive wall readings of at most

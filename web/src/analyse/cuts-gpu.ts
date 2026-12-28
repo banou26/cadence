@@ -9,6 +9,7 @@
  * the scene's colours under an overlay) cost a submit and a read-back each. */
 
 import type { Gpu } from '../device.ts'
+import type { CutWriter } from '../source/i420.ts'
 import type { Repair } from '../source/host.ts'
 import type { Cells, Mask, Measured, Motion, Ops, Pair, Shift, State, Zoomed } from './cuts.ts'
 
@@ -31,6 +32,8 @@ export type Input = { kind: 'small', data: Uint16Array } | { kind: 'rgba', bytes
   | { kind: 'card', buffer: GPUBuffer, repair: Repair }
   /** The converted 16 bit picture, RGBA interleaved, bound directly for this frame's submit. */
   | { kind: 'rgba16', buffer: GPUBuffer }
+  /** A native scan writes the small picture and luma in this frame's submission. */
+  | { kind: 'planes', encode: CutWriter }
   /** a luma made elsewhere (135 x 240, float32): for the checks on a run's stored lumas; no small frame, no layout */
   | { kind: 'luma', data: Float32Array }
 
@@ -304,6 +307,7 @@ export const cutsOn = async (g: Gpu, debug = false) => {
     const reads: [GPUBuffer, number, number][] = [[buf.info, s * INFO * 4, INFO * 4], ...resultReads()]
     if (debug) reads.push([buf.lumas, s * LUMA * 4, LUMA * 4], [buf.surface, 0, LUMA * 4], [buf.scores, 0, MOST * BLOCKS * 4])
     sent.set(n, { paired: before !== undefined, answer: send('frame', (pass) => {
+      if (input.kind === 'planes') input.encode(pass, buf.small, p)
       if (rgba) run(pass, pipes.smallRgba, p, 240 / 16, Math.ceil(270 / 16))
       if (input.kind === 'rgba16') run(pass, pipes.smallFull, p, 240 / 16, Math.ceil(270 / 16), undefined, input.buffer)
       if (input.kind !== 'luma') {

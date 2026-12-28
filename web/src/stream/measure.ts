@@ -390,12 +390,12 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       const time = timeAt(stream, n + base)
       if (time !== undefined) hooks.sample?.(time, bytes)
     },
-    onCard: (n, buffer, kind) => {
+    onCut: (n, encode, kind) => {
       if (n + base !== next || !kind.native || (kind.depth ?? 8) !== (stream.track.depth ?? 8)) {
         throw new Error('The decoder did not supply consecutive native frames of the expected depth.')
       }
       next++
-      const verdict = find.push({ kind: 'rgba16', buffer })
+      const verdict = find.push({ kind: 'planes', encode })
       void verdict.catch(() => undefined)
       pending.push(verdict)
     },

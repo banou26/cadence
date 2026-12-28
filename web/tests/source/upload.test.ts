@@ -1,5 +1,8 @@
 import { afterEach, expect, it, vi } from 'vite-plus/test'
 
+import { cutsOn } from '../../src/analyse/cuts-gpu.ts'
+import { frameSource } from '../../src/source/index.ts'
+import { planeWindow } from '../../src/stream/planes.ts'
 import { cellsOn, i420On } from '../../src/source/i420.ts'
 import { i420Layout, REFERENCE } from '../../src/source/size.ts'
 import { recorder } from '../render/recorder.ts'
@@ -94,4 +97,35 @@ it.for([
     expect(copies).toHaveLength(9)
     expect(copies.every(c => c.length === length && c.source === data.buffer)).toBe(true)
   } finally { close() }
+})
+
+it.for([8, 10] as const)('converts %i-bit planes in the cut submission without a full RGBA target', async (depth) => {
+  const { g, calls, made, stale } = recorder()
+  const bytes = i420Layout(REFERENCE, depth).bytes
+  const cache = planeWindow(bytes)
+  cache.put(0, new Uint8Array(bytes))
+  const feed = cache.source({ config: { codec: 'avc1.640028' }, units: [{ n: 0, key: true }], depth,
+    data: async () => { throw new Error('Unexpected decode') } }, 0, 0, 0)
+  const cuts = await cutsOn(g)
+  const before = made.length
+  const reader = await frameSource(g, feed, { native: true, onCut: (n, encode) => cuts.send(n, { kind: 'planes', encode }) })
+  try {
+    const result = await reader.range(0, 0)
+    try {
+      expect(result.verdict).toBe('frames')
+      expect(result.luma).toHaveLength(1)
+      expect(result.rgba.size).toBe(0)
+      expect(made.slice(before).some(b => b.bytes === 1920 * 1080 * 8)).toBe(false)
+      expect(cuts.stats.submits).toBe(1)
+      expect(calls.filter(c => c.startsWith('submit '))).toHaveLength(1)
+      await cuts.ops.frame(0)
+      await expect(reader.range(0, 0, () => true)).rejects.toThrow('cut reader')
+    } finally { result.luma.forEach(b => b.destroy()) }
+  } finally {
+    reader.close()
+    cuts.destroy()
+    cache.clear()
+  }
+  expect(stale).toEqual([])
+  expect(made.every(b => b.destroyed)).toBe(true)
 })

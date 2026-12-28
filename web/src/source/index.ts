@@ -9,7 +9,7 @@ import arithmetic from '../wgsl/arithmetic.wgsl?raw'
 import rgbaWgsl from '../wgsl/rgba.wgsl?raw'
 import { frameReader, stages } from './decode.ts'
 import { FRAME_BYTES, lumaParams, UNIT } from './host.ts'
-import { cellsOn, i420On } from './i420.ts'
+import { cellsOn, cutInput, i420On, type CutWriter } from './i420.ts'
 import { sourceSize, type Size } from './size.ts'
 
 export type { Check, Feed, Kind, Stages, Unit } from './decode.ts'
@@ -17,6 +17,9 @@ export type { Check, Feed, Kind, Stages, Unit } from './decode.ts'
 export type Options = ReadOptions & {
   /** Hand a display frame to the texture ring. The caller must run the writer before returning. */
   display?: Size & { put: (n: number, kind: Kind, write: (layer: GPUTextureView) => void) => void }
+  /** Submit this frame through the cut detector synchronously. A cut read
+   * makes half precision luma and never materializes the full RGB picture. */
+  onCut?: (n: number, encode: CutWriter, kind: Kind) => void
   /** Unused full precision luma buffers on this device. A linking read takes ownership
    * of each buffer it removes and overwrites every pixel before handing it on. */
   spareLuma32?: GPUBuffer[]
@@ -27,7 +30,7 @@ export type Options = ReadOptions & {
   /** Checked bytes, RGBA or native I420. The reader may overwrite them on return unless the consumer replaces slot.data. */
   into?: (n: number, bytes: Uint8Array, row: Row, kind: Kind, slot?: WritableFrame) => void
   /** each frame handed on, once its RGBA is in this source's buffer on the card: a caller on the same device may copy it
-   * in a submit of its own made before this returns (the next frame is written over it after; wire1: the cut scan) */
+   * in a submit of its own made before this returns (the next frame is written over it after) */
   onCard?: (n: number, rgba: GPUBuffer, kind: Kind) => void
   /** make each frame's luma (the scout's; default true): a page that plays from a record needs none */
   luma?: boolean
@@ -64,12 +67,15 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
   if (display && (makeLuma || !options.native)) throw new Error('Display reads cannot supply analysis buffers.')
   if (display && options.onCard) throw new Error('A display frame needs one destination.')
   const fused = !!options.native && makeLuma && !options.separate
+  const { onCut } = options
+  if (onCut && (!fused || options.onCard)) throw new Error('A cut reader needs native luma alone.')
   const pipe = makeLuma && !fused ? await pipeline(device, 'rgba', arithmetic + '\n' + rgbaWgsl) : undefined
   const web = options.native && feed.planes ? undefined : frameReader(feed, options, options.native ? 'i420' : 'rgba')
   const reader: FrameReader = web ?? feed.planes!(feed, options)
   const closeOnError = (error: unknown): never => { reader.close(); throw error }
   const cells = display ? await cellsOn(g, feed.depth, sourceSize(feed.config), display).catch(closeOnError) : undefined
-  const native = options.native && !cells
+  const cuts = onCut ? await cutInput(g, feed.depth, sourceSize(feed.config)).catch(closeOnError) : undefined
+  const native = options.native && !cells && !cuts
     ? await i420On(g, feed.depth, fused, sourceSize(feed.config)).catch(closeOnError)
     : undefined
   const unit = pipe && storage(device, UNIT)
@@ -96,9 +102,10 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
    * display. The caller must await the draw on this same queue before publishing its image.
    * `float32` on a native scan returns only the linking luma and skips the RGBA callback.
    * Discard all copies on refusal. */
-  const range = async (first: number, last: number, mode: 'card' | 'draw' | 'float32' | ((n: number) => boolean) = () => false): Promise<Got> => {
+  const range = async (first: number, last: number, mode?: 'card' | 'draw' | 'float32' | ((n: number) => boolean)): Promise<Got> => {
+    if (onCut && mode !== undefined) throw new Error('A cut reader cannot retain full frames.')
     if (mode === 'draw' && (first !== last || !options.native || makeLuma)) throw new Error('draw needs one native display frame')
-    const keep = mode === 'draw' ? 'card' : mode
+    const keep = mode === 'draw' ? 'card' : mode ?? (() => false)
     if (keep === 'card' && !options.onCard && !display) throw new Error('card range needs an onCard consumer')
     const t = stages()
     const w0 = performance.now()
@@ -130,6 +137,11 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
         if (frame) {
           luma.get(n)?.destroy()
           luma.set(n, frame)
+          if (cuts && onCut) {
+            onCut(n, cuts.prepare(bytes, frame), kind)
+            t.luma += performance.now() - start
+            return
+          }
           if (link) {
             link(bytes, frame)
             t.luma += performance.now() - start
@@ -175,6 +187,7 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
   const close = () => {
     reader.close()
     cells?.destroy()
+    cuts?.destroy()
     native?.destroy()
     for (const b of [unit, input, ...rows.values()]) b?.destroy()
   }

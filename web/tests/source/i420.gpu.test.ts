@@ -15,6 +15,15 @@ afterAll(async () => close?.())
 const samples = JSON.parse(readFileSync(join(import.meta.dirname, '../golden/i420.json'), 'utf8')) as [string, number, string, string, string, string][]
 
 onBoth('native colour', (power) => {
+  it.for([
+    [8, 1920, 1080], [10, 1920, 1080], [8, 853, 479], [10, 2417, 1371],
+  ] as const)('makes the same small picture and luma directly from checked planes, %j', async ([depth, width, height]) => {
+    const got = await call(page, 'compareCutInput', [power, depth, { width, height }])
+    expect(got.errors).toEqual([])
+    expect(got.direct).toEqual(got.full)
+    expect(got.original).toBe(got.full.small)
+  })
+
   const pattern = async (depth: 8 | 10) => {
     const r = await call(page, 'planeSamples', [power, undefined, 0, 1, depth])
     writeResult(`i420-${depth}-bit-${power}.json`, r)

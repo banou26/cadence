@@ -72,3 +72,45 @@ it.for(['cover', 'prune'] as const)('releases every cell when only the identity 
   expect(cells?.[0]).toBeUndefined()
   expect(made.slice(before).filter((b) => !b.destroyed)).toEqual([])
 })
+
+it('shares settings, updates both index lists through pruning, then reuses unchanged prefixes', async () => {
+  const { g, device, made } = recorder()
+  const engine = await seedsOn(g)
+  const frames = Array.from({ length: 5 }, () => storage(g.device, 16))
+  const candidates = new Set<GPUBuffer>()
+  const writes: number[][] = []
+  const params = new Set<GPUBuffer>()
+  const start = made.length
+  const queue = device.queue as unknown as GPUQueue
+  const save = queue.writeBuffer.bind(queue)
+  queue.writeBuffer = (buffer, offset, data, from, size) => {
+    if (buffer.size === 544) {
+      candidates.add(buffer)
+      if (offset) writes.push([offset, ...Array.from((data as Uint32Array).subarray(from!, from! + size!))])
+    } else if (buffer.size === 64 && (buffer.usage & GPUBufferUsage.UNIFORM)) params.add(buffer)
+    save(buffer, offset, data, from, size)
+  }
+  let call = 0
+  const sub: Submitter = {
+    ...submitter(g, pacer()),
+    readBack: async (_t, entries) => {
+      const words = new Uint32Array(entries.reduce((n, [, bytes]) => n + bytes / 4, 0))
+      if (call === 0) {
+        for (let i = 0; i < entries.length; i++) words[i * 16 + 2] = words[i * 16 + 8] = 20000
+      } else if (call === 1) {
+        for (let i = 0; i < entries.length; i++) words.set([20000, 100, 20000], i * 16)
+      } else words.fill(4096)
+      call++
+      return words.buffer
+    },
+  }
+  const seeds: Seed[] = [{ model: 'identity', matrix: IDENTITY_MATRIX }]
+  for (let x = 1; x <= 3; x++) seeds.push({ model: 'translation', matrix: translation(2 * x, 0) })
+  const pairs: [number, number][] = [[0, 1], [1, 2], [2, 3], [3, 4]]
+  const { result } = await engine.pairsPasses(frames, pairs.map(() => seeds), pairs, 4 / 255, false, sub, tally())
+  expect(result.map((x) => x?.length)).toEqual([2, 2, 2, 2])
+  expect(candidates.size).toBe(4)
+  expect(writes).toEqual([[416, 0, 1, 3], [416, 0, 3], [480, 0, 3], [416, 0, 1]].flatMap((v) => Array.from({ length: 4 }, () => v)))
+  expect(params.size).toBeLessThan(16)
+  expect(made.slice(start).filter((b) => !b.destroyed)).toEqual([])
+})

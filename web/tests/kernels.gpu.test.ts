@@ -57,6 +57,7 @@ const PLANTS: Record<string, { kernel: Kernel } & Plant> = {
   'odd-even-part': { kernel: 'fft', file: 'arithmetic.wgsl', from: '  let k = countTrailingZeros(n);', to: '  let k = max(countTrailingZeros(n), 1u) - 1u;' },
   'fft-mean': { kernel: 'fft', file: 'fft.wgsl', from: 'divOdd(s, batch.h * batch.w)', to: '(s / f32(batch.h * batch.w))' },
   // the machine2 form: ((x + vx) + w/2) - w/2 in plain sums along x, which a compiler may fold
+  'peak-tie': { kernel: 'peaks', file: 'peaks.wgsl', from: 'if (better(heights[j], indices[j], heights[i], indices[i]))', to: 'if (heights[j] >= heights[i])' },
   'peaks-fold': {
     kernel: 'peaks', file: 'peaks.wgsl',
     from: `var tx = padd(padd(wholeP(u32(xs), z), vx, z), peaks.halfW, z);

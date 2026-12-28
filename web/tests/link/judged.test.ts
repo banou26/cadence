@@ -74,6 +74,28 @@ describe('a step measured in one read', () => {
     end()
   })
 
+  it('shares the staging buffer and reads only the votes and matrices needed by each step', async () => {
+    const { r, card, ops, step, end } = await judged()
+    const totals = r.calls.find((l) => l.startsWith('createComputePipelineAsync ') && l.includes(' total '))?.split(' ')[1]
+    expect(totals).toBeDefined()
+    const buffers: GPUBuffer[] = []
+    const flush = card.flush
+    card.flush = (reads, spare) => {
+      if (spare) buffers.push(spare)
+      return flush(reads, spare)
+    }
+    const from = r.calls.length
+    for (const refine of [true, false, true]) {
+      const before = card.stats.readBytes
+      await ops.judge!({ ...step, refine })
+      expect(card.stats.readBytes - before).toBe((refine ? 4 : 2) * 72 + 2 * 64 + 64800 + 16)
+    }
+    expect(r.calls.slice(from)).not.toContain(`  setPipeline ${totals}`)
+    expect(buffers).toHaveLength(3)
+    expect(new Set(buffers).size).toBe(1)
+    end()
+  })
+
   const next = (m: Matrix) => { const u = new Uint32Array(Float32Array.from(m).buffer); u[2]!++; return [...m.slice(0, 2), new Float32Array(u.buffer)[2]!, ...m.slice(3)] }
   it.for<[string, (ops: TrackOps<number>, step: Judged<number>, other: number) => Promise<unknown>]>([
     ['a start one digit off', (ops, { q, region }) => ops.measure([{ q, span: 1, init: next(start), region }], 'translation')],

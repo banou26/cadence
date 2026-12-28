@@ -58,6 +58,16 @@ describe('the host\'s numbers', () => {
     expect(fit(gap, 7)).toEqual({ expected: v(5), ones: false })
     expect(fit(gap, 7, new Map([[3, 'redraw'], [4, 'redraw']])).ones).toBe(true)
   })
+  it.for([2, 4])('fits only the nearest %i moves on each side in time order, excluding the target itself', (most) => {
+    const order = [5, 14, 1, 9, 2, 13, 4, 3, 11, 8, 12, 10, 6, 0, 7]
+    const moves = new Map(order.map((p) => [p, shift([1, 0, (p * p * p + 1) / 7, 0, 1, p / 3, 0, 0, 1])]))
+    for (const q of [-1, 2.5, 7, 11.75, 13, 15]) {
+      const keys = [...order].sort((a, b) => a - b)
+      const near = [...keys.filter((p) => p < q).slice(-most), ...keys.filter((p) => p > q).slice(0, most)]
+      const picked = new Map(near.map((p) => [p, moves.get(p)!]))
+      expect(fit(moves, q, undefined, most)).toEqual(fit(picked, q, undefined, most))
+    }
+  })
   it('the seeds: by support, then the later pair, then the later candidate; under SEED none', () => {
     const p = (s: number[]) => ({ matrices: s.map(() => [1, 0, 0, 0, 1, 0, 0, 0, 1]), supports: s })
     expect(seedsOf([p([1, 0.01, 0.02]), p([1, 0.02, 0.003]), p([1, 0.01])])).toEqual([[0.02, 1, 1], [0.02, 0, 2], [0.01, 2, 1], [0.01, 0, 1]])

@@ -300,10 +300,10 @@ export type TrackOps<R> = {
 const HOLD: State = 'hold', MOVE: State = 'move', REDRAW: State = 'redraw'
 const sub = (a: number[], b: number[]) => a.map((x, i) => x - b[i]!)
 
-/** The key of `keys` nearest q, the first in their order of equal distances (Python's min with a key). */
+/** The nearest other key, the first in insertion order on equal distances. */
 const nearestOf = (keys: Iterable<number>, q: number) => {
   let best: number | undefined
-  for (const p of keys) if (best === undefined || Math.abs(p - q) < Math.abs(best - q)) best = p
+  for (const p of keys) if (p !== q && (best === undefined || Math.abs(p - q) < Math.abs(best - q))) best = p
   return best!
 }
 
@@ -321,11 +321,10 @@ export const motionsOf = async <R>(ops: TrackOps<R>, pairs: TrackPair[], chain: 
   if (stride === 1) {
     const qs = [...chain.picks.keys()].sort((a, b) => a - b).filter((q) => (marks.get(q - 1) ?? HOLD) !== HOLD && (marks.get(q + 1) ?? HOLD) !== HOLD)
     for (const q of qs) {
-      const rest = new Map([...coarse].filter(([p]) => p !== q))
-      const curve = fit(rest, q).expected
+      const curve = fit(coarse, q).expected
       const tol = 1 + 0.05 * maxAbs(curve)
-      const near = nearestOf(rest.keys(), q)
       if (maxAbs(sub(coarse.get(q)!, curve)) <= tol) continue
+      const near = nearestOf(coarse.keys(), q)
       const region = chain.regions.get(q)!
       const candidates = pairs[q]!.matrices.slice(1).filter((m) => !(maxAbs(sub(shift(m), curve)) > tol))
       const group = ops.strict ? await ops.strict([

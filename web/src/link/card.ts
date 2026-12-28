@@ -92,12 +92,14 @@ export type Card = Ops<number> & {
   /** Prepare coordinates for the next sampling dispatch. A null base uses the vote's identity shortcut. */
   project: (ms: (Matrix | null)[], p: Sampling, a?: GPUBuffer, b?: GPUBuffer) => (GPUBuffer | undefined)[]
   passOf: () => GPUComputePassEncoder
-  flush: (asked: [GPUBuffer, number, number][]) => Promise<ArrayBuffer>
+  /** Submit and read the requested ranges. An optional staging buffer belongs to the caller until the read completes. */
+  flush: (asked: [GPUBuffer, number, number][], spare?: GPUBuffer) => Promise<ArrayBuffer>
   /** Independent pairs in one read, in order. Each pair has its own total and each motion its own reductions. */
   askMany: (questions: Question<number>[]) => Promise<Answer[]>
   /** Queue such questions for a `flush` of the caller's: what to read of them there, and what that says from byte `at` on.
-   * Their matrices take the next places, each ask's base (the identity for none) and then its motions. */
-  queue: (questions: Question<number>[]) => { reads: [GPUBuffer, number, number][], answers: (read: ArrayBuffer, at?: number) => Answer[] }
+   * Their matrices take the next places, each ask's base (the identity for none) and then its motions.
+   * A vote without a region total returns zero for its unused sum. */
+  queue: (questions: Question<number>[], totals?: boolean) => { reads: [GPUBuffer, number, number][], answers: (read: ArrayBuffer, at?: number) => Answer[] }
   /** How many independent one-motion questions fit the next submit, one until the device has been timed. */
   votesPerSubmit: () => number
   /** The seven sums and counts by pair, and those of the last pair (what the tests compare). */
@@ -242,10 +244,11 @@ export const cardOn = async (
   }
   /** submit what is queued with copies of `reads` and wait for them (wire2: a submit with nothing to read too: its work
    * done, on the GPU's clock where the adapter has timestamps, else by the wall) */
-  const flush = async (reads: [GPUBuffer, number, number][]) => {
+  const flush = async (reads: [GPUBuffer, number, number][], spare?: GPUBuffer) => {
     await paced()
     const bytes = reads.reduce((s, [, , n]) => s + n, 0), total = bytes + (pass && query ? 16 : 0)
-    const staging = total ? device.createBuffer({ size: total, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }) : undefined
+    if (spare && spare.size < total) throw new RangeError('Read buffer too small.')
+    const staging = total ? spare ?? device.createBuffer({ size: total, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }) : undefined
     const w0 = performance.now()
     const { held, tapped } = send(reads, staging)
     try {
@@ -254,14 +257,14 @@ export const cardOn = async (
         waited(w0, performance.now(), [{ ms: -1, readBytes: 0, tapped }])
         return new ArrayBuffer(0)
       }
-      const { data, ready } = await mapForRead(device, staging, pace)
+      const { data, ready } = await mapForRead(device, staging, pace, total)
       const ms = total > bytes ? timeAt(data, bytes) : -1, read = data.slice(0, bytes)
       staging.unmap()
       if (reads.length) stats.reads++
       waited(w0, ready, [{ ms, readBytes: total, tapped }])
       return read
     } finally {
-      staging?.destroy()
+      if (!spare) staging?.destroy()
       for (const b of held) b.destroy()
     }
   }
@@ -273,13 +276,14 @@ export const cardOn = async (
   const votes = quickReadings(), flight = flightOf(Infinity)
   const slotsOf = (questions: Question<number>[]) => questions.reduce((n, { asks }) => asks.reduce((m, a) => m + a.ms.length, n + 1), 0)
   /** Queue the questions. Gives back what to read of them and what that says. */
-  const queue = (questions: Question<number>[]) => {
-    const totals = questions.length, slots = slotsOf(questions)
-    stats.asks += totals
+  const queue = (questions: Question<number>[], totals = true) => {
+    const start = totals ? questions.length : 0
+    const slots = slotsOf(questions) - questions.length + start
+    stats.asks += questions.length
     run('zero', [params({ slot: 0, count: SLOTS }), undefined, undefined, undefined, undefined, undefined, counts], 1)
-    let slot = totals
+    let slot = start
     const firsts = questions.map(({ q, region, asks }, i) => {
-      run('total', [params({ slot: i }), undefined, undefined, undefined, bufOf(region), undefined, undefined, sums], 1)
+      if (totals) run('total', [params({ slot: i }), undefined, undefined, undefined, bufOf(region), undefined, undefined, sums], 1)
       return asks.map((a) => {
         const first = slot
         if (a.ms.length) {
@@ -293,7 +297,7 @@ export const cardOn = async (
         return first
       })
     })
-    if (slot > totals) run('reduce', [params({ slot: totals }), undefined, undefined, undefined, undefined, parts, undefined, sums], slot - totals, 7)
+    if (slot > start) run('reduce', [params({ slot: start }), undefined, undefined, undefined, undefined, parts, undefined, sums], slot - start, 7)
     return {
       reads: [[sums, 0, slots * 32], [counts, 0, slots * 32]] as [GPUBuffer, number, number][],
       answers: (read: ArrayBuffer, at = 0): Answer[] => {
@@ -304,7 +308,7 @@ export const cardOn = async (
         })))
         last.parts = last.groups.at(-1)!
         return last.groups.map((group, i) => ({
-          sum: s[8 * i + 7]!,
+          sum: totals ? s[8 * i + 7]! : 0,
           answers: group.map((list) => list.map(({ sums: [told, base, own, near, either, shows, area] }) =>
             [base! / Math.max(told!, 1e-9), own! / Math.max(told!, 1e-9), either ? near! / either : 1.0, shows! / Math.max(area!, 1e-9)])),
         }))

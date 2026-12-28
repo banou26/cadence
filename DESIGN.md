@@ -1423,6 +1423,10 @@ after each addition. At the edge divide by the number of samples inside the pict
 One workgroup can measure all candidates of a cell. Preserve the 16 residual terms in raster order
 for its energy, including readings outside the picture. For the cover, retain the points that are
 inside and within the noise threshold only when that candidate's energy is at most twice the least.
+For pruning, preserve the matches before that energy test and the inside
+flags in the order of the original candidates. Each point can have at
+most one winner. Replace only its winner on each pruning pass. Expand
+the winner back to a bit before taking a neighbourhood union.
 
 For planar 8-bit and 10-bit input the live scan writes RGBA16 and packed half-precision
 luma in one pass. Compute luma from the same clipped and rounded RGB codes as a separate read.
@@ -1467,8 +1471,10 @@ one scanner. The incoming picture and variable repair and zoom parameters stay d
 During motion search, keep two sets of frame levels, means and spectra per pair list.
 Retain either frame that the next pair uses. Once the window and scale passes for
 the current pair are in the queue, the next frame can overwrite the other set.
-Write every level and every spectrum before reading it. Release both sets after
-the last pair.
+Write every level and every spectrum before reading it. Share the
+bindings of fixed resources only within that list. Release both sets
+after the last pair. When a single peak is wanted, a tie still goes to
+the first maximum in row order.
 
 Within one list of motion pairs, refinement can reuse the half-size luma of either of the
 last two immutable source frames. Zoom fitting also needs quarter size. In both cases the
@@ -1758,6 +1764,14 @@ itself. It uses an answer only if that was measured for the very words it now
 asks about: the pair, the region, the model, the matrices to the sign of a
 zero, and for a search the other tracks. For anything else it asks as without
 it. The step cannot change a result.
+
+The combined step needs no region totals. Reuse its read buffer only
+after the prior step has finished and been unmapped. Read the two extra
+matrices only when using the half-size fit. Form the quarter-size images
+only after the search has enough free points in the requested region.
+When predicting from nearby steps, exclude the step being judged and
+keep the nearest two or four on either side in time order. A nearest
+step chosen separately still breaks ties by insertion order.
 
 When the point count is known, the remaining empty quarters of a job
 can finish with its last occupied quarter. They still write all their zero sums. A new

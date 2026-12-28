@@ -313,7 +313,7 @@ const peaksWords = async (g: Gpu, plant?: Plant) => {
     return s
   }
   const out = tally()
-  for (const [h, w, count, kinds] of [[135, 240, 4, [0, 1, 2, 3, 4, 5, 6, 7]], [270, 480, 1, [0, 3, 7]], [4, 8, 4, Array<number>(4096).fill(8)]] as const) {
+  for (const [h, w, count, kinds] of [[135, 240, 4, [0, 1, 2, 3, 4, 5, 6, 7]], [270, 480, 1, [0, 3, 5, 6, 7]], [4, 8, 4, Array<number>(4096).fill(8)]] as const) {
     const n = kinds.length, size = h * w, tiles = Math.ceil(size / 2048)
     const surfaces = new Float32Array(n * size)
     kinds.forEach((k, i) => surfaces.set(surfaceOf(h, w, k), i * size))

@@ -145,16 +145,26 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
   const halfJob = ({ m, region }: StrictJob<number>) => ({ m: finer(m, 0.5), map: card.bufferOf(region), width: 240, factor: 4, cells: CELLS })
   const fullJob = (q: number, span: number, m: Matrix, region: number) => ({ a: luma32(q), b: luma32(q + span), m, map: card.bufferOf(region), width: 240, factor: 8, cells: CELLS })
 
+  // Judgments run one at a time. Four matrices, two votes, one free mask
+  // and a timestamp pair fit in 64 KiB, including the optional refinement.
+  let judgment: { input: GPUBuffer, read: GPUBuffer } | undefined
+  const paramsOfStep = new Uint32Array(12)
+  const corners = new Float32Array(paramsOfStep.buffer, 0, 8)
   /** All that one read told of a step: its answers, by the words the card had for each question. */
   const judged = async ({ q, region, init, expected, refine, model, wide, others }: Judged<number>) => {
     const whole = al.whole([...(refine ? [[PW, 10] as [number, number]] : []), [1920, 6]])
     if (card.votesPerSubmit() < 2 || !whole.fits()) return
     // the votes' matrices follow this one
     const at = card.matrix(IDENTITY_MATRIX) + 1
-    const u = uniform(device, new Uint32Array([...new Uint32Array(Float32Array.from(expected).buffer), at, 0, 0, 0]))
-    made.push(u)
+    judgment ??= {
+      input: device.createBuffer({ size: paramsOfStep.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }),
+      read: device.createBuffer({ size: 64 * 1024, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }),
+    }
+    corners.set(expected)
+    paramsOfStep[8] = at
+    device.queue.writeBuffer(judgment.input, 0, paramsOfStep)
     const glue = (entry: 'enlarge' | 'found') => {
-      const inputs: (GPUBuffer | undefined)[] = [u]
+      const inputs: (GPUBuffer | undefined)[] = [judgment!.input]
       if (entry === 'found') inputs[3] = card.matsBuffer
       else inputs[10] = al.jobs
       inputs[11] = al.states
@@ -167,18 +177,24 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
     }
     al.queue(card.passOf(), 1, { w: 1920, h: 1080 }, fullJob(q, 1, init, region), model, tau, 6)
     glue('found')
-    const votes = card.queue([null, init].map((base) => ({ q, region, asks: [{ seen: region, base, ms: [LATER] }] })))
+    const votes = card.queue([null, init].map((base) => ({ q, region, asks: [{ seen: region, base, ms: [LATER] }] })), false)
     const free = markFree(q, wide, others)
-    const reads: [GPUBuffer, number, number][] = [[al.states, 0, 72], [al.states, 1024, 72], [al.states, 2048, 72], [card.matsBuffer, 72 * (at + 1), 72], ...votes.reads, free]
-    const data = await card.flush(reads)
+    const reads: [GPUBuffer, number, number][] = [[al.states, 1024, 72], [card.matsBuffer, 72 * (at + 1), 72]]
+    if (refine) reads.push([al.states, 0, 72], [al.states, 2048, 72])
+    const wordsEnd = reads.length * 72
+    reads.push(...votes.reads, free)
+    const data = await card.flush(reads, judgment.read)
     settle()
     if (card.stats.lastGpu >= 0) whole.took(card.stats.lastGpu)
     const words = (i: number) => new Float32Array(data, 72 * i, 18)
-    const matrixAt = (i: number): Matrix => Array.from({ length: 9 }, (_, k) => words(i)[k]! + words(i)[9 + k]!)
+    const matrixAt = (i: number): Matrix => {
+      const v = words(i)
+      return Array.from({ length: 9 }, (_, k) => v[k]! + v[9 + k]!)
+    }
     return {
       q, region, model, init, wide, others,
-      refined: refine ? matrixAt(0) : undefined, start: refine ? words(2) : matrixWords(init), measured: matrixAt(1), motion: words(3),
-      votes: votes.answers(data, 4 * 72).map((a) => a.answers[0]![0]!), free: data.slice(-free[2]),
+      refined: refine ? matrixAt(2) : undefined, start: refine ? words(3) : matrixWords(init), measured: matrixAt(0), motion: words(1),
+      votes: votes.answers(data, wordsEnd).map((a) => a.answers[0]![0]!), free: new Uint32Array(data, data.byteLength - free[2]),
     }
   }
   let told: Awaited<ReturnType<typeof judged>>
@@ -233,9 +249,9 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
       const known = told?.q === q && told.wide === region && told.others === others ? told.free : undefined
       told = undefined
       if (!known) stats.reads++
-      const data = known ?? await card.flush([markFree(q, region, others)])
+      const data = known ?? new Uint32Array(await card.flush([markFree(q, region, others)]))
       settle()
-      const { ys, xs } = freePoints(new Uint32Array(data))
+      const { ys, xs } = freePoints(data)
       // (order1) every search's free points, and the ones under `least` counted: what the reference's locals record
       stats.free.push(ys.length)
       if (tooFew(ys.length)) { stats.least++; return null }
@@ -318,6 +334,8 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
   const destroy = () => {
     settle()
     packed?.destroy()
+    judgment?.input.destroy()
+    judgment?.read.destroy()
     q4?.a.destroy()
     q4?.b.destroy()
     for (const b of [...parts, mask]) b.destroy()

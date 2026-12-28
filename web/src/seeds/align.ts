@@ -78,6 +78,7 @@ export const alignOn = async (device: GPUDevice) => {
   const keep = (b: GPUBuffer) => (made.push(b), b)
   const calls = new Map<string, GPUBuffer>()
   const steps = new Map<string, GPUBuffer[]>()
+  const unionBits = new Map<number, GPUBuffer>()
   const callUniform = (level: Level, model: 'translation' | 'similarity', every: number, weighted: boolean, jobs: number, blocks: number) => {
     const key = [level, model, every, weighted, jobs, blocks].join()
     const cached = calls.get(key)
@@ -141,7 +142,10 @@ export const alignOn = async (device: GPUDevice) => {
    * bits of the call's jobs in each), every k-th of it. One job. */
   const union = (masks: { mask: GPUBuffer, bits: number }[], marks: GPUBuffer, rows: GPUBuffer, points: GPUBuffer, header: GPUBuffer): Job => {
     const u = callUniform('H', 'translation', 0, true, 0, 0)
-    const unites = masks.map(({ bits }) => keep(uniform(device, new Uint32Array([bits, 0, 0, 0]))))
+    const unites = masks.map(({ bits }) => {
+      if (!unionBits.has(bits)) unionBits.set(bits, keep(uniform(device, new Uint32Array([bits, 0, 0, 0]))))
+      return unionBits.get(bits)!
+    })
     return (pass) => {
       dispatch(pass, pipes.clearUnion, [u, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, marks], 960 / 16, Math.ceil(540 / 16))
       masks.forEach(({ mask }, i) => dispatch(pass, pipes.uniteJobs, [u, undefined, undefined, undefined, undefined, mask, undefined, undefined, undefined, unites[i], marks], 960 / 16, Math.ceil(540 / 16)))
@@ -168,6 +172,7 @@ export const alignOn = async (device: GPUDevice) => {
   const release = () => {
     calls.clear()
     steps.clear()
+    unionBits.clear()
     for (const b of made.splice(0)) b.destroy()
   }
 

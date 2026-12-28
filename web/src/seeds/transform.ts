@@ -169,9 +169,28 @@ export const transformOn = async (device: GPUDevice) => {
     return storage(device, Uint32Array.from(data))
   })
 
-  const dispatch = (pass: GPUComputePassEncoder, pipe: GPUComputePipeline, resources: (GPUBuffer | undefined)[], x: number, y = 1, z = 1) => {
+  type Resources = (GPUBuffer | undefined)[]
+  type Bindings = { resources: Resources, group: GPUBindGroup }[]
+  let fixed: Map<GPUComputePipeline, Bindings> | undefined
+  /** Reuse the bindings of one pair list's two slots until the caller releases their scratch buffers. */
+  const reuse = () => {
+    fixed = new Map()
+    return () => { fixed = undefined }
+  }
+  const groupOf = (pipe: GPUComputePipeline, resources: Resources) => {
+    // The first reduction reads a new picture. Each merge writes a new slot offset.
+    if (!fixed || pipe === pipes.halveFrame || pipe === pipes.merge) return bind(device, pipe, resources)
+    let sets = fixed.get(pipe)
+    if (!sets) fixed.set(pipe, sets = [])
+    const hit = sets.find((s) => s.resources.length === resources.length && resources.every((b, i) => s.resources[i] === b))
+    if (hit) return hit.group
+    const group = bind(device, pipe, resources)
+    sets.push({ resources, group })
+    return group
+  }
+  const dispatch = (pass: GPUComputePassEncoder, pipe: GPUComputePipeline, resources: Resources, x: number, y = 1, z = 1) => {
     pass.setPipeline(pipe)
-    pass.setBindGroup(0, bind(device, pipe, resources))
+    pass.setBindGroup(0, groupOf(pipe, resources))
     pass.dispatchWorkgroups(x, y, z)
   }
 
@@ -345,5 +364,5 @@ export const transformOn = async (device: GPUDevice) => {
     return { frame, jobs }
   }
 
-  return { levels, means3, zoomed, frame, frameUnits, pair, pairUnits, halves, surfaces, lines, peakJobs, work }
+  return { reuse, levels, means3, zoomed, frame, frameUnits, pair, pairUnits, halves, surfaces, lines, peakJobs, work }
 }

@@ -12,7 +12,7 @@ import identityWgsl from '../wgsl/identity.wgsl?raw'
 import intervalWgsl from '../wgsl/interval.wgsl?raw'
 import pairsWgsl from '../wgsl/pairs.wgsl?raw'
 import selectWgsl from '../wgsl/select.wgsl?raw'
-import { alignOn, alignPipes, jobData, sixOfJob, SMALL } from './align.ts'
+import { alignOn, alignPipes, sixOfJob, SMALL } from './align.ts'
 import { best, cover, IDENTITY_MATRIX, matrixOf, moves, pairBytes, quantile, reachOf, SCALES, seedsOf, sixOf, weakest, zoomStart } from './host.ts'
 import { transformOn, transformPipes } from './transform.ts'
 
@@ -48,6 +48,8 @@ const candsData = (seeds: { model: Model, six: Six }[]) => {
   const f = new Float32Array(data), u = new Uint32Array(data)
   seeds.forEach(({ model, six }, k) => {
     f.set([six[0], six[1], six[2], six[3], six[4], six[5], MODEL[model], 0], 8 * k)
+    u[104 + k] = k
+    u[120 + k] = k
   })
   return { data, f, u }
 }
@@ -106,8 +108,20 @@ export const seedsOn = async (g: Gpu) => {
   // uniform is bound for its zero (pairs.wgsl's prepare reads `pair.zero`).
   const prepareB = (pass: GPUComputePassEncoder, u: GPUBuffer, frame: GPUBuffer, table: GPUBuffer, mean = false) =>
     dispatch(pass, mean ? pipes.prepAround : pipes.prepRange, [u, undefined, frame, undefined, undefined, table], W / 32, Math.ceil(H / 16))
-  const pairUniform = (tau: number, k: number, kept: number, cells: boolean, band: [number, number] = [0, 135]) =>
-    uniform(device, pairBytes(tau, k, kept, cells, band))
+  const pairUniforms = (made: GPUBuffer[]) => {
+    const settings = new Map<string, GPUBuffer>()
+    return (tau: number, k: number, kept: number, cells: boolean, band: [number, number] = [0, 135]) => {
+      const key = [tau, k, kept, cells, ...band].join()
+      let u = settings.get(key)
+      if (!u) {
+        u = uniform(device, pairBytes(tau, k, kept, cells, band))
+        settings.set(key, u)
+        made.push(u)
+      }
+      return u
+    }
+  }
+  const cleared = new Uint32Array(1 << 13)
   // A pass over a pair of K candidates in bands of cell rows, about four candidates' worth of the frame a job, so that
   // no job of a pair of 13 runs long (40 ms on the AMD part as one job). Each band: its rows and its weight.
   const bands = (k: number): { band: [number, number], weight: number }[] => {
@@ -127,6 +141,7 @@ export const seedsOn = async (g: Gpu) => {
     const made = new Map<number, Frame>()
     const spare: Frame[] = []
     let raw: Float32Array
+    const release = t.reuse()
     try {
       for (const [i, [a, b]] of list.entries()) {
         for (const k of [a, b]) {
@@ -149,6 +164,7 @@ export const seedsOn = async (g: Gpu) => {
       }
       raw = new Float32Array(await sub.readBack(tally, [[slots, list.length * SLOT_BYTES]]))
     } finally {
+      release()
       for (const f of [...made.values(), ...spare]) {
         for (const x of [f.half, f.quarter, f.highH, f.highQ, f.means, ...f.specs]) x.destroy()
       }
@@ -164,8 +180,9 @@ export const seedsOn = async (g: Gpu) => {
     })
     if (tapOn()) tapStage('seeds.fft', { list, found: found.map((f) => ({ slots: f.slots, best: f.best, start: f.start })) })
     // the zoom seeds refined: on the quarter lumas at every point, then on the half lumas at every 7th
-    const jobs = storage(device, list.length * JOB_STRIDE)
-    for (const [i, f] of found.entries()) device.queue.writeBuffer(jobs, i * JOB_STRIDE, jobData([{ six: f.start }]))
+    const starts = new Float32Array(list.length * JOB_STRIDE / 4)
+    found.forEach((f, i) => starts.set(f.start, i * JOB_STRIDE / 4))
+    const jobs = storage(device, starts)
     const levels = levelsFor(frames, sub, tally, true)
     for (const [i, [a, b]] of list.entries()) {
       const one = { buffer: jobs, offset: i * JOB_STRIDE, size: 32 } as unknown as GPUBuffer
@@ -205,13 +222,9 @@ export const seedsOn = async (g: Gpu) => {
     })
     const aroundB = storage(device, W * H * 4)
     const uniforms: GPUBuffer[] = []
-    const uni = (tau: number, k: number, band?: [number, number]) => {
-      const u = pairUniform(tau, k, 0, false, band)
-      uniforms.push(u)
-      return u
-    }
+    const uni = pairUniforms(uniforms)
     await sub.group('rbest', per.flatMap((x) => bands(x.k).map(({ band, weight }, bi): Weighted => {
-      const u = uni(tau0, x.k, band)
+      const u = uni(tau0, x.k, 0, false, band)
       return [(pass) => {
         if (bi === 0) prepareB(pass, u, frames[x.p + 1]!, aroundB)
         dispatch(pass, pipes.gains, [u, frames[x.p]!, undefined, xs, x.cands, aroundB, undefined, x.gains], 60, Math.ceil(4 * (band[1] - band[0]) / 16))
@@ -220,9 +233,9 @@ export const seedsOn = async (g: Gpu) => {
     })), tally)
     // a round: ok at 3 tau, its count, the two order statistics of rbest there by radix select
     const round = async (tau: number, list: typeof per) => {
-      for (const x of list) device.queue.writeBuffer(x.count, 0, new Uint32Array(4))
+      for (const x of list) device.queue.writeBuffer(x.count, 0, cleared, 0, 4)
       await sub.group('quantile', list.map((x): Weighted => {
-        const u = uni(tau, x.k)
+        const u = uni(tau, x.k, 0, false)
         const lo = { buffer: x.state, offset: 0, size: 16 }, hi = { buffer: x.state, offset: 256, size: 16 }
         return (pass) => {
           dispatch(pass, pipes.okKeys, [u, undefined, undefined, undefined, undefined, undefined, undefined, x.count, x.rbest, undefined, keys], 60, 34)
@@ -296,7 +309,7 @@ export const seedsOn = async (g: Gpu) => {
   type PassLog = { q: number, pass: number, into: number, cover: [number, number][], keep: number[], prunes: number[][] }
   type Active = {
     q: number, a: number, b: number, k: number, models: Model[], alive: number[], kept: number[], supports: number[],
-    cands: GPUBuffer, energy: GPUBuffer, table: GPUBuffer, sup: GPUBuffer, mask: GPUBuffer, cells?: GPUBuffer, done: boolean,
+    indices: Uint32Array, cands: GPUBuffer, energy: GPUBuffer, table: GPUBuffer, sup: GPUBuffer, mask: GPUBuffer, cells?: GPUBuffer, done: boolean,
     final?: Float32Array, log?: PassLog,
   }
 
@@ -328,15 +341,16 @@ export const seedsOn = async (g: Gpu) => {
         const c = candsData(list.map((s) => ({ model: s.model, six: sixOfSeed(s) })))
         return {
           q, a: linked[q]![0], b: linked[q]![1], k: list.length, models: list.map((s) => s.model), alive: list.map((_, i) => i), kept: [], supports: [],
-          cands: storage(device, new Uint8Array(c.data)), energy: storage(device, list.length * CELLS * 4), table: storage(device, Math.max(16, 4 << list.length)),
+          indices: c.u.subarray(104), cands: storage(device, new Uint8Array(c.data)), energy: storage(device, list.length * CELLS * 4), table: storage(device, Math.max(16, 4 << list.length)),
           sup: storage(device, 64), mask: storage(device, POINTS * 4), done: false,
         }
       })
-      const writeAlive = (p: Active) => {
-        const u = new Uint32Array(32)
-        p.kept.forEach((v, i) => { u[i] = v })
-        p.alive.forEach((v, i) => { u[16 + i] = v })
-        device.queue.writeBuffer(p.cands, 13 * 32, u)
+      // Refinement writes the 13 candidates, never the index lists behind
+      // them. Each pass reads only the current prefix of the relevant list.
+      const writeIndices = (p: Active, offset: 0 | 16, list: number[]) => {
+        if (list.every((k, i) => p.indices[offset + i] === k)) return
+        p.indices.set(list, offset)
+        device.queue.writeBuffer(p.cands, 13 * 32 + 4 * offset, p.indices, offset, list.length)
       }
       const scale = tau / 2
       for (let it = 0; it <= rounds; it++) {
@@ -344,17 +358,13 @@ export const seedsOn = async (g: Gpu) => {
         if (!live.length) break
         for (const p of live) {
           p.kept = []
-          writeAlive(p)
-          device.queue.writeBuffer(p.table, 0, new Uint32Array(Math.max(4, 1 << p.alive.length)))
+          writeIndices(p, 16, p.alive)
+          if (it) device.queue.writeBuffer(p.table, 0, cleared, 0, 1 << p.alive.length)
         }
         const made: GPUBuffer[] = []
-        const uni = (k: number, kept: number, cells: boolean, band?: [number, number]) => {
-          const u = pairUniform(tau, k, kept, cells, band)
-          made.push(u)
-          return u
-        }
+        const uni = pairUniforms(made)
         await sub.group('energies', live.flatMap((p) => bands(p.alive.length).map(({ band, weight }, bi): Weighted => {
-          const u = uni(p.alive.length, 0, false, band)
+          const u = uni(tau, p.alive.length, 0, false, band)
           return [(pass) => {
             if (bi === 0) prepareB(pass, u, frames[p.b]!, aroundB)
             // Each lane measures one candidate on a 4 by 4 cell of the half-resolution grid.
@@ -384,14 +394,14 @@ export const seedsOn = async (g: Gpu) => {
         let preparedMean = -1
         while (asking.length) {
           for (const p of asking) {
-            writeAlive(p)
-            device.queue.writeBuffer(p.sup, 0, new Uint32Array(16))
+            writeIndices(p, 0, p.kept)
+            device.queue.writeBuffer(p.sup, 0, cleared, 0, 16)
           }
           await sub.group('decisive', asking.flatMap((p) => {
             const needPrep = p.b !== preparedMean
             preparedMean = p.b
             return bands(p.kept.length).map(({ band, weight }, bi): Weighted => {
-              const u = uni(p.alive.length, p.kept.length, keep && it === rounds, band)
+              const u = uni(tau, p.alive.length, p.kept.length, keep && it === rounds, band)
               const prep = bi === 0 && needPrep
               return [(pass) => {
                 if (prep) prepareB(pass, u, frames[p.b]!, aroundB, true)

@@ -158,21 +158,23 @@ export const finer = (m: Matrix, f: number): Matrix => {
 export const polyfit = (x: number[], ys: number[][], deg: number): number[][] => {
   const order = deg + 1
   // (pin1) the powers by ordered products: deg is 1 or 2 where fit calls it, so each is xi, or xi xi correctly rounded
-  const a = x.map((xi) => Array.from({ length: order }, (_, j) => power(xi, deg - j)))
-  const scale = Array.from({ length: order }, (_, j) => Math.sqrt(a.reduce((s, row) => s + row[j]! * row[j]!, 0)))
-  for (const row of a) for (let j = 0; j < order; j++) row[j] = row[j]! / scale[j]!
+  const r = x.map((xi) => Array.from({ length: order }, (_, j) => power(xi, deg - j)))
+  const scale = Array.from({ length: order }, (_, j) => Math.sqrt(r.reduce((s, row) => s + row[j]! * row[j]!, 0)))
+  for (const row of r) for (let j = 0; j < order; j++) row[j] = row[j]! / scale[j]!
   const n = x.length, cols = ys[0]!.length
-  const r = a.map((row) => [...row])
   const qt = ys.map((y) => [...y])
+  const v = new Float64Array(n)
   for (let k = 0; k < order; k++) {
     let norm = 0
     for (let i = k; i < n; i++) norm += r[i]![k]! * r[i]![k]!
     norm = Math.sqrt(norm)
     if (norm === 0) continue
     const alpha = r[k]![k]! > 0 ? -norm : norm
-    const v = Array.from({ length: n }, (_, i) => (i < k ? 0 : r[i]![k]!))
-    v[k] = v[k]! - alpha
-    const vv = v.reduce((s, t) => s + t * t, 0)
+    let vv = 0
+    for (let i = k; i < n; i++) {
+      v[i] = i === k ? r[i]![k]! - alpha : r[i]![k]!
+      vv += v[i]! * v[i]!
+    }
     if (vv === 0) continue
     for (let j = k; j < order; j++) {
       let s = 0
@@ -185,7 +187,7 @@ export const polyfit = (x: number[], ys: number[][], deg: number): number[][] =>
       for (let i = k; i < n; i++) qt[i]![c] = qt[i]![c]! - (2 * s / vv) * v[i]!
     }
   }
-  const coef = Array.from({ length: order }, () => Array.from({ length: cols }, () => 0))
+  const coef = qt.slice(0, order)
   for (let c = 0; c < cols; c++) {
     for (let j = order - 1; j >= 0; j--) {
       let s = qt[j]![c]!
@@ -198,9 +200,25 @@ export const polyfit = (x: number[], ys: number[][], deg: number): number[][] =>
 
 /** tracks._fit: the motion expected at pair q from the moves, and whether it moves on ones there. */
 export const fit = (moves: Map<number, number[]>, q: number, states?: Map<number, State>, most = 2): { expected: number[], ones: boolean } => {
-  const keys = [...moves.keys()].sort((a, b) => a - b)
-  const before = keys.filter((p) => p < q).slice(-most)
-  const after = keys.filter((p) => p > q).slice(0, most)
+  if (moves.size === 1 && !moves.has(q)) return { expected: moves.values().next().value!, ones: false }
+  // Keep only the closest two or four on each side. The QR fit still reads them in time order.
+  const before: number[] = [], after: number[] = []
+  for (const p of moves.keys()) {
+    if (p === q) continue
+    const side = p < q ? before : after
+    const d = Math.abs(p - q)
+    let i = side.length
+    if (i === most) {
+      if (d >= Math.abs(side[i - 1]! - q)) continue
+      i--
+    }
+    while (i > 0 && d < Math.abs(side[i - 1]! - q)) {
+      side[i] = side[i - 1]!
+      i--
+    }
+    side[i] = p
+  }
+  before.reverse()
   const near = [...before, ...after]
   let ones = before.length > 0 && after.length > 0
   if (!ones && near.length > 1) {
@@ -210,10 +228,11 @@ export const fit = (moves: Map<number, number[]>, q: number, states?: Map<number
   if (!ones) return { expected: moves.get(before.length ? before.at(-1)! : after[0]!)!, ones: false }
   const coef = polyfit(near, near.map((p) => moves.get(p)!), Math.min(before.length && after.length ? 2 : 1, near.length - 1))
   // sum(c * q ** k for k, c in enumerate(coef[::-1])): from 0, the constant first
-  const low = [...coef].reverse()
-  const out = Array.from({ length: 8 }, () => 0)
-  // (pin1) q a pair's index and k <= 2: q^k by products is exact
-  low.forEach((c, k) => { for (let i = 0; i < 8; i++) out[i] = out[i]! + c[i]! * power(q, k) })
+  const out = [0, 0, 0, 0, 0, 0, 0, 0]
+  for (let k = 0; k < coef.length; k++) {
+    const c = coef[coef.length - 1 - k]!, w = power(q, k)
+    for (let i = 0; i < 8; i++) out[i] = out[i]! + c[i]! * w
+  }
   return { expected: out, ones }
 }
 

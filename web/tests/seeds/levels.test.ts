@@ -144,3 +144,26 @@ it.for(['zoom', 'chosen'])('reuses only the two current source levels in %s refi
   const passes = mode === 'zoom' ? ['Q', 'H'] : ['H']
   expect(reads).toEqual(list.flatMap(([a, b]) => passes.flatMap((p) => Array.from({ length: 10 }, () => [p + a, p + b]))))
 })
+
+it('reuses transform bindings through one pair list only, keeping inputs and peak offsets separate', async () => {
+  const { g, calls, stale } = recorder()
+  const engine = await seedsOn(g)
+  const frames = Array.from({ length: 10 }, () => storage(g.device, 16))
+  const sub = submitter(g, pacer())
+  const run = async () => {
+    const start = calls.length
+    const timing = tally()
+    await engine.seedsFor(frames, Array.from({ length: 9 }, (_, i) => [i, i + 1]), sub, timing)
+    await sub.settle(timing)
+    const list = calls.slice(start)
+    const fixed = list.slice(0, list.findIndex((line) => line.startsWith('mapAsync ')))
+    const made = fixed.filter((line) => line.startsWith('createBindGroup ')).length
+    const used = fixed.filter((line) => line.startsWith('  setBindGroup ')).length
+    expect(made).toBeGreaterThanOrEqual(10 + 5 * 9)
+    expect(made).toBeLessThan(used / 2)
+    return { made, used }
+  }
+  const first = await run()
+  expect(await run()).toEqual(first)
+  expect(stale).toEqual([])
+})

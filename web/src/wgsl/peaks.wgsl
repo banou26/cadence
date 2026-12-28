@@ -53,7 +53,14 @@ fn insert(l: u32, v: f32, i: u32) {
 
 fn reduce(li: u32) {
   for (var s = LANES / 2u; s > 0u; s = s / 2u) {
-    if (li < s) {
+    if (li < s && peaks.count == 1u) {
+      let i = li * MOST;
+      let j = (li + s) * MOST;
+      if (better(heights[j], indices[j], heights[i], indices[i])) {
+        heights[i] = heights[j];
+        indices[i] = indices[j];
+      }
+    } else if (li < s) {
       for (var r = 0u; r < peaks.count; r++) {
         insert(li, heights[(li + s) * MOST + r], indices[(li + s) * MOST + r]);
       }
@@ -79,27 +86,29 @@ fn widest(a: vec4f, b: vec4f, c: vec4f) -> vec4f {
 fn tiles(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
   let it = items[wg.y];
   let size = peaks.h * peaks.w;
-  for (var r = 0u; r < MOST; r++) {
+  for (var r = 0u; r < peaks.count; r++) {
     heights[li * MOST + r] = -3.0e38;
     indices[li * MOST + r] = 0xffffffffu;
   }
   // Every width is a multiple of eight, so a lane's points lie in one row.
   let first = wg.x * TILE + li * RUN;
   if (first < size) {
-    let y = first / peaks.w;
-    let x = first % peaks.w;
-    let stride = peaks.w / 4u;
     let base = it.surface * (size / 4u);
-    let row = base + y * stride;
-    let cols = vec4u(select(x, peaks.w, x == 0u) - 4u, x, x + 4u, select(x + 8u, 0u, x + 8u == peaks.w)) / 4u;
-    let own = array<vec4f, 2>(fours[row + cols.y], fours[row + cols.z]);
+    let first4 = base + first / 4u;
+    let own = array<vec4f, 2>(fours[first4], fours[first4 + 1u]);
     let hi = max(own[0], own[1]);
     let v = max(max(hi.x, hi.y), max(hi.z, hi.w));
     if (peaks.count == 1u && v > -1.0) {
       // The surface's greatest point always wins its neighbourhood, and only a run's first greatest can be that point.
       let same = dot(vec4u(own[0] == vec4f(v)), vec4u(1u, 2u, 4u, 8u)) + dot(vec4u(own[1] == vec4f(v)), vec4u(16u, 32u, 64u, 128u));
-      insert(li, v, first + firstTrailingBit(same));
+      heights[li * MOST] = v;
+      indices[li * MOST] = first + firstTrailingBit(same);
     } else {
+      let y = first / peaks.w;
+      let x = first % peaks.w;
+      let stride = peaks.w / 4u;
+      let row = base + y * stride;
+      let cols = vec4u(select(x, peaks.w, x == 0u) - 4u, x, x + 4u, select(x + 8u, 0u, x + 8u == peaks.w)) / 4u;
       // the greatest of the five rows in each column, then of five columns
       var m = array<vec4f, 4>(fours[row + cols.x], own[0], own[1], fours[row + cols.w]);
       for (var d = 1u; d < 5u; d++) {
@@ -130,7 +139,7 @@ fn vertex(lo: f32, mid: f32, hi: f32) -> f32 {
 @compute @workgroup_size(256)
 fn merge(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
   let it = items[wg.x];
-  for (var r = 0u; r < MOST; r++) {
+  for (var r = 0u; r < peaks.count; r++) {
     heights[li * MOST + r] = -3.0e38;
     indices[li * MOST + r] = 0xffffffffu;
   }

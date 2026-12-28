@@ -3,8 +3,9 @@ import type { Command, Decoded } from '../../src/stream/ahead.ts'
 import type { VideoTrack } from '../../src/stream/mp4.ts'
 
 import { expect, it, vi } from 'vite-plus/test'
+import { readerLife } from '../../src/source/decode.ts'
 import { planeWindow } from '../../src/stream/planes.ts'
-import { decodeAhead, decodeGroup, displayReader } from '../../src/stream/ahead.ts'
+import { decodeAhead, decodeGroup, displayReader, nativeAhead } from '../../src/stream/ahead.ts'
 import { append, feedOf, windowOf } from '../../src/stream/window.ts'
 
 const track: VideoTrack = {
@@ -13,6 +14,77 @@ const track: VideoTrack = {
 }
 const sample = (n: number, key = false) => ({ key, time: n / 24, data: Uint8Array.of(n) })
 const group = (a: number) => Array.from({ length: 6 }, (_, i) => sample(a + i, i === 0))
+
+it('hands off the first verified picture while the rest of the native batch is still decoding', async () => {
+  const { abort, untilClosed } = readerLife()
+  const tail = Promise.withResolvers<void>()
+  const made: number[] = [], seen: number[] = []
+  const frames = planeWindow(1, 12)
+  const owner = { data: new Uint8Array(1) }
+  const raw: FrameReader = {
+    untilClosed, close: abort,
+    range: async (first, last, take) => {
+      for (let n = first; n <= last; n++) {
+        if (n === 7) await untilClosed(tail.promise)
+        await take(n, owner.data.fill(n), [0, 0, 0], { format: 'I420', matrix: 'bt709', native: true }, owner)
+        made.push(n)
+      }
+      return { verdict: 'frames', rejected: [], failed: [], flushed: [], passes: 1 }
+    },
+  }
+  const reader = nativeAhead(raw, () => 11, 6, frames)
+  const take: Parameters<FrameReader['range']>[2] = async (n, bytes, _row, _kind, slot) => {
+    frames.put(n, bytes, slot)
+    seen.push(bytes[0]!)
+  }
+  try {
+    await reader.range(0, 5, take)
+    await vi.waitFor(() => expect(made).toHaveLength(7))
+    expect(seen).toHaveLength(6)
+    const next = reader.range(6, 11, take)
+    await vi.waitFor(() => expect(seen).toHaveLength(7))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    const other = { loan: 0 }
+    const returned = frames.lend(other, 5)
+    frames.lost(other, returned)
+    tail.resolve()
+    await next
+    expect(returned).toHaveLength(5)
+    expect(seen).toEqual(Array.from({ length: 12 }, (_, n) => n))
+    expect(frames.lend({ loan: 0 })).toHaveLength(0)
+    frames.advance(12)
+    expect(frames.lend({ loan: 0 })).toHaveLength(12)
+  } finally {
+    tail.resolve()
+    reader.close()
+  }
+})
+
+it.for(['fault', 'wrong range', 'closed'])('never delivers a failed or abandoned native batch (%s)', async (reason) => {
+  const { abort, untilClosed } = readerLife()
+  const frames = planeWindow(1, 12)
+  const raw: FrameReader = {
+    untilClosed, close: abort,
+    range: async (first) => {
+      if (first) throw new Error('Read failed')
+      return { verdict: 'frames', rejected: [], failed: [], flushed: [], passes: 1 }
+    },
+  }
+  const reader = nativeAhead(raw, () => 11, 6, frames)
+  const take = vi.fn(async () => {})
+  try {
+    await reader.range(0, 5, take)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    if (reason === 'closed') reader.close()
+    else if (reason === 'fault') await expect(reader.range(6, 11, take)).rejects.toThrow('Read failed')
+    else await expect(reader.range(7, 11, take)).rejects.toThrow(/jumped/)
+    expect(take).not.toHaveBeenCalled()
+  } finally {
+    reader.close()
+  }
+  expect(frames.lend({ loan: 0 })).toHaveLength(12)
+})
+
 const init = () => {
   const s = windowOf(track, 0)
   append(s, [...group(0), ...group(6), { ...sample(14, true), open: true }, sample(12), sample(13), sample(15)], true)

@@ -45,15 +45,19 @@ export const planeWindow = (frameBytes: number, budget = 640 * 1024 * 1024, idle
   const room = (pictures = 1) => slots.size + retained + lent + temporary + pictures <= count
   /** Give a decoder buffers that no shot needs, besides those of its own. It pays them back as the room here runs out,
    * each with a picture that takes no buffer in exchange. */
-  const lend = (decoder: Borrower) => {
+  const lend = (decoder: Borrower, batch?: number) => {
     const out: Uint8Array<ArrayBuffer>[] = []
-    for (; decoder.loan < loan && room(); decoder.loan++, lent++) out.push(spare.pop() ?? new Uint8Array(frameBytes))
+    // A native scan needs the entire next batch or none of it.
+    if (batch !== undefined && (batch > loan || !room(batch - decoder.loan))) return out
+    const limit = batch ?? loan
+    for (; decoder.loan < limit && room(); decoder.loan++, lent++) out.push(spare.pop() ?? new Uint8Array(frameBytes))
     return out
   }
-  /** This decoder is gone, and the buffers with it. */
-  const lost = (decoder: Borrower) => {
+  /** A local decoder can return unused slots. A terminated worker takes them with it. */
+  const lost = (decoder: Borrower, returned?: Uint8Array<ArrayBuffer>[]) => {
     lent -= decoder.loan
     decoder.loan = 0
+    if (returned) for (const data of returned) if (spare.length < idle && room(spare.length + 1)) spare.push(data)
   }
   let offered: { first: number, end: number } | undefined
   const overlaps = (first: number, last = first) => offered && first < offered.end && last >= offered.first

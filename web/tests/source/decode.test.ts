@@ -1,12 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
 import type { Gpu } from '../../src/device.ts'
-import type { Feed, ReadOptions } from '../../src/source/decode.ts'
+import type { Feed, FrameReader, ReadOptions } from '../../src/source/decode.ts'
 import type { VideoTrack } from '../../src/stream/mp4.ts'
 
 import { pipeline } from '../../src/device.ts'
-import { frameReader, I420_BYTES, keyIndex, nativeFeed, planeCheck } from '../../src/source/decode.ts'
+import { frameReader, I420_BYTES, keyIndex, nativeFeed, planeCheck, stages } from '../../src/source/decode.ts'
 import { frameSource } from '../../src/source/index.ts'
+import { nativeAhead } from '../../src/stream/ahead.ts'
+import { planeWindow } from '../../src/stream/planes.ts'
 import { append, feedOf, windowOf } from '../../src/stream/window.ts'
 
 // The decoding half of the frame source against a decoder made here, in which the wrong frames this Chrome hands over
@@ -964,6 +966,151 @@ describe('a gate before each read (the analysis holding for playback)', () => {
   })
 })
 
+describe('checking a native scan batch ahead', () => {
+  const stream = { ...feed, config: { codec: 'avc1.640028', codedWidth: 6, codedHeight: 4 } }
+  const start = (end: number, gate?: ReadOptions['gate'], capacity = 24) => {
+    const cache = planeWindow(36, 36 * capacity)
+    const raw = frameReader(stream, { simd: true, tries: 2, ordered: true, gate }, 'i420')
+    const reader = nativeAhead(raw, () => end, 6, cache, gate)
+    const seen: number[] = []
+    const take: Parameters<FrameReader['range']>[2] = async (n, data, _row, _kind, slot) => {
+      expect(slot?.data).toBe(data)
+      expect(data.at(-1)).toBe(content(n))
+      cache.put(n, data, slot)
+      seen.push(n)
+    }
+    return { cache, reader, take, seen }
+  }
+
+  it('checks just one more batch through a retry, then waits for display before handing off any picture', async () => {
+    const copied: number[] = []
+    world = fresh({ planes: { width: 6, height: 4, changeOnce: new Set([7]), copied: (data) => copied.push(data[0]! - 1) } })
+    const wait = Promise.withResolvers<void>()
+    let held = false
+    const { cache, reader, take, seen } = start(13, () => held ? wait.promise : undefined)
+    try {
+      await reader.range(0, 5, take)
+      await vi.waitFor(() => expect(copied.filter((n) => n === 11)).toHaveLength(3))
+      expect(Math.max(...copied)).toBe(11)
+      expect(cache.take(6, 11)).toBeUndefined()
+      held = true
+      const time = stages()
+      const waiting = reader.range(6, 11, take, time)
+      await settleAll()
+      expect(seen).toEqual([0, 1, 2, 3, 4, 5])
+      held = false
+      wait.resolve()
+      expect(await waiting).toMatchObject({ verdict: 'frames', rejected: [7, 8, 9, 10, 11], passes: 2 })
+      expect(time.reads).toBe(11)
+      expect((await reader.range(12, 13, take)).verdict).toBe('frames')
+      expect(Math.max(...copied)).toBe(13)
+      expect(seen).toEqual(Array.from({ length: 14 }, (_, n) => n))
+      const display = cache.take(0, 13)!
+      const view = display.pictures(0)(stream, {})
+      await view.range(0, 13, async (n, b) => { expect([...b]).toEqual(Array(36).fill(content(n))) })
+      view.close()
+      display.release()
+      expect(cache.lend({ loan: 0 })).toHaveLength(24)
+    } finally {
+      wait.resolve()
+      reader.close()
+    }
+  })
+
+  it('stops at a permanent mismatch in the pending batch and restores every loan', async () => {
+    const copied: number[] = []
+    world = fresh({ planes: { width: 6, height: 4, copied: (data) => {
+      if (data[0] === content(8)) world.planes!.changeV = true
+      copied.push(data[0]! - 1)
+    } } })
+    const { cache, reader, take, seen } = start(23)
+    try {
+      await reader.range(0, 5, take)
+      const result = await reader.range(6, 11, take)
+      expect(result).toMatchObject({ verdict: 'refused', failed: [8, 9, 10, 11], passes: 2 })
+      expect(seen).toEqual([0, 1, 2, 3, 4, 5, 6, 7])
+      expect(Math.max(...copied)).toBe(11)
+      expect(cache.lend({ loan: 0 })).toHaveLength(16)
+    } finally { reader.close() }
+  })
+
+  it('keeps earlier display frames when fewer than six slots remain, without any speculative read', async () => {
+    const copied: number[] = []
+    world = fresh({ planes: { width: 6, height: 4, copied: (data) => copied.push(data[0]! - 1) } })
+    const { cache, reader, take } = start(11, undefined, 14)
+    for (let n = 20; n < 23; n++) cache.put(n, new Uint8Array(36).fill(n))
+    const display = cache.take(20, 22)!
+    try {
+      await reader.range(0, 5, take)
+      await settleAll()
+      expect(Math.max(...copied)).toBe(5)
+      await reader.range(6, 11, take)
+      const view = display.pictures(20)(stream, {})
+      await view.range(0, 2, async (n, b) => { expect(b.at(-1)).toBe(n + 20) })
+      view.close()
+    } finally {
+      reader.close()
+      display.release()
+    }
+  })
+
+  it('drops every pending picture when closed during an upload wait', async () => {
+    const copied: number[] = []
+    world = fresh({ planes: { width: 6, height: 4, copied: (data) => copied.push(data[0]! - 1) } })
+    let pause = false
+    const wait = Promise.withResolvers<void>()
+    const { reader, cache, take, seen } = start(23, () => pause ? wait.promise : undefined)
+    try {
+      await reader.range(0, 5, take)
+      await vi.waitFor(() => expect(copied.filter((n) => n === 11)).toHaveLength(2))
+      pause = true
+      const next = reader.range(6, 11, take)
+      reader.close()
+      await expect(next).rejects.toMatchObject({ name: 'AbortError' })
+      wait.resolve()
+      await settleAll()
+      expect(seen).toHaveLength(6)
+      expect(cache.lend({ loan: 0 })).toHaveLength(18)
+    } finally {
+      wait.resolve()
+      reader.close()
+    }
+  })
+
+  it.for(['resume', 'close'])('can pause between the two reads of a pending picture and %s', async (action) => {
+    let held = false, copies = 0
+    const wait = Promise.withResolvers<void>()
+    world = fresh({ planes: { width: 6, height: 4, copied: (data) => {
+      if (data[0] === content(7) && ++copies === 1) held = true
+    } } })
+    const { reader, cache, take, seen } = start(11, () => held ? wait.promise : undefined)
+    try {
+      await reader.range(0, 5, take)
+      await vi.waitFor(() => expect(held).toBe(true))
+      const next = reader.range(6, 11, take)
+      await settleAll()
+      expect(seen).toHaveLength(6)
+      expect(copies).toBe(1)
+      if (action === 'close') reader.close()
+      held = false
+      wait.resolve()
+      if (action === 'close') {
+        await expect(next).rejects.toMatchObject({ name: 'AbortError' })
+        expect(seen).toHaveLength(6)
+        expect(copies).toBe(1)
+      } else {
+        expect((await next).verdict).toBe('frames')
+        expect(seen).toEqual(Array.from({ length: 12 }, (_, n) => n))
+        expect(copies).toBe(2)
+      }
+      expect(cache.lend({ loan: 0 })).toHaveLength(24 - seen.length)
+    } finally {
+      wait.resolve()
+      reader.close()
+    }
+  })
+})
+
 describe('a persistent reader over a growing window', () => {
   const track: VideoTrack = {
     id: 1, timescale: 90_000, config: { codec: 'avc1.640028' },
@@ -977,25 +1124,34 @@ describe('a persistent reader over a growing window', () => {
     return list
   }
 
-  it('keeps checked pictures across B frames in borrowed lookahead, short groups and the final key', async () => {
+  it.for([true, false])('keeps checked B frames through borrowed lookahead, short groups and the final key (read ahead %s)', async (ahead) => {
     world = fresh({ planes: {}, live: true, flushStale: true })
     const s = windowOf(track, 0)
     append(s, [...group(0, 12), ...group(12, 48)])
-    const reader = frameReader(feedOf(s, 0, 11, true)!.feed, {}, 'i420')
+    const raw = frameReader(feedOf(s, 0, 11, true)!.feed, { ordered: ahead }, 'i420')
+    let through = 11
+    const reader: FrameReader = ahead ? nativeAhead(raw, () => through, 6, planeWindow(I420_BYTES)) : raw
     const seen: number[] = []
     let base = 0
     const take = async (n: number, bytes: Uint8Array) => {
       expect(n + base).toBe(seen.length)
       seen.push(bytes[0]!)
     }
-    expect((await reader.range(0, 11, take)).verdict).toBe('frames')
+    const read = async () => {
+      for (let a = 0; a <= through; a += ahead ? 6 : through + 1) {
+        const b = ahead ? Math.min(a + 5, through) : through
+        expect((await reader.range(a, b, take)).verdict).toBe('frames')
+      }
+    }
+    await read()
     expect(world.made).toBe(1)
     append(s, [...group(60, 2), ...group(62, 3), ...group(65, 7)], true)
     for (const g of s.groups.slice(1)) {
       const more = feedOf(s, g.first, g.last, true)!
-      reader.slide(more.feed, more.base - base)
+      reader.slide!(more.feed, more.base - base)
       base = more.base
-      expect((await reader.range(0, g.last - base, take)).verdict).toBe('frames')
+      through = g.last - base
+      await read()
     }
     reader.close()
     expect(world.made).toBe(1)

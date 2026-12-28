@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 /* Vector code for FFmpeg's HEVC decoder in WebAssembly. Each function here takes the place of an FFmpeg
- * function and writes the same bytes for every input that a stream can produce.
+ * function and writes the same bytes for every stream that keeps to the standard. A damaged one can hold a luma offset
+ * far outside its range, which FFmpeg does not check. Here it wraps at 16 bits, so the samples differ.
  *
  * `bits` is the depth of a sample, 8 or 10. It is always a constant, so a function compiles once for each depth. */
 #include <string.h>

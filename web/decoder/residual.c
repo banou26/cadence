@@ -1,5 +1,9 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
-/* The coefficients of a transform block, which take most of the time of a stream with a high bitrate.
+/* Copyright (C) 2012 - 2013 Guillaume Martres
+ * Copyright (C) 2012 - 2013 Gildas Cocherel
+ *
+ * The coefficients of a transform block, which take most of the time of a stream with a high bitrate. Derived from FFmpeg's
+ * hevc/cabac.c, whose copyright holders these are. For any bits, damaged ones too, the result is the one of FFmpeg's function.
  *
  * This file contains all of FFmpeg's hevc/cabac.c, so the linker leaves that one in the archive. Only the function for
  * the coefficients is another. It keeps the state of the arithmetic decoder in local variables, with more bits read ahead,

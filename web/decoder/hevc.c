@@ -59,7 +59,7 @@ enum { PUT, UNI, BI, UNI_W, BI_W };
 typedef struct Output {
     uint8_t *dst;
     ptrdiff_t stride;
-    const int16_t *other;
+    const int16_t *other; /* The values of the first reference. Without one the output, since C moves no pointer from NULL. */
     V weights, offset;
 } Output;
 
@@ -82,7 +82,7 @@ INLINE void put(const Output *o, int kind, int bits, int lanes, int bias, uint8_
     store(d, v, bits, lanes);
 }
 
-INLINE Output put_to(int16_t *dst) { return (Output){ (uint8_t *)dst, 2 * MAX_PB_SIZE }; }
+INLINE Output put_to(int16_t *dst) { return (Output){ (uint8_t *)dst, 2 * MAX_PB_SIZE, dst }; }
 
 /* A weight is divided by a power of two, which depends on the stream. Moved up by this much, the division is by 1 << 15 for
  * UNI_W and by 1 << 16 for BI_W. */
@@ -91,7 +91,8 @@ INLINE int fits(int weight, int denom, int bits) { return FFABS(MOVED(weight, de
 
 INLINE Output uni_to(uint8_t *dst, ptrdiff_t stride, int bits, int bias, int denom, int weight, int offset) {
     /* The division leaves no rest of a bias. */
-    return (Output){ dst, stride, NULL, SPLAT(MOVED(weight, denom, bits)), SPLAT(offset * (1 << (bits - 8)) + (bias >> (denom + 14 - bits)) * weight) };
+    return (Output){ dst, stride, (const int16_t *)dst, SPLAT(MOVED(weight, denom, bits)),
+                     SPLAT(offset * (1 << (bits - 8)) + (bias >> (denom + 14 - bits)) * weight) };
 }
 
 INLINE Output bi_to(uint8_t *dst, ptrdiff_t stride, const int16_t *other, int bits, int bias, int denom, int weight0, int weight1, int offset) {
@@ -287,7 +288,7 @@ static HEVCDSPContext plain_functions[2];
 static void name ## _ ## bits(int16_t *dst, const uint8_t *src, ptrdiff_t ss, int h, intptr_t mx, intptr_t my, int w) \
 { const Output to = put_to(dst), *o = &to; RUN(bits, PUT) }                                                             \
 static void name ## _uni_ ## bits(uint8_t *dst, ptrdiff_t ds, const uint8_t *src, ptrdiff_t ss, int h, intptr_t mx, intptr_t my, int w) \
-{ const Output to = { dst, ds }, *o = &to; RUN(bits, UNI) }                                                             \
+{ const Output to = { dst, ds, (const int16_t *)dst }, *o = &to; RUN(bits, UNI) }                                       \
 static void name ## _uni_w_ ## bits(uint8_t *dst, ptrdiff_t ds, const uint8_t *src, ptrdiff_t ss, int h, int denom, int weight, \
                                     int offset, intptr_t mx, intptr_t my, int w) {                                      \
     if (!fits(weight, denom, bits)) {                                                                                   \

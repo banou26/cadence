@@ -56,7 +56,7 @@ INLINE int bin(Bins *b, uint8_t *state) {
     b->range = range << shift;
     *state = (uint32_t)step >> (other & 8);
     if (__builtin_expect(!(b->low & (CABAC_MASK << SPARE)), 0)) {
-        b->low += ((AV_RB16(b->at) << 1) - CABAC_MASK) << (__builtin_ctz(b->low) - CABAC_BITS);
+        b->low += ((AV_RB16(b->at) << 1) - (uint32_t)CABAC_MASK) << (__builtin_ctz(b->low) - CABAC_BITS);
         if (b->at < b->end) b->at += 2;
     }
     return (before ^ other) & 1;

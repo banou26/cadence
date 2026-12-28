@@ -1,5 +1,6 @@
 import type { Scouted } from '../../src/scout/index.ts'
 import type { FrontSample, Look } from '../../src/gate/order.ts'
+import type { rigidOf } from '../../src/link/chains.ts'
 import type { Feed } from '../../src/source/decode.ts'
 
 import { describe, expect, it, vi } from 'vite-plus/test'
@@ -20,7 +21,7 @@ const mock = vi.hoisted(() => ({
   // the margin each linking was given (chains' fifth argument)
   margins: [] as unknown[],
   // (samplings1 repair) the weak rigid chains rigidOf finds, and the track keptOf solves each to
-  rigid: [] as { support: number, rigid: boolean }[], kept: undefined as unknown,
+  rigid: [] as Awaited<ReturnType<typeof rigidOf>>, kept: undefined as unknown,
 }))
 vi.mock('../../src/link/card.ts', () => ({ cardOn: async () => ({ stats: mock.stats, destroy() {} }) }))
 vi.mock('../../src/link/chains.ts', async (load) => ({
@@ -97,7 +98,7 @@ const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 
   }))
   mock.estimate.mockResolvedValue({ kept: solved, tracks: o.behind ? [{ ...track, model: 'identity' }, lead, second, ...others] : [lead, { ...track, model: 'identity' }, second, ...others] })
   const weak = o.weak === undefined ? undefined : { ...pan(o.weak), support: 0.0007 }
-  mock.rigid = weak ? [{ support: weak.support, rigid: true }] : []
+  mock.rigid = weak ? [{ support: weak.support, rigid: true, owned: [{ q: 0, value: 1, counts: [1, 1] }] }] : []
   mock.kept = weak && { track: weak, matrices: [] }
   const uploads = new Map<GPUBuffer, Uint8Array>()
   const spare: SectionBuffers | undefined = o.reuse ? { luma: [], colour: [] } : undefined

@@ -605,7 +605,8 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
         const ch = await chains(chainCard, linkPairs, stride === 1 && !s.noise!.stepped, REF.CHAIN, local ? LINK_MARGIN : 0)
         if (tapOn()) tapStage('chains', chainsValue(ch))
         const rigid = await rigidOf(chainCard, linkPairs, ch.merged)
-        // The regions kept last were still queued when the chains were known.
+        // The regions kept last read these counts. They are still queued where every chain is too weak to be asked about.
+        if (rigid.length && rigid.every((r) => !r.owned.length)) await chainCard.flushQueued()
         cells.destroy()
         if (tapOn()) tapStage('rigid', rigid)
         ms.chains = performance.now() - t0

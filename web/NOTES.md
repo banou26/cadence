@@ -13326,6 +13326,11 @@ Each refused chain is a beginning of the old one, step by step with its votes. T
 which one vote of a refused chain was changed by 0.001, and a player that kept what a follow had asked about a candidate taken meanwhile on
 4 of 6 clips. The tests against the reference's recorded cases pass on the RTX 5090.
 
+None of those clips has only chains too weak to be solved. There the two changes together submitted the counts of the search after they were
+destroyed: the regions kept last were still queued, and nothing read an answer any more that would have sent them. The card then reported an
+error, and the whole video stayed as it was. In 22 minutes of five films 4 of 461 searches had such chains only, and none of the four failed;
+a made-up film with a small and a short move does. The queued work now leaves before the counts go.
+
 **Left out,** with the share of the mix it could save, or its time against the old one:
 
 - the detail pass with four pixels a lane: 1.28 on AMD once it is exact, 0.66 to 1.01 on Apple;

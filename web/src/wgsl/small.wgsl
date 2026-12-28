@@ -27,10 +27,10 @@ const REACH: i32 = 43;
 const SIDE: i32 = 87;
 
 struct Params {
-  slot: u32, other: u32, out: u32, count: u32,
+  slot: u32, other: u32, out: u32, p0: u32,
   zero: f32, flat2: f32, least: f32, two: f32,
   w0: f32, w1: f32, w2: f32, gain: f32,
-  far: i32, p0: u32, p1: u32, p2: u32,
+  far: i32, p1: u32, p2: u32, p3: u32,
   // the tab's repair: rows r, g, b and offsets (source/host.ts repairMatrix)
   r0: vec4f, r1: vec4f, r2: vec4f, o: vec4f,
 }

@@ -61,9 +61,11 @@ export const PROOFS: Record<string, Proof> = {
       return { cases: all.reduce((s, c) => s + (c.cases as number), 0), maxUlp: best.maxUlp!, at: best.at!, over1: all.reduce((s, c) => s + (c.over1 as number), 0) }
     },
   },
-  // the start of divCR over ALL 2^23 mantissas m of b: the largest |m y - 1| in units of 2^-24, y = inverseOf(m). The
-  // start Q lies within that (the quotient's significand is under 2^24) and the rounding of one product, 0.5, of the exact
-  // quotient, whose rounding is within 0.5 of it: under 2 units, Q is at most two from the answer
+  // the start of divCR over ALL 2^23 mantissas m of b: the largest |m y - 1| in units of 2^-24, y = inverseOf(m). Where it
+  // is under 2, the start Q is at most two from the answer, which lies within 0.5 of the exact quotient q, 2^23 to 2^24 - 1.
+  // The product lies within 2 q / 2^24 of q, and rounding it adds 0.5. Under 2^23, where it is about 1 from q at most, that
+  // is 0.25, and the cut to a whole number 0.5. From 2^24 on its steps are 2, but it is under 2^24 + 1 there: Q is 2^24, and
+  // q over 2^24 - 2
   'divcr-start': {
     chunks: 8,
     run: (chunk) => {

@@ -47,8 +47,8 @@ const instance = (module: WebAssembly.Module, description: Uint8Array, hevc: boo
 const nextTask = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
 
 /** A reader of the same compressed samples as WebCodecs, for a browser that exposes only converted colour.
- * Each reader owns its instance until close. Its output is a private copy in module memory until the next
- * receive, including while the consumer awaits the GPU. */
+ * Each reader owns its instance until close. Its output stays in module memory until the next receive, including while
+ * the consumer awaits the GPU. It is the decoder's own picture, often a reference for later ones: never write into it. */
 export const packetReaders = (module: WebAssembly.Module, description: Uint8Array, hevc = false, depth: 8 | 10 = 8, dedicated?: Size) => {
   const pool: Decoder[] = []
   let size = dedicated

@@ -596,6 +596,54 @@ describe('a fresh analysis of the player’s stream', () => {
       await reader.destroy()
     })
 
+    it('uses one verified decode for every stage on a second look and releases the planes afterwards', async () => {
+      const { reader } = await left()
+      state.playing = false
+      let retained: Feed | undefined
+      state.reader.mockImplementation(() => { throw new Error('second decode') })
+      state.inspect = async (feed) => {
+        retained = feed
+        const src = feed.planes!(feed, {})
+        try {
+          for (const [a, b] of [[0, 47], [4, 39], [0, 23], [24, 47]] as const) {
+            const seen: number[] = []
+            const got = await src.range(a, b, async (n, bytes) => {
+              expect(feed.holds?.(n, bytes)).toBe(true)
+              seen.push(bytes[0]!)
+            })
+            expect(got.passes).toBe(0)
+            expect(seen).toEqual(Array.from({ length: b - a + 1 }, (_, i) => a + i))
+          }
+        } finally { src.close() }
+      }
+      const read = vi.fn()
+      state.read = read
+      expect(await reader.again(24, 71)).toMatchObject({ reason: 'moved' })
+      expect(read).toHaveBeenCalledTimes(8)
+      expect(state.reader).not.toHaveBeenCalled()
+      const src = retained!.planes!(retained!, {})
+      await expect(src.range(0, 0, async () => {})).rejects.toThrow(/expired/)
+      src.close()
+      expect(Array.from({ length: 4 }, () => reader.loans.lend({ loan: 0 }).length)).toEqual([32, 32, 32, 0])
+      await reader.destroy()
+    })
+
+    it('releases a refused second look and keeps the original packet path when other readers hold the room', async () => {
+      const { reader } = await left()
+      state.playing = false
+      state.refuseFrom = 12
+      expect(await reader.again(24, 71)).toBeUndefined()
+      state.refuseFrom = -1
+      const loans = Array.from({ length: 3 }, () => ({ loan: 0 }))
+      expect(loans.map((d) => reader.loans.lend(d).length)).toEqual([32, 32, 32])
+      state.inspect = async (feed) => { expect(feed.holds).toBeUndefined() }
+      expect(await reader.again(24, 71)).toMatchObject({ reason: 'moved' })
+      for (const d of loans) reader.loans.lost(d)
+      state.inspect = async (feed) => { expect(feed.holds).toBeDefined() }
+      expect(await reader.again(24, 71)).toMatchObject({ reason: 'moved' })
+      await reader.destroy()
+    })
+
     it('prices the next pan as before, though this one had to be decoded again', async () => {
       let wall = 0
       const timer = vi.spyOn(performance, 'now').mockImplementation(() => wall)

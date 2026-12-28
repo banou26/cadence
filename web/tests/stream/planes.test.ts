@@ -9,6 +9,42 @@ const feed: Feed = {
   data: async () => { throw new Error('unexpected packet read') },
 }
 
+it('borrows only free slots for a second look, exchanges exclusive buffers and copies writable decoder memory', async () => {
+  const cache = planeWindow(4, 4 * 6)
+  for (const n of [6, 7, 8, 9]) cache.put(n, new Uint8Array(4).fill(n))
+  const display = cache.take(6, 7)!
+  expect(cache.revisit(3, 5)).toBeUndefined()
+  const retry = cache.revisit(4, 5)!
+  const a = new Uint8Array(4).fill(4), owner = { data: a }
+  retry.put(4, a, owner)
+  expect(owner.data).not.toBe(a)
+  owner.data.fill(99)
+  expect(() => retry.source(feed, 2)).toThrow(/Incomplete/)
+  expect(() => retry.put(4, a)).toThrow(/Unexpected/)
+  const b = new Uint8Array(4).fill(5)
+  retry.put(5, b)
+  b.fill(99)
+  expect(cache.lend({ loan: 0 })).toHaveLength(0)
+  expect(cache.take(4, 5)).toBeUndefined()
+  const retried = retry.source(feed, 2)
+  const reader = retried.planes!(retried, {})
+  const seen: number[] = []
+  await reader.range(2, 3, async (n, bytes) => {
+    if (n === 2) expect(bytes).toBe(a)
+    expect(retried.holds?.(n, bytes)).toBe(true)
+    seen.push(bytes[0]!)
+  })
+  expect(seen).toEqual([4, 5])
+  reader.close()
+  retry.release()
+  retry.release()
+  expect(retried.holds?.(2, a)).toBe(false)
+  expect(cache.source(feed, 8, 8, 9)).not.toBe(feed)
+  expect(cache.lend({ loan: 0 })).toHaveLength(2)
+  display.release()
+  expect(cache.lend({ loan: 0 })).toHaveLength(2)
+})
+
 it('exchanges exclusive buffers within the limit and never gives back a picture held by the renderer', async () => {
   const window = planeWindow(4, 12)
   const producer = { data: new Uint8Array(4) }

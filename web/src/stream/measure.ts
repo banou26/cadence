@@ -172,7 +172,8 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
     return examine(a, b, luma, () => drop(part), part)
   }
   /** Search, link and check the shot of these pictures. `free` gives them back once the search has read them. */
-  const examine = async (a: number, b: number, luma: GPUBuffer[], free: () => void, part?: Piece, closer?: Links): Promise<Decision> => {
+  const examine = async (a: number, b: number, luma: GPUBuffer[], free: () => void, part?: Piece, closer?: Links,
+    revisit?: ReturnType<typeof saved.revisit>): Promise<Decision> => {
     const original = (reason: string) => ({ first: a, last: b, reason })
     const late = (reason: string) => ({ ...original(reason), late: true as const })
     const at = limits(a, b, part)
@@ -224,7 +225,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
     // already passed the scan decoder’s checks and stay in the window until judgment ends.
     const linking = performance.now()
     source.feed.planes ??= (feed, options) => frameReader(feed, options, 'i420')
-    const feed = saved.source(source.feed, source.base, a, b)
+    const feed = revisit?.source(source.feed, source.base) ?? saved.source(source.feed, source.base, a, b)
     const sh = await shadowOn(g, feed, hooks.yield, {
       native: true, local: true, timing, spare: part ? spare : undefined,
       independentLimit: () => independentLimit(hooks.head().mode),
@@ -244,7 +245,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       })
       const done = performance.now()
       // A shot whose pictures must all be decoded again, as after a pause, does not show what the next one takes.
-      if (feed.holds) {
+      if (feed.holds && !revisit) {
         // An order reached, or a check begun, had the whole linking. Any other end but playback's came early.
         if (checking !== undefined || j.order || j.stage === 'left') {
           took('linked', (checking ?? done) - linking, count, j.stage !== 'left')
@@ -493,9 +494,13 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
     if (!source) return
     tapShot([a, b], true)
     const luma: GPUBuffer[] = []
+    const revisit = saved.revisit(a, b)
     const free = () => { for (const f of luma.splice(0)) f.destroy() }
     try {
-      const src = await frameSource(g, source.feed, { native: true, ordered: true, simd: hooks.simd, gate: hooks.yield })
+      const src = await frameSource(g, source.feed, {
+        native: true, ordered: true, simd: hooks.simd, gate: hooks.yield,
+        into: revisit && ((n, bytes, _row, _kind, slot) => revisit.put(n + source.base, bytes, slot)),
+      })
       try {
         for (let n = a; n <= b; n += AHEAD) {
           const got = await src.range(n - source.base, Math.min(b, n + AHEAD - 1) - source.base)
@@ -505,11 +510,12 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       } finally {
         src.close()
       }
-      const r = await examine(a, b, luma, free, undefined, closer)
+      const r = await examine(a, b, luma, free, undefined, closer, revisit)
       tapDecision(r)
       return r
     } finally {
       free()
+      revisit?.release()
     }
   }
   const destroy = async () => {

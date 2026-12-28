@@ -13466,3 +13466,18 @@ The new one finished first in 17 pairs. Median times in seconds were
 4.615 and 4.723 on the 140-frame tilt, 3.370 and 3.353 on the winter pan,
 2.668 and 2.644 on the hillside pan. This gives no evidence of a general
 desktop speedup. The clock excludes downloading and presentation.
+
+## Use the verified pictures on a second look, 29 December 2026
+
+When the worker looks again at a shot that was late or needs a closer
+search, use the same verified samples for the search, linking, colour and
+picture checks. Borrow only free slots for the duration of that look.
+A partial read cannot be borrowed by another pass.
+
+A synthetic 1080p HEVC Main10 shot began 24 pictures after a key frame.
+Requests for 24 to 71 twice, 28 to 66 and then 24 to 71 needed 285 packets
+before and 72 after. All 183 pictures from each reader matched native
+FFmpeg byte for byte. On the shared laptop the median total time of the
+four reads across three alternating pairs was 2851 and 757 ms. This
+measures the portable decoder and memory reads alone. A first look at
+an ordinary shot already has a cache.

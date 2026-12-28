@@ -100,6 +100,28 @@ export const planeWindow = (frameBytes: number, budget = 640 * 1024 * 1024, limi
     slots.set(n, picture)
   }
   const get = (n: number) => slots.get(n)
+  // A second look runs between scans. It can borrow unused slots, never
+  // the open shot's pictures, a display offer or a decoder's loan.
+  const revisit = (a: number, b: number) => {
+    if (b < a || !room(b - a + 1)) return
+    const frames: Uint8Array<ArrayBuffer>[] = []
+    const get = (n: number) => frames[n - a]
+    const put = (n: number, bytes: Uint8Array, owner?: WritableFrame) => {
+      if (n !== a + frames.length || n > b || !room()) throw new Error('Unexpected picture on a second look.')
+      frames.push(capture(bytes, owner))
+      retained++
+    }
+    const source = (feed: Feed, base: number): Feed => {
+      if (frames.length !== b - a + 1) throw new Error('Incomplete pictures on a second look.')
+      return { ...feed, holds: (n, bytes) => get(n + base) === bytes, planes: picturesOf(a, b, get)(base) }
+    }
+    const release = () => {
+      retained -= frames.length
+      while (frames.length && spare.length < scan) spare.push(frames.pop()!)
+      frames.length = 0
+    }
+    return { put, source, release }
+  }
   const complete = (a: number, b: number) => {
     if (b < a || b - a + 1 > count) return false
     for (let n = a; n <= b; n++) if (!get(n)) return false
@@ -204,5 +226,5 @@ export const planeWindow = (frameBytes: number, budget = 640 * 1024 * 1024, limi
     trimSpare()
   }
   const clear = () => { offered = undefined; slots.clear(); spare.length = 0 }
-  return { put, source, take, offer, advance, trim, trimSpare, clear, lend, lost }
+  return { put, source, take, offer, advance, trim, trimSpare, clear, lend, lost, revisit }
 }

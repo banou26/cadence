@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vite-plus/test'
 
+import { nextTask } from '../../src/completion.ts'
 import { storage } from '../../src/device.ts'
 import { cardOn, matrixWords } from '../../src/link/card.ts'
 import { follow, mul } from '../../src/link/chains.ts'
@@ -369,10 +370,10 @@ describe('motion votes in one read', () => {
 describe('follows side by side', () => {
   const bytes = 32400 * 4
   /** A card that has answered three quick questions, so that follows may share its reads. */
-  const warm = async (rate = () => 10, pace = () => {}) => {
+  const warm = async (rate = () => 10, pace: () => Promise<void> | void = () => {}) => {
     const r = recorder({ timestamps: true, rate: (label) => label === 'vote' ? rate() : 10 })
     const frame = storage(r.g.device, 16)
-    const card = await cardOn(r.g, [frame, frame], 0.02, cells, undefined, () => { pace(); return undefined })
+    const card = await cardOn(r.g, [frame, frame], 0.02, cells, undefined, () => pace() ?? undefined)
     const region = card.put(cells())
     expect(card.beside!.most()).toBe(1)
     for (let i = 0; i < 3; i++) await card.ask(0, region, asksOf(region, 1))
@@ -522,6 +523,39 @@ describe('follows side by side', () => {
     // the next region takes the buffer back
     expect(card.bufferOf(card.beside!.open().decisive(0, 2))).toBe(buffer)
     expect(r.made.filter((b) => b.bytes === bytes)).toHaveLength(allocated)
+    end()
+  })
+
+  it('asks the player again after a drawing, before the read leaves', async () => {
+    const left = new Error('left'), drawing = Promise.withResolvers<void>()
+    let turn: () => Promise<void> | void = () => {}
+    const { card, end } = await warm(undefined, () => turn())
+    const { submits } = card.stats, one = start(card, 1), refused = expect(one.answer).rejects.toBe(left)
+    turn = () => drawing.promise
+    await nextTask()
+    turn = () => { throw left }
+    drawing.resolve()
+    await refused
+    expect(card.stats.submits).toBe(submits)
+    end()
+  })
+
+  it('sends nothing of a read whose follows all ended while it waited for a drawing', async () => {
+    const drawing = Promise.withResolvers<void>()
+    let turn: () => Promise<void> | void = () => {}
+    const { r, card, end } = await warm(undefined, () => turn())
+    const { submits } = card.stats, both = [start(card, 1), start(card, 2)]
+    const over = Promise.all(both.map((x) => expect(x.answer).rejects.toThrow('over')))
+    turn = () => drawing.promise
+    await nextTask()
+    // The shot is given up: its follows end and its buffers go. After that the player has nothing against a submit.
+    for (const x of both) await x.own.settle([])
+    card.destroy()
+    turn = () => {}
+    drawing.resolve()
+    await over
+    expect(card.stats.submits).toBe(submits)
+    expect(r.stale).toEqual([])
     end()
   })
 

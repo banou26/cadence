@@ -191,8 +191,8 @@ export const cardOn = async (
   const paced = async () => {
     if (!pace) return
     stats.paced++
-    const w = pace()
-    if (w) await w
+    // The shot can be given up while a submit waits for a drawing: ask again after it.
+    for (let w = pace(); w; w = pace()) await w
   }
   /** Submit what is queued, with copies of `reads` to `staging` from `at` and the times of its pass behind them. Gives back
    * the uniforms to destroy once the work is done, and what the stage tap says of it. */
@@ -309,8 +309,10 @@ export const cardOn = async (
       },
     }
   }
-  /** The answers to each group of questions. A group is one submit, and one wait serves them all. `sent` runs once they have left. */
-  const askGroups = async (groups: Question<number>[][], sent?: () => void): Promise<Answer[][]> => {
+  const ended = new Error('This follow is over.')
+  /** The answers to each group of questions. A group is one submit, and one wait serves them all. `sent` runs once they have
+   * left. Nothing leaves once they are not `wanted` any more: the shot may be over then, and its buffers gone. */
+  const askGroups = async (groups: Question<number>[][], wanted = () => true, sent?: () => void): Promise<Answer[][]> => {
     let matrices = cursor
     const sizes = groups.map((questions) => { const n = slotsOf(questions); return { n, sum: n } })
     const bytes = groups.map((questions, i) => {
@@ -326,6 +328,7 @@ export const cardOn = async (
       let w0 = 0, at = 0
       for (const [i, questions] of groups.entries()) {
         await paced()
+        if (!wanted()) throw ended
         asked.push(queue(questions))
         if (!i) w0 = performance.now()
         work.push(send(asked[i]!.reads, staging, at))
@@ -351,7 +354,7 @@ export const cardOn = async (
   }
 
   /** A follow's questions. `make` queues the regions of the predicted ones, which `free` gives back once the read has left. */
-  type Asked = { own: object, make: () => Question<number>[], free: () => void, answer: PromiseWithResolvers<Answer[]>, questions?: Question<number>[] }
+  type Asked = { own: { over: boolean }, make: () => Question<number>[], free: () => void, answer: PromiseWithResolvers<Answer[]>, questions?: Question<number>[] }
   let waiting: Asked[] = [], reading = false
   /** The regions of follows that ended while a read was leaving, whose passes may still need them. */
   let leaving: number[] | undefined
@@ -380,7 +383,7 @@ export const cardOn = async (
         leaving = undefined
       }
       try {
-        const answers = await askGroups(now.map((a) => a.questions), left)
+        const answers = await askGroups(now.map((a) => a.questions), () => now.some(({ x }) => !x.own.over), left)
         now.forEach(({ x }, i) => x.answer.resolve(answers[i]!))
       } catch (error) {
         if (leaving) left()
@@ -390,14 +393,13 @@ export const cardOn = async (
     reading = false
   }
 
-  const ended = new Error('This follow is over.')
   /** What the chains ask of the card for one follow. A `shared` one waits for its reads with others, and its settle ends it. */
   const opsFor = (shared: boolean) => {
-    const own = {}, mine = new Set<number>(), expanded = new Map<string, number>()
+    const own = { over: false }, mine = new Set<number>(), expanded = new Map<string, number>()
     // what a prediction makes, while it is made
-    let temporary: number[] | undefined, over = false
+    let temporary: number[] | undefined
     const fresh = (buffer?: GPUBuffer) => {
-      if (over) throw ended
+      if (own.over) throw ended
       const id = next++
       regions.set(id, buffer ?? pool.pop() ?? storage(device, REGION_BYTES))
       if (temporary) temporary.push(id)
@@ -490,7 +492,7 @@ export const cardOn = async (
       },
       settle: async (kept: number[]) => {
         if (shared) {
-          over = true
+          own.over = true
           for (const x of waiting) if (x.own === own) {
             x.answer.reject(ended)
             x.free()

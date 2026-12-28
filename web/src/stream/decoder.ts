@@ -7,7 +7,7 @@ import { i420Layout, REFERENCE, sourceSize, type Size } from '../source/size.ts'
 type Decoder = {
   memory: WebAssembly.Memory, _initialize: () => void, description: (n: number, hevc: number, depth: number) => number, start: () => number,
   dimensions?: (width: number, height: number) => number,
-  input: (n: number) => number, send: (n: number, key: number) => number, receive: () => number,
+  input: (n: number) => number, send: (n: number, key: number) => number, receive: (first: number) => number,
   picture: () => number, reset: () => void,
 }
 
@@ -116,7 +116,7 @@ export const packetReaders = (module: WebAssembly.Module, description: Uint8Arra
           if (wait) await untilClosed(wait)
           signal.throwIfAborted()
           const start = performance.now()
-          const picture = m.receive()
+          const picture = m.receive(first + base)
           if (picture === -1) {
             if (flushed) throw new Error('Incomplete video decode.')
             if (at === feed.units.length) {

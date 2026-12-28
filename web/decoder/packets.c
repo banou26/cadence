@@ -31,7 +31,8 @@ uint8_t *description(int n, int hevc, int depth) {
     if (!video) return NULL;
     video->thread_count = 1;
     video->err_recognition = AV_EF_EXPLODE;
-    /* An HEVC picture that lacks a reference is no error. A film joined at an open group has some. */
+    /* A seek can require HEVC preroll with missing references. Let it reach
+     * receive_frame, which checks the flags before handing out any picture. */
     if (hevc) video->flags |= AV_CODEC_FLAG_OUTPUT_CORRUPT;
     video->extradata_size = n;
     video->extradata = av_mallocz(n + AV_INPUT_BUFFER_PADDING_SIZE);
@@ -101,9 +102,10 @@ int send_frame(int pts, int key) {
     return avcodec_send_packet(video, packet);
 }
 
-/* A nonnegative result names the picture, -1 asks for more input, lower results reject the decode. */
+/* A nonnegative result names the picture, -1 asks for more input, lower results reject the decode.
+ * Only pictures at or after first are requested. Older JS callers pass zero by default. */
 EXPORT("receive")
-int receive_frame(void) {
+int receive_frame(int first) {
     int r = avcodec_receive_frame(video, frame);
     if (r == AVERROR(EAGAIN) || r == AVERROR_EOF) return -1;
     if (r < 0 || frame->decode_error_flags) return -2;
@@ -118,6 +120,13 @@ int receive_frame(void) {
         (frame->color_range != AVCOL_RANGE_MPEG && frame->color_range != AVCOL_RANGE_UNSPECIFIED)) return -3;
     if (frame->pts < 0 || frame->pts > INT32_MAX) return -4;
     const int pts = (int)frame->pts;
+    if ((frame->flags & AV_FRAME_FLAG_CORRUPT) && (video->codec_id != AV_CODEC_ID_HEVC || pts >= first)) return -2;
+    if (pts < first) {
+        av_frame_unref(shown);
+        av_frame_unref(frame);
+        output = NULL;
+        return pts;
+    }
     int gaps = 0;
     for (int n = 0; n < 3; n++) {
         if (!frame->data[n] || frame->linesize[n] < row(n)) return -5;

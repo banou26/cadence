@@ -1240,8 +1240,12 @@ A layer joining after the first fragments uses the media timeline until the begi
 claim the first keyframe it sees as a cut or as the origin of the movie.
 
 The portable decoder can drain a closed group immediately, including an open HEVC group with its
-required predecessor. A fixed read through this decoder ends with the
-last required group. A rolling read can still take the next group for its
+required predecessor. Give the decoder the first requested presentation
+index in the numbering of the submitted packets. Earlier pictures still
+advance the decoder, but need no output copy. Discard HEVC preroll that
+FFmpeg marks as missing a reference. A flagged picture inside the request
+stops the read before it reaches analysis or display. A fixed read through
+this decoder ends with the last required group. A rolling read can still take the next group for its
 queue. While reading directly in the analysis worker, yield after 8 ms
 of decoding, alternating timer and message tasks to avoid the delay of
 nested timers. Dedicated decoder workers do not need these turns.

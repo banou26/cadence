@@ -17,8 +17,13 @@ used: when a stream keeps six pictures, the most that HEVC allows there, 10 bits
 950 MiB at 7680 by 4320 and 1,012 MiB at 8192 by 4352. A stream that needs more than the
 limit ends the run.
 
-When upgrading the worker, rebuild and replace the decoder as well. An older binary
-without the `dimensions` export can only decode 1920 by 1080 for Cadence.
+When upgrading the worker, rebuild and replace the decoder as well.
+The worker passes the first requested presentation index to `receive`.
+The decoder can consume earlier HEVC pictures with missing references
+without copying them. A requested picture flagged as damaged stops
+conversion before Cadence reads its pixels. Older binaries ignore that
+index and use their own error handling. Binaries without the `dimensions`
+export can only decode 1920 by 1080 for Cadence.
 
 ## Build
 

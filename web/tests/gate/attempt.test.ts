@@ -296,6 +296,28 @@ describe('wanted and the player\'s word', () => {
     expect(alive).toEqual([])
   })
 
+  it('cancels before encoding if the shot ceases to be wanted during display work', async () => {
+    const r = recorder({ timestamps: true })
+    let wanted = true
+    const result = await attempt({ g: r.g, source: 'reference', table: new Float32Array(65536) }, shotOf(4), provider().frames, {
+      wanted: () => wanted,
+      pace: () => Promise.resolve().then(() => { wanted = false }),
+    })
+    expect([result.stage, result.words]).toEqual(['left', 'no longer wanted'])
+    expect(r.calls.filter((x) => x.startsWith('submit ') || x.startsWith('  dispatchWorkgroups '))).toEqual([])
+    expect(r.made.every((b) => b.destroyed)).toBe(true)
+  })
+
+  it('waits once per request when the player always returns a resolved promise', async () => {
+    let waits = 0
+    const { a, asked, alive } = await run(shotOf(4), {}, { pace: () => {
+      if (++waits > 2) throw new Error('repeated wait')
+      return Promise.resolve()
+    } })
+    expect([a.stage, waits, asked.length]).toEqual(['judged', 2, 2])
+    expect(alive).toEqual([])
+  })
+
   it('wanted false before a range: \'left\', and the range is not read', async () => {
     const { a, ranges, alive } = await run(shotOf(40), {}, { wanted: () => false })
     expect([a.stage, ranges]).toEqual(['left', []])

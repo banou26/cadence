@@ -278,11 +278,13 @@ export const attempt = async (d: Device, shot: MovedShot, frames: Frames, opt: O
         band: opt.card?.band, proofs: opt.card?.proofs, readingsOnly: opt.card?.readingsOnly, byStrength: opt.card?.byStrength, repair: d.repair, sourceSize: d.sourceSize,
         pace: async () => {
           ask()
+          if (!opt.pace) return
           try {
-            await opt.pace?.()
+            await opt.pace()
           } catch (error) {
             throw new Left(`the player's word: ${said(error)}`)
           }
+          ask()
         },
       })
       const plans = new Map<number, { plan: Plan, lo: number, hi: number }>()

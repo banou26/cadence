@@ -1935,6 +1935,10 @@ reach and seam values directly from the mapped buffer. Keep only the fixed
 result words across the subsequent seam submissions. No view of the mapped
 data can survive destruction of the buffer.
 
+In the frame checks, test that the shot is still wanted before and after
+waiting for display. A completed wait allows the same request to proceed
+only while that shot remains current.
+
 Before reading mapped tracking, alignment or output results, give any pending
 display work another turn. A new picture can come due while the worker
 awaits the mapping. Fetching the mapped range itself can then block the worker,

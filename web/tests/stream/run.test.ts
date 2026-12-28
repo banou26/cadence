@@ -491,6 +491,60 @@ it('remembers a failed decoder load while waiting for native AVC lookahead', asy
   expect(sent).toContainEqual({ type: 'ready', decoder: 'webcodecs' })
 })
 
+it.for(['HEVC', 'large AVC', 'AVC without WebCodecs', 'native AVC'])('loads the preferred decoder while the first group arrives for %s', async (codec) => {
+  if (codec === 'HEVC') mock.codec = 'hvc1.2.4.L120.B0'
+  if (codec === 'large AVC') mock.size = { codedWidth: 3840, codedHeight: 2160 }
+  if (codec === 'AVC without WebCodecs') vi.stubGlobal('VideoDecoder', undefined)
+  const native = codec === 'native AVC'
+  const loading = Promise.withResolvers<unknown>()
+  mock.portable.mockReturnValueOnce(loading.promise)
+  const { handle, sent } = setup(-10, '/decoder.wasm')
+  handle(fragment(1, 5))
+  await nextTurn()
+  expect(mock.portable).not.toHaveBeenCalled()
+  handle({ ...clock(1, 0), background: true })
+  handle(fragment(24, 12))
+  await nextTurn()
+  expect(mock.portable).not.toHaveBeenCalled()
+  handle(clock(2, 0))
+  await nextTurn()
+  expect(mock.portable).toHaveBeenCalledTimes(Number(!native))
+  handle(fragment(36, 12))
+  await nextTurn()
+  expect(sent.filter((m) => m.type === 'received')).toHaveLength(3)
+  loading.resolve({})
+  await nextTurn()
+  expect(mock.device).not.toHaveBeenCalled()
+  expect(mock.native).not.toHaveBeenCalled()
+  handle(fragment(48, 1))
+  handle({ type: 'end' })
+  await vi.waitFor(() => expect(mock.release).toHaveBeenCalledOnce())
+  expect(mock.portable).toHaveBeenCalledTimes(Number(!native))
+  expect(sent).toContainEqual({ type: 'ready', decoder: native ? 'webcodecs' : 'wasm' })
+})
+
+it.for(['HEVC', 'large AVC'])('defers a failed early load until a verified group is available for %s', async (codec) => {
+  if (codec === 'HEVC') mock.codec = 'hvc1.2.4.L120.B0'
+  else mock.size = { codedWidth: 3840, codedHeight: 2160 }
+  mock.portable.mockRejectedValue(new Error('Decoder unavailable'))
+  const { handle, sent } = setup(-10, '/decoder.wasm')
+  handle(fragment(0, 12))
+  await nextTurn()
+  expect(mock.portable).toHaveBeenCalledOnce()
+  expect(sent.some((m) => m.type === 'original')).toBe(false)
+  expect(mock.native).not.toHaveBeenCalled()
+  handle(fragment(12, 60))
+  await nextTurn()
+  expect(mock.portable).toHaveBeenCalledOnce()
+  if (codec === 'HEVC') {
+    expect(sent).toContainEqual({ type: 'original', reason: 'Decoder unavailable' })
+    expect(mock.device).not.toHaveBeenCalled()
+  } else {
+    expect(mock.native).toHaveBeenCalledOnce()
+    expect(sent).toContainEqual({ type: 'ready', decoder: 'webcodecs' })
+  }
+})
+
 it.for(['HEVC', 'AVC without WebCodecs'])('scans a closed portable group on the very next key for %s', async (codec) => {
   if (codec === 'HEVC') mock.codec = 'hvc1.2.4.L120.B0'
   else vi.stubGlobal('VideoDecoder', undefined)

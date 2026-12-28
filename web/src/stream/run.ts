@@ -574,11 +574,19 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     if (!analyst) {
       const initial = s.groups.find((g, i) => i > 0 || g.samples[0]!.n === g.first)
       if (!initial && s.complete) throw new Error('No complete video group was available.')
-      if (!initial) return
       const { config, depth } = s.track
       const large = largePicture(sourceSize(config))
       const canTryNative = typeof VideoDecoder === 'function' && config.codec.startsWith('avc1.')
       const preferred = canTryNative && large ? decoderUrl : undefined
+      // Download alongside the first group once its key is in hand. Wait
+      // for the group to close before using the module or reporting failure.
+      if (!initial) {
+        if (!preferredDecoder && decoderUrl && s.pending.length && (large || !canTryNative)) {
+          preferredDecoder = decoderFrom(decoderUrl, config, depth)
+          void preferredDecoder.catch(() => {})
+        }
+        return
+      }
       if (canTryNative && !preferred && !ready(s, initial)) return
       const checkNative = async () => {
         const { feed, base } = feedOf(s, initial.first, initial.last)!
@@ -603,7 +611,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         await foreground()
         if (closed || clock.ended) return
         if (!decoderUrl) throw new Error('The original colour planes are unavailable. This video needs the optional decoder.')
-        portable = await decoderFrom(decoderUrl, config, depth)
+        portable = await (preferredDecoder ??= decoderFrom(decoderUrl, config, depth))
       }
       await foreground()
       if (closed || clock.ended) return

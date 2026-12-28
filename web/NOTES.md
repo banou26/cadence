@@ -13641,3 +13641,22 @@ eight drawings from six saved scenes on Chromium 151 on the M6, medians
 of twelve alternating pairs were 748 to 718 ms elapsed and 667 to 638 ms
 on the GPU. Eleven pairs were quicker. All 120 masks, 37 stationary
 planes, 24 lighting checks and 3120 packed readings matched.
+
+## Overlap portable startup with the first group, 29 December 2026
+
+On the laptop in Chromium 151, compiling a 2876439-byte decoder while
+it arrived in 64 KiB chunks every two milliseconds reduced the median
+from 120.3 to 108.6 ms in eight alternating pairs. With immediate local
+delivery the medians were 36.1 and 35.2 ms. Give each trial a different
+inert custom section to prevent a compiler cache hit.
+
+With this in both builds, starting a preferred load at the first actual
+key packet reduced time from group closure to the first adapter request
+from 105 to 21 ms with 80 ms left before closure, and from 98 ms to
+less than 1 with 240 ms left. Immediate closure took 102 and 104 ms.
+Medians of six alternating pairs per interval with synthetic HEVC and
+the adapter request intercepted. The native 1080p path never requests
+this download before checking WebCodecs.
+
+The live scout now asks for two initial pipelines instead of six. The
+four programs for luma stillness are still available on request.

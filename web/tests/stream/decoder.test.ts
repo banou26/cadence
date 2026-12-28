@@ -12,9 +12,45 @@ import { append, feedOf, ready, windowOf } from '../../src/stream/window.ts'
 
 const decoder = process.env.CADENCE_DECODER
 
-it('detects a decoder without size support before choosing it for large pictures', async () => {
+it.for(['application/wasm', 'application/wasm; charset=utf-8', 'application/octet-stream', 'no streaming'])(
+  'starts compiling while receiving the decoder only with a supported media type (%s)', async (type) => {
+    const contentType = type === 'no streaming' ? 'application/wasm' : type
+    const response = new Response(Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0), { headers: { 'content-type': contentType } })
+    const compile = vi.spyOn(WebAssembly, 'compileStreaming')
+    if (type === 'no streaming') vi.stubGlobal('WebAssembly', Object.create(WebAssembly, { compileStreaming: { value: undefined } }))
+    vi.stubGlobal('fetch', async () => response)
+    try {
+      const { module } = await decoderFrom('/decoder.wasm', { codec: 'avc1.640028', description: new Uint8Array(8) })
+      expect(WebAssembly.Module.exports(module)).toEqual([])
+      expect(compile).toHaveBeenCalledTimes(Number(type === 'application/wasm'))
+      expect(response.bodyUsed).toBe(true)
+    } finally {
+      vi.unstubAllGlobals()
+      compile.mockRestore()
+    }
+  })
+
+it.for(['application/wasm', 'application/octet-stream'])('rejects a broken decoder once for %s', async (type) => {
+  const headers = { 'content-type': type }
+  const bad = new Response(Uint8Array.of(0, 97, 115), { headers })
+  const missing = new Response('not found', { status: 404, headers })
+  const fetch = vi.fn().mockResolvedValueOnce(bad).mockResolvedValueOnce(missing)
+  vi.stubGlobal('fetch', fetch)
+  try {
+    const load = () => decoderFrom('/bad.wasm', { codec: 'avc1.640028', description: new Uint8Array(8) })
+    await expect(load()).rejects.toBeInstanceOf(WebAssembly.CompileError)
+    expect(fetch).toHaveBeenCalledOnce()
+    await expect(load()).rejects.toThrow('Could not load the video decoder.')
+    expect(missing.bodyUsed).toBe(false)
+    expect(fetch).toHaveBeenCalledTimes(2)
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
+
+it.for(['application/wasm', 'application/octet-stream'])('detects missing size support for %s before choosing the decoder for large pictures', async (type) => {
   const empty = Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0)
-  vi.stubGlobal('fetch', async () => new Response(empty))
+  vi.stubGlobal('fetch', async () => new Response(empty, { headers: { 'content-type': type } }))
   try {
     const config = { codec: 'avc1.640033', description: new Uint8Array(8), codedWidth: 3840, codedHeight: 2160 }
     await expect(decoderFrom('/old.wasm', config)).rejects.toThrow(/Update the Cadence video decoder/)

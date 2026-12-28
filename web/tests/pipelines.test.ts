@@ -115,13 +115,23 @@ it.for(judging)('a live shot finds the pipelines of $name made ahead', async ({ 
   expect(await r.rounds(start())).toEqual([])
 })
 
-it('releases the cut finder when a pipeline of the scout cannot be made', async () => {
+it('can start a live scan without any luma stillness pipelines', async () => {
   const r = slowCard()
-  r.failing.add('count')
+  for (const name of ['count', 'samples', 'choose', 'histogram']) r.failing.add(name)
+  const source = { track: { config: { codec: 'avc1.640028' } } }
+  const scan = await done(r, measureOn(r.g, source as never, {
+    active: () => true, yield: () => undefined, decision: () => {}, head: () => { throw new Error('no clock') },
+  }))
+  await scan.destroy()
+})
+
+it('releases the cut finder when a required pipeline of the scout cannot be made', async () => {
+  const r = slowCard()
+  r.failing.add('bound')
   const work = measureOn(r.g, {} as never, { active: () => true, yield: () => undefined, decision: () => {}, head: () => { throw new Error('no clock') } })
   const seen = work.catch((error: Error) => error.message)
   await r.rounds(work)
-  expect(await seen).toBe('no count')
+  expect(await seen).toBe('no bound')
   expect(r.made.length).toBeGreaterThan(0)
   expect(r.made.filter((b) => !b.destroyed)).toEqual([])
 })

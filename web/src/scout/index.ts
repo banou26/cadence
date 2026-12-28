@@ -68,26 +68,31 @@ const STILL_LEN = Math.ceil(PIXELS / 7)
 const FOUR = f32(4 / 255)
 
 /** The scout on one adapter: pipelines and tables made once, then `run` a shot at a time. Its submits are cut by `pace`,
- * which learns from every submit of every run what a kind of pass costs on this device. */
-export const scout = async (g: Gpu, pace: Pace = pacer(), before?: BeforeSubmit) => {
+ * which learns from every submit of every run what a kind of pass costs on this device.
+ * With deferStill, wait for a request for the luma still test before compiling its pipelines. */
+export const scout = async (g: Gpu, pace: Pace = pacer(), before?: BeforeSubmit, deferStill = false) => {
   const { device } = g
   const sub = submitter(g, pace, before)
   const make = (code: string, entry: string) => pipeline(device, entry, arithmetic + '\n' + code, {}, entry)
-  const pipes = await allOf({
+  const stillPipes = () => allOf({
     samples: make(intervalWgsl + '\n' + stillWgsl, 'samples'),
     count: make(intervalWgsl + '\n' + stillWgsl, 'count'),
     histogram: make(selectWgsl, 'histogram'),
     choose: make(selectWgsl, 'choose'),
+  })
+  const pipes = await allOf({
+    still: deferStill ? Promise.resolve(undefined) : stillPipes(),
     reading: make(intervalWgsl + '\n' + identityWgsl, 'reading'),
     bound: make(intervalWgsl + '\n' + identityWgsl, 'bound'),
   })
   const xs = storage(device, new Float32Array([...positions(W), ...positions(H)]))
-  // Live playback leaves out the still test, the only user of these two.
-  let still: { keys: GPUBuffer, hist: GPUBuffer } | undefined
-  const stillBuffers = () => (still ??= { keys: storage(device, 8 * STILL_LEN * 4), hist: storage(device, 8 * 256 * 4) })
-  const state = storage(device, 8 * 16)
   const r0 = storage(device, POINTS * 4)
-  const rounds = [24, 16, 8, 0].map((shift) => uniform(device, new Uint32Array([STILL_LEN, Math.floor(0.3 * STILL_LEN), shift, 0])))
+  const stillTest = (programs: Awaited<ReturnType<typeof stillPipes>>) => ({
+    ...programs,
+    keys: storage(device, 8 * STILL_LEN * 4), hist: storage(device, 8 * 256 * 4), state: storage(device, 8 * 16),
+    rounds: [24, 16, 8, 0].map((shift) => uniform(device, new Uint32Array([STILL_LEN, Math.floor(0.3 * STILL_LEN), shift, 0]))),
+  })
+  let saved: ReturnType<typeof stillTest> | undefined
   const zero = 0
   let seeds: Awaited<ReturnType<typeof seedsOn>> | undefined
   const group = sub.group
@@ -104,12 +109,13 @@ export const scout = async (g: Gpu, pace: Pace = pacer(), before?: BeforeSubmit)
     if (n < 2) return { ...base, verdict: 'one frame' }
     if (n <= 3) return { ...base, verdict: 'short' }
     if (n > LONGEST) return { ...base, verdict: 'passed' }
+    const test = options.deferStill ? undefined : (pipes.still ??= await stillPipes())
     const t0 = performance.now()
     return scoped(device, 'scout', async () => {
-      const stillPairs = options.deferStill ? [] : linspaceLong(n - 2, 8)
-      const tested = options.deferStill ? 0 : n - 1
+      const still = test && (saved ??= stillTest(test))
+      const stillPairs = still ? linspaceLong(n - 2, 8) : []
+      const tested = still ? n - 1 : 0
       const { picks } = noisePicks(n)
-      const counts = storage(device, Math.max(16, 4 * tested))
       const m4s = storage(device, 4 * picks.length)
       const params = (values: number[], ints: number[]) => {
         const data = new DataView(new ArrayBuffer(32))
@@ -117,37 +123,40 @@ export const scout = async (g: Gpu, pace: Pace = pacer(), before?: BeforeSubmit)
         ints.forEach((v, i) => data.setUint32(4 * (values.length + i), v, true))
         return uniform(device, new Uint8Array(data.buffer))
       }
-      const made: GPUBuffer[] = [counts, m4s]
+      const made: GPUBuffer[] = [m4s]
       const keep = (b: GPUBuffer) => (made.push(b), b)
 
       // phase 1: the still test's eight 30th percentiles, and m4 of every threshold pick
-      const sampleJobs: Job[] = stillPairs.map((k, pick) => (pass) => {
-        pass.setPipeline(pipes.samples)
-        pass.setBindGroup(0, bind(device, pipes.samples, [frames[k]!, frames[k + 1]!, keep(params([0, zero], [pick, STILL_LEN])), stillBuffers().keys]))
-        pass.dispatchWorkgroups(Math.min(65535, Math.ceil(STILL_LEN / 256)), Math.ceil(STILL_LEN / 256 / 65535))
-      })
-      // A kind's jobs cost alike: on the GPU's clock a group of a cheap pass alone would found a cost that a group of
-      // costly ones then overruns (the bound's readings and counts as two kinds of job: 85 ms on the AMD part).
-      const selectJobs: Job[] = rounds.map((u): Job => (pass) => {
-        const { keys, hist } = stillBuffers()
-        pass.setPipeline(pipes.histogram)
-        pass.setBindGroup(0, bind(device, pipes.histogram, [keys, u, hist, state]))
-        pass.dispatchWorkgroups(64, 8)
-        pass.setPipeline(pipes.choose)
-        pass.setBindGroup(0, bind(device, pipes.choose, [undefined, u, hist, state]))
-        pass.dispatchWorkgroups(8)
-      })
+      const firstRead: [GPUBuffer, number][] = []
+      if (still) {
+        const sampleJobs: Job[] = stillPairs.map((k, pick) => (pass) => {
+          pass.setPipeline(still.samples)
+          pass.setBindGroup(0, bind(device, still.samples, [frames[k]!, frames[k + 1]!, keep(params([0, zero], [pick, STILL_LEN])), still.keys]))
+          pass.dispatchWorkgroups(Math.min(65535, Math.ceil(STILL_LEN / 256)), Math.ceil(STILL_LEN / 256 / 65535))
+        })
+        // A kind's jobs cost alike: on the GPU's clock a group of a cheap pass alone would found a cost that a group of
+        // costly ones then overruns (the bound's readings and counts as two kinds of job: 85 ms on the AMD part).
+        const selectJobs: Job[] = still.rounds.map((u): Job => (pass) => {
+          const { keys, hist, state } = still
+          pass.setPipeline(still.histogram)
+          pass.setBindGroup(0, bind(device, still.histogram, [keys, u, hist, state]))
+          pass.dispatchWorkgroups(64, 8)
+          pass.setPipeline(still.choose)
+          pass.setBindGroup(0, bind(device, still.choose, [undefined, u, hist, state]))
+          pass.dispatchWorkgroups(8)
+        })
+        await group('still samples', sampleJobs, tally)
+        await group('still select', selectJobs, tally)
+        firstRead.push([still.state, 16 * stillPairs.length])
+      }
       const pickJobs: Job[] = picks.map((p, slot) => (pass) => {
         pass.setPipeline(pipes.reading)
         pass.setBindGroup(0, bind(device, pipes.reading, [frames[p]!, frames[p + 1]!, keep(params([FOUR, 0, 0, 0, zero], [slot])), xs, r0, m4s]))
         pass.dispatchWorkgroups(960 / 16, Math.ceil(540 / 16))
       })
-      if (tested) {
-        await group('still samples', sampleJobs, tally)
-        await group('still select', selectJobs, tally)
-      }
       await group('picks', pickJobs, tally)
-      const first = await readBack(tally, [[state, 16 * stillPairs.length], [m4s, 4 * picks.length]])
+      firstRead.push([m4s, 4 * picks.length])
+      const first = await readBack(tally, firstRead)
       const words = new Uint32Array(first)
       const lows = stillPairs.map((_, i) => new Float32Array(new Uint32Array([words[4 * i]!]).buffer)[0]!)
       const m4 = [...words.subarray(4 * stillPairs.length)]
@@ -157,18 +166,21 @@ export const scout = async (g: Gpu, pace: Pace = pacer(), before?: BeforeSubmit)
       const bound = free ? { tau: 8 / 3 / 255, stride: strideOf(n), source: 'free' as const } : given && { ...given, source: 'given' as const }
 
       // phase 2: the still test's counts on every consecutive pair, and the bound on every linked pair
-      const countJobs: Job[] = Array.from({ length: tested }, (_, k) => (pass) => {
-        pass.setPipeline(pipes.count)
-        pass.setBindGroup(0, bind(device, pipes.count, [frames[k]!, frames[k + 1]!, keep(params([threshold, zero], [k, 0])), undefined, xs, counts]))
-        pass.dispatchWorkgroups(W / 16, Math.ceil(H / 16))
-      })
-      if (tested) await group('still counts', countJobs, tally)
+      const secondRead: [GPUBuffer, number][] = []
+      if (still) {
+        const counts = keep(storage(device, Math.max(16, 4 * tested)))
+        const countJobs: Job[] = Array.from({ length: tested }, (_, k) => (pass) => {
+          pass.setPipeline(still.count)
+          pass.setBindGroup(0, bind(device, still.count, [frames[k]!, frames[k + 1]!, keep(params([threshold, zero], [k, 0])), undefined, xs, counts]))
+          pass.dispatchWorkgroups(W / 16, Math.ceil(H / 16))
+        })
+        await group('still counts', countJobs, tally)
+        secondRead.push([counts, 4 * tested])
+      }
       const linked = bound ? Math.ceil(n / bound.stride) - 1 : 0
-      const bs = storage(device, Math.max(16, 4 * linked))
-      // (link1) the points the identity fails at tau, a linked pair: the identity's support of a pair left with it alone
-      const fails = storage(device, Math.max(16, 4 * linked))
-      made.push(bs, fails)
       if (bound) {
+        const bs = keep(storage(device, Math.max(16, 4 * linked)))
+        const fails = keep(storage(device, Math.max(16, 4 * linked)))
         const tau = f32(bound.tau)
         // torch divides by a Python number as a multiply by its reciprocal made in doubles (spec 2.4), not f32(1 / f32(tau));
         // the reading counts its points over its first number, here tau
@@ -185,8 +197,9 @@ export const scout = async (g: Gpu, pace: Pace = pacer(), before?: BeforeSubmit)
           }
         })
         await group('bound', boundJobs, tally)
+        secondRead.push([bs, 4 * linked], [fails, 4 * linked])
       }
-      const second = tested || linked ? new Uint32Array(await readBack(tally, [[counts, 4 * tested], [bs, 4 * linked], [fails, 4 * linked]])) : new Uint32Array()
+      const second = tested || linked ? new Uint32Array(await readBack(tally, secondRead)) : new Uint32Array()
       const stillCounts = [...second.subarray(0, tested)]
       const isStill = tested > 0 && stillCounts.every((c) => share(c, PIXELS) <= SUPPORT)
       const bCounts = [...second.subarray(tested, tested + linked)]

@@ -1087,6 +1087,13 @@ The worker has no source URL, stored measurements, episode index or per-title de
 It can load an optional decoder supplied by the host.
 The video element owns time and sound. Falling behind cannot delay a media append.
 
+Once a key packet is pending on a visible run, a preferred portable
+decoder can begin downloading while the group closes. A pending group
+cannot start a GPU, a decode or an error report. Use the same promise
+at the normal decision point. Compile while downloading when streaming
+compilation is supported and the media type is exactly application/wasm.
+Keep the byte-array path for other responses.
+
 For live H.264, first try verified WebCodecs reads through 2,073,600
 source pixels. Above that size, prefer the host's portable decoder.
 Large reads through WebCodecs can slow the clock of a video with sound
@@ -1432,6 +1439,10 @@ the same clipped codes. Accumulate 4 by 4 sums in integers and round
 ties to even. Pack adjacent means in one word of the cut slot. No full
 RGB image is needed. The full conversion stays available to readers
 that request colour.
+
+The live scout defers its luma stillness pipelines and allocations.
+It uses the RGB check before conversion. Only a request for the separate
+luma test may require those additional resources.
 
 A live cut scan reads the decision without collecting GPU timestamps. In live motion
 search, the initial frame levels, window transforms and scale search stages

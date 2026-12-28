@@ -103,7 +103,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
   if (!checked.exact) throw new Error(checked.why ?? 'The motion arithmetic check failed.')
   // Live cut decisions need the data readback only. The scout times its adaptive passes for pacing.
   const find = await cutScan({ ...g, timestamps: false }, false, hooks.yield)
-  const sc = await scout(g, pacer(SUBMIT_MS, 'refine', 'zoom Q', 'zoom H'), hooks.yield).catch((error: unknown) => { find.destroy(); throw error })
+  const sc = await scout(g, pacer(SUBMIT_MS, 'refine', 'zoom Q', 'zoom H'), hooks.yield, true).catch((error: unknown) => { find.destroy(); throw error })
   const readers = stream.planes ? 2 : 1
   const { bytes } = i420Layout(sourceSize(stream.track.config), stream.track.depth)
   // Keep one long pan and two scan batches while working. Idle slots

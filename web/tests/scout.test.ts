@@ -6,6 +6,20 @@ import { scout } from '../src/scout/index.ts'
 import { prices } from '../src/stream/price.ts'
 import { recorder } from './render/recorder.ts'
 
+it('starts the live scout with only the identity pipelines and can still measure luma stillness on request', async () => {
+  const { g, calls } = recorder()
+  const compiled = () => calls.filter((line) => line.startsWith('createComputePipelineAsync ')).map((line) => line.split(' ')[2])
+  const s = await scout(g, undefined, undefined, true)
+  expect(compiled()).toEqual(['reading', 'bound'])
+  const frames = Array.from({ length: 6 }, () => storage(g.device, 16))
+  expect((await s.run(frames, undefined, { deferStill: true })).still).toBeUndefined()
+  expect(compiled()).toEqual(['reading', 'bound'])
+  expect((await s.run(frames)).still?.pairs).toHaveLength(8)
+  expect((await s.run(frames)).verdict).toBe('still')
+  expect(compiled()).toHaveLength(6)
+  expect(new Set(compiled())).toEqual(new Set(['bound', 'choose', 'count', 'histogram', 'reading', 'samples']))
+})
+
 it('makes the lists of the still test only for a run that tests stillness, and only once', async () => {
   const { g, made } = recorder()
   const lists = () => made.filter((m) => m.bytes === 8 * Math.ceil(PIXELS / 7) * 4 || m.bytes === 8 * 256 * 4)

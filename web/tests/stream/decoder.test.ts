@@ -140,7 +140,7 @@ it.skipIf(!decoder).for(['seek', 'reuse'] as const)('discards queued HEVC pictur
 
 it.skipIf(!decoder)('discards damaged HEVC preroll but refuses a requested picture that lacks a reference', { timeout: 30_000 }, async () => {
   const data = ffmpeg([
-    '-f', 'lavfi', '-i', 'testsrc2=s=352x240:r=24000/1001', '-frames:v', '12', '-threads', '1',
+    '-f', 'lavfi', '-i', 'testsrc2=s=352x240:r=24000/1001', '-frames:v', '20', '-threads', '1',
     '-c:v', 'libx265', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p10le', '-bf', '0', '-g', '8',
     '-x265-params', 'pools=none:frame-threads=1:scenecut=0:open-gop=0:log-level=error',
     '-movflags', 'empty_moov+default_base_moof+frag_keyframe', '-f', 'mp4', '-',
@@ -148,17 +148,22 @@ it.skipIf(!decoder)('discards damaged HEVC preroll but refuses a requested pictu
   const reference = ffmpeg(['-threads', '1', '-i', 'pipe:0', '-fps_mode', 'passthrough', '-f', 'rawvideo', '-'], data)
   const bytes = new Uint8Array(data).buffer
   const track = videoTrack(bytes)
-  const packets = videoSamples(track, bytes, 0).filter((_, i) => i !== 3)
-  expect(packets[7]!.key).toBe(true)
-  // Hide the second key from the seek index. To reach its clean pictures the
-  // decoder has to consume the preceding group, which is missing picture 3.
-  const feed = { config: track.config, units: packets.map((_, n) => ({ n, key: n === 0 })), data: async (i: number) => packets[i]!.data }
+  const packets = videoSamples(track, bytes, 0).filter((_, i) => i !== 11)
+  expect(packets[8]!.key && packets[15]!.key).toBe(true)
+  // Hide the last key from the seek index. Reaching it requires consuming
+  // the preceding group, which is missing picture 11.
+  const window = (base: number) => ({
+    config: track.config, data: async (i: number) => packets[i + base]!.data,
+    stamps: packets.slice(base).map((p) => Math.round(p.time * 1e6)),
+    units: packets.slice(base).map((_, n) => ({ n, key: n === 0 || n + base === 8 })),
+  })
+  const feed = window(8)
   const factory = packetReaders(await WebAssembly.compile(new Uint8Array(readFileSync(decoder!))),
     track.config.description as Uint8Array, true, track.depth)
   const seen: number[] = []
   const take = async (n: number, picture: Uint8Array) => {
     seen.push(n)
-    const at = (n < 3 ? n : n + 1) * picture.length
+    const at = (n < 3 ? n + 8 : n + 9) * picture.length
     expect(Buffer.compare(picture, reference.subarray(at, at + picture.length))).toBe(0)
   }
   const reader = factory(feed, {})
@@ -170,6 +175,22 @@ it.skipIf(!decoder)('discards damaged HEVC preroll but refuses a requested pictu
     await reader.range(7, 10, take)
     expect(seen).toEqual([7, 8, 9, 10])
   } finally { reader.close() }
+
+  for (const first of [3, 7]) {
+    const rolling = factory(window(0), {})
+    try {
+      await rolling.range(0, 7, async () => {})
+      rolling.slide!(feed, 8)
+      seen.length = 0
+      if (first === 3) {
+        await expect(rolling.range(first, first, take)).rejects.toThrow('The video decoder rejected a picture.')
+        expect(seen).toEqual([])
+      } else {
+        await rolling.range(first, 10, take)
+        expect(seen).toEqual([7, 8, 9, 10])
+      }
+    } finally { rolling.close() }
+  }
 })
 
 it.skipIf(!decoder).for(['AVC', 'HEVC'] as const)('the portable %s decoder agrees with native FFmpeg across B frames, resets and seeks', { timeout: 60_000 }, async (name) => {

@@ -163,18 +163,20 @@ const QUEUED = 8
 /** The time of the stream's first key unit fed once more ahead of itself (no frame has it). */
 const WARM = -1
 
-/** An operation on a reader stops waiting when that reader closes. */
-export const readerLife = () => {
-  const controller = new AbortController()
-  const { signal } = controller
-  // Remove each listener as its operation settles. A race against a single pending promise keeps a whole film's waits.
-  const untilClosed = <T>(work: Promise<T>) => new Promise<T>((resolve, reject) => {
+// Remove each listener as its operation settles. A race against a single pending promise keeps a whole film's waits.
+const untilAbort = (signal: AbortSignal) =>
+  <T>(work: Promise<T>) => new Promise<T>((resolve, reject) => {
     const abort = () => reject(signal.reason)
     if (signal.aborted) abort()
     else signal.addEventListener('abort', abort, { once: true })
     void work.then(resolve, reject).then(() => signal.removeEventListener('abort', abort))
   })
-  return { signal, untilClosed, abort: () => controller.abort() }
+
+/** An operation on a reader stops waiting when that reader closes. */
+export const readerLife = () => {
+  const controller = new AbortController()
+  const { signal } = controller
+  return { signal, untilClosed: untilAbort(signal), abort: () => controller.abort() }
 }
 
 /** Index a verified presentation sequence in decode order, including pictures before an open group's key. */
@@ -566,14 +568,17 @@ export const nativeFeed = async (feed: Feed, first: number, signal?: AbortSignal
   let reader: FrameReader | undefined
   const close = () => reader?.close()
   try {
-    const supported = await VideoDecoder.isConfigSupported(config)
+    const support = VideoDecoder.isConfigSupported(config)
+    const supported = await (signal ? untilAbort(signal)(support) : support)
     signal?.throwIfAborted()
     if (!supported.supported) return
     const raw = makeReader(candidate, { ordered: true }, 'i420')
     reader = raw
     signal?.addEventListener('abort', close, { once: true })
     const shared = first === 0 && feed.stamps && config === feed.config ? live : undefined
-    if (!await raw.probe(first, shared)) return
+    const passed = await raw.probe(first, shared)
+    signal?.throwIfAborted()
+    if (!passed) return
     if (shared) {
       shared.keep(raw)
       reader = undefined

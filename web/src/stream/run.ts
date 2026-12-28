@@ -155,9 +155,10 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
   let display: Gpu | undefined
   let sampleAt = 0, samples = 0
   let ahead: ReturnType<typeof decodeAhead> | undefined
-  const opening = new AbortController()
+  let opening: { group: Group, controller: AbortController } | undefined
   let probed: { group: Group, reader: FrameReader } | undefined
   const dropProbe = () => {
+    opening?.controller.abort()
     probed?.reader.close()
     probed = undefined
   }
@@ -237,7 +238,6 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
   }
   const dispose = () => {
     closed = true
-    opening.abort()
     dropProbe()
     deliver(current, true)
     hidden?.resolve()
@@ -592,7 +592,9 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     if (hidden) return
     if (scanned) return checkBuffered(s)
     if (clock.ended) {
-      if (analyst || s.complete) await finishScan()
+      // Playback can end before the first probe finishes, even with every
+      // packet buffered. A replay can still start that scan.
+      if (analyst) await finishScan()
       return
     }
     if (!analyst) {
@@ -612,15 +614,25 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         return
       }
       if (canTryNative && !preferred && !probeReady(s, initial)) return
+      // An interrupted probe says nothing about support. The next foreground
+      // pass tries again on the group that is still in the window.
       const checkNative = async () => {
         const { feed, base } = feedOf(s, initial.first, initial.last, !large)!
-        return !!await nativeFeed(feed, initial.first - base, opening.signal, large ? undefined : {
-          simd: !!decoderUrl, gate: () => hidden?.promise ?? urgent,
-          keep: (reader) => {
-            if (closed || hidden || clock.ended || !s.groups.includes(initial)) reader.close()
-            else probed = { group: initial, reader }
-          },
-        })
+        const controller = new AbortController()
+        const { signal } = controller
+        opening = { group: initial, controller }
+        try {
+          const checked = await nativeFeed(feed, initial.first - base, signal, large ? undefined : {
+            simd: !!decoderUrl, gate: () => hidden?.promise ?? urgent,
+            keep: (reader) => {
+              if (signal.aborted || closed || hidden || clock.ended || !s.groups.includes(initial)) reader.close()
+              else probed = { group: initial, reader }
+            },
+          })
+          if (!signal.aborted) return !!checked
+        } catch (error) {
+          if (!signal.aborted) throw error
+        } finally { opening = undefined }
       }
       let portable: Portable | undefined
       // Large H.264 reads through WebCodecs can slow the video's audio clock
@@ -634,14 +646,20 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
           await foreground()
           // An append may have evicted the initial group during the download.
           // The append also scheduled another pass on the current window.
-          if (closed || clock.ended || !s.groups.includes(initial) || !probeReady(s, initial)) return
-          if (!await checkNative()) throw error
+          if (closed || hidden || clock.ended || !s.groups.includes(initial) || !probeReady(s, initial)) return
+          const native = await checkNative()
+          if (native === undefined) return
+          if (!native) throw error
         }
-      } else if (!canTryNative || !await checkNative()) {
-        await foreground()
-        if (closed || clock.ended) return
-        if (!decoderUrl) throw new Error('The original colour planes are unavailable. This video needs the optional decoder.')
-        portable = await (preferredDecoder ??= decoderFrom(decoderUrl, config, depth))
+      } else {
+        const native = canTryNative && await checkNative()
+        if (native === undefined) return
+        if (!native) {
+          await foreground()
+          if (closed || clock.ended) return
+          if (!decoderUrl) throw new Error('The original colour planes are unavailable. This video needs the optional decoder.')
+          portable = await (preferredDecoder ??= decoderFrom(decoderUrl, config, depth))
+        }
       }
       await foreground()
       if (closed || clock.ended) return
@@ -782,7 +800,8 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
           append(stream, samples, message.type === 'end')
           if (message.type === 'fragment') post({ type: 'received', bytes: message.data.byteLength })
         }
-        if (probed && !stream.groups.includes(probed.group)) dropProbe()
+        const group = opening?.group ?? probed?.group
+        if (group && !stream.groups.includes(group)) dropProbe()
         if (starting && stream.fromStart && stream.origin !== undefined) post({ type: 'origin', time: stream.origin })
         if (plans.length && plans[0]!.first < firstReadable(stream)) render()
         analyse()

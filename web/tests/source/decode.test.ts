@@ -276,6 +276,32 @@ describe('the native planes of an 8 bit frame', () => {
       vi.unstubAllGlobals()
     }
   })
+  it.for(['support', 'decoder'])('aborts a stalled native probe without handing off a picture (%s)', async (stage) => {
+    const support = Promise.withResolvers<{ supported: boolean }>()
+    const waiting = Promise.withResolvers<void>()
+    const controller = new AbortController(), keep = vi.fn()
+    const stream: Feed = { ...avc, config: { ...avc.config, hardwareAcceleration: 'prefer-software' }, stamps: feed.units.map((u) => u.n) }
+    world = fresh({ planes: {}, paused: waiting.resolve, lateOutput: true })
+    vi.stubGlobal('VideoDecoder', Object.assign(FakeDecoder, { isConfigSupported: () => support.promise }))
+    try {
+      const seen = vi.fn()
+      const opening = nativeFeed(stream, 0, controller.signal, { keep }).then(seen, seen)
+      if (stage === 'decoder') {
+        support.resolve({ supported: true })
+        await waiting.promise
+      }
+      controller.abort()
+      await settleAll()
+      expect(seen).toHaveBeenCalledWith(controller.signal.reason)
+      expect(world.closed).toBe(Number(stage === 'decoder'))
+      expect(keep).not.toHaveBeenCalled()
+      support.reject(new Error('late failure'))
+      await opening
+    } finally {
+      support.resolve({ supported: true })
+      vi.unstubAllGlobals()
+    }
+  })
   it('closing a file during the native probe releases the decoder while its copy is pending', async () => {
     const entered = Promise.withResolvers<void>(), waiting = Promise.withResolvers<void>()
     const signal = new AbortController()

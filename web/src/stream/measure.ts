@@ -179,8 +179,9 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
     return examine(a, b, luma, () => drop(part), part)
   }
   /** Search, link and check the shot of these pictures. `free` gives them back once the search has read them. */
-  const examine = async (a: number, b: number, luma: GPUBuffer[], free: () => void, part?: Piece, closer?: Links,
-    revisit?: ReturnType<typeof saved.revisit>): Promise<Decision> => {
+  const examine = async (a: number, b: number, luma: GPUBuffer[], free: () => void, part?: Piece,
+    second?: { closer?: Links, revisit: ReturnType<typeof saved.revisit>, hashes?: Map<number, Promise<string>> }): Promise<Decision> => {
+    const closer = second?.closer
     const original = (reason: string) => ({ first: a, last: b, reason })
     const late = (reason: string) => ({ ...original(reason), late: true as const })
     const at = limits(a, b, part)
@@ -208,11 +209,12 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
     const count = b - a + 1
     // A hidden tab can hold a stage up for minutes. The clock then changes its epoch.
     const took = (...reading: Parameters<typeof price.took>) => {
-      if (hooks.head().epoch === epoch) price.took(...reading)
+      if (!second && hooks.head().epoch === epoch) price.took(...reading)
     }
     if (tapOn()) {
       const planes: string[] = []
-      for (let n = a; n <= b; n++) planes.push(await (planeHashes.get(n)?.catch((e: unknown) => `unhashed: ${String(e)}`) ?? 'missing'))
+      const hashes = second ? second.hashes : planeHashes
+      for (let n = a; n <= b; n++) planes.push(await (hashes?.get(n)?.catch((e: unknown) => `unhashed: ${String(e)}`) ?? 'missing'))
       tapStage('planes', { frames: planes })
       tapStage('luma16', { frames: await tapHashes(g.device, luma) })
     }
@@ -232,7 +234,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
     // already passed the scan decoder’s checks and stay in the window until judgment ends.
     const linking = performance.now()
     source.feed.planes ??= nativeReader(hooks.simd)
-    const feed = revisit?.source(source.feed, source.base) ?? saved.source(source.feed, source.base, a, b)
+    const feed = second?.revisit?.source(source.feed, source.base) ?? saved.source(source.feed, source.base, a, b)
     const sh = await shadowOn(g, feed, hooks.yield, {
       native: true, local: true, direct: true, timing, spare: part ? spare : undefined,
       independentLimit: () => independentLimit(hooks.head().mode),
@@ -252,7 +254,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       })
       const done = performance.now()
       // A shot whose pictures must all be decoded again, as after a pause, does not show what the next one takes.
-      if (feed.holds && !revisit) {
+      if (feed.holds) {
         // An order reached, or a check begun, had the whole linking. Any other end but playback's came early.
         if (checking !== undefined || j.order || j.stage === 'left') {
           took('linked', (checking ?? done) - linking, count, j.stage !== 'left')
@@ -504,11 +506,16 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
     tapShot([a, b], true)
     const luma: GPUBuffer[] = []
     const revisit = saved.revisit(a, b)
+    const hashes = tapOn() ? new Map<number, Promise<string>>() : undefined
     const free = () => { for (const f of luma.splice(0)) f.destroy() }
     try {
       const src = await frameSource(g, source.feed, {
         native: true, ordered: true, simd: hooks.simd, gate: hooks.yield,
-        into: revisit && ((n, bytes, _row, _kind, slot) => revisit.put(n + source.base, bytes, slot)),
+        into: revisit || hashes ? (n, bytes, _row, _kind, slot) => {
+          const index = n + source.base
+          if (tapOn()) hashes?.set(index, tapSha(bytes))
+          revisit?.put(index, bytes, slot)
+        } : undefined,
       })
       try {
         for (let n = a; n <= b; n += AHEAD) {
@@ -519,7 +526,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       } finally {
         src.close()
       }
-      const r = await examine(a, b, luma, free, undefined, closer, revisit)
+      const r = await examine(a, b, luma, free, undefined, { closer, revisit, hashes })
       tapDecision(r)
       return r
     } finally {

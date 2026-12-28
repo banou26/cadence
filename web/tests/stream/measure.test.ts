@@ -9,6 +9,7 @@ import type { VideoTrack } from '../../src/stream/mp4.ts'
 
 import { beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import { POINTS } from '../../src/host.ts'
+import { askTap, tapSha, tapStop } from '../../src/stages.ts'
 import { measureOn, recheck } from '../../src/stream/measure.ts'
 import { outputsIn } from '../../src/record/index.ts'
 import { instantsOf } from '../../src/record/timeline.ts'
@@ -41,6 +42,10 @@ vi.mock('../../src/source/decode.ts', async (load) => ({
   ...await load<typeof import('../../src/source/decode.ts')>(), frameReader: state.reader,
 }))
 vi.mock('../../src/link/exact.ts', () => ({ exactOf: async () => ({ exact: state.exact }) }))
+vi.mock('../../src/stages.ts', async (original) => ({
+  ...await original<typeof import('../../src/stages.ts')>(),
+  tapHashes: async () => [],
+}))
 vi.mock('../../src/analyse/compile.ts', () => ({ compileAhead: state.compile }))
 vi.mock('../../src/analyse/cuts-gpu.ts', () => ({
   AHEAD: 6,
@@ -650,7 +655,7 @@ describe('a fresh analysis of the player’s stream', () => {
       await reader.destroy()
     })
 
-    it('prices the next pan as before, though this one had to be decoded again', async () => {
+    it.for([true, false])('does not price the next pan from a second search, with spare slots %s', async (room) => {
       let wall = 0
       const timer = vi.spyOn(performance, 'now').mockImplementation(() => wall)
       try {
@@ -662,7 +667,11 @@ describe('a fresh analysis of the player’s stream', () => {
         }
         const { reader } = await left()
         state.playing = false
+        const loans = room ? [] : Array.from({ length: 5 }, () => ({ loan: 0 }))
+        for (const d of loans) reader.loans.lend(d)
+        state.search = (n) => ({ searched: n - 1, searchMs: 40 * (n - 1) })
         for (let i = 0; i < 2; i++) expect(await reader.again(24, 71)).toMatchObject({ reason: 'moved' })
+        for (const d of loans) reader.loans.lost(d)
         state.playing = true
         // By the search alone a second of video takes 1.588 s: 23 pairs, 0.624 s of linking and 0.504 s of checks.
         state.now = 1.4
@@ -672,6 +681,27 @@ describe('a fresh analysis of the player’s stream', () => {
         await reader.destroy()
       } finally {
         timer.mockRestore()
+      }
+    })
+
+    it.for([true, false])('reports verified planes on a second search, with spare slots %s', async (room) => {
+      const { reader } = await left()
+      state.playing = false
+      const loans = room ? [] : Array.from({ length: 5 }, () => ({ loan: 0 }))
+      for (const d of loans) reader.loans.lend(d)
+      const planes: string[][] = []
+      askTap({ type: 'diagnostic-stages', on: true }, (m) => {
+        if (m.type === 'diagnostic-stage' && m.stage === 'planes') planes.push(JSON.parse(m.text).frames)
+      })
+      try {
+        expect(await reader.again(24, 71)).toMatchObject({ reason: 'moved' })
+        const expected = await Promise.all(Array.from({ length: 48 }, (_, i) => tapSha(new Uint8Array(6).fill(i))))
+        await vi.waitFor(() => expect(planes).toHaveLength(1))
+        expect(planes[0]).toEqual(expected)
+      } finally {
+        tapStop()
+        for (const d of loans) reader.loans.lost(d)
+        await reader.destroy()
       }
     })
 

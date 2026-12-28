@@ -1113,6 +1113,10 @@ Through 1080p the first scan may take the verified probe picture and
 continue with the same decoder. The group, configuration and timestamps
 of all submitted packets must still match. A reader can be claimed once.
 Release it on a different group, eviction, backgrounding, end or disposal.
+Stop waiting for a probe on those interruptions, including a pending
+browser support check. A late answer cannot publish a picture, open
+a device or trigger fallback. Retry on a fresh foreground window, even
+if the stream ended before the first scan and playback starts again.
 Keep the ordinary double read during the probe. Apply the scan's display
 priority and optional SIMD comparison only after the format is accepted.
 
@@ -2503,6 +2507,9 @@ fits alongside the scan, display and decoder loans. Give the later stages
 these verified planes only when the read is complete. Release all of them
 on every exit. Preserve the normal packet path when the interval does not
 fit. A second search cannot set the price of an ordinary shot.
+This includes timing of the pair search when no spare room is available.
+Its diagnostics hash the freshly verified planes separately from the
+ongoing scan. The plane hashes follow presentation order on both paths.
 
 Each background decode receives one transferable copy of the compressed
 bytes in its job. Preserve packet order, key flags and the exact visible

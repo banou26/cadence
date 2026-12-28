@@ -417,6 +417,50 @@ it.for([95, 96, 120])('probes a closed AVC group of %i before the scan, never us
   expect(mock.device).toHaveBeenCalledOnce()
 })
 
+it.for(['hidden', 'ended', 'complete', 'evicted', 'stopped', 'large', 'queue'])('interrupts a pending native probe and retries only in the foreground (%s)', async (action) => {
+  const large = action === 'large'
+  const ended = action === 'ended' || action === 'complete'
+  mock.size = large ? { codedWidth: 3840, codedHeight: 2160 } : { codedWidth: 720, codedHeight: 480 }
+  if (large) mock.portable.mockRejectedValue(new Error('Decoder unavailable'))
+  if (action === 'evicted') mock.packet = new Uint8Array(Math.floor(MAX_BYTES / 96))
+  const { nativeFeed } = await vi.importActual<typeof import('../../src/source/decode.ts')>('../../src/source/decode.ts')
+  const support = Promise.withResolvers<{ supported: boolean }>()
+  const decoder = { addEventListener: vi.fn(), configure: vi.fn(), decodeQueueSize: 8, state: 'configured', close: vi.fn() }
+  vi.stubGlobal('VideoDecoder', Object.assign(function () { return decoder }, { isConfigSupported: () => support.promise }))
+  if (action === 'queue') support.resolve({ supported: true })
+  mock.native.mockImplementationOnce(nativeFeed)
+  const { handle, sent, fail } = setup(-10, action === 'queue' ? undefined : '/decoder.wasm')
+  handle(fragment(0, 73))
+  if (action === 'complete') handle({ type: 'end' })
+  await nextTurn()
+  expect(mock.native).toHaveBeenCalledOnce()
+  expect(decoder.configure).toHaveBeenCalledTimes(Number(action === 'queue'))
+  const signal = mock.native.mock.calls[0]![2] as AbortSignal
+  if (action === 'evicted') handle(fragment(73, 48))
+  else if (action === 'stopped') fail('stop')
+  else handle({ ...clock(2, 0, false), background: !ended, ended })
+  expect(signal.aborted).toBe(true)
+  expect(decoder.close).toHaveBeenCalledTimes(Number(action === 'queue'))
+  if (action !== 'evicted') {
+    await nextTurn()
+    expect(mock.native).toHaveBeenCalledOnce()
+    expect(mock.device).not.toHaveBeenCalled()
+    handle(clock(3, 0, false))
+  }
+  await nextTurn()
+  const stopped = action === 'stopped'
+  expect(mock.native).toHaveBeenCalledTimes(stopped ? 1 : 2)
+  expect(mock.portable).toHaveBeenCalledTimes(Number(large))
+  if (!stopped) {
+    expect(mock.native.mock.calls[1]![2].aborted).toBe(false)
+    expect(mock.scan.mock.calls[0]?.[0]).toBe(action === 'evicted' ? 48 : 0)
+    expect(sent).toContainEqual({ type: 'ready', decoder: 'webcodecs' })
+  }
+  support.reject(new Error('late failure'))
+  await nextTurn()
+  expect(sent.filter((m) => m.type === 'original')).toEqual(stopped ? [{ type: 'original', reason: 'stop' }] : [])
+})
+
 it.for(['scan', 'hidden', 'ended', 'evicted', 'stopped', 'other', 'changed'])('transfers the verified native decoder once to its own group or closes it (%s)', async (action) => {
   const reader = { slide: vi.fn(), close: vi.fn() }
   if (action === 'evicted') mock.packet = new Uint8Array(Math.floor(MAX_BYTES / 96))
@@ -504,6 +548,11 @@ it('does not probe native pictures in a hidden tab after the preferred decoder f
   expect(mock.native).not.toHaveBeenCalled()
   expect(mock.device).not.toHaveBeenCalled()
   handle(clock(3, 0))
+  handle({ ...clock(4, 0, false), background: true })
+  await nextTurn()
+  expect(mock.native).not.toHaveBeenCalled()
+  expect(mock.device).not.toHaveBeenCalled()
+  handle(clock(5, 0))
   await vi.waitFor(() => expect(mock.scan).toHaveBeenCalledOnce())
   expect(mock.native).toHaveBeenCalledOnce()
 })
@@ -1361,9 +1410,14 @@ it('leaves the spare buffers to the release of the analysis at the end and in a 
   expect(sent.some((m) => m.type === 'original')).toBe(false)
 })
 
-it('waits to open the device when a tab hides while its decoder is being checked', async () => {
+it('discards a late native success and waits for a fresh probe when a hidden tab returns', async () => {
   const result = Promise.withResolvers<boolean>()
-  mock.native.mockReturnValueOnce(result.promise)
+  const close = vi.fn()
+  mock.native.mockImplementationOnce(async (_feed, _first, _signal, live) => {
+    await result.promise
+    live.keep({ close })
+    return true
+  })
   const { handle } = setup()
   handle(clock(1, 0))
   handle(fragment(0, 73))
@@ -1371,10 +1425,12 @@ it('waits to open the device when a tab hides while its decoder is being checked
   handle({ ...clock(2, 0, false), background: true })
   result.resolve(true)
   await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(close).toHaveBeenCalledOnce()
+  expect(mock.native).toHaveBeenCalledOnce()
   expect(mock.device).not.toHaveBeenCalled()
   handle(clock(3, 0, false))
   await vi.waitFor(() => expect(mock.scan).toHaveBeenCalledOnce())
-  expect(mock.native).toHaveBeenCalledOnce()
+  expect(mock.native).toHaveBeenCalledTimes(2)
   expect(mock.device).toHaveBeenCalledOnce()
 })
 

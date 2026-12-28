@@ -132,7 +132,7 @@ export const engine = async (g: Gpu, source: Store, table?: Float32Array, slots 
   const { width, height } = source === 'i420' ? cellSize(size) : size
   const store = device.createTexture({
     size: [width, height, layers], format: source === 'i420' ? 'rg32uint' : reference ? 'rgba16uint' : 'rgba8uint',
-    usage: 0x02 /* COPY_DST */ | 0x04 /* TEXTURE_BINDING */,
+    usage: 0x02 /* COPY_DST */ | 0x04 /* TEXTURE_BINDING */ | (source === 'i420' ? 0x08 /* STORAGE_BINDING */ : 0),
   })
   const view = store.createView({ dimension: '2d-array' })
   const inStore = new Int32Array(layers).fill(-1)
@@ -188,6 +188,17 @@ export const engine = async (g: Gpu, source: Store, table?: Float32Array, slots 
     const bytesPerRow = Math.ceil(width * per / 256) * 256
     encoder.copyBufferToTexture({ buffer: from, bytesPerRow, rowsPerImage: height }, { texture: store, origin: [0, 0, layer] }, [width, height, 1])
     device.queue.submit([encoder.finish()])
+    inStore[layer] = n
+  }
+  const destinations: GPUTextureView[] = []
+  /** Queue the compact picture directly into its layer before publishing the new frame number. */
+  const putCells = (n: number, write: (target: GPUTextureView) => void) => {
+    alive()
+    if (source !== 'i420') throw new Error('render: packed cells require I420 history')
+    const layer = n % layers
+    const target = destinations[layer] ??= store.createView({ dimension: '2d', baseArrayLayer: layer, arrayLayerCount: 1 })
+    inStore[layer] = -1
+    write(target)
     inStore[layer] = n
   }
   /** Nothing in the store any more: a new shot or range whose frames are numbered from 0 again. */
@@ -293,6 +304,15 @@ export const engine = async (g: Gpu, source: Store, table?: Float32Array, slots 
         ...[b.src, b.dst, b.moved, b.v, b.n, b.out].map((x, k) => ({ binding: 5 + k, resource: { buffer: x ?? dummies[k]! } })),
       ],
     })
+  const bindingsFor = (s: Written, fixed: boolean) => (name: string, b: Parameters<typeof group>[1]) => {
+    if (!fixed) return group(s, b)
+    let held = s.slot.groups.get(name)
+    if (!held) {
+      held = group(s, b)
+      s.slot.groups.set(name, held)
+    }
+    return held
+  }
   type Entry = keyof typeof pipes
   const run = (pass: GPUComputePassEncoder, entry: Entry, bindGroup: GPUBindGroup, groups: [number, number?]) => {
     pass.setPipeline(pipes[entry])
@@ -305,9 +325,10 @@ export const engine = async (g: Gpu, source: Store, table?: Float32Array, slots 
    * judging holds for every output of frame n, render.wgsl), and so do the marks of a graphic that keeps its place. */
   const prepare = (n: number, base = 0, kept?: Kept): Weighted => {
     const s = writePlan(n, undefined, 0, base, 0, 'complete', kept)
-    const bindGroup = group(s, { dst: P })
-    const clear = group(s, { out: tally })
-    const marks = kept ? group(s, { src: P, dst: tmp, out: tally }) : undefined
+    const buffers = bindingsFor(s, source === 'i420')
+    const bindGroup = buffers('prepare', { dst: P })
+    const clear = buffers('clear', { out: tally })
+    const marks = kept ? buffers('marks', { src: P, dst: tmp, out: tally }) : undefined
     return (pass) => {
       current(s)
       run(pass, 'prepare', bindGroup, frame16)
@@ -346,15 +367,7 @@ export const engine = async (g: Gpu, source: Store, table?: Float32Array, slots 
     }
     const s = writePlan(plan.n, plan, tau, base, address, packed ? 'complete' : borderCount ? 'border' : 'lead')
     // Only direct display has fixed bindings per slot. A recording can supply different targets or reach tables.
-    const buffers = (name: string, b: Parameters<typeof group>[1]) => {
-      if (target !== 'display' || reach) return group(s, b)
-      let held = s.slot.groups.get(name)
-      if (!held) {
-        held = group(s, b)
-        s.slot.groups.set(name, held)
-      }
-      return held
-    }
+    const buffers = bindingsFor(s, target === 'display' && !reach)
     const passes: [Entry, GPUBindGroup, [number, number?]][] = []
     let moved = movedBuffer
     if (!plan.lead.translation) passes.push(['zoom', buffers('move', { src: P, dst: movedBuffer }), frame16])
@@ -420,7 +433,7 @@ export const engine = async (g: Gpu, source: Store, table?: Float32Array, slots 
   }
 
   return {
-    put, putFromCard, inStore, forget, prepare, output, outputOn, outputDirect, u16, repeated, setColour, destroy,
+    put, putFromCard, putCells, inStore, forget, prepare, output, outputOn, outputDirect, u16, repeated, setColour, destroy,
     /** What the gate's passes and the tests read of the output just made: the border's side buffers (v and flags, then
      * near or what is written), the moved picture (P itself when the lead does not move: `movedOf`), P (frame n's
      * working values), the border's judging, and the store (frame m in layer `layerOf(m)`); `table` and `colour`, what
@@ -452,10 +465,15 @@ const canvasOn = async (g: Gpu, canvas: HTMLCanvasElement | OffscreenCanvas, col
   const bind = (buffers: [number, GPUBuffer][]) => device.createBindGroup({
     layout, entries: [{ binding: 1, resource: { buffer: view } }, ...buffers.map(([binding, buffer]) => ({ binding, resource: { buffer } }))],
   })
+  let last: Uint32Array<ArrayBuffer> | undefined
   const encode = (encoder: GPUCommandEncoder, group: GPUBindGroup, x0: number, y0: number, colour: Colour) => {
     // Firefox 161 clears the WebGPU configuration when an OffscreenCanvas transfers an ImageBitmap.
     if (context.getConfiguration?.() === null) configure()
-    device.queue.writeBuffer(view, 0, new Uint32Array([size.width, size.height, x0, y0, colours[colour]]))
+    if (!last || last[2] !== x0 || last[3] !== y0 || last[4] !== colours[colour]) {
+      const next = new Uint32Array([size.width, size.height, x0, y0, colours[colour]])
+      device.queue.writeBuffer(view, 0, next)
+      last = next
+    }
     const pass = encoder.beginRenderPass({ colorAttachments: [{ view: context.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }] })
     pass.setPipeline(pipe)
     pass.setBindGroup(0, group)

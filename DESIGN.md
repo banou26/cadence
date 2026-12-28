@@ -1119,6 +1119,18 @@ picture size for the portable decoder, scan window, background transfers, colour
 samples and every later read. Reject a picture larger than one 128 MiB storage
 binding before allocation. Charge actual bytes to the decoded windows.
 
+Upload only a verified picture. The reader can recycle its bytes as soon as
+the upload is queued. Use the exact samples and zero-fill the last partial
+word. For unscaled analysis batches between 2 MiB inclusive and 4 MiB
+exclusive (currently 8-bit 1080p), reserve a 4 MiB input buffer for the
+queue's bulk transfer path. Time the first three ordinary writes on the
+worker. If each takes at least 0.2 ms, try one reusable 4 MiB array with a
+zero suffix. After one warm-up, keep it only if the mean time to copy and
+queue three padded writes is less than half the fastest ordinary write.
+Display and resized inputs always use ordinary writes. Neither path may
+read past the final chroma sample. Only the transfer size changes. Never
+charge padding to a decoded picture or interpret it as a sample.
+
 Keep the analysis raster at 1920 by 1080. This preserves the Fourier sizes, tile
 layout, distance thresholds and noise checks. Map the whole visible picture onto
 that grid without adding bars or cropping it. For a changed axis, interpolate
@@ -1182,6 +1194,12 @@ side. Store each 2 by 2 luma block with its two chroma samples as six ten-bit co
 words. Repeat edge samples to complete odd cells. Read the same vertical chroma filter
 and integer colour conversion on demand. A compact history must produce the same
 prepared pixels and moved output as the full RGBA16 history.
+Write the cells straight into a single layer of the texture array. Reuse its
+view across turns of the ring and its binding only with the same input buffer.
+Publish the frame number after the write has been submitted. A failed write
+leaves the slot empty. Keep the fixed preparation bindings per display plan
+slot. Each canvas needs new view settings only when its origin or display
+colour changes.
 No other stage of live playback draws from cells. Exercise the first draw of
 a display during preparation, without transferring it to the page.
 Prefer a fractional instant on that same drawing. A whole instant can skip

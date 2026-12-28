@@ -237,12 +237,13 @@ export const sameInputs = async (file: string, json: string) => {
   try {
     let native = true
     const feed = await feedOfMkv(await urlBytes(`/golden/${file}`), record.fpsIn, 'prefer-software')
-    // as src/stream/paint.ts reads
+    const texture = g.device.createTexture({ size: [W / 2, H / 2], format: 'rg32uint', usage: GPUTextureUsage.STORAGE_BINDING })
+    const layer = texture.createView()
     const src = await frameSource(g, feed, {
-      native: true, luma: false, display: { width: W, height: H, compact: true }, observe: collect(true),
-      onCard: (_n, _rgb, kind) => { native &&= !!kind.native },
+      native: true, luma: false, observe: collect(true),
+      display: { width: W, height: H, put: (_n, kind, write) => { native &&= !!kind.native; write(layer) } },
     })
-    try { await src.range(a, b, 'card') } finally { src.close() }
+    try { await src.range(a, b, 'card') } finally { src.close(); texture.destroy() }
     return { file, first: a, last: b, gate: gate.results[0]!.end, native, seen: seen.size, drawn: drawn.size, off: [...off], errors: [...gate.uncaptured, ...g.uncaptured] }
   } finally {
     g.device.destroy()

@@ -8,50 +8,36 @@ import yuv from '../wgsl/yuv.wgsl?raw'
 import { BT709, lumaParams } from './host.ts'
 import { resizeOn } from './resize.ts'
 import { cellSize, i420Layout, REFERENCE, rgbaPitch, type Size } from './size.ts'
+import { planeInput } from './upload.ts'
 
 /** A private filtered picture for the colour checks, valid until the owner destroys it. */
 export type RetainedPlanes = { convert: (target: GPUBuffer) => void, destroy: () => void }
 
-/** Convert a checked planar 4:2:0 frame to the renderer's RGBA16 words. Unless the caller supplies its own
- * destination the buffer is reused. Submit every read of it before the next conversion, in queue order.
- * With scan enabled, convert can also write the scout's packed half precision luma in the same pass.
- * The optional link pass writes only a full precision luma buffer using the same clipped colour codes.
- * With compact display storage, preserve the original samples for conversion at the point of use. */
-export const i420On = async (g: Gpu, depth: 8 | 10 = 8, scan = false, source: Size = REFERENCE,
-  targetSize: Size = REFERENCE, compact = false) => {
-  const { device } = g
+const code = [arithmetic, yuv, i420].join('\n')
+
+const inputOn = async (device: GPUDevice, depth: 8 | 10, source: Size, targetSize: Size, output: 'cells' | 'scan' | 'rgb') => {
   const { width, height } = targetSize
-  if (scan && (compact || width !== W || height !== H)) throw new Error('The scan needs the analysis grid.')
+  const compact = output === 'cells'
   const halve = compact && source.width === 2 * width && source.height === 2 * height && width % 2 === 0 && height % 2 === 0
   const scaled = !halve && (source.width !== width || source.height !== height)
   const { bytes } = i420Layout(source, depth)
-  const code = [arithmetic, yuv, i420].join('\n')
   const constants = { TEN: depth === 10 || scaled ? 1 : 0, ...(width !== W || height !== H ? { W: width, H: height } : {}) }
   const pipe = compact ? await pipeline(device, 'I420 cells', code, constants, halve ? 'halfCells' : 'pack420')
     : await pipeline(device, 'I420 to RGB', code, constants)
-  const fused = scan ? await pipeline(device, 'I420 to RGB and luma', code, constants, 'scan') : undefined
+  const fused = output === 'scan' ? await pipeline(device, 'I420 to RGB and luma', code, constants, 'scan') : undefined
   const row = fused && uniform(device, lumaParams(BT709, true))
-  const input = storage(device, scaled ? i420Layout(targetSize, 10).bytes : bytes)
-  const resize = scaled ? await resizeOn(device, source, targetSize, depth, input).catch((error: unknown) => {
-    input.destroy()
+  const { buffer, write } = planeInput(device, bytes, output === 'scan' && !scaled)
+  const input = scaled ? storage(device, i420Layout(targetSize, 10).bytes) : buffer
+  const release = () => {
+    if (scaled) input.destroy()
+    buffer.destroy()
     row?.destroy()
+  }
+  const resize = scaled ? await resizeOn(device, source, targetSize, depth, buffer, input).catch((error: unknown) => {
+    release()
     throw error
   }) : undefined
-  const upload = resize?.raw ?? input
-  const store = compact ? cellSize(targetSize) : targetSize
-  const picture = storage(device, rgbaPitch(store.width) * store.height * 8)
-  const group = bind(device, pipe, [input, picture])
-  const tail = new Uint8Array(4)
-  const write = (data: Uint8Array) => {
-    if (data.byteLength !== bytes) throw new Error('incomplete I420 frame')
-    // WebGPU writes whole words. The last chroma row need not end on a word boundary.
-    const full = bytes - bytes % 4
-    if (full) device.queue.writeBuffer(upload, 0, data.buffer, data.byteOffset, full)
-    if (full < bytes) {
-      tail.set(data.subarray(full))
-      device.queue.writeBuffer(upload, full, tail)
-    }
-  }
+  const rows = compact ? cellSize(targetSize).height : height
   const submit = (data: Uint8Array | undefined, kernel: GPUComputePipeline, bindings: GPUBindGroup, filter = resize?.encode) => {
     if (data) write(data)
     const encoder = device.createCommandEncoder()
@@ -59,16 +45,49 @@ export const i420On = async (g: Gpu, depth: 8 | 10 = 8, scan = false, source: Si
     if (data) filter?.(pass)
     pass.setPipeline(kernel)
     pass.setBindGroup(0, bindings)
-    pass.dispatchWorkgroups(Math.ceil(width / 32), Math.ceil(store.height / 16))
+    pass.dispatchWorkgroups(Math.ceil(width / 32), Math.ceil(rows / 16))
     pass.end()
     device.queue.submit([encoder.finish()])
   }
+  const destroy = () => { resize?.destroy(); release() }
+  return { pipe, fused, row, constants, input, bytes, resize, write, submit, destroy }
+}
+
+/** Pack the verified planes directly into one writable layer of the display history. */
+export const cellsOn = async (g: Gpu, depth: 8 | 10 = 8, source: Size, size: Size) => {
+  const { input, pipe, submit, destroy } = await inputOn(g.device, depth, source, size, 'cells')
+  const groups = new WeakMap<GPUTextureView, GPUBindGroup>()
+  const pack = (data: Uint8Array, target: GPUTextureView) => {
+    let group = groups.get(target)
+    if (!group) {
+      group = bind(g.device, pipe, [input, target])
+      groups.set(target, group)
+    }
+    submit(data, pipe, group)
+  }
+  return { pack, destroy }
+}
+
+/** Convert a checked planar 4:2:0 frame to the renderer's RGBA16 words. Unless the caller supplies its own
+ * destination the buffer is reused. Submit every read of it before the next conversion, in queue order.
+ * With scan enabled, convert can also write the scout's packed half precision luma in the same pass.
+ * The optional link pass writes only a full precision luma buffer using the same clipped colour codes.
+ */
+export const i420On = async (g: Gpu, depth: 8 | 10 = 8, scan = false, source: Size = REFERENCE,
+  targetSize: Size = REFERENCE) => {
+  const { device } = g
+  const { width, height } = targetSize
+  if (scan && (width !== W || height !== H)) throw new Error('The scan needs the analysis grid.')
+  const { pipe, fused, row, constants, input, bytes, resize, write, submit, destroy } =
+    await inputOn(device, depth, source, targetSize, scan ? 'scan' : 'rgb')
+  const picture = storage(device, rgbaPitch(width) * height * 8)
+  const group = bind(device, pipe, [input, picture])
   // Colour evidence may need many non-consecutive frames after a decoder reuses its slots.
   // A 10-bit UHD copy costs four times as much as its entire filtered analysis picture.
   const retain = scan && resize && bytes > input.size ? (data: Uint8Array): RetainedPlanes => {
-    write(data)
     const saved = storage(device, input.size)
     try {
+      write(data)
       const encoder = device.createCommandEncoder()
       const pass = encoder.beginComputePass()
       resize.encode(pass, saved)
@@ -106,5 +125,5 @@ export const i420On = async (g: Gpu, depth: 8 | 10 = 8, scan = false, source: Si
       submit(data, kernel, bind(device, kernel, [input, undefined, row, frame]))
     }
   })
-  return { convert, foreground, retain, link, destroy: () => { resize?.destroy(); input.destroy(); picture.destroy(); row?.destroy() } }
+  return { convert, foreground, retain, link, destroy: () => { destroy(); picture.destroy() } }
 }

@@ -32,7 +32,7 @@ export type Check = 'again' | 'none'
 
 export type ReadOptions = {
   /** Output grid for display-only reads. These reads cannot exchange buffers with the scan. */
-  display?: Size & { compact: boolean }
+  display?: Size
   check?: Check
   /** For a sequential consumer, retry the rest of the requested range after a gap. */
   ordered?: boolean

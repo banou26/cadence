@@ -5,6 +5,7 @@
 // Its rounding to half precision (arithmetic.wgsl's half) is not pinned yet.
 @group(0) @binding(0) var<storage, read> planes: array<u32>;
 @group(0) @binding(1) var<storage, read_write> rgb: array<vec2u>;
+@group(0) @binding(1) var cells: texture_storage_2d<rg32uint, write>;
 struct Row { weights: vec3f, gain: f32, zero: f32 }
 @group(0) @binding(2) var<uniform> lumaRow: Row;
 @group(0) @binding(3) var<storage, read_write> frame: array<u32>;
@@ -59,8 +60,7 @@ fn pack420(@builtin(global_invocation_id) g: vec3u) {
   let next = select(0u, 1u, x + 1u < W);
   let a = y * W + x;
   let b = min(y + 1u, H - 1u) * W + x;
-  let pitch = ((W + 63u) / 64u) * 32u;
-  rgb[g.y * pitch + g.x] = vec2u(packedRow(a, a + next, pair.x), packedRow(b, b + next, pair.y));
+  textureStore(cells, g.xy, vec4u(packedRow(a, a + next, pair.x), packedRow(b, b + next, pair.y), 0u, 0u));
 }
 
 // Four eight-bit samples sum directly to their ten-bit mean. Ten-bit inputs
@@ -78,10 +78,9 @@ fn halfCells(@builtin(global_invocation_id) g: vec3u) {
   let a = 4u * y * W + 2u * x;
   let b = a + 4u * W;
   let u = 4u * W * H + y * W + x;
-  let pitch = ((W + 63u) / 64u) * 32u;
   let first = reducedCode(a, 2u * W) | (reducedCode(a + 2u, 2u * W) << 10u) | (reducedCode(u, W) << 20u);
   let other = reducedCode(b, 2u * W) | (reducedCode(b + 2u, 2u * W) << 10u) | (reducedCode(u + W * H, W) << 20u);
-  rgb[g.y * pitch + g.x] = vec2u(first, other);
+  textureStore(cells, g.xy, vec4u(first, other, 0u, 0u));
 }
 
 fn storePair(i: u32, p: vec4u) {

@@ -47,6 +47,7 @@
     "src/source/index.ts": {},
     "src/source/resize.ts": {},
     "src/source/size.ts": {},
+    "src/source/upload.ts": {},
     "src/stages.ts": {},
     "src/stream/ahead.ts": {},
     "src/stream/decoder.ts": {},

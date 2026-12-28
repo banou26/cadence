@@ -54,13 +54,12 @@ export const resizeTable = (source: Size, target: Size, foreground = false) => {
 }
 
 /** Filter a complete packed source into 10-bit planes for analysis or the given display.
- * The caller owns the destination and must queue its use before the next frame. */
-export const resizeOn = async (device: GPUDevice, source: Size, target: Size, depth: 8 | 10, dest: GPUBuffer) => {
-  const input = i420Layout(source, depth), output = i420Layout(target, 10)
+ * The caller owns both buffers and must queue their use before the next frame. */
+export const resizeOn = async (device: GPUDevice, source: Size, target: Size, depth: 8 | 10, raw: GPUBuffer, dest: GPUBuffer) => {
+  const output = i420Layout(target, 10)
   const kernel = await pipeline(device, 'scale I420', resize, {
     SW: source.width, SH: source.height, DW: target.width, DH: target.height, TEN: depth === 10 ? 1 : 0,
   })
-  const raw = storage(device, input.bytes)
   const taps = storage(device, resizeTable(source, target))
   const group = bind(device, kernel, [raw, taps, dest])
   const filter = (pass: GPUComputePassEncoder, bindings: GPUBindGroup) => {
@@ -76,5 +75,5 @@ export const resizeOn = async (device: GPUDevice, source: Size, target: Size, de
     comparison ??= bind(device, kernel, [raw, smooth, dest])
     filter(pass, comparison)
   } : undefined
-  return { raw, encode, foreground, destroy: () => { raw.destroy(); taps.destroy(); smooth?.destroy() } }
+  return { encode, foreground, destroy: () => { taps.destroy(); smooth?.destroy() } }
 }

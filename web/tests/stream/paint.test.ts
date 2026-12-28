@@ -39,6 +39,24 @@ const pan = (count: number) => Float64Array.from(Array.from({ length: count }, (
 const ownSides = (writes: [unknown, number, unknown, ...unknown[]][]) => writes.filter(([, at, data]) =>
   at === 0 && data instanceof ArrayBuffer && (new Uint32Array(data)[8 + 11]! & 15) > 0).length
 
+const packedLayers = (calls: string[]) => {
+  const layers = new Map<string, number>()
+  const groups = new Map<string, number>()
+  const written: number[] = []
+  for (const line of calls) {
+    const view = /^createView (#\d+) of #\d+ (.+)/.exec(line)
+    if (view) {
+      const { dimension, baseArrayLayer, arrayLayerCount } = JSON.parse(view[2]!)
+      if (dimension === '2d' && arrayLayerCount === 1) layers.set(view[1]!, baseArrayLayer)
+    }
+    const group = /^createBindGroup (#\d+) layout #\d+ 0:buffer #\d+ 1:(#\d+)$/.exec(line)
+    if (group && layers.has(group[2]!)) groups.set(group[1]!, layers.get(group[2]!)!)
+    const binding = /^  setBindGroup 0 (#\d+)$/.exec(line)
+    if (binding && groups.has(binding[1]!)) written.push(groups.get(binding[1]!)!)
+  }
+  return { written, views: layers.size, bindings: groups.size }
+}
+
 describe('the frames for a checked output', () => {
   it('reads the exact lookahead for a fresh pan and advances it by one picture at a time', () => {
     let through = -1
@@ -280,9 +298,9 @@ describe('the frames for a checked output', () => {
       }))!
       expect(calls.filter((c) => /^createComputePipelineAsync #\d+ I420/.test(c))).toEqual([expect.stringContaining(' pack420 ')])
       await pan.prime(0)
-      const rows = cells.split('x')[1]
-      expect(calls.filter((c) => c.startsWith('copyBufferToTexture')).map((c) => c.replace(/#\d+/g, '#')))
-        .toEqual(Array.from({ length: FAR + 1 }, (_, n) => `copyBufferToTexture # 0 ${row} ${rows} to # [0,0,${n}] ${cells}x1`))
+      expect(calls.some((c) => c.startsWith('copyBufferToTexture'))).toBe(false)
+      expect(made.some((m) => m.kind === 'buffer' && m.bytes === row * Math.ceil(height / 2))).toBe(false)
+      expect(packedLayers(calls).written).toEqual(Array.from({ length: FAR + 1 }, (_, n) => n))
     } finally { painter.destroy() }
     expect(made.every((x) => x.destroyed)).toBe(true)
   })
@@ -462,9 +480,7 @@ describe('the frames for a checked output', () => {
       }
       expect(read).toEqual(Array.from({ length: 384 }, (_, i) => i + 13))
       expect(bases).toEqual([96, 192, 336])
-      const uploads = calls.filter((c) => c.startsWith('copyBufferToTexture'))
-      expect(uploads).toHaveLength(read.length)
-      uploads.forEach((c, i) => expect(c).toContain(`[0,0,${i % LAYERS}]`))
+      expect(packedLayers(calls)).toEqual({ written: read.map((_, i) => i % LAYERS), views: LAYERS, bindings: LAYERS })
     } finally { painter.destroy() }
     expect(made.every((x) => x.destroyed)).toBe(true)
   })
@@ -523,9 +539,15 @@ describe('the frames for a checked output', () => {
     configured = false
     d.show({} as GPUBuffer)
     d.show({} as GPUBuffer, 0, 0, 'bt709-srgb')
-    expect(device.queue.writeBuffer.mock.calls.map((x) => x[2][4])).toEqual([0, 0, 3])
+    d.show({} as GPUBuffer, 5, 0, 'bt709-srgb')
+    d.show({} as GPUBuffer, 5, 2, 'bt709-srgb')
+    d.show({} as GPUBuffer, 5, 2, 'bt709-srgb')
+    d.show({} as GPUBuffer)
+    expect(device.queue.writeBuffer.mock.calls.map((x) => Array.from(x[2].slice(2)))).toEqual([
+      [0, 0, 0], [0, 0, 3], [5, 0, 3], [5, 2, 3], [0, 0, 0],
+    ])
     expect(context.configure).toHaveBeenCalledTimes(2)
-    expect(pass.draw).toHaveBeenCalledTimes(3)
+    expect(pass.draw).toHaveBeenCalledTimes(7)
     d.unconfigure()
     expect(configured).toBe(false)
   })

@@ -9,12 +9,14 @@ import arithmetic from '../wgsl/arithmetic.wgsl?raw'
 import rgbaWgsl from '../wgsl/rgba.wgsl?raw'
 import { frameReader, stages } from './decode.ts'
 import { FRAME_BYTES, lumaParams, UNIT } from './host.ts'
-import { i420On } from './i420.ts'
-import { sourceSize } from './size.ts'
+import { cellsOn, i420On } from './i420.ts'
+import { sourceSize, type Size } from './size.ts'
 
 export type { Check, Feed, Kind, Stages, Unit } from './decode.ts'
 
 export type Options = ReadOptions & {
+  /** Hand a display frame to the texture ring. The caller must run the writer before returning. */
+  display?: Size & { put: (n: number, kind: Kind, write: (layer: GPUTextureView) => void) => void }
   /** Unused full precision luma buffers on this device. A linking read takes ownership
    * of each buffer it removes and overwrites every pixel before handing it on. */
   spareLuma32?: GPUBuffer[]
@@ -58,13 +60,18 @@ export type Got = {
 export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0], options: Options = {}) => {
   const { device } = g
   const makeLuma = options.luma !== false
-  if (options.display && (makeLuma || !options.native)) throw new Error('Display reads cannot supply analysis buffers.')
+  const display = options.display
+  if (display && (makeLuma || !options.native)) throw new Error('Display reads cannot supply analysis buffers.')
+  if (display && options.onCard) throw new Error('A display frame needs one destination.')
   const fused = !!options.native && makeLuma && !options.separate
   const pipe = makeLuma && !fused ? await pipeline(device, 'rgba', arithmetic + '\n' + rgbaWgsl) : undefined
   const web = options.native && feed.planes ? undefined : frameReader(feed, options, options.native ? 'i420' : 'rgba')
   const reader: FrameReader = web ?? feed.planes!(feed, options)
-  const native = options.native ? await i420On(g, feed.depth, fused, sourceSize(feed.config), options.display, options.display?.compact)
-    .catch((error: unknown) => { reader.close(); throw error }) : undefined
+  const closeOnError = (error: unknown): never => { reader.close(); throw error }
+  const cells = display ? await cellsOn(g, feed.depth, sourceSize(feed.config), display).catch(closeOnError) : undefined
+  const native = options.native && !cells
+    ? await i420On(g, feed.depth, fused, sourceSize(feed.config)).catch(closeOnError)
+    : undefined
   const unit = pipe && storage(device, UNIT)
   const input = !native && (pipe || options.onCard) ? storage(device, FRAME_BYTES) : undefined
   const rows = new Map<string, GPUBuffer>()
@@ -85,14 +92,14 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
   })
 
   /** Frames first .. last. A function keeps selected RGBA textures beside the luma. With `card`, upload the
-   * checked frames for `onCard` alone. `draw` queues one verified native frame for immediate
+   * checked frames for `onCard` or the display ring. `draw` queues one verified native frame for immediate
    * display. The caller must await the draw on this same queue before publishing its image.
    * `float32` on a native scan returns only the linking luma and skips the RGBA callback.
    * Discard all copies on refusal. */
   const range = async (first: number, last: number, mode: 'card' | 'draw' | 'float32' | ((n: number) => boolean) = () => false): Promise<Got> => {
-    if (mode === 'draw' && (first !== last || !native || makeLuma)) throw new Error('draw needs one native display frame')
+    if (mode === 'draw' && (first !== last || !options.native || makeLuma)) throw new Error('draw needs one native display frame')
     const keep = mode === 'draw' ? 'card' : mode
-    if (keep === 'card' && !options.onCard) throw new Error('card range needs an onCard consumer')
+    if (keep === 'card' && !options.onCard && !display) throw new Error('card range needs an onCard consumer')
     const t = stages()
     const w0 = performance.now()
     let link: ((data: Uint8Array, frame: GPUBuffer) => void) | undefined
@@ -112,6 +119,11 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
         options.into?.(n, bytes, row, kind, slot)
         if (keep !== 'card' && !makeLuma) return
         const start = performance.now()
+        if (cells && display) {
+          display.put(n, kind, (layer) => cells.pack(bytes, layer))
+          t.luma += performance.now() - start
+          return
+        }
         const frame = keep === 'card' ? undefined : link
           ? options.spareLuma32?.pop() ?? storage(device, W * H * 4)
           : storage(device, W * H * 2)
@@ -162,6 +174,7 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
 
   const close = () => {
     reader.close()
+    cells?.destroy()
     native?.destroy()
     for (const b of [unit, input, ...rows.values()]) b?.destroy()
   }

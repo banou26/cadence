@@ -364,7 +364,7 @@ describe('the native planes of an 8 bit frame', () => {
         throw new TypeError('Private storage not supported')
       }
     } } })
-    const reader = frameReader(stream, { simd: true, display: { width, height, compact: false } }, 'i420')
+    const reader = frameReader(stream, { simd: true, display: { width, height } }, 'i420')
     const seen: number[] = []
     try {
       const result = await reader.range(2, 4, async (n, data, _row, _kind, slot) => {
@@ -389,7 +389,7 @@ describe('the native planes of an 8 bit frame', () => {
     const width = 854, height = 478
     const stream = { ...avc, config: { ...avc.config, codedWidth: width, codedHeight: height } }
     world = fresh({ planes: { width, height, changeOnce: new Set([2]) } })
-    const reader = frameReader(stream, { simd: true, display: { width, height, compact: false } }, 'i420')
+    const reader = frameReader(stream, { simd: true, display: { width, height } }, 'i420')
     try {
       const take = vi.fn(async () => {})
       expect(await reader.range(2, 2, take)).toMatchObject({ verdict: 'frames', rejected: [2], passes: 2 })
@@ -790,6 +790,16 @@ describe('one decoder and upload buffer across analysis passes', () => {
       expect(card.live.size).toBe(0)
       expect(pipeline).not.toHaveBeenCalled()
     } finally { src.close() }
+    expect(card.live.size).toBe(0)
+  })
+
+  it('rejects two destinations for the same display picture before opening the decoder', async () => {
+    world = fresh()
+    const card = onCard()
+    await expect(frameSource(card.gpu, feed, {
+      native: true, luma: false, display: { width: 1920, height: 1080, put: vi.fn() }, onCard: vi.fn(),
+    })).rejects.toThrow('one destination')
+    expect(world.made).toBe(0)
     expect(card.live.size).toBe(0)
   })
 

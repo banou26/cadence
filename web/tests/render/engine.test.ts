@@ -182,6 +182,43 @@ describe('the bytes an engine holds', () => {
   })
 })
 
+describe('writing packed display history', () => {
+  it('publishes a layer only after its write and never restores a failed replacement', async () => {
+    const { g, made } = recorder()
+    const e = await engine(g, 'i420', units16(), 2)
+    const write = vi.fn()
+    try {
+      e.putCells(0, write)
+      expect(e.layerOf(0)).toBe(0)
+      expect(() => e.putCells(LAYERS, () => {
+        expect(() => e.layerOf(0)).toThrow('not in the store')
+        expect(() => e.layerOf(LAYERS)).toThrow('not in the store')
+        throw new Error('failed upload')
+      })).toThrow('failed upload')
+      expect(() => e.layerOf(0)).toThrow('not in the store')
+      expect(() => e.layerOf(LAYERS)).toThrow('not in the store')
+      e.putCells(LAYERS, write)
+      expect(e.layerOf(LAYERS)).toBe(0)
+      expect(write.mock.calls[1]![0]).toBe(write.mock.calls[0]![0])
+    } finally { e.destroy() }
+    expect(() => e.putCells(1, write)).toThrow('destroyed')
+    expect(made.every((b) => b.destroyed)).toBe(true)
+  })
+
+  it('reuses the fixed preparation bindings of each display slot', async () => {
+    const { g } = recorder()
+    const e = await engine(g, 'i420', units16(), 2)
+    const groups = vi.spyOn(g.device, 'createBindGroup')
+    try {
+      for (let i = 0; i < 10; i++) {
+        e.putCells(i, () => {})
+        encode(g, e.prepare(i))
+      }
+      expect(groups).toHaveBeenCalledTimes(4)
+    } finally { e.destroy() }
+  })
+})
+
 describe('putFromCard: a frame already on the card into the store', () => {
   it('copies RGBA bytes into layer n mod 32, 7,680 bytes a row, one frame, in a submit of its own', async () => {
     const { g, calls } = recorder()

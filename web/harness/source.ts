@@ -13,7 +13,7 @@ import { planOf, shotOf } from '../src/render/host.ts'
 import { engine } from '../src/render/index.ts'
 import { frameReader, I420_BYTES, stages } from '../src/source/decode.ts'
 import { frameSource } from '../src/source/index.ts'
-import { i420On } from '../src/source/i420.ts'
+import { cellsOn, i420On } from '../src/source/i420.ts'
 import { i420Layout, rgbaPitch, sourceSize, type Size } from '../src/source/size.ts'
 import { videoSamples, videoTrack } from '../src/stream/mp4.ts'
 import { planeWindow } from '../src/stream/planes.ts'
@@ -46,7 +46,7 @@ export const lastPictures = async (base64: string, limit?: number, simd: boolean
   const { feed } = streamFeed(s, 0, last, limit !== undefined)!
   const reader = frameReader(feed, {
     ordered: simd === true, simd: !!simd,
-    ...(simd === 'display' && { display: { ...sourceSize(feed.config), compact: false } }),
+    ...(simd === 'display' && { display: sourceSize(feed.config) }),
   }, 'i420')
   const read = async (first: number, end = last, base = 0) => {
     const pictures: [number, string][] = []
@@ -316,7 +316,7 @@ export const cleanPan = async (power: Power, kind: 'blocks' | 'dust' | 'lines' |
 
 /** Compare packed display history to full RGBA16 on the same device, through preparation,
  * fractional motion, border selection and final codes, for a pan and for a zoom out. */
-export const compareHistory = async (power: Power, size: Size, depth: 8 | 10, source: Size = size) => {
+export const compareHistory = async (power: Power, size: Size, depth: 8 | 10, source: Size = size, replace = false) => {
   const g = await open(power)
   const { device } = g
   const { width: w, height: h } = size
@@ -333,20 +333,26 @@ export const compareHistory = async (power: Power, size: Size, depth: 8 | 10, so
   }, 'own'))
   const render = async (compact: boolean) => {
     const e = await engine(g, compact ? 'i420' : 'reference', units16(), 2, size)
-    const input = await i420On(g, depth, false, source, size, compact)
+    const input = compact ? await cellsOn(g, depth, source, size) : await i420On(g, depth, false, source, size)
     const output = storage(device, w * h * 4)
     try {
       const length = i420Layout(source, depth).bytes
       const data = depth === 8 ? new Uint8Array(length) : new Uint16Array(length / 2)
+      const bytes = new Uint8Array(data.buffer)
+      const base = replace && compact ? e.inStore.length : 0
+      if (base && 'pack' in input) {
+        for (let i = 0; i < 4; i++) e.putCells(i, (layer) => input.pack(bytes, layer))
+      }
       for (let n = 0; n < 4; n++) {
         for (let i = 0; i < data.length; i++) data[i] = ((i * 53 + n * 201) ^ (i >> 3) ^ (i >> 9)) & ((1 << depth) - 1)
-        e.putFromCard(n, input.convert(new Uint8Array(data.buffer)))
+        if ('pack' in input) e.putCells(n + base, (layer) => input.pack(bytes, layer))
+        else e.putFromCard(n, input.convert(bytes))
       }
       const moved: string[] = []
       for (const shot of shots) {
         const encoder = device.createCommandEncoder()
         const pass = encoder.beginComputePass()
-        for (const job of [e.prepare(1), e.output(planOf(shot, 1.4), shot.tau, output)]) (typeof job === 'function' ? job : job[0])(pass)
+        for (const job of [e.prepare(1, base), e.output(planOf(shot, 1.4), shot.tau, output, base)]) (typeof job === 'function' ? job : job[0])(pass)
         pass.end()
         device.queue.submit([encoder.finish()])
         moved.push(await hash(await read(device, output, w * h * 4)))

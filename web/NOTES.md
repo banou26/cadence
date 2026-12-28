@@ -13342,3 +13342,127 @@ a made-up film with a small and a short move does. The queued work now leaves be
 - transforms in stages of 6, 8, 9 or 15 points: 0.94;
 - an end of the search once the open pairs cannot reach the 0.5% of a moving track: almost never, since the bound allows about 6% a pair;
 - an early end of the alignments or of the scale search: not exact.
+
+## Uploading verified pictures to WebGPU, 29 December 2026
+
+The live renderer now writes a packed drawing straight to one layer of the
+history texture. This removes a buffer, a copy and a submission per source
+picture. The copy carried 4,147,200 bytes at 1080p and 16,588,800 at UHD.
+The view of each layer lasts for the ring's lifetime. The binding to its
+input planes lasts only for that reader. Preparing a drawing also reuses
+the fixed bindings in each display plan slot. The canvas gets a new uniform
+only when its view changes.
+
+[JASSUB's WebGL2 change](https://github.com/ThaUnknown/jassub/commit/4dcf37d398b2d1595866b857a189898e791c4add)
+rounds the width of a one-byte alpha mask to 16, up to its source stride.
+With enough padding 1537 becomes 1552. The original width is still drawn.
+[libass guarantees only the visible part of the last row](https://github.com/libass/libass/blob/7c6e8349d59786419212d08f83bc2d7ccc2a4e14/libass/ass.h#L56-L70).
+Cadence keeps all three planes tight and copies only their declared bytes.
+WebGPU requires a multiple of 256 bytes per row for a buffer-to-texture
+copy with a pitch. [Queue writes to textures have no such requirement](https://www.w3.org/TR/webgpu/#dom-gpuqueue-writetexture).
+
+In Chromium 159.0.8154.6 on the Apple M6, 32 uploads of 128-row R8 masks
+from shared WebAssembly memory with stride 2048 took 2.61, 2.61 and 2.62 ms
+at widths 1537, 1552 and 2048 with WebGPU writeTexture. The corresponding
+WebGL2 times were 1.05, 1.03 and 1.18 ms. Each is the median of 31 shuffled
+rounds after four warm-ups, including a final pixel read. The two APIs have
+different readback costs. No 16-byte rule follows for Cadence.
+
+There is a much larger step for writeBuffer. In the same Chromium, writes
+of 4,194,300 and 4,194,304 bytes took 1.34 and 0.50 ms each. Medians of
+25 rounds with a single readback after three writes, changing and checking
+the last byte. [Dawn switches to bulk transfers at 4 MiB](https://github.com/google/dawn/blob/1c759c31098b0bd7e33ff03819eb6d984375bcec/src/dawn/wire/client/Queue.cpp#L166-L213).
+An 8-bit 1080p picture has 3,110,400 bytes, a 10-bit one 6,220,800.
+WebKit 26.5 had no similar step. Forcing mapped uploads there roughly
+doubled the time for the upload, pack and first read of a picture.
+
+Another alignment effect occurs before the GPU. With a shared WebAssembly
+heap on this 64-bit Chromium, copying 8 MiB to an ordinary Uint8Array by
+`set` took 1.76 ms with source and destination offsets 1 and 0, and 0.124 ms
+with offsets 1 and 1. [V8 copies whole words only when the two addresses
+line up](https://github.com/v8/v8/blob/85ca4dbd08ce54a22edf2b6a64ef2236a5623fba/src/base/atomicops.h#L176-L197).
+Both ordinary-memory copies took about 0.1 ms. Cadence uses ordinary
+decoder buffers, so its upload always starts at zero in the destination.
+
+[JASSUB's experimental WebGPU renderer](https://github.com/ThaUnknown/jassub/blob/ae525d4c82145532dfa131f83a88006a09215aeb/src/worker/renderers/webgpu-renderer.ts#L333-L399)
+recycles mapped upload buffers. A trial here with six buffers and a GPU
+copy before the compute pass cut scan input from 0.851 to 0.430 ms in
+Chromium 159. The browser lost its GPU process during a saved scene.
+A repeat in three more plays with the mapped pool and none in three with
+the old build left the cause uncertain. There is no mapped pool in this
+version. The two scenes that had failures passed three more times each
+with the bulk write experiment and again in both full playback checks.
+
+The reader tries a bulk write only on a slow queue and an unscaled
+analysis batch. Its input can grow from 3110400 bytes to 4194304. A
+single ordinary zero-filled array of that size is allocated only when
+three regular writes were slow. Keep it only if the additional copy
+and write take less than half the time. See [section 7](../DESIGN.md#7-live-analysis-in-a-host-player).
+No padded display writes. A trial of those cost 2.83 ms per 1080p output
+against 2.35 before. Forcing the same method for resized 1280 by 720
+10-bit and 1919 by 1079 8-bit scans gave no gain over 25 pairs of
+fresh readers. Unscaled 1080p 8-bit went from 0.802 to 0.502 ms on
+those fresh readers, faster in all 25 pairs, warm-up writes included.
+
+### Timing the same pictures in one worker
+
+From `web/`, use the local comparison script with `CHROME` set to the
+Chromium executable or `WEBKIT=1` for Playwright WebKit.
+
+```sh
+cap=~/dev/agent/rigs/capped-run/capped.sh
+bench=~/dev/agent/rigs/cadence-uploads.mjs
+"$cap" -m 12 scan-input node "$bench" bbcc474f scan 1920 1080 8 96 21
+"$cap" -m 12 link-input node "$bench" bbcc474f link 1920 1080 8 96 21
+ALL_PIXELS=1 "$cap" -m 12 draw-pan node "$bench" bbcc474f paint 1920 1080 8 64 17
+```
+
+Compare the working tree with `bbcc474f` using the same dependencies,
+synthetic decoded I420 pictures, adapter and queue. The two builds take
+turns going first after one comparison and one warm-up. Time through
+completion, in ms per picture, and compare hashes outside the timing.
+For scan and link the pictures are read six at a time, including the upload
+and conversion to half or full precision luma. The scan also produces
+RGBA16. Drawing includes the initial preparation, the fractional pan,
+edge handling and the transfer of each output to an ImageBitmap. Decoding,
+the search for motion, decisions and the page's clock are outside these times.
+
+| 1920 by 1080, 8 bits, ms | Before | After | Faster rounds |
+| --- | ---: | ---: | ---: |
+| M6 Chromium 159, input to the scan | 0.803 | 0.472 | 40 of 40 |
+| M6 Chromium 159, input to linking | 0.841 | 0.547 | 21 of 21 |
+| M6 Chromium 159, display | 2.045 | 2.035 | 21 of 38 |
+| M6 Chromium 151, input to the scan | 0.456 | 0.455 | 6 of 13 |
+| M6 WebKit 26.5, input to the scan | 0.563 | 0.573 | 7 of 13 |
+| M6 WebKit 26.5, display | 4.988 | 5.031 | 29 of 70 |
+| RTX 5090 Chrome 158, input to the scan | 0.885 | 0.894 | 10 of 21 |
+| RTX 5090 Chrome 158, input to linking | 1.258 | 1.234 | 12 of 21 |
+| RTX 5090 Chrome 158, display | 2.375 | 2.411 | 10 of 17 |
+| Radeon 890M Chrome 158, input to the scan | 1.682 | 1.696 | 10 of 21 |
+| Radeon 890M Chrome 158, input to linking | 1.850 | 2.073 | 13 of 21 |
+| Radeon 890M Chrome 158, display | 5.959 | 6.245 | 5 of 17 |
+
+The M6 scan includes 21 and 19 rounds and the two longer M6 display
+comparisons combine 48 and 64 source pictures. The Radeon ran with
+Vulkan enabled. Timing varied strongly with other work and display
+cost did not consistently fall. Grouping the four pixels of a cell
+into one preparation invocation gave 0.290 instead of 0.281 ms at 1080p
+and 1.150 instead of 1.146 at UHD. Keep one invocation per pixel.
+
+The first and last six luma results of each 96-frame input matched exactly.
+Every pixel of all 160 RGBA outputs of the 64-frame pan matched on Metal,
+Nvidia and AMD in the Chromium runs. There are now 224 queue submissions
+in that pan, down from 288. These measurements cover different stages.
+The isolated reduction in scan time does not predict the time to a decision.
+
+On the desktop, 12 pairs for each of three complete clips timed the new
+worker through the Auto decision. Feed the original H.264 frames with
+regular 24000/1001 timestamps, the whole file already available, the
+clock paused. Discard a first warm-up pair, alternate which build comes
+first and compare every decision, number of outputs and held index.
+The same 350, 358 and 208 outputs were approved in each pair. With
+four seconds available both workers would have decided 24 of 36 shots.
+The new one finished first in 17 pairs. Median times in seconds were
+4.615 and 4.723 on the 140-frame tilt, 3.370 and 3.353 on the winter pan,
+2.668 and 2.644 on the hillside pan. This gives no evidence of a general
+desktop speedup. The clock excludes downloading and presentation.

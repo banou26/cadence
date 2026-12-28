@@ -60,6 +60,13 @@ onBoth('picture dimensions', (power) => {
     expect(result.compact).toEqual(result.full)
   })
 
+  it.for([8, 10] as const)('replaces compact history on wrap including the last %i-bit chroma sample', async (depth) => {
+    const size = { width: 853, height: 479 }
+    const result = await call(page, 'compareHistory', [power, size, depth, size, true])
+    expect(result.errors).toEqual([])
+    expect(result.compact).toEqual(result.full)
+  })
+
   it.for([8, 10] as const)('halves %i-bit video directly into compact history with identical pixels and motion', async (depth) => {
     const result = await call(page, 'compareHistory', [power, { width: 322, height: 178 }, depth, { width: 644, height: 356 }])
     expect(result.errors).toEqual([])

@@ -61,11 +61,13 @@ export const paintOn = async (g: Gpu, size: Size = REFERENCE, spawn?: () => Work
     let held = new Set(shot.moved.held?.map((h) => h.k))
     let sourceHolds = shot.sourceHolds
     const read = await frameSource(g, data.feed, {
-      native: true, luma: false, simd, display: { ...size, compact: true },
-      onCard: (n, rgb, kind) => {
-        // The decoder's output kind is the same for every shot of a run, so a mismatch ends the run.
-        if (!kind.native || (kind.depth ?? 8) !== (s.track.depth ?? 8)) throw new Error('The renderer did not receive matching native colour.')
-        e.putFromCard(n + base - origin, rgb)
+      native: true, luma: false, simd,
+      display: {
+        ...size,
+        put: (n, kind, write) => {
+          if (!kind.native || (kind.depth ?? 8) !== (s.track.depth ?? 8)) throw new Error('The renderer did not receive matching native colour.')
+          e.putCells(n + base - origin, write)
+        },
       },
     })
     src = read

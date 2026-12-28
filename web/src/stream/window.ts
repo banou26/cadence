@@ -158,14 +158,22 @@ export const appendEnd = (s: Window, samples: Sample[]) => {
 const pendingAvc = (s: Window) =>
   s.pending[0]?.key && !s.pending[0].open && s.track.config.codec.startsWith('avc1.') ? s.pending.length : 0
 
+const ambiguous = (s: Window) => !s.fromStart && s.steps.length > 1 && s.steps.includes(1 / 24)
+
 /** The portable decoder can drain each closed group. WebCodecs needs a full decoder lead.
  * After a seek, only verified timestamps can distinguish 24 fps from the two film rates. */
 export const ready = (s: Window, g: Group) => {
   const later = s.next - 1 - g.last
   if (s.complete || later >= LEAD) return true
-  if (!s.fromStart && s.steps.length > 1 && s.steps.includes(1 / 24)) return false
+  if (ambiguous(s)) return false
   return !!s.planes || later + pendingAvc(s) >= LEAD
 }
+
+/** The first native key can need LEAD packets for its first read and at
+ * most LEAD more to release its successor. Only the probe may start early. */
+export const probeReady = (s: Window, g: Group) => ready(s, g) || (
+  !ambiguous(s) && !g.samples[0]!.open && g.samples[0]!.n === g.first && s.next - g.first >= 2 * LEAD
+)
 
 /** Amortise WebCodecs startup over adjacent groups already ready to scan. Never wait for the next group.
  * The portable readers decode independent groups concurrently. */

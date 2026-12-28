@@ -285,9 +285,9 @@ it('the seeds\' bound is given the zero +0, set, in every bind group it makes', 
   expect(zeros.filter((z) => z.bits !== 0 || !z.set)).toEqual([])
 })
 
-// (pin1 step 5) pairs.wgsl at every bind group of the seeds: the noise's gains, rbest and keys (with their tables), and
+// (pin1 step 5) pairs.wgsl at every bind group of the seeds: the noise's rbest and keys (with their tables), and
 // the pairs' passes (energies, decisive and their tables): `pair.zero`, binding 0, set by pairUniform
-it('the pairs\' tables, energies, decisive, gains, rbest and keys are given the zero +0, set, in every bind group', async () => {
+it('the pairs\' tables, energies, decisive, rbest and keys are given the zero +0, set, in every bind group', async () => {
   const { g, zeros } = watched()
   const engine = await seedsOn(g)
   const frames = Array.from({ length: 12 }, () => storage(g.device, 16))
@@ -306,8 +306,8 @@ it('the pairs\' tables, energies, decisive, gains, rbest and keys are given the 
   await engine.pairsPasses(frames, [seeds], [[0, 1]], 4 / 255, false, sub, tally(), undefined, 0)
   pass = 0
   await engine.noise(frames, Array.from({ length: 12 }, () => POINTS), submitter(g, pacer()), tally(), new Map())
-  const own = zeros.filter((z) => ['prepRange', 'prepAround', 'energies', 'decisive', 'gains', 'rbest', 'okKeys'].includes(z.label))
-  expect(kinds(own)).toEqual(['decisive', 'energies', 'gains', 'okKeys', 'prepAround', 'prepRange', 'rbest'])
+  const own = zeros.filter((z) => ['prepRange', 'prepAround', 'energies', 'decisive', 'rbest', 'okKeys'].includes(z.label))
+  expect(kinds(own)).toEqual(['decisive', 'energies', 'okKeys', 'prepAround', 'prepRange', 'rbest'])
   expect(own.filter((z) => z.binding !== 0)).toEqual([])
   expect(zeros.filter((z) => z.bits !== 0 || !z.set)).toEqual([])
 })

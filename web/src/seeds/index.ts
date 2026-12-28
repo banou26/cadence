@@ -67,7 +67,7 @@ export const seedsOn = async (g: Gpu) => {
     pipes: allOf({
       prepRange: make(pairsWgsl, 'prepRange'), prepAround: make(pairsWgsl, 'prepAround'),
       energies: make(pairsWgsl, 'energies'), decisive: make(pairsWgsl, 'decisive'),
-      gains: make(pairsWgsl, 'gains'), rbest: make(pairsWgsl, 'rbest'), okKeys: make(pairsWgsl, 'okKeys'), ranks: make(pairsWgsl, 'ranks'),
+      rbest: make(pairsWgsl, 'rbest'), okKeys: make(pairsWgsl, 'okKeys'), ranks: make(pairsWgsl, 'ranks'),
       histogram: make(selectWgsl, 'histogram'), choose: make(selectWgsl, 'choose'),
       reading: make(intervalWgsl + '\n' + identityWgsl, 'reading'), bound: make(intervalWgsl + '\n' + identityWgsl, 'bound'),
     }),
@@ -227,8 +227,7 @@ export const seedsOn = async (g: Gpu) => {
       const u = uni(tau0, x.k, 0, false, band)
       return [(pass) => {
         if (bi === 0) prepareB(pass, u, frames[x.p + 1]!, aroundB)
-        dispatch(pass, pipes.gains, [u, frames[x.p]!, undefined, xs, x.cands, aroundB, undefined, x.gains], 60, Math.ceil(4 * (band[1] - band[0]) / 16))
-        dispatch(pass, pipes.rbest, [u, frames[x.p]!, undefined, xs, x.cands, aroundB, undefined, undefined, x.rbest], 15, Math.ceil((band[1] - band[0]) / 16))
+        dispatch(pass, pipes.rbest, [u, frames[x.p]!, undefined, xs, x.cands, aroundB, undefined, x.gains, x.rbest], 15, Math.ceil((band[1] - band[0]) / 16))
       }, weight + (bi === 0 ? 1 : 0)]
     })), tally)
     // a round: ok at 3 tau, its count, the two order statistics of rbest there by radix select

@@ -211,10 +211,44 @@ const fftWords = async (g: Gpu, plant?: Plant) => {
     const um = new Float32Array(K * h * w)
     M.rowsInverse(pairs, b, rows, cm, um, f32(1 / (h * w)))
     compare(out, 'rowsInverse', await readAll(device, surface, um.byteLength), um)
+    for (const width of [480, 960]) await longRowWords(device, out, code, width)
     await scaleColumnWords(device, out, code)
     return result(g, 'fft', out, { odd: await oddAgainstCR(g, plant) })
   } finally {
     for (const x of all) x.destroy()
+  }
+}
+
+// The longer rows have more than one butterfly per lane. Include a nonzero
+// unpaired last row and the spare bin beyond the Nyquist frequency.
+const longRowWords = async (device: GPUDevice, out: Tally, code: string, w: number) => {
+  const h = 3, mapW = w + 3, next = generator(w)
+  const shape = { h, w, mapW }
+  const rows = tablesOf(w), cols = tablesOf(135)
+  cols.hann = cols.hann.slice(30, 30 + h)
+  const list = [{ map: 0, r0: 0, c0: 3, mean: 0, a: 0, b: 0, out: 0 }]
+  const maps = Float32Array.from({ length: h * mapW }, () => drawn(next, -12, -2))
+  const means = Float32Array.of(drawn(next, -10, -6))
+  maps.fill(means[0]!, mapW, mapW * 2)
+  const bins = Float32Array.from({ length: h * M.binsOf(w) * 2 }, () => drawn(next, -8, 0))
+  const want = new Float32Array(bins.length), real = new Float32Array(h * w)
+  const pipe = (entry: string) => pipeline(device, `kernel words ${entry} ${w}`, code, { N: w, LANES: w < 540 ? 64 : 128 }, entry)
+  const forward = await pipe('rowsForward'), inverse = await pipe('rowsInverse')
+  const fb = uniform(device, batchData(h, w, mapW, false)), ib = uniform(device, batchData(h, w, w, true))
+  const items = storage(device, itemsData(list)), perm = storage(device, rows.perm), tw = storage(device, rows.tw)
+  const input = storage(device, maps), mean = storage(device, means), hy = storage(device, cols.hann), hx = storage(device, rows.hann)
+  const spec = storage(device, want.byteLength), cross = storage(device, bins), surface = storage(device, real.byteLength)
+  try {
+    run(device, [
+      [forward, [fb, items, perm, tw, input, mean, hy, hx, spec], linePairs(h)],
+      [inverse, [ib, items, perm, tw, undefined, undefined, undefined, undefined, cross, undefined, undefined, surface], linePairs(h)],
+    ])
+    M.rowsForward(maps, means, list, shape, rows, cols, want)
+    M.rowsInverse(list, shape, rows, bins, real, f32(1 / (h * w)))
+    compare(out, `rowsForward ${w}`, await readAll(device, spec, want.byteLength), want)
+    compare(out, `rowsInverse ${w}`, await readAll(device, surface, real.byteLength), real)
+  } finally {
+    for (const buffer of [fb, ib, items, perm, tw, input, mean, hy, hx, spec, cross, surface]) buffer.destroy()
   }
 }
 
@@ -947,7 +981,7 @@ const pairsWords = async (g: Gpu, plant?: Plant) => {
   const code = moduleOf('pairs.wgsl', plant)
   const entry = (e: string, constants: Record<string, number> = {}) => pipeline(device, `kernel words pairs ${e} ${JSON.stringify(constants)}`, code, constants, e)
   const prepRangeP = await entry('prepRange'), prepAroundP = await entry('prepAround'), prepFullP = await entry('prepAround', { FULL_LUMA: 1 })
-  const energiesP = await entry('energies'), decisiveP = await entry('decisive'), gainsP = await entry('gains'), rbestP = await entry('rbest')
+  const energiesP = await entry('energies'), decisiveP = await entry('decisive'), rbestP = await entry('rbest')
   const okKeysP = await entry('okKeys'), ranksP = await entry('ranks')
   const made: GPUBuffer[] = []
   const keep = <T extends GPUBuffer>(b: T) => { made.push(b); return b }
@@ -992,10 +1026,9 @@ const pairsWords = async (g: Gpu, plant?: Plant) => {
     compare(out, 'decisive edge cells', await readAll(device, eCells, 2 * 32400 * 4), e.cells)
     // the noise's gains and rbest in the bands, then okKeys and ranks
     const gainsB = keep(storage(device, 64)), rb = keep(storage(device, POINTS * 4))
-    run(device, m.bandsOf.flatMap((band): Dispatch[] => {
+    run(device, m.bandsOf.map((band): Dispatch => {
       const u = keep(uniform(device, pairData(m.tau, 5, 0, false, band)))
-      return [[gainsP, [u, faB, undefined, xsB, candsB, ranges, undefined, gainsB], 60, Math.ceil(4 * (band[1] - band[0]) / 16)],
-        [rbestP, [u, faB, undefined, xsB, candsB, ranges, undefined, undefined, rb], 15, Math.ceil((band[1] - band[0]) / 16)]]
+      return [rbestP, [u, faB, undefined, xsB, candsB, ranges, undefined, gainsB, rb], 15, Math.ceil((band[1] - band[0]) / 16)]
     }))
     compare(out, 'gains', await readAll(device, gainsB, 64), m.gainCounts)
     compare(out, 'rbest', await readAll(device, rb, POINTS * 4), m.rb)
@@ -1302,13 +1335,17 @@ export const kernelReads = async (power: Power) => {
         return count(counting(moduleOf('vote.wgsl'), [], 'project'), 'carry',
           [keep(uniform(device, new Uint8Array(params.buffer))), undefined, undefined, keep(storage(device, matrixWords(m))), map, undefined, undefined, undefined, out], 32400, 15, 9)
       }
+      const code = [text('arithmetic.wgsl'), text('interval.wgsl'), text('identity.wgsl')].join('\n')
+      const image = keep(storage(device, W * H * 2)), xs = keep(storage(device, new Float32Array([...positions(W), ...positions(H)])))
+      const interval = await count(counting(code, [], 'lumaB'), 'reading',
+        [image, image, keep(uniform(device, boundData(3 / 255, 0))), xs, out, keep(storage(device, 16))], 256, 1, 1)
       const cuts = counting(moduleOf('small.wgsl'), ['pairs', 'surface']), none = keep(uniform(device, new Uint8Array(128)))
       const drag = counting([moduleOf('fft.wgsl'), text('drag.wgsl')].join('\n'), ['fours'])
       const tops = await count(drag, 'dragTops', [undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
         keep(uniform(device, new Uint8Array(64))), undefined, undefined, map, keep(storage(device, GROUP * 256 * 3 * 8)), undefined, keep(storage(device, 48))], TILE * TILE, 8, 8, { N: TILE, GROUP })
       const small = await count(cuts, 'smallFull', [none, keep(storage(device, 194400 * 4)), undefined, undefined, keep(storage(device, 1920 * 1080 * 8))], 480 * 270, 15, 17)
       const offered = [none, undefined, undefined, undefined, undefined, undefined, undefined, map, keep(storage(device, 456 * 4))]
-      return { highpass, small, tops, peaks: await count(cuts, 'peaks', offered, 240 * 135, 1, 1), four: await tiles(135, 960, 4), one: await tiles(270, 480, 1),
+      return { interval, highpass, small, tops, peaks: await count(cuts, 'peaks', offered, 240 * 135, 1, 1), four: await tiles(135, 960, 4), one: await tiles(270, 480, 1),
         apart: await carried([1.01, 0, -0.4, 0, 1.01, 0.3, 0, 0, 1]), turned: await carried([1, 0.01, -0.4, -0.01, 1, 0.3, 0, 0, 1]), uncaptured: [...g.uncaptured] }
     } finally {
       for (const b of made) b.destroy()

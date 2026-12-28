@@ -1104,6 +1104,11 @@ during the download, probe the first usable group still in the window.
 Check the module before sending packets. Never switch readers to bypass a rejected picture. A host that
 omits the decoder URL keeps the native path at every size.
 
+The first native format check can start on a closed AVC key with 96
+committed packets from that key and no uncertainty about 24 fps after
+a seek. These packets cover both 48-packet limits of the first read.
+Keep the normal lookahead requirement for scanning the group itself.
+
 If the initial scan finds no graphics adapter, make one more request
 while the session is active and visible. The video can start while the
 browser restores graphics service. A second absence, a rejected request,
@@ -1290,6 +1295,12 @@ a half turn, which is not zero. A scale search that asks for one peak can take t
 directly above the -1 sentinel. Keep the lower index on ties and apply the distance limit
 only after fitting the winning peak. The other searches still compare local neighbourhoods.
 
+For the 240, 480 and 960 point rows, combine the first two radix-2
+stages on input and write the last radix-5 results directly. Preserve
+the sign of zero in the imaginary input. The forward pass retains the
+extra bin paired with the Nyquist frequency and the inverse pass writes
+only the scaled real part. An unpaired final row writes once.
+
 For each of the 41 scales, a workgroup keeps a pair of 270-point
 columns through the forward transform, normalized cross power and inverse
 transform. Read all the forward values before replacing any of them. Keep
@@ -1416,6 +1427,12 @@ averaging the four lumas in row order. Regrouping the twelve terms can move a bl
 the motion threshold and split a shot differently on two GPUs.
 
 In motion search the candidates of a frame pair share the second picture's 3 by 3 ranges.
+For a bilinear read of the identity motion, the four corners share a
+4 by 4 neighbourhood. At the right and bottom edges use the same
+clipped 3 by 3 range for coincident centres.
+While computing the residual of the best candidate per cell for the
+noise estimate, also count each candidate's matches within four codes
+on points the identity missed. Count all 16 positions independently.
 The order of nonnegative half-precision luma values is the order of their unsigned bits.
 When comparing the candidates' means, add each valid tap in raster order with a float32 rounding
 after each addition. At the edge divide by the number of samples inside the picture.

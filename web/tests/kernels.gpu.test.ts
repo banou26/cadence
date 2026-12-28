@@ -28,7 +28,7 @@ import { call, onBoth, openHarness, writeResult } from './rig.ts'
 // - a point of a block left out or made twice by the order of its terms, and a term that a compiler fuses otherwise since
 //   it goes through the block's memory (Firefox on a Mac): every sum of the tracks' alignments (measure.wgsl) against the
 //   same shader with each term added as soon as it is made, over seven lists.
-// (pin1, step 5) pairs.wgsl (prepRange, prepAround also with FULL_LUMA, energies, decisive, gains, rbest, okKeys, ranks)
+// (pin1, step 5) pairs.wgsl (prepRange, prepAround also with FULL_LUMA, energies, decisive, rbest, okKeys, ranks)
 // and identity.wgsl with interval.wgsl (reading, bound), on a made-up pair of frames (B is A moved by 3.25, -1.5 pixels)
 // and five candidates:
 // - a split fma in the bilinear read (mix4P) or a fused or regrouped sum: drawn frames and places, so every weight,
@@ -48,6 +48,8 @@ import { call, onBoth, openHarness, writeResult } from './rig.ts'
 
 type Plant = { file: string, from: string, to: string }
 const PLANTS: Record<string, { kernel: Kernel } & Plant> = {
+  'fft-row-tail': { kernel: 'fft', file: 'fft.wgsl', from: 'g + 2u * stride < 2u * pairs()', to: 'g + 2u * stride < batch.bins' },
+  'fft-row-order': { kernel: 'fft', file: 'fft.wgsl', from: 'mirroredAt(row, next, x + N / 4u)', to: 'mirroredAt(row, next, x + N / 2u)' },
   'scale-tail': { kernel: 'fft', file: 'fft.wgsl', from: 'let b = lines[y];', to: 'let b = lines[select(y, 0u, k == 4u)];' },
   'fft-root': { kernel: 'fft', file: 'fft.wgsl', from: 'pinSqrt(padd(pmul(c.x, c.x, z), pmul(c.y, c.y, z), z), z)', to: 'sqrt(padd(pmul(c.x, c.x, z), pmul(c.y, c.y, z), z))' },
   'fft-quotient': { kernel: 'fft', file: 'fft.wgsl', from: 'divCR(1.0, mag, z)', to: '(1.0 / mag)' },
@@ -110,6 +112,7 @@ const PLANTS: Record<string, { kernel: Kernel } & Plant> = {
   // the tracks' sums, unpinned, against their own words with the terms made in the list's order
   'measure-short': { kernel: 'measure', file: 'measure.wgsl', from: 'let down = (count + across - 1u) / across;', to: 'let down = count / across;' },
   // (pin1, step 5) pairs.wgsl, identity.wgsl and interval.wgsl, and the twins in arithmetic.wgsl
+  'noise-gains': { kernel: 'pairs', file: 'pairs.wgsl', from: 'countOneBits(missed & fits)', to: 'countOneBits(fits)' },
   'pairs-quotient': { kernel: 'pairs', file: 'pairs.wgsl', from: 'divCR(pmul(r, r, z), padd(1.0, pmul(q, q, z), z), z)', to: '(pmul(r, r, z) / padd(1.0, pmul(q, q, z), z))' },
   'pairs-energy-fused': { kernel: 'pairs', file: 'pairs.wgsl', from: 'divCR(pmul(r, r, z), padd(1.0, pmul(q, q, z), z), z)', to: 'divCR(pmul(r, r, z), fma(q, q, 1.0), z)' },
   'pairs-inside': { kernel: 'pairs', file: 'pairs.wgsl', from: 'proof >> (13u + slot)', to: 'proof >> (14u + slot)' },
@@ -129,6 +132,7 @@ const PLANTS: Record<string, { kernel: Kernel } & Plant> = {
   'pairs-halfp': { kernel: 'pairs', file: 'arithmetic.wgsl', from: 'return u32(round(pmul(x, 16777216.0, z)));', to: 'return u32(floor(pmul(x, 16777216.0, z)));' },
   'mix4-split': { kernel: 'pairs', file: 'arithmetic.wgsl', from: 'acc = fmaP(ne, b.ne, acc, z);', to: 'acc = padd(pmul(ne, b.ne, z), acc, z);' },
   'mix4-split-identity': { kernel: 'identity', file: 'arithmetic.wgsl', from: 'acc = fmaP(ne, b.ne, acc, z);', to: 'acc = padd(pmul(ne, b.ne, z), acc, z);' },
+  'interval-edge': { kernel: 'identity', file: 'interval.wgsl', from: 'let low = max(first, 1u) - 1u;', to: 'let low = first;' },
   'identity-quotient': { kernel: 'identity', file: 'identity.wgsl', from: 'divCR(pmul(r, r, z), padd(1.0, pmul(q, q, z), z), z)', to: '(pmul(r, r, z) / padd(1.0, pmul(q, q, z), z))' },
   'identity-fused': { kernel: 'identity', file: 'identity.wgsl', from: 'divCR(pmul(r, r, z), padd(1.0, pmul(q, q, z), z), z)', to: 'divCR(pmul(r, r, z), fma(q, q, 1.0), z)' },
   // (pin1, step 5b) fmaP's fma as a plain product and sum (which a card may fuse back into its fma, or not), and as a
@@ -187,7 +191,13 @@ onBoth('the pinned kernels\' words', (power) => {
     expect(r.words).toBeGreaterThan(LEAST[kernel])
     expect({ apart: r.apart, first: r.first }).toEqual({ apart: 0, first: [] })
     if (kernel === 'pairs') expect(r.stages['matches before pruning']).toMatchObject({ words: 960 * 540, apart: 0 })
-    if (kernel === 'fft') expect(r.stages.scaleColumns).toMatchObject({ words: 2 * 270 * 18 * 2, apart: 0 })
+    if (kernel === 'fft') {
+      for (const w of [480, 960]) {
+        expect(r.stages[`rowsForward ${w}`]).toMatchObject({ words: 3 * (w + 4), apart: 0 })
+        expect(r.stages[`rowsInverse ${w}`]).toMatchObject({ words: 3 * w, apart: 0 })
+      }
+      expect(r.stages.scaleColumns).toMatchObject({ words: 2 * 270 * 18 * 2, apart: 0 })
+    }
     if (kernel === 'align') {
       for (const model of ['translation', 'similarity']) {
         expect(r.stages[`brightness ${model}`]).toMatchObject({ words: 8, apart: 0 })
@@ -220,6 +230,8 @@ onBoth('the pinned kernels\' words', (power) => {
   it('neighbouring points share their reads and their places', async () => {
     const r = await call(page, 'kernelReads', [power], 120_000)
     expect(r.uncaptured).toEqual([])
+    // The four overlapping 3 by 3 ranges fit in one 4 by 4 square.
+    expect(r.interval).toBe(16)
     // nine rows of three vectors and the middle one for four points, not 81 reads a point
     expect(r.highpass).toBeLessThan(28 / 4)
     // five rows of four vectors for eight points, not 26 reads a point; the two of the points alone where one peak is asked

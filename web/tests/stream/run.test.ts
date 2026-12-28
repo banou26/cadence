@@ -21,6 +21,7 @@ import { displayInterval, feedOf, frameOffset, MAX_BYTES } from '../../src/strea
 
 const mock = vi.hoisted(() => ({
   codec: 'avc1.640028',
+  gop: 24,
   size: {} as { codedWidth?: number, codedHeight?: number },
   packet: undefined as Uint8Array | undefined,
   pause: vi.fn(), trimSpare: vi.fn(), release: vi.fn(), scan: vi.fn(), open: vi.fn(), begin: vi.fn(), close: vi.fn(), paint: vi.fn(),
@@ -35,7 +36,7 @@ vi.mock('../../src/stream/decoder.ts', () => ({ decoderFrom: mock.portable, pack
 vi.mock('../../src/stream/mp4.ts', () => ({
   videoTrack: () => ({ config: { codec: mock.codec, ...mock.size }, timescale: 90000 }),
   videoSamples: (_t: unknown, data: ArrayBuffer, offset: number) => [...new Uint8Array(data)].map((n) => ({
-    key: n % 24 === 0, time: 10 + n / 24 + offset, data: mock.packet ?? Uint8Array.of(n), ...(mock.openKeys.includes(n) && { open: true }),
+    key: n % mock.gop === 0, time: 10 + n / 24 + offset, data: mock.packet ?? Uint8Array.of(n), ...(mock.openKeys.includes(n) && { open: true }),
   })),
 }))
 vi.mock('../../src/stream/measure.ts', () => ({ measureOn: mock.open, recheck: mock.recheck }))
@@ -57,6 +58,7 @@ const setup = (pts = start.pts, decoderUrl?: string) => {
 beforeEach(() => {
   vi.resetAllMocks()
   mock.codec = 'avc1.640028'
+  mock.gop = 24
   mock.size = {}
   mock.packet = undefined
   mock.openKeys = []
@@ -384,6 +386,35 @@ it('stops drawing ahead on a decrease and fills the new target as playback advan
   expect(sent.every((p, i) => !i || sent[i - 1]!.to === p.from)).toBe(true)
   expect(mock.begin).toHaveBeenCalledOnce()
   expect(mock.close).not.toHaveBeenCalled()
+})
+
+it.for([95, 96, 120])('probes a closed AVC group of %i before the scan, never using a pending packet or advancing the scan', async (length) => {
+  mock.gop = length
+  const { handle, sent } = setup()
+  handle(fragment(0, length))
+  await nextTurn()
+  expect(mock.native).not.toHaveBeenCalled()
+  handle({ ...clock(1, 0, false), background: true })
+  handle(fragment(length, 1))
+  await nextTurn()
+  expect(mock.native).not.toHaveBeenCalled()
+  handle(clock(2, 0, false))
+  await nextTurn()
+  expect(mock.device).toHaveBeenCalledTimes(Number(length >= 96))
+  if (length >= 96) {
+    const [probe, first] = mock.native.mock.calls[0]!
+    expect(probe.units).toHaveLength(length)
+    expect(first).toBe(0)
+  }
+  handle(fragment(length + 1, 46))
+  await nextTurn()
+  expect(mock.scan).not.toHaveBeenCalled()
+  expect(sent.some((m) => m.type === 'shot')).toBe(false)
+  handle(fragment(length + 47, 1))
+  await vi.waitFor(() => expect(mock.scan).toHaveBeenCalledOnce())
+  expect(mock.scan.mock.calls).toEqual([[0, length - 1]])
+  expect(mock.native).toHaveBeenCalledOnce()
+  expect(mock.device).toHaveBeenCalledOnce()
 })
 
 it.for([false, true])('only opts into SIMD on native scans when the host allows WASM (%s)', async (enabled) => {

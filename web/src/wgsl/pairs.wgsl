@@ -5,7 +5,7 @@
 // The identity reads at the host's positions (to the bit); a moving candidate at float32 places.
 // energies: each cell's Geman-McClure energy under each candidate and the count of points of every pattern of the
 // cover's c_k; decisive: tracks._decisive on the candidates kept, its mask, supports and cells' counts.
-// gains, rbest: _noise's first cover step of a pick and the residual under the seed that explains each cell best.
+// rbest: _noise's first cover step of a pick and the residual under the seed that explains each cell best.
 //
 // (pin1, step 5) Pinned: every f32 + - * is one named function of arithmetic.wgsl, rounded alone behind the barrier in
 // the order written before: the places (pmul, padd; whole numbers by wholeP), the bilinear read by biP and mix4P (its
@@ -39,7 +39,7 @@ struct Cands { list: array<Cand, 13>, kept: array<u32, 16>, alive: array<u32, 16
 @group(0) @binding(4) var<storage, read> cands: Cands;              // the pair's candidates, and those kept (decisive)
 @group(0) @binding(5) var<storage, read_write> aroundB: array<u32>; // packed f16 (lo, hi) or, for decisive only, f32 mean bits
 @group(0) @binding(6) var<storage, read_write> energy: array<f32>;   // candidate, cell
-@group(0) @binding(7) var<storage, read_write> counts: array<atomic<u32>>;   // energies: 2^k; decisive and gains: one a candidate
+@group(0) @binding(7) var<storage, read_write> counts: array<atomic<u32>>;   // energies: 2^k; decisive and rbest: one a candidate
 @group(0) @binding(8) var<storage, read_write> mask: array<u32>;     // energies and decisive: packed matches and winner per point. rbest: the map
 @group(0) @binding(9) var<storage, read_write> cells: array<u32>;    // decisive: candidate, cell: points decisive (0 .. 16)
 
@@ -356,24 +356,14 @@ fn decisive(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) l
   }
 }
 
-// _noise: the readings of a pick's seeds with r = 1 where the place lies outside; each seed's points within 4 codes
-// that the identity leaves over (the cover's first step), and the cells' sums of r, a candidate
+// One lane reads a cell of 16 points. Keep a bit for each point within four codes
+// of the seed and count only the fits the identity missed. The least sum wins the
+// whole cell, ties going to the first seed. Outside the frame the residual is 1.
 @compute @workgroup_size(16, 16)
-fn gains(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocation_index) li: u32) {
-  let g = vec3u(gid.x, gid.y + 4u * pair.r0, gid.z);
+fn rbest(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocation_index) li: u32) {
   if (li < 13u) { atomicStore(&found[li], 0u); }
   workgroupBarrier();
-  if (g.x < PW && g.y < 4u * pair.r1) {
-    let a = lumaA(2u * g.x, 2u * g.y, pair.zero);
-    let r0 = reading(0u, g.y, g.x, a).r;
-    if (!(r0 <= pair.four)) {
-      for (var k = 1u; k < pair.k; k++) {
-        let rd = reading(k, g.y, g.x, a);
-        let r = select(pair.one, rd.r, rd.valid);
-        if (r <= pair.four) { atomicAdd(&found[k], 1u); }
-      }
-    }
-  }
+  rbestCell(gid);
   workgroupBarrier();
   if (li < pair.k) {
     let f = atomicLoad(&found[li]);
@@ -381,12 +371,10 @@ fn gains(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocation_in
   }
 }
 
-// rbest: r under the first seed of least cells(r) in the point's cell (the 1.0 of places outside included)
-@compute @workgroup_size(16, 16)
-fn rbest(@builtin(global_invocation_id) gid: vec3u) {
+fn rbestCell(gid: vec3u) {
   let g = vec3u(gid.x, gid.y + pair.r0, gid.z);
   if (g.x >= CW || g.y >= pair.r1) { return; }
-  var best = 0u;
+  var missed = 0u;
   var least = 3.0e38;
   var rs: array<f32, 16>;
   var la: array<f32, 16>;
@@ -396,15 +384,22 @@ fn rbest(@builtin(global_invocation_id) gid: vec3u) {
   }
   for (var k = 0u; k < pair.k; k++) {
     var s = z;
+    var fits = 0u;
     var mine: array<f32, 16>;
     for (var p = 0u; p < 16u; p++) {
       let rd = reading(k, 4u * g.y + p / 4u, 4u * g.x + p % 4u, la[p]);
       mine[p] = select(pair.one, rd.r, rd.valid);
+      fits |= u32(mine[p] <= pair.four) << p;
       s = padd(s, mine[p], z);
+    }
+    if (k == 0u) {
+      missed = ~fits;
+    } else {
+      let gained = countOneBits(missed & fits);
+      if (gained > 0u) { atomicAdd(&found[k], gained); }
     }
     if (s < least) {
       least = s;
-      best = k;
       rs = mine;
     }
   }

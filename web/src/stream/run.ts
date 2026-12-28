@@ -22,7 +22,7 @@ import { coreOf, heldAtJoint, jointOf, tailOf, type Piece } from './pieces.ts'
 import { independentLimit, playbackShot, selectionOf } from './selection.ts'
 import { surfaceGrid, swatchOf } from './swatches.ts'
 import { UnverifiedPictures } from './unverified.ts'
-import { append, appendEnd, bufferedEnd, connectDisplay, displayLead, feedOf, frameOffset, intervalOf, ready, scanEnd, timeAt, windowOf } from './window.ts'
+import { append, appendEnd, bufferedEnd, connectDisplay, displayLead, feedOf, frameOffset, intervalOf, probeReady, ready, scanEnd, timeAt, windowOf } from './window.ts'
 
 type Painter = Awaited<ReturnType<typeof paintOn>>
 type Plan = {
@@ -587,7 +587,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         }
         return
       }
-      if (canTryNative && !preferred && !ready(s, initial)) return
+      if (canTryNative && !preferred && !probeReady(s, initial)) return
       const checkNative = async () => {
         const { feed, base } = feedOf(s, initial.first, initial.last)!
         return !!await nativeFeed(feed, initial.first - base)
@@ -604,7 +604,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
           await foreground()
           // An append may have evicted the initial group during the download.
           // The append also scheduled another pass on the current window.
-          if (closed || clock.ended || !s.groups.includes(initial) || !ready(s, initial)) return
+          if (closed || clock.ended || !s.groups.includes(initial) || !probeReady(s, initial)) return
           if (!await checkNative()) throw error
         }
       } else if (!canTryNative || !await checkNative()) {

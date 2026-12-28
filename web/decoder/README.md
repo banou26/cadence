@@ -9,8 +9,13 @@ so Cadence prefers the separate decoder there when available.
 The host must be able to play the original video. The decoder accepts limited-range
 4:2:0 SDR video at the track's resolution, including BT.601 and BT.709. The worker
 passes the visible dimensions before decoding. A mismatch or a change in dimensions
-ends the run. A decoded picture must fit in 128 MiB. The WebAssembly memory limit is
-1 GiB per decoder, including reference pictures. The module grows memory on demand.
+ends the run. A decoded picture must fit in 128 MiB.
+
+The module grows its memory on demand, to at most 1 GiB per decoder. A film in 10-bit HEVC
+takes 56 to 71 MiB at 1920 by 1080 and 215 MiB at 3840 by 2160. At 8K most of the limit is
+used: when a stream keeps six pictures, the most that HEVC allows there, 10 bits take up to
+950 MiB at 7680 by 4320 and 1,012 MiB at 8192 by 4352. A stream that needs more than the
+limit ends the run.
 
 When upgrading the worker, rebuild and replace the decoder as well. An older binary
 without the `dimensions` export can only decode 1920 by 1080 for Cadence.
@@ -30,7 +35,11 @@ CADENCE_DECODER="$PWD/../out/decoder/cadence-video.wasm" CADENCE_KERNELS="$PWD/.
 The script builds the H.264 and HEVC decoders from [FFmpeg 9.1](https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz).
 It verifies the source archive's SHA-256. Set `FFMPEG_TAR` to use a local copy of that same archive.
 The first test uses native `ffmpeg` with libx264 and libx265 to make synthetic videos with B frames, then compares their decoded
-planes byte for byte across reads, seeks and reuse. The second one compares each vector function with FFmpeg's C function.
+planes byte for byte across reads, seeks and reuse. The second one compares each vector function and the reader of coefficients
+with FFmpeg's C functions.
+
+Native `ffmpeg` before 9.1 is itself wrong for streams with coding tree blocks of 16 by 16 and sample offsets: some chroma
+samples are off by 1 or 2. The test makes no such stream. Compare one with 9.1 or later only.
 
 Host the result on your own origin and pass its URL as `decoderUrl` to `attachCadence`.
 Without this URL, H.264 requires verified WebCodecs reads and HEVC stays original.

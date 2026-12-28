@@ -35,12 +35,6 @@ fn shows(m: Move, x: i32, y: i32) -> bool {
   return d.x >= -f32(x) - 1e-6 && d.x <= f32(i32(W) - 1 - x) + 1e-6 && d.y >= -f32(y) - 1e-6 && d.y <= f32(i32(H) - 1 - y) + 1e-6;
 }
 
-fn written(x: u32, y: u32) -> vec3f {
-  let i = y * W + x;
-  if (shows(plan.lead, i32(x), i32(y))) { return clamp(moved[i].rgb, vec3f(0.0), vec3f(1.0)); }
-  return sideN[i].rgb;
-}
-
 fn code(w: f32, z: f32) -> u32 {
   return u32(round(fma(clamp(fma(w, colour.display, z), 0.0, 1.0), 255.0, z)));
 }

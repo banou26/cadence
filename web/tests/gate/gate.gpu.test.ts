@@ -8,7 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test'
 import { DETAIL_ROWS, TILES } from '../../src/gate/drag.ts'
 import { countsOf, ownOf } from '../../src/gate/card.ts'
 import { AUTO_CARRY, CARRY } from '../../src/gate/holds.ts'
-import { DEFAULT, decide } from '../../src/gate/policy.ts'
+import { AUTO, DEFAULT, decide } from '../../src/gate/policy.ts'
 import { seamCutoff, startsOf } from '../../src/gate/seam.ts'
 import { H, W } from '../../src/host.ts'
 import { NEAR32 } from '../../src/render/host.ts'
@@ -93,6 +93,22 @@ it.for([['default', BAND], ['low-power', undefined]] as const)('keeps every moti
   expect(r.full[2]!.torn).toBeLessThan(r.full[2]!.stuck)
   expect(r.equal).toBe(true)
   expect(r.live).toEqual(r.full)
+})
+
+it.for(POWERS)('keeps stuck pixels when a second track is too slow to tear on %s', { timeout: 120_000 }, async (power) => {
+  const r = await page.evaluate((p) => window.gate.selectedMotion(p, undefined, true), power)
+  expect(r.uncaptured).toEqual([])
+  expect(r.dilation[0]).toBeGreaterThan(0)
+  expect(r.dilation[1]).toBe(0)
+  expect(r.full[2]!.stuckMost).toBe(120)
+  expect(r.full[2]!.torn).toBe(0)
+  expect(r.equal).toBe(true)
+  expect(r.live).toEqual(r.full)
+  const inputs = r.live.map((read, i) => ({ t: [0.4, 0.6, 1.4][i]!, counts: countsOf(ownOf(read)) }))
+  const held = decide({ count: 3 }, inputs, AUTO)
+  expect(held.held.map((h) => h.check)).toEqual(['stuck', 'stuck'])
+  expect(held.verdict).toBe('repeat')
+  expect(decide({ count: 3 }, inputs, { ...AUTO, stuck: 'keep' }).verdict).toBe('moved')
 })
 
 it.for(POWERS)('makes a moved neighbour only where its answer counts, on %s', { timeout: 120_000 }, async (power) => {

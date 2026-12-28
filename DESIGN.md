@@ -2014,6 +2014,13 @@ or a conservative bound on the shader's displacement for nearly affine transform
 Keep the window checks wherever a carried detail, exposed border or graphic could
 contribute. Independent motion contributes only to its count.
 
+If at least one moving track falls below two pixels everywhere, the output
+cannot tear. A stuck pixel needs both neighbours and must beat staying put
+against both. Compute only those strict matches and the tracks that may
+carry them. A later output of the same drawing needing the tear check also
+needs the complete comparison and dilation. A complete comparison can
+serve either kind of output.
+
 For one moving track, a strict match implies that track can carry the pixel.
 Before comparing neighbours in live playback, keep only pixels near their source
 colour whose unclamped value changed enough to be stuck or torn. A bad pixel or
@@ -2043,8 +2050,11 @@ the displacement tests when offered again. Which passes to run still depends on
 the last completed batch and the buffers it left ready.
 
 The gate validates every source layer even for an output with no border. Such an output
-needs only the lead transform and its header. For an exposed edge, upload a position
-table only if at least one of its entries uses the separable sampling path.
+needs only the lead transform and its header. Preparing a drawing without a graphic
+needs only the first four words. For an exposed edge upload all separable positions
+and the side data in one contiguous table. Share an offset only for the identical
+position object within that plan. The metadata ends after the last reading unless
+the plan also carries a graphic.
 
 The live border check may omit a displacement search when the piece's mismatch
 is already below the noise limit by more than 0.001 code. Keep this margin for
@@ -2062,7 +2072,14 @@ The gate checks the moved picture and the filled edge with its flags. It leaves 
 correction and byte packing to the renderer. The live display draws directly from the moved
 picture and the guarded border in the same GPU submission. Its fragment shader uses the same
 pixel selection and byte packing as the buffer renderer before applying the host's display colour.
-A pure translation can omit an identity axis. A prepared drawing with
+A pure translation can omit an identity axis.
+For the compact display only, a translation without a kept graphic finishes
+its last axis at each read, including the border guard. Use the filter's
+original eight taps and order. With one whole axis read the prepared drawing
+at its clamped address. Otherwise filter vertically first. A shift finished
+only in the fragment still counts as a moved drawing. Display may reuse
+the filter scratch buffer for border colours because the two are never
+read together. The checks keep them separate. A prepared drawing with
 no motion and no border needs only the render pass. Await completion before transferring the image.
 
 For a complete shot above the reference pixel count, submit consecutive

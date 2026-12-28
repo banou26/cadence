@@ -73,10 +73,19 @@ export const belowReach = (a: Matrix) => {
   return true
 }
 
-/** A strict match also sets that track's may bit. If all tracks stay below REACH,
- * neither a strict match nor a lone match can give a stuck or torn pixel. */
-export const needsMotionCheck = (shot: Shot, moving: number[], plan: Plan) =>
-  moving.some((k) => !belowReach(readingOf(shot.tracks[k]!, plan.n, plan.samples[k]!)))
+export type MotionChecks = 'none' | 'strict' | 'all'
+
+/** A strict match also sets that track's may bit. Stuck needs at least one
+ * track reaching REACH, torn needs every one. Only torn can count at a cut. */
+export const motionChecks = (shot: Shot, moving: number[], plan: Plan): MotionChecks => {
+  let near = false, far = false
+  for (const k of moving) {
+    if (belowReach(readingOf(shot.tracks[k]!, plan.n, plan.samples[k]!))) near = true
+    else far = true
+    if (near && far) return plan.n > 0 && plan.n + 1 < shot.count ? 'strict' : 'none'
+  }
+  return far ? 'all' : 'none'
+}
 
 /** Add the row's square before comparing. Subtracting it from the bound would round differently. */
 const firstOf = (sorted: Float64Array, bound: number, extra = 0) => {

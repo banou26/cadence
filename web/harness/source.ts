@@ -389,12 +389,16 @@ export const compareHistory = async (power: Power, size: Size, depth: 8 | 10, so
       }
       const moved: string[] = []
       for (const shot of shots) {
-        const encoder = device.createCommandEncoder()
-        const pass = encoder.beginComputePass()
-        for (const job of [e.prepare(1, base), e.output(planOf(shot, 1.4), shot.tau, output, base)]) (typeof job === 'function' ? job : job[0])(pass)
-        pass.end()
-        device.queue.submit([encoder.finish()])
-        moved.push(await hash(await read(device, output, w * h * 4)))
+        // A nine by five step has one whole axis at 0.4 and the other at 2/9.
+        const times = shot.tracks[0]!.model === 'translation' ? [1.4, 1.25, 1 + 2 / 9] : [1.4]
+        for (const t of times) {
+          const encoder = device.createCommandEncoder()
+          const pass = encoder.beginComputePass()
+          for (const job of [e.prepare(1, base), e.output(planOf(shot, t), shot.tau, output, base)]) (typeof job === 'function' ? job : job[0])(pass)
+          pass.end()
+          device.queue.submit([encoder.finish()])
+          moved.push(await hash(await read(device, output, w * h * 4)))
+        }
       }
       return { base: await hash(await read(device, e.sides.P, w * h * 16)), moved }
     } finally {

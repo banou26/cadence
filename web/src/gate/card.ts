@@ -15,7 +15,7 @@ import type { Engine } from '../render/index.ts'
 import type { Plan } from '../render/host.ts'
 import type { Weighted } from '../submit.ts'
 import type { Counts } from './moved.ts'
-import type { Shot } from './follows.ts'
+import type { MotionChecks, Shot } from './follows.ts'
 
 import type { Repair } from '../source/host.ts'
 import type { Size } from '../source/size.ts'
@@ -38,7 +38,7 @@ import { hann } from '../seeds/host.ts'
 import { permutation, twiddles } from '../seeds/transform.ts'
 import { CALL_PASSES, CALL_RAN, CALL_WORDS, closes, DETAIL_ROWS, DRAGGED_AT, GROUP, JUDGED_AT, MOST_CALLS, noiseOf, PAIRS, PEAK, RECORD, slotOf, sourceBand, SPECTRUM_BYTES, SURFACE_BYTES, TEXTURED, TEXTURED_PIXELS, TILE, TILES } from './drag.ts'
 import { holdsShader, tabTable } from './evidence.ts'
-import { carryAt, frameAt, frameWords, HOLDS, identityWords, IDENT, movingOf, needsMotionCheck, outputAt, outputWords, TAG, wordsOf } from './follows.ts'
+import { carryAt, frameAt, frameWords, HOLDS, identityWords, IDENT, motionChecks, movingOf, outputAt, outputWords, TAG, wordsOf } from './follows.ts'
 import { carriedAt, CARRY, carryWords, CELLS, holdsBefore, IDENTITY_AT, identityRecord, jobAt, jobRecords, leadReading, othersOf, plainSides, planWords, recordAt, sidesOf, weightAt } from './holds.ts'
 import { CH, CW, GRID, meanOf, OFF } from './order.ts'
 import { bandsOf, BAND_WORDS, filledPieces, foreseen, matchOf, readBands, REACH_WORDS } from './seam.ts'
@@ -130,6 +130,7 @@ export type HoldKind = 'warpRows' | 'holdsLight' | 'cellMedians' | 'holdsGrid' |
 export type Kind = 'prepare' | OutputKind | 'follows' | 'heldRows' | 'heldColumns' | 'masks' | 'stuck' | 'rows' | 'windows' | 'patches' | HoldKind | 'detail' | 'drag' | 'seam'
 /** A source frame's passes (on the first output made from it): its follows, then ALONE's dilation in two halves. */
 const FRAME_PASSES: Kind[] = ['follows', 'heldRows', 'heldColumns']
+const STRICT_PASSES: Kind[] = ['follows']
 const SELECTIVE_PASSES: Kind[] = ['masks', 'follows', 'stuck']
 /** Only diagnostic reads need to materialize the mask of qualifying window centres. */
 const PATCHES: Kind[] = ['patches']
@@ -149,7 +150,7 @@ export type Moving = readonly [number, number]
  * of 40). (Step 7) The detail of an output: DETAIL_ROWS rows; a `dragged` call: its TILES tiles as rows, `most` of them a
  * piece (the tiles whose spectra the card holds at once). Edge bands: `pairs`, one a row. */
 export type Unit = {
-  kind: Kind, output: number, rows: number, job: boolean, moving?: Moving, selective?: boolean
+  kind: Kind, output: number, rows: number, job: boolean, moving?: Moving, selective?: boolean, strictOnly?: boolean
   hold?: number, side?: number, first?: number, most?: number, pairs?: Pair[]
 }
 /** A proof as the planner lays it out: its index in the batch, its present sides (sidesOf), whether the lead's step to
@@ -176,8 +177,8 @@ export type Costs = Partial<Record<string, {
 /** The cost a unit is measured and planned by: its kind, and for a pass of BY_TRACKS the shot's moving tracks too, so
  * that a shot of more tracks, or of tracks that are not translations, is never planned by a simpler shot's readings
  * (it starts unmeasured: FIRST rows a track). */
-export const keyOf = (u: Pick<Unit, 'kind' | 'moving' | 'selective'>) =>
-  u.moving ? `${u.kind} ${u.moving[0]}+${u.moving[1]}${u.selective ? ' selected' : ''}` : u.kind
+export const keyOf = (u: Pick<Unit, 'kind' | 'moving' | 'selective' | 'strictOnly'>) =>
+  u.moving ? `${u.kind} ${u.moving[0]}+${u.moving[1]}${u.selective ? ' selected' : u.strictOnly ? ' strict' : ''}` : u.kind
 /** The readings a kind's cost is the slowest of: the device's first output (its pipelines cold) read 36 to 49 ms on
  * the 5090 where the next read under 1, and as the slowest ever it held every later batch to one output. */
 export const RECENT = 16
@@ -211,14 +212,14 @@ export const holdUnitsOf = (h: HoldUnits, output: number, moving: Moving): Unit[
  * border, which the next job writes over) and the `dragged` call that closes at it (`drag`), which reads the details of
  * this output and the two before. `moving`: the shot's moving tracks (`Moving`; none: one translation). */
 export const unitsOf = (outputs: {
-  kind: OutputKind, prepare: boolean, follows?: boolean, passes?: keyof typeof BANDED, selective?: boolean,
+  kind: OutputKind, prepare: boolean, follows?: boolean, passes?: keyof typeof BANDED, selective?: boolean, strictOnly?: boolean,
   holds?: HoldUnits[], detail?: boolean, drag?: boolean,
 }[], moving: Moving = [1, 0], readingsOnly = false): Unit[] => outputs.flatMap((o, k) => [
   ...(o.holds ?? []).flatMap((h) => holdUnitsOf(h, k, moving)),
   ...(o.prepare ? [{ kind: 'prepare' as const, output: k, rows: 1, job: true }] : []),
   { kind: o.kind, output: k, rows: 1, job: true },
-  ...(o.selective ? SELECTIVE_PASSES : [...((o.follows ?? o.prepare) ? FRAME_PASSES : []), ...BANDED[o.passes ?? 'all']]).map((kind) =>
-    ({ kind, output: k, rows: H, job: false, ...(BY_TRACKS.includes(kind) && { moving }), ...(o.selective && { selective: true }) })),
+  ...(o.selective ? SELECTIVE_PASSES : [...((o.follows ?? o.prepare) ? o.strictOnly ? STRICT_PASSES : FRAME_PASSES : []), ...BANDED[o.passes ?? 'all']]).map((kind) =>
+    ({ kind, output: k, rows: H, job: false, ...(BY_TRACKS.includes(kind) && { moving }), ...(o.selective && { selective: true }), ...(o.strictOnly && kind === 'follows' && { strictOnly: true }) })),
   ...(o.passes === 'mask' ? [] : readingsOnly ? PATCHES : WINDOWS).map((kind) => ({ kind, output: k, rows: H, job: false })),
   ...(o.detail ? [{ kind: 'detail' as const, output: k, rows: DETAIL_ROWS, job: false }] : []),
   ...(o.drag ? [{ kind: 'drag' as const, output: k, rows: TILES, job: false, most: GROUP, first: DRAG_FIRST }] : []),
@@ -618,7 +619,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
   }
   // When only a prefix fits, the next batch offers the same plans again. Their
   // displacements stay fixed, but the proof texture and pass history can change.
-  type Geometry = { shot: Shot, n: number, carried: boolean, stuck?: boolean }
+  type Geometry = { shot: Shot, n: number, carried: boolean, checks?: MotionChecks }
   const geometry = new WeakMap<Plan, Geometry>()
   const geometryOf = ({ plan, shot }: Job): Geometry => {
     const saved = geometry.get(plan)
@@ -630,7 +631,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
   // the source frame whose working values P holds, and the shot whose follows of it the follows word holds (the word
   // is of the shot's tracks, not of the frame alone): set only once a batch that made them has come back from the card
   // (a batch that throws, even while it is encoded, leaves them unknown)
-  let prepared: { n: number, shot: Shot, lead: number, base: number, tau: number, bands: Reading[], followed: boolean } | undefined
+  let prepared: { n: number, shot: Shot, lead: number, base: number, tau: number, bands: Reading[], followed: MotionChecks } | undefined
   let plane: { n: number, shot: Shot, lead: number, base: number, tau: number, tag: number } | undefined
   let tags = 0
   // An interrupted proof can leave completion flags in the output mask.
@@ -726,23 +727,24 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
     // All adjustments of one drawing can share a full set of follow words.
     // A selection depends on the adjusted picture, so it lasts just one output.
     const selectPixels = opt.readingsOnly && T === 1 && moving[0] === lead
-    let followed = !!was?.followed && was.shot === shot && was.base === base && was.tau === tau
+    let followed: MotionChecks = was?.shot === shot && was.base === base && was.tau === tau ? was.followed : 'none'
     const work = candidates.map((o, k) => {
       const n = (o.base ?? 0) + o.plan.n
       const prepare = n !== last
-      if (prepare) followed = false
+      if (prepare) followed = 'none'
       const info = reads[k]!
-      const stuck = info.stuck ??= !opt.readingsOnly || needsMotionCheck(shot, moving, o.plan)
+      const checks = info.checks ??= opt.readingsOnly ? motionChecks(shot, moving, o.plan) : 'all'
+      const stuck = checks !== 'none', strictOnly = checks === 'strict'
       const selective = stuck && selectPixels
-      const follows = stuck && (selective || !followed)
-      followed = !selective && (followed || follows)
+      const follows = stuck && (selective || followed === 'none' || (!strictOnly && followed === 'strict'))
+      if (follows) followed = selective ? 'none' : checks
       // Without stuck, torn, carried, a border or a kept graphic (which can leave doubt) the only possible flag is
       // apart. It has a count in masks, but is excluded from all window maxima.
       const r = o.plan.rect
       const full = r && r[0] === 0 && r[1] === W && r[2] === 0 && r[3] === H
       const passes: keyof typeof BANDED = stuck ? 'all' : full && !o.plan.kept && !info.carried ? 'mask' : 'edge'
       last = n
-      return { kind: kindOf(o.plan), prepare, follows, followed, selective, passes, holds: before[k], detail: drags, drag: callAt[k] }
+      return { kind: kindOf(o.plan), prepare, follows, followed, selective, strictOnly, passes, holds: before[k], detail: drags, drag: callAt[k] }
     })
     const all = unitsOf(work, [plain, T - plain], opt.readingsOnly)
     const count = batchOf(all, costs, room)
@@ -1057,6 +1059,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
           const k = entry()
           words.set([p.y0, p.rows, u.output * RESULT_WORDS, m.a, m.b, T, records, m.before, m.after, m.interior ? 1 : 0, reading[u.output]!, m.carry, 0, u.selective ? 1 : 0], k * ENTRY / 4)
           floats[k * ENTRY / 4 + 14] = floor * floor
+          words[k * ENTRY / 4 + 15] = u.strictOnly ? 1 : 0
           const name = 'gate' + u.kind[0]!.toUpperCase() + u.kind.slice(1) as keyof typeof pipes
           const followPipe = u.selective ? pipes.gateFollowsSelected : m.shareColumns ? pipes.gateFollowsShift : pipes.gateFollows
           pass.setPipeline(u.kind === 'follows' ? followPipe : pipes[name])
@@ -1138,10 +1141,10 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
     const read: Read[] = []
     for (let k = 0; k < count; k++) {
       const o = r.subarray(k * RESULT_WORDS, (k + 1) * RESULT_WORDS)
-      const { follows, passes, selective } = work[k]!
+      const { follows, passes, selective, strictOnly } = work[k]!
       PASSES.forEach((pass, d) => {
         const needed = pass === 'masks' || (pass === 'rows' || pass === 'windows' ? passes !== 'mask'
-          : pass === 'stuck' ? passes === 'all' : pass === 'follows' ? follows : follows && !selective)
+          : pass === 'stuck' ? passes === 'all' : pass === 'follows' ? follows : follows && !selective && !strictOnly)
         const want = needed ? H : 0
         if (o[DONE + d] !== want) throw new Error(`gate: the ${pass === 'rows' ? 'row sums' : pass} of output ${k} of the batch covered ${o[DONE + d]} rows of ${want}`)
       })

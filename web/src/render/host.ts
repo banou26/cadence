@@ -82,7 +82,7 @@ export type Plan = {
   own: number
   /** Measure any gap beyond the half pixel reach of the frames that agree on that side. */
   measureEdge?: boolean
-  /** where the lead is separable: the side of every bare pixel, by its column and its row */
+  /** For a separable lead with an exposed edge, the side of every bare pixel by column and row. */
   sides?: Sides
   /** where it is not (a zoom): output pixels it surely shows (`innerOf`), which the border's passes need not visit */
   inner?: Rect
@@ -356,8 +356,9 @@ export const planOf = (s: Moved, t: number, keepAll = false): Plan => {
     if (t > n) kept.beside.reverse()
   }
   const inner = rect ? undefined : innerOf(a, size)
-  const own = s.fill === 'own' ? ownMask(a, size) : 0
-  return { t, n, other: now.find((f) => f !== n), lead: move, leadTrack: lead, own, measureEdge: s.measureEdge, rect, ...(rect && { sides: sidesOf(a, size) }), ...(inner && { inner }), candidates, readings, ...(kept && { kept }), samples }
+  const border = !rect || rect[0] !== 0 || rect[1] !== size[1] || rect[2] !== 0 || rect[3] !== size[0]
+  const own = border && s.fill === 'own' ? ownMask(a, size) : 0
+  return { t, n, other: now.find((f) => f !== n), lead: move, leadTrack: lead, own, measureEdge: s.measureEdge, rect, ...(rect && border && { sides: sidesOf(a, size) }), ...(inner && { inner }), candidates, readings, ...(kept && { kept }), samples }
 }
 
 /** The host's model of the card's texel() for the tab's own bytes (render.wgsl): each byte through UNIT, each product

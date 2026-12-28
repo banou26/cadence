@@ -353,15 +353,23 @@ export const madeUp = async (power: Power, band?: number, two = false) => {
   return { info: g.info, outputs, encoded, uncaptured: [...g.uncaptured] }
 }
 
-/** Compare all output mask words for a zoom on the clipped stripes and nearby held patch. */
-export const selectedMotion = async (power: Power, band?: number) => {
+/** Compare every mask word on clipped stripes with a nearby held patch, with a zoom or two translations. */
+export const selectedMotion = async (power: Power, band?: number, slow = false) => {
   const { g } = await onCard(power)
   const { e } = await madeOn(power)
   const track = madeUpTrack(W, H)
-  track.model = 'similarity'
-  track.matrices = track.matrices!.map((v, i) => i % 9 === 0 || i % 9 === 4 ? v + Math.floor(i / 9) / 100000 : v)
-  const shot = { tracks: [track], count: MADE_UP.count }
-  const moved = { ...shot, lead: 0, curves: [curveOf(track)], tau: MADE_UP.tau }
+  const tracks = [track]
+  if (slow) {
+    track.matrices = track.matrices!.map((v, i) => i % 9 === 2 ? 61 * Math.floor(i / 9) : v)
+    const other = twoTracks(W, H)[1]!
+    other.matrices = other.matrices!.map((v, i) => i % 9 === 5 ? Math.floor(i / 9) : v)
+    tracks.push(other)
+  } else {
+    track.model = 'similarity'
+    track.matrices = track.matrices!.map((v, i) => i % 9 === 0 || i % 9 === 4 ? v + Math.floor(i / 9) / 100000 : v)
+  }
+  const shot = { tracks, count: MADE_UP.count }
+  const moved = { ...shot, lead: 0, curves: tracks.map(curveOf), tau: MADE_UP.tau }
   const plans = [0.4, 0.6, 1.4].map((t) => planOf(moved, t))
   const run = async (readingsOnly: boolean) => {
     const card = await gateOn(g, e, { readingsOnly, drags: false, band })
@@ -381,7 +389,18 @@ export const selectedMotion = async (power: Power, band?: number) => {
   try {
     for (let n = 0; n < shot.count; n++) {
       const rgba = new Uint16Array(W * H * 4)
-      for (let i = 0; i < W * H; i++) rgba.fill(madeUpAt(n, i % W, Math.floor(i / W)) * 65535, 4 * i, 4 * i + 3)
+      if (slow) {
+        // Two white columns then two black. At a 24.4 pixel shift the filter
+        // overshoots on alternate columns. The neighbours see grey in place.
+        rgba.fill(32768)
+        const left = 600 + 61 * n
+        for (let y = 0; y < H; y++) for (let x = left; x < left + 56; x++) {
+          const at = 4 * (y * W + x)
+          rgba.fill((x - left) & 2 ? 65535 : 0, at, at + 3)
+        }
+      } else {
+        for (let i = 0; i < W * H; i++) rgba.fill(madeUpAt(n, i % W, Math.floor(i / W)) * 65535, 4 * i, 4 * i + 3)
+      }
       e.put(n, rgba)
     }
     const full = await run(false), live = await run(true)

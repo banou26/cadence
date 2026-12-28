@@ -4,6 +4,7 @@ import { FAR } from './host.ts'
 import arithmetic from '../wgsl/arithmetic.wgsl?raw'
 import colour from '../wgsl/colour.wgsl?raw'
 import draw from '../wgsl/draw.wgsl?raw'
+import finish from '../wgsl/finish.wgsl?raw'
 import live from '../wgsl/live.wgsl?raw'
 import output from '../wgsl/output.wgsl?raw'
 import ranges from '../wgsl/ranges.wgsl?raw'
@@ -16,7 +17,7 @@ export const CANDIDATES = 2 * FAR
 const layout = `const READINGS: u32 = ${READINGS}u; const CANDIDATES: u32 = ${CANDIDATES}u;`
 
 /** The compute renderer shared by playback, the motion checks and their tests. */
-export const renderShader = [arithmetic, output, ranges, layout, yuv, render].join('\n')
+export const renderShader = [arithmetic, output, finish, ranges, layout, yuv, render].join('\n')
 
 /** Present an already packed picture. */
 export const drawShader = [colour, draw].join('\n')
@@ -24,4 +25,4 @@ export const drawShader = [colour, draw].join('\n')
 /** Present a checked picture directly. Keep the fragment independent of compute overrides and
  * give each canvas pipeline a single fragment entry with consecutive read-only bindings. */
 export const liveShader = ({ width, height }: Size) =>
-  [`const W: u32 = ${width}u; const H: u32 = ${height}u;`, output, colour, live].join('\n')
+  [`const W: u32 = ${width}u; const H: u32 = ${height}u;`, output, finish, colour, live].join('\n')

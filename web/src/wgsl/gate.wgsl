@@ -41,7 +41,7 @@
 // (floats) of the ring slot gateDetail writes (step 7)
 struct Gate {
   y0: u32, rows: u32, at: u32, layerA: u32, layerB: u32, moving: u32, records: u32, before: u32,
-  after: u32, interior: u32, holds: u32, carry: u32, detail: u32, selective: u32, carry2: f32, p2: u32,
+  after: u32, interior: u32, holds: u32, carry: u32, detail: u32, selective: u32, carry2: f32, strictOnly: u32,
 }
 
 @group(0) @binding(11) var<storage, read_write> mask: array<u32>;
@@ -303,6 +303,7 @@ fn gateFollowsShift(@builtin(global_invocation_id) g: vec3u, @builtin(local_invo
 // `tells` costs 64 reads, so it is asked only where it can count: the step alone explains the pixel by either neighbour
 // (else nothing is sure, and deny takes nothing away), or the pixel alone holds still by this one.
 fn followsCore(g: vec3u, l: u32, w: vec3u, shifted: bool, prev: vec3f, next: vec3f) {
+  if (l == 0u && w.x == 0u && w.y == 0u) { atomicAdd(&results[gate.at + DONE + 4u], gate.rows); }
   let y = gate.y0 + g.y;
   if (g.x < W && g.y < gate.rows) {
     let x = i32(g.x);
@@ -319,6 +320,12 @@ fn followsCore(g: vec3u, l: u32, w: vec3u, shifted: bool, prev: vec3f, next: vec
     for (var j = 0u; j < 2u; j++) {
       if (layers[j] == NONE) { continue; }
       let id = residualOf(layers[j], true, IDENT, none, x, yi, a);
+      // A strict match must beat staying put on both sides. A tear alone
+      // needs the pixels which favour a track on only one side.
+      if (gate.strictOnly != 0u && !(id.valid && id.off > tau)) {
+        follow[y * W + g.x] = 0u;
+        return;
+      }
       for (var s = 0u; s < gate.moving; s++) {
         let o = gate.records + (j * gate.moving + s) * frameRecord();
         let r = residualOf(layers[j], follow[o + 1u] == 1u, follow[o + 2u], moveAt(o + 4u), x, yi, a);
@@ -330,6 +337,10 @@ fn followsCore(g: vec3u, l: u32, w: vec3u, shifted: bool, prev: vec3f, next: vec
         if (!r.valid && changed) { leaves[j] |= bit; }
       }
     }
+    if (gate.strictOnly != 0u && (fits.x & fits.y) == 0u) {
+      follow[y * W + g.x] = 0u;
+      return;
+    }
     var strict = 0xffffffffu;
     var may = 0xffffffffu;
     var one = 0u;
@@ -337,7 +348,8 @@ fn followsCore(g: vec3u, l: u32, w: vec3u, shifted: bool, prev: vec3f, next: vec
     var held = 0u;
     for (var j = 0u; j < 2u; j++) {
       if (layers[j] == NONE) { continue; }
-      let ask = valid[j] & (fits.x | fits.y | stays[j]);
+      var ask = valid[j] & (fits.x | fits.y | stays[j]);
+      if (gate.strictOnly != 0u) { ask = fits[j] & (fits[1u - j] | leaves[1u - j]); }
       var tells = 0u;
       for (var s = 0u; s < gate.moving; s++) {
         if (((ask >> s) & 1u) == 0u) { continue; }
@@ -357,14 +369,13 @@ fn followsCore(g: vec3u, l: u32, w: vec3u, shifted: bool, prev: vec3f, next: vec
       strict = 0u;
       may = 0u;
     }
-    let lone = one & ~deny;
+    let lone = select(one & ~deny, 0u, gate.strictOnly != 0u);
     var word = 0u;
     for (var s = 0u; s < gate.moving; s++) {
       word |= (((strict >> s) & 1u) << (4u * s)) | (((may >> s) & 1u) << (4u * s + 1u)) | (((lone >> s) & 1u) << (4u * s + 2u)) | (((held >> s) & 1u) << (4u * s + 3u));
     }
     follow[y * W + g.x] = word;
   }
-  if (l == 0u && w.x == 0u && w.y == 0u) { atomicAdd(&results[gate.at + DONE + 4u], gate.rows); }
 }
 
 // layers.dilate(held, ALONE) (a 13 x 13 square, max_pool2d's padding adds nothing), its rows: each pixel's held bits of
@@ -440,10 +451,10 @@ fn gateStuck(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_
       var stuck = near && strict;
       var torn = near && lone;
       for (var s = 0u; s < gate.moving && (stuck || torn); s++) {
+        let may = ((fw >> (4u * s + 1u)) & 1u) != 0u;
+        if (!torn && !may) { continue; }
         let o = gate.records + s * outputRecord();
         let m = moveAt(o + 4u);
-        var change: f32;
-        if (follow[o] == 1u) { change = leadChange(i, src); } else { change = most3(abs(movedAt(plan.layer, m, x, yi) - src)); }
         var far: bool;
         if (follow[o + 1u] == 1u) {
           far = follow[follow[o + 2u] + g.x] >= follow[follow[o + 3u] + y];
@@ -451,9 +462,15 @@ fn gateStuck(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_
           let d = displaced(m.e, x, yi, z);
           far = prod(d.x, d.x, z) + prod(d.y, d.y, z) >= REACH2;
         }
-        let may = ((fw >> (4u * s + 1u)) & 1u) != 0u;
-        if (may && !(far && change > 2.0 * tau)) { stuck = false; }
-        if (!(far && shows(m, x, yi) && change > plan.near)) { torn = false; }
+        if (!far) {
+          if (may) { stuck = false; }
+          torn = false;
+          continue;
+        }
+        var change: f32;
+        if (follow[o] == 1u) { change = leadChange(i, src); } else { change = most3(abs(movedAt(plan.layer, m, x, yi) - src)); }
+        if (may && !(change > 2.0 * tau)) { stuck = false; }
+        if (!(shows(m, x, yi) && change > plan.near)) { torn = false; }
       }
       if (torn && gate.selective != 0u) { torn = isolated(x, yi); }
       mask[i] = bits | select(0u, M_STUCK, stuck) | select(0u, M_TORN, torn);

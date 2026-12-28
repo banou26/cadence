@@ -20,6 +20,7 @@ export const LIBRARY = ['arithmetic.wgsl']
  * file into one of these that hides arithmetic is still counted in the caller as `call <name>`. */
 export const NOT_PINNED: Record<string, string> = {
   'render.wgsl': 'presentation: the rendered output pixels (the plan leaves them out)',
+  'finish.wgsl': 'presentation: sample the last translation axis for compact displays',
   'draw.wgsl': 'presentation: presents a packed picture',
   'colour.wgsl': 'presentation: the display colour',
   'live.wgsl': 'presentation: live display',
@@ -43,11 +44,11 @@ export const MODULES: string[][] = [
   ['arithmetic.wgsl', 'yuv.wgsl', 'i420.wgsl'],
   ['resize.wgsl'],
   ['arithmetic.wgsl', 'rgba.wgsl'],
-  ['arithmetic.wgsl', 'output.wgsl', 'ranges.wgsl', 'layout', 'yuv.wgsl', 'render.wgsl'],
-  ['arithmetic.wgsl', 'output.wgsl', 'ranges.wgsl', 'layout', 'yuv.wgsl', 'render.wgsl', 'gate.wgsl'],
-  ['arithmetic.wgsl', 'output.wgsl', 'ranges.wgsl', 'layout', 'yuv.wgsl', 'render.wgsl', 'seam.wgsl'],
+  ['arithmetic.wgsl', 'output.wgsl', 'finish.wgsl', 'ranges.wgsl', 'layout', 'yuv.wgsl', 'render.wgsl'],
+  ['arithmetic.wgsl', 'output.wgsl', 'finish.wgsl', 'ranges.wgsl', 'layout', 'yuv.wgsl', 'render.wgsl', 'gate.wgsl'],
+  ['arithmetic.wgsl', 'output.wgsl', 'finish.wgsl', 'ranges.wgsl', 'layout', 'yuv.wgsl', 'render.wgsl', 'seam.wgsl'],
   ['colour.wgsl', 'draw.wgsl'],
-  ['size', 'output.wgsl', 'colour.wgsl', 'live.wgsl'],
+  ['size', 'output.wgsl', 'finish.wgsl', 'colour.wgsl', 'live.wgsl'],
   ['arithmetic.wgsl', 'luma32.wgsl'],
   ['arithmetic.wgsl', 'select.wgsl'],
   ['arithmetic.wgsl', 'interval.wgsl', 'still.wgsl'],

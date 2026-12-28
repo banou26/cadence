@@ -13684,3 +13684,34 @@ pair. All decisions and the first and last six luma buffers matched.
 | Chromium 159, 8 bits | 2.512 | 1.748 | 19 of 19 |
 | Chromium 159, 10 bits | 1.143 | 1.103 | 17 of 19 |
 | WebKit 26.5, 8 bits | 3.250 | 2.267 | 12 of 13 |
+
+## Separate matched motion from possible tears, 29 December 2026
+
+An output that has one track below the reach everywhere cannot have
+a torn pixel. It can still have stuck pixels. For this combination the
+gate can skip the dilation and ask only about strict matches and the
+tracks that could carry them. A later output made from the same drawing
+can require the full comparison again.
+
+On the M6 in Chromium 151, over seven multi-track excerpts, the median
+elapsed time for checks dropped from 1128 to 958 ms. GPU time dropped
+from 1024 to 883 ms. All eight alternating pairs improved. All 140
+output masks, 49 stationary planes, 28 lighting comparisons and 2520
+readings matched along with each Auto decision. A controlled three-frame
+move still holds both outputs with 120 stuck pixels in the busiest window.
+
+## Display plans and the last translation filter, 29 December 2026
+
+On the same machine and browser, rendering the first eight drawings of
+nine excerpts with stored motion took 470 to 393 ms for 180 outputs,
+including the waits and bitmap transfers. Six of six alternating pairs
+improved. This includes shorter plans, doing the final translation
+filter while sampling the drawing and sharing its temporary storage
+with the subsequent border colours. The separate contribution of each
+change was not measured in that run.
+
+Settings and coordinate writes fell from 615 to 400 and from 25782432
+to 19122016 bytes. Sharing the display buffer saves 33177600 bytes at
+1080p and 132710400 at UHD. Display bytes and 16-bit colour values
+matched for all 180 outputs, another 105 at 853 by 479 and 20 at UHD.
+These measurements exclude analysis, decoding and the upload to history.

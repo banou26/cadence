@@ -1,5 +1,5 @@
 // The first eight words and the lead of render.wgsl’s Plan. No compute resources are writable by the fragment.
-struct LivePlan { zero: f32, rest: array<u32, 7>, lead: Move }
+struct LivePlan { zero: f32, rest: array<u32, 5>, flags: u32, sidesAt: u32, lead: Move }
 
 @group(0) @binding(3) var<storage, read> plan: LivePlan;
 @group(0) @binding(0) var<storage, read> moved: array<vec4f>;

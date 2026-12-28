@@ -57,6 +57,7 @@ onBoth('picture dimensions', (power) => {
   it.for([8, 10] as const)('rebuilds every %i-bit input sample from compact history without changing the output', async (depth) => {
     const result = await call(page, 'compareHistory', [power, { width: 321, height: 179 }, depth])
     expect(result.errors).toEqual([])
+    expect(new Set(result.full.moved).size).toBe(4)
     expect(result.compact).toEqual(result.full)
   })
 

@@ -322,6 +322,39 @@ describe('the plan slots and the store\'s layers at their bounds', () => {
 })
 
 describe('outputOn: the gate\'s passes read the output\'s own plan', () => {
+  it('writes just the preparation header and one packed table for a mixed border', async () => {
+    const { g } = recorder()
+    const e = await engine(g, 'tab', undefined, 1)
+    for (let n = 0; n < 3; n++) e.put(n, frame)
+    const writes = vi.spyOn(g.device.queue, 'writeBuffer')
+    try {
+      encode(g, e.prepare(1))
+      expect((writes.mock.calls[0]![2] as ArrayBuffer).byteLength).toBe(16)
+      const plan = translation(1)
+      const shared = plan.readings[0]!.positions!
+      plan.readings[1]!.positions = shared
+      encode(g, e.outputOn(plan, 0.01, 'gate').job)
+      expect(writes).toHaveBeenCalledTimes(3)
+      const [, offset, data, start, length] = writes.mock.calls[1]!
+      expect([offset, start, length]).toEqual([12272, 0, 5 * (W + H)])
+      const table = data as Float32Array
+      const words = new Uint32Array(writes.mock.calls[2]![2] as ArrayBuffer)
+      const reading = 8 + 36 + 24 * 76
+      expect(words.length).toBe(reading + 3 * 44)
+      expect(words[44 + 3]).toBe(0)
+      expect(words[reading + 4]).toBe(W + H)
+      expect(words[reading + 44 + 4]).toBe(W + H)
+      expect(words[7]).toBe(2 * (W + H))
+      expect(table.slice(0, W)).toEqual(plan.candidates[0]!.positions!.xs)
+      expect(table.slice(W + H, W + H + W)).toEqual(shared.xs)
+      expect(table.slice(words[7]!, words[7]! + 3 * W)).toEqual(plan.sides!.x)
+      expect(table.slice(words[7]! + 3 * W, length)).toEqual(plan.sides!.y)
+    } finally {
+      writes.mockRestore()
+      e.destroy()
+    }
+  })
+
   it('reuses gate slots across zoom, pan and whole instants without stale positions', async () => {
     const { g, calls } = recorder()
     const e = await engine(g, 'tab', undefined, 1)
@@ -333,7 +366,7 @@ describe('outputOn: the gate\'s passes read the output\'s own plan', () => {
     }
     const cold = written(zoom(1))
     expect(cold).toHaveLength(1)
-    expect(written(translation(1))).toHaveLength(4)
+    expect(written(translation(1))).toHaveLength(2)
     expect(written(zoom(1))).toEqual(cold)
     const whole = translation(1, 0, 0)
     expect(written(whole)).toEqual([4 * (8 + 36)])
@@ -366,6 +399,7 @@ describe('outputOn: the gate\'s passes read the output\'s own plan', () => {
 describe('what the gate\'s passes read', () => {
   it('the moved picture is P when the lead does not move, else its own buffer; the store\'s view and the border\'s buffers', async () => {
     const e = await engine(recorder().g, 'tab')
+    expect(e.sides.tmp).not.toBe(e.sides.v)
     expect(e.movedOf(still(0))).toBe(e.sides.P)
     expect(e.movedOf(translation(0))).toBe(e.sides.moved)
     expect(new Set([e.sides.v, e.sides.n, e.sides.moved, e.sides.P, e.sides.tally, e.sides.store]).size).toBe(6)
@@ -400,5 +434,32 @@ it('finishes prepared frames without a codes pass and binds only the necessary s
   expect(() => whole.current()).toThrow(/slot/)
   expect(sent(translation(1, 0, 4.5))).toEqual(['rows', ...border])
   expect(sent({ ...translation(1), candidates: [] })).toEqual(['rows', 'columns', ...border.filter((p) => p !== 'judge')])
+  e.destroy()
+})
+
+it('finishes compact shifts directly from the prepared drawing or its vertical sums', async () => {
+  const { g, calls } = recorder()
+  const e = await engine(g, 'i420', units16(), 2)
+  for (let n = 0; n < 3; n++) e.putFromCard(n, {} as GPUBuffer)
+  expect(e.sides.tmp).toBe(e.sides.v)
+  const pipes = new Map(calls.flatMap((line) => {
+    const m = /^createComputePipelineAsync (#\d+) (\S+) /.exec(line)
+    return m ? [[m[1], m[2]] as const] : []
+  }))
+  const sent = (p: ReturnType<typeof translation>) => {
+    const start = calls.length
+    const out = e.outputDirect(p, 0.02)
+    if (out.job) encode(g, out.job)
+    const seen = calls.slice(start).flatMap((line) => line.startsWith('  setPipeline ') ? [pipes.get(line.split(' ')[3])!] : [])
+    return [out.compute, out.moved === e.sides.P, seen.filter((name) => ['rows', 'columns', 'zoom'].includes(name))]
+  }
+  expect(sent(translation(1))).toEqual([true, false, ['rows']])
+  expect(sent(translation(1, -3, 1.25))).toEqual([true, true, []])
+  expect(sent(translation(1, 3.75, -2))).toEqual([true, true, []])
+  expect(sent(translation(1, -3, 2))).toEqual([true, true, []])
+  expect(sent(translation(1, 2e-7, 0))).toEqual([true, true, []])
+  expect(sent(still(1))).toEqual([false, true, []])
+  expect(sent(zoom(1))).toEqual([true, false, ['zoom']])
+  expect(sent({ ...translation(1), kept: { zone: new Uint32Array(256), beside: [] } })).toEqual([true, false, ['rows', 'columns']])
   e.destroy()
 })

@@ -17,8 +17,8 @@ struct Candidate { layer: u32, m: i32, separable: u32, pos: u32, mv: Move, judge
 // reading of frame n under the lead, which reads the moved picture; separable: its positions are the host's (`pos`)
 struct Reading { layer: u32, kind: u32, lead: u32, separable: u32, pos: u32, pad0: u32, pad1: u32, pad2: u32, mv: Move }
 struct Plan {
-  // sides: 1 when the lead is separable and the sides of its bare pixels are the host's, at `sidesAt` of positions
-  zero: f32, tau: f32, near: f32, layer: u32, candidates: u32, readings: u32, sides: u32, sidesAt: u32,
+  // flags: bit 0 for sides at sidesAt, then 2 or 4 to finish a horizontal or vertical translation on display
+  zero: f32, tau: f32, near: f32, layer: u32, candidates: u32, readings: u32, flags: u32, sidesAt: u32,
   // the border's boxes: top rows [0, y0), bottom rows [y1, H), left [0, x0) and right [x1, W) of rows [y0, y1); a lead
   // that is not separable has them about the rectangle it surely shows (`inner`), or none: the whole frame is one box
   lead: Move,
@@ -520,7 +520,7 @@ fn missOf(r: Reading, v: vec3f, x: i32, y: i32) -> Miss {
   let bounds = sampledRange(r.layer, bi(ix, iy), z);
   var m3: vec3f;
   if (r.lead == 1u) {
-    m3 = moved[u32(y) * W + u32(x)].rgb;
+    m3 = finalPixel(u32(x), u32(y));
   } else {
     m3 = movedAt(r.layer, r.mv, x, y);
   }
@@ -563,7 +563,7 @@ fn atLeast(ah: f32, al: f32, bh: f32, bl: f32) -> bool { return ah > bh || (ah =
 
 // render._single: strictly over HALF from frame n, without render.shows' tolerance.
 fn pastHalf(x: i32, y: i32) -> bool {
-  if (plan.sides == 1u) {
+  if ((plan.flags & 1u) != 0u) {
     let cx = plan.sidesAt + 3u * u32(x);
     let cy = plan.sidesAt + 3u * W + 3u * u32(y);
     return !atLeast(0.5, 0.0, plan.positions[cx], plan.positions[cx + 1u]) ||
@@ -584,7 +584,7 @@ fn withinHalf(k: Candidate, x: i32, y: i32) -> bool {
 
 // the side of a bare pixel (0 left, 1 right, 2 top, 3 bottom)
 fn sideOf(x: i32, y: i32) -> u32 {
-  if (plan.sides == 1u) {
+  if ((plan.flags & 1u) != 0u) {
     let cx3 = plan.sidesAt + 3u * u32(x);
     let cy3 = plan.sidesAt + 3u * W + 3u * u32(y);
     if (atLeast(plan.positions[cx3], plan.positions[cx3 + 1u], plan.positions[cy3], plan.positions[cy3 + 1u])) { return u32(plan.positions[cx3 + 2u]); }
@@ -623,7 +623,7 @@ fn bareAt(x: i32, y: i32) -> bool {
 // seam.Seam.pieces: the coordinate along frame n's side, before the move. For a separable
 // lead, sidesOf stores -s or s - (size - 1) as hi, lo. Keep the low part at integer boundaries.
 fn alongEdge(x: i32, y: i32, vertical: bool) -> i32 {
-  if (plan.sides == 1u) {
+  if ((plan.flags & 1u) != 0u) {
     let at = plan.sidesAt + 3u * select(u32(x), W + u32(y), vertical);
     let far = (u32(plan.positions[at + 2u]) & 1u) != 0u;
     let signOf = select(-1.0, 1.0, far);
@@ -783,7 +783,7 @@ fn fill(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_index
     let i = u32(p.y) * W + u32(p.x);
     if (keepsEdge(s)) {
       // The guard still reads this pixel, with no supplying frame and no LEFT_OPEN flag.
-      sideV[i] = vec4f(moved[i].rgb, 0.0);
+      sideV[i] = vec4f(finalPixel(u32(p.x), u32(p.y)), 0.0);
     } else {
       var v = vec3f(0.0);
       var came = 0u;
@@ -826,8 +826,7 @@ const MISSING: u32 = 32u;
 fn borderA(@builtin(global_invocation_id) g: vec3u) {
   let p = border(g.x + g.y * 65535u * 256u);
   if (p.x < 0 || shows(plan.lead, p.x, p.y)) { return; }
-  let i0 = u32(p.y) * W + u32(p.x);
-  let filled = sideV[i0];
+  let filled = sideV[u32(p.y) * W + u32(p.x)];
   var v = filled.rgb;
   var came = bitcast<u32>(filled.a) >> 8u;
   var bare = false;
@@ -839,7 +838,7 @@ fn borderA(@builtin(global_invocation_id) g: vec3u) {
     let refused = atomicLoad(&out[4]);
     for (var c = 0u; c < plan.candidates; c++) {
       if ((refused & (1u << offsetOf(plan.candidate[c]))) != 0u && shows(plan.candidate[c].mv, p.x, p.y)) {
-        v = moved[i0].rgb;
+        v = finalPixel(u32(p.x), u32(p.y));
         break;
       }
     }
@@ -909,7 +908,7 @@ fn borderB(@builtin(global_invocation_id) g: vec3u) {
         var image: vec3f;
         var told: f32;
         if (shows(plan.lead, qx, qy)) {
-          image = clamp(moved[q].rgb, vec3f(0.0), vec3f(1.0));
+          image = clamp(finalPixel(u32(qx), u32(qy)), vec3f(0.0), vec3f(1.0));
           told = 1.0;
         } else {
           image = sideV[q].rgb;

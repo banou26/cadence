@@ -390,7 +390,7 @@ describe('the frames for a checked output', () => {
 
   it.for([[59, 1], [60, 1], [60, 2]] as const)('primes motion without sending output %i on a track stepping every %i frames', async ([k, step]) => {
     const events: string[] = []
-    const { g, calls, made } = recordingDisplay(events)
+    const { g, made } = recordingDisplay(events)
     const size = { width: 640, height: 360 }
     const config = { codec: 'avc1', codedWidth: size.width, codedHeight: size.height }
     const s = windowOf({ id: 1, timescale: 90000, config, lengthSize: 4, defaults: { duration: 0, size: 0, flags: 0 } }, 0)
@@ -414,17 +414,20 @@ describe('the frames for a checked output', () => {
           held: [{ k: 2, t: 0.4, why: 'unverified camera motion' }] },
         sourceHolds: new Set([2]),
       }))!
+      const writes = vi.spyOn(g.device.queue, 'writeBuffer')
+      const axes = () => writes.mock.calls.flatMap(([, at, data]) =>
+        at === 0 && data instanceof ArrayBuffer && data.byteLength >= 176 && data.byteLength <= 12272 ? [new Uint32Array(data)[6]! & 6] : [])
       await pan.prime(k)
-      const columns = calls.find((c) => c.includes(' columns layout '))!.split(' ')[1]
-      expect(calls).toContain(`  setPipeline ${columns}`)
+      expect(axes()).toEqual([2])
       expect(events).toEqual(['draw'])
       // A track stepping on twos passes the first drawing at t = 0.5, so even t = 0 needs a warp.
       expect(await pan.draw(k)).toMatchObject({ frame: 24, unmoved: k === 60 && step === 1 })
       expect(events).toEqual(['draw', 'draw', 'transfer'])
       // Output 61 is a fractional pose of this same drawing. A source copy must bypass the warp.
-      const before = calls.length
+      writes.mockClear()
       expect(await pan.draw(61)).toMatchObject({ frame: 24, sourceOnly: true })
-      expect(calls.slice(before)).not.toContain(`  setPipeline ${columns}`)
+      expect(axes()).toEqual([0])
+      writes.mockRestore()
       expect(events.slice(-2)).toEqual(['draw', 'transfer'])
     } finally { painter.destroy() }
     expect(made.every((b) => b.destroyed)).toBe(true)

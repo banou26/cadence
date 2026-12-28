@@ -1167,7 +1167,7 @@ describe('the card on a made-up device', () => {
   it('waits until the first output reaching two pixels and reuses all tracks across a batch split', async () => {
     const costs = { ...fast(), 'follows 2+0': { rows: H, ms: 0 }, 'stuck 2+0': { rows: H, ms: 0 } }
     const { c, words } = await card(32, undefined, costs, false, false, true)
-    const move = pan([6, 1])
+    const move = pan([6, 5.5])
     report(words, 0, false, false, false)
     report(words, 1, true, false, false)
     await expect(c.batch([move(5), move(5.2)])).resolves.toHaveLength(2)
@@ -1189,12 +1189,12 @@ describe('the card on a made-up device', () => {
     await expect(c.batch([move(5.4)])).rejects.toThrow('follows')
     report(words, 0, true, true, true)
     await expect(c.batch([move(5.4)])).resolves.toHaveLength(1)
-    await expect(c.batch([pan([6, 1])(5.4)])).resolves.toHaveLength(1)
+    await expect(c.batch([pan([6, 5.5])(5.4)])).resolves.toHaveLength(1)
   })
 
   it('checks a small carry without testing for stuck or torn pixels below two pixels of motion', async () => {
     const { c, words } = await card(32, undefined, measured(), false, false, true)
-    const move = pan([5, 1])
+    const move = pan([5, 5])
     const shot = { ...move(5).shot, carry: AUTO_CARRY }
     const at = (t: number) => ({ ...move(t), shot })
     fillHold(words, 0)
@@ -1217,10 +1217,31 @@ describe('the card on a made-up device', () => {
     await expect(c.batch([at(5.2)])).rejects.toThrow('plane covered')
   })
 
+  it('shares strict matches until every track can reach two pixels, then keeps the complete comparison', async () => {
+    const { c, words } = await card(32, undefined, fast(), false, false, true)
+    const move = pan([6, 11])
+    report(words, 0, true, true, false)
+    words[DONE + 4] = H
+    await expect(c.batch([move(5.2)])).resolves.toHaveLength(1)
+    expect(c.stats.encoded.heldRows).toBeUndefined()
+    expect(c.stats.encoded.heldColumns).toBeUndefined()
+    report(words, 0, true, true, false)
+    await expect(c.batch([move(4.8)])).resolves.toHaveLength(1)
+    report(words, 0, true, true, true)
+    await expect(c.batch([move(5.4)])).resolves.toHaveLength(1)
+    expect(c.stats.encoded.heldRows).toBeGreaterThan(0)
+    const count = c.stats.encoded.follows
+    report(words, 0, true, true, false)
+    for (const t of [4.8, 5.2, 5.4]) await expect(c.batch([move(t)])).resolves.toHaveLength(1)
+    expect(c.stats.encoded.follows).toBe(count)
+    await expect(c.batch([move(6.2)])).rejects.toThrow('follows')
+  })
+
   it('checks a fast secondary track and never treats a missed pass as a zero measurement', async () => {
     const { c, words } = await card(32, undefined, fast(), false, false, true)
     const move = pan([1, 6])
-    report(words, 0, true, true, true)
+    report(words, 0, true, true, false)
+    words[DONE + 4] = H
     await expect(c.batch([move(5.4)])).resolves.toHaveLength(1)
     report(words, 0, true, false, false)
     await expect(c.batch([move(5.4)])).rejects.toThrow('stuck')

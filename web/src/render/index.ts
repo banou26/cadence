@@ -3,7 +3,7 @@
 
 import type { Gpu } from '../device.ts'
 import type { Weighted } from '../submit.ts'
-import type { Kept, Move, Plan } from './host.ts'
+import type { Kept, Move, Plan, Positions } from './host.ts'
 import type { Repair } from '../source/host.ts'
 
 import { compute, eachOf, moduleOf, oncePerDevice } from '../device.ts'
@@ -21,14 +21,14 @@ const layersOf = (size: Size) => largePicture(size) ? 2 * FAR + 1 : LAYERS
 export const MOVE_WORDS = 36
 const CANDIDATE_WORDS = 4 + 2 * MOVE_WORDS
 /** The plan's words up to those of a kept graphic (render.wgsl `beside`, `zone`), which only its own plans write. */
-const KEPT_AT = 8 + MOVE_WORDS + CANDIDATES * CANDIDATE_WORDS + READINGS * (8 + MOVE_WORDS)
+const READINGS_AT = 8 + MOVE_WORDS + CANDIDATES * CANDIDATE_WORDS
+const KEPT_AT = READINGS_AT + READINGS * (8 + MOVE_WORDS)
 const ZONE_AT = KEPT_AT + 2 * CANDIDATE_WORDS
 const PLAN_WORDS = ZONE_AT + 256
 // One sample position per column and row, followed by three words per side coordinate.
 const layoutOf = ({ width, height }: Size) => {
   const POSITIONS = width + height
-  const SIDES_AT = (READINGS + CANDIDATES) * POSITIONS
-  return { POSITIONS, SIDES_AT, POSITION_WORDS: SIDES_AT + 3 * POSITIONS }
+  return { POSITIONS, POSITION_WORDS: (READINGS + CANDIDATES + 3) * POSITIONS }
 }
 /** The border's judging (render.wgsl `tally`): 12 words, then 4 a frame's offset from n (25 of them) and side. */
 const TALLY_WORDS = 12 + 4 * 4 * 25
@@ -73,7 +73,7 @@ export const engineBytes = (source: Store, slots = SLOTS, size: Size = REFERENCE
   const store = source === 'i420' ? cellSize(size) : size
   const sized = (bytes: number) => Math.max(16, Math.ceil(bytes / 16) * 16)
   return store.width * store.height * layersOf(size) * (reference ? 8 : 4)
-    + sized(((reference ? 65536 : 256) + ZOOM_WORDS) * 4) + 80 + 5 * sized(W * H * 16) + sized(TALLY_WORDS * 4) + 6 * 16
+    + sized(((reference ? 65536 : 256) + ZOOM_WORDS) * 4) + 80 + (source === 'i420' ? 4 : 5) * sized(W * H * 16) + sized(TALLY_WORDS * 4) + 6 * 16
     + slots * sized((PLAN_WORDS + POSITION_WORDS) * 4)
 }
 
@@ -118,7 +118,7 @@ export const enginePipes = oncePerDevice(async (device, source: Store, size: Siz
 export const engine = async (g: Gpu, source: Store, table?: Float32Array, slots = SLOTS, size: Size = REFERENCE) => {
   const { device } = g
   const { width: W, height: H } = size
-  const { POSITIONS, SIDES_AT, POSITION_WORDS } = layoutOf(size)
+  const { POSITIONS, POSITION_WORDS } = layoutOf(size)
   const RING_GROUPS = Math.ceil(8 * Math.max(W, H) / 256)
   const reference = source !== 'tab'
   if (!Number.isInteger(slots) || slots < 1) throw new Error(`render: ${slots} plan slots`)
@@ -144,7 +144,10 @@ export const engine = async (g: Gpu, source: Store, table?: Float32Array, slots 
   device.queue.writeBuffer(tableBuffer, values.byteLength, weights)
   const colour = buffer(80, UNIFORM | COPY_DST)
   const picture = () => buffer(W * H * 16)
-  const P = picture(), tmp = picture(), movedBuffer = picture(), sideV = picture(), sideN = picture()
+  // On display the temporary filter and graphic labels are finished before
+  // filling any border. The full engine keeps the border for diagnostic reads.
+  const P = picture(), tmp = picture(), movedBuffer = picture()
+  const sideV = source === 'i420' ? tmp : picture(), sideN = picture()
   const dummies = Array.from({ length: 6 }, () => buffer(16))
   // `job`: the last job written into the slot, so that a job sees at its encoding whether its plan is still there
   const plans = Array.from({ length: slots }, () => ({ plan: buffer((PLAN_WORDS + POSITION_WORDS) * 4), job: 0, groups: new Map<string, GPUBindGroup>() }))
@@ -152,7 +155,7 @@ export const engine = async (g: Gpu, source: Store, table?: Float32Array, slots 
   const positions = new Float32Array(POSITION_WORDS)
   let slot = 0, jobs = 0
   // (in the order the player's engine has always destroyed them: tests/render/calls.test.ts holds it)
-  const owned = [tableBuffer, colour, P, tmp, movedBuffer, sideV, sideN, tally, ...dummies, ...plans.map((x) => x.plan)]
+  const owned = [tableBuffer, colour, P, tmp, movedBuffer, ...(sideV === tmp ? [] : [sideV]), sideN, tally, ...dummies, ...plans.map((x) => x.plan)]
   const bytes = width * height * layers * per + owned.reduce((sum, b) => sum + b.size, 0)
   let destroyed = false
   const alive = () => {
@@ -209,14 +212,26 @@ export const engine = async (g: Gpu, source: Store, table?: Float32Array, slots 
     return layer
   }
 
+  /** Whether the lead's move of an output is no move at all: P is then the moved picture. */
+  const still = (plan: Plan) => plan.lead.translation && plan.lead.x.whole && plan.lead.y.whole && plan.lead.x.base === 0 && plan.lead.y.base === 0
+
+  // Only the compact display finishes a shift at the point of use. The checks
+  // read a complete moved buffer and a graphic must be repaired before display.
+  const finalAxis = (p: Plan) => source === 'i420' && !p.kept && p.lead.translation && !still(p)
+    ? p.lead.x.whole ? 4 : 2
+    : 0
+  const pictureOf = (p: Plan) => still(p) || (finalAxis(p) !== 0 && (p.lead.x.whole || p.lead.y.whole)) ? P : movedBuffer
+
   /** The plan's words, into the next slot; `n` the frame whose layer is `plan.layer`. A plan's frames are its shot's,
    * the store's are `base` + those. */
-  const writePlan = (n: number, plan?: Plan, tau = 0, base = 0, reach = 0, upload: 'complete' | 'border' | 'lead' = 'complete', kept = plan?.kept) => {
+  const writePlan = (n: number, plan?: Plan, tau = 0, base = 0, reach = 0, leadOnly = false, kept = plan?.kept) => {
     alive()
     const s = plans[slot]!
     slot = (slot + 1) % slots
     s.job = ++jobs
-    const words = new ArrayBuffer((kept ? PLAN_WORDS : upload === 'lead' ? 8 + MOVE_WORDS : KEPT_AT) * 4)
+    if (plan && (plan.candidates.length > CANDIDATES || plan.readings.length > READINGS)) throw new Error('render: too many candidates or readings')
+    const count = kept ? PLAN_WORDS : !plan ? 4 : leadOnly ? 8 + MOVE_WORDS : READINGS_AT + plan.readings.length * (8 + MOVE_WORDS)
+    const words = new ArrayBuffer(count * 4)
     const u = new Uint32Array(words), f = new Float32Array(words), i = new Int32Array(words)
     f[0] = 0
     f[1] = tau
@@ -231,57 +246,53 @@ export const engine = async (g: Gpu, source: Store, table?: Float32Array, slots 
     })
     if (kept) u.set(kept.zone, ZONE_AT)
     if (plan) {
-      if (plan.candidates.length > CANDIDATES || plan.readings.length > READINGS) throw new Error('render: too many candidates or readings')
+      u[6] = finalAxis(plan)
       u[4] = plan.candidates.length
       u[5] = plan.readings.length
       writeMove(u, f, i, 8, plan.lead, plan.rect, plan.inner, plan.own | (plan.measureEdge ? 16 : 0) | reach)
-      if (upload === 'lead') {
+      if (leadOnly) {
         device.queue.writeBuffer(s.plan, 0, words)
         return { plan: s.plan, slot: s, job: s.job }
       }
-      let anyCandidatePos = false
+      // Only separable moves read a table. Repeated identity readings share one.
+      const offsets = new Map<Positions, number>()
+      let end = 0
+      const append = (p: Positions) => {
+        const at = offsets.get(p)
+        if (at !== undefined) return at
+        const start = end
+        positions.set(p.xs, start)
+        positions.set(p.ys, start + W)
+        offsets.set(p, start)
+        end += POSITIONS
+        return start
+      }
       plan.candidates.forEach((c, k) => {
         const at = 8 + MOVE_WORDS + k * CANDIDATE_WORDS
         u[at] = layerOf(base + c.m)
         i[at + 1] = c.m - plan.n
         u[at + 2] = c.positions ? 1 : 0
-        u[at + 3] = (READINGS + k) * POSITIONS
+        if (c.positions) u[at + 3] = append(c.positions)
         writeMove(u, f, i, at + 4, c.move, c.rect)
         writeMove(u, f, i, at + 4 + MOVE_WORDS, c.judge, c.reach)
-        if (c.positions) {
-          anyCandidatePos = true
-          const p = c.positions, o = (READINGS + k) * POSITIONS
-          positions.set(p.xs, o)
-          positions.set(p.ys, o + W)
-        }
       })
-      if (plan.sides) {
-        u[6] = 1
-        u[7] = SIDES_AT
-        positions.set(plan.sides.x, SIDES_AT)
-        positions.set(plan.sides.y, SIDES_AT + 3 * W)
-      }
-      let anyReadingPos = false
       plan.readings.forEach((r, k) => {
-        const at = 8 + MOVE_WORDS + CANDIDATES * CANDIDATE_WORDS + k * (8 + MOVE_WORDS)
+        const at = READINGS_AT + k * (8 + MOVE_WORDS)
         u[at] = layerOf(base + r.frame)
         u[at + 1] = r.kind === 'own' ? 0 : r.kind === 'stands' ? 1 : 2
         u[at + 2] = r.frame === plan.n && r.track === plan.leadTrack ? 1 : 0
         u[at + 3] = r.positions ? 1 : 0
-        u[at + 4] = k * POSITIONS
+        if (r.positions) u[at + 4] = append(r.positions)
         writeMove(u, f, i, at + 8, r.move)
-        if (r.positions) {
-          anyReadingPos = true
-          const p = r.positions
-          positions.set(p.xs, k * POSITIONS)
-          positions.set(p.ys, k * POSITIONS + W)
-        }
       })
-      if (upload === 'complete' || anyReadingPos) device.queue.writeBuffer(s.plan, PLAN_WORDS * 4, positions, 0, plan.readings.length * POSITIONS)
-      if (plan.candidates.length && (upload === 'complete' || anyCandidatePos)) {
-        device.queue.writeBuffer(s.plan, (PLAN_WORDS + READINGS * POSITIONS) * 4, positions, READINGS * POSITIONS, plan.candidates.length * POSITIONS)
+      if (plan.sides) {
+        u[6]! |= 1
+        u[7] = end
+        positions.set(plan.sides.x, end)
+        positions.set(plan.sides.y, end + 3 * W)
+        end += 3 * POSITIONS
       }
-      if (plan.sides) device.queue.writeBuffer(s.plan, (PLAN_WORDS + SIDES_AT) * 4, positions, SIDES_AT, 3 * (W + H))
+      if (end) device.queue.writeBuffer(s.plan, PLAN_WORDS * 4, positions, 0, end)
     }
     device.queue.writeBuffer(s.plan, 0, words)
     return { plan: s.plan, slot: s, job: s.job }
@@ -324,7 +335,7 @@ export const engine = async (g: Gpu, source: Store, table?: Float32Array, slots 
   /** The working values of frame n into P: once a source frame. The border's judging starts afresh with it (a frame's
    * judging holds for every output of frame n, render.wgsl), and so do the marks of a graphic that keeps its place. */
   const prepare = (n: number, base = 0, kept?: Kept): Weighted => {
-    const s = writePlan(n, undefined, 0, base, 0, 'complete', kept)
+    const s = writePlan(n, undefined, 0, base, 0, false, kept)
     const buffers = bindingsFor(s, source === 'i420')
     const bindGroup = buffers('prepare', { dst: P })
     const clear = buffers('clear', { out: tally })
@@ -336,9 +347,6 @@ export const engine = async (g: Gpu, source: Store, table?: Float32Array, slots 
       if (marks) for (const entry of ['compare', 'label'] as const) run(pass, entry, marks, frame16)
     }
   }
-
-  /** Whether the lead's move of an output is no move at all: P is then the moved picture. */
-  const still = (plan: Plan) => plan.lead.translation && plan.lead.x.whole && plan.lead.y.whole && plan.lead.x.base === 0 && plan.lead.y.base === 0
 
   /** One moved output (P must hold frame plan.n), its codes into `target` (W x H words). */
   const output = (plan: Plan, tau: number, target: GPUBuffer, base = 0): Weighted => outputOn(plan, tau, target, base).job
@@ -365,16 +373,17 @@ export const engine = async (g: Gpu, source: Store, table?: Float32Array, slots 
       for (const c of plan.candidates) layerOf(base + c.m)
       for (const r of plan.readings) layerOf(base + r.frame)
     }
-    const s = writePlan(plan.n, plan, tau, base, address, packed ? 'complete' : borderCount ? 'border' : 'lead')
+    const s = writePlan(plan.n, plan, tau, base, address, !packed && borderCount === 0)
     // Only direct display has fixed bindings per slot. A recording can supply different targets or reach tables.
     const buffers = bindingsFor(s, target === 'display' && !reach)
     const passes: [Entry, GPUBindGroup, [number, number?]][] = []
-    let moved = movedBuffer
-    if (!plan.lead.translation) passes.push(['zoom', buffers('move', { src: P, dst: movedBuffer }), frame16])
-    else if (still(plan)) moved = P
-    else if (!packed && plan.lead.y.whole && plan.lead.y.base === 0) passes.push(['columns', buffers('move', { src: P, dst: movedBuffer }), frame16])
-    else if (!packed && plan.lead.x.whole && plan.lead.x.base === 0) passes.push(['rows', buffers('move', { src: P, dst: movedBuffer }), frame16])
-    else passes.push(['rows', buffers('rows', { src: P, dst: tmp }), frame16], ['columns', buffers('columns', { src: tmp, dst: movedBuffer }), frame16])
+    const moved = pictureOf(plan)
+    if (moved !== P) {
+      if (!plan.lead.translation) passes.push(['zoom', buffers('move', { src: P, dst: movedBuffer }), frame16])
+      else if (finalAxis(plan) || (!packed && plan.lead.x.whole && plan.lead.x.base === 0)) passes.push(['rows', buffers('move', { src: P, dst: movedBuffer }), frame16])
+      else if (!packed && plan.lead.y.whole && plan.lead.y.base === 0) passes.push(['columns', buffers('move', { src: P, dst: movedBuffer }), frame16])
+      else passes.push(['rows', buffers('rows', { src: P, dst: tmp }), frame16], ['columns', buffers('columns', { src: tmp, dst: movedBuffer }), frame16])
+    }
     if (borderCount) {
       // (the judging is held in the `out` binding, which the border's passes do not write otherwise)
       const b = buffers(moved === P ? 'stillBorder' : 'border', { src: reach?.buffer, moved, v: sideV, n: sideN, out: tally })
@@ -394,10 +403,11 @@ export const engine = async (g: Gpu, source: Store, table?: Float32Array, slots 
       current(s)
       for (const [entry, b, groups] of passes) run(pass, entry, b, groups)
     }, 1]
-    return { job, plan: s.plan, current: () => current(s), moved, compute: passes.length > 0 }
+    return { job, plan: s.plan, current: () => current(s), moved, compute: passes.length > 0 || finalAxis(plan) !== 0 }
   }
 
-  /** Leave the picture and its border on the card for direct display. A prepared whole instant needs no compute pass. */
+  /** Supply the final axis input and guarded border for the canvas. Only an
+   * unmoved drawing with no border work is eligible for direct entry. */
   const outputDirect = (plan: Plan, tau: number, base = 0) => {
     const o = outputOn(plan, tau, 'display', base)
     return { ...o, job: o.compute ? o.job : undefined, colour, sideN }
@@ -406,7 +416,7 @@ export const engine = async (g: Gpu, source: Store, table?: Float32Array, slots 
   /** The written picture after a packed or display output, as uint16 into `target` (W x H x 2 words). */
   const u16 = (plan: Plan, target: GPUBuffer, base = 0): Weighted => {
     const s = writePlan(plan.n, plan, 0, base)
-    const moved = still(plan) ? P : movedBuffer
+    const moved = pictureOf(plan)
     const b = group(s, { moved, v: sideV, n: sideN, out: target })
     return (pass) => {
       current(s)
@@ -437,9 +447,9 @@ export const engine = async (g: Gpu, source: Store, table?: Float32Array, slots 
     /** What the gate's passes and the tests read of the output just made: the border's side buffers (v and flags, then
      * near or what is written), the moved picture (P itself when the lead does not move: `movedOf`), P (frame n's
      * working values), the border's judging, and the store (frame m in layer `layerOf(m)`); `table` and `colour`, what
-     * texel() reads a frame through. */
+     * texel() reads a frame through. For compact display, movedOf supplies the input of the final axis. */
     sides: { v: sideV, n: sideN, moved: movedBuffer, tmp, P, tally, store: view, table: tableBuffer, colour, unit16 },
-    movedOf: (plan: Plan) => (still(plan) ? P : movedBuffer),
+    movedOf: pictureOf,
     layerOf, buffer, source, bytes, slots,
   }
 }

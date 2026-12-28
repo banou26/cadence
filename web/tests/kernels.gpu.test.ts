@@ -111,6 +111,7 @@ const PLANTS: Record<string, { kernel: Kernel } & Plant> = {
   // (pin1, step 5) pairs.wgsl, identity.wgsl and interval.wgsl, and the twins in arithmetic.wgsl
   'pairs-quotient': { kernel: 'pairs', file: 'pairs.wgsl', from: 'divCR(pmul(r, r, z), padd(1.0, pmul(q, q, z), z), z)', to: '(pmul(r, r, z) / padd(1.0, pmul(q, q, z), z))' },
   'pairs-energy-fused': { kernel: 'pairs', file: 'pairs.wgsl', from: 'divCR(pmul(r, r, z), padd(1.0, pmul(q, q, z), z), z)', to: 'divCR(pmul(r, r, z), fma(q, q, 1.0), z)' },
+  'pairs-interior-mean': { kernel: 'pairs', file: 'pairs.wgsl', from: 'divOdd(s.x, 9u)', to: 'divOdd(s.x, 8u)' },
   'pairs-mean': { kernel: 'pairs', file: 'pairs.wgsl', from: 'divOdd(s.x, h * select(3u, 2u, left))', to: '(s.x / f32(h * select(3u, 2u, left)))' },
   'pairs-order': {
     kernel: 'pairs', file: 'pairs.wgsl',

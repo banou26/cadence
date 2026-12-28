@@ -1803,6 +1803,13 @@ The scanner reads the original colour planes, checks cuts and accumulates up to 
 luma plus the current scan batch. It releases luma that no later window needs before linking in float32.
 The linking pass gives up its buffers before judging the outputs.
 The order samples each track but the lead once, on the reference's frames.
+In the banded camera solve all four corners have the same coefficients.
+Apply each Givens rotation to four right sides in the original order.
+Keep the full band and all intervening zeros during back substitution
+to preserve the sign of zero. Report row and rotation counts in the
+original four systems. In a 3 by 3 mean the nine interior samples use
+the constant divisor nine. Count the samples on edges and corners.
+
 A chain with no hold is rigid as soon as it meets the support threshold.
 Check all its projected matrices, including those from the other tracks.
 Skip the ownership counts only for that chain in ordinary playback.

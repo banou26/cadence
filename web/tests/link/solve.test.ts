@@ -690,6 +690,15 @@ const dense = (measures: { n: number, e: number, m: number[], w: number }[], run
 }
 
 describe('the tracks\' host', () => {
+  it('factors once for all corners and preserves signed zeros across the band', () => {
+    const guess = [CORNERS.flat(), CORNERS.flat(), CORNERS.flat()]
+    const terms = ([[0, 1], [0, 2], [1, 2]] as const).map(([n, e]) => ({ n, e, m: S(1, -0, e === 1 ? -0 : 0, -0), w: 1 }))
+    using root = vi.spyOn(Math, 'sqrt')
+    const result = banded(terms, [0, 1, 2], guess)
+    expect(result).toEqual({ rows: 24, rotations: 16, x: [...Array(15).fill(0), -0] })
+    expect(root).toHaveBeenCalledTimes(4)
+  })
+
   it('the banded least squares is the dense one on a made-up chain of runs with baselines up to 4', () => {
     let seed = 3
     const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648 - 0.5 }

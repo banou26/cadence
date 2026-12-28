@@ -89,24 +89,23 @@ export type Measure = { n: number, e: number, m: Matrix, w: number }
  * runs 1.. (8 each) and the rotations' count. */
 export const banded = (measures: Measure[], run: number[], guess: number[][]) => {
   const runs = guess.length, cols = 8 * (runs - 1)
-  // the rows as (columns, values) and the right side, made as numpy's rows @ guess and rhs make them
-  type Row = { at: number[], v: number[], b: number }
+  // Each equation couples one corner only to itself. All four corners
+  // have the same coefficients and pivots, in the same stable row order.
+  type Row = { at: number[], v: number[], b: number[] }
   const rows: Row[] = []
   for (const { n, e, m, w } of measures) {
     const rn = run[n]!, re = run[e]!
-    for (let k = 0; k < 4; k++) {
-      for (let c = 0; c < 2; c++) {
-        // the full row: +w at (re, 2k + c), -w a[c][c'] at (rn, 2k + c')
-        const full = [[8 * re + 2 * k + c, w], [8 * rn + 2 * k, -w * m[3 * c]!], [8 * rn + 2 * k + 1, -w * m[3 * c + 1]!]] as const
-        // rows @ guess in column order (zeros add nothing)
-        const terms = [...full].sort((x, y) => x[0] - y[0])
-        let dot = 0
-        for (const [col, val] of terms) dot += val * guess[Math.floor(col / 8)]![col % 8]!
-        const b = w * m[3 * c + 2]! - dot
-        const at: number[] = [], v: number[] = []
-        for (const [col, val] of terms) if (col >= 8 && val !== 0) { at.push(col - 8); v.push(val) }
-        rows.push({ at, v, b })
+    for (let c = 0; c < 2; c++) {
+      const terms = [[8 * re + c, w], [8 * rn, -w * m[3 * c]!], [8 * rn + 1, -w * m[3 * c + 1]!]] as [number, number][]
+      terms.sort((x, y) => x[0] - y[0])
+      const at: number[] = [], v: number[] = [], b = [0, 0, 0, 0]
+      for (const [col, val] of terms) {
+        const g = guess[Math.floor(col / 8)]!
+        for (let k = 0; k < 4; k++) b[k]! += val * g[2 * k + col % 8]!
+        if (col >= 8 && val !== 0) { at.push(col - 8); v.push(val) }
       }
+      for (let k = 0; k < 4; k++) b[k] = w * m[3 * c + 2]! - b[k]!
+      rows.push({ at, v, b })
     }
   }
   rows.sort((x, y) => (x.at[0] ?? Infinity) - (y.at[0] ?? Infinity))
@@ -121,7 +120,7 @@ export const banded = (measures: Measure[], run: number[], guess: number[][]) =>
     if (!r.at.length) continue
     const first = r.at[0]!
     r.at.forEach((c, i) => { v[c] = v[c]! + r.v[i]! })
-    let b = r.b
+    const b = r.b
     let j = first
     for (; j < cols; j++) {
       if (v[j] === 0) {
@@ -136,7 +135,7 @@ export const banded = (measures: Measure[], run: number[], guess: number[][]) =>
         const own = new Float64Array(band)
         for (let k = 0; k < band; k++) { own[k] = v[j + k]!; v[j + k] = 0 }
         R[j] = own
-        rhs[j] = b
+        for (let k = 0; k < 4; k++) rhs[j + 2 * k] = b[k]!
         break
       }
       const p = row[0]!, q = v[j]!
@@ -150,22 +149,26 @@ export const banded = (measures: Measure[], run: number[], guess: number[][]) =>
         v[j + k] = -s * x + c * y
       }
       v[j] = 0
-      const rb = rhs[j]!
-      rhs[j] = c * rb + s * b
-      b = -s * rb + c * b
-      rotations++
+      for (let k = 0; k < 4; k++) {
+        const rb = rhs[j + 2 * k]!
+        rhs[j + 2 * k] = c * rb + s * b[k]!
+        b[k] = -s * rb + c * b[k]!
+      }
+      rotations += 4
     }
     v.fill(0, first, Math.min(cols + band, j + band))
   }
   const x = new Float64Array(cols)
   for (let j = cols - 1; j >= 0; j--) {
-    const row = R[j]
+    // Each corner uses the first corner's row. Keep all intervening
+    // zero columns in the solve because subtracting a signed zero can change a zero result.
+    const row = R[j & ~6]
     if (!row || row[0] === 0) { x[j] = 0; continue }
     let s = rhs[j]!
     for (let k = 1; k < band && j + k < cols; k++) s -= row[k]! * x[j + k]!
     x[j] = s / row[0]!
   }
-  return { x: Array.from(x), rotations, rows: rows.length }
+  return { x: Array.from(x), rotations, rows: 4 * rows.length }
 }
 
 /** tracks._misses: the median over the inner knots of the largest corner distance (track coordinates) from the knot
@@ -512,8 +515,10 @@ const solveMotions = async <R>(ops: TrackOps<R>, mo: Motions<R>): Promise<Solved
     }
   }
   const aligned = new Set<number>()
+  const inverses: Matrix[] = []
+  const back = (k: number) => (inverses[k] ??= inverse(chained[k]!))
   if (todo.length) {
-    const init = todo.map(([k, e]) => mul(chained[e]!, inverse(chained[k]!)))
+    const init = todo.map(([k, e]) => mul(chained[e]!, back(k)))
     const found = await ops.measure(todo.map(([k, e], i) => ({ q: k, span: e - k, init: init[i]!, region: regions.get(k)! })), model)
     todo.forEach(([k, e], i) => {
       if (!agrees(found[i]!, init[i]!)) return
@@ -522,7 +527,7 @@ const solveMotions = async <R>(ops: TrackOps<R>, mo: Motions<R>): Promise<Solved
     })
   }
   const runs = run.at(-1)! + 1
-  const guess = Array.from({ length: runs }, (_, r) => toTrack(inverse(chained[run.indexOf(r)]!), CORNERS).flat())
+  const guess = Array.from({ length: runs }, (_, r) => toTrack(back(run.indexOf(r)), CORNERS).flat())
   const { x: corr } = banded(measures, run, guess)
   const x = guess.map((g, r) => (r ? g.map((v, j) => v + corr[8 * (r - 1) + j]!) : [...g]))
   const byRun = x.map((c) => project(fromCorners(CORNERS, [[c[0]!, c[1]!], [c[2]!, c[3]!], [c[4]!, c[5]!], [c[6]!, c[7]!]]), model))
@@ -851,7 +856,7 @@ export const estimateOf = async <R>(
 ) => {
   const same = (a: Kept<R>, b: Kept<R>) => alike(a.matrices, b.matrices) && (!mayJoin || mayJoin(a.track, b.track))
   const kept: Kept<R>[] = []
-  const over = () => kept.filter((b, j) => !kept.slice(0, j).some((a) => same(a, b))).length > most
+  const over = () => kept.length > most && kept.filter((b, j) => !kept.slice(0, j).some((a) => same(a, b))).length > most
   for (const [i, chain] of merged.entries()) {
     if (!(rigid[i]!.support >= REF.SUPPORT && rigid[i]!.rigid)) continue
     const r = await keptOf(ops, pairs, chain, stride, n, kept.map((k) => k.matrices), rigid[i]!.support)

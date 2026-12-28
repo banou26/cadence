@@ -93,6 +93,12 @@ fn prepare(g: vec3u, mean: bool) {
   aroundB[i + 1u] = ranges.y;
   if (mean) {
     let h = last - first + 1u;
+    // Only the outer rows and columns need a variable divisor.
+    if (h == 3u && !left && !right) {
+      aroundB[W * H + i] = bitcast<u32>(divOdd(s.x, 9u));
+      aroundB[W * H + i + 1u] = bitcast<u32>(divOdd(s.y, 9u));
+      return;
+    }
     aroundB[W * H + i] = bitcast<u32>(divOdd(s.x, h * select(3u, 2u, left)));
     aroundB[W * H + i + 1u] = bitcast<u32>(divOdd(s.y, h * select(3u, 2u, right)));
   }

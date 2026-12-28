@@ -13570,3 +13570,18 @@ page still delivered messages at 66 to 67 Hz. The dedicated decoders
 already ran without these timers. For a fixed group including a predecessor
 a following group of 240 packets was sent to a worker and never used.
 Keep the 72 requested packets in that case.
+
+## One factorization for all camera corners, 29 December 2026
+
+The four copies of the same coefficient matrix now share the pivots and
+rotations. The 122 recorded systems took 152 instead of 674 ms in Node
+26, medians of nine pairs after three warm-ups. Compacting the columns
+changed the sign of 87 zero answers in 5000 synthetic systems. Keeping
+the original zeros preserved every bit in 1182160 corrections across
+13000 synthetic systems, with the row and rotation counts unchanged.
+
+In the pair search the interior means all have nine samples. On a
+Radeon 890M the existing rounded division with a literal nine reduced
+preparation of the neighbourhood from 0.61 to 0.64 ms to 0.48 to
+0.51 ms across four candidate counts. It won 146 of 148 pairs in
+that pass. The larger sequence of passes had no clear timing gain.

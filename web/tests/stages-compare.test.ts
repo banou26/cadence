@@ -62,14 +62,24 @@ describe('two folders of records', () => {
     expect(compareFolders(A, B).rows[0]!.first).toBe('decision')
   })
 
-  it('leaves out how a dropped follow went and what a weak chain was asked, and nothing else', () => {
-    const chains = (steps: number[], keptSteps = [1, 2]) => stage(1, 'chains', { follows: [{ p0: 1, k0: 2, kept: false, steps, ends: { forward: steps.length ? 'still' : 'short' } }, { p0: 3, k0: 1, kept: true, steps: keptSteps }], kept: [7] })
+  it('holds a dropped follow to the steps that both sides took, and leaves out what a weak chain was asked', () => {
+    const on = [{ step: 1, q: 5, vote: [0.5] }, { step: 1, q: 6, vote: [0.75] }], back = [{ step: -1, q: 3, vote: [0.25] }]
+    const dropped = (steps: object[], picks = [4]) => ({ p0: 1, k0: 2, kept: false, chain: { picks }, steps, ends: { forward: steps.length } })
+    const chains = (follow: object, kept = on) => stage(1, 'chains', { follows: [follow, { p0: 3, k0: 1, kept: true, chain: { picks: [7] }, steps: kept }], kept: [7] })
     const rigid = (weak: unknown, strong = true) => stage(2, 'rigid', [{ support: 0.0004, ...weak as object }, { support: 0.0005, rigid: strong, owned: [1] }])
-    const against = (b: ReturnType<typeof stage>[]) => compareFolders(new Map([['s', record('s', [chains([4, 5]), rigid({ rigid: true, owned: [1] })])]]), new Map([['s', record('s', b)]]), ['chains', 'rigid'])
-    const less = against([chains([]), rigid({ rigid: false, owned: [] })])
-    expect([less.failed, less.rows[0]!.first]).toEqual([[], 'none'])
-    expect(against([chains([], [1]), rigid({})]).failed).toEqual(['s: chains differs'])
-    expect(against([chains([]), rigid({}, false)]).failed).toEqual(['s: rigid differs'])
+    const against = (b: ReturnType<typeof stage>[]) => {
+      const { failed, rows } = compareFolders(new Map([['s', record('s', [chains(dropped([...on, ...back])), rigid({ rigid: true, owned: [1] })])]]), new Map([['s', record('s', b)]]), ['chains', 'rigid'])
+      return [failed.join(), rows[0]!.first, rows[0]!.how]
+    }
+    for (const steps of [[], back, on, [on[0]!, ...back], [...on, ...back, { step: -1, q: 2, vote: [1] }]]) expect(against([chains(dropped(steps)), rigid({})])).toEqual(['', 'none', ''])
+    const apart = (b: ReturnType<typeof stage>) => against([b, rigid({})])
+    expect(apart(chains(dropped([{ ...on[0]!, vote: [0.5000001] }])))).toEqual(['s: chains differs', 'chains', expect.stringContaining('.vote[0]: 0.5 against 0.5000001')])
+    expect(apart(chains(dropped([{ ...back[0]!, q: 4 }])))[0]).toBe('s: chains differs')
+    expect(apart(chains(dropped(on, [4, 5])))[0]).toBe('s: chains differs')
+    expect(apart(chains({ ...dropped(on), k0: 3 }))[0]).toBe('s: chains differs')
+    expect(apart(chains({ ...dropped(on), kept: true }))[0]).toBe('s: chains differs')
+    expect(apart(chains(dropped(on), on.slice(1)))[0]).toBe('s: chains differs')
+    expect(against([chains(dropped([])), rigid({}, false)])[0]).toBe('s: rigid differs')
   })
 
   it('gates on a named stage, and only on it', () => {

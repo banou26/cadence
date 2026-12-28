@@ -42,17 +42,33 @@ export const stagesOf = (r: ShotRecord) => {
 }
 
 type Named = ReturnType<typeof stagesOf>[number]
-/** What no verdict reads, and one build may measure less of than another: how a dropped follow went, and whether a chain
- * too weak to be solved is rigid. It counts for nothing here. */
-const UNREAD: Record<string, (text: string) => string> = {
-  chains: (text) => {
-    const v = JSON.parse(text) as { follows: { kept: boolean, [more: string]: unknown }[] }
-    return JSON.stringify({ ...v, follows: v.follows.map((f) => (f.kept ? f : { p0: f.p0, k0: f.k0, kept: false })) })
-  },
-  rigid: (text) => JSON.stringify((JSON.parse(text) as { support: number }[]).map((c) => (c.support < REF.WEAK ? { support: c.support } : c))),
+type Follow = { p0: number, k0: number, kept: boolean, chain: { picks: unknown }, steps: { step: number }[] }
+/** What a build may measure less of than another, since no verdict reads it: a dropped follow may end sooner each way, but
+ * goes the same way until then, and whether a chain too weak to be solved is rigid counts for nothing. */
+const LESS: Record<string, (x: never, y: never) => unknown> = {
+  chains: (x: { follows: Follow[] }, y: { follows: Follow[] }) => ({ ...x, follows: x.follows.map((f, i) => {
+    const other = y.follows[i]
+    if (f.kept || !other || other.kept) return f
+    const steps = [-1, 1].map((way) => {
+      const of = ({ steps }: Follow) => steps.filter((s) => s.step === way)
+      return of(f).slice(0, of(other).length)
+    })
+    return { p0: f.p0, k0: f.k0, picks: f.chain.picks, steps }
+  }) }),
+  rigid: (x: { support: number }[]) => x.map((c) => (c.support < REF.WEAK ? { support: c.support } : c)),
 }
-const readOf = (s: Named) => UNREAD[s.name]?.(s.text) ?? s.text
-const agree = (a: Named, b: Named) => a.hash === b.hash || (a.name in UNREAD && readOf(a) === readOf(b))
+/** Two texts of a stage, as far as both have to say the same. */
+const bothOf = (a: Named, b: Named): [string, string] => {
+  const of = LESS[a.name]
+  if (!of) return [a.text, b.text]
+  const x = JSON.parse(a.text) as never, y = JSON.parse(b.text) as never
+  return [JSON.stringify(of(x, y)), JSON.stringify(of(y, x))]
+}
+const agree = (a: Named, b: Named) => {
+  if (a.hash === b.hash) return true
+  const [x, y] = bothOf(a, b)
+  return a.name in LESS && x === y
+}
 
 const short = (x: unknown) => {
   const t = JSON.stringify(x)
@@ -135,7 +151,7 @@ export const compareShot = (a: ShotRecord, b: ShotRecord, require: string[] = []
       if (DIAGNOSTIC.has(s.name)) continue
       const o = kb.get(s.key)
       if (!o) { first = s.key; how = 'only in A'; break }
-      if (!agree(s, o)) { first = s.key; how = describe(readOf(s), readOf(o)); break }
+      if (!agree(s, o)) { first = s.key; how = describe(...bothOf(s, o)); break }
     }
     if (first === 'none') {
       const extra = sb.find((s) => !DIAGNOSTIC.has(s.name) && !sa.some((x) => x.key === s.key))

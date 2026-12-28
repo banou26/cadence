@@ -1485,6 +1485,10 @@ that request colour.
 The live scout defers its luma stillness pipelines and allocations.
 It uses the RGB check before conversion. Only a request for the separate
 luma test may require those additional resources.
+On one device the native cut detector and motion search use the same
+Fourier pipelines for matching lengths. Window means use the dimensions
+of the batch. The native cut detector needs neither RGBA input program
+nor its conversion table. Keep the motion and zoom programs available.
 
 A live cut scan reads the decision without collecting GPU timestamps. In live motion
 search, the initial frame levels, window transforms and scale search stages

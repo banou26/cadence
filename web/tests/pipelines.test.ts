@@ -10,6 +10,7 @@ import { tracksOn } from '../src/link/tracks.ts'
 import { engine } from '../src/render/index.ts'
 import { scout } from '../src/scout/index.ts'
 import { seedsOn } from '../src/seeds/index.ts'
+import { transformPipes } from '../src/seeds/transform.ts'
 import { units16 } from '../src/source/host.ts'
 import { measureOn } from '../src/stream/measure.ts'
 import { recorder } from './render/recorder.ts'
@@ -59,6 +60,7 @@ const chains = (r: Slow, frame = storage(r.device, 16)) => cardOn(r.g, [frame, f
 
 const searching: Stage[] = [
   { name: 'cuts', count: 17, fails: ['cuts cells', 'cuts cols 135'], ready: async (r) => () => cutsOn(r.g) },
+  { name: 'native cuts', count: 15, fails: ['cuts two', 'cuts zoomed'], ready: async (r) => () => cutsOn(r.g, false, 'planes') },
   { name: 'scout', count: 6, fails: ['count', 'bound'], ready: async (r) => () => scout(r.g) },
   { name: 'seeds', count: 44, fails: ['cols 540', 'ranks'], ready: async (r) => () => seedsOn(r.g) },
 ]
@@ -115,9 +117,25 @@ it.for(judging)('a live shot finds the pipelines of $name made ahead', async ({ 
   expect(await r.rounds(start())).toEqual([])
 })
 
-it('can start a live scan without any luma stillness pipelines', async () => {
+it('shares the five existing cut transforms with motion search on the same device', async () => {
   const r = slowCard()
-  for (const name of ['count', 'samples', 'choose', 'histogram']) r.failing.add(name)
+  const compile = vi.spyOn(r.device, 'createComputePipelineAsync')
+  const cuts = await done(r, cutsOn(r.g, false, 'planes'))
+  const created = new Map(compile.mock.calls.map(([d], i) => [d.label, compile.mock.results[i]!.value]))
+  const transform = await done(r, transformPipes(r.device))
+  expect(transform.windowMeans).toBe(await created.get('cuts windowMeans 240'))
+  expect(transform.rowsForward[240]).toBe(await created.get('cuts rowsForward 240'))
+  expect(transform.rowsInverse[240]).toBe(await created.get('cuts rowsInverse 240'))
+  expect(transform.cols[135]).toBe(await created.get('cuts cols 135'))
+  expect(transform.crossCols[135]).toBe(await created.get('cuts crossCols 135'))
+  expect(transform.cols[540]).not.toBe(transform.cols[135])
+  expect(transform.rowsForward[480]).not.toBe(transform.rowsForward[240])
+  cuts.destroy()
+})
+
+it('can start a live scan without the RGBA inputs or luma stillness pipelines', async () => {
+  const r = slowCard()
+  for (const name of ['cuts smallFull', 'cuts smallRgba', 'count', 'samples', 'choose', 'histogram']) r.failing.add(name)
   const source = { track: { config: { codec: 'avc1.640028' } } }
   const scan = await done(r, measureOn(r.g, source as never, {
     active: () => true, yield: () => undefined, decision: () => {}, head: () => { throw new Error('no clock') },

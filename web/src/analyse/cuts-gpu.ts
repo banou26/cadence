@@ -17,10 +17,9 @@ import { mapAsync, onSubmittedWorkDone } from '@banou/ponyfill/webgpu'
 import { allOf, bind, pipeline, storage, uniform } from '../device.ts'
 import { stamps } from '../pace.ts'
 import { hann } from '../seeds/host.ts'
-import { linePairs, permutation, spectrumBytes, twiddles } from '../seeds/transform.ts'
+import { fftPipe, linePairs, permutation, spectrumBytes, twiddles } from '../seeds/transform.ts'
 import { repairMatrix, UNIT } from '../source/host.ts'
 import arithmetic from '../wgsl/arithmetic.wgsl?raw'
-import fftWgsl from '../wgsl/fft.wgsl?raw'
 import smallWgsl from '../wgsl/small.wgsl?raw'
 import { aloneOf, BLOCKS, f32, judgeOf, layoutOf, LH, LW, motionOf, placesOf, REF, round, shareOf, start, step, WEIGHTS } from './cuts.ts'
 
@@ -65,13 +64,15 @@ const bitsToMask = (words: Uint32Array, at: number): Mask => {
  * waits included), the longest of each. */
 export type Stats = { frames: number, submits: number, reads: number, gpu: Record<string, number>, wall: Record<string, number>, longestSubmit: number, longestGpu: number }
 
-/** The measurements on one device. `debug` keeps what the tests compare: the surfaces, scores and lumas. */
-export const cutsOn = async (g: Gpu, debug = false) => {
+/** The measurements on one device. With `planes` the native writer supplies every small picture.
+ * `debug` keeps the surfaces, scores and lumas for comparison. */
+export const cutsOn = async (g: Gpu, debug = false, source?: 'planes') => {
   const { device } = g
   const code = arithmetic + '\n' + smallWgsl
-  const names = ['smallFull', 'smallRgba', 'lumaHalf', 'highpass', 'textured', 'thumbCodes', 'layoutCells', 'cells', 'peaks', 'blockScores', 'two', 'zoomed'] as const
+  const rgbaEntries = ['smallFull', 'smallRgba'] as const
+  const names = [...(source ? [] : rgbaEntries), 'lumaHalf', 'highpass', 'textured', 'thumbCodes', 'layoutCells', 'cells', 'peaks', 'blockScores', 'two', 'zoomed'] as const
   const small = Object.fromEntries(names.map((n) => [n, pipeline(device, `cuts ${n}`, code, {}, n)])) as Record<typeof names[number], Promise<GPUComputePipeline>>
-  const fft = (entry: string, n: number) => pipeline(device, `cuts ${entry} ${n}`, arithmetic + '\n' + fftWgsl, { N: n }, entry)
+  const fft = (entry: string, n: number) => fftPipe(device, entry, n, 'cuts ')
   const { pipes, ff } = await allOf({
     pipes: allOf(small),
     ff: allOf({ means: fft('windowMeans', 240), rows: fft('rowsForward', 240), cols: fft('cols', 135), cross: fft('crossCols', 135), inverse: fft('rowsInverse', 240) }),
@@ -84,7 +85,7 @@ export const cutsOn = async (g: Gpu, debug = false) => {
     input: undefined as GPUBuffer | undefined,
     // `cells` also reads the row of blocks past the scene, and ignores its value
     scene: storage(device, 17 * 30 * 4),
-    unit: storage(device, UNIT),
+    unit: source ? undefined : storage(device, UNIT),
     thumb: storage(device, (LUMA + 3 * 54 * 96) * 4),
     surface: storage(device, LUMA * 4),
     offered: storage(device, MEASURES * OFFER * 4),
@@ -290,6 +291,7 @@ export const cutsOn = async (g: Gpu, debug = false) => {
   /** Frame n's measurements submitted now: its input written (the caller's bytes are its own again when this returns),
    * its small frame, luma, textured blocks, layout cells, transform and the pair it makes with frame n - 1. */
   const sendFrame = (n: number, input: Input) => {
+    if (source && input.kind !== source) throw new Error('Expected a native cut writer.')
     const s = free.pop()
     if (s === undefined) throw new Error('the cut finder holds too many frames')
     slotOf.set(n, s)
@@ -488,8 +490,8 @@ export const AHEAD = 6
  * frame at a time). The verdicts come in order and none changes after. A shot's first frame is a cut found by the
  * reference's rule, but for the frame of a `restart` (a seek, a refused range, the file's first frame): the scan starts there as the reference starts a range, and that frame is a cut only by construction (unless
  * the caller knows it is one). `hold` is waited on before each frame is judged (the player's word). */
-export const cutScan = async (g: Gpu, debug = false, hold?: () => Promise<void> | undefined) => {
-  const on = await cutsOn(g, debug)
+export const cutScan = async (g: Gpu, debug = false, hold?: () => Promise<void> | undefined, source?: 'planes') => {
+  const on = await cutsOn(g, debug, source)
   let state: State = start()
   let first = 0, given = 0, waiting = 0
   let open: { at: number, whole: boolean } | undefined
@@ -506,8 +508,9 @@ export const cutScan = async (g: Gpu, debug = false, hold?: () => Promise<void> 
   /** frame `first + given` given; its verdict once it is judged */
   const push = (input: Input): Promise<Verdict> => {
     if (waiting >= AHEAD) throw new Error(`the cut finder was given more than ${AHEAD} frames ahead`)
-    const k = given++
+    const k = given
     on.send(k, input)
+    given++
     waiting++
     const judged = chain.then(async (): Promise<Verdict> => {
       const h = hold?.()

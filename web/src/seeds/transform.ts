@@ -85,9 +85,16 @@ export type Frame = { half: GPUBuffer, quarter: GPUBuffer, highH: GPUBuffer, hig
  * then 41, (dx, dy, height, 0) each. */
 export type Surfaces = { surfaces: GPUBuffer[], zoom: GPUBuffer, slots: GPUBuffer }
 
+/** Share the cut and search transforms on one device. The means read both
+ * dimensions from the batch and have a fixed workgroup size. */
+export const fftPipe = (device: GPUDevice, entry: string, n: number, prefix = '') => {
+  const constants: Record<string, number> = entry === 'windowMeans' ? {} : { N: n, LANES: n < 540 ? 64 : 128 }
+  return pipeline(device, `${prefix}${entry} ${n}`, arithmetic + '\n' + fftWgsl, constants, entry)
+}
+
 /** What `transformOn` runs, asked for at once. A caller can wait for them with its own. */
 export const transformPipes = (device: GPUDevice) => {
-  const fft = (entry: string, n: number) => pipeline(device, `${entry} ${n}`, arithmetic + '\n' + fftWgsl, { N: n, LANES: n < 540 ? 64 : 128 }, entry)
+  const fft = (entry: string, n: number) => fftPipe(device, entry, n)
   const maps = (entry: string) => pipeline(device, entry, arithmetic + '\n' + mapsWgsl, {}, entry)
   const peak = (entry: string) => pipeline(device, entry, arithmetic + '\n' + peaksWgsl, {}, entry)
   const each = (entry: string, lengths: number[]) => allOf(Object.fromEntries(lengths.map((n) => [n, fft(entry, n)])))

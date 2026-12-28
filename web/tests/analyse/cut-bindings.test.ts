@@ -3,13 +3,31 @@ import { expect, it, vi } from 'vite-plus/test'
 import { AHEAD, cutScan, cutsOn } from '../../src/analyse/cuts-gpu.ts'
 import { storage } from '../../src/device.ts'
 import { I420_BYTES } from '../../src/source/decode.ts'
-import { repairOf } from '../../src/source/host.ts'
+import { repairOf, UNIT } from '../../src/source/host.ts'
 import { measureOn } from '../../src/stream/measure.ts'
 import { planeWindow } from '../../src/stream/planes.ts'
 import { append, windowOf } from '../../src/stream/window.ts'
 import { recorder } from '../render/recorder.ts'
 
 vi.mock('../../src/link/exact.ts', () => ({ exactOf: async () => ({ exact: true }) }))
+
+it('omits the RGBA table for native scans and rejects other inputs before taking a slot or a frame number', async () => {
+  const { g } = recorder()
+  const writes = vi.spyOn(g.device.queue, 'writeBuffer')
+  const table = () => writes.mock.calls.some(([, , bytes]) => bytes === UNIT.buffer)
+  const scan = await cutScan(g, false, undefined, 'planes')
+  expect(table()).toBe(false)
+  scan.restart(42)
+  const other = () => scan.push({ kind: 'luma', data: new Float32Array(0) })
+  for (let i = 0; i < 24; i++) expect(other).toThrow(/native cut writer/)
+  expect(await scan.push({ kind: 'planes', encode: () => {} })).toMatchObject({ n: 42, cut: true, pair: null })
+  scan.destroy()
+
+  const general = await cutScan(g)
+  expect(table()).toBe(true)
+  general.destroy()
+  writes.mockRestore()
+})
 
 it('takes the probe reader for the first native cut scan and closes it at the end', async () => {
   const { g } = recorder()

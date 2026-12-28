@@ -3,7 +3,7 @@ import type { Gpu, Power } from '../src/device.ts'
 import { bind, open, pipeline, read, scoped, storage, uniform } from '../src/device.ts'
 import { f16bits, f32, H, POINTS, positions, W } from '../src/host.ts'
 import { WEIGHTS } from '../src/analyse/cuts.ts'
-import { GROUP, TILE } from '../src/gate/drag.ts'
+import { CALL_WORDS, GROUP, RECORD, TILE } from '../src/gate/drag.ts'
 import * as P from './pinned-model.ts'
 import { matrixWords } from '../src/link/card.ts'
 import { lossInvs } from '../src/loss.ts'
@@ -1369,7 +1369,8 @@ export const kernelReads = async (power: Power) => {
       const cuts = counting(moduleOf('small.wgsl'), ['pairs', 'surface']), none = keep(uniform(device, new Uint8Array(128)))
       const drag = counting([moduleOf('fft.wgsl'), text('drag.wgsl')].join('\n'), ['fours'])
       const tops = await count(drag, 'dragTops', [undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
-        keep(uniform(device, new Uint8Array(64))), undefined, undefined, map, keep(storage(device, GROUP * 256 * 3 * 8)), undefined, keep(storage(device, 48))], TILE * TILE, 8, 8, { N: TILE, GROUP })
+        keep(uniform(device, new Uint8Array(64))), undefined, undefined, map, keep(storage(device, GROUP * 256 * 3 * 8)),
+        keep(storage(device, RECORD * 4)), keep(storage(device, CALL_WORDS * 4))], TILE * TILE, 8, 8, { N: TILE, GROUP })
       const small = await count(cuts, 'smallFull', [none, keep(storage(device, 194400 * 4)), undefined, undefined, keep(storage(device, 1920 * 1080 * 8))], 480 * 270, 15, 17)
       const offered = [none, undefined, undefined, undefined, undefined, undefined, undefined, map, keep(storage(device, 456 * 4))]
       return { interval, highpass, small, tops, peaks: await count(cuts, 'peaks', offered, 240 * 135, 1, 1), four: await tiles(135, 960, 4), one: await tiles(270, 480, 1),

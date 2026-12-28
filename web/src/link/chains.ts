@@ -117,7 +117,11 @@ export const motionOf = (s: number[]): Matrix => {
 
 /** A 3 x 3 inverse by Gauss-Jordan with partial pivoting in doubles. Reject a zero or non-finite pivot. */
 export const inverse = (m: Matrix): Matrix => {
-  const a = [0, 1, 2].map((r) => [m[3 * r]!, m[3 * r + 1]!, m[3 * r + 2]!, ...[0, 1, 2].map((c) => (c === r ? 1 : 0))])
+  const a = [
+    [m[0]!, m[1]!, m[2]!, 1, 0, 0],
+    [m[3]!, m[4]!, m[5]!, 0, 1, 0],
+    [m[6]!, m[7]!, m[8]!, 0, 0, 1],
+  ]
   for (let c = 0; c < 3; c++) {
     let p = c
     for (let r = c + 1; r < 3; r++) if (Math.abs(a[r]![c]!) > Math.abs(a[p]![c]!)) p = r
@@ -131,11 +135,16 @@ export const inverse = (m: Matrix): Matrix => {
       for (let k = 0; k < 6; k++) a[r]![k] = a[r]![k]! - f * a[c]![k]!
     }
   }
-  return a.flatMap((row) => row.slice(3))
+  return [a[0]![3]!, a[0]![4]!, a[0]![5]!, a[1]![3]!, a[1]![4]!, a[1]![5]!, a[2]![3]!, a[2]![4]!, a[2]![5]!]
 }
 
-export const mul = (a: Matrix, b: Matrix): Matrix =>
-  [0, 1, 2].flatMap((r) => [0, 1, 2].map((c) => a[3 * r]! * b[c]! + a[3 * r + 1]! * b[3 + c]! + a[3 * r + 2]! * b[6 + c]!))
+export const mul = (a: Matrix, b: Matrix): Matrix => {
+  const out: number[] = []
+  for (let r = 0; r < 9; r += 3) {
+    for (let c = 0; c < 3; c++) out.push(a[r]! * b[c]! + a[r + 1]! * b[3 + c]! + a[r + 2]! * b[6 + c]!)
+  }
+  return out
+}
 
 /** tracks._finer(m, f): S m S^-1 with S = [[f, 0, (f - 1) / 2], [0, f, (f - 1) / 2], [0, 0, 1]]. */
 export const finer = (m: Matrix, f: number): Matrix => {
@@ -636,24 +645,33 @@ const medianOf = (xs: number[]) => {
 
 /** What estimate asks of a merged chain before it solves it: its support and _rigid: the median of _owned over its
  * steps at least RATIO times the median over its holds (rigid when it never holds). A chain under WEAK is never solved,
- * so it is not asked and counts as not rigid.
+ * so it is not asked and counts as not rigid. With `validate`, a chain without holds needs only its
+ * matrices checked. Omit it to measure every ownership count for diagnostics.
  * `others[q]`: the picks at q of the other chains, in their order. All chains share one run of timed batches. */
-export const rigidOf = async <R>(ops: Ops<R>, pairs: LinkPair[], merged: Chain<R>[]) => {
+export const rigidOf = async <R>(ops: Ops<R>, pairs: LinkPair[], merged: Chain<R>[], validate?: (m: Matrix) => void) => {
   const supports = merged.map((chain) => supportOf(pairs, chain.picks))
+  const continuous = merged.map((chain) => validate && ![...chain.states.values()].includes(HOLD))
   const asks = merged.flatMap((chain, i) => {
     if (supports[i]! < REF.WEAK) return []
     const others = (q: number) => merged.filter((c) => c !== chain && c.picks.has(q)).map((c) => pairs[q]!.matrices[c.picks.get(q)!]!)
     const moves = new Map([...chain.picks].map(([q, k]) => [q, shift(pairs[q]!.matrices[k]!)]))
-    return [...chain.states].map(([q, state]) => {
+    const jobs = [...chain.states].map(([q, state]) => {
       const own = state === MOVE ? pairs[q]!.matrices[chain.picks.get(q)!]! : motionOf(fit(moves, q).expected)
       return { q, own, others: others(q), hold: state === HOLD }
     })
+    if (!continuous[i]) return jobs
+    for (const job of jobs) {
+      validate!(job.own)
+      for (const m of job.others) validate!(m)
+    }
+    return []
   })
   const counts = asks.length ? await ops.owned(asks) : []
   let next = 0
   return merged.map((chain, i) => {
     const support = supports[i]!
     if (support < REF.WEAK) return { support, rigid: false, owned: [] }
+    if (continuous[i]) return { support, rigid: true, owned: [] }
     const owned = [...chain.states.keys()].map((q) => {
       const pair = counts[next++]!
       return { q, value: f32(pair[0] / Math.max(pair[1], 1)), counts: pair }

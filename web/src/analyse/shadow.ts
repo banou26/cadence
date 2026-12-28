@@ -22,7 +22,7 @@ import type { TrackPair } from '../link/solve.ts'
 import { mapAsync } from '@banou/ponyfill/webgpu'
 import { bind, caught, pipeline, storage, uniform } from '../device.ts'
 import { H, IDENTITY, LONGEST as SCOUT_LONGEST, MOST_MOVING, MOST_TRACKS, W } from '../host.ts'
-import { cardOn } from '../link/card.ts'
+import { cardOn, matrixWords } from '../link/card.ts'
 import { chains, inverse, INVALID_MATRIX, REF, rigidOf, shareOf } from '../link/chains.ts'
 import { alignmentTimes } from '../link/measure.ts'
 import { estimateOf, keptOf, TRACKS } from '../link/solve.ts'
@@ -604,8 +604,9 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
       try {
         const ch = await chains(chainCard, linkPairs, stride === 1 && !s.noise!.stepped, REF.CHAIN, local ? LINK_MARGIN : 0)
         if (tapOn()) tapStage('chains', chainsValue(ch))
-        const rigid = await rigidOf(chainCard, linkPairs, ch.merged)
-        // The regions kept last read these counts. They are still queued where every chain is too weak to be asked about.
+        const scratch = new Float32Array(18)
+        const rigid = await rigidOf(chainCard, linkPairs, ch.merged, tapOn() ? undefined : (m) => matrixWords(m, scratch))
+        // The last region passes may still read the counts if no chain needed an ownership reading.
         if (rigid.length && rigid.every((r) => !r.owned.length)) await chainCard.flushQueued()
         cells.destroy()
         if (tapOn()) tapStage('rigid', rigid)

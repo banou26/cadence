@@ -13529,3 +13529,12 @@ groups in 3.70 ms before, 3.25 with the loop and 3.00 with both changes.
 Including GPU completion took 5.45, 5.00 and 4.45 ms. Medians across
 24 rounds rotating which runs first, after three warm-ups. Each round
 also ran the bindings in a shader and the final sum matched.
+
+## Omit unused ownership counts, 29 December 2026
+
+A continuous chain has no held steps to compare. Across 75 recorded shots
+1581 of 4003 ownership questions were for such chains. Replaying 48 groups
+of chains preserved every support and rigidity decision and checked 3826
+matrices without asking the card for the counts. In the same replay the
+directly indexed matrix inverse and product reduced 49570 carry
+calculations from 251.6 to 55.5 ms in Node 26, medians of nine paired runs.

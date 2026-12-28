@@ -166,6 +166,30 @@ describe('a follow\'s rules on made-up pairs', () => {
     expect(result.map((x) => x.rigid)).toEqual([false, true])
     expect(result.map((x) => x.owned.map((o) => o.counts[0]))).toEqual([[6, 8], [7, 7, 8]])
   })
+  it('checks every matrix without counting ownership on continuous chains, even between stepped ones', async () => {
+    const pairs = [0, 1, 2].map(() => ({ matrices: [T(0), T(5), T(9)], supports: [1, 0.01, 0.02] }))
+    const chain = (middle: State, k: number) => ({
+      states: new Map<number, State>([[0, 'move'], [1, middle], [2, 'move']]),
+      picks: new Map([[0, k], [2, k]]),
+      regions: new Map<number, number>(),
+    })
+    const all = [chain('hold', 1), chain('redraw', 2), chain('hold', 1)]
+    const asked: number[] = []
+    const ops: Ops<number> = {
+      ...scripted(50, () => []),
+      owned: async (items) => items.map(({ q, hold }) => {
+        asked.push(q)
+        return [hold ? 4 : asked.length <= 3 ? 1 : 4, 5]
+      }),
+    }
+    const checked: number[][] = []
+    const result = await rigidOf(ops, pairs, all, (m) => checked.push(m))
+    expect(asked).toEqual([0, 1, 2, 0, 1, 2])
+    expect(result.map((r) => [r.rigid, r.owned.length])).toEqual([[false, 3], [true, 0], [true, 3]])
+    expect(checked.map((m) => Math.round(m[2]!))).toEqual([9, 5, 5, 9, 9, 5, 5])
+    expect((await rigidOf(ops, pairs, all))[1]!.owned).toHaveLength(3)
+    await expect(rigidOf(ops, pairs, all, () => { throw new Error('invalid') })).rejects.toThrow('invalid')
+  })
   it('_rigid asks nothing of a chain too weak to be solved', async () => {
     const pairs = [0, 1].map(() => ({ matrices: [T(0), T(5), T(9)], supports: [1, 0.0002, 0.01] }))
     const chain = (k: number) => ({ states: new Map<number, State>([[0, 'move'], [1, 'move']]), picks: new Map([[0, k], [1, k]]), regions: new Map<number, number>() })

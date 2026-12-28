@@ -1796,6 +1796,12 @@ The scanner reads the original colour planes, checks cuts and accumulates up to 
 luma plus the current scan batch. It releases luma that no later window needs before linking in float32.
 The linking pass gives up its buffers before judging the outputs.
 The order samples each track but the lead once, on the reference's frames.
+A chain with no hold is rigid as soon as it meets the support threshold.
+Check all its projected matrices, including those from the other tracks.
+Skip the ownership counts only for that chain in ordinary playback.
+Keep the full counts for diagnostics. Finish outstanding region work
+before releasing the buffers, even when every count was omitted.
+
 Weak rigid chains can provide evidence against moving the picture as one. They cannot qualify a lead.
 A plan needs complete gate readings for exactly the requested source interval and output count. The
 renderer receives the motion and individual holds. It never draws layered shots.

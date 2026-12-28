@@ -580,7 +580,8 @@ export const chains = async <R>(ops: Ops<R>, pairs: LinkPair[], strict: boolean,
       follows.push({ ...f, p0: p, k0: k, kept: ok })
     }
   } finally {
-    for (const key of early.keys()) await drop(key)
+    // All at once: one that cannot settle leaves no other running.
+    await Promise.all([...early.keys()].map(drop))
   }
   const agrees: Chained<R>['agrees'] = []
   return { kept, merged: merge(kept, pairs, agrees), follows, agrees }

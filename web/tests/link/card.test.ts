@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vite-plus/test'
 import { nextTask } from '../../src/completion.ts'
 import { storage } from '../../src/device.ts'
 import { cardOn, matrixWords } from '../../src/link/card.ts'
-import { follow, mul } from '../../src/link/chains.ts'
+import { chains, follow, mul } from '../../src/link/chains.ts'
 import { tracksOn } from '../../src/link/tracks.ts'
 import { IDENTITY_MATRIX, translation, type Matrix } from '../../src/seeds/host.ts'
 import { recorder } from '../render/recorder.ts'
@@ -573,23 +573,46 @@ describe('follows side by side', () => {
 describe('the regions of a follow', () => {
   const bytes = 32400 * 4
 
-  it('reuses the uploaded grids of rejected follows when the borrowed grids fill the budget', async () => {
-    const { g, made } = recorder()
-    const weights = cells()
-    const card = await cardOn(g, [], 0.02, () => weights)
+  it('writes a grid of the host to a buffer that no queued work reads, and reuses it once that work has left', async () => {
+    const { g, made, stale } = recorder()
+    const card = await cardOn(g, [], 0.02, cells, undefined, () => undefined)
+    const read = new Set<GPUBuffer>()
     for (let q = 0; q < 12; q++) {
-      const seed = card.decisive(q, 1)
+      const seed = card.decisive(q, 1), other = card.decisive(q, 2)
+      for (const id of [seed, other]) expect(read.has(card.bufferOf(id))).toBe(false)
       const grown = card.keep(seed, q, 2)
       expect(card.decisive(q, 1)).toBe(seed)
-      expect(card.decisive(q, 2)).not.toBe(grown)
+      for (const id of [seed, other, grown]) read.add(card.bufferOf(id))
       await card.settle([])
-      expect(card.bufferOf(seed)).toBeUndefined()
-      expect(card.bufferOf(grown)).toBeUndefined()
+      for (const id of [seed, other, grown]) expect(card.bufferOf(id)).toBeUndefined()
+      // The work of three rejected follows leaves with the next read.
+      if (q % 3 < 2) continue
+      expect(card.stats.submits).toBe((q - 2) / 3)
+      await card.flushQueued()
+      read.clear()
     }
-    expect(made.filter((b) => b.bytes === bytes)).toHaveLength(3)
-    // nobody waits for the work of a rejected follow
-    expect(card.stats.awaited).toBe(0)
+    expect(made.filter((b) => b.bytes === bytes)).toHaveLength(7)
+    expect(card.stats).toMatchObject({ submits: 4, paced: 4, awaited: 4 })
     card.destroy()
+    expect(made.filter((b) => !b.destroyed)).toEqual([])
+    expect(stale).toEqual([])
+  })
+
+  it.for(['the card', 'the host'])('follows over a thousand candidates that lead nowhere, their grids on %s', async (where) => {
+    const { g, made } = recorder({ timestamps: true })
+    // Pairs in reach of each other hold 102 candidates, each in a direction of its own.
+    const motion = (i: number) => translation(300 * Math.cos(Math.PI * i / 51), 300 * Math.sin(Math.PI * i / 51))
+    const pairs = Array.from({ length: 200 }, (_, q) => ({ matrices: [IDENTITY_MATRIX, ...Array.from({ length: 6 }, (_, k) => motion(6 * q + k))], supports: [0, ...Array<number>(6).fill(0.01)] }))
+    const grids = storage(g.device, 16)
+    const card = await cardOn(g, [], 0.02, where === 'the card' ? () => ({ buffer: grids, support: 1600 }) : cells, undefined, () => undefined)
+    const { follows, kept } = await chains(card, pairs, true)
+    expect([follows.length, kept.length]).toEqual([1200, 0])
+    expect(follows.every((f) => !f.steps.length)).toBe(true)
+    // Nothing was read. Every 128 of them their work leaves, and never without the player's word.
+    expect(card.stats).toMatchObject({ asks: 0, submits: 9, paced: 9, awaited: 9 })
+    expect(made.filter((b) => b.bytes === bytes).length).toBeLessThan(140)
+    card.destroy()
+    grids.destroy()
     expect(made.filter((b) => !b.destroyed)).toEqual([])
   })
 
@@ -738,6 +761,8 @@ describe('the regions of a follow', () => {
     const card = await cardOn(g, [], 0.02, cells, undefined, undefined, false, bytes)
     const next = await cardOn(g, [], 0.02, cells)
     const carried = card.carry(card.decisive(0, 1), IDENTITY_MATRIX)
+    // more parameters than the card keeps for the shot: the rest goes with the submit
+    for (let i = 0; i < 200; i++) card.params({ mats: i })
     await card.settle([carried])
     expect(card.stats.submits).toBe(0)
     const id = next.carry(card.transferTo(carried, next), IDENTITY_MATRIX)
@@ -748,32 +773,6 @@ describe('the regions of a follow', () => {
     card.destroy()
     next.destroy()
     expect(made.filter((b) => !b.destroyed)).toEqual([])
-  })
-
-  it('submits the unobserved carry of a rejected chain before its buffer is written again', async () => {
-    const r = recorder({ timestamps: true })
-    const card = await cardOn(r.g, [], 0.02, cells, undefined, () => undefined)
-    const seed = card.decisive(0, 1)
-    const old = card.carry(seed, IDENTITY_MATRIX)
-    const buffer = card.bufferOf(old)
-    const before = r.calls.length
-    await card.settle([])
-    expect(r.calls.slice(before).filter((s) => s.startsWith('writeBuffer'))).toEqual([])
-    expect(card.stats.submits).toBe(0)
-    expect(card.stats.paced).toBe(0)
-    const next = card.put(cells())
-    // the write would otherwise come before the carry
-    expect(r.calls.slice(before).filter((s) => /^(submit|writeBuffer .* 129600 )/.test(s)).map((s) => s.split(' ')[0])).toEqual(['submit', 'writeBuffer'])
-    expect(card.bufferOf(next)).toBe(buffer)
-    expect(card.bufferOf(seed)).not.toBe(buffer)
-    await card.settle([next])
-    expect(await card.region(next)).toHaveLength(32400)
-    expect(card.stats.submits).toBe(2)
-    expect(card.stats.reads).toBe(1)
-    expect(card.stats.awaited).toBe(1)
-    expect(card.stats.timed).toBe(0)
-    card.destroy()
-    expect(r.made.filter((b) => !b.destroyed)).toEqual([])
   })
 
   it('releases queued uniforms when the player cancels before a submit', async () => {

@@ -138,11 +138,12 @@ export const cardOn = async (
   const sums = storage(device, SLOTS * 8 * 4)
   const regions = new Map<number, GPUBuffer>()
   let next = 0
-  const pool: GPUBuffer[] = []
+  /** The buffers of regions that are over. Work not submitted yet may still read those of `used`: more work may write
+   * them behind it, but a write from the host would overtake it. */
+  const pool: GPUBuffer[] = [], used: GPUBuffer[] = []
   const bufOf = (r: number) => regions.get(r)!
-  /** Later work may write a buffer that work already queued reads: the queue keeps their order. */
   const release = (r: number) => {
-    pool.push(bufOf(r))
+    (pass ? used : pool).push(bufOf(r))
     regions.delete(r)
   }
   // the work queued for the next submit, and what it holds alive until then
@@ -210,6 +211,7 @@ export const cardOn = async (
     writeMatrices()
     device.queue.submit([encoder.finish()])
     stats.submits++
+    pool.push(...used.splice(0))
     encoder = device.createCommandEncoder()
     return { held: made.splice(0), tapped: tapOn() ? tapTakenDispatches(dispatched) : undefined }
   }
@@ -398,10 +400,10 @@ export const cardOn = async (
     const own = { over: false }, mine = new Set<number>(), expanded = new Map<string, number>()
     // what a prediction makes, while it is made
     let temporary: number[] | undefined
-    const fresh = (buffer?: GPUBuffer) => {
+    const fresh = (buffer?: GPUBuffer, from = used.length ? used : pool) => {
       if (own.over) throw ended
       const id = next++
-      regions.set(id, buffer ?? pool.pop() ?? storage(device, REGION_BYTES))
+      regions.set(id, buffer ?? from.pop() ?? storage(device, REGION_BYTES))
       if (temporary) temporary.push(id)
       else mine.add(id)
       return id
@@ -411,9 +413,7 @@ export const cardOn = async (
         if (cells.size !== REGION_BYTES) throw new RangeError('Expected one region buffer.')
         return fresh(cells)
       }
-      // The write would overtake queued work that still reads the buffer's last region.
-      if (pass) made.push(...send().held)
-      const id = fresh()
+      const id = fresh(undefined, pool)
       device.queue.writeBuffer(bufOf(id), 0, cells.buffer, cells.byteOffset, cells.byteLength)
       return id
     }
@@ -513,6 +513,8 @@ export const cardOn = async (
           else release(id)
         }
         mine.clear()
+        // Follows that end without a read leave their carries queued. Let those go before they fill the card's matrices.
+        if (cursor >= MATS / 8) await flush([])
       },
     }
     return { ...chainOps, put, fresh }
@@ -610,7 +612,7 @@ export const cardOn = async (
     stats,
     dispatched,
     destroy: () => {
-      for (const b of [mats, axes, parts, counts, sums, ...regions.values(), ...pool, ...uniforms.values(), ...made, ...(stamps ? [stamps] : [])]) b.destroy()
+      for (const b of [mats, axes, parts, counts, sums, ...regions.values(), ...pool, ...used, ...uniforms.values(), ...made, ...(stamps ? [stamps] : [])]) b.destroy()
       pinned.clear()
       host.clear()
       query?.destroy()

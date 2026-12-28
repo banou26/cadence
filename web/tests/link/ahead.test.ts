@@ -219,6 +219,22 @@ describe('reading ahead inside a follow', () => {
     await expect(play(pairs, true, 0, undefined, answer, 4)).rejects.toBe(lost)
   })
 
+  it('ends every follow, though one of them cannot settle', async () => {
+    const pairs = Array.from({ length: 12 }, () => ({ matrices: [motion(0), motion(2), motion(-3)], supports: [0, 0.2, 0.1] }))
+    const lost = new Error('lost device'), left = new Error('left'), ended: number[] = []
+    let opened = 0
+    const ops: Ops<number> = {
+      decisive: () => 1, decisiveSum: () => 100, carry: (r) => r, keep: (r) => r, owned: async () => [], settle: async () => undefined,
+      ask: async () => { throw lost },
+    }
+    const open = (): Ops<number> => {
+      const id = opened++
+      return { ...ops, settle: async () => { ended.push(id); throw left } }
+    }
+    await expect(chains({ ...ops, beside: { most: () => 4, open } }, pairs, true)).rejects.toBe(left)
+    expect([opened, ended]).toEqual([4, [1, 2, 3]])
+  })
+
   it.for([[true, 0], [false, 0], [true, 1], [false, 1]] as const)('keeps all of it with follows side by side, whatever they saw of a track kept meanwhile (strict %s, margin %d)', async ([strict, margin]) => {
     let again = 0, kept = 0, extended = 0
     for (let shot = 0; shot < 24; shot++) {

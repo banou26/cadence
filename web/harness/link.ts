@@ -556,8 +556,8 @@ const linkSparse = async (power: Power, full: boolean) => {
   }
 }
 
-/** Several frame pairs, regions and bases. Compare all seven sums and counts in both orders, including the
- * first read after a rejected follow returns a queued carry's destination to the pool. */
+/** Compare all seven sums and counts in both orders. Host writes must leave
+ * a discarded carry's buffers alone until its queued work is submitted. */
 const linkBatch = async (power: Power) => {
   const g = await gpu(power)
   const lum = [0, 1, 2].map((k) => storage(g.device, Uint16Array.from({ length: 1920 * 1080 }, (_, i) => f16bits(((i + 3 * k) % 31) / 32))))
@@ -566,10 +566,10 @@ const linkBatch = async (power: Power) => {
   const cells = (i: number) => Float32Array.from({ length: CELLS }, (_, j) => (j % (i + 2)) / 8)
   const seed = card.decisive(0, 1)
   const discarded = card.carry(seed, m(2))
-  const buffer = card.bufferOf(discarded)
+  const queued = [card.bufferOf(seed), card.bufferOf(discarded)]
   await card.settle([])
   const a = card.put(cells(0)), b = card.put(cells(1)), c = card.put(cells(2))
-  const reused = buffer === card.bufferOf(a)
+  const protectedUntilSubmit = card.stats.submits === 0 && [a, b, c].every((id) => !queued.includes(card.bufferOf(id)))
   const questions = [
     { q: 0, region: a, asks: [{ seen: a, base: null, ms: [m(-3)] }] },
     { q: 1, region: b, asks: [{ seen: c, base: m(1), ms: [m(2), m(-3)] }, { seen: b, base: null, ms: [m(0)] }] },
@@ -577,6 +577,8 @@ const linkBatch = async (power: Power) => {
   ]
   const alone = []
   for (const { q, region, asks } of questions) alone.push({ ...await card.ask(q, region, asks), parts: card.last.parts })
+  const returned = new Set([card.bufferOf(card.put(cells(0))), card.bufferOf(card.put(cells(1)))])
+  const reused = returned.size === 2 && queued.every((buffer) => returned.has(buffer))
   const before = card.stats.submits
   const together = async (qs: typeof questions) => (await card.askMany(qs)).map((v, i) => ({ ...v, parts: card.last.groups[i] }))
   const forward = await together(questions)
@@ -584,7 +586,7 @@ const linkBatch = async (power: Power) => {
   const submits = card.stats.submits - before
   card.destroy()
   for (const b of lum) b.destroy()
-  return { alone, forward, backward, reused, submits, stats: card.stats, uncaptured: g.uncaptured }
+  return { alone, forward, backward, protectedUntilSubmit, reused, submits, stats: card.stats, uncaptured: g.uncaptured }
 }
 
 /** Compare every seed and keep, including a carry, with the same inputs uploaded as float32 weights. */

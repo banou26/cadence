@@ -109,9 +109,13 @@ describe.for(POWERS)('_vote on %s', (power) => {
   })
 
   it('each vote and total alone and inside a batch, down to the seven sums and counts', { timeout: 60_000 }, async () => {
-    const r = await call<{ alone: { sum: number }[], forward: unknown[], backward: unknown[], reused: boolean, submits: number, stats: { longestGpu: number }, uncaptured: string[] }>('linkBatch', power)
+    const r = await call<{
+      alone: { sum: number }[], forward: unknown[], backward: unknown[], protectedUntilSubmit: boolean, reused: boolean,
+      submits: number, stats: { longestGpu: number }, uncaptured: string[],
+    }>('linkBatch', power)
     writeResult(`link-batch-${power}.json`, r)
     expect(r.uncaptured).toEqual([])
+    expect(r.protectedUntilSubmit).toBe(true)
     expect(r.reused).toBe(true)
     expect(r.submits).toBe(2)
     expect(r.alone.map((a) => a.sum)).toEqual([2025, 4050, 6075])

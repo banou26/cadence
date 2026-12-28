@@ -69,7 +69,9 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
   const made: GPUBuffer[] = []
   const { params, project } = card
   const run = (entry: keyof typeof pipes, res: (GPUBuffer | GPUBufferBinding | undefined)[], x: number, y = 1, pass?: GPUComputePassEncoder) => {
-    if (!pass && tapOn()) tapDispatch(card.dispatched, `tracks ${entry}`, x * y)
+    if (tapOn()) {
+      if (!pass) tapDispatch(card.dispatched, `tracks ${entry}`, x * y)
+    }
     const p = pass ?? card.passOf()
     p.setPipeline(pipes[entry])
     p.setBindGroup(0, bind(device, pipes[entry], res))

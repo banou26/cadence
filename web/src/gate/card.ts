@@ -54,7 +54,7 @@ export const BOXED = (1 << MASK.bad) | (1 << MASK.ghost) | (1 << MASK.stuck) | (
 export const WINDOW = 15
 /** The words of one output's results (gate.wgsl): [0, 8) the count of each mask bit, [8, 16) each bit's most in a window,
  * then the rows each pass covered (`PASSES` in order from DONE: each must be H, a frame's passes only on the first
- * output of its source frame in the batch, 0 on the others), then at TAGGED the bands whose holds plane was another
+ * output of its source frame in the batch, 0 on the others), then at TAGGED the mask bands whose holds plane was another
  * making's than the output read (must be 0), and (step 7) at DETAIL the rows of its detail map made (DETAIL_ROWS where
  * the card makes `dragged`, else 0). Then the block depth and the rows its dispatch covered. */
 export const RESULT_WORDS = 32
@@ -741,7 +741,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
       const prepare = n !== last
       if (prepare) followed = false
       const info = reads[k]!
-      const stuck = info.stuck ??= !opt.readingsOnly || info.carried || needsMotionCheck(shot, moving, o.plan)
+      const stuck = info.stuck ??= !opt.readingsOnly || needsMotionCheck(shot, moving, o.plan)
       const selective = stuck && selectPixels
       const follows = stuck && (selective || !followed)
       followed = !selective && (followed || follows)
@@ -749,7 +749,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
       // apart. It has a count in masks, but is excluded from all window maxima.
       const r = o.plan.rect
       const full = r && r[0] === 0 && r[1] === W && r[2] === 0 && r[3] === H
-      const passes: keyof typeof BANDED = stuck ? 'all' : full && !o.plan.kept ? 'mask' : 'edge'
+      const passes: keyof typeof BANDED = stuck ? 'all' : full && !o.plan.kept && !info.carried ? 'mask' : 'edge'
       last = n
       return { kind: kindOf(o.plan), prepare, follows, followed, selective, passes, holds: before[k], detail: drags, drag: callAt[k] }
     })

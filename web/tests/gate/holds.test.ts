@@ -45,7 +45,7 @@ const outOf = (a: Matrix, w = W, h = H) => {
   }
   return { any, m }
 }
-/** The card's `far` from the CARRY integers (gate.wgsl gateStuck): cols[x] >= rows[y]. */
+/** The card's `far` from the CARRY integers (gate.wgsl gateMasks): cols[x] >= rows[y]. */
 const cardFar = (a: Matrix) => {
   const c = carryWords(a)!
   return (x: number, y: number) => c[x]! >= c[W + y]!

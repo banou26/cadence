@@ -124,6 +124,9 @@ it.for(POWERS)('counts a held drawing from the floor of its shot on, under a pan
   // 48 lines, of which 1.6 px change two columns
   expect(pan!.pixels).toBe(48 * 2 * 1080)
   expect(pan!.least).toBeCloseTo(1.6, 9)
+  for (const r of [pan!, panRef!, turn!, turnRef!]) expect(r.checked).toBe(r.pixels)
+  expect(pan!.follows).toBe(0)
+  expect(turnRef!.follows).toBeGreaterThan(0)
   expect(panRef!.pixels).toBe(0)
   for (const [{ pixels, least }, floor] of [[turn!, AUTO_CARRY], [turnRef!, CARRY]] as const) {
     expect(pixels).toBeGreaterThan(1000)

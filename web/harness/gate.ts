@@ -504,6 +504,7 @@ export const carriedLines = async (power: Power) => {
   card.forget()
   for (let n = 0; n < 3; n++) e.put(n, rgba)
   const results = []
+  const live = await gateOn(g, e, { readingsOnly: true, drags: false })
   try {
     const pan = leadOf('translation', (n) => [1, 0, 4 * n, 0, 1, 0, 0, 0, 1]), turned = leadOf('similarity', turn)
     for (const [lead, t, carry] of [[pan, 1.4, AUTO_CARRY], [pan, 1.4], [turned, 1.2, AUTO_CARRY], [turned, 1.4]] as const) {
@@ -516,11 +517,14 @@ export const carriedLines = async (power: Power) => {
         const u = i % W, v = Math.floor(i / W)
         if ((m >>> MASK.carried) & 1) least = Math.min(least, Math.hypot(a[0]! * u + a[1]! * v + a[2]! - u, a[3]! * u + a[4]! * v + a[5]! - v))
       })
-      results.push({ pixels: read!.carried, least })
+      const before = live.stats.encoded.follows ?? 0
+      const [checked] = await live.batch([{ plan, tau: 4 / 255, shot }])
+      results.push({ pixels: read!.carried, least, checked: checked!.carried, follows: (live.stats.encoded.follows ?? 0) - before })
       card.forget()
     }
     return { results, uncaptured: [...g.uncaptured] }
   } finally {
+    live.destroy()
     e.forget()
     card.forget()
   }

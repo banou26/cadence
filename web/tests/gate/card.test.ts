@@ -1192,6 +1192,31 @@ describe('the card on a made-up device', () => {
     await expect(c.batch([pan([6, 1])(5.4)])).resolves.toHaveLength(1)
   })
 
+  it('checks a small carry without testing for stuck or torn pixels below two pixels of motion', async () => {
+    const { c, words } = await card(32, undefined, measured(), false, false, true)
+    const move = pan([5, 1])
+    const shot = { ...move(5).shot, carry: AUTO_CARRY }
+    const at = (t: number) => ({ ...move(t), shot })
+    fillHold(words, 0)
+    report(words, 0, true, false, false)
+    words[MOST + MASK.carried] = 17
+    expect((await c.batch([at(5.2)]))[0]!.carriedMost).toBe(51)
+    expect(c.stats.proofs).toBe(1)
+    expect(c.stats.encoded.follows).toBeUndefined()
+    expect(c.stats.encoded.stuck).toBeUndefined()
+    expect(c.stats.encoded.patches).toBe(1)
+    report(words, 0, true, true, true)
+    await expect(c.batch([at(5.4)])).resolves.toHaveLength(1)
+    expect(c.stats.proofs).toBe(1)
+    expect(c.stats.encoded.follows).toBeDefined()
+    report(words, 0, true, false, false)
+    words[TAGGED] = 1
+    await expect(c.batch([at(5.2)])).rejects.toThrow('holds plane')
+    words[TAGGED] = 0
+    words[holdWordsAt(0) + 6] = H - 1
+    await expect(c.batch([at(5.2)])).rejects.toThrow('plane covered')
+  })
+
   it('checks a fast secondary track and never treats a missed pass as a zero measurement', async () => {
     const { c, words } = await card(32, undefined, fast(), false, false, true)
     const move = pan([1, 6])
@@ -1892,7 +1917,7 @@ describe('(step 6) the proof on a made-up device', () => {
     expect(subs).toHaveLength(1)
     const set = subs[0]!.filter((x) => x.startsWith('  setPipeline'))
     const all = (label: string) => set.flatMap((x, i) => (x === `  setPipeline #${pipes.get(label)}` ? [i] : []))
-    // each side's cells, then its grid, then its bits; the plane, then the output's stuck pass
+    // each side's cells, then its grid, then its bits; the plane, then the output's mask pass
     const [cells, grid, bits] = [all('holds cellMedians'), all('holds holdsGrid'), all('holds pairBits')]
     expect([cells.length, grid.length, bits.length]).toEqual([2, 2, 2])
     for (const s of [0, 1]) expect(cells[s]! < grid[s]! && grid[s]! < bits[s]!).toBe(true)
@@ -1905,14 +1930,14 @@ describe('(step 6) the proof on a made-up device', () => {
     const light = differences('holds holdsLight')
     expect(light).toEqual([expect.any(String), expect.any(String)])
     expect(differences('holds pairBits')).toEqual(light)
-    expect(all('holds holdsBits')[0]!).toBeLessThan(all('gateStuck')[0]!)
+    expect(all('holds holdsBits')[0]!).toBeLessThan(all('gateMasks')[0]!)
     const packing = subs[0]!.indexOf(`  setPipeline #${pipes.get('holds holdsBits')}`)
     expect(subs[0]!.slice(packing).find((s) => s.startsWith('  dispatchWorkgroups'))).toBe(`  dispatchWorkgroups ${W / 32} ${Math.ceil(H / 16)}`)
     // the cells stay on the card: no copy from their buffer, no grid written by the host
     const of = (size: number) => calls.find((x) => x.startsWith('createBuffer #') && x.split(' ')[2] === String(size))!.split(' ')[1]
     expect(calls.slice(at).filter((x) => x.startsWith(`copyBufferToBuffer ${of(MOST_HOLDS * 2 * CELLS * 4)} `) || x.startsWith(`writeBuffer ${of(MOST_HOLDS * 2 * 3 * 27 * 48 * 4)} `))).toEqual([])
     expect(c.stats.proofs).toBe(1)
-    // the tag holdsBits writes is the one the output's stuck pass reads
+    // the tag holdsBits writes is the one the output's mask pass reads
     const entries = params.at(-1)!
     const tags = Array.from({ length: entries.length / 64 }, (_, k) => entries.subarray(64 * k, 64 * k + 16))
     const stuck = tags.find((x) => x[10] !== 0 && x[10] !== 0xffffffff && x[0] === 0 && x[1] === H && x[5] === 1)!

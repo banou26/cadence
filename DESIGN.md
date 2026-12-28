@@ -1934,17 +1934,18 @@ the background on neither and unexplained by every present neighbour.
 Verify completion on both present sides and reset both slots, even on the
 partial last band.
 
-During the output checks, a pixel can be stuck only if it follows a track strictly,
-torn only if it follows a track in isolation, and carried only if the hold mask proves it.
-Where none applies, preserve the earlier flags without resampling. The band still reports
-its full coverage and verifies the hold mask tag.
+During the output checks, measure carried details in the mask pass. It already reads
+the output colour and both bracketing drawings, including the nearest one.
+Count only pixels that the stationary proof marked, at the usual displacement and
+colour thresholds. A bad pixel or ghost is judged at its source colour, so cannot count.
+Each mask band verifies the proof's tag.
 
-The live check can omit the stuck and torn passes when all the moving tracks displace
-every pixel by strictly less than two pixels and there is no carried-motion proof to
-read. Include the pixels beyond the visible rectangle. Use the exact separable test below,
+In live playback the stuck and torn checks need no neighbour comparisons when
+every moving track displaces every pixel by strictly less than two pixels.
+Include the pixels beyond the visible rectangle. Use the exact separable test below,
 or a conservative bound on the shader's displacement for nearly affine transforms.
-With a full rectangle the only possible flag left is independent motion. Count it in the
-mask. It contributes to no window maximum or border depth.
+Keep the window checks wherever a carried detail, exposed border or graphic could
+contribute. Independent motion contributes only to its count.
 
 For one moving track, a strict match implies that track can carry the pixel.
 Before comparing neighbours in live playback, keep only pixels near their source

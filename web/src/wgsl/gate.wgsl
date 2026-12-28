@@ -15,15 +15,15 @@
 //
 // The results, RESULT_WORDS a output from `gate.at`: [0, 8) the count of mask bit k, [8, 16) the most of mask bit k in any
 // 15 x 15 window (zero padding, evaluate._patch) for the bits in BOXED, then the rows each pass covered: 16 the masks,
-// 17 the row sums, 18 the windows, 19 stuck, torn and carried, and on the first output of a source frame 20 its follows,
+// 17 the row sums, 18 the windows, 19 stuck and torn, and on the first output of a source frame 20 its follows,
 // 21 and 22 the dilation's two halves. A pass cut in bands adds its band's rows there, so the host sees that every row
-// ran. 23 counts the bands of gateStuck that found the holds plane tagged other than the output expects (must be 0).
+// ran. 23 counts the bands of gateMasks that found the holds plane tagged other than the output expects (must be 0).
 // 24 the rows of detail gateDetail covered (step 7: DETAIL_ROWS, src/gate/drag.ts). 25 the bare block's depth,
 // 26 the rows gateBlockDepth covered.
 //
 // Bindings (one layout, 8 storage buffers, WebGPU's limit): 0 store, 1 table, 2 colour, 3 plan, 7 moved, 8 sideV
 // (render's), 11 mask, 12 results, 13 sums, 14 gate (a uniform at a dynamic offset: one entry a band), 15 follow.
-//   gateMasks:       store, table, colour, plan, moved, sideV, mask (w), results (w), gate
+//   gateMasks:       store, table, colour, plan, moved, sideV, mask (w), follow, results (w), gate
 //   gateFollows:     store, table, colour, plan, follow (w), results (w), gate
 //   gateHeldRows:    follow, sums (w), results (w), gate
 //   gateHeldColumns: sums, follow (w), results (w), gate
@@ -81,9 +81,9 @@ override HOLDS: u32;
 override TAG: u32;
 override IDENT: u32;
 
-var<workgroup> gcount: array<atomic<u32>, 4>;
+var<workgroup> gcount: array<atomic<u32>, 7>;
 var<workgroup> gmost: array<atomic<u32>, 8>;
-var<workgroup> scount: array<atomic<u32>, 3>;
+var<workgroup> scount: array<atomic<u32>, 2>;
 
 fn most3(v: vec3f) -> f32 { return max(max(v.r, v.g), v.b); }
 
@@ -107,11 +107,26 @@ fn leadChange(i: u32, src: vec3f) -> f32 {
   return most3(abs(moved[i].rgb - src));
 }
 
-// The mask word of rows [y0, y0 + rows) and the counts of bad, ghost, apart and bare. A pixel that `keep` doubts is a ghost.
+// Carried (evaluate.carried, ev:423-433, on the same judged image): frame n's proof holds the pixel (the plane, tagged
+// gate.holds), the lead shows it and moved it CARRY px or more (3, or live Auto's: the host's integers at gate.carry, else float32 per
+// pixel), and the judged image lies over NEAR from frame n's pixel. gate.holds NONE: no proof is read, none carried.
+// Both bracketing colours are already in hand here. A bad pixel or ghost is judged at its source colour.
+fn carriedAt(i: u32, x: i32, y: i32, bits: u32, error: f32) -> bool {
+  if (gate.holds == NONE || (bits & (M_BAD | M_GHOST)) != 0u || !(error > plan.near)) { return false; }
+  if (((follow[HOLDS + (i >> 5u)] >> (i & 31u)) & 1u) == 0u || !shows(plan.lead, x, y)) { return false; }
+  if (gate.carry != NONE) {
+    return follow[gate.carry + u32(x)] >= follow[gate.carry + W + u32(y)];
+  }
+  let z = plan.zero;
+  let d = displaced(plan.lead.e, x, y, z);
+  return prod(d.x, d.x, z) + prod(d.y, d.y, z) >= gate.carry2;
+}
+
+// The mask word of rows [y0, y0 + rows) and the counts of bad, ghost, apart, bare and carried. A pixel that `keep` doubts is a ghost.
 // apart (ev:580-582): over tau from both frames around t, floor(t) and floor(t) + 1 within the shot, in float32.
 @compute @workgroup_size(16, 16)
 fn gateMasks(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_index) l: u32, @builtin(workgroup_id) w: vec3u) {
-  if (l < 4u) { atomicStore(&gcount[l], 0u); }
+  if (l < 7u) { atomicStore(&gcount[l], 0u); }
   workgroupBarrier();
   let y = gate.y0 + g.y;
   if (g.x < W && g.y < gate.rows) {
@@ -123,18 +138,22 @@ fn gateMasks(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_
       let flags = bitcast<u32>(sideV[i].a);
       if ((flags & BAD) != 0u) { bits |= M_BAD; }
       if ((flags & GHOST) != 0u) { bits |= M_GHOST; }
-      if ((flags & BARE) != 0u) { bits |= M_BARE; atomicAdd(&gcount[3], 1u); }
+      if ((flags & BARE) != 0u) { bits |= M_BARE; atomicAdd(&gcount[6], 1u); }
     } else if (moved[i].a <= -1.0) { bits |= M_GHOST; }
     let first = texel(gate.layerA, x, i32(y));
     let second = texel(gate.layerB, x, i32(y));
     let a = abs(image - first);
     let b = abs(image - second);
+    let error = most3(select(a, b, gate.layerB == plan.layer));
+    if (carriedAt(i, x, i32(y), bits, error)) {
+      bits |= M_CARRIED;
+      atomicAdd(&gcount[5], 1u);
+    }
     if (gate.selective != 0u) {
       // With one moving lead every strict match also sets may. Both stuck and torn
       // require a judged pixel near its source and a large change before clamping.
-      let src = select(first, second, gate.layerB == plan.layer);
-      let error = most3(abs(image - src));
       let near = error <= plan.tau || (bits & (M_BAD | M_GHOST)) != 0u;
+      let src = select(first, second, gate.layerB == plan.layer);
       let change = leadChange(i, src);
       let stuck = near && change > 2.0 * plan.tau;
       let torn = near && change > plan.near && shows(plan.lead, x, i32(y));
@@ -145,11 +164,14 @@ fn gateMasks(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_
     for (var k = 0u; k < 3u; k++) { if (((bits >> k) & 1u) != 0u) { atomicAdd(&gcount[k], 1u); } }
   }
   workgroupBarrier();
-  if (l < 4u) {
+  if (l < 7u) {
     let c = atomicLoad(&gcount[l]);
-    if (c != 0u) { atomicAdd(&results[gate.at + select(l, 6u, l == 3u)], c); }
+    if (c != 0u) { atomicAdd(&results[gate.at + l], c); }
   }
-  if (l == 0u && w.x == 0u && w.y == 0u) { atomicAdd(&results[gate.at + DONE], gate.rows); }
+  if (l == 0u && w.x == 0u && w.y == 0u) {
+    atomicAdd(&results[gate.at + DONE], gate.rows);
+    if (gate.holds != NONE && follow[TAG] != gate.holds) { atomicAdd(&results[gate.at + DONE + 7u], 1u); }
+  }
 }
 
 // ---- the follows of a source frame (evaluate._follows, ev:325-347)
@@ -395,23 +417,18 @@ fn isolated(x: i32, y: i32) -> bool {
 // it over 2 tau; torn where it follows one alone and every moving track would move it REACH px or more inside frame n
 // (render.shows) and change it over NEAR. A track's moved frame n: the engine's moved picture for the lead, the store
 // read per pixel (movedAt) for another. far: the host's integers where separable, float32 per pixel else (class 2).
-// Carried (evaluate.carried, ev:423-433, on the same judged image): frame n's proof holds the pixel (the plane, tagged
-// gate.holds), the lead shows it and moved it CARRY px or more (3, or live Auto's: the host's integers at gate.carry, else float32 per
-// pixel), and the judged image lies over NEAR from frame n's pixel. gate.holds NONE: no proof is read, none carried.
 @compute @workgroup_size(16, 16)
 fn gateStuck(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_index) l: u32, @builtin(workgroup_id) w: vec3u) {
-  if (l < 3u) { atomicStore(&scount[l], 0u); }
+  if (l < 2u) { atomicStore(&scount[l], 0u); }
   workgroupBarrier();
   let y = gate.y0 + g.y;
   if (g.x < W && g.y < gate.rows) {
     let i = y * W + g.x;
     let fw = follow[i];
-    // The mask already holds the border and change flags. No other bit can be added
-    // without a strict match, an isolated match or a proof that this pixel held still.
+    // The mask already holds the border, change and carried flags.
     let strict = (fw & STRICT_BITS) != 0u;
     let lone = (fw & ONE_BITS) != 0u;
-    let held = gate.holds != NONE && ((follow[HOLDS + (i >> 5u)] >> (i & 31u)) & 1u) != 0u;
-    if (strict || lone || held) {
+    if (strict || lone) {
       let x = i32(g.x);
       let yi = i32(y);
       let z = plan.zero;
@@ -439,31 +456,18 @@ fn gateStuck(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_
         if (!(far && shows(m, x, yi) && change > plan.near)) { torn = false; }
       }
       if (torn && gate.selective != 0u) { torn = isolated(x, yi); }
-      var carried = false;
-      if (held && shows(plan.lead, x, yi)) {
-        var far: bool;
-        if (gate.carry != NONE) {
-          far = follow[gate.carry + g.x] >= follow[gate.carry + W + y];
-        } else {
-          let d = displaced(plan.lead.e, x, yi, z);
-          far = prod(d.x, d.x, z) + prod(d.y, d.y, z) >= gate.carry2;
-        }
-        carried = far && error > plan.near;
-      }
-      mask[i] = bits | select(0u, M_STUCK, stuck) | select(0u, M_TORN, torn) | select(0u, M_CARRIED, carried);
+      mask[i] = bits | select(0u, M_STUCK, stuck) | select(0u, M_TORN, torn);
       if (stuck) { atomicAdd(&scount[0], 1u); }
       if (torn) { atomicAdd(&scount[1], 1u); }
-      if (carried) { atomicAdd(&scount[2], 1u); }
     }
   }
   workgroupBarrier();
-  if (l < 3u) {
+  if (l < 2u) {
     let c = atomicLoad(&scount[l]);
     if (c != 0u) { atomicAdd(&results[gate.at + 3u + l], c); }
   }
   if (l == 0u && w.x == 0u && w.y == 0u) {
     atomicAdd(&results[gate.at + DONE + 3u], gate.rows);
-    if (gate.holds != NONE && follow[TAG] != gate.holds) { atomicAdd(&results[gate.at + DONE + 7u], 1u); }
   }
 }
 

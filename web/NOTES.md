@@ -13499,3 +13499,19 @@ for 4253 recorded pairs took 82 instead of 378 ms. All 25210 selected
 entries agreed. The cover visits only subsets of the remaining candidates
 and adds to the bits present in each subset. Over 7501 synthetic tables
 with the recorded distribution of candidate counts, 393 ms became 65 ms.
+
+## Check stationary detail in the output mask, 29 December 2026
+
+The mask pass already reads both source colours and the output. Move the
+carried detail test there so a displacement between half a pixel and two
+pixels no longer forces a neighbour comparison. The same mask still goes
+to the patch counter. The tag that proves which frame was read moves with
+the test. The two pixel limit applies to every moving track, including any
+secondary one.
+
+On the RTX 5090 the totals for 12 synthetic moves of 20 outputs each
+went from 380.10 to 334.50 ms on the wall and 167.92 to 152.19 ms on the
+GPU, 16 alternating pairs after warm-up. All 497664000 mask words matched,
+as did counts, borders and reversals in both schedules. The slow pan and
+the four-track move benefited most. A fast secondary track still requires
+the full comparison.

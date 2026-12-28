@@ -330,16 +330,18 @@ const makeReader = (feed: Feed, options: ReadOptions = {}, layout: 'rgba' | 'i42
           const g = options.gate?.()
           if (g) await untilClosed(g)
           const c0 = performance.now()
-          await untilClosed(copy(h.frame, second))
-          passed = verifier ? verifier.matches(h.data) : equal(h.data, second)
-          again = second
-          t.check += performance.now() - c0
+          try {
+            await untilClosed(copy(h.frame, second))
+            passed = verifier ? verifier.matches(h.data) : equal(h.data, second)
+            again = second
+            t.check += performance.now() - c0
+          } catch {
+            // Only a failed read can be retried. A refused destination
+            // needs ordinary storage on the next decode.
+            if (verifier && !signal.aborted) useOrdinaryStorage()
+            passed = false
+          }
         }
-      } catch {
-        // A decoder may refuse a non-detachable destination. Reject this picture as
-        // usual and let the next decode try both reads again with ordinary storage.
-        if (verifier && !signal.aborted) useOrdinaryStorage()
-        passed = false
       } finally {
         h.frame.close()
       }

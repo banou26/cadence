@@ -495,13 +495,19 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     })
   })
   const finishScan = async () => {
-    scanned = true
+    // Device and pipeline setup may have finished after the video ended.
+    // A replay still needs the first group, including the choice of reader.
+    scanned = next > 0
     ahead?.close()
     ahead = undefined
     await analyst?.destroy()
     analyst = undefined
     retire(scanning)
     scanning = undefined
+    if (!scanned && stream) {
+      stream.planes = undefined
+      displayDecoder = undefined
+    }
   }
   // A setting change can make an earlier refusal eligible. Run its remaining checks
   // between scan groups, never alongside another shot's linking or output checks.
@@ -679,9 +685,12 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         // an adapter. Only the initial scan has no GPU state to invalidate.
         if (!(error instanceof NoAdapter)) throw error
         await foreground()
-        if (closed || clock.ended) return
+        if (closed) return
+        if (clock.ended) return finishScan()
         scanning = await device()
       }
+      if (closed) return
+      if (clock.ended) return finishScan()
       analyst = await measureOn(scanning, s, {
         // Hosts that supply no WASM decoder can keep a JavaScript-only worker policy.
         simd: !portable && !!decoderUrl,
@@ -720,7 +729,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
           render()
         },
       })
-      if (!closed) post({ type: 'ready', decoder: s.planes ? 'wasm' : 'webcodecs' })
+      if (!closed && !clock.ended) post({ type: 'ready', decoder: s.planes ? 'wasm' : 'webcodecs' })
     }
     while (!closed && !hidden && !clock.ended) {
       if (independentLimit(clock.mode) !== undefined) {

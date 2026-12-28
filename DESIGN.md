@@ -1115,8 +1115,9 @@ of all submitted packets must still match. A reader can be claimed once.
 Release it on a different group, eviction, backgrounding, end or disposal.
 Stop waiting for a probe on those interruptions, including a pending
 browser support check. A late answer cannot publish a picture, open
-a device or trigger fallback. Retry on a fresh foreground window, even
-if the stream ended before the first scan and playback starts again.
+a device or trigger fallback. If playback ends during device or pipeline
+setup, release the startup resources without marking the unstarted scan
+complete. Retry on a fresh foreground window when playback starts again.
 Keep the ordinary double read during the probe. Apply the scan's display
 priority and optional SIMD comparison only after the format is accepted.
 
@@ -1761,6 +1762,8 @@ Build each pair's two image levels inside the measured preparation of
 that pair. Include the conversions in its cost even when several pairs
 fit in the same submission. After waiting for display, check again for
 cancellation or another display request before submitting queued work.
+Cancellation while waiting for a second native read ends the request.
+Only a failed picture check may cause the reader to decode it again.
 
 A quarter over 1 ms still has its own submission. On a device with
 timestamp queries, a series of such submissions can share the wait for

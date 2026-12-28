@@ -461,6 +461,39 @@ it.for(['hidden', 'ended', 'complete', 'evicted', 'stopped', 'large', 'queue'])(
   expect(sent.filter((m) => m.type === 'original')).toEqual(stopped ? [{ type: 'original', reason: 'stop' }] : [])
 })
 
+it.for(['device', 'analysis', 'initial group', 'portable'])('can replay when the film ends before the first scan starts (%s)', async (phase) => {
+  const opening = Promise.withResolvers<void>()
+  const enter = phase === 'device' ? mock.device : mock.open
+  const acquire = enter.getMockImplementation()!
+  enter.mockImplementationOnce(async (...args) => {
+    await opening.promise
+    return acquire(...args)
+  })
+  if (phase === 'portable') mock.codec = 'hev1.2.4.L90.90'
+  const { handle, sent, fail } = setup(-10, '/decoder.wasm')
+  const early = phase === 'initial group'
+  if (early) mock.gop = 96
+  try {
+    handle(fragment(0, early ? 97 : 24))
+    if (!early) handle({ type: 'end' })
+    await vi.waitFor(() => expect(enter).toHaveBeenCalledOnce())
+    handle({ ...clock(2, 4, false), ended: true })
+    opening.resolve()
+    await vi.waitFor(() => expect(mock.destroyed).toHaveBeenCalledWith(1))
+    expect(mock.scan).not.toHaveBeenCalled()
+    if (early) handle({ type: 'end' })
+    handle(clock(3, 0, false))
+    await nextTurn()
+    expect(mock.scan.mock.calls[0]?.[0]).toBe(0)
+    expect(sent.some((m) => m.type === 'shot')).toBe(true)
+    expect(sent.some((m) => m.type === 'original')).toBe(false)
+    expect(sent.filter((m) => m.type === 'ready')).toHaveLength(1)
+  } finally {
+    opening.resolve()
+    fail('stop')
+  }
+})
+
 it.for(['scan', 'hidden', 'ended', 'evicted', 'stopped', 'other', 'changed'])('transfers the verified native decoder once to its own group or closes it (%s)', async (action) => {
   const reader = { slide: vi.fn(), close: vi.fn() }
   if (action === 'evicted') mock.packet = new Uint8Array(Math.floor(MAX_BYTES / 96))

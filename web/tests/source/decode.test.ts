@@ -1044,6 +1044,25 @@ describe('what the check cannot see', () => {
 })
 
 describe('a gate before each read (the analysis holding for playback)', () => {
+  it.for(['throw', 'reject'])('does not retry the last picture when the second read is cancelled (%s)', async (how) => {
+    world = fresh()
+    const stop = new Error('Analysis expired')
+    const take = vi.fn(async () => {})
+    let gates = 0
+    const reader = frameReader(feed, { gate: () => {
+      if (++gates === 2) {
+        if (how === 'throw') throw stop
+        return Promise.reject(stop)
+      }
+    } })
+    try {
+      await expect(reader.range(17, 17, take)).rejects.toBe(stop)
+      expect(take).not.toHaveBeenCalled()
+      expect(world.made).toBe(1)
+      expect(gates).toBe(2)
+    } finally { reader.close() }
+  })
+
   it('awaited before every whole read, both of the check\'s; no read while it holds; every frame right, in order', async () => {
     world = fresh({ lateAfter: 2 })
     let gates = 0

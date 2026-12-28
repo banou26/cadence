@@ -2561,8 +2561,10 @@ Reserve the last drawing of each nonfinal section until the next decision.
 If both sections move, compare the two placements at all four corners for
 every in-between output of the two drawings at the join. Above one pixel
 of disagreement, keep those in-between pictures original on both sides.
-Keep the ordinary decision at a whole instant. If a decision arrives late,
-never replace pictures whose presentation intervals have already passed.
+Keep the ordinary decision at a whole instant. Between disputed holds,
+that instant must wait for the raw media clock to reach its own slot and
+expire at the slot's end. If a decision arrives late, never replace
+pictures whose presentation intervals have already passed.
 
 Successive approved sections of the same pan share one display identity.
 When the outputs touch and neither side has a hold, use the same even

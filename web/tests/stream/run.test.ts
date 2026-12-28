@@ -130,9 +130,9 @@ const playback = async (from: number, rate: number, bufferMs: number, gap = fals
   client.onOutput({ type: 'fragment', data: Uint8Array.from({ length: 240 }, (_, i) => i).buffer })
   client.onOutput({ type: 'end' })
   await nextTurn()
-  const tick = async (i: number, hz: number) => {
+  const tick = async (i: number, hz: number, raw = from + i * rate / hz) => {
     now = i * 1000 / hz
-    video.currentTime = from + i * rate / hz
+    video.currentTime = raw
     draw?.(now)
     await nextTurn()
   }
@@ -815,7 +815,7 @@ it('closes an image that finished drawing after a seek and silences late errors 
 
 const REFUSED = 'The player could not verify the pictures needed for this shot.'
 
-const twoCores = async (speed: number | undefined, delay: boolean, begin = 0) => {
+const planCores = (speed: number | undefined, delay: boolean, begin: number) => {
   const ready = Promise.withResolvers<void>()
   const add = (index: number, dx: number | undefined): Decision => {
     const p = pieceAt(begin, index, begin + 79, 'cut', 40, 8)!
@@ -837,6 +837,11 @@ const twoCores = async (speed: number | undefined, delay: boolean, begin = 0) =>
       hooks.decision(add(1, speed))
     },
   }))
+  return ready
+}
+
+const twoCores = async (speed: number | undefined, delay: boolean, begin = 0) => {
+  const ready = planCores(speed, delay, begin)
   const r = setup()
   const tick = (t: number, epoch = 1, pieces = true) => r.handle({ ...clock(epoch, t), pieces, joined: begin, bufferMs: 300 })
   tick(1.5)
@@ -924,17 +929,24 @@ it.for([true, false])('only draws the tail once a later decision confirms it, de
   expect(r.sent.filter((m) => m.type === 'shot').map((p) => [p.outputs, p.piece?.index])).toEqual([[99, 0], [100, 1]])
 })
 
-it.for([false, true])('gives a confirmed join the same presentation intervals as an unsplit pan, delayed %s', async (delay) => {
+const actualIntervals = () => {
   let window: Window
   mock.begin.mockImplementation(async (s: Window, shot: PlaybackShot) => {
     window = s
+    const held = new Set(shot.moved?.held?.map((h) => h.k))
     return {
       close: mock.close, prime: mock.prime, resume: mock.resume, follow: () => false,
-      draw: async (k: number) => ({
-        ...displayInterval(s, k, shot.first, shot.outputs, new Set(), undefined, shot), image: { close() {} },
-      }),
+      draw: async (k: number) => {
+        const slot = displayInterval(s, k, shot.first, shot.outputs, held, shot.sourceHolds, shot)
+        return slot && { ...slot, image: { k, close() {} } }
+      },
     }
   })
+  return () => window
+}
+
+it.for([false, true])('gives a confirmed join the same presentation intervals as an unsplit pan, delayed %s', async (delay) => {
+  const window = actualIntervals()
   const r = await twoCores(1.25, delay)
   if (delay) {
     await vi.waitFor(() => expect(r.frames().length).toBeGreaterThan(1))
@@ -943,7 +955,7 @@ it.for([false, true])('gives a confirmed join the same presentation intervals as
   await vi.waitFor(() => expect(r.frames().some((p) => p.to > 1.75)).toBe(true))
   const full = outputSpan([0, 79], 0, false)
   for (const k of [97, 98, 99, 100, 101, 102]) {
-    const { frame, ...expected } = displayInterval(window!, k, full.first, full.outputs, new Set())!
+    const { frame, ...expected } = displayInterval(window(), k, full.first, full.outputs, new Set())!
     const got = r.frames().find((p) => Math.abs(p.from - expected.from) < 1e-8)
     expect(got, 'frame ' + frame + ', output ' + k).toMatchObject({ ...expected, join: { shot: 0 } })
   }
@@ -994,6 +1006,37 @@ it.for([true, false])('keeps the whole instant at a disputed join following an o
   expect(r.last()?.plans.map((p) => p.heldOutputs)).toEqual([[97, 99], [0, 1]])
   expect(mock.draw).toHaveBeenCalledWith(100, 'bt709')
   expect(mock.draw.mock.calls.some(([k]) => k === 99 || k === 101)).toBe(false)
+})
+
+it.for([true, false])('respects a disputed tail on a repeated clock reading, delayed %s', async (delay) => {
+  const ready = planCores(5, delay, 1)
+  actualIntervals()
+  const { client, canvas, tick, shown } = await playback(0, 1, 300)
+  const last = 40 / 24 - 0.001
+  try {
+    for (let i = 0; i <= 83; i++) {
+      if (i === 76) {
+        expect(client.plans()).toHaveLength(delay ? 1 : 2)
+        ready.resolve()
+      }
+      await tick(i, 50, last - (83 - i) * 0.02)
+    }
+    expect(client.plans().map((p) => p.heldOutputs)).toEqual([[97, 99], [0, 1]])
+    expect(shown.at(-1)).toBe(98)
+    expect(canvas.hidden).toBe(false)
+    // One millisecond before frame 40. A second refresh can predict past
+    // the held output 99 into 100 while the media clock has not moved.
+    await tick(84, 50, last)
+    expect(canvas.hidden).toBe(true)
+    await tick(85, 50, 40 / 24 + 0.01)
+    expect(canvas.hidden).toBe(true)
+    expect(shown).not.toContain(100)
+    for (let i = 86; i <= 96; i++) await tick(i, 50)
+    expect(shown.at(-1)).toBeGreaterThan(104)
+    expect(canvas.hidden).toBe(false)
+  } finally {
+    client.destroy()
+  }
 })
 
 it('releases the first core unchanged if the second cannot convert', async () => {

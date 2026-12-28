@@ -460,7 +460,9 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         if (!read) return
         const picture = read.value
         if (!picture) continue
-        // The painter does not know that the outputs of a disputed tail are held.
+        // The painter does not know about disputed tail holds. Clip both sides so a
+        // repeated media clock cannot advance across a hold to a whole instant.
+        if (k > tail && skipTail(plan, k - 1)) picture.notBefore = picture.from
         if (k + 1 >= tail && skipTail(plan, k + 1)) picture.until = picture.to
         const whole = !picture.sourceOnly && k % 5 === 0
         if (whole) {

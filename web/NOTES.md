@@ -13821,3 +13821,16 @@ and padded uploads in the two arms made the pan appear to save 15.2%.
 A still input there gave no clear gain, 14 of 28. Reusing six GPU read
 buffers reduced allocations but made some runs slower. Only the cleanup
 on a failed mapping remains from that trial.
+
+## Host work during motion search, 29 December 2026
+
+Over 48 recorded shots with 4827 drawings, replay the same GPU answers
+in both versions. The host visited 30964 follow steps and ran 122
+camera solves. Cache the projections of immutable candidates per search,
+build augmented rows once and reuse the predicted matrix while following
+an extension. In 17 alternating pairs median elapsed time for the replay
+fell from 934 to 587 ms, process CPU from 1156 to 747 ms. All 16724
+checked values matched. A one-unit change in the last place tripped
+35 shots. This measures only the host, with no GPU waits or decoding.
+A separate change to the banded solver improved its own timing by 19%
+but won only five of eleven complete host trials. Keep the original.

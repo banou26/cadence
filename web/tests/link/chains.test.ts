@@ -1,12 +1,12 @@
 /// <reference types="node" />
 import { readFileSync } from 'node:fs'
 import { join as joinPath } from 'node:path'
-import { describe, expect, it } from 'vite-plus/test'
+import { describe, expect, it, vi } from 'vite-plus/test'
 
 import type { Ask, Ops, State } from '../../src/link/chains.ts'
 
 import { agree, chains, finer, fit, follow, fsum, inverse, join, merge, motionOf, polyfit, REF, rigidOf, seedsOf, shareOf, supportOf } from '../../src/link/chains.ts'
-import { shift } from '../../src/seeds/host.ts'
+import * as seed from '../../src/seeds/host.ts'
 import { arraysOf, asG, caseOf, CASES, pairsOf, replayOf } from './golden.ts'
 
 // The chains' host (src/link/chains.ts) replayed against the reference's own chains of the golden shots (web/tools/
@@ -40,7 +40,7 @@ describe('the host\'s numbers', () => {
   })
   it('_motion of a shift moves the corners by it', () => {
     const s = [3, -2, 3.5, -2.2, 2.9, -1.8, 3.4, -2.1]
-    shift(motionOf(s)).forEach((v, i) => expect(Math.abs(v - s[i]!)).toBeLessThan(1e-9))
+    seed.shift(motionOf(s)).forEach((v, i) => expect(Math.abs(v - s[i]!)).toBeLessThan(1e-9))
   })
   it('polyfit: an exact line and parabola, and a least squares through four points', () => {
     const line = polyfit([3, 5], [[1, 2], [5, 6]], 1)
@@ -60,7 +60,7 @@ describe('the host\'s numbers', () => {
   })
   it.for([2, 4])('fits only the nearest %i moves on each side in time order, excluding the target itself', (most) => {
     const order = [5, 14, 1, 9, 2, 13, 4, 3, 11, 8, 12, 10, 6, 0, 7]
-    const moves = new Map(order.map((p) => [p, shift([1, 0, (p * p * p + 1) / 7, 0, 1, p / 3, 0, 0, 1])]))
+    const moves = new Map(order.map((p) => [p, seed.shift([1, 0, (p * p * p + 1) / 7, 0, 1, p / 3, 0, 0, 1])]))
     for (const q of [-1, 2.5, 7, 11.75, 13, 15]) {
       const keys = [...order].sort((a, b) => a - b)
       const near = [...keys.filter((p) => p < q).slice(-most), ...keys.filter((p) => p > q).slice(0, most)]
@@ -132,6 +132,22 @@ describe('a follow\'s rules on made-up pairs', () => {
     for (const p of pairs) p.matrices[1] = T(4)
     const full = await chains(yes, pairs, false, REF.CHAIN, 0.001)
     expect(full.follows).toHaveLength(1)
+  })
+
+  it('projects a candidate once per chain search and forgets its shift before the next search', async () => {
+    const pairs = Array.from({ length: 5 }, (_, q) => ({
+      matrices: [T(0), T(5), T(-7)], supports: [0, q === 0 ? 0.02 : 0.002, 0],
+    }))
+    const ops = scripted(50, (_q, asks) => asks.map((a) => a.ms.map(() => MOVES)))
+    const other = pairs[1]!.matrices[2]!
+    using reads = vi.spyOn(seed, 'shift')
+    for (const x of [-7, -9]) {
+      reads.mockClear()
+      other[2] = x
+      const { follows } = await chains(ops, pairs, false)
+      expect(follows[0]!.steps[0]!.off.get(2)).toBe(5 - x)
+      expect(reads.mock.calls.filter(([m]) => m === other)).toHaveLength(1)
+    }
   })
 
   it('of two candidates equally near the trend, the first is picked', async () => {

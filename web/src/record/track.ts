@@ -16,8 +16,13 @@ export type Matrix = number[]
 
 export const IDENTITY: Matrix = [1, 0, 0, 0, 1, 0, 0, 0, 1]
 
-export const matrixOf = (track: Track, n: number): Matrix =>
-  track.matrices ? Array.from(track.matrices.subarray(9 * n, 9 * n + 9)) : [...IDENTITY]
+export const matrixOf = (track: Track, n: number): Matrix => {
+  if (!track.matrices) return [...IDENTITY]
+  const row = track.matrices.subarray(9 * n, 9 * n + 9)
+  const out: Matrix = []
+  for (let i = 0; i < row.length; i++) out.push(row[i]!)
+  return out
+}
 
 export const corners = ([h, w]: [number, number]): [number, number][] => [[0, 0], [w - 1, 0], [0, h - 1], [w - 1, h - 1]]
 
@@ -34,9 +39,10 @@ export const farthest = (m: Matrix, size: [number, number]) => Math.max(...corne
 }))
 
 /** Gaussian elimination with partial pivoting (the first largest pivot), then back substitution. */
-export const solve = (a: number[][], b: number[]): number[] => {
-  const n = b.length
-  const m = a.map((row, i) => [...row, b[i]!])
+export const solve = (a: number[][], b: number[]): number[] => eliminate(a.map((row, i) => [...row, b[i]!]), b.length)
+
+// Corner fits build the augmented rows directly. Only these private rows may be overwritten.
+const eliminate = (m: number[][], n = m.length): number[] => {
   for (let c = 0; c < n; c++) {
     let p = c
     for (let r = c + 1; r < n; r++) if (Math.abs(m[r]![c]!) > Math.abs(m[p]![c]!)) p = r
@@ -47,7 +53,7 @@ export const solve = (a: number[][], b: number[]): number[] => {
       if (f !== 0) for (let k = c; k <= n; k++) m[r]![k] = m[r]![k]! - f * m[c]![k]!
     }
   }
-  const x = Array.from({ length: n }, () => 0)
+  const x: number[] = []
   for (let r = n - 1; r >= 0; r--) {
     let s = m[r]![n]!
     for (let k = r + 1; k < n; k++) s -= m[r]![k]! * x[k]!
@@ -56,8 +62,6 @@ export const solve = (a: number[][], b: number[]): number[] => {
   return x
 }
 
-const rows3 = (m: Matrix) => [[m[0]!, m[1]!, m[2]!], [m[3]!, m[4]!, m[5]!], [m[6]!, m[7]!, m[8]!]]
-
 // With zeros below the diagonal, solve keeps every pivot and skips all elimination.
 const solve3 = (m: Matrix, x: number, y: number, z: number): number[] => {
   if (m[3] === 0 && m[6] === 0 && m[7] === 0 && m[0] && m[4] && m[8]) {
@@ -65,7 +69,7 @@ const solve3 = (m: Matrix, x: number, y: number, z: number): number[] => {
     const v = (y - m[5]! * w) / m[4]
     return [(x - m[1]! * v - m[2]! * w) / m[0], v, w]
   }
-  return solve(rows3(m), [x, y, z])
+  return eliminate([[m[0]!, m[1]!, m[2]!, x], [m[3]!, m[4]!, m[5]!, y], [m[6]!, m[7]!, m[8]!, z]])
 }
 
 /** tracks._to_track: where screen points sit in track coordinates. */
@@ -76,13 +80,14 @@ export const toTrack = (m: Matrix, points: [number, number][]): [number, number]
 
 /** tracks._from_corners: the homography that takes four track points to the screen's corners. */
 export const fromCorners = (trackPoints: [number, number][], screenPoints: [number, number][]): Matrix => {
-  const rows: number[][] = [], rhs: number[] = []
+  const rows: number[][] = []
   trackPoints.forEach(([u, v], i) => {
     const [x, y] = screenPoints[i]!
-    rows.push([u, v, 1, 0, 0, 0, -x * u, -x * v], [0, 0, 0, u, v, 1, -y * u, -y * v])
-    rhs.push(x, y)
+    rows.push([u, v, 1, 0, 0, 0, -x * u, -x * v, x], [0, 0, 0, u, v, 1, -y * u, -y * v, y])
   })
-  return [...solve(rows, rhs), 1]
+  const m = eliminate(rows)
+  m.push(1)
+  return m
 }
 
 const holds = new WeakMap<Track, { h: number, w: number, frames: number, data: Float64Array, held: [number, number][] }>()
@@ -156,7 +161,7 @@ export const pchip = (x: number[], y: number[]): number[][] => {
     h.push(x[i + 1]! - x[i]!)
     m.push((y[i + 1]! - y[i]!) / h[i]!)
   }
-  const d = Array.from({ length: n }, () => 0)
+  const d: number[] = []
   if (n === 2) d[0] = d[1] = m[0]!
   else {
     for (let i = 1; i < n - 1; i++) {
@@ -232,12 +237,12 @@ export const sample = (track: Track, t: number, curve: Curve = curveOf(track)): 
 
 /** A 3 x 3 product in the plain order. */
 export const mul = (a: Matrix, b: Matrix): Matrix => {
-  const out = Array.from({ length: 9 }, () => 0)
+  const out: Matrix = []
   for (let i = 0; i < 3; i++) {
     for (let j = 0; j < 3; j++) {
       let s = 0
       for (let k = 0; k < 3; k++) s += a[3 * i + k]! * b[3 * k + j]!
-      out[3 * i + j] = s
+      out.push(s)
     }
   }
   return out

@@ -1573,6 +1573,12 @@ only with the immediately following dispatch. Each matrix has its own slot.
 Use the full calculation per point for any cross term, any last row other than
 `[0, 0, 1]` and matrices beyond the first 32 in that dispatch.
 
+Within one chain search, reuse a pair's candidate matrices, corner
+displacements and keys across follows. Keep ownership separate for each
+follow. Discard the geometry when the search ends. At an extension,
+use the same predicted matrix to carry the region, test for a hold,
+align and start a search. A new move can change the next prediction.
+
 When the device can group votes, test later pairs of a chain in the same
 submission as the current one. Count how often each state has followed the
 same two states in this shot, apart by whether a candidate lies close. From

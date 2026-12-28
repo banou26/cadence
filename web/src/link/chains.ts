@@ -82,9 +82,10 @@ const sub = (a: number[], b: number[]) => a.map((x, i) => x - b[i]!)
 export const INVALID_MATRIX = new Error('Invalid matrix entry.')
 
 /** Gaussian elimination with partial pivoting in doubles. Reject a singular system before division. */
-export const solve = (a: number[][], b: number[]): number[] => {
-  const n = b.length
-  const m = a.map((row, i) => [...row, b[i]!])
+export const solve = (a: number[][], b: number[]): number[] => eliminate(a.map((row, i) => [...row, b[i]!]), b.length)
+
+// Corner fits build the augmented rows directly. Only these private rows may be overwritten.
+const eliminate = (m: number[][], n = m.length): number[] => {
   for (let c = 0; c < n; c++) {
     let p = c
     for (let r = c + 1; r < n; r++) if (Math.abs(m[r]![c]!) > Math.abs(m[p]![c]!)) p = r
@@ -95,7 +96,7 @@ export const solve = (a: number[][], b: number[]): number[] => {
       for (let k = c; k <= n; k++) m[r]![k] = m[r]![k]! - f * m[c]![k]!
     }
   }
-  const x = Array.from({ length: n }, () => 0)
+  const x: number[] = []
   for (let r = n - 1; r >= 0; r--) {
     let s = m[r]![n]!
     for (let k = r + 1; k < n; k++) s -= m[r]![k]! * x[k]!
@@ -106,13 +107,14 @@ export const solve = (a: number[][], b: number[]): number[] => {
 
 /** tracks._motion: the homography taking the screen corners to corners + `s` (`_from_corners`, its m22 1). */
 export const motionOf = (s: number[]): Matrix => {
-  const rows: number[][] = [], rhs: number[] = []
+  const rows: number[][] = []
   CORNERS.forEach(([u, v], i) => {
     const x = u + s[2 * i]!, y = v + s[2 * i + 1]!
-    rows.push([u, v, 1, 0, 0, 0, -x * u, -x * v], [0, 0, 0, u, v, 1, -y * u, -y * v])
-    rhs.push(x, y)
+    rows.push([u, v, 1, 0, 0, 0, -x * u, -x * v, x], [0, 0, 0, u, v, 1, -y * u, -y * v, y])
   })
-  return [...solve(rows, rhs), 1]
+  const m = eliminate(rows)
+  m.push(1)
+  return m
 }
 
 /** A 3 x 3 inverse by Gauss-Jordan with partial pivoting in doubles. Reject a zero or non-finite pivot. */
@@ -158,7 +160,11 @@ export const finer = (m: Matrix, f: number): Matrix => {
 export const polyfit = (x: number[], ys: number[][], deg: number): number[][] => {
   const order = deg + 1
   // (pin1) the powers by ordered products: deg is 1 or 2 where fit calls it, so each is xi, or xi xi correctly rounded
-  const r = x.map((xi) => Array.from({ length: order }, (_, j) => power(xi, deg - j)))
+  const r = x.map((xi) => {
+    if (deg === 1) return [xi, 1]
+    if (deg === 2) return [xi * xi, xi, 1]
+    return Array.from({ length: order }, (_, j) => power(xi, deg - j))
+  })
   const scale = Array.from({ length: order }, (_, j) => Math.sqrt(r.reduce((s, row) => s + row[j]! * row[j]!, 0)))
   for (const row of r) for (let j = 0; j < order; j++) row[j] = row[j]! / scale[j]!
   const n = x.length, cols = ys[0]!.length
@@ -255,33 +261,50 @@ export const followsDirection = (step: number[], prior: number[], tolerance: num
 /** The candidates that belong to a chain. */
 type Used = { has: (key: string) => boolean }
 
+// Only the membership of a candidate changes during a chain search. The
+// matrices, their eight corner shifts and the keys are fixed for this call.
+type Candidates = { cs: Matrix[], shifts: number[][], keys: string[] }
+const candidatesOf = (pairs: LinkPair[]) => {
+  const seen: Candidates[] = []
+  return (q: number) => {
+    const cs = pairs[q]!.matrices
+    return seen[q] ??= { cs, shifts: cs.map(shift), keys: cs.map((_, c) => keyOf(q, c)) }
+  }
+}
+
 /** The motion expected at pair q and the free candidate nearest it: what a step can move with, before any reading. */
-const nearestOf = (pairs: LinkPair[], q: number, used: Used, strict: boolean, moves: Map<number, number[]>, states: Map<number, State>) => {
+const nearestOf = (pair: Candidates, q: number, used: Used, strict: boolean, moves: Map<number, number[]>, states: Map<number, State>) => {
   const { expected, ones } = fit(moves, q, states)
-  // the move nearest q (no two at equal distance: each pass has moves on one side of q)
-  let nk = -1
-  for (const p of moves.keys()) if (nk < 0 || Math.abs(p - q) < Math.abs(nk - q)) nk = p
-  const nearest = moves.get(nk)!
   const big = maxAbs(expected)
   const tol = 1 + 0.05 * big, wide = 2 + big
-  const cs = pairs[q]!.matrices
+  const { cs, shifts, keys } = pair
   const off = new Map<number, number>()
-  for (let c = 1; c < cs.length; c++) if (!used.has(keyOf(q, c))) off.set(c, maxAbs(sub(shift(cs[c]!), expected)))
-  // the one nearest candidate (a stable sort: of equal distances the lowest c)
   let first = -1
-  for (const [c, v] of off) if (first < 0 || v < off.get(first)!) first = c
+  for (let c = 1; c < cs.length; c++) {
+    if (used.has(keys[c]!)) continue
+    const s = shifts[c]!
+    let distance = 0
+    for (let i = 0; i < s.length; i++) distance = Math.max(distance, Math.abs(s[i]! - expected[i]!))
+    off.set(c, distance)
+    if (first < 0 || distance < off.get(first)!) first = c
+  }
   const close = first >= 0 && off.get(first)! < (ones || strict ? tol : wide)
-  // _speeds, made speculatively beside the votes it decides between (strict only, the nearest not close)
-  const speedsAsk = first >= 0 && !close && strict && followsDirection(shift(cs[first]!), nearest, tol)
+  let speedsAsk = false
+  if (first >= 0 && !close && strict) {
+    let nk = -1
+    for (const p of moves.keys()) if (nk < 0 || Math.abs(p - q) < Math.abs(nk - q)) nk = p
+    speedsAsk = followsDirection(shifts[first]!, moves.get(nk)!, tol)
+  }
   return { expected, ones, tol, wide, off, cs, first, close, speedsAsk }
 }
 
-const planOf = (pairs: LinkPair[], q: number, used: Used, strict: boolean, moves: Map<number, number[]>, states: Map<number, State>) => {
-  const near = nearestOf(pairs, q, used, strict, moves, states)
+const planOf = (pair: Candidates, q: number, used: Used, strict: boolean, moves: Map<number, number[]>, states: Map<number, State>) => {
+  const near = nearestOf(pair, q, used, strict, moves, states)
   const { expected, cs, first, close, speedsAsk } = near
   const expectedMotion = motionOf(expected)
   const back: number[] = []
-  for (let c = 1; c < cs.length; c++) if (dot(shift(cs[c]!), expected) < -0.5 * dot(expected, expected)) back.push(c)
+  const threshold = -0.5 * dot(expected, expected)
+  for (let c = 1; c < cs.length; c++) if (dot(pair.shifts[c]!, expected) < threshold) back.push(c)
   const ms = [close || speedsAsk ? cs[first]! : expectedMotion, ...(speedsAsk ? [expectedMotion] : []), ...back.map((c) => cs[c]!)]
   return { ...near, q, expectedMotion, back, ms, slots: 1 + ms.length + Number(speedsAsk) }
 }
@@ -335,7 +358,10 @@ const motionFor = (plan: Plan, state: State) => state === HOLD ? IDENTITY_MATRIX
 /** tracks._follow: the chain from candidate k0 of pair p0, forwards then backwards.
  * A retry at an existing end follows only its outward direction. A chain is worth following only if it comes to
  * `needed` moves: once no pair in reach has a candidate to move with and it has fewer, the follow ends where it is. */
-export const follow = async <R>(ops: Ops<R>, pairs: LinkPair[], p0: number, k0: number, used: Used, strict: boolean, outward?: 1 | -1, needed = 0, odds: Odds = new Map()): Promise<Followed<R>> => {
+export const follow = async <R>(
+  ops: Ops<R>, pairs: LinkPair[], p0: number, k0: number, used: Used, strict: boolean,
+  outward?: 1 | -1, needed = 0, odds: Odds = new Map(), candidates = candidatesOf(pairs),
+): Promise<Followed<R>> => {
   const moves = new Map<number, number[]>([[p0, shift(pairs[p0]!.matrices[k0]!)]])
   const states = new Map<number, State>([[p0, MOVE]]), picks = new Map<number, number>([[p0, k0]])
   const regions = new Map<number, R>([[p0, ops.decisive(p0, k0)]])
@@ -345,7 +371,7 @@ export const follow = async <R>(ops: Ops<R>, pairs: LinkPair[], p0: number, k0: 
   // A step without a move leaves these answers as they are: the motion expected later rests on the moves alone.
   const mayMove = (q: number, step: 1 | -1, last: number) => {
     for (; !endOf(q, pairs.length, 0, last); q += step) {
-      const { close, speedsAsk } = nearestOf(pairs, q, used, strict, moves, states)
+      const { close, speedsAsk } = nearestOf(candidates(q), q, used, strict, moves, states)
       if (close || speedsAsk) return true
     }
     return false
@@ -363,12 +389,12 @@ export const follow = async <R>(ops: Ops<R>, pairs: LinkPair[], p0: number, k0: 
       if (endOf(q, pairs.length, misses, last)) return undefined
       const moves = state === MOVE ? new Map(from.moves).set(at, shift(motionFor(from.plan, state))) : from.moves
       const states = new Map(from.states).set(at, state)
-      const plan = predicted(() => planOf(pairs, q, used, strict, moves, states))
+      const plan = predicted(() => planOf(candidates(q), q, used, strict, moves, states))
       if (!plan || plan.ms.some((m) => m.some((x) => !Number.isFinite(f32(x))))) return undefined
       return { plan, moves, states, misses, last, chance, from, state }
     }
     const read = async (): Promise<Reading> => {
-      const plan = planOf(pairs, q, used, strict, moves, states)
+      const plan = planOf(candidates(q), q, used, strict, moves, states)
       const now = questionOf(ops, step, region, plan)
       const room = ops.ahead?.room() ?? 0
       // The likeliest steps from here share the read, whatever path they lie on.
@@ -491,7 +517,8 @@ export const agree = <R>(a: Chain<R>, b: Chain<R>, pairs: LinkPair[], gap = REF.
 export const join = <R>(a: Chain<R>, b: Chain<R>): Chain<R> => {
   const all = [...a.states.keys(), ...b.states.keys()]
   const states = new Map<number, State>()
-  for (let q = Math.min(...all); q <= Math.max(...all); q++) states.set(q, REDRAW)
+  const last = Math.max(...all)
+  for (let q = Math.min(...all); q <= last; q++) states.set(q, REDRAW)
   for (const [q, s] of b.states) states.set(q, s)
   for (const [q, s] of a.states) states.set(q, s)
   const picks = new Map<number, number>()
@@ -550,9 +577,10 @@ export const chains = async <R>(ops: Ops<R>, pairs: LinkPair[], strict: boolean,
   const follows: Chained<R>['follows'] = []
   const odds: Odds = new Map()
   const seeds = seedsOf(pairs)
+  const candidates = candidatesOf(pairs)
   const start = (p: number, k: number, taken: Iterable<string>, outward?: 1 | -1) => {
     const own = ops.beside?.open() ?? ops, view = viewOf(taken)
-    const done = follow(own, pairs, p, k, view, strict, outward, moves, odds)
+    const done = follow(own, pairs, p, k, view, strict, outward, moves, odds, candidates)
     // Nobody waits for one that is given up.
     done.catch(() => {})
     return { own, view, done }
@@ -564,7 +592,9 @@ export const chains = async <R>(ops: Ops<R>, pairs: LinkPair[], strict: boolean,
   }
   /** Start the seeds from the `i`th on that are not running yet, each as if all before it were followed in vain. */
   const startFrom = (i: number) => {
-    const most = ops.beside?.most() ?? 1, taken = new Set(used)
+    const most = ops.beside?.most() ?? 1
+    if (early.size + 1 >= most) return
+    const taken = new Set(used)
     for (let j = i; j < seeds.length && early.size + 1 < most; j++) {
       const [, p, k] = seeds[j]!, key = keyOf(p, k)
       if (!used.has(key) && !early.has(key)) early.set(key, start(p, k, taken))

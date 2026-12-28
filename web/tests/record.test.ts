@@ -9,7 +9,7 @@ import type { Track } from '../src/record/track.ts'
 import { parse, parseShot } from '../harness/record.ts'
 import { outputsIn } from '../src/record/index.ts'
 import { bracketsOf, instantsOf, nearest, stepOf } from '../src/record/timeline.ts'
-import { axisOf, curveOf, EQUAL, inv3, isTranslation, LOBES, moves, normalized, readingOf, REST, runs, sample, solve, taps, toTrack } from '../src/record/track.ts'
+import { axisOf, curveOf, EQUAL, fromCorners, inv3, isTranslation, LOBES, matrixOf, moves, normalized, readingOf, REST, runs, sample, solve, taps, toTrack } from '../src/record/track.ts'
 import { FAR } from '../src/render/host.ts'
 import { bitsOf, caseOf, f32Of, f64Of, fromHex, GOLDEN, haveCase, recordOf, SHOTS } from './cases.ts'
 
@@ -29,6 +29,20 @@ const records: Record<string, Film> = {
 }
 
 describe('track coordinates and holds', () => {
+  it('copies independent matrices and solves the augmented corners in the original order', () => {
+    const m = [1, -0, 2.5, 0, 1, -3, 0, 0, 1]
+    const t: Track = { model: 'translation', size: [1080, 1920], frames: 2, support: 1, matrices: Float64Array.from([...m, ...m]) }
+    matrixOf(t, 1)[1] = 5
+    expect(matrixOf(t, 1)).toEqual(m)
+    const points: [number, number][] = [[0, 0], [1919, 0], [0, 1079], [1919, 1079]]
+    const target: [number, number][] = [[-0, -0], [1910.25, 3], [-4, 1081.125], [1908, 1084]]
+    const rows = points.flatMap(([x, y], i) => {
+      const [u, v] = target[i]!
+      return [[x, y, 1, 0, 0, 0, -u * x, -u * y], [0, 0, 0, x, y, 1, -v * x, -v * y]]
+    })
+    expect(fromCorners(points, target)).toEqual([...solve(rows, target.flat()), 1])
+  })
+
   it('uses the same solves for upper triangular matrices, including signed zeros and nonunit scales', () => {
     const points: [number, number][] = [[0, -0], [-0, 1], [1919, 1079]]
     for (const m of [[1, 0, 0, -0, 1, -0, 0, 0, 1], [-1.1, 0.3, 3.2, 0, 1.7, -0.6, -0, 0, 0.7], [1, 0, 3, 1e-13, 1, 4, 0, 0, 1]]) {

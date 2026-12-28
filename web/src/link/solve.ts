@@ -367,7 +367,13 @@ export const motionsOf = async <R>(ops: TrackOps<R>, pairs: TrackPair[], chain: 
     }
   }
   const moves = new Map<number, number[]>()
-  for (const [q, s] of states) if (s === MOVE) moves.set(q, spread.get(q)!)
+  let firstMove = Infinity, lastMove = -Infinity
+  const addMove = (q: number, move: number[]) => {
+    moves.set(q, move)
+    firstMove = Math.min(firstMove, q)
+    lastMove = Math.max(lastMove, q)
+  }
+  for (const [q, s] of states) if (s === MOVE) addMove(q, spread.get(q)!)
   const shares = new Map<number, number>()
   const seen = async (near: number[]) => {
     const missing = near.filter((p) => !shares.has(p))
@@ -383,24 +389,27 @@ export const motionsOf = async <R>(ops: TrackOps<R>, pairs: TrackPair[], chain: 
   // Flush queued carries with the first texture sample. Otherwise a complete track may use no samples at all.
   let every = carried ? await seen(sampled) : undefined
   const wide = new Map<number, R>()
-  const span = () => [Math.min(...moves.keys()), Math.max(...moves.keys())] as const
-  const judge = async (q: number, region: R, belowNearby?: (share: number) => Promise<boolean>): Promise<{ state: State | null, move: number[], expected: number[], region: R }> => {
-    every ??= await seen(sampled)
+  const prediction = (q: number) => {
     const expected = fit(moves, q, undefined, 4).expected
-    const init = motionOf(expected)
-    const [a, b] = span()
+    return { expected, init: motionOf(expected) }
+  }
+  const judge = async (
+    q: number, region: R, predicted?: ReturnType<typeof prediction>, belowNearby?: (share: number) => Promise<boolean>,
+  ): Promise<{ state: State | null, move: number[], expected: number[], region: R }> => {
+    every ??= await seen(sampled)
+    const { expected, init } = predicted ?? prediction(q)
     const moving = others.filter((o) => o[q]!.some((v, i) => v !== o[q + 1]![i]))
-    const refine = !(a < q && q < b)
+    const refine = !(firstMove < q && q < lastMove)
     await ops.judge?.({ q, region, init, expected, refine, model, wide: wide.get(q) ?? region, others: moving })
     const near = refine ? (await ops.refined([{ q, region, m: init }], model))[0]! : init
     const m = (await ops.measure([{ q, span: 1, init: maxAbs(sub(shift(near), expected)) <= 2 ? near : init, region }], model))[0]!
     const state = await judgeOf(ops, q, region, m, expected, every, belowNearby)
     const move = shift(m)
     if (state === MOVE && maxAbs(sub(move, expected)) <= 1) return { state, move, expected, region }
-    const found = await searchOf(ops, q, motionOf(expected), wide.get(q) ?? region, moving, model)
+    const found = await searchOf(ops, q, init, wide.get(q) ?? region, moving, model)
     return found ? { state: MOVE, move: found.shift, expected, region: found.cells } : { state, move, expected, region }
   }
-  const left = [...states].filter(([q, s]) => s === REDRAW && maxAbs(spread.get(q)!) >= 1 && (stride > 1 || !(span()[0] < q && q < span()[1]))).map(([q]) => q)
+  const left = [...states].filter(([q, s]) => s === REDRAW && maxAbs(spread.get(q)!) >= 1 && (stride > 1 || !(firstMove < q && q < lastMove))).map(([q]) => q)
   while (left.length) {
     let at = 0, d = Infinity
     left.forEach((q, i) => {
@@ -410,15 +419,15 @@ export const motionsOf = async <R>(ops: TrackOps<R>, pairs: TrackPair[], chain: 
     })
     const q = left.splice(at, 1)[0]!
     const j = await judge(q, regions.get(q)!)
-    if (j.state === MOVE) { states.set(q, MOVE); moves.set(q, j.move) }
+    if (j.state === MOVE) { states.set(q, MOVE); addMove(q, j.move) }
   }
   for (const step of [-1, 1] as const) {
     let q = (step === -1 ? Math.min(...states.keys()) : Math.max(...states.keys())) + step
     const ones = moves.has(q - step) && fit(moves, q, states).ones
     while (ones && q >= 0 && q < n - 1) {
-      let trend = motionOf(fit(moves, q, undefined, 4).expected)
-      const held = await ops.heldOf(q, trend)
-      trend = step === -1 ? inverse(trend) : trend
+      const predicted = prediction(q)
+      const held = await ops.heldOf(q, predicted.init)
+      const trend = step === -1 ? inverse(predicted.init) : predicted.init
       wide.set(q, ops.times(ops.carry(wide.get(q - step) ?? regions.get(q - step)!, trend, 1.0), held))
       const belowNearby = async (share: number) => {
         const nearest = [...moves.keys()].sort((x, y) => Math.abs(x - q) - Math.abs(y - q)).slice(0, 8)
@@ -428,18 +437,17 @@ export const motionsOf = async <R>(ops: TrackOps<R>, pairs: TrackPair[], chain: 
         if (share < bound(-Infinity)) return true
         return share < TEXTURE_RATIO * (await seen(nearest))
       }
-      const j = await judge(q, ops.times(ops.carry(regions.get(q - step)!, trend, 0), held), belowNearby)
+      const j = await judge(q, ops.times(ops.carry(regions.get(q - step)!, trend, 0), held), predicted, belowNearby)
       spread.set(q, j.expected)
       if (j.state === null) break
       states.set(q, j.state)
       regions.set(q, j.region)
-      if (j.state === MOVE) moves.set(q, j.move)
+      if (j.state === MOVE) addMove(q, j.move)
       q += step
     }
   }
-  const [a, b] = span()
   const inferred = new Map<number, number[]>()
-  for (const [q, s] of states) if (s === REDRAW) inferred.set(q, kept.get(q) ?? (a < q && q < b ? fit(moves, q).expected : spread.get(q)!))
+  for (const [q, s] of states) if (s === REDRAW) inferred.set(q, kept.get(q) ?? (firstMove < q && q < lastMove ? fit(moves, q).expected : spread.get(q)!))
   const motions = Array.from({ length: n - 1 }, (_, q) => {
     const v = moves.get(q) ?? inferred.get(q)
     return v ? project(motionOf(v), model) : [1, 0, 0, 0, 1, 0, 0, 0, 1]
@@ -525,8 +533,8 @@ const solveMotions = async <R>(ops: TrackOps<R>, mo: Motions<R>): Promise<Solved
       measures.push({ n: k, e, m: found[i]!, w: 1.0 })
     })
   }
-  const runs = run.at(-1)! + 1
-  const guess = Array.from({ length: runs }, (_, r) => toTrack(back(run.indexOf(r)), CORNERS).flat())
+  const guess: number[][] = []
+  run.forEach((r, q) => { if (r === guess.length) guess.push(toTrack(back(q), CORNERS).flat()) })
   const { x: corr } = banded(measures, run, guess)
   const x = guess.map((g, r) => (r ? g.map((v, j) => v + corr[8 * (r - 1) + j]!) : [...g]))
   const byRun = x.map((c) => project(fromCorners(CORNERS, [[c[0]!, c[1]!], [c[2]!, c[3]!], [c[4]!, c[5]!], [c[6]!, c[7]!]]), model))

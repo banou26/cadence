@@ -225,8 +225,9 @@ it('announces each step with the very questions it then asks', async () => {
   const others = [Array.from({ length: n }, (_, i) => translation(i, 0)), Array.from({ length: n }, () => IDENTITY_MATRIX)]
   let step: Judged<number> | undefined, next = 100
   const judged: number[] = [], refined: number[] = [], searched: number[] = []
+  let held: Matrix | undefined
   const ops: TrackOps<number> = {
-    judge: async (x) => { step = x; judged.push(x.q) },
+    judge: async (x) => { expect(x.init).toBe(held); step = x; judged.push(x.q) },
     refined: async (jobs) => jobs.map(({ q, region, m }) => {
       expect([q, region, m === step!.init, step!.refine]).toEqual([step!.q, step!.region, true, true])
       refined.push(q)
@@ -242,14 +243,15 @@ it('announces each step with the very questions it then asks', async () => {
       return jobs.slice(0, Math.max(required, jobs.length)).map(() => [0, 0.9, 0.2, 1])
     },
     vote: async () => [0, 0.9, 0.2, 1],
-    search: async (q, _start, region, with_) => {
+    search: async (q, start, region, with_) => {
+      expect(start).toBe(step!.init)
       expect([q, region, with_ === step!.others]).toEqual([step!.q, step!.wide, true])
       expect(with_).toEqual([others[0]])
       searched.push(q)
       return null
     },
     holds: async () => 1, redrawnShare: async () => 0,
-    carry: () => next++, heldOf: async () => next++, times: () => next++,
+    carry: () => next++, heldOf: async (_q, trend) => { held = trend; return next++ }, times: () => next++,
   }
   const { states: got } = await motionsOf(ops, pairs, chain, 1, n, others)
   // the redraw between the moves starts from the curve, the steps beyond them from a refined motion

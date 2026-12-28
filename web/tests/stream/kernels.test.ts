@@ -8,10 +8,11 @@ type Kernels = {
   _initialize: () => void, detail: (n: number) => number,
   motion: (bits: number, chroma: number, kind: number, seed: number) => number,
   transforms: (bits: number, seed: number) => number, loops: (bits: number, seed: number) => number, compare: (seed: number) => number,
+  coefficients: (seed: number) => number,
 }
 
-/** The vector code of the decoder against FFmpeg's C code. decoder/build.sh makes the module. */
-describe.skipIf(!file)('the vector code writes the same bytes as the C code', () => {
+/** The vector code of the decoder and its reader of coefficients against FFmpeg's C code. decoder/build.sh makes the module. */
+describe.skipIf(!file)('the code of decoder/ gives the same as the C code', () => {
   const seeds = [1, 2]
   const module = file ? new WebAssembly.Module(readFileSync(file)) : undefined!
   const nothing = new Proxy({}, { get: () => () => 8 })
@@ -39,4 +40,5 @@ describe.skipIf(!file)('the vector code writes the same bytes as the C code', ()
     it('filters edges and adds offsets', { timeout: 60_000 }, () => check((m, seed) => m.loops(bits, seed), 42_304))
   })
   it('compares memory', () => check((m, seed) => m.compare(seed), 20_100))
+  it('reads coefficients, also past the end of the data', { timeout: 60_000 }, () => check((m, seed) => m.coefficients(seed), 120_000))
 })

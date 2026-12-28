@@ -1,10 +1,11 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
-/* Compares each vector function of decoder/hevc.c with FFmpeg's own C function, on random and on extreme input.
- * tests/stream/kernels.test.ts runs it. decoder/build.sh builds it. */
+/* Compares each vector function of decoder/hevc.c and the reader of coefficients in decoder/residual.c with FFmpeg's own
+ * C function, on random and on extreme input. tests/stream/kernels.test.ts runs it. decoder/build.sh builds it. */
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "../../decoder/residual.c"
 /* FFmpeg's table stays as its C code fills it. The vector functions go into a second one. */
 #define ff_hevc_dsp_init_wasm vector_init
 #include "../../decoder/hevc.c"
@@ -214,7 +215,7 @@ int loops(int bits, int seed) {
         const uint8_t none[2] = { 0, 0 };
         for (int y = 0; y < 24; y++) for (int x = 0; x < 32; x++) {
             const int across = upright ? x - x0 : y - y0, half = (upright ? y - y0 : x - x0) >= 4;
-            int v = base + (across * slope + (across >= 0 ? jump << (half ? 1 : bits - 8 + 1) : 0));
+            int v = base + (across * slope + (across >= 0 ? jump * (1 << (half ? 1 : bits - 8 + 1)) : 0));
             v += noise ? (int)(random32() >> 8) % (noise == 8 ? most : noise << (half ? 0 : bits - 8)) : 0;
             sample(a, y * width + x, v < 0 ? 0 : v > most ? most : v, bits);
         }
@@ -270,6 +271,79 @@ int compare(int seed) {
         const int expected = at < 0 ? 0 : a[offset + at] < b[offset + at] ? -1 : 1, found = memcmp(a + offset, b + offset, n);
         if ((found > 0) - (found < 0) != expected) return failed(3, n, at, found, expected, 0, 0, 0);
         count++;
+    }
+    return count;
+}
+
+/* What a reader of coefficients hands over: the coefficients, to which transform with which limit, and where the result goes. */
+typedef struct Heard { int transform, limit, size; const uint8_t *dst; int16_t c[32 * 32]; } Heard;
+static Heard heard[2], *now;
+static void hear(int transform, int limit, const int16_t *c, int count) { now->transform = transform, now->limit = limit, memcpy(now->c, c, 2 * count); }
+static void hear_skip(int16_t *c, int16_t log2_size) { hear(1, log2_size, c, 1 << 2 * log2_size); }
+static void hear_sine(int16_t *c) { hear(2, 0, c, 16); }
+#define HEAR(i)                                                     \
+static void hear_flat_ ## i(int16_t *c) { hear(3 + i, 0, c, 1); }   \
+static void hear_cosine_ ## i(int16_t *c, int most) { hear(7 + i, most, c, 16 << 2 * i); } \
+static void hear_add_ ## i(uint8_t *dst, const int16_t *c, ptrdiff_t stride) { now->size = i, now->dst = dst; }
+HEAR(0) HEAR(1) HEAR(2) HEAR(3)
+
+static int between(int least, int most) { return least + (int)(random32() % (most - least + 1)); }
+
+/* Blocks of every size, kind and scan, a few in a row from the same bits, read by both readers. They have to hand over the
+ * same and leave the arithmetic decoder and its contexts in the same state. */
+EXPORT("coefficients")
+int coefficients(int seed) {
+    static HEVCContext stream;
+    static HEVCFrame current;
+    static AVFrame picture;
+    static HEVCSPS sps;
+    static HEVCPPS pps;
+    static HEVCLocalContext readers[2];
+    int count = 0;
+    state = seed * 2654435761u + 1;
+    av_log_set_level(AV_LOG_QUIET);
+    stream.cur_frame = &current, current.f = &picture, pps.sps = &sps, sps.chroma_format_idc = 1;
+    for (int i = 0; i < 3; i++) picture.data[i] = b + 8192 * i, picture.linesize[i] = i ? 64 : 128, sps.hshift[i] = sps.vshift[i] = i > 0;
+    stream.hevcdsp = (HEVCDSPContext){ .dequant = hear_skip, .transform_4x4_luma = hear_sine, .idct_dc = { hear_flat_0, hear_flat_1, hear_flat_2, hear_flat_3 },
+        .idct = { hear_cosine_0, hear_cosine_1, hear_cosine_2, hear_cosine_3 }, .add_residual = { hear_add_0, hear_add_1, hear_add_2, hear_add_3 } };
+    for (int n = 0; n < 20000; n++) {
+        const int bits = between(4, 5) * 2;
+        sps.bit_depth = bits, sps.qp_bd_offset = 6 * (bits - 8), sps.pixel_shift = bits > 8;
+        sps.scaling_list_enabled = between(0, 2) == 0, pps.scaling_list_data_present_flag = between(0, 1);
+        for (int i = 0; i < sizeof(ScalingList); i++) ((uint8_t *)&sps.scaling_list)[i] = random32(), ((uint8_t *)&pps.scaling_list)[i] = random32();
+        pps.transform_skip_enabled_flag = between(0, 1), pps.log2_max_transform_skip_block_size = between(2, 5), pps.sign_data_hiding_flag = between(0, 3) > 0;
+        pps.cb_qp_offset = between(-12, 12), pps.cr_qp_offset = between(-12, 12), stream.sh.slice_cb_qp_offset = between(-12, 12), stream.sh.slice_cr_qp_offset = between(-12, 12);
+
+        /* The arithmetic decoder at any place in a stream, with 1 to 16 bits read ahead. With its offset at the end of the
+         * range and ones in the data all bins without a context are ones, which makes the longest levels. */
+        HEVCLocalContext *const lc = readers;
+        CABACContext *const cc = &lc->cc;
+        const int ones = between(0, 3) == 0 ? between(8, 48) : 0, ahead = between(1, 16), mask = (1 << ahead) - 1, skew = between(0, 2);
+        for (int i = 0; i < 2048; i++) a[i] = i < ones ? 255 : random32() >> 8;
+        cc->bytestream = a + between(0, 1), cc->bytestream_end = cc->bytestream + between(4, between(0, 1) ? 40 : 1500);
+        cc->range = between(256, 510);
+        cc->low = (ones ? cc->range - 1 : between(0, cc->range - 1)) << (CABAC_BITS + 1) | (ones ? mask : random32() & mask) << (CABAC_BITS + 1 - ahead) | 1 << (CABAC_BITS - ahead);
+        for (int i = 0; i < HEVC_CONTEXTS; i++) lc->cabac_state[i] = skew ? 100 * (skew - 1) + between(0, 25) : between(0, 125);
+        lc->parent = &stream;
+        readers[1] = readers[0];
+
+        for (int block = between(1, 12); block > 0; block--) {
+            const int c_idx = between(0, 2), log2_size = between(2, c_idx ? 4 : 5), intra = between(0, 1), scan = intra && log2_size < 4 ? between(0, 2) : SCAN_DIAG;
+            const int qp = between(-sps.qp_bd_offset, 51), cb = between(-12, 12), cr = between(-12, 12), x0 = 32 * between(0, 1), y0 = 32 * between(0, 1);
+            memset(heard, 0, sizeof heard);
+            for (int i = 0; i < 2; i++) {
+                HEVCLocalContext *const r = &readers[i];
+                now = &heard[i];
+                r->qp_y = qp, r->cu.pred_mode = intra ? MODE_INTRA : MODE_INTER, r->tu.cu_qp_offset_cb = cb, r->tu.cu_qp_offset_cr = cr;
+                memset(c_idx ? r->edge_emu_buffer2 : r->edge_emu_buffer, 0x5a, 2 * 32 * 32);
+                (i ? ff_hevc_hls_residual_coding : plain_residual_coding)(r, &pps, x0, y0, log2_size, scan, c_idx);
+            }
+            const CABACContext *const p = &readers[0].cc, *const q = &readers[1].cc;
+            if (!same(&heard[0], &heard[1], sizeof *heard)) return failed(4, n, bits, log2_size, scan, c_idx, intra, heard[0].transform);
+            if (p->low != q->low || p->range != q->range || p->bytestream != q->bytestream || !same(readers[0].cabac_state, readers[1].cabac_state, HEVC_CONTEXTS))
+                return failed(5, n, bits, log2_size, scan, c_idx, intra, q->bytestream_end - q->bytestream);
+            count++;
+        }
     }
     return count;
 }

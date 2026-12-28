@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build the optional AVC and HEVC decoder with a WASI SDK and a pinned FFmpeg release.
-# A second path gets the module that compares the vector code with FFmpeg's C code, for tests/stream/kernels.test.ts.
+# A second path gets the module that compares hevc.c and residual.c with FFmpeg's C code, for tests/stream/kernels.test.ts.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 full() { case "$1" in /*) echo "$1" ;; *) echo "$PWD/$1" ;; esac; }

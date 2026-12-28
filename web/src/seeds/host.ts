@@ -43,7 +43,8 @@ export const WINDOWS: Window[] = (() => {
   for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) out.push({ r0: i * h / 4, h: h / 2, c0: j * w / 4, w: w / 2, count: 2, least: 0.04 })
   return out
 })()
-export const SLOTS = WINDOWS.reduce((s, w) => s + w.count, 0)
+const SLOT_MINIMUM = WINDOWS.flatMap((w) => Array.from({ length: w.count }, () => w.least))
+export const SLOTS = SLOT_MINIMUM.length
 
 /** torch.hann_window(n, periodic=False) by torch's own steps on the host: the cosine in doubles of the float32 argument
  * f32(k) f32(2 pi / (n - 1)), rounded, then times -0.5 plus 0.5 in float32. The card's cosine is another routine: up to
@@ -67,19 +68,27 @@ export const translation = (dx: number, dy: number): Matrix => [1, 0, dx, 0, 1, 
 const CORNERS = [[0, 0], [1919, 0], [0, 1079], [1919, 1079]] as const
 
 /** tracks._shift: where a motion moves the four screen corners, 8 numbers, in doubles. */
-export const shift = (m: Matrix) => CORNERS.flatMap(([x, y]) => {
-  const d = x * m[6]! + y * m[7]! + m[8]!
-  return [(x * m[0]! + y * m[1]! + m[2]!) / d - x, (x * m[3]! + y * m[4]! + m[5]!) / d - y]
-})
+export const shift = (m: Matrix) => {
+  const out: number[] = []
+  for (const [x, y] of CORNERS) {
+    const d = x * m[6]! + y * m[7]! + m[8]!
+    out.push((x * m[0]! + y * m[1]! + m[2]!) / d - x, (x * m[3]! + y * m[4]! + m[5]!) / d - y)
+  }
+  return out
+}
+
+const near = (a: number[], b: number[], within: number) => {
+  for (let i = 0; i < a.length; i++) if (!(Math.abs(a[i]! - b[i]!) < within)) return false
+  return true
+}
 
 /** tracks._dedupe: indices to keep, 0 first, then by falling score (equal scores in index order), each no closer than
  * `within` px (the largest corner difference) to one kept before it. */
 export const dedupe = (ms: Matrix[], score: number[], within = 0.6) => {
   const shifts = ms.map(shift)
-  const near = (i: number, j: number) => Math.max(...shifts[i]!.map((v, c) => Math.abs(v - shifts[j]![c]!))) < within
   const keep = [0]
   const order = Array.from({ length: ms.length - 1 }, (_, i) => i + 1).sort((a, b) => score[b]! - score[a]! || a - b)
-  for (const k of order) if (!keep.some((j) => near(k, j))) keep.push(k)
+  for (const k of order) if (!keep.some((j) => near(shifts[k]!, shifts[j]!, within))) keep.push(k)
   return keep
 }
 
@@ -90,16 +99,20 @@ export type Slot = [number, number, number]
  * height is at least their window's least (2 dx, 2 dy full resolution pixels), deduplicated within 0.6 px and at most
  * 11, then the zoom unless it lies within 0.6 px of one kept. In that order. */
 export const seedsOf = (slots: Slot[], zoom: Matrix, most = 12): Seed[] => {
-  const least = WINDOWS.flatMap((w) => Array.from({ length: w.count }, () => w.least))
-  const found = slots.map(([dx, dy, v], i) => ({ dx: 2 * dx, dy: 2 * dy, v, ok: v >= least[i]! })).filter((s) => s.ok)
-  const ms = [IDENTITY_MATRIX, ...found.map((s) => translation(s.dx, s.dy))]
-  const models: Model[] = ['identity', ...found.map((): Model => 'translation')]
-  const score = [Infinity, ...found.map((s) => s.v)]
+  const ms = [IDENTITY_MATRIX], score = [Infinity]
+  for (let i = 0; i < slots.length; i++) {
+    const [dx, dy, v] = slots[i]!
+    if (v >= SLOT_MINIMUM[i]!) {
+      ms.push(translation(2 * dx, 2 * dy))
+      score.push(v)
+    }
+  }
+  // The zoom is last in score order. Only compare it with the surviving translations.
   const first = dedupe(ms, score).slice(0, most)
-  const ms2 = [...first.map((k) => ms[k]!), zoom]
-  const models2 = [...first.map((k) => models[k]!), 'similarity' as Model]
-  const score2 = [...first.map((k) => score[k]!), -1]
-  return dedupe(ms2, score2).sort((a, b) => a - b).map((k) => ({ model: models2[k]!, matrix: ms2[k]! }))
+  const seeds: Seed[] = first.map((k) => ({ model: k === 0 ? 'identity' : 'translation', matrix: ms[k]! }))
+  const z = shift(zoom)
+  if (!first.some((k) => near(shift(ms[k]!), z, 0.6))) seeds.push({ model: 'similarity', matrix: zoom })
+  return seeds
 }
 
 /** A moving candidate on the card: (a, b, tx, c, d, ty), its matrix about the frame's centre in units of half the
@@ -128,16 +141,24 @@ export const best = (heights: number[]) => heights.reduce((b, v, i) => (v > heig
 export const cover = (table: ArrayLike<number>, k: number, least = LEAST) => {
   let taken = 1
   const steps: [number, number][] = []
+  const gains = new Float64Array(k)
   for (let step = 0; step < k - 1; step++) {
-    const gains = new Float64Array(k)
-    for (let p = 1; p < table.length; p++) {
+    gains.fill(0)
+    // Uncovered patterns are exactly the nonempty subsets of the remaining bits.
+    // These are whole counts of at most POINTS, so summing in reverse is exact.
+    const left = ((1 << k) - 1) & ~taken
+    for (let p = left; p; p = (p - 1) & left) {
       const c = table[p]!
-      if (!c || p & taken) continue
-      for (let j = 0; j < k; j++) if (p & (1 << j)) gains[j]! += c
+      if (!c) continue
+      for (let bits = p; bits; bits &= bits - 1) gains[31 - Math.clz32(bits & -bits)]! += c
     }
     let b = 0
     for (let j = 1; j < k; j++) if (gains[j]! > gains[b]!) b = j
     steps.push([b, gains[b]!])
+    if (b === 0) {
+      while (steps.length < k - 1) steps.push([0, 0])
+      break
+    }
     taken |= 1 << b
   }
   const end = steps.findIndex(([, g]) => share(g, POINTS) < least)

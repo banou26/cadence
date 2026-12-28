@@ -60,7 +60,7 @@ const chains = (r: Slow, frame = storage(r.device, 16)) => cardOn(r.g, [frame, f
 const searching: Stage[] = [
   { name: 'cuts', count: 17, fails: ['cuts cells', 'cuts cols 135'], ready: async (r) => () => cutsOn(r.g) },
   { name: 'scout', count: 6, fails: ['count', 'bound'], ready: async (r) => () => scout(r.g) },
-  { name: 'seeds', count: 44, fails: ['cols 540', 'ranks'], ready: async (r) => () => seedsOn(r.g) },
+  { name: 'seeds', count: 45, fails: ['cols 540', 'ranks'], ready: async (r) => () => seedsOn(r.g) },
 ]
 // as a live shot asks for them
 const judging: Stage[] = [

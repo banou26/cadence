@@ -13481,3 +13481,21 @@ FFmpeg byte for byte. On the shared laptop the median total time of the
 four reads across three alternating pairs was 2851 and 757 ms. This
 measures the portable decoder and memory reads alone. A first look at
 an ordinary shot already has a cache.
+
+## Fewer scale passes and fewer host comparisons, 29 December 2026
+
+The second spectrum of a scaled picture has just one consumer. Keeping
+the columns in workgroup memory through both transforms and cross power
+removed the separate write and read. On the M6 the combined columns
+took 0.572 instead of 0.952 ms, faster in 122 of 127 alternating pairs.
+The full scale search went from 4.61 to 4.46 ms. The Radeon 890M gave
+3.369 to 2.824 ms for the columns and 9.859 to 9.219 ms for the full
+stage under load. The cross values, surfaces and peak slots were identical.
+The kernel comparison also exercises the fourteen extra rows after four rounds
+of 64 lanes and both members of the last column pair.
+
+In Node 26, nine alternating rounds after three warm-ups, selecting seeds
+for 4253 recorded pairs took 82 instead of 378 ms. All 25210 selected
+entries agreed. The cover visits only subsets of the remaining candidates
+and adds to the bits present in each subset. Over 7501 synthetic tables
+with the recorded distribution of candidate counts, 393 ms became 65 ms.

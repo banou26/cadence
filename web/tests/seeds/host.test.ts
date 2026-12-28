@@ -97,6 +97,16 @@ describe('the seeds of a pair are the reference\'s', () => {
     expect(seedsOf(slots([[5, 0, 0.5], [5.25, 0, 0.5]]), z).map((s) => s.matrix[2])).toEqual([0, 10, 0])
   })
 
+  it('limits the translations before testing the zoom, breaking score ties in slot order', () => {
+    const slots: Slot[] = Array.from({ length: 64 }, (_, i): Slot => [i + 1, 0, i === 13 ? 1 : 0.5])
+    const zoom = translation(22, 0)
+    const got = seedsOf(slots, zoom)
+    expect(got.map((s) => s.matrix[2])).toEqual([0, 28, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22])
+    expect(got.at(-1)!.model).toBe('similarity')
+    expect(seedsOf(slots, zoom, 0)).toEqual([{ model: 'similarity', matrix: zoom }])
+    expect(seedsOf(slots, translation(20, 0)).at(-1)!.model).toBe('translation')
+  })
+
   it('a zoom within 0.6 px of the identity is dropped', () => {
     const slots: Slot[] = Array.from({ length: 64 }, (): Slot => [0, 0, -1])
     expect(seedsOf(slots, [1.0003, 0, -0.2, 0, 1.0003, -0.1, 0, 0, 1]).map((s) => s.model)).toEqual(['identity'])
@@ -154,6 +164,21 @@ describe('the cover, the pruning and the reach on counts', () => {
       for (const p of points) table[p]!++
       expect(cover(table, k, 0).steps).toEqual(brute(points, k))
     }
+  })
+
+  it('visits only uncovered patterns and preserves all twelve diagnostic steps', () => {
+    const points = [1, 1 | 4096, 2 | 4, 4, 8, 16, 16 | 4096, 4096]
+    let reads = 0
+    const table = new Proxy(Array.from({ length: 1 << 13 }, () => 0), {
+      get: (t, p) => {
+        if (p !== 'length') reads++
+        return Reflect.get(t, p)
+      },
+    })
+    for (const p of points) table[p]!++
+    reads = 0
+    expect(cover(table, 13).steps).toEqual(brute(points, 13))
+    expect(reads).toBeLessThan(1 << 13)
   })
 
   it('a candidate gaining 1037 points is taken, 1036 ends the cover; taken ones come back ascending', () => {

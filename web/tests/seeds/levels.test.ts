@@ -37,13 +37,14 @@ it('groups fast transforms in playback without changing dispatch order or timing
   expect(live.sequence).toEqual(full.sequence)
   expect(live.dispatches).toEqual(full.dispatches)
   expect(live.submits).toBeLessThan(full.submits)
+  expect(full.gpu).toHaveProperty('scale columns')
   expect(full.gpu).toHaveProperty('scale rows')
   expect(live.gpu).not.toHaveProperty('scale rows')
   expect(live.gpu).toHaveProperty('zoom Q')
   expect(live.gpu).toHaveProperty('zoom H')
   // Five frames with one level pass and one transform per shape. Each pair
-  // has one window pass per shape and six independent scale passes.
-  const fixed = 5 * (1 + SHAPES.length) + pairs.length * (SHAPES.length + 6)
+  // has one window pass per shape and five independent scale passes.
+  const fixed = 5 * (1 + SHAPES.length) + pairs.length * (SHAPES.length + 5)
   expect(full.stamps - live.stamps).toBe(fixed)
   expect(full.reads - live.reads).toBe(fixed)
 })

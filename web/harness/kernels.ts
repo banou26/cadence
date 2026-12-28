@@ -211,9 +211,34 @@ const fftWords = async (g: Gpu, plant?: Plant) => {
     const um = new Float32Array(K * h * w)
     M.rowsInverse(pairs, b, rows, cm, um, f32(1 / (h * w)))
     compare(out, 'rowsInverse', await readAll(device, surface, um.byteLength), um)
+    await scaleColumnWords(device, out, code)
     return result(g, 'fft', out, { odd: await oddAgainstCR(g, plant) })
   } finally {
     for (const x of all) x.destroy()
+  }
+}
+
+// Exercise all five rows per lane, including the partial fifth, with two maps and a shared first spectrum.
+const scaleColumnWords = async (device: GPUDevice, out: Tally, code: string) => {
+  const h = 270, w = 32, bins = M.binsOf(w)
+  const next = generator(20261229)
+  const a = Float32Array.from({ length: 2 * h * bins * 2 }, () => drawn(next, -12, -2))
+  const b = Float32Array.from(a, () => drawn(next, -12, -2))
+  const want = new Float32Array(b.length)
+  const cols = tablesOf(h)
+  const pairs = [0, 1].map((k) => ({ map: 0, r0: 0, c0: 0, mean: 0, a: 1, b: k, out: k }))
+  const pipe = await pipeline(device, 'kernel words scaleColumns 270', code, { N: h, LANES: 64 }, 'scaleColumns')
+  const u = uniform(device, batchData(h, w, w, true))
+  const items = storage(device, itemsData(pairs)), perm = storage(device, cols.perm), tw = storage(device, cols.tw)
+  const first = storage(device, a), second = storage(device, b), result = storage(device, want.byteLength)
+  try {
+    run(device, [[pipe, [u, items, perm, tw, undefined, undefined, undefined, undefined, result, first, second], bins / 2, 2]])
+    const shape = { h, w, mapW: w }
+    M.cols(pairs, shape, cols, b)
+    M.crossCols(pairs, shape, cols, a, b, want, f32(1e-12))
+    compare(out, 'scaleColumns', await readAll(device, result, want.byteLength), want)
+  } finally {
+    for (const buffer of [u, items, perm, tw, first, second, result]) buffer.destroy()
   }
 }
 

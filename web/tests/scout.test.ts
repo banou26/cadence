@@ -60,10 +60,10 @@ it.for([
   const found = await s.run(Array.from({ length: frames }, () => storage(device, 16)), undefined, { seeds: true, deferStill: true, closer })
   expect(found.searched).toBe(searched)
   expect(found.pairs?.filter((p) => p.skipped)).toHaveLength(closer ? 80 : moves ? 0 : found.pairs!.length)
-  // A submit takes 1 ms here and a program 1,000 seconds. The search makes 44 of them on its first shot.
+  // A submit takes 1 ms here and a program 1,000 seconds. The search makes 45 of them on its first shot.
   expect(found.searchMs).toBeGreaterThan(searched)
   expect(found.searchMs).toBeLessThan(1_000_000)
-  expect(wall).toBeGreaterThan(44_000_000)
+  expect(wall).toBeGreaterThan(45_000_000)
 
   // At 1 ms a pair and a frame, the live loop keeps enough time free for the whole search, and behind a closer look for the next
   // pan. (One over 48 pictures that steps on twos or threes is searched from picture to picture and can cost more than its price.)

@@ -96,7 +96,7 @@ export const transformPipes = (device: GPUDevice) => {
     halveFrame: maps('halveFrame'), halveMap: maps('halveMap'), highpass: maps('highpass'), means: maps('means'),
     zoomed: maps('zoomed'), windowMeans: fft('windowMeans', 960), tiles: peak('tiles'), merge: peak('merge'),
     rowsForward: each('rowsForward', widths), cols: each('cols', LENGTHS),
-    crossCols: each('crossCols', heights), rowsInverse: each('rowsInverse', widths),
+    scaleColumns: fft('scaleColumns', 270), crossCols: each('crossCols', heights), rowsInverse: each('rowsInverse', widths),
   })
 }
 
@@ -294,12 +294,16 @@ export const transformOn = async (device: GPUDevice) => {
     })
     // the scale search a stage at a time over its 41 maps: one job a stage (on the AMD part the longest, the rows, is
     // 12.6 ms; one scale a job made 8 dispatches of one to 270 workgroups each and left the 5090 idle)
-    const [means, rows, cols] = forwardJobs(270, 480, 480, zoomItems, SCALES.length, work.moved, work.movedMeans, work.movedSpec)
-    const [cross, inverse] = inverseJobs(270, 480, zoomItems, SCALES.length, a.specs[3]!, work.movedSpec, work.zoomCross, out.zoom)
+    const [means, rows] = forwardJobs(270, 480, 480, zoomItems, SCALES.length, work.moved, work.movedMeans, work.movedSpec)
+    const [, inverse] = inverseJobs(270, 480, zoomItems, SCALES.length, a.specs[3]!, work.movedSpec, work.zoomCross, out.zoom)
     const all = (list: Job[]): Job => (pass) => { for (const job of list) job(pass) }
     const byShape: [string, Job][] = SHAPES.map((s, shape) => [`windows ${s.h}x${s.w}`, all(windows.filter((_, i) => windowShape[i] === shape))])
     const scales: [string, Job][] = [
-      ['scale maps', all([zoomed(b.highQ, work.moved), means!])], ['scale rows', rows!], ['scale cols', cols!], ['scale cross', cross!],
+      ['scale maps', all([zoomed(b.highQ, work.moved), means!])], ['scale rows', rows!], ['scale columns', (pass) => {
+        const c = tables.get(270)!
+        dispatch(pass, pipes.scaleColumns, [batch(270, 480, 480, true), zoomItems, c.perm, c.tw, undefined, undefined, undefined, undefined,
+          work.zoomCross, a.specs[3]!, work.movedSpec], linePairs(binsOf(480)), SCALES.length)
+      }],
       ['scale inverse', inverse!], ['scale peaks', all(peakJobs(270, 480, 1, zoomPeakItems, SCALES.length, out.zoom, work.best, slots))],
     ]
     return { windows: byShape, scales }

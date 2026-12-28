@@ -248,6 +248,37 @@ fn crossCols(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) 
   for (var i = li; i < N; i += LANES) { spec[(it.out * batch.h + i) * pairs() + wg.x] = lines[i]; }
 }
 
+// The scale search reads the second spectrum only here. Keep each lane's five
+// cross products (270 rows, 64 lanes) until all lanes have read the forward result.
+@compute @workgroup_size(LANES)
+fn scaleColumns(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
+  let it = items[wg.y];
+  let z = batch.zero;
+  let firstA = (it.a * pairs() + wg.x) * batch.h;
+  let firstB = (it.b * pairs() + wg.x) * batch.h;
+  for (var i = li; i < N; i += LANES) { lines[i] = specB[firstB + perm[i]]; }
+  workgroupBarrier();
+  transform(li, false);
+  var bins: array<vec4f, 5>;
+  for (var k = 0u; k < 5u; k++) {
+    let i = li + k * LANES;
+    if (i < N) {
+      let y = perm[i];
+      let a = specA[firstA + y];
+      let b = lines[y];
+      bins[k] = vec4f(cross(a.xy, b.xy, z), cross(a.zw, b.zw, z));
+    }
+  }
+  workgroupBarrier();
+  for (var k = 0u; k < 5u; k++) {
+    let i = li + k * LANES;
+    if (i < N) { lines[i] = bins[k]; }
+  }
+  workgroupBarrier();
+  transform(li, true);
+  for (var i = li; i < N; i += LANES) { spec[(it.out * batch.h + i) * pairs() + wg.x] = lines[i]; }
+}
+
 // the inverse's rows: bins w/2 + 1 .. w - 1 the conjugates of bins w/2 - 1 .. 1, the real part times 1 / (h w)
 @compute @workgroup_size(LANES)
 fn rowsInverse(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {

@@ -48,6 +48,7 @@ import { call, onBoth, openHarness, writeResult } from './rig.ts'
 
 type Plant = { file: string, from: string, to: string }
 const PLANTS: Record<string, { kernel: Kernel } & Plant> = {
+  'scale-tail': { kernel: 'fft', file: 'fft.wgsl', from: 'let b = lines[y];', to: 'let b = lines[select(y, 0u, k == 4u)];' },
   'fft-root': { kernel: 'fft', file: 'fft.wgsl', from: 'pinSqrt(padd(pmul(c.x, c.x, z), pmul(c.y, c.y, z), z), z)', to: 'sqrt(padd(pmul(c.x, c.x, z), pmul(c.y, c.y, z), z))' },
   'fft-quotient': { kernel: 'fft', file: 'fft.wgsl', from: 'divCR(1.0, mag, z)', to: '(1.0 / mag)' },
   'fft-fused': { kernel: 'fft', file: 'fft.wgsl', from: 'return on(products(a, b, z), z);', to: 'return pin4(fma(a, vec4f(b.x), products(a, b, z).q), z);' },
@@ -182,6 +183,7 @@ onBoth('the pinned kernels\' words', (power) => {
     expect(r.uncaptured).toEqual([])
     expect(r.words).toBeGreaterThan(LEAST[kernel])
     expect({ apart: r.apart, first: r.first }).toEqual({ apart: 0, first: [] })
+    if (kernel === 'fft') expect(r.stages.scaleColumns).toMatchObject({ words: 2 * 270 * 18 * 2, apart: 0 })
     if (kernel === 'align') {
       for (const model of ['translation', 'similarity']) {
         expect(r.stages[`brightness ${model}`]).toMatchObject({ words: 8, apart: 0 })

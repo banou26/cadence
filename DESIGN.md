@@ -1276,6 +1276,19 @@ a half turn, which is not zero. A scale search that asks for one peak can take t
 directly above the -1 sentinel. Keep the lower index on ties and apply the distance limit
 only after fitting the winning peak. The other searches still compare local neighbourhoods.
 
+For each of the 41 scales, a workgroup keeps a pair of 270-point
+columns through the forward transform, normalized cross power and inverse
+transform. Read all the forward values before replacing any of them. Keep
+the same permutation, rounded operations and ordering as the three stages
+of the separate transforms. The search for other windows can reuse both
+spectra, so keep those transforms separate.
+
+The seed list keeps the identity first. Fill translation slots in descending
+score order, breaking ties by slot, then compare the zoom only with the
+survivors. At each step of the greedy cover visit only the combinations
+that contain no chosen bit. When no points remain, all later steps must
+still report candidate zero and a gain of zero.
+
 The reversal check subtracts the local mean of the channel average. Read the
 9 by 9 window in raster order, rounding after each addition. The workgroup
 already supplies zeros outside the picture. Include these in the sum, then

@@ -50,13 +50,17 @@ it.skipIf(!decoder).for([
   expect(reference.length).toBe(count * length)
   const reader = factory(feed, {})
   const seen: number[] = []
+  let memory = 0
   await reader.range(0, count - 1, async (n, picture) => {
+    memory = picture.buffer.byteLength
     expect(picture.byteLength).toBe(length)
     expect(Buffer.compare(picture, reference.subarray(n * length, (n + 1) * length))).toBe(0)
     seen.push(n)
   })
   reader.close()
   expect(seen).toEqual(Array.from({ length: count }, (_, n) => n))
+  // A stream that keeps six pictures of this size needs nearly the whole GiB, so none may be allocated beside the decoder's own.
+  if (w === 7680) expect(memory).toBeLessThan(2 * length)
   const wrong = packetReaders(module, track.config.description as Uint8Array, hevc, track.depth)(
     { ...feed, config: { ...feed.config, codedWidth: w + 2 } }, {})
   try {

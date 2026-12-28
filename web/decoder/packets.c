@@ -12,11 +12,12 @@
 static AVCodecContext *video;
 static AVPacket *packet;
 static AVFrame *frame;
-/* The output lies in `image`, or in the decoder's own planes when those have no gaps. `shown` keeps them from being reused. */
+/* The output lies in the decoder's own planes. `shown` keeps them from being reused. Only when they have gaps it is a copy
+ * in `image`, which gets its memory with the first such picture: at 8K there is none to spare. */
 static AVFrame *shown;
 static AVBufferPool *planes;
 static uint8_t *image, *output;
-static int width, height, bytes_per_sample;
+static int width, height, bytes_per_sample, picture_bytes;
 
 EXPORT("description")
 uint8_t *description(int n, int hevc, int depth) {
@@ -41,12 +42,11 @@ uint8_t *description(int n, int hevc, int depth) {
  * also checks the padded coding blocks and aligned frame allocations. */
 EXPORT("dimensions")
 int dimensions(int w, int h) {
-    if (!video || image || w < 1 || h < 1 || w > 65535 || h > 65535) return -1;
+    if (!video || width || w < 1 || h < 1 || w > 65535 || h > 65535) return -1;
     int64_t samples = (int64_t)w * h + 2LL * ((w + 1) / 2) * ((h + 1) / 2);
     int64_t bytes = samples * bytes_per_sample;
     if (bytes > 128 * 1024 * 1024) return -1;
-    output = image = av_malloc(bytes);
-    if (!image) return -1;
+    picture_bytes = bytes;
     width = w;
     height = h;
     video->max_pixels = (int64_t)((w + 127) & ~63) * ((h + 127) & ~63);
@@ -61,7 +61,7 @@ static int pixels(void) { return bytes_per_sample == 2 ? AV_PIX_FMT_YUV420P10LE 
  * last plane. */
 static int get_planes(AVCodecContext *context, AVFrame *f, int flags) {
     if (f->width != width || f->height != height || f->format != pixels()) return avcodec_default_get_buffer2(context, f, flags);
-    if (!planes) planes = av_buffer_pool_init(row(0) * rows(0) + 2 * row(1) * rows(1) + row(0) + AV_INPUT_BUFFER_PADDING_SIZE, NULL);
+    if (!planes) planes = av_buffer_pool_init(picture_bytes + row(0) + AV_INPUT_BUFFER_PADDING_SIZE, NULL);
     f->buf[0] = planes ? av_buffer_pool_get(planes) : NULL;
     if (!f->buf[0]) return AVERROR(ENOMEM);
     uint8_t *at = f->buf[0]->data;
@@ -77,7 +77,7 @@ static int get_planes(AVCodecContext *context, AVFrame *f, int flags) {
 EXPORT("start")
 int start(void) {
     if (!video || !video->extradata || frame || packet) return -1;
-    if (!image && dimensions(1920, 1080)) return -1;  /* Older hosts. */
+    if (!width && dimensions(1920, 1080)) return -1;  /* Older hosts. */
     frame = av_frame_alloc();
     shown = av_frame_alloc();
     packet = av_packet_alloc();
@@ -118,21 +118,21 @@ int receive_frame(void) {
         (frame->color_range != AVCOL_RANGE_MPEG && frame->color_range != AVCOL_RANGE_UNSPECIFIED)) return -3;
     if (frame->pts < 0 || frame->pts > INT32_MAX) return -4;
     const int pts = (int)frame->pts;
-    uint8_t *to = image;
     int gaps = 0;
     for (int n = 0; n < 3; n++) {
         if (!frame->data[n] || frame->linesize[n] < row(n)) return -5;
         gaps |= frame->linesize[n] != row(n) || (n && frame->data[n] != frame->data[n - 1] + row(n - 1) * rows(n - 1));
     }
+    if (gaps && !image && !(image = av_malloc(picture_bytes))) return -7;
     av_frame_unref(shown);
     if (!gaps) {
         av_frame_move_ref(shown, frame);
         output = shown->data[0];
         return pts;
     }
+    uint8_t *to = output = image;
     for (int n = 0; n < 3; n++) for (int y = 0; y < rows(n); y++, to += row(n))
         memcpy(to, frame->data[n] + y * frame->linesize[n], row(n));
-    output = image;
     return pts;
 }
 

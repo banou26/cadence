@@ -54,6 +54,11 @@ onBoth('the cut finder', (power) => {
     expect(ties).toBeGreaterThan(20_000)
   })
 
+  it('rounds every possible thumbnail sum as the three float32 divisions do', async () => {
+    const result = await page.evaluate((adapter) => window.cuts.cutsThumb(adapter), power)
+    expect(result).toEqual({ different: 0, values: 25 * 65535 + 1, uncaptured: [] })
+  })
+
   it('finds the three highest peaks of drawn surfaces, at the edges and among equal heights too', async () => {
     const result = await page.evaluate(([adapter, seeds]) => window.cuts.cutsDrawn(adapter, seeds), [power, Array.from({ length: 24 }, (_, i) => i + 1)] as const)
     expect(result.uncaptured).toEqual([])

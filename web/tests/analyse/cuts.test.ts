@@ -45,7 +45,15 @@ describe('CPython\'s set order', () => {
   })
 })
 
-it('combines every offered shift without changing masks, even at unaligned offsets', () => {
+const packed = (masks: Uint8Array[]) => {
+  const flags = new Uint32Array(masks.length * BLOCKS / 32)
+  masks.forEach((mask, s) => {
+    for (let i = 0; i < BLOCKS; i++) flags[s * (BLOCKS / 32) + (i >> 5)]! |= mask[i]! << (i & 31)
+  })
+  return flags
+}
+
+it('combines every offered shift without changing a slice of packed words', () => {
   const own = new Uint8Array(BLOCKS).fill(1)
   const backing = new Uint8Array(9 * (BLOCKS + 1)).fill(255)
   const ok = Array.from({ length: 9 }, (_, i) => {
@@ -55,10 +63,12 @@ it('combines every offered shift without changing masks, even at unaligned offse
     mask[BLOCKS - 1] = 1
     return mask
   })
-  const original = backing.slice()
-  expect(aloneOf(own, [])).toBe(1)
-  expect(aloneOf(own, ok)).toBe((BLOCKS - 10) / BLOCKS)
-  expect(backing).toEqual(original)
+  const bits = new Uint32Array(9 * BLOCKS / 32 + 2).fill(0xffffffff)
+  bits.set(packed(ok), 1)
+  const original = bits.slice()
+  expect(aloneOf(own, new Uint32Array())).toBe(1)
+  expect(aloneOf(own, bits.subarray(1, -1))).toBe((BLOCKS - 10) / BLOCKS)
+  expect(bits).toEqual(original)
   expect(own).toEqual(new Uint8Array(BLOCKS).fill(1))
 })
 
@@ -82,7 +92,7 @@ describe.for(RANGES)('the golden range %s', (range) => {
       const c = judged.get(n)!
       const peaks = p.peaks!, tops = p.tops!
       expect(offerOf(peaks, tops), `pair ${n}`).toEqual(p.offered)
-      const { pair, step: s } = judgeOf({ peaks, tops, offered: p.offered, ok, tells }, 1)
+      const { pair, step: s } = judgeOf({ peaks, tops, offered: p.offered, ok: packed(ok), tells }, 1)
       expect(pair, `pair ${n}`).toEqual(c.pair)
       const want = stepOf(c.step!)
       expect([s.shift, s.moved && hexOf(s.moved), hexOf(s.tells), hexOf(s.missed)], `step ${n}`).toEqual([want.shift, want.moved && hexOf(want.moved), hexOf(want.tells), hexOf(want.missed)])
@@ -145,3 +155,56 @@ const strip = (p: Pair & { n?: number, offered?: Shift[], offset?: number, peaks
   const { n: _n, offered: _o, offset: _a, peaks: _p, tops: _t, ...rest } = p
   return rest
 }
+
+describe('packed cut evidence', () => {
+  it('keeps the first peak, the other peaks and extra shifts distinct across word boundaries', () => {
+    const peaks: Shift[] = [[0, 0], [1, 1], [1, 2]]
+    const tops: Shift[] = [[3, 4]]
+    const offered = offerOf(peaks, tops)
+    const ok = new Uint32Array(offered.length * BLOCKS / 32)
+    const set = (y: number, x: number, block: number) => {
+      const id = offered.findIndex(([i, j]) => i === y && j === x)
+      expect(id).toBeGreaterThanOrEqual(0)
+      ok[id * BLOCKS / 32 + (block >> 5)]! |= 1 << (block & 31)
+    }
+    set(0, 0, 31)
+    set(0, 1, 32)
+    set(2, 3, 63)
+    set(1, 1, 31)
+    set(4, 5, BLOCKS - 1)
+    const tells = new Uint8Array(BLOCKS).fill(1)
+    tells[9] = 0
+    const copy = ok.slice()
+    const r = judgeOf({ peaks, tops, offered, ok, tells })
+    expect(r.pair.led).toBe(2 / (BLOCKS - 1))
+    expect(r.pair.unexplained).toBe((BLOCKS - 5) / (BLOCKS - 1))
+    expect(r.step.shift).toEqual([1, 2])
+    expect(r.step.moved).toEqual(tells.map((_, i) => Number(i === 32 || i === 63)))
+    expect(r.step.missed).toEqual(tells.map((v, i) => [31, 32, 63, BLOCKS - 1].includes(i) ? 0 : v))
+    expect(ok).toEqual(copy)
+  })
+})
+
+describe('the steady overlay of a trail', () => {
+  const make = (shift: Shift | null, first: number, end: number) => ({
+    shift, moved: shift && new Uint8Array(BLOCKS).fill(1, first, end),
+    tells: new Uint8Array(BLOCKS), missed: new Uint8Array(BLOCKS),
+  })
+  it('uses the reference order for two tied shifts, including their duplicate votes', () => {
+    const early: Shift = [2, 3], late: Shift = [-5, 8]
+    const [winner, other] = setOrder([early, late]) as Shift[]
+    const a = make(other!, 0, 30), b = make(winner!, BLOCKS - 30, BLOCKS)
+    const trail = Array.from({ length: 12 }, (_, i) => i < 6 ? a : b)
+    expect(overlayOf(trail)).toEqual(new Uint8Array(BLOCKS).fill(1, BLOCKS - 60))
+    expect(overlayOf(trail.slice(0, 11))).toEqual(new Uint8Array(BLOCKS).fill(1, 0, 60))
+    expect(overlayOf(trail.slice(1, 11))).toBeNull()
+  })
+  it('keeps the rounded coverage test and clips dilation at all four edges', () => {
+    const row = (end: number) => Array.from({ length: 6 }, () => make([3, -4], 0, end))
+    expect(overlayOf(row(11 * 30))).toBeNull()
+    expect(overlayOf(row(11 * 30 - 2))).toEqual(new Uint8Array(BLOCKS).fill(1, 0, 359))
+    expect(overlayOf(row(23))).toEqual(new Uint8Array(BLOCKS).fill(1, 0, 24).fill(1, 30, 54))
+    expect(overlayOf(row(22))).toBeNull()
+    expect(overlayOf(Array.from({ length: 12 }, () => make(null, 0, BLOCKS)))).toBeNull()
+  })
+})

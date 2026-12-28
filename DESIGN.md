@@ -1448,6 +1448,20 @@ For the cut detector, round each weighted channel and add in RGB order in float3
 averaging the four lumas in row order. Regrouping the twelve terms can move a block across
 the motion threshold and split a shot differently on two GPUs.
 
+Each 16 by 16 group of the cut detector shares the four rows and columns
+around its luma. Sum the nine by nine neighbourhood in raster order. Use
+zero outside the image and count only samples inside it. For the layout
+thumbnail, round each sum of 25 codes to the nearest multiple of 6425
+in integers. Keep the two float32 divisions for the final layout cells.
+
+Find the three strongest peaks of the correlation surface in sixteen
+disjoint groups. Merge triples by height, then lower pixel index, before
+applying the original tie order, reach and top tests. Reuse the first
+96 words of the shift list for the partial triples until the merge.
+Combine the packed block flags for the requested shifts before expanding
+the result. Count every vote for steady motion and use the reference's
+set order only to resolve a tie. Keep the original rounded coverage test.
+
 In motion search the candidates of a frame pair share the second picture's 3 by 3 ranges.
 For a bilinear read of the identity motion, the four corners share a
 4 by 4 neighbourhood. At the right and bottom edges use the same

@@ -21,7 +21,7 @@
     "peaks.wgsl": {},
     "resize.wgsl": {},
     "seam.wgsl": {"-": 14, "*": 32, "/": 9, "+": 17, "+=": 9, "call texel": 1, "dot": 4, "f32 of int": 13, "length": 2, "mix": 3, "normalize": 1},
-    "small.wgsl": {"-": 17, "*": 24, "+": 43, "call div": 16, "call prod": 30, "exp2": 1, "f32 of int": 9, "fma": 3, "sqrt": 2},
+    "small.wgsl": {"-": 17, "*": 24, "+": 39, "call div": 13, "call prod": 30, "exp2": 1, "f32 of int": 8, "fma": 3, "sqrt": 2},
     "tracks.wgsl": {"-": 7, "*": 5, "+": 16, "call bi": 1, "call div": 3, "call mix4": 1, "call prod": 12, "f32 of int": 6},
     "vote.wgsl": {"-": 21, "*": 11, "/": 4, "+": 22, "call bi": 1, "call div": 1, "call luma": 2, "call mix4": 4, "call prod": 11, "call samplePosition": 1, "f32 of int": 19, "fma": 4, "fma one": 8},
     "yuv.wgsl": {}

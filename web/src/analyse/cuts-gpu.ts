@@ -54,12 +54,6 @@ const OFFER = 456
 const TOPS = 304
 const MEASURES = 5
 
-const bitsToMask = (words: Uint32Array, at: number): Mask => {
-  const m = new Uint8Array(BLOCKS)
-  for (let b = 0; b < BLOCKS; b++) m[b] = (words[at + (b >> 5)]! >>> (b & 31)) & 1
-  return m
-}
-
 /** The scan's submits: their GPU time by kind (timestamps), their wall time by kind (submit to read-back, the page's own
  * waits included), the longest of each. */
 export type Stats = { frames: number, submits: number, reads: number, gpu: Record<string, number>, wall: Record<string, number>, longestSubmit: number, longestGpu: number }
@@ -70,7 +64,7 @@ export const cutsOn = async (g: Gpu, debug = false, source?: 'planes') => {
   const { device } = g
   const code = arithmetic + '\n' + smallWgsl
   const rgbaEntries = ['smallFull', 'smallRgba'] as const
-  const names = [...(source ? [] : rgbaEntries), 'lumaHalf', 'highpass', 'textured', 'thumbCodes', 'layoutCells', 'cells', 'peaks', 'blockScores', 'two', 'zoomed'] as const
+  const names = [...(source ? [] : rgbaEntries), 'lumaHalf', 'highpass', 'textured', 'thumbCodes', 'layoutCells', 'cells', 'partialPeaks', 'peaks', 'blockScores', 'two', 'zoomed'] as const
   const small = Object.fromEntries(names.map((n) => [n, pipeline(device, `cuts ${n}`, code, {}, n)])) as Record<typeof names[number], Promise<GPUComputePipeline>>
   const fft = (entry: string, n: number) => fftPipe(device, entry, n, 'cuts ')
   const { pipes, ff } = await allOf({
@@ -141,7 +135,7 @@ export const cutsOn = async (g: Gpu, debug = false, source?: 'planes') => {
   // the bindings each entry point reads (a layout made by the compiler holds those alone)
   const USES: Record<typeof names[number], number[]> = {
     smallFull: [1, 4], smallRgba: [1, 4, 5], lumaHalf: [1, 6], highpass: [2, 6], textured: [2, 3], thumbCodes: [1, 6],
-    layoutCells: [3, 6], cells: [1, 4, 12], peaks: [7, 8], blockScores: [2, 8, 9, 10], two: [2, 12], zoomed: [2, 11],
+    layoutCells: [3, 6], cells: [1, 4, 12], partialPeaks: [7, 8], peaks: [7, 8], blockScores: [2, 8, 9, 10], two: [2, 12], zoomed: [2, 11],
   }
   const entryOf = new Map<GPUComputePipeline, typeof names[number]>(names.map((n) => [pipes[n], n]))
   const resources = (pipe: GPUComputePipeline, p: GPUBuffer, places?: GPUBuffer, pixels?: GPUBuffer) => {
@@ -190,6 +184,11 @@ export const cutsOn = async (g: Gpu, debug = false, source?: 'planes') => {
     ffRun(pass, ff.rows, [forwardBatch, it, buf.perm240, buf.tw240, buf.lumas, buf.means, buf.hann135, buf.hann240, buf.spec], linePairs(LH))
     ffRun(pass, ff.cols, [forwardBatch, it, buf.perm135, buf.tw135, undefined, undefined, undefined, undefined, buf.spec], linePairs(BINS))
   }
+  const peaksOn = (pass: GPUComputePassEncoder, m: number) => {
+    const params = paramsOf(0, 0, m)
+    run(pass, pipes.partialPeaks, params, 16)
+    run(pass, pipes.peaks, params, 1)
+  }
   /** a pair's surface, its peaks and offered shifts, and its block scores, as measurement m; or the scores of shifts
    * the host wrote into measurement m's offered list (`given`) */
   const measure = (pass: GPUComputePassEncoder, a: number, b: number, m: number, given = false) => {
@@ -197,7 +196,7 @@ export const cutsOn = async (g: Gpu, debug = false, source?: 'planes') => {
       const it = itemOf(0, 0, a, b, 0)
       ffRun(pass, ff.cross, [inverseBatch, it, buf.perm135, buf.tw135, undefined, undefined, undefined, undefined, buf.cross, buf.spec, buf.spec], linePairs(BINS))
       ffRun(pass, ff.inverse, [inverseBatch, it, buf.perm240, buf.tw240, undefined, undefined, undefined, undefined, buf.cross, undefined, undefined, buf.surface], linePairs(LH))
-      run(pass, pipes.peaks, paramsOf(0, 0, m), 1)
+      peaksOn(pass, m)
     }
     run(pass, pipes.blockScores, paramsOf(a, b, m), Math.ceil(BLOCKS / 64), MOST)
   }
@@ -225,11 +224,9 @@ export const cutsOn = async (g: Gpu, debug = false, source?: 'planes') => {
     const answer = staging
       ? mapAsync(staging, device.queue, GPUMapMode.READ).then(() => {
         const data = staging.getMappedRange().slice(0)
-        staging.unmap()
-        staging.destroy()
         stats.reads++
         return data
-      })
+      }).finally(() => staging.destroy())
       : onSubmittedWorkDone(device.queue).then(() => new ArrayBuffer(0))
     return answer.then(async (data) => {
       const ms = performance.now() - w0
@@ -273,7 +270,7 @@ export const cutsOn = async (g: Gpu, debug = false, source?: 'planes') => {
     const offered = Array.from({ length: count }, (_, q): Shift => [words[o + 8 + 2 * q]!, words[o + 9 + 2 * q]!])
     return { peaks, tops: Array.from({ length: tops }, (_, q): Shift => [words[o + TOPS + 1 + 2 * q]!, words[o + TOPS + 2 + 2 * q]!]), offered }
   }
-  const okOf = (bits: Uint32Array, m: number, count: number) => Array.from({ length: count }, (_, s) => bitsToMask(bits, (m * MOST + s) * 15))
+  const okOf = (bits: Uint32Array, m: number, count: number) => bits.subarray(m * MOST * 15, (m * MOST + count) * 15)
   const tellsOf = (a: number, b: number) => own.get(a)!.map((v, i) => v & own.get(b)![i]!)
   // the offers and blocks at MATCH of the first n measurements (a frame's pair reads one, the share two, the motion five)
   const results = (data: ArrayBuffer, at: number, n = 1) => ({
@@ -418,7 +415,7 @@ export const cutsOn = async (g: Gpu, debug = false, source?: 'planes') => {
         } else measure(pass, sc, sd, 1, true)
       }, resultReads(2))
       const r = results(data, 0, 2)
-      return shareOf(tellsOf(c, d), okOf(r.bits, 0, 1)[0]!, okOf(r.bits, 1, shifts.length))
+      return shareOf(tellsOf(c, d), okOf(r.bits, 0, 1), okOf(r.bits, 1, shifts.length))
     },
     layout: async (a, b) => layoutOf(cellsOf.get(a)!, cellsOf.get(b)!),
     cells: async (a, scene) => {
@@ -451,7 +448,7 @@ export const cutsOn = async (g: Gpu, debug = false, source?: 'planes') => {
     /** the peaks kernel alone on a surface given (LH x LW): its peaks, their tops and the shifts offered */
     offer: async (surface: Float32Array) => {
       device.queue.writeBuffer(buf.surface, 0, surface)
-      return offeredOf(new Int32Array(await submit('peek', (pass) => run(pass, pipes.peaks, paramsOf(0), 1), [[buf.offered, 0, OFFER * 4]])), 0)
+      return offeredOf(new Int32Array(await submit('peek', (pass) => peaksOn(pass, 0), [[buf.offered, 0, OFFER * 4]])), 0)
     },
     small: async (n: number) => new Uint16Array(await submit('peek', () => undefined, [[buf.small, slotOf.get(n)! * SMALL_WORDS * 4, SMALL_WORDS * 4]])),
     two: async (n: number) => new Float32Array(await submit('peek', (pass) => run(pass, pipes.two, paramsOf(slotOf.get(n)!, 0, 0), Math.ceil(BLOCKS / 64)), [[buf.out, 0, BLOCKS * 4]])),

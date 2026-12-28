@@ -409,6 +409,39 @@ const cutsSmall = async (power: Power) => {
   }
 }
 
+/** Every possible sum of 25 channel codes, alternating even and odd starting columns. */
+const cutsThumb = async (power: Power) => {
+  const g = await gpu(power)
+  const on = await cutsOn(g)
+  const small = new Uint16Array(SM / 2)
+  const count = 3 * 54 * 96, last = 25 * 65535
+  let different = 0, values = 0
+  try {
+    for (let first = 0; first <= last; first += count) {
+      for (let i = 0; i < count; i++) {
+        const total = Math.min(last, first + i)
+        const at = 5 * (Math.floor(i / 96) * 480 + i % 96)
+        for (let j = 0; j < 25; j++) {
+          small[at + Math.floor(j / 5) * 480 + j % 5] = Math.min(65535, Math.max(0, total - 65535 * j))
+        }
+      }
+      on.give({ kind: 'small', data: small })
+      await on.ops.frame(0)
+      const thumb = await on.peek.thumb()
+      on.forget()
+      for (let i = 0; i < count && first + i <= last; i++) {
+        const f = Math.fround
+        const code = f(f(f((first + i) / 5) / 5) / 257)
+        if (thumb[i] !== Math.round(code) || code % 1 === 0.5) different++
+        values++
+      }
+    }
+    return { different, values, uncaptured: g.uncaptured }
+  } finally {
+    on.destroy()
+  }
+}
+
 /** The peaks kernel on drawn surfaces of few heights, so that many points of a window are equal, against the rule made
  * here: the points no point of their 5 x 5 inside the map exceeds, the three highest, of equal heights the first; then
  * the higher first, of equal heights the last, those within FAR, and the points of each one's wrapped 5 x 5 at TOP of it. */
@@ -463,7 +496,7 @@ const cutsOffer = async (power: Power, surfaces: { fill: number, points: [number
   return { power, info: g.info, out, uncaptured: g.uncaptured }
 }
 
-const entries = { cutsArith, cutsLuma, cutsSmall, cutsDrawn, cutsOffer, cutsBeside, cutsGolden, cutsUnits, cutsStored }
+const entries = { cutsArith, cutsLuma, cutsSmall, cutsThumb, cutsDrawn, cutsOffer, cutsBeside, cutsGolden, cutsUnits, cutsStored }
 
 declare global {
   interface Window {

@@ -171,22 +171,29 @@ fn lumaHalf(@builtin(global_invocation_id) g: vec3u) {
   thumb[g.y * LW + g.x] = pmul(s, 0.25, z);
 }
 
-// _luma's high pass: less the mean over AROUND x AROUND px inside the map (maps.wgsl's highpass, into the slot)
+// Each 16 by 16 tile shares its four-pixel halo. Zeros outside the
+// image keep the raster sum intact. The divisor counts only real samples.
+var<workgroup> halo: array<f32, 576>;
+
 @compute @workgroup_size(16, 16)
-fn highpass(@builtin(global_invocation_id) g: vec3u) {
-  if (g.x >= LW || g.y >= LH) { return; }
-  let r0 = max(i32(g.y) - 4, 0);
-  let r1 = min(i32(g.y) + 4, i32(LH) - 1);
-  let c0 = max(i32(g.x) - 4, 0);
-  let c1 = min(i32(g.x) + 4, i32(LW) - 1);
-  var s = 0.0;
-  for (var r = r0; r <= r1; r++) {
-    for (var c = c0; c <= c1; c++) {
-      s = s + thumb[u32(r) * LW + u32(c)];
-    }
+fn highpass(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_id) l: vec3u) {
+  for (var i = l.y * 16u + l.x; i < 576u; i += 256u) {
+    let x = g.x - l.x + (i % 24u) - 4u;
+    let y = g.y - l.y + (i / 24u) - 4u;
+    var v = 0.0;
+    if (x < LW && y < LH) { v = thumb[y * LW + x]; }
+    halo[i] = v;
   }
-  let m = div(s, f32((r1 - r0 + 1) * (c1 - c0 + 1)));
-  lumas[pr.slot * LUMA + g.y * LW + g.x] = thumb[g.y * LW + g.x] - m;
+  workgroupBarrier();
+  if (g.x >= LW || g.y >= LH) { return; }
+  var s = 0.0;
+  for (var r = 0u; r < 9u; r++) {
+    for (var c = 0u; c < 9u; c++) { s = s + halo[(l.y + r) * 24u + l.x + c]; }
+  }
+  let w = 1u + min(4u, g.x) + min(4u, LW - 1u - g.x);
+  let h = 1u + min(4u, g.y) + min(4u, LH - 1u - g.y);
+  let m = div(s, wholeP(w * h, pr.zero));
+  lumas[pr.slot * LUMA + g.y * LW + g.x] = halo[(l.y + 4u) * 24u + l.x + 4u] - m;
 }
 
 // _textured: per block, the pool of y * y less the pool of y squared, over FLAT squared
@@ -218,13 +225,21 @@ fn thumbCodes(@builtin(global_invocation_id) g: vec3u) {
   if (g.x >= 96u || g.y >= 54u * 3u) { return; }
   let ch = g.y / 54u;
   let y = g.y % 54u;
-  var s = 0.0;
+  // Five consecutive codes straddle three packed words. The starting
+  // column decides which of the two outside samples belongs to this cell.
+  let x = 5u * g.x;
+  var sum = 0u;
   for (var dy = 0u; dy < 5u; dy++) {
-    for (var dx = 0u; dx < 5u; dx++) {
-      s = s + smallAt(pr.slot, ch, 5u * y + dy, 5u * g.x + dx);
-    }
+    let at = pr.slot * SMALL_WORDS + ((ch * SH + 5u * y + dy) * SW + x) / 2u;
+    let a = small[at];
+    let b = small[at + 1u];
+    let c = small[at + 2u];
+    let outer = select(a & 65535u, c >> 16u, (x & 1u) != 0u);
+    sum += (a >> 16u) + (b & 65535u) + (b >> 16u) + (c & 65535u) + outer;
   }
-  thumb[LUMA + (ch * 54u + y) * 96u + g.x] = round(div(div(div(s, 5.0 + pr.zero), 5.0 + pr.zero), 257.0 + pr.zero));
+  // An odd divisor leaves at least 1/12850 to a half code. Rounding the
+  // three divisions by 5, 5 and 257 to float32 costs less than 0.00003.
+  thumb[LUMA + g.y * 96u + g.x] = wholeP((sum + 3212u) / 6425u, pr.zero);
 }
 
 // _layout's cells: the thumbnail's codes pooled to 6 x 8 (108 added, divided by 9, then by 12), into the slot's info
@@ -296,13 +311,16 @@ fn better(v: f32, i: i32, w: f32, j: i32) -> bool {
 
 fn heightAt(i: u32) -> f32 { return surface[i / 4u][i % 4u]; }
 
+// Sixteen disjoint lists share the first 96 words of this measurement's
+// offer. Each is sorted by height, then by the lower pixel index.
+const LISTS: u32 = 16u;
 @compute @workgroup_size(256)
-fn peaks(@builtin(local_invocation_index) li: u32) {
+fn partialPeaks(@builtin(local_invocation_index) li: u32, @builtin(workgroup_id) wg: vec3u) {
   var v = array<f32, 3>(-3.0e38, -3.0e38, -3.0e38);
   var k = array<i32, 3>(0x7fffffff, 0x7fffffff, 0x7fffffff);
-  for (var w = li; w < 237u; w += 256u) { seen[w] = 0u; }
+
   let stride = LW / 4u;
-  for (var p = li; p < LUMA / 4u; p += 256u) {
+  for (var p = li + 256u * wg.x; p < LUMA / 4u; p += LISTS * 256u) {
     let row = p / stride;
     let col = p % stride;
     // the most of the five rows in each column of the vector and the two beside it, then of each point's five columns
@@ -334,12 +352,42 @@ fn peaks(@builtin(local_invocation_index) li: u32) {
   }
   for (var q = 0u; q < 3u; q++) { bestV[3u * li + q] = v[q]; bestI[3u * li + q] = k[q]; }
   workgroupBarrier();
+  for (var halfSize = 128u; halfSize > 0u; halfSize >>= 1u) {
+    if (li < halfSize) {
+      var left = 3u * li;
+      var right = 3u * (li + halfSize);
+      for (var q = 0u; q < 3u; q++) {
+        if (better(bestV[right], bestI[right], bestV[left], bestI[left])) {
+          v[q] = bestV[right]; k[q] = bestI[right]; right++;
+        } else {
+          v[q] = bestV[left]; k[q] = bestI[left]; left++;
+        }
+      }
+      for (var q = 0u; q < 3u; q++) { bestV[3u * li + q] = v[q]; bestI[3u * li + q] = k[q]; }
+    }
+    workgroupBarrier();
+  }
+  if (li == 0u) {
+    let at = pr.out * OFFER + wg.x * 6u;
+    for (var i = 0u; i < 3u; i++) {
+      offered[at + i] = bitcast<i32>(v[i]);
+      offered[at + 3u + i] = k[i];
+    }
+  }
+}
+
+@compute @workgroup_size(256)
+fn peaks(@builtin(local_invocation_index) li: u32) {
+  if (li < 237u) { seen[li] = 0u; }
+  workgroupBarrier();
   if (li != 0u) { return; }
   var tv = array<f32, 3>(-3.0e38, -3.0e38, -3.0e38);
   var tk = array<i32, 3>(0x7fffffff, 0x7fffffff, 0x7fffffff);
-  for (var q = 0u; q < 768u; q++) {
-    let h = bestV[q];
-    let i = bestI[q];
+  // Only this invocation consumes the lists and writes the final offer.
+  for (var q = 0u; q < 3u * LISTS; q++) {
+    let at = pr.out * OFFER + 6u * (q / 3u) + q % 3u;
+    let h = bitcast<f32>(offered[at]);
+    let i = offered[at + 3u];
     if (better(h, i, tv[2], tk[2])) {
       tv[2] = h; tk[2] = i;
       if (better(tv[2], tk[2], tv[1], tk[1])) {

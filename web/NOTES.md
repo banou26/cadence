@@ -13759,3 +13759,65 @@ readings and every hold unchanged. In WebKit 26.5 five excerpts took
 650 to 615 ms. On the Radeon 890M reversal GPU time went from 583 to
 486 ms on five synthetic patterns. The dense fast pattern alone took
 8.3% longer. The optimisation saves work on tiles with little texture.
+
+## Whole scene readiness against alpha.18, 29 December 2026
+
+Compare the published worker with `8dd6d939` on twelve buffered H.264
+shots at 1080p. Start a fresh worker at each trial, Auto paused, all
+packets available immediately. Time from construction through the shot
+decision. Exclude a warm-up pair, then alternate order over four pairs
+per shot. Exactly one of the twelve stays original in both versions.
+Every decision, output count and held index matched its own baseline.
+
+| Device | Pairs faster | Median paired saving | Ready by 4 s before | Ready by 4 s after |
+| --- | ---: | ---: | ---: | ---: |
+| M6, Chromium 159 | 48 of 48 | 1453 ms (25.08%) | 4 | 20 |
+| RTX 5090, Chrome 158 | 44 of 48 | 898 ms (19.12%) | 14 | 25 |
+
+A separate desktop playback check started four seconds after loading,
+with the worker at `4a403ae4` and three clips of each codec, AVC and
+ten-bit HEVC. The six selected intervals were each played four times.
+The decision preceded the scene in 15 of 24 plays on alpha.18 and 23 of
+24 on the trial build. The overlay was visible for 62.6 and 88.0 seconds
+of the 94.1 seconds measured. A decision can arrive after a cut and
+still allow the renderer to join a later drawing.
+
+## Cut detection, 29 December 2026
+
+The three leading peaks of any union lie among the leading three of
+each part when both stages use the same total order. Compare by height
+and then by increasing pixel index. Reverse tied heights only once,
+after the last merge. This also preserves the three chosen positions
+on a completely flat map. In 32 alternating trials on the M6, batches
+of 40 searches took 44 to 10 microseconds per search. On the Radeon
+890M it was 446 to 44 microseconds. The clock rounds to about 66
+microseconds per batch. Sharing the luma neighbourhood took the high
+pass from 16 to 5 and 75 to 28 microseconds respectively.
+
+For a sum S of 25 channel codes, S / 6425 is at least 1 / 12850 from
+a half integer. The worst error of the three rounded float32 divisions
+by 5, 5 and 257 was under 0.000024 over all 1638376 sums. Every code
+matched on the M6 in Chromium and WebKit and on the Radeon in Chrome.
+Dividing the final cell sum once by 108 instead of by 9 then 12
+changes 2193 comparisons at the 12-code threshold. Even moving that
+pair of divisions into a combined shader changed a cell on the Radeon.
+Keep both in the original pass.
+
+The host combined the packed flags from 320662 shifts and checked the
+overlay over 13951 trails. Every one of the 13993 measured pairs matched
+the reference. With every fifth pair timed in twelve alternating rounds,
+judgment and overlay detection together fell from 80 to 27 ms per 1000
+pairs on the laptop.
+
+Time the complete cut scan with synthetic 1080p planes, including
+uploads, half luma and the decision on each frame. Compare the first and
+last six lumas and every decision. For a pan of 96 frames at 8 bits,
+paired median savings were 4.6% on Chromium 159 (30 of 32), 11.7% on
+WebKit 26.5 (23 of 28) on the M6, and 3.8% on Chrome 158 on the Radeon
+(18 of 32). An input that also needed camera checks on each pair saved
+20.5%, 23.0% and 30.8% respectively. Hold the upload mode fixed for
+these comparisons. On the Radeon a different choice between direct
+and padded uploads in the two arms made the pan appear to save 15.2%.
+A still input there gave no clear gain, 14 of 28. Reusing six GPU read
+buffers reduced allocations but made some runs slower. Only the cleanup
+on a failed mapping remains from that trial.

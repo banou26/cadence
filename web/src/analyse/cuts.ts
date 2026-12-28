@@ -109,8 +109,8 @@ export type Step = { shift: Shift | null, moved: Mask | null, tells: Mask, misse
 
 /** A pair's measurements on the card: the peaks (within FAR, highest first), their tops (`_peaks` at 41e39a5: each kept
  * peak's points of its 5 x 5, wrapped, that reach TOP of its height, row major, peak by peak), the shifts offered
- * (`_offer`), per shift the blocks that reach MATCH, and the blocks textured in both frames. */
-export type Measured = { peaks: Shift[], tops: Shift[], offered: Shift[], ok: Mask[], tells: Mask }
+ * (`_offer`), per shift the blocks that reach MATCH (one bit per block, low bit first), and the blocks textured in both frames. */
+export type Measured = Zoomed & { tops: Shift[], tells: Mask }
 
 /** torch's mean of a bool mask on the card, as the reference reads it back: the count times float32 1 / total, rounded
  * to float32 (MeanOps' factor; the rounded quotient differs, 411 of 480 blocks by an ulp). */
@@ -144,35 +144,51 @@ export const offerOf = (peaks: Shift[], tops: Shift[]): Shift[] => {
 }
 
 const indexOf = (offered: Shift[], s: Shift) => offered.findIndex((o) => same(o, s))
-// OR four block flags at a time. The result has the same byte order as
-// the input even on a big-endian host. Only sliced masks can be unaligned.
-const any = (masks: Mask[]) => {
+const WORDS = BLOCKS / 32
+// Expand a four-bit group to four flag bytes in memory order on either endian host.
+const flags = new Uint32Array(16)
+const bytes = new Uint8Array(flags.buffer)
+for (let i = 0; i < flags.length; i++) {
+  for (let bit = 0; bit < 4; bit++) bytes[4 * i + bit] = (i >> bit) & 1
+}
+
+// Combine the card's packed rows before expanding the one mask the trail needs.
+const matches = (bits: Uint32Array, rows?: number[]) => {
+  const packed = new Uint32Array(WORDS)
+  const count = rows?.length ?? bits.length / WORDS
+  for (let s = 0; s < count; s++) {
+    const at = (rows ? rows[s]! : s) * WORDS
+    if (at < 0 || at + WORDS > bits.length) throw new Error('Missing cut measurement')
+    for (let i = 0; i < WORDS; i++) packed[i]! |= bits[at + i]!
+  }
   const words = new Uint32Array(BLOCKS / 4)
-  for (const mask of masks) {
-    const bytes = mask.byteOffset % 4 === 0 ? mask : new Uint8Array(mask)
-    const src = new Uint32Array(bytes.buffer, bytes.byteOffset, words.length)
-    for (let i = 0; i < words.length; i++) words[i]! |= src[i]!
+  for (let i = 0; i < WORDS; i++) {
+    let word = packed[i]!
+    for (let j = 0; j < 8; j++, word >>>= 4) words[8 * i + j] = flags[word & 15]!
   }
   return new Uint8Array(words.buffer)
 }
 
+const atRest = ({ ok, offered }: Zoomed) => matches(ok, [indexOf(offered, [0, 0])])
+const around = ({ ok, offered }: Zoomed, p: Shift) => matches(ok, round(p).map((s) => indexOf(offered, s)))
+
 /** `_judge`: a pair's numbers and its step from its measurements. */
 export const judgeOf = (m: Measured, back = 1): { pair: Pair, step: Step } => {
-  const { peaks, offered, ok, tells } = m
+  const { peaks, ok, tells } = m
   const shifts = peaks.filter((p) => !same(p, [0, 0]))
-  const still = and(tells, not(ok[indexOf(offered, [0, 0])]!))
-  // (41e39a5) the counts a shift moves take the peaks' rounds alone; what no motion explains takes every shift offered,
-  // the tops' included
-  const moved = shifts.map((p) => and(still, any(round(p).filter((s) => !same(s, [0, 0])).map((s) => ok[indexOf(offered, s)]!))))
-  const missed = and(tells, not(any(ok)))
-  const led = and(tells, any(ok.slice(0, peaks.length ? 9 : 0)))
+  const still = and(tells, not(atRest(m)))
+  // The identity cannot contribute to a move after removing the blocks it explains.
+  // Only the unexplained count also considers shifts around a peak's flat top.
+  const led = peaks.length ? around(m, peaks[0]!) : undefined
+  const moved = shifts.map((p) => and(still, p === peaks[0] ? led! : around(m, p)))
+  const missed = and(tells, not(matches(ok)))
   const n = count(tells)
   const share = mean(n, BLOCKS)
   const unexplained = count(missed) / Math.max(n, 1)
   const sizes = moved.map(count)
   const k = sizes.length ? sizes.indexOf(Math.max(...sizes)) : -1
   return {
-    pair: { ...blank(), tells: share, unexplained, cut: share >= REF.TELLS && unexplained >= REF.CUT, back, lead: peaks[0] ?? null, led: count(led) / Math.max(n, 1) },
+    pair: { ...blank(), tells: share, unexplained, cut: share >= REF.TELLS && unexplained >= REF.CUT, back, lead: peaks[0] ?? null, led: led ? count(and(tells, led)) / Math.max(n, 1) : 0 },
     step: { shift: k < 0 ? null : shifts[k]!, moved: k < 0 ? null : moved[k]!, tells, missed },
   }
 }
@@ -183,10 +199,10 @@ export const blank = (): Pair => ({
 })
 
 /** `_alone`: of `own` (a's textured blocks, under the scene), the share no offered shift explains. */
-export const aloneOf = (own: Mask, ok: Mask[]) => count(and(own, not(any(ok)))) / Math.max(count(own), 1)
+export const aloneOf = (own: Mask, ok: Uint32Array) => count(and(own, not(matches(ok)))) / Math.max(count(own), 1)
 
 /** One zoom of `_motion`: its peaks, offered shifts and their blocks that reach MATCH. */
-export type Zoomed = { peaks: Shift[], offered: Shift[], ok: Mask[] }
+export type Zoomed = { peaks: Shift[], offered: Shift[], ok: Uint32Array }
 
 /** `_motion`: of the moving blocks (textured in both, not explained by the identity at scale 1), the share explained at
  * scale 1 or under the zoom that explains the most moving blocks, counting only blocks two-dimensional in both frames
@@ -195,29 +211,31 @@ export type Zoomed = { peaks: Shift[], offered: Shift[], ok: Mask[] }
 export const motionOf = (tells: Mask, two: Mask, zooms: Zoomed[]): { x: number, motion: Motion | null } => {
   const scales = [0, ...REF.ZOOMS]
   const first = zooms[0]!
-  const moving = and(tells, not(first.ok[indexOf(first.offered, [0, 0])]!))
+  const moving = and(tells, not(atRest(first)))
   const good = and(moving, two)
   const wholes: Mask[] = [], counts: number[] = [], motions: Motion[] = []
   zooms.forEach((z, j) => {
     // (41e39a5) a zoom's whole takes every shift offered, the tops' included (x rises); the one motion, the peaks alone
-    wholes.push(and(tells, any(z.ok)))
+    wholes.push(and(tells, matches(z.ok)))
     for (const p of z.peaks) {
-      counts.push(count(and(good, any(round(p).map((s) => z.ok[indexOf(z.offered, s)]!)))))
+      counts.push(count(and(good, around(z, p))))
       motions.push([scales[j]!, p[0], p[1]])
     }
   })
   const moves = wholes.slice(1).map((w) => count(and(w, moving)))
   const zoom = wholes[1 + moves.indexOf(Math.max(...moves))]!
-  const x = count(and(any([wholes[0]!, zoom]), good)) / Math.max(count(moving), 1)
+  const explained = wholes[0]!
+  for (let i = 0; i < BLOCKS; i++) explained[i]! |= zoom[i]!
+  const x = count(and(explained, good)) / Math.max(count(moving), 1)
   return { x, motion: counts.length ? motions[counts.indexOf(Math.max(...counts))]! : null }
 }
 
 /** `_share`: of the moving blocks of c to d (textured in both, the identity under MATCH), the share the motion explains
  * (d zoomed by its scale, its shift's nine), or null under MOVES of them. */
-export const shareOf = (tells: Mask, identity: Mask, found: Mask[]) => {
-  const moving = and(tells, not(identity))
+export const shareOf = (tells: Mask, identity: Uint32Array, found: Uint32Array) => {
+  const moving = and(tells, not(matches(identity)))
   const n = count(moving)
-  return n >= REF.MOVES ? count(and(moving, any(found))) / n : null
+  return n >= REF.MOVES ? count(and(moving, matches(found))) / n : null
 }
 
 /** `_layout` and the colour test of `_peeled`: a frame's cells of mean colour, 3 x 6 x 8 (channel, row, column). */
@@ -306,22 +324,35 @@ export const setOrder = (items: number[][]): number[][] => {
 /** `_overlay`: the blocks of a steady overlay over the pairs of the trail, or null. */
 export const overlayOf = (trail: Step[]): Mask | null => {
   const near = (p: Shift | null, q: number[]) => p !== null && Math.max(Math.abs(p[0] - q[0]!), Math.abs(p[1] - q[1]!)) <= 1
-  const order = setOrder(trail.filter((s) => s.shift !== null).map((s) => s.shift!))
-  const score = (q: number[]) => trail.filter((s) => near(s.shift, q)).length
-  let best: number[] | undefined
-  for (const q of order) if (best === undefined || score(q) > score(best)) best = q
-  if (best === undefined || score(best) < REF.STEADY) return null
+  const shifts: Shift[] = []
+  const score = (q: number[]) => {
+    let n = 0
+    for (const s of trail) if (near(s.shift, q)) n++
+    return n
+  }
+  let most = 0, best: number[] | undefined, tied = false
+  for (const { shift } of trail) {
+    if (!shift || shifts.some((p) => same(p, shift))) continue
+    shifts.push(shift)
+    const votes = score(shift)
+    if (votes > most) { best = shift; most = votes; tied = false }
+    else if (votes === most) tied = true
+  }
+  if (!best || most < REF.STEADY) return null
+  // The reference's set iteration order decides only ties. Repeated shifts still vote.
+  if (tied) best = setOrder(shifts).find((q) => score(q) === most)!
   const hits = new Uint8Array(BLOCKS)
-  for (const s of trail) if (near(s.shift, best)) s.moved!.forEach((v, i) => { hits[i] = hits[i]! + v })
+  for (const s of trail) {
+    if (!near(s.shift, best)) continue
+    for (let i = 0; i < BLOCKS; i++) hits[i]! += s.moved![i]!
+  }
   const mask = new Uint8Array(BLOCKS)
-  for (let r = 0; r < GH; r++) {
-    for (let c = 0; c < GW; c++) {
-      let on = 0
-      for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) {
-        const rr = r + dr, cc = c + dc
-        if (rr >= 0 && rr < GH && cc >= 0 && cc < GW && hits[rr * GW + cc]! >= REF.HITS) on = 1
-      }
-      mask[r * GW + c] = on
+  for (let i = 0; i < BLOCKS; i++) {
+    if (hits[i]! < REF.HITS) continue
+    const r = Math.floor(i / GW), c = i % GW
+    const left = Math.max(c - 1, 0), right = Math.min(c + 1, GW - 1)
+    for (let y = Math.max(r - 1, 0); y <= Math.min(r + 1, GH - 1); y++) {
+      for (let x = left; x <= right; x++) mask[y * GW + x] = 1
     }
   }
   const share = mean(count(mask), BLOCKS)

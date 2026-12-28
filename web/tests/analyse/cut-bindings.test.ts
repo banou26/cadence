@@ -176,7 +176,7 @@ it('reuses scanner bindings by slot and pair while binding each new input buffer
   const reversed = await read()
   const again = await read()
   expect(again.dispatches).toEqual(first.dispatches)
-  expect(again.groups).toHaveLength(22)
+  expect(again.groups).toHaveLength(23)
   expect(create).toHaveBeenCalledTimes(2)
   for (const [d] of create.mock.calls) {
     const pixels = [...d.entries].find((e) => e.binding === 4)
@@ -187,13 +187,14 @@ it('reuses scanner bindings by slot and pair while binding each new input buffer
   expect(again.groups.slice(1, 9)).toEqual(reversed.groups.slice(10, 18))
   for (let i = 1; i < 9; i++) expect(again.groups[i]).not.toBe(again.groups[i + 9])
   expect(again.groups.slice(18, 20)).not.toEqual(reversed.groups.slice(18, 20))
-  expect(again.groups[21]).not.toBe(reversed.groups[21])
+  expect(again.groups.slice(20, 22)).toEqual(reversed.groups.slice(20, 22))
+  expect(again.groups[22]).not.toBe(reversed.groups[22])
   scanner.destroy()
 
   const next = await cutsOn(g)
   const fresh = await read(next)
   expect(fresh.dispatches).toEqual(first.dispatches)
-  expect(create).toHaveBeenCalledTimes(22)
+  expect(create).toHaveBeenCalledTimes(23)
   expect(fresh.groups.some((group) => again.groups.includes(group))).toBe(false)
   next.destroy()
   create.mockRestore()
@@ -234,4 +235,47 @@ it.for(['rgba', 'card'] as const)('makes the buffer of a whole frame only once s
   picture.destroy()
   expect(made.filter((m) => !m.destroyed)).toEqual([])
   create.mockRestore()
+})
+
+it('reduces sixteen partial peak lists before offering shifts, in scans and direct reads', async () => {
+  const { g, calls } = recorder()
+  const scan = await cutsOn(g)
+  const submits = () => calls.filter((c) => c.includes('dispatchWorkgroups')).map((s) => s.trim())
+  try {
+    scan.send(0, { kind: 'luma', data: new Float32Array(135 * 240) })
+    scan.send(1, { kind: 'luma', data: new Float32Array(135 * 240) })
+    await scan.ops.frame(0)
+    await scan.ops.frame(1)
+    const peaks = ['dispatchWorkgroups 16 1', 'dispatchWorkgroups 1 1']
+    expect(submits().slice(-3, -1)).toEqual(peaks)
+    calls.length = 0
+    await scan.peek.offer(new Float32Array(135 * 240))
+    expect(submits()).toEqual(peaks)
+  } finally {
+    scan.destroy()
+  }
+})
+
+it.for(['mapped', 'rejected'])('does not retain a late frame read after destruction (%s)', async (result) => {
+  const { g, made } = recorder()
+  const scan = await cutsOn(g, false, 'planes')
+  const wait = Promise.withResolvers<void>()
+  const create = g.device.createBuffer.bind(g.device)
+  const spy = vi.spyOn(g.device, 'createBuffer').mockImplementation((d) => {
+    const b = create(d)
+    if (d.usage & GPUBufferUsage.MAP_READ) b.mapAsync = () => wait.promise
+    return b
+  })
+  scan.send(0, { kind: 'planes', encode: () => {} })
+  const value = scan.ops.frame(0)
+  scan.destroy()
+  spy.mockRestore()
+  if (result === 'rejected') {
+    wait.reject(new Error('map refused'))
+    await expect(value).rejects.toThrow('map refused')
+  } else {
+    wait.resolve()
+    await expect(value).resolves.toHaveLength(480)
+  }
+  expect(made.filter((b) => !b.destroyed)).toEqual([])
 })

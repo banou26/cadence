@@ -7,16 +7,16 @@ import type { Track } from '../../src/record/track.ts'
 import { attempt, attemptBytes, framesOf, inputOf, kindOf, lowOf, RANGE } from '../../src/gate/attempt.ts'
 import { bandsSize, BLOCK_DONE, callWordsAt, cardBytes, DETAIL, DONE, gateOn, holdWordsAt, MOST_HOLDS, MOST_OUTPUTS, RESULT_WORDS, resultsSize } from '../../src/gate/card.ts'
 import { carriedAt } from '../../src/gate/holds.ts'
-import { CALL_PASSES, CALL_RAN, callsOf, DETAIL_ROWS, MOST_CALLS } from '../../src/gate/drag.ts'
+import { CALL_PASSES, CALL_RAN, callsOf, DETAIL_ROWS, MOST_CALLS, spreadOf } from '../../src/gate/drag.ts'
 import { PATCHES } from '../../src/gate/moved.ts'
 import { DEFAULT, TODAY } from '../../src/gate/policy.ts'
 import { filledPieces, pairAt, REACH_WORDS } from '../../src/gate/seam.ts'
 import { H, W } from '../../src/host.ts'
 import { FAR, planOf } from '../../src/render/host.ts'
 import { engine, engineBytes, LAYERS, SLOTS } from '../../src/render/index.ts'
-import { inputsOf } from '../../src/record/index.ts'
+import { inputsOf, outputsIn } from '../../src/record/index.ts'
 import { packReadings } from '../../src/record/readings.ts'
-import { instantsOf, nearest } from '../../src/record/timeline.ts'
+import { checkedAt, instantsOf, nearest, stepAt } from '../../src/record/timeline.ts'
 import { repairOf } from '../../src/source/host.ts'
 import { curveOf } from '../../src/record/track.ts'
 import { recorder } from '../render/recorder.ts'
@@ -63,7 +63,7 @@ const madeUp = (shot: MovedShot, script: Script = {}) => {
   const asked: number[][] = []
   const edges: number[] = [], measuring: boolean[] = []
   const made: Parameters<Make['card']>[2][] = []
-  const calls = new Set(callsOf(shot.instants.map((t) => nearest(t, shot.count))))
+  const calls = new Set(callsOf(shot.instants.map((t) => nearest(t, shot.count)), spreadOf(shot.instants)))
   const card: Make['card'] = async (g, e, opts) => {
     made.push(opts)
     const own = [g.device.createBuffer({ size: 64, usage: 4 }), g.device.createBuffer({ size: 128, usage: 4 })]
@@ -909,6 +909,58 @@ describe('(step 8b) the bytes of an attempt before it runs', () => {
       })
     }
   }
+
+  it('at 120 pictures a second: the first output of each drawing after the first closes a call, and the estimate has room for two more details', async () => {
+    const slow = shotOf(20, [pan(20, 12)]), fast = { ...slow, instants: Array.from({ length: 100 }, (_, k) => (k - 2) / 5) }
+    const { a, d, alive } = await judgedOn('tab', fast)
+    expect([a.stage, a.outputs.length]).toEqual(['judged', 100])
+    expect(a.outputs.flatMap((o) => o.drag ? [o.k] : [])).toEqual(Array.from({ length: 19 }, (_, n) => 5 * n + 5))
+    const estimate = attemptBytes(d, fast)
+    expect(a.cost.bytes).toBe(estimate.bytes)
+    expect(estimate.bytes - attemptBytes(d, slow).bytes).toBe(2 * W * DETAIL_ROWS * 4)
+    expect(alive).toEqual([])
+    // The film's first drawing has three outputs, too few to look back over, and no pair is missed there.
+    const opening = await judgedOn('tab', { ...slow, instants: Array.from({ length: 98 }, (_, k) => k / 5) })
+    expect(opening.a.stage).toBe('judged')
+    expect(opening.a.outputs.flatMap((o) => o.drag ? [o.k] : [])).toEqual(Array.from({ length: 18 }, (_, n) => 5 * n + 8))
+    expect(opening.a.outputs.filter((o) => o.fault)).toEqual([])
+  })
+
+  it.for([0, 1, 2, 101, 26949])('also measures the exact 60-grid reversals from source frame %i without changing the 120 checks', async (from) => {
+    const fast = stepAt(120), slow = stepAt(60)
+    const { first, outputs } = outputsIn(from, from + 7, from + 8, fast)
+    const instants = instantsOf(from, first, outputs, fast)
+    const shot = { ...shotOf(8, [pan(8, 12)]), instants, firstOutput: first }
+    const { a, alive } = await judgedOn('tab', shot)
+    expect(a.stage).toBe('judged')
+    const source = instants.map((t) => nearest(t, 8))
+    const ordinary = callsOf(source, 2)
+    const even = outputsIn(from, from + 7, from + 8, slow)
+    const standard = callsOf(instantsOf(from, even.first, even.outputs, slow).map((t) => nearest(t, 8)))
+      .map((k) => (k + even.first) * 2 - first)
+    expect(standard).toHaveLength(7)
+    expect(a.outputs.flatMap((o) => o.drag ? [o.k] : [])).toEqual(ordinary)
+    const union = [...new Set([...ordinary, ...standard])].sort((a, b) => a - b)
+    expect(a.outputs.flatMap((o) => o.read.drag ? [o.k] : [])).toEqual(union)
+    expect(a.outputs.some((o) => o.fault)).toBe(false)
+    expect(alive).toEqual([])
+  })
+
+  // The film's first drawing has a single output at 48, so the change after it is not read.
+  it.for([{ rate: 48, opening: 3 }, { rate: 36, opening: 2 }] as const)('at $rate pictures a second: the first output of each drawing closes a call, as far as the one before has two', async ({ rate, opening }) => {
+    const step = checkedAt(stepAt(rate)), [, q] = step
+    for (const from of [24, 0]) {
+      const { first, outputs } = outputsIn(from, from + 19, Infinity, step)
+      const shot = { ...shotOf(20, [pan(20, 12)]), instants: instantsOf(from, first, outputs, step) }
+      const { a, d, alive } = await judgedOn('tab', shot)
+      expect([a.stage, a.outputs.length, outputs]).toEqual(['judged', outputs, from ? 20 * q : 20 * q - 1])
+      const calls = a.outputs.flatMap((o) => o.drag ? [o.k] : []), start = from ? q : opening
+      expect(calls).toEqual(Array.from({ length: Math.ceil((outputs - start) / q) }, (_, n) => q * n + start))
+      expect(a.outputs.filter((o) => o.fault)).toEqual([])
+      expect(a.cost.bytes).toBe(attemptBytes(d, shot).bytes)
+      expect(alive).toEqual([])
+    }
+  })
 
   it('an own-fill tab attempt includes the seam in its estimate before allocating the card', async () => {
     const shot = kinds[2]![1]

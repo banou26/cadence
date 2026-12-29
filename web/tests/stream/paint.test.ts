@@ -10,32 +10,35 @@ import { i420Layout } from '../../src/source/size.ts'
 import { firstReusable, paintOn, requiredRange } from '../../src/stream/paint.ts'
 import { planeWindow } from '../../src/stream/planes.ts'
 import { outputSpan, pieceAt } from '../../src/stream/pieces.ts'
-import type { PlaybackShot } from '../../src/stream/selection.ts'
+import { stepAt } from '../../src/record/timeline.ts'
+import { thinned, type PlaybackShot } from '../../src/stream/selection.ts'
 import { UnverifiedPictures } from '../../src/stream/unverified.ts'
 import { append, windowOf } from '../../src/stream/window.ts'
 import { planWords, recorder } from '../render/recorder.ts'
 
 afterEach(() => vi.unstubAllGlobals())
 
-const recordingDisplay = (events: string[] = [], transfers: number[] = []) => {
+const recordingDisplay = (events: string[] = [], transfers: number[] = [], targets: number[] = []) => {
   const r = recorder(), { device } = r
   const encoder = device.createCommandEncoder
   const pass = { setPipeline() {}, setBindGroup() {}, draw() { events.push('draw') }, end() {} }
   device.createCommandEncoder = () => ({ ...encoder(), beginRenderPass: () => pass })
   r.g.device.createRenderPipelineAsync = async () => ({ getBindGroupLayout: vi.fn() }) as unknown as GPURenderPipeline
-  const context = { configure() {}, unconfigure() {}, getCurrentTexture: () => ({ createView: vi.fn() }) }
   // As in Firefox, so that no look for finished work takes one of the answers a test holds back.
   vi.stubGlobal('navigator', { userAgent: 'Firefox/161.0', gpu: { getPreferredCanvasFormat: () => 'bgra8unorm' } })
   let canvases = 0
   vi.stubGlobal('OffscreenCanvas', function () {
     const slot = canvases++
-    return { getContext: () => context, transferToImageBitmap: () => { transfers.push(slot); events.push('transfer') } }
+    return {
+      getContext: () => ({ configure() {}, unconfigure() {}, getCurrentTexture: () => { targets.push(slot); return { createView: vi.fn() } } }),
+      transferToImageBitmap: () => { transfers.push(slot); events.push('transfer') },
+    }
   })
   return r
 }
 
-/** A camera that moves a pixel to the left every frame. */
-const pan = (count: number) => Float64Array.from(Array.from({ length: count }, (_, n) => [1, 0, n, 0, 1, 0, 0, 0, 1]).flat())
+/** A camera that moves a pixel to the left every frame, or two at every second one, so that whole drawings are moved too. */
+const pan = (count: number, step = 1) => Float64Array.from(Array.from({ length: count }, (_, n) => [1, 0, n - n % step, 0, 1, 0, 0, 0, 1]).flat())
 /** How many of the drawings written to the card keep a thin strip of their own at a side (tests/render/calls.test.ts). */
 const ownSides = (words: Uint32Array[]) => words.filter((w) => (w[8 + 11]! & 15) > 0).length
 
@@ -288,7 +291,7 @@ describe('the frames for a checked output', () => {
     }
   })
 
-  it.for(['pair', 'skip', 'colour', 'resume', 'close', 'error', 'buffered', 'refused'] as const)(
+  it.for(['pair', 'skip', 'colour', 'resume', 'choice', 'close', 'error', 'buffered', 'refused'] as const)(
     'queues a second large pose without transferring it early (%s)', async (action) => {
       const events: string[] = [], transfers: number[] = []
       const { g, device, made } = recordingDisplay(events, transfers)
@@ -338,6 +341,7 @@ describe('the frames for a checked output', () => {
         expect(await drawing).toMatchObject({ frame: 0, unmoved: true })
         expect(transfers).toEqual([0])
         if (action === 'resume') expect(pan.resume({ ...shot, sourceHolds: new Set() })).toBe(0)
+        if (action === 'choice') expect(pan.resume({ ...shot, moved: { ...shot.moved!, held: [] }, sourceHolds: undefined })).toBe(0)
         events.length = 0
         const next = pan.draw(action === 'skip' ? 2 : 1, action === 'colour' ? 'bt601' : 'bt709')
         if (action === 'refused') {
@@ -359,6 +363,9 @@ describe('the frames for a checked output', () => {
         if (action === 'resume') {
           expect(await next).toBeUndefined()
           expect(transfers).toEqual([0])
+        } else if (action === 'choice') {
+          expect(await next).toMatchObject({ frame: 0, unmoved: false })
+          expect(events).toEqual(['draw', 'transfer'])
         } else if (action === 'skip') {
           expect(await next).toMatchObject({ frame: 1, unmoved: false })
           expect(events).toEqual(['13-13', 'draw', 'transfer'])
@@ -521,7 +528,10 @@ describe('the frames for a checked output', () => {
     })
   })
 
-  it.for([[59, 1], [60, 1], [60, 2]] as const)('primes motion without sending output %i on a track stepping every %i frames', async ([k, step]) => {
+  // At 30, 36, 40 and 48 pictures a second the output after a whole drawing is of the next one.
+  it.for([[60, -1, 1], [60, 0, 1], [60, 0, 2], [30, 0, 1], [36, 0, 1], [40, 0, 1], [48, 0, 1]] as const)(
+    'primes motion without sending a picture, at %i a second and %i outputs from a whole drawing, on a track stepping every %i frames', async ([rate, from, on]) => {
+    const step = stepAt(rate), k = rate + from
     const events: string[] = []
     const { g, device, made } = recordingDisplay(events)
     const size = { width: 640, height: 360 }
@@ -529,23 +539,25 @@ describe('the frames for a checked output', () => {
     const s = windowOf({ id: 1, timescale: 90000, config, lengthSize: 4, defaults: { duration: 0, size: 0, flags: 0 } }, 0)
     append(s, Array.from({ length: 72 }, (_, n) => ({ time: n / 24, data: Uint8Array.of(n), key: n % 24 === 0 })), true)
     const bytes = new Uint8Array(size.width * size.height * 3 / 2)
-    const { untilClosed, abort } = readerLife()
+    const { untilClosed, abort } = readerLife(), read: number[] = []
     s.planes = () => ({
       untilClosed, close: abort,
       range: async (a, b, take) => {
-        expect(b - a).toBe(FAR)
+        read.push(b - a)
         for (let i = a; i <= b; i++) await take(i, bytes, BT709, { native: true, format: 'I420', matrix: 'bt709' })
         return { verdict: 'frames', rejected: [], failed: [], passes: 1, flushed: [] }
       },
     })
     const painter = await paintOn(g, size)
     try {
-      const matrices = Float64Array.from(Array.from({ length: 24 }, (_, n) => [1, 0, 6 * Math.floor(n / step), 0, 1, 0, 0, 0, 1]).flat())
+      const matrices = Float64Array.from(Array.from({ length: 24 }, (_, n) => [1, 0, 6 * Math.floor(n / on), 0, 1, 0, 0, 0, 1]).flat())
+      // Drawing 24 is output `rate`.
+      const span = outputSpan([24, 47], 0, false, step), next = rate + 1, t = next * step[0] / step[1] - 24
       const pan = (await painter.begin(s, {
-        frames: [24, 47], ...outputSpan([24, 47], 0, false), verdict: 'moved',
+        frames: [24, 47], ...span, step, verdict: 'moved',
         moved: { tau: 0.01, lead: 0, tracks: [{ model: 'translation', size: [1080, 1920], matrices, support: 1, frames: 24 }],
-          held: [{ k: 2, t: 0.4, why: 'unverified camera motion' }] },
-        sourceHolds: new Set([2]),
+          held: [{ k: next - span.first, t, why: 'unverified camera motion' }] },
+        sourceHolds: new Set([next - span.first]),
       }))!
       const words = planWords(device)
       const axes = () => words.filter((w) => w.byteLength >= 176 && w.byteLength <= 12272).map((w) => w[6]! & 6)
@@ -553,18 +565,111 @@ describe('the frames for a checked output', () => {
       expect(axes()).toEqual([2])
       expect(events).toEqual(['draw'])
       // A track stepping on twos passes the first drawing at t = 0.5, so even t = 0 needs a warp.
-      expect(await pan.draw(k)).toMatchObject({ frame: 24, unmoved: k === 60 && step === 1 })
+      expect(await pan.draw(k)).toMatchObject({ frame: 24, unmoved: !from && on === 1 })
       expect(events).toEqual(['draw', 'draw', 'transfer'])
-      // Output 61 is a fractional pose of this same drawing. A source copy must bypass the warp.
+      expect(read).toEqual([FAR])
+      // The next output has a fractional pose. A source copy must bypass the warp.
       words.length = 0
-      expect(await pan.draw(61)).toMatchObject({ frame: 24, sourceOnly: true })
+      expect(await pan.draw(next)).toMatchObject({ frame: 24 + Math.floor(t + 0.5), sourceOnly: true })
       expect(axes()).toEqual([0])
       expect(events.slice(-2)).toEqual(['draw', 'transfer'])
     } finally { painter.destroy() }
     expect(made.every((b) => b.destroyed)).toBe(true)
   })
 
-  it('reads each drawing once as the decoder and texture ring cross three joins', async () => {
+  it.for([
+    { rate: 36, pieces: false, most: 1 }, { rate: 48, pieces: false, most: 1 }, { rate: 60, pieces: false, most: 1 },
+    { rate: 120, pieces: false, most: 5 }, { rate: 120, pieces: true, most: 5 },
+  ] as const)('has $most pictures on their way at $rate a second and draws each once, late ones too (a section: $pieces)', async ({ rate, pieces, most }) => {
+    const events: string[] = [], transfers: number[] = []
+    const { g, device, made } = recordingDisplay(events, transfers)
+    const size = { width: 320, height: 240 }
+    const config = { codec: 'avc1', codedWidth: size.width, codedHeight: size.height }
+    const s = windowOf({ id: 1, timescale: 90000, config, lengthSize: 4, defaults: { duration: 0, size: 0, flags: 0 } }, 0, undefined, rate)
+    append(s, Array.from({ length: 30 }, (_, n) => ({ time: n / 24, data: Uint8Array.of(n), key: !n })), true)
+    const bytes = new Uint8Array(size.width * size.height * 3 / 2)
+    const { untilClosed, abort } = readerLife()
+    s.planes = () => ({
+      untilClosed, close: abort, buffered: () => true,
+      range: async (a, b, take) => {
+        for (let i = a; i <= b; i++) await take(i, bytes, BT709, { native: true, format: 'I420', matrix: 'bt709' })
+        return { verdict: 'frames', rejected: [], failed: [], passes: 1, flushed: [] }
+      },
+    })
+    const painter = await paintOn(g, size, undefined, false, rate === 120)
+    try {
+      const step = stepAt(s.pictureRate), { first, outputs } = outputSpan([0, 23], 0, false, step)
+      const shown = (await painter.begin(s, {
+        frames: [0, 23], first, outputs, step, verdict: 'moved',
+        moved: { tau: 0.01, lead: 0, tracks: [{ model: 'translation', size: [1080, 1920], matrices: pan(24), support: 1, frames: 24 }],
+          held: [{ k: 8, t: 1.6, why: 'edge' }] },
+      }, undefined, pieces))!
+      await shown.prime(0)
+      events.length = 0
+      let waiting = 0, together = 0
+      device.queue.onSubmittedWorkDone = async () => {
+        together = Math.max(together, ++waiting)
+        await nextTurn()
+        waiting--
+      }
+      // The held output is never asked for. From the 20th on every seventh comes too late and is left out.
+      const drawn = Array.from({ length: outputs }, (_, i) => first + i).filter((_, i) => i !== 8 && (i < 20 || i % 7))
+      for (const [i, k] of drawn.entries()) {
+        expect((await shown.draw(k))?.frame, `output ${k}`).toBe(Math.floor(k * step[0] / step[1] + 0.5))
+        expect(transfers).toHaveLength(i + 1)
+        if (i === 19) expect(together).toBe(most)
+      }
+      expect(waiting).toBe(0)
+      expect(events.filter((e) => e === 'draw')).toHaveLength(most === 1 ? drawn.length : outputs - 1)
+    } finally { painter.destroy() }
+    expect(made.every((x) => x.destroyed)).toBe(true)
+  })
+
+  it.for([
+    { size: { width: 320, height: 240 }, asked: 120, from: 33, next: 17, used: 2, again: 0 },
+    // A large picture has no layer beside the 25 that a drawing needs. The last one ahead took that of drawing 8, which 20 needs.
+    { size: { width: 2048, height: 1080 }, asked: 120, from: 100, next: 50, used: 2, again: 21 },
+    // The one on its way stands at drawing 12, as output 15 of 30 a second does, but on the other canvas.
+    { size: { width: 2048, height: 1080 }, asked: 40, from: 20, next: 15, used: 0, again: 0 },
+  ] as const)('goes on with fewer pictures than $asked from output $from, with $used that were on their way, $size.width wide', async ({ size, asked, from, next, used, again }) => {
+    const events: string[] = [], transfers: number[] = [], targets: number[] = []
+    const { g, made } = recordingDisplay(events, transfers, targets)
+    const config = { codec: 'avc1', codedWidth: size.width, codedHeight: size.height }
+    const s = windowOf({ id: 1, timescale: 90000, config, lengthSize: 4, defaults: { duration: 0, size: 0, flags: 0 } }, 0)
+    append(s, Array.from({ length: 40 }, (_, n) => ({ time: n / 24, data: Uint8Array.of(n), key: !n })), true)
+    const bytes = new Uint8Array(size.width * size.height * 3 / 2)
+    const { untilClosed, abort } = readerLife()
+    s.planes = () => ({
+      untilClosed, close: abort, buffered: () => true,
+      range: async (a, b, take) => {
+        for (let i = a; i <= b; i++) await take(i, bytes, BT709, { native: true, format: 'I420', matrix: 'bt709' })
+        return { verdict: 'frames', rejected: [], failed: [], passes: 1, flushed: [] }
+      },
+    })
+    const step = stepAt(120), [p, q] = stepAt(asked), canvases = asked === 120 ? 5 : 2
+    const painter = await paintOn(g, size, undefined, false, asked === 120)
+    try {
+      const checked: PlaybackShot = {
+        frames: [0, 39], ...outputSpan([0, 39], 0, false, step), step, verdict: 'moved',
+        moved: { tau: 0.01, lead: 0, tracks: [{ model: 'translation', size: [1080, 1920], matrices: pan(40, 2), support: 1, frames: 40 }] },
+      }
+      const all = thinned(checked, [p, q]), fewer = thinned(checked, [p + 1, q])
+      const shown = (await painter.begin(s, all))!
+      for (let k = 0; k < from; k++) expect((await shown.draw(k))?.frame).toBe(Math.floor(k * p / q + 0.5))
+      expect(targets).toEqual(Array.from({ length: from + canvases - 1 }, (_, k) => k % canvases))
+      expect(shown.resume({ ...fewer, moved: { ...fewer.moved!, tracks: [...fewer.moved!.tracks] } }, true)).toBeUndefined()
+      expect(shown.resume(fewer, true)).toBe(again)
+      transfers.length = targets.length = 0
+      for (let k = next; k < fewer.outputs; k++) expect((await shown.draw(k))?.frame).toBe(Math.floor(k * (p + 1) / q + 0.5))
+      // Each leaves the canvas it was drawn on, those on their way before the change.
+      expect(transfers).toEqual(Array.from({ length: fewer.outputs - next }, (_, i) => (next + i) * (asked === 120 ? 2 : 1) % canvases))
+      expect(targets).toEqual(transfers.slice(used))
+    } finally { painter.destroy() }
+    expect(made.every((x) => x.destroyed)).toBe(true)
+  })
+
+  it.for([[60, 60, 60, 60], [36, 36, 36, 36], [48, 48, 48, 48], [120, 120, 120, 120], [120, 60, 120, 30]] as const)(
+    'reads each drawing once as the decoder and texture ring cross three joins, at %i, %i, %i and %i pictures a second', async (rates) => {
     const { g, device, made, calls } = recordingDisplay()
     const size = { width: 320, height: 240 }
     const config = { codec: 'avc1', codedWidth: size.width, codedHeight: size.height }
@@ -592,12 +697,12 @@ describe('the frames for a checked output', () => {
     })
     const shot = (index: number): PlaybackShot => {
       const { frames, core } = pieceAt(13, index, 396, 'cut')!
-      const count = frames[1] - frames[0] + 1
-      return { frames, ...outputSpan(core, 0, false), verdict: 'moved',
+      const count = frames[1] - frames[0] + 1, step = stepAt(rates[index]!)
+      return { frames, ...outputSpan(core, 0, false, step), step, verdict: 'moved',
         moved: { tau: 0.01, lead: 0, tracks: [{ model: 'translation', size: [1080, 1920], matrices: pan(count), support: 1, frames: count }] } }
     }
     const words = planWords(device)
-    const painter = await paintOn(g, size)
+    const painter = await paintOn(g, size, undefined, false, rates[0] === 120)
     try {
       const shown = (await painter.begin(s, shot(0), undefined, true))!
       expect(shown.follow(shot(2))).toBe(false)
@@ -607,7 +712,7 @@ describe('the frames for a checked output', () => {
         words.length = 0
         for (let k = part.first; k < part.first + part.outputs; k++) {
           if (k === part.first || k === part.first + part.outputs - 1) {
-            expect((await shown.draw(k))?.frame).toBe(Math.floor(k * 2 / 5 + 0.5))
+            expect((await shown.draw(k))?.frame, `section ${i}, output ${k}`).toBe(Math.floor(k * part.step![0] / part.step![1] + 0.5))
           } else await shown.prime(k)
         }
         expect(ownSides(words), `section ${i}`).toBeGreaterThan(0)

@@ -93,8 +93,8 @@ export const TEXTURE_AT = 12
 export const CALL_RAN: Record<typeof CALL_PASSES[number], number> = {
   rowsAB: TILES, cols: 3 * TILES, within: TILES, inverse: 2 * TILES, tops: TILES, merge: TILES, rowsC: TILES, across: TILES, decide: TILES, span: TILES,
 }
-/** The calls one batch holds at most: a call needs two outputs of one frame before it, so two calls are never at
- * consecutive outputs, and 64 outputs hold at most 32. */
+/** At most 32 calls per 64 outputs. At 120 the two grids together need
+ * at most two calls per change of drawing, five outputs apart. */
 export const MOST_CALLS = 32
 
 /** The textured share's bound in a tile's pixels: count / TILE^2 (exact in float32) >= float32(TEXTURED), as torch
@@ -105,13 +105,28 @@ export const TEXTURED_PIXELS = (() => {
   return c
 })()
 
-/** made_up's rule (ev:561-562): a call closes at output k when outputs k - 2 and k - 1 are of one source frame and output
- * k of another; `n(k)` is output k's nearest source frame (render.nearest, the shot's own frame index). */
-export const closes = (n: (k: number) => number, k: number) => k >= 2 && n(k - 2) === n(k - 1) && n(k - 1) !== n(k)
+/** How many places apart the three outputs of a call stand. A motion within a pixel of the origin is not judged, so they are
+ * about two fifths of a source frame apart at every rate: every second one at 120 pictures a second, else next to each other.
+ * That is a half in the checks of 48 and a third in those of 36. */
+export const spreadOf = (instants: readonly number[]) =>
+  instants.length > 1 ? Math.max(1, Math.round(0.4 / (instants[1]! - instants[0]!))) : 1
+
+/** made_up's rule (ev:561-562): a call closes at output k when outputs k - 2 and k - 1 (`spread` places apart) are of one
+ * source frame and output k is the first of another; `n(k)` is output k's nearest source frame (render.nearest, the shot's
+ * own frame index). */
+export const closes = (n: (k: number) => number, k: number, spread = 1) =>
+  k >= 2 * spread && n(k - 2 * spread) === n(k - spread) && n(k - 1) !== n(k)
 
 /** The outputs at which a call closes, of a whole attempt's nearest frames in order. */
-export const callsOf = (ns: readonly number[]) => ns.flatMap((_, k) => (closes((j) => ns[j]!, k) ? [k] : []))
+export const callsOf = (ns: readonly number[], spread = 1) => ns.flatMap((_, k) => (closes((j) => ns[j]!, k, spread) ? [k] : []))
 
-/** The detail ring's slot of output k: the last three outputs are kept, and a call at k reads k - 2, k - 1 and k, which
- * lie in three different slots. */
-export const slotOf = (k: number) => k % 3
+/** Indices on a 120 grid where the 60 grid has a reversal check. The movie's
+ * even outputs can start at the second local index after a cut or a seek. */
+export const standardCalls = (ns: readonly number[], first: number) => {
+  const phase = first % 2
+  return new Set(callsOf(ns.filter((_, k) => k % 2 === phase)).map((k) => 2 * k + phase))
+}
+
+/** The detail ring's slot of output k: a call at k reads k - 2, k - 1 and k (`spread` places apart), which lie in three
+ * different slots. */
+export const slotOf = (k: number, spread = 1) => k % (2 * spread + 1)

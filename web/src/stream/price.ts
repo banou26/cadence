@@ -15,6 +15,8 @@ const TELLING = 12
 // Until a pan was linked and checked here, a frame of these stages is priced in searched pairs. Both together took 2.24
 // on a Radeon 890M (the middle of 24 pans) and 2.42 on an Apple GPU (of 3). How they share it differs by device.
 const FROM_PAIR = { linked: 1.3, checked: 1.05 }
+/** Reserve a third more time for checking the finer grid. */
+export const FINER = 4 / 3
 
 /** The pairs a pan of `count` frames has searched: all it links, and the threshold's picks when the links skip frames. */
 const pairsIn = (count: number) => {
@@ -49,13 +51,13 @@ export const prices = (now: () => number) => {
     },
     /** The ms until a pan of `count` frames is linked, and until its pictures are checked; undefined while unknown.
      * `closer`: a second search of it, from picture to picture, after these pairs of the first. The next pan must not lose
-     * its time to that, so one as long as this has to fit behind it. */
-    pan: (count: number, closer?: Linked[]) => {
+     * its time to that, so one as long as this has to fit behind it. `finer`: checked for 120 pictures a second. */
+    pan: (count: number, closer?: Linked[], finer = false) => {
       const pair = each('pair'), frame = each('linked'), check = each('checked')
       if (pair === undefined || frame === undefined || check === undefined) return
       const look = closer ? pair * closerIn(count, closer) + (frame + check) * count : 0
       const linked = look + pair * pairsIn(count) + frame * count
-      return { linked, checked: linked + check * count }
+      return { linked, checked: linked + check * count * (finer ? FINER : 1) }
     },
     /** The ms a picture takes to read, and a pan of `count` frames from its first read until it is linked. The search
      * counts for nothing until one was timed: a guess that is too high leaves film out for no reason. */

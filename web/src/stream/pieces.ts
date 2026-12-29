@@ -2,12 +2,11 @@
 import { PERSIST } from '../gate/moved.ts'
 import { OFF } from '../gate/policy.ts'
 import { outputsIn, type Shot } from '../record/index.ts'
-import { nearest, timeOf, type Fraction } from '../record/timeline.ts'
+import { nearest, onDrawing, STEP, timeOf, type Fraction } from '../record/timeline.ts'
 import { curveOf, inv3, matrixOf, mul, readingOf, sample, type Matrix, type Track } from '../record/track.ts'
 
 export const PIECE = 120
 export const MARGIN = PERSIST
-const STEP: Fraction = [2, 5]
 
 /** Frame indices in the current run, inclusive. Only the last core at the true media end gets the extra output. */
 export type Piece = {
@@ -28,32 +27,32 @@ export const pieceAt = (shot: number, index: number, through: number, close?: 'c
 }
 
 /** Global output indices keep the movie's two-three cadence even when the run began on an odd frame. */
-export const outputSpan = ([a, b]: [number, number], offset: number, end: boolean) =>
-  outputsIn(a + offset, b + offset, end ? b + offset + 1 : Infinity, STEP)
+export const outputSpan = ([a, b]: [number, number], offset: number, end: boolean, step?: Fraction) =>
+  outputsIn(a + offset, b + offset, end ? b + offset + 1 : Infinity, step)
 
 /** Retain the full frame range and the actual track objects the painter samples. Only the output
  * indices change. Refuse a mismatched track or a hold that would be drawn at the wrong instant. */
 export const coreOf = (shot: Shot, piece: Piece, offset: number): Shot | undefined => {
-  const [a, b] = piece.frames
-  const full = outputSpan(piece.frames, offset, piece.end)
+  const [a, b] = piece.frames, { step } = shot
+  const full = outputSpan(piece.frames, offset, piece.end, step)
   const m = shot.moved
   if (shot.verdict !== 'moved' || !m?.tracks[m.lead] || shot.frames[0] !== a || shot.frames[1] !== b ||
     full.first !== shot.first || full.outputs !== shot.outputs || m.tracks.some((t) => t.frames !== b - a + 1)) return
-  const { first, outputs } = outputSpan(piece.core, offset, piece.end)
+  const { first, outputs } = outputSpan(piece.core, offset, piece.end, step)
   const held = []
   let previous = -1
   for (const h of m.held ?? []) {
-    if (!Number.isInteger(h.k) || h.k <= previous || h.k >= full.outputs || h.t !== timeOf(shot.first + h.k, STEP) - (a + offset)) return
+    if (!Number.isInteger(h.k) || h.k <= previous || h.k >= full.outputs || h.t !== timeOf(shot.first + h.k, step) - (a + offset)) return
     previous = h.k
     const k = shot.first + h.k - first
     if (k >= 0 && k < outputs) held.push({ ...h, k })
   }
-  return { frames: shot.frames, first, outputs, verdict: 'moved', moved: { tracks: m.tracks, lead: m.lead, tau: m.tau, held, zone: m.zone } }
+  return { frames: shot.frames, first, outputs, step, verdict: 'moved', moved: { tracks: m.tracks, lead: m.lead, tau: m.tau, held, zone: m.zone } }
 }
 
 /** The outputs of the last frame of the core need the next piece's decision. */
-export const tailOf = (piece: Piece, offset: number) =>
-  piece.final ? 0 : outputSpan([piece.core[1], piece.core[1]], offset, false).outputs
+export const tailOf = (piece: Piece, offset: number, step?: Fraction) =>
+  piece.final ? 0 : outputSpan([piece.core[1], piece.core[1]], offset, false, step).outputs
 
 const distance = (a: Matrix, b: Matrix, [height, width]: Track['size']) => {
   let gap = 0
@@ -67,35 +66,40 @@ const distance = (a: Matrix, b: Matrix, [height, width]: Track['size']) => {
   return gap
 }
 
-const placement = (shot: Shot, offset: number) => {
+const placement = (shot: Shot, offset: number, step?: Fraction) => {
   const m = shot.moved!, track = m.tracks[m.lead]!, a = shot.frames[0]
   const curve = curveOf(track)
   const at = (k: number) => {
-    const t = timeOf(k, STEP) - (a + offset)
+    const t = timeOf(k, step) - (a + offset)
     return readingOf(track, nearest(t, track.frames), sample(track, t, curve))
   }
-  const step = (n: number) => mul(matrixOf(track, n + 1 - a), inv3(matrixOf(track, n - a)))
-  return { at, step, size: track.size }
+  const move = (n: number) => mul(matrixOf(track, n + 1 - a), inv3(matrixOf(track, n - a)))
+  return { at, move, size: track.size }
 }
 
-/** Holds are global output indices. A disagreement at any corner holds every in-between output
+/** Holds are global output indices at the step of the right shot. A disagreement at any corner holds every in-between output
  * of both boundary frames. Whole source instants never count as in-between. */
 export type Joint = { frame: number, held: number[], apart?: number, steps?: number }
 export const jointOf = (left: Shot | undefined, right: Shot | undefined, frame: number, offset: number, details = false): Joint => {
   if (!left?.moved || !right?.moved) return { frame, held: [] }
-  const a = placement(left, offset), b = placement(right, offset)
-  const { first, outputs } = outputSpan([frame - 1, frame], offset, false)
+  // The check can drop from 120 to 60 between sections. Compare the
+  // finer poses on both sides, then number the holds on the incoming grid.
+  const [p, q] = left.step ?? STEP, [r, s] = right.step ?? STEP
+  const stride = q === s && r % p === 0 ? r / p : 1
+  const step = stride > 1 ? left.step : right.step
+  const a = placement(left, offset, step), b = placement(right, offset, step)
+  const { first, outputs } = outputSpan([frame - 1, frame], offset, false, step)
   let apart = 0
   const between: number[] = []
   for (let k = first; k < first + outputs; k++) {
-    if (k % 5 === 0) continue
-    between.push(k)
+    if (onDrawing(k, step)) continue
+    if (k % stride === 0) between.push(k / stride)
     apart = Math.max(apart, distance(a.at(k), b.at(k), a.size))
   }
   const joint: Joint = { frame, apart, held: apart > OFF ? between : [] }
   if (details) {
     let steps = 0
-    for (let n = right.frames[0]; n < left.frames[1]; n++) steps = Math.max(steps, distance(a.step(n), b.step(n), a.size))
+    for (let n = right.frames[0]; n < left.frames[1]; n++) steps = Math.max(steps, distance(a.move(n), b.move(n), a.size))
     joint.steps = steps
   }
   return joint
@@ -109,7 +113,7 @@ export const heldAtJoint = (shot: Shot, joint: Joint, offset: number): Shot => {
   for (const output of joint.held) {
     const k = output - shot.first
     if (k < 0 || k >= shot.outputs || held.has(k)) continue
-    held.set(k, { k, t: timeOf(output, STEP) - (shot.frames[0] + offset), why: 'motions disagree at the join' })
+    held.set(k, { k, t: timeOf(output, shot.step) - (shot.frames[0] + offset), why: 'motions disagree at the join' })
   }
   return { ...shot, moved: { ...m, held: [...held.values()].sort((a, b) => a.k - b.k) } }
 }

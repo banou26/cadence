@@ -11,6 +11,7 @@ import type { Decision, Deferred, Links } from './measure.ts'
 import { NoAdapter, open } from '../device.ts'
 import { checkCompletion } from '../completion.ts'
 import { exactOf } from '../link/exact.ts'
+import { onDrawing, STEP, stepAt, type PictureRate } from '../record/timeline.ts'
 import { tapOn, tapPower, tapStage } from '../stages.ts'
 import { nativeFeed } from '../source/decode.ts'
 import { compileCells } from '../source/i420.ts'
@@ -21,38 +22,48 @@ import { measureOn, recheck } from './measure.ts'
 import { videoSamples, videoTrack } from './mp4.ts'
 import { paintOn } from './paint.ts'
 import { coreOf, heldAtJoint, jointOf, tailOf, type Piece } from './pieces.ts'
-import { independentLimit, playbackShot, selectionOf } from './selection.ts'
+import { displayChoice, independentLimit, playbackShot, selectionOf } from './selection.ts'
 import { surfaceGrid, swatchOf } from './swatches.ts'
 import { UnverifiedPictures } from './unverified.ts'
-import { append, appendEnd, bufferedEnd, connectDisplay, displayLead, feedOf, frameOffset, intervalOf, probeReady, ready, scanEnd, timeAt, windowOf } from './window.ts'
+import { append, appendEnd, bufferedEnd, connectDisplay, displayLead, feedOf, frameOffset, intervalOf, probeReady, rateNow, ready, scanEnd, timeAt, windowOf } from './window.ts'
 
 type Painter = Awaited<ReturnType<typeof paintOn>>
 type Plan = {
   first: number, start: number, end: number, standard?: Shot, checked?: Checked,
   piece?: Piece, core?: Shot, tail?: 'wait' | 'draw' | 'cut',
-  autoReason: string, reason: string, independentShare?: number,
+  autoReason: string, reason: string, independentShare?: number, pictureRate: PictureRate,
   selected?: PlaybackShot, revision?: number, pixels?: Retained, claim?: Claim, sent?: number,
-  deferred?: Deferred, selectedEpoch?: number, tried?: number, lateEpoch?: number,
+  deferred?: Deferred, reducedUntil?: number, selectedEpoch?: number, lateEpoch?: number,
+  failedRecheck?: { epoch: number, reason: string },
   /** The last frame of a whole shot that was left for lack of time or wants a closer look, and the epoch of its second
    * chance. */
   missed?: { last: number, closer?: Links, tried?: number },
-  partial?: Pick<Current, 'epoch' | 'k' | 'colour' | 'offeredUntil'>,
+  /** Where in time this shot goes on after an earlier one that a recheck approved late. */
+  partial?: Pick<Current, 'epoch' | 'colour' | 'offeredUntil'> & { from: number },
   /** The epoch in which the display could not verify this shot's pictures. */
   unverified?: number,
 }
 // All pieces of a pan have one display identity. Eviction and the decoder still use the first frame of each window.
 const identityOf = (plan: Plan) => plan.piece?.shot ?? plan.first
-const tailStart = (p: Plan, shot: Shot, offset: number) =>
-  shot.first + shot.outputs - (p.piece && p.tail !== 'draw' ? tailOf(p.piece, offset) : 0)
+const tailStart = (p: Plan, shot: Shot, s: Window) =>
+  shot.first + shot.outputs - (p.piece && p.tail !== 'draw' ? tailOf(p.piece, frameOffset(s), shot.step) : 0)
 // A pending decision reserves the whole drawing. Once a disagreement is known, only
 // in-between pictures need to stay original. A whole instant can be on either side.
-const skipTail = (p: Plan, k: number) => p.tail === 'wait' || (p.tail === 'cut' && k % 5 !== 0)
-// One cycle of five outputs fits in the six timing slots, leaving one for clock rounding.
-const CYCLE = 5
+const skipTail = (p: Plan, k: number, { step }: Shot) => p.tail === 'wait' || (p.tail === 'cut' && !onDrawing(k, step))
+// The outputs from one whole drawing to the next, over two drawings at least: five at 60 pictures a second. They fit in the
+// page's six timing slots, leaving one for clock rounding.
+const cycleOf = ({ step: [p, q] = STEP }: Shot) => q * Math.ceil(2 / p)
 type Current = {
   plan: Plan, epoch: number, k: number, join: boolean, colour?: DisplayColour, colourBy?: number, offeredUntil?: number,
   retryLead?: number,
-  prepared?: { k: number, start: number, picture: Picture }[],
+  /** The seconds left at the last whole drawing, and at how many in a row they were few and fewer than before. */
+  lead?: number, falling?: number, reduceAt?: number,
+  /** Where its pictures began. A new step for the rest must not start a run of its own for the page. */
+  notBefore?: number,
+  /** The first output at that step, and where the last one before it ended. A few milliseconds between them would be the end of
+   * the pan for the page. */
+  resumed?: { k: number, end: number, afterCopy: boolean },
+  prepared?: { start: number, picture: Picture }[],
   source: NonNullable<Awaited<ReturnType<Painter['begin']>>>,
 }
 
@@ -67,27 +78,27 @@ export const firstDue = (s: Window, shot: Shot, time: number) => {
   let low = shot.first, high = shot.first + shot.outputs
   while (low < high) {
     const mid = Math.floor((low + high) / 2)
-    const x = intervalOf(s, mid)
+    const x = intervalOf(s, mid, shot.step)
     if (x && x.to > time) high = mid
     else low = mid + 1
   }
   return low
 }
 
-// With two source frames per five outputs, every fifth instant lands on a source frame. Allow time
-// for the next media-clock tick and the transfer to the page after the decoder has caught up.
+// The next output that lands on a source frame. Allow time for the next media-clock tick and the
+// transfer to the page after the decoder has caught up.
 const firstWhole = (s: Window, shot: Shot, time: number) => {
-  const end = shot.first + shot.outputs
+  const end = shot.first + shot.outputs, [, q] = shot.step ?? STEP
   const held = new Set(shot.moved?.held?.map((h) => h.k))
-  for (let k = 5 * Math.ceil(firstDue(s, shot, time) / 5); k < end; k += 5) {
-    const slot = intervalOf(s, k)
+  for (let k = q * Math.ceil(firstDue(s, shot, time) / q); k < end; k += q) {
+    const slot = intervalOf(s, k, shot.step)
     if (slot && slot.from >= time && !held.has(k - shot.first)) return k
   }
   return end
 }
 
 // At high rates the next clock and the 80 ms retry can both exceed a small
-// queue. A handoff also needs a whole drawing and five consecutive outputs.
+// queue. A handoff also needs a whole drawing and a cycle of consecutive outputs.
 const queueTime = ({ rate, bufferMs = 300, time, joined, recovering }: Clock, plan?: Plan) => {
   let ms = Math.max(bufferMs, Math.min(300, 80 * rate))
   if (plan && time >= plan.start) {
@@ -103,9 +114,9 @@ const preparedWhole = (s: Window, plan: Plan, shot: Shot, clock: Clock, began: n
   const lead = 0.08 * clock.rate
   const first = firstWhole(s, shot, clock.time + lead)
   if (plan.lateEpoch !== clock.epoch || clock.time - began <= lead) return first
-  const next = first + 5, local = next - shot.first
-  if (local + 5 > shot.outputs || shot.moved?.held?.some((h) => h.k >= local && h.k < local + 5)) return first
-  const a = intervalOf(s, first), b = intervalOf(s, next)
+  const cycle = cycleOf(shot), next = first + cycle, local = next - shot.first
+  if (local + cycle > shot.outputs || shot.moved?.held?.some((h) => h.k >= local && h.k < local + cycle)) return first
+  const a = intervalOf(s, first, shot.step), b = intervalOf(s, next, shot.step)
   const joining = queueTime(clock, plan)
   if (!a || !b || b.from > clock.time + joining || b.from - a.from > queueTime(clock) - joining) return first
   return next
@@ -113,6 +124,32 @@ const preparedWhole = (s: Window, plan: Plan, shot: Shot, clock: Clock, began: n
 
 // Go on without a jump where reading wins the lost time back within this many seconds of film.
 const PATIENCE = 6
+
+const rateOf = ({ step: [p, q] = STEP }: Shot) => 24 * q / p as PictureRate
+const reportedRate = (shot: Shot | undefined, requested: PictureRate) => {
+  const rate = shot && rateOf(shot)
+  return rate && (rate !== 60 || requested !== 60) ? { effectivePictureRate: rate } : {}
+}
+
+// A change can reuse the exact checked poses of a buffered shot only on a subgrid.
+// A checked 120 grid contains 30, 40 and 60. A checked 72 grid contains 36.
+const supports = (plan: Plan, rate: PictureRate) => {
+  const full = plan.checked ?? plan.standard ?? plan.deferred?.span
+  if (!full) return false
+  const [p, q] = full.step ?? STEP
+  return 24 * q % (p * rate) === 0
+}
+
+// Show 60 pictures instead of 120, or 30 instead of 40, for this long after a computer proved too slow. What slowed it down
+// can be another program.
+const SLOW = 60_000
+/** On a computer that is too slow each picture comes later than the one before, until all of them come too late. So look at the
+ * whole drawings: is less than half of the queue left, and did it shrink twice in a row? */
+const fallsBehind = (active: Current, lead: number, queue: number) => {
+  active.falling = lead < queue / 2 && lead < (active.lead ?? -Infinity) ? (active.falling ?? 0) + 1 : 0
+  active.lead = lead
+  return active.falling > 1
+}
 
 const CHECKING = 'checking buffered pictures'
 const UNVERIFIED = 'unverified pictures'
@@ -151,6 +188,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
   let preferredDecoder: Promise<Portable> | undefined
   let offset = 0, next = 0, closed = false, scanned = false
   let clock: Clock = { type: 'clock', epoch: 0, time: 0, playing: false, rate: 1, mode: 'auto', revision: 0 }
+  let clockAt = 0
   let analyst: Awaited<ReturnType<typeof measureOn>> | undefined
   let scanning: Gpu | undefined
   let display: Gpu | undefined
@@ -177,7 +215,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     }
   }
   let displayDecoder: (() => Worker) | undefined
-  let painter: Painter | undefined
+  let painter: Painter | undefined, fastPainter = false
   let lastDisplay = 0
   let current: Current | undefined
   let urgent: PromiseWithResolvers<void> | undefined
@@ -229,9 +267,15 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         if (draw) draw = heldAtJoint(draw, joint, offset)
       }
     }
-    p.selected = draw && playbackShot(draw)
-    if (draw && !p.selected) p.reason = 'repeated frame holds'
-    if (requested(p)) p.reason = clock.ended || p.end <= clock.time ? 'already playing' : CHECKING
+    const rate = rateNow(s, p.pictureRate)
+    p.reducedUntil = (p.pictureRate === 40 || p.pictureRate === 120) && rate !== p.pictureRate ? s.slowUntil[p.pictureRate] : undefined
+    const choice = draw && displayChoice(draw, p.checked, frameOffset(s), mode, stepAt(rate))
+    p.selected = choice?.shot && playbackShot(choice.shot)
+    if (draw && !p.selected) p.reason = choice?.reason ?? 'repeated frame holds'
+    if (requested(p)) {
+      const failed = p.failedRecheck
+      p.reason = clock.ended || p.end <= clock.time ? 'already playing' : failed?.epoch === clock.epoch ? failed.reason : CHECKING
+    }
     // A shot whose display pictures were refused stays original until the next seek or settings change.
     if (p.unverified === clock.epoch) {
       p.selected = undefined
@@ -319,17 +363,32 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     urgent ??= Promise.withResolvers<void>()
     return work()
   }
-  const render = task(async (s) => {
-    const { time, epoch, rate, mode, revision } = clock
+  // A running reader and every picture already offered to the page keep their grid.
+  const choose = (s: Window, slowing?: PictureRate) => {
+    const { time, epoch, revision } = clock
     const base = firstReadable(s)
     let previous: Plan | undefined
     for (const p of plans) {
       const refresh = p.deferred && (p.selectedEpoch !== epoch || (p.reason === CHECKING && p.end <= time))
       const retry = p.unverified !== undefined && p.unverified !== epoch
       if (p.first < base) continue
-      if (p.revision !== revision || refresh || retry || (p.piece && p.selectedEpoch !== epoch)) select(p, s, previous)
+      const fresh = p.selectedEpoch !== epoch
+      const offered = p.sent === epoch || p.partial?.epoch === epoch
+      const free = !offered && !p.piece && (current?.plan !== p || current.epoch !== epoch)
+      const expired = free && clock.playing && p.reducedUntil !== undefined && performance.now() >= p.reducedUntil
+      const changeRate = free && p.pictureRate !== s.pictureRate && (p.start > time || fresh) && supports(p, s.pictureRate)
+      if (changeRate) p.pictureRate = s.pictureRate
+      // Only the active reader can change grid behind its last submitted pose.
+      // A saved interruption time can lie inside an already delivered slower slot.
+      const reduce = !offered && p.pictureRate === slowing
+      if (reduce || changeRate || expired || p.revision !== revision || refresh || retry || (p.piece && fresh)) select(p, s, previous)
       previous = p
     }
+  }
+  const render = task(async (s) => {
+    const { time, epoch, rate, mode, revision } = clock
+    const base = firstReadable(s)
+    choose(s)
     // Reading from the last key frame and filling a cold texture array can take seconds
     // with either decoder. Only the short display queue below can send pictures to the page.
     const lead = displayLead(rate, s.track)
@@ -341,14 +400,14 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       : undefined
     const plan = next && (clock.playing || next.start >= time) ? next : undefined
     if (current && (current.epoch !== epoch || current.plan !== plan)) {
-      const unsent = current.prepared?.[0]?.k ?? current.k
-      deliver(current, true)
       const before = current.plan
+      const unsent = current.prepared?.[0]?.start ?? (before.selected && intervalOf(s, current.k, before.selected.step)?.from) ?? Infinity
+      deliver(current, true)
       const joined = current.epoch === epoch && before.sent === epoch && before.tail === 'draw' &&
         before.piece && plan?.piece && plan.selected && before.piece.shot === plan.piece.shot &&
         before.piece.index + 1 === plan.piece.index && current.source.follow(plan.selected)
       const kept = joined && plan?.selected ? {
-        plan, epoch, source: current.source, colour: current.colour,
+        plan, epoch, source: current.source, colour: current.colour, notBefore: plan.selected.continuation && current.notBefore,
         join: clock.joined !== identityOf(plan), k: firstDue(s, plan.selected, time),
       } : resumePan(s, current, plan, clock, base)
       if (!kept) {
@@ -356,7 +415,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         // pictures we already sent for the later pan while we draw this one.
         if (current.epoch === epoch && plan && plan.first < current.plan.first && current.colour) {
           const { colour, offeredUntil } = current
-          current.plan.partial = { epoch, k: unsent, colour, offeredUntil }
+          current.plan.partial = { epoch, from: unsent, colour, offeredUntil }
         }
         current.source.close()
         release(current.plan)
@@ -375,13 +434,13 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         if (!selected) return []
         const heldOutputs = selected.moved?.held?.map((h) => h.k) ?? []
         if (piece && p.tail !== 'draw') {
-          const limit = tailStart(p, selected, frameOffset(s)) - selected.first
+          const limit = tailStart(p, selected, s) - selected.first
           for (let k = limit; k < selected.outputs; k++) {
-            if (skipTail(p, selected.first + k) && !heldOutputs.includes(k)) heldOutputs.push(k)
+            if (skipTail(p, selected.first + k, selected) && !heldOutputs.includes(k)) heldOutputs.push(k)
           }
           heldOutputs.sort((a, b) => a - b)
         }
-        return [{ start, end, outputs: selected.outputs, heldOutputs, ...(piece && { piece: piece.index }) }]
+        return [{ start, end, outputs: selected.outputs, heldOutputs, ...reportedRate(selected, s.pictureRate), ...(piece && { piece: piece.index }) }]
       })
       const decisions = plans.map(({ start, end, selected, reason, independentShare, piece }) => ({
         start, end, converted: !!selected, reason,
@@ -400,16 +459,24 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     if (!plan?.selected) return
     lastDisplay = time
     const shot = plan.selected
+    const pictureRate = rateOf(shot)
     const join = identityOf(plan)
-    const tail = plan.piece ? tailStart(plan, shot, frameOffset(s)) : shot.first + shot.outputs
+    const tail = plan.piece ? tailStart(plan, shot, s) : shot.first + shot.outputs
+    const cycle = cycleOf(shot)
     const until = plan.tail === 'wait' ? tail : shot.first + shot.outputs
     await priority(async () => {
+      const fast = plan.pictureRate === 120
+      if (painter && !current && fastPainter !== fast) {
+        painter.destroy()
+        painter = undefined
+      }
       if (!painter) {
-        display = await device()
+        display ??= await device()
         if (closed) return
         const size = displaySize(s.track.config)
         void compileCells(display.device, sourceSize(s.track.config), size, s.track.depth).catch(() => { /* The reader tries again on demand. */ })
-        painter = await paintOn(display, size, displayDecoder, !s.planes && !!decoderUrl)
+        painter = await paintOn(display, size, displayDecoder, !s.planes && !!decoderUrl, fast)
+        fastPainter = fast
         if (closed) { painter.destroy(); return }
       }
       if (clock.epoch !== epoch) return
@@ -424,7 +491,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         const partial = plan.partial?.epoch === epoch ? plan.partial : undefined
         plan.partial = undefined
         current = { plan, epoch, source, join: time > plan.start && (!plan.piece || clock.joined !== join), ...partial,
-          k: Math.max(firstDue(s, shot, time), partial?.k ?? 0) }
+          k: firstDue(s, shot, Math.max(time, partial?.from ?? time)) }
         if (clock.epoch === epoch && (plan.start > clock.time || current.join || prepare) && !await verified(current, source.prime(current.k))) return
         if (clock.epoch === epoch && current.join && !partial) {
           current.k = preparedWhole(s, plan, shot, clock, time)
@@ -439,14 +506,43 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       }
       while (current.k < until && !closed && clock.epoch === epoch) {
         const k = current.k
-        const slot = intervalOf(s, k)
-        const target = clock.time + queueTime(clock, plan)
+        const slot = intervalOf(s, k, shot.step)
+        const queue = queueTime(clock, plan), target = clock.time + queue
         const early = slot && slot.from > target
         // One cycle absorbs a slow upload without increasing the page's buffer.
         // An entry within a pan must still wait for a confirmed drawing.
         const reserve = plan.piece ? clock.joined === join : large && (clock.joined === join || (!current.join && clock.time <= plan.start))
         if (early && (!reserve || clock.recovering ||
-          (current.prepared?.length ?? 0) >= CYCLE || slot.from > target + CYCLE / 60 * Math.min(1, clock.rate))) break
+          (current.prepared?.length ?? 0) >= cycle || slot.from > target + 2 / 24 * Math.min(1, clock.rate))) break
+        if (slot && (pictureRate === 120 || pictureRate === 40) && (current.reduceAt === k || onDrawing(k, shot.step))) {
+          const now = performance.now()
+          const lead = slot.from - clock.time - (now - clockAt) / 1000 * clock.rate
+          if (current.reduceAt === k || fallsBehind(current, lead, queue)) {
+            const [p, q] = shot.step ?? STEP
+            const next = Math.floor((k - 1) * p / (p + 1)) + 1
+            // A hold clips the preceding picture to its own slot. Use one more
+            // checked pose if the slower grid leaves a gap and a full retry fits.
+            const held = shot.sourceHolds
+            const afterCopy = !!held?.has(k - shot.first - 1)
+            const slower = intervalOf(s, next, [p + 1, q])
+            if (current.reduceAt === undefined && k + 1 < until && clock.joined === join && lead >= 0.08 * clock.rate &&
+              slower && (afterCopy ? slower.from > slot.from : held?.has(k - shot.first) && slower.at > slot.from)) {
+              current.reduceAt = k + 1
+            } else {
+              s.slowUntil[pictureRate] = now + SLOW
+              choose(s, pictureRate)
+              // The oldest texture may already have been reused. Continue just after
+              // the last submitted pose, preserving its verified overlap.
+              if (plan.selected) {
+                current.source.resume(plan.selected, true)
+                // A held drawing at 40 can cover the entire first slot at 30.
+                current.k = afterCopy && slower && slower.to <= slot.from ? next + 1 : next
+                current.resumed = { k: current.k, end: slot.from, afterCopy }
+              }
+              return
+            }
+          }
+        }
         if (slot && clock.time > plan.start && clock.joined !== join &&
           (current.offeredUntil === undefined || clock.time >= current.offeredUntil)) {
           // The page still needs a whole picture. A late renderer can spend the rest of
@@ -463,7 +559,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
           }
         }
         current.k++
-        if (!slot || slot.to <= clock.time || (k >= tail && skipTail(plan, k))) continue
+        if (!slot || slot.to <= clock.time || (k >= tail && skipTail(plan, k, shot))) continue
         current.colour ??= clock.colour ?? matrixOf(s)
         const began = clock.time
         const read = await verified(current, current.source.draw(k, current.colour))
@@ -472,9 +568,9 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         if (!picture) continue
         // The painter does not know about disputed tail holds. Clip both sides so a
         // repeated media clock cannot advance across a hold to a whole instant.
-        if (k > tail && skipTail(plan, k - 1)) picture.notBefore = picture.from
-        if (k + 1 >= tail && skipTail(plan, k + 1)) picture.until = picture.to
-        const whole = !picture.sourceOnly && k % 5 === 0
+        if (k > tail && skipTail(plan, k - 1, shot)) current.notBefore = picture.from
+        if (k + 1 >= tail && skipTail(plan, k + 1, shot)) picture.until = picture.to
+        const whole = !picture.sourceOnly && onDrawing(k, shot.step)
         if (whole) {
           current.offeredUntil = picture.until
           current.retryLead = picture.until <= clock.time ? Math.min(clock.time - began, queueTime(clock, plan)) : 0
@@ -483,10 +579,16 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
           picture.image.close()
           continue
         }
+        const resume = current.resumed
+        let { from, at, holdEnd } = picture
+        if (resume?.afterCopy) {
+          holdEnd = Math.max(resume.end, holdEnd ?? 0)
+          if (k === resume.k && !picture.sourceOnly) at = from = Math.max(from, holdEnd)
+        } else if (resume?.k === k && !picture.sourceOnly) from = Math.min(from, resume.end)
         const output: Picture = {
-          type: 'picture', epoch, from: picture.from, to: picture.to, at: picture.at, until: picture.until,
-          notBefore: picture.notBefore, image: picture.image,
-          sourceOnly: picture.sourceOnly, holdEnd: picture.holdEnd,
+          type: 'picture', epoch, ...((pictureRate !== 60 || s.pictureRate !== 60) && { pictureRate }), from, to: picture.to, at, until: picture.until,
+          notBefore: current.notBefore ??= picture.notBefore, image: picture.image,
+          sourceOnly: picture.sourceOnly, holdEnd,
           join: {
             shot: join, pts: whole ? timeAt(s, slot.frame) ?? null : null,
             ...(whole && picture.unmoved && { unmoved: true as const }),
@@ -494,7 +596,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
           },
         }
         if (early && slot.from > clock.time + queueTime(clock, plan)) {
-          (current.prepared ??= []).push({ k, start: slot.from, picture: output })
+          (current.prepared ??= []).push({ start: slot.from, picture: output })
         } else post(output, [picture.image])
       }
       // The page already has the tail of this shot. Use the same lookahead to prepare the next one.
@@ -530,14 +632,13 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     const { epoch } = clock
     const valid = (p: Plan) => !closed && !clock.ended && !hidden && epoch === clock.epoch &&
       p.first >= firstReadable(s) && !!requested(p)
-    const pending = plans.filter((p) => p.tried !== epoch && p.end > clock.time && valid(p))
+    const pending = plans.filter((p) => p.failedRecheck?.epoch !== epoch && p.end > clock.time && valid(p))
     if (!pending.length) return
     const g = scanning ?? await device()
     try {
       const exact = !!scanning || (await exactOf(g)).exact
       for (const p of pending) {
         if (!valid(p)) continue
-        p.tried = epoch
         const current = () => valid(p) && p.end > clock.time && (!clock.playing || p.start > clock.time || p.end - clock.time >= 1)
         const checked = exact && current()
           ? await recheck(g, s, p.deferred!, current, yieldToDisplay, !s.planes && !!decoderUrl, () => clock.playing)
@@ -551,6 +652,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
           if (p.selected && clock.playing && clock.time > p.start) p.lateEpoch = clock.epoch
         } else {
           p.reason = current() ? 'incomplete motion check' : 'already playing'
+          p.failedRecheck = { epoch, reason: p.reason }
           changed = true
         }
         render()
@@ -589,7 +691,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       // A closer look that came too late leaves what is known of the shot.
       if (closed || !plans.includes(p) || (closer && d.late)) return
       if (!d.late) p.missed = d.closer && { last: d.last, closer: d.closer }
-      Object.assign(p, { standard: d.shot, checked: d.checked, autoReason: d.reason, independentShare: d.independentShare, deferred: d.deferred })
+      Object.assign(p, { pictureRate: d.pictureRate ?? s.pictureRate, standard: d.shot, checked: d.checked, autoReason: d.reason, independentShare: d.independentShare, deferred: d.deferred })
       keep(p, s, d)
       render()
     })
@@ -611,7 +713,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     const landing = later.find((g) => g.times[0]! >= time + needed) ?? later.at(-1)
     // The first shot after a jump is partial. So near the end of the video it would only lose what is left.
     if (!landing || (s.complete && s.groups.at(-1)!.times.at(-1)! - landing.times[0]! < needed)) return group
-    plans.push({ first: group.first, start: plans.at(-1)?.end ?? s.groups[0]!.times[0]!, end: landing.times[0]!, autoReason: SKIPPED, reason: SKIPPED })
+    plans.push({ pictureRate: s.pictureRate, first: group.first, start: plans.at(-1)?.end ?? s.groups[0]!.times[0]!, end: landing.times[0]!, autoReason: SKIPPED, reason: SKIPPED })
     render()
     next = landing.first
     return landing
@@ -738,15 +840,18 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
           const start = timeAt(s, d.first), last = timeAt(s, d.last)
           if (closed || start === undefined || last === undefined) return
           const end = timeAt(s, d.last + 1) ?? last + s.steps[0]!
-          const shot = d.piece && d.shot ? coreOf(d.shot, d.piece, frameOffset(s)) : d.shot
+          const core = d.piece && d.shot ? coreOf(d.shot, d.piece, frameOffset(s)) : d.shot
+          const pictureRate = d.pictureRate ?? s.pictureRate
+          const choice = core && displayChoice(core, d.checked, frameOffset(s), 'auto', stepAt(rateNow(s, pictureRate)))
+          const shot = choice?.shot
           const heldOutputs = shot?.moved?.held?.map((h) => h.k) ?? []
           post({
-            type: 'shot', start, end, converted: !!shot, reason: d.shot && !shot ? 'incomplete long-shot plan' : d.reason,
-            outputs: shot?.outputs ?? 0, held: heldOutputs.length, heldOutputs,
+            type: 'shot', start, end, converted: !!shot, reason: choice?.reason ?? (d.shot && !shot ? 'incomplete long-shot plan' : d.reason),
+            ...reportedRate(shot, s.pictureRate), outputs: shot?.outputs ?? 0, held: heldOutputs.length, heldOutputs,
             ...(d.piece && { piece: { index: d.piece.index, final: d.piece.final, shotStart: d.piece.shotStart } }),
           })
           const plan: Plan = {
-            first: d.piece?.frames[0] ?? d.first, piece: d.piece, standard: d.shot, checked: d.checked, start, end,
+            pictureRate, first: d.piece?.frames[0] ?? d.first, piece: d.piece, standard: d.shot, checked: d.checked, start, end,
             autoReason: d.reason, reason: d.reason, independentShare: d.independentShare, deferred: d.deferred,
           }
           if ((d.late || d.closer) && !plan.piece) plan.missed = { last: d.last, closer: d.closer }
@@ -801,7 +906,12 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         if (stream) throw new Error('A new run needs a new worker.')
         offset = message.pts
         decoderUrl = message.decoderUrl
-        stream = windowOf(videoTrack(message.init), message.from, message.zero)
+        stream = windowOf(videoTrack(message.init), message.from, message.zero, message.pictureRate)
+      } else if (message.type === 'picture-rate') {
+        if (stream && stream.pictureRate !== message.pictureRate) {
+          stream.pictureRate = message.pictureRate
+          render()
+        }
       } else if (message.type === 'give-end') {
         const saved = stream ? bufferedEnd(stream, message) : []
         dispose()
@@ -815,6 +925,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         // The scan may already be waiting for more video, with nothing else to wake it during the pause.
         const pausing = !!analyst && !!message.paused && !clock.paused
         clock = message
+        clockAt = performance.now()
         if (clock.background || clock.ended) dropProbe()
         deliver(current)
         if (clock.background && !clock.ended) {

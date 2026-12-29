@@ -8,7 +8,11 @@ import type { Track } from '../../src/record/track.ts'
 
 import { describe, expect, it } from 'vite-plus/test'
 
+import { callsOf, spreadOf } from '../../src/gate/drag.ts'
 import { AUTO, causal, DEFAULT, decide } from '../../src/gate/policy.ts'
+import { outputsIn } from '../../src/record/index.ts'
+import { checkedAt, instantsOf, nearest, stepAt } from '../../src/record/timeline.ts'
+import { matrixOf, sample } from '../../src/record/track.ts'
 import { chooseOf } from './policy-model.ts'
 
 const zero: Counts = {
@@ -18,6 +22,8 @@ const zero: Counts = {
 const F = 20
 // frame n's outputs: n - 0.4 (or n - 0.4 and n), n + 0.4; a call closes at 0.8, 1.6, 2.8, 3.6, 4.8, 5.6, 6.8, ...
 const T = Array.from({ length: 2.5 * F }, (_, k) => (2 * k - 2) / 5).filter((t) => t < F - 0.5)
+// at 48 pictures a second frame n has n - 0.5 and n, and a call closes at n + 0.5
+const T48 = Array.from({ length: 2 * F - 1 }, (_, k) => (k - 1) / 2)
 type Mark = Partial<Counts> & { drag?: [number, number], edge?: Edge }
 const shotAt = (ts: readonly number[], marks: Record<number, Mark>): Input[] => ts.map((t) => {
   const { drag, edge, ...c } = marks[t] ?? {}
@@ -184,6 +190,14 @@ describe('AUTO, the live player\'s checks on each change of drawing', () => {
     expect(opening(50, 0, 51)).toEqual([-0.4, 0.4, 0.8])
   })
 
+  it('needs it at 48 pictures a second on the one output that is inside the step, at either end of the shot', () => {
+    for (const [t, step] of [[0.5, [-0.5, 0.5]], [18.5, [18.5]]] as const) {
+      const heldFor = (taken: number, patch: number) => heldT(decide({ count: F, tracks: [camera(1)] },
+        shotAt(T48, { [t]: { drag: [taken, 50], 'carried blob': patch } }), AUTO))
+      expect([heldFor(49, 51), heldFor(50, 51), heldFor(25, 51), heldFor(49, 50)]).toEqual([step, step, [t], []])
+    }
+  })
+
   it('protects either end of a zoom on both output grids and leaves the other side of each drawing alone', () => {
     const zoom = track((n) => [1 - n / 200, 0, 5 * n, 0, 1 - n / 200, 0, 0, 0, 1])
     const times = T.map((t) => Math.round((t + 0.2) * 10) / 10)
@@ -213,14 +227,12 @@ describe('AUTO, the live player\'s checks on each change of drawing', () => {
       shot({ 4.4: { 'carried blob': 51 }, 4.8: { drag: [50, 50] } }), AUTO))).toEqual([4.4])
   })
 
-  const detour = (before: number, step: number, after: number, reversed = 40, p = AUTO) => {
-    const path = track((n) => {
-      const y = n <= 4 ? n * before : 4 * before + step + (n - 5) * after
-      return [1, 0, n <= 4 ? 0 : -9, 0, 1, y, 0, 0, 1]
-    })
-    const pan: Track = { ...path, model: 'translation' }
-    return decide({ count: F, tracks: [pan] }, shot({ 4.8: { drag: [reversed, 50] } }), p)
-  }
+  const detoured = (before: number, step: number, after: number, aside = -9): Track => ({ ...track((n) => {
+    const y = n <= 4 ? n * before : 4 * before + step + (n - 5) * after
+    return [1, 0, n <= 4 ? 0 : aside, 0, 1, y, 0, 0, 1]
+  }), model: 'translation' })
+  const detour = (before: number, step: number, after: number, reversed = 40, p = AUTO) =>
+    decide({ count: F, tracks: [detoured(before, step, after)] }, shot({ 4.8: { drag: [reversed, 50] } }), p)
   it('holds only the two pictures inside a step that goes against both neighbouring moves', () => {
     const d = detour(1.1, -5.5, 1.5)
     expect(heldT(d)).toEqual([4.4, 4.8])
@@ -228,6 +240,29 @@ describe('AUTO, the live player\'s checks on each change of drawing', () => {
     expect(d.held.every((h) => h.check === 'dragged')).toBe(true)
     expect(d.verdict).toBe('moved')
     expect(heldT(detour(-1.1, 5.5, -1.5))).toEqual([4.4, 4.8])
+  })
+  // The step of web/NOTES.md, "A single reversed step". The motions are what the check would read of a film that goes on by 1.3 px.
+  it.for([36, 48, 60, 120] as const)('holds every picture inside such a step, and no other, in the checks of %i pictures a second', (rate) => {
+    const pan = detoured(1.12, -5.46, 1.45, -9.33), step = checkedAt(stepAt(rate)), { first, outputs } = outputsIn(0, F - 1, F, step)
+    const ts = instantsOf(0, first, outputs, step), ns = ts.map((t) => nearest(t, F)), apart = spreadOf(ts)
+    const place = ts.map((t, k) => {
+      const at = sample(pan, t), own = matrixOf(pan, ns[k]!)
+      return [at[2]! - own[2]!, at[5]! - own[5]! + 1.3 * ns[k]!] as const
+    })
+    const motion = (k: number) => [place[k]![0] - place[k - apart]![0], place[k]![1] - place[k - apart]![1]] as const
+    const marks = callsOf(ns, apart).flatMap((k) => {
+      const [x, y] = motion(k - apart), [u, v] = motion(k), judged = Math.hypot(x, y) >= 1
+      return judged ? [[ts[k]!, { drag: [Math.max(Math.abs(u - x), Math.abs(v - y)) > 2 ? 50 : 0, 50] }] as [number, Mark]] : []
+    })
+    expect(heldT(decide({ count: F, tracks: [pan] }, shotAt(ts, Object.fromEntries(marks)), AUTO))).toEqual(ts.filter((t) => 4 < t && t < 5))
+  })
+  it('finds it at 48 pictures a second where either of its two drawings goes back, and holds more where both do', () => {
+    const heldFor = (ts: number[], ...closing: number[]) => heldT(decide({ count: F, tracks: [detoured(1.1, -5.5, 1.5)] },
+      shotAt(ts, Object.fromEntries(closing.map((t) => [t, { drag: [40, 50] }]))), AUTO))
+    expect([heldFor(T48, 4.5), heldFor(T48, 5.5), heldFor(T48, 4.5, 5.5)]).toEqual([[4.5], [4.5], [3.5, 4.5, 5.5]])
+    expect([heldFor(T48, 3.5), heldFor(T48, 6.5)]).toEqual([[], []])
+    // At 60 the motion of the second drawing ends in the step after it.
+    expect([heldFor(T, 4.8), heldFor(T, 5.6)]).toEqual([[4.4, 4.8], []])
   })
   it('keeps turns, redraws, steps beside a hold and shifts without a pixel of evidence', () => {
     for (const [a, b, c] of [[1, -5, -1], [-1, -5, 1], [1, 5, 1], [0, -5, 1], [1, -5, 0], [0.9, -5, 1], [1, -5, 0.9], [1, -1, 1]] as const) {

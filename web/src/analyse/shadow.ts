@@ -29,6 +29,8 @@ import { alignmentTimes } from '../link/measure.ts'
 import { estimateOf, keptOf, TRACKS } from '../link/solve.ts'
 import { tracksOn } from '../link/tracks.ts'
 import { runs } from '../record/track.ts'
+import { takesFiner } from '../record/timeline.ts'
+import { standardCalls } from '../gate/drag.ts'
 import { lumaParams, repairOf, rowOf, UNIT, units16 } from '../source/host.ts'
 import { sameKind, stages } from '../source/decode.ts'
 import { frameSource } from '../source/index.ts'
@@ -239,7 +241,7 @@ export type Gated = {
  * asked before each range and submit); and `room(frames)`, asked before the attempt allocates anything: the caller makes
  * room for that many float32 frames and gives back the function that returns it, called on every end. */
 export type GateAsk = {
-  span: Pick<Shot, 'frames' | 'first' | 'outputs'>
+  span: Pick<Shot, 'frames' | 'first' | 'outputs' | 'step'>
   instants: readonly number[]
   /** A shorter target for each GPU submission while sharing the device with a video element. */
   submitMs?: number
@@ -311,6 +313,15 @@ const entryOf = (span: GateAsk['span'], shot: MovedShot, r: Attempt): Shot => {
   const { count, tau, lead, tracks, zone } = shot
   if (r.outputs.length !== span.outputs) throw new Error(`gate: judged ${r.outputs.length} outputs of ${span.outputs}`)
   const readings = packReadings(count, tau * 255, r.outputs.map((o) => inputOf(o, true)))
+  if (takesFiner(span.step) && !readings.faults) {
+    const changes: [number, number, number][] = []
+    for (const k of standardCalls(r.outputs.map((o) => o.n), span.first)) {
+      const pair = r.outputs[k]!.read.drag
+      if (!pair) throw new Error(`gate: missing 60 fps reversal at output ${k}`)
+      if (pair[1]) changes.push([r.outputs[k - 2]!.n, pair[1], pair[0]])
+    }
+    readings.changes60 = changes
+  }
   const tried = { tau, lead, tracks, readings, zone }
   const held = r.held!.map(({ k, t, why }) => ({ k, t, why }))
   return r.verdict === 'moved'
@@ -331,7 +342,7 @@ export const gateShot = async (o: {
   pace?: () => Promise<void> | undefined, costs?: Costs, make?: Make, every?: number,
 }): Promise<Gated> => {
   const { m, ask, count } = o
-  const shot: MovedShot = { tracks: m.tracks, lead: m.lead, tau: m.tau, count, instants: ask.instants, zone: m.zone, carry: m.carry }
+  const shot: MovedShot = { tracks: m.tracks, lead: m.lead, tau: m.tau, count, instants: ask.instants, firstOutput: ask.span.first, zone: m.zone, carry: m.carry }
   const k = kindOf(shot)
   const d: Device = m.kind.native
     ? { g: o.g, source: 'reference', table: units16(), sourceSize: o.sourceSize }

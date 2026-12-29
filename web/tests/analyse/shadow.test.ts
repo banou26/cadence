@@ -331,7 +331,7 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
     /** the card's submit (from 1) before which `due` turns false, or wanted does; the card throws */
     dueUntil?: number, wantedUntil?: number, cardThrows?: boolean, inTime?: boolean
     /** (the review of 8b) the call output whose dragged pair the card does not give back */
-    noPair?: number, edge?: boolean, refuse?: boolean, submitMs?: number
+    noPair?: number, edge?: boolean, refuse?: boolean, submitMs?: number, fast?: boolean
     /** the blocks near a graphic to keep in place */
     zone?: Uint32Array
     /** from how many px on a held drawing that is carried counts */
@@ -340,6 +340,8 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
   }
   const calls = [...new Set(callsOf(instants.map((t) => nearest(t, COUNT))))]
   const run = async (o: Setup = {}) => {
+    const poses = o.fast ? instantsOf(0, 0, 5 * COUNT, [1, 5]) : instants
+    const measured = o.fast ? callsOf(poses.map((t) => nearest(t, COUNT)), 2) : calls
     const r = recorder({ timestamps: o.timestamps ?? true })
     const queued: boolean[] = []
     const rgba = r.g.device.createBuffer({ size: 16, usage: 4 })
@@ -379,7 +381,9 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
           for (const j of taken) for (const m of [j.plan.n, ...j.plan.candidates.map((c) => c.m)]) e.layerOf(m)
           stats.batches++
           return taken.map((j) => ({
-            ...ZERO, apart: 2e5, ...(calls.includes(j.k!) && j.k !== o.noPair && { drag: [0, 7] as const }),
+            ...ZERO, apart: 2e5, ...((measured.includes(j.k!) || opts?.standardCalls?.has(j.k!)) && j.k !== o.noPair && {
+              drag: [0, o.fast ? 7 + j.k! : 7] as const,
+            }),
             ...(o.edge && j.k === 0 && { bare: [16, 24, 15] as const }),
             ...(o.edge && j.k === 4 && { pieces: [{ m: 3, side: 0, start: 64, depth: 16, mismatch: 5, reading: 2, searched: true }] }),
             ...(o.refuse && { badMost: 120 }),
@@ -390,7 +394,7 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
     }
     const ask: GateAsk = {
       submitMs: o.submitMs,
-      instants, span: { frames: [0, COUNT - 1], first: 0, outputs: instants.length },
+      instants: poses, span: { frames: [0, COUNT - 1], first: 0, outputs: poses.length, ...(o.fast && { step: [1, 5] as [number, number] }) },
       inTime: (k) => { kinds.push(k); return o.inTime ?? true },
       due: () => !(hanging && o.onHang === 'due') && (o.dueUntil === undefined || submits < o.dueUntil),
       room: (n) => {
@@ -492,6 +496,19 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
     expect(x.g.end).toBe('judged')
     expect(x.atRoom).toEqual({ made: 1, engine: false })
     expect(x.order).toEqual(['room', 'engine', 'card', 'given'])
+  })
+
+  it('records the two reversal grids separately and requires each extra reading', async () => {
+    const { g, alive } = await run({ fast: true })
+    expect(g.end).toBe('judged')
+    expect(alive).toEqual([])
+    const readings = g.entry!.moved!.readings!
+    expect(readings.changes).toEqual(Array.from({ length: COUNT - 2 }, (_, n) => [n + 1, 15 + 5 * n, 0]))
+    expect(readings.changes60).toEqual(calls.map((k) => [nearest(instants[k - 1]!, COUNT), 7 + 2 * k, 0]))
+    const missing = await run({ fast: true, noPair: 4 })
+    expect(missing.g.entry!.moved!.readings!.faults?.[0]?.[0]).toBe(4)
+    expect(missing.g.entry!.moved!.readings!.changes60).toBeUndefined()
+    expect(missing.alive).toEqual([])
   })
 
   it('the tab keeps the judged counts, edges and changes, then switches without analysing the shot again', async () => {

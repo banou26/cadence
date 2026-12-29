@@ -1,7 +1,9 @@
-import type { BufferedEnd, CadenceChecks, CadenceDecision, CadenceEvent, CadenceMode, CadencePlan, DisplayColour, Input, Output, Picture, PlaybackOutput, Sample } from './messages.js'
+import type { BufferedEnd, CadenceChecks, CadenceDecision, CadenceEvent, CadenceMode, CadencePictureRate, CadencePlan, DisplayColour, Input, Output, Picture, PlaybackOutput, Sample } from './messages.js'
+import { CADENCE_PICTURE_RATES } from './messages.js'
 import { matchVideo, sameDrawing } from './colour.js'
 
-export type { CadenceAction, CadenceCheck, CadenceChecks, CadenceDecision, CadenceEvent, CadenceMode, CadencePlan, DisplayColour, PlaybackOutput } from './messages.js'
+export { CADENCE_PICTURE_RATES }
+export type { CadenceAction, CadenceCheck, CadenceChecks, CadenceDecision, CadenceEvent, CadenceMode, CadencePictureRate, CadencePlan, DisplayColour, PlaybackOutput } from './messages.js'
 
 /** Valid playback buffer targets in whole milliseconds at normal speed. */
 export const CADENCE_BUFFER_MS = Object.freeze({ min: 100, default: 300, max: 1000 })
@@ -23,6 +25,8 @@ export type CadenceOptions = {
   longShots?: boolean
   /** How far ahead to queue finished pictures. Defaults to 300 ms. Does not delay playback. */
   bufferMs?: number
+  /** Requested pictures per second for 24 source drawings. Defaults to 60. */
+  pictureRate?: CadencePictureRate
   /** Receive live decisions and the reason for a fallback. No file or network access is required. */
   onEvent?: (event: CadenceEvent) => void
 }
@@ -34,6 +38,10 @@ export type CadenceStats = {
   pieces: number
   /** Requested lead at normal speed. The actual picture count is in queued. */
   bufferMs: number
+  /** Requested pictures per second. */
+  pictureRate: CadencePictureRate
+  /** Nominal rate of the picture on the overlay. Absent while showing the original video. */
+  effectivePictureRate?: CadencePictureRate
   displayColour?: DisplayColour
   runs: number, fragments: number, bytes: number, shots: number, approved: number, held: number,
   received: number, shown: number, expired: number, discarded: number, queued: number, visible: boolean,
@@ -48,6 +56,8 @@ export type Cadence = {
   setLongShots: (enabled: boolean) => void
   /** Change the target without restarting analysis. Already queued pictures play out on a decrease. */
   setBufferMs: (ms: number) => void
+  /** Apply to compatible buffered shots and new checks. A pan already being drawn keeps its rate. */
+  setPictureRate: (rate: CadencePictureRate) => void
   /** The selected conversions in the rolling buffer. A mode change clears the list until the worker replies. */
   plans: () => readonly CadencePlan[]
   /** Decisions in the rolling buffer under the current checks. Clears and refreshes alongside plans. */
@@ -80,14 +90,18 @@ const checkedBuffer = (ms: number) => {
   return ms
 }
 
+const checkedPictureRate = (rate: CadencePictureRate) => {
+  if (!CADENCE_PICTURE_RATES.includes(rate)) throw new RangeError('pictureRate must be 30, 36, 40, 48, 60 or 120.')
+  return rate
+}
+
 // The worker can use up to the default lead while matching or at a high rate.
-// Allow six more slots for the 60 Hz grid straddling a clock tick.
-const capacity = (ms: number) => Math.ceil(Math.max(CADENCE_BUFFER_MS.default, ms) * 60 / 1000) + 6
-const HALF_OUTPUT = 1001 / 120000
+// Allow a tenth of a second more for the grid straddling a clock tick.
+const slots = (ms: number, rate: CadencePictureRate) => Math.ceil((Math.max(CADENCE_BUFFER_MS.default, ms) + 100) * rate / 1000)
 const HALF_FRAME = 1001 / 48000
 const EMPTY: readonly never[] = Object.freeze([])
 
-// After showing the original, wait for a full cycle of five outputs over two drawings.
+// After showing the original, wait for a full cycle of outputs over two drawings.
 // A source copy covers its own slot. A gap or another shot ends the run.
 // Scale down with the worker's queue horizon at slow playback rates.
 const bufferedRun = (queue: readonly Queued[], time: number, rate: number, disputed: boolean, end = Infinity) => {
@@ -198,10 +212,12 @@ const takeEnd = (previous: Worker, { from, to }: BufferedEnd, room: () => number
  * The host keeps its media clock and source. No analysis is loaded from storage. */
 export const attachCadence = ({
   video, canvas, workerUrl, decoderUrl, onEvent, mode: initial = 'auto', bufferMs: target = CADENCE_BUFFER_MS.default,
-  longShots: enabled = true,
+  longShots: enabled = true, pictureRate: wanted = 60,
 }: CadenceOptions): Cadence => {
   let mode = checkedMode(initial), revision = 0
   let longShots = checkedLongShots(enabled)
+  let pictureRate = checkedPictureRate(wanted), effectivePictureRate: CadencePictureRate | undefined
+  const capacity = (ms: number) => slots(ms, pictureRate)
   let bufferMs = checkedBuffer(target), maxPictures = capacity(bufferMs)
   let plans: readonly CadencePlan[] = EMPTY
   let decisions: readonly CadenceDecision[] = EMPTY
@@ -227,7 +243,7 @@ export const attachCadence = ({
   let surfaceAdvanced = -Infinity
   let lastTime = NaN, changedAt = 0, step = 0
   let joined: number | undefined
-  let lastStart = 0
+  let lastStart = 0, lastAt = 0, shownAt = 0
   let restartAt = Infinity, restartAfter = RESTART
   let comparing: number | undefined
   let comparisons = 0
@@ -247,6 +263,7 @@ export const attachCadence = ({
   const hide = () => {
     if (!canvas.hidden) canvas.hidden = true
     surfaceAdvanced = -Infinity
+    effectivePictureRate = undefined
     from = to = until = 0
     sourceOnly = false
   }
@@ -576,7 +593,12 @@ export const attachCadence = ({
         }
         return raw >= pts - HALF_FRAME && onSurface(pts, p.image, wall, time)
       }
-      return p.at <= time
+      // The clock is read a few ms late, and in some browsers it moves in steps. Below 60 a second it shows when a picture
+      // stays a refresh less than its neighbours. So once one had its full time the next may be a little early, else a
+      // little late, but never past the end of either.
+      const loose = (p.pictureRate ?? 60) < 60 && time < until && p.to < p.until ? 0.005 : 0
+      const stayed = (wall - shownAt) / 1000 * video.playbackRate
+      return p.at <= time + (stayed > p.at - lastAt - 0.002 ? loose : -loose)
     }
     const ready = (p: Queued) => {
       if (p.join.shot === joined) return !canvas.hidden || bufferedRun(queue, time, video.playbackRate, !!disputed)
@@ -588,7 +610,8 @@ export const attachCadence = ({
       const covers = (s: { start: number, end: number }) => s.start <= p.from && p.from < s.end
       const shot = plans.find(covers) ?? decisions.find(covers)
       const rate = video.playbackRate
-      const start = Math.max(p.from, time - HALF_OUTPUT * Math.min(1, rate))
+      const halfOutput = 1001 / (2000 * (p.pictureRate ?? 60))
+      const start = Math.max(p.from, time - halfOutput * Math.min(1, rate))
       // Never enter during a copy without evidence of continuous coverage.
       return shot ? bufferedRun(queue, start, rate, false, shot.end) : reached >= (p.holdEnd ?? p.notBefore)
     }
@@ -605,11 +628,14 @@ export const attachCadence = ({
         return
       }
       totals.shown++
+      effectivePictureRate = pic.pictureRate ?? 60
       afterCopy = undefined
       const entering = joined !== pic.join.shot
       if (entering) disputed = undefined
       joined = pic.join.shot
       lastStart = pic.notBefore
+      lastAt = pic.at
+      shownAt = wall
       // A picture can be due before its own part of the drawing begins. Do not switch back to the
       // original between those ticks.
       from = Math.max(pic.notBefore, Math.min(raw, pic.from))
@@ -653,6 +679,13 @@ export const attachCadence = ({
     // Accept transfers already in flight under the old limit until the next flush.
     maxPictures = Math.max(maxPictures, capacity(bufferMs))
     clock()
+  }
+  const setPictureRate = (rate: CadencePictureRate) => {
+    const next = checkedPictureRate(rate)
+    if (closed || next === pictureRate) return
+    pictureRate = next
+    maxPictures = Math.max(maxPictures, capacity(bufferMs))
+    send({ type: 'picture-rate', pictureRate })
   }
   const protect = () => {
     if (protectedStream) return
@@ -720,6 +753,9 @@ export const attachCadence = ({
           return
         }
         const time = video.currentTime
+        // After a seek an already checked shot can still supply its original, faster grid.
+        const actual = m.pictureRate ?? 60
+        if (actual > pictureRate) maxPictures = Math.max(maxPictures, slots(bufferMs, actual))
         if (queue.length >= maxPictures || m.until <= time) {
           m.image.close()
           totals.expired++
@@ -775,7 +811,7 @@ export const attachCadence = ({
       say(m)
     }
     send({
-      type: 'start', init, pts, from: startTime, ...(zero !== undefined && { zero }),
+      type: 'start', init, pts, from: startTime, ...(zero !== undefined && { zero }), ...(pictureRate !== 60 && { pictureRate }),
       ...(decoderUrl && { decoderUrl: new URL(decoderUrl, doc.baseURI).href }),
     })
     clock()
@@ -825,6 +861,6 @@ export const attachCadence = ({
     doc.removeEventListener('visibilitychange', changed)
     try { context?.transferFromImageBitmap(null) } catch { /* The canvas may have lost its context. */ }
   }
-  const stats = () => ({ ...totals, mode, longShots, bufferMs, displayColour: colour, queued: queue.length, visible: !canvas.hidden })
-  return { onOutput, setMode, setLongShots, setBufferMs, plans: () => plans, decisions: () => decisions, stats, destroy }
+  const stats = () => ({ ...totals, mode, longShots, bufferMs, pictureRate, effectivePictureRate, displayColour: colour, queued: queue.length, visible: !canvas.hidden })
+  return { onOutput, setMode, setLongShots, setBufferMs, setPictureRate, plans: () => plans, decisions: () => decisions, stats, destroy }
 }

@@ -1,11 +1,11 @@
 import type { Policy } from '../gate/policy.ts'
-import type { Shot } from '../record/index.ts'
+import type { Shot, Tried } from '../record/index.ts'
 import type { CadenceMode, Picture } from './messages.ts'
 
 import { limitText, pyPercent } from '../gate/moved.ts'
 import { allOf, AUTO, decideShot } from '../gate/policy.ts'
 import { inputsOf } from '../record/index.ts'
-import { instantsOf } from '../record/timeline.ts'
+import { instantsOf, STEP, takesFiner, type Fraction } from '../record/timeline.ts'
 
 /** Complete frame readings plus the independent motion test that Auto applied before the frame checks. */
 export type Checked = Shot & { independentShare?: number, autoRefusal?: string }
@@ -30,9 +30,39 @@ const checks = (mode: Exclude<CadenceMode, 'original' | 'auto'>): Policy | 'whol
   }
 }
 
-/** Decide a fully measured whole-image attempt again. Each decision uses the same movie-relative
- * instants, including when the worker began on a seek. Keep the reason for the selected mode. */
-export const selectionOf = (entry: Checked, offset: number, mode: CadenceMode): { reason: string, shot?: Shot } => {
+/** Every second, third or fourth output of the film's own count, where `step` is that much coarser than the shot's. The
+ * checks read the outputs between them too, which cost no drawing. */
+export const thinned = (shot: Shot, [p, target]: Fraction): Shot => {
+  const { first, outputs, moved, step: [own, q] = STEP } = shot
+  // The only supported rates missing a pose on their check grid are
+  // 120 and 40 on a 60 check. In that case use 60 and 30 respectively.
+  if (q !== target) throw new RangeError('The requested rate uses a different timing grid.')
+  const every = Math.ceil(p / own)
+  if (every === 1) return shot
+  const from = Math.ceil(first / every)
+  const held = moved?.held?.filter((h) => (first + h.k) % every === 0).map((h) => ({ ...h, k: (first + h.k) / every - from }))
+  return { ...shot, step: [own * every, q], first: from, outputs: Math.ceil((first + outputs) / every) - from, ...(moved && { moved: { ...moved, held } }) }
+}
+
+/** Decide on an attempt's readings, at the same movie-relative instants also when the worker began on a seek. */
+const judged = ({ frames: [a, b], first, outputs, step }: Shot, offset: number, { readings, tracks, lead }: Pick<Tried, 'readings' | 'tracks' | 'lead'>, policy: Policy | 'whole') => {
+  const count = b - a + 1
+  const inputs = inputsOf(readings, instantsOf(a + offset, first, outputs, step), count)
+  const { verdict, why, held } = decideShot({ count, tau: readings.tau ?? 0, tracks, lead, inputs }, policy)
+  return { verdict, why, held: held.map(({ k, t, why }) => ({ k, t, why })) }
+}
+
+/** Rejudge the movie's even poses with the reversals measured at those same instants. */
+const halved = (entry: Checked, offset: number): Checked | undefined => {
+  const m = entry.moved ?? entry.tried
+  if (!takesFiner(entry.step) || m?.readings?.outputs.length !== entry.outputs || !m.readings.changes60 || m.readings.faults) return
+  const half = thinned(entry, STEP)
+  const attempt = { ...m, readings: { ...m.readings, changes: m.readings.changes60, outputs: m.readings.outputs.filter((_, k) => (entry.first + k) % 2 === 0) } }
+  const { verdict, why, held } = judged(half, offset, attempt, AUTO)
+  return { ...half, verdict, why, moved: { ...attempt, held }, tried: attempt }
+}
+
+const decisionOf = (entry: Checked, offset: number, mode: CadenceMode): { reason: string, shot?: Shot } => {
   if (mode === 'original') return { reason: 'original mode' }
   if (entry.verdict === 'layers') return { reason: 'layers are switched off' }
   const limit = independentLimit(mode)
@@ -42,20 +72,65 @@ export const selectionOf = (entry: Checked, offset: number, mode: CadenceMode): 
   }
   const m = entry.verdict === 'moved' ? entry.moved : entry.tried
   if (m?.tracks.some((t) => t.model === 'homography')) return { reason: 'unsupported transform' }
-  const { frames, first, outputs } = entry
+  const { frames, first, outputs, step } = entry
   if (!m?.readings || m.readings.outputs.length !== outputs || !outputs) return { reason: 'incomplete motion check' }
   const { readings, tracks, lead, tau, zone } = m
   let held = entry.moved?.held
   if ((mode === 'auto' || mode === 'strict') && entry.verdict !== 'moved') return { reason: entry.why ?? 'shot refused' }
   if (mode === 'strict' && held?.length) return { reason: held[0]!.why }
   if (mode !== 'auto') {
-    const count = frames[1] - frames[0] + 1
-    const times = instantsOf(frames[0] + offset, first, outputs, [2, 5])
-    const decision = decideShot({ count, tau: readings.tau ?? 0, tracks, lead, inputs: inputsOf(readings, times, count) }, checks(mode))
+    const decision = judged(entry, offset, { readings, tracks, lead }, checks(mode))
     if (decision.verdict !== 'moved') return { reason: decision.why }
-    held = decision.held.map(({ k, t, why }) => ({ k, t, why }))
+    held = decision.held
   }
-  return { reason: 'moved', shot: { frames, first, outputs, verdict: 'moved', moved: { tracks, lead, tau, held, zone } } }
+  return { reason: 'moved', shot: { frames, first, outputs, step, verdict: 'moved', moved: { tracks, lead, tau, held, zone } } }
+}
+
+/** Recheck the pictures that will actually play, after the full grid has passed. The changes of drawing were
+ * measured on the finer grid. Preserve their holds and those of the join, without inventing new reversal readings. */
+export const displayChoice = (shot: Shot, checked: Checked | undefined, offset: number, mode: CadenceMode, step: Fraction): { shot?: Shot, reason?: string } => {
+  const few = thinned(shot, step)
+  if (few === shot || !checked) return { shot: few }
+  const m = few.moved, readings = (checked.moved ?? checked.tried)?.readings
+  const [p, q] = few.step!, [a, b] = checked.step ?? STEP
+  const stride = p * b / (q * a), start = few.first * stride - checked.first
+  if (!m || !readings || readings.outputs.length !== checked.outputs || !Number.isInteger(stride) || stride < 1 ||
+    start < 0 || start + (few.outputs - 1) * stride >= checked.outputs) return { reason: 'incomplete motion check' }
+  // A slowdown or a compatible rate change can also select the even poses.
+  // Keep all existing holds and add those of the measured 60 fps fallback.
+  let standard: Shot | undefined
+  if (takesFiner(shot.step) && q === 5 && p % 2 === 0) {
+    const half = halved(checked, offset)
+    if (!half) return { reason: 'incomplete motion check' }
+    const decision = decisionOf(half, offset, mode)
+    if (!decision.shot) return { reason: decision.reason }
+    standard = decision.shot
+  }
+  const outputs = Array.from({ length: few.outputs }, (_, k) => readings.outputs[start + k * stride]!)
+  const faults = new Map<number, string>()
+  for (const h of m.held ?? []) if (!faults.has(h.k)) faults.set(h.k, h.why)
+  if (standard) for (const h of standard.moved?.held ?? []) {
+    const k = (standard.first + h.k) * 2 / p - few.first
+    if (Number.isInteger(k) && k >= 0 && k < few.outputs && !faults.has(k)) faults.set(k, h.why)
+  }
+  for (const [i, why] of readings.faults ?? []) {
+    const k = (i - start) / stride
+    if (Number.isInteger(k) && k >= 0 && k < few.outputs && !faults.has(k)) faults.set(k, why)
+  }
+  const policy = mode === 'auto' || mode === 'original' ? AUTO : checks(mode)
+  const result = judged(few, offset, { tracks: m.tracks, lead: m.lead,
+    readings: { ...readings, outputs, changes: [], faults: [...faults] } }, policy)
+  if (result.verdict !== 'moved') return { reason: result.why }
+  return { shot: { ...few, moved: { ...m, held: result.held } } }
+}
+
+/** Decide a fully measured whole-image attempt again. Keep the reason for the selected mode. A shot that 120 pictures a
+ * second do not suit can still show 60. */
+export const selectionOf = (entry: Checked, offset: number, mode: CadenceMode): { reason: string, shot?: Shot } => {
+  const all = decisionOf(entry, offset, mode)
+  const half = all.shot ? undefined : halved(entry, offset)
+  const fewer = half && decisionOf(half, offset, mode)
+  return fewer?.shot ? fewer : all
 }
 
 /** The compact rendering plan, without the measurements used to derive it. */
@@ -66,7 +141,8 @@ export const selectShot = (entry: Checked, offset: number, mode: CadenceMode) =>
 export type PlaybackShot = Shot & {
   sourceHolds?: ReadonlySet<number>
   continuation?: Pick<Picture, 'notBefore' | 'holdEnd'>
-  continues?: boolean
+  /** Until when its last picture can stay, by the clock of the section that goes on from it. */
+  continues?: number
 }
 
 /** Keep the same surface from the first approved picture to the last. Draw any

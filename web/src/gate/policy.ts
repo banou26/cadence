@@ -277,14 +277,17 @@ const attemptOf = ({ count, tau = 0, tracks, lead = 0 }: Judging, outputs: reado
   }
   // A repeated drawing can reverse all the motion while only one output
   // carries a patch. With any continuation, require evidence on both drawings.
+  // At 48 pictures a second only the second one has an output inside the step.
   const repeatedAtCut = (n: number, k: number) => {
     if ((n !== 0 && n !== count - 2) || p.carried !== 'skip' || short.some(([a, b]) => a <= n && n < b)) return false
-    const drawings = new Set<number>()
+    const drawings = new Set<number>(), carried = new Set<number>()
     outputs.forEach(({ t, counts, fault }, i) => {
-      if (n < t && t < n + 1 && fault === undefined && counts && counts['carried blob'] > CARRIED) drawings.add(ns[i]!)
+      if (t <= n || n + 1 <= t) return
+      drawings.add(ns[i]!)
+      if (fault === undefined && counts && counts['carried blob'] > CARRIED) carried.add(ns[i]!)
     })
     const [taken, judged] = outputs[k]!.drag!
-    return drawings.size >= (taken === judged ? 1 : 2)
+    return carried.size >= (taken === judged ? 1 : drawings.size)
   }
   // Beyond a cut's end knot there is no other step to confirm the extrapolation.
   const ends = short.filter(([a, b]) => {
@@ -305,7 +308,9 @@ const attemptOf = ({ count, tau = 0, tracks, lead = 0 }: Judging, outputs: reado
       if (!why || counts.has(k)) continue
       const n = ns[k - 1]!
       if (track && majority(k)) {
-        if (againstBoth(track, n)) single.set(n, why)
+        // The motion that goes back ends at the drawing's last output. At 48 a second that is the drawing itself, so the step
+        // before it can be the wrong one as well.
+        for (let m = Math.ceil(outputs[k - 1]!.t) - 1; m <= n; m++) if (againstBoth(track, m)) single.set(m, why)
         if (repeatedAtCut(n, k)) single.set(n, why).set(n === 0 ? -1 : count - 1, why)
       }
       back.set(k, undefined)

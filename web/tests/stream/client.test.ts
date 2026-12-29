@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 import { outputsIn } from '../../src/record/index.ts'
-import { attachCadence, CADENCE_BUFFER_MS } from '../../src/stream/index.ts'
-import type { CadenceEvent, Input, Output, Picture } from '../../src/stream/messages.ts'
+import { onDrawing, stepAt } from '../../src/record/timeline.ts'
+import { attachCadence, CADENCE_BUFFER_MS, CADENCE_PICTURE_RATES } from '../../src/stream/index.ts'
+import type { CadenceEvent, CadencePictureRate, Input, Output, Picture } from '../../src/stream/messages.ts'
 import { append, displayInterval, intervalOf, timeAt, windowOf } from '../../src/stream/window.ts'
 
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
@@ -12,7 +13,7 @@ const matchingPixels = () => {
   return pixels
 }
 
-const rig = (supported = true, bufferMs?: number, longShots?: boolean) => {
+const rig = (supported = true, bufferMs?: number, longShots?: boolean, pictureRate?: CadencePictureRate) => {
   const receive = vi.fn()
   const events: CadenceEvent[] = []
   let report: VideoFrameRequestCallback | undefined
@@ -43,7 +44,7 @@ const rig = (supported = true, bufferMs?: number, longShots?: boolean) => {
   })
   const c = attachCadence({
     canvas: canvas as unknown as HTMLCanvasElement, video: video as unknown as HTMLVideoElement,
-    workerUrl: '/cadence.js', bufferMs, longShots, onEvent: (e) => events.push(e),
+    workerUrl: '/cadence.js', bufferMs, longShots, pictureRate, onEvent: (e) => events.push(e),
   })
   const inputs = () => workers.at(-1)!.postMessage.mock.calls.map((args) => args[0] as Input)
   const epoch = () => inputs().filter((x) => x.type === 'clock').at(-1)!.epoch
@@ -53,12 +54,12 @@ const rig = (supported = true, bufferMs?: number, longShots?: boolean) => {
     c.onOutput({ type: 'run', from: 0, pts: -10 })
     return init
   }
-  type Options = Partial<Pick<Picture, 'epoch' | 'at' | 'until' | 'notBefore' | 'join' | 'sourceOnly' | 'holdEnd'>> & { worker?: typeof workers[number] }
+  type Options = Partial<Pick<Picture, 'epoch' | 'at' | 'until' | 'notBefore' | 'join' | 'sourceOnly' | 'holdEnd' | 'pictureRate'>> & { worker?: typeof workers[number] }
   const picture = (from: number, to: number, {
-    epoch: id = epoch(), worker = workers.at(-1)!, at = from, until = to, notBefore = 0, join = { shot: 0, pts: null, cut: from }, sourceOnly, holdEnd,
+    epoch: id = epoch(), worker = workers.at(-1)!, at = from, until = to, notBefore = 0, join = { shot: 0, pts: null, cut: from }, sourceOnly, holdEnd, pictureRate: rate = pictureRate,
   }: Options = {}) => {
     const image = { close: vi.fn(), width: 1920, height: 1080 }
-    worker.onmessage({ data: { type: 'picture', epoch: id, from, to, at, until, notBefore, join, sourceOnly, holdEnd, image: image as unknown as ImageBitmap } })
+    worker.onmessage({ data: { type: 'picture', epoch: id, from, to, at, until, notBefore, join, sourceOnly, holdEnd, pictureRate: rate, image: image as unknown as ImageBitmap } })
     return image
   }
   const tick = (time: number, wall = performance.now()) => {
@@ -285,6 +286,35 @@ describe('Cadence attached to a host player', () => {
     r.c.destroy()
   })
 
+  it.for([
+    { requested: 30, actual: 120, count: 10, late: 0.006, enough: false },
+    { requested: 120, actual: 60, count: 5, late: 0.006, enough: true },
+    { requested: 120, actual: 48, count: 4, late: 0.009, enough: true },
+    { requested: 60, actual: 36, count: 3, late: 0.011, enough: true },
+  ] as const)('uses the queued picture rate of $actual for a late match after requesting $requested', ({ requested, actual, count, late, enough }) => {
+    const r = rig(true, undefined, undefined, requested)
+    vi.stubGlobal('VideoFrame', function () { return { timestamp: 1_000_000, close: vi.fn() } })
+    r.start()
+    r.workers[0]!.onmessage({ data: {
+      type: 'plans', revision: 0, plans: [{ start: 0.5, end: 2.5, outputs: 2 * actual, heldOutputs: [] }], decisions: [],
+    } })
+    r.tick(0.98, 980)
+    const offer = (i: number) => r.picture(1 + i / actual, 1 + (i + 1) / actual, {
+      pictureRate: actual, notBefore: 0.5, join: { shot: 12, pts: i ? null : 1 },
+    })
+    const first = offer(0)
+    for (let i = 1; i < count; i++) offer(i)
+    r.tick(1 + late, 1000 + late * 1000)
+    expect(r.canvas.hidden).toBe(!enough)
+    if (!enough) {
+      expect(r.receive).not.toHaveBeenCalled()
+      offer(count)
+      r.tick(1 + late + 0.001, 1001 + late * 1000)
+    }
+    expect(r.receive).toHaveBeenCalledExactlyOnceWith(first)
+    r.c.destroy()
+  })
+
   it('permits a late whole drawing with continuous coverage through the final picture', () => {
     const r = rig()
     vi.stubGlobal('VideoFrame', function () { return { timestamp: 1_000_000, close: vi.fn() } })
@@ -387,23 +417,66 @@ describe('Cadence attached to a host player', () => {
     r.c.destroy()
   })
 
-  const clocks = [60, 120, 144, 240].flatMap((hz) => [0, 16, 40].map((step) => ({ hz, step })))
-  it.for(clocks)('keeps one surface through a pan with held drawings at $hz Hz and a $step ms clock', ({ hz, step }) => {
+  const screens = [[30, 60], [30, 120], [30, 144], [30, 240], [36, 60], [36, 120], [36, 144], [36, 240], [40, 120], [40, 144], [40, 240],
+    [48, 60], [48, 120], [48, 144], [48, 240], [60, 60], [60, 120], [60, 144], [60, 240], [120, 120], [120, 144], [120, 240]] as const
+  const reads = {
+    'read in time': (t: number) => t,
+    'read up to 4 ms late': (t: number, i: number, speed: number) => t + [0, 4, 1, 3, 2][i % 5]! * speed / 1000,
+    'in steps of 10 ms': (t: number) => Math.floor(t * 100) / 100,
+  }
+  it.for(screens.flatMap(([rate, hz]) => (Object.keys(reads) as (keyof typeof reads)[]).filter((_, i) => !i || (rate < 60 && hz % rate === 0))
+    .flatMap((read, i) => (i ? [1, 0.5] : [1]).flatMap((speed) => [0.1, 0.35, 0.6, 0.85].map((phase) => ({ rate, hz, read, speed, phase }))))))(
+    'keeps every one of $rate pictures a second for as many refreshes at $hz Hz and $speed x with a clock $read, the first $phase of a refresh into the drawing', ({ rate, hz, read, speed, phase }) => {
+    const s = windowOf({
+      id: 1, timescale: 90_000, lengthSize: 4, defaults: { duration: 0, size: 0, flags: 0 }, config: { codec: 'avc1.640028' },
+    }, 0), step = stepAt(rate)
+    append(s, Array.from({ length: 48 }, (_, n) => ({ key: !n, time: n / 24, data: Uint8Array.of(n) })), true)
+    const { first, outputs } = outputsIn(24, 40, s.next, step)
+    const r = rig(true, undefined, undefined, rate)
+    r.video.playbackRate = speed
+    r.start()
+    const at = (i: number) => 1 + (i + phase) * speed / hz, wall = (i: number) => at(i) * 1000 / speed
+    for (let i = -hz / 2; i < 0; i++) r.tick(at(i), wall(i))
+    const pictures: unknown[] = [], shown: number[] = []
+    for (let i = 0; at(i) < 1.6; i++) {
+      for (let k = first + pictures.length; k < first + outputs; k++) {
+        const p = displayInterval(s, k, first, outputs, new Set(), undefined, { step })!
+        if (p.from > at(i) + 0.3) break
+        pictures.push(r.picture(p.from, p.to, { ...p, join: { shot: 24, pts: onDrawing(k, step) ? timeAt(s, p.frame)! : null, ...(k === first && { cut: 1 }) } }))
+      }
+      const drawing = Math.floor(at(i) * 24)
+      if (i && Math.floor(at(i - 1) * 24) < drawing) r.present(drawing / 24, wall(i))
+      r.tick(reads[read](at(i), i, speed), wall(i))
+      expect(r.canvas.hidden).toBe(false)
+      if (r.receive.mock.calls.length > shown.length) shown.push(i)
+    }
+    expect(r.receive.mock.calls.map(([image]) => image)).toEqual(pictures.slice(0, shown.length))
+    // The first one begins with its drawing, up to half a picture before its even place. An uneven clock can take two more, at 36 four.
+    const settled = shown.slice(read === 'read in time' ? 1 : rate === 36 ? 5 : 3), stay = settled.slice(1).map((i, n) => i - settled[n]!)
+    expect(stay.length).toBeGreaterThan(0.5 * rate - 4)
+    expect(new Set(stay)).toEqual(new Set([Math.floor(hz / rate / speed), Math.ceil(hz / rate / speed)]))
+    r.c.destroy()
+  })
+
+  const clocks = ([[30, 60], [30, 144], [36, 60], [36, 144], [40, 120], [40, 144], [48, 60], [48, 144], [48, 240], [60, 60], [60, 120], [60, 144], [60, 240], [120, 120], [120, 144], [120, 240]] as const)
+    .flatMap(([rate, hz]) => [[0, 0], [0, 0.3], [0, 0.6], [16, 0], [40, 0]].map(([step, phase]) => ({ hz, step: step!, phase: phase!, rate })))
+  it.for(clocks)('keeps one surface through a pan with held drawings at $hz Hz and a $step ms clock from $phase, $rate pictures a second', ({ hz, step, phase, rate }) => {
     const s = windowOf({
       id: 1, timescale: 90_000, lengthSize: 4, defaults: { duration: 0, size: 0, flags: 0 }, config: { codec: 'avc1.640028' },
     }, 0)
     append(s, Array.from({ length: 48 }, (_, n) => ({
       key: n === 0, time: Math.round(n * 1001 / 24) / 1000, data: Uint8Array.of(n),
     })), true)
-    const { first, outputs } = outputsIn(0, 39, s.next, [2, 5])
-    const held = new Set([4, 6, 8, 9, 11, 14, 17, 19, 20, 21, 29, 32, 34, 44, 46, 54, 58])
-    const slots = Array.from({ length: outputs }, (_, i) => displayInterval(s, first + i, first, outputs, held, held)!)
-    const r = rig()
+    const { first, outputs } = outputsIn(0, 39, s.next, stepAt(rate))
+    const held = new Set([4, 6, 8, 9, 11, 14, 17, 19, 20, 21, 29, 32, 34, 44, 46, 54, 58]
+      .flatMap((k) => rate === 120 ? [2 * k, 2 * k + 1] : [k]).filter((k) => k < outputs - 1))
+    const slots = Array.from({ length: outputs }, (_, i) => displayInterval(s, first + i, first, outputs, held, held, { step: stepAt(rate) })!)
+    const r = rig(true, undefined, undefined, rate)
     r.start()
-    const source = new Set<unknown>()
+    const source = new Set<unknown>(), times: number[] = []
     let next = 0, originals = 0
-    for (let tick = 0; tick / hz < timeAt(s, 40)!; tick++) {
-      const wall = tick * 1000 / hz
+    for (let tick = 0; (tick + phase) / hz < timeAt(s, 40)!; tick++) {
+      const wall = (tick + phase) * 1000 / hz
       const time = (step ? Math.floor(wall / step) * step : wall) / 1000
       while (slots[next] && slots[next]!.from <= time + 0.2) {
         const slot = slots[next++]!
@@ -413,6 +486,7 @@ describe('Cadence attached to a host player', () => {
         if (slot.sourceOnly) source.add(image)
       }
       r.tick(time, wall)
+      times.push(time)
       expect(r.canvas.hidden).toBe(false)
       if (slots.some((p) => p.sourceOnly && p.from <= time && time < p.to)) {
         expect(source.has(r.receive.mock.lastCall?.[0])).toBe(true)
@@ -420,6 +494,10 @@ describe('Cadence attached to a host player', () => {
       }
     }
     expect(originals).toBeGreaterThan(10)
+    // Also none right before a held one, where it cannot wait for another refresh. But at 48 pictures a second the first one of
+    // a drawing has only 10 ms beside a held one, and between two refreshes of 60 Hz nobody can see it.
+    const unseen = slots.filter((p) => !times.some((t) => p.at <= t && t < p.until)).length
+    if (rate < 60 && !step) expect(r.c.stats().expired).toBe(rate === 48 && hz === 60 ? unseen : 0)
     r.tick(timeAt(s, 40)! + 0.01)
     expect(r.canvas.hidden).toBe(true)
     r.c.destroy()
@@ -2165,6 +2243,70 @@ describe('Cadence attached to a host player', () => {
     r.start()
     expect(r.inputs().at(-1)).toMatchObject({ type: 'clock', bufferMs: 100 })
     r.c.destroy()
+  })
+
+  it('exports a frozen rate list, validates every request and sends a change only once', () => {
+    expect(CADENCE_PICTURE_RATES).toEqual([30, 36, 40, 48, 60, 120])
+    expect(Object.isFrozen(CADENCE_PICTURE_RATES)).toBe(true)
+    const r = rig()
+    expect(r.c.stats().pictureRate).toBe(60)
+    r.c.setPictureRate(48)
+    r.start()
+    expect(r.inputs()[0]).toMatchObject({ type: 'start', pictureRate: 48 })
+    for (const rate of CADENCE_PICTURE_RATES) {
+      const length = r.inputs().length
+      r.c.setPictureRate(rate)
+      r.c.setPictureRate(rate)
+      expect(r.inputs().slice(length)).toEqual([{ type: 'picture-rate', pictureRate: rate }])
+      expect(r.c.stats()).toMatchObject({ runs: 1, pictureRate: rate })
+    }
+    const invalid = [null, '60', {}, true, 0, 29, 36.5, 50, 59.94, 72, 121, Infinity, NaN]
+    for (const rate of invalid) {
+      expect(() => rig(true, undefined, undefined, rate as never)).toThrow(RangeError)
+      expect(() => r.c.setPictureRate(rate as never)).toThrow(RangeError)
+    }
+    expect(r.c.stats().pictureRate).toBe(120)
+    r.c.destroy()
+    expect(() => r.c.setPictureRate(undefined as never)).toThrow(RangeError)
+    r.c.setPictureRate(30)
+    expect(r.c.stats().pictureRate).toBe(120)
+  })
+
+  it('keeps queued pictures at their own rate across a live change and starts a fresh run at the requested rate', () => {
+    const r = rig(true, 300, true, 120)
+    r.start()
+    const epoch = r.epoch()
+    r.enter()
+    expect(r.c.stats().effectivePictureRate).toBe(120)
+    const pending = Array.from({ length: 36 }, (_, j) => r.picture(0.02 + j / 120, 0.02 + (j + 1) / 120))
+    r.c.setPictureRate(30)
+    expect(r.epoch()).toBe(epoch)
+    expect(r.c.stats()).toMatchObject({ visible: true, pictureRate: 30, effectivePictureRate: 120, queued: 36, runs: 1 })
+    r.tick(0.021, 21)
+    expect(r.receive).toHaveBeenCalledWith(pending[0])
+    expect(r.c.stats()).toMatchObject({ effectivePictureRate: 120, queued: 35 })
+    r.video.dispatchEvent(new Event('seeking'))
+    expect(r.c.stats().effectivePictureRate).toBeUndefined()
+    for (const image of pending.slice(1)) expect(image.close).toHaveBeenCalledOnce()
+    r.picture(0.021, 0.055, { pictureRate: 30 })
+    r.video.dispatchEvent(new Event('playing'))
+    r.tick(0.021, 22)
+    expect(r.c.stats()).toMatchObject({ visible: true, effectivePictureRate: 30 })
+    r.c.onOutput({ type: 'run', pts: 0, from: 0 })
+    expect(r.inputs()[0]).toMatchObject({ type: 'start', pictureRate: 30 })
+    expect(r.c.stats()).toMatchObject({ runs: 2, pictureRate: 30, queued: 0 })
+    r.c.destroy()
+  })
+
+  it.for([[30, 12], [36, 15], [40, 16], [48, 20], [60, 24], [120, 48]] as const)('makes %i pictures a second when asked, with room for %i of them', ([pictureRate, room]) => {
+    const r = rig(true, undefined, undefined, pictureRate)
+    r.start()
+    expect(r.inputs()[0]).toMatchObject({ type: 'start', ...(pictureRate !== 60 && { pictureRate }) })
+    for (let i = 0; i <= room; i++) r.picture(i / pictureRate, (i + 1) / pictureRate)
+    expect(r.c.stats()).toMatchObject({ pictureRate, received: room + 1, queued: room, expired: 1 })
+    r.c.destroy()
+    expect(rig().c.stats().pictureRate).toBe(60)
+    for (const other of [24, 90, 240, '120', null]) expect(() => rig(true, undefined, undefined, other as never)).toThrow(RangeError)
   })
 
   it('validates the initial and live buffer target before changing the queue', () => {

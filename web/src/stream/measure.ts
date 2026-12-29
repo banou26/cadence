@@ -17,7 +17,7 @@ import { LONGEST } from '../host.ts'
 import { exactOf } from '../link/exact.ts'
 import { pacer } from '../pace.ts'
 import { outputsIn } from '../record/index.ts'
-import { instantsOf } from '../record/timeline.ts'
+import { checkedAt, instantsOf, STEP, stepAt, takesFiner } from '../record/timeline.ts'
 import { scout } from '../scout/index.ts'
 import { frameReader } from '../source/decode.ts'
 import { frameSource } from '../source/index.ts'
@@ -25,9 +25,9 @@ import { i420Layout, sourceSize } from '../source/size.ts'
 import { tapForget, tapHashes, tapOn, tapSha, tapStage } from '../stages.ts'
 import { planeWindow } from './planes.ts'
 import { jointOf, MARGIN, outputSpan, PIECE, pieceAt, type Piece } from './pieces.ts'
-import { prices } from './price.ts'
+import { FINER, prices } from './price.ts'
 import { independentLimit, selectShot } from './selection.ts'
-import { displayLead, feedOf, frameOffset, timeAt } from './window.ts'
+import { displayLead, feedOf, frameOffset, rateNow, timeAt } from './window.ts'
 
 const SUBMIT_MS = 12
 // Seven seconds. Nine camera moves in ten are shorter.
@@ -42,6 +42,7 @@ export type Decision = {
   /** The decision owns the core, while the tracks and measurements cover both margins as well. */
   piece?: Piece & { shotStart: number }
   deferred?: Deferred
+  pictureRate?: Window['pictureRate']
   /** Left for lack of time alone. While it is still ahead of playback, `again` can judge it after all. */
   late?: true
   /** No camera move was found from picture to picture some way apart. With these pairs `again` looks at each step. */
@@ -55,6 +56,8 @@ const measuredEntry = (gate: Gated, span: GateAsk['span'], depth: 8 | 10 = 8) =>
   const { kind, entry } = gate
   if (gate.end !== 'judged' || !entry || !kind.native || kind.format !== 'I420' || kind.matrix !== 'bt709') return
   if ((kind.depth ?? 8) !== depth) return
+  const [p, q] = span.step ?? STEP, [actualP, actualQ] = entry.step ?? STEP
+  if (p !== actualP || q !== actualQ) return
   if (entry.frames[0] !== span.frames[0] || entry.frames[1] !== span.frames[1] || entry.first !== span.first ||
     entry.outputs !== span.outputs || gate.outputs !== span.outputs || gate.verdict !== entry.verdict) return
   const readings = entry.verdict === 'moved' ? entry.moved?.readings : entry.tried?.readings
@@ -74,7 +77,7 @@ export const recheck = async (
   const source = feedOf(stream, a, b)
   if (!source || !wanted()) return
   if (simd) source.feed.planes ??= nativeReader(true)
-  const instants = instantsOf(a + frameOffset(stream), span.first, span.outputs, [2, 5])
+  const instants = instantsOf(a + frameOffset(stream), span.first, span.outputs, span.step)
   const sh = await shadowOn(g, source.feed, pace, { native: true, local: true, direct: true, playing })
   try {
     if (!wanted()) return
@@ -121,7 +124,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
   let discardUntilCut = false
   let frames: GPUBuffer[] = []
   type Long = {
-    shot: number, shotStart: number, from: number, done: number, moved: number, previous?: Shot,
+    shot: number, shotStart: number, pictureRate: Window['pictureRate'], from: number, done: number, moved: number, previous?: Shot,
   }
   let long: Long | undefined
   // Several sections can run back to back in one decode group. Some GPU processes
@@ -164,14 +167,17 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
     return { start, last, final, deadline, latest }
   }
   // Work on a pan that playback reaches first is lost, and the pans behind it lose their time too.
-  // So begin no shot that could not be finished in time if it were a pan.
-  const fits = (a: number, b: number, part?: Piece, closer?: Links) => {
+  // So begin no shot that could not be finished in time if it were a pan. The finer checks of 120 pictures a second may
+  // cost no pan its time that would have it at 60, so a long one has to fit behind this shot as well.
+  const fits = (a: number, b: number, part?: Piece, closer?: Links, finer = false) => {
     const at = limits(a, b, part), { time, rate, playing } = hooks.head()
     if (!at || (playing && time >= at.deadline)) return false
     const count = b - a + 1
-    const pan = playing && count > 3 ? price.pan(count, closer) : undefined
+    const pan = playing && count > 3 ? price.pan(count, closer, finer) : undefined
+    if (!pan) return !finer || !playing
     const before = (t: number) => (t - time) / rate * 1000
-    return !pan || (pan.linked <= before(at.deadline) && pan.checked <= before(at.latest))
+    return pan.linked <= before(at.deadline) && pan.checked <= before(at.latest) &&
+      (!finer || pan.checked + (price.lead(LONG_PAN)?.pan ?? Infinity) <= before(at.last))
   }
   const judge = async ({ frames: [a, b], whole }: NonNullable<Verdict['finished']>, part?: Piece): Promise<Decision> => {
     const original = (reason: string) => ({ first: a, last: b, reason })
@@ -209,6 +215,9 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
     }
     if (!wanted()) return late('already playing')
     if (!fits(a, b, part, closer)) return late('not enough time')
+    const pictureRate = part && long ? long.pictureRate : stream.pictureRate
+    const asked = stepAt(rateNow(stream, pictureRate)), finer = takesFiner(asked) && fits(a, b, part, closer, true)
+    const step = takesFiner(asked) && !finer ? STEP : checkedAt(asked)
     const { epoch } = hooks.head()
     const count = b - a + 1
     // A hidden tab can hold a stage up for minutes. The clock then changes its epoch.
@@ -248,10 +257,9 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       throw error
     })
     try {
-      const step: [number, number] = [2, 5]
       const offset = frameOffset(stream)
-      const outputs = part ? outputSpan(part.frames, offset, final) : outputsIn(a + offset, b + offset, stream.next + offset, step)
-      const span = { frames: [a, b] as [number, number], ...outputs }
+      const outputs = part ? outputSpan(part.frames, offset, final, step) : outputsIn(a + offset, b + offset, stream.next + offset, step)
+      const span = { frames: [a, b] as [number, number], ...outputs, step }
       const instants = instantsOf(a + offset, span.first, span.outputs, step)
       // Only a later section of this shot can reuse the full precision targets.
       const j = await sh.judge(a, b, -source.base, s, wanted, 'float32', {
@@ -264,7 +272,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
         if (checking !== undefined || j.order || j.stage === 'left') {
           took('linked', (checking ?? done) - linking, count, j.stage !== 'left')
         }
-        if (checking !== undefined) took('checked', done - checking, count, j.gate?.verdict === 'moved')
+        if (checking !== undefined) took('checked', done - checking, count * (finer ? FINER : 1), j.gate?.verdict === 'moved')
       }
       if (tapOn()) gateHeld = j.gate?.held
       if (j.stage === 'failed' || j.gate?.end === 'failed') throw new Error(j.gate?.why ?? j.reason)
@@ -276,7 +284,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
         const reason = j.gate?.verdict === 'moved' ? 'incomplete motion check' : j.gate?.why ?? j.reason
         if (!part && j.deferred && independentShare !== undefined && !j.deferred.tracks.some((t) => t.model === 'homography')) {
           const deferred = { span, linked: j.deferred, share: independentShare, reason }
-          return { ...original(reason), independentShare, deferred }
+          return { ...original(reason), independentShare, deferred, pictureRate }
         }
         // A pan that speeds up, eases out or sways changes too much between pictures some way apart to be followed.
         return { ...original(reason), independentShare, ...(j.stage === 'none' && s.stride > 1 && { closer: s.pairs }) }
@@ -294,7 +302,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       const suffix = !!stream.planes && final && nearby && !second
       const take = retry ? () => retry.take(final) : () => saved.take(a, b, suffix)
       return {
-        first: a, last: b, reason: shot ? 'moved' : j.autoRefusal ?? j.gate?.why ?? j.reason, shot, checked, independentShare,
+        first: a, last: b, pictureRate, reason: shot ? 'moved' : j.autoRefusal ?? j.gate?.why ?? j.reason, shot, checked, independentShare,
         take: !part && immediate ? take : undefined,
         offer: !part && !immediate && !playing ? () => saved.offer(a, b) : undefined,
       }
@@ -480,7 +488,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
             if (frames.length === LONGEST && !long) {
               const shot = v.n - LONGEST
               const shotStart = hooks.head().pieces ? timeAt(stream, shot) : undefined
-              if (shotStart !== undefined) long = { shot, shotStart, from: shot, done: 0, moved: 0 }
+              if (shotStart !== undefined) long = { shot, shotStart, pictureRate: stream.pictureRate, from: shot, done: 0, moved: 0 }
               else { release(); discardUntilCut = true }
             }
             if (discardUntilCut) {

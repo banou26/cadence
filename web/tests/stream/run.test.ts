@@ -1,4 +1,4 @@
-import type { Clock, Input, Output } from '../../src/stream/messages.ts'
+import type { Clock, Input, Output, Picture } from '../../src/stream/messages.ts'
 import type { Decision, Links } from '../../src/stream/measure.ts'
 import type { Group, Window } from '../../src/stream/window.ts'
 import type { Reading, Shot } from '../../src/record/index.ts'
@@ -9,6 +9,7 @@ import type { Pictures } from '../../src/stream/planes.ts'
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test'
 import { setImmediate as nextTurn } from 'node:timers/promises'
 import { outputsIn } from '../../src/record/index.ts'
+import { checkedAt, instantsOf, stepAt, timeOf, type PictureRate } from '../../src/record/timeline.ts'
 import { NoAdapter } from '../../src/device.ts'
 import { attachCadence } from '../../src/stream/index.ts'
 import { matchVideo } from '../../src/stream/colour.ts'
@@ -16,7 +17,7 @@ import { askTap, tapStop } from '../../src/stages.ts'
 import { session } from '../../src/stream/run.ts'
 import { UnverifiedPictures } from '../../src/stream/unverified.ts'
 import { outputSpan, pieceAt } from '../../src/stream/pieces.ts'
-import type { PlaybackShot } from '../../src/stream/selection.ts'
+import { selectShot, type PlaybackShot } from '../../src/stream/selection.ts'
 import { displayInterval, feedOf, frameOffset, MAX_BYTES } from '../../src/stream/window.ts'
 
 const mock = vi.hoisted(() => ({
@@ -44,15 +45,22 @@ vi.mock('../../src/link/exact.ts', () => ({ exactOf: mock.exact }))
 vi.mock('../../src/source/i420.ts', () => ({ compileCells: mock.cells }))
 vi.mock('../../src/stream/paint.ts', () => ({ paintOn: mock.paint }))
 
+/** What the painter was last given to draw, and the interval it gives an output of that. */
+let painting: { s: Window, shot: PlaybackShot } | undefined
+const painted = (k: number) => {
+  const { s, shot } = painting!
+  return displayInterval(s, k, shot.first, shot.outputs, new Set(shot.moved?.held?.map((h) => h.k)), shot.sourceHolds, shot)
+}
+
 const start: Input = { type: 'start', pts: -10, from: 0, init: new ArrayBuffer(0) }
 const fragment = (first: number, count: number): Input => ({
   type: 'fragment', data: Uint8Array.from({ length: count }, (_, i) => i + first).buffer,
 })
 const clock = (epoch: number, time: number, playing = true): Clock => ({ type: 'clock', epoch, time, playing, rate: 1, mode: 'auto', revision: epoch })
-const setup = (pts = start.pts, decoderUrl?: string) => {
+const setup = (pts = start.pts, decoderUrl?: string, pictureRate?: PictureRate) => {
   const sent: Output[] = []
   const run = session((message) => sent.push(message))
-  run.handle({ ...start, pts, decoderUrl })
+  run.handle({ ...start, pts, decoderUrl, pictureRate })
   return { ...run, sent, frames: () => sent.filter((m) => m.type === 'picture') }
 }
 
@@ -83,7 +91,7 @@ beforeEach(() => {
       const base = frameOffset(s)
       if (!first) hooks.decision({
         first, last, reason: 'moved',
-        shot: { frames: [first, last], verdict: 'moved', ...outputsIn(base, base + last, base + s.next, [2, 5]), moved: {
+        shot: { frames: [first, last], verdict: 'moved', ...outputsIn(base, base + last, base + s.next, checkedAt(stepAt(s.pictureRate))), step: checkedAt(stepAt(s.pictureRate)), moved: {
           tracks: [], lead: 0, tau: 0.02, held: [{ k: 20, t: 8, why: 'edge' }],
         } },
       })
@@ -91,15 +99,18 @@ beforeEach(() => {
   }))
   mock.cells.mockResolvedValue(undefined)
   mock.paint.mockImplementation(async () => ({ begin: mock.begin, destroy: mock.display }))
-  mock.begin.mockImplementation(async () => ({ close: mock.close, draw: mock.draw, prime: mock.prime, resume: mock.resume, follow: () => false }))
+  mock.begin.mockImplementation(async (s: Window, shot: PlaybackShot) => {
+    painting = { s, shot }
+    return { close: mock.close, draw: mock.draw, prime: mock.prime, resume: mock.resume, follow: () => false }
+  })
   mock.draw.mockImplementation(async (k: number) => ({
     from: k / 60, to: (k + 1) / 60, at: k / 60, until: (k + 1) / 60, notBefore: 0, image: { close: vi.fn() },
   }))
 })
 afterEach(() => vi.unstubAllGlobals())
 
-const playback = async (from: number, rate: number, bufferMs: number, gap = false) => {
-  const shown: number[] = []
+const playback = async (from: number, rate: number, bufferMs: number, gap = false, pictureRate?: PictureRate) => {
+  const shown: number[] = [], sent: (Picture & { early: number })[] = []
   const doc = Object.assign(new EventTarget(), { hidden: false })
   const video = Object.assign(new EventTarget(), {
     ownerDocument: doc, currentTime: from, playbackRate: rate, paused: false, seeking: false, ended: false, readyState: 4,
@@ -120,13 +131,14 @@ const playback = async (from: number, rate: number, bufferMs: number, gap = fals
     const worker = { onmessage: (_e: { data: Output }) => {}, postMessage: (data: Input) => run.handle(data), terminate() {} }
     const run = session((data) => {
       if (gap && data.type === 'picture' && data.from >= 3.5 && data.from < 4) return
+      if (data.type === 'picture') sent.push({ ...data, early: data.at - video.currentTime })
       worker.onmessage({ data })
     })
     return worker
   })
   const client = attachCadence({
     video: video as unknown as HTMLVideoElement, canvas: canvas as unknown as HTMLCanvasElement,
-    workerUrl: '/worker.js', bufferMs,
+    workerUrl: '/worker.js', bufferMs, pictureRate,
   })
   client.onOutput({ type: 'init', data: start.init })
   client.onOutput({ type: 'run', pts: -10, from: 0 })
@@ -139,28 +151,34 @@ const playback = async (from: number, rate: number, bufferMs: number, gap = fals
     draw?.(now)
     await nextTurn()
   }
-  return { client, canvas, video, shown, tick }
+  return { client, canvas, video, shown, sent, tick }
 }
 
-const eightSecondPan = (wait?: (k: number) => Promise<void> | undefined, section = false) => {
-  const first = 59, outputs = 480
+const eightSecondPan = (wait?: (k: number) => Promise<void> | undefined, section: boolean | 'two' = false, holds: number[] = []) => {
   mock.open.mockImplementationOnce(async (_g: unknown, s: Window, hooks: { decision: (d: Decision) => void }) => ({
     destroy: mock.release, pause: mock.pause, lead: mock.lead,
     scan: async ({ first: at }: Group) => {
       if (at) return
-      const held = new Set<number>()
+      const step = checkedAt(stepAt(s.pictureRate))
       mock.draw.mockImplementation(async (k: number) => {
         if (wait) await wait(k)
-        return { ...displayInterval(s, k, first, outputs, held), image: { k, close() {} } }
+        const interval = painted(k)
+        return interval && { ...interval, image: { k, close() {} } }
       })
-      const piece = section ? { ...pieceAt(24, 0, 215, 'cut', 240)!, shotStart: 1 } : undefined
-      const tracks: NonNullable<Shot['moved']>['tracks'] = section ? [{
-        frames: 192, support: 1, size: [1080, 1920], model: 'translation',
-        matrices: Float64Array.from(Array.from({ length: 192 }, (_, n) => [1, 0, n, 0, 1, 0, 0, 0, 1]).flat()),
-      }] : []
-      hooks.decision({ first: 24, last: 215, reason: 'moved', piece, shot: {
-        frames: [24, 215], first, outputs, verdict: 'moved', moved: { tracks, tau: 0.01, lead: 0 },
-      } })
+      mock.resume.mockImplementation((shot: PlaybackShot) => { painting!.shot = shot; return 0 })
+      for (const index of section === 'two' ? [0, 1] : [0]) {
+        const piece = section ? { ...pieceAt(24, index, 215, 'cut', section === 'two' ? 96 : 240)!, shotStart: 1 } : undefined
+        const frames = piece?.frames ?? [24, 215], count = frames[1] - frames[0] + 1, [first, last] = piece?.core ?? [24, 215]
+        const span = outputsIn(...frames, 240, step), times = instantsOf(frames[0], span.first, span.outputs, step)
+        const tracks: NonNullable<Shot['moved']>['tracks'] = section ? [{
+          frames: count, support: 1, size: [1080, 1920], model: 'translation',
+          matrices: Float64Array.from(Array.from({ length: count }, (_, n) => [1, 0, n, 0, 1, 0, 0, 0, 1]).flat()),
+        }] : []
+        hooks.decision({ first, last, reason: 'moved', piece, shot: {
+          frames, ...span, step, verdict: 'moved',
+          moved: { tracks, tau: 0.01, lead: 0, held: index ? [] : holds.map((k) => ({ k, t: times[k]!, why: 'edge' })) },
+        } })
+      }
     },
   }))
 }
@@ -187,6 +205,383 @@ it.for([
   expect(last).toBeGreaterThan(8.8)
   expect(entries).toBe(gap ? 2 : 1)
   client.destroy()
+})
+
+it.for([
+  { pictures: 30, hz: 60 }, { pictures: 30, hz: 120 }, { pictures: 36, hz: 60 }, { pictures: 36, hz: 144 }, { pictures: 40, hz: 120 },
+  { pictures: 40, hz: 144 }, { pictures: 48, hz: 60 }, { pictures: 48, hz: 144 }, { pictures: 48, hz: 240 }, { pictures: 60, hz: 60 },
+  { pictures: 60, hz: 240 }, { pictures: 120, hz: 120 }, { pictures: 120, hz: 144 }, { pictures: 120, hz: 240 },
+] as const)('shows every output of a pan with its holds once and in order, $pictures pictures a second at $hz Hz', async ({ pictures, hz }) => {
+  // a lone hold, one beside a whole drawing, and all the outputs of a drawing
+  const holds = [7, 48, 49, 103, 104, 105, 106, 107]
+  eightSecondPan(undefined, false, holds)
+  const { client, canvas, shown, tick } = await playback(0, 1, 300, false, pictures)
+  const { first, outputs } = outputsIn(24, 215, 240, stepAt(pictures))
+  expect([first, outputs]).toEqual({ 30: [30, 240], 36: [36, 288], 40: [40, 320], 48: [47, 384], 60: [59, 480], 120: [118, 960] }[pictures])
+  let hidden = 0, most = 0
+  const seen = new Map<number, number>()
+  // An eighth of a refresh off the grid of the outputs, so that no tick falls on a boundary.
+  for (let i = 0; i / hz < 9.02; i++) {
+    await tick(i + 0.125, hz)
+    most = Math.max(most, client.stats().queued)
+    if (i / hz > 1.01 && i / hz < 8.99 && canvas.hidden) hidden++
+    if (!canvas.hidden) seen.set(shown.at(-1)!, (seen.get(shown.at(-1)!) ?? 0) + 1)
+  }
+  expect(shown).toEqual(Array.from({ length: outputs }, (_, k) => first + k))
+  // After the last hold every picture stays for as many refreshes as the others.
+  const step = stepAt(pictures), last = first + holds.at(-1)! * checkedAt(step)[0] / step[0]
+  const even = [...seen].filter(([k]) => k > last + 1 && k < first + outputs - 1).map(([, n]) => n)
+  expect(even.length).toBeGreaterThan(100)
+  expect(new Set(even)).toEqual(new Set([Math.floor(hz / pictures), Math.ceil(hz / pictures)]))
+  expect(hidden).toBe(0)
+  expect(client.stats()).toMatchObject({ pictureRate: pictures, received: outputs, shown: outputs, expired: 0, discarded: 0 })
+  expect(mock.paint.mock.calls[0]![4]).toBe(pictures === 120)
+  // 300 ms and the tenth of a second that the queue has beside
+  expect(most).toBeGreaterThan(0.3 * pictures - 2)
+  expect(most).toBeLessThanOrEqual(Math.ceil(0.4 * pictures))
+  client.destroy()
+})
+
+/** Eight seconds of a pan at `pictures` a second, on a computer that takes `ms(at)` for a picture it begins at that time. */
+const drawnIn = async (ms: (at: number) => number, pictures: PictureRate, o: { section?: 'two', holds?: number[], speed?: number } = {}) => {
+  const hz = 480, speed = o.speed ?? 1
+  const drawing: { due: number, done: () => void }[] = []
+  // In fifths of a drawing, the same for every rate.
+  const instants: number[] = []
+  let now = 0, free = 0, hidden = 0
+  eightSecondPan((k) => new Promise<void>((done) => {
+    instants.push(k * painting!.shot.step![0])
+    // One after the other, without the wait for this loop's next turn.
+    const begun = now - free < 1000 / hz ? free : now
+    drawing.push({ due: begun + ms(begun / 1000), done })
+  }), o.section, o.holds)
+  mock.begin.mockReset().mockImplementation(async (s: Window, shot: PlaybackShot) => {
+    painting = { s, shot }
+    const follow = (next: PlaybackShot) => { painting!.shot = next; return true }
+    return { close: mock.close, draw: mock.draw, prime: mock.prime, resume: mock.resume, follow }
+  })
+  const { client, canvas, sent, tick } = await playback(0, speed, 300, false, pictures)
+  const sizes: number[] = []
+  for (let i = 0; i * speed / hz < 8.99; i++) {
+    now = (i + 0.125) * 1000 / hz
+    while (drawing[0] && drawing[0].due <= now) {
+      const { due, done } = drawing.shift()!
+      free = due
+      done()
+      await nextTurn()
+    }
+    await tick(i + 0.125, hz)
+    if (i * speed / hz > 1.5 && canvas.hidden) hidden++
+    if (!sizes.includes(client.plans()[0]?.outputs ?? 0)) sizes.push(client.plans()[0]?.outputs ?? 0)
+  }
+  const stats = client.stats(), [decision] = client.decisions()
+  client.destroy()
+  return { hidden, stats, instants, sent, decision, sizes: sizes.filter((n) => n), begun: mock.begin.mock.calls.length, starts: new Set(sent.map((p) => p.notBefore)).size }
+}
+
+it.for([
+  { pictures: 120, ms: 12, fewer: 480, all: 960, speed: 1, left: 105 }, { pictures: 120, ms: 16, fewer: 480, all: 960, speed: 1, left: 55 },
+  { pictures: 120, ms: 3, fewer: 480, all: 960, speed: 4, left: 100 }, { pictures: 120, ms: 30, fewer: 480, all: 960, speed: 0.5, left: 12 },
+  { pictures: 40, ms: 28, fewer: 240, all: 320, speed: 1, left: 75 }, { pictures: 40, ms: 32, fewer: 240, all: 320, speed: 1, left: 80 },
+] as const)('goes on with $fewer pictures instead of $all within the same pan at $speed x when each takes $ms ms, before any is late', async ({ pictures, ms, fewer, all, speed, left }) => {
+  const { hidden, stats, sizes, begun, instants, sent } = await drawnIn(() => ms, pictures, { speed })
+  expect(sizes).toEqual([all, fewer])
+  // Never back to one already drawn: its drawing can be gone from the card. And none is left out.
+  const steps = new Set(instants.slice(1).map((at, i) => at - instants[i]!))
+  expect(Math.min(...steps)).toBeGreaterThan(0)
+  expect(Math.max(...steps)).toBe(960 / fewer)
+  // For the page a pan ends where two pictures do not touch.
+  expect(Math.max(...sent.slice(1).map((p, i) => p.from - sent[i]!.to))).toBe(0)
+  const first = sent.findIndex((_, i) => i > 0 && instants[i]! - instants[i - 1]! === 960 / fewer)
+  expect(sent[first]!.early * 1000).toBeGreaterThan(left)
+  expect(sent[first]!.early * 1000).toBeLessThan(150 * Math.min(1, speed))
+  expect({ hidden, begun, expired: stats.expired }).toEqual({ hidden: 0, begun: 1, expired: 0 })
+  expect(mock.resume).toHaveBeenCalledExactlyOnceWith(painting!.shot, true)
+  // Up to the change it shows them all, then every one of the fewer.
+  expect(stats.shown).toBeGreaterThan(fewer)
+  expect(stats.shown).toBeLessThan(fewer * 1.1)
+  expect(painting!.s.slowUntil[pictures]).toBeGreaterThan(60_000)
+  expect(painting!.s.slowUntil[pictures]).toBeLessThan(69_000)
+})
+
+it.for([
+  { rate: 120, ms: 10, hold: 86, previous: 205 },
+  { rate: 120, ms: 10, hold: 87, previous: 205 },
+  { rate: 40, ms: 32, hold: 77, previous: 65 },
+] as const)('keeps a held source copy on screen before changing from $rate beside hold $hold', async ({ rate, ms, hold, previous }) => {
+  const { hidden, stats, sent } = await drawnIn(() => ms, rate, { holds: [hold] })
+  const at = sent.findIndex(p => p.pictureRate !== rate)
+  expect(at).toBeGreaterThan(0)
+  expect({ hidden, expired: stats.expired }).toEqual({ hidden: 0, expired: 0 })
+  expect((sent[at - 1]!.image as unknown as { k: number }).k).toBe(previous)
+  expect(sent[at - 1]!.until).toBeGreaterThanOrEqual(sent[at]!.at)
+  const copy = sent.find(p => p.sourceOnly)!
+  expect(copy.at).toBe(copy.from)
+  expect(copy.until).toBe(copy.to)
+  const following = sent[sent.indexOf(copy) + 1]!
+  expect(following.from).toBe(copy.to)
+  expect(following.holdEnd).toBe(copy.to)
+  expect(following.at).toBeGreaterThanOrEqual(copy.to)
+  expect(following.to).toBeGreaterThan(copy.to)
+})
+
+it('gives the rest of a pan to the original where all of the fewer pictures are held', async () => {
+  const { sizes, decision } = await drawnIn(() => 12, 120, { holds: Array.from({ length: 480 }, (_, i) => 2 * i) })
+  expect(sizes).toEqual([960])
+  expect(decision).toMatchObject({ converted: false, reason: 'repeated frame holds' })
+  expect(mock.resume).not.toHaveBeenCalled()
+})
+
+it('shows one run of pictures where a pan that opens with holds goes on with fewer', async () => {
+  // The first picture after the holds begins at 0.6 of the drawing at 120 pictures a second and at 0.7 at 60.
+  const { hidden, sizes, starts } = await drawnIn(() => 12, 120, { holds: [0, 1, 2] })
+  expect({ hidden, sizes, starts }).toEqual({ hidden: 0, sizes: [960, 480], starts: 1 })
+  // The next section goes on with that run, unless the last picture before it is held.
+  expect(await drawnIn(() => 12, 120, { section: 'two', holds: [0, 1, 2] })).toMatchObject({ hidden: 0, begun: 1, starts: 1 })
+  expect(await drawnIn(() => 12, 120, { section: 'two', holds: [478] })).toMatchObject({ begun: 1, starts: 2 })
+})
+
+const bufferedPans = (initial: PictureRate, slow = false, coarse = false) => {
+  mock.open.mockImplementationOnce(async (_g: unknown, s: Window, hooks: { decision: (d: Decision) => void }) => ({
+    destroy: mock.release, pause: mock.pause, lead: mock.lead,
+    scan: async ({ first: group }: Group) => {
+      if (group) return
+      if (slow && (initial === 120 || initial === 40)) s.slowUntil[initial] = 60_000
+      const step = checkedAt(stepAt(coarse ? 60 : initial))
+      for (const first of [24, 48, 72]) {
+        const last = first + 23
+        const span = outputsIn(first, last, Infinity, step)
+        const t = timeOf(span.first + 3, step) - first
+        const shot: Shot = { frames: [first, last], ...span, step, verdict: 'moved',
+          moved: { tracks: [], lead: 0, tau: 0.02, held: [{ k: 3, t, why: 'edge' }] } }
+        hooks.decision({ first, last, reason: 'moved', pictureRate: initial, shot })
+      }
+    },
+  }))
+  const r = setup(undefined, undefined, initial)
+  const plans = () => r.sent.filter((m) => m.type === 'plans').at(-1)?.plans
+  const rates = () => plans()?.map((p) => p.effectivePictureRate ?? 60)
+  const set = (pictureRate: PictureRate) => r.handle({ type: 'picture-rate', pictureRate })
+  return { ...r, plans, rates, set }
+}
+
+it.for([
+  [120, 30], [120, 40], [120, 60], [40, 120], [30, 60], [60, 30],
+] as const)('reuses a buffered %i grid at %i only for untouched shots, including across a seek', async ([before, after]) => {
+  actualIntervals()
+  const primed = Promise.withResolvers<void>()
+  mock.prime.mockReturnValueOnce(primed.promise)
+  const r = bufferedPans(before)
+  r.handle(clock(1, 0.8))
+  r.handle(fragment(0, 121))
+  await vi.waitFor(() => expect(mock.prime).toHaveBeenCalledOnce())
+  r.set(after)
+  expect(r.rates()?.[0]).toBe(before)
+  primed.resolve()
+  await vi.waitFor(() => expect(r.rates()).toEqual([before, after, after]))
+  expect(r.frames().length).toBeGreaterThan(1)
+  expect(r.frames().every(p => (p.pictureRate ?? 60) === before)).toBe(true)
+  const step = stepAt(after)
+  for (const plan of r.plans()!.slice(1)) {
+    const first = Math.round(plan.start * 24)
+    const full = checkedAt(stepAt(before))
+    const k = outputsIn(first, first + 23, Infinity, full).first + 3
+    const index = k * full[0] / step[0]
+    const expected = outputsIn(first, first + 23, Infinity, step)
+    expect(plan.outputs).toBe(expected.outputs)
+    expect(plan.heldOutputs).toEqual(Number.isInteger(index) ? [index - expected.first] : [])
+  }
+  r.handle(clock(2, 0.8))
+  await vi.waitFor(() => expect(r.frames().some(p => p.epoch === 2)).toBe(true))
+  expect(r.rates()).toEqual([after, after, after])
+  expect(r.frames().filter(p => p.epoch === 2).every(p => (p.pictureRate ?? 60) === after)).toBe(true)
+  expect(mock.paint.mock.calls.at(-1)![4]).toBe(after === 120)
+  expect(r.sent.filter(m => m.type === 'shot')).toHaveLength(3)
+  r.fail('stop')
+})
+
+it.for([[120, 36], [36, 48], [48, 30], [60, 40], [30, 120]] as const)(
+  'preserves the checked %i grid when a new request for %i needs unmeasured poses', async ([before, after]) => {
+    const r = bufferedPans(before)
+    r.handle(clock(1, 0, false))
+    r.handle(fragment(0, 121))
+    await vi.waitFor(() => expect(r.plans()).toHaveLength(3))
+    r.set(after)
+    await nextTurn()
+    r.handle(clock(2, 0, false))
+    await nextTurn()
+    expect(r.rates()).toEqual([before, before, before])
+    expect(mock.draw).not.toHaveBeenCalled()
+    r.fail('stop')
+  })
+
+it.for([[120, 60], [40, 30]] as const)('reopens %i on a checked grid when the fallback to %i expires', async ([rate, lower]) => {
+  let now = 0
+  vi.stubGlobal('performance', { now: () => now })
+  actualIntervals()
+  const r = bufferedPans(rate, true)
+  r.handle(clock(1, 0, false))
+  r.handle(fragment(0, 121))
+  await vi.waitFor(() => expect(r.rates()).toEqual([lower, lower, lower]))
+  now = 59_999
+  r.handle(clock(1, 0.8))
+  await vi.waitFor(() => expect(r.frames().length).toBeGreaterThan(1))
+  expect(r.rates()).toEqual([lower, lower, lower])
+  now++
+  r.handle(clock(1, 0.9))
+  await vi.waitFor(() => expect(r.rates()).toEqual([lower, rate, rate]))
+  expect(r.frames().every(p => (p.pictureRate ?? 60) === lower)).toBe(true)
+  r.fail('stop')
+})
+
+it.for([[120, 60], [40, 30]] as const)('keeps the reduced %i request at %i after expiry if it was only checked at 60', async ([rate, lower]) => {
+  let now = 0
+  vi.stubGlobal('performance', { now: () => now })
+  const r = bufferedPans(rate, true, true)
+  r.handle(clock(1, 0, false))
+  r.handle(fragment(0, 121))
+  await vi.waitFor(() => expect(r.plans()).toHaveLength(3))
+  now = 60_001
+  r.handle(clock(2, 0, false))
+  await nextTurn()
+  expect(r.rates()).toEqual([lower, lower, lower])
+  r.fail('stop')
+})
+
+it.for([40, 120] as const)('uses full measurements after Auto reduced a 120 check and Keep requests %i', async (rate) => {
+  const step = stepAt(120), span = outputsIn(24, 47, 96, step)
+  const outputs = Array.from({ length: span.outputs }, (_, i): Reading => {
+    const k = i + span.first
+    if (!(k % 5)) return [0]
+    const counts = [0, 0.3, 0, 0, 0, 0, 0] as const
+    return k % 2 ? [counts, [17, 25, 16]] : [counts]
+  })
+  const checked: Shot = { frames: [24, 47], ...span, step, verdict: 'repeat',
+    tried: { tracks: [], lead: 0, tau: 0.02, readings: { tau: 5, outputs, changes: [], changes60: [] } } }
+  const shot = selectShot(checked, 0, 'auto')!
+  expect(shot.step).toEqual(stepAt(60))
+  mock.open.mockImplementationOnce(async (_g: unknown, _s: Window, hooks: { decision: (d: Decision) => void }) => ({
+    destroy: mock.release, pause: mock.pause, lead: mock.lead, trimSpare: mock.trimSpare,
+    scan: async ({ first }: Group) => {
+      if (!first) hooks.decision({ first: 24, last: 47, reason: 'moved', checked, shot })
+    },
+  }))
+  const { handle, sent, fail } = setup(undefined, undefined, 120)
+  const plan = () => sent.filter(m => m.type === 'plans').at(-1)?.plans[0]
+  handle(clock(1, 0, false))
+  handle(fragment(0, 97))
+  await nextTurn()
+  expect(plan()?.outputs).toBe(60)
+  handle({ type: 'picture-rate', pictureRate: 60 })
+  handle({ ...clock(2, 0, false), mode: 'keep' })
+  await nextTurn()
+  expect(plan()?.outputs).toBe(60)
+  handle({ type: 'picture-rate', pictureRate: rate })
+  await nextTurn()
+  expect(plan()).toMatchObject({ outputs: rate, effectivePictureRate: rate })
+  handle(clock(3, 0, false))
+  await nextTurn()
+  expect(plan()?.outputs).toBe(rate === 120 ? 60 : 30)
+  expect(mock.recheck).not.toHaveBeenCalled()
+  fail('stop')
+})
+
+it('gives a shot fewer pictures only while the computer is too slow', async () => {
+  let now = 0
+  vi.stubGlobal('performance', { now: () => now })
+  mock.open.mockImplementationOnce(async (_g: unknown, s: Window, hooks: { decision: (d: Decision) => void }) => ({
+    destroy: mock.release, pause: mock.pause, lead: mock.lead,
+    scan: async () => {
+      s.slowUntil[120] = 60_000
+      const step = checkedAt(stepAt(s.pictureRate))
+      for (const [i, at] of [0, 59_999, 60_000].entries()) {
+        const first = 24 * i, last = first + 23
+        now = at
+        hooks.decision({ first, last, reason: 'moved', shot: { frames: [first, last], verdict: 'moved', ...outputsIn(first, last, Infinity, step), step, moved: { tracks: [], lead: 0, tau: 0.02 } } })
+      }
+    },
+  }))
+  const { handle, sent } = setup(undefined, undefined, 120)
+  handle(clock(1, 0, false))
+  handle(fragment(0, 73))
+  const plans = () => sent.filter((m) => m.type === 'plans').at(-1)?.plans.map((p) => p.outputs)
+  await vi.waitFor(() => expect(plans()).toHaveLength(3))
+  expect(plans()).toEqual([59, 60, 120])
+  expect(sent.filter((m) => m.type === 'shot').map((m) => m.outputs)).toEqual([59, 60, 120])
+})
+
+it.for(['holds', 'errors'] as const)('checks retained %s in both the shot event and playback at 30 pictures a second', async (kind) => {
+  const step = stepAt(60), span = { frames: [0, 23] as [number, number], ...outputsIn(0, 23, 24, step), step }
+  const times = instantsOf(0, span.first, span.outputs, step)
+  const retained = times.flatMap((t, k) => k % 2 === 0 && !Number.isInteger(t) ? [k] : [])
+  const flags = kind === 'holds' ? retained.slice(0, 13) : []
+  const readings = times.map((t, k): Reading => Number.isInteger(t) ? [0] : [
+    [kind === 'errors' && retained.includes(k) ? 0.018 : 0, 0.3, 0, 0, 0, 0, 0],
+    flags.includes(k) ? [17, 25, 16] : 0,
+  ])
+  const moved = { tracks: [], lead: 0, tau: 0.02, held: flags.map((k) => ({ k, t: times[k]!, why: 'edge' })) }
+  mock.open.mockImplementationOnce(async (_g: unknown, _s: Window, hooks: { decision: (d: Decision) => void }) => ({
+    destroy: mock.release, pause: mock.pause, lead: mock.lead,
+    scan: async ({ first }: Group) => {
+      if (first) return
+      hooks.decision({ first: 0, last: 23, reason: 'moved', pictureRate: 30, shot: { ...span, verdict: 'moved', moved },
+        checked: { ...span, verdict: 'moved', moved: { ...moved, readings: { tau: 5, outputs: readings, changes: [] } } } })
+    },
+  }))
+  const { handle, sent } = setup(undefined, undefined, 30)
+  handle(clock(1, 0, false))
+  handle(fragment(0, 73))
+  const reason = kind === 'holds' ? '13 of its 24' : 'made up 1.80%'
+  await vi.waitFor(() => expect(sent.some((m) => m.type === 'plans')).toBe(true))
+  expect(sent.find((m) => m.type === 'shot')).toMatchObject({ converted: false, reason: expect.stringContaining(reason) })
+  expect(sent.filter((m) => m.type === 'plans').at(-1)?.plans).toEqual([])
+  handle({ ...clock(2, 0, false), mode: 'keep' })
+  await vi.waitFor(() => expect(sent.filter((m) => m.type === 'plans').at(-1)?.plans).toHaveLength(1))
+})
+
+it.for([[30, 12], [36, 14], [40, 12], [48, 13], [60, 12], [120, 12]] as const)('decides a shot for Strict, Keep and checks of one\'s own by its own readings, %i pictures a second', async ([pictures, bad]) => {
+  const { outputs } = outputsIn(0, 23, Infinity, stepAt(pictures))
+  mock.open.mockImplementationOnce(async (_g: unknown, s: Window, hooks: { decision: (d: Decision) => void }) => ({
+    destroy: mock.release, pause: mock.pause, lead: mock.lead,
+    scan: async ({ first }: Group) => {
+      if (first) return
+      const step = checkedAt(stepAt(s.pictureRate)), span = { frames: [0, 23] as [number, number], ...outputsIn(0, 23, Infinity, step), step }
+      const times = instantsOf(0, span.first, span.outputs, step)
+      // The rate shows this output of its checks, which has a defect at the edge.
+      const readings = times.map((t, k): Reading => Number.isInteger(t) ? [0] : k === bad ? [[0, 0.3, 0, 0, 0, 0, 0], [17, 25, 16]] : [[0, 0.3, 0, 0, 0, 0, 0]])
+      const moved = { tracks: [], lead: 0, tau: 0.02, held: [{ k: bad, t: times[bad]!, why: 'edge' }] }
+      hooks.decision({ first: 0, last: 23, reason: 'moved', shot: { ...span, verdict: 'moved', moved },
+        checked: { ...span, verdict: 'moved', moved: { ...moved, readings: { tau: 5, outputs: readings, changes: [] } } } })
+    },
+  }))
+  const { handle, sent } = setup(undefined, undefined, pictures)
+  handle(clock(1, 0, false))
+  handle(fragment(0, 73))
+  const held = bad * checkedAt(stepAt(pictures))[0] / stepAt(pictures)[0]
+  let epoch = 1
+  for (const [mode, plans] of [
+    ['auto', [[outputs, [held]]]], ['keep', [[outputs, []]]], [{}, [[outputs, [held]]]], [{ edgeDepth: 17 }, [[outputs, []]]], ['strict', []],
+  ] as [Clock['mode'], unknown[]][]) {
+    handle({ ...clock(++epoch, 0, false), mode })
+    await vi.waitFor(() => expect(sent.filter((m) => m.type === 'plans').at(-1)?.revision).toBe(epoch))
+    expect(sent.filter((m) => m.type === 'plans').at(-1)?.plans.map((p) => [p.outputs, p.heldOutputs]), JSON.stringify(mode)).toEqual(plans)
+  }
+})
+
+// Two costly pictures in a row, as where a new drawing has to be prepared, then three cheap ones: 31 ms for the 42 of a drawing.
+let next = 0
+const uneven = () => [14, 14, 1, 1, 1][next++ % 5]!
+it.for([
+  { why: 'a fast computer', pictures: 120, ms: () => 3, all: 960 },
+  { why: 'one that is just fast enough', pictures: 120, ms: () => 7.5, all: 960 },
+  { why: 'a stall of a fifth of a second', pictures: 120, ms: (at: number) => at > 3 && at < 3.05 ? 200 : 4, all: 960 },
+  { why: 'the same with pictures of uneven cost', pictures: 120, ms: (at: number) => at > 3 && at < 3.02 ? 200 : uneven(), all: 960 },
+  { why: '60 on a slow computer', pictures: 60, ms: () => 18, all: 480 },
+  { why: '48 on a slow computer', pictures: 48, ms: () => 23, all: 384 },
+  { why: '36 on a slow computer', pictures: 36, ms: () => 30, all: 288 },
+  { why: '30 on a slow computer', pictures: 30, ms: () => 36, all: 240 },
+] as const)('keeps the pictures a viewer asked for ($why)', async ({ pictures, ms, all }) => {
+  expect((await drawnIn(ms, pictures)).sizes).toEqual([all])
 })
 
 it('keeps a late pan on screen through a stall while filling the longer buffer', async () => {
@@ -276,43 +671,103 @@ it.for([300, 500])('plays queued pictures during a 400 ms draw stall after resiz
   client.destroy()
 })
 
-it.for([
-  { ms: 500, restart: false, large: false },
-  { ms: 1000, restart: false, large: false },
-  { ms: 1000, restart: true, large: false },
-  { ms: 500, restart: false, large: true },
-])('orders a rechecked pan before a queued shot at $ms ms, restarting: $restart, large: $large', async ({ ms, restart, large }) => {
-  if (large) mock.size = { codedWidth: 3840, codedHeight: 2160 }
+const recheckedPair = (pictures: PictureRate, first = 24, last = 215) => {
+  const step = checkedAt(stepAt(pictures))
   const checked = (a: number, b: number): Shot => {
-    const span = outputsIn(a, b, 240, [2, 5])
+    const span = outputsIn(a, b, 240, step)
     const outputs = Array.from({ length: span.outputs }, (_, i): Reading =>
       [(i + span.first) % 5 ? [0, 0.3, 0, 0, 0, 0, 0] : 0])
-    return { frames: [a, b], ...span, verdict: 'moved',
-      moved: { tracks: [], lead: 0, tau: 0.02, readings: { tau: 5, outputs, changes: [] } } }
+    return { frames: [a, b], ...span, step, verdict: 'moved',
+      moved: { tracks: [], lead: 0, tau: 0.02, readings: { tau: 5, outputs, changes: [], changes60: [] } } }
   }
-  const earlier = checked(24, 29), later = checked(30, 215)
+  const earlier = checked(first, 29), later = checked(30, last)
+  const [opening, rest] = [[first, 29], [30, last]].map(([a, b]) => outputsIn(a!, b!, 240, stepAt(pictures)))
   const pending = Promise.withResolvers<Shot>()
   mock.recheck.mockReturnValue(pending.promise)
-  mock.open.mockImplementationOnce(async (_g: unknown, s: Window, hooks: { decision: (d: Decision) => void }) => ({
+  const announce = ({ decision }: { decision: (d: Decision) => void }) => {
+    const reason = 'independent motion', share = 0.03
+    const linked = { tracks: [], lead: 0, tau: 0.02, kind: { native: true, format: 'I420', matrix: 'bt709' } as const }
+    decision({ first, last: 29, reason, deferred: { span: earlier, linked, share, reason } })
+    decision({ first: 30, last, reason: 'moved', checked: later, shot: later })
+  }
+  return { earlier, pending, opening, rest, announce }
+}
+
+it.for([
+  { rate: 120, large: false, first: 24, last: 215, time: 0.77, ms: 500, drawMs: 18, prefix: [148, 149, 150] },
+  { rate: 120, large: true, first: 24, last: 215, time: 0.77, ms: 500, drawMs: 18, prefix: [148, 149, 150] },
+  { rate: 120, large: false, first: 24, last: 30, time: 0.8, ms: 500, drawMs: 18, prefix: [148, 149, 150, 151, 152] },
+  { rate: 40, large: false, first: 18, last: 215, time: 0.42, ms: 1000, drawMs: 36, prefix: [150, 153, 156, 159, 162, 165, 168] },
+] as const)('retains the interrupted grid at $rate through drawing $last after an earlier shot slows down, large $large', async ({
+  rate, large, first, last, time, ms, drawMs, prefix,
+}) => {
+  if (large) mock.size = { codedWidth: 3840, codedHeight: 2160 }
+  let now = 0
+  vi.stubGlobal('performance', { now: () => now })
+  const { pending, earlier, announce } = recheckedPair(rate, first, last)
+  mock.open.mockImplementationOnce(async (_g: unknown, _s: Window, hooks: { decision: (d: Decision) => void }) => ({
+    destroy: mock.release, pause: mock.pause, lead: mock.lead,
+    scan: async ({ first }: Group) => { if (!first) announce(hooks) },
+  }))
+  const { handle, frames, sent, fail } = setup(undefined, undefined, rate)
+  const tick = (time: number) => handle({ ...clock(2, time), mode: 'keep', bufferMs: ms })
+  handle(clock(1, time, false))
+  handle(fragment(0, 240))
+  handle({ type: 'end' })
+  await nextTurn()
+  mock.draw.mockImplementation(async (k: number) => {
+    if (painting!.shot.frames[0] === first) now += drawMs
+    return { ...painted(k), image: { k, close: vi.fn() } }
+  })
+  mock.resume.mockImplementation((shot: PlaybackShot) => { painting!.shot = shot; return 0 })
+  const later = () => frames().filter(p => p.join.shot === 30)
+  // Compare sample instants in fifths of a source drawing across both rates.
+  const index = (p: Picture) => (p.image as unknown as { k: number }).k * 120 / (p.pictureRate ?? 60)
+  tick(time)
+  await nextTurn()
+  expect(later().map(index)).toEqual(prefix)
+  expect(mock.recheck).toHaveBeenCalledOnce()
+  pending.resolve(earlier)
+  await nextTurn()
+  expect(mock.resume).toHaveBeenCalledOnce()
+  tick(time)
+  await nextTurn()
+  tick(time + 0.13)
+  await nextTurn()
+  const pictures = later()
+  if (last === 30) expect(pictures).toHaveLength(prefix.length)
+  else expect(pictures.length).toBeGreaterThan(prefix.length)
+  expect(pictures.map(index)).toEqual(Array.from({ length: pictures.length }, (_, i) => prefix[0] + i * (120 / rate)))
+  expect(pictures.every((p, i) => !i || p.from === pictures[i - 1]!.to)).toBe(true)
+  expect(pictures.every(p => p.pictureRate === rate)).toBe(true)
+  const plans = sent.filter(m => m.type === 'plans').at(-1)!.plans
+  expect(plans.map(p => p.effectivePictureRate ?? 60)).toEqual([rate === 120 ? 60 : 30, rate])
+  fail('stop')
+})
+
+it.for([
+  { ms: 500, restart: false, large: false, pictures: 60 },
+  { ms: 500, restart: false, large: false, pictures: 40 },
+  { ms: 1000, restart: false, large: false, pictures: 60 },
+  { ms: 1000, restart: true, large: false, pictures: 60 },
+  { ms: 500, restart: false, large: true, pictures: 60 },
+] as const)('orders a rechecked pan before a queued shot at $ms ms and $pictures pictures a second, restarting: $restart, large: $large', async ({ ms, restart, large, pictures }) => {
+  if (large) mock.size = { codedWidth: 3840, codedHeight: 2160 }
+  const { earlier, pending, opening, rest, announce } = recheckedPair(pictures)
+  mock.open.mockImplementationOnce(async (_g: unknown, _s: Window, hooks: { decision: (d: Decision) => void }) => ({
     destroy: mock.release, pause: mock.pause, lead: mock.lead,
     scan: async (group: Group) => {
       if (group.first) return
-      const reason = 'independent motion', share = 0.03
-      const linked = { tracks: [], lead: 0, tau: 0.02, kind: { native: true, format: 'I420', matrix: 'bt709' } as const }
-      hooks.decision({ first: 24, last: 29, reason, deferred: { span: earlier, linked, share, reason } })
-      hooks.decision({ first: 30, last: 215, reason: 'moved', checked: later, shot: later })
-      mock.draw.mockImplementation(async (k: number) => {
-        const shot = k < later.first ? earlier : later
-        return { ...displayInterval(s, k, shot.first, shot.outputs, new Set()), image: { k, close: vi.fn() } }
-      })
+      announce(hooks)
+      mock.draw.mockImplementation(async (k: number) => ({ ...painted(k), image: { k, close: vi.fn() } }))
     },
   }))
-  const { client, shown, tick } = await playback(0, 1, 300)
+  const { client, shown, tick } = await playback(0, 1, 300, false, pictures)
   await tick(80, 120)
   client.setMode('keep')
   client.setBufferMs(ms)
   for (let i = 81; i <= 102; i++) await tick(i, 120)
-  expect(mock.draw.mock.calls[0]![0]).toBe(later.first)
+  expect(mock.draw.mock.calls[0]![0]).toBe(rest!.first)
   expect(client.stats().queued).toBeGreaterThan(0)
   const prepared = mock.draw.mock.results.slice(client.stats().received)
   expect(prepared).toHaveLength(large ? 5 : 0)
@@ -324,8 +779,8 @@ it.for([
   const discarded = restart ? client.stats().queued : 0
   if (restart) client.setMode({ independentPercent: 4 })
   for (let i = 103; i <= 1080; i++) await tick(i, 120)
-  const total = earlier.outputs + later.outputs
-  expect(shown).toEqual(Array.from({ length: total }, (_, k) => earlier.first + k))
+  const total = opening!.outputs + rest!.outputs
+  expect(shown).toEqual(Array.from({ length: total }, (_, k) => opening!.first + k))
   expect(client.stats()).toMatchObject({ received: total + discarded, expired: 0, discarded })
   // The worker closes and redraws only the unsent part of the later pan.
   for (const { value } of prepared) expect((await value).image.close).toHaveBeenCalledOnce()
@@ -946,14 +1401,15 @@ it('closes an image that finished drawing after a seek and silences late errors 
 
 const REFUSED = 'The player could not verify the pictures needed for this shot.'
 
-const planCores = (speed: number | undefined, delay: boolean, begin: number) => {
+const planCores = (speed: number | undefined, delay: boolean, begin: number, pictures?: PictureRate) => {
   const ready = Promise.withResolvers<void>()
   const add = (index: number, dx: number | undefined): Decision => {
     const p = pieceAt(begin, index, begin + 79, 'cut', 40, 8)!
     const [first, last] = p.core
     const frames = p.frames[1] - p.frames[0] + 1
     const matrices = Float64Array.from(Array.from({ length: frames }, (_, n) => [1, 0, -(dx ?? 0) * n, 0, 1, -3 * n, 0, 0, 1]).flat())
-    const shot: Shot = { frames: p.frames, verdict: 'moved', ...outputSpan(p.frames, 0, false), moved: {
+    const step = checkedAt(stepAt(pictures ?? 60))
+    const shot: Shot = { frames: p.frames, verdict: 'moved', ...outputSpan(p.frames, 0, false, step), step, moved: {
       tracks: [{ frames, matrices, support: 0.9, size: [270, 480], model: 'translation' }], lead: 0, tau: 0.02,
     } }
     return { first, last, piece: { ...p, shotStart: begin / 24 }, shot: dx === undefined ? undefined : shot,
@@ -971,11 +1427,11 @@ const planCores = (speed: number | undefined, delay: boolean, begin: number) => 
   return ready
 }
 
-const twoCores = async (speed: number | undefined, delay: boolean, begin = 0) => {
-  const ready = planCores(speed, delay, begin)
-  const r = setup()
+const twoCores = async (speed: number | undefined, delay: boolean, begin = 0, pictures?: PictureRate) => {
+  const ready = planCores(speed, delay, begin, pictures)
+  const r = setup(undefined, undefined, pictures)
   const tick = (t: number, epoch = 1, pieces = true) => r.handle({ ...clock(epoch, t), pieces, joined: begin, bufferMs: 300 })
-  tick(1.5)
+  tick(1.5 + begin / 24)
   r.handle(fragment(0, 169))
   const last = () => r.sent.filter((m) => m.type === 'plans').at(-1)
   await vi.waitFor(() => expect(last()?.decisions).toHaveLength(delay ? 1 : 2))
@@ -1124,6 +1580,65 @@ it.for([true, false])('keeps the source at a two-pixel disagreement, delayed %s'
   r.tick(1.5, 3, true)
   await vi.waitFor(() => expect(r.last()?.plans.map((p) => p.heldOutputs)).toEqual([[97, 98], [0, 2]]))
   expect(mock.draw.mock.calls.some(([k]) => k === 97 || k === 98)).toBe(false)
+  r.fail('stop')
+})
+
+it.for([[30, 50, 50, 2], [36, 60, 60, 3], [40, 66, 67, 4], [48, 79, 80, 4], [60, 99, 100, 5], [120, 198, 200, 10]] as const)(
+  'counts the pictures of each section at %i a second, and keeps up to two drawings of them ready', async ([pictures, left, right, most]) => {
+  mock.draw.mockImplementation(async (k: number) => ({ ...painted(k), image: { close: vi.fn() } }))
+  const r = await twoCores(1.25, false, 0, pictures)
+  await nextTurn()
+  expect(r.sent.filter((m) => m.type === 'shot').map((m) => [m.outputs, m.piece?.index])).toEqual([[left, 0], [right, 1]])
+  expect(r.last()?.plans.map((p) => [p.outputs, p.heldOutputs])).toEqual([[left, []], [right, []]])
+  // Playback is at 1.5 s, where the first section still has pictures. The page gets those of 300 ms.
+  const sent = r.frames().at(-1)!
+  expect(sent.from).toBeLessThanOrEqual(1.8)
+  expect(sent.to).toBeGreaterThan(1.8 - 1 / 24)
+  const ready = (await Promise.all(mock.draw.mock.results.map((x) => x.value))).filter((p) => p.from > sent.from)
+  expect(ready).toHaveLength(most)
+  r.fail('stop')
+})
+
+// The pictures of the last drawing before the join, and those on either side of it that are not a whole drawing. 70 and 85 would
+// be one at 60 pictures a second.
+it.for([
+  { pictures: 36, begin: 8, last: [70, 71], left: [70, 71], right: [], whole: 72 },
+  { pictures: 36, begin: 1, last: [60], left: [], right: [0, 1], whole: 63 },
+  { pictures: 48, begin: 4, last: [85, 86], left: [85], right: [0], whole: 88 },
+  { pictures: 120, begin: 0, last: [193, 194, 195, 196, 197], left: [193, 194, 196, 197], right: [0, 1, 3, 4], whole: 200 },
+].flatMap((x) => [{ ...x, delay: true }, { ...x, delay: false }]))(
+  'waits for the later section with every picture of a drawing, and holds those between drawings at a bad join, at $pictures a second from drawing $begin, delayed $delay', async ({ pictures, begin, last, left, right, whole, delay }) => {
+  const step = stepAt(pictures as PictureRate), first = last.at(-1)! + 1
+  const good = await twoCores(1.25, delay, begin, pictures as PictureRate)
+  if (delay) {
+    await vi.waitFor(() => expect(mock.draw).toHaveBeenCalledWith(last[0]! - 1, 'bt709'))
+    expect(good.last()?.plans[0]?.heldOutputs).toEqual(last.map((k) => k - outputSpan([begin, begin + 39], 0, false, step).first))
+    expect(mock.draw.mock.calls.some(([k]) => k >= last[0]!)).toBe(false)
+    good.ready.resolve()
+  }
+  await vi.waitFor(() => expect(mock.draw).toHaveBeenCalledWith(first + 4, 'bt709'))
+  expect(good.last()?.plans.map((p) => [p.piece, p.heldOutputs])).toEqual([[0, []], [1, []]])
+  expect(mock.draw.mock.calls.map(([k]) => k)).toEqual(expect.arrayContaining([...last, first, first + 1, first + 2]))
+  good.fail('stop')
+  mock.draw.mockClear()
+  mock.begin.mockClear()
+  mock.draw.mockImplementation(async (k: number) => ({
+    from: k / pictures, to: (k + 1) / pictures, at: k / pictures, until: (k + 1.75) / pictures, notBefore: 0, image: { close: vi.fn() },
+  }))
+  const bad = await twoCores(5, delay, begin, pictures as PictureRate)
+  bad.ready.resolve()
+  await vi.waitFor(() => expect(mock.begin).toHaveBeenCalledTimes(2))
+  const next = mock.begin.mock.calls[1]![1] as Shot, from = mock.begin.mock.calls[0]![1].first
+  await vi.waitFor(() => expect(mock.draw).toHaveBeenCalledWith(whole, 'bt709'))
+  expect(bad.last()?.plans.map((p) => p.heldOutputs)).toEqual([left.map((k) => k - from), right])
+  expect([next.first, next.moved?.held?.map((v) => v.t)]).toEqual([first, right.map((i) => (first + i) * step[0] / step[1] - 32 - begin)])
+  // Once more, with both sections known from the start. The picture before the held ones is gone when their time begins.
+  mock.draw.mockClear()
+  bad.tick(1.5 + begin / 24, 2)
+  await vi.waitFor(() => expect(mock.draw).toHaveBeenCalledWith(whole, 'bt709'))
+  expect(last.filter((k) => mock.draw.mock.calls.some(([drawn]) => drawn === k))).toEqual(last.filter((k) => !left.includes(k)))
+  const before = bad.frames().find((p) => p.epoch === 2 && Math.round(p.from * pictures) === last[0]! - 1)!
+  expect(before.until === before.to).toBe(left.includes(last[0]!))
 })
 
 it.for([true, false])('keeps the whole instant at a disputed join following an odd start, delayed %s', async (delay) => {
@@ -1880,8 +2395,20 @@ it.for([
   { why: 'short tail', from: 0.57, at: 0.72, ms: 500, want: 50 },
   { why: 'outside the entry window', from: 0.41, at: 0.56, ms: 1000, want: 40, rate: 0.5 },
   { why: 'later seek', from: 0.41, at: 0.56, ms: 500, want: 40, seek: true },
-])('chooses a reachable whole drawing after late approval ($why)', async ({ from, at, ms, want, rate = 1, seek }) => {
-  const { handle, frames } = setup()
+  // The extra cycle is two drawings at 36, 48 and 120 too. At 30 every fourth drawing has an output, at 40 every third.
+  { why: 'extra reserve at 120', from: 0.41, at: 0.56, ms: 500, want: 85, pictures: 120 as const },
+  { why: 'default buffer at 120', from: 0.41, at: 0.56, ms: 300, want: 75, pictures: 120 as const },
+  { why: 'extra reserve at 48', from: 0.41, at: 0.56, ms: 500, want: 36, pictures: 48 as const },
+  { why: 'default buffer at 48', from: 0.41, at: 0.56, ms: 300, want: 32, pictures: 48 as const },
+  { why: 'extra reserve at 40', from: 0.41, at: 0.54, ms: 500, want: 30, pictures: 40 as const },
+  { why: 'default buffer at 40', from: 0.41, at: 0.54, ms: 300, want: 25, pictures: 40 as const },
+  { why: 'extra reserve at 36', from: 0.41, at: 0.56, ms: 500, want: 27, pictures: 36 as const },
+  { why: 'default buffer at 36', from: 0.41, at: 0.56, ms: 300, want: 24, pictures: 36 as const },
+  { why: 'extra reserve at 30', from: 0.41, at: 0.56, ms: 500, want: 25, pictures: 30 as const },
+  { why: 'default buffer at 30', from: 0.41, at: 0.56, ms: 300, want: 20, pictures: 30 as const },
+])('chooses a reachable whole drawing after late approval ($why)', async ({ from, at, ms, want, rate = 1, seek, pictures = 60 }) => {
+  if (pictures !== 60) mock.draw.mockImplementation(async (k: number) => ({ from: k / pictures, to: (k + 1) / pictures, notBefore: 0, image: { close: vi.fn() } }))
+  const { handle, frames } = setup(undefined, undefined, pictures as PictureRate)
   const ready = Promise.withResolvers<void>()
   mock.prime.mockReturnValueOnce(ready.promise)
   const tick = (time: number) => handle({ ...clock(2, time), bufferMs: ms, rate })
@@ -1897,7 +2424,7 @@ it.for([
   ready.resolve()
   await vi.waitFor(() => expect(frames().length).toBeGreaterThan(0))
   expect(mock.draw.mock.calls[0]![0]).toBe(want)
-  expect(frames()[0]!.join.pts).toBeCloseTo(want / 60)
+  expect(frames()[0]!.join.pts).toBeCloseTo(want / pictures)
 })
 
 // A recheck after a switch to Keep is a first approval. While its pan plays, it gets the same
@@ -2202,7 +2729,7 @@ it('reports the active limit separately from Auto, including shots without frame
   expect(sent.filter((m) => m.type === 'shot').map((m) => m.converted)).toEqual([false, false])
 })
 
-const skippedMotion = (complete = true, scanning?: Promise<void>) => {
+const skippedMotion = (complete = true, scanning?: Promise<void>, pts = start.pts) => {
   const span = { frames: [0, 23] as [number, number], first: 0, outputs: 59 }
   const reason = 'layers are switched off: 2.91% of the frame moves on a track of its own over one moving track'
   const share = 0.0291
@@ -2220,7 +2747,7 @@ const skippedMotion = (complete = true, scanning?: Promise<void>) => {
   const checked = { ...span, verdict: 'repeat', autoRefusal: reason, independentShare: share,
     tried: { tracks: [], lead: 0, tau: 0.02, readings: { tau: 5, outputs, changes: [] } } }
   mock.recheck.mockResolvedValue(checked)
-  const { handle, sent } = setup()
+  const { handle, sent } = setup(pts)
   const latest = () => sent.filter((m) => m.type === 'plans').at(-1)
   handle(clock(1, 0.1, false))
   handle(fragment(0, complete ? 24 : 73))
@@ -2271,6 +2798,42 @@ it('discards stale checks and tries a refused read at most once per uninterrupte
   handle({ ...clock(5, 0, false), mode: 'keep' })
   await vi.waitFor(() => expect(latest()?.plans).toHaveLength(1))
   expect(mock.recheck).toHaveBeenCalledTimes(3)
+})
+
+it('keeps the completed recheck reason through rate changes, and retries after a seek', async () => {
+  const { handle, latest } = skippedMotion(true, undefined, -9)
+  await nextTurn()
+  mock.recheck.mockResolvedValueOnce(undefined)
+  handle({ ...clock(2, 0, false), mode: 'keep' })
+  await nextTurn()
+  const reason = () => latest()?.decisions[0]?.reason
+  expect(reason()).toBe('incomplete motion check')
+  for (const pictureRate of [30, 60] as const) {
+    handle({ type: 'picture-rate', pictureRate })
+    await nextTurn()
+    expect(reason()).toBe('incomplete motion check')
+    expect(mock.recheck).toHaveBeenCalledOnce()
+  }
+  handle({ ...clock(3, 0, false), mode: 'keep' })
+  await nextTurn()
+  expect(mock.recheck).toHaveBeenCalledTimes(2)
+  expect(latest()?.plans).toHaveLength(1)
+})
+
+it('keeps an in-flight recheck pending through a compatible rate change', async () => {
+  const { handle, latest, checked } = skippedMotion(true, undefined, -9)
+  await nextTurn()
+  const pending = Promise.withResolvers<typeof checked>()
+  mock.recheck.mockReturnValueOnce(pending.promise)
+  handle({ ...clock(2, 0, false), mode: 'keep' })
+  await nextTurn()
+  handle({ type: 'picture-rate', pictureRate: 30 })
+  await nextTurn()
+  expect(latest()?.decisions[0]?.reason).toBe('checking buffered pictures')
+  pending.resolve(checked)
+  await nextTurn()
+  expect(mock.recheck).toHaveBeenCalledOnce()
+  expect(latest()?.plans[0]).toMatchObject({ effectivePictureRate: 30, outputs: 30 })
 })
 
 it('does not reopen an ended or expired shot or gate on an inexact replacement device', async () => {

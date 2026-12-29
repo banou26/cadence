@@ -46,7 +46,7 @@ import { engine, engineBytes, LAYERS } from '../render/index.ts'
 import { curveOf, readingOf, sample } from '../record/track.ts'
 import { nearest } from '../record/timeline.ts'
 import { cardBytes, countsOf, gateOn, MOST_OUTPUTS, ownOf } from './card.ts'
-import { callsOf } from './drag.ts'
+import { callsOf, spreadOf, standardCalls } from './drag.ts'
 import { movingOf } from './follows.ts'
 import { carries, othersOf } from './holds.ts'
 import { BORDER, gateOf, REFERENCE } from './moved.ts'
@@ -59,7 +59,7 @@ export const RANGE = 8
 /** The shot as the gate judges it: every track (the lead and every other moving one are read), the lead's index, tau,
  * the shot's frames and the instants of its outputs in order (shot-local times, whole ones and those past the ends
  * too: every output's place k counts), the blocks near a graphic to keep in place, and `carry` (src/gate/follows.ts). */
-export type MovedShot = { tracks: Track[], lead: number, tau: number, count: number, instants: readonly number[], zone?: Uint32Array, carry?: number }
+export type MovedShot = { tracks: Track[], lead: number, tau: number, count: number, instants: readonly number[], firstOutput?: number, zone?: Uint32Array, carry?: number }
 
 /** The engine's store as a provider fills it: frame n into layer n mod LAYERS, from host bytes (`put`) or from a buffer
  * on this device (`putFromCard`, with the conversion in the same submission when supplied). */
@@ -202,7 +202,7 @@ export const kindOf = (shot: MovedShot) => {
 export const attemptBytes = (d: Pick<Device, 'g' | 'source'>, shot: MovedShot, opt: Pick<Options, 'slots' | 'card' | 'fill'> = {}) => {
   const k = kindOf(shot)
   const engine = engineBytes(d.source, opt.slots)
-  const card = cardBytes({ timestamps: d.g.timestamps, readingsOnly: opt.card?.readingsOnly, moving: k.moving, seam: opt.fill === 'own', ...(k.proofs && opt.card?.proofs !== false && { proof: { tab: d.source === 'tab', others: k.others } }) })
+  const card = cardBytes({ timestamps: d.g.timestamps, readingsOnly: opt.card?.readingsOnly, moving: k.moving, spread: spreadOf(shot.instants), seam: opt.fill === 'own', ...(k.proofs && opt.card?.proofs !== false && { proof: { tab: d.source === 'tab', others: k.others } }) })
   return { bytes: engine + card, engineBytes: engine, cardBytes: card }
 }
 
@@ -260,7 +260,8 @@ export const attempt = async (d: Device, shot: MovedShot, frames: Frames, opt: O
     }
     const ns = instants.map((t) => nearest(t, count))
     // the outputs a dragged call closes at (ev:561-562): each must come back with its pair, and no other
-    const closing = new Set(callsOf(ns))
+    const spread = spreadOf(instants), closing = new Set(callsOf(ns, spread))
+    const standard = spread === 2 && shot.firstOutput !== undefined ? standardCalls(ns, shot.firstOutput) : undefined
     const g: Shot = { tracks: shot.tracks, count, carry: shot.carry }
     // the rules: `s` stops (the reference's verdict), `all` takes every row when nothing stops
     const policy = opt.policy
@@ -279,7 +280,7 @@ export const attempt = async (d: Device, shot: MovedShot, frames: Frames, opt: O
       e = await make.engine(d.g, d.source, d.table, opt.slots)
       if (d.source === 'tab') e.setColour(d.repair)
       card = await make.card(d.g, e, {
-        costs: opt.costs, submitMs: opt.submitMs, seam: moved.measureEdge ? opt.seam ?? 'full' : undefined,
+        costs: opt.costs, submitMs: opt.submitMs, spread, standardCalls: standard, seam: moved.measureEdge ? opt.seam ?? 'full' : undefined,
         band: opt.card?.band, proofs: opt.card?.proofs, readingsOnly: opt.card?.readingsOnly, byStrength: opt.card?.byStrength, repair: d.repair, sourceSize: d.sourceSize,
         pace: async () => {
           ask()
@@ -343,11 +344,12 @@ export const attempt = async (d: Device, shot: MovedShot, frames: Frames, opt: O
           // The card returns the first part of its offer. Use the same position
           // for the instant, the motion pair and the compact record.
           const j = scored.length, t = instants[j]!, whole = t === Math.floor(t)
-          const fault = closing.has(j) && !r.drag ? `gate: output ${j} (t ${t}): a dragged call closes there and the card gave no pair; it is never judged as (0, 0)`
-            : !closing.has(j) && r.drag ? `gate: output ${j} (t ${t}): the card gave a dragged pair where no call closes`
+          const primary = closing.has(j), expected = primary || standard?.has(j)
+          const fault = expected && !r.drag ? `gate: output ${j} (t ${t}): a dragged call closes there and the card gave no pair; it is never judged as (0, 0)`
+            : !expected && r.drag ? `gate: output ${j} (t ${t}): the card gave a dragged pair where no call closes`
             : holds && whole && (r.doubtMost ?? 0) > BORDER ? `a moving picture torn at its edge: ${r.doubtMost} pixels that no other frame shows, in one window of a whole instant, over ${BORDER}` : undefined
           if (fault !== undefined && !holds) throw new Error(fault)
-          const output = { k: j, t, n: ns[j]!, read: r, ...(r.drag && { drag: r.drag }), ...(fault !== undefined && { fault }) }
+          const output = { k: j, t, n: ns[j]!, read: r, ...(primary && r.drag && { drag: r.drag }), ...(fault !== undefined && { fault }) }
           scored.push(output)
           rowOf.push(whole ? undefined : rows++)
           fed.push(inputOf(output, moved.measureEdge))

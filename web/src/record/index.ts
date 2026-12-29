@@ -7,7 +7,7 @@ import type { Fraction } from './timeline.ts'
 import type { Track } from './track.ts'
 
 import { callsOf } from '../gate/drag.ts'
-import { nearest, timeOf } from './timeline.ts'
+import { nearest, STEP } from './timeline.ts'
 
 export type { Track } from './track.ts'
 
@@ -28,6 +28,9 @@ export type Reading = readonly [counts: readonly number[] | 0, bare?: readonly [
  * in order, and each change of source frame [m, judged, taken back] (decide reads it at the output its call closes on). */
 export type Readings = {
   tau: number | null, outputs: readonly Reading[], changes: readonly (readonly [number, number, number])[]
+  /** The 60 fps changes measured on even movie poses when checking 120.
+   * Absence means no fallback was measured. A verified list can be empty. */
+  changes60?: readonly (readonly [number, number, number])[]
   /** Only the tab can have a faulty pair or have measured just the mismatch. */
   faults?: readonly (readonly [number, string])[]
   seam?: 'unsearched'
@@ -42,6 +45,8 @@ export type Shot = {
   /** the global index of the shot's first output and how many it has (`outputsIn`) */
   first: number
   outputs: number
+  /** the drawings from one output to the next: two fifths, for 60 pictures a second, where it is absent */
+  step?: Fraction
   /** what the gate decided: only 'moved' is converted, anything else is shown at source timing */
   verdict: Verdict
   /** the stage or the reason that ended the shot, in the reference's words */
@@ -105,12 +110,11 @@ export const inputsOf = (r: Readings, instants: readonly number[], count: number
 /** A shot's first output and count in a range of `frames` frames, as the timeline gives them whatever the other shots
  * are: the outputs whose nearest frame is in it (render.nearest), and in the shot that ends the range every one before
  * its end (episode._instants). */
-export const outputsIn = (a: number, b: number, frames: number, step: Fraction) => {
+export const outputsIn = (a: number, b: number, frames: number, step: Fraction = STEP) => {
   const [p, q] = step
-  const before = (t: number, n: number) => Math.floor(t + 0.5) < n
-  let k = Math.max(0, Math.floor(((a - 0.5) * q) / p) - 2)
-  while (before(timeOf(k, step), a)) k++
-  let end = k
-  while (timeOf(end, step) < b + 1 && (b === frames - 1 || before(timeOf(end, step), b + 1))) end++
-  return { first: k, outputs: end - k }
+  // The midpoint belongs to the next drawing. At the end of the movie
+  // the last one also owns every output before the next whole instant.
+  const first = Math.max(0, Math.ceil((2 * a - 1) * q / (2 * p)))
+  const end = Math.ceil((2 * b + (b === frames - 1 ? 2 : 1)) * q / (2 * p))
+  return { first, outputs: end - first }
 }

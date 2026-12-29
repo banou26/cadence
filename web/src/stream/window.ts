@@ -3,7 +3,7 @@ import type { BufferedEnd } from './messages.ts'
 import type { Sample, VideoTrack } from './mp4.ts'
 import type { PlaybackShot } from './selection.ts'
 
-import { FILM_PERIODS } from '../record/timeline.ts'
+import { FILM_PERIODS, STEP, type Fraction, type PictureRate } from '../record/timeline.ts'
 import { LEAD } from '../source/decode.ts'
 import { displaySize, largePicture } from '../source/size.ts'
 
@@ -17,6 +17,8 @@ export type Group = {
 export type Window = {
   track: VideoTrack, groups: Group[], pending: Sample[], bytes: number, next: number,
   origin?: number, zero?: number, offset?: number, steps: number[], complete: boolean, fromStart: boolean,
+  /** The request for new checks. Drawing 120 and drawing 40 have separate one-minute backoffs. */
+  pictureRate: PictureRate, slowUntil: Partial<Record<40 | 120, number>>,
   planes?: Feed['planes'],
 }
 
@@ -31,8 +33,14 @@ const KEEP = 24 * 90
 const PERIODS = [...FILM_PERIODS, 1 / 24]
 
 /** Start a new window. A random access point reached by seeking need not start a new shot. */
-export const windowOf = (track: VideoTrack, from: number, zero?: number): Window =>
-  ({ track, zero, groups: [], pending: [], bytes: 0, next: 0, steps: [...PERIODS], complete: false, fromStart: from === 0 })
+export const windowOf = (track: VideoTrack, from: number, zero?: number, rate: PictureRate = 60): Window =>
+  ({ track, zero, groups: [], pending: [], bytes: 0, next: 0, steps: [...PERIODS], complete: false, fromStart: from === 0, pictureRate: rate, slowUntil: {} })
+
+/** Use the lower rate only for the grid whose drawing fell behind. */
+export const rateNow = (s: Window, rate = s.pictureRate): PictureRate => {
+  const slow = (rate === 40 || rate === 120) && s.slowUntil[rate]
+  return slow && performance.now() < slow ? rate === 40 ? 30 : 60 : rate
+}
 
 /** Sorted times that all sit on one frame grid from `origin`, each on a later slot than the one before. */
 const holed = (times: number[], origin: number, step: number, tolerance: number) => {
@@ -274,14 +282,17 @@ export const frameOffset = (s: Window) => {
 
 /** Centre each output on its sample time. When the nearest drawing changes, use the browser's actual
  * presentation timestamp as the boundary so an output never covers another drawing or a cut. `at` and `until` are its
- * even place without that boundary: a 60th of a second after the output before it, and until 0.3 of a drawing after the
- * next one is due. */
-export const intervalOf = (s: Window, k: number) => {
+ * even place without that boundary: one picture after the output before it, and until half a picture and a tenth of a drawing
+ * after the next one is due. */
+export const intervalOf = (s: Window, k: number, [half, middle]: Fraction = STEP) => {
   if (k < 0) return
+  // In parts of a drawing, tenths at 60 pictures a second, an output reaches `half` to either side of its instant, and the next
+  // one is twice as far.
+  const apart = 2 * half, parts = 2 * middle, tenth = middle / 5
   const offset = frameOffset(s)
   const stop = offset + s.next
-  if (4 * k >= stop * 10) return
-  const nearest = Math.floor((4 * k + 5) / 10)
+  if (apart * k >= stop * parts) return
+  const nearest = Math.floor((apart * k + middle) / parts)
   const absolute = s.complete ? Math.min(stop - 1, nearest) : nearest
   const frame = absolute - offset
   const t = timeAt(s, frame)
@@ -290,31 +301,32 @@ export const intervalOf = (s: Window, k: number) => {
   // The movie has no preceding half-frame, and all outputs past its last knot use the final drawing.
   // Give each measured output a slot inside that drawing, including any final hold.
   if (absolute === 0 || (s.complete && absolute === stop - 1)) {
-    const first = Math.max(0, Math.ceil((10 * absolute - 5) / 4))
-    const last = Math.ceil((10 * (absolute + 1) - (s.complete && absolute === stop - 1 ? 0 : 5)) / 4)
+    const first = Math.max(0, Math.ceil((parts * absolute - middle) / apart))
+    const last = Math.ceil((parts * (absolute + 1) - (s.complete && absolute === stop - 1 ? 0 : middle)) / apart)
     const at = (i: number) => i === last ? end : t + (i - first) / (last - first) * (end - t)
-    return { from: at(k), to: at(k + 1), frame, at: at(k), until: at(k + 1) + 0.3 * (end - t) }
+    return { from: at(k), to: at(k + 1), frame, at: at(k), until: at(k + 1) + (half + tenth) / parts * (end - t) }
   }
-  const centre = 4 * k + 5 - 10 * absolute
-  const beside = (tenths: number) => t + (centre + tenths) / 10 * (end - t)
-  const at = beside(-2)
-  return { from: centre < 4 ? t : at, to: centre >= 6 ? end : beside(2), frame, at, until: beside(5) }
+  const centre = apart * k + middle - parts * absolute
+  const beside = (by: number) => t + (centre + by) / parts * (end - t)
+  const at = beside(-half)
+  return { from: centre < apart ? t : at, to: centre >= parts - apart ? end : beside(half), frame, at, until: beside(apart + tenth) }
 }
 
-/** A drawing has two or three outputs. Shown only inside their own drawing, up to every fifth of them found no refresh
- * of a 60 Hz display. So between checked neighbours a picture keeps its even place, also across drawings. Beside a hold,
+/** At 60 pictures a second a drawing has two or three. Shown only inside their own drawing, up to every fifth of them found no
+ * refresh of a 60 Hz display. So between checked neighbours a picture keeps its even place, also across drawings. Beside a hold,
  * a gap or a cut it keeps to its own interval, and an on-canvas hold gets exactly its source slot. */
 export const displayInterval = (s: Window, k: number, first: number, count: number, held: ReadonlySet<number>,
-  sourceHolds?: ReadonlySet<number>, links?: Pick<PlaybackShot, 'continuation' | 'continues'>) => {
+  sourceHolds?: ReadonlySet<number>, links?: Pick<PlaybackShot, 'step' | 'continuation' | 'continues'>) => {
   const i = k - first
   if (i < 0 || i >= count) return
   const sourceOnly = held.has(i)
   if (sourceOnly && !sourceHolds?.has(i)) return
-  const slot = intervalOf(s, k)
+  const intervalAt = (j: number) => intervalOf(s, j, links?.step)
+  const slot = intervalAt(k)
   if (!slot) return
   const { from, to, frame } = slot
   const before = !sourceOnly && (i > 0 ? !held.has(i - 1) : !!links?.continuation)
-  const after = !sourceOnly && (i + 1 < count ? !held.has(i + 1) : !!links?.continues)
+  const after = !sourceOnly && (i + 1 < count ? !held.has(i + 1) : links?.continues !== undefined)
   // A source copy keeps the overlay continuous. Its ending still has to be
   // respected when the media clock repeats or the copy fails to arrive.
   let start = 0, afterHold = 0
@@ -323,12 +335,13 @@ export const displayInterval = (s: Window, k: number, first: number, count: numb
     afterHold = Math.max(afterHold, h + 1)
     if (!sourceHolds?.has(h)) start = h + 1
   }
-  const clear = intervalOf(s, first + start)
-  const resume = afterHold === start ? clear : intervalOf(s, first + afterHold)
+  const clear = intervalAt(first + start)
+  const resume = afterHold === start ? clear : intervalAt(first + afterHold)
   if (!clear || !resume) return
   const prior = start === 0 ? links?.continuation : undefined
-  // Only the outputs of a film's last drawing are so short that a late picture could outlast the next one.
-  const until = after ? Math.min(slot.until, intervalOf(s, k + 1)?.to ?? to) : to
+  // Only in a film's last drawing, and at 48 pictures a second in its first, are the outputs so short that a late one could
+  // outlast the next.
+  const until = !after ? to : i + 1 < count ? Math.min(slot.until, intervalAt(k + 1)?.to ?? to) : links!.continues!
   return { from, to, frame, at: before ? slot.at : from, until, notBefore: prior?.notBefore ?? clear.from, sourceOnly,
     holdEnd: afterHold === start ? prior?.holdEnd : resume.from }
 }
@@ -336,14 +349,15 @@ export const displayInterval = (s: Window, k: number, first: number, count: numb
 /** A checked join is an ordinary drawing boundary, so the pictures on both sides keep their even places. The overlay
  * is open there, so it also shows the source copies that the right section begins with. */
 export const connectDisplay = (s: Window, left: PlaybackShot, right: PlaybackShot) => {
-  if (left.first + left.outputs !== right.first) return
   const held = new Set(left.moved?.held?.map((h) => h.k))
   if (held.has(left.outputs - 1)) return
-  const tail = displayInterval(s, right.first - 1, left.first, left.outputs, held, left.sourceHolds, left)
-  if (!tail || tail.to !== intervalOf(s, right.first)?.from) return
+  const tail = displayInterval(s, left.first + left.outputs - 1, left.first, left.outputs, held, left.sourceHolds, left)
+  const head = intervalOf(s, right.first, right.step)
+  if (!tail || tail.to !== head?.from) return
   right.continuation = { notBefore: tail.notBefore, holdEnd: tail.holdEnd }
   let copies = 0
   while (right.moved?.held?.[copies]?.k === copies) copies++
   if (copies) right.sourceHolds = new Set([...Array(copies).keys(), ...right.sourceHolds ?? []])
-  else left.continues = true
+  // At another rate its first picture can be due later than the next one of the left section would be.
+  else left.continues = Math.min(intervalOf(s, right.first - 1, right.step)!.until, head.to)
 }

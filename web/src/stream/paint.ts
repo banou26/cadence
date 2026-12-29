@@ -7,7 +7,7 @@ import type { PlaybackShot } from './selection.ts'
 
 import { onSubmittedWorkDone } from '@banou/ponyfill/webgpu'
 import { largePicture, REFERENCE, type Size } from '../source/size.ts'
-import { nearest, timeOf } from '../record/timeline.ts'
+import { nearest, STEP, timeOf } from '../record/timeline.ts'
 import { FAR, keptOf, planOf, shotOf, sourcePlan } from '../render/host.ts'
 import { directDrawer, displayEngine } from '../render/index.ts'
 import { frameSource } from '../source/index.ts'
@@ -31,10 +31,11 @@ export const firstReusable = (store: Int32Array, through: number) => {
   return first === 0 ? 0 : first + FAR
 }
 
-/** Draw checked poses and unmodified source drawings without touching the video's clock or audio. */
-export const paintOn = async (g: Gpu, size: Size = REFERENCE, spawn?: () => Worker, simd = false) => {
+/** Draw checked poses and unmodified source drawings without touching the video's clock or audio. `fast` is for 120 pictures a
+ * second: a card shared with other work can take longer to answer than a picture lasts, so the five of a drawing go to it at once. */
+export const paintOn = async (g: Gpu, size: Size = REFERENCE, spawn?: () => Worker, simd = false, fast = false) => {
   const large = largePicture(size)
-  const surfaces = Array.from({ length: large ? 2 : 1 }, () => new OffscreenCanvas(size.width, size.height))
+  const surfaces = Array.from({ length: fast ? 5 : large ? 2 : 1 }, () => new OffscreenCanvas(size.width, size.height))
   const [drawers, e] = await Promise.all([
     Promise.all(surfaces.map((surface) => directDrawer(g, surface, size))),
     displayEngine(g, size),
@@ -75,13 +76,16 @@ export const paintOn = async (g: Gpu, size: Size = REFERENCE, spawn?: () => Work
     src = read
     let through = -1, prepared = -1, previous = -1
     type Rendered = { unmoved: boolean } | { error: unknown }
-    let pending: { k: number, colour: DisplayColour, slot: number, ready: Promise<Rendered> } | undefined
+    // The next outputs in order, already with the card, each on a canvas of its own.
+    let pending: { k: number, colour: DisplayColour, ready: Promise<Rendered> }[] = []
     // The texture ring keeps its original numbering. Only the track and the compressed
     // window change origin. Adjacent cores share enough verified pictures for the full lookback.
+    let firstSlot: number | undefined
     const follow = (next: PlaybackShot) => {
       const [a, end] = next.frames
-      if (!pieces || pixels || read !== src || !read.slide || !next.moved ||
-        next.first !== shot.first + shot.outputs || a <= shot.frames[0] || a > origin + through) return false
+      if (!pieces || pixels || read !== src || !read.slide || !next.moved || a <= shot.frames[0] || a > origin + through) return false
+      const last = Math.floor(timeOf(shot.first + shot.outputs - 1, shot.step) + 0.5)
+      if (Math.floor(timeOf(next.first, next.step) + 0.5) !== last + 1) return false
       const more = feedOf(s, a, end, true)
       if (!more) return false
       read.slide(more.feed, more.base - base)
@@ -91,14 +95,22 @@ export const paintOn = async (g: Gpu, size: Size = REFERENCE, spawn?: () => Work
       m = displayShot(next)
       held = new Set(next.moved.held?.map((h) => h.k))
       sourceHolds = next.sourceHolds
-      prepared = -1
+      firstSlot = undefined
+      pending = []
+      previous = prepared = -1
       return true
     }
-    const resume = (selection: PlaybackShot) => {
-      if (read !== src || selection.moved?.tracks !== m.tracks || selection.first !== shot.first ||
-        selection.outputs !== shot.outputs) return
+    /** Go on from any output. `fewer`: 60 pictures a second follow on 120, so every second one with the card is still due. They
+     * have to be used, since the last can have replaced a drawing that the first needs. From 40 to 30 the one there is late. */
+    const resume = (selection: PlaybackShot, fewer = false) => {
+      if (read !== src || selection.moved?.tracks !== m.tracks) return
+      if (!fewer) {
+        if (selection.first !== shot.first || selection.outputs !== shot.outputs ||
+          timeOf(1, selection.step) !== timeOf(1, shot.step)) return
+        firstSlot = undefined
+      }
+      pending = fewer && fast ? pending.filter(({ k }) => k % 2 === 0).map((p) => ({ ...p, k: p.k / 2 })) : []
       shot = selection
-      pending = undefined
       held = new Set(selection.moved.held?.map((h) => h.k))
       sourceHolds = selection.sourceHolds
       previous = prepared = -1
@@ -113,6 +125,8 @@ export const paintOn = async (g: Gpu, size: Size = REFERENCE, spawn?: () => Work
       if (result.verdict !== 'frames') throw new UnverifiedPictures('The player could not verify the pictures needed for this shot.')
       through = shift + next.last
     }
+    // Five outputs in a row have five canvases, and an output of 120 a second has the same one as output of 60.
+    const slotOf = (k: number) => (fast ? k * (shot.step ?? STEP)[0] : k - (firstSlot ??= k)) % surfaces.length
     const render = async (plan: ReturnType<typeof planOf>, colour: DisplayColour, slot = 0) => {
       const { n } = plan
       const prep = prepared === n ? undefined : e.prepare(n, shift, keptOf(m, n))
@@ -134,39 +148,41 @@ export const paintOn = async (g: Gpu, size: Size = REFERENCE, spawn?: () => Work
       // Only the direct path without motion or border passes shows the prepared drawing itself.
       return !out.compute
     }
-    const at = (k: number) => timeOf(k, [2, 5]) - (first + shift)
+    const at = (k: number) => timeOf(k, shot.step) - (first + shift)
     const planAt = (k: number) => {
       const next = k + 1 < shot.first + shot.outputs ? nearest(at(k + 1), m.count) : m.count
       return planOf(m, at(k), false, next)
     }
-    const issue = (k: number, n: number, copy: boolean, colour: DisplayColour, slot: number): Promise<Rendered> => {
+    const issue = (k: number, n: number, copy: boolean, colour: DisplayColour): Promise<Rendered> => {
       const plan = copy ? sourcePlan(n, size) : planAt(k)
-      return render(plan, colour, slot).then((unmoved) => ({ unmoved }), (error: unknown) => ({ error }))
+      return render(plan, colour, slotOf(k)).then((unmoved) => ({ unmoved }), (error: unknown) => ({ error }))
     }
-    const prepareNext = async (k: number, colour: DisplayColour, slot: number) => {
+    const prepareNext = async (k: number, colour: DisplayColour) => {
       const next = displayInterval(s, k, shot.first, shot.outputs, held, sourceHolds, shot)
       const n = nearest(at(k), m.count)
-      if (!next || next.frame !== n + origin + shift) return
+      if (!next || next.frame !== n + origin + shift) return false
       const input = requiredRange(n, m.count, through - shift)
       if (input) {
         // All reads of the oldest texture are already submitted. Overwrite it on
         // that same queue only if the next drawing needs no wait for decoding.
-        if (input.first !== input.last || !read.buffered?.(origin + shift - base + input.first)) return
+        if (input.first !== input.last || !read.buffered?.(origin + shift - base + input.first)) return false
         await supply(n, true)
-        if (read !== src) return
+        if (read !== src) return false
       }
-      pending = { k, colour, slot, ready: issue(k, n, next.sourceOnly, colour, slot) }
+      pending.push({ k, colour, ready: issue(k, n, next.sourceOnly, colour) })
+      return true
     }
     const prime = async (k: number) => {
       if (read !== src || k < shot.first || k >= shot.first + shot.outputs) return
       const n = nearest(at(k), m.count)
       await supply(n, false)
       if (!cold || read !== src) return
-      // A pan can start one output before a whole drawing. The whole instant
-      // skips the motion kernels, so warm a fractional pose of this same drawing.
-      const warm = Number.isInteger(at(k)) && k + 1 < shot.first + shot.outputs &&
-        nearest(at(k + 1), m.count) === n ? k + 1 : k
-      await render(planAt(warm), 'bt709')
+      // A whole instant can skip the motion kernels. At the lower rates
+      // the next output may already belong to the next drawing.
+      const t = at(k)
+      const next = k + 1 < shot.first + shot.outputs && nearest(at(k + 1), m.count) === n
+      const warm = !Number.isInteger(t) ? planAt(k) : next ? planAt(k + 1) : planOf(m, t + 0.4, false, n + 1)
+      await render(warm, 'bt709')
     }
     const draw = async (k: number, colour: DisplayColour = 'bt709') => {
       if (read !== src || k <= previous || k < shot.first || k >= shot.first + shot.outputs) return
@@ -176,16 +192,17 @@ export const paintOn = async (g: Gpu, size: Size = REFERENCE, spawn?: () => Work
       if (!interval || interval.frame !== n + origin + shift) return
       await supply(n, true)
       if (read !== src) return
-      const cached = pending?.k === k && pending.colour === colour ? pending : undefined
-      pending = undefined
-      const slot = cached?.slot ?? 0
-      const ready = cached?.ready ?? issue(k, n, interval.sourceOnly, colour, slot)
-      // Use a second canvas while the first completes. Only a matching draw can transfer it.
-      if (large && !pieces && k + 1 < shot.first + shot.outputs) await prepareNext(k + 1, colour, 1 - slot)
+      // A late output can be left out. What follows it stays of use.
+      while (pending[0] && pending[0].k < k) pending.shift()
+      if (pending[0]?.k !== k || pending[0].colour !== colour) pending = []
+      const ready = pending.shift()?.ready ?? issue(k, n, interval.sourceOnly, colour)
+      // Use the other canvases while the first completes. Only a matching draw can transfer them.
+      const ahead = fast || (large && !pieces) ? Math.min(shot.first + shot.outputs, k + surfaces.length) : 0
+      for (let next = k + 1 + pending.length; next < ahead && await prepareNext(next, colour);) next++
       const result = await ready
       if ('error' in result) throw result.error
       if (read !== src) return
-      return { ...interval, unmoved: result.unmoved, image: surfaces[slot]!.transferToImageBitmap() }
+      return { ...interval, unmoved: result.unmoved, image: surfaces[slotOf(k)]!.transferToImageBitmap() }
     }
     return { prime, draw, resume, follow, close: () => { if (read === src) close() } }
   }

@@ -6,12 +6,12 @@ import type { Plan } from '../../src/render/host.ts'
 import type { Size } from '../../src/source/size.ts'
 import type { Image } from './drag-model.ts'
 
-import { batchOf, BLOCK_DONE, callWordsAt, DETAIL, DONE, DRAG_FIRST, estOf, gateOn, learn, nextSubmit, RESULT_WORDS, RESULTS, spanOf, unitsOf } from '../../src/gate/card.ts'
-import { CALL_PASSES, CALL_RAN, callsOf, closes, DETAIL_ROWS, DRAGGED_AT, GROUP, gridOf, JUDGED_AT, PEAK, R, RECORD, slotOf, sourceBand, STRIDE, TEXTURED_PIXELS, TEXTURE_AT, TILE, TILE_COLS, TILE_ROWS, TILES } from '../../src/gate/drag.ts'
+import { batchOf, BLOCK_DONE, callWordsAt, DETAIL, DONE, DRAG_FIRST, estOf, gateOn, learn, MOST_OUTPUTS, nextSubmit, RESULT_WORDS, RESULTS, spanOf, unitsOf } from '../../src/gate/card.ts'
+import { CALL_PASSES, CALL_RAN, callsOf, closes, DETAIL_ROWS, DRAGGED_AT, GROUP, gridOf, JUDGED_AT, MOST_CALLS, PEAK, R, RECORD, slotOf, sourceBand, spreadOf, STRIDE, TEXTURED_PIXELS, TEXTURE_AT, TILE, TILE_COLS, TILE_ROWS, TILES } from '../../src/gate/drag.ts'
 import { AIM, CAP, FIRST } from '../../src/gate/submits.ts'
 import { STEP } from '../../src/pace.ts'
 import { f32, H, W } from '../../src/host.ts'
-import { nearest } from '../../src/record/timeline.ts'
+import { checkedAt, instantsOf, nearest, stepAt } from '../../src/record/timeline.ts'
 import { matrixOf } from '../../src/record/track.ts'
 import { engine } from '../../src/render/index.ts'
 import { translation } from '../render/plans.ts'
@@ -78,6 +78,35 @@ describe('which outputs a call takes (ev:561-562): k - 2 and k - 1 of one source
     expect([closes((k) => ns[k]!, 0), closes((k) => ns[k]!, 1), closes((k) => ns[k]!, 4)]).toEqual([false, false, false])
     // a frame of one output: no call closes after it (the two before are of two frames)
     expect(callsOf([0, 0, 1, 2, 2, 3])).toEqual([2, 5])
+  })
+
+  it('at 120 pictures a second: the same instants two fifths apart as at 60, for the change after every drawing', () => {
+    const count = 9, slow = instantsOf(0, 0, 22, [2, 5]), fast = instantsOf(0, 0, 43, [1, 5])
+    expect([spreadOf(slow), spreadOf(fast), spreadOf(slow.slice(0, 1))]).toEqual([1, 2, 1])
+    const taken = (ts: number[]) => {
+      const s = spreadOf(ts), ns = ts.map((t) => nearest(t, count))
+      return callsOf(ns, s).map((k) => [k - 2 * s, k - s, k].map((j) => ts[j]!))
+    }
+    const at60 = taken(slow), at120 = taken(fast)
+    // The first drawing has just the outputs 0, 0.2 and 0.4, which are not far enough apart.
+    expect(at120).toHaveLength(count - 2)
+    at120.forEach((ts, i) => [i + 0.8, i + 1.2, i + 1.6].forEach((t, j) => expect(ts[j]).toBeCloseTo(t, 9)))
+    // A drawing with two outputs at 60 has its change read from the very same three.
+    const odd = at60.filter(([t]) => t! % 1 > 0.5)
+    expect(odd).toHaveLength(4)
+    for (const ts of odd) expect(at120).toContainEqual(ts)
+    for (const s of [1, 2]) for (let k = 2 * s; k < 30; k++) expect(new Set([k - 2 * s, k - s, k].map((j) => slotOf(j, s))).size).toBe(3)
+  })
+
+  // A film's first drawing has one output at 48, too few to look back over, and two in the checks for 36. A batch at 48 can
+  // be all calls that it has room for.
+  it.for([[48, 2, 3, MOST_CALLS], [36, 3, 2, 22]] as const)('at %i pictures a second: three outputs next to each other, for the change after every drawing that has two', ([rate, each, first, most]) => {
+    const count = 40, ts = instantsOf(0, 0, each * count, checkedAt(stepAt(rate))), ns = ts.map((t) => nearest(t, count))
+    expect(spreadOf(ts)).toBe(1)
+    const calls = callsOf(ns)
+    expect(calls).toEqual(Array.from({ length: Math.ceil((each * (count - 1) + 1 - first) / each) }, (_, i) => first + each * i))
+    for (const k of calls) expect([ns[k - 2], ns[k - 1], ns[k]]).toEqual([ns[k - 1], ns[k]! - 1, ns[k]])
+    expect(Math.max(...ts.map((_, a) => calls.filter((k) => a <= k && k < a + MOST_OUTPUTS).length))).toBe(most)
   })
 
   it.skipIf(!GATE_CASES.length)('every golden case: the calls close where the reference\'s did (CADENCE_GOLDEN)', () => {
@@ -262,7 +291,7 @@ const job = (n: number, k?: number) => {
   const plan: Plan = translation(n)
   return { plan: { ...plan, samples: [matrixOf(SHOT.tracks[0]!, plan.n), ...plan.samples.slice(1)] }, tau: 0.01, shot: SHOT, ...(k !== undefined && { k }) }
 }
-const card = async (costs: Costs = fast(), readingsOnly = false, sourceSize?: Size) => {
+const card = async (costs: Costs = fast(), readingsOnly = false, sourceSize?: Size, spread?: number) => {
   const passes: string[] = []
   const inverse: number[] = [], peaks: number[] = []
   const r = recorder({ timestamps: true, rate: (label, groups) => {
@@ -281,7 +310,7 @@ const card = async (costs: Costs = fast(), readingsOnly = false, sourceSize?: Si
   const e = await engine(r.g, 'reference', new Float32Array(65536), 32)
   for (let n = 0; n < 12; n++) e.put(n, new Uint16Array(32))
   const before = buffers.length
-  const c = await gateOn(r.g, e, { costs, readingsOnly, sourceSize })
+  const c = await gateOn(r.g, e, { costs, readingsOnly, sourceSize, spread })
   const words = new Uint32Array(buffers.slice(before).find((b) => b.size === RESULTS * 4)!.getMappedRange())
   return { ...r, e, c, words, passes, inverse, peaks }
 }
@@ -430,6 +459,52 @@ describe('the card\'s calls on a made-up device', () => {
     const found = entries.flatMap((e) => Array.from({ length: e.length / 64 }, (_, i) => e.subarray(64 * i, 64 * i + 7)))
       .filter((w) => w[2] === slots[0] && w[3] === slots[1] && w[4] === slots[2])
     // seven pieces, each its tiles and the call's records and words
+    expect(found.map((w) => [w[0], w[1], w[5], w[6]])).toEqual(Array.from({ length: 7 }, (_, i) => [14 * i, 14, 0, callWordsAt(0)]))
+  })
+
+  it('uses the five live mask slots for the shared detail ring at 120 pictures a second', async () => {
+    const { c, words, device, e } = await card(fast(), true, undefined, 2)
+    const slots: number[] = []
+    const write = device.queue.writeBuffer
+    device.queue.writeBuffer = ((b: GPUBuffer, at: number, data: BufferSource, o?: number, size?: number) => {
+      if (b.size === 1024 * 256 && data instanceof Uint32Array) {
+        for (let i = 12; i < (size ?? data.length); i += 64) {
+          if (data[i]! > 0 && data[i]! < 0xffffffff) slots.push(data[i]! / W / DETAIL_ROWS)
+        }
+      }
+      ;(write as (...a: unknown[]) => void).call(device.queue, b, at, data, o, size)
+    }) as typeof device.queue.writeBuffer
+    try {
+      for (let k = 0; k < 6; k++) {
+        fill(words, [false])
+        words[DONE + 3] = 0
+        await c.batch([job(5, k)])
+      }
+      expect(c.stats.encoded.detail).toBeUndefined()
+      expect(slots).toEqual([1, 2, 3, 4])
+    } finally { c.destroy(); e.destroy() }
+  })
+
+  it('two places apart, as at 120 pictures a second: the call reads every second output, over five slots and the batches before', async () => {
+    const { c, words, device } = await card({ ...fast(), detail: { rows: DETAIL_ROWS, ms: 50 } }, false, undefined, 2)
+    expect(c.dragBytes.ring).toBe(5 * W * DETAIL_ROWS * 4)
+    const entries: Uint32Array[] = []
+    const write = device.queue.writeBuffer
+    device.queue.writeBuffer = ((b: GPUBuffer, at: number, data: BufferSource, o?: number, size?: number) => {
+      if (b.size === 1024 * 256 && data instanceof Uint32Array) entries.push(data.slice(0, size))
+      ;(write as (...a: unknown[]) => void).call(device.queue, b, at, data, o, size)
+    }) as typeof device.queue.writeBuffer
+    // Drawing 5 at outputs 0 to 2, 6 at 3 to 7 and the first of 7. After the three outputs of drawing 5 no call closes.
+    for (const [k, n] of [5, 5, 5, 6, 6, 6, 6, 6].entries()) {
+      fill(words, [n !== [5, 5, 5, 6, 6, 6, 6, 6][k - 1]])
+      expect((await c.batch([job(n, k)])).map((r) => r.drag)).toEqual([undefined])
+    }
+    fill(words, [true], 1, [1, 9])
+    entries.length = 0
+    expect((await c.batch([job(7, 8)]))[0]!.drag).toEqual([1, 9])
+    const slots = [4, 6, 8].map((k) => slotOf(k, 2) * W * DETAIL_ROWS)
+    const found = entries.flatMap((e) => Array.from({ length: e.length / 64 }, (_, i) => e.subarray(64 * i, 64 * i + 7)))
+      .filter((w) => w[2] === slots[0] && w[3] === slots[1] && w[4] === slots[2])
     expect(found.map((w) => [w[0], w[1], w[5], w[6]])).toEqual(Array.from({ length: 7 }, (_, i) => [14 * i, 14, 0, callWordsAt(0)]))
   })
 

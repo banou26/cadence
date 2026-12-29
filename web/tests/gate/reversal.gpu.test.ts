@@ -1,0 +1,38 @@
+import { afterAll, beforeAll, expect, it } from 'vite-plus/test'
+import { TILES } from '../../src/gate/drag.ts'
+import { openHarness, POWERS } from '../rig.ts'
+
+// At 120 pictures a second the check for reversed motion takes every second picture (src/gate/drag.ts `spreadOf`), so it sees
+// the very three that it sees at 60 wherever a drawing has two pictures there. At 48, and at the 72 where 36 is checked, it
+// takes neighbours, half a drawing and a third of one apart.
+
+let harness: Awaited<ReturnType<typeof openHarness>>
+beforeAll(async () => {
+  harness = await openHarness()
+  await harness.page.goto(new URL('gate.html', harness.page.url()).href, { timeout: 30_000 })
+  await harness.page.waitForFunction(() => 'gate' in window, undefined, { timeout: 30_000 })
+})
+afterAll(async () => { await harness?.close() })
+
+it.for(POWERS)('finds a reversal in the same three pictures at 120 a second as at 60, and also at 48 and 72, on %s', { timeout: 120_000 }, async (power) => {
+  for (const kind of ['mixed', 'continuous', 'reversed'] as const) {
+    const read = async (p: number, q: number, last: number) => {
+      const instants = Array.from({ length: last + 1 }, (_, k) => k * p / q)
+      const r = await harness.page.evaluate(([p, k, t]) => window.gate.mixedTiles(p, k, t), [power, kind, instants] as const)
+      expect(r.uncaptured).toEqual([])
+      return r.live.map(({ drag }) => drag)
+    }
+    const slow = await read(2, 5, 4), fast = await read(1, 5, 8), half = await read(1, 2, 3), third = await read(1, 3, 5)
+    // The second drawing's pictures at 0.8 and 1.2, and the next drawing's at 1.6. The 60-grid check also reads the opening at 0, 0.4 and 0.8.
+    expect(slow.map((x) => !!x)).toEqual([false, false, true, false, true])
+    expect(fast.map((x) => !!x)).toEqual([false, false, false, false, true, false, false, false, true])
+    expect(fast[4]).toEqual(slow[2])
+    expect(fast[8]).toEqual(slow[4])
+    expect(half.map((x) => !!x)).toEqual([false, false, false, true])
+    expect(third.map((x) => !!x)).toEqual([false, false, true, false, false, true])
+    for (const last of [slow[4]!, half[3]!, third[5]!]) {
+      expect(last[1]).toBeGreaterThan(0)
+      if (kind !== 'mixed') expect(last).toEqual([kind === 'reversed' ? TILES : 0, TILES])
+    }
+  }
+})

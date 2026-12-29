@@ -3,21 +3,35 @@ import type { VideoTrack } from '../../src/stream/mp4.ts'
 import { describe, expect, it } from 'vite-plus/test'
 
 import { outputsIn } from '../../src/record/index.ts'
+import { checkedAt, stepAt } from '../../src/record/timeline.ts'
 import { playbackShot, type PlaybackShot } from '../../src/stream/selection.ts'
 import { append, appendEnd, bufferedEnd, connectDisplay, displayInterval, feedOf, frameOffset, intervalOf, MAX_BYTES, ready, scanEnd, timeAt, windowOf } from '../../src/stream/window.ts'
 
 const track: VideoTrack = { id: 1, timescale: 90_000, config: { codec: 'avc1.640028' }, defaults: { flags: 0, size: 0, duration: 0 }, lengthSize: 4 }
 const sample = (i: number, key = false) => ({ time: Math.round(i * 1001 / 24) / 1000, key, data: Uint8Array.of(i) })
 const group = (start: number, count: number) => Array.from({ length: count }, (_, i) => sample(start + i, !i))
+const RATES = [30, 36, 40, 48, 60, 120] as const
 
-describe('presentation across adjacent sections of one checked shot', () => {
+it.for(RATES)('counts each checked slot at %i including midpoint ties and the true final drawing', (rate) => {
+  const step = stepAt(rate)
+  for (let count = 1; count <= 24; count++) {
+    const frames = []
+    for (let k = 0; 24 * k < rate * count; k++) frames.push(Math.min(count - 1, Math.floor(24 * k / rate + 0.5)))
+    for (let i = 0; i < count; i++) {
+      const first = frames.indexOf(i)
+      expect(outputsIn(i, i, count, step)).toEqual({ first, outputs: frames.lastIndexOf(i) - first + 1 })
+    }
+  }
+})
+
+describe.for(RATES)('presentation across adjacent sections of one checked shot at %i pictures a second', (rate) => {
   const section = (from: number, holds: number[] = []): PlaybackShot => playbackShot({
-    frames: [from, from + 119], ...outputsIn(from, from + 119, Infinity, [2, 5]), verdict: 'moved',
+    frames: [from, from + 119], ...outputsIn(from, from + 119, Infinity, stepAt(rate)), step: stepAt(rate), verdict: 'moved',
     moved: { tracks: [], lead: 0, tau: 0.01, held: holds.map((k) => ({ k, t: 0, why: 'edge' })) },
   })!
   it.for([0, 1].flatMap((from) => [[], [0], [0, 1, 2], [0, 3]].map((opening) => ({ from, opening }))))(
     'matches one uninterrupted display queue after a source copy, starting at $from, with a section that begins with the holds $opening', ({ from, opening }) => {
-    const s = windowOf(track, 0)
+    const s = windowOf(track, 0, undefined, rate)
     append(s, group(0, 400), true)
     const a = section(from, [17]), b = section(from + 120, opening), c = section(from + 240, [7])
     connectDisplay(s, a, b)
@@ -26,16 +40,18 @@ describe('presentation across adjacent sections of one checked shot', () => {
     for (const part of [a, b, c]) {
       const flags = new Set(part.moved!.held!.map((h) => h.k))
       for (let k = part.first; k < part.first + part.outputs; k++) {
-        const expected = displayInterval(s, k, a.first, a.outputs + b.outputs + c.outputs, all, all)
+        const expected = displayInterval(s, k, a.first, a.outputs + b.outputs + c.outputs, all, all, { step: stepAt(rate) })
         expect(displayInterval(s, k, part.first, part.outputs, flags, part.sourceHolds, part)).toEqual(expected)
       }
     }
   })
 
   it.for(['gap', 'trailing hold'])('does not predict past a %s', (kind) => {
-    const s = windowOf(track, 0)
+    const s = windowOf(track, 0, undefined, rate)
     append(s, group(0, 300), true)
-    const a = section(0, kind === 'trailing hold' ? [298] : [])
+    const last = section(0).outputs - 1
+    expect(last).toBe(Math.ceil(119.5 * rate / 24) - 1)
+    const a = section(0, kind === 'trailing hold' ? [last] : [])
     // no copy can open the overlay
     const b = section(kind === 'gap' ? 121 : 120, [0])
     connectDisplay(s, a, b)
@@ -43,6 +59,24 @@ describe('presentation across adjacent sections of one checked shot', () => {
     expect(b.continuation).toBeUndefined()
     expect(b.sourceHolds).toBeUndefined()
   })
+})
+
+it.for([[120, 60], [60, 120], [40, 30], [30, 40]] as const)('goes from a section at %i pictures a second to one at %i without a gap, wherever they meet', (rates) => {
+  const s = windowOf(track, 0)
+  append(s, group(0, 300), true)
+  // The outputs of 30 and 40 stand the same way in the drawings again after twelve of them.
+  for (let joint = 120; joint < 132; joint++) {
+    const [a, b] = rates.map((rate, i) => {
+      const frames: [number, number] = i ? [joint, 299] : [0, joint - 1]
+      return playbackShot({ frames, ...outputsIn(...frames, Infinity, stepAt(rate)), step: stepAt(rate), verdict: 'moved', moved: { tracks: [], lead: 0, tau: 0.01 } })!
+    }) as [PlaybackShot, PlaybackShot]
+    connectDisplay(s, a, b)
+    const [last, next] = ([[a, a.first + a.outputs - 1], [b, b.first]] as const).map(([x, k]) => displayInterval(s, k, x.first, x.outputs, new Set(), undefined, x)!)
+    expect(next!.from).toBe(last!.to)
+    expect(next!.notBefore).toBe(last!.notBefore)
+    // Half a picture and a tenth of a drawing after the next one is due, as inside a section. The times are in whole ms.
+    expect(Math.abs(last!.until - next!.at - 0.5 / rates[1] - 0.1 / 24), `drawing ${joint}`).toBeLessThan(0.0015)
+  }
 })
 
 describe('a final buffered range retained by the same source', () => {
@@ -290,55 +324,107 @@ describe('the rolling stream', () => {
     expect(feedOf(hevc, 0, 11)!.feed.units).toHaveLength(12)
   })
 
-  it.for([1, 2, 15, 16, 61, 62])('fits every measured output of a %i frame movie inside its own drawing', (n) => {
-    const s = windowOf(track, 0)
+  it.for(RATES.flatMap((rate) => [1, 2, 15, 16, 61, 62].map((n) => [n, rate] as const)))(
+    'fits every measured output of a %i frame movie inside its own drawing at %i pictures a second', ([n, rate]) => {
+    const s = windowOf(track, 0, undefined, rate)
     append(s, group(0, n), true)
-    const { outputs } = outputsIn(0, n - 1, n, [2, 5])
+    const step = stepAt(rate), { outputs } = outputsIn(0, n - 1, n, step)
     let edge = 0
     for (let k = 0; k < outputs; k++) {
-      const slot = intervalOf(s, k)!
-      expect(slot.frame).toBe(Math.min(n - 1, Math.floor(k * 0.4 + 0.5)))
+      const slot = intervalOf(s, k, step)!
+      expect(slot.frame).toBe(Math.min(n - 1, Math.floor(k * 24 / rate + 0.5)))
       expect(slot.from).toBe(edge)
       expect(slot.to).toBeGreaterThan(slot.from)
       expect(slot.from).toBeGreaterThanOrEqual(timeAt(s, slot.frame)!)
-      expect(slot.to).toBeLessThanOrEqual(timeAt(s, slot.frame + 1) ?? sample(n - 1).time + s.steps[0]!)
+      const start = timeAt(s, slot.frame)!, end = timeAt(s, slot.frame + 1) ?? sample(n - 1).time + s.steps[0]!
+      expect(slot.to).toBeLessThanOrEqual(end)
+      // The first and the last drawing have a rule of their own, but the same time to come late.
+      if (slot.frame % (n - 1 || 1) === 0) expect(slot.until - slot.to).toBeCloseTo((12 / rate + 0.1) * (end - start), 9)
       edge = slot.to
     }
     expect(edge).toBe(sample(n - 1).time + s.steps[0]!)
-    expect(intervalOf(s, outputs)).toBeUndefined()
+    expect(intervalOf(s, outputs, step)).toBeUndefined()
     const held = new Set([outputs - 1])
-    const stop = intervalOf(s, outputs - 1)!
-    expect(displayInterval(s, outputs - 2, 0, outputs, held)!.to).toBe(stop.from)
-    expect(displayInterval(s, outputs - 1, 0, outputs, held)).toBeUndefined()
+    const stop = intervalOf(s, outputs - 1, step)!
+    expect(displayInterval(s, outputs - 1, 0, outputs, held, undefined, { step })).toBeUndefined()
+    if (outputs > 1) expect(displayInterval(s, outputs - 2, 0, outputs, held, undefined, { step })!.to).toBe(stop.from)
   })
 
-  it('places each interpolated frame over the source picture whose timing it keeps', () => {
-    const s = windowOf(track, 0)
+  it.for([[30, 0.02, 0.043], [36, 0.02, 0.043], [40, 0.016, 0.043], [48, 0.01, 0.032], [60, 0.012, 0.022], [120, 0.008, 0.009]] as const)(
+    'places each interpolated frame over the source picture whose timing it keeps at %i pictures a second', ([rate, least, most]) => {
+    const s = windowOf(track, 0), step = stepAt(rate)
     append(s, [...group(0, 49), ...group(49, 48)], true)
     expect(s.steps[0]).toBe(1001 / 24000)
-    for (let k = 0; k < 238; k++) {
-      const { frame, from, to } = intervalOf(s, k)!
-      expect(frame).toBe(Math.round(k * 2 / 5))
+    for (let k = 0; k < 238 * rate / 60; k++) {
+      const { frame, from, to } = intervalOf(s, k, step)!
+      expect(frame).toBe(Math.round(k * 24 / rate))
       expect(from).toBeGreaterThanOrEqual(timeAt(s, frame)!)
       expect(from).toBeLessThan(timeAt(s, frame + 1)!)
       expect(to).toBeLessThanOrEqual(timeAt(s, frame + 1)!)
-      expect(to).toBe(intervalOf(s, k + 1)!.from)
-      expect(to - from).toBeGreaterThan(0.012)
-      expect(to - from).toBeLessThan(0.022)
+      expect(to).toBe(intervalOf(s, k + 1, step)!.from)
+      // The movie's first drawing has no half before it, so three outputs share it at 120.
+      if (frame) expect(to - from).toBeLessThan(most)
+      expect(to - from).toBeGreaterThan(least)
     }
   })
 
-  it.for([24, 23.976, 24000 / 1001])('keeps the same output times after seeking to an odd source frame at %s', (fps) => {
+  it('gives every drawing five equal intervals at 120 pictures a second, the drawing itself in the middle one', () => {
+    const s = windowOf(track, 0)
+    append(s, group(0, 48), true)
+    // The pictures of the film's last drawing are shorter.
+    for (let n = 1; n < 46; n++) {
+      const t = timeAt(s, n)!, end = timeAt(s, n + 1)!, part = (x: number) => t + x * (end - t)
+      for (let i = 0; i < 5; i++) {
+        const slot = intervalOf(s, 5 * n - 2 + i, stepAt(120))!
+        expect(slot.frame).toBe(n)
+        expect(slot.from).toBeCloseTo(part(i / 5), 12)
+        expect(slot.to).toBeCloseTo(part((i + 1) / 5), 12)
+      }
+    }
+  })
+
+  it('leaves a picture half way between two drawings to the second one, at 48 and 36 pictures a second', () => {
+    const s = windowOf(track, 0)
+    append(s, group(0, 48), true)
+    for (let n = 1; n < 46; n++) {
+      const t = timeAt(s, n)!, end = timeAt(s, n + 1)!
+      // Where the pictures of drawing n begin and end. Every second one has a single picture at 36.
+      const parts = (first: number, edges: number[], rate: 36 | 48) => edges.slice(1).forEach((edge, i) => {
+        const slot = intervalOf(s, first + i, stepAt(rate))!
+        expect([slot.frame, slot.from, slot.to]).toEqual([n, expect.closeTo(t + edges[i]! * (end - t), 12), expect.closeTo(t + edge * (end - t), 12)])
+      })
+      parts(2 * n - 1, [0, 0.25, 1], 48)
+      parts(n % 2 ? (3 * n - 1) / 2 : 3 * n / 2, n % 2 ? [0, 0.5, 1] : [0, 1], 36)
+    }
+  })
+
+  it('shows each output of 36 pictures a second over the same drawing as every second one of its checks', () => {
+    const s = windowOf(track, 0), step = stepAt(36), checks = checkedAt(step)
+    append(s, group(0, 48), true)
+    expect(checks).toEqual([1, 3])
+    for (let k = 0; k < 71; k++) expect(intervalOf(s, k, step)!.frame).toBe(intervalOf(s, 2 * k, checks)!.frame)
+  })
+
+  it.for([[30, 4], [40, 3], [60, 2]] as const)('shows each output of %i pictures a second over the same drawing as output %i times as far at 120', ([rate, stride]) => {
+    const s = windowOf(track, 0)
+    append(s, group(0, 48), true)
+    for (let k = 0; k * stride < 235; k++) {
+      expect(intervalOf(s, k, stepAt(rate))!.frame).toBe(intervalOf(s, k * stride, stepAt(120))!.frame)
+    }
+  })
+
+  it.for(RATES.flatMap((rate) => [24, 23.976, 24000 / 1001].map((fps) => [fps, rate] as const)))(
+    'keeps the same output times after seeking to an odd source frame at %s, %i pictures a second', ([fps, rate]) => {
     const zero = 0.059
     const block = (first: number, length: number) => group(first, length).map((f, i) =>
       ({ ...f, time: zero + Math.round(1000 * (first + i) / fps) / 1000 }))
-    const full = windowOf(track, 0)
+    const full = windowOf(track, 0), step = stepAt(rate)
     append(full, block(0, 240), true)
     const sought = windowOf(track, 3, zero)
     append(sought, block(65, 175), true)
-    for (let k = 164; k < 598; k++) {
-      const original = intervalOf(full, k)!
-      expect(intervalOf(sought, k)).toEqual({ ...original, frame: original.frame - 65 })
+    for (let k = Math.ceil(164 * rate / 60); k < 598 * rate / 60; k++) {
+      const original = intervalOf(full, k, step)!
+      expect(intervalOf(sought, k, step)).toEqual({ ...original, frame: original.frame - 65 })
     }
   })
 
@@ -388,39 +474,40 @@ describe('the rolling stream', () => {
     expect(intervalOf(s, 602)?.frame).toBe(0)
   })
 
-  it('spaces the pictures evenly across drawings, and keeps them to their own interval beside a skipped one', () => {
-    const s = windowOf(track, 0)
+  it.for(RATES)('spaces %i pictures a second evenly across drawings, and keeps them to their own interval beside a skipped one', (rate) => {
+    const s = windowOf(track, 0), step = stepAt(rate), apart = 24 / rate
     append(s, group(0, 48), true)
     const held = new Set([5, 12])
-    const read = (k: number) => displayInterval(s, k, 0, 120, held)
+    const read = (k: number) => displayInterval(s, k, 0, 2 * rate, held, undefined, { step })
     expect(read(5)).toBeUndefined()
-    expect(read(4)!.to).toBe(intervalOf(s, 5)!.from)
-    expect(read(6)!.from).toBe(intervalOf(s, 5)!.to)
+    expect(read(4)!.to).toBe(intervalOf(s, 5, step)!.from)
+    expect(read(6)!.from).toBe(intervalOf(s, 5, step)!.to)
     // The first drawing has only its second half, and the pictures of the last one are shorter.
-    for (let k = 3; k < 116; k++) {
+    for (let k = Math.ceil(1 / apart); (k + 1) * apart < 46.5; k++) {
       const d = read(k)
       if (!d) continue
-      const { from, to, frame } = intervalOf(s, k)!
+      const { from, to, frame } = intervalOf(s, k, step)!
       expect(d).toMatchObject({ from, to, frame })
       const before = !held.has(k - 1), after = !held.has(k + 1)
-      // The timestamps are whole milliseconds.
-      if (before) expect(Math.abs(d.at - (0.4 * k + 0.3) * 1001 / 24000)).toBeLessThan(0.0008)
+      // The timestamps are whole milliseconds, and a picture may stay almost as long as its drawing after it.
+      if (before) expect(Math.abs(d.at - (apart * (k - 0.5) + 0.5) * 1001 / 24000)).toBeLessThan(0.0008)
       else expect(d.at).toBe(d.from)
-      if (after) expect(Math.abs(d.until - (0.4 * k + 1) * 1001 / 24000)).toBeLessThan(0.0008)
+      if (after) expect(Math.abs(d.until - (apart * (k + 1) + 0.6) * 1001 / 24000)).toBeLessThan(0.0015)
       else expect(d.until).toBe(d.to)
       for (const n of held) {
-        const stop = intervalOf(s, n)!
+        const stop = intervalOf(s, n, step)!
         expect(d.until <= stop.from || stop.to <= d.at).toBe(true)
       }
     }
   })
 
-  it.for([46, 47, 48, 49, 50])('lets no picture outlast the next one, also in the last drawings of a film of %i', (n) => {
-    const s = windowOf(track, 0)
+  it.for(RATES.flatMap((rate) => [46, 47, 48, 49, 50].map((n) => [n, rate] as const)))(
+    'lets no picture outlast the next one, also in the last drawings of a film of %i at %i pictures a second', ([n, rate]) => {
+    const s = windowOf(track, 0), step = stepAt(rate)
     append(s, group(0, n), true)
-    const { first, outputs } = outputsIn(0, n - 1, n, [2, 5])
+    const { first, outputs } = outputsIn(0, n - 1, n, step)
     for (let k = first; k < first + outputs; k++) {
-      const { to, until } = displayInterval(s, k, first, outputs, new Set())!, next = intervalOf(s, k + 1)
+      const { to, until } = displayInterval(s, k, first, outputs, new Set(), undefined, { step })!, next = intervalOf(s, k + 1, step)
       if (k === first + outputs - 1) expect(until).toBe(to)
       else {
         expect(until).toBeGreaterThan(to)

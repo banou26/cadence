@@ -1,7 +1,8 @@
 # @banou/cadence
 
 Browser alpha for `@banou/media-player`. Cadence measures motion from the video fragments the player
-already receives. On a checked pan, tilt or zoom, it repositions a source drawing up to 60 times a second.
+already receives. On a checked pan, tilt or zoom, it repositions the source drawings at the
+[selected picture rate](#picture-rate), 60 pictures per second by default.
 The video element supplies every other picture, the playback clock and the sound.
 
 There is no analysis file, filename match, media URL, upload or persistent analysis cache. The first run
@@ -28,7 +29,7 @@ Analysis, WebGPU commands and rendering run in a dedicated worker. The page copi
 player's compressed fragment once and transfers that copy. Inside the worker, the scanner
 keeps verified frames by exchanging reusable buffers with the decoder where possible.
 The worker transfers finished pictures as image bitmaps. The page follows the video clock
-and shows the pictures of a move a 60th of a second apart, none of them during a held output or
+and spaces the pictures evenly through a move, with no motion during a held output or
 after a cut. Other programs can still compete for CPU time, GPU time and memory.
 
 ## Install Cadence
@@ -179,6 +180,30 @@ against the 48 MiB input limit while waiting and expire after a minute without c
 Cadence verifies the join and analyses the pictures again. A gap, mismatch or missing
 keyframe leaves the unavailable portion on the original video.
 
+## Picture rate
+
+Pass `pictureRate` to `attachCadence` or call `cadence.setPictureRate(48)` during playback.
+The frozen `CADENCE_PICTURE_RATES` array lists 30, 36, 40, 48, 60 and 120. The exported type
+`CadencePictureRate` accepts those values. The default is 60. Any other number or a string throws
+a `RangeError`. The setting leaves the video's clock, sound and playback speed alone.
+
+Use a rate that divides the display refresh rate for even presentation. For example, both
+36 and 48 divide 144 Hz. A higher picture rate costs more drawing time and queue memory.
+At 120, allow about twice the queue memory of 60 at the same size and buffer duration.
+
+A change applies to new checks. A future shot already in the buffer can change too if all the
+requested pictures were checked. A shot being drawn, an ongoing long shot and queued pictures
+keep their timing. A seek that starts another run uses the latest request.
+
+- `cadence.stats().pictureRate` gives the current request. `effectivePictureRate` gives the
+  nominal rate of the visible overlay, or `undefined` while showing the original.
+- `cadence.plans()` describes each selected shot at its own grid. A shot event reports the
+  initial decision. On plans and shot events, an omitted `effectivePictureRate` means 60 for
+  a converted shot.
+- A request for 120 can use 60, and 40 can use 30, if the higher rate fails the checks or the
+  worker lacks time to check or draw it. After a slowdown Cadence tries the higher rate again
+  after a minute on a suitable shot. Without enough verified pictures it keeps the original.
+
 ## Playback buffer
 
 Set `bufferMs` in `attachCadence` or call `cadence.setBufferMs(500)` during playback.
@@ -191,8 +216,8 @@ lookahead window. It fills the selected buffer before the shot starts. If playba
 reaches the shot before Cadence can join, it limits new work to 300 ms ahead
 until the first picture is on screen. Decreasing the target lets pictures
 already in flight play out. Increasing it never pauses playback to fill the queue.
-During a long pan already on screen, the worker can prepare up to five
-extra pictures in its timing reserve. It still transfers each picture
+During a long pan already on screen, the worker can prepare about two more
+drawings in its timing reserve, up to five pictures at 60 fps. It still transfers each picture
 only when it reaches the selected buffer window.
 `cadence.stats().bufferMs` reports the target and `queued` counts waiting pictures.
 
@@ -280,7 +305,7 @@ With `dragged: 'skip'`, one step that reverses most of the moving detail and exc
 - At the first or last step, a drawing that stays in place can confirm the reversal. If
   `carried: 'skip'` catches it inside the step, Cadence also skips the other in-between
   pictures of the step and its extension to the cut. If some motion continues,
-  this requires evidence on both drawings.
+  this requires evidence on every drawing represented inside that step.
 - When the camera holds for two to four drawings at a cut, the smooth path passes through that
   position halfway through the hold. Beyond the first or last such position, Cadence skips
   pictures where extending the adjacent step would move a corner by more than half a pixel.
@@ -379,8 +404,9 @@ stops the worker, closes queued bitmaps, removes listeners and hides the canvas.
 ## Scope of this alpha
 
 - Clear SDR video at the source resolution, limited-range BT.709 or BT.601, 4:2:0 and a continuous 24 or
-  24000/1001 fps timeline. Decimal 23.976 timestamps are also supported. The target is 2.5 output
-  pictures per source frame, timed from the actual presentation timestamps.
+  24000/1001 fps timeline. Decimal 23.976 timestamps are also supported. At a nominal rate of
+  60 pictures per second the target is 2.5 pictures per source frame. Every rate uses the
+  actual presentation timestamps.
 - The worker measures the complete picture on a 1920 by 1080 grid, then moves the
   original drawing at its display size. It preserves the aspect ratio, including
   anamorphic video. A square-pixel 4K UHD video gets a 3840 by 2160 overlay.
@@ -460,13 +486,14 @@ stops the worker, closes queued bitmaps, removes listeners and hides the canvas.
   at the end of the video. Otherwise the scanner can reuse the space immediately. With
   portable decoding, analysis and display share up to 240 frames within 1,280 MiB. Each of the two background
   decoders can have up to 32 of these on loan. For a while one loan, at most 192 MiB, can come on top. The presentation queue
-  holds at most 24 images at the default setting and 66 at the largest setting, including six
-  slots for timing variation. Each queued 4K UHD picture costs about 32 MiB.
+  has room for 24 images at 60 fps with the default buffer and 66 with the largest buffer.
+  At 120 fps those capacities are 48 and 132. The limit includes 100 ms for timing variation.
+  Each queued 4K UHD picture costs about 32 MiB.
   GPU buffers and the decoders use additional memory. This is a desktop trial.
 - For large pictures Cadence can prepare a nearby checked pan while the video is
   paused and visible. An extra portable decoder can prepare its next drawing while
-  the GPU renders the current one. The renderer can prepare two consecutive
-  pictures on separate canvases. The extra canvas uses about 32 MiB for
-  a 4K UHD image. Playback stays on the original until the overlay
+  the GPU renders the current one. For complete large shots, the renderer can prepare
+  two consecutive pictures on separate canvases. A request for 120 fps uses five
+  canvases at every size. Each extra canvas uses about 32 MiB for a 4K UHD image. Playback stays on the original until the overlay
   has a matching picture. Slow decoding can still interrupt a pan.
 - For a complete shutdown remove the layer or call `destroy()`. The Original comparison mode keeps doing work.

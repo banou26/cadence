@@ -6,13 +6,14 @@ import type { Decision, Deferred, Links } from '../../src/stream/measure.ts'
 import type { Retained } from '../../src/stream/planes.ts'
 import type { CadenceMode } from '../../src/stream/messages.ts'
 import type { VideoTrack } from '../../src/stream/mp4.ts'
+import type { Window } from '../../src/stream/window.ts'
 
 import { beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import { POINTS } from '../../src/host.ts'
 import { askTap, tapSha, tapStop } from '../../src/stages.ts'
 import { measureOn, recheck } from '../../src/stream/measure.ts'
 import { outputsIn } from '../../src/record/index.ts'
-import { instantsOf } from '../../src/record/timeline.ts'
+import { checkedAt, instantsOf, stepAt, type PictureRate } from '../../src/record/timeline.ts'
 import { append, feedOf, windowOf } from '../../src/stream/window.ts'
 
 const state = vi.hoisted(() => ({
@@ -160,8 +161,8 @@ const track: VideoTrack = { id: 1, timescale: 90_000, config: { codec: 'avc1.640
 const group = (start: number, length: number) =>
   Array.from({ length }, (_, i) => ({ time: (start + i) / 24, key: i === 0, data: Uint8Array.of(i) }))
 
-const setup = async (from = 0, receive?: (d: Decision) => void, rate = 1, simd = false, portable = false) => {
-  const s = windowOf(track, from)
+const setup = async (from = 0, receive?: (d: Decision) => void, rate = 1, simd = false, portable = false, pictures?: PictureRate) => {
+  const s = windowOf(track, from, undefined, pictures)
   if (portable) s.planes = state.reader
   const decisions: Decision[] = []
   const reader = await measureOn({} as Gpu, s, {
@@ -210,8 +211,23 @@ beforeEach(() => {
 })
 
 describe('a fresh analysis of the player’s stream', () => {
-  it('finishes a deferred check from the compressed group on the same output grid without the scan reader', async () => {
-    const { s, reader, decisions } = await setup()
+  it('keeps an in-flight check and the remaining sections of that pan on the same measured grid', async () => {
+    state.playing = false
+    state.pieces = true
+    const { s, reader, decisions } = await setup(0, undefined, 1, false, false, 36)
+    state.gate = () => { s.pictureRate = 48 }
+    state.cuts.add(370)
+    append(s, [...group(0, 360), ...group(360, 6), ...group(366, 24)], true)
+    for (const g of s.groups) await reader.scan(g)
+    expect(decisions.map(d => d.pictureRate)).toEqual([36, 36, 36, 48])
+    expect(decisions.map(d => d.checked?.step)).toEqual([[1, 3], [1, 3], [1, 3], [1, 2]])
+    await reader.destroy()
+    expect(state.live).toBe(0)
+  })
+
+  it.for([36, 48, 60, 120] as const)('finishes a deferred check from the compressed group on the same outputs without the scan reader, %i pictures a second', async (pictures) => {
+    state.playing = false
+    const { s, reader, decisions } = await setup(0, undefined, 1, false, false, pictures)
     state.defer = true
     state.cuts.add(25)
     append(s, [...group(0, 24), ...group(24, 24)], true)
@@ -219,7 +235,7 @@ describe('a fresh analysis of the player’s stream', () => {
     await reader.scan(s.groups[1]!)
     await reader.destroy()
     const job = decisions[1]!.deferred!
-    expect(job).toMatchObject({ share: 0.0291, reason: 'independent motion', span: { frames: [25, 47] } })
+    expect(job).toMatchObject({ share: 0.0291, reason: 'independent motion', span: { frames: [25, 47], step: checkedAt(stepAt(pictures)) } })
     expect(state.live).toBe(0)
     const before = state.dispose.mock.calls.length
     const { span } = job
@@ -243,7 +259,7 @@ describe('a fresh analysis of the player’s stream', () => {
     const invalid = [
       { end: 'unreadable' }, { entry: undefined }, { verdict: 'repeat' }, { outputs: span.outputs - 1 },
       kind({ native: false }), kind({ format: 'NV12' }), kind({ matrix: 'smpte170m' }), kind({ depth: 10 }),
-      entry({ frames: [24, 47] }), entry({ frames: [25, 46] }), entry({ first: span.first + 1 }), entry({ outputs: span.outputs - 1 }),
+      entry({ step: [1, 4] }), entry({ frames: [24, 47] }), entry({ frames: [25, 46] }), entry({ first: span.first + 1 }), entry({ outputs: span.outputs - 1 }),
       entry({ moved: { ...moved, readings: { outputs: moved.readings.outputs.slice(1) } } }),
     ]
     for (const part of invalid) {
@@ -417,18 +433,22 @@ describe('a fresh analysis of the player’s stream', () => {
     // picture. The first linking and the first checks also make their programs, so only the second ones count. The
     // third pan can be checked until 4.958 s, a second before its last frame.
     type Case = {
-      link?: number, check?: number, rate?: number, final?: boolean, frames?: number, cold?: number
-      searching?: () => void, between?: () => void,
+      link?: number, check?: number, rate?: number, final?: boolean, frames?: number, cold?: number, read?: number, pictures?: PictureRate
+      searching?: () => void, between?: (s: Window) => void,
       /** What ends the second pan's linking or checks early, and after how many ms more. */
       stopped?: (ask: GateAsk) => number | undefined,
     }
+    /** The steps that the shots of the last run were checked at. */
+    let steps: unknown[] = []
     const third = async (lead: number, o: Case = {}) => {
       let wall = 0
+      steps = []
       const clock = vi.spyOn(performance, 'now').mockImplementation(() => wall)
       const { link = 50, check = 60, frames = 48, cold = 3000 } = o
       const end = 96 + frames
       state.now = -20
       state.cuts = new Set(o.final ? [48, 96] : [48, 96, end])
+      state.read = () => { wall += 6 * (o.read ?? 0) }
       state.search = (n) => {
         const searchMs = 20 * (n - 1)
         // the search's own programs are made outside of its time
@@ -446,13 +466,15 @@ describe('a fresh analysis of the player’s stream', () => {
           return
         }
         expect(ask.inTime({ count: 48, moving: 1, proofs: 0 })).toBe(true)
-        wall += check * 48 + (first === 0 ? cold : 0)
+        const [p, q] = ask.span.step!
+        wall += check * 48 * (p === 1 && q === 5 ? 4 / 3 : 1) + (first === 0 ? cold : 0)
       }
       const { s, reader, decisions } = await setup(0, (d) => {
+        steps.push(d.checked?.step)
         if (d.first !== 48) return
         state.now = 4 - lead
-        o.between?.()
-      }, o.rate)
+        o.between?.(s)
+      }, o.rate, false, false, o.pictures)
       try {
         append(s, [...group(0, 48), ...group(48, 48), ...group(96, frames), ...(o.final ? [] : group(end, 24))], true)
         for (const g of s.groups) await reader.scan(g)
@@ -488,6 +510,29 @@ describe('a fresh analysis of the player’s stream', () => {
       { what: 'a long shot before a cut starts too late', lead: 9.99, frames: 96, reason: 'not enough time' },
     ])('$what', async ({ lead, reason, ...o }) => {
       expect(await third(lead, o)).toBe(reason)
+    })
+
+    // The third pan ends at 5.958 s. Its search and linking take 3.34 s and its checks for 120 pictures a second 3.84 s. A pan
+    // of 168 frames behind it takes 1.68 s to read, 1.3 s to search and 8.4 s to link: 18.56 s in all.
+    const fine = stepAt(120), coarse = stepAt(60)
+    it.for([
+      { what: 'a long camera move behind it still has its time', lead: 16.61, step: fine },
+      { what: 'a long camera move behind it could come too late', lead: 16.59, step: coarse },
+      { what: '40 pictures need them as well', lead: 16.61, pictures: 40, step: fine },
+      { what: '30 pictures never need them', lead: 24, pictures: 30, step: coarse },
+      { what: 'nobody knows what reading takes', lead: 16.61, read: 0, step: coarse },
+      { what: 'the video is paused', lead: 0.1, between: () => { state.playing = false }, step: fine },
+      { what: 'this computer is too slow to draw so many', lead: 16.61, between: (s: Window) => { s.slowUntil[120] = s.slowUntil[40] = Infinity }, step: coarse },
+    ] as const)('checks a pan for 120 pictures a second only if that costs no other its time: $what', async ({ lead, step, ...o }) => {
+      expect(await third(lead, { read: 10, pictures: 120, ...o })).toBe('moved')
+      // Nothing is known of the first one, which plays right away.
+      expect(steps.slice(0, 3)).toEqual([coarse, 'pictures' in o && o.pictures === 30 || 'read' in o ? coarse : fine, step])
+    })
+
+    it.for([[30, 2, 5], [36, 1, 3], [48, 1, 2], [60, 2, 5]] as const)('checks %i pictures a second at one step, and has as much time for it as at 60', async ([pictures, ...step]) => {
+      expect(await third(5.27, { pictures, read: 10 })).toBe('moved')
+      expect(steps.slice(0, 3)).toEqual([step, step, step])
+      expect(await third(5.25, { pictures, read: 10 })).toBe('not enough time')
     })
 
     it('begins anything while the video is paused', async () => {
@@ -1036,16 +1081,19 @@ describe('a fresh analysis of the player’s stream', () => {
     }
   })
 
-  it('measures identical instants when the remuxer seeks to a preceding odd frame', async () => {
-    const { s, reader, decisions } = await setup(3)
+  it.for([[36, 215, 220], [48, 143, 147], [60, 179, 184], [120, 358, 367]] as const)('measures identical instants when the remuxer seeks to a preceding odd frame, %i pictures a second', async ([pictures, ...span]) => {
+    state.playing = false
+    const { s, reader, decisions } = await setup(3, undefined, 1, false, false, pictures)
     state.cuts.add(7)
     s.zero = 0.059
     append(s, group(65, 80).map((x) => ({ ...x, time: x.time + s.zero! })), true)
     await reader.scan(s.groups[0]!)
     const shot = decisions[1]!.shot!
     expect(shot.frames).toEqual([7, 79])
-    expect(shot.first).toBe(179)
-    expect(state.instants).toEqual([instantsOf(72, 179, shot.outputs, [2, 5])])
+    // drawings 72 to 144 of the movie, and the last one's own time at its end
+    expect([shot.first, shot.outputs]).toEqual(span)
+    expect(shot.step).toEqual(checkedAt(stepAt(pictures)))
+    expect(state.instants).toEqual([instantsOf(72, shot.first, shot.outputs, shot.step)])
     await reader.destroy()
   })
 
@@ -1159,19 +1207,23 @@ describe('a fresh analysis of the player’s stream', () => {
     }
   })
 
-  it.for([361, 383, 384, 385, 504, 2009])('uses the true end exactly once at %i frames', async (n) => {
+  it.for([[361, 60], [383, 60], [384, 60], [385, 60], [504, 60], [2009, 60], [384, 120], [385, 120], [384, 48], [385, 48], [385, 40], [385, 36], [385, 30]] as const)('uses the true end exactly once at %i frames and %i pictures a second', async ([n, pictures]) => {
     state.playing = false
     state.pieces = true
-    const { s, reader, decisions } = await setup()
+    const { s, reader, decisions } = await setup(0, undefined, 1, false, false, pictures)
     const packets = Array.from({ length: Math.ceil(n / 120) }, (_, i) => group(i * 120, Math.min(120, n - i * 120))).flat()
     append(s, packets, true)
     for (const g of s.groups) await reader.scan(g)
     expect(decisions.at(-1)?.last).toBe(n - 1)
     expect(decisions.at(-1)?.piece?.end).toBe(true)
+    // 40 pictures a second are every third of 120, 36 every second of 72, and 30 every second of 60.
+    const step = checkedAt(stepAt(pictures))
+    expect(step).toEqual({ 30: [2, 5], 36: [1, 3], 40: [1, 5], 48: [1, 2], 60: [2, 5], 120: [1, 5] }[pictures])
     for (const [i, d] of decisions.entries()) {
       const [a, b] = d.piece!.frames
-      const span = outputsIn(a, b, i === decisions.length - 1 ? n : Infinity, [2, 5])
-      expect(state.instants[i]).toEqual(instantsOf(a, span.first, span.outputs, [2, 5]))
+      const span = outputsIn(a, b, i === decisions.length - 1 ? n : Infinity, step)
+      expect(d.shot).toMatchObject({ ...span, step })
+      expect(state.instants[i]).toEqual(instantsOf(a, span.first, span.outputs, step))
       expect(d.first).toBe(i * 120)
       expect(d.piece!.index).toBe(i)
       expect(d.piece!.end).toBe(i === decisions.length - 1)

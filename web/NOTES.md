@@ -15782,3 +15782,29 @@ of front comparisons now share the noise check's buffer cleanup.
 The old paths kept a failed fifth uniform until the lifetime of that card
 ended or left a plan and cells alive after a frame lookup failed.
 The tests cover both timing modes and both grid implementations.
+
+## Rates, buffered choices and checks at the displayed instants, 30 December 2026
+
+Checks at 120 need two sets of reversal readings. The first pose of the
+next drawing can arrive one fifth of a source frame earlier on this grid
+than at 60. A shot that starts at movie time zero has three poses before
+the first change. Those cannot supply the two earlier poses for the
+first reversal check at 120. Output 4 does have the correct predecessors
+for the check at 60. Preserve both grids and share identical triples.
+Tests compare the recorded work at five offsets, and the hardware
+comparison checks the first two triples on the Radeon.
+
+Count the holds and unsupported area on the displayed grid too. A
+terminal 24-drawing pan could have 13 of its 48 intermediate pictures
+held at 60, all among the 24 retained at 30. It now stays original
+there. A mean of 0.9% across the finer grid can likewise become 1.8%.
+The selection tests retain existing holds and add an extra step-back
+hold when the displayed neighbours need it.
+
+Setters do not start a new stream. An unfinished pan can keep its last
+verified reader and rate. When a different shot slows down, selecting
+a lower rate for an interrupted reader from its last slot time could
+send the same pose twice. In the 120 to 60 test the old order was
+148, 149, 150, 150, 152. The interrupted reader now finishes on its
+original grid. Entry coverage uses the effective rate of the queued
+picture even if the next shot uses another rate.

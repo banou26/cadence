@@ -2733,7 +2733,14 @@ the filter scratch buffer for border colours because the two are never
 read together. The checks keep them separate. A prepared drawing with
 no motion and no border needs only the render pass. Await completion before transferring the image.
 
-For a complete shot above the reference pixel count, submit consecutive
+For a 120 fps request allow five poses in flight, each on a separate
+canvas, including within a section of a long shot. A late pose can be
+skipped. Keep later poses only for matching output numbers, colour and
+the same selection. On a slowdown from 120 to 60 only even output numbers
+can be reused, with their original canvas and completion. For other
+requests keep one canvas at reference size and below.
+
+For other rates in a complete shot above the reference pixel count, submit consecutive
 poses in order to two separate canvases on the same GPU queue. Allow
 one pending pose. Use the existing texture history or advance it by one
 picture if the next required input is already at the head of the portable
@@ -2789,6 +2796,59 @@ of the points. Price the look by the steps that are left and by the pairs that s
 are searched at rest too. Begin it only if a pan as long could follow it and still be ready before the shot
 starts, so that the next pan does not lose its time. The result has to pass every later check as usual. A shot
 gets one closer look, and another after a pause or a jump if time ran out. The sections of a long shot get none.
+
+A player requests 30, 36, 40, 48, 60 or 120 pictures for every 24 drawings.
+The default is 60. With the step 24 divided by the requested rate reduced
+to p/q, output k samples source time kp/q. At every multiple of q it lands
+on a whole drawing. Halfway ties belong to the later drawing. Preserve
+the movie's origin across seeks. A section begins at the first output
+whose nearest drawing is its first, and ends before the next section's
+drawing. The true final drawing also owns the remaining instants before
+the end of the movie.
+
+Check all poses on the coarsest grid that covers the requested instants
+and has at least two pictures per drawing. The check rates for 30, 36,
+40, 48, 60 and 120 are 60, 72, 120, 48, 60 and 120 respectively.
+Keep that grid on the measured shot, including for a deferred decision.
+Filter positions and holds together by their global output numbers.
+At 120 the reversal check compares every second pose, keeping five in the
+detail ring. Also compare the exact triples of the 60 grid. Check a
+shared triple only once. At the opening this can require the change
+at output 4, while the first change on the 120 grid is too early to
+check. Use the even absolute movie indices after a cut or seek, even
+when the first local index is odd. Keep the results separate. At other
+check rates compare consecutive poses with a three-slot ring. At 48 the last pose of a drawing lands on its centre.
+Check the step before it as well as the one after it when judging a
+single reversal. At a cut, require evidence on every drawing represented
+inside the step when motion continues.
+
+Apply a new request to independent shots as they start checking. Capture
+it once for all sections of a long pan. An untouched buffered shot may
+use another rate if its measured grid contains all the new instants.
+Leave active readers, partial shots and transferred pictures on their
+own grid. The page uses each picture's actual rate. Report the requested
+rate in statistics, and the effective rate while the overlay is visible.
+
+A 120 check requires an estimate that leaves time for a following 168-frame
+pan while playing. Reserve a third more time for the picture checks.
+Otherwise use 60 checks for this shot. If only the finer checks refuse
+a shot, judge the 60 subset with the measured changes of drawing.
+A missing 60-grid reversal cannot authorize that fallback. A 60 check
+can supply 60 for a request of 120 or 30 for a request of 40.
+After choosing a coarser grid, check the specific retained readings
+again. Keep every existing hold at a retained instant, including the
+holds of a join. Check the mean unsupported area, held share, gain
+and steps next to a hold on that grid. A fit for 120 falling back to
+60 or 30 must also pass the 60-grid decision.
+
+When the lead at whole drawings shrinks twice in succession below half
+the queue, switch 120 to 60 or 40 to 30 for one minute. Time those
+slowdowns independently. Continue after the last pose already drawn.
+If a held copy would leave a gap and 80 ms of playback remain in hand,
+allow one more checked picture before switching. Never move across a
+source copy. Skip a slower slot already covered by that copy and wait
+for the copy's own ending. After the minute, restore an untouched
+shot's higher rate only on a grid that supports it.
 
 Only an output of the opening drawing that reaches the page by the cut can start a pan directly.
 The compositor may have presented that drawing even before the video clock reaches the cut. If
@@ -2898,19 +2958,20 @@ every float32 entry of the supplied table. The four
 3 by 3 ranges around a bilinear position share their horizontal and vertical extrema. At a
 clamped corner both reads on the same pixel use its full range, including its inside neighbour.
 
-Between checked neighbours a picture is due a 60th of a second after the one before it, also where the
-drawing changes. A drawing has two or three outputs, so a time clipped to the drawing can be as short as
-12.5 ms. A 60 Hz display then passed over up to every fifth picture, depending on where its refreshes fell, and
-a faster one showed neighbours for one refresh and for four. A picture may still come until 12.5 ms after the
-next one is due. That is the longest delay that never outlasts the next output's own part of its drawing, so it
-cannot reach a hold or a cut. Beside a held output, a known gap or a cut, and for a source copy, the time is
-clipped to the drawing's actual presentation interval. Where the picture after it never arrives, the last one
-stays up to 17 ms longer.
+Between checked neighbours a picture is due one nominal output period after the one before it,
+also where the drawing changes. At 60 a drawing has two or three outputs, so a time clipped
+to the drawing can be as short as 12.5 ms. A 60 Hz display then passed over up to every fifth picture, depending on where its refreshes fell, and
+a faster one showed neighbours for one refresh and for four. Allow half an output period and
+one tenth of a drawing after the next picture is due, 12.5 ms at 60. At a continuous section
+boundary, use the incoming grid for this limit. At rates below 60, account for clock
+rounding by shifting the next due time by up to 5 ms inside a continuous run.
+Clip the picture to its actual presentation interval beside a hold, a gap or a cut,
+and for every source copy. Never predict past the next picture's own interval.
 
-On a display faster than 60 Hz this gives the even steps to the camera and not to the drawings. At 120 Hz every
-picture stays two refreshes, and the drawings change after six and four of them in turn, as on any 60 Hz display.
-Clipped to the drawing, those would change after five, and the pictures of the camera move would stay one to three
-refreshes. In a pan the camera carries the whole picture, and only small parts of it change with the drawing.
+At the default 60 pictures per second, a 120 Hz display shows a pose for two
+refreshes. The drawings change after six and four refreshes in turn. Clipping
+every pose to its drawing would change drawings every five refreshes and give
+individual camera poses between one and three refreshes.
 
 When the media clock repeats inside an unbroken run of checked pictures, a fresh presentation report and the
 video's own surface can together place the player at the picture that opens the reported drawing.
@@ -2922,7 +2983,7 @@ single output is held.
 
 Once the underlying video has appeared in a checked shot, isolated arrivals must not flash
 the overlay on and off. Resume only with continuous coverage in the page queue for
-one cycle of five outputs (two source frames at 24 fps), scaled down with the queue
+two source frames (five outputs at 60 fps), scaled down with the queue
 at slow playback rates. Count no coverage across a missing interval, a hold on the
 video element or a cut. A verified source copy in the queue covers its own interval.
 After an unplanned gap within the same run of checked pictures, match a whole drawing
@@ -3239,7 +3300,9 @@ deferred pass for a later increase of the independent motion limit.
 
 Reserve the last drawing of each nonfinal section until the next decision.
 If both sections move, compare the two placements at all four corners for
-every in-between output of the two drawings at the join. Above one pixel
+every in-between output of the two drawings at the join. If one section
+was checked at 120 and the other at 60, compare on the 120 grid in both
+directions and number each hold on its own grid. Above one pixel
 of disagreement, keep those in-between pictures original on both sides.
 Keep the ordinary decision at a whole instant. Between disputed holds,
 that instant must wait for the raw media clock to reach its own slot and
@@ -3306,16 +3369,17 @@ Scale the lead down with slower playback. At higher rates reserve 80 ms of
 playback time, with this minimum capped at 300 ms of video. Otherwise the
 next tick can jump past the whole queue. Apply the target before the cut.
 While matching a drawing in a pan already playing, keep 180 to 300 ms ahead
-for the drawing, a cycle of five pictures and clock rounding. After an underrun
+for the drawing, a cycle of pictures and clock rounding. After an underrun
 in a joined pan, use at least 180 ms until the overlay is visible again,
 preserving a larger selection. Apply these bounds before slow playback scaling.
 The source video never waits for the queue to fill. A target change leaves the
 selected shots, mode and clock epoch alone. Preserve pictures already in flight
-on a decrease. Reserve at most six slots above the larger of the default and
-the largest target in the current epoch, rounded up to 60 Hz pictures.
-Once the page has joined a long pan, the worker can use up to five of
-those slots to draw one cycle past the current target. For whole shots
-above the reference pixel count, allow this during the approach to a cut
+on a decrease. Size the queue to the larger of the default and the target,
+plus 100 ms for clock rounding. Round up to whole pictures at the applicable
+rate. Preserve the largest required capacity in this epoch, including
+for an already checked shot at a higher rate. Once the page has joined
+a long pan, the worker can use up to two more source frames of that reserve.
+For whole shots above the reference pixel count, allow this during the approach to a cut
 and after a confirmed entry. If an earlier shot interrupts preparation,
 restart at the first unsent output, including any discarded worker
 pictures. Scale the extra time down with slower playback. On each

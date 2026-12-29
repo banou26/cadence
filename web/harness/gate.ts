@@ -12,7 +12,7 @@ import { DEFAULT } from '../src/gate/policy.ts'
 import { gateOn, MASK } from '../src/gate/card.ts'
 import { BAND_WORDS, readBands } from '../src/gate/seam.ts'
 import { seamOn } from '../src/gate/seam-card.ts'
-import { repairOf } from '../src/source/host.ts'
+import { repairOf, units16 } from '../src/source/host.ts'
 import { HEIGHT, pictures, scenes, WIDTH } from '../tests/gate/seam-fit.ts'
 import { HOLDS, movingOf } from '../src/gate/follows.ts'
 import { H, W } from '../src/host.ts'
@@ -22,7 +22,7 @@ import { AUTO_CARRY, leadReading } from '../src/gate/holds.ts'
 import { curveOf } from '../src/record/track.ts'
 import { instantsOf, nearest, stepOf } from '../src/record/timeline.ts'
 import { MADE_UP, madeUpAt, madeUpTrack, TWO, twoAt, twoTracks } from '../tests/gate/made-up.ts'
-import { DETAIL_ROWS, PEAK, R, RECORD, TEXTURED_PIXELS, TILES } from '../src/gate/drag.ts'
+import { DETAIL_ROWS, PEAK, R, RECORD, spreadOf, standardCalls, TEXTURED_PIXELS, TILES } from '../src/gate/drag.ts'
 import { compareCall, GOLDEN_TILE } from '../tests/gate/drag-compare.ts'
 import { parseShot } from './record.ts'
 import { windowMost } from './windows.ts'
@@ -91,8 +91,7 @@ const onCard = (power: Power) => {
     kept.set(power, (async () => {
       const g = await open(power)
       const ledger = counted(g)
-      const table = new Float32Array(await golden('to_float.f32'))
-      return { g, table, costs: {} as Costs, ledger }
+      return { g, table: units16(), costs: {} as Costs, ledger }
     })())
   }
   return kept.get(power)!
@@ -692,9 +691,9 @@ export const carriedLines = async (power: Power) => {
   }
 }
 
-/** Compare every live tile with full diagnostics on a mixed image or a diagonal pan.
+/** Compare every live tile with full diagnostics on a mixed image or a diagonal pan, in the outputs at these instants.
  * The texture moves with the camera for continuous motion and stays put for a reversal. */
-export const mixedTiles = async (power: Power, kind: 'mixed' | 'continuous' | 'reversed' = 'mixed') => {
+export const mixedTiles = async (power: Power, kind: 'mixed' | 'continuous' | 'reversed' = 'mixed', instants: readonly number[] = kind === 'mixed' ? [0, 0.4, 0.8, 1.2, 1.6, 2] : [0, 0.4, 0.8]) => {
   const { g, table } = await onCard(power)
   const track = madeUpTrack(W, H)
   const dy = kind === 'mixed' ? 0 : -4
@@ -707,7 +706,9 @@ export const mixedTiles = async (power: Power, kind: 'mixed' | 'continuous' | 'r
   const moved = { ...shot, lead: 0, tau: MADE_UP.tau, curves: tracks.map(curveOf) }
   const run = async (readingsOnly: boolean) => {
     const e = await engine(g, 'reference', table, 4)
-    const card = await gateOn(g, e, { readingsOnly, band: readingsOnly && kind === 'mixed' ? 53 : undefined })
+    const card = await gateOn(g, e, { readingsOnly, spread: spreadOf(instants),
+      standardCalls: spreadOf(instants) === 2 ? standardCalls(instants.map((t) => nearest(t, shot.count)), 0) : undefined,
+      band: readingsOnly && kind === 'mixed' ? 53 : undefined })
     try {
       const data = new Uint16Array(W * H * 4)
       for (let k = 0; k < shot.count; k++) {
@@ -736,7 +737,6 @@ export const mixedTiles = async (power: Power, kind: 'mixed' | 'continuous' | 'r
       }
       const rows = []
       const source = { ...moved, readingsOnly }
-      const instants = [0, 0.4, 0.8, 1.2, 1.6, 2]
       const grids = []
       let words: Uint32Array | undefined
       for (const [k, t] of instants.entries()) {
@@ -744,12 +744,11 @@ export const mixedTiles = async (power: Power, kind: 'mixed' | 'continuous' | 'r
         const plan = planOf(source, t, false, next === undefined ? shot.count : nearest(next, shot.count))
         rows.push(...await card.batch([{ shot, k, plan, tau: moved.tau }]))
         if (kind === 'mixed' && (k === 2 || k === 5)) {
-          const data = await read(g.device, card.sums, 3 * W * DETAIL_ROWS * 4, W * H * 4)
+          const data = await read(g.device, card.sums, (2 * spreadOf(instants) + 1) * W * DETAIL_ROWS * 4, W * H * 4)
           grids.push(hex(await crypto.subtle.digest('SHA-256', data)))
         }
-        if (k === 2) {
+        if (!words && rows.at(-1)?.drag) {
           words = await wordsOf(g.device, card.records!, RECORD * TILES)
-          if (kind !== 'mixed') break
         }
       }
       return { rows, words: words!, grids }

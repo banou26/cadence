@@ -4,23 +4,23 @@ import type { Reading, Shot } from '../../src/record/index.ts'
 import { expect, it } from 'vite-plus/test'
 import { decideShot, DEFAULT } from '../../src/gate/policy.ts'
 import { inputsOf, outputsIn } from '../../src/record/index.ts'
-import { instantsOf } from '../../src/record/timeline.ts'
-import { playbackShot, selectionOf, selectShot } from '../../src/stream/selection.ts'
+import { checkedAt, instantsOf, stepAt, timeOf } from '../../src/record/timeline.ts'
+import { displayChoice, playbackShot, selectionOf, selectShot, thinned } from '../../src/stream/selection.ts'
 import { films } from '../cases.ts'
 
 const keepChecks = { edge: 'keep', blob: 'keep', stuck: 'keep', torn: 'keep', carried: 'keep', dragged: 'keep' } as const
 
-const attempt = (flags: number[], offset = 0, refused = false): Shot => {
+const attempt = (flags: number[], offset = 0, refused = false, step = stepAt(60)): Shot => {
   const frames: [number, number] = [11, 30]
-  const span = outputsIn(frames[0] + offset, frames[1] + offset, 48 + offset, [2, 5])
-  const times = instantsOf(frames[0] + offset, span.first, span.outputs, [2, 5])
+  const span = outputsIn(frames[0] + offset, frames[1] + offset, 48 + offset, step)
+  const times = instantsOf(frames[0] + offset, span.first, span.outputs, step)
   const outputs = times.map((t, k): Reading => {
     const c = Number.isInteger(t) ? 0 : [0, 0.3, 0, 0, 0, 0, 0] as const
     return flags.includes(k) ? [c, [17, 25, 16]] : [c]
   })
-  const data = { tracks: [], lead: 0, tau: 0.02, readings: { tau: 5, outputs, changes: [] } }
-  return refused ? { ...span, frames, verdict: 'repeat', tried: data }
-    : { ...span, frames, verdict: 'moved', moved: { ...data, held: flags.map((k) => ({ k, t: times[k]!, why: 'edge' })) } }
+  const data = { tracks: [], lead: 0, tau: 0.02, readings: { tau: 5, outputs, changes: [], changes60: [] } }
+  return refused ? { ...span, step, frames, verdict: 'repeat', tried: data }
+    : { ...span, step, frames, verdict: 'moved', moved: { ...data, held: flags.map((k) => ({ k, t: times[k]!, why: 'edge' })) } }
 }
 
 it('keeps checked pictures between holds and marks only the flagged slots for source copies', () => {
@@ -73,11 +73,11 @@ it('counts an edge defect from 8 pixels in Strict and from 16 where Auto\'s numb
   expect([7, 8, 15, 16].map((depth) => pick(depth, {}))).toEqual([[], [], [], [5]])
 })
 
-it('uses the very same checked instants across settings, including after a seek to an odd frame', () => {
+it.for([[36, 3, 8], [48, 4, 10], [60, 4, 9], [120, 4, 9]] as const)('uses the very same checked instants across settings, including after a seek to an odd frame, at %i pictures a second', ([rate, ...flags]) => {
   const offset = 26949
-  const s = attempt([5, 9], offset)
+  const s = attempt(flags, offset, false, checkedAt(stepAt(rate)))
   const pick = (mode: CadenceMode) => selectShot(s, offset, mode)
-  expect(pick('auto')?.moved?.held?.map((h) => h.k)).toEqual([5, 9])
+  expect(pick('auto')?.moved?.held?.map((h) => h.k)).toEqual(flags)
   expect(pick('strict')).toBeUndefined()
   s.moved!.held![1]!.why = 'torn'
   expect(selectionOf(s, offset, 'strict').reason).toBe('edge')
@@ -89,6 +89,138 @@ it('uses the very same checked instants across settings, including after a seek 
   expect(pick({ edge: 'keep' })?.moved?.tracks).toBe(s.moved!.tracks)
   expect(pick('auto')?.moved?.held).toHaveLength(2)
   expect(pick('auto')?.moved?.readings).toBeUndefined()
+})
+
+it.for([30, 36, 40, 60] as const)('checks the retained fraction and mean at %i pictures a second', (rate) => {
+  const step = rate === 60 ? stepAt(120) : checkedAt(stepAt(rate))
+  const target = stepAt(rate), stride = target[0] / step[0], offset = 26949
+  const entry = attempt([], offset, false, step)
+  const readings = entry.moved!.readings!
+  const slots = readings.outputs.flatMap(([c], k) => c && (entry.first + k) % stride === 0 ? [k] : [])
+  const show = (mode: CadenceMode) => displayChoice(selectShot(entry, offset, mode)!, entry, offset, mode, target)
+  readings.outputs = readings.outputs.map(([c], k): Reading => !c ? [0] : [[slots.includes(k) ? 0.018 : 0, 0.3, 0, 0, 0, 0, 0]])
+  for (const mode of ['auto', 'strict', {}] as const) expect(show(mode).reason).toContain('made up 1.80%')
+  expect(show({ shotErrorPercent: 1.8 }).shot).toBeDefined()
+  expect(show('keep').shot).toBeDefined()
+  const flags = slots.slice(0, Math.floor(slots.length / 2) + 1)
+  readings.outputs = readings.outputs.map(([c], k): Reading => !c ? [0] : [[0, 0.3, 0, 0, 0, 0, 0], flags.includes(k) ? [17, 25, 16] : 0])
+  entry.moved!.held = flags.map((k) => ({ k, t: timeOf(entry.first + k, step) - (11 + offset), why: 'guard' }))
+  expect(show('auto').reason).toContain(`${flags.length} of its ${slots.length}`)
+  expect(show({}).shot).toBeUndefined()
+  expect(show({ fallback: false }).shot!.moved!.held).toHaveLength(flags.length)
+  expect(show({ edgeDepth: 17 }).shot!.moved!.held).toEqual([])
+  expect(show('keep').shot!.moved!.held).toEqual([])
+})
+
+it('keeps the selected reversal holds when a 120 check plays its 60 fallback at 30', () => {
+  const offset = 17, step = stepAt(120), entry = attempt([], offset, true, step)
+  const sixty = thinned(attempt([], offset, false, step), stepAt(60))
+  const times = instantsOf(11 + offset, sixty.first, sixty.outputs, sixty.step)
+  const k = times.findIndex((t, i) => i > 2 && !Number.isInteger(t) && (sixty.first + i) % 2 === 0)
+  const mark = { k, t: times[k]!, why: 'measured reversal' }
+  sixty.moved!.held = [mark, { ...mark, why: 'later reason' }]
+  const few = displayChoice(sixty, entry, offset, 'auto', stepAt(30)).shot!
+  expect(few.moved!.held).toEqual([{ ...mark, k: (sixty.first + k) / 2 - few.first }])
+  expect(displayChoice(sixty, entry, offset, 'auto', stepAt(60)).shot).toBe(sixty)
+  expect(sixty.moved!.held).toHaveLength(2)
+})
+
+it('keeps the measured reversal and adds the step back next to it on the displayed grid', () => {
+  const step = stepAt(60), span = outputsIn(0, 15, 16, step)
+  const times = instantsOf(0, span.first, span.outputs, step)
+  const readings = times.map((t): Reading => Number.isInteger(t) ? [0] : [[0, 0.3, 0, 0, 0, 0, 0]])
+  const matrices = Float64Array.from(Array.from({ length: 16 }, (_, n) => [1, 0, 9 * (n - n % 2), 0, 1, 0, 0, 0, 1]).flat())
+  const entry: Shot = { ...span, frames: [0, 15], step, verdict: 'moved', moved: {
+    tracks: [{ frames: 16, model: 'translation', support: 1, size: [1080, 1920], matrices }], lead: 0, tau: 0.02,
+    readings: { tau: 5, outputs: readings, changes: [] }, held: [{ k: 4, t: 1.6, why: 'measured reversal' }],
+  } }
+  const full = selectShot(entry, 0, 'auto')!
+  expect(displayChoice(full, entry, 0, 'auto', stepAt(30)).shot!.moved!.held).toEqual([
+    { k: 2, t: 1.6, why: 'measured reversal' }, { k: 3, t: 2.4, why: expect.stringContaining('step back') },
+  ])
+  expect(full.moved!.held).toEqual([{ k: 4, t: 1.6, why: 'measured reversal' }])
+})
+
+it('rejects a display rate whose poses do not belong to the checked grid', () => {
+  const shot = attempt([], 0, false, stepAt(60))
+  expect(() => thinned(shot, stepAt(48))).toThrow(RangeError)
+  expect(() => thinned(shot, stepAt(36))).toThrow(RangeError)
+})
+
+it.for([
+  { checks: 120, pictures: 120, every: 1 }, { checks: 120, pictures: 60, every: 2 }, { checks: 120, pictures: 40, every: 3 },
+  { checks: 120, pictures: 30, every: 4 }, { checks: 60, pictures: 60, every: 1 }, { checks: 60, pictures: 30, every: 2 },
+  { checks: 48, pictures: 48, every: 1 }, { checks: 36, pictures: 36, every: 2 },
+  // Checked for 60 alone, it has nothing finer, and 30 where 40 were asked for.
+  { checks: 60, pictures: 120, every: 1 }, { checks: 60, pictures: 40, every: 2 },
+] as const)('shows $pictures pictures a second of a shot checked for $checks, one of every $every', ({ checks, pictures, every }) => {
+  const own = checkedAt(stepAt(checks))
+  for (const offset of [0, 1, 2, 3, 26949]) {
+    const shot = attempt([0, 1, 6, 7, 8, 11, 17, 18, 24], offset, false, own)
+    const few = thinned(shot, stepAt(pictures)), step = few.step!
+    expect(step).toEqual([own[0] * every, own[1]])
+    // Just the outputs that a shot measured at that step would have, each hold still at its instant.
+    expect([few.first, few.outputs]).toEqual(Object.values(outputsIn(11 + offset, 30 + offset, 48 + offset, step)))
+    const held = shot.moved!.held!.filter((h) => (shot.first + h.k) % every === 0)
+    expect(few.moved!.held!.map((h) => h.t)).toEqual(held.map((h) => h.t))
+    for (const h of few.moved!.held!) expect(timeOf(few.first + h.k, step) - (11 + offset)).toBe(h.t)
+    expect(few.moved!.tracks).toBe(shot.moved!.tracks)
+    expect(few.frames).toEqual(shot.frames)
+  }
+})
+
+it('requires the reversal at the opening of the 60 grid when falling back from 120', () => {
+  const step = stepAt(120)
+  const times = instantsOf(0, 0, 20, step)
+  const outputs = times.map((t, i): Reading => {
+    const counts = Number.isInteger(t) ? 0 : [0, 0.3, 0, 0, 0, 0, 0] as const
+    return i === 1 ? [counts, [17, 25, 16]] : [counts]
+  })
+  const readings = { tau: 5, outputs, changes: [[1, 100, 0], [2, 100, 0]], changes60: [[0, 100, 100], [1, 100, 0], [2, 100, 0]] } as const
+  const moved = { tracks: [], lead: 0, tau: 0.02, readings, held: [{ k: 1, t: 0.2, why: 'edge' }] }
+  const fine: Shot = { frames: [0, 3], first: 0, outputs: 20, verdict: 'moved', step, moved }
+  const verify = (previous: typeof readings.changes60 | []) => {
+    const trial = { ...fine, moved: { ...moved, readings: { ...readings, changes60: previous } } }
+    return selectShot(trial, 0, 'strict')
+  }
+  expect(verify([])?.step).toEqual(stepAt(60))
+  expect(verify(readings.changes60)).toBeUndefined()
+  const accepted = selectShot(fine, 0, 'auto')!
+  expect(displayChoice(accepted, fine, 0, 'strict', stepAt(60)).shot).toBeUndefined()
+  expect(displayChoice(accepted, fine, 0, { dragged: 'shot' }, stepAt(60)).shot).toBeUndefined()
+  const incomplete = { ...fine, moved: { ...moved, readings: { tau: 5, outputs, changes: readings.changes } } }
+  expect(selectShot(incomplete, 0, 'strict')).toBeUndefined()
+  expect(displayChoice(accepted, incomplete, 0, 'auto', stepAt(60)).shot).toBeUndefined()
+})
+
+it.for((['auto', 'strict', {}] as CadenceMode[]).flatMap((mode) => [3, 4].map((offset) => ({ mode, offset }))))(
+  'shows 60 pictures a second of a shot that fails at 120 alone ($mode, from drawing $offset)', ({ mode, offset }) => {
+  const step = stepAt(120), clean = attempt([], offset, false, step)
+  const outputs = Array.from({ length: clean.outputs }, (_, k) => k)
+  // Outputs that only 120 has, and that lie between the drawings: more than half of what is not a drawing itself.
+  const between = (odd: number) => outputs.filter((k) => (clean.first + k) % 2 === odd && (clean.first + k) % 5)
+  const flags = [...between(1), ...between(0).slice(0, 8)].sort((a, b) => a - b)
+  const refused = attempt(flags, offset, true, step), few = selectShot(refused, offset, mode)
+  if (mode === 'strict') expect(few).toBeUndefined()
+  else expect(few).toMatchObject({ ...outputsIn(11 + offset, 30 + offset, 48 + offset, stepAt(60)), step: stepAt(60), moved: { held: Array.from({ length: 8 }, () => ({ why: expect.any(String) })) } })
+  if (typeof mode === 'string') expect(selectShot(attempt(between(1), offset, true, step), offset, mode)).toMatchObject({ step: stepAt(60), moved: { held: [] } })
+  // The 60 fail as well, or were not all read.
+  expect(selectShot(attempt(outputs.filter((k) => (clean.first + k) % 5), offset, true, step), offset, mode)).toBeUndefined()
+  const { readings } = refused.tried!
+  for (const partial of [{ faults: [[1, 'bad pair']] as [number, string][] }, { outputs: readings.outputs.slice(0, 40) }]) {
+    refused.tried!.readings = { ...readings, ...partial }
+    expect(selectShot(refused, offset, mode)).toBeUndefined()
+  }
+  // Nothing is taken from a shot that converts.
+  if (mode !== 'strict') expect(selectShot(attempt(between(1).slice(0, 3), offset, false, step), offset, mode)).toMatchObject({ step, outputs: clean.outputs, moved: { held: [{}, {}, {}] } })
+})
+
+it.for([36, 48] as const)('has no second decision for a shot that fails at %i pictures a second', (rate) => {
+  const step = checkedAt(stepAt(rate)), clean = attempt([], 3, false, step), [, q] = step
+  // At 36 that is every second one and one more, so a decision on the others alone would find it good.
+  const flags = Array.from({ length: clean.outputs }, (_, k) => k).filter((k) => (clean.first + k) % q && ((clean.first + k) % 2 || k === 3))
+  const refused = attempt(flags, 3, true, step)
+  for (const mode of ['auto', {}] as CadenceMode[]) expect(selectShot(refused, 3, mode)).toBeUndefined()
 })
 
 it('reconsiders a fully measured refusal only under the requested checks', () => {

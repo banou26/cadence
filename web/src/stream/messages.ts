@@ -1,3 +1,7 @@
+/** Pictures a second made from 24 drawings. */
+export const CADENCE_PICTURE_RATES = Object.freeze([30, 36, 40, 48, 60, 120] as const)
+export type CadencePictureRate = typeof CADENCE_PICTURE_RATES[number]
+
 /** The conversion performed by the host's actual video surface. The measurements and the gate always use
  * the original planes and the reference matrix. This choice affects only the final display pass. */
 export type DisplayColour = 'bt709' | 'bt601' | 'bt601-truncated' | 'bt709-srgb' | 'bt709-srgb-truncated'
@@ -28,7 +32,7 @@ export type CadenceEvent =
     type: 'shot', start: number, end: number, converted: boolean, reason: string,
     piece?: { index: number, final: boolean, shotStart: number },
     /** Number of planned outputs, and the zero-based positions left original within this shot. */
-    outputs: number, held: number, heldOutputs: number[],
+    outputs: number, held: number, heldOutputs: number[], effectivePictureRate?: CadencePictureRate,
   }
 
 export type CadenceCheck = 'edge' | 'blob' | 'stuck' | 'torn' | 'carried' | 'dragged'
@@ -59,8 +63,8 @@ export type CadenceChecks = Readonly<Partial<Record<CadenceCheck, CadenceAction>
 export type CadenceMode = 'auto' | 'strict' | 'original' | 'keep' | CadenceChecks
 
 /** An eligible shot in the current buffer under the selected checks. Times use the video element's clock.
- * Held indices start at zero within this shot. */
-export type CadencePlan = Readonly<{ start: number, end: number, outputs: number, heldOutputs: readonly number[], piece?: number }>
+ * Held indices start at zero within this shot. An omitted effective rate means 60. */
+export type CadencePlan = Readonly<{ start: number, end: number, outputs: number, heldOutputs: readonly number[], piece?: number, effectivePictureRate?: CadencePictureRate }>
 
 /** A completed decision for the selected mode, including shots left original. Times are media seconds.
  * Independent motion is the largest measured share that disagrees with the camera. A positive decision
@@ -88,7 +92,8 @@ export type Clock = {
 export type Input =
   | ({ type: 'give-end', packed?: boolean } & BufferedEnd)
   | { type: 'restore-end', samples: Sample[] }
-  | { type: 'start', init: ArrayBuffer, pts: number, from: number, zero?: number, decoderUrl?: string }
+  | { type: 'start', init: ArrayBuffer, pts: number, from: number, zero?: number, decoderUrl?: string, pictureRate?: CadencePictureRate }
+  | { type: 'picture-rate', pictureRate: CadencePictureRate }
   | { type: 'fragment', data: ArrayBuffer }
   | { type: 'end' }
   | { type: 'surface', time: number, frame: VideoFrame }
@@ -97,6 +102,8 @@ export type Input =
 export type Picture = {
   /** `from` and `to` bound the picture's own part of its drawing's time. */
   type: 'picture', epoch: number, from: number, to: number, image: ImageBitmap
+  /** Rate of this picture, 60 when omitted. A queued picture can outlive the request that made it. */
+  pictureRate?: CadencePictureRate
   /** The page shows it from `at` on, once its turn comes, and drops it at `until`. */
   at: number, until: number
   /** A verified drawing shown unmoved during a planned hold. */

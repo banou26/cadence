@@ -549,9 +549,8 @@ const NONE = 0xffffffff
  * `dragged` call takes and where it closes follow from it. Plans and shots stay immutable across batches. */
 export type Job = { plan: Plan, tau: number, base?: number, shot: Shot, k?: number }
 
-const RING_BYTES = 3 * W * DETAIL_ROWS * 4
-const dragSizes = () => ({
-  ring: RING_BYTES, spectra: 2 * GROUP * SPECTRUM_BYTES, surfaces: GROUP * SURFACE_BYTES, blocks: GROUP * 256 * 3 * 8,
+const dragSizes = (spread = 1) => ({
+  ring: (2 * spread + 1) * W * DETAIL_ROWS * 4, spectra: 2 * GROUP * SPECTRUM_BYTES, surfaces: GROUP * SURFACE_BYTES, blocks: GROUP * 256 * 3 * 8,
   records: MOST_CALLS * TILES * RECORD * 4,
   tables: twiddles(TILE).byteLength + hann(TILE).byteLength, uniforms: 32,
 })
@@ -563,13 +562,13 @@ const proofSizes = (tab: boolean, others: number) => {
 }
 /** The bytes a gate card holds at its most (its `bytes` once every batch of a shot ran), from the sizes alone: on a
  * device with timestamps or not, for a shot of `moving` moving tracks, with the proof's buffers when some output reads
- * a proof (`proof`: a 'tab' engine's or the reference's, `others` the moving tracks besides the lead); `drags` as
+ * a proof (`proof`: a 'tab' engine's or the reference's, `others` the moving tracks besides the lead); `drags` and `spread` as
  * `gateOn`'s (an attempt's card always makes them). */
-export const cardBytes = (o: { timestamps: boolean, moving: number, readingsOnly?: boolean, proof?: { tab: boolean, others: number }, drags?: boolean, seam?: boolean }) => {
+export const cardBytes = (o: { timestamps: boolean, moving: number, readingsOnly?: boolean, proof?: { tab: boolean, others: number }, drags?: boolean, spread?: number, seam?: boolean }) => {
   const sum = (x: Record<string, number>) => Object.values(x).reduce((s, v) => s + v, 0)
   const timestamps = o.timestamps ? 16 * PIECES + (o.readingsOnly ? STAMP_BYTES * STAMP_SLOTS : 0) : 0
   return 2 * W * H * 4 + resultsSize(o.seam) + (o.seam ? bandsSize : 0) + ENTRIES_MOST * ENTRY + timestamps
-    + wordsOf(Math.max(1, o.moving)) * 4 + (o.proof ? sum(proofSizes(o.proof.tab, o.proof.others)) : 0) + (o.drags === false ? 0 : sum(dragSizes()))
+    + wordsOf(Math.max(1, o.moving)) * 4 + (o.proof ? sum(proofSizes(o.proof.tab, o.proof.others)) : 0) + (o.drags === false ? 0 : sum(dragSizes(o.spread)))
 }
 
 /** The gate's passes on one engine (its device, its store and source). `costs` the caller keeps across attempts;
@@ -586,12 +585,12 @@ export const cardBytes = (o: { timestamps: boolean, moving: number, readingsOnly
  * Shot than the last makes its first frame's follows again, even of the same frame, and its proofs afresh: a Shot is
  * never changed once given (tracks estimated again are a new Shot).
  * (Step 7) Every output's detail map and every `dragged` call: each Job must carry its place `k`, a batch's outputs in a
- * row and each attempt's outputs given from 0 in order. A call at k reads the details of k - 2 and k - 1, made in this
- * batch or kept from the last batch of the same Shot that came back; when they are not on the card, or any pass of the
+ * row and each attempt's outputs given from 0 in order. A call at k reads the details of k - 2 and k - 1 (`spread` places
+ * apart: drag.ts `spreadOf`), made in this batch or kept from the last batch of the same Shot that came back; when they are not on the card, or any pass of the
  * call did not run whole, the batch fails: a pair is never read as (0, 0). `drags` false (the tests of steps 4 to 6
  * only, which give no `k`): no detail and no call, and no Read carries `drag`; an attempt never sets it. */
 export const gateOn = async (g: Gpu, e: Engine, opt: {
-  costs?: Costs, pace?: Pace, submitMs?: number, band?: number, repair?: Repair, proofs?: boolean, drags?: boolean, seam?: Seam,
+  costs?: Costs, pace?: Pace, submitMs?: number, band?: number, repair?: Repair, proofs?: boolean, drags?: boolean, spread?: number, standardCalls?: ReadonlySet<number>, seam?: Seam,
   /** Decoded samples before resizing. Pixel aspect changes presentation only. */
   sourceSize?: Size,
   /** Only the output readings are needed. Omit provably empty checks and unused diagnostic follow words and tile records. */
@@ -604,7 +603,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
   byStrength?: boolean
 } = {}) => {
   const { device } = g
-  const drags = opt.drags !== false
+  const drags = opt.drags !== false, spread = opt.spread ?? 1
   // The seams find theirs made.
   const { passes: { layout, pipes, detailPipe, diagonal }, holds: hp, drags: dp } = await gatePipes(device, e.source, e.sides.unit16, opt.seam, drags)
   const shifts = new Map<GPUBuffer, GPUBindGroup>()
@@ -631,7 +630,8 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
   const mask = device.createBuffer({ size: W * H * 4, usage })
   // The gate already binds eight storage buffers. Place the detail ring
   // after the dilation and row sums so a mask pass can write both.
-  const sums = device.createBuffer({ size: W * H * 4 + (drags ? RING_BYTES : 0), usage })
+  const sizes = drags ? dragSizes(spread) : undefined
+  const sums = device.createBuffer({ size: W * H * 4 + (sizes?.ring ?? 0), usage })
   const results = device.createBuffer({ size: resultsSize(opt.seam !== undefined), usage })
   const bands = opt.seam && device.createBuffer({ size: bandsSize, usage })
   const params = device.createBuffer({ size: ENTRIES_MOST * ENTRY, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
@@ -649,9 +649,9 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
   // (step 7) `dragged`'s other buffers: GROUP tiles' two
   // spectra sets and surfaces, each 32 x 32 block's tops, the tile records of MOST_CALLS calls, fft.wgsl's tables at
   // TILE points and the shared batch uniform
-  const dragBuffers = drags
+  const dragBuffers = sizes
     ? (() => {
-        const size = dragSizes()
+        const size = sizes
         const table = (data: Float32Array) => {
           const b = device.createBuffer({ size: data.byteLength, usage })
           device.queue.writeBuffer(b, 0, data)
@@ -674,7 +674,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
     : undefined
   // the ring's slots by the output whose detail they hold (its shot, place and source frame): known only once a batch
   // that made them came back, as `prepared`
-  let ring: ({ shot: Shot, k: number, n: number } | undefined)[] = [undefined, undefined, undefined]
+  let ring: ({ shot: Shot, k: number, n: number } | undefined)[] = []
   // the calls of the last batch that came back: the output each closes on (in the batch) and its records' index
   let lastCalls: { output: number, call: number }[] = []
   // bind groups of the drag passes, by shader and piece entry (the buffers never change)
@@ -807,18 +807,24 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
     // (step 7) the outputs' places, and where a `dragged` call closes: at k when k - 2 and k - 1 are of one source frame
     // and k of another (ev:561-562), the frames of outputs before the batch read from the ring (unknown: the batch fails)
     const wasRing = ring
-    ring = [undefined, undefined, undefined]
+    ring = []
     const k0 = candidates[0]!.k
     if (drags) {
       if (!candidates.every((o, i) => Number.isInteger(o.k) && o.k! >= 0 && o.k === k0! + i)) throw new Error(`gate: a batch's outputs must carry their places in a row (k ${candidates.map((o) => o.k).join(' ')})`)
     }
     const nOf = (k: number) => {
       if (k >= k0!) return candidates[k - k0!]!.plan.n
-      const r = wasRing[slotOf(k)]
+      const r = wasRing[slotOf(k, spread)]
       if (r?.shot !== shot || r.k !== k) throw new Error(`gate: output ${k0}'s dragged motions need output ${k}'s detail, which is not on the card`)
       return r.n
     }
-    const callAt = candidates.map((_, i) => drags && closes(nOf, k0! + i))
+    const callAt = candidates.map((_, i) => {
+      const k = k0! + i
+      if (!drags || closes(nOf, k, spread)) return drags
+      if (!opt.standardCalls?.has(k)) return false
+      if (spread !== 2 || k < 4 || nOf(k - 4) !== nOf(k - 2) || nOf(k - 2) === nOf(k)) throw new Error('gate: invalid 60 fps reversal history')
+      return true
+    })
     // Validate the full offer first, including the history needed by the next output.
     // Without packing only a few outputs can run, so leave the rest for the next batch.
     if (candidates.length > lone && !packs(costs)) {
@@ -1030,8 +1036,8 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
       const c = callOf.get(u.output)!
       let d = entry()
       const w = d * ENTRY / 4
-      const mapOf = (m: number) => slotOf(m) * W * DETAIL_ROWS
-      words.set([p.y0, p.rows, mapOf(k - 2), mapOf(k - 1), mapOf(k), c * TILES * RECORD, callWordsAt(c)], w)
+      const mapOf = (m: number) => slotOf(m, spread) * W * DETAIL_ROWS
+      words.set([p.y0, p.rows, mapOf(k - 2 * spread), mapOf(k - spread), mapOf(k), c * TILES * RECORD, callWordsAt(c)], w)
       const { tau } = candidates[u.output]!
       // Weighed by strength, the frequencies that a small video lacks count for nothing, and a perfect match peaks lower.
       floats.set([f32(2 * tau), opt.byStrength && frequencies ? frequencies.minimum / (TILE * TILE) : f32(PEAK), f32(TEXTURED)], w + 7)
@@ -1146,7 +1152,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
           const m = madeOf[u.output]!
           m.current()
           const k = entry()
-          words.set([p.y0, p.rows, u.output * RESULT_WORDS, 0, 0, 0, 0, 0, 0, 0, 0, 0, slotOf(candidates[u.output]!.k!) * W * DETAIL_ROWS, 0, 0, 0], k * ENTRY / 4)
+          words.set([p.y0, p.rows, u.output * RESULT_WORDS, 0, 0, 0, 0, 0, 0, 0, 0, 0, slotOf(candidates[u.output]!.k!, spread) * W * DETAIL_ROWS, 0, 0, 0], k * ENTRY / 4)
           pass.setPipeline(detailPipe)
           pass.setBindGroup(0, m.bind, [k * ENTRY])
           pass.dispatchWorkgroups(Math.ceil(W / 16), Math.ceil(p.rows / 16))
@@ -1192,7 +1198,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
           m.current()
           const records = FRAME_PASSES.includes(u.kind) ? frameAt(u.output, T) : outputAt(u.output, T)
           const k = entry()
-          const detail = drags && opt.readingsOnly && u.kind === 'masks' ? slotOf(o.k!) * W * DETAIL_ROWS : NONE
+          const detail = drags && opt.readingsOnly && u.kind === 'masks' ? slotOf(o.k!, spread) * W * DETAIL_ROWS : NONE
           // In live checks, only a possible tear needs the held neighbourhood.
           const selective = u.selective || (isolate && u.kind === 'stuck')
           const carry = u.kind === 'follows' ? (m.tiled && work[u.output]!.reuse ? leadIndex : NONE) : m.carry
@@ -1377,7 +1383,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
     // the ring as the batch left it: its outputs' details over the slots they took
     if (drags) {
       ring = [...wasRing]
-      for (let i = 0; i < count; i++) ring[slotOf(k0! + i)] = { shot, k: k0! + i, n: candidates[i]!.plan.n }
+      for (let i = 0; i < count; i++) ring[slotOf(k0! + i, spread)] = { shot, k: k0! + i, n: candidates[i]!.plan.n }
     }
     lastCalls = calls.map((i, c) => ({ output: i, call: c }))
     stats.calls += calls.length

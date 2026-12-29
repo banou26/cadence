@@ -170,12 +170,19 @@ export const rowOf = (t: number, c: Counts, s: Running): Row => ({
 type Scored = Exclude<keyof Row, 'repetition'>
 /** made_up's scores (ev:711-720) of the rows shown, the running values as they end and the dragged motions summed. */
 export const scoresOf = (rows: readonly Row[], s: Running, dragged: number, judged: number): Scores => {
-  const most = (key: Scored) => rows.reduce((a, r) => Math.max(a, r[key]), 0)
+  let blob = 0, stuck = 0, torn = 0, carried = 0, border = 0
+  for (const r of rows) {
+    blob = Math.max(blob, r.blob)
+    stuck = Math.max(stuck, r['stuck blob'])
+    torn = Math.max(torn, r['torn blob'])
+    carried = Math.max(carried, r['carried blob'])
+    border = Math.max(border, r['border blob'])
+  }
   const mean = (key: Scored) => pySum(rows.map((r) => r[key])) / Math.max(rows.length, 1)
   return {
     'made up': mean('made up'), 'moved': mean('moved'), 'dragged': dragged / Math.max(judged, 1), 'judged': judged,
-    'blob': most('blob'), 'stuck blob': most('stuck blob'), 'torn blob': most('torn blob'), 'torn twice': s.twice,
-    'carried blob': most('carried blob'), 'carried lasting': s.lasting, 'border blob': most('border blob'),
+    blob, 'stuck blob': stuck, 'torn blob': torn, 'torn twice': s.twice,
+    'carried blob': carried, 'carried lasting': s.lasting, 'border blob': border,
   }
 }
 

@@ -47,6 +47,34 @@ const same = (count: number, outs: Input[], p: Policy) => {
 }
 
 describe('made_up: the write delay and the hold after the fact', () => {
+  it('selects the held-picture bounds once per Auto decision', () => {
+    let reads = 0
+    const policy = { ...AUTO, get torn() { reads++; return AUTO.torn } }
+    const run = (n: number) => {
+      reads = 0
+      const times = Array.from({ length: n * 5 }, (_, k) => k / 5)
+      expect(decide({ count: n }, shotAt(times, {}), policy).verdict).toBe('moved')
+      return reads
+    }
+    expect(run(120)).toBe(run(6))
+  })
+
+  it('restores both histories across reversals and counts only held in-betweens at five pictures per frame', () => {
+    const times = Array.from({ length: 30 }, (_, k) => (k - 2) / 5)
+    const outs = shotAt(times, {
+      0.2: { 'torn blob': 30, 'carried blob': 70 }, 0.8: { blob: 101 },
+      1: { edge: { bare: [16, 16, 12], pieces: [] } }, 1.2: { 'torn blob': 25 },
+      1.6: { drag: [8, 50] }, 3.2: { 'carried blob': 80 }, 3.6: { drag: [9, 50] },
+      4.6: { 'torn blob': 20, 'carried blob': 75 },
+    })
+    const run = (heldShare: number) => decide({ count: 6 }, outs, all({ dragEverywhere: true, torn: 'keep', carried: 'keep', heldShare }))
+    const d = run(2 / 3)
+    expect([d.verdict, d.held.length, d.aside.length, d.rows.length]).toEqual(['moved', 17, 16, 8])
+    expect(d.aside.slice(0, 4).map((r) => r.t)).toEqual([0.8, 0.6, 1.2, 1.4])
+    expect(d.scores).toMatchObject({ 'torn twice': 20, 'carried lasting': 70 })
+    expect(run(2 / 3 - Number.EPSILON).fell).toBe(true)
+  })
+
   it('R3: the running values are made again on the outputs still shown; the rows held keep the values they were read with', () => {
     // torn at keep: 3.6 and 4.4 (frame 4) tear 20 each, 4.4 reads torn twice 20; the change from frame 4 is then taken back
     const outs = shot({ 3.6: { 'torn blob': 20 }, 4.4: { 'torn blob': 20 }, 4.8: { drag: [6, 50] } })

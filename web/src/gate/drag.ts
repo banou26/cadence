@@ -118,13 +118,22 @@ export const closes = (n: (k: number) => number, k: number, spread = 1) =>
   k >= 2 * spread && n(k - 2 * spread) === n(k - spread) && n(k - 1) !== n(k)
 
 /** The outputs at which a call closes, of a whole attempt's nearest frames in order. */
-export const callsOf = (ns: readonly number[], spread = 1) => ns.flatMap((_, k) => (closes((j) => ns[j]!, k, spread) ? [k] : []))
+export const callsOf = (ns: readonly number[], spread = 1) => {
+  const calls: number[] = []
+  const at = (j: number) => ns[j]!
+  for (let k = 0; k < ns.length; k++) if (closes(at, k, spread)) calls.push(k)
+  return calls
+}
 
 /** Indices on a 120 grid where the 60 grid has a reversal check. The movie's
  * even outputs can start at the second local index after a cut or a seek. */
 export const standardCalls = (ns: readonly number[], first: number) => {
   const phase = first % 2
-  return new Set(callsOf(ns.filter((_, k) => k % 2 === phase)).map((k) => 2 * k + phase))
+  const calls = new Set<number>()
+  for (let k = phase + 4; k < ns.length; k += 2) {
+    if (ns[k - 4] === ns[k - 2] && ns[k - 2] !== ns[k]) calls.add(k)
+  }
+  return calls
 }
 
 /** The detail ring's slot of output k: a call at k reads k - 2, k - 1 and k (`spread` places apart), which lie in three

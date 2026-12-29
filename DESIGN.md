@@ -3080,6 +3080,14 @@ video. A shot with every output held stays original. Recompute the
 set of copies on each mode change from that mode's measured flags. This leaves
 the readings, the whole-shot refusal rules and the Auto events unchanged.
 
+Select the applicable hold bounds once per attempt, in the reference
+order. A reversal at a change of drawing can undo only the preceding
+drawing's suffix of shown rows. Restore the running state that preceded
+that suffix. When testing for a step back against a held picture,
+rebuild the state in the order of the remaining rows. At a completed
+attempt each intermediate row is either shown or held. Use those two
+lengths for the fallback share. A whole drawing has no row.
+
 The worker retains the compact readings for complete whole-image attempts within the rolling window.
 In a forward replay of the readings the score of a qualifying pair
 is the smaller count. Retain only peaks above the largest such score

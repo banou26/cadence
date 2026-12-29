@@ -7,7 +7,7 @@ import type { Size } from '../../src/source/size.ts'
 import type { Image } from './drag-model.ts'
 
 import { batchOf, BLOCK_DONE, callWordsAt, DETAIL, DONE, DRAG_FIRST, estOf, gateOn, learn, MOST_OUTPUTS, nextSubmit, RESULT_WORDS, RESULTS, spanOf, unitsOf } from '../../src/gate/card.ts'
-import { CALL_PASSES, CALL_RAN, callsOf, closes, DETAIL_ROWS, DRAGGED_AT, GROUP, gridOf, JUDGED_AT, MOST_CALLS, PEAK, R, RECORD, slotOf, sourceBand, spreadOf, STRIDE, TEXTURED_PIXELS, TEXTURE_AT, TILE, TILE_COLS, TILE_ROWS, TILES } from '../../src/gate/drag.ts'
+import { CALL_PASSES, CALL_RAN, callsOf, closes, DETAIL_ROWS, DRAGGED_AT, GROUP, gridOf, JUDGED_AT, MOST_CALLS, PEAK, R, RECORD, slotOf, sourceBand, spreadOf, standardCalls, STRIDE, TEXTURED_PIXELS, TEXTURE_AT, TILE, TILE_COLS, TILE_ROWS, TILES } from '../../src/gate/drag.ts'
 import { AIM, CAP, FIRST } from '../../src/gate/submits.ts'
 import { STEP } from '../../src/pace.ts'
 import { f32, H, W } from '../../src/host.ts'
@@ -78,6 +78,18 @@ describe('which outputs a call takes (ev:561-562): k - 2 and k - 1 of one source
     expect([closes((k) => ns[k]!, 0), closes((k) => ns[k]!, 1), closes((k) => ns[k]!, 4)]).toEqual([false, false, false])
     // a frame of one output: no call closes after it (the two before are of two frames)
     expect(callsOf([0, 0, 1, 2, 2, 3])).toEqual([2, 5])
+  })
+
+  it('finds each reversal directly on the even movie grid, including incomplete ends', () => {
+    for (const first of [0, 1, 222, 223, 1073741825]) {
+      const phase = first % 2
+      for (let length = 0; length <= 36; length++) {
+        const ns = Array.from({ length }, (_, k) => Math.floor((first + k) / 5 + 0.5))
+        const half = ns.filter((_, k) => k % 2 === phase)
+        const calls = half.flatMap((n, k) => k >= 2 && n !== half[k - 1] && half[k - 1] === half[k - 2] ? [k * 2 + phase] : [])
+        expect([...standardCalls(ns, first)]).toEqual(calls)
+      }
+    }
   })
 
   it('at 120 pictures a second: the same instants two fifths apart as at 60, for the change after every drawing', () => {

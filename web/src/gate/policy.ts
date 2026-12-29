@@ -154,9 +154,8 @@ export const patchFor = (made: Row | Scores, p: Policy) => {
   return undefined
 }
 /** cli._held: the first bound of a check the policy sets to 'skip' that the row, as if shown, crosses. */
-const heldFor = (row: Row, p: Policy) => {
-  for (const b of HELD) {
-    if (p[b.check] !== 'skip') continue
+const heldFor = (row: Row, p: Policy, bounds: Bound[]) => {
+  for (const b of bounds) {
     if (b.check === 'blob' && p.frameErrorShare !== undefined) {
       const error = frameError(row, p.frameErrorShare)
       if (error) return error
@@ -263,12 +262,15 @@ const againstBoth = (track: Track, n: number) => {
 /** cli._attempt of one moved piece, with made_up's hold; `local`: each change taken back is read alone. */
 const attemptOf = ({ count, tau = 0, tracks, lead = 0 }: Judging, outputs: readonly Input[], p: Policy, local: boolean): Judged => {
   const holds = skips(p), track = tracks?.[lead]
+  const bounds = HELD.filter((b) => p[b.check] === 'skip')
+  const patches = PATCHES.some(({ key }) => p[CHECK_OF[key]] === 'shot')
   const ns = outputs.map((o) => nearest(o.t, count))
   // the changes read alone, by the output each closes at: the words of one taken back that counts
-  const back = new Map((local ? callsOf(ns) : []).map((k) => {
+  const back = new Map<number, string | undefined>()
+  if (local) for (const k of callsOf(ns)) {
     const { drag, fault } = outputs[k]!
-    return [k, drag && !fault ? takenSays(drag[0], drag[1], p.reversedShare) : undefined]
-  }))
+    back.set(k, drag && !fault ? takenSays(drag[0], drag[1], p.reversedShare) : undefined)
+  }
   const short = track && (p.dragTwice || p.noStepBack) ? runs(track).filter(([a, b]) => a < b && b - a < REST) : []
   const majority = (k: number) => {
     if (!back.get(k)) return false
@@ -330,8 +332,6 @@ const attemptOf = ({ count, tau = 0, tracks, lead = 0 }: Judging, outputs: reado
   // made_up's `gone`, `put` and `unshow`: outputs shown so far are held now, in order
   const unshow = (gone: typeof shown, check: Held['check'], why: string) => {
     for (const x of gone) hold({ k: x.k, t: x.t, check, why, row: x.row })
-    shown = shown.filter((x) => !gone.includes(x))
-    rows = shown.map((x) => x.row)
   }
   for (let k = 0; k < outputs.length; k++) {
     const o = outputs[k]!, t = o.t, n = ns[k]!
@@ -345,10 +345,12 @@ const attemptOf = ({ count, tau = 0, tracks, lead = 0 }: Judging, outputs: reado
       taken = why === undefined ? undefined : { m, why }
       if (why !== undefined) {
         // They are the last ones shown. Making the values again from all others took up to 0.2 s in one piece on a long shot.
-        const gone = shown.filter((x) => x.n === m)
-        if (gone.length) {
-          unshow(gone, 'dragged', why)
-          state = gone[0]!.from
+        let first = shown.length
+        while (first && shown[first - 1]!.n === m) first--
+        if (first < shown.length) {
+          state = shown[first]!.from
+          unshow(shown.splice(first), 'dragged', why)
+          rows.length = first
         }
       }
     }
@@ -365,7 +367,7 @@ const attemptOf = ({ count, tau = 0, tracks, lead = 0 }: Judging, outputs: reado
     if (!c) throw new Error(`no counts for the output at ${t}`)
     const next = shownOf(state, t, n, c)
     const row = rowOf(t, c, next)
-    patch = patchFor(row, p)
+    if (patches) patch = patchFor(row, p)
     if (patch || edge) {
       rows.push(row)
       state = next
@@ -375,14 +377,14 @@ const attemptOf = ({ count, tau = 0, tracks, lead = 0 }: Judging, outputs: reado
     const reversed = taken && (n === taken.m || n === taken.m + 1) ? taken.why : single.get(Math.floor(t))
     const h: Omit<Held, 'k' | 't' | 'row'> | undefined = (fault !== undefined ? { check: 'fault', why: fault } : undefined)
       ?? (e && p.edge === 'skip' ? { check: 'edge', why: e } : undefined)
-      ?? heldFor(row, p)
+      ?? (bounds.length ? heldFor(row, p, bounds) : undefined)
       ?? (reversed ? { check: 'dragged', why: reversed } : undefined)
     if (h) {
       hold({ k, t, ...h, row })
       continue
     }
     rows.push(row)
-    shown.push({ k, t, n, c, row, from: state })
+    if (local || p.noStepBack) shown.push({ k, t, n, c, row, from: state })
     state = next
   }
   if (p.noStepBack && track && at === undefined && (held.length || ends.length)) {
@@ -390,7 +392,9 @@ const attemptOf = ({ count, tau = 0, tracks, lead = 0 }: Judging, outputs: reado
     const holdNew = (check: 'back' | 'dragged', why: string) => {
       if (still.size === held.length) return
       const extra = [...still].slice(held.length)
-      unshow(shown.filter((x) => extra.includes(x.k)), check, why)
+      unshow(shown.filter((x) => still.has(x.k)), check, why)
+      shown = shown.filter((x) => !still.has(x.k))
+      rows = shown.map((x) => x.row)
       state = shown.reduce((s, x) => shownOf(s, x.t, x.n, x.c), START)
       for (const k of extra) if (isWhole(outputs[k]!.t)) hold({ k, t: outputs[k]!.t, check, why })
     }
@@ -417,19 +421,20 @@ const attemptOf = ({ count, tau = 0, tracks, lead = 0 }: Judging, outputs: reado
   held.sort((a, b) => a.t - b.t)
 
   const scores = scoresOf(rows, state, dragged, judged)
-  const every = [...rows, ...aside]
-  const madeUp = holds ? pySum(every.map((r) => r['made up'])) / Math.max(every.length, 1) : scores['made up']
-  const rowsN = holds ? every.length : rows.length
+  // Only in-between outputs have rows. At the fallback each is either shown or set aside.
+  const heldBetween = aside.length, between = rows.length + heldBetween
+  const madeUp = holds && heldBetween ? pySum([...rows, ...aside].map((r) => r['made up'])) / between : scores['made up']
+  const rowsN = holds ? between : rows.length
   const changes = rowsN ? (0 + scores.moved * rows.length) / rowsN : undefined
-  const marked = new Set(held.map((h) => h.t))
-  let run = 0, longest = 0
-  for (const o of outputs) {
-    run = marked.has(o.t) || (run && isWhole(o.t)) ? run + 1 : 0
-    longest = Math.max(longest, run)
+  let longest = 0
+  if (held.length) {
+    const marked = new Set(held.map((h) => h.t))
+    let run = 0
+    for (const o of outputs) {
+      run = marked.has(o.t) || (run && isWhole(o.t)) ? run + 1 : 0
+      longest = Math.max(longest, run)
+    }
   }
-  // the fallback's two numbers: the outputs between source frames, and the held ones among them
-  const between = outputs.filter((o) => !isWhole(o.t)).length
-  const heldBetween = held.filter((h) => !isWhole(h.t)).length
   // cli._attempt, in its order: problem(made, policy), edged(), the fallback, and only then nothing to gain (a shot that
   // is both has the fallback's words). A stop always has words from the first two (its row's patch is the scores', its
   // edge is `edge`), so neither of the last two is asked after one. `refuse`: the check set to 'shot' that refused it.

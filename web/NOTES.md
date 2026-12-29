@@ -15837,3 +15837,22 @@ of this pass fell from 1.18 to 0.52 ms on M6 and from 2.43 to 1.41 ms
 on Radeon 890M. A real pan can have a different count on every picture.
 The CPU planner also skips the matrix inverse for translation curves.
 All 9288 recorded shutter plans matched the original at the same cap.
+
+## Replaying the quality checks on the CPU, 30 December 2026
+
+Build one ordered list of active hold bounds for each decision and
+keep a history of shown pictures only for policies that can withdraw
+one. Scan the suffix when a reversal withdraws a drawing. Keep each
+row's original readings and the order of the rows set aside.
+One traversal now finds all five maximum patch sizes. Keep Python's
+compensated sum and the order of each mean unchanged.
+
+Comparing with ac6517de on the Ryzen AI 9 HX 370, all 65193 inputs,
+1981 decisions and 1981 selections over 283 recorded attempts matched.
+Another 3072 synthetic decisions covered 16 rational steps. Rebuilding
+the inputs, judging in Auto, selecting in Auto and Custom and placing
+115074 pictures on a synthetic timeline took a median 164.5 ms of CPU
+time originally and 123.5 ms with the changes. The median paired saving
+was 24.4%, with 16 wins in 16 trials in alternating order. An earlier
+run starting the search at the first eligible index saved 28.2%.
+This replay excludes decode, GPU commands and display.

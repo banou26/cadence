@@ -81,7 +81,8 @@ const fail = (why: string): never => {
  * change no output closes, two closing at one. */
 export const inputsOf = (r: Readings, instants: readonly number[], count: number): Input[] => {
   const ns = instants.map((t) => nearest(t, count))
-  const at = new Map(callsOf(ns).map((k) => [ns[k - 1]!, k]))
+  const at = new Map<number, number>()
+  for (const k of callsOf(ns)) at.set(ns[k - 1]!, k)
   const drag = new Map<number, [number, number]>()
   const faults = new Map(r.faults)
   for (const [m, judged, taken] of r.changes) {
@@ -103,7 +104,12 @@ export const inputsOf = (r: Readings, instants: readonly number[], count: number
     const edge = bare || pieces?.length
       ? { bare: bare || [0, 0, 0] as const, pieces: (pieces ?? []).map(([side, depth, reading, mismatch]) => ({ side: side as 0 | 1 | 2 | 3, depth, reading, mismatch, ...(r.seam === 'unsearched' && { searched: false }) })) }
       : undefined
-    return { t, ...(faults.has(k) && { fault: faults.get(k)! }), ...(drag.has(k) && { drag: drag.get(k)! }), ...(counts && { counts }), ...(edge && { edge }) }
+    const input: Input = { t }
+    if (faults.has(k)) input.fault = faults.get(k)!
+    if (drag.has(k)) input.drag = drag.get(k)!
+    if (counts) input.counts = counts
+    if (edge) input.edge = edge
+    return input
   })
 }
 

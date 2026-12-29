@@ -21,6 +21,7 @@ import { engine } from '../../src/render/index.ts'
 import { units16 } from '../../src/source/host.ts'
 import { still, translation, zoom } from '../render/plans.ts'
 import { recorder } from '../render/recorder.ts'
+import { DETAIL_ROWS } from '../../src/gate/drag.ts'
 
 // (slice 6, step 4) The gate's border and whole-frame rows on the card (src/gate/card.ts, src/wgsl/gate.wgsl), what the
 // Mac can hold: evaluate._patch's window maxima on made-up masks, the mask word's packing as gate.wgsl sums it, the batch
@@ -1163,6 +1164,26 @@ describe('the card on a made-up device', () => {
     words[DONE + 4] = H
     words[DONE + 5] = H
     await expect(c.batch([move(5.4)])).rejects.toThrow('heldRows')
+  })
+
+  it('reuses live bindings as slots wrap and replaces them when the motion buffers grow', async () => {
+    const { c, calls, words, stale } = await card(2, undefined, measured(), true, false, true)
+    const run = async (tracks: number, n: number) => {
+      const move = pan(Array.from({ length: tracks }, (_, i) => 8 + i))
+      const at = calls.length
+      fill(words, [true])
+      fillHold(words, 0)
+      words[DETAIL] = DETAIL_ROWS
+      await expect(c.batch([{ ...move(n + 0.4), k: 0 }])).resolves.toHaveLength(1)
+      return calls.slice(at).filter(x => x.startsWith('createBindGroup ')).length
+    }
+    for (const tracks of [2, 4, 8]) {
+      expect(await run(tracks, 4)).toBeGreaterThan(0)
+      for (let n = 5; n < 8; n++) await run(tracks, n)
+      expect(await run(tracks, 8)).toBe(0)
+      expect(stale).toEqual([])
+    }
+    expect(c.stats.proofs).toBe(15)
   })
 
   it('waits until the first output reaching two pixels and reuses all tracks across a batch split', async () => {

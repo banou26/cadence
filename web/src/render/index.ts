@@ -150,7 +150,10 @@ export const engine = async (g: Gpu, source: Store, table?: Float32Array, slots 
   const sideV = source === 'i420' ? tmp : picture(), sideN = picture()
   const dummies = Array.from({ length: 6 }, () => buffer(16))
   // `job`: the last job written into the slot, so that a job sees at its encoding whether its plan is still there
-  const plans = Array.from({ length: slots }, () => ({ plan: buffer((PLAN_WORDS + POSITION_WORDS) * 4), job: 0, groups: new Map<string, GPUBindGroup>() }))
+  const plans = Array.from({ length: slots }, () => ({
+    plan: buffer((PLAN_WORDS + POSITION_WORDS) * 4), job: 0,
+    groups: new Map<string, { src?: GPUBuffer, bind: GPUBindGroup }>(),
+  }))
   const tally = buffer(TALLY_WORDS * 4)
   const positions = new Float32Array(POSITION_WORDS)
   let slot = 0, jobs = 0
@@ -322,14 +325,15 @@ export const engine = async (g: Gpu, source: Store, table?: Float32Array, slots 
         ...[b.src, b.dst, b.moved, b.v, b.n, b.out].map((x, k) => ({ binding: 5 + k, resource: { buffer: x ?? dummies[k]! } })),
       ],
     })
-  const bindingsFor = (s: Written, fixed: boolean) => (name: string, b: Parameters<typeof group>[1]) => {
-    if (!fixed) return group(s, b)
+  // Each use of a slot has fixed working buffers except for the caller's
+  // reach table on a border pass. Never cache an external output target.
+  const bindingsFor = (s: Written) => (name: string, b: Parameters<typeof group>[1]) => {
     let held = s.slot.groups.get(name)
-    if (!held) {
-      held = group(s, b)
+    if (!held || held.src !== b.src) {
+      held = { src: b.src, bind: group(s, b) }
       s.slot.groups.set(name, held)
     }
-    return held
+    return held.bind
   }
   type Entry = keyof typeof pipes
   const run = (pass: GPUComputePassEncoder, entry: Entry, bindGroup: GPUBindGroup, groups: [number, number?]) => {
@@ -343,7 +347,7 @@ export const engine = async (g: Gpu, source: Store, table?: Float32Array, slots 
    * judging holds for every output of frame n, render.wgsl), and so do the marks of a graphic that keeps its place. */
   const prepare = (n: number, base = 0, kept?: Kept): Weighted => {
     const s = writePlan(n, undefined, 0, base, 0, false, kept)
-    const buffers = bindingsFor(s, source === 'i420')
+    const buffers = bindingsFor(s)
     const bindGroup = buffers('prepare', { dst: P })
     const clear = buffers('clear', { out: tally })
     const marks = kept ? buffers('marks', { src: P, dst: tmp, out: tally }) : undefined
@@ -383,8 +387,7 @@ export const engine = async (g: Gpu, source: Store, table?: Float32Array, slots 
       for (const r of plan.readings) layerOf(base + r.frame)
     }
     const s = writePlan(plan.n, plan, tau, base, address, !packed && borderCount === 0)
-    // Only direct display has fixed bindings per slot. A recording can supply different targets or reach tables.
-    const buffers = bindingsFor(s, target === 'display' && !reach)
+    const buffers = bindingsFor(s)
     const passes: [Entry, GPUBindGroup, [number, number?]][] = []
     const moved = pictureOf(plan)
     const diagonal = target === 'gate' && plan.lead.translation && !plan.lead.x.whole && !plan.lead.y.whole ? shift : undefined

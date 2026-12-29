@@ -14125,3 +14125,13 @@ Changing alpha from 65535 to 65534 at every second pixel failed all four.
 | 1920 by 1080, 10 bits | 2.094 | 1.756 | 32 |
 | 853 by 479, 8 bits | 1.388 | 0.856 | 32 |
 | 2417 by 1371, 10 bits | 3.000 | 2.669 | 31 |
+
+## Binding reuse in the output checks, 29 December 2026
+
+The rendering trace with 40 drawings and 32 plan slots creates 127 bind
+groups instead of 235. Resolving the 425 bindings to their actual buffers
+gives the same 1981 operations. Changing one plan reference failed that
+comparison. With two slots, a steady sequence of checked translations
+reuses all 15 bindings that used to be created for each drawing.
+Growing the shot from two to four and then eight tracks replaces the
+bindings that use the enlarged buffers.

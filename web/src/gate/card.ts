@@ -552,9 +552,15 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
   const drags = opt.drags !== false
   // The seams find theirs made.
   const { passes: { layout, pipes, detailLayout, detailPipe, diagonal }, holds: hp, drags: dp } = await gatePipes(device, e.source, e.sides.unit16, opt.seam, drags)
+  const shifts = new Map<GPUBuffer, GPUBindGroup>()
   const shiftBoth = (pass: GPUComputePassEncoder, plan: GPUBuffer) => {
+    let group = shifts.get(plan)
+    if (!group) {
+      group = bind(device, diagonal, [undefined, undefined, undefined, plan, undefined, e.sides.P, e.sides.moved])
+      shifts.set(plan, group)
+    }
     pass.setPipeline(diagonal)
-    pass.setBindGroup(0, bind(device, diagonal, [undefined, undefined, undefined, plan, undefined, e.sides.P, e.sides.moved]))
+    pass.setBindGroup(0, group)
     pass.dispatchWorkgroups(W / 16, Math.ceil(H / 16))
   }
   const tab = e.source === 'tab'
@@ -618,12 +624,46 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
   let lastCalls: { output: number, call: number }[] = []
   // bind groups of the drag passes, by shader and piece entry (the buffers never change)
   const dragBinds = new Map<string, GPUBindGroup>()
+  const holdBinds = new Map<string, GPUBindGroup>()
+  type OutputBinds = { bind: GPUBindGroup, detailBind?: GPUBindGroup }
+  const stillBinds = new Map<GPUBuffer, OutputBinds>()
+  const movedBinds = new Map<GPUBuffer, OutputBinds>()
+  const bindingsFor = (plan: GPUBuffer, moved: GPUBuffer, buffer: GPUBuffer) => {
+    const groups = moved === e.sides.P ? stillBinds : movedBinds
+    const cached = groups.get(plan)
+    if (cached) return cached
+    const bindings = {
+      ...(drags && {
+        detailBind: device.createBindGroup({
+          layout: detailLayout,
+          entries: [
+            ...([[3, plan], [7, moved], [8, e.sides.v], [12, results], [16, dragBuffers!.ring]] as const).map(([binding, buffer]) => ({ binding, resource: { buffer } })),
+            { binding: 14, resource: { buffer: params, size: GATE_BYTES } },
+          ],
+        }),
+      }),
+      bind: device.createBindGroup({
+        layout,
+        entries: [
+          { binding: 0, resource: e.sides.store },
+          ...([[1, e.sides.table], [2, e.sides.colour], [3, plan], [7, moved], [8, e.sides.v], [11, mask], [12, results], [13, sums], [15, buffer]] as const)
+            .map(([binding, buffer]) => ({ binding, resource: { buffer } })),
+          { binding: 14, resource: { buffer: params, size: GATE_BYTES } },
+        ],
+      }),
+    }
+    groups.set(plan, bindings)
+    return bindings
+  }
   // the follows word, the holds plane and the host's records (src/gate/follows.ts), sized by the moving tracks: made
   // again larger when a shot has more than it holds
   let follow: GPUBuffer | undefined, holds = 0
   const room4 = (moving: number) => {
     if (follow && moving <= holds) return follow
     follow?.destroy()
+    stillBinds.clear()
+    movedBinds.clear()
+    holdBinds.clear()
     holds = Math.max(1, moving)
     follow = device.createBuffer({ size: wordsOf(holds) * 4, usage })
     device.queue.writeBuffer(follow, IDENT * 4, identityWords())
@@ -666,6 +706,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
     const plan = device.createBuffer({ size: size.plan, usage })
     device.queue.writeBuffer(plan, IDENTITY_AT * 4, identityRecord())
     keep?.plan.destroy()
+    holdBinds.clear()
     proof = keep
       ? { ...keep, plan, others }
       : {
@@ -806,7 +847,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
     // output writes fresh low-byte flags before another proof can use it.
     const clearMasks = dirty
     if (jobs.length) dirty = true
-    type Made = { bind: GPUBindGroup, detailBind?: GPUBindGroup, current: () => void, a: number, b: number, before: number, after: number, interior: boolean, shareColumns: boolean, carry: number }
+    type Made = OutputBinds & { current: () => void, a: number, b: number, before: number, after: number, interior: boolean, shareColumns: boolean, carry: number }
     const madeOf: Made[] = []
     const written = new Set<number>()
     let at: At = { unit: 0, y0: 0 }
@@ -823,8 +864,8 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
     const holdPass = (pass: GPUComputePassEncoder, u: Unit, p: Piece, entry: () => number) => {
       const h = list[u.hold!]!, j = jobOf.get(u.hold!)!, s = u.side ?? 0
       const thr = outputs[0]!.tau
+      const k = entry()
       const uniform = (v: Partial<Record<'y0' | 'rows' | 'slot' | 'back' | 'front' | 'side' | 'at' | 'mv' | 'grid' | 'p0' | 'p1', number>>) => {
-        const k = entry()
         const w = k * ENTRY / 4
         floats.set([f32(thr), f32(2 * thr), f32(4 * thr), f32(OFF), 0], w)
         words.set([v.y0 ?? 0, v.rows ?? H, v.slot ?? 0, v.back ?? 0, v.front ?? 0, v.side ?? 0, v.at ?? 0, v.mv ?? 0, v.grid ?? 0, v.p0 ?? 0, v.p1 ?? 0], w + 5)
@@ -840,8 +881,15 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
       // for a card reused across many shots. Zero belongs to an unwritten slot.
       const stamp = 4 * (1 + (tagOf.get(u.hold!)! - 1) % 0x3fffff) + 2 * s
       const go = (kind: HoldKind, res2: (GPUBuffer | GPUBindingResource | undefined)[], x: number, y: number) => {
+        // Warp rows exchanges the two scratch buffers for a translation.
+        const key = `${kind} ${k} ${kind === 'warpRows' && h.plain[s]}`
+        let group = holdBinds.get(key)
+        if (!group) {
+          group = bind(device, hp[kind], res2)
+          holdBinds.set(key, group)
+        }
         pass.setPipeline(hp[kind])
-        pass.setBindGroup(0, bind(device, hp[kind], res2))
+        pass.setBindGroup(0, group)
         pass.dispatchWorkgroups(x, y)
       }
       const rows16 = Math.ceil(p.rows / 16)
@@ -1057,24 +1105,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
           }
           const near = (m: number) => (m >= 0 && m < shot.count ? e.layerOf(base + m) : NONE)
           madeOf[u.output] = {
-            ...(drags && {
-              detailBind: device.createBindGroup({
-                layout: detailLayout,
-                entries: [
-                  ...([[3, out.plan], [7, e.movedOf(o.plan)], [8, e.sides.v], [12, results], [16, dragBuffers!.ring]] as const).map(([binding, buffer]) => ({ binding, resource: { buffer } })),
-                  { binding: 14, resource: { buffer: params, size: GATE_BYTES } },
-                ],
-              }),
-            }),
-            bind: device.createBindGroup({
-              layout,
-              entries: [
-                { binding: 0, resource: e.sides.store },
-                ...([[1, e.sides.table], [2, e.sides.colour], [3, out.plan], [7, e.movedOf(o.plan)], [8, e.sides.v], [11, mask], [12, results], [13, sums], [15, buffer]] as const)
-                  .map(([binding, buffer]) => ({ binding, resource: { buffer } })),
-                { binding: 14, resource: { buffer: params, size: GATE_BYTES } },
-              ],
-            }),
+            ...bindingsFor(out.plan, out.moved, buffer),
             current: out.current,
             a: e.layerOf(base + checks.a),
             b: e.layerOf(base + checks.b),

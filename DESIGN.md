@@ -2227,6 +2227,11 @@ If only part of an offer fits, the same immutable shot and output plan can reuse
 the displacement tests when offered again. Which passes to run still depends on
 the last completed batch and the buffers it left ready.
 
+Keep a slot's bindings across outputs only while their buffers match. Distinguish
+an unchanged drawing from a moved one and the two scratch orders of the proof.
+Replace the border binding on a new reach table and discard dependent bindings
+when the track or proof records grow. Never cache a caller's final output target.
+
 The gate validates every source layer even for an output with no border. Such an output
 needs only the lead transform and its header. Preparing a drawing without a graphic
 needs only the first four words. For an exposed edge upload all separable positions

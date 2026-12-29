@@ -1166,7 +1166,7 @@ describe('the card on a made-up device', () => {
     await expect(c.batch([move(5.4)])).rejects.toThrow('heldRows')
   })
 
-  it('reuses live bindings as slots wrap and replaces them when the motion buffers grow', async () => {
+  it.for([false, true])('reuses live bindings as slots wrap, growing only the proof buffer: %s', async (proofOnly) => {
     const { c, calls, words, stale } = await card(2, undefined, measured(), true, false, true)
     const run = async (tracks: number, n: number) => {
       const move = pan(Array.from({ length: tracks }, (_, i) => 8 + i))
@@ -1176,6 +1176,13 @@ describe('the card on a made-up device', () => {
       words[DETAIL] = DETAIL_ROWS
       await expect(c.batch([{ ...move(n + 0.4), k: 0 }])).resolves.toHaveLength(1)
       return calls.slice(at).filter(x => x.startsWith('createBindGroup ')).length
+    }
+    if (proofOnly) {
+      const ahead = pan([8, 9, 10, 11, 12, 13, 14, 15])
+      report(words, 0, false, false, false)
+      words[DETAIL] = DETAIL_ROWS
+      await expect(c.batch([{ ...ahead(5), k: 0 }])).resolves.toHaveLength(1)
+      expect(c.stats.proofs).toBe(0)
     }
     for (const tracks of [2, 4, 8]) {
       expect(await run(tracks, 4)).toBeGreaterThan(0)

@@ -45,8 +45,8 @@ describe.skipIf(process.platform !== 'linux')('rig/run.sh', () => {
   it.for([
     { name: 'a command that passes', command: 'exit 0', ended: false, code: 0 },
     { name: 'one that fails', command: 'exit 3', ended: false, code: 3 },
-    { name: 'a helper with a lower PID and space-separated arguments', simulate: 'helper', ended: false, code: 5,
-      command: 'test "$CADENCE_RIG_PID" = "$(cat "$CADENCE_OUT/browser.pid")" && exit 5' },
+    { name: 'a helper with a lower PID and space-separated arguments', simulate: 'helper', ended: false, code: 37,
+      command: 'test "$CADENCE_RIG_PID" = "$(cat "$CADENCE_OUT/browser.pid")" && exit 37' },
     { name: 'a browser missing its mute flag', command: 'exit 0', ended: false, code: 11, simulate: 'missing mute' },
     { name: 'a run that is ended from outside', command: 'sleep 60', ended: true, code: 130 },
   ])('$name: $code', { timeout: 60_000 }, async ({ command, ended, code, simulate }) => {
@@ -65,6 +65,7 @@ describe.skipIf(process.platform !== 'linux')('rig/run.sh', () => {
       run.kill('SIGTERM')
     }
     expect((await exit)[0], said).toBe(code)
+    if (simulate === 'helper') expect(said).toContain('command exit 37:')
     if (simulate === 'missing mute') expect(said).toContain('CHROME IS NOT MUTED')
     expect(said).toContain('left behind: none')
   })

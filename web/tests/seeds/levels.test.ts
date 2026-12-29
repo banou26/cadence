@@ -16,7 +16,9 @@ it('binds only the selected settings even beyond the uniform binding limit of 64
   const engine = await seedsOn(g)
   const frames = Array.from({ length: 360 }, () => storage(g.device, 16))
   const pairs = frames.slice(1).map((_, i): [number, number] => [i, i + 1])
-  const tau = 8 / 3 / 255
+  const tau = 4 / 255
+  expect(Math.fround(tau * tau)).not.toBe(Math.fround(Math.fround(tau) ** 2))
+  expect(Math.fround(1 / tau)).not.toBe(Math.fround(1 / Math.fround(tau)))
   const binds = vi.spyOn(g.device, 'createBindGroup')
   const writes = vi.spyOn(g.device.queue, 'writeBuffer')
   const sub = submitter(g, pacer())

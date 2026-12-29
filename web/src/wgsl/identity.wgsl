@@ -3,7 +3,7 @@
 // bound B of out/agents/carbon1/stopbound/proof.txt: the points the identity fails (over tau) or whose cell's
 // Geman-McClure energy is over twice the least, which bounds every candidate's decisive support.
 
-// tau2 is f32(tau * tau) and inv f32(1 / f32(tau)): torch divides by a scalar as a multiply by its float reciprocal.
+// The host rounds tau * tau and 1 / tau to f32 independently, using the original double for each.
 // (pin1, step 5) Pinned: every product and sum of the bound rounded alone (pmul, padd) in the order written before, the
 // energy's quotient r^2 / (1 + q^2) by divCR (correctly rounded, as CUDA divides), 2 tau^2 by pmul (exact). The zero is
 // `params.zero` (binding 2, byte 16), written by the host as the bits of +0 (src/seeds/index.ts bounds,

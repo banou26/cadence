@@ -2845,8 +2845,11 @@ awaited, another question to its queue every few milliseconds makes the browser 
 on Linux and Firefox else report finished work late. Firefox alone gets an empty submission in its place.
 In Chrome these stand in line behind the running work, and too many stop the graphics of all pages.
 The worker bundles the queue and mapping waits from `@banou/ponyfill/webgpu`.
-Use the same queue for both so their notifications stay in order. The first
-three probe reads use the browser alone to measure the delay.
+Use the same queue for both so their notifications stay in order. Only
+the scanner uses the startup probe to size its queue. Take three native
+reads unless both of the first two finish in under 30 ms, in which case
+the median is already below the threshold. Never delay initial display
+or a stand-alone recheck to measure this queue.
 
 Both decoders can prepare the display textures up to three seconds ahead, scaled up at faster playback rates.
 Above the reference pixel count allow five seconds and prepare the nearest

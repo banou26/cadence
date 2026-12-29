@@ -26,11 +26,11 @@ const mock = vi.hoisted(() => ({
   packet: undefined as Uint8Array | undefined,
   pause: vi.fn(), trimSpare: vi.fn(), release: vi.fn(), scan: vi.fn(), open: vi.fn(), begin: vi.fn(), close: vi.fn(), paint: vi.fn(),
   display: vi.fn(), destroyed: vi.fn(), draw: vi.fn(), device: vi.fn(), native: vi.fn(), prime: vi.fn(), resume: vi.fn(),
-  recheck: vi.fn(), exact: vi.fn(), portable: vi.fn(), lead: vi.fn(), openKeys: [] as number[],
+  recheck: vi.fn(), exact: vi.fn(), completion: vi.fn(), portable: vi.fn(), lead: vi.fn(), openKeys: [] as number[],
 }))
 
 vi.mock('../../src/device.ts', async (original) => ({ ...await original<typeof import('../../src/device.ts')>(), open: mock.device }))
-vi.mock('../../src/completion.ts', () => ({ checkCompletion: vi.fn() }))
+vi.mock('../../src/completion.ts', () => ({ checkCompletion: mock.completion }))
 vi.mock('../../src/source/decode.ts', async (original) => ({ ...await original<typeof import('../../src/source/decode.ts')>(), nativeFeed: mock.native }))
 vi.mock('../../src/stream/decoder.ts', () => ({ decoderFrom: mock.portable, packetReaders: () => vi.fn() }))
 vi.mock('../../src/stream/mp4.ts', () => ({
@@ -66,6 +66,7 @@ beforeEach(() => {
   mock.native.mockResolvedValue(true)
   mock.portable.mockResolvedValue({})
   mock.exact.mockResolvedValue({ exact: true })
+  mock.completion.mockResolvedValue(undefined)
   mock.device.mockImplementation(() => {
     const lost = Promise.withResolvers<void>()
     const id = mock.device.mock.calls.length
@@ -461,9 +462,9 @@ it.for(['hidden', 'ended', 'complete', 'evicted', 'stopped', 'large', 'queue'])(
   expect(sent.filter((m) => m.type === 'original')).toEqual(stopped ? [{ type: 'original', reason: 'stop' }] : [])
 })
 
-it.for(['device', 'analysis', 'initial group', 'portable'])('can replay when the film ends before the first scan starts (%s)', async (phase) => {
+it.for(['device', 'completion', 'analysis', 'initial group', 'portable'])('can replay when the film ends before the first scan starts (%s)', async (phase) => {
   const opening = Promise.withResolvers<void>()
-  const enter = phase === 'device' ? mock.device : mock.open
+  const enter = phase === 'device' ? mock.device : phase === 'completion' ? mock.completion : mock.open
   const acquire = enter.getMockImplementation()!
   enter.mockImplementationOnce(async (...args) => {
     await opening.promise
@@ -481,6 +482,7 @@ it.for(['device', 'analysis', 'initial group', 'portable'])('can replay when the
     opening.resolve()
     await vi.waitFor(() => expect(mock.destroyed).toHaveBeenCalledWith(1))
     expect(mock.scan).not.toHaveBeenCalled()
+    if (phase === 'completion') expect(mock.open).not.toHaveBeenCalled()
     if (early) handle({ type: 'end' })
     handle(clock(3, 0, false))
     await nextTurn()
@@ -2159,6 +2161,7 @@ it('checks buffered motion on a paused switch to Keep after scanning ends, witho
   await vi.waitFor(() => expect(mock.begin).toHaveBeenCalledOnce())
   expect(mock.recheck).toHaveBeenCalledOnce()
   expect(mock.scan).toHaveBeenCalledOnce()
+  expect(mock.completion).toHaveBeenCalledOnce()
   expect(sent.filter((m) => m.type === 'shot' || m.type === 'ready').map((m) => m.type)).toEqual(['ready', 'shot'])
 })
 
@@ -2999,6 +3002,25 @@ it.for([true, false])('ends on a persistent graphics error, missing adapter: %s'
   expect(mock.device).toHaveBeenCalledTimes(missing ? 2 : 1)
   expect(mock.open).not.toHaveBeenCalled()
   expect(sent.filter((m) => m.type === 'original')).toEqual([{ type: 'original', reason: message }])
+})
+
+it('probes completion only for the scanner, even after reopening the display', async () => {
+  const { handle, frames } = setup()
+  handle(clock(1, 0, false))
+  handle(fragment(0, 73))
+  await nextTurn()
+  expect(mock.completion).toHaveBeenCalledOnce()
+  expect(mock.completion).toHaveBeenCalledWith(mock.open.mock.calls[0]![0].device)
+  handle(clock(2, 0))
+  await nextTurn()
+  expect(frames().length).toBeGreaterThan(0)
+  handle({ ...clock(3, 0.2, false), background: true })
+  await nextTurn()
+  handle(clock(4, 0.2))
+  await nextTurn()
+  expect(frames().some((p) => p.epoch === 4)).toBe(true)
+  expect(mock.paint).toHaveBeenCalledTimes(2)
+  expect(mock.completion).toHaveBeenCalledOnce()
 })
 
 it('does not retry a missing display adapter after the scan started', async () => {

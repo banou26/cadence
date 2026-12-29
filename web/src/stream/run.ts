@@ -265,7 +265,6 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     devices.add(g)
     void g.device.lost.then(() => { if (devices.has(g)) fail('The graphics device was lost.') })
     g.device.addEventListener('uncapturederror', ({ error }) => { if (devices.has(g)) fail(`The graphics device reported an error: ${error.message}`) })
-    await checkCompletion(g.device)
     return g
   }
   const retire = (g?: Gpu) => {
@@ -701,6 +700,10 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         if (clock.ended) return finishScan()
         scanning = await device()
       }
+      if (closed) return
+      if (clock.ended) return finishScan()
+      // Only the scout sizes its submission queue by the completion probe.
+      await checkCompletion(scanning.device)
       if (closed) return
       if (clock.ended) return finishScan()
       analyst = await measureOn(scanning, s, {

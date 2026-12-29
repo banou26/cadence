@@ -44,7 +44,9 @@ export const checkCompletion = async (device: GPUDevice) => {
     return performance.now() - t
   }
   try {
-    const times = [await once(), await once(), await once()].sort((a, b) => a - b)
+    const first = await once(), second = await once()
+    if (first < 30 && second < 30) return
+    const times = [first, second, await once()].sort((a, b) => a - b)
     if (times[1]! >= 30 && await once(true) * 2 < times[1]!) delayed.add(device)
   } finally {
     b.destroy()

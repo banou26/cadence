@@ -160,7 +160,8 @@ describe('a browser whose reports are late', () => {
 
   it.for([
     ['a single long first read', [100, 1, 1], 3, false],
-    ['three reads just quick enough', [29, 29, 29], 3, false],
+    ['two fast reads make the third irrelevant', [29, 29, 100], 2, false],
+    ['two reads at the threshold still need the third', [30, 30, 1, 2], 4, true],
     ['one fast read of three', [1, 30, 30, 2], 4, true],
     ['a card that stays slow when the browser is made to look', [95, 100, 101, 88], 4, false],
     ['a report that comes once the browser looks', [55, 100, 100, 2], 4, true],

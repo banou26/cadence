@@ -2761,7 +2761,9 @@ The last scan releases its device and decoders while the player can still show o
 in the remaining window.
 
 When the page is hidden or the video is in native picture-in-picture, the scanner accepts incoming
-compressed data but waits before further work. A visible pause lets it check buffered shots. Live motion
+compressed data but waits before further work. On return, give any draw started by that same
+clock update priority before continuing the scan. If the page has hidden again, keep waiting
+until another return or the end of the session. A visible pause lets it check buffered shots. Live motion
 search consults the player before each submission. It can queue four before waiting for the first,
 or 32 when the startup probe detects delayed completion notifications. While an answer of the card is
 awaited, another question to its queue every few milliseconds makes the browser look for it, since Chrome

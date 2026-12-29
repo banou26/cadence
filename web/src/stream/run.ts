@@ -182,6 +182,11 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
   let urgent: Promise<void> | undefined
   let hidden: PromiseWithResolvers<void> | undefined
   const foreground = () => hidden?.promise
+  // Returning to the foreground can start a draw in the very same clock update.
+  const yieldToDisplay = (): Promise<void> | undefined => {
+    if (closed || clock.ended) return
+    return (hidden?.promise ?? urgent)?.then(yieldToDisplay)
+  }
   const devices = new Set<Gpu>()
   const plans: Plan[] = []
   let changed = false
@@ -525,7 +530,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         p.tried = epoch
         const current = () => valid(p) && p.end > clock.time && (!clock.playing || p.start > clock.time || p.end - clock.time >= 1)
         const checked = exact && current()
-          ? await recheck(g, s, p.deferred!, current, () => hidden?.promise ?? urgent, !s.planes && !!decoderUrl)
+          ? await recheck(g, s, p.deferred!, current, yieldToDisplay, !s.planes && !!decoderUrl)
           : undefined
         if (!valid(p)) continue
         if (checked && current()) {
@@ -636,7 +641,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         opening = { group: initial, controller }
         try {
           const checked = await nativeFeed(feed, initial.first - base, signal, large ? undefined : {
-            simd: !!decoderUrl, gate: () => hidden?.promise ?? urgent,
+            simd: !!decoderUrl, gate: yieldToDisplay,
             keep: (reader) => {
               if (signal.aborted || closed || hidden || clock.ended || !s.groups.includes(initial)) reader.close()
               else probed = { group: initial, reader }
@@ -704,7 +709,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         probe: takeProbe,
         active: () => !closed && !clock.ended,
         head: () => clock,
-        yield: () => hidden?.promise ?? urgent,
+        yield: yieldToDisplay,
         sample: (time, bytes) => {
           if (closed || clock.colour || clock.sampleColour === false || time < sampleAt || time < clock.time + 0.1) return
           // Cover the initial three seconds of preparation and the colour

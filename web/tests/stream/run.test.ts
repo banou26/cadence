@@ -1369,6 +1369,39 @@ it('holds the scan between submissions, wakes it on return and releases it at th
   expect(hooks.active()).toBe(false)
 })
 
+it.for(['draw', 'hide', 'close'])('gives display priority through a change of visibility (%s)', async (action) => {
+  const { handle, fail } = setup()
+  const painting = Promise.withResolvers<void>()
+  mock.prime.mockReturnValueOnce(painting.promise)
+  handle(clock(1, 0, false))
+  handle(fragment(0, 73))
+  await nextTurn()
+  const hooks = mock.open.mock.calls[0]![2]
+  expect(hooks.yield()).toBeUndefined()
+  handle({ ...clock(2, 0.2, false), background: true })
+  await nextTurn()
+  const resumed = vi.fn()
+  const waiting = hooks.yield().then(resumed)
+  if (action === 'close') {
+    fail(new Error('stopped'))
+  } else {
+    handle(clock(3, 0.2))
+    await nextTurn()
+    expect(mock.prime).toHaveBeenCalledOnce()
+    expect(resumed).not.toHaveBeenCalled()
+    if (action === 'hide') handle({ ...clock(4, 0.2, false), background: true })
+    painting.resolve()
+    await nextTurn()
+    if (action === 'hide') {
+      expect(resumed).not.toHaveBeenCalled()
+      handle(clock(5, 0.2, false))
+    }
+  }
+  await nextTurn()
+  expect(resumed).toHaveBeenCalledOnce()
+  await waiting
+})
+
 const pausedAt = (epoch: number, time: number): Clock => ({ ...clock(epoch, time, false), paused: true })
 
 it('gives back spare picture buffers once a pause finds the scan waiting for more video', async () => {

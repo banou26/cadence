@@ -72,7 +72,7 @@ fn light(g: vec3u, l: u32, w: vec3u, shifted: bool) {
       if (ok) { nearer = select(motion, still, rf < rb); }
       // One nibble per neighbour, read by gateFollowsShift before it
       // overwrites this pixel. Each side covers the whole drawing.
-      let changed = amax3(abs(motion - still)) > u.thr2;
+      let changed = amax3(abs(pin3(motion - still, u.zero))) > u.thr2;
       let info = select(0u, 1u, changed) | select(0u, 2u, rb > u.thr)
         | select(0u, 4u, !pb.inside) | select(0u, 8u, rf > u.thr);
       if (u.side == 0u) { hold[i] = info; }

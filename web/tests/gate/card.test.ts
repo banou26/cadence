@@ -1451,9 +1451,11 @@ describe('the card on a made-up device', () => {
     words[MOST + MASK.ghost] = 17
     expect((await c.batch([kept]))[0]!.doubtMost).toBe(17)
   })
-  it.for([false, true])('uses only the adjacent lighting passes for the second track (prior proof %s)', async (prior) => {
+  it.for(['adjacent', 'earlier', 'horizontal'])('reuses only adjacent lighting in the tiled motion check (%s)', async (mode) => {
+    const prior = mode === 'earlier', reuse = mode === 'adjacent'
     const { c, e, g, words } = await card(32, 123, measured(), false, false, true)
-    const tracks = [[6.875, -2.125], [-7.5, 2.5]].map(([dx, dy]) => {
+    const shifts = mode === 'horizontal' ? [[8, 0], [9, 0]] : [[6.875, -2.125], [-7.5, 2.5]]
+    const tracks = shifts.map(([dx, dy]) => {
       const t = SHOT.tracks[0]!
       return { ...t, matrices: t.matrices!.map((v, i) => {
         const n = Math.floor(i / 9)
@@ -1490,8 +1492,8 @@ describe('the card on a made-up device', () => {
       expect(writes.mock.calls.filter(([b, at]) => b === c.follow && at === frameAt(0, 2) * 4)).toHaveLength(1)
       expect(lights.length).toBeGreaterThanOrEqual(2 * Math.ceil(H / 123))
       expect(leads.length).toBeGreaterThanOrEqual(Math.ceil(H / 123))
-      expect([...new Set(lights)]).toEqual([prior ? 0 : 1])
-      expect([...new Set(leads)]).toEqual([prior ? 0xffffffff : 1])
+      expect([...new Set(lights)]).toEqual([reuse ? 1 : 0])
+      expect([...new Set(leads)]).toEqual([reuse ? 1 : 0xffffffff])
     } finally {
       c.destroy()
       e.destroy()

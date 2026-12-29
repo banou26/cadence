@@ -868,7 +868,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
       const detail = drags && (!opt.readingsOnly || passes === 'empty')
       // The two lighting passes may borrow the follow words only when this
       // output is about to replace them for the same drawing.
-      const reuse = opt.readingsOnly && follows && !selective && leadIndex >= 0 && before[k]![0]?.plain.every(Boolean)
+      const reuse = opt.readingsOnly && follows && !selective && leadIndex >= 0 && before[k]!.length > 0
       return { kind, a, b, prepare, follows, followed, selective, strictOnly, isolate, reuse, passes, holds: before[k], detail, drag: callAt[k] }
     })
     const all = unitsOf(work, [plain, T - plain], opt.readingsOnly)
@@ -904,7 +904,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
     // output writes fresh low-byte flags before another proof can use it.
     const clearMasks = dirty
     if (jobs.length) dirty = true
-    type Made = { bind: GPUBindGroup, current: () => void, a: number, b: number, before: number, after: number, interior: boolean, shareColumns: boolean, carry: number }
+    type Made = { bind: GPUBindGroup, current: () => void, a: number, b: number, before: number, after: number, interior: boolean, tiled?: GPUBindGroup, carry: number }
     const madeOf: Made[] = []
     const written = new Set<number>()
     let at: At = { unit: 0, y0: 0 }
@@ -916,6 +916,19 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
     const measure = (pairs: Pair[]) => { if (pairs.length) units.push({ kind: 'seam', output: 0, job: false, rows: pairs.length, first: 1, most: BANDS_PER_PIECE, pairs }) }
     // Most bands are known before the outputs' reach is.
     if (seam) measure(bandsOf(plans, plans.map(foreseen), previous))
+    // Look up the tiled path before saving any lighting comparisons.
+    // Upload each output's frame records once, even if its proof spans submissions.
+    const tiled: boolean[] = []
+    const writeFrame = (output: number) => {
+      const known = tiled[output]
+      if (known !== undefined) return known
+      const fa = frameAt(output, T)
+      const steps = frameWords(shot, moving, plans[output]!.n, fa, recordScratch)
+      device.queue.writeBuffer(buffer, fa * 4, steps.words)
+      const shared = steps.shareColumns && (T === 1 || !!opt.readingsOnly)
+      tiled[output] = shared
+      return shared
+    }
     const holdTable = () => pr!.table ?? e.sides.table
     // a proof's pass: its uniform (evidence.wgsl U) at `entries`, its bind group, its dispatch
     const holdPass = (pass: GPUComputePassEncoder, u: Unit, p: Piece, entry: () => number) => {
@@ -964,7 +977,8 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
         }
         case 'holdsShift':
         case 'holdsLight': {
-          const r: (GPUBuffer | GPUBindingResource | undefined)[] = [uniform({ y0: p.y0, rows: p.rows, at: layers(), back: lead0, front: IDENTITY_AT, side: s, slot: stamp, p0: work[u.output]!.reuse ? 1 : 0, p1: res }), holdTable(), undefined, undefined, pr!.plan, e.sides.moved, undefined, e.sides.n]
+          const save = work[u.output]!.reuse && writeFrame(u.output)
+          const r: (GPUBuffer | GPUBindingResource | undefined)[] = [uniform({ y0: p.y0, rows: p.rows, at: layers(), back: lead0, front: IDENTITY_AT, side: s, slot: stamp, p0: save ? 1 : 0, p1: res }), holdTable(), undefined, undefined, pr!.plan, e.sides.moved, undefined, e.sides.n]
           r[16] = e.sides.store
           r[14] = buffer
           r[17] = results
@@ -1150,13 +1164,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
             const oa = outputAt(u.output, T)
             device.queue.writeBuffer(buffer, oa * 4, outputWords(shot, moving, o.plan, oa, recordScratch))
           }
-          let shareColumns = false
-          if (checks.follows) {
-            const fa = frameAt(u.output, T)
-            const steps = frameWords(shot, moving, n, fa, recordScratch)
-            device.queue.writeBuffer(buffer, fa * 4, steps.words)
-            shareColumns = steps.shareColumns && (T === 1 || !!opt.readingsOnly)
-          }
+          const shareColumns = checks.follows && writeFrame(u.output)
           let carry = NONE
           if (reading[u.output] !== NONE) {
             const c = carryWords(leadReading(shot, o.plan), shot.carry, recordScratch)
@@ -1174,7 +1182,9 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
             before: checks.prepare || checks.follows ? near(n - 1) : NONE,
             after: checks.prepare || checks.follows ? near(n + 1) : NONE,
             interior: n > 0 && n < shot.count - 1,
-            shareColumns,
+            // The tiled comparison reads the original working colour,
+            // with the prepared drawing in place of the moved output.
+            tiled: shareColumns && !checks.selective ? bindingsFor(out.plan, e.sides.P, buffer) : undefined,
             carry,
           }
         } else {
@@ -1185,14 +1195,14 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
           const detail = drags && opt.readingsOnly && u.kind === 'masks' ? slotOf(o.k!) * W * DETAIL_ROWS : NONE
           // In live checks, only a possible tear needs the held neighbourhood.
           const selective = u.selective || (isolate && u.kind === 'stuck')
-          const carry = u.kind === 'follows' ? (m.shareColumns && work[u.output]!.reuse ? leadIndex : NONE) : m.carry
+          const carry = u.kind === 'follows' ? (m.tiled && work[u.output]!.reuse ? leadIndex : NONE) : m.carry
           words.set([p.y0, p.rows, u.output * RESULT_WORDS, m.a, m.b, T, records, m.before, m.after, m.interior ? 1 : 0, reading[u.output]!, carry, detail, selective ? 1 : 0], k * ENTRY / 4)
           floats[k * ENTRY / 4 + 14] = floor * floor
           words[k * ENTRY / 4 + 15] = u.strictOnly ? 1 : 0
           const name = 'gate' + u.kind[0]!.toUpperCase() + u.kind.slice(1) as keyof typeof pipes
-          const followPipe = u.selective ? pipes.gateFollowsSelected : m.shareColumns ? pipes.gateFollowsShift : pipes.gateFollows
+          const followPipe = u.selective ? pipes.gateFollowsSelected : m.tiled ? pipes.gateFollowsShift : pipes.gateFollows
           pass.setPipeline(u.kind === 'follows' ? followPipe : pipes[name])
-          pass.setBindGroup(0, m.bind, [k * ENTRY])
+          pass.setBindGroup(0, u.kind === 'follows' && m.tiled ? m.tiled : m.bind, [k * ENTRY])
           pass.dispatchWorkgroups(Math.ceil(W / 16), Math.ceil(p.rows / 16))
           if (u.kind === 'windows' && p.y0 + p.rows === H) {
             pass.setPipeline(pipes.gateBlockDepth)

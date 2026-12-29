@@ -1863,6 +1863,7 @@ fn directCheck(@builtin(global_invocation_id) g: vec3u) {
         fields[4] = keep(storage(device, identityRecord()))
         fields[5] = keep(storage(device, 16 * W * 16))
         fields[7] = keep(storage(device, 16 * W * 16))
+        fields[14] = keep(storage(device, 16 * W * 4))
         fields[16] = image.createView({ dimension: '2d-array' })
         const result = fields[17] = keep(storage(device, 16))
         const reads = await count(counting(holdsShader, [], 'codeC'), 'holdsShift', fields, 1, 1, 1, { TAB: 0, UNIT16: 1 / 65535, HOLDS: 0, TAG: 0 })

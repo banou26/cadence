@@ -15540,6 +15540,16 @@ failed the checks. A separate trial skipping zero steps in the same
 shader found only 12 of 1710 track sides eligible across three clips,
 and no timing benefit.
 
+For a general motion comparison there is no reader for the four flags.
+Decide whether all tracks can share columns before the first lighting
+pass and upload the frame records only once. The horizontal-pan control
+had set both save flags for shifts of 8 and 9 pixels before this change.
+The tiled path now reads the already prepared drawing through the moved
+picture slot. Substituting the moved output changed the track flags in
+the eight-track case. The test that counts tile reads binds the same
+additional storage as the lighting pass. Its ordinary zero-residual
+case still takes exactly 529 neighbouring samples per workgroup.
+
 ## Following a chain with its two nearest moves, 30 December 2026
 
 In one replay, 16190 of 16253 predictions that needed a polynomial
@@ -15558,7 +15568,8 @@ instructions at the paired median. Two unchanged builds differed by
 with lookahead, including seeds, ownership and camera fits, used 14.6%
 less CPU time and 14.2% fewer instructions. This excludes driver calls,
 decoding, GPU work and waits. The minified build matched all 138422
-fit comparisons, including 2080 negative zeros. The same-process
+fit comparisons. The 2080 negative zeros came from queries at an
+existing move, which return the other move unchanged. The same-process
 serial control drifted by 7.2%, so the separate-process result is the
 one used here.
 
@@ -15595,9 +15606,12 @@ frame history for validation and the readings for both border guards.
 Write single-use sample positions straight into the upload table.
 Use the same path for the first unseen draw and after joining sections.
 
-In a replay of 5139 approved outputs on Ryzen AI 9 HX 370 the
-candidate list shrank from 63815 to 33499 entries and the queued
-bytes from 856030752 to 492238752. The host used a median 45.5%
+The painter replay on Ryzen AI 9 HX 370 exercised 5139 outputs,
+87 recorded holds and the unseen first draw. In forward shot order
+the candidate list shrank from 62567 to 32598 entries and queued
+plan bytes from 834281476 to 474653476. With the shots reversed the
+first draw changed and the totals were 62570 to 32598 entries and
+834305300 to 474641300 bytes. The host used a median 45.5%
 less thread CPU time and 38.5% fewer instructions in six process
 orders. This is the host side with a recording device. Separately,
 the sampled grids, history and guard checks matched on 22887 plans

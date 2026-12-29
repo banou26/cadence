@@ -326,7 +326,8 @@ fn gateFollowsShift(@builtin(global_invocation_id) g: vec3u, @builtin(local_invo
   let x = min(g.x, W - 1u);
   let y = min(gate.y0 + g.y, H - 1u);
   let origin = vec2i(w.xy * 16u) + vec2i(0, i32(gate.y0));
-  let a = texel(plan.layer, i32(x), i32(y));
+  // The tile pass binds the prepared drawing at the moved-image slot.
+  let a = moved[y * W + x].rgb;
   let tau = plan.tau;
   var sure = vec2u(0u);
   var leaves = vec2u(0u);

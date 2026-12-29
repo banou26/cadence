@@ -2471,13 +2471,15 @@ separately. For diagnostics, keep the separate row pass. A general warp
 still finishes both axes before lighting.
 
 When both translated neighbours are being checked immediately before a
-full-frame motion comparison for the same drawing, save four flags per
+tiled motion comparison for the same drawing, save four flags per
 neighbour in the space of the upcoming follow words. These say whether
 the shifted colour differs from the unshifted one by over twice the noise
 level, whether the motion residual exceeds the noise level, whether the
 sample lies outside and whether the stationary residual exceeds that
 level. Measure the stationary residual even at a zero motion residual.
-Only the tiled translation comparison can read them. Each pixel consumes
+Determine eligibility across all tracks before the first write. In this
+comparison bind the prepared drawing as the source of its own working
+colours. Other checks still read the moved output. Each pixel consumes
 its own flags before replacing them. A selected comparison, a proof from
 an earlier output or a missing neighbour does not supply these flags.
 

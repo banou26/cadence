@@ -2413,6 +2413,12 @@ and the side data in one contiguous table. Share an offset only for the identica
 position object within that plan. The metadata ends after the last reading unless
 the plan also carries a graphic.
 
+On a translated axis mark the two excluded ends in double precision
+before rounding. Keep the half-pixel endpoints. Use the destination
+array itself for the first normalized float32 values, then finish
+the clipped positions from that row. Keep the direct calculation
+for nonunit scales or divisors and single-pixel axes.
+
 An exact translation exposes at most one side per axis. In a live
 check, if every nonzero offset points to a side that keeps its own
 edge, no pixel can take a neighbour's colour or request a half-pixel

@@ -143,9 +143,19 @@ const within = (inner: Rect, outer: Rect) =>
 
 const axisPositions = (n: number, scale: number, shift: number, z: number) => {
   const values = new Float32Array(n)
-  const translate = scale === 1 && z === 1
-  for (let k = 0; k < n; k++) {
-    const s = translate ? k + shift : (scale * k + shift) / z
+  if (scale === 1 && z === 1 && n > 1 && Number.isFinite(shift)) {
+    let lo = 0, hi = n
+    while (lo < n && lo + shift < -0.5) values[lo++] = -1
+    while (hi > lo && hi - 1 + shift > n - 0.5) values[--hi] = -1
+    // The first pass stores unnormalized's rounded grid coordinate. Only this axis is live between passes.
+    const end = n - 1
+    for (let k = lo; k < hi; k++) values[k] = (k + shift) * 2 / end - 1
+    for (let k = lo; k < hi; k++) {
+      const p = f32(f32(f32(values[k]! + 1) / 2) * end)
+      values[k] = Math.min(end, Math.max(p, 0))
+    }
+  } else for (let k = 0; k < n; k++) {
+    const s = (scale * k + shift) / z
     values[k] = s >= -0.5 && s <= n - 0.5 ? unnormalized(s, n) : -1
   }
   return values

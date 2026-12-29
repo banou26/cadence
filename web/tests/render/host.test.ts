@@ -1,12 +1,13 @@
 /// <reference types="node" />
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vite-plus/test'
+import { describe, expect, it, vi } from 'vite-plus/test'
 
 import type { Shot } from '../../src/record/index.ts'
 import type { Rect } from '../../src/render/host.ts'
 
 import { unnormalized } from '../../src/host.ts'
+import * as host from '../../src/host.ts'
 import { instantsOf, stepOf } from '../../src/record/timeline.ts'
 import { FAR, innerOf, keptOf, ownMask, planOf, positionsOf, rectOf, shotOf, sidesOf, sourcePlan } from '../../src/render/host.ts'
 import { units16 } from '../../src/source/host.ts'
@@ -302,6 +303,24 @@ it('reads the axis coefficients once and keeps the exact sampled positions', () 
     expect(ys).toEqual(Float32Array.from({ length: H }, (_, i) => expected((1.02 * i + 1.5) / z, H)))
     expect(reads).toBeLessThan(4)
   }
+})
+
+it('uses each translated axis as its own float32 scratch and preserves the half-pixel endpoints', () => {
+  const project = host.unnormalized
+  using scalar = vi.spyOn(host, 'unnormalized')
+  // At 95.94999428093428 a rounded reciprocal of W - 1 changes the first sample by seven float32 steps.
+  for (const d of [-1921, -1.5000000001, -0.5, -0, 1e-9, 0.4999999999999, 0.5, 1.5000000001, 95.94999428093428, 1921]) {
+    const p = positionsOf([1, 0, d, 0, 1, -d, 0, 0, 1], [H, W])
+    for (const [axis, shift] of [[p.xs, d], [p.ys, -d]] as const) {
+      const n = axis.length
+      const expected = Float32Array.from({ length: n }, (_, k) =>
+        k + shift < -0.5 || k + shift > n - 0.5 ? -1 : project(k + shift, n))
+      expect(new Uint32Array(axis.buffer, axis.byteOffset, n)).toEqual(new Uint32Array(expected.buffer))
+    }
+  }
+  expect(scalar.mock.calls.length).toBe(0)
+  positionsOf([1, 0, 0, 0, 1.0000000001, 0, 0, 0, 1], [H, W])
+  expect(scalar).toHaveBeenCalledTimes(H)
 })
 
 it('keeps every border candidate within reach in order, including exact ties and both ends', () => {

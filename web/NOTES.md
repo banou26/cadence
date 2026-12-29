@@ -14737,3 +14737,20 @@ The stress set included 1707 banded systems, 54135 omitted knots
 and 24532 samples. Reusing the dense solve's output as a working
 array could change the sign of a NaN on a singular case. The dense
 solve keeps its separate result.
+
+## Keeping a translated axis in its own working row, 29 December 2026
+
+One float32 row for a 1080p output occupies 4320 or 7680 bytes.
+After excluding outside samples, store the normalized values in
+that same row, then finish the remaining roundings in place. On
+the laptop the full axis beat smaller blocks of 32, 128 and 512
+values. It saved a median 30.7% of thread time in nine alternating
+trials sampling every third table of 23661 from recorded plans.
+Replacing division by a rounded reciprocal changed the position
+of the first column for a shift of 95.94999428093428.
+
+All 205365000 positions and every metadata and coordinate write
+agreed on 7629 recorded plans. The 16-shot attempt loop with
+recorded tracks, real host planning and synthetic device replies
+saved 18.4% with this change alone in eleven pairs. A separate
+four-way comparison under varying load was mixed.

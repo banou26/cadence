@@ -326,6 +326,8 @@ export const cutsOn = async (g: Gpu, debug = false, source?: 'planes') => {
     // A native writer can throw synchronously. Only a submitted frame owns a slot.
     free.pop()
     slotOf.set(n, s)
+    // Losing the device can reject later reads before their turn, or stop judgment before it reaches them.
+    void answer.catch(() => undefined)
     sent.set(n, { paired: before !== undefined, answer })
   }
 
@@ -464,6 +466,7 @@ export const cutsOn = async (g: Gpu, debug = false, source?: 'planes') => {
     pending = undefined
   }
   const destroy = () => {
+    sent.clear()
     groups.clear()
     for (const b of Object.values(buf)) for (const x of Array.isArray(b) ? b : [b]) x?.destroy()
     for (const b of [...params.values(), ...items.values(), forwardBatch, inverseBatch]) b.destroy()
@@ -494,6 +497,7 @@ export const cutScan = async (g: Gpu, debug = false, hold?: () => Promise<void> 
   let first = 0, given = 0, waiting = 0
   let open: { at: number, whole: boolean } | undefined
   let chain: Promise<unknown> = Promise.resolve()
+  const answered = () => { waiting-- }
   /** frames `at` on; `whole`: frame `at` is a cut known already (a bound of a shot in the record) */
   const restart = (at: number, whole = false) => {
     if (waiting) throw new Error('the cut finder restarted with frames not answered: await idle() first')
@@ -524,7 +528,9 @@ export const cutScan = async (g: Gpu, debug = false, hold?: () => Promise<void> 
       }
       return { n, cut: r.cut, found, pair: r.pair, rich: r.rich, finished }
     })
-    chain = judged.finally(() => { waiting-- })
+    // Observe both outcomes immediately. Keep the original rejection for the caller and all following frames.
+    void judged.then(answered, answered)
+    chain = judged
     return judged
   }
   /** every frame given judged */

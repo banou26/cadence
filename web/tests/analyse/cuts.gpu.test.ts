@@ -40,6 +40,22 @@ type Golden = {
   stats: { longestSubmit: number, longestGpu: number, gpu: Record<string, number> }, uncaptured: string[]
 }
 
+it.for(['early idle', 'late idle', 'complete'] as const)('observes every pending cut read with %s', async (when) => {
+  const errors: string[] = []
+  const report = (error: Error) => { errors.push(error.message) }
+  page.on('pageerror', report)
+  try {
+    const result = await page.evaluate(mode => window.cuts.cutsClose(mode), when)
+    expect(errors).toEqual([])
+    expect(result.waiting).toBe(0)
+    expect(result.errors).toEqual([])
+    expect(result.submits).toBeGreaterThanOrEqual(5)
+    expect(result.frames).toEqual(when === 'complete' ? [12, 13, 14, 15, 16] : Array(5).fill(null))
+  } finally {
+    page.off('pageerror', report)
+  }
+})
+
 onBoth('the cut finder', (power) => {
   it('sums the three channels of each pixel before pooling its luma', async () => {
     const result = await page.evaluate((adapter) => window.cuts.cutsLuma(adapter), power)

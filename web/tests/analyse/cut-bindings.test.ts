@@ -29,6 +29,39 @@ it('omits the RGBA table for native scans and rejects other inputs before taking
   writes.mockRestore()
 })
 
+it('observes every failed read even if an earlier failure stops ordered judgment', async () => {
+  const { g, made } = recorder()
+  const scan = await cutScan(g)
+  const maps = Array.from({ length: AHEAD }, () => Promise.withResolvers<void>())
+  const create = g.device.createBuffer.bind(g.device)
+  let n = 0
+  using _create = vi.spyOn(g.device, 'createBuffer').mockImplementation((info) => {
+    const buffer = create(info)
+    if (info.usage & GPUBufferUsage.MAP_READ) buffer.mapAsync = () => maps[n++]!.promise
+    return buffer
+  })
+  try {
+    const data = new Float32Array(135 * 240)
+    const pending = Promise.allSettled(maps.map(() => scan.push({ kind: 'luma', data })))
+    expect(n).toBe(AHEAD)
+    const failure = new Error('first cut read')
+    for (const read of maps.slice(1)) read.reject(new Error('later cut read'))
+    await new Promise(resolve => setTimeout(resolve, 0))
+    maps[0]!.reject(failure)
+    const results = await pending
+    await new Promise(resolve => setTimeout(resolve, 0))
+    await scan.idle()
+    expect(scan.waiting()).toBe(0)
+    for (const result of results) {
+      expect(result.status).toBe('rejected')
+      if (result.status === 'rejected') expect(result.reason).toBe(failure)
+    }
+  } finally {
+    scan.destroy()
+  }
+  expect(made.filter(b => !b.destroyed)).toEqual([])
+})
+
 it('keeps the slot and preceding frame when a native cut writer throws', async () => {
   const { g, made } = recorder()
   const scan = await cutsOn(g, false, 'planes')

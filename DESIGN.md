@@ -1602,7 +1602,12 @@ Fourier pipelines for matching lengths. Window means use the dimensions
 of the batch. The native cut detector needs neither RGBA input program
 nor its conversion table. Keep the motion and zoom programs available.
 
-A live cut scan reads the decision without collecting GPU timestamps. In live motion
+A live cut scan reads the decision without collecting GPU timestamps.
+Observe each submitted read and verdict immediately, including reads
+waiting behind an earlier frame. If a seek closes the device, the first
+failed verdict still rejects every following verdict in order. Waiting
+for the scanner to become idle only waits for those verdicts to settle.
+In live motion
 search, the initial frame levels, window transforms and scale search stages
 start separately. After three consecutive positive wall readings of at most
 3 ms per individual stage, up to three adjacent qualifying stages for

@@ -560,7 +560,32 @@ const cutsOffer = async (power: Power, surfaces: { fill: number, points: [number
   return { power, info: g.info, out, uncaptured: g.uncaptured }
 }
 
-const entries = { cutsArith, cutsLuma, cutsSmall, cutsThumb, cutsLayout, cutsDrawn, cutsOffer, cutsBeside, cutsGolden, cutsUnits, cutsStored }
+const cutsClose = async (when: 'complete' | 'early idle' | 'late idle') => {
+  const g = await open('default')
+  const scan = await cutScan({ ...g, timestamps: false })
+  try {
+    scan.restart(12)
+    const data = new Uint16Array(3 * 270 * 480)
+    const pushed = Array.from({ length: 5 }, () => scan.push({ kind: 'small', data }))
+    const pending = Promise.allSettled(pushed)
+    const idle = when === 'early idle' ? scan.idle() : undefined
+    if (when !== 'complete') g.device.destroy()
+    const results = await pending
+    // Let the browser report rejections before the late idle observer attaches.
+    await new Promise(resolve => setTimeout(resolve, 50))
+    await (idle ?? scan.idle())
+    return {
+      waiting: scan.waiting(), submits: scan.stats.submits,
+      frames: results.map(r => r.status === 'fulfilled' ? r.value.n : null),
+      errors: g.uncaptured.filter(s => !s.startsWith('device lost: destroyed')),
+    }
+  } finally {
+    scan.destroy()
+    g.device.destroy()
+  }
+}
+
+const entries = { cutsArith, cutsLuma, cutsSmall, cutsThumb, cutsLayout, cutsDrawn, cutsOffer, cutsBeside, cutsGolden, cutsUnits, cutsStored, cutsClose }
 
 declare global {
   interface Window {

@@ -173,11 +173,11 @@ const positionsInto = (f: Float32Array, at: number, a: Matrix) => {
 /** Frame n's follows records, to be written at `at` (frameAt): for its neighbours n - 1 then n + 1, each moving track's
  * step as a move, with its positions where it is separable (else the card reads per pixel in float32, class 2). A
  * neighbour past the shot's ends is left out by the card (gate.wgsl `before`, `after`), its records unread.
- * Share vertical filter results only when both neighbours require all eight taps on both axes. */
+ * Share filter tiles for two-axis translations. In a set of tracks a zero step contributes no flags. */
 export const frameWords = (shot: Shot, moving: number[], n: number, at: number) => {
   const T = moving.length
   const { u, f, i } = views(2 * T * FRAME_RECORD)
-  let shareColumns = T === 1 && n > 0 && n + 1 < shot.count
+  let shareColumns = T > 0 && n > 0 && n + 1 < shot.count
   ;[n - 1, n + 1].forEach((m, j) => {
     if (m < 0 || m >= shot.count) return
     moving.forEach((k, s) => {
@@ -187,7 +187,9 @@ export const frameWords = (shot: Shot, moving: number[], n: number, at: number) 
       u[o + 1] = sep ? 1 : 0
       u[o + 2] = at + o + RECORD
       const move = moveOf(step)
-      shareColumns &&= move.translation && !move.x.whole && !move.y.whole
+      const still = T > 1 && move.x.d === 0 && move.y.d === 0
+      // A near-translation can still have a cross term and no position table.
+      shareColumns &&= sep && move.translation && (still || (!move.x.whole && !move.y.whole))
       writeMove(u, f, i, o + 4, move)
       if (sep) positionsInto(f, o + RECORD, step)
     })

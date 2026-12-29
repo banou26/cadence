@@ -14004,3 +14004,23 @@ Both builds matched the reference across 3595 pictures in 21 files.
 Another 65 starts and 100 seek ranges returned 523 matching pictures.
 All 152 damaged-input checks retained their outcomes and recovery.
 The decoder grew by 576 bytes, with identical builds on macOS and Linux.
+
+## Sharing translation reads across tracks, 29 December 2026
+
+Check a 16 by 16 group with 529 source reads for each translation
+and for the stationary comparison, sharing its 23 by 23 tile with the
+bilinear interval test. The two workgroup arrays need 14352 bytes.
+On a set of eight moving tracks all 2073600 flag words matched the
+independent path in Chromium 159, WebKit 26.5 and Firefox 153 on the M6.
+A deliberate alias of the last track to the first failed this check.
+A near-translation with a cross term of 1e-10 needs the general path
+because it has no table of separable positions.
+
+For a build before the cross-term guard, compare the complete worker
+with the previous one on four affected AVC shots and two controls.
+All 16 affected pairs on the M6 finished sooner, with paired medians
+of 272, 322, 351 and 710 ms saved per shot. Across the six clips 19
+of 24 were faster. The desktop had no reliable whole-scene gain
+(11 of 24 faster, paired median 2.5 ms slower). The earlier instrumented
+trial reduced time in the comparison itself by 31% to 53% on the
+RTX 5090 and 59% to 72% on the M6.

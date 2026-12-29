@@ -517,7 +517,7 @@ fn missOf(r: Reading, v: vec3f, x: i32, y: i32) -> Miss {
     iy = p.y;
   }
   if (!valid) { return Miss(INF, v, v); }
-  let bounds = sampledRange(r.layer, bi(ix, iy), z);
+  let bounds = sampledRange(r.layer, bi(ix, iy), z, Corners());
   var m3: vec3f;
   if (r.lead == 1u) {
     m3 = finalPixel(u32(x), u32(y));
@@ -740,7 +740,7 @@ fn judge(@builtin(workgroup_id) w: vec3u, @builtin(local_invocation_index) l: u3
       iy = p.y;
     }
     if (valid) {
-      let bounds = sampledRange(k.layer, bi(ix, iy), z);
+      let bounds = sampledRange(k.layer, bi(ix, iy), z, Corners());
       let v = texel(plan.layer, q.x, q.y);
       let above = max(v - bounds.hi, vec3f(0.0));
       let below = max(bounds.lo - v, vec3f(0.0));

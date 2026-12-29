@@ -141,14 +141,22 @@ describe('the records the card reads (gate.wgsl `follow`)', () => {
   const shot = { tracks: [lead, track('identity', [T(0, 0), T(0, 0), T(0, 0), T(0, 0)]), other], count: 4 }
   const moving = movingOf(shot.tracks)
 
-  it('keeps separate samples for multiple tracks and changes of scale', () => {
+  it('shares translation tiles across tracks, with exact holds but no change of scale', () => {
     const diagonal = track('translation', [T(0, 0), T(3.5, -0.25), T(7, -0.5)])
     const second = track('translation', [T(0, 0), T(-1.5, 1.5), T(-3, 3)])
     const zoom = track('similarity', [T(0, 0), S(1.01, 3.5, -0.25), S(1.02, 7, -0.5)])
     const shared = (...tracks: Track[]) => frameWords({ tracks, count: 3 }, movingOf(tracks), 1, 0).shareColumns
     expect(shared(diagonal)).toBe(true)
-    expect(shared(diagonal, second)).toBe(false)
+    expect(shared(diagonal, second)).toBe(true)
+    const stops = track('translation', [T(0, 0), T(3.5, -0.25), T(3.5, -0.25)])
+    const partial = track('translation', [T(0, 0), T(3.5, -0.25), T(4.5, -0.25)])
+    expect(shared(diagonal, stops)).toBe(true)
+    expect(shared(diagonal, partial)).toBe(false)
+    expect(shared(diagonal, zoom)).toBe(false)
     expect(shared(zoom)).toBe(false)
+    const tilted = T(7, -0.5)
+    tilted[1] = 1e-10
+    expect(shared(track('similarity', [T(0, 0), T(3.5, -0.25), tilted]))).toBe(false)
   })
 
   it('the layout: the follows word, the holds plane and its tag, the identity\'s positions, the frames\' records, the outputs\', their CARRY integers', () => {

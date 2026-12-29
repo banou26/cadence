@@ -416,7 +416,7 @@ export const selectedMotion = async (power: Power, band?: number, slow = false) 
 
 /** Compare an output with the two-axis display filter and the stationary
  * proof with separate lighting passes, including both clamped edges. */
-export const diagonalChecks = async (power: Power) => {
+export const diagonalChecks = async (power: Power, extra?: 'many' | 'hold') => {
   const { g, table } = await onCard(power)
   const { device } = g
   const e = await engine(g, 'reference', table, 4)
@@ -425,9 +425,23 @@ export const diagonalChecks = async (power: Power) => {
     track.matrices![9 * n + 2] = 6.875 * n
     track.matrices![9 * n + 5] = -2.125 * n
   }
-  const shot = { tracks: [track], count: track.frames, carry: AUTO_CARRY }
+  const tracks = [track]
+  if (extra) {
+    const shifts: [number, number][] = extra === 'many' ? [[-7.5, 2.5], [16.125, -7.875], [-6.9999997, 9.0000003],
+      [-15.25, -11.125], [6.75, -2.375], [17.5, -16.5], [-13.125, 12.5]] : [[8.125, 3.25]]
+    for (const [dx, dy] of shifts) {
+      const other = madeUpTrack(W, H)
+      for (let n = 0; n < track.frames; n++) {
+        const k = extra === 'hold' ? Math.min(n, 1) : n
+        other.matrices![9 * n + 2] = dx * k
+        other.matrices![9 * n + 5] = dy * k
+      }
+      tracks.push(other)
+    }
+  }
+  const shot = { tracks, count: track.frames, carry: AUTO_CARRY }
   const tau = 0.02
-  const plan = planOf({ ...shot, lead: 0, curves: [curveOf(track)], tau }, 1.4)
+  const plan = planOf({ ...shot, lead: 0, curves: tracks.map(curveOf), tau }, 1.4)
   const digest = async (b: GPUBuffer) => hex(await crypto.subtle.digest('SHA-256', await read(device, b)))
   const size = e.sides.n.size
   const field = async (lighting: GPUBuffer, side: number) => {
@@ -445,10 +459,21 @@ export const diagonalChecks = async (power: Power) => {
     try {
       c = await gateOn(g, e, { drags: false, readingsOnly, band: 123, lighting })
       const [row] = await c.batch([{ plan, shot, tau }])
+      const words = extra && await wordsOf(device, c.follow!, W * H)
+      // The held neighbour needs only strict matches and their possible carriers.
+      if (extra === 'hold' && words) for (let i = 0; i < words.length; i++) {
+        const w = words[i]!
+        words[i] = w & 0x11111111 ? w & 0x33333333 : 0
+      }
       return {
         row, moved: await digest(e.movedOf(plan)), lighting: [await field(lighting, 0), await field(lighting, 1)],
         holds: await planeOf(device, c.follow!), frame: c.plane?.n, warp: c.stats.encoded.warpRows ?? 0,
         shifts: c.stats.encoded.holdsShift ?? 0,
+        ...(words && {
+          tracks: words.reduce((a, b) => (a | b) >>> 0, 0),
+          flags: hex(await crypto.subtle.digest('SHA-256', words)),
+          mask: await digest(c.mask),
+        }),
       }
     } finally {
       c?.destroy()

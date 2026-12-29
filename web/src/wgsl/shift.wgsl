@@ -4,6 +4,19 @@
 var<workgroup> shiftTile: array<vec3f, 529>;
 var<workgroup> shiftCols: array<vec3f, 368>;
 
+fn tilePair(k: u32) -> array<Range, 2> {
+  return rangePair(shiftTile[k], shiftTile[k + 1u], shiftTile[k + 2u], shiftTile[k + 3u]);
+}
+
+// Bound the full four by four read after clamping and float32 rounding.
+// Keep the original corner indices for coincident centres at the image edge.
+fn tileCorners(b: Bi, base: vec2i) -> Corners {
+  let q = vec2i(i32(b.x0), i32(b.y0)) - base + vec2i(3);
+  if (any(q < vec2i(1)) || any(q > vec2i(20))) { return Corners(); }
+  let k = u32(q.y - 1) * 23u + u32(q.x - 1);
+  return Corners(true, ranges4(b, tilePair(k), tilePair(k + 23u), tilePair(k + 46u), tilePair(k + 69u)));
+}
+
 fn shiftProduct(v: vec3f, w: f32, z: f32) -> vec3f {
   // Keep the same zero sign as the two-pass filter's product with +0.
   return pin3(pin3(v * w, z) + vec3f(z), z);

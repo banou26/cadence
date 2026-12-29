@@ -126,6 +126,19 @@ it.for(POWERS)('matches both axes and separate lighting across partial workgroup
   expect(live.row).toEqual(full.row)
 })
 
+it.for(POWERS)('shares samples across translation tracks on partial bands on %s', { timeout: 120_000 }, async (power) => {
+  for (const kind of ['many', 'hold'] as const) {
+    const { full, live, uncaptured } = await page.evaluate(([p, k]) => window.gate.diagonalChecks(p, k), [power, kind] as const)
+    expect(uncaptured).toEqual([])
+    expect(full.tracks).toBeGreaterThan(0)
+    if (kind === 'many') expect(full.tracks! >>> 28).toBeGreaterThan(0)
+    expect(live.flags).toBe(full.flags)
+    expect(live.mask).toBe(full.mask)
+    expect(live.row).toEqual(full.row)
+    expect(live.holds).toEqual(full.holds)
+  }
+})
+
 it.for(POWERS)('makes a moved neighbour only where its answer counts, on %s', { timeout: 120_000 }, async (power) => {
   const r = await page.evaluate((p) => window.gate.followReads(p), power)
   expect(r.uncaptured).toEqual([])

@@ -1037,7 +1037,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
             const fa = frameAt(u.output, T)
             const steps = frameWords(shot, moving, n, fa)
             device.queue.writeBuffer(buffer, fa * 4, steps.words)
-            shareColumns = steps.shareColumns
+            shareColumns = steps.shareColumns && (T === 1 || !!opt.readingsOnly)
           }
           let carry = NONE
           if (reading[u.output] !== NONE) {

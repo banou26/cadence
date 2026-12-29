@@ -2245,13 +2245,20 @@ the pose only on a request for that exact output index and display colour
 after its own GPU completion. Drop it on a new selection, an interruption
 or a jump past that output.
 
-When a single track translates by fractional amounts on both axes to both neighbours,
-adjacent pixels share seven of their eight vertical Lanczos sums in the motion check.
-A 16 by 16 workgroup prepares 23 columns per row for each neighbour. It clamps each tap
-and rounds the products and sums in the same order as the independent pixel calculation.
-All lanes finish the columns before checking which output rows are inside the band.
-At shot ends, on whole axes, with multiple tracks or with a general transform, use the
-independent calculation.
+In live motion checks, several translations can use the same 23 by 23
+working area in turn. Require both neighbours and a separable position
+table for every step. Each translation must use fractional taps on both
+axes. In a set of tracks allow a step of zero, which cannot distinguish
+movement from stillness. Other steps use the general calculation.
+
+For each neighbour, compare the unshifted picture once. Then for each
+track load the shifted area, share the 23 vertical Lanczos sums per row
+and keep the same tap order as the independent calculation. Reuse those
+pixels for the interval comparison only when all four rows and columns
+fit after rounding. Preserve coincident corners at a clamped edge.
+All lanes must finish reading a tile before any replace it, even on a
+partial band. Keep four bits per track. A diagnostic check with several
+tracks uses independent reads.
 
 While playing, the motion search must reach the full picture checks before the shot starts. Checks
 already under way can finish up to two seconds into the shot, provided at least half the source

@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs'
 import { expect, it, vi } from 'vite-plus/test'
 
 import { I420_BYTES } from '../../src/source/decode.ts'
-import { decodeGroup } from '../../src/stream/ahead.ts'
+import { decodeGroup, displayReader, type Command } from '../../src/stream/ahead.ts'
 import { decoderFrom, packetReaders } from '../../src/stream/decoder.ts'
 import { videoSamples, videoTrack } from '../../src/stream/mp4.ts'
 import { append, feedOf, ready, windowOf } from '../../src/stream/window.ts'
@@ -102,6 +102,56 @@ it.skipIf(!decoder).for([
   try {
     await expect(wrong.range(0, 0, async () => {})).rejects.toThrow(/dimension/)
   } finally { wrong.close() }
+})
+
+it.skipIf(!decoder)('keeps the required open HEVC group when trimming a display job', async () => {
+  const movie = ffmpeg([
+    '-f', 'lavfi', '-i', 'testsrc2=s=352x240:r=24000/1001', '-frames:v', '72', '-threads', '1',
+    '-c:v', 'libx265', '-preset', 'fast', '-pix_fmt', 'yuv420p10le', '-bf', '3', '-g', '12',
+    '-x265-params', 'pools=none:frame-threads=1:open-gop=1:b-adapt=0:scenecut=0:log-level=error',
+    '-movflags', 'empty_moov+default_base_moof+frag_keyframe', '-f', 'mp4', '-',
+  ])
+  const reference = ffmpeg(['-threads', '1', '-i', 'pipe:0', '-fps_mode', 'passthrough', '-f', 'rawvideo', '-'], movie)
+  const bytes = new Uint8Array(movie).buffer
+  const track = videoTrack(bytes), s = windowOf(track, 0)
+  const readers = packetReaders(await WebAssembly.compile(new Uint8Array(readFileSync(decoder!))),
+    track.config.description as Uint8Array, true, 10, { width: 352, height: 240 })
+  s.planes = readers
+  append(s, videoSamples(track, bytes, 0), true)
+  const g = s.groups[3]!, previous = s.groups[2]!
+  const { feed, samples, base } = feedOf(s, s.groups[1]!.samples[0]!.n, 71)!
+  expect(base).toBeGreaterThan(0)
+  expect(previous.samples[0]!.n).toBeGreaterThan(previous.first)
+  expect(g.samples[0]!.n).toBeGreaterThan(g.first)
+  for (const first of [g.first, g.samples[0]!.n]) {
+    const start = first === g.first ? previous.first : g.first
+    const jobs: Extract<Command, { type: 'decode' }>[] = []
+    const spawn = () => {
+      const worker = {
+        terminate() {}, onmessage: (_e: unknown) => {},
+        postMessage(m: Command, transfer: Transferable[]) {
+          const copy = structuredClone(m, { transfer })
+          if (copy.type === 'decode') jobs.push(copy)
+          handle(copy)
+        },
+      }
+      const handle = decodeGroup(readers, (m, transfer) => worker.onmessage({ data: structuredClone(m, { transfer }) }), 2)
+      return worker as unknown as Worker
+    }
+    const r = displayReader(spawn, base, samples, g.last, readers)(feed, {})
+    let next = first
+    try {
+      await r.range(first - base, g.last - base, async (n, picture) => {
+        expect(n + base).toBe(next)
+        const offset = next++ * 352 * 240 * 3
+        expect(Buffer.compare(picture, reference.subarray(offset, offset + 352 * 240 * 3))).toBe(0)
+      })
+    } finally { r.close() }
+    expect(next).toBe(g.last + 1)
+    expect(jobs).toHaveLength(1)
+    expect(jobs[0]!.base).toBe(start)
+    expect(jobs[0]!.packets).toHaveLength(g.last - start + 1)
+  }
 })
 
 it.skipIf(!decoder).for(['seek', 'reuse'] as const)('discards queued HEVC pictures on %s between reordered frames', { timeout: 30_000 }, async (reset) => {

@@ -14093,3 +14093,14 @@ An 83-frame AVC pan on Radeon 890M needed 167 mask passes instead of
 matched. At comparable GPU clocks the measured mask time fell 18.7%
 in six paired trials. The clear runs outside the timestamped pass.
 Elapsed time varied with the clock and other work on the machine.
+
+## Clipping a portable display transfer, 29 December 2026
+
+Keep complete decode groups between the first required key and the
+end of the last requested group. In 288 paired transfers of synthetic
+packets to a nested worker, submitting a trimmed job was faster every
+time. A late entry into a 24 MiB input needed 4 MiB. Median paired
+send times fell by 8.6 ms in Chromium, 10.5 ms in WebKit and 8.5 ms
+in Firefox. A job reading the whole input had no median change.
+Across two 2048 by 1080 inputs all 756 pictures matched native FFmpeg.
+Cold worker timing was mixed.

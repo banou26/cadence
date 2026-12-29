@@ -72,17 +72,27 @@ const jobFor = (decoder: Decoder, request: Extract<Command, { type: 'decode' }>,
     notify()
   }
   worker.onerror = worker.onmessageerror = () => fail('The background video decoder could not run.')
+  let from = 0, input = request.packets
+  if (display) {
+    // Complete groups cover the same indices in decode and presentation
+    // order. A leading picture needs the preceding group's key.
+    from = first - base
+    while (from > 0 && (!input[from]!.key || input[from]!.n > first)) from--
+    let end = last + 1 - base
+    while (end < input.length && !input[end]!.key) end++
+    if (from || end < input.length) input = input.slice(from, end)
+  }
   // The window keeps the original packets. Transfer their payload once
   // so the recipient can read every packet as a view of the same buffer.
-  const packed = new Uint8Array(request.packets.reduce((n, p) => n + p.data.byteLength, 0))
+  const packed = new Uint8Array(input.reduce((n, p) => n + p.data.byteLength, 0))
   let offset = 0
-  const packets = request.packets.map(({ n, key, data }) => {
+  const packets = input.map(({ n, key, data }) => {
     const copy = new Uint8Array(packed.buffer, offset, data.byteLength)
     copy.set(data)
     offset += data.byteLength
     return { n, key, data: copy }
   })
-  worker.postMessage({ ...request, packets }, [packed.buffer])
+  worker.postMessage({ ...request, base: base + from, packets }, [packed.buffer])
   const reader: Readers = (feed, { gate }) => {
     const range: FrameReader['range'] = async (a, b, take) => {
       signal.throwIfAborted()

@@ -2648,7 +2648,8 @@ portable shot inside the display lead, the display can take the second
 search's verified pictures synchronously before their release. Only
 at the true end of the stream may the display also take a suffix of
 a nearby portable shot, from the scan or a closer look. Require the
-same two scan batches in reserve as for a normal display claim.
+normal display reserve of twelve pictures, reduced to a quarter
+of the slot count rounded down for smaller windows, at least one.
 Open a decoder only on a request for the missing prefix. Close it
 when the forward reader reaches the cached pictures.
 An unclaimed, incomplete or outdated set releases all its slots.
@@ -2674,14 +2675,14 @@ detector has judged it. A cut inside a scan batch starts a complete shot at that
 The portable decoder can give the renderer complete checked shots, removing those buffers from
 its own writable window. A WebCodecs scan can also do this for the final shot or while playing
 when the renderer can already prepare the approved shot. An early approval leaves the scan
-window free for subsequent analysis. The scan always keeps room for its next two batches.
+window free for subsequent analysis. The scan keeps the display reserve above.
 Both readers and the loans share this one budget. The renderer returns each buffer as soon as its picture
 is uploaded. During a visible pause, a selected WebCodecs pan can stay in the ordinary
 scan slots until the next cut. On an overwrite or a competing read taking ownership,
 revoke the entire offer. When space runs out, recycle its remaining slots before
 any later picture, even if the decoder filled the pan's opening frames last.
 On resuming, claim the pan once only if all its pictures remain and the scan still
-has room for its next two batches. Otherwise read the original packets. Discard
+has room for its reserve. Otherwise read the original packets. Discard
 an unclaimed offer on hiding the page or resetting the scan.
 
 The renderer reads only forwards. Supply the current source frame and its twelve
@@ -2749,7 +2750,11 @@ Two groups can be decoded concurrently with a fixed number of transferable buffe
 When a complete shot above the reference pixel count needs a second portable
 read for display, one decoding worker can run ahead of the renderer. Start
 at the first requested picture, reuse the scan's buffer limit per worker and
-return skipped pictures without uploading them. Use an existing verified
+return skipped pictures without uploading them. Transfer only the complete
+groups needed by the request. Include the prior group when the first requested
+picture precedes the key of its group in presentation order. Shift the worker's
+packet origin by the number of packets omitted at the start. Keep all public
+picture numbers and the reader's original window. Use an existing verified
 shot first. Long-shot sections keep the sliding reader. Closing the display
 reader interrupts outstanding waits and terminates its worker.
 The last scan releases its device and decoders while the player can still show or revisit checked shots

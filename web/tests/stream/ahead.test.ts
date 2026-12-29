@@ -25,6 +25,7 @@ const setup = () => {
   const returned = vi.fn()
   const started: number[] = []
   const sent: number[] = []
+  const jobs: Extract<Command, { type: 'decode' }>[] = []
   const readers = (f: Feed): FrameReader => ({
     close: ended, untilClosed: (p) => p,
     range: async (a, b, take) => {
@@ -45,6 +46,7 @@ const setup = () => {
       postMessage: (command: Command, transfer: Transferable[] = []) => {
         const copy = structuredClone(command, { transfer })
         if (copy.type === 'return') returned()
+        else jobs.push(copy)
         queueMicrotask(() => handle(copy))
       },
     } as unknown as Worker
@@ -63,8 +65,52 @@ const setup = () => {
     const r = ahead.forGroup(g)!(feed, {})
     return { r, a: g.first - base, b: g.last - base }
   }
-  return { s, started, sent, returned, workers, at, ahead, ended, readers, spawn }
+  return { s, started, sent, returned, workers, at, ahead, ended, readers, spawn, jobs }
 }
+
+it.for([
+  { first: 8, last: 10, from: 6, through: 11 },
+  { first: 12, last: 13, from: 6, through: 17 },
+  { first: 14, last: 19, from: 12, through: 23 },
+  { first: 18, last: 19, from: 12, through: 23 },
+  { first: 20, last: 22, from: 18, through: 23 },
+  { first: 22, last: 28, from: 18, through: 29 },
+  { first: 31, last: 34, from: 30, through: 35 },
+  { first: 8, last: 34, from: 6, through: 35 },
+])('transfers only complete groups needed to display $first through $last', async ({ first, last, from, through }) => {
+  const { readers, spawn, jobs, returned, sent } = setup()
+  const s = windowOf(track, 0)
+  s.planes = readers
+  const reordered = (ns: number[]) => ns.map((n, i) => ({
+    ...sample(n, !i), open: !i && n > Math.min(...ns), data: Uint8Array.of(99, n, 88, 77).subarray(1, 2 + n % 2),
+  }))
+  append(s, [...group(0), ...reordered([6, 10, 8, 7, 9, 11]), ...reordered([14, 12, 13, 17, 15, 16]),
+    ...reordered([20, 23, 18, 19, 21, 22]), ...reordered([24, 28, 25, 26, 27, 29]), ...group(30)], true)
+  const { base, samples, feed } = feedOf(s, 7, 34)!
+  const source = displayReader(spawn, base, samples, last, readers)(feed, {})
+  const got: number[] = []
+  const read = async (n: number, bytes: Uint8Array) => {
+    expect(bytes[0]).toBe(n + base)
+    got.push(n + base)
+  }
+  try {
+    expect(jobs).toHaveLength(0)
+    await source.range(first - base, first - base, read)
+    expect(jobs).toHaveLength(1)
+    const job = jobs[0]!
+    expect(job).toMatchObject({ first, last, base: from })
+    const needed = samples.slice(from - base, through + 1 - base)
+    expect(job.packets).toEqual(needed.map(({ n, key, data }) => ({ n, key, data })))
+    expect(job.packets[0]!.data.buffer.byteLength).toBe(needed.reduce((sum, p) => sum + p.data.length, 0))
+    await vi.waitFor(() => expect(source.buffered?.(first + 1 - base)).toBe(true))
+    const next = Math.min(first + 2, last)
+    await source.range(next - base, last - base, read)
+    expect(sent).toEqual(Array.from({ length: last - first + 1 }, (_, i) => first + i))
+    expect(got).toEqual([first, ...sent.slice(next - first)])
+    expect(returned).toHaveBeenCalledTimes(sent.length)
+    expect(samples.every((p) => p.data[0] === p.n)).toBe(true)
+  } finally { source.close() }
+})
 
 it('begins display at a seek, advances across an open group and recycles skipped pictures', async () => {
   const { s, sent, returned, workers, spawn, readers } = setup()
@@ -107,6 +153,23 @@ it('closes a pending display read and uses the direct reader when worker creatio
   expect(direct.buffered?.(3)).toBe(false)
   expect(take).toHaveBeenCalledTimes(2)
   direct.close()
+})
+
+it('keeps display indices and original packets if posting a trimmed job fails', async () => {
+  const { s, readers, started } = setup()
+  s.planes = readers
+  const { feed, base, samples } = feedOf(s, 7, 15)!
+  const terminate = vi.fn()
+  const postMessage = vi.fn(() => { throw new Error('blocked') })
+  const spawn = () => ({ terminate, postMessage }) as unknown as Worker
+  const r = displayReader(spawn, base, samples, 15, readers)(feed, {})
+  const seen: number[][] = []
+  await r.range(8, 9, async (n, bytes) => { seen.push([n, bytes[0]!]) })
+  r.close()
+  expect(postMessage).toHaveBeenCalledWith(expect.objectContaining({ base: 12, first: 14, last: 15 }), expect.any(Array))
+  expect(terminate).toHaveBeenCalledOnce()
+  expect(started).toEqual([6])
+  expect(seen).toEqual([[8, 14], [9, 15]])
 })
 
 it('does not offer a queued display picture once a pause or a decode error can block it', async () => {

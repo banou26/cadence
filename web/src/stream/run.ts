@@ -21,7 +21,7 @@ import { decoderFrom, packetReaders } from './decoder.ts'
 import { measureOn, recheck } from './measure.ts'
 import { videoSamples, videoTrack } from './mp4.ts'
 import { paintOn } from './paint.ts'
-import { coreOf, heldAtJoint, jointOf, tailOf, type Piece } from './pieces.ts'
+import { coreOf, heldAtJoint, jointOf, pendingAt, tailOf, type Piece } from './pieces.ts'
 import { displayChoice, independentLimit, playbackShot, selectionOf } from './selection.ts'
 import { surfaceGrid, swatchOf } from './swatches.ts'
 import { UnverifiedPictures } from './unverified.ts'
@@ -45,8 +45,8 @@ type Plan = {
 }
 // All pieces of a pan have one display identity. Eviction and the decoder still use the first frame of each window.
 const identityOf = (plan: Plan) => plan.piece?.shot ?? plan.first
-const tailStart = (p: Plan, shot: Shot, s: Window) =>
-  shot.first + shot.outputs - (p.piece && p.tail !== 'draw' ? tailOf(p.piece, frameOffset(s), shot.step) : 0)
+const tailStart = (p: Plan, shot: PlaybackShot, s: Window) =>
+  shot.pendingTail ?? shot.first + shot.outputs - (p.piece && p.tail !== 'draw' ? tailOf(p.piece, frameOffset(s), shot.step) : 0)
 // A pending decision reserves the whole drawing. Once a disagreement is known, only
 // in-between pictures need to stay original. A whole instant can be on either side.
 const skipTail = (p: Plan, k: number, { step }: Shot) => p.tail === 'wait' || (p.tail === 'cut' && !onDrawing(k, step))
@@ -278,31 +278,40 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
   }
   const select = (p: Plan, s: Window, previous?: Plan) => {
     const { mode } = clock
-    const selected = mode !== 'auto' && p.checked ? selectionOf(p.checked, frameOffset(s), mode) : undefined
+    const offset = frameOffset(s)
+    const selected = mode !== 'auto' && p.checked ? selectionOf(p.checked, offset, mode) : undefined
     const shot = mode === 'auto' ? p.standard : selected?.shot
     p.reason = selected?.reason ?? (mode === 'original' ? 'original mode' : p.autoReason)
+    const rate = rateNow(s, p.pictureRate), step = stepAt(rate)
+    p.reducedUntil = (p.pictureRate === 40 || p.pictureRate === 120) && rate !== p.pictureRate ? s.slowUntil[p.pictureRate] : undefined
     let draw = shot, preceding: PlaybackShot | undefined
     if (p.piece) {
-      const piece = p.piece, offset = frameOffset(s)
+      const piece = p.piece
       p.tail = piece.final ? 'draw' : 'wait'
       p.disputedHead = false
       draw = clock.pieces && shot ? coreOf(shot, piece, offset) : undefined
       if (!clock.pieces) p.reason = 'long-shot analysis off'
       else if (shot && !draw) p.reason = 'incomplete long-shot plan'
+    }
+    let choice = draw && displayChoice(draw, p.checked, offset, mode, step)
+    p.selected = choice?.shot && playbackShot(choice.shot)
+    if (p.piece) {
+      const piece = p.piece
       if (previous?.piece?.shot === piece.shot && previous.piece.index + 1 === piece.index) {
-        const joint = jointOf(previous.core, draw, piece.core[0], offset)
+        // An original section has no placement to dispute on the displayed grid.
+        const joint = jointOf(previous.selected && previous.core, p.selected && p.unverified !== clock.epoch ? draw : undefined, piece.core[0], offset)
         settleTail(previous, s, joint.frame, joint.held.length > 0)
         p.disputedHead = joint.held.length > 0
         if (!joint.held.length) preceding = previous.selected
-        if (draw) draw = heldAtJoint(draw, joint, offset)
+        else if (draw) {
+          draw = heldAtJoint(draw, joint, offset)
+          choice = displayChoice(draw, p.checked, offset, mode, step, true)
+          p.selected = choice.shot && playbackShot(choice.shot)
+        }
       }
       p.core = draw
+      if (p.selected && p.tail === 'wait') p.selected = { ...p.selected, pendingTail: pendingAt(p.selected, piece, offset) }
     }
-    const rate = rateNow(s, p.pictureRate)
-    p.reducedUntil = (p.pictureRate === 40 || p.pictureRate === 120) && rate !== p.pictureRate ? s.slowUntil[p.pictureRate] : undefined
-    const choice = draw && displayChoice(draw, p.checked, frameOffset(s), mode, stepAt(rate), p.disputedHead)
-    p.selected = choice?.shot && playbackShot(choice.shot)
-    if (p.selected && p.tail === 'wait') p.selected.pendingTail = tailStart(p, p.selected, s)
     if (draw && !p.selected) p.reason = choice?.reason ?? 'repeated frame holds'
     if (requested(p)) {
       const failed = p.failedRecheck

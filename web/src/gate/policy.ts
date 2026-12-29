@@ -170,8 +170,8 @@ export const takenSays = (taken: number, judged: number, limit = DRAGGED) =>
  * outputs between source frames. An output held at a whole instant is in neither number. */
 export const fallbackSays = (held: number, between: number, share: number) => `${held} of its ${between} outputs between source frames held, over ${limitText(share)}`
 
-/** Why an output is held. 'fault': `Input.fault`; 'back': `noStepBack`. */
-export type Held = { k: number, t: number, check: Check | 'fault' | 'back', why: string, row?: Row }
+/** A retained hold comes from an earlier check or a join. It is independent of a missing reading. */
+export type Held = { k: number, t: number, check: Check | 'fault' | 'back' | 'retained', why: string, row?: Row }
 export type Judged = Decision & {
   /** the place of the output the stop fired on */
   at: number | undefined
@@ -203,7 +203,7 @@ const isWhole = (t: number) => t === Math.floor(t)
  * be kept in place spoils that picture alone, and is held also where tears are kept. */
 export const refuses = (o: Input, p: Policy) => o.fault !== undefined && !skips(p) && !(p.torn === 'keep' && isWhole(o.t) && !o.drag)
 
-type Judging = { count: number, tau?: number, tracks?: readonly Track[], lead?: number }
+type Judging = { count: number, tau?: number, tracks?: readonly Track[], lead?: number, retained?: ReadonlyMap<number, string> }
 
 /** The decision of one moved attempt under a policy, from its outputs in order as moved (every output, whatever is
  * held), as the reference decides it (evaluate-GE.py `made_up` with its hold, cli-GE.py `_attempt` and `choose`), with
@@ -237,7 +237,7 @@ export const decide = (shot: Judging, outputs: readonly Input[], p: Policy): Jud
 
 /** Whether the picture steps back by over STEP_BACK px at a corner of the screen from the output at `from` to the next one,
  * at `to`, against the way the track takes meanwhile. The one of them at `held` shows its source frame as it stands. */
-const stepsBack = (track: Track, curve: Curve, from: number, to: number, held: number) => {
+export const stepsBack = (track: Track, curve: Curve, from: number, to: number, held: number) => {
   const c = corners(track.size), stands = matrixOf(track, nearest(held, track.frames)), next = sample(track, to, curve)
   return toTrack(sample(track, from, curve), c).some((q, i) => {
     const [x, y] = c[i]!, [u, v] = apply(next, q), [r, s] = apply(stands, q)
@@ -260,8 +260,8 @@ const againstBoth = (track: Track, n: number) => {
 }
 
 /** cli._attempt of one moved piece, with made_up's hold; `local`: each change taken back is read alone. */
-const attemptOf = ({ count, tau = 0, tracks, lead = 0 }: Judging, outputs: readonly Input[], p: Policy, local: boolean): Judged => {
-  const holds = skips(p), track = tracks?.[lead]
+const attemptOf = ({ count, tau = 0, tracks, lead = 0, retained }: Judging, outputs: readonly Input[], p: Policy, local: boolean): Judged => {
+  const holds = skips(p) || !!retained?.size, track = tracks?.[lead]
   const bounds = HELD.filter((b) => p[b.check] === 'skip')
   const patches = PATCHES.some(({ key }) => p[CHECK_OF[key]] === 'shot')
   const ns = outputs.map((o) => nearest(o.t, count))
@@ -356,10 +356,11 @@ const attemptOf = ({ count, tau = 0, tracks, lead = 0 }: Judging, outputs: reado
     }
     const e = edgeOf(o.edge, tau, p.edgeDeep)
     if (e && p.edge === 'shot') edge ??= e
-    const { fault } = o
-    if (refuses(o, p)) throw new Error(`the output at ${t}: ${fault}`)
+    if (refuses(o, p)) throw new Error(`the output at ${t}: ${o.fault}`)
+    const why = o.fault ?? retained?.get(k)
+    const required = why === undefined ? undefined : { check: o.fault === undefined ? 'retained' as const : 'fault' as const, why }
     if (isWhole(t)) {
-      if (fault !== undefined) hold({ k, t, check: 'fault', why: fault })
+      if (required) hold({ k, t, ...required })
       else if (e && p.edge === 'skip') hold({ k, t, check: 'edge', why: e })
       continue
     }
@@ -375,7 +376,7 @@ const attemptOf = ({ count, tau = 0, tracks, lead = 0 }: Judging, outputs: reado
       break
     }
     const reversed = taken && (n === taken.m || n === taken.m + 1) ? taken.why : single.get(Math.floor(t))
-    const h: Omit<Held, 'k' | 't' | 'row'> | undefined = (fault !== undefined ? { check: 'fault', why: fault } : undefined)
+    const h: Omit<Held, 'k' | 't' | 'row'> | undefined = required
       ?? (e && p.edge === 'skip' ? { check: 'edge', why: e } : undefined)
       ?? (bounds.length ? heldFor(row, p, bounds) : undefined)
       ?? (reversed ? { check: 'dragged', why: reversed } : undefined)

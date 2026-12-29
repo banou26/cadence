@@ -15959,3 +15959,20 @@ to zero. Late settlement still reported AbortError. Normal runs
 returned all 376 bytes and all timing keys. The tests also exercise
 a failed queue wait without timestamps and a failing timing read
 while the ordinary result succeeds.
+
+## Waiting for the next section on a stepped pan, 30 December 2026
+
+In the first alpha.28 build with the join recheck (c62dd337), a
+camera moving 15 pixels every third drawing could prepare output 296
+at 60 fps before the next section confirmed the move. A disagreement
+at drawing 120 held outputs 297 and 298. The half-pixel reversal
+check also held 296, but its old bitmap could still reach the page.
+With 300 ms queued, a clock at 4.61 s caught it in the worker and
+4.65 s caught it on the page. Both cases now reserve 296. Matching
+sections release it once, and a disagreement leaves it on the video.
+
+At 30 fps a section with 60 of 120 intermediate pictures held also
+stays eligible if the other section already failed at 61 of 120.
+Keep and a custom policy keeping every check still honor a join
+hold without treating it as a missing measurement. A genuine failed
+pair in that same position still refuses the section under Keep.

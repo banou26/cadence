@@ -5,6 +5,7 @@ import { expect, it } from 'vite-plus/test'
 import { decideShot, DEFAULT } from '../../src/gate/policy.ts'
 import { inputsOf, outputsIn } from '../../src/record/index.ts'
 import { checkedAt, instantsOf, stepAt, timeOf } from '../../src/record/timeline.ts'
+import { heldAtJoint } from '../../src/stream/pieces.ts'
 import { displayChoice, playbackShot, selectionOf, selectShot, thinned } from '../../src/stream/selection.ts'
 import { films } from '../cases.ts'
 
@@ -110,6 +111,22 @@ it.for([30, 36, 40, 60] as const)('checks the retained fraction and mean at %i p
   expect(show({ fallback: false }).shot!.moved!.held).toHaveLength(flags.length)
   expect(show({ edgeDepth: 17 }).shot!.moved!.held).toEqual([])
   expect(show('keep').shot!.moved!.held).toEqual([])
+})
+
+it.for([30, 36, 40, 48, 60, 120] as const)('separates required join holds from missing readings at %i fps', (rate) => {
+  const target = stepAt(rate), step = rate === 60 ? stepAt(120) : checkedAt(target)
+  const entry = attempt([], 0, false, step), stride = target[0] / step[0]
+  const first = Math.ceil(entry.first / stride)
+  const k = first % target[1] ? first : first + 1
+  for (const mode of ['keep', keepChecks] as const) {
+    const initial = selectShot(entry, 0, mode)!
+    const joined = heldAtJoint(initial, { frame: 11, held: [k * stride] }, 0)
+    const result = displayChoice(joined, entry, 0, mode, target, true)
+    expect(result.shot?.moved?.held).toEqual([{ k: k - first, t: timeOf(k, target) - 11, why: 'motions disagree at the join' }])
+    const bad = attempt([], 0, false, step)
+    bad.moved!.readings!.faults = [[k * stride - entry.first, 'bad pair']]
+    expect(displayChoice(joined, bad, 0, mode, target, true).shot).toBeUndefined()
+  }
 })
 
 it('keeps the selected reversal holds when a 120 check plays its 60 fallback at 30', () => {

@@ -45,10 +45,11 @@ export const thinned = (shot: Shot, [p, target]: Fraction): Shot => {
 }
 
 /** Decide on an attempt's readings, at the same movie-relative instants also when the worker began on a seek. */
-const judged = ({ frames: [a, b], first, outputs, step }: Shot, offset: number, { readings, tracks, lead }: Pick<Tried, 'readings' | 'tracks' | 'lead'>, policy: Policy | 'whole') => {
+const judged = ({ frames: [a, b], first, outputs, step }: Shot, offset: number, { readings, tracks, lead }: Pick<Tried, 'readings' | 'tracks' | 'lead'>,
+  policy: Policy | 'whole', retained?: ReadonlyMap<number, string>) => {
   const count = b - a + 1
   const inputs = inputsOf(readings, instantsOf(a + offset, first, outputs, step), count)
-  const { verdict, why, held } = decideShot({ count, tau: readings.tau ?? 0, tracks, lead, inputs }, policy)
+  const { verdict, why, held } = decideShot({ count, tau: readings.tau ?? 0, tracks, lead, inputs, retained }, policy)
   return { verdict, why, held: held.map(({ k, t, why }) => ({ k, t, why })) }
 }
 
@@ -90,7 +91,7 @@ const decisionOf = (entry: Checked, offset: number, mode: CadenceMode): { reason
  * measured on the finer grid. Preserve their holds and those of the join, without inventing new reversal readings. */
 export const displayChoice = (shot: Shot, checked: Checked | undefined, offset: number, mode: CadenceMode, step: Fraction, joined = false): { shot?: Shot, reason?: string } => {
   const few = thinned(shot, step)
-  if (!checked || (few === shot && (!joined || mode === 'keep'))) return { shot: few }
+  if (!checked || (few === shot && !joined)) return { shot: few }
   const m = few.moved, readings = (checked.moved ?? checked.tried)?.readings
   const [p, q] = few.step ?? STEP, [a, b] = checked.step ?? STEP
   const stride = p * b / (q * a), start = few.first * stride - checked.first
@@ -107,19 +108,20 @@ export const displayChoice = (shot: Shot, checked: Checked | undefined, offset: 
     standard = decision.shot
   }
   const outputs = Array.from({ length: few.outputs }, (_, k) => readings.outputs[start + k * stride]!)
-  const faults = new Map<number, string>()
-  for (const h of m.held ?? []) if (!faults.has(h.k)) faults.set(h.k, h.why)
+  const retained = new Map<number, string>()
+  for (const h of m.held ?? []) if (!retained.has(h.k)) retained.set(h.k, h.why)
   if (standard) for (const h of standard.moved?.held ?? []) {
     const k = (standard.first + h.k) * 2 / p - few.first
-    if (Number.isInteger(k) && k >= 0 && k < few.outputs && !faults.has(k)) faults.set(k, h.why)
+    if (Number.isInteger(k) && k >= 0 && k < few.outputs && !retained.has(k)) retained.set(k, h.why)
   }
+  const faults: [number, string][] = []
   for (const [i, why] of readings.faults ?? []) {
     const k = (i - start) / stride
-    if (Number.isInteger(k) && k >= 0 && k < few.outputs && !faults.has(k)) faults.set(k, why)
+    if (Number.isInteger(k) && k >= 0 && k < few.outputs) faults.push([k, why])
   }
   const policy = mode === 'auto' || mode === 'original' ? AUTO : checks(mode)
   const result = judged(few, offset, { tracks: m.tracks, lead: m.lead,
-    readings: { ...readings, outputs, changes: [], faults: [...faults] } }, policy)
+    readings: { ...readings, outputs, changes: [], faults } }, policy, retained)
   if (result.verdict !== 'moved') return { reason: result.why }
   return { shot: { ...few, moved: { ...m, held: result.held } } }
 }
@@ -145,7 +147,7 @@ export type PlaybackShot = Shot & {
   continues?: number
   /** Source intervals with a verified in-between pose on the other side of a clean join. */
   previousStep?: number, nextStep?: number
-  /** First output of a final drawing whose motion the following section has yet to confirm. */
+  /** First output whose motion the following section has yet to confirm. */
   pendingTail?: number
 }
 

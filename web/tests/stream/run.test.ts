@@ -1566,16 +1566,18 @@ const twoCores = async (speed: number | undefined, delay: boolean, begin = 0, pi
   return { ...r, tick, last, ready }
 }
 
-const disputedSelection = async (rate: 30 | 60, indices: number[], delay = false) => {
+const disputedSelection = async (rate: 30 | 60, indices: number[], delay = false,
+  { incoming = [] as number[], stepped = false, agree = false, mode = 'auto' as Clock['mode'], start = 4.86 } = {}) => {
   const ready = Promise.withResolvers<void>()
   const add = (index: number): Decision => {
     const piece = pieceAt(0, index, 239, 'cut')!
     const frames = piece.frames[1] - piece.frames[0] + 1, step = stepAt(60)
     const span = outputSpan(piece.frames, 0, false, step)
-    const matrices = Float64Array.from(Array.from({ length: frames }, (_, n) => [1, 0, -5 * index * n, 0, 1, 0, 0, 0, 1]).flat())
+    const place = (n: number) => index && !agree ? 5 * n : stepped ? 15 * Math.floor(n / 3) : 0
+    const matrices = Float64Array.from(Array.from({ length: frames }, (_, n) => [1, 0, place(n), 0, 1, 0, 0, 0, 1]).flat())
     const outputs = Array.from({ length: span.outputs }, (_, k): Reading =>
       [(span.first + k) % 5 ? [0, 0.3, 0, 0, 0, 0, 0] : 0])
-    const held = index ? [] : indices.map((k) => ({ k, t: timeOf(k), why: 'edge' }))
+    const held = (index ? incoming : indices).map((k) => ({ k: k - span.first, t: timeOf(k) - piece.frames[0], why: 'edge' }))
     const checked: Shot = { ...span, frames: piece.frames, step, verdict: 'moved', moved: {
       tracks: [{ frames, matrices, support: 0.9, size: [270, 480], model: 'translation' }], lead: 0, tau: 0.02,
       held, readings: { tau: 5, outputs, changes: [] },
@@ -1592,12 +1594,52 @@ const disputedSelection = async (rate: 30 | 60, indices: number[], delay = false
     },
   }))
   const r = setup(undefined, undefined, rate)
-  r.handle({ ...clock(1, 4.86), pieces: true, joined: 0, bufferMs: 300, motionBlur: 'light' })
+  const tick = (t: number) => r.handle({ ...clock(1, t), mode, pieces: true, joined: 0, bufferMs: 300, motionBlur: 'light' })
+  tick(start)
   r.handle(fragment(0, 245))
   const last = () => r.sent.filter((m) => m.type === 'plans').at(-1)
   await vi.waitFor(() => expect(last()?.decisions).toHaveLength(delay ? 1 : 2))
-  return { ...r, ready, last }
+  return { ...r, ready, last, tick }
 }
+
+it.for([{ start: 4.61, agree: false }, { start: 4.65, agree: false }, { start: 4.65, agree: true }])(
+  'reserves a preceding pose that would reverse into a late join at $start seconds, agreement $agree', async ({ start, agree }) => {
+  mock.resume.mockImplementation((shot: PlaybackShot) => { painting!.shot = shot })
+  mock.draw.mockImplementation(async (k: number) => {
+    const slot = painted(k)
+    return slot && { ...slot, image: { k, close: vi.fn() } }
+  })
+  const r = await disputedSelection(60, [], true, { stepped: true, start, agree })
+  await vi.waitFor(() => expect(mock.draw).toHaveBeenCalledWith(295, 'bt709', expect.any(String)))
+  expect(mock.draw.mock.calls.some(([k]) => k >= 296)).toBe(false)
+  r.ready.resolve()
+  await vi.waitFor(() => expect(r.last()?.decisions).toHaveLength(2))
+  expect(r.last()?.plans[0]?.heldOutputs).toEqual(agree ? [] : [296, 297, 298])
+  if (!agree) {
+    const revised = mock.resume.mock.calls[0]![0] as PlaybackShot
+    expect(revised.pendingTail).toBeUndefined()
+    expect(revised.moved?.held?.[0]?.why).toContain('step back')
+  }
+  r.tick(4.8)
+  await vi.waitFor(() => expect(r.frames().some((p) => p.from >= 5)).toBe(true))
+  const sent = (k: number) => r.frames().filter((p) => 'k' in p.image && p.image.k === k)
+  expect(sent(296)).toHaveLength(agree ? 1 : 0)
+  const last = sent(295)[0]!
+  expect(last.until).toBe(last.to)
+})
+
+it('keeps a disputed join on both sections under Keep at 30 fps', async () => {
+  const r = await disputedSelection(30, [], false, { mode: 'keep' })
+  expect(r.last()?.plans.map((p) => [p.piece, p.heldOutputs])).toEqual([[0, [149]], [1, []]])
+})
+
+it.for([false, true])('ignores a neighbor that failed independently on the displayed grid, incoming %s', async (right) => {
+  const held = (n: number, count: number) => Array.from({ length: 80 }, (_, k) => n + k * 2).filter((k) => k % 5).slice(0, count)
+  const r = await disputedSelection(30, held(0, right ? 60 : 61), false, { incoming: held(300, right ? 61 : 60) })
+  expect(r.last()?.decisions[Number(right)]).toMatchObject({ converted: false, reason: expect.stringContaining('61 of its 120') })
+  expect(r.last()?.plans.map((p) => p.piece)).toEqual([right ? 0 : 1])
+  expect(r.last()?.plans[0]?.heldOutputs).toHaveLength(60)
+})
 
 it.for([true, false])('includes the outgoing join in the displayed hold limit, delayed %s', async (delay) => {
   // Exactly 60 of the 120 in-between poses at 30 were held before the join.

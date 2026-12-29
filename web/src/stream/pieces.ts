@@ -1,6 +1,6 @@
 /** A long shot is measured in overlapping windows. Each core owns a disjoint set of outputs. */
 import { PERSIST } from '../gate/moved.ts'
-import { OFF } from '../gate/policy.ts'
+import { OFF, stepsBack } from '../gate/policy.ts'
 import { outputsIn, type Shot } from '../record/index.ts'
 import { nearest, onDrawing, STEP, timeOf, type Fraction } from '../record/timeline.ts'
 import { curveOf, inv3, matrixOf, mul, readingOf, sample, type Matrix, type Track } from '../record/track.ts'
@@ -53,6 +53,19 @@ export const coreOf = (shot: Shot, piece: Piece, offset: number): Shot | undefin
 /** The outputs of the last frame of the core need the next piece's decision. */
 export const tailOf = (piece: Piece, offset: number, step?: Fraction) =>
   piece.final ? 0 : outputSpan([piece.core[1], piece.core[1]], offset, false, step).outputs
+
+/** Reserve the last drawing and any earlier pictures that a hold there could force to step back.
+ * Once a bitmap reaches the player, the decision of the next section cannot recall it. */
+export const pendingAt = (shot: Shot, piece: Piece, offset: number) => {
+  const { first, outputs, step, moved } = shot
+  let k = first + outputs - tailOf(piece, offset, step)
+  const track = moved?.tracks[moved.lead]
+  if (!track || k === first + outputs) return k
+  const at = (i: number) => timeOf(i, step) - (shot.frames[0] + offset)
+  const curve = curveOf(track)
+  while (k > first && stepsBack(track, curve, at(k - 1), at(k), at(k))) k--
+  return k
+}
 
 const distance = (a: Matrix, b: Matrix, [height, width]: Track['size']) => {
   let gap = 0

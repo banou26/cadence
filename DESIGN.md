@@ -2911,9 +2911,12 @@ A missing 60-grid reversal cannot authorize that fallback. A 60 check
 can supply 60 for a request of 120 or 30 for a request of 40.
 After choosing a coarser grid, check the specific retained readings
 again. Keep every existing hold at a retained instant, including the
-holds of a join. When the two sections disagree, apply the holds to
-both sections on their own grids and recheck the outgoing selection
-before releasing its last drawing. Check the mean unsupported area, held share, gain
+holds of a join. These required holds are distinct from missing readings.
+Keep mode honors them and still refuses an unverified pair. First decide
+whether each section can play at its displayed rate. Only two eligible
+sections can disagree. Then apply the holds to both sections on their
+own grids and recheck the outgoing selection before releasing its last
+drawing. Check the mean unsupported area, held share, gain
 and steps next to a hold on that grid. A fit for 120 falling back to
 60 or 30 must also pass the 60-grid decision.
 
@@ -3387,6 +3390,10 @@ Keep the checked readings for changes of mode. A declined long section has no
 deferred pass for a later increase of the independent motion limit.
 
 Reserve the last drawing of each nonfinal section until the next decision.
+Walk back from its first output while holding that output could reverse
+the preceding pose by over half a pixel. Reserve this suffix too, before
+queuing any bitmap. Release it if the two sections agree. A confirmed
+disagreement still starts with the two boundary drawings alone.
 If both sections move, compare the two placements at all four corners for
 every in-between output of the two drawings at the join. If one section
 was checked at 120 and the other at 60, compare on the 120 grid in both

@@ -101,13 +101,21 @@ fn bicubic(o: u32, ix: f32, iy: f32) -> vec3f {
 // (the AMD part: up to 96 ms a job at full size)
 @group(0) @binding(14) var<uniform> part: vec4u;
 
+// Returning both coordinates early changed the sums on Firefox on Metal. Take
+// this shortcut one coordinate at a time. Keep div's tie handling near zero
+// where a device can flush the tiny remainder between adjacent floats.
+fn quotientOf(x: f32, d: f32) -> f32 {
+  if (d == 1.0 && abs(x) > 1e-20) { return x; }
+  return div(x, d);
+}
+
 // where the job places a point
 fn placeOf(job: Job, p: u32, z: f32) -> vec2f {
   let x = f32(p % call.w);
   let y = f32(p / call.w);
   let d = (prod(entryOf(job, 6u), x, z) + prod(entryOf(job, 7u), y, z)) + entryOf(job, 8u);
-  return vec2f(div((prod(entryOf(job, 0u), x, z) + prod(entryOf(job, 1u), y, z)) + entryOf(job, 2u), d),
-    div((prod(entryOf(job, 3u), x, z) + prod(entryOf(job, 4u), y, z)) + entryOf(job, 5u), d));
+  return vec2f(quotientOf((prod(entryOf(job, 0u), x, z) + prod(entryOf(job, 1u), y, z)) + entryOf(job, 2u), d),
+    quotientOf((prod(entryOf(job, 3u), x, z) + prod(entryOf(job, 4u), y, z)) + entryOf(job, 5u), d));
 }
 
 @compute @workgroup_size(128)
@@ -127,7 +135,7 @@ fn sums(@builtin(workgroup_id) wg0: vec3u, @builtin(local_invocation_index) li: 
       if (k >= count) { continue; }
       let p = chosen[first + k];
       let weight = weightAt(job, p % call.w, p / call.w);
-      if (weight == 0.0) { cells[k] = LEFT_OUT; continue; }
+      if (weight == 0.0) { cells[slotOf(k)] = LEFT_OUT; continue; }
       // The whole term is made here, for the column's sum to be fused as in one loop with the additions: finished after the
       // block's memory, AMD's compiler took another order, and in a function of its own Firefox's did on a Mac.
       let s = placeOf(job, p, z);
@@ -140,13 +148,13 @@ fn sums(@builtin(workgroup_id) wg0: vec3u, @builtin(local_invocation_index) li: 
       let r = (b.x + job.m2.y) - la[job.aOff + p];
       let q = prod(r, job.m2.z, z);
       let g = 1.0 + prod(q, q, z);
-      cells[k] = vec4f(b.yz, div(select(0.0, weight, valid), prod(g, g, z)), r);
+      cells[slotOf(k)] = vec4f(b.yz, div(select(0.0, weight, valid), prod(g, g, z)), r);
     }
   }
   workgroupBarrier();
   var mine: NormalSums;
   for (var k = li * PER; k < min(count, li * PER + PER); k++) {
-    let t = cells[k];
+    let t = cells[slotOf(k)];
     if (t.z < 0.0) { continue; }
     if (call.model == 1u) {
       let s = placeOf(job, chosen[first + k], z);
@@ -318,6 +326,24 @@ fn mul3(a: array<DF, 9>, b: array<DF, 9>) -> array<DF, 9> {
   return r;
 }
 
+// c d c^-1 for the translation or similarity d. Both axes have the same scale
+// and d has equal diagonal entries. Keep the order of each nonzero product and sum.
+fn aboutCentre(d: array<DF, 9>) -> array<DF, 9> {
+  let size = constant(0u, 0u);
+  let xx = dfMul(size, d[0]);
+  let xy = dfMul(size, d[1]);
+  let yx = dfMul(size, d[3]);
+  let tx = dfAdd(dfMul(size, d[2]), constant(0u, 2u));
+  let ty = dfAdd(dfMul(size, d[5]), constant(0u, 5u));
+  let inv = constant(18u, 0u);
+  let cx = constant(18u, 2u);
+  let cy = constant(18u, 5u);
+  let scaled = dfMul(xx, inv);
+  let offsetX = dfAdd(dfAdd(dfMul(xx, cx), dfMul(xy, cy)), tx);
+  let offsetY = dfAdd(dfAdd(dfMul(yx, cx), dfMul(xx, cy)), ty);
+  return array<DF, 9>(scaled, dfMul(xy, inv), offsetX, dfMul(yx, inv), scaled, offsetY, DF(0.0, 0.0), DF(0.0, 0.0), DF(1.0, 0.0));
+}
+
 var<workgroup> total: array<DF, 20>;
 
 // one workgroup a job (wg.x): the 128 workgroups' sums of its step added, the step solved, its matrix and offset
@@ -327,7 +353,14 @@ fn step(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
   let j = wg.x;
   if (li < 20u) {
     var s = DF(0.0, 0.0);
-    for (var b = 0u; b < 128u; b++) { s = dfAdd(s, DF(partial[(j * 128u + b) * 20u + li], 0.0)); }
+    let blocks = min(128u, (head[2] + BLOCK - 1u) / BLOCK);
+    for (var b = 0u; b < blocks; b++) { s = dfAdd(s, DF(partial[(j * 128u + b) * 20u + li], 0.0)); }
+    // All later blocks add +0. Let that addition normalize the pair until it stops changing either word.
+    for (var b = blocks; b < 128u; b++) {
+      let t = dfAdd(s, DF(0.0, 0.0));
+      if (all(bitcast<vec2u>(vec2f(s.hi, s.lo)) == bitcast<vec2u>(vec2f(t.hi, t.lo)))) { break; }
+      s = t;
+    }
     total[li] = s;
   }
   workgroupBarrier();
@@ -357,7 +390,7 @@ fn step(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
     a[p] = row;
     for (var r = c + 1u; r < n; r++) {
       let f = dfDiv(a[r][c], a[c][c]);
-      for (var q = c; q <= n; q++) { a[r][q] = dfSub(a[r][q], dfMul(f, a[c][q])); }
+      for (var q = c + 1u; q <= n; q++) { a[r][q] = dfSub(a[r][q], dfMul(f, a[c][q])); }
     }
   }
   var x: array<DF, 5>;
@@ -381,15 +414,9 @@ fn step(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
     d[1] = dfNeg(t);
     d[3] = t;
   }
-  var cm: array<DF, 9>;
-  var ci: array<DF, 9>;
   var m: array<DF, 9>;
-  for (var i = 0u; i < 9u; i++) {
-    cm[i] = constant(0u, i);
-    ci[i] = constant(18u, i);
-    m[i] = DF(state[20u * j + i], state[20u * j + 9u + i]);
-  }
-  m = mul3(mul3(mul3(cm, d), ci), m);
+  for (var i = 0u; i < 9u; i++) { m[i] = DF(state[20u * j + i], state[20u * j + 9u + i]); }
+  m = mul3(aboutCentre(d), m);
   let off = state[20u * j + 18u] + dfNeg(x[n - 1u]).hi;
   for (var i = 0u; i < 9u; i++) {
     state[20u * j + i] = m[i].hi;

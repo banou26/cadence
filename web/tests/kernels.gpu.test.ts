@@ -27,7 +27,7 @@ import { call, onBoth, openHarness, writeResult } from './rig.ts'
 //   diagonals' mean by divOdd shows: step 4's review K2).
 // - a point of a block left out or made twice by the order of its terms, and a term that a compiler fuses otherwise since
 //   it goes through the block's memory (Firefox on a Mac): every sum of the tracks' alignments (measure.wgsl) against the
-//   same shader with each term added as soon as it is made, over seven lists.
+//   same shader with each term added as soon as it is made, over nine lists. Check both words of the step's update.
 // (pin1, step 5) pairs.wgsl (prepRange, prepAround also with FULL_LUMA, energies, decisive, rbest, okKeys, ranks)
 // and identity.wgsl with interval.wgsl (reading, bound), on a made-up pair of frames (B is A moved by 3.25, -1.5 pixels)
 // and five candidates:
@@ -106,10 +106,13 @@ const PLANTS: Record<string, { kernel: Kernel } & Plant> = {
   'normal-fused': { kernel: 'normal', file: 'normal.wgsl', from: '(*s)[4] = pin4((*s)[4] + pin4(vec4f(b, c, d, w) * vec4f(r), z), z);', to: '(*s)[4] = pin4(fma(vec4f(b, c, d, w), vec4f(r), (*s)[4]), z);' },
   'normal-order': {
     kernel: 'normal', file: 'normal.wgsl',
-    from: 'for (var stride = LANES / 2u; stride > 0u; stride /= 2u) {\n    if (lane < stride) {',
-    to: 'for (var stride = 1u; stride < LANES; stride *= 2u) {\n    if (lane % (2u * stride) == 0u) {',
+    from: 'let even = pin4(cells[k] + cells[k + 2u * step], z);\n  let odd = pin4(cells[k + step] + cells[k + 3u * step], z);',
+    to: 'let even = pin4(cells[k] + cells[k + step], z);\n  let odd = pin4(cells[k + 2u * step] + cells[k + 3u * step], z);',
   },
   // the tracks' sums, unpinned, against their own words with the terms made in the list's order
+  'measure-perspective': { kernel: 'measure', file: 'measure.wgsl', from: 'if (d == 1.0 && abs(x)', to: 'if (d == d && abs(x)' },
+  'measure-tail': { kernel: 'measure', file: 'measure.wgsl', from: '(head[2] + BLOCK - 1u) / BLOCK', to: 'head[2] / BLOCK' },
+  'measure-centre': { kernel: 'measure', file: 'measure.wgsl', from: 'dfMul(xy, cy)', to: 'dfMul(yx, cy)' },
   'measure-short': { kernel: 'measure', file: 'measure.wgsl', from: 'let down = (count + across - 1u) / across;', to: 'let down = count / across;' },
   // (pin1, step 5) pairs.wgsl, identity.wgsl and interval.wgsl, and the twins in arithmetic.wgsl
   'quantile-prefix': { kernel: 'pairs', file: 'select.wgsl', from: 'paired && state[0].prefix == state[1].prefix', to: 'paired' },
@@ -192,6 +195,10 @@ onBoth('the pinned kernels\' words', (power) => {
     expect(r.uncaptured).toEqual([])
     expect(r.words).toBeGreaterThan(LEAST[kernel])
     expect({ apart: r.apart, first: r.first }).toEqual({ apart: 0, first: [] })
+    if (kernel === 'measure') {
+      expect(r.stages['projective similarity state']).toMatchObject({ words: 20, apart: 0 })
+      expect(r.stages['full translation job']).toMatchObject({ words: 20, apart: 0 })
+    }
     if (kernel === 'pairs') {
       expect(r.stages['matches before pruning']).toMatchObject({ words: 960 * 540, apart: 0 })
       expect(r.stages.quantile).toMatchObject({ words: 10, apart: 0 })

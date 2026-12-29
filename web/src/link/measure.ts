@@ -395,7 +395,7 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
         }
         i += width * height - 1
       } else {
-        run(pass, pipes.step, [c.u, undefined, undefined, undefined, undefined, undefined, partial, undefined, undefined, undefined, c.slot, c.stateSlot, consts, nexts[it]], c.jobs.length, 1, c.steps, it)
+        run(pass, pipes.step, [c.u, undefined, undefined, undefined, undefined, undefined, partial, head, undefined, undefined, c.slot, c.stateSlot, consts, nexts[it]], c.jobs.length, 1, c.steps, it)
         stats.steps++
       }
     }

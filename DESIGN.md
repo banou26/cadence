@@ -1770,6 +1770,20 @@ are independent. Round each product before adding it and combine the
 128 lanes at strides 64 through 1. Write all 20 words even for an empty
 block, since the next solve can read a reused buffer.
 
+For both alignment kernels, permute the eight columns within each
+eight-row group while storing point terms. Use the same permutation
+when reading them. Merge the 128 partial sums eight at a time, then
+four, then four, retaining the same ordered float32 additions.
+For each projected coordinate, division by exactly one may return
+the numerator directly above an absolute value of 1e-20. Keep the
+full division close to zero and for every other denominator.
+
+For the final track update, use the actual sampled point count to
+locate the empty trailing blocks. Add zero until both words of the
+sum remain unchanged. Use the common scale and equal diagonal entries
+of the translation or similarity correction when converting about the
+centre. Preserve the low words and the order of the contributing terms.
+
 Track alignment measures a quarter of a job at a time until the device can group them.
 Within one submission and iteration, independent quarters can share a dispatch. Each job
 keeps its own row of 128 partial sums. The solve reads every block in the same order,

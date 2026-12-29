@@ -17,6 +17,10 @@ alias NormalSums = array<vec4f, 5>;
 var<workgroup> cells: array<vec4f, BLOCK>;
 const LEFT_OUT = vec4f(0.0, 0.0, -1.0, 0.0);
 
+// In each 8 by 8 tile, both a row of neighbours and a column of terms eight apart
+// use all eight residues. XOR changes only the column, so no two terms share a slot.
+fn slotOf(k: u32) -> u32 { return k ^ ((k >> 3u) & 7u); }
+
 // The Jacobian for a translation is (x, y, 1).
 fn addTranslation(s: ptr<function, NormalSums>, x: f32, y: f32, w: f32, r: f32, z: f32) {
   let a = pmul(x, w, z);
@@ -42,15 +46,28 @@ fn addSimilarity(s: ptr<function, NormalSums>, x: f32, y: f32, u: f32, v: f32, w
   (*s)[4] = pin4((*s)[4] + pin4(vec4f(b, c, d, w) * vec4f(r), z), z);
 }
 
+// Combine 8 lanes, then 4, then 4, with a barrier only between groups. Each lane
+// takes one of the five vectors. The addition tree still pairs strides 64 down to 1.
+fn sumFour(k: u32, step: u32, z: f32) -> vec4f {
+  let even = pin4(cells[k] + cells[k + 2u * step], z);
+  let odd = pin4(cells[k + step] + cells[k + 3u * step], z);
+  return pin4(even + odd, z);
+}
+
+fn sumEight(k: u32, step: u32, z: f32) -> vec4f {
+  return pin4(sumFour(k, 2u * step, z) + sumFour(k + step, 2u * step, z), z);
+}
+
 fn writeNormal(s: NormalSums, lane: u32, offset: u32, z: f32) {
   workgroupBarrier();
   for (var k = 0u; k < 5u; k++) { cells[5u * lane + k] = s[k]; }
   workgroupBarrier();
-  for (var stride = LANES / 2u; stride > 0u; stride /= 2u) {
-    if (lane < stride) {
-      for (var k = 5u * lane; k < 5u * lane + 5u; k++) { cells[k] = pin4(cells[k] + cells[5u * stride + k], z); }
-    }
-    workgroupBarrier();
+  if (lane < 80u) { cells[lane] = sumEight(lane, 80u, z); }
+  workgroupBarrier();
+  if (lane < 20u) { cells[lane] = sumFour(lane, 20u, z); }
+  workgroupBarrier();
+  if (lane < 5u) {
+    let sum = sumFour(lane, 5u, z);
+    for (var i = 0u; i < 4u; i++) { partial[offset + 4u * lane + i] = sum[i]; }
   }
-  if (lane < 20u) { partial[offset + lane] = cells[lane / 4u][lane % 4u]; }
 }

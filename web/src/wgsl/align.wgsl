@@ -151,11 +151,11 @@ fn sums(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
   let n = select(header[2], (call.w * call.h + call.every - 1u) / call.every, call.every > 0u);
   let first = (wg.x + iter.first) * BLOCK;
   let count = min(BLOCK, n - min(first, n));
-  for (var k = li; k < count; k += LANES) { cells[k] = termOf(job, first + k, z); }
+  for (var k = li; k < count; k += LANES) { cells[slotOf(k)] = termOf(job, first + k, z); }
   workgroupBarrier();
   var mine: NormalSums;
   for (var k = li * PER; k < min(count, li * PER + PER); k++) {
-    let t = cells[k];
+    let t = cells[slotOf(k)];
     if (t.z < 0.0) { continue; }
     if (call.model == 1u) {
       let at = placeOf(job, pointAt(first + k), z);

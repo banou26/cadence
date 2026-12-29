@@ -6,6 +6,8 @@ import { WEIGHTS } from '../src/analyse/cuts.ts'
 import { CALL_WORDS, GROUP, RECORD, TILE } from '../src/gate/drag.ts'
 import * as P from './pinned-model.ts'
 import { matrixWords } from '../src/link/card.ts'
+import { inverse } from '../src/link/chains.ts'
+import { dfWords } from '../src/link/measure.ts'
 import { lossInvs } from '../src/loss.ts'
 import { callData, iterData, LEVELS, type Level } from '../src/seeds/align.ts'
 import { hann, pairBytes, pairNumbers, SCALES } from '../src/seeds/host.ts'
@@ -713,7 +715,9 @@ const alignWords = async (g: Gpu, plant?: Plant) => {
 /** measure.wgsl's sums, which are not pinned, against the same shader with each term added as soon as it is made, a lane's
  * points in the list's order: the order down the block's rows has to reach every point of any list, and the memory
  * between a term and its addition may not change how a compiler fuses them. The lists: every 31st pixel (its last block
- * is not full), two bands of columns, a row, a column, a block whose last point lies far below the others, one, none. */
+ * is not full), two bands of columns, a row, a column, a block whose last point lies far below the others, one, none,
+ * a projective transform and a list using all 128 blocks. Check each update against all 128 additions and the
+ * general matrix products, including the low words of the result. */
 const measureWords = async (g: Gpu, plant?: Plant) => {
   const { device } = g
   const code = [text('arithmetic.wgsl', plant), text('normal.wgsl', plant), text('measure.wgsl', plant)].join('\n')
@@ -723,9 +727,21 @@ const measureWords = async (g: Gpu, plant?: Plant) => {
     return [text.slice(0, i), text.slice(i)] as const
   }
   const [before, block] = cut(code, '  if (count > 0u) {'), [terms, additions] = cut(block, '  workgroupBarrier();\n')
-  const term = cut(terms, '      let p = chosen[first + k];')[1].replace('cells[k] = LEFT_OUT; ', '').replace('cells[k] =', 'let t =').replace('    }\n  }\n', '')
-  const [open, add] = cut(additions, '    let t = cells[k];\n')
-  const plain = before + open + term + add.slice(add.indexOf('\n') + 1)
+  const term = cut(terms, '      let p = chosen[first + k];')[1].replace('cells[slotOf(k)] = LEFT_OUT; ', '').replace('cells[slotOf(k)] =', 'let t =').replace('    }\n  }\n', '')
+  const [open, add] = cut(additions, '    let t = cells[slotOf(k)];\n')
+  const [prefix, place] = cut(before, 'fn placeOf(')
+  if (place.split('quotientOf(').length !== 3) throw new Error('Expected two coordinate divisions in measure.wgsl')
+  const plain = prefix + place.replaceAll('quotientOf(', 'div(') + open + term + add.slice(add.indexOf('\n') + 1)
+  const general = code.replace('m = mul3(aboutCentre(d), m);', `
+  var cm: array<DF, 9>;
+  var ci: array<DF, 9>;
+  for (var i = 0u; i < 9u; i++) {
+    cm[i] = constant(0u, i);
+    ci[i] = constant(18u, i);
+  }
+  m = mul3(mul3(mul3(cm, d), ci), m);`)
+  if (general === code) throw new Error('Missing matrix update in measure.wgsl')
+  const steps = [await pipeline(device, 'measure update', code, {}, 'step'), await pipeline(device, 'measure general update', general, {}, 'step')]
   const pipes = [await pipeline(device, 'kernel words measure', code, {}, 'sums'), await pipeline(device, 'kernel words measure plain', plain, {}, 'sums')] as const
   const w = 960, h = 540, n = w * h
   const next = generator(20261233)
@@ -739,6 +755,8 @@ const measureWords = async (g: Gpu, plant?: Plant) => {
     far: [...all.slice(5000, 5900), n - 1],
     one: [4321],
     none: [],
+    projective: all.filter((p) => p % 7 === 0),
+    full: all.slice(0, 131071),
   }
   const made: GPUBuffer[] = []
   const keep = (b: GPUBuffer) => { made.push(b); return b }
@@ -746,11 +764,16 @@ const measureWords = async (g: Gpu, plant?: Plant) => {
   try {
     const a = keep(storage(device, la)), b = keep(storage(device, lb))
     const weights = keep(storage(device, Float32Array.from({ length: 240 * 135 }, () => next() % 5 === 0 ? 0 : f32((next() % 1000) / 1000))))
-    const job = new DataView(new ArrayBuffer(80))
-    ;[1.0007, 0.0004, 1.73, -0.0004, 1.0007, 0.61, 0, 0, 1, 0.001, 90].forEach((v, i) => job.setFloat32(4 * i, v, true))
-    ;[0, 240, 4].forEach((v, i) => job.setUint32(48 + 4 * i, v, true))
-    const jobs = keep(storage(device, new Uint8Array(job.buffer))), part = keep(uniform(device, new Uint32Array(4)))
+    const part = keep(uniform(device, new Uint32Array(4))), loss = keep(uniform(device, Float32Array.of(120, 0, 0, 0)))
+    const allBlocks = keep(storage(device, Uint32Array.of(0, 1, 131072, 0)))
+    const c = [w / 2, 0, (w - 1) / 2, 0, w / 2, (h - 1) / 2, 0, 0, 1]
+    const constants = keep(storage(device, Float32Array.of(...matrixWords(c), ...matrixWords(inverse(c)), ...dfWords(1e-6), ...dfWords(1e-12), w / 2)))
     for (const [name, list] of Object.entries(lists)) {
+      const m = [1.0007, 0.0004, 1.73, -0.0004, 1.0007, 0.61, ...(name === 'projective' ? [0.00015, -0.00003] : [0, 0]), 1]
+      const job = new DataView(new ArrayBuffer(80))
+      ;[...m, 0.001, 90].forEach((v, i) => job.setFloat32(4 * i, v, true))
+      ;[0, 240, 4].forEach((v, i) => job.setUint32(48 + 4 * i, v, true))
+      const jobs = keep(storage(device, new Uint8Array(job.buffer)))
       const chosen = keep(storage(device, Uint32Array.from(list.length ? list : [0]))), head = keep(storage(device, Uint32Array.of(list.length, 1, list.length, 0)))
       for (const model of [0, 1]) {
         const call = new DataView(new ArrayBuffer(64))
@@ -761,7 +784,17 @@ const measureWords = async (g: Gpu, plant?: Plant) => {
         run(device, pipes.map((pipe, i): Dispatch => [pipe, [u, a, b, chosen, jobs, weights, sums[i], head, undefined, undefined, undefined, undefined, undefined, undefined, part], 128]))
         const want = new Float32Array(await readAll(device, sums[1]!, 128 * 20 * 4))
         if (want.some((v) => v !== 0) !== list.length > 0) throw new Error(`${name}: the plain sums are not those of ${list.length} points`)
-        compare(out, `${name} ${model ? 'similarity' : 'translation'}`, await readAll(device, sums[0]!, 128 * 20 * 4), want)
+        const label = `${name} ${model ? 'similarity' : 'translation'}`
+        compare(out, label, await readAll(device, sums[0]!, 128 * 20 * 4), want)
+        const state = matrixWords(m, new Float32Array(20))
+        state[18] = 0.001
+        const states = steps.map(() => keep(storage(device, state)))
+        const updated = steps.map(() => keep(storage(device, new Uint8Array(job.buffer))))
+        run(device, steps.map((pipe, i): Dispatch => [pipe, [u, undefined, undefined, undefined, undefined, undefined,
+          sums[i], i ? allBlocks : head, undefined, undefined, updated[i], states[i], constants, loss], 1]))
+        for (const [tag, buffers] of [['state', states], ['job', updated]] as const) {
+          compare(out, `${label} ${tag}`, await readAll(device, buffers[0]!, 80), new Uint32Array(await readAll(device, buffers[1]!, 80)))
+        }
       }
     }
     return result(g, 'measure', out)

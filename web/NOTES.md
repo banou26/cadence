@@ -13881,3 +13881,24 @@ check a preceding pair, 44 had fewer than forty moving blocks, another
 eight already had all nine shifts and the other 165 still needed a new
 measurement. Every early result matched its recorded answer. The last
 group now reads 540 bytes of flags instead of two full measurement slots.
+
+## Alignment sums and updates, 29 December 2026
+
+Permuting each group of eight columns spreads neighbouring lanes over
+the memory banks. The 128-lane reduction keeps its addition tree but
+shares a barrier across several levels. Only a trailing run of empty
+blocks can stop early. Even a zero term can normalize a two-word sum,
+so stop on equality of both words.
+
+A shortcut for both coordinates together changed 8067 words in
+Firefox on Metal. Applying the unit divisor test independently kept
+the result of the full division. Across Chromium, WebKit and Firefox
+on the M6, the sums matched all 1105920 words of a separate calculation
+using the earlier shader for eight matrices. The checks of the two-word
+update compare it with general matrix products and all 128 additions.
+
+On the M6 in Chromium, 356 of 369 paired GPU readings and 347 elapsed
+readings were faster. Across nine synthetic alignment cases the median
+paired savings were 22.3% of GPU time and 12.2% of elapsed time. These
+timings cover alignment alone. The desktop passed both cards' kernel
+checks and the selected complete track replays.

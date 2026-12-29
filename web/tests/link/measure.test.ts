@@ -49,7 +49,14 @@ describe('the alignments on a recording card', () => {
       const calls = r.calls.slice(start)
       return { writes: calls.filter((x) => x.startsWith('writeBuffer ')).length, groups: calls.filter((x) => x.startsWith('createBindGroup ')).length }
     }
+    using bindings = vi.spyOn(r.device, 'createBindGroup')
     const first = await run(0, 'translation', 0.02, 6)
+    const groups = bindings.mock.calls.map(([d]) => new Map([...d.entries].map((e) => [e.binding, (e.resource as GPUBufferBinding).buffer])))
+    const head = groups.find((g) => g.has(7) && g.has(9))?.get(7)
+    const steps = groups.filter((g) => g.has(13))
+    expect(head).toBeDefined()
+    expect(steps).toHaveLength(6)
+    for (const step of steps) expect(step.get(7)).toBe(head)
     const repeated = await run(3, 'translation', 0.02, 6)
     expect(repeated.writes).toBe(2)
     expect(repeated.groups).toBeLessThanOrEqual(5)

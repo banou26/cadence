@@ -2239,20 +2239,32 @@ const missedShots = (o: { count?: number, complete?: boolean, piece?: boolean, c
   return { again, asked, ready, moved, order, handle, sent, latest, released }
 }
 
-it('claims a selected second look before releasing the temporary pictures and returns them on hiding', async () => {
+it.for(['hide', 'strict'])('returns an unopened second look when it leaves the display selection (%s)', async (action) => {
   const { again, ready, moved, handle, latest, released } = missedShots()
   await vi.waitFor(() => expect(latest()?.decisions).toHaveLength(4))
   const release = vi.fn()
   const take = vi.fn(() => ({ release, pictures: vi.fn() }))
-  again.mockImplementationOnce(async (a, b) => ({ ...moved(a, b), take }))
+  again.mockImplementationOnce(async (a, b) => {
+    const shot = moved(a, b).shot!
+    shot.moved!.held = [{ k: 20, t: 8, why: 'edge' }]
+    shot.moved!.readings = { outputs: Array.from({ length: shot.outputs }, (): Reading => [0]), tau: 5, changes: [] }
+    return { first: a, last: b, reason: 'moved', shot, checked: shot, take }
+  })
   ready.mockImplementation((a) => a === 24)
   handle(pausedAt(2, 1))
   await vi.waitFor(() => expect(released).toHaveBeenCalledOnce())
   expect(take).toHaveBeenCalledOnce()
   expect(take.mock.invocationCallOrder[0]).toBeLessThan(released.mock.invocationCallOrder[0]!)
   expect(release).not.toHaveBeenCalled()
-  handle({ ...pausedAt(3, 1), background: true })
+  expect(latest()?.decisions[1]?.converted).toBe(true)
+  expect(mock.begin).not.toHaveBeenCalled()
+  handle(action === 'hide' ? { ...pausedAt(3, 1), background: true } : { ...pausedAt(3, 1), mode: 'strict' })
+  if (action === 'strict') await vi.waitFor(() => expect(latest()?.decisions[1]?.reason).toBe('edge'))
   await vi.waitFor(() => expect(release).toHaveBeenCalledOnce())
+  handle(clock(4, 1))
+  await vi.waitFor(() => expect(mock.begin).toHaveBeenCalledOnce())
+  expect(mock.begin.mock.calls[0]![2]).toBeUndefined()
+  expect(again).toHaveBeenCalledOnce()
 })
 
 it('judges shots that came too late once the video is paused, the nearest first and each once a pause', async () => {

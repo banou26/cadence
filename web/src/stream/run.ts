@@ -383,7 +383,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       }))
       post({ type: 'plans', revision, plans: active, decisions })
     }
-    for (const p of plans) if (p.pixels && (away || p.end <= time || (mode === 'original' && p !== current?.plan))) release(p)
+    for (const p of plans) if (p.pixels && (away || p.end <= time || (!p.selected && p !== current?.plan))) release(p)
     if (away || (painter && !plan && !current && Math.abs(time - lastDisplay) >= lead)) {
       painter?.destroy()
       painter = undefined

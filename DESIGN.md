@@ -2592,6 +2592,9 @@ portable shot inside the display lead, the display can take the second
 search's verified pictures synchronously before their release. Require
 the same two scan batches in reserve as for a normal display claim.
 An unclaimed, incomplete or outdated set releases all its slots.
+When a change of settings deselects an unopened shot, return its
+pictures immediately. An active display reader retains its pictures
+until it finishes or closes.
 
 Each background decode receives one transferable copy of the compressed
 bytes in its job. Preserve packet order, key flags and the exact visible

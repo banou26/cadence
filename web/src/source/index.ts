@@ -153,7 +153,7 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
         if (upload && native) {
           upload(n, (encoder) => native.convert(bytes, undefined, undefined, encoder), kind)
           t.luma += performance.now() - start
-          if (queued && displayDue()) await displayTurn()
+          if (displayDue()) await displayTurn()
           return
         }
         if (cells && display) {

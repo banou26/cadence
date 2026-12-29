@@ -62,7 +62,7 @@ const nextTask = (message: boolean) => new Promise<void>((resolve) => {
 
 type PacketOptions = ReadOptions & {
   /** A background worker can copy disjoint planes directly to its transfer slot instead of taking a packed picture. */
-  separate?: (n: number, y: Uint8Array, u: Uint8Array, v: Uint8Array) => Promise<void>
+  onPlanes?: (n: number, y: Uint8Array, u: Uint8Array, v: Uint8Array) => Promise<void>
 }
 
 /** A reader of the same compressed samples as WebCodecs, for a browser that exposes only converted colour.
@@ -105,7 +105,7 @@ export const packetReaders = (module: WebAssembly.Module, description: Uint8Arra
       busy = true
       try {
         const m = current ??= create()
-        const separate = m.plane && options.separate
+        const onPlanes = m.plane && options.onPlanes
         // One null packet starts the drain. A later forward read can still
         // receive reordered pictures without decoding the final group again.
         if (at < key || first <= last) {
@@ -126,7 +126,7 @@ export const packetReaders = (module: WebAssembly.Module, description: Uint8Arra
           if (wait) await untilClosed(wait)
           signal.throwIfAborted()
           const start = performance.now()
-          const picture = m.receive(first + base, Number(!!separate))
+          const picture = m.receive(first + base, Number(!!onPlanes))
           if (picture === -1) {
             if (flushed) throw new Error('Incomplete video decode.')
             if (at === feed.units.length) {
@@ -160,13 +160,13 @@ export const packetReaders = (module: WebAssembly.Module, description: Uint8Arra
             const b = new Uint8Array(m.memory.buffer, startOfFrame, frameBytes)
             await untilClosed(take(n, b, BT709, { format: 'I420', matrix: 'bt709', native: true, depth }))
           } else {
-            if (!separate) throw new Error('Missing decoded picture.')
+            if (!onPlanes) throw new Error('Missing decoded picture.')
             const plane = (i: number, bytes: number) => {
               const start = m.plane!(i)
               if (!start) throw new Error('Missing decoded plane.')
               return new Uint8Array(m.memory.buffer, start, bytes)
             }
-            await untilClosed(separate(n, plane(0, luma), plane(1, chroma), plane(2, chroma)))
+            await untilClosed(onPlanes(n, plane(0, luma), plane(1, chroma), plane(2, chroma)))
           }
         }
         return { verdict: 'frames', rejected: [], failed: [], passes: 1, flushed: [] }

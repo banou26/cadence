@@ -2285,6 +2285,8 @@ and wait for any display request. Check again at the end of the
 range. Closing the reader interrupts either wait. A deferred check
 after a mode change reads the current playback state on every upload.
 While paused it skips these extra turns, including on a temporary device.
+Earlier ranges and devices without timestamps also give playback
+a turn during uploads. They still await completion at the end.
 Only after the first result returns may the checks use the full
 16 slots again. Keep the 12 ms limit on estimated measured work.
 Await each earlier or refused range. Without timestamps wait for all the uploads

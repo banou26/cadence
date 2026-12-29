@@ -134,8 +134,8 @@ it.for([8, 10] as const)('converts %i-bit planes in the cut submission without a
   expect(made.every(b => b.destroyed)).toBe(true)
 })
 
-const history = async (depth: 8 | 10, gate?: () => Promise<void> | undefined, playing?: () => boolean) => {
-  const { g, calls, made, stale } = recorder({ timestamps: true })
+const history = async (depth: 8 | 10, gate?: () => Promise<void> | undefined, playing?: () => boolean, timestamps = true) => {
+  const { g, calls, made, stale } = recorder({ timestamps })
   const size = depth === 8 ? REFERENCE : { width: 640, height: 360 }
   const bytes = i420Layout(size, depth).bytes
   const cache = planeWindow(bytes)
@@ -180,6 +180,30 @@ it.for([8, 10] as const)('submits the %i-bit conversion and history copy togethe
     const uploads = sent.filter(c => /^(createCommandEncoder|  end|copyBufferToTexture|finish|submit) /.test(c) || c === '  end')
     expect(uploads.map(c => c.trim().split(' ')[0])).toEqual(
       Array.from({ length: 8 }, () => ['createCommandEncoder', 'end', 'copyBufferToTexture', 'finish', 'submit']).flat())
+  } finally { close() }
+})
+
+it.for([false, true])('yields during earlier uploads and waits for their completion with timestamps %s', async (timestamps) => {
+  let now = 0, draw = false, drawn = 0
+  const takeDraw = () => {
+    if (!draw) return
+    draw = false
+    return Promise.resolve().then(() => { drawn++ })
+  }
+  const { e, reader, calls, close } = await history(8, takeDraw, () => true, timestamps)
+  vi.spyOn(performance, 'now').mockImplementation(() => now)
+  const turns = vi.spyOn(completion, 'nextTask').mockImplementation(async () => { draw = true })
+  try {
+    const start = calls.length
+    const result = await reader.range(0, 7, 'card', (n, encode) => {
+      expect(drawn).toBe(Math.floor(n / 2))
+      e.putFromCard(n, encode)
+      now++
+    })
+    expect(result.verdict).toBe('frames')
+    expect(turns).toHaveBeenCalledTimes(4)
+    expect(drawn).toBe(4)
+    expect(calls.slice(start).filter(c => c === 'onSubmittedWorkDone')).toHaveLength(1)
   } finally { close() }
 })
 

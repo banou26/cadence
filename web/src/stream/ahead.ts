@@ -39,7 +39,7 @@ export const decodeGroup = (readers: ReturnType<typeof packetReaders>, send: (m:
       }
       send({ type: 'frame', n: n + base, data }, [data.buffer])
     }
-    const reader = readers(feed, { separate: deliver })
+    const reader = readers(feed, { onPlanes: deliver })
     try {
       const result = await reader.range(first - base, last - base, (n, bytes) => deliver(n, bytes))
       if (result.verdict !== 'frames') throw new Error('Incomplete portable decode.')

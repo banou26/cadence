@@ -109,7 +109,7 @@ export type Card = Ops<number> & {
   queue: (questions: Question<number>[], totals?: boolean) => { reads: [GPUBuffer, number, number][], answers: (read: ArrayBuffer, at?: number) => Answer[] }
   /** How many independent one-motion questions fit the next submit, one until the device has been timed. */
   votesPerSubmit: () => number
-  /** The seven sums and counts by pair, and those of the last pair (what the tests compare). */
+  /** The seven sums and counts by pair for diagnostics. Empty when keepParts is false. */
   last: { parts: Parts[][], groups: Parts[][][] }
   /** (wire2) every submit awaited: `lastGpu` its GPU time where the adapter has timestamps (else -1), `lastWall` its wall
    * time from its submit to its work done */
@@ -130,10 +130,10 @@ export const cardPipes = (device: GPUDevice, fullLuma: boolean) => {
 /** Measurements over packed half or full float luma. Each decisive input is either one candidate's weights
  * or the pair's borrowed u32 grids and that candidate's point count. Keep borrowed grids alive until the
  * work that reads them has left: a settle does not wait for it. Keep at most `retainBytes` of settled regions
- * on the device and read back any overflow. */
+ * on the device and read back any overflow. With keepParts disabled, last stays empty. */
 export const cardOn = async (
   g: Gpu, lum: GPUBuffer[], tau: number, decisive: (q: number, k: number) => Float32Array | { buffer: GPUBuffer, support: number },
-  batch = SLOTS, pace?: Pace, fullLuma = false, retainBytes = 0,
+  batch = SLOTS, pace?: Pace, fullLuma = false, retainBytes = 0, keepParts = true,
 ) => {
   if (batch < 1 || batch > SLOTS) throw new Error(`_owned's batch ${batch}: 1 to ${SLOTS}`)
   if (!Number.isFinite(retainBytes) || retainBytes < 0) throw new RangeError('Invalid region budget.')
@@ -323,13 +323,12 @@ export const cardOn = async (
     stats.asks += questions.length
     run('zero', [params({ slot: 0, count: SLOTS }), undefined, undefined, undefined, undefined, undefined, counts], 1)
     let slot = start
-    const firsts = questions.map(({ q, region, asks }, i) => {
+    questions.forEach(({ q, region, asks }, i) => {
       if (totals) run('total', [params({ slot: i }), undefined, undefined, undefined, bufOf(region), undefined, undefined, sums], 1)
-      return asks.map((a) => {
-        const first = slot
+      asks.forEach((a) => {
         if (a.ms.length) {
           // Keep both matrix pairs in order for the earlier pass that fills them.
-          if (paired && i === 1) return slot++
+          if (paired && i === 1) { slot++; return }
           const ms = paired ? [null, a.ms[0]!, paired, a.ms[0]!] : [a.base, ...a.ms]
           const inputs = ops.project(ms, { slot, hold: Number(a.base === null) }, lum[q], lum[q + 1])
           inputs[4] = bufOf(a.seen)
@@ -338,67 +337,88 @@ export const cardOn = async (
           run(paired ? 'votePair' : 'vote', inputs, 60, 135, a.ms.length)
         } else matrix(a.base ?? IDENTITY_MATRIX)
         slot += a.ms.length
-        return first
       })
     })
     if (slot > start) run('reduce', [params({ slot: start }), undefined, undefined, undefined, undefined, parts, undefined, sums], slot - start, 7)
+    const reads: [GPUBuffer, number, number][] = [[sums, 0, slots * 32]]
+    if (keepParts) reads.push([counts, 0, slots * 32])
     return {
-      reads: [[sums, 0, slots * 32], [counts, 0, slots * 32]] as [GPUBuffer, number, number][],
+      reads,
       answers: (read: ArrayBuffer, at = 0): Answer[] => {
-        const s = new Float32Array(read, at, slots * 8), c = new Uint32Array(read, at + slots * 32, slots * 8)
-        last.groups = questions.map(({ asks }, k) => asks.map((a, i) => a.ms.map((_, j) => {
-          const o = (firsts[k]![i]! + j) * 8
-          return { sums: seven(s, o), counts: seven(c, o) }
-        })))
-        last.parts = last.groups.at(-1)!
-        return last.groups.map((group, i) => ({
+        const s = new Float32Array(read, at, slots * 8)
+        if (keepParts) {
+          const c = new Uint32Array(read, at + slots * 32, slots * 8)
+          let p = start * 8
+          last.groups = questions.map(({ asks }) => asks.map((a) => a.ms.map(() => {
+            const o = p
+            p += 8
+            return { sums: seven(s, o), counts: seven(c, o) }
+          })))
+          last.parts = last.groups.at(-1)!
+        }
+        let p = start * 8
+        return questions.map(({ asks }, i) => ({
           sum: totals ? s[8 * i + 7]! : 0,
-          answers: group.map((list) => list.map(({ sums: [told, base, own, near, either, shows, area] }) =>
-            [base! / Math.max(told!, 1e-9), own! / Math.max(told!, 1e-9), either ? near! / either : 1.0, shows! / Math.max(area!, 1e-9)])),
+          answers: asks.map((a) => a.ms.map(() => {
+            const o = p
+            p += 8
+            const told = Math.max(s[o]!, 1e-9), either = s[o + 4]!
+            return [s[o + 1]! / told, s[o + 2]! / told, either ? s[o + 3]! / either : 1.0, s[o + 5]! / Math.max(s[o + 6]!, 1e-9)]
+          })),
         }))
       },
     }
   }
+  // One idle read buffer per live card. An overlapping call borrows
+  // a different buffer until both mappings have been released.
+  const voteBytes = FOLLOWS * (SLOTS * 32 + (query ? 16 : 0))
+  let spareVote: GPUBuffer | undefined, closed = false
   const ended = new Error('This follow is over.')
   /** The answers to each group of questions. A group is one submit, and one wait serves them all. `sent` runs once they have
    * left. Nothing leaves once they are not `wanted` any more: the shot may be over then, and its buffers gone. */
   const askGroups = async (groups: Question<number>[][], wanted = () => true, sent?: () => void): Promise<Answer[][]> => {
     let matrices = cursor
     const sizes = groups.map((questions) => { const n = slotsOf(questions); return { n, sum: n } })
+    let total = 0
+    const starts: number[] = []
     const bytes = groups.map((questions, i) => {
       const slots = sizes[i]!.sum
       matrices += questions.reduce((n, { asks }) => asks.reduce((m, a) => m + 1 + a.ms.length, n), 0)
       if (slots > SLOTS) throw new Error(`the chains asked for ${slots} slots: over ${SLOTS}`)
       if (matrices > MATS) throw new Error(`the chains asked for ${matrices} matrices: over ${MATS}`)
-      return slots * 64 + (query ? 16 : 0)
+      starts.push(total)
+      const n = slots * (keepParts ? 64 : 32) + (query ? 16 : 0)
+      total += n
+      return n
     })
-    const staging = device.createBuffer({ size: bytes.reduce((s, n) => s + n, 0), usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
+    const reuse = !keepParts && total <= voteBytes
+    const staging = (reuse ? spareVote : undefined) ?? device.createBuffer({ size: reuse ? voteBytes : total, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
+    if (reuse) spareVote = undefined
     const work: ReturnType<typeof send>[] = [], asked: ReturnType<typeof queue>[] = []
     try {
-      let w0 = 0, at = 0
+      let w0 = 0
       for (const [i, questions] of groups.entries()) {
         await paced()
         if (!wanted()) throw ended
         asked.push(queue(questions))
         if (!i) w0 = performance.now()
-        work.push(send(asked[i]!.reads, staging, at))
-        at += bytes[i]!
+        work.push(send(asked[i]!.reads, staging, starts[i]))
       }
       sent?.()
-      const { data, ready } = await mapForRead(device, staging, pace)
-      const read = data.slice(0)
-      staging.unmap()
+      const { data: read, ready } = await mapForRead(device, staging, pace, total)
       stats.reads++
-      const starts = bytes.map((_, i) => bytes.slice(0, i).reduce((s, n) => s + n, 0))
       const ms = groups.map((_, i) => query ? timeAt(read, starts[i]! + bytes[i]! - 16) : -1)
       waited(w0, ready, groups.map((_, i) => ({ ms: ms[i]!, readBytes: bytes[i]!, tapped: work[i]!.tapped })))
       flight.landed(sizes, ms.map((x) => x >= 0 ? x : stats.lastWall))
-      return groups.map((questions, g) => {
+      const answers = groups.map((questions, g) => {
         votes.seen(questions.length, sizes[g]!.sum > questions.length ? ms[g]! : -1)
         return asked[g]!.answers(read, starts[g])
       })
+      staging.unmap()
+      if (reuse && !closed && !spareVote) spareVote = staging
+      return answers
     } finally {
-      staging.destroy()
+      if (staging !== spareVote) staging.destroy()
       for (const { held } of work) for (const b of held) b.destroy()
     }
   }
@@ -667,6 +687,8 @@ export const cardOn = async (
     stats,
     dispatched,
     destroy: () => {
+      closed = true
+      spareVote?.destroy()
       for (const b of [mats, axes, parts, counts, sums, ...regions.values(), ...pool, ...used, ...uniforms.values(), ...made, ...(stamps ? [stamps] : [])]) b.destroy()
       pinned.clear()
       host.clear()

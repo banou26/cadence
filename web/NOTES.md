@@ -15727,3 +15727,26 @@ full worker in M6 Chromium 159 (median 16 ms slower). The same twelve
 pairs on a shared Radeon 890M gave a median 7.78% improvement, but
 unrelated GPU stages sped up there too. Only the host measurements
 isolate the change.
+
+## Returning just the motion scores, 30 December 2026
+
+Keep the seven sums and the total of each vote on the live path.
+Only diagnostics use the seven raw point counts. Read the answers
+and timestamps while the buffer is mapped. A card can retain one
+unmapped buffer for its next call. Only a successful, completed
+read can lend it back. Destroy an interrupted or overlapping
+read's buffer when it cannot be reused.
+
+The CPU recording of 45794 questions across 48 shots reads 3880768
+bytes instead of 7761536 and makes 47 read buffers instead of 6784.
+The largest staging buffer during the single-group replay goes from
+2048 to 4096 bytes. The same 146632 dispatches, 6784 submissions and
+waits give the same answers. In 15 trials, thread CPU time improved by
+a median 12.01% and instructions by 10.81%. Identical copies varied
+by 5.79% and 0.32% respectively.
+
+In three pairs per clip on four buffered AVC clips, the complete
+worker was faster in eight of twelve on the M6, median 0.7%, and
+nine of twelve on Radeon 890M, median 1.72%. These are small
+differences on shared machines. The number of transfers in tracking
+fell by a paired median 10.58% and 5.44% respectively.

@@ -131,16 +131,15 @@ it.for([['strong', 40000], ['weak', 2200]] as const)('keeps the grids of the sea
   Object.assign(r.device, { limits: { maxBufferSize: 1 << 26 } })
   // Every vote says that the region is there and moves, so that a chain takes its last step to the edge of the shot and
   // leaves the regions of that step queued.
-  const make = r.device.createBuffer
-  r.device.createBuffer = (d) => {
-    const buffer = make(d), told = buffer.getMappedRange
-    if (d.usage & GPUBufferUsage.MAP_READ && d.size % 64 === 16) buffer.getMappedRange = () => {
-      const data = told()
-      const sums = new Float32Array(data, 0, (d.size - 16) / 8)
+  const make = r.device.createBindGroup
+  r.device.createBindGroup = (d) => {
+    const entry = [...d.entries].find((e) => e.binding === 7)
+    const buffer = (entry?.resource as GPUBufferBinding | undefined)?.buffer
+    if (buffer?.size === 32 * 8 * 4) {
+      const sums = new Float32Array(buffer.getMappedRange())
       for (let i = 0; i < sums.length; i += 8) sums.set([1, 0, 1, 0, 0, 0, 1, 1e6], i)
-      return data
     }
-    return buffer
+    return make(d)
   }
   const shadow = await shadowOn(r.g, unread, () => undefined, { native: true, local: true })
   const frames = Array.from({ length: 60 }, () => storage(r.g.device, 16))

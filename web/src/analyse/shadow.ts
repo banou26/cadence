@@ -606,7 +606,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
       const zero = new Float32Array(CELLS)
       const luma = single ? f32s : f16
       const linked = Array.from({ length: pairs.length + 1 }, (_, q) => luma[q * stride]!)
-      const chainCard = await cardOn(g, linked, tau, cells.get, undefined, pace, single, cells.room)
+      const chainCard = await cardOn(g, linked, tau, cells.get, undefined, pace, single, cells.room, false)
       let released = false
       let tracks: Track[]
       let aligned: ReadonlySet<number> | undefined
@@ -624,7 +624,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
         longestGpu = Math.max(longestGpu, chainCard.stats.longestGpu)
         await held()
         t0 = performance.now()
-        const card = await cardOn(g, luma, tau, () => zero, undefined, pace, single)
+        const card = await cardOn(g, luma, tau, () => zero, undefined, pace, single, 0, false)
         try {
           const transferred = new Map<number, number>()
           const merged: Chain<number>[] = []

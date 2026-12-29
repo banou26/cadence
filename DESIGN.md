@@ -1884,8 +1884,15 @@ after a dense vote. Keep the original order of the 64 contributions otherwise.
 Reduce the seven totals in independent groups, preserving each sum's stride
 and order of additions.
 Only immutable parameters can be reused within that shot. Keep at most 192 such blocks and
-release any overflow with its submission. Read the timestamps directly from the mapped
-buffer and copy the result words once, without the timestamps.
+release any overflow with its submission. Read the timestamps directly
+from the mapped buffer. During analysis, only the seven sums and the
+region total of each vote slot are needed on the host. Retain separate
+point counts for callers requesting the diagnostic parts. Decode
+answers before unmapping. Keep at most one idle staging buffer per
+card for live votes, sized for four groups of 32 slots and their
+timestamps. Map only the bytes in use. An overlapping read uses
+another buffer. Retire a failed read and any buffer still borrowed
+when its card closes.
 Discarding a chain also discards its pending matrix uploads. Surviving regions beyond
 the device budget use disjoint views of one readback per follow. Release unused chain
 storage before allocating the track estimator's alignment buffers.

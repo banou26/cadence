@@ -10,6 +10,94 @@ import { recorder } from '../render/recorder.ts'
 
 const cells = () => new Float32Array(32400)
 
+it.for([false, true])('reads live votes from sums alone with the same answers at a nonzero offset, totals %s', async (totals) => {
+  const { g, made } = recorder()
+  const frame = storage(g.device, 16)
+  const run = async (keepParts: boolean) => {
+    const card = await cardOn(g, [frame, frame], 0.02, cells, undefined, undefined, false, 0, keepParts)
+    try {
+      const region = card.put(cells())
+      const ask = (count: number) => ({ seen: region, base: null, ms: Array<Matrix>(count).fill(IDENTITY_MATRIX) })
+      const queued = card.queue([[ask(1), ask(0)], [ask(2)]].map((asks) => ({ q: 0, region, asks })), totals)
+      const sizes = queued.reads.map(([, , size]) => size)
+      const slots = totals ? 5 : 3
+      expect(sizes).toEqual(Array<number>(keepParts ? 2 : 1).fill(32 * slots))
+      const data = new ArrayBuffer(12 + sizes.reduce((a, b) => a + b))
+      const words = new Float32Array(data, 12)
+      for (let i = 0; i < slots; i++) words.set([4, -0, i, 1, i, 3, 6, 11 + i], 8 * i)
+      if (keepParts) new Uint32Array(data, 12 + 32 * slots).fill(39)
+      const answers = queued.answers(data, 12)
+      words.fill(NaN)
+      if (keepParts) expect(card.last.parts[0]![1]!.counts).toEqual(Array<number>(7).fill(39))
+      else expect(card.last).toEqual({ parts: [], groups: [] })
+      await card.flushQueued()
+      return answers
+    } finally {
+      card.destroy()
+    }
+  }
+  try {
+    const live = await run(false)
+    expect(live).toEqual(await run(true))
+    expect(live[0]!.sum).toBe(totals ? 11 : 0)
+    expect(live[1]!.answers[0]![1]).toEqual([-0, totals ? 1 : 0.5, totals ? 0.25 : 0.5, 0.5])
+  } finally {
+    frame.destroy()
+  }
+  expect(made.every((b) => b.destroyed)).toBe(true)
+})
+
+it('loans a live vote read to one mapping at a time and retires a failed mapping', async () => {
+  const { g, device, made, stale } = recorder({ timestamps: true, rate: () => 1 })
+  const frame = storage(g.device, 16)
+  const card = await cardOn(g, [frame, frame], 0.02, cells, undefined, undefined, false, 0, false)
+  const region = card.put(cells())
+  const ask = () => card.ask(0, region, [{ seen: region, base: null, ms: [IDENTITY_MATRIX] }])
+  const release = Promise.withResolvers<void>()
+  const stopped = new Error('lost')
+  const create = device.createBuffer
+  const reads: number[] = []
+  let fail = false
+  device.createBuffer = (desc) => {
+    const b = create(desc)
+    if (desc.usage & GPUBufferUsage.MAP_READ) {
+      const map = b.mapAsync, unmap = b.unmap
+      b.mapAsync = async (mode) => {
+        reads.push(b.id)
+        if (reads.length === 1) await release.promise
+        if (fail) throw stopped
+        await map(mode)
+      }
+      b.unmap = () => { new Float32Array(b.getMappedRange()).fill(NaN); unmap() }
+    }
+    return b
+  }
+  try {
+    const one = ask()
+    await nextTask()
+    expect(reads).toHaveLength(1)
+    const two = await ask()
+    expect(two).toEqual({ sum: 0, answers: [[[0, 0, 1, 0]]] })
+    expect(reads[0]).not.toBe(reads[1])
+    release.resolve()
+    expect(await one).toEqual(two)
+    expect(await ask()).toEqual(two)
+    expect(reads[2]).toBe(reads[1])
+    expect(card.stats.readBytes).toBe(3 * (2 * 32 + 16))
+    fail = true
+    await expect(ask()).rejects.toBe(stopped)
+    fail = false
+    expect(await ask()).toEqual(two)
+    expect(reads[4]).not.toBe(reads[3])
+    expect(stale).toEqual([])
+  } finally {
+    release.resolve()
+    card.destroy()
+    frame.destroy()
+  }
+  expect(made.every((b) => b.destroyed)).toBe(true)
+})
+
 it('prepares one pair of axes per independent transform before each vote, without another submit', async () => {
   const { g, calls, made } = recorder()
   const frame = storage(g.device, 16)

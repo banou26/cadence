@@ -1828,6 +1828,14 @@ sum remain unchanged. Use the common scale and equal diagonal entries
 of the translation or similarity correction when converting about the
 centre. Preserve the low words and the order of the contributing terms.
 
+Read four partial sums at a time in the final update, still adding
+one by one. Give each cell of the augmented system a lane. For
+each pivot, swap the first row of greatest magnitude into place
+and eliminate below it using the previous matrix throughout.
+Complete every read before writing any result. Back substitute
+in order, then compute the nine entries of the updated matrix
+independently, retaining both words of each entry.
+
 Track alignment measures a quarter of a job at a time until the device can group them.
 Within one submission and iteration, independent quarters can share a dispatch. Each job
 keeps its own row of 128 partial sums. The solve reads every block in the same order,

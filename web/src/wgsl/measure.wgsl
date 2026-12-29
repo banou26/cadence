@@ -324,15 +324,6 @@ struct Next { inv: f32, p0: f32, p1: f32, p2: f32 }   // the next step's f32(1 /
 @group(0) @binding(13) var<uniform> next: Next;
 
 fn constant(at: u32, k: u32) -> DF { return DF(consts[at + k], consts[at + 9u + k]); }
-fn mul3(a: array<DF, 9>, b: array<DF, 9>) -> array<DF, 9> {
-  var r: array<DF, 9>;
-  for (var i = 0u; i < 3u; i++) {
-    for (var j = 0u; j < 3u; j++) {
-      r[3u * i + j] = dfAdd(dfAdd(dfMul(a[3u * i], b[j]), dfMul(a[3u * i + 1u], b[3u + j])), dfMul(a[3u * i + 2u], b[6u + j]));
-    }
-  }
-  return r;
-}
 
 // c d c^-1 for the translation or similarity d. Both axes have the same scale
 // and d has equal diagonal entries. Keep the order of each nonzero product and sum.
@@ -353,6 +344,8 @@ fn aboutCentre(d: array<DF, 9>) -> array<DF, 9> {
 }
 
 var<workgroup> total: array<DF, 20>;
+var<workgroup> grid: array<array<DF, 6>, 5>;
+var<workgroup> updated: array<DF, 9>;
 
 // one workgroup a job (wg.x): the 128 workgroups' sums of its step added, the step solved, its matrix and offset
 // updated (state) and written for the next step's sums (jobsRW)
@@ -362,7 +355,21 @@ fn step(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
   if (li < 20u) {
     var s = DF(0.0, 0.0);
     let blocks = min(128u, (head[2] + BLOCK - 1u) / BLOCK);
-    for (var b = 0u; b < blocks; b++) { s = dfAdd(s, DF(partial[(j * 128u + b) * 20u + li], 0.0)); }
+    // Read four blocks together but add them in raster order.
+    var row = 0u;
+    while (row + 4u <= blocks) {
+      let at = (j * 128u + row) * 20u + li;
+      let a0 = partial[at + 0u];
+      let a1 = partial[at + 20u];
+      let a2 = partial[at + 40u];
+      let a3 = partial[at + 60u];
+      s = dfAdd(s, DF(a0, 0.0));
+      s = dfAdd(s, DF(a1, 0.0));
+      s = dfAdd(s, DF(a2, 0.0));
+      s = dfAdd(s, DF(a3, 0.0));
+      row += 4u;
+    }
+    for (var b = row; b < blocks; b++) { s = dfAdd(s, DF(partial[(j * 128u + b) * 20u + li], 0.0)); }
     // All later blocks add +0. Let that addition normalize the pair until it stops changing either word.
     for (var b = blocks; b < 128u; b++) {
       let t = dfAdd(s, DF(0.0, 0.0));
@@ -372,68 +379,97 @@ fn step(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
     total[li] = s;
   }
   workgroupBarrier();
-  if (li != 0u) { return; }
   let n = select(3u, 5u, call.model == 1u);
-  var a: array<array<DF, 6>, 5>;
-  var k = 0u;
-  for (var r = 0u; r < n; r++) {
-    for (var c = r; c < n; c++) {
-      a[r][c] = total[k];
-      a[c][r] = total[k];
-      k++;
+  // One lane per augmented matrix entry. Mirror the packed upper triangle and damp the diagonal.
+  let row = li / 6u;
+  let col = li % 6u;
+  let inside = row < n && col <= n;
+  if (inside) {
+    let r = min(row, col);
+    let q = max(row, col);
+    let at = select(r * (2u * n - r + 1u) / 2u + q - r, 15u + row, col == n);
+    var v = total[at];
+    if (row == col) {
+      var mean = DF(0.0, 0.0);
+      var k = 0u;
+      for (var i = 0u; i < n; i++) {
+        mean = dfAdd(mean, total[k]);
+        k += n - i;
+      }
+      mean = dfDiv(mean, DF(f32(n), 0.0));
+      let eps = dfAdd(dfMul(DF(consts[36], consts[37]), mean), DF(consts[38], consts[39]));
+      v = dfAdd(v, eps);
     }
-    a[r][n] = total[15u + r];
+    grid[row][col] = v;
   }
-  var mean = DF(0.0, 0.0);
-  for (var r = 0u; r < n; r++) { mean = dfAdd(mean, a[r][r]); }
-  mean = dfDiv(mean, DF(f32(n), 0.0));
-  let eps = dfAdd(dfMul(DF(consts[36], consts[37]), mean), DF(consts[38], consts[39]));
-  for (var r = 0u; r < n; r++) { a[r][r] = dfAdd(a[r][r], eps); }
-  // Gaussian elimination with partial pivoting (chains.ts `solve`, in doubles there)
-  for (var c = 0u; c < n; c++) {
-    var p = c;
-    for (var r = c + 1u; r < n; r++) { if (dfGt(dfAbs(a[r][c]), dfAbs(a[p][c]))) { p = r; } }
-    let row = a[c];
-    a[c] = a[p];
-    a[p] = row;
-    for (var r = c + 1u; r < n; r++) {
-      let f = dfDiv(a[r][c], a[c][c]);
-      for (var q = c + 1u; q <= n; q++) { a[r][q] = dfSub(a[r][q], dfMul(f, a[c][q])); }
+  workgroupBarrier();
+  // Read the pivot and both swapped rows before any lane writes. Strict comparison keeps the first tie.
+  for (var c = 0u; c + 1u < n; c++) {
+    var v: DF;
+    let activeCell = inside && row >= c && col >= c;
+    if (activeCell) {
+      var p = c;
+      for (var k = c + 1u; k < n; k++) {
+        if (dfGt(dfAbs(grid[k][c]), dfAbs(grid[p][c]))) { p = k; }
+      }
+      let sourceRow = select(select(row, c, row == p), p, row == c);
+      v = grid[sourceRow][col];
+      if (row > c && col > c) {
+        let f = dfDiv(grid[sourceRow][c], grid[p][c]);
+        v = dfSub(v, dfMul(f, grid[p][col]));
+      }
     }
+    workgroupBarrier();
+    if (activeCell) { grid[row][col] = v; }
+    workgroupBarrier();
   }
-  var x: array<DF, 5>;
-  for (var i = 0u; i < n; i++) {
-    let r = n - 1u - i;
-    var s = a[r][n];
-    for (var q = r + 1u; q < n; q++) { s = dfSub(s, dfMul(a[r][q], x[q])); }
-    x[r] = dfDiv(s, a[r][r]);
+  if (li == 0u) {
+    var x: array<DF, 5>;
+    for (var i = 0u; i < n; i++) {
+      let r = n - 1u - i;
+      var s = grid[r][n];
+      for (var q = r + 1u; q < n; q++) { s = dfSub(s, dfMul(grid[r][q], x[q])); }
+      x[r] = dfDiv(s, grid[r][r]);
+    }
+    // the step's matrix about the map's centre (tracks._update): d of v = -x / s, then c d c^-1
+    let sc = DF(consts[40], 0.0);
+    var d: array<DF, 9>;
+    for (var i = 0u; i < 9u; i++) { d[i] = DF(select(0.0, 1.0, i == 0u || i == 4u || i == 8u), 0.0); }
+    d[2] = dfDiv(dfNeg(x[0]), sc);
+    d[5] = dfDiv(dfNeg(x[1]), sc);
+    if (n == 5u) {
+      let z = dfDiv(dfNeg(x[2]), sc);
+      let t = dfDiv(dfNeg(x[3]), sc);
+      d[0] = dfAdd(DF(1.0, 0.0), z);
+      d[4] = d[0];
+      d[1] = dfNeg(t);
+      d[3] = t;
+    }
+    // Reuse total for the left matrix, right matrix and offset. Each product keeps its serial order.
+    let correction = aboutCentre(d);
+    for (var i = 0u; i < 9u; i++) {
+      total[i] = correction[i];
+      total[i + 9u] = DF(state[20u * j + i], state[20u * j + 9u + i]);
+    }
+    total[18] = dfNeg(x[n - 1u]);
   }
-  // the step's matrix about the map's centre (tracks._update): d of v = -x / s, then c d c^-1
-  let sc = DF(consts[40], 0.0);
-  var d: array<DF, 9>;
-  for (var i = 0u; i < 9u; i++) { d[i] = DF(select(0.0, 1.0, i == 0u || i == 4u || i == 8u), 0.0); }
-  d[2] = dfDiv(dfNeg(x[0]), sc);
-  d[5] = dfDiv(dfNeg(x[1]), sc);
-  if (n == 5u) {
-    let z = dfDiv(dfNeg(x[2]), sc);
-    let t = dfDiv(dfNeg(x[3]), sc);
-    d[0] = dfAdd(DF(1.0, 0.0), z);
-    d[4] = d[0];
-    d[1] = dfNeg(t);
-    d[3] = t;
+  workgroupBarrier();
+  if (li < 9u) {
+    let r = li - li % 3u;
+    let c = 9u + li % 3u;
+    updated[li] = dfAdd(dfAdd(dfMul(total[r], total[c]), dfMul(total[r + 1u], total[c + 3u])), dfMul(total[r + 2u], total[c + 6u]));
   }
-  var m: array<DF, 9>;
-  for (var i = 0u; i < 9u; i++) { m[i] = DF(state[20u * j + i], state[20u * j + 9u + i]); }
-  m = mul3(aboutCentre(d), m);
-  let off = state[20u * j + 18u] + dfNeg(x[n - 1u]).hi;
+  workgroupBarrier();
+  if (li != 0u) { return; }
+  let off = state[20u * j + 18u] + total[18].hi;
   for (var i = 0u; i < 9u; i++) {
-    state[20u * j + i] = m[i].hi;
-    state[20u * j + 9u + i] = m[i].lo;
+    state[20u * j + i] = updated[i].hi;
+    state[20u * j + 9u + i] = updated[i].lo;
   }
   state[20u * j + 18u] = off;
   var job = jobsRW[j];
-  job.m0 = vec4f(m[0].hi, m[1].hi, m[2].hi, m[3].hi);
-  job.m1 = vec4f(m[4].hi, m[5].hi, m[6].hi, m[7].hi);
-  job.m2 = vec4f(m[8].hi, off, next.inv, job.m2.w);
+  job.m0 = vec4f(updated[0].hi, updated[1].hi, updated[2].hi, updated[3].hi);
+  job.m1 = vec4f(updated[4].hi, updated[5].hi, updated[6].hi, updated[7].hi);
+  job.m2 = vec4f(updated[8].hi, off, next.inv, job.m2.w);
   jobsRW[j] = job;
 }

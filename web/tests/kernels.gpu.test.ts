@@ -114,6 +114,10 @@ const PLANTS: Record<string, { kernel: Kernel } & Plant> = {
   'measure-perspective': { kernel: 'measure', file: 'measure.wgsl', from: 'if (d == 1.0 && abs(x)', to: 'if (d == d && abs(x)' },
   'measure-tail': { kernel: 'measure', file: 'measure.wgsl', from: '(head[2] + BLOCK - 1u) / BLOCK', to: 'head[2] / BLOCK' },
   'measure-last-block': { kernel: 'measure', file: 'measure.wgsl', from: 'let blocks = min(128u,', to: 'let blocks = min(127u,' },
+  'measure-tie': { kernel: 'measure', file: 'measure.wgsl', from: 'dfGt(dfAbs(grid[k][c]), dfAbs(grid[p][c]))', to: '!dfGt(dfAbs(grid[p][c]), dfAbs(grid[k][c]))' },
+  'measure-pivot': { kernel: 'measure', file: 'measure.wgsl', from: 'select(row, c, row == p)', to: 'row' },
+  'measure-product': { kernel: 'measure', file: 'measure.wgsl', from: 'total[c + 6u]', to: 'total[c + 3u]' },
+  'measure-four': { kernel: 'measure', file: 'measure.wgsl', from: 'partial[at + 60u]', to: 'partial[at + 40u]' },
   'measure-centre': { kernel: 'measure', file: 'measure.wgsl', from: 'dfMul(xy, cy)', to: 'dfMul(yx, cy)' },
   'measure-samples': { kernel: 'measure', file: 'measure.wgsl', from: 'la[jobs[j].aOff + index]', to: 'la[jobs[0].aOff + index]' },
   'measure-short': { kernel: 'measure', file: 'measure.wgsl', from: 'let down = (count + across - 1u) / across;', to: 'let down = count / across;' },
@@ -202,6 +206,8 @@ onBoth('the pinned kernels\' words', (power) => {
     expect({ apart: r.apart, first: r.first }).toEqual({ apart: 0, first: [] })
     if (kernel === 'measure') {
       expect(r.stages['sampled luma']).toMatchObject({ words: 2 * 131072, apart: 0 })
+      expect(r.stages['pivot similarity state']).toMatchObject({ words: 20, apart: 0 })
+      expect(r.stages['pivot translation state']).toMatchObject({ words: 20, apart: 0 })
       expect(r.stages['projective similarity state']).toMatchObject({ words: 20, apart: 0 })
       expect(r.stages['full translation job']).toMatchObject({ words: 20, apart: 0 })
       expect(r.stages['last similarity state']).toMatchObject({ words: 20, apart: 0 })

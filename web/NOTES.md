@@ -14135,3 +14135,14 @@ comparison. With two slots, a steady sequence of checked translations
 reuses all 15 bindings that used to be created for each drawing.
 Growing the shot from two to four and then eight tracks replaces the
 bindings that use the enlarged buffers.
+
+## Final motion update, 29 December 2026
+
+Reading four blocks ahead, solving the augmented system in parallel
+and computing the nine matrix entries independently gave the same
+two words per entry as a separate serial reference. A pivot tie tests
+which of two rows is swapped in. Over six sizes the isolated solve
+improved in 186 of 186 paired trials on the Radeon 890M and 114 of 114
+on the M6, by 58% and 43% at the median. On the Radeon the complete
+alignment improved by 4.0% on the GPU and 1.3% in elapsed time across
+297 pairs. All 1425920 words from the 27 cases agreed.

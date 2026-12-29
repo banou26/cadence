@@ -31,6 +31,7 @@ import selectWgsl from '../src/wgsl/select.wgsl?raw'
 import smallWgsl from '../src/wgsl/small.wgsl?raw'
 import voteWgsl from '../src/wgsl/vote.wgsl?raw'
 import * as M from './kernel-model.ts'
+import measureReference from './measure-reference.wgsl?raw'
 
 // (pin1, step 3) The pinned kernels' words (tests/kernels.gpu.test.ts): each kernel as the library compiles it
 // (arithmetic.wgsl, a newline, the kernel's file, the library's constants: src/seeds/transform.ts, src/source/i420.ts,
@@ -746,8 +747,8 @@ const alignWords = async (g: Gpu, plant?: Plant) => {
  * points in the list's order: the order down the block's rows has to reach every point of any list, and the memory
  * between a term and its addition may not change how a compiler fuses them. The lists: every 31st pixel (its last block
  * is not full), two bands of columns, a row, a column, a block whose last point lies far below the others, one, none,
- * a projective transform and a list using all 128 blocks. Check each update against all 128 additions and the
- * general matrix products, including the low words of the result. */
+ * a projective transform and a list using all 128 blocks. Check each update against all 128 additions, a serial solve and
+ * the general matrix products, including the low words of the result. */
 const measureWords = async (g: Gpu, plant?: Plant) => {
   const { device } = g
   const code = [text('arithmetic.wgsl', plant), text('normal.wgsl', plant), text('measure.wgsl', plant)].join('\n')
@@ -764,20 +765,7 @@ const measureWords = async (g: Gpu, plant?: Plant) => {
   const direct = term.replace('la[wg.y * 131072u + first + k]', 'la[job.aOff + p]')
   if (direct === term) throw new Error('Missing sampled luma in measure.wgsl')
   const plain = prefix + place.replaceAll('quotientOf(', 'div(') + open + direct + add.slice(add.indexOf('\n') + 1)
-  const [start, counted] = cut(code, '    let blocks = ')
-  const fixed = start + `    for (var b = 0u; b < 128u; b++) {
-      s = dfAdd(s, DF(partial[(j * 128u + b) * 20u + li], 0.0));
-    }
-` + cut(counted, '    total[li] = s;')[1]
-  const general = fixed.replace('m = mul3(aboutCentre(d), m);', `
-  var cm: array<DF, 9>;
-  var ci: array<DF, 9>;
-  for (var i = 0u; i < 9u; i++) {
-    cm[i] = constant(0u, i);
-    ci[i] = constant(18u, i);
-  }
-  m = mul3(mul3(mul3(cm, d), ci), m);`)
-  if (general === fixed) throw new Error('Missing matrix update in measure.wgsl')
+  const general = cut(code, 'fn aboutCentre(')[0] + measureReference
   const steps = [await pipeline(device, 'measure update', code, {}, 'step'), await pipeline(device, 'measure general update', general, {}, 'step')]
   const pipes = [await pipeline(device, 'kernel words measure', code, {}, 'sums'), await pipeline(device, 'kernel words measure plain', plain, {}, 'sums')] as const
   const w = 960, h = 540, n = w * h
@@ -791,6 +779,7 @@ const measureWords = async (g: Gpu, plant?: Plant) => {
     column: all.filter((p) => p % w === 77),
     far: [...all.slice(5000, 5900), n - 1],
     one: [4321],
+    pivot: [4321],
     none: [],
     projective: all.filter((p) => p % 7 === 0),
     full: all.slice(0, 131071),
@@ -848,6 +837,15 @@ const measureWords = async (g: Gpu, plant?: Plant) => {
         if (want.some((v) => v !== 0) !== list.length > 0) throw new Error(`${name}: the plain sums are not those of ${list.length} points`)
         const label = `${name} ${model ? 'similarity' : 'translation'}`
         compare(out, label, await readAll(device, sums[0]!, 128 * 20 * 4), want)
+        if (name === 'pivot') {
+          // A tie below the first diagonal requires swapping in the earlier of the two rows.
+          want.fill(0)
+          want.set(model
+            ? [0.131, 1, -1, 0.014, -0.62, 3.034, -0.884, 0.2, 0.34, 5.132, 0.54, 0.1, 7.311, 1.45, 11.12]
+            : [0.131, 1, -1, 3.034, -0.884, 5.132])
+          want.set(model ? [0.01, 0.03, 0.07, 0.11, 0.13] : [0.01, 0.03, 0.07], 15)
+          for (const sum of sums) device.queue.writeBuffer(sum, 0, want)
+        }
         if (name === 'last') {
           want.fill(0, 0, 127 * 20)
           if (!want.some((v) => v !== 0)) throw new Error('Empty last block')

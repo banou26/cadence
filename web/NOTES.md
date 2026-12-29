@@ -14876,3 +14876,24 @@ A one-unit error in the last place was detected on all 35 shots
 with measurements. Replacing the far displacement by the unrounded
 shift, changing the priority order, using a different corner factor
 and keeping a tail with a hold each failed its test.
+
+## Eight AVC chroma positions per deblocking filter, 29 December 2026
+
+At an inter-coded edge of an 8-bit AVC 4:2:0 picture, load all
+eight positions into the same vector. For a horizontal read take
+four bytes per row, transpose those groups in registers, and write
+back just the middle two bytes. The thresholds are strict. Retain
+the original limit for each pair of positions.
+
+Two CPU runs on the Ryzen AI 9 HX 370 reversed which build went
+first, each with 26 pairs from 13 synthetic AVC files. The paired
+median cycle savings were 3.60% and 2.12% (44 wins in 52). Retired
+instructions fell 4.79% and 4.81% (50 wins). Elapsed time fell
+3.94% and 2.79%, with more variation. The decoder grew by 882 bytes.
+The two luma transposes tried separately both cost more.
+
+The scalar and vector paths agreed on 196608 direct chroma checks.
+All 1415 pictures in 39 AVC and HEVC files agreed with FFmpeg
+and the older decoder. The older test module can return weighting
+results for an unknown operation. Check the exact deblocking
+case count to distinguish those results.

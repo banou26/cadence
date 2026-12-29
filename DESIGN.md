@@ -1262,7 +1262,11 @@ claim the first keyframe it sees as a cut or as the origin of the movie.
 In the portable decoder, selected 8-bit AVC operations use 128-bit
 integer vectors. Keep FFmpeg's interpolation, clipping and averaging
 order, including the unrounded six-tap sums used by the diagonal
-filter. A disabled boundary stays unchanged. Use signed saturation
+filter. For inter chroma edges, process eight positions together.
+Apply each of the four clipping limits to its two positions. All
+three differences must be strictly below their thresholds. Clip
+only the two centre samples after adding the signed correction.
+A disabled boundary stays unchanged. Use signed saturation
 before the final shift of a weighted picture. At shifts through seven,
 an out-of-range sum and its saturated value clip to the same byte.
 Combine two references in signed 32-bit dot products before the final

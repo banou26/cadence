@@ -437,19 +437,24 @@ int avc(int kind, int seed) {
     } else {
         H264DSPContext plain, fast;
         scalar_dsp_init(&plain, 8, 1), ff_h264dsp_init(&fast, 8, 1);
-        if (kind == 2) {
-            if (plain.v_loop_filter_luma == fast.v_loop_filter_luma || plain.h_loop_filter_luma == fast.h_loop_filter_luma)
+        if (kind == 2 || kind == 5) {
+            typedef void (*Edge)(uint8_t *, ptrdiff_t, int, int, int8_t *);
+            const Edge ref[] = { kind == 2 ? plain.v_loop_filter_luma : plain.v_loop_filter_chroma,
+                                 kind == 2 ? plain.h_loop_filter_luma : plain.h_loop_filter_chroma };
+            const Edge simd[] = { kind == 2 ? fast.v_loop_filter_luma : fast.v_loop_filter_chroma,
+                                  kind == 2 ? fast.h_loop_filter_luma : fast.h_loop_filter_chroma };
+            if (ref[0] == simd[0] || ref[1] == simd[1])
                 return failed(kind, -1, 0, 0, 0, 0, 0, 0);
             for (int n = 0; n < 8192; n++) {
-                const int stride = n & 1 ? 48 : 32, start = 6 * stride + 16;
+                const int stride = n & 1 ? 48 : 32, start = 6 * stride + 16 + (kind == 5 ? n % 8 : 0);
                 const int alpha = n % 4 ? between(0, 255) : 255, beta = n % 4 ? between(0, 18) : 255;
                 int8_t tc[4];
-                for (int k = 0; k < 4; k++) tc[k] = between(-1, 25);
+                for (int k = 0; k < 4; k++) tc[k] = between(-1, kind == 2 ? 25 : 26);
                 for (int i = 0; i < bytes; i++)
                     a[i] = b[i] = n % 3 == 0 ? random32() : n % 3 == 1 ? 255 * (random32() & 1) : between(120, 135);
                 for (int h = 0; h < 2; h++) {
-                    (h ? plain.h_loop_filter_luma : plain.v_loop_filter_luma)(a + start, stride, alpha, beta, tc);
-                    (h ? fast.h_loop_filter_luma : fast.v_loop_filter_luma)(b + start, stride, alpha, beta, tc);
+                    ref[h](a + start, stride, alpha, beta, tc);
+                    simd[h](b + start, stride, alpha, beta, tc);
                     if (!same(a, b, bytes)) return failed(kind, n, stride, h, alpha, beta, tc[0], tc[1]);
                     count++;
                 }

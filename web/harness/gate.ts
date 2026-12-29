@@ -416,17 +416,18 @@ export const selectedMotion = async (power: Power, band?: number, slow = false) 
 
 /** Compare an output with the two-axis display filter and the stationary
  * proof with separate lighting passes, including both clamped edges. */
-export const diagonalChecks = async (power: Power, extra?: 'many' | 'hold') => {
+export const diagonalChecks = async (power: Power, extra?: 'many' | 'hold' | 'colour') => {
   const { g, table } = await onCard(power)
   const { device } = g
   const e = await engine(g, 'reference', table, 4)
   const track = madeUpTrack(W, H)
+  const colour = extra === 'colour'
   for (let n = 0; n < track.frames; n++) {
-    track.matrices![9 * n + 2] = 6.875 * n
-    track.matrices![9 * n + 5] = -2.125 * n
+    track.matrices![9 * n + 2] = (colour ? -7.9999375 : 6.875) * n
+    track.matrices![9 * n + 5] = (colour ? 12.375 : -2.125) * n
   }
   const tracks = [track]
-  if (extra) {
+  if (extra && !colour) {
     const shifts: [number, number][] = extra === 'many' ? [[-7.5, 2.5], [16.125, -7.875], [-6.9999997, 9.0000003],
       [-15.25, -11.125], [6.75, -2.375], [17.5, -16.5], [-13.125, 12.5]] : [[8.125, 3.25]]
     for (const [dx, dy] of shifts) {
@@ -459,7 +460,7 @@ export const diagonalChecks = async (power: Power, extra?: 'many' | 'hold') => {
     try {
       c = await gateOn(g, e, { drags: false, readingsOnly, band: 123, lighting })
       const [row] = await c.batch([{ plan, shot, tau }])
-      const words = extra && await wordsOf(device, c.follow!, W * H)
+      const words = extra && !colour && await wordsOf(device, c.follow!, W * H)
       // The held neighbour needs only strict matches and their possible carriers.
       if (extra === 'hold' && words) for (let i = 0; i < words.length; i++) {
         const w = words[i]!
@@ -487,6 +488,10 @@ export const diagonalChecks = async (power: Power, extra?: 'many' | 'hold') => {
         const x = i % W, y = Math.floor(i / W)
         const k = Math.imul((x - n * 7) >> 2, 1936293) ^ Math.imul((y + n * 2) >> 2, 83473)
         rgba.fill(x > 900 && x < 980 && y > 500 && y < 520 ? 65535 : k & 32767, 4 * i, 4 * i + 3)
+        if (colour) {
+          rgba[4 * i + 1] = x % 23 === 22 ? 65535 : 0
+          rgba[4 * i + 2] = y % 23 === 22 ? 1 : (k >>> 10) & 65535
+        }
       }
       e.put(n, rgba)
     }

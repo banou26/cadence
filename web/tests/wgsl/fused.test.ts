@@ -7,7 +7,7 @@ const WEB = join(import.meta.dirname, '..', '..')
 const code = (text: string) => text.replace(/\/\/[^\n]*/g, '')
 
 describe('fmaP of arithmetic.wgsl', () => {
-  it('is the one way to a fused step: mix4P and the bilinear call it three times, and fmaExact only where named', () => {
+  it('keeps the three calls in each filter and uses fmaExact only where named', () => {
     // every call of fmaP, fmaExact and fma in every WGSL file, by the function that holds it
     const dir = join(WEB, 'src', 'wgsl')
     const calls: Record<string, Record<string, number>> = {}
@@ -31,11 +31,15 @@ describe('fmaP of arithmetic.wgsl', () => {
     // and pinned operations made by fma)
     expect(calls['arithmetic.wgsl mix4P']).toEqual({ fmaP: 3 })
     expect(calls['maps.wgsl bilinear']).toEqual({ fmaP: 3 })
+    // A shift product takes +0 as its addend. Its accumulation rounds separately.
+    expect(calls['shift.wgsl shiftProduct']).toEqual({ fmaP: 3 })
+    const shift = code(readFileSync(join(dir, 'shift.wgsl'), 'utf8'))
+    expect([...shift.matchAll(/\bfmaP\(v\.(\w), w, z, z\)/g)].map((match) => match[1])).toEqual(['x', 'y', 'z'])
     expect(calls['arithmetic.wgsl samplePositionP']).toEqual({ fmaExact: 1 })
     expect(calls['arithmetic.wgsl fmaP']).toEqual({ fma: 1 })
     const exact = Object.entries(calls).filter(([, c]) => c.fmaExact).map(([f]) => f).sort()
     expect(exact).toEqual(['arithmetic.wgsl samplePositionP'])
     const fmaP = Object.entries(calls).filter(([, c]) => c.fmaP).map(([f]) => f).sort()
-    expect(fmaP).toEqual(['arithmetic.wgsl mix4P', 'maps.wgsl bilinear'])
+    expect(fmaP).toEqual(['arithmetic.wgsl mix4P', 'maps.wgsl bilinear', 'shift.wgsl shiftProduct'])
   })
 })

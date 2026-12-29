@@ -2268,7 +2268,10 @@ separate row pass. A general warp still finishes both axes before lighting.
 
 Use the same local sums when checking a pan with two fractional axes.
 The output stays an unclamped float32 picture. The full group prepares
-the samples before any lane outside a band returns. A single active axis,
+the samples before any lane outside a band returns. Load each row of
+23 samples with the first 23 of 32 consecutive lanes. Round each
+channel's product with an addend of positive zero before adding the
+next tap. A single active axis,
 a zoom, a recorded output and the display keep their usual passes.
 
 While testing for stationary pixels, the lighting pass already measures whether

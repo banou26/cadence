@@ -14520,3 +14520,25 @@ and WebKit. Omitting the rank within the cell changed 198482 in
 Chromium. The comparison includes a separate check of partial
 groups, broken strips, empty rows and a selection only on the last
 row of cells.
+
+## Loading the diagonal shift filter, 29 December 2026
+
+Reserve 32 lanes per input row so that the first 23 read adjacent
+samples. The shared array still has 529 entries. Round each channel
+with a multiply-add of positive zero, including where a negative
+weight multiplies zero. Keep the existing barrier before the sum.
+
+Across four synthetic shifts, including a whole axis and a shift of
+less than a tenth of a pixel, the median of the per-shift time ratios
+to the old filter was 0.903 on the Radeon 890M and 0.987 on the M6.
+The filter was faster in 122 of 144 Radeon trials. Interleaving the shared columns and
+combining the two neighbouring sums cost more than this version.
+On the M6 in 24 pairs of real scenes, the stationary proof using this
+filter took a median 2.95 ms less and won 22 pairs. The pan check
+alone saved 0.66 ms. Total time went both ways.
+
+A new three-channel case checks the final samples of each input row
+and a translation near a whole pixel. The moved picture, both lighting
+fields, stationary bits and output readings matched the separate
+passes in Chromium, WebKit and Firefox on the M6. Substituting blue
+for green in the filter failed only the new test.

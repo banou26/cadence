@@ -19,12 +19,15 @@ fn tileCorners(b: Bi, base: vec2i) -> Corners {
 
 fn shiftProduct(v: vec3f, w: f32, z: f32) -> vec3f {
   // Keep the same zero sign as the two-pass filter's product with +0.
-  return pin3(pin3(v * w, z) + vec3f(z), z);
+  return vec3f(fmaP(v.x, w, z, z), fmaP(v.y, w, z, z), fmaP(v.z, w, z, z));
 }
 
 fn shiftRows(base: vec2i, whole: bool, l: u32, z: f32) {
-  for (var k = l; k < 529u; k += 256u) {
-    shiftTile[k] = shiftPixel(base.x + i32(k % 23u) - 3, base.y + i32(k / 23u) - 3);
+  // Assign one row to 32 consecutive lanes. Only the first 23 read the picture.
+  for (var i = l; i < 23u * 32u; i += 256u) {
+    let x = i % 32u;
+    let y = i / 32u;
+    if (x < 23u) { shiftTile[y * 23u + x] = shiftPixel(base.x + i32(x) - 3, base.y + i32(y) - 3); }
   }
   workgroupBarrier();
   for (var k = l; k < 368u; k += 256u) {

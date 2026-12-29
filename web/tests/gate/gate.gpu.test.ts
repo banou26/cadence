@@ -126,6 +126,16 @@ it.for(POWERS)('matches both axes and separate lighting across partial workgroup
   expect(live.row).toEqual(full.row)
 })
 
+it.for(POWERS)('keeps all three channels at the end of a shift tile on %s', { timeout: 90_000 }, async (power) => {
+  const { full, live, display, uncaptured } = await page.evaluate((p) => window.gate.diagonalChecks(p, 'colour'), power)
+  expect(uncaptured).toEqual([])
+  expect(live.shifts).toBeGreaterThan(0)
+  expect(live.moved).toBe(display)
+  expect(live.lighting).toEqual(full.lighting)
+  expect(live.holds).toEqual(full.holds)
+  expect(live.row).toEqual(full.row)
+})
+
 it.for(POWERS)('shares samples across translation tracks on partial bands on %s', { timeout: 120_000 }, async (power) => {
   for (const kind of ['many', 'hold'] as const) {
     const { full, live, uncaptured } = await page.evaluate(([p, k]) => window.gate.diagonalChecks(p, k), [power, kind] as const)

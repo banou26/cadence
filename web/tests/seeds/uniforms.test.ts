@@ -5,6 +5,22 @@ import { lossInvs } from '../../src/link/measure.ts'
 import { alignOn, SMALL } from '../../src/seeds/align.ts'
 import { encode, fnv, recorder, watch } from '../render/recorder.ts'
 
+it('reuses the chosen point capacity for union bits and covers every segment, including the last', async () => {
+  const { g, calls } = recorder()
+  const align = await alignOn(g.device)
+  const list = align.lists()
+  const mask = storage(g.device, 16)
+  encode(g, align.union([{ bits: 2, mask }, { bits: 4, mask }], list.marks, list.rows, list.points, list.header))
+  expect(list.marks.size).toBe(list.points.size)
+  expect(list.marks.size).toBe(131072 * 4)
+  expect(list.rows.size).toBe((2 + 16) * 540 * 4)
+  expect(calls.filter((line) => line.startsWith('  dispatchWorkgroups'))).toEqual([
+    '  dispatchWorkgroups 8 34', '  dispatchWorkgroups 8 34', '  dispatchWorkgroups 8 34',
+    '  dispatchWorkgroups 135 1', '  dispatchWorkgroups 1 1', '  dispatchWorkgroups 135 1',
+  ])
+  align.release()
+})
+
 it('loads all job weights once per pair, including a partial last group or no points', async () => {
   const { g, calls, made } = recorder()
   const align = await alignOn(g.device)

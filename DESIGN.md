@@ -1808,6 +1808,13 @@ are independent. Round each product before adding it and combine the
 128 lanes at strides 64 through 1. Write all 20 words even for an empty
 block, since the next solve can read a reused buffer.
 
+The initial motion search collects the union of all selected jobs in
+groups of 8 horizontal pixels. Convert each label to its candidate bit
+before combining vertical neighbours and expanding one pixel to either
+side. Count 16 segments per row, keeping a global rank in raster order
+for every selected point. The same storage then holds one candidate
+mask per chosen point, at most 131071.
+
 For both alignment kernels, permute the eight columns within each
 eight-row group while storing point terms. Use the same permutation
 when reading them. Merge the 128 partial sums eight at a time, then

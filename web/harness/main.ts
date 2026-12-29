@@ -9,7 +9,7 @@ import { pinnedAgainst, pinnedWords } from './pinned.ts'
 import { judgedStep, judgedSums, judgedWords } from './judged.ts'
 import { kernelReads, kernelWords } from './kernels.ts'
 import { stagesSession, takeSubmits, tapSubmits } from './stages.ts'
-import { fftLines, normalSums, peakEdges, refinementWeights, seedsAround, seedsMaps, seedsPass, seedsPeaks, seedsRanks, seedsShot, seedsSurfaces, seedsZooms, zoomOffset } from './seeds.ts'
+import { fftLines, normalSums, peakEdges, refinementPoints, refinementWeights, seedsAround, seedsMaps, seedsPass, seedsPeaks, seedsRanks, seedsShot, seedsSurfaces, seedsZooms, zoomOffset } from './seeds.ts'
 import trivialWgsl from './trivial.wgsl?raw'
 
 // The page the rig's Chrome opens. Every entry takes and returns JSON, so a test drives it with page.evaluate.
@@ -58,7 +58,7 @@ const trivial = async (power: Power, count = 1 << 20) => {
   })
 }
 
-const entries = { compareCutInput, cleanPan, adapters, trivial, scoutCase, normalSums, refinementWeights, seedsAround, seedsMaps, fftLines, peakEdges, seedsSurfaces, seedsPeaks, seedsZooms, zoomOffset, seedsShot, seedsPass, seedsRanks, repeatedDetail, sampledReversals, lastPictures, retainedColours, compareHistory, planeGrid, planeSamples, sourceLuma, sourceRun, renderCase, renderFrames, renderKept, renderCanvas, renderDirect, renderPositions, renderZoom, renderTab, renderTally, renderOwn, renderTime, stagesSession, tapSubmits, takeSubmits, pinnedWords, pinnedAgainst, kernelWords, judgedSums, judgedWords, judgedStep, kernelReads }
+const entries = { compareCutInput, cleanPan, adapters, trivial, scoutCase, normalSums, refinementPoints, refinementWeights, seedsAround, seedsMaps, fftLines, peakEdges, seedsSurfaces, seedsPeaks, seedsZooms, zoomOffset, seedsShot, seedsPass, seedsRanks, repeatedDetail, sampledReversals, lastPictures, retainedColours, compareHistory, planeGrid, planeSamples, sourceLuma, sourceRun, renderCase, renderFrames, renderKept, renderCanvas, renderDirect, renderPositions, renderZoom, renderTab, renderTally, renderOwn, renderTime, stagesSession, tapSubmits, takeSubmits, pinnedWords, pinnedAgainst, kernelWords, judgedSums, judgedWords, judgedStep, kernelReads }
 
 declare global {
   interface Window {

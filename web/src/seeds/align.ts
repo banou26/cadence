@@ -15,6 +15,8 @@ export const LEVELS = { H: { w: 960, h: 540, s: 480, cx: 479.5, cy: 269.5 }, Q: 
 const LANES = 128 * 8
 /** At most this many chosen points (spec 4.9: k = max(1, union // 65536) leaves under 131072). */
 const CHOSEN = 131072
+const PACKED = 8
+const SEGMENTS = 16
 export const MOST_JOBS = 16
 const PIECE = 8   // blocks of jobs a piece while the pace knows nothing
 // the least a piece weighs: a few blocks fill too little of a GPU to cost less than this many (the AMD part)
@@ -141,8 +143,11 @@ export const alignOn = async (device: GPUDevice) => {
     })
   }
 
-  /** Buffers for a call's chosen list. The union marks become per-pair weights after selection. */
-  const lists = () => ({ marks: storage(device, 518400 * 4), rows: storage(device, 2 * 540 * 4), points: storage(device, CHOSEN * 4), header: storage(device, 16) })
+  /** The same storage holds the packed union, then one weight mask per chosen point. */
+  const lists = () => ({
+    marks: storage(device, CHOSEN * 4), rows: storage(device, (2 + SEGMENTS) * LEVELS.H.h * 4),
+    points: storage(device, CHOSEN * 4), header: storage(device, 16),
+  })
   type List = ReturnType<typeof lists>
 
   /** Ten steps on a chosen list with the weights prepared by loadJobs for this pair.
@@ -175,12 +180,14 @@ export const alignOn = async (device: GPUDevice) => {
       if (!unionBits.has(bits)) unionBits.set(bits, keep(uniform(device, new Uint32Array([bits, 0, 0, 0]))))
       return unionBits.get(bits)!
     })
+    const across = Math.ceil(LEVELS.H.w / PACKED / 16), down = Math.ceil(LEVELS.H.h / 16)
+    const groups = Math.ceil(LEVELS.H.h * SEGMENTS / 64)
     return (pass) => {
-      dispatch(pass, pipes.clearUnion, [u, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, marks], 960 / 16, Math.ceil(540 / 16))
-      masks.forEach(({ mask }, i) => dispatch(pass, pipes.uniteJobs, [u, undefined, undefined, undefined, undefined, mask, undefined, undefined, undefined, unites[i], marks], 960 / 16, Math.ceil(540 / 16)))
-      dispatch(pass, pipes.rowCounts, [u, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, marks, rows], Math.ceil(540 / 64))
+      dispatch(pass, pipes.clearUnion, [u, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, marks], across, down)
+      masks.forEach(({ mask }, i) => dispatch(pass, pipes.uniteJobs, [u, undefined, undefined, undefined, undefined, mask, undefined, undefined, undefined, unites[i], marks], across, down))
+      dispatch(pass, pipes.rowCounts, [u, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, marks, rows], groups)
       dispatch(pass, pipes.scan, [u, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, rows, undefined, header], 1)
-      dispatch(pass, pipes.listRows, [u, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, marks, rows, points, header], Math.ceil(540 / 64))
+      dispatch(pass, pipes.listRows, [u, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, marks, rows, points, header], groups)
     }
   }
 

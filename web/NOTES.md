@@ -14157,3 +14157,16 @@ on the Radeon took 3.6% less time at the median, faster in 17 of 29
 trials. Including warm-ups, the candidate grids agreed in all 34927200
 words. The GPU tests cover the first eight-block read and a final
 partial read, both models and the two scaling orders.
+
+## Selecting the refinement points, 29 December 2026
+
+Pack eight neighbours along each row and compute a prefix count for
+each of its 16 segments. The marks now take 524288 bytes instead of
+2073600. The offsets cost 34560 additional bytes. The GPU comparison
+checks the complete array including the untouched suffix when the
+stride changes from one to two at 131072 qualifying points.
+
+On seven workloads the selection step took 72% less time at the
+median on both the M6 and Radeon 890M. The complete search on the
+Radeon improved in 26 of 35 pairs with a median saving of 2.5%.
+With the warm-ups the 39657600 grid words were identical.

@@ -158,6 +158,54 @@ fn main(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) la
   }
 }
 
+/** Every selected index of a union, including the change in stride at 131072 qualifying points. */
+export const refinementPoints = async (power: Power) => {
+  const { g, al } = await engine(power)
+  const { device } = g
+  const w = 960, h = 540, pixels = w * h
+  const lists = al.lists(), masks = [storage(device, pixels * 4), storage(device, pixels * 4)]
+  const source = new Uint32Array(pixels)
+  const expected = new Uint32Array(131072)
+  const heads: number[][] = []
+  let wrong = 0
+  try {
+    for (const length of [135 * w + 510, 135 * w + 511, 0, pixels, -1]) {
+      const union = new Uint8Array(pixels)
+      const inputs = masks.map((mask, i) => {
+        const label = i === 0 ? 2 : 13
+        for (let p = 0; p < pixels; p++) {
+          const keep = length < 0 ? (p + i * 7) % (i ? 171 : 389) === 0 || p === pixels - 1 : p < length && p % 2 === i
+          source[p] = ((keep ? label : 1) << 28) | p
+          if (!keep) continue
+          const x = p % w, y = Math.floor(p / w)
+          for (let row = Math.max(0, y - 1); row <= Math.min(h - 1, y + 1); row++) {
+            union.fill(1, row * w + Math.max(x - 1, 0), row * w + Math.min(w, x + 2))
+          }
+        }
+        device.queue.writeBuffer(mask, 0, source)
+        return { mask, bits: 1 << (label - 1) }
+      })
+      expected.fill(0xdeadbeef)
+      device.queue.writeBuffer(lists.points, 0, expected)
+      await runJobs(device, [al.union(inputs, lists.marks, lists.rows, lists.points, lists.header)])
+      const total = union.reduce((n, v) => n + v, 0)
+      const k = Math.max(1, Math.floor(total / 65536))
+      let rank = 0, n = 0
+      for (const [p, v] of union.entries()) if (v && rank++ % k === 0) expected[n++] = p
+      const header = new Uint32Array(await read(device, lists.header))
+      heads.push(Array.from(header.subarray(0, 3)))
+      if (header[0] !== total || header[1] !== k || header[2] !== n) wrong++
+      const points = new Uint32Array(await read(device, lists.points))
+      if (points.length !== expected.length) wrong++
+      for (let p = 0; p < expected.length; p++) if (points[p] !== expected[p]) wrong++
+    }
+    return { heads, wrong, uncaptured: [...g.uncaptured] }
+  } finally {
+    al.release()
+    for (const b of [...masks, ...Object.values(lists)]) b.destroy()
+  }
+}
+
 /** Compare the job weights with a clipped neighbourhood for a pair, then reuse the same list with new masks. */
 export const refinementWeights = async (power: Power) => {
   const { g, al } = await engine(power)

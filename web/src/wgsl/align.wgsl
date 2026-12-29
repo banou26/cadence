@@ -292,54 +292,116 @@ fn solve(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: 
 // every job of the call: a job reads its own weight at each.
 struct Union { bits: u32, p0: u32, p1: u32, p2: u32 }
 @group(0) @binding(9) var<uniform> unite: Union;
-@group(0) @binding(10) var<storage, read_write> marks: array<u32>;    // the union, a point
-@group(0) @binding(11) var<storage, read_write> rows: array<u32>;     // a row: its count, then where it starts
+@group(0) @binding(10) var<storage, read_write> marks: array<u32>;    // union bits by group, then candidate bits by point
+@group(0) @binding(11) var<storage, read_write> rows: array<u32>;     // counts, row offsets, then segment offsets within each row
 @group(0) @binding(12) var<storage, read_write> chosen: array<u32>;
 @group(0) @binding(13) var<storage, read_write> head: array<u32>;     // union, k, length
 
+const PACKED = 8u;
+const SEGMENTS = 16u;
+
 @compute @workgroup_size(16, 16)
 fn clearUnion(@builtin(global_invocation_id) g: vec3u) {
-  if (g.x < call.w && g.y < call.h) { marks[g.y * call.w + g.x] = 0u; }
+  let w = call.w / PACKED;
+  if (g.x < w && g.y < call.h) { marks[g.y * w + g.x] = 0u; }
 }
 
-// a pair's jobs of the call (their bits in `unite.bits`) into the union
+// Map each nonzero candidate label to its bit before combining vertical neighbours.
+// A repeated border pixel cannot change this union.
+fn member(x: u32, top: u32, middle: u32, bottom: u32) -> u32 {
+  let above = 1u << (mask[top + x] >> 28u);
+  let here = 1u << (mask[middle + x] >> 28u);
+  let below = 1u << (mask[bottom + x] >> 28u);
+  return min(1u, ((above | here | below) >> 1u) & unite.bits);
+}
+
 @compute @workgroup_size(16, 16)
 fn uniteJobs(@builtin(global_invocation_id) g: vec3u) {
-  if (g.x >= call.w || g.y >= call.h) { return; }
-  let bits = nearby(i32(g.x), i32(g.y));
-  if ((bits & unite.bits) != 0u) { marks[g.y * call.w + g.x] = 1u; }
+  let w = call.w / PACKED;
+  if (g.x >= w || g.y >= call.h) { return; }
+  let x = g.x * PACKED;
+  let top = (max(1u, g.y) - 1u) * call.w;
+  let middle = g.y * call.w;
+  let bottom = min(call.h - 1u, g.y + 1u) * call.w;
+  let at = g.y * w + g.x;
+  var bits = 0u;
+  for (var i = 0u; i < PACKED; i++) { bits |= member(x + i, top, middle, bottom) << i; }
+  // Grow horizontally, including one neighbour from either adjoining group.
+  let left = member(max(x, 1u) - 1u, top, middle, bottom);
+  let right = member(min(x + PACKED, call.w - 1u), top, middle, bottom);
+  bits = (bits | (bits << 1u) | (bits >> 1u) | left | (right << (PACKED - 1u))) & ((1u << PACKED) - 1u);
+  marks[at] |= bits;
+}
+
+// A workgroup covers complete rows. Count each segment and publish both
+// its starting rank within the row and the row total for scan.
+var<workgroup> counts: array<u32, 64>;
+
+@compute @workgroup_size(64)
+fn rowCounts(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_index) li: u32) {
+  let w = call.w / PACKED;
+  let part = g.x % SEGMENTS;
+  let y = g.x / SEGMENTS;
+  let span = (w + SEGMENTS - 1u) / SEGMENTS;
+  var count = 0u;
+  if (y < call.h) {
+    for (var x = part * span; x < min(w, (part + 1u) * span); x++) {
+      count += countOneBits(marks[y * w + x]);
+    }
+  }
+  counts[li] = count;
+  workgroupBarrier();
+  if (y >= call.h) { return; }
+  var rank = 0u;
+  for (var i = li - part; i < li; i++) { rank += counts[i]; }
+  rows[2u * call.h + g.x] = rank;
+  if (part == SEGMENTS - 1u) { rows[y] = rank + count; }
 }
 
 @compute @workgroup_size(64)
-fn rowCounts(@builtin(global_invocation_id) g: vec3u) {
-  if (g.x >= call.h) { return; }
-  var c = 0u;
-  for (var x = 0u; x < call.w; x++) { c += marks[g.x * call.w + x]; }
-  rows[g.x] = c;
-}
-
-@compute @workgroup_size(1)
-fn scan() {
-  var total = 0u;
-  for (var y = 0u; y < call.h; y++) {
-    rows[call.h + y] = total;
-    total += rows[y];
+fn scan(@builtin(local_invocation_index) li: u32) {
+  // Each lane scans consecutive rows. The prefix of the lane totals locates its first row.
+  let span = (call.h + 63u) / 64u;
+  let first = li * span;
+  let end = min(first + span, call.h);
+  var count = 0u;
+  for (var y = first; y < end; y++) {
+    rows[call.h + y] = count;
+    count += rows[y];
   }
-  let k = max(1u, total / 65536u);
-  head[0] = total;
-  head[1] = k;
-  head[2] = (total + k - 1u) / k;
+  counts[li] = count;
+  workgroupBarrier();
+  var rank = 0u;
+  for (var i = 0u; i < li; i++) { rank += counts[i]; }
+  for (var y = first; y < end; y++) { rows[call.h + y] += rank; }
+  if (li == 63u) {
+    let total = rank + count;
+    let k = max(1u, total / 65536u);
+    head[0] = total;
+    head[1] = k;
+    head[2] = (total + k - 1u) / k;
+  }
 }
 
 @compute @workgroup_size(64)
 fn listRows(@builtin(global_invocation_id) g: vec3u) {
-  if (g.x >= call.h) { return; }
+  let part = g.x % SEGMENTS;
+  let y = g.x / SEGMENTS;
+  if (y >= call.h) { return; }
   let k = head[1];
-  var rank = rows[call.h + g.x];
-  for (var x = 0u; x < call.w; x++) {
-    let p = g.x * call.w + x;
-    if (marks[p] == 1u) {
-      if (rank % k == 0u) { chosen[rank / k] = p; }
+  let w = call.w / PACKED;
+  let span = (w + SEGMENTS - 1u) / SEGMENTS;
+  // Global rank picks the first multiple of k even midway through a row.
+  var rank = rows[call.h + y] + rows[2u * call.h + g.x];
+  var dest = (rank + k - 1u) / k;
+  for (var x = part * span; x < min(w, (part + 1u) * span); x++) {
+    var bits = marks[y * w + x];
+    while (bits != 0u) {
+      if (rank == dest * k) {
+        chosen[dest] = y * call.w + x * PACKED + firstTrailingBit(bits);
+        dest++;
+      }
+      bits &= bits - 1u;
       rank++;
     }
   }

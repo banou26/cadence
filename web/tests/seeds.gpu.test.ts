@@ -27,6 +27,14 @@ beforeAll(async () => {
 afterAll(async () => close?.())
 
 onBoth('the seeds', (power) => {
+  it('keeps the stride and raster order of the union through every row and segment', async () => {
+    const { heads, wrong, uncaptured } = await call(page, 'refinementPoints', [power])
+    expect(uncaptured).toEqual([])
+    expect(wrong).toBe(0)
+    expect(heads).toHaveLength(5)
+    expect(heads.slice(0, 4)).toEqual([[131071, 1, 131071], [131072, 2, 65536], [0, 1, 0], [518400, 7, 74058]])
+  })
+
   it('replaces every refinement weight when a shared point list changes pairs', async () => {
     expect(await call(page, 'refinementWeights', [power])).toEqual({ wrong: 0, uncaptured: [] })
   })

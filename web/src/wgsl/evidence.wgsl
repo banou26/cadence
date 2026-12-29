@@ -339,24 +339,37 @@ var<workgroup> bins: array<atomic<u32>, 256>;
 var<workgroup> blocks: array<atomic<u32>, 16>;
 var<workgroup> chosen: vec2u;
 
-// Four exact byte selections. Flip the sign bit for positives, all bits for negatives.
+// The low 11 bits count at most 1600 samples. The upper bits can wrap
+// when a bin has several hits. For a single hit they hold the low 16
+// bits of its key, enough to finish after selecting the second byte.
+const SINGLE: u32 = 1600u;
+
+// Flip the sign bit for positives, all bits for negatives.
 // The chosen prefix has zeros below the last selected byte. The rank is relative to that prefix.
-fn cellRank(li: u32, rank: u32) -> vec2u {
+fn cellRank(li: u32, rank: u32, data: array<f32, 7>) -> vec2u {
   var best = vec2u(0u, rank);
   for (var round = 0u; round < 4u; round++) {
     let shift = 24u - 8u * round;
+    // Combine hits on each lane's first bin before adding to shared memory.
+    var first = 256u;
+    var sum = 0u;
     atomicStore(&bins[li], 0u);
     if (li < 16u) { atomicStore(&blocks[li], 0u); }
     workgroupBarrier();
-    for (var s = li; s < 1600u; s += 256u) {
-      let v = sorted[s];
+    for (var k = 0u; k < 7u; k++) {
+      let v = data[k];
       let raw = bitcast<u32>(v);
       let key = raw ^ select(0x80000000u, 0xffffffffu, (raw >> 31u) != 0u);
       let bin = (key ^ best.x) >> shift;
-      if (v != INF && bin < 256u) { atomicAdd(&bins[bin], 1u); }
+      if (v != INF && bin < 256u) {
+        let hit = 1u | ((key & 65535u) << 11u);
+        if (first == 256u) { first = bin; }
+        if (first == bin) { sum += hit; } else { atomicAdd(&bins[bin], hit); }
+      }
     }
+    if (first < 256u) { atomicAdd(&bins[first], sum); }
     workgroupBarrier();
-    let count = atomicLoad(&bins[li]);
+    let count = atomicLoad(&bins[li]) & 2047u;
     if (count > 0u) { atomicAdd(&blocks[li >> 4u], count); }
     workgroupBarrier();
     if (li == 0u) {
@@ -366,14 +379,20 @@ fn cellRank(li: u32, rank: u32) -> vec2u {
         let group = atomicLoad(&blocks[b]);
         if (k >= group) { k -= group; continue; }
         for (var i = b * 16u; i < b * 16u + 16u; i++) {
-          let n = atomicLoad(&bins[i]);
-          if (k < n) { chosen = vec2u(best.x | (i << shift), k); break; }
+          let packed = atomicLoad(&bins[i]);
+          let n = packed & 2047u;
+          if (k < n) {
+            chosen = vec2u(best.x | (i << shift), k);
+            if (n == 1u && shift <= 16u) { chosen = vec2u(chosen.x | (packed >> 11u), SINGLE); }
+            break;
+          }
           k -= n;
         }
         break;
       }
     }
     best = workgroupUniformLoad(&chosen);
+    if (best.y == SINGLE) { return vec2u(best.x, 0u); }
   }
   return best;
 }
@@ -388,7 +407,9 @@ fn cellMedians(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index
   workgroupBarrier();
   var mine = 0u;
   var sides = 0u;
-  for (var s = li; s < 2048u; s += 256u) {
+  var data: array<f32, 7>;
+  for (var k = 0u; k < 7u; k++) {
+    let s = li + k * 256u;
     var v = INF;
     if (s < 1600u) {
       let d = diff[(cy * 40u + s / 40u) * W + cx * 40u + s % 40u];
@@ -402,7 +423,7 @@ fn cellMedians(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index
         if (!(abs(v) < INF)) { mine += 1601u; }
       }
     }
-    sorted[s] = v;
+    data[k] = v;
   }
   atomicAdd(&many, mine);
   atomicAdd(&signs, sides);
@@ -422,13 +443,16 @@ fn cellMedians(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index
     return;
   }
   if ((stats.y & 0x80000000u) == 0u) {
-    let best = cellRank(li, rank);
+    let best = cellRank(li, rank, data);
     if (li == 0u && best.y < n) {
       cells[at] = bitcast<f32>(best.x ^ select(0xffffffffu, 0x80000000u, best.x >= 0x80000000u));
       cells[at + 1u] = f32(n);
     }
     return;
   }
+  for (var i = 0u; i < 7u; i++) { sorted[li + i * 256u] = data[i]; }
+  sorted[li + 7u * 256u] = INF;
+  workgroupBarrier();
   // Descending comparisons swap ties. Only mixed signed zeros can expose their order.
   for (var size = 2u; size <= 2048u; size = size * 2u) {
     for (var stride = size / 2u; stride > 0u; stride = stride / 2u) {

@@ -2183,6 +2183,12 @@ batch. Each competing track keeps its own transform, lighting grid,
 counts and decision about redraws. Restore each track's centres in
 their order and take its median. A new check starts with no readings.
 
+Each channel has its own workgroup. Each lane keeps up to seven samples
+of the cell and groups repeated contributions to its first bin. A bin's
+low 11 bits count at most 1600 hits. Above them add the last two bytes
+of the key. For a single hit this gives the exact suffix after selecting
+two bytes. For several hits ignore those upper bits, which can wrap.
+
 Every cell still reports its sample count. A cell that will be replaced needs
 no sort. For the others, counts below and above zero can prove a zero median.
 Otherwise select the lower middle value a byte at a time in float32 order.

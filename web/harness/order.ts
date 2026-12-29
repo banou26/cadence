@@ -499,6 +499,11 @@ export const cellMedians = async (power: Power) => {
       data[offset + 3] = i < n ? 7 : -7
       if (i >= n) continue
       data[offset] = ((k * 65537 + cell * 251) % 1601 - 800) / 8192
+      // The lower middle key is unique after two or three bytes.
+      // In another cell a repeated suffix wraps the high bits of its bin.
+      if (cell === 11) data[offset] = k === 0 ? 0.15 + 43981 * 2 ** -26 : k < 800 ? 0.14 : 0.16
+      if (cell === 23) data[offset] = -0.1875 - (k === 1599 ? 471 : k < 799 ? 768 : 128) * 2 ** -26
+      if (cell === 35) data[offset] = 0.125 + 65535 * 2 ** -26
       data[offset + 1] = Math.sign(i - ((n - 1) >> 1) + (cell % 3) - 1)
       data[offset + 2] = cell < 24 ? (k % 3 ? -0 : 0) : Math.fround(0.125 + ((k * 31) % 71) * 2 ** -26)
       values.forEach((v, c) => { v[k] = data[offset + c]! })

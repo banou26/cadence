@@ -14313,3 +14313,21 @@ the difference. Preparing the extra pipeline earlier saved only about
 kept the original speed. Actual GPU time inside the checks changed
 by under 2 ms per scene. The M6 showed no clear saving. Keep the
 buffer copy until complete scenes show a benefit.
+
+## Keeping seven samples for the lighting median, 29 December 2026
+
+Combine a lane's hits on its first bin. Keep the end of the key in
+the bin's spare bits. A single value in the selected bin after the
+second or third byte can answer at once. Only the signed zero case
+needs the array for sorting. With all three channels in one workgroup
+this cut the cell time from 382 to 143 ms on the Radeon 890M but
+added 49 ms per shot on the M6 and 1 ms on the RTX 5090.
+
+Keep one workgroup per channel. On four 1080p AVC scenes in four
+alternating pairs each the lighting pass was faster in 16 of 16 on
+both M6 Chromium 159 and desktop Chromium 158, by paired medians
+of 25.5 and 1.4 ms. Complete decisions came 52 ms sooner on the Mac
+and 7 ms later on the desktop at the paired median. No whole-scene
+saving established on the desktop. Each decision and held output
+matched. A one-bit change to the recovered suffix failed the first
+row of cell comparisons in Chromium, Firefox and WebKit on the M6.

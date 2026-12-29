@@ -16265,3 +16265,20 @@ A translation-only three-vector reduction also matched the reference
 and the two fault controls detected a dropped value and a stale word.
 Against 8ed3ba22 it failed to reduce measured alignment time on both
 M6 and Radeon. Keep the common five-vector reduction.
+
+## Before fitting tracks with very little support, 30 December 2026
+
+A join keeps at most one pick from each pair. Take the largest support
+available at each pair across every eligible rigid chain. Even joining
+all the best picks must reach the minimum of 0.5% to justify a full
+fit. Test the bound only on consecutive pairs in ordinary live analysis.
+The coarser path still needs the old distinction between no track and
+a weak track to decide on a closer look. Keep all fits in diagnostics.
+
+In a replay of 48 recordings against alpha.28 (535d53e8), 35 entered
+alignment. Four could not reach the threshold and all four played as
+the original. This skips 985 of 22916 full fits in that workload,
+241 half-size fits, 99 strict checks and 32 searches. The new reason
+reports the bound because no fitted tracks exist. An independent
+comparison covered 225909 synthetic joins, including equality with
+the threshold. These totals measure operations, not elapsed time.

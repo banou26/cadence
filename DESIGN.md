@@ -2311,6 +2311,11 @@ region to the track estimator only for a rigid chain meeting the support
 threshold, once even if several steps use it. In live analysis include weak
 rigid chains for the secondary checks. If no ordinary chain qualifies,
 only the stationary track remains. Keep the usual diagnostic records.
+In ordinary live playback with consecutive pairs, skip the track fits
+when even the best pick per pair among all eligible rigid chains
+cannot reach 0.5% support. A join only selects existing picks.
+Keep the full solve for diagnostics. On coarser pairs the distinction
+between no track and a weak track still governs a closer look.
 Reuse an uploaded or expanded weight grid within one follow. On completion return
 every unpinned grid to the working pool, including the seeds of rejected follows.
 

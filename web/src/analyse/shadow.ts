@@ -16,7 +16,7 @@ import type { RetainedPlanes } from '../source/i420.ts'
 import type { Scouted } from '../scout/index.ts'
 import type { Track } from '../record/track.ts'
 import type { Shot } from '../record/index.ts'
-import type { Chain } from '../link/chains.ts'
+import type { Chain, LinkPair } from '../link/chains.ts'
 import type { TrackPair } from '../link/solve.ts'
 
 import { mapAsync, onSubmittedWorkDone } from '@banou/ponyfill/webgpu'
@@ -24,7 +24,7 @@ import { nextTask } from '../completion.ts'
 import { bind, caught, pipeline, storage, uniform } from '../device.ts'
 import { H, IDENTITY, LONGEST as SCOUT_LONGEST, MOST_MOVING, MOST_TRACKS, W } from '../host.ts'
 import { cardOn, matrixWords } from '../link/card.ts'
-import { chains, inverse, INVALID_MATRIX, REF, rigidOf, shareOf } from '../link/chains.ts'
+import { chains, inverse, INVALID_MATRIX, REF, rigidOf, shareOf, supportOf } from '../link/chains.ts'
 import { alignmentTimes } from '../link/measure.ts'
 import { estimateOf, identityTrack, keptOf, TRACKS } from '../link/solve.ts'
 import { tracksOn } from '../link/tracks.ts'
@@ -170,6 +170,21 @@ export const stationaryConflict = (
     const { proven, follows } = sides[1]!
     return proven >= IDENTITY * W * H && proven > follows
   })
+}
+
+/** A join can only take one of its inputs' picks per pair. Include every
+ * eligible rigid chain, even those that may fail their later motion checks. */
+export const canLead = (pairs: LinkPair[], chains: Chain<number>[], rigid: { support: number, rigid: boolean }[]) => {
+  if (rigid.some((r) => r.rigid && r.support >= IDENTITY)) return true
+  const picks = new Map<number, number>()
+  for (const [i, chain] of chains.entries()) {
+    if (!rigid[i]!.rigid || rigid[i]!.support < REF.SUPPORT) continue
+    for (const [q, k] of chain.picks) {
+      const prior = picks.get(q), support = pairs[q]!.supports
+      if (prior === undefined || support[k]! > support[prior]!) picks.set(q, k)
+    }
+  }
+  return supportOf(pairs, picks) >= IDENTITY
 }
 
 /** Preserve chain indices for the estimate. Only a rigid chain can need its regions.
@@ -653,9 +668,13 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
         longestGpu = Math.max(longestGpu, chainCard.stats.longestGpu)
         await held()
         t0 = performance.now()
-        if (!tapOn() && !rigid.some((r) => r.rigid && r.support >= REF.SUPPORT)) {
+        const eligible = rigid.some((r) => r.rigid && r.support >= REF.SUPPORT)
+        // A coarse solve must still distinguish no track from a weak one.
+        // Only the former can request a closer look on consecutive pictures.
+        if (!tapOn() && (!eligible || (local && stride === 1 && !canLead(linkPairs, ch.merged, rigid)))) {
           cost.tracks = Object.fromEntries(CARD.map((key) => [key, 0]))
           cost.tracksOps = {}
+          if (eligible) return out('under', `no moving track can reach ${100 * IDENTITY}% of the frame`)
           const still = identityTrack(trackPairs, count)
           const { order, reason } = orderOf([still], () => [])
           return out(stageOf(order, reason), reason, { tracks: [briefOf(still)] })

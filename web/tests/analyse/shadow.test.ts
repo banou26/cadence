@@ -8,12 +8,13 @@ import type { Kind } from '../../src/source/index.ts'
 import type { Scouted } from '../../src/scout/index.ts'
 import type { CadenceMode } from '../../src/stream/messages.ts'
 
-import { ANOTHER_KIND, cellWeights, F32_FRAME, fourthRead, gateShot, linkable, LONGEST, mayJoin, moveRegions, piecesOf, release, scoutCells, secondaryOf, shadowOn, stageOf, stationaryConflict } from '../../src/analyse/shadow.ts'
+import { ANOTHER_KIND, canLead, cellWeights, F32_FRAME, fourthRead, gateShot, linkable, LONGEST, mayJoin, moveRegions, piecesOf, release, scoutCells, secondaryOf, shadowOn, stageOf, stationaryConflict } from '../../src/analyse/shadow.ts'
 import { sharesPlan } from '../../src/gate/order.ts'
 import { storage } from '../../src/device.ts'
 import { attemptBytes, RANGE } from '../../src/gate/attempt.ts'
 import { callsOf } from '../../src/gate/drag.ts'
 import { H, W } from '../../src/host.ts'
+import { askTap, tapStop } from '../../src/stages.ts'
 import { instantsOf, nearest } from '../../src/record/timeline.ts'
 import { inputsOf } from '../../src/record/index.ts'
 import { displayChoice, selectShot } from '../../src/stream/selection.ts'
@@ -126,7 +127,7 @@ it('rejects a collapsed motion without losing the next shot or retaining its gri
   expect(r.made.filter((b) => !b.destroyed)).toEqual([])
 })
 
-it.for([['strong', 40000], ['weak', 2200]] as const)('keeps the grids of the search until the work that reads them has left (%s chains)', async ([strength, support]) => {
+it.for([['strong', 40000], ['weak', 2200], ['under', 20000], ['coarse', 20000], ['diagnostics', 20000], ['reference', 20000]] as const)('keeps the grids of the search until the work that reads them has left (%s chains)', async ([strength, support]) => {
   const r = recorder({ timestamps: true })
   Object.assign(r.device, { limits: { maxBufferSize: 1 << 26 } })
   // Every vote says that the region is there and moves, so that a chain takes its last step to the edge of the shot and
@@ -141,19 +142,25 @@ it.for([['strong', 40000], ['weak', 2200]] as const)('keeps the grids of the sea
     }
     return make(d)
   }
-  const shadow = await shadowOn(r.g, unread, () => undefined, { native: true, local: true })
-  const frames = Array.from({ length: 60 }, () => storage(r.g.device, 16))
+  const shadow = await shadowOn(r.g, unread, () => undefined, { native: true, local: strength !== 'reference' })
+  const stride = strength === 'coarse' ? 2 : 1
+  const frames = Array.from({ length: 59 * stride + 1 }, () => storage(r.g.device, 16))
   // Something moves over four pairs, and something else jumps once, long after it. Too weak, neither is ever solved.
   const shot = found(r, Array.from({ length: 59 }, (_, q) => q < 4 ? { support, matrix: [1, 0, 4, 0, 1, 0, 0, 0, 1] }
     : q === 40 ? { support: 2100, matrix: [1, 0, -30, 0, 1, 9, 0, 0, 1] } : undefined))
   const grids = shot.cells!.map((b) => (b as unknown as { id: number }).id)
   let weak: Awaited<ReturnType<typeof shadow.judge>> | undefined
   try {
-    const judged = shadow.judge(0, 59, 0, shot, undefined, { f16: frames, f32: frames })
+    if (strength === 'diagnostics') askTap({ type: 'diagnostic-stages', on: true }, () => {})
+    const judged = shadow.judge(0, 59 * stride, 0, { ...shot, n: frames.length, stride }, undefined, { f16: frames, f32: frames })
     // With a track the shadow goes on to its pictures.
     if (strength === 'strong') await expect(judged).rejects.toThrow('unexpected read')
-    else weak = await judged
+    else if (strength === 'coarse' || strength === 'diagnostics' || strength === 'reference') {
+      await judged
+      expect(r.made.some((x) => x.bytes === 8 * 960 * 540 * 4)).toBe(true)
+    } else weak = await judged
   } finally {
+    if (strength === 'diagnostics') tapStop()
     shadow.destroy()
     frames.forEach((f) => f.destroy())
   }
@@ -161,12 +168,30 @@ it.for([['strong', 40000], ['weak', 2200]] as const)('keeps the grids of the sea
   expect(r.stale).toEqual([])
   // Each submit asked the player first.
   if (weak) {
-    expect(weak).toMatchObject({ stage: 'none', paced: { paced: weak.paced.submits }, tracks: [{ model: 'identity' }] })
+    expect(weak.paced.paced).toBe(weak.paced.submits)
+    if (strength === 'under') expect(weak).toMatchObject({ stage: 'under', tracks: [], reason: expect.stringContaining('0.5%') })
+    else expect(weak).toMatchObject({ stage: 'none', tracks: [{ model: 'identity' }] })
     expect(r.made.filter((x) => x.bytes === 8 * 960 * 540 * 4)).toEqual([])
     expect(Object.keys(weak.cost!)).toEqual(['tracks', 'tracksOps', 'chains'])
     expect(weak.cost!.tracks).toEqual({ submits: 0, gpuMs: 0, waitMs: 0, readBytes: 0 })
     expect(weak.cost!.tracksOps).toEqual({})
   }
+})
+
+it('bounds joined support by one eligible pick per pair, keeping equality', () => {
+  const pairs = [0, 1, 2, 3].map(() => ({ matrices: [], supports: [NaN, 0.009, 0.01, 0.003, 0.02] }))
+  const chain = (q: number, k: number) => ({ picks: new Map([[q, k]]), states: new Map([[q, 'move' as const]]), regions: new Map<number, number>() })
+  const chains = [chain(0, 1), chain(0, 2), chain(1, 1), chain(2, 3), chain(3, 4)]
+  const rigid = [0.009, 0.01, 0.009, 0.003, 0.02].map((s, i) => ({ support: s / 4, rigid: i !== 4 }))
+  expect(canLead(pairs, chains, rigid)).toBe(false)
+  chains[2] = chain(1, 2)
+  rigid[2]!.support = 0.01 / 4
+  expect(canLead(pairs, chains, rigid)).toBe(true)
+  expect(canLead(pairs, [...chains].reverse(), [...rigid].reverse())).toBe(true)
+  rigid[2]!.rigid = false
+  expect(canLead(pairs, chains, rigid)).toBe(false)
+  rigid[4]!.rigid = true
+  expect(canLead(pairs, chains, rigid)).toBe(true)
 })
 
 it.for([false, true])('moves each region once for eligible chains, preserving their indices (local %s)', (local) => {

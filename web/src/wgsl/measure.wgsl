@@ -19,7 +19,7 @@ struct Call {
 struct Job { m0: vec4f, m1: vec4f, m2: vec4f, wOff: u32, wW: u32, wF: u32, aOff: u32, bOff: u32, p0: u32, p1: u32, p2: u32 }   // m0..m2: 9 entries, offset, inv, -; its maps' offsets in la, lb
 
 @group(0) @binding(0) var<uniform> call: Call;
-@group(0) @binding(1) var<storage, read> la: array<f32>;            // A at the level, w x h
+@group(0) @binding(1) var<storage, read> la: array<f32>;            // A at the level in listRows, its chosen samples in sums
 @group(0) @binding(2) var<storage, read> lb: array<f32>;            // B at the level
 @group(0) @binding(3) var<storage, read_write> chosen: array<u32>;  // the chosen points, flat indices
 @group(0) @binding(4) var<storage, read> jobs: array<Job>;
@@ -28,6 +28,10 @@ struct Job { m0: vec4f, m1: vec4f, m2: vec4f, wOff: u32, wW: u32, wF: u32, aOff:
 @group(0) @binding(7) var<storage, read_write> head: array<u32>;    // union, k, length
 @group(0) @binding(8) var<storage, read_write> marks: array<u32>;   // the union, a point
 @group(0) @binding(9) var<storage, read_write> rows: array<u32>;    // a row's count, then where it starts
+
+// The first picture stays fixed through the fit. Gather its luma in the same order
+// as the chosen points, once for each job. At full size these reads can be 31 pixels apart.
+@group(0) @binding(15) var<storage, read_write> samples: array<f32>;
 
 fn entryOf(j: Job, k: u32) -> f32 {
   if (k < 4u) { return j.m0[k]; }
@@ -145,7 +149,7 @@ fn sums(@builtin(workgroup_id) wg0: vec3u, @builtin(local_invocation_index) li: 
       let iy = prod((gy + 1.0) * 0.5, call.h1, z);
       let b = bicubic(job.bOff, ix, iy);
       let valid = s.x >= 0.0 && s.x <= call.w1 && s.y >= 0.0 && s.y <= call.h1;
-      let r = (b.x + job.m2.y) - la[job.aOff + p];
+      let r = (b.x + job.m2.y) - la[wg.y * 131072u + first + k];
       let q = prod(r, job.m2.z, z);
       let g = 1.0 + prod(q, q, z);
       cells[slotOf(k)] = vec4f(b.yz, div(select(0.0, weight, valid), prod(g, g, z)), r);
@@ -237,7 +241,11 @@ fn listRows(@builtin(global_invocation_id) g: vec3u) {
     if (marks[row + x] == 1u) {
       let p = y * call.w + x * call.cell;
       while (dest * k < rank + call.cell) {
-        chosen[dest] = p + (dest * k - rank);
+        let index = p + (dest * k - rank);
+        chosen[dest] = index;
+        for (var j = 0u; j < call.jobs; j++) {
+          samples[j * 131072u + dest] = la[jobs[j].aOff + index];
+        }
         dest++;
       }
       rank += call.cell;

@@ -195,17 +195,14 @@ it('refines the motions of many pairs in one call, each between pictures of its 
   const { r, tr, region, end } = await quick()
   const levels: number[] = [], sums: number[][] = []
   const make = r.device.createBindGroup
-  let label = ''
-  const labels = new Map(r.calls.flatMap((line) => {
-    const [, id, name] = /^createComputePipelineAsync (#\d+) (.+) layout #/.exec(line) ?? []
-    return id ? [[id, name!] as const] : []
-  }))
+  const first = new Map<GPUBuffer, number>()
   r.device.createBindGroup = (d) => {
-    label = labels.get(`#${(d as unknown as { pipeline?: { id: number } }).pipeline?.id}`) ?? label
     const at = (binding: number) => ([...d.entries].find((e) => e.binding === binding)?.resource as GPUBufferBinding | undefined)
     const [out, a, b] = [at(8), at(1), at(2)]
     if (out?.buffer === tr.align.pictures) levels.push(out.offset!)
-    if (a?.buffer === tr.align.pictures && b?.buffer === tr.align.pictures) sums.push([a.offset!, b.offset!])
+    const samples = at(15)
+    if (a?.buffer === tr.align.pictures && samples) first.set(samples.buffer, a.offset!)
+    if (a && b?.buffer === tr.align.pictures && at(14)) sums.push([first.get(a.buffer)!, b.offset!])
     return make(d)
   }
   const jobs = Array.from({ length: 17 }, (_, q) => ({ q, region, m: translation(q, 0) }))

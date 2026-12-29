@@ -115,6 +115,7 @@ const PLANTS: Record<string, { kernel: Kernel } & Plant> = {
   'measure-tail': { kernel: 'measure', file: 'measure.wgsl', from: '(head[2] + BLOCK - 1u) / BLOCK', to: 'head[2] / BLOCK' },
   'measure-last-block': { kernel: 'measure', file: 'measure.wgsl', from: 'let blocks = min(128u,', to: 'let blocks = min(127u,' },
   'measure-centre': { kernel: 'measure', file: 'measure.wgsl', from: 'dfMul(xy, cy)', to: 'dfMul(yx, cy)' },
+  'measure-samples': { kernel: 'measure', file: 'measure.wgsl', from: 'la[jobs[j].aOff + index]', to: 'la[jobs[0].aOff + index]' },
   'measure-short': { kernel: 'measure', file: 'measure.wgsl', from: 'let down = (count + across - 1u) / across;', to: 'let down = count / across;' },
   // (pin1, step 5) pairs.wgsl, identity.wgsl and interval.wgsl, and the twins in arithmetic.wgsl
   'quantile-prefix': { kernel: 'pairs', file: 'select.wgsl', from: 'paired && state[0].prefix == state[1].prefix', to: 'paired' },
@@ -200,6 +201,7 @@ onBoth('the pinned kernels\' words', (power) => {
     expect(r.words).toBeGreaterThan(LEAST[kernel])
     expect({ apart: r.apart, first: r.first }).toEqual({ apart: 0, first: [] })
     if (kernel === 'measure') {
+      expect(r.stages['sampled luma']).toMatchObject({ words: 2 * 131072, apart: 0 })
       expect(r.stages['projective similarity state']).toMatchObject({ words: 20, apart: 0 })
       expect(r.stages['full translation job']).toMatchObject({ words: 20, apart: 0 })
       expect(r.stages['last similarity state']).toMatchObject({ words: 20, apart: 0 })

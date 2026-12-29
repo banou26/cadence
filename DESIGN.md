@@ -1812,6 +1812,12 @@ For both alignment kernels, permute the eight columns within each
 eight-row group while storing point terms. Use the same permutation
 when reading them. Merge the 128 partial sums eight at a time, then
 four, then four, retaining the same ordered float32 additions.
+When listing points for track alignment, gather the first picture's
+float32 luma at each chosen point once per job. Use the same raster
+order and the job's own source offset. Every iteration reads those
+samples by rank and projects the second picture at its current fit.
+Only the sample storage can be reused by another chunk. Collect its
+values again from the new inputs.
 For each projected coordinate, division by exactly one may return
 the numerator directly above an absolute value of 1e-20. Keep the
 full division close to zero and for every other denominator.

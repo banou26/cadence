@@ -761,7 +761,9 @@ const measureWords = async (g: Gpu, plant?: Plant) => {
   const [open, add] = cut(additions, '    let t = cells[slotOf(k)];\n')
   const [prefix, place] = cut(before, 'fn placeOf(')
   if (place.split('quotientOf(').length !== 3) throw new Error('Expected two coordinate divisions in measure.wgsl')
-  const plain = prefix + place.replaceAll('quotientOf(', 'div(') + open + term + add.slice(add.indexOf('\n') + 1)
+  const direct = term.replace('la[wg.y * 131072u + first + k]', 'la[job.aOff + p]')
+  if (direct === term) throw new Error('Missing sampled luma in measure.wgsl')
+  const plain = prefix + place.replaceAll('quotientOf(', 'div(') + open + direct + add.slice(add.indexOf('\n') + 1)
   const [start, counted] = cut(code, '    let blocks = ')
   const fixed = start + `    for (var b = 0u; b < 128u; b++) {
       s = dfAdd(s, DF(partial[(j * 128u + b) * 20u + li], 0.0));
@@ -800,6 +802,30 @@ const measureWords = async (g: Gpu, plant?: Plant) => {
   try {
     const a = keep(storage(device, la)), b = keep(storage(device, lb))
     const weights = keep(storage(device, Float32Array.from({ length: 240 * 135 }, () => next() % 5 === 0 ? 0 : f32((next() % 1000) / 1000))))
+    // The list and the first-picture reads use distinct source offsets. Include the final partial block.
+    const gather = await pipeline(device, 'measure samples', code, {}, 'listRows')
+    const count = Math.ceil(n / 7), length = 131072
+    const rows = new Uint32Array(34 * h)
+    for (let y = 0; y < h; y++) {
+      rows[33 * h + y] = w * y
+      for (let j = 0; j < 16; j++) rows[h * 16 + y * 16 + j] = w * j / 16
+    }
+    const grid = new Uint32Array(16)
+    grid.set([w, h, 0, 2])
+    grid.set([4, w / 4], 12)
+    const planes = new Float32Array(2 * n), offsets = new Uint32Array(40)
+    planes.set(la)
+    planes.set(lb, n)
+    offsets[15] = n
+    const selected = keep(storage(device, count * 4)), gathered = keep(storage(device, 2 * length * 4))
+    run(device, [[gather, [keep(uniform(device, grid)), keep(storage(device, planes)), undefined, selected, keep(storage(device, offsets)),
+      undefined, undefined, keep(storage(device, Uint32Array.of(n, 7, count, 0))), keep(storage(device, new Uint32Array(n / 16).fill(1))),
+      keep(storage(device, rows)), undefined, undefined, undefined, undefined, undefined, gathered], Math.ceil(h * 16 / 64)]])
+    const indices = Uint32Array.from({ length: count }, (_, k) => k * 7)
+    compare(out, 'sample indices', await readAll(device, selected, count * 4), indices)
+    const expected = new Float32Array(2 * length)
+    indices.forEach((p, i) => { expected[i] = lb[p]!; expected[length + i] = la[p]! })
+    compare(out, 'sampled luma', await readAll(device, gathered, expected.byteLength), expected)
     const part = keep(uniform(device, new Uint32Array(4))), loss = keep(uniform(device, Float32Array.of(120, 0, 0, 0)))
     const c = [w / 2, 0, (w - 1) / 2, 0, w / 2, (h - 1) / 2, 0, 0, 1]
     const constants = keep(storage(device, Float32Array.of(...matrixWords(c), ...matrixWords(inverse(c)), ...dfWords(1e-6), ...dfWords(1e-12), w / 2)))
@@ -808,6 +834,7 @@ const measureWords = async (g: Gpu, plant?: Plant) => {
       const job = new DataView(new ArrayBuffer(80))
       ;[...m, 0.001, 90].forEach((v, i) => job.setFloat32(4 * i, v, true))
       ;[0, 240, 4].forEach((v, i) => job.setUint32(48 + 4 * i, v, true))
+      const compact = keep(storage(device, Float32Array.from(list.length ? list : [0], (p) => la[p]!)))
       const jobs = keep(storage(device, new Uint8Array(job.buffer)))
       const chosen = keep(storage(device, Uint32Array.from(list.length ? list : [0]))), head = keep(storage(device, Uint32Array.of(list.length, 1, list.length, 0)))
       for (const model of [0, 1]) {
@@ -816,7 +843,7 @@ const measureWords = async (g: Gpu, plant?: Plant) => {
         ;[(w - 1) / 2, (h - 1) / 2, 2 / w, 0, 1 / (w - 1), 1 / (h - 1), w - 1, h - 1].forEach((v, i) => call.setFloat32(16 + 4 * i, v, true))
         const u = keep(uniform(device, new Uint8Array(call.buffer)))
         const sums = pipes.map(() => keep(storage(device, 128 * 20 * 4)))
-        run(device, pipes.map((pipe, i): Dispatch => [pipe, [u, a, b, chosen, jobs, weights, sums[i], head, undefined, undefined, undefined, undefined, undefined, undefined, part], 128]))
+        run(device, pipes.map((pipe, i): Dispatch => [pipe, [u, i ? a : compact, b, chosen, jobs, weights, sums[i], head, undefined, undefined, undefined, undefined, undefined, undefined, part], 128]))
         const want = new Float32Array(await readAll(device, sums[1]!, 128 * 20 * 4))
         if (want.some((v) => v !== 0) !== list.length > 0) throw new Error(`${name}: the plain sums are not those of ${list.length} points`)
         const label = `${name} ${model ? 'similarity' : 'translation'}`

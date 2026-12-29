@@ -14062,3 +14062,19 @@ picture reduced the elapsed time of 30 poses from 79 to 66 ms at
 eight bits and 88 to 71 ms at ten bits. The first picture of a pair
 typically came 0.1 to 0.6 ms later. All 72 image hashes matched,
 including at the boundary between the two readers.
+
+## Compact luma for alignment, 29 December 2026
+
+An alignment reads the first picture at fixed points, often 31 pixels
+apart at 1080p. Gather those values in the same dispatch that lists the
+points. Use up to eight separate sets of 131072 float32 values (4 MiB
+per alignment engine). The second picture's sampling still changes
+at every iteration.
+
+Replay 27 measured point distributions on the Radeon 890M, eleven
+pairs each. Include the gathering cost. GPU time fell in 296 of 297
+trials and elapsed in 285, with median savings of 28.7% and 18.2%.
+All 1590 matrices and 1425920 sampled words matched. The independent
+calculation of 388202 words agreed in Chromium 159, WebKit 26.5 and
+Firefox 153 on the M6. The desktop passed the 102 full track checks
+and eight combined step checks.

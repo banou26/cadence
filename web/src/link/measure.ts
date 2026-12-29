@@ -211,6 +211,7 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
   const { device } = g
   const pipes = await alignPipes(device)
   const chosen = storage(device, 131072 * 4)
+  const samples = storage(device, MOST * 131072 * 4)
   const partial = storage(device, MOST * 128 * 20 * 4)
   const head = storage(device, 16)
   const marks = storage(device, 1920 * 1080 * 4)
@@ -383,14 +384,15 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
         run(pass, pipes.rowCounts, [c.u, undefined, undefined, undefined, undefined, undefined, undefined, undefined, marks, rows], Math.ceil(level.h * 16 / 64), 1, c.prep, 0)
         run(pass, pipes.rowScan, [c.u, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, rows], Math.ceil(level.h / 64), 1, c.prep, 1)
         run(pass, pipes.scan, [c.u, undefined, undefined, undefined, undefined, undefined, undefined, head, undefined, rows], 1, 1, c.prep, 2)
-        run(pass, pipes.listRows, [c.u, undefined, undefined, chosen, undefined, undefined, undefined, head, marks, rows], Math.ceil(level.h * 16 / 64), 1, c.prep, 3)
+        run(pass, pipes.listRows, [c.u, c.maps.a, undefined, chosen, c.slot, undefined, undefined, head, marks, rows,
+          undefined, undefined, undefined, undefined, undefined, samples], Math.ceil(level.h * 16 / 64))
       } else if (j >= 0) {
         // in pieces: the quarters of this job that follow each other, the last piece with points and the empty rest at once
         const [width, height] = pieces ? [Math.min(4 - j % 4, these.length - i), 1] as const : sumGrid(c.jobs.length, j, these.length - i)
         const from = 32 * (j % 4), to = from + 32 * width
         for (let at = from; at < to;) {
           const n = pieces && at + piece < filled ? Math.min(piece, to - at) : to - at
-          run(pass, pipes.sums, [c.u, c.maps.a, c.maps.b, chosen, c.slot, c.weights, partial, head, undefined, undefined, undefined, undefined, undefined, undefined, startAt(j >> 2, at)], n, height, c.sums, (j >> 2) * 128 + at)
+          run(pass, pipes.sums, [c.u, samples, c.maps.b, chosen, c.slot, c.weights, partial, head, undefined, undefined, undefined, undefined, undefined, undefined, startAt(j >> 2, at)], n, height, c.sums, (j >> 2) * 128 + at)
           at += n
         }
         i += width * height - 1
@@ -591,7 +593,7 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
     return { fits: () => packer.packs() && flight.fits([], { n: 2, sum }), took: (ms: number) => flight.landed([{ n: 2, sum }], [ms]) }
   }
   const destroy = () => {
-    for (const b of [chosen, partial, head, marks, rows, jobsBuf, stateBuf, wmaps, arena, resolved, staging]) b?.destroy()
+    for (const b of [chosen, samples, partial, head, marks, rows, jobsBuf, stateBuf, wmaps, arena, resolved, staging]) b?.destroy()
     for (const u of starts.values()) u.destroy()
     for (const { consts, nexts, layouts } of schedules.values()) {
       consts.destroy()

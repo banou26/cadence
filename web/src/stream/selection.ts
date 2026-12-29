@@ -56,9 +56,14 @@ const judged = ({ frames: [a, b], first, outputs, step }: Shot, offset: number, 
 /** Rejudge the movie's even poses with the reversals measured at those same instants. */
 const halved = (entry: Checked, offset: number): Checked | undefined => {
   const m = entry.moved ?? entry.tried
-  if (!takesFiner(entry.step) || m?.readings?.outputs.length !== entry.outputs || !m.readings.changes60 || m.readings.faults) return
+  if (!takesFiner(entry.step) || m?.readings?.outputs.length !== entry.outputs || !m.readings.changes60) return
+  const { outputs, changes60, faults } = m.readings
+  // Only a graphic hold on a whole drawing can coexist with verified changes60.
+  if (faults?.some(([k]) => outputs[k]?.[0] !== 0)) return
   const half = thinned(entry, STEP)
-  const attempt = { ...m, readings: { ...m.readings, changes: m.readings.changes60, outputs: m.readings.outputs.filter((_, k) => (entry.first + k) % 2 === 0) } }
+  const even = (k: number) => (entry.first + k) % 2 === 0
+  const attempt = { ...m, readings: { ...m.readings, changes: changes60, outputs: outputs.filter((_, k) => even(k)),
+    faults: faults?.filter(([k]) => even(k)).map(([k, why]) => [(entry.first + k) / 2 - half.first, why] as const) } }
   const { verdict, why, held } = judged(half, offset, attempt, AUTO)
   return { ...half, verdict, why, moved: { ...attempt, held }, tried: attempt }
 }

@@ -331,7 +331,7 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
     /** the card's submit (from 1) before which `due` turns false, or wanted does; the card throws */
     dueUntil?: number, wantedUntil?: number, cardThrows?: boolean, inTime?: boolean
     /** (the review of 8b) the call output whose dragged pair the card does not give back */
-    noPair?: number, edge?: boolean, refuse?: boolean, submitMs?: number, fast?: boolean
+    noPair?: number, extraPair?: number, doubtAt?: number, edge?: boolean, refuse?: boolean, submitMs?: number, fast?: boolean
     /** the blocks near a graphic to keep in place */
     zone?: Uint32Array
     /** from how many px on a held drawing that is carried counts */
@@ -381,11 +381,12 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
           for (const j of taken) for (const m of [j.plan.n, ...j.plan.candidates.map((c) => c.m)]) e.layerOf(m)
           stats.batches++
           return taken.map((j) => ({
-            ...ZERO, apart: 2e5, ...((measured.includes(j.k!) || opts?.standardCalls?.has(j.k!)) && j.k !== o.noPair && {
+            ...ZERO, apart: 2e5, ...((j.k === o.extraPair || measured.includes(j.k!) || opts?.standardCalls?.has(j.k!)) && j.k !== o.noPair && {
               drag: [0, o.fast ? 7 + j.k! : 7] as const,
             }),
             ...(o.edge && j.k === 0 && { bare: [16, 24, 15] as const }),
             ...(o.edge && j.k === 4 && { pieces: [{ m: 3, side: 0, start: 64, depth: 16, mismatch: 5, reading: 2, searched: true }] }),
+            ...(o.doubtAt === j.k && { doubtMost: 17 }),
             ...(o.refuse && { badMost: 120 }),
           }))
         }
@@ -509,6 +510,22 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
     expect(missing.g.entry!.moved!.readings!.faults?.[0]?.[0]).toBe(4)
     expect(missing.g.entry!.moved!.readings!.changes60).toBeUndefined()
     expect(missing.alive).toEqual([])
+  })
+
+  it('keeps both reversal grids for a graphic hold alone and withholds the slower one after any pair fault', async () => {
+    const settings = { fast: true, doubtAt: 20, zone: new Uint32Array(256).fill(1) }
+    const { g, alive } = await run(settings)
+    const readings = g.entry!.moved!.readings!
+    expect(alive).toEqual([])
+    expect(readings.faults).toEqual([[20, expect.stringContaining('whole instant')]])
+    expect(readings.changes60).toEqual(calls.map((k) => [nearest(instants[k - 1]!, COUNT), 7 + 2 * k, 0]))
+    for (const fault of [{ noPair: 4 }, { noPair: 8 }, { noPair: 13 }, { extraPair: 9 }, { extraPair: 20 }]) {
+      const bad = await run({ ...settings, ...fault })
+      const measured = bad.g.entry!.moved!.readings!
+      expect(measured.faults?.some(([, why]) => why.includes('pair'))).toBe(true)
+      expect(measured.changes60).toBeUndefined()
+      expect(bad.alive).toEqual([])
+    }
   })
 
   it('the tab keeps the judged counts, edges and changes, then switches without analysing the shot again', async () => {

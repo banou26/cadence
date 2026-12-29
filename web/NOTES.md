@@ -15976,3 +15976,13 @@ stays eligible if the other section already failed at 61 of 120.
 Keep and a custom policy keeping every check still honor a join
 hold without treating it as a missing measurement. A genuine failed
 pair in that same position still refuses the section under Keep.
+
+## Preserving a completed 60 fps check, 30 December 2026
+
+The first two-grid build (cb5c81f0) discarded all 60 fps reversal
+readings when a stationary graphic needed an original picture at
+one whole instant on the 120 grid. That instant cannot close a
+reversal on either grid. Preserve the completed checks across the
+slowdown and map the hold by its absolute movie time. Tests cover
+both starting phases, both slower rates, a missing or unexpected
+pair and an unexpected pair coincident with the graphic hold.

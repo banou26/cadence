@@ -2907,8 +2907,11 @@ A 120 check requires an estimate that leaves time for a following 168-frame
 pan while playing. Reserve a third more time for the picture checks.
 Otherwise use 60 checks for this shot. If only the finer checks refuse
 a shot, judge the 60 subset with the measured changes of drawing.
-A missing 60-grid reversal cannot authorize that fallback. A 60 check
-can supply 60 for a request of 120 or 30 for a request of 40.
+A missing or unexpected reversal pair on either grid cannot authorize
+that fallback. A held whole drawing where a graphic could not stay in place
+does not invalidate completed reversals. Keep its reason only on grids
+that include its absolute movie instant, at that grid's local index.
+A 60 check can supply 60 for a request of 120 or 30 for a request of 40.
 After choosing a coarser grid, check the specific retained readings
 again. Keep every existing hold at a retained instant, including the
 holds of a join. These required holds are distinct from missing readings.

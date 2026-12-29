@@ -186,6 +186,41 @@ it.for([
   }
 })
 
+it.for([3, 4])('keeps whole drawing holds at the same movie instants on the 60 and 30 grids after seek %i', (offset) => {
+  const fine = attempt([], offset, false, stepAt(120)), m = fine.moved!, readings = m.readings!
+  const times = instantsOf(11 + offset, fine.first, fine.outputs, fine.step)
+  const held = times.flatMap((t, k) => Number.isInteger(t) && t >= 2 && t < 6 ? [{ k, t, why: `graphic at ${t}` }] : [])
+  m.held = held
+  m.zone = new Uint32Array([1])
+  readings.faults = held.map(({ k, why }) => [k, why])
+  const refused: Shot = { ...fine, verdict: 'repeat', moved: undefined, tried: { ...m, readings } }
+  const fallback = selectShot(refused, offset, 'auto')!
+  expect(fallback?.step).toEqual(stepAt(60))
+  expect(selectShot(fine, offset, 'strict')).toBeUndefined()
+  for (const rate of [60, 30] as const) {
+    const step = stepAt(rate), { first } = outputsIn(11 + offset, 30 + offset, 48 + offset, step)
+    const want = held.flatMap(({ t, why }) => {
+      const k = (11 + offset + t) * 5 / step[0] - first
+      return Number.isInteger(k) ? [{ k, t, why }] : []
+    })
+    expect(want).toHaveLength(rate === 60 ? 2 : 1)
+    expect(displayChoice(fallback, refused, offset, 'auto', step).shot?.moved?.held).toEqual(want)
+    for (const mode of ['auto', 'keep', {}] as const) {
+      const all = selectShot(fine, offset, mode)!
+      expect(displayChoice(all, fine, offset, mode, step).shot?.moved?.held).toEqual(want)
+    }
+  }
+  const original = readings.faults
+  for (const parity of [0, 1]) {
+    const k = times.findIndex((t, i) => !Number.isInteger(t) && (fine.first + i) % 2 === parity)
+    readings.faults = [...original, [k, 'bad pair']]
+    expect(selectShot(refused, offset, 'auto')).toBeUndefined()
+  }
+  readings.faults = original
+  delete readings.changes60
+  expect(selectShot(refused, offset, 'auto')).toBeUndefined()
+})
+
 it('requires the reversal at the opening of the 60 grid when falling back from 120', () => {
   const step = stepAt(120)
   const times = instantsOf(0, 0, 20, step)

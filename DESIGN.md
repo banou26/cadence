@@ -2618,6 +2618,13 @@ A pan already being drawn keeps the same conversion. The scanner, the checks and
 source pixels always use the unmodified reference conversion.
 
 For zooms the browser computes the eight normalized Lanczos weights as cubics in 1,024 intervals.
+Each 16 by 16 group shares a 25 by 25 tile of the prepared drawing.
+Place it around the first output's projected source position. All
+lanes load samples, even on the last partial group. Use the tile
+only if the pixel's entire eight by eight footprint fits. Otherwise
+read that footprint directly from the prepared drawing. Clamp at
+the image edges on both paths. Pair horizontal taps four apart,
+then the even and odd pairs, and add the rows in order.
 Their coefficients are generated once from the filter alone. Reduce the sinc arguments about the
 nearest integer and evaluate through degree 20 in a fixed order so different implementations of
 sine cannot change the uploaded bytes. Translations still use the direct weights.

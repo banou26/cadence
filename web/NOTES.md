@@ -14829,3 +14829,27 @@ Two saved scenes on the Radeon and four on the desktop matched
 all output readings. Comparing separate lighting against the
 combined pass, including partial workgroups and the last colour
 of a tile, matched in Chromium, WebKit and Firefox on the M6.
+
+## Sharing samples on zooms, 29 December 2026
+
+A 16 by 16 workgroup reading eight by eight samples per pixel can
+issue 16384 reads. Share the input in a 25 by 25 tile (10000 bytes
+at a stride of 16), then evaluate the paired horizontal taps with
+fixed indices. Keep the direct path for any pixel whose actual
+rounded footprint needs samples outside that tile. On a 29 by 21
+image four groups made 2500 calls to the picture reader instead of
+38976. When two columns missed the tile it took 5188. Both matched
+the direct filter to the bit on the M6 in Chromium, WebKit and
+Firefox. The guard compares all four channels of every output.
+
+For six transforms from an almost integral shift to a large
+rotation, the M6 matched 304048008 words over six sizes from 7 by 8
+to 3840 by 2160. Replacing one weight changed 29308856 words at
+1080p. Among five timed transforms in Chromium 159 there, the
+median of per-transform GPU time ratios was 0.640 (110 of 110
+faster). The RTX 5090 gave 0.929 (83 of 140). The Radeon 890M
+varied between 1.018 (47 of 100) and 0.924 (105 of 160) in two
+comparisons. The smallest scale changes were sometimes slower.
+Unrolling alone helped the M6 but gave no clear improvement on
+the other two cards. Testing tile membership inside the inner
+loop was much slower than selecting the filter once per pixel.

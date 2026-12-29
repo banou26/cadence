@@ -6,6 +6,10 @@ import { WEIGHTS } from '../src/analyse/cuts.ts'
 import { CALL_WORDS, GROUP, R, RECORD, STRIDE, TEXTURED, TEXTURED_PIXELS, TILE } from '../src/gate/drag.ts'
 import { holdsShader } from '../src/gate/evidence.ts'
 import { identityRecord } from '../src/gate/holds.ts'
+import { moveOf } from '../src/render/host.ts'
+import { writeMove } from '../src/render/index.ts'
+import { renderShader } from '../src/render/shaders.ts'
+import { zoomWeights } from '../src/render/weights.ts'
 import * as P from './pinned-model.ts'
 import { matrixWords } from '../src/link/card.ts'
 import { inverse } from '../src/link/chains.ts'
@@ -1587,6 +1591,46 @@ export const kernelReads = async (power: Power) => {
       run(device, [[await pipeline(device, `kernel reads ${entry}`, code, constants, entry), all, x, y]])
       return new Uint32Array(await readAll(device, tallied, 4))[0]! / points
     }
+    const zoomReads = async () => {
+      const width = 29, height = 21, size = 4 * width * height
+      const next = generator(20261229)
+      const input = keep(storage(device, Float32Array.from({ length: size }, () => drawn(next, -12, -2))))
+      const output = keep(storage(device, size * 4))
+      const weights = zoomWeights(), table = new Float32Array(256 + weights.length)
+      table.set(weights, 256)
+      const fields: Dispatch[1] = []
+      fields[1] = keep(storage(device, table))
+      fields[5] = input
+      fields[6] = output
+      const dimensions = { W: width, H: height }
+      const direct = await pipeline(device, 'direct zoom', renderShader + `
+@compute @workgroup_size(16, 16)
+fn directCheck(@builtin(global_invocation_id) g: vec3u) {
+  if (g.x >= W || g.y >= H) { return; }
+  let q = kernelOf(plan.lead, i32(g.x), i32(g.y));
+  var acc = vec3f(0.0);
+  for (var k = 0; k < 8; k++) {
+    var v: array<vec3f, 8>;
+    for (var j = 0; j < 8; j++) { v[j] = prod3(pic(q.bx + j - 3, q.by + k - 3), q.wx[j], plan.zero); }
+    acc = sum3(acc, prod3(sum8(v, plan.zero), q.wy[k], plan.zero), plan.zero);
+  }
+  dst[g.y * W + g.x] = vec4f(acc, 0.0);
+}`, dimensions, 'directCheck')
+      const results = []
+      for (const scale of [1.01, 1.25]) {
+        const data = new ArrayBuffer(16384)
+        writeMove(new Uint32Array(data), new Float32Array(data), new Int32Array(data), 8,
+          moveOf([scale, 0, 0.0625, 0, 1, -0.375, 0, 0, 1]))
+        fields[3] = keep(storage(device, new Uint32Array(data)))
+        run(device, [[direct, fields, 2, 2]])
+        const want = new Uint32Array(await readAll(device, output, size * 4))
+        device.queue.writeBuffer(output, 0, new Uint32Array(size))
+        const reads = await count(counting(renderShader, [], 'pic'), 'zoom', fields, 1, 2, 2, dimensions)
+        const got = new Uint32Array(await readAll(device, output, size * 4))
+        results.push({ reads, different: want.filter((v, i) => v !== got[i]).length, active: want.some(v => v > 0) })
+      }
+      return results
+    }
     const shiftReads = async () => {
       // Equal colours make the lead residual zero. Only the shared 23 by 23 input needs the neighbour.
       const image = device.createTexture({ size: [W, H, 1], format: 'rgba16uint', usage: GPUTextureUsage.TEXTURE_BINDING })
@@ -1651,7 +1695,8 @@ export const kernelReads = async (power: Power) => {
       const textureTiles = [0, 1, 2].map(i => marks[i * RECORD + R.count])
       const small = await count(cuts, 'smallFull', [none, keep(storage(device, 194400 * 4)), undefined, undefined, keep(storage(device, 1920 * 1080 * 8))], 480 * 270, 15, 17)
       const offered = [none, undefined, undefined, undefined, undefined, undefined, undefined, map, keep(storage(device, 456 * 4))]
-      return { interval, highpass, small, tops, texture, textureTiles, shift: await shiftReads(), peaks: await count(cuts, 'peaks', offered, 240 * 135, 1, 1), four: await tiles(135, 960, 4), one: await tiles(270, 480, 1),
+      return { interval, highpass, small, tops, texture, textureTiles, shift: await shiftReads(), zoom: await zoomReads(),
+        peaks: await count(cuts, 'peaks', offered, 240 * 135, 1, 1), four: await tiles(135, 960, 4), one: await tiles(270, 480, 1),
         apart: await carried([1.01, 0, -0.4, 0, 1.01, 0.3, 0, 0, 1]), turned: await carried([1, 0.01, -0.4, -0.01, 1, 0.3, 0, 0, 1]), uncaptured: [...g.uncaptured] }
     } finally {
       for (const b of made) b.destroy()

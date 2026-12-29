@@ -240,10 +240,9 @@ fn general(layer: u32, m: Move, x: i32, y: i32) -> vec3f {
   return acc;
 }
 
-// the same of P (src), the same sums in the same order
-fn generalP(m: Move, x: i32, y: i32) -> vec3f {
+// The full read from P for a footprint that extends outside the shared tile.
+fn generalP(q: Kernel) -> vec3f {
   let z = plan.zero;
-  let q = kernelOf(m, x, y);
   var acc = vec3f(0.0);
   for (var k = 0; k < 8; k++) {
     var v: array<vec3f, 8>;
@@ -253,11 +252,39 @@ fn generalP(m: Move, x: i32, y: i32) -> vec3f {
   return acc;
 }
 
-// the lead's move of a zoom: moved(x, y) from P
+// A translation needs 23 samples per axis. Allow another pixel on
+// either side for changes in scale and rotation across the workgroup.
+var<workgroup> zoomTile: array<vec3f, 625>;
+
 @compute @workgroup_size(16, 16)
-fn zoom(@builtin(global_invocation_id) g: vec3u) {
+fn zoom(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_index) l: u32, @builtin(workgroup_id) w: vec3u) {
+  let point = vec2i(w.xy * 16u);
+  let base = point + vec2i(floor(projected(plan.lead, point.x, point.y).xz)) - vec2i(4);
+  for (var i = l; i < 625u; i += 256u) {
+    zoomTile[i] = pic(base.x + i32(i % 25u), base.y + i32(i / 25u));
+  }
+  workgroupBarrier();
   if (g.x >= W || g.y >= H) { return; }
-  dst[g.y * W + g.x] = vec4f(generalP(plan.lead, i32(g.x), i32(g.y)), 0.0);
+  let q = kernelOf(plan.lead, i32(g.x), i32(g.y));
+  let pos = vec2i(q.bx - 3, q.by - 3) - base;
+  let index = g.y * W + g.x;
+  if (any(pos < vec2i(0)) || any(pos > vec2i(17))) {
+    dst[index] = vec4f(generalP(q), 0.0);
+    return;
+  }
+  // Give the compiler constant weight indices. Keep sum8's exact pairing.
+  let z = plan.zero;
+  var acc = vec3f(0.0);
+  for (var k = 0; k < 8; k++) {
+    let i = u32((pos.y + k) * 25 + pos.x);
+    let s0 = sum3(prod3(zoomTile[i], q.wx[0], z), prod3(zoomTile[i + 4u], q.wx[4], z), z);
+    let s1 = sum3(prod3(zoomTile[i + 1u], q.wx[1], z), prod3(zoomTile[i + 5u], q.wx[5], z), z);
+    let s2 = sum3(prod3(zoomTile[i + 2u], q.wx[2], z), prod3(zoomTile[i + 6u], q.wx[6], z), z);
+    let s3 = sum3(prod3(zoomTile[i + 3u], q.wx[3], z), prod3(zoomTile[i + 7u], q.wx[7], z), z);
+    let v = sum3(sum3(s0, s2, z), sum3(s1, s3, z), z);
+    acc = sum3(acc, prod3(v, q.wy[k], z), z);
+  }
+  dst[index] = vec4f(acc, 0.0);
 }
 
 // a frame moved to the instant at one pixel, from the store: rows first, then columns, as the whole frame's passes

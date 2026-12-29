@@ -311,6 +311,11 @@ onBoth('the pinned kernels\' words', (power) => {
     expect(r.textureTiles).toEqual([0, 0xffffffff, 0])
     expect(r.texture).toBe((64 + 256 + 256) * 256 / 4)
     expect(r.shift).toEqual({ reads: 23 * 23, rows: 16, samples: 16 * 16 })
+    // Four workgroups, including the two partial axes. At scale 1.25 two columns need full reads.
+    expect(r.zoom).toEqual([
+      { reads: 4 * 25 * 25, different: 0, active: true },
+      { reads: 4 * 25 * 25 + 2 * 21 * 64, different: 0, active: true },
+    ])
     // sixteen places for the rows and columns of 256 cells
     expect(r.apart).toBe(135 * 16 / 32400)
     expect(r.turned).toBe(135 * 256 / 32400)

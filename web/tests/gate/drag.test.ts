@@ -6,7 +6,7 @@ import type { Plan } from '../../src/render/host.ts'
 import type { Size } from '../../src/source/size.ts'
 import type { Image } from './drag-model.ts'
 
-import { batchOf, BLOCK_DONE, callWordsAt, DETAIL, DONE, DRAG_FIRST, estOf, gateOn, nextSubmit, RESULT_WORDS, RESULTS, spanOf, unitsOf } from '../../src/gate/card.ts'
+import { batchOf, BLOCK_DONE, callWordsAt, DETAIL, DONE, DRAG_FIRST, estOf, gateOn, learn, nextSubmit, RESULT_WORDS, RESULTS, spanOf, unitsOf } from '../../src/gate/card.ts'
 import { CALL_PASSES, CALL_RAN, callsOf, closes, DETAIL_ROWS, DRAGGED_AT, GROUP, gridOf, JUDGED_AT, PEAK, R, RECORD, slotOf, sourceBand, STRIDE, TEXTURED_PIXELS, TEXTURE_AT, TILE, TILE_COLS, TILE_ROWS, TILES } from '../../src/gate/drag.ts'
 import { AIM, CAP, FIRST } from '../../src/gate/submits.ts'
 import { STEP } from '../../src/pace.ts'
@@ -347,6 +347,18 @@ describe('the card\'s calls on a made-up device', () => {
     await expect(c.batch([job(5, 0), job(5, 2)])).rejects.toThrow('their places in a row')
     // output 2 first: the card does not know outputs 0 and 1, so cannot say whether a call closes there
     await expect(c.batch([job(5, 2)])).rejects.toThrow('output 2\'s dragged motions need output 0\'s detail, which is not on the card')
+  })
+
+  it.for([[0.6, 0, 8], [STEP, 0.4, 64]] as const)('selects peaks using full tile rows only, %j', async ([whole, rest, groups]) => {
+    const costs = fast()
+    delete costs.drag
+    for (const [n, ms] of [[GROUP, whole], [8, rest], [8, rest]] as const) learn(costs, 'drag', n, ms)
+    const { c, words, peaks } = await card(costs, true)
+    fill(words, [false, false, false, false], 1)
+    words[callWordsAt(0) + TEXTURE_AT] = TILES
+    for (let k = 0; k < 4; k++) words[k * RESULT_WORDS + DONE + 3] = 0
+    await c.batch(FOUR())
+    expect(peaks).toEqual(Array(TILES / GROUP).fill(GROUP * groups))
   })
 
   it.for([

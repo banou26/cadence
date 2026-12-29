@@ -1456,7 +1456,8 @@ qualifying winner, including a tie at the origin. Lower entries can
 use a height of -1 and index zero. Diagnostic records still keep all
 three original peaks. If a complete row of 14 tiles typically takes
 at most two GPU clock steps, keep the dense peak pass for live checks
-as well. Both live paths still omit untextured tiles and unneeded
+as well. Use only actual full rows from the recent measurements for
+this decision. Extrapolated partial rows can still guide scheduling. Both live paths still omit untextured tiles and unneeded
 second correlations.
 
 After the peak merge, the second live inverse needs only a maximum

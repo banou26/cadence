@@ -22,7 +22,7 @@ import { AUTO_CARRY, leadReading } from '../src/gate/holds.ts'
 import { curveOf } from '../src/record/track.ts'
 import { instantsOf, nearest, stepOf } from '../src/record/timeline.ts'
 import { MADE_UP, madeUpAt, madeUpTrack, TWO, twoAt, twoTracks } from '../tests/gate/made-up.ts'
-import { DETAIL_ROWS, PEAK, RECORD, TEXTURED_PIXELS, TILES } from '../src/gate/drag.ts'
+import { DETAIL_ROWS, PEAK, R, RECORD, TEXTURED_PIXELS, TILES } from '../src/gate/drag.ts'
 import { compareCall, GOLDEN_TILE } from '../tests/gate/drag-compare.ts'
 import { parseShot } from './record.ts'
 import { windowMost } from './windows.ts'
@@ -710,7 +710,8 @@ export const mixedTiles = async (power: Power, kind: 'mixed' | 'continuous' | 'r
   }
   const full = await run(false), live = await run(true)
   const values = new Float32Array(full.words.buffer)
-  let omitted = 0, errors = 0, noPeak = 0
+  const liveValues = new Float32Array(live.words.buffer)
+  let omitted = 0, errors = 0, noPeak = 0, discarded = 0
   for (let at = 0; at < full.words.length; at += RECORD) {
     const possible = [0, 1, 2].some((p) => full.words[at + 21 + p] !== 0 && values[at + p]! >= Math.fround(PEAK))
     const skipped = live.words[at + 20] === 0xffffffff
@@ -719,16 +720,28 @@ export const mixedTiles = async (power: Power, kind: 'mixed' | 'continuous' | 'r
     if (skipped === (textured && possible)) errors++
     if (!textured) continue
     if (skipped) noPeak++
-    for (let i = 0; i < RECORD; i++) {
-      if (skipped && i >= 3 && i < 21) continue
-      if (full.words[at + i] !== live.words[at + i]) errors++
+    // Only a sub-threshold rank may become the sparse sentinel. The origin
+    // and every decision bit still have to agree, even on the threshold.
+    for (let rank = 0; rank < 3; rank++) {
+      const unused = values[at + rank]! < Math.fround(PEAK) && liveValues[at + rank] === -1 &&
+        live.words[at + R.index + rank] === 0
+      if (unused) discarded++
+      for (const field of [R.tops, R.there, R.x, R.y, R.judged, R.dragged, R.index]) {
+        if (skipped && field !== R.tops && field !== R.index) continue
+        if (unused && (field < R.judged || field === R.index)) continue
+        const i = at + field + rank
+        if (full.words[i] !== live.words[i]) errors++
+      }
+    }
+    if (!skipped) for (let i = at + R.textured; i < at + R.index; i++) {
+      if (full.words[i] !== live.words[i]) errors++
     }
   }
   const edge = [0, 3].map((tile) => {
     const at = tile * RECORD
     return { count: values[at + 20], peak: values[at], skipped: live.words[at + 20] === 0xffffffff }
   })
-  return { full: full.rows, live: live.rows, errors, omitted, noPeak, edge, grids: [full.grids, live.grids], uncaptured: g.uncaptured }
+  return { full: full.rows, live: live.rows, errors, omitted, noPeak, discarded, edge, grids: [full.grids, live.grids], uncaptured: g.uncaptured }
 }
 
 /** A solid black frame pans past the edge. A white neighbour is refused, a black one accepted.

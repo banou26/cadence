@@ -342,6 +342,16 @@ export const packsOf = (c: NonNullable<Costs[string]>, before = false) => {
   return read < 2
 }
 
+// Only full rows of tiles may establish that the dense pass takes at
+// most two clock steps. An upper median needs a strict majority.
+const cheapReversal = (c: Costs[string]) => {
+  if (c?.rows !== GROUP) return false
+  if (!c.told) return typicalOf(c.seen ?? [c.ms]) <= 2 * STEP
+  let balance = 0
+  for (const [rows, ms] of c.told) if (rows === GROUP) balance += ms <= 2 * STEP ? 1 : -1
+  return balance > 0
+}
+
 /** The next submit from `at`: its pieces in order while they fit the aim together (`packOf`), its engine jobs within
  * the slots and its pieces within the cap (so a piece unmeasured or over the aim goes alone); on a card that does not
  * pack, one. */
@@ -991,10 +1001,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
       }
     }
     // (step 7) a piece of a `dragged` call: the chain of its tiles (drag.wgsl), every dispatch on its own bind group
-    // At two clock steps or less for a full tile row, scanning all neighbourhoods
-    // is cheaper than marking the active lanes. A partial row cannot establish that.
-    const lastDrag = costs.drag
-    const dense = query && lastDrag?.rows === GROUP && typicalOf(lastDrag.seen ?? [lastDrag.ms]) <= 2 * STEP
+    const dense = query && cheapReversal(costs.drag)
     const dragPass = (pass: GPUComputePassEncoder, u: Unit, p: Piece, entry: () => number) => {
       const b = dragBuffers!, pipes2 = dp!
       const k = candidates[u.output]!.k!

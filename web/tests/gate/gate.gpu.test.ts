@@ -200,6 +200,7 @@ it.for(POWERS)('live reversals require at least 656 textured pixels and a qualif
   expect(r.edge.map(({ count, skipped }) => [count, skipped])).toEqual([[655, true], [656, false]])
   for (const { peak } of r.edge) expect(peak).toBeGreaterThan(0.08)
   expect(r.noPeak).toBeGreaterThan(0)
+  expect(r.discarded).toBeGreaterThan(0)
   expect(r.omitted).toBeLessThan(TILES)
   expect(r.full[2]!.drag![1]).toBeGreaterThan(0)
   expect(r.live).toEqual(r.full)

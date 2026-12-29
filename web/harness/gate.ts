@@ -685,11 +685,24 @@ export const mixedTiles = async (power: Power, kind: 'mixed' | 'continuous' | 'r
         e.put(k, data)
       }
       const rows = []
-      for (const [k, t] of [0, 0.4, 0.8].entries()) {
-        rows.push(...await card.batch([{ shot, k, plan: planOf(moved, t), tau: moved.tau }]))
+      const source = { ...moved, readingsOnly }
+      const instants = [0, 0.4, 0.8, 1.2, 1.6, 2]
+      const grids = []
+      let words: Uint32Array | undefined
+      for (const [k, t] of instants.entries()) {
+        const next = instants[k + 1]
+        const plan = planOf(source, t, false, next === undefined ? shot.count : nearest(next, shot.count))
+        rows.push(...await card.batch([{ shot, k, plan, tau: moved.tau }]))
+        if (kind === 'mixed' && (k === 2 || k === 5)) {
+          const data = await read(g.device, card.sums, 3 * W * DETAIL_ROWS * 4, W * H * 4)
+          grids.push(hex(await crypto.subtle.digest('SHA-256', data)))
+        }
+        if (k === 2) {
+          words = await wordsOf(g.device, card.records!, RECORD * TILES)
+          if (kind !== 'mixed') break
+        }
       }
-      const detail = kind === 'mixed' ? await wordsOf(g.device, card.sums, 3 * W * DETAIL_ROWS, W * H) : undefined
-      return { rows, words: await wordsOf(g.device, card.records!, RECORD * TILES), detail }
+      return { rows, words: words!, grids }
     } finally {
       card.destroy()
       e.destroy()
@@ -715,9 +728,7 @@ export const mixedTiles = async (power: Power, kind: 'mixed' | 'continuous' | 'r
     const at = tile * RECORD
     return { count: values[at + 20], peak: values[at], skipped: live.words[at + 20] === 0xffffffff }
   })
-  const detailMatches = full.detail && live.detail && full.detail.some((v) => v !== 0)
-    && full.detail.every((v, i) => v === live.detail![i])
-  return { full: full.rows, live: live.rows, errors, omitted, noPeak, edge, detailMatches, uncaptured: g.uncaptured }
+  return { full: full.rows, live: live.rows, errors, omitted, noPeak, edge, grids: [full.grids, live.grids], uncaptured: g.uncaptured }
 }
 
 /** A solid black frame pans past the edge. A white neighbour is refused, a black one accepted.

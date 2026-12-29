@@ -2142,6 +2142,42 @@ describe('(step 6) the proof on a made-up device', () => {
     }
   })
 
+  it('uploads fresh motion records when a card grows to eight tracks and returns to one', async () => {
+    const { c, words, g, e } = await card(32, undefined, measured())
+    const upload = g.device.queue.writeBuffer.bind(g.device.queue)
+    const snapshots = new Map<number, Uint32Array>()
+    using writes = vi.spyOn(g.device.queue, 'writeBuffer').mockImplementation((...args) => {
+      const [buffer, offset, data] = args
+      if (buffer === c.follow && data instanceof Uint32Array) snapshots.set(offset / 4, data.slice())
+      return upload(...args)
+    })
+    try {
+      for (const [count, n] of [[1, 4], [8, 5], [1, 0]] as const) {
+        const base = SHOT.tracks[0]!
+        const tracks = Array.from({ length: count }, (_, k) => ({
+          ...base, model: k === 0 ? base.model : 'homography' as const,
+          matrices: base.matrices!.map((v, i) => {
+            const frame = Math.floor(i / 9)
+            if (i % 9 === 2) return (10 + k) * frame
+            return i % 9 === 1 ? 0.001 * k * frame : v
+          }),
+        }))
+        const shot = { ...SHOT, tracks }
+        const moving = tracks.map((_, i) => i)
+        const plan = planOf({ ...shot, lead: 0, tau: 0.01, curves: tracks.map(curveOf) }, n + 0.4)
+        writes.mockClear()
+        snapshots.clear()
+        fill(words, [true])
+        fillHold(words, 0)
+        await c.batch([{ shot, plan, tau: 0.01 }])
+        const fa = frameAt(0, count), oa = outputAt(0, count)
+        expect(snapshots.get(fa)).toEqual(frameWords(shot, moving, n, fa).words)
+        expect(snapshots.get(oa)).toEqual(outputWords(shot, moving, plan, oa))
+        expect(snapshots.get(carryAt(0, count))).toEqual(carryWords(leadReading(shot, plan)))
+      }
+    } finally { c.destroy(); e.destroy() }
+  })
+
   it('writes only the borrowed prefix, clearing unused fields and missing neighbours', () => {
     const count = 2 * FRAME_RECORD
     const storage = new Uint32Array(count + 8).fill(1234)

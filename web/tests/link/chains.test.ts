@@ -289,6 +289,21 @@ describe('a follow\'s rules on made-up pairs', () => {
     expect(reads).toHaveBeenCalledTimes(2)
   })
 
+  it('joins a ten-pair gap in either order and tightens the limit for consecutive moves', () => {
+    const pairs = Array.from({ length: 20 }, () => ({ matrices: [T(0), T(10), T(14)], supports: [0, 0.05, 0.05] }))
+    const moves = (k: number, ...indices: number[]) => ({
+      picks: new Map(indices.map((q) => [q, k])), states: new Map<number, State>(), regions: new Map<number, number>(),
+    })
+    const first = moves(1, 0, 2, 4)
+    for (const [later, expected] of [
+      [moves(1, 14, 15), true], [moves(1, 15, 16), false],
+      [moves(2, 14, 16), true], [moves(2, 14, 15), false],
+    ] as const) {
+      expect(agree(first, later, pairs)).toBe(expected)
+      expect(agree(later, first, pairs)).toBe(expected)
+    }
+  })
+
   it('_agree: chains that move together on 80% of their common pairs follow one track, on 75% not', () => {
     const pairs = Array.from({ length: 5 }, () => ({ matrices: [T(0), T(5), T(9)], supports: [1, 0.01, 0.01] }))
     const ch = (ks: number[]) => ({ states: new Map(ks.map((_, q): [number, State] => [q, 'move'])), picks: new Map(ks.map((k, q): [number, number] => [q, k])), regions: new Map<number, number>() })

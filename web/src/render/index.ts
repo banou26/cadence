@@ -3,13 +3,13 @@
 
 import type { Gpu } from '../device.ts'
 import type { Weighted } from '../submit.ts'
-import type { Kept, Move, Plan, Positions } from './host.ts'
+import type { Kept, Move, Plan, Positions, Sampling } from './host.ts'
 import type { Repair } from '../source/host.ts'
 
 import { compute, eachOf, moduleOf, oncePerDevice } from '../device.ts'
 import { cellSize, largePicture, REFERENCE, type Size } from '../source/size.ts'
 import { repairMatrix, scale16Of, UNIT } from '../source/host.ts'
-import { DISPLAY, FAR, GAIN, NEAR32 } from './host.ts'
+import { DISPLAY, FAR, GAIN, NEAR32, positionsOf, sidesOf } from './host.ts'
 import { CANDIDATES, drawShader, liveShader, READINGS, renderShader } from './shaders.ts'
 import { ZOOM_WORDS, zoomWeights } from './weights.ts'
 
@@ -119,6 +119,7 @@ export const engine = async (g: Gpu, source: Store, table?: Float32Array, slots 
   const { device } = g
   const { width: W, height: H } = size
   const { POSITIONS, POSITION_WORDS } = layoutOf(size)
+  const raster: [number, number] = [H, W]
   const RING_GROUPS = Math.ceil(8 * Math.max(W, H) / 256)
   const reference = source !== 'tab'
   if (!Number.isInteger(slots) || slots < 1) throw new Error(`render: ${slots} plan slots`)
@@ -266,22 +267,24 @@ export const engine = async (g: Gpu, source: Store, table?: Float32Array, slots 
       // Only separable moves read a table. Repeated identity readings share one.
       const offsets = new Map<Positions, number>()
       let end = 0
-      const append = (p: Positions) => {
-        const at = offsets.get(p)
-        if (at !== undefined) return at
-        const start = end
-        positions.set(p.xs, start)
-        positions.set(p.ys, start + W)
-        offsets.set(p, start)
+      const append = (at: number, { positions: p, positionMatrix }: Sampling) => {
+        if (!p && !positionMatrix) return
+        u[at] = 1
+        const prior = p && offsets.get(p)
+        u[at + 1] = prior ?? end
+        if (prior !== undefined) return
+        if (p) {
+          positions.set(p.xs, end)
+          positions.set(p.ys, end + W)
+          offsets.set(p, end)
+        } else positionsOf(positionMatrix!, raster, positions.subarray(end))
         end += POSITIONS
-        return start
       }
       plan.candidates.forEach((c, k) => {
         const at = 8 + MOVE_WORDS + k * CANDIDATE_WORDS
         u[at] = layerOf(base + c.m)
         i[at + 1] = c.m - plan.n
-        u[at + 2] = c.positions ? 1 : 0
-        if (c.positions) u[at + 3] = append(c.positions)
+        append(at + 2, c)
         writeMove(u, f, i, at + 4, c.move, c.rect)
         writeMove(u, f, i, at + 4 + MOVE_WORDS, c.judge, c.reach)
       })
@@ -290,15 +293,16 @@ export const engine = async (g: Gpu, source: Store, table?: Float32Array, slots 
         u[at] = layerOf(base + r.frame)
         u[at + 1] = r.kind === 'own' ? 0 : r.kind === 'stands' ? 1 : 2
         u[at + 2] = r.frame === plan.n && r.track === plan.leadTrack ? 1 : 0
-        u[at + 3] = r.positions ? 1 : 0
-        if (r.positions) u[at + 4] = append(r.positions)
+        append(at + 3, r)
         writeMove(u, f, i, at + 8, r.move)
       })
-      if (plan.sides) {
+      if (plan.sides || plan.sideMatrix) {
         u[6]! |= 1
         u[7] = end
-        positions.set(plan.sides.x, end)
-        positions.set(plan.sides.y, end + 3 * W)
+        if (plan.sides) {
+          positions.set(plan.sides.x, end)
+          positions.set(plan.sides.y, end + 3 * W)
+        } else sidesOf(plan.sideMatrix!, raster, positions.subarray(end))
         end += 3 * POSITIONS
       }
       if (end) device.queue.writeBuffer(s.plan, PLAN_WORDS * 4, positions, 0, end)

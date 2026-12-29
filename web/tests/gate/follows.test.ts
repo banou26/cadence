@@ -1,9 +1,10 @@
-import { describe, expect, it } from 'vite-plus/test'
+import { describe, expect, it, vi } from 'vite-plus/test'
 
 import type { Matrix, Track } from '../../src/record/track.ts'
 import type { Mask, StuckIn } from './follows-model.ts'
 
 import { belowReach, carryAt, farAt, farOf, FRAME_RECORD, frameAt, frameWords, HOLDS, IDENT, movingOf, OUTPUT_RECORD, outputAt, outputWords, REACH, reaches, RECORD, SLOTS, stepOf, TAG, wordsOf } from '../../src/gate/follows.ts'
+import { carryWords } from '../../src/gate/holds.ts'
 import { f32, H, unnormalized, W } from '../../src/host.ts'
 import { NEAR32, planOf, rectOf } from '../../src/render/host.ts'
 import { curveOf, readingOf } from '../../src/record/track.ts'
@@ -212,6 +213,33 @@ describe('the records the card reads (gate.wgsl `follow`)', () => {
   const other = track('similarity', [R(0, 0, 0), R(0.001, -2, 1), R(0.002, -4, 2), R(0.003, -6, 3)])
   const shot = { tracks: [lead, track('identity', [T(0, 0), T(0, 0), T(0, 0), T(0, 0)]), other], count: 4 }
   const moving = movingOf(shot.tracks)
+
+  it('builds frame positions and displacement ranks in the returned records', () => {
+    const plan = planOf({ ...shot, lead: 0, tau: 0.01, curves: shot.tracks.map(curveOf) }, 1.4)
+    using floats = vi.spyOn(Float32Array.prototype, 'set')
+    using words = vi.spyOn(Uint32Array.prototype, 'set')
+    const frame = frameWords(shot, moving, 1, frameAt(5, 2))
+    const output = outputWords(shot, moving, plan, outputAt(5, 2))
+    const carry = carryWords(T(2, 3))!
+    expect(frame.words).toHaveLength(4 * FRAME_RECORD)
+    expect(output).toHaveLength(2 * OUTPUT_RECORD)
+    expect(carry).toHaveLength(W + H)
+    expect(floats.mock.calls.filter(([src]) => src.length >= H)).toHaveLength(0)
+    expect(words.mock.calls.filter(([src]) => src.length >= H)).toHaveLength(0)
+  })
+
+  it('fills only the column and row ranges of a borrowed rank table', () => {
+    const a = S(1.01, -0.5, 2.5), size: [number, number] = [8, 13]
+    const target = new Uint32Array(27).fill(999)
+    const owned = farOf(a, size, 2)
+    const ranks = farOf(a, size, 2, target.subarray(2))
+    expect(ranks).toEqual(owned)
+    expect(owned.cols.buffer).not.toBe(owned.rows.buffer)
+    expect(ranks.cols.buffer).toBe(target.buffer)
+    expect(ranks.rows.buffer).toBe(target.buffer)
+    expect([...target.slice(0, 2), ...target.slice(23)]).toEqual(Array(6).fill(999))
+    expect(() => farOf(a, size, 2, target.subarray(0, 20))).toThrow('rank storage')
+  })
 
   it('shares translation tiles across tracks, with exact holds but no change of scale', () => {
     const diagonal = track('translation', [T(0, 0), T(3.5, -0.25), T(7, -0.5)])

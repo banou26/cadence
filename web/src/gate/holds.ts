@@ -86,10 +86,8 @@ export const weightAt = (shot: Shot, plan: Plan) => carries(leadReading(shot, pl
  * is not separable (the card then decides per pixel in float32, class 2). */
 export const carryWords = (a: Matrix, carry = CARRY) => {
   if (!separable(a)) return undefined
-  const { cols, rows } = farOf(a, [H, W], carry * carry)
   const out = new Uint32Array(W + H)
-  out.set(cols, 0)
-  out.set(rows, W)
+  farOf(a, [H, W], carry * carry, out)
   return out
 }
 

@@ -14897,3 +14897,26 @@ All 1415 pictures in 39 AVC and HEVC files agreed with FFmpeg
 and the older decoder. The older test module can return weighting
 results for an unknown operation. Check the exact deblocking
 case count to distinguish those results.
+
+## Direct CPU writes for motion and border checks, 29 December 2026
+
+Keep the double matrix of a single-use position table until its
+destination is known. Write the two axes there. In a host replay
+of 5139 instants from 16 shots, the CPU copied 253104000 position
+bytes instead of 507264000. The 10902 device writes still carried
+545768064 bytes and agreed byte for byte. Another 7629 plans agreed
+across live and diagnostic checks and two display sizes. For an
+artificial nonfinite shift V8 can choose different NaN payloads
+even between two copies of the same source. No finite value differed.
+
+On the Ryzen AI 9 HX 370, ten alternating pairs across two blocks
+with reversed order and a fresh Node process per build took a
+median 934.49 ms and 687.97 ms of thread time. The median paired
+saving was 24.92%, with 21.45% fewer cycles, 18.16% fewer instructions
+and 31.44% fewer cache misses. Every pair improved. Copies of the
+original differed by 2.94%, -0.90%, 0.49% and -0.45% respectively.
+The run used the real host planner with simulated device replies.
+
+The filter now shares the sinc polynomial only for equal remainders.
+Subtracting an integer from a fraction can change the low bits.
+Both the doubles and the float32 weights matched on 139416 fractions.

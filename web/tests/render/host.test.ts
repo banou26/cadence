@@ -323,6 +323,33 @@ it('uses each translated axis as its own float32 scratch and preserves the half-
   expect(scalar).toHaveBeenCalledTimes(H)
 })
 
+it('clamps only the fractional endpoints and rounds once between the two float32 stores', () => {
+  using round = vi.spyOn(host, 'f32')
+  const size: [number, number] = [9, 17]
+  const p = positionsOf([1, 0, -0.5, 0, 1, 0.5, 0, 0, 1], size)
+  expect(round.mock.calls.length).toBe(24)
+  expect(p.xs[0]).toBe(0)
+  expect(p.ys.at(-1)).toBe(8)
+  expect(p.xs[1]).toBe(0.5)
+  expect(p.ys[7]).toBe(7.5)
+})
+
+it('uses only the borrowed range for positions and sides and leaves ordinary results independent', () => {
+  const m = [1.1, 0, -0.5, 0, 0.97, 2.25, 0, 0, 1.01], size: [number, number] = [7, 11]
+  const owned = positionsOf(m, size), sides = sidesOf(m, size)
+  const out = new Float32Array(80).fill(1234)
+  const p = positionsOf(m, size, out.subarray(2))
+  const edge = sidesOf(m, size, out.subarray(22))
+  expect(p).toEqual(owned)
+  expect(edge).toEqual(sides)
+  expect([p.xs, p.ys, edge.x, edge.y].every((v) => v.buffer === out.buffer)).toBe(true)
+  expect(owned.xs.buffer).not.toBe(owned.ys.buffer)
+  expect(sides.x.buffer).not.toBe(sides.y.buffer)
+  expect([...out.slice(0, 2), ...out.slice(20, 22), ...out.slice(76)]).toEqual(Array(8).fill(1234))
+  expect(() => positionsOf(m, size, out.subarray(0, 17))).toThrow('position storage')
+  expect(() => sidesOf(m, size, out.subarray(0, 53))).toThrow('side storage')
+})
+
 it('keeps every border candidate within reach in order, including exact ties and both ends', () => {
   const frames = 80
   const matrices = Array.from({ length: frames }, (_, n) => [1, 0, 3 * n, 0, 1, 0, 0, 0, 1]).flat()
@@ -400,6 +427,21 @@ describe('a made-up shot of four tracks', () => {
     expect(near.stands).toBe(true)
     expect(near.positions).not.toBe(identity)
     expect(near.positions!.xs).not.toEqual(identity!.xs)
+  })
+
+  it('defers single-use axes only in live checks and keeps existing cached candidates and exact identities', () => {
+    const live = { ...s, readingsOnly: true }
+    const first = planOf(live, 4.1, false, 4), last = planOf(live, 4.4, false, 5)
+    const shared = first.candidates.find((c) => c.m === 5)!
+    expect(shared.positions).toBeDefined()
+    expect(last.candidates.find((c) => c.m === 5)!.positions).toBe(shared.positions)
+    expect(last.readings[0]!.positions).toBe(first.readings[0]!.positions)
+    expect(last.readings[0]!.positions).toBeDefined()
+    expect(last.readings[1]!.positionMatrix).toEqual(last.readings[1]!.a)
+    expect(last.sideMatrix).toEqual(last.readings[1]!.a)
+    expect(planOf(live, 4.4, true, 5)).toEqual(planOf(s, 4.4, true))
+    expect(planOf(live, 4.4)).toEqual(planOf(s, 4.4))
+    expect(planOf(s, 4.4, false, 5)).toEqual(planOf(s, 4.4))
   })
 
   it('past the shot\'s end it reads the last frame alone, and the lead moves on at its speed', () => {

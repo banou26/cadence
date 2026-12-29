@@ -295,33 +295,43 @@ export const isTranslation = (r: Matrix, tol = 1e-9) =>
 /** torch.allclose(a, identity, atol=1e-6): |a - I| <= 1e-6 + 1e-5 |I| on every entry. */
 export const stands = (a: Matrix) => a.every((v, i) => Math.abs(v - IDENTITY[i]!) <= 1e-6 + 1e-5 * Math.abs(IDENTITY[i]!))
 
+const series = (r: number) => {
+  const a = Math.PI * r, square = a * a
+  let v = 1
+  for (let k = 20; k >= 2; k -= 2) v = 1 - square * v / (k * (k + 1))
+  return v
+}
+
+const sincAt = (x: number, common = 0, value = 1) => {
+  if (x === 0) return 1
+  const n = Math.round(x), r = x - n
+  return (n % 2 ? -r : r) / x * (r === common ? value : series(r))
+}
+
 /** sin(pi x) / (pi x) with fixed operations (pin1: Math.sin is implementation-approximated; this was render/weights.ts's
  * grid sinc): x reflected to r = x - round(x) in [-1/2, 1/2] (exact), sin(pi r) / (pi r) by its series through degree
  * 20 (the first term left out is at most (pi/2)^22 / 23! < 8.1e-19), and the sign of (-1)^round(x). Every operation is
  * correctly rounded, so every browser gives the same bits. 1 at 0, exactly 0 at the other integers. */
-export const sinc = (x: number) => {
-  if (x === 0) return 1
-  const n = Math.round(x), r = x - n
-  const a = Math.PI * r, square = a * a
-  let v = 1
-  for (let k = 20; k >= 2; k -= 2) v = 1 - square * v / (k * (k + 1))
-  return (n % 2 ? -r : r) / x * v
-}
+export const sinc = (x: number) => sincAt(x)
 
 /** The normalized weights of offsets -3 .. 4, in doubles until the last rounding in geometry._taps. */
 export const tapValues = (frac: number, kernel = sinc): number[] => {
+  // Subtracting an integer can round a fraction. Share the series only for an exact remainder match.
+  const common = frac - Math.round(frac), value = series(common)
   const w: number[] = []
+  let sum = 0
   for (let o = 1 - LOBES; o <= LOBES; o++) {
     const x = frac - o
-    w.push(Math.abs(x) < LOBES ? kernel(x) * kernel(x / LOBES) : 0)
+    const v = Math.abs(x) < LOBES ? (kernel === sinc ? sincAt(x, common, value) : kernel(x)) * kernel(x / LOBES) : 0
+    w.push(v)
+    sum += v
   }
-  let sum = 0
-  for (const v of w) sum += v
-  return w.map((v) => v / sum)
+  for (let j = 0; j < w.length; j++) w[j] = w[j]! / sum
+  return w
 }
 
 /** geometry._taps of one fraction, rounded to float32. */
-export const taps = (frac: number): Float32Array => Float32Array.from(tapValues(frac))
+export const taps = (frac: number): Float32Array => new Float32Array(tapValues(frac))
 
 /** How geometry._shift_axis reads a shift `d` along an axis: whole pixels, the fraction, and whether it is a copy. */
 export const axisOf = (d: number) => {

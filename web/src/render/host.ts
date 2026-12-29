@@ -54,7 +54,9 @@ export type Rect = [number, number, number, number]
 /** A frame that may fill the border: how it is moved to the instant (and the output pixels it shows, where that is a
  * rectangle), and how frame n's pixels are read in it to judge it (`judge`: M(m) M(n)^-1, its bilinear positions where
  * separable, as a reading's). Only when measuring the edge, `reach` widens what it shows by half a source pixel. */
-export type Candidate = { m: number, move: Move, rect?: Rect, reach?: Rect, judge: Move, positions?: Positions }
+export type Candidate = { m: number, move: Move, rect?: Rect, reach?: Rect, judge: Move } & Sampling
+/** A live plan can carry the original double matrix of a single-use grid until the renderer writes it. */
+export type Sampling = { positions?: Positions, positionMatrix?: Matrix }
 export type Positions = { xs: Float32Array, ys: Float32Array }
 /** The side of a bare output pixel under a separable lead (render._single: the argmax of -sx, sx - (w - 1), -sy,
  * sy - (h - 1), the first on a tie): per column its larger past and which (0 left, 1 right), per row (2 top, 3
@@ -68,8 +70,7 @@ export type Kind = 'own' | 'stands' | 'carried'
  * position of every column then every row (grid_sample's, float32), and whether each lies inside the frame. */
 export type Reading = {
   frame: number, track: number, a: Matrix, kind: Kind, stands: boolean, move: Move
-  positions?: Positions
-}
+} & Sampling
 
 /** A graphic that keeps its place over the moving picture (render.wgsl `keep`): the blocks near it, and the frames that
  * tell it from the picture: how frame n's pixels are read in each, and in an output's plan how it is moved to the instant. */
@@ -83,7 +84,7 @@ export type Plan = {
   /** Measure any gap beyond the half pixel reach of the frames that agree on that side. */
   measureEdge?: boolean
   /** For a separable lead with an exposed edge, the side of every bare pixel by column and row. */
-  sides?: Sides
+  sides?: Sides, sideMatrix?: Matrix
   /** where it is not (a zoom): output pixels it surely shows (`innerOf`), which the border's passes need not visit */
   inner?: Rect
   /** Even if every exposed side keeps its own edge, the gate still checks these layers and the reach table. */
@@ -141,19 +142,18 @@ export const rectOf = (a: Matrix, [h, w]: [number, number], reach = 0): Rect => 
 const within = (inner: Rect, outer: Rect) =>
   inner[0] === inner[1] || (inner[0] >= outer[0] && inner[1] <= outer[1] && inner[2] >= outer[2] && inner[3] <= outer[3])
 
-const axisPositions = (n: number, scale: number, shift: number, z: number) => {
-  const values = new Float32Array(n)
+const axisPositions = (n: number, scale: number, shift: number, z: number, values: Float32Array = new Float32Array(n)) => {
   if (scale === 1 && z === 1 && n > 1 && Number.isFinite(shift)) {
     let lo = 0, hi = n
     while (lo < n && lo + shift < -0.5) values[lo++] = -1
     while (hi > lo && hi - 1 + shift > n - 0.5) values[--hi] = -1
-    // The first pass stores unnormalized's rounded grid coordinate. Only this axis is live between passes.
+    // At most one in-range sample per side needs clamping. The rest round within [-1, 1].
     const end = n - 1
+    if (lo < hi && lo + shift < 0) values[lo++] = 0
+    if (hi > lo && hi - 1 + shift > end) values[--hi] = end
     for (let k = lo; k < hi; k++) values[k] = (k + shift) * 2 / end - 1
-    for (let k = lo; k < hi; k++) {
-      const p = f32(f32(f32(values[k]! + 1) / 2) * end)
-      values[k] = Math.min(end, Math.max(p, 0))
-    }
+    // Halving is exact here. The typed stores perform the first and last float32 roundings.
+    for (let k = lo; k < hi; k++) values[k] = f32(values[k]! + 1) / 2 * end
   } else for (let k = 0; k < n; k++) {
     const s = (scale * k + shift) / z
     values[k] = s >= -0.5 && s <= n - 0.5 ? unnormalized(s, n) : -1
@@ -161,11 +161,14 @@ const axisPositions = (n: number, scale: number, shift: number, z: number) => {
   return values
 }
 
-/** Store the outside marker before rounding. A valid sample on either edge clamps to a nonnegative position. */
-export const positionsOf = (a: Matrix, [h, w]: [number, number]): Positions => ({
-  xs: axisPositions(w, a[0]!, a[2]!, a[8]!),
-  ys: axisPositions(h, a[4]!, a[5]!, a[8]!),
-})
+/** Store the outside marker before rounding. With a destination, the returned axes borrow its prefix. */
+export const positionsOf = (a: Matrix, [h, w]: [number, number], out?: Float32Array): Positions => {
+  if (out && out.length < w + h) throw new Error('insufficient position storage')
+  return {
+    xs: axisPositions(w, a[0]!, a[2]!, a[8]!, out?.subarray(0, w)),
+    ys: axisPositions(h, a[4]!, a[5]!, a[8]!, out?.subarray(w, w + h)),
+  }
+}
 
 /** Where the lead is not separable (a zoom): a rectangle of output pixels it surely shows, the quad its frame's outer
  * pixel centres are carried back to, MARGIN pixels in (the card decides a pixel's `shows` in float32, within a
@@ -185,9 +188,11 @@ export const innerOf = (a: Matrix, [h, w]: [number, number]): Rect | undefined =
   return x0 < x1 && y0 < y1 ? [x0, x1, y0, y1] : undefined
 }
 
-/** The sides of a separable lead's bare pixels, by column and by row (`Sides`). */
-export const sidesOf = (a: Matrix, [h, w]: [number, number]): Sides => {
-  const x = new Float32Array(3 * w), y = new Float32Array(3 * h)
+/** The sides of a separable lead's bare pixels. With a destination, the returned axes borrow its prefix. */
+export const sidesOf = (a: Matrix, [h, w]: [number, number], out?: Float32Array): Sides => {
+  if (out && out.length < 3 * (w + h)) throw new Error('insufficient side storage')
+  const x = out ? out.subarray(0, 3 * w) : new Float32Array(3 * w)
+  const y = out ? out.subarray(3 * w, 3 * (w + h)) : new Float32Array(3 * h)
   for (let i = 0; i < w; i++) {
     const s = sxOf(a, i), left = -s, right = s - (w - 1)
     const v = Math.max(left, right), hi = f32(v), o = 3 * i
@@ -305,11 +310,13 @@ export const keptOf = ({ tracks, lead, count, grid, zone }: Moved, n: number): K
 const matrixAt = (tracks: Track[], curves: Curve[], t: number) => tracks.map((track, i) => sample(track, t, curves[i]))
 
 // Border checks map drawing n to another drawing. Only the sampling move depends on the instant between them.
-type Judged = Pick<Candidate, 'judge' | 'positions'>
+type Judged = Pick<Candidate, 'judge'> & Sampling
 const judgedOf = new WeakMap<Moved, { n: number, entries: Map<number, Judged>, identity?: Positions }>()
 
-/** Everything the card needs of output at shot-local time `t`. */
-export const planOf = (s: Moved, t: number, keepAll = false): Plan => {
+/** Everything the card needs at shot-local time `t`. In live checks, giving the next output's drawing
+ * (count at the end) lets the renderer write single-use grids straight into its upload table. */
+export const planOf = (s: Moved, t: number, keepAll = false, next?: number): Plan => {
+  const direct = s.readingsOnly && !keepAll && next !== undefined
   const { tracks, lead, curves, count, grid } = s
   const size = grid?.size ?? tracks[0]!.size
   const n = nearest(t, count)
@@ -361,12 +368,16 @@ export const planOf = (s: Moved, t: number, keepAll = false): Plan => {
       if (!judged) {
         back ??= inv3(source)
         const j = mul(frame, back)
-        judged = { judge: moveOf(j), ...(separable(j) && { positions: positionsOf(j, size) }) }
-        cache.entries.set(m, judged)
+        judged = { judge: moveOf(j) }
+        if (separable(j)) {
+          if (direct && next !== n) judged.positionMatrix = j
+          else judged.positions = positionsOf(j, size)
+        }
+        if (!judged.positionMatrix) cache.entries.set(m, judged)
       }
       candidates.push({
         m, move: moveOf(am), rect: rectM, ...(reach && { reach }),
-        judge: judged.judge, ...(judged.positions && { positions: judged.positions }),
+        ...judged,
       })
     }
   }
@@ -376,14 +387,16 @@ export const planOf = (s: Moved, t: number, keepAll = false): Plan => {
       const primary = f === n && i === lead
       const am = primary ? a : mul(frameOf(track, f), inverses[i]!)
       const still = stands(am)
-      let positions
+      let positions, positionMatrix
       if (separable(am)) {
         const exact = still && am.every((v, j) => v === IDENTITY[j])
-        positions = exact ? (cache.identity ??= positionsOf(IDENTITY, size)) : positionsOf(am, size)
+        if (exact) positions = cache.identity ??= positionsOf(IDENTITY, size)
+        else if (direct) positionMatrix = am
+        else positions = positionsOf(am, size)
       }
       readings.push({
         frame: f, track: i, a: am, stands: still, kind: f === n ? 'own' : still ? 'stands' : 'carried',
-        move: primary ? move : moveOf(am), positions,
+        move: primary ? move : moveOf(am), positions, ...(positionMatrix && { positionMatrix }),
       })
     })
   }
@@ -397,7 +410,7 @@ export const planOf = (s: Moved, t: number, keepAll = false): Plan => {
   const inner = rect ? undefined : innerOf(a, size)
   return {
     t, n, other: now.find((f) => f !== n), lead: move, leadTrack: lead, own, measureEdge: s.measureEdge, rect,
-    ...(rect && border && { sides: sidesOf(a, size) }), ...(inner && { inner }),
+    ...(rect && border && (direct ? { sideMatrix: a } : { sides: sidesOf(a, size) })), ...(inner && { inner }),
     candidates, ...(borderHistory && { borderHistory }), readings, ...(kept && { kept }), samples,
   }
 }

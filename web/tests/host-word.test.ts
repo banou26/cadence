@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
 import { EXPECTED, FIXTURE } from '../harness/host-word-data.ts'
 import { hostReport, hostResults, hostWords, SINC_AT } from '../harness/host-word.ts'
-import { tapValues } from '../src/record/track.ts'
+import { sinc, taps, tapValues } from '../src/record/track.ts'
 import { text, type Fixture } from '../tools/host-word.ts'
 
 // (pin1, step 1) The host word: a fixture of the host's decision arithmetic whose results are stored to the bit. Here,
@@ -47,6 +47,25 @@ describe('the host word', () => {
     expect(far.length).toBeGreaterThan(20)
     const roots = hostResults().filter(([n]) => n.startsWith('order.far[')).map(([, v]) => word(Math.sqrt(v)))
     expect(roots.filter((b, i) => b !== far[i]).length).toBeGreaterThan(far.length / 2)
+  })
+
+  it('shares a kernel series only for the same rounded remainder and preserves the eight tap words', () => {
+    const fractions = [0, 1e-7, 0.1, 0.3, 0.5 - Number.EPSILON, 0.5, 0.5 + Number.EPSILON, 1 - Number.EPSILON, 1]
+    const expected = fractions.map((f) => {
+      const raw = Array.from({ length: 8 }, (_, i) => {
+        const x = f - (i - 3)
+        return Math.abs(x) < 4 ? sinc(x) * sinc(x / 4) : 0
+      })
+      const sum = raw.reduce((a, b) => a + b, 0)
+      return raw.map((v) => v / sum)
+    })
+    using from = vi.spyOn(Float32Array, 'from')
+    for (const [k, f] of fractions.entries()) {
+      expect(tapValues(f)).toEqual(expected[k])
+      expect(tapValues(f, (x) => sinc(x))).toEqual(expected[k])
+      expect(taps(f)).toEqual(new Float32Array(expected[k]!))
+    }
+    expect(from).not.toHaveBeenCalled()
   })
 
   it('sees one result off by a bit, and a root one unit off in the engine', () => {

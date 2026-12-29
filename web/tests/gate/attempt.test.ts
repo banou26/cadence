@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vite-plus/test'
+import { describe, expect, it, vi } from 'vite-plus/test'
 
 import type { Frames, Make, MovedShot, Options } from '../../src/gate/attempt.ts'
 import type { Costs, GateCard, Job, Read } from '../../src/gate/card.ts'
@@ -171,6 +171,32 @@ it('omits only unused live fills and keeps their frame history and reach checks'
     .reduce((total, line) => total + Number(line.split(' ')[3]), 0)
   expect(bytes(full.r.calls)).toBeGreaterThan(0)
   expect(bytes(live.r.calls)).toBeLessThan(bytes(full.r.calls))
+})
+
+it('writes single-use positions straight to the queue table, including a last border candidate', async () => {
+  const shot = { ...shotOf(12, [pan(12, 12)]), instants: [5.4] }
+  const opts = { fill: 'own' as const }
+  const script = { engineJobs: true }
+  const full = await run(shot, script, opts)
+  using copy = vi.spyOn(Float32Array.prototype, 'set')
+  const live = await run(shot, script, { ...opts, card: { readingsOnly: true } })
+  expect(live.a.stage).toBe('judged')
+  const writes = (calls: string[]) => calls.filter((line) => line.startsWith('writeBuffer '))
+  expect(writes(live.r.calls)).toEqual(writes(full.r.calls))
+  expect(writes(live.r.calls).some((line) => line.includes(' 12272 '))).toBe(true)
+  expect(copy.mock.calls.filter(([src]) => src.length >= H)).toHaveLength(0)
+})
+
+it.for([1, 7])('keeps the recorded bytes across partial batches of %i with both cached and single-use grids', async (take) => {
+  const shot = { ...shotOf(12, [pan(12, 12), still(12), pan(12, -2.75)]), zone: new Uint32Array(256).fill(1234) }
+  const script = { engineJobs: true, take }
+  const opts = { fill: 'own' as const, slots: 2 }
+  const full = await run(shot, script, opts)
+  const live = await run(shot, script, { ...opts, card: { readingsOnly: true } })
+  expect(live.a.stage).toBe('judged')
+  expect(live.a.outputs).toEqual(full.a.outputs)
+  expect(live.ranges).toEqual(full.ranges)
+  expect(live.r.calls).toEqual(full.r.calls)
 })
 
 it('requires an own edge on every exposed side and validates the omitted layers', async () => {

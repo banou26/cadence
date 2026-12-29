@@ -2449,6 +2449,21 @@ array itself for the first normalized float32 values, then finish
 the clipped positions from that row. Keep the direct calculation
 for nonunit scales or divisors and single-pixel axes.
 
+In a live output check keep the exact double transform of each
+single-use grid until the renderer writes the positions or side
+values to its upload array. A repeated identity still shares one
+table. Keep a candidate's positions when a following output uses
+the same drawing. A plan offered again after a batch split may
+write its grid again. Never keep a view of the renderer's scratch
+space in a plan. The motion and carry ranks can likewise go directly
+into their final records.
+
+For a translated axis clamp at most one included sample at each
+end. On the interior, halving the rounded sum of the normalized
+coordinate and one is exact. Keep both float32 stores. Across the
+eight filter taps reuse the sinc series only when the remainder
+after rounding to the nearest integer agrees exactly.
+
 An exact translation exposes at most one side per axis. In a live
 check, if every nonzero offset points to a side that keeps its own
 edge, no pixel can take a neighbour's colour or request a half-pixel

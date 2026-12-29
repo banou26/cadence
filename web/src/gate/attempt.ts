@@ -296,7 +296,7 @@ export const attempt = async (d: Device, shot: MovedShot, frames: Frames, opt: O
       const planAt = (j: number) => {
         let p = plans.get(j)
         if (!p) {
-          const plan = planOf(moved, instants[j]!)
+          const plan = planOf(moved, instants[j]!, false, ns[j + 1] ?? count)
           const [lo, hi] = framesOf(plan, count)
           plans.set(j, p = { plan, lo, hi })
         }

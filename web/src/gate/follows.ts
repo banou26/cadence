@@ -7,8 +7,8 @@
 import type { Matrix, Track } from '../record/track.ts'
 import type { Plan, Rect } from '../render/host.ts'
 
-import { H, positions, W } from '../host.ts'
-import { matrixOf, moves, readingOf } from '../record/track.ts'
+import { H, W } from '../host.ts'
+import { IDENTITY, matrixOf, moves, readingOf } from '../record/track.ts'
 import { moveOf, positionsOf, rectOf, separable, sxOf, syOf } from '../render/host.ts'
 import { MOVE_WORDS, writeMove } from '../render/index.ts'
 
@@ -183,10 +183,12 @@ const rankSorted = (a: Matrix, cols: Uint32Array) => {
  * CARRY ** 2). The card cannot add doubles, so `cols[x]` counts the columns whose square is under column x's and
  * `rows[y]` the columns whose square, with row y's, stays under the bound: those are the smallest (the sum grows with
  * either square), and (x, y) is far exactly when cols[x] >= rows[y]. Exact where rounding makes some columns far and
- * others not (`farAt` of each pixel, by the tests). */
-export const farOf = (a: Matrix, [h, w]: [number, number] = [H, W], bound = REACH * REACH) => {
+ * others not (`farAt` of each pixel, by the tests). With a destination, both axes borrow its prefix. */
+export const farOf = (a: Matrix, [h, w]: [number, number] = [H, W], bound = REACH * REACH, out?: Uint32Array) => {
   if (!separable(a)) throw new Error('far: the integers are for a separable move')
-  const cols = new Uint32Array(w), rows = new Uint32Array(h)
+  if (out && out.length < w + h) throw new Error('insufficient rank storage')
+  const cols = out ? out.subarray(0, w) : new Uint32Array(w)
+  const rows = out ? out.subarray(w, w + h) : new Uint32Array(h)
   const below = rankRuns(a, cols) ?? rankSorted(a, cols)
   if (a[4] === 1 && a[8] === 1) {
     for (let y = 0; y < h;) {
@@ -239,15 +241,8 @@ const views = (words: number) => {
 /** The identity's positions (what interval_residual reads frame m with at a pixel's own place), at IDENT. */
 export const identityWords = () => {
   const { f } = views(POSITIONS)
-  f.set(positions(W), 0)
-  f.set(positions(H), W)
+  positionsOf(IDENTITY, [H, W], f)
   return f
-}
-
-const positionsInto = (f: Float32Array, at: number, a: Matrix) => {
-  const p = positionsOf(a, [H, W])
-  f.set(p.xs, at)
-  f.set(p.ys, at + W)
 }
 
 /** Frame n's follows records, to be written at `at` (frameAt): for its neighbours n - 1 then n + 1, each moving track's
@@ -271,7 +266,7 @@ export const frameWords = (shot: Shot, moving: number[], n: number, at: number) 
       // A near-translation can still have a cross term and no position table.
       shareColumns &&= sep && move.translation && (still || (!move.x.whole && !move.y.whole))
       writeMove(u, f, i, o + 4, move)
-      if (sep) positionsInto(f, o + RECORD, step)
+      if (sep) positionsOf(step, [H, W], f.subarray(o + RECORD, o + FRAME_RECORD))
     })
   })
   return { words: u, shareColumns }
@@ -293,11 +288,7 @@ export const outputWords = (shot: Shot, moving: number[], plan: Plan, at: number
     u[o + 2] = at + o + RECORD
     u[o + 3] = at + o + RECORD + W
     writeMove(u, f, i, o + 4, moveOf(a), sep ? rectOf(a, [H, W]) : undefined)
-    if (sep) {
-      const far = farOf(a)
-      u.set(far.cols, o + RECORD)
-      u.set(far.rows, o + RECORD + W)
-    }
+    if (sep) farOf(a, [H, W], REACH * REACH, u.subarray(o + RECORD, o + OUTPUT_RECORD))
   })
   return u
 }

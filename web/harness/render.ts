@@ -564,8 +564,8 @@ const smearRig = async (g: Gpu, size: Size) => {
   const target = device.createBuffer({ size: width * height * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
   const e = await engine(g, 'reference', units16(), 2, size), d = await directDrawer(g, canvas, size), by = await smearer(g, size, e.sides.P)
   /** The codes of an output with motion blur mode `blur`, and into how many parts its way was cut. */
-  const drawn = async (s: Moved, t: number, blur: MotionBlur, mark = true) => {
-    const plan = planOf(s, t), way = smearOf(s, t, blur)
+  const drawn = async (s: Moved, t: number, blur: MotionBlur, mark = true, way = smearOf(s, t, blur)) => {
+    const plan = planOf(s, t)
     const encoder = device.createCommandEncoder(), pass = encoder.beginComputePass(), out = e.outputDirect(plan, s.tau)
     for (const job of [e.prepare(plan.n, 0, plan.kept), out.job]) if (job) (typeof job === 'function' ? job : job[0])(pass)
     pass.end()
@@ -578,6 +578,29 @@ const smearRig = async (g: Gpu, size: Size) => {
     return { codes, steps: way?.steps.length }
   }
   return { e, drawn, destroy: () => { for (const made of [by, d, e, target, output]) made.destroy() } }
+}
+
+/** Only two substeps at one extreme of the shutter reach the top left pixel. */
+export const renderShutterEnds = async (power: Power) => {
+  const g = await gpuOf(power), size = { width: 64, height: 64 }
+  const { e, drawn, destroy } = await smearRig(g, size)
+  try {
+    const track: Track = { model: 'translation', support: 1, size: [64, 64], frames: 3,
+      matrices: Float64Array.from([0, 22, 44].flatMap((x) => [1, 0, x, 0, 1, 0, 0, 0, 1])) }
+    const s = shotOf({ frames: [0, 2], first: 0, outputs: 0, verdict: 'moved', moved: { lead: 0, tau: 0.02, tracks: [track] } })
+    const data = new Uint16Array(64 * 64 * 4)
+    data.fill(40000, 4 * 16, 4 * 64)
+    for (let i = 0; i < 3; i++) e.put(i, data)
+    const sharp = await drawn(s, 1, 'off')
+    const ends = []
+    for (const direction of [1, -1]) {
+      const way = smearOf(s, 1, 'sphinx30')!
+      // Read black at x = 0, grey at 32, then continue outside the picture.
+      for (let i = 0; i < way.steps.length; i++) way.steps[i]![2] = 112 + 256 * (direction === 1 ? i : way.steps.length - i - 1)
+      ends.push((await drawn(s, 1, 'sphinx30', true, { ...way, margin: 0 })).codes[1]!)
+    }
+    return { ends, high: sharp.codes[4 * 32 + 1]!, uncaptured: [...g.uncaptured] }
+  } finally { destroy() }
 }
 
 /** Motion blur against plain arithmetic: the weighted mean light of 128 or more places on the camera's way, read between the pixels

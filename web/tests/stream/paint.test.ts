@@ -47,7 +47,7 @@ const ownSides = (words: Uint32Array[]) => words.filter((w) => (w[8 + 11]! & 15)
 
 /** A display, 1080p unless told otherwise, of a made-up shot of 24 drawings: how it was drawn is counted, not looked at. */
 const open = async (more: Partial<NonNullable<PlaybackShot['moved']>> = {},
-  { width = 1920, fast = false, ...span }: { width?: number, fast?: boolean } & Partial<Pick<PlaybackShot, 'frames' | 'first' | 'outputs' | 'sourceHolds' | 'step' | 'continues' | 'continuation' | 'previousStep' | 'nextStep'>> = {}) => {
+  { width = 1920, fast = false, ...span }: { width?: number, fast?: boolean } & Partial<Pick<PlaybackShot, 'frames' | 'first' | 'outputs' | 'sourceHolds' | 'step' | 'continues' | 'continuation' | 'previousStep' | 'nextStep' | 'pendingTail'>> = {}) => {
   const events: string[] = []
   const { g, device, calls, made } = recordingDisplay(events)
   const config = { codec: 'avc1', codedWidth: width, codedHeight: 1080 }
@@ -360,8 +360,7 @@ describe('the frames for a checked output', () => {
         device.queue.onSubmittedWorkDone = () => ++waits === 1 ? first.promise : second.promise
         const drawing = pan.draw(0, 'bt709', action === 'shutter' ? 'light' : 'off')
         await nextTurn()
-        // Before the first drawing no picture tells the way, so only the one drawn ahead is smeared.
-        expect(events).toEqual(Array.from({ length: action === 'shutter' ? 3 : 2 }, () => 'draw'))
+        expect(events).toEqual(action === 'shutter' ? ['draw'] : ['draw', 'draw'])
         expect(transfers).toEqual([])
         if (action === 'close') pan.close()
         first.resolve(undefined)
@@ -411,7 +410,7 @@ describe('the frames for a checked output', () => {
           expect(transfers).toEqual([0, 1, 0])
         } else {
           expect(await next).toMatchObject({ frame: 0, sourceOnly: true, unmoved: true })
-          expect(events).toEqual(action === 'colour' ? ['draw', 'transfer'] : ['transfer'])
+          expect(events).toEqual(action === 'colour' || action === 'shutter' ? ['draw', 'transfer'] : ['transfer'])
           if (action === 'pair') expect(transfers).toEqual([0, 1])
         }
       } finally { painter.destroy() }
@@ -691,19 +690,45 @@ describe('the frames for a checked output', () => {
     expect(still).toEqual(sharp)
   })
 
-  // A large display draws the next picture ahead: here its smear is the first one, after a whole drawing without.
-  it.for([{ of: 'its picture', width: 1920, k: 4, before: 0, end: 'display' }, { of: 'the picture ahead', width: 2048, k: 0, before: 1, end: 'shot' }] as const)(
-    'draws nothing more and leaves nothing behind where the $end ends while the smear of $of is still being made', async ({ width, k, before, end }) => {
+  it.for([true, false])('never relies on the last drawing before it is confirmed, pending %s', async (pending) => {
+    const { painter, pan: shown } = await open({
+      held: [{ k: 51, t: 20.4, why: 'edge' }],
+      tracks: [{ model: 'translation', size: [1080, 1920], matrices: moving(24, 4), support: 1, frames: 24 }],
+    }, { pendingTail: pending ? 52 : undefined })
+    try {
+      expect((await shown.draw(50, 'bt709', 'light'))?.blurred).toBe(!pending)
+    } finally { painter.destroy() }
+  })
+
+  it('transfers a sharp first picture without waiting for speculative blur compilation', async () => {
+    const { g, events, painter, pan: shown } = await open({
+      tracks: [{ model: 'translation', size: [1080, 1920], matrices: moving(24, 4), support: 1, frames: 24 }],
+    }, { width: 2048 })
+    const making = Promise.withResolvers<GPURenderPipeline>()
+    vi.spyOn(g.device, 'createRenderPipelineAsync').mockReturnValue(making.promise)
+    const drawing = shown.draw(0, 'bt709', 'light')
+    try {
+      await nextTurn()
+      expect(events).toContain('transfer')
+    } finally {
+      making.resolve({ getBindGroupLayout: vi.fn() } as unknown as GPURenderPipeline)
+      await drawing
+      painter.destroy()
+    }
+  })
+
+  it.for([{ width: 1920, end: 'display' }, { width: 2048, end: 'shot' }] as const)(
+    'leaves nothing behind when the $end ends during blur compilation', async ({ width, end }) => {
       const { g, events, made, painter, pan: shown } = await open({ tracks: [{ model: 'translation', size: [1080, 1920], matrices: moving(24, 4), support: 1, frames: 24 }] }, { width })
       const making = Promise.withResolvers<GPURenderPipeline>()
       vi.spyOn(g.device, 'createRenderPipelineAsync').mockReturnValue(making.promise)
-      const drawing = shown.draw(k, 'bt709', 'light')
+      const drawing = shown.draw(4, 'bt709', 'light')
       await nextTurn()
       if (end === 'shot') shown.close()
       else painter.destroy()
       making.resolve({ getBindGroupLayout: vi.fn() } as unknown as GPURenderPipeline)
       expect(await drawing).toBeUndefined()
-      expect(events.filter((e) => e === 'draw')).toHaveLength(before)
+      expect(events.filter((e) => e === 'draw')).toHaveLength(0)
       if (end === 'shot') painter.destroy()
       expect(made.every((x) => x.destroyed)).toBe(true)
     })
@@ -816,7 +841,8 @@ describe('the frames for a checked output', () => {
     const { g, made } = recordingDisplay(events, transfers, targets)
     const config = { codec: 'avc1', codedWidth: size.width, codedHeight: size.height }
     const s = windowOf({ id: 1, timescale: 90000, config, lengthSize: 4, defaults: { duration: 0, size: 0, flags: 0 } }, 0)
-    append(s, Array.from({ length: 40 }, (_, n) => ({ time: n / 24, data: Uint8Array.of(n), key: !n })), true)
+    const start = asked === 40 ? 240 : 0
+    append(s, Array.from({ length: 40 }, (_, n) => ({ time: (start + n) / 24, data: Uint8Array.of(n), key: !n })), true)
     const bytes = new Uint8Array(size.width * size.height * 3 / 2)
     const { untilClosed, abort } = readerLife()
     s.planes = () => ({
@@ -830,19 +856,19 @@ describe('the frames for a checked output', () => {
     const painter = await paintOn(g, size, undefined, false, asked === 120)
     try {
       const checked: PlaybackShot = {
-        frames: [0, 39], ...outputSpan([0, 39], 0, false, step), step, verdict: 'moved',
+        frames: [0, 39], ...outputSpan([0, 39], start, false, step), step, verdict: 'moved',
         moved: { tau: 0.01, lead: 0, tracks: [{ model: 'translation', size: [1080, 1920], matrices: pan(40, 2), support: 1, frames: 40 }] },
       }
       const all = thinned(checked, [p, q]), fewer = thinned(checked, [p + 1, q])
       const shown = (await painter.begin(s, all))!
-      for (let k = 0; k < from; k++) expect((await shown.draw(k))?.frame).toBe(Math.floor(k * p / q + 0.5))
+      for (let k = 0; k < from; k++) expect((await shown.draw(all.first + k))?.frame).toBe(Math.floor(k * p / q + 0.5))
       expect(targets).toEqual(Array.from({ length: from + canvases - 1 }, (_, k) => k % canvases))
       expect(shown.resume({ ...fewer, moved: { ...fewer.moved!, tracks: [...fewer.moved!.tracks] } }, true)).toBeUndefined()
       expect(shown.resume(fewer, true)).toBe(again)
       transfers.length = targets.length = 0
-      for (let k = next; k < fewer.outputs; k++) expect((await shown.draw(k))?.frame).toBe(Math.floor(k * (p + 1) / q + 0.5))
+      for (let k = next; k < fewer.outputs; k++) expect((await shown.draw(fewer.first + k))?.frame).toBe(Math.floor(k * (p + 1) / q + 0.5))
       // Each leaves the canvas it was drawn on, those on their way before the change.
-      expect(transfers).toEqual(Array.from({ length: fewer.outputs - next }, (_, i) => (next + i) * (asked === 120 ? 2 : 1) % canvases))
+      expect(transfers).toEqual(Array.from({ length: fewer.outputs - next }, (_, i) => (asked === 120 ? 2 * (next + i) : i) % canvases))
       expect(targets).toEqual(transfers.slice(used))
     } finally { painter.destroy() }
     expect(made.every((x) => x.destroyed)).toBe(true)

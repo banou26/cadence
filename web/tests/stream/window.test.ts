@@ -46,6 +46,18 @@ describe.for(RATES)('presentation across adjacent sections of one checked shot a
     }
   })
 
+  it('keeps the preceding verified step when the next section opens on a copy', () => {
+    const s = windowOf(track, 0, undefined, rate)
+    append(s, group(0, 300), true)
+    const a = section(0), b = section(120, [0])
+    connectDisplay(s, a, b)
+    expect(b.sourceHolds?.has(0)).toBe(true)
+    const before = (a.first + a.outputs - 1) * 24 / rate
+    expect(b.previousStep).toBe(Number.isInteger(before) ? undefined : Math.floor(before))
+    expect(a.nextStep).toBeUndefined()
+    expect(a.continues).toBeUndefined()
+  })
+
   it.for(['gap', 'trailing hold'])('does not predict past a %s', (kind) => {
     const s = windowOf(track, 0, undefined, rate)
     append(s, group(0, 300), true)

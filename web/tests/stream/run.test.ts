@@ -1566,6 +1566,62 @@ const twoCores = async (speed: number | undefined, delay: boolean, begin = 0, pi
   return { ...r, tick, last, ready }
 }
 
+const disputedSelection = async (rate: 30 | 60, indices: number[], delay = false) => {
+  const ready = Promise.withResolvers<void>()
+  const add = (index: number): Decision => {
+    const piece = pieceAt(0, index, 239, 'cut')!
+    const frames = piece.frames[1] - piece.frames[0] + 1, step = stepAt(60)
+    const span = outputSpan(piece.frames, 0, false, step)
+    const matrices = Float64Array.from(Array.from({ length: frames }, (_, n) => [1, 0, -5 * index * n, 0, 1, 0, 0, 0, 1]).flat())
+    const outputs = Array.from({ length: span.outputs }, (_, k): Reading =>
+      [(span.first + k) % 5 ? [0, 0.3, 0, 0, 0, 0, 0] : 0])
+    const held = index ? [] : indices.map((k) => ({ k, t: timeOf(k), why: 'edge' }))
+    const checked: Shot = { ...span, frames: piece.frames, step, verdict: 'moved', moved: {
+      tracks: [{ frames, matrices, support: 0.9, size: [270, 480], model: 'translation' }], lead: 0, tau: 0.02,
+      held, readings: { tau: 5, outputs, changes: [] },
+    } }
+    return { first: piece.core[0], last: piece.core[1], piece: { ...piece, shotStart: 0 }, shot: checked, checked, reason: 'moved' }
+  }
+  mock.open.mockImplementationOnce(async (_g: unknown, _s: Window, hooks: { decision: (d: Decision) => void }) => ({
+    destroy: mock.release, pause: mock.pause, lead: mock.lead,
+    scan: async (g: Group) => {
+      if (g.first) return
+      hooks.decision(add(0))
+      if (delay) await ready.promise
+      hooks.decision(add(1))
+    },
+  }))
+  const r = setup(undefined, undefined, rate)
+  r.handle({ ...clock(1, 4.86), pieces: true, joined: 0, bufferMs: 300, motionBlur: 'light' })
+  r.handle(fragment(0, 245))
+  const last = () => r.sent.filter((m) => m.type === 'plans').at(-1)
+  await vi.waitFor(() => expect(last()?.decisions).toHaveLength(delay ? 1 : 2))
+  return { ...r, ready, last }
+}
+
+it.for([true, false])('includes the outgoing join in the displayed hold limit, delayed %s', async (delay) => {
+  // Exactly 60 of the 120 in-between poses at 30 were held before the join.
+  const held = Array.from({ length: 75 }, (_, k) => k * 2).filter((k) => k % 5)
+  const r = await disputedSelection(30, held, delay)
+  if (delay) {
+    expect(r.last()?.plans[0]?.heldOutputs).toContain(1)
+    r.ready.resolve()
+  }
+  await vi.waitFor(() => expect(r.last()?.decisions).toHaveLength(2))
+  expect(r.last()?.decisions[0]).toMatchObject({ converted: false, reason: expect.stringContaining('61 of its 120') })
+  expect(r.last()?.plans.map((p) => p.piece)).toEqual([1])
+})
+
+it('gives the painter all outgoing holds on a disputed join', async () => {
+  const r = await disputedSelection(60, [296])
+  await vi.waitFor(() => expect(mock.begin).toHaveBeenCalled())
+  expect(r.last()?.plans[0]?.heldOutputs).toEqual([296, 297, 298])
+  const first = mock.begin.mock.calls[0]![1] as PlaybackShot
+  const shot = (mock.resume.mock.lastCall?.[0] ?? first) as PlaybackShot
+  if (shot !== first) expect(first.pendingTail).toBe(297)
+  expect(shot.moved?.held?.map((h) => h.k)).toEqual([296, 297, 298])
+})
+
 it.for([60, 120] as const)('keeps both sides of a disputed boundary sharp at %i fps', async (rate) => {
   planCores(5, false, 0, rate)
   const r = setup(undefined, undefined, rate)

@@ -68,13 +68,17 @@ fn smear(@builtin(position) at: vec4f) -> @location(0) vec4f {
       let a = way.steps[j];
       let b = way.steps[j + 1u];
       let u = t - f32(j);
-      sum += weighted(q, size, Step(mix(a.r0, b.r0, u), mix(a.r1, b.r1, u), mix(a.r2, b.r2, u)));
+      var r0 = mix(a.r0, b.r0, u);
+      // Beyond the outer midpoints the bell ends at zero. A continued slope can give negative light.
+      if (u < 0.0 && a.r0.w < b.r0.w) { r0.w = a.r0.w * (1.0 + 2.0 * u); }
+      if (u > 1.0 && b.r0.w < a.r0.w) { r0.w = b.r0.w * (3.0 - 2.0 * u); }
+      sum += weighted(q, size, Step(r0, mix(a.r1, b.r1, u), mix(a.r2, b.r2, u)));
     }
   } else {
     for (var k = 0u; k < way.count; k++) {
       sum += weighted(q, size, way.steps[k]);
     }
   }
-  if (sum.a == 0.0) { return encoded(own.rgb); }
+  if (sum.a <= 0.0) { return encoded(own.rgb); }
   return encoded(sum.rgb / sum.a);
 }

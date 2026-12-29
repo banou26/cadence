@@ -110,8 +110,9 @@ export const paintOn = async (g: Gpu, size: Size = REFERENCE, spawn?: () => Work
       if (!fewer) {
         if (selection.first !== shot.first || selection.outputs !== shot.outputs ||
           timeOf(1, selection.step) !== timeOf(1, shot.step)) return
-        firstSlot = undefined
       }
+      // A coarser grid can restart at a smaller global output number.
+      firstSlot = undefined
       pending = fewer && fast ? pending.filter(({ k, blurred }) => k % 2 === 0 && !blurred).map((p) => ({ ...p, k: p.k / 2 })) : []
       shot = selection
       held = new Set(selection.moved.held?.map((h) => h.k))
@@ -157,7 +158,7 @@ export const paintOn = async (g: Gpu, size: Size = REFERENCE, spawn?: () => Work
       const [p, q] = shot.step ?? STEP
       const start = n + first + shift
       if (shot.previousStep === start || shot.nextStep === start) return true
-      const end = Math.min(shot.first + shot.outputs, Math.ceil((start + 1) * q / p))
+      const end = Math.min(shot.pendingTail ?? shot.first + shot.outputs, Math.ceil((start + 1) * q / p))
       for (let k = Math.max(shot.first, Math.floor(start * q / p) + 1); k < end; k++) {
         if (!held.has(k - shot.first)) return true
       }
@@ -185,8 +186,8 @@ export const paintOn = async (g: Gpu, size: Size = REFERENCE, spawn?: () => Work
       return render(plan, colour, slotOf(k), smear).then((unmoved) => ({ unmoved, blurred: !!smear }), (error: unknown) => ({ error }))
     }
     const prepareNext = async (k: number, colour: DisplayColour, blur: MotionBlur) => {
-      // A section's final drawing can still be disputed. Wait for the sharp-entry decision there.
-      if (pieces && blur !== 'off' && k + 6 >= shot.first + shot.outputs) return false
+      // Never delay a ready canvas for the first blur compilation or speculate across an undecided join.
+      if (blur !== 'off' && (!blurPass || (pieces && k + 6 >= shot.first + shot.outputs))) return false
       const next = displayInterval(s, k, shot.first, shot.outputs, held, sourceHolds, shot)
       const n = nearest(at(k), m.count)
       if (!next || next.frame !== n + origin + shift) return false

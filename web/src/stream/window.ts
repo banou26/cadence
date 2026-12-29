@@ -357,15 +357,16 @@ export const connectDisplay = (s: Window, left: PlaybackShot, right: PlaybackSho
   const head = intervalOf(s, right.first, right.step)
   if (!tail || tail.to !== head?.from) return
   right.continuation = { notBefore: tail.notBefore, holdEnd: tail.holdEnd }
+  // A verified pose on the left still supports a source copy on the right.
+  const before = timeOf(left.first + left.outputs - 1, left.step)
+  if (!Number.isInteger(before)) right.previousStep = Math.floor(before)
   let copies = 0
   while (right.moved?.held?.[copies]?.k === copies) copies++
   if (copies) right.sourceHolds = new Set([...Array(copies).keys(), ...right.sourceHolds ?? []])
   // At another rate its first picture can be due later than the next one of the left section would be.
   else {
     left.continues = Math.min(intervalOf(s, right.first - 1, right.step)!.until, head.to)
-    // At lower rates the only intermediate pose of the step can be on either side.
-    const before = timeOf(left.first + left.outputs - 1, left.step), after = timeOf(right.first, right.step)
-    if (!Number.isInteger(before)) right.previousStep = Math.floor(before)
+    const after = timeOf(right.first, right.step)
     if (!Number.isInteger(after)) left.nextStep = Math.floor(after)
   }
 }

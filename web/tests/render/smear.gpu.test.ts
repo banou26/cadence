@@ -9,6 +9,17 @@ beforeAll(async () => { ({ page, close } = await openHarness()) })
 afterAll(async () => close?.())
 
 onBoth('motion blur', (power) => {
+  it('keeps both shutter endpoints inside the two visible samples', async () => {
+    const r = await call(page, 'renderShutterEnds', [power])
+    expect(r.uncaptured).toEqual([])
+    expect(r.high).toBeGreaterThan(100)
+    for (const code of r.ends) {
+      expect(code).toBeGreaterThan(0)
+      expect(code).toBeLessThan(r.high)
+    }
+    expect(r.ends[0]).toBe(r.ends[1])
+  })
+
   it.for([
     ['light pan', { x: -30 }, 'light'],
     ['sphinx30 pan', { x: -30 }, 'sphinx30'],

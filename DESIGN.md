@@ -2762,7 +2762,9 @@ Below a quarter of a pixel leave the picture sharp. Otherwise take two
 samples per pixel of travel, at least four and at most 128. For longer
 paths with at least 32 samples, subdivide each interval eight ways within
 12 pixels of both edges of a corner, interpolating the neighbouring
-sample matrices and weights. A diagonal move can leave only a fraction
+sample matrices and weights. Between the outermost midpoint and each end
+of the shutter, the Sphinx weight approaches zero linearly and the Light
+weight stays constant. A diagonal move can leave only a fraction
 of the exposure inside the frame there. For translations without a
 graphic, use four direct reads at a time wherever the greatest absolute
 offset on either axis fits between the fragment centre and every edge.
@@ -2770,8 +2772,13 @@ offset on either axis fits between the fragment centre and every edge.
 Require at least one approved intermediate pose on each drawing step
 covered by the shutter. Count a verified pose in a neighbouring section
 at a clean join. Keep a disputed join and held whole instants sharp.
-An intermediate copy may use the checked motion of its step. On a
+An intermediate copy may use the checked motion of its step. A verified
+intermediate picture before a clean join can support such a copy in the
+following section. A drawing awaiting confirmation cannot authorize blur.
+Never delay a sharp picture to compile a speculative blur pass. On a
 slowdown discard prepared blurred pictures and check the new grid.
+Restart canvas numbering after a change from 40 to 30, where the first
+output on the new grid can have an earlier index than the first one drawn.
 Keep enough history to redraw a sharp entry. A blurred whole instant
 can match a trustworthy presentation timestamp. If the surface is
 older than the previous drawing, request sharp pictures for entry or
@@ -2888,7 +2895,9 @@ A missing 60-grid reversal cannot authorize that fallback. A 60 check
 can supply 60 for a request of 120 or 30 for a request of 40.
 After choosing a coarser grid, check the specific retained readings
 again. Keep every existing hold at a retained instant, including the
-holds of a join. Check the mean unsupported area, held share, gain
+holds of a join. When the two sections disagree, apply the holds to
+both sections on their own grids and recheck the outgoing selection
+before releasing its last drawing. Check the mean unsupported area, held share, gain
 and steps next to a hold on that grid. A fit for 120 falling back to
 60 or 30 must also pass the 60-grid decision.
 

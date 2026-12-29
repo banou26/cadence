@@ -88,11 +88,11 @@ const decisionOf = (entry: Checked, offset: number, mode: CadenceMode): { reason
 
 /** Recheck the pictures that will actually play, after the full grid has passed. The changes of drawing were
  * measured on the finer grid. Preserve their holds and those of the join, without inventing new reversal readings. */
-export const displayChoice = (shot: Shot, checked: Checked | undefined, offset: number, mode: CadenceMode, step: Fraction): { shot?: Shot, reason?: string } => {
+export const displayChoice = (shot: Shot, checked: Checked | undefined, offset: number, mode: CadenceMode, step: Fraction, joined = false): { shot?: Shot, reason?: string } => {
   const few = thinned(shot, step)
-  if (few === shot || !checked) return { shot: few }
+  if (!checked || (few === shot && (!joined || mode === 'keep'))) return { shot: few }
   const m = few.moved, readings = (checked.moved ?? checked.tried)?.readings
-  const [p, q] = few.step!, [a, b] = checked.step ?? STEP
+  const [p, q] = few.step ?? STEP, [a, b] = checked.step ?? STEP
   const stride = p * b / (q * a), start = few.first * stride - checked.first
   if (!m || !readings || readings.outputs.length !== checked.outputs || !Number.isInteger(stride) || stride < 1 ||
     start < 0 || start + (few.outputs - 1) * stride >= checked.outputs) return { reason: 'incomplete motion check' }
@@ -145,6 +145,8 @@ export type PlaybackShot = Shot & {
   continues?: number
   /** Source intervals with a verified in-between pose on the other side of a clean join. */
   previousStep?: number, nextStep?: number
+  /** First output of a final drawing whose motion the following section has yet to confirm. */
+  pendingTail?: number
 }
 
 /** Keep the same surface from the first approved picture to the last. Draw any

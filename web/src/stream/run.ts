@@ -247,6 +247,35 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     const limit = independentLimit(clock.mode)
     return p.deferred && limit !== undefined && Math.fround(p.deferred.share) <= Math.fround(limit)
   }
+  const settleTail = (p: Plan, s: Window, frame: number, disputed: boolean) => {
+    p.tail = disputed ? 'cut' : 'draw'
+    const old = p.selected
+    if (!old || !p.core) return
+    if (!disputed) {
+      old.pendingTail = undefined
+      return
+    }
+    // The two sections may use different check grids. Number these holds on the outgoing one.
+    const held = []
+    for (let k = tailStart(p, p.core, s); k < p.core.first + p.core.outputs; k++) {
+      if (!onDrawing(k, p.core.step)) held.push(k)
+    }
+    const offset = frameOffset(s)
+    const core = heldAtJoint(p.core, { frame, held }, offset)
+    const choice = displayChoice(core, p.checked, offset, clock.mode, old.step ?? STEP, true)
+    const next = choice.shot && playbackShot(choice.shot)
+    p.selected = next
+    if (!next) {
+      p.reason = choice.reason ?? 'repeated frame holds'
+      return
+    }
+    if (old.continuation) {
+      next.continuation = old.continuation
+      next.previousStep = old.previousStep
+      if (old.sourceHolds) next.sourceHolds = new Set([...old.sourceHolds, ...next.sourceHolds ?? []])
+    }
+    if (current?.plan === p && current.epoch === clock.epoch) current.source.resume(next)
+  }
   const select = (p: Plan, s: Window, previous?: Plan) => {
     const { mode } = clock
     const selected = mode !== 'auto' && p.checked ? selectionOf(p.checked, frameOffset(s), mode) : undefined
@@ -260,19 +289,20 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       draw = clock.pieces && shot ? coreOf(shot, piece, offset) : undefined
       if (!clock.pieces) p.reason = 'long-shot analysis off'
       else if (shot && !draw) p.reason = 'incomplete long-shot plan'
-      p.core = draw
       if (previous?.piece?.shot === piece.shot && previous.piece.index + 1 === piece.index) {
         const joint = jointOf(previous.core, draw, piece.core[0], offset)
-        previous.tail = joint.held.length ? 'cut' : 'draw'
+        settleTail(previous, s, joint.frame, joint.held.length > 0)
         p.disputedHead = joint.held.length > 0
         if (!joint.held.length) preceding = previous.selected
         if (draw) draw = heldAtJoint(draw, joint, offset)
       }
+      p.core = draw
     }
     const rate = rateNow(s, p.pictureRate)
     p.reducedUntil = (p.pictureRate === 40 || p.pictureRate === 120) && rate !== p.pictureRate ? s.slowUntil[p.pictureRate] : undefined
-    const choice = draw && displayChoice(draw, p.checked, frameOffset(s), mode, stepAt(rate))
+    const choice = draw && displayChoice(draw, p.checked, frameOffset(s), mode, stepAt(rate), p.disputedHead)
     p.selected = choice?.shot && playbackShot(choice.shot)
+    if (p.selected && p.tail === 'wait') p.selected.pendingTail = tailStart(p, p.selected, s)
     if (draw && !p.selected) p.reason = choice?.reason ?? 'repeated frame holds'
     if (requested(p)) {
       const failed = p.failedRecheck
@@ -571,8 +601,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         if (!read) return
         const picture = read.value
         if (!picture) continue
-        // The painter does not know about disputed tail holds. Clip both sides so a
-        // repeated media clock cannot advance across a hold to a whole instant.
+        // A repeated media clock must not advance across a disputed hold.
         if (k > tail && skipTail(plan, k - 1, shot)) current.notBefore = picture.from
         if (k + 1 >= tail && skipTail(plan, k + 1, shot)) picture.until = picture.to
         const whole = !picture.sourceOnly && onDrawing(k, shot.step)

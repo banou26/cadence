@@ -15900,3 +15900,22 @@ matched. The median paired wall saving for an attempt was 4.1%
 on the M6 (20 of 24 faster) and 6.6% on the Radeon (19 of 24).
 The two rests benefit more than the moving pictures. This does
 not measure the default 60 check or a complete playback.
+
+## Rechecking a join and clipped shutter weights, 30 December 2026
+
+At 30 fps a section with 60 of 120 intermediate pictures held
+can still play. A disputed join added a 61st hold only to the
+reported plan. The new test requires the actual decision to change
+even if the next section finishes later. While that decision is
+pending the preceding pictures cannot use its motion for blur.
+
+A switch from 40 to 30 ten seconds into a movie gave the next canvas
+a negative index on a display larger than 1080p. Restart the two
+canvases at the next displayed slot. A cold blur compilation no
+longer delays the first sharp picture.
+
+Continuing the slope through the last Sphinx weights could give
+negative contributions. With two surviving taps the corner test
+returned code 162 from samples of 0 and 156. Interpolating the
+weight to zero at each shutter end keeps the result between its
+two inputs. The same case passed on Chromium, WebKit and Firefox.

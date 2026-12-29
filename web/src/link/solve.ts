@@ -103,7 +103,7 @@ export const banded = (measures: Measure[], run: number[], guess: number[][]) =>
   const buckets: number[][] = []
   const rows = new Float64Array(measures.length * 2 * 11)
   let next = 0
-  let band = 1
+  let band = 1, coupled = false
   for (const { n, e, m, w } of measures) {
     const rn = run[n]!, re = run[e]!
     if (!Number.isInteger(rn) || !Number.isInteger(re) || rn < 0 || re < 0 || rn >= runs || re >= runs) {
@@ -118,6 +118,7 @@ export const banded = (measures: Measure[], run: number[], guess: number[][]) =>
         const g = guess[Math.floor(col / 8)]!
         for (let k = 0; k < 4; k++) rows[rhsAt + k]! += val * g[2 * k + col % 8]!
         if (col >= 8 && val !== 0) {
+          if ((col & 1) !== c) coupled = true
           rows[row + 1 + entries] = col - 8
           rows[row + 4 + entries] = val
           entries++
@@ -144,6 +145,9 @@ export const banded = (measures: Measure[], run: number[], guess: number[][]) =>
   let used = 1
   const v = new Float64Array(cols + band)
   let rotations = 0
+  // In each eight-column run only x and y of the first corner enter elimination.
+  // An uncoupled row visits only its own axis. Both strides become one for a dense sweep.
+  let even = coupled ? 1 : 8, odd = coupled ? 7 : 8
   // Rows with the same first column rotate in insertion order.
   for (const bucket of buckets) if (bucket) for (const r of bucket) {
     const first = rows[r + 1]!
@@ -154,7 +158,7 @@ export const banded = (measures: Measure[], run: number[], guess: number[][]) =>
     const rhsAt = r + 7
     // No rotation writes beyond its band. Stop at the last possible contribution.
     let end = first + band
-    for (let j = first; j < end && j < cols; j++) {
+    for (let j = first; j < end && j < cols; j += (j & 1) ? odd : even) {
       if (v[j] === 0) continue
       const row = starts[j]!
       if (!row) {
@@ -170,7 +174,10 @@ export const banded = (measures: Measure[], run: number[], guess: number[][]) =>
       // implementation-approximated). Unlike Math.hypot, it gives 0 (and c, s NaN) where |p| and |q| are both under
       // about 1e-154, and overflows above about 1e154; the operands seen are about 1e-21 to 2e3
       const h = Math.sqrt(p * p + q * q), c = p / h, s = q / h
-      for (let k = 0; k < band; k++) {
+      // For a positive finite cosine and finite sine, rotating two +0 values leaves both +0.
+      // Otherwise a skipped column could change sign or become NaN. Visit all columns from here on.
+      if (!(c > 0 && Number.isFinite(c) && Number.isFinite(s))) even = odd = 1
+      for (let k = 0; k < band; k += ((j + k) & 1) ? odd : even) {
         const x = R[row + k]!, y = v[j + k]!
         R[row + k] = c * x + s * y
         v[j + k] = -s * x + c * y
@@ -250,29 +257,49 @@ export const pairwise = (a: number[], from = 0, n = a.length - from): number => 
 }
 export const npMean = (a: number[]) => (a.length ? (a[0]! + pairwise(a, 1)) / a.length : NaN)
 
+// Measure both displacements before their difference. A combined displacement has its own tolerance.
+const travel = (a: number[], endA: number[], b: number[], endB: number[]) => {
+  let left = 0, right = 0, apart = 0
+  for (let k = 0; k < 8; k++) {
+    const x = endA[k]! - a[k]!, y = endB[k]! - b[k]!
+    left = Math.max(left, Math.abs(x))
+    right = Math.max(right, Math.abs(y))
+    apart = Math.max(apart, Math.abs(x - y))
+  }
+  return { left, right, apart, limit: 1 + 0.05 * left }
+}
+
 /** tracks._alike: whether two solved tracks (a matrix a frame) are one motion: on 80% of the steps where both move (at
  * least CHAIN) within 1 px plus 5% of a's step, and over each run of steps where both move, their whole motions too. */
 export const alike = (a: Matrix[], b: Matrix[]) => {
-  const pa = a.map(shift), pb = b.map(shift)
-  const sa = pa.slice(1).map((p, i) => p.map((v, j) => v - pa[i]![j]!)), sb = pb.slice(1).map((p, i) => p.map((v, j) => v - pb[i]![j]!))
-  const moves = sa.map((s, i) => maxAbs(s) > TRACKS.EQUAL && maxAbs(sb[i]!) > TRACKS.EQUAL)
-  const both = moves.filter(Boolean).length
-  if (both < TRACKS.CHAIN) return false
-  const near: boolean[] = []
-  sa.forEach((s, i) => { if (moves[i]) near.push(maxAbs(s.map((v, j) => v - sb[i]![j]!)) < 1 + 0.05 * maxAbs(s)) })
-  // np.mean of bools: the count over the number (the count is exact)
-  if (near.filter(Boolean).length / near.length < 0.8) return false
-  // runs of frames joined by steps both move: frames k, k + 1 share a run where step k moves
-  let start = 0
-  for (let k = 0; k <= moves.length; k++) {
-    if (k < moves.length && moves[k]) continue
-    if (k > start) {
-      const da = pa[k]!.map((v, j) => v - pa[start]![j]!), db = pb[k]!.map((v, j) => v - pb[start]![j]!)
-      if (maxAbs(da.map((v, j) => v - db[j]!)) >= 1 + 0.05 * maxAbs(da)) return false
-    }
-    start = k + 1
+  if (a.length <= TRACKS.CHAIN) return false
+  let pa = shift(a[0]!), pb = shift(b[0]!)
+  let both = 0, near = 0
+  let start: { a: number[], b: number[] } | undefined
+  const far = () => {
+    const run = travel(start!.a, pa, start!.b, pb)
+    return run.apart >= run.limit
   }
-  return true
+  for (let i = 1; i < a.length; i++) {
+    const nextA = shift(a[i]!), nextB = shift(b[i]!)
+    const step = travel(pa, nextA, pb, nextB)
+    if (step.left > TRACKS.EQUAL && step.right > TRACKS.EQUAL) {
+      start ??= { a: pa, b: pb }
+      both++
+      if (step.apart < step.limit) near++
+      else {
+        // Even if every remaining step moves and agrees, the required share is out of reach.
+        const left = a.length - 1 - i
+        if ((near + left) / (both + left) < 0.8) return false
+      }
+    } else if (start) {
+      if (far()) return false
+      start = undefined
+    }
+    pa = nextA
+    pb = nextB
+  }
+  return both >= TRACKS.CHAIN && near / both >= 0.8 && (!start || !far())
 }
 
 // ---- _motions, _solve, _kept, estimate: the decisions on the host over what the card measures (`TrackOps`) ----

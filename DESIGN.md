@@ -1733,8 +1733,16 @@ displacements and keys across follows. Keep ownership separate for each
 follow. Discard the geometry when the search ends. Only speculative
 follows need independent ownership snapshots. At either end keep a
 tail beyond the last move only when it is all redraws reaching the edge.
-For overlapping chains compare just the shared moves. Disjoint chains
-outside the allowed gap need no projection.
+A pair with only the identity cannot supply a move. For overlapping
+chains, scan the shorter pick list but keep the first chain's tolerance.
+Once at least one move is shared, stop if every possible completion of
+the overlap gives the same decision at 80%. Disjoint chains outside
+the allowed gap need no projection.
+
+For solved tracks, compare each step and check the total displacement
+of each run where both tracks move. A failed run ends the comparison.
+So does a shortfall that even agreement on every remaining step cannot
+bring back to 80%. A track still needs three shared moving steps.
 
 In a corner fit the rectangle fixes the first six pivots. For each
 axis take the top right, bottom left and origin rows in order.
@@ -2157,7 +2165,12 @@ Reject a measurement unless both endpoints identify existing runs.
 Group rows by their first active column, preserving insertion order.
 When two terms have the same column, take the destination first.
 In forward elimination a row ends after the last band a rotation
-could have changed. Store equations contiguously, with each pivot's
+could have changed. In each eight-column run only the first corner's
+two axes enter the shared elimination. With no cross terms, follow
+only the axis of the equation. The other coefficients stay positive
+zero while both rotation factors are finite and the cosine is positive.
+At the first exception, use every column for that rotation and the
+rest of the solve. Store equations contiguously, with each pivot's
 four right sides beside its band. Reuse the QR factorization of the
 fixed screen corners for similarity projection. Apply each reflector
 to the new coordinates in order. In polynomial fits, update all

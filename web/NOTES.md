@@ -15134,3 +15134,31 @@ The cut masks alone saved 13.87% and 15.03% CPU in two trials but
 had 9.43% and 7.00% more cache misses. Repeated seed lists alone
 and groups of alignment jobs showed no clear time gain. The replay
 uses recorded results without running the shaders or the decoder.
+
+## Sparse camera equations and comparing moving tracks, 29 December 2026
+
+The camera equations update four right sides together. The coefficient
+matrix uses only the first two positions of each eight-column block.
+For 114 of 122 recorded fits the x and y equations were independent
+too. Visit the corresponding nonempty positions during rotations and
+go back to the full width if a rotation could change a skipped zero.
+This reduced coefficient updates from 7350214 to 2152941. The 224606
+rotations and all 1838040 back substitution terms stayed in order.
+
+A pair without a moving candidate cannot supply a later move. For
+overlaps scan the shorter chain, using the first chain's displacement
+for the tolerance either way. Bound agreement by treating all
+remaining picks as shared. Check runs of common movement as they
+end, even when the final step count is still unknown. In a replay of
+48 shots, chain lookups fell from 26901 to 12668 and projected pairs
+from 3710 to 1582. All 16724 stage comparisons and 45794 forecast
+questions agreed.
+
+On the Ryzen AI 9 HX 370, the camera fit took 25.10% less thread CPU
+in 21 pairs and the comparison of solved tracks 87.10% less. Across
+34 pairs, the motion estimator used 6.58% less CPU (25 faster) and
+14.20% fewer instructions. A second copy of the old estimator used
+3.07% more CPU. Over the full replay with recorded GPU responses,
+instructions fell 11.05% but thread time was within control variation
+and elapsed time increased. These isolated savings do not predict a
+particular change in playback.

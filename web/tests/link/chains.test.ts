@@ -277,6 +277,33 @@ describe('a follow\'s rules on made-up pairs', () => {
     expect(calls).toEqual([2])
     expect(got.map((x) => [x.rigid, x.owned.length])).toEqual([[false, 0], [true, 2]])
   })
+  it('skips identity-only pairs while checking whether another move can be reached', async () => {
+    const pairs = Array.from({ length: 9 }, (_, q) => q === 0
+      ? { matrices: [T(0), T(5)], supports: [1, 0.05] }
+      : { matrices: [T(0)], supports: [1] })
+    using reads = vi.spyOn(seed, 'shift')
+    const result = await follow(scripted(50, () => []), pairs, 0, 1, new Set(), false, undefined, 3)
+    expect(result.ends.forward).toBe('short')
+    expect(result.steps).toEqual([])
+    expect(reads.mock.calls.every(([m]) => pairs[0]!.matrices.includes(m))).toBe(true)
+  })
+
+  it('bounds overlap in both directions with the original tolerance even when scanning the shorter chain', () => {
+    const pairs = Array.from({ length: 11 }, () => ({ matrices: [T(0), T(40), T(37.1)], supports: [0, 0.5, 0.5] }))
+    const group = (n: number, k: number) => ({
+      picks: new Map(Array.from({ length: n }, (_, q): [number, number] => [q, k])),
+      states: new Map<number, State>(), regions: new Map<number, number>(),
+    })
+    const a = group(11, 1), b = group(10, 2)
+    using reads = vi.spyOn(seed, 'shift')
+    expect(agree(a, b, pairs)).toBe(true)
+    expect(reads).toHaveBeenCalledTimes(16)
+    reads.mockClear()
+    expect(agree(b, a, pairs)).toBe(false)
+    expect(reads).toHaveBeenCalledTimes(6)
+    expect(agree(group(11, 2), group(10, 1), pairs)).toBe(false)
+  })
+
   it('projects only shared moves and ignores disjoint chains beyond the join limit', () => {
     const pairs = Array.from({ length: 30 }, () => ({ matrices: [T(0), T(4)], supports: [0, 0.05] }))
     const group = (...indices: number[]) => ({

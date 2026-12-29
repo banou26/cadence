@@ -715,6 +715,43 @@ describe('the tracks\' host', () => {
     expect(root).toHaveBeenCalledTimes(4)
   })
 
+  it('rotates only the active columns when the axes are independent', () => {
+    const run = [0, 1, 2], guess = run.map(() => CORNERS.flat())
+    const terms = [[0, 1], [0, 2], [1, 2]].map(([n, e]) => ({ n: n!, e: e!, m: T(5, 2), w: 1 }))
+    const original = globalThis.Float64Array
+    const touched = new Set<number>()
+    globalThis.Float64Array = new Proxy(original, {
+      construct(type, args) {
+        const data = Reflect.construct(type, args) as Float64Array
+        // The incoming row has 16 columns and a nine-column tail for the last rotation.
+        if (data.length !== 25) return data
+        return new Proxy(data, {
+          get: (row, key) => key === 'fill' ? row.fill.bind(row) : Reflect.get(row, key),
+          set: (row, key, value) => { touched.add(Number(key)); return Reflect.set(row, key, value) },
+        })
+      },
+    })
+    try {
+      const result = banded(terms, run, guess)
+      expect(result.rotations).toBe(16)
+      expect(touched.has(0) && touched.has(1)).toBe(true)
+      expect([...touched].filter(k => k % 8 > 1)).toEqual([])
+    } finally { globalThis.Float64Array = original }
+  })
+
+  it('returns to the full band before a negative pivot can change a zero sign', () => {
+    const run = [0, 1, 2], guess = run.map(() => Array<number>(8).fill(0))
+    const terms = [[-1, 0, -0, 0, 1, 0, 0, 0, 1], [-1, 0, -0, 0, -1, -0, 0, 0, 1]]
+      .map(m => ({ n: 1, e: 2, m, w: -1 }))
+    expect(banded(terms, run, guess)).toEqual({ x: [...Array(8).fill(0), 0, -0, 0, -0, 0, -0, 0, -0], rotations: 8, rows: 16 })
+  })
+
+  it('keeps the original pivot count when the rotation norm underflows', () => {
+    const run = [0, 1, 2], guess = run.map(() => Array<number>(8).fill(0))
+    const terms = run.flatMap(n => [1, 2, 4].map(d => ({ n, e: Math.max(0, n - d), m: T(5, -5), w: 1e-230 })))
+    expect(banded(terms, run, guess).rotations).toBe(112)
+  })
+
   it('rejects measurements with an invalid source or destination run', () => {
     const guess = [CORNERS.flat(), CORNERS.flat()]
     for (const run of [[0, 1], [0, 1, -1], [0, 1, 0.5], [0, 1, 2]]) {
@@ -835,6 +872,22 @@ describe('the tracks\' host', () => {
 describe('the tracks\' host at its edges', () => {
   const steps = (xs: number[]) => xs.reduce((ms, x) => [...ms, T(shift0(ms.at(-1)!) + x)], [T(0)])
   const shift0 = (m: number[]) => m[2]!
+  it('_alike: stops as soon as the best possible share falls below 80%', () => {
+    const a = steps(Array(10).fill(20)), b = steps([23, 23, 23, ...Array(7).fill(20)])
+    const later = vi.fn(() => T(89))
+    Object.defineProperty(b, 4, { get: later })
+    expect(alike(a, b)).toBe(false)
+    expect(later).not.toHaveBeenCalled()
+  })
+
+  it('_alike: rejects a completed run at its tolerance before reading later runs', () => {
+    const a = steps([8, 6, 6, 0, 5, 5, 5]), b = steps([7, 5.5, 5.5, 0, 5, 5, 5])
+    const later = vi.fn(() => T(23))
+    Object.defineProperty(b, 5, { get: later })
+    expect(alike(a, b)).toBe(false)
+    expect(later).not.toHaveBeenCalled()
+  })
+
   it('_alike: exactly 80% of the moving steps near is enough (np.mean < 0.8 refuses)', () => {
     // one run of five steps of 10; b's first 2 off (over 1.5), the rest near; whole motions 50 and 51 (under 3.5)
     expect(alike(steps([10, 10, 10, 10, 10]), steps([12, 9, 10, 10, 10]))).toBe(true)

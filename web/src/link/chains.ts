@@ -406,6 +406,8 @@ export const follow = async <R>(
   const reachable = new Map<number, ReturnType<typeof nearestOf>>()
   const mayMove = (q: number, step: 1 | -1, last: number) => {
     for (; !endOf(q, pairs.length, 0, last); q += step) {
+      // An identity alone can never extend a chain with a move.
+      if (pairs[q]!.matrices.length === 1) continue
       let near = reachable.get(q)
       if (!near) {
         near = nearestOf(candidates(q), q, used, strict, moves, states)
@@ -542,13 +544,26 @@ export const follow = async <R>(
 /** tracks._agree: whether two chains follow one track. */
 export const agree = <R>(a: Chain<R>, b: Chain<R>, pairs: LinkPair[], gap = REF.AGREE_GAP) => {
   let shared = 0, close = 0
-  for (const [q, k] of a.picks) {
-    const other = b.picks.get(q)
+  // Iterate the smaller set while retaining the first chain as the tolerance reference.
+  const forward = a.picks.size <= b.picks.size
+  const scan = forward ? a.picks : b.picks, index = forward ? b.picks : a.picks
+  let left = scan.size
+  for (const [q, k] of scan) {
+    left--
+    const other = index.get(q)
     if (other === undefined) continue
     shared++
-    const left = shift(pairs[q]!.matrices[k]!)
-    const right = shift(pairs[q]!.matrices[other]!)
-    if (maxAbs(sub(left, right)) < 1 + 0.05 * maxAbs(left)) close++
+    const pair = pairs[q]!.matrices
+    const x = shift(pair[forward ? k : other]!), y = shift(pair[forward ? other : k]!)
+    let diff = 0, size = 0
+    for (let i = 0; i < 8; i++) {
+      diff = Math.max(diff, Math.abs(x[i]! - y[i]!))
+      size = Math.max(size, Math.abs(x[i]!))
+    }
+    if (diff < 1 + 0.05 * size) close++
+    // Treat every unvisited pick as shared, first all far, then all close.
+    if (close / (shared + left) >= 0.8) return true
+    if ((close + left) / (shared + left) < 0.8) return false
   }
   if (shared) return close / shared >= 0.8
   const a0 = Math.min(...a.picks.keys()), b0 = Math.min(...b.picks.keys())

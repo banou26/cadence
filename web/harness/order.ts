@@ -384,6 +384,43 @@ export const noiseRanks = async (power: Power) => {
   }
 }
 
+/** Compare the selected noise values on coloured inputs with the original full scan.
+ * Include a cropped overlap, a zoom and a nonseparable fallback in the same call. */
+export const noiseMotion = async (power: Power) => {
+  const g = await gpu(power), table = units16()
+  const pixels = new Uint16Array(W * H * 4)
+  let seed = 413
+  const picture = () => {
+    for (let i = 0; i < pixels.length; i++) {
+      seed = Math.imul(seed, 1664525) + 1013904223
+      pixels[i] = seed >>> 16
+    }
+    return storage(g.device, pixels)
+  }
+  const images = [picture(), picture()]
+  const move = (x: number, y: number): Matrix => [1, 0, x, 0, 1, y, 0, 0, 1]
+  const steps = [
+    move(-13.375, 2.625), move(0.5, -0.5), move(7, -12.125), move(-3.75, 0),
+    move(-1919.25, 1062.375), move(1910.75, -1079.125),
+    [1.013, 0, -12.5, 0, 0.981, 6.75, 0, 0, 1],
+    [1, 0.001, 1, -0.001, 1, 2.5, 0, 0, 1],
+  ]
+  const measure = async (hostNoise: boolean) => {
+    const card = await orderOn(g, table, { hostNoise, perRow: { noiseSample: 0.5 } })
+    try {
+      const result = await card.noise(q => images[q]!, steps.map(() => 0), steps)
+      return { result, sampled: 'noiseSample' in card.stats.longestOf, scanned: 'noiseDiff' in card.stats.longestOf }
+    } finally {
+      card.destroy()
+    }
+  }
+  try {
+    return { full: await measure(true), live: await measure(false), uncaptured: [...g.uncaptured] }
+  } finally {
+    for (const b of images) b.destroy()
+  }
+}
+
 /** A translated colour ramp with a known nonzero lighting difference in every cell, including the cropped sides. */
 export const shiftedLight = async (power: Power) => {
   const g = await gpu(power), table = units16()
@@ -590,7 +627,7 @@ export const nativeChannels = async (power: Power) => {
 }
 
 declare global { interface Window { order: Record<string, (...a: never[]) => unknown> } }
-window.order = { orderCase, shiftedLight, colourStrips, noiseRanks, lighting, cellMedians, nativeChannels, frontCounts, motionContrast, stillGraphic }
+window.order = { orderCase, shiftedLight, colourStrips, noiseMotion, noiseRanks, lighting, cellMedians, nativeChannels, frontCounts, motionContrast, stillGraphic }
 const info = document.createElement('pre')
 info.textContent = 'order: window.order.orderCase(power, name)'
 document.body.append(info)

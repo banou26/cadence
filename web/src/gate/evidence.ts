@@ -104,10 +104,7 @@ const centreBlock: typeof axisBlock = (out, at, inside, size, scale, shift, z) =
   }
 }
 
-/** Write one move into a zeroed plan through two views of the same words.
- * Return the next free position block. Only separable moves consume one.
- * For a graphic, leave the unused quarter-pixel positions at zero. */
-export const writeRecord = (f: Float32Array, u: Uint32Array, at: number, block: number, offset: number, m: Matrix, centreOnly = false) => {
+const writeMotion = (f: Float32Array, u: Uint32Array, at: number, m: Matrix) => {
   const r = normalized(m)
   const ax = axisOf(r[2]!), ay = axisOf(r[5]!)
   u[at] = isTranslation(r) ? 0 : 1
@@ -118,6 +115,13 @@ export const writeRecord = (f: Float32Array, u: Uint32Array, at: number, block: 
   if (!ay.whole) f.set(taps(ay.frac), at + 5)
   if (!ax.whole) f.set(taps(ax.frac), at + 13)
   f.set([r[0]! - 1, r[1]!, r[2]!, r[3]!, r[4]! - 1, r[5]!, r[6]!, r[7]!], at + 21)
+}
+
+/** Write one move into a zeroed plan through two views of the same words.
+ * Return the next free position block. Only separable moves consume one.
+ * For a graphic, leave the unused quarter-pixel positions at zero. */
+export const writeRecord = (f: Float32Array, u: Uint32Array, at: number, block: number, offset: number, m: Matrix, centreOnly = false) => {
+  writeMotion(f, u, at, m)
   if (!separable(m)) {
     u[at + 30] = 1
     return block
@@ -130,7 +134,7 @@ export const writeRecord = (f: Float32Array, u: Uint32Array, at: number, block: 
 }
 
 /** The moves of a call laid out in one buffer: records first, then the position blocks. */
-const planOf = (moves: Matrix[], kind?: 'fronts' | 'graphic') => {
+const planOf = (moves: Matrix[], kind?: 'fronts' | 'graphic', direct?: ReturnType<typeof noiseRect>[]) => {
   let block = MOTION_WORDS * moves.length
   // At most 32 transforms. Only equal doubles, including the signs of zeros, share a position block.
   const source = kind === 'fronts' ? moves.map((m, k) => {
@@ -138,12 +142,13 @@ const planOf = (moves: Matrix[], kind?: 'fronts' | 'graphic') => {
     for (let i = 0; i < k; i++) if (m.every((x, j) => Object.is(x, moves[i]![j]))) return i
     return k
   }) : undefined
-  const blocks = moves.filter((m, k) => (!source || source[k] === k) && separable(m)).length
+  const blocks = moves.filter((m, k) => !direct?.[k] && (!source || source[k] === k) && separable(m)).length
   const out = new Float32Array(block + blocks * POSITION_WORDS)
   const words = new Uint32Array(out.buffer)
   for (let k = 0; k < moves.length; k++) {
     const at = MOTION_WORDS * k
-    if (source && source[k] !== k) {
+    if (direct?.[k]) writeMotion(out, words, at, moves[k]!)
+    else if (source && source[k] !== k) {
       const first = MOTION_WORDS * source[k]!
       words.copyWithin(at, first, first + MOTION_WORDS)
     } else block = writeRecord(out, words, at, block, 0, moves[k]!, kind === 'graphic')
@@ -151,7 +156,34 @@ const planOf = (moves: Matrix[], kind?: 'fronts' | 'graphic') => {
   return out
 }
 
-type Kind = 'warpRows' | 'warpColumns' | 'noiseDiff' | 'lightDiff' | 'cellMedians' | 'holdsGrid' | 'pairBits' | 'frontCounts' | 'scan' | 'noiseSelect' | 'stillCounts' | 'markGraphic' | 'countGraphic'
+// Search in increasing source order, but evaluate the original double expression at each destination index.
+const noiseSpan = (size: number, scale: number, shift: number, z: number) => {
+  const reverse = (scale < 0) !== (z < 0)
+  const edge = (end: boolean) => {
+    let lo = 0, hi = size
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1
+      const j = reverse ? size - 1 - mid : mid
+      const s = (scale * j + shift) / z
+      if (end ? s <= size - 0.5 : s < -0.5) lo = mid + 1
+      else hi = mid
+    }
+    return lo
+  }
+  const a = edge(false), b = edge(true)
+  return [reverse ? size - b : a, b - a] as const
+}
+
+const noiseRect = (m: Matrix) => {
+  const z = m[8]!
+  if (!separable(m) || m.length !== 9 || !m[0] || !m[4] || !z || !m.every(Number.isFinite)) return
+  if (!m.every((v) => Number.isFinite(Math.fround(v / z)))) return
+  const [x0, width] = noiseSpan(W, m[0]!, m[2]!, z)
+  const [y0, height] = noiseSpan(H, m[4]!, m[5]!, z)
+  if (width && height) return { x0, y0, width, height }
+}
+
+type Kind = 'warpRows' | 'warpColumns' | 'noiseDiff' | 'noiseSample' | 'lightDiff' | 'cellMedians' | 'holdsGrid' | 'pairBits' | 'frontCounts' | 'scan' | 'noiseSelect' | 'stillCounts' | 'markGraphic' | 'countGraphic'
 /** A unit of card work: its kind, how many rows (cell rows for the medians) it spans, and how it is encoded for a band. */
 type Unit = { kind: Kind, rows: number, encode: (pass: GPUComputePassEncoder, y0: number, rows: number) => void }
 
@@ -172,7 +204,7 @@ export const tabTable = (repair: Repair) => {
   return Float32Array.from([...UNIT, ...m.flat(), ...o, GAIN])
 }
 
-const PASSES = ['warpRows', 'warpColumns', 'noiseDiff', 'rowCounts', 'rowScan', 'scanRows', 'listRows', 'lightDiff', 'cellMedians', 'pairBits', 'frontCounts'] as const
+const PASSES = ['warpRows', 'warpColumns', 'noiseDiff', 'noiseSample', 'rowCounts', 'rowScan', 'scanRows', 'listRows', 'lightDiff', 'cellMedians', 'pairBits', 'frontCounts'] as const
 
 /** What `orderOn` runs over frames of the reference (`unit16` the scale of their codes) or, without one, of the tab. A caller
  * can ask for it ahead of the first shot that needs it. */
@@ -383,7 +415,7 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
 
   const band = (rows: number) => Math.ceil(rows / 16)
   // Lighting can read a whole-pixel shift from the neighbour directly.
-  // The noise pass always needs its warped image in slot zero.
+  // The full noise scan needs its warped image in slot zero.
   const warpUnits = (made: GPUBuffer[], plan: GPUBuffer, c: GPUBuffer, o: number, m: Matrix, slot?: number): Unit[] => {
     const r = normalized(m)
     const general = !isTranslation(r)
@@ -417,12 +449,24 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
     if (!pairs.length || pairs.length > 16 || steps.length !== pairs.length) throw NO_NOISE
     const t0 = performance.now()
     const made: GPUBuffer[] = []
-    const plan = storage(device, planOf(steps))
+    const rects = opt.hostNoise ? undefined : steps.map(noiseRect)
+    const plan = storage(device, planOf(steps, undefined, rects))
     const list = storage(device, pairs.length * LIST * 4)
     made.push(plan, list)
     const units: Unit[] = []
     pairs.forEach((n, k) => {
-      const o = 32 * k
+      const o = MOTION_WORDS * k
+      const rect = rects?.[k]
+      if (rect) {
+        const { x0, y0, width, height } = rect
+        units.push({ kind: 'noiseSample', rows: height, encode: (p, start, length) => {
+          const first = Math.ceil(start * width / 7)
+          const count = Math.ceil((start + length) * width / 7) - first
+          const u = params(made, { y0: first, rows: count, slot: k, back: x0, front: y0, side: width, at: k * LIST, move: o, grid: width * height })
+          run(p, 'noiseSample', [u, tableBuf, frame(n), frame(n + 1), plan, undefined, undefined, undefined, undefined, undefined, undefined, undefined, list, rows], Math.max(1, Math.ceil(count / 256)))
+        } })
+        return
+      }
       units.push(...warpUnits(made, plan, frame(n + 1), o, steps[k]!))
       units.push({ kind: 'noiseDiff', rows: H, encode: (p, y0, r) => run(p, 'noiseDiff', [params(made, { y0, rows: r, move: o }), tableBuf, frame(n), undefined, plan, undefined, warped, diff], W / 16, band(r)) })
       units.push({

@@ -77,7 +77,7 @@ const judging: Stage[] = [
       return () => tracksOn(r.g, card, [frame, frame], () => frame, 0.02)
     },
   },
-  { name: 'order', count: 18, fails: ['evidence warpRows', 'evidence countGraphic'], ready: async (r) => () => orderOn(r.g, units16()) },
+  { name: 'order', count: 19, fails: ['evidence warpRows', 'evidence countGraphic'], ready: async (r) => () => orderOn(r.g, units16()) },
   { name: 'engine', count: 18, fails: ['prepare', 'u16s:repeat'], ready: async (r) => () => engine(r.g, 'reference', units16()) },
   {
     name: 'checks', count: 35, fails: ['gateMasks', 'seamRefine'],

@@ -2370,10 +2370,20 @@ encoding and submission, so keep separate buffers as for diagnostics.
 Record ownership before the first write, even if it fails.
 
 For each colour noise pair, sample every seventh overlapping pixel in raster order.
+A finite separable move with nonzero axes and denominator can use the exact
+overlap rectangle. Search each monotone axis for the two ends using the same
+double expression and inclusive half-pixel limits as the position table. Send
+only the motion header. For a band starting at row `y` of the overlap, the
+first sample index is `ceil(y * width / 7)`. The first index of the next band
+is its exclusive end. Evaluate the warp at those samples, keeping the order
+of both filters and clamping each source read as in the full warp. The first
+sample records the overlap area. With no proven rectangle, or for the host
+comparison, keep the full warp, count each segment and row and verify completion.
+
 Select the element at zero-based rank `floor(3 * count / 10)` by its nonnegative
 float32 bits on the device. Reserve a separate value for a missing sample, since a
-genuine zero is common. Check that every segment and row contributed and that the
-histogram at each of the four bytes accounts for the preceding prefix's population.
+genuine zero is common. Check that the histogram at each of the four bytes
+accounts for the preceding prefix's population.
 Read back the selected values, ranks, populations, overlap counts and completion
 markers. A missing result or empty overlap leaves that shot original. Take the
 median of the eight readings and clamp the noise threshold on the host as before.
@@ -2389,7 +2399,7 @@ harness can also request the grids.
 For lighting, read a translation with two whole axes directly from the neighbour
 at its clamped integer coordinates. Use the same whole-axis decisions and offsets
 as the separable warp. A fractional translation or a general transform still
-needs its own warped pixels. The noise pass always reads the warped image.
+needs its own warped pixels.
 
 When comparing two motions in colour, keep the counts of points inside
 both images and of large front residuals at every pixel. Only an inside

@@ -15638,3 +15638,39 @@ instead of 6907 and wrote the same 442048 bytes. All 25463506 compared
 words agreed. On a Radeon 890M, four synthetic front comparisons
 and three graphic comparisons gave the same results with both versions.
 GPU time in the front tests varied in both directions.
+
+## Sampling the colour differences directly, 30 December 2026
+
+The noise measure keeps every seventh pixel of the overlap. With a
+separable move its overlap is a rectangle. Compute the same samples by
+index, using the vertical filter before the horizontal one on a
+translation and the original general warp on a zoom. The first lane
+writes the area. Each call has a fresh list whose unwritten entries
+remain zero, and all four histogram totals still have to agree.
+An irregular overlap still goes through the full row scans. A diagnostic
+can compare both paths in one device.
+
+On Radeon 890M, Chromium 158, the eight synthetic cases with byte
+colour matched in all 16009607 sampled words, including a mixed call
+with a nonseparable motion. Sharing a vertical sum across neighbouring
+samples in a tile helped some mixtures, but took 5.60 ms instead of
+4.65 ms on the diagonal shifts for 28 samples a row. Keep direct
+evaluation. The 16-bit check with shifts, thin overlaps, zoom and shear
+agreed in Chromium, WebKit and Firefox on the M6. All three caught
+selecting the next pixel instead.
+
+With the smaller colour plans and reusable uniforms above, compared
+with alpha.26 in alternating fresh workers, the M6 in Chromium 159
+saved a paired median 16.05 ms (12.0%) in colour evidence in 36 trials
+over 12 buffered AVC clips. It was faster there in 30. Total worker
+time improved by a median 49.4 ms (1.48%), 21 wins. On the Radeon,
+six clips in 18 trials saved 69.05 ms (17.43%) for evidence, 16 wins.
+Overall times on the laptop were tied, nine wins. All 13428 and 7197
+checked output readings respectively agreed. These trials computed the
+overlap from the usual position tables.
+
+Searching the two axes directly also avoids preparing and uploading
+those position blocks. The 27 recorded calls need 27648 bytes of motion
+headers in place of 8091648 bytes of headers and positions. Partial and
+reversed spans use the original matrix before normalization. Dividing
+both coefficients by the denominator in advance can change a boundary.

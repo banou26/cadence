@@ -166,43 +166,57 @@ fn taps(frac: f32) -> array<f32, 8> {
 
 // ---- geometry.warp of the neighbour by move u.mv into warped's slot u.slot
 
+fn warpGeneral(o: u32, x: i32, y: i32) -> vec3f {
+  let z = u.zero;
+  let d = displaced(o, x, y);
+  let fx = floor(d.x);
+  let fy = floor(d.y);
+  let wx = taps(d.x - fx);
+  let wy = taps(d.y - fy);
+  let bx = x + i32(fx);
+  let by = y + i32(fy);
+  var acc = vec3f(0.0);
+  for (var k = 0; k < 8; k++) {
+    var row: vec3f;
+    for (var j = 0; j < 8; j++) {
+      let v = texC(bx + j - 3, by + k - 3);
+      if (j == 0) { row = prod3(v, wx[0], z); } else { row = row + prod3(v, wx[j], z); }
+    }
+    acc = acc + prod3(row, wy[k], z);
+  }
+  return acc;
+}
+
+fn warpVertical(o: u32, x: i32, y: i32) -> vec3f {
+  let z = u.zero;
+  let base = y + iword(o + 3u);
+  if (word(o + 1u) == 1u) { return texC(x, base); }
+  var acc = prod3(texC(x, base - 3), plan[o + 5u], z);
+  for (var k = 1; k < 8; k++) { acc = acc + prod3(texC(x, base + k - 3), plan[o + 5u + u32(k)], z); }
+  return acc;
+}
+
+fn warpTranslation(o: u32, x: i32, y: i32) -> vec3f {
+  let z = u.zero;
+  let base = x + iword(o + 4u);
+  if (word(o + 2u) == 1u) { return warpVertical(o, base, y); }
+  var acc = prod3(warpVertical(o, base - 3, y), plan[o + 13u], z);
+  for (var k = 1; k < 8; k++) {
+    acc = pin3(acc + prod3(warpVertical(o, base + k - 3, y), plan[o + 13u + u32(k)], z), z);
+  }
+  return acc;
+}
+
 // rows: tmp(x, y) along y (or the general warp straight into the slot)
 @compute @workgroup_size(16, 16)
 fn warpRows(@builtin(global_invocation_id) g: vec3u) {
   let y = g.y + u.y0;
   if (g.x >= W || y >= H || g.y >= u.rows) { return; }
-  let o = u.mv;
-  let z = u.zero;
-  let x = i32(g.x);
-  if (kindOf(o) == 1u) {
-    let d = displaced(o, x, i32(y));
-    let fx = floor(d.x);
-    let fy = floor(d.y);
-    let wx = taps(d.x - fx);
-    let wy = taps(d.y - fy);
-    let bx = x + i32(fx);
-    let by = i32(y) + i32(fy);
-    var acc = vec3f(0.0);
-    for (var k = 0; k < 8; k++) {
-      var row: vec3f;
-      for (var j = 0; j < 8; j++) {
-        let v = texC(bx + j - 3, by + k - 3);
-        if (j == 0) { row = prod3(v, wx[0], z); } else { row = row + prod3(v, wx[j], z); }
-      }
-      acc = acc + prod3(row, wy[k], z);
-    }
-    warped[u.slot * W * H + y * W + g.x] = vec4f(acc, 0.0);
-    return;
-  }
-  let base = i32(y) + iword(o + 3u);
-  var acc: vec3f;
-  if (word(o + 1u) == 1u) {
-    acc = texC(x, base);
+  if (kindOf(u.mv) == 1u) {
+    warped[u.slot * W * H + y * W + g.x] = vec4f(warpGeneral(u.mv, i32(g.x), i32(y)), 0.0);
   } else {
-    acc = prod3(texC(x, base - 3), plan[o + 5u], z);
-    for (var k = 1; k < 8; k++) { acc = acc + prod3(texC(x, base + k - 3), plan[o + 5u + u32(k)], z); }
+    tmp[y * W + g.x] = vec4f(warpVertical(u.mv, i32(g.x), i32(y)), 0.0);
   }
-  tmp[y * W + g.x] = vec4f(acc, 0.0);
 }
 
 // A translation's second axis. The stationary proof reads this value directly during lighting.
@@ -304,6 +318,22 @@ fn listRows(@builtin(global_invocation_id) g: vec3u) {
       rank++;
     }
   }
+}
+
+// A rectangular overlap needs only the samples themselves. y0 and rows describe a band of sample indices.
+@compute @workgroup_size(256)
+fn noiseSample(@builtin(global_invocation_id) g: vec3u) {
+  if (g.x >= u.rows) { return; }
+  let s = u.y0 + g.x;
+  if (s == 0u) { rows[2u * H * (SEGS + 1u) + u.slot] = u.grid; }
+  let rank = 7u * s;
+  let x = i32(u.back + rank % u.side);
+  let y = i32(u.front + rank / u.side);
+  var w: vec3f;
+  if (kindOf(u.mv) == 1u) { w = warpGeneral(u.mv, x, y); }
+  else { w = warpTranslation(u.mv, x, y); }
+  let d = amax3(abs(pin3(w - texA(x, y), u.zero)));
+  list[u.at + s] = bitcast<u32>(d) + 1u;
 }
 
 // Initialise select.wgsl's checked lists. The rank is zero-based and each count fits in 19 bits.

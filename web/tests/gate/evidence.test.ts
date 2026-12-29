@@ -12,7 +12,7 @@ import type { Packer } from '../../src/gate/submits.ts'
 
 import { AIM, packerFor } from '../../src/gate/submits.ts'
 import { STEP } from '../../src/pace.ts'
-import { planWords, queuedMs, recorder } from '../render/recorder.ts'
+import { planWords, queuedMs, recorder, watch } from '../render/recorder.ts'
 
 // (speed-ev) The order's evidence on a made-up card that records every call (tests/render/recorder.ts). The records in
 // ./calls/evidence-*.txt follow 4daadee with updated shader hashes (149b4cb, and pin1 steps 2, 3, 5, 5b and 5c for arithmetic.wgsl; evidence-fast-step.txt with its src/gate/evidence.ts on
@@ -23,7 +23,7 @@ import { planWords, queuedMs, recorder } from '../render/recorder.ts'
 
 // ns a workgroup: the fast card's units take 0.1 to 0.3 ms (the 5090's), the slow card's 150 times that (the
 // integrated GPU's 10 to 40 ms: a unit over the aim of 30 ms is cut in bands)
-const FAST: Record<string, number> = { warpRows: 25, warpColumns: 20, noiseDiff: 15, rowCounts: 5, rowScan: 5, scanRows: 5, listRows: 5, lightDiff: 30, cellMedians: 40, pairBits: 30, frontCounts: 15 }
+const FAST: Record<string, number> = { warpRows: 25, warpColumns: 20, noiseDiff: 15, noiseSample: 150, rowCounts: 5, rowScan: 5, scanRows: 5, listRows: 5, lightDiff: 30, cellMedians: 40, pairBits: 30, frontCounts: 15 }
 const rateOf = (scale: number) => (label: string) => scale * FAST[label.replace('evidence ', '')]!
 const table = new Float32Array(65536)
 const t = (dx: number, dy: number): Matrix => [1, 0, dx, 0, 1, dy, 0, 0, 1]
@@ -194,6 +194,71 @@ describe('the exact RGB noise selection', () => {
   it('the integer shader rank agrees at every possible sample count', () => {
     for (let n = 1; n <= Math.ceil(1920 * 1080 / 7); n++) {
       if (Math.floor(3 * n / 10) + 1 !== rankOf(n)) throw new Error(`rank differs at ${n}`)
+    }
+  })
+
+  it('indexes every seventh overlapping pixel across thin bands and keeps the scan as a fallback', async () => {
+    const r = recorder({ timestamps: true, rate: () => 1 })
+    const sent = watch(r, 0)
+    const bands: number[][] = []
+    const write = r.device.queue.writeBuffer
+    r.device.queue.writeBuffer = (b, at, data, offset, size) => {
+      if (data instanceof Uint32Array && data.length === 16 && data[13]) bands.push(Array.from(data.subarray(5, 14)))
+      write(b, at, data, offset, size)
+    }
+    const frame = r.g.device.createBuffer({ size: 16, usage: GPUBufferUsage.STORAGE })
+    const card = await orderOn(r.g, table, { perRow: { noiseSample: AIM / 2 } })
+    const steps = [
+      t(-1919, -1065), [1, 1e-12, 0, 0, 1, 0, 0, 0, 1], t(1920, 0),
+      t(0.5, 1079.5), [480, 0, 0, 0, 540, 0, 0, 0, 1], [0, 0, 0, 0, 1, 0, 0, 0, 1],
+    ]
+    try {
+      await expect(card.noise(() => frame, steps.map(() => 0), steps)).rejects.toBe(NO_NOISE)
+      const stride = Math.ceil(1920 * 1080 / 7)
+      expect(bands).toEqual([
+        ...[[0, 1], [1, 0], [1, 0], [1, 1], [2, 0], [2, 0], [2, 0], [2, 1]].map((range) => [...range, 0, 1919, 1065, 1, 0, 0, 15]),
+        [0, 275, 3, 0, 0, 1920, 3 * stride, 96, 1920],
+        [0, 2, 4, 0, 0, 4, 4 * stride, 128, 8],
+      ])
+      const calls = sent()
+      expect(calls.filter((c) => c.label === 'evidence noiseSample').map((c) => c.across)).toEqual([1, 1, 1, 1, 1, 1, 1, 1, 2, 1])
+      expect(calls.filter((c) => c.label === 'evidence scanRows')).toHaveLength(3)
+    } finally {
+      card.destroy()
+      frame.destroy()
+    }
+  })
+
+  it('uploads only headers for direct noise and keeps exact spans and fallback positions', async () => {
+    const r = recorder({ timestamps: true, rate: () => 1 })
+    const frame = r.g.device.createBuffer({ size: 16, usage: GPUBufferUsage.STORAGE })
+    const card = await orderOn(r.g, table, { perRow: { noiseSample: 0.001 } })
+    const uploads = planWords(r.device), spans: number[][] = []
+    const write = r.device.queue.writeBuffer
+    r.device.queue.writeBuffer = (b, at, data, offset, size) => {
+      if (data instanceof Uint32Array && data.length === 16 && data[13]) {
+        spans.push([...data.subarray(7, 11), data[13]])
+      }
+      write(b, at, data, offset, size)
+    }
+    const steps = [
+      t(-0, 0), t(1920, 0), [-54, 0, 289, 0, 38, -41021, 0, 0, -38],
+      [1, 1e-12, 0, 0, 1, 0, 0, 0, 1], [-1, 0, 10.5, 0, -1, 2.5, 0, 0, 1],
+    ]
+    try {
+      await expect(card.noise(() => frame, steps.map(() => 0), steps)).rejects.toBe(NO_NOISE)
+      expect(spans).toEqual([[0, 0, 0, 1920, 1920 * 1080], [2, 5, 0, 1352, 1352 * 1080], [4, 0, 0, 12, 48]])
+      const plan = uploads[0]!, block = steps.length * MOTION_WORDS
+      expect(plan).toHaveLength(block + POSITION_WORDS)
+      expect(plan[23]).toBe(0x80000000)
+      expect(plan[MOTION_WORDS + 29]).toBe(block)
+      expect(plan[3 * MOTION_WORDS + 30]).toBe(1)
+      const expected = new Float32Array(block + POSITION_WORDS)
+      writeRecord(expected, new Uint32Array(expected.buffer), MOTION_WORDS, block, 0, steps[1]!)
+      expect(plan.subarray(block)).toEqual(new Uint32Array(expected.buffer, block * 4))
+    } finally {
+      card.destroy()
+      frame.destroy()
     }
   })
 

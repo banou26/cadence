@@ -1,6 +1,6 @@
 /// <reference types="node" />
 import type { Browser, Page } from 'playwright'
-import type { cellMedians, colourStrips, frontCounts, lighting, motionContrast, nativeChannels, noiseRanks, shiftedLight, stillGraphic } from '../../harness/order.ts'
+import type { cellMedians, colourStrips, frontCounts, lighting, motionContrast, nativeChannels, noiseMotion, noiseRanks, shiftedLight, stillGraphic } from '../../harness/order.ts'
 
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
@@ -153,6 +153,17 @@ it.for(POWERS)('exact RGB noise ranks at crop, stride and percentile boundaries 
   expect(r.host.bytes).toBe(9_626_272)
   expect(r.device.bytes).toBe(128)
   expect(r.host.refused && r.device.refused).toBe(true)
+})
+
+it.for(POWERS)('samples the exact colour noise across fractional bands and the fallback on %s', async (power) => {
+  const { live, full, uncaptured } = await page.evaluate(p => (window.order.noiseMotion as typeof noiseMotion)(p), power)
+  expect(uncaptured).toEqual([])
+  expect(full.sampled).toBe(false)
+  expect(full.scanned).toBe(true)
+  expect(live.sampled).toBe(true)
+  expect(live.scanned).toBe(true)
+  expect(live.result.lows).toHaveLength(8)
+  expect(live.result).toEqual(full.result)
 })
 
 const evaluate = async (power: string, name: string, own: boolean, stamps = true) => await page.evaluate(([p, n, o, t]) => (window as unknown as { order: { orderCase: (p: string, n: string, o: boolean, t: boolean) => Promise<unknown> } }).order.orderCase(p, n, o, t), [power, name, own, stamps] as const)

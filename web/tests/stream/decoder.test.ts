@@ -61,6 +61,56 @@ it.for(['application/wasm', 'application/octet-stream'])('detects missing size s
 const ffmpeg = (args: string[], input?: Uint8Array) =>
   execFileSync('ffmpeg', ['-v', 'error', '-nostdin', ...args], { input, maxBuffer: 120 << 20 })
 
+it.for([8, 10] as const)('copies disjoint %i-bit planes to the returned worker slot, including odd edges', async (depth) => {
+  const scale = depth === 10 ? 2 : 1
+  const y = 15 * scale, c = 6 * scale, size = y + 2 * c
+  const memory = new WebAssembly.Memory({ initial: 1 })
+  const starts = [512, 1024, 768]
+  const request: number[] = []
+  let pending = -1, separate = 0
+  const stub = function () {
+    return { exports: {
+      memory, _initialize() {}, description: () => 16, dimensions: () => 0, start: () => 0,
+      reset: () => { pending = -1 }, input: () => 32,
+      send: (n: number) => { pending = n; return 0 },
+      receive: (_first: number, split: number) => {
+        if (pending < 0) return -1
+        const n = pending
+        pending = -1
+        request.push(split)
+        separate = split
+        const bytes = Uint8Array.from({ length: size }, (_, k) => k + n)
+        new Uint8Array(memory.buffer, 128, size).set(bytes)
+        for (const [i, part] of [bytes.subarray(0, y), bytes.subarray(y, y + c), bytes.subarray(y + c)].entries()) {
+          new Uint8Array(memory.buffer, starts[i]!, part.length).set(part)
+        }
+        return n
+      },
+      picture: () => separate ? 0 : 128,
+      plane: (i: number) => starts[i],
+    } }
+  }
+  vi.stubGlobal('WebAssembly', Object.create(WebAssembly, { Instance: { value: stub } }))
+  const packets = [0, 1].map(n => ({ n, key: !n, data: Uint8Array.of(n) }))
+  try {
+    const readers = packetReaders({} as WebAssembly.Module, new Uint8Array(8), depth === 10, depth, { width: 5, height: 3 })
+    const done = Promise.withResolvers<void>()
+    const images: Uint8Array[] = []
+    const handle = decodeGroup(readers, (out, transfer) => {
+      if (out.type === 'error') return done.reject(new Error(out.reason))
+      const copy = structuredClone(out, { transfer })
+      images.push(copy.data.slice())
+      if (out.n === 1) done.resolve()
+      else setTimeout(() => handle({ type: 'return', data: copy.data }), 0)
+    }, 1)
+    handle({ type: 'decode', first: 0, last: 1, base: 0, packets })
+    await done.promise
+    expect(request).toEqual([1, 1])
+    expect(images).toEqual([0, 1].map(n => Uint8Array.from({ length: size }, (_, k) => k + n)))
+    expect(memory.buffer.byteLength).toBe(65536)
+  } finally { vi.unstubAllGlobals() }
+})
+
 it.for(['packet', 'consumer', 'cancel'])('replaces a failed instance only on another read and pools only clean ones (%s)', async (when) => {
   let made = 0
   const Memory = WebAssembly.Memory
@@ -356,7 +406,8 @@ it.skipIf(!decoder).for(['AVC', 'HEVC'] as const)('the portable %s decoder agree
   const track = videoTrack(bytes)
   expect(track.depth).toBe(hevc ? 10 : 8)
   const w = windowOf(track, 0)
-  const factory = packetReaders(await WebAssembly.compile(new Uint8Array(readFileSync(decoder!))), track.config.description as Uint8Array, hevc, track.depth)
+  const module = await WebAssembly.compile(new Uint8Array(readFileSync(decoder!)))
+  const factory = packetReaders(module, track.config.description as Uint8Array, hevc, track.depth)
   w.planes = factory
   const hash = (b: Uint8Array) => createHash('sha256').update(b).digest('hex')
   const seen: number[] = []
@@ -442,12 +493,16 @@ it.skipIf(!decoder).for(['AVC', 'HEVC'] as const)('the portable %s decoder agree
   await reusable.range(key, key, (n, b) => take(n + next.base, b))
   expect(seen.at(-1)).toBe(key + next.base)
   reusable.close()
+  let separate = 0
+  const worker: typeof factory = (feed, options) => factory(feed, {
+    ...options, separate: (...args) => { separate++; return options.separate!(...args) },
+  })
   for (const [i, group] of w.groups.entries()) {
     const previous = group.samples[0]!.n > group.first ? w.groups[i - 1] : undefined
     const packets = previous ? previous.samples.concat(group.samples) : group.samples
     const got: string[] = []
     await new Promise<void>((resolve, reject) => {
-      const handle = decodeGroup(factory, (out) => {
+      const handle = decodeGroup(worker, (out) => {
         if (out.type === 'error') { reject(new Error(out.reason)); return }
         got.push(hash(out.data))
         handle({ type: 'return', data: out.data })
@@ -460,6 +515,8 @@ it.skipIf(!decoder).for(['AVC', 'HEVC'] as const)('the portable %s decoder agree
       return hash(reference.subarray(at, at + frameBytes))
     }))
   }
+  // AVC stores 1088 rows here. The visible 1080 rows end before chroma begins.
+  if (!hevc) expect(separate).toBe(WebAssembly.Module.exports(module).some(e => e.name === 'plane') ? 16 : 0)
   await expect(again.range(0, 0, take)).rejects.toMatchObject({ name: 'AbortError' })
   const held = factory(feed, { gate: () => new Promise(() => {}) })
   const blocked = held.range(0, 0, take)

@@ -14754,3 +14754,33 @@ agreed on 7629 recorded plans. The 16-shot attempt loop with
 recorded tracks, real host planning and synthetic device replies
 saved 18.4% with this change alone in eleven pairs. A separate
 four-way comparison under varying load was mixed.
+
+## Direct delivery of three decoded planes, 29 December 2026
+
+A background decoder can hand Y, U and V straight to its transferable
+slot when rows are tight but the planes have gaps. Keep the current
+frame alive through the callback. Tightly packed pictures still take
+one copy. Padded rows and clients using the previous interface retain
+the ordinary packed picture. Splitting the three copies into blocks
+from 16 to 1024 KiB added instructions without a consistent gain.
+
+Six synthetic AVC and HEVC clips used the new path on the Ryzen AI
+9 HX 370. Over 60 alternating comparisons, Linux user-space counters
+on the decoding thread reported a median 16.31% fewer cache misses
+(58 wins), 1.57% fewer cycles and 0.47% fewer instructions. Elapsed
+time improved by 2.44% (34 wins). These runs include 24 with immediate
+return and 36 with buffer transfer. The matching control inputs had
+0.45% fewer misses. At the end of the read the decoder used 395 Wasm
+pages instead of 443 for 1920 by 1080 AVC, and 1083 instead of 1224
+for 3840 by 1608. A page is 64 KiB. Inputs with padded rows or an
+already packed picture used the same memory as before.
+
+In a separate browser test, match 336 frames against native FFmpeg
+with each of four combinations of old and new worker and decoder.
+All 1344 per engine matched on the M6 in Chromium 159 and WebKit
+26.5 and on the desktop in Chrome 158. For the six applicable clips
+with warmed workers and transfer back to the decoder, median paired
+wall time fell 1.28%, 1.55% and 6.06% respectively (30, 30 and 23
+wins in 36 pairs). The desktop was busy. Its four control clips
+were 0.48% slower overall and its wide AVC case was 3.32% slower.
+The test times complete decoder jobs, without analysis or display.

@@ -7,8 +7,8 @@ import { i420Layout, REFERENCE, sourceSize, type Size } from '../source/size.ts'
 type Decoder = {
   memory: WebAssembly.Memory, _initialize: () => void, description: (n: number, hevc: number, depth: number) => number, start: () => number,
   dimensions?: (width: number, height: number) => number,
-  input: (n: number) => number, send: (n: number, key: number) => number, receive: (first: number) => number,
-  picture: () => number, reset: () => void,
+  input: (n: number) => number, send: (n: number, key: number) => number, receive: (first: number, separate: number) => number,
+  picture: () => number, plane?: (n: number) => number, reset: () => void,
 }
 
 // The decoder needs no filesystem, inherited environment or terminal. The WASI clock reports nanoseconds.
@@ -60,17 +60,24 @@ const nextTask = (message: boolean) => new Promise<void>((resolve) => {
   port2.postMessage(0)
 })
 
+type PacketOptions = ReadOptions & {
+  /** A background worker can copy disjoint planes directly to its transfer slot instead of taking a packed picture. */
+  separate?: (n: number, y: Uint8Array, u: Uint8Array, v: Uint8Array) => Promise<void>
+}
+
 /** A reader of the same compressed samples as WebCodecs, for a browser that exposes only converted colour.
  * Each reader owns its instance until close or a failed read. Its output stays in module memory until the next receive, including while
  * the consumer awaits the GPU. It is the decoder's own picture, often a reference for later ones: never write into it. */
 export const packetReaders = (module: WebAssembly.Module, description: Uint8Array, hevc = false, depth: 8 | 10 = 8, dedicated?: Size) => {
   const pool: Decoder[] = []
   let size = dedicated
-  return (feed: Feed, options: ReadOptions): FrameReader => {
+  return (feed: Feed, options: PacketOptions): FrameReader => {
     const next = dedicated ?? sourceSize(feed.config)
     size ??= next
     if (next.width !== size.width || next.height !== size.height) throw new Error('Video dimensions changed within the stream.')
-    const { bytes: frameBytes } = i420Layout(size, depth)
+    const { bytes: frameBytes, u, v } = i420Layout(size, depth)
+    const luma = u * (depth === 10 ? 2 : 1)
+    const chroma = (v - u) * (depth === 10 ? 2 : 1)
     let index = keyIndex(feed)
     const keyBefore = (n: number) => index.keyBefore(n)
     const { signal, abort, untilClosed } = readerLife()
@@ -98,6 +105,7 @@ export const packetReaders = (module: WebAssembly.Module, description: Uint8Arra
       busy = true
       try {
         const m = current ??= create()
+        const separate = m.plane && options.separate
         // One null packet starts the drain. A later forward read can still
         // receive reordered pictures without decoding the final group again.
         if (at < key || first <= last) {
@@ -118,7 +126,7 @@ export const packetReaders = (module: WebAssembly.Module, description: Uint8Arra
           if (wait) await untilClosed(wait)
           signal.throwIfAborted()
           const start = performance.now()
-          const picture = m.receive(first + base)
+          const picture = m.receive(first + base, Number(!!separate))
           if (picture === -1) {
             if (flushed) throw new Error('Incomplete video decode.')
             if (at === feed.units.length) {
@@ -146,9 +154,20 @@ export const packetReaders = (module: WebAssembly.Module, description: Uint8Arra
           t.frames++
           t.decode += performance.now() - start
           if (n < first) continue
-          const b = new Uint8Array(m.memory.buffer, m.picture(), frameBytes)
+          const startOfFrame = m.picture()
           t.reads++
-          await untilClosed(take(n, b, BT709, { format: 'I420', matrix: 'bt709', native: true, depth }))
+          if (startOfFrame) {
+            const b = new Uint8Array(m.memory.buffer, startOfFrame, frameBytes)
+            await untilClosed(take(n, b, BT709, { format: 'I420', matrix: 'bt709', native: true, depth }))
+          } else {
+            if (!separate) throw new Error('Missing decoded picture.')
+            const plane = (i: number, bytes: number) => {
+              const start = m.plane!(i)
+              if (!start) throw new Error('Missing decoded plane.')
+              return new Uint8Array(m.memory.buffer, start, bytes)
+            }
+            await untilClosed(separate(n, plane(0, luma), plane(1, chroma), plane(2, chroma)))
+          }
         }
         return { verdict: 'frames', rejected: [], failed: [], passes: 1, flushed: [] }
       } catch (error) {

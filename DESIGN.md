@@ -2831,7 +2831,13 @@ Auto's original decision, events and counts stay unchanged.
 The worker bounds its compressed window by both duration and bytes. When a verified
 scan picture occupies an exclusive decoder buffer, the scan can keep it by returning a
 writable slot of the same size. WebCodecs still verifies both reads before the exchange.
-A portable worker receives the replacement by transfer after upload. Reuse that worker
+A portable worker receives the replacement by transfer after upload.
+If the decoder returns three planes with tightly packed rows but gaps between
+the planes, copy each straight to its place in the worker's transfer slot.
+Use only visible bytes, preserving luma followed by both chroma planes.
+The worker can wait for a slot while borrowing these views. Keep the frame
+alive and unchanged until the copy finishes. Row padding and older decoders
+still use a packed picture. Reuse that worker
 only when every picture was taken, including the final one of its group. A borrowed view of
 decoder memory must be copied. No slot held for display can enter the writable pool.
 WebCodecs keeps at most 180 working pictures within the existing 640 MiB.

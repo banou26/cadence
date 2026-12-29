@@ -1,4 +1,5 @@
 import type { Borrower, Feed, FrameReader, WritableFrame } from '../source/decode.ts'
+import type { packetReaders } from './decoder.ts'
 import type { planeWindow } from './planes.ts'
 import type { Group, Window } from './window.ts'
 
@@ -18,7 +19,7 @@ export type Command =
 
 /** The decoder side of a worker. A picture consumes one slot until the scan returns its buffer.
  * A job covers a complete group, so the portable decoder can drain its own reordered pictures. */
-export const decodeGroup = (readers: Readers, send: (m: Decoded, transfer: Transferable[]) => void, limit: number) => {
+export const decodeGroup = (readers: ReturnType<typeof packetReaders>, send: (m: Decoded, transfer: Transferable[]) => void, limit: number) => {
   const spare: Uint8Array<ArrayBuffer>[] = []
   let wake: (() => void) | undefined
   let slots = limit
@@ -27,15 +28,20 @@ export const decodeGroup = (readers: Readers, send: (m: Decoded, transfer: Trans
       config: { codec: '' }, units: packets.map(({ n, key }) => ({ n: n - base, key })),
       data: async (i) => packets[i]!.data,
     }
-    const reader = readers(feed, {})
+    const deliver = async (n: number, bytes: Uint8Array, u?: Uint8Array, v?: Uint8Array) => {
+      if (!slots && !spare.length) await new Promise<void>((resolve) => { wake = resolve })
+      if (!spare.length) slots--
+      const data = spare.pop() ?? new Uint8Array(bytes.length + (u?.length ?? 0) + (v?.length ?? 0))
+      data.set(bytes)
+      if (u && v) {
+        data.set(u, bytes.length)
+        data.set(v, bytes.length + u.length)
+      }
+      send({ type: 'frame', n: n + base, data }, [data.buffer])
+    }
+    const reader = readers(feed, { separate: deliver })
     try {
-      const result = await reader.range(first - base, last - base, async (n, bytes) => {
-        if (!slots && !spare.length) await new Promise<void>((resolve) => { wake = resolve })
-        if (!spare.length) slots--
-        const data = spare.pop() ?? new Uint8Array(bytes.length)
-        data.set(bytes)
-        send({ type: 'frame', n: n + base, data }, [data.buffer])
-      })
+      const result = await reader.range(first - base, last - base, (n, bytes) => deliver(n, bytes))
       if (result.verdict !== 'frames') throw new Error('Incomplete portable decode.')
     } finally {
       reader.close()

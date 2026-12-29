@@ -25,6 +25,13 @@ conversion before Cadence reads its pixels. Older binaries ignore that
 index and use their own error handling. Binaries without the `dimensions`
 export can only decode 1920 by 1080 for Cadence.
 
+A worker can pass 1 as a second argument to `receive` if the module exports
+`plane`. For a requested picture with tight rows and gaps between planes,
+`picture()` then returns zero and `plane(0)`, `plane(1)` and `plane(2)` give
+the three starts. Copy only visible samples into the transfer buffer.
+The views last until the next receive or reset. Without the second argument
+or with padded rows, `picture()` still supplies one packed buffer.
+
 After a packet or picture fails, discard the instance. A reset alone
 can retain partial H.264 coefficients. The worker discards a failed
 instance automatically and creates another on the next read.

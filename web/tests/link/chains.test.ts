@@ -268,10 +268,28 @@ describe('a follow that cannot come to three moves', () => {
     } }
     using iteration = vi.spyOn(Map.prototype, Symbol.iterator)
     const packed = await follow(ops, pairs, 0, 1, new Set(), false)
-    const copies = iteration.mock.contexts.filter((m) => m instanceof Map && m.get(0) === 'move').length
+    const copies = iteration.mock.contexts.filter((m) => m instanceof Map && (m.get(0) === 'move' || Array.isArray(m.get(0)))).length
     expect(packed).toEqual(plain)
     expect(predicted).toBeGreaterThan(10)
     expect(copies).toBe(0)
+  })
+
+  it('predicts past the last two moves in either direction across holds and redraws', async () => {
+    const pairs = Array.from({ length: 37 }, (_, q) => ({ matrices: [T(0), T(4 + q * q / 512)], supports: [1, 0.05] }))
+    const answer = (q: number) => q % 11 === 1 ? HOLDS : q % 11 === 4 ? [0, 0, 0, 0] : MOVES
+    const ops = scripted(50, (q, asks) => asks.map((a) => a.ms.map(() => answer(q))))
+    const plain = await follow(ops, pairs, 18, 1, new Set(), true)
+    const predicted = new Set<number>()
+    ops.ahead = { room: () => 32, ask: async (now, predict) => {
+      const later = predict()
+      for (const p of later) predicted.add(p.q)
+      return Promise.all([now, ...later].map(({ q, region, asks }) => ops.ask(q, region, asks)))
+    } }
+    const ahead = await follow(ops, pairs, 18, 1, new Set(), true)
+    expect(ahead).toEqual(plain)
+    expect(ahead.steps).toHaveLength(36)
+    expect(predicted.has(0) && predicted.has(36)).toBe(true)
+    expect(ahead.steps.find((s) => s.q === 17)!.ones).toBe(true)
   })
 
   it('asks nothing where no pair in reach has a candidate to move with', async () => {

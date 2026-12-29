@@ -14584,3 +14584,20 @@ Waiting for every upload group added a median 10.45 ms to the
 colour stage in 12 pairs of three complete shots. Sharing the last
 wait gave a median saving of 4.45 ms in a second run of 18 pairs
 against the original. Overall time went both ways in both runs.
+
+## Predicting more motion from two steps, 29 December 2026
+
+A predicted move and the measured or predicted one just before it
+are on the same side of every later prediction on that branch.
+Reuse their eight corner shifts. This keeps two entries even for
+a prediction near the end of a long pan. The return walk still
+uses the whole measured history.
+
+All 24604 walks through eight sites or fewer agreed, as did 45794
+questions in 2343 follows from 48 recorded shots. The old planner
+copied eleven complete maps in the regression case. On the laptop
+in Node 26.14, planning twelve synthetic pans of 359 pairs took a
+median 29.22 ms instead of 82.84 ms across 19 alternating pairs.
+The recorded set saved 4.5% at the median, within the 10.5% difference
+between unchanged controls. The long continuous pan isolates the work
+saved. The timing includes no device submissions.

@@ -400,7 +400,11 @@ export const follow = async <R>(
       const at = from.plan.q, q = at + step
       const misses = state === REDRAW ? from.misses + 1 : 0, last = state === MOVE ? at : from.last
       if (endOf(q, pairs.length, misses, last)) return undefined
-      const moves = state === MOVE ? new Map(from.moves).set(at, shift(motionFor(from.plan, state))) : from.moves
+      // A prediction always advances past both moves. Only the nearest
+      // two can enter the fit, and the speed test uses the nearest.
+      const moves = state === MOVE
+        ? new Map([[from.last, from.moves.get(from.last)!], [at, candidates(at).shifts[from.plan.first]!]])
+        : from.moves
       // Predictions read through their short branch before the follow can advance.
       const states: States = { get: (p) => p === at ? state : from.states.get(p) }
       const plan = predicted(() => planAt(q, moves, states))

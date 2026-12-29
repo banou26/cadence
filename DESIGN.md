@@ -1389,6 +1389,13 @@ zero to both counts regardless of the next drawing. Live checks can omit its sec
 correlation. Every pass still reports coverage, including the merge that proves
 the omission. A diagnostic read of the tile records runs the full comparison.
 
+After the peak merge, the second live inverse needs only a maximum
+over the tile and three circular 3 by 3 neighbourhoods. Save the
+maximum of each lane's 16 values and the three rows around each
+peak, even when the rows coincide or wrap. Scaling by a positive
+power of two preserves their order. Keep the full first surface
+and both full surfaces in diagnostic mode.
+
 Enlarging a decoded picture for analysis introduces frequencies that its samples
 cannot resolve. They can dominate the phase correlation between drawings. Keep
 the full-grid peaks, the texture test and the ordinary reversal decision. Only

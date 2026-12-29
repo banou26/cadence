@@ -218,6 +218,7 @@ const fftWords = async (g: Gpu, plant?: Plant) => {
     for (const width of [480, 960]) await longRowWords(device, out, code, width)
     await scaleColumnWords(device, out, code)
     await reversalWords(device, out, code, plant)
+    await acrossWords(device, out, code, plant)
     return result(g, 'fft', out, { odd: await oddAgainstCR(g, plant) })
   } finally {
     for (const x of all) x.destroy()
@@ -283,6 +284,64 @@ fn checkTile(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) 
     compare(out, 'reversal', await readAll(device, span, values.byteLength), values)
   } finally {
     for (const b of [u, tw, span]) b.destroy()
+  }
+}
+
+// Check the live second inverse against the full surface in raster order.
+// Exercise both wrap directions, duplicate rows, an offset in the records and a negative maximum.
+const acrossWords = async (device: GPUDevice, out: Tally, fft: string, plant?: Plant) => {
+  const code = fft + '\n' + text('drag.wgsl', plant) + `
+@compute @workgroup_size(64)
+fn checkAcross(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
+  let y = 2u * wg.x;
+  let rows = fourRows(y);
+  var v: mat4x4f;
+  for (var k = 0u; k < 4u; k++) {
+    for (var e = 0u; e < 4u; e++) {
+      let x = li + k * LANES;
+      v[k][e] = spec[((wg.y * TS + rows[e]) * TS + x) / 4u][x % 4u];
+    }
+  }
+  saveAcross(wg.y, y, li, v);
+}`
+  const pipe = await pipeline(device, 'kernel words across', code, { N: TILE }, 'checkAcross')
+  const area = TILE * TILE, next = generator(TILE + 1)
+  const values = Float32Array.from({ length: area * 2 }, (_, i) => {
+    const x = drawn(next, -15, 3)
+    return i < area ? x : -Math.abs(x)
+  })
+  const records = new Uint32Array(RECORD * 3)
+  const expected = new Float32Array(values.length)
+  for (const [tile, centres] of [[0, 255, 0], [127, 128, 129]].entries()) {
+    const base = tile * area
+    expected.fill(-Infinity, base, base + 4096)
+    for (let i = 0; i < area; i++) {
+      const x = i % TILE, y = Math.floor(i / TILE)
+      const at = base + Math.floor(y % 128 / 2) * 64 + x % 64
+      expected[at] = Math.max(expected[at]!, values[base + i]! / area)
+    }
+    for (const [q, centre] of centres.entries()) {
+      records[(tile + 1) * RECORD + 21 + q] = centre * TILE + q
+      for (let d = 0; d < 3; d++) {
+        const row = (centre + d + TILE - 1) % TILE
+        const at = base + 4096 + (3 * q + d) * TILE
+        for (let x = 0; x < TILE; x++) expected[at + x] = values[base + row * TILE + x]! / area
+      }
+    }
+  }
+  const params = new Uint32Array(16)
+  params[0] = 1
+  const buffers: GPUBuffer[] = []
+  buffers[0] = uniform(device, batchData(TILE, TILE, W, false))
+  buffers[8] = storage(device, values)
+  buffers[12] = uniform(device, new Uint8Array(params.buffer))
+  buffers[15] = storage(device, expected.byteLength)
+  buffers[17] = storage(device, records)
+  try {
+    run(device, [[pipe, buffers, TILE / 4, 2]])
+    compare(out, 'across', await readAll(device, buffers[15], expected.byteLength), expected)
+  } finally {
+    buffers.forEach((b) => b.destroy())
   }
 }
 

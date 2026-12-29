@@ -10,7 +10,7 @@
 //   dragWithin, dragInverse  columns, normalized F(B) conj(F(A)), inverse columns then rows into surf (ev:282-283)
 //   dragTops, dragMerge    the PEAKS highest points of `within` no point of its circular 5 x 5 exceeds (ev:307)
 //   dragRowsC              forward rows of C (after) into set 0
-//   dragAcross, dragInverse  reuse B to compute normalized F(C) conj(F(B)) and its inverse into surf
+//   dragAcross, dragInverse  reuse B for normalized F(C) conj(F(B)), keep its inverse in full for diagnostics
 //   dragSpan               per 4,096 points of a tile: the most of `across`, the pixels of B over 2 tau and those of
 //                          them that tell its motion (into `blocks`, free once the tops are merged)
 //   dragDecide             the most of `across`, each peak's `there` (its circular 3 x 3), `textured`, judged, dragged
@@ -139,7 +139,7 @@ fn rowsOf(map0: u32, s0: u32, y0: u32, map1: u32, s1: u32, y1: u32, j: u32, li: 
 }
 
 // A fresh marker replaces the previous call's count before any transform.
-// A surviving tile is checked again after the first peak merge.
+// Surviving tiles carry 0 for the first surface and 1 after the peak merge.
 const NO_PEAK: u32 = 0xffffffffu;
 var<workgroup> marker: u32;
 
@@ -320,16 +320,48 @@ fn bandRows(j: u32, y: u32, li: u32) {
   }
 }
 
+// On the second surface the only consumers are the global maximum
+// and three circular 3 by 3 neighbourhoods. The first 16 rows
+// hold one maximum per lane. The next nine hold three rows per peak.
+const MAX_ROWS: u32 = TS / 16u;
+
+fn savedRow(q: u32, dy: u32) -> u32 { return MAX_ROWS + 3u * q + dy; }
+
+fn scaled(v: f32) -> f32 { return prod(v, batch.scale, batch.zero); }
+
+fn saveAcross(j: u32, y: u32, li: u32, values: mat4x4f) {
+  let sb = j * TS * TS;
+  let at = drag.rec + (drag.t0 + j) * RECW;
+  // A positive inverse scale preserves the order.
+  let h = max(max(values[0], values[1]), max(values[2], values[3]));
+  surf[sb + (y / 2u) * LANES + li] = scaled(max(max(h.x, h.y), max(h.z, h.w)));
+  for (var q = 0u; q < NPEAKS; q++) {
+    let centre = rec[at + 21u + q] / TS;
+    let dy = (fourRows(y) + TS + 1u - centre) % TS;
+    for (var e = 0u; e < 4u; e++) {
+      if (dy[e] >= 3u) { continue; }
+      let offset = sb + savedRow(q, dy[e]) * TS;
+      for (var k = 0u; k < 4u; k++) {
+        surf[offset + k * LANES + li] = scaled(values[k][e]);
+      }
+    }
+  }
+}
+
 @compute @workgroup_size(64)
 fn dragInverse(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
   if (omit(wg.y, li, wg.x, W_INVERSE)) { return; }
   let y = 2u * wg.x;
   let j = wg.y;
   let values = inverseRows(0u, j, y, li);
-  let rows = j * TS + fourRows(y);
-  for (var k = 0u; k < 4u; k++) {
-    let i = li + k * LANES;
-    for (var e = 0u; e < 4u; e++) { surf[rows[e] * TS + i] = prod(values[k][e], batch.scale, batch.zero); }
+  if (drag.skipEmpty != 0u && marker == 1u) {
+    saveAcross(j, y, li, values);
+  } else {
+    let rows = j * TS + fourRows(y);
+    for (var k = 0u; k < 4u; k++) {
+      let i = li + k * LANES;
+      for (var e = 0u; e < 4u; e++) { surf[rows[e] * TS + i] = scaled(values[k][e]); }
+    }
   }
   if (drag.bandX != 0u) { bandRows(j, y, li); }
   if (li == 0u && y == 0u) { atomicAdd(&dres[drag.at + W_INVERSE], 1u); }
@@ -438,7 +470,7 @@ fn dragMerge(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) 
       rec[at + 21u + r] = picks[r].y;
       possible = possible || (picks[r].y != 0u && bitcast<f32>(picks[r].x) >= drag.peak);
     }
-    rec[at + 20u] = select(NO_PEAK, 0u, possible);
+    rec[at + 20u] = select(NO_PEAK, 1u, possible);
     atomicAdd(&dres[drag.at + W_MERGE], 1u);
   }
 }
@@ -450,7 +482,7 @@ var<workgroup> most: array<f32, 256>;
 // a flat index's column or row folded into [-TILE / 2, TILE / 2) (ev:308)
 fn fold(v: u32) -> i32 { return i32((v + STEP) % TS) - i32(STEP); }
 
-// part wg.x of tile wg.y (rows 16 wg.x .. 16 wg.x + 15): the most of across (amax, ev:312) and the pixels of `here`'s
+// Part wg.x of tile wg.y: a share of the maximum (amax, ev:312) and the pixels in rows 16 wg.x .. 16 wg.x + 15 of the
 // tile over 2 tau (ev:310), into blocks[(j 256 + part) NPEAKS] (a max is exact in any order, a count too). In the upper half
 // of that word those of them that tell the tile's motion: whose detail differs by over half of it from the detail REACH px
 // back along that motion. A post is full of detail, but looks the same further up, so it says nothing about a tilt.
@@ -470,9 +502,10 @@ fn dragSpan(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) l
   if (li == 0u) { atomicStore(&textures, 0u); }
   workgroupBarrier();
   var m = -3.0e38;
+  if (drag.skipEmpty != 0u) { m = surf[sb + wg.x * TS + li]; }
   var c = 0u;
   for (var p = wg.x * 4096u + li; p < (wg.x + 1u) * 4096u; p += 256u) {
-    m = max(m, surf[sb + p]);
+    if (drag.skipEmpty == 0u) { m = max(m, surf[sb + p]); }
     let x = p % TS;
     let y = p / TS;
     let d = detail[ob + y * W + x];
@@ -532,8 +565,9 @@ fn dragDecide(@builtin(workgroup_id) wg: vec3u) {
     // _pool(across, 1) at the peak's place: its circular 3 x 3
     var there = -3.0e38;
     for (var dy = 0u; dy < 3u; dy++) {
+      let row = select((iy + dy + TS - 1u) % TS, savedRow(q, dy), drag.skipEmpty != 0u);
       for (var dx = 0u; dx < 3u; dx++) {
-        there = max(there, surf[sb + ((iy + dy + TS - 1u) % TS) * TS + (ix + dx + TS - 1u) % TS]);
+        there = max(there, surf[sb + row * TS + (ix + dx + TS - 1u) % TS]);
       }
     }
     let jd = textured && max(abs(x), abs(y)) >= 1 && v >= drag.peak;

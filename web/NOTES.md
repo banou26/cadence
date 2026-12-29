@@ -14250,3 +14250,16 @@ high pass saved 4.9% on the larger grid and cost 1.9% more on the smaller
 one. On the Radeon 890M, complete searches finished sooner in 28 of 41
 pairs with a median saving of 1.92%. All 89488800 grid words including
 warm-ups matched. One whole scene in both orders gave mixed timings.
+
+## Keeping just the second reversal readings, 29 December 2026
+
+The second inverse of a live reversal tile needs 4096 partial maxima
+and nine rows of 256 samples for the three peaks. This writes 6400
+values per tile instead of 65536. Circular wrap, duplicate rows,
+negative maxima and a nonzero record offset are covered in the GPU
+tests. Keep the first surface and both diagnostic surfaces in full.
+
+On the Radeon 890M, 55 paired trials with 14 dense tiles gave
+1.651 to 1.558 ms. On one 83-frame AVC scene the reversal step
+saved a paired median 6.79% over six pairs. All 208 readings matched.
+Total GPU time for the gate changed by under 1% on that scene.

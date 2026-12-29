@@ -14542,3 +14542,19 @@ and a translation near a whole pixel. The moved picture, both lighting
 fields, stationary bits and output readings matched the separate
 passes in Chromium, WebKit and Firefox on the M6. Substituting blue
 for green in the filter failed only the new test.
+
+## Small display colour samples, 29 December 2026
+
+Keep the 64 by 36 grid's sample indices for one source size. A change
+of depth alone leaves the indices unchanged. Each swatch can send its
+own typed array directly when full. Copy only the used entries when
+partly filled. Reading the matching display grid copies a pixel as
+one word, saving 2304 temporary byte views.
+
+In a Node 26.14 comparison on the Ryzen AI 9 HX 370, a flat 1080p
+8-bit sample went from 13.08 to 4.56 microseconds and a sharp 10-bit
+sample from 93.05 to 34.77. Over 24 alternating rounds per pattern,
+the sampled colours, grey fallback, empty answers and surface bytes
+agreed on eight grids including odd dimensions. With a mock mapped
+buffer, copying the display grid took 27.62 microseconds in place
+of 207.31. This excludes the GPU and the video frame copy.

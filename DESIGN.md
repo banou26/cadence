@@ -2531,6 +2531,10 @@ may apply a transfer that a 2D canvas omits. If the first reading is inconclusiv
 ordinary BT.709, the worker can check the grid again on a GPU copy of the same video frame.
 Two agreeing pictures are required to change the conversion. This also applies independently
 to the low bits. No browser or device name selects a correction.
+Keep the sample indices for the last source dimensions. Both bit depths
+address the same samples. Each message owns only its valid YUV entries.
+The surface grid copies all four bytes of a pixel together and releases
+the mapping before handing the samples to the page.
 
 Keep at most 256 source swatches, one pending surface comparison and eight comparisons per run.
 For the first 48 samples, try one per two source frames on average, covering the

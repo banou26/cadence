@@ -48,6 +48,31 @@ it('finds the same swatch centres on SD, portrait and partial chroma rows', () =
   }
 })
 
+it('keeps only the emitted samples through a change of size, depth and buffer ownership', () => {
+  for (const [width, height, depth] of [[129, 73, 8], [129, 73, 10], [257, 101, 10], [129, 73, 8]] as const) {
+    const stride = Math.ceil(width / 2), pixels = width * height, uv = stride * Math.ceil(height / 2)
+    const values = depth === 10 ? new Uint16Array(pixels + 2 * uv) : new Uint8Array(pixels + 2 * uv)
+    const scale = depth === 10 ? 4 : 1
+    values.fill(128 * scale)
+    values.fill(84 * scale, pixels + 6 * stride, pixels + 9 * stride)
+    const raw = new Uint8Array(values.buffer)
+    const result = swatchOf(1, raw, depth, { width, height })!
+    const expected: number[] = []
+    for (let n = 0; n < 64 * 36 && expected.length < 512; n++) {
+      const index = n * 137 % (64 * 36)
+      const x = Math.floor((index % 64 + 0.5) * width / 64) >> 1
+      const y = Math.floor((Math.floor(index / 64) + 0.5) * height / 36) >> 1
+      if (x > 0 && x + 1 < stride && y === 7) expected.push(index, 128 * scale, 84 * scale, 128 * scale)
+    }
+    expect(expected.length).toBeGreaterThanOrEqual(48)
+    expect(expected.length).toBeLessThan(512)
+    expect(result.codes).toEqual(Uint16Array.from(expected))
+    expect(result.codes.buffer.byteLength).toBe(result.codes.byteLength)
+    structuredClone(result, { transfer: [result.codes.buffer] })
+    expect(swatchOf(2, raw, depth, { width, height })?.codes).toEqual(Uint16Array.from(expected))
+  }
+})
+
 it('can identify a transfer from grey levels without claiming a matrix', () => {
   const bytes = input(8)
   bytes.fill(128)
@@ -232,7 +257,12 @@ it('reads only the 36 grid rows and samples the same pixel centres as the source
     s.bytes.set(colour, 4 * (y * 1920 + 30 * x + 15))
     expected.set(colour, 4 * (y * 64 + x))
   }
-  expect(await s.read()).toEqual(expected)
+  const copies = vi.spyOn(Uint8ClampedArray.prototype, 'set')
+  const result = await s.read()
+  const copied = copies.mock.calls.length
+  copies.mockRestore()
+  expect(result).toEqual(expected)
+  expect(copied).toBe(0)
   expect(s.device.createBuffer).toHaveBeenCalledWith({ size: 36 * 1920 * 4, usage: 9 })
   expect(s.encoder.copyTextureToBuffer).toHaveBeenCalledTimes(36)
   for (let i = 0; i < 36; i++) {

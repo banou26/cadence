@@ -956,10 +956,10 @@ export const seamPatterns = async (power: Power, source: 'reference' | 'tab') =>
 
 /** Two batches on frame zero, both supplied by the same neighbour. The second should reuse the band
  * without damaging either the prepared frame or the masks. */
-export const seamStrips = async (power: Power) => {
+export const seamStrips = async (power: Power, readingsOnly = false) => {
   const { g, costs } = await onCard(power)
   const { e, card } = await madeOn(power)
-  const reading = await gateOn(g, e, { drags: false, costs, seam: 'full' })
+  const reading = await gateOn(g, e, { drags: false, costs, seam: 'full', readingsOnly })
   try {
     e.forget()
     const black = new Uint16Array(W * H * 4)
@@ -972,7 +972,7 @@ export const seamStrips = async (power: Power) => {
     }
     const shot = { tracks: [track], count }
     const run = async (t: number) => {
-      const plan = planOf({ ...shot, lead: 0, curves: [curveOf(track)], tau, fill: 'own', measureEdge: true }, t)
+      const plan = planOf({ ...shot, lead: 0, curves: [curveOf(track)], tau, fill: 'own', measureEdge: true, readingsOnly }, t)
       const [read] = await reading.batch([{ plan, shot, tau }])
       return { read: read!, pairs: reading.stats.seams }
     }

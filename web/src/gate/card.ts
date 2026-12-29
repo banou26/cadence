@@ -83,6 +83,9 @@ const ENTRIES_MOST = 2 * PIECES
 const STAMP_GROUP = 4
 const STAMP_SLOTS = Math.ceil(SERIES / STAMP_GROUP)
 const STAMP_BYTES = STAMP_GROUP * 16
+// One final mapping per live card. Four outputs with edge tables fit
+// alongside ordinary timings and bands. Larger batches use a one-off read.
+const finalBytes = (timestamps: boolean, seam?: boolean) => seam ? 65536 : resultsSize() + (timestamps ? 16 * PIECES : 0)
 /** One band's entry of the gate's uniform, at a dynamic offset (WebGPU's default alignment). */
 const ENTRY = 256
 
@@ -568,6 +571,7 @@ export const cardBytes = (o: { timestamps: boolean, moving: number, readingsOnly
   const sum = (x: Record<string, number>) => Object.values(x).reduce((s, v) => s + v, 0)
   const timestamps = o.timestamps ? 16 * PIECES + (o.readingsOnly ? STAMP_BYTES * STAMP_SLOTS : 0) : 0
   return 2 * W * H * 4 + resultsSize(o.seam) + (o.seam ? bandsSize : 0) + ENTRIES_MOST * ENTRY + timestamps
+    + (o.readingsOnly ? finalBytes(o.timestamps, o.seam) : 0)
     + wordsOf(Math.max(1, o.moving)) * 4 + (o.proof ? sum(proofSizes(o.proof.tab, o.proof.others)) : 0) + (o.drags === false ? 0 : sum(dragSizes(o.spread)))
 }
 
@@ -643,7 +647,8 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
   const resolved = query && device.createBuffer({ size: 16 * PIECES, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC })
   const stage = (size: number) => device.createBuffer({ size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
   const spare = query && opt.readingsOnly ? Array.from({ length: STAMP_SLOTS }, () => stage(STAMP_BYTES)) : []
-  const owned = [mask, sums, results, params, ...spare, ...(bands ? [bands] : []), ...(resolved ? [resolved] : [])]
+  const finals = opt.readingsOnly ? [stage(finalBytes(g.timestamps, !!bands))] : []
+  const owned = [mask, sums, results, params, ...spare, ...finals, ...(bands ? [bands] : []), ...(resolved ? [resolved] : [])]
   const search = opt.seam === 'full'
   const seam = bands ? await seamOn(device, e, params, bands, ENTRY, search, opt.readingsOnly).catch((err) => {
     owned.forEach((b) => b.destroy())
@@ -927,6 +932,19 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
       && was.lead === lead && was.base === base && was.tau === tau ? was.bands : []
     let fills: Fill[][] = [], readings = previous
     const plans = candidates.slice(0, count).map((o) => o.plan)
+    // The renderer stores each reach address in groups of four words.
+    // Without a candidate no other drawing can supply a border pixel.
+    const compact = opt.readingsOnly && seam
+    const proofAt = compact ? count * RESULT_WORDS : holdWordsAt(0)
+    const dragAt = compact ? proofAt + jobs.length * HOLD_WORDS : callWordsAt(0)
+    const counters = compact ? (dragAt + calls.length * CALL_WORDS + 3) & ~3 : RESULTS
+    let bytes = 4 * counters
+    const reach = seam ? plans.map((plan) => {
+      if (compact && !plan.candidates.length) return
+      const address = bytes / 4
+      bytes += 4 * REACH_WORDS
+      return address
+    }) : []
     const measure = (pairs: Pair[]) => { if (pairs.length) units.push({ kind: 'seam', output: 0, job: false, rows: pairs.length, first: 1, most: BANDS_PER_PIECE, pairs }) }
     // Most bands are known before the outputs' reach is.
     if (seam) measure(bandsOf(plans, plans.map(foreseen), previous))
@@ -961,7 +979,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
         device.queue.writeBuffer(pr!.plan, jobAt(j, O) * 4, jobRecords(shot, lead, others, h.n, j, pr!.scratch))
       }
       const lead0 = recordAt(j, O, s, 0)
-      const res = holdWordsAt(j)
+      const res = proofAt + j * HOLD_WORDS
       // Keep the two residual values of each side exact in a float32, including
       // for a card reused across many shots. Zero belongs to an unwritten slot.
       const stamp = 4 * (1 + (tagOf.get(u.hold!)! - 1) % 0x3fffff) + 2 * s
@@ -1045,7 +1063,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
       let d = entry()
       const w = d * ENTRY / 4
       const mapOf = (m: number) => slotOf(m, spread) * W * DETAIL_ROWS
-      words.set([p.y0, p.rows, mapOf(k - 2 * spread), mapOf(k - spread), mapOf(k), c * TILES * RECORD, callWordsAt(c)], w)
+      words.set([p.y0, p.rows, mapOf(k - 2 * spread), mapOf(k - spread), mapOf(k), c * TILES * RECORD, dragAt + c * CALL_WORDS], w)
       const { tau } = candidates[u.output]!
       // Weighed by strength, the frequencies that a small video lacks count for nothing, and a perfect match peaks lower.
       floats.set([f32(2 * tau), opt.byStrength && frequencies ? frequencies.minimum / (TILE * TILE) : f32(PEAK), f32(TEXTURED)], w + 7)
@@ -1127,8 +1145,6 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
       }
       return pending < SERIES && ms + nextSubmit(units, at, costs, room).pieces[0]!.est <= SERIES_MS
     }
-    // The last submit also reads the outputs and any edge bands.
-    const bytes = 4 * (RESULTS + (seam ? count * REACH_WORDS : 0))
     const encode = (s: ReturnType<typeof nextSubmit>, offset: number) => {
       const enc = device.createCommandEncoder()
       // the results, and the cells (a cell pass that did not run reads 0 there: cellsCheck)
@@ -1167,8 +1183,10 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
         } else if (u.kind === 'prepare') {
           run(e.prepare(n, o.base, o.plan.kept), pass)
         } else if (u.job) {
+          // Keep the same binding with no candidates. The last table is
+          // then unused, outside every active table, and never read back.
           const out = e.outputOn(o.plan, o.tau, 'gate', o.base, seam ? {
-            buffer: results, at: RESULTS + u.output * REACH_WORDS, counter: u.output * RESULT_WORDS + SEAM_REACH,
+            buffer: results, at: reach[u.output] ?? results.size / 4 - REACH_WORDS, counter: u.output * RESULT_WORDS + SEAM_REACH,
           } : undefined, shiftBoth)
           run(out.job, pass)
           // this output's records, and its source frame's on the first output made from it (written before the submit
@@ -1259,19 +1277,20 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
       const pairs = end && units.at(-1)!.pairs || []
       const readBytes = end ? bytes + 4 * pairs.length * BAND_WORDS : 0
       const size = Math.max(16, stampBytes + readBytes)
-      const slot = !end && stampBytes <= STAMP_BYTES ? spare.pop() : undefined
+      const pool = end ? finals : spare
+      const slot = size <= (pool.at(-1)?.size ?? 0) ? pool.pop() : undefined
       const staging = slot ?? stage(size)
       try {
         if (query) {
           enc.resolveQuerySet(query, 0, 2 * pieces.length, resolved!, 0)
           enc.copyBufferToBuffer(resolved!, 0, staging, 0, stampBytes)
         }
-        if (end) enc.copyBufferToBuffer(results, 0, staging, stampBytes, bytes)
+        if (end && bytes) enc.copyBufferToBuffer(results, 0, staging, stampBytes, bytes)
         if (pairs.length) enc.copyBufferToBuffer(bands!, 0, staging, stampBytes + bytes, readBytes - bytes)
         if (submits === 1) left = performance.now()
         submit(enc)
       } catch (error) {
-        if (slot) spare.push(slot)
+        if (slot) pool.push(slot)
         else staging.destroy()
         throw error
       }
@@ -1301,21 +1320,31 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
         stats.longestOf[kind] = Math.max(stats.longestOf[kind] ?? 0, ms)
       })
       if (end) {
-        // Only the counts must survive unmapping while the seam checks run.
-        data = got.slice(stampBytes, stampBytes + 4 * RESULTS)
+        if (bytes) {
+          data = got.slice(stampBytes, stampBytes + 4 * counters)
+          if (seam) {
+            const r = new Uint32Array(got, stampBytes, bytes / 4)
+            fills = plans.map((plan, k) => {
+              const offset = reach[k], expected = r[k * RESULT_WORDS + SEAM_REACH]!
+              if (offset !== undefined) return filledPieces(plan, r.subarray(offset, offset + REACH_WORDS), expected)
+              if (expected) throw new Error(`gate: the reach of frame ${plan.n} gave 0 pieces of ${expected}`)
+              return []
+            })
+          }
+        }
         if (seam) {
-          const r = new Uint32Array(got, stampBytes, bytes / 4)
-          fills = plans.map((plan, k) => {
-            const offset = RESULTS + k * REACH_WORDS
-            return filledPieces(plan, r.subarray(offset, offset + REACH_WORDS), r[k * RESULT_WORDS + SEAM_REACH]!)
-          })
-          readings = [...readings, ...readBands(units.at(-1)!.pairs ?? [], new Float32Array(got, stampBytes + bytes), search, opt.readingsOnly ? tau * 255 : 0, bandsOf(plans, fills))]
+          const pairs = units.at(-1)!.pairs ?? []
+          const bands = new Float32Array(got, stampBytes + bytes, pairs.length * BAND_WORDS)
+          readings = [...readings, ...readBands(pairs, bands, search, opt.readingsOnly ? tau * 255 : 0, bandsOf(plans, fills))]
           measure(bandsOf(plans, fills, readings))
+          // Additional passes write only the missing bands.
+          if (opt.readingsOnly) bytes = 0
         }
       }
       if (pooled) {
         staging.unmap()
-        spare.push(staging)
+        if (end) finals.push(staging)
+        else spare.push(staging)
       } else staging.destroy()
     }
     try {
@@ -1354,7 +1383,8 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
       let drag: readonly [number, number] | undefined
       const c = callOf.get(k)
       if (c !== undefined) {
-        const w = r.subarray(callWordsAt(c), callWordsAt(c) + CALL_WORDS)
+        const start = dragAt + c * CALL_WORDS
+        const w = r.subarray(start, start + CALL_WORDS)
         CALL_PASSES.forEach((pass, i) => {
           if (w[i] !== CALL_RAN[pass]) throw new Error(`gate: the dragged call of output ${k} of the batch: its ${pass} ran ${w[i]} of ${CALL_RAN[pass]}`)
         })
@@ -1373,7 +1403,8 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
     }
     // every proof ran whole: the lighting, its cells and grid, the told test, the plane, no word read unwritten
     for (const h of jobs) {
-      const x = list[h]!, w = r.subarray(holdWordsAt(jobOf.get(h)!), holdWordsAt(jobOf.get(h)!) + HOLD_WORDS)
+      const x = list[h]!, start = proofAt + jobOf.get(h)! * HOLD_WORDS
+      const w = r.subarray(start, start + HOLD_WORDS)
       const fail = (what: string) => { throw new Error(`gate: frame ${x.n}'s proof: ${what}`) }
       for (const s of x.sides) {
         if (w[2 * s] !== H) fail(`the lighting of side ${s} covered ${w[2 * s]} rows of ${H}`)

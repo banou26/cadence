@@ -256,6 +256,8 @@ it.for(POWERS)('the half pixel gap on every side on %s', { timeout: 300_000 }, a
 
 it.for(POWERS)('a filled strip read once across batches on %s', { timeout: 300_000 }, async (power) => {
   const r = await page.evaluate((p) => window.gate.seamStrips(p), power)
+  const live = await page.evaluate((p) => window.gate.seamStrips(p, true), power)
+  expect(live).toEqual(r)
   expect(r.uncaptured).toEqual([])
   expect(r.results.map((x) => x.pairs)).toEqual([0, 1, 1])
   for (const [i, { read }] of r.results.entries()) {

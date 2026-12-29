@@ -51,6 +51,7 @@ export const filledPieces = (plan: Plan, reach: Uint32Array, expected: number): 
  * picture outwards, the first frame in order that shows more than those before it, unless that side keeps its own edge.
  * The card can still refuse a frame, and the last pixels of a side can need another one. Only the reach it counts says. */
 export const foreseen = ({ lead, own, candidates }: Plan): Pick<Fill, 'm' | 'side'>[] => {
+  if (!candidates.length) return []
   const pastOf = ({ r }: Move, x: number, y: number) => {
     const z = r[6]! * x + r[7]! * y + r[8]!, sx = (r[0]! * x + r[1]! * y + r[2]!) / z, sy = (r[3]! * x + r[4]! * y + r[5]!) / z
     return [-sx, sx - (W - 1), -sy, sy - (H - 1)].map((v) => v - 1e-6)

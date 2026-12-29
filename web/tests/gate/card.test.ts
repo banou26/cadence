@@ -10,7 +10,7 @@ import { carryAt, frameAt, FRAME_RECORD, frameWords, outputAt, OUTPUT_RECORD, ou
 import { pairAt, REACH_WORDS } from '../../src/gate/seam.ts'
 import { meanOf } from '../../src/gate/order.ts'
 import { AUTO_CARRY, carryWords, CELLS, jobAt, jobWords, leadReading } from '../../src/gate/holds.ts'
-import { CALL_WORDS, MOST_CALLS } from '../../src/gate/drag.ts'
+import { CALL_PASSES, CALL_RAN, CALL_WORDS, DRAGGED_AT, JUDGED_AT, MOST_CALLS, TEXTURE_AT, TILES } from '../../src/gate/drag.ts'
 import { AIM, CAP, FIRST } from '../../src/gate/submits.ts'
 import { H, W } from '../../src/host.ts'
 import { PACK_UNIT, SERIES } from '../../src/link/measure.ts'
@@ -1624,6 +1624,99 @@ describe('the card on a made-up device', () => {
     expect(await render(still(5))).toEqual([])
   })
 
+  it('packs compact live counters and reads only the reach tables with possible suppliers', async () => {
+    const { c, words, bands, calls, made } = await card(32, undefined, { ...measured(), seam: { rows: 8, ms: 0.5 } }, false, true, true)
+    const out = made.find((x) => x.bytes === resultsSize(true))!
+    const copies = () => calls.filter((line) => line.startsWith(`copyBufferToBuffer #${out.id} `))
+    const plain = job({ ...translation(5), candidates: [], borderHistory: [{ m: 6 }] })
+    const filled = job(translation(5))
+    const at = 2 * RESULT_WORDS
+    report(words, 0, true, false, false)
+    report(words, 1, true, false, false)
+    words[COUNT] = 41
+    words[RESULT_WORDS + SEAM_REACH] = 1
+    words[at + pairAt(5, 4, 0) + 16] = 9
+    for (let i = 0; i < 60; i++) bands.set([5.125, -1, 1024, i + 1], 4 * i)
+    const read = await c.batch([plain, filled])
+    expect(read[0]).toMatchObject({ bad: 41, pieces: [] })
+    expect(read[1]!.pieces).toEqual([{ m: 4, side: 0, start: 1016, depth: 9, reading: null, mismatch: 5.125, searched: false }])
+    expect(c.stats.submits).toBe(2)
+    expect(copies().map((line) => Number(line.split(' ').at(-1)))).toEqual([4 * (at + REACH_WORDS)])
+    words.fill(0)
+    report(words, 0, true, false, false)
+    await c.batch([plain])
+    expect(copies().at(-1)).toMatch(new RegExp(` ${4 * RESULT_WORDS}$`))
+    words[SEAM_REACH] = 1
+    await expect(c.batch([plain])).rejects.toThrow('0 pieces of 1')
+    expect(c.bytes).toBe(cardBytes({ timestamps: true, moving: 1, seam: true, readingsOnly: true, drags: false }))
+    c.destroy()
+  })
+
+  it('checks the last compact live proof and reversal before the aligned reach table', async () => {
+    const costs = { ...measured(), drag: { rows: 14, ms: 0 }, seam: { rows: 8, ms: 0 } }
+    const { c, words, bands } = await card(32, undefined, costs, true, true, true)
+    const shot = { ...SHOT, carry: AUTO_CARRY }
+    const jobs = [5, 5, 6].map((n, k) => {
+      const plan = { ...translation(n), samples: [[1, 0, 2 * n - 1, 0, 1, 0, 0, 0, 1]] }
+      report(words, k, true, false, false)
+      words[k * RESULT_WORDS + DETAIL] = DETAIL_ROWS
+      return { plan, tau: 0.01, shot, k }
+    })
+    const proof = jobs.length * RESULT_WORDS, reversal = proof + 2 * HOLD_WORDS
+    const reach = 4 * Math.ceil((reversal + CALL_WORDS) / 4)
+    for (let j = 0; j < 2; j++) words.set([H, 0, H, 0, H, H, H, 0, 0, 0, 0, 3, 0, 0, 0, 3], proof + j * HOLD_WORDS)
+    CALL_PASSES.forEach((pass, i) => { words[reversal + i] = CALL_RAN[pass] })
+    words[reversal + TEXTURE_AT] = TILES
+    words[reversal + DRAGGED_AT] = 7
+    words[reversal + JUDGED_AT] = 103
+    words[2 * RESULT_WORDS + SEAM_REACH] = 1
+    words[reach + 2 * REACH_WORDS + pairAt(6, 7, 1) + 16] = 11
+    for (let i = 0; i < 120; i++) bands.set([5, -1, 1024, i + 1], 4 * i)
+    expect((await c.batch(jobs))[2]).toMatchObject({ drag: [7, 103], pieces: [{ m: 7, side: 1, start: 1016, depth: 11 }] })
+    words[reversal + TEXTURE_AT] = TILES - 1
+    await expect(c.batch(jobs)).rejects.toThrow('texture ran')
+    words[reversal + TEXTURE_AT] = TILES
+    words[proof + HOLD_WORDS + 7] = 1
+    await expect(c.batch(jobs)).rejects.toThrow('1 words read before their pass')
+    c.destroy()
+  })
+
+  it('keeps live border bindings as outputs with and without suppliers alternate', async () => {
+    const { c, calls, words } = await card(2, undefined, { ...measured(), seam: { rows: 8, ms: 0 } }, false, true, true)
+    const fill = job(translation(5)), own = job({ ...translation(5), candidates: [] })
+    report(words, 0, true, false, false)
+    const alternate = async () => {
+      for (const o of [fill, fill, own, own]) await c.batch([o])
+    }
+    await alternate()
+    await alternate()
+    const at = calls.length
+    await alternate()
+    expect(calls.slice(at).filter((s) => s.startsWith('createBindGroup '))).toEqual([])
+    c.destroy()
+  })
+
+  it('reuses live final mappings and falls back for a large batch without losing the slot', async () => {
+    const costs = { ...measured(), seam: { rows: 8, ms: 0 } }
+    const { c, calls, words, made } = await card(32, undefined, costs, false, true, true)
+    const maps = () => calls.filter((s) => s.startsWith('mapAsync ')).map((s) => s.split(' ')[1]!)
+    const read = async (count: number) => {
+      words.fill(0)
+      for (let i = 0; i < count; i++) report(words, i, true, false, false)
+      expect(await c.batch(Array.from({ length: count }, () => job(translation(5))))).toHaveLength(count)
+      return maps().at(-1)!
+    }
+    const first = await read(1)
+    expect(await read(2)).toBe(first)
+    const big = await read(8)
+    expect(big).not.toBe(first)
+    expect(calls).toContain(`destroy ${big}`)
+    expect(await read(1)).toBe(first)
+    expect(calls.filter((s) => s === 'unmap ' + first)).toHaveLength(3)
+    c.destroy()
+    expect(made.find((x) => '#' + x.id === first)!.destroyed).toBe(true)
+  })
+
   it('reuses the uniform table and keeps no mapped timestamps or reach tables after a batch', async () => {
     const { c, device, words } = await card(32, undefined, measured(), false, true)
     const tables = new Set<ArrayBufferLike>()
@@ -1990,11 +2083,35 @@ describe('the card on a made-up device', () => {
     const released = work.indexOf('unmap ' + maps[0])
     expect(released).toBeGreaterThan(0)
     expect(released).toBeLessThan(work.lastIndexOf('mapAsync ' + maps[0] + ' ' + GPUMapMode.READ))
-    expect(work.filter((x) => x.startsWith('unmap '))).toHaveLength(maps.length - 1)
+    expect(work.filter((x) => x.startsWith('unmap '))).toHaveLength(maps.length)
     expect(c.bytes).toBe(cardBytes({ timestamps: true, moving: 1, drags: false, readingsOnly: true }))
-    expect(c.bytes - cardBytes({ timestamps: true, moving: 1, drags: false })).toBe(256)
+    expect(c.bytes - cardBytes({ timestamps: true, moving: 1, drags: false })).toBe(256 + 4 * RESULTS + 16 * PIECES)
     c.destroy()
     for (const id of maps) expect(made.find((x) => '#' + x.id === id)?.destroyed).toBe(true)
+  })
+
+  it.for([true, false])('retires a cancelled live final read with timestamps %s', async (timestamps) => {
+    let cancelled = false
+    const { c, words, calls, watch, made } = await patient(fast(), {
+      timestamps, live: true, pace: () => { if (cancelled) throw new Error('closed') },
+    })
+    const one = () => c.batch(liveJobs(words).slice(0, 1))
+    const mapped = () => calls.filter((line) => line.startsWith('mapAsync ')).at(-1)!
+    const first = one()
+    await watch(first)
+    await first
+    const slot = mapped()
+    const interrupted = one()
+    await watch(interrupted, () => { if (mapped() === slot) cancelled = true })
+    await expect(interrupted).rejects.toThrow('closed')
+    cancelled = false
+    const after = one()
+    await watch(after)
+    await after
+    expect(calls.filter((s) => s === slot)).toHaveLength(2)
+    expect(mapped()).not.toBe(slot)
+    c.destroy()
+    expect(made.find((x) => x.id === Number(slot.split('#')[1]!.split(' ')[0]))!.destroyed).toBe(true)
   })
 
   it('a late live read can cancel the oldest one without reusing a pending mapping', async () => {

@@ -5,7 +5,7 @@ import type { Costs, GateCard, Job, Read } from '../../src/gate/card.ts'
 import type { Track } from '../../src/record/track.ts'
 
 import { attempt, attemptBytes, framesOf, inputOf, kindOf, lowOf, RANGE } from '../../src/gate/attempt.ts'
-import { bandsSize, BLOCK_DONE, callWordsAt, cardBytes, DETAIL, DONE, gateOn, holdWordsAt, MOST_HOLDS, MOST_OUTPUTS, RESULT_WORDS, resultsSize } from '../../src/gate/card.ts'
+import { bandsSize, BLOCK_DONE, callWordsAt, cardBytes, DETAIL, DONE, gateOn, holdWordsAt, MOST_HOLDS, MOST_OUTPUTS, PIECES, RESULT_WORDS, resultsSize } from '../../src/gate/card.ts'
 import { carriedAt } from '../../src/gate/holds.ts'
 import { CALL_PASSES, CALL_RAN, callsOf, DETAIL_ROWS, MOST_CALLS, spreadOf } from '../../src/gate/drag.ts'
 import { PATCHES } from '../../src/gate/moved.ts'
@@ -844,11 +844,13 @@ describe('(step 8b) the bytes of an attempt before it runs', () => {
     }
   }
 
-  it.for([false, true])('includes reusable live reads only with timestamps %s', (timestamps) => {
+  it.for([false, true])('includes reusable live reads with and without timestamps %s', (timestamps) => {
     const device = { g: recorder({ timestamps }).g, source: 'reference' as const }
     const shot = shotOf(20, [pan(20, 2)])
     const live = attemptBytes(device, shot, { card: { readingsOnly: true } })
-    expect(live.bytes - attemptBytes(device, shot).bytes).toBe(timestamps ? 256 : 0)
+    expect(live.bytes - attemptBytes(device, shot).bytes).toBe(resultsSize() + (timestamps ? 256 + 16 * PIECES : 0))
+    const edge = attemptBytes(device, shot, { fill: 'own', card: { readingsOnly: true } })
+    expect(edge.bytes - attemptBytes(device, shot, { fill: 'own' }).bytes).toBe(65536 + (timestamps ? 256 : 0))
   })
 
   const proofsOf = (shot: MovedShot) => {

@@ -97,7 +97,7 @@ export const inputOf = ({ k, t, read, drag, fault, pairFault }: Scored, measureE
 /** What an attempt cost: the card's awaited submits, batches, outputs made (a stopped attempt's last batch makes some
  * after the stop), proofs and dragged calls, ms on the card's clock by kind and summed, the longest readback wait
  * and the longest single GPU submission, every piece encoded and the longest of each kind. Count the engine's and
- * card's retained buffers including reusable timestamp reads. Temporary results and overflow staging last only
+ * card's retained buffers including reusable timestamp and result reads. Temporary overflow staging lasts only
  * through their own read. Also report the ranges and frames read and the wall ms. */
 export type Cost = {
   submits: number, batches: number, outputs: number, proofs: number, calls: number,

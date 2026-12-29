@@ -68,6 +68,12 @@ describe('the bands that a plan will need', () => {
     return bandsOf([plan], [foreseen(plan)]).map(({ m, side }) => [m, side]).toSorted(([m, side], [n, other]) => side! - other! || m! - n!)
   }
 
+  it('skips projecting the lead when only history remains to check', () => {
+    const plan = translation(6)
+    const lead = { ...plan.lead, get r(): Matrix { throw new Error('projected an empty fill') } }
+    expect(foreseen({ ...plan, lead, candidates: [], borderHistory: plan.candidates })).toEqual([])
+  })
+
   it('takes frame after frame while each shows more of a side, up to one that shows it all', () => {
     for (const [side, move] of [(d: number) => by(-d, 0), (d: number) => by(d, 0), (d: number) => by(0, -d), (d: number) => by(0, d)].entries()) {
       expect(pairs(move(20), [[7, move(12)], [5, move(28)], [8, move(12)], [9, move(4)], [10, move(-4)], [11, move(-12)]])).toEqual([[7, side], [9, side], [10, side]])

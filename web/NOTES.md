@@ -16078,3 +16078,26 @@ and moving lighting reads cost 9.78% more for that pass on M6
 Chromium 159. It lost all 24 synthetic pairs. On the Radeon an
 early distance bound for the stationary read and two alternatives
 for the lighting counter were mixed. Keep those passes as they were.
+
+## Returning only the live frame checks, 30 December 2026
+
+Compare with alpha.28 (535d53e8). Two alternating pairs on each of 12
+buffered 1080p clips on M6 Chromium 159 and eight on Radeon 890M Chrome
+158 compared all decisions and recorded checks, including the held
+outputs. All 8952 and 5784 readings matched. The workers counted buffer
+creation, copies into readable buffers and mappings separately.
+
+Pack just the counters and reach tables in use. A missing candidate
+list also needs no edge forecast. Retain one final read buffer for the
+ordinary case and read only the extra bands on a missed forecast.
+Across the M6 trials the frame checks copied 69682336 bytes back instead
+of 162525952, with 1223 read buffers created instead of 5673. Radeon
+copied 43686304 instead of 90619104 and made 1289 buffers instead of
+2930. These totals include the timestamps. They count traffic and
+allocations over time, not peak memory. A card with seam checks keeps
+65536 extra bytes for reuse.
+
+The elapsed sums were 79.199 to 78.818 seconds on the M6 (15 of 24
+pairs faster) and 121.570 to 122.769 on Radeon (8 of 16 faster).
+Keep the reduction in traffic. The runs show no reliable change in
+time to a scene decision.

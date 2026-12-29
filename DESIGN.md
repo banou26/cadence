@@ -2129,6 +2129,12 @@ the GPU duration of each submission separately. Reuse up to four 64-byte
 buffers for timestamps alone. Unmap each before reuse. Cancel an interrupted
 mapping and retire its slot until the card is destroyed.
 
+The last read of each live batch can reuse one additional staging buffer.
+Reserve 64 KiB with seam checks, otherwise the full result and timestamp
+capacity. Map only the written prefix. A larger read uses temporary storage.
+Return a slot only after a successful read and unmap. An interrupted mapping
+retires its slot. Count all retained slots in the card's memory estimate.
+
 Combined submissions share waits too, in the evidence, in the alignments
 across the chunks of a call and in the questions of the chains. Their
 estimates count a tick per piece, up to 20 times what the work takes on a fast
@@ -2331,9 +2337,14 @@ packs the readings for later changes of mode.
 
 The frame checks reuse one host table for the uniform entries. Write every field
 the pass will read before submitting the used prefix. Read timestamps, border
-reach and seam values directly from the mapped buffer. Keep only the fixed
-result words across the subsequent seam submissions. No view of the mapped
-data can survive destruction of the buffer.
+reach and seam values directly from the mapped buffer. For live edge checks
+place just the used output, proof and reversal records together. Align the
+start of reach data to four words. An output without fill candidates needs
+no reach table and must still report zero filled pieces. Keep the same
+renderer binding by pointing it at the unused last table. Keep only the
+counter words and decoded fills across subsequent seam submissions.
+Read only the additional bands on those submissions. No view of mapped
+data can survive unmapping or destruction of the buffer.
 
 In the frame checks, test that the shot is still wanted before and after
 waiting for display. A completed wait allows the same request to proceed

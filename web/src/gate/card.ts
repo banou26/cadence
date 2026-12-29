@@ -219,13 +219,17 @@ export const holdUnitsOf = (h: HoldUnits, output: number, moving: Moving, live =
  * frame prepared; its engine job; then, for such an output, its frame's passes (they bind the output's plan, so they
  * follow its job); the output's passes; (step 7) its detail map (`detail`: it reads the engine's moved picture and
  * border, which the next job writes over) and the `dragged` call that closes at it (`drag`), which reads the details of
- * this output and the two before. `moving`: the shot's moving tracks (`Moving`; none: one translation). */
+ * this output and the two before. `moving`: the shot's moving tracks (`Moving`; none: one translation).
+ * With a budget, keep only the first batch and stop at the first output it cannot take. */
 export const unitsOf = (outputs: {
   kind: OutputKind, prepare: boolean, follows?: boolean, passes?: keyof typeof BANDED, selective?: boolean, strictOnly?: boolean, isolate?: boolean,
   holds?: HoldUnits[], detail?: boolean, drag?: boolean,
-}[], moving: Moving = [1, 0], readingsOnly = false): Unit[] => {
+}[], moving: Moving = [1, 0], readingsOnly = false, budget?: { costs: Costs, room: Room }): Unit[] => {
   const units: Unit[] = []
-  outputs.forEach((o, output) => {
+  const batch = budget && budgetOf(budget.costs, budget.room)
+  const limit = Math.min(outputs.length, batch?.limit ?? Infinity)
+  for (let output = 0; output < limit; output++) {
+    const o = outputs[output]!, start = units.length
     if (o.holds) for (const h of o.holds) units.push(...holdUnitsOf(h, output, moving, readingsOnly))
     if (o.prepare) units.push({ kind: 'prepare', output, rows: 1, job: true })
     units.push({ kind: o.kind, output, rows: 1, job: true })
@@ -241,7 +245,11 @@ export const unitsOf = (outputs: {
     if (windowsOf(o.passes)) for (const kind of readingsOnly ? PATCHES : WINDOWS) units.push({ kind, output, rows: H, job: false })
     if (o.detail) units.push({ kind: 'detail', output, rows: DETAIL_ROWS, job: false })
     if (o.drag) units.push({ kind: 'drag', output, rows: TILES, job: false, most: GROUP, first: DRAG_FIRST })
-  })
+    if (batch && !batch.take(units, start, output)) {
+      if (output) units.length = start
+      break
+    }
+  }
   return units
 }
 /** The tiles of a `dragged` call's first piece while its cost is unmeasured (a tile's chain is about 20 dispatches). */
@@ -385,10 +393,11 @@ export const nextSubmit = (units: Unit[], at: At, costs: Costs, room: Room) => {
   return { pieces, next: { unit, y0 } }
 }
 
-const priceOutput = (units: Unit[], costs: Costs, grouped: boolean) => {
+const priceOutput = (units: Unit[], costs: Costs, grouped: boolean, start = 0) => {
   let typical = 0, stall = 0, peak = -Infinity, jobs = 0
   let proofs: Set<number> | undefined
-  for (const u of units) {
+  for (let i = start; i < units.length; i++) {
+    const u = units[i]!
     const e = estimate(u, u.rows, perRow(costs, u, grouped))
     typical += e.typical
     stall = Math.max(stall, e.most - e.typical)
@@ -406,37 +415,46 @@ export const togetherOf = (units: Unit[], costs: Costs): Est => priceOutput(unit
  * stands idle at a batch's end until the browser reports. A stopped attempt has made at most this much for nothing. */
 export const LONE_OUTPUTS = 4
 export const LONE_MS = 48
+
+const budgetOf = (costs: Costs, room: Room) => {
+  const grouped = packs(costs)
+  const pack = packOf(), holds = new Set<number>()
+  let jobs = 0, pieces = 0, ms = 0
+  const take = (units: Unit[], start: number, output: number) => {
+    const { est, peak, jobs: added, proofs } = priceOutput(units, costs, grouped, start)
+    jobs += added
+    if (!grouped) {
+      ms += est.typical
+      return !output || (ms <= LONE_MS && jobs <= room.slots)
+    }
+    pieces += units.length - start
+    if (!(peak <= room.aim) || pack.with(est) > room.aim || jobs > room.slots || pieces > room.cap ||
+      holds.size + (proofs?.size ?? 0) > MOST_HOLDS) return false
+    pack.add(est)
+    if (proofs) for (const h of proofs) holds.add(h)
+    return true
+  }
+  return { take, limit: grouped ? MOST_OUTPUTS : room.lone ?? LONE_OUTPUTS }
+}
+
 /** How many of the outputs (their units in order) one batch takes: as many whole outputs as one submit holds by the
  * estimates (`packOf`), at least one (cut over several submits when it does not fit one), at most MOST_OUTPUTS, and
  * their proofs at most MOST_HOLDS. On a card that takes every piece alone, a few of measured kinds. */
 export const batchOf = (units: Unit[], costs: Costs, room: Room) => {
   const outputs = units.length ? units.at(-1)!.output + 1 : 0
   if (!outputs) return 0
-  const grouped = packs(costs)
-  const limit = Math.min(outputs, grouped ? MOST_OUTPUTS : room.lone ?? LONE_OUTPUTS)
+  const batch = budgetOf(costs, room)
+  const limit = Math.min(outputs, batch.limit)
   const byOutput: Unit[][] = []
   for (const u of units) {
     const k = u.output
     if (k >= 0 && k < limit) (byOutput[k] ??= []).push(u)
   }
-  const pack = packOf(), holds = new Set<number>()
-  let jobs = 0, pieces = 0, taken = 0, ms = 0
+  let taken = 0
   for (; taken < limit; taken++) {
-    const mine = byOutput[taken] ?? []
-    const { est, peak, jobs: added, proofs } = priceOutput(mine, costs, grouped)
-    jobs += added
-    if (!grouped) {
-      ms += est.typical
-      if (taken && !(ms <= LONE_MS && jobs <= room.slots)) break
-      continue
-    }
-    pieces += mine.length
-    if (!(peak <= room.aim) || pack.with(est) > room.aim || jobs > room.slots || pieces > room.cap ||
-      holds.size + (proofs?.size ?? 0) > MOST_HOLDS) break
-    pack.add(est)
-    if (proofs) for (const h of proofs) holds.add(h)
+    if (!batch.take(byOutput[taken] ?? [], 0, taken)) return Math.max(1, taken)
   }
-  return grouped ? Math.max(1, taken) : taken
+  return taken
 }
 
 /** The rows one workgroup of a kind's dispatch covers: the gate's passes, the detail map and the proof's passes over rows
@@ -733,8 +751,11 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
     return movingOfShot.get(shot)!
   }
   // When only a prefix fits, the next batch offers the same plans again. Their
-  // displacements stay fixed, but the proof texture and pass history can change.
-  type Geometry = { shot: Shot, n: number, carried: boolean, checks?: MotionChecks, onlyLead?: boolean }
+  // drawing, bracket and geometry stay fixed, but the proof texture and pass history can change.
+  type Geometry = {
+    shot: Shot, n: number, carried: boolean, checks?: MotionChecks, onlyLead?: boolean
+    plain?: boolean[], sides?: number[], picture?: { kind: OutputKind, a: number, b: number }
+  }
   const geometry = new WeakMap<Plan, Geometry>()
   const geometryOf = ({ plan, shot }: Job): Geometry => {
     const saved = geometry.get(plan)
@@ -783,7 +804,11 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
     proofs: 0, calls: 0, seams: 0,
   }
 
-  const kindOf = (plan: Plan): OutputKind => (!plan.lead.translation ? 'zoom' : e.movedOf(plan) === e.sides.P ? 'still' : 'pan')
+  const pictureOf = (plan: Plan) => {
+    const kind: OutputKind = !plan.lead.translation ? 'zoom' : e.movedOf(plan) === e.sides.P ? 'still' : 'pan'
+    const frames = plan.readings.map((r) => r.frame)
+    return { kind, a: Math.min(...frames), b: Math.max(...frames) }
+  }
 
   // Each submit writes every field it reads. writeBuffer snapshots that prefix
   // before the next piece or batch can reuse it.
@@ -845,8 +870,11 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
     }
     // each frame's proof, before the first output that reads it
     const list: HoldUnits[] = []
-    const before = holdsBefore(reads, wasPlane?.n).map((hs) => hs.map((h) => {
-      const u = { ...h, hold: list.length, sides: sidesOf(h.n, shot.count), plain: plainSides(shot, lead, h.n) }
+    const before = holdsBefore(reads, wasPlane?.n).map((hs, k) => hs.map((h) => {
+      const info = reads[k]!
+      const sides = info.sides ??= sidesOf(h.n, shot.count)
+      const plain = info.plain ??= plainSides(shot, lead, h.n)
+      const u = { ...h, hold: list.length, sides, plain }
       list.push(u)
       return u
     }))
@@ -874,9 +902,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
       // apart. It has a count in masks, but is excluded from all window maxima.
       const r = o.plan.rect
       const full = r && r[0] === 0 && r[1] === W && r[2] === 0 && r[3] === H
-      const kind = kindOf(o.plan)
-      const frames = o.plan.readings.map((r) => r.frame)
-      const a = Math.min(...frames), b = Math.max(...frames)
+      const { kind, a, b } = info.picture ??= pictureOf(o.plan)
       let passes: keyof typeof BANDED = stuck ? 'all' : full && !o.plan.kept && !info.carried ? 'mask' : 'edge'
       // Native channels are in [0, 1]. A prepared drawing shown as it
       // stands equals one bracketing frame even after the output clamp.
@@ -890,9 +916,8 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
       const reuse = opt.readingsOnly && follows && !selective && leadIndex >= 0 && before[k]!.length > 0
       return { kind, a, b, prepare, follows, followed, selective, strictOnly, isolate, reuse, passes, holds: before[k], needed, detail, drag: callAt[k] }
     })
-    const all = unitsOf(work, [plain, T - plain], opt.readingsOnly)
-    const count = batchOf(all, costs, room)
-    const units = all.filter((u) => u.output < count)
+    const units = unitsOf(work, [plain, T - plain], opt.readingsOnly, { costs, room })
+    const count = units.at(-1)!.output + 1
     // each call's index among the batch's: its records and its words in the results
     const calls = callAt.slice(0, count).flatMap((c, i) => (c ? [i] : []))
     const callOf = new Map(calls.map((i, c) => [i, c]))

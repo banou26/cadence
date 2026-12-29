@@ -16140,3 +16140,22 @@ the startup saving. In a separate CPU-only test of the JavaScript
 fallback in the minified worker, a repeated check used 34.98% fewer
 instructions in the median of 60 pairs on Ryzen AI 9 HX 370. Its first
 call tied the original. Neither test predicts an earlier cut by itself.
+
+## Planning just the first affordable batch, 30 December 2026
+
+With alpha.28's planner and the same readback changes on both sides
+(697a56d6), replay 14 recorded spans in Node on the Ryzen AI 9 HX 370.
+At a synthetic 11 ms budget the 31550 offers gave 3015 accepted
+positions in 1489 batches. Both planners chose the same 17011 passes.
+Stopping construction at the first refusal reduced the pass records
+built from 195891 to 27766. Caching immutable picture and proof geometry
+reduced repeated neighbour checks from 7064 to 532. Validation of every
+offered index, history and matrix still precedes the choice.
+
+In six orders with an unchanged control, the median instruction saving
+for planning was 46.24% and the control difference 0.25%. With a
+29 ms budget the saving was 24.49%. Without grouping it was 3.05%
+because the previous limit already discarded most of the offer.
+These are CPU instructions in the planner. The GPU still sees the same
+work. All 63727 calls in eleven device traces matched, as did 8500
+generated batches and 51537 submissions.

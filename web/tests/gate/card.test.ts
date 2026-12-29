@@ -258,6 +258,20 @@ describe('the batch planner', () => {
     ])
   })
 
+  it('stops issuing passes at the first output outside the batch budget', () => {
+    const inputs = Array.from({ length: MOST_OUTPUTS }, (_, n) => ({ kind: 'pan' as const, prepare: n === 0 }))
+    const all = unitsOf(inputs)
+    for (const costs of [fast(), slow(), {}]) {
+      const tight = { ...room, slots: 3 }
+      const count = batchOf(all, costs, tight)
+      const visited: number[] = []
+      const offered = inputs.map((o, k) => ({ ...o, get kind() { visited.push(k); return o.kind } }))
+      const prefix = unitsOf(offered, [1, 0], false, { costs, room: tight })
+      expect(prefix).toEqual(all.filter((u) => u.output < count))
+      expect(visited).toEqual(Array.from({ length: Math.min(count + 1, MOST_OUTPUTS) }, (_, k) => k))
+    }
+  })
+
   it('prices a split pass once per submit and reads the next price afresh', () => {
     const u: Unit = { kind: 'rows', rows: H, output: 0, job: false }
     const price = { rows: H, ms: 0.25, seen: [0.2, 0.25] }
@@ -1584,6 +1598,43 @@ describe('the card on a made-up device', () => {
     expect(reads).toBe(checked)
     expect(await c.batch([{ ...next, shot: { ...next.shot } }])).toHaveLength(1)
     expect(reads).toBeGreaterThan(checked)
+  })
+
+  it('reuses immutable drawing work on a repeated offer and recomputes it for another shot', async () => {
+    const { c, e, words } = await card(2, undefined, measured(), false, false, true)
+    const first = job(translation(4)), next = carrying(6)
+    const original = next.shot.tracks[0]!
+    const matrices = original.matrices!.slice()
+    const track = { ...original, matrices }
+    const shot = { ...SHOT, tracks: [track] }
+    const offer = (s: Shot) => [{ ...first, shot: s }, { ...next, shot: s }]
+    using rows = vi.spyOn(matrices, 'subarray')
+    using kinds = vi.spyOn(e, 'movedOf')
+    report(words, 0, true, false, false)
+    expect(await c.batch(offer(shot))).toHaveLength(1)
+    const before = rows.mock.calls.length
+    expect(before).toBeGreaterThan(0)
+    expect(await c.batch(offer(shot))).toHaveLength(1)
+    expect(rows.mock.calls.length).toBe(before)
+    expect(kinds).toHaveBeenCalledTimes(2)
+    expect(await c.batch(offer({ ...shot }))).toHaveLength(1)
+    expect(rows.mock.calls.length).toBeGreaterThan(before)
+    expect(kinds).toHaveBeenCalledTimes(4)
+    c.destroy()
+  })
+
+  it('validates the history and geometry of repeated plans on a full batch', async () => {
+    const { c } = await card(2, undefined, fast(), true, true, true)
+    const jobs = Array.from({ length: MOST_OUTPUTS }, (_, k) => ({ ...job(translation(5)), k }))
+    const tail = jobs.at(-1)!
+    const offer = (change: Partial<typeof tail>) => [...jobs.slice(0, -1), { ...tail, ...change }]
+    await expect(c.batch(offer({ tau: 1 }))).rejects.toThrow('one lead, base and noise level')
+    await expect(c.batch(offer({ k: 80 }))).rejects.toThrow('their places in a row')
+    const bad = { ...tail.plan, t: 5, samples: [Array(9).fill(0)] }
+    await expect(c.batch(offer({ plan: bad }))).rejects.toThrow('singular matrix')
+    await expect(c.batch(jobs.slice(1))).rejects.toThrow('need output 0')
+    expect(c.stats.submits).toBe(0)
+    c.destroy()
   })
 
   it('validates the entire offered prefix even when packing is off', async () => {

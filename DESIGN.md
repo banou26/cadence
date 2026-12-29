@@ -2698,10 +2698,14 @@ negative side of zero. Outside that range visit every coordinate.
 For a zoom or more than 32 runs, merge both sides of the smallest square
 in increasing order. Give equal values the same rank. If rounding breaks
 that order, sort the full list and replace all partial ranks.
-An unpacked gate validates all offered output indices and history but only plans the first.
-If only part of an offer fits, the same immutable shot and output plan can reuse
-the displacement tests when offered again. Which passes to run still depends on
-the last completed batch and the buffers it left ready.
+Validate the complete offer's output indices and reversal history before
+selecting a batch. Keep the geometry checks on the same plans as before.
+Build the pass list in order until the first output that cannot fit.
+Always take the first output, even if it needs several submissions.
+A deferred plan from the same immutable shot can reuse displacement tests,
+its drawing kind, bracketing frames and the translations of its neighbours.
+Reconsider the proof and follow passes against the last completed batch.
+Read the current cost histories for every new budget.
 
 Keep a slot's bindings across outputs only while their buffers match. Distinguish
 an unchanged drawing from a moved one and the two scratch orders of the proof.

@@ -59,16 +59,11 @@ const candsData = (seeds: { model: Model, six: Six }[]) => {
 const IDENTITY_SIX: Six = [1, 0, 0, 0, 1, 0]
 const sixOfSeed = (s: Seed): Six => (s.model === 'identity' ? IDENTITY_SIX : sixOf(s.matrix))
 
-/** Read every pair once, with a single immutable table of parameters for the whole list.
- * The caller owns the table until the jobs have been submitted. */
-export const identityJobs = (
-  device: GPUDevice, pipe: GPUComputePipeline, frames: GPUBuffer[], pairs: [number, number][],
-  tau: number, xs: GPUBuffer, made: GPUBuffer[], counts: GPUBuffer, failures?: GPUBuffer,
-): Job[] => {
-  if (!pairs.length) return []
-  const data = new DataView(new ArrayBuffer((pairs.length - 1) * JOB_STRIDE + 32))
+/** Immutable settings for the first count identity tests at the same threshold. */
+export const identityTable = (device: GPUDevice, count: number, tau: number) => {
+  const data = new DataView(new ArrayBuffer((count - 1) * JOB_STRIDE + 32))
   // The reciprocal and square are rounded from the original double, before rounding tau.
-  for (let i = 0; i < pairs.length; i++) {
+  for (let i = 0; i < count; i++) {
     const at = i * JOB_STRIDE
     data.setFloat32(at, tau, true)
     data.setFloat32(at + 4, tau, true)
@@ -77,8 +72,18 @@ export const identityJobs = (
     data.setFloat32(at + 16, 0, true)
     data.setUint32(at + 20, i, true)
   }
-  const buffer = uniform(device, data)
-  made.push(buffer)
+  return uniform(device, data)
+}
+
+/** Read every pair once, with a single immutable table of parameters for the whole list.
+ * Pass a fixed table or a threshold. A new table goes into made for release after submission. */
+export const identityJobs = (
+  device: GPUDevice, pipe: GPUComputePipeline, frames: GPUBuffer[], pairs: [number, number][],
+  settings: number | GPUBuffer, xs: GPUBuffer, made: GPUBuffer[], counts: GPUBuffer, failures?: GPUBuffer,
+): Job[] => {
+  if (!pairs.length) return []
+  const buffer = typeof settings === 'number' ? identityTable(device, pairs.length, settings) : settings
+  if (typeof settings === 'number') made.push(buffer)
   return pairs.map(([a, b], i) => (pass) => {
     const params = { buffer, offset: i * JOB_STRIDE, size: 32 }
     pass.setPipeline(pipe)
@@ -87,8 +92,16 @@ export const identityJobs = (
   })
 }
 
+/** Identity sampling positions shared by a scout and its motion search. */
+export const samplePositions = (device: GPUDevice) => {
+  const data = new Float32Array(W + H)
+  data.set(positions(W))
+  data.set(positions(H), W)
+  return storage(device, data)
+}
+
 /** The seeds and the reach on one adapter: pipelines and tables made once. */
-export const seedsOn = async (g: Gpu) => {
+export const seedsOn = async (g: Gpu, samples?: GPUBuffer) => {
   const { device } = g
   const make = (code: string, entry: string) => pipeline(device, entry, arithmetic + '\n' + code, {}, entry)
   // The transform and the alignment find theirs made. If one fails, no buffer has been made yet.
@@ -107,7 +120,7 @@ export const seedsOn = async (g: Gpu) => {
   })
   const t = await transformOn(device)
   const al = await alignOn(device)
-  const xs = storage(device, new Float32Array([...positions(W), ...positions(H)]))
+  const xs = samples ?? samplePositions(device)
   const dummy = storage(device, 16)
   const keys = storage(device, POINTS * 4)
   const hist = storage(device, 2 * 256 * 4)
@@ -168,7 +181,7 @@ export const seedsOn = async (g: Gpu) => {
   const seedsFor = async (frames: GPUBuffer[], list: [number, number][], sub: Submitter, tally: Tally) => {
     if (!list.length) return []
     const slots = storage(device, list.length * SLOT_BYTES)
-    const s = t.surfaces()
+    const s = t.surfaces(slots)
     const made = new Map<number, Frame>()
     const spare: Frame[] = []
     let raw: Float32Array
@@ -183,7 +196,7 @@ export const seedsOn = async (g: Gpu) => {
             jobs.push(...u.jobs)
           }
         }
-        const units = t.pairUnits(made.get(a)!, made.get(b)!, { ...s, slots }, i * SLOT_BYTES)
+        const units = t.pairUnits(made.get(a)!, made.get(b)!, s, i * SLOT_BYTES)
         await sub.fixed([...jobs, ...units.windows, ...units.scales], tally)
         const next = list[i + 1]
         for (const [k, f] of made) {
@@ -200,7 +213,7 @@ export const seedsOn = async (g: Gpu) => {
         for (const x of [f.half, f.quarter, f.highH, f.highQ, f.means, ...f.specs]) x.destroy()
       }
       slots.destroy()
-      for (const x of [...s.surfaces, s.zoom, s.slots]) x.destroy()
+      for (const x of [...s.surfaces, s.zoom]) x.destroy()
     }
     const found = list.map((_, i) => {
       const at = (k: number) => i * 112 * 4 + 4 * k

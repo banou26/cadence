@@ -805,3 +805,49 @@ describe('the alignments on a recording card', () => {
     expect(r.made.filter((b) => !b.destroyed)).toEqual([])
   })
 })
+
+it('refreshes high parts, remainders and every offset in a reused pair of upload arrays', async () => {
+  const { g, device, stale } = recorder()
+  const al = await alignOn(g)
+  const map = storage(g.device, 128 * 4), a = storage(g.device, 32 * 16 * 4), b = storage(g.device, 32 * 16 * 4)
+  const sources = new Set<ArrayBufferLike>()
+  const written: { at: number, words: Uint8Array, state: boolean }[] = []
+  const original = device.queue.writeBuffer
+  device.queue.writeBuffer = (target, at, data, from, size) => {
+    if (target === al.jobs || target === al.states) {
+      if (!ArrayBuffer.isView(data)) throw new Error('Expected a typed view')
+      sources.add(data.buffer)
+      written.push({ at, words: new Uint8Array(data.buffer, data.byteOffset, data.byteLength).slice(), state: target === al.states })
+    }
+    original(target, at, data, from, size)
+  }
+  const chunks = [8, 1, 3, 4].map((count, c) => Array.from({ length: count }, (_, k) => ({
+    m: [1, -0, (c + k) / 7, 0, 1 + 2 ** -30, (c - k) / 11, 1e-30, -1e-30, 1],
+    cells: 128, factor: 2, width: 16, map,
+    ...(c === 2 ? { a: k === 0 ? a : b, b: k === 0 ? b : a } : {}),
+  })))
+  try {
+    await al.alignMany({ w: 32, h: 16, a, b }, chunks, 'similarity', 0.02, 2)
+    expect(sources.size).toBe(2)
+    expect(written).toHaveLength(2 * chunks.length)
+    for (const [c, chunk] of chunks.entries()) {
+      for (const row of written.slice(2 * c, 2 * c + 2)) {
+        expect(row.at).toBe(1024 * c)
+        expect(row.words.byteLength).toBe(80 * chunk.length)
+        const f = new Float32Array(row.words.buffer), u = new Uint32Array(row.words.buffer)
+        for (const [k, job] of chunk.entries()) {
+          const at = 20 * k
+          expect([...f.subarray(at, at + 9)]).toEqual(job.m.map(Math.fround))
+          if (row.state) {
+            expect([...f.subarray(at + 9, at + 18)]).toEqual(job.m.map(v => Math.fround(v - Math.fround(v))))
+            expect([...u.subarray(at + 18, at + 20)]).toEqual([0, 0])
+          } else {
+            const slots = c === 2 ? (k ? [512, 0] : [0, 512]) : [0, 0]
+            expect([...u.subarray(at + 11, at + 20)]).toEqual([0, k * 128, 16, 2, ...slots, 0, 0, 0])
+          }
+        }
+      }
+    }
+    expect(stale).toEqual([])
+  } finally { al.destroy(); map.destroy(); a.destroy(); b.destroy() }
+})

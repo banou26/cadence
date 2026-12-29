@@ -4,9 +4,9 @@ import type { Found, Linked, Noise } from '../seeds/index.ts'
 import type { Job } from '../submit.ts'
 
 import { allOf, bind, pipeline, scoped, storage, uniform } from '../device.ts'
-import { clip, ended, f32, H, IDENTITY, LONGEST, median, MOVES, noisePicks, PIXELS, POINTS, positions, share, STOP_SEEDED, strideOf, SUPPORT, W, linspaceLong } from '../host.ts'
+import { clip, COARSE, ended, f32, H, IDENTITY, LONGEST, median, MOVES, noisePicks, PIXELS, POINTS, share, STOP_SEEDED, strideOf, SUPPORT, W, linspaceLong } from '../host.ts'
 import { pacer } from '../pace.ts'
-import { identityJobs, seedsOn } from '../seeds/index.ts'
+import { identityJobs, identityTable, samplePositions, seedsOn } from '../seeds/index.ts'
 import { tapOn, tapStage } from '../stages.ts'
 import { submitter, tally as newTally } from '../submit.ts'
 import arithmetic from '../wgsl/arithmetic.wgsl?raw'
@@ -66,6 +66,7 @@ export type Options = { seeds?: boolean, stop?: number, keep?: boolean, deferSti
 
 const STILL_LEN = Math.ceil(PIXELS / 7)
 const FOUR = f32(4 / 255)
+const FREE = 8 / 3 / 255
 
 /** The two identity checks needed at the start of a live scan, without the later motion search. */
 export const scoutPipes = (device: GPUDevice) => {
@@ -88,13 +89,15 @@ export const scout = async (g: Gpu, pace: Pace = pacer(), before?: BeforeSubmit,
   })
   const [still, identity] = await Promise.all([deferStill ? undefined : stillPipes(), scoutPipes(device)])
   const pipes = { still, ...identity }
-  const xs = storage(device, new Float32Array([...positions(W), ...positions(H)]))
+  const xs = samplePositions(device)
   const stillTest = (programs: Awaited<ReturnType<typeof stillPipes>>) => ({
     ...programs,
     keys: storage(device, 8 * STILL_LEN * 4), hist: storage(device, 8 * 256 * 4), state: storage(device, 8 * 16),
     rounds: [24, 16, 8, 0].map((shift) => uniform(device, new Uint32Array([STILL_LEN, Math.floor(0.3 * STILL_LEN), shift, 0]))),
   })
   let saved: ReturnType<typeof stillTest> | undefined
+  // A fixed threshold can share its pair indices across shots. Other thresholds stay local.
+  let pickSettings: GPUBuffer | undefined, boundSettings: GPUBuffer | undefined
   const zero = 0
   let seeds: Awaited<ReturnType<typeof seedsOn>> | undefined
   const group = sub.group
@@ -151,7 +154,8 @@ export const scout = async (g: Gpu, pace: Pace = pacer(), before?: BeforeSubmit,
         await group('still select', selectJobs, tally)
         firstRead.push([still.state, 16 * stillPairs.length])
       }
-      const pickJobs = identityJobs(device, pipes.reading, frames, picks.map((p) => [p, p + 1]), FOUR, xs, made, m4s)
+      const settings = picks.length <= COARSE ? pickSettings ??= identityTable(device, COARSE, FOUR) : FOUR
+      const pickJobs = identityJobs(device, pipes.reading, frames, picks.map((p) => [p, p + 1]), settings, xs, made, m4s)
       await group('picks', pickJobs, tally)
       firstRead.push([m4s, 4 * picks.length])
       const first = await readBack(tally, firstRead)
@@ -161,7 +165,7 @@ export const scout = async (g: Gpu, pace: Pace = pacer(), before?: BeforeSubmit,
       const tauS = tested ? clip(3.6 * median(lows), 3 / 255, 8 / 255) : 0
       const threshold = f32(tauS)
       const free = m4.every((c) => share(c, POINTS) < MOVES)
-      const bound = free ? { tau: 8 / 3 / 255, stride: strideOf(n), source: 'free' as const } : given && { ...given, source: 'given' as const }
+      const bound = free ? { tau: FREE, stride: strideOf(n), source: 'free' as const } : given && { ...given, source: 'given' as const }
 
       // phase 2: the still test's counts on every consecutive pair, and the bound on every linked pair
       const secondRead: [GPUBuffer, number][] = []
@@ -180,7 +184,8 @@ export const scout = async (g: Gpu, pace: Pace = pacer(), before?: BeforeSubmit,
         const bs = keep(storage(device, Math.max(16, 4 * linked)))
         const fails = keep(storage(device, Math.max(16, 4 * linked)))
         const pairs = Array.from({ length: linked }, (_, q): [number, number] => [q * bound.stride, (q + 1) * bound.stride])
-        await group('bound', identityJobs(device, pipes.bound, frames, pairs, bound.tau, xs, made, bs, fails), tally)
+        const settings = free && linked <= 2 * COARSE ? boundSettings ??= identityTable(device, 2 * COARSE, FREE) : bound.tau
+        await group('bound', identityJobs(device, pipes.bound, frames, pairs, settings, xs, made, bs, fails), tally)
         secondRead.push([bs, 4 * linked], [fails, 4 * linked])
       }
       const second = tested || linked ? new Uint32Array(await readBack(tally, secondRead)) : new Uint32Array()
@@ -196,7 +201,7 @@ export const scout = async (g: Gpu, pace: Pace = pacer(), before?: BeforeSubmit,
       if (tapOn()) tapStage('scout', { n, verdict, picks, m4, free, tauS, still: stillCounts, bound: bound ? { tau: bound.tau, stride: bound.stride, counts: bCounts, mean, fails: failCounts } : null })
       let found: Found | undefined, searchMs: number | undefined
       if (verdict === 'goes on' && options.seeds) {
-        seeds ??= await seedsOn(g)
+        seeds ??= await seedsOn(g, xs)
         const began = performance.now()
         found = await seeds.run(frames, m4, free, free ? bCounts : undefined, sub, tally, options.keep, options.debug, free ? failCounts : undefined, options.closer)
         searchMs = performance.now() - began

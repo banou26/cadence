@@ -377,3 +377,36 @@ it('reuses the original pair when measuring zooms, and forgets it when the slot 
   }
   expect(made.filter((b) => !b.destroyed)).toEqual([])
 })
+
+it('intersects cut masks without a callback per block and keeps both source masks intact', async () => {
+  const { g, stale } = recorder()
+  const scan = await cutsOn(g, false, 'planes')
+  const create = g.device.createBuffer.bind(g.device)
+  const first = Uint8Array.from({ length: 480 }, (_, i) => Number(i % 5 !== 1))
+  const second = Uint8Array.from({ length: 480 }, (_, i) => Number(i % 7 !== 3))
+  const expected = first.map((x, i) => x & second[i]!)
+  let source = first
+  using _create = vi.spyOn(g.device, 'createBuffer').mockImplementation((d) => {
+    const b = create(d)
+    if (d.usage & GPUBufferUsage.MAP_READ) b.getMappedRange = () => {
+      const words = new Uint32Array(d.size / 4)
+      words.set(source)
+      return words.buffer
+    }
+    return b
+  })
+  try {
+    scan.send(0, { kind: 'planes', encode: () => {} })
+    const a = await scan.ops.frame(0)
+    using maps = vi.spyOn(Uint8Array.prototype, 'map')
+    source = second
+    scan.send(1, { kind: 'planes', encode: () => {} })
+    const b = await scan.ops.frame(1)
+    expect(maps.mock.contexts).not.toContain(a)
+    expect(scan.last.measured!.tells).toEqual(expected)
+    scan.last.measured!.tells.fill(0)
+    expect(a).toEqual(first)
+    expect(b).toEqual(second)
+    expect(stale).toEqual([])
+  } finally { scan.destroy() }
+})

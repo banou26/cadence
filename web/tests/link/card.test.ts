@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vite-plus/test'
+import { describe, expect, it, vi } from 'vite-plus/test'
 
 import { nextTask } from '../../src/completion.ts'
 import { storage } from '../../src/device.ts'
@@ -815,4 +815,60 @@ describe('the regions of a follow', () => {
     frame.destroy()
     expect(r.made.filter((b) => !b.destroyed)).toEqual([])
   })
+})
+
+it('copies exactly seven vote words per slot, apart from the total and from the mapped view', async () => {
+  const { g } = recorder()
+  const frame = storage(g.device, 16)
+  const card = await cardOn(g, [frame, frame], 0.02, cells)
+  try {
+    const seen = card.fresh()
+    const asks = [{ seen, base: null, ms: [translation(1, 0), translation(2, 0)] }]
+    const group = card.queue([{ q: 0, region: seen, asks }])
+    const at = 12, data = new ArrayBuffer(at + 3 * 64)
+    const sums = new Float32Array(data, at, 24), counts = new Uint32Array(data, at + 96, 24)
+    sums.set([37, 1, -0, 2, 3, 4, 5, 6, 100, 8, 9, 10, 11, 12, 13, 14, 999], 7)
+    counts.set([31, 32, 33, 34, 35, 36, 37, 200, 41, 42, 43, 44, 45, 46, 0xffffffff, 300], 8)
+    using views = vi.spyOn(Uint32Array.prototype, 'subarray')
+    const got = group.answers(data, at)
+    expect(views).not.toHaveBeenCalled()
+    new Uint8Array(data).fill(0)
+    expect(got[0]!.sum).toBe(37)
+    expect(card.last.parts).toEqual([[
+      { sums: [1, -0, 2, 3, 4, 5, 6], counts: [31, 32, 33, 34, 35, 36, 37] },
+      { sums: [8, 9, 10, 11, 12, 13, 14], counts: [41, 42, 43, 44, 45, 46, 0xffffffff] },
+    ]])
+  } finally { card.destroy(); frame.destroy() }
+})
+
+it('keeps changing frame and region bindings separate from fixed vote passes', async () => {
+  const { g, stale } = recorder()
+  const frames = Array.from({ length: 3 }, () => storage(g.device, 16))
+  const card = await cardOn(g, frames, 0.02, cells)
+  using create = vi.spyOn(g.device, 'createBindGroup')
+  try {
+    for (const q of [0, 1]) {
+      const region = card.fresh()
+      create.mockClear()
+      await card.ask(q, region, [{ seen: region, base: null, ms: [translation(1 + q, 0)] }])
+      const current = create.mock.calls.map(([d]) => [...d.entries].map(e => (e.resource as GPUBufferBinding).buffer))
+      expect(current).toHaveLength(q ? 2 : 5)
+      expect(current.filter(bindings => bindings.includes(card.bufferOf(region)))).toHaveLength(2)
+      expect(current.some(bindings => bindings.includes(frames[q]!) && bindings.includes(frames[q + 1]!))).toBe(true)
+    }
+    expect(stale).toEqual([])
+  } finally { card.destroy(); for (const b of frames) b.destroy() }
+})
+
+it('keeps the full parameter tuple when one field outgrows the common vote key', async () => {
+  const { g } = recorder()
+  const card = await cardOn(g, [], 0.02, cells)
+  try {
+    const fields = [{}, { hold: 1 }, { count: 1 }, { slot: 1 }, { mats: 1 }, { axes: 1 },
+      { count: 64 }, { slot: 64 }, { hold: 2 }, { axes: 65536 }, { axes: -2147483648 },
+      { mats: 1024 }, { count: 0.5 }, { slot: 2, hold: 1 }, { slot: 2, hold: 1, p3: 1e-11 }]
+    const buffers = fields.map(card.params)
+    expect(new Set(buffers).size).toBe(fields.length)
+    for (const [i, field] of fields.entries()) expect(card.params(field)).toBe(buffers[i])
+  } finally { card.destroy() }
 })

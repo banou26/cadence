@@ -277,7 +277,13 @@ export const cutsOn = async (g: Gpu, debug = false, source?: 'planes') => {
     return { peaks, tops: Array.from({ length: tops }, (_, q): Shift => [words[o + TOPS + 1 + 2 * q]!, words[o + TOPS + 2 + 2 * q]!]), offered }
   }
   const okOf = (bits: Uint32Array, m: number, count: number) => bits.subarray(m * MOST * 15, (m * MOST + count) * 15)
-  const tellsOf = (a: number, b: number) => own.get(a)!.map((v, i) => v & own.get(b)![i]!)
+  const tellsOf = (a: number, b: number) => {
+    // Both masks start at byte zero. AND combines four neighbouring flags in either byte order.
+    const x = new Uint32Array(own.get(a)!.buffer), y = new Uint32Array(own.get(b)!.buffer)
+    const out = new Uint32Array(BLOCKS / 4)
+    for (let i = 0; i < BLOCKS / 4; i++) out[i] = x[i]! & y[i]!
+    return new Uint8Array(out.buffer)
+  }
   // the offers and blocks at MATCH of the first n measurements (a frame reads one, a motion reads the four zooms)
   const results = (data: ArrayBuffer, at: number, n = 1) => ({
     offered: new Int32Array(data, at, n * OFFER),
@@ -342,7 +348,7 @@ export const cutsOn = async (g: Gpu, debug = false, source?: 'planes') => {
     const data = await given.answer
     stats.frames++
     const info = new Uint32Array(data, 0, INFO)
-    const mask = Uint8Array.from(info.subarray(0, BLOCKS))
+    const mask = new Uint8Array(info.subarray(0, BLOCKS))
     own.set(n, mask)
     cellsOf.set(n, new Float32Array(info.buffer.slice(BLOCKS * 4, INFO * 4)))
     const r = results(data, INFO * 4)

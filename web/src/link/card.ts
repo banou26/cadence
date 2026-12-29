@@ -65,6 +65,10 @@ export const matrixWords = (m: Matrix, out = new Float32Array(18), offset = 0) =
 /** What the card counted and summed for one ask's motion: _vote's seven sums and their counts of points. */
 export type Parts = { sums: number[], counts: number[] }
 
+// The eighth word of each slot belongs to the total, outside the seven partials.
+const seven = (v: Float32Array | Uint32Array, i: number) =>
+  [v[i]!, v[i + 1]!, v[i + 2]!, v[i + 3]!, v[i + 4]!, v[i + 5]!, v[i + 6]!]
+
 type Sampling = { slot?: number, hold?: number, keep?: number, p2?: number, p3?: number }
 type Params = Sampling & { count?: number, mats?: number, axes?: number }
 
@@ -158,7 +162,7 @@ export const cardOn = async (
   const stamps = query ? device.createBuffer({ size: 16, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC }) : undefined
   const passOf = () => (pass ??= encoder.beginComputePass(query ? { timestampWrites: { querySet: query, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 } } : undefined))
   const upload = new Float32Array(MATS * 18)
-  const uniforms = new Map<string, GPUBuffer>()
+  const uniforms = new Map<string | number, GPUBuffer>()
   // writeBuffer snapshots the used prefix before either submit path can reuse it.
   const writeMatrices = () => {
     if (cursor) device.queue.writeBuffer(mats, 0, upload.buffer, 0, cursor * 72)
@@ -170,7 +174,11 @@ export const cardOn = async (
     return cursor++
   }
   const params = ({ count = 0, slot = 0, hold = 0, mats = 0, axes = 0, keep = 0.9, p2 = 0, p3 = 0 }: Params) => {
-    const key = [count, slot, hold, mats, axes, keep, p2, p3].join('/')
+    // Common votes fit in 39 bits. Other parameter sets keep the full tuple.
+    const key = keep === 0.9 && p2 === 0 && p3 === 0 && (hold & 1) === hold &&
+      (count & 63) === count && (slot & 63) === slot && (mats & 1023) === mats && (axes & 65535) === axes
+      ? (((mats * 64 + slot) * 64 + count) * 2 + hold) * 65536 + axes
+      : [count, slot, hold, mats, axes, keep, p2, p3].join('/')
     const saved = uniforms.get(key)
     if (saved) return saved
     const d = new DataView(new ArrayBuffer(48))
@@ -182,12 +190,26 @@ export const cardOn = async (
     else made.push(u)
     return u
   }
+  // These three passes have no picture or region input. Their only changing binding
+  // is the immutable settings buffer. An overflow buffer leaves with its submission.
+  const fixed = {
+    zero: new WeakMap<GPUBuffer, GPUBindGroup>(),
+    reduce: new WeakMap<GPUBuffer, GPUBindGroup>(),
+    prepareAxes: new WeakMap<GPUBuffer, GPUBindGroup>(),
+  }
   const dispatched: Dispatched = new Map()
   const run = (entry: typeof ENTRIES[number], resources: (GPUBuffer | undefined)[], x: number, y = 1, z = 1) => {
     if (tapOn()) tapDispatch(dispatched, entry, x * y * z)
     const p = passOf()
     p.setPipeline(pipes[entry])
-    p.setBindGroup(0, bind(device, pipes[entry], resources))
+    const cache = entry === 'zero' || entry === 'reduce' || entry === 'prepareAxes' ? fixed[entry] : undefined
+    const settings = resources[0]!
+    let group = cache?.get(settings)
+    if (!group) {
+      group = bind(device, pipes[entry], resources)
+      cache?.set(settings, group)
+    }
+    p.setBindGroup(0, group)
     p.dispatchWorkgroups(x, y, z)
   }
   const stats = { asks: 0, reads: 0, submits: 0, gpuMs: 0, longestGpu: 0, lastGpu: 0, ownedLongest: 0, lastWall: 0, longestWall: 0, timed: 0, awaited: 0, paced: 0, waitMs: 0, readBytes: 0 }
@@ -317,7 +339,7 @@ export const cardOn = async (
         const s = new Float32Array(read, at, slots * 8), c = new Uint32Array(read, at + slots * 32, slots * 8)
         last.groups = questions.map(({ asks }, k) => asks.map((a, i) => a.ms.map((_, j) => {
           const o = (firsts[k]![i]! + j) * 8
-          return { sums: Array.from(s.subarray(o, o + 7)), counts: Array.from(c.subarray(o, o + 7)) }
+          return { sums: seven(s, o), counts: seven(c, o) }
         })))
         last.parts = last.groups.at(-1)!
         return last.groups.map((group, i) => ({

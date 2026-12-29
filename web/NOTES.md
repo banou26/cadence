@@ -15108,3 +15108,29 @@ clear. The patterns included distinct edge rows, clipping and random
 samples. All agreed in both browsers and in WebKit 26.5 on the M6.
 The comparison to independent conversion also covered 853 by 479
 and 2417 by 1371 inputs on the Radeon.
+
+## Recording motion commands on the CPU, 29 December 2026
+
+In a V8 profile 43% of setup samples went to recursive transform
+ordering. Expand the permutation prefix at each radix, materialize
+single-scale settings only on request and reuse compiled pipelines.
+The scout's retained fixed settings take at most 17984 bytes. Across
+48 recorded scout replies the setup and scout wrote 29984 bytes
+in three writes instead of 310592 in 52 for the same 1211 dispatches.
+The vote passes now reuse bindings only for the fixed buffers in
+zeroing, reduction and axis setup. Each chunk of alignment jobs
+fills two reusable arrays of at most 640 bytes each.
+
+On a Ryzen AI 9 HX 370, 13 alternating replays with 4827 synthetic
+cut inputs, 48 recorded scout replies, 90 seed lists and 45794 vote
+questions used 22.89% less thread CPU, 24.01% fewer cycles, 29.94%
+fewer instructions and 18.33% fewer cache misses by the paired
+median. The control with two copies of the original used 2.62%
+more CPU. The 457573 dispatches and 35909 submissions stayed the
+same, with 30979 fewer binding groups created. The recording checks
+included all active binding ranges and input bytes.
+
+The cut masks alone saved 13.87% and 15.03% CPU in two trials but
+had 9.43% and 7.00% more cache misses. Repeated seed lists alone
+and groups of alignment jobs showed no clear time gain. The replay
+uses recorded results without running the shaders or the decoder.

@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vite-plus/test'
 
 import { storage } from '../src/device.ts'
-import { PIXELS, POINTS, noisePicks } from '../src/host.ts'
+import { H, PIXELS, POINTS, W, noisePicks } from '../src/host.ts'
 import { scout } from '../src/scout/index.ts'
 import { prices } from '../src/stream/price.ts'
 import { recorder } from './render/recorder.ts'
@@ -105,4 +105,57 @@ it.for([
   for (const stage of ['pair', 'linked', 'checked'] as const) price.took(stage, 100, 100)
   const next = closer ? price.pan(frames)!.checked : 0
   expect(price.pan(frames, closer)!.checked - next - 2 * frames).toBeGreaterThanOrEqual(searched)
+})
+
+it('shares only the fixed thresholds across successive shots and binds the full pair index', async () => {
+  const { g, calls, stale } = recorder()
+  const frames = Array.from({ length: 360 }, () => storage(g.device, 16))
+  const scan = await scout(g, undefined, undefined, true)
+  using writes = vi.spyOn(g.device.queue, 'writeBuffer')
+  using bindings = vi.spyOn(g.device, 'createBindGroup')
+  const settings = new Set<GPUBuffer>()
+  for (const n of [6, 48, 360, 13, 47]) {
+    bindings.mockClear()
+    const result = await scan.run(frames.slice(0, n), undefined, { deferStill: true })
+    const picks = result.picks!.length
+    expect(bindings.mock.calls).toHaveLength(picks + result.bound!.counts.length)
+    for (const [i, [descriptor]] of bindings.mock.calls.entries()) {
+      const range = [...descriptor.entries].find((e) => e.binding === 2)!.resource as GPUBufferBinding
+      const source = writes.mock.calls.find(([buffer]) => buffer === range.buffer)![2]
+      const words = new DataView(source as ArrayBuffer, range.offset, 32)
+      const tau = i < picks ? Math.fround(4 / 255) : 8 / 3 / 255
+      expect(words.getFloat32(8, true)).toBe(Math.fround(tau * tau))
+      expect(words.getFloat32(12, true)).toBe(Math.fround(1 / tau))
+      expect(words.getUint32(20, true)).toBe(i < picks ? i : i - picks)
+      settings.add(range.buffer)
+    }
+  }
+  expect(settings.size).toBe(2)
+  expect(writes).toHaveBeenCalledTimes(2)
+  expect(calls.some(s => s.startsWith('submit '))).toBe(true)
+  expect(stale).toEqual([])
+})
+
+it('keeps one identity grid when motion search starts and isolates a diagnostic threshold', async () => {
+  const { g, made, stale } = recorder()
+  const { device } = g
+  const create = device.createBuffer.bind(device)
+  using writes = vi.spyOn(device.queue, 'writeBuffer')
+  using _create = vi.spyOn(device, 'createBuffer').mockImplementation((d) => {
+    const b = create(d)
+    if (d.usage & GPUBufferUsage.MAP_READ) b.getMappedRange = () => new Uint32Array(d.size / 4).fill(POINTS).buffer
+    return b
+  })
+  const frames = Array.from({ length: 6 }, () => storage(device, 16))
+  const scan = await scout(g, undefined, undefined, true)
+  const result = await scan.run(frames, { tau: 0.123, stride: 1 }, { deferStill: true, seeds: true })
+  expect(result.bound?.source).toBe('given')
+  expect(result.searched).toBeGreaterThan(0)
+  const grids = writes.mock.calls.filter(([, , data]) => data.byteLength === (W + H) * 4)
+  expect(grids).toHaveLength(1)
+  const diagnostic = writes.mock.calls.filter(([, , data]) => data instanceof ArrayBuffer && data.byteLength >= 32 &&
+    new DataView(data).getFloat32(0, true) === Math.fround(0.123))
+  expect(diagnostic).toHaveLength(1)
+  expect(made.find(b => b.id === (diagnostic[0]![0] as GPUBuffer & { id: number }).id)?.destroyed).toBe(true)
+  expect(stale).toEqual([])
 })

@@ -1704,6 +1704,20 @@ buffer for these bits in list order. Write every weight, including zeros,
 when loading the pair. All ten steps use those same weights. Queue the last
 step before replacing them for another pair. The zoom fits use unit weights.
 
+Build the transform permutation by expanding each radix in order.
+Share the transform and alignment pipelines on a device, including
+concurrent requests. After failed compilation allow another attempt.
+The scout and seed search can share sampling positions. Keep separate
+immutable tables for the fixed four-code picks and the free motion
+bound. A supplied threshold still needs its own table.
+
+A cut mask holds 480 flags in its own array. Intersect four flags
+at once without changing either input. Vote passes without picture
+or region inputs can reuse bindings keyed by the immutable settings
+buffer on that card. Keep the seven partial results separate from
+the eighth word of each slot. Refresh every active word of both
+alignment uploads before the queue snapshots them.
+
 The motion votes upload the used prefix of their matrix table once before each submission,
 including work handed to alignment. Keep the high and low parts in their original order.
 For an axis-aligned scale and translation, the source column depends only on the

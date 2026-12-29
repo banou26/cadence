@@ -75,13 +75,13 @@ const stepPipe = oncePerDevice(async (device, entryPoint: 'sums' | 'solve') => {
 })
 
 /** What `alignOn` runs, asked for at once. A caller can wait for them with its own. */
-export const alignPipes = (device: GPUDevice) => {
+export const alignPipes = oncePerDevice((device) => {
   const make = (entry: string) => pipeline(device, entry, code, {}, entry)
   return allOf({
     sums: stepPipe(device, 'sums'), solve: stepPipe(device, 'solve'), clearUnion: make('clearUnion'), uniteJobs: make('uniteJobs'),
     rowCounts: make('rowCounts'), scan: make('scan'), listRows: make('listRows'), load: make('load'), store: make('store'),
   })
-}
+})
 
 /** tracks._align on the card (spec 4.5): ten steps, each a sums pass and a solve pass, one job of the pace a step. */
 export const alignOn = async (device: GPUDevice) => {

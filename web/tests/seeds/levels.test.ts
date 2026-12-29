@@ -6,10 +6,61 @@ import type { Submitter } from '../../src/submit.ts'
 import { storage } from '../../src/device.ts'
 import { pacer } from '../../src/pace.ts'
 import { IDENTITY_MATRIX, quantile, translation } from '../../src/seeds/host.ts'
+import { alignPipes } from '../../src/seeds/align.ts'
 import { seedsOn } from '../../src/seeds/index.ts'
-import { SHAPES } from '../../src/seeds/transform.ts'
+import { LENGTHS, permutation, SHAPES, transformOn, transformPipes } from '../../src/seeds/transform.ts'
 import { submitter, tally } from '../../src/submit.ts'
-import { recorder, watch } from '../render/recorder.ts'
+import { encode, recorder, watch } from '../render/recorder.ts'
+
+it('expands the transform order without partitioning the line at each radix', () => {
+  const reference = (line: number[]): number[] => {
+    if (line.length === 1) return line
+    const radix = line.length % 5 === 0 ? 5 : line.length % 3 === 0 ? 3 : 2
+    return Array.from({ length: radix }, (_, r) => reference(line.filter((_, i) => i % radix === r))).flat()
+  }
+  const lengths = [1, 6, 30, ...LENGTHS]
+  const expected = lengths.map((n) => Uint32Array.from(reference(Array.from({ length: n }, (_, i) => i))))
+  using split = vi.spyOn(Array.prototype, 'filter')
+  const actual = lengths.map(permutation)
+  expect(split).not.toHaveBeenCalled()
+  expect(actual).toEqual(expected)
+  expect(() => permutation(7)).toThrow()
+})
+
+it('creates the single-scale settings only when asked and shares scale zero with the full search', async () => {
+  const { g, calls } = recorder()
+  const { device } = g
+  using writes = vi.spyOn(device.queue, 'writeBuffer')
+  const t = await transformOn(device)
+  const scales = () => writes.mock.calls.flatMap(([, , data]) => {
+    if (data.byteLength !== 32) return []
+    const u = new Uint32Array(data as ArrayBuffer)
+    return u[0] === 480 && u[1] === 270 && u[2] === 41 ? [u[4]] : []
+  })
+  expect(scales()).toEqual([0])
+  const high = storage(device, 16), out = storage(device, 16)
+  encode(g, ...[undefined, 0, 40, 17, 40].map(j => t.zoomed(high, out, j)))
+  expect(scales()).toEqual([0, 40, 17])
+  const groups = calls.filter(c => c.startsWith('  dispatchWorkgroups'))
+  expect(groups).toEqual(['  dispatchWorkgroups 8 68 41', ...Array(4).fill('  dispatchWorkgroups 8 68 1')])
+})
+
+it.for([transformPipes, alignPipes])('shares concurrent compilation and retries a failure on the same device', async (make) => {
+  const { g } = recorder()
+  const { device } = g
+  using compile = vi.spyOn(device, 'createComputePipelineAsync').mockRejectedValueOnce(new Error('first compile'))
+  const first = make(device)
+  const shared = make(device)
+  const failures = await Promise.allSettled([first, shared])
+  expect(failures.map(x => x.status)).toEqual(['rejected', 'rejected'])
+  expect(shared).toBe(first)
+  const retry = make(device)
+  expect(retry).not.toBe(first)
+  await retry
+  const count = compile.mock.calls.length
+  await make(device)
+  expect(compile).toHaveBeenCalledTimes(count)
+})
 
 it('binds only the selected settings even beyond the uniform binding limit of 64 KiB', async () => {
   const { g, calls, stale } = recorder()
@@ -248,6 +299,7 @@ it('reuses transform bindings through one pair list only, keeping inputs and pea
   }
   const first = await run()
   expect(await run()).toEqual(first)
+  expect(calls.filter(line => /^createBuffer #\d+ 1792 /.test(line))).toHaveLength(0)
   expect(stale).toEqual([])
 })
 

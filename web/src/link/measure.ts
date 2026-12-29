@@ -307,14 +307,10 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
     out.set([...dfWords(1e-6), ...dfWords(1e-12), s], 36)
     return out
   }
-  const jobWords = (m: Matrix, offset: number, inv: number, wOff: number, wW: number, wF: number, aOff: number, bOff: number) => {
-    const d = new DataView(new ArrayBuffer(80))
-    m.forEach((v, i) => d.setFloat32(4 * i, f32(v), true))
-    d.setFloat32(36, offset, true)
-    d.setFloat32(40, inv, true)
-    ;[wOff, wW, wF, aOff, bOff, 0, 0, 0].forEach((v, i) => d.setUint32(48 + 4 * i, v, true))
-    return new Uint8Array(d.buffer)
-  }
+  // writeBuffer snapshots each active prefix before the next chunk reuses it.
+  const words = new Uint8Array(80 * MOST)
+  const params = new DataView(words.buffer)
+  const st = new Float32Array(20 * MOST)
   const run = (pass: GPUComputePassEncoder, p: GPUComputePipeline, res: (GPUBuffer | GPUBindingResource | undefined)[],
     x: number, y = 1, groups?: GPUBindGroup[], key = 0) => {
     pass.setPipeline(p)
@@ -348,16 +344,30 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
     if (!layout) layouts.set(key, layout = { u: callUniform(level, model, jobs.length, cell), prep: [], steps: [] })
     const { u, prep } = layout
     const steps = layout.steps[ci] ??= []
-    const words = new Uint8Array(80 * jobs.length), st = new Float32Array(20 * jobs.length), offs: number[] = []
+    const offs: number[] = []
+    const bytes = 80 * jobs.length
+    words.fill(0, 0, bytes)
+    st.fill(0, 0, bytes / 4)
     let at = 0
     jobs.forEach((j, i) => {
       offs.push(at)
-      words.set(jobWords(j.m, 0, inv, at, j.width, j.factor, ...(frames[i] ?? [0, 0])), 80 * i)
-      j.m.forEach((v, k) => { const [hi, lo] = dfWords(v); st[20 * i + k] = hi; st[20 * i + 9 + k] = lo })
+      const start = 80 * i
+      j.m.forEach((v, k) => {
+        const [hi, lo] = dfWords(v)
+        params.setFloat32(start + 4 * k, hi, true)
+        st[20 * i + k] = hi
+        st[20 * i + 9 + k] = lo
+      })
+      params.setFloat32(start + 40, inv, true)
+      params.setUint32(start + 48, at, true)
+      params.setUint32(start + 52, j.width, true)
+      params.setUint32(start + 56, j.factor, true)
+      params.setUint32(start + 60, frames[i]?.[0] ?? 0, true)
+      params.setUint32(start + 64, frames[i]?.[1] ?? 0, true)
       at += j.cells
     })
-    device.queue.writeBuffer(jobsBuf, 1024 * ci, words)
-    device.queue.writeBuffer(stateBuf, 1024 * ci, st)
+    device.queue.writeBuffer(jobsBuf, 1024 * ci, words.subarray(0, bytes))
+    device.queue.writeBuffer(stateBuf, 1024 * ci, st.subarray(0, bytes / 4))
     const slot = { buffer: jobsBuf, offset: 1024 * ci, size: 80 * jobs.length }
     const stateSlot = { buffer: stateBuf, offset: 1024 * ci, size: 80 * jobs.length }
     // a single map is read where it lies

@@ -1,4 +1,4 @@
-import { allOf, bind, pipeline, storage, uniform } from '../device.ts'
+import { allOf, bind, oncePerDevice, pipeline, storage, uniform } from '../device.ts'
 import { TWIDDLES } from '../baked.ts'
 import { f32, H, unnormalized, W } from '../host.ts'
 import arithmetic from '../wgsl/arithmetic.wgsl?raw'
@@ -25,12 +25,18 @@ export const radices = (n: number) => {
 
 /** perm[i]: the point of the line that stands at place i before the first stage (decimation in time). */
 export const permutation = (n: number) => {
-  const rec = (idx: number[], rad: number[]): number[] => {
-    if (!rad.length) return idx
-    const p = rad.at(-1)!
-    return Array.from({ length: p }, (_, q) => rec(idx.filter((_, i) => i % p === q), rad.slice(0, -1))).flat()
+  const factors = radices(n)
+  const order = new Uint32Array(n)
+  // Each new radix appends copies of the existing prefix at successively larger offsets.
+  let count = 1
+  for (const radix of factors) {
+    const stride = n / (count * radix)
+    for (let j = 1; j < radix; j++) {
+      for (let i = 0; i < count; i++) order[j * count + i] = order[i]! + j * stride
+    }
+    count *= radix
   }
-  return Uint32Array.from(rec(Array.from({ length: n }, (_, i) => i), radices(n)))
+  return order
 }
 
 /** exp(-2 pi i k / n) made in doubles and rounded: (cos, -sin) a point. (pin1) Baked (src/baked.ts, made by
@@ -85,18 +91,22 @@ export type Frame = { half: GPUBuffer, quarter: GPUBuffer, highH: GPUBuffer, hig
  * then 41, (dx, dy, height, 0) each. */
 export type Surfaces = { surfaces: GPUBuffer[], zoom: GPUBuffer, slots: GPUBuffer }
 
+const fftCode = arithmetic + '\n' + fftWgsl
+const mapsCode = arithmetic + '\n' + mapsWgsl
+const peakCode = arithmetic + '\n' + peaksWgsl
+
 /** Share the cut and search transforms on one device. The means read both
  * dimensions from the batch and have a fixed workgroup size. */
 export const fftPipe = (device: GPUDevice, entry: string, n: number, prefix = '') => {
   const constants: Record<string, number> = entry === 'windowMeans' ? {} : { N: n, LANES: n < 540 ? 64 : 128 }
-  return pipeline(device, `${prefix}${entry} ${n}`, arithmetic + '\n' + fftWgsl, constants, entry)
+  return pipeline(device, `${prefix}${entry} ${n}`, fftCode, constants, entry)
 }
 
 /** What `transformOn` runs, asked for at once. A caller can wait for them with its own. */
-export const transformPipes = (device: GPUDevice) => {
+export const transformPipes = oncePerDevice((device) => {
   const fft = (entry: string, n: number) => fftPipe(device, entry, n)
-  const maps = (entry: string) => pipeline(device, entry, arithmetic + '\n' + mapsWgsl, {}, entry)
-  const peak = (entry: string) => pipeline(device, entry, arithmetic + '\n' + peaksWgsl, {}, entry)
+  const maps = (entry: string) => pipeline(device, entry, mapsCode, {}, entry)
+  const peak = (entry: string) => pipeline(device, entry, peakCode, {}, entry)
   const each = (entry: string, lengths: number[]) => allOf(Object.fromEntries(lengths.map((n) => [n, fft(entry, n)])))
   const widths = [960, 480, 240], heights = [540, 270, 135]
   return allOf({
@@ -105,7 +115,7 @@ export const transformPipes = (device: GPUDevice) => {
     rowsForward: each('rowsForward', widths), cols: each('cols', LENGTHS),
     scaleColumns: fft('scaleColumns', 270), crossCols: each('crossCols', heights), rowsInverse: each('rowsInverse', widths),
   })
-}
+})
 
 /** The maps, the transform and the peaks on one device: pipelines and tables made once. */
 export const transformOn = async (device: GPUDevice) => {
@@ -123,7 +133,11 @@ export const transformOn = async (device: GPUDevice) => {
   }
   // `full`: halveFrame and means read only its zero (pin1, step 3: their sums are pinned)
   const sizes = { full: size(W, H), half: size(960, 540), quarter: size(480, 270), zoom: size(480, 270, SCALES.length) }
-  const zoomOne = SCALES.map((_, j) => size(480, 270, SCALES.length, j))
+  const zoomOne = [sizes.zoom]
+  const zoomSize = (j: number) => {
+    if (!Number.isInteger(j) || j < 0 || j >= SCALES.length) throw new RangeError('Invalid zoom index.')
+    return zoomOne[j] ??= size(480, 270, SCALES.length, j)
+  }
   const places = storage(device, zoomPlaces())
   const batchOf = new Map<string, GPUBuffer>()
   const batch = (h: number, w: number, mapW: number, inverse: boolean) => {
@@ -228,7 +242,7 @@ export const transformOn = async (device: GPUDevice) => {
 
   /** The 41 zoomed maps of a quarter frame's high pass, or the one of scale `j`. */
   const zoomed = (highQ: GPUBuffer, out: GPUBuffer, j?: number): Job => (pass) =>
-    dispatch(pass, pipes.zoomed, [undefined, highQ, out, j === undefined ? sizes.zoom : zoomOne[j]!, places], Math.ceil(480 / 64), Math.ceil(270 / 4), j === undefined ? SCALES.length : 1)
+    dispatch(pass, pipes.zoomed, [undefined, highQ, out, j === undefined ? sizes.zoom : zoomSize(j), places], Math.ceil(480 / 64), Math.ceil(270 / 4), j === undefined ? SCALES.length : 1)
 
   // a forward 2D transform of a batch of windows: their means, the rows, the columns
   const forwardJobs = (h: number, w: number, mapW: number, list: GPUBuffer, n: number, map: GPUBuffer, means: GPUBuffer, spec: GPUBuffer): Job[] => {
@@ -341,10 +355,10 @@ export const transformOn = async (device: GPUDevice) => {
     if (quarter) dispatch(pass, pipes.halveMap, [undefined, half, quarter, sizes.quarter], 480 / 16, Math.ceil(270 / 16))
   }
 
-  const surfaces = (): Surfaces => ({
+  const surfaces = (slots = storage(device, 112 * 16)): Surfaces => ({
     surfaces: SHAPES.map((s, shape) => storage(device, (SLOTS_OF[shape]! - (shape === 3 ? 1 : 0)) * s.h * s.w * 4)),
     zoom: storage(device, SCALES.length * 129600 * 4),
-    slots: storage(device, 112 * 16),
+    slots,
   })
 
   /** Lines of n complex points transformed in place, forward or inverse: for the transform's own test. `count` pairs of

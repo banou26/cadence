@@ -14437,3 +14437,20 @@ answers from the GPU. In 18000 bounded synthetic systems and the
 bit. With extreme coefficients both builds also produced the same
 non-finite results, with different NaN sign bits in optimized V8.
 Two copies of the baseline showed that variation too.
+
+## Checking both directions of a stationary edge, 29 December 2026
+
+For the check on captions and bars the two frames have the same pair of
+shapes in either direction. The projections still differ. A test with
+19 looks now runs 19 passes over the frames and counts the mask once,
+down from 38 passes and three counts. It checks both directions of every
+matrix in the same order, with and without timestamps. The reverse step
+using the wrong picture failed both single-look cases on the Radeon.
+The same six synthetic checks passed in Chromium, WebKit and Firefox
+on the M6 and on both power preferences on the Radeon.
+
+On the M6 in Chromium 159, four buffered 1080p AVC scenes in four
+alternating pairs each took a median 6.9 ms less in the graphic test.
+It was faster in all 16 pairs. The median saving over the entire
+decision was 14.2 ms, with 10 of 16 pairs faster. Every decision and
+held picture matched.

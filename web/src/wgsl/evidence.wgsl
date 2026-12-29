@@ -122,14 +122,21 @@ fn bilinear(p: Place) -> vec3f {
   return vec3f(mix4(b, nw.r, ne.r, sw.r, se.r, z), mix4(b, nw.g, ne.g, sw.g, se.g, z), mix4(b, nw.b, ne.b, sw.b, se.b, z));
 }
 
-// The shared range sampler reads the single neighbouring frame.
-fn texel(layer: u32, x: i32, y: i32) -> vec3f { return texC(x, y); }
+// The reverse graphic comparison reads the first picture through the same sampler.
+fn texel(layer: u32, x: i32, y: i32) -> vec3f {
+  if (layer == 1u) { return texA(x, y); }
+  return texC(x, y);
+}
 
 // geometry.interval_residual of a (3 channels) in the neighbour at a place: the largest channel's distance to the 3 x 3
 // range read bilinear there
-fn rough(p: Place, a: vec3f) -> f32 {
-  let bounds = sampledRange(0u, bi(p.ix, p.iy), u.zero, Corners());
+fn roughAgainst(layer: u32, p: Place, a: vec3f) -> f32 {
+  let bounds = sampledRange(layer, bi(p.ix, p.iy), u.zero, Corners());
   return amax3(max(bounds.lo - a, vec3f(0.0)) + max(a - bounds.hi, vec3f(0.0)));
+}
+
+fn rough(p: Place, a: vec3f) -> f32 {
+  return roughAgainst(0u, p, a);
 }
 
 // sinc by its series about the nearest whole number, the 8 weights of a fraction (render.wgsl's, class 2)

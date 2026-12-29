@@ -2664,7 +2664,9 @@ colours has the same shape in both frames, and where the camera's step explains 
 other frame shows a step on, in the 3 x 3 pixels there, by over 24 codes more than from what it shows in place. The
 shape is four numbers: the change from the left neighbour to the right one and from the upper to the lower, and how far
 the pixel lies from the mean of either two, which alone shows a line of one pixel. Together they are over 24 codes in
-both frames, and at most 18 degrees apart. So a text is marked also while it fades. Each look goes both ways. What is
+both frames, and at most 18 degrees apart. So a text is marked also while it fades. Each look goes both ways.
+Measure both shapes and their agreement once. Either direction can set the same bit, so try the reverse step
+only when the first did not set it. Accumulate the bits across batches and count them once after the last look. What is
 marked at looks in a row that cover half a second (12 frames) keeps its place, and so does what is marked at two beside
 a cut or a rest of the camera, which can hide the rest of a text. Text is marked for as long as it shows, while a
 drawing that moves or is redrawn is marked somewhere else at the next look. Over 2,000 such pixels, in blocks of 16 x 16

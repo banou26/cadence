@@ -76,6 +76,30 @@ it('the looks for a graphic leave no buffer behind', async () => {
   card.destroy()
 })
 
+it.for([true, false])('reads each graphic pair together and counts after all batches, timestamps %s', async (timestamps) => {
+  const runs: string[] = []
+  const { g, stale, made } = recorder({ timestamps, rate: (name) => { runs.push(name); return 1 } })
+  const card = await orderOn(g, units16(), { perRow: { markGraphic: 0.0001, countGraphic: 0.0001 } })
+  const frame = g.device.createBuffer({ size: 16, usage: 128 })
+  const looks = Array.from({ length: 19 }, (_, n) => [n, n + 1] as const)
+  const steps: number[][] = []
+  try {
+    expect(await card.graphic(() => frame, looks, (a, b) => {
+      steps.push([a, b])
+      return t(b - a, 2)
+    })).toEqual({ pixels: 0, lasting: 0 })
+    expect(steps).toEqual(looks.flatMap(([a, b]) => [[a, b], [b, a]]))
+    expect(runs.filter((name) => name === 'evidence markGraphic')).toHaveLength(looks.length)
+    expect(runs.filter((name) => name === 'evidence countGraphic')).toHaveLength(1)
+    expect(card.stats.reads).toBe(1)
+    expect(stale).toEqual([])
+  } finally {
+    frame.destroy()
+    card.destroy()
+  }
+  expect(made.every((m) => m.destroyed)).toBe(true)
+})
+
 describe('the exact RGB noise selection', () => {
   it('the integer shader rank agrees at every possible sample count', () => {
     for (let n = 1; n <= Math.ceil(1920 * 1080 / 7); n++) {

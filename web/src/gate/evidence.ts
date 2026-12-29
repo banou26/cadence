@@ -322,6 +322,7 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
       at = next
       rode = await send(submits, !!query && last)
     }
+    if (!total) return new ArrayBuffer(0)
     stats.reads++
     return rode ?? (await send([{ bands: [], n: 0, sum: 0 }], true))!
   }
@@ -518,15 +519,21 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
       for (let i = 0; i < looks.length; i += SAMPLE) {
         const batch = looks.slice(i, i + SAMPLE)
         await held?.(batch)
-        const ways = batch.flatMap(([n, m], k) => [{ n, m, slot: i + k }, { n: m, m: n, slot: i + k }])
-        const plan = storage(device, planOf(ways.map(({ n, m }) => step(n, m)))), counts = storage(device, 4 * (2 + 256))
-        const made = [plan, counts]
-        const units: Unit[] = ways.map(({ n, m, slot }, k) => ({ kind: 'markGraphic', rows: H, encode: (p, y0, r) => {
+        const plan = storage(device, planOf(batch.flatMap(([n, m]) => [step(n, m), step(m, n)])))
+        const made = [plan]
+        const units: Unit[] = batch.map(([n, m], k) => ({ kind: 'markGraphic', rows: H, encode: (p, y0, r) => {
+          const u = params(made, { y0, rows: r, back: 64 * k, front: 64 * k + 32, slot: i + k })
           p.setPipeline(mark)
-          p.setBindGroup(0, bind(device, mark, [params(made, { y0, rows: r, back: 32 * k, slot }), tableBuf, frame(n), frame(m), plan, ...Array<undefined>(7), marks]))
+          p.setBindGroup(0, bind(device, mark, [u, tableBuf, frame(n), frame(m), plan, ...Array<undefined>(7), marks]))
           p.dispatchWorkgroups(W / 16, band(r))
         } }))
-        // The last count has every look. Blocks begin at a whole multiple of 16 rows, so the bands count rows of blocks.
+        // Every batch adds bits to the same mask. Only the last can determine which pixels last.
+        if (i + batch.length < looks.length) {
+          await execute(units, made, [])
+          continue
+        }
+        const counts = storage(device, 4 * (2 + 256))
+        made.push(counts)
         units.push({ kind: 'countGraphic', rows: Math.ceil(H / 16), encode: (p, y0, r) => {
           p.setPipeline(count)
           p.setBindGroup(0, bind(device, count, [params(made, { y0: 16 * y0, at: lastingOf(looks), back, front, side }), ...Array<undefined>(10), counts, marks]))

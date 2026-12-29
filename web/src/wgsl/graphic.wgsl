@@ -1,6 +1,6 @@
 // A graphic that keeps its place on the screen while the picture behind it moves: letterbox bars, captions, credits,
 // lyrics. A pan that carries the whole picture would shake it. A look compares two frames between which the camera has come
-// some way. markGraphic goes over each look twice, once with either frame as its own, and marks the pixels on an edge that
+// some way. markGraphic tests the shape once per look and marks the pixels on an edge that
 // both show in place, also while it fades, and that the camera's step explains worse. A pixel's word in `list` has a bit for each look.
 // countGraphic counts the pixels marked at three looks in a row, or at two that `lastingOf` allows (src/gate/order.ts): a drawing
 // that moves or is redrawn is marked somewhere else at the next one. And it counts those that last longer (`longOf`), since a part of a
@@ -42,7 +42,12 @@ fn markGraphic(@builtin(global_invocation_id) g: vec3u) {
   if (!any(edge & stands)) { return; }
   let there = placeOf(u.back, x, y, 0, 0);
   let apart = amax3(abs(pin3(own - other, u.zero)));
-  if (there.inside && padd(rough(there, own), -apart, u.zero) > u.off) { list[row * W + g.x] |= 1u << u.slot; }
+  // Either direction sets the same bit. Only the projected sample depends on direction.
+  if (!(there.inside && padd(rough(there, own), -apart, u.zero) > u.off)) {
+    let back = placeOf(u.front, x, y, 0, 0);
+    if (!(back.inside && padd(roughAgainst(1u, back, other), -apart, u.zero) > u.off)) { return; }
+  }
+  list[row * W + g.x] |= 1u << u.slot;
 }
 
 // The graphic's pixels, those that last, then a bit for each block that holds some of the first. `at` has the pairs of looks that show a

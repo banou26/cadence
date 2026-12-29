@@ -258,6 +258,75 @@ describe('the batch planner', () => {
     ])
   })
 
+  it('prices a split pass once per submit and reads the next price afresh', () => {
+    const u: Unit = { kind: 'rows', rows: H, output: 0, job: false }
+    const price = { rows: H, ms: 0.25, seen: [0.2, 0.25] }
+    let reads = 0
+    const costs: Costs = { ...fast(), get rows() { reads++; return price } }
+    const at = { unit: 0, y0: 0 }
+    const first = nextSubmit([u], at, costs, { ...room, band: 13 })
+    expect(first.pieces).toHaveLength(Math.ceil(H / 13))
+    expect(reads).toBe(1)
+    price.ms = 48
+    price.seen = [48]
+    expect(nextSubmit([u], at, costs, room).pieces[0]!.rows).toBe(Math.floor(AIM / ((48 + STEP) / H)))
+    expect(reads).toBe(2)
+  })
+
+  it('does not price the next pass when submits must go alone', () => {
+    let reads = 0
+    const costs: Costs = { ...slow(), get pan() { reads++; return { rows: 1, ms: 8 } } }
+    const planned = nextSubmit(kinds(3), { unit: 0, y0: 0 }, costs, room)
+    expect(planned.next).toEqual({ unit: 1, y0: 0 })
+    expect(reads).toBe(0)
+  })
+
+  it('visits a priced output once in a wide offer and preserves the upper median of each history', () => {
+    const raw = kinds(48, () => false)
+    let visits = 0
+    const units = raw.map((u) => ({ ...u, get output() { visits++; return u.output } }))
+    const wide = { aim: 1000, slots: 64, cap: 512 }
+    expect(batchOf(units, fast(), wide)).toBe(48)
+    expect(visits).toBeLessThan(3 * raw.length)
+    for (let n = 1; n <= 2 * RECENT; n++) {
+      const seen = Array.from({ length: n }, (_, i) => (17 * i + 3) % 13)
+      const before = seen.slice()
+      const price = estOf(units[0]!, 1, { pan: { rows: 1, ms: 12, seen } })
+      expect(price.typical).toBe(before.toSorted((a, b) => a - b)[n >> 1]! + STEP)
+      expect(seen).toEqual(before)
+    }
+  })
+
+  it('keeps both neighbours of each proof in order and charges one proof slot per drawing', () => {
+    const units = unitsOf(Array.from({ length: MOST_HOLDS + 1 }, (_, n) => ({
+      kind: 'pan', prepare: true, follows: false, passes: 'empty',
+      holds: [{ n, hold: n, sides: [0, 1], plain: [true, false] }],
+    })), [2, 1], true)
+    expect(units.filter((u) => u.output === 0).map((u) => u.kind)).toEqual([
+      'holdsShift', 'cellMedians', 'holdsGrid', 'pairBits',
+      'warpRows', 'holdsLight', 'cellMedians', 'holdsGrid', 'pairBits', 'holdsBits',
+      'prepare', 'pan',
+    ])
+    const costs = fast()
+    for (const u of units) costs[keyOf(u)] = { rows: u.rows, ms: 0 }
+    expect(batchOf(units, costs, { aim: 1000, slots: 64, cap: 512 })).toBe(MOST_HOLDS)
+  })
+
+  it('reprices partial rows in order and leaves every previously published window unchanged', () => {
+    const costs: Costs = {}
+    const seen: NonNullable<Costs[string]>[] = []
+    const snapshots: typeof seen = []
+    for (let i = 0; i <= 2 * RECENT; i++) {
+      learn(costs, 'rows', i % 3 ? 64 : 144, i / 10)
+      const now = costs.rows!
+      seen.push(now)
+      snapshots.push(structuredClone(now))
+      expect(now.told).toHaveLength(Math.min(i + 1, RECENT))
+      expect(now.seen).toEqual(now.told!.map(([rows, ms]) => pricedAt('rows', rows, ms, 144)))
+    }
+    expect(seen).toEqual(snapshots)
+  })
+
   it('nothing measured: one output a batch, every piece alone, a pass\'s first band FIRST rows', () => {
     const units = kinds(5)
     expect(batchOf(units, {}, room)).toBe(1)

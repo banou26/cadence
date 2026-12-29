@@ -15050,3 +15050,28 @@ checks finished sooner in 10 and the whole analysis in seven.
 Sharing partial sums between four adjacent windows also helped on
 dense patterns on the M6. Its smaller gain on sparse input did not
 justify a second change.
+
+## Planning only the bands that can run, 29 December 2026
+
+The colour evidence planner built up to 256 records before selecting
+the first group. An unmeasured band always runs alone. Stop once the
+next band cannot fit and compute a frame pass's cost once while planning
+a submission. In an ungrouped replay this built 4072 evidence bands
+instead of 1009792 for the same 4072 bands sent to the card. In one
+1080-row pass split at 13 rows, price lookups fell from 168 to one.
+Collect each output's work, job count and proof slots together. Keep
+the 16 recent readings in order and sort a copy to find the median.
+
+On a Ryzen AI 9 HX 370, a CPU recorder compared commands in 60 cases.
+All 31605 submissions, 19524 mappings and 33489 uploads agreed,
+including 114098448 bytes of data, interruptions, missing rows and
+cleanup. Separately, 12000 random batches, 71707 frame submissions,
+49033 colour submissions and 64800 reading updates matched.
+
+Four-output attempts with an artificial 17-row limit used 33.8% fewer
+cycles starting without prices, 34.9% fewer starting ungrouped and
+19.2% fewer grouped, by the median of 18 matched runs. Copies of the
+unchanged code differed by 11.6%, 3.7% and 7.3% respectively. With
+ordinary whole passes, the 4.0% cycle difference was the same as the
+control, while the instruction count fell 7.9% across the paired runs.
+These timings include the CPU recorder and exclude GPU execution.

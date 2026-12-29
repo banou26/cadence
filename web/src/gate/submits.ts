@@ -22,7 +22,7 @@
  *    the call's end the reads after them. A submit holds CAP bands at most (the query set's 2 x CAP stamps): the rest
  *    go in the next. */
 
-import { flightOf, PACK_UNIT, packerOf, packOf } from '../link/measure.ts'
+import { flightOf, PACK_UNIT, packerOf } from '../link/measure.ts'
 import { STEP } from '../pace.ts'
 
 /** ms a submit aims at (the integrated GPU's 100 ms rule, with room) */
@@ -54,16 +54,20 @@ export const spanOf = (u: Unit, y0: number, per: number | undefined) =>
 export const nextSubmit = (units: Unit[], perRow: Record<string, number>, at: At, room: number, whole: Record<string, Whole> = {}) => {
   const bands: Band[] = []
   let { unit, y0 } = at
-  while (unit < units.length && bands.length < CAP) {
+  let sum = 0
+  // Apply packOf's first-band and ordered-sum rules as we cut the rows. The first rejected band stays at the cursor.
+  do {
     const u = units[unit]!, per = whole[u.kind]?.per
     const rows = spanOf(u, y0, perRow[u.kind])
-    bands.push({ unit, y0, rows, est: per ? rows * per : Infinity })
+    const est = per ? rows * per : Infinity
+    if (bands.length && !(est <= PACK_UNIT && sum + est <= room)) break
+    sum = bands.length ? sum + est : est
+    bands.push({ unit, y0, rows, est })
     y0 += rows
     if (y0 >= u.rows) { unit++; y0 = 0 }
-  }
-  const { n, sum } = packOf((i) => bands[i]!.est, 0, bands.length, room)
-  const end = n < bands.length ? bands[n]! : { unit, y0 }
-  return { bands: bands.slice(0, n), n, sum, next: { unit: end.unit, y0: end.y0 }, last: end.unit >= units.length }
+    if (est > PACK_UNIT || !Number.isFinite(sum)) break
+  } while (unit < units.length && bands.length < CAP)
+  return { bands, n: bands.length, sum, next: { unit, y0 }, last: unit >= units.length }
 }
 
 /** Each band's ms a row learnt: its kind's slowest seen (a cheap band must not grow the next one past the aim). */

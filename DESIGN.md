@@ -2285,6 +2285,15 @@ partial pass, a shared submission, a missing GPU time or a slower
 reading breaks the sequence. Keep the row limits and the device's
 separate limits on grouping work.
 
+When planning colour evidence, generate bands only until the first
+one that cannot share the submission. Leave the cursor at that band.
+The first band always runs, even when the allowance is zero. Preserve
+the order of all additions and include a band exactly at the limit.
+Price a picture pass once for its pieces in a single submission plan.
+Recalculate before the next plan, since a completed reading can change
+both the band height and the decision to group work. Keep the upper
+median of the recent readings without modifying earlier snapshots.
+
 Each of the 16 front counts adds one bit per pixel. A group of 256 pixels
 can sum the two halves independently in packed bytes. Unpack the counts
 before adding the halves so that 256 cannot carry into another count.

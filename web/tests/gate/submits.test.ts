@@ -3,8 +3,9 @@ import type { Band, Packer, Unit, Whole } from '../../src/gate/submits.ts'
 import { describe, expect, it } from 'vite-plus/test'
 
 import { H } from '../../src/host.ts'
+import { packOf, PACK_UNIT } from '../../src/link/measure.ts'
 import { STEP } from '../../src/pace.ts'
-import { CAP, learn, nextSubmit, packerFor, tell, wholeOf } from '../../src/gate/submits.ts'
+import { AIM, CAP, learn, nextSubmit, packerFor, tell, wholeOf } from '../../src/gate/submits.ts'
 
 // (speed-ev) The evidence's submits planned with no card (src/gate/submits.ts): each rule at its edge, and the plan of
 // a card that may not pack the one 4daadee's loop gave, band for band.
@@ -65,6 +66,44 @@ const warm = () => {
 }
 
 describe('the evidence\'s submits', () => {
+  it('stops looking at bands as soon as the first must ride alone or a second one fails to fit', () => {
+    let visited = 0
+    const units = new Proxy(noise, {
+      get: (items, key, receiver) => {
+        if (typeof key === 'string' && /^\d+$/.test(key)) visited++
+        return Reflect.get(items, key, receiver)
+      },
+    })
+    expect(nextSubmit(units, {}, { unit: 0, y0: 0 }, AIM).n).toBe(1)
+    expect(visited).toBe(1)
+    visited = 0
+    expect(nextSubmit(units, FAST, { unit: 0, y0: 0 }, 0, wholes(FAST)).n).toBe(1)
+    expect(visited).toBeLessThanOrEqual(2)
+  })
+
+  it('matches the common packing rule on a tie, an unpriced band and the last partial unit', () => {
+    const rates = [0.1, 0.2, PACK_UNIT, PACK_UNIT + Number.EPSILON, 0.4, 0, 0.75]
+    const units = rates.map((_, i) => ({ kind: 'unit' + i, rows: 9 }))
+    const per = Object.fromEntries(units.map(({ kind }) => [kind, 10]))
+    const costs = wholes(Object.fromEntries(units.map(({ kind }, i) => [kind, rates[i]! / 3])))
+    for (const room of [0, 0.1 + 0.2, 0.3, PACK_UNIT, 2, Infinity]) {
+      let at = { unit: 0, y0: 1 }
+      for (let n = 0; n < 24 && at.unit < units.length; n++) {
+        const expected: Band[] = []
+        for (let i = at.unit; i < units.length; i++) for (let y = i === at.unit ? at.y0 : 0; y < 9; y += 3) {
+          const rows = Math.min(9 - y, 3)
+          expected.push({ unit: i, y0: y, rows, est: rates[i] ? rows * (rates[i]! / 3) : Infinity })
+        }
+        const pack = packOf((i) => expected[i]!.est, 0, expected.length, room)
+        const got = nextSubmit(units, per, at, room, costs)
+        const { unit, y0 } = expected[pack.n] ?? { unit: units.length, y0: 0 }
+        expect(got).toEqual({ ...pack, bands: expected.slice(0, pack.n), next: { unit, y0 }, last: unit === units.length })
+        at = got.next
+      }
+      expect(at.unit).toBe(units.length)
+    }
+  })
+
   it('a card that may not pack is given 4daadee\'s plan: no timestamps, a slow card, cold or carried', () => {
     for (const units of [noise, fronts, [...fronts, ...noise]]) {
       for (const per of [FAST, SLOW]) {

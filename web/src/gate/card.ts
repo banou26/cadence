@@ -204,14 +204,14 @@ export const holdUnitsOf = (h: HoldUnits, output: number, moving: Moving, live =
   const unit = (kind: HoldKind, side: number | undefined, rows: number): Unit => ({
     kind, output, rows, job: false, hold: h.hold, ...(BY_TRACKS.includes(kind) && { moving }), ...(side !== undefined && { side }), ...(kind === 'cellMedians' && { first: 4 }),
   })
-  return [
-    ...h.sides.flatMap((s) => [
-      ...(live && h.plain[s] ? [unit('holdsShift', s, H)] : [unit('warpRows', s, H), unit('holdsLight', s, H)]),
-      unit('cellMedians', s, CH),
-      unit('holdsGrid', s, 1), unit('pairBits', s, H),
-    ]),
-    unit('holdsBits', undefined, H),
-  ]
+  const units: Unit[] = []
+  for (const s of h.sides) {
+    if (live && h.plain[s]) units.push(unit('holdsShift', s, H))
+    else units.push(unit('warpRows', s, H), unit('holdsLight', s, H))
+    units.push(unit('cellMedians', s, CH), unit('holdsGrid', s, 1), unit('pairBits', s, H))
+  }
+  units.push(unit('holdsBits', undefined, H))
+  return units
 }
 
 /** An output's units: the proofs to run before it (`holds`); when the output before it was of another source frame, its
@@ -222,48 +222,71 @@ export const holdUnitsOf = (h: HoldUnits, output: number, moving: Moving, live =
 export const unitsOf = (outputs: {
   kind: OutputKind, prepare: boolean, follows?: boolean, passes?: keyof typeof BANDED, selective?: boolean, strictOnly?: boolean,
   holds?: HoldUnits[], detail?: boolean, drag?: boolean,
-}[], moving: Moving = [1, 0], readingsOnly = false): Unit[] => outputs.flatMap((o, k) => [
-  ...(o.holds ?? []).flatMap((h) => holdUnitsOf(h, k, moving, readingsOnly)),
-  ...(o.prepare ? [{ kind: 'prepare' as const, output: k, rows: 1, job: true }] : []),
-  { kind: o.kind, output: k, rows: 1, job: true },
-  ...(o.selective ? SELECTIVE_PASSES : [...((o.follows ?? o.prepare) ? o.strictOnly ? STRICT_PASSES : FRAME_PASSES : []), ...BANDED[o.passes ?? 'all']]).map((kind) =>
-    ({ kind, output: k, rows: H, job: false, ...(BY_TRACKS.includes(kind) && { moving }), ...(o.selective && { selective: true }), ...(o.strictOnly && kind === 'follows' && { strictOnly: true }) })),
-  ...(!windowsOf(o.passes) ? [] : readingsOnly ? PATCHES : WINDOWS).map((kind) => ({ kind, output: k, rows: H, job: false })),
-  ...(o.detail ? [{ kind: 'detail' as const, output: k, rows: DETAIL_ROWS, job: false }] : []),
-  ...(o.drag ? [{ kind: 'drag' as const, output: k, rows: TILES, job: false, most: GROUP, first: DRAG_FIRST }] : []),
-])
+}[], moving: Moving = [1, 0], readingsOnly = false): Unit[] => {
+  const units: Unit[] = []
+  outputs.forEach((o, output) => {
+    if (o.holds) for (const h of o.holds) units.push(...holdUnitsOf(h, output, moving, readingsOnly))
+    if (o.prepare) units.push({ kind: 'prepare', output, rows: 1, job: true })
+    units.push({ kind: o.kind, output, rows: 1, job: true })
+    const add = (kind: Kind) => units.push({
+      kind, output, rows: H, job: false, ...(BY_TRACKS.includes(kind) && { moving }),
+      ...(o.selective && { selective: true }), ...(o.strictOnly && kind === 'follows' && { strictOnly: true }),
+    })
+    if (o.selective) SELECTIVE_PASSES.forEach(add)
+    else {
+      if (o.follows ?? o.prepare) (o.strictOnly ? STRICT_PASSES : FRAME_PASSES).forEach(add)
+      BANDED[o.passes ?? 'all'].forEach(add)
+    }
+    if (windowsOf(o.passes)) for (const kind of readingsOnly ? PATCHES : WINDOWS) units.push({ kind, output, rows: H, job: false })
+    if (o.detail) units.push({ kind: 'detail', output, rows: DETAIL_ROWS, job: false })
+    if (o.drag) units.push({ kind: 'drag', output, rows: TILES, job: false, most: GROUP, first: DRAG_FIRST })
+  })
+  return units
+}
 /** The tiles of a `dragged` call's first piece while its cost is unmeasured (a tile's chain is about 20 dispatches). */
 export const DRAG_FIRST = 2
 
 /** The median of readings (the upper one of an even count). */
-const typicalOf = (ms: number[]) => [...ms].sort((a, b) => a - b)[ms.length >> 1]!
+const typicalOf = (ms: number[]) => {
+  if (ms.length < 2) return ms[0]!
+  const sorted = ms.slice()
+  if (ms.length > RECENT || ms.includes(Number.NaN)) sorted.sort((a, b) => a - b)
+  else for (let i = 1; i < sorted.length; i++) {
+    const v = sorted[i]!
+    let j = i
+    while (j && sorted[j - 1]! > v) { sorted[j] = sorted[j - 1]!; j-- }
+    sorted[j] = v
+  }
+  return sorted[sorted.length >> 1]!
+}
 /** ms a row of a unit's cost at its slowest recent reading and at its typical one: a reading of k steps of Chrome's clock
  * is a time under k + 1 (src/pace.ts). On a card that does not pack (the integrated GPU, where a submit over about
  * 100 ms freezes the desktop) the slowest is f9e6436's too where that is slower (`floor`): while the masks word is no,
  * no piece is ever longer than f9e6436's learn made it from the same readings, and a stall that cut a pass stands for
  * good, as it did. Where both words are yes (a first 64-row masks piece, then a 0 ms one of the 1,016 rows left, until
  * the next whole pass) the floor is off while f9e6436 still plans by its own costs. */
-const perRow = (costs: Costs, u: Unit) => {
+const perRow = (costs: Costs, u: Unit, grouped?: boolean) => {
   const c = costs[keyOf(u)]
   if (!c) return undefined
-  const f = packs(costs) ? undefined : c.floor
+  const f = (grouped ?? packs(costs)) ? undefined : c.floor
   return { most: Math.max((c.ms + STEP) / c.rows, f ? (Math.max(...f.seen) + STEP) / f.rows : 0), typical: (typicalOf(c.seen ?? [c.ms]) + STEP) / c.rows }
 }
 /** A piece's rows from y0: a job whole; a pass's band of the rows its slowest reading fits in the aim, unmeasured FIRST
  * rows (a track's: of a pass of BY_TRACKS, FIRST over the moving tracks; the unit's own `first` where it has one),
  * `band` rows at most. By rows, not rows of work (`pricedAt`): where the idle rows of a workgroup cost as much as the
  * others, a band may take up to 15 rows more than its estimate counts, 8% of a band of 200 rows. */
-export const spanOf = (u: Unit, y0: number, costs: Costs, aim: number, band = H) => {
+export const spanOf = (u: Unit, y0: number, costs: Costs, aim: number, band = H) =>
+  spanAt(u, y0, u.rows === 1 ? undefined : perRow(costs, u)?.most, aim, band)
+const spanAt = (u: Unit, y0: number, per: number | undefined, aim: number, band = H) => {
   if (u.rows === 1) return 1
-  const per = perRow(costs, u)?.most
   const tracks = u.moving ? Math.max(1, u.moving[0] + u.moving[1]) : 1
   return Math.min(u.rows - y0, band, u.most ?? Infinity, per ? Math.max(1, Math.floor(aim / per)) : Math.max(1, Math.floor((u.first ?? FIRST) / tracks)))
 }
 /** A unit's `rows` at their typical reading, and at most: a unit cut in pieces by what the card holds (`most`, a call's
  * tiles) stalls in one piece, as `packOf` prices a submit's pieces (the review of step 7, 2: every piece of a call priced
  * at the slowest, 98 / 14 x 4.8 ms over the aim of 30, ended a batch before every call). */
-export const estOf = (u: Unit, rows: number, costs: Costs) => {
-  const per = perRow(costs, u)
+export const estOf = (u: Unit, rows: number, costs: Costs) => estimate(u, rows, perRow(costs, u))
+const estimate = (u: Unit, rows: number, per: Est | undefined): Est => {
   if (!per) return { most: Infinity, typical: Infinity }
   const typical = per.typical * rows
   return { most: u.most ? typical + (per.most - per.typical) * Math.min(rows, u.most) : per.most * rows, typical }
@@ -307,8 +330,16 @@ export const packs = (costs: Costs) => {
 export const packsOf = (c: NonNullable<Costs[string]>, before = false) => {
   const seen = c.seen ?? [c.ms]
   if (pricedAt('masks', c.rows, typicalOf(seen), H) + STEP <= PACK_UNIT) return true
-  const read = c.told ? c.told.filter(([r]) => r === c.rows || workOf('masks', c.rows) <= CLOSE * r).map(([, m]) => m) : seen
-  return read.length > 1 && Math.min(...read) > PACK_UNIT ? false : before
+  if (!before) return false
+  if (!c.told) return !(seen.length > 1 && Math.min(...seen) > PACK_UNIT)
+  const work = workOf('masks', c.rows)
+  let read = 0
+  for (const [rows, ms] of c.told) {
+    if (rows !== c.rows && !(work <= CLOSE * rows)) continue
+    if (!(ms > PACK_UNIT)) return true
+    read++
+  }
+  return read < 2
 }
 
 /** The next submit from `at`: its pieces in order while they fit the aim together (`packOf`), its engine jobs within
@@ -319,11 +350,17 @@ export const nextSubmit = (units: Unit[], at: At, costs: Costs, room: Room) => {
   const pieces: Piece[] = []
   const pack = packOf()
   let { unit, y0 } = at, jobs = 0, held = 0
+  // Only this synchronous plan can reuse a price. A readback can teach the next call a different one.
+  let priced = -1, per: Est | undefined
   while (unit < units.length) {
     const u = units[unit]!
-    const rows = spanOf(u, y0, costs, room.aim, room.band), est = estOf(u, rows, costs)
+    if (priced !== unit) {
+      per = perRow(costs, u, together)
+      priced = unit
+    }
+    const rows = spanAt(u, y0, per?.most, room.aim, room.band), est = estimate(u, rows, per)
     held += u.kind === 'seam' ? rows : 1
-    if (pieces.length && (!together || pack.with(est) > room.aim || jobs + (u.job ? 1 : 0) > room.slots || held > room.cap)) break
+    if (pieces.length && (pack.with(est) > room.aim || jobs + (u.job ? 1 : 0) > room.slots || held > room.cap)) break
     pieces.push({ unit, y0, rows, est: est.most })
     pack.add(est)
     jobs += u.job ? 1 : 0
@@ -332,16 +369,27 @@ export const nextSubmit = (units: Unit[], at: At, costs: Costs, room: Room) => {
       unit++
       y0 = 0
     }
+    if (!together) break
   }
   return { pieces, next: { unit, y0 } }
 }
 
-/** The estimate of units together (as `packOf` takes them): the sum of their typical readings and the stall of one. */
-export const togetherOf = (units: Unit[], costs: Costs): Est => {
-  const own = units.map((u) => estOf(u, u.rows, costs))
-  const typical = own.reduce((s, e) => s + e.typical, 0)
-  return { typical, most: typical + Math.max(0, ...own.map((e) => e.most - e.typical)) }
+const priceOutput = (units: Unit[], costs: Costs, grouped: boolean) => {
+  let typical = 0, stall = 0, peak = -Infinity, jobs = 0
+  let proofs: Set<number> | undefined
+  for (const u of units) {
+    const e = estimate(u, u.rows, perRow(costs, u, grouped))
+    typical += e.typical
+    stall = Math.max(stall, e.most - e.typical)
+    peak = Math.max(peak, e.most)
+    if (u.job) jobs++
+    if (grouped && u.hold !== undefined) (proofs ??= new Set()).add(u.hold)
+  }
+  return { est: { typical, most: typical + stall }, peak, jobs, proofs }
 }
+
+/** The estimate of units together (as `packOf` takes them): the sum of their typical readings and the stall of one. */
+export const togetherOf = (units: Unit[], costs: Costs): Est => priceOutput(units, costs, packs(costs)).est
 
 /** The outputs one batch takes at most on a card that takes every piece alone, and the ms of work they may hold. The card
  * stands idle at a batch's end until the browser reports. A stopped attempt has made at most this much for nothing. */
@@ -353,34 +401,31 @@ export const LONE_MS = 48
 export const batchOf = (units: Unit[], costs: Costs, room: Room) => {
   const outputs = units.length ? units.at(-1)!.output + 1 : 0
   if (!outputs) return 0
-  if (!packs(costs)) {
-    let ms = 0, jobs = 0, taken = 0
-    for (; taken < Math.min(outputs, room.lone ?? LONE_OUTPUTS); taken++) {
-      const mine = units.filter((u) => u.output === taken)
-      ms += togetherOf(mine, costs).typical
-      jobs += mine.filter((u) => u.job).length
+  const grouped = packs(costs)
+  const limit = Math.min(outputs, grouped ? MOST_OUTPUTS : room.lone ?? LONE_OUTPUTS)
+  const byOutput: Unit[][] = []
+  for (const u of units) {
+    const k = u.output
+    if (k >= 0 && k < limit) (byOutput[k] ??= []).push(u)
+  }
+  const pack = packOf(), holds = new Set<number>()
+  let jobs = 0, pieces = 0, taken = 0, ms = 0
+  for (; taken < limit; taken++) {
+    const mine = byOutput[taken] ?? []
+    const { est, peak, jobs: added, proofs } = priceOutput(mine, costs, grouped)
+    jobs += added
+    if (!grouped) {
+      ms += est.typical
       if (taken && !(ms <= LONE_MS && jobs <= room.slots)) break
+      continue
     }
-    return taken
-  }
-  const pack = packOf()
-  const holds = new Set<number>()
-  let jobs = 0, pieces = 0, taken = 0
-  for (let k = 0; k < Math.min(outputs, MOST_OUTPUTS); k++) {
-    const mine = units.filter((u) => u.output === k)
-    const own = mine.map((u) => estOf(u, u.rows, costs))
-    if (own.some((e) => !(e.most <= room.aim))) break
-    const j = mine.filter((u) => u.job).length
-    const est = togetherOf(mine, costs)
-    const more = new Set(mine.flatMap((u) => (u.hold !== undefined ? [u.hold] : [])))
-    if (pack.with(est) > room.aim || jobs + j > room.slots || pieces + own.length > room.cap || holds.size + more.size > MOST_HOLDS) break
+    pieces += mine.length
+    if (!(peak <= room.aim) || pack.with(est) > room.aim || jobs > room.slots || pieces > room.cap ||
+      holds.size + (proofs?.size ?? 0) > MOST_HOLDS) break
     pack.add(est)
-    jobs += j
-    pieces += own.length
-    for (const h of more) holds.add(h)
-    taken++
+    if (proofs) for (const h of proofs) holds.add(h)
   }
-  return Math.max(1, taken)
+  return grouped ? Math.max(1, taken) : taken
 }
 
 /** The rows one workgroup of a kind's dispatch covers: the gate's passes, the detail map and the proof's passes over rows
@@ -393,7 +438,8 @@ const workOf = (key: string, rows: number) => (BY_16.includes(key.split(' ')[0] 
  * of what `to` rows take when a piece's time is a fixed part and a part that grows with its rows of work, whether the
  * idle rows of a workgroup cost as much as the others or nothing (the second review of step 8a, 2: by rows alone 176
  * rows priced at 193 came 7.7% under, the 193 doing 208 rows of work); its fixed part counted to/rows times. */
-export const pricedAt = (key: string, rows: number, ms: number, to: number) => (rows === to ? ms : (ms + STEP) * workOf(key, to) / rows - STEP)
+export const pricedAt = (key: string, rows: number, ms: number, to: number) => rows === to ? ms : price(rows, ms, workOf(key, to))
+const price = (rows: number, ms: number, work: number) => (ms + STEP) * work / rows - STEP
 /** How many times at most pricing a reading at the largest piece's rows multiplies it, for the reading to count: its
  * rows about half the largest's rows of work or more (539 of a pass of 1,080 rows, 1,088 of work: 2.02 times), never a
  * tail of a few rows (1 row in bands of 13 would be 16 times, a stall of the cost's own making). */
@@ -410,9 +456,16 @@ export const CLOSE = 2.25
 export const learn = (costs: Costs, key: string, rows: number, ms: number) => {
   const c = costs[key]
   const before = c ? (c.told ?? (c.seen ?? [c.ms]).map((m) => [c.rows, m] as const)) : []
-  const told = [...before, [rows, ms] as const].slice(-RECENT)
-  const most = Math.max(...told.map(([r]) => r))
-  const seen = told.filter(([r]) => r === most || workOf(key, most) <= CLOSE * r).map(([r, m]) => pricedAt(key, r, m, most))
+  const told = before.slice(1 - RECENT)
+  told.push([rows, ms])
+  let most = rows
+  for (const [r] of told) most = Math.max(most, r)
+  const seen: number[] = []
+  let work: number | undefined
+  for (const [r, m] of told) {
+    if (r === most) seen.push(m)
+    else if ((work ??= workOf(key, most)) <= CLOSE * r) seen.push(price(r, m, work))
+  }
   const f = c && (c.floor ?? { rows: c.rows, seen: c.seen ?? [c.ms] })
   const floor = !f || rows > f.rows ? { rows, seen: [ms] } : rows === f.rows ? { rows, seen: [...f.seen, ms].slice(-RECENT) } : f
   const now = { rows: most, ms: Math.max(...seen), seen, told, floor }

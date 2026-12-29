@@ -6,7 +6,7 @@ import { moveOf } from '../../src/render/host.ts'
 import { engine, engineBytes, writeMove } from '../../src/render/index.ts'
 import { repairOf, units16 } from '../../src/source/host.ts'
 import { still, translation, zoom } from './plans.ts'
-import { encode, recorder } from './recorder.ts'
+import { encode, planWords, recorder } from './recorder.ts'
 
 // (slice 6, step 3) The player's path through the engine, call by call on a made-up card: every device, queue and
 // encoder call with its sizes and a hash of its bytes, in order. Based on dc008d6, with the new shader hashes,
@@ -68,15 +68,14 @@ it('a zoom carries the low parts of its displacements in the space for a transla
 })
 
 it('the edge mask uses only the spare word of the lead move and clears on the next output', async () => {
-  const { g } = recorder()
+  const { g, device } = recorder()
   const e = await engine(g, 'tab', undefined, 1)
   const target = e.buffer(W * H * 4)
-  const writes = vi.spyOn(g.device.queue, 'writeBuffer')
+  const words = planWords(device)
   try {
     for (let n = 0; n < 12; n++) e.put(n, frame(n))
     const plan = translation(4)
     for (const own of [0, 5, 10, 0]) encode(g, e.output({ ...plan, own }, 0.01, target))
-    const words = writes.mock.calls.flatMap(([, at, data]) => at === 0 && data instanceof ArrayBuffer ? [new Uint32Array(data)] : [])
     expect(words.map((w) => w[8 + 11])).toEqual([0, 5, 10, 0])
     for (const w of words) {
       w[8 + 11] = 0
@@ -84,17 +83,16 @@ it('the edge mask uses only the spare word of the lead move and clears on the ne
     }
     expect(e.bytes).toBe(engineBytes('tab', 1))
   } finally {
-    writes.mockRestore()
     target.destroy()
     e.destroy()
   }
 })
 
 it('the half pixel rectangle rides in the judge move only while measuring the edge', async () => {
-  const { g } = recorder()
+  const { g, device } = recorder()
   const e = await engine(g, 'tab', undefined, 1)
   const target = e.buffer(W * H * 4)
-  const writes = vi.spyOn(g.device.queue, 'writeBuffer')
+  const words = planWords(device)
   try {
     for (let n = 0; n < 12; n++) e.put(n, frame(n))
     const plan = translation(4)
@@ -102,7 +100,6 @@ it('the half pixel rectangle rides in the judge move only while measuring the ed
     const candidates = [{ ...plan.candidates[0]!, reach }, ...plan.candidates.slice(1)]
     encode(g, e.output({ ...plan, candidates, own: 5, measureEdge: true }, 0.01, target))
     encode(g, e.output(plan, 0.01, target))
-    const words = writes.mock.calls.flatMap(([, at, data]) => at === 0 && data instanceof ArrayBuffer ? [new Uint32Array(data)] : [])
     const judge = 8 + 36 + 4 + 36
     expect(words.map((w) => w[8 + 11])).toEqual([16 | 5, 0])
     expect(words.map((w) => w[judge + 3])).toEqual([1, 0])
@@ -110,17 +107,16 @@ it('the half pixel rectangle rides in the judge move only while measuring the ed
     expect(words[0]![judge + 76 + 3]).toBe(0)
     expect(e.bytes).toBe(engineBytes('tab', 1))
   } finally {
-    writes.mockRestore()
     target.destroy()
     e.destroy()
   }
 })
 
 it('a gate job writes reach into its own range of the results, and a player job clears the address', async () => {
-  const { g } = recorder()
+  const { g, device } = recorder()
   const e = await engine(g, 'tab', undefined, 1)
   const target = e.buffer(W * H * 4), buffer = e.buffer(1024 * 1024)
-  const writes = vi.spyOn(g.device.queue, 'writeBuffer')
+  const words = planWords(device)
   const groups = vi.spyOn(g.device, 'createBindGroup')
   try {
     for (let n = 0; n < 12; n++) e.put(n, frame(n))
@@ -130,7 +126,7 @@ it('a gate job writes reach into its own range of the results, and a player job 
     encode(g, e.outputOn(plan, 0.01, 'gate', 0, { buffer, at, counter }).job)
     encode(g, e.outputOn(plan, 0.01, 'gate', 0, { buffer: target, at, counter }).job)
     encode(g, e.output(plan, 0.01, target))
-    const flags = writes.mock.calls.flatMap(([, at, data]) => at === 0 && data instanceof ArrayBuffer ? [new Uint32Array(data)[8 + 11]!] : [])
+    const flags = words.map((w) => w[8 + 11]!)
     expect(flags.map((x) => [x & 31, (x >>> 5) & 2047, (x >>> 16) * 4])).toEqual([[25, 0, 0], [25, counter, at], [25, counter, at], [25, 0, 0]])
     const refs = groups.mock.calls.flatMap(([g]) => [...g.entries].flatMap((b) => {
       const bound = (b.resource as GPUBufferBinding).buffer
@@ -140,7 +136,6 @@ it('a gate job writes reach into its own range of the results, and a player job 
     expect(() => e.outputOn(plan, 0.01, target, 0, { buffer, at: 1, counter })).toThrow('reach')
     expect(() => e.outputOn(plan, 0.01, target, 0, { buffer, at, counter: 2048 })).toThrow('reach')
   } finally {
-    writes.mockRestore()
     groups.mockRestore()
     target.destroy()
     buffer.destroy()

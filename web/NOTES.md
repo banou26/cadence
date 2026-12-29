@@ -14784,3 +14784,29 @@ wall time fell 1.28%, 1.55% and 6.06% respectively (30, 30 and 23
 wins in 36 pairs). The desktop was busy. Its four control clips
 were 0.48% slower overall and its wide AVC case was 3.32% slower.
 The test times complete decoder jobs, without analysis or display.
+
+## Reusing renderer plan headers, 29 December 2026
+
+The sixteen-shot CPU attempt used 7195 header writes in sixteen
+engines. Reusing the workspace that prepares a queue write reduced
+the cumulative backing-store allocation from 31162752 bytes to
+196352. All 545768064 bytes written by the attempt matched the
+baseline. Clearing less than the used prefix left stale flags.
+Changing the write length in either direction or sharing storage
+between engines failed the test. Recorder assertions now use the
+same snapshot at the time of the write as the real queue.
+
+In isolation, prebuilt plans saved a median 4.5% of CPU thread time
+in 17 pairs. Across full attempts, thread time improved in 11 of 22.
+This change reduces allocation and keeps the same queue traffic.
+
+## Hardware counters for the colour tables, 29 December 2026
+
+A second check of the 1105 proofs used Linux performance counters
+on the Node main thread, pinned to one processor. Over 13 pairs
+each, the one-pass writer with reusable storage saved a median
+80.57% of hardware cache misses on the Ryzen 7 9800X3D and 84.99%
+on the Ryzen AI 9 HX 370. Every pair improved. Cycles fell 54.02%
+and 50.52%. Unchanged copies differed by 1.56% and -0.71% in
+cache misses. All output bytes agreed. These counters describe
+only the coordinate work on the host.

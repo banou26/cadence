@@ -190,6 +190,17 @@ export const recorder = (o: { rate?: (label: string, groups: number) => number, 
   return { g, device, calls, made, stale, now, offsets }
 }
 
+/** Snapshot the plan words the queue receives before the engine reuses its host buffer. */
+export const planWords = ({ queue }: ReturnType<typeof recorder>['device']) => {
+  const words: Uint32Array[] = []
+  const write = queue.writeBuffer
+  queue.writeBuffer = (b, at, data, offset, size) => {
+    if (!at && data instanceof ArrayBuffer) words.push(new Uint32Array(bytesOf(data, offset, size).slice().buffer))
+    write(b, at, data, offset, size)
+  }
+  return words
+}
+
 /** The ms of work that each wait from now on found queued. */
 export const queuedMs = ({ calls, now }: ReturnType<typeof recorder>) => {
   const out: number[] = [], push = calls.push.bind(calls)

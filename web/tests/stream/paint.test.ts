@@ -13,7 +13,7 @@ import { outputSpan, pieceAt } from '../../src/stream/pieces.ts'
 import type { PlaybackShot } from '../../src/stream/selection.ts'
 import { UnverifiedPictures } from '../../src/stream/unverified.ts'
 import { append, windowOf } from '../../src/stream/window.ts'
-import { recorder } from '../render/recorder.ts'
+import { planWords, recorder } from '../render/recorder.ts'
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -37,8 +37,7 @@ const recordingDisplay = (events: string[] = [], transfers: number[] = []) => {
 /** A camera that moves a pixel to the left every frame. */
 const pan = (count: number) => Float64Array.from(Array.from({ length: count }, (_, n) => [1, 0, n, 0, 1, 0, 0, 0, 1]).flat())
 /** How many of the drawings written to the card keep a thin strip of their own at a side (tests/render/calls.test.ts). */
-const ownSides = (writes: [unknown, number, unknown, ...unknown[]][]) => writes.filter(([, at, data]) =>
-  at === 0 && data instanceof ArrayBuffer && (new Uint32Array(data)[8 + 11]! & 15) > 0).length
+const ownSides = (words: Uint32Array[]) => words.filter((w) => (w[8 + 11]! & 15) > 0).length
 
 const packedLayers = (calls: string[]) => {
   const layers = new Map<string, number>()
@@ -461,10 +460,10 @@ describe('the frames for a checked output', () => {
 
     it('keeps the thin strip that a moved drawing leaves at the edge', async () => {
       const { device, painter, pan: shown } = await open({ tracks: [{ model: 'translation', size: [1080, 1920], matrices: pan(24), support: 1, frames: 24 }] })
-      const writes = vi.spyOn(device.queue, 'writeBuffer')
+      const words = planWords(device)
       try {
         await shown.draw(1)
-        expect(ownSides(writes.mock.calls)).toBeGreaterThan(0)
+        expect(ownSides(words)).toBeGreaterThan(0)
       } finally { painter.destroy() }
     })
 
@@ -503,7 +502,7 @@ describe('the frames for a checked output', () => {
 
   it.for([[59, 1], [60, 1], [60, 2]] as const)('primes motion without sending output %i on a track stepping every %i frames', async ([k, step]) => {
     const events: string[] = []
-    const { g, made } = recordingDisplay(events)
+    const { g, device, made } = recordingDisplay(events)
     const size = { width: 640, height: 360 }
     const config = { codec: 'avc1', codedWidth: size.width, codedHeight: size.height }
     const s = windowOf({ id: 1, timescale: 90000, config, lengthSize: 4, defaults: { duration: 0, size: 0, flags: 0 } }, 0)
@@ -527,9 +526,8 @@ describe('the frames for a checked output', () => {
           held: [{ k: 2, t: 0.4, why: 'unverified camera motion' }] },
         sourceHolds: new Set([2]),
       }))!
-      const writes = vi.spyOn(g.device.queue, 'writeBuffer')
-      const axes = () => writes.mock.calls.flatMap(([, at, data]) =>
-        at === 0 && data instanceof ArrayBuffer && data.byteLength >= 176 && data.byteLength <= 12272 ? [new Uint32Array(data)[6]! & 6] : [])
+      const words = planWords(device)
+      const axes = () => words.filter((w) => w.byteLength >= 176 && w.byteLength <= 12272).map((w) => w[6]! & 6)
       await pan.prime(k)
       expect(axes()).toEqual([2])
       expect(events).toEqual(['draw'])
@@ -537,17 +535,16 @@ describe('the frames for a checked output', () => {
       expect(await pan.draw(k)).toMatchObject({ frame: 24, unmoved: k === 60 && step === 1 })
       expect(events).toEqual(['draw', 'draw', 'transfer'])
       // Output 61 is a fractional pose of this same drawing. A source copy must bypass the warp.
-      writes.mockClear()
+      words.length = 0
       expect(await pan.draw(61)).toMatchObject({ frame: 24, sourceOnly: true })
       expect(axes()).toEqual([0])
-      writes.mockRestore()
       expect(events.slice(-2)).toEqual(['draw', 'transfer'])
     } finally { painter.destroy() }
     expect(made.every((b) => b.destroyed)).toBe(true)
   })
 
   it('reads each drawing once as the decoder and texture ring cross three joins', async () => {
-    const { g, made, calls } = recordingDisplay()
+    const { g, device, made, calls } = recordingDisplay()
     const size = { width: 320, height: 240 }
     const config = { codec: 'avc1', codedWidth: size.width, codedHeight: size.height }
     const s = windowOf({ id: 1, timescale: 90000, config, lengthSize: 4, defaults: { duration: 0, size: 0, flags: 0 } }, 0)
@@ -578,7 +575,7 @@ describe('the frames for a checked output', () => {
       return { frames, ...outputSpan(core, 0, false), verdict: 'moved',
         moved: { tau: 0.01, lead: 0, tracks: [{ model: 'translation', size: [1080, 1920], matrices: pan(count), support: 1, frames: count }] } }
     }
-    const writes = vi.spyOn(g.device.queue, 'writeBuffer')
+    const words = planWords(device)
     const painter = await paintOn(g, size)
     try {
       const shown = (await painter.begin(s, shot(0), undefined, true))!
@@ -586,13 +583,13 @@ describe('the frames for a checked output', () => {
       for (let i = 0; i < 4; i++) {
         const part = shot(i)
         if (i) expect(shown.follow(part)).toBe(true)
-        writes.mockClear()
+        words.length = 0
         for (let k = part.first; k < part.first + part.outputs; k++) {
           if (k === part.first || k === part.first + part.outputs - 1) {
             expect((await shown.draw(k))?.frame).toBe(Math.floor(k * 2 / 5 + 0.5))
           } else await shown.prime(k)
         }
-        expect(ownSides(writes.mock.calls), `section ${i}`).toBeGreaterThan(0)
+        expect(ownSides(words), `section ${i}`).toBeGreaterThan(0)
       }
       expect(read).toEqual(Array.from({ length: 384 }, (_, i) => i + 13))
       expect(bases).toEqual([96, 192, 336])

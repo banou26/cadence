@@ -155,7 +155,10 @@ export const engine = async (g: Gpu, source: Store, table?: Float32Array, slots 
     groups: new Map<string, { src?: GPUBuffer, bind: GPUBindGroup }>(),
   }))
   const tally = buffer(TALLY_WORDS * 4)
+  // writeBuffer copies the source at the call. Only the destination must survive until submission.
   const positions = new Float32Array(POSITION_WORDS)
+  const words = new ArrayBuffer(PLAN_WORDS * 4)
+  const u = new Uint32Array(words), f = new Float32Array(words), i = new Int32Array(words)
   let slot = 0, jobs = 0
   // (in the order the player's engine has always destroyed them: tests/render/calls.test.ts holds it)
   const owned = [tableBuffer, colour, P, tmp, movedBuffer, ...(sideV === tmp ? [] : [sideV]), sideN, tally, ...dummies, ...plans.map((x) => x.plan)]
@@ -238,9 +241,7 @@ export const engine = async (g: Gpu, source: Store, table?: Float32Array, slots 
       throw new Error('render: too many candidates or readings')
     }
     const count = kept ? PLAN_WORDS : !plan ? 4 : leadOnly ? 8 + MOVE_WORDS : READINGS_AT + plan.readings.length * (8 + MOVE_WORDS)
-    const words = new ArrayBuffer(count * 4)
-    const u = new Uint32Array(words), f = new Float32Array(words), i = new Int32Array(words)
-    f[0] = 0
+    u.fill(0, 0, count)
     f[1] = tau
     f[2] = NEAR32
     u[3] = layerOf(base + n)
@@ -259,7 +260,7 @@ export const engine = async (g: Gpu, source: Store, table?: Float32Array, slots 
       u[5] = plan.readings.length
       writeMove(u, f, i, 8, plan.lead, plan.rect, plan.inner, plan.own | (plan.measureEdge ? 16 : 0) | reach)
       if (leadOnly) {
-        device.queue.writeBuffer(s.plan, 0, words)
+        device.queue.writeBuffer(s.plan, 0, words, 0, count * 4)
         return { plan: s.plan, slot: s, job: s.job }
       }
       // Only separable moves read a table. Repeated identity readings share one.
@@ -302,7 +303,7 @@ export const engine = async (g: Gpu, source: Store, table?: Float32Array, slots 
       }
       if (end) device.queue.writeBuffer(s.plan, PLAN_WORDS * 4, positions, 0, end)
     }
-    device.queue.writeBuffer(s.plan, 0, words)
+    device.queue.writeBuffer(s.plan, 0, words, 0, count * 4)
     return { plan: s.plan, slot: s, job: s.job }
   }
   type Written = ReturnType<typeof writePlan>

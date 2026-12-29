@@ -2412,6 +2412,9 @@ needs only the first four words. For an exposed edge upload all separable positi
 and the side data in one contiguous table. Share an offset only for the identical
 position object within that plan. The metadata ends after the last reading unless
 the plan also carries a graphic.
+Keep one header workspace per renderer. Zero only its used prefix
+before filling each plan and copy that prefix to the destination
+slot immediately. No two engines can share the workspace.
 
 On a translated axis mark the two excluded ends in double precision
 before rounding. Keep the half-pixel endpoints. Use the destination

@@ -6,7 +6,7 @@ import { engine, LAYERS, SLOTS } from '../../src/render/index.ts'
 import { ZOOM_WORDS, zoomWeights } from '../../src/render/weights.ts'
 import { units16 } from '../../src/source/host.ts'
 import { still, translation, zoom } from './plans.ts'
-import { encode, recorder } from './recorder.ts'
+import { encode, planWords, recorder } from './recorder.ts'
 
 // (slice 6, step 3) The engine made fit for the analyst's gate (design tabgate1 2.2 (9), (10), (15), 2.4, 3.4): an
 // engine per attempt on the analyst's own device, its pipelines made once, everything it made given back, the frames
@@ -323,13 +323,14 @@ describe('the plan slots and the store\'s layers at their bounds', () => {
 
 describe('outputOn: the gate\'s passes read the output\'s own plan', () => {
   it('writes just the preparation header and one packed table for a mixed border', async () => {
-    const { g } = recorder()
+    const { g, device } = recorder()
     const e = await engine(g, 'tab', undefined, 1)
     for (let n = 0; n < 3; n++) e.put(n, frame)
+    const headers = planWords(device)
     const writes = vi.spyOn(g.device.queue, 'writeBuffer')
     try {
       encode(g, e.prepare(1))
-      expect((writes.mock.calls[0]![2] as ArrayBuffer).byteLength).toBe(16)
+      expect(headers[0]!.byteLength).toBe(16)
       const plan = translation(1)
       const shared = plan.readings[0]!.positions!
       plan.readings[1]!.positions = shared
@@ -338,7 +339,7 @@ describe('outputOn: the gate\'s passes read the output\'s own plan', () => {
       const [, offset, data, start, length] = writes.mock.calls[1]!
       expect([offset, start, length]).toEqual([12272, 0, 5 * (W + H)])
       const table = data as Float32Array
-      const words = new Uint32Array(writes.mock.calls[2]![2] as ArrayBuffer)
+      const words = headers[1]!
       const reading = 8 + 36 + 24 * 76
       expect(words.length).toBe(reading + 3 * 44)
       expect(words[44 + 3]).toBe(0)
@@ -352,6 +353,38 @@ describe('outputOn: the gate\'s passes read the output\'s own plan', () => {
     } finally {
       writes.mockRestore()
       e.destroy()
+    }
+  })
+
+  it('reuses one host header per engine and queues a clean prefix for each slot', async () => {
+    const { g, device } = recorder()
+    const a = await engine(g, 'tab', undefined, 8), b = await engine(g, 'tab', undefined, 1)
+    const words = planWords(device)
+    const writes = vi.spyOn(g.device.queue, 'writeBuffer')
+    try {
+      for (const e of [a, b]) for (let n = 0; n < 3; n++) e.put(n, frame)
+      const pan = translation(1), close = zoom(1)
+      const kept = { beside: pan.candidates, zone: new Uint32Array(256).fill(1234) }
+      const marked = a.prepare(1, 0, kept)
+      const output = a.outputOn({ ...pan, kept }, 0.01, 'gate')
+      const plain = a.prepare(1)
+      const whole = a.outputOn(still(1), 0.01, 'gate')
+      expect(() => a.outputOn(translation(2), 0.01, 'gate')).toThrow('frame 3 is not in the store')
+      const next = a.outputOn(close, 0.01, 'gate')
+      const fresh = b.outputOn(close, 0.01, 'gate')
+      encode(g, marked, output.job, plain, whole.job, next.job, fresh.job)
+      const headers = writes.mock.calls.filter(([, at]) => at === 0)
+      expect(new Set(headers.slice(0, 5).map((w) => w[2])).size).toBe(1)
+      expect(headers[5]![2]).not.toBe(headers[0]![2])
+      expect(new Set(headers.map((w) => w[0])).size).toBe(6)
+      expect(words.map((w) => w.byteLength)).toEqual([12272, 12272, 16, 176, 7648, 7648])
+      expect(words[0]!.at(-1)).toBe(1234)
+      expect(words[1]!.at(-1)).toBe(1234)
+      expect(words[4]).toEqual(words[5])
+    } finally {
+      writes.mockRestore()
+      a.destroy()
+      b.destroy()
     }
   })
 

@@ -2432,27 +2432,37 @@ const inBackground = (then: (g: Group, decision: (d: Decision) => void) => Promi
   return { handle, workers, loans, begun: () => workers.flatMap((w) => w.posted).filter((m) => m.type === 'decode').map((m) => m.first) }
 }
 
-it.for(['in a pause', 'at the end of the video'])('lets the decoders in the background read further ahead with the buffers of the scan, and closes the idle ones %s', async (when) => {
-  const ended = when !== 'in a pause'
-  // A shot that came too late keeps the analysis, for a jump back.
-  const { handle, workers, loans, begun } = inBackground((g, decision) => {
-    if (!g.first) decision({ first: 0, last: 23, reason: 'not enough time', late: true })
-  })
-  handle(ended ? clock(1, 0) : { ...clock(1, 0, false), paused: true })
-  handle(fragment(0, ended ? 96 : 97))
-  if (ended) handle({ type: 'end' })
-  await vi.waitFor(() => expect(begun()).toEqual([0, 48, 24, 72]))
-  await vi.waitFor(() => expect(mock.trimSpare).toHaveBeenCalled())
-  expect(mock.release).not.toHaveBeenCalled()
-  expect(workers).toHaveLength(2)
-  for (const w of workers) {
-    expect(w.posted.some((m) => m.type === 'return' && m.data.length === 3)).toBe(true)
-    expect(w.terminate).toHaveBeenCalledOnce()
-  }
-  expect(loans.lost).toHaveBeenCalledTimes(2)
-})
+const decoderCases = [
+  { threads: 5, count: 1, groups: [0, 24, 48, 72], beforeSkip: [0] },
+  { threads: 6, count: 2, groups: [0, 48, 24, 72], beforeSkip: [0, 24] },
+]
 
-it('prepares the groups after a skip in the background, and none that it left out', async () => {
+it.for(decoderCases.flatMap((c) => ['in a pause', 'at the end of the video'].map((when) => ({ ...c, when }))))(
+  'lets the decoders in the background borrow scan buffers and closes idle ones $when ($threads threads)',
+  async ({ threads, count, groups, when }) => {
+    vi.stubGlobal('navigator', { hardwareConcurrency: threads })
+    const ended = when !== 'in a pause'
+    // A shot that came too late keeps the analysis, for a jump back.
+    const { handle, workers, loans, begun } = inBackground((g, decision) => {
+      if (!g.first) decision({ first: 0, last: 23, reason: 'not enough time', late: true })
+    })
+    handle(ended ? clock(1, 0) : { ...clock(1, 0, false), paused: true })
+    handle(fragment(0, ended ? 96 : 97))
+    if (ended) handle({ type: 'end' })
+    await vi.waitFor(() => expect(begun()).toEqual(groups))
+    await vi.waitFor(() => expect(mock.trimSpare).toHaveBeenCalled())
+    expect(mock.release).not.toHaveBeenCalled()
+    expect(workers).toHaveLength(count)
+    for (const w of workers) {
+      expect(w.posted.some((m) => m.type === 'return' && m.data.length === 3)).toBe(true)
+      expect(w.terminate).toHaveBeenCalledOnce()
+    }
+    expect(loans.lost).toHaveBeenCalledTimes(count)
+  },
+)
+
+it.for(decoderCases)('prepares the groups after a skip in the background ($threads threads)', async ({ threads, beforeSkip }) => {
+  vi.stubGlobal('navigator', { hardwareConcurrency: threads })
   const reading = Promise.withResolvers<void>(), read: number[] = []
   const { handle, begun } = inBackground(async (g) => {
     read.push(g.first)
@@ -2461,12 +2471,12 @@ it('prepares the groups after a skip in the background, and none that it left ou
   handle(clock(1, 0))
   handle(fragment(0, 241))
   await vi.waitFor(() => expect(read).toEqual([0]))
+  expect(begun()).toEqual(beforeSkip)
   mock.lead.mockReturnValue({ read: 50, pan: 4000 })
   handle(clock(1, 3))
   reading.resolve()
   await vi.waitFor(() => expect(read).toEqual([0, 168, 192, 216]))
-  // The group after the first was begun before the skip.
-  expect(begun().sort((a, b) => a - b)).toEqual([0, 24, 168, 192, 216])
+  expect(begun().sort((a, b) => a - b)).toEqual([...beforeSkip, 168, 192, 216])
 })
 
 it('keeps the analysis while a missed shot could still be judged, and ends it with the video', async () => {

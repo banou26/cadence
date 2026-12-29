@@ -1939,6 +1939,12 @@ asks about: the pair, the region, the model, the matrices to the sign of a
 zero, and for a search the other tracks. For anything else it asks as without
 it. The step cannot change a result.
 
+The combined step compares the same motion against the identity and
+the prediction. For one pair and one region, sample the motion once.
+Keep each comparison's sums, counts and reduction order separate.
+An empty workgroup clears both sets of partial sums. Never combine
+different motions, even when they are close.
+
 The combined step needs no region totals. Reuse its read buffer only
 after the prior step has finished and been unmapped. Read the two extra
 matrices only when using the half-size fit. Form the quarter-size images

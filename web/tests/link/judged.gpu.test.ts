@@ -31,6 +31,7 @@ describe.for(POWERS)('a judged step on %s', (power) => {
     const r = await call(page, 'judgedStep', [power, full], 100_000)
     writeResult(`judged-${power}${full ? '-full' : ''}.json`, r)
     expect(r.uncaptured).toEqual([])
+    expect(r.votes).toEqual(Array(6).fill({ equal: true, different: true }))
     expect(r.steps.map((s) => s.believed)).toEqual([true, true, false, true])
     expect(r.steps.map((s) => s.same)).toEqual([true, true, true, true])
     expect(r.steps.map((s) => s.reads)).toEqual([1, 1, 1, 1])

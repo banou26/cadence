@@ -112,7 +112,7 @@ export type Card = Ops<number> & {
   destroy: () => void
 }
 
-const ENTRIES = ['prepareAxes', 'vote', 'reduce', 'total', 'owned', 'carry', 'keep', 'fromCounts', 'keepCounts', 'zero'] as const
+const ENTRIES = ['prepareAxes', 'vote', 'votePair', 'reduce', 'total', 'owned', 'carry', 'keep', 'fromCounts', 'keepCounts', 'zero'] as const
 
 /** What `cardOn` runs. A caller can ask for it ahead of the first shot that needs it. */
 export const cardPipes = (device: GPUDevice, fullLuma: boolean) => {
@@ -275,10 +275,20 @@ export const cardOn = async (
 
   const votes = quickReadings(), flight = flightOf(Infinity)
   const slotsOf = (questions: Question<number>[]) => questions.reduce((n, { asks }) => asks.reduce((m, a) => m + a.ms.length, n + 1), 0)
+  // The same step can be judged against both identity and prediction.
+  // Only share an actual matrix object, including a placeholder the GPU will fill.
+  const predictionOf = (questions: Question<number>[]) => {
+    const [a, b] = questions
+    if (questions.length !== 2 || !a || !b || a.q !== b.q || a.asks.length !== 1 || b.asks.length !== 1) return
+    const first = a.asks[0]!, second = b.asks[0]!
+    if (first.seen === second.seen && first.base === null && first.ms.length === 1 &&
+      second.ms.length === 1 && first.ms[0] === second.ms[0]) return second.base
+  }
   /** Queue the questions. Gives back what to read of them and what that says. */
   const queue = (questions: Question<number>[], totals = true) => {
     const start = totals ? questions.length : 0
     const slots = slotsOf(questions) - questions.length + start
+    const paired = !totals && predictionOf(questions)
     stats.asks += questions.length
     run('zero', [params({ slot: 0, count: SLOTS }), undefined, undefined, undefined, undefined, undefined, counts], 1)
     let slot = start
@@ -287,11 +297,14 @@ export const cardOn = async (
       return asks.map((a) => {
         const first = slot
         if (a.ms.length) {
-          const inputs = ops.project([a.base, ...a.ms], { slot, hold: Number(a.base === null) }, lum[q], lum[q + 1])
+          // Keep both matrix pairs in order for the earlier pass that fills them.
+          if (paired && i === 1) return slot++
+          const ms = paired ? [null, a.ms[0]!, paired, a.ms[0]!] : [a.base, ...a.ms]
+          const inputs = ops.project(ms, { slot, hold: Number(a.base === null) }, lum[q], lum[q + 1])
           inputs[4] = bufOf(a.seen)
           inputs[5] = parts
           inputs[6] = counts
-          run('vote', inputs, 60, 135, a.ms.length)
+          run(paired ? 'votePair' : 'vote', inputs, 60, 135, a.ms.length)
         } else matrix(a.base ?? IDENTITY_MATRIX)
         slot += a.ms.length
         return first

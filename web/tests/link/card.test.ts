@@ -41,6 +41,36 @@ it('prepares one pair of axes per independent transform before each vote, withou
   expect(made.filter((b) => !b.destroyed)).toEqual([])
 })
 
+it('shares only the two votes for one motion on the same pair and cells', async () => {
+  const { g, calls } = recorder()
+  const frame = storage(g.device, 16)
+  const card = await cardOn(g, [frame, frame, frame], 0.02, cells)
+  const region = card.put(cells()), other = card.put(cells())
+  const motion = translation(4, 0), base = translation(1, 0)
+  const query = (q: number, seen: number, base: Matrix | null, ...ms: Matrix[]) => ({ q, region, asks: [{ seen, base, ms }] })
+  const first = query(0, region, null, motion), second = query(0, region, base, motion)
+  const run = async (questions: ReturnType<typeof query>[], totals = false) => {
+    const start = calls.length
+    const queued = card.queue(questions, totals)
+    queued.answers(await card.flush(queued.reads))
+    return calls.slice(start).filter(s => s.startsWith('  dispatchWorkgroups 60 135 ')).length
+  }
+  try {
+    expect(await run([first, second])).toBe(1)
+    expect(await run([first, second], true)).toBe(2)
+    expect(await run([second, first])).toBe(2)
+    expect(await run([first, first])).toBe(2)
+    expect(await run([first, second, second])).toBe(3)
+    expect(await run([first, query(1, region, base, motion)])).toBe(2)
+    expect(await run([first, query(0, other, base, motion)])).toBe(2)
+    expect(await run([first, query(0, region, base, [...motion])])).toBe(2)
+    expect(await run([first, query(0, region, base, motion, motion)])).toBe(2)
+  } finally {
+    card.destroy()
+    frame.destroy()
+  }
+})
+
 it('reduces all seven vote totals independently, one row per total and column per motion', async () => {
   const { g, calls } = recorder()
   const frame = storage(g.device, 16)

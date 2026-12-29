@@ -78,6 +78,8 @@ describe('a step measured in one read', () => {
     const { r, card, ops, step, end } = await judged()
     const totals = r.calls.find((l) => l.startsWith('createComputePipelineAsync ') && l.includes(' total '))?.split(' ')[1]
     expect(totals).toBeDefined()
+    const vote = r.calls.find((l) => l.startsWith('createComputePipelineAsync ') && l.includes(' votePair '))?.split(' ')[1]
+    expect(vote).toBeDefined()
     const buffers: GPUBuffer[] = []
     const flush = card.flush
     card.flush = (reads, spare) => {
@@ -91,6 +93,7 @@ describe('a step measured in one read', () => {
       expect(card.stats.readBytes - before).toBe((refine ? 4 : 2) * 72 + 2 * 64 + 64800 + 16)
     }
     expect(r.calls.slice(from)).not.toContain(`  setPipeline ${totals}`)
+    expect(r.calls.slice(from).filter((line) => line === `  setPipeline ${vote}`)).toHaveLength(3)
     expect(buffers).toHaveLength(3)
     expect(new Set(buffers).size).toBe(1)
     end()
@@ -167,8 +170,8 @@ describe('a step measured in one read', () => {
       return submits() - before
     }
     expect(await judge()).toBe(1)
-    // The two votes alone have 16200 groups. One microsecond each exceeds 12 ms.
-    ns = 1000
+    // The two votes share 8100 groups. Two microseconds per group exceeds 12 ms.
+    ns = 2000
     expect(await judge()).toBe(1)
     expect(await judge()).toBe(0)
     end()

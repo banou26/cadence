@@ -267,6 +267,16 @@ var<workgroup> terms: array<array<f32, 7>, 64>;
 // whose term is not 0 into counts (slot + k - 1). Four cells a workgroup, a point an invocation, raster order in a cell.
 @compute @workgroup_size(64)
 fn vote(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
+  voteGroup(wg, li, false);
+}
+
+// A measured step faces both the identity and the predicted step.
+@compute @workgroup_size(64)
+fn votePair(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
+  voteGroup(wg, li, true);
+}
+
+fn voteGroup(wg: vec3u, li: u32, paired: bool) {
   let k = wg.z + 1u;
   let group = wg.y * 60u + wg.x;
   let slot = pr.slot + wg.z;
@@ -275,7 +285,10 @@ fn vote(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
   let weights = vec4f(region[at], region[at + 1u], region[at + 2u], region[at + 3u]);
   // The next reduction visits every group, including slots reused after a dense vote.
   if (all((bitcast<vec4u>(weights) & vec4u(0x7fffffffu)) == vec4u(0u))) {
-    if (li < 7u) { parts[part + li] = 0.0; }
+    if (li < 7u) {
+      parts[part + li] = 0.0;
+      if (paired) { parts[part + GROUPS * 7u + li] = 0.0; }
+    }
     return;
   }
   let c = li / 16u;
@@ -287,12 +300,21 @@ fn vote(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
   let w = weights[c];
   var r0 = Reading(0.0, 0.0, 0.0, 0.0, false);
   var rk = r0;
-  var d = 0.0;
   if (w != 0.0) {
     r0 = baseReading(i, j);
     rk = reading(pr.mats + k, i, j);
-    d = r0.mean - rk.mean;
   }
+  compareVote(r0, rk, w, li, i, j, slot, part);
+  if (paired) {
+    if (w != 0.0) { r0 = reading(pr.mats + 2u, i, j); }
+    workgroupBarrier();
+    compareVote(r0, rk, w, li, i, j, slot + 1u, part + GROUPS * 7u);
+  }
+}
+
+fn compareVote(r0: Reading, rk: Reading, w: f32, li: u32, i: u32, j: u32, slot: u32, part: u32) {
+  let c = li / 16u;
+  let d = r0.mean - rk.mean;
   squares[li] = prod(d, d, pr.zero);
   workgroupBarrier();
   var s = 0.0;

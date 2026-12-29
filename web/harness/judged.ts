@@ -165,6 +165,21 @@ export const judgedStep = async (power: Power, full: boolean) => {
   const region = card.put(cells), wide = card.put(cells.map((x) => x ? 1 : 0.25))
   const still = Array.from({ length: 4 }, () => IDENTITY_MATRIX)
   const text = (x: unknown) => JSON.stringify(x, (_, v) => Object.is(v, -0) ? '-0' : v)
+  // Compare both reductions, including empty workgroups following a dense vote.
+  // The motion here is already known so the two dispatches can read it independently.
+  const votes = []
+  for (const area of [wide, region]) {
+    for (const [q, base] of steps.entries()) {
+      const motion = steps[(q + 1) % steps.length]!
+      const asks = [null, base].map((m) => ({ q, region: area, asks: [{ seen: area, base: m, ms: [motion] }] }))
+      const both = card.queue(asks, false)
+      both.answers(await card.flush(both.reads))
+      const paired = card.last.groups
+      await card.askMany(asks)
+      const alone = card.last.groups
+      votes.push({ equal: text(paired) === text(alone), different: text(alone[0]) !== text(alone[1]) })
+    }
+  }
   const out = []
   for (const { q, by, refine, model, others } of [
     { q: 0, by: 0.6, refine: true, model: 'translation', others: [] },
@@ -199,5 +214,5 @@ export const judgedStep = async (power: Power, full: boolean) => {
   tr.destroy()
   card.destroy()
   g.device.destroy()
-  return { steps: out, uncaptured: [...g.uncaptured] }
+  return { steps: out, votes, uncaptured: [...g.uncaptured] }
 }

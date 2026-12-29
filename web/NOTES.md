@@ -14170,3 +14170,14 @@ On seven workloads the selection step took 72% less time at the
 median on both the M6 and Radeon 890M. The complete search on the
 Radeon improved in 26 of 35 pairs with a median saving of 2.5%.
 With the warm-ups the 39657600 grid words were identical.
+
+## Votes for the same measured step, 29 December 2026
+
+Keep the ordinary vote pipeline separate so it does not need space
+for a second comparison. The paired pipeline reads the measured sample
+once, then applies both tests. The Radeon 890M in Chromium 158 compared
+all seven sums and counts against independent reads, including an empty
+region after dense ones. For full precision inputs, across three motions
+and three nonzero densities in 29 alternating pairs each, 242 of 261
+paired GPU readings improved. The median across the nine workloads was
+0.721 to 0.459 ms. The wait for both results did not improve consistently.

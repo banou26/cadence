@@ -66,7 +66,7 @@ const searching: Stage[] = [
 ]
 // as a live shot asks for them
 const judging: Stage[] = [
-  { name: 'chains', count: 10, fails: ['vote', 'zero'], ready: async (r) => { const frame = storage(r.device, 16); return () => chains(r, frame) } },
+  { name: 'chains', count: 11, fails: ['vote', 'zero'], ready: async (r) => { const frame = storage(r.device, 16); return () => chains(r, frame) } },
   {
     name: 'tracks', count: 18, fails: ['tracks free', 'measure step'],
     ready: async (r) => {

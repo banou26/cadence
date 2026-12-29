@@ -1090,6 +1090,8 @@ discarded leading pictures separate until the first group is established.
 Transfer each buffer once. A page that does not announce support for
 packed samples needs one buffer per packet. On a verified overlap use
 the saved group's complete pending prefix so its bytes count only once.
+If a display source finishes opening after its session retires, close it
+without decoding or preparing a picture.
 
 The worker has no source URL, stored measurements, episode index or per-title decisions.
 It can load an optional decoder supplied by the host.
@@ -1563,6 +1565,7 @@ four luma patch directly in a separate pipeline. Keep the original
 pipeline for longer lists. Use the same clipped neighbourhoods and
 bilinear weights as for a prepared range. Keep the prepared ranges
 when several candidates need them and the separate means for pruning.
+Charge the range preparation to a batch only when it runs.
 
 For planar 8-bit and 10-bit input the live scan writes RGBA16 and packed half-precision
 luma in one pass. Compute luma from the same clipped and rounded RGB codes as a separate read.

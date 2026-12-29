@@ -378,7 +378,7 @@ export const seedsOn = async (g: Gpu) => {
             const cells = (band[1] - band[0]) * (W / 8)
             dispatch(pass, direct ? pipes.direct : pipes.energies,
               [u, frames[p.a]!, frames[p.b]!, xs, p.cands, aroundB, p.energy, p.table, p.mask], Math.ceil(cells / span))
-          }, weight + (bi === 0 ? 1 : 0)]
+          }, weight + (bi === 0 && !direct ? 1 : 0)]
         })), tally)
         const tables = await sub.readBack(tally, live.map((p): [GPUBuffer, number] => [p.table, 4 << p.alive.length]))
         let at = 0

@@ -171,11 +171,16 @@ it('reuses only the identity energy within the same refinement', async () => {
   }
   const moving: Seed = { model: 'translation', matrix: translation(2, 0) }
   const still: Seed = { model: 'identity', matrix: IDENTITY_MATRIX }
+  using groups = vi.spyOn(sub, 'group')
   for (const [first, b] of [[still, 1], [moving, 1], [still, 0], [still, 1]] as const) {
+    groups.mockClear()
     const at = r.calls.length, start = bindings.mock.calls.length
     await engine.pairsPasses(frames, [[first, moving]], [[0, b]], 4 / 255, false, sub, tally())
     const sent = calls(at)
     const direct = first === still
+    const weights = groups.mock.calls.filter(([name]) => name === 'energies')
+      .map(([, jobs]) => jobs.map((job) => typeof job === 'function' ? 1 : job[1]))
+    expect(weights).toEqual(direct ? [[3], [2], [2]] : [[3], [3], [3]])
     expect(sent.filter((x) => x.label === 'prepRange')).toHaveLength(direct ? 1 : 3)
     const reads = bindings.mock.calls.slice(start).map(([d]) =>
       new Map([...d.entries].map((e) => [e.binding, (e.resource as GPUBufferBinding).buffer])))

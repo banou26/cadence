@@ -830,6 +830,27 @@ it.for([true, false])('keeps transfers valid for a page with packed packet suppo
   })
 })
 
+it('closes a display source that opens after the session retired, before priming it', async () => {
+  const blocked = Promise.withResolvers<void>()
+  const open = mock.begin.getMockImplementation()!
+  mock.begin.mockImplementationOnce(async (...args) => {
+    await blocked.promise
+    return open(...args)
+  })
+  const { handle, frames } = setup()
+  handle(clock(1, 0.2))
+  handle(fragment(0, 73))
+  await vi.waitFor(() => expect(mock.begin).toHaveBeenCalledOnce())
+  handle({ type: 'give-end', from: 0, to: 0 })
+  expect(mock.display).toHaveBeenCalledOnce()
+  blocked.resolve()
+  await nextTurn()
+  expect(mock.prime).not.toHaveBeenCalled()
+  expect(mock.close).toHaveBeenCalledOnce()
+  expect(mock.draw).not.toHaveBeenCalled()
+  expect(frames()).toEqual([])
+})
+
 it('retires a worker even during a blocked scan, transferring the original packets only once', async () => {
   const sent: Output[] = []
   let detached = false

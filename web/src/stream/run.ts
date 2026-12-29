@@ -415,6 +415,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         plan.claim = undefined
         const source = await painter.begin(s, shot, plan.pixels?.pictures, !!plan.piece)
         if (!source) return
+        if (closed) { source.close(); return }
         // A seek, resume or settings change exposes the original drawing even if this shot
         // was checked long ago. Prepare the textures before choosing the handoff picture.
         const partial = plan.partial?.epoch === epoch ? plan.partial : undefined

@@ -13988,3 +13988,19 @@ median of 419 ms on the GPU in eight alternating pairs. The 208 output
 readings and 83 proofs matched. Whole-scene elapsed time on the busy
 laptop was inconclusive. All three Mac browsers matched the separate
 calculation of 32768 transform words. A swapped input changed 16384.
+
+## Portable HEVC contexts and edges, 29 December 2026
+
+Skip a boundary filter with no possible change. Keep consecutive
+decisions using the same coefficient context in one local state.
+On five Main10 excerpts the decoder used 2.7% to 11.0% fewer cycles
+at the paired median on a pinned Ryzen AI 9 HX 370 core. Across two
+passes of seven complete excerpts (4774 pictures) the elapsed time
+of the packet reader fell from 87.29 to 85.40 seconds on a busy
+machine. Two passages of one excerpt took longer. Synthetic browser
+measurements ranged from level to 2% faster.
+
+Both builds matched the reference across 3595 pictures in 21 files.
+Another 65 starts and 100 seek ranges returned 523 matching pictures.
+All 152 damaged-input checks retained their outcomes and recovery.
+The decoder grew by 576 bytes, with identical builds on macOS and Linux.

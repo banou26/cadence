@@ -1490,7 +1490,12 @@ Each 16 by 16 group of the cut detector shares the four rows and columns
 around its luma. Sum the nine by nine neighbourhood in raster order. Use
 zero outside the image and count only samples inside it. For the layout
 thumbnail, round each sum of 25 codes to the nearest multiple of 6425
-in integers. Keep the two float32 divisions for the final layout cells.
+in integers. One group forms the 108 thumbnail codes of a layout cell.
+Sum them as integers, at most 27540. For a positive sum use the
+correctly rounded quotients by 9 then 12. Keep the original calculation
+at zero. A single division by 108 changes comparisons at 12 codes.
+The block scores and gradient ratios use the same correctly rounded
+square root as the motion search.
 
 Find the three strongest peaks of the correlation surface in sixteen
 disjoint groups. Merge triples by height, then lower pixel index, before

@@ -57,6 +57,11 @@ onBoth('the cut finder', (power) => {
     expect(result).toEqual({ different: 0, values: 25 * 65535 + 1, uncaptured: [] })
   })
 
+  it('keeps both divisions of each possible layout sum and its 12-code decision', async () => {
+    const result = await page.evaluate((adapter) => window.cuts.cutsLayout(adapter), power)
+    expect(result).toEqual({ values: 108 * 255 + 1, different: 0, decisions: 0, uncaptured: [] })
+  })
+
   it('finds the three highest peaks of drawn surfaces, at the edges and among equal heights too', async () => {
     const result = await page.evaluate(([adapter, seeds]) => window.cuts.cutsDrawn(adapter, seeds), [power, Array.from({ length: 24 }, (_, i) => i + 1)] as const)
     expect(result.uncaptured).toEqual([])
@@ -68,7 +73,7 @@ onBoth('the cut finder', (power) => {
     expect(result.equal).toBeGreaterThan(2)
   })
 
-  it('sqrtRn and div correctly rounded on 20,000 values (the AMD part\'s compiler splits fma)', async () => {
+  it('pinSqrt and div correctly rounded on 20,000 values (the AMD part\'s compiler splits fma)', async () => {
     const r = await call<{ off: { sqrt: number, div: number, div9: number }, uncaptured: string[] }>('cutsArith', power)
     writeResult(`cuts-arith-${power}.json`, r)
     expect(r.uncaptured).toEqual([])

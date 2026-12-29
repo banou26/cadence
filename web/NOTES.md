@@ -14263,3 +14263,17 @@ On the Radeon 890M, 55 paired trials with 14 dense tiles gave
 1.651 to 1.558 ms. On one 83-frame AVC scene the reversal step
 saved a paired median 6.79% over six pairs. All 208 readings matched.
 Total GPU time for the gate changed by under 1% on that scene.
+
+## Building the thumbnail and its layout together, 29 December 2026
+
+One group forms all 108 thumbnail values of a layout cell. Their sum
+fits in an integer. Use divOdd twice on positive sums and retain the
+original zero calculation, which gives a subnormal on the Radeon.
+All 27541 sums matched the control on each device. Changing to one
+division by 108 changed 2193 comparisons at twelve codes.
+
+This portion of cut detection saved 24.6% on the Radeon 890M and
+30.5% on the M6. Reusing the motion search's square root also reduced
+ordinary block scoring time by 7% to 11%, with a 4% cost on a flat
+input. Whole scans gave no clear difference, 48 of 95 live pairs and
+33 of 65 timed pairs faster. Hold the input upload policy fixed.

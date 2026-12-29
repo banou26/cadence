@@ -1,6 +1,6 @@
 // The cut finder's measurements (episode.cuts at 41e39a5, the tops of the peaks offered; analysis1 spec 2.1), each with the reference's roundings as
 // CUDA makes them: every product rounded alone (prod), sums in the order the kernel adds, divisions and square roots
-// correctly rounded (div, by a value no compiler can fold; sqrtRn), pools as avg_pool2d and adaptive_avg_pool2d add (rows outer, columns inner, then
+// correctly rounded (div, by a value no compiler can fold; pinSqrt), pools as avg_pool2d and adaptive_avg_pool2d add (rows outer, columns inner, then
 // one division by the count, or by the height and then the width). Frames live in slots of three buffers: the small
 // frame (3 x 270 x 480 values of 16 bits, two a word), the luma at 135 x 240 less its 9 x 9 mean, and per frame its
 // textured blocks and its layout cells. A slot is a frame's index in those buffers, given by the host.
@@ -51,49 +51,6 @@ struct Params {
 @group(0) @binding(12) var<storage, read_write> out: array<f32>;      // _two: BLOCKS; _cells: 144 colours, 48 weights
 
 const INFO: u32 = 624u;  // words of `info` a slot: 480 + 144
-
-// x against (q 2^t)^2, exactly, in 32 bit integer limbs (q < 2^26): -1 under, 0 equal, 1 over. A float comparison or a
-// fused residual is not exact on every card: the AMD part's compiler splits fma (measured: an ulp off on 16% of roots).
-fn againstSquare(x: f32, q: u32, t: i32) -> i32 {
-  let bits = bitcast<u32>(x);
-  let mx = (bits & 0x7fffffu) | 0x800000u;
-  let s = i32((bits >> 23u) & 0xffu) - 150 - 2 * t;
-  // q^2 = qh^2 2^26 + 2 qh ql 2^13 + ql^2 (13 bit halves) in two limbs
-  let qh = q >> 13u;
-  let ql = q & 0x1fffu;
-  let hh = qh * qh;
-  let mid = 2u * qh * ql;
-  let ll = ql * ql;
-  let lo1 = ll + ((mid & 0x7ffffu) << 13u);
-  let lo = lo1 + ((hh & 0x3fu) << 26u);
-  let hi = (hh >> 6u) + (mid >> 19u) + select(0u, 1u, lo1 < ll) + select(0u, 1u, lo < lo1);
-  // x = mx 2^s against q^2: s lies in 0 .. 40 for a root within a few ulps
-  var xh = 0u;
-  var xl = 0u;
-  if (s >= 32) { xh = mx << u32(s - 32); } else if (s > 0) { xh = mx >> u32(32 - s); xl = mx << u32(s); } else if (s == 0) { xl = mx; } else { return select(-1, 1, f32(mx) * exp2(f32(s)) > f32(q) * f32(q)); }
-  if (xh != hi) { return select(-1, 1, xh > hi); }
-  if (xl != lo) { return select(-1, 1, xl > lo); }
-  return 0;
-}
-
-// the square root rounded to nearest: the card's root moved by ulps while x lies past a midpoint between it and its
-// neighbour, the midpoints squared exactly (againstSquare); no tie can fall on a midpoint
-fn sqrtRn(x: f32) -> f32 {
-  let b = bitcast<u32>(x);
-  if (x <= 0.0 || ((b >> 23u) & 0xffu) == 0u) { return sqrt(max(x, 0.0)); }
-  var c = sqrt(x);
-  for (var k = 0; k < 6; k++) {
-    let cb = bitcast<u32>(c);
-    let e = i32((cb >> 23u) & 0xffu);
-    let m = (cb & 0x7fffffu) | 0x800000u;
-    // the midpoint above: (2m + 1) 2^(e - 151); below: (2m - 1) 2^(e - 151), or (4m - 1) 2^(e - 152) at a power of two
-    if (againstSquare(x, 2u * m + 1u, e - 151) > 0) { c = bitcast<f32>(cb + 1u); continue; }
-    let under = select(againstSquare(x, 2u * m - 1u, e - 151), againstSquare(x, 4u * m - 1u, e - 152), m == 0x800000u);
-    if (under < 0) { c = bitcast<f32>(cb - 1u); continue; }
-    break;
-  }
-  return c;
-}
 
 // a channel's 16 bit value in the small frame
 fn smallCode(slot: u32, ch: u32, y: u32, x: u32) -> u32 {
@@ -218,16 +175,11 @@ fn textured(@builtin(global_invocation_id) g: vec3u) {
   info[pr.slot * INFO + b] = select(0u, 1u, var2 > pr.flat2);
 }
 
-// _layout's first step: the 54 x 96 thumbnail of the small frame in 8 bit codes (adaptive_avg_pool2d: 25 values added,
-// divided by 5, then by 5; then by 257, rounded half to even)
-@compute @workgroup_size(16, 16)
-fn thumbCodes(@builtin(global_invocation_id) g: vec3u) {
-  if (g.x >= 96u || g.y >= 54u * 3u) { return; }
-  let ch = g.y / 54u;
-  let y = g.y % 54u;
+// Five by five small pixels give one 8-bit thumbnail code.
+fn thumbnail(ch: u32, xThumb: u32, y: u32) -> u32 {
   // Five consecutive codes straddle three packed words. The starting
   // column decides which of the two outside samples belongs to this cell.
-  let x = 5u * g.x;
+  let x = 5u * xThumb;
   var sum = 0u;
   for (var dy = 0u; dy < 5u; dy++) {
     let at = pr.slot * SMALL_WORDS + ((ch * SH + 5u * y + dy) * SW + x) / 2u;
@@ -239,24 +191,34 @@ fn thumbCodes(@builtin(global_invocation_id) g: vec3u) {
   }
   // An odd divisor leaves at least 1/12850 to a half code. Rounding the
   // three divisions by 5, 5 and 257 to float32 costs less than 0.00003.
-  thumb[LUMA + g.y * 96u + g.x] = wholeP((sum + 3212u) / 6425u, pr.zero);
+  let code = (sum + 3212u) / 6425u;
+  thumb[LUMA + (ch * 54u + y) * 96u + xThumb] = wholeP(code, pr.zero);
+  return code;
 }
 
-// _layout's cells: the thumbnail's codes pooled to 6 x 8 (108 added, divided by 9, then by 12), into the slot's info
-@compute @workgroup_size(64)
-fn layoutCells(@builtin(global_invocation_id) g: vec3u) {
-  let i = g.x;
-  if (i >= 144u) { return; }
+// A group covers one 12 by 9 cell. Its integer sum fits in 15 bits.
+// Keep both roundings of the final mean. Dividing by 108 can change a cut.
+var<workgroup> codes: array<u32, 32>;
+
+@compute @workgroup_size(32)
+fn layoutCells(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) lane: u32) {
+  let i = wg.x;
   let ch = i / 48u;
   let cy = (i % 48u) / 8u;
   let cx = i % 8u;
-  var s = 0.0;
-  for (var dy = 0u; dy < 9u; dy++) {
-    for (var dx = 0u; dx < 12u; dx++) {
-      s = s + thumb[LUMA + (ch * 54u + 9u * cy + dy) * 96u + 12u * cx + dx];
-    }
+  var sum = 0u;
+  for (var k = lane; k < 108u; k += 32u) { sum += thumbnail(ch, 12u * cx + k % 12u, 9u * cy + k / 12u); }
+  codes[lane] = sum;
+  workgroupBarrier();
+  if (lane == 0u) {
+    var total = 0u;
+    for (var k = 0u; k < 32u; k++) { total += codes[k]; }
+    let s = wholeP(total, pr.zero);
+    var code = divOdd(divOdd(s, 9u), 12u);
+    // Preserve the original zero value, subnormal on some cards.
+    if (total == 0u) { code = div(div(pr.zero, 9.0 + pr.zero), 12.0 + pr.zero); }
+    info[pr.slot * INFO + BLOCKS + i] = bitcast<u32>(code);
   }
-  info[pr.slot * INFO + BLOCKS + i] = bitcast<u32>(div(div(s, 9.0 + pr.zero), 12.0 + pr.zero));
 }
 
 // _cells under a scene (the scene comes in `input`, one word a block): per cell of 45 x 60 small pixels the masked
@@ -503,7 +465,7 @@ fn blockScores(@builtin(global_invocation_id) g: vec3u) {
   let mb = sb * 0.015625;
   let va = max(saa * 0.015625 - prod(ma, ma, z), 0.0);
   let vb = max(sbb * 0.015625 - prod(mb, mb, z), 0.0);
-  let score = div(sab * 0.015625 - prod(ma, mb, z), max(sqrtRn(prod(va, vb, z)), 1e-12));
+  let score = div(sab * 0.015625 - prod(ma, mb, z), max(pinSqrt(prod(va, vb, z), z), 1e-12));
   scores[(pr.out * MOST + s) * BLOCKS + b] = score;
   if (score >= pr.least) { atomicOr(&okBits[(pr.out * MOST + s) * 15u + b / 32u], 1u << (b % 32u)); }
 }
@@ -535,7 +497,7 @@ fn two(@builtin(global_invocation_id) g: vec3u) {
   let c = sxy * 0.015625;
   let m = (a + bb) * 0.5;
   let h = (a - bb) * 0.5;
-  let root = sqrtRn(prod(h, h, z) + prod(c, c, z));
+  let root = pinSqrt(prod(h, h, z) + prod(c, c, z), z);
   out[pr.out * BLOCKS + b] = div(m - root, max(m + root, 1e-12));
 }
 

@@ -64,7 +64,7 @@ export const cutsOn = async (g: Gpu, debug = false, source?: 'planes') => {
   const { device } = g
   const code = arithmetic + '\n' + smallWgsl
   const rgbaEntries = ['smallFull', 'smallRgba'] as const
-  const names = [...(source ? [] : rgbaEntries), 'lumaHalf', 'highpass', 'textured', 'thumbCodes', 'layoutCells', 'cells', 'partialPeaks', 'peaks', 'blockScores', 'two', 'zoomed'] as const
+  const names = [...(source ? [] : rgbaEntries), 'lumaHalf', 'highpass', 'textured', 'layoutCells', 'cells', 'partialPeaks', 'peaks', 'blockScores', 'two', 'zoomed'] as const
   const small = Object.fromEntries(names.map((n) => [n, pipeline(device, `cuts ${n}`, code, {}, n)])) as Record<typeof names[number], Promise<GPUComputePipeline>>
   const fft = (entry: string, n: number) => fftPipe(device, entry, n, 'cuts ')
   const { pipes, ff } = await allOf({
@@ -134,8 +134,8 @@ export const cutsOn = async (g: Gpu, debug = false, source?: 'planes') => {
   }
   // the bindings each entry point reads (a layout made by the compiler holds those alone)
   const USES: Record<typeof names[number], number[]> = {
-    smallFull: [1, 4], smallRgba: [1, 4, 5], lumaHalf: [1, 6], highpass: [2, 6], textured: [2, 3], thumbCodes: [1, 6],
-    layoutCells: [3, 6], cells: [1, 4, 12], partialPeaks: [7, 8], peaks: [7, 8], blockScores: [2, 8, 9, 10], two: [2, 12], zoomed: [2, 11],
+    smallFull: [1, 4], smallRgba: [1, 4, 5], lumaHalf: [1, 6], highpass: [2, 6], textured: [2, 3],
+    layoutCells: [1, 3, 6], cells: [1, 4, 12], partialPeaks: [7, 8], peaks: [7, 8], blockScores: [2, 8, 9, 10], two: [2, 12], zoomed: [2, 11],
   }
   const entryOf = new Map<GPUComputePipeline, typeof names[number]>(names.map((n) => [pipes[n], n]))
   const resources = (pipe: GPUComputePipeline, p: GPUBuffer, places?: GPUBuffer, pixels?: GPUBuffer) => {
@@ -313,10 +313,7 @@ export const cutsOn = async (g: Gpu, debug = false, source?: 'planes') => {
         run(pass, pipes.highpass, p, LW / 16, Math.ceil(LH / 16))
       }
       run(pass, pipes.textured, p, Math.ceil(BLOCKS / 64))
-      if (input.kind !== 'luma') {
-        run(pass, pipes.thumbCodes, p, 96 / 16, Math.ceil(3 * 54 / 16))
-        run(pass, pipes.layoutCells, p, 3)
-      }
+      if (input.kind !== 'luma') run(pass, pipes.layoutCells, p, 3 * 6 * 8)
       forward(pass, s)
       if (before !== undefined) measure(pass, before, s, 0)
     }, reads)

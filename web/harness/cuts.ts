@@ -299,7 +299,7 @@ const cutsBeside = async (plan: Plan & { reps?: number, ways?: ('none' | 'serial
   }
 }
 
-// per pair (a, b) of `input` (float32 bits), sqrtRn(a), div(a, b), and div(a, 9) as the pools divide (the literal made a
+// per pair (a, b) of `input` (float32 bits), pinSqrt(a), div(a, b), and div(a, 9) as the pools divide (the literal made a
 // value the compiler cannot fold), into `scores`
 const ARITH = `
 @compute @workgroup_size(64)
@@ -308,12 +308,12 @@ fn arith(@builtin(global_invocation_id) g: vec3u) {
   if (2u * i >= arrayLength(&input)) { return; }
   let a = bitcast<f32>(input[2u * i]);
   let b = bitcast<f32>(input[2u * i + 1u]);
-  scores[3u * i] = sqrtRn(a);
+  scores[3u * i] = pinSqrt(a, pr.zero);
   scores[3u * i + 1u] = div(a, b);
   scores[3u * i + 2u] = div(a, 9.0 + pr.zero);
 }`
 
-/** the card's sqrtRn and div against the host's correctly rounded ones, on random float32 values */
+/** the card's pinSqrt and div against the host's correctly rounded ones, on random float32 values */
 const cutsArith = async (power: Power, count = 20000) => {
   const g = await gpu(power), { device } = g
   const pipe = await pipeline(device, 'cuts arith', [arithmetic, smallWgsl, ARITH].join('\n'), {}, 'arith')
@@ -443,6 +443,45 @@ const cutsThumb = async (power: Power) => {
   }
 }
 
+/** Every attainable layout sum, including both sides of the 12-code comparison. */
+const cutsLayout = async (power: Power) => {
+  const g = await gpu(power)
+  const on = await cutsOn(g)
+  const small = new Uint16Array(SM / 2)
+  const limit = 108 * 255
+  const cells = new Float32Array(limit + 1)
+  const f = Math.fround
+  const want = (sum: number) => f(f(sum / 9) / 12)
+  let different = 0, decisions = 0
+  try {
+    for (let first = 0; first <= limit; first += 144) {
+      for (let i = 0; i < 144; i++) {
+        const sum = Math.min(limit, first + i)
+        const low = Math.floor(sum / 108) * 257
+        const at = Math.floor(i / 8) * 45 * 480 + i % 8 * 60
+        for (let r = 0; r < 45; r++) {
+          const start = at + r * 480
+          const high = Math.min(12, Math.max(0, sum % 108 - Math.floor(r / 5) * 12)) * 5
+          small.fill(low + 257, start, start + high)
+          small.fill(low, start + high, start + 60)
+        }
+      }
+      on.give({ kind: 'small', data: small })
+      await on.ops.frame(0)
+      cells.set(on.peek.cells(0).subarray(0, cells.length - first), first)
+      on.forget()
+    }
+    for (let i = 0; i <= limit; i++) {
+      if (i === 0 ? !(Math.abs(cells[i]!) < 2 ** -126) : cells[i] !== want(i)) different++
+      const j = i + 108 * REF.CODES
+      if (j <= limit && (f(cells[j]! - cells[i]!) <= REF.CODES) !== (f(want(j) - want(i)) <= REF.CODES)) decisions++
+    }
+    return { values: cells.length, different, decisions, uncaptured: g.uncaptured }
+  } finally {
+    on.destroy()
+  }
+}
+
 /** The peaks kernel on drawn surfaces of few heights, so that many points of a window are equal, against the rule made
  * here: the points no point of their 5 x 5 inside the map exceeds, the three highest, of equal heights the first; then
  * the higher first, of equal heights the last, those within FAR, and the points of each one's wrapped 5 x 5 at TOP of it. */
@@ -497,7 +536,7 @@ const cutsOffer = async (power: Power, surfaces: { fill: number, points: [number
   return { power, info: g.info, out, uncaptured: g.uncaptured }
 }
 
-const entries = { cutsArith, cutsLuma, cutsSmall, cutsThumb, cutsDrawn, cutsOffer, cutsBeside, cutsGolden, cutsUnits, cutsStored }
+const entries = { cutsArith, cutsLuma, cutsSmall, cutsThumb, cutsLayout, cutsDrawn, cutsOffer, cutsBeside, cutsGolden, cutsUnits, cutsStored }
 
 declare global {
   interface Window {

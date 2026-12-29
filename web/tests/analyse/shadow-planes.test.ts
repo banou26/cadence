@@ -9,6 +9,7 @@ import { AUTO_CARRY } from '../../src/gate/holds.ts'
 import { SAMPLE } from '../../src/gate/order.ts'
 import { H, W } from '../../src/host.ts'
 import * as stages from '../../src/stages.ts'
+import * as completion from '../../src/completion.ts'
 import { planeWindow } from '../../src/stream/planes.ts'
 import { recorder } from '../render/recorder.ts'
 
@@ -54,11 +55,21 @@ type Bounds = {
   weak?: number, reuse?: boolean, aligned?: number[], filtered?: boolean, graphic?: number, lasting?: number, zone?: Uint32Array, count?: number,
   size?: readonly [number, number], gate?: boolean, behind?: boolean,
   wanted?: () => boolean,
+  expanded?: () => void,
+  drained?: () => void,
+  timed?: (uploads: number) => void,
+  playing?: () => boolean,
+  display?: () => Promise<void> | undefined,
 }
 
 const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 'defer' | 'still' | 'noise' | 'grid' | 'conflict' | 'force' = 'pass', extra = 0, o: Bounds = {}) => {
   const count = o.count ?? 40, base = 101
-  const r = recorder()
+  const r = recorder({ timestamps: !!o.timed })
+  const complete = r.device.queue.onSubmittedWorkDone
+  r.device.queue.onSubmittedWorkDone = () => {
+    o.drained?.()
+    return complete()
+  }
   Object.assign(r.device, { limits: { maxBufferSize: 1 << 26 } })
   const frames = planeWindow(4, 4 * (count - prefix))
   const stored = Array.from({ length: count }, (_, n) => new Uint8Array(4).fill(n))
@@ -111,6 +122,7 @@ const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 
     filtered.delete(target)
     uploads.set(target, data)
     converted.push(data)
+    o.expanded?.()
   })
   mock.foreground = o.filtered ? (data, target) => {
     mock.convert(data, target)
@@ -122,6 +134,7 @@ const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 
   const noiseFrames = new Set<number>()
   const noiseBuffers = new Set<number>()
   const check = (frame: (n: number) => GPUBuffer, indices: number[], offsets: number[]) => {
+    if (o.timed) o.timed(mock.order.mock.lastCall![2].takeUploads())
     const needed = new Set(indices.flatMap((n) => offsets.map((d) => n + d)))
     const kinds = new Set<boolean>()
     const buffers = [...needed].map((n) => {
@@ -182,7 +195,8 @@ const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 
       return [end === 'still' ? 0 : 3000]
     },
   })
-  const shadow = await shadowOn(r.g, frames.source(feed, base, base, base + count - 1), () => { waits++; return undefined }, {
+  const shadow = await shadowOn(r.g, frames.source(feed, base, base, base + count - 1), () => { waits++; return o.display?.() }, {
+    playing: o.playing,
     local: o.local ?? true, native: true, spare, ...((conflict || end === 'defer' || end === 'still') && { independentLimit: () => end === 'force' ? 1 : undefined }),
     ...(o.limit && { independentLimit: o.limit }),
   })
@@ -274,6 +288,76 @@ it('handles a queued seek before recording the next cached colour sample', async
     record.mockRestore()
     luma.mockRestore()
   }
+})
+
+it.for([false, true])('bounds the colour uploads before each check, including when retaining resized planes (%s)', async (resize) => {
+  const pending: number[] = []
+  let sent = 0, retained = 0
+  const count = () => { sent++ }
+  if (resize) mock.retain = (data) => {
+    const copy = data.slice()
+    retained++
+    count()
+    return { convert: (target) => mock.convert(copy, target), destroy() {} }
+  }
+  const turn = vi.spyOn(completion, 'nextTask')
+  try {
+    const { result, uploads } = await run(2, resize ? 34 : 0, 'defer', 0, {
+      filtered: !resize, playing: () => false, expanded: count,
+      drained: () => { if (sent) pending.push(sent); sent = 0 },
+    })
+    expect(result.stage).toBe('layers')
+    if (resize) expect(retained).toBeGreaterThan(8)
+    expect(uploads.length).toBeGreaterThan(32)
+    expect(sent).toBe(0)
+    expect(Math.max(...pending)).toBe(8)
+    expect(pending.reduce((a, b) => a + b, 0)).toBe(uploads.length + retained)
+    expect(turn).not.toHaveBeenCalled()
+  } finally {
+    mock.retain = undefined
+    turn.mockRestore()
+  }
+})
+
+it('shares the last eight colour uploads with timed evidence and counts only new pictures', async () => {
+  let sent = 0, waits = 0
+  const charged: number[] = []
+  const { result, uploads } = await run(2, 0, 'defer', 0, {
+    playing: () => false,
+    expanded: () => { sent++ },
+    drained: () => { expect(sent).toBe(8); sent = 0; waits++ },
+    timed: (n) => {
+      expect(n).toBe(sent)
+      expect(n).toBeLessThanOrEqual(8)
+      charged.push(n)
+      sent = 0
+    },
+  })
+  expect(result.stage).toBe('layers')
+  expect(charged[0]).toBe(8)
+  expect(charged.length).toBeGreaterThan(3)
+  expect(waits * 8 + charged.reduce((x, y) => x + y, 0)).toBe(uploads.length)
+  expect(sent).toBe(0)
+})
+
+it('gives playback a turn while expanding colour and stops when a draw retires the shot', async () => {
+  let now = 0, draw = false, wanted = true, waits = 0
+  using _clock = vi.spyOn(performance, 'now').mockImplementation(() => now)
+  using turn = vi.spyOn(completion, 'nextTask').mockImplementation(async () => { draw = true })
+  const { result, uploads, readings } = await run(2, 0, 'defer', 0, {
+    playing: () => true, wanted: () => wanted,
+    expanded: () => { now++ },
+    display: () => {
+      if (!draw) return
+      draw = false
+      return Promise.resolve().then(() => { waits++; wanted = false })
+    },
+  })
+  expect(result.stage).toBe('left')
+  expect(turn).toHaveBeenCalledOnce()
+  expect(waits).toBe(1)
+  expect(uploads).toHaveLength(2)
+  expect(readings).toEqual([])
 })
 
 it('reuses the same targets for the next section without skipping any conversions', async () => {

@@ -14558,3 +14558,29 @@ the sampled colours, grey fallback, empty answers and surface bytes
 agreed on eight grids including odd dimensions. With a mock mapped
 buffer, copying the display grid took 27.62 microseconds in place
 of 207.31. This excludes the GPU and the video frame copy.
+
+## Making room for display during the colour checks, 29 December 2026
+
+A single colour check can ask for eight disjoint pairs. Expanding each
+neighbour while building the passes, and its centre while encoding
+them, left the uploads out of the count of submissions. Expand missing
+pictures first, at most eight at a time. With timestamps the final
+uploads take slots out of the first group. A replay of 31 timed
+submissions with eight uploads now waits after 8, 16 and 7 of the
+measured submissions. Without uploads it waits after 16 and 15.
+
+On the M6, Chromium 159, request a picture through the painter on
+a separate device at the start of each of four colour checks in
+an 83-frame shot. In eight pairs, median time to transfer the
+bitmap to the canvas fell from 7.00 to 4.95 ms, the 95th percentile
+from 14.90 to 9.20 ms. Both delivered all 32 requests in 16.67 ms.
+The foreground check improved most (14.25 to 4.50 ms). Two checks
+regressed, the later motion check from 3.45 to 5.30 ms and the
+graphic check from 3.55 to 4.05 ms. The longest queue before a
+wait fell from 20 to 16 submissions. Each run gave the same 208
+readings and held no outputs. This measures delivery, before refresh.
+
+Waiting for every upload group added a median 10.45 ms to the
+colour stage in 12 pairs of three complete shots. Sharing the last
+wait gave a median saving of 4.45 ms in a second run of 18 pairs
+against the original. Overall time went both ways in both runs.

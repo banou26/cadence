@@ -16,6 +16,7 @@ import { mapAsync, onSubmittedWorkDone } from '@banou/ponyfill/webgpu'
 import { allOf, bind, eachOf, pipeline, storage, uniform } from '../device.ts'
 import { f32, H, unnormalized, W } from '../host.ts'
 import { GAIN, repairMatrix, scale16Of, UNIT } from '../source/host.ts'
+import { SERIES } from '../link/measure.ts'
 import { axisOf, IDENTITY, isTranslation, mul, normalized, taps } from '../record/track.ts'
 import arithmetic from '../wgsl/arithmetic.wgsl?raw'
 import colourBuffer from '../wgsl/colour-buffer.wgsl?raw'
@@ -184,6 +185,8 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
   tab?: boolean, pace?: Pace, perRow?: Record<string, number>, packer?: Packer, hostNoise?: boolean, hostGrid?: boolean, readGrids?: boolean
   /** For live playback, also test stationary detail that repeats at the exact camera step. */
   periodic?: 'plain' | 'filtered'
+  /** Consume the number of preceding conversions sharing this call's first timestamp read. */
+  takeUploads?: () => number
 } = {}) => {
   const { device } = g
   const pipes = await orderPipes(device, opt.tab ? undefined : scale16Of(table))
@@ -308,12 +311,13 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
       }
     }
     let at: At = { unit: 0, y0: 0 }
+    let uploads = query ? opt.takeUploads?.() ?? 0 : 0
     let rode: ArrayBuffer | undefined
     while (at.unit < units.length) {
       // a card without timestamps never packs: its measure is the wall of a submit, which a pack would blur
       const room = query ? packer.room() : 0
       const submits = [nextSubmit(units, stats.perRow, at, room, packer.units)]
-      while (query && !submits.at(-1)!.last) {
+      while (query && uploads + submits.length < SERIES && !submits.at(-1)!.last) {
         const s = nextSubmit(units, stats.perRow, submits.at(-1)!.next, room, packer.units)
         if (!packer.flight.fits(submits, s)) break
         submits.push(s)
@@ -321,6 +325,7 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
       const { next, last } = submits.at(-1)!
       at = next
       rode = await send(submits, !!query && last)
+      uploads = 0
     }
     if (!total) return new ArrayBuffer(0)
     stats.reads++

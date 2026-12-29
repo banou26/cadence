@@ -2165,6 +2165,15 @@ missing pictures of the next batch on the same queue. Write each picture
 in full before its first read. Release unused buffers and empty the
 ordinary shot's pool on completion, refusal or interruption.
 
+Expand each batch's missing colours before encoding any timed checks.
+Wait after at most eight conversions, including when keeping resized
+planes. While playing, give the worker a turn after a picture when
+2 ms have elapsed and serve any pending draw. Check the shot again
+after waits. The last conversions can share the first timestamp read
+of the batch. Count each one against the 16 submissions until then.
+Without timestamps wait for every conversion batch before timing
+the checks by the wall clock.
+
 Consecutive sections of a long shot in one scan can reuse the storage of
 released targets. Keep at most one window of float32 luma (168 frames)
 and one batch of expanded colour (24 frames). The next use writes every

@@ -19,7 +19,8 @@ import type { Shot } from '../record/index.ts'
 import type { Chain } from '../link/chains.ts'
 import type { TrackPair } from '../link/solve.ts'
 
-import { mapAsync } from '@banou/ponyfill/webgpu'
+import { mapAsync, onSubmittedWorkDone } from '@banou/ponyfill/webgpu'
+import { nextTask } from '../completion.ts'
 import { bind, caught, pipeline, storage, uniform } from '../device.ts'
 import { H, IDENTITY, LONGEST as SCOUT_LONGEST, MOST_MOVING, MOST_TRACKS, W } from '../host.ts'
 import { cardOn, matrixWords } from '../link/card.ts'
@@ -46,6 +47,7 @@ import luma32Wgsl from '../wgsl/luma32.wgsl?raw'
 
 const CELLS = 32400
 const CHUNK = 24
+const COLOUR_UPLOADS = 8
 /** The raw grids and settled regions share this allowance. Read overflow in pieces no larger than this. */
 const CELL_BYTES = 64 * 1024 * 1024
 
@@ -724,6 +726,25 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
       let digests: Map<number, string> | undefined
       const planes = (await source()).planes
       if (local && !planes) return out('unreadable', 'native colour is unavailable', { tracks: briefs })
+      // A conversion submits immediately. Do not hide it among the timed passes of the colour checks.
+      let pending = 0, since = performance.now()
+      const drain = async () => {
+        if (pending) {
+          await onSubmittedWorkDone(device.queue)
+          pending = 0
+          await held()
+        }
+        since = performance.now()
+      }
+      const uploaded = async (retained = false) => {
+        pending++
+        if (retained && pending === COLOUR_UPLOADS) await drain()
+        else if (options.playing?.() && performance.now() - since >= 2) {
+          await nextTask()
+          await held()
+          since = performance.now()
+        }
+      }
       const targets = options.spare?.colour ?? []
       const drop = (keep?: ReadonlySet<number>) => {
         for (const [q, buffer] of bytes) if (!keep?.has(q)) {
@@ -761,6 +782,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
               const prior = raw.get(f)
               raw.set(f, saved)
               if (prior && !(prior instanceof Uint8Array)) prior.destroy()
+              if (!(saved instanceof Uint8Array)) await uploaded(true)
               if (tapOn()) {
                 // Cached pictures can all arrive in one task. Let queued playback messages run between fingerprints.
                 (digests ??= new Map()).set(f, h64(data))
@@ -770,6 +792,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
             }, t)
             if (got.verdict !== 'frames') { ok3 = false; break }
           }
+          await drain()
           t.wall = performance.now() - t0
           took(t)
         } else {
@@ -796,20 +819,33 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
         // A disputed camera move must still face the full-detail stationary check.
         const smooth = live && aligned && still && directlyAligned(still.apart, aligned) && planes?.foreground
         const periodic = live ? (smooth ? 'filtered' : 'plain') : undefined
-        const o = await orderOn(g, planes ? units16() : tabTable(repairOf(kind!)), { tab: !planes, pace, perRow, packer, periodic })
+        const takeUploads = () => {
+          const n = pending
+          pending = 0
+          return n
+        }
+        const o = await orderOn(g, planes ? units16() : tabTable(repairOf(kind!)), { tab: !planes, pace, perRow, packer, periodic, takeUploads })
         try {
           let convert = smooth || planes?.convert
-          const frame = (q: number) => {
-            if (convert && !bytes.has(q)) {
+          const frame = (q: number) => bytes.get(q)!
+          const expand = async (required: ReadonlySet<number>) => {
+            await held()
+            if (!convert) return
+            since = performance.now()
+            for (const q of required) {
+              if (bytes.has(q)) continue
+              if (pending === COLOUR_UPLOADS) await drain()
               const target = targets.pop() ?? storage(device, W * H * 8)
               bytes.set(q, target)
               const saved = raw.get(q)!
               if (saved instanceof Uint8Array) convert(saved, target)
               else saved.convert(target)
+              await uploaded()
             }
-            return bytes.get(q)!
+            if (!g.timestamps) await drain()
           }
           const pairs = new Set(plan.pairs.flatMap((n) => [n, n + 1]))
+          await expand(pairs)
           const { noise: sampled, shares, fronts } = await sharesOf(checked, plan, o, frame, (picks) => {
             if (planes) {
               const keep = new Set(picks.flatMap((n) => [n - 1, n, n + 1]))
@@ -819,6 +855,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
                 if (bytes.has(q)) keep.add(q)
               }
               drop(keep)
+              return expand(keep)
             }
             return held()
           })
@@ -828,7 +865,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
           if (smooth) {
             drop()
             convert = planes.convert
-            await held()
+            await expand(pairs)
             noise = await o.noise(frame, plan.pairs, plan.pairs.map((n) => stepOf(checked[plan.most]!, n)))
           }
           // Enlarged to twice its size or more, a faint line is too soft for the check of still graphics below, and a single
@@ -858,7 +895,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
           }
           if (local) {
             drop(pairs)
-            await held()
+            await expand(pairs)
             const stationary = tracks[plan.most]!.model === 'identity' ? noise.tau : undefined
             const motion = await colourMotion(o, frame, plan.pairs, stationary)
             longestGpu = Math.max(longestGpu, o.stats.longestGpu)
@@ -866,8 +903,9 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
           }
           // A graphic over the picture is kept in place.
           const seen = await o.graphic(frame, looks, (n, m) => stepBetween((q) => matrixOf(tracks[lead]!, q), n, m), (batch) => {
-            drop(new Set(batch.flat()))
-            return held()
+            const keep = new Set(batch.flat())
+            drop(keep)
+            return expand(keep)
           })
           longestGpu = Math.max(longestGpu, o.stats.longestGpu)
           const zone = isGraphic(seen) ? seen.zone : undefined

@@ -291,7 +291,7 @@ const named = (calls: string[]) => {
  * each shot its own, as the harness's golden cases run): tau's
  * eight pairs (one step a zoom), then the fronts of `tracks` other tracks of three sampled frames each (the second a
  * zoom). A line `# shot k` before each. */
-const run = async (card: { scale: number, timestamps: boolean, gap?: number, step?: number }, shots: number[], packer: Packer | false = packerFor()) => {
+const run = async (card: { scale: number, timestamps: boolean, gap?: number, step?: number }, shots: number[], packer: Packer | false = packerFor(), takeUploads?: () => number) => {
   const r = recorder({ rate: rateOf(card.scale), timestamps: card.timestamps, gap: card.gap, step: card.step })
   const create = r.device.createBuffer
   r.device.createBuffer = (d) => {
@@ -312,7 +312,7 @@ const run = async (card: { scale: number, timestamps: boolean, gap?: number, ste
   const stats: Awaited<ReturnType<typeof orderOn>>['stats'][] = []
   for (const [k, others] of shots.entries()) {
     r.calls.push(`# shot ${k}`)
-    const o = await orderOn(r.g, table, { tab: true, pace, perRow, hostNoise: true, hostGrid: true, ...(packer && { packer }) })
+    const o = await orderOn(r.g, table, { tab: true, pace, perRow, hostNoise: true, hostGrid: true, takeUploads, ...(packer && { packer }) })
     const pairs = [1, 4, 7, 10, 13, 16, 19, 22]
     await o.noise(frame, pairs, pairs.map((n) => (n === 13 ? zoom(1.01) : t(0.25 + n / 100, -0.5))))
     for (let i = 0; i < others; i++) {
@@ -504,6 +504,18 @@ describe('waits shared on a card that takes every band alone', () => {
     // the first unit of each kind: 64 rows, then the rest
     expect(cold).toEqual([1, 1, 1, 1, 1, 1, 1, 16, 11])
     expect(warm).toEqual([16, 15])
+  })
+
+  it('charges pending colour uploads only until the first timestamp read', async () => {
+    const slow = packerFor()
+    slow.room = () => 0
+    const uploads = vi.fn().mockReturnValueOnce(0).mockReturnValueOnce(8).mockReturnValueOnce(3).mockReturnValue(0)
+    const { calls } = await run({ scale: 3, timestamps: true }, [0, 0, 0, 0], slow, uploads)
+    const [, eight, three, none] = shotsOf(calls).map(waits)
+    expect(eight).toEqual([8, 16, 7])
+    expect(three).toEqual([13, 16, 2])
+    expect(none).toEqual([16, 15])
+    expect(uploads).toHaveBeenCalledTimes(4)
   })
 
   it('learns each band\'s time from its own stamps and tells the packer the first of a series', async () => {

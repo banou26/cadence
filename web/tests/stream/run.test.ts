@@ -2211,8 +2211,15 @@ const missedShots = (o: { count?: number, complete?: boolean, piece?: boolean, c
     return moved(first, last)
   })
   const ready = vi.fn((_first: number, _last: number) => false)
+  const released = vi.fn()
   mock.open.mockImplementationOnce(async (_g: unknown, _s: Window, hooks: { decision: (d: Decision) => void }) => ({
-    destroy: mock.release, pause: mock.pause, lead: mock.lead, trimSpare: mock.trimSpare, again, ready,
+    destroy: mock.release, pause: mock.pause, lead: mock.lead, trimSpare: mock.trimSpare, ready,
+    again: async (a: number, b: number, links?: Links, receive?: (d: Decision) => void) => {
+      const d = await again(a, b, links)
+      if (d) receive?.(d)
+      released()
+      return d
+    },
     scan: async (g: Group, _prepared: unknown, end: number) => {
       order.push(`scan ${g.first}`)
       for (let first = g.first; first <= end; first += 24) {
@@ -2229,8 +2236,24 @@ const missedShots = (o: { count?: number, complete?: boolean, piece?: boolean, c
   if (complete) handle({ type: 'end' })
   // Which shots were asked for, without what a closer look is given.
   const asked = () => again.mock.calls.map(([first, last]) => [first, last])
-  return { again, asked, ready, moved, order, handle, sent, latest }
+  return { again, asked, ready, moved, order, handle, sent, latest, released }
 }
+
+it('claims a selected second look before releasing the temporary pictures and returns them on hiding', async () => {
+  const { again, ready, moved, handle, latest, released } = missedShots()
+  await vi.waitFor(() => expect(latest()?.decisions).toHaveLength(4))
+  const release = vi.fn()
+  const take = vi.fn(() => ({ release, pictures: vi.fn() }))
+  again.mockImplementationOnce(async (a, b) => ({ ...moved(a, b), take }))
+  ready.mockImplementation((a) => a === 24)
+  handle(pausedAt(2, 1))
+  await vi.waitFor(() => expect(released).toHaveBeenCalledOnce())
+  expect(take).toHaveBeenCalledOnce()
+  expect(take.mock.invocationCallOrder[0]).toBeLessThan(released.mock.invocationCallOrder[0]!)
+  expect(release).not.toHaveBeenCalled()
+  handle({ ...pausedAt(3, 1), background: true })
+  await vi.waitFor(() => expect(release).toHaveBeenCalledOnce())
+})
 
 it('judges shots that came too late once the video is paused, the nearest first and each once a pause', async () => {
   const { again, asked, ready, moved, order, handle, sent, latest } = missedShots()
@@ -2405,7 +2428,7 @@ it('names all that it left out where no shot had an answer before', async () => 
 })
 
 /** Decoders in the background that finish a group at once, and a scan that reads each group from them alone. */
-const inBackground = (then: (g: Group, decision: (d: Decision) => void) => Promise<void> | void) => {
+const inBackground = (then: (g: Group, decision: (d: Decision) => void) => Promise<void> | void, again?: () => Promise<void>) => {
   mock.codec = 'hvc1.2.4.L120.B0'
   const workers: { posted: Command[], terminate: ReturnType<typeof vi.fn> }[] = []
   const spawn = () => {
@@ -2419,7 +2442,7 @@ const inBackground = (then: (g: Group, decision: (d: Decision) => void) => Promi
   }
   const loans = { lend: vi.fn(() => [new Uint8Array(3)]), lost: vi.fn() }
   mock.open.mockImplementationOnce(async (_g: unknown, _s: Window, hooks: { decision: (d: Decision) => void }) => ({
-    destroy: mock.release, pause: mock.pause, lead: mock.lead, trimSpare: mock.trimSpare, loans, ready: () => false,
+    destroy: mock.release, pause: mock.pause, lead: mock.lead, trimSpare: mock.trimSpare, loans, ready: () => !!again, again,
     scan: async (g: Group, prepared: NonNullable<Feed['planes']>) => {
       const r = prepared({ config: { codec: '' }, units: [], data: async () => new Uint8Array() }, {})
       await r.range(0, g.last - g.first, async () => {})
@@ -2436,6 +2459,24 @@ const decoderCases = [
   { threads: 5, count: 1, groups: [0, 24, 48, 72], beforeSkip: [0] },
   { threads: 6, count: 2, groups: [0, 48, 24, 72], beforeSkip: [0, 24] },
 ]
+
+it.for(decoderCases.flatMap((c) => ['paused', 'complete', 'playing', 'busy'].map((when) => ({ ...c, when }))))(
+  'recovers idle decoder loans before a second look ($when, $threads threads)',
+  async ({ threads, count, when }) => {
+    vi.stubGlobal('navigator', { hardwareConcurrency: threads })
+    const lost: number[] = []
+    const { handle, loans } = inBackground((g, decision) => {
+      if (g.first === (when === 'busy' ? 0 : 72)) {
+        decision({ first: g.first, last: g.last, reason: 'already playing', late: true })
+      }
+    }, async () => { lost.push(loans.lost.mock.calls.length) })
+    handle(when === 'playing' ? clock(1, 0) : pausedAt(1, 0))
+    handle(fragment(0, when === 'complete' ? 96 : 97))
+    if (when === 'complete') handle({ type: 'end' })
+    await vi.waitFor(() => expect(lost).toHaveLength(1))
+    expect(lost).toEqual([when === 'complete' || when === 'paused' ? count : 0])
+  },
+)
 
 it.for(decoderCases.flatMap((c) => ['in a pause', 'at the end of the video'].map((when) => ({ ...c, when }))))(
   'lets the decoders in the background borrow scan buffers and closes idle ones $when ($threads threads)',

@@ -2538,6 +2538,14 @@ This includes timing of the pair search when no spare room is available.
 Its diagnostics hash the freshly verified planes separately from the
 ongoing scan. The plane hashes follow presentation order on both paths.
 
+When a second search is about to start after the last available
+group, release idle portable decoders first if playback is paused or
+the input is complete. Leave any active decoders alone. For a complete
+portable shot inside the display lead, the display can take the second
+search's verified pictures synchronously before their release. Require
+the same two scan batches in reserve as for a normal display claim.
+An unclaimed, incomplete or outdated set releases all its slots.
+
 Each background decode receives one transferable copy of the compressed
 bytes in its job. Preserve packet order, key flags and the exact visible
 range of each packet, including any leading pictures. The original packets

@@ -153,8 +153,9 @@ const track: VideoTrack = { id: 1, timescale: 90_000, config: { codec: 'avc1.640
 const group = (start: number, length: number) =>
   Array.from({ length }, (_, i) => ({ time: (start + i) / 24, key: i === 0, data: Uint8Array.of(i) }))
 
-const setup = async (from = 0, receive?: (d: Decision) => void, rate = 1, simd = false) => {
+const setup = async (from = 0, receive?: (d: Decision) => void, rate = 1, simd = false, portable = false) => {
   const s = windowOf(track, from)
+  if (portable) s.planes = state.reader
   const decisions: Decision[] = []
   const reader = await measureOn({} as Gpu, s, {
     simd, active: () => state.active, yield: () => undefined, decision: (d) => { decisions.push(d); receive?.(d) },
@@ -536,8 +537,8 @@ describe('a fresh analysis of the player’s stream', () => {
 
   describe('gives a shot that was left for lack of time another chance', () => {
     // The second shot is left because playback is already inside it. The scan has gone on into the third.
-    const left = async () => {
-      const made = await setup(0, (d) => { if (d.first === 0) state.now = 1.2 })
+    const left = async (portable = false) => {
+      const made = await setup(0, (d) => { if (d.first === 0) state.now = 1.2 }, 1, false, portable)
       state.now = -1
       state.cuts = new Set([24, 72])
       append(made.s, [...group(0, 24), ...group(24, 48), ...group(72, 24), ...group(96, 24)])
@@ -604,6 +605,36 @@ describe('a fresh analysis of the player’s stream', () => {
       for (const g of s.groups) await reader.scan(g)
       expect(decisions[0]).toMatchObject({ first: 0, last: 47, reason: 'stopped' })
       expect(decisions[0]!.late).toBeUndefined()
+      await reader.destroy()
+    })
+
+    it.for(['display', 'early', 'ignored', 'failed', 'native'])('hands a nearby portable second look to the display before releasing unused slots (%s)', async (action) => {
+      const { reader } = await left(action !== 'native')
+      state.playing = false
+      if (action === 'early') state.now = -2
+      let retained: Retained | undefined
+      const accept = vi.fn((d: Decision) => {
+        if (action === 'failed') throw new Error('selection failed')
+        if (action !== 'ignored') retained = d.take?.()
+      })
+      const job = reader.again(24, 71, undefined, accept)
+      if (action === 'failed') await expect(job).rejects.toThrow(/selection failed/)
+      else {
+        const decision = await job
+        expect(decision?.take?.()).toBeUndefined()
+      }
+      expect(accept).toHaveBeenCalledOnce()
+      expect(!!retained).toBe(action === 'display')
+      if (retained) {
+        const src = retained.pictures(24)({ config: track.config, data: vi.fn(), units: [] }, {})
+        const seen: number[] = []
+        await src.range(0, 47, async (_n, data) => { seen.push(data[0]!) })
+        expect(seen).toEqual(Array.from({ length: 48 }, (_, i) => i))
+        src.close()
+        retained.release()
+      }
+      const free = Array.from({ length: 8 }, () => reader.loans.lend({ loan: 0 }).length)
+      expect(free.reduce((x, y) => x + y)).toBe(action === 'native' ? 156 : 216)
       await reader.destroy()
     })
 

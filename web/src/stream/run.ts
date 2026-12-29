@@ -564,13 +564,20 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     const p = missed(s, closer)
     if (!p?.missed || !analyst) return false
     p.missed.tried = clock.epoch
-    const d = await analyst.again(p.first, p.missed.last, p.missed.closer)
-    // A closer look that came too late leaves what is known of the shot.
-    if (!d || closed || !plans.includes(p) || (closer && d.late)) return true
-    if (!d.late) p.missed = d.closer && { last: d.last, closer: d.closer }
-    Object.assign(p, { standard: d.shot, checked: d.checked, autoReason: d.reason, independentShare: d.independentShare, deferred: d.deferred })
-    keep(p, s, d)
-    render()
+    // An idle worker can still hold a loan large enough to force another
+    // decode for each check. Return those slots before reserving this shot.
+    if (ahead && next === s.next && (clock.paused || s.complete)) {
+      ahead.advance(next, analyst.loans)
+      ahead.rest(analyst.loans)
+    }
+    await analyst.again(p.first, p.missed.last, p.missed.closer, (d) => {
+      // A closer look that came too late leaves what is known of the shot.
+      if (closed || !plans.includes(p) || (closer && d.late)) return
+      if (!d.late) p.missed = d.closer && { last: d.last, closer: d.closer }
+      Object.assign(p, { standard: d.shot, checked: d.checked, autoReason: d.reason, independentShare: d.independentShare, deferred: d.deferred })
+      keep(p, s, d)
+      render()
+    })
     return true
   }
   /** The next group to read. On a slow computer the scan falls behind playback, and then every camera move is found too

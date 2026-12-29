@@ -122,7 +122,15 @@ export const planeWindow = (frameBytes: number, budget = 640 * 1024 * 1024, idle
       while (frames.length && spare.length < scan) spare.push(frames.pop()!)
       frames.length = 0
     }
-    return { put, source, release }
+    const take = (): Retained | undefined => {
+      if (frames.length !== b - a + 1 || retained + frames.length > count - scan) return
+      const pictures = new Map<number, Uint8Array<ArrayBuffer>>()
+      for (let n = a; n <= b; n++) pictures.set(n, frames[n - a]!)
+      temporary -= frames.length
+      frames.length = 0
+      return display(a, b, pictures)
+    }
+    return { put, source, release, take }
   }
   const complete = (a: number, b: number) => {
     if (b < a || b - a + 1 > count) return false
@@ -180,6 +188,9 @@ export const planeWindow = (frameBytes: number, budget = 640 * 1024 * 1024, idle
       slots.delete(n)
     }
     if (overlaps(a, b)) discardOffer()
+    return display(a, b, frames)
+  }
+  const display = (a: number, b: number, frames: Map<number, Uint8Array<ArrayBuffer>>): Retained => {
     retained += frames.size
     // Display reads are monotone. A seek can skip a prefix before the first read.
     let next = a

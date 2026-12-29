@@ -9,6 +9,39 @@ const feed: Feed = {
   data: async () => { throw new Error('unexpected packet read') },
 }
 
+it('moves a complete second look into display ownership once, keeping the scan reserve', async () => {
+  const cache = planeWindow(4, 4 * 8)
+  const retry = cache.revisit(10, 15)!
+  const sent: Uint8Array[] = []
+  for (let n = 10; n <= 15; n++) {
+    expect(retry.take()).toBeUndefined()
+    const data = new Uint8Array(4).fill(n)
+    sent.push(data)
+    retry.put(n, data, { data })
+  }
+  const pending = retry.source(feed, 10)
+  const display = retry.take()!
+  expect(display).toBeDefined()
+  expect(retry.take()).toBeUndefined()
+  retry.release()
+  expect(pending.holds?.(0, sent[0]!)).toBe(false)
+  const reserve = cache.revisit(16, 16)!
+  reserve.put(16, new Uint8Array(4))
+  expect(reserve.take()).toBeUndefined()
+  reserve.release()
+  for (let n = 16; n < 26; n++) cache.put(n, new Uint8Array(4).fill(n))
+  expect(cache.lend({ loan: 0 })).toHaveLength(0)
+  const shown = display.pictures(8)({ ...feed, depth: 10 }, {})
+  await shown.range(3, 7, async (n, bytes, _row, kind) => {
+    expect(kind).toMatchObject({ native: true, format: 'I420', depth: 10 })
+    expect(bytes).toBe(sent[n - 2])
+    expect(bytes[0]).toBe(n + 8)
+  })
+  shown.close()
+  display.release()
+  expect(cache.lend({ loan: 0 })).toHaveLength(6)
+})
+
 it('borrows only free slots for a second look, exchanges exclusive buffers and copies writable decoder memory', async () => {
   const cache = planeWindow(4, 4 * 6)
   for (const n of [6, 7, 8, 9]) cache.put(n, new Uint8Array(4).fill(n))

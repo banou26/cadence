@@ -282,10 +282,12 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       const { playing, time, rate } = hooks.head()
       // WebCodecs has one shared window. Only lend it to the renderer when uploads can
       // start now, so an early approval cannot evict the next shot's analysis frames.
-      const immediate = stream.planes || final || (playing && start < time + displayLead(rate, stream.track))
+      const nearby = start < time + displayLead(rate, stream.track)
+      const immediate = stream.planes || final || (playing && nearby)
+      const take = stream.planes && nearby && second?.revisit ? second.revisit.take : () => saved.take(a, b)
       return {
         first: a, last: b, reason: shot ? 'moved' : j.autoRefusal ?? j.gate?.why ?? j.reason, shot, checked, independentShare,
-        take: !part && immediate ? () => saved.take(a, b) : undefined,
+        take: !part && immediate ? take : undefined,
         offer: !part && !immediate && !playing ? () => saved.offer(a, b) : undefined,
       }
     } finally {
@@ -499,8 +501,9 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
    * Together they stay within what one long shot takes. */
   const ready = (a: number, b: number, closer?: Links) => hooks.active() && frames.length + b - a + 1 <= LONGEST && fits(a, b, undefined, closer)
   /** Judge a shot after all that was left for lack of time, or look closer at one, from its packets. The scan's own
-   * pictures stay as they are, so it can go on from where it stopped. Undefined when time or the packets run out. */
-  const again = async (a: number, b: number, closer?: Links): Promise<Decision | undefined> => {
+   * pictures stay as they are, so it can go on from where it stopped. A synchronous receiver can claim verified
+   * pictures before release. Undefined when time or the packets run out. */
+  const again = async (a: number, b: number, closer?: Links, receive?: (d: Decision) => void): Promise<Decision | undefined> => {
     const source = ready(a, b, closer) ? feedOf(stream, a, b) : undefined
     if (!source) return
     tapShot([a, b], true)
@@ -528,6 +531,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       }
       const r = await examine(a, b, luma, free, undefined, { closer, revisit, hashes })
       tapDecision(r)
+      receive?.(r)
       return r
     } finally {
       free()

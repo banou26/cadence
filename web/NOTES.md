@@ -13834,3 +13834,22 @@ checked values matched. A one-unit change in the last place tripped
 35 shots. This measures only the host, with no GPU waits or decoding.
 A separate change to the banded solver improved its own timing by 19%
 but won only five of eleven complete host trials. Keep the original.
+
+## Portable rechecks near the display, 29 December 2026
+
+In a paused two-worker replay of 282 Main10 pictures, the first shot
+needed 157 slots for a second search. There were 215 slots in all,
+with 15 needed by the scan and 26 still on loan to each idle decoder.
+Returning the loans made the shot fit. Giving the verified pictures
+to display before releasing the search saved one more decode.
+
+The baseline, returning the loans, then also handing over the pictures
+took 1067, 596 and 439 packet calls. In the six possible orders, median
+elapsed times were 11.90, 6.87 and 5.03 s. Median process CPU times were
+17.45, 13.30 and 11.57 s. Both steps improved both times in every order.
+The 1224 picture reads on each path matched native FFmpeg, including
+a check at the gate's eight-frame batch size. This used the portable
+decoder, workers and player session with fixed cuts and decisions.
+It excludes actual GPU analysis and presentation. A display claim
+keeps its slots until each upload or the claim's release, so a later
+search can have fewer free slots.

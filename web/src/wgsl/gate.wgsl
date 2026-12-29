@@ -146,7 +146,7 @@ fn gateMasks(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_
   var image = vec3f(0.0);
   if (g.x < W && y < H) { image = imageOf(i, x, i32(y)); }
   if (merged) {
-    lum[(lid.y + 4u) * 24u + lid.x + 4u] = prod((image.r + image.g) + image.b, THIRD, plan.zero);
+    lum[(lid.y + 4u) * 24u + lid.x + 4u] = channelMean(image);
     // Eight rows of 24 above and below, then eight columns on the sides.
     if (l < 192u) { loadChannel(w, l % 24u, l / 24u + select(0u, 16u, l >= 96u)); }
     if (l < 128u) { loadChannel(w, l % 8u + select(0u, 16u, l % 8u >= 4u), 4u + l / 8u); }
@@ -715,6 +715,11 @@ fn gatePatches(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocatio
 const DETAIL_ROWS: u32 = 1024u;
 const DETAIL: u32 = 24u;
 const THIRD: f32 = 0.3333333432674408;
+
+fn channelMean(c: vec3f) -> f32 {
+  return prod((c.r + c.g) + c.b, THIRD, plan.zero);
+}
+
 // the channel means of a 16 x 16 block and the 4 px around it
 var<workgroup> lum: array<f32, 576>;
 
@@ -735,7 +740,7 @@ fn loadChannel(w: vec3u, u: u32, v: u32) {
   var value = 0.0;
   if (x >= 0 && x < i32(W) && y >= 0 && y < i32(H)) {
     let c = imageOf(u32(y) * W + u32(x), x, y);
-    value = prod((c.r + c.g) + c.b, THIRD, plan.zero);
+    value = channelMean(c);
   }
   lum[v * 24u + u] = value;
 }

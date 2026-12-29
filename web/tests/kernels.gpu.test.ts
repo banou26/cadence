@@ -65,7 +65,10 @@ const PLANTS: Record<string, { kernel: Kernel } & Plant> = {
   'maps-zoom-last': { kernel: 'maps', file: 'maps.wgsl', from: 'places[ix + 3u]', to: 'places[ix + 2u]' },
   'fft-mean': { kernel: 'fft', file: 'fft.wgsl', from: 'divOdd(s, batch.h * batch.w)', to: '(s / f32(batch.h * batch.w))' },
   // the machine2 form: ((x + vx) + w/2) - w/2 in plain sums along x, which a compiler may fold
-  'peak-tie': { kernel: 'peaks', file: 'peaks.wgsl', from: 'if (better(heights[j], indices[j], heights[i], indices[i]))', to: 'if (heights[j] >= heights[i])' },
+  'peak-tie': { kernel: 'peaks', file: 'peaks.wgsl', from: 'if (better(heights[j].x, indices[j].x, heights[li].x, indices[li].x))', to: 'if (heights[j].x >= heights[li].x)' },
+  'peak-pair': { kernel: 'peaks', file: 'peaks.wgsl', from: 'p.i.xzwy', to: 'p.i.xzyw' },
+  'peak-merge': { kernel: 'peaks', file: 'peaks.wgsl', from: '((h == a.h) & (i < a.i))', to: '((h == a.h) & (i > a.i))' },
+  'peak-last': { kernel: 'peaks', file: 'peaks.wgsl', from: 'if (li < peaks.tiles)', to: 'if (li < peaks.tiles && li < 253u)' },
   'peaks-fold': {
     kernel: 'peaks', file: 'peaks.wgsl',
     from: `var tx = padd(padd(wholeP(u32(xs), z), vx, z), peaks.halfW, z);
@@ -216,6 +219,12 @@ onBoth('the pinned kernels\' words', (power) => {
     expect(r.uncaptured).toEqual([])
     expect(r.words).toBeGreaterThan(LEAST[kernel])
     expect({ apart: r.apart, first: r.first }).toEqual({ apart: 0, first: [] })
+    if (kernel === 'peaks') {
+      expect(r.stages['tiles 270x480 keep 2']).toMatchObject({ words: 3 * 64 * 2 * 2, apart: 0 })
+      expect(r.stages['tiles 135x960 keep 3']).toMatchObject({ words: 3 * 64 * 3 * 2, apart: 0 })
+      expect(r.stages['tiles 540x960 keep 4']).toMatchObject({ words: 254 * 4 * 2, apart: 0 })
+      expect(r.stages['merge 540x960 keep 4']).toMatchObject({ words: 4 * 4, apart: 0 })
+    }
     if (kernel === 'measure') {
       expect(r.stages['sampled luma']).toMatchObject({ words: 2 * 131072, apart: 0 })
       expect(r.stages['pivot similarity state']).toMatchObject({ words: 20, apart: 0 })

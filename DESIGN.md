@@ -1332,6 +1332,11 @@ a half turn, which is not zero. A scale search that asks for one peak can take t
 directly above the -1 sentinel. Keep the lower index on ties and apply the distance limit
 only after fitting the winning peak. The other searches still compare local neighbourhoods.
 
+For two to four peaks, each lane sorts eight points in two lists of four.
+Merge the lists in opposite orders and sort the four winners by height,
+then by increasing index. Keep the same order across lanes and tiles.
+The largest search window has 254 tiles, at most one per lane in the final merge.
+
 For the 240, 480 and 960 point rows, combine the first two radix-2
 stages on input and write the last radix-5 results directly. Preserve
 the sign of zero in the imaginary input. The forward pass retains the

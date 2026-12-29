@@ -14288,3 +14288,17 @@ passed even on that machine. Keep FFmpeg's inverse and exercise a
 fresh production module on a generated 1080p stream in the browser.
 With the original inverse, all 2296 pictures in four runs of six
 inputs matched FFmpeg, including the two synthetic cases.
+
+## Ranking groups of motion peaks, 29 December 2026
+
+Four parallel comparisons merge two ordered lists of four. Keep the
+highest scores first, then the lowest indices on ties. The last tile
+can still supply the winner at 960 by 540. All 104144 values agreed
+with the model on Chromium, WebKit and Firefox on the M6 and Chromium
+on the Radeon 890M. Removing the last tile or changing the order of
+ties failed the comparison.
+
+Across the four shapes that request several peaks, 31 pairs per shape,
+GPU time fell 28% to 45% on the M6 and 48% to 73% on the Radeon. The
+single-peak scale search was unchanged on the M6. Complete live
+searches on the Radeon saved a paired median 1.0% over 35 pairs.

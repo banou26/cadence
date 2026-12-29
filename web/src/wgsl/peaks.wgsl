@@ -27,42 +27,56 @@ struct Item { surface: u32, slot: u32, p0: u32, p1: u32 }
 @group(0) @binding(3) var<storage, read_write> best: array<vec2u>;   // (height bits, index) per item, tile and rank
 @group(0) @binding(4) var<storage, read_write> slots: array<vec4f>;  // (dx, dy, height, 0)
 
-var<workgroup> heights: array<f32, 1024>;
-var<workgroup> indices: array<u32, 1024>;
+struct Four { h: vec4f, i: vec4u }
+const EMPTY = Four(vec4f(-3.0e38), vec4u(0xffffffffu));
+var<workgroup> heights: array<vec4f, 256>;
+var<workgroup> indices: array<vec4u, 256>;
 
 fn better(v: f32, i: u32, u: f32, j: u32) -> bool {
   return v > u || (v == u && i < j);
 }
 
-// inserts (v, i) into lane `l`'s list of `count` in workgroup memory, from its end: most points come after the last
-fn insert(l: u32, v: f32, i: u32) {
-  let base = l * MOST;
-  var at = base + peaks.count;
-  while (at > base && better(v, i, heights[at - 1u], indices[at - 1u])) {
-    at--;
-    if (at + 1u < base + peaks.count) {
-      heights[at + 1u] = heights[at];
-      indices[at + 1u] = indices[at];
-    }
-  }
-  if (at < base + peaks.count) {
-    heights[at] = v;
-    indices[at] = i;
-  }
+// Compare two pairs in parallel, putting the winners in the first half.
+fn compare(a: vec2f, i: vec2u, b: vec2f, j: vec2u) -> Four {
+  let useB = (b > a) | ((b == a) & (j < i));
+  return Four(vec4f(select(a, b, useB), select(b, a, useB)), vec4u(select(i, j, useB), select(j, i, useB)));
+}
+
+// A bitonic input needs only the comparisons at distance two, then one.
+fn finish(p: Four) -> Four {
+  let q = compare(p.h.xy, p.i.xy, p.h.zw, p.i.zw);
+  let s = compare(q.h.xz, q.i.xz, q.h.yw, q.i.yw);
+  return Four(s.h.xzyw, s.i.xzyw);
+}
+
+fn order(v: vec4f, first: u32) -> Four {
+  let i = vec4u(first) + vec4u(0u, 1u, 2u, 3u);
+  // Sort the two pairs in opposite directions.
+  let p = compare(v.xz, i.xz, v.yw, i.yw);
+  return finish(Four(p.h.xzwy, p.i.xzwy));
+}
+
+// Oppose the two sorted lists. Their four winners form a bitonic sequence.
+fn combine(a: Four, b: Four) -> Four {
+  let h = b.h.wzyx;
+  let i = b.i.wzyx;
+  let useB = (h > a.h) | ((h == a.h) & (i < a.i));
+  return finish(Four(select(a.h, h, useB), select(a.i, i, useB)));
 }
 
 fn reduce(li: u32) {
   for (var s = LANES / 2u; s > 0u; s = s / 2u) {
-    if (li < s && peaks.count == 1u) {
-      let i = li * MOST;
-      let j = (li + s) * MOST;
-      if (better(heights[j], indices[j], heights[i], indices[i])) {
-        heights[i] = heights[j];
-        indices[i] = indices[j];
-      }
-    } else if (li < s) {
-      for (var r = 0u; r < peaks.count; r++) {
-        insert(li, heights[(li + s) * MOST + r], indices[(li + s) * MOST + r]);
+    if (li < s) {
+      let j = li + s;
+      if (peaks.count == 1u) {
+        if (better(heights[j].x, indices[j].x, heights[li].x, indices[li].x)) {
+          heights[li].x = heights[j].x;
+          indices[li].x = indices[j].x;
+        }
+      } else {
+        let q = combine(Four(heights[li], indices[li]), Four(heights[j], indices[j]));
+        heights[li] = q.h;
+        indices[li] = q.i;
       }
     }
     workgroupBarrier();
@@ -86,10 +100,7 @@ fn widest(a: vec4f, b: vec4f, c: vec4f) -> vec4f {
 fn tiles(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
   let it = items[wg.y];
   let size = peaks.h * peaks.w;
-  for (var r = 0u; r < peaks.count; r++) {
-    heights[li * MOST + r] = -3.0e38;
-    indices[li * MOST + r] = 0xffffffffu;
-  }
+  var picked = EMPTY;
   // Every width is a multiple of eight, so a lane's points lie in one row.
   let first = wg.x * TILE + li * RUN;
   if (first < size) {
@@ -101,8 +112,8 @@ fn tiles(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: 
     if (peaks.count == 1u && v > -1.0) {
       // The surface's greatest point always wins its neighbourhood, and only a run's first greatest can be that point.
       let same = dot(vec4u(own[0] == vec4f(v)), vec4u(1u, 2u, 4u, 8u)) + dot(vec4u(own[1] == vec4f(v)), vec4u(16u, 32u, 64u, 128u));
-      heights[li * MOST] = v;
-      indices[li * MOST] = first + firstTrailingBit(same);
+      picked.h.x = v;
+      picked.i.x = first + firstTrailingBit(same);
     } else {
       let y = first / peaks.w;
       let x = first % peaks.w;
@@ -115,17 +126,18 @@ fn tiles(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: 
         let near = base + ((y + select(d, peaks.h + d - 5u, d > 2u)) % peaks.h) * stride;
         for (var c = 0u; c < 4u; c++) { m[c] = max(m[c], fours[near + cols[c]]); }
       }
-      for (var k = 0u; k < 2u; k++) {
-        let height = select(own[k], vec4f(-1.0), own[k] < widest(m[k], m[k + 1u], m[k + 2u]));
-        for (var e = 0u; e < 4u; e++) { insert(li, height[e], first + 4u * k + e); }
-      }
+      let a = select(own[0], vec4f(-1.0), own[0] < widest(m[0], m[1], m[2]));
+      let b = select(own[1], vec4f(-1.0), own[1] < widest(m[1], m[2], m[3]));
+      picked = combine(order(a, first), order(b, first + 4u));
     }
   }
+  heights[li] = picked.h;
+  indices[li] = picked.i;
   workgroupBarrier();
   reduce(li);
   if (li == 0u) {
     for (var r = 0u; r < peaks.count; r++) {
-      best[(wg.y * peaks.tiles + wg.x) * MOST + r] = vec2u(bitcast<u32>(heights[r]), indices[r]);
+      best[(wg.y * peaks.tiles + wg.x) * MOST + r] = vec2u(bitcast<u32>(heights[0][r]), indices[0][r]);
     }
   }
 }
@@ -139,16 +151,17 @@ fn vertex(lo: f32, mid: f32, hi: f32) -> f32 {
 @compute @workgroup_size(256)
 fn merge(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
   let it = items[wg.x];
-  for (var r = 0u; r < peaks.count; r++) {
-    heights[li * MOST + r] = -3.0e38;
-    indices[li * MOST + r] = 0xffffffffu;
-  }
-  for (var t = li; t < peaks.tiles; t += LANES) {
+  var picked = EMPTY;
+  // The largest surface is 960 by 540, or 254 sorted tiles.
+  if (li < peaks.tiles) {
     for (var r = 0u; r < peaks.count; r++) {
-      let b = best[(wg.x * peaks.tiles + t) * MOST + r];
-      insert(li, bitcast<f32>(b.x), b.y);
+      let b = best[(wg.x * peaks.tiles + li) * MOST + r];
+      picked.h[r] = bitcast<f32>(b.x);
+      picked.i[r] = b.y;
     }
   }
+  heights[li] = picked.h;
+  indices[li] = picked.i;
   workgroupBarrier();
   reduce(li);
   if (li == 0u) {
@@ -157,7 +170,7 @@ fn merge(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: 
     let w = wholeP(peaks.w, z);
     let h = wholeP(peaks.h, z);
     for (var r = 0u; r < peaks.count; r++) {
-      let i = indices[r];
+      let i = indices[0][r];
       let ys = i32(i / peaks.w);
       let xs = i32(i % peaks.w);
       let centre = at(base, ys, xs);
@@ -170,7 +183,7 @@ fn merge(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: 
       let dx = padd(tx, -peaks.halfW, z);
       let dy = padd(ty, -peaks.halfH, z);
       let far = abs(dx) > peaks.thirdW || abs(dy) > peaks.thirdH;
-      slots[it.slot + r] = vec4f(dx, dy, select(heights[r], -1.0, far), 0.0);
+      slots[it.slot + r] = vec4f(dx, dy, select(heights[0][r], -1.0, far), 0.0);
     }
   }
 }

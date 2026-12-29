@@ -409,7 +409,7 @@ fn oddAgainst(@builtin(global_invocation_id) g: vec3u) {
 
 /** peaks.wgsl: tiles and merge on made-up surfaces: smooth bumps at fractional centres (so every vertex has low bits)
  * over noise, a peak by each edge and corner (the shift folded past w and h), one past a third (far), equal heights, a
- * flat zero surface and one under -1; 8 of 135 x 240 with count 4 and 3 of 270 x 480 with count 1 (the scale search);
+ * flat zero surface and one under -1; 8 of 135 x 240 with count 4, two- and three-peak bands, five scale searches and a last-tile winner;
  * and 4,096 drawn surfaces of 4 x 8 with count 4 (tiles wants widths that are multiples of 8). A vertex's last bits reach
  * a slot only where they cross a rounding of x + vx + w/2, whose ulp is 2^8 or more times vx's on the library's sizes: at
  * a side of 4 it is a few times, so the 32,768 vertices there show a quotient or a sum of the vertex done otherwise (a few
@@ -422,6 +422,13 @@ const peaksWords = async (g: Gpu, plant?: Plant) => {
   const next = generator(20261223)
   const surfaceOf = (h: number, w: number, kind: number) => {
     const s = new Float32Array(h * w)
+    if (kind === 9) {
+      s[s.length - 1] = 0.7
+      s[0] = 0.5
+      s[45 * w + 10] = 0.5
+      s[88 * w + 32] = 0.5
+      return s
+    }
     if (kind === 6) return s
     if (kind === 7) return s.fill(-1.5)
     if (kind === 8) { for (let i = 0; i < s.length; i++) s[i] = drawn(next, -4, -1); return s }
@@ -440,7 +447,10 @@ const peaksWords = async (g: Gpu, plant?: Plant) => {
     return s
   }
   const out = tally()
-  for (const [h, w, count, kinds] of [[135, 240, 4, [0, 1, 2, 3, 4, 5, 6, 7]], [270, 480, 1, [0, 3, 5, 6, 7]], [4, 8, 4, Array<number>(4096).fill(8)]] as const) {
+  for (const [h, w, count, kinds] of [
+    [135, 240, 4, [0, 1, 2, 3, 4, 5, 6, 7]], [270, 480, 1, [0, 3, 5, 6, 7]], [4, 8, 4, Array<number>(4096).fill(8)],
+    [270, 480, 2, [5, 6, 9]], [135, 960, 3, [5, 6, 9]], [540, 960, 4, [9]],
+  ] as const) {
     const n = kinds.length, size = h * w, tiles = Math.ceil(size / 2048)
     const surfaces = new Float32Array(n * size)
     kinds.forEach((k, i) => surfaces.set(surfaceOf(h, w, k), i * size))
@@ -455,11 +465,11 @@ const peaksWords = async (g: Gpu, plant?: Plant) => {
       const bg = new Uint32Array(await readAll(device, best, bm.byteLength))
       // a rank past `count` is never written: compare the ranks written
       const written = (a: Uint32Array) => Uint32Array.from({ length: n * tiles * count * 2 }, (_, k) => a[(Math.floor(k / (2 * count)) * 4 + Math.floor(k / 2) % count) * 2 + (k % 2)]!)
-      compare(out, `tiles ${h}x${w}`, written(bg).buffer, written(bm))
+      compare(out, `tiles ${h}x${w} keep ${count}`, written(bg).buffer, written(bm))
       run(device, [[mergeP, [u, list, sb, best, slots], n]])
       const sm = new Float32Array(n * count * 4)
       for (let i = 0; i < n; i++) M.merge(surfaces, i * size, s, i, bm, sm, i * count)
-      compare(out, `merge ${h}x${w}`, await readAll(device, slots, sm.byteLength), sm)
+      compare(out, `merge ${h}x${w} keep ${count}`, await readAll(device, slots, sm.byteLength), sm)
     } finally {
       for (const x of [u, list, sb, best, slots]) x.destroy()
     }

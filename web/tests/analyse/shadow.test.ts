@@ -326,7 +326,7 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
 
   type Setup = {
     /** the frame source: each range's frames, their kind; a range from this frame never settles; one refused */
-    kind?: Kind, kindAt?: (n: number) => Kind, hangAt?: number, refuseAt?: number, skip?: number
+    kind?: Kind, kindAt?: (n: number) => Kind, hangAt?: number, refuseAt?: number, skip?: number, timestamps?: boolean
     /** once the range hangs: the viewer seeks away, or the shot comes due */
     onHang?: 'left' | 'due'
     /** the card's submit (from 1) before which `due` turns false, or wanted does; the card throws */
@@ -341,7 +341,8 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
   }
   const calls = [...new Set(callsOf(instants.map((t) => nearest(t, COUNT))))]
   const run = async (o: Setup = {}) => {
-    const r = recorder({ timestamps: true })
+    const r = recorder({ timestamps: o.timestamps ?? true })
+    const queued: boolean[] = []
     const rgba = r.g.device.createBuffer({ size: 16, usage: 4 })
     const ranges: [number, number][] = [], puts: number[] = [], rooms: number[] = [], kinds: unknown[] = []
     const zones = new Set<Uint32Array | undefined>(), floors = new Set<number | undefined>()
@@ -403,7 +404,8 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
     const g = await gateShot({
       g: r.g, count: COUNT, first: FIRST, m: { tracks: [o.track ?? pan(COUNT)], lead: 0, tau: 0.01, kind: o.kind ?? KIND, zone: o.zone, carry: o.carry }, ask, make, every: 1,
       wanted: () => !(hanging && o.onHang === 'left') && (o.wantedUntil === undefined || submits < o.wantedUntil),
-      read: async (first, last, each) => {
+      read: async (first, last, each, queue) => {
+        queued.push(queue)
         ranges.push([first, last])
         if (first - FIRST === o.refuseAt) return false
         if (first - FIRST === o.hangAt) {
@@ -419,8 +421,18 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
     // a frame of the range given up that comes after the end goes nowhere
     late?.(FIRST + (o.hangAt ?? 0), rgba, KIND)
     rgba.destroy()
-    return { g, r, ranges, puts, rooms, given, abandoned, kinds, order, atRoom, submitMs, byStrength, zones: [...zones], floors: [...floors], alive: r.made.filter((x) => !x.destroyed) }
+    return { g, r, ranges, queued, puts, rooms, given, abandoned, kinds, order, atRoom, submitMs, byStrength, zones: [...zones], floors: [...floors], alive: r.made.filter((x) => !x.destroyed) }
   }
+
+  it('leaves only the last upload before a timed check on the queue', async () => {
+    const kind: Kind = { format: 'I420', matrix: 'bt709', native: true }
+    const timed = await run({ kind })
+    const untimed = await run({ kind, timestamps: false })
+    expect(timed.queued).toEqual([false, false, true])
+    expect(untimed.queued).toEqual([false, false, false])
+    expect(timed.puts).toHaveLength(COUNT)
+    expect(timed.g.entry).toEqual(untimed.g.entry)
+  })
 
   it('passes the live player’s shorter submission target without changing the readings', async () => {
     const reference = await run({ edge: true })

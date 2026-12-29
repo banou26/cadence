@@ -64,11 +64,12 @@ export type MovedShot = { tracks: Track[], lead: number, tau: number, count: num
 /** The engine's store as a provider fills it: frame n into layer n mod LAYERS, from host bytes (`put`) or from a buffer
  * on this device (`putFromCard`, in a submit of its own). */
 export type Store = Pick<Engine, 'put' | 'putFromCard' | 'source'>
-/** The frames of the shot. `range(from, to, store)` is asked for frames [from, to) in order, from 0, at most RANGE at a
+/** The frames of the shot. `range` is asked for frames [from, to) in order, from 0, at most RANGE at a
  * time, each range once: it puts every one into the store before it returns undefined, or returns the words of why
  * it cannot (the attempt ends 'unreadable', the shot repeats). It may throw: the attempt fails. Nothing else of the
- * attempt is encoded while a range is read. */
-export type Frames = { range: (from: number, to: number, store: Store) => Promise<string | undefined> }
+ * attempt is encoded while a range is read. When `queue` is true, the next operation is a timed batch
+ * on this queue. It can wait for the final upload as part of its own readback. */
+export type Frames = { range: (from: number, to: number, store: Store, queue: boolean) => Promise<string | undefined> }
 
 /** The device and how its engine reads frames: 'reference' (uint16, through `table`) or 'tab' (bytes, put right by
  * `repair`, which the proofs need too). */
@@ -305,12 +306,14 @@ export const attempt = async (d: Device, shot: MovedShot, frames: Frames, opt: O
         let keep = Infinity
         for (let j = k; j < N && lowOf(instants[j]!, count) < keep; j++) keep = Math.min(keep, planAt(j).lo)
         const next = planAt(k)
-        // the ranges that fit without overwriting `keep`: whole ones, and a shorter one only when output k needs it
-        while (L < count) {
-          const whole = Math.min(RANGE, count - L), c = Math.min(whole, keep + LAYERS - L)
-          if (c < 1 || (c < whole && next.hi < L)) break
+        // End on a whole range unless we reach the shot end or output k needs the partial range.
+        const limit = Math.min(count, keep + LAYERS)
+        const whole = limit - (limit - L) % RANGE
+        const through = limit === count || next.hi >= whole ? limit : whole
+        while (L < through) {
+          const c = Math.min(RANGE, through - L)
           ask()
-          const why = await frames.range(L, L + c, e)
+          const why = await frames.range(L, L + c, e, d.g.timestamps && L + c === through)
           ranges++
           if (why !== undefined) {
             // a range the provider gave up because the attempt was no longer wanted ends it as such, not as unreadable

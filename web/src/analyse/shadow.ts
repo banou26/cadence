@@ -256,10 +256,10 @@ export type Linked = { tracks: Track[], lead: number, tau: number, kind: Kind, z
  * ANOTHER_KIND. The read is raced against `ended()`, asked every `every` ms: once true, the range is given up (its
  * source is closed by `abandon`, any late frames go nowhere) and the attempt, no longer wanted, ends there. */
 export const fourthRead = (o: {
-  read: (first: number, last: number, each: (n: number, rgba: GPUBuffer, kind: Kind) => void) => Promise<boolean>
+  read: (first: number, last: number, each: (n: number, rgba: GPUBuffer, kind: Kind) => void, queue: boolean) => Promise<boolean>
   first: number, kind: Kind, ended: () => boolean, abandon: () => void, every?: number
 }): Frames => ({
-  range: async (from, to, store) => {
+  range: async (from, to, store, queue) => {
     let open = true, other = false, put = 0
     const each = (n: number, rgba: GPUBuffer, kd: Kind) => {
       if (!open) return
@@ -267,7 +267,7 @@ export const fourthRead = (o: {
       store.putFromCard(n - o.first, rgba)
       put++
     }
-    const reading = o.read(o.first + from, o.first + to - 1, each)
+    const reading = o.read(o.first + from, o.first + to - 1, each, queue)
     let timer: ReturnType<typeof setInterval> | undefined
     const ended = new Promise<'ended'>((r) => { timer = setInterval(() => { if (o.ended()) r('ended') }, o.every ?? 50) })
     try {
@@ -524,11 +524,11 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
    * shadow's frame source, closed on abandonment even while a read is blocked. */
   const gated = (a: number, b: number, base: number, m: Linked, ask: GateAsk, wanted: () => boolean) => gateShot({
     g, count: b - a + 1, first: base + a, m, ask, wanted, pace: gate, costs, sourceSize: sourceSize(feed.config),
-    read: async (first, last, each) => {
+    read: async (first, last, each, queue) => {
       const src = await source()
       sink = each
       try {
-        const got = await src.range(first, last, 'card')
+        const got = await src.range(first, last, queue && options.direct ? 'gate' : 'card')
         return got.verdict === 'frames'
       } finally {
         if (sink === each) sink = undefined

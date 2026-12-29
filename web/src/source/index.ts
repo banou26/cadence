@@ -103,13 +103,16 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
   /** Frames first .. last. A function keeps selected RGBA textures beside the luma. With `card`, upload the
    * checked frames for `onCard` or the display ring. `draw` queues one verified native frame for immediate
    * display. The caller must await the draw on this same queue before publishing its image.
+   * `gate` queues the last native upload before a timed batch on this same queue.
    * `float32` on a native scan returns only the linking luma and skips the RGBA callback.
    * Discard all copies on refusal. */
-  const range = async (first: number, last: number, mode?: 'card' | 'draw' | 'float32' | ((n: number) => boolean)): Promise<Got> => {
-    if (direct && mode !== 'float32' && mode !== 'card') throw new Error('Direct linking cannot read scout luma.')
+  const range = async (first: number, last: number, mode?: 'card' | 'draw' | 'gate' | 'float32' | ((n: number) => boolean)): Promise<Got> => {
+    const queued = mode === 'draw' || mode === 'gate'
+    const keep = queued ? 'card' : mode ?? (() => false)
+    if (direct && keep !== 'float32' && keep !== 'card') throw new Error('Direct linking cannot read scout luma.')
+    if (mode === 'gate' && (!direct || !g.timestamps)) throw new Error('Queued uploads need timed native checks.')
     if (onCut && mode !== undefined) throw new Error('A cut reader cannot retain full frames.')
     if (mode === 'draw' && (first !== last || !options.native || makeLuma)) throw new Error('draw needs one native display frame')
-    const keep = mode === 'draw' ? 'card' : mode ?? (() => false)
     if (keep === 'card' && !options.onCard && !display) throw new Error('card range needs an onCard consumer')
     const t = stages()
     const w0 = performance.now()
@@ -169,7 +172,7 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
         t.luma += performance.now() - start
         options.onCard?.(n, pixels, kind)
       }, t)
-      if (mode !== 'draw' || read.verdict !== 'frames') {
+      if (!queued || read.verdict !== 'frames') {
         const l0 = performance.now()
         await reader.untilClosed(onSubmittedWorkDone(device.queue))
         t.luma += performance.now() - l0

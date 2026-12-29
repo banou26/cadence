@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vite-plus/test'
 
 import { cutsOn } from '../../src/analyse/cuts-gpu.ts'
+import { readerLife } from '../../src/source/decode.ts'
 import { frameSource } from '../../src/source/index.ts'
 import { planeWindow } from '../../src/stream/planes.ts'
 import { cellsOn, i420On } from '../../src/source/i420.ts'
@@ -128,6 +129,45 @@ it.for([8, 10] as const)('converts %i-bit planes in the cut submission without a
   }
   expect(stale).toEqual([])
   expect(made.every(b => b.destroyed)).toBe(true)
+})
+
+it('submits a verified colour buffer for the next gate batch without waiting for the queue', async () => {
+  const { g, calls, made, stale } = recorder({ timestamps: true })
+  const bytes = i420Layout(REFERENCE).bytes
+  const cache = planeWindow(bytes)
+  cache.put(0, new Uint8Array(bytes))
+  const feed = cache.source({ config: { codec: 'avc1.640028' }, units: [{ n: 0, key: true }],
+    data: async () => { throw new Error('Unexpected decode') } }, 0, 0, 0)
+  const colour = vi.fn()
+  const reader = await frameSource(g, feed, { native: true, luma: 'float32', onCard: colour })
+  try {
+    const got = await reader.range(0, 0, 'gate')
+    expect(got.verdict).toBe('frames')
+    expect(colour).toHaveBeenCalledOnce()
+    expect(calls.filter(c => c.startsWith('submit '))).toHaveLength(1)
+    expect(calls).not.toContain('onSubmittedWorkDone')
+    await reader.range(0, 0, 'card')
+    expect(calls).toContain('onSubmittedWorkDone')
+  } finally {
+    reader.close()
+    cache.clear()
+  }
+  expect(stale).toEqual([])
+  expect(made.every(b => b.destroyed)).toBe(true)
+})
+
+it('still waits on refusal when no gate batch will follow the upload', async () => {
+  const { g, calls } = recorder({ timestamps: true })
+  const { abort, untilClosed } = readerLife()
+  const reader = await frameSource(g, {
+    config: { codec: 'avc1.640028' }, units: [{ n: 0, key: true }],
+    data: async () => { throw new Error('Unexpected decode') },
+    planes: () => ({ close: abort, untilClosed, range: async () => ({ verdict: 'refused', passes: 1, failed: [0], rejected: [0], flushed: [] }) }),
+  }, { native: true, luma: 'float32', onCard: () => { throw new Error('Unexpected picture') } })
+  try {
+    expect((await reader.range(0, 0, 'gate')).verdict).toBe('refused')
+    expect(calls).toContain('onSubmittedWorkDone')
+  } finally { reader.close() }
 })
 
 it.for([8, 10] as const)('links %i-bit planes before allocating one reusable colour target', async (depth) => {

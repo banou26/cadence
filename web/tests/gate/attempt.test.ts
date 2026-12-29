@@ -103,15 +103,17 @@ const madeUp = (shot: MovedShot, script: Script = {}) => {
 /** Frames for the store, each range recorded; `refuse` a range's words at its start frame. */
 const provider = (refuse?: [number, string]) => {
   const ranges: [number, number][] = []
+  const queued: number[] = []
   const frames: Frames = {
-    range: async (from, to, store) => {
+    range: async (from, to, store, queue) => {
       ranges.push([from, to])
+      if (queue) queued.push(to)
       if (refuse?.[0] === from) return refuse[1]
       for (let m = from; m < to; m++) store.put(m, new Uint16Array(32))
       return undefined
     },
   }
-  return { ranges, frames }
+  return { ranges, frames, queued }
 }
 
 const run = async (shot: MovedShot, script: Script = {}, opt: Options = {}, refuse?: [number, string]) => {
@@ -503,8 +505,9 @@ describe('what the attempt hands its card and engine', () => {
           }
           return c
         }
-        const a = await attempt({ g: recorder().g, source: 'reference', table: new Float32Array(65536) }, shot, p.frames, { make: { engine, card }, stop: false })
+        const a = await attempt({ g: recorder({ timestamps: true }).g, source: 'reference', table: new Float32Array(65536) }, shot, p.frames, { make: { engine, card }, stop: false })
         expect([a.stage, a.words]).toEqual(['judged', undefined])
+        expect(p.queued).toEqual([...new Set(read)])
         m.asked.forEach((offered, i) => {
           const next = offered.at(-1)! + 1, L = read[i]!
           most = Math.max(most, offered.length)

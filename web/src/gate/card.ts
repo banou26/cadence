@@ -540,6 +540,8 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
   sourceSize?: Size,
   /** Only the output readings are needed. Omit provably empty checks and unused diagnostic follow words and tile records. */
   readingsOnly?: boolean
+  /** Optional diagnostic copies of the last proof's two lighting fields, before the next neighbour reuses them. */
+  lighting?: GPUBuffer
   /** Weigh each frequency of `dragged` by its strength over the noise, and each motion by the detail in its tile that tells it.
    * The reference weighs all alike: a codec's faint blocks, which stick to the screen in flat areas, then count for more than
    * a thin line, and a tile with a few specks of dust or with lines along the way for as much as one full of detail. */
@@ -1094,6 +1096,10 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
           }
         }
         pass.end()
+        if (opt.lighting && (u.kind === 'holdsLight' || u.kind === 'holdsShift') && p.y0 + p.rows === H) {
+          const field = e.sides.n
+          enc.copyBufferToBuffer(field, 0, opt.lighting, u.side! * field.size, field.size)
+        }
       })
       if (entries) device.queue.writeBuffer(params, 0, words, 0, entries * ENTRY / 4)
       return enc

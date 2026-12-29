@@ -429,17 +429,30 @@ export const diagonalChecks = async (power: Power) => {
   const tau = 0.02
   const plan = planOf({ ...shot, lead: 0, curves: [curveOf(track)], tau }, 1.4)
   const digest = async (b: GPUBuffer) => hex(await crypto.subtle.digest('SHA-256', await read(device, b)))
+  const size = e.sides.n.size
+  const field = async (lighting: GPUBuffer, side: number) => {
+    const data = await read(device, lighting, size, side * size)
+    const pixels = new Float32Array(data)
+    for (let i = 3; i < pixels.length; i += 4) {
+      const tag = Math.abs(pixels[i]!)
+      if (tag !== 4 + 2 * side && tag !== 5 + 2 * side) throw new Error(`Incomplete lighting on side ${side}`)
+    }
+    return hex(await crypto.subtle.digest('SHA-256', data))
+  }
   const run = async (readingsOnly: boolean) => {
-    const c = await gateOn(g, e, { drags: false, readingsOnly, band: 123 })
+    const lighting = device.createBuffer({ size: 2 * size, usage: GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST })
+    let c: GateCard | undefined
     try {
+      c = await gateOn(g, e, { drags: false, readingsOnly, band: 123, lighting })
       const [row] = await c.batch([{ plan, shot, tau }])
       return {
-        row, moved: await digest(e.movedOf(plan)), lighting: await digest(e.sides.n),
+        row, moved: await digest(e.movedOf(plan)), lighting: [await field(lighting, 0), await field(lighting, 1)],
         holds: await planeOf(device, c.follow!), frame: c.plane?.n, warp: c.stats.encoded.warpRows ?? 0,
         shifts: c.stats.encoded.holdsShift ?? 0,
       }
     } finally {
-      c.destroy()
+      c?.destroy()
+      lighting.destroy()
     }
   }
   try {

@@ -11,15 +11,13 @@ import { afterAll, beforeAll, expect, it } from 'vite-plus/test'
 import { onBoth, rig, writeResult } from '../rig.ts'
 import { offerOf } from '../../src/analyse/cuts.ts'
 import { onEdge } from './cuts-edge.ts'
-import { RANGES } from './cuts-golden.ts'
+import { GOLDEN, have, RANGES } from './cuts-golden.ts'
 
 // The cut finder on the card (src/analyse/cuts-gpu.ts, src/wgsl/small.wgsl) against the reference's golden ranges
 // (web/tools/analysis.py cuts and scan), on both adapters, at the equality of analysis1 spec 2.1: fed the reference's
 // small frames, the luma and the textured blocks to the bit, the surface within the transform's bound, the peaks the
 // reference's, every pair's numbers within one block's share, every pair's cut the reference's.
 
-const GOLDEN = process.env.CADENCE_GOLDEN ?? ''
-const have = (range: string) => GOLDEN !== '' && existsSync(join(GOLDEN, 'cuts', range, 'range.json'))
 const haveScan = (run: string) => GOLDEN !== '' && existsSync(join(GOLDEN, 'cuts', `scan-${run}`, 'rejudged.json'))
 
 let browser: Browser, page: Page
@@ -98,8 +96,8 @@ onBoth('the cut finder', (power) => {
     expect(r.out.map((o) => o.offered.length)).toEqual([148, 63, 14])
   })
 
-  it.for(RANGES)('the golden range %s: every pair\'s numbers and cut the reference\'s', { timeout: 1_200_000 }, async (range) => {
-    if (!have(range)) return
+  it.for(RANGES)('the golden range %s: every pair\'s numbers and cut the reference\'s', { timeout: 1_200_000 }, async (range, ctx) => {
+    if (!have(range)) ctx.skip()
     const r = await call<Golden>('cutsGolden', range, power)
     writeResult(`cuts-golden-${range}-${power}.json`, r)
     expect(r.uncaptured).toEqual([])
@@ -120,20 +118,21 @@ onBoth('the cut finder', (power) => {
     if (power === 'low-power') expect(r.stats.longestGpu).toBeLessThan(100)
   })
 
-  it('_small of whole frames, _two and _zoomed to the bit', { timeout: 300_000 }, async () => {
-    for (const range of RANGES.filter(have)) {
-      const r = await call<{ smalls: { d: number }[], units: { two: { d: number }, zoomed: { d: number }[] }[], uncaptured: string[] }>('cutsUnits', range, power)
-      writeResult(`cuts-units-${range}-${power}.json`, r)
-      expect(r.uncaptured).toEqual([])
-      expect(r.smalls.map((s) => s.d)).toEqual(r.smalls.map(() => 0))
-      expect(r.units.map((u) => u.two.d)).toEqual(r.units.map(() => 0))
-      expect(r.units.flatMap((u) => u.zoomed.map((z) => z.d))).toEqual(r.units.flatMap(() => [0, 0, 0, 0]))
-    }
+  it.for(RANGES)('_small of whole frames, _two and _zoomed to the bit on %s', { timeout: 300_000 }, async (range, ctx) => {
+    if (!have(range)) ctx.skip()
+    const r = await call<{ smalls: { d: number }[], units: { two: { d: number }, zoomed: { d: number }[] }[], uncaptured: string[] }>('cutsUnits', range, power)
+    writeResult(`cuts-units-${range}-${power}.json`, r)
+    expect(r.uncaptured).toEqual([])
+    expect(r.smalls.length).toBeGreaterThan(0)
+    expect(r.units.length).toBeGreaterThan(0)
+    expect(r.smalls.map((s) => s.d)).toEqual(r.smalls.map(() => 0))
+    expect(r.units.map((u) => u.two.d)).toEqual(r.units.map(() => 0))
+    expect(r.units.flatMap((u) => u.zoomed.map((z) => z.d))).toEqual(r.units.flatMap(() => [0, 0, 0, 0]))
   })
 
   // (follow1: the whole runs at 2d1ec49, the cut rule of 41e39a5: 1877 the reference episode, 1878 Log Horizon)
-  it.for(['1877', '1878'])('run %s: every called pair judged again from its stored lumas as the reference judges them', { timeout: 1_200_000 }, async (run) => {
-    if (!haveScan(run)) return
+  it.for(['1877', '1878'])('run %s: every called pair judged again from its stored lumas as the reference judges them', { timeout: 1_200_000 }, async (run, ctx) => {
+    if (!haveScan(run)) ctx.skip()
     const r = await call<{ judged: number, exact: number, off: unknown[], uncaptured: string[] }>('cutsStored', run, power)
     writeResult(`cuts-stored-${run}-${power}.json`, r)
     expect(r.uncaptured).toEqual([])
@@ -146,13 +145,14 @@ onBoth('the cut finder', (power) => {
   // wire1: frame n + 1 submitted before frame n's answer is read back (up to AHEAD frames), each frame pushed as the
   // source hands it on: every verdict and pair the one-at-a-time scan's, on the tab's own frames of the episode's
   // opening credits (mended pairs, a steady overlay) and a moved shot
-  it('frames pushed ahead of their answers: every verdict the scan\'s a frame at a time', { timeout: 600_000 }, async () => {
-    if (!GOLDEN || !existsSync(join(GOLDEN, 'ep.mkv'))) return
-    type Beside = { runs: { way: string, sameAsSerial: boolean | null, cuts: number, wallMs: number, readerMs: number, scanGpuMs: number }[], uncaptured: string[] }
+  it('frames pushed ahead of their answers: every verdict the scan\'s a frame at a time', { timeout: 600_000 }, async (ctx) => {
+    if (!GOLDEN || !existsSync(join(GOLDEN, 'ep.mkv'))) ctx.skip()
+    type Beside = { runs: { way: string, sameAsSerial: boolean | null, cuts: number, verdicts: number }[], uncaptured: string[] }
     const r = await call<Beside>('cutsBeside', { file: 'ep.mkv', power, from: 22800, to: 23399, reps: 1, ways: ['serial', 'ahead'] })
     writeResult(`cuts-beside-${power}.json`, r)
     expect(r.uncaptured).toEqual([])
-    const ahead = r.runs.find((x) => x.way === 'ahead')!
+    expect(r.runs.map((x) => [x.way, x.verdicts])).toEqual([['serial', 600], ['ahead', 600]])
+    const ahead = r.runs[1]!
     expect(ahead.sameAsSerial).toBe(true)
     expect(ahead.cuts).toBeGreaterThan(5)
   })

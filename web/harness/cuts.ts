@@ -2,7 +2,7 @@ import type { Gpu, Power } from '../src/device.ts'
 import type { Pair, Shift } from '../src/analyse/cuts.ts'
 
 import { LH, LW, REF, WEIGHTS } from '../src/analyse/cuts.ts'
-import { cutScan, cutsOn } from '../src/analyse/cuts-gpu.ts'
+import { cutScan, cutsOn, type Verdict } from '../src/analyse/cuts-gpu.ts'
 import { bind, dispatch, open, pipeline, read, storage, uniform } from '../src/device.ts'
 import { feedOfMkv, urlBytes } from './mkv.ts'
 import { repairOf } from '../src/source/host.ts'
@@ -222,18 +222,18 @@ const cutsBeside = async (plan: Plan & { reps?: number, ways?: ('none' | 'serial
   const from = plan.from ?? 0, to = plan.to ?? from + 999
   const chunk = plan.chunk ?? 24
   const { AHEAD } = await import('../src/analyse/cuts-gpu.ts')
-  const runs: { way: string, frames: number, wallMs: number, scanGpuMs: number, readerMs: number, rows: string }[] = []
+  const runs: { way: string, frames: number, wallMs: number, scanGpuMs: number, readerMs: number, cuts: number, verdicts: number, rows: string }[] = []
   const ways = plan.ways ?? ['none', 'serial', 'ahead']
   for (let rep = 0; rep < (plan.reps ?? 2); rep++) {
     for (const way of ways) {
       const scan = await cutScan(g)
       scan.restart(from)
       const held: { n: number, rgba: Uint8Array, kind: Parameters<typeof repairOf>[0] }[] = []
-      const rows: (number | boolean | null)[][] = []
+      const rows: Verdict[] = []
       let next = from, reader = 0
       let room: (() => void) | undefined
-      const note = (v: Awaited<ReturnType<typeof scan.push>>) => {
-        rows.push([v.n, v.cut, v.pair?.tells ?? null, v.pair?.unexplained ?? null, v.pair?.x ?? null, v.pair?.kept ?? null])
+      const note = (v: Verdict) => {
+        rows.push(v)
         const r = room
         room = undefined
         r?.()
@@ -286,7 +286,8 @@ const cutsBeside = async (plan: Plan & { reps?: number, ways?: ('none' | 'serial
       const wall = performance.now() - t0
       const n = to - from + 1
       const gpuMs = Object.values(scan.stats.gpu).reduce((x, y) => x + y, 0)
-      runs.push({ way, frames: n, wallMs: wall / n, scanGpuMs: gpuMs / n, readerMs: reader / n, rows: JSON.stringify(rows) })
+      runs.push({ way, frames: n, wallMs: wall / n, scanGpuMs: gpuMs / n, readerMs: reader / n,
+        cuts: rows.filter((x) => x.cut).length, verdicts: rows.length, rows: JSON.stringify(rows) })
       src.close()
       scan.destroy()
     }
@@ -294,7 +295,7 @@ const cutsBeside = async (plan: Plan & { reps?: number, ways?: ('none' | 'serial
   const serial = runs.find((r) => r.way === 'serial')?.rows
   return {
     file: plan.file, from, to, chunk, info: g.info, uncaptured: g.uncaptured,
-    runs: runs.map(({ rows, ...r }) => ({ ...r, sameAsSerial: serial === undefined ? null : rows === serial, cuts: (JSON.parse(rows) as unknown[][]).filter((x) => x[1]).length })),
+    runs: runs.map(({ rows, ...r }) => ({ ...r, sameAsSerial: serial === undefined ? null : rows === serial })),
   }
 }
 

@@ -322,7 +322,13 @@ it('reuses the original pair when measuring zooms, and forgets it when the slot 
     const before = scan.stats.submits
     expect(await scan.ops.share(0, 1, [0.05, 2, 5])).toBeNull()
     expect(scan.stats.submits).toBe(before)
+    calls.length = 0
+    await scan.ops.motion(1, 0)
+    expect(shifts()).toBe(5)
+    await scan.ops.motion(1, 0)
+    expect(shifts()).toBe(9)
     scan.forget()
+    expect(scan.last.measured).toBeUndefined()
     await push(0)
     await push(1)
     calls.length = 0

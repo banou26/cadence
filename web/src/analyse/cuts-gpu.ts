@@ -457,6 +457,7 @@ export const cutsOn = async (g: Gpu, debug = false, source?: 'planes') => {
     own.clear()
     cellsOf.clear()
     measured.clear()
+    last.measured = undefined
     pending = undefined
   }
   const destroy = () => {

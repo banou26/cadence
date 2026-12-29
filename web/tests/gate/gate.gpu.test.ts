@@ -111,6 +111,19 @@ it.for(POWERS)('keeps stuck pixels when a second track is too slow to tear on %s
   expect(decide({ count: 3 }, inputs, { ...AUTO, stuck: 'keep' }).verdict).toBe('moved')
 })
 
+it.for(POWERS)('matches both axes and separate lighting across partial workgroups on %s', { timeout: 90_000 }, async (power) => {
+  const { full, live, display, uncaptured } = await page.evaluate((p) => window.gate.diagonalChecks(p), power)
+  expect(uncaptured).toEqual([])
+  expect([full.frame, live.frame]).toEqual([1, 1])
+  for (const pieces of [full.warp, live.shifts]) expect(pieces).toBeGreaterThanOrEqual(2 * Math.ceil(H / 123))
+  expect([full.shifts, live.warp]).toEqual([0, 0])
+  expect(live.moved).toBe(display)
+  expect(live.lighting).toBe(full.lighting)
+  expect(live.holds).toEqual(full.holds)
+  expect(live.holds[0]).toBeGreaterThan(0)
+  expect(live.row).toEqual(full.row)
+})
+
 it.for(POWERS)('makes a moved neighbour only where its answer counts, on %s', { timeout: 120_000 }, async (power) => {
   const r = await page.evaluate((p) => window.gate.followReads(p), power)
   expect(r.uncaptured).toEqual([])
@@ -298,7 +311,7 @@ onBoth('the open edge', (power) => {
 
 const evaluate = async (power: string, name: string, compare = true, band?: number, bare = false) =>
   await page.evaluate(([p, n, c, b, x]) => (window as unknown as { gate: { gateCase: (p: string, n: string, o: undefined, c: boolean, b?: number, x?: boolean) => Promise<unknown> } }).gate.gateCase(p, n, undefined, c, b, x), [power, name, compare, band, bare] as const) as Result
-const HOLD_KINDS = ['warpRows', 'holdsLight', 'cellMedians', 'holdsGrid', 'pairBits', 'holdsBits']
+const HOLD_KINDS = ['warpRows', 'holdsLight', 'holdsShift', 'cellMedians', 'holdsGrid', 'pairBits', 'holdsBits']
 /** The proofs' ms a proof made, on the card's clock. */
 const proofMs = (cost: Result['cost']) => HOLD_KINDS.reduce((s, k) => s + (cost.ms[k] ?? 0), 0) / Math.max(1, cost.proofs)
 /** The verdict from the card's own rows (decisionOf), printed; on a lead whose moving tracks are all translations every

@@ -24,6 +24,7 @@ import graphicWgsl from '../wgsl/graphic.wgsl?raw'
 import holdsWgsl from '../wgsl/holds.wgsl?raw'
 import ranges from '../wgsl/ranges.wgsl?raw'
 import selectWgsl from '../wgsl/select.wgsl?raw'
+import shift from '../wgsl/shift.wgsl?raw'
 import stillRgb from '../wgsl/still-rgb.wgsl?raw'
 import { CH, CW, finished, frontOf, GRID, kth, lastingOf, longOf, noiseOf, OFF, rankOf, SAMPLE } from './order.ts'
 import { AIM, CAP, learn, nextSubmit, packerFor, tell, wholeOf } from './submits.ts'
@@ -33,7 +34,7 @@ const comparison = [arithmetic, ranges, evidenceWgsl].join('\n')
 /** Colour checks read packed buffers during the motion comparison. */
 export const evidenceShader = comparison + '\n' + colourBuffer
 /** The stationary proof reads the same samples from the renderer's texture. */
-export const holdsShader = comparison + '\n' + holdsWgsl
+export const holdsShader = [comparison, shift, holdsWgsl].join('\n')
 
 /** every 7th of a frame's pixels at most: tau's list a pair */
 const LIST = Math.ceil((W * H) / 7)

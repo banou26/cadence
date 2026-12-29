@@ -31,6 +31,7 @@ import { STEP } from '../pace.ts'
 import { FAR } from '../render/host.ts'
 import arithmetic from '../wgsl/arithmetic.wgsl?raw'
 import gateWgsl from '../wgsl/gate.wgsl?raw'
+import shift from '../wgsl/shift.wgsl?raw'
 import { renderShader } from '../render/shaders.ts'
 import dragWgsl from '../wgsl/drag.wgsl?raw'
 import fftWgsl from '../wgsl/fft.wgsl?raw'
@@ -131,7 +132,7 @@ export const countsOf = (own: Own): Counts => {
 /** An output's kind of engine job: its cost differs (a zoom reads 64 texels a pixel; a still lead moves nothing). */
 export type OutputKind = 'pan' | 'zoom' | 'still'
 /** A proof's kinds (holds.wgsl, and the evidence's entries it runs unchanged). */
-export type HoldKind = 'warpRows' | 'holdsLight' | 'cellMedians' | 'holdsGrid' | 'pairBits' | 'holdsBits'
+export type HoldKind = 'warpRows' | 'holdsLight' | 'holdsShift' | 'cellMedians' | 'holdsGrid' | 'pairBits' | 'holdsBits'
 export type Kind = 'prepare' | OutputKind | 'follows' | 'heldRows' | 'heldColumns' | 'masks' | 'stuck' | 'rows' | 'windows' | 'patches' | HoldKind | 'detail' | 'drag' | 'seam'
 /** A source frame's passes (on the first output made from it): its follows, then ALONE's dilation in two halves. */
 const FRAME_PASSES: Kind[] = ['follows', 'heldRows', 'heldColumns']
@@ -146,7 +147,7 @@ const BANDED: Record<'all' | 'edge' | 'mask', Kind[]> = {
 /** The passes whose work grows with each moving track: they read every track's records, and a track that is not a
  * translation per pixel (on the integrated GPU follows took 156 ms a frame with one translation, 188 with a
  * similarity, 267 with two translations). */
-const BY_TRACKS: Kind[] = ['follows', 'stuck', 'warpRows', 'holdsLight', 'cellMedians', 'pairBits', 'holdsBits']
+const BY_TRACKS: Kind[] = ['follows', 'stuck', 'warpRows', 'holdsLight', 'holdsShift', 'cellMedians', 'pairBits', 'holdsBits']
 /** A shot's moving tracks as the costs tell them apart: [translations, others]. */
 export type Moving = readonly [number, number]
 /** A unit of one output's work in order: an engine job (one plan slot, never cut) or a gate pass of H rows; `moving`
@@ -159,7 +160,7 @@ export type Unit = {
   hold?: number, side?: number, first?: number, most?: number, pairs?: Pair[]
 }
 /** A proof as the planner lays it out: its index in the batch, its present sides (sidesOf), whether the lead's step to
- * each is a translation (plainSides: warpRows leaves the other axis for lighting). */
+ * each is a translation. Live checks can then filter the neighbour in the lighting pass. */
 export type HoldUnits = Hold & { hold: number, sides: number[], plain: boolean[] }
 /** Rows [y0, y0 + rows) of unit `unit`, estimated at `est` ms at its kind's slowest (Infinity: no reading yet). */
 export type Piece = { unit: number, y0: number, rows: number, est: number }
@@ -195,16 +196,17 @@ export const RECENT = 16
  * sends nothing while a piece is on its way. */
 export type Room = { aim: number, slots: number, cap: number, band?: number, lone?: number }
 
-/** A proof's units, for output `output`: per side, the lead's warp of the neighbour (rows, then
- * columns during lighting for a translation), the lighting's differences, the cells, their grid, the evidence's bits and the told test;
- * then the plane. */
-export const holdUnitsOf = (h: HoldUnits, output: number, moving: Moving): Unit[] => {
+/** A proof's units for one output in order. In live mode a translation
+ * shares its row sums inside lighting. Every side still supplies its own
+ * cells, grid, and pixel evidence before the plane is written. */
+export const holdUnitsOf = (h: HoldUnits, output: number, moving: Moving, live = false): Unit[] => {
   const unit = (kind: HoldKind, side: number | undefined, rows: number): Unit => ({
     kind, output, rows, job: false, hold: h.hold, ...(BY_TRACKS.includes(kind) && { moving }), ...(side !== undefined && { side }), ...(kind === 'cellMedians' && { first: 4 }),
   })
   return [
     ...h.sides.flatMap((s) => [
-      unit('warpRows', s, H), unit('holdsLight', s, H), unit('cellMedians', s, CH),
+      ...(live && h.plain[s] ? [unit('holdsShift', s, H)] : [unit('warpRows', s, H), unit('holdsLight', s, H)]),
+      unit('cellMedians', s, CH),
       unit('holdsGrid', s, 1), unit('pairBits', s, H),
     ]),
     unit('holdsBits', undefined, H),
@@ -220,7 +222,7 @@ export const unitsOf = (outputs: {
   kind: OutputKind, prepare: boolean, follows?: boolean, passes?: keyof typeof BANDED, selective?: boolean, strictOnly?: boolean,
   holds?: HoldUnits[], detail?: boolean, drag?: boolean,
 }[], moving: Moving = [1, 0], readingsOnly = false): Unit[] => outputs.flatMap((o, k) => [
-  ...(o.holds ?? []).flatMap((h) => holdUnitsOf(h, k, moving)),
+  ...(o.holds ?? []).flatMap((h) => holdUnitsOf(h, k, moving, readingsOnly)),
   ...(o.prepare ? [{ kind: 'prepare' as const, output: k, rows: 1, job: true }] : []),
   { kind: o.kind, output: k, rows: 1, job: true },
   ...(o.selective ? SELECTIVE_PASSES : [...((o.follows ?? o.prepare) ? o.strictOnly ? STRICT_PASSES : FRAME_PASSES : []), ...BANDED[o.passes ?? 'all']]).map((kind) =>
@@ -384,7 +386,7 @@ export const batchOf = (units: Unit[], costs: Costs, room: Room) => {
  * run 16 x 16 workgroups, ceil(rows / 16) of them in y, the invocations past the piece's rows idle (gate.wgsl,
  * holds.wgsl, evidence.wgsl; gateDetail still loads its whole tile). The proof's cells (CW workgroups a cell row) and a
  * dragged call's tiles grow one by one; an engine job and a grid are one piece of one row. */
-const BY_16: Kind[] = ['follows', 'heldRows', 'heldColumns', 'masks', 'stuck', 'rows', 'windows', 'patches', 'detail', 'warpRows', 'holdsLight', 'pairBits', 'holdsBits']
+const BY_16: Kind[] = ['follows', 'heldRows', 'heldColumns', 'masks', 'stuck', 'rows', 'windows', 'patches', 'detail', 'warpRows', 'holdsLight', 'holdsShift', 'pairBits', 'holdsBits']
 const workOf = (key: string, rows: number) => (BY_16.includes(key.split(' ')[0] as Kind) ? 16 * Math.ceil(rows / 16) : rows)
 /** A reading of `rows` rows priced at `to` rows or more: (ms + STEP) x to's rows of work / rows - STEP. An upper bound
  * of what `to` rows take when a piece's time is a fixed part and a part that grows with its rows of work, whether the
@@ -433,9 +435,9 @@ const passPipes = oncePerDevice(async (device, reference: boolean) => {
       s(15, 'storage'),
     ],
   })
-  const module = await moduleOf(device, 'gate.wgsl', renderShader + '\n' + gateWgsl)
-  const make = (entryPoint: string, on: GPUBindGroupLayout) => compute(device, {
-    label: entryPoint, layout: device.createPipelineLayout({ bindGroupLayouts: [on] }),
+  const module = await moduleOf(device, 'gate.wgsl', [renderShader, shift, gateWgsl].join('\n'))
+  const make = (entryPoint: string, on?: GPUBindGroupLayout) => compute(device, {
+    label: entryPoint, layout: on ? device.createPipelineLayout({ bindGroupLayouts: [on] }) : 'auto',
     compute: { module, entryPoint, constants: { REFERENCE: reference ? 1 : 0, BOXED, HOLDS, TAG, IDENT } },
   })
   // (step 7) the detail maps on a layout of their own: the gate's has no binding left for the ring
@@ -446,7 +448,9 @@ const passPipes = oncePerDevice(async (device, reference: boolean) => {
       s(16, 'storage'),
     ],
   })
-  const made = await allOf({ pipes: eachOf(ENTRIES, (e) => make(e, layout)), detailPipe: make('gateDetail', detailLayout) })
+  const made = await allOf({
+    pipes: eachOf(ENTRIES, (e) => make(e, layout)), detailPipe: make('gateDetail', detailLayout), diagonal: make('gateDiagonal'),
+  })
   return { layout, detailLayout, ...made }
 })
 
@@ -463,7 +467,7 @@ const DRAG_BYTES = 64
 
 /** The proof's pipelines: the evidence's entries and holds.wgsl's, from one module, each on its own layout ('auto': each
  * entry binds what it reads, at most 7 storage buffers), through device.ts's cache. */
-const HOLD_ENTRIES: HoldKind[] = ['warpRows', 'holdsLight', 'cellMedians', 'holdsGrid', 'pairBits', 'holdsBits']
+const HOLD_ENTRIES: HoldKind[] = ['warpRows', 'holdsLight', 'holdsShift', 'cellMedians', 'holdsGrid', 'pairBits', 'holdsBits']
 const holdPipes = (device: GPUDevice, tab: boolean, unit16: number) => {
   return eachOf(HOLD_ENTRIES, (e) => pipeline(device, `holds ${e}`, holdsShader, { TAB: tab ? 1 : 0, HOLDS, TAG, UNIT16: unit16 }, e === 'pairBits' ? 'holdsPair' : e))
 }
@@ -544,7 +548,12 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
   const { device } = g
   const drags = opt.drags !== false
   // The seams find theirs made.
-  const { passes: { layout, pipes, detailLayout, detailPipe }, holds: hp, drags: dp } = await gatePipes(device, e.source, e.sides.unit16, opt.seam, drags)
+  const { passes: { layout, pipes, detailLayout, detailPipe, diagonal }, holds: hp, drags: dp } = await gatePipes(device, e.source, e.sides.unit16, opt.seam, drags)
+  const shiftBoth = (pass: GPUComputePassEncoder, plan: GPUBuffer) => {
+    pass.setPipeline(diagonal)
+    pass.setBindGroup(0, bind(device, diagonal, [undefined, undefined, undefined, plan, undefined, e.sides.P, e.sides.moved]))
+    pass.dispatchWorkgroups(W / 16, Math.ceil(H / 16))
+  }
   const tab = e.source === 'tab'
   const frequencies = sourceBand(opt.sourceSize)
   const costs = opt.costs ?? {}
@@ -837,11 +846,12 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
           go('warpRows', r, W / 16, rows16)
           return
         }
+        case 'holdsShift':
         case 'holdsLight': {
           const r: (GPUBuffer | GPUBindingResource | undefined)[] = [uniform({ y0: p.y0, rows: p.rows, at: layers(), back: lead0, front: IDENTITY_AT, side: s, slot: stamp, p1: res }), holdTable(), undefined, undefined, pr!.plan, e.sides.moved, undefined, e.sides.n]
           r[16] = e.sides.store
           r[17] = results
-          go('holdsLight', r, W / 16, rows16)
+          go(u.kind, r, W / 16, rows16)
           return
         }
         case 'cellMedians': {
@@ -1011,7 +1021,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
         } else if (u.job) {
           const out = e.outputOn(o.plan, o.tau, 'gate', o.base, seam ? {
             buffer: results, at: RESULTS + u.output * REACH_WORDS, counter: u.output * RESULT_WORDS + SEAM_REACH,
-          } : undefined)
+          } : undefined, shiftBoth)
           run(out.job, pass)
           const frames = o.plan.readings.map((r) => r.frame)
           // this output's records, and its source frame's on the first output made from it (written before the submit

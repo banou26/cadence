@@ -13928,3 +13928,25 @@ the full calculation using signed saturation before shifting. Plain
 wrapping addition differed on 528670. The two WASI SDK 27 builds on
 Linux and macOS were identical. The new module costs 11919 extra
 bytes before compression and 3656 with gzip at level nine.
+
+## Filtering both translation axes in one pass, 29 December 2026
+
+A group of 16 by 16 pixels shares a 23 by 23 neighbourhood and the
+23 vertical sums per row. The intermediate values occupy 14352 bytes
+in the workgroup. Keep the tap order, product rounding and sign of zero.
+The stationary proof finishes only the horizontal sums it needs in
+the lighting pass. A gate output with two fractional axes uses the
+same sums. The display keeps its own filter.
+
+On the Radeon 890M an 83-frame 1080p AVC pan took 7587 to 7262 ms
+through the worker's decision, 4.49% paired median savings across
+seven alternating pairs, all faster. In separate instrumented trials
+the pan itself used 41% less GPU time and the stationary warp with
+lighting 21% less. The longest individual submission rose from 3.8
+to 4.8 ms at the median. It reached 5.11 ms on this clip. All 208
+output readings, changes and holds matched. The full-precision
+comparison also matched 220 synthetic outputs, their masks, 88
+stationary proofs and 1320 packed readings. Shifting either input
+a pixel failed the comparison. All three Mac engines agreed with
+the separate passes on the partial-band test. The cost of the new
+pass has its own estimate.

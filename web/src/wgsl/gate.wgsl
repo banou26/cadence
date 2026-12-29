@@ -81,6 +81,18 @@ override HOLDS: u32;
 override TAG: u32;
 override IDENT: u32;
 
+fn shiftPixel(x: i32, y: i32) -> vec3f { return src[u32(cy(y)) * W + u32(cx(x))].rgb; }
+fn shiftX(j: u32) -> f32 { return plan.lead.wx[j]; }
+fn shiftY(j: u32) -> f32 { return plan.lead.wy[j]; }
+
+@compute @workgroup_size(16, 16)
+fn gateDiagonal(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_index) l: u32, @builtin(workgroup_id) w: vec3u) {
+  let base = vec2i(w.xy * 16u) + vec2i(plan.lead.baseX, plan.lead.baseY);
+  shiftRows(base, false, l, plan.zero);
+  if (g.x >= W || g.y >= H) { return; }
+  dst[g.y * W + g.x] = vec4f(shiftColumn(l, false, plan.zero), 0.0);
+}
+
 var<workgroup> gcount: array<atomic<u32>, 7>;
 var<workgroup> gmost: array<atomic<u32>, 8>;
 var<workgroup> scount: array<atomic<u32>, 2>;

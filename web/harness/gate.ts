@@ -414,6 +414,56 @@ export const selectedMotion = async (power: Power, band?: number, slow = false) 
   }
 }
 
+/** Compare an output with the two-axis display filter and the stationary
+ * proof with separate lighting passes, including both clamped edges. */
+export const diagonalChecks = async (power: Power) => {
+  const { g, table } = await onCard(power)
+  const { device } = g
+  const e = await engine(g, 'reference', table, 4)
+  const track = madeUpTrack(W, H)
+  for (let n = 0; n < track.frames; n++) {
+    track.matrices![9 * n + 2] = 6.875 * n
+    track.matrices![9 * n + 5] = -2.125 * n
+  }
+  const shot = { tracks: [track], count: track.frames, carry: AUTO_CARRY }
+  const tau = 0.02
+  const plan = planOf({ ...shot, lead: 0, curves: [curveOf(track)], tau }, 1.4)
+  const digest = async (b: GPUBuffer) => hex(await crypto.subtle.digest('SHA-256', await read(device, b)))
+  const run = async (readingsOnly: boolean) => {
+    const c = await gateOn(g, e, { drags: false, readingsOnly, band: 123 })
+    try {
+      const [row] = await c.batch([{ plan, shot, tau }])
+      return {
+        row, moved: await digest(e.movedOf(plan)), lighting: await digest(e.sides.n),
+        holds: await planeOf(device, c.follow!), frame: c.plane?.n, warp: c.stats.encoded.warpRows ?? 0,
+        shifts: c.stats.encoded.holdsShift ?? 0,
+      }
+    } finally {
+      c.destroy()
+    }
+  }
+  try {
+    const rgba = new Uint16Array(W * H * 4)
+    for (let n = 0; n < track.frames; n++) {
+      for (let i = 0; i < W * H; i++) {
+        const x = i % W, y = Math.floor(i / W)
+        const k = Math.imul((x - n * 7) >> 2, 1936293) ^ Math.imul((y + n * 2) >> 2, 83473)
+        rgba.fill(x > 900 && x < 980 && y > 500 && y < 520 ? 65535 : k & 32767, 4 * i, 4 * i + 3)
+      }
+      e.put(n, rgba)
+    }
+    const full = await run(false), live = await run(true)
+    const output = e.outputDirect(plan, tau)
+    const enc = device.createCommandEncoder(), pass = enc.beginComputePass()
+    output.job![0](pass)
+    pass.end()
+    device.queue.submit([enc.finish()])
+    return { full, live, display: await digest(output.moved), uncaptured: [...g.uncaptured] }
+  } finally {
+    e.destroy()
+  }
+}
+
 /** How many pixels of the made-up case's middle frame the follows pass makes a moved neighbour for, 64 reads each: the
  * module is changed so that `movedAt` counts its calls in two bits of the word that a single track leaves alone. */
 export const followReads = async (power: Power) => {
@@ -754,6 +804,6 @@ export const seamStrips = async (power: Power) => {
 }
 
 declare global {
-  interface Window { gate: { gateCase: typeof gateCase, attemptCase: typeof attemptCase, edgeCase: typeof edgeCase, madeUp: typeof madeUp, selectedMotion: typeof selectedMotion, followReads: typeof followReads, heldPatches: typeof heldPatches, carriedLines: typeof carriedLines, mixedTiles: typeof mixedTiles, bareStrips: typeof bareStrips, seamStrips: typeof seamStrips, seamPatterns: typeof seamPatterns } }
+  interface Window { gate: { gateCase: typeof gateCase, attemptCase: typeof attemptCase, edgeCase: typeof edgeCase, madeUp: typeof madeUp, selectedMotion: typeof selectedMotion, diagonalChecks: typeof diagonalChecks, followReads: typeof followReads, heldPatches: typeof heldPatches, carriedLines: typeof carriedLines, mixedTiles: typeof mixedTiles, bareStrips: typeof bareStrips, seamStrips: typeof seamStrips, seamPatterns: typeof seamPatterns } }
 }
-window.gate = { gateCase, attemptCase, edgeCase, madeUp, selectedMotion, followReads, heldPatches, carriedLines, mixedTiles, bareStrips, seamStrips, seamPatterns }
+window.gate = { gateCase, attemptCase, edgeCase, madeUp, selectedMotion, diagonalChecks, followReads, heldPatches, carriedLines, mixedTiles, bareStrips, seamStrips, seamPatterns }

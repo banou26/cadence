@@ -4,7 +4,7 @@ import type { Role, Source } from './lint.ts'
  * i420 and luma32 joined in step 3, when their luma became luma16P (i420's rounding to half precision is still counted);
  * interval.wgsl in step 5, audited and pinned (the scout's and the bound's interval residual). */
 export const PINNED = ['fft.wgsl', 'peaks.wgsl', 'maps.wgsl', 'align.wgsl', 'normal.wgsl', 'pairs.wgsl', 'identity.wgsl',
-  'measure.wgsl', 'vote.wgsl', 'tracks.wgsl', 'evidence.wgsl', 'colour-buffer.wgsl', 'graphic.wgsl', 'drag.wgsl', 'gate.wgsl', 'holds.wgsl', 'small.wgsl',
+  'measure.wgsl', 'vote.wgsl', 'tracks.wgsl', 'evidence.wgsl', 'colour-buffer.wgsl', 'graphic.wgsl', 'drag.wgsl', 'gate.wgsl', 'holds.wgsl', 'shift.wgsl', 'small.wgsl',
   'i420.wgsl', 'yuv.wgsl', 'resize.wgsl', 'luma32.wgsl', 'interval.wgsl']
 
 /** The files the plan audits (steps 5 and 9): pinned where they decide, else moved to NOT_PINNED with the reason. */
@@ -45,7 +45,7 @@ export const MODULES: string[][] = [
   ['resize.wgsl'],
   ['arithmetic.wgsl', 'rgba.wgsl'],
   ['arithmetic.wgsl', 'output.wgsl', 'finish.wgsl', 'ranges.wgsl', 'layout', 'yuv.wgsl', 'render.wgsl'],
-  ['arithmetic.wgsl', 'output.wgsl', 'finish.wgsl', 'ranges.wgsl', 'layout', 'yuv.wgsl', 'render.wgsl', 'gate.wgsl'],
+  ['arithmetic.wgsl', 'output.wgsl', 'finish.wgsl', 'ranges.wgsl', 'layout', 'yuv.wgsl', 'render.wgsl', 'shift.wgsl', 'gate.wgsl'],
   ['arithmetic.wgsl', 'output.wgsl', 'finish.wgsl', 'ranges.wgsl', 'layout', 'yuv.wgsl', 'render.wgsl', 'seam.wgsl'],
   ['colour.wgsl', 'draw.wgsl'],
   ['size', 'output.wgsl', 'finish.wgsl', 'colour.wgsl', 'live.wgsl'],
@@ -65,7 +65,7 @@ export const MODULES: string[][] = [
   ['arithmetic.wgsl', 'small.wgsl'],
   ['arithmetic.wgsl', 'fft.wgsl', 'drag.wgsl'],
   ['arithmetic.wgsl', 'ranges.wgsl', 'evidence.wgsl', 'colour-buffer.wgsl'],
-  ['arithmetic.wgsl', 'ranges.wgsl', 'evidence.wgsl', 'holds.wgsl'],
+  ['arithmetic.wgsl', 'ranges.wgsl', 'evidence.wgsl', 'shift.wgsl', 'holds.wgsl'],
   ['arithmetic.wgsl', 'ranges.wgsl', 'evidence.wgsl', 'colour-buffer.wgsl', 'still-rgb.wgsl'],
   ['arithmetic.wgsl', 'ranges.wgsl', 'evidence.wgsl', 'colour-buffer.wgsl', 'graphic.wgsl'],
 ]

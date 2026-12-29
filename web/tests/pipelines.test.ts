@@ -59,8 +59,8 @@ const done = async <T>(r: Slow, work: Promise<T>) => { await r.rounds(work); ret
 const chains = (r: Slow, frame = storage(r.device, 16)) => cardOn(r.g, [frame, frame], 0.02, () => new Float32Array(32400), undefined, undefined, true)
 
 const searching: Stage[] = [
-  { name: 'cuts', count: 17, fails: ['cuts cells', 'cuts cols 135'], ready: async (r) => () => cutsOn(r.g) },
-  { name: 'native cuts', count: 15, fails: ['cuts two', 'cuts zoomed'], ready: async (r) => () => cutsOn(r.g, false, 'planes') },
+  { name: 'cuts', count: 18, fails: ['cuts cells', 'cuts cols 135'], ready: async (r) => () => cutsOn(r.g) },
+  { name: 'native cuts', count: 16, fails: ['cuts two', 'cuts zoomed'], ready: async (r) => () => cutsOn(r.g, false, 'planes') },
   { name: 'scout', count: 6, fails: ['count', 'bound'], ready: async (r) => () => scout(r.g) },
   { name: 'seeds', count: 44, fails: ['cols 540', 'ranks'], ready: async (r) => () => seedsOn(r.g) },
 ]
@@ -77,7 +77,7 @@ const judging: Stage[] = [
   { name: 'order', count: 18, fails: ['evidence warpRows', 'evidence countGraphic'], ready: async (r) => () => orderOn(r.g, units16()) },
   { name: 'engine', count: 18, fails: ['prepare', 'u16s:repeat'], ready: async (r) => () => engine(r.g, 'reference', units16()) },
   {
-    name: 'checks', count: 33, fails: ['gateMasks', 'seamRefine'],
+    name: 'checks', count: 35, fails: ['gateMasks', 'seamRefine'],
     ready: async (r) => { const e = await done(r, engine(r.g, 'reference', units16())); return () => gateOn(r.g, e, { seam: 'full' }) },
   },
 ]

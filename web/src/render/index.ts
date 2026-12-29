@@ -355,8 +355,10 @@ export const engine = async (g: Gpu, source: Store, table?: Float32Array, slots 
 
   /** Return the job and its plan slot. The gate reads the moved picture and borderA's values and flags.
    * Display also needs the guarded edge. A buffer target gets the final packed codes.
-   * `reach` records the filled pieces of the edge at word `at` and their count at word `counter`. */
-  const outputOn = (plan: Plan, tau: number, target: GPUBuffer | 'gate' | 'display', base = 0, reach?: Reach) => {
+   * `reach` records the filled pieces of the edge at word `at` and their count at word `counter`.
+   * The gate can supply its own two-axis shift from P into moved before checking the border. */
+  const outputOn = (plan: Plan, tau: number, target: GPUBuffer | 'gate' | 'display', base = 0, reach?: Reach,
+    shift?: (pass: GPUComputePassEncoder, plan: GPUBuffer) => void) => {
     const packed = target !== 'gate' && target !== 'display'
     let address = 0
     if (reach) {
@@ -378,7 +380,8 @@ export const engine = async (g: Gpu, source: Store, table?: Float32Array, slots 
     const buffers = bindingsFor(s, target === 'display' && !reach)
     const passes: [Entry, GPUBindGroup, [number, number?]][] = []
     const moved = pictureOf(plan)
-    if (moved !== P) {
+    const diagonal = target === 'gate' && plan.lead.translation && !plan.lead.x.whole && !plan.lead.y.whole ? shift : undefined
+    if (moved !== P && !diagonal) {
       if (!plan.lead.translation) passes.push(['zoom', buffers('move', { src: P, dst: movedBuffer }), frame16])
       else if (finalAxis(plan) || (!packed && plan.lead.x.whole && plan.lead.x.base === 0)) passes.push(['rows', buffers('move', { src: P, dst: movedBuffer }), frame16])
       else if (!packed && plan.lead.y.whole && plan.lead.y.base === 0) passes.push(['columns', buffers('move', { src: P, dst: movedBuffer }), frame16])
@@ -401,9 +404,10 @@ export const engine = async (g: Gpu, source: Store, table?: Float32Array, slots 
     if (packed) passes.push(['codes', group(s, { moved, v: sideV, n: sideN, out: target }), frame16])
     const job: Weighted = [(pass) => {
       current(s)
+      diagonal?.(pass, s.plan)
       for (const [entry, b, groups] of passes) run(pass, entry, b, groups)
     }, 1]
-    return { job, plan: s.plan, current: () => current(s), moved, compute: passes.length > 0 || finalAxis(plan) !== 0 }
+    return { job, plan: s.plan, current: () => current(s), moved, compute: !!diagonal || passes.length > 0 || finalAxis(plan) !== 0 }
   }
 
   /** Supply the final axis input and guarded border for the canvas. Only an

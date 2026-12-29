@@ -908,7 +908,7 @@ describe('(the verification of the second repair of step 8a) the costs', () => {
   })
 
   it('each kind priced by its rows of work: the gate\'s passes, the detail and the proof\'s passes over rows by 16 rows; cells, tiles and jobs by their rows', () => {
-    const by16 = ['follows 1+0', 'heldRows', 'heldColumns', 'masks', 'stuck 1+0', 'rows', 'windows', 'detail', 'warpRows 1+0', 'holdsLight 1+0', 'pairBits 1+0', 'holdsBits 1+0']
+    const by16 = ['follows 1+0', 'heldRows', 'heldColumns', 'masks', 'stuck 1+0', 'rows', 'windows', 'detail', 'warpRows 1+0', 'holdsLight 1+0', 'holdsShift 1+0', 'pairBits 1+0', 'holdsBits 1+0']
     for (const key of by16) expect(pricedAt(key, 176, 26, 193)).toBeCloseTo((26 + STEP) * 208 / 176 - STEP, 12)
     for (const key of ['cellMedians 1+0', 'drag', 'pan', 'holdsGrid']) expect(pricedAt(key, 176, 26, 193)).toBeCloseTo((26 + STEP) * 193 / 176 - STEP, 12)
   })
@@ -1355,9 +1355,10 @@ describe('the card on a made-up device', () => {
     const edge = ['clearRefused', 'need', 'judge', 'fill', 'borderA']
     expect(await render(translation(5, 3.5, 0))).toEqual(['columns', ...edge])
     expect(await render(translation(5, 0, 4.5))).toEqual(['rows', ...edge])
-    expect(await render(translation(5))).toEqual(['rows', 'columns', ...edge])
+    expect(await render(translation(5))).toEqual(['gateDiagonal', ...edge])
+    expect(await render(translation(5, -3, 0.125))).toEqual(['rows', 'columns', ...edge])
     expect(await render(zoom(5))).toEqual(['zoom', ...edge])
-    expect(await render({ ...translation(5), candidates: [] })).toEqual(['rows', 'columns', ...edge.filter((p) => p !== 'judge')])
+    expect(await render({ ...translation(5), candidates: [] })).toEqual(['gateDiagonal', ...edge.filter((p) => p !== 'judge')])
     expect(await render(still(5))).toEqual([])
   })
 
@@ -1968,7 +1969,7 @@ const fillHold = (words: Uint32Array, j: number) => {
   words.fill(0, at, at + HOLD_WORDS)
   words.set([H, 0, H, 0, H, H, H, 0, 0, 0, 0, 3, 0, 0, 0, 3], at)
 }
-const HOLD_KINDS = ['warpRows', 'holdsLight', 'cellMedians', 'holdsGrid', 'pairBits', 'holdsBits'] as const
+const HOLD_KINDS = ['warpRows', 'holdsLight', 'holdsShift', 'cellMedians', 'holdsGrid', 'pairBits', 'holdsBits'] as const
 // a 5090-like card that has read every proof's kind
 const measured = (): Costs => ({
   ...fast(), ...Object.fromEntries(HOLD_KINDS.map((k) => [k === 'holdsGrid' ? k : `${k} 1+0`, { rows: k === 'holdsGrid' ? 1 : k === 'cellMedians' ? 27 : H, ms: 0 }])),
@@ -2016,6 +2017,16 @@ describe('(step 6) the proof on a made-up device', () => {
     expect(nextSubmit(units, { unit: 0, y0: 0 }, measured(), room).next.unit).toBe(units.length)
     // the cells: 4 cell rows while unmeasured
     expect(spanOf(units[2]!, 0, {}, AIM)).toBe(4)
+  })
+
+  it('runs a separate warp only for nontranslations during live lighting', () => {
+    const h = { n: 5, hold: 0, sides: [0, 1], plain: [true, false] }
+    const work = unitsOf([{ kind: 'pan', prepare: true, holds: [h] }], [1, 0], true)
+    expect(work.filter((u) => u.hold === 0).map((u) => [u.kind, u.side])).toEqual([
+      ['holdsShift', 0], ['cellMedians', 0], ['holdsGrid', 0], ['pairBits', 0],
+      ['warpRows', 1], ['holdsLight', 1], ['cellMedians', 1], ['holdsGrid', 1], ['pairBits', 1],
+      ['holdsBits', undefined],
+    ])
   })
 
   it('cold: the proof, its grid made on the card from its cells (nothing of them read back), then the output reading it (its tag the proof\'s), one submit', async () => {

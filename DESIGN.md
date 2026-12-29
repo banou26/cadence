@@ -2092,10 +2092,20 @@ cell reports the sentinel so it is distinguishable from an unwritten cell.
 Read each drawing and its neighbour directly from the stored texture during
 the stationary proof. Use the same working values as the packed colour buffers
 of the motion comparison. Each band carries the two layer indices for that
-side. A missing drawing or neighbour still fails the attempt. For a translation,
-finish the horizontal filter in the lighting pass, only where that neighbour
-supplies the value of a contributing cell. Preserve the order and rounding
-of its taps. Other moves have already finished both axes.
+side. A missing drawing or neighbour still fails the attempt.
+
+In a live stationary proof of a translation, read the shifted neighbour
+within the lighting pass. A 16 by 16 group needs 23 vertical sums on each
+row. Share the 23 by 23 block of clamped samples, keeping the vertical then
+horizontal tap order and rounding each product and sum. Bypass filtering
+on each whole axis. Finish the horizontal sum only for a pixel assigned to
+the shifted neighbour. Price this pass separately. For diagnostics, keep the
+separate row pass. A general warp still finishes both axes before lighting.
+
+Use the same local sums when checking a pan with two fractional axes.
+The output stays an unclamped float32 picture. The full group prepares
+the samples before any lane outside a band returns. A single active axis,
+a zoom, a recorded output and the display keep their usual passes.
 
 While testing for stationary pixels, the lighting pass already measures whether
 the lead motion explains a pixel in each neighbour. Keep the strict comparison

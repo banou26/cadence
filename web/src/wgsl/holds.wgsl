@@ -2,7 +2,7 @@
 // front track (what holds still while the lead moves, ev:403), kept where neither neighbour shows the pixel under the
 // lead's step nor under any other moving track's (ev:404-407). Compiled after arithmetic.wgsl and evidence.wgsl, using
 // the engine's texture for the drawing and its neighbour. Per neighbour m: the
-// lead's warp of m, holdsLight, cellMedians, holdsGrid (the cells finished on the card), holdsPair, then
+// lead's warp of m and holdsLight (or holdsShift for both), cellMedians, holdsGrid, holdsPair, then
 // holdsBits over both neighbours into the holds plane. Nothing goes to the host between them.
 //
 // Each side starts with SENT. holdsPair checks every moving track and writes TOLD_RAN for a valid
@@ -35,13 +35,20 @@ fn codeC(x: u32, y: u32) -> vec3f { return stored(u.at >> 8u, x, y); }
 
 var<workgroup> hcount: atomic<u32>;
 
+fn shiftPixel(x: i32, y: i32) -> vec3f { return texC(x, y); }
+fn shiftX(j: u32) -> f32 { return plan[u.back + 13u + j]; }
+fn shiftY(j: u32) -> f32 { return plan[u.back + 5u + j]; }
+
 // lightDiff with the identity as the front (layers._pair, front None): the identity's warp of the neighbour is the
 // neighbour itself (geometry.warp of a whole translation copies, evidence's warpRows and warpColumns likewise), so it is
 // read directly and needs no second warped slot. The pixels the lighting reads are counted for the cells' check.
-@compute @workgroup_size(16, 16)
-fn holdsLight(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_index) l: u32, @builtin(workgroup_id) w: vec3u) {
+fn light(g: vec3u, l: u32, w: vec3u, shifted: bool) {
   if (l == 0u) { atomicStore(&hcount, 0u); }
   workgroupBarrier();
+  if (shifted) {
+    let base = vec2i(w.xy * 16u) + vec2i(iword(u.back + 4u), i32(u.y0) + iword(u.back + 3u));
+    shiftRows(base, word(u.back + 1u) == 1u, l, u.zero);
+  }
   let y = g.y + u.y0;
   if (g.x < W && y < H && g.y < u.rows) {
     let x = i32(g.x);
@@ -57,6 +64,7 @@ fn holdsLight(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation
     var nearer = a;
     if (ok) {
       if (rf < rb) { nearer = texC(x, i32(y)); }
+      else if (shifted) { nearer = shiftColumn(l, word(u.back + 2u) == 1u, u.zero); }
       else if (kindOf(u.back) == 0u) { nearer = shiftedColumn(u.back, g.x, y); }
       else { nearer = tmp[i].rgb; }
     }
@@ -71,6 +79,16 @@ fn holdsLight(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation
     if (c != 0u) { atomicAdd(&hres[u.p1 + 2u * u.side + 1u], c); }
     if (w.x == 0u && w.y == 0u) { atomicAdd(&hres[u.p1 + 2u * u.side], u.rows); }
   }
+}
+
+@compute @workgroup_size(16, 16)
+fn holdsLight(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_index) l: u32, @builtin(workgroup_id) w: vec3u) {
+  light(g, l, w, false);
+}
+
+@compute @workgroup_size(16, 16)
+fn holdsShift(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_index) l: u32, @builtin(workgroup_id) w: vec3u) {
+  light(g, l, w, true);
 }
 
 // layers.lighting's last steps (order.ts `finished`) from u.at into u.grid. Each row of workgroups finishes one

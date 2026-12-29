@@ -1288,6 +1288,27 @@ describe('the card on a made-up device', () => {
     words[MOST + MASK.ghost] = 17
     expect((await c.batch([kept]))[0]!.doubtMost).toBe(17)
   })
+  it.for([false, true])('shares fractional translations across eight tracks only in live checks (live %s)', async (live) => {
+    const { c, words, calls } = await card(32, 123, measured(), false, false, live)
+    const names = new Map([...ids(calls)].map(([name, id]) => [`  setPipeline #${id}`, name]))
+    const base = SHOT.tracks[0]!
+    const tracks = Array.from({ length: 8 }, (_, k) => ({
+      ...base,
+      matrices: base.matrices!.map((v, i) => {
+        const n = Math.floor(i / 9)
+        return i % 9 === 2 ? n * (6.125 + k) : i % 9 === 5 ? n * -1.25 : v
+      }),
+    }))
+    const shot = { ...SHOT, tracks }
+    const plan = planOf({ ...shot, lead: 0, tau: 0.01, curves: tracks.map(curveOf) }, 5.4)
+    fill(words, [true])
+    const at = calls.length
+    await expect(c.batch([{ plan, shot, tau: 0.01 }])).resolves.toHaveLength(1)
+    const passes = calls.slice(at).map((line) => names.get(line)).filter((name) => name?.startsWith('gateFollows'))
+    expect(passes.length).toBeGreaterThan(1)
+    expect([...new Set(passes)]).toEqual([live ? 'gateFollowsShift' : 'gateFollows'])
+  })
+
   it('shares vertical sums only for one two-axis fractional translation to both neighbours', async () => {
     const { c, words, calls } = await card(32, 13, measured())
     const names = new Map([...ids(calls)].map(([name, id]) => [`  setPipeline #${id}`, name]))

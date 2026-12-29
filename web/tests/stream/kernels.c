@@ -104,11 +104,16 @@ int motion(int bits, int is_chroma, int kind, int seed) {
 #define TO_B b + d0, STRIDE
             if (kind == UNI_W || kind == BI_W) {
                 const int unit = 1 << denom;
-                for (int t = 0; t < 3; t++) {
-                    const int weight = unit - (t == 1), offset = t == 2;
-                    if (kind == UNI_W) CALL(UniW, _uni_w, src, STRIDE, h, denom, weight, offset, mx, my, w);
-                    else CALL(BiW, _bi_w, src, STRIDE, other, h, denom, unit, weight, 2 * offset, mx, my, w);
-                    if (!same(a, b, sizeof a)) return failed(w, h, mx, my, style, denom, weight, offset);
+                const int cases[][3] = {
+                    { unit, unit, 0 }, { unit - 1, unit, 0 }, { unit, unit, 1 },
+                    { unit, unit - 1, 0 }, { unit, unit, -1 }, { unit, unit, 2 },
+                };
+                const int total = kind == UNI_W ? 3 : FF_ARRAY_ELEMS(cases);
+                for (int t = 0; t < total; t++) {
+                    const int left = cases[t][0], right = cases[t][1], offset = cases[t][2];
+                    if (kind == UNI_W) CALL(UniW, _uni_w, src, STRIDE, h, denom, left, offset, mx, my, w);
+                    else CALL(BiW, _bi_w, src, STRIDE, other, h, denom, left, right, offset, mx, my, w);
+                    if (!same(a, b, sizeof a)) return failed(w, h, mx, my, denom, left, right, offset);
                     count++;
                 }
             }

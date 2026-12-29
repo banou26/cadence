@@ -15378,11 +15378,11 @@ blocks are disjoint. With possible overlap keep the original traversal.
 
 The direct checks compared the C and vector predictions at the exact
 weights, one unit away and with nonzero offsets. Separate checks of
-252000 overlapping blocks matched at both depths. Removing the overlap
-condition changed results on both planes at both depths. In 72 paired
-runs with changed packet bytes both decoders returned the same status,
-including the 40 errors, the same 460 copied pictures and the same 288
-clean recovery reads.
+252000 overlapping or nearby blocks matched at both depths. Removing
+the overlap condition changed results on both planes at both depths.
+In 72 paired runs with changed packet bytes both decoders returned
+the same status, including the 40 errors, the same 460 copied
+pictures and the same 288 recovery pictures from 72 fresh reads.
 
 In isolated workers on the M6, eight HEVC inputs in four rounds each
 took a median 2.73% less time in Chromium 159 and 3.95% less in WebKit
@@ -15392,7 +15392,10 @@ the HEVC inputs gave 4380 full picture comparisons with FFmpeg per
 browser, all equal. A four-clip same-module control on Chromium gave
 0.26% apparent savings. In six 96-picture tests on Ryzen AI 9 HX 370
 the median cycles fell 2.35%, with one Main10 excerpt using 2.11%
-more. These measurements include the reader and exclude GPU analysis.
+more. The same excerpt used 1.11% fewer cycles on a repeat. Over
+eight pairs its median cycle count fell 0.15%, within the control
+variation. These measurements include the reader and exclude GPU
+analysis.
 
 ## Reclaiming untouched scan pictures for a second look, 29 December 2026
 

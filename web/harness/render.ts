@@ -1,6 +1,8 @@
 import type { Gpu, Power } from '../src/device.ts'
 import type { Engine } from '../src/render/index.ts'
-import type { Plan } from '../src/render/host.ts'
+import type { MotionBlur, Moved, Plan } from '../src/render/host.ts'
+import type { Track } from '../src/record/track.ts'
+import type { Size } from '../src/source/size.ts'
 import type { Weighted } from '../src/submit.ts'
 import type { Kind } from '../src/source/index.ts'
 
@@ -9,9 +11,9 @@ import { gateOn } from '../src/gate/card.ts'
 import { H, unnormalized, W } from '../src/host.ts'
 import { pacer } from '../src/pace.ts'
 import { instantsOf, stepOf } from '../src/record/timeline.ts'
-import { taps } from '../src/record/track.ts'
-import { moveOf, planOf, rgbOf, RING, shotOf, sourcePlan, texelOf } from '../src/render/host.ts'
-import { directDrawer, drawer, engine, writeMove } from '../src/render/index.ts'
+import { curveOf, inv3, mul, sample, taps } from '../src/record/track.ts'
+import { BLUR_MODES, moveOf, planOf, rgbOf, RING, shotOf, smearOf, sourcePlan, texelOf } from '../src/render/host.ts'
+import { directDrawer, drawer, engine, smearer, writeMove } from '../src/render/index.ts'
 import { zoomWeights } from '../src/render/weights.ts'
 import { repairMatrix, repairOf, units16 } from '../src/source/host.ts'
 import { frameSource } from '../src/source/index.ts'
@@ -550,6 +552,133 @@ export const renderKept = async (power: Power, scene: Scene, ts: number[], zone 
     card?.destroy()
     e.destroy()
   }
+}
+
+/** A canvas whose pictures can be read back, with what draws and smears on it. */
+const smearRig = async (g: Gpu, size: Size) => {
+  const { device } = g, { width, height } = size
+  const output = device.createTexture({
+    size: [width, height], format: navigator.gpu.getPreferredCanvasFormat(), usage: GPUTextureUsage.COPY_SRC | GPUTextureUsage.RENDER_ATTACHMENT,
+  })
+  const canvas = { getContext: () => ({ configure: () => {}, unconfigure: () => {}, getCurrentTexture: () => output }) } as unknown as OffscreenCanvas
+  const target = device.createBuffer({ size: width * height * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
+  const e = await engine(g, 'reference', units16(), 2, size), d = await directDrawer(g, canvas, size), by = await smearer(g, size, e.sides.P)
+  /** The codes of an output with motion blur mode `blur`, and into how many parts its way was cut. */
+  const drawn = async (s: Moved, t: number, blur: MotionBlur, mark = true) => {
+    const plan = planOf(s, t), way = smearOf(s, t, blur)
+    const encoder = device.createCommandEncoder(), pass = encoder.beginComputePass(), out = e.outputDirect(plan, s.tau)
+    for (const job of [e.prepare(plan.n, 0, plan.kept), out.job]) if (job) (typeof job === 'function' ? job : job[0])(pass)
+    pass.end()
+    d.encode(encoder, out, 'bt709', way && { ...way, stands: mark ? way.stands : 0, by })
+    encoder.copyTextureToBuffer({ texture: output }, { buffer: target, bytesPerRow: width * 4 }, [width, height])
+    device.queue.submit([encoder.finish()])
+    await target.mapAsync(GPUMapMode.READ)
+    const codes = new Uint8Array(target.getMappedRange()).slice()
+    target.unmap()
+    return { codes, steps: way?.steps.length }
+  }
+  return { e, drawn, destroy: () => { for (const made of [by, d, e, target, output]) made.destroy() } }
+}
+
+/** Motion blur against plain arithmetic: the weighted mean light of 128 or more places on the camera's way, read between the pixels
+ * of the picture that the card draws without blur, for every pixel in a third of the rows. */
+export const renderSmear = async (power: Power, camera: { x?: number, y?: number, zoom?: number, turn?: number, lean?: number, back?: boolean }, blur: MotionBlur, margin = 0) => {
+  const g = await gpuOf(power), size = { width: 512, height: 288 }, { width, height } = size, t = 2.4, frames = 6
+  const { x = 0, y = 0, zoom = 0, turn = 0, lean = 0, back } = camera, cx = (W - 1) / 2, cy = (H - 1) / 2
+  const track: Track = {
+    model: lean ? 'homography' : zoom || turn ? 'similarity' : 'translation', support: 1, size: [H, W], frames,
+    matrices: Float64Array.from(Array.from({ length: frames }, (_, n) => {
+      const u = back ? Math.abs(n - 2) : n, f = Math.exp(zoom * u), c = f * Math.cos(turn * u), s = f * Math.sin(turn * u)
+      return [c, -s, x * u + cx - c * cx + s * cy, s, c, y * u + cy - s * cx - c * cy, lean * u, -lean * u, 1]
+    }).flat()),
+  }
+  const { e, drawn, destroy } = await smearRig(g, size)
+  try {
+    const data = new Uint16Array(width * height * 4)
+    for (let row = 0; row < height; row++) for (let col = 0; col < width; col++) {
+      const i = row * width + col, stripe = ((col >> 3) + (row >> 3)) % 2, edge = Math.abs(col - width / 2) < 3 || Math.abs(row - height / 2) < 3
+      const r = edge ? 65535 : stripe ? 52000 : 8000, gr = Math.round(32767 + 28000 * Math.sin(col * 0.08 + row * 0.05)), b = ((col * 17 + row * 31) % 256) * 256
+      data.set([r, gr, b, 65535], 4 * i)
+      if (Math.min(col, width - 1 - col, row, height - 1 - row) < margin) data.fill(0, 4 * i, 4 * i + 3)
+    }
+    for (let n = 0; n < frames; n++) e.put(n, data)
+    const s = shotOf({ frames: [0, frames - 1], first: 0, outputs: 0, verdict: 'moved', moved: { lead: 0, tau: 0.02, tracks: [track] } }, undefined, size)
+    const light = (codes: Uint8Array) => Float64Array.from(codes, (c) => (c / 255 <= 0.04045 ? c / 255 / 12.92 : ((c / 255 + 0.055) / 1.055) ** 2.4))
+    // Round the independent reference to the same eight-bit display before measuring error.
+    const display = light(Uint8Array.from({ length: 256 }, (_, i) => i))
+    const { codes, steps } = await drawn(s, t, blur), sharp = light((await drawn(s, t, 'off')).codes), got = light(codes)
+    const { open: shutter, bell } = BLUR_MODES[blur]
+    const curve = curveOf(track), wide = W / width, high = H / height, now = sample(track, t, curve)
+    const many = Math.max(Math.abs(x), Math.abs(y)) > 200 ? 512 : 128
+    const way = Array.from({ length: many }, (_, k) => {
+      const u = (k + 0.5) / many
+      const x = Math.PI * 1.4302966531242027 * (2 * u - 1)
+      const weight = bell ? 3 * (Math.sin(x) - x * Math.cos(x)) / (x * x * x) : 1
+      return { m: mul(now, inv3(sample(track, t + shutter * (u - 0.5), curve, 1))), weight }
+    })
+    let off = 0, most = 0, edge = 0, apart = 0, count = 0
+    for (let row = 0; row < height; row += 3) for (let column = 0; column < width; column++) {
+      const u = (column + 0.5) * wide - 0.5, v = (row + 0.5) * high - 0.5, sum = [0, 0, 0]
+      let inside = 0, total = 0
+      for (const { m, weight } of way) {
+        const z = m[6]! * u + m[7]! * v + m[8]!
+        const px = ((m[0]! * u + m[1]! * v + m[2]!) / z + 0.5) / wide - 0.5, py = ((m[3]! * u + m[4]! * v + m[5]!) / z + 0.5) / high - 0.5
+        if (px < -0.5 || py < -0.5 || px > width - 0.5 || py > height - 0.5) continue
+        inside++
+        total += weight
+        const x0 = Math.floor(px), y0 = Math.floor(py), fx = px - x0, fy = py - y0
+        for (const [dx, dy, w] of [[0, 0, (1 - fx) * (1 - fy)], [1, 0, fx * (1 - fy)], [0, 1, (1 - fx) * fy], [1, 1, fx * fy]] as const) {
+          const i = 4 * (Math.min(height - 1, Math.max(0, y0 + dy)) * width + Math.min(width - 1, Math.max(0, x0 + dx)))
+          for (let c = 0; c < 3; c++) sum[c]! += weight * w * sharp[i + c]!
+        }
+      }
+      for (let c = 0; c < 3; c++, count++) {
+        const i = 4 * (row * width + column) + c, mean = sum[c]! / total
+        const code = Math.round(255 * (mean <= 0.0031308 ? 12.92 * mean : 1.055 * mean ** (1 / 2.4) - 0.055))
+        const expected = display[code]!, wrong = Math.abs(got[i]! - expected)
+        off += wrong
+        apart += Math.abs(sharp[i]! - expected)
+        if (inside === many) most = Math.max(most, wrong)
+        else edge = Math.max(edge, wrong)
+      }
+    }
+    const gives = [sharp, got].map((values) => values.reduce((a, v, i) => i % 4 === 3 ? a : a + v, 0))
+    return { steps, off: off / count, apart: apart / count, most, edge, gives, uncaptured: [...g.uncaptured] }
+  } finally { destroy() }
+}
+
+/** Motion blur behind a graphic that keeps its place (tests/render/kept.ts), and `blind` with only the blur mask disabled. */
+export const renderSmearKept = async (power: Power, scene: Scene, t: number, blur: MotionBlur) => {
+  const g = await gpuOf(power), size = sizeOf(scene), pixels = size.width * size.height
+  const { e, drawn, destroy } = await smearRig(g, size)
+  try {
+    const s = shotOf({ frames: [0, FRAMES - 1], first: 0, outputs: 0, verdict: 'moved',
+      moved: { tracks: [trackOf(scene)], lead: 0, tau: 0.02, zone: zoneOf(scene) } }, undefined, size)
+    for (let n = 0; n < FRAMES; n++) e.put(n, frameAt(scene, n))
+    const sharp = (await drawn(s, t, 'off')).codes, { codes, steps } = await drawn(s, t, blur), without = (await drawn(s, t, blur, false)).codes, { cover } = coverOf(scene)
+    let low = 255, high = 0
+    for (let i = 0; i < pixels; i++) if (!cover[i]) { low = Math.min(low, sharp[4 * i + 1]!); high = Math.max(high, sharp[4 * i + 1]!) }
+    const off = (codes: Uint8Array, i: number) => Math.abs(codes[4 * i + 1]! - sharp[4 * i + 1]!)
+    const count = (codes: Uint8Array) => {
+      let graphic = 0, picture = 0, mixed = 0, stuck = 0
+      for (let i = 0; i < pixels; i++) {
+        const got = codes[4 * i + 1]!, changed = off(codes, i) > 2
+        if (cover[i] === 1 && changed) graphic++
+        if (cover[i]) continue
+        if (changed) picture++
+        if (got < low - 4 || got > high + 4) mixed++
+        if (!off(codes, i) && off(without, i) > 4) stuck++
+      }
+      return { graphic, picture, mixed, stuck }
+    }
+    // A short shutter can mix a stroke into the background without exceeding the picture's range.
+    // Compare the same drawing with only the stationary mask removed.
+    let protectedPixels = 0
+    for (let i = 0; i < pixels; i++) {
+      if (!cover[i] && Math.abs(codes[4 * i + 1]! - without[4 * i + 1]!) > 4) protectedPixels++
+    }
+    return { steps, low, high, ...count(codes), blind: count(without), protectedPixels, uncaptured: [...g.uncaptured] }
+  } finally { destroy() }
 }
 
 /** The canvas: an output's codes drawn on a canvas of the frame's size at the page's top left, for the caller to

@@ -15808,3 +15808,32 @@ send the same pose twice. In the 120 to 60 test the old order was
 148, 149, 150, 150, 152. The interrupted reader now finishes on its
 original grid. Entry coverage uses the effective rate of the queued
 picture even if the next shot uses another rate.
+
+## A shutter on the checked picture, 30 December 2026
+
+The synthetic player stopped showing blurred pans after a seek to
+16.35 seconds. It received pictures but each whole drawing lost its
+timestamp. Retaining the timestamp for entry restored the pan from
+17.017 to 19.52 seconds in Chromium and WebKit. Where the surface time
+is stale, request sharp entry pictures even if the timestamp is only
+100 ms behind. A comparison must never use a blurred picture.
+
+An independent reference reads the drawing as presented in eight-bit
+sRGB, averages its light and rounds back to the same display. The
+ordinary cases use 128 samples and the fast tests use 512. On the
+Radeon 890M the two clipped diagonals exceeded the 0.07 limit with
+32 samples, with maximum linear errors of 0.504 and 0.098. In a
+separate comparison with 1024 samples at 33 velocities and directions,
+128 uniform samples left three corners over the limit. Subdividing
+the corner paths brought the worst sampled edge error down from
+0.170 to 0.023. These are synthetic stresses on a 512 by 288 display.
+
+A 1080p translation without a graphic can read four offsets at once
+in the interior. Rotate the shader order and time each render pass in a
+separate submission. On Metal the timestamps of several render passes
+in one submission overlapped. With separate submissions the duplicate
+control matched the original at 32 samples. The median of 30 timings
+of this pass fell from 1.18 to 0.52 ms on M6 and from 2.43 to 1.41 ms
+on Radeon 890M. A real pan can have a different count on every picture.
+The CPU planner also skips the matrix inverse for translation curves.
+All 9288 recorded shutter plans matched the original at the same cap.

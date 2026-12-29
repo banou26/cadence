@@ -3,7 +3,7 @@ import type { BufferedEnd } from './messages.ts'
 import type { Sample, VideoTrack } from './mp4.ts'
 import type { PlaybackShot } from './selection.ts'
 
-import { FILM_PERIODS, STEP, type Fraction, type PictureRate } from '../record/timeline.ts'
+import { FILM_PERIODS, STEP, timeOf, type Fraction, type PictureRate } from '../record/timeline.ts'
 import { LEAD } from '../source/decode.ts'
 import { displaySize, largePicture } from '../source/size.ts'
 
@@ -349,6 +349,8 @@ export const displayInterval = (s: Window, k: number, first: number, count: numb
 /** A checked join is an ordinary drawing boundary, so the pictures on both sides keep their even places. The overlay
  * is open there, so it also shows the source copies that the right section begins with. */
 export const connectDisplay = (s: Window, left: PlaybackShot, right: PlaybackShot) => {
+  left.nextStep = undefined
+  right.previousStep = undefined
   const held = new Set(left.moved?.held?.map((h) => h.k))
   if (held.has(left.outputs - 1)) return
   const tail = displayInterval(s, left.first + left.outputs - 1, left.first, left.outputs, held, left.sourceHolds, left)
@@ -359,5 +361,11 @@ export const connectDisplay = (s: Window, left: PlaybackShot, right: PlaybackSho
   while (right.moved?.held?.[copies]?.k === copies) copies++
   if (copies) right.sourceHolds = new Set([...Array(copies).keys(), ...right.sourceHolds ?? []])
   // At another rate its first picture can be due later than the next one of the left section would be.
-  else left.continues = Math.min(intervalOf(s, right.first - 1, right.step)!.until, head.to)
+  else {
+    left.continues = Math.min(intervalOf(s, right.first - 1, right.step)!.until, head.to)
+    // At lower rates the only intermediate pose of the step can be on either side.
+    const before = timeOf(left.first + left.outputs - 1, left.step), after = timeOf(right.first, right.step)
+    if (!Number.isInteger(before)) right.previousStep = Math.floor(before)
+    if (!Number.isInteger(after)) left.nextStep = Math.floor(after)
+  }
 }

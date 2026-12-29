@@ -3,14 +3,14 @@
 
 import type { Gpu } from '../device.ts'
 import type { Weighted } from '../submit.ts'
-import type { Kept, Move, Plan, Positions, Sampling } from './host.ts'
+import type { Kept, Move, Plan, Positions, Sampling, Way } from './host.ts'
 import type { Repair } from '../source/host.ts'
 
 import { compute, eachOf, moduleOf, oncePerDevice } from '../device.ts'
 import { cellSize, largePicture, REFERENCE, type Size } from '../source/size.ts'
 import { repairMatrix, scale16Of, UNIT, units16 } from '../source/host.ts'
-import { DISPLAY, FAR, GAIN, NEAR32, positionsOf, sidesOf } from './host.ts'
-import { CANDIDATES, drawShader, liveShader, READINGS, renderShader } from './shaders.ts'
+import { DISPLAY, FAR, GAIN, MOST_STEPS, NEAR32, positionsOf, sidesOf } from './host.ts'
+import { CANDIDATES, drawShader, liveShader, READINGS, renderShader, smearShader } from './shaders.ts'
 import { ZOOM_WORDS, zoomWeights } from './weights.ts'
 
 /** Frames live on the card in a texture array of LAYERS layers, frame n in layer n mod LAYERS: an output reads frames
@@ -122,8 +122,8 @@ export const engine = (g: Gpu, source: Store, table?: Float32Array, slots = SLOT
 
 /** Direct canvas playback uses the compact store and never writes an output buffer. */
 export const displayEngine = async (g: Gpu, size: Size) => {
-  const { inStore, forget, putCells, prepare, outputDirect, destroy } = await makeEngine(g, 'display', units16(), 2, size)
-  return { inStore, forget, putCells, prepare, outputDirect, destroy }
+  const { inStore, forget, putCells, prepare, outputDirect, destroy, sides } = await makeEngine(g, 'display', units16(), 2, size)
+  return { inStore, forget, putCells, prepare, outputDirect, destroy, prepared: sides.P }
 }
 
 const makeEngine = async (g: Gpu, mode: Mode, table: Float32Array | undefined, slots: number, size: Size) => {
@@ -487,6 +487,75 @@ export type Engine = Awaited<ReturnType<typeof engine>>
 const colours = { bt709: 0, bt601: 1, 'bt601-truncated': 2, 'bt709-srgb': 3, 'bt709-srgb-truncated': 4 }
 type Colour = keyof typeof colours
 
+type Drawn = [GPURenderPipeline, GPUBindGroup]
+const cover = (encoder: GPUCommandEncoder, view: GPUTextureView, ...drawn: Drawn[]) => {
+  const pass = encoder.beginRenderPass({ colorAttachments: [{ view, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }] })
+  for (const [pipe, group] of drawn) {
+    pass.setPipeline(pipe)
+    pass.setBindGroup(0, group)
+    pass.draw(3)
+  }
+  pass.end()
+}
+
+const smearPipes = oncePerDevice(async (device, format: GPUTextureFormat) => {
+  const module = await moduleOf(device, 'smear.wgsl', smearShader)
+  const pipe = (entryPoint: string, writeMask: number) => device.createRenderPipelineAsync({
+    layout: 'auto', vertex: { module, entryPoint: 'vertex' }, fragment: { module, entryPoint, targets: [{ format, writeMask }] },
+    primitive: { topology: 'triangle-list' },
+  })
+  return Promise.all([pipe('smear', 0xf), pipe('mark', 0x8)])
+})
+
+/** Draw one finished picture into a temporary texture. Protect marks in the prepared drawing
+ * before sampling that same texture along the camera path. Release the texture on destruction. */
+export const smearer = async (g: Gpu, size: Size, prepared: GPUBuffer) => {
+  const { device } = g
+  const format = navigator.gpu.getPreferredCanvasFormat(), light = `${format}-srgb` as GPUTextureFormat
+  const [smearPipe, maskPipe] = await smearPipes(device, format)
+  const texture = device.createTexture({
+    size: [size.width, size.height], format, viewFormats: [light], usage: 0x10 /* RENDER_ATTACHMENT */ | 0x04 /* TEXTURE_BINDING */,
+  })
+  let allocated: GPUBuffer | undefined
+  const destroy = () => { texture.destroy(); allocated?.destroy() }
+  try {
+    const way = allocated = device.createBuffer({ size: 16 + 48 * MOST_STEPS, usage: UNIFORM | COPY_DST })
+    const drawn = (pipe: GPURenderPipeline, bound: [number, GPUBindingResource][]): Drawn => [pipe, device.createBindGroup({
+      layout: pipe.getBindGroupLayout(0),
+      entries: [{ binding: 0, resource: { buffer: way } }, ...bound.map(([binding, resource]) => ({ binding, resource }))],
+    })]
+    const smear = drawn(smearPipe, [[2, texture.createView({ format: light })], [3, device.createSampler({ magFilter: 'linear', minFilter: 'linear' })]])
+    const marks = drawn(maskPipe, [[4, { buffer: prepared }]])
+    const words = new Float32Array(4 + 12 * MOST_STEPS)
+    const head = new Uint32Array(words.buffer, 0, 4)
+    const encode = (encoder: GPUCommandEncoder, onto: GPUTextureView, { steps, weights, stands, margin }: Way) => {
+      head.set([steps.length, size.width, stands, margin])
+      for (let k = 0; k < steps.length; k++) {
+        const m = steps[k]!, base = 4 + 12 * k
+        words[base] = m[0]!
+        words[base + 1] = m[1]!
+        words[base + 2] = m[2]!
+        words[base + 3] = weights[k]!
+        words[base + 4] = m[3]!
+        words[base + 5] = m[4]!
+        words[base + 6] = m[5]!
+        words[base + 7] = 0
+        words[base + 8] = m[6]!
+        words[base + 9] = m[7]!
+        words[base + 10] = m[8]!
+        words[base + 11] = 0
+      }
+      device.queue.writeBuffer(way, 0, words, 0, 4 + 12 * steps.length)
+      cover(encoder, onto, smear)
+    }
+    return { picture: texture.createView(), marks, encode, destroy }
+  } catch (error) {
+    destroy()
+    throw error
+  }
+}
+export type Smear = Way & { by: Awaited<ReturnType<typeof smearer>> }
+
 const canvasOn = async (g: Gpu, canvas: HTMLCanvasElement | OffscreenCanvas, colorSpace: PredefinedColorSpace, live: boolean, size: Size = REFERENCE) => {
   const { device } = g
   const context = canvas.getContext('webgpu') as GPUCanvasContext
@@ -505,7 +574,7 @@ const canvasOn = async (g: Gpu, canvas: HTMLCanvasElement | OffscreenCanvas, col
     layout, entries: [{ binding: 1, resource: { buffer: view } }, ...buffers.map(([binding, buffer]) => ({ binding, resource: { buffer } }))],
   })
   let last: Uint32Array<ArrayBuffer> | undefined
-  const encode = (encoder: GPUCommandEncoder, group: GPUBindGroup, x0: number, y0: number, colour: Colour) => {
+  const encode = (encoder: GPUCommandEncoder, group: GPUBindGroup, x0: number, y0: number, colour: Colour, smear?: Smear) => {
     // Firefox 161 clears the WebGPU configuration when an OffscreenCanvas transfers an ImageBitmap.
     if (context.getConfiguration?.() === null) configure()
     if (!last || last[2] !== x0 || last[3] !== y0 || last[4] !== colours[colour]) {
@@ -513,11 +582,9 @@ const canvasOn = async (g: Gpu, canvas: HTMLCanvasElement | OffscreenCanvas, col
       device.queue.writeBuffer(view, 0, next)
       last = next
     }
-    const pass = encoder.beginRenderPass({ colorAttachments: [{ view: context.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }] })
-    pass.setPipeline(pipe)
-    pass.setBindGroup(0, group)
-    pass.draw(3)
-    pass.end()
+    const onto = context.getCurrentTexture().createView()
+    cover(encoder, smear?.by.picture ?? onto, [pipe, group], ...(smear?.stands ? [smear.by.marks] : []))
+    smear?.by.encode(encoder, onto, smear)
   }
   return { encode, bind, format, destroy: () => { view.destroy(); context.unconfigure() } }
 }
@@ -543,7 +610,7 @@ export const drawer = async (g: Gpu, canvas: HTMLCanvasElement | OffscreenCanvas
 export const directDrawer = async (g: Gpu, canvas: HTMLCanvasElement | OffscreenCanvas, size: Size = REFERENCE) => {
   const d = await canvasOn(g, canvas, 'srgb', true, size)
   const groups = new WeakMap<GPUBuffer, Map<GPUBuffer, GPUBindGroup>>()
-  const encode = (encoder: GPUCommandEncoder, out: ReturnType<Engine['outputDirect']>, colour: Colour = 'bt709') => {
+  const encode = (encoder: GPUCommandEncoder, out: ReturnType<Engine['outputDirect']>, colour: Colour = 'bt709', smear?: Smear) => {
     out.current()
     let slot = groups.get(out.plan)
     if (!slot) {
@@ -555,7 +622,7 @@ export const directDrawer = async (g: Gpu, canvas: HTMLCanvasElement | Offscreen
       group = d.bind([[0, out.moved], [2, out.colour], [3, out.plan], [4, out.sideN]])
       slot.set(out.moved, group)
     }
-    d.encode(encoder, group, 0, 0, colour)
+    d.encode(encoder, group, 0, 0, colour, smear)
   }
   return { encode, format: d.format, destroy: d.destroy }
 }

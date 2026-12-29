@@ -109,7 +109,8 @@ beforeEach(() => {
 })
 afterEach(() => vi.unstubAllGlobals())
 
-const playback = async (from: number, rate: number, bufferMs: number, gap = false, pictureRate?: PictureRate) => {
+/** `untimed`: a video whose surface has no usable timestamp, as in Firefox on Linux, so that only its pixels tell the drawing. */
+const playback = async (from: number, rate: number, bufferMs: number, { gap = false, pictureRate, motionBlur = 'off' as const, untimed = false }: { gap?: boolean, pictureRate?: PictureRate, motionBlur?: 'off' | 'light' | 'sphinx30', untimed?: boolean | 'stale' } = {}) => {
   const shown: number[] = [], sent: (Picture & { early: number })[] = []
   const doc = Object.assign(new EventTarget(), { hidden: false })
   const video = Object.assign(new EventTarget(), {
@@ -121,10 +122,22 @@ const playback = async (from: number, rate: number, bufferMs: number, gap = fals
   let now = 0, draw: FrameRequestCallback | undefined
   vi.stubGlobal('performance', { now: () => now })
   vi.stubGlobal('navigator', { gpu: {} })
+  const drawing = () => Math.floor(video.currentTime * 24 + 1e-6)
   vi.stubGlobal('OffscreenCanvas', function () {})
-  vi.stubGlobal('VideoFrame', function () {
-    return { timestamp: Math.round(Math.floor(video.currentTime * 24 + 1e-6) * 1e6 / 24), close() {} }
-  })
+  vi.stubGlobal('VideoFrame', function () { return { timestamp: Math.round(drawing() * 1e6 / 24), close() {} } })
+  let present: VideoFrameRequestCallback | undefined, presented = -1
+  if (untimed) {
+    Object.assign(video, { requestVideoFrameCallback: (f: VideoFrameRequestCallback) => { present = f; return 1 }, cancelVideoFrameCallback() {} })
+    vi.stubGlobal('VideoFrame', function () { return { timestamp: untimed === 'stale' ? Math.max(0, Math.round((drawing() / 24 - 0.1) * 1e6)) : 17, close() {} } })
+    // a striped picture, and beside it the same one, or black where it is smeared or another drawing
+    vi.stubGlobal('OffscreenCanvas', function () {
+      let same = false
+      return { getContext: () => ({
+        drawImage: (source: object) => { if ('k' in source) same = !('smeared' in source && source.smeared) && source.k === 2.5 * drawing() },
+        getImageData: () => ({ data: Uint8ClampedArray.from({ length: 320 * 540 * 4 }, (_, i) => i % 4 === 3 ? 255 : i % 1280 >= 640 && !same ? 0 : i % 8 < 4 ? 40 : 200) }),
+      }) }
+    })
+  }
   vi.stubGlobal('requestAnimationFrame', (fn: FrameRequestCallback) => { draw = fn; return 1 })
   vi.stubGlobal('cancelAnimationFrame', () => { draw = undefined })
   vi.stubGlobal('Worker', function () {
@@ -138,7 +151,7 @@ const playback = async (from: number, rate: number, bufferMs: number, gap = fals
   })
   const client = attachCadence({
     video: video as unknown as HTMLVideoElement, canvas: canvas as unknown as HTMLCanvasElement,
-    workerUrl: '/worker.js', bufferMs, pictureRate,
+    workerUrl: '/worker.js', bufferMs, pictureRate, motionBlur,
   })
   client.onOutput({ type: 'init', data: start.init })
   client.onOutput({ type: 'run', pts: -10, from: 0 })
@@ -148,27 +161,33 @@ const playback = async (from: number, rate: number, bufferMs: number, gap = fals
   const tick = async (i: number, hz: number, raw = from + i * rate / hz) => {
     now = i * 1000 / hz
     video.currentTime = raw
+    if (present && drawing() !== presented) {
+      const report = present
+      present = undefined
+      presented = drawing()
+      report(now, { mediaTime: presented / 24, expectedDisplayTime: now } as VideoFrameCallbackMetadata)
+    }
     draw?.(now)
     await nextTurn()
   }
   return { client, canvas, video, shown, sent, tick }
 }
 
-const eightSecondPan = (wait?: (k: number) => Promise<void> | undefined, section: boolean | 'two' = false, holds: number[] = []) => {
+const eightSecondPan = (wait?: (k: number) => Promise<void> | undefined, section: boolean | 'two' = false, holds: number[] = [], shots: [number, number][] = [[24, 215]]) => {
   mock.open.mockImplementationOnce(async (_g: unknown, s: Window, hooks: { decision: (d: Decision) => void }) => ({
     destroy: mock.release, pause: mock.pause, lead: mock.lead,
     scan: async ({ first: at }: Group) => {
       if (at) return
       const step = checkedAt(stepAt(s.pictureRate))
-      mock.draw.mockImplementation(async (k: number) => {
+      mock.draw.mockImplementation(async (k: number, _colour: unknown, blur: string) => {
         if (wait) await wait(k)
         const interval = painted(k)
-        return interval && { ...interval, image: { k, close() {} } }
+        return interval && { ...interval, blurred: blur !== 'off', image: { k, smeared: blur !== 'off', close() {} } }
       })
       mock.resume.mockImplementation((shot: PlaybackShot) => { painting!.shot = shot; return 0 })
-      for (const index of section === 'two' ? [0, 1] : [0]) {
+      for (const index of section === 'two' ? [0, 1] : shots.keys()) {
         const piece = section ? { ...pieceAt(24, index, 215, 'cut', section === 'two' ? 96 : 240)!, shotStart: 1 } : undefined
-        const frames = piece?.frames ?? [24, 215], count = frames[1] - frames[0] + 1, [first, last] = piece?.core ?? [24, 215]
+        const frames = piece?.frames ?? shots[index]!, count = frames[1] - frames[0] + 1, [first, last] = piece?.core ?? frames
         const span = outputsIn(...frames, 240, step), times = instantsOf(frames[0], span.first, span.outputs, step)
         const tracks: NonNullable<Shot['moved']>['tracks'] = section ? [{
           frames: count, support: 1, size: [1080, 1920], model: 'translation',
@@ -190,7 +209,7 @@ it.for([
   { hz: 24, rate: 1, from: 0, gap: true },
 ])('keeps the smallest queue usable at $rate x and $hz Hz from $from s', async ({ hz, rate, from, gap }) => {
   eightSecondPan()
-  const { client, canvas, video, tick } = await playback(from, rate, 100, gap)
+  const { client, canvas, video, tick } = await playback(from, rate, 100, { gap })
   let entries = 0, last = 0, visible = false
   for (let i = 0; from + i * rate / hz < 9; i++) {
     await tick(i, hz)
@@ -215,7 +234,7 @@ it.for([
   // a lone hold, one beside a whole drawing, and all the outputs of a drawing
   const holds = [7, 48, 49, 103, 104, 105, 106, 107]
   eightSecondPan(undefined, false, holds)
-  const { client, canvas, shown, tick } = await playback(0, 1, 300, false, pictures)
+  const { client, canvas, shown, tick } = await playback(0, 1, 300, { pictureRate: pictures })
   const { first, outputs } = outputsIn(24, 215, 240, stepAt(pictures))
   expect([first, outputs]).toEqual({ 30: [30, 240], 36: [36, 288], 40: [40, 320], 48: [47, 384], 60: [59, 480], 120: [118, 960] }[pictures])
   let hidden = 0, most = 0
@@ -260,7 +279,7 @@ const drawnIn = async (ms: (at: number) => number, pictures: PictureRate, o: { s
     const follow = (next: PlaybackShot) => { painting!.shot = next; return true }
     return { close: mock.close, draw: mock.draw, prime: mock.prime, resume: mock.resume, follow }
   })
-  const { client, canvas, sent, tick } = await playback(0, speed, 300, false, pictures)
+  const { client, canvas, sent, tick } = await playback(0, speed, 300, { pictureRate: pictures })
   const sizes: number[] = []
   for (let i = 0; i * speed / hz < 8.99; i++) {
     now = (i + 0.125) * 1000 / hz
@@ -762,7 +781,7 @@ it.for([
       mock.draw.mockImplementation(async (k: number) => ({ ...painted(k), image: { k, close: vi.fn() } }))
     },
   }))
-  const { client, shown, tick } = await playback(0, 1, 300, false, pictures)
+  const { client, shown, tick } = await playback(0, 1, 300, { pictureRate: pictures })
   await tick(80, 120)
   client.setMode('keep')
   client.setBufferMs(ms)
@@ -786,6 +805,115 @@ it.for([
   for (const { value } of prepared) expect((await value).image.close).toHaveBeenCalledOnce()
   expect(mock.draw).toHaveBeenCalledTimes(total + discarded + prepared.length)
   client.destroy()
+})
+
+it.for(['light', 'sphinx30'] as const)('joins the running pan on its timestamp even when the first whole picture uses %s', async (motionBlur) => {
+  eightSecondPan()
+  const { client, canvas, sent, shown, tick } = await playback(2.68, 1, 300, { motionBlur })
+  try {
+    for (let i = 0; i < 90; i++) await tick(i, 60)
+    const entries = sent.filter((m) => m.join.pts !== null)
+    expect(entries.length).toBeGreaterThan(4)
+    expect(entries.every((m) => (m.image as unknown as { smeared: boolean }).smeared && !m.join.unmoved)).toBe(true)
+    expect(shown.length).toBeGreaterThan(60)
+    expect(canvas.hidden).toBe(false)
+  } finally { client.destroy() }
+})
+
+it('requests a sharp entry with a fresh presentation and a stale video clock', async () => {
+  eightSecondPan()
+  const { client, canvas, shown, sent, tick } = await playback(2.68, 1, 300, { motionBlur: 'sphinx30', untimed: 'stale' })
+  try {
+    for (let i = 0; i < 120; i++) await tick(i, 60)
+    expect(canvas.hidden).toBe(false)
+    expect(shown.length).toBeGreaterThan(60)
+    expect(sent.some((x) => x.join.pts != null && !(x.image as unknown as { smeared: boolean }).smeared)).toBe(true)
+    expect((sent.at(-1)!.image as unknown as { smeared: boolean }).smeared).toBe(true)
+  } finally { client.destroy() }
+})
+
+it('draws with the motion blur of the moment, and plays out what it drew before', async () => {
+  eightSecondPan()
+  const { client, shown, tick } = await playback(0, 1, 300)
+  const drawn = () => mock.draw.mock.calls.length
+  const changes: number[] = []
+  for (let i = 0; i < 540; i++) {
+    if (i === 180 || i === 300 || i === 400) {
+      changes.push(drawn())
+      expect(client.stats().queued).toBeGreaterThan(10)
+      client.setMotionBlur(i === 180 ? 'light' : i === 300 ? 'sphinx30' : 'off')
+    }
+    await tick(i, 60)
+  }
+  const [onLight, onSphinx, off] = changes as [number, number, number]
+  const blurs = mock.draw.mock.calls.map(([, , blur]) => blur)
+  expect(blurs).toEqual([
+    ...Array(onLight).fill('off'),
+    ...Array(onSphinx - onLight).fill('light'),
+    ...Array(off - onSphinx).fill('sphinx30'),
+    ...Array(drawn() - off).fill('off'),
+  ])
+  expect(onSphinx - onLight).toBeGreaterThan(80)
+  expect(off - onSphinx).toBeGreaterThan(70)
+  expect(shown).toEqual(Array.from({ length: 480 }, (_, i) => 59 + i))
+  expect(client.stats()).toMatchObject({ runs: 1, motionBlur: 'off', discarded: 0, expired: 0 })
+  client.destroy()
+})
+
+it.for([[0, false], [2, false], [0, true]] as const)(
+  'draws without motion blur until the page has joined where only the pixels tell the drawing (from %d s, a gap: %s)', async ([from, gap]) => {
+    eightSecondPan()
+    // after the gap a second of smeared pictures is on its way, too many to compare each in vain
+    const { client, canvas, shown, tick } = await playback(from, 1, gap ? 1000 : 300, { gap, motionBlur: 'sphinx30', untimed: true })
+    const entered: number[] = []
+    let hidden = true
+    for (let i = 0; from + i / 60 < 8.9; i++) {
+      await tick(i, 60)
+      if (hidden && !canvas.hidden) entered.push(shown.at(-1)!)
+      hidden = canvas.hidden
+    }
+    expect(entered).toHaveLength(gap ? 2 : 1)
+    // sharp from shortly before each entry until the worker hears of it, and smeared from then on
+    const sharp = mock.draw.mock.calls.filter(([, , blur]) => blur === 'off').map(([k]) => k as number)
+    const runs = sharp.filter((k, i) => k !== sharp[i - 1]! + 1).map((k) => [k, sharp.filter((x) => x >= k && x < k + 40).length] as const)
+    expect(runs).toHaveLength(entered.length)
+    runs.forEach(([first, count], i) => {
+      expect(entered[i]).toBeGreaterThanOrEqual(first)
+      expect(entered[i]).toBeLessThan(first + count)
+    })
+    expect(sharp.length).toBeLessThan(40 * runs.length)
+    expect(shown.length).toBeGreaterThan(330)
+    client.destroy()
+  })
+
+it('goes from one pan straight into the next where only the pixels tell the drawing', async () => {
+  eightSecondPan(undefined, false, [], [[24, 119], [120, 215]])
+  const { client, canvas, shown, tick } = await playback(0, 1, 300, { motionBlur: 'light', untimed: true })
+  const hidden: number[] = []
+  for (let i = 0; i < 530; i++) {
+    await tick(i, 60)
+    if (shown.length && canvas.hidden) hidden.push(i)
+  }
+  expect(hidden).toEqual([])
+  // The video can show the second pan's first drawing before the clock reaches the cut, and then only a sharp picture tells it.
+  const blurs = new Map(mock.draw.mock.calls.map(([k, , blur]) => [k, blur]))
+  expect([298, 299, 300, 340].map((k) => blurs.get(k))).toEqual(['light', 'off', 'off', 'light'])
+  client.destroy()
+})
+
+it('keeps the whole drawing sharp beside a disputed tail even when motion blur is active', async () => {
+  const ready = planCores(5, false, 1)
+  ready.resolve()
+  const { client, tick } = await playback(0, 1, 300, { motionBlur: 'sphinx30' })
+  try {
+    for (let i = 0; i <= 105; i++) await tick(i, 60)
+    const blurOf = new Map(mock.draw.mock.calls.map(([k, , blur]) => [k, blur]))
+    expect(blurOf.get(95)).toBe('sphinx30')
+    expect(blurOf.get(98)).toBe('off')
+    expect(blurOf.get(100)).toBe('off')
+  } finally {
+    client.destroy()
+  }
 })
 
 it('transfers ownership of each picture ahead of playback, including source copies', async () => {
@@ -1438,6 +1566,19 @@ const twoCores = async (speed: number | undefined, delay: boolean, begin = 0, pi
   return { ...r, tick, last, ready }
 }
 
+it.for([60, 120] as const)('keeps both sides of a disputed boundary sharp at %i fps', async (rate) => {
+  planCores(5, false, 0, rate)
+  const r = setup(undefined, undefined, rate)
+  r.handle({ ...clock(1, 1.5), pieces: true, joined: 0, bufferMs: 300, motionBlur: 'light' })
+  r.handle(fragment(0, 169))
+  const cut = rate * 40 / 24
+  await vi.waitFor(() => expect(mock.draw.mock.calls.some(([k]) => k > cut + 3)).toBe(true))
+  const modes = new Map(mock.draw.mock.calls.map(([k, , blur]) => [k, blur]))
+  expect(modes.get(cut)).toBe('off')
+  expect(modes.get(cut + 1)).toBe('off')
+  expect(modes.get(cut + 4)).toBe('light')
+})
+
 it('keeps delivering a confirmed long pan at the selected lead while the GPU is busy', async () => {
   const r = await twoCores(1.25, false)
   await nextTurn()
@@ -1503,7 +1644,7 @@ it('applies buffer changes to finished work without drawing or delivering it twi
 it.for([true, false])('only draws the tail once a later decision confirms it, delayed %s', async (delay) => {
   const r = await twoCores(1.25, delay)
   if (delay) {
-    await vi.waitFor(() => expect(mock.draw).toHaveBeenCalledWith(96, 'bt709'))
+    await vi.waitFor(() => expect(mock.draw).toHaveBeenCalledWith(96, 'bt709', 'off'))
     expect(r.last()?.plans[0]?.heldOutputs).toEqual([97, 98])
     expect(mock.draw.mock.calls.some(([k]) => k >= 97)).toBe(false)
     r.ready.resolve()
@@ -1565,7 +1706,7 @@ it.for([true, false])('keeps the source at a two-pixel disagreement, delayed %s'
     from: k / 60, to: (k + 1) / 60, at: k / 60, until: (k + 1.75) / 60, notBefore: 0, image: { close: vi.fn() },
   }))
   const r = await twoCores(5, delay)
-  await vi.waitFor(() => expect(mock.draw).toHaveBeenCalledWith(96, 'bt709'))
+  await vi.waitFor(() => expect(mock.draw).toHaveBeenCalledWith(96, 'bt709', 'off'))
   r.ready.resolve()
   await vi.waitFor(() => expect(mock.begin).toHaveBeenCalledTimes(2))
   expect(mock.draw.mock.calls.some(([k]) => k === 97 || k === 98)).toBe(false)
@@ -1611,12 +1752,12 @@ it.for([
   const step = stepAt(pictures as PictureRate), first = last.at(-1)! + 1
   const good = await twoCores(1.25, delay, begin, pictures as PictureRate)
   if (delay) {
-    await vi.waitFor(() => expect(mock.draw).toHaveBeenCalledWith(last[0]! - 1, 'bt709'))
+    await vi.waitFor(() => expect(mock.draw).toHaveBeenCalledWith(last[0]! - 1, 'bt709', 'off'))
     expect(good.last()?.plans[0]?.heldOutputs).toEqual(last.map((k) => k - outputSpan([begin, begin + 39], 0, false, step).first))
     expect(mock.draw.mock.calls.some(([k]) => k >= last[0]!)).toBe(false)
     good.ready.resolve()
   }
-  await vi.waitFor(() => expect(mock.draw).toHaveBeenCalledWith(first + 4, 'bt709'))
+  await vi.waitFor(() => expect(mock.draw).toHaveBeenCalledWith(first + 4, 'bt709', 'off'))
   expect(good.last()?.plans.map((p) => [p.piece, p.heldOutputs])).toEqual([[0, []], [1, []]])
   expect(mock.draw.mock.calls.map(([k]) => k)).toEqual(expect.arrayContaining([...last, first, first + 1, first + 2]))
   good.fail('stop')
@@ -1629,13 +1770,13 @@ it.for([
   bad.ready.resolve()
   await vi.waitFor(() => expect(mock.begin).toHaveBeenCalledTimes(2))
   const next = mock.begin.mock.calls[1]![1] as Shot, from = mock.begin.mock.calls[0]![1].first
-  await vi.waitFor(() => expect(mock.draw).toHaveBeenCalledWith(whole, 'bt709'))
+  await vi.waitFor(() => expect(mock.draw).toHaveBeenCalledWith(whole, 'bt709', 'off'))
   expect(bad.last()?.plans.map((p) => p.heldOutputs)).toEqual([left.map((k) => k - from), right])
   expect([next.first, next.moved?.held?.map((v) => v.t)]).toEqual([first, right.map((i) => (first + i) * step[0] / step[1] - 32 - begin)])
   // Once more, with both sections known from the start. The picture before the held ones is gone when their time begins.
   mock.draw.mockClear()
   bad.tick(1.5 + begin / 24, 2)
-  await vi.waitFor(() => expect(mock.draw).toHaveBeenCalledWith(whole, 'bt709'))
+  await vi.waitFor(() => expect(mock.draw).toHaveBeenCalledWith(whole, 'bt709', 'off'))
   expect(last.filter((k) => mock.draw.mock.calls.some(([drawn]) => drawn === k))).toEqual(last.filter((k) => !left.includes(k)))
   const before = bad.frames().find((p) => p.epoch === 2 && Math.round(p.from * pictures) === last[0]! - 1)!
   expect(before.until === before.to).toBe(left.includes(last[0]!))
@@ -1644,13 +1785,13 @@ it.for([
 it.for([true, false])('keeps the whole instant at a disputed join following an odd start, delayed %s', async (delay) => {
   const r = await twoCores(5, delay, 1)
   if (delay) {
-    await vi.waitFor(() => expect(mock.draw).toHaveBeenCalledWith(98, 'bt709'))
+    await vi.waitFor(() => expect(mock.draw).toHaveBeenCalledWith(98, 'bt709', 'off'))
     expect(r.last()?.plans[0]?.heldOutputs).toEqual([97, 98, 99])
     r.ready.resolve()
   }
   await vi.waitFor(() => expect(mock.begin).toHaveBeenCalledTimes(2))
   expect(r.last()?.plans.map((p) => p.heldOutputs)).toEqual([[97, 99], [0, 1]])
-  expect(mock.draw).toHaveBeenCalledWith(100, 'bt709')
+  expect(mock.draw).toHaveBeenCalledWith(100, 'bt709', 'off')
   expect(mock.draw.mock.calls.some(([k]) => k === 99 || k === 101)).toBe(false)
 })
 
@@ -1688,7 +1829,7 @@ it.for([true, false])('respects a disputed tail on a repeated clock reading, del
 it('releases the first core unchanged if the second cannot convert', async () => {
   const r = await twoCores(undefined, true)
   r.ready.resolve()
-  await vi.waitFor(() => expect(mock.draw).toHaveBeenCalledWith(98, 'bt709'))
+  await vi.waitFor(() => expect(mock.draw).toHaveBeenCalledWith(98, 'bt709', 'off'))
   expect(r.last()?.plans).toHaveLength(1)
   expect(r.last()?.plans[0]?.heldOutputs).toEqual([])
   expect(mock.begin).toHaveBeenCalledOnce()
@@ -1703,7 +1844,7 @@ it('sends a picture that was drawn late for as long as the page can still show i
   const { handle, frames } = setup()
   handle(clock(1, 0.1))
   handle(fragment(0, 73))
-  await vi.waitFor(() => expect(mock.draw).toHaveBeenCalledWith(15, 'bt709'))
+  await vi.waitFor(() => expect(mock.draw).toHaveBeenCalledWith(15, 'bt709', 'off'))
   // Its own time is over, and the page would still show it.
   handle(clock(1, 16.5 / 60))
   late.resolve()
@@ -2310,7 +2451,7 @@ it('does not jump over a whole drawing that the page still has time to accept', 
   })
   handle(clock(1, 0))
   handle(fragment(0, 73))
-  await vi.waitFor(() => expect(mock.draw).toHaveBeenCalledWith(5, 'bt709'))
+  await vi.waitFor(() => expect(mock.draw).toHaveBeenCalledWith(5, 'bt709', 'off'))
   handle(clock(1, 0.092))
   pending.resolve()
   await vi.waitFor(() => expect(frames().length).toBeGreaterThan(6))
@@ -2596,9 +2737,9 @@ it('holds the display colour constant across an uninterrupted pan', async () => 
   const { handle } = setup()
   handle({ ...clock(1, 0), colour: 'bt601' })
   handle(fragment(0, 73))
-  await vi.waitFor(() => expect(mock.draw).toHaveBeenCalledWith(0, 'bt601'))
+  await vi.waitFor(() => expect(mock.draw).toHaveBeenCalledWith(0, 'bt601', 'off'))
   handle({ ...clock(1, 0.5), colour: 'bt709' })
-  await vi.waitFor(() => expect(mock.draw).toHaveBeenCalledWith(40, 'bt601'))
+  await vi.waitFor(() => expect(mock.draw).toHaveBeenCalledWith(40, 'bt601', 'off'))
   expect(mock.draw.mock.calls.every(([, colour]) => colour === 'bt601')).toBe(true)
 })
 
@@ -3403,15 +3544,15 @@ it('queues the start of the next pan before the cut without replaying the previo
   const { handle } = setup()
   handle(clock(1, 0.26))
   handle(fragment(0, 73))
-  await vi.waitFor(() => expect(mock.draw).toHaveBeenCalledWith(31, 'bt709'))
+  await vi.waitFor(() => expect(mock.draw).toHaveBeenCalledWith(31, 'bt709', 'off'))
   expect(mock.prime.mock.calls).toEqual([[14], [29]])
   handle(clock(1, 0.32))
-  await vi.waitFor(() => expect(mock.draw).toHaveBeenCalledWith(35, 'bt709'))
+  await vi.waitFor(() => expect(mock.draw).toHaveBeenCalledWith(35, 'bt709', 'off'))
   const frames = mock.draw.mock.calls.map(([k]) => k)
   expect(frames).toEqual(Array.from({ length: frames.length }, (_, i) => frames[0] + i))
   expect(mock.begin).toHaveBeenCalledTimes(2)
   handle(clock(2, 0))
-  await vi.waitFor(() => expect(mock.draw).toHaveBeenCalledWith(0, 'bt709'))
+  await vi.waitFor(() => expect(mock.draw).toHaveBeenCalledWith(0, 'bt709', 'off'))
   expect(mock.begin).toHaveBeenCalledTimes(3)
 })
 

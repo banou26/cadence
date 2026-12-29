@@ -24,6 +24,7 @@ export const NOT_PINNED: Record<string, string> = {
   'draw.wgsl': 'presentation: presents a packed picture',
   'colour.wgsl': 'presentation: the display colour',
   'live.wgsl': 'presentation: live display',
+  'smear.wgsl': 'presentation: motion blur of a finished picture',
   'ranges.wgsl': 'shared 3 x 3 minimum and maximum (no rounding); compiled with render and evidence',
   'rgba.wgsl': 'input: the tab\'s RGBA frame to luma, held to the reference by its own words (plan step 3)',
   'select.wgsl': 'radix select on bit patterns (integer only)',
@@ -36,6 +37,7 @@ export const NOT_PINNED: Record<string, string> = {
 export const VIRTUAL: Source[] = [
   { name: 'layout', text: 'const READINGS: u32 = 1u; const CANDIDATES: u32 = 1u;' },
   { name: 'size', text: 'const W: u32 = 1u; const H: u32 = 1u;' },
+  { name: 'steps', text: 'const MOST_STEPS: u32 = 1u;' },
 ]
 
 /** Every module the host compiles (the files joined in order), read from src: seeds, scout, link, gate, analyse,
@@ -49,6 +51,7 @@ export const MODULES: string[][] = [
   ['arithmetic.wgsl', 'output.wgsl', 'finish.wgsl', 'ranges.wgsl', 'layout', 'yuv.wgsl', 'render.wgsl', 'seam.wgsl'],
   ['colour.wgsl', 'draw.wgsl'],
   ['size', 'output.wgsl', 'finish.wgsl', 'colour.wgsl', 'live.wgsl'],
+  ['steps', 'colour.wgsl', 'smear.wgsl'],
   ['arithmetic.wgsl', 'luma32.wgsl'],
   ['arithmetic.wgsl', 'select.wgsl'],
   ['arithmetic.wgsl', 'interval.wgsl', 'still.wgsl'],

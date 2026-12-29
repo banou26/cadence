@@ -2733,6 +2733,50 @@ the filter scratch buffer for border colours because the two are never
 read together. The checks keep them separate. A prepared drawing with
 no motion and no border needs only the render pass. Await completion before transferring the image.
 
+**Motion blur during presentation.** The default is off. Changing it
+does not change the checks, restart the worker or replace queued pictures.
+Off requires no blur resources. On the first eligible picture, prepare
+the two render pipelines together and reuse them on that device for the
+same canvas format. Each painter owns one extra texture and one uniform
+buffer. A failed setup must release any allocations it has made.
+
+Use only the finished picture at the checked instant. For a shutter
+centred on that instant, Light averages uniformly over 0.25 source
+frames. Sphinx 30 ms weights 0.7275 source frames by
+`3 (sin(x) - x cos(x)) / x^3`, where `x = pi * 1.4302966531242027 * (2u - 1)`
+at fraction u of the shutter. Evaluate its series at the midpoints once
+per sample count, taking 1 at the centre. Average the samples in linear
+light and encode for display. Keep stationary graphics sharp and remove
+their contribution to the background using the same neighbour's mark
+as the rendered picture. Omit samples outside the image or behind a
+projection and normalize over those remaining. Keep the original pixel
+if none remain.
+
+Each sample reads through the camera at the central instant times the
+inverse camera at its own time, projected onto the display raster.
+For a translation curve with more than one knot the two offset differences
+give that transform directly. Use the end slopes for the shutter within
+one frame of each end. An output past the last half frame stays sharp.
+Estimate the fastest travel from eight equal parts of the exposure.
+Below a quarter of a pixel leave the picture sharp. Otherwise take two
+samples per pixel of travel, at least four and at most 128. For longer
+paths with at least 32 samples, subdivide each interval eight ways within
+12 pixels of both edges of a corner, interpolating the neighbouring
+sample matrices and weights. A diagonal move can leave only a fraction
+of the exposure inside the frame there. For translations without a
+graphic, use four direct reads at a time wherever the greatest absolute
+offset on either axis fits between the fragment centre and every edge.
+
+Require at least one approved intermediate pose on each drawing step
+covered by the shutter. Count a verified pose in a neighbouring section
+at a clean join. Keep a disputed join and held whole instants sharp.
+An intermediate copy may use the checked motion of its step. On a
+slowdown discard prepared blurred pictures and check the new grid.
+Keep enough history to redraw a sharp entry. A blurred whole instant
+can match a trustworthy presentation timestamp. If the surface is
+older than the previous drawing, request sharp pictures for entry or
+recovery and compare only those with the actual video pixels.
+
 For a 120 fps request allow five poses in flight, each on a separate
 canvas, including within a section of a long shot. A late pose can be
 skipped. Keep later poses only for matching output numbers, colour and

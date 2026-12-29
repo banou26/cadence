@@ -62,6 +62,9 @@ export type CadenceChecks = Readonly<Partial<Record<CadenceCheck, CadenceAction>
  * for comparison while showing only the host video. */
 export type CadenceMode = 'auto' | 'strict' | 'original' | 'keep' | CadenceChecks
 
+/** Motion blur along the camera's path while the shutter is open. Defaults to off. */
+export type CadenceMotionBlur = 'off' | 'light' | 'sphinx30'
+
 /** An eligible shot in the current buffer under the selected checks. Times use the video element's clock.
  * Held indices start at zero within this shot. An omitted effective rate means 60. */
 export type CadencePlan = Readonly<{ start: number, end: number, outputs: number, heldOutputs: readonly number[], piece?: number, effectivePictureRate?: CadencePictureRate }>
@@ -81,12 +84,16 @@ export type Clock = {
   paused?: boolean,
   /** Target lead for finished pictures, in milliseconds at normal speed. */
   bufferMs?: number,
+  /** Motion blur mode for newly drawn pictures. */
+  motionBlur?: CadenceMotionBlur,
   /** Enable overlapping analysis windows for complete shots longer than 360 frames. */
   pieces?: boolean,
   /** First frame of the shot the page has actually shown in this epoch. */
   joined?: number,
   /** The page needs continuous coverage again before resuming the joined shot. */
   recovering?: boolean,
+  /** The page tells the drawings of the video by their pixels, so it can enter a shot only at a picture without motion blur. */
+  compares?: boolean,
   colour?: DisplayColour, measuringColour?: boolean, sampleColour?: boolean, revision: number, background?: boolean, ended?: boolean,
 }
 export type Input =
@@ -114,8 +121,9 @@ export type Picture = {
   notBefore: number
   /** Only the opening drawing can arrive in time for a direct cut. Otherwise the page
    * needs a matching whole source instant. On a stepped track even a whole instant
-   * can move. Only an unmoved one can stand in for a copy of that same drawing. */
-  join: { shot: number, pts: number | null, cut?: number, unmoved?: true }
+   * can move. Only a sharp, unmoved one can stand in for a copy of that same drawing.
+   * Blur permits a timestamp match but excludes the picture from pixel comparison. */
+  join: { shot: number, pts: number | null, cut?: number, unmoved?: true, blurred?: true }
 }
 /** A DIAGNOSTIC, NOT A STABLE INTERFACE: it may change or go in any release. Sent to the worker before its first
  * message, it asks for the stage tap (src/stages.ts) and the adapter the analysis opens. Without it the worker

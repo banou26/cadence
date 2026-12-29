@@ -4,12 +4,14 @@ import type { Window } from './window.ts'
 import type { Pictures } from './planes.ts'
 import type { DisplayColour } from './messages.ts'
 import type { PlaybackShot } from './selection.ts'
+import type { MotionBlur } from '../render/host.ts'
+import type { Smear } from '../render/index.ts'
 
 import { onSubmittedWorkDone } from '@banou/ponyfill/webgpu'
 import { largePicture, REFERENCE, type Size } from '../source/size.ts'
-import { nearest, STEP, timeOf } from '../record/timeline.ts'
-import { FAR, keptOf, planOf, shotOf, sourcePlan } from '../render/host.ts'
-import { directDrawer, displayEngine } from '../render/index.ts'
+import { nearest, onDrawing, STEP, timeOf } from '../record/timeline.ts'
+import { BLUR_MODES, FAR, keptOf, planOf, shotOf, smearOf, sourcePlan } from '../render/host.ts'
+import { directDrawer, displayEngine, smearer } from '../render/index.ts'
 import { frameSource } from '../source/index.ts'
 import { displayReader } from './ahead.ts'
 import { UnverifiedPictures } from './unverified.ts'
@@ -42,6 +44,7 @@ export const paintOn = async (g: Gpu, size: Size = REFERENCE, spawn?: () => Work
   ])
   // No other stage of live playback draws from cells, so the first draw is also the first run of these pipelines.
   let cold = true
+  let blurPass: Smear['by'] | undefined
   let src: FrameSource | undefined
   const close = () => {
     src?.close()
@@ -75,9 +78,9 @@ export const paintOn = async (g: Gpu, size: Size = REFERENCE, spawn?: () => Work
     })
     src = read
     let through = -1, prepared = -1, previous = -1
-    type Rendered = { unmoved: boolean } | { error: unknown }
+    type Rendered = { unmoved: boolean, blurred: boolean } | { error: unknown }
     // The next outputs in order, already with the card, each on a canvas of its own.
-    let pending: { k: number, colour: DisplayColour, ready: Promise<Rendered> }[] = []
+    let pending: { k: number, colour: DisplayColour, copy: boolean, blurred: boolean, ready: Promise<Rendered> }[] = []
     // The texture ring keeps its original numbering. Only the track and the compressed
     // window change origin. Adjacent cores share enough verified pictures for the full lookback.
     let firstSlot: number | undefined
@@ -109,7 +112,7 @@ export const paintOn = async (g: Gpu, size: Size = REFERENCE, spawn?: () => Work
           timeOf(1, selection.step) !== timeOf(1, shot.step)) return
         firstSlot = undefined
       }
-      pending = fewer && fast ? pending.filter(({ k }) => k % 2 === 0).map((p) => ({ ...p, k: p.k / 2 })) : []
+      pending = fewer && fast ? pending.filter(({ k, blurred }) => k % 2 === 0 && !blurred).map((p) => ({ ...p, k: p.k / 2 })) : []
       shot = selection
       held = new Set(selection.moved.held?.map((h) => h.k))
       sourceHolds = selection.sourceHolds
@@ -127,7 +130,7 @@ export const paintOn = async (g: Gpu, size: Size = REFERENCE, spawn?: () => Work
     }
     // Five outputs in a row have five canvases, and an output of 120 a second has the same one as output of 60.
     const slotOf = (k: number) => (fast ? k * (shot.step ?? STEP)[0] : k - (firstSlot ??= k)) % surfaces.length
-    const render = async (plan: ReturnType<typeof planOf>, colour: DisplayColour, slot = 0) => {
+    const render = async (plan: ReturnType<typeof planOf>, colour: DisplayColour, slot = 0, smear?: Smear) => {
       const { n } = plan
       const prep = prepared === n ? undefined : e.prepare(n, shift, keptOf(m, n))
       const out = e.outputDirect(plan, m.tau, shift)
@@ -140,7 +143,7 @@ export const paintOn = async (g: Gpu, size: Size = REFERENCE, spawn?: () => Work
         pass.end()
       }
       prepared = n
-      drawers[slot]!.encode(encoder, out, colour)
+      drawers[slot]!.encode(encoder, out, colour, smear)
       g.device.queue.submit([encoder.finish()])
       await onSubmittedWorkDone(g.device.queue)
       cold = false
@@ -149,27 +152,58 @@ export const paintOn = async (g: Gpu, size: Size = REFERENCE, spawn?: () => Work
       return !out.compute
     }
     const at = (k: number) => timeOf(k, shot.step) - (first + shift)
+    // Blur only along movements with at least one checked in-between picture.
+    const known = (n: number) => {
+      const [p, q] = shot.step ?? STEP
+      const start = n + first + shift
+      if (shot.previousStep === start || shot.nextStep === start) return true
+      const end = Math.min(shot.first + shot.outputs, Math.ceil((start + 1) * q / p))
+      for (let k = Math.max(shot.first, Math.floor(start * q / p) + 1); k < end; k++) {
+        if (!held.has(k - shot.first)) return true
+      }
+      return false
+    }
+    // A copy has a smear too where the way is known, or the sharpness would flicker.
+    const smearAt = async (k: number, blur: MotionBlur): Promise<Smear | undefined> => {
+      const { open } = BLUR_MODES[blur]
+      if (!open || (onDrawing(k, shot.step) && held.has(k - shot.first))) return
+      const t = at(k), sure = [t - open / 2, t + open / 2].every((end) => known(Math.floor(end)))
+      const way = sure ? smearOf(m, t, blur) : undefined
+      if (way && !blurPass) {
+        const made = await smearer(g, size, e.prepared)
+        if (read !== src) made.destroy()
+        else blurPass = made
+      }
+      return way && blurPass && { ...way, by: blurPass }
+    }
     const planAt = (k: number) => {
       const next = k + 1 < shot.first + shot.outputs ? nearest(at(k + 1), m.count) : m.count
       return planOf(m, at(k), false, next)
     }
-    const issue = (k: number, n: number, copy: boolean, colour: DisplayColour): Promise<Rendered> => {
+    const issue = (k: number, n: number, copy: boolean, colour: DisplayColour, smear?: Smear): Promise<Rendered> => {
       const plan = copy ? sourcePlan(n, size) : planAt(k)
-      return render(plan, colour, slotOf(k)).then((unmoved) => ({ unmoved }), (error: unknown) => ({ error }))
+      return render(plan, colour, slotOf(k), smear).then((unmoved) => ({ unmoved, blurred: !!smear }), (error: unknown) => ({ error }))
     }
-    const prepareNext = async (k: number, colour: DisplayColour) => {
+    const prepareNext = async (k: number, colour: DisplayColour, blur: MotionBlur) => {
+      // A section's final drawing can still be disputed. Wait for the sharp-entry decision there.
+      if (pieces && blur !== 'off' && k + 6 >= shot.first + shot.outputs) return false
       const next = displayInterval(s, k, shot.first, shot.outputs, held, sourceHolds, shot)
       const n = nearest(at(k), m.count)
       if (!next || next.frame !== n + origin + shift) return false
       const input = requiredRange(n, m.count, through - shift)
       if (input) {
+        // A large display has no spare layer. A new grid or a sharp entry can need
+        // the original pose again while a blurred canvas is still waiting.
+        if (large && (blur !== 'off' || pending.some((p) => p.blurred))) return false
         // All reads of the oldest texture are already submitted. Overwrite it on
         // that same queue only if the next drawing needs no wait for decoding.
         if (input.first !== input.last || !read.buffered?.(origin + shift - base + input.first)) return false
         await supply(n, true)
         if (read !== src) return false
       }
-      pending.push({ k, colour, ready: issue(k, n, next.sourceOnly, colour) })
+      const smear = blur === 'off' ? undefined : await smearAt(k, blur)
+      if (read !== src) return false
+      pending.push({ k, colour, copy: next.sourceOnly, blurred: !!smear, ready: issue(k, n, next.sourceOnly, colour, smear) })
       return true
     }
     const prime = async (k: number) => {
@@ -184,7 +218,8 @@ export const paintOn = async (g: Gpu, size: Size = REFERENCE, spawn?: () => Work
       const warm = !Number.isInteger(t) ? planAt(k) : next ? planAt(k + 1) : planOf(m, t + 0.4, false, n + 1)
       await render(warm, 'bt709')
     }
-    const draw = async (k: number, colour: DisplayColour = 'bt709') => {
+    // A picture drawn ahead keeps the motion blur mode that it was drawn with.
+    const draw = async (k: number, colour: DisplayColour = 'bt709', blur: MotionBlur = 'off') => {
       if (read !== src || k <= previous || k < shot.first || k >= shot.first + shot.outputs) return
       previous = k
       const interval = displayInterval(s, k, shot.first, shot.outputs, held, sourceHolds, shot)
@@ -195,14 +230,19 @@ export const paintOn = async (g: Gpu, size: Size = REFERENCE, spawn?: () => Work
       // A late output can be left out. What follows it stays of use.
       while (pending[0] && pending[0].k < k) pending.shift()
       if (pending[0]?.k !== k || pending[0].colour !== colour) pending = []
-      const ready = pending.shift()?.ready ?? issue(k, n, interval.sourceOnly, colour)
+      const offered = pending.shift()
+      const cached = offered && offered.copy === interval.sourceOnly &&
+        !(offered.blurred && blur === 'off' && onDrawing(k, shot.step)) ? offered : undefined
+      const smear = cached || blur === 'off' ? undefined : await smearAt(k, blur)
+      if (read !== src) return
+      const ready = cached?.ready ?? issue(k, n, interval.sourceOnly, colour, smear)
       // Use the other canvases while the first completes. Only a matching draw can transfer them.
       const ahead = fast || (large && !pieces) ? Math.min(shot.first + shot.outputs, k + surfaces.length) : 0
-      for (let next = k + 1 + pending.length; next < ahead && await prepareNext(next, colour);) next++
+      for (let next = k + 1 + pending.length; next < ahead && await prepareNext(next, colour, blur);) next++
       const result = await ready
       if ('error' in result) throw result.error
       if (read !== src) return
-      return { ...interval, unmoved: result.unmoved, image: surfaces[slotOf(k)]!.transferToImageBitmap() }
+      return { ...interval, unmoved: result.unmoved, blurred: result.blurred, image: surfaces[slotOf(k)]!.transferToImageBitmap() }
     }
     return { prime, draw, resume, follow, close: () => { if (read === src) close() } }
   }
@@ -211,6 +251,7 @@ export const paintOn = async (g: Gpu, size: Size = REFERENCE, spawn?: () => Work
     destroy: () => {
       close()
       for (const d of drawers) d.destroy()
+      blurPass?.destroy()
       e.destroy()
     },
   }

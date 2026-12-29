@@ -1,12 +1,14 @@
-import type { BufferedEnd, CadenceChecks, CadenceDecision, CadenceEvent, CadenceMode, CadencePictureRate, CadencePlan, DisplayColour, Input, Output, Picture, PlaybackOutput, Sample } from './messages.js'
+import type { BufferedEnd, CadenceChecks, CadenceDecision, CadenceEvent, CadenceMode, CadenceMotionBlur, CadencePictureRate, CadencePlan, DisplayColour, Input, Output, Picture, PlaybackOutput, Sample } from './messages.js'
 import { CADENCE_PICTURE_RATES } from './messages.js'
 import { matchVideo, sameDrawing } from './colour.js'
 
 export { CADENCE_PICTURE_RATES }
-export type { CadenceAction, CadenceCheck, CadenceChecks, CadenceDecision, CadenceEvent, CadenceMode, CadencePictureRate, CadencePlan, DisplayColour, PlaybackOutput } from './messages.js'
+export type { CadenceAction, CadenceCheck, CadenceChecks, CadenceDecision, CadenceEvent, CadenceMode, CadenceMotionBlur, CadencePictureRate, CadencePlan, DisplayColour, PlaybackOutput } from './messages.js'
 
 /** Valid playback buffer targets in whole milliseconds at normal speed. */
 export const CADENCE_BUFFER_MS = Object.freeze({ min: 100, default: 300, max: 1000 })
+/** Supported motion blur modes. Defaults to off. */
+export const CADENCE_MOTION_BLURS = Object.freeze(['off', 'light', 'sphinx30'] as const satisfies readonly CadenceMotionBlur[])
 
 export type CadenceOptions = {
   /** The media element remains in charge of its picture, sound, timing and controls. */
@@ -27,6 +29,8 @@ export type CadenceOptions = {
   bufferMs?: number
   /** Requested pictures per second for 24 source drawings. Defaults to 60. */
   pictureRate?: CadencePictureRate
+  /** Optional motion blur along the camera's path ('off', 'light', or 'sphinx30'). Defaults to 'off'. */
+  motionBlur?: CadenceMotionBlur
   /** Receive live decisions and the reason for a fallback. No file or network access is required. */
   onEvent?: (event: CadenceEvent) => void
 }
@@ -42,6 +46,7 @@ export type CadenceStats = {
   pictureRate: CadencePictureRate
   /** Nominal rate of the picture on the overlay. Absent while showing the original video. */
   effectivePictureRate?: CadencePictureRate
+  motionBlur: CadenceMotionBlur
   displayColour?: DisplayColour
   runs: number, fragments: number, bytes: number, shots: number, approved: number, held: number,
   received: number, shown: number, expired: number, discarded: number, queued: number, visible: boolean,
@@ -58,6 +63,8 @@ export type Cadence = {
   setBufferMs: (ms: number) => void
   /** Apply to compatible buffered shots and new checks. A pan already being drawn keeps its rate. */
   setPictureRate: (rate: CadencePictureRate) => void
+  /** Change the motion blur without restarting analysis. Already queued pictures play out as they are. */
+  setMotionBlur: (blur: CadenceMotionBlur) => void
   /** The selected conversions in the rolling buffer. A mode change clears the list until the worker replies. */
   plans: () => readonly CadencePlan[]
   /** Decisions in the rolling buffer under the current checks. Clears and refreshes alongside plans. */
@@ -88,6 +95,12 @@ const checkedBuffer = (ms: number) => {
     throw new RangeError(`bufferMs must be an integer from ${min} to ${max}.`)
   }
   return ms
+}
+const checkedBlur = (blur: CadenceMotionBlur): CadenceMotionBlur => {
+  if (!CADENCE_MOTION_BLURS.includes(blur)) {
+    throw new RangeError(`motionBlur must be one of ${CADENCE_MOTION_BLURS.join(', ')}.`)
+  }
+  return blur
 }
 
 const checkedPictureRate = (rate: CadencePictureRate) => {
@@ -212,13 +225,14 @@ const takeEnd = (previous: Worker, { from, to }: BufferedEnd, room: () => number
  * The host keeps its media clock and source. No analysis is loaded from storage. */
 export const attachCadence = ({
   video, canvas, workerUrl, decoderUrl, onEvent, mode: initial = 'auto', bufferMs: target = CADENCE_BUFFER_MS.default,
-  longShots: enabled = true, pictureRate: wanted = 60,
+  longShots: enabled = true, pictureRate: wanted = 60, motionBlur: blur = 'off',
 }: CadenceOptions): Cadence => {
   let mode = checkedMode(initial), revision = 0
   let longShots = checkedLongShots(enabled)
   let pictureRate = checkedPictureRate(wanted), effectivePictureRate: CadencePictureRate | undefined
   const capacity = (ms: number) => slots(ms, pictureRate)
   let bufferMs = checkedBuffer(target), maxPictures = capacity(bufferMs)
+  let motionBlur = checkedBlur(blur)
   let plans: readonly CadencePlan[] = EMPTY
   let decisions: readonly CadenceDecision[] = EMPTY
   const doc = video.ownerDocument
@@ -319,13 +333,15 @@ export const attachCadence = ({
     !background() && video.playbackRate > 0
   const clock = () => {
     ticked = performance.now()
-    send({ type: 'clock', epoch, time: video.currentTime, playing: playing(), rate: video.playbackRate, mode, bufferMs, pieces: longShots,
+    send({ type: 'clock', epoch, time: video.currentTime, playing: playing(), rate: video.playbackRate, mode, bufferMs, motionBlur, pieces: longShots,
       paused: video.paused && !video.seeking && !stalled && video.readyState >= 2,
-      joined, recovering: canvas.hidden && joined !== undefined, revision,
+      joined, recovering: canvas.hidden && joined !== undefined, compares, revision,
       colour, sampleColour: canObserve, measuringColour: canObserve && match?.waiting(),
       background: background(), ended: video.ended })
   }
   let canObserve = typeof video.requestVideoFrameCallback === 'function'
+  // Firefox 161 on Linux counts the pictures of the surface in place of their time. Then only the pixels tell the drawing.
+  let compares = false
   const surfaceIs = (pts: number) => {
     if (typeof VideoFrame !== 'function') return false
     let frame: VideoFrame | undefined
@@ -368,18 +384,21 @@ export const attachCadence = ({
   }
   // The video can already show the drawing after the one suggested by currentTime. Enter a
   // moving shot on a whole instant only when the video itself can confirm that exact drawing.
-  const onSurface = (pts: number, image: ImageBitmap, wall: number, estimated: number) => {
+  const onSurface = (pts: number, picture: Queued, wall: number, estimated: number) => {
     if (typeof VideoFrame !== 'function') return false
     if (presented && presented.expected <= wall + 1 && presented.pts > pts + 0.0011 &&
       (wall - presented.wall) * video.playbackRate <= 42) return false
     let frame: VideoFrame | undefined
     try {
       frame = new VideoFrame(video)
-      const time = frame.timestamp / 1e6
+      const time = frame.timestamp / 1e6, counts = time >= 0 && time < pts - 3 * HALF_FRAME
+      // What the worker smeared before it knew cannot open the shot.
+      if (counts && !compares) for (const p of queue) if (p.join.blurred) p.join.pts = null
+      compares = counts
       if (Math.abs(time - pts) <= 0.0011) return true
       // Never overrule the previous or next drawing. A timestamp older than the preceding
       // drawing is unusable. Then require a fresh presentation AND the actual picture.
-      if (!(time >= 0 && time < pts - 3 * HALF_FRAME) || !presented || comparisons >= 8) return false
+      if (!counts || picture.join.blurred || !presented || comparisons >= 8) return false
       const report = presented
       if (report.wall > wall + 1 || Math.abs(report.pts - pts) > 0.0011) return false
       // currentTime can be fixed for the whole refresh. Charge the time spent reading the
@@ -393,7 +412,7 @@ export const attachCadence = ({
       }
       if (!current()) return false
       comparisons++
-      return sameDrawing(video, image) && current()
+      return sameDrawing(video, picture.image) && current()
     } catch {
       return false
     } finally {
@@ -539,7 +558,7 @@ export const attachCadence = ({
       if (p.join.shot === joined && (!canvas.hidden || (afterHold && !p.sourceOnly))) return
       // The compositor can present the new drawing before currentTime reaches the cut.
       if (p.readyAtCut !== undefined && (!presented || presented.pts < p.readyAtCut - 0.0011)) return
-      return p.join.pts
+      return compares && p.join.blurred ? null : p.join.pts
     }
     // Retire the previous drawing at a gap, but let the new one use its
     // normal entry check on this refresh before exposing the video.
@@ -591,7 +610,7 @@ export const attachCadence = ({
           comparing = p.join.shot
           comparisons = 0
         }
-        return raw >= pts - HALF_FRAME && onSurface(pts, p.image, wall, time)
+        return raw >= pts - HALF_FRAME && onSurface(pts, p, wall, time)
       }
       // The clock is read a few ms late, and in some browsers it moves in steps. Below 60 a second it shows when a picture
       // stays a refresh less than its neighbours. So once one had its full time the next may be a little early, else a
@@ -686,6 +705,12 @@ export const attachCadence = ({
     pictureRate = next
     maxPictures = Math.max(maxPictures, capacity(bufferMs))
     send({ type: 'picture-rate', pictureRate })
+  }
+  const setMotionBlur = (value: CadenceMotionBlur) => {
+    const next = checkedBlur(value)
+    if (closed || motionBlur === next) return
+    motionBlur = next
+    clock()
   }
   const protect = () => {
     if (protectedStream) return
@@ -861,6 +886,6 @@ export const attachCadence = ({
     doc.removeEventListener('visibilitychange', changed)
     try { context?.transferFromImageBitmap(null) } catch { /* The canvas may have lost its context. */ }
   }
-  const stats = () => ({ ...totals, mode, longShots, bufferMs, pictureRate, effectivePictureRate, displayColour: colour, queued: queue.length, visible: !canvas.hidden })
-  return { onOutput, setMode, setLongShots, setBufferMs, setPictureRate, plans: () => plans, decisions: () => decisions, stats, destroy }
+  const stats = () => ({ ...totals, mode, longShots, bufferMs, pictureRate, effectivePictureRate, motionBlur, displayColour: colour, queued: queue.length, visible: !canvas.hidden })
+  return { onOutput, setMode, setLongShots, setBufferMs, setPictureRate, setMotionBlur, plans: () => plans, decisions: () => decisions, stats, destroy }
 }

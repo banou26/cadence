@@ -8,8 +8,9 @@ import type { Rect } from '../../src/render/host.ts'
 
 import { unnormalized } from '../../src/host.ts'
 import * as host from '../../src/host.ts'
+import * as motion from '../../src/record/track.ts'
 import { instantsOf, stepOf } from '../../src/record/timeline.ts'
-import { FAR, innerOf, keptOf, ownMask, planOf, positionsOf, rectOf, shotOf, sidesOf, sourcePlan } from '../../src/render/host.ts'
+import { BLUR_MODES, FAR, innerOf, keptOf, type MotionBlur, MOST_STEPS, ownMask, planOf, positionsOf, rectOf, shotOf, sidesOf, smearOf, sourcePlan, sphinxWeight } from '../../src/render/host.ts'
 import { units16 } from '../../src/source/host.ts'
 import { parseShot } from '../../harness/record.ts'
 import { bitsOf, caseOf, GOLDEN, haveCase, OWN_SHOTS, SHOTS, u8Of } from '../cases.ts'
@@ -123,6 +124,149 @@ describe('a graphic kept in place: the frames that tell it from the picture', ()
       expect(shown.beside.map((b) => b.m)).toEqual([3, 7])
       for (const b of shown.beside) expect(b.judge.r[2]).toBeCloseTo(0.6 * (b.m - 5) * size.width / W, 6)
     }
+  })
+
+  it('stands under motion blur by the frame that the picture itself goes by, at every time of a shot', () => {
+    const s = pan(2)
+    for (const [t, stands] of [[0, 16], [0.4, 16], [5, 1], [5.4, 16], [5.6, 1], [19, 1], [19.4, 1]] as const) {
+      expect(smearOf(s, t, 'light')?.stands, `light at ${t}`).toBe(stands)
+      expect(smearOf(s, t, 'sphinx30')?.stands, `sphinx30 at ${t}`).toBe(stands)
+    }
+    // Camera moves 0.5 px/frame across frame 5 (way = 0.364 >= 0.25) while staying within 0.9 px over 6 frames (no kept neighbour).
+    const brief = shot((n) => [1, 0, n <= 5 ? 0 : Math.min(0.9, 0.5 * (n - 5)), 0, 1, 0, 0, 0, 1])
+    expect(keptOf(brief, 5)).toBeUndefined()
+    expect(smearOf(brief, 5.4, 'sphinx30')?.stands).toBe(0)
+    expect(smearOf({ ...s, zone: undefined }, 5.4, 'light')?.stands).toBe(0)
+  })
+})
+
+describe('motion blur: where each part of an open shutter had a pixel', () => {
+  const shot = (at: (n: number) => number[], display?: { width: number, height: number }) => shotOf({
+    first: 0, outputs: 50, frames: [0, 19], verdict: 'moved',
+    moved: { tau: 0.01, lead: 0, tracks: [{ model: 'similarity', size: [H, W], support: 1, frames: 20, matrices: Float64Array.from(Array.from({ length: 20 }, (_, n) => at(n)).flat()) }] },
+  }, 'own', display)
+  const along = (x: (n: number) => number, display?: { width: number, height: number }) => shot((n) => [1, 0, x(n), 0, 1, 0, 0, 0, 1], display)
+  // how far each part reads a pixel from its own place, sideways
+  const ways = (s: ReturnType<typeof shot>, t: number, blur: MotionBlur, [x, y] = [960, 540]) =>
+    smearOf(s, t, blur)?.steps.map((m) => (m[0]! * x + m[1]! * y + m[2]!) / (m[6]! * x + m[7]! * y + m[8]!) - x)
+  const near = (got: number[] | undefined, want: number[]) => {
+    expect(got?.length).toBe(want.length)
+    got!.forEach((v, i) => expect(v).toBeCloseTo(want[i]!, 6))
+  }
+
+  it('uses flat 0.25 shutter for light and 0.7275 sphinx bell for sphinx30', () => {
+    expect(BLUR_MODES).toEqual({ off: { open: 0, bell: false }, light: { open: 0.25, bell: false }, sphinx30: { open: 0.7275, bell: true } })
+    expect(Object.isFrozen(BLUR_MODES)).toBe(true)
+    const light = smearOf(along((n) => 14.4 * n), 7.4, 'light')!
+    const positions = Array.from({ length: 8 }, (_, i) => 3.6 * (0.5 - (i + 0.5) / 8))
+    near(light.steps.map((m) => m[2]!), positions)
+    expect(light.weights).toEqual(Array(8).fill(1))
+    near(ways(along((n) => -14.4 * n), 7.4, 'light'), positions.map((x) => -x))
+    const sphinx = smearOf(along((n) => 10 * n), 7.4, 'sphinx30')!
+    expect(sphinx.steps).toHaveLength(15)
+    expect(sphinx.weights).toHaveLength(15)
+    for (let count = 4; count <= MOST_STEPS; count++) {
+      const track = along((n) => n * (count - 0.5) / (2 * 0.7275))
+      const { weights } = smearOf(track, 7.4, 'sphinx30')!
+      expect(weights).toHaveLength(count)
+      expect(weights).toBe(smearOf(track, 7.6, 'sphinx30')!.weights)
+      expect(Object.isFrozen(weights)).toBe(true)
+      weights.forEach((w, k) => {
+        const u = (k + 0.5) / count, x = Math.PI * 1.4302966531242027 * (2 * u - 1)
+        const want = x === 0 ? 1 : 3 * (Math.sin(x) - x * Math.cos(x)) / (x * x * x)
+        expect(w).toBeCloseTo(want, 12)
+        expect(w).toBeGreaterThan(0)
+        expect(w).toBeCloseTo(weights[count - 1 - k]!, 12)
+      })
+    }
+    expect(sphinx.weights[7]!).toBeGreaterThan(sphinx.weights[0]! * 4)
+    expect(sphinxWeight(0.5)).toBe(1)
+    expect(sphinxWeight(0.5 + 1e-6)).toBeCloseTo(1, 9)
+    expect(smearOf(along((n) => 200 * n), 7.4, 'light')!.steps.length).toBeGreaterThanOrEqual(100)
+    expect(smearOf(along((n) => 200 * n), 7.4, 'sphinx30')!.steps).toHaveLength(MOST_STEPS)
+  })
+
+  it('takes two exact offsets from a translation curve without inverting each shutter sample', () => {
+    const source = shot((n) => [1, 0, n * 27.3, 0, 1, n * n / 11, 0, 0, 1], { width: 2730, height: 1536 })
+    const track = { ...source.tracks[0]!, model: 'translation' as const }
+    const curve = motion.curveOf(track)
+    const moved = { ...source, tracks: [track], curves: [curve] }
+    for (const t of [-0.4, 7.61, 19.3]) {
+      const now = motion.sample(track, t, curve, 1)
+      const before = vi.spyOn(motion, 'inv3')
+      const way = smearOf(moved, t, 'sphinx30')!
+      const calls = before.mock.calls.length
+      before.mockRestore()
+      expect(calls).toBe(0)
+      expect(way.steps.length).toBeGreaterThan(32)
+      for (const [k, step] of way.steps.entries()) {
+        const at = t + BLUR_MODES.sphinx30.open * ((k + 0.5) / way.steps.length - 0.5)
+        const then = motion.sample(track, at, curve, 1)
+        expect(step).toEqual(source.grid!.project(motion.mul(now, motion.inv3(then))))
+      }
+    }
+  })
+
+  it('goes by the lead, whichever of the tracks that is', () => {
+    const still = along(() => 0), pan = along((n) => 14.4 * n)
+    const both = { ...pan, lead: 1, tracks: [...still.tracks, ...pan.tracks], curves: [...still.curves, ...pan.curves] }
+    near(ways(both, 7.4, 'light'), ways(pan, 7.4, 'light')!)
+    near(ways(both, 7.4, 'sphinx30'), ways(pan, 7.4, 'sphinx30')!)
+  })
+
+  it('leaves a picture alone when off, at rest and where the way is under a quarter of a pixel', () => {
+    expect(smearOf(along((n) => 20 * n), 7.4, 'off')).toBeUndefined()
+    expect(smearOf(along(() => 5), 7.4, 'light')).toBeUndefined()
+    expect(smearOf(along(() => 5), 7.4, 'sphinx30')).toBeUndefined()
+    // 0.25 * 0.99 < 0.25; 0.25 * 1.04 = 0.26 >= 0.25
+    expect(smearOf(along((n) => 0.99 * n), 7.4, 'light')).toBeUndefined()
+    near(ways(along((n) => 1.04 * n), 7.4, 'light'), [0.0975, 0.0325, -0.0325, -0.0975])
+    // 0.7275 * 0.34 < 0.25; 0.7275 * 0.36 > 0.25
+    expect(smearOf(along((n) => 0.34 * n), 7.4, 'sphinx30')).toBeUndefined()
+    expect(smearOf(along((n) => 0.36 * n), 7.4, 'sphinx30')!.steps).toHaveLength(4)
+  })
+
+  it('goes on past the first and the last drawing as the camera moved there', () => {
+    const pan = along((n) => 14.4 * n)
+    for (const blur of ['light', 'sphinx30'] as const) {
+      for (const t of [-0.4, 0, 19, 19.4]) near(ways(pan, t, blur), ways(pan, 7.4, blur)!)
+    }
+  })
+
+  it('stays where the camera rests in one part of the time and moves in the other', () => {
+    const start = ways(along((n) => 16 * Math.max(0, n - 10)), 10, 'sphinx30')!, stop = ways(along((n) => 16 * Math.min(10, n)), 10, 'sphinx30')!
+    const half = Math.floor(start.length / 2)
+    expect(start.slice(0, half).every((v) => v === 0)).toBe(true)
+    expect(start.at(-1)).toBeLessThan(-2)
+    expect(stop.slice(-half).every((v) => v === 0)).toBe(true)
+    expect(stop[0]).toBeGreaterThan(2)
+  })
+
+  it('has a part for each pixel also where the camera starts or stops within the time', () => {
+    for (const x of [(n: number) => 24 * Math.max(0, n - 10), (n: number) => 24 * Math.min(10, n)]) for (const t of [9.8, 10.2]) {
+      const parts = ways(along(x), t, 'sphinx30')!
+      expect(Math.max(...parts.slice(1).map((v, k) => Math.abs(v - parts[k]!))), `at ${t}`).toBeLessThan(1.1)
+    }
+  })
+
+  it('turns round with the camera: what comes before and after lies on the same side', () => {
+    const turn = ways(along((n) => -16 * Math.abs(n - 10)), 10, 'sphinx30')!
+    expect(Math.min(...turn)).toBeGreaterThanOrEqual(0)
+    expect(turn[0]).toBeGreaterThan(2)
+    near(turn, [...turn].reverse())
+  })
+
+  it('follows a zoom at every place, with a part for each pixel at the fastest corner', () => {
+    // about the middle, by 1.5% a frame: ~12 px over 0.7275 frames at the farthest corner (hypot(960, 540) * 1.015^0.7275)
+    const zoom = shot((n) => { const f = 1.015 ** n; return [f, 0, (1 - f) * 960, 0, f, (1 - f) * 540, 0, 0, 1] })
+    const corner = ways(zoom, 7.4, 'sphinx30', [0, 0])!
+    expect(corner.length).toBe(24)
+    corner.forEach((v, i) => expect(v).toBeCloseTo(960 * (1 - 1.015 ** (0.7275 * (11.5 - i) / 24)), 1))
+    expect(Math.max(...ways(zoom, 7.4, 'sphinx30')!.map(Math.abs))).toBeLessThan(1e-3)
+  })
+
+  it('covers the same places of a display of another size', () => {
+    near(ways(along((n) => 14.4 * n, { width: 3840, height: 2160 }), 7.4, 'light'), Array.from({ length: 15 }, (_, k) => 7.2 * (0.5 - (k + 0.5) / 15)))
   })
 })
 

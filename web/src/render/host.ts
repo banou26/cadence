@@ -290,13 +290,13 @@ export const shotOf = (shot: Shot, fill?: 'own' | 'neighbour', display?: Size) =
 export type Moved = ReturnType<typeof shotOf> & { measureEdge?: boolean, readingsOnly?: boolean }
 
 /** What frame n's pixels near a still graphic are judged by: on each side the nearest frame, of six, whose picture lies a
- * pixel or more further along. Without one the camera is too slow for the graphic to be seen moving. Measured on the
- * track's own raster, so that a display of any size takes the frames that the checks took. */
-export const keptOf = ({ tracks, lead, count, grid, zone }: Moved, n: number): Kept | undefined => {
+ * pixel or more further along, that on the side of instant `t` first. Without one the camera is too slow for the graphic
+ * to be seen moving. Measured on the track's own raster, so that a display of any size takes the frames that the checks took. */
+export const keptOf = ({ tracks, lead, count, grid, zone }: Moved, n: number, t = n): Kept | undefined => {
   if (!zone) return
   const track = tracks[lead]!, back = inv3(matrixOf(track, n))
   const beside: Kept['beside'] = []
-  for (const side of [-1, 1]) {
+  for (const side of t > n ? [1, -1] : [-1, 1]) {
     for (let m = n + side; m >= 0 && m < count && Math.abs(m - n) <= 6; m += side) {
       const a = mul(matrixOf(track, m), back)
       if (farthest(a, track.size) < 1) continue
@@ -401,12 +401,8 @@ export const planOf = (s: Moved, t: number, keepAll = false, next?: number): Pla
     })
   }
   // In every plan of frame n or in none, since what is prepared once a source frame depends on it.
-  const kept = keptOf(s, n)
-  if (kept) {
-    for (const b of kept.beside) b.move = moveOf(mul(frameOf(leadTrack, b.m), inverses[lead]!))
-    // the frame on the instant's side first
-    if (t > n) kept.beside.reverse()
-  }
+  const kept = keptOf(s, n, t)
+  for (const b of kept?.beside ?? []) b.move = moveOf(mul(frameOf(leadTrack, b.m), inverses[lead]!))
   const inner = rect ? undefined : innerOf(a, size)
   return {
     t, n, other: now.find((f) => f !== n), lead: move, leadTrack: lead, own, measureEdge: s.measureEdge, rect,
@@ -414,6 +410,78 @@ export const planOf = (s: Moved, t: number, keepAll = false, next?: number): Pla
     candidates, ...(borderHistory && { borderHistory }), readings, ...(kept && { kept }), samples,
   }
 }
+
+/** Two samples per pixel of travel up to 64 pixels, then a fixed bound on the full picture pass. */
+export const MOST_STEPS = 128
+/** The shortest way worth a pass, in pixels: it changes 999 pixels of 1,000 by up to 4 codes. */
+const LEAST_WAY = 0.25
+/** Where mpv's sphinx kernel reaches its first zero, in source frames. */
+const SPHINX_RADIUS = 1.4302966531242027
+
+/** Motion blur presets: open shutter duration in source frames, and whether weights follow mpv's sphinx bell. */
+export const BLUR_MODES = Object.freeze({
+  off: { open: 0, bell: false },
+  light: { open: 0.25, bell: false },
+  sphinx30: { open: 0.7275, bell: true },
+} as const)
+export type MotionBlur = keyof typeof BLUR_MODES
+
+/** Sphinx weight at a relative position in the exposure. The series avoids cancellation near the centre. */
+export const sphinxWeight = (u: number) => {
+  const x = Math.PI * SPHINX_RADIUS * (2 * u - 1), x2 = x * x
+  let sum = 1, term = 1
+  for (let n = 1; n <= 18; n++) {
+    term = -term * x2 / (2 * n * (2 * n + 3))
+    sum += term
+  }
+  return sum
+}
+
+const weights = new Map<number, readonly number[]>()
+const weightsFor = (count: number, bell: boolean) => {
+  const key = bell ? count : -count
+  let w = weights.get(key)
+  if (!w) {
+    w = Object.freeze(Array.from({ length: count }, (_, i) => bell ? sphinxWeight((i + 0.5) / count) : 1))
+    weights.set(key, w)
+  }
+  return w
+}
+
+/** Motion blur. While a shutter is open about shot-local time `t` according to `blur`, the camera goes on, and it smears
+ * the picture along its way. `steps`, for equal parts of that time: how a pixel is read in the picture of `t`, at the
+ * place where the camera had it then, with precomputed `weights` (1 for flat light, sphinx bell for sphinx30).
+ * `stands`: the mark by which a pixel of a still graphic keeps its place at `t` (render.wgsl `keep`), or 0. */
+export const smearOf = (s: Moved, t: number, blur: MotionBlur) => {
+  const { open, bell } = BLUR_MODES[blur]
+  if (!open || t > s.count - 0.5) return
+  const { tracks, lead, curves, count, grid } = s, track = tracks[lead]!, size = grid?.size ?? track.size
+  const curve = curves[lead]!
+  const at = (part: number) => sample(track, t + open * (part - 0.5), curve, 1)
+  const translation = curve.plain && curve.times.length > 1
+  const read = (now: Matrix, then: Matrix) => {
+    // For a translation only the offsets survive. Match the matrix product's positive zero.
+    const a = translation && Number.isFinite(now[2]) && Number.isFinite(now[5]) && Number.isFinite(then[2]) && Number.isFinite(then[5])
+      ? [1, 0, 0 + (now[2]! - then[2]!), 0, 1, 0 + (now[5]! - then[5]!), 0, 0, 1]
+      : mul(now, inv3(then))
+    return grid ? grid.project(a) : a
+  }
+  const eighths = Array.from({ length: 9 }, (_, i) => at(i / 8))
+  const way = 8 * Math.sqrt(Math.max(...eighths.slice(1).map((m, i) => farthest(read(m, eighths[i]!), size))))
+  if (way < LEAST_WAY) return
+  // Two samples per pixel of travel keep diagonal stripes and the frame edge smooth.
+  const length = Math.min(MOST_STEPS, Math.max(4, Math.ceil(2 * way))), now = eighths[4]!
+  const n = nearest(t, count), beside = keptOf(s, n, t)?.beside[0]
+  let margin = 0
+  const steps = Array.from({ length }, (_, k) => {
+    const m = read(now, at((k + 0.5) / length))
+    if (translation && !beside) margin = Math.max(margin, Math.abs(m[2]!), Math.abs(m[5]!))
+    return m
+  })
+  // Only unmasked translations can read every tap without a projection or a boundary check.
+  return { steps, weights: weightsFor(length, bell), margin: margin < Math.min(...size) ? Math.ceil(margin) : 0, stands: !beside ? 0 : beside.m > n ? 16 : 1 }
+}
+export type Way = NonNullable<ReturnType<typeof smearOf>>
 
 /** The host's model of the card's texel() for the tab's own bytes (render.wgsl): each byte through UNIT, each product
  * rounded alone, the sums in order, the offset added, clipped, times GAIN. Pixel i of RGBA bytes. */

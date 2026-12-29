@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 import { outputsIn } from '../../src/record/index.ts'
 import { onDrawing, stepAt } from '../../src/record/timeline.ts'
-import { attachCadence, CADENCE_BUFFER_MS, CADENCE_PICTURE_RATES } from '../../src/stream/index.ts'
-import type { CadenceEvent, CadencePictureRate, Input, Output, Picture } from '../../src/stream/messages.ts'
+import { attachCadence, CADENCE_BUFFER_MS, CADENCE_MOTION_BLURS, CADENCE_PICTURE_RATES } from '../../src/stream/index.ts'
+import type { CadenceEvent, CadenceMotionBlur, CadencePictureRate, Input, Output, Picture } from '../../src/stream/messages.ts'
 import { append, displayInterval, intervalOf, timeAt, windowOf } from '../../src/stream/window.ts'
 
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
@@ -13,7 +13,7 @@ const matchingPixels = () => {
   return pixels
 }
 
-const rig = (supported = true, bufferMs?: number, longShots?: boolean, pictureRate?: CadencePictureRate) => {
+const rig = (supported = true, bufferMs?: number, longShots?: boolean, pictureRate?: CadencePictureRate, motionBlur?: CadenceMotionBlur) => {
   const receive = vi.fn()
   const events: CadenceEvent[] = []
   let report: VideoFrameRequestCallback | undefined
@@ -44,7 +44,7 @@ const rig = (supported = true, bufferMs?: number, longShots?: boolean, pictureRa
   })
   const c = attachCadence({
     canvas: canvas as unknown as HTMLCanvasElement, video: video as unknown as HTMLVideoElement,
-    workerUrl: '/cadence.js', bufferMs, longShots, pictureRate, onEvent: (e) => events.push(e),
+    workerUrl: '/cadence.js', bufferMs, longShots, pictureRate, motionBlur, onEvent: (e) => events.push(e),
   })
   const inputs = () => workers.at(-1)!.postMessage.mock.calls.map((args) => args[0] as Input)
   const epoch = () => inputs().filter((x) => x.type === 'clock').at(-1)!.epoch
@@ -1676,6 +1676,27 @@ describe('Cadence attached to a host player', () => {
     r.c.destroy()
   })
 
+  it.for([[17, true], [499_000, true], [501_000, true], [900_000, true], [958_333, false]] as const)('asks for sharp pictures while the surface has no time, not where it lags (%i us)', ([stamp, compares]) => {
+    const r = rig(true, undefined, undefined, undefined, 'light')
+    let timestamp: number = stamp
+    vi.stubGlobal('VideoFrame', function () { return { timestamp, close: vi.fn() } })
+    vi.stubGlobal('performance', { now: () => 117 })
+    r.start()
+    r.picture(1.008, 1.037, { join: { shot: 24, pts: 1 } })
+    const smeared = r.picture(1.083, 1.104, { join: { shot: 24, pts: 1.083, blurred: true } })
+    r.tick(1.006, 116.7)
+    r.c.setMotionBlur('sphinx30')
+    expect(r.inputs().at(-1)).toMatchObject({ type: 'clock', motionBlur: 'sphinx30', compares })
+    r.tick(1.04, 151)
+    expect(smeared.close).toHaveBeenCalledTimes(compares ? 1 : 0)
+    timestamp = 1_125_000
+    const next = r.picture(1.125, 1.146, { join: { shot: 24, pts: 1.125 } })
+    r.tick(1.126, 237)
+    expect(r.receive).toHaveBeenLastCalledWith(next)
+    expect(r.inputs().at(-1)).toMatchObject({ type: 'clock', joined: 24, compares: false })
+    r.c.destroy()
+  })
+
   it.for(['refresh', 'media', 'combined'])('leaves the video visible if the %s deadline passes during the pixel read', (which) => {
     const r = rig()
     const pixels = matchingPixels()
@@ -2324,6 +2345,39 @@ describe('Cadence attached to a host player', () => {
     r.c.setBufferMs(300)
     expect(r.c.stats().bufferMs).toBe(451)
     expect(() => rig(true, 50)).toThrow(RangeError)
+  })
+
+  it('exports frozen motion blur choices, switches live without flushing, and rejects invalid inputs with RangeError', () => {
+    expect(CADENCE_MOTION_BLURS).toEqual(['off', 'light', 'sphinx30'])
+    expect(Object.isFrozen(CADENCE_MOTION_BLURS)).toBe(true)
+    const r = rig()
+    r.start()
+    expect(r.c.stats().motionBlur).toBe('off')
+    expect(r.inputs().at(-1)).toMatchObject({ type: 'clock', motionBlur: 'off' })
+    r.enter()
+    const queued = [r.picture(0.02, 0.04), r.picture(0.04, 0.06)], epoch = r.epoch()
+    r.c.setMotionBlur('light')
+    expect(r.inputs().at(-1)).toMatchObject({ type: 'clock', motionBlur: 'light', epoch, joined: 0, revision: 0 })
+    const sent = r.inputs().length
+    r.c.setMotionBlur('light')
+    for (const value of [0, 0.5, 1, NaN, Infinity, '', 'film', 'LIGHT', 'sphinx', null, undefined, {}]) {
+      expect(() => r.c.setMotionBlur(value as never)).toThrow(RangeError)
+    }
+    expect(r.inputs()).toHaveLength(sent)
+    r.c.setMotionBlur('sphinx30')
+    expect(r.inputs().at(-1)).toMatchObject({ type: 'clock', motionBlur: 'sphinx30', epoch, joined: 0, revision: 0 })
+    for (const [i, picture] of queued.entries()) {
+      r.tick(0.021 + i / 50, 21 + 20 * i)
+      expect(r.receive).toHaveBeenLastCalledWith(picture)
+    }
+    expect(r.c.stats()).toMatchObject({ motionBlur: 'sphinx30', runs: 1, shown: 3, expired: 0, discarded: 0 })
+    r.c.destroy()
+    r.c.setMotionBlur('off')
+    expect(r.c.stats().motionBlur).toBe('sphinx30')
+    expect(() => r.c.setMotionBlur('bad' as never)).toThrow(RangeError)
+    expect(rig(true, undefined, undefined, undefined, 'light').c.stats().motionBlur).toBe('light')
+    expect(rig(true, undefined, undefined, undefined, 'sphinx30').c.stats().motionBlur).toBe('sphinx30')
+    for (const bad of [0, 0.5, 'film', null]) expect(() => rig(true, undefined, undefined, undefined, bad as never)).toThrow(RangeError)
   })
 
   it('accounts for late arrivals, queue limits and interrupted pictures separately', () => {

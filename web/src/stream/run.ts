@@ -30,7 +30,7 @@ import { append, appendEnd, bufferedEnd, connectDisplay, displayLead, feedOf, fr
 type Painter = Awaited<ReturnType<typeof paintOn>>
 type Plan = {
   first: number, start: number, end: number, standard?: Shot, checked?: Checked,
-  piece?: Piece, core?: Shot, tail?: 'wait' | 'draw' | 'cut',
+  piece?: Piece, core?: Shot, tail?: 'wait' | 'draw' | 'cut', disputedHead?: boolean,
   autoReason: string, reason: string, independentShare?: number, pictureRate: PictureRate,
   selected?: PlaybackShot, revision?: number, pixels?: Retained, claim?: Claim, sent?: number,
   deferred?: Deferred, reducedUntil?: number, selectedEpoch?: number, lateEpoch?: number,
@@ -256,6 +256,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     if (p.piece) {
       const piece = p.piece, offset = frameOffset(s)
       p.tail = piece.final ? 'draw' : 'wait'
+      p.disputedHead = false
       draw = clock.pieces && shot ? coreOf(shot, piece, offset) : undefined
       if (!clock.pieces) p.reason = 'long-shot analysis off'
       else if (shot && !draw) p.reason = 'incomplete long-shot plan'
@@ -263,6 +264,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       if (previous?.piece?.shot === piece.shot && previous.piece.index + 1 === piece.index) {
         const joint = jointOf(previous.core, draw, piece.core[0], offset)
         previous.tail = joint.held.length ? 'cut' : 'draw'
+        p.disputedHead = joint.held.length > 0
         if (!joint.held.length) preceding = previous.selected
         if (draw) draw = heldAtJoint(draw, joint, offset)
       }
@@ -562,7 +564,10 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         if (!slot || slot.to <= clock.time || (k >= tail && skipTail(plan, k, shot))) continue
         current.colour ??= clock.colour ?? matrixOf(s)
         const began = clock.time
-        const read = await verified(current, current.source.draw(k, current.colour))
+        const disputedTail = (k > tail && skipTail(plan, k - 1, shot)) || (k + 1 >= tail && skipTail(plan, k + 1, shot))
+        const disputedHead = plan.disputedHead && slot.frame === plan.piece!.core[0]
+        const blur = disputedHead || disputedTail || (clock.compares && (clock.joined !== join || clock.recovering)) ? 'off' : clock.motionBlur ?? 'off'
+        const read = await verified(current, current.source.draw(k, current.colour, blur))
         if (!read) return
         const picture = read.value
         if (!picture) continue
@@ -590,8 +595,9 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
           notBefore: current.notBefore ??= picture.notBefore, image: picture.image,
           sourceOnly: picture.sourceOnly, holdEnd,
           join: {
-            shot: join, pts: whole ? timeAt(s, slot.frame) ?? null : null,
-            ...(whole && picture.unmoved && { unmoved: true as const }),
+            shot: join, pts: whole && !(clock.compares && picture.blurred) ? timeAt(s, slot.frame) ?? null : null,
+            ...(whole && picture.blurred && { blurred: true as const }),
+            ...(whole && !picture.blurred && picture.unmoved && { unmoved: true as const }),
             ...(!picture.sourceOnly && !current.join && slot.frame === join && { cut: plan.start }),
           },
         }

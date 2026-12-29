@@ -204,6 +204,25 @@ keep their timing. A seek that starts another run uses the latest request.
   worker lacks time to check or draw it. After a slowdown Cadence tries the higher rate again
   after a minute on a suitable shot. Without enough verified pictures it keeps the original.
 
+## Motion blur
+
+Pass `motionBlur` to `attachCadence` or call `cadence.setMotionBlur('light')` while playing.
+The frozen `CADENCE_MOTION_BLURS` array and the `CadenceMotionBlur` type expose the same three values.
+
+| Setting | Exposure at 24000/1001 fps |
+| --- | --- |
+| `'off'` (default) | Sharp pictures |
+| `'light'` | 10.4 ms, evenly weighted |
+| `'sphinx30'` | 30.3 ms, weighted toward the centre |
+
+The setting is independent of the picture rate. It applies to newly drawn pictures.
+`cadence.stats().motionBlur` reports the request. An invalid value throws a `RangeError`.
+
+Cadence follows the camera path within a single drawing. It keeps stationary graphics sharp.
+It can also leave a picture sharp when it needs to match the video, the motion is too small,
+or a check could not confirm the path. Enabling blur takes extra GPU time and one extra
+picture of memory, about 8 MiB at 1080p or 32 MiB at UHD.
+
 ## Playback buffer
 
 Set `bufferMs` in `attachCadence` or call `cadence.setBufferMs(500)` during playback.

@@ -296,12 +296,12 @@ export const curveOf = (track: Track): Curve => {
 }
 
 /** tracks.sample: the track's matrix at time `t` (source frames of the shot). Past its first and last knot it goes on
- * at the speed it has there, from half a frame before the first frame to half a frame after the last, and holds beyond. */
-export const sample = (track: Track, t: number, curve: Curve = curveOf(track)): Matrix => {
+ * at the speed it has there, to `past` frames before the first frame and after the last, and holds beyond. */
+export const sample = (track: Track, t: number, curve: Curve = curveOf(track), past = 0.5): Matrix => {
   const { times, values, plain, cs } = curve
   if (times.length === 1) return [...values[0]!]
   const inside = Math.min(Math.max(t, times[0]!), times[times.length - 1]!)
-  const reach = Math.min(Math.max(t, -0.5), track.frames - 0.5) - inside
+  const reach = Math.min(Math.max(t, -past), track.frames - 1 + past) - inside
   const i = interval(times, inside), s = inside - times[i]!
   const at = cs.map((c) => cubic(c[0]![i]!, c[1]![i]!, c[2]![i]!, c[3]![i]!, s) + reach * slope(c, i, s))
   if (plain) return [1, 0, at[0]!, 0, 1, at[1]!, 0, 0, 1]

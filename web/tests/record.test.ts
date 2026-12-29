@@ -29,6 +29,13 @@ const records: Record<string, Film> = {
 }
 
 describe('track coordinates and holds', () => {
+  it('goes on at its speed past both ends, for half a frame or as far as it is asked to, and rests there', () => {
+    const track: Track = { model: 'translation', size: [1080, 1920], support: 1, frames: 4, matrices: Float64Array.from([0, 3, 6, 9].flatMap((x) => [1, 0, x, 0, 1, 0, 0, 0, 1])) }
+    for (const [past, t, x] of [[undefined, -0.4, -1.2], [undefined, -0.8, -1.5], [undefined, 3.4, 10.2], [undefined, 3.8, 10.5], [1, -0.8, -2.4], [1, -1.2, -3], [1, 3.8, 11.4], [1, 4.2, 12]] as const) {
+      expect(sample(track, t, undefined, past)[2], `${past} at ${t}`).toBeCloseTo(x, 9)
+    }
+  })
+
   it('copies independent matrices and solves the augmented corners in the original order', () => {
     const m = [1, -0, 2.5, 0, 1, -3, 0, 0, 1]
     const t: Track = { model: 'translation', size: [1080, 1920], frames: 2, support: 1, matrices: Float64Array.from([...m, ...m]) }

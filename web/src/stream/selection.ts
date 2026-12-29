@@ -143,6 +143,8 @@ export type PlaybackShot = Shot & {
   continuation?: Pick<Picture, 'notBefore' | 'holdEnd'>
   /** Until when its last picture can stay, by the clock of the section that goes on from it. */
   continues?: number
+  /** Source intervals with a verified in-between pose on the other side of a clean join. */
+  previousStep?: number, nextStep?: number
 }
 
 /** Keep the same surface from the first approved picture to the last. Draw any

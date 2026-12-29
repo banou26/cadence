@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
-/* Compares each vector function of decoder/hevc.c and the reader of coefficients in decoder/residual.c with FFmpeg's own
- * C function, on random and on extreme input. tests/stream/kernels.test.ts runs it. decoder/build.sh builds it. */
+/* Compares the AVC and HEVC vector functions and the HEVC coefficient reader
+ * with FFmpeg's C code on random and extreme input. tests/stream/kernels.test.ts
+ * runs it. decoder/build.sh builds it. */
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -385,4 +386,89 @@ int repeat(int which, int bits, int is_chroma, int kind, int w, int h, int mx, i
         else GET(_bi_w)(a, STRIDE, src, STRIDE, other, h, 6, 60, 70, 3, mx, my, w);
     }
     return a[0] + pa[0];
+}
+
+#include "../../decoder/avc.c"
+
+/* Compare the 8-bit tables with FFmpeg's originals, including the destination
+ * around each block. The reference functions must actually be replaced. */
+EXPORT("avc")
+int avc(int kind, int seed) {
+    enum { bytes = 64 * 24 };
+    state = seed * 2654435761u + 1;
+    int count = 0;
+    if (kind < 2) {
+        H264QpelContext q[2];
+        H264ChromaContext c[2];
+        scalar_luma_init(q, 8), ff_h264qpel_init(q + 1, 8);
+        scalar_chroma_init(c, 8), ff_h264chroma_init(c + 1, 8);
+        for (int n = 0; n < 40; n++) {
+            const int stride = 32 + 8 * (n % 5), shift = n % 8;
+            const uint8_t *src = source + 4 * stride + 3 + shift;
+            for (int i = 0; i < bytes; i++) {
+                const int x = i % stride % 6, y = i / stride % 6;
+                const int edge = (x == 1 || x == 4) ^ (y == 1 || y == 4);
+                source[i] = n < 8 ? random32() : n < 16 ? 255 * (random32() & 1) :
+                            n < 24 ? 255 * edge : n < 32 ? 255 * !edge : (n & 1) * 255;
+                a[i] = b[i] = random32();
+            }
+            for (int index = 0; index < 2; index++) for (int avg = 0; avg < 2; avg++) {
+                if (!kind) {
+                    for (int f = 1; f < 16; f++) {
+                        const qpel_mc_func plain = (avg ? q[0].avg_h264_qpel_pixels_tab : q[0].put_h264_qpel_pixels_tab)[index][f];
+                        const qpel_mc_func fast = (avg ? q[1].avg_h264_qpel_pixels_tab : q[1].put_h264_qpel_pixels_tab)[index][f];
+                        plain(a + 2 * stride, src, stride);
+                        fast(b + 2 * stride, src, stride);
+                        if (plain == fast || !same(a, b, bytes)) return failed(kind, n, index, avg, f, shift, stride, 0);
+                        count++;
+                    }
+                } else {
+                    const h264_chroma_mc_func plain = (avg ? c[0].avg_h264_chroma_pixels_tab : c[0].put_h264_chroma_pixels_tab)[index];
+                    const h264_chroma_mc_func fast = (avg ? c[1].avg_h264_chroma_pixels_tab : c[1].put_h264_chroma_pixels_tab)[index];
+                    for (int f = 0; f < 64; f++) for (int h = 1; h <= 16; h *= 2) {
+                        plain(a + 2 * stride, src, stride, h, f & 7, f >> 3);
+                        fast(b + 2 * stride, src, stride, h, f & 7, f >> 3);
+                        if (plain == fast || !same(a, b, bytes)) return failed(kind, n, index, avg, f, shift, stride, h);
+                        count++;
+                    }
+                }
+            }
+        }
+    } else {
+        H264DSPContext plain, fast;
+        scalar_dsp_init(&plain, 8, 1), ff_h264dsp_init(&fast, 8, 1);
+        if (kind == 2) {
+            if (plain.v_loop_filter_luma == fast.v_loop_filter_luma || plain.h_loop_filter_luma == fast.h_loop_filter_luma)
+                return failed(kind, -1, 0, 0, 0, 0, 0, 0);
+            for (int n = 0; n < 8192; n++) {
+                const int stride = n & 1 ? 48 : 32, start = 6 * stride + 16;
+                const int alpha = n % 4 ? between(0, 255) : 255, beta = n % 4 ? between(0, 18) : 255;
+                int8_t tc[4];
+                for (int k = 0; k < 4; k++) tc[k] = between(-1, 25);
+                for (int i = 0; i < bytes; i++)
+                    a[i] = b[i] = n % 3 == 0 ? random32() : n % 3 == 1 ? 255 * (random32() & 1) : between(120, 135);
+                for (int h = 0; h < 2; h++) {
+                    (h ? plain.h_loop_filter_luma : plain.v_loop_filter_luma)(a + start, stride, alpha, beta, tc);
+                    (h ? fast.h_loop_filter_luma : fast.v_loop_filter_luma)(b + start, stride, alpha, beta, tc);
+                    if (!same(a, b, bytes)) return failed(kind, n, stride, h, alpha, beta, tc[0], tc[1]);
+                    count++;
+                }
+            }
+        } else {
+            static const int offsets[] = { -128, -1, 0, 1, 127 };
+            for (int d = 0; d <= 7; d++) for (int w = -128; w <= 128; w++) for (int k = 0; k <= 5; k++) {
+                const int offset = k < 5 ? offsets[k] : between(-128, 127);
+                const int height = 2 << (random32() & 3);
+                for (int i = 0; i < bytes; i++) a[i] = b[i] = k == 0 || k == 4 ? 255 : random32();
+                for (int i = 0; i < 2; i++) {
+                    plain.weight_pixels_tab[i](a, 32, height, d, w, offset);
+                    fast.weight_pixels_tab[i](b, 32, height, d, w, offset);
+                    if (plain.weight_pixels_tab[i] == fast.weight_pixels_tab[i] || !same(a, b, bytes))
+                        return failed(kind, d, w, offset, height, i, 0, 0);
+                    count++;
+                }
+            }
+        }
+    }
+    return count;
 }

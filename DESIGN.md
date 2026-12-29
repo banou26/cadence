@@ -1244,6 +1244,13 @@ starts on an odd source frame keeps the same output instants for each drawing as
 A layer joining after the first fragments uses the media timeline until the beginning is known. It cannot
 claim the first keyframe it sees as a cut or as the origin of the movie.
 
+In the portable decoder, selected 8-bit AVC operations use 128-bit
+integer vectors. Keep FFmpeg's interpolation, clipping and averaging
+order, including the unrounded six-tap sums used by the diagonal
+filter. A disabled boundary stays unchanged. Use signed saturation
+before the final shift of a weighted picture. At shifts through seven,
+an out-of-range sum and its saturated value clip to the same byte.
+
 The portable decoder can drain a closed group immediately, including an open HEVC group with its
 required predecessor. Give the decoder the first requested presentation
 index in the numbering of the submitted packets. Earlier pictures still

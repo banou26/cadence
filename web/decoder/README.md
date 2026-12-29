@@ -55,12 +55,15 @@ The default npm pack contains no FFmpeg binary.
 | File | Contents |
 | --- | --- |
 | [packets.c](./packets.c) | What a worker calls: packets in, planes out. |
+| [avc.c](./avc.c) | SIMD interpolation, luma deblocking and single-reference weighting for 8-bit H.264. |
 | [hevc.c](./hevc.c) | Vector code for HEVC with 8 and 10 bits: motion compensation, inverse transforms, deblocking of luma, sample offsets. |
 | [residual.c](./residual.c) | The reading of HEVC coefficients. |
 
-FFmpeg's archive stays unmodified. `hevc.c` defines the function with which FFmpeg fills in its table for this processor, and
-`residual.c` includes FFmpeg's own `hevc/cabac.c` with one function under another name. So the linker takes both
-instead of the archive's.
+FFmpeg's archive stays unmodified. `avc.c` includes the H.264 initializers under local names
+and replaces selected entries in their tables. `hevc.c` defines the function with which
+FFmpeg fills in its table for this processor. `residual.c` includes FFmpeg's own
+`hevc/cabac.c` with one function under another name. The linker takes these definitions
+before looking in the archive.
 
-The FFmpeg build reports LGPL 2.1 or later, and so do `hevc.c` and `residual.c`. The source archive includes its license and
+The FFmpeg build reports LGPL 2.1 or later, and so do `avc.c`, `hevc.c` and `residual.c`. The source archive includes its license and
 upstream notices.

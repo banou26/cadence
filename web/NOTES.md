@@ -13902,3 +13902,29 @@ readings were faster. Across nine synthetic alignment cases the median
 paired savings were 22.3% of GPU time and 12.2% of elapsed time. These
 timings cover alignment alone. The desktop passed both cards' kernel
 checks and the selected complete track replays.
+
+## Portable AVC decoding, 29 December 2026
+
+Use WebAssembly SIMD for the larger luma and chroma interpolation
+blocks, the inter luma boundary filters and single-reference weights
+at eight bits. On a Ryzen AI 9 HX 370, compare the portable modules
+on the same pinned core in alternating order, including ordinary
+decoding. The three 1080p clips used 27 to 36% fewer cycles, a
+synthetic UHD input 12 to 18% fewer. Across the two cores all 64
+pairs improved by cycles and 60 by elapsed time. HEVC controls
+differed by at most 1% in cycles.
+
+On the M6, including one full copy per picture in the worker on a
+synthetic 1080p input, Chromium 151 took 5.52 instead of 6.25 ms
+and WebKit 26.5 took 5.45 instead of 6.53 ms. At UHD it was 20.58
+instead of 23.71 and 30.80 instead of 37.63 ms respectively. These
+are decode times. The usual source through 1080p is WebCodecs.
+
+All 2247 decoded pictures of 16 inputs matched the earlier portable
+module byte for byte and native FFmpeg by hash. Another 135 damaged
+packet controls kept the same status, pictures and recovery. All
+134283264 combinations of input byte, weight, shift and offset matched
+the full calculation using signed saturation before shifting. Plain
+wrapping addition differed on 528670. The two WASI SDK 27 builds on
+Linux and macOS were identical. The new module costs 11919 extra
+bytes before compression and 3656 with gzip at level nine.

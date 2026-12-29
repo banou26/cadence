@@ -8,6 +8,7 @@ type Kernels = {
   _initialize: () => void, detail: (n: number) => number,
   motion: (bits: number, chroma: number, kind: number, seed: number) => number,
   transforms: (bits: number, seed: number) => number, loops: (bits: number, seed: number) => number, compare: (seed: number) => number,
+  avc: (kind: number, seed: number) => number,
   coefficients: (seed: number) => number,
 }
 
@@ -31,6 +32,11 @@ describe.skipIf(!file)('the code of decoder/ gives the same as the C code', () =
       expect(count).toBeGreaterThanOrEqual(least)
     }
   }
+  it.for([
+    ['luma', 0, 2400], ['chroma', 1, 51_200], ['deblocking', 2, 16_384], ['weighting', 3, 24_672],
+  ] as const)('checks 8-bit H.264 %s', { timeout: 60_000 }, ([, kind, count]) => {
+    check((m, seed) => m.avc(kind, seed), count)
+  })
   describe.for([8, 10])('at %i bits', (bits) => {
     it.for(['put', 'uni', 'bi', 'uni_w', 'bi_w'].flatMap((name, kind) => [['luma', name, kind], ['chroma', name, kind]] as const))(
       'moves %s blocks, %s', { timeout: 60_000 }, ([plane, , kind]) => {

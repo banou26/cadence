@@ -15230,3 +15230,27 @@ On the M6 all 28331 peaks, including their fitted shifts, agreed
 exactly across the twelve clips, with 4476 output readings unchanged.
 The kernel tests caught a reversed tie, swapped vertical neighbours,
 a folded shift, an approximate quotient and a reordered sum.
+
+## Reusing the scale workspace for translation, 29 December 2026
+
+Finish all four operations of each window shape before the next.
+Its cross power and real surface fit in the two buffers for the
+scale search. The scaled pictures also fit in the cross power
+buffer. When the column pass writes it, the row transforms have
+read the last scaled picture. The diagnostic search returns each
+surface separately and can still reuse the cross power buffer.
+
+The four cross power buffers took 14119920 bytes, the four real
+surfaces 13996800 bytes per list, and the scaled pictures 21254400
+bytes. Sizing the table of peaks for the 41 actual surfaces of
+64 tiles each saves another 249280 bytes. Including the compact
+inverse described above, the live workspace requires 70874800
+fewer bytes for one list. Across two lists in each of twelve clips
+the three instrumented builds showed a median of 106142944 fewer
+bytes allocated during the search. This counts allocation requests,
+including sequential uses of memory. Peak device usage can differ.
+
+The complete list of 44224 translation peaks and 28331 scale peaks
+and shifts matched in Chromium 159 on the M6, together with all
+4476 downstream readings. Tests catch both an extra set of
+permanent buffers and a temporary full-window surface.

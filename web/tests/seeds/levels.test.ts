@@ -8,7 +8,7 @@ import { pacer } from '../../src/pace.ts'
 import { IDENTITY_MATRIX, quantile, translation } from '../../src/seeds/host.ts'
 import { alignPipes } from '../../src/seeds/align.ts'
 import { seedsOn } from '../../src/seeds/index.ts'
-import { LENGTHS, permutation, SHAPES, transformOn, transformPipes } from '../../src/seeds/transform.ts'
+import { LENGTHS, permutation, SHAPES, spectrumBytes, transformOn, transformPipes } from '../../src/seeds/transform.ts'
 import { submitter, tally } from '../../src/submit.ts'
 import { encode, recorder, watch } from '../render/recorder.ts'
 
@@ -135,6 +135,15 @@ it('groups fast transforms in playback without changing dispatch order or timing
   expect(full.reads - live.reads).toBe(fixed)
 })
 
+it('uses two large buffers for all cross powers, window surfaces and zoom maps', async () => {
+  const { g, made } = recorder()
+  await transformOn(g.device)
+  const bytes = 41 * spectrumBytes(270, 480)
+  const large = made.filter((b) => b.bytes >= 480 * 270 * 4)
+  expect(large.map((b) => b.bytes)).toEqual([bytes, bytes])
+  expect(large.every((b) => !b.destroyed)).toBe(true)
+})
+
 it('uses only two frames of scratch storage for neighbouring, disjoint and reversed pairs', async () => {
   const { g, made } = recorder()
   const engine = await seedsOn(g)
@@ -153,6 +162,8 @@ it('uses only two frames of scratch storage for neighbouring, disjoint and rever
   }
   const one = await sizes([[0, 1]])
   expect(one).not.toContain(41 * 480 * 270 * 4)
+  // Two half-resolution maps per frame. No extra, same-sized correlation surface for the full window.
+  expect(one.filter(bytes => bytes === 960 * 540 * 4)).toHaveLength(4)
   expect(await sizes([[0, 1], [1, 2], [3, 4], [4, 3], [4, 3], [5, 3]])).toEqual(one)
 })
 

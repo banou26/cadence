@@ -1382,6 +1382,13 @@ four neighbours for the subpixel fit without keeping 41 full surfaces.
 Apply the distance limit after the fit. Diagnostics requesting entire
 surfaces still receive them.
 
+Two spectrum-sized buffers suffice for the intermediate maps. Finish
+the inverse and the peak selection for one window shape before using
+the same space for the next shape. During scale search the first
+buffer holds the scaled pictures until the forward rows write the
+second buffer. Only then may the columns write back to the first.
+Diagnostics that return every surface have their own output buffers.
+
 The seed list keeps the identity first. Fill translation slots in descending
 score order, breaking ties by slot, then compare the zoom only with the
 survivors. Sort only the qualifying slots, preserving the earlier slot

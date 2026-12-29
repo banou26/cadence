@@ -289,26 +289,29 @@ export const transformOn = async (device: GPUDevice) => {
     ]
   }
 
-  // what one pair needs while it is made: reused pair after pair
+  // Each window shape finishes its inverse and peaks before the next.
+  // The two buffers then hold the 41 scaled maps and their row transforms.
+  // The column pass can overwrite the maps once the rows have read them.
+  const scratchBytes = SCALES.length * spectrumBytes(270, 480)
   const work = {
-    cross: SHAPES.map((s, shape) => storage(device, (SLOTS_OF[shape]! - (shape === 3 ? 1 : 0)) * spectrumBytes(s.h, s.w))),
-    moved: storage(device, SCALES.length * 129600 * 4),
+    maps: storage(device, scratchBytes),
+    rows: storage(device, scratchBytes),
     movedMeans: storage(device, SCALES.length * 4),
-    movedSpec: storage(device, SCALES.length * spectrumBytes(270, 480)),
-    zoomCross: storage(device, SCALES.length * spectrumBytes(270, 480)),
-    best: storage(device, 41 * 254 * 4 * 8),
+    // The largest diagnostic batch has 41 surfaces with 64 tiles each.
+    // Live scales need only 135 entries per surface, one per row pair.
+    best: storage(device, SCALES.length * 64 * 4 * 8),
   }
 
   /** The surfaces of a pair of frames (24 windows and the 41 of the scale search) and their peaks into `out` (105
    * slots). Jobs in order: the zoomed maps, their transforms, the 24 cross powers and inverses, the 41, the peaks. */
   const pair = (a: Frame, b: Frame, out: Surfaces) => {
-    const jobs: Job[] = [zoomed(b.highQ, work.moved)]
-    jobs.push(...forwardJobs(270, 480, 480, zoomItems, SCALES.length, work.moved, work.movedMeans, work.movedSpec))
+    const jobs: Job[] = [zoomed(b.highQ, work.maps)]
+    jobs.push(...forwardJobs(270, 480, 480, zoomItems, SCALES.length, work.maps, work.movedMeans, work.rows))
     SHAPES.forEach((s, shape) => {
       const n = frameItems[shape]!.count
-      jobs.push(...inverseJobs(s.h, s.w, pairItems[shape]!, n, a.specs[shape]!, b.specs[shape]!, work.cross[shape]!, out.surfaces[shape]!))
+      jobs.push(...inverseJobs(s.h, s.w, pairItems[shape]!, n, a.specs[shape]!, b.specs[shape]!, work.maps, out.surfaces[shape]!))
     })
-    jobs.push(...inverseJobs(270, 480, zoomItems, SCALES.length, a.specs[3]!, work.movedSpec, work.zoomCross, out.zoom))
+    jobs.push(...inverseJobs(270, 480, zoomItems, SCALES.length, a.specs[3]!, work.rows, work.maps, out.zoom))
     SHAPES.forEach((s, shape) => {
       const n = frameItems[shape]!.count
       const count = WINDOWS[WINDOWS.findIndex((_, i) => PLACES[i]!.shape === shape)]!.count
@@ -318,39 +321,35 @@ export const transformOn = async (device: GPUDevice) => {
     return jobs
   }
 
-  /** The same work in units the pace can cut: the 24 windows' inverses and peaks (one job), and each of the 41 scales
-   * (its zoomed map, its transforms, its peak: a job each). `slots` is bound at `slotOffset` bytes (a multiple of 256). */
-  const pairUnits = (a: Frame, b: Frame, out: Omit<Surfaces, 'zoom'>, slotOffset = 0) => {
-    const slots = { buffer: out.slots, offset: slotOffset, size: 112 * 16 } as unknown as GPUBuffer
-    const windows: Job[] = []
-    const windowShape: number[] = []
-    SHAPES.forEach((s, shape) => {
+  /** Finish each shape before the scale search reuses its buffers. Only the 105
+   * peaks survive the pair, starting at the 256-byte aligned offset in the list. */
+  const pairUnits = (a: Frame, b: Frame, output: GPUBuffer, slotOffset = 0) => {
+    const slots = { buffer: output, offset: slotOffset, size: 112 * 16 } as unknown as GPUBuffer
+    const all = (list: Job[]): Job => (pass) => { for (const job of list) job(pass) }
+    const windows: [string, Job][] = SHAPES.map((s, shape) => {
       const n = frameItems[shape]!.count
       const count = WINDOWS[WINDOWS.findIndex((_, i) => PLACES[i]!.shape === shape)]!.count
-      for (const job of [...inverseJobs(s.h, s.w, pairItems[shape]!, n, a.specs[shape]!, b.specs[shape]!, work.cross[shape]!, out.surfaces[shape]!),
-        ...peakJobs(s.h, s.w, count, surfacePeakItems[shape]!, n, out.surfaces[shape]!, work.best, slots)]) {
-        windows.push(job)
-        windowShape.push(shape)
-      }
+      return [`windows ${s.h}x${s.w}`, all([
+        ...inverseJobs(s.h, s.w, pairItems[shape]!, n, a.specs[shape]!, b.specs[shape]!, work.maps, work.rows),
+        ...peakJobs(s.h, s.w, count, surfacePeakItems[shape]!, n, work.rows, work.best, slots),
+      ])]
     })
     // the scale search a stage at a time over its 41 maps: one job a stage (on the AMD part the longest, the rows, is
     // 12.6 ms; one scale a job made 8 dispatches of one to 270 workgroups each and left the 5090 idle)
-    const [means, rows] = forwardJobs(270, 480, 480, zoomItems, SCALES.length, work.moved, work.movedMeans, work.movedSpec)
+    const [means, rows] = forwardJobs(270, 480, 480, zoomItems, SCALES.length, work.maps, work.movedMeans, work.rows)
     const table = tables.get(480)!
     const inverse = [batch(270, 480, 480, true), undefined, table.perm, table.tw, undefined, undefined, undefined, undefined,
-      work.zoomCross, undefined, undefined, work.best]
-    const all = (list: Job[]): Job => (pass) => { for (const job of list) job(pass) }
-    const byShape: [string, Job][] = SHAPES.map((s, shape) => [`windows ${s.h}x${s.w}`, all(windows.filter((_, i) => windowShape[i] === shape))])
+      work.maps, undefined, undefined, work.best]
     const scales: [string, Job][] = [
-      ['scale maps', all([zoomed(b.highQ, work.moved), means!])], ['scale rows', rows!], ['scale columns', (pass) => {
+      ['scale maps', all([zoomed(b.highQ, work.maps), means!])], ['scale rows', rows!], ['scale columns', (pass) => {
         const c = tables.get(270)!
         dispatch(pass, pipes.scaleColumns, [batch(270, 480, 480, true), zoomItems, c.perm, c.tw, undefined, undefined, undefined, undefined,
-          work.zoomCross, a.specs[3]!, work.movedSpec], linePairs(binsOf(480)), SCALES.length)
+          work.maps, a.specs[3]!, work.rows], linePairs(binsOf(480)), SCALES.length)
       }],
       ['scale inverse', (pass) => dispatch(pass, pipes.scaleRows, inverse, 135, SCALES.length)],
       ['scale peaks', (pass) => dispatch(pass, pipes.scalePeak, [...inverse, slots], SCALES.length)],
     ]
-    return { windows: byShape, scales }
+    return { windows, scales }
   }
 
   /** Half resolution luma and, for the zoom search, the quarter level made from it. */
@@ -359,13 +358,10 @@ export const transformOn = async (device: GPUDevice) => {
     if (quarter) dispatch(pass, pipes.halveMap, [undefined, half, quarter, sizes.quarter], 480 / 16, Math.ceil(270 / 16))
   }
 
-  const windowSurfaces = (slots: GPUBuffer) => ({
-    surfaces: SHAPES.map((s, shape) => storage(device, (SLOTS_OF[shape]! - (shape === 3 ? 1 : 0)) * s.h * s.w * 4)),
-    slots,
-  })
   const surfaces = (): Surfaces => ({
-    ...windowSurfaces(storage(device, 112 * 16)),
+    surfaces: SHAPES.map((s, shape) => storage(device, (SLOTS_OF[shape]! - (shape === 3 ? 1 : 0)) * s.h * s.w * 4)),
     zoom: storage(device, SCALES.length * 129600 * 4),
+    slots: storage(device, 112 * 16),
   })
 
   /** Lines of n complex points transformed in place, forward or inverse: for the transform's own test. `count` pairs of
@@ -392,5 +388,5 @@ export const transformOn = async (device: GPUDevice) => {
     return { frame, jobs }
   }
 
-  return { reuse, levels, means3, zoomed, frame, frameUnits, pair, pairUnits, halves, surfaces, windowSurfaces, lines, peakJobs, work }
+  return { reuse, levels, means3, zoomed, frame, frameUnits, pair, pairUnits, halves, surfaces, lines, peakJobs, work }
 }

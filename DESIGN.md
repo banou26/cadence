@@ -1432,6 +1432,10 @@ those maps. Check the number of detail rows independently from the
 mask rows. Diagnostics and a picture with no mask pass still make
 detail on its own.
 
+Within one gate, a reversal pass reuses its binding for the same uniform
+slot. Index by slot and shader directly. The two inverse passes use one
+slot unless the second takes a source frequency range of its own.
+
 Before a live reversal check, count the middle picture's pixels whose absolute
 detail exceeds twice the noise threshold. Check strips of 64 rows and stop
 counting as soon as 656 pixels qualify. Below 656, check every pixel in the

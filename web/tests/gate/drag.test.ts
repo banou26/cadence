@@ -362,6 +362,25 @@ describe('the card\'s calls on a made-up device', () => {
     expect(passes).toEqual(Array.from({ length: TILES / GROUP }, () => piece.map((name) => `drag ${name}`)).flat())
   })
 
+  it.for([undefined, { width: 720, height: 480 }])('reuses a reversal binding only for the same pass and entry, %j', async (size) => {
+    const { c, words, calls, e } = await card(fast(), true, size)
+    const repeat = async () => {
+      c.forget()
+      fill(words, [false, false, false, false], 1)
+      for (let k = 0; k < 4; k++) words[k * RESULT_WORDS + DONE + 3] = 0
+      words[callWordsAt(0) + TEXTURE_AT] = TILES
+      const at = calls.length
+      expect((await c.batch(FOUR()))[3]!.drag).toEqual([0, 0])
+      return calls.slice(at).filter((line) => line.startsWith('createBindGroup ') && line.includes(' 18:buffer '))
+    }
+    const bindings = await repeat()
+    // Both inverse passes share a binding only at native resolution.
+    expect(bindings).toHaveLength((size ? 11 : 10) * (TILES / GROUP))
+    expect(await repeat()).toEqual([])
+    c.destroy()
+    e.destroy()
+  })
+
   it('a call every pass of which ran and that judged nothing is a true (0, 0); a pass short refuses the call', async () => {
     const { c, words } = await card()
     fill(words, [true, false, false, true], 1)

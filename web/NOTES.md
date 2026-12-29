@@ -16221,3 +16221,15 @@ both Radeon adapter requests with identical mask words, including in
 bands of 13 rows. The complete proof served both later adjustments
 of the same drawing. The original implementation issued 168 and three
 bands of each extra pass respectively. The new one issued none.
+
+## Looking up reversal commands by uniform slot, 30 December 2026
+
+The reversal check uses the same binding at a given shader and
+uniform entry throughout one card's lifetime. Index those directly.
+For a recorded traversal of 14 shots (1192 calls and 91784 dispatches)
+this reduced the command builder's median instruction count 55.82%
+in six paired CPU replays on the laptop against alpha.28 (535d53e8).
+The control with identical workers varied 0.51%. The median saving
+was 14.79 ms for the traversal. No GPU time was included. Nine longer
+comparisons agreed on 2353008 dispatches, the 85442560 uniform bytes
+and which of the 3222 bindings every command used.

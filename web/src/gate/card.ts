@@ -705,7 +705,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
   // the calls of the last batch that came back: the output each closes on (in the batch) and its records' index
   let lastCalls: { output: number, call: number }[] = []
   // bind groups of the drag passes, by shader and piece entry (the buffers never change)
-  const dragBinds = new Map<string, GPUBindGroup>()
+  const dragBinds: Partial<Record<DragEntry, GPUBindGroup>>[] = []
   const holdBinds = new Map<string, GPUBindGroup>()
   const stillBinds = new Map<GPUBuffer, GPUBindGroup>()
   const movedBinds = new Map<GPUBuffer, GPUBindGroup>()
@@ -1104,8 +1104,9 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
       floats[w + 14] = opt.byStrength ? noiseOf(tau) : 1e-9
       words[w + 15] = opt.byStrength ? TEXTURED_PIXELS : 0
       const go = (name: DragEntry, x: number, y: number, z = 1) => {
-        const key = `${name} ${d}`
-        if (!dragBinds.has(key)) {
+        const slot = dragBinds[d] ??= {}
+        let group = slot[name]
+        if (!group) {
           const r: (GPUBuffer | GPUBindingResource | undefined)[] = []
           const fft = ['dragRowsAB', 'dragRowsC', 'dragWithin', 'dragAcross', 'dragInverse'].includes(name)
           if (fft) {
@@ -1123,10 +1124,10 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
           if (name === 'dragInverse' || name === 'dragTops' || name === 'dragMerge' || name === 'dragSpan' || name === 'dragDecide') r[16] = b.blocks
           r[17] = b.records
           r[18] = results
-          dragBinds.set(key, bind(device, pipes2[name], r))
+          group = slot[name] = bind(device, pipes2[name], r)
         }
         pass.setPipeline(pipes2[name])
-        pass.setBindGroup(0, dragBinds.get(key)!)
+        pass.setBindGroup(0, group)
         pass.dispatchWorkgroups(x, y, z)
       }
       const n = p.rows

@@ -2303,6 +2303,12 @@ on each whole axis. Finish the horizontal sum only for a pixel assigned to
 the shifted neighbour. Price this pass separately. For diagnostics, keep the
 separate row pass. A general warp still finishes both axes before lighting.
 
+The lead's interval comparison can use the same clamped samples.
+Locate its four by four neighbourhood after rounding the sampling
+position. Use it only when the entire neighbourhood fits the tile.
+Otherwise read the original texture. Keep coincident corners at
+the far edge and compare the stationary alternative as before.
+
 Use the same local sums when checking a pan with two fractional axes.
 The output stays an unclamped float32 picture. The full group prepares
 the samples before any lane outside a band returns. Load each row of

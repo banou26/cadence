@@ -310,6 +310,7 @@ onBoth('the pinned kernels\' words', (power) => {
     expect(r.tops).toBe(360 / 1024)
     expect(r.textureTiles).toEqual([0, 0xffffffff, 0])
     expect(r.texture).toBe((64 + 256 + 256) * 256 / 4)
+    expect(r.shift).toEqual({ reads: 23 * 23, rows: 16, samples: 16 * 16 })
     // sixteen places for the rows and columns of 256 cells
     expect(r.apart).toBe(135 * 16 / 32400)
     expect(r.turned).toBe(135 * 256 / 32400)

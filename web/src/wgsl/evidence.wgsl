@@ -130,9 +130,12 @@ fn texel(layer: u32, x: i32, y: i32) -> vec3f {
 
 // geometry.interval_residual of a (3 channels) in the neighbour at a place: the largest channel's distance to the 3 x 3
 // range read bilinear there
-fn roughAgainst(layer: u32, p: Place, a: vec3f) -> f32 {
-  let bounds = sampledRange(layer, bi(p.ix, p.iy), u.zero, Corners());
+fn roughRange(bounds: Range, a: vec3f) -> f32 {
   return amax3(max(bounds.lo - a, vec3f(0.0)) + max(a - bounds.hi, vec3f(0.0)));
+}
+
+fn roughAgainst(layer: u32, p: Place, a: vec3f) -> f32 {
+  return roughRange(sampledRange(layer, bi(p.ix, p.iy), u.zero, Corners()), a);
 }
 
 fn rough(p: Place, a: vec3f) -> f32 {

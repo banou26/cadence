@@ -8,7 +8,7 @@
     "fft.wgsl": {},
     "gate.wgsl": {"-": 9, "*": 3, "+": 16, "call bi": 1, "call div": 1, "call movedAt": 2, "call prod": 5, "call prod3": 4, "call readPosition": 1, "call sampledRange": 1, "call texel": 7, "f32 of int": 1},
     "graphic.wgsl": {},
-    "holds.wgsl": {"-": 1, "f32 of int": 3},
+    "holds.wgsl": {"-": 1, "call bi": 1, "call sampledRange": 1, "f32 of int": 3},
     "i420.wgsl": {"call half": 2},
     "identity.wgsl": {},
     "interval.wgsl": {},

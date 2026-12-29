@@ -4,6 +4,8 @@ import { bind, open, pipeline, read, scoped, storage, uniform } from '../src/dev
 import { f16bits, f32, H, POINTS, positions, W } from '../src/host.ts'
 import { WEIGHTS } from '../src/analyse/cuts.ts'
 import { CALL_WORDS, GROUP, R, RECORD, STRIDE, TEXTURED, TEXTURED_PIXELS, TILE } from '../src/gate/drag.ts'
+import { holdsShader } from '../src/gate/evidence.ts'
+import { identityRecord } from '../src/gate/holds.ts'
 import * as P from './pinned-model.ts'
 import { matrixWords } from '../src/link/card.ts'
 import { inverse } from '../src/link/chains.ts'
@@ -106,7 +108,7 @@ const result = (g: Gpu, kernel: string, t: Tally, extra: Record<string, unknown>
 }
 
 /** one pass of dispatches, submitted */
-type Dispatch = [GPUComputePipeline, (GPUBuffer | undefined)[], number, number?, number?]
+type Dispatch = [GPUComputePipeline, (GPUBuffer | GPUTextureView | undefined)[], number, number?, number?]
 const run = (device: GPUDevice, list: Dispatch[], query?: { set: GPUQuerySet, at: number }) => {
   const e = device.createCommandEncoder()
   const pass = e.beginComputePass(query ? { timestampWrites: { querySet: query.set, beginningOfPassWriteIndex: query.at, endOfPassWriteIndex: query.at + 1 } } : undefined)
@@ -1579,11 +1581,32 @@ export const kernelReads = async (power: Power) => {
   return scoped(device, 'kernel reads', async () => {
     const made: GPUBuffer[] = []
     const keep = (b: GPUBuffer) => { made.push(b); return b }
-    const count = async (code: string, entry: string, resources: (GPUBuffer | undefined)[], points: number, x: number, y: number, constants: Record<string, number> = {}) => {
+    const count = async (code: string, entry: string, resources: Dispatch[1], points: number, x: number, y: number, constants: Record<string, number> = {}) => {
       const tallied = keep(storage(device, 4)), all = [...resources]
       all[19] = tallied
       run(device, [[await pipeline(device, `kernel reads ${entry}`, code, constants, entry), all, x, y]])
       return new Uint32Array(await readAll(device, tallied, 4))[0]! / points
+    }
+    const shiftReads = async () => {
+      // Equal colours make the lead residual zero. Only the shared 23 by 23 input needs the neighbour.
+      const image = device.createTexture({ size: [W, H, 1], format: 'rgba16uint', usage: GPUTextureUsage.TEXTURE_BINDING })
+      try {
+        const params = new Uint32Array(16)
+        new Float32Array(params.buffer).set([0.01, 0.02, 0.04])
+        params[6] = 16
+        params[7] = 4
+        const fields: Dispatch[1] = []
+        fields[0] = keep(uniform(device, params))
+        fields[1] = keep(storage(device, 16))
+        fields[4] = keep(storage(device, identityRecord()))
+        fields[5] = keep(storage(device, 16 * W * 16))
+        fields[7] = keep(storage(device, 16 * W * 16))
+        fields[16] = image.createView({ dimension: '2d-array' })
+        const result = fields[17] = keep(storage(device, 16))
+        const reads = await count(counting(holdsShader, [], 'codeC'), 'holdsShift', fields, 1, 1, 1, { TAB: 0, UNIT16: 1 / 65535, HOLDS: 0, TAG: 0 })
+        const [rows, samples] = new Uint32Array(await readAll(device, result, 16))
+        return { reads, rows, samples }
+      } finally { image.destroy() }
     }
     try {
       const next = generator(20261228)
@@ -1628,7 +1651,7 @@ export const kernelReads = async (power: Power) => {
       const textureTiles = [0, 1, 2].map(i => marks[i * RECORD + R.count])
       const small = await count(cuts, 'smallFull', [none, keep(storage(device, 194400 * 4)), undefined, undefined, keep(storage(device, 1920 * 1080 * 8))], 480 * 270, 15, 17)
       const offered = [none, undefined, undefined, undefined, undefined, undefined, undefined, map, keep(storage(device, 456 * 4))]
-      return { interval, highpass, small, tops, texture, textureTiles, peaks: await count(cuts, 'peaks', offered, 240 * 135, 1, 1), four: await tiles(135, 960, 4), one: await tiles(270, 480, 1),
+      return { interval, highpass, small, tops, texture, textureTiles, shift: await shiftReads(), peaks: await count(cuts, 'peaks', offered, 240 * 135, 1, 1), four: await tiles(135, 960, 4), one: await tiles(270, 480, 1),
         apart: await carried([1.01, 0, -0.4, 0, 1.01, 0.3, 0, 0, 1]), turned: await carried([1, 0.01, -0.4, -0.01, 1, 0.3, 0, 0, 1]), uncaptured: [...g.uncaptured] }
     } finally {
       for (const b of made) b.destroy()

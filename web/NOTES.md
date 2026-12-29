@@ -14810,3 +14810,22 @@ on the Ryzen AI 9 HX 370. Every pair improved. Cycles fell 54.02%
 and 50.52%. Unchanged copies differed by 1.56% and -0.71% in
 cache misses. All output bytes agreed. These counters describe
 only the coordinate work on the host.
+
+## Sharing the stationary check's input tile, 29 December 2026
+
+The diagonal translation already reads 529 neighbour samples
+per workgroup. Also use those pixels for the lead comparison's
+four bilinear corners when its full four by four read fits.
+On a flat tile the shader called the neighbour reader 4625 times
+before and 529 after. The completion counters still reported
+16 rows and 256 samples. The general lighting pass retains its
+ordinary texture reads.
+
+The isolated change saved a median 5.87 ms per scene on the M6
+(11 of 12 pairs), 1.90 ms on the RTX 5090 (16 of 16) and 21.04 ms
+on the Radeon 890M (6 of 8) in the stationary lighting pass.
+Sharing the stationary alternative too was less consistent.
+Two saved scenes on the Radeon and four on the desktop matched
+all output readings. Comparing separate lighting against the
+combined pass, including partial workgroups and the last colour
+of a tile, matched in Chromium, WebKit and Firefox on the M6.

@@ -45,8 +45,8 @@ fn shiftY(j: u32) -> f32 { return plan[u.back + 5u + j]; }
 fn light(g: vec3u, l: u32, w: vec3u, shifted: bool) {
   if (l == 0u) { atomicStore(&hcount, 0u); }
   workgroupBarrier();
+  let base = vec2i(w.xy * 16u) + vec2i(iword(u.back + 4u), i32(u.y0) + iword(u.back + 3u));
   if (shifted) {
-    let base = vec2i(w.xy * 16u) + vec2i(iword(u.back + 4u), i32(u.y0) + iword(u.back + 3u));
     shiftRows(base, word(u.back + 1u) == 1u, l, u.zero);
   }
   let y = g.y + u.y0;
@@ -55,7 +55,10 @@ fn light(g: vec3u, l: u32, w: vec3u, shifted: bool) {
     let a = texA(x, i32(y));
     let pb = placeOf(u.back, x, i32(y), 0, 0);
     let pf = placeOf(u.front, x, i32(y), 0, 0);
-    let rb = rough(pb, a);
+    let b = bi(pb.ix, pb.iy);
+    var corners: Corners;
+    if (shifted) { corners = tileCorners(b, base); }
+    let rb = roughRange(sampledRange(0u, b, u.zero, corners), a);
     // A nonnegative residual cannot improve on zero. The test for a tie favours the lead.
     var rf = 0.0;
     if (rb > 0.0) { rf = rough(pf, a); }

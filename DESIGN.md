@@ -2520,8 +2520,12 @@ If at least one moving track falls below two pixels everywhere, the output
 cannot tear. A stuck pixel needs both neighbours and must beat staying put
 against both. Compute only those strict matches and the tracks that may
 carry them. A later output of the same drawing needing the tear check also
-needs the complete comparison and dilation. A complete comparison can
-serve either kind of output.
+needs the complete comparison. A complete comparison can serve either kind
+of output. In live playback examine the 13 by 13 neighbourhood only after
+every moving track passes the displacement, visibility and colour checks
+for a tear. Remove each track with a held pixel in that square. A tear needs
+at least one surviving track. Diagnostic requests still expand the held
+pixels over the entire frame before reporting the individual track flags.
 
 For one moving track, a strict match implies that track can carry the pixel.
 Before comparing neighbours in live playback, keep only pixels near their source

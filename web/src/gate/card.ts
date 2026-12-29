@@ -134,7 +134,7 @@ export type HoldKind = 'warpRows' | 'holdsLight' | 'holdsShift' | 'cellMedians' 
 export type Kind = 'prepare' | OutputKind | 'follows' | 'heldRows' | 'heldColumns' | 'masks' | 'stuck' | 'rows' | 'windows' | 'patches' | HoldKind | 'detail' | 'drag' | 'seam'
 /** A source frame's passes (on the first output made from it): its follows, then ALONE's dilation in two halves. */
 const FRAME_PASSES: Kind[] = ['follows', 'heldRows', 'heldColumns']
-const STRICT_PASSES: Kind[] = ['follows']
+const FOLLOW_ONLY: Kind[] = ['follows']
 const SELECTIVE_PASSES: Kind[] = ['masks', 'follows', 'stuck']
 /** Only diagnostic reads need to materialize the mask of qualifying window centres. */
 const PATCHES: Kind[] = ['patches']
@@ -218,7 +218,7 @@ export const holdUnitsOf = (h: HoldUnits, output: number, moving: Moving, live =
  * border, which the next job writes over) and the `dragged` call that closes at it (`drag`), which reads the details of
  * this output and the two before. `moving`: the shot's moving tracks (`Moving`; none: one translation). */
 export const unitsOf = (outputs: {
-  kind: OutputKind, prepare: boolean, follows?: boolean, passes?: keyof typeof BANDED, selective?: boolean, strictOnly?: boolean,
+  kind: OutputKind, prepare: boolean, follows?: boolean, passes?: keyof typeof BANDED, selective?: boolean, strictOnly?: boolean, isolate?: boolean,
   holds?: HoldUnits[], detail?: boolean, drag?: boolean,
 }[], moving: Moving = [1, 0], readingsOnly = false): Unit[] => {
   const units: Unit[] = []
@@ -232,7 +232,7 @@ export const unitsOf = (outputs: {
     })
     if (o.selective) SELECTIVE_PASSES.forEach(add)
     else {
-      if (o.follows ?? o.prepare) (o.strictOnly ? STRICT_PASSES : FRAME_PASSES).forEach(add)
+      if (o.follows ?? o.prepare) (o.isolate || o.strictOnly ? FOLLOW_ONLY : FRAME_PASSES).forEach(add)
       BANDED[o.passes ?? 'all'].forEach(add)
     }
     if (windowsOf(o.passes)) for (const kind of readingsOnly ? PATCHES : WINDOWS) units.push({ kind, output, rows: H, job: false })
@@ -835,6 +835,8 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
     // All adjustments of one drawing can share a full set of follow words.
     // A selection depends on the adjusted picture, so it lasts just one output.
     const selectPixels = opt.readingsOnly && T === 1 && moving[0] === lead
+    // Lighting diagnostics also inspect the full per-track follow words.
+    const isolate = opt.readingsOnly && !opt.lighting
     let followed: MotionChecks = was?.shot === shot && was.base === base && was.tau === tau ? was.followed : 'none'
     const work = candidates.map((o, k) => {
       const n = (o.base ?? 0) + o.plan.n
@@ -863,7 +865,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
           && o.tau >= 0 && (o.plan.n === a || o.plan.n === b)) passes = 'empty'
       last = n
       const detail = drags && (!opt.readingsOnly || passes === 'empty')
-      return { kind, a, b, prepare, follows, followed, selective, strictOnly, passes, holds: before[k], detail, drag: callAt[k] }
+      return { kind, a, b, prepare, follows, followed, selective, strictOnly, isolate, passes, holds: before[k], detail, drag: callAt[k] }
     })
     const all = unitsOf(work, [plain, T - plain], opt.readingsOnly)
     const count = batchOf(all, costs, room)
@@ -1176,7 +1178,9 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
           const records = FRAME_PASSES.includes(u.kind) ? frameAt(u.output, T) : outputAt(u.output, T)
           const k = entry()
           const detail = drags && opt.readingsOnly && u.kind === 'masks' ? slotOf(o.k!) * W * DETAIL_ROWS : NONE
-          words.set([p.y0, p.rows, u.output * RESULT_WORDS, m.a, m.b, T, records, m.before, m.after, m.interior ? 1 : 0, reading[u.output]!, m.carry, detail, u.selective ? 1 : 0], k * ENTRY / 4)
+          // In live checks, only a possible tear needs the held neighbourhood.
+          const selective = u.selective || (isolate && u.kind === 'stuck')
+          words.set([p.y0, p.rows, u.output * RESULT_WORDS, m.a, m.b, T, records, m.before, m.after, m.interior ? 1 : 0, reading[u.output]!, m.carry, detail, selective ? 1 : 0], k * ENTRY / 4)
           floats[k * ENTRY / 4 + 14] = floor * floor
           words[k * ENTRY / 4 + 15] = u.strictOnly ? 1 : 0
           const name = 'gate' + u.kind[0]!.toUpperCase() + u.kind.slice(1) as keyof typeof pipes
@@ -1307,7 +1311,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
       const { follows, passes, selective, strictOnly } = work[k]!
       PASSES.forEach((pass, d) => {
         const needed = pass === 'masks' ? passes !== 'empty' : pass === 'rows' || pass === 'windows' ? windowsOf(passes)
-          : pass === 'stuck' ? passes === 'all' : pass === 'follows' ? follows : follows && !selective && !strictOnly
+          : pass === 'stuck' ? passes === 'all' : pass === 'follows' ? follows : follows && !isolate && !selective && !strictOnly
         const want = needed ? H : 0
         if (o[DONE + d] !== want) throw new Error(`gate: the ${pass === 'rows' ? 'row sums' : pass} of output ${k} of the batch covered ${o[DONE + d]} rows of ${want}`)
       })

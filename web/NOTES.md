@@ -15490,3 +15490,21 @@ one shot where the second track never requires a tear check. Other
 shots can need the complete comparison. Skipping the neighbourhood
 lookup too saved another 5.5 ms in that pass on M6 with no clear
 overall gain. The latter change is left out.
+
+## Checking held neighbours only for possible tears, 30 December 2026
+
+The live gate used two full-frame passes to expand held pixels by
+six places in each direction. Check the 13 by 13 square only for a
+pixel that passes the other tear checks. Each held neighbour removes
+only its own tracks. Stop when no eligible track remains. Diagnostics
+can still read the fully expanded per-track flags.
+
+For cg05-36 and yn584 the GPU time for both expansion passes and
+the stuck and torn check together fell in six of six M6 pairs by a
+median 34.3 ms and in four of four Radeon 890M pairs by 195.5 ms.
+The 1905 and 1270 paired output readings respectively matched. The
+Radeon worker finished sooner twice in four trials under load.
+The synthetic test places two clipped stripes across a band boundary,
+one with a held neighbour on the same track and one on another.
+Chromium and WebKit agreed with the full mask. Counting a held
+neighbour on either track as evidence for both lost the first tear.

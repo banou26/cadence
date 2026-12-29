@@ -415,6 +415,54 @@ export const selectedMotion = async (power: Power, band?: number, slow: boolean 
   }
 }
 
+/** Two clipped stripes cross a band boundary with held pixels from different tracks. */
+export const isolatedTracks = async (power: Power) => {
+  const { g, table } = await onCard(power)
+  const e = await engine(g, 'reference', table, 4)
+  const tracks = twoTracks(W, H)
+  const shot = { tracks, count: MADE_UP.count }
+  const tau = MADE_UP.tau
+  const plan = planOf({ ...shot, lead: 0, curves: tracks.map(curveOf), tau }, 1.4)
+  const run = async (readingsOnly: boolean) => {
+    const c = await gateOn(g, e, { readingsOnly, drags: false, band: 125 })
+    try {
+      const [row] = await c.batch([{ plan, shot, tau }])
+      const mask = await wordsOf(g.device, c.mask)
+      const follow = await wordsOf(g.device, c.follow!, W * H)
+      const at = (x: number, y: number) => follow[y * W + x]!
+      let held = 0
+      for (let y = 494; y <= 506; y++) for (let x = 954; x <= 966; x++) held |= at(x, y) & 0x88
+      const result = {
+        row, held, bars: [at(955, 496) & 0x88, at(977, 496) & 0x88],
+        lone: [at(960, 500) & 0x44, at(974, 500) & 0x44],
+        torn: [960, 974].map(x => !!(mask[500 * W + x]! & (1 << MASK.torn))),
+        dilation: [c.stats.encoded.heldRows ?? 0, c.stats.encoded.heldColumns ?? 0],
+      }
+      return { mask, result }
+    } finally {
+      c.destroy()
+    }
+  }
+  try {
+    for (let n = 0; n < shot.count; n++) {
+      const rgba = new Uint16Array(W * H * 4)
+      // The bar above the first stripe follows the horizontal step but holds
+      // against the vertical one. The bar over the second stays in place.
+      const left = 946 + 6 * (n - 1)
+      for (let y = 495; y < 538; y++) for (let x = 936; x < 992; x++) {
+        const bar = y < 498 && ((x >= left && x < left + 13) || (x >= 976 && x < 979))
+        if (bar || madeUpAt(n, x, y)) rgba.fill(65535, 4 * (y * W + x), 4 * (y * W + x) + 3)
+      }
+      e.put(n, rgba)
+    }
+    const full = await run(false), live = await run(true)
+    const equal = full.mask.every((v, i) => v === live.mask[i])
+    return { full: full.result, live: live.result, equal, uncaptured: [...g.uncaptured] }
+  } finally {
+    e.destroy()
+  }
+}
+
 /** Compare an output with the two-axis display filter and the stationary
  * proof with separate lighting passes, including both clamped edges. */
 export const diagonalChecks = async (power: Power, extra?: 'many' | 'hold' | 'colour') => {
@@ -886,6 +934,6 @@ export const seamStrips = async (power: Power) => {
 }
 
 declare global {
-  interface Window { gate: { gateCase: typeof gateCase, attemptCase: typeof attemptCase, edgeCase: typeof edgeCase, madeUp: typeof madeUp, selectedMotion: typeof selectedMotion, diagonalChecks: typeof diagonalChecks, followReads: typeof followReads, heldPatches: typeof heldPatches, carriedLines: typeof carriedLines, mixedTiles: typeof mixedTiles, bareStrips: typeof bareStrips, seamStrips: typeof seamStrips, seamPatterns: typeof seamPatterns } }
+  interface Window { gate: { gateCase: typeof gateCase, attemptCase: typeof attemptCase, edgeCase: typeof edgeCase, madeUp: typeof madeUp, selectedMotion: typeof selectedMotion, isolatedTracks: typeof isolatedTracks, diagonalChecks: typeof diagonalChecks, followReads: typeof followReads, heldPatches: typeof heldPatches, carriedLines: typeof carriedLines, mixedTiles: typeof mixedTiles, bareStrips: typeof bareStrips, seamStrips: typeof seamStrips, seamPatterns: typeof seamPatterns } }
 }
-window.gate = { gateCase, attemptCase, edgeCase, madeUp, selectedMotion, diagonalChecks, followReads, heldPatches, carriedLines, mixedTiles, bareStrips, seamStrips, seamPatterns }
+window.gate = { gateCase, attemptCase, edgeCase, madeUp, selectedMotion, isolatedTracks, diagonalChecks, followReads, heldPatches, carriedLines, mixedTiles, bareStrips, seamStrips, seamPatterns }

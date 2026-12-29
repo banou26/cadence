@@ -112,6 +112,22 @@ it.for(POWERS)('keeps stuck pixels when a second track is too slow to tear on %s
   expect(decide({ count: 3 }, inputs, { ...AUTO, stuck: 'keep' }).verdict).toBe('moved')
 })
 
+it.for(POWERS)('isolates a possible tear from held pixels of its own track only on %s', { timeout: 120_000 }, async (power) => {
+  const { full, live, equal, uncaptured } = await page.evaluate(p => window.gate.isolatedTracks(p), power)
+  expect(uncaptured).toEqual([])
+  expect(full.dilation.every(n => n >= Math.ceil(H / 125))).toBe(true)
+  expect(live.dilation).toEqual([0, 0])
+  expect(live.held).toBe(0x80)
+  expect(live.bars[0]).toBe(0x80)
+  expect(live.bars[1]! & 8).toBe(8)
+  expect(live.lone).toEqual([4, 4])
+  expect(full.lone).toEqual([4, 0])
+  expect(full.torn).toEqual([true, false])
+  expect(live.torn).toEqual(full.torn)
+  expect(live.row).toEqual(full.row)
+  expect(equal).toBe(true)
+})
+
 it.for(POWERS)('matches both axes and separate lighting across partial workgroups on %s', { timeout: 90_000 }, async (power) => {
   const { full, live, display, uncaptured } = await page.evaluate((p) => window.gate.diagonalChecks(p), power)
   expect(uncaptured).toEqual([])

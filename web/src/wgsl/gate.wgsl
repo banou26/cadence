@@ -487,10 +487,14 @@ fn gateHeldColumns(@builtin(global_invocation_id) g: vec3u, @builtin(local_invoc
 
 // ---- stuck and torn of an output (evaluate.stuck, ev:350-394, without `still`)
 
-fn isolated(x: i32, y: i32) -> bool {
+// A candidate is isolated if at least one of its tracks has no held
+// neighbour. A held pixel removes only that track from consideration.
+fn isolated(x: i32, y: i32, word: u32) -> bool {
+  var left = (word & ONE_BITS) << 1u;
   for (var r = max(0, y - ALONE); r <= min(i32(H) - 1, y + ALONE); r++) {
     for (var c = max(0, x - ALONE); c <= min(i32(W) - 1, x + ALONE); c++) {
-      if ((follow[u32(r) * W + u32(c)] & HELD_BITS) != 0u) { return false; }
+      left &= ~follow[u32(r) * W + u32(c)];
+      if (left == 0u) { return false; }
     }
   }
   return true;
@@ -545,7 +549,7 @@ fn gateStuck(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_
         if (may && !(change > 2.0 * tau)) { stuck = false; }
         if (!(shows(m, x, yi) && change > plan.near)) { torn = false; }
       }
-      if (torn && gate.selective != 0u) { torn = isolated(x, yi); }
+      if (torn && gate.selective != 0u) { torn = isolated(x, yi, fw); }
       mask[i] = bits | select(0u, M_STUCK, stuck) | select(0u, M_TORN, torn);
       if (stuck) { atomicAdd(&scount[0], 1u); }
       if (torn) { atomicAdd(&scount[1], 1u); }

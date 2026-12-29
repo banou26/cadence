@@ -1169,7 +1169,7 @@ const fill = (words: Uint32Array, fresh: boolean[]) => fresh.forEach((f, k) => {
   words.set([H, H, H, H, ...(f ? [H, H, H] : [0, 0, 0])], k * RESULT_WORDS + DONE)
   words[k * RESULT_WORDS + BLOCK_DONE] = H
 })
-const card = async (slots = 32, band?: number, costs?: Costs, drags = false, seam = false, readingsOnly = false, native = false) => {
+const card = async (slots = 32, band?: number, costs?: Costs, drags = false, seam = false, readingsOnly = false, native = false, fields = false) => {
   const r = recorder({ timestamps: true, rate: () => 1 })
   const buffers: { size: number, getMappedRange: () => ArrayBuffer }[] = []
   const create = r.device.createBuffer
@@ -1182,7 +1182,8 @@ const card = async (slots = 32, band?: number, costs?: Costs, drags = false, sea
   for (let n = 0; n < 12; n++) e.put(n, new Uint16Array(32))
   const before = buffers.length
   // (step 7) the cards of steps 4 to 6 make no `dragged` call; drag.test.ts holds those
-  const c = await gateOn(r.g, e, { band, ...(costs && { costs }), drags, seam: seam ? 'unsearched' : undefined, readingsOnly })
+  const lighting = fields ? r.g.device.createBuffer({ size: e.sides.n.size * 2, usage: GPUBufferUsage.COPY_DST }) : undefined
+  const c = await gateOn(r.g, e, { band, ...(costs && { costs }), drags, seam: seam ? 'unsearched' : undefined, readingsOnly, lighting })
   const results = buffers.slice(before).find((b) => b.size === resultsSize(seam))!
   const words = new Uint32Array(results.getMappedRange())
   const bands = new Float32Array(buffers.slice(before).find((b) => b.size === bandsSize)?.getMappedRange() ?? new ArrayBuffer(0))
@@ -1202,7 +1203,7 @@ describe('the card on a made-up device', () => {
   const report = (words: Uint32Array, k: number, windows: boolean, stuck: boolean, follows: boolean) => {
     const at = k * RESULT_WORDS
     const f = follows ? H : 0, w = windows ? H : 0
-    words.set([H, w, w, stuck ? H : 0, f, f, f], at + DONE)
+    words.set([H, w, w, stuck ? H : 0, f, 0, 0], at + DONE)
     words[at + BLOCK_DONE] = w
   }
 
@@ -1240,7 +1241,7 @@ describe('the card on a made-up device', () => {
     const run = async (tracks: number, n: number) => {
       const move = pan(Array.from({ length: tracks }, (_, i) => 8 + i))
       const at = calls.length
-      fill(words, [true])
+      report(words, 0, true, true, true)
       fillHold(words, 0)
       words[DETAIL] = DETAIL_ROWS
       await expect(c.batch([{ ...move(n + 0.4), k: 0 }])).resolves.toHaveLength(1)
@@ -1394,6 +1395,14 @@ describe('the card on a made-up device', () => {
     }
   })
 
+  it('keeps the per-track dilation when the caller inspects the lighting fields', async () => {
+    const { c, words } = await card(32, 123, measured(), false, false, true, false, true)
+    fill(words, [true])
+    await expect(c.batch([pan([6, 5.5])(5.4)])).resolves.toHaveLength(1)
+    expect(c.stats.encoded.heldRows).toBeGreaterThan(1)
+    expect(c.stats.encoded.heldColumns).toBeGreaterThan(1)
+  })
+
   it('shares strict matches until every track can reach two pixels, then keeps the complete comparison', async () => {
     const { c, words } = await card(32, undefined, fast(), false, false, true)
     const move = pan([6, 11])
@@ -1404,9 +1413,12 @@ describe('the card on a made-up device', () => {
     expect(c.stats.encoded.heldColumns).toBeUndefined()
     report(words, 0, true, true, false)
     await expect(c.batch([move(4.8)])).resolves.toHaveLength(1)
+    const initial = c.stats.encoded.follows!
     report(words, 0, true, true, true)
     await expect(c.batch([move(5.4)])).resolves.toHaveLength(1)
-    expect(c.stats.encoded.heldRows).toBeGreaterThan(0)
+    expect(c.stats.encoded.heldRows).toBeUndefined()
+    expect(c.stats.encoded.heldColumns).toBeUndefined()
+    expect(c.stats.encoded.follows).toBeGreaterThan(initial)
     const count = c.stats.encoded.follows
     report(words, 0, true, true, false)
     for (const t of [4.8, 5.2, 5.4]) await expect(c.batch([move(t)])).resolves.toHaveLength(1)
@@ -1452,12 +1464,15 @@ describe('the card on a made-up device', () => {
     }))
     const shot = { ...SHOT, tracks }
     const plan = planOf({ ...shot, lead: 0, tau: 0.01, curves: tracks.map(curveOf) }, 5.4)
-    fill(words, [true])
+    if (live) report(words, 0, true, true, true)
+    else fill(words, [true])
     const at = calls.length
     await expect(c.batch([{ plan, shot, tau: 0.01 }])).resolves.toHaveLength(1)
     const passes = calls.slice(at).map((line) => names.get(line)).filter((name) => name?.startsWith('gateFollows'))
     expect(passes.length).toBeGreaterThan(1)
     expect([...new Set(passes)]).toEqual([live ? 'gateFollowsShift' : 'gateFollows'])
+    expect(!!c.stats.encoded.heldRows).toBe(!live)
+    expect(!!c.stats.encoded.heldColumns).toBe(!live)
   })
 
   it('shares vertical sums only for one two-axis fractional translation to both neighbours', async () => {

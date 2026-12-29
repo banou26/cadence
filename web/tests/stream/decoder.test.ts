@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs'
 import { expect, it, vi } from 'vite-plus/test'
 
 import { I420_BYTES } from '../../src/source/decode.ts'
-import { decodeGroup, displayReader, type Command } from '../../src/stream/ahead.ts'
+import { decodeGroup, displayReader, packetJob, type Command } from '../../src/stream/ahead.ts'
 import { decoderFrom, packetReaders } from '../../src/stream/decoder.ts'
 import { videoSamples, videoTrack } from '../../src/stream/mp4.ts'
 import { append, feedOf, ready, windowOf } from '../../src/stream/window.ts'
@@ -112,7 +112,7 @@ it.for([[8, true], [10, true], [8, false]] as const)('copies odd-sized %i-bit pi
       if (out.n === 1) done.resolve()
       else setTimeout(() => handle({ type: 'return', data: copy.data }), 0)
     }, 1)
-    handle({ type: 'decode', first: 0, last: 1, base: 0, packets })
+    handle(packetJob({ first: 0, last: 1, base: 0 }, packets))
     await done.promise
     expect(request).toEqual(planes ? [1, 1] : [0, 0])
     expect(images).toEqual([0, 1].map(n => Uint8Array.from({ length: size }, (_, k) => k + n)))
@@ -307,7 +307,7 @@ it.skipIf(!decoder)('keeps the required open HEVC group when trimming a display 
     expect(next).toBe(g.last + 1)
     expect(jobs).toHaveLength(1)
     expect(jobs[0]!.base).toBe(start)
-    expect(jobs[0]!.packets).toHaveLength(g.last - start + 1)
+    expect(jobs[0]!.index).toHaveLength(2 * (g.last - start + 1) + 1)
   }
 })
 
@@ -517,7 +517,7 @@ it.skipIf(!decoder).for(['AVC', 'HEVC'] as const)('the portable %s decoder agree
         handle({ type: 'return', data: out.data })
         if (out.n === group.last) resolve()
       }, 1)
-      handle({ type: 'decode', first: group.first, last: group.last, base: previous?.first ?? group.first, packets })
+      handle(packetJob({ first: group.first, last: group.last, base: previous?.first ?? group.first }, packets))
     })
     expect(got).toEqual(group.times.map((_, j) => {
       const at = (group.first + j) * frameBytes

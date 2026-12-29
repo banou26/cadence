@@ -4,7 +4,7 @@ import type { VideoTrack } from '../../src/stream/mp4.ts'
 
 import { expect, it, vi } from 'vite-plus/test'
 import { planeWindow } from '../../src/stream/planes.ts'
-import { decodeAhead, decodeGroup, displayReader } from '../../src/stream/ahead.ts'
+import { decodeAhead, decodeGroup, displayReader, packetJob } from '../../src/stream/ahead.ts'
 import { append, feedOf, windowOf } from '../../src/stream/window.ts'
 
 const track: VideoTrack = {
@@ -19,13 +19,29 @@ const init = () => {
   return s
 }
 
+type Job = Extract<Command, { type: 'decode' }>
+
+const verifyPackets = (job: Job, required: { n: number, key: boolean, data: Uint8Array }[]) => {
+  expect(job.index).toBeInstanceOf(Uint32Array)
+  expect(job.index).toHaveLength(required.length * 2 + 1)
+  let at = job.index.byteLength
+  for (const [i, { n, key, data }] of required.entries()) {
+    expect(job.index[2 * i]).toBe(at)
+    expect(job.index[2 * i + 1]).toBe(2 * (n - job.base) + Number(key))
+    expect(new Uint8Array(job.index.buffer, at, data.length)).toEqual(data)
+    at += data.length
+  }
+  expect(job.index.at(-1)).toBe(at)
+  expect(job.index.buffer.byteLength).toBe(at)
+}
+
 const setup = () => {
   const s = init()
   const ended = vi.fn()
   const returned = vi.fn()
   const started: number[] = []
   const sent: number[] = []
-  const jobs: Extract<Command, { type: 'decode' }>[] = []
+  const jobs: Job[] = []
   const readers = (f: Feed): FrameReader => ({
     close: ended, untilClosed: (p) => p,
     range: async (a, b, take) => {
@@ -100,8 +116,7 @@ it.for([
     const job = jobs[0]!
     expect(job).toMatchObject({ first, last, base: from })
     const needed = samples.slice(from - base, through + 1 - base)
-    expect(job.packets).toEqual(needed.map(({ n, key, data }) => ({ n, key, data })))
-    expect(job.packets[0]!.data.buffer.byteLength).toBe(needed.reduce((sum, p) => sum + p.data.length, 0))
+    verifyPackets(job, needed)
     await vi.waitFor(() => expect(source.buffered?.(first + 1 - base)).toBe(true))
     const next = Math.min(first + 2, last)
     await source.range(next - base, last - base, read)
@@ -381,30 +396,48 @@ it('transfers an exact packed copy to each decoder without detaching packets sha
   const samples = s.groups.flatMap((g) => g.samples)
   for (const p of samples) p.data = Uint8Array.of(99, p.n, 17, 29, 88).subarray(1, 2 + p.n % 3)
   const before = samples.map((p) => [...p.data])
-  type Packet = Extract<Command, { type: 'decode' }>['packets'][number]
-  const jobs: { packets: Packet[], buffers: Transferable[], detached: boolean }[] = []
+  const jobs: { job: Job, buffers: Transferable[], detached: boolean }[] = []
   const spawn = () => ({
     terminate() {},
     postMessage(message: Command, buffers: Transferable[] = []) {
       const copy = structuredClone(message, { transfer: buffers })
       if (message.type !== 'decode' || copy.type !== 'decode') return
-      const detached = message.packets.every((p) => !p.data.buffer.byteLength)
-      jobs.push({ packets: copy.packets, buffers, detached })
+      const detached = message.index.buffer.byteLength === 0
+      jobs.push({ job: copy, buffers, detached })
     },
   }) as unknown as Worker
   const ahead = decodeAhead(s, spawn, 2)
   try {
     ahead.advance(6)
     expect(jobs).toHaveLength(2)
-    for (const [i, { packets, buffers, detached }] of jobs.entries()) {
+    for (const [i, { job, buffers, detached }] of jobs.entries()) {
       const required = samples.slice(6, i === 0 ? 12 : 16)
       expect(buffers).toHaveLength(1)
       expect(detached).toBe(true)
-      expect(new Set(packets.map((p) => p.data.buffer)).size).toBe(1)
-      expect(packets[0]!.data.buffer.byteLength).toBe(required.reduce((n, p) => n + p.data.length, 0))
-      const words = (p: Packet) => [p.n, p.key, ...p.data]
-      expect(packets.map(words)).toEqual(required.map(words))
+      verifyPackets(job, required)
     }
     expect(samples.map((p) => [...p.data])).toEqual(before)
   } finally { ahead.close() }
+})
+
+it('packs large absolute picture numbers without narrowing them or including gaps in sliced packets', async () => {
+  const { readers, spawn, jobs } = setup()
+  const origin = 2 ** 42 + 17
+  const data = Uint8Array.of(10, 11, 12, 88, 90, 13, 14, 15, 16)
+  const packets = [0, 3, 1, 2].map((n, i) => ({
+    n: origin + n, key: i === 0, data: data.subarray([0, 5, 2, 6][i]!, [2, 6, 3, 9][i]!),
+  }))
+  const view = displayReader(spawn, origin, packets, origin + 3, readers)({ config: track.config, units: [], data: vi.fn() }, {})
+  try {
+    const got: number[] = []
+    await view.range(0, 3, async (_n, bytes) => { got.push(bytes[0]!) })
+    verifyPackets(jobs[0]!, packets)
+    expect(got).toEqual([10, 12, 14, 13])
+    expect(data).toEqual(Uint8Array.of(10, 11, 12, 88, 90, 13, 14, 15, 16))
+  } finally { view.close() }
+})
+
+it.for([-1, 1.5, NaN, Infinity, 2 ** 31])('rejects an invalid position before packing it into a word (%s)', (n) => {
+  const packet = { n, key: true, data: Uint8Array.of(1) }
+  expect(() => packetJob({ first: 0, last: 0, base: 0 }, [packet])).toThrow(/packet position/)
 })

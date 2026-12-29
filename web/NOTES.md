@@ -15561,3 +15561,28 @@ decoding, GPU work and waits. The minified build matched all 138422
 fit comparisons, including 2080 negative zeros. The same-process
 serial control drifted by 7.2%, so the separate-process result is the
 one used here.
+
+## One packet table per portable decoder job, 30 December 2026
+
+Keep the single transferable copy of compressed video, with a table
+of packet offsets, key flags and relative presentation indices at
+the start. The receiving worker makes a typed view on demand. A
+240-packet job previously constructed 241 byte views on the sender
+and sent 240 packet objects. It now writes one table and one byte
+array. The original packets stay in the playback window.
+
+Across 384 paired Node worker transfers on Ryzen AI 9 HX 370, the
+sending thread used a median 20.3% less CPU time and the round trip
+was 23.4% shorter. With the actual portable decoder, dispatch saved
+20.1% while complete decode time was effectively unchanged. All 827
+pictures per version matched native FFmpeg over twelve AVC, HEVC
+and Main10 cases. Three incomplete keys produced the same refusals,
+and clean reads after them succeeded.
+
+On M6 with 240 packets of 4096 bytes each, the median paired savings
+per job were 29 microseconds in Chromium 159 and 83 in WebKit 26.5.
+The first extended Firefox 153 sequence timed out after three cases.
+Four isolated reruns and the complete sequence with progress checks
+passed, as did separate runs of both unchanged controls. Gains depend
+on packet count and payload size. The setup can be a negligible
+fraction of playback.

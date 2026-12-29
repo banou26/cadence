@@ -13,9 +13,29 @@ type Frame = WritableFrame & { type: 'frame', n: number }
 type Decoder = Borrower & { worker: Worker }
 type Loans = Pick<ReturnType<typeof planeWindow>, 'lend' | 'lost'>
 export type Decoded = Frame | { type: 'error', reason: string }
-export type Command =
-  | { type: 'decode', first: number, last: number, base: number, packets: Packet[] }
-  | { type: 'return', data: Uint8Array<ArrayBuffer> }
+type Span = { first: number, last: number, base: number }
+type Job = Span & { type: 'decode', index: Uint32Array<ArrayBuffer> }
+export type Command = Job | { type: 'return', data: Uint8Array<ArrayBuffer> }
+
+/** Keep the window's packet bytes attached. The worker gets one transferable
+ * buffer with a table of byte offsets and presentation indices followed by the payload. */
+export const packetJob = ({ first, last, base }: Span, packets: Packet[]): Job => {
+  const words = 2 * packets.length + 1
+  const data = new Uint8Array(packets.reduce((size, p) => size + p.data.byteLength, words * 4))
+  const index = new Uint32Array(data.buffer, 0, words)
+  let at = index.byteLength
+  for (let i = 0; i < packets.length; i++) {
+    const p = packets[i]!
+    const n = p.n - base
+    if (!Number.isInteger(n) || n < 0 || n >= packets.length) throw new Error('Invalid packet position.')
+    index[2 * i] = at
+    index[2 * i + 1] = 2 * n + Number(p.key)
+    data.set(p.data, at)
+    at += p.data.byteLength
+  }
+  index[words - 1] = at
+  return { type: 'decode', first, last, base, index }
+}
 
 /** The decoder side of a worker. A picture consumes one slot until the scan returns its buffer.
  * A job covers a complete group, so the portable decoder can drain its own reordered pictures. */
@@ -23,10 +43,15 @@ export const decodeGroup = (readers: ReturnType<typeof packetReaders>, send: (m:
   const spare: Uint8Array<ArrayBuffer>[] = []
   let wake: (() => void) | undefined
   let slots = limit
-  const decode = async ({ first, last, base, packets }: Extract<Command, { type: 'decode' }>) => {
+  const decode = async ({ first, last, base, index }: Job) => {
+    const units: Feed['units'] = []
+    for (let i = 1; i < index.length; i += 2) {
+      const position = index[i]!
+      units.push({ n: position >>> 1, key: !!(position & 1) })
+    }
     const feed: Feed = {
-      config: { codec: '' }, units: packets.map(({ n, key }) => ({ n: n - base, key })),
-      data: async (i) => packets[i]!.data,
+      config: { codec: '' }, units,
+      data: async (i) => new Uint8Array(index.buffer, index[2 * i]!, index[2 * i + 2]! - index[2 * i]!),
     }
     const deliver = async (n: number, bytes: Uint8Array, u?: Uint8Array, v?: Uint8Array) => {
       if (!slots && !spare.length) await new Promise<void>((resolve) => { wake = resolve })
@@ -58,7 +83,7 @@ export const decodeGroup = (readers: ReturnType<typeof packetReaders>, send: (m:
   }
 }
 
-const jobFor = (decoder: Decoder, request: Extract<Command, { type: 'decode' }>, display = false) => {
+const jobFor = (decoder: Decoder, request: Span & { packets: Packet[] }, display = false) => {
   const { worker } = decoder
   const { signal, abort, untilClosed } = readerLife()
   const { first, last, base } = request
@@ -88,17 +113,8 @@ const jobFor = (decoder: Decoder, request: Extract<Command, { type: 'decode' }>,
     while (end < input.length && !input[end]!.key) end++
     if (from || end < input.length) input = input.slice(from, end)
   }
-  // The window keeps the original packets. Transfer their payload once
-  // so the recipient can read every packet as a view of the same buffer.
-  const packed = new Uint8Array(input.reduce((n, p) => n + p.data.byteLength, 0))
-  let offset = 0
-  const packets = input.map(({ n, key, data }) => {
-    const copy = new Uint8Array(packed.buffer, offset, data.byteLength)
-    copy.set(data)
-    offset += data.byteLength
-    return { n, key, data: copy }
-  })
-  worker.postMessage({ ...request, base: base + from, packets }, [packed.buffer])
+  const job = packetJob({ first, last, base: base + from }, input)
+  worker.postMessage(job, [job.index.buffer])
   const reader: Readers = (feed, { gate }) => {
     const range: FrameReader['range'] = async (a, b, take) => {
       signal.throwIfAborted()
@@ -141,7 +157,7 @@ export const displayReader = (spawn: () => Worker, base: number, packets: Packet
       if (!reader) {
         try {
           worker = spawn()
-          reader = jobFor({ worker, loan: 0 }, { type: 'decode', base, packets, first: a + base, last }, true).reader(feed, options)
+          reader = jobFor({ worker, loan: 0 }, { base, packets, first: a + base, last }, true).reader(feed, options)
         } catch {
           worker?.terminate()
           worker = undefined
@@ -191,7 +207,7 @@ export const decodeAhead = (s: Window, spawn: () => Worker, count: number) => {
         decoder = pool.pop() ?? { worker: spawn(), loan: 0 }
         const previous = leading ? s.groups[i - 1] : undefined
         const packets = previous ? previous.samples.concat(group.samples) : group.samples
-        jobs.set(group, jobFor(decoder, { type: 'decode', first: group.first, last: group.last,
+        jobs.set(group, jobFor(decoder, { first: group.first, last: group.last,
           base: previous?.first ?? group.first, packets }))
       } catch {
         if (decoder) drop(decoder, loans)

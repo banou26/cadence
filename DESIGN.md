@@ -3113,7 +3113,12 @@ pictures immediately. An active display reader retains its pictures
 until it finishes or closes.
 
 Each background decode receives one transferable copy of the compressed
-bytes in its job. Preserve packet order, key flags and the exact visible
+bytes in its job. Start that buffer with two 32-bit words per packet
+and one final byte offset. Even words give offsets from the start of
+the buffer. Odd words give twice the presentation index relative to
+the first transferred group plus the key flag. Keep the absolute
+origin as a separate number. The decoder constructs a view only when
+it requests a packet. Preserve packet order and the exact visible
 range of each packet, including any leading pictures. The original packets
 remain available in the input window for seeks, display and later checks.
 

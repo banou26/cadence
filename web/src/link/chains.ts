@@ -103,11 +103,12 @@ export const solve = (a: number[][], b: number[]): number[] => {
   return x
 }
 
-/** tracks._motion: the homography taking the screen corners to corners + `s` (`_from_corners`, its m22 1). */
-export const motionOf = (s: number[]): Matrix => {
+/** Fit the four fixed screen corners to their new positions. Fall back to the
+ * caller's general solve on a degenerate pivot or nonfinite result. */
+export const screenFit = (
+  x0: number, y0: number, x1: number, y1: number, x2: number, y2: number, x3: number, y3: number,
+): Matrix | undefined => {
   const w = W - 1, h = H - 1
-  const x0 = 0 + s[0]!, y0 = 0 + s[1]!, x1 = w + s[2]!, y1 = 0 + s[3]!
-  const x2 = 0 + s[4]!, y2 = h + s[5]!, x3 = w + s[6]!, y3 = h + s[7]!
   // The fixed pivots at right, bottom and origin reduce the far corner
   // to these two equations. Round each product before subtraction.
   const xw = -x1 * w, xh = -x2 * h, yw = -y1 * w, yh = -y2 * h
@@ -118,16 +119,25 @@ export const motionOf = (s: number[]): Matrix => {
     ;[b, e] = [e, b]
     ;[c, f] = [f, c]
   }
-  if (a === 0 || !Number.isFinite(a)) throw INVALID_MATRIX
+  if (a === 0 || !Number.isFinite(a)) return
   const ratio = d / a
   const pivot = e - ratio * b
-  if (pivot === 0 || !Number.isFinite(pivot)) throw INVALID_MATRIX
+  if (pivot === 0 || !Number.isFinite(pivot)) return
   const v = (f - ratio * c) / pivot, u = (c - b * v) / a
   const xx = (x1 - x0 - xw * u) / w, xy = (x2 - x0 - xh * v) / h
   const yx = (y1 - y0 - yw * u) / w, yy = (y2 - y0 - yh * v) / h
   if (Number.isFinite(xx) && Number.isFinite(xy) && Number.isFinite(yx) && Number.isFinite(yy)) {
     return [xx, xy, x0, yx, yy, y0, u, v, 1]
   }
+}
+
+/** tracks._motion: the homography taking the screen corners to corners + `s` (`_from_corners`, its m22 1). */
+export const motionOf = (s: number[]): Matrix => {
+  const w = W - 1, h = H - 1
+  const x0 = 0 + s[0]!, y0 = 0 + s[1]!, x1 = w + s[2]!, y1 = 0 + s[3]!
+  const x2 = 0 + s[4]!, y2 = h + s[5]!, x3 = w + s[6]!, y3 = h + s[7]!
+  const direct = screenFit(x0, y0, x1, y1, x2, y2, x3, y3)
+  if (direct) return direct
   // Nonfinite coordinates also affect the products by zero in the full system.
   const rows: number[][] = [], rhs: number[] = []
   CORNERS.forEach(([i, j], k) => {

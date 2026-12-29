@@ -12,7 +12,7 @@ import { IDENTITY } from '../host.ts'
 import { fromCorners, knotError, knotPoints, maxDifference, pchip, trackPoints } from '../record/track.ts'
 import { tapNote, tapOn } from '../stages.ts'
 import { IDENTITY_MATRIX, shift } from '../seeds/host.ts'
-import { fit, followsDirection, inverse, join, motionOf, mul, REF, samplerOf, supportOf } from './chains.ts'
+import { fit, followsDirection, inverse, join, motionOf, mul, REF, samplerOf, screenFit, supportOf } from './chains.ts'
 
 /** The reference's constants of the tracks, by name (tracks.py and its functions' defaults at 2d1ec49). */
 export const TRACKS = { REST: 4, EQUAL: 1e-3, MISSES: 5.0, PRIOR: 0.1, REDRAWN: 0.24, ZOOMED: 0.01, BASELINES: [1, 2, 4], CHAIN: REF.CHAIN }
@@ -89,6 +89,9 @@ export const leastSquares = (a: number[][], b: number[]): number[] => factorLeas
 /** A measure of _solve: frames n to e, the measured motion m, its weight. */
 export type Measure = { n: number, e: number, m: Matrix, w: number }
 
+// In an axis-aligned rectangle the left, top, right and bottom each occur twice.
+const sides = [0, 1, 2, 1, 0, 3, 2, 3]
+
 // A pure translation gives every corner coordinate the same two
 // coefficients. Factor them once in run order with eight right sides.
 const translated = (measures: Measure[], run: number[], guess: number[][]) => {
@@ -104,18 +107,24 @@ const translated = (measures: Measure[], run: number[], guess: number[][]) => {
     ;(buckets[a || b] ??= []).push(term)
     if (a) band = Math.max(band, b - a + 1)
   }
-  const stride = band + 8
+  const paired = guess.every((g) => g[0] === g[4] && g[1] === g[3] && g[2] === g[6] && g[5] === g[7] &&
+    Number.isFinite(g[0]) && Number.isFinite(g[1]) && Number.isFinite(g[2]) && Number.isFinite(g[5]))
+  const width = paired ? 4 : 8
+  const stride = band + width
   const rows = new Float64Array(runs * stride)
   const v = new Float64Array(runs + band)
-  const rhs = new Float64Array(8)
+  const rhs = new Float64Array(width)
   let rotations = 0
   for (const group of buckets) if (group) for (const { n, e, m, w } of group) {
     const a = run[n]!, b = run[e]!
     const prior = guess[a]!, next = guess[b]!
-    for (let k = 0; k < 8; k += 2) {
-      const x = prior[k]!, y = prior[k + 1]!
+    // The other axis has a zero coefficient. Starting at +0 prevents
+    // its sign from changing a right side when we pair opposite corners.
+    for (let k = 0; k < width; k += 2) {
+      const l = paired && k === 2 ? 5 : k + 1
+      const x = prior[k]!, y = prior[l]!
       rhs[k] = w * m[2]! - (0 + -w * x + -w * m[1]! * y + w * next[k]!)
-      rhs[k + 1] = w * m[5]! - (0 + -w * m[3]! * x + -w * y + w * next[k + 1]!)
+      rhs[k + 1] = w * m[5]! - (0 + -w * m[3]! * x + -w * y + w * next[l]!)
     }
     if (a) v[a] = -w
     v[b] = w
@@ -140,7 +149,7 @@ const translated = (measures: Measure[], run: number[], guess: number[][]) => {
         v[j + k] = -s * x + c * y
       }
       v[j] = 0
-      for (let k = 0; k < 8; k++) {
+      for (let k = 0; k < width; k++) {
         const x = rows[at + band + k]!, y = rhs[k]!
         rows[at + band + k] = c * x + s * y
         rhs[k] = -s * x + c * y
@@ -155,7 +164,7 @@ const translated = (measures: Measure[], run: number[], guess: number[][]) => {
     if (!divisor) continue
     for (let i = 7; i >= 0; i--) {
       const col = (j - 1) * 8 + i
-      let s = rows[at + band + i]!
+      let s = rows[at + band + (paired ? sides[i]! : i)]!
       // Only a negative zero can change when subtracting a zero
       // product. A finite subtraction cannot create it from any other value.
       if (Object.is(s, -0)) {
@@ -414,8 +423,9 @@ export type TrackOps<R> = {
   /** tracks._measure of every job in order (the reference's chunks of 4: the chosen points a chunk's union) */
   measure: (jobs: { q: number, span: number, init: Matrix, region: R }[], model: string) => Promise<Matrix[]>
   /** tracks._search's measurements: null under its least of free points; else the window, the least's shift, the
-   * four refined motions (all free points, then the three parts) and the free points' share of each cell */
-  search: (q: number, start: Matrix, region: R, others: Matrix[][], model: string) => Promise<{ reach: number, best: [number, number], found: Matrix[], cells: R } | null>
+   * four refined motions (all free points, then the three parts) and the free points' share of each cell.
+   * With interiorOnly, a winning shift on the boundary may return null before the two fits. */
+  search: (q: number, start: Matrix, region: R, others: Matrix[][], model: string, interiorOnly?: boolean) => Promise<{ reach: number, best: [number, number], found: Matrix[], cells: R } | null>
   /** tracks._carry(region, m, enter) */
   carry: (region: R, m: Matrix, enter: number) => R
   /** 1 less the identity's decisive share of each cell of pair q against `trend` (avgpool4 of _decisive's first) */
@@ -606,16 +616,18 @@ export const judgeOf = async <R>(
   return off <= 1 || (both?.[1] ?? await ops.vote(q, region, m, motionOf(expected)))[2]! < 1 / 3 ? MOVE : REDRAW
 }
 
+/** A least-cost shift on either edge cannot supply a motion, even after refinement. */
+export const searchEdge = (best: [number, number], reach: number) => Math.max(Math.abs(best[0]), Math.abs(best[1])) === reach
+
 /** tracks._search's decisions over the card's measurements. */
 export const searchOf = async <R>(ops: TrackOps<R>, q: number, start: Matrix, region: R, others: Matrix[][], model: string) => {
-  const got = await ops.search(q, start, region, others, model)
-  if (!got) return null
+  const got = await ops.search(q, start, region, others, model, !tapOn())
+  if (!got || searchEdge(got.best, got.reach)) return null
   const found = got.found.map(shift), s = shift(start)
   let spread = 0
   for (const x of found.slice(1)) for (const y of found.slice(1)) spread = Math.max(spread, maxDifference(x, y))
   const agree = spread <= 0.5 + 0.02 * maxAbs(found[0]!)
-  const edge = Math.max(Math.abs(got.best[0]), Math.abs(got.best[1])) === got.reach
-  if (!agree || edge) return null
+  if (!agree) return null
   if (maxDifference(found[0]!, s) > 1 && (await ops.vote(q, got.cells, got.found[0]!, start))[2]! >= 1 / 3) return null
   return { shift: found[0]!, cells: got.cells }
 }
@@ -675,7 +687,13 @@ const solveMotions = async <R>(ops: TrackOps<R>, mo: Motions<R>): Promise<Solved
   run.forEach((r, q) => { if (r === guess.length) guess.push(trackPoints(back(q), CORNERS)) })
   const { x: corr } = banded(measures, run, guess)
   const x = guess.map((g, r) => (r ? g.map((v, j) => v + corr[8 * (r - 1) + j]!) : [...g]))
-  const byRun = x.map((c) => project(fromCorners(CORNERS, [[c[0]!, c[1]!], [c[2]!, c[3]!], [c[4]!, c[5]!], [c[6]!, c[7]!]]), model))
+  const byRun = x.map((c) => {
+    // The direct fit leaves out products by zero. Unlike offsets, absolute
+    // knot coordinates can start at negative zero.
+    const fit = c.some((v) => Object.is(v, -0)) ? undefined :
+      screenFit(c[0]!, c[1]!, c[2]!, c[3]!, c[4]!, c[5]!, c[6]!, c[7]!)
+    return project(fit ?? fromCorners(CORNERS, [[c[0]!, c[1]!], [c[2]!, c[3]!], [c[4]!, c[5]!], [c[6]!, c[7]!]]), model)
+  })
   const matrices = Array.from({ length: count }, (_, k) => [...byRun[run[k]!]!])
   if (tapOn()) {
     tapNote('tracks.solve.in', { model, run, measures, todo, guess })
@@ -975,6 +993,11 @@ const recheckZoom = async <R>(ops: TrackOps<R>, lead: Kept<R>, pairs: TrackPair[
   }
 }
 
+/** The stationary track gets no credit on a pair held by a kept moving track. */
+export const identityTrack = (pairs: TrackPair[], n: number, held?: boolean[]): Track => ({
+  model: 'identity', support: npMean(pairs.map((p, q) => held?.[q] ? 0.0 : p.supports[0]!)), size: [H, W], frames: n,
+})
+
 /** tracks.estimate after the chains: each merged chain whose support reaches SUPPORT and that is rigid solved through
  * _kept after the tracks kept before it; then the join of two kept tracks that move alike (solved again after every
  * other); the identity's support less the pairs a moving track holds on its own region; the tracks by falling support
@@ -1028,9 +1051,9 @@ export const estimateOf = async <R>(
     if (fixed) kept[kept.indexOf(lead)] = fixed
   }
   const held = heldPairs(kept, pairs.length, stride)
-  const identity = npMean(pairs.map((p, q) => (held[q] ? 0.0 : p.supports[0]!)))
-  const tracks = ordered<Track>([{ model: 'identity', support: identity, size: [H, W], frames: n }, ...kept.map((k) => k.track)])
-  return { tracks, kept, held, identity }
+  const still = identityTrack(pairs, n, held)
+  const tracks = ordered([still, ...kept.map((k) => k.track)])
+  return { tracks, kept, held, identity: still.support }
 }
 
 /** estimate's join: for i from the last kept track down, for j from the last down to i + 1 (the bound read once, as

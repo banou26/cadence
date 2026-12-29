@@ -8,7 +8,7 @@ import type { Kind } from '../../src/source/index.ts'
 import type { Scouted } from '../../src/scout/index.ts'
 import type { CadenceMode } from '../../src/stream/messages.ts'
 
-import { ANOTHER_KIND, cellWeights, F32_FRAME, fourthRead, gateShot, linkable, LONGEST, mayJoin, piecesOf, release, scoutCells, secondaryOf, shadowOn, stageOf, stationaryConflict } from '../../src/analyse/shadow.ts'
+import { ANOTHER_KIND, cellWeights, F32_FRAME, fourthRead, gateShot, linkable, LONGEST, mayJoin, moveRegions, piecesOf, release, scoutCells, secondaryOf, shadowOn, stageOf, stationaryConflict } from '../../src/analyse/shadow.ts'
 import { sharesPlan } from '../../src/gate/order.ts'
 import { storage } from '../../src/device.ts'
 import { attemptBytes, RANGE } from '../../src/gate/attempt.ts'
@@ -160,7 +160,29 @@ it.for([['strong', 40000], ['weak', 2200]] as const)('keeps the grids of the sea
   for (const id of grids) expect(r.calls).toContain(`destroy #${id}`)
   expect(r.stale).toEqual([])
   // Each submit asked the player first.
-  if (weak) expect(weak).toMatchObject({ stage: 'none', paced: { paced: weak.paced.submits } })
+  if (weak) {
+    expect(weak).toMatchObject({ stage: 'none', paced: { paced: weak.paced.submits }, tracks: [{ model: 'identity' }] })
+    expect(r.made.filter((x) => x.bytes === 8 * 960 * 540 * 4)).toEqual([])
+    expect(Object.keys(weak.cost!)).toEqual(['tracks', 'tracksOps', 'chains'])
+    expect(weak.cost!.tracks).toEqual({ submits: 0, gpuMs: 0, waitMs: 0, readBytes: 0 })
+    expect(weak.cost!.tracksOps).toEqual({})
+  }
+})
+
+it.for([false, true])('moves each region once for eligible chains, preserving their indices (local %s)', (local) => {
+  const rigid = [
+    { rigid: false, support: 0.8 }, { rigid: true, support: 0.00049 }, { rigid: true, support: 0.0005 },
+    { rigid: true, support: 0.001 }, { rigid: true, support: 0.03 },
+  ]
+  const chains = rigid.map((_, i) => ({
+    states: new Map([[i, 'move' as const]]), picks: new Map([[i, 1]]), regions: new Map([[i, i], [i + 5, 7]]),
+  }))
+  const moved: number[] = []
+  const selected = moveRegions(chains, rigid, local, (r) => { moved.push(r); return 100 + r })
+  expect(moved).toEqual(local ? [2, 7, 3, 4] : [3, 7, 4])
+  expect(selected.map((c) => [...c.picks])).toEqual(chains.map((c) => [...c.picks]))
+  expect(selected.map((c) => [...c.regions.values()])).toEqual([[], [], local ? [102, 107] : [], [103, 107], [104, 107]])
+  expect(chains[0]!.regions.size).toBe(2)
 })
 
 it('a weak motion can challenge an established pan but cannot start a conversion', async () => {

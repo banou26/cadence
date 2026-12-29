@@ -17,6 +17,10 @@ describe('the host\'s numbers', () => {
   it('rejects a singular motion before division even when a pivot is missing only at the last step', () => {
     expect(() => inverse([1, 0, 0, 0, 1, 0, 1, 1, 0])).toThrow(/matrix/)
     expect(() => motionOf([0, 0, -1919, 0, 0, -1079, -1919, -1079])).toThrow(/matrix/)
+    for (const bad of [Infinity, NaN]) {
+      expect(() => motionOf([bad, 0, 0, 0, 0, 0, 0, 0])).toThrow(/matrix/)
+      expect(() => motionOf([0, bad, 0, 0, 0, 0, 0, 0])).toThrow(/matrix/)
+    }
     expect(inverse([0, 1, 0, 1, 0, 0, 0, 0, 1])).toEqual([0, 1, 0, 1, 0, 0, 0, 0, 1])
   })
 

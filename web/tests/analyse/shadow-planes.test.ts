@@ -21,7 +21,7 @@ const mock = vi.hoisted(() => ({
   noGrid: new Error('Incomplete RGB lighting grid.'),
   // the margin each linking was given (chains' fifth argument)
   margins: [] as unknown[],
-  // (samplings1 repair) the weak rigid chains rigidOf finds, and the track keptOf solves each to
+  // (samplings1 repair) the rigid chains of the solved tracks and the optional weak challenger
   rigid: [] as Awaited<ReturnType<typeof rigidOf>>, kept: undefined as unknown,
 }))
 vi.mock('../../src/link/card.ts', () => ({ cardOn: async () => ({ stats: mock.stats, destroy() {} }) }))
@@ -111,7 +111,9 @@ const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 
   }))
   mock.estimate.mockResolvedValue({ kept: solved, tracks: o.behind ? [{ ...track, model: 'identity' }, lead, second, ...others] : [lead, { ...track, model: 'identity' }, second, ...others] })
   const weak = o.weak === undefined ? undefined : { ...pan(o.weak), support: 0.0007 }
-  mock.rigid = weak ? [{ support: weak.support, rigid: true, owned: [{ q: 0, value: 1, counts: [1, 1] }] }] : []
+  mock.rigid = [lead, second, ...others, ...(weak ? [weak] : [])].map(({ support }) => ({
+    support, rigid: true, owned: [{ q: 0, value: 1, counts: [1, 1] }],
+  }))
   mock.kept = weak && { track: weak, matrices: [] }
   const uploads = new Map<GPUBuffer, Uint8Array>()
   const converted: Uint8Array[] = []

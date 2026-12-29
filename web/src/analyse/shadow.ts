@@ -26,7 +26,7 @@ import { H, IDENTITY, LONGEST as SCOUT_LONGEST, MOST_MOVING, MOST_TRACKS, W } fr
 import { cardOn, matrixWords } from '../link/card.ts'
 import { chains, inverse, INVALID_MATRIX, REF, rigidOf, shareOf } from '../link/chains.ts'
 import { alignmentTimes } from '../link/measure.ts'
-import { estimateOf, keptOf, TRACKS } from '../link/solve.ts'
+import { estimateOf, identityTrack, keptOf, TRACKS } from '../link/solve.ts'
 import { tracksOn } from '../link/tracks.ts'
 import { runs } from '../record/track.ts'
 import { takesFiner } from '../record/timeline.ts'
@@ -169,6 +169,25 @@ export const stationaryConflict = (
     // apartOf selects the step from n to n + 1. The previous drawing may be a redraw or a rest.
     const { proven, follows } = sides[1]!
     return proven >= IDENTITY * W * H && proven > follows
+  })
+}
+
+/** Preserve chain indices for the estimate. Only a rigid chain can need its regions.
+ * Live checks can call a weak chain after an ordinary lead has qualified. */
+export const moveRegions = (
+  chains: Chain<number>[], rigid: { support: number, rigid: boolean }[], local: boolean, take: (r: number) => number,
+) => {
+  const transferred = new Map<number, number>()
+  const least = local ? REF.WEAK : REF.SUPPORT
+  return chains.map((c, i) => {
+    const regions = new Map<number, number>()
+    if (rigid[i]!.rigid && rigid[i]!.support >= least) {
+      for (const [q, r] of c.regions) {
+        if (!transferred.has(r)) transferred.set(r, take(r))
+        regions.set(q, transferred.get(r)!)
+      }
+    }
+    return { states: c.states, picks: c.picks, regions }
   })
 }
 
@@ -614,7 +633,6 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
       t0 = performance.now()
       const linkPairs = pairs.map((p) => ({ matrices: p.candidates.map((x) => x.matrix), supports: p.candidates.map((x, k) => (k ? shareOf(x.support) : NaN)) }))
       const trackPairs: TrackPair[] = pairs.map((p, q) => ({ matrices: linkPairs[q]!.matrices, models: p.candidates.map((x) => x.model), supports: linkPairs[q]!.supports.map((v, k) => (k ? v : shareOf(p.candidates[0]!.support))) }))
-      const zero = new Float32Array(CELLS)
       const luma = single ? f32s : f16
       const linked = Array.from({ length: pairs.length + 1 }, (_, q) => luma[q * stride]!)
       const chainCard = await cardOn(g, linked, tau, cells.get, undefined, pace, single, cells.room, false)
@@ -635,18 +653,17 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
         longestGpu = Math.max(longestGpu, chainCard.stats.longestGpu)
         await held()
         t0 = performance.now()
+        if (!tapOn() && !rigid.some((r) => r.rigid && r.support >= REF.SUPPORT)) {
+          cost.tracks = Object.fromEntries(CARD.map((key) => [key, 0]))
+          cost.tracksOps = {}
+          const still = identityTrack(trackPairs, count)
+          const { order, reason } = orderOf([still], () => [])
+          return out(stageOf(order, reason), reason, { tracks: [briefOf(still)] })
+        }
+        const zero = new Float32Array(CELLS)
         const card = await cardOn(g, luma, tau, () => zero, undefined, pace, single, 0, false)
         try {
-          const transferred = new Map<number, number>()
-          const merged: Chain<number>[] = []
-          for (const c of ch.merged) {
-            const regions = new Map<number, number>()
-            for (const [q, r] of c.regions) {
-              if (!transferred.has(r)) transferred.set(r, chainCard.transferTo(r, card))
-              regions.set(q, transferred.get(r)!)
-            }
-            merged.push({ states: c.states, picks: c.picks, regions })
-          }
+          const merged = moveRegions(ch.merged, rigid, local, (r) => chainCard.transferTo(r, card))
           // Drop unused regions and vote uniforms before allocating the alignment buffers.
           chainCard.destroy()
           released = true

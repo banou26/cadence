@@ -16025,3 +16025,33 @@ on synthetic 192-picture clips saved 9.71% for the check including
 the second copy. Total scan time was tied. The saving is in memory.
 All 6228 verified picture hashes in the synthetic and fault cases
 matched FFmpeg, including a 1918 by 1078 clip.
+
+## Track estimation after matching chains, 30 December 2026
+
+In the 48 recorded scenes against the alpha.28 development build
+b6ae5e33, the tracker received 4235 region handles instead of 9087.
+No ordinary chain passed the support and rigidity test in 13 scenes.
+The command replay transferred 147225600 bytes back to the card,
+down from 534340800. These are the cumulative uploads of the second
+stage. The first stage still read 590328000 bytes. Weak rigid chains
+remain available for independent motion checks.
+
+The recordings show 695 of 770 searches below the point minimum.
+Seven other winners were on an edge. With the recorded winning
+positions and reconstructed point counts and scores, the estimator
+asked for 136 alignment calls instead of 150. A raw measurement
+still made all 150 calls.
+
+On a shared Ryzen AI 9 HX 370, the CPU replay of the estimator after
+matching took 114.19 to 96.30 ms per 48 scenes. The median paired
+reduction was 16.00% over four runs and the instruction count fell
+17.49%. An unchanged control varied by 4.20% in time and 0.29% in
+instructions. All 16724 recorded stage values matched. The first
+proposal changed the field order of the stationary track. Restore
+that order and report zero costs for the unused tracker.
+
+Against c3386e21 in M6 Chromium 159, the 12 buffered clips gave
+4476 output readings per round. All readings and decisions matched
+in both rounds. The median paired saving for tracking was 5.85 ms
+in 24 comparisons, with 16 wins. Full elapsed time improved in 13,
+too close to establish a consistent worker speedup.

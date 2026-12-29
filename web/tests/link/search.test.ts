@@ -1,10 +1,12 @@
-import { describe, expect, it } from 'vite-plus/test'
+import { describe, expect, it, vi } from 'vite-plus/test'
 
 import { storage } from '../../src/device.ts'
 import { roundEven } from '../../src/host.ts'
 import { cardOn } from '../../src/link/card.ts'
 import { dfWords, lossInvs, updateOf } from '../../src/link/measure.ts'
 import { bandRows, bestOf, costAfter, freePoints, partsOf, pointsOf, reachOf, searchCuts, tooFew, tracksOn } from '../../src/link/tracks.ts'
+import { searchOf } from '../../src/link/solve.ts'
+import { askTap, tapStop } from '../../src/stages.ts'
 import { recorder, watch } from '../render/recorder.ts'
 
 // (wire2, T3: the review of eb93f31) the host's rules of the tracks' card (src/link/tracks.ts `_search`, src/link/
@@ -13,6 +15,69 @@ import { recorder, watch } from '../render/recorder.ts'
 const f32 = Math.fround
 
 describe('the search reads', () => {
+  it('counts an insufficient mask without expanding its coordinates', async () => {
+    const r = recorder()
+    const frame = storage(r.g.device, 16)
+    const card = await cardOn(r.g, [frame, frame], 0.02, () => new Float32Array(32400))
+    const tr = await tracksOn(r.g, card, [frame, frame], () => frame, 0.02)
+    const region = card.put(new Float32Array(32400)), flush = card.flush
+    card.flush = async (asked) => {
+      const data = await flush(asked)
+      const mask = new Uint32Array(data)
+      mask.fill(0xffffffff, 0, 62)
+      mask[mask.length - 1] = 32767
+      return data
+    }
+    try {
+      using arrays = vi.spyOn(Uint16Array.prototype, 'subarray')
+      const found = await tr.ops.search(0, [1, 0, 1, 0, 1, 0, 0, 0, 1], region, [], 'translation')
+      expect(found).toBeNull()
+      expect(tr.stats.free).toEqual([1999])
+      expect(arrays).not.toHaveBeenCalled()
+    } finally {
+      tr.destroy()
+      card.destroy()
+      frame.destroy()
+    }
+    expect(r.stale).toEqual([])
+  })
+
+  it.for([0, 1, 3, 7, 8, 4])('omits both fits only for a rejected window edge, first minimum %i', async (best) => {
+    const r = recorder({ timestamps: true, rate: () => 10 })
+    const frame = storage(r.g.device, 16)
+    const card = await cardOn(r.g, [frame, frame], 0.02, () => new Float32Array(32400))
+    const tr = await tracksOn(r.g, card, [frame, frame], () => frame, 0.02)
+    const region = card.put(new Float32Array(32400)), flush = card.flush
+    const m = [1, 0, 1, 0, 1, 0, 0, 0, 1]
+    card.flush = async (asked) => {
+      const data = await flush(asked)
+      if (asked[0]![2] === 64800) new Uint32Array(data).fill(0xffffffff, 0, 64)
+      else {
+        const costs = new Float32Array(data)
+        for (let k = 0; k < 9; k++) costs.set([k === best || k === 8 ? 0 : 1, 2048], 2 * k)
+      }
+      return data
+    }
+    try {
+      await searchOf(tr.ops, 0, m, region, [], 'translation')
+      const measured = tr.align.stats.calls
+      expect(measured).toBe(best === 4 ? 2 : 0)
+      const raw = await tr.ops.search(0, m, region, [], 'translation')
+      expect(raw?.best).toEqual([best % 3 - 1, Math.floor(best / 3) - 1])
+      expect(tr.align.stats.calls).toBe(measured + 2)
+      askTap({ type: 'diagnostic-stages', on: true }, () => {})
+      await searchOf(tr.ops, 0, m, region, [], 'translation')
+      expect(tr.align.stats.calls).toBe(measured + 4)
+    } finally {
+      tapStop()
+      tr.destroy()
+      card.destroy()
+      frame.destroy()
+    }
+    expect(r.stale).toEqual([])
+    expect(r.made.filter((b) => !b.destroyed)).toEqual([])
+  })
+
   it.for([[0, 0], [0, 1999], [1, 2000], [600, 2000]] as const)('reads only the packed mask and the final cost table (shift %i, points %i)', async ([dx, count]) => {
     const r = recorder({ timestamps: true, rate: () => 10 })
     const frame = storage(r.g.device, 16)

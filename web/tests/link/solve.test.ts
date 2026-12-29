@@ -706,6 +706,25 @@ describe('votes taken together', () => {
     expect(visited).toEqual([...Array.from({ length: 12 }, (_, i) => 11 - i), ...Array.from({ length: 12 }, (_, i) => i + 28)])
   })
 
+  it('preserves the field order of the stationary track in recorded JSON', async () => {
+    const pairs = [{ matrices: [T(0)], models: ['identity'], supports: [0.25] }]
+    const { tracks } = await estimateOf(unused, pairs, [], [], 1, 2)
+    expect(JSON.stringify(tracks)).toBe('[{"model":"identity","support":0.25,"size":[1080,1920],"frames":2}]')
+  })
+
+  it('fits solved screen corners directly without rounding them back to offsets', async () => {
+    const { pairs, chain } = extension(16)
+    for (const [i, pair] of pairs.entries()) pair.matrices[1] = T(1 / 3 + i / 71, -1 / 7 + i / 89)
+    const ops = { ...unused, measure: async (jobs: { init: number[] }[]) => jobs.map(({ init }) => init) }
+    using generic = vi.spyOn(track, 'fromCorners')
+    const solved = await solveOf(ops, pairs, chain, 1, 17, [])
+    expect(generic).not.toHaveBeenCalled()
+    const expected = solved.x.map(c => project(track.fromCorners(CORNERS, [
+      [c[0]!, c[1]!], [c[2]!, c[3]!], [c[4]!, c[5]!], [c[6]!, c[7]!],
+    ]), solved.model))
+    expect(solved.matrices).toEqual(expected)
+  })
+
   it('uses no texture votes for an entirely linked track with no pending carries', async () => {
     const { pairs, chain } = extension(16)
     expect((await motionsOf(unused, pairs, chain, 1, 17, [])).states).toEqual(chain.states)
@@ -815,6 +834,27 @@ describe('the tracks\' host', () => {
     expect(got.x).toEqual(reference.x)
     expect(got.rotations).toBe(reference.rotations)
     expect(root.mock.calls.length * 8).toBe(got.rotations)
+  })
+
+  it('rotates just four right sides for exact rectangles and restores all eight coordinates', () => {
+    const run = Array.from({ length: 32 }, (_, i) => i)
+    const guess = run.map((i) => CORNERS.flatMap(([x, y]) => [x + i / 7, y - i / 13]))
+    const steps = [1, 2, 4].flatMap(gap => run.slice(gap).map(e => ({
+      n: e - gap, e, m: T(e / 17, -e / 11), w: e % 2 ? 0.1 : 1,
+    })))
+    const compare = () => banded([...steps, { n: 0, e: 1, m: T(0), w: 0 }], run, guess)
+    const expected = compare()
+    using arrays = vi.spyOn(Float64Array.prototype, 'set')
+    const got = banded(steps, run, guess)
+    expect(arrays.mock.calls.map(([rhs]) => rhs.length)).toEqual(Array(31).fill(4))
+    expect(got.x).toEqual(expected.x)
+    expect(got.rotations).toBe(expected.rotations)
+    for (const i of [0, 1, 2, 5]) {
+      const before = guess[12]![i]!
+      guess[12]![i] = before + 1e-8
+      expect(banded(steps, run, guess).x).toEqual(compare().x)
+      guess[12]![i] = before
+    }
   })
 
   it('rotates only the active columns when the axes are independent', () => {

@@ -1809,6 +1809,10 @@ offset to its original coordinate, including zero. This makes every
 zero on the right positive before division. Omit products by zero
 only for finite fits. Otherwise use the full solve. For the inverse
 of a finite translation subtract each offset from positive zero.
+For the camera solve apply the same two-equation fit to the absolute
+corner locations. Converting to offsets and back can change them.
+A negative zero among those locations, a bad pivot or nonfinite
+coefficients require the original general corner fit.
 
 At an extension, use the same predicted matrix to carry the region,
 test for a hold,
@@ -2235,6 +2239,11 @@ mask and the two keys into the whole map, the three parts and the fraction
 of selected points in each four by four cell. Write all four weight maps in
 job order before the first alignment. Both levels read the same maps.
 
+Count free points before expanding coordinates. Below 2000 there is
+no search. If the best quarter shift reaches the boundary on either
+axis, the estimator cannot use it. Omit the split and both alignments
+in this case unless the caller needs raw search measurements.
+
 To check the nine quarter-pixel offsets of a track, project the three diagonal offsets.
 Translation after projection changes each coordinate independently, even in perspective.
 Every combination of the resulting columns and rows is inside exactly when the three
@@ -2262,8 +2271,11 @@ Apply the scaling on the device when starting or extending a region.
 
 The borrowed grids and regions preserved between follows share 64 MiB. Charge the
 entire allocation, even if pruning discarded a suffix. Read overflow in bounded pieces,
-copying each candidate into independent weights before releasing the mapping. Every
-surviving region moves once to the track estimator, even when several steps refer to it.
+copying each candidate into independent weights before releasing the mapping. Move a
+region to the track estimator only for a rigid chain meeting the support
+threshold, once even if several steps use it. In live analysis include weak
+rigid chains for the secondary checks. If no ordinary chain qualifies,
+only the stationary track remains. Keep the usual diagnostic records.
 Reuse an uploaded or expanded weight grid within one follow. On completion return
 every unpinned grid to the working pool, including the seeds of rejected follows.
 
@@ -2290,7 +2302,10 @@ coordinates of a row together and unscale only after the triangular
 solve finishes.
 Keep the full band and all intervening zeros during general back
 substitution. For forward translations with positive finite weights,
-one coefficient per run serves all eight coordinates. Preserve the
+one coefficient per run serves all eight coordinates. If all initial
+corners form finite axis-aligned rectangles, rotate the four distinct
+right sides once each. Back substitution still visits all eight
+coordinates and preserves any intervening zero products. Preserve the
 original order of the contributions to every right side. Use the
 general solve on a nonpositive cosine, a nonfinite rotation factor or
 a nonfinite solution. With finite later coordinates, the intervening

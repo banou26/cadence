@@ -17,6 +17,7 @@ import tracksWgsl from '../wgsl/tracks.wgsl?raw'
 import voteWgsl from '../wgsl/vote.wgsl?raw'
 import { type Card, matrixWords, quickReadings } from './card.ts'
 import { finer, inverse, mul } from './chains.ts'
+import { searchEdge } from './solve.ts'
 import { type alignmentTimes, alignOn, alignPipes } from './measure.ts'
 
 const CELLS = 32400
@@ -246,17 +247,17 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
       if (jobs.length === 1 && told?.q === one!.q && one!.span === 1 && told.region === one!.region && told.model === model && same(matrixWords(one!.init), told.start)) return [told.measured]
       return (await al.alignMany({ w: 1920, h: 1080 }, chunks, model, tau, 6, card.take())).flat()
     },
-    search: async (q, start, region, others, model) => {
+    search: async (q, start, region, others, model, interiorOnly) => {
       stats.searches++
       const known = told?.q === q && told.wide === region && told.others === others ? told.free : undefined
       told = undefined
       if (!known) stats.reads++
       const data = known ?? new Uint32Array(await card.flush([markFree(q, region, others)]))
       settle()
-      const { ys, xs } = freePoints(data)
-      // (order1) every search's free points, and the ones under `least` counted: what the reference's locals record
-      stats.free.push(ys.length)
-      if (tooFew(ys.length)) { stats.least++; return null }
+      const count = freeCount(data)
+      stats.free.push(count)
+      if (tooFew(count)) { stats.least++; return null }
+      const { ys, xs } = coordinates(data, count)
       const s = start
       const reach = reachOf(s)
       const pts = pointsOf(ys, xs, s)
@@ -296,6 +297,7 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
       settle()
       const best = bestOf(c, n)
       const grid: [number, number] = [best % side - reach, Math.floor(best / side) - reach]
+      if (interiorOnly && searchEdge(grid, reach)) return null
       const cells = card.fresh()
       const cuts = uniform(device, searchCuts(ys, xs))
       made.push(cuts)
@@ -365,10 +367,11 @@ export const costAfter = (costRow: number, ms: number, rows: number, side: numbe
 }
 
 /** Expand a complete search mask in raster order. Point thinning and ties in the three parts depend on this order. */
-export const freePoints = (words: Uint32Array) => {
+export const freePoints = (words: Uint32Array) => coordinates(words, freeCount(words))
+
+const freeCount = (words: Uint32Array) => {
   if (words.length !== MASK_WORDS) throw new RangeError('Incomplete search mask.')
   // Count set bits in pairs, nibbles and bytes, then sum the four bytes.
-  // Both coordinate arrays fit in a single allocation of four bytes per point.
   let count = 0
   for (let i = 0; i < words.length; i++) {
     const word = words[i]!
@@ -376,6 +379,11 @@ export const freePoints = (words: Uint32Array) => {
     bits = (bits & 0x33333333) + ((bits >>> 2) & 0x33333333)
     count += Math.imul((bits + (bits >>> 4)) & 0x0f0f0f0f, 0x01010101) >>> 24
   }
+  return count
+}
+
+// Both coordinate arrays fit in a single allocation of four bytes per point.
+const coordinates = (words: Uint32Array, count: number) => {
   const coords = new Uint16Array(2 * count)
   const ys = coords.subarray(0, count), xs = coords.subarray(count)
   let at = 0

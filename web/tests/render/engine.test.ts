@@ -220,25 +220,6 @@ describe('writing packed display history', () => {
 })
 
 describe('putFromCard: a frame already on the card into the store', () => {
-  it('drops the previous RGBA16 layer on a failed write and rejects a different storage format', async () => {
-    const { g } = recorder()
-    const e = await engine(g, 'reference', units16(), 2)
-    const compact = await engine(g, 'i420', units16(), 2)
-    const write = vi.fn()
-    try {
-      e.putFromCard(0, write)
-      expect(e.layerOf(0)).toBe(0)
-      expect(() => e.putFromCard(LAYERS, () => { throw new Error('write failed') })).toThrow('write failed')
-      expect(() => e.layerOf(0)).toThrow('not in the store')
-      expect(() => e.layerOf(LAYERS)).toThrow('not in the store')
-      expect(() => compact.putFromCard(0, write)).toThrow('RGBA16')
-      expect(write).toHaveBeenCalledOnce()
-    } finally {
-      e.destroy()
-      compact.destroy()
-    }
-  })
-
   it('copies RGBA bytes into layer n mod 32, 7,680 bytes a row, one frame, in a submit of its own', async () => {
     const { g, calls } = recorder()
     const e = await engine(g, 'tab', undefined, 8)

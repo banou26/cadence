@@ -14105,18 +14105,18 @@ in Firefox. A job reading the whole input had no median change.
 Across two 2048 by 1080 inputs all 756 pictures matched native FFmpeg.
 Cold worker timing was mixed.
 
-## Native colour straight into the check texture, 29 December 2026
+## Trial of native colour straight into the check texture, 29 December 2026
 
 One 1920 by 1080 RGBA16 drawing occupied 16588800 bytes in a temporary
 buffer before a second submission copied it into the gate's texture.
-Write the same four channels directly to the layer. The reader holds a
-binding per view and creates this pipeline only when a shot reaches the gate.
+The trial wrote the same four channels directly to the layer. The reader
+held one binding per view and compiled the shader when needed.
 
 On the laptop Radeon 890M in Chromium 158, 32 alternating pairs of
 eight-picture batches with the same verified planes, including upload,
 conversion and the queue wait, gave these medians in ms per picture.
-Check the prepared first and last drawings after each path. The GPU
-comparison in tests/source/i420.gpu.test.ts checks all stored channels.
+Check the prepared first and last drawings after each path. A GPU
+comparison checked all stored channels.
 Changing alpha from 65535 to 65534 at every second pixel failed all four.
 
 | Input | Buffer then copy | Direct | Faster pairs |
@@ -14302,3 +14302,14 @@ Across the four shapes that request several peaks, 31 pairs per shape,
 GPU time fell 28% to 45% on the M6 and 48% to 73% on the Radeon. The
 single-peak scale search was unchanged on the M6. Complete live
 searches on the Radeon saved a paired median 1.0% over 35 pairs.
+
+## Restoring the copy for the output checks, 29 December 2026
+
+On the RTX 5090 the direct writes added 106 to 128 ms to the checks
+in four 1080p scenes in Chromium 158. All 16 pairs went the same way.
+The first four batches filled the 32 layers and accounted for most of
+the difference. Preparing the extra pipeline earlier saved only about
+20 ms. Marking the texture as writable storage but copying into it
+kept the original speed. Actual GPU time inside the checks changed
+by under 2 ms per scene. The M6 showed no clear saving. Keep the
+buffer copy until complete scenes show a benefit.

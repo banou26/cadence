@@ -20,7 +20,7 @@ createComputePipelineAsync #18 codes layout #3 module #2 codes {"REFERENCE":1}
 createComputePipelineAsync #19 repeated layout #3 module #2 repeated {"REFERENCE":1}
 createComputePipelineAsync #20 u16s layout #3 module #2 u16s {"REFERENCE":1}
 createComputePipelineAsync #21 u16s:repeat layout #3 module #2 u16s {"REFERENCE":1,"REPEAT":1}
-createTexture #22 1920x1080x32 rgba16uint 14
+createTexture #22 1920x1080x32 rgba16uint 6
 createView #23 of #22 {"dimension":"2d-array"}
 createBuffer #24 458752 140
 writeBuffer #24 0 262144 37246f48

@@ -8,7 +8,7 @@
  *   to 24 pictures at once, including the stationary RGB check. Otherwise it keeps their RGBA bytes. */
 
 import type { Gpu } from '../device.ts'
-import type { Attempt, Cost, Device, Frames, Make, MovedShot, Store } from '../gate/attempt.ts'
+import type { Attempt, Cost, Device, Frames, Make, MovedShot } from '../gate/attempt.ts'
 import type { Costs } from '../gate/card.ts'
 import type { Held, Judged } from '../gate/policy.ts'
 import type { Feed, FrameSource, Kind } from '../source/index.ts'
@@ -249,21 +249,19 @@ export type GateAsk = {
  * near a graphic to keep in place, and from how many px on a held drawing that is carried counts (`MovedShot.carry`). */
 export type Linked = { tracks: Track[], lead: number, tau: number, kind: Kind, zone?: Uint32Array, carry?: number }
 
-type GatePicture = Parameters<Store['putFromCard']>[1]
-
 /** (slice 6, step 8b; tabgate1 design 2.2 (7)) The fourth read as the gate's frames (src/gate/attempt.ts `Frames`): a
  * range [from, to) of the shot is read on the shadow's frame source (`read` the file's frames first .. last, each frame
- * handed to `each` as an RGBA buffer or a layer writer; false when the source refused it), each frame written into the
+ * handed to `each` with its RGBA on the card; false when the source refused it), each frame copied at once into the
  * engine's store by `putFromCard` (frame number less `first`), its kind checked against the third read's: else
  * ANOTHER_KIND. The read is raced against `ended()`, asked every `every` ms: once true, the range is given up (its
  * source is closed by `abandon`, any late frames go nowhere) and the attempt, no longer wanted, ends there. */
 export const fourthRead = (o: {
-  read: (first: number, last: number, each: (n: number, rgba: GatePicture, kind: Kind) => void) => Promise<boolean>
+  read: (first: number, last: number, each: (n: number, rgba: GPUBuffer, kind: Kind) => void) => Promise<boolean>
   first: number, kind: Kind, ended: () => boolean, abandon: () => void, every?: number
 }): Frames => ({
   range: async (from, to, store) => {
     let open = true, other = false, put = 0
-    const each = (n: number, rgba: GatePicture, kd: Kind) => {
+    const each = (n: number, rgba: GPUBuffer, kd: Kind) => {
       if (!open) return
       if (!sameKind(kd, o.kind)) { other = true; return }
       store.putFromCard(n - o.first, rgba)
@@ -530,7 +528,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
       const src = await source()
       sink = each
       try {
-        const got = await src.range(first, last, options.direct ? { put: each } : 'card')
+        const got = await src.range(first, last, 'card')
         return got.verdict === 'frames'
       } finally {
         if (sink === each) sink = undefined

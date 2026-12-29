@@ -62,7 +62,7 @@ export const RANGE = 8
 export type MovedShot = { tracks: Track[], lead: number, tau: number, count: number, instants: readonly number[], zone?: Uint32Array, carry?: number }
 
 /** The engine's store as a provider fills it: frame n into layer n mod LAYERS, from host bytes (`put`) or from a buffer
- * or immediate texture write on this device (`putFromCard`, in a submit of its own). */
+ * on this device (`putFromCard`, in a submit of its own). */
 export type Store = Pick<Engine, 'put' | 'putFromCard' | 'source'>
 /** The frames of the shot. `range(from, to, store)` is asked for frames [from, to) in order, from 0, at most RANGE at a
  * time, each range once: it puts every one into the store before it returns undefined, or returns the words of why

@@ -4,6 +4,7 @@ import { f32, H, unnormalized, W } from '../host.ts'
 import arithmetic from '../wgsl/arithmetic.wgsl?raw'
 import fftWgsl from '../wgsl/fft.wgsl?raw'
 import mapsWgsl from '../wgsl/maps.wgsl?raw'
+import peakAxis from '../wgsl/peak-axis.wgsl?raw'
 import peaksWgsl from '../wgsl/peaks.wgsl?raw'
 import { hann, SCALES, WINDOWS } from './host.ts'
 
@@ -91,9 +92,10 @@ export type Frame = { half: GPUBuffer, quarter: GPUBuffer, highH: GPUBuffer, hig
  * then 41, (dx, dy, height, 0) each. */
 export type Surfaces = { surfaces: GPUBuffer[], zoom: GPUBuffer, slots: GPUBuffer }
 
-const fftCode = arithmetic + '\n' + fftWgsl
+/** Common transform program for the motion search, cut finder and reversal checks. */
+export const fftCode = [arithmetic, peakAxis, fftWgsl].join('\n')
 const mapsCode = arithmetic + '\n' + mapsWgsl
-const peakCode = arithmetic + '\n' + peaksWgsl
+const peakCode = [arithmetic, peakAxis, peaksWgsl].join('\n')
 
 /** Share the cut and search transforms on one device. The means read both
  * dimensions from the batch and have a fixed workgroup size. */

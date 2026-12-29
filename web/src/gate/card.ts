@@ -29,14 +29,12 @@ import { f32, H, MOST_MOVING, W } from '../host.ts'
 import { PACK_UNIT, SERIES, SERIES_MS } from '../link/measure.ts'
 import { STEP } from '../pace.ts'
 import { FAR } from '../render/host.ts'
-import arithmetic from '../wgsl/arithmetic.wgsl?raw'
 import gateWgsl from '../wgsl/gate.wgsl?raw'
 import shift from '../wgsl/shift.wgsl?raw'
 import { renderShader } from '../render/shaders.ts'
 import dragWgsl from '../wgsl/drag.wgsl?raw'
-import fftWgsl from '../wgsl/fft.wgsl?raw'
 import { hann } from '../seeds/host.ts'
-import { twiddles } from '../seeds/transform.ts'
+import { fftCode, twiddles } from '../seeds/transform.ts'
 import { CALL_PASSES, CALL_RAN, CALL_WORDS, closes, DETAIL_ROWS, DRAGGED_AT, GROUP, JUDGED_AT, MOST_CALLS, noiseOf, PAIRS, PEAK, RECORD, slotOf, sourceBand, SPECTRUM_BYTES, SURFACE_BYTES, TEXTURED, TEXTURED_PIXELS, TEXTURE_AT, TILE, TILES } from './drag.ts'
 import { holdsShader, tabTable } from './evidence.ts'
 import { carryAt, FRAME_RECORD, frameAt, frameWords, HOLDS, identityWords, IDENT, motionChecks, movingOf, outputAt, outputWords, TAG, wordsOf } from './follows.ts'
@@ -515,7 +513,7 @@ const passPipes = oncePerDevice(async (device, reference: boolean) => {
 const DRAG_ENTRIES = ['dragTexture', 'dragRowsAB', 'dragRowsC', 'dragWithin', 'dragAcross', 'dragInverse', 'dragTops', 'dragMerge', 'dragSpan', 'dragDecide'] as const
 type DragEntry = typeof DRAG_ENTRIES[number]
 const dragPipes = (device: GPUDevice) => {
-  const code = arithmetic + '\n' + fftWgsl + '\n' + dragWgsl
+  const code = fftCode + '\n' + dragWgsl
   return eachOf(DRAG_ENTRIES, (e) => pipeline(device, `drag ${e}`, code, { N: TILE, GROUP }, e))
 }
 /** drag.wgsl's Drag, one piece's entry with the source frequencies on the second pass. */

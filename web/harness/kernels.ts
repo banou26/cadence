@@ -35,6 +35,7 @@ import mapsWgsl from '../src/wgsl/maps.wgsl?raw'
 import measureWgsl from '../src/wgsl/measure.wgsl?raw'
 import normalWgsl from '../src/wgsl/normal.wgsl?raw'
 import pairsWgsl from '../src/wgsl/pairs.wgsl?raw'
+import peakAxis from '../src/wgsl/peak-axis.wgsl?raw'
 import peaksWgsl from '../src/wgsl/peaks.wgsl?raw'
 import selectWgsl from '../src/wgsl/select.wgsl?raw'
 import smallWgsl from '../src/wgsl/small.wgsl?raw'
@@ -52,7 +53,7 @@ import measureReference from './measure-reference.wgsl?raw'
 /** the sources a module is made of, by file name, and a planted fault: `from` replaced by `to` in `file` */
 export type Plant = { file: string, from: string, to: string }
 const SOURCES: Record<string, string> = {
-  'arithmetic.wgsl': arithmeticWgsl, 'fft.wgsl': fftWgsl, 'peaks.wgsl': peaksWgsl, 'maps.wgsl': mapsWgsl,
+  'arithmetic.wgsl': arithmeticWgsl, 'fft.wgsl': fftWgsl, 'peak-axis.wgsl': peakAxis, 'peaks.wgsl': peaksWgsl, 'maps.wgsl': mapsWgsl,
   'i420.wgsl': yuvWgsl + '\n' + i420Wgsl, 'luma32.wgsl': luma32Wgsl, 'small.wgsl': smallWgsl, 'normal.wgsl': normalWgsl, 'align.wgsl': alignWgsl, 'measure.wgsl': measureWgsl,
   'pairs.wgsl': pairsWgsl, 'identity.wgsl': identityWgsl, 'interval.wgsl': intervalWgsl, 'vote.wgsl': voteWgsl,
   'drag.wgsl': dragWgsl, 'select.wgsl': selectWgsl,
@@ -65,7 +66,10 @@ const text = (file: string, plant?: Plant) => {
   return t.replace(plant.from, plant.to)
 }
 /** a kernel's module as the library joins it */
-const moduleOf = (file: string, plant?: Plant) => text('arithmetic.wgsl', plant) + '\n' + text(file, plant)
+const moduleOf = (file: string, plant?: Plant) => {
+  const files = file === 'fft.wgsl' || file === 'peaks.wgsl' ? ['arithmetic.wgsl', 'peak-axis.wgsl', file] : ['arithmetic.wgsl', file]
+  return files.map((name) => text(name, plant)).join('\n')
+}
 /** align.wgsl's module as src/seeds/align.ts joins it: arithmetic.wgsl, normal.wgsl, align.wgsl */
 const alignModule = (plant?: Plant) => [text('arithmetic.wgsl', plant), text('normal.wgsl', plant), text('align.wgsl', plant)].join('\n')
 

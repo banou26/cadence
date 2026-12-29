@@ -70,7 +70,7 @@ const PLANTS: Record<string, { kernel: Kernel } & Plant> = {
   'peak-merge': { kernel: 'peaks', file: 'peaks.wgsl', from: '((h == a.h) & (i < a.i))', to: '((h == a.h) & (i > a.i))' },
   'peak-last': { kernel: 'peaks', file: 'peaks.wgsl', from: 'if (li < peaks.tiles)', to: 'if (li < peaks.tiles && li < 253u)' },
   'peaks-fold': {
-    kernel: 'peaks', file: 'arithmetic.wgsl',
+    kernel: 'peaks', file: 'peak-axis.wgsl',
     from: `var t = padd(padd(wholeP(at, z), delta, z), half, z);
   if (t >= extent) { t = padd(t, -extent, z); }
   return padd(t, -half, z);`,
@@ -78,8 +78,8 @@ const PLANTS: Record<string, { kernel: Kernel } & Plant> = {
   if (t >= extent) { t = t - extent; }
   return t - half;`,
   },
-  'peaks-quotient': { kernel: 'peaks', file: 'arithmetic.wgsl', from: 'divCR(padd(lo, -hi, z), min(pmul(2.0, d, z), tiny), z)', to: '(padd(lo, -hi, z) / min(pmul(2.0, d, z), tiny))' },
-  'peaks-order': { kernel: 'peaks', file: 'arithmetic.wgsl', from: 'padd(padd(lo, -pmul(2.0, mid, z), z), hi, z)', to: 'padd(lo, padd(-pmul(2.0, mid, z), hi, z), z)' },
+  'peaks-quotient': { kernel: 'peaks', file: 'peak-axis.wgsl', from: 'divCR(padd(lo, -hi, z), min(pmul(2.0, d, z), tiny), z)', to: '(padd(lo, -hi, z) / min(pmul(2.0, d, z), tiny))' },
+  'peaks-order': { kernel: 'peaks', file: 'peak-axis.wgsl', from: 'padd(padd(lo, -pmul(2.0, mid, z), z), hi, z)', to: 'padd(lo, padd(-pmul(2.0, mid, z), hi, z), z)' },
   'scale-tie': { kernel: 'fft', file: 'fft.wgsl', from: 'y == x && b.y < a.y', to: 'y == x && b.y > a.y' },
   'scale-reverse': { kernel: 'fft', file: 'fft.wgsl', from: 'select(v.yx, v, above < below)', to: 'v' },
   'maps-mean': { kernel: 'maps', file: 'maps.wgsl', from: '-divOdd(s[k], (r1 - r0 + 1u) * cols)', to: '-(s[k] / f32((r1 - r0 + 1u) * cols))' },

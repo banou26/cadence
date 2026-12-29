@@ -9,13 +9,12 @@ import { pacer, stamps } from '../src/pace.ts'
 import { alignOn, jobData, sixOfJob } from '../src/seeds/align.ts'
 import { best, IDENTITY_MATRIX, matrixOf, SCALES, seedsOf, shift, WINDOWS } from '../src/seeds/host.ts'
 import { pairsWgsl, seedsOn } from '../src/seeds/index.ts'
-import { permutation, PLACES, radices, SHAPES, transformOn, twiddles } from '../src/seeds/transform.ts'
+import { fftCode, permutation, PLACES, radices, SHAPES, transformOn, twiddles } from '../src/seeds/transform.ts'
 import { scout } from '../src/scout/index.ts'
 import type { Scouted } from '../src/scout/index.ts'
 import { submitter, tally as newTally } from '../src/submit.ts'
 import normal from '../src/wgsl/normal.wgsl?raw'
 import arithmetic from '../src/wgsl/arithmetic.wgsl?raw'
-import fftWgsl from '../src/wgsl/fft.wgsl?raw'
 import { golden, goldenBytes, goldenJson } from './golden.ts'
 
 // The seeds against the reference's golden cases (tools/golden.py seeds and smoke), piece by piece: the maps to the bit,
@@ -394,7 +393,7 @@ const differentBins = (input: Float32Array, actual: Float32Array, n: number, inv
 
 // The drag check's lines of 256 points, for which the search has neither a pipeline nor tables: laid as `lines` takes them.
 const tileLines = async (device: GPUDevice, count: number, data: GPUBuffer, inverse: boolean) => {
-  const p = await pipeline(device, 'cols 256', arithmetic + '\n' + fftWgsl, { N: 256 }, 'cols')
+  const p = await pipeline(device, 'cols 256', fftCode, { N: 256 }, 'cols')
   const u = uniform(device, new Uint32Array([256, 2, 2, 0, Number(inverse), 0, 0, 0]))
   const list = storage(device, new Uint32Array(Array.from({ length: count }, (_, i) => [0, 0, 0, 0, 0, 0, i, 0]).flat()))
   const perm = storage(device, permutation(256)), tw = storage(device, twiddles(256))

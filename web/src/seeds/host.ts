@@ -65,10 +65,21 @@ export type Seed = { model: Model, matrix: Matrix }
 export const IDENTITY_MATRIX: Matrix = [1, 0, 0, 0, 1, 0, 0, 0, 1]
 export const translation = (dx: number, dy: number): Matrix => [1, 0, dx, 0, 1, dy, 0, 0, 1]
 
-const CORNERS = [[0, 0], [1919, 0], [0, 1079], [1919, 1079]] as const
+const RIGHT = 1919, BOTTOM = 1079
+const CORNERS = [[0, 0], [RIGHT, 0], [0, BOTTOM], [RIGHT, BOTTOM]] as const
+
+// Keep the separate roundings at the near and far edges, even for a translation.
+const translationShift = (dx: number, dy: number) => {
+  const left = 0 + dx, top = 0 + dy
+  const right = RIGHT + dx - RIGHT, bottom = BOTTOM + dy - BOTTOM
+  return [left, top, right, top, left, bottom, right, bottom]
+}
 
 /** tracks._shift: where a motion moves the four screen corners, 8 numbers, in doubles. */
 export const shift = (m: Matrix) => {
+  if (m[0] === 1 && m[1] === 0 && m[3] === 0 && m[4] === 1 && m[6] === 0 && m[7] === 0 && m[8] === 1) {
+    return translationShift(m[2]!, m[5]!)
+  }
   const out: number[] = []
   for (const [x, y] of CORNERS) {
     const d = x * m[6]! + y * m[7]! + m[8]!
@@ -99,20 +110,32 @@ export type Slot = [number, number, number]
  * height is at least their window's least (2 dx, 2 dy full resolution pixels), deduplicated within 0.6 px and at most
  * 11, then the zoom unless it lies within 0.6 px of one kept. In that order. */
 export const seedsOf = (slots: Slot[], zoom: Matrix, most = 12): Seed[] => {
-  const ms = [IDENTITY_MATRIX], score = [Infinity]
+  // There are at most 64 slots. Moving only lower scores keeps ties in slot order.
+  const order: number[] = []
   for (let i = 0; i < slots.length; i++) {
-    const [dx, dy, v] = slots[i]!
-    if (v >= SLOT_MINIMUM[i]!) {
-      ms.push(translation(2 * dx, 2 * dy))
-      score.push(v)
+    const score = slots[i]![2]
+    if (!(score >= SLOT_MINIMUM[i]!)) continue
+    let p = order.length
+    while (p && slots[order[p - 1]!]![2] < score) {
+      order[p] = order[p - 1]!
+      p--
     }
+    order[p] = i
   }
-  // The zoom is last in score order. Only compare it with the surviving translations.
-  const first = dedupe(ms, score).slice(0, most)
-  const seeds: Seed[] = first.map((k) => ({ model: k === 0 ? 'identity' : 'translation', matrix: ms[k]! }))
+  const seeds: Seed[] = [{ model: 'identity', matrix: IDENTITY_MATRIX }]
+  const shifts = [shift(IDENTITY_MATRIX)]
+  for (const i of order) {
+    if (seeds.length === most) break
+    const dx = 2 * slots[i]![0], dy = 2 * slots[i]![1]
+    const delta = translationShift(dx, dy)
+    if (shifts.some((s) => near(delta, s, 0.6))) continue
+    shifts.push(delta)
+    seeds.push({ model: 'translation', matrix: translation(dx, dy) })
+  }
+  const first = seeds.slice(0, most)
   const z = shift(zoom)
-  if (!first.some((k) => near(shift(ms[k]!), z, 0.6))) seeds.push({ model: 'similarity', matrix: zoom })
-  return seeds
+  if (!first.some((_, i) => near(shifts[i]!, z, 0.6))) first.push({ model: 'similarity', matrix: zoom })
+  return first
 }
 
 /** A moving candidate on the card: (a, b, tx, c, d, ty), its matrix about the frame's centre in units of half the

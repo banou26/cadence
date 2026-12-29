@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vite-plus/test'
 
 import type { Ask, Ops, State } from '../../src/link/chains.ts'
 
-import { agree, chains, finer, fit, follow, fsum, inverse, join, merge, motionOf, polyfit, REF, rigidOf, seedsOf, shareOf, supportOf } from '../../src/link/chains.ts'
+import { agree, chains, finer, fit, follow, fsum, inverse, join, merge, motionOf, polyfit, REF, rigidOf, seedsOf, shareOf, solve, supportOf } from '../../src/link/chains.ts'
 import * as seed from '../../src/seeds/host.ts'
 import { arraysOf, asG, caseOf, CASES, pairsOf, replayOf } from './golden.ts'
 
@@ -38,6 +38,23 @@ describe('the host\'s numbers', () => {
     // _finer(I, 1/8) is the identity exactly: S S^-1 with S^-1 [[8, 0, 3.5], [0, 8, 3.5], [0, 0, 1]]
     expect(finer([1, 0, 0, 0, 1, 0, 0, 0, 1], 0.125)).toEqual([1, 0, 0, 0, 1, 0, 0, 0, 1])
   })
+  it('uses only the last two pivot columns to fit the fixed rectangle', () => {
+    const corners = [[0, 0], [1919, 0], [0, 1079], [1919, 1079]] as const
+    for (const offsets of [[1.25, -3, -2.5, 1, 0, 11, 14, 7], [-0, 0, -1919, 1919, -1079, -1079, -2998, 840]]) {
+      const rows: number[][] = [], rhs: number[] = []
+      corners.forEach(([u, v], i) => {
+        const x = u + offsets[2 * i]!, y = v + offsets[2 * i + 1]!
+        rows.push([u, v, 1, 0, 0, 0, -x * u, -x * v], [0, 0, 0, u, v, 1, -y * u, -y * v])
+        rhs.push(x, y)
+      })
+      const expected = [...solve(rows, rhs), 1]
+      using comparisons = vi.spyOn(Math, 'abs')
+      const got = motionOf(offsets)
+      expect(comparisons.mock.calls.length).toBeLessThanOrEqual(2)
+      expect(got).toEqual(expected)
+    }
+  })
+
   it('_motion of a shift moves the corners by it', () => {
     const s = [3, -2, 3.5, -2.2, 2.9, -1.8, 3.4, -2.1]
     seed.shift(motionOf(s)).forEach((v, i) => expect(Math.abs(v - s[i]!)).toBeLessThan(1e-9))
@@ -159,7 +176,30 @@ describe('a follow\'s rules on made-up pairs', () => {
       const { follows } = await chains(ops, pairs, false)
       expect(follows[0]!.steps[0]!.off.get(2)).toBe(5 - x)
       expect(reads.mock.calls.filter(([m]) => m === other)).toHaveLength(1)
+      expect(reads.mock.calls.filter(([m]) => m === pairs[1]!.matrices[1])).toHaveLength(1)
     }
+  })
+
+  it('uses the current ownership set directly for serial follows', async () => {
+    const pairs = Array.from({ length: 8 }, (_, i) => ({ matrices: [T(0), T(4)], supports: [0, 0.1 - i / 1000] }))
+    const ops = scripted(0, () => [])
+    using iterations = vi.spyOn(Set.prototype, Symbol.iterator)
+    const got = await chains(ops, pairs, false)
+    const copies = iterations.mock.contexts.filter((s) => s instanceof Set && s.has('0 1')).length
+    expect(got.follows).toHaveLength(8)
+    expect(copies).toBe(0)
+  })
+
+  it.for([false, true])('retains a redraw-only tail but trims a tail containing a hold (reverse %s)', async (reverse) => {
+    const labels = ['redraw', 'redraw', 'move', 'move', 'hold', 'redraw', 'redraw']
+    if (reverse) labels.reverse()
+    const pairs = labels.map(() => ({ matrices: [T(0), T(5)], supports: [1, 0.05] }))
+    const ops = scripted(50, (q, asks) => asks.map((a) => a.ms.map(() =>
+      labels[q] === 'move' ? MOVES : labels[q] === 'hold' ? [1, 0, 1, 1] : [0, 0, 0, 0])))
+    using sort = vi.spyOn(Array.prototype, 'sort')
+    const got = await follow(ops, pairs, 3, 1, new Set(), false)
+    expect(sort).not.toHaveBeenCalled()
+    expect([...got.chain.states.keys()]).toEqual(reverse ? [3, 4, 5, 6] : [0, 1, 2, 3])
   })
 
   it('of two candidates equally near the trend, the first is picked', async () => {
@@ -237,6 +277,18 @@ describe('a follow\'s rules on made-up pairs', () => {
     expect(calls).toEqual([2])
     expect(got.map((x) => [x.rigid, x.owned.length])).toEqual([[false, 0], [true, 2]])
   })
+  it('projects only shared moves and ignores disjoint chains beyond the join limit', () => {
+    const pairs = Array.from({ length: 30 }, () => ({ matrices: [T(0), T(4)], supports: [0, 0.05] }))
+    const group = (...indices: number[]) => ({
+      picks: new Map(indices.map((q) => [q, 1])), states: new Map<number, State>(), regions: new Map<number, number>(),
+    })
+    using reads = vi.spyOn(seed, 'shift')
+    expect(agree(group(0, 1, 2), group(20, 21, 22), pairs)).toBe(false)
+    expect(reads).not.toHaveBeenCalled()
+    expect(agree(group(0, 1, 2), group(2, 3, 4), pairs)).toBe(true)
+    expect(reads).toHaveBeenCalledTimes(2)
+  })
+
   it('_agree: chains that move together on 80% of their common pairs follow one track, on 75% not', () => {
     const pairs = Array.from({ length: 5 }, () => ({ matrices: [T(0), T(5), T(9)], supports: [1, 0.01, 0.01] }))
     const ch = (ks: number[]) => ({ states: new Map(ks.map((_, q): [number, State] => [q, 'move'])), picks: new Map(ks.map((k, q): [number, number] => [q, k])), regions: new Map<number, number>() })

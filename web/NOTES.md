@@ -14853,3 +14853,26 @@ comparisons. The smallest scale changes were sometimes slower.
 Unrolling alone helped the M6 but gave no clear improvement on
 the other two cards. Testing tile membership inside the inner
 loop was much slower than selecting the filter once per pixel.
+
+## Reusing corner displacements while following candidates, 29 December 2026
+
+On 48 recorded shots (4827 drawings), rank only the translation slots
+that qualified. Stop when the survivors fill the list. Even for a
+translation compute the displacement at both ends of an axis. Rounding
+at the far edge can put two candidates on opposite sides of the
+0.6 pixel limit. A chain comparison needs only the shared moves until
+it knows that there are none. The active follow can consult the current
+ownership set, while speculative follows still need independent views.
+
+Replaying all the host motion work in Node on the Ryzen AI 9 HX 370
+took a median 405.2 ms of thread CPU time before and 307.9 after.
+The paired median saving was 93.45 ms (21.91%), faster in 19 of 25
+alternating pairs. Two copies of the original differed by 1.69% at
+the median of 13 pairs. Ranking 2826 seed lists alone saved 72.74%
+in 25 pairs. These times cover the entire set with recorded replies.
+
+All 16724 stage comparisons and 45794 speculative queries agreed.
+A one-unit error in the last place was detected on all 35 shots
+with measurements. Replacing the far displacement by the unrounded
+shift, changing the priority order, using a different corner factor
+and keeping a tail with a hold each failed its test.

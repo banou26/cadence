@@ -1,12 +1,12 @@
 /// <reference types="node" />
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vite-plus/test'
+import { describe, expect, it, vi } from 'vite-plus/test'
 
 import type { Matrix, Slot } from '../../src/seeds/host.ts'
 
 import { f32, POINTS } from '../../src/host.ts'
-import { cover, dedupe, hann, matrixOf, moves, quantile, rank, rankInt, reachOf, SCALES, seedsOf, sixOf, SLOTS, sumToF32, translation, weakest, WINDOWS, zoomStart } from '../../src/seeds/host.ts'
+import { cover, dedupe, hann, matrixOf, moves, quantile, rank, rankInt, reachOf, SCALES, seedsOf, shift, sixOf, SLOTS, sumToF32, translation, weakest, WINDOWS, zoomStart } from '../../src/seeds/host.ts'
 
 // The host's numbers of the seeds against the reference's own (tests/golden/constants.json, tools/golden.py constants).
 
@@ -95,6 +95,25 @@ describe('the seeds of a pair are the reference\'s', () => {
     expect(seedsOf(slots([[5, 0, 0.5], [5.25, 0, 0.6]]), z).map((s) => s.matrix[2])).toEqual([0, 10.5, 0])
     expect(seedsOf(slots([[5, 0, 0.5], [f32(5.3), 0, 0.6]]), z).map((s) => s.matrix[2])).toEqual([0, 2 * f32(5.3), 10, 0])
     expect(seedsOf(slots([[5, 0, 0.5], [5.25, 0, 0.5]]), z).map((s) => s.matrix[2])).toEqual([0, 10, 0])
+  })
+
+  it('stops reading positions once the surviving translations fill the list', () => {
+    const slots = Array.from({ length: 64 }, (_, i): Slot => [i + 1, 0, 0.5])
+    const read = vi.fn(() => 12)
+    Object.defineProperty(slots[11]!, 0, { get: read })
+    const got = seedsOf(slots, translation(22, 0))
+    expect(got.map((s) => s.matrix[2])).toEqual([0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22])
+    expect(read).not.toHaveBeenCalled()
+  })
+
+  it('keeps the rounding at both ends of a translated axis', () => {
+    const slots: Slot[] = [[-8.2, 0, 0.5], [-7.9, 0, 0.5]]
+    expect(Math.abs(-16.4 + 15.8)).toBeLessThan(0.6)
+    expect(Math.abs((1919 - 16.4) - (1919 - 15.8))).toBeGreaterThan(0.6)
+    expect(seedsOf(slots, translation(0, 0)).map((s) => s.matrix[2])).toEqual([0, -16.4, -15.8])
+    expect(shift(translation(-0, -0))).toEqual(Array(8).fill(0))
+    const tiny = 2 ** -45
+    expect(shift(translation(tiny, -tiny))).toEqual([tiny, -tiny, 0, -tiny, tiny, 0, 0, 0])
   })
 
   it('limits the translations before testing the zoom, breaking score ties in slot order', () => {

@@ -1366,7 +1366,10 @@ spectra, so keep those transforms separate.
 
 The seed list keeps the identity first. Fill translation slots in descending
 score order, breaking ties by slot, then compare the zoom only with the
-survivors. At each step of the greedy cover visit only the combinations
+survivors. Sort only the qualifying slots, preserving the earlier slot
+on a tie. Stop after the last allowed survivor. For a translation, keep
+the rounded displacement at both ends of each axis. At each step of
+the greedy cover visit only the combinations
 that contain no chosen bit. When no points remain, all later steps must
 still report candidate zero and a gain of zero.
 
@@ -1686,8 +1689,19 @@ Use the full calculation per point for any cross term, any last row other than
 
 Within one chain search, reuse a pair's candidate matrices, corner
 displacements and keys across follows. Keep ownership separate for each
-follow. Discard the geometry when the search ends. At an extension,
-use the same predicted matrix to carry the region, test for a hold,
+follow. Discard the geometry when the search ends. Only speculative
+follows need independent ownership snapshots. At either end keep a
+tail beyond the last move only when it is all redraws reaching the edge.
+For overlapping chains compare just the shared moves. Disjoint chains
+outside the allowed gap need no projection.
+
+In a corner fit the rectangle fixes the first six pivots. For each
+axis take the top right, bottom left and origin rows in order.
+Apply the same factors, including zero, to the last three columns.
+Select the last two pivots and back substitute as in the full solve.
+
+At an extension, use the same predicted matrix to carry the region,
+test for a hold,
 align and start a search. A new move can change the next prediction.
 
 When the device can group votes, test later pairs of a chain in the same

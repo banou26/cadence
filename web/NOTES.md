@@ -15003,3 +15003,22 @@ each run. If the frames returned later, eight packet reads were
 saved instead. The counts were unchanged with an earlier release,
 no release or 32 slots still on loan. This measures a particular
 overlap of display and analysis. Its frequency in playback is unknown.
+
+## Keeping the length of the native word view, 29 December 2026
+
+Check the ordinary comparison in a browser with synthetic I420
+VideoFrames, both on its own and after copying the same frame
+twice. Caching the quotient of the byte count made the copies
+and comparison slower in WebKit 26.5 on the M6. In 20 paired
+trials it took 0.903 instead of 0.847 ms at 1080p and 3.667
+instead of 3.444 ms at UHD. Taking the fixed word count from
+the first view instead gave 0.847 and 3.444 ms. The earlier
+Node comparison used the quotient directly.
+
+With the view length cached, Chromium 159 on the M6 was even
+at 1080p. Chrome 158 on the desktop saved a median 3.82% there
+in 20 paired trials, with mixed results at UHD. The desktop
+and laptop were shared. Unrolling two, four or eight words at
+a time helped WebKit but slowed both x86 machines. Accumulating
+differences in blocks helped Chromium on the M6 but had mixed
+timings elsewhere. Retain the early exit on the first difference.

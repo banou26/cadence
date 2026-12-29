@@ -129,11 +129,12 @@ const nativeCopy = (config: VideoDecoderConfig) => {
   return { bytes, copy }
 }
 
-// Node 26 used fewer instructions per word with a fixed count than with x.length in the loop.
+// Cache the count from the view. WebKit was slower with the byte quotient as the loop bound.
 const equal = (a: Uint8Array, b: Uint8Array) => {
   if (a.byteLength !== b.byteLength) return false
-  const words = Math.floor(a.byteLength / 4)
-  const x = new Uint32Array(a.buffer, a.byteOffset, words), y = new Uint32Array(b.buffer, b.byteOffset, words)
+  const x = new Uint32Array(a.buffer, a.byteOffset, Math.floor(a.byteLength / 4))
+  const words = x.length
+  const y = new Uint32Array(b.buffer, b.byteOffset, words)
   for (let i = 0; i < words; i++) if (x[i] !== y[i]) return false
   for (let i = words * 4; i < a.byteLength; i++) if (a[i] !== b[i]) return false
   return true

@@ -7,7 +7,7 @@ import type { Matrix } from '../seeds/host.ts'
 import type { Judged, StrictJob, TrackOps, VoteJob } from './solve.ts'
 
 import { allOf, bind, pipeline, storage, uniform } from '../device.ts'
-import { f32 } from '../host.ts'
+import { f32, roundEven } from '../host.ts'
 import { STEP } from '../pace.ts'
 import { IDENTITY_MATRIX } from '../seeds/host.ts'
 import { tapDispatch, tapOn } from '../stages.ts'
@@ -29,12 +29,6 @@ const translation = (dx: number, dy: number): Matrix => [1, 0, dx, 0, 1, dy, 0, 
 const LATER: Matrix = [1, 1, 0, 0, 1, 0, 0, 0, 1]
 /** The same numbers to the bit, the sign of a zero included. */
 const same = (a: ArrayLike<number>, b: ArrayLike<number>) => a.length === b.length && Array.from(a).every((x, i) => Object.is(x, b[i]))
-
-/** torch.round: half to even. */
-export const roundEven = (x: number) => {
-  const r = Math.round(x)
-  return Math.abs(x % 1) === 0.5 && r % 2 !== 0 ? r - 1 : r
-}
 
 /** What `tracksOn` runs, its alignments included. A caller can ask for it ahead of the first shot that needs it. */
 export const trackPipes = (device: GPUDevice, fullLuma: boolean) => {
@@ -276,7 +270,7 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
       q4 ??= { a: storage(device, 480 * 270 * 4), b: storage(device, 480 * 270 * 4) }
       run('quarter', [undefined, frames[q], undefined, undefined, undefined, undefined, undefined, undefined, q4.a], 30, 17)
       run('quarter', [undefined, frames[q + 1], undefined, undefined, undefined, undefined, undefined, undefined, q4.b], 30, 17)
-      const ptsBuf = storage(device, new Int32Array(pts)), costs = storage(device, side * side * 8)
+      const ptsBuf = storage(device, pts), costs = storage(device, side * side * 8)
       made.push(ptsBuf, costs)
       const p2 = f32(1 / (2 * tau))
       let table: ArrayBuffer | undefined
@@ -373,14 +367,25 @@ export const costAfter = (costRow: number, ms: number, rows: number, side: numbe
 /** Expand a complete search mask in raster order. Point thinning and ties in the three parts depend on this order. */
 export const freePoints = (words: Uint32Array) => {
   if (words.length !== MASK_WORDS) throw new RangeError('Incomplete search mask.')
-  const ys: number[] = [], xs: number[] = []
+  // Count set bits in pairs, nibbles and bytes, then sum the four bytes.
+  // Both coordinate arrays fit in a single allocation of four bytes per point.
+  let count = 0
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i]!
+    let bits = word - ((word >>> 1) & 0x55555555)
+    bits = (bits & 0x33333333) + ((bits >>> 2) & 0x33333333)
+    count += Math.imul((bits + (bits >>> 4)) & 0x0f0f0f0f, 0x01010101) >>> 24
+  }
+  const coords = new Uint16Array(2 * count)
+  const ys = coords.subarray(0, count), xs = coords.subarray(count)
+  let at = 0
   for (let i = 0; i < words.length; i++) {
     let bits = words[i]!
     if (!bits) continue
     const y = Math.floor(i / WORDS_PER_ROW), x = (i % WORDS_PER_ROW) * 32
     while (bits) {
-      ys.push(y)
-      xs.push(x + 31 - Math.clz32(bits & -bits))
+      ys[at] = y
+      xs[at++] = x + 31 - Math.clz32(bits & -bits)
       bits &= bits - 1
     }
   }
@@ -396,14 +401,19 @@ export const reachOf = (s: Matrix) => Math.ceil((3 + shiftOf(s).reduce((a, v) =>
 
 /** _search's points: every k-th free point (k = max(1, len // 16384)), each (x, y) of its quarter size place and of
  * the start's moved place, rounded half to even (the first two clipped to the quarter frame). */
-export const pointsOf = (ys: number[], xs: number[], s: Matrix) => {
+export const pointsOf = (ys: Uint16Array, xs: Uint16Array, s: Matrix) => {
   const k = Math.max(1, Math.floor(ys.length / 16384))
-  const pts: number[] = []
+  const pts = new Int32Array(4 * Math.ceil(ys.length / k))
+  let at = 0
   for (let i = 0; i < ys.length; i += k) {
     const x = 2 * xs[i]! + 0.5, y = 2 * ys[i]! + 0.5
     const d = s[6]! * x + s[7]! * y + s[8]!
     const sx = (s[0]! * x + s[1]! * y + s[2]!) / d, sy = (s[3]! * x + s[4]! * y + s[5]!) / d
-    pts.push(Math.min(Math.max(roundEven((x - 1.5) / 4), 0), 479), Math.min(Math.max(roundEven((y - 1.5) / 4), 0), 269), roundEven((sx - 1.5) / 4), roundEven((sy - 1.5) / 4))
+    // The quarter-grid centre of an integer p is p / 2 - 1 / 4.
+    pts[at++] = xs[i]! >> 1
+    pts[at++] = ys[i]! >> 1
+    pts[at++] = roundEven((sx - 1.5) / 4)
+    pts[at++] = roundEven((sy - 1.5) / 4)
   }
   return pts
 }
@@ -419,14 +429,21 @@ export const bestOf = (c: Float32Array, n: number) => {
   return best
 }
 
-const spread = (v: number[]) => {
-  const m = v.reduce((a, b) => a + b, 0) / v.length
-  return Math.sqrt(v.reduce((a, b) => a + (b - m) * (b - m), 0) / (v.length - 1))
+const spread = (v: ArrayLike<number>) => {
+  let sum = 0
+  for (let i = 0; i < v.length; i++) sum += v[i]!
+  const mean = sum / v.length
+  let square = 0
+  for (let i = 0; i < v.length; i++) {
+    const d = v[i]! - mean
+    square += d * d
+  }
+  return Math.sqrt(square / (v.length - 1))
 }
 
 /** Sort axis and first key of each later third for splitFree. The points must be in
  * raster order, so ties in any column are already ordered by row. */
-export const searchCuts = (ys: number[], xs: number[]) => {
+export const searchCuts = (ys: Uint16Array, xs: Uint16Array) => {
   const n = ys.length
   if (n < 3 || n !== xs.length) throw new RangeError('Expected three nonempty search parts.')
   const first = Math.ceil(n / 3), second = Math.ceil(2 * n / 3)
@@ -435,7 +452,7 @@ export const searchCuts = (ys: number[], xs: number[]) => {
     return new Int32Array([0, key(first), key(second), 0])
   }
   const ranks = new Uint32Array(PW + 1)
-  for (const x of xs) ranks[x + 1]!++
+  for (let i = 0; i < n; i++) ranks[xs[i]! + 1]!++
   for (let x = 1; x < PW; x++) ranks[x]! += ranks[x - 1]!
   const cuts = new Int32Array([1, -1, -1, 0])
   for (let i = 0; i < n; i++) {

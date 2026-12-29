@@ -15444,3 +15444,27 @@ Chrome 158, the counts fell from 172 to 88 and the maximum rose from
 2.03 to 3.28 ms. All 733 output readings agreed within each pair.
 The numbers cover one shot with an unusually wide search. They
 do not predict the speed of a typical pan.
+
+## Packing the point list for a displacement search, 30 December 2026
+
+Count the selected bits before allocating either coordinate list. The
+largest x and y are 959 and 539. Store both in one 16-bit array and
+write the sampled coordinates directly to the signed 32-bit upload.
+On the original picture the quarter-size position always rounds to
+the source index shifted right by one. On the moved picture use the
+same nearest-even rounding as the noise sampler. The ordered sum of
+squared deviations still determines the axis. An integer comparison
+of the variances changes that choice on a 46 by 46 square missing
+the first point, even though both histograms are identical.
+
+The 20 masks captured from sg02-1324 contain 556505 selected points.
+For the two coordinate arrays, the four signed words of each sample
+and each pair of cuts, all 3105242 values matched. With those inputs
+fixed, the median time for this CPU work alone on M6 fell from 22.4
+to 5.6 ms in Chromium 151 and from 35 to 5 ms in WebKit 26.5. All
+32 paired repetitions on each engine finished sooner. Unchanged
+controls took 22.1 and 35 ms. On a Ryzen AI 9 HX 370 with Node 26,
+the two orders gave 84.6 to 25.5 and 71.7 to 24.6 ms of thread CPU
+time. Unchanged builds differed by about 15% there. On six full
+instrumented M6 runs the masks and all 733 output readings agreed.
+The two measured pairs alone do not establish an overall speedup.

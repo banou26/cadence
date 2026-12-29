@@ -2177,8 +2177,11 @@ use 40 ms of estimated work per submission, with at least one row.
 
 After excluding points explained by the identity or any earlier track, keep a search
 point only when its region weight is strictly above 0.5. Read back 30 words of 32 bits
-per row, lowest bit first. Visit the selected points in raster order before counting
-them, sampling every k-th point and breaking ties in the three parts.
+per row, lowest bit first. Count set bits before expanding the selected
+coordinates into two 16-bit arrays in raster order. Sample every k-th
+point directly into the signed 32-bit upload. For an integer coordinate
+p, the original quarter-grid centre is p / 2 - 0.25 and rounds to the
+integer part of p / 2. Round projected coordinates to nearest, ties to even.
 Choose the wider axis by the sample standard deviation of every free point,
 with y first on ties. Use the first key of each later third after sorting by
 that axis in raster tie order. For n points the zero-based ranks are

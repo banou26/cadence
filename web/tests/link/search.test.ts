@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vite-plus/test'
 
 import { storage } from '../../src/device.ts'
+import { roundEven } from '../../src/host.ts'
 import { cardOn } from '../../src/link/card.ts'
 import { dfWords, lossInvs, updateOf } from '../../src/link/measure.ts'
-import { bandRows, bestOf, costAfter, freePoints, partsOf, pointsOf, reachOf, roundEven, searchCuts, tooFew, tracksOn } from '../../src/link/tracks.ts'
+import { bandRows, bestOf, costAfter, freePoints, partsOf, pointsOf, reachOf, searchCuts, tooFew, tracksOn } from '../../src/link/tracks.ts'
 import { recorder, watch } from '../render/recorder.ts'
 
 // (wire2, T3: the review of eb93f31) the host's rules of the tracks' card (src/link/tracks.ts `_search`, src/link/
@@ -144,8 +145,12 @@ it('visits every set bit in raster order, including bit 31 and both ends of ever
     ys.push(y)
     xs.push(x)
   }
-  expect(freePoints(mask)).toEqual({ ys, xs })
-  expect(freePoints(mask.fill(0))).toEqual({ ys: [], xs: [] })
+  const points = freePoints(mask)
+  expect(points.ys).toEqual(Uint16Array.from(ys))
+  expect(points.xs).toEqual(Uint16Array.from(xs))
+  expect(points.ys.buffer).toBe(points.xs.buffer)
+  expect(points.ys.buffer.byteLength).toBe(4 * ys.length)
+  expect(freePoints(mask.fill(0))).toEqual({ ys: new Uint16Array(), xs: new Uint16Array() })
   expect(() => freePoints(mask.subarray(1))).toThrow(RangeError)
 })
 
@@ -157,7 +162,7 @@ it('uses the first key of each later third, preserving raster ties on both axes'
       xs.push(x)
     }
     for (let drop = 0; drop < 3 && ys.length >= 3; drop++) {
-      const [byX, first, second] = searchCuts(ys, xs)
+      const [byX, first, second] = searchCuts(Uint16Array.from(ys), Uint16Array.from(xs))
       if (cols === rows && !drop) expect(byX).toBe(0)
       const parts = partsOf(ys, xs)
       for (const [part, indices] of parts.entries()) for (const i of indices) {
@@ -168,6 +173,14 @@ it('uses the first key of each later third, preserving raster ties on both axes'
       xs.shift()
     }
   }
+})
+
+it('retains raster-order rounding when the two axes have equal integer variance', () => {
+  // Removing the origin from a 46 by 46 square leaves identical histograms.
+  // The ordered sum of squared deviations is slightly greater for x.
+  const xs = Uint16Array.from({ length: 2115 }, (_, i) => (i + 1) % 46)
+  const ys = Uint16Array.from({ length: 2115 }, (_, i) => Math.floor((i + 1) / 46))
+  expect(Array.from(searchCuts(ys, xs))).toEqual([1, 15 * 540 + 16, 30 * 540 + 31, 0])
 })
 
 describe('_search on the host', () => {
@@ -184,16 +197,33 @@ describe('_search on the host', () => {
   })
   it('its points: every len // 16384-th, floor not ceil; rounded half to even', () => {
     const n = 2 * 16384 + 1
-    const ys = Array.from({ length: n }, (_, i) => i % 540), xs = Array.from({ length: n }, (_, i) => i % 960)
+    const ys = Uint16Array.from({ length: n }, (_, i) => i % 540), xs = Uint16Array.from({ length: n }, (_, i) => i % 960)
     expect(pointsOf(ys, xs, [1, 0, 0, 0, 1, 0, 0, 0, 1]).length / 4).toBe(16385)
     // free point (x 1, y 0): (2 x + 0.5 - 1.5) / 4 = 0.25 and -0.25; a start moved by 1 px: (3.5 - 1.5) / 4 = 0.5 rounds
     // to 0, by 3 px: 1, by 5 px: 1.5 rounds to 2
-    const at = (s: number[]) => pointsOf([0], [1], s).map((v) => v + 0)
+    const at = (s: number[]) => Array.from(pointsOf(Uint16Array.of(0), Uint16Array.of(1), s))
     expect(at([1, 0, 1, 0, 1, 0, 0, 0, 1])).toEqual([0, 0, 0, 0])
     expect(at([1, 0, 3, 0, 1, 0, 0, 0, 1])).toEqual([0, 0, 1, 0])
     expect(at([1, 0, 5, 0, 1, 0, 0, 0, 1])).toEqual([0, 0, 2, 0])
     expect([roundEven(0.5), roundEven(1.5), roundEven(2.5), roundEven(-0.5), roundEven(-1.5)]).toEqual([0, 2, 2, -0, -2])
   })
+  it('packs a full mask in raster order and writes the rounded coordinates directly as signed words', () => {
+    const { ys, xs } = freePoints(new Uint32Array(30 * 540).fill(0xffffffff))
+    expect(ys.length).toBe(960 * 540)
+    expect([ys[959], xs[959], ys[960], xs[960], ys.at(-1), xs.at(-1)]).toEqual([0, 959, 1, 0, 539, 959])
+    const pts = pointsOf(ys, xs, [1, 0, -5, 0, 1, 9, 0, 0, 1])
+    const stride = Math.floor(ys.length / 16384)
+    expect(pts).toBeInstanceOf(Int32Array)
+    expect(pts.length).toBe(4 * Math.ceil(ys.length / stride))
+    for (let i = 0; i < pts.length / 4; i++) {
+      const p = i * stride, x = p % 960, y = Math.floor(p / 960)
+      if (pts[4 * i] !== Math.round(x / 2 - 0.25) || pts[4 * i + 1] !== Math.round(y / 2 - 0.25) ||
+        pts[4 * i + 2] !== roundEven(x / 2 - 1.5) || pts[4 * i + 3] !== roundEven(y / 2 + 2)) {
+        throw new Error(`Wrong sample at ${i} of ${ys.length}`)
+      }
+    }
+  })
+
   it('its parts: by y when y spreads at least as far as x, in thirds, the first ones longer', () => {
     // y and x spread alike: by y
     const ys = [3, 1, 2, 0], xs = [0, 1, 2, 3]

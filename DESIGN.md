@@ -2268,6 +2268,12 @@ and the side data in one contiguous table. Share an offset only for the identica
 position object within that plan. The metadata ends after the last reading unless
 the plan also carries a graphic.
 
+For each border comparison, keep the two blurred strips in rows of
+their actual width. Address each at y times the width plus x in the
+original image coordinates. All rows begin at the same x, so they
+are consecutive even on the right edge. Keep full rows for the
+intermediate blur and the original two filter passes.
+
 The live border check may omit a displacement search when the piece's mismatch
 is already below the noise limit by more than 0.001 code. Keep this margin for
 rounding the mismatch to three decimal places. Recheck both the raw threshold

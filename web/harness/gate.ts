@@ -766,6 +766,7 @@ export const seamPatterns = async (power: Power, source: 'reference' | 'tab') =>
     const frame = source === 'tab' ? new Uint8Array(W * H * 4) : new Uint16Array(W * H * 4)
     const pair = { n: 0, m: 1, side: 0 as const }
     const fits = []
+    let packed: number[] = []
     for (const scene of scenes) {
       for (const [m, pic] of pictures(scene).entries()) {
         for (let y = 0; y < HEIGHT; y++) for (let x = 0; x < WIDTH; x++) {
@@ -782,6 +783,10 @@ export const seamPatterns = async (power: Power, source: 'reference' | 'tab') =>
       const run = async (encode: typeof draw, shorten = false) => {
         const enc = device.createCommandEncoder()
         enc.clearBuffer(results)
+        if (!packed.length) {
+          enc.clearBuffer(e.sides.n)
+          enc.clearBuffer(e.sides.moved)
+        }
         const pass = enc.beginComputePass()
         if (shorten) {
           const dispatch = pass.dispatchWorkgroups.bind(pass)
@@ -793,6 +798,12 @@ export const seamPatterns = async (power: Power, source: 'reference' | 'tab') =>
         pass.end()
         device.queue.writeBuffer(params, 0, words)
         device.queue.submit([enc.finish()])
+        if (!packed.length) {
+          // The middle of the first frame row is outside both left strips.
+          // At compact stride it holds a sample of each bright crop.
+          const sample = async (b: GPUBuffer) => new Float32Array(await read(device, b, 16, W / 2 * 16))[0]!
+          packed = [await sample(e.sides.n), await sample(e.sides.moved)]
+        }
         return new Float32Array((await wordsOf(device, results, BAND_WORDS)).buffer)
       }
       const values = await run(draw), compact = await run(live)
@@ -802,7 +813,7 @@ export const seamPatterns = async (power: Power, source: 'reference' | 'tab') =>
       const short = scene === scenes[0] ? Array.from(await run(live, true)) : undefined
       fits.push({ ...piece, cover: values[6]!, full: Array.from(values), live: Array.from(compact), short })
     }
-    return { fits, uncaptured: [...g.uncaptured] }
+    return { fits, packed, uncaptured: [...g.uncaptured] }
   } finally {
     params.destroy()
     results.destroy()

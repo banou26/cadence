@@ -233,6 +233,8 @@ it.for(POWERS)('known shifts at the seam on %s', { timeout: 300_000 }, async (po
     const r = await page.evaluate(([p, s]) => window.gate.seamPatterns(p, s), [power, source] as const)
     expect(r.uncaptured).toEqual([])
     expect(r.fits.length).toBe(scenes.length)
+    expect(r.packed).toHaveLength(2)
+    for (const pixel of r.packed) expect(pixel).toBeGreaterThan(0)
     let omitted = 0, measured = 0
     for (const [i, got] of r.fits.entries()) {
       const expected = fit(scenes[i]!, source === 'tab')

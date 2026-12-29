@@ -22,6 +22,18 @@ fn lumaAt(x: i32, y: i32) -> f32 {
   return ((value.r + value.g + value.b) / 3.0) * 255.0;
 }
 
+// Keep absolute x. Rows start at the same column, so adjacent strips
+// meet without overlapping. The leading gap still fits in a full picture.
+fn ownIndex(x: u32, y: u32) -> u32 {
+  let s = seam.which.z;
+  let pitch = select(16u, 17u, SEAM_RADIUS == 9);
+  return y * select(pitch, W, s >= 2u) + x;
+}
+
+fn neighbourIndex(x: u32, y: u32) -> u32 {
+  return y * seam.box.z + x;
+}
+
 @compute @workgroup_size(16, 16)
 fn seamAcross(@builtin(global_invocation_id) g: vec3u) {
   let a = seam.box;
@@ -46,8 +58,8 @@ fn seamDown(@builtin(global_invocation_id) g: vec3u) {
   for (var k = -SEAM_RADIUS; k <= SEAM_RADIUS; k++) {
     sum += dst[u32(cy(i32(y) + k)) * W + x].xyz * seam.kernel[abs(k)].xyz;
   }
-  if (seam.which.x == 0u) { sideN[y * W + x] = vec4f(sum, 0.0); }
-  else { moved[y * W + x] = vec4f(sum, 0.0); }
+  if (seam.which.x == 0u) { sideN[ownIndex(x, y)] = vec4f(sum, 0.0); }
+  else { moved[neighbourIndex(x, y)] = vec4f(sum, 0.0); }
 }
 
 fn seamPoint(piece: u32, index: u32) -> vec2i {
@@ -75,8 +87,8 @@ fn seamSample(p: vec2i, shift: vec2f, level: u32) -> vec2f {
   let xy = vec2u(at);
   let other = min(xy + 1u, vec2u(last));
   let t = at - vec2f(xy);
-  let top = mix(moved[xy.y * W + xy.x][level], moved[xy.y * W + other.x][level], t.x);
-  let bottom = mix(moved[other.y * W + xy.x][level], moved[other.y * W + other.x][level], t.x);
+  let top = mix(moved[neighbourIndex(xy.x, xy.y)][level], moved[neighbourIndex(other.x, xy.y)][level], t.x);
+  let bottom = mix(moved[neighbourIndex(xy.x, other.y)][level], moved[neighbourIndex(other.x, other.y)][level], t.x);
   return vec2f(mix(top, bottom, t.y), 1.0);
 }
 
@@ -105,14 +117,14 @@ fn seamMismatch(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_i
   for (var j = 0u; j < 4u; j++) {
     let p = seamPoint(group.x, j * 256u + l);
     let read = seamSample(p, vec2f(0.0), 0u);
-    residual[j] = read.x - sideN[u32(p.y) * W + u32(p.x)].x;
+    residual[j] = read.x - sideN[ownIndex(u32(p.x), u32(p.y))].x;
     w[j] = read.y;
   }
   let total = seamSum(l, vec4f(dot(w, residual), dot(w, vec4f(1.0)), 0.0, 0.0));
   let count = max(total.y, 1.0);
   let diff = abs(residual - total.x / count);
   let miss = seamSum(l, vec4f(dot(w, diff), 0.0, 0.0, 0.0)).x / count;
-  // The blurs no longer need dst. Invalidate old score stamps even for a repeated pair.
+  // Invalidate old score stamps even for a repeated pair.
   if (SEAM_RADIUS == 9 && l < SHIFTS) { dst[group.x * SHIFTS + l] = vec4f(0.0); }
   if (l == 0u) {
     let k = seam.which.w + group.x;
@@ -146,7 +158,7 @@ fn seamSearch(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_ind
   for (var j = 0u; j < 4u; j++) {
     let p = seamPoint(group.x, j * 256u + l);
     let read = seamSample(p, d, 2u);
-    let r = read.x - sideN[u32(p.y) * W + u32(p.x)].z;
+    let r = read.x - sideN[ownIndex(u32(p.x), u32(p.y))].z;
     v += read.y * vec3f(r * r, r, 1.0);
   }
   let total = seamSum(l, vec4f(v, 0.0));
@@ -184,8 +196,8 @@ fn seamBest(piece: u32, l: u32, stamp: f32) -> vec4f {
 fn seamGradient(p: vec2i, level: u32) -> vec2f {
   let x = u32(p.x);
   let y = u32(p.y);
-  let gx = sideN[y * W + u32(cx(p.x + 1))][level] - sideN[y * W + u32(cx(p.x - 1))][level];
-  let gy = sideN[u32(cy(p.y + 1)) * W + x][level] - sideN[u32(cy(p.y - 1)) * W + x][level];
+  let gx = sideN[ownIndex(u32(cx(p.x + 1)), y)][level] - sideN[ownIndex(u32(cx(p.x - 1)), y)][level];
+  let gy = sideN[ownIndex(x, u32(cy(p.y + 1)))][level] - sideN[ownIndex(x, u32(cy(p.y - 1)))][level];
   return vec2f(gx, gy) * 0.5;
 }
 
@@ -232,7 +244,7 @@ fn seamRefine(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_ind
     for (var j = 0u; j < 4u; j++) {
       let p = seamPoint(group.x, j * 256u + l);
       let read = seamSample(p, d, level);
-      let r = read.x - sideN[u32(p.y) * W + u32(p.x)][level];
+      let r = read.x - sideN[ownIndex(u32(p.x), u32(p.y))][level];
       v[j] = vec4f(seamGradient(p, level), r, read.y);
       sum += v[j] * read.y;
     }

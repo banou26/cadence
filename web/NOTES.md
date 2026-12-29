@@ -14181,3 +14181,20 @@ region after dense ones. For full precision inputs, across three motions
 and three nonzero densities in 29 alternating pairs each, 242 of 261
 paired GPU readings improved. The median across the nine workloads was
 0.721 to 0.459 ms. The wait for both results did not improve consistently.
+
+## Compact border strips, 29 December 2026
+
+Store each blurred band at its own pitch, retaining absolute x and y.
+On the Radeon 890M in Chromium 158 a full left edge search of 169 shifts
+fell from 1.861 to 0.341 ms, faster in all 24 pairs. A left edge below
+the noise threshold saved 20%. The full top edge went from 0.537 to
+0.544 ms. Subtracting the first column at every lookup had cost more
+on that case. The four paired medians on the M6 in Chromium 151 and
+159 were within one timestamp tick after five repetitions.
+
+The alternative that shared luma between both axes changed low bits
+on Metal. Forcing fused multiply-add passed the nine left-edge patterns
+but failed the shorter filter. Keep the two passes. Full comparison
+in both Chromiums and on the Radeon checked 5805568 values per colour
+path across all sides, both radii, three transforms and an incomplete
+search. Replacing all weights by the centre weight failed the control.

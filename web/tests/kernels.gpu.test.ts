@@ -112,6 +112,7 @@ const PLANTS: Record<string, { kernel: Kernel } & Plant> = {
   // the tracks' sums, unpinned, against their own words with the terms made in the list's order
   'measure-perspective': { kernel: 'measure', file: 'measure.wgsl', from: 'if (d == 1.0 && abs(x)', to: 'if (d == d && abs(x)' },
   'measure-tail': { kernel: 'measure', file: 'measure.wgsl', from: '(head[2] + BLOCK - 1u) / BLOCK', to: 'head[2] / BLOCK' },
+  'measure-last-block': { kernel: 'measure', file: 'measure.wgsl', from: 'let blocks = min(128u,', to: 'let blocks = min(127u,' },
   'measure-centre': { kernel: 'measure', file: 'measure.wgsl', from: 'dfMul(xy, cy)', to: 'dfMul(yx, cy)' },
   'measure-short': { kernel: 'measure', file: 'measure.wgsl', from: 'let down = (count + across - 1u) / across;', to: 'let down = count / across;' },
   // (pin1, step 5) pairs.wgsl, identity.wgsl and interval.wgsl, and the twins in arithmetic.wgsl
@@ -198,6 +199,7 @@ onBoth('the pinned kernels\' words', (power) => {
     if (kernel === 'measure') {
       expect(r.stages['projective similarity state']).toMatchObject({ words: 20, apart: 0 })
       expect(r.stages['full translation job']).toMatchObject({ words: 20, apart: 0 })
+      expect(r.stages['last similarity state']).toMatchObject({ words: 20, apart: 0 })
     }
     if (kernel === 'pairs') {
       expect(r.stages['matches before pruning']).toMatchObject({ words: 960 * 540, apart: 0 })

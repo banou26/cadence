@@ -732,7 +732,12 @@ const measureWords = async (g: Gpu, plant?: Plant) => {
   const [prefix, place] = cut(before, 'fn placeOf(')
   if (place.split('quotientOf(').length !== 3) throw new Error('Expected two coordinate divisions in measure.wgsl')
   const plain = prefix + place.replaceAll('quotientOf(', 'div(') + open + term + add.slice(add.indexOf('\n') + 1)
-  const general = code.replace('m = mul3(aboutCentre(d), m);', `
+  const [start, counted] = cut(code, '    let blocks = ')
+  const fixed = start + `    for (var b = 0u; b < 128u; b++) {
+      s = dfAdd(s, DF(partial[(j * 128u + b) * 20u + li], 0.0));
+    }
+` + cut(counted, '    total[li] = s;')[1]
+  const general = fixed.replace('m = mul3(aboutCentre(d), m);', `
   var cm: array<DF, 9>;
   var ci: array<DF, 9>;
   for (var i = 0u; i < 9u; i++) {
@@ -740,7 +745,7 @@ const measureWords = async (g: Gpu, plant?: Plant) => {
     ci[i] = constant(18u, i);
   }
   m = mul3(mul3(mul3(cm, d), ci), m);`)
-  if (general === code) throw new Error('Missing matrix update in measure.wgsl')
+  if (general === fixed) throw new Error('Missing matrix update in measure.wgsl')
   const steps = [await pipeline(device, 'measure update', code, {}, 'step'), await pipeline(device, 'measure general update', general, {}, 'step')]
   const pipes = [await pipeline(device, 'kernel words measure', code, {}, 'sums'), await pipeline(device, 'kernel words measure plain', plain, {}, 'sums')] as const
   const w = 960, h = 540, n = w * h
@@ -757,6 +762,7 @@ const measureWords = async (g: Gpu, plant?: Plant) => {
     none: [],
     projective: all.filter((p) => p % 7 === 0),
     full: all.slice(0, 131071),
+    last: all.slice(0, 131072),
   }
   const made: GPUBuffer[] = []
   const keep = (b: GPUBuffer) => { made.push(b); return b }
@@ -765,7 +771,6 @@ const measureWords = async (g: Gpu, plant?: Plant) => {
     const a = keep(storage(device, la)), b = keep(storage(device, lb))
     const weights = keep(storage(device, Float32Array.from({ length: 240 * 135 }, () => next() % 5 === 0 ? 0 : f32((next() % 1000) / 1000))))
     const part = keep(uniform(device, new Uint32Array(4))), loss = keep(uniform(device, Float32Array.of(120, 0, 0, 0)))
-    const allBlocks = keep(storage(device, Uint32Array.of(0, 1, 131072, 0)))
     const c = [w / 2, 0, (w - 1) / 2, 0, w / 2, (h - 1) / 2, 0, 0, 1]
     const constants = keep(storage(device, Float32Array.of(...matrixWords(c), ...matrixWords(inverse(c)), ...dfWords(1e-6), ...dfWords(1e-12), w / 2)))
     for (const [name, list] of Object.entries(lists)) {
@@ -786,12 +791,17 @@ const measureWords = async (g: Gpu, plant?: Plant) => {
         if (want.some((v) => v !== 0) !== list.length > 0) throw new Error(`${name}: the plain sums are not those of ${list.length} points`)
         const label = `${name} ${model ? 'similarity' : 'translation'}`
         compare(out, label, await readAll(device, sums[0]!, 128 * 20 * 4), want)
+        if (name === 'last') {
+          want.fill(0, 0, 127 * 20)
+          if (!want.some((v) => v !== 0)) throw new Error('Empty last block')
+          for (const sum of sums) device.queue.writeBuffer(sum, 0, want)
+        }
         const state = matrixWords(m, new Float32Array(20))
         state[18] = 0.001
         const states = steps.map(() => keep(storage(device, state)))
         const updated = steps.map(() => keep(storage(device, new Uint8Array(job.buffer))))
         run(device, steps.map((pipe, i): Dispatch => [pipe, [u, undefined, undefined, undefined, undefined, undefined,
-          sums[i], i ? allBlocks : head, undefined, undefined, updated[i], states[i], constants, loss], 1]))
+          sums[i], i ? undefined : head, undefined, undefined, updated[i], states[i], constants, loss], 1]))
         for (const [tag, buffers] of [['state', states], ['job', updated]] as const) {
           compare(out, `${label} ${tag}`, await readAll(device, buffers[0]!, 80), new Uint32Array(await readAll(device, buffers[1]!, 80)))
         }

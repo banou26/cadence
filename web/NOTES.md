@@ -14711,3 +14711,29 @@ Retaining every snapshot of the eight longest attempts together
 used a median 324640 bytes of heap after collection compared with
 33543040 before. This isolates the histories of 4734 updates.
 Ordinary playback can release them much sooner.
+
+## CPU motion fitting and sampling, 29 December 2026
+
+In a host replay of 48 shots, 4827 drawings, the solver took
+27.3% of the sampled estimation time. Store the three possible
+coefficients of each equation with their indices and four right
+sides. Keep the active band of a pivot contiguous with its four
+answers. The median band was 33 doubles. Blocking the inner loop
+again at 4, 8 or 16 columns did not consistently help. Factor the
+fixed screen-corner projection once and apply it in the same order
+to each new right side. Evaluate only the interval containing the
+missing knot. Find that interval once when sampling a whole curve.
+
+In 19 alternating pairs with recorded device answers on the laptop,
+the complete host replay saved a median 13.0% CPU time (108.9 ms
+across 48 shots, 15 wins) and 15.2% elapsed (16 wins). Identical
+controls were 0.54% and 2.48% slower. Across 122 solves the number
+of typed arrays fell from 15628 to 610. The largest allocation total
+in one solve grew from 172344 to 769648 bytes of typed arrays,
+which now also store data previously held in ordinary arrays.
+
+All 16724 recorded checks and 605892 comparisons of doubles agreed.
+The stress set included 1707 banded systems, 54135 omitted knots
+and 24532 samples. Reusing the dense solve's output as a working
+array could change the sign of a NaN on a singular case. The dense
+solve keeps its separate result.

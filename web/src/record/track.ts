@@ -153,6 +153,43 @@ const edge = (h0: number, h1: number, m0: number, m1: number) => {
   return d
 }
 
+const interior = (h0: number, h1: number, m0: number, m1: number) => {
+  if (sign(m1) !== sign(m0) || m1 === 0 || m0 === 0) return 0
+  const w1 = 2 * h1 + h0, w2 = h1 + 2 * h0
+  return 1.0 / ((w1 / m0 + w2 / m1) / (w1 + w2))
+}
+
+// PPoly adds the terms in ascending order. Horner evaluation changes the last bits.
+const cubic = (a: number, b: number, c: number, d: number, s: number) => {
+  let res = 0.0 + d * 1.0, z = s
+  res = res + c * z
+  z = z * s
+  res = res + b * z
+  z = z * s
+  return res + a * z
+}
+
+/** Largest coordinate error at an interior knot if that knot is omitted.
+ * Only the cubic bridging the gap is evaluated, with PCHIP's one-sided end slopes. */
+export const knotError = (x: number[], points: number[][], i: number) => {
+  const before = points[i - 2], left = points[i - 1]!, right = points[i + 1]!, after = points[i + 2]
+  const h = x[i + 1]! - x[i - 1]!, s = x[i]! - x[i - 1]!
+  const hl = before ? x[i - 1]! - x[i - 2]! : 0
+  const hr = after ? x[i + 2]! - x[i + 1]! : 0
+  let error = 0
+  for (let j = 0; j < left.length; j++) {
+    const m = (right[j]! - left[j]!) / h
+    const ml = before ? (left[j]! - before[j]!) / hl : m
+    const mr = after ? (after[j]! - right[j]!) / hr : m
+    const a = before ? interior(hl, h, ml, m) : after ? edge(h, hr, m, mr) : m
+    const b = after ? interior(h, hr, m, mr) : before ? edge(h, hl, m, ml) : m
+    const t = (a + b - 2 * m) / h
+    const predicted = cubic(t / h, (m - a) / h - t, a, left[j]!, s)
+    error = Math.max(error, Math.abs(predicted - points[i]![j]!))
+  }
+  return error
+}
+
 /** scipy's PchipInterpolator of one coordinate: PPoly's four coefficients of every interval, c[k][i]. */
 export const pchip = (x: number[], y: number[]): number[][] => {
   const n = x.length
@@ -165,9 +202,7 @@ export const pchip = (x: number[], y: number[]): number[][] => {
   if (n === 2) d[0] = d[1] = m[0]!
   else {
     for (let i = 1; i < n - 1; i++) {
-      const condition = sign(m[i]!) !== sign(m[i - 1]!) || m[i] === 0 || m[i - 1] === 0
-      const w1 = 2 * h[i]! + h[i - 1]!, w2 = h[i]! + 2 * h[i - 1]!
-      d[i] = condition ? 0 : 1.0 / ((w1 / m[i - 1]! + w2 / m[i]!) / (w1 + w2))
+      d[i] = interior(h[i - 1]!, h[i]!, m[i - 1]!, m[i]!)
     }
     d[0] = edge(h[0]!, h[1]!, m[0]!, m[1]!)
     d[n - 1] = edge(h[n - 2]!, h[n - 3]!, m[n - 2]!, m[n - 3]!)
@@ -185,25 +220,17 @@ export const pchip = (x: number[], y: number[]): number[][] => {
 
 // the interval PPoly evaluates at: x[i] <= at < x[i + 1], the last one closed
 const interval = (x: number[], at: number) => {
-  let i = x.length - 2
-  while (i > 0 && at < x[i]!) i--
+  let i = 0, end = x.length - 1
+  while (i + 1 < end) {
+    const mid = (i + end) >> 1
+    if (at < x[mid]!) end = mid
+    else i = mid
+  }
   return i
 }
 
-// _ppoly.evaluate: c3 + c2 s + c1 (s s) + c0 ((s s) s), summed in that order
-const value = (c: number[][], x: number[], at: number) => {
-  const i = interval(x, at), s = at - x[i]!
-  let res = 0.0 + c[3]![i]! * 1.0, z = s
-  res = res + c[2]![i]! * z
-  z = z * s
-  res = res + c[1]![i]! * z
-  z = z * s
-  return res + c[0]![i]! * z
-}
-
 // the derivative's PPoly: 3 c0, 2 c1, c2
-const slope = (c: number[][], x: number[], at: number) => {
-  const i = interval(x, at), s = at - x[i]!
+const slope = (c: number[][], i: number, s: number) => {
   let res = 0.0 + c[2]![i]! * 1.0, z = s
   res = res + (2 * c[1]![i]!) * z
   z = z * s
@@ -229,7 +256,8 @@ export const sample = (track: Track, t: number, curve: Curve = curveOf(track)): 
   if (times.length === 1) return [...values[0]!]
   const inside = Math.min(Math.max(t, times[0]!), times[times.length - 1]!)
   const reach = Math.min(Math.max(t, -0.5), track.frames - 0.5) - inside
-  const at = cs.map((c) => value(c, times, inside) + reach * slope(c, times, inside))
+  const i = interval(times, inside), s = inside - times[i]!
+  const at = cs.map((c) => cubic(c[0]![i]!, c[1]![i]!, c[2]![i]!, c[3]![i]!, s) + reach * slope(c, i, s))
   if (plain) return [1, 0, at[0]!, 0, 1, at[1]!, 0, 0, 1]
   const c = corners(track.size)
   return fromCorners([[at[0]!, at[1]!], [at[2]!, at[3]!], [at[4]!, at[5]!], [at[6]!, at[7]!]], c)

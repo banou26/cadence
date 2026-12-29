@@ -165,11 +165,16 @@ export const polyfit = (x: number[], ys: number[][], deg: number): number[][] =>
     if (deg === 2) return [xi * xi, xi, 1]
     return Array.from({ length: order }, (_, j) => power(xi, deg - j))
   })
-  const scale = Array.from({ length: order }, (_, j) => Math.sqrt(r.reduce((s, row) => s + row[j]! * row[j]!, 0)))
+  const scale: number[] = []
+  for (let j = 0; j < order; j++) {
+    let sum = 0
+    for (const row of r) sum += row[j]! * row[j]!
+    scale.push(Math.sqrt(sum))
+  }
   for (const row of r) for (let j = 0; j < order; j++) row[j] = row[j]! / scale[j]!
   const n = x.length, cols = ys[0]!.length
   const qt = ys.map((y) => [...y])
-  const v = new Float64Array(n)
+  const v: number[] = []
   for (let k = 0; k < order; k++) {
     let norm = 0
     for (let i = k; i < n; i++) norm += r[i]![k]! * r[i]![k]!
@@ -193,15 +198,20 @@ export const polyfit = (x: number[], ys: number[][], deg: number): number[][] =>
       for (let i = k; i < n; i++) qt[i]![c] = qt[i]![c]! - (2 * s / vv) * v[i]!
     }
   }
-  const coef = qt.slice(0, order)
-  for (let c = 0; c < cols; c++) {
-    for (let j = order - 1; j >= 0; j--) {
-      let s = qt[j]![c]!
-      for (let k = j + 1; k < order; k++) s -= r[j]![k]! * coef[k]![c]!
-      coef[j]![c] = s / r[j]![j]!
+  qt.length = order
+  for (let j = order - 1; j >= 0; j--) {
+    const row = qt[j]!
+    for (let k = j + 1; k < order; k++) {
+      const x = r[j]![k]!, later = qt[k]!
+      for (let c = 0; c < cols; c++) row[c]! -= x * later[c]!
     }
+    for (let c = 0; c < cols; c++) row[c]! /= r[j]![j]!
   }
-  return coef.map((row, j) => row.map((v) => v / scale[j]!))
+  for (let j = 0; j < order; j++) {
+    const row = qt[j]!
+    for (let c = 0; c < cols; c++) row[c]! /= scale[j]!
+  }
+  return qt
 }
 
 type States = Pick<Map<number, State>, 'get'>

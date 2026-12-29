@@ -32,9 +32,23 @@ describe('the prediction at a missing knot', () => {
       const fits = vi.spyOn(track, 'pchip')
       try {
         expect(misses(t)).toBe(median(full))
-        expect(fits.mock.calls.every(([xs]) => xs.length <= 4)).toBe(true)
+        expect(fits).not.toHaveBeenCalled()
       } finally {
         fits.mockRestore()
+      }
+    }
+  })
+
+  it('evaluates only the gap on uneven knots with endpoint clipping and sign changes', () => {
+    const x = [0, 0.5, 3, 4, 5.5, 16.5, 17, 20]
+    const y = [0, -0, 1, 1, -3, 7, 7, 11].map((v, i) => [v, 2 ** (-i), i % 3 - 1, i * i / 11])
+    for (let n = 3; n <= x.length; n++) for (let k = 1; k < n - 1; k++) {
+      const kept = x.slice(0, n).filter((_, i) => i !== k)
+      const rows = y.slice(0, n).filter((_, i) => i !== k)
+      const full = y[k]!.map((v, j) => Math.abs(v - pchipAt(kept, rows.map((r) => r[j]!), x[k]!)))
+      expect(track.knotError(x.slice(0, n), y.slice(0, n), k)).toBe(Math.max(...full))
+      for (const [j, d] of full.entries()) {
+        expect(track.knotError(x.slice(0, n), y.slice(0, n).map((p) => [p[j]!]), k)).toBe(d)
       }
     }
   })
@@ -699,6 +713,38 @@ describe('the tracks\' host', () => {
     expect(sort).not.toHaveBeenCalled()
     expect(result).toEqual({ rows: 24, rotations: 16, x: [...Array(15).fill(0), -0] })
     expect(root).toHaveBeenCalledTimes(4)
+  })
+
+  it('allocates a fixed number of floating point buffers for a long band', () => {
+    const run = Array.from({ length: 97 }, (_, i) => i)
+    const terms = run.slice(1).filter((e) => e % 5).map((e) => ({ n: 0, e, m: T(e, -e), w: 1 }))
+    const guess = run.map((n) => n ? Array<number>(8).fill(0) : CORNERS.flat())
+    const original = globalThis.Float64Array
+    let allocations = 0
+    globalThis.Float64Array = new Proxy(original, {
+      construct(type, args) { allocations++; return Reflect.construct(type, args) },
+    })
+    try {
+      const result = banded(terms, run, guess)
+      expect(allocations).toBeLessThanOrEqual(4)
+      expect(result.x.slice(32, 40)).toEqual(Array(8).fill(0))
+      expect(result.x.slice(-8)).toEqual([96, -96, 2015, -96, 96, 983, 2015, 983])
+    } finally {
+      globalThis.Float64Array = original
+    }
+  })
+
+  it('reuses the corner factorization with independent right sides', () => {
+    const rows = CORNERS.flatMap(([x, y]) => [[x, -y, 1, 0], [y, x, 0, 1]])
+    const matrices = [S(1.005, -0.013, -44.3, 3.7), T(-0, 0), [1, 0, 3, -0.002, 1.01, 14, 0.00021, 0.00003, 1]]
+    const expected = matrices.map((m) => {
+      const [a, b, dx, dy] = leastSquares(rows, CORNERS.flatMap((p) => track.apply(m, p)))
+      return [a, -b!, dx, b, a, dy, 0, 0, 1]
+    })
+    using root = vi.spyOn(Math, 'sqrt')
+    const actual = matrices.map((m) => project(m, 'similarity'))
+    expect(root).not.toHaveBeenCalled()
+    expect(actual).toEqual(expected)
   })
 
   it('the banded least squares is the dense one on a made-up chain of runs with baselines up to 4', () => {

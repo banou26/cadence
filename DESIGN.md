@@ -2101,7 +2101,12 @@ Apply each Givens rotation to four right sides in the original order.
 Group rows by their first active column, preserving insertion order.
 When two terms have the same column, take the destination first.
 In forward elimination a row ends after the last band a rotation
-could have changed.
+could have changed. Store equations contiguously, with each pivot's
+four right sides beside its band. Reuse the QR factorization of the
+fixed screen corners for similarity projection. Apply each reflector
+to the new coordinates in order. In polynomial fits, update all
+coordinates of a row together and unscale only after the triangular
+solve finishes.
 Keep the full band and all intervening zeros during back substitution
 to preserve the sign of zero. Report row and rotation counts in the
 original four systems. In a 3 by 3 mean the nine interior samples use
@@ -2146,7 +2151,10 @@ offering a shot for immediate or deferred judgment. A shot outside either limit
 keeps its source timing and analysis continues with the next shot.
 
 For a missing knot the two nearest knots on each side determine both slopes of
-the cubic across the gap. At a track end keep the one-sided rule. Upper triangular
+the cubic across the gap. Evaluate only that interval in ascending
+powers. At a track end keep the one-sided rule. For ordinary sampling,
+find the interval once for all coordinates and slopes. At an interior
+knot choose the interval on its right. Upper triangular
 transforms with nonzero diagonal need only back substitution, in the same order
 as the general solver. Reuse the hold boundaries while the size, frame count and
 matrix entries are unchanged. At each output invert each sampled transform once

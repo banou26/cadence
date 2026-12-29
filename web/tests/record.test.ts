@@ -56,6 +56,25 @@ describe('track coordinates and holds', () => {
     }
   })
 
+  it('locates a sample interval once for the value and slope of every coordinate', () => {
+    const frames = 257
+    const matrices = Float64Array.from(Array.from({ length: frames }, (_, i) => [1, 0, i, 0, 1, -i, 0, 0, 1]).flat())
+    const t: Track = { frames, model: 'translation', support: 1, size: [1080, 1920], matrices }
+    const curve = curveOf(t)
+    let reads = 0
+    const times = new Proxy(curve.times, { get: (target, key, receiver) => {
+      if (key !== 'length') reads++
+      return Reflect.get(target, key, receiver)
+    } })
+    for (const at of [-2, 0, 0.25, 128, 255.5, 256, 257]) {
+      reads = 0
+      const m = sample(t, at, { ...curve, times })
+      const x = Math.max(-0.5, Math.min(256.5, at))
+      expect(m).toEqual([1, 0, x, 0, 1, x ? -x : 0, 0, 0, 1])
+      expect(reads).toBeLessThanOrEqual(12)
+    }
+  })
+
   it('solves the frames once until the size or a matrix changes, and never exposes cached holds', () => {
     const matrices = Float64Array.from([1, 0, 0, 0, 1, 0, 0, 0, 1, 1.000001, 0, 0, 0, 1, 0, 0, 0, 1])
     const t: Track = { model: 'similarity', frames: 2, size: [1080, 1920], support: 1, matrices }

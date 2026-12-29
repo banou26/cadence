@@ -49,6 +49,18 @@ describe('the host\'s numbers', () => {
     // numpy.polyfit([0, 1, 2, 3], [0, 1, 4, 9.5], 2)
     ;[1.125000000000001, -0.22500000000000475, 0.025000000000003655].forEach((v, i) => expect(Math.abs(four[i]![0]! - v)).toBeLessThan(1e-12))
   })
+  it('fits all eight coordinates in place on private rows, scaling only after the solve', () => {
+    const times = [1, 2, 5, 7, 13, 22]
+    const rows = times.map((t) => Array.from({ length: 8 }, (_, j) => ((t * 71 + j * 19) % 47 - 21) / 7))
+    const expected = rows[0]!.map((_, c) => polyfit(times, rows.map((r) => [r[c]!]), 2))
+    const before = rows.map((r) => [...r])
+    using allocation = vi.spyOn(globalThis, 'Float64Array')
+    const all = polyfit(times, rows, 2)
+    expect(allocation).not.toHaveBeenCalled()
+    expect(all).toEqual([0, 1, 2].map((j) => expected.map((r) => r[j]![0])))
+    expect(rows).toEqual(before)
+  })
+
   it('_fit on ones, between redraws and off them', () => {
     const v = (x: number) => [x, 0, x, 0, x, 0, x, 0]
     const moves = new Map([[2, v(2)], [3, v(3)]])

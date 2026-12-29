@@ -9,7 +9,7 @@ import type { Matrix } from '../seeds/host.ts'
 import type { Chain, State } from './chains.ts'
 
 import { IDENTITY } from '../host.ts'
-import { fromCorners, knots, pchip, toTrack } from '../record/track.ts'
+import { fromCorners, knotError, knots, pchip, toTrack } from '../record/track.ts'
 import { tapNote, tapOn } from '../stages.ts'
 import { IDENTITY_MATRIX, shift } from '../seeds/host.ts'
 import { fit, followsDirection, inverse, join, motionOf, mul, REF, supportOf } from './chains.ts'
@@ -27,29 +27,25 @@ const maxAbs = (v: number[]) => v.reduce((a, x) => Math.max(a, Math.abs(x)), 0)
  * the corners' shifts; a similarity [[a, -b, tx], [b, a, ty]], the least squares of eight equations (by QR in doubles:
  * numpy's gelsd within 1e-12). */
 export const project = (m: Matrix, model: string): Matrix => {
-  const x = CORNERS.map(([u, v]) => {
+  let tx = 0, ty = 0
+  const rhs: number[] = []
+  for (const [u, v] of CORNERS) {
     const d = u * m[6]! + v * m[7]! + m[8]!
-    return [(u * m[0]! + v * m[1]! + m[2]!) / d, (u * m[3]! + v * m[4]! + m[5]!) / d]
-  })
-  if (model === 'translation') {
-    // numpy's mean over the four rows: ((d0 + d1) + d2) + d3, over 4
-    let tx = 0, ty = 0
-    x.forEach(([px, py], i) => { tx += px! - CORNERS[i]![0]; ty += py! - CORNERS[i]![1] })
-    return [1, 0, tx / 4, 0, 1, ty / 4, 0, 0, 1]
+    const x = (u * m[0]! + v * m[1]! + m[2]!) / d, y = (u * m[3]! + v * m[4]! + m[5]!) / d
+    if (model === 'translation') {
+      tx += x - u
+      ty += y - v
+    } else rhs.push(x, y)
   }
-  const rows: number[][] = [], rhs: number[] = []
-  CORNERS.forEach(([u, v], i) => {
-    rows.push([u, -v, 1, 0], [v, u, 0, 1])
-    rhs.push(x[i]![0]!, x[i]![1]!)
-  })
-  const [a, b, tx, ty] = leastSquares(rows, rhs)
-  return [a!, -b!, tx!, b!, a!, ty!, 0, 0, 1]
+  if (model === 'translation') return [1, 0, tx / 4, 0, 1, ty / 4, 0, 0, 1]
+  const [a, b, dx, dy] = similarity(rhs)
+  return [a!, -b!, dx!, b!, a!, dy!, 0, 0, 1]
 }
 
-/** A dense least squares by Householder QR in doubles (small systems: _project's 8 x 4). */
-export const leastSquares = (a: number[][], b: number[]): number[] => {
+const factorLeastSquares = (a: number[][]) => {
+  const reflectors: { k: number, v: number[], vv: number }[] = []
   const n = a.length, m = a[0]!.length
-  const r = a.map((row) => [...row]), y = [...b]
+  const r = a.map((row) => [...row])
   for (let k = 0; k < m; k++) {
     let norm = 0
     for (let i = k; i < n; i++) norm += r[i]![k]! * r[i]![k]!
@@ -65,18 +61,30 @@ export const leastSquares = (a: number[][], b: number[]): number[] => {
       for (let i = k; i < n; i++) s += v[i]! * r[i]![j]!
       for (let i = k; i < n; i++) r[i]![j] = r[i]![j]! - (2 * s / vv) * v[i]!
     }
-    let s = 0
-    for (let i = k; i < n; i++) s += v[i]! * y[i]!
-    for (let i = k; i < n; i++) y[i] = y[i]! - (2 * s / vv) * v[i]!
+    reflectors.push({ k, v, vv })
   }
-  const x = Array.from({ length: m }, () => 0)
-  for (let j = m - 1; j >= 0; j--) {
-    let s = y[j]!
-    for (let k = j + 1; k < m; k++) s -= r[j]![k]! * x[k]!
-    x[j] = s / r[j]![j]!
+  return (y: number[]) => {
+    for (const { k, v, vv } of reflectors) {
+      let s = 0
+      for (let i = k; i < n; i++) s += v[i]! * y[i]!
+      const t = 2 * s / vv
+      for (let i = k; i < n; i++) y[i] = y[i]! - t * v[i]!
+    }
+    const x = Array.from({ length: m }, () => 0)
+    for (let j = m - 1; j >= 0; j--) {
+      let s = y[j]!
+      for (let k = j + 1; k < m; k++) s -= r[j]![k]! * x[k]!
+      x[j] = s / r[j]![j]!
+    }
+    return x
   }
-  return x
 }
+
+// Only the right side changes between fits to the four fixed screen corners.
+const similarity = factorLeastSquares(CORNERS.flatMap(([u, v]) => [[u, -v, 1, 0], [v, u, 0, 1]]))
+
+/** A dense least squares by Householder QR in doubles. */
+export const leastSquares = (a: number[][], b: number[]): number[] => factorLeastSquares(a)([...b])
 
 /** A measure of _solve: frames n to e, the measured motion m, its weight. */
 export type Measure = { n: number, e: number, m: Matrix, w: number }
@@ -91,18 +99,26 @@ export const banded = (measures: Measure[], run: number[], guess: number[][]) =>
   const runs = guess.length, cols = 8 * (runs - 1)
   // Each equation couples one corner only to itself. All four corners
   // have the same coefficients and pivots, in the same stable row order.
-  type Row = { at: number[], v: number[], b: number[] }
-  const buckets: Row[][] = []
+  // Per equation: count, three column indices, three coefficients, four right sides.
+  const buckets: number[][] = []
+  const rows = new Float64Array(measures.length * 2 * 11)
+  let next = 0
   let band = 1
   for (const { n, e, m, w } of measures) {
     const rn = run[n]!, re = run[e]!
     for (let c = 0; c < 2; c++) {
       const from = 8 * rn, to = 8 * re + c
-      const at: number[] = [], v: number[] = [], b = [0, 0, 0, 0]
+      let entries = 0
+      const row = next, rhsAt = next + 7
+      next += 11
       const add = (col: number, val: number) => {
         const g = guess[Math.floor(col / 8)]!
-        for (let k = 0; k < 4; k++) b[k]! += val * g[2 * k + col % 8]!
-        if (col >= 8 && val !== 0) { at.push(col - 8); v.push(val) }
+        for (let k = 0; k < 4; k++) rows[rhsAt + k]! += val * g[2 * k + col % 8]!
+        if (col >= 8 && val !== 0) {
+          rows[row + 1 + entries] = col - 8
+          rows[row + 4 + entries] = val
+          entries++
+        }
       }
       // The source columns are consecutive. Put the destination first on a tie.
       if (to <= from) add(to, w)
@@ -110,50 +126,57 @@ export const banded = (measures: Measure[], run: number[], guess: number[][]) =>
       if (to === from + 1) add(to, w)
       add(from + 1, -w * m[3 * c + 1]!)
       if (to > from + 1) add(to, w)
-      if (!at.length) continue
-      for (let k = 0; k < 4; k++) b[k] = w * m[3 * c + 2]! - b[k]!
-      const first = at[0]!
-      ;(buckets[first] ??= []).push({ at, v, b })
-      band = Math.max(band, at.at(-1)! - first + 1)
+      if (!entries) continue
+      rows[row] = entries
+      for (let k = 0; k < 4; k++) rows[rhsAt + k] = w * m[3 * c + 2]! - rows[rhsAt + k]!
+      const first = rows[row + 1]!
+      ;(buckets[first] ??= []).push(row)
+      band = Math.max(band, rows[row + entries]! - first + 1)
     }
   }
-  const R = Array.from({ length: cols }, () => undefined as Float64Array | undefined)
-  const rhs = new Float64Array(cols)
+  // Place the four right sides after the band. Offset zero marks a missing pivot.
+  const stride = band + 4
+  const R = new Float64Array(1 + Math.min(cols, 2 * measures.length) * stride)
+  const starts = new Uint32Array(cols)
+  let used = 1
   const v = new Float64Array(cols + band)
   let rotations = 0
   // Rows with the same first column rotate in insertion order.
   for (const bucket of buckets) if (bucket) for (const r of bucket) {
-    const first = r.at[0]!
-    r.at.forEach((c, i) => { v[c] = v[c]! + r.v[i]! })
-    const b = r.b
+    const first = rows[r + 1]!
+    for (let i = 0; i < rows[r]!; i++) {
+      const column = rows[r + 1 + i]!
+      v[column]! += rows[r + 4 + i]!
+    }
+    const rhsAt = r + 7
     // No rotation writes beyond its band. Stop at the last possible contribution.
     let end = first + band
     for (let j = first; j < end && j < cols; j++) {
       if (v[j] === 0) continue
-      const row = R[j]
+      const row = starts[j]!
       if (!row) {
-        const own = new Float64Array(band)
-        for (let k = 0; k < band; k++) { own[k] = v[j + k]!; v[j + k] = 0 }
-        R[j] = own
-        for (let k = 0; k < 4; k++) rhs[j + 2 * k] = b[k]!
+        starts[j] = used
+        for (let k = 0; k < band; k++) R[used + k] = v[j + k]!
+        for (let k = 0; k < 4; k++) R[used + band + k] = rows[rhsAt + k]!
+        used += stride
         break
       }
       end = j + band
-      const p = row[0]!, q = v[j]!
+      const p = R[row]!, q = v[j]!
       // (pin1) the root of a sum of products, each operation correctly rounded (ECMA-262 leaves Math.hypot
       // implementation-approximated). Unlike Math.hypot, it gives 0 (and c, s NaN) where |p| and |q| are both under
       // about 1e-154, and overflows above about 1e154; the operands seen are about 1e-21 to 2e3
       const h = Math.sqrt(p * p + q * q), c = p / h, s = q / h
       for (let k = 0; k < band; k++) {
-        const x = row[k]!, y = v[j + k]!
-        row[k] = c * x + s * y
+        const x = R[row + k]!, y = v[j + k]!
+        R[row + k] = c * x + s * y
         v[j + k] = -s * x + c * y
       }
       v[j] = 0
       for (let k = 0; k < 4; k++) {
-        const rb = rhs[j + 2 * k]!
-        rhs[j + 2 * k] = c * rb + s * b[k]!
-        b[k] = -s * rb + c * b[k]!
+        const rb = R[row + band + k]!
+        R[row + band + k] = c * rb + s * rows[rhsAt + k]!
+        rows[rhsAt + k] = -s * rb + c * rows[rhsAt + k]!
       }
       rotations += 4
     }
@@ -163,11 +186,11 @@ export const banded = (measures: Measure[], run: number[], guess: number[][]) =>
   for (let j = cols - 1; j >= 0; j--) {
     // Each corner uses the first corner's row. Keep all intervening
     // zero columns in the solve because subtracting a signed zero can change a zero result.
-    const row = R[j & ~6]
-    if (!row || row[0] === 0) { x[j] = 0; continue }
-    let s = rhs[j]!
-    for (let k = 1; k < band && j + k < cols; k++) s -= row[k]! * x[j + k]!
-    x[j] = s / row[0]!
+    const row = starts[j & ~6]!
+    if (!row || R[row] === 0) { x[j] = 0; continue }
+    let s = R[row + band + ((j & 6) >> 1)]!
+    for (let k = 1; k < band && j + k < cols; k++) s -= R[row + k]! * x[j + k]!
+    x[j] = s / R[row]!
   }
   return { x: Array.from(x), rotations, rows: 8 * measures.length }
 }
@@ -178,14 +201,7 @@ export const misses = (track: Track) => {
   const { times, values } = knots(track)
   const seen = values.map((v) => toTrack(v, CORNERS).flat())
   const out: number[] = []
-  for (let k = 1; k < times.length - 1; k++) {
-    // Both PCHIP slopes across the gap depend only on these four knots, even with the one-sided endpoint rule.
-    const near = [k - 2, k - 1, k + 1, k + 2].filter((i) => i >= 0 && i < times.length)
-    const t = near.map((i) => times[i]!), ys = near.map((i) => seen[i]!)
-    let d = 0
-    for (let j = 0; j < 8; j++) d = Math.max(d, Math.abs(pchipAt(t, ys.map((y) => y[j]!), times[k]!) - seen[k]![j]!))
-    out.push(d)
-  }
+  for (let k = 1; k < times.length - 1; k++) out.push(knotError(times, seen, k))
   return out.length ? median(out) : 0
 }
 

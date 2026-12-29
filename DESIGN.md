@@ -1376,8 +1376,10 @@ already supplies zeros outside the picture. Include these in the sum, then
 divide by the number of samples inside the picture, even on a partial band.
 
 Before a live reversal check, count the middle picture's pixels whose absolute
-detail exceeds twice the noise threshold. Fewer than 656 in a 256 by 256 tile
-means no peak can be judged. Omit both correlations for that tile. Overwrite
+detail exceeds twice the noise threshold. Check strips of 64 rows and stop
+counting as soon as 656 pixels qualify. Below 656, check every pixel in the
+256 by 256 tile before omitting both correlations. The later motion weight
+still uses all qualifying pixels. Overwrite
 every marker before reuse and require separate coverage of this count and
 every subsequent pass. Diagnostic reads still compute all tile records.
 

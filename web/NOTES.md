@@ -14624,3 +14624,20 @@ the refused zoom's 280 readings. In 24 timed pairs per machine the
 picture checks finished sooner in 17 and 18 respectively, saving a
 median 18.4 and 29.0 ms. The whole decisions saved 27.25 and 40.25 ms.
 Total input traffic varied with the separate choice of upload padding.
+
+## Reading detail in strips before a reversal test, 29 December 2026
+
+The texture test can finish at 656 qualifying pixels. Count four
+64-row strips in order, leaving the full correlation and its weights
+unchanged. The coverage test uses three overlapping tiles that pass
+on the first strip, fall one pixel short, or pass on the last pixel.
+They read 36864 four-pixel vectors compared with 49152 previously.
+The old shader failed the count. Chromium, WebKit and Firefox on the
+M6 passed with the new one.
+
+Across four 1080p shots in Chromium 159 on the M6, the reversal
+passes saved a median 5.8 ms in 16 pairs and improved in 14. All
+1198 output readings matched. Overall analysis improved in eight
+pairs. In five comparisons of six synthetic patterns on the Radeon
+the reversal passes improved by a median 2.3%. A flat tile can
+cost more because it needs all four strips and their barriers.

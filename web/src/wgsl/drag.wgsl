@@ -158,20 +158,26 @@ fn texturedTile(count: u32) -> bool {
 
 var<workgroup> textures: atomic<u32>;
 
-// Four rows at a time, four adjacent pixels per lane. Advancing W vectors moves down four rows.
+// Four sets of 64 lanes each read 16 rows of the same 64-row strip.
+// Once the tile has enough detail, the remaining pixels cannot change the test.
 @compute @workgroup_size(256)
 fn dragTexture(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
   let t = drag.t0 + wg.x;
-  let base = (drag.mapB + tileAt(t) + (li / 64u) * W) / 4u + li % 64u;
-  var count = vec4u(0u);
-  for (var y = 0u; y < TS / 4u; y++) {
-    count += select(vec4u(0u), vec4u(1u), abs(detail4[base + y * W]) > vec4f(drag.thr2));
+  let base = (drag.mapB + tileAt(t)) / 4u + li % 64u;
+  for (var part = 0u; part < 4u; part++) {
+    let first = part * 64u + (li / 64u) * 16u;
+    var count = vec4u(0u);
+    for (var y = 0u; y < 16u; y++) {
+      count += select(vec4u(0u), vec4u(1u), abs(detail4[base + (first + y) * (W / 4u)]) > vec4f(drag.thr2));
+    }
+    let total = count.x + count.y + count.z + count.w;
+    if (total != 0u) { atomicAdd(&textures, total); }
+    workgroupBarrier();
+    if (li == 0u) { marker = select(NO_PEAK, 0u, texturedTile(atomicLoad(&textures))); }
+    if (workgroupUniformLoad(&marker) == 0u) { break; }
   }
-  let total = count.x + count.y + count.z + count.w;
-  if (total != 0u) { atomicAdd(&textures, total); }
-  workgroupBarrier();
   if (li == 0u) {
-    rec[drag.rec + t * RECW + 20u] = select(NO_PEAK, 0u, texturedTile(atomicLoad(&textures)));
+    rec[drag.rec + t * RECW + 20u] = marker;
     atomicAdd(&dres[drag.at + W_TEXTURE], 1u);
   }
 }

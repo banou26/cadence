@@ -3,7 +3,7 @@ import type { Gpu, Power } from '../src/device.ts'
 import { bind, open, pipeline, read, scoped, storage, uniform } from '../src/device.ts'
 import { f16bits, f32, H, POINTS, positions, W } from '../src/host.ts'
 import { WEIGHTS } from '../src/analyse/cuts.ts'
-import { CALL_WORDS, GROUP, RECORD, TILE } from '../src/gate/drag.ts'
+import { CALL_WORDS, GROUP, R, RECORD, STRIDE, TEXTURED, TEXTURED_PIXELS, TILE } from '../src/gate/drag.ts'
 import * as P from './pinned-model.ts'
 import { matrixWords } from '../src/link/card.ts'
 import { inverse } from '../src/link/chains.ts'
@@ -1572,7 +1572,7 @@ fn counted(i: u32) -> u32 { atomicAdd(&tallied, 1u); return i; }`
 
 /** How often some kernels go to memory, or make a place, for each point of their output: the high pass of a half
  * frame, the greatest points of four peaks and of one, a region carried by a matrix that keeps rows and columns apart
- * and by one that does not, the cut finder's small frame and peaks, and the tops of a tile of the drag check. */
+ * and by one that does not, the cut finder's small frame and peaks, and the drag check's tops and texture count. */
 export const kernelReads = async (power: Power) => {
   const g = await gpu(power)
   const { device } = g
@@ -1602,13 +1602,33 @@ export const kernelReads = async (power: Power) => {
       const interval = await count(counting(code, [], 'lumaB'), 'reading',
         [image, image, keep(uniform(device, boundData(3 / 255, 0))), xs, keep(storage(device, 16))], 256, 1, 1)
       const cuts = counting(moduleOf('small.wgsl'), ['pairs', 'surface']), none = keep(uniform(device, new Uint8Array(128)))
-      const drag = counting([moduleOf('fft.wgsl'), text('drag.wgsl')].join('\n'), ['fours'])
+      const dragCode = [moduleOf('fft.wgsl'), text('drag.wgsl')].join('\n')
+      const drag = counting(dragCode, ['fours'])
       const tops = await count(drag, 'dragTops', [undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
         keep(uniform(device, new Uint8Array(64))), undefined, undefined, map, keep(storage(device, GROUP * 256 * 3 * 8)),
         keep(storage(device, RECORD * 4)), keep(storage(device, CALL_WORDS * 4))], TILE * TILE, 8, 8, { N: TILE, GROUP })
+      // Three overlapping tiles qualify on the first strip, never, and on the last pixel.
+      const detail = new Float32Array(W * TILE).fill(0.5)
+      for (let i = 0; i < TEXTURED_PIXELS; i++) {
+        const at = Math.floor(i / STRIDE) * W + i % STRIDE
+        detail[at] = 1
+        if (i + 1 < TEXTURED_PIXELS) detail[TILE + at] = -1
+      }
+      detail[(TILE - 1) * W + 2 * TILE - 1] = 1
+      const params = new Float32Array(16)
+      params[7] = 0.5
+      params[9] = TEXTURED
+      const fields: GPUBuffer[] = []
+      fields[12] = keep(uniform(device, params))
+      fields[13] = keep(storage(device, detail))
+      fields[17] = keep(storage(device, new Uint32Array(3 * RECORD).fill(1)))
+      fields[18] = keep(storage(device, CALL_WORDS * 4))
+      const texture = await count(counting(dragCode, ['detail4']), 'dragTexture', fields, 1, 3, 1, { N: TILE, GROUP })
+      const marks = new Uint32Array(await readAll(device, fields[17], 3 * RECORD * 4))
+      const textureTiles = [0, 1, 2].map(i => marks[i * RECORD + R.count])
       const small = await count(cuts, 'smallFull', [none, keep(storage(device, 194400 * 4)), undefined, undefined, keep(storage(device, 1920 * 1080 * 8))], 480 * 270, 15, 17)
       const offered = [none, undefined, undefined, undefined, undefined, undefined, undefined, map, keep(storage(device, 456 * 4))]
-      return { interval, highpass, small, tops, peaks: await count(cuts, 'peaks', offered, 240 * 135, 1, 1), four: await tiles(135, 960, 4), one: await tiles(270, 480, 1),
+      return { interval, highpass, small, tops, texture, textureTiles, peaks: await count(cuts, 'peaks', offered, 240 * 135, 1, 1), four: await tiles(135, 960, 4), one: await tiles(270, 480, 1),
         apart: await carried([1.01, 0, -0.4, 0, 1.01, 0.3, 0, 0, 1]), turned: await carried([1, 0.01, -0.4, -0.01, 1, 0.3, 0, 0, 1]), uncaptured: [...g.uncaptured] }
     } finally {
       for (const b of made) b.destroy()

@@ -124,6 +124,10 @@ fn leadChange(i: u32, src: vec3f) -> f32 {
   return most3(abs(moved[i].rgb - src));
 }
 
+fn displacement2(d: vec2f, z: f32) -> f32 {
+  return prod(d.x, d.x, z) + prod(d.y, d.y, z);
+}
+
 // Carried (evaluate.carried, ev:423-433, on the same judged image): frame n's proof holds the pixel (the plane, tagged
 // gate.holds), the lead shows it and moved it CARRY px or more (3, or live Auto's: the host's integers at gate.carry, else float32 per
 // pixel), and the judged image lies over NEAR from frame n's pixel. gate.holds NONE: no proof is read, none carried.
@@ -136,7 +140,7 @@ fn carriedAt(i: u32, x: i32, y: i32, bits: u32, error: f32) -> bool {
   }
   let z = plan.zero;
   let d = displaced(plan.lead.e, x, y, z);
-  return prod(d.x, d.x, z) + prod(d.y, d.y, z) >= gate.carry2;
+  return displacement2(d, z) >= gate.carry2;
 }
 
 // The mask word of rows [y0, y0 + rows) and the counts of bad, ghost, apart, bare and carried. A pixel that `keep` doubts is a ghost.
@@ -192,7 +196,7 @@ fn gateMasks(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_
           } else {
             let z = plan.zero;
             let d = displaced(moveAt(o + 4u).e, x, i32(y), z);
-            far = prod(d.x, d.x, z) + prod(d.y, d.y, z) >= REACH2;
+            far = displacement2(d, z) >= REACH2;
           }
           if (far && stuck && (word & STRICT_BITS) != 0u) {
             bits |= M_STUCK;
@@ -588,7 +592,7 @@ fn gateStuck(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_
           far = follow[follow[o + 2u] + g.x] >= follow[follow[o + 3u] + y];
         } else {
           let d = displaced(m.e, x, yi, z);
-          far = prod(d.x, d.x, z) + prod(d.y, d.y, z) >= REACH2;
+          far = displacement2(d, z) >= REACH2;
         }
         if (!far) {
           if (may) { stuck = false; }

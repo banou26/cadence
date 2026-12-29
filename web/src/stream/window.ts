@@ -144,7 +144,9 @@ export const appendEnd = (s: Window, samples: Sample[]) => {
   const overlap = start < 0 ? 0 : last.length - start
   if (overlap > samples.length) return false
   for (let i = 0; i < overlap; i++) if (!samePacket(last[start + i]!, samples[i]!)) return false
-  const next = { ...s, groups: s.groups.slice(), pending: s.pending.slice() }
+  // A matching overlap includes the entire pending prefix. Keep it with the saved suffix so its bytes count only once.
+  const pending = overlap ? samples.slice(overlap - s.pending.length, overlap) : s.pending.slice()
+  const next = { ...s, groups: s.groups.slice(), pending }
   try {
     append(next, samples.slice(overlap), true)
   } catch {

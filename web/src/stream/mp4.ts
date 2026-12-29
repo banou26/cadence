@@ -187,14 +187,35 @@ const cursor = (v: DataView, b: Box, at: number) => () => {
   return v.getUint32(b.body + at - 4)
 }
 
+// Group eviction must free every byte. Leading pictures at an open HEVC key can be dropped separately after a seek.
+const copyPayloads = (data: ArrayBuffer, packets: Sample[], mayDropLeading: boolean) => {
+  let separate = mayDropLeading
+  for (let i = 0; i < packets.length;) {
+    const first = packets[i]!
+    if (first.key) separate = mayDropLeading && !!first.open
+    const start = first.data.byteOffset
+    let end = start + first.data.byteLength, j = i + 1
+    while (!separate && j < packets.length && !packets[j]!.key && packets[j]!.data.byteOffset === end) {
+      end += packets[j++]!.data.byteLength
+    }
+    const bytes = data.slice(start, end)
+    for (; i < j; i++) {
+      const packet = packets[i]!
+      packet.data = new Uint8Array(bytes, packet.data.byteOffset - start, packet.data.byteLength)
+    }
+  }
+}
+
 /** The selected track's samples in decode order. Their presentation times are on the video element's clock,
- * in seconds, after applying the SourceBuffer timestamp offset. No audio or container bytes are retained. */
-export const videoSamples = (track: VideoTrack, data: ArrayBuffer, pts: number): Sample[] => {
+ * in seconds, after applying the SourceBuffer timestamp offset. No audio or container bytes are retained.
+ * Keep starting true until a group has established the run's timeline. */
+export const videoSamples = (track: VideoTrack, data: ArrayBuffer, pts: number, starting = true): Sample[] => {
   if (!Number.isFinite(pts)) fail('Invalid playback offset.')
   const v = new DataView(data)
   const top = boxes(v)
   const result: Sample[] = []
   const payloads = top.filter((b) => b.type === 'mdat')
+  const hevc = !track.config.codec.startsWith('avc1.')
   let remaining = data.byteLength
   for (const moof of top) {
     if (moof.type !== 'moof') continue
@@ -233,8 +254,8 @@ export const videoSamples = (track: VideoTrack, data: ArrayBuffer, pts: number):
           if (!step || !bytes || bytes > remaining || !Number.isSafeInteger(stamp) || !payloads.some((b) => offset >= b.body && offset + bytes <= b.end)) {
             fail('Incomplete video sample.')
           }
-          const sample = new Uint8Array(data.slice(offset, offset + bytes))
-          const point = f & 0x10000 ? undefined : access(sample, track.lengthSize, !track.config.codec.startsWith('avc1.'))
+          const sample = new Uint8Array(data, offset, bytes)
+          const point = f & 0x10000 ? undefined : access(sample, track.lengthSize, hevc)
           result.push({ time: pts + stamp / track.timescale, key: !!point, ...(point === 'open' && { open: true }), data: sample })
           offset += bytes
           remaining -= bytes
@@ -243,5 +264,6 @@ export const videoSamples = (track: VideoTrack, data: ArrayBuffer, pts: number):
       }
     }
   }
+  copyPayloads(data, result, hevc && starting)
   return result
 }

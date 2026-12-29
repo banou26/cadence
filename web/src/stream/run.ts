@@ -799,9 +799,12 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         decoderUrl = message.decoderUrl
         stream = windowOf(videoTrack(message.init), message.from, message.zero)
       } else if (message.type === 'give-end') {
-        const samples = stream ? bufferedEnd(stream, message) : []
+        const saved = stream ? bufferedEnd(stream, message) : []
         dispose()
-        post({ type: 'saved-end', samples }, samples.map((x) => x.data.buffer))
+        // Earlier pages put one buffer per packet in the transfer list. Duplicate entries are invalid.
+        const samples = message.packed ? saved : saved.map(p => p.data.byteLength === p.data.buffer.byteLength
+          ? p : { ...p, data: p.data.slice() })
+        post({ type: 'saved-end', samples }, [...new Set(samples.map((x) => x.data.buffer))])
       } else if (message.type === 'clock') {
         const resume = !!hidden || clock.ended || (message.epoch !== clock.epoch &&
           plans.some((p) => p.missed || (p.deferred && independentLimit(message.mode) !== undefined)))
@@ -827,7 +830,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
           post({ type: 'received', bytes })
           if (!restored) return
         } else {
-          const samples = message.type === 'fragment' ? videoSamples(stream.track, message.data, offset) : []
+          const samples = message.type === 'fragment' ? videoSamples(stream.track, message.data, offset, starting) : []
           append(stream, samples, message.type === 'end')
           if (message.type === 'fragment') post({ type: 'received', bytes: message.data.byteLength })
         }

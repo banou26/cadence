@@ -182,7 +182,7 @@ const takeEnd = (previous: Worker, { from, to }: BufferedEnd, room: () => number
     complete()
   }
   previous.onerror = previous.onmessageerror = cancel
-  try { previous.postMessage({ type: 'give-end', from, to } satisfies Input) }
+  try { previous.postMessage({ type: 'give-end', from, to, packed: true } satisfies Input) }
   catch { cancel() }
   return {
     cancel, bytes: () => bytes,
@@ -691,7 +691,7 @@ export const attachCadence = ({
     if (previous && tail) retained = takeEnd(previous, tail, () => MAX_PENDING - pending, (samples, bytes) => {
       pending += bytes
       finishedAt = pts
-      send({ type: 'restore-end', samples }, samples.map((x) => x.data.buffer))
+      send({ type: 'restore-end', samples }, [...new Set(samples.map((x) => x.data.buffer))])
     })
     if (!init) return
     if (!navigator.gpu) return fallback('WebGPU is unavailable in this browser.')

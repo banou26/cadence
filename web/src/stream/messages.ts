@@ -86,7 +86,7 @@ export type Clock = {
   colour?: DisplayColour, measuringColour?: boolean, sampleColour?: boolean, revision: number, background?: boolean, ended?: boolean,
 }
 export type Input =
-  | ({ type: 'give-end' } & BufferedEnd)
+  | ({ type: 'give-end', packed?: boolean } & BufferedEnd)
   | { type: 'restore-end', samples: Sample[] }
   | { type: 'start', init: ArrayBuffer, pts: number, from: number, zero?: number, decoderUrl?: string }
   | { type: 'fragment', data: ArrayBuffer }

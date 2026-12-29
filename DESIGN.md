@@ -1084,6 +1084,13 @@ at a closed random access point. Overlapping packets must agree byte for byte in
 order, including timing, and presentation order must be continuous before any packet
 enters the active window. A failed check leaves the existing run untouched.
 
+Validate an append before copying its compressed video. Pack contiguous
+samples together only within one group and one append. Keep potentially
+discarded leading pictures separate until the first group is established.
+Transfer each buffer once. A page that does not announce support for
+packed samples needs one buffer per packet. On a verified overlap use
+the saved group's complete pending prefix so its bytes count only once.
+
 The worker has no source URL, stored measurements, episode index or per-title decisions.
 It can load an optional decoder supplied by the host.
 The video element owns time and sound. Falling behind cannot delay a media append.

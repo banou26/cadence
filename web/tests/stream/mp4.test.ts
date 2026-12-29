@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vite-plus/test'
+import { describe, expect, it, vi } from 'vite-plus/test'
 
 import { hevcCodec, videoSamples, videoTrack } from '../../src/stream/mp4.ts'
 import { append, windowOf } from '../../src/stream/window.ts'
@@ -25,12 +25,12 @@ const init = (codec = 'avc1', width = 1920, extra = pad(0), matrix = identity, v
 }
 
 const sample = (kind: number, value: number) => bytes(0, 0, 0, 2, kind, value)
-const fragment = (offset = 0, count = 3, hevc?: number) => {
+const fragment = (offset = 0, count = 3, hevc?: number, shifts = [0, 3750, -3750]) => {
   const header = box('tfhd', u32(0x20038, 3, 3750, 6, 0x1010000))
   const t = box('tfdt', u32(0x1000000, 0, 900000))
   const moof = (n: number) => box('moof',
     box('traf', box('tfhd', u32(0x20000, 2))),
-    box('traf', header, t, box('trun', u32(0x1000805, count, n, 0x2000000, 0, 3750, -3750))),
+    box('traf', header, t, box('trun', u32(0x1000805, count, n, 0x2000000, ...shifts))),
   )
   return join(moof(moof(0).length + 8 + offset), box('mdat', sample(hevc === undefined ? 101 : hevc << 1, 10), sample(65, 12), sample(1, 11)))
 }
@@ -82,6 +82,14 @@ describe('the fragments passed to MediaSource', () => {
     expect(kinds(20)[0]).toEqual([true, undefined])
     expect(kinds(21)[0]).toEqual([true, true])
     expect(kinds(1)[0]).toEqual([false, undefined])
+    const cra = fragment(0, 3, 21, [7500, -3750, -3750]).buffer
+    const sought = windowOf(hevc, 10)
+    append(sought, videoSamples(hevc, cra, 0), true)
+    expect(sought.bytes).toBe(6)
+    expect(sought.groups[0]!.samples[0]!.data.buffer.byteLength).toBe(6)
+    const continuous = videoSamples(hevc, cra, 0, false)
+    expect(new Set(continuous.map((p) => p.data.buffer)).size).toBe(1)
+    expect(continuous.map((p) => p.data[5])).toEqual([10, 12, 11])
   })
 
   it('leaves rotated, cropped, invalid, protected and HDR pictures to the host', () => {
@@ -106,6 +114,20 @@ describe('the fragments passed to MediaSource', () => {
     expect(result.map((s) => s.data.at(-1))).toEqual([10, 12, 11])
   })
 
+  it('keeps contiguous video in one buffer per group with no container bytes', () => {
+    const track = videoTrack(init())
+    const samples = videoSamples(track, openGop(49, 24, IDR), 0)
+    const s = windowOf(track, 0)
+    append(s, samples, true)
+    const stores = s.groups.map((g) => g.samples[0]!.data.buffer)
+    expect(new Set(stores).size).toBe(3)
+    for (const [i, g] of s.groups.entries()) {
+      expect(g.samples.every((x) => x.data.buffer === stores[i])).toBe(true)
+      expect(stores[i]!.byteLength).toBe(g.bytes)
+      expect(g.samples.map((x) => x.data)).toEqual(g.samples.map((_, n) => n ? P : IDR))
+    }
+  })
+
   it('reads multiple movie fragments and sample runs, with a continuous data offset', () => {
     const moof = (n: number) => box('moof', box('traf', box('tfhd', u32(0x20000, 3)), box('tfdt', u32(0, 45000)),
       box('trun', u32(0x701, 1, n, 3750, 6, 0x2000000)), box('trun', u32(0, 1))))
@@ -114,6 +136,15 @@ describe('the fragments passed to MediaSource', () => {
     expect(r.map((s) => s.data.at(-1))).toEqual([10, 12, 11, 4, 5])
     expect(r.at(-2)).toMatchObject({ time: 0, key: false })
     expect(r.at(-1)!.time).toBeCloseTo(1 / 24)
+    const stores = [...new Set(r.map((x) => x.data.buffer))]
+    expect(stores.map((b) => b.byteLength)).toEqual([18, 12])
+  })
+
+  it('copies no payload before validating the last movie fragment of an append', () => {
+    const bad = join(fragment(), fragment(-1)).buffer
+    const copy = vi.spyOn(bad, 'slice')
+    expect(() => videoSamples(videoTrack(init()), bad, 0)).toThrow(/Incomplete video sample/)
+    expect(copy).not.toHaveBeenCalled()
   })
 
   it('rejects another format, a partial box, and a run outside media data', () => {

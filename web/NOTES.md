@@ -14344,3 +14344,20 @@ setup time in ten of twelve pairs. On the M6, ten of twelve were
 faster at setup by a paired median of 3 ms and nine of twelve through
 the scan by 12 ms. Elapsed times through the entire check varied more
 than the setup savings. The M6 median through decision was 45 ms slower.
+
+## Keeping packet groups together, 29 December 2026
+
+Validate every video sample before copying any payload in the append.
+Consecutive packets in a group can now share the same backing buffer.
+Keep separately removable pictures independent. In two 1440-picture
+files with 30 fragments, each transfer used 30 buffers for closed AVC
+and 77 for HEVC with open groups, down from 1440 each. Comparing
+the packets after both transfers and a seven-packet overlap verified
+5257276 and 2155405 bytes, respectively.
+
+In a MediaSource replay on the M6, seek back from 36.25 to 16.35
+seconds with 17.017 through 58.559 retained. The 996 packets took
+22 buffers and the same 10809203 bytes. Check both directions with
+the previous release as well. When either end used alpha.20 it took
+996 buffers. With each pairing, Chromium 159 and WebKit 26.5 showed
+149 of the 150 planned pictures with no dropped video frames.

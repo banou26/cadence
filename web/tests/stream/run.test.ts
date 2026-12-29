@@ -806,6 +806,30 @@ it('finishes the first group with a retained end and reports the actual timeline
   expect(origins[0]!.time).toBeCloseTo(0.04, 8)
 })
 
+it.for([true, false])('keeps transfers valid for a page with packed packet support %s', (packed) => {
+  const sent: Output[] = []
+  const { handle } = session((m, transfer = []) => sent.push(structuredClone(m, { transfer })))
+  handle(start)
+  handle(fragment(0, 48))
+  const data = Uint8Array.of(48, 49)
+  handle({ type: 'restore-end', samples: [
+    { time: 2, key: true, data: data.subarray(0, 1) },
+    { time: 2 + 1 / 24, key: false, data: data.subarray(1) },
+  ] })
+  handle({ type: 'give-end', from: 2, to: 2 + 2 / 24, ...(packed && { packed: true }) })
+  if (packed) expect(data.byteLength).toBe(0)
+  const saved = sent.find((m) => m.type === 'saved-end')
+  expect(saved?.samples.map((p) => p.data[0])).toEqual([48, 49])
+  const buffers = saved!.samples.map((p) => p.data.buffer)
+  expect(new Set(buffers).size).toBe(packed ? 1 : 2)
+  if (!packed) expect(structuredClone(saved, { transfer: buffers })).toEqual({
+    type: 'saved-end', samples: [
+      { n: 48, time: 2, key: true, data: Uint8Array.of(48) },
+      { n: 49, time: 2 + 1 / 24, key: false, data: Uint8Array.of(49) },
+    ],
+  })
+})
+
 it('retires a worker even during a blocked scan, transferring the original packets only once', async () => {
   const sent: Output[] = []
   let detached = false

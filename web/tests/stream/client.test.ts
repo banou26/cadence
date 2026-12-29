@@ -1885,10 +1885,13 @@ describe('Cadence attached to a host player', () => {
     const range = { from: 40.541, to: 58.559 }
     r.c.onOutput({ type: 'end' })
     r.c.onOutput({ type: 'run', from: 0, pts: -10, bufferedEnd: range })
-    expect(old.postMessage).toHaveBeenLastCalledWith({ type: 'give-end', ...range })
+    expect(old.postMessage).toHaveBeenLastCalledWith({ type: 'give-end', packed: true, ...range })
     const confirm = () => r.c.onOutput({ type: 'buffered-end', ...range })
-    const data = Uint8Array.of(12)
-    const samples = [{ key: true, time: range.from, data }]
+    const data = Uint8Array.of(12, 13)
+    const samples = [
+      { key: true, time: range.from, data: data.subarray(0, 1) },
+      { key: false, time: range.from + 1 / 24, data: data.subarray(1) },
+    ]
     r.c.onOutput({ type: 'buffered-end', ...range, to: 61 })
     if (early) confirm()
     const restored = () => r.inputs().filter((x) => x.type === 'restore-end')

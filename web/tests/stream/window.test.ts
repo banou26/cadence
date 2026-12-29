@@ -64,6 +64,22 @@ describe('a final buffered range retained by the same source', () => {
     expect(s.groups.flatMap((g) => g.samples.map((x) => x.n))).toEqual(Array.from({ length: 96 }, (_, n) => n))
     expect(appendEnd(s, saved)).toBe(false)
   })
+  it('keeps only the charged bytes when an overlap ends inside a shared packet buffer', () => {
+    const end = tail()
+    for (const g of end.groups) {
+      const bytes = Uint8Array.from(g.samples, (p) => p.data[0]!)
+      g.samples.forEach((p, i) => { p.data = bytes.subarray(i, i + 1) })
+    }
+    const saved = bufferedEnd(end, range)
+    const s = windowOf(track, 0)
+    append(s, [...group(0, 24), ...group(24, 24), ...group(48, 24), ...group(72, 7)])
+    expect(appendEnd(s, saved)).toBe(true)
+    const packets = s.groups.flatMap((g) => g.samples)
+    const buffers = new Set(packets.map((p) => p.data.buffer))
+    expect([...buffers].reduce((n, b) => n + b.byteLength, 0)).toBe(s.bytes)
+    expect(packets.map((p) => p.data[0])).toEqual(Array.from({ length: 96 }, (_, i) => i))
+  })
+
   it('checks the entire overlapping sequence, including reordered pictures', () => {
     const saved = bufferedEnd(tail(), range)
     const prefix = [...group(0, 24), ...group(24, 24)]

@@ -40,6 +40,8 @@
 // this output's carried reads (NONE: the reference reads no proof here, carried is all false); carry: the offset of the
 // lead's CARRY integers (NONE: decided per pixel by carry2, CARRY ** 2, the lead not separable); detail: the offset
 // (floats) in the detail ring, NONE when the mask pass has no detail to write.
+// In gateMasks, selective 1 marks possible failures for a later comparison.
+// With 2 the sole track's full flags are ready from the lighting proof.
 // gateFollowsShift uses carry for the lead's saved comparison index, or NONE.
 struct Gate {
   y0: u32, rows: u32, at: u32, layerA: u32, layerB: u32, moving: u32, records: u32, before: u32,
@@ -176,7 +178,32 @@ fn gateMasks(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_
       let change = leadChange(i, src);
       let stuck = near && change > 2.0 * plan.tau;
       let torn = near && change > plan.near && shows(plan.lead, x, i32(y));
-      sums[i] = select(0u, M_STUCK, stuck) | select(0u, M_TORN, torn);
+      if (gate.selective == 1u) {
+        sums[i] = select(0u, M_STUCK, stuck) | select(0u, M_TORN, torn);
+      } else if (stuck || torn) {
+        // With a single moving lead, strict implies may. Both failures
+        // require a displacement of at least REACH at this very pixel.
+        let word = follow[i];
+        if ((word & (STRICT_BITS | ONE_BITS)) != 0u) {
+          let o = gate.records;
+          var far: bool;
+          if (follow[o + 1u] == 1u) {
+            far = follow[follow[o + 2u] + g.x] >= follow[follow[o + 3u] + y];
+          } else {
+            let z = plan.zero;
+            let d = displaced(moveAt(o + 4u).e, x, i32(y), z);
+            far = prod(d.x, d.x, z) + prod(d.y, d.y, z) >= REACH2;
+          }
+          if (far && stuck && (word & STRICT_BITS) != 0u) {
+            bits |= M_STUCK;
+            atomicAdd(&gcount[3], 1u);
+          }
+          if (far && torn && (word & ONE_BITS) != 0u && isolated(x, i32(y), word)) {
+            bits |= M_TORN;
+            atomicAdd(&gcount[4], 1u);
+          }
+        }
+      }
     }
     // A match to the nearest drawing rules out a difference from both.
     if (error > plan.tau) {
@@ -194,6 +221,7 @@ fn gateMasks(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_
   }
   if (l == 0u && w.x == 0u && w.y == 0u) {
     atomicAdd(&results[gate.at + DONE], gate.rows);
+    if (gate.selective == 2u) { atomicAdd(&results[gate.at + DONE + 3u], gate.rows); }
     if (gate.holds != NONE && follow[TAG] != gate.holds) { atomicAdd(&results[gate.at + DONE + 7u], 1u); }
   }
 }

@@ -2597,6 +2597,17 @@ colours. Other checks still read the moved output. Each pixel consumes
 its own flags before replacing them. A selected comparison, a proof from
 an earlier output or a missing neighbour does not supply these flags.
 
+When just the lead moves, both sides of a live stationary proof for
+a reference picture may also finish the full motion comparison. Require
+a translation with a separable position table on each side. Combine
+the two sets of flags into strict, may, lone and held before making the
+mask. Keep the word across later outputs of the same drawing in this shot
+with the same base and noise level. A single strict match implies may.
+Check each output's displacement, colour change and visible area in the
+mask pass. Read the entire held neighbourhood for each potential tear.
+Report both row counts. If the proof did not compute the comparison,
+use the ordinary passes. Keep the separate checks for lighting diagnostics.
+
 The lead's interval comparison can use the same clamped samples.
 Locate its four by four neighbourhood after rounding the sampling
 position. Use it only when the entire neighbourhood fits the tile.

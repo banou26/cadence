@@ -16186,3 +16186,38 @@ All 13428 output readings and every decision matched. The total time
 in chains went from 4.470 to 4.431 seconds. End to end, including
 decoding and frame checks, 137.833 to 136.716 seconds with 21 wins.
 The dispatch reduction is clearer than a change in end-to-end time.
+
+## Completing a single track's flags during lighting, 30 December 2026
+
+When both sides of a drawing are being checked for a separable
+translation, each can also supply the same four readings as in the
+tiled neighbour comparison. For one moving lead the second side has
+enough information to finish its word. Keep every held bit, including
+those six pixels from a possible tear. Use the word in the mask pass,
+where both colours and the change before clamping are available.
+The original displacement test and isolation still apply to each output.
+
+Combining just the neighbours made the next pass read too many pixels.
+Of 18 M6 pairs, the 12 that lost most of their neighbour comparisons
+spent 764.22 ms in stuck instead of 91.29. Adding the output test to
+the mask avoided both passes. On the same build before this change
+(29de275e, alpha.28 plus the nearest-mask and readback changes), the
+Radeon 890M in Chrome 158 took 33.780 seconds checking five clips
+twice each, in alternating order. With both changes it took
+32.037. Time to decisions fell from 81.681 to 78.764 s for the ten
+trials, seven faster. The M6 comparison on twelve clips, two pairs each,
+took 37.632 to 36.622 s checking, 80.472 to 79.250 s overall.
+
+Repeating on top of 3a01dc85 with cached geometry and the other CPU
+and motion changes, all 8952 M6 output checks still matched. Across
+the six eligible clips, 12 pairs, the five relevant GPU passes took
+4774 to 4426 ms with all pairs faster. Submissions in their frame
+checks fell from 3498 to 3220. Across all twelve clips the total
+analysis time was tied at 77.91 and 77.96 s. These are instrumented
+workers on buffered H.264 at 1080p.
+
+The three-frame stripe case gave all 60 stuck and 57 torn pixels on
+both Radeon adapter requests with identical mask words, including in
+bands of 13 rows. The complete proof served both later adjustments
+of the same drawing. The original implementation issued 168 and three
+bands of each extra pass respectively. The new one issued none.

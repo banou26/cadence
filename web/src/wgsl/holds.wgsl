@@ -70,13 +70,26 @@ fn light(g: vec3u, l: u32, w: vec3u, shifted: bool) {
       let still = texC(x, i32(y));
       let motion = shiftColumn(l, word(u.back + 2u) == 1u, u.zero);
       if (ok) { nearer = select(motion, still, rf < rb); }
-      // One nibble per neighbour, read by gateFollowsShift before it
-      // overwrites this pixel. Each side covers the whole drawing.
+      // One nibble per neighbour for gateFollowsShift. With just one
+      // translating lead (p0 = 2), finish its follow word on side two.
       let changed = amax3(abs(pin3(motion - still, u.zero))) > u.thr2;
       let info = select(0u, 1u, changed) | select(0u, 2u, rb > u.thr)
         | select(0u, 4u, !pb.inside) | select(0u, 8u, rf > u.thr);
       if (u.side == 0u) { hold[i] = info; }
-      else { hold[i] |= info << 4u; }
+      else if (u.p0 == 2u) {
+        // From the low bit up: distinguishes, misses, outside, changed.
+        // 9 fits the movement alone. 3 fits staying put alone.
+        let before = hold[i];
+        let sure0 = before == 9u;
+        let sure1 = info == 9u;
+        let may0 = sure0 || (before & 12u) == 12u;
+        let may1 = sure1 || (info & 12u) == 12u;
+        let deny0 = (before & 5u) == 1u && !sure0;
+        let deny1 = (info & 5u) == 1u && !sure1;
+        let lone = (sure0 || sure1) && !deny0 && !deny1;
+        hold[i] = select(0u, 1u, sure0 && sure1) | select(0u, 2u, may0 && may1)
+          | select(0u, 4u, lone) | select(0u, 8u, before == 3u || info == 3u);
+      } else { hold[i] |= info << 4u; }
     } else if (ok) {
       if (rf < rb) { nearer = texC(x, i32(y)); }
       else if (shifted) { nearer = shiftColumn(l, word(u.back + 2u) == 1u, u.zero); }

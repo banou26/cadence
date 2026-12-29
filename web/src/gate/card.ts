@@ -38,7 +38,7 @@ import { fftCode, twiddles } from '../seeds/transform.ts'
 import { CALL_PASSES, CALL_RAN, CALL_WORDS, closes, DETAIL_ROWS, DRAGGED_AT, GROUP, JUDGED_AT, MOST_CALLS, noiseOf, PAIRS, PEAK, RECORD, slotOf, sourceBand, SPECTRUM_BYTES, SURFACE_BYTES, TEXTURED, TEXTURED_PIXELS, TEXTURE_AT, TILE, TILES } from './drag.ts'
 import { holdsShader, tabTable } from './evidence.ts'
 import { carryAt, FRAME_RECORD, frameAt, frameWords, HOLDS, identityWords, IDENT, motionChecks, movingOf, onlyLead, outputAt, outputWords, TAG, wordsOf } from './follows.ts'
-import { carriedAt, CARRY, carryWords, CELLS, holdsBefore, IDENTITY_AT, identityRecord, jobAt, jobRecords, jobWords, leadReading, othersOf, plainSides, planWords, recordAt, sidesOf, weightAt } from './holds.ts'
+import { carriedAt, CARRY, carryWords, CELLS, holdsBefore, IDENTITY_AT, identityRecord, jobAt, jobRecords, jobWords, leadReading, othersOf, planWords, proofSides, recordAt, weightAt } from './holds.ts'
 import { CH, CW, GRID, meanOf, OFF } from './order.ts'
 import { bandsOf, BAND_WORDS, filledPieces, foreseen, matchOf, readBands, REACH_WORDS } from './seam.ts'
 import { seamOn, seamPipes } from './seam-card.ts'
@@ -222,7 +222,7 @@ export const holdUnitsOf = (h: HoldUnits, output: number, moving: Moving, live =
  * this output and the two before. `moving`: the shot's moving tracks (`Moving`; none: one translation).
  * With a budget, keep only the first batch and stop at the first output it cannot take. */
 export const unitsOf = (outputs: {
-  kind: OutputKind, prepare: boolean, follows?: boolean, passes?: keyof typeof BANDED, selective?: boolean, strictOnly?: boolean, isolate?: boolean,
+  kind: OutputKind, prepare: boolean, follows?: boolean, passes?: keyof typeof BANDED, joined?: boolean, selective?: boolean, strictOnly?: boolean, isolate?: boolean,
   holds?: HoldUnits[], detail?: boolean, drag?: boolean,
 }[], moving: Moving = [1, 0], readingsOnly = false, budget?: { costs: Costs, room: Room }): Unit[] => {
   const units: Unit[] = []
@@ -240,7 +240,7 @@ export const unitsOf = (outputs: {
     if (o.selective) SELECTIVE_PASSES.forEach(add)
     else {
       if (o.follows ?? o.prepare) (o.isolate || o.strictOnly ? FOLLOW_ONLY : FRAME_PASSES).forEach(add)
-      BANDED[o.passes ?? 'all'].forEach(add)
+      BANDED[o.joined ? 'edge' : o.passes ?? 'all'].forEach(add)
     }
     if (windowsOf(o.passes)) for (const kind of readingsOnly ? PATCHES : WINDOWS) units.push({ kind, output, rows: H, job: false })
     if (o.detail) units.push({ kind: 'detail', output, rows: DETAIL_ROWS, job: false })
@@ -754,7 +754,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
   // drawing, bracket and geometry stay fixed, but the proof texture and pass history can change.
   type Geometry = {
     shot: Shot, n: number, carried: boolean, checks?: MotionChecks, onlyLead?: boolean
-    plain?: boolean[], sides?: number[], picture?: { kind: OutputKind, a: number, b: number }
+    proof?: ReturnType<typeof proofSides>, picture?: { kind: OutputKind, a: number, b: number }
   }
   const geometry = new WeakMap<Plan, Geometry>()
   const geometryOf = ({ plan, shot }: Job): Geometry => {
@@ -872,9 +872,8 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
     const list: HoldUnits[] = []
     const before = holdsBefore(reads, wasPlane?.n).map((hs, k) => hs.map((h) => {
       const info = reads[k]!
-      const sides = info.sides ??= sidesOf(h.n, shot.count)
-      const plain = info.plain ??= plainSides(shot, lead, h.n)
-      const u = { ...h, hold: list.length, sides, plain }
+      const proof = info.proof ??= proofSides(shot, lead, h.n)
+      const u = { ...h, hold: list.length, ...proof }
       list.push(u)
       return u
     }))
@@ -892,9 +891,18 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
       const info = reads[k]!
       const checks = info.checks ??= opt.readingsOnly ? motionChecks(shot, moving, o.plan) : 'all'
       const stuck = checks !== 'none', strictOnly = checks === 'strict'
+      const { kind, a, b } = info.picture ??= pictureOf(o.plan)
+      // Both sides of a single translation already compare this drawing
+      // under both motions in lighting. Keep their combined flags until
+      // the drawing changes. The mask still tests each output separately.
+      const single = stuck && selectPixels && isolate && e.source === 'reference' && tau >= 0 &&
+        (o.plan.n === a || o.plan.n === b)
+      const save = single && before[k]!.length > 0 && info.proof!.paired
+      if (save) followed = 'all'
+      const joined = single && followed === 'all'
       // Strict implies may. When no other track reaches two pixels,
       // a stuck pixel must pass the lead change test. Keep prior full words.
-      const selective = stuck && (selectPixels || (strictOnly && !opt.lighting && followed === 'none' &&
+      const selective = stuck && !joined && (selectPixels || (strictOnly && !opt.lighting && followed === 'none' &&
         (info.onlyLead ??= onlyLead(shot, moving, o.plan))))
       const follows = stuck && (selective || followed === 'none' || (!strictOnly && followed === 'strict'))
       if (follows) followed = selective ? 'none' : checks
@@ -902,7 +910,6 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
       // apart. It has a count in masks, but is excluded from all window maxima.
       const r = o.plan.rect
       const full = r && r[0] === 0 && r[1] === W && r[2] === 0 && r[3] === H
-      const { kind, a, b } = info.picture ??= pictureOf(o.plan)
       let passes: keyof typeof BANDED = stuck ? 'all' : full && !o.plan.kept && !info.carried ? 'mask' : 'edge'
       // Native channels are in [0, 1]. A prepared drawing shown as it
       // stands equals one bracketing frame even after the output clamp.
@@ -914,7 +921,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
       // The two lighting passes may borrow the follow words only when this
       // output is about to replace them for the same drawing.
       const reuse = opt.readingsOnly && follows && !selective && leadIndex >= 0 && before[k]!.length > 0
-      return { kind, a, b, prepare, follows, followed, selective, strictOnly, isolate, reuse, passes, holds: before[k], needed, detail, drag: callAt[k] }
+      return { kind, a, b, prepare, save, joined, follows, followed, selective, strictOnly, isolate, reuse, passes, holds: before[k], needed, detail, drag: callAt[k] }
     })
     const units = unitsOf(work, [plain, T - plain], opt.readingsOnly, { costs, room })
     const count = units.at(-1)!.output + 1
@@ -1034,8 +1041,9 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
         }
         case 'holdsShift':
         case 'holdsLight': {
-          const save = work[u.output]!.reuse && writeFrame(u.output)
-          const r: (GPUBuffer | GPUBindingResource | undefined)[] = [uniform({ y0: p.y0, rows: p.rows, at: layers(), back: lead0, front: IDENTITY_AT, side: s, slot: stamp, p0: save ? 1 : 0, p1: res }), holdTable(), undefined, undefined, pr!.plan, e.sides.moved, undefined, e.sides.n]
+          const checks = work[u.output]!
+          const save = checks.save ? 2 : checks.reuse && writeFrame(u.output) ? 1 : 0
+          const r: (GPUBuffer | GPUBindingResource | undefined)[] = [uniform({ y0: p.y0, rows: p.rows, at: layers(), back: lead0, front: IDENTITY_AT, side: s, slot: stamp, p0: save, p1: res }), holdTable(), undefined, undefined, pr!.plan, e.sides.moved, undefined, e.sides.n]
           r[16] = e.sides.store
           r[14] = buffer
           r[17] = results
@@ -1251,9 +1259,10 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
           const k = entry()
           const detail = opt.readingsOnly && u.kind === 'masks' && work[u.output]!.needed ? slotOf(o.k!, spread) * W * DETAIL_ROWS : NONE
           // In live checks, only a possible tear needs the held neighbourhood.
+          const joined = u.kind === 'masks' && work[u.output]!.joined
           const selective = u.selective || (isolate && u.kind === 'stuck')
           const carry = u.kind === 'follows' ? (m.tiled && work[u.output]!.reuse ? leadIndex : NONE) : m.carry
-          words.set([p.y0, p.rows, u.output * RESULT_WORDS, m.a, m.b, T, records, m.before, m.after, m.interior ? 1 : 0, reading[u.output]!, carry, detail, selective ? 1 : 0], k * ENTRY / 4)
+          words.set([p.y0, p.rows, u.output * RESULT_WORDS, m.a, m.b, T, records, m.before, m.after, m.interior ? 1 : 0, reading[u.output]!, carry, detail, joined ? 2 : selective ? 1 : 0], k * ENTRY / 4)
           floats[k * ENTRY / 4 + 14] = floor * floor
           words[k * ENTRY / 4 + 15] = u.strictOnly ? 1 : 0
           const name = 'gate' + u.kind[0]!.toUpperCase() + u.kind.slice(1) as keyof typeof pipes

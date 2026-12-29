@@ -4,7 +4,7 @@ import type { Matrix, Track } from '../../src/record/track.ts'
 import type { Plan } from '../../src/render/host.ts'
 
 import { farAt } from '../../src/gate/follows.ts'
-import { AUTO_CARRY, CARRY, carriedAt, carries, carryWords, CELLS, holdsBefore, IDENTITY_AT, identityRecord, jobAt, jobRecords, jobWords, othersOf, plainSides, recordAt, sidesOf, weightAt } from '../../src/gate/holds.ts'
+import { AUTO_CARRY, CARRY, carriedAt, carries, carryWords, CELLS, holdsBefore, IDENTITY_AT, identityRecord, jobAt, jobRecords, jobWords, othersOf, proofSides, recordAt, sidesOf, weightAt } from '../../src/gate/holds.ts'
 import { CARRIED } from '../../src/gate/moved.ts'
 import { CH, CW, finished, GRID } from '../../src/gate/order.ts'
 import { H, unnormalized, W } from '../../src/host.ts'
@@ -312,9 +312,18 @@ describe('the records of a frame\'s proof (evidence.wgsl `plan`)', () => {
     const words = jobRecords(shot, 0, [1], 0, 0)
     const side0 = words.subarray(recordAt(0, 1, 0, 0) - jobAt(0, 1), recordAt(0, 1, 1, 0) - jobAt(0, 1))
     expect(side0.every((x) => x === 0)).toBe(true)
-    expect(plainSides(shot, 0, 3)).toEqual([true, true])
-    expect(plainSides(shot, 1, 3)).toEqual([false, false])
-    expect(plainSides(shot, 0, 5)).toEqual([true, false])
+    expect(proofSides(shot, 0, 3)).toEqual({ sides: [0, 1], plain: [true, true], paired: true })
+    expect(proofSides(shot, 1, 3)).toEqual({ sides: [0, 1], plain: [false, false], paired: false })
+    expect(proofSides(shot, 0, 5)).toEqual({ sides: [0], plain: [true, false], paired: false })
+    expect(proofSides(shot, 0, 0)).toEqual({ sides: [1], plain: [false, true], paired: false })
+  })
+
+  it('keeps near translations without a separable position table on the separate motion pass', () => {
+    const t = tracks[0]!
+    const matrices = t.matrices!.slice()
+    matrices[9 * 4 + 1] = 1e-10
+    expect(proofSides({ tracks: [{ ...t, matrices }], count: 6 }, 0, 3))
+      .toEqual({ sides: [0, 1], plain: [true, true], paired: false })
   })
 })
 

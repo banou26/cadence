@@ -138,10 +138,19 @@ export const jobRecords = (shot: Shot, lead: number, others: number[], n: number
   return words
 }
 
-/** Whether the lead's step from frame n to each present neighbour is a translation (geometry.warp then runs rows, then
- * columns; else per pixel in one pass), by side. */
-export const plainSides = (shot: Shot, lead: number, n: number) =>
-  [n - 1, n + 1].map((m) => m >= 0 && m < shot.count && isTranslation(normalized(stepOf(shot.tracks[lead]!, n, m))))
+/** A translation can share lighting taps. Only two separable translations
+ * have both position tables needed to finish the motion flags there. */
+export const proofSides = (shot: Shot, lead: number, n: number) => {
+  const sides = sidesOf(n, shot.count)
+  const plain = [false, false]
+  let paired = sides.length === 2
+  for (const side of sides) {
+    const step = stepOf(shot.tracks[lead]!, n, n + (side ? 1 : -1))
+    plain[side] = isTranslation(normalized(step))
+    paired &&= plain[side]! && separable(step)
+  }
+  return { sides, plain, paired }
+}
 
 /** The words of one side's cells (median and count of each cell and channel). */
 export const CELLS = 2 * GRID

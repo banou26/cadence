@@ -1250,6 +1250,41 @@ describe('the card on a made-up device', () => {
     await expect(c.batch([move(5.4)])).rejects.toThrow('heldRows')
   })
 
+  it.for([false, true])('checks both adjusted pictures from one complete lighting proof, diagnostics %s', async (fields) => {
+    const { c, e, words } = await card(32, 123, measured(), false, false, true, false, fields)
+    const move = pan([10.25])
+    try {
+      for (const t of [4.6, 5.4]) {
+        report(words, 0, true, true, fields)
+        if (t === 4.6) fillHold(words, 0)
+        await expect(c.batch([move(t)])).resolves.toHaveLength(1)
+      }
+      expect(c.stats.proofs).toBe(1)
+      expect(c.stats.encoded.holdsShift).toBeGreaterThan(0)
+      expect(!!c.stats.encoded.follows).toBe(fields)
+      expect(!!c.stats.encoded.stuck).toBe(fields)
+      words[DONE + 3] = H - 1
+      await expect(c.batch([move(5.4)])).rejects.toThrow('stuck')
+    } finally { c.destroy(); e.destroy() }
+  })
+
+  it('keeps the separate pass when the earlier proof did not measure motion', async () => {
+    const { c, e, words } = await card(32, undefined, measured(), false, false, true)
+    const move = pan([10.25])
+    const input = move(5.1)
+    const shot = { ...input.shot, carry: AUTO_CARRY }
+    try {
+      report(words, 0, true, false, false)
+      fillHold(words, 0)
+      await c.batch([{ ...input, shot }])
+      report(words, 0, true, true, true)
+      await c.batch([{ ...move(5.4), shot }])
+      expect(c.stats.proofs).toBe(1)
+      expect(c.stats.encoded.follows).toBeGreaterThan(0)
+      expect(c.stats.encoded.stuck).toBeGreaterThan(0)
+    } finally { c.destroy(); e.destroy() }
+  })
+
   it.for([false, true])('reuses live bindings as slots wrap, growing only the proof buffer: %s', async (proofOnly) => {
     const { c, calls, words, stale } = await card(2, undefined, measured(), true, false, true)
     const run = async (tracks: number, n: number) => {

@@ -95,8 +95,19 @@ it.for([['default', BAND], ['low-power', undefined]] as const)('keeps every moti
   expect(r.live).toEqual(r.full)
 })
 
+it.for(POWERS)('checks all stuck and torn pixels inside the mask pass on %s', { timeout: 120_000 }, async (power) => {
+  const r = await page.evaluate(([p, band]) => window.gate.selectedMotion(p, band, 'pan'),
+    [power, power === 'default' ? BAND : undefined] as const)
+  expect(r.uncaptured).toEqual([])
+  expect(r.proofs).toBe(1)
+  expect(r.full[1]).toMatchObject({ stuck: 60, torn: 57 })
+  expect(r.equal).toBe(true)
+  expect(r.live).toEqual(r.full)
+  expect([r.follows, r.stuck]).toEqual([0, 0])
+})
+
 it.for(POWERS)('keeps stuck pixels when a second track is too slow to tear on %s', { timeout: 120_000 }, async (power) => {
-  const r = await page.evaluate(([p, band]) => window.gate.selectedMotion(p, band, p === 'default' ? 'last' : true),
+  const r = await page.evaluate(([p, band]) => window.gate.selectedMotion(p, band, p === 'default' ? 'last' : 'slow'),
     [power, power === 'default' ? BAND : undefined] as const)
   expect(r.uncaptured).toEqual([])
   expect(r.dilation[0]).toBeGreaterThan(0)

@@ -83,10 +83,12 @@ export const carriedAt = (shot: Shot, plan: Plan) =>
 export const weightAt = (shot: Shot, plan: Plan) => carries(leadReading(shot, plan)) ? 1 : 3
 
 /** The lead's CARRY integers of an output (as `farOf` gives them: W columns, then H rows), or undefined when its reading
- * is not separable (the card then decides per pixel in float32, class 2). */
-export const carryWords = (a: Matrix, carry = CARRY) => {
+ * is not separable (the card then decides per pixel in float32, class 2). With spare storage the result
+ * borrows its prefix until the next write. */
+export const carryWords = (a: Matrix, carry = CARRY, spare?: Uint32Array) => {
   if (!separable(a)) return undefined
-  const out = new Uint32Array(W + H)
+  if (spare && spare.length < W + H) throw new Error('insufficient carry storage')
+  const out = spare ? spare.subarray(0, W + H) : new Uint32Array(W + H)
   farOf(a, [H, W], carry * carry, out)
   return out
 }

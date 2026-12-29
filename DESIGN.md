@@ -2467,6 +2467,12 @@ the same drawing. A plan offered again after a batch split may
 write its grid again. Never keep a view of the renderer's scratch
 space in a plan. The motion and carry ranks can likewise go directly
 into their final records.
+A card can reuse the host storage for both neighbours of one
+frame, an output or its carry ranks. Size it for the largest
+number of moving tracks seen on that card. Zero the used records,
+including absent neighbours. The rank writer replaces its entire
+prefix. Upload each used prefix immediately, before another record
+can replace it.
 
 For a translated axis clamp at most one included sample at each
 end. On the interior, halving the rounded sum of the normalized

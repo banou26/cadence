@@ -39,7 +39,7 @@ import { hann } from '../seeds/host.ts'
 import { twiddles } from '../seeds/transform.ts'
 import { CALL_PASSES, CALL_RAN, CALL_WORDS, closes, DETAIL_ROWS, DRAGGED_AT, GROUP, JUDGED_AT, MOST_CALLS, noiseOf, PAIRS, PEAK, RECORD, slotOf, sourceBand, SPECTRUM_BYTES, SURFACE_BYTES, TEXTURED, TEXTURED_PIXELS, TEXTURE_AT, TILE, TILES } from './drag.ts'
 import { holdsShader, tabTable } from './evidence.ts'
-import { carryAt, frameAt, frameWords, HOLDS, identityWords, IDENT, motionChecks, movingOf, outputAt, outputWords, TAG, wordsOf } from './follows.ts'
+import { carryAt, FRAME_RECORD, frameAt, frameWords, HOLDS, identityWords, IDENT, motionChecks, movingOf, outputAt, outputWords, TAG, wordsOf } from './follows.ts'
 import { carriedAt, CARRY, carryWords, CELLS, holdsBefore, IDENTITY_AT, identityRecord, jobAt, jobRecords, jobWords, leadReading, othersOf, plainSides, planWords, recordAt, sidesOf, weightAt } from './holds.ts'
 import { CH, CW, GRID, meanOf, OFF } from './order.ts'
 import { bandsOf, BAND_WORDS, filledPieces, foreseen, matchOf, readBands, REACH_WORDS } from './seam.ts'
@@ -640,6 +640,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
   // the follows word, the holds plane and the host's records (src/gate/follows.ts), sized by the moving tracks: made
   // again larger when a shot has more than it holds
   let follow: GPUBuffer | undefined, holds = 0
+  let recordScratch: Uint32Array | undefined
   const room4 = (moving: number) => {
     if (follow && moving <= holds) return follow
     follow?.destroy()
@@ -647,6 +648,8 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
     movedBinds.clear()
     holdBinds.clear()
     holds = Math.max(1, moving)
+    // A frame has two neighbours. Its record space also fits any one output or carry table.
+    recordScratch = new Uint32Array(2 * holds * FRAME_RECORD)
     follow = device.createBuffer({ size: wordsOf(holds) * 4, usage })
     device.queue.writeBuffer(follow, IDENT * 4, identityWords())
     // the follows word and the plane are gone with the old buffer
@@ -1073,18 +1076,18 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
           const checks = work[u.output]!
           if (checks.passes === 'all') {
             const oa = outputAt(u.output, T)
-            device.queue.writeBuffer(buffer, oa * 4, outputWords(shot, moving, o.plan, oa))
+            device.queue.writeBuffer(buffer, oa * 4, outputWords(shot, moving, o.plan, oa, recordScratch))
           }
           let shareColumns = false
           if (checks.follows) {
             const fa = frameAt(u.output, T)
-            const steps = frameWords(shot, moving, n, fa)
+            const steps = frameWords(shot, moving, n, fa, recordScratch)
             device.queue.writeBuffer(buffer, fa * 4, steps.words)
             shareColumns = steps.shareColumns && (T === 1 || !!opt.readingsOnly)
           }
           let carry = NONE
           if (reading[u.output] !== NONE) {
-            const c = carryWords(leadReading(shot, o.plan), shot.carry)
+            const c = carryWords(leadReading(shot, o.plan), shot.carry, recordScratch)
             if (c) {
               carry = carryAt(u.output, T)
               device.queue.writeBuffer(buffer, carry * 4, c)

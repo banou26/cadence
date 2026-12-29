@@ -6,10 +6,10 @@ import type { Plan } from '../../src/render/host.ts'
 
 import { bandsSize, batchOf, BLOCK_DEPTH, BLOCK_DONE, BOXED, callWordsAt, cardBytes, COUNT, countsOf, DETAIL, DONE, estOf, gateOn, HOLD_WORDS, holdWordsAt, keyOf, learn, MASK, MOST, MOST_HOLDS, LONE_OUTPUTS, MOST_OUTPUTS, nextSubmit, ownOf, packs, PASSES, PIECES, pricedAt, RECENT, RESULT_WORDS, RESULTS, resultsSize, SEAM_REACH, spanOf, TAGGED, UNLAYERED, unitsOf } from '../../src/gate/card.ts'
 import { windowMost } from '../../harness/windows.ts'
-import { wordsOf } from '../../src/gate/follows.ts'
+import { carryAt, frameAt, FRAME_RECORD, frameWords, outputAt, OUTPUT_RECORD, outputWords, wordsOf } from '../../src/gate/follows.ts'
 import { pairAt, REACH_WORDS } from '../../src/gate/seam.ts'
 import { meanOf } from '../../src/gate/order.ts'
-import { AUTO_CARRY, CELLS, jobAt, jobWords } from '../../src/gate/holds.ts'
+import { AUTO_CARRY, carryWords, CELLS, jobAt, jobWords, leadReading } from '../../src/gate/holds.ts'
 import { CALL_WORDS, MOST_CALLS } from '../../src/gate/drag.ts'
 import { AIM, CAP, FIRST } from '../../src/gate/submits.ts'
 import { H, W } from '../../src/host.ts'
@@ -2116,6 +2116,52 @@ const submitsOf = (calls: string[], from: number) => {
 }
 
 describe('(step 6) the proof on a made-up device', () => {
+  it('reuses one host record buffer per card for frames, outputs and carry ranks', async () => {
+    const cards = [await card(32, undefined, measured()), await card(32, undefined, measured())] as const
+    using first = vi.spyOn(cards[0].g.device.queue, 'writeBuffer')
+    using second = vi.spyOn(cards[1].g.device.queue, 'writeBuffer')
+    try {
+      for (const n of [5, 6, 7]) for (const { c, words } of cards) {
+        fill(words, [true])
+        fillHold(words, 0)
+        await c.batch([carrying(n)])
+      }
+      const starts = [outputAt(0, 1), frameAt(0, 1), carryAt(0, 1)]
+      const sources = [first, second].map((writes) => {
+        const records = writes.mock.calls.flatMap(([, at, data]) => data instanceof Uint32Array && starts.includes(at / 4) ? [data] : [])
+        expect(records.map((r) => r.length)).toEqual(Array(3).fill([OUTPUT_RECORD, 2 * FRAME_RECORD, W + H]).flat())
+        expect(new Set(records.map((r) => r.buffer)).size).toBe(1)
+        return records[0]!.buffer
+      })
+      expect(sources[0]).not.toBe(sources[1])
+    } finally {
+      for (const { c, e } of cards) {
+        c.destroy()
+        e.destroy()
+      }
+    }
+  })
+
+  it('writes only the borrowed prefix, clearing unused fields and missing neighbours', () => {
+    const count = 2 * FRAME_RECORD
+    const storage = new Uint32Array(count + 8).fill(1234)
+    const spare = storage.subarray(3)
+    const { shot, plan } = carrying(5)
+    const a = frameWords(shot, [0], 0, 123, spare)
+    expect(a.words.buffer).toBe(storage.buffer)
+    expect(a).toEqual(frameWords(shot, [0], 0, 123))
+    const b = outputWords(shot, [0], plan, 456, spare)
+    expect(b.buffer).toBe(storage.buffer)
+    expect(b).toEqual(outputWords(shot, [0], plan, 456))
+    const m = leadReading(shot, plan)
+    const ranks = carryWords(m, 0.5, spare)!
+    expect(ranks.buffer).toBe(storage.buffer)
+    expect(ranks).toEqual(carryWords(m, 0.5))
+    expect([...storage.slice(0, 3), ...storage.slice(3 + count)]).toEqual(Array(8).fill(1234))
+    expect(() => frameWords(shot, [0], 0, 123, spare.subarray(0, count - 1))).toThrow('record storage')
+    expect(() => carryWords(m, 0.5, spare.subarray(0, W + H - 1))).toThrow('carry storage')
+  })
+
   it('reuses the host position storage after writing each proof', async () => {
     const { c, g, words } = await card(32, undefined, measured())
     using writes = vi.spyOn(g.device.queue, 'writeBuffer')

@@ -233,9 +233,10 @@ export const carryAt = (slot: number, moving: number) => outputsAt(moving) + SLO
 /** The buffer's words for `moving` moving tracks. */
 export const wordsOf = (moving: number) => carryAt(SLOTS, moving)
 
-const views = (words: number) => {
-  const b = new ArrayBuffer(words * 4)
-  return { u: new Uint32Array(b), f: new Float32Array(b), i: new Int32Array(b) }
+const views = (words: number, spare?: Uint32Array) => {
+  if (spare && spare.length < words) throw new Error('insufficient record storage')
+  const u = spare ? spare.subarray(0, words).fill(0) : new Uint32Array(words)
+  return { u, f: new Float32Array(u.buffer, u.byteOffset, words), i: new Int32Array(u.buffer, u.byteOffset, words) }
 }
 
 /** The identity's positions (what interval_residual reads frame m with at a pixel's own place), at IDENT. */
@@ -248,10 +249,11 @@ export const identityWords = () => {
 /** Frame n's follows records, to be written at `at` (frameAt): for its neighbours n - 1 then n + 1, each moving track's
  * step as a move, with its positions where it is separable (else the card reads per pixel in float32, class 2). A
  * neighbour past the shot's ends is left out by the card (gate.wgsl `before`, `after`), its records unread.
- * Share filter tiles for two-axis translations. In a set of tracks a zero step contributes no flags. */
-export const frameWords = (shot: Shot, moving: number[], n: number, at: number) => {
+ * Share filter tiles for two-axis translations. In a set of tracks a zero step contributes no flags.
+ * With spare storage the result borrows its prefix until the next write. */
+export const frameWords = (shot: Shot, moving: number[], n: number, at: number, spare?: Uint32Array) => {
   const T = moving.length
-  const { u, f, i } = views(2 * T * FRAME_RECORD)
+  const { u, f, i } = views(2 * T * FRAME_RECORD, spare)
   let shareColumns = T > 0 && n > 0 && n + 1 < shot.count
   ;[n - 1, n + 1].forEach((m, j) => {
     if (m < 0 || m >= shot.count) return
@@ -275,10 +277,10 @@ export const frameWords = (shot: Shot, moving: number[], n: number, at: number) 
 /** An output's stuck records, to be written at `at` (outputAt): each moving track's reading of frame n at the output's
  * instant (ev:378, the matrix `_readings` keeps, the same as the plan's), flagged when it is the lead (its moved frame
  * is the engine's moved picture); where separable its rectangle (render.shows) and far's integers, else the card
- * decides both per pixel in float32 (class 2). */
-export const outputWords = (shot: Shot, moving: number[], plan: Plan, at: number) => {
+ * decides both per pixel in float32 (class 2). With spare storage the result borrows its prefix until the next write. */
+export const outputWords = (shot: Shot, moving: number[], plan: Plan, at: number, spare?: Uint32Array) => {
   const T = moving.length
-  const { u, f, i } = views(T * OUTPUT_RECORD)
+  const { u, f, i } = views(T * OUTPUT_RECORD, spare)
   moving.forEach((k, s) => {
     const o = s * OUTPUT_RECORD
     const a = readingOf(shot.tracks[k]!, plan.n, plan.samples[k]!)

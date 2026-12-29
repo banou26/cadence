@@ -14939,3 +14939,18 @@ The latter issued a median 234 fewer submissions and made 92.5 fewer
 mappings. All 1198 output readings matched. The laptop's clock varied
 with other work. Whole-scene time improved in four of nine pairs
 and twelve of sixteen respectively.
+
+## Reusing one host array for motion records, 29 December 2026
+
+The two neighbours of a frame require the longest table. Reuse
+that space for the output and carry records as well. In a recorded
+16-shot replay 3342 writes sent 87924480 bytes from 13 active arrays.
+All 16 arrays together took 705280 bytes. A growth test cycled between
+one and eight tracks in 12 batches. The 1415 calls and 1422720 bytes
+matched, with four backing buffers instead of 24.
+
+On top of direct grid writes, the separate record benchmark saved
+a median 20.69% of thread time in 17 pairs on the Ryzen AI 9 HX 370
+(16 wins). Cycles fell 19.55% and cache misses 80.05% in the same
+work, with 17 wins each. An unchanged control gave -0.69%, 0.42%
+and -5.45% respectively. These numbers cover only record creation.

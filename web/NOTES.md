@@ -15075,3 +15075,36 @@ unchanged code differed by 11.6%, 3.7% and 7.3% respectively. With
 ordinary whole passes, the 4.0% cycle difference was the same as the
 control, while the instruction count fell 7.9% across the paired runs.
 These timings include the CPU recorder and exclude GPU execution.
+
+## Eight pixels at a time for cut and link luma, 29 December 2026
+
+The two filters on each side of a chroma row share three of their
+four input rows. Two horizontally adjacent cells in a plane fit in
+one word at either depth. One lane now converts four columns in two
+rows. The measured plane loads for those eight pixels fell from 40
+to 12 at 8 bits and 14 at 10 bits. A cut group still covers 64 by
+8 pixels and a link group 32 by 16. Both now use 64 lanes.
+
+Median paired time savings over 22 rounds at 1080p with mixed
+samples, measured by GPU timestamps in Chrome 158 on the Radeon
+890M and Chromium 159 on the M6. A round grouped 16 dispatches
+on the Radeon and 32 on the M6 to reduce timer rounding.
+
+| Pass | Radeon | M6 |
+| --- | ---: | ---: |
+| Cut, 8 bits | 10.4% | 20.7% |
+| Link, 8 bits | 17.5% | 35.7% |
+| Cut, 10 bits | 12.2% | 17.9% |
+| Link, 10 bits | 5.1% | 10.3% |
+
+On the Radeon the unchanged control varied by 1.2% to 4.6% for
+the cuts, and at most 1.3% for linking. All times are for just
+the conversion. Loading a shared tile of chroma for a 32 by 4 group
+helped on Apple but cost over 10% in the Radeon cut pass.
+
+Compared every luma word and every packed mean for two depths,
+three patterns and a nonzero cut slot, with both neighbouring slots
+clear. The patterns included distinct edge rows, clipping and random
+samples. All agreed in both browsers and in WebKit 26.5 on the M6.
+The comparison to independent conversion also covered 853 by 479
+and 2417 by 1371 inputs on the Radeon.

@@ -1611,6 +1611,14 @@ ties to even. Pack adjacent means in one word of the cut slot. No full
 RGB image is needed. The full conversion stays available to readers
 that request colour.
 
+For cuts and full-precision linking on this grid, read four columns of
+two rows at a time. Two adjacent chroma cells share a word in each
+plane. The upper and lower filters together need five chroma rows.
+Clamp them at the image edges, preserving the special coefficients at
+output rows zero and two. Read the four luma samples of a row from one word
+at 8 bits per sample or two at 10 bits. On the linking pass store four full
+precision values together. Other output sizes keep the general reader.
+
 The live scout defers its luma stillness pipelines and allocations.
 It uses the RGB check before conversion. Only a request for the separate
 luma test may require those additional resources.

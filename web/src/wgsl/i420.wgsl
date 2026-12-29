@@ -8,6 +8,7 @@
 @group(0) @binding(1) var cells: texture_storage_2d<rg32uint, write>;
 struct Row { weights: vec3f, gain: f32, zero: f32 }
 @group(0) @binding(2) var<uniform> lumaRow: Row;
+@group(0) @binding(3) var<storage, read_write> links: array<vec4u>;
 @group(0) @binding(3) var<storage, read_write> frame: array<u32>;
 override TEN: bool = false;
 
@@ -34,15 +35,19 @@ fn chroma(x: u32, y: u32) -> vec2i {
   return filteredUV(a, b, c, d, y, TEN);
 }
 
-fn pixel(i: u32, colour: vec3i) -> vec2u {
-  let c = rgbCodes(sampleAt(i) * select(4, 1, TEN), colour);
+fn pixel(y: i32, colour: vec3i) -> vec2u {
+  let c = rgbCodes(y, colour);
   return vec2u(c.r | (c.g << 16u), c.b | 0xffff0000u);
 }
 
-fn convertPair(g: vec3u, i: u32) -> vec4u {
-  let pair = chroma(g.x, g.y);
+fn colours(y: vec2i, pair: vec2i) -> vec4u {
   let colour = uvColour(pair);
-  return vec4u(pixel(i, colour), pixel(i + 1u, colour));
+  return vec4u(pixel(y.x, colour), pixel(y.y, colour));
+}
+
+fn convertPair(g: vec3u, i: u32) -> vec4u {
+  let y = vec2i(sampleAt(i), sampleAt(i + 1u)) * select(4, 1, TEN);
+  return colours(y, chroma(g.x, g.y));
 }
 
 // Preserve all six samples of a 2 by 2 cell in one rg32uint texel.
@@ -117,9 +122,50 @@ fn scan(@builtin(global_invocation_id) g: vec3u) {
 @group(0) @binding(1) var<storage, read_write> small: array<u32>;
 @group(0) @binding(4) var<uniform> cutSlot: u32;
 
-fn cutPair(x: u32, y: u32) -> vec3u {
-  let i = y * W + 2u * x;
-  let p = convertPair(vec3u(x, y, 0u), i);
+// The cut and link passes read the fixed analysis grid. Both rows of a
+// four-pixel block use the same five pairs of adjacent chroma samples.
+fn split(word: u32) -> vec2i {
+  let high = word >> select(8u, 16u, TEN);
+  return vec2i(vec2u(word, high) & vec2u(select(255u, 1023u, TEN)));
+}
+
+fn uvPair(x: u32, row: i32) -> vec4i {
+  let i = W * H + u32(clamp(row, 0, i32(H / 2u) - 1)) * (W / 2u) + x;
+  let shift = select(2u, 1u, TEN);
+  let lane = select((x & 2u) * 8u, 0u, TEN);
+  let a = split(planes[i >> shift] >> lane);
+  let b = split(planes[(i + W * H / 4u) >> shift] >> lane);
+  return vec4i(a.x, b.x, a.y, b.y);
+}
+
+fn fourY(i: u32) -> vec4i {
+  if (TEN) { return vec4i(split(planes[i / 2u]), split(planes[i / 2u + 1u])); }
+  let a = planes[i / 4u];
+  return vec4i(split(a), split(a >> 16u)) * 4;
+}
+
+struct Block { topLeft: vec4u, topRight: vec4u, bottomLeft: vec4u, bottomRight: vec4u }
+
+fn convertBlock(g: vec3u, i: u32) -> Block {
+  let x = g.x * 2u;
+  let y = g.y * 2u;
+  let row = i32(g.y);
+  let a = uvPair(x, row - 2);
+  let b = uvPair(x, row - 1);
+  let c = uvPair(x, row);
+  let d = uvPair(x, row + 1);
+  let e = uvPair(x, row + 2);
+  let top = fourY(i);
+  let bottom = fourY(i + W);
+  return Block(
+    colours(top.xy, filteredUV(d.xy, c.xy, b.xy, a.xy, y, TEN)),
+    colours(top.zw, filteredUV(d.zw, c.zw, b.zw, a.zw, y, TEN)),
+    colours(bottom.xy, filteredUV(b.xy, c.xy, d.xy, e.xy, y + 1u, TEN)),
+    colours(bottom.zw, filteredUV(b.zw, c.zw, d.zw, e.zw, y + 1u, TEN)),
+  );
+}
+
+fn cutSum(p: vec4u, i: u32) -> vec3u {
   storeLuma(i, p);
   return vec3u(p.x & 65535u, p.x >> 16u, p.y & 65535u) + vec3u(p.z & 65535u, p.z >> 16u, p.w & 65535u);
 }
@@ -130,29 +176,38 @@ fn mean16(s: vec3u) -> vec3u {
 }
 
 // The fixed analysis raster is a whole number of 64 by 8 tiles. Each lane
-// makes a 2 by 2 sum. The upper left lane of each 8 by 4 block packs two means.
-var<workgroup> sums: array<vec3u, 128>;
-@compute @workgroup_size(32, 4)
+// makes a 4 by 2 sum. The upper left lane of each 8 by 4 block packs two means.
+var<workgroup> sums: array<vec3u, 64>;
+@compute @workgroup_size(16, 4)
 fn cutScan(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_index) i: u32) {
-  sums[i] = cutPair(g.x, 2u * g.y) + cutPair(g.x, 2u * g.y + 1u);
+  let k = g.y * 2u * W + g.x * 4u;
+  let p = convertBlock(g, k);
+  sums[i] = cutSum(p.topLeft, k) + cutSum(p.topRight, k + 2u)
+          + cutSum(p.bottomLeft, k + W) + cutSum(p.bottomRight, k + W + 2u);
   workgroupBarrier();
-  if (g.x % 4u != 0u || g.y % 2u != 0u) { return; }
-  let a = sums[i] + sums[i + 1u] + sums[i + 32u] + sums[i + 33u];
-  let b = sums[i + 2u] + sums[i + 3u] + sums[i + 34u] + sums[i + 35u];
+  if (g.x % 2u != 0u || g.y % 2u != 0u) { return; }
+  let a = sums[i] + sums[i + 16u];
+  let b = sums[i + 1u] + sums[i + 17u];
   let v = mean16(a) | (mean16(b) << vec3u(16u));
   let plane = (W / 8u) * (H / 4u);
-  let at = cutSlot * 3u * plane + (g.y / 2u) * (W / 8u) + g.x / 4u;
+  let at = cutSlot * 3u * plane + (g.y / 2u) * (W / 8u) + g.x / 2u;
   small[at] = v.x;
   small[at + plane] = v.y;
   small[at + 2u * plane] = v.z;
 }
 
 // For linking only. Keep both sums in full precision, with no RGBA surface or half conversion.
-@compute @workgroup_size(16, 16)
+fn linkPair(p: vec4u) -> vec2u {
+  let a = luma16P(p.x, p.y, lumaRow.weights, lumaRow.zero);
+  let b = luma16P(p.z, p.w, lumaRow.weights, lumaRow.zero);
+  return bitcast<vec2u>(vec2f(a, b));
+}
+
+@compute @workgroup_size(8, 8)
 fn linkLuma(@builtin(global_invocation_id) g: vec3u) {
-  if (g.x >= W / 2u || g.y >= H) { return; }
-  let i = g.y * W + 2u * g.x;
-  let p = convertPair(g, i);
-  frame[i] = bitcast<u32>(luma16P(p.x, p.y, lumaRow.weights, lumaRow.zero));
-  frame[i + 1u] = bitcast<u32>(luma16P(p.z, p.w, lumaRow.weights, lumaRow.zero));
+  if (4u * g.x >= W || 2u * g.y >= H) { return; }
+  let k = g.y * 2u * W + g.x * 4u;
+  let p = convertBlock(g, k);
+  links[k / 4u] = vec4u(linkPair(p.topLeft), linkPair(p.topRight));
+  links[(k + W) / 4u] = vec4u(linkPair(p.bottomLeft), linkPair(p.bottomRight));
 }

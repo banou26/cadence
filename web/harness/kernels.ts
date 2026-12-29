@@ -1581,7 +1581,7 @@ fn counted(i: u32) -> u32 { atomicAdd(&tallied, 1u); return i; }`
 
 /** How often some kernels go to memory, or make a place, for each point of their output: the high pass of a half
  * frame, the greatest points of four peaks and of one, a region carried by a matrix that keeps rows and columns apart
- * and by one that does not, the cut finder's small frame and peaks, the drag check's tops and texture count, and the live mask windows. */
+ * and by one that does not, the cut finder's small frame and peaks, the drag check's tops and texture count, planar input and live mask windows. */
 export const kernelReads = async (power: Power) => {
   const g = await gpu(power)
   const { device } = g
@@ -1633,6 +1633,19 @@ fn directCheck(@builtin(global_invocation_id) g: vec3u) {
         results.push({ reads, different: want.filter((v, i) => v !== got[i]).length, active: want.some(v => v > 0) })
       }
       return results
+    }
+    const planeReads = async (ten: number) => {
+      const width = 64, height = 8, pixels = width * height
+      const code = counting(moduleOf('i420.wgsl'), ['planes'])
+      const data = keep(storage(device, pixels * 3 * (ten ? 2 : 1) / 2))
+      const row = keep(uniform(device, lumaParams(BT709, true)))
+      const small = keep(storage(device, pixels / 16 * 6)), slot = keep(uniform(device, new Uint32Array(4)))
+      const frame = keep(storage(device, pixels * 4))
+      const block = pixels / 8
+      const constants = { W: width, H: height, TEN: ten }
+      const cut = await count(code, 'cutScan', [data, small, row, frame, slot], block, 1, 1, constants)
+      const link = await count(code, 'linkLuma', [data, undefined, row, frame], block, 2, 1, constants)
+      return { cut, link }
     }
     const patchReads = async () => {
       const width = 48, height = 35, rows = 28
@@ -1719,7 +1732,8 @@ fn directCheck(@builtin(global_invocation_id) g: vec3u) {
       const textureTiles = [0, 1, 2].map(i => marks[i * RECORD + R.count])
       const small = await count(cuts, 'smallFull', [none, keep(storage(device, 194400 * 4)), undefined, undefined, keep(storage(device, 1920 * 1080 * 8))], 480 * 270, 15, 17)
       const offered = [none, undefined, undefined, undefined, undefined, undefined, undefined, map, keep(storage(device, 456 * 4))]
-      return { interval, highpass, small, tops, texture, textureTiles, patch: await patchReads(), shift: await shiftReads(), zoom: await zoomReads(),
+      return { interval, highpass, small, tops, texture, textureTiles, planes: [await planeReads(0), await planeReads(1)],
+        patch: await patchReads(), shift: await shiftReads(), zoom: await zoomReads(),
         peaks: await count(cuts, 'peaks', offered, 240 * 135, 1, 1), four: await tiles(135, 960, 4), one: await tiles(270, 480, 1),
         apart: await carried([1.01, 0, -0.4, 0, 1.01, 0.3, 0, 0, 1]), turned: await carried([1, 0.01, -0.4, -0.01, 1, 0.3, 0, 0, 1]), uncaptured: [...g.uncaptured] }
     } finally {

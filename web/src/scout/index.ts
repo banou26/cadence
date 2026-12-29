@@ -67,6 +67,12 @@ export type Options = { seeds?: boolean, stop?: number, keep?: boolean, deferSti
 const STILL_LEN = Math.ceil(PIXELS / 7)
 const FOUR = f32(4 / 255)
 
+/** The two identity checks needed at the start of a live scan, without the later motion search. */
+export const scoutPipes = (device: GPUDevice) => {
+  const code = [arithmetic, intervalWgsl, identityWgsl].join('\n')
+  return allOf({ reading: pipeline(device, 'reading', code, {}, 'reading'), bound: pipeline(device, 'bound', code, {}, 'bound') })
+}
+
 /** The scout on one adapter: pipelines and tables made once, then `run` a shot at a time. Its submits are cut by `pace`,
  * which learns from every submit of every run what a kind of pass costs on this device.
  * With deferStill, wait for a request for the luma still test before compiling its pipelines. */
@@ -80,11 +86,8 @@ export const scout = async (g: Gpu, pace: Pace = pacer(), before?: BeforeSubmit,
     histogram: make(selectWgsl, 'histogram'),
     choose: make(selectWgsl, 'choose'),
   })
-  const pipes = await allOf({
-    still: deferStill ? Promise.resolve(undefined) : stillPipes(),
-    reading: make(intervalWgsl + '\n' + identityWgsl, 'reading'),
-    bound: make(intervalWgsl + '\n' + identityWgsl, 'bound'),
-  })
+  const [still, identity] = await Promise.all([deferStill ? undefined : stillPipes(), scoutPipes(device)])
+  const pipes = { still, ...identity }
   const xs = storage(device, new Float32Array([...positions(W), ...positions(H)]))
   const r0 = storage(device, POINTS * 4)
   const stillTest = (programs: Awaited<ReturnType<typeof stillPipes>>) => ({

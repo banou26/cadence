@@ -10,7 +10,7 @@ import type { Group, Window } from './window.ts'
 import type { Claim } from './planes.ts'
 import type { Checked } from './selection.ts'
 
-import { compileAhead } from '../analyse/compile.ts'
+import { compileAhead, compileScan } from '../analyse/compile.ts'
 import { AHEAD, cutScan } from '../analyse/cuts-gpu.ts'
 import { shadowOn, timingFor } from '../analyse/shadow.ts'
 import { LONGEST } from '../host.ts'
@@ -100,13 +100,17 @@ type Hooks = {
 /** Scan closed decode groups in order. A shot can cross any number of appends. Only the cut detector or
  * the true end of the input can close it. Long shots can read the compressed window again. */
 export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
-  const checked = await exactOf(g)
-  if (!checked.exact) throw new Error(checked.why ?? 'The motion arithmetic check failed.')
+  const size = sourceSize(stream.track.config)
+  // Finish the arithmetic check's error scopes before returning a setup failure.
+  const [checked, programs] = await Promise.allSettled([exactOf(g), compileScan(g.device, size, stream.track.depth)])
+  if (checked.status === 'rejected') throw checked.reason
+  if (!checked.value.exact) throw new Error(checked.value.why ?? 'The motion arithmetic check failed.')
+  if (programs.status === 'rejected') throw programs.reason
   // Live cut decisions need the data readback only. The scout times its adaptive passes for pacing.
   const find = await cutScan({ ...g, timestamps: false }, false, hooks.yield, 'planes')
   const sc = await scout(g, pacer(SUBMIT_MS, 'refine', 'zoom Q', 'zoom H'), hooks.yield, true).catch((error: unknown) => { find.destroy(); throw error })
   const readers = stream.planes ? 2 : 1
-  const { bytes } = i420Layout(sourceSize(stream.track.config), stream.track.depth)
+  const { bytes } = i420Layout(size, stream.track.depth)
   // Keep one long pan and two scan batches while working. Idle slots
   // and paused display offers stay within the usual window.
   const saved = planeWindow(bytes, readers * 640 * 1024 * 1024, readers * 120, stream.planes ? undefined : LONG_PAN + 2 * AHEAD)

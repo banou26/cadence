@@ -58,10 +58,8 @@ const MEASURES = REF.ZOOMS.length
  * waits included), the longest of each. */
 export type Stats = { frames: number, submits: number, reads: number, gpu: Record<string, number>, wall: Record<string, number>, longestSubmit: number, longestGpu: number }
 
-/** The measurements on one device. With `planes` the native writer supplies every small picture.
- * `debug` keeps the surfaces, scores and lumas for comparison. */
-export const cutsOn = async (g: Gpu, debug = false, source?: 'planes') => {
-  const { device } = g
+/** Compile the cut kernels without allocating the scan window or submitting any work. */
+export const cutPipes = async (device: GPUDevice, source?: 'planes') => {
   const code = arithmetic + '\n' + smallWgsl
   const rgbaEntries = ['smallFull', 'smallRgba'] as const
   const names = [...(source ? [] : rgbaEntries), 'lumaHalf', 'highpass', 'textured', 'layoutCells', 'cells', 'partialPeaks', 'peaks', 'blockScores', 'two', 'zoomed'] as const
@@ -71,6 +69,14 @@ export const cutsOn = async (g: Gpu, debug = false, source?: 'planes') => {
     pipes: allOf(small),
     ff: allOf({ means: fft('windowMeans', 240), rows: fft('rowsForward', 240), cols: fft('cols', 135), cross: fft('crossCols', 135), inverse: fft('rowsInverse', 240) }),
   })
+  return { names, pipes, ff }
+}
+
+/** The measurements on one device. With `planes` the native writer supplies every small picture.
+ * `debug` keeps the surfaces, scores and lumas for comparison. */
+export const cutsOn = async (g: Gpu, debug = false, source?: 'planes') => {
+  const { device } = g
+  const { names, pipes, ff } = await cutPipes(device, source)
 
   const buf = {
     small: storage(device, SLOTS * SMALL_WORDS * 4),

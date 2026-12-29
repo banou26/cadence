@@ -1122,6 +1122,11 @@ complete. Retry on a fresh foreground window when playback starts again.
 Keep the ordinary double read during the probe. Apply the scan's display
 priority and optional SIMD comparison only after the format is accepted.
 
+While checking arithmetic, compile the cut, native input and identity
+programs for the first scan. Keep the per-device limit of four compiles.
+Allocate the scan window only after the arithmetic and programs are ready.
+Leave the stillness, search and later checks until requested.
+
 If the initial scan finds no graphics adapter, make one more request
 while the session is active and visible. The video can start while the
 browser restores graphics service. A second absence, a rejected request,

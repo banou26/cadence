@@ -6,16 +6,18 @@ import { storage } from '../src/device.ts'
 import { gateOn } from '../src/gate/card.ts'
 import { orderOn } from '../src/gate/evidence.ts'
 import { cardOn } from '../src/link/card.ts'
+import { exactOf } from '../src/link/exact.ts'
 import { tracksOn } from '../src/link/tracks.ts'
 import { engine } from '../src/render/index.ts'
 import { scout } from '../src/scout/index.ts'
 import { seedsOn } from '../src/seeds/index.ts'
 import { transformPipes } from '../src/seeds/transform.ts'
 import { units16 } from '../src/source/host.ts'
+import { cutInput } from '../src/source/i420.ts'
 import { measureOn } from '../src/stream/measure.ts'
 import { recorder } from './render/recorder.ts'
 
-vi.mock('../src/link/exact.ts', () => ({ exactOf: async () => ({ exact: true }) }))
+vi.mock('../src/link/exact.ts', () => ({ exactOf: vi.fn(async () => ({ exact: true })) }))
 
 const turn = () => new Promise((r) => setTimeout(r))
 
@@ -43,6 +45,7 @@ const slowCard = () => {
     const end = () => { ended = true }
     work.then(end, end)
     for (await turn(); !ended || waiting.size; await turn()) {
+      if (out.length > 200) throw new Error('Pipeline compilation did not settle.')
       expect(scopes).toEqual([])
       out.push(waiting.size)
       for (const [label, go] of waiting) { waiting.delete(label); go() }
@@ -143,13 +146,39 @@ it('can start a live scan without the RGBA inputs or luma stillness pipelines', 
   await scan.destroy()
 })
 
-it('releases the cut finder when a required pipeline of the scout cannot be made', async () => {
+it.for([[1920, 1080, 8], [1920, 1080, 10], [854, 478, 8]] as const)(
+  'compiles the native scan while checking arithmetic, before allocating frame storage at %i by %i, %i bit', async ([width, height, depth]) => {
+    const r = slowCard()
+    const source = { track: { config: { codec: 'avc1.640028', codedWidth: width, codedHeight: height }, depth } }
+    const block = Promise.withResolvers<void>()
+    const check = vi.mocked(exactOf)
+    const current = check.getMockImplementation()!
+    check.mockImplementationOnce(async (...args) => { await block.promise; return current(...args) })
+    const work = measureOn(r.g, source as never, { active: () => true, yield: () => undefined, decision: () => {}, head: () => { throw new Error('no clock') } })
+    await turn()
+    const early = r.calls.filter(c => c.startsWith('createShaderModule '))
+    const buffers = r.made.length
+    block.resolve()
+    const rounds = await r.rounds(work)
+    const scan = await work
+    await scan.destroy()
+    expect(early.some(c => c.includes('cuts lumaHalf'))).toBe(true)
+    expect(early.some(c => c.includes('reading'))).toBe(true)
+    expect(early.some(c => c.includes('I420 cuts and luma'))).toBe(true)
+    expect(buffers).toBe(0)
+    expect(rounds).toEqual([4, 4, 4, 4, 2])
+    const input = await done(r, cutInput(r.g, depth, { width, height }))
+    input.destroy()
+    expect(r.calls.filter(c => c.startsWith('createComputePipelineAsync ') && c.includes('I420 cuts and luma'))).toHaveLength(1)
+  })
+
+it.for([false, true])('keeps the arithmetic verdict when compilation also fails, arithmetic error %s', async (failed) => {
   const r = slowCard()
   r.failing.add('bound')
-  const work = measureOn(r.g, {} as never, { active: () => true, yield: () => undefined, decision: () => {}, head: () => { throw new Error('no clock') } })
+  if (failed) vi.mocked(exactOf).mockRejectedValueOnce(new Error('arithmetic failed'))
+  const work = measureOn(r.g, { track: { config: { codec: 'avc1.640028' } } } as never, { active: () => true, yield: () => undefined, decision: () => {}, head: () => { throw new Error('no clock') } })
   const seen = work.catch((error: Error) => error.message)
   await r.rounds(work)
-  expect(await seen).toBe('no bound')
-  expect(r.made.length).toBeGreaterThan(0)
-  expect(r.made.filter((b) => !b.destroyed)).toEqual([])
+  expect(await seen).toBe(failed ? 'arithmetic failed' : 'no bound')
+  expect(r.made).toEqual([])
 })

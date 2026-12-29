@@ -46,7 +46,7 @@ vi.mock('../../src/stages.ts', async (original) => ({
   ...await original<typeof import('../../src/stages.ts')>(),
   tapHashes: async () => [],
 }))
-vi.mock('../../src/analyse/compile.ts', () => ({ compileAhead: state.compile }))
+vi.mock('../../src/analyse/compile.ts', () => ({ compileAhead: state.compile, compileScan: async () => {} }))
 vi.mock('../../src/analyse/cuts-gpu.ts', () => ({
   AHEAD: 6,
   cutScan: async () => {

@@ -14331,3 +14331,16 @@ and 7 ms later on the desktop at the paired median. No whole-scene
 saving established on the desktop. Each decision and held output
 matched. A one-bit change to the recovered suffix failed the first
 row of cell comparisons in Chromium, Firefox and WebKit on the M6.
+
+## Starting the scan programs, 29 December 2026
+
+Request the 15 native cut pipelines, two identity checks and plane
+conversion while the arithmetic test runs. The four-program limit
+still applies. Do not allocate a frame window until both succeed.
+On the RTX 5090 the first trial overlapping just cuts and identity
+saved a median 25 ms of setup, 12 of 12 pairs. The run that also
+compiled input earlier coincided with heavy CPU load. That one saved
+setup time in ten of twelve pairs. On the M6, ten of twelve were
+faster at setup by a paired median of 3 ms and nine of twelve through
+the scan by 12 ms. Elapsed times through the entire check varied more
+than the setup savings. The M6 median through decision was 45 ms slower.

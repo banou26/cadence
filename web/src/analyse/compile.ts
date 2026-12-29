@@ -4,8 +4,16 @@ import { orderPipes } from '../gate/evidence.ts'
 import { cardPipes } from '../link/card.ts'
 import { trackPipes } from '../link/tracks.ts'
 import { enginePipes } from '../render/index.ts'
+import { scoutPipes } from '../scout/index.ts'
 import { scale16Of, units16 } from '../source/host.ts'
-import { REFERENCE } from '../source/size.ts'
+import { cutInputPipe } from '../source/i420.ts'
+import { REFERENCE, type Size } from '../source/size.ts'
+import { cutPipes } from './cuts-gpu.ts'
+
+/** Request only programs the live scan needs, using the device's shared compiler limit. */
+export const compileScan = async (device: GPUDevice, size: Size, depth?: 8 | 10) => {
+  await Promise.all([cutPipes(device, 'planes'), scoutPipes(device), cutInputPipe(device, size, depth)])
+}
 
 /** Ask for all that a live shot runs after its search, one stage after the other in the order it comes to them. Every
  * start and every far seek has a new device. The first shot there that may be a pan calls this as its linking begins:

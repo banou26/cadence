@@ -15,6 +15,12 @@ export type RetainedPlanes = { convert: (target: GPUBuffer) => void, destroy: ()
 
 const code = [arithmetic, yuv, i420].join('\n')
 
+/** The cut shader reads ten-bit samples after any resize to the reference grid. */
+export const cutInputPipe = (device: GPUDevice, source: Size, depth: 8 | 10 = 8) => {
+  const ten = depth === 10 || source.width !== W || source.height !== H
+  return pipeline(device, 'I420 cuts and luma', code, { TEN: ten ? 1 : 0 }, 'cutScan')
+}
+
 const inputOn = async (device: GPUDevice, depth: 8 | 10, source: Size, targetSize: Size, output: 'cells' | 'scan' | 'cuts' | 'rgb' | 'link') => {
   const { width, height } = targetSize
   const compact = output === 'cells'
@@ -25,7 +31,7 @@ const inputOn = async (device: GPUDevice, depth: 8 | 10, source: Size, targetSiz
   const link = () => pipeline(device, 'I420 to float32 luma', code, constants, 'linkLuma')
   const [pipe, fused, linked] = await Promise.all([
     compact ? pipeline(device, 'I420 cells', code, constants, halve ? 'halfCells' : 'pack420')
-      : output === 'cuts' ? pipeline(device, 'I420 cuts and luma', code, constants, 'cutScan')
+      : output === 'cuts' ? cutInputPipe(device, source, depth)
       : pipeline(device, 'I420 to RGB', code, constants),
     output === 'scan' ? pipeline(device, 'I420 to RGB and luma', code, constants, 'scan') : undefined,
     output === 'link' ? link() : undefined,

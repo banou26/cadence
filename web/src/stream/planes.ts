@@ -268,6 +268,12 @@ export const planeWindow = (frameBytes: number, budget = 640 * 1024 * 1024, idle
   const advance = (first: number, again?: number) => {
     if (offered?.end !== first) offered = undefined
     const keepFrom = offered?.first ?? first
+    if (!offered && again !== undefined && again < first) {
+      // The cut batch can already contain the next shot's first pictures.
+      // Let those replace older spares when the complete shot fits.
+      const older = idle - (first - again)
+      if (older >= 0 && spare.length > older && complete(again, first - 1)) spare.length = older
+    }
     const at = spare.length
     let next = again
     for (const [n, bytes] of slots) if (n < keepFrom) {

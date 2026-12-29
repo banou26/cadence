@@ -664,6 +664,41 @@ describe('a fresh analysis of the player’s stream', () => {
       await reader.destroy()
     })
 
+    it.for([
+      { playing: true, now: 0.5, take: true },
+      { playing: true, now: -2, take: false },
+      { playing: false, now: 0.5, take: false },
+    ])('hands off a complete native second look during nearby playback, playing $playing at $now', async ({ playing, now, take }) => {
+      const { s, reader } = await left()
+      state.now = now
+      state.playing = playing
+      let retained: Retained | undefined
+      const result = await reader.again(24, 71, undefined, (d) => { retained = d.take?.() })
+      expect(result?.reason).toBe('moved')
+      expect(result?.take?.()).toBeUndefined()
+      expect(!!retained).toBe(take)
+      if (retained) {
+        const { feed, base } = feedOf(s, 24, 71)!
+        const fallback = vi.fn()
+        const source = retained.pictures(base, fallback)(feed, {})
+        const seen: number[] = []
+        const read = await source.range(0, 47, async (n, bytes) => {
+          expect(bytes[0]).toBe(n)
+          seen.push(n)
+        })
+        expect(seen).toHaveLength(48)
+        expect(read.passes).toBe(0)
+        expect(fallback).not.toHaveBeenCalled()
+        source.close()
+        retained.release()
+      }
+      // The open shot is still accounted for. Display returned every borrowed picture.
+      const loans = Array.from({ length: 6 }, () => ({ loan: 0 }))
+      expect(loans.reduce((sum, d) => sum + reader.loans.lend(d).length, 0)).toBe(156)
+      for (const d of loans) reader.loans.lost(d)
+      await reader.destroy()
+    })
+
     it.for(['display', 'early', 'ignored', 'failed', 'native'])('hands a nearby portable second look to the display before releasing unused slots (%s)', async (action) => {
       const { reader } = await left(action !== 'native')
       state.playing = false
@@ -933,6 +968,41 @@ describe('a fresh analysis of the player’s stream', () => {
     await reader.again(0, 59, pairs)
     expect(state.live).toBe(0)
     await reader.destroy()
+  })
+
+  it.for([60, 168, 169])('keeps the native scan reserve when reclaiming a final second look of %i pictures', async (length) => {
+    const { s, reader } = await setup()
+    state.playing = false
+    state.now = 0
+    state.stop = 'none'
+    const pairs: Links = []
+    state.search = () => ({ searched: 30, searchMs: 1, stride: 2, pairs })
+    append(s, group(0, length), true)
+    await reader.scan(s.groups[0]!)
+    state.stop = undefined
+    state.search = undefined
+    state.replay = async feed => { expect(!!feed.holds).toBe(length <= 120) }
+    let retained: Retained | undefined
+    const answer = await reader.again(0, length - 1, pairs, d => { retained = d.take?.() })
+    expect(answer?.shot?.frames).toEqual([0, length - 1])
+    expect(answer?.take?.()).toBeUndefined()
+    expect(!!retained).toBe(length <= 168)
+    const loans = Array.from({ length: 6 }, () => ({ loan: 0 }))
+    expect(loans.reduce((sum, d) => sum + reader.loans.lend(d).length, 0)).toBe(retained ? 180 - length : 180)
+    for (const d of loans) reader.loans.lost(d)
+    await reader.destroy()
+    if (retained) {
+      const { feed, base } = feedOf(s, 0, length - 1)!
+      const display = retained.pictures(base)(feed, {})
+      const seen: number[] = []
+      await display.range(0, length - 1, async (i, bytes) => {
+        expect(bytes[0]).toBe(i)
+        seen.push(i)
+      })
+      expect(seen).toHaveLength(length)
+      display.close()
+      retained.release()
+    }
   })
 
   it.for(['late', 'pause', 'cancel', 'evict'])('reclaims an intact late scan only while its packets and slots are valid (%s)', async (action) => {

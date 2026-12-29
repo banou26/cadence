@@ -297,10 +297,11 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       // start now, so an early approval cannot evict the next shot's analysis frames.
       const nearby = start < time + displayLead(rate, stream.track)
       const immediate = stream.planes || final || (playing && nearby)
-      // Only a nearby final shot can pin a partial window without displacing another scan.
-      const retry = stream.planes && nearby && second?.revisit
-      const suffix = !!stream.planes && final && nearby && !second
-      const take = retry ? () => retry.take(final) : () => saved.take(a, b, suffix)
+      // A second look owns its verified pictures until this decision returns.
+      // Only the portable decoder can supply a missing prefix on display.
+      const retry = nearby && second?.revisit
+      const suffix = !!stream.planes && final && nearby
+      const take = retry ? () => retry.take(suffix) : () => saved.take(a, b, suffix && !second)
       return {
         first: a, last: b, pictureRate, reason: shot ? 'moved' : j.autoRefusal ?? j.gate?.why ?? j.reason, shot, checked, independentShare,
         take: !part && immediate ? take : undefined,

@@ -1013,6 +1013,34 @@ it.for([0, 1, 3, 4])('uses older spare slots first when %i more scan pictures ar
   expect(cache.lend({ loan: 0 })).toHaveLength(10 - count)
 })
 
+it.for([0, 2, 3])('keeps a complete recent shot ahead of older spares across a cut batch and %i later pictures', async (later) => {
+  const cache = planeWindow(4, 4 * 10, 6, 10)
+  const put = (i: number) => {
+    const data = new Uint8Array(4).fill(i)
+    cache.put(i, data, { data })
+    return data
+  }
+  // The next shot already owns its first two pictures when the previous eight are released.
+  const originals = Array.from({ length: 10 }, (_, i) => put(i))
+  cache.advance(8)
+  originals.push(put(10), put(11))
+  cache.advance(12, 8)
+  for (let i = 0; i < later; i++) put(12 + i)
+  const retry = cache.revisit(8, 11)!
+  expect(retry.cached).toBe(later <= 2)
+  if (retry.cached) {
+    const source = retry.source(feed, 8)
+    const reader = source.planes!(source, {})
+    await reader.range(0, 3, async (n, bytes) => {
+      expect(bytes).toBe(originals[n + 8])
+      expect(bytes[0]).toBe(n + 8)
+    })
+    reader.close()
+  }
+  retry.release()
+  expect(cache.lend({ loan: 0 })).toHaveLength(10 - later)
+})
+
 it('never revives a spare picture overwritten and returned by a different search', () => {
   const cache = planeWindow(4, 4 * 8)
   const first = new Uint8Array(4).fill(40), last = new Uint8Array(4).fill(41)

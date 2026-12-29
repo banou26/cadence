@@ -3248,8 +3248,11 @@ storage for reuse.
 A second search between scans can borrow free slots alongside the scan,
 display and decoder loans. A shot left for time or a closer search can
 still be intact in the spare buffers. Remember just the positions of
-a complete run of verified pictures released in order. Forget them
-before overwriting or lending any of those slots, clearing or trimming the
+a complete run of verified pictures released in order. The cut batch can
+already contain the next shot's first pictures. If unrelated spares
+would crowd that complete shot out of the idle allowance, discard
+only the older spares needed to make it fit. Keep no extra slots.
+Forget the run before overwriting or lending any of its slots, clearing or trimming the
 window, or advancing to another shot. A new search of the same range
 can claim those slots once, within the usual limit. Check that the
 packets are still available and regenerate luma and diagnostics as
@@ -3266,11 +3269,12 @@ ongoing scan. The plane hashes follow presentation order on both paths.
 
 When a second search is about to start after the last available
 group, release idle portable decoders first if playback is paused or
-the input is complete. Leave any active decoders alone. For a complete
-portable shot inside the display lead, the display can take the second
-search's verified pictures synchronously before their release. Only
-at the true end of the stream may the display also take a suffix of
-a nearby portable shot, from the scan or a closer look. Require the
+the input is complete. Leave any active decoders alone. Inside the
+display lead, the display can claim the second search's complete
+verified pictures synchronously before their release. For WebCodecs
+require active playback or a final shot. Only at the true stream end
+may the display also take a suffix of a nearby portable shot,
+from the scan or a closer look. Require the
 normal display reserve of twelve pictures, reduced to a quarter
 of the slot count rounded down for smaller windows, at least one.
 Open a decoder only on a request for the missing prefix. Close it

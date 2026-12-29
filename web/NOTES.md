@@ -15856,3 +15856,23 @@ time originally and 123.5 ms with the changes. The median paired saving
 was 24.4%, with 16 wins in 16 trials in alternating order. An earlier
 run starting the search at the first eligible index saved 28.2%.
 This replay excludes decode, GPU commands and display.
+
+## Reusing a native second look for display, 30 December 2026
+
+When a six-picture cut batch contains the start of a new shot, older
+spare buffers can crowd out the newest complete shot. Free enough of
+the older spares to retain that whole run in order. Reuse is possible
+only until the first overwrite. The display can claim a complete
+WebCodecs retry inside its lead under the same reserve rules it uses
+for an ordinary scan. This changes neither native verification read.
+
+In software WebCodecs on Chrome 158, a 192-frame synthetic 1080p AVC
+input went through the scan, a further check of 60 frames and a
+display read. In the last shot both extra reads had submitted 108
+packets each. Both went to zero. In the middle shot only the display
+read fell from 84 packets to zero. All 544 frame hashes in each arm
+matched the FFmpeg reference. With the counters removed the median
+paired savings were 44.7% and 22.4% respectively in six trials each.
+The unchanged control differed by 3.2%. This times the reads together,
+excluding GPU analysis. Shots approved on the first pass have no
+second look to reuse.

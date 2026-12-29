@@ -1,14 +1,14 @@
 ;; Rebuild in web with wasm-as --enable-simd src/source/check.wat -o src/source/check.wasm
-;; Two pictures in adjacent slots rounded up to 64 bytes. The host
-;; exposes only the packed bytes. Both tails stay zero after allocation.
+;; Compare bytes at zero with bytes at the given offset. The caller
+;; pads each range to a positive multiple of 64 bytes with zeroes.
 (module
   (memory (export "memory") 1 4096)
-  (func (export "same") (param $stride i32) (result i32)
+  (func (export "same") (param $offset i32) (param $stride i32) (result i32)
     (local $pos i32)
     (local $other i32)
     (local $diff v128)
     (loop $next
-      (local.set $other (i32.add (local.get $pos) (local.get $stride)))
+      (local.set $other (i32.add (local.get $pos) (local.get $offset)))
       (local.set $diff
         (v128.or (local.get $diff)
           (v128.or

@@ -1323,13 +1323,14 @@ of at most six. Never submit a later picture before the gap closes. Random acces
 still retry just the individual pictures that failed.
 
 A host configured for WebAssembly decoding also permits the embedded SIMD check
-on native I420 reads. Reserve two slots for the source picture, each rounded up to
-64 bytes. Expose only the packed bytes of each slot. The unused bytes stay zero.
-Compare all blocks, including the end of the second chroma plane. For a scan,
-copy the first read into the first slot and write the second read directly into
-the other. Only the first read's original transferable buffer can enter the scan
-window. A display reader and a native reader for a missing prefix or
-a later check may use both private slots directly. Before the next read
+on native I420 reads. Write the second read directly into private memory.
+In a scan, copy and compare the first read in blocks of at most 1 MiB.
+Reuse that block beside the second read. Round both slots up to 64 bytes
+and zero the reused block's padding before comparing the final partial
+block. Compare through the end of the second chroma plane. Only the first
+read's original transferable buffer can enter the scan window.
+A display reader and a native reader for a missing prefix or a later
+check may read directly into two full private slots. Before the next read
 they must upload the verified picture or copy it into ordinary storage.
 They never exchange one of these private buffers. Keep
 ordinary buffers for observers and for hosts without WebAssembly. If the decoder

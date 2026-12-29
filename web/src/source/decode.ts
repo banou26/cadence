@@ -72,10 +72,10 @@ export const I420_BYTES = i420Layout(REFERENCE).bytes
 
 let compiled: WebAssembly.Module | null | undefined
 
-/** Each reader owns two non-overlapping slots. Unused bytes of the final
- * 64-byte blocks remain zero. A scan keeps its first read transferable
- * for the rolling window. Other readers can borrow both slots directly. */
-export const planeCheck = (bytes = I420_BYTES) => {
+/** Check both packed reads including the last partial SIMD block. A scan
+ * keeps its first read transferable, so it needs only a block of scratch
+ * space beside the second read. Other readers can borrow both slots. */
+export const planeCheck = (bytes = I420_BYTES, scan = false) => {
   if (compiled === null || !Number.isInteger(bytes) || bytes < 1 || bytes > 128 * 1024 * 1024) return
   try {
     if (!compiled) {
@@ -83,19 +83,31 @@ export const planeCheck = (bytes = I420_BYTES) => {
       compiled = new WebAssembly.Module(code)
     }
     const { memory, same } = new WebAssembly.Instance(compiled).exports as {
-      memory: WebAssembly.Memory, same: (stride: number) => number,
+      memory: WebAssembly.Memory, same: (offset: number, size: number) => number,
     }
     const stride = Math.ceil(bytes / 64) * 64
-    const pages = Math.ceil(2 * stride / 65536)
+    const block = scan ? Math.min(stride, 1024 * 1024) : stride
+    const pages = Math.ceil((block + stride) / 65536)
     if (pages > 1) memory.grow(pages - 1)
-    const first = new Uint8Array(memory.buffer, 0, bytes)
-    const second = new Uint8Array(memory.buffer, stride, bytes)
+    const first = new Uint8Array(memory.buffer, 0, Math.min(block, bytes))
+    const second = new Uint8Array(memory.buffer, block, bytes)
     return {
       first, second,
       matches: (data: Uint8Array) => {
         if (data.byteLength !== bytes) return false
-        if (data !== first) first.set(data)
-        return same(stride) === 1
+        if (block === stride) {
+          if (data !== first) first.set(data)
+          return same(block, stride) === 1
+        }
+        for (let at = 0; at < bytes; at += block) {
+          const part = data.subarray(at, at + block)
+          first.set(part)
+          const count = Math.min(block, stride - at)
+          // Only the second slot still has zero padding after the first block.
+          if (part.length < count) first.fill(0, part.length, count)
+          if (!same(block + at, count)) return false
+        }
+        return true
       },
     }
   } catch {
@@ -232,7 +244,8 @@ const makeReader = (feed: Feed, options: ReadOptions = {}, layout: 'rgba' | 'i42
   const size = native?.bytes ?? FRAME_BYTES
   const copy: (frame: VideoFrame, bytes: Uint8Array<ArrayBuffer>) => Promise<unknown> =
     native?.copy ?? ((frame, bytes) => frame.copyTo(bytes, RGBA))
-  let verifier = options.simd && native && check === 'again' && !options.observe ? planeCheck(size) : undefined
+  const borrow = options.display || options.borrow
+  let verifier = options.simd && native && check === 'again' && !options.observe ? planeCheck(size, !borrow) : undefined
   let second = verifier?.second ?? new Uint8Array(size)
   const useOrdinaryStorage = () => {
     verifier = undefined
@@ -373,7 +386,7 @@ const makeReader = (feed: Feed, options: ReadOptions = {}, layout: 'rgba' | 'i42
       wanted.delete(n)
       const g = options.gate?.()
       if (g) await untilClosed(g)
-      const direct = options.display || options.borrow ? verifier?.first : undefined
+      const direct = borrow ? verifier?.first : undefined
       const rgba = direct ?? fresh8()
       const c0 = performance.now()
       try {
@@ -492,7 +505,7 @@ const makeReader = (feed: Feed, options: ReadOptions = {}, layout: 'rgba' | 'i42
     if (live) {
       options = { ...options, gate: live.gate }
       if (live.simd) {
-        verifier = planeCheck(size)
+        verifier = planeCheck(size, true)
         second = verifier?.second ?? second
       }
     }

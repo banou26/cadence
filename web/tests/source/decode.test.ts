@@ -483,6 +483,28 @@ describe('the native planes of an 8 bit frame', () => {
     for (const size of [0, -1, NaN, 1.5, Infinity, 128 * 1024 * 1024 + 1]) expect(planeCheck(size)).toBeUndefined()
   })
 
+  it('checks every scan block through the final byte when the first slot is reused', () => {
+    world = fresh()
+    const block = 1024 * 1024
+    for (const tail of [0, 1, 17, 63, 64, 65]) {
+      const bytes = 2 * block + tail
+      const check = planeCheck(bytes, true)!
+      expect(check.second.byteOffset).toBe(block)
+      const frame = new Uint8Array(bytes + 7).subarray(7)
+      frame.fill(1, 0, block)
+      frame.fill(2, block, 2 * block)
+      frame.fill(3, 2 * block)
+      check.second.set(frame)
+      expect(check.matches(frame)).toBe(true)
+      for (const i of [0, block - 1, block, 2 * block - 1, bytes - 1]) {
+        frame[i]! ^= 128
+        expect(check.matches(frame)).toBe(false)
+        frame[i]! ^= 128
+      }
+      expect(check.matches(frame)).toBe(true)
+    }
+  })
+
   const borrowed = ['neither', 'first', 'second'].flatMap((refusal) => [true, false].map((display) => ({ refusal, display })))
   it.for(borrowed)('checks both reads in one private buffer unless the decoder refuses $refusal (display=$display)', async ({ refusal, display }) => {
     const width = 641, height = 479
@@ -571,7 +593,7 @@ describe('the native planes of an 8 bit frame', () => {
   it('checks the second I420 read in private memory and gives out only transferable first reads', async () => {
     const second = new Set<ArrayBufferLike>()
     world = fresh({ planes: { changeOnce: new Set([3]), copied: (bytes) => {
-      if (bytes.byteOffset === I420_BYTES) second.add(bytes.buffer)
+      if (bytes.byteOffset) second.add(bytes.buffer)
     } } })
     const reader = frameReader(feed, { simd: true, ordered: true }, 'i420')
     const got: number[] = []
@@ -586,7 +608,7 @@ describe('the native planes of an 8 bit frame', () => {
       })
       expect(read.rejected).toEqual([3, 4, 5])
       expect(got).toEqual([2, 3, 4, 5])
-      expect(second.size).toBe(1)
+      expect([...second].map((b) => b.byteLength)).toEqual([64 * 65536])
     } finally { reader.close() }
   })
 

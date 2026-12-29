@@ -16007,3 +16007,21 @@ replaying a whole drawing under Keep. Record the pair fault before
 dropping that measurement. Tests at 48 and 120 fps and a remap to
 40 fps distinguish the two, even when they occur on the same output.
 An ordinary graphic hold keeps the original two-field record.
+
+## Bounding the native scan verifier, 30 December 2026
+
+The 1080p I420 scan's private WebAssembly allocation went from
+95 to 64 pages of 65536 bytes. A single 1 MiB block beside the full
+second read saves 1.9375 MiB compared with alpha.27. The first
+picture is still transferable. Reusing a short final block requires
+clearing its padding even after an earlier comparison stopped on a
+mismatch. The two full slots remain for readers that borrow both.
+
+The native check in b6ae5e33 was identical to alpha.27. In M6
+Chromium 159 over 24 paired 1080p scene trials, the check itself
+used 1.08% less time at the median and the worker took 0.42% longer.
+On the laptop in software Chrome 158 the median of 41 comparisons
+on synthetic 192-picture clips saved 9.71% for the check including
+the second copy. Total scan time was tied. The saving is in memory.
+All 6228 verified picture hashes in the synthetic and fault cases
+matched FFmpeg, including a 1918 by 1078 clip.

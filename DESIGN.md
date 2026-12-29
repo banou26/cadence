@@ -2028,6 +2028,10 @@ level. The remaining occupied quarters of that first job can raise it.
 When all jobs share a weight grid, form the union of weights over 0.05
 once per cell. Count and sample the covered points in full raster order
 on each row, with the same stride and rank as individual pixel tests.
+Compute the sixteen segment offsets once per grid row. Sum groups of
+rows in parallel and add the earlier groups' counts to each starting
+rank. Within a cell, each additional pixel row advances the rank by
+one selected row's width. Visit all pixel rows when gathering samples.
 
 A single full-size pair can bind its two luma frames directly. Within one alignment
 call, chunks of up to four pairs share eight frame slots. A frame on either side

@@ -862,29 +862,45 @@ const measureWords = async (g: Gpu, plant?: Plant) => {
     const a = keep(storage(device, la)), b = keep(storage(device, lb))
     const weights = keep(storage(device, Float32Array.from({ length: 240 * 135 }, () => next() % 5 === 0 ? 0 : f32((next() % 1000) / 1000))))
     // The list and the first-picture reads use distinct source offsets. Include the final partial block.
+    const segments = await pipeline(device, 'measure segments', code, {}, 'rowCounts')
+    const scan = await pipeline(device, 'measure scan', code, {}, 'scan')
     const gather = await pipeline(device, 'measure samples', code, {}, 'listRows')
-    const count = Math.ceil(n / 7), length = 131072
-    const rows = new Uint32Array(34 * h)
-    for (let y = 0; y < h; y++) {
-      rows[33 * h + y] = w * y
-      for (let j = 0; j < 16; j++) rows[h * 16 + y * 16 + j] = w * j / 16
-    }
-    const grid = new Uint32Array(16)
-    grid.set([w, h, 0, 2])
-    grid.set([4, w / 4], 12)
+    const length = 131072
     const planes = new Float32Array(2 * n), offsets = new Uint32Array(40)
     planes.set(la)
     planes.set(lb, n)
     offsets[15] = n
-    const selected = keep(storage(device, count * 4)), gathered = keep(storage(device, 2 * length * 4))
-    run(device, [[gather, [keep(uniform(device, grid)), keep(storage(device, planes)), undefined, selected, keep(storage(device, offsets)),
-      undefined, undefined, keep(storage(device, Uint32Array.of(n, 7, count, 0))), keep(storage(device, new Uint32Array(n / 16).fill(1))),
-      keep(storage(device, rows)), undefined, undefined, undefined, undefined, undefined, gathered], Math.ceil(h * 16 / 64)]])
-    const indices = Uint32Array.from({ length: count }, (_, k) => k * 7)
-    compare(out, 'sample indices', await readAll(device, selected, count * 4), indices)
-    const expected = new Float32Array(2 * length)
-    indices.forEach((p, i) => { expected[i] = lb[p]!; expected[length + i] = la[p]! })
-    compare(out, 'sampled luma', await readAll(device, gathered, expected.byteLength), expected)
+    const inputs = keep(storage(device, planes)), jobs = keep(storage(device, offsets))
+    const selected = keep(storage(device, length * 4)), gathered = keep(storage(device, 2 * length * 4))
+    const rows = keep(storage(device, 18 * h * 4)), head = keep(storage(device, 16))
+    for (const cell of [4, 1, 2]) {
+      const cols = w / cell, height = h / cell
+      const grid = new Uint32Array(16)
+      grid.set([w, h, 0, 2])
+      grid.set([cell, cols], 12)
+      const u = keep(uniform(device, grid))
+      const flags = Uint32Array.from({ length: cols * height }, (_, i) =>
+        Number(cell === 4 || (cell === 1 ? (i % 17 === 0 || i >= n - 19) : i >= cols * (height - 1))))
+      const marks = keep(storage(device, flags))
+      run(device, [
+        [segments, [u, undefined, undefined, undefined, undefined, undefined, undefined, undefined, marks, rows], Math.ceil(height / 4)],
+        [scan, [u, undefined, undefined, undefined, undefined, undefined, undefined, head, undefined, rows], 1],
+        [gather, [u, inputs, undefined, selected, jobs, undefined, undefined, head, marks, rows,
+          undefined, undefined, undefined, undefined, undefined, gathered], Math.ceil(h * 16 / 64)],
+      ])
+      const points = all.filter((p) => flags[Math.floor(p / w / cell) * cols + Math.floor((p % w) / cell)])
+      const step = Math.max(1, Math.floor(points.length / 65536))
+      const indices = Uint32Array.from(points.filter((_, i) => i % step === 0))
+      compare(out, 'sample counts', await readAll(device, head, 12), Uint32Array.of(points.length, step, indices.length))
+      compare(out, 'sample indices', await readAll(device, selected, indices.byteLength), indices)
+      const expected = new Float32Array(2 * length)
+      indices.forEach((p, i) => { expected[i] = lb[p]!; expected[length + i] = la[p]! })
+      if (cell === 4) compare(out, 'sampled luma', await readAll(device, gathered, expected.byteLength), expected)
+      else {
+        const got = new Float32Array(await readAll(device, gathered, expected.byteLength))
+        for (const at of [0, length]) compare(out, 'partial sampled luma', got.slice(at, at + indices.length).buffer, expected.subarray(at, at + indices.length))
+      }
+    }
     const part = keep(uniform(device, new Uint32Array(4))), loss = keep(uniform(device, Float32Array.of(120, 0, 0, 0)))
     const c = [w / 2, 0, (w - 1) / 2, 0, w / 2, (h - 1) / 2, 0, 0, 1]
     const constants = keep(storage(device, Float32Array.of(...matrixWords(c), ...matrixWords(inverse(c)), ...dfWords(1e-6), ...dfWords(1e-12), w / 2)))

@@ -27,7 +27,7 @@ struct Job { m0: vec4f, m1: vec4f, m2: vec4f, wOff: u32, wW: u32, wF: u32, aOff:
 @group(0) @binding(6) var<storage, read_write> partial: array<f32>; // job, block, 20 sums
 @group(0) @binding(7) var<storage, read_write> head: array<u32>;    // union, k, length
 @group(0) @binding(8) var<storage, read_write> marks: array<u32>;   // the union, a point
-@group(0) @binding(9) var<storage, read_write> rows: array<u32>;    // a row's count, then where it starts
+@group(0) @binding(9) var<storage, read_write> rows: array<u32>;    // segment offsets, row counts and starting ranks
 
 // The first picture stays fixed through the fit. Gather its luma in the same order
 // as the chosen points, once for each job. At full size these reads can be 31 pixels apart.
@@ -181,59 +181,73 @@ fn unite(@builtin(global_invocation_id) g: vec3u) {
   marks[g.y * call.cols + g.x] = any;
 }
 
-// (link3) a row in SEGS segments, a thread a segment (a thread a row of 1920 took the AMD part about 100 ms with listRows)
+// Rows of pixels in the same weight cell select the same columns. Four
+// grid rows share one group. Each lane counts one of a row's 16 segments.
 const SEGS: u32 = 16u;
+var<workgroup> segments: array<u32, 64>;
 
 @compute @workgroup_size(64)
-fn rowCounts(@builtin(global_invocation_id) g: vec3u) {
-  if (g.x >= call.h * SEGS) { return; }
+fn rowCounts(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_index) li: u32) {
   let y = g.x / SEGS;
+  let height = call.h / call.cell;
   let width = (call.cols + SEGS - 1u) / SEGS;
-  let row = (y / call.cell) * call.cols;
-  let x0 = (g.x % SEGS) * width;
-  var c = 0u;
-  for (var x = x0; x < min(x0 + width, call.cols); x++) { c += marks[row + x]; }
-  rows[g.x] = c * call.cell;
+  let segment = g.x % SEGS;
+  let x0 = segment * width;
+  var count = 0u;
+  if (y < height) {
+    for (var x = x0; x < min(x0 + width, call.cols); x++) { count += marks[y * call.cols + x]; }
+  }
+  segments[li] = count * call.cell;
+  workgroupBarrier();
+  if (y >= height) { return; }
+  var start = 0u;
+  for (var i = li - segment; i < li; i++) { start += segments[i]; }
+  rows[g.x] = start;
+  if (segment == SEGS - 1u) { rows[height * SEGS + y] = start + segments[li]; }
 }
 
-// a row's segments' starts within the row, and the row's count (a thread a row)
+// Each lane scans a contiguous group of grid rows. Count all the pixel
+// rows it spans before adding the contributions of preceding lanes.
+var<workgroup> totals: array<u32, 64>;
+
 @compute @workgroup_size(64)
-fn rowScan(@builtin(global_invocation_id) g: vec3u) {
-  if (g.x >= call.h) { return; }
-  let n = call.h * SEGS;
+fn scan(@builtin(local_invocation_index) li: u32) {
+  let height = call.h / call.cell;
+  let n = height * SEGS;
+  let chunk = (height + 63u) / 64u;
+  let begin = li * chunk;
+  let end = min(begin + chunk, height);
   var total = 0u;
-  for (var k = 0u; k < SEGS; k++) {
-    rows[n + g.x * SEGS + k] = total;
-    total += rows[g.x * SEGS + k];
+  for (var y = begin; y < end; y++) {
+    rows[n + height + y] = total;
+    total += rows[n + y] * call.cell;
   }
-  rows[2u * n + g.x] = total;
-}
-
-// the rows' starts, in order (one thread over the rows)
-@compute @workgroup_size(1)
-fn scan() {
-  let n = call.h * SEGS;
-  var total = 0u;
-  for (var y = 0u; y < call.h; y++) {
-    rows[2u * n + call.h + y] = total;
-    total += rows[2u * n + y];
+  totals[li] = total;
+  workgroupBarrier();
+  var start = 0u;
+  for (var i = 0u; i < li; i++) { start += totals[i]; }
+  for (var y = begin; y < end; y++) { rows[n + height + y] += start; }
+  if (li == 63u) {
+    total += start;
+    let k = max(1u, total / 65536u);
+    head[0] = total;
+    head[1] = k;
+    head[2] = (total + k - 1u) / k;
   }
-  let k = max(1u, total / 65536u);
-  head[0] = total;
-  head[1] = k;
-  head[2] = (total + k - 1u) / k;
 }
 
 @compute @workgroup_size(64)
 fn listRows(@builtin(global_invocation_id) g: vec3u) {
   if (g.x >= call.h * SEGS) { return; }
   let y = g.x / SEGS;
+  let height = call.h / call.cell;
+  let grid = y / call.cell;
   let width = (call.cols + SEGS - 1u) / SEGS;
-  let row = (y / call.cell) * call.cols;
+  let row = grid * call.cols;
   let x0 = (g.x % SEGS) * width;
   let k = max(1u, head[1]);
-  let n = call.h * SEGS;
-  var rank = rows[2u * n + call.h + y] + rows[n + g.x];
+  let n = height * SEGS;
+  var rank = rows[n + height + grid] + rows[n + grid] * (y % call.cell) + rows[grid * SEGS + g.x % SEGS];
   // Each selected cell contributes consecutive points of the original
   // raster row. Keep exactly the multiples of k in this interval of ranks.
   var dest = (rank + k - 1u) / k;

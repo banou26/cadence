@@ -14499,3 +14499,24 @@ The peak number of submissions issued before the first read went from
 23 to 12. In a separate paused experiment on the M6, the earlier
 version with unconditional turns took a median 14.5 ms longer per
 decision than the baseline with separate submissions.
+
+## Sharing alignment counts across pixel rows, 29 December 2026
+
+On a 1920 by 1080 alignment with weights covering eight pixels on
+each axis, all eight pixel rows per grid row have the same segment
+starts. Form them once. A workgroup counts four grid rows and
+locates their segments. The next workgroup scans contiguously on
+64 lanes and adds the preceding lanes' totals. The gather still
+selects every required index in raster order. This removes one pass
+per preparation and cuts the row table from 146880 to 77760 bytes.
+
+Compared with the previous selection and gather on the M6 in Chromium
+159, a dense full-size alignment took 0.028 ms instead of 0.067.
+Across six synthetic workloads the median of the six time ratios was
+0.678, faster in 191 of 192 pairs. With eight jobs and thin strips
+at full size it saved 10%. These timings cover preparation only.
+The full arithmetic test agreed on 490707 words in Chromium, Firefox
+and WebKit. Omitting the rank within the cell changed 198482 in
+Chromium. The comparison includes a separate check of partial
+groups, broken strips, empty rows and a selection only on the last
+row of cells.

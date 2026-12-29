@@ -201,7 +201,7 @@ export const alignmentTimes = (limit = ALIGN_AIM) => ({
 export const alignPipes = (device: GPUDevice) => {
   const code = [arithmetic, normal, measureWgsl].join('\n')
   const make = (e: string) => pipeline(device, `measure ${e}`, code, {}, e)
-  return allOf({ sums: make('sums'), unite: make('unite'), rowCounts: make('rowCounts'), scan: make('scan'), rowScan: make('rowScan'), listRows: make('listRows'), step: make('step') })
+  return allOf({ sums: make('sums'), unite: make('unite'), rowCounts: make('rowCounts'), scan: make('scan'), listRows: make('listRows'), step: make('step') })
 }
 
 /** Align jobs on this shot's maps, sharing the device's timings when its own clock is available.
@@ -215,7 +215,7 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
   const partial = storage(device, MOST * 128 * 20 * 4)
   const head = storage(device, 16)
   const marks = storage(device, 1920 * 1080 * 4)
-  const rows = storage(device, (2 * 1080 * 16 + 2 * 1080) * 4)
+  const rows = storage(device, 1080 * (16 + 2) * 4)
   const jobsBuf = storage(device, CHUNKS * 1024)
   const stateBuf = storage(device, CHUNKS * 1024)
   const arena = storage(device, LUMA_SLOTS * 1920 * 1080 * 4)
@@ -381,9 +381,8 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
       if (it === -1) {
         c.maps.prepare?.(pass)
         run(pass, pipes.unite, [c.u, undefined, undefined, undefined, c.slot, c.weights, undefined, undefined, marks], Math.ceil(level.w / (16 * c.cell)), Math.ceil(level.h / (16 * c.cell)))
-        run(pass, pipes.rowCounts, [c.u, undefined, undefined, undefined, undefined, undefined, undefined, undefined, marks, rows], Math.ceil(level.h * 16 / 64), 1, c.prep, 0)
-        run(pass, pipes.rowScan, [c.u, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, rows], Math.ceil(level.h / 64), 1, c.prep, 1)
-        run(pass, pipes.scan, [c.u, undefined, undefined, undefined, undefined, undefined, undefined, head, undefined, rows], 1, 1, c.prep, 2)
+        run(pass, pipes.rowCounts, [c.u, undefined, undefined, undefined, undefined, undefined, undefined, undefined, marks, rows], Math.ceil(level.h / (4 * c.cell)), 1, c.prep, 0)
+        run(pass, pipes.scan, [c.u, undefined, undefined, undefined, undefined, undefined, undefined, head, undefined, rows], 1, 1, c.prep, 1)
         run(pass, pipes.listRows, [c.u, c.maps.a, undefined, chosen, c.slot, undefined, undefined, head, marks, rows,
           undefined, undefined, undefined, undefined, undefined, samples], Math.ceil(level.h * 16 / 64))
       } else if (j >= 0) {

@@ -163,6 +163,7 @@ const PLANTS: Record<string, { kernel: Kernel } & Plant> = {
   'mix4-split': { kernel: 'pairs', file: 'arithmetic.wgsl', from: 'acc = fmaP(ne, b.ne, acc, z);', to: 'acc = padd(pmul(ne, b.ne, z), acc, z);' },
   'mix4-split-identity': { kernel: 'identity', file: 'arithmetic.wgsl', from: 'acc = fmaP(ne, b.ne, acc, z);', to: 'acc = padd(pmul(ne, b.ne, z), acc, z);' },
   'interval-edge': { kernel: 'identity', file: 'interval.wgsl', from: 'let low = max(first, 1u) - 1u;', to: 'let low = first;' },
+  'sample-grid': { kernel: 'measure', file: 'measure.wgsl', from: 'rows[n + grid] * (y % call.cell)', to: '0u' },
   'identity-order': { kernel: 'identity', file: 'identity.wgsl', from: 'dy * 64u + li * CELL + dx', to: 'dy * 64u + li * CELL + (3u - dx)' },
   'identity-quotient': { kernel: 'identity', file: 'identity.wgsl', from: 'divCR(pmul(r, r, z), padd(1.0, pmul(q, q, z), z), z)', to: '(pmul(r, r, z) / padd(1.0, pmul(q, q, z), z))' },
   'identity-fused': { kernel: 'identity', file: 'identity.wgsl', from: 'divCR(pmul(r, r, z), padd(1.0, pmul(q, q, z), z), z)', to: 'divCR(pmul(r, r, z), fma(q, q, 1.0), z)' },
@@ -228,6 +229,8 @@ onBoth('the pinned kernels\' words', (power) => {
       expect(r.stages['merge 540x960 keep 4']).toMatchObject({ words: 4 * 4, apart: 0 })
     }
     if (kernel === 'measure') {
+      expect(r.stages['sample counts']).toMatchObject({ words: 9, apart: 0 })
+      expect(r.stages['partial sampled luma']!.words).toBeGreaterThan(61000)
       expect(r.stages['sampled luma']).toMatchObject({ words: 2 * 131072, apart: 0 })
       expect(r.stages['pivot similarity state']).toMatchObject({ words: 20, apart: 0 })
       expect(r.stages['pivot translation state']).toMatchObject({ words: 20, apart: 0 })

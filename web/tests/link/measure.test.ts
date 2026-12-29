@@ -147,12 +147,14 @@ describe('the alignments on a recording card', () => {
       }))
       const from = calls.length
       await al.align({ w, h, a: frame, b: frame }, jobs, 'translation', 0.02, 1)
-      return calls.slice(from).find((x) => x.startsWith('  dispatchWorkgroups'))
+      return calls.slice(from).filter((x) => x.startsWith('  dispatchWorkgroups')).slice(0, 4)
+        .map((x) => x.trim().split(' ').slice(1).map(Number))
     }
-    expect(await run(1920, 1080, [8, 8])).toBe('  dispatchWorkgroups 15 9')
-    expect(await run(960, 540, [4])).toBe('  dispatchWorkgroups 15 9')
-    expect(await run(960, 540, [1, 4])).toBe('  dispatchWorkgroups 60 34')
-    expect(await run(960, 537, [4])).toBe('  dispatchWorkgroups 60 34')
+    // Mark cells, count four grid rows per group, scan once, then gather every pixel row.
+    expect(await run(1920, 1080, [8, 8])).toEqual([[15, 9], [34, 1], [1, 1], [270, 1]])
+    expect(await run(960, 540, [4])).toEqual([[15, 9], [34, 1], [1, 1], [135, 1]])
+    expect(await run(960, 540, [1, 4])).toEqual([[60, 34], [135, 1], [1, 1], [135, 1]])
+    expect(await run(960, 537, [4])).toEqual([[60, 34], [135, 1], [1, 1], [135, 1]])
     al.destroy()
     frame.destroy()
     map.destroy()
@@ -363,7 +365,7 @@ describe('the alignments on a recording card', () => {
     map.destroy()
     expect(al.stats.submits).toBe(chunks.length)
     expect(r.calls.filter((c) => c.startsWith('beginComputePass'))).toHaveLength(chunks.length)
-    expect(r.calls.filter((c) => c.startsWith('  dispatchWorkgroups'))).toHaveLength(chunks.length * (5 + 6 * 2))
+    expect(r.calls.filter((c) => c.startsWith('  dispatchWorkgroups'))).toHaveLength(chunks.length * (4 + 6 * 2))
     expect(r.calls.filter((c) => c === '  dispatchWorkgroups 128 4')).toHaveLength(chunks.length * 6)
     expect(al.stats.steps).toBe(chunks.length * 6)
     expect(al.stats.reads).toBe(1)
@@ -724,16 +726,17 @@ describe('the alignments on a recording card', () => {
     expect(copies).toHaveLength(1)
     expect(copies[0]!).toBeGreaterThan(lines.lastIndexOf('  end'))
     expect(seen.mock.calls.filter(([n, , lone]) => n === 1 && lone)).toHaveLength(64 * 4)
-    // The passes behind each read, by their number of dispatches. A preparation has five.
-    const reads: number[][] = [[]]
+    const unite = r.calls.find((c) => c.includes(' measure unite layout '))!.split(' ')[1]
+    const reads: { prep: boolean, count: number }[][] = [[]]
     for (const c of lines) {
-      if (c.startsWith('beginComputePass')) reads.at(-1)!.push(0)
-      if (c.startsWith('  dispatchWorkgroups')) reads.at(-1)![reads.at(-1)!.length - 1]!++
+      if (c.startsWith('beginComputePass')) reads.at(-1)!.push({ prep: false, count: 0 })
+      if (c === `  setPipeline ${unite}`) reads.at(-1)!.at(-1)!.prep = true
+      if (c.startsWith('  dispatchWorkgroups')) reads.at(-1)!.at(-1)!.count++
       if (c.startsWith('mapAsync')) reads.push([])
     }
-    const preparations = reads.filter((x) => x.includes(5))
+    const preparations = reads.filter((passes) => passes.some((p) => p.prep))
     expect(preparations).toHaveLength(64)
-    expect(preparations.every((x) => x.length === 1)).toBe(true)
+    expect(preparations.every((x) => x.length === 1 && x[0]!.count === 4)).toBe(true)
     al.destroy()
     map.destroy()
   })

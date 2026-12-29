@@ -1075,7 +1075,8 @@ and the fragments it appends. A new run replaces the worker and starts fresh ana
 If the same initialization and timestamp offset still apply, the host can announce a final
 range it retained across a backward seek. Only original compressed packets can move from
 the previous worker. No decode state, analysis results or selected shots survive the change.
-Transfer at most 720 packets and 16 MiB within the 48 MiB input budget. Give the retiring
+Transfer at most 1440 packets (one minute at 24 fps) and 16 MiB within the
+48 MiB input budget. Check both limits at each end of the transfer. Give the retiring
 worker one second to respond. Discard the packet list after one minute without confirmation
 or sooner if new input needs the space. The host must confirm the exact endpoints after an
 append joins the ranges and the run stops at the buffered end. The first group must start

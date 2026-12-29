@@ -23,8 +23,8 @@ export type Window = {
 /** How far before a selected shot the renderer can start preparing the source, in media seconds. */
 export const displayLead = (rate: number, track: VideoTrack) => Math.max(1, rate) * (largePicture(displaySize(track.config)) ? 5 : 3)
 
-// The player loads 30 seconds ahead, and a pan on screen can have begun 15 seconds ago.
-// Both fit up to 40 Mb/s, the top rate of a Blu-ray video.
+// The player can load a minute ahead. For high bit rates the byte limit
+// evicts older groups before the 90-second limit.
 export const MAX_BYTES = 256 * 1024 * 1024
 const MAX_GROUP = 24 * 20
 const KEEP = 24 * 90
@@ -111,7 +111,7 @@ export const append = (s: Window, samples: Sample[], end = false) => {
 }
 
 const END_BYTES = 16 * 1024 * 1024
-const END_SAMPLES = 24 * 30
+const END_SAMPLES = 24 * 60
 
 /** Detach only complete groups from the very end of the previous run. A muxed range
  * can start an audio frame after the key picture. Open groups need a predecessor. */
@@ -138,6 +138,7 @@ const samePacket = (a: Sample, b: Sample) => {
  * Validate on copies of the queues so a gap or duplicate leaves the active run untouched. */
 export const appendEnd = (s: Window, samples: Sample[]) => {
   if (s.complete || !s.pending.length || !samples[0]?.key || samples[0].open || samples.length > END_SAMPLES) return false
+  if (samples.reduce((bytes, p) => bytes + p.data.byteLength, 0) > END_BYTES) return false
   const last = [...s.groups.flatMap((g) => g.samples), ...s.pending]
   const start = last.findIndex((x) => x.key && x.time === samples[0]!.time)
   const overlap = start < 0 ? 0 : last.length - start

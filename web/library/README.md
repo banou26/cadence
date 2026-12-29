@@ -173,7 +173,7 @@ appends join that range and reading stops at the buffered end, send
 Start a fresh run before sending any more fragments. Send the ordinary `end` if the
 remuxer reads through to the end itself.
 
-The previous worker can give up to 30 seconds and 16 MiB of original compressed video
+The previous worker can give up to 1440 pictures (about 60 seconds) and 16 MiB of original compressed video
 to the new run under the same initialization and timestamp offset. The packets count
 against the 48 MiB input limit while waiting and expire after a minute without confirmation.
 Cadence verifies the join and analyses the pictures again. A gap, mismatch or missing

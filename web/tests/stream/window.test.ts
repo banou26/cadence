@@ -95,6 +95,39 @@ describe('a final buffered range retained by the same source', () => {
     expect(bufferedEnd(tail(), { ...range, from: range.from + 0.018 })).toHaveLength(48)
     expect(bufferedEnd(tail(), { ...range, from: sample(72).time })).toHaveLength(24)
   })
+  it.for([720, 996, 1440, 1441])('restores a buffered ending of %i pictures only within the player lead', (count) => {
+    // The player reads one group at 16.016 s and joins the retained range at 17.017 s.
+    const s = windowOf(track, 0)
+    const last = 408 + count
+    const samples = Array.from({ length: last }, (_, n) => sample(n, n % 24 === 0))
+    append(s, samples, true)
+    const end = bufferedEnd(s, { from: 17.017, to: sample(last).time })
+    const next = windowOf(track, 16.35, 0)
+    append(next, samples.slice(384, 408))
+    if (count > 1440) {
+      expect(end).toHaveLength(0)
+      expect(appendEnd(next, samples.slice(408))).toBe(false)
+      expect(next.pending).toHaveLength(24)
+      return
+    }
+    expect(end).toHaveLength(count)
+    expect(appendEnd(next, end)).toBe(true)
+    expect([next.complete, next.next, frameOffset(next)]).toEqual([true, 24 + count, 384])
+    expect(timeAt(next, 24)).toBe(17.017)
+    expect(timeAt(next, next.next - 1)).toBe(sample(last - 1).time)
+  })
+  it.for([0, 1])('checks the whole transfer against 16 MiB plus %i bytes in both directions', (extra) => {
+    const packets = [...group(48, 24), ...group(72, 24)]
+    packets[47]!.data = new Uint8Array(16 * 1024 * 1024 - 47 + extra)
+    const earlier = windowOf(track, range.from)
+    append(earlier, packets, true)
+    expect(bufferedEnd(earlier, range)).toHaveLength(extra ? 0 : 48)
+    const next = windowOf(track, 0)
+    append(next, [...group(0, 24), ...group(24, 24), ...packets.slice(0, 3)])
+    expect(appendEnd(next, packets)).toBe(!extra)
+    expect(next.complete).toBe(!extra)
+    expect(next.bytes).toBe(extra ? 51 : 16 * 1024 * 1024 + 48)
+  })
 })
 
 describe('the rolling stream', () => {

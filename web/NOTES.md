@@ -15424,3 +15424,23 @@ former place. Starting another stream with the same frame numbers
 while the original reader waits kept the two sets of pictures apart.
 Simultaneous display, decoder and second-search claims used distinct
 buffers at the same limit.
+
+## Timing setup separately from the displacement search, 30 December 2026
+
+The first band includes two image conversions. When the window is
+small, treating every shift as a fraction of that whole submission
+can split a later wide search into dozens of bands. Two timestamp
+pairs in one submission separate the fixed cost and its gap from
+the point comparisons. Keep the slowest measured cost of each,
+adding a clock tick on both sides. Keep the original estimate on
+devices without timestamp queries.
+
+On sg02-1324, 20 windows covered 42900 shifts and 556505 free points
+per run. Across six paired trials on M6 Chromium 159, the number of
+waits just for band times fell from 93 to 33. The longest measured
+band rose from 4.52 to 4.98 ms. The search took a median 3.7 ms less
+with three wins in six. Across three pairs on the Radeon 890M in
+Chrome 158, the counts fell from 172 to 88 and the maximum rose from
+2.03 to 3.28 ms. All 733 output readings agreed within each pair.
+The numbers cover one shot with an unusually wide search. They
+do not predict the speed of a typical pan.

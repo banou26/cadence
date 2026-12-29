@@ -4,7 +4,7 @@ import { storage } from '../../src/device.ts'
 import { cardOn } from '../../src/link/card.ts'
 import { dfWords, lossInvs, updateOf } from '../../src/link/measure.ts'
 import { bandRows, bestOf, costAfter, freePoints, partsOf, pointsOf, reachOf, roundEven, searchCuts, tooFew, tracksOn } from '../../src/link/tracks.ts'
-import { recorder } from '../render/recorder.ts'
+import { recorder, watch } from '../render/recorder.ts'
 
 // (wire2, T3: the review of eb93f31) the host's rules of the tracks' card (src/link/tracks.ts `_search`, src/link/
 // measure.ts `_align`), with made up numbers, each red under the mutation the review named: no golden folder, no card.
@@ -60,9 +60,40 @@ describe('the search reads', () => {
     expect(card.stats.submits).toBe(1 + bands)
     expect(card.stats.reads).toBe(dx ? 2 : 1)
     expect(card.stats.timed).toBe(card.stats.submits)
-    expect(card.stats.readBytes).toBe(64800 + (dx ? (2 * reachOf(m) + 1) ** 2 * 8 : 0) + 16 * card.stats.submits)
+    expect(card.stats.readBytes).toBe(64800 + (dx ? (2 * reachOf(m) + 1) ** 2 * 8 + 16 : 0) + 16 * card.stats.submits)
     expect(r.made.filter((b) => !b.destroyed)).toEqual([])
   })
+})
+
+it('charges both conversions once when pricing the rows after a three by three search', async () => {
+  const r = recorder({ timestamps: true, gap: 1000, rate: (name) =>
+    name === 'tracks quarter' ? 500 : name === 'tracks cost' ? 1000 : 10 })
+  const bands = watch(r, 15)
+  const frame = storage(r.g.device, 16)
+  const card = await cardOn(r.g, [frame, frame], 0.02, () => new Float32Array(32400))
+  const tr = await tracksOn(r.g, card, [frame, frame], () => frame, 0.02)
+  const region = card.put(new Float32Array(32400))
+  const flush = card.flush
+  card.flush = async (reads) => {
+    const data = await flush(reads)
+    if (reads[0]![2] === 64800) new Uint32Array(data).fill(0xffffffff, 0, 563)
+    return data
+  }
+  for (const dx of [1, 217]) await tr.ops.search(0, [1, 0, dx, 0, 1, 0, 0, 0, 1], region, [], 'translation')
+  const sent = bands().filter((b) => b.label === 'tracks cost')
+  // Two 510-group conversions and the 1 us pass gap cost 0.511 ms.
+  // Nine shifts cost 0.009 ms. Charge one extra clock tick on each part.
+  expect(sent.map((b) => [b.words[2], b.across, b.down])).toEqual([[0, 3, 3], [0, 111, 42], [42, 111, 43], [85, 111, 26]])
+  expect(card.stats.submits).toBe(6)
+  expect(card.stats.awaited).toBe(6)
+  expect(card.stats.timed).toBe(6)
+  expect(card.stats.reads).toBe(4)
+  expect(tr.stats.costLongest).toBeCloseTo(0.511 + 42 * 111 * 0.001, 9)
+  tr.destroy()
+  card.destroy()
+  frame.destroy()
+  expect(r.stale).toEqual([])
+  expect(r.made.filter((b) => !b.destroyed)).toEqual([])
 })
 
 it('reuses a single packed buffer and dispatches after both neighbour checks, including on cancellation', async () => {

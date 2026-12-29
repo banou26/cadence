@@ -872,3 +872,68 @@ it('keeps the full parameter tuple when one field outgrows the common vote key',
     for (const [i, field] of fields.entries()) expect(card.params(field)).toBe(buffers[i])
   } finally { card.destroy() }
 })
+
+it.for([true, false])('charges the gap and measures only the requested final pass with timestamps %s', async (timestamps) => {
+  const r = recorder({ timestamps, gap: 31000, rate: () => 250000 })
+  const frame = storage(r.g.device, 16)
+  const card = await cardOn(r.g, [frame], 0.02, () => new Float32Array(32400))
+  card.passOf().dispatchWorkgroups(2)
+  card.timeTail()
+  card.passOf().dispatchWorkgroups(3)
+  expect((await card.flush([[frame, 0, 4]])).byteLength).toBe(4)
+  expect(card.stats.lastTail).toBe(timestamps ? 0.75 : -1)
+  expect(card.stats.lastGpu).toBe(timestamps ? 1.281 : -1)
+  expect(card.stats.timed).toBe(Number(timestamps))
+  expect(card.stats.awaited).toBe(1)
+  expect(card.stats.readBytes).toBe(timestamps ? 36 : 4)
+  card.passOf().dispatchWorkgroups(1)
+  await card.flushQueued()
+  expect(card.stats.lastTail).toBe(-1)
+  expect(card.stats.gpuMs).toBeCloseTo(timestamps ? 1.531 : 0, 9)
+  expect(card.stats.longestGpu).toBe(timestamps ? 1.281 : 0)
+  expect(card.stats.readBytes).toBe(timestamps ? 52 : 4)
+  card.destroy()
+  frame.destroy()
+  expect(r.made.filter((b) => !b.destroyed)).toEqual([])
+})
+
+it('discards out-of-order pass timings and never carries a split into another submission', async () => {
+  const r = recorder({ timestamps: true, rate: () => 250000 })
+  const create = r.device.createBuffer
+  r.device.createBuffer = (desc) => {
+    const b = create(desc)
+    if ((desc.usage & GPUBufferUsage.MAP_READ) && desc.size === 32) {
+      const get = b.getMappedRange
+      b.getMappedRange = () => {
+        const bytes = get()
+        new BigUint64Array(bytes).set([0n, 600000n, 500000n, 750000n])
+        return bytes
+      }
+    }
+    return b
+  }
+  const frame = storage(r.g.device, 16)
+  const card = await cardOn(r.g, [frame], 0.02, cells)
+  const two = () => {
+    card.passOf().dispatchWorkgroups(2)
+    card.timeTail()
+    card.passOf().dispatchWorkgroups(1)
+  }
+  two()
+  await card.flushQueued()
+  expect(card.stats.lastGpu).toBe(0.75)
+  expect(card.stats.lastTail).toBe(-1)
+  two()
+  const carried = card.take()
+  r.g.device.queue.submit(carried.buffers)
+  carried.done()
+  card.passOf().dispatchWorkgroups(1)
+  await card.flushQueued()
+  expect(card.stats.lastGpu).toBe(0.25)
+  expect(card.stats.lastTail).toBe(-1)
+  expect(card.stats.readBytes).toBe(48)
+  card.destroy()
+  frame.destroy()
+  expect(r.stale).toEqual([])
+  expect(r.made.filter((b) => !b.destroyed)).toEqual([])
+})

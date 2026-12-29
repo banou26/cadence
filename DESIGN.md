@@ -2164,6 +2164,17 @@ takes 4147200 bytes. A full-size search waits for its half-size fit to
 finish before growing the pair to 16588800 bytes. Reuse the larger
 allocation for any later conversions in the shot.
 
+Before the first band of a search, convert both quarter-size pictures.
+With GPU timestamps, give that fixed setup and the first band separate
+timings in one submission and one read. Two more query slots add
+16 bytes to timestamp storage and to that read. Charge the full interval to the
+submission, including the gap between passes. Allow the maximum setup
+time once on the first band of each later search. Charge the slowest
+cost per shift and point on every band. Add a clock tick to both split
+measurements. Without separate timings, charge the complete interval
+as before. The first unpriced band aims at 4096 shifts. Subsequently
+use 40 ms of estimated work per submission, with at least one row.
+
 After excluding points explained by the identity or any earlier track, keep a search
 point only when its region weight is strictly above 0.5. Read back 30 words of 32 bits
 per row, lowest bit first. Visit the selected points in raster order before counting

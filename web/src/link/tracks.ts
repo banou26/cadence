@@ -65,7 +65,7 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
   let q4: { a: GPUBuffer, b: GPUBuffer } | undefined
   const stats = { holds: 0, strict: 0, refined: 0, measures: 0, searches: 0, held: 0, reads: 0, least: 0, free: [] as number[], costLongest: 0, opsMs: {} as Record<string, number> }
   // the slowest ms one shift's cost took a point, of the bands measured (_search's table: wire2)
-  let costRow = Infinity
+  let costRow = Infinity, costSetup = 0
   const made: GPUBuffer[] = []
   const { params, project } = card
   const run = (entry: keyof typeof pipes, res: (GPUBuffer | GPUBufferBinding | undefined)[], x: number, y = 1, pass?: GPUComputePassEncoder) => {
@@ -281,14 +281,19 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
       const p2 = f32(1 / (2 * tau))
       let table: ArrayBuffer | undefined
       for (let j0 = 0; j0 < side;) {
-        const rows = bandRows(costRow, side - j0, side, n)
+        const rows = bandRows(costRow, side - j0, side, n, j0 ? 0 : costSetup)
+        if (!j0) card.timeTail()
         const win = uniform(device, new Int32Array([reach, n, j0, 0]))
         made.push(win)
         run('cost', [params({ p2 }), undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, q4.a, q4.b, ptsBuf, costs, win], side, rows)
         if (j0 + rows === side) table = await card.flush([[costs, 0, side * side * 8]])
         else await card.flushQueued()
         const ms = card.stats.lastGpu >= 0 ? card.stats.lastGpu : card.stats.lastWall
-        costRow = costAfter(costRow, ms, rows, side, n)
+        // The two conversions have a fixed cost. Charging them per point on a tiny
+        // window can turn one timer tick into dozens of waits on a later wide search.
+        const tail = card.stats.lastTail
+        if (tail >= 0) costSetup = Math.max(costSetup, ms - tail + STEP)
+        costRow = costAfter(costRow, tail >= 0 ? tail + STEP : ms, rows, side, n)
         stats.costLongest = Math.max(stats.costLongest, ms)
         j0 += rows
       }
@@ -353,11 +358,10 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
   return { ops: timedOps, stats, align: al, destroy }
 }
 
-/** (wire2) The rows of _search's next band of its cost table, `left` rows of `side` shifts to go over `n` points: by
- * the slowest ms a shift and a point measured in the shot (`costRow`), SEARCH_AIM ms a band; before any band is
- * measured, about 4,096 shifts. */
-export const bandRows = (costRow: number, left: number, side: number, n: number) =>
-  Math.min(left, Math.max(1, Number.isFinite(costRow) ? Math.floor(SEARCH_AIM / (costRow * side * n)) : Math.floor(4096 / side)))
+/** Rows in the next search band. Start with about 4096 shifts, then reserve the measured setup
+ * cost on the first band of each window and allow at least one row. */
+export const bandRows = (costRow: number, left: number, side: number, n: number, setup = 0) =>
+  Math.min(left, Math.max(1, Number.isFinite(costRow) ? Math.floor((SEARCH_AIM - setup) / (costRow * side * n)) : Math.floor(4096 / side)))
 /** (wire3, the review of 5c6c457, 3) The slowest ms a shift and a point after a band of `rows` rows took `ms`: a
  * reading under the clock's step (0 on a small band) counts as one step, so it never makes the next band of the shot
  * the whole window, unmeasured (a band read as 0 did: 90 ms in one submit, 1,805 after a first search of side 3). */

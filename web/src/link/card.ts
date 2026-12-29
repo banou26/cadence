@@ -96,6 +96,9 @@ export type Card = Ops<number> & {
   /** Prepare coordinates for the next sampling dispatch. A null base uses the vote's identity shortcut. */
   project: (ms: (Matrix | null)[], p: Sampling, a?: GPUBuffer, b?: GPUBuffer) => (GPUBuffer | undefined)[]
   passOf: () => GPUComputePassEncoder
+  /** Start a timed final pass. Flush it with flush or flushQueued. lastGpu covers both passes and
+   * their gap. lastTail is the final pass only, or -1 without valid separate timestamps. */
+  timeTail: () => void
   /** Submit and read the requested ranges. An optional staging buffer belongs to the caller until the read completes. */
   flush: (asked: [GPUBuffer, number, number][], spare?: GPUBuffer) => Promise<ArrayBuffer>
   /** Independent pairs in one read, in order. Each pair has its own total and each motion its own reductions. */
@@ -110,7 +113,7 @@ export type Card = Ops<number> & {
   last: { parts: Parts[][], groups: Parts[][][] }
   /** (wire2) every submit awaited: `lastGpu` its GPU time where the adapter has timestamps (else -1), `lastWall` its wall
    * time from its submit to its work done */
-  stats: { asks: number, reads: number, submits: number, gpuMs: number, longestGpu: number, lastGpu: number, ownedLongest: number, lastWall: number, longestWall: number, timed: number, awaited: number, paced: number, waitMs: number, readBytes: number }
+  stats: { asks: number, reads: number, submits: number, gpuMs: number, longestGpu: number, lastGpu: number, lastTail: number, ownedLongest: number, lastWall: number, longestWall: number, timed: number, awaited: number, paced: number, waitMs: number, readBytes: number }
   /** (the stage tap) the dispatches queued for the next submit, by entry point; filled only with the tap on */
   dispatched: Dispatched
   destroy: () => void
@@ -157,9 +160,10 @@ export const cardOn = async (
   let pass: GPUComputePassEncoder | undefined
   let cursor = 0
   let made: GPUBuffer[] = []
-  // the GPU's clock over each submit's one pass, where the adapter has timestamps (read with the submit's read-back)
-  const query = g.timestamps ? device.createQuerySet({ type: 'timestamp', count: 2 }) : undefined
-  const stamps = query ? device.createBuffer({ size: 16, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC }) : undefined
+  // One timed pass normally. A search can time its fixed preparation and first band separately.
+  let split = false
+  const query = g.timestamps ? device.createQuerySet({ type: 'timestamp', count: 4 }) : undefined
+  const stamps = query ? device.createBuffer({ size: 32, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC }) : undefined
   const passOf = () => (pass ??= encoder.beginComputePass(query ? { timestampWrites: { querySet: query, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 } } : undefined))
   const upload = new Float32Array(MATS * 18)
   const uniforms = new Map<string | number, GPUBuffer>()
@@ -212,7 +216,7 @@ export const cardOn = async (
     p.setBindGroup(0, group)
     p.dispatchWorkgroups(x, y, z)
   }
-  const stats = { asks: 0, reads: 0, submits: 0, gpuMs: 0, longestGpu: 0, lastGpu: 0, ownedLongest: 0, lastWall: 0, longestWall: 0, timed: 0, awaited: 0, paced: 0, waitMs: 0, readBytes: 0 }
+  const stats = { asks: 0, reads: 0, submits: 0, gpuMs: 0, longestGpu: 0, lastGpu: 0, lastTail: -1, ownedLongest: 0, lastWall: 0, longestWall: 0, timed: 0, awaited: 0, paced: 0, waitMs: 0, readBytes: 0 }
   const paced = async () => {
     if (!pace) return
     stats.paced++
@@ -224,9 +228,10 @@ export const cardOn = async (
   const send = (reads: [GPUBuffer, number, number][] = [], staging?: GPUBuffer, at = 0) => {
     if (pass && query && staging) {
       pass.end()
-      encoder.resolveQuerySet(query, 0, 2, stamps!, 0)
-      reads = [...reads, [stamps!, 0, 16]]
+      encoder.resolveQuerySet(query, 0, split ? 4 : 2, stamps!, 0)
+      reads = [...reads, [stamps!, 0, split ? 32 : 16]]
     } else pass?.end()
+    split = false
     pass = undefined
     for (const [b, offset, n] of reads) {
       encoder.copyBufferToBuffer(b, offset, staging!, at, n)
@@ -239,15 +244,16 @@ export const cardOn = async (
     encoder = device.createCommandEncoder()
     return { held: made.splice(0), tapped: tapOn() ? tapTakenDispatches(dispatched) : undefined }
   }
-  /** A pass's ms by the two times at `at`, -1 where they say nothing. A caller can ask for an odd number of four-byte words before them. */
-  const timeAt = (data: ArrayBuffer, at: number) => {
+  /** Milliseconds between two timestamps, or -1 for a reversed pair. Read even at a four-byte offset. */
+  const timeAt = (data: ArrayBuffer, at: number, endAt = 8) => {
     const time = new DataView(data, at)
-    const start = time.getBigUint64(0, true), end = time.getBigUint64(8, true)
+    const start = time.getBigUint64(0, true), end = time.getBigUint64(endAt, true)
     return end >= start ? Number(end - start) / 1e6 : -1
   }
   /** One wait, from the first of its submits on, and what each of them took of the card (-1: not known). */
   const waited = (from: number, to: number, submits: { ms: number, readBytes: number, tapped: ReturnType<typeof send>['tapped'] }[]) => {
     stats.awaited++
+    stats.lastTail = -1
     stats.lastWall = to - from
     stats.longestWall = Math.max(stats.longestWall, stats.lastWall)
     stats.waitMs += stats.lastWall
@@ -268,7 +274,8 @@ export const cardOn = async (
    * done, on the GPU's clock where the adapter has timestamps, else by the wall) */
   const flush = async (reads: [GPUBuffer, number, number][], spare?: GPUBuffer) => {
     await paced()
-    const bytes = reads.reduce((s, [, , n]) => s + n, 0), total = bytes + (pass && query ? 16 : 0)
+    const stampsSize = pass && query ? (split ? 32 : 16) : 0
+    const bytes = reads.reduce((s, [, , n]) => s + n, 0), total = bytes + stampsSize
     if (spare && spare.size < total) throw new RangeError('Read buffer too small.')
     const staging = total ? spare ?? device.createBuffer({ size: total, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }) : undefined
     const w0 = performance.now()
@@ -280,10 +287,12 @@ export const cardOn = async (
         return new ArrayBuffer(0)
       }
       const { data, ready } = await mapForRead(device, staging, pace, total)
-      const ms = total > bytes ? timeAt(data, bytes) : -1, read = data.slice(0, bytes)
+      const ms = stampsSize ? timeAt(data, bytes, stampsSize - 8) : -1, read = data.slice(0, bytes)
+      const tail = stampsSize === 32 && timeAt(data, bytes) >= 0 && timeAt(data, bytes + 8) >= 0 ? timeAt(data, bytes + 16) : -1
       staging.unmap()
       if (reads.length) stats.reads++
       waited(w0, ready, [{ ms, readBytes: total, tapped }])
+      stats.lastTail = tail
       return read
     } finally {
       if (!spare) staging?.destroy()
@@ -618,6 +627,7 @@ export const cardOn = async (
       // (the stage tap) what is queued rides in another queue's submit, which the tap does not log
       if (tapOn()) dispatched.clear()
       const had = pass !== undefined
+      split = false
       pass?.end()
       pass = undefined
       const buffer = encoder.finish()
@@ -646,6 +656,12 @@ export const cardOn = async (
       return inputs
     },
     passOf,
+    timeTail: () => {
+      if (!query || !pass || split) return
+      pass.end()
+      pass = encoder.beginComputePass({ timestampWrites: { querySet: query, beginningOfPassWriteIndex: 2, endOfPassWriteIndex: 3 } })
+      split = true
+    },
     flush,
     last,
     stats,

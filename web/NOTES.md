@@ -15699,3 +15699,31 @@ the Ryzen AI 9 HX 370 took 0.305 ms instead of 7.538 ms of CPU time
 for the plans of 27 calls. With a recording device including the
 queue writes the calls took 5.126 ms instead of 12.170 ms, faster
 in six of six process orders. The unchanged control varied by 1.31%.
+
+## Reusing the fit across coordinates and frames, 30 December 2026
+
+For translations between successive runs or across a gap the same
+two coefficients apply to all eight coordinates. Use one band with
+eight right sides for that case. Keep the same row order, including
+the zero products in the initial right sides. A negative zero during
+back substitution still visits every intervening column. Unsupported
+equations, pivots and nonfinite answers take the general solver.
+Between any two fixed coarse moves the polynomial can be evaluated
+again without fitting it again. Outward prediction needs just the
+nearest eight known moves, and fits with the nearest four.
+
+A 48-shot replay on Ryzen AI 9 HX 370 had 114 translation systems in
+122 solves. The explicit typed arrays allocated over those solves
+fell from 22039744 to 3689632 bytes. The number of square roots fell
+from 224606 to 135995. All 898424 logical rotations still count.
+Across 24 fresh Node 26.14.0 processes, the estimator used 25.87% less
+thread CPU time, 24.41% fewer instructions. The full host replay used
+17.60% less CPU in sequence and 17.79% less with lookahead. It supplies
+recorded device replies. The comparison included signed zeros, guesses
+with nonfinite elements and repeated positions.
+
+Four buffered clips repeated three times each saved no time for the
+full worker in M6 Chromium 159 (median 16 ms slower). The same twelve
+pairs on a shared Radeon 890M gave a median 7.78% improvement, but
+unrelated GPU stages sped up there too. Only the host measurements
+isolate the change.

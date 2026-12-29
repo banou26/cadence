@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vite-plus/test'
 import type { TrackOps, VoteJob } from '../../src/link/solve.ts'
 
 import { agrees, alike, banded, CORNERS, estimateOf, heldPairs, joinAll, judgeOf, leastSquares, median, misses, motionsOf, npMean, ordered, pairwise, pchipAt, project, redrawnOf, solveOf, TRACKS, zoomedOf } from '../../src/link/solve.ts'
+import { fit, samplerOf } from '../../src/link/chains.ts'
 import * as track from '../../src/record/track.ts'
 import { shift } from '../../src/seeds/host.ts'
 
@@ -656,6 +657,55 @@ describe('votes taken together', () => {
     const pairs = Array.from({ length: count }, () => ({ matrices: [T(0), T(2)], models: ['identity', 'translation'], supports: [0, 0.1] }))
     return { chain, pairs }
   }
+  it('fits each interval once when spreading a track sampled eight frames apart', async () => {
+    const qs = Array.from({ length: 12 }, (_, q) => q)
+    const chain = { states: new Map(qs.map((q) => [q, 'move' as const])), picks: new Map(qs.map((q) => [q, 1])), regions: new Map(qs.map((q) => [q, q])) }
+    const pairs = qs.map((q) => ({ matrices: [T(0), T(16 + q / 4)], models: ['identity', 'translation'], supports: [0, 0.1] }))
+    const ops = { ...unused, carry: (r: number) => r, vote: async () => [0, 1, 0, 1] }
+    using roots = vi.spyOn(Math, 'sqrt')
+    const result = await motionsOf(ops, pairs, chain, 8, 97, [])
+    const count = roots.mock.calls.length
+    expect(result.states.size).toBe(96)
+    // Eleven quadratic fits, plus four extrapolated lines at either end.
+    expect(count).toBeLessThanOrEqual(11 * 6 + 8 * 3)
+  })
+
+  it('shares one polynomial only within an open interval of unchanged moves', () => {
+    const moves = new Map([4, 11, 1, 8, 9, 0].map((p) => [p, shift(T(p * p / 3, p * p * p / 17))]))
+    const sample = samplerOf(moves)
+    const queries = [4.125, 5, 6.75, 7.875]
+    const expected = queries.map((q) => fit(moves, q).expected)
+    using roots = vi.spyOn(Math, 'sqrt')
+    expect(queries.map(sample)).toEqual(expected)
+    expect(roots).toHaveBeenCalledTimes(6)
+    for (const q of [8, 8.25, 13, 1.5, 4, 0, -0.25, 6.75]) expect(sample(q)).toEqual(fit(moves, q).expected)
+  })
+
+  it('predicts both extensions from their nearest four moves', async () => {
+    const qs = Array.from({ length: 16 }, (_, i) => i + 12)
+    const chain = { states: new Map(qs.map((q) => [q, 'move' as const])), picks: new Map(qs.map((q) => [q, 1])), regions: new Map(qs.map((q) => [q, q])) }
+    const pairs = Array.from({ length: 40 }, (_, n) => ({ matrices: [T(0), T(4 + n * n / 8192)], models: ['identity', 'translation'], supports: [0, 0.1] }))
+    const moves = new Map(qs.map((q) => [q, shift(pairs[q]!.matrices[1]!)]))
+    const visited: number[] = []
+    const ops: TrackOps<number> = {
+      ...unused, carry: (r) => r, heldOf: async (q) => q, times: (_, b) => b,
+      refined: async (jobs) => jobs.map(({ m }) => m), search: async () => null,
+      judge: async ({ expected, q }) => {
+        expect(expected).toEqual(fit(moves, q, undefined, 4).expected)
+        visited.push(q)
+      },
+      measure: async (jobs) => jobs.map(({ q }) => {
+        const result = pairs[q]!.matrices[1]!
+        moves.set(q, shift(result))
+        return result
+      }),
+      vote: async (q) => [0, 1, 0, chain.picks.has(q) ? 1 : 0.9],
+    }
+    const result = await motionsOf(ops, pairs, chain, 1, 41, [])
+    expect(result.states.size).toBe(40)
+    expect(visited).toEqual([...Array.from({ length: 12 }, (_, i) => 11 - i), ...Array.from({ length: 12 }, (_, i) => i + 28)])
+  })
+
   it('uses no texture votes for an entirely linked track with no pending carries', async () => {
     const { pairs, chain } = extension(16)
     expect((await motionsOf(unused, pairs, chain, 1, 17, [])).states).toEqual(chain.states)
@@ -744,12 +794,32 @@ describe('the tracks\' host', () => {
     const result = banded(terms, [0, 1, 2], guess)
     expect(sort).not.toHaveBeenCalled()
     expect(result).toEqual({ rows: 24, rotations: 16, x: [...Array(15).fill(0), -0] })
-    expect(root).toHaveBeenCalledTimes(4)
+    expect(root).toHaveBeenCalledTimes(2)
+  })
+
+  it('retains signed zero products between the eight coordinates of a translated run', () => {
+    const run = [0, 1, 2], guess = run.map(() => Array<number>(8).fill(0))
+    const result = banded([{ n: 1, e: 2, m: T(-0, 1), w: 1 }], run, guess)
+    expect(result.x).toEqual([-0, -1, -0, -1, -0, -1, -0, -1, ...Array<number>(8).fill(0)])
+  })
+
+  it('solves all eight translation equations in run order with the same rotations as the general band', () => {
+    const run = Array.from({ length: 44 }, (_, i) => Math.floor(i / 2))
+    const guess = run.map((i) => CORNERS.flatMap(([x, y]) => [x + i / 11, y - i / 13])).filter((_, i) => !(i % 2))
+    const terms = [1, 2, 4].flatMap((gap) => run.slice(gap).flatMap((_, n) => run[n] === run[n + gap] ? [] :
+      [{ n, e: n + gap, m: T((n + gap) / 7, (n - 5) / 3), w: n % 3 ? 0.1 : 1 }]))
+    // The zero-weight equation contributes no row but selects the general solve.
+    const reference = banded([...terms, { n: 0, e: 2, m: T(0), w: 0 }], run, guess)
+    using root = vi.spyOn(Math, 'sqrt')
+    const got = banded(terms, run, guess)
+    expect(got.x).toEqual(reference.x)
+    expect(got.rotations).toBe(reference.rotations)
+    expect(root.mock.calls.length * 8).toBe(got.rotations)
   })
 
   it('rotates only the active columns when the axes are independent', () => {
     const run = [0, 1, 2], guess = run.map(() => CORNERS.flat())
-    const terms = [[0, 1], [0, 2], [1, 2]].map(([n, e]) => ({ n: n!, e: e!, m: T(5, 2), w: 1 }))
+    const terms = [[0, 1], [0, 2], [1, 2]].map(([n, e]) => ({ n: n!, e: e!, m: S(1.25, 0, 5, 2), w: 1 }))
     const original = globalThis.Float64Array
     const touched = new Set<number>()
     globalThis.Float64Array = new Proxy(original, {

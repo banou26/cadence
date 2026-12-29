@@ -2151,7 +2151,13 @@ matrices only when using the half-size fit. Form the quarter-size images
 only after the search has enough free points in the requested region.
 When predicting from nearby steps, exclude the step being judged and
 keep the nearest two or four on either side in time order. A nearest
-step chosen separately still breaks ties by insertion order.
+step chosen separately still breaks ties by insertion order. When
+spreading a fixed set of moves onto consecutive frames, reuse the
+polynomial strictly between the same two measured positions. At either
+endpoint, exclude that position and fit again. An extension proceeds
+past every measured step on one side. Keep the nearest eight for the
+texture test and use the nearest four of those for the prediction.
+Only a confirmed move changes that window.
 
 When the point count is known, the remaining empty quarters of a job
 can finish with its last occupied quarter. They still write all their zero sums. A new
@@ -2258,9 +2264,15 @@ fixed screen corners for similarity projection. Apply each reflector
 to the new coordinates in order. In polynomial fits, update all
 coordinates of a row together and unscale only after the triangular
 solve finishes.
-Keep the full band and all intervening zeros during back substitution
-to preserve the sign of zero. Report row and rotation counts in the
-original four systems. In a 3 by 3 mean the nine interior samples use
+Keep the full band and all intervening zeros during general back
+substitution. For forward translations with positive finite weights,
+one coefficient per run serves all eight coordinates. Preserve the
+original order of the contributions to every right side. Use the
+general solve on a nonpositive cosine, a nonfinite rotation factor or
+a nonfinite solution. With finite later coordinates, the intervening
+zero terms can affect only a negative zero. Include them for a right
+side starting at negative zero. Report row and rotation counts for all
+eight coordinates. In a 3 by 3 mean the nine interior samples use
 the constant divisor nine. Count the samples on edges and corners.
 
 A chain with no hold is rigid as soon as it meets the support threshold.

@@ -12,7 +12,7 @@ import { IDENTITY } from '../host.ts'
 import { fromCorners, knotError, knotPoints, maxDifference, pchip, trackPoints } from '../record/track.ts'
 import { tapNote, tapOn } from '../stages.ts'
 import { IDENTITY_MATRIX, shift } from '../seeds/host.ts'
-import { fit, followsDirection, inverse, join, motionOf, mul, REF, supportOf } from './chains.ts'
+import { fit, followsDirection, inverse, join, motionOf, mul, REF, samplerOf, supportOf } from './chains.ts'
 
 /** The reference's constants of the tracks, by name (tracks.py and its functions' defaults at 2d1ec49). */
 export const TRACKS = { REST: 4, EQUAL: 1e-3, MISSES: 5.0, PRIOR: 0.1, REDRAWN: 0.24, ZOOMED: 0.01, BASELINES: [1, 2, 4], CHAIN: REF.CHAIN }
@@ -89,6 +89,87 @@ export const leastSquares = (a: number[][], b: number[]): number[] => factorLeas
 /** A measure of _solve: frames n to e, the measured motion m, its weight. */
 export type Measure = { n: number, e: number, m: Matrix, w: number }
 
+// A pure translation gives every corner coordinate the same two
+// coefficients. Factor them once in run order with eight right sides.
+const translated = (measures: Measure[], run: number[], guess: number[][]) => {
+  const runs = guess.length
+  const buckets: Measure[][] = []
+  let band = 1
+  for (const term of measures) {
+    const { n, e, m, w } = term
+    const a = run[n]!, b = run[e]!
+    if (m[0] !== 1 || m[4] !== 1 || m[1] !== 0 || m[3] !== 0 || m[6] !== 0 || m[7] !== 0 || m[8] !== 1 ||
+      !(w > 0 && Number.isFinite(w)) ||
+      !Number.isInteger(a) || !Number.isInteger(b) || a < 0 || b >= runs || !(a < b)) return
+    ;(buckets[a || b] ??= []).push(term)
+    if (a) band = Math.max(band, b - a + 1)
+  }
+  const stride = band + 8
+  const rows = new Float64Array(runs * stride)
+  const v = new Float64Array(runs + band)
+  const rhs = new Float64Array(8)
+  let rotations = 0
+  for (const group of buckets) if (group) for (const { n, e, m, w } of group) {
+    const a = run[n]!, b = run[e]!
+    const prior = guess[a]!, next = guess[b]!
+    for (let k = 0; k < 8; k += 2) {
+      const x = prior[k]!, y = prior[k + 1]!
+      rhs[k] = w * m[2]! - (0 + -w * x + -w * m[1]! * y + w * next[k]!)
+      rhs[k + 1] = w * m[5]! - (0 + -w * m[3]! * x + -w * y + w * next[k + 1]!)
+    }
+    if (a) v[a] = -w
+    v[b] = w
+    const first = a || b
+    let end = first + band
+    for (let j = first; j < end && j < runs; j++) {
+      const q = v[j]!
+      if (q === 0) continue
+      const at = j * stride, p = rows[at]!
+      if (p === 0) {
+        for (let k = 0; k < band; k++) rows[at + k] = v[j + k]!
+        rows.set(rhs, at + band)
+        break
+      }
+      end = j + band
+      const h = Math.sqrt(p * p + q * q), c = p / h, s = q / h
+      // Otherwise a structural zero could change sign or become NaN.
+      if (!(c > 0 && Number.isFinite(c) && Number.isFinite(s))) return
+      for (let k = 0; k < band; k++) {
+        const x = rows[at + k]!, y = v[j + k]!
+        rows[at + k] = c * x + s * y
+        v[j + k] = -s * x + c * y
+      }
+      v[j] = 0
+      for (let k = 0; k < 8; k++) {
+        const x = rows[at + band + k]!, y = rhs[k]!
+        rows[at + band + k] = c * x + s * y
+        rhs[k] = -s * x + c * y
+      }
+      rotations += 8
+    }
+    v.fill(0, first, end)
+  }
+  const x = new Float64Array((runs - 1) * 8)
+  for (let j = runs - 1; j > 0; j--) {
+    const at = j * stride, divisor = rows[at]!
+    if (!divisor) continue
+    for (let i = 7; i >= 0; i--) {
+      const col = (j - 1) * 8 + i
+      let s = rows[at + band + i]!
+      // Only a negative zero can change when subtracting a zero
+      // product. A finite subtraction cannot create it from any other value.
+      if (Object.is(s, -0)) {
+        for (let k = 1; k <= 8 * (band - 1) && col + k < x.length; k++) {
+          s -= (k % 8 ? 0 : rows[at + k / 8]!) * x[col + k]!
+        }
+      } else for (let k = 1; k < band && j + k < runs; k++) s -= rows[at + k]! * x[col + 8 * k]!
+      x[col] = s / divisor
+      if (!Number.isFinite(x[col])) return
+    }
+  }
+  return { x: Array.from(x), rotations, rows: 8 * measures.length }
+}
+
 /** _solve's least squares: unknowns the 8 corner coordinates of each run but the first (fixed), one equation a corner
  * coordinate a measure: w (x_e - A x_n) = w (t - (guess_e - A guess_n)), A the measure's 2 x 2, t its translation.
  * Rows ordered by their first column and rotated by Givens into a banded upper triangle (each row has three entries in
@@ -96,6 +177,8 @@ export type Measure = { n: number, e: number, m: Matrix, w: number }
  * every run is tied. `guess` 8 numbers a run (corner x, y in order), `run` each frame's run. Returns the corrections of
  * runs 1.. (8 each) and the rotations' count. */
 export const banded = (measures: Measure[], run: number[], guess: number[][]) => {
+  const simple = translated(measures, run, guess)
+  if (simple) return simple
   const runs = guess.length, cols = 8 * (runs - 1)
   // Each equation couples one corner only to itself. All four corners
   // have the same coefficients and pivots, in the same stable row order.
@@ -392,10 +475,11 @@ export const motionsOf = async <R>(ops: TrackOps<R>, pairs: TrackPair[], chain: 
   const lo = Math.min(...chain.states.keys()), hi = Math.max(...chain.states.keys())
   const ck = [...coarse.keys()]
   const first = Math.min(...ck), last = Math.max(...ck)
+  const sample = samplerOf(coarse)
   const steps: number[][] = []
   for (let c = lo; c <= hi; c++) {
     steps.push(marks.get(c) === HOLD ? Array.from({ length: 8 }, () => 0) : coarse.has(c) ? coarse.get(c)!
-      : first < c && c < last ? (kept.get(c) ?? fit(coarse, c).expected) : coarse.get(c < first ? first : last)!)
+      : first < c && c < last ? (kept.get(c) ?? sample(c)) : coarse.get(c < first ? first : last)!)
   }
   const spread = new Map<number, number[]>(), states = new Map<number, State>(), regions = new Map<number, R>()
   let carried = false
@@ -404,7 +488,7 @@ export const motionsOf = async <R>(ops: TrackOps<R>, pairs: TrackPair[], chain: 
     if (!marks.has(c)) continue
     const x = (q + 0.5) / stride - 0.5
     states.set(q, marks.get(c)!)
-    spread.set(q, (coarse.has(c) && stride > 1 ? fit(coarse, x).expected : steps[c - lo]!).map((v) => v / stride))
+    spread.set(q, (coarse.has(c) && stride > 1 ? sample(x) : steps[c - lo]!).map((v) => v / stride))
     if (q % stride === 0 && q < stride * pairs.length && chain.regions.has(c)) regions.set(q, chain.regions.get(c)!)
     else if (regions.has(q - 1)) {
       regions.set(q, ops.carry(regions.get(q - 1)!, motionOf(spread.get(q - 1)!), 0))
@@ -434,8 +518,8 @@ export const motionsOf = async <R>(ops: TrackOps<R>, pairs: TrackPair[], chain: 
   // Flush queued carries with the first texture sample. Otherwise a complete track may use no samples at all.
   let every = carried ? await seen(sampled) : undefined
   const wide = new Map<number, R>()
-  const prediction = (q: number) => {
-    const expected = fit(moves, q, undefined, 4).expected
+  const prediction = (q: number, near = moves) => {
+    const expected = fit(near, q, undefined, 4).expected
     return { expected, init: motionOf(expected) }
   }
   const judge = async (
@@ -468,14 +552,19 @@ export const motionsOf = async <R>(ops: TrackOps<R>, pairs: TrackPair[], chain: 
   }
   for (const step of [-1, 1] as const) {
     let q = (step === -1 ? Math.min(...states.keys()) : Math.max(...states.keys())) + step
-    const ones = moves.has(q - step) && fit(moves, q, states).ones
-    while (ones && q >= 0 && q < n - 1) {
-      const predicted = prediction(q)
+    if (q < 0 || q >= n - 1 || !moves.has(q - step) || !fit(moves, q, states).ones) continue
+    // Every step here advances beyond the measured moves. Retain
+    // eight for texture and the nearest four of those for the fit.
+    const keys: number[] = []
+    for (let p = q - step; p >= 0 && p < n - 1 && keys.length < 8; p -= step) if (moves.has(p)) keys.push(p)
+    const near = new Map(keys.reverse().map((p) => [p, moves.get(p)!]))
+    while (q >= 0 && q < n - 1) {
+      const predicted = prediction(q, near)
       const held = await ops.heldOf(q, predicted.init)
       const trend = step === -1 ? inverse(predicted.init) : predicted.init
       wide.set(q, ops.times(ops.carry(wide.get(q - step) ?? regions.get(q - step)!, trend, 1.0), held))
       const belowNearby = async (share: number) => {
-        const nearest = [...moves.keys()].sort((x, y) => Math.abs(x - q) - Math.abs(y - q)).slice(0, 8)
+        const nearest = [...near.keys()].reverse()
         // A partially measured median lies between the two extremes of its missing readings.
         const bound = (v: number) => TEXTURE_RATIO * median(nearest.map((p) => shares.get(p) ?? v))
         if (share >= bound(Infinity)) return false
@@ -487,7 +576,11 @@ export const motionsOf = async <R>(ops: TrackOps<R>, pairs: TrackPair[], chain: 
       if (j.state === null) break
       states.set(q, j.state)
       regions.set(q, j.region)
-      if (j.state === MOVE) addMove(q, j.move)
+      if (j.state === MOVE) {
+        addMove(q, j.move)
+        near.set(q, j.move)
+        if (near.size > 8) near.delete(near.keys().next().value!)
+      }
       q += step
     }
   }

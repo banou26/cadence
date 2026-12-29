@@ -305,6 +305,23 @@ export const fit = (moves: Map<number, number[]>, q: number, states?: States, mo
   return { expected: valueAt(coef, q), ones }
 }
 
+/** Sample a fixed set of moves. Within one open interval, the nearest
+ * two moves on either side and their polynomial remain unchanged. */
+export const samplerOf = (moves: Map<number, number[]>) => {
+  const keys = [...moves.keys()].sort((a, b) => a - b)
+  let i = 0, coef: number[][] | undefined
+  return (q: number) => {
+    if (!coef || !(keys[i - 1]! < q && q < keys[i]!)) {
+      if (!(keys[0]! < q && q < keys.at(-1)!) || moves.has(q)) return fit(moves, q).expected
+      while (i > 0 && keys[i - 1]! > q) i--
+      while (i < keys.length && keys[i]! < q) i++
+      const near = keys.slice(Math.max(0, i - 2), i + 2)
+      coef = polyfit(near, near.map((p) => moves.get(p)!), Math.min(2, near.length - 1))
+    }
+    return valueAt(coef, q)
+  }
+}
+
 const keyOf = (q: number, c: number) => `${q} ${c}`
 
 const endOf = (q: number, n: number, misses: number, last: number) => {

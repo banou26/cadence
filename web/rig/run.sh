@@ -137,9 +137,16 @@ mpid=$!
 for _ in $(seq 200); do [ -s "$prof/DevToolsActivePort" ] && break; sleep 0.1; done
 [ -s "$prof/DevToolsActivePort" ] || { log "chrome gave no DevTools port"; status=7; exit; }
 cdp=$(head -1 "$prof/DevToolsActivePort")
-browser=$(pgrep -f -- "--user-data-dir=$prof" | while read -r p; do tr '\0' '\n' < "/proc/$p/cmdline" | grep -q '^--type=' || { echo "$p"; break; }; done)
+# A helper can have a lower PID after wraparound. Chrome rewrites its
+# command line with spaces, so check both forms of the argument boundary.
+browser=$(pgrep -g "$cpid" -f -- "--user-data-dir=$prof" | while read -r p; do
+  args=$(tr '\0' ' ' < "/proc/$p/cmdline") || continue
+  [[ " $args " == *" --user-data-dir=$prof "* && " $args " != *" --type="* ]] || continue
+  echo "$p"
+  break
+done)
+[ -n "$browser" ] || { log "Chrome browser process not found"; status=11; exit; }
 log "chrome group $cpid, browser $browser, CDP 127.0.0.1:$cdp, developer features: ${developer[*]:-no}"
-# Chrome rewrites its own title, so /proc holds its arguments joined by spaces, not NULs.
 tr '\0' ' ' < "/proc/$browser/cmdline" | grep -qE -- '(^| )--mute-audio( |$)' || { log "CHROME IS NOT MUTED"; status=11; exit; }
 sleep 0.4
 windows early

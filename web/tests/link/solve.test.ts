@@ -732,7 +732,8 @@ describe('the tracks\' host', () => {
     const terms = [step, twice, four].flatMap((m, i) => {
       const gap = 1 << i
       return run.slice(gap).map(e => ({ n: e - gap, e, m, w: 1 / gap }))
-    })
+    }).filter(({ n, e }) => e < 180 || n >= 180 || (n === 178 && e === 182))
+    // A single four-step measurement connects the two halves of the camera path.
     const guess = run.map(() => CORNERS.flat())
     const result = banded(terms, run, guess)
     expect(result.x).toHaveLength(359 * 8)

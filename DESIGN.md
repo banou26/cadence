@@ -2683,6 +2683,11 @@ set of copies on each mode change from that mode's measured flags. This leaves
 the readings, the whole-shot refusal rules and the Auto events unchanged.
 
 The worker retains the compact readings for complete whole-image attempts within the rolling window.
+In a forward replay of the readings the score of a qualifying pair
+is the smaller count. Retain only peaks above the largest such score
+so far. At most two adjacent drawings can remain for carried patches
+and one unexpired output for tears. Keep earlier states immutable
+when a hold requires replay from a previous output.
 The display can change the action of any check, the edge depth and the fallback. This applies
 the same policy function at the original instants. A mode change replaces the
 list of eligible shots and invalidates every queued picture, including replies to earlier selections.

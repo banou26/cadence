@@ -6,7 +6,7 @@ import { join } from 'node:path'
 
 import { describe, expect, it } from 'vite-plus/test'
 
-import { DOOR, gateOf, patchOf, pyFixed, pyPercent, pySum, REFERENCE } from '../../src/gate/moved.ts'
+import { DOOR, gateOf, patchOf, pyFixed, pyPercent, pySum, REFERENCE, shownOf, START } from '../../src/gate/moved.ts'
 import type { GateCase } from './gate-golden.ts'
 import { caseOf, fullRows, GATE_CASES } from './gate-golden.ts'
 
@@ -36,6 +36,42 @@ describe('(the review of step 4, b) repetition: made by the reference, bounded n
     expect([none.verdict, none.why, none.stop, none.scores]).toEqual([any.verdict, any.why, any.stop, any.scores])
     expect(decide([{ t: 0.4, counts: without }]).verdict).toBe('moved')
   })
+})
+
+it('keeps only peaks that can raise a later score, without changing a saved row', () => {
+  const samples = Array.from({ length: 900 }, (_, k) => ({
+    t: 0.4 * k, n: Math.round(0.4 * k), torn: k % 59 ? k % 7 : 33, carried: (k * 37) % 127,
+  }))
+  let state = START, twice = 0, lasting = 0
+  for (const [k, row] of samples.entries()) {
+    for (let j = 0; j < k; j++) {
+      const earlier = samples[j]!
+      if (row.t - earlier.t <= 24) twice = Math.max(twice, Math.min(row.torn, earlier.torn))
+      if (Math.abs(row.n - earlier.n) >= 2) lasting = Math.max(lasting, Math.min(row.carried, earlier.carried))
+    }
+    const before = structuredClone(state)
+    const next = shownOf(state, row.t, row.n, { 'torn blob': row.torn, 'carried blob': row.carried })
+    expect(state).toEqual(before)
+    expect([next.twice, next.lasting]).toEqual([twice, lasting])
+    expect(next.peak.size).toBeLessThanOrEqual(2)
+    expect(next.tears.length).toBeLessThanOrEqual(1)
+    state = next
+  }
+})
+
+it('uses the old peaks when undoing a shown row, including a tie exactly 24 frames later', () => {
+  const mark = (t: number, n: number, value: number) => ({ t, n, counts: { 'torn blob': value, 'carried blob': value } })
+  const add = (s: typeof START, r: ReturnType<typeof mark>) => shownOf(s, r.t, r.n, r.counts)
+  const saved = add(START, mark(0.25, 0, 51))
+  const same = add(saved, mark(0.4, 0, 23))
+  const beside = add(same, mark(1.25, 1, 75))
+  const later = add(beside, mark(24.25, 24, 52))
+  expect([later.twice, later.lasting]).toEqual([52, 52])
+  const retry = add(saved, mark(24.25, 24, 51))
+  expect([retry.twice, retry.lasting]).toEqual([51, 51])
+  const expired = add(saved, mark(24.25001, 24, 51))
+  expect([expired.twice, expired.lasting]).toEqual([0, 51])
+  expect([saved.twice, saved.lasting]).toEqual([0, 0])
 })
 
 describe('the bounds at, under and over', () => {

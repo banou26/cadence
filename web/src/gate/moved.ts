@@ -129,8 +129,8 @@ export type Decision = {
 /** The words choose adds after a carried refusal with layers off (cli:460-464): made['carried lasting'] > CARRIED. */
 export const DOOR = 'layers are switched off: the held drawing is not tried under layers'
 
-/** The running values of the rows shown so far (ev:575-576): the tears of the last PERSIST frames, `torn twice`, each
- * source frame's largest carried patch and `carried lasting`. Never changed in place: `shownOf` gives a new one. */
+/** Each pair contributes its smaller patch. Keep only unpaired peaks above the running maximum.
+ * These snapshots can be restored when an earlier output is held. */
 export type Running = {
   readonly tears: readonly (readonly [number, number])[], readonly twice: number
   readonly peak: ReadonlyMap<number, number>, readonly lasting: number
@@ -139,17 +139,26 @@ export const START: Running = { tears: [], twice: 0, peak: new Map(), lasting: 0
 /** The running values once the output at `t` of source frame `n` with these counts is shown (evaluate's `running`,
  * ev:588-593): `from` is left as it is, so a caller can read a row as if shown and then not show it. */
 export const shownOf = (from: Running, t: number, n: number, c: Pick<Counts, 'torn blob' | 'carried blob'>): Running => {
-  // _lasting (ev:470-473): the largest patch outputs of two source frames two or more apart both reach
-  const peak = new Map(from.peak)
-  const p = Math.max(peak.get(n) ?? 0, c['carried blob'])
-  peak.set(n, p)
-  let lasting = from.lasting
-  for (const [m, v] of peak) if (Math.abs(m - n) >= 2) lasting = Math.max(lasting, Math.min(p, v))
-  // the tears of the outputs within PERSIST frames before this one, then this one's
-  const tears = from.tears.filter(([s]) => t - s <= PERSIST)
-  let twice = from.twice
-  for (const [, v] of tears) twice = Math.max(twice, Math.min(c['torn blob'], v))
-  return { tears: [...tears, [t, c['torn blob']]], twice, peak, lasting }
+  // Two higher peaks at least two frames apart would already have raised lasting.
+  let { peak, lasting, tears, twice } = from
+  const carried = c['carried blob']
+  if (carried > (peak.get(n) ?? lasting)) {
+    const next = new Map(peak)
+    next.set(n, carried)
+    for (const [m, v] of peak) if (Math.abs(m - n) >= 2) lasting = Math.max(lasting, Math.min(carried, v))
+    for (const [m, v] of next) if (v <= lasting) next.delete(m)
+    peak = next
+  }
+  // At most one tear still in reach can exceed twice, even when both came from the same drawing.
+  const torn = c['torn blob']
+  const prior = tears[0]
+  if (prior && t - prior[0] > PERSIST) tears = []
+  if (torn > twice) {
+    if (tears.length) twice = Math.min(torn, tears[0]![1])
+    if (torn > twice) tears = [[t, torn]]
+    else if (tears[0]![1] === twice) tears = []
+  }
+  return { tears, twice, peak, lasting }
 }
 /** The row of the output at `t`: its counts and the running values `s` it is read with. */
 export const rowOf = (t: number, c: Counts, s: Running): Row => ({

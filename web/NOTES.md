@@ -14689,3 +14689,25 @@ fell from a median 38.08 to 13.07 ms on the M6 (11 paired runs)
 and 61.52 to 24.47 ms on the Ryzen 7 9800X3D (15). Every pair
 improved. A copy of the old code differed by under 1% at the
 median on both. These times cover the whole set of 16 shots.
+
+## The two running scores of shown pictures, 29 December 2026
+
+When a pair of measurements contributes its lower value, a measurement
+at or below the running maximum can never improve it. At most two
+adjacent drawings can have higher carried counts. A second tear above
+the score while one remains in range must raise it. Preserve earlier
+snapshots when a hold removes an output.
+
+On 283 recorded attempts across seven episodes, all 3962 policy and
+selection results matched, including holds and reasons. The measured
+rows contained 3993 positive carried counts and no positive tears.
+A separate comparison of 227500 synthetic rows included 210193
+positive tears and 17196 restores.
+
+Over the recorded set on the laptop in Node, median thread time for
+Auto went from 471.7 to 94.0 ms, and for Custom with an eight-pixel
+edge from 445.1 to 107.1 ms. Both improved in 11 of 11 pairs.
+Retaining every snapshot of the eight longest attempts together
+used a median 324640 bytes of heap after collection compared with
+33543040 before. This isolates the histories of 4734 updates.
+Ordinary playback can release them much sooner.

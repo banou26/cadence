@@ -67,7 +67,7 @@ struct Drag {
 @group(0) @binding(13) var<storage, read> detail4: array<vec4f>;
 @group(0) @binding(14) var<storage, read_write> sp: array<vec4f>;
 @group(0) @binding(15) var<storage, read_write> surf: array<f32>;
-@group(0) @binding(15) var<storage, read_write> fours: array<vec4f>;  // the same, four points of a row a vector (dragTops)
+@group(0) @binding(15) var<storage, read_write> fours: array<vec4f>;  // the same, four points of a row a vector
 @group(0) @binding(16) var<storage, read_write> blocks: array<vec2u>;
 @group(0) @binding(17) var<storage, read_write> rec: array<u32>;
 @group(0) @binding(18) var<storage, read_write> dres: array<atomic<u32>>;
@@ -583,50 +583,89 @@ fn dragMerge(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) 
 
 // ---- the decisions of a tile (ev:308-313), on `across` in surf and the tops in its record
 
-var<workgroup> most: array<f32, 256>;
+var<workgroup> most: array<f32, 128>;
 
 // a flat index's column or row folded into [-TILE / 2, TILE / 2) (ev:308)
 fn fold(v: u32) -> i32 { return i32((v + STEP) % TS) - i32(STEP); }
 
-// Part wg.x of tile wg.y: a share of the maximum (amax, ev:312) and the pixels in rows 16 wg.x .. 16 wg.x + 15 of the
-// tile over 2 tau (ev:310), into blocks[(j 256 + part) NPEAKS] (a max is exact in any order, a count too). In the upper half
-// of that word those of them that tell the tile's motion: whose detail differs by over half of it from the detail REACH px
-// back along that motion. A post is full of detail, but looks the same further up, so it says nothing about a tilt.
+// Four adjacent samples, wrapping only within this tile.
+fn detailAlong(ob: u32, xy: vec2u) -> vec4f {
+  let row = (ob + xy.y * W) / 4u;
+  let at = xy.x / 4u;
+  let a = detail4[row + at];
+  let shift = xy.x % 4u;
+  if (shift == 0u) { return a; }
+  let b = detail4[row + (at + 1u) % (TS / 4u)];
+  switch shift {
+    case 1u: { return vec4f(a.yzw, b.x); }
+    case 2u: { return vec4f(a.zw, b.xy); }
+    default: { return vec4f(a.w, b.xyz); }
+  }
+}
+
+// Each half-word can hold all 4096 samples in the group. The upper one counts
+// only details that change by more than half their strength along the motion.
+fn detailCounts(d: vec4f, before: vec4f) -> vec4u {
+  let a = abs(d);
+  let tells = 2.0 * abs(d - before) > a;
+  return select(vec4u(0u), select(vec4u(1u), vec4u(0x10001u), tells), a > vec4f(drag.thr2));
+}
+
 const REACH: i32 = 8;
 
-@compute @workgroup_size(256)
+@compute @workgroup_size(128)
 fn dragSpan(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
   if (omit(wg.y, li, wg.x, W_SPAN)) { return; }
   let j = wg.y;
   let sb = j * TS * TS;
   let ob = drag.mapB + tileAt(drag.t0 + j);
-  // the tile's motion: its highest top off the origin
+  // The strongest peak away from the origin gives the direction.
   var way = 0u;
   for (var r = 0u; r < NPEAKS; r++) { way = select(way, rec[drag.rec + (drag.t0 + j) * RECW + 21u + r], way == 0u); }
   let v = vec2i(fold(way % TS), fold(way / TS));
-  let back = vec2u(i32(TS) - v * REACH / max(max(abs(v.x), abs(v.y)), 1));
-  if (li == 0u) { atomicStore(&textures, 0u); }
-  workgroupBarrier();
+  let delta = v * REACH / max(max(abs(v.x), abs(v.y)), 1);
   var m = -3.0e38;
-  if (drag.skipEmpty != 0u) { m = surf[sb + wg.x * TS + li]; }
-  var c = 0u;
-  for (var p = wg.x * 4096u + li; p < (wg.x + 1u) * 4096u; p += 256u) {
-    if (drag.skipEmpty == 0u) { m = max(m, surf[sb + p]); }
-    let x = p % TS;
-    let y = p / TS;
-    let d = detail[ob + y * W + x];
-    let before = detail[ob + (y + back.y) % TS * W + (x + back.x) % TS];
-    if (abs(d) > drag.thr2) { c += select(1u, 0x10001u, 2.0 * abs(d - before) > abs(d)); }
+  let extent = select(4096u, TS, drag.skipEmpty != 0u);
+  for (var i = li; i < extent / 4u; i += 128u) {
+    let t = fours[(sb + wg.x * extent) / 4u + i];
+    m = max(m, max(max(t.x, t.y), max(t.z, t.w)));
   }
+  let col = (li % 64u) * 4u;
+  var touched = vec4u(0u);
+  if (delta.y != 0) {
+    // Start chains on the first g rows of each 8g rows, g the largest power of two
+    // dividing the step. The odd step in units of g visits each of eight residues once.
+    let mask = (1u << countTrailingZeros(u32(abs(delta.y)))) - 1u;
+    let row = wg.x * 2u + li / 64u;
+    let y = (row & mask) + (row & ~mask) * 8u;
+    var xy = vec2u(col, y);
+    var before = detail4[(ob + y * W + col) / 4u];
+    let stride = vec2u(vec2i(i32(TS)) + delta);
+    for (var k = 0u; k < 8u; k++) {
+      xy = (xy + stride) % vec2u(TS);
+      let d = detailAlong(ob, xy);
+      touched += detailCounts(d, before);
+      before = d;
+    }
+  } else {
+    // A horizontal step of zero or eight pixels keeps both reads aligned.
+    let back = u32(i32(TS + col) - delta.x) % TS;
+    for (var k = 0u; k < 16u; k += 2u) {
+      let y = wg.x * 16u + li / 64u + k;
+      let row = (ob + y * W) / 4u;
+      touched += detailCounts(detail4[row + col / 4u], detail4[row + back / 4u]);
+    }
+  }
+  let c = dot(touched, vec4u(1u));
   most[li] = m;
-  atomicAdd(&textures, c);
+  if (c != 0u) { atomicAdd(&textures, c); }
   workgroupBarrier();
-  for (var s = 128u; s > 0u; s = s / 2u) {
-    if (li < s) { most[li] = max(most[li], most[li + s]); }
+  for (var s = 32u; s > 0u; s >>= 2u) {
+    if (li < s) { most[li] = max(max(most[li], most[li + s]), max(most[li + 2u * s], most[li + 3u * s])); }
     workgroupBarrier();
   }
   if (li == 0u) {
-    blocks[(j * 256u + wg.x) * NPEAKS] = vec2u(bitcast<u32>(most[0]), atomicLoad(&textures));
+    blocks[(j * 256u + wg.x) * NPEAKS] = vec2u(bitcast<u32>(max(most[0], most[1])), atomicLoad(&textures));
     if (wg.x == 0u) { atomicAdd(&dres[drag.at + W_SPAN], 1u); }
   }
 }

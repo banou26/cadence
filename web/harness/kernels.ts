@@ -234,6 +234,7 @@ const fftWords = async (g: Gpu, plant?: Plant) => {
     await reversalWords(device, out, code, plant)
     await acrossWords(device, out, code, plant)
     await sparsePeakWords(device, out, code, plant)
+    await directionalWords(device, out, code, plant)
     return result(g, 'fft', out, { odd: await oddAgainstCR(g, plant) })
   } finally {
     for (const x of all) x.destroy()
@@ -358,6 +359,68 @@ fn checkAcross(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index
   } finally {
     buffers.forEach((b) => b.destroy())
   }
+}
+
+// Keep the circular predecessor independent of how the GPU divides a tile between workgroups.
+const directionalWords = async (device: GPUDevice, out: Tally, fft: string, plant?: Plant) => {
+  const code = fft + '\n' + text('drag.wgsl', plant)
+  const pipe = await pipeline(device, 'kernel words directions', code, { N: TILE, GROUP }, 'dragSpan')
+  const next = generator(7432), area = TILE * TILE
+  const data = Float32Array.from({ length: W * TILE }, () => ((next() % 33) - 16) / 32)
+  const surface = Float32Array.from({ length: GROUP * area }, () => (next() % 65536) / 65536 - 0.5)
+  const params = new Uint32Array(16)
+  params[1] = GROUP
+  new Float32Array(params.buffer)[7] = 0.125
+  const records = new Uint32Array(GROUP * RECORD)
+  const b: GPUBuffer[] = []
+  b[12] = uniform(device, params)
+  b[13] = storage(device, data)
+  b[15] = storage(device, surface)
+  b[16] = storage(device, GROUP * TILE * 3 * 8)
+  b[17] = storage(device, records)
+  b[18] = storage(device, CALL_WORDS * 4)
+  const directions: [number, number][] = [[0, 0]]
+  for (let i = -8; i < 8; i++) directions.push([8, i], [-8, -i], [i, -8], [-i, 8])
+  try {
+    for (let start = 0; start < directions.length; start += GROUP) {
+      const batch = directions.slice(start, start + GROUP)
+      const want = new Float32Array(3 * batch.length)
+      const live = start > 0
+      params[10] = Number(live)
+      device.queue.writeBuffer(b[12], 0, params)
+      records.fill(0)
+      batch.forEach(([dx, dy], j) => {
+        records[j * RECORD + R.index + j % 3] = ((dy + TILE) % TILE) * TILE + (dx + TILE) % TILE
+        let count = 0, tells = 0, peak = -Infinity
+        for (let p = 0; p < area; p++) {
+          const x = p % TILE, y = Math.floor(p / TILE), base = j * STRIDE
+          const d = data[base + y * W + x]!
+          const before = data[base + ((y - dy + TILE) % TILE) * W + (x - dx + TILE) % TILE]!
+          if (Math.abs(d) > 0.125) {
+            count++
+            if (2 * Math.abs(d - before) > Math.abs(d)) tells++
+          }
+          if (!live || p < 16 * TILE) peak = Math.max(peak, surface[j * area + p]!)
+        }
+        want.set([count, tells, peak], 3 * j)
+      })
+      device.queue.writeBuffer(b[17], 0, records)
+      run(device, [[pipe, b, 16, batch.length]])
+      const raw = await readAll(device, b[16], b[16].size)
+      const f = new Float32Array(raw), u = new Uint32Array(raw), got = new Float32Array(want.length)
+      for (let j = 0; j < batch.length; j++) {
+        let count = 0, tells = 0, peak = -Infinity
+        for (let k = 0; k < 16; k++) {
+          const i = (j * TILE + k) * 6
+          peak = Math.max(peak, f[i]!)
+          count += u[i + 1]! & 65535
+          tells += u[i + 1]! >>> 16
+        }
+        got.set([count, tells, peak], 3 * j)
+      }
+      compare(out, 'directions', got.buffer, want)
+    }
+  } finally { b.forEach((v) => v.destroy()) }
 }
 
 // Inverse rows of isolated impulses. A live pass must ignore stale values in lanes it did not write.
@@ -1842,9 +1905,15 @@ fn directCheck(@builtin(global_invocation_id) g: vec3u) {
       const texture = await count(counting(dragCode, ['detail4']), 'dragTexture', fields, 1, 3, 1, { N: TILE, GROUP })
       const marks = new Uint32Array(await readAll(device, fields[17], 3 * RECORD * 4))
       const textureTiles = [0, 1, 2].map(i => marks[i * RECORD + R.count])
+      const tilt = new Uint32Array(RECORD)
+      tilt[R.index] = 8 * TILE
+      fields[15] = keep(storage(device, TILE * TILE * 4))
+      fields[16] = keep(storage(device, TILE * 3 * 8))
+      fields[17] = keep(storage(device, tilt))
+      const direction = await count(counting(dragCode, ['detail', 'detail4']), 'dragSpan', fields, 1, 16, 1, { N: TILE, GROUP })
       const small = await count(cuts, 'smallFull', [none, keep(storage(device, 194400 * 4)), undefined, undefined, keep(storage(device, 1920 * 1080 * 8))], 480 * 270, 15, 17)
       const offered = [none, undefined, undefined, undefined, undefined, undefined, undefined, map, keep(storage(device, 456 * 4))]
-      return { interval, highpass, small, tops, texture, textureTiles, planes: [await planeReads(0), await planeReads(1)],
+      return { interval, highpass, small, tops, texture, textureTiles, direction, planes: [await planeReads(0), await planeReads(1)],
         patch: await patchReads(), shift: await shiftReads(), zoom: await zoomReads(),
         peaks: await count(cuts, 'peaks', offered, 240 * 135, 1, 1), four: await tiles(135, 960, 4), one: await tiles(270, 480, 1),
         apart: await carried([1.01, 0, -0.4, 0, 1.01, 0.3, 0, 0, 1]), turned: await carried([1, 0.01, -0.4, -0.01, 1, 0.3, 0, 0, 1]), uncaptured: [...g.uncaptured] }

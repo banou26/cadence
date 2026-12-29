@@ -48,6 +48,9 @@ import { call, onBoth, openHarness, writeResult } from './rig.ts'
 
 type Plant = { file: string, from: string, to: string }
 const PLANTS: Record<string, { kernel: Kernel } & Plant> = {
+  'fft-direction': { kernel: 'fft', file: 'drag.wgsl', from: 'touched += detailCounts(d, before);', to: 'touched += detailCounts(before, d);' },
+  'fft-direction-start': { kernel: 'fft', file: 'drag.wgsl', from: '(row & ~mask) * 8u', to: '(row & ~mask) * 4u' },
+  'fft-direction-wrap': { kernel: 'fft', file: 'drag.wgsl', from: 'vec4f(a.yzw, b.x)', to: 'vec4f(a.yzw, a.x)' },
   'fft-across-row': { kernel: 'fft', file: 'drag.wgsl', from: '(fourRows(y) + TS + 1u - centre)', to: '(fourRows(y) + TS + 2u - centre)' },
   'fft-across-max': { kernel: 'fft', file: 'drag.wgsl', from: 'max(h.z, h.w)', to: 'max(h.y, h.w)' },
   'fft-tile-order': { kernel: 'fft', file: 'drag.wgsl', from: 'halves(v[1], v[3], half, z)', to: 'halves(v[3], v[1], half, z)' },
@@ -258,6 +261,7 @@ onBoth('the pinned kernels\' words', (power) => {
       expect(r.stages['sparse peaks']).toMatchObject({ words: 22, apart: 0 })
       expect(r.stages['dense peaks']).toMatchObject({ words: 22, apart: 0 })
       expect(r.stages.across).toMatchObject({ words: 2 * 256 * 256, apart: 0 })
+      expect(r.stages.directions).toMatchObject({ words: 65 * 3, apart: 0 })
       expect(r.stages.reversal).toMatchObject({ words: 32 * 256 * 4, apart: 0 })
       expect(r.stages.scalePeak).toMatchObject({ words: 112 * 4, apart: 0 })
       expect(r.stages.scaleColumns).toMatchObject({ words: 2 * 270 * 18 * 2, apart: 0 })
@@ -311,6 +315,8 @@ onBoth('the pinned kernels\' words', (power) => {
     expect(r.tops).toBe(360 / 1024)
     expect(r.textureTiles).toEqual([0, 0xffffffff, 0])
     expect(r.texture).toBe((64 + 256 + 256) * 256 / 4)
+    // At a vertical step, one predecessor and eight vectors per lane.
+    expect(r.direction).toBe(16 * 128 * 9)
     // For eight pixels in two rows, five rows of both chroma planes and two or four luma words.
     expect(r.planes).toEqual([{ cut: 12, link: 12 }, { cut: 14, link: 14 }])
     // The outer groups read six vectors per row, the middle one eight. The two bands reach 28 and 21 source rows.

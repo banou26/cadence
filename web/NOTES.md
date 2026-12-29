@@ -15303,3 +15303,34 @@ Radeon, this part of the output checks saved a median 166.3 ms
 (45.64%, all twelve faster). All 1216 output readings matched.
 The laptop was under load. The whole worker finished sooner in
 six pairs and the median paired time rose 8.1 ms.
+
+## Counting directional detail along a motion, 29 December 2026
+
+For a vertical step the first read of a group of four neighbouring
+pixels provides the predecessor. Each of the next eight reads is
+both a measurement and the predecessor for the following read.
+An unaligned position joins two four-pixel reads, wrapping at the
+edge of the tile. For horizontal motion keep the reads together
+along each row. Following the step horizontally too scattered the
+reads and cost up to 73% on a pan in one 64-lane trial on Radeon.
+
+For a pure tilt the directional count now issues 18432 vector reads
+per tile, down from 131072 scalar reads. The vectors contain 73728
+samples, 43.75% fewer. The shader checks every pixel in both cases.
+All 65 directions including rest matched the scalar counts and
+maximum in both Chromium 159 and WebKit 26.5 on M6. Exchanging the
+two samples, starting the chains too close together or wrapping
+to the wrong vector changed 61, 124 and 16 readings respectively.
+
+In 26 paired rounds on each of 16 synthetic inputs, the step alone
+saved 56.52% on the M6 in Chromium (416 faster) and 30.00% on Radeon
+890M in Chrome 158 (414 faster). The same-source controls were flat
+at the median. The paired savings were 10.8 and 23.7 microseconds
+for 14 tiles. Most of the reversal time is in the transforms.
+
+On twelve buffered 1080p clips the first texture test removed 43911
+of 174146 tiles, and 97103 needed a second correlation. Only 1075
+of those had zero weight, 963 in a single tilt. Moving the weight
+test earlier would require an additional reduction. A compact list
+of peaks with a fallback for crowded tiles gave no clear gain over
+the lane masks on M6. Neither experiment is used.

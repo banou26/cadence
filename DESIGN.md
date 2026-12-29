@@ -1467,6 +1467,16 @@ peak, even when the rows coincide or wrap. Scaling by a positive
 power of two preserves their order. Keep the full first surface
 and both full surfaces in diagnostic mode.
 
+Count directional detail in groups of four neighbouring pixels.
+For a horizontal step, read the same row at both positions. Otherwise
+follow the displacement for eight steps, retaining each group of four
+as the previous sample for the next step. Both axes wrap within the
+tile. Let g be the largest power of two dividing the nonzero vertical
+component. Start on the first g rows of every 8g rows. The step
+divided by g is odd, so each residue modulo eight occurs once. A
+workgroup still counts exactly 4096 samples. Sum its two counts over
+all sixteen groups before applying a threshold or rounding a weight.
+
 Enlarging a decoded picture for analysis introduces frequencies that its samples
 cannot resolve. They can dominate the phase correlation between drawings. Keep
 the full-grid peaks, the texture test and the ordinary reversal decision. Only

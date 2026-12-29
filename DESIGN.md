@@ -2246,7 +2246,9 @@ share the first readback of up to four measured submissions.
 During playback, once 2 ms have elapsed since the last turn or the
 start of the range, give the worker a task turn after the picture
 and wait for any display request. Check again at the end of the
-range. Closing the reader interrupts either wait.
+range. Closing the reader interrupts either wait. A deferred check
+after a mode change reads the current playback state on every upload.
+While paused it skips these extra turns, including on a temporary device.
 Only after the first result returns may the checks use the full
 16 slots again. Keep the 12 ms limit on estimated measured work.
 Await each earlier or refused range. Without timestamps wait for all the uploads

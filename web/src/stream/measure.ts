@@ -68,14 +68,14 @@ const nativeReader = (simd?: boolean): NonNullable<Feed['planes']> =>
  * No decoder, borrowed frame or analysis buffer from the earlier scan can be used here. */
 export const recheck = async (
   g: Gpu, stream: Window, { span, linked, share, reason }: Deferred,
-  wanted: () => boolean, pace: Hooks['yield'], simd = false,
+  wanted: () => boolean, pace: Hooks['yield'], simd = false, playing?: () => boolean,
 ): Promise<Checked | undefined> => {
   const [a, b] = span.frames
   const source = feedOf(stream, a, b)
   if (!source || !wanted()) return
   if (simd) source.feed.planes ??= nativeReader(true)
   const instants = instantsOf(a + frameOffset(stream), span.first, span.outputs, [2, 5])
-  const sh = await shadowOn(g, source.feed, pace, { native: true, local: true, direct: true })
+  const sh = await shadowOn(g, source.feed, pace, { native: true, local: true, direct: true, playing })
   try {
     if (!wanted()) return
     const gate = await sh.gated(a, b, -source.base, linked, {

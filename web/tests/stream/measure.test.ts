@@ -28,7 +28,7 @@ const state = vi.hoisted(() => ({
   readers: [] as boolean[], timing: [] as unknown[],
   instants: [] as number[][],
   batchSizes: [] as number[][],
-  later: vi.fn(), dispose: vi.fn(), defer: false, refuseFrom: -1, verifiedBeforeRefusal: 1,
+  later: vi.fn(), dispose: vi.fn(), recheckClock: vi.fn(), defer: false, refuseFrom: -1, verifiedBeforeRefusal: 1,
   pieces: false, peak: 0, heldDuringGate: [] as number[], luma: [] as number[][],
   active: true,
   search: undefined as ((frames: number) => { searched: number, searchMs: number, verdict?: string, stride?: number, pairs?: Links }) | undefined,
@@ -119,7 +119,7 @@ vi.mock('../../src/scout/index.ts', () => ({ scout: async (_g: Gpu, pace: Pace) 
 }) }))
 vi.mock('../../src/analyse/shadow.ts', () => ({
   timingFor: () => ({}),
-  shadowOn: async (_g: unknown, feed: Feed, _gate: unknown, options: { timing: unknown, independentLimit: () => number | undefined, spare?: SectionBuffers }) => ({
+  shadowOn: async (_g: unknown, feed: Feed, _gate: unknown, options: { timing: unknown, independentLimit: () => number | undefined, spare?: SectionBuffers, playing?: () => boolean }) => ({
     judge: async (a: number, b: number, offset: number, _s: unknown, _active: unknown, kept: string, ask: GateAsk) => {
       state.buffers(options.spare)
       await state.inspect?.(feed)
@@ -144,7 +144,10 @@ vi.mock('../../src/analyse/shadow.ts', () => ({
       const entry = { ...span, verdict: 'moved', moved: { tracks: state.tracks, tau: 0.03, lead: 0, readings: { outputs } } }
       return { ...extra, stage: 'moved', gate: { entry, end: state.end, verdict: state.end === 'judged' ? 'moved' : 'repeat', outputs: span.outputs, kind: { native: state.native, format: 'I420', matrix: 'bt709' } } }
     },
-    gated: (...args: unknown[]) => state.later(feed, ...args),
+    gated: (...args: unknown[]) => {
+      state.recheckClock(options.playing)
+      return state.later(feed, ...args)
+    },
     destroy: state.dispose,
   }),
 }))
@@ -194,6 +197,7 @@ beforeEach(() => {
   state.defer = false
   state.tracks = []
   state.later.mockReset()
+  state.recheckClock.mockClear()
   state.dispose.mockClear()
   state.instants = []
   state.batchSizes = []
@@ -218,7 +222,9 @@ describe('a fresh analysis of the player’s stream', () => {
     const gate = { end: 'judged', outputs: span.outputs, verdict: 'moved', kind: job.linked.kind,
       entry: { ...span, moved, verdict: 'moved' } }
     state.later.mockResolvedValueOnce(gate)
-    const result = await recheck({} as Gpu, s, job, () => true, () => undefined)
+    const playing = () => false
+    const result = await recheck({} as Gpu, s, job, () => true, () => undefined, false, playing)
+    expect(state.recheckClock).toHaveBeenCalledWith(playing)
     expect(result).toMatchObject({ ...span, independentShare: 0.0291, autoRefusal: job.reason })
     const [feed, first, last, base, linked, ask] = state.later.mock.calls[0]!
     expect(feed.planes).toBeUndefined()

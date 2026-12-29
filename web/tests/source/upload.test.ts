@@ -235,6 +235,52 @@ it.for([[1, 'task'], [1, 'draw'], [8, 'draw']] as const)('closing during a displ
   }
 })
 
+it.for(['task', 'draw', 'after read'])('closing interrupts a direct upload during %s', async (phase) => {
+  const { g, stale, made } = recorder({ timestamps: true })
+  const { abort, untilClosed } = readerLife()
+  const waiting = Promise.withResolvers<void>(), release = Promise.withResolvers<void>()
+  let now = 0
+  const bytes = new Uint8Array(i420Layout(REFERENCE).bytes)
+  const reader = await frameSource(g, {
+    config: { codec: 'avc1.640028' }, units: [{ n: 0, key: true }], data: async () => bytes,
+    planes: () => ({
+      untilClosed, close: abort,
+      range: async (_a, _b, take) => {
+        // This reader waits for the consumer directly, with no cancellation wrapper of its own.
+        await take(0, bytes, [0, 0, 0], { native: true, format: 'I420', matrix: 'bt709' })
+        now = 3
+        return { verdict: 'frames', rejected: [], failed: [], passes: 1, flushed: [] }
+      },
+    }),
+  }, {
+    native: true, luma: 'float32',
+    gate: () => {
+      waiting.resolve()
+      return release.promise
+    },
+  })
+  const store = await engine(g, 'reference', units16())
+  vi.spyOn(performance, 'now').mockImplementation(() => now)
+  vi.spyOn(completion, 'nextTask').mockImplementation(async () => {
+    if (phase === 'task') { waiting.resolve(); await release.promise }
+  })
+  try {
+    const result = reader.range(0, 0, 'gate', (n, encode) => {
+      store.putFromCard(n, encode)
+      if (phase !== 'after read') now = 3
+    }).then(() => 'finished', (error: Error) => error.name)
+    expect(await Promise.race([waiting.promise.then(() => 'waiting'), result])).toBe('waiting')
+    reader.close()
+    expect(await Promise.race([result, new Promise((resolve) => setTimeout(() => resolve('blocked'), 0))])).toBe('AbortError')
+  } finally {
+    release.resolve()
+    reader.close()
+    store.destroy()
+  }
+  expect(stale).toEqual([])
+  expect(made.every((b) => b.destroyed)).toBe(true)
+})
+
 it('a failed history submission cannot expose a previous picture in the same slot', async () => {
   const { g, e, reader, calls, close } = await history(8)
   try {

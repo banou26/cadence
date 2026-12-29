@@ -1920,7 +1920,10 @@ it.for([
   keep(0.41, playing)
   await vi.waitFor(() => expect(latest()?.plans).toHaveLength(1))
   expect(mock.recheck).toHaveBeenCalledOnce()
+  const isPlaying = mock.recheck.mock.calls[0]![6]
+  expect(isPlaying?.()).toBe(playing)
   if (!playing) keep(0.41)
+  expect(isPlaying()).toBe(true)
   await vi.waitFor(() => expect(mock.prime).toHaveBeenCalledOnce())
   keep(0.56)
   ready.resolve()

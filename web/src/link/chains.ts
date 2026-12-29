@@ -82,11 +82,9 @@ const sub = (a: number[], b: number[]) => a.map((x, i) => x - b[i]!)
 export const INVALID_MATRIX = new Error('Invalid matrix entry.')
 
 /** Gaussian elimination with partial pivoting in doubles. Reject a singular system before division. */
-export const solve = (a: number[][], b: number[]): number[] => eliminate(a.map((row, i) => [...row, b[i]!]), b.length)
-
-// Corner fits build the augmented rows directly. Only these private rows may be overwritten.
-const eliminate = (m: number[][], n = m.length, first = 0): number[] => {
-  for (let c = first; c < n; c++) {
+export const solve = (a: number[][], b: number[]): number[] => {
+  const m = a.map((row, i) => [...row, b[i]!]), n = b.length
+  for (let c = 0; c < n; c++) {
     let p = c
     for (let r = c + 1; r < n; r++) if (Math.abs(m[r]![c]!) > Math.abs(m[p]![c]!)) p = r
     if (m[p]![c] === 0 || !Number.isFinite(m[p]![c])) throw INVALID_MATRIX
@@ -107,33 +105,45 @@ const eliminate = (m: number[][], n = m.length, first = 0): number[] => {
 
 /** tracks._motion: the homography taking the screen corners to corners + `s` (`_from_corners`, its m22 1). */
 export const motionOf = (s: number[]): Matrix => {
-  const rows: number[][] = []
-  CORNERS.forEach(([u, v], i) => {
-    const x = u + s[2 * i]!, y = v + s[2 * i + 1]!
-    rows.push([u, v, 1, 0, 0, 0, -x * u, -x * v, x], [0, 0, 0, u, v, 1, -y * u, -y * v, y])
-  })
-  // The rectangle fixes the first six pivots: right, bottom, origin for
-  // each axis. Only the far corner uses nonzero factors (1, 1, -1).
-  // Keep the zero products too: they affect signed zeros in the last three columns.
-  const ordered = [rows[2]!, rows[4]!, rows[0]!, rows[3]!, rows[5]!, rows[1]!, rows[6]!, rows[7]!]
-  for (let c = 0; c < 6; c++) {
-    const pivot = ordered[c]!
-    const corner = c < 3 ? 6 : 7
-    const f = c === 2 || c === 5 ? -1 : 1
-    for (let r = c + 1; r < 8; r++) {
-      const row = ordered[r]!, weight = r === corner ? f : 0
-      row[6] = row[6]! - weight * pivot[6]!
-      row[7] = row[7]! - weight * pivot[7]!
-      row[8] = row[8]! - weight * pivot[8]!
-    }
+  const w = W - 1, h = H - 1
+  const x0 = 0 + s[0]!, y0 = 0 + s[1]!, x1 = w + s[2]!, y1 = 0 + s[3]!
+  const x2 = 0 + s[4]!, y2 = h + s[5]!, x3 = w + s[6]!, y3 = h + s[7]!
+  // The fixed pivots at right, bottom and origin reduce the far corner
+  // to these two equations. Round each product before subtraction.
+  const xw = -x1 * w, xh = -x2 * h, yw = -y1 * w, yh = -y2 * h
+  let a = -x3 * w - xw, b = -x3 * h - xh, c = x3 - x1 - x2 + x0
+  let d = -y3 * w - yw, e = -y3 * h - yh, f = y3 - y1 - y2 + y0
+  if (Math.abs(d) > Math.abs(a)) {
+    ;[a, d] = [d, a]
+    ;[b, e] = [e, b]
+    ;[c, f] = [f, c]
   }
-  const m = eliminate(ordered, 8, 6)
-  m.push(1)
-  return m
+  if (a === 0 || !Number.isFinite(a)) throw INVALID_MATRIX
+  const ratio = d / a
+  const pivot = e - ratio * b
+  if (pivot === 0 || !Number.isFinite(pivot)) throw INVALID_MATRIX
+  const v = (f - ratio * c) / pivot, u = (c - b * v) / a
+  const xx = (x1 - x0 - xw * u) / w, xy = (x2 - x0 - xh * v) / h
+  const yx = (y1 - y0 - yw * u) / w, yy = (y2 - y0 - yh * v) / h
+  if (Number.isFinite(xx) && Number.isFinite(xy) && Number.isFinite(yx) && Number.isFinite(yy)) {
+    return [xx, xy, x0, yx, yy, y0, u, v, 1]
+  }
+  // Nonfinite coordinates also affect the products by zero in the full system.
+  const rows: number[][] = [], rhs: number[] = []
+  CORNERS.forEach(([i, j], k) => {
+    const x = i + s[2 * k]!, y = j + s[2 * k + 1]!
+    rows.push([i, j, 1, 0, 0, 0, -x * i, -x * j], [0, 0, 0, i, j, 1, -y * i, -y * j])
+    rhs.push(x, y)
+  })
+  return [...solve(rows, rhs), 1]
 }
 
 /** A 3 x 3 inverse by Gauss-Jordan with partial pivoting in doubles. Reject a zero or non-finite pivot. */
 export const inverse = (m: Matrix): Matrix => {
+  if (m[0] === 1 && m[4] === 1 && m[8] === 1 && m[1] === 0 && m[3] === 0 &&
+    m[6] === 0 && m[7] === 0 && Number.isFinite(m[2]) && Number.isFinite(m[5])) {
+    return [1, 0, 0 - m[2]!, 0, 1, 0 - m[5]!, 0, 0, 1]
+  }
   const a = [
     [m[0]!, m[1]!, m[2]!, 1, 0, 0],
     [m[3]!, m[4]!, m[5]!, 0, 1, 0],
@@ -392,7 +402,7 @@ const nearestOf = (pair: Candidates, q: number, used: Used, strict: boolean, tre
 }
 
 const planOf = (pair: Candidates, q: number, near: ReturnType<typeof nearestOf>, expectedMotion: Matrix) => {
-  const { expected, cs, first, close, speedsAsk } = near
+  const { expected, ones, tol, wide, off, cs, first, close, speedsAsk } = near
   const back: number[] = []
   const threshold = -0.5 * dot(expected, expected)
   const ms = [close || speedsAsk ? cs[first]! : expectedMotion]
@@ -401,7 +411,7 @@ const planOf = (pair: Candidates, q: number, near: ReturnType<typeof nearestOf>,
     back.push(c)
     ms.push(cs[c]!)
   }
-  return { ...near, q, expectedMotion, back, ms, slots: 1 + ms.length + Number(speedsAsk) }
+  return { expected, ones, tol, wide, off, cs, first, close, speedsAsk, q, expectedMotion, back, ms, slots: 1 + ms.length + Number(speedsAsk) }
 }
 type Plan = ReturnType<typeof planOf>
 type Reading = { plan: Plan, answer: Answer, next?: Map<State, Reading> }
@@ -499,13 +509,22 @@ export const follow = async <R>(
     let why = ''
     let pending: Reading | undefined
     /** The step after `from` if it comes to `state`. */
-    const after = (from: Row<R>, state: State, chance: number): Row<R> | undefined => {
+    const after = (from: Row<R>, state: State, chance: number, rows: Row<R>[]): Row<R> | undefined => {
       const at = from.plan.q, q = at + step
       const misses = state === REDRAW ? from.misses + 1 : 0
       if (endOf(q, pairs.length, misses, state === MOVE ? at : from.trend.last.q)) return undefined
       const trend = state === MOVE ? moved(from.trend, at, candidates(at).shifts[from.plan.first]!, from.misses) : from.trend
-      const plan = predicted(() => planAt(q, trend))
-      if (!plan || plan.ms.some((m) => m.some((x) => !Number.isFinite(f32(x))))) return undefined
+      // Holds and redraws can reach the same pair with the same trend.
+      // Share only the plan. Each branch retains its own history and region.
+      let plan: Plan | undefined
+      if (state !== MOVE) for (const row of rows) {
+        if (row.trend === trend && row.plan.q === q) { plan = row.plan; break }
+      }
+      if (!plan) {
+        plan = predicted(() => planAt(q, trend, trend === rows[0]!.trend ? reachable.get(q) : undefined))
+        if (!plan) return undefined
+        for (const m of plan.ms) for (let i = 0; i < m.length; i++) if (!Number.isFinite(f32(m[i]!))) return undefined
+      }
       return { plan, trend, previous: state, older: from.previous, misses, chance, from }
     }
     const read = async (): Promise<Reading> => {
@@ -524,12 +543,20 @@ export const follow = async <R>(
         const all = seen.hold + seen.redraw + (canMove ? seen.move : 0)
         for (const state of STATES) {
           const chance = from.chance * seen[state] / all
-          if (chance >= LIKELY && (state !== MOVE || canMove)) open.push({ from, state, chance })
+          if (chance >= LIKELY && (state !== MOVE || canMove)) {
+            // Remove from the end. Insert before ties so the oldest wins.
+            let i = open.length
+            while (i > 0 && chance <= open[i - 1]!.chance) {
+              open[i] = open[i - 1]!
+              i--
+            }
+            open[i] = { from, state, chance }
+          }
         }
         from = undefined
         while (!from && open.length) {
-          const next = open.splice(open.reduce((best, x, i) => x.chance > open[best]!.chance ? i : best, 0), 1)[0]!
-          const row = after(next.from, next.state, next.chance)
+          const next = open.pop()!
+          const row = after(next.from, next.state, next.chance, rows)
           if (!row || slots + row.plan.slots > room) continue
           slots += row.plan.slots
           rows.push(row)
@@ -566,7 +593,8 @@ export const follow = async <R>(
       }
       const vote = cands.length || !speedsAsk ? answers[0]![0]! : answers[0]![1]!
       const m = cands.length ? cs[cands[0]!]! : expectedMotion
-      const rec: Step = { q, step, expected, ones, tol, wide, off, cands, m, vote, ...(speeds && { speeds }), state: REDRAW }
+      const rec: Step = { q, step, expected, ones, tol, wide, off, cands, m, vote, state: REDRAW }
+      if (speeds) rec.speeds = speeds
       steps.push(rec)
       let motion: Matrix
       if (vote[2]! >= 0.5 && vote[0]! >= 0.75) {

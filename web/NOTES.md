@@ -15919,3 +15919,26 @@ negative contributions. With two surviving taps the corner test
 returned code 162 from samples of 0 and 156. Interpolating the
 weight to zero at each shutter end keeps the result between its
 two inputs. The same case passed on Chromium, WebKit and Firefox.
+
+## Fitting corners and sharing motion predictions, 30 December 2026
+
+The four corners reduce to two equations in the perspective terms.
+A translation in the input does not justify dropping those terms.
+Of 18994 recorded fits, 17911 had translation offsets and only 11323
+returned an exact axis-aligned matrix. Preserve product rounding and
+elimination order even on a pan. A matrix already known to be a finite
+translation can be inverted directly.
+
+A hold and a redraw can ask for the same prediction. Reuse its geometry
+within one read while keeping the histories and regions separate.
+On 48 recorded scenes, this reused 5973 plans, reducing the nearest
+candidate evaluations from 65077 to 53954. All 161335 requests across
+five lookahead settings and all 16724 stage values matched. A separate
+stress test matched 390964 corner fits and 189414 inverses, including
+signed zeros and thrown errors.
+
+On Ryzen AI 9 HX 370, four paired blocks in fresh Node 26 processes
+each improved. The median reduction was 24.6% CPU time and 28.6%
+instructions in chain lookahead, or 18.4% and 18.7% for the wider host
+replay. In-process interleaving gave 12.6% and 17.6% on the wider replay.
+These numbers exclude device time. The worker grew by 769 bytes.

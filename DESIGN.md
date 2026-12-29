@@ -1795,8 +1795,14 @@ bring back to 80%. A track still needs three shared moving steps.
 
 In a corner fit the rectangle fixes the first six pivots. For each
 axis take the top right, bottom left and origin rows in order.
-Apply the same factors, including zero, to the last three columns.
-Select the last two pivots and back substitute as in the full solve.
+For the far corner subtract the right and bottom rows in order and
+add the origin row. Form each product before taking its difference.
+Even a translation can leave a nonzero residual after rounding. Solve
+the remaining two equations with the first pivot on ties. Add each
+offset to its original coordinate, including zero. This makes every
+zero on the right positive before division. Omit products by zero
+only for finite fits. Otherwise use the full solve. For the inverse
+of a finite translation subtract each offset from positive zero.
 
 At an extension, use the same predicted matrix to carry the region,
 test for a hold,
@@ -1807,7 +1813,12 @@ submission as the current one. Count how often each state has followed the
 same two states in this shot, apart by whether a candidate lies close. From
 where the chain stands, take the likeliest step first, on whatever path it
 lies, until the 32 slots are full or the next one is under 20% likely. Never
-cross the ordinary stopping limits. Each prediction can use two region carries.
+cross the ordinary stopping limits. On equal chances take the earlier
+entry first. Within one read, holds and redraws that reach the same
+pair with the same trend share the motion plan. Keep their histories,
+regions and answers separate. Only the initial trend can reuse the
+nearest candidates already checked for reachability in this pass.
+Each prediction can use two region carries.
 Use a result only after every preceding vote chose the predicted state.
 An invalid fit or carry on a possible continuation invalidates only the
 prediction. Check the actual path normally. Device errors still stop the run.

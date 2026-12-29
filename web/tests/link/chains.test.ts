@@ -38,9 +38,26 @@ describe('the host\'s numbers', () => {
     // _finer(I, 1/8) is the identity exactly: S S^-1 with S^-1 [[8, 0, 3.5], [0, 8, 3.5], [0, 0, 1]]
     expect(finer([1, 0, 0, 0, 1, 0, 0, 0, 1], 0.125)).toEqual([1, 0, 0, 0, 1, 0, 0, 0, 1])
   })
-  it('uses only the last two pivot columns to fit the fixed rectangle', () => {
+  it('inverts a finite translation without pivoting and keeps zero offsets positive', () => {
+    using comparisons = vi.spyOn(Math, 'abs')
+    const still = inverse([1, -0, 0, 0, 1, -0, -0, 0, 1])
+    const move = inverse([1, 0, 1 / 7, -0, 1, -1e-310, 0, -0, 1])
+    expect(comparisons).not.toHaveBeenCalled()
+    expect(still).toEqual([1, 0, 0, 0, 1, 0, 0, 0, 1])
+    expect(move).toEqual([1, 0, -1 / 7, 0, 1, 1e-310, 0, 0, 1])
+    expect(inverse([1, 0, 0, 0, 1, 0, 1e-19, 0, 1])[6]).toBe(-1e-19)
+    expect(() => inverse([1, 0, Infinity, 0, 1, 0, 0, 0, 1])).toThrow(/matrix/)
+  })
+
+  it('fits the rectangle without assembling rows, including rounded translations and pivot ties', () => {
     const corners = [[0, 0], [1919, 0], [0, 1079], [1919, 1079]] as const
-    for (const offsets of [[1.25, -3, -2.5, 1, 0, 11, 14, 7], [-0, 0, -1919, 1919, -1079, -1079, -2998, 840]]) {
+    for (const offsets of [
+      [1.25, -3, -2.5, 1, 0, 11, 14, 7],
+      [-0, 0, -1919, 1919, -1079, -1079, -2998, 840],
+      [3, 1 / 7, 3, 1 / 7, 3, 1 / 7, 3, 1 / 7],
+      [0, 1078, 0, 1077, 0, -1, 2, 0],
+      [-5.4, -9.2, 1 / 17, 4.3, 1 / 3, 7.8, 1.1, -2 / 3],
+    ]) {
       const rows: number[][] = [], rhs: number[] = []
       corners.forEach(([u, v], i) => {
         const x = u + offsets[2 * i]!, y = v + offsets[2 * i + 1]!
@@ -49,7 +66,10 @@ describe('the host\'s numbers', () => {
       })
       const expected = [...solve(rows, rhs), 1]
       using comparisons = vi.spyOn(Math, 'abs')
+      using walks = vi.spyOn(Array.prototype, 'forEach')
       const got = motionOf(offsets)
+      const visited = walks.mock.contexts.some((a) => Array.isArray(a) && a.length === 4 && a[3]?.[0] === 1919)
+      expect(visited).toBe(false)
       expect(comparisons.mock.calls.length).toBeLessThanOrEqual(2)
       expect(got).toEqual(expected)
     }
@@ -400,6 +420,26 @@ describe('a follow that cannot come to three moves', () => {
     expect(steps[8]!.expected[0]).toBe(6)
     expect.soft(used.has).toHaveBeenCalledTimes(10)
     expect(new Set(steps.slice(0, 7).map((s) => s.m)).size).toBe(1)
+  })
+
+  it('shares a predicted plan across a hold and redraw, preserving tied order and distinct regions', async () => {
+    const pairs = [4, 5, 400].map((x) => ({ matrices: [T(0), T(x)], supports: [1, 0.05] }))
+    const ops = scripted(50, (_q, asks) => asks.map((a) => a.ms.map(() => HOLDS)))
+    ops.carry = (r, m) => r + m[2]!
+    ops.keep = (r) => r + 1000
+    const used = { has: vi.fn((_key: string) => false) }
+    const predicted: number[][] = []
+    ops.ahead = { room: () => 32, ask: async (now, predict) => {
+      const later = predict()
+      for (const x of later) predicted.push([x.region, x.asks[0]!.ms[0]![2]!])
+      return Promise.all([now, ...later].map(({ q, region, asks }) => ops.ask(q, region, asks)))
+    } }
+    const { steps } = await follow(ops, pairs, 0, 1, used, false)
+    expect(predicted.map(([region]) => region)).toEqual([4, 8, 1009])
+    expect(predicted.slice(0, 2)).toEqual([[4, 4], [8, 4]])
+    expect(predicted[2]![1]).toBeCloseTo(6, 10)
+    expect(used.has.mock.calls.map(([key]) => key)).toEqual(['1 1', '2 1', '2 1'])
+    expect(steps.map((s) => s.state)).toEqual(['hold', 'hold'])
   })
 
   it('predicts from the previous states without copying a whole map for each branch', async () => {

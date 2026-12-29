@@ -14454,3 +14454,22 @@ alternating pairs each took a median 6.9 ms less in the graphic test.
 It was faster in all 16 pairs. The median saving over the entire
 decision was 14.2 ms, with 10 of 16 pairs faster. Every decision and
 held picture matched.
+
+## Reusing expanded colour targets within a shot, 29 December 2026
+
+The first and second sets of front samples often need different
+pictures. A completed batch gives back storage for the next one.
+An ordinary shot releases any excess immediately. The synthetic
+case still converts 30 pictures, using 23 different buffers instead
+of 30. The mock checks the sample in every requested slot, the
+24-picture limit and one destruction of every buffer even on failure.
+
+On the Radeon 890M, two buffered 1080p AVC scenes in four alternating
+pairs each took a median 56.7 ms less from the start of the colour
+test through the graphic check. Seven of eight pairs were faster.
+The total sizes passed to GPU buffer creation during those stages
+fell from a median 1318 MB to 572 MB. This measures allocation over
+the whole test. The high water mark can still reach 24 pictures.
+Chip frequency varied. An earlier version keeping the full pool
+through the graphic check saved 8.95 ms on the M6 across 16 pairs.
+All decisions and lists of held outputs agreed in both comparisons.

@@ -101,6 +101,7 @@ const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 
   mock.rigid = weak ? [{ support: weak.support, rigid: true, owned: [{ q: 0, value: 1, counts: [1, 1] }] }] : []
   mock.kept = weak && { track: weak, matrices: [] }
   const uploads = new Map<GPUBuffer, Uint8Array>()
+  const converted: Uint8Array[] = []
   const spare: SectionBuffers | undefined = o.reuse ? { luma: [], colour: [] } : undefined
   const active = () => r.made.filter((b) => !b.destroyed && b.bytes === 1920 * 1080 * 8)
   const filtered = new Set<GPUBuffer>()
@@ -109,6 +110,7 @@ const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 
     expect(active().length).toBeLessThanOrEqual(24)
     filtered.delete(target)
     uploads.set(target, data)
+    converted.push(data)
   })
   mock.foreground = o.filtered ? (data, target) => {
     mock.convert(data, target)
@@ -144,7 +146,7 @@ const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 
   // the pictures converted before the looks for a graphic
   let judged: Uint8Array[] = []
   const graphic = async (frame: (n: number) => GPUBuffer, looks: Look[], step: (n: number, m: number) => number[], ready: (looks: Look[]) => Promise<void>) => {
-    judged = [...uploads.values()]
+    judged = converted.slice()
     for (let i = 0; i < looks.length; i += SAMPLE) {
       const batch = looks.slice(i, i + SAMPLE)
       const before = waits
@@ -205,7 +207,7 @@ const run = async (step: number, prefix = 0, end: 'pass' | 'refuse' | 'throw' | 
       expect(mock.link).toHaveBeenCalledTimes(count * 2)
     }
     if (!conflict && !['still', 'noise', 'grid'].includes(end) && !extra && !Object.keys(o).length) expect(result.stage).toBe(['refuse', 'defer'].includes(end) ? 'layers' : 'moved')
-    return { groups, asked, uploads: [...uploads.values()], judged, stored, result, readings, looked }
+    return { groups, asked, uploads: converted, judged, stored, result, readings, looked }
   } finally {
     mock.rigid = []
     mock.kept = undefined
@@ -370,8 +372,12 @@ it('declines only the shot beyond the track budget, before its order', async () 
 it('keeps the final colour pairs in spare slots and releases them on every exit', async () => {
   // The two fronts use the same triples. Each batch adds seven new pictures
   // to the 16 noise pictures. The final colour check needs no more uploads.
-  expect((await run(2)).groups).toEqual([16, 23, 30, 30])
-  expect((await run(2, 0, 'refuse')).groups).toEqual([16, 23, 30])
+  const moved = await run(2)
+  expect(moved.uploads).toHaveLength(30)
+  expect(moved.groups).toEqual([16, 23, 23, 23])
+  const declined = await run(2, 0, 'refuse')
+  expect(declined.uploads).toHaveLength(30)
+  expect(declined.groups).toEqual([16, 23, 23])
   await expect(run(2, 0, 'throw')).rejects.toThrow('colour interrupted')
 })
 

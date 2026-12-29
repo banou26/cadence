@@ -721,11 +721,18 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
       let digests: Map<number, string> | undefined
       const planes = (await source()).planes
       if (local && !planes) return out('unreadable', 'native colour is unavailable', { tracks: briefs })
+      const targets = options.spare?.colour ?? []
       const drop = (keep?: ReadonlySet<number>) => {
         for (const [q, buffer] of bytes) if (!keep?.has(q)) {
-          if (planes && options.spare) options.spare.colour.push(buffer)
+          if (planes) targets.push(buffer)
           else buffer.destroy()
           bytes.delete(q)
+        }
+        // A completed batch can lend its targets to the next batch on this queue.
+        // Only a long shot keeps idle storage between sections.
+        if (!options.spare) {
+          const needed = (keep?.size ?? 0) - bytes.size
+          while (targets.length > needed) targets.pop()!.destroy()
         }
       }
       let kind: Kind | undefined, mixed = false
@@ -791,7 +798,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
           let convert = smooth || planes?.convert
           const frame = (q: number) => {
             if (convert && !bytes.has(q)) {
-              const target = options.spare?.colour.pop() ?? storage(device, W * H * 8)
+              const target = targets.pop() ?? storage(device, W * H * 8)
               bytes.set(q, target)
               const saved = raw.get(q)!
               if (saved instanceof Uint8Array) convert(saved, target)

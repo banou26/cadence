@@ -2151,7 +2151,10 @@ pictures can otherwise use up the full playback buffer in one task.
 Batch the sample triples by centre across tracks, at most eight per batch.
 Keep only expanded pictures needed by the next batch and, in any spare
 slots, pictures already available for the final colour pairs. Keep at most
-24 pictures. Release them on completion, refusal or interruption.
+24 pictures. Once the batch finishes, reuse its released buffers for
+missing pictures of the next batch on the same queue. Write each picture
+in full before its first read. Release unused buffers and empty the
+ordinary shot's pool on completion, refusal or interruption.
 
 Consecutive sections of a long shot in one scan can reuse the storage of
 released targets. Keep at most one window of float32 luma (168 frames)

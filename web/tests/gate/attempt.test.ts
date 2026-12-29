@@ -156,24 +156,27 @@ it('plans both sets of reversal endpoints before the first live batch at 120', a
   expect(result.outputs.some((o) => o.fault)).toBe(false)
 })
 
-it.for([1, 4, 17])('shares an unchanged 60-grid triple even across batches of %i outputs', async (take) => {
-  const shot = { ...shotOf(4, [still(4)]), firstOutput: 0, instants: instantsOf(0, 0, 20, stepAt(120)) }
+it.for([1, 4, 17].flatMap(take => [0, 3].map(first => ({ take, first }))))(
+  'shares an unchanged 60-grid triple across batches of $take outputs from movie output $first', async ({ take, first }) => {
+  const shot = { ...shotOf(4, [still(4)]), firstOutput: first, instants: instantsOf(first ? 1 : 0, first, 20, stepAt(120)) }
+  const previous = 13 - first, target = previous + 1
   const check = async (px: number, missing = false) => {
     const test = { ...shot, tracks: [pan(4, px)] }
-    const simulation = madeUp(test, { take, strayPair: px === 0 ? [4] : [4, 14], noPair: missing ? [13] : [] })
+    const strayPair = [...(first ? [] : [4]), ...(px === 0 ? [] : [target])]
+    const simulation = madeUp(test, { take, strayPair, noPair: missing ? [previous] : [] })
     const result = await attempt({ g: recorder().g, source: 'reference', table: new Float32Array(65536) }, test, provider().frames,
       { policy: DEFAULT, card: { readingsOnly: true }, make: simulation.make })
     expect(result.stage).toBe('judged')
-    expect(simulation.made[0]?.standardCalls).toEqual(new Set(px === 0 ? [4, 8] : [4, 8, 14]))
+    expect(simulation.made[0]?.standardCalls).toEqual(new Set([...(first ? [5, 15] : [4, 8]), ...strayPair]))
     return result.outputs
   }
   const shared = await check(0)
-  expect(shared[13]!.drag).toEqual([1, 7])
-  expect(shared[14]!.read.drag).toEqual([1, 7])
-  expect(shared[14]!.drag).toBeUndefined()
+  expect(shared[previous]!.drag).toEqual([previous % 2, 7])
+  expect(shared[target]!.read.drag).toEqual(shared[previous]!.drag)
+  expect(shared[target]!.drag).toBeUndefined()
   expect(shared.some((o) => o.fault)).toBe(false)
-  expect((await check(0, true))[14]!.fault).toContain('no pair')
-  expect((await check(0.0001))[14]!.read.drag).toEqual([0, 7])
+  expect((await check(0, true))[target]!.fault).toContain('no pair')
+  expect((await check(0.0001))[target]!.read.drag).toEqual([target % 2, 7])
 })
 
 it('the default fill takes neighbours and the own fill keeps the thin strips of a slow pan', async () => {

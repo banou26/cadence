@@ -15281,3 +15281,25 @@ The replay supplies recorded GPU replies and excludes decoding and
 presentation. All 16724 stage comparisons and 13489 samples matched.
 The separate projection test covered 48000 matrices including 3245
 singular ones.
+
+## Sharing cached colours across lighting channels, 29 December 2026
+
+Three consecutive workgroups now read the channels of a single
+40 by 40 cell. For every three horizontal cell positions, the
+workgroup's y coordinate selects the cell, its x coordinate modulo
+three selects the channel. All 378 row bands covered each channel
+of each requested cell exactly once. The dispatch dimensions and
+the channel order in the output are unchanged.
+
+Across eleven synthetic distributions on Radeon 890M in Chrome 158,
+the paired median time fell 49.18% for 27 rows and 29.55% for four
+rows. The M6 in Chromium 159 showed no change at the median for
+either size. With a nonzero band origin and output offset, both
+devices matched the original counts and medians, including signed
+zero, an absent cell, the 320 and 321 sample cases and a stale tag.
+
+For four buffered AVC clips in three measured pairs each on the
+Radeon, this part of the output checks saved a median 166.3 ms
+(45.64%, all twelve faster). All 1216 output readings matched.
+The laptop was under load. The whole worker finished sooner in
+six pairs and the median paired time rose 8.1 ms.

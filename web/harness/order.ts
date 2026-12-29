@@ -484,17 +484,18 @@ const bitonic = (values: Float32Array, n: number) => {
   return values[(n - 1) >> 1]!
 }
 
-/** Directly check each channel of a row of cells, including a stale last pixel and both tag modes. */
+/** Check a band away from the first row and output slot, including a stale last pixel and both tag modes. */
 export const cellMedians = async (power: Power) => {
   const g = await gpu(power), { device } = g
-  const data = new Float32Array(W * 40 * 4)
+  const y0 = 1, base = 16
+  const data = new Float32Array((y0 + 1) * W * 40 * 4)
   const sizes = [0, 1, 319, 320, 321, 322, 799, 800, 1599, 1600, 1111, 1600]
   const inf = Math.fround(3e38)
   const expected = Array.from({ length: 48 }, (_, cell) => {
     const n = sizes[cell % sizes.length]!
     const values = Array.from({ length: 3 }, () => new Float32Array(2048).fill(inf))
     for (let k = 0; k < 1600; k++) {
-      const offset = 4 * (Math.floor(k / 40) * W + cell * 40 + k % 40)
+      const offset = 4 * ((y0 * 40 + Math.floor(k / 40)) * W + cell * 40 + k % 40)
       const i = (k * 397 + cell) % 1600
       data[offset + 3] = i < n ? 7 : -7
       if (i >= n) continue
@@ -517,8 +518,8 @@ export const cellMedians = async (power: Power) => {
     for (const slot of [0, 7]) {
       const source = slot ? evidenceShader : holdsShader
       const pipe = await pipeline(device, 'direct cell medians', source, slot ? {} : { HOLDS: 0, TAG: 0 }, 'cellMedians')
-      const u = uniform(device, new Uint32Array(16).fill(slot, 7, 8))
-      const cells = storage(device, GRID * 2 * 4)
+      const u = uniform(device, new Uint32Array(16).fill(y0, 5, 6).fill(slot, 7, 8).fill(base, 11, 12))
+      const cells = storage(device, (base + GRID * 2) * 4)
       try {
         const enc = device.createCommandEncoder(), pass = enc.beginComputePass()
         pass.setPipeline(pipe)
@@ -528,7 +529,7 @@ export const cellMedians = async (power: Power) => {
         device.queue.submit([enc.finish()])
         const raw = new Float32Array(await read(device, cells, cells.size))
         expected.forEach(({ n, medians }, cell) => medians.forEach((v, c) => {
-          const at = 2 * (cell + c * GRID / 3)
+          const at = base + 2 * (y0 * 48 + cell + c * GRID / 3)
           const stale = slot !== 0 && cell === 47
           if (raw[at + 1] !== (stale ? 0 : n) || !Object.is(raw[at], stale ? 0 : v)) errors.push(`${slot}/${cell}/${c}`)
         }))

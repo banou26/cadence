@@ -2374,7 +2374,10 @@ batch. Each competing track keeps its own transform, lighting grid,
 counts and decision about redraws. Restore each track's centres in
 their order and take its median. A new check starts with no readings.
 
-Each channel has its own workgroup. Each lane keeps up to seven samples
+Each channel has its own workgroup. Within a row of 48 lighting cells,
+transpose each three by three block of cells and channels so that
+three consecutive workgroups can share cached reads of the same pixels.
+Keep the output in channel order. Each lane keeps up to seven samples
 of the cell and groups repeated contributions to its first bin. A bin's
 low 11 bits count at most 1600 hits. Above them add the last two bytes
 of the key. For a single hit this gives the exact suffix after selecting

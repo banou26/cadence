@@ -409,8 +409,9 @@ fn cellRank(li: u32, rank: u32, data: array<f32, 7>) -> vec2u {
 
 @compute @workgroup_size(256)
 fn cellMedians(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
-  let cell = wg.x + u.y0 * CW;     // u.y0: the first cell row of the dispatch
-  let ch = wg.y;
+  // Three adjacent workgroups read the same pixels. Each row has 48 cells.
+  let ch = wg.x % 3u;
+  let cell = wg.x - ch + wg.y + u.y0 * CW;
   let cx = cell % CW;
   let cy = cell / CW;
   if (li == 0u) { atomicStore(&many, 0u); atomicStore(&signs, 0u); }

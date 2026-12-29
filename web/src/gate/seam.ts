@@ -35,7 +35,7 @@ export const filledPieces = (plan: Plan, reach: Uint32Array, expected: number): 
   const pieces: Fill[] = []
   for (const side of SIDES) {
     const along = startsOf(side)
-    for (const { m } of plan.candidates) {
+    for (const { m } of plan.borderHistory ?? plan.candidates) {
       const at = pairAt(plan.n, m, side)
       for (let i = 0; i < along.length; i++) {
         const depth = reach[at + i]!

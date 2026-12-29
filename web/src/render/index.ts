@@ -234,7 +234,9 @@ export const engine = async (g: Gpu, source: Store, table?: Float32Array, slots 
     const s = plans[slot]!
     slot = (slot + 1) % slots
     s.job = ++jobs
-    if (plan && (plan.candidates.length > CANDIDATES || plan.readings.length > READINGS)) throw new Error('render: too many candidates or readings')
+    if (plan && (plan.candidates.length + (plan.borderHistory?.length ?? 0) > CANDIDATES || plan.readings.length > READINGS)) {
+      throw new Error('render: too many candidates or readings')
+    }
     const count = kept ? PLAN_WORDS : !plan ? 4 : leadOnly ? 8 + MOVE_WORDS : READINGS_AT + plan.readings.length * (8 + MOVE_WORDS)
     const words = new ArrayBuffer(count * 4)
     const u = new Uint32Array(words), f = new Float32Array(words), i = new Int32Array(words)
@@ -251,6 +253,7 @@ export const engine = async (g: Gpu, source: Store, table?: Float32Array, slots 
     })
     if (kept) u.set(kept.zone, ZONE_AT)
     if (plan) {
+      if (plan.borderHistory) for (const { m } of plan.borderHistory) layerOf(base + m)
       u[6] = finalAxis(plan)
       u[4] = plan.candidates.length
       u[5] = plan.readings.length

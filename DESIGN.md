@@ -2388,6 +2388,16 @@ and the side data in one contiguous table. Share an offset only for the identica
 position object within that plan. The metadata ends after the last reading unless
 the plan also carries a graphic.
 
+An exact translation exposes at most one side per axis. In a live
+check, if every nonzero offset points to a side that keeps its own
+edge, no pixel can take a neighbour's colour or request a half-pixel
+gap test. Keep the frame numbers for availability, capacity and reach
+validation. Omit their unused coordinates and comparison work. Still
+run the edge guard on the moved samples. Display and diagnostic plans
+retain the complete candidates. For a forward separable transform
+whose centre is visible, each side reaches its full depth along the
+perpendicular centre line. Otherwise use the full edge search.
+
 For each border comparison, keep the two blurred strips in rows of
 their actual width. Address each at y times the width plus x in the
 original image coordinates. All rows begin at the same x, so they

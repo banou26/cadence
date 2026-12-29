@@ -10,6 +10,7 @@ import { carriedAt } from '../../src/gate/holds.ts'
 import { CALL_PASSES, CALL_RAN, callsOf, DETAIL_ROWS, MOST_CALLS } from '../../src/gate/drag.ts'
 import { PATCHES } from '../../src/gate/moved.ts'
 import { DEFAULT, TODAY } from '../../src/gate/policy.ts'
+import { filledPieces, pairAt, REACH_WORDS } from '../../src/gate/seam.ts'
 import { H, W } from '../../src/host.ts'
 import { FAR, planOf } from '../../src/render/host.ts'
 import { engine, engineBytes, LAYERS, SLOTS } from '../../src/render/index.ts'
@@ -154,6 +155,55 @@ it('the default fill takes neighbours and the own fill keeps the thin strips of 
     const d = (nearest(t, shot.count) - t) * 2
     return Math.abs(d) <= 1e-6 ? 0 : d < 0 ? 1 : 2
   }))
+})
+
+it('omits only unused live fills and keeps their frame history and reach checks', async () => {
+  const shot = shotOf(60)
+  const order = { fill: 'own' as const, stop: false }
+  const script = { engineJobs: true, take: 7 }
+  const full = await run(shot, script, order)
+  const live = await run(shot, script, { ...order, card: { readingsOnly: true } })
+  expect(live.a.stage).toBe('judged')
+  expect(live.a.outputs).toEqual(full.a.outputs)
+  expect(live.ranges).toEqual(full.ranges)
+  expect(live.asked).toEqual(full.asked)
+  const bytes = (calls: string[]) => calls.filter((line) => /^writeBuffer #\d+ 12272 /.test(line))
+    .reduce((total, line) => total + Number(line.split(' ')[3]), 0)
+  expect(bytes(full.r.calls)).toBeGreaterThan(0)
+  expect(bytes(live.r.calls)).toBeLessThan(bytes(full.r.calls))
+})
+
+it('requires an own edge on every exposed side and validates the omitted layers', async () => {
+  const tracks = [pan(32, 4)]
+  const moved = { tracks, lead: 0, count: 32, tau: 0.01, curves: tracks.map(curveOf),
+    fill: 'own' as const, measureEdge: true, readingsOnly: true }
+  const p = planOf(moved, 14.2)
+  const all = planOf({ ...moved, readingsOnly: false }, 14.2)
+  expect(p.own).toBe(1)
+  expect(p.candidates).toHaveLength(0)
+  expect(p.borderHistory).toEqual(all.candidates.map(({ m }) => ({ m })))
+  expect(framesOf(p, 32)).toEqual(framesOf(all, 32))
+  expect(planOf(moved, 14.4).candidates.length).toBeGreaterThan(0)
+  expect(planOf(moved, 14.2, true).candidates.length).toBeGreaterThan(0)
+  const diagonal = pan(32, 4)
+  for (let i = 0; i < diagonal.frames; i++) diagonal.matrices![9 * i + 5] = 8 * i
+  const mixed = planOf({ ...moved, tracks: [diagonal], curves: [curveOf(diagonal)] }, 14.2)
+  expect(mixed.own).toBe(1)
+  expect(mixed.candidates.length).toBeGreaterThan(0)
+  expect(mixed.borderHistory).toBeUndefined()
+  const reach = new Uint32Array(REACH_WORDS)
+  reach[pairAt(p.n, all.candidates[0]!.m, 0)] = 1
+  expect(() => filledPieces(p, reach, 0)).toThrow('1 pieces of 0')
+  const { g } = recorder()
+  const e = await engine(g, 'tab')
+  try {
+    const missing = all.candidates.at(-1)!.m
+    for (let i = 0; i < 32; i++) if (i !== missing) e.put(i, new Uint8Array(32))
+    expect(() => e.outputOn(p, moved.tau, 'gate')).toThrow(`frame ${missing} is not in the store`)
+    e.put(missing, new Uint8Array(32))
+    expect(() => e.outputOn(p, moved.tau, 'gate')).not.toThrow()
+    expect(() => e.outputOn({ ...p, borderHistory: Array(25).fill({ m: 0 }) }, moved.tau, 'gate')).toThrow('too many candidates')
+  } finally { e.destroy() }
 })
 
 const BLOB = 101

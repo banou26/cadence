@@ -167,7 +167,8 @@ const said = (x: unknown) => (x instanceof Error ? x.message : typeof x === 'str
 /** The frames an output's plan reads, lowest and highest: frame n, the fill's candidates, the readings' frames, and
  * frame n's neighbours in the shot, which its follows and its proof read. */
 export const framesOf = (plan: Plan, count: number) => {
-  const all = [plan.n, ...plan.candidates.map((c) => c.m), ...plan.readings.map((r) => r.frame), ...(plan.kept?.beside ?? []).map((b) => b.m), ...[plan.n - 1, plan.n + 1].filter((m) => m >= 0 && m < count)]
+  const all = [plan.n, ...(plan.borderHistory ?? plan.candidates).map((c) => c.m), ...plan.readings.map((r) => r.frame),
+    ...(plan.kept?.beside ?? []).map((b) => b.m), ...[plan.n - 1, plan.n + 1].filter((m) => m >= 0 && m < count)]
   return [Math.min(...all), Math.max(...all)] as const
 }
 /** No output at t or after reads a frame under this (render/host.ts planOf: candidates within FAR of t, the brackets,
@@ -253,7 +254,10 @@ export const attempt = async (d: Device, shot: MovedShot, frames: Frames, opt: O
     if (!N) throw new Error('gate: a shot with no outputs')
     if (instants.some((t, i) => !Number.isFinite(t) || (i > 0 && !(t > instants[i - 1]!)))) throw new Error('gate: the instants are not in order')
     if (!shot.tracks[shot.lead]) throw new Error(`gate: no track ${shot.lead} to lead`)
-    const moved = { tracks: shot.tracks, lead: shot.lead, tau, curves: shot.tracks.map((t) => curveOf(t)), count, fill: opt.fill, measureEdge: opt.fill === 'own', zone: shot.zone }
+    const moved = {
+      tracks: shot.tracks, lead: shot.lead, tau, curves: shot.tracks.map((t) => curveOf(t)), count,
+      fill: opt.fill, measureEdge: opt.fill === 'own', zone: shot.zone, readingsOnly: opt.card?.readingsOnly,
+    }
     const ns = instants.map((t) => nearest(t, count))
     // the outputs a dragged call closes at (ev:561-562): each must come back with its pair, and no other
     const closing = new Set(callsOf(ns))

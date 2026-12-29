@@ -86,6 +86,8 @@ export type Plan = {
   sides?: Sides
   /** where it is not (a zoom): output pixels it surely shows (`innerOf`), which the border's passes need not visit */
   inner?: Rect
+  /** Even if every exposed side keeps its own edge, the gate still checks these layers and the reach table. */
+  borderHistory?: { m: number }[]
   candidates: Candidate[], readings: Reading[]
   kept?: Kept
   /** sample(track, t) of every track */
@@ -139,19 +141,21 @@ export const rectOf = (a: Matrix, [h, w]: [number, number], reach = 0): Rect => 
 const within = (inner: Rect, outer: Rect) =>
   inner[0] === inner[1] || (inner[0] >= outer[0] && inner[1] <= outer[1] && inner[2] >= outer[2] && inner[3] <= outer[3])
 
-/** Store the outside marker before rounding. A valid sample on either edge clamps to a nonnegative position. */
-export const positionsOf = (a: Matrix, [h, w]: [number, number]): Positions => {
-  const xs = new Float32Array(w), ys = new Float32Array(h)
-  for (let x = 0; x < w; x++) {
-    const s = sxOf(a, x)
-    xs[x] = s >= -0.5 && s <= w - 0.5 ? unnormalized(s, w) : -1
+const axisPositions = (n: number, scale: number, shift: number, z: number) => {
+  const values = new Float32Array(n)
+  const translate = scale === 1 && z === 1
+  for (let k = 0; k < n; k++) {
+    const s = translate ? k + shift : (scale * k + shift) / z
+    values[k] = s >= -0.5 && s <= n - 0.5 ? unnormalized(s, n) : -1
   }
-  for (let y = 0; y < h; y++) {
-    const s = syOf(a, y)
-    ys[y] = s >= -0.5 && s <= h - 0.5 ? unnormalized(s, h) : -1
-  }
-  return { xs, ys }
+  return values
 }
+
+/** Store the outside marker before rounding. A valid sample on either edge clamps to a nonnegative position. */
+export const positionsOf = (a: Matrix, [h, w]: [number, number]): Positions => ({
+  xs: axisPositions(w, a[0]!, a[2]!, a[8]!),
+  ys: axisPositions(h, a[4]!, a[5]!, a[8]!),
+})
 
 /** Where the lead is not separable (a zoom): a rectangle of output pixels it surely shows, the quad its frame's outer
  * pixel centres are carried back to, MARGIN pixels in (the card decides a pixel's `shows` in float32, within a
@@ -197,6 +201,7 @@ export const ownMask = (a: Matrix, [h, w]: [number, number]): number => {
   const strip = 1.5, eps = 1e-6
   const right = w - 1, bottom = h - 1
   const far = [0, 0, 0, 0]
+  const mask = () => far.reduce((bits, depth, i) => depth > eps && depth < strip ? bits | (1 << i) : bits, 0)
   const z = (x: number, y: number) => a[6]! * x + a[7]! * y + a[8]!
   const visit = (x: number, y: number, want: number) => {
     const d = z(x, y)
@@ -214,6 +219,18 @@ export const ownMask = (a: Matrix, [h, w]: [number, number]): number => {
   const down = (i: number, x: number) => a[i + 1]! * z(x, 0) - a[7]! * (a[i]! * x + a[i + 2]!)
   const forward = Math.min(z(0, 0), z(right, 0), z(0, bottom), z(right, bottom)) > 0 &&
     across(0, 0) >= 0 && across(0, bottom) >= 0 && down(3, 0) >= 0 && down(3, right) >= 0
+  if (forward && separable(a)) {
+    const x = right >> 1, y = bottom >> 1
+    const sx = sxOf(a, x), sy = syOf(a, y)
+    if (sx >= 0 && sx <= right && sy >= 0 && sy <= bottom) {
+      // Each exposed side reaches its full depth on the other axis's visible centre line.
+      visit(0, y, 0)
+      visit(right, y, 1)
+      visit(x, 0, 2)
+      visit(x, bottom, 3)
+      return mask()
+    }
+  }
   if (!forward) {
     for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) visit(x, y, -1)
   } else {
@@ -232,7 +249,7 @@ export const ownMask = (a: Matrix, [h, w]: [number, number]): number => {
       }
     }
   }
-  return far.reduce((bits, depth, i) => depth > eps && depth < strip ? bits | (1 << i) : bits, 0)
+  return mask()
 }
 
 // The motion checks work in the reference raster. Evaluate the curve there first,
@@ -255,7 +272,7 @@ export const shotOf = (shot: Shot, fill?: 'own' | 'neighbour', display?: Size) =
   return { tracks, lead, tau, curves: tracks.map((t) => curveOf(t)), count: shot.frames[1] - shot.frames[0] + 1,
     ...(fill && { fill }), ...(grid && { grid }), ...(zone && { zone }) }
 }
-export type Moved = ReturnType<typeof shotOf> & { measureEdge?: boolean }
+export type Moved = ReturnType<typeof shotOf> & { measureEdge?: boolean, readingsOnly?: boolean }
 
 /** What frame n's pixels near a still graphic are judged by: on each side the nearest frame, of six, whose picture lies a
  * pixel or more further along. Without one the camera is too slow for the graphic to be seen moving. Measured on the
@@ -296,6 +313,11 @@ export const planOf = (s: Moved, t: number, keepAll = false): Plan => {
   const a = mul(source, inverses[lead]!)
   const move = moveOf(a)
   const rect = separable(a) ? rectOf(a, size) : undefined
+  const border = !rect || rect[0] !== 0 || rect[1] !== size[1] || rect[2] !== 0 || rect[3] !== size[0]
+  const own = border && s.fill === 'own' ? ownMask(a, size) : 0
+  // An exact translation can expose only the side in the direction of each nonzero offset.
+  const ownOnly = s.readingsOnly && !keepAll && own && rect && a[0] === 1 && a[4] === 1 && a[8] === 1 &&
+    (a[2] === 0 || (own & (a[2]! < 0 ? 1 : 2))) && (a[5] === 0 || (own & (a[5]! < 0 ? 4 : 8)))
   // render._fill: every frame but n within FAR of t, nearest first, the earlier of two equally near
   const order: number[] = []
   for (let m = Math.max(0, n - FAR); m <= n + FAR && m < count; m++) {
@@ -309,6 +331,7 @@ export const planOf = (s: Moved, t: number, keepAll = false): Plan => {
     judgedOf.set(s, cache)
   }
   const candidates: Candidate[] = []
+  const borderHistory: Plan['borderHistory'] = ownOnly ? [] : undefined
   for (const m of order) {
     const frame = frameOf(leadTrack, m)
     const am = mul(frame, inverses[lead]!)
@@ -318,6 +341,12 @@ export const planOf = (s: Moved, t: number, keepAll = false): Plan => {
     const shown = reach ?? rectM
     const covered = shown && rect && within(shown, rect)
     if (keepAll || !covered) {
+      if (borderHistory) {
+        // Preserve the singular matrix check even without a sampling table.
+        back ??= inv3(source)
+        borderHistory.push({ m })
+        continue
+      }
       let judged = cache.entries.get(m)
       if (!judged) {
         back ??= inv3(source)
@@ -356,9 +385,11 @@ export const planOf = (s: Moved, t: number, keepAll = false): Plan => {
     if (t > n) kept.beside.reverse()
   }
   const inner = rect ? undefined : innerOf(a, size)
-  const border = !rect || rect[0] !== 0 || rect[1] !== size[1] || rect[2] !== 0 || rect[3] !== size[0]
-  const own = border && s.fill === 'own' ? ownMask(a, size) : 0
-  return { t, n, other: now.find((f) => f !== n), lead: move, leadTrack: lead, own, measureEdge: s.measureEdge, rect, ...(rect && border && { sides: sidesOf(a, size) }), ...(inner && { inner }), candidates, readings, ...(kept && { kept }), samples }
+  return {
+    t, n, other: now.find((f) => f !== n), lead: move, leadTrack: lead, own, measureEdge: s.measureEdge, rect,
+    ...(rect && border && { sides: sidesOf(a, size) }), ...(inner && { inner }),
+    candidates, ...(borderHistory && { borderHistory }), readings, ...(kept && { kept }), samples,
+  }
 }
 
 /** The host's model of the card's texel() for the tab's own bytes (render.wgsl): each byte through UNIT, each product

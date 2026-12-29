@@ -158,6 +158,24 @@ describe('thin strips that keep the moved frame’s edge', () => {
     expect(shift(-12, -1)).toBe(0)
   })
 
+  it('checks a separable move along the visible centre lines without scanning the perimeter', () => {
+    const a = [1.0001, 0, -0.125, 0, 1, 1.25, 0, 0, 1]
+    const scale = a[0]!
+    let reads = 0
+    Object.defineProperty(a, '0', { get: () => { reads++; return scale } })
+    expect(ownMask(a, [H, W])).toBe(1 | 2 | 8)
+    expect(reads).toBeLessThan(32)
+  })
+
+  it('matches the full mask on small and reversed separable grids, including a hidden centre', () => {
+    for (const size of [[1, 1], [2, 7], [13, 9], [18, 22]] as [number, number][]) {
+      for (const scale of [-1, 0, 0.25, 1, 1.25, 2]) for (const x of [-8, -1.5, -1.49, 0, 0.3, 9]) {
+        const a = [scale, 0, x, 0, scale, -x, 0, 0, 1]
+        expect(ownMask(a, size)).toBe(fullMask(a, size))
+      }
+    }
+  })
+
   it('finds a side visible only in the interior and a strip too deep only in the interior', () => {
     for (const [slope, offset, bits] of [[0.65, -1.95, 1], [0.4, -2, 0]] as const) {
       const a = [slope, 0, offset, 3, 10, -13, 0, 0, 1]
@@ -269,6 +287,20 @@ it('marks outside samples before rounding while keeping both half-pixel edges an
     const wanted = (at: number, size: number) => at < -0.5 || at > size - 0.5 ? -1 : unnormalized(at, size)
     expect([...xs]).toEqual(Array.from({ length: 9 }, (_, x) => wanted(x + shift, 9)))
     expect([...ys]).toEqual(Array.from({ length: 5 }, (_, y) => wanted(y - shift, 5)))
+  }
+})
+
+it('reads the axis coefficients once and keeps the exact sampled positions', () => {
+  const values = [1, 0, -0.5000000001, 0, 1.02, 1.5, 0, 0, 1]
+  for (const z of [1, 1.25]) {
+    let reads = 0
+    const a = values.slice()
+    Object.defineProperty(a, '8', { get: () => { reads++; return z } })
+    const { xs, ys } = positionsOf(a, [H, W])
+    const expected = (s: number, n: number) => s >= -0.5 && s <= n - 0.5 ? unnormalized(s, n) : -1
+    expect(xs).toEqual(Float32Array.from({ length: W }, (_, i) => expected((i + a[2]!) / z, W)))
+    expect(ys).toEqual(Float32Array.from({ length: H }, (_, i) => expected((1.02 * i + 1.5) / z, H)))
+    expect(reads).toBeLessThan(4)
   }
 })
 

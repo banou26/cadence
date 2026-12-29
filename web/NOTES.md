@@ -14601,3 +14601,26 @@ median 29.22 ms instead of 82.84 ms across 19 alternating pairs.
 The recorded set saved 4.5% at the median, within the 10.5% difference
 between unchanged controls. The long continuous pan isolates the work
 saved. The timing includes no device submissions.
+
+## Thin edges in live picture checks, 29 December 2026
+
+At every pixel of a translation's exposed strip the supplying side
+is one of the two indicated by the signs of its offsets. If both
+are kept, the fill writes the moved sample and no open flag. The
+guard reads every one of these pixels. A missing layer, stale reach
+or excess candidate must still fail before the result is accepted.
+
+In a host replay of 5139 plans from 16 approved shots, 1819 needed
+no neighbour coordinates. Omitting 39000 tables removed 468000000
+bytes of coordinate writes. The check included 5773244 exposed
+pixels and 76348 layer checks. On the laptop nine alternating pairs
+of the real planner and CPU copies of the queue writes, with synthetic
+card answers, saved a median 46.4% of thread time. This measurement
+excludes actual GPU work.
+
+Across 12 AVC clips on each of the M6 (Chromium 159) and RTX 5090
+(Chrome 158), all 4476 output readings matched per pass, including
+the refused zoom's 280 readings. In 24 timed pairs per machine the
+picture checks finished sooner in 17 and 18 respectively, saving a
+median 18.4 and 29.0 ms. The whole decisions saved 27.25 and 40.25 ms.
+Total input traffic varied with the separate choice of upload padding.

@@ -53,8 +53,8 @@ export type Scouted = {
   /** The longest submit in wall time, from its submit (or the end of the one before it) to its work done: what the
    * page feels. */
   longestSubmit: number
-  /** The longest compute pass of a submit on the GPU's own clock (timestamp queries; undefined without them), ms, and
-   * the longest that held one job (which the pace cannot cut). */
+  /** The longest measured submission span on the GPU clock in ms, and the longest pass with a single job.
+   * Without timestamps the span is unknown. */
   longestGpu?: number
   longestJob?: number
 }

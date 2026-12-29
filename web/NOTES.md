@@ -14024,3 +14024,19 @@ of 24 were faster. The desktop had no reliable whole-scene gain
 (11 of 24 faster, paired median 2.5 ms slower). The earlier instrumented
 trial reduced time in the comparison itself by 31% to 53% on the
 RTX 5090 and 59% to 72% on the M6.
+
+## Grouping inexpensive motion passes, 29 December 2026
+
+On an RTX 5090, four sequences from 28 to 48 pictures with luma
+already available took 16% to 22% less elapsed time through the
+motion search (36 of 36 paired trials faster). All 161676000 cell
+words and the corresponding supports, candidates and decisions
+matched. Retain the four-submission limit for ordinary notifications
+and require separate timing for level preparation and each fit.
+Allowing more submissions to wait together could delay display.
+
+For fresh workers on six fully buffered AVC clips with four alternating
+pairs each, the median savings from this change were 3 ms on desktop
+Chrome 158 and 4 ms on M6 Chromium 159. Just 12 and 13 of 24 trials
+respectively finished sooner. The isolated speedup applies to one
+stage of a scene.

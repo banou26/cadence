@@ -1,5 +1,5 @@
 import type { Gpu } from '../device.ts'
-import type { Submitter, Tally, Weighted } from '../submit.ts'
+import type { Job, Submitter, Tally, Weighted } from '../submit.ts'
 import type { Matrix, Model, Seed, Six, Slot } from './host.ts'
 import type { Frame } from './transform.ts'
 
@@ -85,17 +85,16 @@ export const seedsOn = async (g: Gpu) => {
   const zoomWay = fasterOf(g.timestamps), refineWay = fasterOf(g.timestamps)
   // Only a run over the same immutable frames can reuse these slots. The preceding alignment
   // is already in the queue when a new pair overwrites the slot it no longer needs.
-  const levelsFor = (frames: GPUBuffer[], sub: Submitter, tally: Tally, zoom: boolean) => {
+  const levelsFor = (frames: GPUBuffer[], zoom: boolean) => {
     let left = { ...work[0]!, n: -1 }, right = { ...work[1]!, n: -1 }
-    return async (a: number, b: number) => {
+    return (a: number, b: number) => {
       if (a === right.n || b === left.n) [left, right] = [right, left]
       const jobs = []
       if (a !== left.n) jobs.push(t.halves(frames[a]!, left.half, zoom ? left.quarter : undefined))
       if (b !== right.n) jobs.push(t.halves(frames[b]!, right.half, zoom ? right.quarter : undefined))
-      if (jobs.length) await sub.group(zoom ? 'halves' : 'half', jobs, tally)
       left.n = a
       right.n = b
-      return [left, right] as const
+      return [left, right, jobs] as const
     }
   }
   const dispatch = (pass: GPUComputePassEncoder, pipe: GPUComputePipeline, resources: (GPUBuffer | GPUBufferBinding | undefined)[], x: number, y = 1, z = 1) => {
@@ -144,16 +143,16 @@ export const seedsOn = async (g: Gpu) => {
     const release = t.reuse()
     try {
       for (const [i, [a, b]] of list.entries()) {
+        const jobs: [string, Job][] = []
         for (const k of [a, b]) {
           if (!made.has(k)) {
             const u = t.frameUnits(frames[k]!, spare.pop())
             made.set(k, u.frame)
-            await sub.fixed(u.jobs, tally)
+            jobs.push(...u.jobs)
           }
         }
         const units = t.pairUnits(made.get(a)!, made.get(b)!, { ...s, slots }, i * SLOT_BYTES)
-        await sub.fixed(units.windows, tally)
-        await sub.fixed(units.scales, tally)
+        await sub.fixed([...jobs, ...units.windows, ...units.scales], tally)
         const next = list[i + 1]
         for (const [k, f] of made) {
           if (!next || (k !== next[0] && k !== next[1])) {
@@ -183,13 +182,16 @@ export const seedsOn = async (g: Gpu) => {
     const starts = new Float32Array(list.length * JOB_STRIDE / 4)
     found.forEach((f, i) => starts.set(f.start, i * JOB_STRIDE / 4))
     const jobs = storage(device, starts)
-    const levels = levelsFor(frames, sub, tally, true)
+    const levels = levelsFor(frames, true)
     for (const [i, [a, b]] of list.entries()) {
       const one = { buffer: jobs, offset: i * JOB_STRIDE, size: 32 } as unknown as GPUBuffer
-      const [left, right] = await levels(a, b)
-      await sub.group('zoom Q', al.everywhere('Q', left.quarter, right.quarter, one, 1, 1, 2 / 255), tally)
+      const [left, right, prep] = levels(a, b)
       const way = zoomWay()
-      await sub.group('zoom H', al.everywhere('H', left.half, right.half, one, 1, 7, 2 / 255, way.pieces ? SMALL : undefined), tally, way)
+      await sub.series([
+        ['halves', prep],
+        ['zoom Q', al.everywhere('Q', left.quarter, right.quarter, one, 1, 1, 2 / 255)],
+        ['zoom H', al.everywhere('H', left.half, right.half, one, 1, 7, 2 / 255, way.pieces ? SMALL : undefined), way],
+      ], tally)
     }
     const zooms = new Float32Array(await sub.readBack(tally, [[jobs, list.length * JOB_STRIDE]]))
     jobs.destroy()
@@ -330,7 +332,7 @@ export const seedsOn = async (g: Gpu) => {
     }
     if (!segments.length) return { result, cells: keep ? cellsOut : undefined }
     const aroundB = storage(device, W * H * 4)
-    const levels = levelsFor(frames, sub, tally, false)
+    const levels = levelsFor(frames, false)
     for (const segment of segments) {
       const active: Active[] = segment.map((q) => {
         const list = seeds[q]!
@@ -461,7 +463,7 @@ export const seedsOn = async (g: Gpu) => {
             const jobsBuf = storage(device, Math.max(16, 32 * jobs.length))
             const whichBuf = storage(device, Uint32Array.from(jobs.map(({ k, i }) => k | (i << 16))))
             made.push(jobsBuf, whichBuf)
-            const [left, right] = await levels(p.a, p.b)
+            const [left, right, prep] = levels(p.a, p.b)
             const way = refineWay()
             const { steps, largest } = al.chosen(model, left.half, right.half, lists, jobsBuf, jobs.length, scale, length,
               Math.max(8, Math.floor(0.75 * sub.fits('refine'))), way.pieces ? SMALL : undefined)
@@ -472,7 +474,7 @@ export const seedsOn = async (g: Gpu) => {
               job(pass)
               if (step === steps.length - 1 && i === pieces.length - 1) store(pass)
             }, weight]))
-            await sub.group('refine', units, tally, largest > SMALL ? way : undefined)
+            await sub.series([['half', prep], ['refine', units, largest > SMALL ? way : undefined]], tally)
           }
           made.push(...Object.values(lists))
         }

@@ -159,3 +159,149 @@ it.for([true, false])('tells a group what one unit of all its work took on the c
   await run(true)
   expect(sender.fits('sums')).toBe(1)
 })
+
+it('keeps a separate clock for each pass and charges their full span to the submission', async () => {
+  const r = recorder({ timestamps: true, rate: () => 1000 })
+  const pace = pacer(12)
+  for (const name of ['levels', 'zoom Q', 'zoom H']) pace.took(name, 1, 0.25, true, true)
+  const turns = vi.fn(), report = vi.fn((_ms: number) => true)
+  const sender = submitter(r.g, pace, turns)
+  const stats = tally()
+  const job = (n: number) => (pass: GPUComputePassEncoder) => pass.dispatchWorkgroups(n)
+  await sender.series([
+    ['levels', [job(100), job(100)]],
+    ['zoom Q', [job(300)]],
+    ['zoom H', [[job(600), 3]], { pieces: true, took: report }],
+  ], stats)
+  const done = await sender.settle(stats)
+  expect(done.submits).toBe(1)
+  expect(turns).toHaveBeenCalledOnce()
+  expect(done.gpu).toEqual({ levels: 0.2, 'zoom Q': 0.3, 'zoom H': 0.6 })
+  expect(done.longestGpu).toBeCloseTo(1.1)
+  expect(done.longestJob).toBe(0.6)
+  expect(report).toHaveBeenCalledOnce()
+  expect(report.mock.calls[0]![0]).toBeCloseTo(0.2)
+  expect(sender.fits('zoom H')).toBe(1)
+})
+
+it('checks the price again after a display pause and skips an empty level pass', async () => {
+  const r = recorder({ timestamps: true, rate: () => 1000 })
+  const pace = pacer(12), stats = tally()
+  for (const name of ['a', 'b']) pace.took(name, 1, 1, true, true)
+  const gate = Promise.withResolvers<void>()
+  const turns = vi.fn(() => gate.promise)
+  const sender = submitter(r.g, pace, turns)
+  const job = (pass: GPUComputePassEncoder) => pass.dispatchWorkgroups(1)
+  const work = sender.series([['empty', []], ['a', [job]], ['b', [job]]], stats)
+  expect(stats.submits).toHaveLength(0)
+  pace.took('a', 1, 6, true, true)
+  gate.resolve()
+  await work
+  expect((await sender.settle(stats)).submits).toBe(2)
+  expect(turns).toHaveBeenCalledTimes(2)
+})
+
+it('keeps unknown, untimed, diagnostic and over-budget fits separate', async () => {
+  for (const kind of ['unknown', 'no timestamps', 'diagnostic', 'over budget', 'four', 'ready']) {
+    const r = recorder({ timestamps: kind !== 'no timestamps', rate: () => 1000 })
+    const pace = pacer(12), stats = tally()
+    const sender = submitter(r.g, pace, kind === 'diagnostic' ? undefined : () => undefined)
+    const names = kind === 'four' ? ['a', 'b', 'c', 'd'] : ['a', 'b', 'c']
+    if (kind !== 'unknown') for (const name of names) pace.took(name, 1, kind === 'over budget' ? 1.01 : 1, true, true)
+    const order: string[] = []
+    await sender.series(names.map((name) => [name, [(pass) => { order.push(name); pass.dispatchWorkgroups(1) }]]), stats)
+    expect((await sender.settle(stats)).submits).toBe(kind === 'ready' ? 1 : names.length)
+    expect(order).toEqual(names)
+  }
+})
+
+it('cancels an entire measured series before encoding any of it', async () => {
+  const r = recorder({ timestamps: true })
+  const pace = pacer(12), stats = tally()
+  for (const name of ['a', 'b']) pace.took(name, 1, 1, true, true)
+  const sender = submitter(r.g, pace, () => { throw new Error('left') })
+  const job = vi.fn()
+  await expect(sender.series([['a', [job]], ['b', [job]]], stats)).rejects.toThrow('left')
+  expect(job).not.toHaveBeenCalled()
+  expect(stats.submits).toHaveLength(0)
+})
+
+it.for(['group', 'series', 'partial', 'two ready', 'cancel'] as const)('checks display work again after a pending timestamp in %s', async (mode) => {
+  const r = recorder({ timestamps: true, rate: () => 1000 })
+  const pace = pacer(12), stats = tally()
+  for (const name of ['a', 'b']) pace.took(name, 1, 1, true, true)
+  const mapping = Promise.withResolvers<undefined>(), draw = Promise.withResolvers<void>()
+  const create = r.device.createBuffer
+  let slots = 0
+  r.device.createBuffer = (d) => {
+    const b = create(d)
+    if (d.size === 16 && (d.usage & GPUBufferUsage.MAP_READ) && slots++ === 0) b.mapAsync = () => mapping.promise
+    return b
+  }
+  let painting = false, turns = 0
+  const sender = submitter(r.g, pace, () => {
+    turns++
+    if (painting && mode === 'cancel') throw new Error('left')
+    return painting ? draw.promise : undefined
+  })
+  expect(slots).toBe(64)
+  const prefetched = mode === 'partial' ? 1 : mode === 'two ready' ? 2 : 0
+  const sent = slots - prefetched
+  for (let i = 0; i < sent; i++) await sender.group('a', [() => {}], stats)
+  const job = vi.fn()
+  const names = mode === 'two ready' ? ['a', 'b', 'a'] : ['a', 'b']
+  const work = mode === 'group' ? sender.group('b', [job], stats) : sender.series(names.map((name) => [name, [job]]), stats)
+  const outcome = work.catch((e: Error) => e.message)
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  const issued = job.mock.calls.length
+  painting = true
+  mapping.resolve(undefined)
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  const atDraw = job.mock.calls.length
+  draw.resolve()
+  expect(await outcome).toBe(mode === 'cancel' ? 'left' : undefined)
+  const result = await sender.settle(stats)
+  expect(issued).toBe(prefetched)
+  expect(atDraw).toBe(issued)
+  const count = mode === 'group' ? 1 : mode === 'cancel' ? 0 : names.length
+  expect(job).toHaveBeenCalledTimes(count)
+  expect(result.submits).toBe(sent + count)
+  expect(turns).toBeGreaterThanOrEqual(result.submits + 1)
+})
+
+it('does not qualify unknown work by giving it a fractional weight', async () => {
+  const r = recorder({ timestamps: true })
+  const sender = submitter(r.g, pacer(12), () => undefined)
+  const stats = tally()
+  await sender.series([['a', [[() => {}, 0.1]]], ['b', [[() => {}, 0.1]]]], stats)
+  expect((await sender.settle(stats)).submits).toBe(2)
+})
+
+it.for(['reversed', 'overlap', 'backwards'])('preserves valid individual prices without an invalid combined span (%s)', async (kind) => {
+  const r = recorder({ timestamps: true })
+  const pace = pacer(12), stats = tally()
+  for (const name of ['a', 'b', 'c']) pace.took(name, 1, 1, true, true)
+  const took = vi.spyOn(pace, 'took')
+  const values = [
+    [7000000n, 7100000n],
+    kind === 'reversed' ? [8000000n, 7900000n] : [7050000n, 7150000n],
+    kind === 'backwards' ? [5000000n, 5100000n] : [9000000n, 9100000n],
+  ]
+  const create = r.device.createBuffer
+  r.device.createBuffer = (d) => {
+    const b = create(d)
+    if (d.size === 16 && (d.usage & GPUBufferUsage.MAP_READ)) {
+      const pair = values.shift()
+      if (pair) b.getMappedRange = () => BigUint64Array.from(pair).buffer
+    }
+    return b
+  }
+  const sender = submitter(r.g, pace, () => undefined)
+  const job = () => {}
+  await sender.series([['a', [job]], ['b', [job]], ['c', [job]]], stats)
+  const result = await sender.settle(stats)
+  expect(result.submits).toBe(1)
+  expect(result.longestGpu).toBeCloseTo(0.1)
+  expect(took.mock.calls.map(([name]) => name)).toEqual(kind === 'reversed' ? ['a', 'c'] : ['a', 'b', 'c'])
+  expect((await Promise.all(stats.gpu)).every((p) => p?.span === undefined)).toBe(true)
+})

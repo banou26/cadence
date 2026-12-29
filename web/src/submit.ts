@@ -1,5 +1,5 @@
 import type { Gpu, Pace as BeforeSubmit } from './device.ts'
-import type { Pace, Timed, Way } from './pace.ts'
+import type { Pace, Slot, Timed, Way } from './pace.ts'
 
 import { mapAsync } from '@banou/ponyfill/webgpu'
 import { delayedReports } from './completion.ts'
@@ -10,7 +10,9 @@ export type Job = (pass: GPUComputePassEncoder) => void
 /** A job and its weight: how many units of its kind it costs (a reading of a pair's K candidates is K). */
 export type Weighted = Job | [Job, number]
 
-export type Tally = { submits: Promise<Timed>[], gpu: Promise<{ name: string, ms: number, jobs: number } | undefined>[], awaited: number, waits: number }
+type Series = [name: string, jobs: Weighted[], way?: Way]
+
+export type Tally = { submits: Promise<Timed>[], gpu: Promise<{ name: string, ms: number, jobs: number, span?: number } | undefined>[], awaited: number, waits: number }
 export const tally = (): Tally => ({ submits: [], gpu: [], awaited: 0, waits: 0 })
 
 /** Submits on one device, cut by `pace`: a group of jobs of one kind goes out in submits of the size the pace gives, in
@@ -19,7 +21,7 @@ export const tally = (): Tally => ({ submits: [], gpu: [], awaited: 0, waits: 0 
  * (the measure the next size needs), the last one is not. A kind's jobs must cost alike per unit: on the GPU's clock a
  * group of one cheap job would found a cost that a group of costly ones then overruns (the scout's bound once mixed a
  * reading and a count as jobs of one kind: 85 ms on the AMD part). A group sent one of two ways tells its `way` the
- * card's ms for one unit of all its work. */
+ * card's ms for one unit of all its work. A live fit can put several timed passes in one submit. */
 export const submitter = (g: Gpu, pace: Pace, before?: BeforeSubmit) => {
   const { device } = g
   const submit = clocked(device)
@@ -35,16 +37,20 @@ export const submitter = (g: Gpu, pace: Pace, before?: BeforeSubmit) => {
     if (wait) await wait
   }
 
-  const group = async (name: string, jobs: Weighted[], t: Tally, way?: Way) => {
+  const send = async (name: string, jobs: Weighted[], t: Tally, way?: Way, ready = false, reserved?: Slot) => {
     const list = jobs.map((j): [Job, number] => (typeof j === 'function' ? [j, 1] : j))
     const all = list.reduce((s, [, w]) => s + w, 0)
     let left = all, read = 0, spent = 0
     for (let first = 0; first < list.length;) {
-      if (before) await turn(t)
+      if (before && (!ready || first > 0)) await turn(t)
+      let slot = first === 0 && reserved ? reserved : stamp?.takeNow()
+      if (stamp && !slot) {
+        slot = await stamp.take()
+        if (before) await turn(t)
+      }
       const units = pace.size(name, left)
       let count = 0, weight = 0
       while (first + count < list.length && (count === 0 || weight + list[first + count]![1] <= units)) weight += list[first + count++]![1]
-      const slot = await stamp?.take()
       const encoder = device.createCommandEncoder()
       const pass = encoder.beginComputePass(slot && { timestampWrites: slot.writes })
       for (const [job] of list.slice(first, first + count)) job(pass)
@@ -70,6 +76,59 @@ export const submitter = (g: Gpu, pace: Pace, before?: BeforeSubmit) => {
         t.awaited++
         await measured
       }
+    }
+  }
+
+  const group = (name: string, jobs: Weighted[], t: Tally, way?: Way) => send(name, jobs, t, way)
+
+  /** Submit a fit beside its level preparation only when their measured costs together use
+   * at most a quarter of the budget. Keep each pass's own timestamps and charge the whole
+   * span to the longest submission. Recheck prices after waiting for a queue slot. */
+  const series = async (parts: Series[], t: Tally) => {
+    const list = parts.filter(([, jobs]) => jobs.length)
+    if (!list.length) return
+    const weights = list.map(([, jobs]) => jobs.reduce((s, j) => s + (typeof j === 'function' ? 1 : j[1]), 0))
+    const ready = !!before && !!stamp && !delayed && list.length >= 2 && list.length <= 3
+    if (ready) await turn(t)
+    // An unpriced pass has capacity one, even when it has fractional weight.
+    const share = list.reduce((s, [name], i) => s + Math.max(1, weights[i]!) / fits(name), 0)
+    const slots: Slot[] = []
+    if (ready && share <= 0.25) {
+      for (let i = 0; i < list.length; i++) {
+        const slot = stamp.takeNow()
+        if (!slot) break
+        slots.push(slot)
+      }
+    }
+    if (slots.length !== list.length) {
+      for (const [i, [name, jobs, way]] of list.entries()) await send(name, jobs, t, way, ready && i === 0, slots[i])
+      return
+    }
+    const e = device.createCommandEncoder()
+    for (const [i, [, jobs]] of list.entries()) {
+      const pass = e.beginComputePass({ timestampWrites: slots[i]!.writes })
+      for (const j of jobs) (typeof j === 'function' ? j : j[0])(pass)
+      pass.end()
+      slots[i]!.encode(e)
+    }
+    const wall = submit([e.finish()])
+    t.submits.push(wall)
+    const values = Promise.all([wall, Promise.all(slots.map((slot) => slot.read()))]).then(([w, all]) => {
+      const ordered = all.every(([start, end], i) => start <= end && (!i || all[i - 1]![1] <= start))
+      const span = ordered ? Number(all.at(-1)![1] - all[0]![0]) / 1e6 : undefined
+      return { w, all, span }
+    })
+    for (const [i, [name, jobs, way]] of list.entries()) {
+      t.gpu.push(values.then(({ w, all, span }) => {
+        const v = all[i]!
+        const time = timeOf(v, w)
+        if (!time) return
+        const weight = weights[i]!
+        pace.took(name, weight, time.ms, time.clean, time.gpu)
+        const ms = Number(v[1] - v[0]) / 1e6
+        if (way?.took(ms / weight)) pace.forget(name)
+        return { name, ms, jobs: jobs.length, span }
+      }))
     }
   }
 
@@ -141,8 +200,8 @@ export const submitter = (g: Gpu, pace: Pace, before?: BeforeSubmit) => {
     return {
       gpu, longest, submits: submits.length, awaited: t.awaited, waits: t.waits,
       longestSubmit: submits.length ? Math.max(...submits.map((s) => s.ms)) : 0,
-      longestGpu: passes.length ? Math.max(...passes.map((p) => p.ms)) : undefined,
-      // the longest submit that held one job: what the pace cannot cut
+      longestGpu: passes.length ? Math.max(...passes.map((p) => Math.max(p.ms, p.span ?? 0))) : undefined,
+      // The longest pass with a single job, which the pace cannot split.
       longestJob: Math.max(0, ...passes.filter((p) => p.jobs === 1).map((p) => p.ms)),
     }
   }
@@ -151,6 +210,6 @@ export const submitter = (g: Gpu, pace: Pace, before?: BeforeSubmit) => {
    * pieces may hold, so that a fast device gets few large dispatches and a slow one small ones. */
   const fits = (name: string) => pace.size(name, Number.MAX_SAFE_INTEGER)
 
-  return { group, fixed, readBack, settle, submit, fits }
+  return { group, fixed, readBack, settle, submit, fits, series }
 }
 export type Submitter = ReturnType<typeof submitter>

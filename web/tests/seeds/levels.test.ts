@@ -78,7 +78,7 @@ it('releases the current and spare frame when the next pair is interrupted', asy
   const sub: Submitter = {
     ...sender,
     fixed: async (jobs, timing) => {
-      if (jobs[0]?.[0] === 'levels' && ++levels === 3) throw new Error('interrupted')
+      for (const [name] of jobs) if (name === 'levels' && ++levels === 3) throw new Error('interrupted')
       await sender.fixed(jobs, timing)
     },
   }
@@ -101,27 +101,17 @@ it.for(['zoom', 'chosen'])('reuses only the two current source levels in %s refi
   const frames = Array.from({ length: 8 }, () => storage(device, 16))
   const list: [number, number][] = [[0, 1], [1, 2], [2, 3], [5, 6], [5, 6], [6, 5], [7, 6]]
   const half: number[] = [], quarter: number[] = []
-  const sources = new Map<number, string[]>()
+  const sources = new Map<number, { name: string, buffers: GPUBuffer[] }>()
   const levels = new Map<GPUBuffer, string>()
   const bind = device.createBindGroup.bind(device)
   let refining = mode === 'chosen'
   device.createBindGroup = (descriptor) => {
     const group = bind(descriptor)
-    if (refining) {
+    const name = names.get(descriptor.layout)
+    if (refining && name && ['halveFrame', 'halveMap', 'sums'].includes(name)) {
       const buffers: GPUBuffer[] = []
       for (const e of descriptor.entries) buffers[e.binding] = (e.resource as GPUBufferBinding).buffer
-      const name = names.get(descriptor.layout)
-      if (name === 'halveFrame') {
-        const n = frames.indexOf(buffers[0]!)
-        half.push(n)
-        levels.set(buffers[2]!, 'H' + n)
-      } else if (name === 'halveMap') {
-        const n = Number(levels.get(buffers[1]!)!.slice(1))
-        quarter.push(n)
-        levels.set(buffers[2]!, 'Q' + n)
-      } else if (name === 'sums') {
-        sources.set((group as unknown as { id: number }).id, [levels.get(buffers[2]!)!, levels.get(buffers[3]!)!])
-      }
+      sources.set((group as unknown as { id: number }).id, { name, buffers })
     }
     return group
   }
@@ -140,16 +130,30 @@ it.for(['zoom', 'chosen'])('reuses only the two current source levels in %s refi
     const seeds: Seed[] = [{ model: 'identity', matrix: IDENTITY_MATRIX }, { model: 'translation', matrix: translation(2, 0) }]
     await engine.pairsPasses(frames, list.map(() => seeds), list, 4 / 255, false, sub, tally(), undefined, 1)
   }
+  // A fit can be bound before its reduction runs. Follow the slots at use, including a reused binding.
+  const reads: string[][] = []
+  for (const line of calls) {
+    const id = /^  setBindGroup 0 #(\d+)$/.exec(line)?.[1]
+    const src = id && sources.get(Number(id))
+    if (!src) continue
+    const { name, buffers } = src
+    if (name === 'halveFrame') {
+      const n = frames.indexOf(buffers[0]!)
+      half.push(n)
+      levels.set(buffers[2]!, 'H' + n)
+    } else if (name === 'halveMap') {
+      const n = Number(levels.get(buffers[1]!)!.slice(1))
+      quarter.push(n)
+      levels.set(buffers[2]!, 'Q' + n)
+    } else {
+      reads.push([levels.get(buffers[2]!)!, levels.get(buffers[3]!)!])
+    }
+  }
   expect(half).toEqual([0, 1, 2, 3, 5, 6, 7])
   expect(quarter).toEqual(mode === 'zoom' ? half : [])
   expect(levels.size).toBe(mode === 'zoom' ? 4 : 2)
   const passes = mode === 'zoom' ? ['Q', 'H'] : ['H']
-  expect(sources.size).toBe(list.length * passes.length)
-  const reads = calls.flatMap((line) => {
-    const id = /^  setBindGroup 0 #(\d+)$/.exec(line)?.[1]
-    const pair = id && sources.get(Number(id))
-    return pair ? [pair] : []
-  })
+  expect([...sources.values()].filter((x) => x.name === 'sums')).toHaveLength(list.length * passes.length)
   expect(reads).toEqual(list.flatMap(([a, b]) => passes.flatMap((p) => Array.from({ length: 10 }, () => [p + a, p + b]))))
 })
 
@@ -223,4 +227,24 @@ it('reads both ranks of each noise pick in each round from adjacent states', asy
   const value = (i: number) => quantile(101, i / 128, (i + 1) / 128)
   expect(result.gains).toEqual([9000, undefined, 9001])
   expect(result.rounds).toEqual([8 / 3 / 255, (value(1) + value(2)) / 2, (value(2) + value(3)) / 2])
+})
+
+it('submits both measured zoom fits with the two source reductions once their costs fit', async () => {
+  const r = recorder({ timestamps: true, rate: () => 10 })
+  const engine = await seedsOn(r.g)
+  const frames = [storage(r.g.device, 16), storage(r.g.device, 16)]
+  const pace = pacer(12)
+  for (const name of ['halves', 'zoom Q', 'zoom H']) pace.took(name, 1, 0.1, true, true)
+  const sender = submitter(r.g, pace, () => undefined)
+  const stats = tally()
+  await engine.seedsFor(frames, [[0, 1]], sender, stats)
+  const result = await sender.settle(stats)
+  // Both frames and the correlation are still cold. Two readbacks enclose the zoom fits.
+  const preparation = 2 * (1 + SHAPES.length) + SHAPES.length + 5
+  expect(result.submits).toBe(preparation + 1 + 2)
+  expect(result.gpu).toHaveProperty('halves')
+  expect(result.gpu).toHaveProperty('zoom Q')
+  expect(result.gpu).toHaveProperty('zoom H')
+  expect(r.stale).toEqual([])
+  for (const frame of frames) frame.destroy()
 })

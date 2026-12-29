@@ -1552,8 +1552,8 @@ nor its conversion table. Keep the motion and zoom programs available.
 A live cut scan reads the decision without collecting GPU timestamps. In live motion
 search, the initial frame levels, window transforms and scale search stages
 start separately. After three consecutive positive wall readings of at most
-3 ms per individual stage, up to three adjacent qualifying stages from the
-same list can share a pass. Measure from submission through completion,
+3 ms per individual stage, up to three adjacent qualifying stages for
+the same frame pair can share a pass. Measure from submission through completion,
 including earlier work and notification time. A zero reading or a group
 taking over 3 ms per stage resets every member. A group cannot qualify
 an individual stage. Keep stages separate on the longer queue used for
@@ -1561,6 +1561,13 @@ delayed completion reports. Preserve dispatch order, queue limits and
 display priority without reading a timestamp for every fixed transform.
 Diagnostics still time every stage. Measure all
 passes that can change the size of a later batch, including zoom refinement.
+On the short queue, preparation and up to two measured fits of one
+pair can share a submission if the total estimate fits in a quarter
+of the budget. Require a price for each pass. Count at least one unit
+per pass and preserve each timestamp pair. Use an ordered span from
+first to last for the submission's duration. A busy timing slot keeps
+the passes separate. After waiting for a pending mapping, check display
+priority and prices again.
 After a slow submission, the live search can retry larger batches for
 refinement and for the quarter and half resolution zoom fits. Keep the
 three histories separate. Halve a cost estimate only after 32 consecutive

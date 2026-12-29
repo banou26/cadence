@@ -176,6 +176,12 @@ it.for(POWERS)('makes a moved neighbour only where its answer counts, on %s', { 
   expect(r.made).toBeGreaterThan(r.told)
   // all but a pattern of 30 rows stands still under both explanations
   expect(r.made).toBeLessThan(r.pixels / 100)
+  for (const { once, twice, missing } of r.brackets) {
+    expect(once + twice).toBe(r.pixels)
+    expect(once).toBeGreaterThan(r.pixels / 2)
+    expect(twice).toBeGreaterThan(0)
+    expect(missing).toBe(0)
+  }
 })
 
 it.for(POWERS)('proves stationary patches against every moving track on %s', { timeout: 120_000 }, async (power) => {

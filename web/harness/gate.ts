@@ -556,8 +556,8 @@ export const diagonalChecks = async (power: Power, extra?: 'many' | 'hold' | 'co
   }
 }
 
-/** How many pixels of the made-up case's middle frame the follows pass makes a moved neighbour for, 64 reads each: the
- * module is changed so that `movedAt` counts its calls in two bits of the word that a single track leaves alone. */
+/** Count moved neighbours and the bracketing reads in the middle drawing's mask.
+ * The high bits of the single-track follow and mask words are unused. */
 export const followReads = async (power: Power) => {
   const { table } = await onCard(power)
   const g = await open(power)
@@ -566,9 +566,16 @@ export const followReads = async (power: Power) => {
     if (code.split(from).length !== 2) throw new Error(`not once in the module: ${from}`)
     return code.replace(from, to)
   }
-  g.device.createShaderModule = (d) => make(!d.code.includes('fn followsCore(') ? d : { ...d, code: change(change(d.code,
-    'fn movedAt(', 'var<private> made: u32;\nfn movedAt(layer: u32, m: Move, x: i32, y: i32) -> vec3f { made++; return readMoved(layer, m, x, y); }\nfn readMoved('),
-  'follow[y * W + g.x] = word;', 'follow[y * W + g.x] = word | (made << 16u);') })
+  g.device.createShaderModule = (d) => {
+    if (!d.code.includes('fn followsCore(')) return make(d)
+    let code = change(d.code, 'fn movedAt(',
+      'var<private> made: u32;\nfn movedAt(layer: u32, m: Move, x: i32, y: i32) -> vec3f { made++; return readMoved(layer, m, x, y); }\nfn readMoved(')
+    code = change(code, 'follow[y * W + g.x] = word;', 'follow[y * W + g.x] = word | (made << 16u);')
+    code = change(code, 'fn texel(',
+      'var<private> fetched: u32;\nfn texel(layer: u32, x: i32, y: i32) -> vec3f { fetched++; return fetchPixel(layer, x, y); }\nfn fetchPixel(')
+    code = change(code, 'mask[i] = bits;', 'mask[i] = bits | (fetched << 16u);')
+    return make({ ...d, code })
+  }
   const e = await engine(g, 'reference', table)
   const card = await gateOn(g, e, { drags: false })
   try {
@@ -580,14 +587,27 @@ export const followReads = async (power: Power) => {
       for (let i = 0; i < W * H; i++) rgba.fill(madeUpAt(n, i % W, Math.floor(i / W)) * 65535, 4 * i, 4 * i + 3)
       e.put(n, rgba)
     }
-    const [seen] = await card.batch([{ plan: planOf({ ...shot, lead: 0, curves: [curveOf(track)], tau: MADE_UP.tau }, 1.4), shot, tau: MADE_UP.tau }])
+    const run = async (t: number) => {
+      const plan = planOf({ ...shot, lead: 0, curves: [curveOf(track)], tau: MADE_UP.tau }, t)
+      const [seen] = await card.batch([{ plan, shot, tau: MADE_UP.tau }])
+      let once = 0, twice = 0, missing = 0
+      for (const word of await wordsOf(g.device, card.mask, W * H)) {
+        const times = word >>> 16
+        if (times === 1) once++
+        if (times === 2) twice++
+        if (times !== 2 && (word & (1 << MASK.apart))) missing++
+      }
+      return { seen: seen!, reads: { once, twice, missing } }
+    }
+    const { seen, reads } = await run(1.4)
     const words = await wordsOf(g.device, card.follow!, W * H)
     let made = 0, told = 0
     for (const w of words) {
       made += (w >>> 16) & 3
       if (w & 15) told++
     }
-    return { made, told, pixels: W * H, stuck: seen!.stuck, torn: seen!.torn, uncaptured: [...g.uncaptured] }
+    const brackets = [reads, (await run(0.6)).reads]
+    return { made, told, brackets, pixels: W * H, stuck: seen.stuck, torn: seen.torn, uncaptured: [...g.uncaptured] }
   } finally {
     card.destroy()
     e.destroy()

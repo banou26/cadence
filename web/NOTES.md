@@ -16055,3 +16055,26 @@ Against c3386e21 in M6 Chromium 159, the 12 buffered clips gave
 in both rounds. The median paired saving for tracking was 5.85 ms
 in 24 comparisons, with 16 wins. Full elapsed time improved in 13,
 too close to establish a consistent worker speedup.
+
+## Reading the nearest drawing first, 30 December 2026
+
+An output is apart only if its colour differs from both bracketing
+drawings by more than tau. The mask pass already needs the distance
+to the nearer one for carried detail. On a match, including a tie,
+it can omit the second texture lookup. Keep the same layer selection
+on each side of a drawing and count only differences from both.
+
+Against alpha.28 (535d53e8) the instrumented GPU check found no
+pixels reading just one drawing before the change. Afterwards over
+half did on both sides of the synthetic middle drawing. Every pixel
+marked apart still read both. Both adapter requests on Radeon 890M
+Chrome 158 passed. In 24 alternating synthetic comparisons the mask
+pass alone used 10.13% less GPU time at the paired median (20 wins).
+Checking whether both indices matched before the second read gave
+9.61% on the same test. Each matched all outputs of the reference.
+
+The separate experiment that reused a tile for both the stationary
+and moving lighting reads cost 9.78% more for that pass on M6
+Chromium 159. It lost all 24 synthetic pairs. On the Radeon an
+early distance bound for the stationary read and two alternatives
+for the lighting counter were mixed. Keep those passes as they were.

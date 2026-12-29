@@ -125,7 +125,7 @@ fn leadChange(i: u32, src: vec3f) -> f32 {
 // Carried (evaluate.carried, ev:423-433, on the same judged image): frame n's proof holds the pixel (the plane, tagged
 // gate.holds), the lead shows it and moved it CARRY px or more (3, or live Auto's: the host's integers at gate.carry, else float32 per
 // pixel), and the judged image lies over NEAR from frame n's pixel. gate.holds NONE: no proof is read, none carried.
-// Both bracketing colours are already in hand here. A bad pixel or ghost is judged at its source colour.
+// The source colour is already in hand here. A bad pixel or ghost is judged at its source colour.
 fn carriedAt(i: u32, x: i32, y: i32, bits: u32, error: f32) -> bool {
   if (gate.holds == NONE || (bits & (M_BAD | M_GHOST)) != 0u || !(error > plan.near)) { return false; }
   if (((follow[HOLDS + (i >> 5u)] >> (i & 31u)) & 1u) == 0u || !shows(plan.lead, x, y)) { return false; }
@@ -162,11 +162,9 @@ fn gateMasks(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_
       if ((flags & GHOST) != 0u) { bits |= M_GHOST; }
       if ((flags & BARE) != 0u) { bits |= M_BARE; atomicAdd(&gcount[6], 1u); }
     } else if (moved[i].a <= -1.0) { bits |= M_GHOST; }
-    let first = texel(gate.layerA, x, i32(y));
-    let second = texel(gate.layerB, x, i32(y));
-    let a = abs(image - first);
-    let b = abs(image - second);
-    let error = most3(select(a, b, gate.layerB == plan.layer));
+    let later = gate.layerB == plan.layer;
+    let src = texel(select(gate.layerA, gate.layerB, later), x, i32(y));
+    let error = most3(abs(image - src));
     if (carriedAt(i, x, i32(y), bits, error)) {
       bits |= M_CARRIED;
       atomicAdd(&gcount[5], 1u);
@@ -175,13 +173,16 @@ fn gateMasks(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_
       // With one moving lead every strict match also sets may. Both stuck and torn
       // require a judged pixel near its source and a large change before clamping.
       let near = error <= plan.tau || (bits & (M_BAD | M_GHOST)) != 0u;
-      let src = select(first, second, gate.layerB == plan.layer);
       let change = leadChange(i, src);
       let stuck = near && change > 2.0 * plan.tau;
       let torn = near && change > plan.near && shows(plan.lead, x, i32(y));
       sums[i] = select(0u, M_STUCK, stuck) | select(0u, M_TORN, torn);
     }
-    if (max(max(a.r, a.g), a.b) > plan.tau && max(max(b.r, b.g), b.b) > plan.tau) { bits |= M_APART; }
+    // A match to the nearest drawing rules out a difference from both.
+    if (error > plan.tau) {
+      let other = select(gate.layerB, gate.layerA, later);
+      if (most3(abs(image - texel(other, x, i32(y)))) > plan.tau) { bits |= M_APART; }
+    }
     mask[i] = bits;
     for (var k = 0u; k < 3u; k++) { if (((bits >> k) & 1u) != 0u) { atomicAdd(&gcount[k], 1u); } }
   }

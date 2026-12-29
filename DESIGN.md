@@ -2603,8 +2603,10 @@ Verify completion on both present sides and reset both slots to zero, even on
 the partial last band. Clear them on the device before first use and after
 an interrupted proof.
 
-During the output checks, measure carried details in the mask pass. It already reads
-the output colour and both bracketing drawings, including the nearest one.
+During the output checks, measure carried details in the mask pass. First compare
+the output colour with the nearer bracketing drawing. Read the other drawing
+only when the first difference is strictly above tau. A pixel within tau
+of either drawing cannot be apart from both.
 Count only pixels that the stationary proof marked, at the usual displacement and
 colour thresholds. A bad pixel or ghost is judged at its source colour, so cannot count.
 Each mask band verifies the proof's tag.

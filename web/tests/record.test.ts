@@ -9,7 +9,7 @@ import type { Track } from '../src/record/track.ts'
 import { parse, parseShot } from '../harness/record.ts'
 import { outputsIn } from '../src/record/index.ts'
 import { bracketsOf, instantsOf, nearest, stepOf } from '../src/record/timeline.ts'
-import { axisOf, curveOf, EQUAL, fromCorners, inv3, isTranslation, LOBES, matrixOf, moves, normalized, readingOf, REST, runs, sample, solve, taps, toTrack } from '../src/record/track.ts'
+import { axisOf, curveOf, EQUAL, fromCorners, inv3, isTranslation, LOBES, matrixOf, moves, normalized, readingOf, REST, runs, sample, solve, taps, toTrack, trackPoints } from '../src/record/track.ts'
 import { FAR } from '../src/render/host.ts'
 import { bitsOf, caseOf, f32Of, f64Of, fromHex, GOLDEN, haveCase, recordOf, SHOTS } from './cases.ts'
 
@@ -43,17 +43,28 @@ describe('track coordinates and holds', () => {
     expect(fromCorners(points, target)).toEqual([...solve(rows, target.flat()), 1])
   })
 
-  it('uses the same solves for upper triangular matrices, including signed zeros and nonunit scales', () => {
-    const points: [number, number][] = [[0, -0], [-0, 1], [1919, 1079]]
-    for (const m of [[1, 0, 0, -0, 1, -0, 0, 0, 1], [-1.1, 0.3, 3.2, 0, 1.7, -0.6, -0, 0, 0.7], [1, 0, 3, 1e-13, 1, 4, 0, 0, 1]]) {
+  it('preserves pivot order, signed zeros and nonunit scales in the point and matrix solves', () => {
+    const points: [number, number][] = [[0, -0], [-0, 1], [-2, -0], [1919, 1079]]
+    for (const m of [
+      [1, 0, 0, -0, 1, -0, 0, 0, 1],
+      [-1.1, 0.3, 3.2, 0, 1.7, -0.6, -0, 0, 0.7],
+      [1, 0, 3, 1e-13, 1, 4, 0, 0, 1],
+      [2, 0, 0, Number.MIN_VALUE, 1, 0, 0, 0, 1],
+      [-2, 1, 3.1, 2, 1, -1.4, 0, 0, 1],
+      [-2, 1, 3.1, 2.001, 1, -1.4, 0, 0, 1],
+      [1.07, 0.17, 3, -0.17, 1.07, 4, 0.002, 0, 1],
+    ]) {
       const rows = [m.slice(0, 3), m.slice(3, 6), m.slice(6)]
       const cols = [0, 1, 2].map((j) => solve(rows, [0, 1, 2].map((i) => Number(i === j))))
       expect(inv3(m)).toEqual([0, 1, 2].flatMap((i) => cols.map((c) => c[i])))
-      expect(toTrack(m, points)).toEqual(points.map(([x, y]) => {
+      const expected = points.map(([x, y]) => {
         const [u, v, w] = solve(rows, [x, y, 1])
         return [u! / w!, v! / w!]
-      }))
+      })
+      expect(toTrack(m, points)).toEqual(expected)
+      expect(trackPoints(m, points)).toEqual(expected.flat())
     }
+    expect(() => trackPoints([2, 1, 4, 2, 1, 5, 0, 0, 1], points)).toThrow('singular matrix')
   })
 
   it('locates a sample interval once for the value and slope of every coordinate', () => {

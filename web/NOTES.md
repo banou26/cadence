@@ -15254,3 +15254,30 @@ The complete list of 44224 translation peaks and 28331 scale peaks
 and shifts matched in Chromium 159 on the M6, together with all
 4476 downstream readings. Tests catch both an extra set of
 permanent buffers and a temporary full-window surface.
+
+## Projecting corners once per hold, 29 December 2026
+
+The missing-knot check used to project every frame to find the holds,
+then project the start of each hold again. Keep that first projection
+until the check ends if both grids match. A long rest needs it twice.
+An exact repeat of the previous matrix has the same comparison with
+the start of the hold. Comparing each change with that start keeps
+small cumulative shifts visible.
+
+For a normalized affine matrix without a pivot exchange, eliminate
+the first column once for all four corners. A factor that rounds to
+zero still skips the subtraction. For each point the order of the two
+back substitutions is unchanged. The general solver handles every
+other case. Measure corner differences without building a temporary
+array of the same size.
+
+On the Ryzen AI 9 HX 370 with Node 26.14.0, 122 recorded fits needed
+7753 matrix reads instead of 19595. The missing-knot checks took
+71.01% less thread CPU. Across 32 paired runs of the estimator on
+48 shots, thread CPU fell 12.74% (29 faster) and instructions 17.51%.
+An unchanged control took 1.21% more CPU. All motion stages together
+used 10.16% fewer instructions. Their CPU time varied between runs.
+The replay supplies recorded GPU replies and excludes decoding and
+presentation. All 16724 stage comparisons and 13489 samples matched.
+The separate projection test covered 48000 matrices including 3245
+singular ones.

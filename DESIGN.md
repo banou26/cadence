@@ -2254,8 +2254,14 @@ powers. At a track end keep the one-sided rule. For ordinary sampling,
 find the interval once for all coordinates and slopes. At an interior
 knot choose the interval on its right. Upper triangular
 transforms with nonzero diagonal need only back substitution, in the same order
-as the general solver. Reuse the hold boundaries while the size, frame count and
-matrix entries are unchanged. At each output invert each sampled transform once
+as the general solver. For a normalized affine transform with no row
+swap, eliminate the first column once for all corners. Keep the zero
+factor rule, even on underflow. Find holds by comparing each projection
+to the first of the hold. Skip exact repeats of the previous matrix.
+When checking missing knots on the same grid, reuse the first projection
+of each hold, including at both ends of a rest. Only hold boundaries
+are cached while size, frame count and matrix entries stay unchanged.
+At each output invert each sampled transform once
 for all source readings. Share the stationary sampling grid only for an exact
 identity, even when a nearby transform passes the stationary test.
 

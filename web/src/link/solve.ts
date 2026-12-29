@@ -9,7 +9,7 @@ import type { Matrix } from '../seeds/host.ts'
 import type { Chain, State } from './chains.ts'
 
 import { IDENTITY } from '../host.ts'
-import { fromCorners, knotError, knots, pchip, toTrack } from '../record/track.ts'
+import { fromCorners, knotError, knotPoints, maxDifference, pchip, trackPoints } from '../record/track.ts'
 import { tapNote, tapOn } from '../stages.ts'
 import { IDENTITY_MATRIX, shift } from '../seeds/host.ts'
 import { fit, followsDirection, inverse, join, motionOf, mul, REF, supportOf } from './chains.ts'
@@ -208,10 +208,9 @@ export const banded = (measures: Measure[], run: number[], guess: number[][]) =>
 /** tracks._misses: the median over the inner knots of the largest corner distance (track coordinates) from the knot
  * to the PCHIP through the other knots at its time; 0 with none. */
 export const misses = (track: Track) => {
-  const { times, values } = knots(track)
-  const seen = values.map((v) => toTrack(v, CORNERS).flat())
+  const { times, values } = knotPoints(track, CORNERS)
   const out: number[] = []
-  for (let k = 1; k < times.length - 1; k++) out.push(knotError(times, seen, k))
+  for (let k = 1; k < times.length - 1; k++) out.push(knotError(times, values, k))
   return out.length ? median(out) : 0
 }
 
@@ -345,7 +344,6 @@ export type TrackOps<R> = {
 }
 
 const HOLD: State = 'hold', MOVE: State = 'move', REDRAW: State = 'redraw'
-const sub = (a: number[], b: number[]) => a.map((x, i) => x - b[i]!)
 
 /** The nearest other key, the first in insertion order on equal distances. */
 const nearestOf = (keys: Iterable<number>, q: number) => {
@@ -370,10 +368,10 @@ export const motionsOf = async <R>(ops: TrackOps<R>, pairs: TrackPair[], chain: 
     for (const q of qs) {
       const curve = fit(coarse, q).expected
       const tol = 1 + 0.05 * maxAbs(curve)
-      if (maxAbs(sub(coarse.get(q)!, curve)) <= tol) continue
+      if (maxDifference(coarse.get(q)!, curve) <= tol) continue
       const near = nearestOf(coarse.keys(), q)
       const region = chain.regions.get(q)!
-      const candidates = pairs[q]!.matrices.slice(1).filter((m) => !(maxAbs(sub(shift(m), curve)) > tol))
+      const candidates = pairs[q]!.matrices.slice(1).filter((m) => !(maxDifference(shift(m), curve) > tol))
       const group = ops.strict ? await ops.strict([
         { q, region, m: pickOf(q) }, { q: near, region: chain.regions.get(near)!, m: pickOf(near) },
         ...candidates.map((m) => ({ q, region, m })),
@@ -449,10 +447,10 @@ export const motionsOf = async <R>(ops: TrackOps<R>, pairs: TrackPair[], chain: 
     const refine = !(firstMove < q && q < lastMove)
     await ops.judge?.({ q, region, init, expected, refine, model, wide: wide.get(q) ?? region, others: moving })
     const near = refine ? (await ops.refined([{ q, region, m: init }], model))[0]! : init
-    const m = (await ops.measure([{ q, span: 1, init: maxAbs(sub(shift(near), expected)) <= 2 ? near : init, region }], model))[0]!
+    const m = (await ops.measure([{ q, span: 1, init: maxDifference(shift(near), expected) <= 2 ? near : init, region }], model))[0]!
     const state = await judgeOf(ops, q, region, m, expected, every, belowNearby)
     const move = shift(m)
-    if (state === MOVE && maxAbs(sub(move, expected)) <= 1) return { state, move, expected, region }
+    if (state === MOVE && maxDifference(move, expected) <= 1) return { state, move, expected, region }
     const found = await searchOf(ops, q, init, wide.get(q) ?? region, moving, model)
     return found ? { state: MOVE, move: found.shift, expected, region: found.cells } : { state, move, expected, region }
   }
@@ -507,7 +505,7 @@ export const motionsOf = async <R>(ops: TrackOps<R>, pairs: TrackPair[], chain: 
 export const judgeOf = async <R>(
   ops: TrackOps<R>, q: number, region: R, m: Matrix, expected: number[], seen: number, belowNearby?: (share: number) => Promise<boolean>,
 ): Promise<State | null> => {
-  const off = maxAbs(sub(shift(m), expected))
+  const off = maxDifference(shift(m), expected)
   const both = off > 1 && ops.votes ? await ops.votes([{ q, region, m, base: null }, { q, region, m, base: motionOf(expected) }], 1) : undefined
   const vote = both?.[0] ?? await ops.vote(q, region, m, null)
   if ((vote[2]! >= 0.5 && vote[0]! >= 0.75) || vote[1]! < 0.5) return null
@@ -521,11 +519,11 @@ export const searchOf = async <R>(ops: TrackOps<R>, q: number, start: Matrix, re
   if (!got) return null
   const found = got.found.map(shift), s = shift(start)
   let spread = 0
-  for (const x of found.slice(1)) for (const y of found.slice(1)) spread = Math.max(spread, maxAbs(sub(x, y)))
+  for (const x of found.slice(1)) for (const y of found.slice(1)) spread = Math.max(spread, maxDifference(x, y))
   const agree = spread <= 0.5 + 0.02 * maxAbs(found[0]!)
   const edge = Math.max(Math.abs(got.best[0]), Math.abs(got.best[1])) === got.reach
   if (!agree || edge) return null
-  if (maxAbs(sub(found[0]!, s)) > 1 && (await ops.vote(q, got.cells, got.found[0]!, start))[2]! >= 1 / 3) return null
+  if (maxDifference(found[0]!, s) > 1 && (await ops.vote(q, got.cells, got.found[0]!, start))[2]! >= 1 / 3) return null
   return { shift: found[0]!, cells: got.cells }
 }
 
@@ -533,7 +531,7 @@ export const searchOf = async <R>(ops: TrackOps<R>, q: number, start: Matrix, re
  * (`m0`) at every corner, strictly. */
 export const agrees = (m: Matrix, m0: Matrix) => {
   const s0 = shift(m0)
-  return maxAbs(sub(shift(m), s0)) < 1 + 0.05 * maxAbs(s0)
+  return maxDifference(shift(m), s0) < 1 + 0.05 * maxAbs(s0)
 }
 
 /** What _solve made: the matrices a frame (one a run), and the system it solved (what the tests compare). */
@@ -581,7 +579,7 @@ const solveMotions = async <R>(ops: TrackOps<R>, mo: Motions<R>): Promise<Solved
     })
   }
   const guess: number[][] = []
-  run.forEach((r, q) => { if (r === guess.length) guess.push(toTrack(back(q), CORNERS).flat()) })
+  run.forEach((r, q) => { if (r === guess.length) guess.push(trackPoints(back(q), CORNERS)) })
   const { x: corr } = banded(measures, run, guess)
   const x = guess.map((g, r) => (r ? g.map((v, j) => v + corr[8 * (r - 1) + j]!) : [...g]))
   const byRun = x.map((c) => project(fromCorners(CORNERS, [[c[0]!, c[1]!], [c[2]!, c[3]!], [c[4]!, c[5]!], [c[6]!, c[7]!]]), model))
@@ -656,7 +654,7 @@ const recheckHold = async <R>(ops: TrackOps<R>, lead: Kept<R>, source: Size) => 
   const region = regions.get(q)!
   const [moving, still] = await ops.measure([motionOf(expected), IDENTITY_MATRIX].map((init) => ({ q, span: 1, region, init })), model)
   const step = shift(moving!)
-  if (!fractional(step) || maxAbs(sub(step, shift(still!))) >= 0.25) return
+  if (!fractional(step) || maxDifference(step, shift(still!)) >= 0.25) return
   if (!followsDirection(step, expected, 1 + 0.05 * maxAbs(expected))) return
   const [fixed, follows, closer] = await ops.vote(q, region, moving!, null)
   if (!(follows! >= 0.75 && follows! > fixed! && closer! < 1 / 3)) return
@@ -751,7 +749,7 @@ const recheckSteps = async <R>(ops: TrackOps<R>, lead: Kept<R>, pairs: TrackPair
     const candidate = pair.matrices[k]!, m = project(candidate, model)
     if (!agrees(m, candidate) || agrees(base, m)) continue
     const step = shift(m)
-    if (state === MOVE && maxAbs(sub(shift(base), step)) >= maxAbs(step)) continue
+    if (state === MOVE && maxDifference(shift(base), step) >= maxAbs(step)) continue
     jobs.push({ q, region: regions.get(q)!, m, base })
   }
   if (!jobs.length && !rests.length) return
@@ -854,7 +852,7 @@ const recheckZoom = async <R>(ops: TrackOps<R>, lead: Kept<R>, pairs: TrackPair[
     const m = found[i]!, expected = shift(init)
     const [fixed, follows, closer] = votes[i]!
     if (follows! >= 0.75 && follows! > fixed! && closer! < 0.5 &&
-      maxAbs(sub(shift(m), expected)) < maxAbs(expected)) confirmed.set(q, m)
+      maxDifference(shift(m), expected) < maxAbs(expected)) confirmed.set(q, m)
   })
 
   // Walk outwards from the measured middle. A second fit can disqualify

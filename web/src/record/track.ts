@@ -32,6 +32,13 @@ export const apply = (m: Matrix, [x, y]: [number, number]): [number, number] => 
   return [(m[0]! * x + m[1]! * y + m[2]!) / d, (m[3]! * x + m[4]! * y + m[5]!) / d]
 }
 
+/** Largest absolute coordinate difference between two equal-sized rows. */
+export const maxDifference = (a: number[], b: number[]) => {
+  let result = 0
+  for (let i = 0; i < a.length; i++) result = Math.max(result, Math.abs(a[i]! - b[i]!))
+  return result
+}
+
 /** The farthest a matrix moves a corner of a picture of this size, px, squared. */
 export const farthest = (m: Matrix, size: [number, number]) => Math.max(...corners(size).map((c) => {
   const [x, y] = apply(m, c), dx = x - c[0], dy = y - c[1]
@@ -78,6 +85,26 @@ export const toTrack = (m: Matrix, points: [number, number][]): [number, number]
   return [p[0]! / p[2]!, p[1]! / p[2]!]
 })
 
+/** Track coordinates of screen points as interleaved x and y values, in the same order as toTrack. */
+export const trackPoints = (m: Matrix, points: [number, number][]) => {
+  // A normalized affine matrix with no row swap needs one elimination for all right sides.
+  // The solver skips subtraction for a zero factor, including underflow to signed zero.
+  if (m[6] === 0 && m[7] === 0 && m[8] === 1 && m[0] && Math.abs(m[3]!) <= Math.abs(m[0])) {
+    const f = m[3]! / m[0]
+    const d = f === 0 ? m[4]! : m[4]! - f * m[1]!
+    const ty = f === 0 ? m[5]! : m[5]! - f * m[2]!
+    if (d) {
+      const out: number[] = []
+      for (const [x, y] of points) {
+        const v = ((f === 0 ? y : y - f * x) - ty) / d
+        out.push((x - m[1]! * v - m[2]!) / m[0], v)
+      }
+      return out
+    }
+  }
+  return toTrack(m, points).flat()
+}
+
 /** tracks._from_corners: the homography that takes four track points to the screen's corners. */
 export const fromCorners = (trackPoints: [number, number][], screenPoints: [number, number][]): Matrix => {
   const rows: number[][] = []
@@ -98,21 +125,30 @@ const unchanged = (a: Float64Array, b: Float64Array) => {
   return true
 }
 
-const heldOf = (track: Track): [number, number][] => {
+const repeats = (data: Float64Array, n: number) => {
+  for (let i = 9 * n; i < 9 * n + 9; i++) if (!Object.is(data[i], data[i - 9])) return false
+  return true
+}
+
+const heldOf = (track: Track, starts?: number[][]): [number, number][] => {
   if (!track.matrices) return [[0, track.frames - 1]]
   const [h, w] = track.size
   const old = holds.get(track)
   if (old && old.h === h && old.w === w && old.frames === track.frames && unchanged(old.data, track.matrices)) return old.held
   const c = corners(track.size)
-  const seen = Array.from({ length: track.frames }, (_, n) => toTrack(matrixOf(track, n), c).flat())
   const out: [number, number][] = []
-  let first = 0
-  for (let n = 1; n <= seen.length; n++) {
-    if (n === seen.length || Math.max(...seen[n]!.map((v, i) => Math.abs(v - seen[first]![i]!))) > EQUAL) {
-      out.push([first, n - 1])
+  let first = 0, start: number[] | undefined
+  for (let n = 0; n < track.frames; n++) {
+    if (n && repeats(track.matrices, n)) continue
+    const current = trackPoints(matrixOf(track, n), c)
+    if (!start || maxDifference(current, start) > EQUAL) {
+      if (start) out.push([first, n - 1])
       first = n
+      start = current
+      starts?.push(current)
     }
   }
+  if (start) out.push([first, track.frames - 1])
   holds.set(track, { h, w, frames: track.frames, data: track.matrices.slice(), held: out })
   return out
 }
@@ -123,24 +159,34 @@ export const runs = (track: Track): [number, number][] => heldOf(track).map(([fi
 /** render.moves: whether the track's matrices change over the shot. */
 export const moves = (track: Track) => heldOf(track).length > 1
 
-/** tracks.knots: a hold of up to REST frames gives a knot at its centre; a longer one a knot at each end, moved in by
- * half the neighbouring hold's length less one frame, at most 1.5. A knot's matrix is its hold's first frame's. */
-export const knots = (track: Track) => {
-  const held = heldOf(track)
-  const times: number[] = [], values: Matrix[] = []
+const knotValues = (held: [number, number][], read: (first: number, k: number) => number[]) => {
+  const times: number[] = [], values: number[][] = []
   held.forEach(([first, last], k) => {
-    let ends: number[]
     if (last - first + 1 > REST) {
       const before = k ? Math.min(held[k - 1]![1] - held[k - 1]![0], REST - 1) : 0
       const after = k + 1 < held.length ? Math.min(held[k + 1]![1] - held[k + 1]![0], REST - 1) : 0
-      ends = [first + before / 2, last - after / 2]
-    } else ends = [(first + last) / 2]
-    for (const e of ends) {
-      times.push(e)
-      values.push(matrixOf(track, first))
+      times.push(first + before / 2, last - after / 2)
+      values.push(read(first, k), read(first, k))
+    } else {
+      times.push((first + last) / 2)
+      values.push(read(first, k))
     }
   })
   return { times, values }
+}
+
+/** tracks.knots: a hold of up to REST frames gives a knot at its centre; a longer one a knot at each end, moved in by
+ * half the neighbouring hold's length less one frame, at most 1.5. A knot's matrix is its hold's first frame's. */
+export const knots = (track: Track) => knotValues(heldOf(track), (first) => matrixOf(track, first))
+
+/** Interleaved coordinates of the given points at each knot. Both ends of a rest use the same row. */
+export const knotPoints = (track: Track, points: [number, number][]) => {
+  const c = corners(track.size)
+  const same = points.length === c.length && points.every(([x, y], i) => Object.is(x, c[i]![0]) && Object.is(y, c[i]![1]))
+  const starts: number[][] = []
+  const held = heldOf(track, same ? starts : undefined)
+  // A cached boundary has no coordinates. Read its first frame once, including for a two-knot rest.
+  return knotValues(held, (first, k) => starts[k] ??= trackPoints(matrixOf(track, first), points))
 }
 
 const sign = (x: number) => (x > 0 ? 1 : x < 0 ? -1 : 0)
@@ -244,7 +290,7 @@ export type Curve = { times: number[], values: Matrix[], plain: boolean, cs: num
 export const curveOf = (track: Track): Curve => {
   const { times, values } = knots(track)
   const plain = track.model === 'identity' || track.model === 'translation'
-  const points = values.map((v) => (plain ? [v[2]!, v[5]!] : toTrack(v, corners(track.size)).flat()))
+  const points = values.map((v) => (plain ? [v[2]!, v[5]!] : trackPoints(v, corners(track.size))))
   const cs = times.length > 1 ? points[0]!.map((_, j) => pchip(times, points.map((p) => p[j]!))) : []
   return { times, values, plain, cs }
 }

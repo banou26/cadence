@@ -18,6 +18,38 @@ const unused: TrackOps<number> = {
 }
 
 describe('the prediction at a missing knot', () => {
+  it('projects a changed matrix once, comparing with the start of the hold through a small drift', () => {
+    const rows = [0, 0.0007, 0.0007, 0.0014, 1, 1, 1, 1, 1, 1, 2, 7].map((x) => T(x))
+    const matrices = Float64Array.from(rows.flat())
+    const t: track.Track = { model: 'translation', size: [1080, 1920], frames: rows.length, support: 1, matrices }
+    const times = [1, 3, 4, 9, 10, 11]
+    const points = [0, 3, 4, 4, 10, 11].map((i) => track.toTrack(rows[i]!, CORNERS).flat())
+    const expected = median([1, 2, 3, 4].map((i) => track.knotError(times, points, i)))
+    const reads = vi.spyOn(matrices, 'subarray')
+    expect(misses(t)).toBe(expected)
+    expect(reads).toHaveBeenCalledTimes(6)
+    expect(track.runs(t)).toEqual([[0, 2], [3, 3], [4, 9], [10, 10], [11, 11]])
+    reads.mockClear()
+    expect(misses(t)).toBe(expected)
+    expect(reads).toHaveBeenCalledTimes(5)
+    const { values } = track.knots(t)
+    values[2]![2] = 99
+    expect(values[3]![2]).toBe(1)
+  })
+
+  it('finds holds on the track grid and checks predictions on the analysis grid, even after a resize', () => {
+    const rows = [1, 1.000001, 1.01, 1.03, 1.02].map((a) => S(a, 0, 0, 0))
+    const t: track.Track = { model: 'similarity', size: [180, 320], frames: rows.length, support: 1, matrices: Float64Array.from(rows.flat()) }
+    for (const width of [320, 1920, 320]) {
+      t.size[1] = width
+      const times = width === 320 ? [0.5, 2, 3, 4] : [0, 1, 2, 3, 4]
+      const points = times.map((n) => track.toTrack(rows[Math.floor(n)]!, CORNERS).flat())
+      const expected = median(times.slice(1, -1).map((_, i) => track.knotError(times, points, i + 1)))
+      expect(misses(t)).toBe(expected)
+      expect(misses(t)).toBe(expected)
+    }
+  })
+
   it('matches the full curve using at most two neighbours on each side, including next to a rest', () => {
     const counts = [1, 3, 1, 2, 5, 1, 1, 2, 1, 4, 7, 3]
     for (let n = 3; n <= counts.length; n++) {
@@ -878,6 +910,15 @@ describe('the tracks\' host at its edges', () => {
     Object.defineProperty(b, 4, { get: later })
     expect(alike(a, b)).toBe(false)
     expect(later).not.toHaveBeenCalled()
+  })
+
+  it('keeps the strict corner bound and propagates an undefined projection through the largest difference', () => {
+    const a = shift(T(20)), b = shift(T(22))
+    expect(track.maxDifference(a, b)).toBe(2)
+    expect(agrees(T(22), T(20))).toBe(false)
+    expect(agrees(T(20), T(22))).toBe(true)
+    b[7] = NaN
+    expect(track.maxDifference(a, b)).toBeNaN()
   })
 
   it('_alike: rejects a completed run at its tolerance before reading later runs', () => {

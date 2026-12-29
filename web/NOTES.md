@@ -16307,3 +16307,20 @@ median saving there was 0.23% with 15 of 24 faster. All 8952 readings
 on each machine agreed. Overall timings were close. Both isolated GPU
 word checks on the Radeon and the Chromium, Firefox and WebKit checks
 on M6 matched. The old kernel failed both workload controls.
+
+## One retry for a missing worker script, 30 December 2026
+
+During a rollout the first request for a new module returned HTML.
+With the alpha.28 client no new fragment restarted analysis after
+the failed load. The video continued to play normally. In Chrome 158
+on Radeon 890M, answer just the first worker request with HTML. With
+the original handler the worker count stayed at one and no fragment
+was accepted. With one retry enabled, advance the page clock by
+10001 ms and send a fresh H.264 fragment. The second worker returned
+ready with the same 48 fps request, Sphinx 30 ms, 250 ms buffer and
+1.25x speed. Two requests in total. No page or media reload.
+
+The same retry cannot fire again in that run. A worker that has
+already replied, a stream that has ended, an unreadable packet,
+encryption, media errors and detaching still stop this path. A device
+failure reported by the worker keeps its own ordinary backoff.

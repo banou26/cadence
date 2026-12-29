@@ -83,7 +83,7 @@ type Presentation = {
 }
 
 const MAX_PENDING = 48 * 1024 * 1024
-/** The milliseconds until a new worker may start after the graphics card failed the first time. */
+/** Minimum delay in milliseconds before restarting on fresh video. */
 const RESTART = 10_000
 const checkedLongShots = (value: boolean) => {
   if (typeof value !== 'boolean') throw new TypeError('longShots must be a boolean.')
@@ -258,7 +258,7 @@ export const attachCadence = ({
   let lastTime = NaN, changedAt = 0, step = 0
   let joined: number | undefined
   let lastStart = 0, lastAt = 0, shownAt = 0
-  let restartAt = Infinity, restartAfter = RESTART
+  let restartAt = Infinity, restartAfter = RESTART, retriedLoad = false
   let comparing: number | undefined
   let comparisons = 0
   let request: number | undefined
@@ -764,9 +764,18 @@ export const attachCadence = ({
     const w = new Worker(workerUrl, { type: 'module', name: 'Cadence' })
     worker = w
     totals.runs++
-    w.onerror = () => { if (worker === w) fallback('The Cadence worker could not run.') }
+    let answered = false
+    w.onerror = () => {
+      if (worker !== w) return
+      // A response of any kind proves the module started. Only a silent
+      // failure can use the single script retry for this movie run.
+      const retry = !answered && !retriedLoad && finishedAt === undefined
+      if (retry) retriedLoad = true
+      fallback('The Cadence worker could not run.', retry)
+    }
     w.onmessageerror = () => { if (worker === w) fallback('The browser could not transfer a picture.') }
     w.onmessage = (event: MessageEvent<Output>) => {
+      answered = true
       const m = event.data
       if (m.type === 'picture') {
         if (worker !== w || m.epoch !== epoch) { m.image.close(); return }
@@ -857,6 +866,7 @@ export const attachCadence = ({
         init = o.data.slice(0)
       } else if (o.type === 'run') {
         restartAfter = RESTART
+        retriedLoad = false
         start(o.pts, o.from, o.bufferedEnd)
       } else if (worker && o.type === 'buffered-end') retained?.confirm(o)
       else if (worker && o.type === 'fragment') {
@@ -867,7 +877,8 @@ export const attachCadence = ({
         totals.bytes += data.byteLength
         totals.fragments++
         send({ type: 'fragment', data }, [data])
-      } else if (worker && o.type === 'end' && finishedAt === undefined) {
+      } else if (!worker && o.type === 'end') restartAt = Infinity
+      else if (worker && o.type === 'end' && finishedAt === undefined) {
         retained?.cancel()
         retained = undefined
         finishedAt = offset

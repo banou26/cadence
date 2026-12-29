@@ -43,3 +43,54 @@ it('the last closed AVC pictures and a seek back match FFmpeg before and at the 
     await close()
   }
 })
+
+it('starts the real worker on fresh video after a transient script response', async () => {
+  const { page, close } = await openHarness()
+  try {
+    const data = ffmpeg([
+      '-f', 'lavfi', '-i', 'color=c=blue:s=320x240:r=24000/1001', '-frames:v', '120', '-threads', '2',
+      '-c:v', 'libx264', '-bf', '0', '-g', '24', '-x264-params', 'open-gop=0:scenecut=0',
+      '-pix_fmt', 'yuv420p', '-color_range', 'tv', '-colorspace', 'bt709',
+      '-movflags', 'empty_moov+default_base_moof+frag_keyframe', '-f', 'mp4', '-',
+    ])
+    let loads = 0
+    await page.route('**/startup-motion.js', route => route.fulfill(++loads === 1
+      ? { contentType: 'text/html', body: '<!doctype html><title>Updating</title>' }
+      : { contentType: 'text/javascript', body: 'import "/src/stream/worker.ts"' }))
+    await page.clock.install()
+    const clientModule = await page.evaluateHandle<typeof import('../../src/stream/index.ts')>("import('/src/stream/index.ts')")
+    const trial = await page.evaluateHandle(({ source: { attachCadence }, clip }) => {
+      const data = Uint8Array.from(atob(clip), c => c.charCodeAt(0)).buffer
+      const video = document.createElement('video'), canvas = document.createElement('canvas')
+      video.muted = true
+      video.playbackRate = 1.25
+      const first = Promise.withResolvers<string>(), next = Promise.withResolvers<string>()
+      let failed = false
+      const client = attachCadence({
+        video, canvas, workerUrl: '/startup-motion.js', pictureRate: 48, motionBlur: 'sphinx30', bufferMs: 250,
+        onEvent: event => {
+          if (!failed) {
+            failed = true
+            first.resolve(event.type)
+          } else next.resolve(event.type === 'original' ? event.reason : event.type)
+        },
+      })
+      client.onOutput({ type: 'init', data })
+      client.onOutput({ type: 'run', pts: 0, from: 0 })
+      return { client, first: first.promise, next: next.promise, data, video }
+    }, { source: clientModule, clip: data.toString('base64') })
+    expect(await trial.evaluate(t => t.first)).toBe('original')
+    await page.clock.fastForward(10_001)
+    const state = await trial.evaluate(({ client, data, video }) => {
+      client.onOutput({ type: 'fragment', data })
+      client.onOutput({ type: 'end' })
+      return { ...client.stats(), speed: video.playbackRate }
+    })
+    expect(state).toMatchObject({ runs: 2, fragments: 1, pictureRate: 48, motionBlur: 'sphinx30', bufferMs: 250, speed: 1.25 })
+    expect(await trial.evaluate(t => t.next)).toBe('ready')
+    expect(loads).toBe(2)
+    await trial.evaluate(t => t.client.destroy())
+    await trial.dispose()
+    await clientModule.dispose()
+  } finally { await close() }
+})

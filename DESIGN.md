@@ -1157,7 +1157,10 @@ the next fragment that arrives, and doubles that time after each failure until t
 next run. The new worker begins at the next keyframe, as after a seek. It gets no
 packets from before, so what was buffered by then stays original.
 An error found while reading the packets, such as another frame rate, is final until
-the next run. Any other failure is tried again.
+the next run. A worker error before its first reply can use the same delay
+once per run, on a fresh fragment. A second silent failure or a worker error
+after a reply ends the attempt. Starting a new file, reaching the end of
+input or detaching the player cancels a pending restart.
 
 **Source, measurement and display dimensions.** Read the visible sample counts from the
 video sample entry. Validate the identity track matrix, pixel aspect and track display

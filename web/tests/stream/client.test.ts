@@ -1368,6 +1368,81 @@ describe('Cadence attached to a host player', () => {
     r.c.destroy()
   })
 
+  it('retries a silent worker once on fresh input with the current time and settings', () => {
+    let now = 17
+    vi.spyOn(performance, 'now').mockImplementation(() => now)
+    const r = rig(true, 250, true, 48, 'sphinx30')
+    const init = r.start()
+    const arrive = (n: number) => r.c.onOutput({ type: 'fragment', data: new Uint8Array([n]).buffer })
+    arrive(1)
+    const first = r.workers[0]!
+    first.onerror()
+    expect(first.terminate).toHaveBeenCalledOnce()
+    expect(r.canvas.hidden).toBe(true)
+    expect(r.events).toEqual([{ type: 'original', reason: 'The Cadence worker could not run.' }])
+    r.video.currentTime = 13.25
+    r.video.playbackRate = 1.25
+    now += 9999
+    arrive(2)
+    expect(r.workers).toHaveLength(1)
+    now++
+    arrive(3)
+    expect(r.workers).toHaveLength(2)
+    expect(r.inputs()[0]).toEqual({ type: 'start', init, pts: -10, from: 13.25, pictureRate: 48 })
+    expect(r.inputs()[1]).toMatchObject({ type: 'clock', time: 13.25, rate: 1.25, bufferMs: 250, motionBlur: 'sphinx30' })
+    expect(r.inputs().filter(x => x.type === 'fragment')).toEqual([{ type: 'fragment', data: new Uint8Array([3]).buffer }])
+    first.onerror()
+    r.workers[1]!.onmessage({ data: { type: 'ready', decoder: 'webcodecs' } })
+    now += 1e6
+    arrive(4)
+    expect(r.events.at(-1)).toMatchObject({ type: 'ready' })
+    expect(r.workers).toHaveLength(2)
+    expect(r.workers[1]!.terminate).not.toHaveBeenCalled()
+    r.c.destroy()
+  })
+
+  it('stops after a second load failure and budgets a new retry only on a new run', () => {
+    let now = 0
+    vi.spyOn(performance, 'now').mockImplementation(() => now)
+    const r = rig()
+    r.start()
+    const next = () => {
+      now += 60_000
+      r.c.onOutput({ type: 'fragment', data: new ArrayBuffer(2) })
+    }
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      if (attempt === 2) r.c.onOutput({ type: 'run', from: 4, pts: 0 })
+      r.workers.at(-1)!.onerror()
+      next()
+      expect(r.workers).toHaveLength(2 * attempt)
+      r.workers.at(-1)!.onerror()
+      next()
+      next()
+      expect(r.workers).toHaveLength(2 * attempt)
+    }
+    r.c.destroy()
+  })
+
+  it.for(['answered', 'finished', 'emptied', 'ended', 'destroyed', 'error', 'encrypted', 'new header'])('does not retry a worker when %s', (why) => {
+    let now = 0
+    vi.spyOn(performance, 'now').mockImplementation(() => now)
+    const r = rig()
+    r.start()
+    const w = r.workers[0]!
+    if (why === 'answered') w.onmessage({ data: { type: 'received', bytes: 0 } })
+    if (why === 'finished') r.c.onOutput({ type: 'end' })
+    w.onerror()
+    if (why === 'destroyed') r.c.destroy()
+    if (why === 'ended') r.c.onOutput({ type: 'end' })
+    if (why === 'new header') r.c.onOutput({ type: 'init', data: new ArrayBuffer(2) })
+    if (why === 'emptied' || why === 'error' || why === 'encrypted') r.video.dispatchEvent(new Event(why))
+    now += 60_000
+    r.c.onOutput({ type: 'fragment', data: new ArrayBuffer(2) })
+    expect(r.workers).toHaveLength(1)
+    expect(w.terminate).toHaveBeenCalledOnce()
+    r.c.destroy()
+  })
+
   it('starts afresh with the video that arrives after the graphics card failed, ever more rarely', () => {
     let now = 5000
     vi.spyOn(performance, 'now').mockImplementation(() => now)

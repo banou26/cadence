@@ -413,7 +413,10 @@ per pan between interruptions. These samples also stay local and are discarded i
 or `original` with a fallback reason, which holds until the next `ready`. When the graphics card failed,
 for example because other programs filled its memory, Cadence starts afresh ten seconds later with the
 next fragment that arrives. What was buffered by then stays original. Each further failure doubles that
-time until the next `run`. Packets that Cadence cannot convert, for example at another frame rate, keep
+time until the next `run`. If the worker script fails before its first reply, Cadence can try
+once more on fresh video after the same delay. Playback keeps its position and settings.
+Ending the stream or detaching cancels that retry.
+Packets that Cadence cannot convert, for example at another frame rate, keep
 the original until then. A positive decision can refer to a future shot. For each shot
 `outputs` is the number of planned pictures, `held` is the number kept original and `heldOutputs`
 gives their zero-based positions within that shot. Shots without an Auto plan have zero outputs. Changing

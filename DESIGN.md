@@ -2355,6 +2355,20 @@ number carries over with a buffer. Destroy spare targets at a cut, when
 discarding the rest of a shot, on suspension and on leaving the scan,
 including on failure or before waiting for another group.
 
+Within one live batch of front comparisons, transforms with all nine
+finite entries equal, including the signs of zeros, can share a position
+block. Keep every header in its original slot. In a graphic comparison,
+fill only the centres and inside flags at the usual offsets. Leave the
+quarter-pixel slots at zero. Keep full plans for host comparisons and
+diagnostic grids.
+
+In a timestamped live colour check, keep one 64-byte uniform per
+parameter slot in a submission. Write every field before use. Only the
+fixed zero fields can stay untouched. Reuse the slots after submitting
+their last readers. Without timestamps a wait can intervene between
+encoding and submission, so keep separate buffers as for diagnostics.
+Record ownership before the first write, even if it fails.
+
 For each colour noise pair, sample every seventh overlapping pixel in raster order.
 Select the element at zero-based rank `floor(3 * count / 10)` by its nonnegative
 float32 bits on the device. Reserve a separate value for a missing sample, since a

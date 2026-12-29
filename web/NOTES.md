@@ -15617,3 +15617,24 @@ orders. This is the host side with a recording device. Separately,
 the sampled grids, history and guard checks matched on 22887 plans
 at 437 by 275, 1920 by 1080 and 3840 by 2160. Chromium and WebKit
 matched all 45 display images with the full plans byte for byte.
+
+## Smaller colour evidence tables and reusable uniforms, 30 December 2026
+
+Within one live batch of front comparisons, write a second header
+for the same matrix and point it at the first position block. Check
+all nine finite doubles and the signs of zeros. For a graphic the
+comparison needs only the centre and the inside flag. With timestamps
+each band uses a separate uniform slot until the submission leaves.
+Keep the slots for the next submission and retain ownership even if a
+queue write fails. Diagnostics and devices that may wait before sending
+their work keep their own buffers.
+
+The CPU replay of 187 calls over 27 recorded shots wrote 87609344
+bytes of plans instead of 118713344, a 26.2% reduction. On the
+Ryzen AI 9 HX 370 instructions fell 31.9% and thread CPU time 31.2%
+over 16 paired trials. Unchanged copies differed by 0.15% and 9.1%
+respectively. The parameter replay needed 117 uniform allocations
+instead of 6907 and wrote the same 442048 bytes. All 25463506 compared
+words agreed. On a Radeon 890M, four synthetic front comparisons
+and three graphic comparisons gave the same results with both versions.
+GPU time in the front tests varied in both directions.

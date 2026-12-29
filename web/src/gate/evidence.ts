@@ -14,7 +14,7 @@ import type { FrontSample, Look } from './order.ts'
 
 import { mapAsync, onSubmittedWorkDone } from '@banou/ponyfill/webgpu'
 import { allOf, bind, eachOf, pipeline, storage, uniform } from '../device.ts'
-import { f32, H, unnormalized, W } from '../host.ts'
+import { H, unnormalized, W } from '../host.ts'
 import { GAIN, repairMatrix, scale16Of, UNIT } from '../source/host.ts'
 import { SERIES } from '../link/measure.ts'
 import { axisOf, IDENTITY, isTranslation, normalized, taps } from '../record/track.ts'
@@ -95,9 +95,19 @@ const axisBlock = (out: Float32Array, at: number, inside: number, size: number, 
   }
 }
 
+// A graphic reads the centre and inside flags at their usual positions.
+const centreBlock: typeof axisBlock = (out, at, inside, size, scale, shift, z) => {
+  for (let j = 0; j < size; j++) {
+    const s = (scale * j + shift) / z
+    out[at + size + j] = unnormalized(s, size)
+    out[inside + j] = s >= -0.5 && s <= size - 0.5 ? 1 : 0
+  }
+}
+
 /** Write one move into a zeroed plan through two views of the same words.
- * Return the next free position block. Only separable moves consume one. */
-export const writeRecord = (f: Float32Array, u: Uint32Array, at: number, block: number, offset: number, m: Matrix) => {
+ * Return the next free position block. Only separable moves consume one.
+ * For a graphic, leave the unused quarter-pixel positions at zero. */
+export const writeRecord = (f: Float32Array, u: Uint32Array, at: number, block: number, offset: number, m: Matrix, centreOnly = false) => {
   const r = normalized(m)
   const ax = axisOf(r[2]!), ay = axisOf(r[5]!)
   u[at] = isTranslation(r) ? 0 : 1
@@ -113,17 +123,31 @@ export const writeRecord = (f: Float32Array, u: Uint32Array, at: number, block: 
     return block
   }
   u[at + 29] = offset + block
-  axisBlock(f, block, block + 3 * W + 3 * H, W, m[0]!, m[2]!, m[8]!)
-  axisBlock(f, block + 3 * W, block + 4 * W + 3 * H, H, m[4]!, m[5]!, m[8]!)
+  const axis = centreOnly ? centreBlock : axisBlock
+  axis(f, block, block + 3 * W + 3 * H, W, m[0]!, m[2]!, m[8]!)
+  axis(f, block + 3 * W, block + 4 * W + 3 * H, H, m[4]!, m[5]!, m[8]!)
   return block + POSITION_WORDS
 }
 
 /** The moves of a call laid out in one buffer: records first, then the position blocks. */
-const planOf = (moves: Matrix[]) => {
+const planOf = (moves: Matrix[], kind?: 'fronts' | 'graphic') => {
   let block = MOTION_WORDS * moves.length
-  const out = new Float32Array(block + moves.filter(separable).length * POSITION_WORDS)
+  // At most 32 transforms. Only equal doubles, including the signs of zeros, share a position block.
+  const source = kind === 'fronts' ? moves.map((m, k) => {
+    if (!m.every(Number.isFinite)) return k
+    for (let i = 0; i < k; i++) if (m.every((x, j) => Object.is(x, moves[i]![j]))) return i
+    return k
+  }) : undefined
+  const blocks = moves.filter((m, k) => (!source || source[k] === k) && separable(m)).length
+  const out = new Float32Array(block + blocks * POSITION_WORDS)
   const words = new Uint32Array(out.buffer)
-  for (let k = 0; k < moves.length; k++) block = writeRecord(out, words, MOTION_WORDS * k, block, 0, moves[k]!)
+  for (let k = 0; k < moves.length; k++) {
+    const at = MOTION_WORDS * k
+    if (source && source[k] !== k) {
+      const first = MOTION_WORDS * source[k]!
+      words.copyWithin(at, first, first + MOTION_WORDS)
+    } else block = writeRecord(out, words, at, block, 0, moves[k]!, kind === 'graphic')
+  }
   return out
 }
 
@@ -187,6 +211,7 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
 } = {}) => {
   const { device } = g
   const pipes = await orderPipes(device, opt.tab ? undefined : scale16Of(table))
+  const diagnostic = opt.hostNoise || opt.hostGrid || opt.readGrids
   const tableBuf = storage(device, table)
   const tmp = storage(device, W * H * 16)
   const warped = storage(device, 2 * W * H * 16)
@@ -198,14 +223,31 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
   const query = g.timestamps ? device.createQuerySet({ type: 'timestamp', count: 2 * CAP }) : undefined
   const resolved = query && device.createBuffer({ size: 16 * CAP, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC })
 
+  const values = new Float32Array(16)
+  const fields = new Uint32Array(values.buffer)
+  const uniforms: GPUBuffer[] | undefined = query && !diagnostic ? [] : undefined
+  let entry = 0
   /** a dispatch's uniform (U of evidence.wgsl) */
   const params = (made: GPUBuffer[], p: Partial<Record<'thr' | 'y0' | 'rows' | 'slot' | 'back' | 'front' | 'side' | 'at' | 'move' | 'grid' | 'marked', number>>) => {
-    const d = new DataView(new ArrayBuffer(64))
     const thr = p.thr ?? 0
-    ;[f32(thr), f32(2 * thr), f32(4 * thr), f32(OFF), 0].forEach((v, i) => d.setFloat32(4 * i, v, true))
-    ;[p.y0 ?? 0, p.rows ?? H, p.slot ?? 0, p.back ?? 0, p.front ?? 0, p.side ?? 0, p.at ?? 0, p.move ?? 0, p.grid ?? 0, p.marked ?? 0].forEach((v, i) => d.setUint32(20 + 4 * i, v, true))
-    const b = uniform(device, new Uint8Array(d.buffer))
-    made.push(b)
+    values[0] = thr
+    values[1] = 2 * thr
+    values[2] = 4 * thr
+    values[3] = OFF
+    fields[5] = p.y0 ?? 0
+    fields[6] = p.rows ?? H
+    fields[7] = p.slot ?? 0
+    fields[8] = p.back ?? 0
+    fields[9] = p.front ?? 0
+    fields[10] = p.side ?? 0
+    fields[11] = p.at ?? 0
+    fields[12] = p.move ?? 0
+    fields[13] = p.grid ?? 0
+    fields[14] = p.marked ?? 0
+    const buffers = uniforms ?? made
+    const i = uniforms ? entry++ : buffers.length
+    const b = buffers[i] ??= device.createBuffer({ size: fields.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+    device.queue.writeBuffer(b, 0, fields)
     return b
   }
   const run = (pass: GPUComputePassEncoder, e: typeof PASSES[number], res: (GPUBuffer | undefined)[], x: number, y = 1) => {
@@ -242,6 +284,8 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
         for (const [i, { bands, n }] of submits.entries()) {
           if (bytes) await paced()
           const enc = device.createCommandEncoder()
+          // With timestamps there is no wait between writing these slots and submitting their consumer.
+          entry = 0
           bands.forEach((b, j) => {
             const pass = enc.beginComputePass(query ? { timestampWrites: { querySet: query, beginningOfPassWriteIndex: 2 * j, endOfPassWriteIndex: 2 * j + 1 } } : undefined)
             units[b.unit]!.encode(pass, b.y0, b.rows)
@@ -439,7 +483,7 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
     // the lighting's cells of every sampled frame and neighbour
     let made: GPUBuffer[] = []
     const moves = slots.flatMap(({ n, m, step }) => [back(n, m), step(n, m)])
-    const plan = storage(device, planOf(moves))
+    const plan = storage(device, planOf(moves, diagnostic ? undefined : 'fronts'))
     const cells = storage(device, slots.length * GRID * 2 * 4)
     const units: Unit[] = []
     // Visit the same neighbour together. Only a new lead warp writes slot zero.
@@ -521,7 +565,7 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
       for (let i = 0; i < looks.length; i += SAMPLE) {
         const batch = looks.slice(i, i + SAMPLE)
         await held?.(batch)
-        const plan = storage(device, planOf(batch.flatMap(([n, m]) => [step(n, m), step(m, n)])))
+        const plan = storage(device, planOf(batch.flatMap(([n, m]) => [step(n, m), step(m, n)]), diagnostic ? undefined : 'graphic'))
         const made = [plan]
         const units: Unit[] = batch.map(([n, m], k) => ({ kind: 'markGraphic', rows: H, encode: (p, y0, r) => {
           const u = params(made, { y0, rows: r, back: 64 * k, front: 64 * k + 32, slot: i + k })
@@ -550,6 +594,6 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: {
     return { pixels, lasting: back || front || side ? words[1]! : pixels, ...(pixels && { zone: around(words.subarray(2)) }) }
   }
 
-  const destroy = () => { for (const b of [tableBuf, tmp, warped, diff, masks, rows, resolved]) b?.destroy(); query?.destroy() }
+  const destroy = () => { for (const b of [tableBuf, tmp, warped, diff, masks, rows, resolved, ...(uniforms ?? [])]) b?.destroy(); query?.destroy() }
   return { noise, fronts, outside, graphic, stats, destroy }
 }

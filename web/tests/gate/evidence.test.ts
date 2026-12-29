@@ -3,16 +3,16 @@ import type { Matrix } from '../../src/record/track.ts'
 import { readFileSync } from 'node:fs'
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
-import { around, NO_GRID, NO_NOISE, orderOn } from '../../src/gate/evidence.ts'
+import { around, NO_GRID, NO_NOISE, orderOn, MOTION_WORDS, POSITION_WORDS, writeRecord } from '../../src/gate/evidence.ts'
 import { gateOn } from '../../src/gate/card.ts'
-import { GRID, rankOf } from '../../src/gate/order.ts'
+import { GRID, OFF, rankOf } from '../../src/gate/order.ts'
 import { engine } from '../../src/render/index.ts'
 import { units16 } from '../../src/source/host.ts'
 import type { Packer } from '../../src/gate/submits.ts'
 
 import { AIM, packerFor } from '../../src/gate/submits.ts'
 import { STEP } from '../../src/pace.ts'
-import { queuedMs, recorder } from '../render/recorder.ts'
+import { planWords, queuedMs, recorder } from '../render/recorder.ts'
 
 // (speed-ev) The order's evidence on a made-up card that records every call (tests/render/recorder.ts). The records in
 // ./calls/evidence-*.txt follow 4daadee with updated shader hashes (149b4cb, and pin1 steps 2, 3, 5, 5b and 5c for arithmetic.wgsl; evidence-fast-step.txt with its src/gate/evidence.ts on
@@ -98,6 +98,96 @@ it.for([true, false])('reads each graphic pair together and counts after all bat
     card.destroy()
   }
   expect(made.every((m) => m.destroyed)).toBe(true)
+})
+
+it('writes both centres and inside flags for a graphic without calculating the four unused offsets', async () => {
+  const r = recorder({ timestamps: true })
+  const frame = r.g.device.createBuffer({ size: 16, usage: GPUBufferUsage.STORAGE })
+  const card = await orderOn(r.g, table)
+  const uploads = planWords(r.device)
+  const steps = [t(-2.125, 1.5), zoom(1.01)]
+  try {
+    await card.graphic(() => frame, [[0, 4]], (n) => steps[n ? 1 : 0]!)
+    const plan = uploads[0]!
+    for (const [i, m] of steps.entries()) {
+      const f = new Float32Array(POSITION_WORDS + MOTION_WORDS)
+      const u = new Uint32Array(f.buffer)
+      writeRecord(f, u, 0, MOTION_WORDS, 0, m)
+      const at = plan[i * MOTION_WORDS + 29]!
+      for (const [lo, hi] of [[1920, 3840], [6840, 7920], [9000, 12000]] as const) {
+        expect(u.subarray(MOTION_WORDS + lo, MOTION_WORDS + hi).every((v, k) => v === plan[at + lo + k])).toBe(true)
+      }
+      for (const [lo, hi] of [[0, 1920], [3840, 6840], [7920, 9000]] as const) {
+        expect(plan.subarray(at + lo, at + hi).every((v) => v === 0)).toBe(true)
+      }
+    }
+  } finally {
+    frame.destroy()
+    card.destroy()
+  }
+})
+
+it('reuses distinct uniforms after submission, even across a cancelled read and a change of pass', async () => {
+  const r = recorder({ timestamps: true, rate: () => 1 })
+  const frame = r.g.device.createBuffer({ size: 16, usage: GPUBufferUsage.STORAGE })
+  const packer = { ...packerFor(), room: () => 30 }
+  const perRow = { stillCounts: 0.0001, markGraphic: 0.0001, countGraphic: 0.0001 }
+  for (const [key, per] of Object.entries(perRow)) packer.units[key] = { per, bands: 1 }
+  const stop = new Error('seek')
+  let cancel = false
+  const card = await orderOn(r.g, table, { packer, perRow, pace: () => { if (cancel) throw stop } })
+  const writes: { buffer: unknown, words: Uint32Array }[] = []
+  const write = r.device.queue.writeBuffer
+  r.device.queue.writeBuffer = (buffer, at, data, offset, size) => {
+    if ((buffer as GPUBuffer).usage & GPUBufferUsage.UNIFORM) {
+      const words = ArrayBuffer.isView(data) ? new Uint32Array(data.buffer, data.byteOffset, 16) : new Uint32Array(data, 0, 16)
+      writes.push({ buffer, words: words.slice() })
+    }
+    write(buffer, at, data, offset, size)
+  }
+  try {
+    await card.graphic(() => frame, [[0, 4]], () => t(5, 0))
+    expect(writes).toHaveLength(2)
+    const buffers = writes.map((w) => w.buffer)
+    expect(new Set(buffers).size).toBe(2)
+    cancel = true
+    await expect(card.outside(() => frame, [2], 1)).rejects.toBe(stop)
+    expect(writes).toHaveLength(2)
+    cancel = false
+    await card.outside(() => frame, [1, 3], 0.0123)
+    expect(writes).toHaveLength(4)
+    for (const [slot, { buffer, words }] of writes.slice(2).entries()) {
+      const wanted = new Uint32Array(16)
+      new Float32Array(wanted.buffer).set([0.0123, 0.0246, 0.0492, OFF])
+      wanted.set([1080, slot], 6)
+      expect(buffer).toBe(buffers[slot])
+      expect(words).toEqual(wanted)
+    }
+    expect(r.stale).toEqual([])
+  } finally {
+    card.destroy()
+    frame.destroy()
+  }
+  expect(r.made.every((b) => b.destroyed)).toBe(true)
+})
+
+it.for([true, false])('retires the uniform if its first write fails, timestamps %s', async (timestamps) => {
+  const r = recorder({ timestamps })
+  const frame = r.g.device.createBuffer({ size: 16, usage: GPUBufferUsage.STORAGE })
+  const card = await orderOn(r.g, table)
+  const stop = new Error('lost')
+  const write = r.device.queue.writeBuffer
+  r.device.queue.writeBuffer = (b, ...args) => {
+    if ((b as GPUBuffer).usage & GPUBufferUsage.UNIFORM) throw stop
+    write(b, ...args)
+  }
+  try {
+    await expect(card.outside(() => frame, [0], 0.02)).rejects.toBe(stop)
+  } finally {
+    frame.destroy()
+    card.destroy()
+  }
+  expect(r.made.every((b) => b.destroyed)).toBe(true)
 })
 
 describe('the exact RGB noise selection', () => {
@@ -211,6 +301,47 @@ describe('lighting on the device', () => {
       expect(r.made.filter((b) => !b.destroyed)).toEqual([])
     }
   }
+
+  it('shares identical transforms only within a front batch and retains separate diagnostic blocks', async () => {
+    const moves = [t(0, 0), t(-0, 0), t(2, 0), t(2 + 2 ** -26, 0), [1, 0.2, 0, 0, 1, 0, 0, 0, 1]]
+    for (const readGrids of [false, true]) {
+      const r = recorder({ timestamps: true })
+      const frame = r.g.device.createBuffer({ size: 16, usage: GPUBufferUsage.STORAGE })
+      const stop = new Error('seek')
+      const card = await orderOn(r.g, table, { readGrids, pace: () => { throw stop } })
+      const uploads = planWords(r.device)
+      try {
+        for (const delta of [1, 3]) {
+          const picks = moves.map((m, i) => ({ n: i + 1, moving: false, step: () => [...m] }))
+          const back = (n: number, m: number) => t((m - n) * delta, 0)
+          await expect(card.fronts(() => frame, picks, back, 0.01)).rejects.toBe(stop)
+          const plan = uploads.shift()!
+          const steps = moves.flatMap((m) => [t(-delta, 0), m, t(delta, 0), m])
+          const start = steps.length * MOTION_WORDS
+          expect(plan.length).toBe(start + (readGrids ? 18 : 6) * POSITION_WORDS)
+          const distinct = new Set<number>()
+          steps.forEach((m, k) => {
+            const f = new Float32Array(MOTION_WORDS + POSITION_WORDS)
+            const words = new Uint32Array(f.buffer)
+            writeRecord(f, words, 0, MOTION_WORDS, 0, m)
+            const at = k * MOTION_WORDS, pos = plan[at + 29]!
+            if (!words[30]) {
+              expect(pos).toBeGreaterThanOrEqual(start)
+              distinct.add(pos)
+              expect(words.subarray(MOTION_WORDS).every((v, j) => v === plan[pos + j])).toBe(true)
+              words[29] = pos
+            }
+            expect(plan.subarray(at, at + MOTION_WORDS)).toEqual(words.subarray(0, MOTION_WORDS))
+          })
+          expect(distinct.size).toBe(readGrids ? 18 : 6)
+        }
+      } finally {
+        frame.destroy()
+        card.destroy()
+      }
+      expect(r.made.every((b) => b.destroyed)).toBe(true)
+    }
+  })
 
   it('shares both lead warps at a repeated centre and keeps each front independent', async () => {
     const callCounts = async (centres: number[]) => {

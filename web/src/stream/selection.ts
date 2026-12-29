@@ -18,7 +18,7 @@ export const independentLimit = (mode: CadenceMode) =>
 
 const checks = (mode: Exclude<CadenceMode, 'original' | 'auto'>): Policy | 'whole' => {
   if (mode === 'strict') return 'whole'
-  if (mode === 'keep') return { ...allOf('keep'), shotErrorShare: 1 }
+  if (mode === 'keep') return { ...allOf('keep'), shotErrorShare: 1, noStepBack: true }
   return {
     edge: mode.edge ?? AUTO.edge, blob: mode.blob ?? AUTO.blob, stuck: mode.stuck ?? AUTO.stuck,
     torn: mode.torn ?? AUTO.torn, carried: mode.carried ?? AUTO.carried, dragged: mode.dragged ?? AUTO.dragged,

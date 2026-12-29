@@ -10,8 +10,10 @@ import type { Decision, Deferred, Links } from './measure.ts'
 
 import { NoAdapter, open } from '../device.ts'
 import { checkCompletion } from '../completion.ts'
+import { stepsBack } from '../gate/policy.ts'
 import { exactOf } from '../link/exact.ts'
-import { onDrawing, STEP, stepAt, type PictureRate } from '../record/timeline.ts'
+import { onDrawing, STEP, stepAt, timeOf, type Fraction, type PictureRate } from '../record/timeline.ts'
+import { curveOf } from '../record/track.ts'
 import { tapOn, tapPower, tapStage } from '../stages.ts'
 import { nativeFeed } from '../source/decode.ts'
 import { compileCells } from '../source/i420.ts'
@@ -151,6 +153,43 @@ const fallsBehind = (active: Current, lead: number, queue: number) => {
   return active.falling > 1
 }
 
+// The first slower slot after the last submitted pose. A source copy at 40
+// can already cover the entire slot at 30.
+const slowerSlot = (s: Window, shot: PlaybackShot, k: number, from: number) => {
+  const [p, q] = shot.step ?? STEP, step: Fraction = [p + 1, q]
+  const next = Math.floor((k - 1) * p / step[0]) + 1
+  const afterCopy = !!shot.sourceHolds?.has(k - shot.first - 1)
+  const slot = intervalOf(s, next, step)
+  return { afterCopy, slot, next: afterCopy && slot && slot.to <= from ? next + 1 : next }
+}
+
+// A 60-grid reversal can require a source copy absent from the fast grid.
+// Neither grid alone checks the motion across the change of rate.
+const reductionAt = (s: Window, plan: Plan, shot: PlaybackShot, mode: Clock['mode'], k: number) => {
+  const track = shot.moved?.tracks[shot.moved.lead]
+  if (!track || !plan.core || !plan.checked) return k
+  const offset = frameOffset(s), start = shot.frames[0] + offset
+  const [p, q] = shot.step ?? STEP
+  const slower = displayChoice(plan.core, plan.checked, offset, mode, [p + 1, q]).shot
+  if (!slower || !(slower.moved?.held?.length || shot.sourceHolds?.size)) return k
+  const held = new Set(slower.moved?.held?.map(h => slower.first + h.k))
+  const curve = curveOf(track)
+  while (k > shot.first && k < shot.first + shot.outputs) {
+    const slot = intervalOf(s, k, shot.step)
+    if (!slot) break
+    const { next, afterCopy } = slowerSlot(s, shot, k, slot.from)
+    if (next >= slower.first + slower.outputs) break
+    const copy = held.has(next)
+    // A verified copy cannot start early, even when motion would be safe.
+    if (copy && (intervalOf(s, next, slower.step)?.from ?? 0) > slot.from) { k++; continue }
+    if (afterCopy === copy) break
+    const from = timeOf(k - 1, shot.step) - start, to = timeOf(next, slower.step) - start
+    if (!stepsBack(track, curve, from, to, afterCopy ? from : to)) break
+    k++
+  }
+  return k
+}
+
 const CHECKING = 'checking buffered pictures'
 const UNVERIFIED = 'unverified pictures'
 const SKIPPED = 'skipped to keep up'
@@ -261,8 +300,8 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       if (!onDrawing(k, p.core.step)) held.push(k)
     }
     const offset = frameOffset(s)
-    const core = heldAtJoint(p.core, { frame, held }, offset)
-    const choice = displayChoice(core, p.checked, offset, clock.mode, old.step ?? STEP, true)
+    p.core = heldAtJoint(p.core, { frame, held }, offset)
+    const choice = displayChoice(p.core, p.checked, offset, clock.mode, old.step ?? STEP, true)
     const next = choice.shot && playbackShot(choice.shot)
     p.selected = next
     if (!next) {
@@ -309,9 +348,9 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
           p.selected = choice.shot && playbackShot(choice.shot)
         }
       }
-      p.core = draw
       if (p.selected && p.tail === 'wait') p.selected = { ...p.selected, pendingTail: pendingAt(p.selected, piece, offset) }
     }
+    p.core = draw
     if (draw && !p.selected) p.reason = choice?.reason ?? 'repeated frame holds'
     if (requested(p)) {
       const failed = p.failedRecheck
@@ -555,29 +594,27 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         const reserve = plan.piece ? clock.joined === join : large && (clock.joined === join || (!current.join && clock.time <= plan.start))
         if (early && (!reserve || clock.recovering ||
           (current.prepared?.length ?? 0) >= cycle || slot.from > target + 2 / 24 * Math.min(1, clock.rate))) break
-        if (slot && (pictureRate === 120 || pictureRate === 40) && (current.reduceAt === k || onDrawing(k, shot.step))) {
+        if (slot && (pictureRate === 120 || pictureRate === 40) &&
+          (current.reduceAt === undefined ? onDrawing(k, shot.step) : k >= current.reduceAt)) {
           const now = performance.now()
           const lead = slot.from - clock.time - (now - clockAt) / 1000 * clock.rate
-          if (current.reduceAt === k || fallsBehind(current, lead, queue)) {
-            const [p, q] = shot.step ?? STEP
-            const next = Math.floor((k - 1) * p / (p + 1)) + 1
+          if (current.reduceAt !== undefined || fallsBehind(current, lead, queue)) {
+            const { slot: slower, afterCopy, next } = slowerSlot(s, shot, k, slot.from)
             // A hold clips the preceding picture to its own slot. Use one more
             // checked pose if the slower grid leaves a gap and a full retry fits.
-            const held = shot.sourceHolds
-            const afterCopy = !!held?.has(k - shot.first - 1)
-            const slower = intervalOf(s, next, [p + 1, q])
-            if (current.reduceAt === undefined && k + 1 < until && clock.joined === join && lead >= 0.08 * clock.rate &&
-              slower && (afterCopy ? slower.from > slot.from : held?.has(k - shot.first) && slower.at > slot.from)) {
-              current.reduceAt = k + 1
-            } else {
+            if (current.reduceAt === undefined) {
+              const extra = k + 1 < until && clock.joined === join && lead >= 0.08 * clock.rate &&
+                slower && (afterCopy ? slower.from > slot.from : shot.sourceHolds?.has(k - shot.first) && slower.at > slot.from)
+              current.reduceAt = reductionAt(s, plan, shot, mode, extra ? k + 1 : k)
+            }
+            if (k >= current.reduceAt) {
               s.slowUntil[pictureRate] = now + SLOW
               choose(s, pictureRate)
               // The oldest texture may already have been reused. Continue just after
               // the last submitted pose, preserving its verified overlap.
               if (plan.selected) {
                 current.source.resume(plan.selected, true)
-                // A held drawing at 40 can cover the entire first slot at 30.
-                current.k = afterCopy && slower && slower.to <= slot.from ? next + 1 : next
+                current.k = next
                 current.resumed = { k: current.k, end: slot.from, afterCopy }
               }
               return

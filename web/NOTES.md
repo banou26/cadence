@@ -15986,3 +15986,15 @@ reversal on either grid. Preserve the completed checks across the
 slowdown and map the hold by its absolute movie time. Tests cover
 both starting phases, both slower rates, a missing or unexpected
 pair and an unexpected pair coincident with the graphic hold.
+
+## Crossing a hold on the slower grid, 30 December 2026
+
+On b6ae5e33 the 120 to 60 and 40 to 30 slowdowns could step a
+camera back by four and two pixels respectively. The test moves
+15 px every third drawing and gives the renderer 160, 140 and
+120 ms of lead. Only the 60 check holds the change at drawing
+39. Compare the poses on the two grids and continue the faster
+one until the first safe handover. A copy there also has to start
+by the end of the last fast slot. The first version that corrected
+the direction still left a gap of 1/120 s. Keep now checks the
+same half-pixel bound beside mandatory holds at a disputed join.

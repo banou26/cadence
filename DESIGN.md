@@ -2915,7 +2915,8 @@ A 60 check can supply 60 for a request of 120 or 30 for a request of 40.
 After choosing a coarser grid, check the specific retained readings
 again. Keep every existing hold at a retained instant, including the
 holds of a join. These required holds are distinct from missing readings.
-Keep mode honors them and still refuses an unverified pair. First decide
+Keep mode honors them, checks the steps beside them and still refuses
+an unverified pair. First decide
 whether each section can play at its displayed rate. Only two eligible
 sections can disagree. Then apply the holds to both sections on their
 own grids and recheck the outgoing selection before releasing its last
@@ -2929,7 +2930,10 @@ slowdowns independently. Continue after the last pose already drawn.
 If a held copy would leave a gap and 80 ms of playback remain in hand,
 allow one more checked picture before switching. Never move across a
 source copy. Skip a slower slot already covered by that copy and wait
-for the copy's own ending. After the minute, restore an untouched
+for the copy's own ending. Preview the slower grid's holds. Where the
+change from the last fast pose to the first slower pose would step
+back by over half a pixel, or a slower copy would leave a gap, keep
+the checked fast grid until a safe transition. After the minute, restore an untouched
 shot's higher rate only on a grid that supports it.
 
 Only an output of the opening drawing that reaches the page by the cut can start a pan directly.

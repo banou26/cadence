@@ -10,6 +10,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test'
 import { setImmediate as nextTurn } from 'node:timers/promises'
 import { outputsIn } from '../../src/record/index.ts'
 import { checkedAt, instantsOf, stepAt, timeOf, type PictureRate } from '../../src/record/timeline.ts'
+import { curveOf, matrixOf, sample, type Track } from '../../src/record/track.ts'
 import { NoAdapter } from '../../src/device.ts'
 import { attachCadence } from '../../src/stream/index.ts'
 import { matchVideo } from '../../src/stream/colour.ts'
@@ -18,7 +19,7 @@ import { session } from '../../src/stream/run.ts'
 import { UnverifiedPictures } from '../../src/stream/unverified.ts'
 import { outputSpan, pieceAt } from '../../src/stream/pieces.ts'
 import { selectShot, type PlaybackShot } from '../../src/stream/selection.ts'
-import { displayInterval, feedOf, frameOffset, MAX_BYTES } from '../../src/stream/window.ts'
+import { displayInterval, feedOf, frameOffset, intervalOf, MAX_BYTES } from '../../src/stream/window.ts'
 
 const mock = vi.hoisted(() => ({
   codec: 'avc1.640028',
@@ -342,6 +343,53 @@ it.for([
   expect(following.holdEnd).toBe(copy.to)
   expect(following.at).toBeGreaterThanOrEqual(copy.to)
   expect(following.to).toBeGreaterThan(copy.to)
+})
+
+it.for([120, 40] as const)('never steps back into a hold added by slowing down from %i', async (rate) => {
+  const count = 96, step = stepAt(120), trigger = 39 * rate / 24
+  const track: Track = { frames: count, support: 1, size: [1080, 1920], model: 'translation',
+    matrices: Float64Array.from(Array.from({ length: count }, (_, n) => [1, 0, 15 * Math.floor((n + 2) / 3), 0, 1, 0, 0, 0, 1]).flat()) }
+  const curve = curveOf(track)
+  const span = outputsIn(0, count - 1, Infinity, step)
+  const outputs = instantsOf(0, span.first, span.outputs, step).map((t): Reading => [Number.isInteger(t) ? 0 : [0, 0.3, 0, 0, 0, 0, 0]])
+  const checked: Shot = { frames: [0, count - 1], ...span, step, verdict: 'moved', moved: {
+    tracks: [track], lead: 0, tau: 0.02, held: [],
+    readings: { tau: 5, outputs, changes: [[38, 100, 0], [39, 100, 20]], changes60: [[38, 100, 20], [39, 100, 20]] },
+  } }
+  mock.open.mockImplementationOnce(async (_g: unknown, _s: Window, hooks: { decision: (d: Decision) => void }) => ({
+    destroy: mock.release, pause: mock.pause, lead: mock.lead,
+    scan: async (g: Group) => {
+      if (!g.first) hooks.decision({ first: 0, last: count - 1, checked, shot: checked, reason: 'moved' })
+    },
+  }))
+  vi.stubGlobal('performance', { now: () => 0 })
+  const r = setup(undefined, undefined, rate)
+  const tick = (time: number) => r.handle({ ...clock(1, time), joined: 0, bufferMs: 300 })
+  mock.resume.mockImplementation((shot: PlaybackShot) => { painting!.shot = shot; return 0 })
+  mock.draw.mockImplementation(async (k: number) => {
+    const { shot, s } = painting!
+    const slot = painted(k)
+    if (!slot) return
+    if (shot.step![0] === stepAt(rate)[0] && (k + 1) % 5 === 0 && k + 1 >= trigger - 10 && k < trigger) {
+      // Successive whole drawings have 160, 140 and 120 ms left to display.
+      tick(intervalOf(s, k + 1, shot.step)!.from - (120 + 4 * (trigger - k - 1)) / 1000)
+    }
+    const t = timeOf(k, shot.step)
+    const x = (slot.sourceOnly ? matrixOf(track, slot.frame) : sample(track, t, curve))[2]!
+    return { ...slot, image: { k, x, close: vi.fn() } }
+  })
+  tick(rate === 120 ? 1.33 : 1.15)
+  r.handle(fragment(0, 120))
+  await nextTurn()
+  for (let i = 0; i < 16; i++) { tick(1.53 + i / 48); await nextTurn() }
+  const sent = r.frames()
+  const change = sent.findIndex((f) => f.pictureRate !== rate)
+  expect(change).toBeGreaterThan(0)
+  expect(sent[change]?.pictureRate).toBe(rate === 120 ? 60 : 30)
+  const x = sent.map((f) => (f.image as unknown as { x: number }).x)
+  expect(Math.min(...x.slice(1).map((v, i) => v - x[i]!))).toBeGreaterThanOrEqual(-0.5)
+  expect(sent[change]!.from).toBeLessThanOrEqual(sent[change - 1]!.to)
+  expect(r.sent.filter((f) => f.type === 'original')).toEqual([])
 })
 
 it('gives the rest of a pan to the original where all of the fewer pictures are held', async () => {
@@ -1602,14 +1650,14 @@ const disputedSelection = async (rate: 30 | 60, indices: number[], delay = false
   return { ...r, ready, last, tick }
 }
 
-it.for([{ start: 4.61, agree: false }, { start: 4.65, agree: false }, { start: 4.65, agree: true }])(
-  'reserves a preceding pose that would reverse into a late join at $start seconds, agreement $agree', async ({ start, agree }) => {
+it.for([{ start: 4.61, agree: false }, { start: 4.65, agree: false }, { start: 4.65, agree: true }, { start: 4.61, agree: false, mode: 'keep' as const }])(
+  'reserves a preceding pose that would reverse into a late join at $start seconds, agreement $agree, mode $mode', async ({ start, agree, mode }) => {
   mock.resume.mockImplementation((shot: PlaybackShot) => { painting!.shot = shot })
   mock.draw.mockImplementation(async (k: number) => {
     const slot = painted(k)
     return slot && { ...slot, image: { k, close: vi.fn() } }
   })
-  const r = await disputedSelection(60, [], true, { stepped: true, start, agree })
+  const r = await disputedSelection(60, [], true, { stepped: true, start, agree, mode })
   await vi.waitFor(() => expect(mock.draw).toHaveBeenCalledWith(295, 'bt709', expect.any(String)))
   expect(mock.draw.mock.calls.some(([k]) => k >= 296)).toBe(false)
   r.ready.resolve()

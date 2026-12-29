@@ -257,6 +257,8 @@ onBoth('the pinned kernels\' words', (power) => {
         expect(r.stages[`rowsForward ${w}`]).toMatchObject({ words: 3 * (w + 4), apart: 0 })
         expect(r.stages[`rowsInverse ${w}`]).toMatchObject({ words: 3 * w, apart: 0 })
       }
+      expect(r.stages['sparse peaks']).toMatchObject({ words: 22, apart: 0 })
+      expect(r.stages['dense peaks']).toMatchObject({ words: 22, apart: 0 })
       expect(r.stages.across).toMatchObject({ words: 2 * 256 * 256, apart: 0 })
       expect(r.stages.reversal).toMatchObject({ words: 32 * 256 * 4, apart: 0 })
       expect(r.stages.scaleColumns).toMatchObject({ words: 2 * 270 * 18 * 2, apart: 0 })

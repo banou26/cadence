@@ -15162,3 +15162,36 @@ in 21 pairs and the comparison of solved tracks 87.10% less. Across
 instructions fell 11.05% but thread time was within control variation
 and elapsed time increased. These isolated savings do not predict a
 particular change in playback.
+
+## Keep only possible peaks in a reversal, 29 December 2026
+
+The first inverse gives 16 correlation values to each lane. One bit
+says whether any of its values reach the inclusive threshold. The
+mask is always overwritten in slots 64 to 127 of the same temporary
+table. A local maximum needs two vectors per row for its five columns,
+including wraparound. Select the marked samples before comparing.
+Only the top three reaching the threshold affect the decision. Preserve
+the strongest at the origin for the denominator and the first qualifying
+peak away from the origin for the direction.
+
+A CPU comparison covered 196 surfaces and 12845056 positions, including
+full ties. Against full GPU records the sparse and dense live passes
+agreed at the exact threshold and with old values left in every slot.
+On Radeon 890M a complete reversal of 14 tiles saved 10.2% to 21.3%
+on seven synthetic patterns (118 of 119 pairs faster). Injecting 450
+peaks into one tile made the first inverse and peak search 28.6% slower.
+That isolated timing excludes the rest of the reversal check.
+
+With four AVC clips in four pairs each, the sparse reversal saved
+153.35 ms on the Radeon (14 faster) while the whole analysis improved
+in eight. On twelve clips in two pairs each the reversal saved 48.33 ms
+on M6 Chromium 159 (24 faster) and 42.35 ms on WebKit 26.5 (22 faster).
+On the RTX 5090 in Chrome 158 it cost 4.39 ms more (none faster).
+Changing the number of groups alone gave up much of the Radeon gain.
+
+The RTX ran all 14 tiles in about 0.05 ms, the M6 in 0.35 ms and the
+Radeon in about 1 ms. With a GPU clock, keep dense peaks when the
+upper median for a full tile row is at most 0.132 ms. In a new run
+on the RTX, the median extra cost fell to 1.15 ms, with highly variable
+system load. On the M6 the reversal saved a median 46.79 ms in eight
+pairs, all faster. The choice only affects peak selection work.

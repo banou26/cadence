@@ -1431,6 +1431,18 @@ zero to both counts regardless of the next drawing. Live checks can omit its sec
 correlation. Every pass still reports coverage, including the merge that proves
 the omission. A diagnostic read of the tile records runs the full comparison.
 
+During the first live inverse, a lane whose 16 scores are all below
+the positive peak threshold can neither supply a peak nor disqualify
+one that reaches it. Store a 64-bit activity mask per four rows. Ignore
+unwritten scores, including in circular neighbourhoods. Eight groups
+per tile check the active lanes. Retain the height and index of every
+qualifying winner, including a tie at the origin. Lower entries can
+use a height of -1 and index zero. Diagnostic records still keep all
+three original peaks. If a complete row of 14 tiles typically takes
+at most two GPU clock steps, keep the dense peak pass for live checks
+as well. Both live paths still omit untextured tiles and unneeded
+second correlations.
+
 After the peak merge, the second live inverse needs only a maximum
 over the tile and three circular 3 by 3 neighbourhoods. Save the
 maximum of each lane's 16 values and the three rows around each

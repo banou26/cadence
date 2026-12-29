@@ -228,6 +228,7 @@ const fftWords = async (g: Gpu, plant?: Plant) => {
     await scaleColumnWords(device, out, code)
     await reversalWords(device, out, code, plant)
     await acrossWords(device, out, code, plant)
+    await sparsePeakWords(device, out, code, plant)
     return result(g, 'fft', out, { odd: await oddAgainstCR(g, plant) })
   } finally {
     for (const x of all) x.destroy()
@@ -352,6 +353,66 @@ fn checkAcross(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index
   } finally {
     buffers.forEach((b) => b.destroy())
   }
+}
+
+// Inverse rows of isolated impulses. A live pass must ignore stale values in lanes it did not write.
+// Cover a tie at the origin, a taller peak across the wrap, both sign bits of the lane mask and an empty tile.
+const sparsePeakWords = async (device: GPUDevice, out: Tally, fft: string, plant?: Plant) => {
+  const code = fft + '\n' + text('drag.wgsl', plant)
+  const make = (entry: string) => pipeline(device, `kernel words ${entry}`, code, { N: TILE, GROUP }, entry)
+  const inverse = await make('dragInverse'), tops = await make('dragTops'), merge = await make('dragMerge')
+  const tiles = 4, pairs = TILE / 4 + 1, tw = twiddles(TILE)
+  const spectrum = new Float32Array(tiles * pairs * TILE * 4)
+  const pulse = (tile: number, x: number, y: number, height: number) => {
+    for (let b = 0; b <= TILE / 2; b++) {
+      const pair = b >> 1, t = 2 * (b * x % TILE)
+      const slot = pair === pairs - 1 ? (pairs - 1) * TILE + y : ((pair >> 1) * TILE + y) * 2 + (pair & 1)
+      const at = 4 * (tile * pairs * TILE + slot) + 2 * (b & 1)
+      spectrum[at] = height * TILE * tw[t]!
+      spectrum[at + 1] = height * TILE * tw[t + 1]!
+    }
+  }
+  for (const y of [0, 4, 128, 255]) pulse(0, 0, y, 0.25)
+  pulse(1, 0, 0, 0.25)
+  pulse(1, 255, 255, 0.5)
+  pulse(1, 31, 127, 0.2)
+  pulse(1, 63, 128, 0.15)
+  for (const y of [0, 2, 252]) pulse(2, 0, y, 0.125)
+  const collect = async (mode: 0 | 1 | 2) => {
+    const params = new Uint32Array(16)
+    params.set([1, tiles])
+    new Float32Array(params.buffer)[8] = 0.125
+    params[10] = mode
+    const b: GPUBuffer[] = []
+    b[0] = uniform(device, batchData(TILE, TILE, W, false))
+    b[3] = storage(device, tw)
+    b[12] = uniform(device, params)
+    b[14] = storage(device, spectrum)
+    b[15] = storage(device, new Float32Array(tiles * TILE * TILE).fill(2))
+    b[16] = storage(device, new Uint32Array(tiles * TILE * 6).fill(0xffffffff))
+    b[17] = storage(device, (tiles + 1) * RECORD * 4)
+    b[18] = storage(device, CALL_WORDS * 4)
+    try {
+      const peak = b.map((buffer, i) => i === 12 || i >= 15 ? buffer : undefined)
+      const final = peak.slice()
+      final[15] = undefined
+      run(device, [[inverse, b, TILE / 4, tiles], [tops, peak, 8, mode === 1 ? 1 : 8, tiles], [merge, final, tiles]])
+      const data = await readAll(device, b[17], (tiles + 1) * RECORD * 4)
+      const u = new Uint32Array(data), f = new Float32Array(data)
+      const kept: number[] = []
+      for (let j = 0; j < tiles; j++) {
+        const at = (j + 1) * RECORD
+        kept.push(u[at + R.count]!)
+        for (let q = 0; q < 3; q++) if (f[at + q]! >= 0.125) kept.push(u[at + q]!, u[at + R.index + q]!)
+      }
+      const coverage = new Uint32Array(await readAll(device, b[18], CALL_WORDS * 4))
+      if (kept.length !== 22 || !coverage.slice(3, 6).every((v) => v === tiles)) throw new Error('incomplete reversal peaks')
+      return Uint32Array.from(kept)
+    } finally { b.forEach((v) => v.destroy()) }
+  }
+  const expected = await collect(0)
+  compare(out, 'sparse peaks', (await collect(1)).buffer, expected)
+  compare(out, 'dense peaks', (await collect(2)).buffer, expected)
 }
 
 // Exercise all five rows per lane, including the partial fifth, with two maps and a shared first spectrum.

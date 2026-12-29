@@ -15,7 +15,8 @@
 //                          them that tell its motion (into `blocks`, free once the tops are merged)
 //   dragDecide             the most of `across`, each peak's `there` (its circular 3 x 3), `textured`, judged, dragged
 // In readings-only mode omit both correlations for a tile without enough texture,
-// or the second alone if the first found no peak that can be judged. Each pass confirms every tile.
+// or the second alone if the first found no peak that can be judged. Only peaks reaching the threshold
+// need full neighbourhood checks in live mode. Each pass confirms every tile.
 // Each pass counts its workgroups into the call's words (drag.ts CALL_PASSES) so that the host refuses a call any pass
 // of which did not run whole; dragDecide adds the call's dragged and judged peaks.
 //
@@ -51,6 +52,7 @@ const SPANS: u32 = 16u;
 // t0: the piece's first tile; count: its tiles; mapA, mapB, mapC: the ring slots (offsets in floats) of the outputs
 // before, here and after; rec: the call's first record word; at: the call's first word in the results; thr2: 2 tau as
 // float32; peak: float32(PEAK); textured: float32(TEXTURED)
+// skipEmpty: zero for diagnostics, one for sparse live peaks, two for dense live peaks.
 // bandX, bandY: highest source frequencies in bins, zero without a second reading. noise: what is added to the strength
 // of a frequency before it is divided out (1e-9, as the reference has it: all count alike). unit: the pixels of its
 // tile that tell a motion for which it counts once (0, as the reference has it: each motion counts once).
@@ -143,12 +145,16 @@ fn rowsOf(map0: u32, s0: u32, y0: u32, map1: u32, s1: u32, y1: u32, j: u32, li: 
 const NO_PEAK: u32 = 0xffffffffu;
 var<workgroup> marker: u32;
 
-fn omit(j: u32, li: u32, x: u32, counter: u32) -> bool {
-  if (drag.skipEmpty == 0u) { return false; }
+fn stageOf(j: u32, li: u32, x: u32, counter: u32) -> u32 {
+  if (drag.skipEmpty == 0u) { return 0u; }
   if (li == 0u) { marker = rec[drag.rec + (drag.t0 + j) * RECW + 20u]; }
-  let empty = workgroupUniformLoad(&marker) == NO_PEAK;
-  if (empty && li == 0u && x == 0u) { atomicAdd(&dres[drag.at + counter], 1u); }
-  return empty;
+  let stage = workgroupUniformLoad(&marker);
+  if (stage == NO_PEAK && li == 0u && x == 0u) { atomicAdd(&dres[drag.at + counter], 1u); }
+  return stage;
+}
+
+fn omit(j: u32, li: u32, x: u32, counter: u32) -> bool {
+  return stageOf(j, li, x, counter) == NO_PEAK;
 }
 
 // The count divided by the tile area is exact in float32.
@@ -354,20 +360,45 @@ fn saveAcross(j: u32, y: u32, li: u32, values: mat4x4f) {
   }
 }
 
+// Each of 64 lanes owns 16 points. Keep a bit if any could contribute a peak.
+var<workgroup> activeLanes: array<atomic<u32>, 2>;
+
+// Slots 0 to 63 hold the winners. Keep the flags separate while other groups still read neighbouring rows.
+fn laneMaskAt(j: u32, group: u32) -> u32 {
+  return (j * TS + 64u + group) * NPEAKS;
+}
+
+fn recordLanes(j: u32, group: u32, li: u32, possible: bool) {
+  if (possible) { atomicOr(&activeLanes[li / 32u], 1u << (li % 32u)); }
+  workgroupBarrier();
+  if (li == 0u) {
+    blocks[laneMaskAt(j, group)] = vec2u(atomicLoad(&activeLanes[0]), atomicLoad(&activeLanes[1]));
+  }
+}
+
 @compute @workgroup_size(64)
-fn dragInverse(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
-  if (omit(wg.y, li, wg.x, W_INVERSE)) { return; }
+fn dragInverse(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32,
+               @builtin(num_workgroups) groups: vec3u) {
+  if (drag.skipEmpty != 0u && groups.x != TS / 4u) { return; }
+  let stage = stageOf(wg.y, li, wg.x, W_INVERSE);
+  if (stage == NO_PEAK) { return; }
   let y = 2u * wg.x;
   let j = wg.y;
   let values = inverseRows(0u, j, y, li);
-  if (drag.skipEmpty != 0u && marker == 1u) {
+  if (stage == 1u) {
     saveAcross(j, y, li, values);
   } else {
     let rows = j * TS + fourRows(y);
-    for (var k = 0u; k < 4u; k++) {
-      let i = li + k * LANES;
-      for (var e = 0u; e < 4u; e++) { surf[rows[e] * TS + i] = scaled(values[k][e]); }
+    // The positive scale preserves order. An inactive lane need not overwrite its 16 old samples.
+    let maximum = max(max(values[0], values[1]), max(values[2], values[3]));
+    let possible = scaled(max(max(maximum.x, maximum.y), max(maximum.z, maximum.w))) >= drag.peak;
+    if (drag.skipEmpty != 1u || possible) {
+      for (var k = 0u; k < 4u; k++) {
+        let i = li + k * LANES;
+        for (var e = 0u; e < 4u; e++) { surf[rows[e] * TS + i] = scaled(values[k][e]); }
+      }
     }
+    if (drag.skipEmpty == 1u) { recordLanes(j, wg.x, li, possible); }
   }
   if (drag.bandX != 0u) { bandRows(j, y, li); }
   if (li == 0u && y == 0u) { atomicAdd(&dres[drag.at + W_INVERSE], 1u); }
@@ -387,9 +418,9 @@ fn above(a: vec2u, b: vec2u) -> bool {
 }
 
 // Both triples are sorted. Each winner exposes the next member of its own triple.
-fn gather(li: u32, lanes: u32) {
+fn gather(li: u32, lanes: u32, keep: u32) {
   let a = li * NPEAKS;
-  for (var s = lanes / 2u; s > 0u; s = s / 2u) {
+  for (var s = lanes / 2u; s >= keep; s = s / 2u) {
     if (li < s) {
       let b = (li + s) * NPEAKS;
       let a0 = picks[a];
@@ -414,12 +445,81 @@ fn gather(li: u32, lanes: u32) {
   }
 }
 
-// one 32 x 32 block of tile j's surface a workgroup (8 x 8 blocks a tile), four points of a row a lane: its tops' NPEAKS
-// best into `blocks`
+// k addresses four consecutive columns. Their inverse lanes are 4k .. 4k + 3 modulo 64.
+fn adjacent(j: u32, y: u32, k: u32) -> vec4f {
+  let group = (y % STEP) / 2u;
+  let mask = blocks[laneMaskAt(j, group)][(k / 8u) % 2u] >> (4u * (k % 8u));
+  return select(vec4f(-1.0), fours[(j * TS + y) * LANES + k], (vec4u(mask) & vec4u(1u, 2u, 4u, 8u)) != vec4u(0u));
+}
+
+// Five consecutive samples always fit two adjacent aligned vectors.
+fn localMaximum(j: u32, x: u32, y: u32, value: f32) -> bool {
+  let start = (x + TS - 2u) % TS;
+  let k = start / 4u;
+  var a = vec4f(-1.0);
+  var b = a;
+  for (var dy = 0u; dy < 5u; dy++) {
+    let row = (y + dy + TS - 2u) % TS;
+    a = max(a, adjacent(j, row, k));
+    b = max(b, adjacent(j, row, (k + 1u) % LANES));
+  }
+  let r = start % 4u;
+  let high = select(b, a, vec4u(0u, 1u, 2u, 3u) >= vec4u(r));
+  return all(high <= vec4f(value)) && b[r] <= value;
+}
+
+// Eight groups per tile, each handling eight inverse groups. The 32 lanes assigned to an
+// inverse group inspect two bits each. A score below the threshold cannot suppress any eligible peak.
+fn sparseTops(j: u32, index: u32, lane: u32) {
+  let group = index * 8u + lane % 8u;
+  let flagged = blocks[laneMaskAt(j, group)];
+  let rows = fourRows(2u * group);
+  let sb = j * TS * TS;
+  let empty = vec2u(bitcast<u32>(-1.0f), 0u);
+  var best = array<vec2u, 3>(empty, empty, empty);
+  let first = 2u * (lane / 8u);
+  let word = first / 32u;
+  let shift = first % 32u;
+  var bits = flagged[word] & (3u << shift);
+  while (bits != 0u) {
+    let li = 32u * word + countTrailingZeros(bits);
+    bits &= bits - 1u;
+    for (var k = 0u; k < 4u; k++) {
+      let x = li + k * LANES;
+      for (var e = 0u; e < 4u; e++) {
+        let y = rows[e];
+        let i = y * TS + x;
+        let h = fours[(sb + i) / 4u][x % 4u];
+        let v = vec2u(bitcast<u32>(h), i);
+        if (h >= drag.peak && above(v, best[2]) && localMaximum(j, x, y, h)) {
+          best[2] = v;
+          if (above(best[2], best[1])) { best = array<vec2u, 3>(best[0], best[2], best[1]); }
+          if (above(best[1], best[0])) { best = array<vec2u, 3>(best[1], best[0], best[2]); }
+        }
+      }
+    }
+  }
+  for (var r = 0u; r < NPEAKS; r++) { picks[lane * NPEAKS + r] = best[r]; }
+  workgroupBarrier();
+  gather(lane, 256u, 8u);
+  if (lane < 8u) {
+    let out = (j * TS + group) * NPEAKS;
+    for (var r = 0u; r < NPEAKS; r++) { blocks[out + r] = picks[lane * NPEAKS + r]; }
+  }
+}
+
+// Diagnostics still check all 8 by 8 blocks, four adjacent points of a row per lane.
 @compute @workgroup_size(8, 32)
-fn dragTops(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_id) lid: vec3u, @builtin(local_invocation_index) li: u32) {
+fn dragTops(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_id) lid: vec3u,
+            @builtin(local_invocation_index) li: u32, @builtin(num_workgroups) groups: vec3u) {
+  if (drag.skipEmpty != 0u && (groups.x != 8u || groups.y != select(8u, 1u, drag.skipEmpty == 1u))) { return; }
   if (omit(wg.z, li, wg.x | wg.y, W_TOPS)) { return; }
   let j = wg.z;
+  if (drag.skipEmpty == 1u) {
+    sparseTops(j, wg.x, li);
+    if (li == 0u && wg.x == 0u) { atomicAdd(&dres[drag.at + W_TOPS], 1u); }
+    return;
+  }
   let bx = wg.x * 8u;
   let by = wg.y * 32u;
   for (var k = li; k < 360u; k += 256u) {
@@ -450,7 +550,7 @@ fn dragTops(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_id) lid:
   }
   for (var r = 0u; r < NPEAKS; r++) { picks[li * NPEAKS + r] = best[r]; }
   workgroupBarrier();
-  gather(li, 256u);
+  gather(li, 256u, 1u);
   if (li == 0u) {
     let at = (j * 256u + wg.y * 8u + wg.x) * NPEAKS;
     for (var r = 0u; r < NPEAKS; r++) { blocks[at + r] = picks[r]; }
@@ -467,7 +567,7 @@ fn dragMerge(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) 
     picks[li * NPEAKS + r] = blocks[(j * 256u + li) * NPEAKS + r];
   }
   workgroupBarrier();
-  gather(li, 64u);
+  gather(li, 64u, 1u);
   if (li == 0u) {
     let at = drag.rec + (drag.t0 + j) * RECW;
     var possible = false;

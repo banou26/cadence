@@ -264,9 +264,10 @@ const job = (n: number, k?: number) => {
 }
 const card = async (costs: Costs = fast(), readingsOnly = false, sourceSize?: Size) => {
   const passes: string[] = []
-  const inverse: number[] = []
+  const inverse: number[] = [], peaks: number[] = []
   const r = recorder({ timestamps: true, rate: (label, groups) => {
     if (label === 'drag dragInverse') inverse.push(groups)
+    if (label === 'drag dragTops') peaks.push(groups)
     if (label.startsWith('drag ')) passes.push(label)
     return 1
   } })
@@ -282,7 +283,7 @@ const card = async (costs: Costs = fast(), readingsOnly = false, sourceSize?: Si
   const before = buffers.length
   const c = await gateOn(r.g, e, { costs, readingsOnly, sourceSize })
   const words = new Uint32Array(buffers.slice(before).find((b) => b.size === RESULTS * 4)!.getMappedRange())
-  return { ...r, e, c, words, passes, inverse }
+  return { ...r, e, c, words, passes, inverse, peaks }
 }
 /** each output's passes covered (its frame's on `fresh`) and its detail; each call's passes whole with `pair` */
 const fill = (words: Uint32Array, fresh: boolean[], calls = 0, pair: [number, number] = [0, 0]) => {
@@ -310,12 +311,13 @@ describe('the card\'s calls on a made-up device', () => {
   })
 
   it('runs each pair of column transforms and their inverse without an intermediate dispatch', async () => {
-    const { c, words, passes, inverse } = await card()
+    const { c, words, passes, inverse, peaks } = await card()
     fill(words, [true, false, false, true], 1)
     await c.batch(FOUR())
     const piece = ['dragRowsAB', 'dragWithin', 'dragInverse', 'dragTops', 'dragMerge',
       'dragRowsC', 'dragAcross', 'dragInverse', 'dragSpan', 'dragDecide']
     expect(inverse).toEqual(Array(2 * TILES / GROUP).fill(GROUP * TILE / 4))
+    expect(peaks).toEqual(Array(TILES / GROUP).fill(GROUP * 64))
     expect(passes).toEqual(Array.from({ length: TILES / GROUP }, () => piece.map((name) => `drag ${name}`)).flat())
   })
 
@@ -347,8 +349,14 @@ describe('the card\'s calls on a made-up device', () => {
     await expect(c.batch([job(5, 2)])).rejects.toThrow('output 2\'s dragged motions need output 0\'s detail, which is not on the card')
   })
 
-  it.for([undefined, { width: 720, height: 480 }])('checks texture before both correlations and source frequencies only on the second at %j', async (size) => {
-    const { c, words, device, passes, inverse } = await card(fast(), true, size)
+  it.for([
+    [undefined, GROUP, 0.6, 1], [{ width: 720, height: 480 }, GROUP, 0.6, 1],
+    [undefined, GROUP, STEP * 2, 2], [{ width: 720, height: 480 }, GROUP, STEP, 2],
+    [undefined, GROUP, 2 * STEP + 0.001, 1], [undefined, GROUP - 1, STEP, 1],
+  ] as const)('keeps texture and source frequencies in the right pass for both peak searches, %j', async ([size, rows, ms, mode]) => {
+    const costs = fast()
+    costs.drag = { rows, ms: 0.8, seen: [ms, 0.8, ms] }
+    const { c, words, device, passes, inverse, peaks } = await card(costs, true, size)
     const entries: Uint32Array[] = []
     const write = device.queue.writeBuffer
     device.queue.writeBuffer = ((b: GPUBuffer, at: number, data: BufferSource, o?: number, size?: number) => {
@@ -367,11 +375,12 @@ describe('the card\'s calls on a made-up device', () => {
     const steps = size ? 2 : 1
     expect(phases).toHaveLength(steps * TILES / GROUP)
     expect(inverse).toEqual(Array(2 * TILES / GROUP).fill(GROUP * TILE / 4))
+    expect(peaks).toEqual(Array(TILES / GROUP).fill(GROUP * (mode === 1 ? 8 : 64)))
     expect(passes.filter((p) => p === 'drag dragTexture' || p === 'drag dragRowsAB')).toEqual(
       Array.from({ length: TILES / GROUP }, () => ['drag dragTexture', 'drag dragRowsAB']).flat())
     for (let k = 0; k < phases.length; k += steps) {
       const first = phases[k]!, second = phases[k + steps - 1]!
-      expect([first[0], first[1], first[10], second[10]]).toEqual([k / steps * GROUP, GROUP, 1, 1])
+      expect([first[0], first[1], first[10], second[10]]).toEqual([k / steps * GROUP, GROUP, mode, mode])
       expect(first.subarray(0, 10)).toEqual(second.subarray(0, 10))
       expect([...first.subarray(11)]).toEqual([0, 0, 0])
       expect([...second.subarray(11, 13)]).toEqual(size ? [48, 56] : [0, 0])

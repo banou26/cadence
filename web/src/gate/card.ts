@@ -991,6 +991,10 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
       }
     }
     // (step 7) a piece of a `dragged` call: the chain of its tiles (drag.wgsl), every dispatch on its own bind group
+    // At two clock steps or less for a full tile row, scanning all neighbourhoods
+    // is cheaper than marking the active lanes. A partial row cannot establish that.
+    const lastDrag = costs.drag
+    const dense = query && lastDrag?.rows === GROUP && typicalOf(lastDrag.seen ?? [lastDrag.ms]) <= 2 * STEP
     const dragPass = (pass: GPUComputePassEncoder, u: Unit, p: Piece, entry: () => number) => {
       const b = dragBuffers!, pipes2 = dp!
       const k = candidates[u.output]!.k!
@@ -1033,14 +1037,14 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
       }
       const n = p.rows
       if (opt.readingsOnly) {
-        words[w + 10] = 1
+        words[w + 10] = dense ? 2 : 1
         go('dragTexture', n, 1)
       }
       // the rows' transforms two real rows each (A's with B's, C's two halves, the inverses' two halves), two a workgroup
       go('dragRowsAB', TILE / 2, n)
       go('dragWithin', PAIRS, n)
       go('dragInverse', TILE / 4, n)
-      go('dragTops', 8, 8, n)
+      go('dragTops', 8, opt.readingsOnly && !dense ? 1 : 8, n)
       go('dragMerge', n, 1)
       // Only the cross-drawing correlation needs a source-band check.
       if (frequencies) {

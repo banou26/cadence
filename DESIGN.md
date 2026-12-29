@@ -1153,7 +1153,9 @@ video sample entry. Validate the identity track matrix, pixel aspect and track d
 size separately. The decoder may pad coding blocks. Its visible frame must still have
 exactly the declared sample counts. Pack luma followed by two chroma planes, each
 rounded up independently in both axes. Verify all bytes, including a final partial
-word. The optional SIMD comparison is specific to its byte count. Use the same
+word. For ordinary comparison check lengths first. Divide the byte count
+by four and round down once, then compare that many words and all
+remaining bytes. The optional SIMD comparison is specific to its byte count. Use the same
 picture size for the portable decoder, scan window, background transfers, colour
 samples and every later read. Reject a picture larger than one 128 MiB storage
 binding before allocation. Charge actual bytes to the decoded windows.

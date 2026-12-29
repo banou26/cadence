@@ -410,6 +410,39 @@ describe('the native planes of an 8 bit frame', () => {
     expect(await one({})).toEqual({ sizes: [3110400], verdict: 'frames' })
     expect(await one({ changeV: true })).toEqual({ sizes: [], verdict: 'refused' })
   })
+  it('uses a fixed word count throughout an ordinary comparison', async () => {
+    const width = 65, height = 31
+    const stream: Feed = { ...avc, config: { ...avc.config, codedWidth: width, codedHeight: height } }
+    const reads = new Set<ArrayBufferLike>()
+    world = fresh({ planes: { width, height, copied: (bytes) => { reads.add(bytes.buffer) } } })
+    const reader = frameReader(stream, {}, 'i420')
+    try {
+      using lengths = vi.spyOn(Uint32Array.prototype, 'length', 'get')
+      const result = await reader.range(2, 2, async () => {})
+      expect(result.verdict).toBe('frames')
+      expect(reads.size).toBe(2)
+      expect(lengths.mock.contexts.filter((view) => view instanceof Uint32Array && reads.has(view.buffer)).length).toBeLessThanOrEqual(2)
+    } finally { reader.close() }
+  })
+
+  it.for([4, 5, 6, 7])('rejects changes in every word and trailing byte of an ordinary %i by 3 read', async (width) => {
+    const height = 3, size = width * height + 4 * Math.ceil(width / 2)
+    const stream: Feed = { ...avc, config: { ...avc.config, codedWidth: width, codedHeight: height } }
+    let copy = 0
+    world = fresh({ planes: { width, height, copied: (bytes) => {
+      const position = (copy >> 1) - 1
+      if (copy++ % 2 && position >= 0 && position < size) bytes[position] = bytes[position]! ^ 128
+    } } })
+    const reader = frameReader(stream, { tries: 1 }, 'i420')
+    const seen: number[] = []
+    try {
+      const result = await reader.range(2, 3 + size, async (n) => { seen.push(n) })
+      expect(seen).toEqual([2, 3 + size])
+      expect(result.failed).toEqual(Array.from({ length: size }, (_, i) => i + 3))
+      expect(copy).toBe(2 * (size + 2))
+    } finally { reader.close() }
+  })
+
   it('checks the last partial word of each variable-size frame and honours the actual plane strides', async () => {
     for (const [w, h] of [[854, 478], [641, 479], [480, 640], [1280, 720]] as const) {
       const stream = { ...avc, config: { ...avc.config, codedWidth: w, codedHeight: h } }

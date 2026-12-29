@@ -14954,3 +14954,21 @@ a median 20.69% of thread time in 17 pairs on the Ryzen AI 9 HX 370
 (16 wins). Cycles fell 19.55% and cache misses 80.05% in the same
 work, with 17 wins each. An unchanged control gave -0.69%, 0.42%
 and -5.45% respectively. These numbers cover only record creation.
+
+## Comparing ordinary native reads by word count, 29 December 2026
+
+Read the verification length once before the word loop. Math.floor
+of the byte count divided by four avoids a signed conversion.
+No shift is needed. On the laptop with Node 26, synthetic copies
+into an ordinary WebCodecs reader saved a median 0.279 ms per
+picture at 1080p (27.06%, 96 of 96 pairs) and 1.168 ms at UHD
+(26.08%, 95 of 96). Unchanged controls gave 0.68% and 1.88%.
+The input used one copy or separate copies for each plane.
+The 192 pairs all retired fewer instructions. Cache misses varied.
+
+The initial native probe always makes one ordinary comparison.
+A configured 1080p scan can use the SIMD verifier for every later
+picture. A large stream normally prefers the portable decoder.
+The times above apply to ordinary reads and exclude codec work.
+Every byte change in the odd-size tests was rejected, including
+the tails with one, two and three bytes.

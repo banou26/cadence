@@ -129,12 +129,13 @@ const nativeCopy = (config: VideoDecoderConfig) => {
   return { bytes, copy }
 }
 
-// two reads of a frame, word by word
+// Node 26 used fewer instructions per word with a fixed count than with x.length in the loop.
 const equal = (a: Uint8Array, b: Uint8Array) => {
   if (a.byteLength !== b.byteLength) return false
-  const x = new Uint32Array(a.buffer, a.byteOffset, a.byteLength >> 2), y = new Uint32Array(b.buffer, b.byteOffset, b.byteLength >> 2)
-  for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return false
-  for (let i = x.length * 4; i < a.byteLength; i++) if (a[i] !== b[i]) return false
+  const words = Math.floor(a.byteLength / 4)
+  const x = new Uint32Array(a.buffer, a.byteOffset, words), y = new Uint32Array(b.buffer, b.byteOffset, words)
+  for (let i = 0; i < words; i++) if (x[i] !== y[i]) return false
+  for (let i = words * 4; i < a.byteLength; i++) if (a[i] !== b[i]) return false
   return true
 }
 

@@ -1285,6 +1285,11 @@ zero needs no filtering. The coefficient reader can keep a repeated
 context in a local variable. Store its final state before reading the
 last flag, which can use the same context or be inferred.
 
+A weighted HEVC slice can leave a block's prediction unchanged. Use the unweighted
+filter only when each weight equals its divisor and the combined offset is zero.
+For a single whole-sample reference, copy the visible block directly only when
+the two memory ranges are disjoint. Otherwise keep the original column order.
+
 The portable decoder can drain a closed group immediately, including an open HEVC group with its
 required predecessor. Give the decoder the first requested presentation
 index in the numbering of the submitted packets. Earlier pictures still

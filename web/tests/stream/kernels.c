@@ -102,6 +102,16 @@ int motion(int bits, int is_chroma, int kind, int seed) {
             } while (0)
 #define TO_A a + d0, STRIDE
 #define TO_B b + d0, STRIDE
+            if (kind == UNI_W || kind == BI_W) {
+                const int unit = 1 << denom;
+                for (int t = 0; t < 3; t++) {
+                    const int weight = unit - (t == 1), offset = t == 2;
+                    if (kind == UNI_W) CALL(UniW, _uni_w, src, STRIDE, h, denom, weight, offset, mx, my, w);
+                    else CALL(BiW, _bi_w, src, STRIDE, other, h, denom, unit, weight, 2 * offset, mx, my, w);
+                    if (!same(a, b, sizeof a)) return failed(w, h, mx, my, style, denom, weight, offset);
+                    count++;
+                }
+            }
             if (kind == UNI) CALL(Uni, _uni, src, STRIDE, h, mx, my, w);
             else if (kind == UNI_W) CALL(UniW, _uni_w, src, STRIDE, h, denom, w0, ox, mx, my, w);
             else if (kind == BI) CALL(Bi, _bi, src, STRIDE, other, h, mx, my, w);
@@ -119,6 +129,17 @@ int motion(int bits, int is_chroma, int kind, int seed) {
 #undef TO_A
 #undef TO_B
             if (!same(a, b, sizeof a)) return failed(w, h, mx, my, style, denom, w0, w1);
+            /* The next row can overwrite the preceding row's second vector. */
+            if (kind == UNI_W && !mx && !my && w >= 16 && h == 2) {
+                memcpy(a, source, sizeof a);
+                memcpy(b, source, sizeof b);
+                const int dst = STRIDE + 8 * SIZE(bits), unit = 1 << denom;
+                const Output out = uni_to(a + dst, STRIDE, bits, 0, denom, unit, 0);
+                pixels(&out, a + 2 * STRIDE, STRIDE, w, h, bits, UNI_W);
+                (is_chroma ? vector.put_hevc_epel_uni_w : vector.put_hevc_qpel_uni_w)[i][0][0](
+                    b + dst, STRIDE, b + 2 * STRIDE, STRIDE, h, denom, unit, 0, 0, 0, w);
+                if (!same(a, b, sizeof a)) return failed(w, h, mx, my, bits, denom, unit, dst);
+            }
             count++;
         }
     }

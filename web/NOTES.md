@@ -15365,3 +15365,31 @@ to the scene decision (1.45%, eight faster). Allocations during tracking
 fell by a median 59.33 MiB. All 1216 picture readings for the four clips
 were identical. On a separate dense synthetic alignment some schedules
 were slower. Distinct second pictures cost more dispatches and bindings.
+
+## Identity weights in portable HEVC prediction, 29 December 2026
+
+An HEVC slice can request weighted prediction yet use exactly unit
+weights and zero offset on many blocks. In those cases the unweighted
+filter produces the same samples. At eight and ten bits the filter bias
+is divisible by the denominator times the intermediate sample scale.
+Any sum that saturates before the unweighted shift still clips to the
+same output sample. A whole sample needs only a copy when the two
+blocks are disjoint. With possible overlap keep the original traversal.
+
+The direct checks compared the C and vector predictions at the exact
+weights, one unit away and with nonzero offsets. Separate checks of
+252000 overlapping blocks matched at both depths. Removing the overlap
+condition changed results on both planes at both depths. In 72 paired
+runs with changed packet bytes both decoders returned the same status,
+including the 40 errors, the same 460 copied pictures and the same 288
+clean recovery reads.
+
+In isolated workers on the M6, eight HEVC inputs in four rounds each
+took a median 2.73% less time in Chromium 159 and 3.95% less in WebKit
+26.5, with 30 and 31 of 32 pairs faster. On the three 1080p Main10
+excerpts alone the savings were 2.06% and 2.44%. An AVC control and
+the HEVC inputs gave 4380 full picture comparisons with FFmpeg per
+browser, all equal. A four-clip same-module control on Chromium gave
+0.26% apparent savings. In six 96-picture tests on Ryzen AI 9 HX 370
+the median cycles fell 2.35%, with one Main10 excerpt using 2.11%
+more. These measurements include the reader and exclude GPU analysis.

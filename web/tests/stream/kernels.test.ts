@@ -48,7 +48,7 @@ describe.skipIf(!file)('the code of decoder/ gives the same as the C code', () =
   describe.for([8, 10])('at %i bits', (bits) => {
     it.for(['put', 'uni', 'bi', 'uni_w', 'bi_w'].flatMap((name, kind) => [['luma', name, kind], ['chroma', name, kind]] as const))(
       'moves %s blocks, %s', { timeout: 60_000 }, ([plane, , kind]) => {
-        check((m, seed) => m.motion(bits, plane === 'chroma' ? 1 : 0, kind, seed), plane === 'chroma' ? 7680 : 1536)
+        check((m, seed) => m.motion(bits, plane === 'chroma' ? 1 : 0, kind, seed), (plane === 'chroma' ? 7680 : 1536) * (kind >= 3 ? 4 : 1))
       })
     it('transforms coefficients and adds them', { timeout: 60_000 }, () => check((m, seed) => m.transforms(bits, seed), 6080))
     it('filters edges and adds offsets', { timeout: 60_000 }, () => check((m, seed) => m.loops(bits, seed), 42_304))

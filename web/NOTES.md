@@ -15942,3 +15942,20 @@ each improved. The median reduction was 24.6% CPU time and 28.6%
 instructions in chain lookahead, or 18.4% and 18.7% for the wider host
 replay. In-process interleaving gave 12.6% and 17.6% on the wider replay.
 These numbers exclude device time. The worker grew by 769 bytes.
+
+## Closing a device while reading submission times, 30 December 2026
+
+In Chrome 158 on a Radeon 890M, a backward seek closed the device
+while the motion scout had a 376-byte read and a 16-byte timestamp
+pending. Failure of the first read skipped settlement. The final
+pass's derived timing promise then rejected without an observer.
+Alpha.26 and alpha.27 have the same submission code.
+
+On a fresh device close immediately after queuing that pair of
+reads, including the two-pass and three-pass variants. Against
+alpha.27, skipped and delayed collection reported 12 unhandled
+errors in six cases. Observing every queued result reduced this
+to zero. Late settlement still reported AbortError. Normal runs
+returned all 376 bytes and all timing keys. The tests also exercise
+a failed queue wait without timestamps and a failing timing read
+while the ordinary result succeeds.

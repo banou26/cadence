@@ -15,6 +15,13 @@ type Series = [name: string, jobs: Weighted[], way?: Way]
 export type Tally = { submits: Promise<Timed>[], gpu: Promise<{ name: string, ms: number, jobs: number, span?: number } | undefined>[], awaited: number, waits: number }
 export const tally = (): Tally => ({ submits: [], gpu: [], awaited: 0, waits: 0 })
 
+// A failed read can end the shot before settle. Observe every deferred result
+// immediately, keeping the original promise so a later await still reports the failure.
+const observed = <T>(result: Promise<T>) => {
+  void result.catch(() => {})
+  return result
+}
+
 /** Submits on one device, cut by `pace`: a group of jobs of one kind goes out in submits of the size the pace gives, in
  * units of weight (a job alone if it weighs more), each one compute pass with its own timestamps where the device has
  * them: the pace is told the pass's time on the GPU, not the page's. A submit with jobs of the group after it is awaited
@@ -24,7 +31,8 @@ export const tally = (): Tally => ({ submits: [], gpu: [], awaited: 0, waits: 0 
  * card's ms for one unit of all its work. A live fit can put several timed passes in one submit. */
 export const submitter = (g: Gpu, pace: Pace, before?: BeforeSubmit) => {
   const { device } = g
-  const submit = clocked(device)
+  const clock = clocked(device)
+  const submit = (buffers: GPUCommandBuffer[]) => observed(clock(buffers))
   const stamp = g.timestamps ? stamps(device) : undefined
   // Most seed passes are the last job of their group. Without a bound across groups a long run of
   // them can already be on the card by the time the display asks for its next picture.
@@ -58,7 +66,7 @@ export const submitter = (g: Gpu, pace: Pace, before?: BeforeSubmit) => {
       slot?.encode(encoder)
       first += count
       left -= weight
-      const wall = submit([encoder.finish()])
+      const wall = clock([encoder.finish()])
       const values = slot?.read()
       const measured = Promise.all([wall, values]).then(([w, v]) => {
         const time = timeOf(v, w)
@@ -71,7 +79,7 @@ export const submitter = (g: Gpu, pace: Pace, before?: BeforeSubmit) => {
         return { name, ms, jobs: count }
       })
       t.submits.push(wall)
-      t.gpu.push(measured)
+      t.gpu.push(observed(measured))
       if (first < list.length) {
         t.awaited++
         await measured
@@ -111,7 +119,7 @@ export const submitter = (g: Gpu, pace: Pace, before?: BeforeSubmit) => {
       pass.end()
       slots[i]!.encode(e)
     }
-    const wall = submit([e.finish()])
+    const wall = clock([e.finish()])
     t.submits.push(wall)
     const values = Promise.all([wall, Promise.all(slots.map((slot) => slot.read()))]).then(([w, all]) => {
       const ordered = all.every(([start, end], i) => start <= end && (!i || all[i - 1]![1] <= start))
@@ -119,7 +127,7 @@ export const submitter = (g: Gpu, pace: Pace, before?: BeforeSubmit) => {
       return { w, all, span }
     })
     for (const [i, [name, jobs, way]] of list.entries()) {
-      t.gpu.push(values.then(({ w, all, span }) => {
+      const measured = values.then(({ w, all, span }) => {
         const v = all[i]!
         const time = timeOf(v, w)
         if (!time) return
@@ -128,7 +136,8 @@ export const submitter = (g: Gpu, pace: Pace, before?: BeforeSubmit) => {
         const ms = Number(v[1] - v[0]) / 1e6
         if (way?.took(ms / weight)) pace.forget(name)
         return { name, ms, jobs: jobs.length, span }
-      }))
+      })
+      t.gpu.push(observed(measured))
     }
   }
 
@@ -153,7 +162,7 @@ export const submitter = (g: Gpu, pace: Pace, before?: BeforeSubmit) => {
       pass.end()
       const commands = encoder.finish()
       const start = performance.now()
-      t.submits.push(submit([commands]).then((result) => {
+      const measured = clock([commands]).then((result) => {
         const elapsed = performance.now() - start
         if (!(elapsed > 0 && elapsed <= 3 * batch.length)) {
           for (const [name] of batch) quick.delete(name)
@@ -162,7 +171,8 @@ export const submitter = (g: Gpu, pace: Pace, before?: BeforeSubmit) => {
           quick.set(name, Math.min(3, (quick.get(name) ?? 0) + 1))
         }
         return result
-      }))
+      })
+      t.submits.push(observed(measured))
       first += batch.length
     }
   }
@@ -172,19 +182,22 @@ export const submitter = (g: Gpu, pace: Pace, before?: BeforeSubmit) => {
     if (before) await turn(t)
     const size = Math.max(4, pairs.reduce((s, [, n]) => s + n, 0))
     const staging = device.createBuffer({ size: Math.ceil(size / 4) * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
-    const encoder = device.createCommandEncoder()
-    let offset = 0
-    for (const [buffer, n] of pairs) {
-      if (n) encoder.copyBufferToBuffer(buffer, 0, staging, offset, n)
-      offset += n
+    try {
+      const encoder = device.createCommandEncoder()
+      let offset = 0
+      for (const [buffer, n] of pairs) {
+        if (n) encoder.copyBufferToBuffer(buffer, 0, staging, offset, n)
+        offset += n
+      }
+      t.submits.push(submit([encoder.finish()]))
+      t.waits++
+      await mapAsync(staging, device.queue, GPUMapMode.READ)
+      const out = staging.getMappedRange().slice(0)
+      staging.unmap()
+      return out
+    } finally {
+      staging.destroy()
     }
-    t.submits.push(submit([encoder.finish()]))
-    t.waits++
-    await mapAsync(staging, device.queue, GPUMapMode.READ)
-    const out = staging.getMappedRange().slice(0)
-    staging.unmap()
-    staging.destroy()
-    return out
   }
 
   /** What a run's submits measured: every submit's wall time, and each kind's passes summed on the GPU's clock. */

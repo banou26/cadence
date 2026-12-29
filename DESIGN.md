@@ -1688,8 +1688,13 @@ Observe each submitted read and verdict immediately, including reads
 waiting behind an earlier frame. If a seek closes the device, the first
 failed verdict still rejects every following verdict in order. Waiting
 for the scanner to become idle only waits for those verdicts to settle.
-In live motion
-search, the initial frame levels, window transforms and scale search stages
+Observe each deferred timing result, including each pass of a combined
+submission, as soon as it is queued. A seek can close the device and
+interrupt the result read before the caller collects timings. Release
+the staging buffer on either outcome. If the caller does collect the
+timings, preserve the original error and the original order.
+
+In live motion search, the initial frame levels, window transforms and scale search stages
 start separately. After three consecutive positive wall readings of at most
 3 ms per individual stage, up to three adjacent qualifying stages for
 the same frame pair can share a pass. Measure from submission through completion,

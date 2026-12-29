@@ -1,5 +1,6 @@
 import type { Gpu } from '../src/device.ts'
 
+import { setImmediate as nextTurn } from 'node:timers/promises'
 import { expect, it, vi } from 'vite-plus/test'
 import { pacer } from '../src/pace.ts'
 import { submitter, tally } from '../src/submit.ts'
@@ -182,6 +183,74 @@ it('keeps a separate clock for each pass and charges their full span to the subm
   expect(report).toHaveBeenCalledOnce()
   expect(report.mock.calls[0]![0]).toBeCloseTo(0.2)
   expect(sender.fits('zoom H')).toBe(1)
+})
+
+it.for([1, 2, 3].flatMap((passes) => ['abandon', 'late', 'failed', 'normal'].map((end) => ({ passes, end }))))(
+  'observes the last $passes timing reads when settlement is $end', async ({ passes, end }) => {
+    const { device, g, made } = recorder({ timestamps: true, rate: () => 1000 })
+    const maps: { size: number, read: PromiseWithResolvers<undefined> }[] = []
+    const create = device.createBuffer
+    device.createBuffer = (d) => {
+      const b = create(d)
+      if (d.usage & GPUBufferUsage.MAP_READ) b.mapAsync = () => {
+        const read = Promise.withResolvers<undefined>()
+        maps.push({ size: d.size, read })
+        return read.promise
+      }
+      return b
+    }
+    const sender = submitter(g, { ...pacer(12), size: () => 100 }, () => undefined)
+    const stats = tally()
+    const names = ['bound', 'zoom Q', 'zoom H'].slice(0, passes)
+    const job = (pass: GPUComputePassEncoder) => pass.dispatchWorkgroups(100)
+    const unhandled = vi.fn()
+    process.on('unhandledRejection', unhandled)
+    try {
+      if (passes === 1) await sender.group('bound', [job], stats)
+      else await sender.series(names.map((name) => [name, [job]]), stats)
+      const data = g.device.createBuffer({ size: 376, usage: GPUBufferUsage.COPY_SRC })
+      const failure = end === 'failed' ? new Error('timestamp read failed') : new DOMException('device closed', 'AbortError')
+      const interrupted = end === 'abandon' || end === 'late'
+      const reading = sender.readBack(stats, [[data, 376]])
+      const received = interrupted ? expect(reading).rejects.toBe(failure) : expect(reading).resolves.toHaveProperty('byteLength', 376)
+      for (let i = 0; i < 8 && stats.submits.length < 2; i++) await Promise.resolve()
+      expect(maps.map((m) => m.size)).toEqual([...Array(passes).fill(16), 376])
+      for (const { size, read } of maps) {
+        if (interrupted || (size === 16 && end === 'failed')) read.reject(failure)
+        else read.resolve(undefined)
+      }
+      await received
+      await nextTurn()
+      expect(unhandled).not.toHaveBeenCalled()
+      if (end === 'normal') {
+        const result = await sender.settle(stats)
+        expect(result.submits).toBe(2)
+        expect(result.gpu).toEqual(Object.fromEntries(names.map((name) => [name, 0.1])))
+      } else if (end !== 'abandon') await expect(sender.settle(stats)).rejects.toBe(failure)
+      expect(made.filter((m) => m.bytes === 376 && !m.destroyed)).toHaveLength(1)
+      data.destroy()
+    } finally {
+      process.off('unhandledRejection', unhandled)
+    }
+  })
+
+it.for(['fixed', 'read', 'manual'])('keeps a failed queue wait observable to a later settlement (%s)', async (kind) => {
+  const { g, device } = recorder()
+  const sender = submitter(g, pacer(), () => undefined), stats = tally()
+  const failure = new Error('queue closed')
+  const done = Promise.withResolvers<undefined>()
+  device.queue.onSubmittedWorkDone = () => done.promise
+  const unhandled = vi.fn()
+  process.on('unhandledRejection', unhandled)
+  try {
+    if (kind === 'fixed') await sender.fixed([['levels', () => {}]], stats)
+    else if (kind === 'read') await sender.readBack(stats, [])
+    else stats.submits.push(sender.submit([]))
+    done.reject(failure)
+    await nextTurn()
+    expect(unhandled).not.toHaveBeenCalled()
+    await expect(sender.settle(stats)).rejects.toBe(failure)
+  } finally { process.off('unhandledRejection', unhandled) }
 })
 
 it('checks the price again after a display pause and skips an empty level pass', async () => {

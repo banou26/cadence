@@ -709,6 +709,13 @@ describe('(step 8b) the bytes of an attempt before it runs', () => {
     }
   }
 
+  it.for([false, true])('includes reusable live reads only with timestamps %s', (timestamps) => {
+    const device = { g: recorder({ timestamps }).g, source: 'reference' as const }
+    const shot = shotOf(20, [pan(20, 2)])
+    const live = attemptBytes(device, shot, { card: { readingsOnly: true } })
+    expect(live.bytes - attemptBytes(device, shot).bytes).toBe(timestamps ? 256 : 0)
+  })
+
   const proofsOf = (shot: MovedShot) => {
     const moved = { tracks: shot.tracks, lead: shot.lead, tau: shot.tau, curves: shot.tracks.map((t) => curveOf(t)), count: shot.count }
     return new Set(shot.instants.flatMap((t) => { const p = planOf(moved, t); return carriedAt({ tracks: shot.tracks, count: shot.count }, p) ? [p.n] : [] })).size

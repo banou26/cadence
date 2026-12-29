@@ -1804,6 +1804,15 @@ piece from its own timestamps. A piece without a price goes alone. In the
 evidence only the first piece of a series counts towards combining work,
 since the others waited behind it.
 
+In live frame checks, at most four measured single-pass submissions can
+share one readback. Each has its own pair of timestamps. Resolve the pairs on
+the same queue after the last pass. Charge each submission separately to
+the limits above and give display priority before every submission and
+before reading the mapped range. Report the wall wait for a readback and
+the GPU duration of each submission separately. Reuse up to four 64-byte
+buffers for timestamps alone. Unmap each before reuse. Cancel an interrupted
+mapping and retire its slot until the card is destroyed.
+
 Combined submissions share waits too, in the evidence, in the alignments
 across the chunks of a call and in the questions of the chains. Their
 estimates count a tick per piece, up to 20 times what the work takes on a fast

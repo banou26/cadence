@@ -519,7 +519,7 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
   it('native planes use the full 16 bit store and reserve its bytes', async () => {
     const x = await run({ kind: { format: 'I420', matrix: 'bt709', native: true } })
     const shot = { tracks: [pan(COUNT)], lead: 0, tau: 0.01, count: COUNT, instants }
-    const bytes = attemptBytes({ g: x.r.g, source: 'reference' }, shot, { fill: 'own' }).bytes
+    const bytes = attemptBytes({ g: x.r.g, source: 'reference' }, shot, { fill: 'own', card: { readingsOnly: true } }).bytes
     expect(x.g.end).toBe('judged')
     expect(x.g.bytes.estimate).toBe(bytes)
     expect(x.rooms).toEqual([Math.ceil(bytes / F32_FRAME)])
@@ -554,7 +554,7 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
     expect(x.ranges.at(-1)![1]).toBe(FIRST + COUNT - 1)
     expect([...x.puts].sort((a, b) => a - b)).toEqual(Array.from({ length: COUNT }, (_, n) => n))
     const shot = { tracks: [pan(COUNT)], lead: 0, tau: 0.01, count: COUNT, instants }
-    const bytes = attemptBytes({ g: x.r.g, source: 'tab' }, shot, { fill: 'own' }).bytes
+    const bytes = attemptBytes({ g: x.r.g, source: 'tab' }, shot, { fill: 'own', card: { readingsOnly: true } }).bytes
     expect(x.rooms).toEqual([Math.ceil(bytes / F32_FRAME)])
     expect([x.g.room, x.g.bytes.estimate, x.given]).toEqual([x.rooms[0], bytes, 1])
     expect(x.kinds).toEqual([{ count: COUNT, moving: 1, proofs: 0 }])

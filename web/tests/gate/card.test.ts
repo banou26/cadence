@@ -1595,8 +1595,8 @@ describe('the card on a made-up device', () => {
   const alone = (ms: number): Costs => Object.fromEntries(Object.entries({ ...fast(), rows: { rows: H, ms: 0 } })
     .map(([kind, c]) => [kind, { ...c, ms }]))
   /** A card whose answers come only when asked for, oldest first; `sent`: its submits so far. */
-  const patient = async (costs: Costs, o: { ms?: number, timestamps?: boolean, pace?: () => undefined, submitMs?: number } = {}) => {
-    const r = recorder({ timestamps: o.timestamps ?? true, rate: (label, groups) => label.includes('Masks') ? (o.ms ?? 0) * 1e6 / groups : 1 })
+  const patient = async (costs: Costs, o: { ms?: number, timestamps?: boolean, pace?: () => undefined, submitMs?: number, live?: boolean, band?: number, gap?: number } = {}) => {
+    const r = recorder({ timestamps: o.timestamps ?? true, gap: o.gap, rate: (label, groups) => label.includes('Masks') ? (o.ms ?? 0) * 1e6 / groups : 1 })
     const answers: (() => void)[] = []
     const buffers: { size: number, getMappedRange: () => ArrayBuffer }[] = []
     const create = r.device.createBuffer
@@ -1614,21 +1614,24 @@ describe('the card on a made-up device', () => {
     const e = await engine(r.g, 'reference', new Float32Array(65536), 32)
     for (let n = 0; n < 12; n++) e.put(n, new Uint16Array(32))
     const before = buffers.length
-    const c = await gateOn(r.g, e, { costs, drags: false, pace: o.pace, submitMs: o.submitMs })
+    const c = await gateOn(r.g, e, { costs, drags: false, pace: o.pace, submitMs: o.submitMs, readingsOnly: o.live, band: o.band })
     const words = new Uint32Array(buffers.slice(before).find((b) => b.size === resultsSize(false))!.getMappedRange())
     holding = true
     const rest = () => new Promise((go) => setTimeout(go, 0))
     /** The submits that have left once everything settled, before and after each answer; `tick` runs before an answer. */
     const watch = async (done: Promise<unknown>, tick?: () => void) => {
-      const left = [], ended = done.then(() => true, () => true)
-      for (;;) {
+      const left = []
+      let ended = false
+      const stop = () => { ended = true }
+      void done.then(stop, stop)
+      for (let i = 0; i <= 32; i++) {
         await rest()
         left.push(c.stats.submits)
         if (!answers.length) break
         tick?.()
         answers.shift()!()
       }
-      expect(await ended).toBe(true)
+      expect(ended).toBe(true)
       return left
     }
     return { ...r, c, words, answers, watch, rest }
@@ -1672,6 +1675,101 @@ describe('the card on a made-up device', () => {
     const left = await watch(done)
     await expect(done).resolves.toHaveLength(4)
     expect([left[0], left.at(-1)]).toEqual([SERIES, 24])
+  })
+
+  const liveJobs = (words: Uint32Array) => Array.from({ length: 4 }, (_, i) => {
+    report(words, i, true, false, false)
+    words[i * RESULT_WORDS + COUNT] = i + 3
+    return job(translation(i + 3))
+  })
+
+  it('shares live timestamp reads within 12 ms and prices each pass without the gaps between submits', async () => {
+    const pace = vi.fn(() => undefined)
+    const { c, words, calls, watch } = await patient(alone(1.2), { ms: 1.2, gap: 20e6, live: true, pace })
+    const from = calls.length
+    const done = c.batch(liveJobs(words))
+    expect(await watch(done)).toEqual([9, 13, 16, 16, 16, 16])
+    expect((await done).map((r) => r.bad)).toEqual([3, 4, 5, 6])
+    expect(c.stats.submits).toBe(16)
+    expect(c.stats.ms.masks).toBeCloseTo(4.8, 6)
+    expect(c.stats.longestGpu).toBeCloseTo(1.2, 6)
+    const work = calls.slice(from)
+    expect(work.filter((x) => x.startsWith('resolveQuerySet')).map((x) => Number(x.split(' ')[3]))).toEqual([8, 8, 2, 8, 6])
+    expect(work.filter((x) => x.startsWith('mapAsync'))).toHaveLength(5)
+    expect(pace).toHaveBeenCalledTimes(16 + 5)
+  })
+
+  it('counts all sixteen live submissions in flight and reuses only completed timestamp reads', async () => {
+    const costs = { ...alone(0.05), masks: { rows: H, ms: 1.2 } }
+    const { c, words, calls, made, watch } = await patient(costs, { ms: 1.2, live: true, band: H / 2 })
+    const from = calls.length
+    const done = c.batch(liveJobs(words))
+    const left = await watch(done)
+    expect([left[0], left.at(-1)]).toEqual([SERIES, 24])
+    expect(await done).toHaveLength(4)
+    const work = calls.slice(from)
+    const maps = work.filter((x) => x.startsWith('mapAsync')).map((x) => x.split(' ')[1]!)
+    expect(new Set(maps.slice(0, 4)).size).toBe(4)
+    expect(maps[4]).toBe(maps[0])
+    const released = work.indexOf('unmap ' + maps[0])
+    expect(released).toBeGreaterThan(0)
+    expect(released).toBeLessThan(work.lastIndexOf('mapAsync ' + maps[0] + ' ' + GPUMapMode.READ))
+    expect(work.filter((x) => x.startsWith('unmap '))).toHaveLength(maps.length - 1)
+    expect(c.bytes).toBe(cardBytes({ timestamps: true, moving: 1, drags: false, readingsOnly: true }))
+    expect(c.bytes - cardBytes({ timestamps: true, moving: 1, drags: false })).toBe(256)
+    c.destroy()
+    for (const id of maps) expect(made.find((x) => '#' + x.id === id)?.destroyed).toBe(true)
+  })
+
+  it('a late live read can cancel the oldest one without reusing a pending mapping', async () => {
+    let stop = false
+    const { c, words, rest, answers, calls, watch } = await patient(alone(1.2), {
+      ms: 1.2, live: true, pace: () => { if (stop) throw new Error('paused') },
+    })
+    const from = calls.length
+    const first = c.batch(liveJobs(words))
+    let failure: unknown
+    void first.catch((err) => { failure = err })
+    await rest()
+    expect(answers).toHaveLength(3)
+    const old = calls.slice(from).filter((x) => x.startsWith('mapAsync '))
+    stop = true
+    answers.splice(1, 1)[0]!()
+    await rest()
+    expect(failure).toEqual(new Error('paused'))
+    for (const line of old) expect(calls).toContain('unmap ' + line.split(' ')[1])
+    for (const release of answers.splice(0)) release()
+    await rest()
+    stop = false
+    const again = calls.length
+    const next = c.batch(liveJobs(words))
+    await watch(next)
+    expect(await next).toHaveLength(4)
+    for (const line of old) expect(calls.slice(again)).not.toContain(line)
+    c.destroy()
+  })
+
+  it.for([true, false])('keeps unpriced live work alone with timestamps %s', async (timestamps) => {
+    const costs = alone(1.2)
+    delete costs.pan
+    const { c, words, watch } = await patient(costs, { timestamps, live: true })
+    const done = c.batch(liveJobs(words).slice(0, 1))
+    expect(await watch(done)).toEqual(timestamps ? [1, 2, 4, 4] : [1, 2, 3, 4, 4])
+    await expect(done).resolves.toHaveLength(1)
+    expect(c.bytes).toBe(cardBytes({ timestamps, moving: 1, drags: false, readingsOnly: true }))
+    c.destroy()
+  })
+
+  it('stops before a third live submit and drops the unfinished timing group', async () => {
+    let asked = 0
+    const { c, words, calls } = await patient(alone(1.2), {
+      live: true, pace: () => { if (++asked === 3) throw new Error('cancelled') },
+    })
+    const from = calls.length
+    await expect(c.batch(liveJobs(words))).rejects.toThrow('cancelled')
+    expect(c.stats.submits).toBe(2)
+    expect(calls.slice(from).some((x) => x.startsWith('mapAsync'))).toBe(false)
+    c.destroy()
   })
 
   it('a card that packs still has one submit on its way at a time', async () => {

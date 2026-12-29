@@ -94,10 +94,10 @@ export const inputOf = ({ k, t, read, drag, fault }: Scored, measureEdge: boolea
 }
 
 /** What an attempt cost: the card's awaited submits, batches, outputs made (a stopped attempt's last batch makes some
- * after the stop), proofs and dragged calls; ms on the card's clock by kind and summed; the longest submit (its wait,
- * and on the card's clock); every piece encoded and the longest of each kind; the bytes the attempt allocated (the
- * engine's and the card's buffers, which it holds until it ends; each batch's staging, 16 bytes a piece and the
- * results, comes and goes inside its submit and is not counted); the ranges and frames read; the wall ms. */
+ * after the stop), proofs and dragged calls, ms on the card's clock by kind and summed, the longest readback wait
+ * and the longest single GPU submission, every piece encoded and the longest of each kind. Count the engine's and
+ * card's retained buffers including reusable timestamp reads. Temporary results and overflow staging last only
+ * through their own read. Also report the ranges and frames read and the wall ms. */
 export type Cost = {
   submits: number, batches: number, outputs: number, proofs: number, calls: number,
   ms: Record<string, number>, cardMs: number, pieces: Record<string, number>, encoded: Record<string, number>,
@@ -200,7 +200,7 @@ export const kindOf = (shot: MovedShot) => {
 export const attemptBytes = (d: Pick<Device, 'g' | 'source'>, shot: MovedShot, opt: Pick<Options, 'slots' | 'card' | 'fill'> = {}) => {
   const k = kindOf(shot)
   const engine = engineBytes(d.source, opt.slots)
-  const card = cardBytes({ timestamps: d.g.timestamps, moving: k.moving, seam: opt.fill === 'own', ...(k.proofs && opt.card?.proofs !== false && { proof: { tab: d.source === 'tab', others: k.others } }) })
+  const card = cardBytes({ timestamps: d.g.timestamps, readingsOnly: opt.card?.readingsOnly, moving: k.moving, seam: opt.fill === 'own', ...(k.proofs && opt.card?.proofs !== false && { proof: { tab: d.source === 'tab', others: k.others } }) })
   return { bytes: engine + card, engineBytes: engine, cardBytes: card }
 }
 

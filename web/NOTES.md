@@ -13853,3 +13853,20 @@ decoder, workers and player session with fixed cuts and decisions.
 It excludes actual GPU analysis and presentation. A display claim
 keeps its slots until each upload or the claim's release, so a later
 search can have fewer free slots.
+
+## Fewer timestamp mappings in live checks, 29 December 2026
+
+On the Radeon 890M, one 83-frame pan under instrumented workers in
+Chrome 158 made a median 2782 mappings in the picture checks before
+and 1103.5 after. Allocations fell from 2848 to 160.5, with the same
+2948 submissions. The card keeps four 64-byte buffers for the short
+reads. All 208 output readings, 82 reversals and 83 proofs agreed.
+In eight alternating pairs the median saving was 4.0% on the checks
+and 0.8% on the whole worker, each faster in five pairs. The clean
+worker won six of seven with more difference in the card's clocks.
+These figures alone cannot establish a general end-to-end saving.
+
+A check canceled during a wait for display used to issue another
+submission. Test for expiry just before returning to the encoder
+as well as on entry. A clock that always supplies an already settled
+promise still gets one wait for each request.

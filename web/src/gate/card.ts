@@ -79,6 +79,11 @@ const BANDS_PER_PIECE = 8
  * two for the phases of a drag check; an edge band takes two). */
 export const PIECES = 512
 const ENTRIES_MOST = 2 * PIECES
+// Share one mapping on a slow card without combining the submissions.
+// Four groups can keep the full queue of sixteen single passes in flight.
+const STAMP_GROUP = 4
+const STAMP_SLOTS = Math.ceil(SERIES / STAMP_GROUP)
+const STAMP_BYTES = STAMP_GROUP * 16
 /** One band's entry of the gate's uniform, at a dynamic offset (WebGPU's default alignment). */
 const ENTRY = 256
 
@@ -501,9 +506,10 @@ const proofSizes = (tab: boolean, others: number) => {
  * device with timestamps or not, for a shot of `moving` moving tracks, with the proof's buffers when some output reads
  * a proof (`proof`: a 'tab' engine's or the reference's, `others` the moving tracks besides the lead); `drags` as
  * `gateOn`'s (an attempt's card always makes them). */
-export const cardBytes = (o: { timestamps: boolean, moving: number, proof?: { tab: boolean, others: number }, drags?: boolean, seam?: boolean }) => {
+export const cardBytes = (o: { timestamps: boolean, moving: number, readingsOnly?: boolean, proof?: { tab: boolean, others: number }, drags?: boolean, seam?: boolean }) => {
   const sum = (x: Record<string, number>) => Object.values(x).reduce((s, v) => s + v, 0)
-  return 2 * W * H * 4 + resultsSize(o.seam) + (o.seam ? bandsSize : 0) + ENTRIES_MOST * ENTRY + (o.timestamps ? 16 * PIECES : 0)
+  const timestamps = o.timestamps ? 16 * PIECES + (o.readingsOnly ? STAMP_BYTES * STAMP_SLOTS : 0) : 0
+  return 2 * W * H * 4 + resultsSize(o.seam) + (o.seam ? bandsSize : 0) + ENTRIES_MOST * ENTRY + timestamps
     + wordsOf(Math.max(1, o.moving)) * 4 + (o.proof ? sum(proofSizes(o.proof.tab, o.proof.others)) : 0) + (o.drags === false ? 0 : sum(dragSizes()))
 }
 
@@ -557,7 +563,9 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
   const params = device.createBuffer({ size: ENTRIES_MOST * ENTRY, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const query = g.timestamps ? device.createQuerySet({ type: 'timestamp', count: 2 * PIECES }) : undefined
   const resolved = query && device.createBuffer({ size: 16 * PIECES, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC })
-  const owned = [mask, sums, results, params, ...(bands ? [bands] : []), ...(resolved ? [resolved] : [])]
+  const stage = (size: number) => device.createBuffer({ size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
+  const spare = query && opt.readingsOnly ? Array.from({ length: STAMP_SLOTS }, () => stage(STAMP_BYTES)) : []
+  const owned = [mask, sums, results, params, ...spare, ...(bands ? [bands] : []), ...(resolved ? [resolved] : [])]
   const search = opt.seam === 'full'
   const seam = bands ? await seamOn(device, e, params, bands, ENTRY, search, opt.readingsOnly).catch((err) => {
     owned.forEach((b) => b.destroy())
@@ -941,26 +949,30 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
       go('dragSpan', 16, n)
       go('dragDecide', n, 1)
     }
-    // On a card that takes every piece alone, a few submits are on their way at once, and only the oldest is waited for:
-    // the card has work while the browser reports.
-    type Sent = { s: ReturnType<typeof nextSubmit>, staging: GPUBuffer, left: number, stampBytes: number, end: boolean, est: number, back: ReturnType<typeof mapForRead> }
+    // A packed submit gets one read. In live mode, consecutive single passes
+    // can share one. The limit on queued work still counts each submission.
+    type Sent = {
+      pieces: Piece[], submits: number, staging: GPUBuffer, pooled: boolean, left: number,
+      stampBytes: number, end: boolean, est: number, back: ReturnType<typeof mapForRead>,
+    }
     const sent: Sent[] = []
     let came = 0
     // The film's word against the attempt, or a failed read, can come with a later answer while the oldest still waits.
     const failed = Promise.withResolvers<never>()
     failed.promise.catch(() => {})
-    const fits = () => {
+    const fits = (pending = 0, ms = 0) => {
       if (at.unit >= units.length) return false
-      if (!sent.length) return true
-      if (!query || sent.length === SERIES || packs(costs)) return false
-      return sent.reduce((ms, x) => ms + x.est, 0) + nextSubmit(units, at, costs, room).pieces[0]!.est <= SERIES_MS
+      if (!sent.length && !pending) return true
+      if (!query || packs(costs)) return false
+      for (const group of sent) {
+        pending += group.submits
+        ms += group.est
+      }
+      return pending < SERIES && ms + nextSubmit(units, at, costs, room).pieces[0]!.est <= SERIES_MS
     }
-    // what the last submit reads: the outputs' words, and those of the bands after them
+    // The last submit also reads the outputs and any edge bands.
     const bytes = 4 * (RESULTS + (seam ? count * REACH_WORDS : 0))
-    const send = async () => {
-      const s = nextSubmit(units, at, costs, room)
-      const end = s.next.unit >= units.length
-      await opt.pace?.()
+    const encode = (s: ReturnType<typeof nextSubmit>, offset: number) => {
       const enc = device.createCommandEncoder()
       // the results, and the cells (a cell pass that did not run reads 0 there: cellsCheck)
       if (at.unit === 0 && at.y0 === 0) enc.clearBuffer(results, 0, bytes)
@@ -979,7 +991,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
         const n = o.plan.n
         stats.encoded[u.kind] = (stats.encoded[u.kind] ?? 0) + 1
         if (u.pairs && !p.y0) enc.clearBuffer(bands!, 0, 4 * u.rows * BAND_WORDS)
-        const pass = enc.beginComputePass(query ? { timestampWrites: { querySet: query, beginningOfPassWriteIndex: 2 * i, endOfPassWriteIndex: 2 * i + 1 } } : undefined)
+        const pass = enc.beginComputePass(query ? { timestampWrites: { querySet: query, beginningOfPassWriteIndex: offset + 2 * i, endOfPassWriteIndex: offset + 2 * i + 1 } } : undefined)
         if (u.pairs) {
           for (let j = p.y0; j < p.y0 + p.rows; j++) seam!(pass, u.pairs[j]!, j, shot.tracks[lead]!, o.tau, base, words, entry)
         } else if (u.hold !== undefined) {
@@ -1074,40 +1086,70 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
         pass.end()
       })
       if (entries) device.queue.writeBuffer(params, 0, words, 0, entries * ENTRY / 4)
-      const n = s.pieces.length
-      const stampBytes = query ? 16 * n : 0
-      const pairs = end && units.at(-1)!.pairs || []
-      const readBytes = end ? bytes + 4 * pairs.length * BAND_WORDS : 0
-      const staging = device.createBuffer({ size: Math.max(16, stampBytes + readBytes), usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
-      if (query) {
-        enc.resolveQuerySet(query, 0, 2 * n, resolved!, 0)
-        enc.copyBufferToBuffer(resolved!, 0, staging, 0, stampBytes)
-      }
-      if (end) enc.copyBufferToBuffer(results, 0, staging, stampBytes, bytes)
-      if (pairs.length) enc.copyBufferToBuffer(bands!, 0, staging, stampBytes + bytes, readBytes - bytes)
-      const left = performance.now()
+      return enc
+    }
+    const submit = (enc: GPUCommandEncoder) => {
       device.queue.submit([enc.finish()])
       stats.submits++
-      const est = s.pieces.reduce((sum, p) => sum + p.est, 0)
-      const back = mapForRead(device, staging, opt.pace)
-      back.catch(failed.reject)
-      sent.push({ s, staging, left, stampBytes, end, est, back })
-      at = s.next
     }
-    const take = async ({ s, staging, left, stampBytes, end, back }: Sent) => {
-      const { data: got, ready } = await Promise.race([back, failed.promise]), n = s.pieces.length
+    // Every pass writes its own query pair. Only the last command resolves
+    // them, before later work on this same queue can reuse the query set.
+    const send = async () => {
+      const pieces: Piece[] = []
+      let left = 0, submits = 0, est = 0
+      let enc: GPUCommandEncoder
+      for (;;) {
+        const s = nextSubmit(units, at, costs, room)
+        await opt.pace?.()
+        enc = encode(s, 2 * pieces.length)
+        pieces.push(...s.pieces)
+        at = s.next
+        est += s.pieces.reduce((sum, p) => sum + p.est, 0)
+        submits++
+        if (!opt.readingsOnly || submits >= STAMP_GROUP || !fits(submits, est)) break
+        if (submits === 1) left = performance.now()
+        submit(enc)
+      }
+      const end = at.unit >= units.length
+      const stampBytes = query ? 16 * pieces.length : 0
+      const pairs = end && units.at(-1)!.pairs || []
+      const readBytes = end ? bytes + 4 * pairs.length * BAND_WORDS : 0
+      const size = Math.max(16, stampBytes + readBytes)
+      const slot = !end && stampBytes <= STAMP_BYTES ? spare.pop() : undefined
+      const staging = slot ?? stage(size)
+      try {
+        if (query) {
+          enc.resolveQuerySet(query, 0, 2 * pieces.length, resolved!, 0)
+          enc.copyBufferToBuffer(resolved!, 0, staging, 0, stampBytes)
+        }
+        if (end) enc.copyBufferToBuffer(results, 0, staging, stampBytes, bytes)
+        if (pairs.length) enc.copyBufferToBuffer(bands!, 0, staging, stampBytes + bytes, readBytes - bytes)
+        if (submits === 1) left = performance.now()
+        submit(enc)
+      } catch (error) {
+        if (slot) spare.push(slot)
+        else staging.destroy()
+        throw error
+      }
+      const back = mapForRead(device, staging, opt.pace, size)
+      back.catch(failed.reject)
+      sent.push({ pieces, submits, staging, pooled: !!slot, left, stampBytes, end, est, back })
+    }
+    const take = async ({ pieces, submits, staging, pooled, left, stampBytes, end, back }: Sent) => {
+      const { data: got, ready } = await Promise.race([back, failed.promise]), n = pieces.length
       const wall = ready - Math.max(left, came)
       came = ready
       stats.waitMs += wall
       stats.longestWall = Math.max(stats.longestWall, wall)
       const t = query ? new BigUint64Array(got, 0, 2 * n) : undefined
       const between = (i: number, j: number) => (t && t[j]! >= t[i]! ? Number(t[j]! - t[i]!) / 1e6 : undefined)
-      stats.longestGpu = Math.max(stats.longestGpu, between(0, 2 * n - 1) ?? wall)
-      s.pieces.forEach((p, i) => {
+      if (submits === 1) stats.longestGpu = Math.max(stats.longestGpu, between(0, 2 * n - 1) ?? wall)
+      pieces.forEach((p, i) => {
         const u = units[p.unit]!, kind = u.kind
         // without stamps only a lone piece is measured, by its submit's wall
         const ms = t ? between(2 * i, 2 * i + 1) : n === 1 ? wall : undefined
         if (ms === undefined) return
+        if (submits > 1) stats.longestGpu = Math.max(stats.longestGpu, ms)
         learn(costs, keyOf(u), p.rows, ms)
         stats.ms[kind] = (stats.ms[kind] ?? 0) + ms
         stats.pieces[kind] = (stats.pieces[kind] ?? 0) + 1
@@ -1126,7 +1168,10 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
           measure(bandsOf(plans, fills, readings))
         }
       }
-      staging.destroy()
+      if (pooled) {
+        staging.unmap()
+        spare.push(staging)
+      } else staging.destroy()
     }
     try {
       while (at.unit < units.length || sent.length) {
@@ -1136,7 +1181,12 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
         sent.shift()
       }
     } finally {
-      for (const { staging } of sent) staging.destroy()
+      // A late callback can still own its mapping after an earlier failure.
+      // Cancel it and leave that slot out of circulation until card destruction.
+      for (const { staging, pooled } of sent) {
+        if (pooled) staging.unmap()
+        else staging.destroy()
+      }
     }
     const r = new Uint32Array(data!)
     const read: Read[] = []

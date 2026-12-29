@@ -232,10 +232,14 @@ export const motionOf = (tells: Mask, two: Mask, zooms: Zoomed[]): { x: number, 
 
 /** `_share`: of the moving blocks of c to d (textured in both, the identity under MATCH), the share the motion explains
  * (d zoomed by its scale, its shift's nine), or null under MOVES of them. */
-export const shareOf = (tells: Mask, identity: Uint32Array, found: Uint32Array) => {
-  const moving = and(tells, not(matches(identity)))
+export const shareOf = async (pair: Measured, motion: Motion, measure: (shifts: Shift[]) => Promise<Uint32Array>) => {
+  const moving = and(pair.tells, not(atRest(pair)))
   const n = count(moving)
-  return n >= REF.MOVES ? count(and(moving, matches(found))) / n : null
+  if (n < REF.MOVES) return null
+  const shifts = round([motion[1], motion[2]])
+  const rows = motion[0] === 0 ? shifts.map((s) => indexOf(pair.offered, s)) : undefined
+  const found = rows && rows.every((r) => r >= 0) ? matches(pair.ok, rows) : matches(await measure(shifts))
+  return count(and(moving, found)) / n
 }
 
 /** `_layout` and the colour test of `_peeled`: a frame's cells of mean colour, 3 x 6 x 8 (channel, row, column). */

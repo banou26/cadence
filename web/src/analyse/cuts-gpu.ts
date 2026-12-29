@@ -21,7 +21,7 @@ import { fftPipe, linePairs, permutation, spectrumBytes, twiddles } from '../see
 import { repairMatrix, UNIT } from '../source/host.ts'
 import arithmetic from '../wgsl/arithmetic.wgsl?raw'
 import smallWgsl from '../wgsl/small.wgsl?raw'
-import { aloneOf, BLOCKS, f32, judgeOf, layoutOf, LH, LW, motionOf, placesOf, REF, round, shareOf, start, step, WEIGHTS } from './cuts.ts'
+import { aloneOf, BLOCKS, f32, judgeOf, layoutOf, LH, LW, motionOf, placesOf, REF, shareOf, start, step, WEIGHTS } from './cuts.ts'
 
 /** A frame as the scan takes it: the reference's small frame (uint16, 3 x 270 x 480), or the tab's RGBA bytes with the
  * repair of its kind (one pixel a word, as VideoFrame.copyTo gives them). */
@@ -52,7 +52,7 @@ const SLOTS = FRAMES + 4
 const MOST = 148
 const OFFER = 456
 const TOPS = 304
-const MEASURES = 5
+const MEASURES = REF.ZOOMS.length
 
 /** The scan's submits: their GPU time by kind (timestamps), their wall time by kind (submit to read-back, the page's own
  * waits included), the longest of each. */
@@ -272,7 +272,7 @@ export const cutsOn = async (g: Gpu, debug = false, source?: 'planes') => {
   }
   const okOf = (bits: Uint32Array, m: number, count: number) => bits.subarray(m * MOST * 15, (m * MOST + count) * 15)
   const tellsOf = (a: number, b: number) => own.get(a)!.map((v, i) => v & own.get(b)![i]!)
-  // the offers and blocks at MATCH of the first n measurements (a frame's pair reads one, the share two, the motion five)
+  // the offers and blocks at MATCH of the first n measurements (a frame reads one, a motion reads the four zooms)
   const results = (data: ArrayBuffer, at: number, n = 1) => ({
     offered: new Int32Array(data, at, n * OFFER),
     bits: new Uint32Array(data, at + n * OFFER * 4, n * MOST * 15),
@@ -381,42 +381,36 @@ export const cutsOn = async (g: Gpu, debug = false, source?: 'planes') => {
       return aloneOf(mine, m.ok)
     },
     motion: async (a, b) => {
+      const first = await pairOf(a, b, 'motion')
       const sa = slotOf.get(a)!, sb = slotOf.get(b)!
       const data = await submit('motion', (pass) => {
         run(pass, pipes.two, paramsOf(sa, 0, 0), Math.ceil(BLOCKS / 64))
         run(pass, pipes.two, paramsOf(sb, 0, 1), Math.ceil(BLOCKS / 64))
-        measure(pass, sa, sb, 0)
         REF.ZOOMS.forEach((_, j) => {
           run(pass, pipes.zoomed, paramsOf(sb, 0, ZOOM0 + j), LW / 16, Math.ceil(LH / 16), buf.places[j])
           forward(pass, ZOOM0 + j)
-          measure(pass, sa, ZOOM0 + j, 1 + j)
+          measure(pass, sa, ZOOM0 + j, j)
         })
       }, [...resultReads(MEASURES), [buf.out, 0, 2 * BLOCKS * 4]])
       const r = results(data, 0, MEASURES)
       const twos = new Float32Array(data, (MEASURES * OFFER + MEASURES * MOST * 15) * 4, 2 * BLOCKS)
       const two = new Uint8Array(BLOCKS).map((_, i) => (Math.min(twos[i]!, twos[BLOCKS + i]!) >= f32(REF.TWO) ? 1 : 0))
-      const zooms: Zoomed[] = Array.from({ length: 5 }, (_, m) => {
+      const zooms: Zoomed[] = Array.from({ length: MEASURES }, (_, m) => {
         const { peaks, offered } = offeredOf(r.offered, m)
         return { peaks, offered, ok: okOf(r.bits, m, offered.length) }
       })
-      return motionOf(tellsOf(a, b), two, zooms)
+      return motionOf(first.tells, two, [first, ...zooms])
     },
-    share: async (c, d, motion: Motion) => {
+    share: async (c, d, motion: Motion) => shareOf(await pairOf(c, d, 'share'), motion, async (shifts) => {
       const sc = slotOf.get(c)!, sd = slotOf.get(d)!
-      write(0, [[0, 0]])
-      const shifts = round([motion[1], motion[2]])
-      write(1, shifts)
+      write(0, shifts)
       const j = REF.ZOOMS.findIndex((z) => z === motion[0])
       const data = await submit('share', (pass) => {
-        measure(pass, sc, sd, 0, true)
-        if (j >= 0) {
-          run(pass, pipes.zoomed, paramsOf(sd, 0, ZOOM0 + j), LW / 16, Math.ceil(LH / 16), buf.places[j])
-          measure(pass, sc, ZOOM0 + j, 1, true)
-        } else measure(pass, sc, sd, 1, true)
-      }, resultReads(2))
-      const r = results(data, 0, 2)
-      return shareOf(tellsOf(c, d), okOf(r.bits, 0, 1), okOf(r.bits, 1, shifts.length))
-    },
+        if (j >= 0) run(pass, pipes.zoomed, paramsOf(sd, 0, ZOOM0 + j), LW / 16, Math.ceil(LH / 16), buf.places[j])
+        measure(pass, sc, j < 0 ? sd : ZOOM0 + j, 0, true)
+      }, [[buf.okBits, 0, shifts.length * 15 * 4]])
+      return new Uint32Array(data)
+    }),
     layout: async (a, b) => layoutOf(cellsOf.get(a)!, cellsOf.get(b)!),
     cells: async (a, scene) => {
       device.queue.writeBuffer(buf.scene, 0, Uint32Array.from(scene))

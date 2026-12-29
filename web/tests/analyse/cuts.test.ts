@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vite-plus/test'
 
-import { aloneOf, blank, BLOCKS, goes, gridOf, judgeOf, offerOf, overlayOf, REF, setOrder, start, step, WEIGHTS } from '../../src/analyse/cuts.ts'
+import { aloneOf, blank, BLOCKS, goes, gridOf, judgeOf, offerOf, overlayOf, REF, round, setOrder, shareOf, start, step, WEIGHTS } from '../../src/analyse/cuts.ts'
 import { callsOf, f32File, framesOf, have, hexOf, maskOf, pairsOf, RANGES, rangeOf, replay, stepOf } from './cuts-golden.ts'
 
 // The cut finder's host rules (src/analyse/cuts.ts) against the reference at the golden cases' commit: its constants,
@@ -207,4 +207,25 @@ describe('the steady overlay of a trail', () => {
     expect(overlayOf(row(22))).toBeNull()
     expect(overlayOf(Array.from({ length: 12 }, () => make(null, 0, BLOCKS)))).toBeNull()
   })
+})
+
+it('reuses all nine shifts only for the same scale, with at least forty moving blocks', async () => {
+  const offered = offerOf([[2, 3]], [])
+  const sets = offered.map(() => new Uint8Array(BLOCKS))
+  sets[0]!.fill(1, 0, 7)
+  sets[8]!.fill(1, 7, 15)
+  sets.at(-1)![0] = 1
+  const pair = { peaks: [], tops: [], offered, ok: packed(sets), tells: new Uint8Array(BLOCKS).fill(1, 0, 40) }
+  const requests: Shift[][] = []
+  const measure = async (shifts: Shift[]) => {
+    requests.push(shifts)
+    return packed([new Uint8Array(BLOCKS).fill(1, 6, 10)])
+  }
+  expect(await shareOf(pair, [0.05, 2, 3], measure)).toBeNull()
+  pair.tells[40] = 1
+  expect(await shareOf(pair, [0, 2, 3], measure)).toBe(14 / 40)
+  expect(requests).toEqual([])
+  expect(await shareOf(pair, [0.05, 2, 3], measure)).toBe(4 / 40)
+  expect(await shareOf(pair, [0, 2, 4], measure)).toBe(4 / 40)
+  expect(requests).toEqual([round([2, 3]), round([2, 4])])
 })

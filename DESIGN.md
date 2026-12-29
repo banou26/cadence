@@ -1462,6 +1462,13 @@ Combine the packed block flags for the requested shifts before expanding
 the result. Count every vote for steady motion and use the reference's
 set order only to resolve a tie. Keep the original rounded coverage test.
 
+When testing a camera move across a possible cut, reuse that ordered
+pair's unscaled measurement. Keep every zoom in its original order.
+For a preceding pair, count the moving blocks before requesting more
+shifts. Reuse the measured shift flags only at scale one with all nine
+positions present. Drop the measurement when either frame leaves the
+cut detector.
+
 In motion search the candidates of a frame pair share the second picture's 3 by 3 ranges.
 For a bilinear read of the identity motion, the four corners share a
 4 by 4 neighbourhood. At the right and bottom edges use the same

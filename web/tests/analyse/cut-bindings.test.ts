@@ -279,3 +279,61 @@ it.for(['mapped', 'rejected'])('does not retain a late frame read after destruct
   }
   expect(made.filter((b) => !b.destroyed)).toEqual([])
 })
+
+it('reuses the original pair when measuring zooms, and forgets it when the slot changes', async () => {
+  const { g, calls, made } = recorder()
+  const scan = await cutsOn(g, false, 'planes')
+  const create = g.device.createBuffer.bind(g.device)
+  const spy = vi.spyOn(g.device, 'createBuffer').mockImplementation((d) => {
+    const b = create(d)
+    if (d.usage & GPUBufferUsage.MAP_READ) {
+      const range = b.getMappedRange.bind(b)
+      b.getMappedRange = () => {
+        const data = range()
+        const u = new Uint32Array(data)
+        const f = new Float32Array(data)
+        if (u.length === 624 + 456 + 148 * 15) {
+          u.fill(1, 0, 480)
+          u.set([1, 0], 624)
+        } else if (u.length === 456 + 148 * 15) {
+          u[0] = 1
+        } else if (u.length !== 9 * 15) {
+          const measurements = (u.length - 960) / (456 + 148 * 15)
+          for (let i = 0; i < measurements; i++) u[i * 456] = 1
+          f.fill(1, u.length - 960)
+        }
+        return data
+      }
+    }
+    return b
+  })
+  try {
+    const push = async (n: number) => {
+      scan.send(n, { kind: 'planes', encode: () => {} })
+      await scan.ops.frame(n)
+    }
+    const shifts = () => calls.filter((c) => c.trim() === 'dispatchWorkgroups 8 148').length
+    await push(0)
+    await push(1)
+    scan.last.measured!.ok.fill(0xffffffff)
+    calls.length = 0
+    expect(await scan.ops.motion(0, 1)).toEqual({ x: 0, motion: null })
+    expect(shifts()).toBe(4)
+    const before = scan.stats.submits
+    expect(await scan.ops.share(0, 1, [0.05, 2, 5])).toBeNull()
+    expect(scan.stats.submits).toBe(before)
+    scan.forget()
+    await push(0)
+    await push(1)
+    calls.length = 0
+    await scan.ops.motion(1, 0)
+    expect(shifts()).toBe(5)
+    // A share with no usable shifts must actually measure the requested zoom.
+    expect(await scan.ops.share(0, 1, [0.05, 2, 5])).toBe(0)
+    expect(shifts()).toBe(6)
+  } finally {
+    spy.mockRestore()
+    scan.destroy()
+  }
+  expect(made.filter((b) => !b.destroyed)).toEqual([])
+})

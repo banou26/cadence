@@ -13870,3 +13870,14 @@ A check canceled during a wait for display used to issue another
 submission. Test for expiry just before returning to the encoder
 as well as on entry. A clock that always supplies an already settled
 promise still gets one wait for each request.
+
+## Rechecking a possible cut, 29 December 2026
+
+In the seven reference ranges all 561 motion checks had already
+measured the same ordered pair. Keep that result beside the four zooms.
+This removes one transform comparison per check and one of the five
+slots for offers, scores and masks (294864 bytes). Of 217 requests to
+check a preceding pair, 44 had fewer than forty moving blocks, another
+eight already had all nine shifts and the other 165 still needed a new
+measurement. Every early result matched its recorded answer. The last
+group now reads 540 bytes of flags instead of two full measurement slots.

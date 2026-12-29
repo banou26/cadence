@@ -1,7 +1,7 @@
 import type { Six } from './host.ts'
 import type { Job } from './transform.ts'
 
-import { allOf, bind, pipeline, storage, uniform } from '../device.ts'
+import { allOf, bind, compute, moduleOf, oncePerDevice, pipeline, storage, uniform } from '../device.ts'
 import { f32 } from '../host.ts'
 import { lossInvs } from '../loss.ts'
 import alignWgsl from '../wgsl/align.wgsl?raw'
@@ -54,12 +54,29 @@ export const iterData = (inv: number, it: number, first: number) => {
   return new Uint8Array(d.buffer)
 }
 
+// WebGPU aligns dynamic uniform offsets to 256 bytes. A piece binds one
+// schedule and selects a 16-byte Iter for each of its ten steps.
+const STEP_STRIDE = 256
+const STEPS = 10
+
+const code = [arithmetic, normal, alignWgsl].join('\n')
+const stepPipe = oncePerDevice(async (device, entryPoint: 'sums' | 'solve') => {
+  const module = await moduleOf(device, entryPoint, code)
+  const slots = entryPoint === 'solve' ? [0, 1, 6, 7] : [0, 1, 2, 3, 4, 5, 6, 7, 8]
+  const entries = slots.map((binding) => {
+    const type: GPUBufferBindingType = binding < 2 ? 'uniform' : binding === 6 || binding === 7 ? 'storage' : 'read-only-storage'
+    return { binding, visibility: 4, buffer: { type, hasDynamicOffset: binding === 1, minBindingSize: binding === 1 ? 16 : 0 } }
+  })
+  const group = device.createBindGroupLayout({ entries })
+  const layout = device.createPipelineLayout({ bindGroupLayouts: [group] })
+  return compute(device, { label: entryPoint, layout, compute: { module, entryPoint } })
+})
+
 /** What `alignOn` runs, asked for at once. A caller can wait for them with its own. */
 export const alignPipes = (device: GPUDevice) => {
-  const code = [arithmetic, normal, alignWgsl].join('\n')
   const make = (entry: string) => pipeline(device, entry, code, {}, entry)
   return allOf({
-    sums: make('sums'), solve: make('solve'), clearUnion: make('clearUnion'), uniteJobs: make('uniteJobs'),
+    sums: stepPipe(device, 'sums'), solve: stepPipe(device, 'solve'), clearUnion: make('clearUnion'), uniteJobs: make('uniteJobs'),
     rowCounts: make('rowCounts'), scan: make('scan'), listRows: make('listRows'), load: make('load'), store: make('store'),
   })
 }
@@ -77,7 +94,7 @@ export const alignOn = async (device: GPUDevice) => {
   const made: GPUBuffer[] = []
   const keep = (b: GPUBuffer) => (made.push(b), b)
   const calls = new Map<string, GPUBuffer>()
-  const steps = new Map<string, GPUBuffer[]>()
+  const steps = new Map<string, GPUBufferBinding>()
   const unionBits = new Map<number, GPUBuffer>()
   const callUniform = (level: Level, model: 'translation' | 'similarity', every: number, weighted: boolean, jobs: number, blocks: number) => {
     const key = [level, model, every, weighted, jobs, blocks].join()
@@ -92,11 +109,22 @@ export const alignOn = async (device: GPUDevice) => {
     const cached = steps.get(key)
     if (cached) return cached
     // (pin1) 8 ** (1 - it / 9) baked (src/baked.ts STEPS_8 of 10 steps): a fractional power is approximated
-    const invs = lossInvs(scale, 10)
-    const buffers = invs.map((inv, it) => keep(uniform(device, iterData(inv, it, first))))
-    steps.set(key, buffers)
-    return buffers
+    const data = new Uint8Array(STEPS * STEP_STRIDE)
+    lossInvs(scale, STEPS).forEach((inv, it) => data.set(iterData(inv, it, first), it * STEP_STRIDE))
+    const slot = { buffer: keep(uniform(device, data)), size: 16 }
+    steps.set(key, slot)
+    return slot
   }
+  const step = (pipe: GPUComputePipeline, u: GPUBuffer, scale: number, first: number, maps: (GPUBuffer | undefined)[], x: number, y: number) => {
+    const group = bind(device, pipe, [u, iterations(scale, first), ...maps])
+    return (pass: GPUComputePassEncoder, i: number) => {
+      pass.setPipeline(pipe)
+      pass.setBindGroup(0, group, [i * STEP_STRIDE])
+      pass.dispatchWorkgroups(x, y)
+    }
+  }
+  const solve = (u: GPUBuffer, scale: number, jobs: GPUBuffer, count: number) =>
+    step(pipes.solve, u, scale, 0, [undefined, undefined, undefined, undefined, jobs, partial], count, 1)
 
   /** Ten steps on every `every`-th point of the level (the zoom: weight 1 everywhere), jobs in `jobs`, the sums of at most
    * `most` blocks at once. */
@@ -104,10 +132,12 @@ export const alignOn = async (device: GPUDevice) => {
     const l = LEVELS[level]
     const blocks = Math.ceil(Math.ceil(l.w * l.h / every) / LANES)
     const u = callUniform(level, 'similarity', every, false, count, blocks)
-    const parts = cut(blocks, most ?? blocks).map((p) => ({ n: p.n, its: iterations(scale, p.first) }))
-    return iterations(scale).map((it, i): Job => (pass) => {
-      for (const p of parts) dispatch(pass, pipes.sums, [u, p.its[i], a, b, none, none, jobs, partial, none], p.n, count)
-      dispatch(pass, pipes.solve, [u, it, undefined, undefined, undefined, undefined, jobs, partial], count)
+    const parts = cut(blocks, most ?? blocks).map((p) =>
+      step(pipes.sums, u, scale, p.first, [a, b, none, none, jobs, partial, none], p.n, count))
+    const finish = solve(u, scale, jobs, count)
+    return Array.from({ length: STEPS }, (_, i): Job => (pass) => {
+      for (const part of parts) part(pass, i)
+      finish(pass, i)
     })
   }
 
@@ -127,13 +157,12 @@ export const alignOn = async (device: GPUDevice) => {
     const u = callUniform('H', model, 0, true, count, used)
     // `units` blocks of jobs a piece at most (the pace's fit; one block of 12 jobs is 12 of them), never under one block
     const size = Math.max(1, Math.floor(units / count))
-    const pieces = cut(used, size).map((p) => ({ ...p, parts: cut(p.n, most ?? p.n, p.first).map((x) => ({ n: x.n, its: iterations(scale, x.first) })) }))
-    const its = iterations(scale)
-    const steps = Array.from({ length: 10 }, (_, it) => pieces.map((p, i): [Job, number] => [(pass) => {
-      for (const x of p.parts) dispatch(pass, pipes.sums, [u, x.its[it], a, b, list.points, list.marks, jobs, partial, list.header], x.n, count)
-      if (i === pieces.length - 1) {
-        dispatch(pass, pipes.solve, [u, its[it], undefined, undefined, undefined, undefined, jobs, partial], count)
-      }
+    const pieces = cut(used, size).map((p) => ({ ...p, parts: cut(p.n, most ?? p.n, p.first).map((x) =>
+      step(pipes.sums, u, scale, x.first, [a, b, list.points, list.marks, jobs, partial, list.header], x.n, count)) }))
+    const finish = solve(u, scale, jobs, count)
+    const steps = Array.from({ length: STEPS }, (_, it) => pieces.map((p, i): [Job, number] => [(pass) => {
+      for (const part of p.parts) part(pass, it)
+      if (i === pieces.length - 1) finish(pass, it)
     }, Math.max(FLOOR, Math.min(p.n * LANES, length - p.first * LANES) / LANES * count)]))
     return { steps, largest: pieces[0]!.n }
   }

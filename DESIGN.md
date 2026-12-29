@@ -1491,6 +1491,9 @@ each byte, reset every bin before the next round or the next pair.
 The order of nonnegative half-precision luma values is the order of their unsigned bits.
 When comparing the candidates' means, add each valid tap in raster order with a float32 rounding
 after each addition. At the edge divide by the number of samples inside the picture.
+Share the six columns of samples needed by four consecutive centres.
+For a final pair of centres without two more, clip the second window
+to the right edge and write only the two available results.
 
 One workgroup can measure all candidates of a cell. Preserve the 16 residual terms in raster order
 for its energy, including readings outside the picture. For the cover, retain the points that are
@@ -1499,6 +1502,10 @@ For pruning, preserve the matches before that energy test and the inside
 flags in the order of the original candidates. Each point can have at
 most one winner. Replace only its winner on each pruning pass. Expand
 the winner back to a bit before taking a neighbourhood union.
+Between refinements of the same pair, slot zero can reuse its energy
+and its unfiltered matches when it holds the identity. That slot is
+always in bounds. Apply the energy test against the new minimum each
+time. Never reuse a winner or the matches of a moving candidate.
 
 For planar 8-bit and 10-bit input the live scan writes RGBA16 and packed half-precision
 luma in one pass. Compute luma from the same clipped and rounded RGB codes as a separate read.
@@ -1560,8 +1567,10 @@ Within one list of motion pairs, refinement can reuse the half-size luma of eith
 last two immutable source frames. Zoom fitting also needs quarter size. In both cases the
 previous fit has to be queued before replacing a slot. A new list always starts empty.
 Within a batch, alignments with the same parameters can bind the same immutable uniforms.
-The ten iteration weights depend on the scale and the first block. Release the shared
-buffers after submitting the batch. Each pair still has its own writable jobs.
+The ten iteration weights depend on the scale and the first block. Bind one
+immutable table per schedule and select the current entry by a 256-byte
+dynamic uniform offset. Release the shared buffers after submitting the batch.
+Each pair still has its own writable jobs.
 
 Back substitution visits all five slots in descending order, skipping
 the two unused slots for translations. Leave the solution of the

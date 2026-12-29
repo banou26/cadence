@@ -124,10 +124,12 @@ const PLANTS: Record<string, { kernel: Kernel } & Plant> = {
   'pairs-inside': { kernel: 'pairs', file: 'pairs.wgsl', from: 'proof >> (13u + slot)', to: 'proof >> (14u + slot)' },
   'pairs-interior-mean': { kernel: 'pairs', file: 'pairs.wgsl', from: 'divOdd(s.x, 9u)', to: 'divOdd(s.x, 8u)' },
   'pairs-mean': { kernel: 'pairs', file: 'pairs.wgsl', from: 'divOdd(s.x, h * select(3u, 2u, left))', to: '(s.x / f32(h * select(3u, 2u, left)))' },
+  'pairs-reuse': { kernel: 'pairs', file: 'pairs.wgsl', from: 'bits &= ~1u | identity;', to: 'bits &= ~1u;' },
+  'pairs-status': { kernel: 'pairs', file: 'pairs.wgsl', from: 'pk != 0u || v != allValid', to: 'v != allValid' },
   'pairs-order': {
     kernel: 'pairs', file: 'pairs.wgsl',
-    from: 's = vec2f(padd(s.x, select(ad.x, 0.0, left), z), padd(s.y, bc.x, z));\n      s = vec2f(padd(s.x, bc.x, z), padd(s.y, bc.y, z));\n      s = vec2f(padd(s.x, bc.y, z), padd(s.y, select(ad.y, 0.0, right), z));',
-    to: 's = vec2f(padd(s.x, padd(select(ad.x, 0.0, left), padd(bc.x, bc.y, z), z), z), padd(s.y, padd(bc.x, padd(bc.y, select(ad.y, 0.0, right), z), z), z));',
+    from: 's = pin4(s + bc, z);\n      s = pin4(s + vec4f(bc.y, select(bc.z, 0.0, tail), bc.w, select(ad.y, 0.0, right)), z);',
+    to: 's = pin4(s + vec4f(bc.y, select(bc.z, 0.0, tail), bc.w, select(ad.y, 0.0, right)), z);\n      s = pin4(s + bc, z);',
   },
   'pairs-place-fused': { kernel: 'pairs', file: 'pairs.wgsl', from: 'padd(padd(pmul(c.six0.x, u, z), pmul(c.six0.y, v, z), z), c.six0.z, z)', to: 'fma(c.six0.x, u, fma(c.six0.y, v, c.six0.z))' },
   // (step 5 repair, review K1) decisive's sum of squares reaches a word only through its comparison with told in a cell a
@@ -202,6 +204,7 @@ onBoth('the pinned kernels\' words', (power) => {
       expect(r.stages['last similarity state']).toMatchObject({ words: 20, apart: 0 })
     }
     if (kernel === 'pairs') {
+      expect(r.stages['matches after reuse']).toMatchObject({ words: 960 * 540, apart: 0 })
       expect(r.stages['matches before pruning']).toMatchObject({ words: 960 * 540, apart: 0 })
       expect(r.stages.quantile).toMatchObject({ words: 10, apart: 0 })
     }

@@ -21,7 +21,7 @@ const CW: u32 = 240u;
 const CELLS: u32 = 32400u;
 
 struct Pair {
-  k: u32, kept: u32, cells: u32, p0: u32,       // candidates of the pair, of them kept (decisive), cells' counts wanted
+  k: u32, kept: u32, cells: u32, reuseIdentity: u32,
   t1: f32, t2: f32, tt: f32, inv: f32,          // f32(tau), f32(2 tau), f32(tau tau), f32(1 / tau)
   told: f32, four: f32, zero: f32, one: f32,    // f32((4 + 32 / 9) tau tau), f32(4 / 255), 0, 1 (an invalid r in _noise)
   t3: f32, r0: u32, r1: u32, p3: u32,           // f32(3 tau) (_noise's ok); the band of cell rows a job covers
@@ -48,7 +48,7 @@ fn lumaA(x: u32, y: u32, z: f32) -> f32 {
   return lumaP(fa[wordAt(i)], i, z);
 }
 
-// Two adjacent centres share the middle two columns of their 3 x 3 neighbourhoods.
+// Four adjacent centres share the six columns of their 3 x 3 neighbourhoods.
 // Luma is nonnegative. Its half bits have the same order as its values, including subnormals.
 fn wordB(x: u32, y: u32, z: f32) -> u32 {
   let i = y * (W / 2u) + x;
@@ -61,54 +61,67 @@ fn wordB(x: u32, y: u32, z: f32) -> u32 {
 fn prepare(g: vec3u, mean: bool) {
   let z = pair.zero;
   let width = W / 2u;
-  if (g.x >= width || g.y >= H) { return; }
-  let left = g.x == 0u;
-  let right = g.x == width - 1u;
+  let x = 2u * g.x;
+  if (x >= width || g.y >= H) { return; }
+  let left = x == 0u;
+  let tail = W % 4u != 0u && x + 1u == width;
+  let right = x + 2u >= width;
   let first = max(g.y, 1u) - 1u;
   let last = min(g.y + 1u, H - 1u);
-  var lo = vec2u(0x7bffu);
-  var hi = vec2u(0u);
-  var s = vec2f(z);
+  var lo = vec4u(0x7bffu);
+  var hi = vec4u(0u);
+  var s = vec4f(z);
   for (var y = first; y <= last; y++) {
-    let b = wordB(g.x, y, z);
-    let a = wordB(max(g.x, 1u) - 1u, y, z) >> 16u;
-    let d = wordB(min(g.x + 1u, width - 1u), y, z) & 0xffffu;
-    let sides = vec2u(a, d);
-    let l = b & 0xffffu;
-    let r = b >> 16u;
-    lo = min(lo, min(sides, vec2u(min(l, r))));
-    hi = max(hi, max(sides, vec2u(max(l, r))));
+    let b = wordB(x, y, z);
+    let c = wordB(select(x + 1u, x, tail), y, z);
+    let a = wordB(max(x, 1u) - 1u, y, z) >> 16u;
+    let d = wordB(min(x + 2u, width - 1u), y, z) & 0xffffu;
+    let ll = b & 0xffffu;
+    let lr = b >> 16u;
+    let rl = c & 0xffffu;
+    let rr = c >> 16u;
+    let sides = vec4u(a, rl, lr, d);
+    let lows = vec2u(min(ll, lr), min(rl, rr));
+    let highs = vec2u(max(ll, lr), max(rl, rr));
+    lo = min(lo, min(sides, lows.xxyy));
+    hi = max(hi, max(sides, highs.xxyy));
     if (mean) {
-      // Each lane's sum in raster order, one padd a term (the Mac regroups ordinary adds and changes the last bit)
-      let bc = unpack2x16float(b);
+      let bc = vec4f(unpack2x16float(b), unpack2x16float(c));
       let ad = unpack2x16float(a | (d << 16u));
-      s = vec2f(padd(s.x, select(ad.x, 0.0, left), z), padd(s.y, bc.x, z));
-      s = vec2f(padd(s.x, bc.x, z), padd(s.y, bc.y, z));
-      s = vec2f(padd(s.x, bc.y, z), padd(s.y, select(ad.y, 0.0, right), z));
+      s = vec4f(padd(s.x, select(ad.x, 0.0, left), z), padd(s.y, bc.x, z), padd(s.z, bc.y, z), padd(s.w, bc.z, z));
+      s = pin4(s + bc, z);
+      s = pin4(s + vec4f(bc.y, select(bc.z, 0.0, tail), bc.w, select(ad.y, 0.0, right)), z);
     }
   }
-  let i = g.y * W + 2u * g.x;
+  let i = g.y * W + 2u * x;
   if (!mean) {
-    let ranges = lo | (hi << vec2u(16u));
+    let ranges = lo | (hi << vec4u(16u));
     aroundB[i] = ranges.x;
     aroundB[i + 1u] = ranges.y;
+    if (tail) { return; }
+    aroundB[i + 2u] = ranges.z;
+    aroundB[i + 3u] = ranges.w;
   } else {
     let h = last - first + 1u;
-    // Only the outer rows and columns need a variable divisor.
     if (h == 3u && !left && !right) {
       aroundB[i] = bitcast<u32>(divOdd(s.x, 9u));
       aroundB[i + 1u] = bitcast<u32>(divOdd(s.y, 9u));
+      aroundB[i + 2u] = bitcast<u32>(divOdd(s.z, 9u));
+      aroundB[i + 3u] = bitcast<u32>(divOdd(s.w, 9u));
       return;
     }
     aroundB[i] = bitcast<u32>(divOdd(s.x, h * select(3u, 2u, left)));
-    aroundB[i + 1u] = bitcast<u32>(divOdd(s.y, h * select(3u, 2u, right)));
+    aroundB[i + 1u] = bitcast<u32>(divOdd(s.y, h * select(3u, 2u, tail)));
+    if (tail) { return; }
+    aroundB[i + 2u] = bitcast<u32>(divOdd(s.z, h * 3u));
+    aroundB[i + 3u] = bitcast<u32>(divOdd(s.w, h * select(3u, 2u, right)));
   }
 }
 
-@compute @workgroup_size(16, 16)
+@compute @workgroup_size(8, 16)
 fn prepRange(@builtin(global_invocation_id) g: vec3u) { prepare(g, false); }
 
-@compute @workgroup_size(16, 16)
+@compute @workgroup_size(8, 16)
 fn prepAround(@builtin(global_invocation_id) g: vec3u) { prepare(g, true); }
 
 struct Place { sx: f32, sy: f32, valid: bool }
@@ -183,7 +196,13 @@ fn energies(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) l
   if (small) {
     for (var p = li; p < (1u << pair.k); p += 256u) { atomicStore(&table[p], 0u); }
   }
-  if (slot < pair.k && c < size) {
+  if (pair.reuseIdentity != 0u && slot == 0u && c < size) {
+    // Slot zero stays the identity through refinement. Its cell energy
+    // survives, as does each unfiltered match bit in the point mask.
+    costs[li] = energy[start + c];
+    matches[li] = 0xffffu;
+    unfiltered[li] = 0xffff0000u;
+  } else if (slot < pair.k && c < size) {
     let cell = start + c;
     let k = cands.alive[slot];
     let z = pair.zero;
@@ -233,6 +252,11 @@ fn energies(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) l
     let j = 4u * (cell % CW) + p % 4u;
     // Keep the matches before the energy test. Each pass and every pruning
     // retry uses these same 13 match bits and 13 inside bits in alive order.
+    if (pair.reuseIdentity != 0u) {
+      let identity = mask[i * PW + j] & 1u;
+      proof |= identity;
+      bits &= ~1u | identity;
+    }
     mask[i * PW + j] = (proof & 0xffffu) | ((proof >> 16u) << 13u);
     if (small) { atomicAdd(&table[bits], 1u); } else { atomicAdd(&counts[bits], 1u); }
   }
@@ -247,8 +271,9 @@ fn energies(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) l
 
 // tracks._decisive on the kept candidates: a workgroup holds four cells side by side, an invocation a point
 var<workgroup> means: array<array<f32, 13>, 64>;
-var<workgroup> evalid: array<vec2u, 64>;   // (e, valid) bits of the kept candidates a point
-var<workgroup> points: array<u32, 64>;     // point_k bits a point
+// Either a 13-bit match set or the top bit for a blocked fallback.
+// After the last test of the cell the same slot holds its winner.
+var<workgroup> points: array<u32, 64>;
 var<workgroup> winner: array<u32, 4>;       // only a candidate beating every other energy by over 2x can win a cell
 var<workgroup> sumsq: array<array<f32, 13>, 4>;
 var<workgroup> found: array<atomic<u32>, 13>;
@@ -289,8 +314,7 @@ fn decisive(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) l
       if (!(abs(d) > pair.t2)) { pk = 0u; break; }
     }
   }
-  evalid[li] = vec2u(e, v);
-  points[li] = pk;
+  points[li] = select(e, 0x80000000u, pk != 0u || v != allValid);
   if (pt == 0u) { winner[c] = n; }
   workgroupBarrier();
 
@@ -301,8 +325,9 @@ fn decisive(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) l
     var ok = true;
     for (var p = 0u; p < 16u; p++) {
       let at = 16u * c + p;
-      if (points[at] != 0u || evalid[at].y != allValid) { ok = false; break; }
-      hits += (evalid[at].x >> pt) & 1u;
+      let word = points[at];
+      if ((word & 0x80000000u) != 0u) { ok = false; break; }
+      hits += (word >> pt) & 1u;
     }
     if (ok && hits >= 12u) {
       let limit = pmul(2.0, energy[cands.kept[pt] * CELLS + cellIndex], z);

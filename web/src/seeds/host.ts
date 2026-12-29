@@ -21,11 +21,11 @@ export const SCALES = [
 export const pairNumbers = (tau: number) => ({ t1: f32(tau), t2: f32(2 * tau), tt: f32(tau * tau), inv: f32(1 / tau),
   told: f32((4 + 2 * 16 / 9) * (tau * tau)), four: f32(4 / 255), t3: f32(3 * tau) })
 /** pairs.wgsl's struct Pair: k, kept, cells; the numbers of a tau with the zero (+0) at byte 40 and a one; the band's
- * cell rows */
-export const pairBytes = (tau: number, k: number, kept: number, cells: boolean, band: [number, number] = [0, 135]) => {
+ * cell rows and whether slot zero still holds the identity from a previous pass. */
+export const pairBytes = (tau: number, k: number, kept: number, cells: boolean, band: [number, number] = [0, 135], reuseIdentity = false) => {
   const d = new DataView(new ArrayBuffer(64))
   const n = pairNumbers(tau)
-  ;[k, kept, cells ? 1 : 0, 0].forEach((v, i) => d.setUint32(4 * i, v, true))
+  ;[k, kept, cells ? 1 : 0, reuseIdentity ? 1 : 0].forEach((v, i) => d.setUint32(4 * i, v, true))
   ;[n.t1, n.t2, n.tt, n.inv, n.told, n.four, 0, 1, n.t3].forEach((v, i) => d.setFloat32(16 + 4 * i, v, true))
   d.setUint32(52, band[0], true)
   d.setUint32(56, band[1], true)

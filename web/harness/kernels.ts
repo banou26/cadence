@@ -1058,6 +1058,16 @@ const pairsWords = async (g: Gpu, plant?: Plant) => {
     compare(out, 'decisive counts', await readAll(device, sup, 64), m.counts)
     compare(out, 'decisive mask', await readAll(device, mask, POINTS * 4), m.mask.map((v, i) => m.proof[i]! | ((32 - Math.clz32(v)) << 28)))
     compare(out, 'decisive cells', await readAll(device, cells, 3 * 32400 * 4), m.cells)
+    // Keep only the previous identity data, with stale winner bits in the mask.
+    // A new pass must rebuild the other slots, including the last partial group.
+    const nextTable = keep(storage(device, 4 << 5))
+    device.queue.writeBuffer(energy, 32400 * 4, new Float32Array(4 * 32400).fill(-1))
+    device.queue.writeBuffer(mask, 0, m.proof.map((word) => (word & 1) | 0xf0000000))
+    run(device, m.bandsOf.map((band): Dispatch => [energiesP, [keep(uniform(device, pairData(m.tau, 5, 0, false, band, true))),
+      faB, undefined, xsB, candsB, ranges, energy, nextTable, mask], Math.ceil((band[1] - band[0]) * 240 / span)]))
+    compare(out, 'energies after reuse', await readAll(device, energy, 5 * 32400 * 4), m.energy)
+    compare(out, 'table after reuse', await readAll(device, nextTable, 4 << 5), m.table)
+    compare(out, 'matches after reuse', await readAll(device, mask, POINTS * 4), m.proof)
     // decisive on the made-up means whose cells' sums of squares lie on told (review K1)
     const e = m.edge
     const eXs = keep(storage(device, e.xs)), eCands = keep(storage(device, candsBytes(e.cands, e.kept, e.alive)))

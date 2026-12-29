@@ -35,23 +35,23 @@ it('uploads one set of immutable steps per scale and block offset until release'
     align.everywhere('H', b, b, b, 1, 7, scale)
   }
   for (let pair = 0; pair < 7; pair++) zoom(2 / 255)
-  expect(writes()).toHaveLength(12)
+  expect(writes()).toHaveLength(3)
   zoom(3 / 255)
-  expect(writes()).toHaveLength(22)
+  expect(writes()).toHaveLength(4)
   for (let i = 0; i < 3; i++) {
     // Three pieces at offsets 0, 8 and 16. Only the first shares its step data with the zoom.
     align.chosen('translation', b, b, list, b, 1, 2 / 255, 17 * 1024)
     align.loadJobs(b, b, b, 1, b, list, 17 * 1024)
     align.storeJobs(b, b, b, 1)
   }
-  expect(writes()).toHaveLength(44)
-  expect(new Set(writes()).size).toBe(44)
+  expect(writes()).toHaveLength(8)
+  expect(new Set(writes()).size).toBe(8)
   const first = made.slice(start)
   expect(first.every((u) => !u.destroyed)).toBe(true)
   align.release()
   expect(first.every((u) => u.destroyed)).toBe(true)
   zoom(2 / 255)
-  expect(writes().slice(44)).toEqual(writes().slice(0, 12))
+  expect(writes().slice(8)).toEqual(writes().slice(0, 3))
   align.release()
   expect(made.slice(start).every((u) => u.destroyed)).toBe(true)
 })
@@ -65,21 +65,34 @@ it('writes each zoom step\'s loss scale as the alignments read it: lossInvs of t
   const at = calls.length
   align.everywhere('Q', b, b, b, 1, 1, scale)
   const writes = calls.slice(at).filter((line) => line.startsWith('writeBuffer ')).map((s) => s.split(' ').slice(-2).join(' '))
-  const steps = lossInvs(scale, 10).map((inv, it) => {
+  const steps = new Uint8Array(10 * 256)
+  lossInvs(scale, 10).forEach((inv, it) => {
     const d = new DataView(new ArrayBuffer(16))
     d.setFloat32(0, inv, true)
     d.setUint32(4, it, true)
     d.setUint32(8, 0, true)
-    return `16 ${fnv(new Uint8Array(d.buffer))}`
+    steps.set(new Uint8Array(d.buffer), it * 256)
   })
-  expect(writes).toHaveLength(11)
-  expect(writes.slice(1)).toEqual(steps)
+  expect(writes).toHaveLength(2)
+  expect(writes[1]).toBe(`${steps.length} ${fnv(steps)}`)
   align.release()
+})
+
+it('reuses each zoom binding for all ten updates of one pair', async () => {
+  const r = recorder()
+  const align = await alignOn(r.g.device)
+  const b = storage(r.g.device, 16)
+  encode(r.g, ...align.everywhere('H', b, b, b, 1, 7, 2 / 255, SMALL))
+  expect(r.calls.filter((s) => s.startsWith('createBindGroup '))).toHaveLength(4)
+  expect(r.calls.filter((s) => s.startsWith('  dispatchWorkgroups '))).toHaveLength(40)
+  align.release()
+  b.destroy()
+  expect(r.stale).toEqual([])
 })
 
 it('in pieces, sends every block of a step once and in order, and solves after the last', async () => {
   const r = recorder()
-  const sums = watch(r, 1)
+  const sums = watch(r, 1, true)
   const align = await alignOn(r.g.device)
   const b = storage(r.g.device, 16)
   const list = align.lists()

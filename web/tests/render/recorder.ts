@@ -38,6 +38,7 @@ type Op = () => void
 
 export const recorder = (o: { rate?: (label: string, groups: number) => number, gap?: number, timestamps?: boolean, step?: number } = {}) => {
   const calls: string[] = []
+  const offsets = new Map<number, number>()
   const made: Made[] = []
   const stale: string[] = []
   let ids = 0
@@ -72,7 +73,8 @@ export const recorder = (o: { rate?: (label: string, groups: number) => number, 
         calls.push(`  setPipeline #${idOf(p)}`)
         ops.push(() => { label = (p as { label?: string }).label ?? '' })
       },
-      setBindGroup: (i: number, b: unknown) => {
+      setBindGroup: (i: number, b: unknown, dynamic?: readonly number[]) => {
+        if (dynamic?.length === 1) offsets.set(calls.length, dynamic[0]!)
         calls.push(`  setBindGroup ${i} #${idOf(b)}`)
         uses.push(...buffers.get(b) ?? [])
       },
@@ -185,7 +187,7 @@ export const recorder = (o: { rate?: (label: string, groups: number) => number, 
   const g = { device, uncaptured: [] as string[], timestamps: o.timestamps ?? false } as unknown as Gpu
   /** the made-up card's clock in ms, for a test's performance.now */
   const now = () => ns / 1e6
-  return { g, device, calls, made, stale, now }
+  return { g, device, calls, made, stale, now, offsets }
 }
 
 /** The ms of work that each wait from now on found queued. */
@@ -217,12 +219,13 @@ export const selectedPoints = (r: ReturnType<typeof recorder>, count = 0) => {
 }
 
 /** Every dispatch that has a buffer at `binding`, from the `from`th call on: its pipeline's label, its workgroups across and
- * down, and the words that buffer was last given before it was bound. To be asked for before the engine makes its own. */
-export const watch = ({ calls, device }: ReturnType<typeof recorder>, binding: number) => {
+ * down, and the words that buffer was last given before it was bound. For a group with one dynamic binding,
+ * pass true to read that binding's words at each selected offset. Install before the engine makes its buffers. */
+export const watch = ({ calls, device, offsets }: ReturnType<typeof recorder>, binding: number, dynamic = false) => {
   const words = new Map<unknown, Uint32Array>(), bound = new Map<number, Uint32Array>()
   const write = device.queue.writeBuffer, make = device.createBindGroup
   device.queue.writeBuffer = (b, at, data, offset, size) => {
-    if (!at) words.set(b, new Uint32Array(bytesOf(data, offset, size).slice(0, 16).buffer))
+    if (!at) words.set(b, new Uint32Array(bytesOf(data, offset, size).slice(0, dynamic ? undefined : 16).buffer))
     write(b, at, data, offset, size)
   }
   device.createBindGroup = (d) => {
@@ -237,12 +240,15 @@ export const watch = ({ calls, device }: ReturnType<typeof recorder>, binding: n
       return id ? [[id, label!] as const] : []
     }))
     const sent: { label: string, words: Uint32Array, across: number, down: number }[] = []
-    let group = 0, label = ''
-    for (const line of calls.slice(from)) {
-      const [what, a, b] = line.trim().split(' ')
+    let group = 0, label = '', word = 0
+    for (let i = from; i < calls.length; i++) {
+      const [what, a, b] = calls[i]!.trim().split(' ')
       if (what === 'setPipeline') label = labels.get(a!)!
-      if (what === 'setBindGroup') group = Number(b!.slice(1))
-      if (what === 'dispatchWorkgroups' && bound.has(group)) sent.push({ label, words: bound.get(group)!, across: Number(a), down: Number(b ?? 1) })
+      if (what === 'setBindGroup') {
+        group = Number(b!.slice(1))
+        if (dynamic) word = (offsets.get(i) ?? 0) / 4
+      }
+      if (what === 'dispatchWorkgroups' && bound.has(group)) sent.push({ label, words: bound.get(group)!.subarray(word, word + 4), across: Number(a), down: Number(b ?? 1) })
     }
     return sent
   }

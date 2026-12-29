@@ -13950,3 +13950,24 @@ stationary proofs and 1320 packed readings. Shifting either input
 a pixel failed the comparison. All three Mac engines agreed with
 the separate passes on the partial-band test. The cost of the new
 pass has its own estimate.
+
+## Reusing motion evidence, 29 December 2026
+
+The identity never moves during a pair's refinements. Keep its energy
+and its unfiltered matches from the first pass. Group four adjacent
+centres for the neighbourhood readings. The point and cell decisions
+share one workgroup array with a high bit marking a blocked fallback.
+Ten refinement steps use one binding per piece with dynamic offsets.
+
+On the Radeon 890M, 16 pairs of pictures from an AVC clip took 196 to
+176 ms of GPU time and 251 to 226 ms elapsed through the motion passes.
+All 13478400 cell counts and every matrix matched. In a separate test
+30 pairs needed 420 instead of 4200 binding groups for alignment.
+The first version of the four-centre pass miscounted the last two
+centres at width 194. The corrected version passed a 12-size comparison.
+
+In six fully buffered AVC clips at 1080p, with four alternating pairs
+per clip and the same holds, complete decisions were about even on
+the M6 in Chromium 159 (11 of 24 faster, 3.8 ms slower at the paired
+median). Desktop Chrome 158 saved a paired median of 39 ms (15 of 24).
+The cost of motion alone does not predict the saving for a whole shot.

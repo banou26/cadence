@@ -110,11 +110,11 @@ export const seedsOn = async (g: Gpu) => {
     dispatch(pass, mean ? pipes.prepAround : pipes.prepRange, [u, undefined, frame, undefined, undefined, table], W / 32, Math.ceil(H / 16))
   const pairUniforms = (made: GPUBuffer[]) => {
     const settings = new Map<string, GPUBuffer>()
-    return (tau: number, k: number, kept: number, cells: boolean, band: [number, number] = [0, 135]) => {
-      const key = [tau, k, kept, cells, ...band].join()
+    return (tau: number, k: number, kept: number, cells: boolean, band: [number, number] = [0, 135], reuseIdentity = false) => {
+      const key = [tau, k, kept, cells, ...band, reuseIdentity].join()
       let u = settings.get(key)
       if (!u) {
-        u = uniform(device, pairBytes(tau, k, kept, cells, band))
+        u = uniform(device, pairBytes(tau, k, kept, cells, band, reuseIdentity))
         settings.set(key, u)
         made.push(u)
       }
@@ -360,7 +360,7 @@ export const seedsOn = async (g: Gpu) => {
         const made: GPUBuffer[] = []
         const uni = pairUniforms(made)
         await sub.group('energies', live.flatMap((p) => bands(p.alive.length).map(({ band, weight }, bi): Weighted => {
-          const u = uni(tau, p.alive.length, 0, false, band)
+          const u = uni(tau, p.alive.length, 0, false, band, it > 0 && p.models[p.alive[0]!] === 'identity')
           return [(pass) => {
             if (bi === 0) prepareB(pass, u, frames[p.b]!, aroundB)
             // Each lane measures one candidate on a 4 by 4 cell of the half-resolution grid.

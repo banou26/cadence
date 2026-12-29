@@ -9,7 +9,7 @@ import { IDENTITY_MATRIX, quantile, translation } from '../../src/seeds/host.ts'
 import { seedsOn } from '../../src/seeds/index.ts'
 import { SHAPES } from '../../src/seeds/transform.ts'
 import { submitter, tally } from '../../src/submit.ts'
-import { recorder } from '../render/recorder.ts'
+import { recorder, watch } from '../render/recorder.ts'
 
 it('groups fast transforms in playback without changing dispatch order or timing them individually', async () => {
   let now = 0
@@ -88,7 +88,7 @@ it('releases the current and spare frame when the next pair is interrupted', asy
 })
 
 it.for(['zoom', 'chosen'])('reuses only the two current source levels in %s refinement', async (mode) => {
-  const { g } = recorder()
+  const { g, calls } = recorder()
   const { device } = g
   const names = new Map<GPUBindGroupLayout, string>()
   const compile = device.createComputePipelineAsync.bind(device)
@@ -100,11 +100,13 @@ it.for(['zoom', 'chosen'])('reuses only the two current source levels in %s refi
   const engine = await seedsOn(g)
   const frames = Array.from({ length: 8 }, () => storage(device, 16))
   const list: [number, number][] = [[0, 1], [1, 2], [2, 3], [5, 6], [5, 6], [6, 5], [7, 6]]
-  const half: number[] = [], quarter: number[] = [], reads: string[][] = []
+  const half: number[] = [], quarter: number[] = []
+  const sources = new Map<number, string[]>()
   const levels = new Map<GPUBuffer, string>()
   const bind = device.createBindGroup.bind(device)
   let refining = mode === 'chosen'
   device.createBindGroup = (descriptor) => {
+    const group = bind(descriptor)
     if (refining) {
       const buffers: GPUBuffer[] = []
       for (const e of descriptor.entries) buffers[e.binding] = (e.resource as GPUBufferBinding).buffer
@@ -118,10 +120,10 @@ it.for(['zoom', 'chosen'])('reuses only the two current source levels in %s refi
         quarter.push(n)
         levels.set(buffers[2]!, 'Q' + n)
       } else if (name === 'sums') {
-        reads.push([levels.get(buffers[2]!)!, levels.get(buffers[3]!)!])
+        sources.set((group as unknown as { id: number }).id, [levels.get(buffers[2]!)!, levels.get(buffers[3]!)!])
       }
     }
-    return bind(descriptor)
+    return group
   }
   const sub: Submitter = {
     ...submitter(g, pacer()),
@@ -142,7 +144,33 @@ it.for(['zoom', 'chosen'])('reuses only the two current source levels in %s refi
   expect(quarter).toEqual(mode === 'zoom' ? half : [])
   expect(levels.size).toBe(mode === 'zoom' ? 4 : 2)
   const passes = mode === 'zoom' ? ['Q', 'H'] : ['H']
+  expect(sources.size).toBe(list.length * passes.length)
+  const reads = calls.flatMap((line) => {
+    const id = /^  setBindGroup 0 #(\d+)$/.exec(line)?.[1]
+    const pair = id && sources.get(Number(id))
+    return pair ? [pair] : []
+  })
   expect(reads).toEqual(list.flatMap(([a, b]) => passes.flatMap((p) => Array.from({ length: 10 }, () => [p + a, p + b]))))
+})
+
+it('reuses only the identity energy within the same refinement', async () => {
+  const r = recorder()
+  const calls = watch(r, 0)
+  const engine = await seedsOn(r.g)
+  const frames = [storage(r.g.device, 16), storage(r.g.device, 16)]
+  const sub: Submitter = {
+    ...submitter(r.g, pacer()),
+    readBack: async (_t, entries) => new Uint32Array(entries.reduce((n, [, bytes]) => n + bytes / 4, 0)).fill(4096).buffer,
+  }
+  const moving: Seed = { model: 'translation', matrix: translation(2, 0) }
+  for (const first of [{ model: 'identity', matrix: IDENTITY_MATRIX } as Seed, moving, { model: 'identity', matrix: IDENTITY_MATRIX } as Seed]) {
+    const at = r.calls.length
+    await engine.pairsPasses(frames, [[first, moving]], [[0, 1]], 4 / 255, false, sub, tally())
+    const flags = calls(at).filter((x) => x.label === 'energies').map((x) => x.words[3])
+    expect(flags).toEqual(first.model === 'identity' ? [0, 1, 1] : [0, 0, 0])
+  }
+  for (const frame of frames) frame.destroy()
+  expect(r.stale).toEqual([])
 })
 
 it('reuses transform bindings through one pair list only, keeping inputs and peak offsets separate', async () => {

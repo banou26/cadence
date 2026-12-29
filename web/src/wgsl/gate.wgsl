@@ -31,6 +31,7 @@
 //   gateRows:        mask, sums (w), results (w), gate
 //   gateWindows:     sums, mask (w), results (w), gate
 //   gateBlockDepth:  mask, results (w), gate
+//   gatePatches:     fourMasks (the same binding as mask), results (w), gate
 //   gateDetail:      plan, moved, sideV, results (w), gate, sums (w)
 // The three detail maps follow the first W * H words of sums. Reversal passes bind only the maps.
 
@@ -45,6 +46,7 @@ struct Gate {
 }
 
 @group(0) @binding(11) var<storage, read_write> mask: array<u32>;
+@group(0) @binding(11) var<storage, read_write> fourMasks: array<vec4u>;
 @group(0) @binding(12) var<storage, read_write> results: array<atomic<u32>>;
 // per pixel, the 15 pixels of its row around it summed for each mask bit k in BOXED, in bits 4k to 4k + 3 (15 at most);
 // between a source frame's follows and its outputs, the held bits of the 13 pixels of its row around it (the dilation)
@@ -649,18 +651,24 @@ var<workgroup> patchRows: array<vec2u, PATCH_ROWS>;
 
 @compute @workgroup_size(16, 16)
 fn gatePatches(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_index) l: u32, @builtin(workgroup_id) w: vec3u) {
-  if (l < 8u) { atomicStore(&gmost[l], 0u); }
-  if (l == 0u) { atomicStore(&patchAny, 0u); }
-  workgroupBarrier();
   var found = 0u;
-  for (var k = l; k < PATCH_AREA; k += 256u) {
-    let x = w.x * 16u + k % PATCH_SIDE - u32(HALF);
-    let y = gate.y0 + w.y * 16u + k / PATCH_SIDE - u32(HALF);
-    var bits = 0u;
-    if (x < W && y < H) { bits = mask[y * W + x] & BOXED; }
-    let depth = min(min(x + 1u, W - x), min(y + 1u, H - y));
-    patchPixels[k] = vec2u(spread(bits), select(0u, depth, (bits & M_BARE) != 0u));
-    found |= bits;
+  // Eight aligned vectors cover the 30 pixels and one unused pixel on either side.
+  // The reference width is a multiple of four. Unwritten workgroup slots start at zero.
+  if (l < PATCH_SIDE * 8u) {
+    let x = w.x * 16u + l % 8u * 4u - 8u;
+    let y = gate.y0 + w.y * 16u + l / 8u - u32(HALF);
+    if (x < W && y < H) {
+      let bits = fourMasks[(y * W + x) / 4u] & vec4u(BOXED);
+      for (var j = 0u; j < 4u; j++) {
+        let dx = l % 8u * 4u + j - 1u;
+        if (dx < PATCH_SIDE && bits[j] != 0u) {
+          let depth = min(min(x + j + 1u, W - (x + j)), min(y + 1u, H - y));
+          let k = l / 8u * PATCH_SIDE + dx;
+          patchPixels[k] = vec2u(spread(bits[j]), select(0u, depth, (bits[j] & M_BARE) != 0u));
+          found |= bits[j];
+        }
+      }
+    }
   }
   if (found != 0u) { atomicStore(&patchAny, 1u); }
   workgroupBarrier();

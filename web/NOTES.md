@@ -15022,3 +15022,31 @@ and laptop were shared. Unrolling two, four or eight words at
 a time helped WebKit but slowed both x86 machines. Accumulating
 differences in blocks helped Chromium on the M6 but had mixed
 timings elsewhere. Retain the early exit on the first difference.
+
+## Four adjacent mask values per read, 29 December 2026
+
+A group of 16 by 16 window centres needs 30 columns in each of 30
+rows. Read 32 aligned words in eight vectors. Omit the outer word on
+both sides and leave unmarked pixels at their workgroup initial value
+of zero. This reduces the number of shader loads. A full interior
+group reads 960 words instead of 900. No extra storage is allocated.
+In the 48 by 35 test, two groups of rows beginning five rows down
+take 980 vector reads versus 3724 scalar reads. The six maxima, the
+depth of the bare region and all three coverage counts agree.
+
+In Chrome 158 on the Radeon 890M this pass on sparse 1080p masks
+took 55% of its previous time (20 of 20 pairs faster), on full masks
+90% (18 of 20). On the RTX 5090 those ratios were 80% and 89%,
+on the M6 in Chromium 159, 60% and 91%. A second copy of the old
+pass was within 1% on those inputs by the median paired ratio.
+The checks compared every window sum and depth in seven patterns,
+including partial bands, both image edges and 15 and 16 bare pixels.
+They also passed in WebKit 26.5 on the M6.
+
+Across four recorded AVC clips in four alternating pairs each on
+the Radeon, median total time in this pass fell from 93.88 to
+44.11 ms per clip. All 16 pairs improved. The complete picture
+checks finished sooner in 10 and the whole analysis in seven.
+Sharing partial sums between four adjacent windows also helped on
+dense patterns on the M6. Its smaller gain on sparse input did not
+justify a second change.

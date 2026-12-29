@@ -2412,7 +2412,10 @@ applies only to the current output. With several tracks, or for a diagnostic mas
 the full comparison remains valid for the rest of that source frame.
 
 In live readings a 16 by 16 group loads the mask plus a seven-pixel margin,
-including neighbours outside the current band. Empty groups have zero maxima.
+including neighbours outside the current band. The reference row starts on
+a four-word boundary. Load eight aligned groups of four words per tile row,
+ignoring the extra column on each side. Leave pixels outside the frame and
+those with no measured flag at zero. Empty groups have zero maxima.
 Sum the six measured flags in each 15 by 15 window. The deepest bare pixel in
 any window with over 15 such pixels is the maximum of the individual depths
 of those windows. Diagnostics still produce the qualifying window centres.

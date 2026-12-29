@@ -3,6 +3,7 @@ import type { Gpu, Power } from '../src/device.ts'
 import { bind, open, pipeline, read, scoped, storage, uniform } from '../src/device.ts'
 import { f16bits, f32, H, POINTS, positions, W } from '../src/host.ts'
 import { WEIGHTS } from '../src/analyse/cuts.ts'
+import { BLOCK_DEPTH, BLOCK_DONE, BOXED, DONE, MOST, RESULT_WORDS } from '../src/gate/card.ts'
 import { CALL_WORDS, GROUP, R, RECORD, STRIDE, TEXTURED, TEXTURED_PIXELS, TILE } from '../src/gate/drag.ts'
 import { holdsShader } from '../src/gate/evidence.ts'
 import { identityRecord } from '../src/gate/holds.ts'
@@ -23,6 +24,8 @@ import alignWgsl from '../src/wgsl/align.wgsl?raw'
 import arithmeticWgsl from '../src/wgsl/arithmetic.wgsl?raw'
 import dragWgsl from '../src/wgsl/drag.wgsl?raw'
 import fftWgsl from '../src/wgsl/fft.wgsl?raw'
+import gateWgsl from '../src/wgsl/gate.wgsl?raw'
+import shiftWgsl from '../src/wgsl/shift.wgsl?raw'
 import i420Wgsl from '../src/wgsl/i420.wgsl?raw'
 import yuvWgsl from '../src/wgsl/yuv.wgsl?raw'
 import identityWgsl from '../src/wgsl/identity.wgsl?raw'
@@ -1578,7 +1581,7 @@ fn counted(i: u32) -> u32 { atomicAdd(&tallied, 1u); return i; }`
 
 /** How often some kernels go to memory, or make a place, for each point of their output: the high pass of a half
  * frame, the greatest points of four peaks and of one, a region carried by a matrix that keeps rows and columns apart
- * and by one that does not, the cut finder's small frame and peaks, and the drag check's tops and texture count. */
+ * and by one that does not, the cut finder's small frame and peaks, the drag check's tops and texture count, and the live mask windows. */
 export const kernelReads = async (power: Power) => {
   const g = await gpu(power)
   const { device } = g
@@ -1630,6 +1633,27 @@ fn directCheck(@builtin(global_invocation_id) g: vec3u) {
         results.push({ reads, different: want.filter((v, i) => v !== got[i]).length, active: want.some(v => v > 0) })
       }
       return results
+    }
+    const patchReads = async () => {
+      const width = 48, height = 35, rows = 28
+      const data = new Uint32Array(width * height).fill(4)
+      // Include the top and bottom rows outside the band and both end columns.
+      data[0] = 1
+      data[width - 1] = data[2 * width - 1] = 2
+      data.fill(8, 34 * width, 34 * width + 3)
+      data.fill(16, 2 * width + 14, 2 * width + 18)
+      data.fill(32, 33 * width + 29, 33 * width + 34)
+      for (let y = 15; y < 19; y++) data.fill(64, y * width + 22, y * width + 26)
+      const params = new Uint32Array(16)
+      params.set([5, rows])
+      const fields: Dispatch[1] = []
+      fields[11] = keep(storage(device, data))
+      const output = fields[12] = keep(storage(device, RESULT_WORDS * 4))
+      fields[14] = keep(uniform(device, params))
+      const source = [renderShader, shiftWgsl, gateWgsl].join('\n')
+      const reads = await count(counting(source, ['mask', 'fourMasks']), 'gatePatches', fields, 1, 3, 2, { W: width, H: height, BOXED })
+      const r = new Uint32Array(await readAll(device, output, RESULT_WORDS * 4))
+      return { reads, most: [...r.subarray(MOST, MOST + 7)], depth: r[BLOCK_DEPTH], rows: [r[DONE + 1], r[DONE + 2], r[BLOCK_DONE]] }
     }
     const shiftReads = async () => {
       // Equal colours make the lead residual zero. Only the shared 23 by 23 input needs the neighbour.
@@ -1695,7 +1719,7 @@ fn directCheck(@builtin(global_invocation_id) g: vec3u) {
       const textureTiles = [0, 1, 2].map(i => marks[i * RECORD + R.count])
       const small = await count(cuts, 'smallFull', [none, keep(storage(device, 194400 * 4)), undefined, undefined, keep(storage(device, 1920 * 1080 * 8))], 480 * 270, 15, 17)
       const offered = [none, undefined, undefined, undefined, undefined, undefined, undefined, map, keep(storage(device, 456 * 4))]
-      return { interval, highpass, small, tops, texture, textureTiles, shift: await shiftReads(), zoom: await zoomReads(),
+      return { interval, highpass, small, tops, texture, textureTiles, patch: await patchReads(), shift: await shiftReads(), zoom: await zoomReads(),
         peaks: await count(cuts, 'peaks', offered, 240 * 135, 1, 1), four: await tiles(135, 960, 4), one: await tiles(270, 480, 1),
         apart: await carried([1.01, 0, -0.4, 0, 1.01, 0.3, 0, 0, 1]), turned: await carried([1, 0.01, -0.4, -0.01, 1, 0.3, 0, 0, 1]), uncaptured: [...g.uncaptured] }
     } finally {

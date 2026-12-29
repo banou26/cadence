@@ -310,6 +310,8 @@ onBoth('the pinned kernels\' words', (power) => {
     expect(r.tops).toBe(360 / 1024)
     expect(r.textureTiles).toEqual([0, 0xffffffff, 0])
     expect(r.texture).toBe((64 + 256 + 256) * 256 / 4)
+    // The outer groups read six vectors per row, the middle one eight. The two bands reach 28 and 21 source rows.
+    expect(r.patch).toEqual({ reads: (6 + 8 + 6) * (28 + 21), most: [1, 2, 0, 3, 4, 5, 16], depth: 18, rows: [28, 28, 28] })
     expect(r.shift).toEqual({ reads: 23 * 23, rows: 16, samples: 16 * 16 })
     // Four workgroups, including the two partial axes. At scale 1.25 two columns need full reads.
     expect(r.zoom).toEqual([

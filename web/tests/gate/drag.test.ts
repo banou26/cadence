@@ -307,7 +307,7 @@ const card = async (costs: Costs = fast(), readingsOnly = false, sourceSize?: Si
   const passes: string[] = []
   const inverse: number[] = [], peaks: number[] = []
   const r = recorder({ timestamps: true, rate: (label, groups) => {
-    if (label === 'drag dragInverse') inverse.push(groups)
+    if (label === 'drag dragInverse' || label === 'drag dragInverseDense') inverse.push(groups)
     if (label === 'drag dragTops') peaks.push(groups)
     if (label.startsWith('drag ')) passes.push(label)
     return 1
@@ -363,9 +363,11 @@ describe('the card\'s calls on a made-up device', () => {
   })
 
   it.for([undefined, { width: 720, height: 480 }])('reuses a reversal binding only for the same pass and entry, %j', async (size) => {
-    const { c, words, calls, e } = await card(fast(), true, size)
-    const repeat = async () => {
+    const costs = fast()
+    const { c, words, calls, e } = await card(costs, true, size)
+    const repeat = async (dense = false) => {
       c.forget()
+      costs.drag = { rows: GROUP, ms: dense ? STEP : 0.6 }
       fill(words, [false, false, false, false], 1)
       for (let k = 0; k < 4; k++) words[k * RESULT_WORDS + DONE + 3] = 0
       words[callWordsAt(0) + TEXTURE_AT] = TILES
@@ -376,6 +378,10 @@ describe('the card\'s calls on a made-up device', () => {
     const bindings = await repeat()
     // Both inverse passes share a binding only at native resolution.
     expect(bindings).toHaveLength((size ? 11 : 10) * (TILES / GROUP))
+    expect(await repeat()).toEqual([])
+    // Switching kernels requires just the inverse bindings for this mode.
+    expect(await repeat(true)).toHaveLength((size ? 2 : 1) * (TILES / GROUP))
+    expect(await repeat(true)).toEqual([])
     expect(await repeat()).toEqual([])
     c.destroy()
     e.destroy()
@@ -448,6 +454,8 @@ describe('the card\'s calls on a made-up device', () => {
     expect(phases).toHaveLength(steps * TILES / GROUP)
     expect(inverse).toEqual(Array(2 * TILES / GROUP).fill(GROUP * TILE / 4))
     expect(peaks).toEqual(Array(TILES / GROUP).fill(GROUP * (mode === 1 ? 8 : 64)))
+    expect(passes.filter(p => p.startsWith('drag dragInverse'))).toEqual(
+      Array(2 * TILES / GROUP).fill(mode === 1 ? 'drag dragInverse' : 'drag dragInverseDense'))
     expect(passes.filter((p) => p === 'drag dragTexture' || p === 'drag dragRowsAB')).toEqual(
       Array.from({ length: TILES / GROUP }, () => ['drag dragTexture', 'drag dragRowsAB']).flat())
     for (let k = 0; k < phases.length; k += steps) {

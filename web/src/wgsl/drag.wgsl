@@ -72,6 +72,19 @@ struct Drag {
 @group(0) @binding(17) var<storage, read_write> rec: array<u32>;
 @group(0) @binding(18) var<storage, read_write> dres: array<atomic<u32>>;
 
+override BOUNDED: bool = true;
+
+// The last spare word of each block table carries a lower bound on
+// the second surface's maximum. Only dragInverse uses the atomic view.
+@group(0) @binding(16) var<storage, read_write> inverseWords: array<atomic<u32>>;
+
+fn boundAt(j: u32) -> u32 { return ((j + 1u) * TS * NPEAKS - 1u) * 2u; }
+
+fn writePair(slot: u32, v: vec2u) {
+  atomicStore(&inverseWords[2u * slot], v.x);
+  atomicStore(&inverseWords[2u * slot + 1u], v.y);
+}
+
 // where tile t starts in a detail map (W floats a row): unfold's order, row major
 fn tileAt(t: u32) -> u32 { return (t / TCOLS) * STEP * W + (t % TCOLS) * STEP; }
 // Store two pairs of columns side by side so both directions have
@@ -289,8 +302,23 @@ fn hermitian(s: u32, j: u32, y: u32, k: u32) -> vec2f {
 // the rows that the components of inverseRows' lines hold
 fn fourRows(y: u32) -> vec4u { return vec4u(y, y + STEP, y + 1u, y + 1u + STEP); }
 
+var<workgroup> possibleRow: atomic<u32>;
+
+// Keep all three neighbourhoods even when their scores cannot change the maximum.
+fn rowLimit(j: u32, y: u32, li: u32) -> f32 {
+  if (li == 0u) {
+    marker = atomicLoad(&inverseWords[boundAt(j)]);
+    let at = drag.rec + (drag.t0 + j) * RECW;
+    for (var q = 0u; q < NPEAKS; q++) {
+      let row = rec[at + 21u + q] / TS;
+      if (any((fourRows(y) + TS + 1u - row) % TS < vec4u(3u))) { marker = 0u; }
+    }
+  }
+  return bitcast<f32>(workgroupUniformLoad(&marker));
+}
+
 // One transform gives the two real rows y and y + TILE / 2 of the inverse, the second line's the two below them.
-fn inverseRows(s: u32, j: u32, y: u32, li: u32) -> mat4x4f {
+fn inverseRows(s: u32, j: u32, y: u32, li: u32, threshold: f32) -> mat4x4f {
   var v: mat4x4f;
   for (var p = 0u; p < 4u; p++) {
     let k = li + p * LANES;
@@ -299,6 +327,20 @@ fn inverseRows(s: u32, j: u32, y: u32, li: u32) -> mat4x4f {
     let c = hermitian(s, j, y + 1u, k);
     let d = hermitian(s, j, y + 1u + STEP, k);
     v[p] = pin4(vec4f(a, c) + vec4f(-b.y, b.x, -d.y, d.x), batch.zero);
+  }
+  if (threshold > 0.0) {
+    // 64 lanes, inverse scale 1/65536. The sum of the absolute
+    // components bounds a line. Reserve one part in 1024 for rounding.
+    let z = batch.zero;
+    let a = sumTwo(abs(v[0]), abs(v[1]), z);
+    let b = sumTwo(abs(v[2]), abs(v[3]), z);
+    let t = sumTwo(a, b, z);
+    if (max(padd(t.x, t.y, z), padd(t.z, t.w, z)) >= pmul(threshold, 1023.0, z)) {
+      atomicStore(&possibleRow, 1u);
+    }
+    workgroupBarrier();
+    if (li == 0u) { marker = atomicLoad(&possibleRow); }
+    if (workgroupUniformLoad(&marker) == 0u) { return mat4x4f(); }
   }
   return tileTransform(li, v, true);
 }
@@ -309,7 +351,7 @@ var<workgroup> bandMax: array<vec2f, 64>;
 // as dragDecide. The first correlation has merged its blocks. dragSpan uses slot 0.
 fn bandRows(j: u32, y: u32, li: u32) {
   workgroupBarrier();
-  let values = inverseRows(1u, j, y, li);
+  let values = inverseRows(1u, j, y, li, 0.0);
   let peak = rec[drag.rec + (drag.t0 + j) * RECW + 21u];
   let rows = (fourRows(y) + TS + 1u - peak / TS) % TS;
   var best = vec2f(0.0);
@@ -328,7 +370,7 @@ fn bandRows(j: u32, y: u32, li: u32) {
     workgroupBarrier();
   }
   if (li == 0u) {
-    blocks[(j * TS + y) * NPEAKS + 1u] = bitcast<vec2u>(bandMax[0]);
+    writePair((j * TS + y) * NPEAKS + 1u, bitcast<vec2u>(bandMax[0]));
   }
 }
 
@@ -341,12 +383,13 @@ fn savedRow(q: u32, dy: u32) -> u32 { return MAX_ROWS + 3u * q + dy; }
 
 fn scaled(v: f32) -> f32 { return prod(v, batch.scale, batch.zero); }
 
-fn saveAcross(j: u32, y: u32, li: u32, values: mat4x4f) {
+fn saveAcross(j: u32, y: u32, li: u32, values: mat4x4f) -> f32 {
   let sb = j * TS * TS;
   let at = drag.rec + (drag.t0 + j) * RECW;
   // A positive inverse scale preserves the order.
   let h = max(max(values[0], values[1]), max(values[2], values[3]));
-  surf[sb + (y / 2u) * LANES + li] = scaled(max(max(h.x, h.y), max(h.z, h.w)));
+  let high = scaled(max(max(h.x, h.y), max(h.z, h.w)));
+  surf[sb + (y / 2u) * LANES + li] = high;
   for (var q = 0u; q < NPEAKS; q++) {
     let centre = rec[at + 21u + q] / TS;
     let dy = (fourRows(y) + TS + 1u - centre) % TS;
@@ -358,6 +401,7 @@ fn saveAcross(j: u32, y: u32, li: u32, values: mat4x4f) {
       }
     }
   }
+  return high;
 }
 
 // Each of 64 lanes owns 16 points. Keep a bit if any could contribute a peak.
@@ -372,7 +416,7 @@ fn recordLanes(j: u32, group: u32, li: u32, possible: bool) {
   if (possible) { atomicOr(&activeLanes[li / 32u], 1u << (li % 32u)); }
   workgroupBarrier();
   if (li == 0u) {
-    blocks[laneMaskAt(j, group)] = vec2u(atomicLoad(&activeLanes[0]), atomicLoad(&activeLanes[1]));
+    writePair(laneMaskAt(j, group), vec2u(atomicLoad(&activeLanes[0]), atomicLoad(&activeLanes[1])));
   }
 }
 
@@ -382,11 +426,25 @@ fn dragInverse(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index
   if (drag.skipEmpty != 0u && groups.x != TS / 4u) { return; }
   let stage = stageOf(wg.y, li, wg.x, W_INVERSE);
   if (stage == NO_PEAK) { return; }
-  let y = 2u * wg.x;
   let j = wg.y;
-  let values = inverseRows(0u, j, y, li);
+  var group = wg.x;
+  var threshold = 0.0;
+  if (BOUNDED && drag.skipEmpty == 1u) {
+    threshold = drag.peak;
+    if (stage == 1u) {
+      // Try the rows beside zero first, in both directions. A late
+      // maximum only costs work. No group waits for another.
+      group = select(wg.x / 2u, TS / 4u - 1u - wg.x / 2u, wg.x % 2u != 0u);
+      threshold = rowLimit(j, 2u * group, li);
+    }
+  }
+  let y = 2u * group;
+  let values = inverseRows(0u, j, y, li, threshold);
   if (stage == 1u) {
-    saveAcross(j, y, li, values);
+    let high = saveAcross(j, y, li, values);
+    if (BOUNDED && drag.skipEmpty == 1u && high >= 0.01) {
+      atomicMax(&inverseWords[boundAt(j)], bitcast<u32>(high));
+    }
   } else {
     let rows = j * TS + fourRows(y);
     // The positive scale preserves order. An inactive lane need not overwrite its 16 old samples.
@@ -576,6 +634,7 @@ fn dragMerge(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) 
       rec[at + 21u + r] = picks[r].y;
       possible = possible || (picks[r].y != 0u && bitcast<f32>(picks[r].x) >= drag.peak);
     }
+    if (drag.skipEmpty == 1u) { blocks[boundAt(j) / 2u] = vec2u(0u); }
     rec[at + 20u] = select(NO_PEAK, 1u, possible);
     atomicAdd(&dres[drag.at + W_MERGE], 1u);
   }

@@ -16282,3 +16282,28 @@ the original. This skips 985 of 22916 full fits in that workload,
 reports the bound because no fitted tracks exist. An independent
 comparison covered 225909 synthetic joins, including equality with
 the threshold. These totals measure operations, not elapsed time.
+
+## Pruning sparse reversal transforms, 30 December 2026
+
+On the first surface use the weakest eligible peak as the lower
+bound. On the second use a positive score actually observed on the
+device, and keep every row close to the three candidates. The bound
+can only rise. An earlier read can only cause extra transforms.
+Each lane must prove both complex lines below the limit. The 1023
+factor on a 64-lane sum scaled by 1/65536 leaves a rounding margin.
+The sparse merge clears the marker before the second dispatch. No
+dispatch spins or waits for another group.
+
+Against dfb40468, the first trial saved a median 3.28% of reversal GPU
+time on M6 Chromium 159 (22 of 24 pairs) and 2.98% on Radeon 890M
+Chrome 158 (14 of 16). On the RTX 5090 that version cost 1.41% more
+(4 wins of 24). Compile a separate dense inverse from the same entry
+with the bounds switched off. Use the binding for that exact pipeline.
+
+Against 8b295061, with the same sparse decisions, this version saved a
+median 3.25% in the reversal pass on the M6 (23 of 24 pairs). The RTX
+5090 ran 7060 of 7108 calls in dense mode over both versions. The
+median saving there was 0.23% with 15 of 24 faster. All 8952 readings
+on each machine agreed. Overall timings were close. Both isolated GPU
+word checks on the Radeon and the Chromium, Firefox and WebKit checks
+on M6 matched. The old kernel failed both workload controls.

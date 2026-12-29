@@ -435,7 +435,7 @@ const directionalWords = async (device: GPUDevice, out: Tally, fft: string, plan
 // Inverse rows of isolated impulses. A live pass must ignore stale values in lanes it did not write.
 // Cover a tie at the origin, a taller peak across the wrap, both sign bits of the lane mask and an empty tile.
 const sparsePeakWords = async (device: GPUDevice, out: Tally, fft: string, plant?: Plant) => {
-  const code = fft + '\n' + text('drag.wgsl', plant)
+  const code = counting(fft + '\n' + text('drag.wgsl', plant), [], 'tileTransform')
   const make = (entry: string) => pipeline(device, `kernel words ${entry}`, code, { N: TILE, GROUP }, entry)
   const inverse = await make('dragInverse'), tops = await make('dragTops'), merge = await make('dragMerge')
   const tiles = 4, pairs = TILE / 4 + 1, tw = twiddles(TILE)
@@ -455,6 +455,9 @@ const sparsePeakWords = async (device: GPUDevice, out: Tally, fft: string, plant
   pulse(1, 31, 127, 0.2)
   pulse(1, 63, 128, 0.15)
   for (const y of [0, 2, 252]) pulse(2, 0, y, 0.125)
+  // Both are below threshold. Only the first lies within the rounding margin.
+  pulse(3, 0, 6, 0.125 * 1023 / 1024)
+  pulse(3, 0, 10, 0.125 * 1022 / 1024)
   const collect = async (mode: 0 | 1 | 2) => {
     const params = new Uint32Array(16)
     params.set([1, tiles])
@@ -471,6 +474,7 @@ const sparsePeakWords = async (device: GPUDevice, out: Tally, fft: string, plant
     b[18] = storage(device, CALL_WORDS * 4)
     try {
       const peak = b.map((buffer, i) => i === 12 || i >= 15 ? buffer : undefined)
+      b[19] = storage(device, 4)
       const final = peak.slice()
       final[15] = undefined
       run(device, [[inverse, b, TILE / 4, tiles], [tops, peak, 8, mode === 1 ? 1 : 8, tiles], [merge, final, tiles]])
@@ -484,12 +488,57 @@ const sparsePeakWords = async (device: GPUDevice, out: Tally, fft: string, plant
       }
       const coverage = new Uint32Array(await readAll(device, b[18], CALL_WORDS * 4))
       if (kept.length !== 22 || !coverage.slice(3, 6).every((v) => v === tiles)) throw new Error('incomplete reversal peaks')
+      // The four tiles require three, two, three and one groups of four rows.
+      const groups = mode === 1 ? 9 : tiles * TILE / 4
+      compare(out, 'inverse groups', await readAll(device, b[19], 4), Uint32Array.of(groups * 64))
+      if (mode === 1) {
+        const after = new Uint32Array(await readAll(device, b[16], b[16].size))
+        const cleared = Array.from({ length: tiles }, (_, j) => after[(j + 1) * TILE * 6 - 2]!)
+        compare(out, 'reset bounds', Uint32Array.from(cleared).buffer, new Uint32Array(tiles))
+      }
       return Uint32Array.from(kept)
     } finally { b.forEach((v) => v.destroy()) }
   }
   const expected = await collect(0)
   compare(out, 'sparse peaks', (await collect(1)).buffer, expected)
   compare(out, 'dense peaks', (await collect(2)).buffer, expected)
+
+  // An observed 0.25 at the origin is a valid initial lower bound.
+  // The remote 0.5 must still win. Retain all three neighbourhoods
+  // including the two far weaker ones. Row 90 cannot affect either.
+  spectrum.fill(0)
+  pulse(0, 0, 0, 0.25)
+  pulse(0, 0, 10, 0.0625)
+  pulse(0, 0, 180, 0.03125)
+  pulse(0, 0, 70, 0.5)
+  pulse(0, 0, 90, 0.015625)
+  const params = new Uint32Array(16), record = new Uint32Array(RECORD)
+  params[1] = 1
+  params[10] = 1
+  record[R.count] = 1
+  record.set([0, 10 * TILE, 180 * TILE], R.index)
+  const slots = new Float32Array(TILE * 6)
+  slots[slots.length - 2] = 0.25
+  const b: GPUBuffer[] = []
+  b[0] = uniform(device, batchData(TILE, TILE, W, false))
+  b[3] = storage(device, tw)
+  b[12] = uniform(device, params)
+  b[14] = storage(device, spectrum)
+  b[15] = storage(device, new Float32Array(TILE * TILE).fill(2))
+  b[16] = storage(device, slots)
+  b[17] = storage(device, record)
+  b[18] = storage(device, CALL_WORDS * 4)
+  b[19] = storage(device, 4)
+  try {
+    run(device, [[inverse, b, TILE / 4, 1]])
+    const surface = new Float32Array(await readAll(device, b[15], b[15].size))
+    const published = new Float32Array(await readAll(device, b[16], b[16].size))
+    const calls = new Uint32Array(await readAll(device, b[19], 4))[0]!
+    const high = Math.max(...surface.subarray(0, 16 * TILE))
+    const rows = [17, 20, 23].map((y) => surface[y * TILE]!)
+    const answer = Float32Array.of(calls, high, published[slots.length - 2]!, ...rows)
+    compare(out, 'second inverse', answer.buffer, Float32Array.of(7 * 64, 0.5, 0.5, 0.25, 0.0625, 0.03125))
+  } finally { b.forEach((v) => v.destroy()) }
 }
 
 // The live search retains one peak per row pair. Compare to the entire inverse

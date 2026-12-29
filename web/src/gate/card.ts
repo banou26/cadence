@@ -531,11 +531,13 @@ const passPipes = oncePerDevice(async (device, reference: boolean) => {
 
 /** (step 7) `dragged`'s pipelines: drag.wgsl after arithmetic.wgsl and fft.wgsl (the seeds' transform, unchanged) at N =
  * TILE, each entry on its own layout ('auto'), through device.ts's cache. */
-const DRAG_ENTRIES = ['dragTexture', 'dragRowsAB', 'dragRowsC', 'dragWithin', 'dragAcross', 'dragInverse', 'dragTops', 'dragMerge', 'dragSpan', 'dragDecide'] as const
+const DRAG_ENTRIES = ['dragTexture', 'dragRowsAB', 'dragRowsC', 'dragWithin', 'dragAcross', 'dragInverse', 'dragInverseDense', 'dragTops', 'dragMerge', 'dragSpan', 'dragDecide'] as const
 type DragEntry = typeof DRAG_ENTRIES[number]
 const dragPipes = (device: GPUDevice) => {
   const code = fftCode + '\n' + dragWgsl
-  return eachOf(DRAG_ENTRIES, (e) => pipeline(device, `drag ${e}`, code, { N: TILE, GROUP }, e))
+  return eachOf(DRAG_ENTRIES, (e) => e === 'dragInverseDense'
+    ? pipeline(device, 'drag dragInverseDense', code, { N: TILE, GROUP, BOUNDED: 0 }, 'dragInverse')
+    : pipeline(device, `drag ${e}`, code, { N: TILE, GROUP }, e))
 }
 /** drag.wgsl's Drag, one piece's entry with the source frequencies on the second pass. */
 const DRAG_BYTES = 64
@@ -1105,7 +1107,8 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
       words[w + 15] = opt.byStrength ? TEXTURED_PIXELS : 0
       const go = (name: DragEntry, x: number, y: number, z = 1) => {
         const slot = dragBinds[d] ??= {}
-        let group = slot[name]
+        const shader = name === 'dragInverse' && dense && opt.readingsOnly ? 'dragInverseDense' : name
+        let group = slot[shader]
         if (!group) {
           const r: (GPUBuffer | GPUBindingResource | undefined)[] = []
           const fft = ['dragRowsAB', 'dragRowsC', 'dragWithin', 'dragAcross', 'dragInverse'].includes(name)
@@ -1124,9 +1127,9 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
           if (name === 'dragInverse' || name === 'dragTops' || name === 'dragMerge' || name === 'dragSpan' || name === 'dragDecide') r[16] = b.blocks
           r[17] = b.records
           r[18] = results
-          group = slot[name] = bind(device, pipes2[name], r)
+          group = slot[shader] = bind(device, pipes2[shader], r)
         }
-        pass.setPipeline(pipes2[name])
+        pass.setPipeline(pipes2[shader])
         pass.setBindGroup(0, group)
         pass.dispatchWorkgroups(x, y, z)
       }

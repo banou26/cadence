@@ -1471,6 +1471,17 @@ zero to both counts regardless of the next drawing. Live checks can omit its sec
 correlation. Every pass still reports coverage, including the merge that proves
 the omission. A diagnostic read of the tile records runs the full comparison.
 
+On the sparse first inverse each lane holds four bins of each of two
+complex lines. Sum the absolute real and imaginary parts for each line.
+If every lane stays strictly below 1023 times the positive peak threshold
+on both lines, the group can report no active lanes without transforming.
+The magnitude of any inverse result is bounded by the sum of the input
+magnitudes. There are 64 lanes and the scale is 1/65536. The remaining
+part in 1024 covers rounding. With unit error 2^-22 each of eight stages
+increases the bound by less than 1 + 32 times that error, including both
+rounded complex rotations. Keep the coverage count and replace the lane
+mask even for an empty group. The source-band inverse runs in full.
+
 During the first live inverse, a lane whose 16 scores are all below
 the positive peak threshold can neither supply a peak nor disqualify
 one that reaches it. Store a 64-bit activity mask per four rows. Ignore
@@ -1490,6 +1501,19 @@ maximum of each lane's 16 values and the three rows around each
 peak, even when the rows coincide or wrap. Scaling by a positive
 power of two preserves their order. Keep the full first surface
 and both full surfaces in diagnostic mode.
+
+For the sparse second inverse, visit the rows on either side of zero
+in alternation. At the first peak merge clear the last pair in each
+tile's block table. Use its first word for an atomic maximum of positive
+lane scores at least 0.01, whose float bits sort as unsigned integers.
+This cutoff only limits writes. No group waits for another. Use any
+observed positive score as a lower bound on the final maximum. Outside
+all three neighbourhoods, the same 1023 test can replace a group with
+zeros when its scores cannot reach that bound. If no score has arrived,
+transform the rows as usual. Always keep each neighbourhood in full,
+including repeated and wrapped rows. Compile the dense inverse without
+the bounds. Keep its bindings separate from the sparse inverse when
+the device changes mode between batches.
 
 Count directional detail in groups of four neighbouring pixels.
 For a horizontal step, read the same row at both positions. Otherwise

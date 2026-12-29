@@ -315,6 +315,8 @@ onBoth('the pinned kernels\' words', (power) => {
     expect(r.zoom).toEqual([
       { reads: 4 * 25 * 25, different: 0, active: true },
       { reads: 4 * 25 * 25 + 2 * 21 * 64, different: 0, active: true },
+      // The rotated grid misses on the left at 42 points and below at another 28.
+      { reads: 4 * 25 * 25 + (42 + 28) * 64, different: 0, active: true },
     ])
     // sixteen places for the rows and columns of 256 cells
     expect(r.apart).toBe(135 * 16 / 32400)

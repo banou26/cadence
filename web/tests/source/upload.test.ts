@@ -207,17 +207,17 @@ it.for([false, true])('yields during earlier uploads and waits for their complet
   } finally { close() }
 })
 
-it('checks the playback clock again after a paused range uses the same reader', async () => {
+it.for(['gate', 'card'] as const)('checks the playback clock again after a paused %s range uses the same reader', async (mode) => {
   let playing = false, now = 0
   const { e, reader, close } = await history(8, undefined, () => playing)
   vi.spyOn(performance, 'now').mockImplementation(() => now)
   const turns = vi.spyOn(completion, 'nextTask').mockResolvedValue(undefined)
   try {
     const send = (n: number, encode: (encoder: GPUCommandEncoder) => GPUBuffer) => { e.putFromCard(n, encode); now += 3 }
-    expect((await reader.range(0, 3, 'gate', send)).verdict).toBe('frames')
+    expect((await reader.range(0, 3, mode, send)).verdict).toBe('frames')
     expect(turns).not.toHaveBeenCalled()
     playing = true
-    expect((await reader.range(4, 7, 'gate', send)).verdict).toBe('frames')
+    expect((await reader.range(4, 7, mode, send)).verdict).toBe('frames')
     expect(turns).toHaveBeenCalledTimes(4)
   } finally { close() }
 })

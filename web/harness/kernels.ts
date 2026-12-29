@@ -1617,10 +1617,10 @@ fn directCheck(@builtin(global_invocation_id) g: vec3u) {
   dst[g.y * W + g.x] = vec4f(acc, 0.0);
 }`, dimensions, 'directCheck')
       const results = []
-      for (const scale of [1.01, 1.25]) {
+      for (const [scale, turn] of [[1.01, 0], [1.25, 0], [1, 0.25]] as const) {
         const data = new ArrayBuffer(16384)
         writeMove(new Uint32Array(data), new Float32Array(data), new Int32Array(data), 8,
-          moveOf([scale, 0, 0.0625, 0, 1, -0.375, 0, 0, 1]))
+          moveOf([scale, -turn, 0.0625, turn, 1, -0.375, 0, 0, 1]))
         fields[3] = keep(storage(device, new Uint32Array(data)))
         run(device, [[direct, fields, 2, 2]])
         const want = new Uint32Array(await readAll(device, output, size * 4))

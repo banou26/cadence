@@ -4,7 +4,7 @@ import { bind, open, pipeline, read, scoped, storage, uniform } from '../src/dev
 import { f16bits, f32, H, POINTS, positions, W } from '../src/host.ts'
 import { WEIGHTS } from '../src/analyse/cuts.ts'
 import { BLOCK_DEPTH, BLOCK_DONE, BOXED, DONE, MOST, RESULT_WORDS } from '../src/gate/card.ts'
-import { CALL_WORDS, GROUP, R, RECORD, STRIDE, TEXTURED, TEXTURED_PIXELS, TILE } from '../src/gate/drag.ts'
+import { CALL_WORDS, DETAIL_ROWS, GROUP, R, RECORD, STRIDE, TEXTURED, TEXTURED_PIXELS, TILE, TILES } from '../src/gate/drag.ts'
 import { holdsShader } from '../src/gate/evidence.ts'
 import { identityRecord } from '../src/gate/holds.ts'
 import { moveOf } from '../src/render/host.ts'
@@ -369,28 +369,37 @@ const directionalWords = async (device: GPUDevice, out: Tally, fft: string, plan
   const data = Float32Array.from({ length: W * TILE }, () => ((next() % 33) - 16) / 32)
   const surface = Float32Array.from({ length: GROUP * area }, () => (next() % 65536) / 65536 - 0.5)
   const params = new Uint32Array(16)
-  params[1] = GROUP
+  const first = TILES - GROUP, ring = 2 * W * DETAIL_ROWS
+  params.set([first, GROUP, 0, ring, 0, TILES * RECORD])
   new Float32Array(params.buffer)[7] = 0.125
-  const records = new Uint32Array(GROUP * RECORD)
+  const records = new Uint32Array(2 * TILES * RECORD)
   const b: GPUBuffer[] = []
   b[12] = uniform(device, params)
-  b[13] = storage(device, data)
+  b[13] = storage(device, 3 * W * DETAIL_ROWS * 4)
+  device.queue.writeBuffer(b[13], 4 * (ring + W * (DETAIL_ROWS - TILE)), data)
   b[15] = storage(device, surface)
   b[16] = storage(device, GROUP * TILE * 3 * 8)
   b[17] = storage(device, records)
   b[18] = storage(device, CALL_WORDS * 4)
   const directions: [number, number][] = [[0, 0]]
   for (let i = -8; i < 8; i++) directions.push([8, i], [-8, -i], [i, -8], [-i, 8])
+  // Tile 97 in the third ring slot. The measured displacement normalizes to (2, -8).
+  directions.splice(GROUP - 1, 0, [47, -128])
   try {
     for (let start = 0; start < directions.length; start += GROUP) {
       const batch = directions.slice(start, start + GROUP)
       const want = new Float32Array(3 * batch.length)
       const live = start > 0
+      params[1] = batch.length
       params[10] = Number(live)
       device.queue.writeBuffer(b[12], 0, params)
       records.fill(0)
-      batch.forEach(([dx, dy], j) => {
-        records[j * RECORD + R.index + j % 3] = ((dy + TILE) % TILE) * TILE + (dx + TILE) % TILE
+      batch.forEach(([vx, vy], j) => {
+        const offset = (TILES + first + j) * RECORD
+        records[offset + R.count] = Number(live)
+        records[offset + R.index + j % 3] = ((vy + TILE) % TILE) * TILE + (vx + TILE) % TILE
+        const scale = Math.max(1, Math.abs(vx), Math.abs(vy))
+        const dx = Math.trunc(vx * 8 / scale), dy = Math.trunc(vy * 8 / scale)
         let count = 0, tells = 0, peak = -Infinity
         for (let p = 0; p < area; p++) {
           const x = p % TILE, y = Math.floor(p / TILE), base = j * STRIDE

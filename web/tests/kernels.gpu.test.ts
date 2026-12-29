@@ -48,6 +48,8 @@ import { call, onBoth, openHarness, writeResult } from './rig.ts'
 
 type Plant = { file: string, from: string, to: string }
 const PLANTS: Record<string, { kernel: Kernel } & Plant> = {
+  'fft-direction-map': { kernel: 'fft', file: 'drag.wgsl', from: 'let ob = drag.mapB + tileAt(drag.t0 + j);', to: 'let ob = tileAt(drag.t0 + j);' },
+  'fft-direction-record': { kernel: 'fft', file: 'drag.wgsl', from: 'rec[drag.rec + (drag.t0 + j) * RECW + 21u + r]', to: 'rec[(drag.t0 + j) * RECW + 21u + r]' },
   'fft-direction': { kernel: 'fft', file: 'drag.wgsl', from: 'touched += detailCounts(d, before);', to: 'touched += detailCounts(before, d);' },
   'fft-direction-start': { kernel: 'fft', file: 'drag.wgsl', from: '(row & ~mask) * 8u', to: '(row & ~mask) * 4u' },
   'fft-direction-wrap': { kernel: 'fft', file: 'drag.wgsl', from: 'vec4f(a.yzw, b.x)', to: 'vec4f(a.yzw, a.x)' },
@@ -261,7 +263,7 @@ onBoth('the pinned kernels\' words', (power) => {
       expect(r.stages['sparse peaks']).toMatchObject({ words: 22, apart: 0 })
       expect(r.stages['dense peaks']).toMatchObject({ words: 22, apart: 0 })
       expect(r.stages.across).toMatchObject({ words: 2 * 256 * 256, apart: 0 })
-      expect(r.stages.directions).toMatchObject({ words: 65 * 3, apart: 0 })
+      expect(r.stages.directions).toMatchObject({ words: 66 * 3, apart: 0 })
       expect(r.stages.reversal).toMatchObject({ words: 32 * 256 * 4, apart: 0 })
       expect(r.stages.scalePeak).toMatchObject({ words: 112 * 4, apart: 0 })
       expect(r.stages.scaleColumns).toMatchObject({ words: 2 * 270 * 18 * 2, apart: 0 })

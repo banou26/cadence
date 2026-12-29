@@ -477,7 +477,7 @@ const alignCells = async (power: Power) => {
 const alignPairs = async (power: Power) => {
   const g = await gpu(power)
   const pixels = new Float32Array(1920 * 1080)
-  const frames = [0, 0.5, 1.25, 0.75, 1.5].map((dx) => {
+  const frames = [0, 0.5, 1.25, 0.125, 1.5].map((dx) => {
     for (let y = 0; y < 1080; y++) for (let x = 0; x < 1920; x++) {
       pixels[1920 * y + x] = 0.5 + 0.2 * Math.sin((x - dx) * 0.07 + y * 0.12) + 0.2 * Math.cos((x - dx) * 0.16 - y * 0.09)
     }

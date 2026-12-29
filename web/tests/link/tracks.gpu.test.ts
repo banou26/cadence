@@ -110,7 +110,7 @@ onBoth('the packed search mask', (power) => {
     expect(r.uncaptured).toEqual([])
     expect(r.together).toHaveLength(8)
     expect(r.together.flat().every(Number.isFinite)).toBe(true)
-    expect(r.together.map((m) => Math.sign(m[2]!))).toEqual([1, 1, -1, 1, 1, 1, -1, 1])
+    expect(r.together.map((m) => Math.sign(m[2]!))).toEqual([1, 1, -1, 1, 1, -1, -1, 1])
     expect(r.together).toEqual(r.separate)
   })
 

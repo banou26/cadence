@@ -2245,7 +2245,8 @@ For a complete shot above the reference pixel count, submit consecutive
 poses in order to two separate canvases on the same GPU queue. Allow
 one pending pose. Use the existing texture history or advance it by one
 picture if the next required input is already at the head of the portable
-decoder queue. Never wait for decoding a future picture. Submit the last
+decoder queue or in the display's retained window. A gated, released or
+closed reader cannot promise a picture. Never wait for decoding a future picture. Submit the last
 use of the oldest texture before its replacement and the new upload before
 the next draw. Do not cross a section boundary or replace a hold. Transfer
 the pose only on a request for that exact output index and display colour
@@ -2614,11 +2615,14 @@ If display uploads free enough slots for the entire prefix, keep the verified pi
 each successful read for later passes. Never evict the suffix or the next scan batch to make
 room. A refused or interrupted read contributes no pictures. A finished shot returns its
 storage for reuse.
-A second search between scans can borrow free slots if the entire interval
-fits alongside the scan, display and decoder loans. Give the later stages
-these verified planes only when the read is complete. Release all of them
-on every exit. Preserve the normal packet path when the interval does not
-fit. A second search cannot set the price of an ordinary shot.
+A second search between scans can borrow free slots alongside the scan,
+display and decoder loans. When a portable shot already passed the
+initial search and needs a closer look, retain the suffix that fits.
+For an ordinary missed shot, borrow only when the entire interval fits.
+Give later stages the retained planes only after verifying the full
+read. Decode a missing prefix from the original packets. Do not deliver
+any cached pictures after a refused prefix. A second search cannot set
+the price of an ordinary shot.
 This includes timing of the pair search when no spare room is available.
 Its diagnostics hash the freshly verified planes separately from the
 ongoing scan. The plane hashes follow presentation order on both paths.
@@ -2627,8 +2631,12 @@ When a second search is about to start after the last available
 group, release idle portable decoders first if playback is paused or
 the input is complete. Leave any active decoders alone. For a complete
 portable shot inside the display lead, the display can take the second
-search's verified pictures synchronously before their release. Require
-the same two scan batches in reserve as for a normal display claim.
+search's verified pictures synchronously before their release. Only
+at the true end of the stream may the display also take a suffix of
+a nearby portable shot, from the scan or a closer look. Require the
+same two scan batches in reserve as for a normal display claim.
+Open a decoder only on a request for the missing prefix. Close it
+when the forward reader reaches the cached pictures.
 An unclaimed, incomplete or outdated set releases all its slots.
 When a change of settings deselects an unopened shot, return its
 pictures immediately. An active display reader retains its pictures

@@ -284,7 +284,10 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       // start now, so an early approval cannot evict the next shot's analysis frames.
       const nearby = start < time + displayLead(rate, stream.track)
       const immediate = stream.planes || final || (playing && nearby)
-      const take = stream.planes && nearby && second?.revisit ? second.revisit.take : () => saved.take(a, b)
+      // Only a nearby final shot can pin a partial window without displacing another scan.
+      const retry = stream.planes && nearby && second?.revisit
+      const suffix = !!stream.planes && final && nearby && !second
+      const take = retry ? () => retry.take(final) : () => saved.take(a, b, suffix)
       return {
         first: a, last: b, reason: shot ? 'moved' : j.autoRefusal ?? j.gate?.why ?? j.reason, shot, checked, independentShare,
         take: !part && immediate ? take : undefined,
@@ -508,7 +511,9 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
     if (!source) return
     tapShot([a, b], true)
     const luma: GPUBuffer[] = []
-    const revisit = saved.revisit(a, b)
+    // A closer look passed the scout once. Avoid copying a partial window
+    // before the first search of a shot missed for time alone.
+    const revisit = saved.revisit(a, b, !!stream.planes && !!closer)
     const hashes = tapOn() ? new Map<number, Promise<string>>() : undefined
     const free = () => { for (const f of luma.splice(0)) f.destroy() }
     try {

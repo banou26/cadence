@@ -1,20 +1,33 @@
-import type { Borrower, Feed, FrameReader, WritableFrame } from '../source/decode.ts'
+import type { Borrower, Feed, FrameReader, Read, WritableFrame } from '../source/decode.ts'
 
 import { readerLife } from '../source/decode.ts'
 import { BT709 } from '../source/host.ts'
 
-export type Pictures = (base: number) => NonNullable<Feed['planes']>
+export type Pictures = (base: number, before?: (last: number) => Feed['planes']) => NonNullable<Feed['planes']>
 export type Retained = { pictures: Pictures, release: () => void }
 export type Claim = () => Retained | undefined
 
-const picturesOf = (a: number, b: number, get: (n: number) => Uint8Array | undefined, used?: (n: number) => void): Pictures =>
-  (base) => (f, { gate }) => {
+const picturesOf = (a: number, b: number, get: (n: number) => Uint8Array | undefined, used?: (n: number) => void, split = a): Pictures =>
+  (base, before) => (f, options) => {
     const { signal, abort, untilClosed } = readerLife()
-    const range: FrameReader['range'] = async (first, last, take) => {
+    let prefix: FrameReader | undefined
+    const closePrefix = () => { prefix?.close(); prefix = undefined }
+    const range: FrameReader['range'] = async (first, last, take, stages) => {
       signal.throwIfAborted()
       if (first > last || first + base < a || last + base > b) throw new Error('Read outside the checked shot.')
+      let got: Read | undefined
+      if (first + base < split) {
+        if (!get(split)) throw new Error('The checked picture expired.')
+        prefix ??= before?.(split - 1)?.(f, options)
+        if (!prefix) throw new Error('Missing decoder for the start of the checked shot.')
+        got = await untilClosed(prefix.range(first, Math.min(last, split - base - 1), take, stages))
+        if (got.verdict !== 'frames' || last + base < split) return got
+        first = split - base
+      }
+      // Only the display reads forwards. Its decoder can retire at the first cached picture.
+      if (used && prefix) closePrefix()
       for (let n = first; n <= last; n++) {
-        const wait = gate?.()
+        const wait = options.gate?.()
         if (wait) await untilClosed(wait)
         signal.throwIfAborted()
         const bytes = get(n + base)
@@ -22,16 +35,21 @@ const picturesOf = (a: number, b: number, get: (n: number) => Uint8Array | undef
         await untilClosed(take(n, bytes, BT709, { native: true, format: 'I420', matrix: 'bt709', depth: f.depth }))
         used?.(n + base)
       }
-      return { verdict: 'frames', rejected: [], failed: [], passes: 0, flushed: [] }
+      return got ?? { verdict: 'frames', rejected: [], failed: [], passes: 0, flushed: [] }
     }
-    return { range, close: abort, untilClosed }
+    const buffered = (n: number) => {
+      const i = n + base
+      if (!used || options.gate || signal.aborted || i < a || i > b) return false
+      return i < split ? !!get(split) && !!prefix?.buffered?.(n) : !!get(i)
+    }
+    return { range, close: () => { abort(); closePrefix() }, untilClosed, buffered }
   }
 
 // A decoder has at most 32 buffers on loan, and no more than this. In a simulation twice as many read 8% faster.
 const LOAN = 192 * 1024 * 1024
 
 /** The scan is the sole writer. Analysis borrows its pixels until the scan resumes. The display can
- * take complete shots for one forward read. Only active work can use slots above the idle limit. */
+ * take verified pictures for one forward read. Only active work can use slots above the idle limit. */
 export const planeWindow = (frameBytes: number, budget = 640 * 1024 * 1024, idle = 120, active = idle) => {
   const count = Math.min(active, Math.floor(budget / frameBytes))
   if (count < 1) throw new Error('No room for a decoded picture.')
@@ -42,7 +60,8 @@ export const planeWindow = (frameBytes: number, budget = 640 * 1024 * 1024, idle
   // A second look ends before the next scan. Charge its pictures to the
   // window, but leave the display's two-batch reserve based on lasting claims.
   let retained = 0, lent = 0, temporary = 0
-  const room = (pictures = 1) => slots.size + retained + lent + temporary + pictures <= count
+  const available = () => count - slots.size - retained - lent - temporary
+  const room = (pictures = 1) => pictures <= available()
   /** Give a decoder buffers that no shot needs, besides those of its own. It pays them back as the room here runs out,
    * each with a picture that takes no buffer in exchange. */
   const lend = (decoder: Borrower) => {
@@ -102,33 +121,40 @@ export const planeWindow = (frameBytes: number, budget = 640 * 1024 * 1024, idle
     slots.set(n, picture)
   }
   const get = (n: number) => slots.get(n)
+  const displayFrom = (first: number, last: number) => Math.max(first, last + 1 - (count - scan - retained))
   // A second look runs between scans. It can borrow unused slots, never
   // the open shot's pictures, a display offer or a decoder's loan.
-  const revisit = (a: number, b: number) => {
-    if (b < a || !room(b - a + 1)) return
+  const revisit = (a: number, b: number, partial = false) => {
+    const first = Math.max(a, b + 1 - available())
+    if (first > b || (!partial && first > a)) return
     const frames: Uint8Array<ArrayBuffer>[] = []
-    const get = (n: number) => frames[n - a]
+    let next = a
     const put = (n: number, bytes: Uint8Array, owner?: WritableFrame) => {
-      if (n !== a + frames.length || n > b || !room()) throw new Error('Unexpected picture on a second look.')
+      if (n !== next || n > b || !room()) throw new Error('Unexpected picture on a second look.')
+      next++
+      if (n < first) return
       frames.push(capture(bytes, owner))
       temporary++
     }
     const source = (feed: Feed, base: number): Feed => {
-      if (frames.length !== b - a + 1) throw new Error('Incomplete pictures on a second look.')
-      return { ...feed, holds: (n, bytes) => get(n + base) === bytes, planes: picturesOf(a, b, get)(base) }
+      if (frames.length !== b - first + 1) throw new Error('Incomplete pictures on a second look.')
+      const get = (n: number) => frames[n - first]
+      const planes = picturesOf(a, b, get, undefined, first)(base, () => feed.planes)
+      return { ...feed, holds: (n, bytes) => get(n + base) === bytes, planes }
     }
     const release = () => {
       temporary -= frames.length
       while (frames.length && spare.length < scan) spare.push(frames.pop()!)
       frames.length = 0
     }
-    const take = (): Retained | undefined => {
-      if (frames.length !== b - a + 1 || retained + frames.length > count - scan) return
+    const take = (tail = false): Retained | undefined => {
+      const from = displayFrom(first, b)
+      if (frames.length !== b - first + 1 || from > b || (!tail && from > a)) return
       const pictures = new Map<number, Uint8Array<ArrayBuffer>>()
-      for (let n = a; n <= b; n++) pictures.set(n, frames[n - a]!)
+      for (let n = from; n <= b; n++) pictures.set(n, frames[n - first]!)
       temporary -= frames.length
       frames.length = 0
-      return display(a, b, pictures)
+      return display(from, b, pictures, a)
     }
     return { put, source, release, take }
   }
@@ -180,17 +206,18 @@ export const planeWindow = (frameBytes: number, budget = 640 * 1024 * 1024, idle
     return { ...feed, holds, planes }
   }
   const canTake = (a: number, b: number, limit = count) => retained + b - a + 1 <= limit - scan && complete(a, b)
-  const take = (a: number, b: number): Retained | undefined => {
-    if (!canTake(a, b)) return
+  const take = (a: number, b: number, partial = false): Retained | undefined => {
+    const first = partial ? displayFrom(a, b) : a
+    if (!canTake(first, b)) return
     const frames = new Map<number, Uint8Array<ArrayBuffer>>()
-    for (let n = a; n <= b; n++) {
+    for (let n = first; n <= b; n++) {
       frames.set(n, get(n)!)
       slots.delete(n)
     }
-    if (overlaps(a, b)) discardOffer()
-    return display(a, b, frames)
+    if (overlaps(first, b)) discardOffer()
+    return display(first, b, frames, a)
   }
-  const display = (a: number, b: number, frames: Map<number, Uint8Array<ArrayBuffer>>): Retained => {
+  const display = (a: number, b: number, frames: Map<number, Uint8Array<ArrayBuffer>>, origin = a): Retained => {
     retained += frames.size
     // Display reads are monotone. A seek can skip a prefix before the first read.
     let next = a
@@ -202,7 +229,7 @@ export const planeWindow = (frameBytes: number, budget = 640 * 1024 * 1024, idle
       }
     }
     return {
-      pictures: picturesOf(a, b, (n) => frames.get(n), used),
+      pictures: picturesOf(origin, b, (n) => frames.get(n), used, a),
       release: () => {
         next = b + 1
         retained -= frames.size

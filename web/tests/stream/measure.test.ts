@@ -638,6 +638,35 @@ describe('a fresh analysis of the player’s stream', () => {
       await reader.destroy()
     })
 
+    it.for(['portable', 'late', 'native'])('uses spare slots on an oversized second look only for a closer portable search (%s)', async (mode) => {
+      const portable = mode !== 'native'
+      const { reader } = await left(portable)
+      state.playing = false
+      const decoders = Array.from({ length: portable ? 6 : 4 }, () => ({ loan: 0 }))
+      for (const d of decoders) expect(reader.loans.lend(d)).toHaveLength(32)
+      state.inspect = async (feed) => {
+        if (mode !== 'portable') return expect(feed.holds).toBeUndefined()
+        const take = vi.fn(async () => {})
+        state.reader.mockReturnValueOnce({ range: take, close: vi.fn() })
+        const source = feed.planes!(feed, {})
+        const seen: number[] = []
+        await source.range(24, 47, async (n, data) => {
+          expect(feed.holds?.(n, data)).toBe(true)
+          seen.push(data[0]!)
+        })
+        source.close()
+        expect(seen).toEqual(Array.from({ length: 24 }, (_, i) => i + 24))
+        expect(take).not.toHaveBeenCalled()
+      }
+      let kept: Retained | undefined
+      const result = await reader.again(24, 71, mode === 'late' ? undefined : [], (d) => { kept = d.take?.() })
+      expect(result).toMatchObject({ reason: 'moved' })
+      expect(kept).toBeUndefined()
+      expect(reader.loans.lend({ loan: 0 })).toHaveLength(portable ? 24 : 28)
+      for (const d of decoders) reader.loans.lost(d)
+      await reader.destroy()
+    })
+
     it('uses one verified decode for every stage on a second look and releases the planes afterwards', async () => {
       const { reader } = await left()
       state.playing = false
@@ -1192,6 +1221,29 @@ describe('a fresh analysis of the player’s stream', () => {
     await reader.destroy()
     expect(decisions).toEqual([])
     expect(state.live).toBe(0)
+  })
+
+  it.for(['ending', 'early', 'native', 'next', 'again'])('only lends the tail of a nearby final portable shot (%s)', async (action) => {
+    let saved: Retained | undefined
+    const { s, reader } = await setup(0, (d) => {
+      if (!d.first && action !== 'again') saved = d.take?.()
+    }, 1, false, action !== 'native')
+    state.playing = false
+    state.now = action === 'early' ? -10 : 0
+    if (action === 'next') state.cuts.add(235)
+    append(s, group(0, action === 'next' ? 240 : 235), true)
+    await reader.scan(s.groups[0]!)
+    if (action === 'again') await reader.again(0, 234, [], (d) => { saved = d.take?.() })
+    await reader.destroy()
+    expect(!!saved).toBe(action === 'ending' || action === 'again')
+    if (!saved) return
+    const { feed, base } = feedOf(s, 0, 234)!
+    const r = saved.pictures(base)(feed, {})
+    const seen: number[] = []
+    await r.range(7, 234, async (_n, bytes) => { seen.push(bytes[0]!) })
+    expect(seen).toEqual(Array.from({ length: 228 }, (_, i) => i + 7))
+    r.close()
+    saved.release()
   })
 
   it.for([true, false])('decodes only the missing prefix of a WebCodecs shot with the scan verification option (%s)', async (simd) => {

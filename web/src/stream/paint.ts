@@ -53,8 +53,9 @@ export const paintOn = async (g: Gpu, size: Size = REFERENCE, spawn?: () => Work
     const [origin, b] = shot.frames
     const data = feedOf(s, origin, b, pieces)
     if (!data || !shot.moved) return
-    if (pixels) data.feed.planes = pixels(data.base)
-    else if (spawn && !pieces && data.feed.planes) data.feed.planes = displayReader(spawn, data.base, data.samples, b, data.feed.planes)
+    const fallback = data.feed.planes
+    const decode = (last: number) => spawn && !pieces && fallback ? displayReader(spawn, data.base, data.samples, last, fallback) : fallback
+    data.feed.planes = pixels ? pixels(data.base, decode) : decode(b)
     let base = data.base, shift = 0
     const first = origin + frameOffset(s)
     let m = shotOf(shot, 'own', size)

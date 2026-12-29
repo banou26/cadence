@@ -8,6 +8,7 @@ import { I420_BYTES, readerLife } from '../../src/source/decode.ts'
 import { BT709 } from '../../src/source/host.ts'
 import { i420Layout } from '../../src/source/size.ts'
 import { firstReusable, paintOn, requiredRange } from '../../src/stream/paint.ts'
+import { planeWindow } from '../../src/stream/planes.ts'
 import { outputSpan, pieceAt } from '../../src/stream/pieces.ts'
 import type { PlaybackShot } from '../../src/stream/selection.ts'
 import { UnverifiedPictures } from '../../src/stream/unverified.ts'
@@ -174,6 +175,118 @@ describe('the frames for a checked output', () => {
       } else expect(events).toEqual(pending)
     } finally { painter.destroy() }
     expect(made.every((x) => x.destroyed)).toBe(true)
+  })
+
+  it.for(['worker', 'fallback', 'jump'])('starts the portable display reader only for the missing prefix (%s)', async (mode) => {
+    const { g } = recordingDisplay()
+    const size = { width: 640, height: 480 }
+    const config = { codec: 'avc1', codedWidth: size.width, codedHeight: size.height }
+    const s = windowOf({ id: 1, timescale: 90000, config, lengthSize: 4, defaults: { duration: 0, size: 0, flags: 0 } }, 0)
+    append(s, Array.from({ length: 24 }, (_, n) => ({ time: n / 24, data: Uint8Array.of(n), key: !n })), true)
+    const bytes = new Uint8Array(size.width * size.height * 3 / 2)
+    const cache = planeWindow(bytes.length, bytes.length * 20)
+    for (let n = 0; n < 24; n++) cache.put(n, bytes.fill(n))
+    const saved = cache.take(0, 23, true)!
+    const requests: number[][] = []
+    const terminate = vi.fn()
+    const spawn = vi.fn(() => {
+      if (mode === 'fallback') throw new Error('unavailable')
+      const worker = {
+        terminate, onmessage: (_e: unknown) => {},
+        postMessage: (m: { type: string, first: number, last: number }) => {
+          if (m.type !== 'decode') return
+          requests.push([m.first, m.last])
+          for (let n = m.first; n <= m.last; n++) worker.onmessage({ data: { type: 'frame', n, data: bytes.slice().fill(n) } })
+        },
+      }
+      return worker as unknown as Worker
+    })
+    const calls: number[][] = []
+    s.planes = () => {
+      const { untilClosed, abort } = readerLife()
+      return {
+        untilClosed, close: abort,
+        range: async (a, b, take) => {
+          calls.push([a, b])
+          for (let n = a; n <= b; n++) await take(n, bytes.fill(n), BT709, { native: true, format: 'I420', matrix: 'bt709' })
+          return { verdict: 'frames', rejected: [], failed: [], passes: 1, flushed: [] }
+        },
+      }
+    }
+    const painter = await paintOn(g, size, spawn)
+    try {
+      const pan = (await painter.begin(s, {
+        frames: [0, 23], first: 0, outputs: 60, verdict: 'moved',
+        moved: { tau: 0.01, lead: 0, tracks: [{ model: 'identity', size: [1080, 1920], support: 1, frames: 24 }] },
+      }, saved.pictures))!
+      expect(spawn).not.toHaveBeenCalled()
+      await pan.prime(mode === 'jump' ? 55 : 0)
+      expect(spawn).toHaveBeenCalledTimes(mode === 'jump' ? 0 : 1)
+      expect(requests).toEqual(mode === 'worker' ? [[0, 8]] : [])
+      expect(calls).toEqual(mode === 'fallback' ? [[0, 8]] : [])
+      expect(terminate).toHaveBeenCalledTimes(mode === 'worker' ? 1 : 0)
+    } finally {
+      painter.destroy()
+      saved.release()
+    }
+  })
+
+  it.for(['whole', 'cross', 'join'])('prepares a retained picture during the current large draw (%s)', async (mode) => {
+    const events: string[] = [], transfers: number[] = []
+    const { g, device } = recordingDisplay(events, transfers)
+    const size = { width: 2048, height: 1080 }
+    const config = { codec: 'avc1', codedWidth: 640, codedHeight: 360, displayAspectWidth: size.width, displayAspectHeight: size.height }
+    const s = windowOf({ id: 1, timescale: 90000, config, lengthSize: 4, defaults: { duration: 0, size: 0, flags: 0 } }, 0)
+    const count = mode === 'join' ? 48 : 24
+    append(s, Array.from({ length: count }, (_, n) => ({ time: n / 24, data: Uint8Array.of(n), key: !n })), true)
+    const bytes = new Uint8Array(640 * 360 * 3 / 2)
+    const slots = mode === 'join' ? 40 : mode === 'cross' ? 14 : 32
+    const cache = planeWindow(bytes.length, bytes.length * slots)
+    for (let n = 0; n < count; n++) cache.put(n, bytes.fill(n))
+    const saved = cache.take(0, count - 1, true)!
+    const requests: number[][] = []
+    s.planes = () => {
+      const { untilClosed, abort } = readerLife()
+      return {
+        untilClosed, close: abort,
+        range: async (a, b, take) => {
+          requests.push([a, b])
+          for (let n = a; n <= b; n++) await take(n, bytes.fill(n), BT709, { native: true, format: 'I420', matrix: 'bt709' })
+          return { verdict: 'frames', rejected: [], failed: [], passes: 1, flushed: [] }
+        },
+      }
+    }
+    const painter = await paintOn(g, size)
+    const first = Promise.withResolvers<undefined>(), second = Promise.withResolvers<undefined>()
+    try {
+      const k = mode === 'join' ? 76 : 1
+      const pan = (await painter.begin(s, {
+        frames: [0, count - 1], first: 0, outputs: count * 5 / 2, verdict: 'moved',
+        moved: { tau: 0.01, lead: 0, tracks: [{ model: 'identity', size: [1080, 1920], support: 1, frames: count }],
+          held: [{ k: k + 2, t: (k + 2) * 0.4, why: 'edge' }] },
+      }, saved.pictures))!
+      await pan.prime(k)
+      events.length = 0
+      let waits = 0
+      device.queue.onSubmittedWorkDone = () => ++waits === 1 ? first.promise : second.promise
+      const current = pan.draw(k)
+      await nextTurn()
+      expect(events).toEqual(['draw', 'draw'])
+      expect(transfers).toEqual([])
+      first.resolve(undefined)
+      expect(await current).toMatchObject({ frame: mode === 'join' ? 30 : 0 })
+      expect(transfers).toEqual([0])
+      second.resolve(undefined)
+      expect(await pan.draw(k + 1)).toMatchObject({ frame: mode === 'join' ? 31 : 1 })
+      expect(events).toEqual(['draw', 'draw', 'transfer', 'transfer'])
+      expect(transfers).toEqual([0, 1])
+      expect(requests).toEqual(mode === 'cross' ? [[0, 12]] : [])
+    } finally {
+      first.resolve(undefined)
+      second.resolve(undefined)
+      painter.destroy()
+      saved.release()
+    }
   })
 
   it.for(['pair', 'skip', 'colour', 'resume', 'close', 'error', 'buffered', 'refused'] as const)(

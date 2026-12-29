@@ -462,6 +462,190 @@ const withDecoder = (range: FrameReader['range']): Feed => ({
 const native = { native: true, format: 'I420', matrix: 'bt709' } as const
 const successfulRead = () => ({ verdict: 'frames' as const, rejected: [], failed: [], passes: 1, flushed: [] })
 
+it.for(['use', 'release', 'close'])('reports only retained, ungated display pictures as buffered (%s)', async (action) => {
+  const cache = planeWindow(4, 4 * 8)
+  for (let n = 10; n <= 17; n++) cache.put(n, new Uint8Array(4).fill(n))
+  const scan = cache.source(feed, 10, 10, 17)
+  const borrow = scan.planes!(scan, {})
+  expect(borrow.buffered?.(2)).toBe(false)
+  borrow.close()
+  const saved = cache.take(10, 17, true)!
+  const gate = vi.fn()
+  const paused = saved.pictures(10)(feed, { gate })
+  expect(paused.buffered?.(2)).toBe(false)
+  expect(gate).not.toHaveBeenCalled()
+  paused.close()
+  const before = vi.fn(() => () => ({
+    close: vi.fn(), untilClosed: <T>(p: Promise<T>) => p, buffered: () => true,
+    range: async (first: number, _last: number, take: Parameters<FrameReader['range']>[2]) => {
+      await take(first, new Uint8Array(4).fill(first + 10), [0, 0, 0], native)
+      return successfulRead()
+    },
+  }))
+  const r = saved.pictures(10, before)(feed, {})
+  const ready = (n: number) => r.buffered?.(n)
+  expect([-1, 1, 2, 7, 8].map(ready)).toEqual([false, false, true, true, false])
+  expect(before).not.toHaveBeenCalled()
+  await r.range(0, 0, async () => {})
+  expect([-1, 1, 2, 7, 8].map(ready)).toEqual([false, true, true, true, false])
+  if (action === 'use') {
+    await r.range(4, 4, async (_n, bytes) => { expect(bytes[0]).toBe(14) })
+    expect([1, 2, 3, 4, 5].map(ready)).toEqual([false, false, false, false, true])
+    await r.range(5, 7, async () => {})
+  } else if (action === 'close') r.close()
+  else saved.release()
+  expect([1, 2, 4, 7].map(ready)).toEqual([false, false, false, false])
+  r.close()
+  saved.release()
+  expect(cache.lend({ loan: 0 })).toHaveLength(6)
+})
+
+it.for(['cross', 'skip', 'jump', 'refuse', 'close'])('hands the final verified tail to the display after its prefix (%s)', async (action) => {
+  const cache = planeWindow(4, 4 * 8)
+  for (let n = 10; n <= 18; n++) cache.put(n, new Uint8Array(4).fill(n))
+  expect(cache.take(10, 18)).toBeUndefined()
+  const tail = cache.take(10, 18, true)!
+  expect(tail).toBeDefined()
+  expect(cache.take(10, 18, true)).toBeUndefined()
+  const close = vi.fn()
+  const calls: number[][] = []
+  const failed = { ...successfulRead(), verdict: 'refused' as const, failed: [4] }
+  const stall = Promise.withResolvers<ReturnType<typeof successfulRead>>()
+  const range: FrameReader['range'] = async (a, b, take) => {
+    calls.push([a, b])
+    if (action === 'close') return stall.promise
+    if (action === 'refuse') return failed
+    for (let n = a; n <= b; n++) await take(n, new Uint8Array(4).fill(n + 8), [0, 0, 0], native)
+    return successfulRead()
+  }
+  const before = vi.fn((_last: number) => () => ({ close, untilClosed: <T>(p: Promise<T>) => p, buffered: (n: number) => n === 3, range }))
+  const r = tail.pictures(8, before)(feed, {})
+  const seen: number[] = []
+  const read = async (n: number, data: Uint8Array) => {
+    expect(data[0]).toBe(n + 8)
+    seen.push(n)
+  }
+  expect(before).not.toHaveBeenCalled()
+  if (action === 'close') {
+    const waiting = r.range(2, 8, read)
+    r.close()
+    await expect(waiting).rejects.toMatchObject({ name: 'AbortError' })
+    stall.resolve(successfulRead())
+    expect(seen).toEqual([])
+  } else if (action === 'refuse') {
+    expect(await r.range(2, 8, read)).toBe(failed)
+    expect(seen).toEqual([])
+  } else {
+    if (action !== 'jump') {
+      await r.range(2, 2, read)
+      expect(r.buffered?.(3)).toBe(true)
+    }
+    await r.range(action === 'cross' ? 3 : 7, 8, read)
+    expect(r.buffered?.(3)).toBe(false)
+    expect(calls).toEqual(action === 'jump' ? [] : action === 'skip' ? [[2, 2]] : [[2, 2], [3, 4]])
+    expect(seen).toEqual(action === 'jump' ? [7, 8] : action === 'skip' ? [2, 7, 8] : [2, 3, 4, 5, 6, 7, 8])
+    await expect(r.range(3, 3, read)).rejects.toThrow(/expired/)
+    expect(close).toHaveBeenCalledTimes(action === 'jump' ? 0 : 1)
+  }
+  r.close()
+  r.close()
+  expect(before.mock.calls).toEqual(action === 'jump' ? [] : [[12]])
+  expect(close).toHaveBeenCalledTimes(action === 'jump' ? 0 : 1)
+  tail.release()
+  tail.release()
+  expect(cache.lend({ loan: 0 })).toHaveLength(6)
+})
+
+it('keeps a verified suffix on a second look without touching the scan or its loans', async () => {
+  const cache = planeWindow(4, 4 * 10)
+  for (let n = 6; n <= 11; n++) cache.put(n, new Uint8Array(4).fill(n))
+  const previous = cache.take(6, 7)!
+  const retry = cache.revisit(8, 13, true)!
+  const owner = { data: new Uint8Array(4) }
+  for (let n = 8; n <= 13; n++) {
+    const data = owner.data.fill(n + 100)
+    expect(retry.take()).toBeUndefined()
+    retry.put(n, data, owner)
+    expect(owner.data === data).toBe(n < 10)
+    owner.data.fill(0)
+  }
+  expect(retry.take()).toBeUndefined()
+  expect(cache.lend({ loan: 0 })).toHaveLength(0)
+  previous.release()
+  const calls: number[][] = []
+  const input = withDecoder(async (a, b, take) => {
+    calls.push([a, b])
+    for (let n = a; n <= b; n++) await take(n, new Uint8Array(4).fill(n + 106), [0, 0, 0], native)
+    return successfulRead()
+  })
+  const s = retry.source(input, 6)
+  const r = s.planes!(s, {})
+  for (const [a, b] of [[2, 7], [4, 6], [2, 3], [3, 4]] as const) {
+    const seen: number[] = []
+    await r.range(a, b, async (n, data) => {
+      expect(s.holds?.(n, data)).toBe(n >= 4)
+      seen.push(data[0]!)
+    })
+    expect(seen).toEqual(Array.from({ length: b - a + 1 }, (_, i) => 106 + a + i))
+  }
+  expect(calls).toEqual([[2, 3], [2, 3], [3, 3]])
+  r.close()
+  retry.release()
+  retry.release()
+  const scan = cache.source(feed, 6, 8, 11)
+  const reader = scan.planes!(scan, {})
+  await reader.range(2, 5, async (n, data) => { expect(data[0]).toBe(n + 6) })
+  reader.close()
+  expect(cache.lend({ loan: 0 })).toHaveLength(6)
+  expect(cache.revisit(8, 13, true)).toBeUndefined()
+})
+
+it('takes only the affordable tail after a final second look, returning every other slot', async () => {
+  const cache = planeWindow(4, 4 * 8)
+  for (let n = 0; n < 3; n++) cache.put(n, new Uint8Array(4).fill(n))
+  const prior = cache.take(0, 2)!
+  const retry = cache.revisit(3, 10, true)!
+  for (let n = 3; n <= 10; n++) {
+    expect(retry.take(true)).toBeUndefined()
+    retry.put(n, new Uint8Array(4).fill(n))
+  }
+  expect(retry.take()).toBeUndefined()
+  const tail = retry.take(true)!
+  expect(tail).toBeDefined()
+  expect(retry.take(true)).toBeUndefined()
+  retry.release()
+  expect(cache.lend({ loan: 0 })).toHaveLength(2)
+  const display = tail.pictures(3)(feed, {})
+  const seen: number[] = []
+  await display.range(5, 7, async (_n, data) => { seen.push(data[0]!) })
+  expect(seen).toEqual([8, 9, 10])
+  display.close()
+  tail.release()
+  expect(cache.lend({ loan: 0 })).toHaveLength(3)
+  prior.release()
+  expect(cache.lend({ loan: 0 })).toHaveLength(3)
+})
+
+it('never follows a refused prefix with cached pictures on a second look', async () => {
+  const cache = planeWindow(4, 4 * 4)
+  const retry = cache.revisit(10, 15, true)!
+  expect(() => retry.put(11, new Uint8Array(4))).toThrow(/Unexpected/)
+  for (let n = 10; n <= 15; n++) {
+    expect(() => retry.source(feed, 10)).toThrow(/Incomplete/)
+    retry.put(n, new Uint8Array(4).fill(n))
+  }
+  const failed = { ...successfulRead(), verdict: 'refused' as const, failed: [1], flushed: [1] }
+  const s = retry.source(withDecoder(async () => failed), 10)
+  const r = s.planes!(s, {})
+  const read = vi.fn(async () => {})
+  expect(await r.range(0, 5, read)).toBe(failed)
+  expect(read).not.toHaveBeenCalled()
+  retry.release()
+  await expect(r.range(2, 5, read)).rejects.toThrow(/expired/)
+  r.close()
+  expect(cache.lend({ loan: 0 })).toHaveLength(4)
+})
+
 it('recycles a restored prefix before evicting the next shot', async () => {
   const cache = planeWindow(4, 8 * 4)
   const put = (n: number) => cache.put(n, new Uint8Array(4).fill(n))

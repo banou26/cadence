@@ -14040,3 +14040,25 @@ pairs each, the median savings from this change were 3 ms on desktop
 Chrome 158 and 4 ms on M6 Chromium 159. Just 12 and 13 of 24 trials
 respectively finished sooner. The isolated speedup applies to one
 stage of a scene.
+
+## Retaining the end of a portable shot, 29 December 2026
+
+Use spare slots for the final verified pictures of a closer look
+when the whole shot cannot fit. An ordinary second chance after
+missing a deadline keeps the old requirement. In one trial a new
+215-picture Main10 window added 853 ms before any later read. A
+shot that fails the initial search would have nothing to gain.
+
+In a 4K worker replay with fixed motion answers, the 72-frame Main10
+case took 261 packet submissions instead of 453, the 120-frame AVC
+case 327 instead of 735. Both used one group per shot. The 180 and
+300 output plans and 2688 picture hashes matched. At the actual end
+of the input, supplying display from retained pictures required only
+the missing prefix and its decoder lookahead. A jump far enough
+into that suffix needed no display decoder at all.
+
+On Radeon 890M in Chrome 158, preparing the next pose from a retained
+picture reduced the elapsed time of 30 poses from 79 to 66 ms at
+eight bits and 88 to 71 ms at ten bits. The first picture of a pair
+typically came 0.1 to 0.6 ms later. All 72 image hashes matched,
+including at the boundary between the two readers.

@@ -302,6 +302,10 @@ describe('a follow\'s rules on made-up pairs', () => {
       expect(agree(first, later, pairs)).toBe(expected)
       expect(agree(later, first, pairs)).toBe(expected)
     }
+    const steady = moves(1, 2, 3, 4)
+    const spaced = moves(2, 14, 16, 18)
+    expect(agree(steady, spaced, pairs)).toBe(false)
+    expect(agree(spaced, steady, pairs)).toBe(false)
   })
 
   it('_agree: chains that move together on 80% of their common pairs follow one track, on 75% not', () => {

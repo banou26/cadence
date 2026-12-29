@@ -748,6 +748,38 @@ it.for([2, 3])('reuses prefix pictures when display frees space during decoding 
   reader.close()
 })
 
+it('discards the newly admitted prefix if the cached suffix is interrupted', async () => {
+  const cache = planeWindow(4, 4 * 6)
+  const put = (n: number) => cache.put(n, new Uint8Array(4).fill(n))
+  put(0)
+  put(1)
+  const display = cache.take(0, 1)!
+  for (let n = 2; n <= 7; n++) put(n)
+  const decoded: number[] = []
+  const input = withDecoder(async (first, last, take) => {
+    for (let n = first; n <= last; n++) {
+      if (n === 3 && decoded.length === 1) display.release()
+      decoded.push(n)
+      await take(n, new Uint8Array(4).fill(n), [0, 0, 0], native)
+    }
+    return successfulRead()
+  })
+  const source = cache.source(input, 0, 2, 6)
+  const reader = source.planes!(source, {})
+  try {
+    await expect(reader.range(2, 6, async (n) => {
+      if (n === 4) throw new Error('interrupted suffix')
+    })).rejects.toThrow('interrupted suffix')
+    expect(cache.source(feed, 0, 3, 7)).toBe(feed)
+    expect(cache.source(feed, 0, 4, 7)).not.toBe(feed)
+    const seen: number[] = []
+    await reader.range(2, 6, async (_n, bytes) => { seen.push(bytes[0]!) })
+    expect(decoded).toEqual([2, 3, 2, 3])
+    expect(seen).toEqual([2, 3, 4, 5, 6])
+    expect(cache.source(feed, 0, 2, 7)).not.toBe(feed)
+  } finally { reader.close() }
+})
+
 it('keeps a partial or interrupted prefix private until a successful read', async () => {
   const frames = planeWindow(4, 4 * 6)
   frames.put(12, new Uint8Array(4).fill(12))

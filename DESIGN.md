@@ -1262,7 +1262,10 @@ required predecessor. Give the decoder the first requested presentation
 index in the numbering of the submitted packets. Earlier pictures still
 advance the decoder, but need no output copy. Discard HEVC preroll that
 FFmpeg marks as missing a reference. A flagged picture inside the request
-stops the read before it reaches analysis or display. A fixed read through
+stops the read before it reaches analysis or display. Retire a decoder
+after a failed read. Create its replacement only when another valid
+range needs it. A busy or failed instance cannot enter the reuse pool.
+A fixed read through
 this decoder ends with the last required group. A rolling read can still take the next group for its
 queue. While reading directly in the analysis worker, yield after 8 ms
 of decoding, alternating timer and message tasks to avoid the delay of

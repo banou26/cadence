@@ -14198,3 +14198,13 @@ but failed the shorter filter. Keep the two passes. Full comparison
 in both Chromiums and on the Radeon checked 5805568 values per colour
 path across all sides, both radii, three transforms and an incomplete
 search. Replacing all weights by the centre weight failed the control.
+
+## Reusing a decoder after a rejected slice, 29 December 2026
+
+After rejecting a damaged H.264 packet, a reset could leave partial
+transform coefficients in a later picture read by the same reader.
+Seeking on a fresh instance recovered 2520 pictures identical to FFmpeg
+in 420 trials per module. Both modules rejected the same 283 reads.
+The first three pictures after a refusal took 1.2 ms longer than clearing
+the known scratch block. Clean reads used no extra instance. A replacement
+also covers older modules and leaves any outstanding picture view intact.

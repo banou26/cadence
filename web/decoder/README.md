@@ -25,6 +25,10 @@ conversion before Cadence reads its pixels. Older binaries ignore that
 index and use their own error handling. Binaries without the `dimensions`
 export can only decode 1920 by 1080 for Cadence.
 
+After a packet or picture fails, discard the instance. A reset alone
+can retain partial H.264 coefficients. The worker discards a failed
+instance automatically and creates another on the next read.
+
 ## Build
 
 Install the [WASI SDK](https://github.com/WebAssembly/wasi-sdk/releases/tag/wasi-sdk-27) and set

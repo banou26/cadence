@@ -61,6 +61,73 @@ it.for(['application/wasm', 'application/octet-stream'])('detects missing size s
 const ffmpeg = (args: string[], input?: Uint8Array) =>
   execFileSync('ffmpeg', ['-v', 'error', '-nostdin', ...args], { input, maxBuffer: 120 << 20 })
 
+it.for(['packet', 'consumer', 'cancel'])('replaces a failed instance only on another read and pools only clean ones (%s)', async (when) => {
+  let made = 0
+  const Memory = WebAssembly.Memory
+  const stub = function () {
+    const id = ++made
+    const bytes = new Memory({ initial: 1 })
+    const picture = new Uint8Array(bytes.buffer, 64, 6)
+    let pending = -1
+    return { exports: {
+      memory: bytes, _initialize() {}, description: () => 16, dimensions: () => 0, start: () => 0,
+      reset: () => { pending = -1 }, input: () => 32, picture: () => 64,
+      send: (n: number) => {
+        if (when === 'packet' && id === 1 && n === 1) return -1
+        picture.fill(10 * id + n)
+        pending = n
+        return 0
+      },
+      receive: () => { const n = pending; pending = -1; return n },
+    } }
+  }
+  vi.stubGlobal('WebAssembly', Object.create(WebAssembly, { Instance: { value: stub } }))
+  const feed = {
+    config: { codec: 'avc1', codedWidth: 2, codedHeight: 2 },
+    units: [0, 1, 2].map((n) => ({ n, key: n !== 1 })), data: async () => Uint8Array.of(0),
+  }
+  const gate = Promise.withResolvers<void>(), entered = Promise.withResolvers<void>()
+  try {
+    const factory = packetReaders({} as WebAssembly.Module, new Uint8Array(8))
+    const r = factory(feed, {})
+    let borrowed: Uint8Array | undefined
+    const attempt = r.range(0, 1, async (n, data) => {
+      if (!n) return
+      borrowed = data
+      if (when === 'consumer') throw new Error('consumer')
+      entered.resolve()
+      await gate.promise
+    })
+    if (when === 'cancel') {
+      await entered.promise
+      await expect(r.range(2, 2, async () => {})).rejects.toThrow(/Overlapping/)
+      r.close()
+      await expect(attempt).rejects.toMatchObject({ name: 'AbortError' })
+      await expect(r.range(2, 2, async () => {})).rejects.toMatchObject({ name: 'AbortError' })
+    } else {
+      await expect(attempt).rejects.toThrow(when === 'packet' ? /rejected a packet/ : /consumer/)
+      await expect(r.range(2, 1, async () => {})).rejects.toThrow(/Invalid video range/)
+    }
+    expect(made).toBe(1)
+    const retry = when === 'cancel' ? factory(feed, {}) : r
+    const seen: number[] = []
+    const take = async (_n: number, bytes: Uint8Array) => { seen.push(bytes[0]!) }
+    await retry.range(2, 2, take)
+    expect(made).toBe(2)
+    retry.close()
+    retry.close()
+    const reused = factory(feed, {})
+    await reused.range(0, 0, take)
+    reused.close()
+    expect(seen).toEqual([22, 20])
+    expect(made).toBe(2)
+    if (when === 'cancel') expect(borrowed?.[0]).toBe(11)
+  } finally {
+    gate.resolve()
+    vi.unstubAllGlobals()
+  }
+})
+
 it.skipIf(!decoder).for([
   [720, 480, false], [854, 478, false], [1280, 720, true], [3840, 2160, true], [7680, 4320, true],
 ] as const)('decodes the complete portable picture at %j and checks its size against the track', { timeout: 60_000 }, async ([w, h, hevc]) => {
@@ -102,6 +169,37 @@ it.skipIf(!decoder).for([
   try {
     await expect(wrong.range(0, 0, async () => {})).rejects.toThrow(/dimension/)
   } finally { wrong.close() }
+})
+
+it.skipIf(!decoder)('discards partial AVC coefficients when seeking after a rejected slice', async () => {
+  const data = ffmpeg([
+    '-filter_threads', '1', '-f', 'lavfi', '-i', 'testsrc2=s=426x238:r=24000/1001', '-frames:v', '48',
+    '-threads', '1', '-c:v', 'libx264', '-preset', 'fast', '-pix_fmt', 'yuv420p', '-colorspace', 'bt709', '-color_range', 'tv',
+    '-color_trc', 'bt709', '-color_primaries', 'bt709', '-g', '12', '-bf', '0',
+    '-x264-params', 'scenecut=0:open-gop=0:b-adapt=0:ref=4:qp=19:8x8dct=0:cabac=0:weightp=0',
+    '-movflags', 'empty_moov+default_base_moof+frag_keyframe', '-f', 'mp4', '-',
+  ])
+  const reference = ffmpeg(['-threads', '1', '-i', 'pipe:0', '-fps_mode', 'passthrough', '-f', 'rawvideo', '-'], data)
+  const bytes = new Uint8Array(data).buffer
+  const track = videoTrack(bytes), s = windowOf(track, 0)
+  const packets = videoSamples(track, bytes, 0)
+  const broken = packets[1]!.data, at = Math.floor(broken.length / 4)
+  broken.fill(0, at, at + 32)
+  append(s, packets, true)
+  expect(s.groups[1]!.first).toBe(12)
+  const factory = packetReaders(await WebAssembly.compile(new Uint8Array(readFileSync(decoder!))), track.config.description as Uint8Array)
+  s.planes = factory
+  const reader = factory(feedOf(s, 0, 23)!.feed, {})
+  try {
+    await expect(reader.range(0, 11, async () => {})).rejects.toThrow(/rejected a packet/)
+    let next = 12
+    await reader.range(12, 23, async (n, picture) => {
+      expect(n).toBe(next++)
+      const offset = n * picture.length
+      expect(Buffer.compare(picture, reference.subarray(offset, offset + picture.length))).toBe(0)
+    })
+    expect(next).toBe(24)
+  } finally { reader.close() }
 })
 
 it.skipIf(!decoder)('keeps the required open HEVC group when trimming a display job', async () => {

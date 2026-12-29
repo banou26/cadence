@@ -61,7 +61,7 @@ const nextTask = (message: boolean) => new Promise<void>((resolve) => {
 })
 
 /** A reader of the same compressed samples as WebCodecs, for a browser that exposes only converted colour.
- * Each reader owns its instance until close. Its output stays in module memory until the next receive, including while
+ * Each reader owns its instance until close or a failed read. Its output stays in module memory until the next receive, including while
  * the consumer awaits the GPU. It is the decoder's own picture, often a reference for later ones: never write into it. */
 export const packetReaders = (module: WebAssembly.Module, description: Uint8Array, hevc = false, depth: 8 | 10 = 8, dedicated?: Size) => {
   const pool: Decoder[] = []
@@ -74,7 +74,8 @@ export const packetReaders = (module: WebAssembly.Module, description: Uint8Arra
     let index = keyIndex(feed)
     const keyBefore = (n: number) => index.keyBefore(n)
     const { signal, abort, untilClosed } = readerLife()
-    const m = pool.pop() ?? instance(module, description, hevc, depth, size)
+    const create = () => instance(module, description, hevc, depth, next)
+    let current: Decoder | undefined = pool.pop() ?? create()
     let at = -1, last = -1, flushed = false, busy = false, base = 0
     let message = false
     // The decoder can still hold reordered pictures numbered from the first window.
@@ -94,18 +95,19 @@ export const packetReaders = (module: WebAssembly.Module, description: Uint8Arra
       if (busy) throw new Error('Overlapping video reads.')
       const key = keyBefore(first)
       if (end < first || end >= feed.units.length) throw new Error('Invalid video range.')
-      // One null packet starts the drain. A later forward read can still
-      // receive reordered pictures without decoding the final group again.
-      if (at < key || first <= last) {
-        m.reset()
-        base = 0
-        at = key
-        last = feed.units[key]!.n - 1
-        flushed = false
-      }
       busy = true
-      let yielded = performance.now()
       try {
+        const m = current ??= create()
+        // One null packet starts the drain. A later forward read can still
+        // receive reordered pictures without decoding the final group again.
+        if (at < key || first <= last) {
+          m.reset()
+          base = 0
+          at = key
+          last = feed.units[key]!.n - 1
+          flushed = false
+        }
+        let yielded = performance.now()
         while (last < end) {
           if (!dedicated && performance.now() - yielded > 8) {
             await untilClosed(nextTask(message))
@@ -150,6 +152,9 @@ export const packetReaders = (module: WebAssembly.Module, description: Uint8Arra
         }
         return { verdict: 'frames', rejected: [], failed: [], passes: 1, flushed: [] }
       } catch (error) {
+        // A rejected slice can leave partial coefficients across a reset.
+        // A later read must start on a fresh instance.
+        current = undefined
         at = -1
         throw error
       } finally {
@@ -159,10 +164,11 @@ export const packetReaders = (module: WebAssembly.Module, description: Uint8Arra
     const close = () => {
       if (signal.aborted) return
       abort()
-      if (!busy && at >= 0 && pool.length < 3) {
-        m.reset()
-        pool.push(m)
+      if (current && !busy && at >= 0 && pool.length < 3) {
+        current.reset()
+        pool.push(current)
       }
+      current = undefined
     }
     return { range, close, untilClosed, slide }
   }

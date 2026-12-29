@@ -2615,7 +2615,7 @@ array itself for the first normalized float32 values, then finish
 the clipped positions from that row. Keep the direct calculation
 for nonunit scales or divisors and single-pixel axes.
 
-In a live output check keep the exact double transform of each
+In live checks and display, keep the exact double transform of each
 single-use grid until the renderer writes the positions or side
 values to its upload array. A repeated identity still shares one
 table. Keep a candidate's positions when a following output uses
@@ -2636,13 +2636,14 @@ coordinate and one is exact. Keep both float32 stores. Across the
 eight filter taps reuse the sinc series only when the remainder
 after rounding to the nearest integer agrees exactly.
 
-An exact translation exposes at most one side per axis. In a live
-check, if every nonzero offset points to a side that keeps its own
+An exact translation exposes at most one side per axis. In live
+checks and display, if every nonzero offset points to a side that keeps its own
 edge, no pixel can take a neighbour's colour or request a half-pixel
 gap test. Keep the frame numbers for availability, capacity and reach
 validation. Omit their unused coordinates and comparison work. Still
-run the edge guard on the moved samples. Display and diagnostic plans
-retain the complete candidates. For a forward separable transform
+run the edge guard on the moved samples. On display, keep both guard passes
+and every reading, including for the unseen first draw and after a join.
+Ordinary plans requested for inspection retain the complete candidates. For a forward separable transform
 whose centre is visible, each side reaches its full depth along the
 perpendicular centre line. Otherwise use the full edge search.
 

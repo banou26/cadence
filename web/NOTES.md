@@ -15586,3 +15586,20 @@ Four isolated reruns and the complete sequence with progress checks
 passed, as did separate runs of both unchanged controls. Gains depend
 on packet count and payload size. The setup can be a negligible
 fraction of playback.
+
+## Compact display plans, 30 December 2026
+
+The display uses the same proof as the live output checks when a
+translation keeps its own edge on every exposed side. Preserve the
+frame history for validation and the readings for both border guards.
+Write single-use sample positions straight into the upload table.
+Use the same path for the first unseen draw and after joining sections.
+
+In a replay of 5139 approved outputs on Ryzen AI 9 HX 370 the
+candidate list shrank from 63815 to 33499 entries and the queued
+bytes from 856030752 to 492238752. The host used a median 45.5%
+less thread CPU time and 38.5% fewer instructions in six process
+orders. This is the host side with a recording device. Separately,
+the sampled grids, history and guard checks matched on 22887 plans
+at 437 by 275, 1920 by 1080 and 3840 by 2160. Chromium and WebKit
+matched all 45 display images with the full plans byte for byte.

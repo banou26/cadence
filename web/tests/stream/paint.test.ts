@@ -458,12 +458,17 @@ describe('the frames for a checked output', () => {
       } finally { painter.destroy() }
     })
 
-    it('keeps the thin strip that a moved drawing leaves at the edge', async () => {
-      const { device, painter, pan: shown } = await open({ tracks: [{ model: 'translation', size: [1080, 1920], matrices: pan(24), support: 1, frames: 24 }] })
+    it.for([1, 6])('omits border candidates only if every exposed side keeps its edge at speed %i', async (speed) => {
+      const matrices = pan(24).map((v, i) => i % 9 === 2 ? v * speed : i % 9 === 5 ? Math.floor(i / 9) : v)
+      const { device, painter, pan: shown } = await open({ tracks: [{ model: 'translation', size: [1080, 1920], matrices, support: 1, frames: 24 }] })
       const words = planWords(device)
       try {
+        await shown.prime(0)
         await shown.draw(1)
-        expect(ownSides(words)).toBeGreaterThan(0)
+        const plans = words.filter(w => w[5] === 2)
+        expect(plans).toHaveLength(2)
+        expect(ownSides(plans)).toBe(2)
+        for (const plan of plans) expect(plan[4]! > 0).toBe(speed === 6)
       } finally { painter.destroy() }
     })
 
@@ -590,6 +595,7 @@ describe('the frames for a checked output', () => {
           } else await shown.prime(k)
         }
         expect(ownSides(words), `section ${i}`).toBeGreaterThan(0)
+        expect(words.some(w => w[4]! > 0), `section ${i}`).toBe(false)
       }
       expect(read).toEqual(Array.from({ length: 384 }, (_, i) => i + 13))
       expect(bases).toEqual([96, 192, 336])

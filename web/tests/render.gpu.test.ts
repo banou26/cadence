@@ -27,7 +27,7 @@ afterAll(async () => close?.())
 onBoth('frames in, pictures out', (power) => {
   it('matches the gate’s output and canvas colour byte for byte in a single submit', async () => {
     const answer = await call(page, 'renderDirect', [power], 120_000)
-    expect(answer).toEqual({ wrong: [], unique: 40, uncaptured: [] })
+    expect(answer).toEqual({ wrong: [], unique: 45, uncaptured: [] })
   })
 
   it('reads bilinear positions to the same float as the host along both axes', async () => {

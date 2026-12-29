@@ -58,7 +58,9 @@ export const paintOn = async (g: Gpu, size: Size = REFERENCE, spawn?: () => Work
     data.feed.planes = pixels ? pixels(data.base, decode) : decode(b)
     let base = data.base, shift = 0
     const first = origin + frameOffset(s)
-    let m = shotOf(shot, 'own', size)
+    // Private display plans need only the frame numbers of unused border candidates.
+    const displayShot = (part: PlaybackShot) => ({ ...shotOf(part, 'own', size), readingsOnly: true })
+    let m = displayShot(shot)
     let held = new Set(shot.moved.held?.map((h) => h.k))
     let sourceHolds = shot.sourceHolds
     const read = await frameSource(g, data.feed, {
@@ -87,7 +89,7 @@ export const paintOn = async (g: Gpu, size: Size = REFERENCE, spawn?: () => Work
       base = more.base
       shift = a - origin
       shot = next
-      m = shotOf(next, 'own', size)
+      m = displayShot(next)
       held = new Set(next.moved.held?.map((h) => h.k))
       sourceHolds = next.sourceHolds
       prepared = -1
@@ -134,8 +136,12 @@ export const paintOn = async (g: Gpu, size: Size = REFERENCE, spawn?: () => Work
       return !out.compute
     }
     const at = (k: number) => timeOf(k, [2, 5]) - (first + shift)
+    const planAt = (k: number) => {
+      const next = k + 1 < shot.first + shot.outputs ? nearest(at(k + 1), m.count) : m.count
+      return planOf(m, at(k), false, next)
+    }
     const issue = (k: number, n: number, copy: boolean, colour: DisplayColour, slot: number): Promise<Rendered> => {
-      const plan = copy ? sourcePlan(n, size) : planOf(m, at(k))
+      const plan = copy ? sourcePlan(n, size) : planAt(k)
       return render(plan, colour, slot).then((unmoved) => ({ unmoved }), (error: unknown) => ({ error }))
     }
     const prepareNext = async (k: number, colour: DisplayColour, slot: number) => {
@@ -161,7 +167,7 @@ export const paintOn = async (g: Gpu, size: Size = REFERENCE, spawn?: () => Work
       // skips the motion kernels, so warm a fractional pose of this same drawing.
       const warm = Number.isInteger(at(k)) && k + 1 < shot.first + shot.outputs &&
         nearest(at(k + 1), m.count) === n ? k + 1 : k
-      await render(planOf(m, at(warm)), 'bt709')
+      await render(planAt(warm), 'bt709')
     }
     const draw = async (k: number, colour: DisplayColour = 'bt709') => {
       if (read !== src || k <= previous || k < shot.first || k >= shot.first + shot.outputs) return

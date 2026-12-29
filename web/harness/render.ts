@@ -449,11 +449,21 @@ export const renderDirect = async (power: Power) => {
       frames: [0, 2], first: 0, outputs: 8, verdict: 'moved',
       moved: { tau: 0.02, lead: 7, tracks: [...tracks, { model: 'identity', support: 0.2 }] },
     }))
+    const thin = { ...full, lead: 0, fill: 'own' as const }
+    const marked = { ...full, zone: new Uint32Array(256).fill(0xffffffff) }
     const plans = {
       whole: still(1), both: translation(1), x: translation(1, -4.25, 0), y: translation(1, 0, 2.75),
       zoom: zoom(1), held: sourcePlan(2), full: planOf(full, 1.4),
-      kept: planOf({ ...full, zone: new Uint32Array(256).fill(0xffffffff) }, 1.4),
+      kept: planOf(marked, 1.4), thin: planOf(thin, 1.4),
     }
+    const compact = {
+      full: planOf({ ...full, readingsOnly: true }, 1.4, false, 2),
+      kept: planOf({ ...marked, readingsOnly: true }, 1.4, false, 1),
+      thin: planOf({ ...thin, readingsOnly: true }, 1.4, false, 2),
+    }
+    if (!plans.thin.candidates.length || compact.thin.candidates.length ||
+        compact.thin.borderHistory?.length !== plans.thin.candidates.length) wrong.push('thin border history')
+    if (!compact.full.readings.some(r => r.positionMatrix) || !compact.thin.sideMatrix) wrong.push('compact grids')
     const colours = ['bt709', 'bt601', 'bt601-truncated', 'bt709-srgb', 'bt709-srgb-truncated'] as const
     for (const [name, plan] of Object.entries(plans)) {
       const a = device.createCommandEncoder()
@@ -461,7 +471,8 @@ export const renderDirect = async (power: Power) => {
       device.queue.submit([a.finish()])
       const b = device.createCommandEncoder()
       const prep = e.prepare(plan.n, 0, plan.kept)
-      const out = e.outputDirect(plan, 0.02)
+      const display = name === 'full' || name === 'kept' || name === 'thin' ? compact[name] : plan
+      const out = e.outputDirect(display, 0.02)
       if (name === 'held' && out.job) wrong.push('held drawing was resampled')
       compute(b, prep, ...out.job ? [out.job] : [])
       for (const colour of colours) {

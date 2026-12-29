@@ -16,6 +16,7 @@ import { frameReader, I420_BYTES, stages } from '../src/source/decode.ts'
 import { frameSource } from '../src/source/index.ts'
 import { cellsOn, i420On } from '../src/source/i420.ts'
 import { i420Layout, rgbaPitch, sourceSize, type Size } from '../src/source/size.ts'
+import { decoderFrom, packetReaders } from '../src/stream/decoder.ts'
 import { videoSamples, videoTrack } from '../src/stream/mp4.ts'
 import { planeWindow } from '../src/stream/planes.ts'
 import { append, feedOf as streamFeed, ready, windowOf } from '../src/stream/window.ts'
@@ -36,7 +37,7 @@ const hash = async (data: BufferSource) =>
 
 /** Read a fragmented MP4 and seek back into the last group. With a packet limit, first read
  * the closed groups using unfinished lookahead, then continue on that decoder once it closes. */
-export const lastPictures = async (base64: string, limit?: number, simd: boolean | 'display' = false) => {
+export const lastPictures = async (base64: string, limit?: number, mode: boolean | 'display' | { decoderUrl: string } = false) => {
   const data = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0)).buffer
   const track = videoTrack(data)
   const s = windowOf(track, 0)
@@ -45,10 +46,13 @@ export const lastPictures = async (base64: string, limit?: number, simd: boolean
   if (!s.groups.length || !ready(s, s.groups.at(-1)!)) throw new Error('The last closed group is still waiting.')
   const last = s.next - 1
   const { feed } = streamFeed(s, 0, last, limit !== undefined)!
-  const reader = frameReader(feed, {
-    ordered: simd === true, simd: !!simd,
-    ...(simd === 'display' && { display: sourceSize(feed.config) }),
-  }, 'i420')
+  const portable = typeof mode === 'object' ? await decoderFrom(mode.decoderUrl, track.config, track.depth) : undefined
+  const reader = portable
+    ? packetReaders(portable.module, portable.description, portable.hevc, portable.depth, portable.size)(feed, {})
+    : frameReader(feed, {
+      ordered: mode === true, simd: !!mode,
+      ...(mode === 'display' && { display: sourceSize(feed.config) }),
+    }, 'i420')
   const read = async (first: number, end = last, base = 0) => {
     const pictures: [number, string][] = []
     for (let i = first; i <= end; i += 6) {
@@ -64,6 +68,7 @@ export const lastPictures = async (base64: string, limit?: number, simd: boolean
     if (limit === undefined) return { all, tail: await read(Math.max(0, last - 3)) }
     append(s, packets.slice(limit), true)
     const more = streamFeed(s, last + 1, s.next - 1, true)!
+    if (!reader.slide) throw new Error('The reader cannot continue into the next window.')
     reader.slide(more.feed, more.base)
     const end = s.next - 1 - more.base
     const after = await read(0, end, more.base)

@@ -1,9 +1,8 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
-/* H.264 prediction, weighting, transforms and deblocking as in FFmpeg.
+/* H.264 prediction, weighting and deblocking as in FFmpeg.
  * Copyright (c) 2000, 2001 Fabrice Bellard
  * Copyright (c) 2002-2004 Michael Niedermayer
  * Copyright (c) 2003-2010 Michael Niedermayer
- * Copyright (c) 2004-2011 Michael Niedermayer
  *
  * Include the original initializers under local names. Keep their tables
  * intact except for the 8-bit entries replaced here. */
@@ -308,64 +307,9 @@ BIWEIGHT(8)
 BIWEIGHT(16)
 #undef BIWEIGHT
 
-#include "libavcodec/h264_parse.h"
-
-AVC_INLINE v128_t add_pair4(uint8_t *p, ptrdiff_t stride, v128_t pair) {
-    const v128_t pixels = wasm_v128_load32_lane(p + stride, wasm_v128_load32_zero(p), 1);
-    const v128_t v = PLUS(wasm_u16x8_extend_low_u8x16(pixels), SHIFT16(pair, 6));
-    return wasm_u8x16_narrow_i16x8(v, v);
-}
-
-/* FFmpeg stores the first pass back into signed halfwords. Wrapping
- * is exact there, including the rounding offset on the DC term. The
- * second pass uses 32 bits. A sum outside a halfword clips to 0 or 255
- * even after division by 64 and addition of any prediction byte. */
-static void avc_add4(uint8_t *dst, int16_t *block, ptrdiff_t stride) {
-    const v128_t ab = PLUS(wasm_v128_load(block), wasm_i16x8_const(32, 0, 0, 0, 0, 0, 0, 0));
-    const v128_t cd = wasm_v128_load(block + 8);
-    const v128_t even = wasm_i32x4_shuffle(PLUS(ab, cd), MINUS(ab, cd), 0, 1, 4, 5);
-    const v128_t odd = wasm_i32x4_shuffle(PLUS(ab, SHIFT16(cd, 1)), MINUS(SHIFT16(ab, 1), cd), 2, 3, 6, 7);
-    const v128_t sum = PLUS(even, odd), diff = MINUS(even, odd);
-    /* The two pairs hold rows 0 and 1, then 3 and 2. Transpose them. */
-    const v128_t x = wasm_i16x8_shuffle(sum, diff, 0, 4, 12, 8, 1, 5, 13, 9);
-    const v128_t y = wasm_i16x8_shuffle(sum, diff, 2, 6, 14, 10, 3, 7, 15, 11);
-    const v128_t a = wasm_i32x4_extend_low_i16x8(x), b = wasm_i32x4_extend_high_i16x8(x);
-    const v128_t c = wasm_i32x4_extend_low_i16x8(y), d = wasm_i32x4_extend_high_i16x8(y);
-    const v128_t p = wasm_i32x4_add(a, c), q = wasm_i32x4_sub(a, c);
-    const v128_t r = wasm_i32x4_sub(wasm_i32x4_shr(b, 1), d), s = wasm_i32x4_add(b, wasm_i32x4_shr(d, 1));
-    const v128_t first = wasm_i16x8_narrow_i32x4(wasm_i32x4_add(p, s), wasm_i32x4_add(q, r));
-    const v128_t last = wasm_i16x8_narrow_i32x4(wasm_i32x4_sub(q, r), wasm_i32x4_sub(p, s));
-    const v128_t top = add_pair4(dst, stride, first), bottom = add_pair4(dst + 2 * stride, stride, last);
-    wasm_v128_store32_lane(dst, top, 0);
-    wasm_v128_store32_lane(dst + stride, top, 1);
-    wasm_v128_store32_lane(dst + 2 * stride, bottom, 0);
-    wasm_v128_store32_lane(dst + 3 * stride, bottom, 1);
-    wasm_v128_store(block, CONST16(0));
-    wasm_v128_store(block + 8, CONST16(0));
-}
-
-AVC_INLINE void add_part(uint8_t *d, int16_t *c, ptrdiff_t stride, int n, int intra) {
-    if (n && (intra || n > 1 || !c[0])) avc_add4(d, c, stride);
-    else if ((intra || n) && c[0]) ff_h264_idct_dc_add_8_c(d, c, stride);
-}
-#define LUMA4(name,intra) static void name(uint8_t *d, const int *offset, int16_t *c, ptrdiff_t stride, const uint8_t *nn) { \
-    for (int i = 0; i < 16; i++) add_part(d + offset[i], c + 16 * i, stride, nn[scan8[i]], intra); \
-}
-LUMA4(add_luma, 0)
-LUMA4(add_intra, 1)
-#undef LUMA4
-static void add_chroma(uint8_t **d, const int *offset, int16_t *c, ptrdiff_t stride, const uint8_t *nn) {
-    for (int j = 1; j <= 2; j++) for (int i = 16 * j; i < 16 * j + 4; i++)
-        add_part(d[j - 1] + offset[i], c + 16 * i, stride, nn[scan8[i]], 1);
-}
-
 void ff_h264dsp_init(H264DSPContext *c, int depth, int chroma) {
     scalar_dsp_init(c, depth, chroma);
     if (depth != 8 || chroma != 1) return;
-    c->idct_add = avc_add4;
-    c->idct_add16 = add_luma;
-    c->idct_add16intra = add_intra;
-    c->idct_add8 = add_chroma;
     c->v_loop_filter_luma = avc_v;
     c->h_loop_filter_luma = avc_h;
     c->biweight_pixels_tab[0] = avc_biweight_16;

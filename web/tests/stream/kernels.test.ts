@@ -9,7 +9,6 @@ type Kernels = {
   motion: (bits: number, chroma: number, kind: number, seed: number) => number,
   transforms: (bits: number, seed: number) => number, loops: (bits: number, seed: number) => number, compare: (seed: number) => number,
   avc: (kind: number, seed: number) => number,
-  avc_inverse: (seed: number) => number,
   avc_bins: (seed: number) => number,
   coefficients: (seed: number) => number,
 }
@@ -41,7 +40,6 @@ describe.skipIf(!file)('the code of decoder/ gives the same as the C code', () =
     check((m, seed) => m.avc(kind, seed), count)
   })
   it('checks H.264 arithmetic coding at every interval boundary', () => check((m, seed) => m.avc_bins(seed), 2_611_200))
-  it('checks H.264 inverse transforms and cleared blocks', () => check((m, seed) => m.avc_inverse(seed), 8192))
   describe.for([8, 10])('at %i bits', (bits) => {
     it.for(['put', 'uni', 'bi', 'uni_w', 'bi_w'].flatMap((name, kind) => [['luma', name, kind], ['chroma', name, kind]] as const))(
       'moves %s blocks, %s', { timeout: 60_000 }, ([plane, , kind]) => {

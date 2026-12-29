@@ -59,7 +59,7 @@ The default npm pack contains no FFmpeg binary.
 | File | Contents |
 | --- | --- |
 | [packets.c](./packets.c) | What a worker calls: packets in, planes out. |
-| [avc.c](./avc.c) | SIMD prediction, weighting, 4 by 4 inverse transforms and luma deblocking for 8-bit H.264. |
+| [avc.c](./avc.c) | SIMD prediction, weighting and luma deblocking for 8-bit H.264. |
 | [avc-bin.c](./avc-bin.c) | H.264 arithmetic decoding with WebAssembly bit counts. |
 | [hevc.c](./hevc.c) | Vector code for HEVC with 8 and 10 bits: motion compensation, inverse transforms, deblocking of luma, sample offsets. |
 | [residual.c](./residual.c) | The reading of HEVC coefficients. |

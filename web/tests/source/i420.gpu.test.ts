@@ -1,6 +1,7 @@
 /// <reference types="node" />
 import type { Page } from 'playwright'
 
+import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterAll, beforeAll, expect, it } from 'vite-plus/test'
@@ -10,6 +11,26 @@ import { call, onBoth, openHarness, writeResult } from '../rig.ts'
 let page: Page, close: () => Promise<void>
 beforeAll(async () => { ({ page, close } = await openHarness()) })
 afterAll(async () => close?.())
+
+// On WebKit a fresh module could give a different first picture from a warmed one.
+// Compare every plane before and after a seek, including the first decode.
+const decoder = process.env.CADENCE_DECODER
+it.skipIf(!decoder)('matches FFmpeg from the first AVC picture in a fresh portable decoder', async () => {
+  const clip = execFileSync('ffmpeg', [
+    '-v', 'error', '-nostdin', '-filter_threads', '1', '-f', 'lavfi', '-i', 'testsrc2=s=1920x1080:r=24000/1001,noise=alls=9:allf=t+u:all_seed=19',
+    '-frames:v', '6', '-threads', '1', '-c:v', 'libx264', '-preset', 'veryfast', '-x264-params', 'qp=21:8x8dct=0:ref=3',
+    '-movflags', 'empty_moov+default_base_moof+frag_keyframe', '-f', 'mp4', '-',
+  ], { maxBuffer: 16 << 20 })
+  const hashes = execFileSync('ffmpeg', [
+    '-v', 'error', '-nostdin', '-threads', '1', '-i', 'pipe:0', '-fps_mode', 'passthrough', '-pix_fmt', 'yuv420p', '-f', 'framehash', '-hash', 'sha256', '-',
+  ], { input: clip }).toString().trim().split('\n').filter((s) => !s.startsWith('#')).map((s, n) => [n, s.split(',').at(-1)!.trim()])
+  expect(hashes).toHaveLength(6)
+  const decoderUrl = new URL('/fresh-decoder.wasm', page.url()).href
+  await page.route(decoderUrl, (route) => route.fulfill({ path: decoder!, contentType: 'application/wasm' }))
+  const got = await call(page, 'lastPictures', [clip.toString('base64'), undefined, { decoderUrl }])
+  expect(got.all).toEqual(hashes)
+  expect(got.tail).toEqual(hashes.slice(-4))
+})
 
 // SHA-256 of packed I420, episode.COLOUR's rgb48le with a fourth channel of 65535 and both precisions of luma.
 const samples = JSON.parse(readFileSync(join(import.meta.dirname, '../golden/i420.json'), 'utf8')) as [string, number, string, string, string, string][]

@@ -14212,14 +14212,14 @@ also covers older modules and leaves any outstanding picture view intact.
 ## Portable H.264 decoding, 29 December 2026
 
 Integer motion prediction copies or averages bytes in vectors. Paired
-weights use signed dot products. The four by four inverse transform
-uses halfwords in the first pass and words in the second. H.264 CABAC
+weights use signed dot products. An experimental four by four inverse
+used halfwords in the first pass and words in the second. H.264 CABAC
 keeps the upstream state tables and uses bit counts for normalization.
 The low word enters with a set bit below bit 16. The interval subtraction
 does not touch it. A shift of at most seven can carry it into the refill
 range. The odd refill term restores a marker below bit 16.
 
-On 32 synthetic inputs, 1567 pictures from the production reader agreed
+On Linux with that inverse, 1567 pictures from 32 synthetic inputs agreed
 with both the old decoder and native FFmpeg. In 60 paired AVC trials on
 the laptop, median cycles fell 9.66% and thread time 10.64%. Across five
 AVC inputs in Chromium 151, WebKit 26.5 and Firefox 153 the dedicated
@@ -14277,3 +14277,14 @@ This portion of cut detection saved 24.6% on the Radeon 890M and
 ordinary block scoring time by 7% to 11%, with a 4% cost on a flat
 input. Whole scans gave no clear difference, 48 of 95 live pairs and
 33 of 65 timed pairs faster. Hold the input upload policy fixed.
+
+## Checking the first decoded AVC picture, 29 December 2026
+
+WebKit 26.5 on the M6 disagreed with native FFmpeg from the first
+picture in a fresh module with the experimental four by four inverse.
+The same bytes could pass once warmed. This happened with both CABAC
+and CAVLC before any upload to the GPU. The isolated arithmetic tests
+passed even on that machine. Keep FFmpeg's inverse and exercise a
+fresh production module on a generated 1080p stream in the browser.
+With the original inverse, all 2296 pictures in four runs of six
+inputs matched FFmpeg, including the two synthetic cases.

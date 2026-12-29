@@ -75,6 +75,7 @@ vi.mock('../../src/source/index.ts', () => ({
   }) => {
     expect(o.ordered).toBe(true)
     if (!o.onCut) await state.replay?.(input)
+    const cached = !o.onCut && input.holds ? input.planes?.(input, {}) : undefined
     state.sources++
     return {
       slide: (_feed: Feed, shift: number) => { state.shifts.push(shift) },
@@ -91,8 +92,9 @@ vi.mock('../../src/source/index.ts', () => ({
           return { verdict: 'refused', luma: [], flushed: [b] }
         }
         const luma = []
+        if (cached) await cached.range(a, b, async (n, bytes) => { o.into?.(n, bytes) })
         for (let n = a; n <= b; n++) {
-          o.into?.(n, new Uint8Array(6).fill(n))
+          if (!cached) o.into?.(n, new Uint8Array(6).fill(n))
           o.onCut?.(n, {}, { native: true })
           state.live++
           state.peak = Math.max(state.peak, state.live)
@@ -101,7 +103,7 @@ vi.mock('../../src/source/index.ts', () => ({
         }
         return { verdict: 'frames', luma }
       },
-      close: () => { state.closed++ },
+      close: () => { cached?.close(); state.closed++ },
     }
   },
 }))
@@ -872,8 +874,16 @@ describe('a fresh analysis of the player’s stream', () => {
         expect(result.passes).toBe(0)
       } finally { checked.close() }
     }
-    expect(await reader.again(0, 59, pairs)).toMatchObject({ reason: 'moved' })
-    expect(seen).toBe(60)
+    const planes: string[][] = []
+    askTap({ type: 'diagnostic-stages', on: true }, (m) => {
+      if (m.type === 'diagnostic-stage' && m.stage === 'planes') planes.push(JSON.parse(m.text).frames)
+    })
+    try {
+      expect(await reader.again(0, 59, pairs)).toMatchObject({ reason: 'moved' })
+      expect(seen).toBe(60)
+      const expected = await Promise.all(Array.from({ length: 60 }, (_, i) => tapSha(new Uint8Array(6).fill(i))))
+      await vi.waitFor(() => expect(planes).toEqual([expected]))
+    } finally { tapStop() }
     state.replay = async (feed) => { expect(feed.holds).toBeUndefined() }
     await reader.again(0, 59, pairs)
     expect(state.live).toBe(0)

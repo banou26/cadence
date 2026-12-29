@@ -1775,6 +1775,18 @@ describe('the card on a made-up device', () => {
     expect(pace).toHaveBeenCalledTimes(16 + 5)
   })
 
+  it('shares an upload with only the first live readback, then restores the full queue', async () => {
+    const costs: Costs = { ...alone(0.05), masks: { rows: H, ms: 1.2 } }
+    const { c, words, watch } = await patient(costs, { ms: 1.2, live: true, band: H / 2 })
+    try {
+      const done = c.batch(liveJobs(words), true)
+      const sent = await watch(done)
+      expect(sent.slice(0, 2)).toEqual([4, 4 + SERIES])
+      expect(sent.at(-1)).toBe(24)
+      expect((await done).map(r => r.bad)).toEqual([3, 4, 5, 6])
+    } finally { c.destroy() }
+  })
+
   it('counts all sixteen live submissions in flight and reuses only completed timestamp reads', async () => {
     const costs = { ...alone(0.05), masks: { rows: H, ms: 1.2 } }
     const { c, words, calls, made, watch } = await patient(costs, { ms: 1.2, live: true, band: H / 2 })

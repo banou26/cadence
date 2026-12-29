@@ -2235,11 +2235,17 @@ When a sample is negative zero, preserve the bitonic sort's tie order. An empty
 cell reports the sentinel so it is distinguishable from an unwritten cell.
 
 For the live output checks, convert verified native planes into the
-reusable RGBA16 buffer. Copy the full buffer to the corresponding layer
-of the 32-picture history on the same queue before the next conversion.
-The last range of up to eight pictures before a timed batch can share
-that batch's wait. Submit every copy first. Await each earlier range
-and every refused range. Without timestamps wait for all the uploads
+reusable RGBA16 buffer and copy it to the 32-picture history in
+one submission per picture. Publish a layer only after submission.
+The last range of up to eight pictures before a timed batch can
+share the first readback of up to four measured submissions.
+During playback, once 2 ms have elapsed since the last turn or the
+start of the range, give the worker a task turn after the picture
+and wait for any display request. Check again at the end of the
+range. Closing the reader interrupts either wait.
+Only after the first result returns may the checks use the full
+16 slots again. Keep the 12 ms limit on estimated measured work.
+Await each earlier or refused range. Without timestamps wait for all the uploads
 before measuring the checks so the queue time cannot inflate their cost.
 Use the display's compact storage texture only for display.
 

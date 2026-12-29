@@ -241,6 +241,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
     const feed = second?.revisit?.source(source.feed, source.base) ?? saved.source(source.feed, source.base, a, b)
     const sh = await shadowOn(g, feed, hooks.yield, {
       native: true, local: true, direct: true, timing, spare: part ? spare : undefined,
+      playing: () => hooks.head().playing,
       independentLimit: () => independentLimit(hooks.head().mode),
     }).catch((error: unknown) => {
       for (const cell of s.cells ?? []) cell?.destroy()

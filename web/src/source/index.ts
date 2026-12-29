@@ -3,6 +3,7 @@ import type { FrameReader, Kind, ReadOptions, Stages, WritableFrame } from './de
 import type { Row } from './host.ts'
 
 import { onSubmittedWorkDone } from '@banou/ponyfill/webgpu'
+import { nextTask } from '../completion.ts'
 import { bind, pipeline, storage, uniform } from '../device.ts'
 import { H, W } from '../host.ts'
 import arithmetic from '../wgsl/arithmetic.wgsl?raw'
@@ -15,6 +16,8 @@ import { sourceSize, type Size } from './size.ts'
 export type { Check, Feed, Kind, Stages, Unit } from './decode.ts'
 
 export type Options = ReadOptions & {
+  /** Playback can resume between reads of one native source. */
+  playing?: () => boolean
   /** Hand a display frame to the texture ring. The caller must run the writer before returning. */
   display?: Size & { put: (n: number, kind: Kind, write: (layer: GPUTextureView) => void) => void }
   /** Submit this frame through the cut detector synchronously. A cut read
@@ -104,16 +107,20 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
    * checked frames for `onCard` or the display ring. `draw` queues one verified native frame for immediate
    * display. The caller must await the draw on this same queue before publishing its image.
    * `gate` queues the last native upload before a timed batch on this same queue.
+   * A direct history upload runs the conversion synchronously on its copy encoder.
+   * Yield to display requests before starting the timed checks.
    * `float32` on a native scan returns only the linking luma and skips the RGBA callback.
    * Discard all copies on refusal. */
-  const range = async (first: number, last: number, mode?: 'card' | 'draw' | 'gate' | 'float32' | ((n: number) => boolean)): Promise<Got> => {
+  const range = async (first: number, last: number, mode?: 'card' | 'draw' | 'gate' | 'float32' | ((n: number) => boolean),
+    upload?: (n: number, encode: (encoder: GPUCommandEncoder) => GPUBuffer, kind: Kind) => void): Promise<Got> => {
     const queued = mode === 'draw' || mode === 'gate'
     const keep = queued ? 'card' : mode ?? (() => false)
     if (direct && keep !== 'float32' && keep !== 'card') throw new Error('Direct linking cannot read scout luma.')
     if (mode === 'gate' && (!direct || !g.timestamps)) throw new Error('Queued uploads need timed native checks.')
     if (onCut && mode !== undefined) throw new Error('A cut reader cannot retain full frames.')
     if (mode === 'draw' && (first !== last || !options.native || makeLuma)) throw new Error('draw needs one native display frame')
-    if (keep === 'card' && !options.onCard && !display) throw new Error('card range needs an onCard consumer')
+    if (upload && (!direct || keep !== 'card')) throw new Error('A history upload needs a direct native picture.')
+    if (keep === 'card' && !upload && !options.onCard && !display) throw new Error('card range needs an onCard consumer')
     const t = stages()
     const w0 = performance.now()
     let link: ((data: Uint8Array, frame: GPUBuffer) => void) | undefined
@@ -127,12 +134,28 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
       for (const b of luma.values()) b.destroy()
       for (const x of rgba.values()) x.destroy()
     }
+    // Cached pictures can all arrive in one task. Give the worker a
+    // chance to receive a display request before testing its priority.
+    let since = w0
+    const displayDue = () => performance.now() - since >= 2 && options.playing?.() !== false
+    const displayTurn = async () => {
+      await reader.untilClosed(nextTask())
+      const wait = options.gate?.()
+      if (wait) await reader.untilClosed(wait)
+      since = performance.now()
+    }
     let read
     try {
       read = await reader.range(first, last, async (n, bytes, row, kind, slot) => {
         options.into?.(n, bytes, row, kind, slot)
         if (keep !== 'card' && !makeLuma) return
         const start = performance.now()
+        if (upload && native) {
+          upload(n, (encoder) => native.convert(bytes, undefined, undefined, encoder), kind)
+          t.luma += performance.now() - start
+          if (queued && displayDue()) await displayTurn()
+          return
+        }
         if (cells && display) {
           display.put(n, kind, (layer) => cells.pack(bytes, layer))
           t.luma += performance.now() - start
@@ -176,7 +199,7 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
         const l0 = performance.now()
         await reader.untilClosed(onSubmittedWorkDone(device.queue))
         t.luma += performance.now() - l0
-      }
+      } else if (upload && displayDue()) await displayTurn()
     } catch (error) {
       drop()
       throw error

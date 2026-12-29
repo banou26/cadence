@@ -14473,3 +14473,29 @@ the whole test. The high water mark can still reach 24 pictures.
 Chip frequency varied. An earlier version keeping the full pool
 through the graphic check saved 8.95 ms on the M6 across 16 pairs.
 All decisions and lists of held outputs agreed in both comparisons.
+
+## Combining native uploads and making room for display, 29 December 2026
+
+A converted picture and the copy into its history layer now use one
+encoder and one submission. The first readback after a timed range
+can wait on up to eight pictures and four measured submissions.
+On a cached range, return to the event loop after 2 ms of playback
+work, once the current picture has been submitted. Only a playing
+clock needs these extra turns. Check the clock again on the next
+range. Reject a cancelled range even when it finished before the
+cancellation timer fired.
+
+Chrome 158 on the Radeon 890M ran the same 83-frame 1080p AVC scene
+with a fixed playing clock and a second display device. The page
+requested an independent 1080p two-tone picture as each timed upload
+range began. The test verified the two halves after transferring the
+bitmap to a canvas. Four alternating pairs after a warm-up gave 32
+requests per version. The median time from request to canvas transfer
+fell from 39.1 to 10.05 ms. The 95th percentile fell from 73 to 14.9 ms
+and the maximum from 89.6 to 16 ms. The number within 16.67 ms rose
+from zero to 32. This measures handoff before refresh. The scene's
+208 outputs, 83 proofs, 82 reversal checks and every reading matched.
+The peak number of submissions issued before the first read went from
+23 to 12. In a separate paused experiment on the M6, the earlier
+version with unconditional turns took a median 14.5 ms longer per
+decision than the baseline with separate submissions.

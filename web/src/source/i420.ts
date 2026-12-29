@@ -50,16 +50,16 @@ const inputOn = async (device: GPUDevice, depth: 8 | 10, source: Size, targetSiz
     throw error
   }) : undefined
   const rows = compact ? cellSize(targetSize).height : height
-  const submit = (data: Uint8Array | undefined, kernel: GPUComputePipeline, bindings: GPUBindGroup, filter = resize?.encode) => {
+  const submit = (data: Uint8Array | undefined, kernel: GPUComputePipeline, bindings: GPUBindGroup, filter = resize?.encode, into?: GPUCommandEncoder) => {
     if (data) write(data)
-    const encoder = device.createCommandEncoder()
+    const encoder = into ?? device.createCommandEncoder()
     const pass = encoder.beginComputePass()
     if (data) filter?.(pass)
     pass.setPipeline(kernel)
     pass.setBindGroup(0, bindings)
     pass.dispatchWorkgroups(Math.ceil(width / 32), Math.ceil(rows / 16))
     pass.end()
-    device.queue.submit([encoder.finish()])
+    if (!into) device.queue.submit([encoder.finish()])
   }
   const destroy = () => { resize?.destroy(); release() }
   return { pipe, fused, row, link, linked, input, bytes, resize, write, submit, destroy }
@@ -103,6 +103,7 @@ export const cellsOn = async (g: Gpu, depth: 8 | 10 = 8, source: Size, size: Siz
  * With scan enabled, convert can also write the scout's packed half precision luma in the same pass.
  * The optional link pass writes only a full precision luma buffer using the same clipped colour codes.
  * With 'float32', prepare that pass in place of the scout conversion.
+ * With an encoder, append the conversion to it. The caller must submit it before reusing the input.
  */
 export const i420On = async (g: Gpu, depth: 8 | 10 = 8, scan: boolean | 'float32' = false, source: Size = REFERENCE,
   targetSize: Size = REFERENCE) => {
@@ -142,12 +143,15 @@ export const i420On = async (g: Gpu, depth: 8 | 10 = 8, scan: boolean | 'float32
     submit(data, pipe, bind(device, pipe, [input, target]), resize.foreground)
     return target
   } : undefined
-  const convert = (data: Uint8Array, target = targetOf(), frame?: GPUBuffer) => {
+  const convert = (data: Uint8Array, target = targetOf(), frame?: GPUBuffer, into?: GPUCommandEncoder) => {
     if (target.size !== pictureBytes) throw new Error('incorrect RGBA16 buffer size')
     if (frame) {
       if (!fused || frame.size !== W * H * 2) throw new Error('invalid I420 scan destination')
-      submit(data, fused, bind(device, fused, [input, target, row, frame]))
-    } else submit(data, pipe, target === picture ? group ??= bind(device, pipe, [input, target]) : bind(device, pipe, [input, target]))
+      submit(data, fused, bind(device, fused, [input, target, row, frame]), resize?.encode, into)
+    } else {
+      const bindings = target === picture ? group ??= bind(device, pipe, [input, target]) : bind(device, pipe, [input, target])
+      submit(data, pipe, bindings, resize?.encode, into)
+    }
     return target
   }
   const link = row && (async () => {

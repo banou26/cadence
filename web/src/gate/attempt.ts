@@ -62,13 +62,13 @@ export const RANGE = 8
 export type MovedShot = { tracks: Track[], lead: number, tau: number, count: number, instants: readonly number[], zone?: Uint32Array, carry?: number }
 
 /** The engine's store as a provider fills it: frame n into layer n mod LAYERS, from host bytes (`put`) or from a buffer
- * on this device (`putFromCard`, in a submit of its own). */
+ * on this device (`putFromCard`, with the conversion in the same submission when supplied). */
 export type Store = Pick<Engine, 'put' | 'putFromCard' | 'source'>
 /** The frames of the shot. `range` is asked for frames [from, to) in order, from 0, at most RANGE at a
  * time, each range once: it puts every one into the store before it returns undefined, or returns the words of why
  * it cannot (the attempt ends 'unreadable', the shot repeats). It may throw: the attempt fails. Nothing else of the
  * attempt is encoded while a range is read. When `queue` is true, the next operation is a timed batch
- * on this queue. It can wait for the final upload as part of its own readback. */
+ * on this queue. One submission per native picture can share the first readback. */
 export type Frames = { range: (from: number, to: number, store: Store, queue: boolean) => Promise<string | undefined> }
 
 /** The device and how its engine reads frames: 'reference' (uint16, through `table`) or 'tab' (bytes, put right by
@@ -310,6 +310,7 @@ export const attempt = async (d: Device, shot: MovedShot, frames: Frames, opt: O
         const limit = Math.min(count, keep + LAYERS)
         const whole = limit - (limit - L) % RANGE
         const through = limit === count || next.hi >= whole ? limit : whole
+        const uploading = L < through && d.g.timestamps && d.source === 'reference' && !!opt.card?.readingsOnly
         while (L < through) {
           const c = Math.min(RANGE, through - L)
           ask()
@@ -331,7 +332,7 @@ export const attempt = async (d: Device, shot: MovedShot, frames: Frames, opt: O
           if (p.hi >= L || p.lo < L - LAYERS) break
           jobs.push({ plan: p.plan, tau, shot: g, k: j })
         }
-        const reads = await card.batch(jobs)
+        const reads = await card.batch(jobs, uploading)
         if (!reads.length || reads.length > jobs.length) throw new Error(`gate: a batch of ${jobs.length} outputs gave ${reads.length}`)
         const fed: Input[] = []
         for (const r of reads) {

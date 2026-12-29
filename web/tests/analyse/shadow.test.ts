@@ -8,7 +8,7 @@ import type { Kind } from '../../src/source/index.ts'
 import type { Scouted } from '../../src/scout/index.ts'
 import type { CadenceMode } from '../../src/stream/messages.ts'
 
-import { ANOTHER_KIND, cellWeights, F32_FRAME, gateShot, linkable, LONGEST, mayJoin, piecesOf, release, scoutCells, secondaryOf, shadowOn, stageOf, stationaryConflict } from '../../src/analyse/shadow.ts'
+import { ANOTHER_KIND, cellWeights, F32_FRAME, fourthRead, gateShot, linkable, LONGEST, mayJoin, piecesOf, release, scoutCells, secondaryOf, shadowOn, stageOf, stationaryConflict } from '../../src/analyse/shadow.ts'
 import { sharesPlan } from '../../src/gate/order.ts'
 import { storage } from '../../src/device.ts'
 import { attemptBytes, RANGE } from '../../src/gate/attempt.ts'
@@ -423,6 +423,28 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
     rgba.destroy()
     return { g, r, ranges, queued, puts, rooms, given, abandoned, kinds, order, atRoom, submitMs, byStrength, zones: [...zones], floors: [...floors], alive: r.made.filter((x) => !x.destroyed) }
   }
+
+  it.for([0, 1])('rejects a cancelled range with %i completed uploads', async (kept) => {
+    const r = recorder({ timestamps: true })
+    const store = await engine(r.g, 'reference', new Float32Array(65536))
+    const kind: Kind = { format: 'I420', matrix: 'bt709', native: true }
+    let stopped = false, abandoned = 0, writes = 0
+    const frames = fourthRead({
+      first: 0, kind, ended: () => stopped, abandon: () => { abandoned++ },
+      read: async (_first, _last, each) => {
+        await Promise.resolve()
+        stopped = kept === 0
+        each(0, () => { writes++; return store.sides.P }, kind)
+        stopped = true
+        return true
+      },
+    })
+    try {
+      expect(await frames.range(0, 1, store, true)).toBe('given up while its frames were read')
+      expect([writes, abandoned]).toEqual([kept, 1])
+    } finally { store.destroy() }
+    expect(r.made.every(b => b.destroyed)).toBe(true)
+  })
 
   it('leaves only the last upload before a timed check on the queue', async () => {
     const kind: Kind = { format: 'I420', matrix: 'bt709', native: true }

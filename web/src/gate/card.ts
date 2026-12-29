@@ -522,7 +522,8 @@ export const cardBytes = (o: { timestamps: boolean, moving: number, readingsOnly
  * `pace` is asked before every submit (the player's word); `band` (tests) the most rows of a pass's piece (Room);
  * `repair` (a 'tab' engine) the repair its frames are read through, which the proof's passes need. `proofs` false
  * (measurement only: what the proofs cost) makes none and reads carried as nothing, which the reference does not.
- * `batch(outputs)` takes as many of the outputs as one batch holds (one shot's: their frames, and their source frames'
+ * `batch(outputs, uploading)` shares an outstanding history upload with only its first readback.
+ * It takes as many of the outputs as one batch holds (one shot's: their frames, and their source frames'
  * neighbours, in the engine's store), runs them with every submit awaited, and gives each its counts; a pass that did
  * not cover every row, a proof that did not run whole, more than MOST_MOVING moving tracks, or any card error
  * the caller's scopes catch, fails the attempt: nothing is read as a zero. The card assumes it alone uses the engine's
@@ -733,7 +734,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
   // before the next piece or batch can reuse it.
   const words = new Uint32Array(ENTRIES_MOST * ENTRY / 4)
   const floats = new Float32Array(words.buffer)
-  const batch = async (outputs: Job[]) => {
+  const batch = async (outputs: Job[], uploading = false) => {
     if (destroyed) throw new Error('gate: the card was destroyed')
     const shot = outputs[0]?.shot
     if (!shot || outputs.some((o) => o.shot !== shot)) throw new Error('gate: a batch is of one shot')
@@ -1030,7 +1031,9 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
     const fits = (pending = 0, ms = 0) => {
       if (at.unit >= units.length) return false
       if (!sent.length && !pending) return true
-      if (!query || packs(costs)) return false
+      // A timed upload leaves up to eight submissions ahead of the checks.
+      // Only the first group of at most four can join them.
+      if (!query || packs(costs) || (uploading && sent.length)) return false
       for (const group of sent) {
         pending += group.submits
         ms += group.est
@@ -1233,6 +1236,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
         while (fits()) await send()
         const oldest = sent[0]!
         await take(oldest)
+        uploading = false
         sent.shift()
       }
     } finally {

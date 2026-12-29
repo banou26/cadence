@@ -185,14 +185,16 @@ export const engine = async (g: Gpu, source: Store, table?: Float32Array, slots 
     device.queue.writeTexture({ texture: store, origin: [0, 0, layer] }, data, { bytesPerRow: width * per, rowsPerImage: height }, [width, height, 1])
     inStore[layer] = n
   }
-  /** Frame `n` into its layer from a buffer on this device that holds it as `put` takes it (COPY_SRC), copied in a
-   * submit of its own: in the queue's order with `put`'s writes and the jobs submitted after it. */
-  const putFromCard = (n: number, from: GPUBuffer) => {
+  /** Submit one history copy, including the conversion when supplied.
+   * Publish the layer only after the command has entered the queue. */
+  const putFromCard = (n: number, from: GPUBuffer | ((encoder: GPUCommandEncoder) => GPUBuffer)) => {
     alive()
     const layer = n % layers
     const encoder = device.createCommandEncoder()
     const bytesPerRow = Math.ceil(width * per / 256) * 256
-    encoder.copyBufferToTexture({ buffer: from, bytesPerRow, rowsPerImage: height }, { texture: store, origin: [0, 0, layer] }, [width, height, 1])
+    inStore[layer] = -1
+    const buffer = typeof from === 'function' ? from(encoder) : from
+    encoder.copyBufferToTexture({ buffer, bytesPerRow, rowsPerImage: height }, { texture: store, origin: [0, 0, layer] }, [width, height, 1])
     device.queue.submit([encoder.finish()])
     inStore[layer] = n
   }

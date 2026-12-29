@@ -486,6 +486,27 @@ describe('what the attempt hands its card and engine', () => {
     })
   }
 
+  it('marks only the first live batch after each timed native upload', async () => {
+    const shot = shotOf(53)
+    const p = provider(), m = madeUp(shot)
+    const joined: number[] = []
+    const card: Make['card'] = async (g, e, opts) => {
+      const c = await m.make.card(g, e, opts)
+      const batch = c.batch
+      c.batch = (jobs, uploading) => {
+        if (uploading) joined.push(p.ranges.at(-1)![1])
+        return batch(jobs, uploading)
+      }
+      return c
+    }
+    const d = { g: recorder({ timestamps: true }).g, source: 'reference' as const, table: new Float32Array(65536) }
+    const result = await attempt(d, shot, p.frames, { make: { engine, card }, card: { readingsOnly: true }, stop: false })
+    expect(result.stage).toBe('judged')
+    expect(joined).toEqual(p.queued)
+    expect(joined.length).toBeGreaterThan(1)
+    expect(joined.length).toBeLessThan(m.asked.length)
+  })
+
   it('each batch is offered every output whose frames the store holds, up to MOST_OUTPUTS', async () => {
     let most = 0
     for (const count of [9, 33, 40, 200]) {

@@ -1,6 +1,9 @@
 import { afterEach, expect, it, vi } from 'vite-plus/test'
 
 import { cutsOn } from '../../src/analyse/cuts-gpu.ts'
+import * as completion from '../../src/completion.ts'
+import { engine } from '../../src/render/index.ts'
+import { units16 } from '../../src/source/host.ts'
 import { readerLife } from '../../src/source/decode.ts'
 import { frameSource } from '../../src/source/index.ts'
 import { planeWindow } from '../../src/stream/planes.ts'
@@ -129,6 +132,120 @@ it.for([8, 10] as const)('converts %i-bit planes in the cut submission without a
   }
   expect(stale).toEqual([])
   expect(made.every(b => b.destroyed)).toBe(true)
+})
+
+const history = async (depth: 8 | 10, gate?: () => Promise<void> | undefined, playing?: () => boolean) => {
+  const { g, calls, made, stale } = recorder({ timestamps: true })
+  const size = depth === 8 ? REFERENCE : { width: 640, height: 360 }
+  const bytes = i420Layout(size, depth).bytes
+  const cache = planeWindow(bytes)
+  const units = Array.from({ length: 8 }, (_, n) => ({ n, key: n === 0 }))
+  for (const { n } of units) cache.put(n, new Uint8Array(bytes).fill(n))
+  const config = { codec: 'avc1.640028', codedWidth: size.width, codedHeight: size.height }
+  const feed = cache.source({ config, units, depth, data: async () => { throw new Error('Unexpected decode') } }, 0, 0, 7)
+  const e = await engine(g, 'reference', units16())
+  const reader = await frameSource(g, feed, { native: true, luma: 'float32', gate, playing })
+  const close = () => {
+    reader.close()
+    cache.clear()
+    e.destroy()
+    expect(stale).toEqual([])
+    expect(made.every(b => b.destroyed)).toBe(true)
+  }
+  return { g, e, reader, calls, close }
+}
+
+it.for([8, 10] as const)('submits the %i-bit conversion and history copy together before publishing each layer', async (depth) => {
+  const { g, e, reader, calls, close } = await history(depth)
+  let now = 0, count = 0
+  const turns: number[] = []
+  vi.spyOn(performance, 'now').mockImplementation(() => now)
+  vi.spyOn(completion, 'nextTask').mockImplementation(async () => { turns.push(count) })
+  const send = g.device.queue.submit.bind(g.device.queue)
+  vi.spyOn(g.device.queue, 'submit').mockImplementation(commands => {
+    expect(e.inStore[count]).toBe(-1)
+    send(commands)
+    count++
+    now++
+  })
+  try {
+    const first = calls.length
+    const got = await reader.range(0, 7, 'gate', (n, encode) => e.putFromCard(n, encode))
+    expect(got.verdict).toBe('frames')
+    expect(count).toBe(8)
+    expect(turns).toEqual([2, 4, 6, 8])
+    expect(Array.from(e.inStore.slice(0, 8))).toEqual([0, 1, 2, 3, 4, 5, 6, 7])
+    const sent = calls.slice(first)
+    expect(sent).not.toContain('onSubmittedWorkDone')
+    const uploads = sent.filter(c => /^(createCommandEncoder|  end|copyBufferToTexture|finish|submit) /.test(c) || c === '  end')
+    expect(uploads.map(c => c.trim().split(' ')[0])).toEqual(
+      Array.from({ length: 8 }, () => ['createCommandEncoder', 'end', 'copyBufferToTexture', 'finish', 'submit']).flat())
+  } finally { close() }
+})
+
+it('checks the playback clock again after a paused range uses the same reader', async () => {
+  let playing = false, now = 0
+  const { e, reader, close } = await history(8, undefined, () => playing)
+  vi.spyOn(performance, 'now').mockImplementation(() => now)
+  const turns = vi.spyOn(completion, 'nextTask').mockResolvedValue(undefined)
+  try {
+    const send = (n: number, encode: (encoder: GPUCommandEncoder) => GPUBuffer) => { e.putFromCard(n, encode); now += 3 }
+    expect((await reader.range(0, 3, 'gate', send)).verdict).toBe('frames')
+    expect(turns).not.toHaveBeenCalled()
+    playing = true
+    expect((await reader.range(4, 7, 'gate', send)).verdict).toBe('frames')
+    expect(turns).toHaveBeenCalledTimes(4)
+  } finally { close() }
+})
+
+it('skips the extra turns while a whole upload takes under two milliseconds', async () => {
+  const { e, reader, close } = await history(8)
+  vi.spyOn(performance, 'now').mockReturnValue(0)
+  const turn = vi.spyOn(completion, 'nextTask')
+  try {
+    await reader.range(0, 7, 'gate', (n, encode) => e.putFromCard(n, encode))
+    expect(turn).not.toHaveBeenCalled()
+  } finally { close() }
+})
+
+it.for([[1, 'task'], [1, 'draw'], [8, 'draw']] as const)('closing during a display wait cancels the handoff at %j', async ([count, phase]) => {
+  const display = Promise.withResolvers<void>(), waiting = Promise.withResolvers<void>()
+  let busy = false, now = 0
+  const { reader, e, close } = await history(8, () => {
+    if (!busy) return
+    waiting.resolve()
+    return display.promise
+  })
+  vi.spyOn(performance, 'now').mockImplementation(() => now)
+  vi.spyOn(completion, 'nextTask').mockImplementation(async () => {
+    if (phase === 'task') {
+      waiting.resolve()
+      await display.promise
+    } else busy = true
+  })
+  try {
+    const read = reader.range(0, count - 1, 'gate', (n, encode) => { e.putFromCard(n, encode); now += 3 })
+    expect(await Promise.race([read.then(() => 'read'), waiting.promise.then(() => 'display')])).toBe('display')
+    reader.close()
+    await expect(read).rejects.toMatchObject({ name: 'AbortError' })
+    if (count === 8) expect(e.inStore[4]).toBe(-1)
+  } finally {
+    display.resolve()
+    close()
+  }
+})
+
+it('a failed history submission cannot expose a previous picture in the same slot', async () => {
+  const { g, e, reader, calls, close } = await history(8)
+  try {
+    await reader.range(0, 0, 'card', (n, encode) => e.putFromCard(n, encode))
+    expect(calls).toContain('onSubmittedWorkDone')
+    expect(e.layerOf(0)).toBe(0)
+    vi.spyOn(g.device.queue, 'submit').mockImplementationOnce(() => { throw new Error('submit failed') })
+    await expect(reader.range(0, 0, 'gate', (n, encode) => e.putFromCard(n + 32, encode))).rejects.toThrow('submit failed')
+    expect(() => e.layerOf(0)).toThrow('not in the store')
+    expect(() => e.layerOf(32)).toThrow('not in the store')
+  } finally { close() }
 })
 
 it('submits a verified colour buffer for the next gate batch without waiting for the queue', async () => {

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build the optional AVC and HEVC decoder with a WASI SDK and a pinned FFmpeg release.
-# A second path gets the module that compares avc.c, hevc.c and residual.c with FFmpeg's C code, for tests/stream/kernels.test.ts.
+# A second path gets the module that compares the decoder kernels with FFmpeg's C code, for tests/stream/kernels.test.ts.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 full() { case "$1" in /*) echo "$1" ;; *) echo "$PWD/$1" ;; esac; }
@@ -40,8 +40,8 @@ link() {
     -lwasi-emulated-signal -lwasi-emulated-process-clocks -lm \
     -Wl,--lto-O3 -Wl,--gc-sections -Wl,--strip-all -Wl,--max-memory=1073741824 -Wl,-z,stack-size=2097152 -o "$1"
 }
-for name in packets hevc residual avc; do compile "$here/$name.c" "$name.o"; done
-link "$dest" packets.o hevc.o residual.o avc.o
+for name in packets hevc residual avc avc-bin; do compile "$here/$name.c" "$name.o"; done
+link "$dest" packets.o hevc.o residual.o avc.o avc-bin.o
 if [[ -n "$kernels" ]]; then
   compile "$here/../tests/stream/kernels.c" kernels.o
   link "$kernels" kernels.o

@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
-/* Compares the AVC and HEVC vector functions and the HEVC coefficient reader
+/* Compares AVC and HEVC vector functions and arithmetic readers
  * with FFmpeg's C code on random and extreme input. tests/stream/kernels.test.ts
  * runs it. decoder/build.sh builds it. */
 #include <stdint.h>
@@ -414,7 +414,7 @@ int avc(int kind, int seed) {
             }
             for (int index = 0; index < 2; index++) for (int avg = 0; avg < 2; avg++) {
                 if (!kind) {
-                    for (int f = 1; f < 16; f++) {
+                    for (int f = 0; f < 16; f++) {
                         const qpel_mc_func plain = (avg ? q[0].avg_h264_qpel_pixels_tab : q[0].put_h264_qpel_pixels_tab)[index][f];
                         const qpel_mc_func fast = (avg ? q[1].avg_h264_qpel_pixels_tab : q[1].put_h264_qpel_pixels_tab)[index][f];
                         plain(a + 2 * stride, src, stride);
@@ -454,7 +454,7 @@ int avc(int kind, int seed) {
                     count++;
                 }
             }
-        } else {
+        } else if (kind == 3) {
             static const int offsets[] = { -128, -1, 0, 1, 127 };
             for (int d = 0; d <= 7; d++) for (int w = -128; w <= 128; w++) for (int k = 0; k <= 5; k++) {
                 const int offset = k < 5 ? offsets[k] : between(-128, 127);
@@ -468,6 +468,95 @@ int avc(int kind, int seed) {
                     count++;
                 }
             }
+        } else {
+            static const int edges[] = { -128, -64, -1, 0, 1, 32, 64, 127, 128 };
+            static const int offsets[] = { -256, -255, -2, -1, 0, 1, 253, 254 };
+            for (int n = 0; n < 16384; n++) {
+                const int stride = n & 1 ? 48 : 32, height = 2 << (n >> 1 & 3);
+                const int shift = n < 4096 ? 5 : between(0, 7);
+                const int d = n < 4096 ? between(-64, 128) : n < 8192 ? edges[n % 9] : between(-128, 128);
+                const int s = n < 4096 ? 64 - d : n < 8192 ? edges[n / 9 % 9] : between(-128, 128);
+                const int offset = n < 4096 ? 0 : n < 8192 ? offsets[n % 8] : between(-256, 254);
+                for (int i = 0; i < bytes; i++) {
+                    source[i] = n & 8 ? random32() : 255 * (random32() & 1);
+                    a[i] = b[i] = n & 8 ? random32() : 255 * (random32() & 1);
+                }
+                for (int i = 0; i < 2; i++) {
+                    plain.biweight_pixels_tab[i](a, source, stride, height, shift, d, s, offset);
+                    fast.biweight_pixels_tab[i](b, source, stride, height, shift, d, s, offset);
+                    if (plain.biweight_pixels_tab[i] == fast.biweight_pixels_tab[i] || !same(a, b, bytes))
+                        return failed(kind, n, shift, d, s, offset, height, i);
+                    count++;
+                }
+            }
+        }
+    }
+    return count;
+}
+
+#define CADENCE_TEST_BINS
+#include "../../decoder/avc-bin.c"
+
+/* Compare the output bit, state, normalized range, refill and consumed
+ * bytes on both sides of every arithmetic interval boundary. */
+EXPORT("avc_bins")
+int avc_bins(int seed) {
+    int count = 0;
+    state = seed * 2654435761u + 1;
+    for (int range = 256; range <= 510; range++) for (int s = 0; s < 128; s++) {
+        const int edge = range - ff_h264_lps_range[2 * (range & 0xc0) + s];
+        for (int n = 0; n < CABAC_BITS; n++) for (int i = 0; i < 5; i++) {
+            const int high = i == 0 ? 0 : i == 1 ? edge - 1 : i == 2 ? edge : i == 3 ? range - 1 : between(0, range - 1);
+            const int lo = i == 0 || i == 2 ? 0 : i == 1 || i == 3 ? CABAC_MASK * 2 : random32() & (CABAC_MASK * 2);
+            const int low = (high << (CABAC_BITS + 1)) | ((lo & -(2 << n)) | (1 << n));
+            a[0] = random32();
+            a[1] = random32();
+            CABACContext p = { .range = range, .low = low, .bytestream = a, .bytestream_end = a + 2 }, q = p;
+            uint8_t x = s, y = s;
+            if (get_cabac(&p, &x) != avc_bin(&q, &y) || p.low != q.low || p.range != q.range ||
+                p.bytestream != q.bytestream || x != y)
+                return failed(6, range, s, n, i, low, x, y);
+            count++;
+        }
+    }
+    return count;
+}
+
+EXPORT("avc_inverse")
+int avc_inverse(int seed) {
+    H264DSPContext slow, quick;
+    scalar_dsp_init(&slow, 8, 1);
+    ff_h264dsp_init(&quick, 8, 1);
+    if (slow.idct_add == quick.idct_add || slow.idct_add16 == quick.idct_add16 ||
+        slow.idct_add8 == quick.idct_add8 || slow.idct_add16intra == quick.idct_add16intra) return -1;
+    state = seed * 2654435761u + 1;
+    int count = 0;
+    int offsets[48];
+    for (int n = 0; n < 2048; n++) {
+        int stride = n & 1 ? 48 : 32;
+        const int bytes = 32 * stride;
+        uint8_t nn[120];
+        for (int j = 0; j < 48; j++) offsets[j] = (j & 3) * 4 + (j % 16 >> 2) * 4 * stride;
+        for (int i = 0; i < 120; i++) nn[i] = random32() & 3;
+        for (int kind = 0; kind < 4; kind++) {
+            for (int i = 0; i < bytes; i++) a[i] = b[i] = random32();
+            for (int i = 0; i < 16 * 48; i++) {
+                const int x = (int16_t)random32();
+                pa[i] = pb[i] = n % 4 == 0 ? x : n % 4 == 1 ? x < 0 ? -32768 : 32767 : n % 4 == 2 ? x >> 6 : x & 1 ? 0 : x;
+            }
+            for (int k = 0; k < 2; k++) {
+                uint8_t *d = k ? b : a;
+                int16_t *c = k ? pb : pa;
+                H264DSPContext *f = k ? &quick : &slow;
+                uint8_t *chroma[] = { d, d + 16 * stride };
+                if (!kind) f->idct_add(d, c, stride);
+                else if (kind == 1) f->idct_add16(d, offsets, c, stride, nn);
+                else if (kind == 2) f->idct_add16intra(d, offsets, c, stride, nn);
+                else f->idct_add8(chroma, offsets, c, stride, nn);
+            }
+            if (!same(a, b, bytes) || !same(pa, pb, 16 * 48 * sizeof(int16_t)))
+                return failed(7, seed, n, kind, 0, 0, 0, 0);
+            count++;
         }
     }
     return count;

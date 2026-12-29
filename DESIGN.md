@@ -1251,6 +1251,12 @@ order, including the unrounded six-tap sums used by the diagonal
 filter. A disabled boundary stays unchanged. Use signed saturation
 before the final shift of a weighted picture. At shifts through seven,
 an out-of-range sum and its saturated value clip to the same byte.
+Combine two references in signed 32-bit dot products before the final
+shift. For the four by four inverse transform, wrap the first pass at
+16 bits, then accumulate in 32 bits before clipping. Clear each consumed
+block. For H.264 arithmetic decoding, count leading bits of the range and
+trailing bits of the refill marker. Preserve the original state transitions,
+refill positions and order of the two bytes read.
 
 In HEVC decoding an edge with zero beta or both clipping limits
 zero needs no filtering. The coefficient reader can keep a repeated

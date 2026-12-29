@@ -14208,3 +14208,20 @@ in 420 trials per module. Both modules rejected the same 283 reads.
 The first three pictures after a refusal took 1.2 ms longer than clearing
 the known scratch block. Clean reads used no extra instance. A replacement
 also covers older modules and leaves any outstanding picture view intact.
+
+## Portable H.264 decoding, 29 December 2026
+
+Integer motion prediction copies or averages bytes in vectors. Paired
+weights use signed dot products. The four by four inverse transform
+uses halfwords in the first pass and words in the second. H.264 CABAC
+keeps the upstream state tables and uses bit counts for normalization.
+The low word enters with a set bit below bit 16. The interval subtraction
+does not touch it. A shift of at most seven can carry it into the refill
+range. The odd refill term restores a marker below bit 16.
+
+On 32 synthetic inputs, 1567 pictures from the production reader agreed
+with both the old decoder and native FFmpeg. In 60 paired AVC trials on
+the laptop, median cycles fell 9.66% and thread time 10.64%. Across five
+AVC inputs in Chromium 151, WebKit 26.5 and Firefox 153 the dedicated
+decoder worker finished sooner in 81 of 90 pairs with a median saving
+of 10.32%. The HEVC controls went both ways. WebCodecs is unchanged.

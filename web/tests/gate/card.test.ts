@@ -2090,6 +2090,23 @@ describe('the card on a made-up device', () => {
     for (const id of maps) expect(made.find((x) => '#' + x.id === id)?.destroyed).toBe(true)
   })
 
+  it('reuses the large live slot for a full timestamp block before the last submit', async () => {
+    const { c, words, calls, watch } = await patient(fast(), { live: true, band: 2 })
+    try {
+      const from = calls.length
+      const done = c.batch(liveJobs(words).slice(0, 1))
+      await watch(done)
+      expect((await done)[0]?.bad).toBe(3)
+      const ops = calls.slice(from)
+      const maps = ops.filter(x => x.startsWith('mapAsync ')).map(x => x.split(' ')[1]!)
+      const queries = ops.filter(x => x.startsWith('resolveQuerySet ')).map(x => Number(x.split(' ')[3]))
+      expect(queries[0]).toBe(2 * PIECES)
+      expect(maps.length).toBeGreaterThan(1)
+      expect(new Set(maps).size).toBe(1)
+      expect(ops.filter(x => x === 'unmap ' + maps[0])).toHaveLength(maps.length)
+    } finally { c.destroy() }
+  })
+
   it.for([true, false])('retires a cancelled live final read with timestamps %s', async (timestamps) => {
     let cancelled = false
     const { c, words, calls, watch, made } = await patient(fast(), {

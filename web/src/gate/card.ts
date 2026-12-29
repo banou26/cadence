@@ -1125,7 +1125,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
     // A packed submit gets one read. In live mode, consecutive single passes
     // can share one. The limit on queued work still counts each submission.
     type Sent = {
-      pieces: Piece[], submits: number, staging: GPUBuffer, pooled: boolean, left: number,
+      pieces: Piece[], submits: number, staging: GPUBuffer, pool?: GPUBuffer[], left: number,
       stampBytes: number, end: boolean, est: number, back: ReturnType<typeof mapForRead>,
     }
     const sent: Sent[] = []
@@ -1277,7 +1277,8 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
       const pairs = end && units.at(-1)!.pairs || []
       const readBytes = end ? bytes + 4 * pairs.length * BAND_WORDS : 0
       const size = Math.max(16, stampBytes + readBytes)
-      const pool = end ? finals : spare
+      // A packed submit waits alone. Its timestamps can borrow the final slot.
+      const pool = end || size > STAMP_BYTES ? finals : spare
       const slot = size <= (pool.at(-1)?.size ?? 0) ? pool.pop() : undefined
       const staging = slot ?? stage(size)
       try {
@@ -1296,9 +1297,9 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
       }
       const back = mapForRead(device, staging, opt.pace, size)
       back.catch(failed.reject)
-      sent.push({ pieces, submits, staging, pooled: !!slot, left, stampBytes, end, est, back })
+      sent.push({ pieces, submits, staging, pool: slot ? pool : undefined, left, stampBytes, end, est, back })
     }
-    const take = async ({ pieces, submits, staging, pooled, left, stampBytes, end, back }: Sent) => {
+    const take = async ({ pieces, submits, staging, pool, left, stampBytes, end, back }: Sent) => {
       const { data: got, ready } = await Promise.race([back, failed.promise]), n = pieces.length
       // Mappings can finish out of order. Count only the wait beyond earlier submissions.
       const wall = Math.max(0, ready - Math.max(left, came))
@@ -1341,10 +1342,9 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
           if (opt.readingsOnly) bytes = 0
         }
       }
-      if (pooled) {
+      if (pool) {
         staging.unmap()
-        if (end) finals.push(staging)
-        else spare.push(staging)
+        pool.push(staging)
       } else staging.destroy()
     }
     try {
@@ -1358,8 +1358,8 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
     } finally {
       // A late callback can still own its mapping after an earlier failure.
       // Cancel it and leave that slot out of circulation until card destruction.
-      for (const { staging, pooled } of sent) {
-        if (pooled) staging.unmap()
+      for (const { staging, pool } of sent) {
+        if (pool) staging.unmap()
         else staging.destroy()
       }
     }

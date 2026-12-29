@@ -2131,7 +2131,9 @@ mapping and retire its slot until the card is destroyed.
 
 The last read of each live batch can reuse one additional staging buffer.
 Reserve 64 KiB with seam checks, otherwise the full result and timestamp
-capacity. Map only the written prefix. A larger read uses temporary storage.
+capacity. A packed submission that waits alone can also use that buffer
+for a block of more than four timestamp pairs. Map only the written
+prefix. A larger read uses temporary storage.
 Return a slot only after a successful read and unmap. An interrupted mapping
 retires its slot. Count all retained slots in the card's memory estimate.
 

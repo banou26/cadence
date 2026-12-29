@@ -152,6 +152,7 @@ it('uses only two frames of scratch storage for neighbouring, disjoint and rever
     return scratch.map((b) => b.bytes)
   }
   const one = await sizes([[0, 1]])
+  expect(one).not.toContain(41 * 480 * 270 * 4)
   expect(await sizes([[0, 1], [1, 2], [3, 4], [4, 3], [4, 3], [5, 3]])).toEqual(one)
 })
 

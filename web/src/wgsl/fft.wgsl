@@ -337,14 +337,8 @@ fn mirroredAt(row: u32, next: u32, k: u32) -> vec4f {
   return select(v, vec4f(v.x, -v.y, v.z, -v.w), mirrored);
 }
 
-// the inverse's rows: bins w/2 + 1 .. w - 1 the conjugates of bins w/2 - 1 .. 1, the real part times 1 / (h w)
-@compute @workgroup_size(LANES)
-fn rowsInverse(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
-  let y = 2u * wg.x;
-  let next = min(y + 1u, batch.h - 1u) - y;
-  let it = items[wg.y];
+fn inversePair(row: u32, next: u32, li: u32) {
   let z = batch.zero;
-  let row = (it.out * batch.h + y) * pairs();
   for (var g = li; g < N / 4u; g += LANES) {
     let x = perm[4u * g];
     let a = mirroredAt(row, next, x);
@@ -356,6 +350,16 @@ fn rowsInverse(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index
   }
   workgroupBarrier();
   radixTwoThree(li, true, 4u);
+}
+
+// the inverse's rows: bins w/2 + 1 .. w - 1 the conjugates of bins w/2 - 1 .. 1, the real part times 1 / (h w)
+@compute @workgroup_size(LANES)
+fn rowsInverse(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
+  let y = 2u * wg.x;
+  let next = min(y + 1u, batch.h - 1u) - y;
+  let it = items[wg.y];
+  let row = (it.out * batch.h + y) * pairs();
+  inversePair(row, next, li);
   let out = (it.out * batch.h + y) * N;
   let stride = N / 5u;
   for (var g = li; g < stride; g += LANES) {
@@ -412,5 +416,101 @@ fn windowMeans(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index
     }
     for (; y < batch.h; y++) { s = padd(s, rowSums[y], z); }
     surface[it.mean] = divOdd(s, batch.h * batch.w);
+  }
+}
+
+// The scale search needs one peak per 480 by 270 surface. Keep a height
+// and flat index per row pair, then redo just the rows touching the peak.
+@group(0) @binding(11) var<storage, read_write> rowPeaks: array<vec2u>;
+@group(0) @binding(12) var<storage, read_write> zoomSlots: array<vec4f>;
+var<workgroup> scaleMaxima: array<vec2u, 64>;
+
+fn betterScale(a: vec2u, b: vec2u) -> vec2u {
+  let x = bitcast<f32>(a.x);
+  let y = bitcast<f32>(b.x);
+  return select(a, b, y > x || (y == x && b.y < a.y));
+}
+
+fn scaleMaximum(li: u32, best: vec2u) {
+  scaleMaxima[li] = best;
+  workgroupBarrier();
+  for (var s = 32u; s > 0u; s >>= 1u) {
+    if (li < s) { scaleMaxima[li] = betterScale(scaleMaxima[li], scaleMaxima[li + s]); }
+    workgroupBarrier();
+  }
+}
+
+fn realPair(v: vec4f) -> vec2f {
+  return vec2f(pmul(v.x, batch.scale, batch.zero), pmul(v.z, batch.scale, batch.zero));
+}
+
+@compute @workgroup_size(64)
+fn scaleRows(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
+  let y = 2u * wg.x;
+  inversePair((wg.y * batch.h + y) * pairs(), 1u, li);
+  let stride = N / 5u;
+  var best = vec2u(bitcast<u32>(-3.0e38f), 0xffffffffu);
+  for (var g = li; g < stride; g += LANES) {
+    let f = finishFive(g, true, false);
+    let a = realPair(f.a);
+    let b = realPair(f.b);
+    let c = realPair(f.c);
+    let d = realPair(f.d);
+    let e = realPair(f.e);
+    let hi = max(max(max(a, b), max(c, d)), e);
+    let value = max(hi.x, hi.y);
+    let top = hi.x >= hi.y;
+    let mask = vec4f(value) == select(vec4f(a.y, b.y, c.y, d.y), vec4f(a.x, b.x, c.x, d.x), top);
+    let offset = countTrailingZeros(16u | dot(vec4u(mask), vec4u(1u, 2u, 4u, 8u)));
+    let index = (y + select(1u, 0u, top)) * N + g + offset * stride;
+    best = betterScale(best, vec2u(bitcast<u32>(value), index));
+  }
+  scaleMaximum(li, best);
+  if (li == 0u) { rowPeaks[wg.y * (batch.h / 2u) + wg.x] = scaleMaxima[0]; }
+}
+
+fn finalPair(x: u32) -> vec2f {
+  let stride = N / 5u;
+  let f = finishFive(x % stride, true, false);
+  switch (x / stride) {
+    case 0u: { return realPair(f.a); }
+    case 1u: { return realPair(f.b); }
+    case 2u: { return realPair(f.c); }
+    case 3u: { return realPair(f.d); }
+    default: { return realPair(f.e); }
+  }
+}
+
+@compute @workgroup_size(64)
+fn scalePeak(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
+  let rows = batch.h / 2u;
+  var best = rowPeaks[wg.x * rows + li];
+  for (var part = li + LANES; part < rows; part += LANES) {
+    best = betterScale(best, rowPeaks[wg.x * rows + part]);
+  }
+  scaleMaximum(li, best);
+  let peak = scaleMaxima[0];
+  let x = peak.y % N;
+  let y = peak.y / N;
+  let above = (y + batch.h - 1u) % batch.h;
+  let below = (y + 1u) % batch.h;
+  let row = wg.x * batch.h;
+  // Pair the earlier row with the later, then undo that order at either wrap.
+  inversePair((row + min(above, below)) * pairs(), max(above, below) - min(above, below), li);
+  var vertical = vec2f(0.0);
+  if (li == 0u) {
+    let v = finalPair(x);
+    vertical = select(v.yx, v, above < below);
+  }
+  workgroupBarrier();
+  inversePair((row + y) * pairs(), 0u, li);
+  if (li == 0u) {
+    let lo = finalPair((x + N - 1u) % N).x;
+    let hi = finalPair((x + 1u) % N).x;
+    let centre = finalPair(x).x;
+    let dx = peakAxis(x, lo, centre, hi, 480.0, 240.0, -1.0e-9, batch.zero);
+    let dy = peakAxis(y, vertical.x, centre, vertical.y, 270.0, 135.0, -1.0e-9, batch.zero);
+    let far = abs(dx) > 160.0 || abs(dy) > 90.0;
+    zoomSlots[64u + wg.x] = vec4f(dx, dy, select(centre, -1.0, far), 0.0);
   }
 }

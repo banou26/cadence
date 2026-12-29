@@ -1373,6 +1373,15 @@ the same permutation, rounded operations and ordering as the three stages
 of the separate transforms. The search for other windows can reuse both
 spectra, so keep those transforms separate.
 
+In the live search, complete the inverse of every row at every scale.
+Keep only the greatest scaled value and its flat index for each pair of
+rows. Merge in the same order of preference, higher values first then
+lower indices. Recompute the inverse of the winning row and the two
+rows touching it, wrapping both axes. These give the same centre and
+four neighbours for the subpixel fit without keeping 41 full surfaces.
+Apply the distance limit after the fit. Diagnostics requesting entire
+surfaces still receive them.
+
 The seed list keeps the identity first. Fill translation slots in descending
 score order, breaking ties by slot, then compare the zoom only with the
 survivors. Sort only the qualifying slots, preserving the earlier slot

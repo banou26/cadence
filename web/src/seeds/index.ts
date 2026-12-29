@@ -181,7 +181,7 @@ export const seedsOn = async (g: Gpu, samples?: GPUBuffer) => {
   const seedsFor = async (frames: GPUBuffer[], list: [number, number][], sub: Submitter, tally: Tally) => {
     if (!list.length) return []
     const slots = storage(device, list.length * SLOT_BYTES)
-    const s = t.surfaces(slots)
+    const s = t.windowSurfaces(slots)
     const made = new Map<number, Frame>()
     const spare: Frame[] = []
     let raw: Float32Array
@@ -213,7 +213,7 @@ export const seedsOn = async (g: Gpu, samples?: GPUBuffer) => {
         for (const x of [f.half, f.quarter, f.highH, f.highQ, f.means, ...f.specs]) x.destroy()
       }
       slots.destroy()
-      for (const x of [...s.surfaces, s.zoom]) x.destroy()
+      for (const x of s.surfaces) x.destroy()
     }
     const found = list.map((_, i) => {
       const at = (k: number) => i * 112 * 4 + 4 * k

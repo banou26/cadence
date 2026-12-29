@@ -142,12 +142,6 @@ fn tiles(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: 
   }
 }
 
-fn vertex(lo: f32, mid: f32, hi: f32) -> f32 {
-  let z = peaks.zero;
-  let d = padd(padd(lo, -pmul(2.0, mid, z), z), hi, z);
-  return clamp(divCR(padd(lo, -hi, z), min(pmul(2.0, d, z), peaks.tiny), z), -0.5, 0.5);
-}
-
 @compute @workgroup_size(256)
 fn merge(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
   let it = items[wg.x];
@@ -174,14 +168,8 @@ fn merge(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: 
       let ys = i32(i / peaks.w);
       let xs = i32(i % peaks.w);
       let centre = at(base, ys, xs);
-      let vx = vertex(at(base, ys, xs - 1), centre, at(base, ys, xs + 1));
-      let vy = vertex(at(base, ys - 1, xs), centre, at(base, ys + 1, xs));
-      var tx = padd(padd(wholeP(u32(xs), z), vx, z), peaks.halfW, z);
-      if (tx >= w) { tx = padd(tx, -w, z); }
-      var ty = padd(padd(wholeP(u32(ys), z), vy, z), peaks.halfH, z);
-      if (ty >= h) { ty = padd(ty, -h, z); }
-      let dx = padd(tx, -peaks.halfW, z);
-      let dy = padd(ty, -peaks.halfH, z);
+      let dx = peakAxis(u32(xs), at(base, ys, xs - 1), centre, at(base, ys, xs + 1), w, peaks.halfW, peaks.tiny, z);
+      let dy = peakAxis(u32(ys), at(base, ys - 1, xs), centre, at(base, ys + 1, xs), h, peaks.halfH, peaks.tiny, z);
       let far = abs(dx) > peaks.thirdW || abs(dy) > peaks.thirdH;
       slots[it.slot + r] = vec4f(dx, dy, select(heights[0][r], -1.0, far), 0.0);
     }

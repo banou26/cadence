@@ -226,6 +226,7 @@ const fftWords = async (g: Gpu, plant?: Plant) => {
     compare(out, 'rowsInverse', await readAll(device, surface, um.byteLength), um)
     for (const width of [480, 960]) await longRowWords(device, out, code, width)
     await scaleColumnWords(device, out, code)
+    await scalePeakWords(device, out, code)
     await reversalWords(device, out, code, plant)
     await acrossWords(device, out, code, plant)
     await sparsePeakWords(device, out, code, plant)
@@ -413,6 +414,52 @@ const sparsePeakWords = async (device: GPUDevice, out: Tally, fft: string, plant
   const expected = await collect(0)
   compare(out, 'sparse peaks', (await collect(1)).buffer, expected)
   compare(out, 'dense peaks', (await collect(2)).buffer, expected)
+}
+
+// The live search retains one peak per row pair. Compare to the entire inverse
+// with wrapped neighbours, ties, the last row pair and a peak past the distance limit.
+const scalePeakWords = async (device: GPUDevice, out: Tally, code: string) => {
+  const h = 270, w = 480, length = M.binsOf(w), n = 8
+  const shape = { h, w, mapW: w }, rows = tablesOf(w), next = generator(20261230)
+  const list = Array.from({ length: n }, (_, i): M.Item => ({ map: 0, r0: 0, c0: 0, mean: 0, a: i, b: i, out: i }))
+  const bins = new Float32Array(n * h * length * 2)
+  // A pulse is a shifted inverse row. Neighbouring amplitudes give an asymmetric vertex.
+  const pulse = (item: number, y: number, x: number, height: number) => {
+    for (let k = 0; k <= w / 2; k++) {
+      const at = ((item * h + y) * length + k) * 2
+      const angle = k * x % w
+      bins[at] = height * rows.tw[angle * 2]!
+      bins[at + 1] = height * rows.tw[angle * 2 + 1]!
+    }
+  }
+  // Leave item zero flat. Item one ties within and across several row pairs.
+  for (const y of [2, 3, 128, 268]) pulse(1, y, 33, 1)
+  for (const [i, [x, y]] of ([[479, 269], [0, 0], [160, 86], [161, 200], [97, 1]] as const).entries()) {
+    pulse(i + 2, y, x, 1)
+    pulse(i + 2, (y + 1) % h, x, 0.75)
+    pulse(i + 2, (y + h - 1) % h, x, 0.25)
+  }
+  for (let k = (n - 1) * h * length * 2; k < bins.length; k++) bins[k] = drawn(next, -3, 2)
+  const pipe = (entry: string) => pipeline(device, entry, code, { N: w, LANES: 64 }, entry)
+  const inverse = await pipe('scaleRows'), peak = await pipe('scalePeak')
+  const u = uniform(device, batchData(h, w, w, true))
+  const perm = storage(device, rows.perm), tw = storage(device, rows.tw), input = storage(device, bins)
+  const scratch = storage(device, n * h * 4), slots = storage(device, 112 * 16)
+  try {
+    const fields = [u, undefined, perm, tw, undefined, undefined, undefined, undefined, input, undefined, undefined, scratch]
+    run(device, [[inverse, fields, h / 2, n], [peak, [...fields, slots], n]])
+    const full = new Float32Array(n * w * h)
+    M.rowsInverse(list, shape, rows, bins, full, f32(1 / (w * h)))
+    const size = peakSizes(h, w, 1), kept = new Uint32Array(n * 64 * 8)
+    const expected = new Float32Array(112 * 4)
+    for (let i = 0; i < n; i++) {
+      M.tiles(full, i * h * w, size, i, kept)
+      M.merge(full, i * h * w, size, i, kept, expected, i + 64)
+    }
+    compare(out, 'scalePeak', await readAll(device, slots, expected.byteLength), expected)
+  } finally {
+    for (const item of [u, perm, tw, input, scratch, slots]) item.destroy()
+  }
 }
 
 // Exercise all five rows per lane, including the partial fifth, with two maps and a shared first spectrum.

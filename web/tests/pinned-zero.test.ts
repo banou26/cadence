@@ -153,7 +153,7 @@ it('the transform, the maps and the peaks are given the zero +0 in every bind gr
   const units = t.pairUnits(a.frame, b.frame, out)
   encode(g, ...units.windows.map(([, job]) => job), ...units.scales.map(([, job]) => job), ...t.frameUnits(luma).jobs.map(([, job]) => job))
   expect(kinds(zeros)).toEqual(['cols', 'crossCols', 'halveFrame', 'halveMap', 'highpass', 'means', 'merge', 'rowsForward', 'rowsInverse', 'scaleColumns',
-    'tiles', 'windowMeans', 'zoomed'])
+    'scalePeak', 'scaleRows', 'tiles', 'windowMeans', 'zoomed'])
   expect(zeros.length).toBeGreaterThan(100)
   expect(zeros.filter((z) => z.bits !== 0)).toEqual([])
 })

@@ -113,7 +113,8 @@ export const transformPipes = oncePerDevice((device) => {
     halveFrame: maps('halveFrame'), halveMap: maps('halveMap'), highpass: maps('highpass'), means: maps('means'),
     zoomed: maps('zoomed'), windowMeans: fft('windowMeans', 960), tiles: peak('tiles'), merge: peak('merge'),
     rowsForward: each('rowsForward', widths), cols: each('cols', LENGTHS),
-    scaleColumns: fft('scaleColumns', 270), crossCols: each('crossCols', heights), rowsInverse: each('rowsInverse', widths),
+    scaleColumns: fft('scaleColumns', 270), scaleRows: fft('scaleRows', 480), scalePeak: fft('scalePeak', 480),
+    crossCols: each('crossCols', heights), rowsInverse: each('rowsInverse', widths),
   })
 })
 
@@ -200,7 +201,7 @@ export const transformOn = async (device: GPUDevice) => {
   }
   const groupOf = (pipe: GPUComputePipeline, resources: Resources) => {
     // The first reduction reads a new picture. Each merge writes a new slot offset.
-    if (!fixed || pipe === pipes.halveFrame || pipe === pipes.merge) return bind(device, pipe, resources)
+    if (!fixed || pipe === pipes.halveFrame || pipe === pipes.merge || pipe === pipes.scalePeak) return bind(device, pipe, resources)
     let sets = fixed.get(pipe)
     if (!sets) fixed.set(pipe, sets = [])
     const hit = sets.find((s) => s.resources.length === resources.length && resources.every((b, i) => s.resources[i] === b))
@@ -319,7 +320,7 @@ export const transformOn = async (device: GPUDevice) => {
 
   /** The same work in units the pace can cut: the 24 windows' inverses and peaks (one job), and each of the 41 scales
    * (its zoomed map, its transforms, its peak: a job each). `slots` is bound at `slotOffset` bytes (a multiple of 256). */
-  const pairUnits = (a: Frame, b: Frame, out: Surfaces, slotOffset = 0) => {
+  const pairUnits = (a: Frame, b: Frame, out: Omit<Surfaces, 'zoom'>, slotOffset = 0) => {
     const slots = { buffer: out.slots, offset: slotOffset, size: 112 * 16 } as unknown as GPUBuffer
     const windows: Job[] = []
     const windowShape: number[] = []
@@ -335,7 +336,9 @@ export const transformOn = async (device: GPUDevice) => {
     // the scale search a stage at a time over its 41 maps: one job a stage (on the AMD part the longest, the rows, is
     // 12.6 ms; one scale a job made 8 dispatches of one to 270 workgroups each and left the 5090 idle)
     const [means, rows] = forwardJobs(270, 480, 480, zoomItems, SCALES.length, work.moved, work.movedMeans, work.movedSpec)
-    const [, inverse] = inverseJobs(270, 480, zoomItems, SCALES.length, a.specs[3]!, work.movedSpec, work.zoomCross, out.zoom)
+    const table = tables.get(480)!
+    const inverse = [batch(270, 480, 480, true), undefined, table.perm, table.tw, undefined, undefined, undefined, undefined,
+      work.zoomCross, undefined, undefined, work.best]
     const all = (list: Job[]): Job => (pass) => { for (const job of list) job(pass) }
     const byShape: [string, Job][] = SHAPES.map((s, shape) => [`windows ${s.h}x${s.w}`, all(windows.filter((_, i) => windowShape[i] === shape))])
     const scales: [string, Job][] = [
@@ -344,7 +347,8 @@ export const transformOn = async (device: GPUDevice) => {
         dispatch(pass, pipes.scaleColumns, [batch(270, 480, 480, true), zoomItems, c.perm, c.tw, undefined, undefined, undefined, undefined,
           work.zoomCross, a.specs[3]!, work.movedSpec], linePairs(binsOf(480)), SCALES.length)
       }],
-      ['scale inverse', inverse!], ['scale peaks', all(peakJobs(270, 480, 1, zoomPeakItems, SCALES.length, out.zoom, work.best, slots))],
+      ['scale inverse', (pass) => dispatch(pass, pipes.scaleRows, inverse, 135, SCALES.length)],
+      ['scale peaks', (pass) => dispatch(pass, pipes.scalePeak, [...inverse, slots], SCALES.length)],
     ]
     return { windows: byShape, scales }
   }
@@ -355,10 +359,13 @@ export const transformOn = async (device: GPUDevice) => {
     if (quarter) dispatch(pass, pipes.halveMap, [undefined, half, quarter, sizes.quarter], 480 / 16, Math.ceil(270 / 16))
   }
 
-  const surfaces = (slots = storage(device, 112 * 16)): Surfaces => ({
+  const windowSurfaces = (slots: GPUBuffer) => ({
     surfaces: SHAPES.map((s, shape) => storage(device, (SLOTS_OF[shape]! - (shape === 3 ? 1 : 0)) * s.h * s.w * 4)),
-    zoom: storage(device, SCALES.length * 129600 * 4),
     slots,
+  })
+  const surfaces = (): Surfaces => ({
+    ...windowSurfaces(storage(device, 112 * 16)),
+    zoom: storage(device, SCALES.length * 129600 * 4),
   })
 
   /** Lines of n complex points transformed in place, forward or inverse: for the transform's own test. `count` pairs of
@@ -385,5 +392,5 @@ export const transformOn = async (device: GPUDevice) => {
     return { frame, jobs }
   }
 
-  return { reuse, levels, means3, zoomed, frame, frameUnits, pair, pairUnits, halves, surfaces, lines, peakJobs, work }
+  return { reuse, levels, means3, zoomed, frame, frameUnits, pair, pairUnits, halves, surfaces, windowSurfaces, lines, peakJobs, work }
 }

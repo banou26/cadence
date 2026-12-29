@@ -15195,3 +15195,38 @@ upper median for a full tile row is at most 0.132 ms. In a new run
 on the RTX, the median extra cost fell to 1.15 ms, with highly variable
 system load. On the M6 the reversal saved a median 46.79 ms in eight
 pairs, all faster. The choice only affects peak selection work.
+
+## All scales without storing their full correlation surfaces, 29 December 2026
+
+The first experiment searched the five scales nearest unity, using
+all 41 if the best of the three interior scores was below 0.4 or
+below 1.5 times either outside score. On 691 actual picture pairs
+and 1064 pairs in the reference cases it agreed with the full search.
+The motion search on M6 Chromium saved a median 15.87% in 24 pairs.
+But in two synthetic mixtures of motions it missed a stronger scale
+51 times in 300 cases and 15 times in 150. Two isolated impulses
+alone gave it a score of 0.873 at unity and 1.0 eight steps away.
+This shortcut is excluded.
+
+Instead reduce the complete inverse directly into row maxima. A
+480 by 270 surface has 135 row pairs. One group merges their winners
+and repeats the final row transforms at the winning position. The
+first transform pairs the two vertical neighbours and the second
+supplies the horizontal neighbours. Use the same fitted coordinate
+as the full surface, including the two roundings at the half width
+and the wrap. This removes a 21254400-byte buffer for the list of
+pairs. The full diagnostic path remains an independent check.
+
+In isolated comparisons of the inverse rows and peak selection for
+all 41 scales, the median paired time fell 37.0% in Chromium 159 on
+the M6 (24 of 24 faster), 25.8% in Chrome 158 on the Radeon 890M
+(20 of 20), and 9.1% on the RTX 5090 (18 of 24). The first two
+devices took about 0.40 and 1.68 ms before the change, the desktop
+0.036 ms. WebKit was more variable. This is only part of a search.
+On four complete clips elapsed time improved in one of four pairs
+on the M6 and seven of twelve on the loaded Radeon.
+
+On the M6 all 28331 peaks, including their fitted shifts, agreed
+exactly across the twelve clips, with 4476 output readings unchanged.
+The kernel tests caught a reversed tie, swapped vertical neighbours,
+a folded shift, an approximate quotient and a reordered sum.

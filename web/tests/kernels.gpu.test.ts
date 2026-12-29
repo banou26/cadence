@@ -70,20 +70,18 @@ const PLANTS: Record<string, { kernel: Kernel } & Plant> = {
   'peak-merge': { kernel: 'peaks', file: 'peaks.wgsl', from: '((h == a.h) & (i < a.i))', to: '((h == a.h) & (i > a.i))' },
   'peak-last': { kernel: 'peaks', file: 'peaks.wgsl', from: 'if (li < peaks.tiles)', to: 'if (li < peaks.tiles && li < 253u)' },
   'peaks-fold': {
-    kernel: 'peaks', file: 'peaks.wgsl',
-    from: `var tx = padd(padd(wholeP(u32(xs), z), vx, z), peaks.halfW, z);
-      if (tx >= w) { tx = padd(tx, -w, z); }
-      var ty = padd(padd(wholeP(u32(ys), z), vy, z), peaks.halfH, z);
-      if (ty >= h) { ty = padd(ty, -h, z); }
-      let dx = padd(tx, -peaks.halfW, z);`,
-    to: `var tx = (wholeP(u32(xs), z) + vx) + peaks.halfW;
-      if (tx >= w) { tx = tx - w; }
-      var ty = padd(padd(wholeP(u32(ys), z), vy, z), peaks.halfH, z);
-      if (ty >= h) { ty = padd(ty, -h, z); }
-      let dx = tx - peaks.halfW;`,
+    kernel: 'peaks', file: 'arithmetic.wgsl',
+    from: `var t = padd(padd(wholeP(at, z), delta, z), half, z);
+  if (t >= extent) { t = padd(t, -extent, z); }
+  return padd(t, -half, z);`,
+    to: `var t = (wholeP(at, z) + delta) + half;
+  if (t >= extent) { t = t - extent; }
+  return t - half;`,
   },
-  'peaks-quotient': { kernel: 'peaks', file: 'peaks.wgsl', from: 'divCR(padd(lo, -hi, z), min(pmul(2.0, d, z), peaks.tiny), z)', to: '(padd(lo, -hi, z) / min(pmul(2.0, d, z), peaks.tiny))' },
-  'peaks-order': { kernel: 'peaks', file: 'peaks.wgsl', from: 'padd(padd(lo, -pmul(2.0, mid, z), z), hi, z)', to: 'padd(lo, padd(-pmul(2.0, mid, z), hi, z), z)' },
+  'peaks-quotient': { kernel: 'peaks', file: 'arithmetic.wgsl', from: 'divCR(padd(lo, -hi, z), min(pmul(2.0, d, z), tiny), z)', to: '(padd(lo, -hi, z) / min(pmul(2.0, d, z), tiny))' },
+  'peaks-order': { kernel: 'peaks', file: 'arithmetic.wgsl', from: 'padd(padd(lo, -pmul(2.0, mid, z), z), hi, z)', to: 'padd(lo, padd(-pmul(2.0, mid, z), hi, z), z)' },
+  'scale-tie': { kernel: 'fft', file: 'fft.wgsl', from: 'y == x && b.y < a.y', to: 'y == x && b.y > a.y' },
+  'scale-reverse': { kernel: 'fft', file: 'fft.wgsl', from: 'select(v.yx, v, above < below)', to: 'v' },
   'maps-mean': { kernel: 'maps', file: 'maps.wgsl', from: '-divOdd(s[k], (r1 - r0 + 1u) * cols)', to: '-(s[k] / f32((r1 - r0 + 1u) * cols))' },
   'maps-unfused': { kernel: 'maps', file: 'maps.wgsl', from: 'acc = fmaP(src[y0 * w + x1], pmul(east, north, z), acc, z);', to: 'acc = padd(pmul(src[y0 * w + x1], pmul(east, north, z), z), acc, z);' },
   'maps-order': { kernel: 'maps', file: 'maps.wgsl', from: 'padd(padd(padd(frameAt(x, y), frameAt(x + 1u, y), z), frameAt(x, y + 1u), z), frameAt(x + 1u, y + 1u), z)', to: 'padd(padd(frameAt(x, y), frameAt(x + 1u, y), z), padd(frameAt(x, y + 1u), frameAt(x + 1u, y + 1u), z), z)' },
@@ -261,6 +259,7 @@ onBoth('the pinned kernels\' words', (power) => {
       expect(r.stages['dense peaks']).toMatchObject({ words: 22, apart: 0 })
       expect(r.stages.across).toMatchObject({ words: 2 * 256 * 256, apart: 0 })
       expect(r.stages.reversal).toMatchObject({ words: 32 * 256 * 4, apart: 0 })
+      expect(r.stages.scalePeak).toMatchObject({ words: 112 * 4, apart: 0 })
       expect(r.stages.scaleColumns).toMatchObject({ words: 2 * 270 * 18 * 2, apart: 0 })
     }
     if (kernel === 'align') {

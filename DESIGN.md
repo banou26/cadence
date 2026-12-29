@@ -1821,8 +1821,11 @@ The initial motion search collects the union of all selected jobs in
 groups of 8 horizontal pixels. Convert each label to its candidate bit
 before combining vertical neighbours and expanding one pixel to either
 side. Count 16 segments per row, keeping a global rank in raster order
-for every selected point. The same storage then holds one candidate
-mask per chosen point, at most 131071.
+for every selected point. The same storage then holds up to 131071
+packed points. Keep the candidate mask of the current pair in the low
+13 bits and the position on the 960 by 540 grid in the high 19 bits.
+Refresh every selected entry for each new pair. Only the load pass
+needs the separate index list.
 
 For both alignment kernels, permute the eight columns within each
 eight-row group while storing point terms. Use the same permutation

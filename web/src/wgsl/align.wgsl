@@ -23,7 +23,7 @@ struct Job { six0: vec4f, six1: vec4f }   // (a, b, tx, c), (d, ty, offset, bit 
 @group(0) @binding(2) var<storage, read> la: array<f32>;      // A, w x h
 @group(0) @binding(3) var<storage, read> lb: array<f32>;      // B, w x h
 @group(0) @binding(4) var<storage, read> points: array<u32>;  // the chosen points, flat indices of the grid
-@group(0) @binding(5) var<storage, read> mask: array<u32>;    // packed point results in uniteJobs and load, grown bits by list index in sums
+@group(0) @binding(5) var<storage, read> mask: array<u32>;    // packed point results in uniteJobs and load, point index and 13 candidate bits in sums
 @group(0) @binding(6) var<storage, read_write> jobs: array<Job>;
 @group(0) @binding(7) var<storage, read_write> partial: array<f32>;  // job, block, 20 sums
 @group(0) @binding(8) var<storage, read> header: array<u32>;        // the chosen list's union, stride, length
@@ -101,37 +101,38 @@ fn across(a: vec4f, b: vec4f, inside: vec4<bool>, z: f32) -> vec4f {
   return select(vec4f(0.0), pin4(pin4(b - a, z) * 0.5, z), inside);
 }
 
-fn nearby(x: i32, y: i32) -> u32 {
-  var bits = 0u;
-  for (var dy = -1; dy <= 1; dy++) {
-    for (var dx = -1; dx <= 1; dx++) {
-      let px = x + dx;
-      let py = y + dy;
-      if (px >= 0 && px < i32(call.w) && py >= 0 && py < i32(call.h)) {
-        let chosen = mask[u32(py) * call.w + u32(px)] >> 28u;
-        bits |= (1u << chosen) >> 1u;
-      }
-    }
-  }
-  return bits;
+// Repeating the nearest edge label cannot add a bit to the union.
+fn rowBits(p: u32, x: u32) -> u32 {
+  let left = select(p - 1u, p, x == 0u);
+  let right = select(p + 1u, p, x + 1u == call.w);
+  return (1u << (mask[left] >> 28u)) | (1u << (mask[p] >> 28u)) | (1u << (mask[right] >> 28u));
+}
+
+fn nearby(p: u32) -> u32 {
+  let x = p % call.w;
+  let above = select(p - call.w, p, p < call.w);
+  let below = select(p + call.w, p, p + call.w >= call.w * call.h);
+  return (rowBits(above, x) | rowBits(p, x) | rowBits(below, x)) >> 1u;
 }
 
 // the call's i-th point, a flat index
 fn pointAt(i: u32) -> u32 {
-  if (call.weighted != 0u) { return points[i]; }
+  if (call.weighted != 0u) { return mask[i] >> 13u; }
   return i * call.every;
 }
 // where the job places a point, about the centre in units of s
 fn placeOf(job: Job, p: u32, z: f32) -> vec2f {
-  let x = wholeP(p % call.w, z);
-  let y = wholeP(p / call.w, z);
+  // Only the half and quarter levels run this shader.
+  let row = select(p / 960u, p / 480u, call.w == 480u);
+  let x = wholeP(p - row * call.w, z);
+  let y = wholeP(row, z);
   let u = pmul(padd(x, -call.cx, z), call.invS, z);
   let v = pmul(padd(y, -call.cy, z), call.invS, z);
   return vec2f(padd(padd(pmul(job.six0.x, u, z), pmul(job.six0.y, v, z), z), job.six0.z, z),
     padd(padd(pmul(job.six0.w, u, z), pmul(job.six1.x, v, z), z), job.six1.y, z));
 }
 fn termOf(job: Job, i: u32, z: f32) -> vec4f {
-  if (call.weighted != 0u && ((mask[i] >> u32(job.six1.w)) & 1u) == 0u) { return LEFT_OUT; }
+  if (call.weighted != 0u && (((mask[i] & 0x1fffu) >> u32(job.six1.w)) & 1u) == 0u) { return LEFT_OUT; }
   let p = pointAt(i);
   let at = placeOf(job, p, z);
   let sx = padd(pmul(call.s, at.x, z), call.cx, z);
@@ -292,7 +293,7 @@ fn solve(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: 
 // every job of the call: a job reads its own weight at each.
 struct Union { bits: u32, p0: u32, p1: u32, p2: u32 }
 @group(0) @binding(9) var<uniform> unite: Union;
-@group(0) @binding(10) var<storage, read_write> marks: array<u32>;    // union bits by group, then candidate bits by point
+@group(0) @binding(10) var<storage, read_write> marks: array<u32>;    // union bits by group, then packed refinement points
 @group(0) @binding(11) var<storage, read_write> rows: array<u32>;     // counts, row offsets, then segment offsets within each row
 @group(0) @binding(12) var<storage, read_write> chosen: array<u32>;
 @group(0) @binding(13) var<storage, read_write> head: array<u32>;     // union, k, length
@@ -417,7 +418,8 @@ fn load(@builtin(global_invocation_id) g: vec3u) {
   // listRows has consumed the union. Reuse its storage for all ten iterations of this pair.
   if (g.x < header[2]) {
     let p = points[g.x];
-    marks[g.x] = nearby(i32(p % call.w), i32(p / call.w));
+    // 960 x 540 fits in 19 bits. The other 13 hold the pair's candidate mask.
+    marks[g.x] = (p << 13u) | (nearby(p) & 0x1fffu);
   }
   if (g.x >= call.jobs) { return; }
   let k = which[g.x] & 0xffffu;

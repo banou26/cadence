@@ -633,7 +633,7 @@ const alignWords = async (g: Gpu, plant?: Plant) => {
       for (let first = 0; first < c.blocks; first += piece) {
         const n = Math.min(piece, c.blocks - first)
         const itB = keep(uniform(device, iterData(invs[it]!, it, first)))
-        list.push([sumsP, [u, itB, bufs.la, bufs.lb, bufs.points, bufs.marks, jobsB, partialB, bufs.header], n, count])
+        list.push([sumsP, [u, itB, bufs.la, bufs.lb, undefined, bufs.marks, jobsB, partialB, bufs.header], n, count])
         M.alignSums(c, maps, jobs, count, invs[it]!, it, first, n, partial)
       }
       run(device, list)
@@ -677,7 +677,8 @@ const alignWords = async (g: Gpu, plant?: Plant) => {
       const lu = keep(uniform(device, callData('H', 'translation', 0, true, K, 0)))
       run(device, [[loadP, [lu, undefined, undefined, undefined, bufs.points, maskB, jobsB, undefined, bufs.header, undefined, bufs.marks, undefined, undefined, undefined, candsB, whichB], Math.ceil(Math.max(K, length) / 64)]])
       const loaded = M.alignLoad(w, h, points, length, mask, cands, which)
-      compare(out, `refine ${model} load marks`, await readAll(device, bufs.marks, 4 * length), loaded.marks)
+      const packedPoints = points.map((p, i) => (p << 13) | loaded.marks[i]!)
+      compare(out, `refine ${model} load marks`, await readAll(device, bufs.marks, 4 * length), packedPoints)
       compare(out, `refine ${model} load jobs`, await readAll(device, jobsB, 8 * 4 * K), loaded.jobs)
       const jobs = loaded.jobs
       await steps(`refine ${model}`, c, 'H', model, { ...maps, points, marks: loaded.marks, length }, bufs, jobsB, jobs, K, 8)

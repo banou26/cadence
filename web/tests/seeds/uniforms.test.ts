@@ -1,4 +1,4 @@
-import { expect, it } from 'vite-plus/test'
+import { expect, it, vi } from 'vite-plus/test'
 
 import { storage } from '../../src/device.ts'
 import { lossInvs } from '../../src/link/measure.ts'
@@ -18,6 +18,26 @@ it('reuses the chosen point capacity for union bits and covers every segment, in
     '  dispatchWorkgroups 8 34', '  dispatchWorkgroups 8 34', '  dispatchWorkgroups 8 34',
     '  dispatchWorkgroups 135 1', '  dispatchWorkgroups 1 1', '  dispatchWorkgroups 135 1',
   ])
+  align.release()
+})
+
+it('reads the shared point list once and keeps the packed weights of the pair for every step', async () => {
+  const r = recorder()
+  const align = await alignOn(r.g.device)
+  const list = align.lists(), data = storage(r.g.device, 16)
+  using bindings = vi.spyOn(r.device, 'createBindGroup')
+  const { steps } = align.chosen('translation', data, data, list, data, 1, 0.01, 30000)
+  encode(r.g, align.loadJobs(data, data, data, 1, data, list, 30000), ...steps.flat())
+  const groups = bindings.mock.calls.map(([d]) => new Map([...d.entries].map((e) => [e.binding, (e.resource as GPUBufferBinding).buffer])))
+  const loads = groups.filter((g) => g.get(4) === list.points)
+  expect(loads).toHaveLength(1)
+  expect(loads[0]!.get(10)).toBe(list.marks)
+  const sums = groups.filter((g) => g.get(8) === list.header && g.has(7))
+  expect(sums.length).toBeGreaterThan(0)
+  for (const sum of sums) {
+    expect(sum.has(4)).toBe(false)
+    expect(sum.get(5)).toBe(list.marks)
+  }
   align.release()
 })
 

@@ -64,7 +64,7 @@ const STEPS = 10
 const code = [arithmetic, normal, alignWgsl].join('\n')
 const stepPipe = oncePerDevice(async (device, entryPoint: 'sums' | 'solve') => {
   const module = await moduleOf(device, entryPoint, code)
-  const slots = entryPoint === 'solve' ? [0, 1, 6, 7] : [0, 1, 2, 3, 4, 5, 6, 7, 8]
+  const slots = entryPoint === 'solve' ? [0, 1, 6, 7] : [0, 1, 2, 3, 5, 6, 7, 8]
   const entries = slots.map((binding) => {
     const type: GPUBufferBindingType = binding < 2 ? 'uniform' : binding === 6 || binding === 7 ? 'storage' : 'read-only-storage'
     return { binding, visibility: 4, buffer: { type, hasDynamicOffset: binding === 1, minBindingSize: binding === 1 ? 16 : 0 } }
@@ -135,7 +135,7 @@ export const alignOn = async (device: GPUDevice) => {
     const blocks = Math.ceil(Math.ceil(l.w * l.h / every) / LANES)
     const u = callUniform(level, 'similarity', every, false, count, blocks)
     const parts = cut(blocks, most ?? blocks).map((p) =>
-      step(pipes.sums, u, scale, p.first, [a, b, none, none, jobs, partial, none], p.n, count))
+      step(pipes.sums, u, scale, p.first, [a, b, undefined, none, jobs, partial, none], p.n, count))
     const finish = solve(u, scale, jobs, count)
     return Array.from({ length: STEPS }, (_, i): Job => (pass) => {
       for (const part of parts) part(pass, i)
@@ -143,7 +143,7 @@ export const alignOn = async (device: GPUDevice) => {
     })
   }
 
-  /** The same storage holds the packed union, then one weight mask per chosen point. */
+  /** The same storage holds the packed union, then one index and weight mask per chosen point. */
   const lists = () => ({
     marks: storage(device, CHOSEN * 4), rows: storage(device, (2 + SEGMENTS) * LEVELS.H.h * 4),
     points: storage(device, CHOSEN * 4), header: storage(device, 16),
@@ -163,7 +163,7 @@ export const alignOn = async (device: GPUDevice) => {
     // `units` blocks of jobs a piece at most (the pace's fit; one block of 12 jobs is 12 of them), never under one block
     const size = Math.max(1, Math.floor(units / count))
     const pieces = cut(used, size).map((p) => ({ ...p, parts: cut(p.n, most ?? p.n, p.first).map((x) =>
-      step(pipes.sums, u, scale, x.first, [a, b, list.points, list.marks, jobs, partial, list.header], x.n, count)) }))
+      step(pipes.sums, u, scale, x.first, [a, b, undefined, list.marks, jobs, partial, list.header], x.n, count)) }))
     const finish = solve(u, scale, jobs, count)
     const steps = Array.from({ length: STEPS }, (_, it) => pieces.map((p, i): [Job, number] => [(pass) => {
       for (const part of p.parts) part(pass, it)

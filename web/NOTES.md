@@ -14225,3 +14225,17 @@ the laptop, median cycles fell 9.66% and thread time 10.64%. Across five
 AVC inputs in Chromium 151, WebKit 26.5 and Firefox 153 the dedicated
 decoder worker finished sooner in 81 of 90 pairs with a median saving
 of 10.32%. The HEVC controls went both ways. WebCodecs is unchanged.
+
+## Refinement indices and weights, 29 December 2026
+
+The 960 by 540 level needs 19 bits for an index. Use the other 13
+for the candidate labels, masking them both when packing and before
+choosing a bit. The identity and twelve moving candidates fit exactly.
+Only the load step needs the separate index list.
+
+On the Radeon 890M, loading the list and ten rounds of sums took a
+median 6.74% less GPU time in 153 paired trials. The full search went
+both ways. A first run was 4% faster, but a repeat after guarding the
+unused labels was 1.8% slower in elapsed time. All 8192 masks agreed
+for both models. Dropping the read mask changed 216 translation and
+480 similarity words at unused indices.

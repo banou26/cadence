@@ -224,7 +224,7 @@ export const refinementWeights = async (power: Power) => {
     device.queue.writeBuffer(lists.points, 0, samples)
     device.queue.writeBuffer(lists.marks, samples.byteLength, Uint32Array.of(0xdeadbeef))
     device.queue.writeBuffer(lists.header, 0, Uint32Array.of(samples.length, 1, samples.length, 0))
-    for (const phase of ['full', 'sparse', 'empty']) {
+    for (const phase of ['full', 'sparse', 'reserved', 'empty']) {
       if (phase === 'sparse') {
         data.fill(0)
         for (let j = 0; j < length; j += 23) data[j] = 1 << (j % 13)
@@ -232,6 +232,8 @@ export const refinementWeights = async (power: Power) => {
         data[length - 1] = 1 << 12
       } else if (phase === 'full') {
         for (let i = 0; i < length; i++) data[i] = 1 << (i % 13)
+      } else if (phase === 'reserved') {
+        for (let i = 0; i < length; i++) data[i] = 1 << (13 + i % 2)
       } else data.fill(0)
       const packed = data.map((v, i) => ((32 - Math.clz32(v)) << 28) | (i & 0x03ffffff))
       device.queue.writeBuffer(mask, 0, packed)
@@ -244,7 +246,7 @@ export const refinementWeights = async (power: Power) => {
         for (let r = Math.max(0, y - 1); r <= Math.min(height - 1, y + 1); r++) {
           for (let c = Math.max(0, x - 1); c <= Math.min(width - 1, x + 1); c++) bits |= data[r * width + c]!
         }
-        if (have[i] !== bits) wrong++
+        if (have[i] !== (((p << 13) | (bits & 0x1fff)) >>> 0)) wrong++
       }
     }
     return { wrong, uncaptured: [...g.uncaptured] }

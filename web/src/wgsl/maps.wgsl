@@ -77,6 +77,11 @@ fn highpass(@builtin(global_invocation_id) g: vec3u) {
   }
   let i = g.y * stride + g.x;
   let own = fours[i];
+  // Interior windows all divide by 81. Let the compiler specialize the integer quotient.
+  if (g.x > 0u && g.x + 1u < stride && r1 - r0 == 8u) {
+    for (var k = 0u; k < 4u; k++) { dst[4u * i + k] = padd(own[k], -divOdd(s[k], 81u), z); }
+    return;
+  }
   for (var k = 0u; k < 4u; k++) {
     let x = 4u * g.x + k;
     let cols = min(x + 4u, size.w - 1u) - (max(x, 4u) - 4u) + 1u;
@@ -127,11 +132,16 @@ fn bilinear(w: u32, h: u32, ix: f32, iy: f32, z: f32) -> f32 {
 }
 
 // moved[j][y][x] = hb read at (places[j w + x], places[count w + j h + y]): the zoom of scale j about the centre
-@compute @workgroup_size(16, 16)
+@compute @workgroup_size(16, 4)
 fn zoomed(@builtin(global_invocation_id) g: vec3u) {
-  if (g.x >= size.w || g.y >= size.h) { return; }
+  let x = g.x * 4u;
+  if (x >= size.w || g.y >= size.h) { return; }
   let j = g.z + size.first;
-  let ix = places[j * size.w + g.x];
+  let ix = j * size.w + x;
   let iy = places[size.count * size.w + j * size.h + g.y];
-  dst[(j * size.h + g.y) * size.w + g.x] = bilinear(size.w, size.h, ix, iy, size.zero);
+  let at = (j * size.h + g.y) * size.w + x;
+  dst[at] = bilinear(size.w, size.h, places[ix], iy, size.zero);
+  dst[at + 1u] = bilinear(size.w, size.h, places[ix + 1u], iy, size.zero);
+  dst[at + 2u] = bilinear(size.w, size.h, places[ix + 2u], iy, size.zero);
+  dst[at + 3u] = bilinear(size.w, size.h, places[ix + 3u], iy, size.zero);
 }

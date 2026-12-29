@@ -14239,3 +14239,14 @@ both ways. A first run was 4% faster, but a repeat after guarding the
 unused labels was 1.8% slower in elapsed time. All 8192 masks agreed
 for both models. Dropping the read mask changed 216 translation and
 480 similarity words at unused indices.
+
+## Preparing motion search images, 29 December 2026
+
+Use a constant divisor only inside a complete nine by nine neighbourhood.
+Make four horizontal samples at a time in the scale maps and prefetch
+eight rows for the Fourier window mean. Preserve each addition's order.
+The 41 scale maps took 23.8% less GPU time in Chromium on the M6. The
+high pass saved 4.9% on the larger grid and cost 1.9% more on the smaller
+one. On the Radeon 890M, complete searches finished sooner in 28 of 41
+pairs with a median saving of 1.92%. All 89488800 grid words including
+warm-ups matched. One whole scene in both orders gave mixed timings.

@@ -36,6 +36,8 @@ it('groups fast transforms in playback without changing dispatch order or timing
   expect(live.result).toEqual(full.result)
   expect(live.sequence).toEqual(full.sequence)
   expect(live.dispatches).toEqual(full.dispatches)
+  // Each workgroup covers a 64 by 4 tile, including the last partial tile in each direction.
+  expect(live.dispatches.filter((d) => d === '  dispatchWorkgroups 8 68 41')).toHaveLength(pairs.length)
   expect(live.submits).toBeLessThan(full.submits)
   expect(full.gpu).toHaveProperty('scale columns')
   expect(full.gpu).toHaveProperty('scale rows')

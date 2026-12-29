@@ -1585,6 +1585,12 @@ immediately resets the estimate. Wall time alone cannot trigger this retry.
 Cache bindings only for fixed slot or pair resources within
 one scanner. The incoming picture and variable repair and zoom parameters stay dynamic.
 
+For a full 9 by 9 high-pass window use the same correctly rounded
+division with a constant divisor of 81. Clip the count at the edges.
+Build the 41 scale maps four horizontal samples at a time. Read the
+row sums of every Fourier window eight at a time, still adding them
+one by one from top to bottom. Keep the remaining rows in order.
+
 During motion search, keep two sets of frame levels, means and spectra per pair list.
 Retain either frame that the next pair uses. Once the window and scale passes for
 the current pair are in the queue, the next frame can overwrite the other set.

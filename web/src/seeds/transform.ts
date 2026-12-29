@@ -228,7 +228,7 @@ export const transformOn = async (device: GPUDevice) => {
 
   /** The 41 zoomed maps of a quarter frame's high pass, or the one of scale `j`. */
   const zoomed = (highQ: GPUBuffer, out: GPUBuffer, j?: number): Job => (pass) =>
-    dispatch(pass, pipes.zoomed, [undefined, highQ, out, j === undefined ? sizes.zoom : zoomOne[j]!, places], 480 / 16, Math.ceil(270 / 16), j === undefined ? SCALES.length : 1)
+    dispatch(pass, pipes.zoomed, [undefined, highQ, out, j === undefined ? sizes.zoom : zoomOne[j]!, places], Math.ceil(480 / 64), Math.ceil(270 / 4), j === undefined ? SCALES.length : 1)
 
   // a forward 2D transform of a batch of windows: their means, the rows, the columns
   const forwardJobs = (h: number, w: number, mapW: number, list: GPUBuffer, n: number, map: GPUBuffer, means: GPUBuffer, spec: GPUBuffer): Job[] => {

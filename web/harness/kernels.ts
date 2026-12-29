@@ -436,7 +436,7 @@ const mapsWords = async (g: Gpu, plant?: Plant) => {
       [highpassP, [undefined, half, highH, sizes.half], 960 / 16, Math.ceil(540 / 16)],
       [highpassP, [undefined, quarter, highQ, sizes.quarter], 480 / 16, Math.ceil(270 / 16)],
       [meansP, [frameB, undefined, mean, sizes.full], W / 16, Math.ceil(H / 16)],
-      ...scales.map((_, k): Dispatch => [zoomedP, [undefined, highQ, moved, zoomOne[k], placesB], 480 / 16, Math.ceil(270 / 16), 1]),
+      ...scales.map((_, k): Dispatch => [zoomedP, [undefined, highQ, moved, zoomOne[k], placesB], Math.ceil(480 / 64), Math.ceil(270 / 4), 1]),
     ])
     const out = tally()
     const hm = M.halveFrame(frame, W, H)

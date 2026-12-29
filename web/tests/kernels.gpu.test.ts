@@ -58,6 +58,9 @@ const PLANTS: Record<string, { kernel: Kernel } & Plant> = {
   'fft-order': { kernel: 'fft', file: 'fft.wgsl', from: 'sumTwo(sumTwo(sumThree(a, b, c, z), d, z), e, z)', to: 'sumTwo(a, sumTwo(b, sumTwo(c, sumTwo(d, e, z), z), z), z)' },
   // (pin1 step 4, step 3's verifier P7) one factor 2 left in divOdd's odd part
   'odd-even-part': { kernel: 'fft', file: 'arithmetic.wgsl', from: '  let k = countTrailingZeros(n);', to: '  let k = max(countTrailingZeros(n), 1u) - 1u;' },
+  'fft-mean-rows': { kernel: 'fft', file: 'fft.wgsl', from: 'rowSums[y + 6u], rowSums[y + 7u]', to: 'rowSums[y + 7u], rowSums[y + 6u]' },
+  'maps-interior': { kernel: 'maps', file: 'maps.wgsl', from: 'divOdd(s[k], 81u)', to: 'divOdd(s[k], 80u)' },
+  'maps-zoom-last': { kernel: 'maps', file: 'maps.wgsl', from: 'places[ix + 3u]', to: 'places[ix + 2u]' },
   'fft-mean': { kernel: 'fft', file: 'fft.wgsl', from: 'divOdd(s, batch.h * batch.w)', to: '(s / f32(batch.h * batch.w))' },
   // the machine2 form: ((x + vx) + w/2) - w/2 in plain sums along x, which a compiler may fold
   'peak-tie': { kernel: 'peaks', file: 'peaks.wgsl', from: 'if (better(heights[j], indices[j], heights[i], indices[i]))', to: 'if (heights[j] >= heights[i])' },

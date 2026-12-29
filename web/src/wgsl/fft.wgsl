@@ -401,7 +401,16 @@ fn windowMeans(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index
   workgroupBarrier();
   if (li == 0u) {
     var s = z;
-    for (var y = 0u; y < batch.h; y++) { s = padd(s, rowSums[y], z); }
+    // Fetch groups of rows while keeping the ordered scalar additions.
+    var y = 0u;
+    while (y + 8u <= batch.h) {
+      let a = vec4f(rowSums[y], rowSums[y + 1u], rowSums[y + 2u], rowSums[y + 3u]);
+      let b = vec4f(rowSums[y + 4u], rowSums[y + 5u], rowSums[y + 6u], rowSums[y + 7u]);
+      s = padd(padd(padd(padd(s, a.x, z), a.y, z), a.z, z), a.w, z);
+      s = padd(padd(padd(padd(s, b.x, z), b.y, z), b.z, z), b.w, z);
+      y += 8u;
+    }
+    for (; y < batch.h; y++) { s = padd(s, rowSums[y], z); }
     surface[it.mean] = divOdd(s, batch.h * batch.w);
   }
 }

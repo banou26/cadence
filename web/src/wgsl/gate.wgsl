@@ -23,7 +23,7 @@
 //
 // Bindings (one layout, 8 storage buffers, WebGPU's limit): 0 store, 1 table, 2 colour, 3 plan, 7 moved, 8 sideV
 // (render's), 11 mask, 12 results, 13 sums, 14 gate (a uniform at a dynamic offset: one entry a band), 15 follow.
-//   gateMasks:       store, table, colour, plan, moved, sideV, mask (w), follow, results (w), gate
+//   gateMasks:       store, table, colour, plan, moved, sideV, mask (w), sums (w), follow, results (w), gate
 //   gateFollows:     store, table, colour, plan, follow (w), results (w), gate
 //   gateHeldRows:    follow, sums (w), results (w), gate
 //   gateHeldColumns: sums, follow (w), results (w), gate
@@ -31,14 +31,14 @@
 //   gateRows:        mask, sums (w), results (w), gate
 //   gateWindows:     sums, mask (w), results (w), gate
 //   gateBlockDepth:  mask, results (w), gate
-// and (step 7) a second layout for `dragged`'s detail maps, 16 the ring of three (src/wgsl/drag.wgsl reads it):
-//   gateDetail:      plan, moved, sideV, results (w), gate, detail (w)
+//   gateDetail:      plan, moved, sideV, results (w), gate, sums (w)
+// The three detail maps follow the first W * H words of sums. Reversal passes bind only the maps.
 
 // before, after: the layers of frames n - 1 and n + 1 (NONE past the shot); moving: the moving tracks; records: the
 // offset in `follow` of this frame's or this output's records; interior: 0 < n < count - 1; holds: the tag of the plane
 // this output's carried reads (NONE: the reference reads no proof here, carried is all false); carry: the offset of the
 // lead's CARRY integers (NONE: decided per pixel by carry2, CARRY ** 2, the lead not separable); detail: the offset
-// (floats) of the ring slot gateDetail writes (step 7)
+// (floats) in the detail ring, NONE when the mask pass has no detail to write
 struct Gate {
   y0: u32, rows: u32, at: u32, layerA: u32, layerB: u32, moving: u32, records: u32, before: u32,
   after: u32, interior: u32, holds: u32, carry: u32, detail: u32, selective: u32, carry2: f32, strictOnly: u32,
@@ -138,14 +138,21 @@ fn carriedAt(i: u32, x: i32, y: i32, bits: u32, error: f32) -> bool {
 // apart (ev:580-582): over tau from both frames around t, floor(t) and floor(t) + 1 within the shot, in float32.
 @compute @workgroup_size(16, 16)
 fn gateMasks(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_index) l: u32, @builtin(workgroup_id) w: vec3u) {
-  if (l < 7u) { atomicStore(&gcount[l], 0u); }
-  workgroupBarrier();
   let y = gate.y0 + g.y;
+  let x = i32(g.x);
+  let i = y * W + g.x;
+  let lid = g.xy % 16u;
+  let merged = gate.detail != NONE && gate.y0 + w.y * 16u < DETAIL_ROWS;
+  var image = vec3f(0.0);
+  if (g.x < W && y < H) { image = imageOf(i, x, i32(y)); }
+  if (merged) {
+    lum[(lid.y + 4u) * 24u + lid.x + 4u] = prod((image.r + image.g) + image.b, THIRD, plan.zero);
+    // Eight rows of 24 above and below, then eight columns on the sides.
+    if (l < 192u) { loadChannel(w, l % 24u, l / 24u + select(0u, 16u, l >= 96u)); }
+    if (l < 128u) { loadChannel(w, l % 8u + select(0u, 16u, l % 8u >= 4u), 4u + l / 8u); }
+  }
   if (g.x < W && g.y < gate.rows) {
-    let x = i32(g.x);
-    let i = y * W + g.x;
     var bits = 0u;
-    let image = imageOf(i, x, i32(y));
     if (!shows(plan.lead, x, i32(y))) {
       let flags = bitcast<u32>(sideV[i].a);
       if ((flags & BAD) != 0u) { bits |= M_BAD; }
@@ -176,6 +183,7 @@ fn gateMasks(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_
     for (var k = 0u; k < 3u; k++) { if (((bits >> k) & 1u) != 0u) { atomicAdd(&gcount[k], 1u); } }
   }
   workgroupBarrier();
+  if (merged) { storeDetail(g, lid, l, w); }
   if (l < 7u) {
     let c = atomicLoad(&gcount[l]);
     if (c != 0u) { atomicAdd(&results[gate.at + l], c); }
@@ -702,7 +710,6 @@ fn gatePatches(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocatio
 
 // ---- the detail of an output, for `dragged` (step 7; evaluate._tiles, ev:273-274)
 
-@group(0) @binding(16) var<storage, read_write> detail: array<f32>;
 // the rows of detail made (src/gate/drag.ts DETAIL_ROWS: the tiles end there), the word that counts them, 1 / 3 as torch's
 // mean over the channels takes it (the sum times float32(1 / 3))
 const DETAIL_ROWS: u32 = 1024u;
@@ -717,22 +724,25 @@ var<workgroup> lum: array<f32, 576>;
 // columns in order, from 0, then one division by the pixels counted).
 @compute @workgroup_size(16, 16)
 fn gateDetail(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_id) lid: vec3u, @builtin(local_invocation_index) l: u32, @builtin(workgroup_id) w: vec3u) {
-  let z = plan.zero;
-  let x0 = i32(w.x * 16u) - 4;
-  let y0 = i32(gate.y0 + w.y * 16u) - 4;
-  for (var k = l; k < 576u; k += 256u) {
-    let x = x0 + i32(k % 24u);
-    let y = y0 + i32(k / 24u);
-    var v = 0.0;
-    if (x >= 0 && x < i32(W) && y >= 0 && y < i32(H)) {
-      let c = imageOf(u32(y) * W + u32(x), x, y);
-      v = prod((c.r + c.g) + c.b, THIRD, z);
-    }
-    lum[k] = v;
-  }
+  for (var k = l; k < 576u; k += 256u) { loadChannel(w, k % 24u, k / 24u); }
   workgroupBarrier();
+  storeDetail(g, lid.xy, l, w);
+}
+
+fn loadChannel(w: vec3u, u: u32, v: u32) {
+  let x = i32(w.x * 16u + u) - 4;
+  let y = i32(gate.y0 + w.y * 16u + v) - 4;
+  var value = 0.0;
+  if (x >= 0 && x < i32(W) && y >= 0 && y < i32(H)) {
+    let c = imageOf(u32(y) * W + u32(x), x, y);
+    value = prod((c.r + c.g) + c.b, THIRD, plan.zero);
+  }
+  lum[v * 24u + u] = value;
+}
+
+fn storeDetail(g: vec3u, lid: vec2u, l: u32, w: vec3u) {
   let y = gate.y0 + g.y;
-  if (g.x < W && g.y < gate.rows) {
+  if (g.x < W && g.y < gate.rows && y < DETAIL_ROWS) {
     // The tile already contains zero outside the picture. Preserve the 81
     // additions in raster order and divide only by the valid sample count.
     var s = 0.0;
@@ -750,7 +760,8 @@ fn gateDetail(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation
     }
     let rows = min(i32(y) + 4, i32(H) - 1) - max(i32(y) - 4, 0) + 1;
     let cols = min(i32(g.x) + 4, i32(W) - 1) - max(i32(g.x) - 4, 0) + 1;
-    detail[gate.detail + y * W + g.x] = lum[(lid.y + 4u) * 24u + lid.x + 4u] - div(s, f32(rows * cols));
+    let value = lum[(lid.y + 4u) * 24u + lid.x + 4u] - div(s, f32(rows * cols));
+    sums[W * H + gate.detail + y * W + g.x] = bitcast<u32>(value);
   }
-  if (l == 0u && w.x == 0u && w.y == 0u) { atomicAdd(&results[gate.at + DETAIL], gate.rows); }
+  if (l == 0u && w.x == 0u && w.y == 0u) { atomicAdd(&results[gate.at + DETAIL], min(gate.rows, DETAIL_ROWS - gate.y0)); }
 }

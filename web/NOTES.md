@@ -14920,3 +14920,22 @@ The run used the real host planner with simulated device replies.
 The filter now shares the sinc polynomial only for equal remainders.
 Subtracting an integer from a fraction can change the low bits.
 Both the doubles and the float32 weights matched on 139416 fractions.
+
+## Computing reversal detail while writing the mask, 29 December 2026
+
+A live mask already reads 256 picture values in a 16 by 16 group.
+Load another 320 for the surrounding four pixels on every side.
+The same barrier that finishes the counts now also precedes the
+9 by 9 sum. The row sums and the three detail maps use one storage
+binding, still within the default eight. A direct comparison on
+53-row bands matched all 5898240 detail words. Moving the bottom
+margin up by one row failed on both adapter choices.
+
+On the Radeon 890M in Chrome 158 the first version saved a median
+117.31 ms of GPU time for masks and detail together in nine pairs.
+The combined version with two loads at most per lane saved 109.87 ms
+in 16 pairs across four clips. Both won every pair for that part.
+The latter issued a median 234 fewer submissions and made 92.5 fewer
+mappings. All 1198 output readings matched. The laptop's clock varied
+with other work. Whole-scene time improved in four of nine pairs
+and twelve of sixteen respectively.

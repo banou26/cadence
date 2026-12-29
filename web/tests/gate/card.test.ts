@@ -1221,6 +1221,24 @@ describe('the card on a made-up device', () => {
     await expect(c.batch([pan([6, 5.5])(5.4)])).resolves.toHaveLength(1)
   })
 
+  it('shares the live mask read with the reversal detail even across partial bands', async () => {
+    const { c, words } = await card(32, 53, measured(), true, false, true, true)
+    const move = pan([2])
+    words[DETAIL] = DETAIL_ROWS
+    await expect(c.batch([{ ...move(5), k: 0 }])).resolves.toHaveLength(1)
+    expect(c.stats.encoded.masks).toBeUndefined()
+    const separate = c.stats.encoded.detail
+    expect(separate).toBeGreaterThan(1)
+    report(words, 0, true, false, false)
+    words[DETAIL] = DETAIL_ROWS
+    await expect(c.batch([{ ...move(5.2), k: 1 }])).resolves.toHaveLength(1)
+    expect(c.stats.encoded.masks).toBeGreaterThan(1)
+    expect(c.stats.encoded.detail).toBe(separate)
+    expect(c.bytes).toBe(cardBytes({ timestamps: true, moving: 1, readingsOnly: true }))
+    words[DETAIL] = DETAIL_ROWS - 1
+    await expect(c.batch([{ ...move(5.2), k: 2 }])).rejects.toThrow('covered 1023 rows of 1024')
+  })
+
   it('clears a live native mask only for an unchanged, fully visible bracketing drawing', async () => {
     const { c, words, calls } = await card(32, undefined, fast(), false, false, true, true)
     const move = pan([2])
@@ -1613,12 +1631,13 @@ describe('the card on a made-up device', () => {
     expect(unitsOf([{ kind: 'pan', prepare: true }])).toHaveLength(9)
   })
 
-  it('one layout for the gate\'s passes: 8 storage buffers, WebGPU\'s limit; (step 7) the detail\'s its own, 5', async () => {
-    const { calls } = await card()
+  it('shares the gate layout with the detail pass within eight storage bindings', async () => {
+    const { calls } = await card(32, undefined, measured(), true)
     const layouts = calls.filter((c) => c.startsWith('createBindGroupLayout')).map((c) => JSON.parse(c.replace(/^createBindGroupLayout #\d+ /, '')) as { binding: number, buffer?: { type: string } }[])
-    const storage = (l: typeof layouts[number]) => l.filter((x) => x.buffer && x.buffer.type !== 'uniform')
-    const gate = layouts.find((l) => l.some((x) => x.binding === 15))!, detail = layouts.find((l) => l.some((x) => x.binding === 16))!
-    expect([storage(gate).length, storage(detail).map((x) => x.binding)]).toEqual([8, [3, 7, 8, 12, 16]])
+    const gate = layouts.filter((l) => l.some((x) => x.binding === 15 || x.binding === 16))
+    expect(gate).toHaveLength(1)
+    const storage = gate[0]!.filter((x) => x.buffer && x.buffer.type !== 'uniform')
+    expect(storage.map((x) => x.binding)).toEqual([1, 3, 7, 8, 11, 12, 13, 15])
   })
 
   it('results that no pass wrote are refused, never read as zeros', async () => {

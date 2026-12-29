@@ -191,6 +191,7 @@ it.for(POWERS)('counts a held drawing from the floor of its shot on, under a pan
 
 it.for(POWERS)('live reversals require at least 656 textured pixels and a qualifying peak on %s', { timeout: 60_000 }, async (power) => {
   const r = await page.evaluate((p) => window.gate.mixedTiles(p), power)
+  expect(r.detailMatches).toBe(true)
   expect(r.uncaptured).toEqual([])
   expect(r.errors).toBe(0)
   expect(r.edge.map(({ count, skipped }) => [count, skipped])).toEqual([[655, true], [656, false]])

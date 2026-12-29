@@ -22,7 +22,7 @@ import { AUTO_CARRY, leadReading } from '../src/gate/holds.ts'
 import { curveOf } from '../src/record/track.ts'
 import { instantsOf, nearest, stepOf } from '../src/record/timeline.ts'
 import { MADE_UP, madeUpAt, madeUpTrack, TWO, twoAt, twoTracks } from '../tests/gate/made-up.ts'
-import { PEAK, RECORD, TEXTURED_PIXELS, TILES } from '../src/gate/drag.ts'
+import { DETAIL_ROWS, PEAK, RECORD, TEXTURED_PIXELS, TILES } from '../src/gate/drag.ts'
 import { compareCall, GOLDEN_TILE } from '../tests/gate/drag-compare.ts'
 import { parseShot } from './record.ts'
 import { windowMost } from './windows.ts'
@@ -657,7 +657,7 @@ export const mixedTiles = async (power: Power, kind: 'mixed' | 'continuous' | 'r
   const moved = { ...shot, lead: 0, tau: MADE_UP.tau, curves: tracks.map(curveOf) }
   const run = async (readingsOnly: boolean) => {
     const e = await engine(g, 'reference', table, 4)
-    const card = await gateOn(g, e, { readingsOnly })
+    const card = await gateOn(g, e, { readingsOnly, band: readingsOnly && kind === 'mixed' ? 53 : undefined })
     try {
       const data = new Uint16Array(W * H * 4)
       for (let k = 0; k < shot.count; k++) {
@@ -688,7 +688,8 @@ export const mixedTiles = async (power: Power, kind: 'mixed' | 'continuous' | 'r
       for (const [k, t] of [0, 0.4, 0.8].entries()) {
         rows.push(...await card.batch([{ shot, k, plan: planOf(moved, t), tau: moved.tau }]))
       }
-      return { rows, words: await wordsOf(g.device, card.records!, RECORD * TILES) }
+      const detail = kind === 'mixed' ? await wordsOf(g.device, card.sums, 3 * W * DETAIL_ROWS, W * H) : undefined
+      return { rows, words: await wordsOf(g.device, card.records!, RECORD * TILES), detail }
     } finally {
       card.destroy()
       e.destroy()
@@ -714,7 +715,9 @@ export const mixedTiles = async (power: Power, kind: 'mixed' | 'continuous' | 'r
     const at = tile * RECORD
     return { count: values[at + 20], peak: values[at], skipped: live.words[at + 20] === 0xffffffff }
   })
-  return { full: full.rows, live: live.rows, errors, omitted, noPeak, edge, uncaptured: g.uncaptured }
+  const detailMatches = full.detail && live.detail && full.detail.some((v) => v !== 0)
+    && full.detail.every((v, i) => v === live.detail![i])
+  return { full: full.rows, live: live.rows, errors, omitted, noPeak, edge, detailMatches, uncaptured: g.uncaptured }
 }
 
 /** A solid black frame pans past the edge. A white neighbour is refused, a black one accepted.

@@ -1382,6 +1382,16 @@ The reversal check subtracts the local mean of the channel average. Read the
 already supplies zeros outside the picture. Include these in the sum, then
 divide by the number of samples inside the picture, even on a partial band.
 
+When a live output needs a mask, use its 16 by 16 pixels as the
+centre of the detail tile. Load the four-pixel margin around it,
+including valid rows outside the band. Fill the centre even on lanes
+whose output belongs to the next band. The last row of detail is
+1023, so that row still needs input up to row 1027. Store three maps
+after the row sums in the same buffer. The reversal passes bind just
+those maps. Check the number of detail rows independently from the
+mask rows. Diagnostics and a picture with no mask pass still make
+detail on its own.
+
 Before a live reversal check, count the middle picture's pixels whose absolute
 detail exceeds twice the noise threshold. Check strips of 64 rows and stop
 counting as soon as 656 pixels qualify. Below 656, check every pixel in the

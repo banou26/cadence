@@ -15334,3 +15334,34 @@ of those had zero weight, 963 in a single tilt. Moving the weight
 test earlier would require an additional reduction. A compact list
 of peaks with a fallback for crowded tiles gave no clear gain over
 the lane masks on M6. Neither experiment is used.
+
+## Reading track alignment pairs in place, 29 December 2026
+
+With the operands and order of 48 recorded shots, the eight-picture
+pool copied 21773 full luma pictures, 180.6 GB. Choosing the frame to
+replace with perfect knowledge of its next use saves only 211 copies.
+Instead bind the inputs directly. Four source bindings still fit the
+limit of eight storage buffers when the point list reads the stride
+from its table of row ranks. A sums dispatch ends when the next job
+uses a different second picture. The sample index and reduction order
+stay the same.
+
+For a half-size refinement, convert a pair just before collecting its
+samples. The next conversion on the same queue cannot start until
+the previous pair has finished. This needs one pair, growing only for
+a full-size search. In the recorded jobs, 16 shots needed no additional
+picture storage, 25 needed 4147200 bytes and seven needed 16588800,
+down from 66355200 for each. The recording checked 90 pairs in each
+of three timing modes including ten cancellations per mode. The
+four-source gather matched the serial results on M6 Chromium 159
+and WebKit 26.5. Shifting the second source sampler by one index
+in the gather changed 106490 words.
+
+The first trial issued one gather per source. Across 36 pairs on the
+M6 that saved 7.43% in tracking and nothing clear in the entire worker.
+The combined gather with the smaller pair allocation on Radeon 890M
+saved a median 53.8 ms in tracking (8.32%, 10 of 12 pairs) and 85.3 ms
+to the scene decision (1.45%, eight faster). Allocations during tracking
+fell by a median 59.33 MiB. All 1216 picture readings for the four clips
+were identical. On a separate dense synthetic alignment some schedules
+were slower. Distinct second pictures cost more dispatches and bindings.

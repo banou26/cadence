@@ -110,12 +110,17 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
     return out
   }
 
-  /** Give each pair its own slots. Convert its pictures only when its alignment starts. */
-  const levelOf = (q: number, full: boolean, i = 0) => {
+  // Each chunk prepares its pair after the previous solve on the same queue. Only a search
+  // needs the full level, and it waits for the half level to finish before growing the buffer.
+  let pictures: GPUBuffer | undefined
+  const levelOf = (q: number, full: boolean) => {
     const [w, h] = full ? [1920, 1080] as const : [PW, PH] as const
     const size = 4 * w * h
-    const slot = (side: number) => ({ buffer: al.pictures, offset: size * (2 * i + side), size })
-    const a = slot(0), b = slot(1)
+    if (!pictures || pictures.size < 2 * size) {
+      pictures?.destroy()
+      pictures = storage(device, 2 * size)
+    }
+    const a = { buffer: pictures, offset: 0, size }, b = { buffer: pictures, offset: size, size }
     const prepare = (pass?: GPUComputePassEncoder) => {
       const u = params({ hold: full ? 1 : 0 })
       for (const [side, out] of [a, b].entries()) {
@@ -230,15 +235,12 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
     redrawnShare: async (q, m, region) => (await strict([{ q, m, region }], 1, 'share'))[0]!,
     refined: async (jobs, model) => {
       stats.refined += jobs.length
-      const [one] = jobs, out: Matrix[] = []
+      if (!jobs.length) return []
+      const [one] = jobs
       if (jobs.length === 1 && told?.refined && told.q === one!.q && told.region === one!.region && told.model === model && same(told.init, one!.m)) return [finer(told.refined, 2.0)]
-      // as many pairs of half the size as the room for pictures holds
-      while (out.length < jobs.length) {
-        const chunks = jobs.slice(out.length, out.length + 16).map((job, i) => [{ ...halfJob(job), ...levelOf(job.q, false, i) }])
-        const found = await al.alignMany({ w: PW, h: PH }, chunks, model, tau / 2, 10, card.take())
-        out.push(...found.map(([m]) => finer(m!, 2.0)))
-      }
-      return out
+      const chunks = jobs.map((job) => [{ ...halfJob(job), ...levelOf(job.q, false) }])
+      const found = await al.alignMany({ w: PW, h: PH }, chunks, model, tau / 2, 10, card.take())
+      return found.map(([m]) => finer(m!, 2.0))
     },
     measure: async (jobs, model) => {
       // the reference's chunks of 4 (each chunk's chosen points its jobs' union), every chunk in as few submits as the
@@ -339,6 +341,7 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
   }])) as unknown as TrackOps<number>
   const destroy = () => {
     settle()
+    pictures?.destroy()
     packed?.destroy()
     judgment?.input.destroy()
     judgment?.read.destroy()

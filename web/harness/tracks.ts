@@ -473,6 +473,35 @@ const alignCells = async (power: Power) => {
   }
 }
 
+// A common region gives all four jobs the same point set alone as in a chunk.
+const alignPairs = async (power: Power) => {
+  const g = await gpu(power)
+  const pixels = new Float32Array(1920 * 1080)
+  const frames = [0, 0.5, 1.25, 0.75, 1.5].map((dx) => {
+    for (let y = 0; y < 1080; y++) for (let x = 0; x < 1920; x++) {
+      pixels[1920 * y + x] = 0.5 + 0.2 * Math.sin((x - dx) * 0.07 + y * 0.12) + 0.2 * Math.cos((x - dx) * 0.16 - y * 0.09)
+    }
+    return storage(g.device, pixels)
+  })
+  const card = await cardOn(g, frames, 0.02, () => new Float32Array(CELLS), undefined, undefined, true)
+  const tr = await tracksOn(g, card, frames, (q) => frames[q]!, 0.02)
+  try {
+    const region = card.put(Float32Array.from({ length: CELLS }, (_, i) => i % 17 === 0 ? 0.7 : 0))
+    const jobs = [1, 2, 1, 1].map((span, q) => ({ q, region, m: IDENTITY_MATRIX, init: IDENTITY_MATRIX, span }))
+    const read = async (group: typeof jobs) => [
+      ...await tr.ops.refined(group, 'translation'), ...await tr.ops.measure(group, 'translation'),
+    ]
+    const together = await read(jobs)
+    const alone: Matrix[] = []
+    for (const job of jobs) alone.push(...await read([job]))
+    return { together, separate: [0, 2, 4, 6, 1, 3, 5, 7].map((i) => alone[i]!), uncaptured: [...g.uncaptured] }
+  } finally {
+    tr.destroy()
+    card.destroy()
+    for (const b of frames) b.destroy()
+  }
+}
+
 // The two readings land on uniform patches 64 pixels apart. A single
 // different centre affects exactly one of the 16 points spaced by two.
 const heldCells = async (power: Power, full: boolean) => {
@@ -502,7 +531,7 @@ const heldCells = async (power: Power, full: boolean) => {
   }
 }
 
-const entries = { heldCells, alignCells, tracksParts, tracksWhole, tracksOwn, measureEdge, searchWide, searchMask, searchPartitions, alignStale }
+const entries = { heldCells, alignCells, alignPairs, tracksParts, tracksWhole, tracksOwn, measureEdge, searchWide, searchMask, searchPartitions, alignStale }
 
 declare global {
   interface Window {

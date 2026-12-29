@@ -16,7 +16,7 @@ struct Call {
   cell: u32, cols: u32,                       // common weight cell width and cells per row
 }
 // a job: its matrix (f32 of the double), its offset, the loss scale's reciprocal, its weight map (offset, width, factor)
-struct Job { m0: vec4f, m1: vec4f, m2: vec4f, wOff: u32, wW: u32, wF: u32, aOff: u32, bOff: u32, p0: u32, p1: u32, p2: u32 }   // m0..m2: 9 entries, offset, inv, -; its maps' offsets in la, lb
+struct Job { m0: vec4f, m1: vec4f, m2: vec4f, wOff: u32, wW: u32, wF: u32, aOff: u32, bOff: u32, p0: u32, p1: u32, p2: u32 }   // m0..m2 hold the matrix, brightness offset and inverse loss scale.
 
 @group(0) @binding(0) var<uniform> call: Call;
 @group(0) @binding(1) var<storage, read> la: array<f32>;            // A at the level in listRows, its chosen samples in sums
@@ -27,11 +27,14 @@ struct Job { m0: vec4f, m1: vec4f, m2: vec4f, wOff: u32, wW: u32, wF: u32, aOff:
 @group(0) @binding(6) var<storage, read_write> partial: array<f32>; // job, block, 20 sums
 @group(0) @binding(7) var<storage, read_write> head: array<u32>;    // union, k, length
 @group(0) @binding(8) var<storage, read_write> marks: array<u32>;   // the union, a point
-@group(0) @binding(9) var<storage, read_write> rows: array<u32>;    // segment offsets, row counts and starting ranks
+@group(0) @binding(9) var<storage, read_write> rows: array<u32>;    // segment offsets, row counts, starting ranks and stride
 
 // The first picture stays fixed through the fit. Gather its luma in the same order
 // as the chosen points, once for each job. At full size these reads can be 31 pixels apart.
 @group(0) @binding(15) var<storage, read_write> samples: array<f32>;
+@group(0) @binding(16) var<storage, read> second: array<f32>;
+@group(0) @binding(17) var<storage, read> third: array<f32>;
+@group(0) @binding(18) var<storage, read> fourth: array<f32>;
 
 fn entryOf(j: Job, k: u32) -> f32 {
   if (k < 4u) { return j.m0[k]; }
@@ -232,6 +235,8 @@ fn scan(@builtin(local_invocation_index) li: u32) {
     let k = max(1u, total / 65536u);
     head[0] = total;
     head[1] = k;
+    // Keep the stride with the ranks so four pictures fit in eight storage bindings.
+    rows[n + 2u * height] = k;
     head[2] = (total + k - 1u) / k;
   }
 }
@@ -245,8 +250,8 @@ fn listRows(@builtin(global_invocation_id) g: vec3u) {
   let width = (call.cols + SEGS - 1u) / SEGS;
   let row = grid * call.cols;
   let x0 = (g.x % SEGS) * width;
-  let k = max(1u, head[1]);
   let n = height * SEGS;
+  let k = max(1u, rows[n + 2u * height]);
   var rank = rows[n + height + grid] + rows[n + grid] * (y % call.cell) + rows[grid * SEGS + g.x % SEGS];
   // Each selected cell contributes consecutive points of the original
   // raster row. Keep exactly the multiples of k in this interval of ranks.
@@ -257,9 +262,13 @@ fn listRows(@builtin(global_invocation_id) g: vec3u) {
       while (dest * k < rank + call.cell) {
         let index = p + (dest * k - rank);
         chosen[dest] = index;
-        for (var j = 0u; j < call.jobs; j++) {
-          samples[j * 131072u + dest] = la[jobs[j].aOff + index];
-        }
+        let v = la[index];
+        samples[dest] = v;
+        if (call.jobs > 1u) { samples[131072u + dest] = second[index]; }
+        if (call.jobs > 2u) { samples[2u * 131072u + dest] = third[index]; }
+        if (call.jobs > 3u) { samples[3u * 131072u + dest] = fourth[index]; }
+        // Larger chunks use a single shared picture.
+        for (var j = 4u; j < call.jobs; j++) { samples[j * 131072u + dest] = v; }
         dest++;
       }
       rank += call.cell;

@@ -37,7 +37,7 @@ const quick = async (known = { votes: 3, quarters: 3, price: 0.1 }, rate = () =>
     for (const b of frames) b.destroy()
     expect(r.made.filter((b) => !b.destroyed)).toEqual([])
   }
-  return { r, card, tr, region, other, submits, end }
+  return { r, card, tr, region, other, frames, submits, end }
 }
 
 describe('a step measured in one read', () => {
@@ -194,27 +194,57 @@ describe('a step measured in one read', () => {
   })
 })
 
-it('refines the motions of many pairs in one call, each between pictures of its own', async () => {
-  const { r, tr, region, end } = await quick()
-  const levels: number[] = [], sums: number[][] = []
+it('prepares just one pair after the previous solve, even across a group of 64 chunks', async () => {
+  const { r, tr, frames, region, end } = await quick()
+  const size = 960 * 540 * 4
+  const inputs: number[][] = [], pairs = new Set<GPUBuffer>()
   const make = r.device.createBindGroup
-  const first = new Map<GPUBuffer, number>()
   r.device.createBindGroup = (d) => {
     const at = (binding: number) => ([...d.entries].find((e) => e.binding === binding)?.resource as GPUBufferBinding | undefined)
     const [out, a, b] = [at(8), at(1), at(2)]
-    if (out?.buffer === tr.align.pictures) levels.push(out.offset!)
-    const samples = at(15)
-    if (a?.buffer === tr.align.pictures && samples) first.set(samples.buffer, a.offset!)
-    if (a && b?.buffer === tr.align.pictures && at(14)) sums.push([first.get(a.buffer)!, b.offset!])
+    if (out?.size === size && a) {
+      inputs.push([frames.indexOf(a.buffer), out.offset!])
+      pairs.add(out.buffer)
+    }
+    if (at(15)) expect([a!.buffer, a!.offset]).toEqual([[...pairs][0], 0])
+    if (at(14)) expect([b!.buffer, b!.offset]).toEqual([[...pairs][0], size])
     return make(d)
   }
-  const jobs = Array.from({ length: 17 }, (_, q) => ({ q, region, m: translation(q, 0) }))
-  expect(await tr.ops.refined(jobs, 'similarity')).toHaveLength(17)
-  const size = 960 * 540 * 4
-  // sixteen pairs fill the room for pictures, the last one starts at its beginning again
-  expect(levels).toEqual([...Array.from({ length: 32 }, (_, i) => i * size), 0, size])
-  expect(new Set(sums.map(String))).toEqual(new Set(Array.from({ length: 16 }, (_, i) => String([2 * i * size, (2 * i + 1) * size]))))
+  const jobs = Array.from({ length: 65 }, (_, i) => ({ q: i % 22, region, m: translation(i, 0) }))
+  expect(await tr.ops.refined(jobs, 'similarity')).toHaveLength(65)
+  expect(inputs).toEqual(jobs.flatMap(({ q }) => [[q, 0], [q + 1, size]]))
+  expect(pairs.size).toBe(1)
+  expect([...pairs][0]!.size).toBe(2 * size)
+  const labels = new Map<string, string>()
+  const passes: string[] = []
+  for (const line of r.calls) {
+    const p = /^createComputePipelineAsync (#\d+) (?:tracks|measure) (level|listRows|step) layout /.exec(line)
+    if (p) labels.set(p[1]!, p[2]!)
+    const used = /^  setPipeline (#\d+)$/.exec(line)
+    if (used && labels.has(used[1]!)) passes.push(labels.get(used[1]!)!)
+  }
+  expect(passes).toEqual(jobs.flatMap(() => ['level', 'level', 'listRows', ...Array(10).fill('step')]))
+  expect(r.stale).toEqual([])
   end()
+})
+
+it('releases both temporary pictures on an interrupted refinement', async () => {
+  const r = recorder({ timestamps: true })
+  const frames = [storage(r.g.device, 16), storage(r.g.device, 16)]
+  const card = await cardOn(r.g, frames, 0.02, cells)
+  const region = card.put(cells())
+  let calls = 0
+  const tr = await tracksOn(r.g, card, frames, (q) => frames[q]!, 0.02, () => {
+    if (++calls === 2) throw new Error('cancelled')
+  })
+  const job = { q: 0, region, m: IDENTITY_MATRIX }
+  await expect(tr.ops.refined([job, job], 'translation')).rejects.toThrow('cancelled')
+  expect(r.made.filter((b) => b.bytes === 2 * 960 * 540 * 4)).toHaveLength(1)
+  tr.destroy()
+  card.destroy()
+  for (const b of frames) b.destroy()
+  expect(r.stale).toEqual([])
+  expect(r.made.filter((b) => !b.destroyed)).toEqual([])
 })
 
 it('announces each step with the very questions it then asks', async () => {

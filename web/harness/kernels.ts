@@ -1045,22 +1045,19 @@ const measureWords = async (g: Gpu, plant?: Plant) => {
   try {
     const a = keep(storage(device, la)), b = keep(storage(device, lb))
     const weights = keep(storage(device, Float32Array.from({ length: 240 * 135 }, () => next() % 5 === 0 ? 0 : f32((next() % 1000) / 1000))))
-    // The list and the first-picture reads use distinct source offsets. Include the final partial block.
+    // The four pictures share their ranks, including the final partial block.
     const segments = await pipeline(device, 'measure segments', code, {}, 'rowCounts')
     const scan = await pipeline(device, 'measure scan', code, {}, 'scan')
     const gather = await pipeline(device, 'measure samples', code, {}, 'listRows')
     const length = 131072
-    const planes = new Float32Array(2 * n), offsets = new Uint32Array(40)
-    planes.set(la)
-    planes.set(lb, n)
-    offsets[15] = n
-    const inputs = keep(storage(device, planes)), jobs = keep(storage(device, offsets))
-    const selected = keep(storage(device, length * 4)), gathered = keep(storage(device, 2 * length * 4))
-    const rows = keep(storage(device, 18 * h * 4)), head = keep(storage(device, 16))
+    const pictures = [lb, la, la.slice().reverse(), lb.slice().reverse()]
+    const third = keep(storage(device, pictures[2]!)), fourth = keep(storage(device, pictures[3]!))
+    const selected = keep(storage(device, length * 4)), gathered = keep(storage(device, 4 * length * 4))
+    const rows = keep(storage(device, (18 * h + 1) * 4)), head = keep(storage(device, 16))
     for (const cell of [4, 1, 2]) {
       const cols = w / cell, height = h / cell
       const grid = new Uint32Array(16)
-      grid.set([w, h, 0, 2])
+      grid.set([w, h, 0, 4])
       grid.set([cell, cols], 12)
       const u = keep(uniform(device, grid))
       const flags = Uint32Array.from({ length: cols * height }, (_, i) =>
@@ -1069,20 +1066,20 @@ const measureWords = async (g: Gpu, plant?: Plant) => {
       run(device, [
         [segments, [u, undefined, undefined, undefined, undefined, undefined, undefined, undefined, marks, rows], Math.ceil(height / 4)],
         [scan, [u, undefined, undefined, undefined, undefined, undefined, undefined, head, undefined, rows], 1],
-        [gather, [u, inputs, undefined, selected, jobs, undefined, undefined, head, marks, rows,
-          undefined, undefined, undefined, undefined, undefined, gathered], Math.ceil(h * 16 / 64)],
+        [gather, [u, b, undefined, selected, undefined, undefined, undefined, undefined, marks, rows,
+          undefined, undefined, undefined, undefined, undefined, gathered, a, third, fourth], Math.ceil(h * 16 / 64)],
       ])
       const points = all.filter((p) => flags[Math.floor(p / w / cell) * cols + Math.floor((p % w) / cell)])
       const step = Math.max(1, Math.floor(points.length / 65536))
       const indices = Uint32Array.from(points.filter((_, i) => i % step === 0))
       compare(out, 'sample counts', await readAll(device, head, 12), Uint32Array.of(points.length, step, indices.length))
       compare(out, 'sample indices', await readAll(device, selected, indices.byteLength), indices)
-      const expected = new Float32Array(2 * length)
-      indices.forEach((p, i) => { expected[i] = lb[p]!; expected[length + i] = la[p]! })
+      const expected = new Float32Array(4 * length)
+      pictures.forEach((picture, j) => indices.forEach((p, i) => { expected[j * length + i] = picture[p]! }))
       if (cell === 4) compare(out, 'sampled luma', await readAll(device, gathered, expected.byteLength), expected)
       else {
         const got = new Float32Array(await readAll(device, gathered, expected.byteLength))
-        for (const at of [0, length]) compare(out, 'partial sampled luma', got.slice(at, at + indices.length).buffer, expected.subarray(at, at + indices.length))
+        for (const at of [0, length, 2 * length, 3 * length]) compare(out, 'partial sampled luma', got.slice(at, at + indices.length).buffer, expected.subarray(at, at + indices.length))
       }
     }
     const part = keep(uniform(device, new Uint32Array(4))), loss = keep(uniform(device, Float32Array.of(120, 0, 0, 0)))

@@ -30,8 +30,16 @@ describe('the search reads', () => {
       return data
     }
     const m = [1, 0, dx, 0, 1, 0, 0, 0, 1]
-    const before = r.calls.length
+    const before = r.calls.length, allocated = r.made.length
     const found = await tr.ops.search(0, m, region, [], 'translation')
+    const levels = r.made.slice(allocated)
+    const half = levels.filter((b) => b.bytes === 2 * 960 * 540 * 4)
+    const full = levels.filter((b) => b.bytes === 2 * 1920 * 1080 * 4)
+    expect(half).toHaveLength(count >= 2000 ? 1 : 0)
+    expect(half.every((b) => b.destroyed)).toBe(true)
+    expect(full).toHaveLength(count >= 2000 ? 1 : 0)
+    expect(full.every((b) => !b.destroyed)).toBe(true)
+    expect(r.stale).toEqual([])
     tr.destroy()
     card.destroy()
     frame.destroy()

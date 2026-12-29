@@ -77,7 +77,7 @@ beforeAll(async () => {
 })
 afterAll(async () => { await page?.close(); await browser?.close() })
 
-type Entries = Record<'heldCells' | 'alignCells' | 'tracksParts' | 'tracksWhole' | 'tracksOwn' | 'measureEdge' | 'searchWide' | 'searchMask' | 'searchPartitions' | 'alignStale', (...a: unknown[]) => unknown>
+type Entries = Record<'heldCells' | 'alignCells' | 'alignPairs' | 'tracksParts' | 'tracksWhole' | 'tracksOwn' | 'measureEdge' | 'searchWide' | 'searchMask' | 'searchPartitions' | 'alignStale', (...a: unknown[]) => unknown>
 const call = async <T>(name: keyof Entries, ...args: unknown[]) =>
   (await page.evaluate(([n, a]) => ((window as unknown as { tracks: Entries }).tracks[n as keyof Entries])(...(a as unknown[])), [name, args] as const)) as T
 
@@ -103,6 +103,15 @@ onBoth('the packed search mask', (power) => {
     expect(r.full.every(Number.isFinite)).toBe(true)
     expect(r.full[2]).toBeGreaterThan(0.4)
     expect(r.results).toEqual([r.full, r.full, r.full, r.full])
+  })
+
+  it('refines and measures distinct pairs as it does each one alone', { timeout: 120_000 }, async () => {
+    const r = await call<{ together: number[][], separate: number[][], uncaptured: string[] }>('alignPairs', power)
+    expect(r.uncaptured).toEqual([])
+    expect(r.together).toHaveLength(8)
+    expect(r.together.flat().every(Number.isFinite)).toBe(true)
+    expect(r.together.map((m) => Math.sign(m[2]!))).toEqual([1, 1, -1, 1, 1, 1, -1, 1])
+    expect(r.together).toEqual(r.separate)
   })
 
   it('writes every alignment weight and cell share on both axes and ties', { timeout: 120_000 }, async () => {

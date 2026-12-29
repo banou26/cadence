@@ -102,38 +102,47 @@ describe('the alignments on a recording card', () => {
     expect(r.made.filter((b) => !b.destroyed)).toEqual([])
   })
 
-  it('shares the two sides of neighbouring pairs and protects frames needed later in a chunk', async () => {
-    const { g, calls, device, made } = recorder()
-    const al = await alignOn(g)
-    const size = 32 * 16
-    const frames = Array.from({ length: 9 }, () => storage(g.device, size * 4))
-    const weights = storage(g.device, 4 * 8)
-    const offsets: number[][] = []
-    const save = device.queue.writeBuffer
-    device.queue.writeBuffer = (b, at, data, from, bytes) => {
-      if (data instanceof Uint8Array && data.byteLength === 4 * 80) {
-        const words = new Uint32Array(data.buffer, data.byteOffset, data.length / 4)
-        offsets.push(Array.from(words.filter((_, i) => i % 20 === 15 || i % 20 === 16), (n) => n / size))
-      }
-      save(b, at, data, from, bytes)
-    }
+  it('binds each picture directly, sharing the point ranks and adjacent equal second pictures', async () => {
+    const r = recorder({ timestamps: true, rate: () => 100 })
+    const { g, calls, device, made } = r
+    const settings = watch(r, 0), starts = watch(r, 14)
+    const times = always(false, alignmentTimes(12))
+    times.levels.set(1920, { prep: 0.2, step: 0.1, quarter: 0.1 })
+    for (let i = 0; i < 4; i++) times.packer.seen(1, 0.1, true)
+    times.packer.seen(60, 6, false, 6)
+    const al = await alignOn(g, undefined, times)
+    const frames = Array.from({ length: 7 }, () => storage(g.device, 1920 * 1080 * 4))
+    const weights = storage(g.device, 4 * 32400)
     const pair = (a: number, b: number) => ({
-      m: IDENTITY_MATRIX, a: frames[a]!, b: frames[b]!, map: weights, width: 4, cells: 8, factor: 8,
+      m: IDENTITY_MATRIX, a: frames[a]!, b: frames[b]!, map: weights, width: 240, cells: 32400, factor: 8,
     })
-    const first = [pair(0, 1), pair(1, 2), pair(2, 3), pair(3, 4)]
-    const second = [pair(5, 6), pair(6, 7), pair(7, 8), pair(8, 0)]
-    const level = { w: 32, h: 16 }
-    const copies = () => calls.filter((c) => c.startsWith('copyBufferToBuffer ') && c.endsWith(' 2048')).length
-    await al.alignMany(level, [first, second, second], 'translation', 0.02, 1)
-    expect(copies()).toBe(9)
-    expect(offsets).toEqual([[0, 1, 1, 2, 2, 3, 3, 4], [5, 6, 6, 7, 7, 1, 1, 0], [5, 6, 6, 7, 7, 1, 1, 0]])
-    await al.align(level, [pair(7, 8)], 'translation', 0.02, 1)
-    expect(copies()).toBe(9)
-    await al.align(level, first, 'translation', 0.02, 1)
-    expect(copies()).toBe(14)
+    const mixed = [pair(0, 1), pair(1, 5), pair(2, 5), pair(3, 6)]
+    const common = [pair(3, 0), pair(3, 1), pair(3, 2), pair(3, 4)]
+    using bindings = vi.spyOn(device, 'createBindGroup')
+    await al.alignMany({ w: 1920, h: 1080 }, [mixed, common], 'translation', 0.02, 2)
+    expect(calls.filter((c) => c.startsWith('copyBufferToBuffer ') && c.endsWith(' 8294400'))).toHaveLength(0)
+    expect(made.some((b) => b.bytes === 8 * 1920 * 1080 * 4)).toBe(false)
+    const groups = bindings.mock.calls.map(([d]) => new Map([...d.entries].map((e) => [e.binding, e.resource as GPUBufferBinding])))
+    const lists = groups.filter((group) => group.has(15))
+    expect(lists.map((group) => [1, 16, 17, 18].map((b) => frames.indexOf(group.get(b)!.buffer))))
+      .toEqual([[0, 1, 2, 3], [3, 3, 3, 3]])
+    expect(lists.every((group) => group.size === 9 && group.get(9)!.buffer.size >= (18 * 1080 + 1) * 4)).toBe(true)
+    const jobs = (label: string) => settings().filter((s) => s.label === 'measure ' + label).map((s) => s.words[3])
+    expect(jobs('unite')).toEqual([4, 4])
+    expect(jobs('listRows')).toEqual([4, 4])
+    const sums = groups.filter((group) => group.has(14))
+    expect(sums.every((group) => group.get(1)!.buffer === lists[0]!.get(15)!.buffer)).toBe(true)
+    expect(sums.map((group) => frames.indexOf(group.get(2)!.buffer))).toEqual([1, 5, 6, 0, 1, 2, 4])
+    const sent = starts().map(({ words, across, down }) => [words[0], words[1], across, down])
+    const first = [[0, 0, 128, 1], [1, 0, 128, 2], [3, 0, 128, 1]]
+    const second = [0, 1, 2, 3].map((i) => [i, 0, 128, 1])
+    expect(sent).toEqual([...first, ...first, ...second, ...second])
+    await expect(al.align({ w: 1920, h: 1080 }, [mixed[0]!, { ...mixed[1]!, a: undefined }], 'translation', 0.02, 1))
+      .rejects.toThrow('Incomplete alignment pictures')
     al.destroy()
     weights.destroy()
     frames.forEach((b) => b.destroy())
+    expect(r.stale).toEqual([])
     expect(made.filter((b) => !b.destroyed)).toEqual([])
   })
 
@@ -842,8 +851,7 @@ it('refreshes high parts, remainders and every offset in a reused pair of upload
             expect([...f.subarray(at + 9, at + 18)]).toEqual(job.m.map(v => Math.fround(v - Math.fround(v))))
             expect([...u.subarray(at + 18, at + 20)]).toEqual([0, 0])
           } else {
-            const slots = c === 2 ? (k ? [512, 0] : [0, 512]) : [0, 0]
-            expect([...u.subarray(at + 11, at + 20)]).toEqual([0, k * 128, 16, 2, ...slots, 0, 0, 0])
+            expect([...u.subarray(at + 11, at + 20)]).toEqual([0, k * 128, 16, 2, 0, 0, 0, 0, 0])
           }
         }
       }

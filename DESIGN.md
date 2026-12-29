@@ -1998,9 +1998,11 @@ eight-row group while storing point terms. Use the same permutation
 when reading them. Merge the 128 partial sums eight at a time, then
 four, then four, retaining the same ordered float32 additions.
 When listing points for track alignment, gather the first picture's
-float32 luma at each chosen point once per job. Use the same raster
-order and the job's own source offset. Every iteration reads those
-samples by rank and projects the second picture at its current fit.
+float32 luma at each chosen point once per job. All jobs keep the same
+raster order and stride. Store the stride beside the row ranks, leaving
+room for four source pictures in the eight storage bindings. Every
+iteration reads those samples by rank and projects the second picture
+at its current fit.
 Only the sample storage can be reused by another chunk. Collect its
 values again from the new inputs.
 For each projected coordinate, division by exactly one may return
@@ -2145,10 +2147,17 @@ rows in parallel and add the earlier groups' counts to each starting
 rank. Within a cell, each additional pixel row advances the rank by
 one selected row's width. Visit all pixel rows when gathering samples.
 
-A single full-size pair can bind its two luma frames directly. Within one alignment
-call, chunks of up to four pairs share eight frame slots. A frame on either side
-of a pair can reuse the same immutable buffer's slot. Protect all the current
-chunk's inputs before replacing a slot and copy only when that chunk begins.
+Bind each full-size luma picture directly. Up to four pairs share one
+point list. Only consecutive jobs reading the same second picture can
+share a sums dispatch. Keep each job's original range of partial sums.
+Larger chunks always use a shared pair.
+
+For levels converted from half precision, allocate one pair of pictures
+at the first conversion. On the same queue, prepare each chunk after
+the previous solve and before gathering its samples. The half-size pair
+takes 4147200 bytes. A full-size search waits for its half-size fit to
+finish before growing the pair to 16588800 bytes. Reuse the larger
+allocation for any later conversions in the shot.
 
 After excluding points explained by the identity or any earlier track, keep a search
 point only when its region weight is strictly above 0.5. Read back 30 words of 32 bits

@@ -15468,3 +15468,25 @@ the two orders gave 84.6 to 25.5 and 71.7 to 24.6 ms of thread CPU
 time. Unchanged builds differed by about 15% there. On six full
 instrumented M6 runs the masks and all 733 output readings agreed.
 The two measured pairs alone do not establish an overall speedup.
+
+## Selecting possible stuck pixels under two motions, 30 December 2026
+
+At an interior drawing with at least one motion below two pixels
+everywhere, there is no possible tear. A strict match also sets that
+track's may bit, so a stuck pixel must belong to a track reaching
+two pixels. When only the lead can do that, use the same selection
+by source colour and lead change as for one moving track. Still
+test every competing track on the selected pixels. A slow one with
+just a may bit can rule out the pixel. Complete comparisons, including
+the ones inspected by the lighting diagnostics, stay available.
+
+For m304-1000 four alternating comparisons against alpha.25 gave
+the same 405 output readings in each pair. Median paired time saved
+for the complete worker was 11.2% in M6 Chromium 159 and 9.5% on a
+loaded Radeon 890M in Chrome 158. Both won four times. The GPU time
+to check whether pixels followed a moving track fell from 225 to 30
+ms and from 1183 to 312 ms respectively. These numbers describe
+one shot where the second track never requires a tear check. Other
+shots can need the complete comparison. Skipping the neighbourhood
+lookup too saved another 5.5 ms in that pass on M6 with no clear
+overall gain. The latter change is left out.

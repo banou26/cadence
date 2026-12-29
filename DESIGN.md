@@ -2528,8 +2528,10 @@ Before comparing neighbours in live playback, keep only pixels near their source
 colour whose unclamped value changed enough to be stuck or torn. A bad pixel or
 ghost is judged at its source colour. Include every neighbour within six pixels
 of a possible tear so its isolation check sees every held pixel. This selection
-applies only to the current output. With several tracks, or for a diagnostic mask,
-the full comparison remains valid for the rest of that source frame.
+applies only to the current output. Also use it for a strict-only check when
+every track except the lead stays below two pixels. Any stuck pixel must then
+follow the lead, so it too requires the same change in colour. Always reuse a
+complete comparison already available. For diagnostic masks, compare every pixel.
 
 In live readings a 16 by 16 group loads the mask plus a seven-pixel margin,
 including neighbours outside the current band. The reference row starts on

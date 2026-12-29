@@ -411,6 +411,16 @@ describe('the model: stuck and torn on made-up masks (ev:372-388)', () => {
     expect(ones(r.torn)).toBe(0)
   })
 
+  it('a slow track can veto the lead through may alone, even before the lead in the list', () => {
+    const s = base()
+    s.tracks[0]!.far = none
+    const slow = follows(a(1), maskOf(x => x < 2), all)
+    const lead = follows(all, all, all)
+    const out = stuckOf(s, { 0: slow, 1: lead })
+    expect(Array.from(out.stuck.slice(0, 3))).toEqual([0, 0, 1])
+    expect(ones(out.torn)).toBe(0)
+  })
+
   it('stuck: not near, not claimed, or a may track that changes it little: none', () => {
     const s = base()
     s.near = maskOf((x) => x !== 3)

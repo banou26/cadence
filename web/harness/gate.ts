@@ -354,7 +354,7 @@ export const madeUp = async (power: Power, band?: number, two = false) => {
 }
 
 /** Compare every mask word on clipped stripes with a nearby held patch, with a zoom or two translations. */
-export const selectedMotion = async (power: Power, band?: number, slow = false) => {
+export const selectedMotion = async (power: Power, band?: number, slow: boolean | 'last' = false) => {
   const { g } = await onCard(power)
   const { e } = await madeOn(power)
   const track = madeUpTrack(W, H)
@@ -364,12 +364,13 @@ export const selectedMotion = async (power: Power, band?: number, slow = false) 
     const other = twoTracks(W, H)[1]!
     other.matrices = other.matrices!.map((v, i) => i % 9 === 5 ? Math.floor(i / 9) : v)
     tracks.push(other)
+    if (slow === 'last') tracks.reverse()
   } else {
     track.model = 'similarity'
     track.matrices = track.matrices!.map((v, i) => i % 9 === 0 || i % 9 === 4 ? v + Math.floor(i / 9) / 100000 : v)
   }
   const shot = { tracks, count: MADE_UP.count }
-  const moved = { ...shot, lead: 0, curves: tracks.map(curveOf), tau: MADE_UP.tau }
+  const moved = { ...shot, lead: tracks.indexOf(track), curves: tracks.map(curveOf), tau: MADE_UP.tau }
   const plans = [0.4, 0.6, 1.4].map((t) => planOf(moved, t))
   const run = async (readingsOnly: boolean) => {
     const card = await gateOn(g, e, { readingsOnly, drags: false, band })

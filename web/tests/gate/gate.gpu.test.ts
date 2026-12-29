@@ -96,7 +96,8 @@ it.for([['default', BAND], ['low-power', undefined]] as const)('keeps every moti
 })
 
 it.for(POWERS)('keeps stuck pixels when a second track is too slow to tear on %s', { timeout: 120_000 }, async (power) => {
-  const r = await page.evaluate((p) => window.gate.selectedMotion(p, undefined, true), power)
+  const r = await page.evaluate(([p, band]) => window.gate.selectedMotion(p, band, p === 'default' ? 'last' : true),
+    [power, power === 'default' ? BAND : undefined] as const)
   expect(r.uncaptured).toEqual([])
   expect(r.dilation[0]).toBeGreaterThan(0)
   expect(r.dilation[1]).toBe(0)

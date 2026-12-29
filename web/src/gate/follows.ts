@@ -102,6 +102,12 @@ export const motionChecks = (shot: Shot, moving: number[], plan: Plan): MotionCh
   return far ? 'all' : 'none'
 }
 
+/** Whether every moving track other than the lead is strictly below REACH.
+ * In a strict-only check, any stuck pixel must then follow the lead. */
+export const onlyLead = (shot: Shot, moving: number[], plan: Plan) =>
+  moving.includes(plan.leadTrack) && moving.every(k => k === plan.leadTrack ||
+    belowReach(readingOf(shot.tracks[k]!, plan.n, plan.samples[k]!)))
+
 /** Add the row's square before comparing. Subtracting it from the bound would round differently. */
 const firstOf = (sorted: Float64Array, bound: number, extra = 0) => {
   let lo = 0, hi = sorted.length

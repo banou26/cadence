@@ -37,7 +37,7 @@ import { hann } from '../seeds/host.ts'
 import { fftCode, twiddles } from '../seeds/transform.ts'
 import { CALL_PASSES, CALL_RAN, CALL_WORDS, closes, DETAIL_ROWS, DRAGGED_AT, GROUP, JUDGED_AT, MOST_CALLS, noiseOf, PAIRS, PEAK, RECORD, slotOf, sourceBand, SPECTRUM_BYTES, SURFACE_BYTES, TEXTURED, TEXTURED_PIXELS, TEXTURE_AT, TILE, TILES } from './drag.ts'
 import { holdsShader, tabTable } from './evidence.ts'
-import { carryAt, FRAME_RECORD, frameAt, frameWords, HOLDS, identityWords, IDENT, motionChecks, movingOf, outputAt, outputWords, TAG, wordsOf } from './follows.ts'
+import { carryAt, FRAME_RECORD, frameAt, frameWords, HOLDS, identityWords, IDENT, motionChecks, movingOf, onlyLead, outputAt, outputWords, TAG, wordsOf } from './follows.ts'
 import { carriedAt, CARRY, carryWords, CELLS, holdsBefore, IDENTITY_AT, identityRecord, jobAt, jobRecords, jobWords, leadReading, othersOf, plainSides, planWords, recordAt, sidesOf, weightAt } from './holds.ts'
 import { CH, CW, GRID, meanOf, OFF } from './order.ts'
 import { bandsOf, BAND_WORDS, filledPieces, foreseen, matchOf, readBands, REACH_WORDS } from './seam.ts'
@@ -725,7 +725,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
   }
   // When only a prefix fits, the next batch offers the same plans again. Their
   // displacements stay fixed, but the proof texture and pass history can change.
-  type Geometry = { shot: Shot, n: number, carried: boolean, checks?: MotionChecks }
+  type Geometry = { shot: Shot, n: number, carried: boolean, checks?: MotionChecks, onlyLead?: boolean }
   const geometry = new WeakMap<Plan, Geometry>()
   const geometryOf = ({ plan, shot }: Job): Geometry => {
     const saved = geometry.get(plan)
@@ -843,7 +843,10 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
       const info = reads[k]!
       const checks = info.checks ??= opt.readingsOnly ? motionChecks(shot, moving, o.plan) : 'all'
       const stuck = checks !== 'none', strictOnly = checks === 'strict'
-      const selective = stuck && selectPixels
+      // Strict implies may. When no other track reaches two pixels,
+      // a stuck pixel must pass the lead change test. Keep prior full words.
+      const selective = stuck && (selectPixels || (strictOnly && !opt.lighting && followed === 'none' &&
+        (info.onlyLead ??= onlyLead(shot, moving, o.plan))))
       const follows = stuck && (selective || followed === 'none' || (!strictOnly && followed === 'strict'))
       if (follows) followed = selective ? 'none' : checks
       // Without stuck, torn, carried, a border or a kept graphic (which can leave doubt) the only possible flag is

@@ -1190,13 +1190,13 @@ const card = async (slots = 32, band?: number, costs?: Costs, drags = false, sea
 }
 
 describe('the card on a made-up device', () => {
-  const pan = (speeds: number[]) => {
+  const pan = (speeds: number[], lead = 0) => {
     const tracks = speeds.map((speed) => {
       const track = SHOT.tracks[0]!
       return { ...track, matrices: track.matrices!.map((v, i) => i % 9 === 2 ? speed * Math.floor(i / 9) : v) }
     })
     const shot = { ...SHOT, tracks }
-    const moved = { ...shot, lead: 0, tau: 0.01, curves: tracks.map(curveOf) }
+    const moved = { ...shot, lead, tau: 0.01, curves: tracks.map(curveOf) }
     return (t: number) => ({ shot, tau: moved.tau, plan: planOf(moved, t) })
   }
   const report = (words: Uint32Array, k: number, windows: boolean, stuck: boolean, follows: boolean) => {
@@ -1356,6 +1356,42 @@ describe('the card on a made-up device', () => {
     words[TAGGED] = 0
     words[holdWordsAt(0) + 6] = H - 1
     await expect(c.batch([at(5.2)])).rejects.toThrow('plane covered')
+  })
+
+  it.for([0, 1])('selects strict pixels only for a sole long move by lead %i and reuses a complete comparison', async (lead) => {
+    const costs = { ...fast(), 'follows 2+0 selected': { rows: H, ms: 0 }, 'stuck 2+0 selected': { rows: H, ms: 0 } }
+    const { c, words, calls } = await card(32, undefined, costs, false, false, true)
+    const names = new Map([...ids(calls)].map(([name, id]) => [`  setPipeline #${id}`, name]))
+    const move = pan(lead ? [6, 11] : [11, 6], lead)
+    for (const t of [4.8, 5.2]) {
+      const at = calls.length
+      report(words, 0, true, true, false)
+      words[DONE + 4] = H
+      await expect(c.batch([move(t)])).resolves.toHaveLength(1)
+      const passes = calls.slice(at).map(line => names.get(line)).filter(name => name?.startsWith('gate'))
+      expect(passes).toEqual(['gateMasks', 'gateFollowsSelected', 'gateStuck', 'gatePatches'])
+    }
+    fillHold(words, 0)
+    report(words, 0, true, true, true)
+    await expect(c.batch([move(5.4)])).resolves.toHaveLength(1)
+    const count = c.stats.encoded.follows
+    report(words, 0, true, true, false)
+    await expect(c.batch([move(5.2)])).resolves.toHaveLength(1)
+    expect(c.stats.encoded.follows).toBe(count)
+  })
+
+  it('keeps all strict candidates when another track can reach the bound', async () => {
+    const { c, words, calls } = await card(32, undefined, fast(), false, false, true)
+    const names = new Map([...ids(calls)].map(([name, id]) => [`  setPipeline #${id}`, name]))
+    for (const move of [pan([1, 11]), pan([11, 1, 12]), pan([11, 1, 10])]) {
+      const at = calls.length
+      report(words, 0, true, true, false)
+      words[DONE + 4] = H
+      await expect(c.batch([move(5.2)])).resolves.toHaveLength(1)
+      const passes = calls.slice(at).map(line => names.get(line))
+      expect(passes).toContain('gateFollows')
+      expect(passes).not.toContain('gateFollowsSelected')
+    }
   })
 
   it('shares strict matches until every track can reach two pixels, then keeps the complete comparison', async () => {

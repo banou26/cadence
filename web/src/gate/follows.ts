@@ -36,6 +36,17 @@ export const farAt = (a: Matrix, x: number, y: number, bound = REACH * REACH) =>
   return dx * dx + dy * dy >= bound
 }
 
+// For a translation, positions between consecutive powers of two
+// have the same double spacing. Adding one moves an even number of
+// steps, preserving halfway rounding and the difference from the index.
+// Recheck at either boundary, including when approaching zero.
+const spanOf = (s: number) => {
+  const n = Math.floor(Math.abs(s))
+  if (!(n >= 1 && n < 2 ** 30)) return 1
+  const lower = 1 << (31 - Math.clz32(n))
+  return s > 0 ? 2 * lower - n : Math.max(1, n - lower)
+}
+
 /** Whether any centre in this rectangle reaches a squared displacement. For separable
  * readings the greatest column and row can occur together. Even a translation can
  * cross the threshold only at an interior pixel because of double rounding. */
@@ -43,14 +54,17 @@ export const reaches = (a: Matrix, [x0, x1, y0, y1]: Rect, bound: number) => {
   if (!separable(a)) throw new Error('reaches needs a separable reading')
   if (x0 === x1 || y0 === y1) return false
   if (farAt(a, x0, y0, bound)) return true
+  const linear = a[0] === 1 && a[4] === 1 && a[8] === 1
   let mostX = 0
-  for (let x = x0; x < x1; x++) {
-    const dx = sxOf(a, x) - x
+  for (let x = x0; x < x1;) {
+    const s = sxOf(a, x), dx = s - x
     mostX = Math.max(mostX, dx * dx)
+    x += linear ? spanOf(s) : 1
   }
-  for (let y = y0; y < y1; y++) {
-    const dy = syOf(a, y) - y
+  for (let y = y0; y < y1;) {
+    const s = syOf(a, y), dy = s - y
     if (!(mostX + dy * dy < bound)) return true
+    y += linear ? spanOf(s) : 1
   }
   return false
 }
@@ -106,14 +120,16 @@ const rankRuns = (a: Matrix, cols: Uint32Array) => {
   if (a[0] !== 1 || a[4] !== 1 || a[8] !== 1 || !Number.isFinite(a[2])) return
   const starts: number[] = [], squares: number[] = []
   let previous = Number.NaN
-  for (let x = 0; x < cols.length; x++) {
-    const d = sxOf(a, x) - x
+  for (let x = 0; x < cols.length;) {
+    const s = x + a[2]!, d = s - x
     const square = d * d
-    if (square === previous) continue
-    if (squares.length === 32) return
-    starts.push(x)
-    squares.push(square)
-    previous = square
+    if (square !== previous) {
+      if (squares.length === 32) return
+      starts.push(x)
+      squares.push(square)
+      previous = square
+    }
+    x += spanOf(s)
   }
   starts.push(cols.length)
   const below = (bound: number, extra: number) => {
@@ -172,11 +188,18 @@ export const farOf = (a: Matrix, [h, w]: [number, number] = [H, W], bound = REAC
   if (!separable(a)) throw new Error('far: the integers are for a separable move')
   const cols = new Uint32Array(w), rows = new Uint32Array(h)
   const below = rankRuns(a, cols) ?? rankSorted(a, cols)
-  let previous = Number.NaN
-  for (let y = 0; y < h; y++) {
-    const d = syOf(a, y) - y
-    rows[y] = d === previous ? rows[y - 1]! : below(bound, d * d)
-    previous = d
+  if (a[4] === 1 && a[8] === 1) {
+    for (let y = 0; y < h;) {
+      const s = y + a[5]!, d = s - y
+      const end = y + spanOf(s)
+      rows.fill(below(bound, d * d), y, end)
+      y = end
+    }
+  } else {
+    for (let y = 0; y < h; y++) {
+      const d = syOf(a, y) - y
+      rows[y] = below(bound, d * d)
+    }
   }
   return { cols, rows }
 }

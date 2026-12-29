@@ -14670,3 +14670,22 @@ Moving the quarter-pixel addition past division failed on a column
 at 256. Omitting the clear failed on reused host storage. Giving
 the renderer a fresh source array for each write failed the test of
 three successive uploads.
+
+## CPU displacement comparisons in a pan, 29 December 2026
+
+For an integer index x, (x + shift) - x can change as x grows,
+even at a constant shift. Sample once while x + shift stays between
+adjacent powers of two in the range described in DESIGN. Count the
+entire run for the ranks. Test each position again near zero or for
+very large values. A scalar comparison over 12421 shifts matched
+50876416 positions, 7521411 ranks and 37263 clipped reach decisions.
+The old code read 3002 offsets on a 1080p translation that missed
+the bound. The new test allows at most 63.
+
+In 5139 plans from 16 recorded shots, 2194 outputs needed carry
+words and 680 needed the full motion test. Those choices and the
+host words matched. Generating this part of the data in Node 26
+fell from a median 38.08 to 13.07 ms on the M6 (11 paired runs)
+and 61.52 to 24.47 ms on the Ryzen 7 9800X3D (15). Every pair
+improved. A copy of the old code differed by under 1% at the
+median on both. These times cover the whole set of 16 shots.

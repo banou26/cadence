@@ -136,6 +136,38 @@ describe('far (ev:381-382): REACH px or more, decided in doubles as the referenc
     }
   })
 
+  it('checks translations by spans of equal precision on both axes', () => {
+    const m = T(0.125, -0.25)
+    let reads = 0
+    for (const i of [2, 5]) {
+      const offset = m[i]!
+      Object.defineProperty(m, i, { get: () => { reads++; return offset } })
+    }
+    expect(reaches(m, [0, W, 0, H], 4)).toBe(false)
+    expect(reads).toBeLessThan(64)
+    reads = 0
+    const { cols, rows } = farOf(m)
+    expect(cols.every(v => v === 0)).toBe(true)
+    expect(rows.every(v => v === W)).toBe(true)
+    expect(reads).toBeLessThan(64)
+  })
+
+  it('keeps exact ranks and threshold ties across powers of two, including a crossing of zero', () => {
+    const n = 2049
+    for (const offset of [1 - 2 ** -53, 2 - 2 ** -43, -(2 ** -44), -1.1, -1023.975, -2048.75, 2 ** 53, -(2 ** 53)]) {
+      const squares = Array.from({ length: n }, (_, x) => (x + offset - x) ** 2)
+      const ranks = new Map([...new Set(squares)].map(v => [v, squares.filter(q => q < v).length]))
+      const { cols } = farOf(T(offset, 0), [1, n])
+      expect(cols.every((v, i) => v === ranks.get(squares[i]!))).toBe(true)
+      const move = T(0, offset)
+      for (const bound of ranks.keys()) {
+        const { rows } = farOf(move, [n, 1], bound)
+        expect(rows.every((v, i) => v === Number(squares[i]! < bound))).toBe(true)
+        expect(reaches(move, [0, 1, 13, n - 7], bound)).toBe(squares.slice(13, -7).some(v => v >= bound))
+      }
+    }
+  })
+
   it('weights repeated squares by the full run and keeps exact ranks when every other column rounds differently', () => {
     const w = W
     for (const dx of [Math.SQRT2, 2 - 1e-13, 2 ** 53]) {

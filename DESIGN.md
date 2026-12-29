@@ -2378,6 +2378,13 @@ squared row displacement. A yes/no carried-motion check can stop at the first vi
 centre if it already reaches the bound. Otherwise compare each row with the greatest
 column. For a translation, count each run of identical squared column displacements
 with its full length. Keep the sum of the column and row squares in double precision.
+For a unit scale and divisor, visit a translated coordinate once
+until the next change of double spacing. Between adjacent powers of
+two with magnitude from 1 to below 2^30, an integer increment moves
+an even number of representable steps. This preserves the rounding
+of the sum even at ties. The displacement after subtracting the pixel
+index is then identical. Recheck each boundary, including on the
+negative side of zero. Outside that range visit every coordinate.
 For a zoom or more than 32 runs, merge both sides of the smallest square
 in increasing order. Give equal values the same rank. If rounding breaks
 that order, sort the full list and replace all partial ranks.

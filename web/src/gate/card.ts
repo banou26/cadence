@@ -1147,8 +1147,9 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
     }
     const take = async ({ pieces, submits, staging, pooled, left, stampBytes, end, back }: Sent) => {
       const { data: got, ready } = await Promise.race([back, failed.promise]), n = pieces.length
-      const wall = ready - Math.max(left, came)
-      came = ready
+      // Mappings can finish out of order. Count only the wait beyond earlier submissions.
+      const wall = Math.max(0, ready - Math.max(left, came))
+      came = Math.max(came, ready)
       stats.waitMs += wall
       stats.longestWall = Math.max(stats.longestWall, wall)
       const t = query ? new BigUint64Array(got, 0, 2 * n) : undefined

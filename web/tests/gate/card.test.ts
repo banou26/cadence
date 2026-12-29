@@ -1795,6 +1795,26 @@ describe('the card on a made-up device', () => {
     expect([c.stats.longestWall, c.stats.waitMs]).toEqual([10, 90])
   })
 
+  it('counts overlapping waits once when a later mapping finishes first', async () => {
+    let clock = 0
+    using _clock = vi.spyOn(performance, 'now').mockImplementation(() => clock)
+    const { c, words, answers, rest, watch } = await patient(alone(1.2), { ms: 1.2, live: true })
+    const done = c.batch(liveJobs(words))
+    await rest()
+    expect(answers).toHaveLength(3)
+    clock = 5
+    answers.splice(1, 1)[0]!()
+    await rest()
+    clock = 10
+    answers.shift()!()
+    await rest()
+    clock = 20
+    await watch(done)
+    await done
+    expect([c.stats.longestWall, c.stats.waitMs]).toEqual([10, 20])
+    c.destroy()
+  })
+
   it('sends an unmeasured piece only to an idle card, and nothing behind it', async () => {
     const costs = alone(1.2)
     delete costs.pan

@@ -16101,3 +16101,14 @@ The elapsed sums were 79.199 to 78.818 seconds on the M6 (15 of 24
 pairs faster) and 121.570 to 122.769 on Radeon (8 of 16 faster).
 Keep the reduction in traffic. The runs show no reliable change in
 time to a scene decision.
+
+## Indexing reordered pictures, 30 December 2026
+
+Keep the private packet array in decode order. Sort a copy of its
+references by presentation time and assign the public picture numbers
+while collecting the ordered times. For a 192-picture 1080p AVC input
+with B pictures this removed the map and its pairs. Against alpha.28
+(535d53e8) the warmed append used 22.08% fewer instructions in ten
+paired Ryzen AI 9 HX 370 runs. The same implementation against itself
+differed by 0.03%. The time difference was about 24 microseconds for
+the group. This measures the host index alone.

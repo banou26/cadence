@@ -227,6 +227,21 @@ describe('the rolling stream', () => {
     expect(() => append(s, [])).toThrow(/after end/)
   })
 
+  it('reads each incoming timestamp once to index reordered pictures without mutating the packets', () => {
+    const s = windowOf(track, 0)
+    const order = [4, 7, 5, 6, 10, 8, 9, 11]
+    let reads = 0
+    const packets = order.map((n) => {
+      const p = sample(n, n === 4)
+      return Object.freeze({ ...p, get time() { reads++; return p.time } })
+    })
+    append(s, [...group(0, 4), ...packets], true)
+    expect(reads).toBe(packets.length)
+    expect(s.groups[1]!.times).toEqual(group(4, 8).map((x) => x.time))
+    expect(s.groups[1]!.samples.map((x) => x.n)).toEqual(order)
+    packets.forEach((p, i) => expect(s.groups[1]!.samples[i]!.data).toBe(p.data))
+  })
+
   it('keeps decoder lookahead across several very short groups', () => {
     const s = windowOf(track, 0)
     append(s, [...group(0, 42), ...group(42, 3), ...group(45, 44)])

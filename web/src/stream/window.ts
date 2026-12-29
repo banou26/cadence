@@ -66,9 +66,13 @@ const finish = (s: Window) => {
       s.fromStart = false
     }
   }
-  const ordered = [...block].sort((a, b) => a.time - b.time)
-  if (!key.open && ordered[0] !== key) throw new Error('Leading pictures at a random access point.')
-  const times = ordered.map((x) => x.time)
+  const samples = block.map((sample) => ({ ...sample, n: 0 }))
+  const ordered = [...samples].sort((a, b) => a.time - b.time)
+  if (!key.open && ordered[0] !== samples[0]) throw new Error('Leading pictures at a random access point.')
+  const times = ordered.map((x, i) => {
+    x.n = s.next + i
+    return x.time
+  })
   const origin = s.origin ?? times[0]!
   // A layer attached to an existing run can be given its original start event but no earlier fragments.
   if (s.origin === undefined && Math.abs(origin) >= 0.1) s.fromStart = false
@@ -87,8 +91,6 @@ const finish = (s: Window) => {
     }
     throw new Error('The video does not have a continuous 24 fps timeline.')
   }
-  const indices = new Map(ordered.map((sample, i) => [sample, s.next + i]))
-  const samples = block.map((sample) => ({ ...sample, n: indices.get(sample)! }))
   const bytes = samples.reduce((n, x) => n + x.data.byteLength, 0)
   s.groups.push({ first: s.next, last: s.next + block.length - 1, samples, times, bytes })
   s.origin = origin

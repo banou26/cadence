@@ -15539,3 +15539,25 @@ substituting the stationary residual or losing the colour change all
 failed the checks. A separate trial skipping zero steps in the same
 shader found only 12 of 1710 track sides eligible across three clips,
 and no timing benefit.
+
+## Following a chain with its two nearest moves, 30 December 2026
+
+In one replay, 16190 of 16253 predictions that needed a polynomial
+fit used a line through two moves. Keep the two relevant moves for
+the current direction and the first forward slope for the return.
+A hold between the moves rules out the line. Each branch keeps the
+states that select its own odds. Only a measured answer changes the
+counts. The line uses the original two scaled Householder reflections
+and division order, including the leading zero in each sum.
+
+The 48-shot CPU replay covers 4827 frames and 30964 measured chain
+steps. In separate Node 26 processes on Ryzen AI 9 HX 370, the chains
+with lookahead used 25.8% less thread CPU time and 27.9% fewer
+instructions at the paired median. Two unchanged builds differed by
+4.0% in CPU time and 0.1% in instruction count. The full host replay
+with lookahead, including seeds, ownership and camera fits, used 14.6%
+less CPU time and 14.2% fewer instructions. This excludes driver calls,
+decoding, GPU work and waits. The minified build matched all 138422
+fit comparisons, including 2080 negative zeros. The same-process
+serial control drifted by 7.2%, so the separate-process result is the
+one used here.

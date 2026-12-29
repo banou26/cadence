@@ -229,6 +229,44 @@ export const polyfit = (x: number[], ys: number[][], deg: number): number[][] =>
   return qt
 }
 
+const valueAt = (coef: number[][], q: number) => {
+  // sum(c * q ** k for k, c in enumerate(coef[::-1])): from 0, the constant first
+  const out = [0, 0, 0, 0, 0, 0, 0, 0]
+  for (let k = 0; k < coef.length; k++) {
+    const c = coef[coef.length - 1 - k]!, w = power(q, k)
+    for (let i = 0; i < 8; i++) out[i] = out[i]! + c[i]! * w
+  }
+  return out
+}
+
+// The two-move fit uses the same scaled Householder reflections as
+// polyfit. Keep the second reflection and the leading zeros in the sums.
+const constantNorm = Math.sqrt(2)
+const lineAt = (x: number, y: number, a: number[], b: number[], q: number) => {
+  const scale = Math.sqrt(x * x + y * y)
+  const u = x / scale, v = y / scale, one = 1 / constantNorm
+  const norm = Math.sqrt(u * u + v * v)
+  const h = u - (u > 0 ? -norm : norm)
+  const vv = h * h + v * v
+  const r00 = u - (2 * (0 + h * u + v * v) / vv) * h
+  const change = 2 * (0 + h * one + v * one) / vv
+  const r01 = one - change * h, last = one - change * v
+  const length = Math.sqrt(last * last)
+  const z = last - (last > 0 ? -length : length)
+  const zz = z * z
+  if (vv === 0 || zz === 0) return valueAt(polyfit([x, y], [a, b], 1), q)
+  const r11 = last - (2 * (0 + z * last) / zz) * z
+  const out: number[] = []
+  for (let i = 0; i < 8; i++) {
+    const projection = 2 * (0 + h * a[i]! + v * b[i]!) / vv
+    const first = a[i]! - projection * h, second = b[i]! - projection * v
+    const intercept = (second - (2 * (0 + z * second) / zz) * z) / r11
+    const slope = (first - r01 * intercept) / r00
+    out.push(0 + intercept / constantNorm + slope / scale * q)
+  }
+  return out
+}
+
 type States = Pick<Map<number, State>, 'get'>
 
 /** tracks._fit: the motion expected at pair q from the moves, and whether it moves on ones there. */
@@ -259,14 +297,12 @@ export const fit = (moves: Map<number, number[]>, q: number, states?: States, mo
     for (let p = near[0]!; p < near.at(-1)!; p++) if (!near.includes(p) && states?.get(p) !== REDRAW) { ones = false; break }
   }
   if (!ones) return { expected: moves.get(before.length ? before.at(-1)! : after[0]!)!, ones: false }
-  const coef = polyfit(near, near.map((p) => moves.get(p)!), Math.min(before.length && after.length ? 2 : 1, near.length - 1))
-  // sum(c * q ** k for k, c in enumerate(coef[::-1])): from 0, the constant first
-  const out = [0, 0, 0, 0, 0, 0, 0, 0]
-  for (let k = 0; k < coef.length; k++) {
-    const c = coef[coef.length - 1 - k]!, w = power(q, k)
-    for (let i = 0; i < 8; i++) out[i] = out[i]! + c[i]! * w
+  if (near.length === 2) {
+    const x = near[0]!, y = near[1]!
+    return { expected: lineAt(x, y, moves.get(x)!, moves.get(y)!, q), ones }
   }
-  return { expected: out, ones }
+  const coef = polyfit(near, near.map((p) => moves.get(p)!), Math.min(before.length && after.length ? 2 : 1, near.length - 1))
+  return { expected: valueAt(coef, q), ones }
 }
 
 const keyOf = (q: number, c: number) => `${q} ${c}`
@@ -299,9 +335,24 @@ const candidatesOf = (pairs: LinkPair[]) => {
   }
 }
 
+type Move = { q: number, shift: number[] }
+type Trend = { last: Move, prior?: Move }
+
+// The two nearest moves lie on the same side of every outward question.
+// A hold between them leaves only the nearer one in the prediction.
+const moved = (from: Trend, q: number, shift: number[], misses: number): Trend => ({
+  last: { q, shift }, prior: Math.abs(q - from.last.q) === misses + 1 ? from.last : undefined,
+})
+
+const trendAt = ({ last, prior }: Trend, q: number) => {
+  if (!prior) return { expected: last.shift, ones: false }
+  const a = last.q < prior.q ? last : prior, b = last.q < prior.q ? prior : last
+  return { expected: lineAt(a.q, b.q, a.shift, b.shift, q), ones: true }
+}
+
 /** The motion expected at pair q and the free candidate nearest it: what a step can move with, before any reading. */
-const nearestOf = (pair: Candidates, q: number, used: Used, strict: boolean, moves: Map<number, number[]>, states: States) => {
-  const { expected, ones } = fit(moves, q, states)
+const nearestOf = (pair: Candidates, q: number, used: Used, strict: boolean, trend: Trend) => {
+  const { expected, ones } = trendAt(trend, q)
   const big = maxAbs(expected)
   const tol = 1 + 0.05 * big, wide = 2 + big
   const { cs, shifts, keys } = pair
@@ -318,9 +369,7 @@ const nearestOf = (pair: Candidates, q: number, used: Used, strict: boolean, mov
   const close = first >= 0 && off.get(first)! < (ones || strict ? tol : wide)
   let speedsAsk = false
   if (first >= 0 && !close && strict) {
-    let nk = -1
-    for (const p of moves.keys()) if (nk < 0 || Math.abs(p - q) < Math.abs(nk - q)) nk = p
-    speedsAsk = followsDirection(shifts[first]!, moves.get(nk)!, tol)
+    speedsAsk = followsDirection(shifts[first]!, trend.last.shift, tol)
   }
   return { expected, ones, tol, wide, off, cs, first, close, speedsAsk }
 }
@@ -329,23 +378,30 @@ const planOf = (pair: Candidates, q: number, near: ReturnType<typeof nearestOf>,
   const { expected, cs, first, close, speedsAsk } = near
   const back: number[] = []
   const threshold = -0.5 * dot(expected, expected)
-  for (let c = 1; c < cs.length; c++) if (dot(pair.shifts[c]!, expected) < threshold) back.push(c)
-  const ms = [close || speedsAsk ? cs[first]! : expectedMotion, ...(speedsAsk ? [expectedMotion] : []), ...back.map((c) => cs[c]!)]
+  const ms = [close || speedsAsk ? cs[first]! : expectedMotion]
+  if (speedsAsk) ms.push(expectedMotion)
+  for (let c = 1; c < cs.length; c++) if (dot(pair.shifts[c]!, expected) < threshold) {
+    back.push(c)
+    ms.push(cs[c]!)
+  }
   return { ...near, q, expectedMotion, back, ms, slots: 1 + ms.length + Number(speedsAsk) }
 }
 type Plan = ReturnType<typeof planOf>
-type Reading = { plan: Plan, answer: Answer, next: Map<State, Reading> }
+type Reading = { plan: Plan, answer: Answer, next?: Map<State, Reading> }
 
 /** A step that may have to be read: where the pass stands then, and how it came there. */
 type Row<R> = {
-  plan: Plan, moves: Map<number, number[]>, states: States, misses: number, last: number, chance: number,
-  from?: Row<R>, state?: State, region?: R, reading?: Reading,
+  plan: Plan, trend: Trend, previous: State, older?: State, misses: number, chance: number,
+  from?: Row<R>, region?: R, reading?: Reading,
 }
 
+const stateIndex = (state?: State) => state === HOLD ? 1 : state === REDRAW ? 2 : state === MOVE ? 3 : 0
+
 /** How often each state has followed the same two states in this shot, with and without a candidate near by. */
-export type Odds = Map<string, Record<State, number>>
-const oddsOf = (odds: Odds, plan: Plan, states: States, step: 1 | -1) => {
-  const key = [plan.close, plan.speedsAsk, states.get(plan.q - step), states.get(plan.q - 2 * step)].join()
+export type Odds = Map<number, Record<State, number>>
+const oddsOf = (odds: Odds, plan: Plan, previous: State, older?: State) => {
+  const kind = plan.close ? 2 : plan.speedsAsk ? 1 : 0
+  const key = (kind * 4 + stateIndex(previous)) * 4 + stateIndex(older)
   let found = odds.get(key)
   if (!found) odds.set(key, found = { hold: 1, move: 1, redraw: 1 })
   return found
@@ -387,7 +443,8 @@ export const follow = async <R>(
   ops: Ops<R>, pairs: LinkPair[], p0: number, k0: number, used: Used, strict: boolean,
   outward?: 1 | -1, needed = 0, odds: Odds = new Map(), candidates = candidatesOf(pairs),
 ): Promise<Followed<R>> => {
-  const moves = new Map<number, number[]>([[p0, candidates(p0).shifts[k0]!]])
+  const seed = { q: p0, shift: candidates(p0).shifts[k0]! }
+  let trend: Trend = { last: seed }, reverse: Trend = trend
   const states = new Map<number, State>([[p0, MOVE]]), picks = new Map<number, number>([[p0, k0]])
   const regions = new Map<number, R>([[p0, ops.decisive(p0, k0)]])
   const least = Math.max(1.0, REF.SLIVER * ops.decisiveSum(p0, k0))
@@ -395,22 +452,22 @@ export const follow = async <R>(
   const ends = { forward: '', backward: '' }
   let left = p0, right = p0
   let prior: { expected: number[], m: Matrix } | undefined
-  const planAt = (q: number, moves: Map<number, number[]>, states: States, known?: ReturnType<typeof nearestOf>) => {
+  const planAt = (q: number, trend: Trend, known?: ReturnType<typeof nearestOf>) => {
     const pair = candidates(q)
-    const near = known ?? nearestOf(pair, q, used, strict, moves, states)
+    const near = known ?? nearestOf(pair, q, used, strict, trend)
     const { expected } = near
     if (expected !== prior?.expected) prior = { expected, m: motionOf(expected) }
     return planOf(pair, q, near, prior.m)
   }
   // Holds and redraws leave the fit unchanged. A competing pick already asked about invalidates the whole follow.
   const reachable = new Map<number, ReturnType<typeof nearestOf>>()
-  const mayMove = (q: number, step: 1 | -1, last: number) => {
-    for (; !endOf(q, pairs.length, 0, last); q += step) {
+  const mayMove = (q: number, step: 1 | -1, trend: Trend) => {
+    for (; !endOf(q, pairs.length, 0, trend.last.q); q += step) {
       // An identity alone can never extend a chain with a move.
       if (pairs[q]!.matrices.length === 1) continue
       let near = reachable.get(q)
       if (!near) {
-        near = nearestOf(candidates(q), q, used, strict, moves, states)
+        near = nearestOf(candidates(q), q, used, strict, trend)
         reachable.set(q, near)
       }
       if (near.close || near.speedsAsk) return true
@@ -420,35 +477,33 @@ export const follow = async <R>(
   for (const step of [1, -1] as const) {
     if (outward && outward !== step) continue
     let region = step === 1 ? ops.carry(ops.decisive(p0, k0), pairs[p0]!.matrices[k0]!) : ops.decisive(p0, k0)
-    let q = p0 + step, misses = 0, last = p0
+    if (step === -1) trend = reverse
+    let q = p0 + step, misses = 0
     let why = ''
     let pending: Reading | undefined
     /** The step after `from` if it comes to `state`. */
     const after = (from: Row<R>, state: State, chance: number): Row<R> | undefined => {
       const at = from.plan.q, q = at + step
-      const misses = state === REDRAW ? from.misses + 1 : 0, last = state === MOVE ? at : from.last
-      if (endOf(q, pairs.length, misses, last)) return undefined
-      // A prediction always advances past both moves. Only the nearest
-      // two can enter the fit, and the speed test uses the nearest.
-      const moves = state === MOVE
-        ? new Map([[from.last, from.moves.get(from.last)!], [at, candidates(at).shifts[from.plan.first]!]])
-        : from.moves
-      // Predictions read through their short branch before the follow can advance.
-      const states: States = { get: (p) => p === at ? state : from.states.get(p) }
-      const plan = predicted(() => planAt(q, moves, states))
+      const misses = state === REDRAW ? from.misses + 1 : 0
+      if (endOf(q, pairs.length, misses, state === MOVE ? at : from.trend.last.q)) return undefined
+      const trend = state === MOVE ? moved(from.trend, at, candidates(at).shifts[from.plan.first]!, from.misses) : from.trend
+      const plan = predicted(() => planAt(q, trend))
       if (!plan || plan.ms.some((m) => m.some((x) => !Number.isFinite(f32(x))))) return undefined
-      return { plan, moves, states, misses, last, chance, from, state }
+      return { plan, trend, previous: state, older: from.previous, misses, chance, from }
     }
     const read = async (): Promise<Reading> => {
-      const plan = planAt(q, moves, states, reachable.get(q))
+      const plan = planAt(q, trend, reachable.get(q))
       const now = questionOf(ops, step, region, plan)
       const room = ops.ahead?.room() ?? 0
+      if (plan.slots >= room) return { plan, answer: await ops.ask(q, region, now.asks) }
       // The likeliest steps from here share the read, whatever path they lie on.
-      const rows: Row<R>[] = [{ plan, moves, states, misses, last, chance: 1, region }]
+      const rows: Row<R>[] = [{
+        plan, trend, previous: states.get(q - step)!, older: states.get(q - 2 * step), misses, chance: 1, region,
+      }]
       const open: { from: Row<R>, state: State, chance: number }[] = []
       let slots = plan.slots
       for (let from = rows[0]; from && slots < room;) {
-        const seen = oddsOf(odds, from.plan, from.states, step), canMove = from.plan.close || from.plan.speedsAsk
+        const seen = oddsOf(odds, from.plan, from.previous, from.older), canMove = from.plan.close || from.plan.speedsAsk
         const all = seen.hold + seen.redraw + (canMove ? seen.move : 0)
         for (const state of STATES) {
           const chance = from.chance * seen[state] / all
@@ -464,21 +519,22 @@ export const follow = async <R>(
           from = row
         }
       }
-      const answers = rows.length === 1 ? [await ops.ask(q, region, now.asks)] : await ops.ahead!.ask(now, () => predicted(() => rows.slice(1).map((row) => {
+      if (rows.length === 1) return { plan, answer: await ops.ask(q, region, now.asks) }
+      const answers = await ops.ahead!.ask(now, () => predicted(() => rows.slice(1).map((row) => {
         const { plan, region } = row.from!
-        row.region = advance(ops, step, region!, plan.q, motionFor(plan, row.state!), row.state === MOVE ? plan.first : undefined).next
+        row.region = advance(ops, step, region!, plan.q, motionFor(plan, row.previous), row.previous === MOVE ? plan.first : undefined).next
         return questionOf(ops, step, row.region, row.plan)
       })) ?? [])
       answers.forEach((answer, i) => {
         const row = rows[i]!
-        row.reading = { plan: row.plan, answer, next: new Map() }
-        row.from?.reading!.next.set(row.state!, row.reading)
+        row.reading = { plan: row.plan, answer }
+        if (row.from) (row.from.reading!.next ??= new Map()).set(row.previous, row.reading)
       })
       return rows[0]!.reading!
     }
     for (;;) {
-      why = endOf(q, pairs.length, misses, last)
-      if (!why && picks.size < needed && !mayMove(q, step, last) && (step === -1 || outward || !mayMove(p0 - 1, -1, p0))) why = 'short'
+      why = endOf(q, pairs.length, misses, trend.last.q)
+      if (!why && picks.size < needed && !mayMove(q, step, trend) && (step === -1 || outward || !mayMove(p0 - 1, -1, reverse))) why = 'short'
       if (why) break
       const current: Reading = pending ?? await read()
       const { expected, ones, tol, wide, off, cs, first, close, speedsAsk, expectedMotion, back } = current.plan
@@ -493,7 +549,6 @@ export const follow = async <R>(
       }
       const vote = cands.length || !speedsAsk ? answers[0]![0]! : answers[0]![1]!
       const m = cands.length ? cs[cands[0]!]! : expectedMotion
-      const explains = answers[0]!.slice(speedsAsk ? 2 : 1).map((v) => v[1]!)
       const rec: Step = { q, step, expected, ones, tol, wide, off, cands, m, vote, ...(speeds && { speeds }), state: REDRAW }
       steps.push(rec)
       let motion: Matrix
@@ -505,13 +560,15 @@ export const follow = async <R>(
         states.set(q, MOVE)
         picks.set(q, cands[0]!)
         motion = m
+        trend = moved(trend, q, candidates(q).shifts[cands[0]!]!, misses)
+        // The first forward move can also set the slope when returning past the seed.
+        if (step === 1 && trend.prior === seed) reverse = { last: seed, prior: trend.last }
         misses = 0
-        last = q
         reachable.clear()
-        moves.set(q, candidates(q).shifts[cands[0]!]!)
       } else {
         rec.back = back
         if (back.length) {
+          const explains = answers[0]!.slice(speedsAsk ? 2 : 1).map((v) => v[1]!)
           rec.explains = explains
           if (Math.max(...explains) >= Math.max(0.5, vote[1]!)) {
             rec.state = 'snap back'
@@ -524,14 +581,15 @@ export const follow = async <R>(
         misses++
       }
       rec.state = states.get(q)!
-      oddsOf(odds, current.plan, states, step)[rec.state]++
-      pending = current.next.get(rec.state)
+      oddsOf(odds, current.plan, states.get(q - step)!, states.get(q - 2 * step))[rec.state]++
+      pending = current.next?.get(rec.state)
       const r = advance(ops, step, region, q, motion, picks.get(q))
       regions.set(q, r.here)
       region = r.next
       q += step
     }
     ends[step === 1 ? 'forward' : 'backward'] = why
+    const last = trend.last.q
     // Keep a tail only when it consists entirely of redraws reaching the shot edge.
     if (step === 1) right = q === pairs.length && q - last - 1 === misses ? q - 1 : last
     else left = q === -1 && last === misses ? 0 : last

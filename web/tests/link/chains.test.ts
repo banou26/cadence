@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { join as joinPath } from 'node:path'
 import { describe, expect, it, vi } from 'vite-plus/test'
 
-import type { Ask, Ops, State } from '../../src/link/chains.ts'
+import type { Ask, Odds, Ops, State } from '../../src/link/chains.ts'
 
 import { agree, chains, finer, fit, follow, fsum, inverse, join, merge, motionOf, polyfit, REF, rigidOf, seedsOf, shareOf, solve, supportOf } from '../../src/link/chains.ts'
 import * as seed from '../../src/seeds/host.ts'
@@ -76,6 +76,25 @@ describe('the host\'s numbers', () => {
     expect(allocation).not.toHaveBeenCalled()
     expect(all).toEqual([0, 1, 2].map((j) => expected.map((r) => r[j]![0])))
     expect(rows).toEqual(before)
+  })
+
+  it('matches the scaled QR line at every corner without rebuilding the constant column', () => {
+    const a = [-0, 0, -3.7, 7.25, -1 / 13, 1e-310, 1e19, -8]
+    const b = [0, -0, 2.9, -4.125, 1 / 11, -1e-310, 1e19 + 2048, -8]
+    for (const [x, y] of [[0, 1], [3, 7], [357, 358]] as const) {
+      const [slope, intercept] = polyfit([x, y], [a, b], 1)
+      const moves = new Map([[y, b], [x, a]])
+      const states = new Map<number, State>()
+      for (let i = x + 1; i < y; i++) states.set(i, 'redraw')
+      for (const q of [-0, x - 1, (x + y) / 2, y + 1]) {
+        if (q === x) continue
+        const expected = intercept!.map((v, i) => 0 + v + slope![i]! * q)
+        using roots = vi.spyOn(Math, 'sqrt')
+        const result = fit(moves, q, states)
+        expect(roots.mock.calls.length).toBeLessThanOrEqual(3)
+        expect(result).toEqual({ expected, ones: true })
+      }
+    }
   })
 
   it('_fit on ones, between redraws and off them', () => {
@@ -200,6 +219,23 @@ describe('a follow\'s rules on made-up pairs', () => {
     const got = await follow(ops, pairs, 3, 1, new Set(), false)
     expect(sort).not.toHaveBeenCalled()
     expect([...got.chain.states.keys()]).toEqual(reverse ? [3, 4, 5, 6] : [0, 1, 2, 3])
+  })
+
+  it('separates the two previous states and all three candidate cases in numeric odds keys', async () => {
+    const odds: Odds = new Map()
+    const answers = [MOVES, [1, 0, 1, 1], [0, 0, 0, 0]]
+    for (const first of answers) for (const second of answers) for (const last of [4, 9, undefined]) {
+      const pairs = [4, 4, 4, last].map((x) => ({
+        matrices: x === undefined ? [T(0)] : [T(0), T(x)], supports: x === undefined ? [1] : [1, 0.05],
+      }))
+      const ops = scripted(50, (q, asks) => asks.map((a) => a.ms.map(() => q === 1 ? first : q === 2 ? second : MOVES)))
+      const got = await follow(ops, pairs, 0, 1, new Set(), true, undefined, 0, odds)
+      expect(got.steps).toHaveLength(3)
+    }
+    // Three cases for each of nine histories, and the first question with no older state.
+    expect(odds.size).toBe(28)
+    expect([...odds.keys()].every(Number.isInteger)).toBe(true)
+    expect([...odds.values()].reduce((n, x) => n + x.hold + x.move + x.redraw - 3, 0)).toBe(81)
   })
 
   it('of two candidates equally near the trend, the first is picked', async () => {
@@ -382,6 +418,30 @@ describe('a follow that cannot come to three moves', () => {
     expect(packed).toEqual(plain)
     expect(predicted).toBeGreaterThan(10)
     expect(copies).toBe(0)
+  })
+
+  it.for(['hold', 'redraw'] as const)('predicts the return from the seed after a %s without scanning all moves', async (gap) => {
+    const pairs = Array.from({ length: 37 }, (_, q) => ({
+      matrices: [T(0), T(4 + q * q / 1024)], supports: [1, 0.05],
+    }))
+    const ops = scripted(50, (q, asks) => asks.map((a) => a.ms.map(() => {
+      if (q === 19) return gap === 'hold' ? HOLDS : [0, 0, 0, 0]
+      return q % 13 === 0 ? HOLDS : q % 7 === 0 ? [0, 0, 0, 0] : MOVES
+    })))
+    using keys = vi.spyOn(Map.prototype, 'keys')
+    const { steps } = await follow(ops, pairs, 18, 1, new Set(), true)
+    const scans = keys.mock.contexts.filter((m) => m instanceof Map && Array.isArray(m.get(18)))
+    expect(scans).toHaveLength(0)
+    expect(steps).toHaveLength(36)
+    expect(steps.find((s) => s.q === 17)!.ones).toBe(gap === 'redraw')
+    const moves = new Map([[18, seed.shift(pairs[18]!.matrices[1]!)]])
+    const states = new Map<number, State>([[18, 'move']])
+    for (const { q, state, expected, ones } of steps) {
+      expect(fit(moves, q, states)).toEqual({ expected, ones })
+      if (state === 'snap back') throw new Error('unexpected reversal')
+      if (state === 'move') moves.set(q, seed.shift(pairs[q]!.matrices[1]!))
+      states.set(q, state)
+    }
   })
 
   it('predicts past the last two moves in either direction across holds and redraws', async () => {

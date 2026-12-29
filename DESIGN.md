@@ -1828,11 +1828,21 @@ that the expected motion would let it move with. A hold or a redraw does not cha
 the expected motion, so this needs no reading. The chain is refused either way.
 Reuse these nearest candidates only until the next measured move in this
 follow. Check ownership even when computing a candidate for later use.
-Predicted states may share the preceding history while planning the
-same submission. After a predicted move, retain only that move and
-its nearest predecessor for the rest of that branch. Both are on the
-same side of every later prediction. The measured history remains
-complete for the walk back from the seed.
+For each direction keep the nearest move and its
+predecessor. Use both only if every intervening pair was a redraw.
+The run of consecutive redraws equals the gap exactly in that case.
+For the return past the seed, keep the seed and the first forward
+move under the same rule. Keep all measured states, picks and regions.
+
+For a line through two moves, apply the two scaled Householder
+reflections directly to the eight corner coordinates in time order.
+Keep both reflections, the sums from zero and the separate divisions
+by the triangular diagonal and the column norm.
+
+The prediction counts distinguish a close candidate, a possible
+speed change and neither. For each case, index both previous states
+in order, allowing a missing state. A predicted step advances only
+its own history. Only a measured step updates the counts.
 
 A chain under half of the least support is never solved, also not beside the leading
 track. Do not measure its ownership, and count it as not rigid.
